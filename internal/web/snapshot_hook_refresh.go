@@ -95,6 +95,9 @@ var menuSessionPaneEnd = func(sess *MenuSession) (ended bool, exitCode int, have
 	if !tmux.HasSessionOnSocket(sess.TmuxSocketName, sess.TmuxSession) {
 		return true, 0, false
 	}
-	code, dead := (&tmux.Session{Name: sess.TmuxSession, SocketName: sess.TmuxSocketName}).PaneDeadExitStatus()
+	// A nonzero code is kept for the launch, as the status pass keeps it,
+	// so it stays final after tmux drops the pane (issue #3603).
+	pane := &tmux.Session{Name: sess.TmuxSession, SocketName: sess.TmuxSocketName}
+	code, dead := session.SampleLaunchPaneExit(sess.ID, sess.Tool, pane.PaneDeadExitStatus)
 	return dead, code, dead
 }

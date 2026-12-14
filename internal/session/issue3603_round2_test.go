@@ -230,6 +230,7 @@ func TestIssue3603_PrepareCommandIssuesLaunchToken(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		i.commitLaunchToken() // the spawn replaced the pane
 		tok, ok := currentLaunchToken(i.ID)
 		if !ok {
 			t.Fatal("no launch token stored")
@@ -248,6 +249,7 @@ func TestIssue3603_PrepareCommandIssuesLaunchToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	i.commitLaunchToken()
 	if tok, ok := currentLaunchToken(i.ID); !ok || !strings.Contains(cmd, LaunchTokenEnv+"="+tok+" AGENTDECK_INSTANCE_ID=") {
 		t.Fatalf("assignment-form launch: token %q stored %v, command %q", tok, ok, cmd)
 	}
@@ -258,6 +260,7 @@ func TestIssue3603_PrepareCommandIssuesLaunchToken(t *testing.T) {
 	if _, _, err := i.prepareCommand(i.buildBashExportPrefix(false) + "claude"); err == nil {
 		t.Fatal("prepareCommand accepted an invalid SSH host")
 	}
+	i.commitLaunchToken() // nothing pending: no-op
 	i.SSHHost = ""
 	if after, _ := currentLaunchToken(i.ID); after != before {
 		t.Fatalf("a failed build rotated the token: %q -> %q", before, after)
@@ -267,6 +270,7 @@ func TestIssue3603_PrepareCommandIssuesLaunchToken(t *testing.T) {
 	if cmd, _, err := i.prepareCommand("claude"); err != nil || strings.Contains(cmd, LaunchTokenEnv) {
 		t.Fatalf("bare command: %q, %v", cmd, err)
 	}
+	i.commitLaunchToken()
 	if _, ok := currentLaunchToken(i.ID); ok {
 		t.Fatal("the previous launch's token survived a spawn that issued none")
 	}
@@ -292,7 +296,7 @@ func TestIssue3603_KnownExitCodeOutlivesThePane(t *testing.T) {
 	id := "issue3603-exitcode"
 	token := issueLaunchToken(id)
 	writeHookFileForTest(t, id, cleanExitRecordOf(time.Now(), token))
-	recordLaunchExitCode(id, 17)
+	recordLaunchExitCode(id, 17, token)
 	if got := TerminalExitVerdict(id, readHookStatusFile(id), 0, false); got != ExitCrash {
 		t.Fatalf("verdict with exit 17 kept = %v, want crash", got)
 	}

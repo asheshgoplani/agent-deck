@@ -99,17 +99,22 @@ SessionEnd payloads go through the same reason mapping (see below).
 - `exited`: the user quit (`/exit`, `logout`). The closed pane reads stopped.
   Only an exit from the current launch counts: an exit left over from an
   earlier run does not turn a later crash into stopped. Each Claude launch
-  gets a random token, stored in `hooks/<id>.launch` before the process starts
-  and passed to it as `AGENTDECK_LAUNCH_TOKEN`; the hook handler copies it
-  into the record as `launch_token`. An exit whose token is not the current
-  one, or that has none while the launch has one, is not a clean exit. A
+  gets a random token, passed to it as `AGENTDECK_LAUNCH_TOKEN` and stored in
+  `hooks/<id>.launch` once tmux has started or replaced its pane; the hook
+  handler copies it into the record as `launch_token`. An exit whose token is
+  not the current one, that has none while the launch has one, or that was
+  written before the newest start began, is not a clean exit. A
   session launched by an agent-deck that predates the token reads error after
   `/exit`, as before this change, until its next start.
 - A known exit code decides first and is final: a pane kept by
   `remain-on-exit` (sandbox sessions) that exited nonzero reads error, also
-  after a `/clear` or `/resume`, whatever the hook says. The code is kept for
-  the launch in `hooks/<id>.exitcode`, so it still counts after tmux drops
-  the pane and in other processes (web, CLI, fleet).
+  after a `/clear` or `/resume`, whatever the hook says, `/exit` included. A
+  nonzero code is kept for the launch in `hooks/<id>.exitcode` (by the status
+  pass and by web GET), so it still counts after tmux drops the pane and in
+  other processes (web, CLI, fleet). Exit 0 is not kept: it counts only while
+  tmux still reports it, and a clean exit is otherwise the launch's own
+  `exited` record. A code read from a pane before a restart replaced it
+  belongs to the previous launch and never counts for the new one.
 
 Claude runs SessionEnd in the background, so its record can land after the
 pane is gone. The record still counts when it lands later (the TUI, the

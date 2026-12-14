@@ -773,6 +773,11 @@ type Instance struct {
 	// came from a known exit code, which a late hook record cannot reopen
 	// (lateCleanExitOnDiskLocked).
 	terminatedPaneHadExitCode bool
+	// pendingLaunchToken is the launch token prepareCommand minted for the
+	// spawn under way (launchTokenPending set), stored by commitLaunchToken
+	// once tmux replaced the pane (issue #3603).
+	pendingLaunchToken string
+	launchTokenPending bool
 
 	// Hook-based status detection (set by StatusFileWatcher from Claude Code hooks)
 	hookStatus    string // running, idle, waiting, dead (empty = no hook data)
@@ -1986,6 +1991,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 		i.recordTmuxStartFailure(diagnosticCommand, err)
 		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err))
 	}
+	i.commitLaunchToken()     // the pane is this launch's now (#3603)
 	i.persistLaunchDecision() // the pane spawned: the launch decision is now a fact
 
 	// gen AND the wake channel are both produced here, in the caller, so no
@@ -2449,6 +2455,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		i.recordTmuxStartFailure(diagnosticCommand, err, message)
 		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err, message))
 	}
+	i.commitLaunchToken()     // the pane is this launch's now (#3603)
 	i.persistLaunchDecision() // before any message wait (sister path to Start())
 
 	// One generation for this spawn, shared by the ownership claim and the

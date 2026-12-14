@@ -295,6 +295,9 @@ func (i *Instance) wrapLaunchShell(command string) string {
 // All code paths that launch or respawn a tmux pane should use this instead of calling
 // applyWrapper/wrapForSandbox/wrapIgnoreSuspend individually.
 func (i *Instance) prepareCommand(cmd string) (string, string, error) {
+	// A launch token left pending by an earlier spawn that never replaced
+	// its pane is not this one's.
+	i.pendingLaunchToken, i.launchTokenPending = "", false
 	// Exit-to-shell wrap FIRST, on the bare agent command, so the agent's own
 	// `exec ` launcher is still visible to neutralise and the trailing shell
 	// exec stays the outermost statement before any user-wrapper / bash -c /
@@ -309,8 +312,9 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	cmd = i.wrapSpawnPath(cmd)
 
 	// The launch token (issue #3603) binds this launch's clean-exit hook
-	// record to it: minted here for every start and restart path, stored
-	// below once the command is built.
+	// record to it: minted here for every start and restart path, held as
+	// pending below once the command is built, and stored by the spawn once
+	// tmux replaced the pane (commitLaunchToken).
 	cmd, launchToken := i.withLaunchToken(cmd)
 
 	// Launch-shell wrap SECOND, before user wrapper, so the interactive shell
@@ -381,9 +385,7 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	if wrapped != "" && i.IsSandboxed() {
 		wrapped = wrapIgnoreSuspend(wrapped)
 	}
-	if IsClaudeCompatible(i.Tool) {
-		storeLaunchToken(i.ID, launchToken)
-	}
+	i.pendingLaunchToken, i.launchTokenPending = launchToken, IsClaudeCompatible(i.Tool)
 	return wrapped, containerName, nil
 }
 

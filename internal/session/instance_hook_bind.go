@@ -553,9 +553,11 @@ func (i *Instance) LastHookActivityTime() (time.Time, bool) {
 // exitedRecordFromCurrentLaunch). The attach return keeps such a record
 // instead of clearing it: it never makes a live pane look alive, and without
 // it the pane that /exit closed reads as error. Fleet recovery reads it to
-// leave a session the user quit alone.
+// leave a session the user quit alone. A nonzero exit code kept for the
+// launch outranks the record (TerminalExitVerdict): a process that crashed
+// after the user's /exit is a crash, and fleet recovers it.
 func (i *Instance) HookRecordsCleanExit() bool {
-	return HookCleanExitOfCurrentLaunch(i.ID, readHookStatusFile(i.ID))
+	return TerminalExitVerdict(i.ID, readHookStatusFile(i.ID), 0, false) == ExitClean
 }
 
 // ClearHookStatus resets the hook-based status and removes the persisted hook

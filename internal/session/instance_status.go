@@ -330,11 +330,11 @@ func (i *Instance) invalidateCodexCompletionOnRunning() {
 // terminatedPaneStatusFor is terminatedPaneStatus answering the tool checks
 // from pass's config (nil: read per call).
 func (i *Instance) terminatedPaneStatusFor(pass *StatusUpdatePass) Status {
-	exitCode, haveExitCode := 0, false
+	var sample func() (int, bool)
 	if i.tmuxSession != nil {
-		exitCode, haveExitCode = i.tmuxSession.PaneDeadExitStatus()
+		sample = i.tmuxSession.PaneDeadExitStatus
 	}
-	exitCode, haveExitCode = launchExitEvidence(pass, i.ID, i.Tool, exitCode, haveExitCode)
+	exitCode, haveExitCode := launchExitEvidence(pass, i.ID, i.Tool, sample)
 	if !haveExitCode {
 		exitCode, haveExitCode = i.trackedCommandExitReceipt()
 	}
@@ -357,14 +357,14 @@ func (i *Instance) applyTerminatedPaneStatusOf(pass *StatusUpdatePass, tmuxSessi
 	hookStatus := i.terminatedPaneHookStatusLocked(pass)
 
 	i.mu.Unlock()
-	exitCode, haveExitCode := 0, false
+	var sample func() (int, bool)
 	if tmuxSession != nil {
-		if paneDeadExitStatus == nil {
-			paneDeadExitStatus = tmuxSession.PaneDeadExitStatus
+		sample = paneDeadExitStatus
+		if sample == nil {
+			sample = tmuxSession.PaneDeadExitStatus
 		}
-		exitCode, haveExitCode = paneDeadExitStatus()
 	}
-	exitCode, haveExitCode = launchExitEvidence(pass, instanceID, tool, exitCode, haveExitCode)
+	exitCode, haveExitCode := launchExitEvidence(pass, instanceID, tool, sample)
 	if !haveExitCode && receiptPath != "" {
 		exitCode, haveExitCode = readCommandExitReceipt(receiptPath)
 	}
@@ -420,16 +420,19 @@ func (i *Instance) ExitCode() *int {
 }
 
 // launchExitEvidence carries a Claude launch's dead-pane exit code across
-// processes and past tmux dropping the pane (issue #3603): a code tmux
-// reported is kept for the launch (recordLaunchExitCode), and with none
-// reported the kept one is used. Other tools are unchanged.
-func launchExitEvidence(pass *StatusUpdatePass, instanceID, tool string, exitCode int, haveExitCode bool) (int, bool) {
+// processes and past tmux dropping the pane (issue #3603): sample asks tmux
+// (nil: no pane left to ask), a nonzero code it reports is kept for the
+// launch whose token was current before the sample (sampleLaunchPaneExit),
+// and with none reported the kept one is used. Other tools only sample.
+func launchExitEvidence(pass *StatusUpdatePass, instanceID, tool string, sample func() (int, bool)) (int, bool) {
 	if !pass.IsClaudeCompatible(tool) {
-		return exitCode, haveExitCode
+		if sample == nil {
+			return 0, false
+		}
+		return sample()
 	}
-	if haveExitCode {
-		recordLaunchExitCode(instanceID, exitCode)
-		return exitCode, true
+	if code, have := sampleLaunchPaneExit(instanceID, sample); have {
+		return code, true
 	}
 	return launchExitCode(instanceID)
 }
@@ -508,7 +511,15 @@ func (i *Instance) endRecordOnDiskLocked(pass *StatusUpdatePass) *HookStatus {
 //     stamp either there is no other launch to be confused with; with one,
 //     ownership cannot be established, and ambiguous evidence is not a
 //     confirmed clean exit.
+//
+// Whatever it carries, a record from before the newest spawn began
+// (HookDeadFromEarlierSpawn) is never the current launch's: an older binary
+// restarts without rotating the token, so a previous launch's token can
+// still match.
 func exitedRecordFromCurrentLaunch(instanceID string, hs *HookStatus) bool {
+	if HookDeadFromEarlierSpawn(instanceID, HookStatusExited, hs.UpdatedAt) {
+		return false
+	}
 	if hs.HookGeneration != "" {
 		return true
 	}
