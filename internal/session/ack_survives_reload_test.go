@@ -2,11 +2,16 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/testutil"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -387,5 +392,174 @@ func TestUpdateHookStatus_FirstHermesSpawnSeedNewerThanVisitKeepsAcknowledgment(
 
 	if !inst.tmuxSession.IsAcknowledged() {
 		t.Fatal("first hook cleared the acknowledgment for the Hermes spawn seed: a restart showed as an unseen turn")
+	}
+}
+
+// writeRestartHookFile writes a restart record (SessionStart) dated ts that
+// replaced a "waiting" turn received at priorAt (none when zero), as the hook
+// handler writes it.
+func writeRestartHookFile(t *testing.T, inst *Instance, ts, priorAt time.Time) {
+	t.Helper()
+	record := map[string]any{
+		"status":     "waiting",
+		"session_id": "owner-session",
+		"event":      "SessionStart",
+		"cwd":        inst.ProjectPath,
+		"ts":         ts.Unix(),
+	}
+	if !priorAt.IsZero() {
+		record["prior_waiting_ns"] = priorAt.UnixNano()
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatalf("marshal hook record: %v", err)
+	}
+	path := filepath.Join(GetHooksDir(), inst.ID+".json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir hooks dir: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write hook file: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(path) })
+}
+
+// A restart after the visit is no turn, but the hook file keeps one record:
+// a Stop that landed between the visit and the restart survives only as the
+// restart record's prior_waiting_ns. Both readers of a rebuilt instance (the
+// CLI cold read and the first hook the watcher feeds) order that turn, not
+// the restart, against the visit. A seen turn keeps the visit (#2950); an
+// unseen one still clears it.
+func TestRestartHookOrdersReplacedTurnAgainstVisit(t *testing.T) {
+	read := map[string]func(*Instance) error{
+		"cold read":  func(inst *Instance) error { return inst.UpdateStatus() },
+		"first hook": func(inst *Instance) error { ReloadHookStatus(inst); return nil },
+	}
+	for name, apply := range read {
+		for _, c := range []struct {
+			name      string
+			turnAfter bool // the replaced turn ended after the visit
+			wantAcked bool
+		}{
+			{"turn seen before the restart", false, true},
+			{"turn unseen before the restart", true, false},
+		} {
+			t.Run(name+"/"+c.name, func(t *testing.T) {
+				inst := newIssue2361Instance(t, "test-ack-restart-prior")
+				visit := time.Now().Add(-5 * time.Minute)
+				inst.tmuxSession.Acknowledge()
+				inst.acknowledgedAt = visit
+				turnAt := visit.Add(-time.Minute)
+				if c.turnAfter {
+					turnAt = visit.Add(time.Minute)
+				}
+				writeRestartHookFile(t, inst, time.Now().Add(-time.Minute), turnAt)
+
+				if err := apply(inst); err != nil {
+					t.Fatalf("apply: %v", err)
+				}
+				if got := inst.tmuxSession.IsAcknowledged(); got != c.wantAcked {
+					t.Fatalf("acknowledged = %v, want %v: the restart must be ordered by the turn it replaced", got, c.wantAcked)
+				}
+			})
+		}
+	}
+}
+
+// Hermes has no launch hook: agent-deck's spawn seed replaces the record. A
+// post_llm_call turn it overwrites is kept as prior_waiting_ns, so a reload
+// can still tell whether the user saw it.
+func TestHermesSpawnSeedKeepsReplacedTurnTime(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	inst := &Instance{ID: "hermes-seed-prior", Tool: "hermes"}
+	received := time.Now().Add(-time.Minute)
+	turn := fmt.Sprintf(`{"status":"waiting","event":"post_llm_call","ts":%d,"received_at_ns":%d}`, received.Unix(), received.UnixNano())
+	path := filepath.Join(GetHooksDir(), inst.ID+".json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(turn), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := inst.seedHermesHookGeneration("waiting", false); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Event string `json:"event"`
+		Prior int64  `json:"prior_waiting_ns"`
+	}
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Event != "agentdeck_spawn_seed" || got.Prior != received.UnixNano() {
+		t.Fatalf("seed = %s, want agentdeck_spawn_seed carrying prior_waiting_ns %d", b, received.UnixNano())
+	}
+}
+
+// A resumed Claude pane can open a menu (a permission dialog) with no hook
+// of its own. It needs an answer, so the seen mark must not turn it idle:
+// neither over a turn seen before the visit nor over a restart after it.
+func TestWaitingFastPath_OpenMenuWinsOverSeenMark(t *testing.T) {
+	testutil.SkipShort(t, "drives real tmux panes; runs in CI without -short")
+	for _, c := range []struct {
+		name, event string
+		visitAgo    time.Duration
+	}{
+		{"Stop seen at the visit", "Stop", 0},
+		{"SessionStart after the visit", "SessionStart", 10 * time.Minute},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			inst, cleanup := startHookLagInstance(t, "menu-seen", loadPaneFixture(t, "workflow-permission-menu.txt"))
+			defer cleanup()
+			// A rebuilt instance: no hook in memory, the visit from storage.
+			inst.hookStatus, inst.hookEvent, inst.hookLastUpdate = "", "", time.Time{}
+			inst.tmuxSession.Acknowledge()
+			inst.acknowledgedAt = time.Now().Add(-c.visitAgo)
+			writeHookWaitingEventAged(t, inst.ID, c.event, time.Second)
+
+			status, sub := cliPass(t, inst)
+			if status != StatusWaiting || sub != SubstateInteractiveMenu {
+				t.Fatalf("seen session with an open menu = %q/%q, want waiting/interactive-menu", status, sub)
+			}
+		})
+	}
+}
+
+// The Hermes gateway check must run for a session the user has seen too: a
+// seen turn reads idle, and a dead gateway has to win over that.
+func TestHermesFastPath_SeenTurnStillChecksGateway(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	var probes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		probes.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	writeConfigTOML(t, home, fmt.Sprintf("[hermes]\ngateway_url = %q\n", srv.URL))
+
+	inst := NewInstanceWithTool("hermes-seen-gateway", t.TempDir(), "hermes")
+	if err := inst.tmuxSession.Start("sleep 300"); err != nil {
+		t.Fatalf("tmux start: %v", err)
+	}
+	t.Cleanup(func() { _ = inst.tmuxSession.Kill() })
+	inst.tmuxSession.Acknowledge()
+	inst.acknowledgedAt = time.Now()
+	inst.hookStatus = "waiting"
+	inst.hookEvent = "post_llm_call"
+	inst.hookLastUpdate = time.Now().Add(-2 * time.Second)
+
+	if err := inst.UpdateStatus(); err != nil {
+		t.Fatalf("UpdateStatus: %v", err)
+	}
+	if got := inst.GetStatusThreadSafe(); got != StatusError || probes.Load() == 0 {
+		t.Fatalf("seen Hermes session with a 503 gateway = %q after %d probes, want %q", got, probes.Load(), StatusError)
 	}
 }

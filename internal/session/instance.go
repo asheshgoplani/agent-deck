@@ -2768,11 +2768,10 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			// they already saw: keep the visit, or every reload undoes it. A
 			// permission prompt or notification still needs an answer, so it
 			// always resets, as UpdateHookStatus treats it. A restart is
-			// not a turn, so it never resets (IsRestartHook).
+			// not a turn: only the turn it replaced counts (HookTurnUnseen).
 			needsAnswer := hs.Event == "PermissionRequest" || hs.Event == "Notification"
 			if i.tmuxSession != nil && (hs.Status == "running" ||
-				(hs.Status == "waiting" && (needsAnswer ||
-					(!IsRestartHook(hs.Event) && !HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, i.acknowledgedAt))))) {
+				(hs.Status == "waiting" && (needsAnswer || HookTurnUnseen(hs, i.acknowledgedAt)))) {
 				i.tmuxSession.ResetAcknowledged()
 			}
 		}
@@ -2904,7 +2903,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 				// dialog dismissed with Esc fires no further hook and the stale
 				// event must not hold a running workflow at waiting.
 				var work tmux.BackgroundWork
-				var foregroundBusy bool
+				var foregroundBusy, menuOpen bool
 				if i.tmuxSession != nil && pass.IsClaudeCompatible(i.Tool) &&
 					!blockingHookInGrace(i.hookEvent, i.hookLastUpdate, time.Now()) {
 					hookAt := i.hookLastUpdate
@@ -2912,6 +2911,8 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 					if pane, blocked, busy := i.tmuxSession.BackgroundWorkSince(hookAt); !blocked {
 						foregroundBusy = busy
 						work = i.probeBackgroundWork(pane)
+					} else {
+						menuOpen = i.tmuxSession.GetSubstate() == tmux.SubstateInteractiveMenu
 					}
 					i.mu.Lock()
 					if i.Status == StatusStopped {
@@ -2930,6 +2931,10 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 					// Output produced while the work ran is unseen: when it
 					// ends the session is waiting, not idle.
 					i.tmuxSession.ResetAcknowledged()
+				case menuOpen:
+					// An open menu needs an answer: the seen mark never
+					// hides it (a resumed pane can open one with no hook).
+					i.Status = StatusWaiting
 				case i.tmuxSession != nil && i.tmuxSession.IsAcknowledged():
 					// Check acknowledgment: orange (waiting) vs gray (idle).
 					// Acknowledge() is called when user attaches to a session.
@@ -2959,7 +2964,8 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 		// [hermes].gateway_url in config) still gets gateway-health degradation —
 		// reading config.Hermes.GatewayURL directly would skip the discovery path
 		// via ~/.hermes/gateway_state.json.
-		if i.Tool == "hermes" && (i.Status == StatusRunning || i.Status == StatusWaiting) {
+		// Idle too: a seen turn must not skip the check, a failure wins.
+		if i.Tool == "hermes" && i.Status != StatusStopped && i.Status != StatusError {
 			if gatewayURL := GetHermesGatewayURL(); gatewayURL != "" {
 				if time.Since(i.hermesGatewayCheckedAt) > 30*time.Second {
 					i.mu.Unlock()
@@ -3766,15 +3772,49 @@ func (i *Instance) CaptureLoadedMCPs() {
 	i.LoadedMCPNames = mcpInfo.AllNames()
 }
 
-// IsRestartHook reports whether a hook event is the agent (re)starting:
-// Claude, Gemini and Kimi "SessionStart", Cursor "sessionStart", pi
-// "session_start", and the "agentdeck_spawn_seed" agent-deck writes for
-// Hermes, which has no launch hook. It carries status "waiting" but is no
-// new turn for the user to see.
+// IsRestartHook reports whether a hook event is the agent (re)starting. It
+// matches only the names written to the hook file: Claude, Gemini and Kimi
+// "SessionStart", Cursor "sessionStart", pi "session_start", and
+// "agentdeck_spawn_seed", the record agent-deck seeds when it starts or
+// restarts Hermes, which has no launch hook. It carries status "waiting" but
+// is no new turn for the user to see.
 func IsRestartHook(event string) bool {
-	e := strings.TrimSpace(event)
-	return e == "agentdeck_spawn_seed" ||
-		strings.EqualFold(strings.ReplaceAll(e, "_", ""), "SessionStart")
+	switch event {
+	case "SessionStart", "sessionStart", "session_start", "agentdeck_spawn_seed":
+		return true
+	}
+	return false
+}
+
+// RestartPriorWaitingNS is the prior_waiting_ns a restart record writes over
+// the previous record of the same hook file: when that one was a "waiting"
+// turn, the time it was received (ns), or the end of its "ts" second when the
+// file predates received_at_ns. A restart over another restart keeps that
+// one's value. The file holds one record, so without this a turn that ended
+// unseen just before a restart would be lost to every reader (HookTurnUnseen).
+func RestartPriorWaitingNS(prevStatus, prevEvent string, prevTS, prevReceivedNS, prevPriorNS int64) int64 {
+	switch {
+	case IsRestartHook(prevEvent):
+		return prevPriorNS
+	case prevStatus != "waiting":
+		return 0
+	case prevReceivedNS > 0:
+		return prevReceivedNS
+	case prevTS > 0:
+		return time.Unix(prevTS+1, 0).UnixNano() - 1
+	}
+	return 0
+}
+
+// HookTurnUnseen reports whether a "waiting" hook record shows a turn the
+// user has not seen since visit. A restart record is no turn: only the turn
+// it replaced (PriorWaitingAt) counts, and only against a known visit time,
+// or each storage reload would undo the visit (#2950).
+func HookTurnUnseen(hs *HookStatus, visit time.Time) bool {
+	if IsRestartHook(hs.Event) {
+		return !visit.IsZero() && !hs.PriorWaitingAt.IsZero() && !hs.PriorWaitingAt.Before(visit)
+	}
+	return !HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, visit)
 }
 
 // HookPredatesVisit reports whether a hook event happened before the user's

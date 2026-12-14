@@ -3,8 +3,11 @@ package web
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -521,5 +524,63 @@ func TestApplyHookStatusToMenuSession_ClaudeSessionStartAfterVisitStaysIdle(t *t
 	applyHookStatusToMenuSession(unread, hook, now)
 	if unread.Status != session.StatusWaiting {
 		t.Fatalf("SessionStart marked unread: status = %q, want %q", unread.Status, session.StatusWaiting)
+	}
+}
+
+// A restart record keeps the turn it replaced (prior_waiting_ns). The web
+// overlay orders that turn, not the restart, against the visit: a turn seen
+// before the restart stays idle (#2950), an unseen one stays waiting.
+func TestApplyHookStatusToMenuSession_RestartOrdersReplacedTurnAgainstVisit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	hooksDir := session.GetHooksDir()
+	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	visit := now.Add(-5 * time.Minute)
+	for id, turnAt := range map[string]time.Time{
+		"restart-over-seen":   visit.Add(-time.Minute),
+		"restart-over-unseen": visit.Add(time.Minute),
+	} {
+		body := fmt.Sprintf(`{"status":"waiting","event":"SessionStart","ts":%d,"prior_waiting_ns":%d}`, now.Add(-time.Minute).Unix(), turnAt.UnixNano())
+		if err := os.WriteFile(filepath.Join(hooksDir, id+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hooks := defaultLoadHookStatuses()
+	for id, want := range map[string]session.Status{
+		"restart-over-seen":   session.StatusIdle,
+		"restart-over-unseen": session.StatusWaiting,
+	} {
+		sess := &MenuSession{ID: id, Tool: "claude", Status: session.StatusIdle, Acknowledged: true, AcknowledgedAt: visit}
+		applyHookStatusToMenuSession(sess, hooks[id], now)
+		if sess.Status != want {
+			t.Errorf("%s: status = %q, want %q", id, sess.Status, want)
+		}
+	}
+}
+
+// An open menu needs an answer: the TUI publishes it as waiting with the
+// interactive-menu substate, and the seen mark must not turn it idle here.
+func TestApplyHookStatusToMenuSession_OpenMenuWinsOverSeenMark(t *testing.T) {
+	now := time.Now()
+	hook := &session.HookStatus{Status: "waiting", Event: "Stop", UpdatedAt: now.Add(-time.Minute)}
+	sess := &MenuSession{ID: "claude-menu", Tool: "claude", Status: session.StatusWaiting,
+		Substate: string(session.SubstateInteractiveMenu), Acknowledged: true, AcknowledgedAt: now}
+	applyHookStatusToMenuSession(sess, hook, now)
+	if sess.Status != session.StatusWaiting {
+		t.Fatalf("open menu on a seen session: status = %q, want %q", sess.Status, session.StatusWaiting)
+	}
+}
+
+// A Hermes error is the TUI's gateway health check, which no hook record
+// shows. A seen turn on disk must not turn it idle on the web.
+func TestApplyHookStatusToMenuSession_HermesErrorWinsOverSeenMark(t *testing.T) {
+	now := time.Now()
+	hook := &session.HookStatus{Status: "waiting", Event: "post_llm_call", UpdatedAt: now.Add(-time.Minute)}
+	sess := &MenuSession{ID: "hermes-down", Tool: "hermes", Status: session.StatusError, Acknowledged: true, AcknowledgedAt: now}
+	applyHookStatusToMenuSession(sess, hook, now)
+	if sess.Status != session.StatusError {
+		t.Fatalf("Hermes gateway error on a seen session: status = %q, want %q", sess.Status, session.StatusError)
 	}
 }

@@ -1894,6 +1894,7 @@ func readHookStatusFile(instanceID string) *HookStatus {
 		PiOrphanRuns             []PiOrphanRun `json:"pi_orphan_runs"`
 		ReceivedAtNS             int64         `json:"received_at_ns"`
 		TurnSeq                  uint64        `json:"turn_seq"`
+		PriorWaitingNS           int64         `json:"prior_waiting_ns"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil
@@ -1933,8 +1934,9 @@ func readHookStatusFile(instanceID string) *HookStatus {
 		Settles:                  raw.Settles,
 		PiRunID:                  raw.PiRunID,
 		PiOrphanRuns:             orphanArray(raw.PiOrphanRuns), PiOrphanCount: min(len(raw.PiOrphanRuns), PiOrphanRunsMax),
-		ReceivedAt: receivedAtFromNS(raw.ReceivedAtNS),
-		TurnSeq:    raw.TurnSeq,
+		ReceivedAt:     receivedAtFromNS(raw.ReceivedAtNS),
+		PriorWaitingAt: receivedAtFromNS(raw.PriorWaitingNS),
+		TurnSeq:        raw.TurnSeq,
 	}
 	maskConsumedCodexCompletion(instanceID, hookStatus)
 	return hookStatus

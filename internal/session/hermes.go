@@ -32,6 +32,7 @@ type hermesHookSeed struct {
 	HookGeneration        string `json:"hook_generation"`
 	Sequence              uint64 `json:"sequence"`
 	InitialMessagePending bool   `json:"initial_message_pending,omitempty"`
+	PriorWaitingNS        int64  `json:"prior_waiting_ns,omitempty"`
 }
 
 var hermesHookInstanceIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
@@ -132,7 +133,19 @@ func (i *Instance) seedHermesHookGeneration(status string, pending bool) (string
 	clearHermesHookScope(i.ID, opposite, false)
 	now := time.Now()
 	seed := hermesHookSeed{Status: status, Event: "agentdeck_spawn_seed", Timestamp: now.Unix(), HookGeneration: generation, InitialMessagePending: pending}
-	if err := atomicHermesJSON(filepath.Join(scope, i.ID+".json"), seed); err != nil {
+	statusPath := filepath.Join(scope, i.ID+".json")
+	// The seed replaces the last record: keep an unseen turn it held.
+	var prev struct {
+		Status         string `json:"status"`
+		Event          string `json:"event"`
+		Timestamp      int64  `json:"ts"`
+		ReceivedAtNS   int64  `json:"received_at_ns"`
+		PriorWaitingNS int64  `json:"prior_waiting_ns"`
+	}
+	if data, err := readStatusFileNoFollow(statusPath); err == nil && json.Unmarshal(data, &prev) == nil {
+		seed.PriorWaitingNS = RestartPriorWaitingNS(prev.Status, prev.Event, prev.Timestamp, prev.ReceivedAtNS, prev.PriorWaitingNS)
+	}
+	if err := atomicHermesJSON(statusPath, seed); err != nil {
 		return "", err
 	}
 	// The control rename is the invalidation boundary. The seed is already

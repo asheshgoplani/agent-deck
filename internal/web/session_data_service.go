@@ -253,6 +253,9 @@ type rawHookStatus struct {
 	// must be recognised there or it rebinds the entry (#2582).
 	Cwd      string `json:"cwd"`
 	Platform string `json:"platform"`
+	// PriorWaitingNS is the turn a restart record replaced
+	// (session.RestartPriorWaitingNS), for the seen check.
+	PriorWaitingNS int64 `json:"prior_waiting_ns"`
 }
 
 func defaultLoadHookStatuses() map[string]*session.HookStatus {
@@ -324,6 +327,9 @@ func defaultLoadHookStatuses() map[string]*session.HookStatus {
 			CodexCompletedSessionID:  parsed.CodexCompletedSessionID,
 			Cwd:                      parsed.Cwd,
 			Platform:                 parsed.Platform,
+		}
+		if parsed.PriorWaitingNS > 0 {
+			hooksByInstance[instanceID].PriorWaitingAt = time.Unix(0, parsed.PriorWaitingNS)
 		}
 	}
 

@@ -279,11 +279,15 @@ func resolveStopHookActive(p hookPayload) bool {
 
 // hookStatusFile is the JSON written to ~/.agent-deck/hooks/{instance_id}.json
 type hookStatusFile struct {
-	Status                   string `json:"status"`
-	SessionID                string `json:"session_id,omitempty"`
-	Event                    string `json:"event"`
-	Timestamp                int64  `json:"ts"`
-	ReceivedAt               int64  `json:"received_at_ns,omitempty"`
+	Status     string `json:"status"`
+	SessionID  string `json:"session_id,omitempty"`
+	Event      string `json:"event"`
+	Timestamp  int64  `json:"ts"`
+	ReceivedAt int64  `json:"received_at_ns,omitempty"`
+	// PriorWaitingNS is set on a restart record (session.IsRestartHook) that
+	// replaced a "waiting" turn: when that turn was received. Readers order
+	// it against the user's visit (session.RestartPriorWaitingNS).
+	PriorWaitingNS           int64  `json:"prior_waiting_ns,omitempty"`
 	CodexStartedGeneration   string `json:"codex_started_generation,omitempty"`
 	CodexCompletedGeneration string `json:"codex_completed_generation,omitempty"`
 	CodexStartedSessionID    string `json:"codex_started_session_id,omitempty"`
@@ -1095,6 +1099,9 @@ func writeHookStatusFileLocked(instanceID string, statusFile hookStatusFile, mut
 	}
 	if statusFile.Event == "PreToolUse" && statusFile.ReceivedAt != 0 && previous.ReceivedAt >= statusFile.ReceivedAt {
 		return false
+	}
+	if session.IsRestartHook(statusFile.Event) {
+		statusFile.PriorWaitingNS = session.RestartPriorWaitingNS(previous.Status, previous.Event, previous.Timestamp, previous.ReceivedAt, previous.PriorWaitingNS)
 	}
 	// The count also lives in <id>.turnseq, which outlives the status file:
 	// the TUI removes <id>.json on every attach-return (ClearHookStatus), and

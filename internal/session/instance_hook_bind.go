@@ -163,12 +163,10 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	// a recorded visit time is checked; one implied by a stored "idle" status
 	// keeps the existing rule that a Stop does not clear it. Deferred so a
 	// rejected foreign event (restoreHook) cannot clear it. A restart is not
-	// a turn (IsRestartHook), so it never clears it: every storage reload
-	// rebuilds the instance and would otherwise blink the dot (#2950).
+	// a turn: only the turn it replaced counts (HookTurnUnseen), or every
+	// storage reload would rebuild the instance and blink the dot (#2950).
 	if prevHookStatus == "" && status.Status == "waiting" && i.tmuxSession != nil &&
-		!IsRestartHook(status.Event) &&
-		!i.acknowledgedAt.IsZero() &&
-		!HookPredatesVisit(status.UpdatedAt, status.ReceivedAt, i.acknowledgedAt) {
+		!i.acknowledgedAt.IsZero() && HookTurnUnseen(status, i.acknowledgedAt) {
 		defer func() {
 			if !rejected {
 				i.tmuxSession.ResetAcknowledged()
