@@ -45,7 +45,7 @@ Doctor checks metadata in the configured conductor directory, including linked h
 
 Use the exact, case-sensitive stored path for overrides. For example, `create = true` under `[groups."Lab Team"]` creates `Lab-Team`. Put model settings under `[groups.Lab-Team.claude]`. Only `create` and `default_path` normalize the key.
 
-Doctor skips live SQLite stores to avoid interfering with checkpoints. A busy or unreadable store makes the group check incomplete. Doctor then reports that condition and omits missing-group warnings. A skipped store's session count appears as unreadable. The untracked tmux check also needs a readable, idle profile. Retry when the store is idle.
+Doctor skips stores with pending SQLite journal data to avoid interfering with checkpoints. A truncated, empty write-ahead log is safe to inspect through the main database. A busy or unreadable store makes the group check incomplete. Doctor then reports that condition and omits missing-group warnings. A skipped store's session count appears as unreadable. The untracked tmux check also needs a readable, idle profile. Retry when the store is idle.
 
 Move unused settings to the intended section or remove them. Warnings leave the exit code unchanged. In `doctor --json`, each entry in `config_warnings` has `state` set to `"warning"` and a `message`. The field is absent when there are no such warnings.
 

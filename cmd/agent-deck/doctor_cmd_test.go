@@ -469,3 +469,62 @@ func TestDoctorBoundedConductorSuggestions(t *testing.T) {
 		t.Errorf("want five suggestions including prefix matches and remaining count, got %q", got)
 	}
 }
+
+func TestDoctorCheckpointedStore(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".agent-deck")
+	path := seedStoreCLI(t, root, "archive", 1)
+	writer, err := statedb.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if err := writer.SaveGroups([]*statedb.GroupRow{{Path: "work/child", Name: "child"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.DB().Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		t.Fatal(err)
+	}
+	wal, shm := fileSignature(t, path+"-wal"), fileSignature(t, path+"-shm")
+	writeModeFixture(t, filepath.Join(root, "config.toml"), "[groups.work.claude]\n[groups.stale.claude]\n", 0600)
+	if got := doctorMessages(t, home); !reflect.DeepEqual(got, []string{"config: [groups.stale] names no group"}) {
+		t.Errorf("checkpointed inventory = %q", got)
+	}
+	if got := doctorStoreRoots(t, home).Legacy.Sessions; got != 1 {
+		t.Errorf("checkpointed store count = %d, want 1", got)
+	}
+	if wal != fileSignature(t, path+"-wal") || shm != fileSignature(t, path+"-shm") {
+		t.Error("doctor changed checkpointed sidecars")
+	}
+}
+
+// A completed CLI command must release its writer so an idle profile remains
+// inspectable. Keep the tests separate so a later command cannot mask a leak.
+func TestDoctorAfterCLI(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"list", "--json"}, 2},
+		{[]string{"status", "--json"}, 2},
+		{[]string{"remove", "ch_support_test-seed-a"}, 1},
+		{[]string{"profile", "create", "work"}, 2},
+	} {
+		t.Run(tc.args[0], func(t *testing.T) {
+			home := t.TempDir()
+			root := filepath.Join(home, ".agent-deck")
+			seedStoreCLI(t, root, "ch_support_test", 2)
+			if _, stderr, code := runAgentDeck(t, home, tc.args...); code != 0 {
+				t.Fatalf("%v exit %d: %s", tc.args, code, stderr)
+			}
+			before := snapshotTree(t, root)
+			got := doctorStoreRoots(t, home).Legacy
+			if got.Unreadable != 0 || got.Sessions != tc.want {
+				t.Errorf("after %v: sessions = %d, unreadable = %d, want %d readable", tc.args, got.Sessions, got.Unreadable, tc.want)
+			}
+			if !reflect.DeepEqual(before, snapshotTree(t, root)) {
+				t.Error("doctor changed a completed command's store")
+			}
+		})
+	}
+}

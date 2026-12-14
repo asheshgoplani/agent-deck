@@ -39,8 +39,14 @@ func InspectIdle(path string, read func(*StateDB) error) error {
 }
 
 func idleDatabase(path string) bool {
-	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
-		if _, err := os.Lstat(path + suffix); !os.IsNotExist(err) {
+	// A truncated WAL has no frames. Its shared-memory index may
+	// still exist, but the main file contains every committed row.
+	for _, suffix := range []string{"-wal", "-journal"} {
+		info, err := os.Lstat(path + suffix)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
 			return false
 		}
 	}

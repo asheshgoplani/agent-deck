@@ -116,6 +116,7 @@ func sessionList(ctx context.Context, in SessionListIn) (SessionListOut, error) 
 	if err != nil {
 		return SessionListOut{}, &Error{Code: CodeStorage, Message: fmt.Sprintf("failed to initialize storage: %v", err), Cause: err}
 	}
+	defer storage.Release()
 	instances, _, err := storage.LoadWithGroups()
 	if err != nil {
 		return SessionListOut{}, &Error{Code: CodeStorage, Message: fmt.Sprintf("failed to load sessions: %v", err), Cause: err}
@@ -383,9 +384,11 @@ func listAllProfiles(ctx context.Context, in SessionListIn) (SessionListOut, err
 		}
 		instances, _, err := storage.LoadWithGroups()
 		if err != nil {
+			storage.Release()
 			continue
 		}
 		rows, _ := profileSessionRows(ctx, storage, name, instances, in, nil)
+		storage.Release()
 		ps := ProfileSessions{Profile: name, Sessions: rows}
 		out.Profiles = append(out.Profiles, ps)
 	}

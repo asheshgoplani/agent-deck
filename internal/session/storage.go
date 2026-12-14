@@ -541,6 +541,14 @@ func (s *Storage) GetDB() *statedb.StateDB {
 	return s.db
 }
 
+// Release closes a short-lived handle without forcing a TRUNCATE checkpoint
+// against a running owner. SQLite checkpoints on the last writer's close.
+func (s *Storage) Release() {
+	if s.db != nil {
+		_ = s.db.DB().Close()
+	}
+}
+
 // Close closes the underlying database connection.
 func (s *Storage) Close() error {
 	if s.db != nil {

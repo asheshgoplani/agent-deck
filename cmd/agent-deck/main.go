@@ -3496,6 +3496,7 @@ func handleList(profile string, args []string) {
 		fmt.Printf("Error: failed to initialize storage: %v\n", err)
 		exitCLI(1)
 	}
+	defer storage.Release()
 
 	instances, _, err := storage.LoadWithGroups()
 	if err != nil {
@@ -3848,6 +3849,7 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 			}
 			instances, _, err := storage.LoadWithGroups()
 			if err != nil {
+				storage.Release()
 				continue
 			}
 			if !includeSuperseded {
@@ -3858,6 +3860,7 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 				instances = session.FilterInstancesByArchive(instances, false)
 			}
 			if len(instances) == 0 {
+				storage.Release()
 				continue
 			}
 			if voiceState != nil {
@@ -3874,6 +3877,7 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 		}
 		for _, lp := range loaded {
 			rows, err := listProfileJSONRows(lp.storage, lp.name, lp.instances, lp.all, voiceState)
+			lp.storage.Release()
 			if err != nil {
 				fmt.Printf("Error: failed to format JSON output: %v\n", err)
 				exitCLI(1)
@@ -3898,6 +3902,7 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 			continue
 		}
 		instances, _, err := storage.LoadWithGroups()
+		storage.Release()
 		if err != nil {
 			continue
 		}
@@ -4000,6 +4005,7 @@ func handleRemove(profile string, args []string) {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
+	defer storage.Release()
 
 	// Use shared ResolveSession for consistent matching (ambiguity detection, min prefix length)
 	inst, errMsg, errCode := ResolveSession(identifier, instances)
@@ -4354,6 +4360,7 @@ func handleStatus(profile string, args []string) {
 		fmt.Printf("Error: failed to initialize storage: %v\n", err)
 		exitCLI(1)
 	}
+	defer storage.Release()
 
 	instances, _, err := storage.LoadWithGroups()
 	if err != nil {
