@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -764,12 +766,38 @@ func TestConductorClaudeSettings_RelativeDirIsAbsolutized(t *testing.T) {
 }
 
 // A conductor dir containing gitignore metacharacters gets no file allow
-// rules (they could match more than its data files); its deny rules are kept,
-// with the metacharacters backslash-escaped so they name the literal dir.
+// rules (they could match more than its data files). Its deny rules are kept,
+// with '?' in place of each metacharacter: '?' matches any one character, so
+// the deny still covers the literal dir (and at most a few siblings, which is
+// safe for a deny). Backslash escapes are not used: Claude Code un-escapes
+// "\\" itself and its matcher ignores "\?", so an escaped deny was dead.
+//
+// The want segments are the exact strings proven against Claude Code's own
+// rule validator, parser and bundled matcher (PR #3608 harness): each deny
+// matches <dir>/x.sh and <dir>/.claude/settings.json.
 func TestConductorClaudeSettings_GlobMetacharDir(t *testing.T) {
-	for _, name := range []string{"a*b", "a?b", "a[x]b", "a!b", `a\b`, "#a"} {
-		t.Run(name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), name)
+	base := t.TempDir() // test name has no metacharacters, so neither has base
+	cases := []struct{ name, seg string }{
+		{"a*b", "a?b"},
+		{"a**b", "a??b"},
+		{"a:*b", "a:?b"},
+		{"a?b", "a?b"},
+		{"a[x]b", "a?x?b"},
+		{"x]y", "x?y"},
+		{"a!b", "a?b"},
+		{"!a", "?a"},
+		{`a\b`, "a?b"},
+		{`ab\`, "ab?"},
+		{`a\(b`, "a??b"},
+		{"#a", "?a"},
+		{"a(b", "a?b"},
+		{"a)b", "a?b"},
+		{"a(b)c", "a?b?c"},
+		{"a()b", "a??b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(base, tc.name)
 			if err := writeConductorClaudeSettingsAt(dir, true); err != nil {
 				t.Fatalf("writeConductorClaudeSettingsAt: %v", err)
 			}
@@ -779,23 +807,122 @@ func TestConductorClaudeSettings_GlobMetacharDir(t *testing.T) {
 					t.Errorf("metacharacter dir %q got a file allow rule %q", dir, e)
 				}
 			}
-			var esc strings.Builder
-			c := canonRuleDir(dir)
-			for i, r := range c {
-				if strings.ContainsRune(`\*?[]!`, r) || (r == '#' && i > 0 && c[i-1] == '/') {
-					esc.WriteByte('\\')
-				}
-				esc.WriteRune(r)
+			p := canonRuleDir(base) + "/" + tc.seg
+			want := []string{
+				"Edit(" + p + "/.claude/**)",
+				"Edit(" + p + "/.mcp.json)",
+				"Edit(" + p + "/.envrc)",
+				"Edit(" + p + "/*.sh)",
 			}
-			for _, suffix := range []string{"/.claude/**)", "/.mcp.json)", "/.envrc)", "/*.sh)"} {
-				want := "Edit(" + esc.String() + suffix
-				if !permContains(perms.Deny, want) {
-					t.Errorf("deny is missing escaped rule %q\ndeny=%v", want, perms.Deny)
-				}
+			got := append([]string(nil), perms.Deny...)
+			sort.Strings(got)
+			sort.Strings(want)
+			if strings.Join(got, "\n") != strings.Join(want, "\n") {
+				t.Errorf("deny rules:\ngot  %q\nwant %q", perms.Deny, want)
 			}
-			if len(perms.Deny) != 4 {
-				t.Errorf("deny should hold exactly the 4 escaped rules, got %v", perms.Deny)
+			for _, rule := range perms.Deny {
+				for _, file := range []string{"x.sh", ".claude/settings.json", ".mcp.json", ".envrc"} {
+					target := filepath.Join(dir, file)
+					if strings.HasSuffix(rule, "/*.sh)") != (file == "x.sh") ||
+						strings.HasSuffix(rule, "/.claude/**)") != strings.HasPrefix(file, ".claude/") ||
+						strings.HasSuffix(rule, "/.mcp.json)") != (file == ".mcp.json") ||
+						strings.HasSuffix(rule, "/.envrc)") != (file == ".envrc") {
+						continue
+					}
+					if !denyRuleMatches(t, rule, target) {
+						t.Errorf("deny %q does not match the literal %q: a dead deny is a hole", rule, target)
+					}
+				}
 			}
 		})
+	}
+}
+
+// denyRuleMatches models how Claude Code applies an Edit(//abs) rule, for the
+// subset of gitignore syntax the conductor deny rules may use. It first
+// rejects anything outside that subset, so the model cannot be fooled:
+//   - parse: content between the first "(" and the last ")"; Claude Code
+//     then un-escapes \( \) and \\ (bundle 2.1.100, l$/zU5);
+//   - validate: balanced parens, and a '*' only at a path boundary ("/*.sh"
+//     or a trailing "/**"), else Claude Code drops the rule as invalid;
+//   - match: "//x" anchors at "/", a trailing "/**" means "anything below",
+//     '*' is [^/]*, '?' is [^/], everything else is literal.
+func denyRuleMatches(t *testing.T, rule, file string) bool {
+	t.Helper()
+	if strings.Count(rule, "(") != strings.Count(rule, ")") {
+		t.Errorf("rule %q has unbalanced parens; Claude Code rejects it", rule)
+		return false
+	}
+	if !strings.HasPrefix(rule, "Edit(") || !strings.HasSuffix(rule, ")") {
+		t.Fatalf("rule %q is not an Edit(...) rule", rule)
+	}
+	content := strings.TrimSuffix(strings.TrimPrefix(rule, "Edit("), ")")
+	content = strings.NewReplacer(`\(`, "(", `\)`, ")", `\\`, `\`).Replace(content)
+	if !strings.HasPrefix(content, "//") {
+		t.Errorf("rule %q is not in the //abs form", rule)
+		return false
+	}
+	body := strings.TrimPrefix(content, "/")
+	recursive := strings.HasSuffix(body, "/**")
+	body = strings.TrimSuffix(body, "/**")
+	dirPart, last := body[:strings.LastIndex(body, "/")], body[strings.LastIndex(body, "/")+1:]
+	if strings.ContainsAny(dirPart, `\*[]!()`) || strings.ContainsAny(last, `\[]!()`) ||
+		(strings.Contains(last, "*") && last != "*.sh") {
+		t.Errorf("rule %q uses syntax outside the proven subset", rule)
+		return false
+	}
+	var re strings.Builder
+	re.WriteString("(?s)^")
+	for _, r := range body {
+		switch r {
+		case '?':
+			re.WriteString("[^/]")
+		case '*':
+			re.WriteString("[^/]*")
+		default:
+			re.WriteString(regexp.QuoteMeta(string(r)))
+		}
+	}
+	if recursive {
+		re.WriteString("/.+")
+	}
+	re.WriteString("$")
+	return regexp.MustCompile(re.String()).MatchString(filepath.ToSlash(file))
+}
+
+// Before #3602 setup built rules as "//" + the configured dir, unresolved. A
+// relative [conductor].dir gave Edit(//rel/...) rules anchored at the
+// filesystem root. Setup now strips those too, so only the absolute rules
+// remain.
+func TestConductorClaudeSettings_UpgradeStripsRelativeDirLegacyRules(t *testing.T) {
+	base := t.TempDir()
+	t.Chdir(base)
+	abs := filepath.Join(base, "cd")
+	if err := os.MkdirAll(filepath.Join(abs, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var oldAllow, oldDeny []string
+	for _, tool := range []string{"Write", "Edit"} {
+		oldAllow = append(oldAllow, tool+"(//cd/*.md)", tool+"(//cd/state.json)", tool+"(//cd/task-log.md)")
+		oldDeny = append(oldDeny, tool+"(//cd/.claude/**)", tool+"(//cd/.mcp.json)", tool+"(//cd/.envrc)", tool+"(//cd/*.sh)")
+	}
+	seed, _ := json.Marshal(map[string]any{"permissions": map[string]any{"allow": oldAllow, "deny": oldDeny}})
+	if err := os.WriteFile(filepath.Join(abs, ".claude", "settings.json"), seed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConductorClaudeSettingsAt("cd", true); err != nil {
+		t.Fatalf("writeConductorClaudeSettingsAt: %v", err)
+	}
+	perms := loadConductorPerms(t, abs)
+	for _, list := range [][]string{perms.Allow, perms.Deny} {
+		for _, e := range list {
+			if strings.Contains(e, "(//cd/") {
+				t.Errorf("legacy relative-dir rule %q survived the upgrade", e)
+			}
+		}
+	}
+	c := canonRuleDir(abs)
+	if !permContains(perms.Allow, "Edit("+c+"/state.json)") || !permContains(perms.Deny, "Edit("+c+"/*.sh)") {
+		t.Errorf("absolute rules missing\nallow=%v\ndeny=%v", perms.Allow, perms.Deny)
 	}
 }
