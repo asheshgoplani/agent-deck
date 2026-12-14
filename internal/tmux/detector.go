@@ -104,10 +104,25 @@ func (d *PromptDetector) HasPrompt(content string) bool {
 // footer at the end of the pane: inline mode can leave old frames in view.
 // A bare '>' also appears in transcripts and onboarding menus.
 const (
-	antigravityComposerTop   = `(?m)^[ \t]*─{5,}[ \t]*\n`
-	antigravityComposerBody  = `[ \t]*>[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\n`
-	antigravityComposerBot   = `[ \t]*─{5,}[ \t]*\n`
-	antigravityComposerFrame = antigravityComposerTop + antigravityComposerBody + antigravityComposerBot + `[^\n]*`
+	antigravityComposerTop  = `(?m)^[ \t]*─{5,}[ \t]*\n`
+	antigravityComposerBody = `[ \t]*>[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\n`
+	antigravityComposerBot  = `[ \t]*─{5,}[ \t]*\n`
+	// When background tasks (subagents, timers, crons, shell commands) are
+	// active, Antigravity renders a ruled status drawer between the composer
+	// bottom rule and the footer ("? for shortcuts" / "esc to cancel"):
+	//   ────────────────
+	//   >
+	//   ────────────────
+	//     ● Agent(worker) · Gemini Pro  Generating · 10m
+	//     ● [02:03:29] cron (every 15 minutes) running
+	//   ────────────────
+	//   ? for shortcuts    ... · 1 subagent(s) · 1 task(s) · /tasks
+	// Require the first drawer row to start with a status glyph so a stale
+	// composer footer ("? for shortcuts" / "esc to cancel") followed by
+	// transcript text and a newer composer's top rule cannot be swallowed
+	// as a task drawer.
+	antigravityTaskDrawer    = `(?:[ \t]*[●○◉•✓✗⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏][^\n]*\n(?:[ \t]*[^─>\n][^\n]*\n){0,20}[ \t]*─{5,}[ \t]*\n)?`
+	antigravityComposerFrame = antigravityComposerTop + antigravityComposerBody + antigravityComposerBot + antigravityTaskDrawer + `[^\n]*`
 	// Allow a toast or extra status rows, but not enough lines for a newer
 	// composer to have replaced the matched one.
 	antigravityFooterEnd = `[^\n]*(?:\n[^\n]*){0,3}(?:\n[ \t]*)*\z`
@@ -124,8 +139,10 @@ const (
 	antigravityQueuedComposer = antigravityComposerTop +
 		`[ \t]*>[ \t\x{00a0}]*(?i:Press up to edit queued messages)[ \t\x{00a0}]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\n` +
 		antigravityComposerBot +
+		antigravityTaskDrawer +
 		`[^\n]*` + antigravityNoRuleFooterEnd
 	antigravityQueuedFooter = antigravityComposerTop + antigravityComposerBody + antigravityComposerBot +
+		antigravityTaskDrawer +
 		`(?:[ \t]*[^─\n][^\n]*\n|[ \t]*\n){0,3}[^\n]*(?i:\bPress up to edit queued messages\b)` +
 		antigravityNoRuleFooterEnd
 	antigravityQueuedBusy = `(?:` + antigravityQueuedComposer + `|` + antigravityQueuedFooter + `)`
