@@ -936,7 +936,8 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 		// readable title prefix always fit the narrowest card. The metadata line
 		// below shares this indent.
 		indentSteps := max(0, item.Level)
-		reserved := cellWidth(marker) + cellWidth(statusIcon) + 1 + cellWidth(toolPrefix) + embeddedCardTitleMin
+		titleWidth := min(embeddedCardTitleMin, cellWidth(rs.Title))
+		reserved := cellWidth(marker) + cellWidth(statusIcon) + 1 + cellWidth(toolPrefix) + titleWidth
 		if fits := max(0, listWidth-reserved) / 2; indentSteps > fits {
 			indentSteps = fits
 		}

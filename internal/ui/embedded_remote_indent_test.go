@@ -168,3 +168,24 @@ func TestEmbeddedRemoteDeepGroupKeepsTitleInNarrowCard(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedRemoteShortTitleKeepsFullDepth(t *testing.T) {
+	setIsolatedAgentDeckDir(t)
+	for _, title := range []string{"a", "界"} {
+		t.Run(title, func(t *testing.T) {
+			home := NewHome()
+			home.embeddedLayout = true
+			home.sidebarDensity = session.SidebarDensityMinimal
+			home.remoteFetchedAt = map[string]time.Time{"dev": time.Now()}
+			item := session.Item{Type: session.ItemTypeRemoteSession, RemoteName: "dev", Level: 10,
+				RemoteSession: &session.RemoteSessionInfo{ID: "short", Title: title, Tool: "pi", Status: "waiting"}}
+			var b strings.Builder
+			home.renderRemoteSessionItemAtWidth(&b, item, false, 28)
+			line := strings.TrimSuffix(ansi.Strip(b.String()), "\n")
+			glyph := strings.Index(line, "◐")
+			if glyph < 0 || cellWidth(line[:glyph]) != 22 || !strings.Contains(line, title) {
+				t.Fatalf("short title should fit at full depth: %q", line)
+			}
+		})
+	}
+}
