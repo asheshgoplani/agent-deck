@@ -91,6 +91,16 @@ type Recoverer struct {
 	// clean-exit record can land after the assessment. Such a session is
 	// skipped without consuming an attempt. nil disables the re-check.
 	CleanExit func(*session.Instance) bool
+	// ExitVerdict reads how a down session's process ended
+	// (session.TerminalExitVerdict). Claude publishes SessionEnd in the
+	// background, so a session the user just quit can still have no record
+	// when the sweep reaches it: an unresolved Claude exit is waited for, up
+	// to ExitGrace for the whole sweep, until its record lands. A crash with
+	// a record is restarted at once; one that never writes a record is
+	// restarted when the grace runs out. nil disables the wait.
+	ExitVerdict func(*session.Instance) session.ExitVerdict
+	// ExitGrace bounds that wait, summed over the sweep.
+	ExitGrace time.Duration
 	// Verify proves (or fails to prove) that a restarted session booted.
 	Verify func(*session.Instance) VerifyReport
 	// Persist durably records the sessions a boot mutated. It is called with a
@@ -149,6 +159,8 @@ func NewRecoverer() *Recoverer {
 			return !tmux.HasSessionOnSocket(inst.TmuxSocketName, TmuxName(inst))
 		},
 		CleanExit:    (*session.Instance).HookRecordsCleanExit,
+		ExitVerdict:  (*session.Instance).ExitVerdict,
+		ExitGrace:    DefaultExitGrace,
 		Verify:       v.Verify,
 		Sleep:        time.Sleep,
 		Rand:         defaultJitterSource,
@@ -191,6 +203,7 @@ func (r *Recoverer) Recover(as Assessment) Summary {
 	consecutiveFailures := 0
 	consecutiveDeadBoots := 0
 	attempts := 0
+	exitGraceLeft := r.ExitGrace
 
 	for i, c := range as.Candidates {
 		res := Result{ID: c.ID(), Title: c.Title(), Status: c.Status}
@@ -264,7 +277,17 @@ func (r *Recoverer) Recover(as Assessment) Summary {
 			r.logf("fleet_recover_skipped_recovered_itself", c)
 			continue
 		}
-		if r.CleanExit != nil && r.CleanExit(c.Instance) {
+		quit, waited := r.quitByUser(c.Instance, &exitGraceLeft)
+		if !quit && waited && r.StillDown != nil && !r.StillDown(c.Instance) {
+			// It came back while the sweep waited for its exit record.
+			res.Outcome = OutcomeSkipped
+			res.Reason = "came back on its own before the sweep reached it"
+			sum.Skipped++
+			sum.Results = append(sum.Results, res)
+			r.logf("fleet_recover_skipped_recovered_itself", c)
+			continue
+		}
+		if quit {
 			res.Outcome = OutcomeSkipped
 			res.Reason = "user quit it (clean exit) before the sweep reached it"
 			sum.Skipped++
@@ -489,4 +512,32 @@ func (r *Recoverer) logHalt(reason string) {
 		return
 	}
 	r.Log.Warn("fleet_recover_halted", slog.String("reason", reason))
+}
+
+// exitGracePoll is how often an unresolved exit is read again.
+const exitGracePoll = 100 * time.Millisecond
+
+// quitByUser reports, right before a restart, whether the user quit the
+// session on purpose (issue #3603), and whether it waited to find out. A
+// Claude session whose exit is still unresolved (no record of this launch's
+// end yet) is waited for first, out of the sweep's remaining grace: its
+// SessionEnd may still be on its way. After a wait the caller checks
+// liveness again.
+func (r *Recoverer) quitByUser(inst *session.Instance, graceLeft *time.Duration) (quit, waited bool) {
+	if r.CleanExit == nil {
+		return false, false
+	}
+	if r.CleanExit(inst) {
+		return true, false
+	}
+	if r.ExitVerdict == nil || !session.IsClaudeCompatible(inst.Tool) {
+		return false, false
+	}
+	for *graceLeft > 0 && r.ExitVerdict(inst) == session.ExitUnresolved {
+		step := min(exitGracePoll, *graceLeft)
+		r.sleep(step)
+		*graceLeft -= step
+		waited = true
+	}
+	return waited && r.CleanExit(inst), waited
 }

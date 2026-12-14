@@ -98,7 +98,26 @@ SessionEnd payloads go through the same reason mapping (see below).
 - `dead`: the session ended. A closed pane after it reads error.
 - `exited`: the user quit (`/exit`, `logout`). The closed pane reads stopped.
   Only an exit from the current launch counts: an exit left over from an
-  earlier run does not turn a later crash into stopped.
+  earlier run does not turn a later crash into stopped. Each Claude launch
+  gets a random token, stored in `hooks/<id>.launch` before the process starts
+  and passed to it as `AGENTDECK_LAUNCH_TOKEN`; the hook handler copies it
+  into the record as `launch_token`. An exit whose token is not the current
+  one, or that has none while the launch has one, is not a clean exit. A
+  session launched by an agent-deck that predates the token reads error after
+  `/exit`, as before this change, until its next start.
+- A known exit code decides first and is final: a pane kept by
+  `remain-on-exit` (sandbox sessions) that exited nonzero reads error, also
+  after a `/clear` or `/resume`, whatever the hook says. The code is kept for
+  the launch in `hooks/<id>.exitcode`, so it still counts after tmux drops
+  the pane and in other processes (web, CLI, fleet).
+
+Claude runs SessionEnd in the background, so its record can land after the
+pane is gone. The record still counts when it lands later (the TUI, the
+transition daemon, the CLI and web GET read the hook file), the attach return
+never removes it (the keep-or-remove decision is made under the hook
+handler's lock), and `fleet recover` waits up to 5 seconds in all for a Claude
+session whose end has no record yet before restarting it. A crash with a
+record is restarted at once.
 
 The hook file (`hooks/<id>.json` in the agent-deck data directory) keeps a
 status that older agent-deck versions already read, plus an optional

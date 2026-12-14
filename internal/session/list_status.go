@@ -116,8 +116,8 @@ func (i *Instance) classifyAbsentError(sess *tmux.Session) {
 		i.Status = StatusIdle
 		return
 	}
-	exitCode, haveExitCode := 0, false
-	if path := i.trackedCommandExitReceiptPath(); path != "" {
+	exitCode, haveExitCode := launchExitEvidence(i.ID, i.Tool, 0, false)
+	if path := i.trackedCommandExitReceiptPath(); path != "" && !haveExitCode {
 		exitCode, haveExitCode = readCommandExitReceipt(path)
 	}
 	status, substate := classifyTerminatedPane(exitCode, haveExitCode, i.Tool, i.terminatedPaneHookStatusLocked(nil))

@@ -2355,11 +2355,11 @@ func (h *Home) refreshAttachedSessionStatus(sessionID string) {
 	// (pi only at turn boundaries), so wiping their hook here dropped them to
 	// pane heuristics on every attach/detach until the next hook event.
 	// A clean /exit typed in the attached pane (#3603) is the exception: its
-	// record is what tells the closed pane apart from a crash.
-	if tool := inst.GetToolThreadSafe(); (session.IsClaudeCompatible(tool) || session.IsCodexCompatible(tool)) &&
-		!inst.HookRecordsCleanExit() {
-		inst.ClearHookStatus()
-		if h.hookWatcher != nil {
+	// record is what tells the closed pane apart from a crash. Its background
+	// SessionEnd can land at any moment, so the keep-or-remove decision is
+	// made under the hook handler's lock (ClearHookStatusUnlessCleanExit).
+	if tool := inst.GetToolThreadSafe(); session.IsClaudeCompatible(tool) || session.IsCodexCompatible(tool) {
+		if !inst.ClearHookStatusUnlessCleanExit() && h.hookWatcher != nil {
 			h.hookWatcher.ClearHookStatus(inst.ID)
 		}
 	}

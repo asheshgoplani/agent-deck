@@ -268,6 +268,10 @@ type HookStatus struct {
 	HookGeneration           string
 	Sequence                 uint64
 	codexCompletionConsumed  bool
+	// LaunchToken is the launch token of the process that wrote the record
+	// (launch_token, issue #3603; see launch_token.go). Empty when the
+	// writer had none.
+	LaunchToken string
 	// PiSettleTurnID, PiSettleSessionID and PiSettledAt are a pi run's identity,
 	// merged into the status file by the run's agent_settled without a status
 	// edge. The next turn_start rebuilds the file and erases them.
@@ -682,6 +686,7 @@ func (w *StatusFileWatcher) scanDirEntriesInto(out map[string]*HookStatus, dir s
 			PiOrphanRuns             []PiOrphanRun `json:"pi_orphan_runs"`
 			ReceivedAtNS             int64         `json:"received_at_ns"`
 			ExitDisposition          string        `json:"exit_disposition"`
+			LaunchToken              string        `json:"launch_token"`
 		}
 		if uerr := json.Unmarshal(data, &raw); uerr != nil {
 			continue
@@ -707,6 +712,7 @@ func (w *StatusFileWatcher) scanDirEntriesInto(out map[string]*HookStatus, dir s
 			CodexStartedSequence:     raw.CodexStartedSequence,
 			CodexCompletedSequence:   raw.CodexCompletedSequence,
 			HookGeneration:           raw.HookGeneration,
+			LaunchToken:              raw.LaunchToken,
 			Sequence:                 raw.Sequence,
 			PiSettleTurnID:           raw.PiSettleTurnID,
 			PiSettleSessionID:        raw.PiSettleSessionID,
@@ -884,6 +890,7 @@ func (w *StatusFileWatcher) processFile(filePath string) {
 		PiOrphanRuns             []PiOrphanRun `json:"pi_orphan_runs"`
 		ReceivedAtNS             int64         `json:"received_at_ns"`
 		ExitDisposition          string        `json:"exit_disposition"`
+		LaunchToken              string        `json:"launch_token"`
 	}
 	if err := json.Unmarshal(data, &status); err != nil {
 		hookLog.Warn("hook_file_corrupt",
@@ -916,6 +923,7 @@ func (w *StatusFileWatcher) processFile(filePath string) {
 		CodexStartedSequence:     status.CodexStartedSequence,
 		CodexCompletedSequence:   status.CodexCompletedSequence,
 		HookGeneration:           status.HookGeneration,
+		LaunchToken:              status.LaunchToken,
 		Sequence:                 status.Sequence,
 		PiSettleTurnID:           status.PiSettleTurnID,
 		PiSettleSessionID:        status.PiSettleSessionID,

@@ -1861,6 +1861,14 @@ func readHookTurnSeq(instanceID string) uint64 {
 	return seq
 }
 
+// ReadHookStatusFile is the canonical reader of an instance's hook file:
+// no-follow and size-bounded, with the launch-generation checks applied, so a
+// record from another generation reads as none. For readers outside this
+// package (the web overlay, issue #3603).
+func ReadHookStatusFile(instanceID string) *HookStatus {
+	return readHookStatusFile(instanceID)
+}
+
 func readHookStatusFile(instanceID string) *HookStatus {
 	if strings.TrimSpace(instanceID) == "" {
 		return nil
@@ -1901,6 +1909,7 @@ func readHookStatusFile(instanceID string) *HookStatus {
 		ReceivedAtNS             int64         `json:"received_at_ns"`
 		TurnSeq                  uint64        `json:"turn_seq"`
 		ExitDisposition          string        `json:"exit_disposition"`
+		LaunchToken              string        `json:"launch_token"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil
@@ -1934,6 +1943,7 @@ func readHookStatusFile(instanceID string) *HookStatus {
 		CodexCompletedSequence:   raw.CodexCompletedSequence,
 		HookGeneration:           raw.HookGeneration,
 		Sequence:                 raw.Sequence,
+		LaunchToken:              raw.LaunchToken,
 		PiSettleTurnID:           raw.PiSettleTurnID,
 		PiSettleSessionID:        raw.PiSettleSessionID,
 		PiSettledAt:              raw.PiSettledAt,

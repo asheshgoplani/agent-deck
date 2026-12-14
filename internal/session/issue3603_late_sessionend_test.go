@@ -21,6 +21,13 @@ func cleanExitRecord(at time.Time) string {
 		at.Unix(), at.UnixNano())
 }
 
+// cleanExitRecordOf is cleanExitRecord written by a process launched with
+// token (AGENTDECK_LAUNCH_TOKEN).
+func cleanExitRecordOf(at time.Time, token string) string {
+	return fmt.Sprintf(`{"status":"waiting","exit_disposition":"exited","event":"SessionEnd","ts":%d,"received_at_ns":%d,"launch_token":%q}`,
+		at.Unix(), at.UnixNano(), token)
+}
+
 // absentClaudeRow is a Claude row whose tmux session the (seeded, empty)
 // listing lacks, so UpdateStatus judges it without forking tmux.
 func absentClaudeRow(t *testing.T, id string, status Status) *Instance {
@@ -168,31 +175,49 @@ func TestIssue3603_CrashAfterClearOrResumeIsError(t *testing.T) {
 	})
 }
 
-// A restart that begins in the same wall-clock second as the previous
-// process's /exit: the record's nanosecond receipt time tells the two apart.
-// Only a record received after the newest spawn began is this process's
-// clean exit; an earlier one, or a same-second one with no receipt time, is
-// not proof, and the new process's death stays error.
-func TestIssue3603_SameSecondSpawnBindsCleanExitToLaunch(t *testing.T) {
-	sec := time.Now().Add(-30 * time.Second).Truncate(time.Second)
-	began := sec.Add(800 * time.Millisecond)
+// Review round 2 (finding 3): Claude runs SessionEnd in the background, so
+// the handler of a quit process can start after the next launch began, and
+// no timestamp says which process quit. Each launch gets a token
+// (AGENTDECK_LAUNCH_TOKEN, stored in hooks/<id>.launch before the spawn); a
+// clean exit is the current launch's only when it carries that token. The
+// new process's crash stays error for every other record.
+func TestIssue3603_CleanExitBoundToLaunchToken(t *testing.T) {
+	now := time.Now()
 	for _, tc := range []struct {
 		name string
-		body string
-		want Status
+		// setup prepares the launch state and returns the record's token.
+		setup func(id string) string
+		body  func(token string) string
+		want  Status
 	}{
-		{"received after the spawn began", cleanExitRecord(sec.Add(900 * time.Millisecond)), StatusStopped},
-		{"received 600ms before the spawn, same second", cleanExitRecord(sec.Add(200 * time.Millisecond)), StatusError},
-		{"same second, no receipt time", fmt.Sprintf(
-			`{"status":"waiting","exit_disposition":"exited","event":"SessionEnd","ts":%d}`, sec.Unix()), StatusError},
-		{"later second, no receipt time", fmt.Sprintf(
-			`{"status":"waiting","exit_disposition":"exited","event":"SessionEnd","ts":%d}`, sec.Unix()+1), StatusStopped},
+		{"current launch's exit", func(id string) string {
+			return issueLaunchToken(id)
+		}, func(tok string) string { return cleanExitRecordOf(now, tok) }, StatusStopped},
+		{"previous launch's exit received after the new spawn", func(id string) string {
+			old := issueLaunchToken(id)
+			issueLaunchToken(id)
+			MarkInstanceSpawnedForTest(id, now.Add(-time.Second))
+			return old
+		}, func(tok string) string { return cleanExitRecordOf(now, tok) }, StatusError},
+		{"exit without a token, launch has one", func(id string) string {
+			issueLaunchToken(id)
+			return ""
+		}, func(tok string) string { return cleanExitRecord(now) }, StatusError},
+		{"exit without a token, spawned before tokens", func(id string) string {
+			MarkInstanceSpawnedForTest(id, now.Add(-time.Second))
+			return ""
+		}, func(tok string) string { return cleanExitRecord(now) }, StatusError},
+		{"exit without a token, never spawned", func(id string) string {
+			return ""
+		}, func(tok string) string { return cleanExitRecord(now) }, StatusStopped},
+		{"token, but no launch stored", func(id string) string {
+			return strings.Repeat("ab", launchTokenLen/2)
+		}, func(tok string) string { return cleanExitRecordOf(now, tok) }, StatusError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolatedHomeDir(t)
-			id := "issue3603-samesec-" + strings.NewReplacer(" ", "-", ",", "").Replace(tc.name)
-			MarkInstanceSpawnedForTest(id, began)
-			writeHookFileForTest(t, id, tc.body)
+			id := "issue3603-launch-" + strings.NewReplacer(" ", "-", ",", "", "'", "").Replace(tc.name)
+			writeHookFileForTest(t, id, tc.body(tc.setup(id)))
 			i := &Instance{ID: id, Tool: "claude", Status: StatusRunning}
 			i.mu.Lock()
 			i.applyTerminatedPaneStatus()

@@ -334,6 +334,16 @@ func defaultLoadHookStatuses() map[string]*session.HookStatus {
 		if parsed.ReceivedAtNS > 0 {
 			hooksByInstance[instanceID].ReceivedAt = time.Unix(0, parsed.ReceivedAtNS)
 		}
+		// A clean exit decides through the shared terminal verdict, which
+		// needs the record's launch: take it from the canonical reader, with
+		// its generation checks (issue #3603). A refused record is none.
+		if hooksByInstance[instanceID].Status == session.HookStatusExited {
+			if canonical := session.ReadHookStatusFile(instanceID); canonical != nil {
+				hooksByInstance[instanceID] = canonical
+			} else {
+				delete(hooksByInstance, instanceID)
+			}
+		}
 	}
 
 	return hooksByInstance

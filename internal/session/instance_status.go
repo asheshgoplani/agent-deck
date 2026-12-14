@@ -334,6 +334,7 @@ func (i *Instance) terminatedPaneStatusFor(pass *StatusUpdatePass) Status {
 	if i.tmuxSession != nil {
 		exitCode, haveExitCode = i.tmuxSession.PaneDeadExitStatus()
 	}
+	exitCode, haveExitCode = launchExitEvidence(i.ID, i.Tool, exitCode, haveExitCode)
 	if !haveExitCode {
 		exitCode, haveExitCode = i.trackedCommandExitReceipt()
 	}
@@ -350,7 +351,7 @@ func (i *Instance) terminatedPaneStatusFor(pass *StatusUpdatePass) Status {
 // listing already proved gone (no pane left to hold an exit status). pass
 // answers the tool checks from its config (nil: read per call).
 func (i *Instance) applyTerminatedPaneStatusOf(pass *StatusUpdatePass, tmuxSession *tmux.Session) {
-	tool := i.Tool
+	tool, instanceID := i.Tool, i.ID
 	receiptPath := i.trackedCommandExitReceiptPath()
 	paneDeadExitStatus := i.paneDeadExitStatusForTest
 	hookStatus := i.terminatedPaneHookStatusLocked(pass)
@@ -363,6 +364,7 @@ func (i *Instance) applyTerminatedPaneStatusOf(pass *StatusUpdatePass, tmuxSessi
 		}
 		exitCode, haveExitCode = paneDeadExitStatus()
 	}
+	exitCode, haveExitCode = launchExitEvidence(instanceID, tool, exitCode, haveExitCode)
 	if !haveExitCode && receiptPath != "" {
 		exitCode, haveExitCode = readCommandExitReceipt(receiptPath)
 	}
@@ -417,48 +419,73 @@ func (i *Instance) ExitCode() *int {
 	return &code
 }
 
+// launchExitEvidence carries a Claude launch's dead-pane exit code across
+// processes and past tmux dropping the pane (issue #3603): a code tmux
+// reported is kept for the launch (recordLaunchExitCode), and with none
+// reported the kept one is used. Other tools are unchanged.
+func launchExitEvidence(instanceID, tool string, exitCode int, haveExitCode bool) (int, bool) {
+	if !IsClaudeCompatible(tool) {
+		return exitCode, haveExitCode
+	}
+	if haveExitCode {
+		recordLaunchExitCode(instanceID, exitCode)
+		return exitCode, true
+	}
+	return launchExitCode(instanceID)
+}
+
+// ErrorFromExitCode reports whether the session reads error from its dead
+// pane's known exit code, a verdict no hook record reopens (issue #3603).
+// Published to the web overlay, which can no longer read the code once tmux
+// has dropped the pane.
+func (i *Instance) ErrorFromExitCode() bool {
+	if i == nil {
+		return false
+	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.Status == StatusError && i.terminatedPaneHadExitCode
+}
+
 // terminatedPaneHookStatusLocked is the hook status a dead pane is judged by
-// (i.mu held). It reads the hook file at the decision itself, so a clean-exit
+// (i.mu held). It reads the hook file at the decision itself, so an end
 // record the watcher has not delivered (the TUI after an attach, the daemon,
 // the CLI) still counts, and it sets aside evidence that is not about this
 // process's end (issue #3603):
+//   - the newer of the in-memory record and an end record on disk (dead,
+//     exited or a conversation switch) decides: a crash written after an
+//     older cached clean exit is a crash.
 //   - "exited" (the user quit) counts only when it is the current launch's
 //     (exitedRecordFromCurrentLaunch); otherwise it is no evidence either way.
 //   - a SessionEnd of /clear or /resume (HookConversationSwitch) ended the
 //     conversation, not the process: a pane gone after it is judged like one
 //     gone after "dead".
-//
-// The file is adopted only when it holds one of those SessionEnd records and
-// is not older than the record in memory; any other record keeps the existing
-// in-memory evidence.
 func (i *Instance) terminatedPaneHookStatusLocked(pass *StatusUpdatePass) string {
-	status, event, at := i.hookStatus, i.hookEvent, i.hookLastUpdate
-	var receivedAt time.Time
-	generation := ""
-	if hs := i.sessionEndRecordOnDiskLocked(pass); hs != nil && !hs.UpdatedAt.Before(at) {
-		status, event, at, receivedAt, generation = hs.Status, hs.Event, hs.UpdatedAt, hs.ReceivedAt, hs.HookGeneration
+	hs := &HookStatus{Status: i.hookStatus, Event: i.hookEvent, UpdatedAt: i.hookLastUpdate}
+	if disk := i.endRecordOnDiskLocked(pass); disk != nil && !disk.UpdatedAt.Before(hs.UpdatedAt) {
+		hs = disk
 	}
 	switch {
-	case status == HookStatusExited:
-		if !exitedRecordFromCurrentLaunch(i.ID, generation, receivedAt, at) {
+	case hs.Status == HookStatusExited:
+		if !HookCleanExitOfCurrentLaunch(i.ID, hs) {
 			return ""
 		}
-	case HookConversationSwitch(status, event):
+	case HookConversationSwitch(hs.Status, hs.Event):
 		return "dead"
 	}
-	return status
+	return hs.Status
 }
 
-// sessionEndRecordOnDiskLocked is the instance's hook file when it holds a
-// SessionEnd record this issue's rules read (exited, or a conversation
+// endRecordOnDiskLocked is the instance's hook file when it holds a record
+// that ends a process or a conversation (dead, exited, or a conversation
 // switch), else nil (i.mu held). A Codex record from a foreign thread is not
 // this pane's.
-func (i *Instance) sessionEndRecordOnDiskLocked(pass *StatusUpdatePass) *HookStatus {
+func (i *Instance) endRecordOnDiskLocked(pass *StatusUpdatePass) *HookStatus {
 	if i.ID == "" || !pass.HookStatusTool(i.Tool) {
 		return nil
 	}
 	hs := readHookStatusForPass(i.ID)
-	if hs == nil || (hs.Status != HookStatusExited && !HookConversationSwitch(hs.Status, hs.Event)) {
+	if hs == nil || (hs.Status != "dead" && hs.Status != HookStatusExited && !HookConversationSwitch(hs.Status, hs.Event)) {
 		return nil
 	}
 	if pass.IsCodexCompatible(i.Tool) && i.codexHookFromForeignThread(hs) {
@@ -469,37 +496,94 @@ func (i *Instance) sessionEndRecordOnDiskLocked(pass *StatusUpdatePass) *HookSta
 
 // exitedRecordFromCurrentLaunch reports whether a clean-exit record belongs
 // to the instance's current launch, so a previous process's /exit cannot
-// turn a later crash into stopped (issue #3603):
-//   - a launch generation on the record: the readers already refuse a record
+// turn a later crash into stopped (issue #3603). Claude runs SessionEnd in
+// the background: the handler of a quit process can start after the next
+// launch began, so no timestamp says which process quit. The record's
+// launch says it:
+//   - a hook generation on the record: the readers already refuse a record
 //     from another generation, so it is this launch's.
-//   - else the record's nanosecond receipt time against the newest spawn's
-//     start (spawnBeganAt): from before it, it is the previous process's.
-//   - a record with no receipt time is dated to the second: only one from a
-//     later second than the spawn's start counts. One from the same second is
-//     ambiguous, and ambiguous evidence is not a confirmed clean exit.
-//
-// No spawn stamp: there is no newer spawn to be confused with.
-func exitedRecordFromCurrentLaunch(instanceID, generation string, receivedAt, updatedAt time.Time) bool {
-	if generation != "" {
+//   - else its launch token (launch_token.go) must be the instance's current
+//     one.
+//   - no current token stored: the launch predates tokens. Without a spawn
+//     stamp either there is no other launch to be confused with; with one,
+//     ownership cannot be established, and ambiguous evidence is not a
+//     confirmed clean exit.
+func exitedRecordFromCurrentLaunch(instanceID string, hs *HookStatus) bool {
+	if hs.HookGeneration != "" {
 		return true
 	}
-	began, ok := spawnBeganAt(instanceID)
-	if !ok {
-		return true
+	if current, ok := currentLaunchToken(instanceID); ok {
+		return hs.LaunchToken == current
 	}
-	if !receivedAt.IsZero() {
-		return !receivedAt.Before(began)
+	if hs.LaunchToken != "" {
+		return false
 	}
-	return !updatedAt.IsZero() && updatedAt.Unix() > began.Unix()
+	_, spawned := spawnBeganAt(instanceID)
+	return !spawned
 }
 
 // HookCleanExitOfCurrentLaunch reports whether hs is the user's clean exit
 // ("exited", issue #3603) of the instance's current launch
-// (exitedRecordFromCurrentLaunch). For readers outside this package that hold
-// a decoded record, such as the web overlay.
+// (exitedRecordFromCurrentLaunch).
 func HookCleanExitOfCurrentLaunch(instanceID string, hs *HookStatus) bool {
 	return hs != nil && hs.Status == HookStatusExited && instanceID != "" &&
-		exitedRecordFromCurrentLaunch(instanceID, hs.HookGeneration, hs.ReceivedAt, hs.UpdatedAt)
+		exitedRecordFromCurrentLaunch(instanceID, hs)
+}
+
+// ExitVerdict is how an agent process that is no longer running ended, as
+// far as the evidence goes (TerminalExitVerdict).
+type ExitVerdict int
+
+const (
+	// ExitUnresolved: no exit code and no end record of this launch yet.
+	// Claude's SessionEnd runs in the background, so its record may still
+	// be on its way.
+	ExitUnresolved ExitVerdict = iota
+	// ExitClean: exit code 0, or the user quit this launch (issue #3603).
+	ExitClean
+	// ExitCrash: a nonzero exit code, or a dead / conversation-switch record
+	// of this launch's process.
+	ExitCrash
+)
+
+// TerminalExitVerdict is the one reading of an ended process's evidence that
+// every surface shares (TUI, daemon and CLI through the dead-pane classifier,
+// fleet recovery, web GET): a known exit code first, and it is final; then
+// the hook record, taken only when it is the current launch's. hs is the
+// record from the canonical reader (generation checks applied).
+func TerminalExitVerdict(instanceID string, hs *HookStatus, exitCode int, haveExitCode bool) ExitVerdict {
+	if !haveExitCode {
+		exitCode, haveExitCode = launchExitCode(instanceID)
+	}
+	if haveExitCode {
+		if exitCode == 0 {
+			return ExitClean
+		}
+		return ExitCrash
+	}
+	if hs == nil {
+		return ExitUnresolved
+	}
+	switch {
+	case hs.Status == HookStatusExited:
+		if HookCleanExitOfCurrentLaunch(instanceID, hs) {
+			return ExitClean
+		}
+	case hs.Status == "dead" || HookConversationSwitch(hs.Status, hs.Event):
+		if !HookDeadNotOwnProcess(instanceID, "dead", hs.UpdatedAt) {
+			return ExitCrash
+		}
+	}
+	return ExitUnresolved
+}
+
+// ExitVerdict is TerminalExitVerdict for a session whose tmux session is
+// gone (no exit code left to read), from its hook file on disk.
+func (i *Instance) ExitVerdict() ExitVerdict {
+	if i == nil || i.ID == "" {
+		return ExitUnresolved
+	}
+	return TerminalExitVerdict(i.ID, readHookStatusFile(i.ID), 0, false)
 }
 
 // lateCleanExitOnDiskLocked reports whether a dead pane judged error may be
@@ -511,8 +595,7 @@ func (i *Instance) lateCleanExitOnDiskLocked(pass *StatusUpdatePass) bool {
 	if i.Status != StatusError || i.terminatedPaneHadExitCode {
 		return false
 	}
-	hs := i.sessionEndRecordOnDiskLocked(pass)
-	return HookCleanExitOfCurrentLaunch(i.ID, hs)
+	return HookCleanExitOfCurrentLaunch(i.ID, i.endRecordOnDiskLocked(pass))
 }
 
 // ReopenErrorForLateCleanExit lets a clean-exit record that arrives after its

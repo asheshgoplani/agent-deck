@@ -2809,6 +2809,30 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// (sessionstatus.Derive); the #2853 case is already cleared above.
 	deadFromRestartedAway := HookDeadNotOwnProcess(i.ID, i.hookStatus, i.hookLastUpdate)
 
+	// Issue #3603: a /clear or /resume SessionEnd says the process meant to
+	// go on, not that it did. A pane kept by remain-on-exit (sandbox
+	// sessions) still exists after the process died, so the waiting fast
+	// path below would hide the crash: a dead pane is judged first, by its
+	// exit code. The probe runs only while such a record is the newest.
+	if pass.HookStatusTool(i.Tool) && HookConversationSwitch(i.hookStatus, i.hookEvent) && i.tmuxSession != nil {
+		sess, stopRevision := i.tmuxSession, i.stopRevision
+		hookStatus, hookEvent, hookAt := i.hookStatus, i.hookEvent, i.hookLastUpdate
+		i.mu.Unlock()
+		dead := sess.IsPaneDead()
+		i.mu.Lock()
+		// A stop, a restart or a newer hook record while the lock was
+		// dropped: this sample is not about the current process.
+		if i.Status == StatusStopped || i.tmuxSession != sess || i.stopRevision != stopRevision ||
+			i.hookStatus != hookStatus || i.hookEvent != hookEvent || !i.hookLastUpdate.Equal(hookAt) {
+			return nil
+		}
+		if dead {
+			i.applyTerminatedPaneStatusOf(pass, sess)
+			i.refreshAuthHoldOnDeathLocked()
+			return nil
+		}
+	}
+
 	// HOOK FAST PATH: hook-based status for tools that emit lifecycle events.
 	// Freshness is tool- and state-specific (e.g. Codex running vs waiting).
 	// When this path is stale/missing, control naturally falls through to tmux
@@ -3111,6 +3135,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	if status != "inactive" {
 		i.terminatedPaneSubstate = SubstateNone
 		i.terminatedPaneExitCode = nil
+		i.terminatedPaneHadExitCode = false
 	}
 	switch status {
 	case "active":

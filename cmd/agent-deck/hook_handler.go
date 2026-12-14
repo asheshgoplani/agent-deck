@@ -300,7 +300,11 @@ type hookStatusFile struct {
 	CodexStartedSequence     uint64 `json:"codex_started_sequence,omitempty"`
 	CodexCompletedSequence   uint64 `json:"codex_completed_sequence,omitempty"`
 	HookGeneration           string `json:"hook_generation,omitempty"`
-	Sequence                 uint64 `json:"sequence,omitempty"`
+	// LaunchToken is the AGENTDECK_LAUNCH_TOKEN of the process whose hook
+	// wrote the record (issue #3603, session.LaunchTokenEnv): it ties a
+	// clean exit to that launch.
+	LaunchToken string `json:"launch_token,omitempty"`
+	Sequence    uint64 `json:"sequence,omitempty"`
 	// TurnSeq counts the instance's turn edges (UserPromptSubmit and Stop),
 	// one per edge, for the life of the hook file (#3012). Every write carries
 	// it forward under the status lock, so a /clear, a compaction or a new
@@ -1112,6 +1116,9 @@ func writeHookStatusFile(instanceID string, statusFile hookStatusFile, mutateAnc
 func writeHookStatusFileLocked(instanceID string, statusFile hookStatusFile, mutateAnchor, held bool) bool {
 	hooksDir := getHooksDir()
 	generation := strings.TrimSpace(os.Getenv("AGENTDECK_HOOK_GENERATION"))
+	if token := strings.TrimSpace(os.Getenv(session.LaunchTokenEnv)); session.ValidLaunchToken(token) {
+		statusFile.LaunchToken = token
+	}
 	// Every write takes the status lock: turn_seq is read from the previous
 	// file and written back, so an unlocked write could lose an increment.
 	if !held {

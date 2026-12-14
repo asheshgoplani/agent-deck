@@ -308,6 +308,11 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	// missing. See spawn_path.go.
 	cmd = i.wrapSpawnPath(cmd)
 
+	// The launch token (issue #3603) binds this launch's clean-exit hook
+	// record to it: minted here for every start and restart path, stored
+	// below once the command is built.
+	cmd, launchToken := i.withLaunchToken(cmd)
+
 	// Launch-shell wrap SECOND, before user wrapper, so the interactive shell
 	// loads its startup files and then executes the complete command (with
 	// exit-to-shell suffix if enabled). This ensures env vars from ~/.zshrc,
@@ -375,6 +380,9 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	// naturally suspends the process and the user can `fg` to resume.
 	if wrapped != "" && i.IsSandboxed() {
 		wrapped = wrapIgnoreSuspend(wrapped)
+	}
+	if IsClaudeCompatible(i.Tool) {
+		storeLaunchToken(i.ID, launchToken)
 	}
 	return wrapped, containerName, nil
 }
