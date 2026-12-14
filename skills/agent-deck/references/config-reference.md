@@ -222,6 +222,8 @@ agent-deck hooks status -p clientx
 
 ## Per-group / per-conductor Claude overrides
 
+Run `agent-deck doctor` after a rename. It warns when a `[conductors.<name>]` or `[groups."<path>"]` section, including a subsection such as `.claude`, matches nothing in any local profile. Use the conductor name and the full, case-sensitive group path. A parent such as `work` matches `work/api`, and `create = true` declares a group even before it is stored. The check never opens `env_file` targets. Use `agent-deck doctor --json` to read the optional `config_warnings` array.
+
 `[groups."<path>".claude]` and `[conductors.<name>.claude]` carry the same
 key surface (the two blocks are deliberate mirrors) and scope Claude
 settings to one group subtree or one conductor:

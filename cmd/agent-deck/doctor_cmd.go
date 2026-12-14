@@ -47,6 +47,7 @@ func handleDoctor(args []string) {
 	}
 	runtimeHealth.UntrackedTmuxSessions = untrackedTmuxSessionsForHealth("")
 	slots := session.DiagnoseClaudeAccountDirectories(config)
+	configWarnings := append(doctorConductorWarnings(config), doctorGroupWarnings(config)...)
 	// Codex notify hook for this host's default CODEX_HOME: without it every
 	// codex session made here is content detection only.
 	codexConfig := getCodexConfigPath()
@@ -69,9 +70,10 @@ func handleDoctor(args []string) {
 	shadowed := shadowedBy(onDiskVersion())
 	if *jsonOutput {
 		report := struct {
-			AccountSlots []session.AccountDirectoryDiagnostic `json:"account_slots"`
-			Health       health.Summary                       `json:"health"`
-			CodexHooks   struct {
+			ConfigWarnings []configWarning                      `json:"config_warnings,omitempty"`
+			AccountSlots   []session.AccountDirectoryDiagnostic `json:"account_slots"`
+			Health         health.Summary                       `json:"health"`
+			CodexHooks     struct {
 				State  string `json:"state"`
 				Config string `json:"config"`
 			} `json:"codex_hooks"`
@@ -81,7 +83,7 @@ func handleDoctor(args []string) {
 			IndicMarks *tmux.IndicZeroWidthMarksInfo `json:"tmux_indic_zero_width_marks,omitempty"`
 			Telemetry  string                        `json:"telemetry"`
 			ShadowedBy []update.ShadowCopy           `json:"shadowed_by"`
-		}{AccountSlots: slots, Health: runtimeHealth, IndicMarks: indicMarks, Telemetry: telemetryDoctorLine(), ShadowedBy: shadowed, PiHooks: piHooks}
+		}{ConfigWarnings: configWarnings, AccountSlots: slots, Health: runtimeHealth, IndicMarks: indicMarks, Telemetry: telemetryDoctorLine(), ShadowedBy: shadowed, PiHooks: piHooks}
 		report.CodexHooks.State = codexHooks
 		report.CodexHooks.Config = codexConfig
 		if storeRootsErr != nil {
@@ -107,6 +109,9 @@ func handleDoctor(args []string) {
 	}
 	if indicMarks != nil {
 		fmt.Printf("tmux indic_zero_width_marks INFO: %s\n", indicMarks.Detail)
+	}
+	for _, warning := range configWarnings {
+		fmt.Printf("%s %s\n", strings.ToUpper(warning.State), warning.Message)
 	}
 	fmt.Println("Named Claude account directories:")
 	if len(slots) == 0 {

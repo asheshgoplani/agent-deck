@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
 
 func TestDoctorSharedAccountCLI(t *testing.T) {
@@ -185,5 +187,110 @@ func TestDoctorIndicZeroWidthMarksOnlyWhenOptedIn(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(stdout), &report); err != nil || report.Indic == nil || report.Indic.Detail == "" {
 		t.Fatalf("opted-in doctor JSON: %v: %s", err, stdout)
+	}
+}
+
+func TestDoctorConfigSections(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".agent-deck")
+	seedStoreCLI(t, root, "ch_support_test", 0)
+	db, err := statedb.Open(seedStoreCLI(t, root, "personal", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveGroups([]*statedb.GroupRow{{Path: "Work/Core-Team", Name: "Core Team"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB().Exec("UPDATE instances SET group_path = 'lab/tools'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ops-personal", "ops-default"} {
+		dir := filepath.Join(root, "conductor", name)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		writeModeFixture(t, filepath.Join(dir, "meta.json"), `{"name":"`+name+`","profile":"personal"}`, 0600)
+	}
+	writeModeFixture(t, filepath.Join(root, "config.toml"), `
+[conductors.ops.claude]
+env_file = "~/private-env-path"
+[conductors.ops-personal.claude]
+[groups.old.claude]
+env = { SAMPLE = "private-value" }
+[groups."Work/Core-Team".claude]
+[groups."Work/Core Team"]
+default_path = "~/projects"
+[groups.lab.claude]
+[groups."lab/tools".claude]
+[groups."new/child"]
+create = true
+`, 0600)
+
+	want := []string{
+		"config: [conductors.ops] names no conductor (have: ops-default, ops-personal)",
+		"config: [groups.old] names no group",
+	}
+	for _, args := range [][]string{{"doctor"}, {"doctor", "--json"}} {
+		stdout, stderr, code := runAgentDeck(t, home, args...)
+		if code != 0 || strings.Contains(stdout+stderr, "private-") {
+			t.Fatalf("%v exit %d or exposed config values", args, code)
+		}
+		var got []string
+		if len(args) == 1 {
+			for line := range strings.SplitSeq(stdout, "\n") {
+				if strings.HasPrefix(line, "WARNING config:") {
+					got = append(got, strings.TrimPrefix(line, "WARNING "))
+				}
+			}
+		} else {
+			var report struct {
+				Warnings []struct{ State, Message string } `json:"config_warnings"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+				t.Fatal(err)
+			}
+			for _, warning := range report.Warnings {
+				if warning.State != "warning" {
+					t.Errorf("unexpected state %q", warning.State)
+				}
+				got = append(got, warning.Message)
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%v config warnings = %q, want %q", args, got, want)
+		}
+	}
+}
+
+func TestDoctorConfigLegacyGroups(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".agent-deck")
+	dir := filepath.Join(root, "profiles", "archive")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeModeFixture(t, filepath.Join(dir, "sessions.json"), `{"groups":[{"path":"Work"}],"instances":[{"group_path":"lab/tools"}]}`, 0600)
+	writeModeFixture(t, filepath.Join(root, "config.toml"), `
+[groups.Work]
+[groups.lab.claude]
+[groups."bad\u001b\n".claude]
+`, 0600)
+	before := snapshotTree(t, home)
+	stdout, stderr, code := runAgentDeck(t, home, "doctor")
+	if code != 0 || strings.Contains(stdout+stderr, "\x1b") || strings.Count(stdout, "WARNING config:") != 1 ||
+		!strings.Contains(stdout, `WARNING config: [groups."bad\x1b\n"] names no group`) {
+		t.Fatalf("exit %d, expected one escaped group warning: %q %q", code, stdout, stderr)
+	}
+	if !reflect.DeepEqual(before, snapshotTree(t, home)) {
+		t.Fatal("doctor modified legacy profile")
+	}
+
+	writeModeFixture(t, filepath.Join(dir, "state.db"), "unreadable database", 0600)
+	stdout, stderr, code = runAgentDeck(t, home, "doctor")
+	if code != 0 || strings.Contains(stdout, "names no group") {
+		t.Fatalf("cannot rule out a match in an unreadable store: exit %d: %s %s", code, stdout, stderr)
 	}
 }

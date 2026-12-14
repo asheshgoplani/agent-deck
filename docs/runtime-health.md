@@ -17,6 +17,14 @@ agent-deck remote exec office health --json --since 1h
 
 Remote exec runs the same command on the configured owner host, using that remote's profile and returning the same JSON schema. It requires a remote binary with the health command.
 
+After renaming or removing a conductor or group, run `agent-deck doctor` to check for stale overrides in `config.toml`. Doctor checks conductor names and group paths across all local profiles. For example, after splitting `ops` into two conductors, you might see this warning.
+
+```text
+WARNING config: [conductors.ops] names no conductor (have: ops-default, ops-personal)
+```
+
+Move the settings to the intended section or remove the stale section. Warnings leave the exit code unchanged. In `doctor --json`, each entry in `config_warnings` has `state` set to `"warning"` and a `message`. The field is absent when there are no such warnings.
+
 Each process is identified by role, PID and start time, so PID reuse does not merge unrelated history. Reports include latest observations, min/p50/max within the requested window, and warnings. Missing observations are `null`, never zero. Samples older than two minutes are marked stale; recent samples alone do not prove that a process remains alive.
 
 Each sample carries `binary_version`, the running binary's version string, alongside the record schema `version`, so a mixed deck (e.g. a partially updated remote) is visible in `health --json` and `doctor` rather than silently mixed into one series. Samples written before this field existed simply omit it; it decodes as empty, never a fabricated value.
