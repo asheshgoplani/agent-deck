@@ -902,3 +902,78 @@ func TestHermesSpawnSeedOrdersCarriedTurnInMemory(t *testing.T) {
 		})
 	}
 }
+
+// The spawn seed's "ts" is whole seconds. A Hermes turn that ends in the
+// seed's second, its running edge missed, is still a new event: the seed's
+// received time orders them, both in memory and as the watcher reads the
+// seed back.
+func TestHermesSameSecondTurnAfterSpawnSeedClearsSeenMark(t *testing.T) {
+	for _, fed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("seed fed back by the watcher=%v", fed), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			inst := &Instance{ID: "hermes-seed-same-second", Tool: "hermes", tmuxSession: tmux.NewSession("hermes-seed-same-second", t.TempDir())}
+			inst.tmuxSession.Acknowledge()
+			inst.acknowledgedAt = time.Now().Add(-10 * time.Minute)
+
+			_, err := inst.seedHermesHookGeneration("waiting", false)
+			require.NoError(t, err)
+			require.True(t, inst.tmuxSession.IsAcknowledged(), "a bare seed after the visit cleared the seen mark (#2950)")
+			seed := readHookStatusFile(inst.ID)
+			require.NotNil(t, seed)
+			if fed {
+				inst.UpdateHookStatus(seed)
+				require.True(t, inst.tmuxSession.IsAcknowledged(), "the seed fed back cleared the seen mark (#2950)")
+			}
+
+			inst.UpdateHookStatus(&HookStatus{Status: "waiting", Event: "post_llm_call", UpdatedAt: seed.UpdatedAt, ReceivedAt: time.Now()})
+			require.False(t, inst.tmuxSession.IsAcknowledged(), "a turn that ended in the seed's second read as seen")
+		})
+	}
+}
+
+// Another process (a CLI restart) seeds Hermes while this one holds a seen
+// record from the seed's second. The seed carries a newer turn this feed
+// never saw: it is unseen, whether the cached record has a received time or
+// predates it. Fed again, the same seed leaves a later visit alone.
+func TestHermesSameSecondSeedOverSeenRecordOrdersCarriedTurn(t *testing.T) {
+	for _, cachedReceived := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cached record has received_at_ns=%v", cachedReceived), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			// Early in a second, so the seed below lands in it.
+			if ns := time.Now().Nanosecond(); ns > 500_000_000 {
+				time.Sleep(time.Second - time.Duration(ns) + 10*time.Millisecond)
+			}
+			second := time.Unix(time.Now().Unix(), 0)
+			id := "hermes-seed-tie"
+			reader := &Instance{ID: id, Tool: "hermes", tmuxSession: tmux.NewSession(id, t.TempDir())}
+			cached := &HookStatus{Status: "waiting", Event: "post_llm_call", UpdatedAt: second}
+			if cachedReceived {
+				cached.ReceivedAt = second
+			}
+			reader.UpdateHookStatus(cached)
+			reader.tmuxSession.Acknowledge()
+			reader.acknowledgedAt = second.Add(time.Microsecond)
+
+			// The turn after the visit, then the other process's seed over it.
+			turnAt := second.Add(2 * time.Microsecond)
+			turn := fmt.Sprintf(`{"status":"waiting","event":"post_llm_call","ts":%d,"received_at_ns":%d}`, second.Unix(), turnAt.UnixNano())
+			path := filepath.Join(GetHooksDir(), id+".json")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.WriteFile(path, []byte(turn), 0o600))
+			writer := &Instance{ID: id, Tool: "hermes"}
+			_, err := writer.seedHermesHookGeneration("waiting", false)
+			require.NoError(t, err)
+			seed := readHookStatusFile(id)
+			require.NotNil(t, seed)
+			require.True(t, seed.UpdatedAt.Equal(second), "the seed left the second it was meant to share")
+
+			ReloadHookStatus(reader)
+			require.False(t, reader.tmuxSession.IsAcknowledged(), "the seed's carried turn, newer than the visit, read as seen")
+
+			reader.tmuxSession.Acknowledge()
+			reader.acknowledgedAt = time.Now()
+			ReloadHookStatus(reader)
+			require.True(t, reader.tmuxSession.IsAcknowledged(), "feeding the same seed again undid a later visit")
+		})
+	}
+}

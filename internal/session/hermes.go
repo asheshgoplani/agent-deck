@@ -29,6 +29,7 @@ type hermesHookSeed struct {
 	Status                string `json:"status"`
 	Event                 string `json:"event"`
 	Timestamp             int64  `json:"ts"`
+	ReceivedAtNS          int64  `json:"received_at_ns,omitempty"`
 	HookGeneration        string `json:"hook_generation"`
 	Sequence              uint64 `json:"sequence"`
 	InitialMessagePending bool   `json:"initial_message_pending,omitempty"`
@@ -132,7 +133,9 @@ func (i *Instance) seedHermesHookGeneration(status string, pending bool) (string
 	defer func() { locks.release(); pruneHermesAbandonedScope(i.ID, opposite) }()
 	clearHermesHookScope(i.ID, opposite, false)
 	now := time.Now()
-	seed := hermesHookSeed{Status: status, Event: "agentdeck_spawn_seed", Timestamp: now.Unix(), HookGeneration: generation, InitialMessagePending: pending}
+	// received_at_ns orders the seed against a hook in its "ts" second, as
+	// the hook handler's records are ordered (UpdateHookStatus).
+	seed := hermesHookSeed{Status: status, Event: "agentdeck_spawn_seed", Timestamp: now.Unix(), ReceivedAtNS: now.UnixNano(), HookGeneration: generation, InitialMessagePending: pending}
 	statusPath := filepath.Join(scope, i.ID+".json")
 	// The seed replaces the last record: keep an unseen turn it held.
 	var prev struct {
@@ -161,8 +164,9 @@ func (i *Instance) seedHermesHookGeneration(status string, pending bool) (string
 	i.HermesHookGeneration = generation
 	i.hookStatus = status
 	i.hookEvent = seed.Event
-	i.hookLastUpdate = now
-	i.hookReceivedAt, i.hookPriorWaitingAt = time.Time{}, receivedAtFromNS(seed.PriorWaitingNS)
+	// The same second/receipt pair the watcher reads back from the file.
+	i.hookLastUpdate = time.Unix(seed.Timestamp, 0)
+	i.hookReceivedAt, i.hookPriorWaitingAt = receivedAtFromNS(seed.ReceivedAtNS), receivedAtFromNS(seed.PriorWaitingNS)
 	// The watcher's feed of this seed is no new event: order the turn it
 	// carries here, as UpdateHookStatus does for a restart record.
 	i.keepCarriedTurnUnseenLocked()

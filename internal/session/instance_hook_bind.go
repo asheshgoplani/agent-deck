@@ -140,9 +140,9 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	// Detect whether this is genuinely new data (newer timestamp than last seen).
 	// Only reset acknowledgment on new events — not on re-application of the same
 	// stale hook file, which would undo the user's intentional acknowledge.
-	// "ts" is whole seconds: within one second the handler's received time,
-	// where both records have one, orders them (a Stop right after a
-	// SessionStart).
+	// "ts" is whole seconds: within one second the received time (the
+	// handler's, or the spawn seed's), where both records have one, orders
+	// them (a Stop right after a SessionStart).
 	isNewEvent := status.UpdatedAt.After(i.hookLastUpdate) ||
 		(status.UpdatedAt.Equal(i.hookLastUpdate) && !i.hookReceivedAt.IsZero() &&
 			status.ReceivedAt.After(i.hookReceivedAt))
@@ -178,8 +178,12 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	// after a restart record gets the same check: with its running edge
 	// missed, a Stop newer than the visit is still unseen. So does every new
 	// restart record: the turn it replaced may be one this feed never saw.
+	// A record that ties with an older one lacking received_at_ns cannot be
+	// ordered, but a carried turn other than the one held here is still new
+	// evidence; the same carried turn fed again is not.
 	firstTurn := prevHookStatus == "" ||
-		(isNewEvent && (IsRestartHook(prevHookEvent) || IsRestartHook(status.Event)))
+		(isNewEvent && (IsRestartHook(prevHookEvent) || IsRestartHook(status.Event))) ||
+		(!status.PriorWaitingAt.IsZero() && !status.PriorWaitingAt.Equal(prevHookPriorWaitingAt))
 	if firstTurn && status.Status == "waiting" && i.tmuxSession != nil &&
 		seenMarkHidesTurn(status, i.acknowledgedAt) {
 		defer func() {
