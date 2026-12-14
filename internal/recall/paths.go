@@ -45,8 +45,11 @@ func sidecarPath(name string) (string, error) {
 }
 
 // SplitHermesSource separates the native id from a state.db#id source.
-// A literal '#' in the directory is part of the database path.
-func SplitHermesSource(source string) (path, id string) {
+// Both components can contain '#'. Only guess when the id is unknown.
+func SplitHermesSource(source, nativeID string) (path, id string) {
+	if nativeID != "" {
+		return strings.TrimSuffix(source, "#"+nativeID), nativeID
+	}
 	if i := strings.LastIndexByte(source, '#'); i >= 0 {
 		return source[:i], source[i+1:]
 	}

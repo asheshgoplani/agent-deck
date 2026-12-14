@@ -3,6 +3,7 @@ package query
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/recall/reader"
 	"github.com/asheshgoplani/agent-deck/internal/recall/store"
 	"github.com/asheshgoplani/agent-deck/internal/recall/testcorpus"
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 )
 
 func appendClaudeTurn(t *testing.T, path, uuid, text string) {
@@ -440,4 +442,48 @@ func TestTimelineHermesLiteralPath(t *testing.T) {
 	if err != nil || len(turns) != 2 {
 		t.Errorf("read %d Hermes turns from literal path, want 2: %v", len(turns), err)
 	}
+}
+
+func TestHermesHashInDirectoryAndID(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "team#one")
+	path, err := testcorpus.HermesHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", sqliteuri.File(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "odd#id"
+	_, err = db.Exec(`INSERT INTO sessions (id, source, started_at) VALUES (?, 'cli', 1786695300)`, id)
+	if err == nil {
+		_, err = db.Exec(`INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, 'user', 'hello', 1786695301)`, id)
+	}
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatalf("seed Hermes: %v, close: %v", err, closeErr)
+	}
+
+	t.Run("timeline", func(t *testing.T) {
+		src := timelineSource{Harness: reader.HarnessHermes, Path: path + "#" + id}
+		turns, err := parseStableTimelineSource(t.Context(), src, id)
+		if err != nil || len(turns) != 1 || turns[0].Text != "hello" {
+			t.Fatalf("Hermes turns = %+v, err = %v", turns, err)
+		}
+	})
+	t.Run("ingest", func(t *testing.T) {
+		st, err := store.Open(filepath.Join(base, "recall.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(st.Close)
+		roots := []reader.Root{{Harness: reader.HarnessHermes, Dir: home}}
+		if _, err := ingest.New(st, ingest.Options{Roots: roots}).Sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		timeline, err := New(st, "").Timeline(t.Context(), id)
+		if err != nil || timeline.Session.NativeID != id || len(timeline.Turns) != 1 {
+			t.Fatalf("indexed Hermes session = %+v, err = %v", timeline, err)
+		}
+	})
 }
