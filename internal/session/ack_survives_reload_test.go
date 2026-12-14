@@ -293,3 +293,60 @@ func TestUpdateHookStatus_FirstPermissionPromptOlderThanVisitClearsAcknowledgmen
 		t.Fatal("first hook kept the acknowledgment for an open PermissionRequest")
 	}
 }
+
+// A restart writes a SessionStart hook ("waiting") after the user's visit.
+// It is no new turn, so the cold read after a reload keeps the visit (#2950).
+func TestColdHookRead_SessionStartNewerThanVisitKeepsAcknowledgment(t *testing.T) {
+	inst := newIssue2361Instance(t, "test-ack-cold-session-start")
+	inst.tmuxSession.Acknowledge()
+	inst.acknowledgedAt = time.Now().Add(-10 * time.Minute)
+
+	startAt := time.Unix(time.Now().Add(-time.Minute).Unix(), 0)
+	writeIssue2361HookFile(t, inst.ID, "waiting", "SessionStart", "owner-session", inst.ProjectPath, startAt)
+
+	if err := inst.UpdateStatus(); err != nil {
+		t.Fatalf("UpdateStatus: %v", err)
+	}
+	if !inst.tmuxSession.IsAcknowledged() {
+		t.Fatal("cold hook read of a SessionStart newer than the visit cleared the acknowledgment: a restart showed as an unseen turn")
+	}
+}
+
+// Every storage reload rebuilds the instance, so the watcher's next feed is
+// its "first hook". A SessionStart newer than the visit must not clear the
+// acknowledgment, or each reload blinks the dot back to unread (#2950).
+func TestUpdateHookStatus_FirstSessionStartNewerThanVisitKeepsAcknowledgment(t *testing.T) {
+	inst := newIssue2361Instance(t, "test-ack-first-hook-session-start")
+	inst.tmuxSession.Acknowledge()
+	inst.acknowledgedAt = time.Now().Add(-10 * time.Minute)
+
+	inst.UpdateHookStatus(&HookStatus{
+		Status:    "waiting",
+		Event:     "SessionStart",
+		SessionID: "owner-session",
+		UpdatedAt: time.Unix(time.Now().Add(-time.Minute).Unix(), 0),
+	})
+
+	if !inst.tmuxSession.IsAcknowledged() {
+		t.Fatal("first hook cleared the acknowledgment for a SessionStart: a restart showed as an unseen turn")
+	}
+}
+
+// The same first-hook path still clears the acknowledgment for a real turn
+// that finished after the visit.
+func TestUpdateHookStatus_FirstStopNewerThanVisitClearsAcknowledgment(t *testing.T) {
+	inst := newIssue2361Instance(t, "test-ack-first-hook-newer-stop")
+	inst.tmuxSession.Acknowledge()
+	inst.acknowledgedAt = time.Now().Add(-10 * time.Minute)
+
+	inst.UpdateHookStatus(&HookStatus{
+		Status:    "waiting",
+		Event:     "Stop",
+		SessionID: "owner-session",
+		UpdatedAt: time.Unix(time.Now().Add(-time.Minute).Unix(), 0),
+	})
+
+	if inst.tmuxSession.IsAcknowledged() {
+		t.Fatal("first hook kept the acknowledgment for a Stop newer than the visit: an unseen turn would show as seen")
+	}
+}

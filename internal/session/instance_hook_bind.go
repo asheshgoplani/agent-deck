@@ -162,8 +162,11 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	// visit clears the acknowledgment restored from storage. Only an ack with
 	// a recorded visit time is checked; one implied by a stored "idle" status
 	// keeps the existing rule that a Stop does not clear it. Deferred so a
-	// rejected foreign event (restoreHook) cannot clear it.
+	// rejected foreign event (restoreHook) cannot clear it. A SessionStart is
+	// a restart, not a turn, so it never clears it: every storage reload
+	// rebuilds the instance and would otherwise blink the dot (#2950).
 	if prevHookStatus == "" && status.Status == "waiting" && i.tmuxSession != nil &&
+		!isSessionStartHook(status.Event) &&
 		!i.acknowledgedAt.IsZero() &&
 		!HookPredatesVisit(status.UpdatedAt, status.ReceivedAt, i.acknowledgedAt) {
 		defer func() {

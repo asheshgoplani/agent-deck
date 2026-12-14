@@ -2767,10 +2767,12 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			// A "waiting" event older than the user's last visit is the turn
 			// they already saw: keep the visit, or every reload undoes it. A
 			// permission prompt or notification still needs an answer, so it
-			// always resets, as UpdateHookStatus treats it.
+			// always resets, as UpdateHookStatus treats it. A SessionStart
+			// is a restart, not a turn, so it never resets.
 			needsAnswer := hs.Event == "PermissionRequest" || hs.Event == "Notification"
 			if i.tmuxSession != nil && (hs.Status == "running" ||
-				(hs.Status == "waiting" && (needsAnswer || !HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, i.acknowledgedAt)))) {
+				(hs.Status == "waiting" && (needsAnswer ||
+					(!isSessionStartHook(hs.Event) && !HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, i.acknowledgedAt))))) {
 				i.tmuxSession.ResetAcknowledged()
 			}
 		}
@@ -3762,6 +3764,12 @@ func (i *Instance) CaptureLoadedMCPs() {
 	}
 
 	i.LoadedMCPNames = mcpInfo.AllNames()
+}
+
+// isSessionStartHook reports whether a hook event is the agent (re)starting.
+// It carries status "waiting" but is no new turn for the user to see.
+func isSessionStartHook(event string) bool {
+	return strings.EqualFold(strings.TrimSpace(event), "SessionStart")
 }
 
 // HookPredatesVisit reports whether a hook event happened before the user's
