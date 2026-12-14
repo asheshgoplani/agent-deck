@@ -503,3 +503,23 @@ func TestApplyHookStatusToMenuSession_ClaudeStopAfterVisitIsWaiting(t *testing.T
 		t.Fatalf("Stop marked unread: status = %q, want %q", unread.Status, session.StatusWaiting)
 	}
 }
+
+// A restart writes a SessionStart ("waiting") newer than the visit. It is no
+// new turn, so a seen Claude session stays idle on the web, as in the TUI.
+func TestApplyHookStatusToMenuSession_ClaudeSessionStartAfterVisitStaysIdle(t *testing.T) {
+	now := time.Now()
+	hook := &session.HookStatus{Status: "waiting", Event: "SessionStart", UpdatedAt: now.Add(-2 * time.Second)}
+
+	seen := &MenuSession{ID: "claude-restarted", Tool: "claude", Status: session.StatusIdle, Acknowledged: true, AcknowledgedAt: now.Add(-5 * time.Second)}
+	applyHookStatusToMenuSession(seen, hook, now)
+	if seen.Status != session.StatusIdle {
+		t.Fatalf("SessionStart after the visit: status = %q, want %q", seen.Status, session.StatusIdle)
+	}
+
+	// Never seen: the restart still shows as waiting.
+	unread := &MenuSession{ID: "claude-restarted-unread", Tool: "claude", Status: session.StatusIdle, AcknowledgedAt: now.Add(-5 * time.Second)}
+	applyHookStatusToMenuSession(unread, hook, now)
+	if unread.Status != session.StatusWaiting {
+		t.Fatalf("SessionStart marked unread: status = %q, want %q", unread.Status, session.StatusWaiting)
+	}
+}

@@ -2772,7 +2772,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			needsAnswer := hs.Event == "PermissionRequest" || hs.Event == "Notification"
 			if i.tmuxSession != nil && (hs.Status == "running" ||
 				(hs.Status == "waiting" && (needsAnswer ||
-					(!isSessionStartHook(hs.Event) && !HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, i.acknowledgedAt))))) {
+					(!IsSessionStartHook(hs.Event) && !HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, i.acknowledgedAt))))) {
 				i.tmuxSession.ResetAcknowledged()
 			}
 		}
@@ -3766,10 +3766,11 @@ func (i *Instance) CaptureLoadedMCPs() {
 	i.LoadedMCPNames = mcpInfo.AllNames()
 }
 
-// isSessionStartHook reports whether a hook event is the agent (re)starting.
+// IsSessionStartHook reports whether a hook event is the agent (re)starting:
+// Claude and Gemini "SessionStart", Cursor "sessionStart", pi "session_start".
 // It carries status "waiting" but is no new turn for the user to see.
-func isSessionStartHook(event string) bool {
-	return strings.EqualFold(strings.TrimSpace(event), "SessionStart")
+func IsSessionStartHook(event string) bool {
+	return strings.EqualFold(strings.ReplaceAll(strings.TrimSpace(event), "_", ""), "SessionStart")
 }
 
 // HookPredatesVisit reports whether a hook event happened before the user's

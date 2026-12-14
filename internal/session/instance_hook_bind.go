@@ -166,7 +166,7 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	// a restart, not a turn, so it never clears it: every storage reload
 	// rebuilds the instance and would otherwise blink the dot (#2950).
 	if prevHookStatus == "" && status.Status == "waiting" && i.tmuxSession != nil &&
-		!isSessionStartHook(status.Event) &&
+		!IsSessionStartHook(status.Event) &&
 		!i.acknowledgedAt.IsZero() &&
 		!HookPredatesVisit(status.UpdatedAt, status.ReceivedAt, i.acknowledgedAt) {
 		defer func() {

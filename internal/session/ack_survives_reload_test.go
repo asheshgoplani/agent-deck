@@ -350,3 +350,21 @@ func TestUpdateHookStatus_FirstStopNewerThanVisitClearsAcknowledgment(t *testing
 		t.Fatal("first hook kept the acknowledgment for a Stop newer than the visit: an unseen turn would show as seen")
 	}
 }
+
+func TestIsSessionStartHook(t *testing.T) {
+	for event, want := range map[string]bool{
+		"SessionStart":      true, // Claude, Gemini
+		"sessionStart":      true, // Cursor
+		"session_start":     true, // pi
+		" SessionStart ":    true,
+		"Stop":              false,
+		"PermissionRequest": false,
+		"SessionEnd":        false,
+		"on_session_start":  false, // Hermes: fires at the first turn, not at launch
+		"":                  false,
+	} {
+		if got := IsSessionStartHook(event); got != want {
+			t.Errorf("IsSessionStartHook(%q) = %v, want %v", event, got, want)
+		}
+	}
+}
