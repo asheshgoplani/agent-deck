@@ -1134,8 +1134,8 @@ func (s *Session) Start(command string) error {
 		if !s.WorkDirIsPlaceholder {
 			statusLog.Warn("tmux_start_refused_bad_workdir",
 				slog.String("session", logging.SanitizeValue(s.Name)),
-				slog.String("requested_workdir", logValue(s.diagnostic(s.WorkDir))),
-				slog.String("error", logValue(s.diagnostic(workDirErr.Error()))))
+				slog.String("requested_workdir", s.diagnostic(s.WorkDir)),
+				slog.String("error", s.diagnostic(workDirErr.Error())))
 			return workDirErr
 		}
 		// An SSH session's local path is a placeholder: the pane only runs an
@@ -1143,8 +1143,8 @@ func (s *Session) Start(command string) error {
 		// Keep tmux's historical $HOME landing, but say so instead of hiding it.
 		statusLog.Warn("tmux_start_placeholder_workdir_fallback",
 			slog.String("session", logging.SanitizeValue(s.Name)),
-			slog.String("requested_workdir", logValue(s.diagnostic(workDir))),
-			slog.String("error", logValue(s.diagnostic(workDirErr.Error()))))
+			slog.String("requested_workdir", s.diagnostic(workDir)),
+			slog.String("error", s.diagnostic(workDirErr.Error())))
 		home, homeErr := resolveStartWorkDir(os.Getenv("HOME"))
 		if homeErr != nil {
 			return workDirErr
@@ -1515,21 +1515,13 @@ func (s *Session) Start(command string) error {
 	return nil
 }
 
-// logValue keeps a user-provided value (a path, or an error text that
-// repeats one) on one log line: control characters are escaped by
-// logging.SanitizeValue, and no raw CR or LF is left either way.
-func logValue(v string) string {
-	v = logging.SanitizeValue(v)
-	v = strings.ReplaceAll(v, "\n", "")
-	return strings.ReplaceAll(v, "\r", "")
-}
-
-// diagnostic passes text through DiagnosticRedactor when one is set.
+// diagnostic sanitizes the final log value, including any text produced by
+// the optional prompt redactor.
 func (s *Session) diagnostic(text string) string {
-	if s == nil || s.DiagnosticRedactor == nil {
-		return text
+	if s != nil && s.DiagnosticRedactor != nil {
+		text = s.DiagnosticRedactor(text)
 	}
-	return s.DiagnosticRedactor(text)
+	return logging.SanitizeValue(text)
 }
 
 // killAfterPaneCwdFailure tears down a session whose pane provably landed in a
@@ -2470,12 +2462,13 @@ func (s *Session) RespawnPane(command string) error {
 
 	// LOC-4: the respawn command carries the session's env prelude; log the
 	// variable names only, never their values.
-	loggedArgs := logging.RedactCommandEnvArgs(args)
-	if s.DiagnosticCommand != "" && len(loggedArgs) > fixedArgs {
-		loggedArgs = append(loggedArgs[:fixedArgs:fixedArgs], s.DiagnosticCommand)
-	}
-	for k := range loggedArgs {
-		loggedArgs[k] = s.diagnostic(loggedArgs[k])
+	loggedArgs := make([]string, 0, len(args))
+	for k, arg := range args {
+		if k == fixedArgs && s.DiagnosticCommand != "" {
+			loggedArgs = append(loggedArgs, s.diagnostic(s.DiagnosticCommand))
+			break
+		}
+		loggedArgs = append(loggedArgs, s.diagnostic(logging.RedactCommandEnv(arg)))
 	}
 	mcpLog.Debug("respawn_pane_executing", slog.Any("args", loggedArgs))
 	ctx, cancel := context.WithTimeout(context.Background(), tmuxMutationTimeout)

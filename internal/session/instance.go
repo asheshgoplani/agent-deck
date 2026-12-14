@@ -1683,6 +1683,15 @@ func extractGroupPath(projectPath string) string {
 	return DefaultGroupName
 }
 
+// logNoResume keeps the fresh and fork records consistent across Start and
+// StartWithMessage. Only the diagnostic copies of session fields are escaped.
+func (i *Instance) logNoResume(reason string) {
+	sessionLog.Info("resume: none reason="+reason,
+		slog.String("instance_id", logging.SanitizeValue(i.ID)),
+		slog.String("path", logging.SanitizeValue(i.ProjectPath)),
+		slog.String("reason", reason))
+}
+
 // Start starts the session in tmux.
 //
 // Issue #1040: gated by acquireInstanceSpawnLock plus a "spawned-while-
@@ -1777,10 +1786,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 		// normal resume path.
 		if i.IsForkAwaitingStart && !fresh {
 			command = i.consumeClaudeForkStartCommand()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		// REQ-2 dispatch: if a Claude session id is already bound to this
@@ -1805,10 +1811,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 		if i.ClaudeSessionID != "" {
 			command = i.buildClaudeResumeCommand()
 		} else {
-			sessionLog.Info("resume: none reason=fresh_session",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fresh_session"))
+			i.logNoResume("fresh_session")
 			command = i.buildClaudeLaunchCommand(i.Command, "", fresh)
 		}
 	case i.Tool == "gemini":
@@ -1818,10 +1821,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 		if i.IsForkAwaitingStart {
 			command = i.buildAntigravityLaunchCommand(i.consumeForkStartCommand())
 			antigravityTmuxFork = true
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildAntigravityLaunchCommand(i.buildAntigravityResumeCommand())
@@ -1838,10 +1838,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 			// child session id (re-running `--fork` would re-fork the parent).
 			command = i.buildOpenCodeCommand(i.consumeForkStartCommand())
 			i.OpenCodeStartedAt = time.Now().UnixMilli()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildOpenCodeCommand(i.Command)
@@ -1855,10 +1852,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 			// parent it just forked from). The normal path stamps after
 			// buildCodexCommand, which this fork branch skips.
 			i.CodexStartedAt = time.Now().UnixMilli()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildCodexCommand(i.Command)
@@ -1867,10 +1861,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	case i.Tool == "pi":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildPiCommand(i.Command)
@@ -1881,10 +1872,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	case i.Tool == "omp":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildOMPCommand(i.Command)
@@ -2251,10 +2239,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		// the --resume <parent>/--fork-session flags are silently dropped.
 		if i.IsForkAwaitingStart {
 			command = i.consumeClaudeForkStartCommand()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		// REQ-2 dispatch: resume over mint when a session id is bound. The
@@ -2277,10 +2262,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		if i.ClaudeSessionID != "" {
 			command = i.buildClaudeResumeCommand()
 		} else {
-			sessionLog.Info("resume: none reason=fresh_session",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fresh_session"))
+			i.logNoResume("fresh_session")
 			command = i.buildClaudeCommand(i.Command)
 		}
 	case i.Tool == "gemini":
@@ -2290,10 +2272,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 			command = i.buildAntigravityLaunchCommand(i.consumeForkStartCommand())
 			antigravityTmuxFork = true
 			i.AntigravityStartedAt = time.Now().UnixMilli()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command, promptEmbeddedInCommand = i.buildAntigravityCommandWithPrompt(message)
@@ -2302,10 +2281,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		if i.IsForkAwaitingStart {
 			command = i.buildOpenCodeCommand(i.consumeForkStartCommand())
 			i.OpenCodeStartedAt = time.Now().UnixMilli()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildOpenCodeCommand(i.Command)
@@ -2318,10 +2294,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 			// parent it just forked from). The normal path stamps after
 			// buildCodexCommand, which this fork branch skips.
 			i.CodexStartedAt = time.Now().UnixMilli()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command, promptEmbeddedInCommand = i.buildCodexCommandWithPrompt(i.Command, message)
@@ -2329,10 +2302,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	case i.Tool == "pi":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildPiCommand(i.Command)
@@ -2342,10 +2312,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	case i.Tool == "omp":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildOMPCommand(i.Command)
