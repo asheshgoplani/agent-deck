@@ -3775,9 +3775,9 @@ func (i *Instance) CaptureLoadedMCPs() {
 // IsRestartHook reports whether a hook event is the agent (re)starting. It
 // matches only the names written to the hook file: Claude, Gemini and Kimi
 // "SessionStart", Cursor "sessionStart", pi "session_start", and
-// "agentdeck_spawn_seed", the record agent-deck seeds when it starts or
-// restarts Hermes, which has no launch hook. It carries status "waiting" but
-// is no new turn for the user to see.
+// "agentdeck_spawn_seed", the record agent-deck seeds at launch. Only Hermes,
+// which has no launch hook, gets a "waiting" seed (Kimi's is "starting" or
+// "running"). A "waiting" restart record is no new turn for the user to see.
 func IsRestartHook(event string) bool {
 	switch event {
 	case "SessionStart", "sessionStart", "session_start", "agentdeck_spawn_seed":
@@ -3792,9 +3792,11 @@ func IsRestartHook(event string) bool {
 // file predates received_at_ns. A restart over another restart keeps that
 // one's value. The file holds one record, so without this a turn that ended
 // unseen just before a restart would be lost to every reader (HookTurnUnseen).
+// A "dead" record (SessionEnd) passes the value on the same way: the kill of
+// a restart writes one between the turn and the restart record.
 func RestartPriorWaitingNS(prevStatus, prevEvent string, prevTS, prevReceivedNS, prevPriorNS int64) int64 {
 	switch {
-	case IsRestartHook(prevEvent):
+	case IsRestartHook(prevEvent) || prevStatus == "dead":
 		return prevPriorNS
 	case prevStatus != "waiting":
 		return 0

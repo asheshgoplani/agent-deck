@@ -1100,7 +1100,9 @@ func writeHookStatusFileLocked(instanceID string, statusFile hookStatusFile, mut
 	if statusFile.Event == "PreToolUse" && statusFile.ReceivedAt != 0 && previous.ReceivedAt >= statusFile.ReceivedAt {
 		return false
 	}
-	if session.IsRestartHook(statusFile.Event) {
+	// A SessionEnd ("dead") carries it too: a restart's kill ends the old
+	// Claude, so the usual sequence is Stop, SessionEnd, SessionStart.
+	if session.IsRestartHook(statusFile.Event) || statusFile.Status == "dead" {
 		statusFile.PriorWaitingNS = session.RestartPriorWaitingNS(previous.Status, previous.Event, previous.Timestamp, previous.ReceivedAt, previous.PriorWaitingNS)
 	}
 	// The count also lives in <id>.turnseq, which outlives the status file:

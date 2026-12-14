@@ -54,11 +54,6 @@ func applyHookStatusToMenuSession(sess *MenuSession, hs *session.HookStatus, now
 	if sess == nil {
 		return
 	}
-	// A Hermes error the TUI published is its gateway health check (or a dead
-	// pane), which no hook record can see: keep it, as the TUI does.
-	if sess.Tool == "hermes" && sess.Status == session.StatusError {
-		return
-	}
 	// The published seen mark covers only turns that ended before the visit,
 	// as on the cold read: if the TUI missed a running edge, a Stop newer
 	// than the visit is still unseen. A restart is not a turn, only the turn

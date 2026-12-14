@@ -572,15 +572,3 @@ func TestApplyHookStatusToMenuSession_OpenMenuWinsOverSeenMark(t *testing.T) {
 		t.Fatalf("open menu on a seen session: status = %q, want %q", sess.Status, session.StatusWaiting)
 	}
 }
-
-// A Hermes error is the TUI's gateway health check, which no hook record
-// shows. A seen turn on disk must not turn it idle on the web.
-func TestApplyHookStatusToMenuSession_HermesErrorWinsOverSeenMark(t *testing.T) {
-	now := time.Now()
-	hook := &session.HookStatus{Status: "waiting", Event: "post_llm_call", UpdatedAt: now.Add(-time.Minute)}
-	sess := &MenuSession{ID: "hermes-down", Tool: "hermes", Status: session.StatusError, Acknowledged: true, AcknowledgedAt: now}
-	applyHookStatusToMenuSession(sess, hook, now)
-	if sess.Status != session.StatusError {
-		t.Fatalf("Hermes gateway error on a seen session: status = %q, want %q", sess.Status, session.StatusError)
-	}
-}
