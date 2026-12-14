@@ -610,6 +610,27 @@ func TestCarriedTurnStaysUnseenOnHookFeed(t *testing.T) {
 		}
 	})
 
+	t.Run("observed waiting row with the stored mark", func(t *testing.T) {
+		// The TUI's storage watcher re-applies its own "waiting" write in
+		// place, with the row's acknowledged column still set from the old
+		// visit. That must not hide the turn the restart replaced.
+		inst := newIssue2361Instance(t, "test-ack-feed-observed")
+		inst.tmuxSession.Acknowledge()
+		inst.acknowledgedAt = time.Now().Add(-10 * time.Minute)
+		writeRestartHookFile(t, inst, time.Now().Add(-30*time.Second), time.Now().Add(-time.Minute))
+
+		ReloadHookStatus(inst)
+		inst.ApplyObservedStatus(StatusWaiting, true)
+		if inst.tmuxSession.IsAcknowledged() {
+			t.Fatal("the observed waiting row re-marked the replaced turn seen")
+		}
+		inst.acknowledgedAt = time.Now() // a real visit after the turn
+		inst.ApplyObservedStatus(StatusWaiting, true)
+		if !inst.tmuxSession.IsAcknowledged() {
+			t.Fatal("a visit after the turn did not mark it seen")
+		}
+	})
+
 	t.Run("Stop after a restart record", func(t *testing.T) {
 		inst := newIssue2361Instance(t, "test-ack-feed-stop-after-start")
 		visit := time.Now().Add(-10 * time.Minute)

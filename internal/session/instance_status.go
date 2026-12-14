@@ -780,7 +780,13 @@ func (i *Instance) ApplyObservedStatus(next Status, persistedAck bool) bool {
 			// A waiting row follows its persisted seen mark, matching the full
 			// load (convertToInstances rebuilds waiting as unseen, then
 			// ApplySharedAcknowledged(true) when the acknowledged column is set).
-			if persistedAck {
+			// The stored mark covers only turns before its visit: a turn this
+			// instance holds as unseen (for example one a restart record
+			// replaced) stays unseen, as in SetAcknowledgedFromSharedAt.
+			i.mu.RLock()
+			hidesTurn := persistedAck && i.hookSeenMarkHidesTurnLocked(i.acknowledgedAt)
+			i.mu.RUnlock()
+			if persistedAck && !hidesTurn {
 				ackChanged = tmuxSess.ReconcileAcknowledged(true, false)
 			} else {
 				ackChanged = tmuxSess.ReconcileAcknowledged(false, statusChanged)
