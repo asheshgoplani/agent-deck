@@ -351,20 +351,22 @@ func TestUpdateHookStatus_FirstStopNewerThanVisitClearsAcknowledgment(t *testing
 	}
 }
 
-func TestIsSessionStartHook(t *testing.T) {
-	for event, want := range map[string]bool{
-		"SessionStart":      true, // Claude, Gemini
-		"sessionStart":      true, // Cursor
-		"session_start":     true, // pi
-		" SessionStart ":    true,
-		"Stop":              false,
-		"PermissionRequest": false,
-		"SessionEnd":        false,
-		"on_session_start":  false, // Hermes: fires at the first turn, not at launch
-		"":                  false,
-	} {
-		if got := IsSessionStartHook(event); got != want {
-			t.Errorf("IsSessionStartHook(%q) = %v, want %v", event, got, want)
-		}
+// pi writes its raw event name, "session_start", on launch, /new, /resume and
+// fork. It is the same restart as Claude's SessionStart and must not clear
+// the acknowledgment either.
+func TestUpdateHookStatus_FirstPiSessionStartNewerThanVisitKeepsAcknowledgment(t *testing.T) {
+	inst := newIssue2361Instance(t, "test-ack-first-hook-pi-session-start")
+	inst.tmuxSession.Acknowledge()
+	inst.acknowledgedAt = time.Now().Add(-10 * time.Minute)
+
+	inst.UpdateHookStatus(&HookStatus{
+		Status:    "waiting",
+		Event:     "session_start",
+		SessionID: "owner-session",
+		UpdatedAt: time.Unix(time.Now().Add(-time.Minute).Unix(), 0),
+	})
+
+	if !inst.tmuxSession.IsAcknowledged() {
+		t.Fatal("first hook cleared the acknowledgment for pi's session_start: a restart showed as an unseen turn")
 	}
 }
