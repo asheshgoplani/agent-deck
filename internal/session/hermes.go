@@ -163,6 +163,9 @@ func (i *Instance) seedHermesHookGeneration(status string, pending bool) (string
 	i.hookEvent = seed.Event
 	i.hookLastUpdate = now
 	i.hookReceivedAt, i.hookPriorWaitingAt = time.Time{}, receivedAtFromNS(seed.PriorWaitingNS)
+	// The watcher's feed of this seed is no new event: order the turn it
+	// carries here, as UpdateHookStatus does for a restart record.
+	i.keepCarriedTurnUnseenLocked()
 	i.mu.Unlock()
 	return generation, nil
 }

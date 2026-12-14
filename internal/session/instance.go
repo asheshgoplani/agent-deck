@@ -2787,13 +2787,14 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 		(i.shouldRejectCodexSubagentRebind(i.hookSessionID) ||
 			i.shouldRejectCodexUnbackedTurnEnd(i.hookSessionID, i.hookEvent)) {
 		i.hookStatus, i.hookEvent, i.hookSessionID = "", "", ""
-		i.hookLastUpdate = time.Time{}
+		i.hookLastUpdate, i.hookPriorWaitingAt = time.Time{}, time.Time{}
 	}
 
 	// Issue #2853: the pane exists here, so a "dead" hook (SessionEnd) from
 	// before the newest spawn began is the previous process's exit, not this
 	// one's (HookDeadFromEarlierSpawn).
 	// Read as fresh, it turned every start after a stop into error.
+	// Its carried turn (hookPriorWaitingAt) is kept as ack evidence.
 	if HookDeadFromEarlierSpawn(i.ID, i.hookStatus, i.hookLastUpdate) {
 		i.keepCarriedTurnUnseenLocked()
 		i.hookStatus, i.hookEvent, i.hookSessionID = "", "", ""
@@ -3833,10 +3834,11 @@ func HookTurnUnseen(hs *HookStatus, visit time.Time) bool {
 // keepCarriedTurnUnseenLocked clears the seen mark when the "dead" record
 // in memory, which a status path ignores as another process's exit, carries
 // a turn the user has not seen (prior_waiting_ns): the old process's
-// SessionEnd can land after the new SessionStart and replace it. Caller
-// holds i.mu.
+// SessionEnd can land after the new SessionStart and replace it. Only a set
+// mark is cleared: every pass reads the record again, and a repeat reset
+// would move waiting_since to now each time. Caller holds i.mu.
 func (i *Instance) keepCarriedTurnUnseenLocked() {
-	if i.tmuxSession != nil && i.hookSeenMarkHidesTurnLocked(i.acknowledgedAt) {
+	if i.tmuxSession != nil && i.tmuxSession.IsAcknowledged() && i.hookSeenMarkHidesTurnLocked(i.acknowledgedAt) {
 		i.tmuxSession.ResetAcknowledged()
 	}
 }
@@ -3857,10 +3859,17 @@ func seenMarkHidesTurn(hs *HookStatus, visit time.Time) bool {
 }
 
 // hookSeenMarkHidesTurnLocked is seenMarkHidesTurn for the hook record in
-// memory. Caller holds i.mu.
+// memory. An exit from before the newest spawn is dropped from memory
+// (HookDeadFromEarlierSpawn), but the turn it carried stays as evidence
+// until a new record replaces it, so the shared-ack sync cannot hide it
+// again. Caller holds i.mu.
 func (i *Instance) hookSeenMarkHidesTurnLocked(visit time.Time) bool {
+	status := i.hookStatus
+	if status == "" && !i.hookPriorWaitingAt.IsZero() {
+		status = "dead"
+	}
 	return seenMarkHidesTurn(&HookStatus{
-		Status: i.hookStatus, Event: i.hookEvent, UpdatedAt: i.hookLastUpdate,
+		Status: status, Event: i.hookEvent, UpdatedAt: i.hookLastUpdate,
 		ReceivedAt: i.hookReceivedAt, PriorWaitingAt: i.hookPriorWaitingAt,
 	}, visit)
 }

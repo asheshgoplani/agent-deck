@@ -707,3 +707,198 @@ func TestObsoleteSessionEndKeepsCarriedTurn(t *testing.T) {
 		})
 	}
 }
+
+// "ts" is whole seconds. A Stop in the same second as the restart record it
+// follows is still a new event: the handler's received time orders them. With
+// the running edge missed, that Stop is a turn the user has not seen.
+func TestSameSecondStopAfterRestartRecordClearsSeenMark(t *testing.T) {
+	inst := newIssue2361Instance(t, "test-ack-same-second-restart-stop")
+	inst.tmuxSession.Acknowledge()
+	inst.acknowledgedAt = time.Now().Add(-10 * time.Minute)
+	second := time.Unix(time.Now().Add(-time.Minute).Unix(), 0)
+
+	inst.UpdateHookStatus(&HookStatus{Status: "waiting", Event: "SessionStart", SessionID: "owner-session",
+		UpdatedAt: second, ReceivedAt: second.Add(200 * time.Millisecond)})
+	require.True(t, inst.tmuxSession.IsAcknowledged(), "a restart after the visit cleared the seen mark (#2950)")
+
+	stop := &HookStatus{Status: "waiting", Event: "Stop", SessionID: "owner-session",
+		UpdatedAt: second, ReceivedAt: second.Add(800 * time.Millisecond)}
+	inst.UpdateHookStatus(stop)
+	require.False(t, inst.tmuxSession.IsAcknowledged(), "a Stop received after the restart, in its second, read as seen")
+
+	// Fed again, the same Stop is no new event: a later visit stays.
+	inst.tmuxSession.Acknowledge()
+	inst.acknowledgedAt = time.Now()
+	inst.UpdateHookStatus(stop)
+	require.True(t, inst.tmuxSession.IsAcknowledged(), "re-reading the same Stop undid a later visit")
+}
+
+// The hook file keeps one record and the watcher can miss one: a turn that
+// ended after the visit, then a restart over it, while memory still holds an
+// older, seen Stop. The restart record carries that turn (prior_waiting_ns),
+// so it is ordered against the visit when it arrives, not only when it is
+// the first hook of a rebuilt instance. A carried turn the user saw keeps the
+// seen mark (#2950).
+func TestRestartRecordOverSeenStopOrdersCarriedTurn(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		turnAfter bool
+		wantAcked bool
+	}{
+		{"carried turn unseen", true, false},
+		{"carried turn seen", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			inst := newIssue2361Instance(t, "test-ack-restart-over-seen-stop")
+			visit := time.Now().Add(-10 * time.Minute)
+			inst.tmuxSession.Acknowledge()
+			inst.acknowledgedAt = visit
+
+			inst.UpdateHookStatus(&HookStatus{Status: "waiting", Event: "Stop", SessionID: "owner-session",
+				UpdatedAt: time.Unix(visit.Add(-5*time.Minute).Unix(), 0)})
+			require.True(t, inst.tmuxSession.IsAcknowledged(), "a Stop before the visit cleared the seen mark")
+
+			turnAt := visit.Add(-2 * time.Minute)
+			if c.turnAfter {
+				turnAt = visit.Add(5 * time.Minute)
+			}
+			writeRestartHookFile(t, inst, time.Now().Add(-time.Minute), turnAt)
+			ReloadHookStatus(inst)
+			require.Equal(t, c.wantAcked, inst.tmuxSession.IsAcknowledged(), "the restart must be ordered by the turn it carries")
+		})
+	}
+}
+
+// A hook that clears the seen mark makes the cached idle verdict stale: the
+// next status pass shows the session waiting, not after the 10 s idle
+// recheck.
+func TestHookClearingSeenMarkSkipsIdleThrottle(t *testing.T) {
+	inst := newIssue2361Instance(t, "test-ack-idle-throttle")
+	inst.tmuxSession.Acknowledge()
+	inst.acknowledgedAt = time.Now().Add(-10 * time.Minute)
+	inst.UpdateHookStatus(&HookStatus{Status: "waiting", Event: "SessionStart", SessionID: "owner-session",
+		UpdatedAt: time.Unix(time.Now().Add(-5*time.Minute).Unix(), 0)})
+
+	// The last pass read the session idle and cached that verdict.
+	inst.mu.Lock()
+	inst.Status = StatusIdle
+	inst.lastIdleCheck = time.Now()
+	inst.lastKnownActivity = inst.tmuxSession.GetCachedWindowActivity()
+	inst.mu.Unlock()
+
+	// The new process's turn, its running edge missed.
+	inst.UpdateHookStatus(&HookStatus{Status: "waiting", Event: "Stop", SessionID: "owner-session",
+		UpdatedAt: time.Unix(time.Now().Add(-time.Second).Unix(), 0)})
+	require.False(t, inst.tmuxSession.IsAcknowledged(), "a Stop after the restart, newer than the visit, read as seen")
+	require.NoError(t, inst.UpdateStatus())
+	require.Equal(t, StatusWaiting, inst.GetStatusThreadSafe(), "the cached idle verdict hid the unseen turn")
+}
+
+// An exit from before the newest spawn is the previous process's (#2853):
+// the status pass drops it from memory, but not the turn it carries. The
+// shared-ack sync with the older stored visit must not hide that turn again,
+// and the next passes must not reset waiting_since. A later visit marks it
+// seen.
+func TestObsoleteSessionEnd_EarlierSpawnCarrySurvivesAckSync(t *testing.T) {
+	inst := newIssue2361Instance(t, "test-ack-earlier-spawn-carry")
+	visit := time.Now().Add(-10 * time.Minute)
+	inst.tmuxSession.Acknowledge()
+	inst.acknowledgedAt = visit
+	began := time.Now().Add(-2 * time.Second)
+	MarkInstanceSpawnedForTest(inst.ID, began)
+
+	record := fmt.Sprintf(`{"status":"dead","session_id":"owner-session","event":"SessionEnd","ts":%d,"prior_waiting_ns":%d}`,
+		began.Add(-time.Minute).Unix(), visit.Add(time.Minute).UnixNano())
+	path := filepath.Join(GetHooksDir(), inst.ID+".json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(record), 0o600))
+	t.Cleanup(func() { _ = os.Remove(path) })
+
+	require.NoError(t, inst.UpdateStatus())
+	require.False(t, inst.tmuxSession.IsAcknowledged(), "the dropped exit lost the unseen turn it carried")
+	since := inst.tmuxSession.GetWaitingSince()
+	time.Sleep(20 * time.Millisecond)
+	require.NoError(t, inst.UpdateStatus())
+	require.Equal(t, since, inst.tmuxSession.GetWaitingSince(), "every pass reset waiting_since for the same carried turn")
+
+	inst.SetAcknowledgedFromSharedAt(visit) // the TUI's shared-ack sync
+	require.False(t, inst.tmuxSession.IsAcknowledged(), "the stored visit, older than the carried turn, hid it again")
+	inst.SetAcknowledgedFromSharedAt(time.Now())
+	require.True(t, inst.tmuxSession.IsAcknowledged(), "a visit after the carried turn did not mark it seen")
+	require.NoError(t, inst.UpdateStatus())
+	require.True(t, inst.tmuxSession.IsAcknowledged(), "the next pass undid a visit after the carried turn")
+}
+
+// A late exit after the restart swap stays in memory while the new process
+// lives (#3264). Its carried turn clears the seen mark once: later passes
+// must not reset waiting_since each time.
+func TestObsoleteSessionEnd_LateExitCarryResetsOnce(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	t.Setenv("HOME", t.TempDir())
+	inst := NewInstanceWithTool("late-session-end-once", t.TempDir(), "claude")
+	inst.CreatedAt = time.Now().Add(-time.Hour)
+	inst.TmuxSocketName = "late-end-once-" + inst.ID
+	inst.tmuxSession.SocketName = inst.TmuxSocketName
+	t.Cleanup(func() { _ = inst.Kill() })
+
+	began := time.Now().Add(-10 * time.Second)
+	require.NoError(t, inst.tmuxSession.Start(`sh -c 'printf "Claude Code stub\n> "; exec sleep 3600'`))
+	MarkInstanceSpawnedForTest(inst.ID, began.Add(time.Second))
+	recordRestartSwap(inst, deadPID(t), began)
+	// The new process is up: no startup window moves the pane's status.
+	inst.lastStartTime = time.Now().Add(-time.Minute)
+	inst.tmuxSession.MarkInteractiveAt(time.Now())
+
+	visit := time.Now().Add(-5 * time.Minute)
+	inst.tmuxSession.Acknowledge()
+	inst.acknowledgedAt = visit
+	record := fmt.Sprintf(`{"status":"dead","session_id":"owner-session","event":"SessionEnd","ts":%d,"prior_waiting_ns":%d}`,
+		began.Add(4*time.Second).Unix(), visit.Add(time.Minute).UnixNano())
+	path := filepath.Join(GetHooksDir(), inst.ID+".json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte(record), 0o600))
+
+	require.NoError(t, inst.UpdateStatus())
+	require.False(t, inst.tmuxSession.IsAcknowledged(), "the ignored exit lost the unseen turn it carried")
+	since := inst.tmuxSession.GetWaitingSince()
+	for range 2 {
+		time.Sleep(20 * time.Millisecond)
+		require.NoError(t, inst.UpdateStatus())
+	}
+	require.Equal(t, StatusWaiting, inst.GetStatusThreadSafe())
+	require.Equal(t, since, inst.tmuxSession.GetWaitingSince(), "every pass reset waiting_since for the same carried turn")
+}
+
+// The Hermes spawn seed is written to memory directly, so the watcher's feed
+// of it is no new event. The turn it carries is ordered against the visit
+// there: unseen, it clears the seen mark; seen, the mark stays (#2950).
+func TestHermesSpawnSeedOrdersCarriedTurnInMemory(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		turnAfter bool
+		wantAcked bool
+	}{
+		{"carried turn unseen", true, false},
+		{"carried turn seen", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			inst := &Instance{ID: "hermes-seed-carry", Tool: "hermes", tmuxSession: tmux.NewSession("hermes-seed-carry", t.TempDir())}
+			visit := time.Now().Add(-10 * time.Minute)
+			inst.tmuxSession.Acknowledge()
+			inst.acknowledgedAt = visit
+			received := visit.Add(-time.Minute)
+			if c.turnAfter {
+				received = visit.Add(time.Minute)
+			}
+			turn := fmt.Sprintf(`{"status":"waiting","event":"post_llm_call","ts":%d,"received_at_ns":%d}`, received.Unix(), received.UnixNano())
+			path := filepath.Join(GetHooksDir(), inst.ID+".json")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.WriteFile(path, []byte(turn), 0o600))
+
+			_, err := inst.seedHermesHookGeneration("waiting", false)
+			require.NoError(t, err)
+			require.Equal(t, c.wantAcked, inst.tmuxSession.IsAcknowledged(), "the seed must be ordered by the turn it carries")
+		})
+	}
+}

@@ -140,7 +140,12 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	// Detect whether this is genuinely new data (newer timestamp than last seen).
 	// Only reset acknowledgment on new events — not on re-application of the same
 	// stale hook file, which would undo the user's intentional acknowledge.
-	isNewEvent := status.UpdatedAt.After(i.hookLastUpdate)
+	// "ts" is whole seconds: within one second the handler's received time,
+	// where both records have one, orders them (a Stop right after a
+	// SessionStart).
+	isNewEvent := status.UpdatedAt.After(i.hookLastUpdate) ||
+		(status.UpdatedAt.Equal(i.hookLastUpdate) && !i.hookReceivedAt.IsZero() &&
+			status.ReceivedAt.After(i.hookReceivedAt))
 
 	i.hookStatus = status.Status
 	i.hookEvent = status.Event
@@ -156,6 +161,7 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	if isNewEvent && status.Status == "waiting" && i.tmuxSession != nil {
 		if status.Event == "PermissionRequest" || status.Event == "Notification" {
 			i.tmuxSession.ResetAcknowledged()
+			i.lastIdleCheck = time.Time{} // the cached idle verdict is stale
 		}
 	}
 
@@ -170,13 +176,17 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	// it replaced counts (HookTurnUnseen), or every storage reload would
 	// rebuild the instance and blink the dot (#2950). So the first event
 	// after a restart record gets the same check: with its running edge
-	// missed, a Stop newer than the visit is still unseen.
-	firstTurn := prevHookStatus == "" || (isNewEvent && IsRestartHook(prevHookEvent))
+	// missed, a Stop newer than the visit is still unseen. So does every new
+	// restart record: the turn it replaced may be one this feed never saw.
+	firstTurn := prevHookStatus == "" ||
+		(isNewEvent && (IsRestartHook(prevHookEvent) || IsRestartHook(status.Event)))
 	if firstTurn && status.Status == "waiting" && i.tmuxSession != nil &&
 		seenMarkHidesTurn(status, i.acknowledgedAt) {
 		defer func() {
 			if !rejected {
 				i.tmuxSession.ResetAcknowledged()
+				// The cached idle verdict is stale: show it on the next pass.
+				i.lastIdleCheck = time.Time{}
 			}
 		}()
 	}
@@ -554,7 +564,7 @@ func (i *Instance) ClearHookStatus() {
 	// after. Fold it into the durable last-activity record first.
 	i.noteAgentActivityLocked(i.hookLastUpdate)
 	i.hookStatus = ""
-	i.hookLastUpdate = time.Time{}
+	i.hookLastUpdate, i.hookPriorWaitingAt = time.Time{}, time.Time{}
 	i.mu.Unlock()
 	// Flush BEFORE removing the file below, bypassing the write throttle —
 	// this evidence has no other way to survive. Outside i.mu: the SQLite
