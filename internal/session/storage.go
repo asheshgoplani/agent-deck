@@ -462,6 +462,39 @@ func NewReadOnlyStorageWithProfile(profile string) (*Storage, error) {
 	return newReadOnlyStorageWithProfile(profile, statedb.OpenReadOnly)
 }
 
+// InspectIdleInstances supplies doctor's tmux inventory without startup
+// migrations, cleanup, or a stale view of an active WAL.
+func InspectIdleInstances(profile string) ([]*Instance, error) {
+	effective, err := ResolveProfileForStorage(profile)
+	if err != nil {
+		return nil, err
+	}
+	path, err := GetDBPathForProfile(effective)
+	if err != nil {
+		return nil, err
+	}
+	var instances []*Instance
+	err = statedb.InspectIdle(path, func(db *statedb.StateDB) error {
+		if err := db.BindProfile(statedb.ProfileNameForDir(filepath.Dir(path))); err != nil {
+			return err
+		}
+		storage := Storage{db: db, dbPath: path, profile: effective}
+		var err error
+		instances, err = storage.Load()
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(instances) == 0 {
+		// A pending JSON migration could contain tracked sessions.
+		if _, err := os.Stat(filepath.Join(filepath.Dir(path), "sessions.json")); !os.IsNotExist(err) {
+			return nil, errors.New("legacy inventory unavailable")
+		}
+	}
+	return instances, nil
+}
+
 // NewLiveReadOnlyStorageWithProfile reads committed WAL state for authoritative
 // live catalogs and preflight. It does not initialize schema or write rows.
 func NewLiveReadOnlyStorageWithProfile(profile string) (*Storage, error) {

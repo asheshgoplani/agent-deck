@@ -222,7 +222,9 @@ agent-deck hooks status -p clientx
 
 ## Per-group / per-conductor Claude overrides
 
-Run `agent-deck doctor` after a rename. It warns when a `[conductors.<name>]` or `[groups."<path>"]` section, including a subsection such as `.claude`, matches nothing in any local profile. Use the conductor name and the full, case-sensitive group path. A parent such as `work` matches `work/api`, and `create = true` declares a group even before it is stored. The check never opens `env_file` targets. Use `agent-deck doctor --json` to read the optional `config_warnings` array.
+Run `agent-deck doctor` after a rename. It checks `[conductors.<name>]` against metadata in the configured conductor directory, including linked homes. It checks `[groups."<path>"]` across profiles in both the legacy and XDG data roots, including supported `sessions.json` layouts. Busy or unreadable stores produce an incomplete check warning in place of missing-group warnings.
+
+Use the exact conductor name and the full, case-sensitive group path. A parent such as `work` matches `work/api`. Every existing profile includes `my-sessions`. Only `create` and `default_path` normalize group paths. For example, if `create = true` declares `"Lab Team"`, use `[groups.Lab-Team.claude]` for overrides. The check never opens `env_file` targets. Use `agent-deck doctor --json` to read the optional `config_warnings` array.
 
 `[groups."<path>".claude]` and `[conductors.<name>.claude]` carry the same
 key surface (the two blocks are deliberate mirrors) and scope Claude

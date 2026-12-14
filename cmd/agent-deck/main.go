@@ -536,6 +536,11 @@ func main() {
 			return
 		}
 	}
+	// Resolving an inferred profile can already inspect a split store.
+	allowRepoScripts, trustRepoScripts, args2 := extractAllowRepoScriptsFlag(args)
+	if len(args2) > 0 && args2[0] == "doctor" {
+		session.UsePassiveStoreInspection()
+	}
 	if err := configureEventProfile(profile); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: failed to resolve events profile: %v\n", err)
 		exitCLI(1)
@@ -555,7 +560,6 @@ func main() {
 		handleRemote(profile, args[1:])
 		return
 	}
-	allowRepoScripts, trustRepoScripts, args2 := extractAllowRepoScriptsFlag(args)
 	args = args2
 	if envVal := strings.TrimSpace(os.Getenv("AGENT_DECK_ALLOW_REPO_SCRIPTS")); envVal != "" {
 		allowRepoScripts = allowRepoScripts || envVal == "1" || strings.EqualFold(envVal, "true")

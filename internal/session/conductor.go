@@ -890,6 +890,29 @@ func writeConductorMetaFile(dir string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// ConductorNamesForDoctor includes linked homes supported by direct metadata
+// lookup without changing which conductors background jobs manage.
+func ConductorNamesForDoctor() ([]string, error) {
+	base, err := ConductorDir()
+	if err != nil {
+		return nil, err
+	}
+	homes, err := conductorNamesIn(base)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, home := range homes {
+		if info, err := os.Stat(filepath.Join(base, home, "meta.json")); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if meta, err := LoadConductorMeta(home); err == nil {
+			names = append(names, meta.Name)
+		}
+	}
+	return names, nil
+}
+
 // ListConductors scans all conductor directories that have meta.json
 func ListConductors() ([]ConductorMeta, error) {
 	base, err := ConductorDir()

@@ -34,33 +34,10 @@ func readRuntimeHealth(profile string, since time.Duration) (health.Summary, err
 	return health.Report(dir, since)
 }
 
-// untrackedTmuxSessionsForHealth loads this profile's tracked instances and
-// reports live agentdeck_-prefixed tmux sessions outside that set (see
-// session.UntrackedTmuxSessions). Read-only by construction: it resolves the
-// profile directory first and returns empty rather than touching storage at
-// all when that directory does not exist yet, matching doctor's "never
-// writes to HOME" contract — NewStorageWithProfile's MkdirAll would
-// otherwise create it as a side effect of a diagnostic read. Used only by
-// `doctor` (see doctor_cmd.go): `health --json`'s output is forwarded
-// byte-for-byte over `remote exec` and compared for parity, and this field's
-// live-computed ages would make two back-to-back calls disagree.
+// Only doctor adds live tmux ages. Skip the check if the tracked set
+// cannot be read without joining a live WAL or migrating a profile.
 func untrackedTmuxSessionsForHealth(profile string) []health.UntrackedTmuxSession {
-	effectiveProfile, err := session.ResolveProfileForStorage(profile)
-	if err != nil {
-		return nil
-	}
-	profileDir, err := session.GetProfileDir(effectiveProfile)
-	if err != nil {
-		return nil
-	}
-	if _, err := os.Stat(profileDir); err != nil {
-		return nil
-	}
-	storage, err := session.NewStorageWithProfile(profile)
-	if err != nil {
-		return nil
-	}
-	instances, _, err := storage.LoadWithGroups()
+	instances, err := session.InspectIdleInstances(profile)
 	if err != nil {
 		return nil
 	}

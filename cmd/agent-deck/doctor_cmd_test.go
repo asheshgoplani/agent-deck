@@ -294,3 +294,178 @@ func TestDoctorConfigLegacyGroups(t *testing.T) {
 		t.Fatalf("cannot rule out a match in an unreadable store: exit %d: %s %s", code, stdout, stderr)
 	}
 }
+
+func doctorMessages(t *testing.T, home string) []string {
+	t.Helper()
+	stdout, stderr, code := runAgentDeck(t, home, "doctor", "--json")
+	if code != 0 {
+		t.Fatalf("doctor exit %d: %s", code, stderr)
+	}
+	var report struct {
+		Warnings []struct{ Message string } `json:"config_warnings"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, w := range report.Warnings {
+		got = append(got, w.Message)
+	}
+	return got
+}
+
+func TestDoctorStoreReadOnly(t *testing.T) {
+	for _, profile := range []string{"ch_support_test", "archive"} {
+		t.Run(profile, func(t *testing.T) {
+			home := t.TempDir()
+			root := filepath.Join(home, ".agent-deck")
+			seedStoreCLI(t, root, profile, 1)
+			writeModeFixture(t, filepath.Join(root, "config.toml"), "[groups.unknown.claude]\n", 0600)
+			before := snapshotTree(t, root)
+			if got := doctorMessages(t, home); !reflect.DeepEqual(got, []string{"config: [groups.unknown] names no group"}) {
+				t.Errorf("warnings = %q", got)
+			}
+			if !reflect.DeepEqual(before, snapshotTree(t, root)) {
+				t.Error("doctor changed profile data or created sidecars")
+			}
+		})
+	}
+}
+
+func TestDoctorLiveStoreUnknown(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".agent-deck")
+	path := seedStoreCLI(t, root, "ch_support_test", 1)
+	writer, err := statedb.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if err := writer.SaveGroups([]*statedb.GroupRow{{Path: "live/child", Name: "child"}}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := writer.DB().Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("UPDATE groups SET path = 'pending'"); err != nil {
+		t.Fatal(err)
+	}
+	wal, shm := fileSignature(t, path+"-wal"), fileSignature(t, path+"-shm")
+	writeModeFixture(t, filepath.Join(root, "config.toml"), "[groups.live.claude]\n[groups.pending.claude]\n", 0600)
+	if got := doctorMessages(t, home); !reflect.DeepEqual(got, []string{"config: group check incomplete (busy or unreadable profile store)"}) {
+		t.Errorf("live inventory should be unknown, got %q", got)
+	}
+	if wal != fileSignature(t, path+"-wal") || shm != fileSignature(t, path+"-shm") {
+		t.Error("doctor changed live sidecars")
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDoctorGroupDeclarations(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		profile      bool
+		want         []string
+	}{
+		{"empty profile", "[groups.my-sessions.claude]", true, nil},
+		{"empty declaration without a profile", `[groups."///"]
+create = true
+[groups.my-sessions.claude]`, false, []string{`config: [groups."///"] names no group`, "config: [groups.my-sessions] names no group"}},
+		{"exact overrides", `[groups."/Lab Team//Core/"]
+create = true
+[groups."/Lab Team//Core/".claude]
+model = "x"
+[groups."Lab-Team/Core".claude]
+[groups."Lab Team"]
+default_path = "~/projects"
+context_level = "primer"
+[groups."Other Team"]
+create = true`, true, []string{`config: [groups."/Lab Team//Core/"] names no group`, `config: [groups."Lab Team"] names no group`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			root := filepath.Join(home, ".agent-deck")
+			if err := os.MkdirAll(root, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.profile {
+				seedStoreCLI(t, root, "default", 0)
+			}
+			writeModeFixture(t, filepath.Join(root, "config.toml"), tc.config, 0600)
+			if got := doctorMessages(t, home); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("warnings = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDoctorGroupStoreLayouts(t *testing.T) {
+	for _, layout := range []string{"pre-profile", "empty database", "empty archive", "both roots"} {
+		t.Run(layout, func(t *testing.T) {
+			home := t.TempDir()
+			root := filepath.Join(home, ".agent-deck")
+			dir := root
+			switch layout {
+			case "empty database":
+				dir = filepath.Dir(seedStoreCLI(t, root, "ch_support_test", 0))
+			case "empty archive":
+				dir = filepath.Dir(seedStoreCLI(t, root, "archive", 0))
+			case "both roots":
+				seedStoreCLI(t, root, "active", 1)
+				dir = filepath.Join(home, ".local", "share", "agent-deck", "profiles", "archive")
+			}
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			writeModeFixture(t, filepath.Join(dir, "sessions.json"), `{"groups":[{"path":"Work"}],"instances":[{"group_path":"lab/tools"}]}`, 0600)
+			writeModeFixture(t, filepath.Join(root, "config.toml"), "[groups.Work.claude]\n[groups.lab.claude]\n[groups.stale.claude]\n", 0600)
+			before := snapshotTree(t, home)
+			if got := doctorMessages(t, home); !reflect.DeepEqual(got, []string{"config: [groups.stale] names no group"}) {
+				t.Errorf("warnings = %q, want only stale", got)
+			}
+			if !reflect.DeepEqual(before, snapshotTree(t, home)) {
+				t.Error("doctor changed legacy or split stores")
+			}
+		})
+	}
+}
+
+func TestDoctorLinkedConductor(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".agent-deck")
+	base, target := filepath.Join(root, "conductor"), filepath.Join(home, "linked")
+	for _, dir := range []string{base, target} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeModeFixture(t, filepath.Join(target, "meta.json"), `{"name":"Ops.Team","profile":"archive"}`, 0600)
+	if err := os.Symlink(target, filepath.Join(base, "Ops.Team")); err != nil {
+		t.Fatal(err)
+	}
+	writeModeFixture(t, filepath.Join(root, "config.toml"), "[conductors.'Ops.Team'.claude]\n[conductors.ops.claude]\n", 0600)
+	if got := doctorMessages(t, home); !reflect.DeepEqual(got, []string{`config: [conductors.ops] names no conductor (have: "Ops.Team")`}) {
+		t.Errorf("linked conductor warnings = %q", got)
+	}
+}
+
+func TestDoctorBoundedConductorSuggestions(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".agent-deck")
+	for _, name := range []string{"a", "b", "c", "d", "e", "ops-default", "ops-personal"} {
+		dir := filepath.Join(root, "conductor", name)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		writeModeFixture(t, filepath.Join(dir, "meta.json"), "{}", 0600)
+	}
+	writeModeFixture(t, filepath.Join(root, "config.toml"), "[conductors.ops.claude]\n", 0600)
+	got := doctorMessages(t, home)
+	if len(got) != 1 || !strings.Contains(got[0], "ops-default, ops-personal") || !strings.Contains(got[0], "2 more") || strings.Count(got[0], ", ") > 5 {
+		t.Errorf("want five suggestions including prefix matches and remaining count, got %q", got)
+	}
+}

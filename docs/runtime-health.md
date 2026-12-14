@@ -17,14 +17,6 @@ agent-deck remote exec office health --json --since 1h
 
 Remote exec runs the same command on the configured owner host, using that remote's profile and returning the same JSON schema. It requires a remote binary with the health command.
 
-After renaming or removing a conductor or group, run `agent-deck doctor` to check for stale overrides in `config.toml`. Doctor checks conductor names and group paths across all local profiles. For example, after splitting `ops` into two conductors, you might see this warning.
-
-```text
-WARNING config: [conductors.ops] names no conductor (have: ops-default, ops-personal)
-```
-
-Move the settings to the intended section or remove the stale section. Warnings leave the exit code unchanged. In `doctor --json`, each entry in `config_warnings` has `state` set to `"warning"` and a `message`. The field is absent when there are no such warnings.
-
 Each process is identified by role, PID and start time, so PID reuse does not merge unrelated history. Reports include latest observations, min/p50/max within the requested window, and warnings. Missing observations are `null`, never zero. Samples older than two minutes are marked stale; recent samples alone do not prove that a process remains alive.
 
 Each sample carries `binary_version`, the running binary's version string, alongside the record schema `version`, so a mixed deck (e.g. a partially updated remote) is visible in `health --json` and `doctor` rather than silently mixed into one series. Samples written before this field existed simply omit it; it decodes as empty, never a fabricated value.
@@ -40,6 +32,22 @@ go test -tags runtimehealthperf ./internal/ui -run TestPerf_RuntimeHealth -count
 ```
 
 Run tests inside Docker as required by the repository development workflow. `PERF_BUDGET_MULTIPLIER` scales timing budgets for shared runners. Synthetic sessions exercise the local status path, not live SSH latency or production-scale filesystem histories.
+
+## Stale config overrides
+
+Run `agent-deck doctor` after renaming or removing a conductor or group. For example, splitting `ops` into two conductors can leave an unused section in `config.toml`.
+
+```text
+WARNING config: [conductors.ops] names no conductor (have: ops-default, ops-personal)
+```
+
+Doctor checks metadata in the configured conductor directory, including linked homes. Each warning lists up to five names and counts any others. For groups, Doctor checks profiles in both the legacy and XDG data roots, including pre-profile and pending `sessions.json` migrations. Every existing profile has a `my-sessions` group, even when empty. A parent path matches its descendants.
+
+Use the exact, case-sensitive stored path for overrides. For example, `create = true` under `[groups."Lab Team"]` creates `Lab-Team`. Put model settings under `[groups.Lab-Team.claude]`. Only `create` and `default_path` normalize the key.
+
+Doctor skips live SQLite stores to avoid interfering with checkpoints. A busy or unreadable store makes the group check incomplete. Doctor then reports that condition and omits missing-group warnings. A skipped store's session count appears as unreadable. The untracked tmux check also needs a readable, idle profile. Retry when the store is idle.
+
+Move unused settings to the intended section or remove them. Warnings leave the exit code unchanged. In `doctor --json`, each entry in `config_warnings` has `state` set to `"warning"` and a `message`. The field is absent when there are no such warnings.
 
 ## Descriptor budget
 

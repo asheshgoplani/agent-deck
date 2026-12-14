@@ -489,12 +489,10 @@ func OpenReadOnlyLive(dbPath string) (*StateDB, error) {
 	return openReadOnlyDatabase(dbPath, false)
 }
 
-// OpenReadOnlyNoCreate reads a database without creating any file: live
-// (OpenReadOnlyLive) when its -wal and -shm sidecars already exist, so
-// rows a running process has not checkpointed are seen; otherwise
-// immutable (OpenReadOnly), because a mode=ro open of a WAL database
-// would create the sidecars. Without a -wal file the main file holds
-// every committed row.
+// OpenReadOnlyNoCreate prefers live data when both sidecars exist and
+// otherwise uses an immutable read. This is best effort: a concurrent
+// writer can remove sidecars before the live open. Diagnostics that must
+// never participate in WAL coordination should use InspectIdle.
 func OpenReadOnlyNoCreate(dbPath string) (*StateDB, error) {
 	_, walErr := os.Lstat(dbPath + "-wal")
 	_, shmErr := os.Lstat(dbPath + "-shm")

@@ -47,7 +47,7 @@ func handleDoctor(args []string) {
 	}
 	runtimeHealth.UntrackedTmuxSessions = untrackedTmuxSessionsForHealth("")
 	slots := session.DiagnoseClaudeAccountDirectories(config)
-	configWarnings := append(doctorConductorWarnings(config), doctorGroupWarnings(config)...)
+
 	// Codex notify hook for this host's default CODEX_HOME: without it every
 	// codex session made here is content detection only.
 	codexConfig := getCodexConfigPath()
@@ -58,6 +58,7 @@ func handleDoctor(args []string) {
 	// Profile store roots: which data root is active and whether a second
 	// one holds profiles too (stray XDG store incidents, 2026-09-19/20).
 	storeRoots, storeRootsErr := session.StoreRootReport()
+	configWarnings := append(doctorConductorWarnings(config), doctorGroupWarnings(config, storeRoots, storeRootsErr)...)
 	// #2334: only users who opted into [tmux] indic_zero_width_marks get a
 	// note on whether their tmux can apply it.
 	var indicMarks *tmux.IndicZeroWidthMarksInfo
