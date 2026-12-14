@@ -34,10 +34,10 @@ func readRuntimeHealth(profile string, since time.Duration) (health.Summary, err
 	return health.Report(dir, since)
 }
 
-// Only doctor adds live tmux ages. Skip the check if the tracked set
-// cannot be read without joining a live WAL or migrating a profile.
+// Only doctor adds live tmux ages. Read the tracked set without opening
+// a writable store or running migrations.
 func untrackedTmuxSessionsForHealth(profile string) []health.UntrackedTmuxSession {
-	instances, err := session.InspectIdleInstances(profile)
+	instances, err := session.DoctorInstances(profile)
 	if err != nil {
 		return nil
 	}

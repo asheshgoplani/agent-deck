@@ -137,3 +137,39 @@ func TestOpenLiteralPath(t *testing.T) {
 		t.Errorf("unexpected siblings: %v, %v", entries, err)
 	}
 }
+
+// A WAL can survive an exited writer without a shared-memory index. Copy
+// a quiet fixture to model that layout without touching the writer's locks.
+func TestReadOnlyNoCreateWALWithoutSHM(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	writer, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err := writer.DB().Exec("CREATE TABLE evidence AS SELECT 'committed' AS value"); err != nil {
+		t.Fatal(err)
+	}
+	copyPath := filepath.Join(t.TempDir(), "state.db")
+	for _, suffix := range []string{"", "-wal"} {
+		data, err := os.ReadFile(path + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(copyPath+suffix, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reader, err := OpenReadOnlyNoCreate(copyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var value string
+	if err := reader.DB().QueryRow("SELECT value FROM evidence").Scan(&value); err != nil || value != "committed" {
+		t.Errorf("WAL without SHM: %q, err = %v", value, err)
+	}
+	if _, err := reader.DB().Exec("DELETE FROM evidence"); err == nil {
+		t.Error("read-only connection accepted a write")
+	}
+}

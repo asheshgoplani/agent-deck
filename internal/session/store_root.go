@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
@@ -174,15 +173,6 @@ var (
 	storeRootWarned    bool                              // stderr WARNING emitted this process
 	storeRootSelectLog = logging.ForComponent(logging.CompStorage)
 )
-
-// Doctor must opt in before profile resolution: even resolving a path can
-// count both roots when the installation has a split store. Other commands
-// need authoritative live counts for their choice of writable store.
-var passiveStoreInspection atomic.Bool
-
-func UsePassiveStoreInspection() {
-	passiveStoreInspection.Store(true)
-}
 
 // ResetStoreRootSelection forgets memoized decisions and emit-once state.
 // Commands that change the layout in-process (migrate-paths) and tests that
@@ -405,8 +395,8 @@ func SetAsideStrayXDGStore() (string, error) {
 	return aside, nil
 }
 
-// inspectStoreRoot stats one root and optionally counts every profile.
-// Only passive inspection avoids all SQLite sidecar coordination.
+// inspectStoreRoot stats one root; with countRows it also opens every profile
+// store read-only and sums the session rows.
 func inspectStoreRoot(kind, root string, countRows bool) (StoreRootInfo, error) {
 	info := StoreRootInfo{Kind: kind, Path: root, Profiles: map[string]int{}}
 	profilesDir := filepath.Join(root, ProfilesDirName)
@@ -461,19 +451,7 @@ func inspectStoreRoot(kind, root string, countRows bool) (StoreRootInfo, error) 
 func countProfileSessions(dir string) (int, bool) {
 	dbPath := filepath.Join(dir, storeRootStateDBName)
 	if _, err := os.Stat(dbPath); err == nil {
-		if passiveStoreInspection.Load() {
-			var n int
-			err := statedb.InspectIdle(dbPath, func(db *statedb.StateDB) error {
-				var err error
-				n, err = db.InstanceCount()
-				return err
-			})
-			if err != nil {
-				return -1, true
-			}
-			return n, true
-		}
-		db, err := statedb.OpenReadOnlyLive(dbPath)
+		db, err := statedb.OpenReadOnlyNoCreate(dbPath)
 		if err != nil {
 			return -1, true
 		}
@@ -483,16 +461,12 @@ func countProfileSessions(dir string) (int, bool) {
 			return -1, true
 		}
 		return n, true
-	} else if passiveStoreInspection.Load() && !os.IsNotExist(err) {
-		return -1, true
 	}
 	if st, err := os.Stat(filepath.Join(dir, storeRootLegacySessionsJSON)); err == nil {
 		if st.Size() >= storeRootLegacyJSONMinLength {
 			return 1, true
 		}
 		return 0, true
-	} else if passiveStoreInspection.Load() && !os.IsNotExist(err) {
-		return -1, true
 	}
 	return 0, false
 }

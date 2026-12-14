@@ -332,7 +332,7 @@ func TestDoctorStoreReadOnly(t *testing.T) {
 	}
 }
 
-func TestDoctorLiveStoreUnknown(t *testing.T) {
+func TestDoctorLiveStore(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, ".agent-deck")
 	path := seedStoreCLI(t, root, "ch_support_test", 1)
@@ -344,6 +344,9 @@ func TestDoctorLiveStoreUnknown(t *testing.T) {
 	if err := writer.SaveGroups([]*statedb.GroupRow{{Path: "live/child", Name: "child"}}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := writer.DB().Exec("UPDATE instances SET tmux_session = 'agentdeck_tracked'"); err != nil {
+		t.Fatal(err)
+	}
 	tx, err := writer.DB().Begin()
 	if err != nil {
 		t.Fatal(err)
@@ -352,13 +355,14 @@ func TestDoctorLiveStoreUnknown(t *testing.T) {
 	if _, err := tx.Exec("UPDATE groups SET path = 'pending'"); err != nil {
 		t.Fatal(err)
 	}
-	wal, shm := fileSignature(t, path+"-wal"), fileSignature(t, path+"-shm")
+	wal, main := fileSignature(t, path+"-wal"), fileSignature(t, path)
 	writeModeFixture(t, filepath.Join(root, "config.toml"), "[groups.live.claude]\n[groups.pending.claude]\n", 0600)
-	if got := doctorMessages(t, home); !reflect.DeepEqual(got, []string{"config: group check incomplete (busy or unreadable profile store)"}) {
-		t.Errorf("live inventory should be unknown, got %q", got)
+	if got := doctorMessages(t, home); !reflect.DeepEqual(got, []string{"config: [groups.pending] names no group"}) {
+		t.Errorf("want only committed groups visible, got %q", got)
 	}
-	if wal != fileSignature(t, path+"-wal") || shm != fileSignature(t, path+"-shm") {
-		t.Error("doctor changed live sidecars")
+	checkDoctorTmux(t, home)
+	if wal != fileSignature(t, path+"-wal") || main != fileSignature(t, path) {
+		t.Error("doctor changed the database or WAL")
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
@@ -485,7 +489,7 @@ func TestDoctorCheckpointedStore(t *testing.T) {
 	if _, err := writer.DB().Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
 		t.Fatal(err)
 	}
-	wal, shm := fileSignature(t, path+"-wal"), fileSignature(t, path+"-shm")
+	wal, main := fileSignature(t, path+"-wal"), fileSignature(t, path)
 	writeModeFixture(t, filepath.Join(root, "config.toml"), "[groups.work.claude]\n[groups.stale.claude]\n", 0600)
 	if got := doctorMessages(t, home); !reflect.DeepEqual(got, []string{"config: [groups.stale] names no group"}) {
 		t.Errorf("checkpointed inventory = %q", got)
@@ -493,38 +497,96 @@ func TestDoctorCheckpointedStore(t *testing.T) {
 	if got := doctorStoreRoots(t, home).Legacy.Sessions; got != 1 {
 		t.Errorf("checkpointed store count = %d, want 1", got)
 	}
-	if wal != fileSignature(t, path+"-wal") || shm != fileSignature(t, path+"-shm") {
-		t.Error("doctor changed checkpointed sidecars")
+	if wal != fileSignature(t, path+"-wal") || main != fileSignature(t, path) {
+		t.Error("doctor changed the database or WAL")
 	}
 }
 
-// A completed CLI command must release its writer so an idle profile remains
-// inspectable. Keep the tests separate so a later command cannot mask a leak.
-func TestDoctorAfterCLI(t *testing.T) {
-	for _, tc := range []struct {
-		args []string
-		want int
-	}{
-		{[]string{"list", "--json"}, 2},
-		{[]string{"status", "--json"}, 2},
-		{[]string{"remove", "ch_support_test-seed-a"}, 1},
-		{[]string{"profile", "create", "work"}, 2},
-	} {
-		t.Run(tc.args[0], func(t *testing.T) {
-			home := t.TempDir()
-			root := filepath.Join(home, ".agent-deck")
-			seedStoreCLI(t, root, "ch_support_test", 2)
-			if _, stderr, code := runAgentDeck(t, home, tc.args...); code != 0 {
-				t.Fatalf("%v exit %d: %s", tc.args, code, stderr)
-			}
-			before := snapshotTree(t, root)
-			got := doctorStoreRoots(t, home).Legacy
-			if got.Unreadable != 0 || got.Sessions != tc.want {
-				t.Errorf("after %v: sessions = %d, unreadable = %d, want %d readable", tc.args, got.Sessions, got.Unreadable, tc.want)
-			}
-			if !reflect.DeepEqual(before, snapshotTree(t, root)) {
-				t.Error("doctor changed a completed command's store")
-			}
-		})
+func checkDoctorTmux(t *testing.T, home string) {
+	t.Helper()
+	bin := t.TempDir()
+	writeModeFixture(t, filepath.Join(bin, "tmux"), `#!/bin/sh
+case "$*" in
+  *list-sessions*) echo agentdeck_tracked:1700000000:sh:/tmp
+                   echo agentdeck_untracked:1700000000:sh:/tmp ;;
+esac
+`, 0700)
+	out, stderr, code := runAgentDeckEnv(t, home, "", []string{"PATH=" + bin + ":" + os.Getenv("PATH")}, "doctor", "--json")
+	var report struct {
+		Health struct {
+			Untracked []struct{ Name string } `json:"untracked_tmux_sessions"`
+		} `json:"health"`
+	}
+	if err := json.Unmarshal([]byte(out), &report); err != nil || code != 0 {
+		t.Fatalf("doctor exit %d: %v %s", code, err, stderr)
+	}
+	if got := report.Health.Untracked; len(got) != 1 || got[0].Name != "agentdeck_untracked" {
+		t.Errorf("untracked tmux sessions = %v, want only agentdeck_untracked", got)
+	}
+}
+
+func TestDoctorLiveSplitStore(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".agent-deck")
+	path := seedStoreCLI(t, root, "ch_support_test", 2)
+	seedStoreCLI(t, filepath.Join(home, ".local", "share", "agent-deck"), "ch_support_test", 1)
+	writer, err := statedb.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if err := writer.SaveInstance(&statedb.InstanceRow{ID: "live", Title: "live", ProjectPath: home, Tool: "shell", Status: "idle", TmuxSession: "agentdeck_tracked"}); err != nil {
+		t.Fatal(err)
+	}
+	got := doctorStoreRoots(t, home)
+	if got.Active != root || got.Reason != "no_marker_legacy" || got.Legacy.Sessions != 3 || got.Legacy.Unreadable != 0 || got.XDG.Sessions != 1 {
+		t.Errorf("wrong live store selection or counts: %+v", got)
+	}
+	checkDoctorTmux(t, home)
+}
+
+func TestDoctorLinkedProfile(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".agent-deck")
+	dir := filepath.Dir(seedStoreCLI(t, filepath.Join(home, "moved"), "work", 0))
+	writeModeFixture(t, filepath.Join(dir, "sessions.json"), `{"groups":[{"path":"linked"}]}`, 0600)
+	profiles := filepath.Join(root, "profiles")
+	if err := os.MkdirAll(profiles, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"alias", "second"} {
+		if err := os.Symlink(dir, filepath.Join(profiles, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeModeFixture(t, filepath.Join(root, "config.toml"), "[groups.linked.claude]\n[groups.stale.claude]\n", 0600)
+	if got := doctorMessages(t, home); !reflect.DeepEqual(got, []string{"config: [groups.stale] names no group"}) {
+		t.Errorf("linked profile warnings = %q", got)
+	}
+	if err := os.Symlink("loop", filepath.Join(profiles, "loop")); err != nil {
+		t.Fatal(err)
+	}
+	if got := doctorMessages(t, home); len(got) != 1 || !strings.Contains(got[0], "group check incomplete") {
+		t.Errorf("unexpected warnings with unreadable profile: %q", got)
+	}
+}
+
+func TestDoctorLegacyTmux(t *testing.T) {
+	for _, sqlite := range []bool{false, true} {
+		home := t.TempDir()
+		root := filepath.Join(home, ".agent-deck")
+		dir := filepath.Join(root, "profiles", "ch_support_test")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if sqlite {
+			seedStoreCLI(t, root, "ch_support_test", 0)
+		}
+		writeModeFixture(t, filepath.Join(dir, "sessions.json"), `{"instances":[{"id":"tracked","tmux_session":"agentdeck_tracked"}]}`, 0600)
+		before := snapshotTree(t, dir)
+		checkDoctorTmux(t, home)
+		if !reflect.DeepEqual(before, snapshotTree(t, dir)) {
+			t.Error("doctor changed a legacy profile")
+		}
 	}
 }

@@ -88,7 +88,7 @@ func doctorGroupWarnings(cfg *session.UserConfig, roots session.StoreRootSelecti
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if rootsErr != nil || doctorStoredGroups(ctx, roots, add) != nil {
-		return []configWarning{{State: "warning", Message: "config: group check incomplete (busy or unreadable profile store)"}}
+		return []configWarning{{State: "warning", Message: "config: group check incomplete (could not read all profile stores)"}}
 	}
 	for name, settings := range cfg.Groups {
 		if settings.Create {
@@ -123,13 +123,15 @@ func doctorStoredGroups(ctx context.Context, roots session.StoreRootSelection, a
 		}
 		add(path)
 	}
+	seen := make(map[string]bool)
 	for _, root := range []session.StoreRootInfo{roots.Legacy, roots.XDG} {
 		if !root.HasProfiles {
 			continue
 		}
 		// Before profiles existed, sessions.json lived directly under the root.
 		profiles := filepath.Join(root.Path, session.ProfilesDirName)
-		if _, err := os.Stat(profiles); os.IsNotExist(err) {
+		entries, err := os.ReadDir(profiles)
+		if os.IsNotExist(err) {
 			if err := doctorLegacyGroups(root.Path, stored); err != nil {
 				return err
 			}
@@ -138,18 +140,36 @@ func doctorStoredGroups(ctx context.Context, roots session.StoreRootSelection, a
 		} else if err != nil {
 			return err
 		}
-		for profile, count := range root.Profiles {
-			if count < 0 {
-				return os.ErrInvalid
-			}
+		// The store-root count omits links. Include linked profile directories
+		// in the group inventory without changing the root selection rule.
+		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			dir := filepath.Join(profiles, profile)
-			if err := doctorGroupPaths(ctx, dir, stored); err != nil {
+			if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			dir, err := filepath.EvalSymlinks(filepath.Join(profiles, entry.Name()))
+			if err != nil {
 				return err
 			}
-			// Every profile has a protected default, even with no sessions.
+			if seen[dir] {
+				continue
+			}
+			seen[dir] = true
+			info, err := os.Stat(dir)
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() {
+				continue
+			}
+			if err := doctorGroupPaths(ctx, dir, stored); err != nil {
+				if os.IsNotExist(err) {
+					continue
+				} // directory without a store
+				return err
+			}
 			add(session.DefaultGroupPath)
 		}
 	}
@@ -165,25 +185,27 @@ func doctorGroupPaths(ctx context.Context, dir string, add func(string)) error {
 	} else if err != nil {
 		return err
 	}
+	db, err := statedb.OpenReadOnlyNoCreate(path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	rows, err := db.DB().QueryContext(ctx, "SELECT path, 0 FROM groups UNION ALL SELECT group_path, 1 FROM instances")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
 	var hasInstances bool
-	err := statedb.InspectIdle(path, func(db *statedb.StateDB) error {
-		rows, err := db.DB().QueryContext(ctx, "SELECT path, 0 FROM groups UNION ALL SELECT group_path, 1 FROM instances")
-		if err != nil {
+	for rows.Next() {
+		var path string
+		var instance bool
+		if err := rows.Scan(&path, &instance); err != nil {
 			return err
 		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var path string
-			var instance bool
-			if err := rows.Scan(&path, &instance); err != nil {
-				return err
-			}
-			hasInstances = hasInstances || instance
-			add(path)
-		}
-		return rows.Err()
-	})
-	if err != nil || hasInstances {
+		hasInstances = hasInstances || instance
+		add(path)
+	}
+	if err := rows.Err(); err != nil || hasInstances {
 		return err
 	}
 	if err := doctorLegacyGroups(dir, add); !os.IsNotExist(err) {

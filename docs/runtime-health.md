@@ -41,11 +41,13 @@ Run `agent-deck doctor` after renaming or removing a conductor or group. For exa
 WARNING config: [conductors.ops] names no conductor (have: ops-default, ops-personal)
 ```
 
-Doctor checks metadata in the configured conductor directory, including linked homes. Each warning lists up to five names and counts any others. For groups, Doctor checks profiles in both the legacy and XDG data roots, including pre-profile and pending `sessions.json` migrations. Every existing profile has a `my-sessions` group, even when empty. A parent path matches its descendants.
+Doctor checks metadata in the configured conductor directory, including linked homes. Each warning lists up to five names and counts any others. For groups, Doctor checks both the legacy and XDG data roots. It follows linked profile directories, checks each resolved directory once and includes pre-profile and pending `sessions.json` migrations. Every existing profile has a `my-sessions` group, even when empty. A parent path matches its descendants.
 
 Use the exact, case-sensitive stored path for overrides. For example, `create = true` under `[groups."Lab Team"]` creates `Lab-Team`. Put model settings under `[groups.Lab-Team.claude]`. Only `create` and `default_path` normalize the key.
 
-Doctor skips stores with pending SQLite journal data to avoid interfering with checkpoints. A truncated, empty write-ahead log is safe to inspect through the main database. A busy or unreadable store makes the group check incomplete. Doctor then reports that condition and omits missing-group warnings. A skipped store's session count appears as unreadable. The untracked tmux check also needs a readable, idle profile. Retry when the store is idle.
+Doctor uses the normal store selection rule. While a daemon is running, the session counts, untracked tmux check and group scan can see committed changes in the write-ahead log (WAL). Each query sees its own snapshot. An uncommitted change is invisible. The group scan covers both roots independently of which one is active. The tmux check uses the selected profile.
+
+Doctor opens existing databases read-only, without running migrations or requesting checkpoints. When a WAL exists, even an empty one, SQLite coordinates with other connections and may rebuild the shared-memory index (`-shm`). When the WAL is absent, the existing no-create reader reads the main file alone to avoid creating a WAL. A writer starting during that fallback can make the result stale. If the group scan cannot read all stores or times out, Doctor reports an incomplete check and omits missing-group warnings.
 
 Move unused settings to the intended section or remove them. Warnings leave the exit code unchanged. In `doctor --json`, each entry in `config_warnings` has `state` set to `"warning"` and a `message`. The field is absent when there are no such warnings.
 
