@@ -49,13 +49,11 @@ func TestEmbeddedDefaultToolBadge(t *testing.T) {
 	}
 }
 
-// The badge preference must answer identically on every row flavour. The
-// embedded local row used to lowercase the tool before asking, so a tool name
-// with a non-ASCII case mapping (U+0130 folds to "i") could hide its badge on
-// one layout and show it on another.
+// Badge visibility follows the same Unicode case-folding rules in all layouts.
 func TestEmbeddedDefaultToolBadgeCaseParityAcrossLayouts(t *testing.T) {
 	cases := []struct{ defaultTool, tool string }{
 		{"pi", "p\u0130"},
+		{"p\u0130", "p\u0130"},
 		{"p\u0130", "pi"},
 		{"pi", "Pi"},
 		{"", "Claude"},

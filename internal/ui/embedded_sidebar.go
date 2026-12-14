@@ -240,10 +240,8 @@ func (h *Home) renderEmbeddedSessionItem(
 	if statusText == "" {
 		statusText = string(session.StatusIdle)
 	}
-	// The badge preference compares the tool as configured, exactly like the
-	// classic rows: lowercasing first would fold non-ASCII case mappings
-	// differently and make the layouts disagree. Lowercase feeds only the
-	// icon and the metadata text.
+	// Compare the original tool name with EqualFold before normalizing its
+	// display text; Unicode lowercasing has different equivalence rules.
 	rawTool := strings.TrimSpace(state.tool)
 	if rawTool == "" {
 		rawTool = strings.TrimSpace(inst.Tool)
