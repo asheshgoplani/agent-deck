@@ -977,3 +977,32 @@ func TestHermesSameSecondSeedOverSeenRecordOrdersCarriedTurn(t *testing.T) {
 		})
 	}
 }
+
+// A live completion after the visit leaves the session unseen. The storage
+// watcher can then apply an observation of the older idle row, read before
+// that turn was published: its idle verdict and seen mark must not hide the
+// turn. A visit after the turn still marks it seen.
+func TestObservedIdleRowKeepsLiveTurnUnseen(t *testing.T) {
+	inst := newIssue2361Instance(t, "test-ack-observed-idle")
+	inst.tmuxSession.Acknowledge()
+	inst.acknowledgedAt = time.Now().Add(-10 * time.Minute)
+
+	inst.UpdateHookStatus(&HookStatus{Status: "running", Event: "UserPromptSubmit", SessionID: "owner-session",
+		UpdatedAt: time.Unix(time.Now().Add(-2*time.Second).Unix(), 0)})
+	require.NoError(t, inst.UpdateStatus())
+	inst.UpdateHookStatus(&HookStatus{Status: "waiting", Event: "Stop", SessionID: "owner-session",
+		UpdatedAt: time.Unix(time.Now().Add(-time.Second).Unix(), 0)})
+	require.NoError(t, inst.UpdateStatus())
+	require.Equal(t, StatusWaiting, inst.GetStatusThreadSafe(), "precondition: the live turn shows waiting")
+	require.False(t, inst.tmuxSession.IsAcknowledged(), "precondition: the live turn is unseen")
+
+	inst.ApplyObservedStatus(StatusIdle, true)
+	require.False(t, inst.tmuxSession.IsAcknowledged(), "the older idle row re-marked the live turn seen")
+	require.NoError(t, inst.UpdateStatus())
+	require.Equal(t, StatusWaiting, inst.GetStatusThreadSafe(), "the older idle row hid the live turn")
+
+	inst.acknowledgedAt = time.Now() // a real visit after the turn
+	inst.ApplyObservedStatus(StatusIdle, true)
+	require.True(t, inst.tmuxSession.IsAcknowledged(), "a visit after the turn did not mark it seen")
+	require.Equal(t, StatusIdle, inst.GetStatusThreadSafe())
+}

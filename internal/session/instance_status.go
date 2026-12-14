@@ -748,6 +748,15 @@ func ParsePersistedStatus(raw string) (Status, bool) {
 // next unrelated observation write. Reports whether status or tmux
 // acknowledgment changed.
 func (i *Instance) ApplyObservedStatus(next Status, persistedAck bool) bool {
+	return i.ApplyObservedStatusAt(next, persistedAck, time.Time{})
+}
+
+// ApplyObservedStatusAt is ApplyObservedStatus with the row's visit time
+// (acknowledged_at, zero when unknown). The row can be older than a turn
+// this instance holds as unseen (a Stop the observation was read before):
+// an idle or seen verdict that would hide that turn is not applied, unless
+// the row's visit, or a later one here, comes after it.
+func (i *Instance) ApplyObservedStatusAt(next Status, persistedAck bool, persistedAckAt time.Time) bool {
 	if i == nil {
 		return false
 	}
@@ -755,6 +764,16 @@ func (i *Instance) ApplyObservedStatus(next Status, persistedAck bool) bool {
 		return false
 	}
 	i.mu.Lock()
+	visit := persistedAckAt
+	if i.acknowledgedAt.After(visit) {
+		visit = i.acknowledgedAt
+	}
+	hidesTurn := i.hookSeenMarkHidesTurnLocked(visit)
+	if next == StatusIdle && hidesTurn {
+		// The idle verdict and its seen mark go together: keep both out.
+		i.mu.Unlock()
+		return false
+	}
 	prev := i.Status
 	statusChanged := prev != next
 	if statusChanged {
@@ -783,11 +802,9 @@ func (i *Instance) ApplyObservedStatus(next Status, persistedAck bool) bool {
 			// The stored mark covers only turns before its visit: a turn this
 			// instance holds as unseen (for example one a restart record
 			// replaced) stays unseen, as in SetAcknowledgedFromSharedAt.
-			i.mu.RLock()
-			hidesTurn := persistedAck && i.hookSeenMarkHidesTurnLocked(i.acknowledgedAt)
-			i.mu.RUnlock()
 			if persistedAck && !hidesTurn {
 				ackChanged = tmuxSess.ReconcileAcknowledged(true, false)
+				i.noteVisit(persistedAckAt)
 			} else {
 				ackChanged = tmuxSess.ReconcileAcknowledged(false, statusChanged)
 			}
@@ -795,6 +812,7 @@ func (i *Instance) ApplyObservedStatus(next Status, persistedAck bool) bool {
 			// Idle reconciles to acknowledged even when status is unchanged so
 			// an unacknowledged tmux session matches the full-load path.
 			ackChanged = tmuxSess.ReconcileAcknowledged(true, statusChanged)
+			i.noteVisit(persistedAckAt)
 		}
 	}
 	return statusChanged || ackChanged

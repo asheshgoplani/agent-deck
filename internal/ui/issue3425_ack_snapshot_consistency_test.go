@@ -72,7 +72,7 @@ func TestIssue3425_WatcherReadsAcksWithSnapshot(t *testing.T) {
 		row := rowByID(obs, activeInst.ID)
 		require.NotNil(t, row)
 		require.Equal(t, string(session.StatusWaiting), row.Status)
-		require.True(t, acks[activeInst.ID],
+		require.True(t, acks[activeInst.ID].Acknowledged,
 			"observation snapshot says waiting+acked, but the ack map was read after a later write cleared it")
 	} else {
 		require.True(t, fullReload, "a write inside the read window must at least force a full reload")

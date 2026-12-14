@@ -47,10 +47,12 @@ func (h *Home) applySavedLayoutSettings(ui session.UISettings) {
 // unknown/invalid persisted status, signaling the caller to fall back to a
 // full reload before mutating any in-memory state.
 //
-// acks is the acknowledged column per instance ID, read with the snapshot; a
-// waiting row follows it exactly as in the full load. A missing entry reads
-// as not acknowledged, which is also what the full load does.
-func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult, acks map[string]bool) bool {
+// acks is the status row per instance ID, read with the snapshot; a waiting
+// row follows its acknowledged column exactly as in the full load, and its
+// acknowledged_at orders the row against a turn held here as unseen. A
+// missing entry reads as not acknowledged, which is also what the full load
+// does.
+func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult, acks map[string]statedb.StatusRow) bool {
 	if snap == nil {
 		return false
 	}
@@ -86,7 +88,7 @@ func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult
 	changed := false
 	for i, row := range snap.Instances {
 		inst := targets[i]
-		if inst.ApplyObservedStatus(statuses[i], acks[row.ID]) {
+		if inst.ApplyObservedStatusAt(statuses[i], acks[row.ID].Acknowledged, acks[row.ID].AcknowledgedAt) {
 			changed = true
 		}
 		if inst.ApplyObservedLastAccessed(row.LastAccessed) {

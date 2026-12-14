@@ -37,11 +37,11 @@ type StorageWatcher struct {
 	pendingObs        *statedb.RegistrySnapshotResult
 	pendingObsVersion int64
 	pendingObsEpoch   uint64
-	// pendingObsAcks is the acknowledged column ("seen" mark) per instance ID,
-	// read together with pendingObs. The mark lives outside the registry
-	// snapshot, but the in-place apply needs it to treat a waiting row as the
-	// full load does (issue #3420).
-	pendingObsAcks map[string]bool
+	// pendingObsAcks is the status row (the "seen" mark and its visit time)
+	// per instance ID, read together with pendingObs. The mark lives outside
+	// the registry snapshot, but the in-place apply needs it to treat a row as
+	// the full load does (issue #3420).
+	pendingObsAcks map[string]statedb.StatusRow
 	sequence       uint64
 	closed         bool
 }
@@ -144,7 +144,6 @@ func (sw *StorageWatcher) checkAndNotify() {
 			before, after = start, end
 		}
 	}
-	acks := acknowledgedByID(statuses)
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 	if sw.closed {
@@ -164,7 +163,7 @@ func (sw *StorageWatcher) checkAndNotify() {
 	} else if !reflect.DeepEqual(snapshot, sw.acknowledged) {
 		if !sw.pending {
 			sw.pendingObs = snapshot
-			sw.pendingObsAcks = acks
+			sw.pendingObsAcks = statuses
 			sw.pendingObsVersion = after
 			sw.pendingObsEpoch = epoch
 		}
@@ -178,23 +177,10 @@ func (sw *StorageWatcher) checkAndNotify() {
 
 // peekPending reports the pending work classified by checkAndNotify without
 // touching the observer connection lock.
-func (sw *StorageWatcher) peekPending() (fullReload bool, obs *statedb.RegistrySnapshotResult, acks map[string]bool, version int64, epoch uint64) {
+func (sw *StorageWatcher) peekPending() (fullReload bool, obs *statedb.RegistrySnapshotResult, acks map[string]statedb.StatusRow, version int64, epoch uint64) {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 	return sw.pending, sw.pendingObs, sw.pendingObsAcks, sw.pendingObsVersion, sw.pendingObsEpoch
-}
-
-// acknowledgedByID extracts the acknowledged column (the full load's source
-// for the "seen" mark) per instance ID.
-func acknowledgedByID(statuses map[string]statedb.StatusRow) map[string]bool {
-	if statuses == nil {
-		return nil
-	}
-	acks := make(map[string]bool, len(statuses))
-	for id, row := range statuses {
-		acks[id] = row.Acknowledged
-	}
-	return acks
 }
 
 // acknowledgeObservation advances acknowledged to snap after Home applies an
