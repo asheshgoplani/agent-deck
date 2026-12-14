@@ -245,7 +245,7 @@ func (h *Home) renderEmbeddedSessionItem(
 		tool = strings.ToLower(strings.TrimSpace(inst.Tool))
 	}
 	toolIcon := ""
-	if tool != "" {
+	if tool != "" && !h.toolBadgeHidden(tool) {
 		toolIcon = sidebarToolIcon(tool)
 	}
 

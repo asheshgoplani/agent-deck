@@ -929,7 +929,8 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 		// A one-line rail carries the tool marker inline, like local rows.
 		rowLines := h.sidebarRowLines()
 		toolPrefix := ""
-		if rowLines == 1 && rs.Tool != "" {
+		showTool := rs.Tool != "" && !h.toolBadgeHidden(rs.Tool)
+		if rowLines == 1 && showTool {
 			toolPrefix = sidebarToolIcon(rs.Tool) + " "
 		}
 		firstPlain := indent + marker + statusIcon + " " + toolPrefix + rs.Title
