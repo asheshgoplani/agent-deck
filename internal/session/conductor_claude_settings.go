@@ -83,29 +83,53 @@ var conductorAskCommands = []string{
 // conductorWriteAllowPatterns builds the scoped file-write allowlist for a
 // conductor directory. Narrow on purpose: only the conductor's data files, never
 // a recursive /** over the dir.
+//
+// Claude Code checks every built-in file-writing tool (Edit, Write, ...)
+// against Edit(path) rules; a Write(path) rule never matches a file write
+// (https://code.claude.com/docs/en/permissions, issue #3602). So these are
+// Edit rules only.
 func conductorWriteAllowPatterns(dir string) []string {
 	return []string{
 		"Edit(//" + dir + "/*.md)",
-		"Write(//" + dir + "/*.md)",
-		"Write(//" + dir + "/state.json)",
-		"Write(//" + dir + "/task-log.md)",
+		"Edit(//" + dir + "/state.json)",
+		"Edit(//" + dir + "/task-log.md)",
 	}
 }
 
 // conductorWriteDenyPatterns builds deny rules for the executable/config paths
 // inside a conductor directory. Deny takes precedence over allow, so even if a
 // broader allow glob is ever introduced these stay protected from
-// self-escalation.
+// self-escalation. Edit rules cover all file-writing tools (see
+// conductorWriteAllowPatterns).
 func conductorWriteDenyPatterns(dir string) []string {
 	return []string{
-		"Write(//" + dir + "/.claude/**)",
 		"Edit(//" + dir + "/.claude/**)",
-		"Write(//" + dir + "/.mcp.json)",
 		"Edit(//" + dir + "/.mcp.json)",
-		"Write(//" + dir + "/.envrc)",
 		"Edit(//" + dir + "/.envrc)",
-		"Write(//" + dir + "/*.sh)",
 		"Edit(//" + dir + "/*.sh)",
+	}
+}
+
+// legacyConductorWriteAllowPatterns and legacyConductorWriteDenyPatterns are
+// the Write(...) rules earlier setups wrote (issue #3602). They never matched
+// anything; setup removes these exact entries on re-run. Each legacy deny entry
+// has an Edit(...) twin in conductorWriteDenyPatterns, so no deny coverage is
+// lost. A user rule character-for-character identical to one of these is
+// removed too, the same trade-off as the ask list.
+func legacyConductorWriteAllowPatterns(dir string) []string {
+	return []string{
+		"Write(//" + dir + "/*.md)",
+		"Write(//" + dir + "/state.json)",
+		"Write(//" + dir + "/task-log.md)",
+	}
+}
+
+func legacyConductorWriteDenyPatterns(dir string) []string {
+	return []string{
+		"Write(//" + dir + "/.claude/**)",
+		"Write(//" + dir + "/.mcp.json)",
+		"Write(//" + dir + "/.envrc)",
+		"Write(//" + dir + "/*.sh)",
 	}
 }
 
@@ -147,11 +171,19 @@ func writeConductorClaudeSettingsAt(dir string, permissionAsk bool) error {
 		}
 	}
 
-	allow, err := mergeUniqueRaw(permsObj["allow"], conductorAutoAllowCommands, conductorWriteAllowPatterns(dir))
+	existingAllow, err := removeLegacyEntriesRaw(permsObj["allow"], legacyConductorWriteAllowPatterns(dir))
+	if err != nil {
+		return fmt.Errorf("clean permissions.allow in %s: %w", settingsPath, err)
+	}
+	existingDeny, err := removeLegacyEntriesRaw(permsObj["deny"], legacyConductorWriteDenyPatterns(dir))
+	if err != nil {
+		return fmt.Errorf("clean permissions.deny in %s: %w", settingsPath, err)
+	}
+	allow, err := mergeUniqueRaw(existingAllow, conductorAutoAllowCommands, conductorWriteAllowPatterns(dir))
 	if err != nil {
 		return fmt.Errorf("merge permissions.allow in %s: %w", settingsPath, err)
 	}
-	deny, err := mergeUniqueRaw(permsObj["deny"], conductorWriteDenyPatterns(dir))
+	deny, err := mergeUniqueRaw(existingDeny, conductorWriteDenyPatterns(dir))
 	if err != nil {
 		return fmt.Errorf("merge permissions.deny in %s: %w", settingsPath, err)
 	}
@@ -190,6 +222,15 @@ func writeConductorClaudeSettingsAt(dir string, permissionAsk bool) error {
 		return fmt.Errorf("write %s: %w", settingsPath, err)
 	}
 	return nil
+}
+
+// removeLegacyEntriesRaw is removeEntriesRaw for a list that may be absent: an
+// absent list stays absent (nil) and is left for the merge to create.
+func removeLegacyEntriesRaw(existing json.RawMessage, remove []string) (json.RawMessage, error) {
+	if len(existing) == 0 {
+		return nil, nil
+	}
+	return removeEntriesRaw(existing, remove)
 }
 
 // removeEntriesRaw drops the given entries from a JSON string array, keeping the

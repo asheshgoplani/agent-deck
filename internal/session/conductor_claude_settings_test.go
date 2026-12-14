@@ -135,12 +135,13 @@ func TestConductorClaudeSettings_NoBlanketDirWrite(t *testing.T) {
 		t.Errorf("must NOT have a recursive write-allow glob over the conductor dir\nallow=%v", perms.Allow)
 	}
 
-	// The executable/config paths must be explicitly denied.
+	// The executable/config paths must be explicitly denied. Edit rules cover
+	// every file-writing tool (#3602).
 	for _, deny := range []string{
-		"Write(//" + dir + "/.claude/**)",
-		"Write(//" + dir + "/.mcp.json)",
-		"Write(//" + dir + "/.envrc)",
-		"Write(//" + dir + "/*.sh)",
+		"Edit(//" + dir + "/.claude/**)",
+		"Edit(//" + dir + "/.mcp.json)",
+		"Edit(//" + dir + "/.envrc)",
+		"Edit(//" + dir + "/*.sh)",
 	} {
 		if !permContains(perms.Deny, deny) {
 			t.Errorf("expected deny rule for self-escalation path: %q\ndeny=%v", deny, perms.Deny)
@@ -149,8 +150,8 @@ func TestConductorClaudeSettings_NoBlanketDirWrite(t *testing.T) {
 
 	// Scoped data-file writes ARE allowed.
 	for _, allow := range []string{
-		"Write(//" + dir + "/state.json)",
-		"Write(//" + dir + "/task-log.md)",
+		"Edit(//" + dir + "/state.json)",
+		"Edit(//" + dir + "/task-log.md)",
 	} {
 		if !permContains(perms.Allow, allow) {
 			t.Errorf("expected scoped data-file write allowed: %q\nallow=%v", allow, perms.Allow)
@@ -425,5 +426,170 @@ func TestConductorClaudeSettings_PermissionAskOffIdenticalUserRule(t *testing.T)
 	}
 	if !permContains(perms.Ask, "Bash(agent-deck session send prod-*)") {
 		t.Errorf("narrower user rule must be kept\nask=%v", perms.Ask)
+	}
+}
+
+// Issue #3602: Claude Code checks file writes only against Edit(path) rules; a
+// Write(path) rule never matches. The scoped data-file allows must be Edit
+// rules and setup must write no Write(...) rule at all.
+func TestConductorClaudeSettings_DataFileAllowsAreEditRules(t *testing.T) {
+	for _, permissionAsk := range []bool{true, false} {
+		dir := t.TempDir()
+		if err := writeConductorClaudeSettingsAt(dir, permissionAsk); err != nil {
+			t.Fatalf("writeConductorClaudeSettingsAt: %v", err)
+		}
+		perms := loadConductorPerms(t, dir)
+		for _, want := range []string{
+			"Edit(//" + dir + "/state.json)",
+			"Edit(//" + dir + "/task-log.md)",
+			"Edit(//" + dir + "/*.md)",
+		} {
+			if !permContains(perms.Allow, want) {
+				t.Errorf("permission_ask=%v: allow is missing %q\nallow=%v", permissionAsk, want, perms.Allow)
+			}
+		}
+		for name, list := range map[string][]string{"allow": perms.Allow, "deny": perms.Deny, "ask": perms.Ask} {
+			if anyHasPrefix(list, "Write(") {
+				t.Errorf("permission_ask=%v: %s has a Write(...) rule, which Claude Code never matches\n%s=%v", permissionAsk, name, name, list)
+			}
+		}
+	}
+}
+
+// Issue #3602: the file-write allow list is exactly the three scoped data-file
+// rules — no wider path, no new glob.
+func TestConductorClaudeSettings_FileAllowListNotWidened(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeConductorClaudeSettingsAt(dir, true); err != nil {
+		t.Fatalf("writeConductorClaudeSettingsAt: %v", err)
+	}
+	perms := loadConductorPerms(t, dir)
+	var fileRules []string
+	for _, e := range perms.Allow {
+		if !strings.HasPrefix(e, "Bash(") {
+			fileRules = append(fileRules, e)
+		}
+	}
+	want := []string{
+		"Edit(//" + dir + "/*.md)",
+		"Edit(//" + dir + "/state.json)",
+		"Edit(//" + dir + "/task-log.md)",
+	}
+	if strings.Join(fileRules, "\n") != strings.Join(want, "\n") {
+		t.Errorf("non-Bash allow rules:\ngot  %v\nwant %v", fileRules, want)
+	}
+}
+
+// oldManagedWriteAllow and oldManagedWriteDeny are the Write(...) rules setup
+// wrote before #3602, spelled out here so the tests also build on old code.
+func oldManagedWriteAllow(dir string) []string {
+	return []string{
+		"Write(//" + dir + "/*.md)",
+		"Write(//" + dir + "/state.json)",
+		"Write(//" + dir + "/task-log.md)",
+	}
+}
+
+func oldManagedWriteDeny(dir string) []string {
+	return []string{
+		"Write(//" + dir + "/.claude/**)",
+		"Write(//" + dir + "/.mcp.json)",
+		"Write(//" + dir + "/.envrc)",
+		"Write(//" + dir + "/*.sh)",
+	}
+}
+
+// Issue #3602: every path an old Write(...) deny named stays denied by an
+// Edit(...) rule, so dropping the Write rules loses no coverage.
+func TestConductorClaudeSettings_DenyCoverageKept(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeConductorClaudeSettingsAt(dir, true); err != nil {
+		t.Fatalf("writeConductorClaudeSettingsAt: %v", err)
+	}
+	perms := loadConductorPerms(t, dir)
+	for _, old := range oldManagedWriteDeny(dir) {
+		twin := "Edit(" + strings.TrimPrefix(old, "Write(")
+		if !permContains(perms.Deny, twin) {
+			t.Errorf("legacy deny %q has no Edit twin %q in deny=%v", old, twin, perms.Deny)
+		}
+	}
+}
+
+// Issue #3602: re-running setup over a settings.json written by an older
+// version removes exactly the managed Write(...) rules and keeps every user
+// rule, including user Write(...) rules for other paths. Idempotent.
+func TestConductorClaudeSettings_UpgradeStripsManagedWriteRules(t *testing.T) {
+	dir := t.TempDir()
+	claudeDir := filepath.Join(dir, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	userAllow := []string{"Bash(ls *)", "Write(//" + dir + "/notes/**)", "Write(//tmp/x)"}
+	userDeny := []string{"Write(//" + dir + "/secret.txt)", "Edit(//etc/**)"}
+	oldAllow := append(append([]string{}, userAllow...),
+		"Edit(//"+dir+"/*.md)",
+		"Write(//"+dir+"/*.md)",
+		"Write(//"+dir+"/state.json)",
+		"Write(//"+dir+"/task-log.md)",
+	)
+	oldDeny := append(append([]string{}, userDeny...),
+		"Write(//"+dir+"/.claude/**)",
+		"Edit(//"+dir+"/.claude/**)",
+		"Write(//"+dir+"/.mcp.json)",
+		"Edit(//"+dir+"/.mcp.json)",
+		"Write(//"+dir+"/.envrc)",
+		"Edit(//"+dir+"/.envrc)",
+		"Write(//"+dir+"/*.sh)",
+		"Edit(//"+dir+"/*.sh)",
+	)
+	seed, _ := json.Marshal(map[string]any{
+		"model":       "opus",
+		"permissions": map[string]any{"allow": oldAllow, "deny": oldDeny},
+	})
+	if err := os.WriteFile(filepath.Join(claudeDir, "settings.json"), seed, 0o644); err != nil {
+		t.Fatalf("seed write: %v", err)
+	}
+
+	if err := writeConductorClaudeSettingsAt(dir, true); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	first := loadConductorPerms(t, dir)
+	for _, managed := range append(oldManagedWriteAllow(dir), oldManagedWriteDeny(dir)...) {
+		if permContains(first.Allow, managed) || permContains(first.Deny, managed) {
+			t.Errorf("managed legacy rule %q survived the upgrade\nallow=%v\ndeny=%v", managed, first.Allow, first.Deny)
+		}
+	}
+	for _, u := range userAllow {
+		if !permContains(first.Allow, u) {
+			t.Errorf("user allow rule %q was removed\nallow=%v", u, first.Allow)
+		}
+	}
+	for _, u := range userDeny {
+		if !permContains(first.Deny, u) {
+			t.Errorf("user deny rule %q was removed\ndeny=%v", u, first.Deny)
+		}
+	}
+	for _, want := range append(conductorWriteAllowPatterns(dir), conductorAutoAllowCommands...) {
+		if !permContains(first.Allow, want) {
+			t.Errorf("managed allow %q missing after upgrade", want)
+		}
+	}
+	for _, want := range conductorWriteDenyPatterns(dir) {
+		if !permContains(first.Deny, want) {
+			t.Errorf("managed deny %q missing after upgrade", want)
+		}
+	}
+
+	if err := writeConductorClaudeSettingsAt(dir, true); err != nil {
+		t.Fatalf("second write: %v", err)
+	}
+	second := loadConductorPerms(t, dir)
+	if strings.Join(second.Allow, "\n") != strings.Join(first.Allow, "\n") ||
+		strings.Join(second.Deny, "\n") != strings.Join(first.Deny, "\n") {
+		t.Errorf("re-run not idempotent:\nallow %v -> %v\ndeny %v -> %v", first.Allow, second.Allow, first.Deny, second.Deny)
+	}
+	data, _ := os.ReadFile(filepath.Join(claudeDir, "settings.json"))
+	if !strings.Contains(string(data), `"model": "opus"`) {
+		t.Errorf("unmanaged key lost:\n%s", data)
 	}
 }
