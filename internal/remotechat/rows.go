@@ -519,9 +519,10 @@ func Merge(rows []json.RawMessage, intents []Intent, updated time.Time) []Messag
 		}
 	}
 	// Rows can be skipped and landed intents share a slot with their row.
-	// Limit the hint before adding. Larger histories still grow as needed.
-	n := min(len(rows), DefaultMaxRows)
-	out := make([]Message, 0, n+min(len(intents), DefaultMaxRows-n))
+	// Size for the larger input, up to one default cache. Let append
+	// grow the result when there are more distinct messages.
+	hint := min(max(len(rows), len(intents)), DefaultMaxRows)
+	out := make([]Message, 0, hint)
 	shown := map[string]bool{}
 	for _, raw := range rows {
 		var r row
