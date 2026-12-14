@@ -917,7 +917,6 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 		if note := view.note(); note != "" {
 			staleNote = " " + note
 		}
-		indent := strings.Repeat("  ", max(0, item.Level-1))
 		marker := "  "
 		if selected {
 			marker = "▶ "
@@ -933,6 +932,17 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 		if rowLines == 1 && showTool {
 			toolPrefix = sidebarToolIcon(rs.Tool) + " "
 		}
+		// Keep each session one indentation step below its owning group, but cap
+		// the indent so the marker, status glyph, inline tool badge and a
+		// readable title prefix always fit the narrowest card. The metadata line
+		// below shares this indent.
+		indentSteps := max(0, item.Level)
+		titleWidth := min(embeddedCardTitleMin, cellWidth(rs.Title))
+		reserved := cellWidth(marker) + cellWidth(statusIcon) + 1 + cellWidth(toolPrefix) + titleWidth
+		if fits := max(0, listWidth-reserved) / 2; indentSteps > fits {
+			indentSteps = fits
+		}
+		indent := strings.Repeat("  ", indentSteps)
 		firstPlain := indent + marker + statusIcon + " " + toolPrefix + rs.Title
 		first := indent + marker + statusStyle.Render(statusIcon) + " "
 		if toolPrefix != "" {
