@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Regression tests for issue #1358: conductor .claude/settings.json auto-allow
@@ -910,10 +912,36 @@ func TestConductorClaudeSettings_UpgradeStripsRelativeDirLegacyRules(t *testing.
 	if err := os.WriteFile(filepath.Join(abs, ".claude", "settings.json"), seed, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	userRules := []string{"Bash(ls *)", "Edit(//srv/other/*.md)"}
+	seedAllow := append(append([]string(nil), oldAllow...), userRules...)
+	seed, _ = json.Marshal(map[string]any{"permissions": map[string]any{"allow": seedAllow, "deny": oldDeny}})
+	if err := os.WriteFile(filepath.Join(abs, ".claude", "settings.json"), seed, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := writeConductorClaudeSettingsAt("cd", true); err != nil {
 		t.Fatalf("writeConductorClaudeSettingsAt: %v", err)
 	}
+	settingsPath := filepath.Join(abs, ".claude", "settings.json")
+	first, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConductorClaudeSettingsAt("cd", true); err != nil {
+		t.Fatalf("second writeConductorClaudeSettingsAt: %v", err)
+	}
+	second, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) {
+		t.Errorf("upgrade from a relative dir is not idempotent:\nfirst  %s\nsecond %s", first, second)
+	}
 	perms := loadConductorPerms(t, abs)
+	for _, u := range userRules {
+		if !permContains(perms.Allow, u) {
+			t.Errorf("user rule %q was removed by the upgrade: allow=%v", u, perms.Allow)
+		}
+	}
 	for _, list := range [][]string{perms.Allow, perms.Deny} {
 		for _, e := range list {
 			if strings.Contains(e, "(//cd/") {
@@ -924,5 +952,108 @@ func TestConductorClaudeSettings_UpgradeStripsRelativeDirLegacyRules(t *testing.
 	c := canonRuleDir(abs)
 	if !permContains(perms.Allow, "Edit("+c+"/state.json)") || !permContains(perms.Deny, "Edit("+c+"/*.sh)") {
 		t.Errorf("absolute rules missing\nallow=%v\ndeny=%v", perms.Allow, perms.Deny)
+	}
+}
+
+// Claude Code NFC-normalizes the file path before matching, but not the rule.
+// A conductor dir spelled with a combining mark (e + U+0301, A + U+030A) would
+// get rules that match nothing, so the deny side would be dead. Rules are
+// built from the NFC form of the dir, and the non-NFC forms earlier setups
+// wrote are stripped on upgrade.
+func TestConductorClaudeSettings_NonNFCDirGetsNFCRules(t *testing.T) {
+	base := t.TempDir()
+	for _, name := range []string{"e\u0301", "A\u030A/cd"} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(base, name)
+			if norm.NFC.IsNormalString(dir) {
+				t.Fatalf("test dir %q is already NFC", dir)
+			}
+			nfcDir := norm.NFC.String(dir)
+			if err := os.MkdirAll(filepath.Join(dir, ".claude"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// Seed every non-NFC form earlier setups could have written (the
+			// ///abs Write and Edit rules, and the //abs Edit rules of earlier
+			// heads of #3608), plus user rules that must survive.
+			var oldAllow, oldDeny []string
+			add := func(tool, p string) {
+				oldAllow = append(oldAllow, tool+"("+p+"/*.md)", tool+"("+p+"/state.json)", tool+"("+p+"/task-log.md)")
+				oldDeny = append(oldDeny, tool+"("+p+"/.claude/**)", tool+"("+p+"/.mcp.json)", tool+"("+p+"/.envrc)", tool+"("+p+"/*.sh)")
+			}
+			add("Write", legacyRuleDir(dir))
+			add("Edit", legacyRuleDir(dir))
+			add("Edit", canonRuleDir(dir))
+			userAllow := "Edit(//srv/other/*.md)"
+			userDeny := "Read(//etc/hosts)"
+			seed, _ := json.Marshal(map[string]any{"permissions": map[string]any{
+				"allow": append(oldAllow, userAllow), "deny": append(oldDeny, userDeny)}})
+			settingsPath := filepath.Join(dir, ".claude", "settings.json")
+			if err := os.WriteFile(settingsPath, seed, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeConductorClaudeSettingsAt(dir, true); err != nil {
+				t.Fatalf("writeConductorClaudeSettingsAt: %v", err)
+			}
+			first, err := os.ReadFile(settingsPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			perms := loadConductorPerms(t, dir)
+			for _, list := range [][]string{perms.Allow, perms.Deny, perms.Ask} {
+				for _, e := range list {
+					if !norm.NFC.IsNormalString(e) {
+						t.Errorf("rule %q is not NFC; Claude Code matches it against the NFC path, so it is dead", e)
+					}
+				}
+			}
+			if !permContains(perms.Allow, userAllow) || !permContains(perms.Deny, userDeny) {
+				t.Errorf("user rules removed: allow=%v deny=%v", perms.Allow, perms.Deny)
+			}
+			c := canonRuleDir(nfcDir)
+			wantAllow := []string{"Edit(" + c + "/*.md)", "Edit(" + c + "/state.json)", "Edit(" + c + "/task-log.md)", userAllow}
+			wantDeny := []string{"Edit(" + c + "/.claude/**)", "Edit(" + c + "/.mcp.json)", "Edit(" + c + "/.envrc)", "Edit(" + c + "/*.sh)", userDeny}
+			var gotAllow []string
+			for _, e := range perms.Allow {
+				if !strings.HasPrefix(e, "Bash(") {
+					gotAllow = append(gotAllow, e)
+				}
+			}
+			for _, pair := range [][2][]string{{gotAllow, wantAllow}, {perms.Deny, wantDeny}} {
+				got, want := append([]string(nil), pair[0]...), append([]string(nil), pair[1]...)
+				sort.Strings(got)
+				sort.Strings(want)
+				if strings.Join(got, "\n") != strings.Join(want, "\n") {
+					t.Errorf("file rules:\ngot  %q\nwant %q", got, want)
+				}
+			}
+			// Claude Code normalizes the path it checks to NFC; every deny must
+			// match that path.
+			for _, rule := range perms.Deny {
+				if rule == userDeny {
+					continue
+				}
+				file := map[bool]string{true: ".claude/settings.json", false: "x.sh"}[strings.HasSuffix(rule, "/.claude/**)")]
+				switch {
+				case strings.HasSuffix(rule, "/.mcp.json)"):
+					file = ".mcp.json"
+				case strings.HasSuffix(rule, "/.envrc)"):
+					file = ".envrc"
+				}
+				target := norm.NFC.String(filepath.Join(dir, file))
+				if !denyRuleMatches(t, rule, target) {
+					t.Errorf("deny %q does not match the NFC path %q: a dead deny is a hole", rule, target)
+				}
+			}
+			if err := writeConductorClaudeSettingsAt(dir, true); err != nil {
+				t.Fatalf("second writeConductorClaudeSettingsAt: %v", err)
+			}
+			second, err := os.ReadFile(settingsPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(first) != string(second) {
+				t.Errorf("not idempotent:\nfirst  %s\nsecond %s", first, second)
+			}
+		})
 	}
 }

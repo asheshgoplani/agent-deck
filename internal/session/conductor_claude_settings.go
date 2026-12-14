@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/asheshgoplani/agent-deck/internal/atomicfile"
 )
 
@@ -254,6 +256,11 @@ func writeConductorClaudeSettingsAt(dir string, permissionAsk bool) error {
 	if err != nil {
 		return fmt.Errorf("resolve conductor dir %s: %w", dir, err)
 	}
+	// Claude Code NFC-normalizes the file path it checks, but not the rule,
+	// so a rule built from a dir spelled with combining marks (e + U+0301)
+	// would match nothing: a dead deny. Rules are built from the NFC form of
+	// the dir; files are still read and written at the dir as it is on disk.
+	ruleDir := norm.NFC.String(absDir)
 	// Setups before #3602 built rules from the dir as configured. For a
 	// relative dir those name the wrong path (anchored at /), so strip the
 	// legacy rules built from the raw dir as well as from the absolute one.
@@ -263,8 +270,14 @@ func writeConductorClaudeSettingsAt(dir string, permissionAsk bool) error {
 		legacyAllow = append(legacyAllow, legacyConductorWriteAllowPatterns(dir)...)
 		legacyDeny = append(legacyDeny, legacyConductorWriteDenyPatterns(dir)...)
 	}
+	// Earlier setups built rules from the dir unnormalized: strip the
+	// non-NFC forms, legacy and canonical, so only the NFC set remains.
+	if ruleDir != absDir {
+		legacyAllow = append(legacyAllow, conductorWriteAllowPatterns(absDir)...)
+		legacyDeny = append(legacyDeny, conductorWriteDenyPatterns(absDir)...)
+	}
 	dir = absDir
-	if conductorDirHasGlobMeta(dir) {
+	if conductorDirHasGlobMeta(ruleDir) {
 		sessionLog.Warn("conductor_dir_has_glob_metacharacters",
 			slog.String("dir", dir),
 			slog.String("effect", "no file-write allow rules written; deny rules use ? in place of each metacharacter so they still match this dir; conductor data-file writes will prompt"))
@@ -304,11 +317,11 @@ func writeConductorClaudeSettingsAt(dir string, permissionAsk bool) error {
 	if err != nil {
 		return fmt.Errorf("clean permissions.deny in %s: %w", settingsPath, err)
 	}
-	allow, err := mergeUniqueRaw(existingAllow, conductorAutoAllowCommands, conductorWriteAllowPatterns(dir))
+	allow, err := mergeUniqueRaw(existingAllow, conductorAutoAllowCommands, conductorWriteAllowPatterns(ruleDir))
 	if err != nil {
 		return fmt.Errorf("merge permissions.allow in %s: %w", settingsPath, err)
 	}
-	deny, err := mergeUniqueRaw(existingDeny, conductorWriteDenyPatterns(dir))
+	deny, err := mergeUniqueRaw(existingDeny, conductorWriteDenyPatterns(ruleDir))
 	if err != nil {
 		return fmt.Errorf("merge permissions.deny in %s: %w", settingsPath, err)
 	}
