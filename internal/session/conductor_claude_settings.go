@@ -3,9 +3,11 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/atomicfile"
 )
@@ -80,56 +82,130 @@ var conductorAskCommands = []string{
 	"Bash(agent-deck session remove *)",
 }
 
+// conductorRulePath turns an absolute conductor dir into the absolute-path
+// form Claude Code documents for permission rules: "//" followed by the path
+// without its leading slash, so /home/u/cd becomes //home/u/cd. Prepending
+// "//" to the raw absolute path would give ///home/u/cd, a form the docs do
+// not define (https://code.claude.com/docs/en/permissions, "//path").
+func conductorRulePath(absDir string) string {
+	return "//" + strings.TrimPrefix(filepath.ToSlash(absDir), "/")
+}
+
+// conductorLegacyRulePath is the ///-prefixed form setups before #3602 wrote
+// ("//" + the absolute dir). Only used to strip those entries on re-run.
+func conductorLegacyRulePath(absDir string) string {
+	return "//" + absDir
+}
+
+// conductorDirHasGlobMeta reports whether dir contains a character that
+// Claude Code's gitignore-style path matcher would treat as syntax rather
+// than as a literal: * ? [ ] ! \ or a path segment starting with #. Parens
+// are included too because they delimit the rule itself. An allow rule built
+// from such a dir could match more than the conductor's own files.
+func conductorDirHasGlobMeta(dir string) bool {
+	slashed := filepath.ToSlash(dir)
+	if strings.ContainsAny(slashed, "*?[]!\\()") {
+		return true
+	}
+	for _, seg := range strings.Split(slashed, "/") {
+		if strings.HasPrefix(seg, "#") {
+			return true
+		}
+	}
+	return false
+}
+
+// escapeGitignoreMeta backslash-escapes gitignore metacharacters so a deny
+// rule names the literal path. Used only for deny rules: if a matcher ignored
+// the escapes the rule would at worst match nothing extra, and an over-wide
+// deny can never grant access.
+func escapeGitignoreMeta(p string) string {
+	var b strings.Builder
+	for i, r := range p {
+		switch r {
+		case '\\', '*', '?', '[', ']', '!':
+			b.WriteByte('\\')
+		case '#':
+			if i == 0 || p[i-1] == '/' {
+				b.WriteByte('\\')
+			}
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // conductorWriteAllowPatterns builds the scoped file-write allowlist for a
-// conductor directory. Narrow on purpose: only the conductor's data files, never
-// a recursive /** over the dir.
+// conductor directory (absDir must be absolute). Narrow on purpose: only the
+// conductor's data files, never a recursive /** over the dir.
 //
 // Claude Code checks every built-in file-writing tool (Edit, Write, ...)
 // against Edit(path) rules; a Write(path) rule never matches a file write
 // (https://code.claude.com/docs/en/permissions, issue #3602). So these are
 // Edit rules only.
-func conductorWriteAllowPatterns(dir string) []string {
+//
+// A dir with gitignore metacharacters gets no allow rules at all: the rule
+// could match paths outside the conductor's data files. Writes then prompt.
+func conductorWriteAllowPatterns(absDir string) []string {
+	if conductorDirHasGlobMeta(absDir) {
+		return nil
+	}
+	p := conductorRulePath(absDir)
 	return []string{
-		"Edit(//" + dir + "/*.md)",
-		"Edit(//" + dir + "/state.json)",
-		"Edit(//" + dir + "/task-log.md)",
+		"Edit(" + p + "/*.md)",
+		"Edit(" + p + "/state.json)",
+		"Edit(" + p + "/task-log.md)",
 	}
 }
 
 // conductorWriteDenyPatterns builds deny rules for the executable/config paths
-// inside a conductor directory. Deny takes precedence over allow, so even if a
-// broader allow glob is ever introduced these stay protected from
-// self-escalation. Edit rules cover all file-writing tools (see
-// conductorWriteAllowPatterns).
-func conductorWriteDenyPatterns(dir string) []string {
+// inside a conductor directory (absDir must be absolute). Deny takes
+// precedence over allow, so even if a broader allow glob is ever introduced
+// these stay protected from self-escalation. Edit rules cover all
+// file-writing tools (see conductorWriteAllowPatterns). Gitignore
+// metacharacters in the dir are escaped so the rules name the literal dir.
+func conductorWriteDenyPatterns(absDir string) []string {
+	p := escapeGitignoreMeta(conductorRulePath(absDir))
 	return []string{
-		"Edit(//" + dir + "/.claude/**)",
-		"Edit(//" + dir + "/.mcp.json)",
-		"Edit(//" + dir + "/.envrc)",
-		"Edit(//" + dir + "/*.sh)",
+		"Edit(" + p + "/.claude/**)",
+		"Edit(" + p + "/.mcp.json)",
+		"Edit(" + p + "/.envrc)",
+		"Edit(" + p + "/*.sh)",
 	}
 }
 
 // legacyConductorWriteAllowPatterns and legacyConductorWriteDenyPatterns are
-// the Write(...) rules earlier setups wrote (issue #3602). They never matched
-// anything; setup removes these exact entries on re-run. Each legacy deny entry
-// has an Edit(...) twin in conductorWriteDenyPatterns, so no deny coverage is
-// lost. A user rule character-for-character identical to one of these is
-// removed too, the same trade-off as the ask list.
-func legacyConductorWriteAllowPatterns(dir string) []string {
+// the rules earlier setups wrote and setup now removes on re-run:
+//   - Write(...) rules (issue #3602), which never matched anything;
+//   - Edit(...) and Write(...) rules in the ///abs form ("//" + the absolute
+//     dir), which the docs do not define. The canonical //abs Edit rules
+//     replace them, so an upgraded file ends with exactly one managed set.
+//
+// A user rule character-for-character identical to one of these is removed
+// too, the same trade-off as the ask list.
+func legacyConductorWriteAllowPatterns(absDir string) []string {
+	old := conductorLegacyRulePath(absDir)
 	return []string{
-		"Write(//" + dir + "/*.md)",
-		"Write(//" + dir + "/state.json)",
-		"Write(//" + dir + "/task-log.md)",
+		"Write(" + old + "/*.md)",
+		"Write(" + old + "/state.json)",
+		"Write(" + old + "/task-log.md)",
+		"Edit(" + old + "/*.md)",
+		"Edit(" + old + "/state.json)",
+		"Edit(" + old + "/task-log.md)",
 	}
 }
 
-func legacyConductorWriteDenyPatterns(dir string) []string {
+func legacyConductorWriteDenyPatterns(absDir string) []string {
+	old := conductorLegacyRulePath(absDir)
 	return []string{
-		"Write(//" + dir + "/.claude/**)",
-		"Write(//" + dir + "/.mcp.json)",
-		"Write(//" + dir + "/.envrc)",
-		"Write(//" + dir + "/*.sh)",
+		"Write(" + old + "/.claude/**)",
+		"Write(" + old + "/.mcp.json)",
+		"Write(" + old + "/.envrc)",
+		"Write(" + old + "/*.sh)",
+		"Edit(" + old + "/.claude/**)",
+		"Edit(" + old + "/.mcp.json)",
+		"Edit(" + old + "/.envrc)",
+		"Edit(" + old + "/*.sh)",
 	}
 }
 
@@ -144,6 +220,18 @@ func conductorPermissionAskEnabled() bool {
 }
 
 func writeConductorClaudeSettingsAt(dir string, permissionAsk bool) error {
+	// Rules must name an absolute path: a relative dir would otherwise be
+	// anchored at the filesystem root by the "//" prefix.
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("resolve conductor dir %s: %w", dir, err)
+	}
+	dir = absDir
+	if conductorDirHasGlobMeta(dir) {
+		sessionLog.Warn("conductor_dir_has_glob_metacharacters",
+			slog.String("dir", dir),
+			slog.String("effect", "no file-write allow rules written; deny rules escaped; conductor data-file writes will prompt"))
+	}
 	claudeDir := filepath.Join(dir, ".claude")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir %s: %w", claudeDir, err)
