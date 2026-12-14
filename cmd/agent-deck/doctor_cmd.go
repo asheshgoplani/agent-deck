@@ -40,6 +40,9 @@ func handleDoctor(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: load config: %q\n", err.Error())
 		exitCLI(1)
 	}
+	// Count first so profile lookups in this doctor process reuse the
+	// diagnostic split-store decision without creating a WAL.
+	storeRoots, storeRootsErr := session.StoreRootReport()
 	runtimeHealth, err := readRuntimeHealth("", time.Hour)
 	if err != nil {
 		// Report returns its schema and budgets even when history cannot be read.
@@ -55,9 +58,6 @@ func handleDoctor(args []string) {
 	// pi extension for this host's pi agent dir: without it every pi session
 	// made here is pane detection only, startup included (#3098).
 	piHooks := piHooksStateForAgentDir(session.PiAgentDir())
-	// Profile store roots: which data root is active and whether a second
-	// one holds profiles too (stray XDG store incidents, 2026-09-19/20).
-	storeRoots, storeRootsErr := session.StoreRootReport()
 	configWarnings := append(doctorConductorWarnings(config), doctorGroupWarnings(config, storeRoots, storeRootsErr)...)
 	// #2334: only users who opted into [tmux] indic_zero_width_marks get a
 	// note on whether their tmux can apply it.
