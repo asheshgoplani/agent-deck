@@ -73,7 +73,7 @@ func WriteFileWithin(root, path string, data []byte, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	return writeTemp(rel, data, tempOpts{root: anchor, perm: perm, dirPerm: 0o755})
+	return writeTempWithin(anchor, rel, data, perm)
 }
 
 // CheckWithin reports the error WriteFileWithin(root, path, ...) would refuse
@@ -231,7 +231,6 @@ func writeAtomic(target string, data []byte, perm os.FileMode, durable bool) err
 // tempOpts configures writeTemp, the one temp-file + rename body shared by
 // writeAtomic and writePrivate.
 type tempOpts struct {
-	root    *os.Root    // when set, target is relative to this directory
 	perm    os.FileMode // set on the temp fd before any byte is written
 	durable bool        // fsync the temp before the rename, the dir after
 	dirPerm os.FileMode // mode for missing parent directories
@@ -240,93 +239,35 @@ type tempOpts struct {
 	beforeRename func(tmpPath, target string)
 }
 
-// openParent pins the directory that will contain the temporary file. For
-// a user-managed target without a project boundary, start at the closest
-// existing parent. For a project target, even directory creation is rooted.
-func openParent(root *os.Root, dir string, perm os.FileMode) (*os.Root, error) {
-	if root == nil {
-		existing := dir
-		for {
-			anchor, err := os.OpenRoot(existing)
-			if err == nil {
-				if existing == dir {
-					return anchor, nil
-				}
-				defer anchor.Close()
-				root = anchor
-				dir, err = filepath.Rel(existing, dir)
-				if err != nil {
-					return nil, err
-				}
-				break
-			}
-			if !os.IsNotExist(err) || filepath.Dir(existing) == existing {
-				return nil, err
-			}
-			existing = filepath.Dir(existing)
-		}
-	}
-	if !filepath.IsLocal(dir) {
-		return nil, ErrOutsideRoot
-	}
-	if err := root.MkdirAll(dir, perm); err != nil {
-		return nil, err
-	}
-	return root.OpenRoot(dir)
-}
-
 func writeTemp(target string, data []byte, o tempOpts) error {
-	dir, name := filepath.Split(target)
-	dir = filepath.Clean(dir)
-	if name == "." || !filepath.IsLocal(name) {
-		return fmt.Errorf("atomicfile: invalid target %q", target)
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, o.dirPerm); err != nil {
+		return fmt.Errorf("atomicfile: mkdir %s: %w", dir, err)
 	}
-	parent, err := openParent(o.root, dir, o.dirPerm)
-	if err != nil {
-		return fmt.Errorf("atomicfile: open parent %s: %w", dir, err)
-	}
-	defer parent.Close()
 
-	// Root has no CreateTemp. Use a random exclusive name and keep every
-	// operation, including cleanup and sync, on the same directory handle.
-	tmpName := ".atomicfile-" + rand.Text()
-	tmp, err := parent.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	// os.CreateTemp opens with O_RDWR|O_CREATE|O_EXCL and mode 0600, so the
+	// temp file is private from the moment it exists.
+	tmp, err := os.CreateTemp(dir, ".atomicfile-*")
 	if err != nil {
 		return fmt.Errorf("atomicfile: create temp in %s: %w", dir, err)
 	}
+	tmpPath := tmp.Name()
 	committed := false
 	defer func() {
 		if !committed {
-			_ = parent.Remove(tmpName)
+			_ = os.Remove(tmpPath)
 		}
 	}()
 
-	if err := tmp.Chmod(o.perm); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("atomicfile: chmod temp: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("atomicfile: write temp: %w", err)
-	}
-	if o.durable {
-		if err := tmp.Sync(); err != nil {
-			_ = tmp.Close()
-			return fmt.Errorf("atomicfile: fsync temp: %w", err)
-		}
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("atomicfile: close temp: %w", err)
+	if err := writeAndClose(tmp, data, o.perm, o.durable); err != nil {
+		return err
 	}
 	if o.beforeRename != nil {
-		o.beforeRename(filepath.Join(dir, tmpName), target)
+		o.beforeRename(tmpPath, target)
 	}
 
-	if err := parent.Rename(tmpName, name); err != nil {
-		if errors.Is(err, syscall.EXDEV) {
-			return fmt.Errorf("atomicfile: cross-filesystem symlink not supported for %s: %w", target, err)
-		}
-		return fmt.Errorf("atomicfile: rename to %s: %w", target, err)
+	if err := os.Rename(tmpPath, target); err != nil {
+		return renameError(target, err)
 	}
 	committed = true
 
@@ -334,10 +275,71 @@ func writeTemp(target string, data []byte, o tempOpts) error {
 		// Best-effort directory fsync so the rename itself is durable. Some
 		// filesystems reject directory fsync (EINVAL/ENOTSUP); the data fsync +
 		// atomic rename already give the core guarantee, so ignore the error.
-		if d, derr := parent.Open("."); derr == nil {
+		if d, derr := os.Open(dir); derr == nil {
 			_ = d.Sync()
 			_ = d.Close()
 		}
+	}
+	return nil
+}
+
+// writeTempWithin keeps creation, cleanup and rename on the same directory
+// handle. Only project-scoped writes require opening the parent for reading.
+func writeTempWithin(root *os.Root, target string, data []byte, perm os.FileMode) error {
+	dir, name := filepath.Dir(target), filepath.Base(target)
+	if !filepath.IsLocal(dir) || name == "." || !filepath.IsLocal(name) {
+		return ErrOutsideRoot
+	}
+	if err := root.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("atomicfile: mkdir %s: %w", dir, err)
+	}
+	parent, err := root.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("atomicfile: open parent %s: %w", dir, err)
+	}
+	defer parent.Close()
+
+	// Root has no CreateTemp. Match its exclusive creation and initial mode.
+	tmpName := ".atomicfile-" + rand.Text()
+	tmp, err := parent.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("atomicfile: create temp in %s: %w", dir, err)
+	}
+	if err := writeAndClose(tmp, data, perm, false); err != nil {
+		_ = parent.Remove(tmpName)
+		return err
+	}
+	if err := parent.Rename(tmpName, name); err != nil {
+		_ = parent.Remove(tmpName)
+		return renameError(target, err)
+	}
+	return nil
+}
+
+func renameError(target string, err error) error {
+	if errors.Is(err, syscall.EXDEV) {
+		return fmt.Errorf("atomicfile: cross-filesystem symlink not supported for %s: %w", target, err)
+	}
+	return fmt.Errorf("atomicfile: rename to %s: %w", target, err)
+}
+
+func writeAndClose(tmp *os.File, data []byte, perm os.FileMode, durable bool) error {
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("atomicfile: chmod temp: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("atomicfile: write temp: %w", err)
+	}
+	if durable {
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("atomicfile: fsync temp: %w", err)
+		}
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("atomicfile: close temp: %w", err)
 	}
 	return nil
 }

@@ -306,9 +306,8 @@ func containedPath(root string, elem ...string) (string, bool) {
 
 var errWorktreesOutside = errors.New("Claude worktrees resolve outside the session folder")
 
-// readClaudeWorktrees checks both components, including when the worktrees
-// folder is absent. Resolve in-tree absolute symlinks to local names (Root
-// rejects absolute links), then perform the listing through the pinned root.
+// Resolve in-tree absolute symlinks to local names (Root rejects absolute
+// links), then perform the listing through the pinned session root.
 func readClaudeWorktrees(base string) ([]os.DirEntry, error) {
 	root, err := os.OpenRoot(base)
 	if err != nil {
@@ -316,7 +315,8 @@ func readClaudeWorktrees(base string) ([]os.DirEntry, error) {
 	}
 	defer root.Close()
 	rel := "."
-	for _, part := range []string{filepath.Dir(claudeWorktreesSubdir), filepath.Base(claudeWorktreesSubdir)} {
+	leaf := filepath.Base(claudeWorktreesSubdir)
+	for i, part := range []string{filepath.Dir(claudeWorktreesSubdir), leaf} {
 		rel = filepath.Join(rel, part)
 		info, err := root.Lstat(rel)
 		if err != nil {
@@ -330,11 +330,21 @@ func readClaudeWorktrees(base string) ([]os.DirEntry, error) {
 			return nil, err
 		}
 		realDir, err := filepath.EvalSymlinks(filepath.Join(base, rel))
+		if i == 0 && os.IsNotExist(err) {
+			return nil, fs.ErrNotExist // dangling .claude, continue the orphan scan
+		}
 		if err != nil {
 			return nil, errWorktreesOutside
 		}
 		rel, err = filepath.Rel(realRoot, realDir)
 		if err != nil || rel == "." || !filepath.IsLocal(rel) {
+			// A shared .claude alone is normal. Check only for the entry,
+			// without following the leaf or listing the shared directory.
+			if i == 0 {
+				if _, err := os.Lstat(filepath.Join(realDir, leaf)); os.IsNotExist(err) {
+					return nil, fs.ErrNotExist
+				}
+			}
 			return nil, errWorktreesOutside
 		}
 	}
