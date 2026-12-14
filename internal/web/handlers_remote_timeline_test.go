@@ -280,3 +280,20 @@ func TestRemoteSessionTimeline_OfflineWithoutSessions(t *testing.T) {
 		t.Fatalf("the remote was asked: %v", runner.args)
 	}
 }
+
+// Keep cursor validation at the argument boundary even when a caller
+// constructs RowsOptions directly, without going through the HTTP handler.
+func TestRemoteTimelineArgsCursorValidation(t *testing.T) {
+	for _, cursor := range []string{"two words", "a\nb", "a=b", strings.Repeat("x", (64<<10)+1)} {
+		for _, opts := range []query.RowsOptions{{Since: cursor}, {Before: cursor, Limit: 1}} {
+			if args := remoteTimelineArgs("remote-1", opts); args != nil {
+				t.Errorf("constructed arguments with invalid %d-byte cursor (before=%t)", len(cursor), opts.Before != "")
+			}
+		}
+	}
+	cursor := strings.Repeat("A1_-", 16<<10)
+	args := remoteTimelineArgs("remote-1", query.RowsOptions{Since: cursor})
+	if len(args) != 5 || args[3] != "--since="+cursor {
+		t.Error("did not preserve the maximum-length cursor as one flag")
+	}
+}

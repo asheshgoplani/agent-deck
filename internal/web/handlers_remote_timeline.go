@@ -119,11 +119,10 @@ func (s *Server) handleRemoteSessionTimeline(w http.ResponseWriter, r *http.Requ
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
 		return
 	}
-	for _, cursor := range []string{opts.Since, opts.Before} {
-		if cursor != "" && (len(cursor) > 64<<10 || !remoteTimelineCursor.MatchString(cursor)) {
-			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid cursor")
-			return
-		}
+	args := remoteTimelineArgs(id, opts)
+	if args == nil {
+		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid cursor")
+		return
 	}
 	if s.remoteFleet == nil {
 		writeAPIError(w, http.StatusServiceUnavailable, ErrCodeNotImplemented, "remote fleet is unavailable")
@@ -189,7 +188,7 @@ func (s *Server) handleRemoteSessionTimeline(w http.ResponseWriter, r *http.Requ
 	defer cancel()
 	stdout := &cappedWriter{max: remoteTimelineMaxBytes}
 	stderr := &cappedWriter{max: 64 << 10}
-	runErr := runner.RunReadIO(ctx, nil, stdout, stderr, remoteTimelineUnsupported, false, remoteTimelineArgs(id, opts)...)
+	runErr := runner.RunReadIO(ctx, nil, stdout, stderr, remoteTimelineUnsupported, false, args...)
 	if stdout.capped {
 		writeAPIError(w, http.StatusBadGateway, ErrCodeInternalError, "remote answer was too large")
 		return
@@ -231,9 +230,9 @@ func (s *Server) remoteTimelineSlot(name string) chan struct{} {
 	return slots
 }
 
-// remoteTimelineArgs is the remote command line. Every value was validated
-// before it gets here and rides in its flag as --flag=value, so a cursor
-// that starts with '-' (base64url allows it) is never read as an option.
+// remoteTimelineArgs builds the remote command line, returning nil for an
+// invalid cursor. Check each cursor where it enters the argv and keep it in
+// --flag=value form so even a leading '-' cannot start another option.
 func remoteTimelineArgs(id string, opts query.RowsOptions) []string {
 	args := []string{"recall", "timeline", "--json"}
 	if opts.Tail > 0 {
@@ -242,11 +241,17 @@ func remoteTimelineArgs(id string, opts query.RowsOptions) []string {
 	if opts.Limit > 0 {
 		args = append(args, "--limit="+strconv.Itoa(opts.Limit))
 	}
-	if opts.Since != "" {
-		args = append(args, "--since="+opts.Since)
+	if since := opts.Since; since != "" {
+		if len(since) > 64<<10 || !remoteTimelineCursor.MatchString(since) {
+			return nil
+		}
+		args = append(args, "--since="+since)
 	}
-	if opts.Before != "" {
-		args = append(args, "--before="+opts.Before)
+	if before := opts.Before; before != "" {
+		if len(before) > 64<<10 || !remoteTimelineCursor.MatchString(before) {
+			return nil
+		}
+		args = append(args, "--before="+before)
 	}
 	if opts.AgentID != "" {
 		args = append(args, "--agent="+opts.AgentID)
