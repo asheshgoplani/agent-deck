@@ -3775,9 +3775,9 @@ func (i *Instance) CaptureLoadedMCPs() {
 // IsRestartHook reports whether a hook event is the agent (re)starting. It
 // matches only the names written to the hook file: Claude, Gemini and Kimi
 // "SessionStart", Cursor "sessionStart", pi "session_start", and
-// "agentdeck_spawn_seed", the record agent-deck seeds at launch. Only Hermes,
-// which has no launch hook, gets a "waiting" seed (Kimi's is "starting" or
-// "running"). A "waiting" restart record is no new turn for the user to see.
+// "agentdeck_spawn_seed", the synthetic record agent-deck seeds when it
+// launches or restarts Hermes (which has no launch hook) and Kimi. A
+// "waiting" restart record is no new turn for the user to see.
 func IsRestartHook(event string) bool {
 	switch event {
 	case "SessionStart", "sessionStart", "session_start", "agentdeck_spawn_seed":
@@ -3810,11 +3810,12 @@ func RestartPriorWaitingNS(prevStatus, prevEvent string, prevTS, prevReceivedNS,
 
 // HookTurnUnseen reports whether a "waiting" hook record shows a turn the
 // user has not seen since visit. A restart record is no turn: only the turn
-// it replaced (PriorWaitingAt) counts, and only against a known visit time,
-// or each storage reload would undo the visit (#2950).
+// it replaced (PriorWaitingAt) counts, or each storage reload would undo the
+// visit (#2950). With no visit time a replaced turn is unseen, as a Stop
+// would be.
 func HookTurnUnseen(hs *HookStatus, visit time.Time) bool {
 	if IsRestartHook(hs.Event) {
-		return !visit.IsZero() && !hs.PriorWaitingAt.IsZero() && !hs.PriorWaitingAt.Before(visit)
+		return !hs.PriorWaitingAt.IsZero() && (visit.IsZero() || !hs.PriorWaitingAt.Before(visit))
 	}
 	return !HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, visit)
 }

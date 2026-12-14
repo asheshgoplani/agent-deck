@@ -284,9 +284,10 @@ type hookStatusFile struct {
 	Event      string `json:"event"`
 	Timestamp  int64  `json:"ts"`
 	ReceivedAt int64  `json:"received_at_ns,omitempty"`
-	// PriorWaitingNS is set on a restart record (session.IsRestartHook) that
-	// replaced a "waiting" turn: when that turn was received. Readers order
-	// it against the user's visit (session.RestartPriorWaitingNS).
+	// PriorWaitingNS is set on a restart (session.IsRestartHook) or "dead"
+	// record written over a "waiting" turn: when that turn was received.
+	// Readers order it against the user's visit on restart records
+	// (session.RestartPriorWaitingNS, session.HookTurnUnseen).
 	PriorWaitingNS           int64  `json:"prior_waiting_ns,omitempty"`
 	CodexStartedGeneration   string `json:"codex_started_generation,omitempty"`
 	CodexCompletedGeneration string `json:"codex_completed_generation,omitempty"`

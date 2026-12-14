@@ -235,9 +235,10 @@ type HookStatus struct {
 	// ReceivedAt is when the hook handler received the event that wrote the file
 	// (received_at_ns), zero when the file predates it.
 	ReceivedAt time.Time
-	// PriorWaitingAt is set on a restart record (IsRestartHook) that replaced
-	// a "waiting" turn: when that turn was received (prior_waiting_ns, see
-	// RestartPriorWaitingNS). Zero otherwise.
+	// PriorWaitingAt is set on a restart (IsRestartHook) or "dead" record
+	// written over a "waiting" turn: when that turn was received
+	// (prior_waiting_ns, see RestartPriorWaitingNS). Only restart records are
+	// read for it (HookTurnUnseen). Zero otherwise.
 	PriorWaitingAt time.Time
 	// DoneStatus/DoneSummary carry a worker-printed completion sentinel
 	// detected on the Stop edge (issue #1186). Empty for ordinary turns.

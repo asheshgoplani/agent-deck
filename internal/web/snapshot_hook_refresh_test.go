@@ -558,6 +558,14 @@ func TestApplyHookStatusToMenuSession_RestartOrdersReplacedTurnAgainstVisit(t *t
 			t.Errorf("%s: status = %q, want %q", id, sess.Status, want)
 		}
 	}
+
+	// A seen mark implied by a stored idle row has no visit time. The turn
+	// the restart replaced is then unseen, as a plain Stop would be.
+	implied := &MenuSession{ID: "restart-over-seen", Tool: "claude", Status: session.StatusIdle, Acknowledged: true}
+	applyHookStatusToMenuSession(implied, hooks["restart-over-seen"], now)
+	if implied.Status != session.StatusWaiting {
+		t.Errorf("no visit time: status = %q, want %q", implied.Status, session.StatusWaiting)
+	}
 }
 
 // An open menu needs an answer: the TUI publishes it as waiting with the
