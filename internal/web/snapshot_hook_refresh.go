@@ -3,6 +3,8 @@ package web
 import (
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
+
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/sessionstatus"
 )
@@ -67,6 +69,7 @@ func applyHookStatusToMenuSession(sess *MenuSession, hs *session.HookStatus, now
 		AllowStaleWaiting: !session.IsCodexCompatible(sess.Tool),
 		Acknowledged:      acked,
 		InstanceID:        sess.ID,
+		PaneGone:          func() bool { return menuSessionPaneGone(sess) },
 	})
 	// Same call as the Codex fast path in Instance.updateStatus: a completion
 	// older than the user's last visit was already seen. The seen mark must
@@ -76,4 +79,16 @@ func applyHookStatusToMenuSession(sess *MenuSession, hs *session.HookStatus, now
 		out.Status = session.StatusIdle
 	}
 	sess.Status = out.Status
+}
+
+// menuSessionPaneGone reports whether a published session's tmux session is
+// gone now. The overlay asks it only for a clean-exit hook (issue #3603), so
+// the GET path probes tmux for a session the user just quit, not per row.
+// A row with no tmux name gives no verdict. A variable so tests answer it
+// without a tmux server.
+var menuSessionPaneGone = func(sess *MenuSession) bool {
+	if sess == nil || sess.TmuxSession == "" {
+		return false
+	}
+	return !tmux.HasSessionOnSocket(sess.TmuxSocketName, sess.TmuxSession)
 }

@@ -284,7 +284,10 @@ func resolveStopHookActive(p hookPayload) bool {
 
 // hookStatusFile is the JSON written to ~/.agent-deck/hooks/{instance_id}.json
 type hookStatusFile struct {
-	Status                   string `json:"status"`
+	Status string `json:"status"`
+	// ExitDisposition qualifies a SessionEnd's legacy status (issue #3603;
+	// see hookRecordOnDisk and session.HookRecordStatus).
+	ExitDisposition          string `json:"exit_disposition,omitempty"`
 	SessionID                string `json:"session_id,omitempty"`
 	Event                    string `json:"event"`
 	Timestamp                int64  `json:"ts"`
@@ -427,6 +430,25 @@ func claudeSessionEndStatus(reason string) (string, bool) {
 		return "waiting", true
 	}
 	return "", false
+}
+
+// hookRecordOnDisk is how a mapped status is written to the hook file. Two
+// SessionEnd outcomes of issue #3603 keep a status an older agent-deck
+// already understands, with the new meaning in the optional exit_disposition
+// field (session.HookRecordStatus reads both back):
+//   - the user quit ("exited") is written as "waiting": an older reader takes
+//     a dead pane after it as stopped, as a newer one does.
+//   - a /clear or /resume ("waiting" from a SessionEnd) is written as
+//     "dead", the status every SessionEnd had before: an older reader judges
+//     a crash after it as it always did.
+func hookRecordOnDisk(status, event string) (string, string) {
+	switch {
+	case status == session.HookStatusExited:
+		return "waiting", session.HookExitDispositionExited
+	case session.HookConversationSwitch(status, event):
+		return "dead", session.HookExitDispositionSwitch
+	}
+	return status, ""
 }
 
 // mapEventToStatus maps a hook event to an agent-deck status string.
@@ -875,17 +897,19 @@ func writeHookStatusFull(instanceID, status, sessionID, event, cwd, platform, cl
 
 	sessionID = strings.TrimSpace(sessionID)
 
+	diskStatus, disposition := hookRecordOnDisk(status, event)
 	statusFile := hookStatusFile{
-		Status:     status,
-		SessionID:  sessionID,
-		Event:      event,
-		Timestamp:  time.Now().Unix(),
-		Cwd:        strings.TrimSpace(cwd),
-		Platform:   platform,
-		ClientType: strings.TrimSpace(clientType),
-		Settles:    pi.Settles,
-		PiRunID:    pi.RunID,
-		piSource:   pi.Source,
+		Status:          diskStatus,
+		ExitDisposition: disposition,
+		SessionID:       sessionID,
+		Event:           event,
+		Timestamp:       time.Now().Unix(),
+		Cwd:             strings.TrimSpace(cwd),
+		Platform:        platform,
+		ClientType:      strings.TrimSpace(clientType),
+		Settles:         pi.Settles,
+		PiRunID:         pi.RunID,
+		piSource:        pi.Source,
 
 		PromptFromID: strings.TrimSpace(promptFrom),
 	}

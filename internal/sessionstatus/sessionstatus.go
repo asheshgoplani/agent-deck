@@ -82,6 +82,12 @@ type Input struct {
 	// newest spawn (issue #2853), or the one a restart killed after its spawn
 	// began (issue #3264). Empty: the dead hook is taken at face value.
 	InstanceID string
+
+	// PaneGone, when set, reports whether the session's tmux session is gone
+	// now. Only a clean-exit hook (issue #3603) asks it: the hook says the
+	// user quit, but only a gone pane proves the process ended. nil: unknown,
+	// and the clean exit leaves the status as it is.
+	PaneGone func() bool
 }
 
 // Decision is the result of Derive. Status is the post-hook visible status;
@@ -150,6 +156,12 @@ func Derive(in Input) Decision {
 		if !fresh && !in.AllowStaleWaiting {
 			return keep
 		}
+		// A /clear or /resume SessionEnd (issue #3603) says the process
+		// meant to go on, not that it is alive: an error published from the
+		// pane's death wins over it.
+		if in.PriorStatus == session.StatusError && session.HookConversationSwitch(in.Hook.Status, in.Hook.Event) {
+			return keep
+		}
 		if in.Acknowledged && !session.IsCodexCompatible(in.Tool) {
 			return Decision{Status: session.StatusIdle, Applied: true}
 		}
@@ -160,6 +172,18 @@ func Derive(in Input) Decision {
 			return keep
 		}
 		return Decision{Status: session.StatusError, Applied: true}
+
+	case session.HookStatusExited:
+		// The user quit (issue #3603). Stopped once the pane is gone and
+		// the record is this launch's; a published status from before the
+		// exit (running, waiting, or an error from a pass that ran before
+		// the background SessionEnd landed) is stale then. A live pane, or
+		// no liveness verdict, keeps it: the hook alone does not prove the
+		// process ended.
+		if in.PaneGone == nil || !session.HookCleanExitOfCurrentLaunch(in.InstanceID, in.Hook) || !in.PaneGone() {
+			return keep
+		}
+		return Decision{Status: session.StatusStopped, Applied: true}
 	}
 	return keep
 }

@@ -80,8 +80,42 @@ A self-started thinking phase before its first tool has no PreToolUse event and
 retains the prior lifecycle status until other evidence is available. Permission
 requests still report waiting; Stop reports waiting and SessionEnd reports dead.
 A SessionEnd whose reason says the user quit (`prompt_input_exit` for `/exit`,
-`logout`) reports exited instead, so the closed pane ends stopped, not error;
-`clear` and `resume` report waiting, since the process keeps running.
+`logout`) reports exited instead, so the closed pane ends stopped, not error.
+`clear` and `resume` report waiting, since the process keeps running at its
+prompt. That holds only while the pane is alive: a pane gone after a `/clear` or
+`/resume` is judged as after dead (error). Any other reason (`other`, none)
+stays dead.
 The existing two-minute hook fast path and completed-turn hook-lag correction are
 unchanged. On a skipped publication, the existing pane fallback still applies
-when the hook ages out. Codex and Gemini event mappings are unchanged.
+when the hook ages out. Codex event mappings are unchanged. Gemini and Kimi
+SessionEnd payloads go through the same reason mapping (see below).
+
+## Hook status values
+
+`session show --json` reports the last hook status as `hook_status`, with
+`hook_status_fresh`. Next to `running` and `waiting` it can be:
+
+- `dead`: the session ended. A closed pane after it reads error.
+- `exited`: the user quit (`/exit`, `logout`). The closed pane reads stopped.
+  Only an exit from the current launch counts: an exit left over from an
+  earlier run does not turn a later crash into stopped.
+
+The hook file (`hooks/<id>.json` in the agent-deck data directory) keeps a
+status that older agent-deck versions already read, plus an optional
+`exit_disposition`:
+
+| Meaning | `status` | `exit_disposition` |
+|---|---|---|
+| user quit (exited) | `waiting` | `exited` |
+| `/clear` or `/resume` (waiting while the pane is alive) | `dead` | `conversation_switch` |
+
+An older agent-deck ignores the field and reads the record as before: a closed
+pane after a quit reads stopped, and a `/clear` or `/resume` reads dead.
+
+Gemini CLI documents the SessionEnd reasons `exit`, `clear`, `logout`,
+`prompt_input_exit` and `other`. Its `/clear` sends SessionEnd `clear` and then
+SessionStart `clear` in the same process, so it reads waiting, as for Claude.
+Gemini sends `exit` from its exit cleanup, which runs on `/quit` but also after a
+fatal error or a signal, so `exit` stays dead on purpose: a Gemini pane closed
+with `/quit` still reads error. Kimi Code CLI documents no SessionEnd reason
+(its matcher values are `exit` and `archive`), so a Kimi SessionEnd stays dead.

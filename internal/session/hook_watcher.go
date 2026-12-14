@@ -208,6 +208,51 @@ func (o PiOrphanRun) expired(now time.Time) bool {
 // live pane: the pane is still shutting down, or a new process owns it.
 const HookStatusExited = "exited"
 
+// Values of a hook file's optional "exit_disposition" field (issue #3603).
+// The hook handler writes a legacy status next to it, so a binary that
+// predates the field reads the record as before:
+//   - "exited" goes with status "waiting": the user quit the agent. An older
+//     reader classifies a dead pane after "waiting" as stopped, which is
+//     right; a reader that knows the field reads HookStatusExited.
+//   - "conversation_switch" goes with status "dead": a Claude /clear or
+//     /resume ended the conversation, not the process. An older reader keeps
+//     reading "dead", as it always did for every SessionEnd; a reader that
+//     knows the field reads "waiting" with event SessionEnd, which only a
+//     live pane takes as waiting (HookConversationSwitch).
+const (
+	HookExitDispositionExited = "exited"
+	HookExitDispositionSwitch = "conversation_switch"
+)
+
+// HookRecordStatus is the status a hook file's record stands for: its
+// "status" field read together with its optional "exit_disposition".
+func HookRecordStatus(status, disposition string) string {
+	switch disposition {
+	case HookExitDispositionExited:
+		return HookStatusExited
+	case HookExitDispositionSwitch:
+		return "waiting"
+	}
+	return status
+}
+
+// HookConversationSwitch reports whether a hook record is a SessionEnd that
+// ended the conversation but not the process (Claude /clear or /resume,
+// issue #3603): status "waiting" from a SessionEnd event. A live pane takes it
+// as waiting. It is no evidence that a pane which has since gone ended
+// cleanly: the agent was meant to start its next conversation, so a pane
+// gone after it is judged like one gone after "dead".
+func HookConversationSwitch(status, event string) bool {
+	return status == "waiting" && normalizeHookEvent(event) == "sessionend"
+}
+
+// normalizeHookEvent lower-cases an event name and drops '_', '-' and
+// spaces, as the hook handler's normalizeHookEventKey does, so SessionEnd,
+// session_end and session-end compare equal.
+func normalizeHookEvent(event string) string {
+	return strings.NewReplacer("_", "", "-", "", " ", "").Replace(strings.ToLower(strings.TrimSpace(event)))
+}
+
 // HookStatus holds the decoded status from a hook status file.
 type HookStatus struct {
 	Status                   string    // running, idle, waiting, dead, exited
@@ -636,6 +681,7 @@ func (w *StatusFileWatcher) scanDirEntriesInto(out map[string]*HookStatus, dir s
 			PiRunID                  string        `json:"pi_run_id"`
 			PiOrphanRuns             []PiOrphanRun `json:"pi_orphan_runs"`
 			ReceivedAtNS             int64         `json:"received_at_ns"`
+			ExitDisposition          string        `json:"exit_disposition"`
 		}
 		if uerr := json.Unmarshal(data, &raw); uerr != nil {
 			continue
@@ -644,7 +690,7 @@ func (w *StatusFileWatcher) scanDirEntriesInto(out map[string]*HookStatus, dir s
 			continue
 		}
 		hookStatus := &HookStatus{
-			Status:                   raw.Status,
+			Status:                   HookRecordStatus(raw.Status, raw.ExitDisposition),
 			SessionID:                raw.SessionID,
 			Event:                    raw.Event,
 			UpdatedAt:                time.Unix(raw.Timestamp, 0),
@@ -837,6 +883,7 @@ func (w *StatusFileWatcher) processFile(filePath string) {
 		PiRunID                  string        `json:"pi_run_id"`
 		PiOrphanRuns             []PiOrphanRun `json:"pi_orphan_runs"`
 		ReceivedAtNS             int64         `json:"received_at_ns"`
+		ExitDisposition          string        `json:"exit_disposition"`
 	}
 	if err := json.Unmarshal(data, &status); err != nil {
 		hookLog.Warn("hook_file_corrupt",
@@ -852,7 +899,7 @@ func (w *StatusFileWatcher) processFile(filePath string) {
 	}
 
 	hookStatus := &HookStatus{
-		Status:                   status.Status,
+		Status:                   HookRecordStatus(status.Status, status.ExitDisposition),
 		SessionID:                status.SessionID,
 		Event:                    status.Event,
 		UpdatedAt:                time.Unix(status.Timestamp, 0),

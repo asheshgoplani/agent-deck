@@ -769,6 +769,10 @@ type Instance struct {
 	// from the same exit-code/hook-file evidence, no disk state needed).
 	terminatedPaneSubstate Substate
 	terminatedPaneExitCode *int
+	// terminatedPaneHadExitCode records that the last terminated-pane verdict
+	// came from a known exit code, which a late hook record cannot reopen
+	// (lateCleanExitOnDiskLocked).
+	terminatedPaneHadExitCode bool
 
 	// Hook-based status detection (set by StatusFileWatcher from Claude Code hooks)
 	hookStatus    string // running, idle, waiting, dead (empty = no hook data)
@@ -2655,8 +2659,10 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// two forks per row per 30s pushed whole status passes past the 250 ms
 	// health budget. A recheck of a confirmed ghost stays dead as is; a first
 	// sighting still runs the terminated-pane classification below.
+	// A clean-exit hook record that landed after the error verdict (Claude's
+	// SessionEnd runs in the background, issue #3603) is judged again.
 	if (i.Status == StatusError || i.Status == StatusStopped) && i.tmuxSession.AbsentFromCache() {
-		if !i.lastErrorCheck.IsZero() {
+		if !i.lastErrorCheck.IsZero() && !i.lateCleanExitOnDiskLocked(pass) {
 			i.lastErrorCheck = time.Now()
 			return nil
 		}

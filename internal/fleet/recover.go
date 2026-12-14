@@ -86,6 +86,11 @@ type Recoverer struct {
 	// KILL a live session — the one genuinely destructive thing this command
 	// could do. nil disables the re-check.
 	StillDown func(*session.Instance) bool
+	// CleanExit re-reads, immediately before a restart, whether the user quit
+	// the session on purpose (issue #3603): a sweep runs for minutes, and a
+	// clean-exit record can land after the assessment. Such a session is
+	// skipped without consuming an attempt. nil disables the re-check.
+	CleanExit func(*session.Instance) bool
 	// Verify proves (or fails to prove) that a restarted session booted.
 	Verify func(*session.Instance) VerifyReport
 	// Persist durably records the sessions a boot mutated. It is called with a
@@ -143,6 +148,7 @@ func NewRecoverer() *Recoverer {
 		StillDown: func(inst *session.Instance) bool {
 			return !tmux.HasSessionOnSocket(inst.TmuxSocketName, TmuxName(inst))
 		},
+		CleanExit:    (*session.Instance).HookRecordsCleanExit,
 		Verify:       v.Verify,
 		Sleep:        time.Sleep,
 		Rand:         defaultJitterSource,
@@ -256,6 +262,14 @@ func (r *Recoverer) Recover(as Assessment) Summary {
 			sum.Skipped++
 			sum.Results = append(sum.Results, res)
 			r.logf("fleet_recover_skipped_recovered_itself", c)
+			continue
+		}
+		if r.CleanExit != nil && r.CleanExit(c.Instance) {
+			res.Outcome = OutcomeSkipped
+			res.Reason = "user quit it (clean exit) before the sweep reached it"
+			sum.Skipped++
+			sum.Results = append(sum.Results, res)
+			r.logf("fleet_recover_skipped_clean_exit", c)
 			continue
 		}
 

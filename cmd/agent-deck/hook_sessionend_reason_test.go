@@ -44,14 +44,18 @@ func TestMapHookEventToStatus_ClaudeSessionEndReason(t *testing.T) {
 	}
 }
 
-// The same rule through the real hook handler: a /exit writes "exited" to the
-// instance's hook file, a SessionEnd with no reason still writes "dead".
+// The same rule through the real hook handler. The file keeps a status an
+// older agent-deck understands, with the new meaning in exit_disposition
+// (issue #3603 downgrade rule): a /exit is "waiting" + "exited", a /clear is
+// "dead" + "conversation_switch", a SessionEnd with no reason stays "dead".
+// The session package reads them back (TestIssue3603_HookFileReadBack).
 func TestHookHandler_ClaudeExitWritesExitedRecord(t *testing.T) {
 	for _, tc := range []struct {
-		name, reason, want string
+		name, reason, wantStatus, wantDisposition string
 	}{
-		{"exit", `,"reason":"prompt_input_exit"`, "exited"},
-		{"no-reason", ``, "dead"},
+		{"exit", `,"reason":"prompt_input_exit"`, "waiting", "exited"},
+		{"clear", `,"reason":"clear"`, "dead", "conversation_switch"},
+		{"no-reason", ``, "dead", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			preToolHookHome(t)
@@ -67,14 +71,68 @@ func TestHookHandler_ClaudeExitWritesExitedRecord(t *testing.T) {
 				t.Fatalf("hook file not written: %v", err)
 			}
 			var rec struct {
-				Status string `json:"status"`
-				Event  string `json:"event"`
+				Status          string `json:"status"`
+				ExitDisposition string `json:"exit_disposition"`
+				Event           string `json:"event"`
 			}
 			if err := json.Unmarshal(data, &rec); err != nil {
 				t.Fatal(err)
 			}
-			if rec.Status != tc.want || rec.Event != "SessionEnd" {
-				t.Fatalf("hook record = %+v, want status %q event SessionEnd", rec, tc.want)
+			if rec.Status != tc.wantStatus || rec.ExitDisposition != tc.wantDisposition || rec.Event != "SessionEnd" {
+				t.Fatalf("hook record = %+v, want status %q exit_disposition %q event SessionEnd",
+					rec, tc.wantStatus, tc.wantDisposition)
+			}
+		})
+	}
+}
+
+// mergeBaseClassifyTerminatedPane is the dead-pane rule of agent-deck before
+// issue #3603 (internal/session/instance_status.go at 5d5bce3, Claude, no
+// exit code): what an older binary makes of the hook file a newer one wrote.
+func mergeBaseClassifyTerminatedPane(hookStatus string) string {
+	switch hookStatus {
+	case "waiting", "idle":
+		return "stopped"
+	case "":
+		return "error" // unknown-exit
+	}
+	return "error"
+}
+
+// New writer, old reader: after a downgrade, the file a /exit wrote must
+// still read as a clean stop, and the file a /clear or a crash wrote must
+// still read as before (error once the pane is gone).
+func TestHookHandler_Issue3603FileReadsCleanToOldReader(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, want string
+	}{
+		{"exit", `,"reason":"prompt_input_exit"`, "stopped"},
+		{"logout", `,"reason":"logout"`, "stopped"},
+		{"clear", `,"reason":"clear"`, "error"},
+		{"resume", `,"reason":"resume"`, "error"},
+		{"other", `,"reason":"other"`, "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			preToolHookHome(t)
+			notABackgroundWorker(t)
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			id := "issue3603-old-reader-" + tc.name
+			t.Setenv("AGENTDECK_INSTANCE_ID", id)
+
+			runHookHandlerWith(t, `{"hook_event_name":"SessionEnd","session_id":"s-3603"`+tc.reason+`}`)
+
+			data, err := os.ReadFile(filepath.Join(getHooksDir(), id+".json"))
+			if err != nil {
+				t.Fatalf("hook file not written: %v", err)
+			}
+			var old struct { // the fields a merge-base reader decodes
+				Status string `json:"status"`
+			}
+			if err := json.Unmarshal(data, &old); err != nil {
+				t.Fatal(err)
+			}
+			if got := mergeBaseClassifyTerminatedPane(old.Status); got != tc.want {
+				t.Fatalf("old reader: status %q -> %q, want %q", old.Status, got, tc.want)
 			}
 		})
 	}

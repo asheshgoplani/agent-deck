@@ -768,6 +768,12 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 					} else if confirmedLinks != nil {
 						delete(confirmedLinks, inst.ID)
 					}
+				} else if hs.Status == HookStatusExited {
+					// A dead row's clean exit that landed after its error
+					// verdict (issue #3603): judged again on this pass, not
+					// after the confirmed-ghost interval. No session-id
+					// rebind (#1349).
+					inst.ReopenErrorForLateCleanExit()
 				}
 				hookStatuses[inst.ID] = hs
 				if candidate, ok := terminalHookTransitionCandidate(inst.Tool, hs); ok {
@@ -1894,6 +1900,7 @@ func readHookStatusFile(instanceID string) *HookStatus {
 		PiOrphanRuns             []PiOrphanRun `json:"pi_orphan_runs"`
 		ReceivedAtNS             int64         `json:"received_at_ns"`
 		TurnSeq                  uint64        `json:"turn_seq"`
+		ExitDisposition          string        `json:"exit_disposition"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil
@@ -1909,7 +1916,7 @@ func readHookStatusFile(instanceID string) *HookStatus {
 		updatedAt = time.Unix(raw.Timestamp, 0)
 	}
 	hookStatus := &HookStatus{
-		Status:                   raw.Status,
+		Status:                   HookRecordStatus(raw.Status, raw.ExitDisposition),
 		SessionID:                raw.SessionID,
 		Event:                    raw.Event,
 		UpdatedAt:                updatedAt,

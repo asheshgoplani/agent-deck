@@ -135,6 +135,18 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 		i.codexInvalidatingGeneration = prevInvalidatingGen
 	}
 
+	// A clean exit that lands after its dead pane was judged error (Claude
+	// runs SessionEnd in the background, issue #3603) reopens that verdict:
+	// the next status pass judges the pane again instead of keeping error
+	// for the confirmed-ghost interval. Runs before the unlock, and reads the
+	// file only for a record this instance had not taken yet.
+	newRecord := status.Status != prevHookStatus || status.UpdatedAt.After(prevHookLastUpdate)
+	defer func() {
+		if !rejected && newRecord && i.hookStatus == HookStatusExited && i.lateCleanExitOnDiskLocked(nil) {
+			i.lastErrorCheck = time.Time{}
+		}
+	}()
+
 	// Detect whether this is genuinely new data (newer timestamp than last seen).
 	// Only reset acknowledgment on new events — not on re-application of the same
 	// stale hook file, which would undo the user's intentional acknowledge.
@@ -536,12 +548,13 @@ func (i *Instance) LastHookActivityTime() (time.Time, bool) {
 }
 
 // HookRecordsCleanExit reports whether the hook file holds the user's clean
-// exit of the agent ("exited", issue #3603). The attach return keeps such a
-// record instead of clearing it: it never makes a live pane look alive, and
-// without it the pane that /exit closed reads as error.
+// exit of the agent's current launch ("exited", issue #3603;
+// exitedRecordFromCurrentLaunch). The attach return keeps such a record
+// instead of clearing it: it never makes a live pane look alive, and without
+// it the pane that /exit closed reads as error. Fleet recovery reads it to
+// leave a session the user quit alone.
 func (i *Instance) HookRecordsCleanExit() bool {
-	hs := readHookStatusFile(i.ID)
-	return hs != nil && hs.Status == HookStatusExited
+	return HookCleanExitOfCurrentLaunch(i.ID, readHookStatusFile(i.ID))
 }
 
 // ClearHookStatus resets the hook-based status and removes the persisted hook
