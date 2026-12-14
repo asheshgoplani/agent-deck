@@ -535,6 +535,15 @@ func (i *Instance) LastHookActivityTime() (time.Time, bool) {
 	return i.hookLastUpdate, true
 }
 
+// HookRecordsCleanExit reports whether the hook file holds the user's clean
+// exit of the agent ("exited", issue #3603). The attach return keeps such a
+// record instead of clearing it: it never makes a live pane look alive, and
+// without it the pane that /exit closed reads as error.
+func (i *Instance) HookRecordsCleanExit() bool {
+	hs := readHookStatusFile(i.ID)
+	return hs != nil && hs.Status == HookStatusExited
+}
+
 // ClearHookStatus resets the hook-based status and removes the persisted hook
 // record, forcing the next UpdateStatus() to fall through to polling. Used
 // when the user manually overrides status (e.g., pressing 'u' to unacknowledge

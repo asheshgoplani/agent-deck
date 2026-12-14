@@ -337,7 +337,7 @@ func (i *Instance) terminatedPaneStatusFor(pass *StatusUpdatePass) Status {
 	if !haveExitCode {
 		exitCode, haveExitCode = i.trackedCommandExitReceipt()
 	}
-	status, substate := classifyTerminatedPaneFor(pass, exitCode, haveExitCode, i.Tool, i.hookStatus)
+	status, substate := classifyTerminatedPaneFor(pass, exitCode, haveExitCode, i.Tool, i.terminatedPaneHookStatusLocked())
 	status, substate = i.classifyCustomCommandExit(status, substate, exitCode, haveExitCode)
 	i.terminatedPaneSubstate = substate
 	i.setTerminatedPaneExitCode(exitCode, haveExitCode)
@@ -352,7 +352,7 @@ func (i *Instance) applyTerminatedPaneStatusOf(pass *StatusUpdatePass, tmuxSessi
 	tool := i.Tool
 	receiptPath := i.trackedCommandExitReceiptPath()
 	paneDeadExitStatus := i.paneDeadExitStatusForTest
-	hookStatus := i.hookStatus
+	hookStatus := i.terminatedPaneHookStatusLocked()
 
 	i.mu.Unlock()
 	exitCode, haveExitCode := 0, false
@@ -415,6 +415,16 @@ func (i *Instance) ExitCode() *int {
 	return &code
 }
 
+// terminatedPaneHookStatusLocked is the hook status a dead pane is judged by
+// (i.mu held): a clean-exit record ("exited", #3603) from before the newest
+// spawn is the previous process's, not evidence about this one's death.
+func (i *Instance) terminatedPaneHookStatusLocked() string {
+	if i.hookStatus == HookStatusExited && HookDeadFromEarlierSpawn(i.ID, i.hookStatus, i.hookLastUpdate) {
+		return ""
+	}
+	return i.hookStatus
+}
+
 // classifyTerminatedPane is the pure decision behind terminatedPaneStatus,
 // split out so the clean-exit-vs-crash rule can be exercised without a live
 // tmux server. See terminatedPaneStatus for the full rationale.
@@ -434,6 +444,8 @@ func (i *Instance) ExitCode() *int {
 //   - hookStatus "running"/"starting"/"dead": a turn was still in flight (or
 //     the hook itself reported a dead session) when the pane vanished — a
 //     real crash. → StatusError.
+//   - hookStatus "exited": the tool reported that the user quit it (Claude's
+//     SessionEnd for /exit or logout, issue #3603). → StatusStopped.
 //   - hookStatus "" (no hook record ever seen for this session): there is no
 //     evidence either way. The historical default is preserved (StatusError)
 //     for backward compatibility, but SubstateUnknownExit says this verdict
@@ -459,7 +471,7 @@ func classifyTerminatedPaneFor(pass *StatusUpdatePass, exitCode int, haveExitCod
 	// it is the turn-end-edge evidence the doc comment above describes.
 	if pass.HookStatusTool(tool) {
 		switch hookStatus {
-		case "waiting", "idle":
+		case "waiting", "idle", HookStatusExited:
 			return StatusStopped, SubstateNone
 		case "":
 			return StatusError, SubstateUnknownExit

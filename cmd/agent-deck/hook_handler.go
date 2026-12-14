@@ -82,6 +82,11 @@ type hookPayload struct {
 	// child's event (issue #2582). Raw so an unexpected shape never makes the
 	// payload undecodable.
 	Extra json.RawMessage `json:"extra,omitempty"`
+
+	// Reason is Claude Code's SessionEnd reason (clear, resume, logout,
+	// prompt_input_exit, other). Raw so an unexpected type never makes the
+	// payload undecodable; only the names in claudeSessionEndStatus count.
+	Reason json.RawMessage `json:"reason,omitempty"`
 }
 
 // maxHookPlatformLen caps the platform string persisted to the status file.
@@ -400,7 +405,28 @@ func mapHookEventToStatus(p hookPayload) string {
 			return "running"
 		}
 	}
+	if normalizeHookEventKey(p.HookEventName) == "sessionend" {
+		if status, ok := claudeSessionEndStatus(rawString(p.Reason)); ok {
+			return status
+		}
+	}
 	return mapEventToStatus(p.HookEventName)
+}
+
+// claudeSessionEndStatus maps the reason of a Claude Code SessionEnd (issue
+// #3603). The user quitting (/exit, Ctrl-D, logout) is a clean exit: "exited",
+// which the dead pane turns into stopped, not error. /clear and /resume end
+// the conversation but not the process, which is back at its prompt: waiting,
+// never an exit. Any other reason (other, none, an unknown or non-string
+// value) is not matched and keeps the plain SessionEnd mapping, "dead".
+func claudeSessionEndStatus(reason string) (string, bool) {
+	switch reason {
+	case "prompt_input_exit", "logout":
+		return session.HookStatusExited, true
+	case "clear", "resume":
+		return "waiting", true
+	}
+	return "", false
 }
 
 // mapEventToStatus maps a hook event to an agent-deck status string.

@@ -202,9 +202,15 @@ func (o PiOrphanRun) expired(now time.Time) bool {
 	return ref > 0 && now.Sub(time.Unix(0, ref)) > consumedTurnsTTL
 }
 
+// HookStatusExited is the hook status of an agent the user quit on purpose
+// (Claude's SessionEnd for /exit or logout, issue #3603). Unlike "dead" its
+// pane's end reads as stopped, not error. It never decides the status of a
+// live pane: the pane is still shutting down, or a new process owns it.
+const HookStatusExited = "exited"
+
 // HookStatus holds the decoded status from a hook status file.
 type HookStatus struct {
-	Status                   string    // running, idle, waiting, dead
+	Status                   string    // running, idle, waiting, dead, exited
 	SessionID                string    // Native session ID reported by the hook
 	Event                    string    // Hook event name
 	UpdatedAt                time.Time // When this status was received

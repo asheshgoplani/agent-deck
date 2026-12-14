@@ -2807,7 +2807,8 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// Freshness is tool- and state-specific (e.g. Codex running vs waiting).
 	// When this path is stale/missing, control naturally falls through to tmux
 	// polling and tool-specific session sync (tmux env/process-files/disk).
-	if pass.HookStatusTool(i.Tool) && i.hookStatus != "" && !deadFromRestartedAway &&
+	// An "exited" record (#3603) never decides a live pane: the pane path does.
+	if pass.HookStatusTool(i.Tool) && i.hookStatus != "" && i.hookStatus != HookStatusExited && !deadFromRestartedAway &&
 		(time.Since(i.hookLastUpdate) < hookFastPathFreshness(pass.IsCodexCompatible(i.Tool), i.hookStatus) ||
 			i.hookHeldByTerminalEventLocked()) {
 		i.hookLagFlipped = false
