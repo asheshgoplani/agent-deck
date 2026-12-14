@@ -12,9 +12,12 @@ import (
 
 func hermesDB(t *testing.T) string {
 	t.Helper()
-	home := t.TempDir()
+	home := filepath.Join(t.TempDir(), "home?one#two%20")
 	if _, err := testcorpus.HermesHome(home); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, hermesStateDB)); err != nil {
+		t.Errorf("fixture missed literal path: %v", err)
 	}
 	return home
 }

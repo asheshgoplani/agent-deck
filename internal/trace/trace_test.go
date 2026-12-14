@@ -573,3 +573,33 @@ func BenchmarkTraceHookPath(b *testing.B) {
 		_ = AppendSpool(dir, rec)
 	}
 }
+
+func TestTraceLiteralPath(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "team?one#two%20", "trace.db")
+	writer, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+		t.Errorf("writer missed literal path: %v %v", info, err)
+	}
+	reader, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var version int
+	if err := reader.DB().QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != SchemaVersion {
+		t.Errorf("literal path version = %d, err = %v", version, err)
+	}
+	if _, err := reader.DB().Exec("DELETE FROM schema_version"); err == nil {
+		t.Error("reader accepted a write")
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 1 {
+		t.Errorf("unexpected siblings: %v, %v", entries, err)
+	}
+}

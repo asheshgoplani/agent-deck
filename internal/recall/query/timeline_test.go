@@ -423,3 +423,21 @@ func TestTimelineHarnessGoldens(t *testing.T) {
 		})
 	}
 }
+
+func TestTimelineHermesLiteralPath(t *testing.T) {
+	base := t.TempDir()
+	path, err := testcorpus.HermesHome(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	literal := filepath.Join(base, "team?one#two%20.db")
+	if err := os.Rename(path, literal); err != nil {
+		t.Fatal(err)
+	}
+	const id = "20260814_101333_f22eb1"
+	src := timelineSource{Harness: "hermes", Path: literal + "#" + id}
+	turns, err := parseStableTimelineSource(t.Context(), src, id)
+	if err != nil || len(turns) != 2 {
+		t.Errorf("read %d Hermes turns from literal path, want 2: %v", len(turns), err)
+	}
+}

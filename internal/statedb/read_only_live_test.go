@@ -111,3 +111,29 @@ func TestReadOnlyLiteralPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenLiteralPath(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "team?one#two%20", "state.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := OpenReadOnlyLive(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if _, err := reader.InstanceCount(); err != nil {
+		t.Errorf("missing schema at literal path: %v", err)
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 1 {
+		t.Errorf("unexpected siblings: %v, %v", entries, err)
+	}
+}

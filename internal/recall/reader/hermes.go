@@ -112,7 +112,7 @@ func hermesSessions(ctx context.Context, db *sql.DB, fn func(id string, lastMsg 
 
 // Ingest mirrors the session row and every message with id > from.
 func (Hermes) Ingest(ctx context.Context, src SourceRef, from int64, sink Sink, b *Budget) (int64, error) {
-	dbPath, id, _ := strings.Cut(src.Path, "#")
+	dbPath, id := recall.SplitHermesSource(src.Path)
 	if src.Aux != "" {
 		dbPath = src.Aux
 	}

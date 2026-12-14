@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/safeio"
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 	"github.com/google/uuid"
 
 	_ "modernc.org/sqlite"
@@ -388,7 +388,7 @@ func Open(dbPath string) (*StateDB, error) {
 		return nil, err
 	}
 
-	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)"
+	dsn := sqliteuri.File(dbPath) + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("statedb: open: %w", err)
@@ -505,8 +505,7 @@ func OpenReadOnlyNoCreate(dbPath string) (*StateDB, error) {
 func openReadOnlyDatabase(dbPath string, immutable bool) (*StateDB, error) {
 	// Escape only the filesystem path. SQLite must always see our mode=ro
 	// at open time, before the driver can apply query_only.
-	path := url.URL{Path: filepath.ToSlash(dbPath)}
-	dsn := "file:" + path.EscapedPath() + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
+	dsn := sqliteuri.File(dbPath) + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
 	if immutable {
 		dsn += "&immutable=1"
 	}
