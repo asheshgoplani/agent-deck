@@ -56,10 +56,10 @@ func applyHookStatusToMenuSession(sess *MenuSession, hs *session.HookStatus, now
 	}
 	// The published seen mark covers only turns that ended before the visit,
 	// as on the cold read: if the TUI missed a running edge, a Stop newer
-	// than the visit is still unseen. A SessionStart is a restart, not a
-	// turn, so it never undoes the visit (#2950).
+	// than the visit is still unseen. A restart is not a turn
+	// (session.IsRestartHook), so it never undoes the visit (#2950).
 	acked := sess.Acknowledged && hs != nil &&
-		(session.IsSessionStartHook(hs.Event) ||
+		(session.IsRestartHook(hs.Event) ||
 			session.HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, sess.AcknowledgedAt))
 	out := sessionstatus.Derive(sessionstatus.Input{
 		Tool:              sess.Tool,

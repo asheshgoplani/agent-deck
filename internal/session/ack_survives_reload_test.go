@@ -370,3 +370,22 @@ func TestUpdateHookStatus_FirstPiSessionStartNewerThanVisitKeepsAcknowledgment(t
 		t.Fatal("first hook cleared the acknowledgment for pi's session_start: a restart showed as an unseen turn")
 	}
 }
+
+// Hermes has no launch hook, so a restart seeds a synthetic "waiting" record,
+// agentdeck_spawn_seed, with no session id. It is a restart too and must not
+// clear the acknowledgment.
+func TestUpdateHookStatus_FirstHermesSpawnSeedNewerThanVisitKeepsAcknowledgment(t *testing.T) {
+	inst := newIssue2361Instance(t, "test-ack-first-hook-hermes-seed")
+	inst.tmuxSession.Acknowledge()
+	inst.acknowledgedAt = time.Now().Add(-10 * time.Minute)
+
+	inst.UpdateHookStatus(&HookStatus{
+		Status:    "waiting",
+		Event:     "agentdeck_spawn_seed",
+		UpdatedAt: time.Unix(time.Now().Add(-time.Minute).Unix(), 0),
+	})
+
+	if !inst.tmuxSession.IsAcknowledged() {
+		t.Fatal("first hook cleared the acknowledgment for the Hermes spawn seed: a restart showed as an unseen turn")
+	}
+}

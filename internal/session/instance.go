@@ -2767,12 +2767,12 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			// A "waiting" event older than the user's last visit is the turn
 			// they already saw: keep the visit, or every reload undoes it. A
 			// permission prompt or notification still needs an answer, so it
-			// always resets, as UpdateHookStatus treats it. A SessionStart
-			// is a restart, not a turn, so it never resets.
+			// always resets, as UpdateHookStatus treats it. A restart is
+			// not a turn, so it never resets (IsRestartHook).
 			needsAnswer := hs.Event == "PermissionRequest" || hs.Event == "Notification"
 			if i.tmuxSession != nil && (hs.Status == "running" ||
 				(hs.Status == "waiting" && (needsAnswer ||
-					(!IsSessionStartHook(hs.Event) && !HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, i.acknowledgedAt))))) {
+					(!IsRestartHook(hs.Event) && !HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, i.acknowledgedAt))))) {
 				i.tmuxSession.ResetAcknowledged()
 			}
 		}
@@ -3766,11 +3766,15 @@ func (i *Instance) CaptureLoadedMCPs() {
 	i.LoadedMCPNames = mcpInfo.AllNames()
 }
 
-// IsSessionStartHook reports whether a hook event is the agent (re)starting:
-// Claude and Gemini "SessionStart", Cursor "sessionStart", pi "session_start".
-// It carries status "waiting" but is no new turn for the user to see.
-func IsSessionStartHook(event string) bool {
-	return strings.EqualFold(strings.ReplaceAll(strings.TrimSpace(event), "_", ""), "SessionStart")
+// IsRestartHook reports whether a hook event is the agent (re)starting:
+// Claude, Gemini and Kimi "SessionStart", Cursor "sessionStart", pi
+// "session_start", and the "agentdeck_spawn_seed" agent-deck writes for
+// Hermes, which has no launch hook. It carries status "waiting" but is no
+// new turn for the user to see.
+func IsRestartHook(event string) bool {
+	e := strings.TrimSpace(event)
+	return e == "agentdeck_spawn_seed" ||
+		strings.EqualFold(strings.ReplaceAll(e, "_", ""), "SessionStart")
 }
 
 // HookPredatesVisit reports whether a hook event happened before the user's
