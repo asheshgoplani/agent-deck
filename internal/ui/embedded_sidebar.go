@@ -240,12 +240,17 @@ func (h *Home) renderEmbeddedSessionItem(
 	if statusText == "" {
 		statusText = string(session.StatusIdle)
 	}
-	tool := strings.ToLower(strings.TrimSpace(state.tool))
-	if tool == "" {
-		tool = strings.ToLower(strings.TrimSpace(inst.Tool))
+	// The badge preference compares the tool as configured, exactly like the
+	// classic rows: lowercasing first would fold non-ASCII case mappings
+	// differently and make the layouts disagree. Lowercase feeds only the
+	// icon and the metadata text.
+	rawTool := strings.TrimSpace(state.tool)
+	if rawTool == "" {
+		rawTool = strings.TrimSpace(inst.Tool)
 	}
+	tool := strings.ToLower(rawTool)
 	toolIcon := ""
-	if tool != "" && !h.toolBadgeHidden(tool) {
+	if rawTool != "" && !h.toolBadgeHidden(rawTool) {
 		toolIcon = sidebarToolIcon(tool)
 	}
 
