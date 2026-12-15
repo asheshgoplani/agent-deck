@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -33,6 +34,12 @@ type uninstallDataCandidate struct {
 // dry-run preview uses this so it accurately lists XDG config/data/cache for
 // XDG-only installs (not just legacy + ~/.tmux.conf).
 func uninstallDataCandidates() []uninstallDataCandidate {
+	if home, ok := agentpaths.HomeOverride(); ok {
+		// AGENT_DECK_HOME is the user's directory, not one agent-deck owns
+		// by name: it is never a whole-directory removal candidate. Only the
+		// agent-deck artifacts inside it are removed (Codex finding 2).
+		return []uninstallDataCandidate{{itemType: uninstallHomeItemType, label: "Agent Deck home (" + agentpaths.HomeEnv + ")", path: home}}
+	}
 	var candidates []uninstallDataCandidate
 	if path, err := agentpaths.ConfigDir(); err == nil {
 		candidates = append(candidates, uninstallDataCandidate{itemType: "config", label: "Config directory", path: path})
@@ -50,6 +57,9 @@ func uninstallDataCandidates() []uninstallDataCandidate {
 }
 
 func collectUninstallDataLocations() []uninstallFoundItem {
+	if home, ok := agentpaths.HomeOverride(); ok {
+		return collectUninstallHomeArtifacts(home)
+	}
 	candidates := uninstallDataCandidates()
 
 	seen := make(map[string]struct{}, len(candidates))
@@ -122,7 +132,8 @@ func describeUninstallLocation(path string, info os.FileInfo) string {
 }
 
 func isUninstallDataLocation(itemType string) bool {
-	return itemType == "config" || itemType == "data" || itemType == "cache" || itemType == "legacy"
+	return itemType == "config" || itemType == "data" || itemType == "cache" || itemType == "legacy" ||
+		itemType == uninstallHomeArtifactType
 }
 
 // backupUninstallDataLocations archives EVERY data location that will be
@@ -193,4 +204,162 @@ func removeUninstallLocation(path string) error {
 		return os.Remove(path)
 	}
 	return os.RemoveAll(path)
+}
+
+// With AGENT_DECK_HOME set, uninstall removes only what agent-deck itself
+// writes there and keeps the home directory and everything else in it: the
+// override may be a directory that also holds the user's own files, so it
+// must never be handed to os.RemoveAll (Codex finding 2).
+const (
+	// uninstallHomeItemType marks the home in the not-installed preview. It
+	// is NOT a data location: the home itself is never removed.
+	uninstallHomeItemType = "home"
+	// uninstallHomeArtifactType is one recognized agent-deck entry directly
+	// inside the home.
+	uninstallHomeArtifactType = "home-artifact"
+)
+
+// uninstallHomeArtifactNames are the top-level names agent-deck writes in its
+// config, data and cache dirs, which AGENT_DECK_HOME folds into one flat
+// directory. The base list mirrors agentpaths migrationItems; the rest are
+// the other fixed names resolved via agentpaths (ConfigDir, DataDir,
+// CacheDir, EffectiveDataPath, CachePath) or session.GetAgentDeckDir. An
+// entry missing here is left in place and reported, never removed.
+var uninstallHomeArtifactNames = map[string]struct{}{
+	// config (migrationItems)
+	"config.toml": {}, "config.json": {}, "skills": {},
+	// data (migrationItems)
+	"profiles": {}, "sessions.json": {}, "hooks": {}, "locks": {}, "cost-events": {},
+	"events": {}, "runtime": {}, "inboxes": {}, "conductor": {}, "watcher": {},
+	"watchers": {}, "triage": {}, "logs": {}, "feedback-state.json": {},
+	"ack-signal": {}, ".ack-signal-legacy": {}, "badge-updates": {},
+	"worker-scratch": {}, "recall.db": {}, "recall": {},
+	// data (other fixed names)
+	"sockets": {}, "multi-repo-worktrees": {}, "pages": {}, "bus": {}, "comms": {},
+	"agents": {}, "sandboxes": {}, "reports.json": {}, "telemetry-state.json": {},
+	"worktree-script-consent.json": {}, "macos-plugin-warning-state.json": {},
+	"web-default-token": {}, ".nav-hint-v1760-shown": {}, ".onboarding-hints-seen": {},
+	".onboarding-welcome-seen": {},
+	// cache (migrationItems)
+	"update-cache.json": {}, "pricing.json": {}, "debug.log": {}, "cost-debug.log": {},
+	// cache (other fixed names)
+	"model-probe": {}, "remote-sync": {}, "remote-versions.json": {},
+	"statusline-owners.json": {}, "update.log": {}, "update.lock": {},
+	"update-cache.lock": {}, "launchd-rebootstrap-pending.json": {}, "tui": {},
+}
+
+// uninstallHomeArtifactPatterns are the glob-named artifacts: migrationItems'
+// globs plus the rotated debug.log backups lumberjack writes.
+var uninstallHomeArtifactPatterns = []string{
+	"sessions.json*",
+	"debug-dump-*.jsonl",
+	"crash-dump-*.jsonl",
+	"debug-*.log",
+	"debug-*.log.gz",
+}
+
+func isUninstallHomeArtifact(name string) bool {
+	if _, ok := uninstallHomeArtifactNames[name]; ok {
+		return true
+	}
+	for _, pattern := range uninstallHomeArtifactPatterns {
+		if ok, _ := filepath.Match(pattern, name); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// scanUninstallHome lists the entries directly inside home, sorted, split
+// into recognized agent-deck artifacts (full paths) and the names of
+// everything else. It reads only the top level and follows no symlink.
+func scanUninstallHome(home string) (artifacts, others []string, err error) {
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading %s %s: %w", agentpaths.HomeEnv, home, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if isUninstallHomeArtifact(name) {
+			artifacts = append(artifacts, filepath.Join(home, name))
+		} else {
+			others = append(others, name)
+		}
+	}
+	return artifacts, others, nil
+}
+
+// collectUninstallHomeArtifacts is collectUninstallDataLocations under
+// AGENT_DECK_HOME: one item per recognized artifact, never the home. A
+// missing home is not created; a home that fails the ownership and mode
+// checks is skipped with a warning.
+func collectUninstallHomeArtifacts(home string) []uninstallFoundItem {
+	shown := agentpaths.DisplayPath(home)
+	if _, err := os.Lstat(home); err != nil {
+		return nil
+	}
+	if _, err := agentpaths.LegacyDir(); err != nil {
+		fmt.Printf("Warning: skipping %s %s: %s\n", agentpaths.HomeEnv, shown, agentpaths.DisplayPath(err.Error()))
+		return nil
+	}
+	artifacts, others, err := scanUninstallHome(home)
+	if err != nil {
+		fmt.Printf("Warning: %s\n", agentpaths.DisplayPath(err.Error()))
+		return nil
+	}
+	fmt.Printf("Found: Agent Deck home (%s) at %s\n", agentpaths.HomeEnv, shown)
+	fmt.Printf("       %d agent-deck entries, %d other entries (kept)\n", len(artifacts), len(others))
+	items := make([]uninstallFoundItem, 0, len(artifacts))
+	for _, path := range artifacts {
+		info, err := os.Lstat(path)
+		if err != nil {
+			continue
+		}
+		items = append(items, uninstallFoundItem{
+			itemType:    uninstallHomeArtifactType,
+			path:        path,
+			description: describeUninstallLocation(path, info),
+		})
+	}
+	return items
+}
+
+// printUninstallHomeKept tells the user what uninstall leaves in
+// AGENT_DECK_HOME. indent prefixes every line. Without an override it
+// prints nothing.
+func printUninstallHomeKept(indent string) {
+	home, ok := agentpaths.HomeOverride()
+	if !ok {
+		return
+	}
+	if _, err := os.Lstat(home); err != nil {
+		return
+	}
+	shown := agentpaths.DisplayPath(home)
+	fmt.Printf("%s○ Agent Deck home: %s (keeping the directory and everything agent-deck did not create in it)\n", indent, shown)
+	_, others, err := scanUninstallHome(home)
+	if err != nil {
+		return
+	}
+	for _, name := range others {
+		fmt.Printf("%s  left in place: %s\n", indent, agentpaths.DisplayPath(filepath.Join(home, name)))
+	}
+	fmt.Printf("%s  %s itself is never removed; you may remove it yourself after reviewing it.\n", indent, shown)
+}
+
+// removeUninstallHomeArtifact removes one recognized artifact directly
+// inside home. It re-checks that path is such an artifact and never the
+// home itself, then removes a symlink or file as the entry itself and a
+// real directory recursively (os.RemoveAll does not follow symlinks
+// inside it).
+func removeUninstallHomeArtifact(home, path string) error {
+	clean := filepath.Clean(path)
+	if clean == filepath.Clean(home) || filepath.Dir(clean) != filepath.Clean(home) || !isUninstallHomeArtifact(filepath.Base(clean)) {
+		return fmt.Errorf("refusing to remove %s: not an agent-deck entry of %s", agentpaths.DisplayPath(clean), agentpaths.HomeEnv)
+	}
+	return removeUninstallLocation(clean)
 }
