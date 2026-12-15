@@ -57,11 +57,12 @@ func TestNativeSSHAttachLifecycle(t *testing.T) {
 tty.setraw(0)
 generation = str(uuid.uuid4())
 banner = "\033[32mREADY café 世界 e\u0301\033[0m APP:" + str(os.getpid()) + ":" + generation
-sys.stdout.write("\033[2J\033[H\033[?2004h" + banner + "\r\n\033[31;44mA界e\u0301Z\033[0m\r\n$ ")
+sys.stdout.write("\033[2J\033[H\033[?2004h" + banner + "\r\n\033[31;44mA界e\u0301Z\033[0m")
 sys.stdout.flush()
-# A "$ " prompt and an echo of what is typed, like a shell: agent-deck's
-# send input gate types only at a ready input line and presses Enter only
-# when that line holds the message.
+# After each receipt a "$ " prompt, and an echo of what is typed, like a
+# shell: agent-deck's send input gate types only at a ready input line and
+# presses Enter only when that line holds the message. (No prompt before the
+# first line: the test reads the cursor right after the banner.)
 buf = bytearray()
 escape = bytearray()
 pasting = False
