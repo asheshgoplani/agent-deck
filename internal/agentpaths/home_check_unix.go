@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,14 +23,16 @@ var (
 	homeLookupGroupID = user.LookupGroupId
 	homePasswdPath    = "/etc/passwd"
 	homeGroupPath     = "/etc/group"
+	homeNSSwitchPath  = "/etc/nsswitch.conf"
 )
 
 // maxSymlinkHops bounds resolveChecked the way the kernel's ELOOP limit
 // bounds a path walk.
 const maxSymlinkHops = 40
 
-// privateGroupHint ends a group-write refusal: on a user-private-group host
-// (umask 002) the refusal would otherwise read as a false positive.
+// privateGroupHint ends a group-write refusal (never a world-write one): on
+// a user-private-group host (umask 002) the refusal would otherwise read as
+// a false positive.
 const privateGroupHint = "(group write is accepted only when the group is your own private group)"
 
 // checkHomeDir judges an AGENT_DECK_HOME the way OpenSSH's StrictModes judges
@@ -94,7 +97,7 @@ func checkHomeDir(dir string) (fileID, error) {
 	if err := checkHomeOwner(dir, info); err != nil {
 		return fileID{}, err
 	}
-	if err := checkNotWritableByOthers(HomeEnv+" "+DisplayPath(dir), info, "another user could plant its config.toml; chmod 700 it "+privateGroupHint); err != nil {
+	if err := checkNotWritableByOthers(HomeEnv+" "+DisplayPath(dir), info, "another user could plant its config.toml; chmod 700 it"); err != nil {
 		return fileID{}, err
 	}
 	if err := checkHomeConfig(dir, filepath.Join(real, homeConfigFileName)); err != nil {
@@ -123,7 +126,7 @@ func checkNotWritableByOthers(what string, info os.FileInfo, hint string) error 
 		return fmt.Errorf("%s is world-writable (mode %04o): %s", what, perm, hint)
 	}
 	if perm&0o020 != 0 && !privateGroupOf(info) {
-		return fmt.Errorf("%s is group-writable (mode %04o): %s", what, perm, hint)
+		return fmt.Errorf("%s is group-writable (mode %04o): %s %s", what, perm, hint, privateGroupHint)
 	}
 	return nil
 }
@@ -138,25 +141,33 @@ func privateGroupOf(info os.FileInfo) bool {
 // Debian/Ubuntu USERGROUPS_ENAB layout behind umask 002, where every
 // directory the user makes is 0775 and every file 0664. Group write there
 // gives nobody else access, so it is accepted like the user's own (as
-// Debian's OpenSSH does for StrictModes). gid must be the user's primary gid
-// from the passwd entry (not merely the process gid), and the group must be
-// named after the user or have no other member: no other name in its
-// /etc/group member list and no other /etc/passwd entry with it as its
-// primary gid. Whatever cannot be determined (a failed lookup, an NSS-only
-// group with another name, an unreadable passwd or group file) counts as
-// shared, so the object is refused as before.
+// Debian's OpenSSH does for StrictModes, which likewise never trusts the
+// group's name). All of these must hold:
+//
+//   - gid is the user's primary gid from the passwd entry (not merely the
+//     process gid);
+//   - the account database is local files only (privateGroupDBLocal): an
+//     LDAP/sssd/NIS source could add a member these scans cannot see;
+//   - /etc/group has an entry for gid, and no entry for gid lists a member
+//     other than the user;
+//   - no /etc/passwd entry other than the user's has gid as its primary gid.
+//
+// The group's name is not evidence: a group named after the user can still
+// hold another account (usermod -aG, or a shared primary gid). Whatever
+// cannot be determined (a failed lookup, a group missing from /etc/group, an
+// unreadable or NIS-included passwd or group file, a non-local account
+// source) counts as shared, so the object is refused.
 func privateGroup(gid uint32) bool {
 	u, err := homeCurrentUser()
 	want := strconv.FormatUint(uint64(gid), 10)
 	if err != nil || u.Gid != want || u.Username == "" {
 		return false
 	}
-	g, err := homeLookupGroupID(want)
-	if err != nil {
+	if _, err := homeLookupGroupID(want); err != nil {
 		return false
 	}
-	if g.Name == u.Username {
-		return true
+	if !privateGroupDBLocal() {
+		return false
 	}
 	found := false
 	ok := scanColonFile(homeGroupPath, func(f []string) bool {
@@ -181,9 +192,61 @@ func privateGroup(gid uint32) bool {
 	})
 }
 
+// localAccountSources are the nsswitch.conf sources whose accounts the
+// passwd and group scans see, or that only serve ids outside the ranges of
+// regular accounts: "files" and "compat" read /etc/passwd and /etc/group
+// (NIS "+"/"-" lines in them are refused by scanColonFile), and "systemd"
+// serves systemd's dynamic and homed users, whose gids come from their own
+// reserved ranges and are never shared with a regular account.
+var localAccountSources = map[string]bool{"files": true, "compat": true, "systemd": true}
+
+// privateGroupDBLocal reports whether the passwd and group databases come
+// only from local sources (see localAccountSources), per nsswitch.conf. With
+// no nsswitch.conf, only Linux is files-only (musl, or glibc's default);
+// elsewhere (macOS Directory Services) the accounts cannot all be read.
+func privateGroupDBLocal() bool {
+	data, err := os.ReadFile(homeNSSwitchPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return runtime.GOOS == "linux"
+	}
+	if err != nil {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if i := strings.IndexByte(line, '#'); i >= 0 {
+			line = line[:i]
+		}
+		db, sources, ok := strings.Cut(line, ":")
+		db = strings.TrimSpace(db)
+		if !ok || (db != "passwd" && db != "group") {
+			continue
+		}
+		seen[db] = true
+		inAction := false
+		for _, s := range strings.Fields(sources) {
+			// [NOTFOUND=return] and the like are actions, not sources.
+			if strings.HasPrefix(s, "[") {
+				inAction = true
+			}
+			if inAction {
+				inAction = !strings.HasSuffix(s, "]")
+				continue
+			}
+			if !localAccountSources[s] {
+				return false
+			}
+		}
+	}
+	// A database with no line uses glibc's default, which is files only on
+	// Linux.
+	return runtime.GOOS == "linux" || (seen["passwd"] && seen["group"])
+}
+
 // scanColonFile calls fn with the fields of each entry of a passwd-style
 // file until fn returns false. It reports whether every entry passed; an
-// unreadable file does not.
+// unreadable file does not, nor one with an NIS include line ("+" or "-"
+// prefix), whose entries live elsewhere.
 func scanColonFile(path string, fn func(fields []string) bool) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -195,6 +258,9 @@ func scanColonFile(path string, fn func(fields []string) bool) bool {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
+		}
+		if line[0] == '+' || line[0] == '-' {
+			return false
 		}
 		if !fn(strings.Split(line, ":")) {
 			return false
@@ -250,7 +316,13 @@ func checkTraversal(dir, p string) error {
 			return fmt.Errorf("%s %s: directory %s is owned by uid %d, not %d or root: its owner could replace the home", HomeEnv, DisplayPath(dir), DisplayPath(q), uid, os.Getuid())
 		}
 		perm := info.Mode().Perm()
-		if info.Mode()&fs.ModeSticky == 0 && (perm&0o002 != 0 || perm&0o020 != 0 && !privateGroupOf(info)) {
+		if info.Mode()&fs.ModeSticky != 0 {
+			continue
+		}
+		if perm&0o002 != 0 {
+			return fmt.Errorf("%s %s: directory %s is writable by group or others (mode %04o) without the sticky bit: another user could replace the home; chmod go-w it", HomeEnv, DisplayPath(dir), DisplayPath(q), perm)
+		}
+		if perm&0o020 != 0 && !privateGroupOf(info) {
 			return fmt.Errorf("%s %s: directory %s is writable by group or others (mode %04o) without the sticky bit: another user could replace the home; chmod go-w it %s", HomeEnv, DisplayPath(dir), DisplayPath(q), perm, privateGroupHint)
 		}
 	}
@@ -291,6 +363,14 @@ func resolveChecked(dir, p string) (string, error) {
 		target, err := os.Readlink(next)
 		if err != nil {
 			return "", fmt.Errorf("checking %s %s: %s: %w", HomeEnv, DisplayPath(dir), DisplayPath(next), err)
+		}
+		// The directory holding this link, and the link's owner, in every
+		// shape: when the previous hop named that directory itself, it was
+		// left "to the caller", and an absolute or ".." target would drop it
+		// from the path checked below (safe/L/cur, safe/L -> shared,
+		// shared/cur -> /real).
+		if err := checkTraversal(dir, next); err != nil {
+			return "", err
 		}
 		if filepath.IsAbs(target) {
 			resolved = string(filepath.Separator)
@@ -356,7 +436,7 @@ func judgeTrustedFile(path string, info os.FileInfo) error {
 	if !ok || int(uid) != os.Getuid() {
 		return fmt.Errorf("%s in %s is owned by uid %d, not %d", DisplayPath(path), HomeEnv, uid, os.Getuid())
 	}
-	return checkNotWritableByOthers(DisplayPath(path)+" in "+HomeEnv, info, "another user could change the commands it names; chmod 600 it "+privateGroupHint)
+	return checkNotWritableByOthers(DisplayPath(path)+" in "+HomeEnv, info, "another user could change the commands it names; chmod 600 it")
 }
 
 // OpenHomeFile opens name (a file directly in the active AGENT_DECK_HOME,

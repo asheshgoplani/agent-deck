@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,16 +21,17 @@ type accounts struct {
 	nssName string // what the group lookup returns ("" = lookup fails)
 	group   string // /etc/group body ("-" = file missing)
 	passwd  string // /etc/passwd body ("-" = file missing)
+	nss     string // nsswitch.conf body ("" = files only, "-" = file missing, "/" = unreadable)
 }
 
 // fakeAccounts points the private-group lookups at a.
 func fakeAccounts(t *testing.T, a accounts) {
 	t.Helper()
 	prevUser, prevGroup := homeCurrentUser, homeLookupGroupID
-	prevPasswd, prevGroupPath := homePasswdPath, homeGroupPath
+	prevPasswd, prevGroupPath, prevNSS := homePasswdPath, homeGroupPath, homeNSSwitchPath
 	t.Cleanup(func() {
 		homeCurrentUser, homeLookupGroupID = prevUser, prevGroup
-		homePasswdPath, homeGroupPath = prevPasswd, prevGroupPath
+		homePasswdPath, homeGroupPath, homeNSSwitchPath = prevPasswd, prevGroupPath, prevNSS
 	})
 	homeCurrentUser = func() (*user.User, error) {
 		if a.gid == "" {
@@ -46,8 +48,19 @@ func fakeAccounts(t *testing.T, a accounts) {
 	dir := t.TempDir()
 	homePasswdPath = filepath.Join(dir, "passwd")
 	homeGroupPath = filepath.Join(dir, "group")
-	for path, body := range map[string]string{homePasswdPath: a.passwd, homeGroupPath: a.group} {
+	homeNSSwitchPath = filepath.Join(dir, "nsswitch.conf")
+	nss := a.nss
+	if nss == "" {
+		nss = "passwd: files\ngroup: files\n"
+	}
+	for path, body := range map[string]string{homePasswdPath: a.passwd, homeGroupPath: a.group, homeNSSwitchPath: nss} {
 		if body == "-" {
+			continue
+		}
+		if body == "/" {
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
 			continue
 		}
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
@@ -103,11 +116,14 @@ func TestHomeCheck_AcceptsPrivateGroupWrite(t *testing.T) {
 		"group named after the user": func(gid string) accounts {
 			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid)}
 		},
-		"group named after the user, NSS only": func(gid string) accounts {
-			return accounts{gid: gid, nssName: "me", group: "-", passwd: "-"}
-		},
 		"group with no other member": func(gid string) accounts {
 			return accounts{gid: gid, nssName: "deckers", group: "deckers:x:" + gid + ":me\n", passwd: meLine(gid)}
+		},
+		"nsswitch files systemd (Ubuntu default)": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid), nss: "passwd:  files systemd\ngroup:   files [SUCCESS=merge] systemd\nhosts: files dns ldap\n"}
+		},
+		"nsswitch compat": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid), nss: "passwd: compat\ngroup: compat\n"}
 		},
 	}
 	for layout, build := range groupWriteLayouts {
@@ -150,6 +166,30 @@ func TestHomeCheck_RefusesSharedGroupWrite(t *testing.T) {
 		},
 		"NSS-only group with another name": func(gid string) accounts {
 			return accounts{gid: gid, nssName: "domain users", group: "-", passwd: meLine(gid)}
+		},
+		"NSS-only group named after the user": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "-", passwd: "-"}
+		},
+		"named after the user, another member listed": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":bob\n", passwd: meLine(gid)}
+		},
+		"named after the user, another user's primary gid": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid) + "bob:x:4242:" + gid + "::/home/bob:/bin/sh\n"}
+		},
+		"named after the user, accounts also from sss": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid), nss: "passwd: files sss\ngroup: files sss\n"}
+		},
+		"named after the user, group from ldap": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid), nss: "passwd: files\ngroup: files [NOTFOUND=continue] ldap\n"}
+		},
+		"named after the user, NIS include in passwd": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid) + "+::::::\n", nss: "passwd: compat\ngroup: compat\n"}
+		},
+		"named after the user, NIS include in group": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n+:::\n", passwd: meLine(gid), nss: "passwd: compat\ngroup: compat\n"}
+		},
+		"named after the user, nsswitch unreadable": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid), nss: "/"}
 		},
 		"passwd unreadable": func(gid string) accounts {
 			return accounts{gid: gid, nssName: "deckers", group: "deckers:x:" + gid + ":\n", passwd: "-"}
@@ -335,6 +375,119 @@ func TestHomeCheck_RefusesControlCharacter(t *testing.T) {
 			}
 			if _, err := os.Lstat(missingParent); !os.IsNotExist(err) {
 				t.Errorf("a refused home was created anyway: lstat err = %v", err)
+			}
+		})
+	}
+}
+
+// With no nsswitch.conf, Linux (musl, or glibc's default) reads accounts
+// from files only, so a clean private group is still accepted; elsewhere
+// (macOS Directory Services) the accounts cannot all be read.
+func TestHomeCheck_PrivateGroupWithoutNSSwitch(t *testing.T) {
+	setupHome(t)
+	home := mkdirMode(t, filepath.Join(t.TempDir(), "deck"), 0o775)
+	gid := gidOf(t, home)
+	fakeAccounts(t, accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid), nss: "-"})
+	if runtime.GOOS == "linux" {
+		wantHomeAccepted(t, home)
+	} else {
+		wantHomeRefused(t, home, "group-writable")
+	}
+}
+
+// Round-3 review (both reviewers' probe): a group NAMED after the user is
+// still shared when another account is in it, listed in /etc/group or by
+// its primary gid. The name is not evidence; such a group is refused for
+// the home, config.toml and an ancestor alike.
+func TestHomeCheck_NamedPrivateGroupWithOtherMemberRefused(t *testing.T) {
+	groups := map[string]func(gid string) accounts{
+		"named after user, bob listed": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":bob\n", passwd: meLine(gid)}
+		},
+		"named after user, bob's primary gid": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid) + "bob:x:4242:" + gid + "::/home/bob:/bin/sh\n"}
+		},
+	}
+	for layout, build := range groupWriteLayouts {
+		for group, acct := range groups {
+			t.Run(layout+"/"+group, func(t *testing.T) {
+				setupHome(t)
+				home, obj, want := build(t)
+				fakeAccounts(t, acct(gidOf(t, obj)))
+				wantHomeRefused(t, home, want)
+			})
+		}
+	}
+}
+
+// Round-3 review (Fable 3): the directory HOLDING an intermediate link is
+// checked even when the previous link names that directory itself and the
+// link in it leaves it (absolute target, or a relative one starting with
+// ".."). home = safe/L/cur; safe/L -> shared (0777, no sticky);
+// shared/cur -> real.
+func TestHomeCheck_SymlinkHolderDirChecked(t *testing.T) {
+	for name, rel := range map[string]bool{"absolute target": false, "dotdot target": true} {
+		t.Run(name, func(t *testing.T) {
+			setupHome(t)
+			sharedGroup(t)
+			root := t.TempDir()
+			safe := mkdirMode(t, filepath.Join(root, "safe"), 0o700)
+			shared := mkdirMode(t, filepath.Join(root, "shared"), 0o777)
+			real := mkdirMode(t, filepath.Join(root, "real"), 0o700)
+			target := real
+			if rel {
+				target = "../real"
+			}
+			if err := os.Symlink(target, filepath.Join(shared, "cur")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(shared, filepath.Join(safe, "L")); err != nil {
+				t.Fatal(err)
+			}
+			wantHomeRefused(t, filepath.Join(safe, "L", "cur"), "without the sticky bit")
+		})
+	}
+}
+
+// Round-3 review (Claude 2): the private-group hint belongs to group-write
+// refusals only; a world-write refusal does not mention groups.
+func TestHomeCheck_PrivateGroupHintOnlyOnGroupWrite(t *testing.T) {
+	refusal := func(t *testing.T, home string) string {
+		t.Helper()
+		t.Setenv(HomeEnv, home)
+		err := ValidateHome()
+		if err == nil {
+			t.Fatalf("ValidateHome(%s) = nil; want a refusal", home)
+		}
+		return err.Error()
+	}
+	layouts := map[string]func(t *testing.T, mode os.FileMode) string{
+		"home": func(t *testing.T, mode os.FileMode) string {
+			return mkdirMode(t, filepath.Join(t.TempDir(), "deck"), mode)
+		},
+		"config.toml": func(t *testing.T, mode os.FileMode) string {
+			home := mkdirMode(t, filepath.Join(t.TempDir(), "deck"), 0o700)
+			writeMode(t, filepath.Join(home, "config.toml"), "", mode&0o666)
+			return home
+		},
+		"ancestor": func(t *testing.T, mode os.FileMode) string {
+			parent := mkdirMode(t, filepath.Join(t.TempDir(), "work"), mode)
+			return mkdirMode(t, filepath.Join(parent, "deck"), 0o700)
+		},
+	}
+	for name, build := range layouts {
+		t.Run(name+" world-writable", func(t *testing.T) {
+			setupHome(t)
+			sharedGroup(t)
+			if msg := refusal(t, build(t, 0o757)); strings.Contains(msg, privateGroupHint) {
+				t.Errorf("world-write refusal carries the group hint: %s", msg)
+			}
+		})
+		t.Run(name+" group-writable", func(t *testing.T) {
+			setupHome(t)
+			sharedGroup(t)
+			if msg := refusal(t, build(t, 0o775)); !strings.Contains(msg, privateGroupHint) {
+				t.Errorf("group-write refusal lacks the group hint: %s", msg)
 			}
 		})
 	}
