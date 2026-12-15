@@ -46,6 +46,11 @@ func TestWaitForAgentReady_AntigravityCompatible(t *testing.T) {
 		{"trust menu", "Trust this folder?\n> Yes\n  No", false},
 		{"composer", "────────────────\n>\n────────────────\n? for shortcuts\n", true},
 		{
+			"busy composer with background task drawer",
+			"────────\n>\n────────\n  ● timer running\n────────\nesc to cancel · 1 task(s)\n",
+			false,
+		},
+		{
 			"composer with background task drawer",
 			"────────────────\n>\n────────────────\n  ● Agent(worker) · Gemini Pro  Generating · 5m\n  ● [02:03:29] cron (every 15 minutes) running\n────────────────\n? for shortcuts    Gemini Pro · 1 subagent(s) · 1 task(s) · /tasks\n",
 			true,

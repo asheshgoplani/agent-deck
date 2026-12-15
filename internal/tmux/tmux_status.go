@@ -1312,6 +1312,8 @@ func (s *Session) hasBusyIndicatorResolved(content string) bool {
 		regexContent := recentContent
 		if tool == "pi" {
 			regexContent = piBusyPatternContent(content)
+		} else if tool == "antigravity" {
+			regexContent = antigravityFrameTail(content)
 		}
 		for _, re := range patterns.BusyRegexps {
 			if re.MatchString(regexContent) {

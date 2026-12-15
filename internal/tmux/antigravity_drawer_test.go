@@ -1,8 +1,12 @@
 package tmux
 
-import "testing"
+import (
+	"os"
+	"strings"
+	"testing"
+)
 
-// Synthesized Antigravity CLI pane fixtures (no secrets or host paths)
+// Synthetic and redacted live Antigravity CLI pane fixtures
 // covering the ruled background-task drawer rendered between the composer's
 // bottom rule and the status footer when timers, crons, background shell
 // commands, or subagents are active.
@@ -21,6 +25,11 @@ func TestAntigravityTaskDrawerStatus(t *testing.T) {
 		"    --retry 3 running\n" +
 		rule
 
+	capture, err := os.ReadFile("testdata/agy-drawer.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tall := strings.Repeat("  ● timer running\n", 30) + rule
 	tests := []struct {
 		name        string
 		pane        string
@@ -28,6 +37,11 @@ func TestAntigravityTaskDrawerStatus(t *testing.T) {
 		wantPrompt  bool
 		wantVerdict FrameVerdict
 	}{
+		{"rule in command", idleComposer + "  ● echo ───── running\n" + rule + "? for shortcuts · 1 task(s)\n", false, true, FrameWaiting},
+		{"redacted live agy capture", string(capture), false, true, FrameWaiting},
+		{"tall busy drawer", idleComposer + tall + "esc to cancel · 30 task(s)\n", true, false, FrameActive},
+		{"tall queued drawer", queuedComposer + tall + "? for shortcuts · 30 task(s)\n", true, false, FrameActive},
+		{"indented stale queued drawer", queuedComposer + "  ● timer running\n  " + rule + "? for shortcuts\n  Turn completed.\n  " + rule + "  >\n  " + rule + "? for shortcuts\n", false, true, FrameWaiting},
 		{
 			name:        "idle composer with background timer drawer",
 			pane:        "  Done.\n" + idleComposer + timerDrawer + "? for shortcuts    auto · Gemini Pro · 1 task(s) · /tasks\n",
@@ -118,6 +132,43 @@ func TestAntigravityTaskDrawerStatus(t *testing.T) {
 			}
 			if got := ClassifyPaneFrame("antigravity", tt.pane); got != tt.wantVerdict {
 				t.Errorf("ClassifyPaneFrame = %q, want %q", got, tt.wantVerdict)
+			}
+		})
+	}
+}
+
+func TestAntigravityDrawerRejectsUnsafeFrames(t *testing.T) {
+	const composer = "────────\n>\n────────\n"
+	const task = "  ● timer running\n"
+	const footer = "────────\n? for shortcuts · 1 task(s)\n"
+	const ready = composer + task + footer
+	for name, pane := range map[string]string{
+		"menu in drawer":            composer + task + "  Trust this folder?\n  1. Yes\n" + footer,
+		"no task count":             composer + task + "────────\n? for shortcuts\n",
+		"partial redraw":            ready + composer,
+		"indented redraw":           ready + "  ────────\n  >\n  ────────\n",
+		"new rule":                  ready + "\t────────\n",
+		"plain partial redraw":      composer + "? for shortcuts\n" + composer,
+		"indented prompt in drawer": composer + task + "  >\n" + footer,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if NewPromptDetector("antigravity").HasPrompt(pane) {
+				t.Fatal("unsafe frame accepted as ready")
+			}
+		})
+	}
+}
+
+func BenchmarkAntigravityHasPrompt(b *testing.B) {
+	d := NewPromptDetector("antigravity")
+	prefix := strings.Repeat("transcript line\n", 196) + "────────\n>\n────────\n"
+	for name, tail := range map[string]string{"plain": "? for shortcuts\n", "drawer": "  ● timer running\n────────\n? for shortcuts · 1 task(s)\n"} {
+		b.Run(name, func(b *testing.B) {
+			pane := prefix + tail
+			for b.Loop() {
+				if !d.HasPrompt(pane) {
+					b.Fatal("expected ready")
+				}
 			}
 		})
 	}
