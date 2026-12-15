@@ -199,6 +199,18 @@ func AntigravityMenuOpen(content string) bool {
 	return false
 }
 
+// AntigravityComposerAtBottom reports Antigravity's ruled composer with its
+// footer as the bottom of the pane (idle, busy or with queued input), and no
+// sign-in, workspace-trust or first-run menu. The send path's input gate
+// asks it before every key batch.
+func AntigravityComposerAtBottom(content string) bool {
+	content = StripANSI(content)
+	if !antigravityPrompt.MatchString(content) && !antigravityBusy.MatchString(content) && !antigravityQueued.MatchString(content) {
+		return false
+	}
+	return !antigravityMenuAfterFooter(content)
+}
+
 func (d *PromptDetector) hasOMPPrompt(content string) bool {
 	if strings.Contains(content, "⟨esc⟩") {
 		return false

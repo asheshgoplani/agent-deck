@@ -592,7 +592,6 @@ func handleSessionSend(profile string, args []string) {
 	// user review and submit manually.
 	if *draft {
 		fire.skip() // a pre-fill is not a fire
-		var draftTarget draftSender = tmuxSess
 		if *requireInputPrompt {
 			lock, err := session.AcquireSendLock(inst.ID, sendTargetLockWait)
 			if err != nil {
@@ -600,12 +599,22 @@ func handleSessionSend(profile string, args []string) {
 				exitCLI(1)
 			}
 			defer lock.Release()
-			draftTarget = &promptGuardTarget{sendRetryTarget: tmuxSess, tool: inst.Tool}
 		}
+		draftTarget := newDraftTarget(tmuxSess, inst.Tool, *requireInputPrompt)
 		if err := executeDraft(draftTarget, message); err != nil {
 			if guard, ok := draftTarget.(*promptGuardTarget); ok && guard.refused {
 				out.ErrorWithData(fmt.Sprintf("message not submitted to '%s': %v", inst.Title, err), ErrCodeDeliveryFailed,
 					map[string]interface{}{"delivery": deliveryMenuOpen})
+				exitCLI(1)
+			}
+			var refused *send.InputBoundaryError
+			if errors.As(err, &refused) {
+				delivery := deliveryComposerBlocked
+				if refused.Menu {
+					delivery = deliveryMenuOpen
+				}
+				out.ErrorWithData(fmt.Sprintf("draft not typed into '%s': %v", inst.Title, err), ErrCodeDeliveryFailed,
+					map[string]interface{}{"delivery": delivery, "untyped": !refused.Typed})
 				exitCLI(1)
 			}
 			out.Error(fmt.Sprintf("failed to pre-fill prompt: %v", err), ErrCodeInvalidOperation)
@@ -1592,6 +1601,11 @@ func noWaitSendTuning() sendExecTuning {
 // Codex-compatible tools since issue #2536 (composerDraftReaderFor).
 func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun sendExecTuning) (sendDeliveryResult, error) {
 	res := sendDeliveryResult{}
+	// Every key this send types, the paste, the Enter, each verify nudge and
+	// retry, goes through the input gate: one pinned pane, captured and
+	// judged immediately before each batch (send.Gated, PR #3619). The
+	// readiness wait that ran before this function can be 300 ms old.
+	target = session.GatedPane(target, tool)
 	if tun.requireInputPrompt {
 		guard := &promptGuardTarget{sendRetryTarget: target, tool: tool}
 		target = guard
@@ -1657,17 +1671,6 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 	}
 
 	tun.retry.tool = tool
-	// The readiness wait ran before this function and can be 300 ms old.
-	// Look again immediately before the paste and the Enter (PR #3606
-	// review). The composer draft guard above (Claude, Codex) has just
-	// required a visible composer on its own capture, and a --no-wait send
-	// never established one: for those only a menu or an unreadable pane
-	// refuses. Every other tool also re-checks its readiness composer gate.
-	boundaryGates := send.PromptGates{}
-	if _, draftGuarded := composerDraftReaderFor(tool); !noWait && !draftGuarded {
-		boundaryGates = sendReadyGates(tool, false)
-	}
-	tun.retry.inputBoundary = session.InputBoundaryFor(tool, boundaryGates)
 	// #2148 item 4b: give `session send` the same #2079 truncation guard the
 	// launch/instance path already has. A single-line message (or a
 	// non-Claude target, since claudeLike gates this) never collapses behind
@@ -1739,6 +1742,17 @@ func skipClaudeDeliveryVerify(tool string) bool {
 // draftSender is implemented by *tmux.Session for the --draft path.
 type draftSender interface {
 	SendKeysChunked(string) error
+}
+
+// newDraftTarget is what a --draft types through: the input gate
+// (send.Gated), so a menu or an unknown frame gets none of its keys, plus
+// the --require-input-prompt guard when guarded.
+func newDraftTarget(tmuxSess sendRetryTarget, tool string, guarded bool) draftSender {
+	gated := session.GatedPane(tmuxSess, tool)
+	if guarded {
+		return &promptGuardTarget{sendRetryTarget: gated, tool: tool}
+	}
+	return gated
 }
 
 // executeDraft pre-fills the prompt without pressing Enter.

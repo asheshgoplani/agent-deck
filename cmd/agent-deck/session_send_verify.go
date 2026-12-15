@@ -47,10 +47,7 @@ type sendRetryTarget interface {
 }
 
 type sendRetryOptions struct {
-	promptGuard *promptGuardTarget
-	// inputBoundary re-checks the pane immediately before the paste and the
-	// Enter of the initial submit (send.InputBoundary). Zero checks nothing.
-	inputBoundary  send.InputBoundary
+	promptGuard    *promptGuardTarget
 	maxRetries     int
 	checkDelay     time.Duration
 	maxFullResends int // Legacy option; full-body interrupt/resend recovery is disabled.
@@ -204,7 +201,7 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 	// is the target taking this message up (submitted).
 	hookBusyBeforeSend := opts.hookBusyNow()
 
-	report, err := send.TypeAndSubmitReportAt(target, message, opts.expectedPasteBreaks, opts.suggestionShownBeforeSend, opts.composerEmptyBeforeSend, opts.composerBody, opts.inputBoundary)
+	report, err := send.TypeAndSubmitReport(target, message, opts.expectedPasteBreaks, opts.suggestionShownBeforeSend, opts.composerEmptyBeforeSend, opts.composerBody)
 	opts.ownedPasteChip = report.OwnedChip
 	if err != nil {
 		// A pre-Enter check withheld Enter after the body was typed, or the
@@ -217,7 +214,8 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 		if opts.promptGuard != nil && opts.promptGuard.refused {
 			return guardRefusalOutcome(target, message, opts)
 		}
-		// The input boundary refused before the paste: nothing was typed.
+		// The input gate (send.Gated) refused before the first key: nothing
+		// was typed.
 		var boundary *send.InputBoundaryError
 		if errors.As(err, &boundary) && !boundary.Typed {
 			if boundary.Menu {

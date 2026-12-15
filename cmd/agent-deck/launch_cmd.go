@@ -1002,8 +1002,8 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 		if tmuxSess != nil {
 			// One pre-send probe (#1777) shared with the recovery pass
 			// below, whose attribution gate needs the same provenance (#1855).
-			opts := launchPromptSendOptions(tmuxSess, newInstance.Tool)
-			if _, err := sendWithRetryTarget(tmuxSess, initialMessage, skipClaudeDeliveryVerify(newInstance.Tool), opts); err != nil {
+			gated, opts, err := sendLaunchPromptNoWait(tmuxSess, newInstance.Tool, initialMessage, launchNoWaitInputWait)
+			if err != nil {
 				// Check whether the pane died before delivery was attempted.
 				// When it did, the paste-buffer failure is a symptom of the
 				// dead pane, not a transport fault. The spawn-failure sidecar
@@ -1023,7 +1023,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 			// was then warned about claude.
 			if launchPromptCheckApplies(newInstance.Tool) {
 				verifyPromptConsumedAfterLaunchAttributed(
-					tmuxSess, newInstance.Tool, initialMessage, opts.composerPasteFreeBeforeSend,
+					gated, newInstance.Tool, initialMessage, opts.composerPasteFreeBeforeSend,
 					10*time.Second, 250*time.Millisecond,
 					os.Stderr,
 				)

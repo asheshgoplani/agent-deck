@@ -44,10 +44,17 @@ func restartProjectSkillsSession(inst *session.Instance, jsonOutput, quietMode b
 	if session.IsClaudeCompatible(inst.Tool) {
 		time.Sleep(2 * time.Second)
 		if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
-			_ = tmuxSess.SendKeysAndEnter("continue")
+			_ = sendSkillContinue(tmuxSess, inst.Tool)
 		}
 	}
 	return outcome
+}
+
+// sendSkillContinue types "continue" into a restarted session, through the
+// input gate (send.Gated): the agent may still be booting or showing a
+// startup dialog after the blind sleep, and then nothing is typed.
+func sendSkillContinue(target any, tool string) error {
+	return session.GatedPane(target, tool).SendKeysAndEnter("continue")
 }
 
 // handleSkill handles all skill subcommands.

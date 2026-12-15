@@ -270,8 +270,22 @@ func contextLivePane(inst *session.Instance) contextLiveSession {
 	if ts == nil || !ts.Exists() {
 		return nil
 	}
-	return ts
+	return gatedContextPane{Session: ts, gate: session.GatedPane(ts, inst.Tool)}
 }
+
+// gatedContextPane reads through the session and writes through the input
+// gate (send.Gated): the slash command, the draft-clearing Ctrl+C and the
+// restored draft all go to one pinned pane, judged immediately before each
+// batch.
+type gatedContextPane struct {
+	*tmux.Session
+	gate *send.GatedPane
+}
+
+func (p gatedContextPane) CapturePaneFresh() (string, error)  { return p.gate.CapturePaneFresh() }
+func (p gatedContextPane) SendKeysAndEnter(keys string) error { return p.gate.SendKeysAndEnter(keys) }
+func (p gatedContextPane) SendCtrlC() error                   { return p.gate.SendCtrlC() }
+func (p gatedContextPane) SendKeysChunked(text string) error  { return p.gate.SendKeysChunked(text) }
 
 // emitContextVerifyFailure reports a comparison that could not be performed.
 // It never degrades into an empty parity table: "we could not check" and "we

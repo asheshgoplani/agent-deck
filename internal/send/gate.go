@@ -1,0 +1,800 @@
+package send
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
+)
+
+// The input gate: the one transport every automated keystroke into an agent
+// pane goes through (PR #3619 rework).
+//
+// WaitForAgentReady decides readiness on a capture that can be 300 ms old
+// when it returns, and every later check used to look at whichever pane the
+// session target resolved to at that moment. A trust or approval menu drawn
+// in the gap took the typed keys, and the Enter picked its highlighted
+// option. The gate closes that with four rules:
+//
+//  1. It pins the pane by its immutable pane id once, and captures and
+//     writes only that pane (tmux.PinnedPane).
+//  2. It captures immediately before every key batch: each paste or chunk,
+//     the vim insert keys, every Enter and every retry Enter, after the
+//     transport has staged its paste buffer.
+//  3. It lets a batch through only when that capture positively shows the
+//     tool's input composer as the current input surface (an allow-list per
+//     tool family). A blank, partial, unknown or unreadable frame refuses.
+//  4. It judges only the input surface at the bottom of the pane, never
+//     transcript rows above it, and never decides by searching the message
+//     text in the pane.
+
+// ErrInputBoundary is wrapped by every refusal of the input gate.
+var ErrInputBoundary = errors.New("input prompt changed before the send")
+
+// InputBoundaryError is the gate's refusal. Typed reports whether any key
+// batch of this operation had already been sent (the rest, and the Enter,
+// were withheld); Menu that the refused frame showed a selection menu.
+type InputBoundaryError struct {
+	Typed  bool
+	Menu   bool
+	Reason string
+}
+
+func (e *InputBoundaryError) Error() string {
+	if e.Typed {
+		return fmt.Sprintf("%s after typing; Enter withheld, the typed text is left in place", e.Reason)
+	}
+	return fmt.Sprintf("%s; input prompt unavailable; no keys typed", e.Reason)
+}
+
+// Unwrap makes a menu refusal errors.Is(ErrMenuOpen), the verdict
+// WaitForAgentReady gives a menu it sees itself.
+func (e *InputBoundaryError) Unwrap() []error {
+	if e.Menu {
+		return []error{ErrInputBoundary, ErrMenuOpen}
+	}
+	return []error{ErrInputBoundary}
+}
+
+// gateStage is what the next key batch is.
+type gateStage int
+
+const (
+	// stageType: text (or the vim insert keys before it) is about to go out.
+	stageType gateStage = iota
+	// stageEnter: the Enter that submits what this operation typed.
+	stageEnter
+	// stageBareEnter: an Enter with nothing typed in the same operation (a
+	// verify-loop nudge or a retry).
+	stageBareEnter
+)
+
+// Gate families. session.InputGateTool maps an agent-deck tool name to one.
+const (
+	GateClaude      = "claude"
+	GateCodex       = "codex"
+	GateGemini      = "gemini"
+	GateAntigravity = "antigravity"
+	GateOpenCode    = "opencode"
+	// GateShell is the family of every tool without a known composer: a
+	// plain shell and custom tools. Its composer is a prompt line at the
+	// bottom of the pane.
+	GateShell = "shell"
+)
+
+// detectorGateTools have a prompt detector of their own but no composer
+// reader: the detector's prompt plus no menu in the bottom rows is their
+// input surface.
+var detectorGateTools = map[string]bool{"cursor": true, "deepseek": true, "omp": true, "devin": true}
+
+// ComposerAtInput reports whether content (ANSI stripped) positively shows
+// tool's input composer as the current input surface at the bottom of the
+// pane. Text typed into the composer does not change the answer. Anything
+// else, blank, half drawn, a dialog, a menu, an unknown shape, is false.
+// tool is a gate family (session.InputGateTool).
+func ComposerAtInput(tool, content string) bool {
+	switch tool {
+	case GateClaude:
+		return claudeComposerAtBottom(content)
+	case GateCodex:
+		return !tmux.CodexMenuOpen(content) && codexCellAtBottom(content)
+	case GateGemini:
+		return geminiInputBoxAtBottom(content)
+	case GateAntigravity:
+		return tmux.AntigravityComposerAtBottom(content)
+	case GateOpenCode, "opencode2":
+		return tmux.AgentComposerVisible("opencode", content)
+	}
+	if detectorGateTools[tool] {
+		return tmux.NewPromptDetector(tool).HasPrompt(content) && !menuRowsAtBottom(content)
+	}
+	if patternGateTool(tool) {
+		return patternComposerAtBottom(tool, content)
+	}
+	_, ok := shellPromptRow(content)
+	return ok
+}
+
+// patternGateTool: a built-in tool with no composer reader of its own (pi,
+// kimi, copilot, ...): its input surface is one of its own prompt patterns
+// in the bottom rows (patterns.go), with no menu there.
+func patternGateTool(tool string) bool {
+	return tool != GateShell && tmux.DefaultRawPatterns(tool) != nil
+}
+
+var (
+	gatePatternsMu sync.Mutex
+	gatePatterns   = map[string]*tmux.ResolvedPatterns{}
+)
+
+// patternComposerAtBottom: one of tool's prompt patterns matches the last
+// rows of the pane, and those rows hold no menu and no dialog footer. A
+// prompt pattern that is itself a question ("Trust this folder?") marks a
+// dialog, never a composer, and is not used.
+func patternComposerAtBottom(tool, content string) bool {
+	gatePatternsMu.Lock()
+	resolved, ok := gatePatterns[tool]
+	if !ok {
+		resolved, _ = tmux.CompilePatterns(tmux.DefaultRawPatterns(tool))
+		gatePatterns[tool] = resolved
+	}
+	gatePatternsMu.Unlock()
+	if resolved == nil || menuRowsAtBottom(content) {
+		return false
+	}
+	rows := nonBlank(trimmedLines(content))
+	if len(rows) > 8 {
+		rows = rows[len(rows)-8:]
+	}
+	for _, r := range rows {
+		if dialogFooter(r) {
+			return false
+		}
+	}
+	bottom := strings.Join(rows, "\n")
+	for _, p := range resolved.PromptStrings {
+		if !strings.Contains(p, "?") && strings.Contains(bottom, p) {
+			return true
+		}
+	}
+	for _, re := range resolved.PromptRegexps {
+		if !strings.Contains(re.String(), `\?`) && re.MatchString(bottom) {
+			return true
+		}
+	}
+	return false
+}
+
+// menuShownAtInput is only a label for a refusal (menu_open rather than
+// composer_blocked): the refusal itself comes from ComposerAtInput.
+func menuShownAtInput(tool, content string) bool {
+	switch tool {
+	case GateCodex:
+		return tmux.CodexMenuOpen(content)
+	case GateAntigravity:
+		if tmux.AntigravityMenuOpen(content) {
+			return true
+		}
+	case GateClaude:
+		if DialogOpen(content) {
+			return true
+		}
+	}
+	return menuRowsAtBottom(content)
+}
+
+// MenuOpenOnPane reports, for a raw capture, a selection menu at the bottom
+// of the pane for gate family tool. It only labels; it never authorises.
+func MenuOpenOnPane(tool, raw string) bool {
+	content := tmux.StripANSI(raw)
+	return !ComposerAtInput(tool, content) && menuShownAtInput(tool, content)
+}
+
+// --- Claude -----------------------------------------------------------------
+
+// claudeComposerAtBottom: Claude's framed composer (a rule, the ❯ prompt
+// line, a rule) with only Claude's footer below it, and no dialog rows in
+// that footer.
+func claudeComposerAtBottom(content string) bool {
+	if !tmux.AgentComposerVisible("claude", content) {
+		return false
+	}
+	lines := trimmedLines(content)
+	_, bottom := ComposerBounds(lines)
+	if bottom < 0 {
+		return false
+	}
+	for _, l := range lines[bottom+1:] {
+		if optionRow.MatchString(l) || dialogFooter(l) {
+			return false
+		}
+	}
+	return true
+}
+
+// --- Codex ------------------------------------------------------------------
+
+// codexCellAtBottom: the last column-0 "›" cell is the bottom of the pane:
+// every non-blank row after it is indented (input continuation and the
+// model footer).
+func codexCellAtBottom(content string) bool {
+	lines := trimmedLines(content)
+	start := -1
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(lines[i], codexPromptGlyph) {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return false
+	}
+	for _, l := range lines[start+1:] {
+		if strings.TrimSpace(l) != "" && !startsIndented(l) {
+			return false
+		}
+		if dialogFooter(l) {
+			return false
+		}
+	}
+	return true
+}
+
+// --- Gemini -----------------------------------------------------------------
+
+// geminiInputBoxAtBottom: the last box in the pane is Gemini's input box
+// (its first row is the "> " prompt), and at most a short status footer
+// follows it. Gemini's approval dialog is a box too, but its first row is
+// the question, never the prompt.
+func geminiInputBoxAtBottom(content string) bool {
+	lines := trimmedLines(content)
+	if n := len(lines); n > 0 && strings.HasPrefix(strings.TrimSpace(lines[n-1]), "gemini>") {
+		return true
+	}
+	bottom := -1
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "╰") {
+			bottom = i
+			break
+		}
+	}
+	if bottom < 0 || len(nonBlank(lines[bottom+1:])) > 3 {
+		return false
+	}
+	for _, l := range lines[bottom+1:] {
+		if strings.ContainsAny(l, "│╭╮") || optionRow.MatchString(l) || dialogFooter(l) {
+			return false
+		}
+	}
+	top := -1
+	for i := bottom - 1; i >= 0; i-- {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "╭") {
+			top = i
+			break
+		}
+		if !strings.HasPrefix(strings.TrimSpace(lines[i]), "│") {
+			return false
+		}
+	}
+	if top < 0 || top+1 >= bottom {
+		return false
+	}
+	first := strings.TrimSpace(strings.Trim(strings.TrimSpace(lines[top+1]), "│"))
+	return first == ">" || strings.HasPrefix(first, "> ") || first == "!" || strings.HasPrefix(first, "! ")
+}
+
+// --- Shell and custom tools -------------------------------------------------
+
+// shellPromptEnd is a prompt line's end: a prompt glyph with nothing typed
+// after it ("user@host:~$", "%", "#", "❯", "➜", "fish>", "> ").
+var shellPromptEnd = regexp.MustCompile(`[$#%❯➜>]$`)
+
+// shellPromptRow returns the bottom row (right-trimmed) when it is an empty
+// prompt line, the input surface of a shell or a custom tool.
+func shellPromptRow(content string) (string, bool) {
+	lines := trimmedLines(content)
+	if len(lines) == 0 {
+		return "", false
+	}
+	row := strings.TrimRight(lines[len(lines)-1], " \t ")
+	if strings.TrimSpace(row) == "" || !shellPromptEnd.MatchString(row) || optionRow.MatchString(row) {
+		return "", false
+	}
+	return row, true
+}
+
+// shellSurface returns the rows from the last row that starts with
+// promptRow to the bottom, joined with all whitespace removed: the prompt
+// line and what was typed on it, soft wrap included.
+func shellSurface(content, promptRow string) (string, bool) {
+	lines := trimmedLines(content)
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(lines[i], promptRow) {
+			return squash(strings.Join(lines[i:], "")), true
+		}
+	}
+	return "", false
+}
+
+// --- shared -----------------------------------------------------------------
+
+// optionRow is a selection option row: a number with "." or ")" after an
+// optional cursor glyph.
+var optionRow = regexp.MustCompile(`^[\s│┃|]*(?:[❯›●◉▶▸►→>*]\s*)?\d+[.)]\s+\S`)
+
+// selectedOptionRow is a highlighted option row.
+var selectedOptionRow = regexp.MustCompile(`^[\s│┃|]*[❯›●◉▶▸►→>]\s*\d+[.)]\s+\S`)
+
+func dialogFooter(line string) bool {
+	l := strings.ToLower(line)
+	return strings.Contains(l, "enter to confirm") || strings.Contains(l, "esc to cancel") ||
+		strings.Contains(l, "enter to select") || strings.Contains(l, "to navigate")
+}
+
+// menuRowsAtBottom: a highlighted option row and another option row among
+// the last 6 non-blank rows. Rows higher up are transcript.
+func menuRowsAtBottom(content string) bool {
+	rows := nonBlank(trimmedLines(content))
+	if len(rows) > 6 {
+		rows = rows[len(rows)-6:]
+	}
+	selected, options := false, 0
+	for _, r := range rows {
+		if selectedOptionRow.MatchString(r) {
+			selected = true
+		}
+		if optionRow.MatchString(r) {
+			options++
+		}
+	}
+	return selected && options >= 2
+}
+
+func trimmedLines(content string) []string {
+	lines := strings.Split(strings.ReplaceAll(content, "\r", ""), "\n")
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
+func nonBlank(lines []string) []string {
+	var out []string
+	for _, l := range lines {
+		if strings.TrimSpace(l) != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func squash(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// --- the gated pane ---------------------------------------------------------
+
+// gatedTransport is the pane surface the gate drives: every write takes a
+// before hook that runs immediately before each key batch. *tmux.PinnedPane
+// implements it; other targets are adapted by rawTransport.
+type gatedTransport interface {
+	CapturePaneFresh() (string, error)
+	SendKeysAndEnterCheckedGuarded(keys string, capture func() (string, error), check tmux.PostPasteCheck, before func() error) error
+	SendEnterChecked(before func() error) error
+	SendKeysChunkedChecked(content string, before func() error) error
+	SendCtrlCChecked(before func() error) error
+}
+
+// panePinner is implemented by *tmux.Session.
+type panePinner interface {
+	PinPane() (*tmux.PinnedPane, error)
+}
+
+// GatedPane is the gated transport (see the top of this file). It
+// implements the send paths' target interfaces (TypedSender, EnterPresser,
+// the CLI's sendRetryTarget, the TUI's conductorPane), so it drops in
+// wherever a *tmux.Session was handed to an automated sender.
+//
+// One GatedPane serves one send operation and its retries: it pins the pane
+// on first use and keeps it.
+type GatedPane struct {
+	raw  any
+	tool string
+
+	mu        sync.Mutex
+	resolved  bool
+	pane      gatedTransport
+	pinErr    error
+	promptRow string // shell family: the prompt line typing started on
+	message   string // what the current operation types
+	typed     int    // key batches this operation sent
+}
+
+// Gated wraps target behind the input gate for gate family tool
+// (session.InputGateTool). A *GatedPane is returned as is.
+func Gated(target any, tool string) *GatedPane {
+	if g, ok := target.(*GatedPane); ok {
+		return g
+	}
+	return &GatedPane{raw: target, tool: tool}
+}
+
+// Tool is the gate family.
+func (g *GatedPane) Tool() string { return g.tool }
+
+func (g *GatedPane) transport() (gatedTransport, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.resolved {
+		g.resolved = true
+		if p, ok := g.raw.(panePinner); ok {
+			pinned, err := p.PinPane()
+			if err != nil {
+				g.pinErr = err
+			} else {
+				g.pane = pinned
+			}
+		} else {
+			g.pane = rawTransport{g.raw}
+		}
+	}
+	if g.pinErr != nil {
+		return nil, &InputBoundaryError{Reason: fmt.Sprintf("pane could not be pinned (%v)", g.pinErr)}
+	}
+	return g.pane, nil
+}
+
+// CapturePaneFresh captures the pinned pane.
+func (g *GatedPane) CapturePaneFresh() (string, error) {
+	t, err := g.transport()
+	if err != nil {
+		return "", err
+	}
+	return t.CapturePaneFresh()
+}
+
+// GetStatus is the wrapped target's status.
+func (g *GatedPane) GetStatus() (string, error) {
+	if s, ok := g.raw.(interface{ GetStatus() (string, error) }); ok {
+		return s.GetStatus()
+	}
+	return "", errors.New("target has no status")
+}
+
+func (g *GatedPane) begin(message string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.message, g.typed, g.promptRow = message, 0, ""
+}
+
+// judge captures the pinned pane and decides whether the next batch, of
+// stage, may go out. A pass counts the batch as sent.
+func (g *GatedPane) judge(t gatedTransport, stage gateStage) error {
+	raw, captureErr := t.CapturePaneFresh()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	refuse := func(menu bool, reason string) error {
+		return &InputBoundaryError{Typed: g.typed > 0 || stage == stageEnter, Menu: menu, Reason: reason}
+	}
+	if captureErr != nil {
+		return refuse(false, fmt.Sprintf("pane unreadable before %s (%v)", stageName(stage), captureErr))
+	}
+	content := tmux.StripANSI(raw)
+	ok := false
+	if g.tool == GateShell || !knownComposerFamily(g.tool) {
+		ok = g.shellAllows(content, stage)
+	} else {
+		ok = ComposerAtInput(g.tool, content)
+		if !ok && g.tool == GateClaude {
+			// A Claude build that draws its prompt without the rule-bounded
+			// box ("❯" alone on the bottom row): held to the shell rule, an
+			// empty prompt row before the paste and exactly this send's
+			// text after it before the Enter.
+			ok = g.shellAllows(content, stage) || g.claudeGhostPrompt(raw, content, stage)
+		}
+	}
+	if !ok {
+		if menuShownAtInput(g.tool, content) {
+			return refuse(true, fmt.Sprintf("interactive menu open before %s", stageName(stage)))
+		}
+		return refuse(false, fmt.Sprintf("no ready input prompt before %s", stageName(stage)))
+	}
+	g.typed++
+	return nil
+}
+
+func knownComposerFamily(tool string) bool {
+	switch tool {
+	case GateClaude, GateCodex, GateGemini, GateAntigravity, GateOpenCode, "opencode2":
+		return true
+	}
+	return detectorGateTools[tool] || patternGateTool(tool)
+}
+
+// shellAllows is the shell family's rule. Before the first batch the bottom
+// row must be an empty prompt line, which is recorded. Later batches need
+// that prompt line with this operation's text after it, exactly: a prefix
+// of it while typing, all of it before the Enter.
+func (g *GatedPane) shellAllows(content string, stage gateStage) bool {
+	if g.promptRow == "" {
+		if stage != stageType {
+			return false
+		}
+		row, ok := shellPromptRow(content)
+		if ok {
+			g.promptRow = row
+		}
+		return ok
+	}
+	surface, ok := shellSurface(content, g.promptRow)
+	if !ok {
+		return false
+	}
+	want := squash(g.promptRow + tmux.MessageText(g.message))
+	if stage == stageType {
+		return strings.HasPrefix(want, surface) && strings.HasPrefix(surface, squash(g.promptRow))
+	}
+	return surface == want
+}
+
+// claudeGhostPrompt: before the first batch, a box-less Claude prompt on
+// the bottom row that shows only a dimmed suggestion or placeholder
+// (ComposerBodyIsSuggestion, read from the ANSI capture) is an empty
+// prompt. The suggestion is replaced by what is typed, so the later batches
+// are held to the shell rule against the bare "❯".
+func (g *GatedPane) claudeGhostPrompt(raw, content string, stage gateStage) bool {
+	if g.promptRow != "" || stage != stageType {
+		return false
+	}
+	rows := nonBlank(trimmedLines(content))
+	if len(rows) == 0 {
+		return false
+	}
+	last := strings.TrimSpace(rows[len(rows)-1])
+	if !strings.HasPrefix(last, "❯ ") || optionRow.MatchString(last) || !ComposerBodyIsSuggestion(raw) {
+		return false
+	}
+	g.promptRow = "❯"
+	return true
+}
+
+func stageName(s gateStage) string {
+	switch s {
+	case stageEnter:
+		return "Enter"
+	case stageBareEnter:
+		return "a retry Enter"
+	}
+	return "the paste"
+}
+
+// AwaitInput polls the pinned pane until it shows the tool's input composer
+// (shell family: an empty prompt line), up to timeout, and reports whether
+// it did. It types nothing; the gate still judges every batch afterwards.
+func (g *GatedPane) AwaitInput(timeout, poll time.Duration) bool {
+	t, err := g.transport()
+	if err != nil {
+		return false
+	}
+	if poll <= 0 {
+		poll = 200 * time.Millisecond
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		if raw, err := t.CapturePaneFresh(); err == nil && g.inputShown(tmux.StripANSI(raw)) {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(poll)
+	}
+}
+
+func (g *GatedPane) inputShown(content string) bool {
+	if !knownComposerFamily(g.tool) {
+		_, ok := shellPromptRow(content)
+		return ok
+	}
+	return ComposerAtInput(g.tool, content)
+}
+
+// SendKeysAndEnter types keys and presses Enter, both gated.
+func (g *GatedPane) SendKeysAndEnter(keys string) error {
+	return g.SendKeysAndEnterCheckedGuarded(keys, nil, nil, nil)
+}
+
+// SendKeysAndEnterChecked is SendKeysAndEnter with the caller's post-paste
+// check; check sees a capture of the pinned pane.
+func (g *GatedPane) SendKeysAndEnterChecked(keys string, capture func() (string, error), check tmux.PostPasteCheck) error {
+	return g.SendKeysAndEnterCheckedGuarded(keys, capture, check, nil)
+}
+
+// SendKeysAndEnterCheckedGuarded runs the caller's before hook and then the
+// gate immediately before every key batch. The batches after the caller's
+// check has passed are the submitting Enter.
+func (g *GatedPane) SendKeysAndEnterCheckedGuarded(keys string, callerCapture func() (string, error), check tmux.PostPasteCheck, before func() error) error {
+	t, err := g.transport()
+	if err != nil {
+		return err
+	}
+	g.begin(keys)
+	enterNext := false
+	hook := func() error {
+		if before != nil {
+			if err := before(); err != nil {
+				return err
+			}
+		}
+		stage := stageType
+		if enterNext {
+			stage = stageEnter
+		}
+		return g.judge(t, stage)
+	}
+	afterPaste := func(pane string, captureErr error) (bool, error) {
+		if check != nil {
+			if ok, err := check(pane, captureErr); !ok {
+				return false, err
+			}
+		}
+		enterNext = true
+		return true, nil
+	}
+	// The transport hands the post-paste check a capture: the caller's own
+	// (which may trim it), else the pinned pane's. Without a caller check
+	// nothing reads it, so skip that capture. The gate's verdict never rests
+	// on it: the gate takes its own capture of the pinned pane right before
+	// the Enter.
+	capture := t.CapturePaneFresh
+	if callerCapture != nil {
+		capture = callerCapture
+	}
+	if check == nil {
+		capture = func() (string, error) { return "", nil }
+	}
+	return t.SendKeysAndEnterCheckedGuarded(keys, capture, afterPaste, hook)
+}
+
+// SendEnter presses a bare Enter, gated.
+func (g *GatedPane) SendEnter() error { return g.SendEnterChecked(nil) }
+
+// SendEnterChecked is SendEnter behind the caller's before hook too.
+func (g *GatedPane) SendEnterChecked(before func() error) error {
+	t, err := g.transport()
+	if err != nil {
+		return err
+	}
+	return t.SendEnterChecked(func() error {
+		if before != nil {
+			if err := before(); err != nil {
+				return err
+			}
+		}
+		return g.judge(t, stageBareEnter)
+	})
+}
+
+// SendKeysChunked types content without pressing Enter (a draft), gated
+// before every batch.
+func (g *GatedPane) SendKeysChunked(content string) error {
+	return g.SendKeysChunkedChecked(content, nil)
+}
+
+// SendKeysChunkedChecked is SendKeysChunked behind the caller's before hook
+// too.
+func (g *GatedPane) SendKeysChunkedChecked(content string, before func() error) error {
+	t, err := g.transport()
+	if err != nil {
+		return err
+	}
+	g.begin(content)
+	return t.SendKeysChunkedChecked(content, func() error {
+		if before != nil {
+			if err := before(); err != nil {
+				return err
+			}
+		}
+		return g.judge(t, stageType)
+	})
+}
+
+// SendCtrlC sends Ctrl+C, gated like a keystroke into the composer.
+func (g *GatedPane) SendCtrlC() error {
+	t, err := g.transport()
+	if err != nil {
+		return err
+	}
+	g.begin("")
+	return t.SendCtrlCChecked(func() error { return g.judge(t, stageType) })
+}
+
+// rawTransport adapts a target that cannot be pinned (a test fake, or a
+// wrapper) to gatedTransport. Where the target has no hook of its own the
+// gate runs right before the call, and the Enter's gate runs inside the
+// post-paste check, after which the target presses Enter at once.
+type rawTransport struct{ raw any }
+
+func (r rawTransport) CapturePaneFresh() (string, error) {
+	if c, ok := r.raw.(interface{ CapturePaneFresh() (string, error) }); ok {
+		return c.CapturePaneFresh()
+	}
+	return "", errors.New("target cannot be captured")
+}
+
+func (r rawTransport) SendKeysAndEnterCheckedGuarded(keys string, capture func() (string, error), check tmux.PostPasteCheck, before func() error) error {
+	if s, ok := r.raw.(interface {
+		SendKeysAndEnterCheckedGuarded(string, func() (string, error), tmux.PostPasteCheck, func() error) error
+	}); ok {
+		return s.SendKeysAndEnterCheckedGuarded(keys, capture, check, before)
+	}
+	s, ok := r.raw.(interface {
+		SendKeysAndEnterChecked(string, func() (string, error), tmux.PostPasteCheck) error
+	})
+	if !ok {
+		return errors.New("target cannot type")
+	}
+	if err := before(); err != nil {
+		return err
+	}
+	return s.SendKeysAndEnterChecked(keys, capture, func(pane string, captureErr error) (bool, error) {
+		if ok, err := check(pane, captureErr); !ok {
+			return false, err
+		}
+		if err := before(); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+}
+
+func (r rawTransport) SendEnterChecked(before func() error) error {
+	if s, ok := r.raw.(interface{ SendEnterChecked(func() error) error }); ok {
+		return s.SendEnterChecked(before)
+	}
+	s, ok := r.raw.(interface{ SendEnter() error })
+	if !ok {
+		return errors.New("target cannot press Enter")
+	}
+	if err := before(); err != nil {
+		return err
+	}
+	return s.SendEnter()
+}
+
+func (r rawTransport) SendKeysChunkedChecked(content string, before func() error) error {
+	if s, ok := r.raw.(interface {
+		SendKeysChunkedChecked(string, func() error) error
+	}); ok {
+		return s.SendKeysChunkedChecked(content, before)
+	}
+	s, ok := r.raw.(interface{ SendKeysChunked(string) error })
+	if !ok {
+		return errors.New("target cannot type")
+	}
+	if err := before(); err != nil {
+		return err
+	}
+	return s.SendKeysChunked(content)
+}
+
+func (r rawTransport) SendCtrlCChecked(before func() error) error {
+	s, ok := r.raw.(interface{ SendCtrlC() error })
+	if !ok {
+		return errors.New("target cannot send Ctrl+C")
+	}
+	if err := before(); err != nil {
+		return err
+	}
+	return s.SendCtrlC()
+}

@@ -232,7 +232,7 @@ func TestIssue2530_HeadlessWebRunsTheWatcherEngine(t *testing.T) {
 	var launched struct {
 		TmuxSession string `json:"tmux_session"`
 	}
-	out := e.cli("launch", filepath.Join(e.root, "proj"), "-t", "conductor-demo", "-c", "cat >/dev/null", "--no-parent", "--json")
+	out := e.cli("launch", filepath.Join(e.root, "proj"), "-t", "conductor-demo", "-c", promptPaneCommand, "--no-parent", "--json")
 	if err := json.Unmarshal([]byte(out), &launched); err != nil || launched.TmuxSession == "" {
 		t.Fatalf("launch conductor-demo: %v\n%s", err, out)
 	}
@@ -406,3 +406,8 @@ func issue2530ListenerPID(port string, pids ...int) (pid int, ok bool) {
 	}
 	return 0, true
 }
+
+// promptPaneCommand is a conductor pane that shows a "$ " prompt and reads
+// each line typed at it: the send input gate types only at a ready input
+// line, never into a blank pane.
+const promptPaneCommand = `while :; do printf '$ '; IFS= read -r l || exit 0; done`

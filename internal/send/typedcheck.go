@@ -229,17 +229,6 @@ type SubmitReport struct {
 // returned unchanged: nothing, or an unknown amount, was typed, and the
 // caller decides how to observe it.
 func TypeAndSubmitReport(t TypedSender, message string, expectedBreaks int, suggestionShown, composerEmptyBefore bool, read ComposerFullBodyReader) (SubmitReport, error) {
-	return TypeAndSubmitReportAt(t, message, expectedBreaks, suggestionShown, composerEmptyBefore, read, InputBoundary{})
-}
-
-// TypeAndSubmitReportAt is TypeAndSubmitReport behind an input boundary
-// check (InputBoundary): one capture immediately before the paste, and the
-// frame the pre-Enter check already reads (or one capture when there is no
-// other check) immediately before the Enter. A refusal before the paste is
-// an *InputBoundaryError and nothing is typed; a refusal before the Enter is
-// a *NotSubmittedError whose Cause is the *InputBoundaryError. A zero
-// boundary is TypeAndSubmitReport.
-func TypeAndSubmitReportAt(t TypedSender, message string, expectedBreaks int, suggestionShown, composerEmptyBefore bool, read ComposerFullBodyReader, boundary InputBoundary) (SubmitReport, error) {
 	var rep SubmitReport
 	noteChip := func(pane string, captureErr error) {
 		if rep.OwnedChip != "" || captureErr != nil || read == nil || !composerEmptyBefore {
@@ -251,13 +240,7 @@ func TypeAndSubmitReportAt(t TypedSender, message string, expectedBreaks int, su
 			}
 		}
 	}
-	if boundary.Enabled() {
-		raw, captureErr := t.CapturePaneFresh()
-		if err := boundary.BeforePaste(raw, captureErr); err != nil {
-			return rep, err
-		}
-	}
-	typedFully, err := typeAndSubmit(t, message, expectedBreaks, suggestionShown, noteChip, boundary)
+	typedFully, err := typeAndSubmit(t, message, expectedBreaks, suggestionShown, noteChip)
 	var refused *InputBoundaryError
 	switch {
 	case err == nil:
@@ -280,11 +263,7 @@ func TypeAndSubmitReportAt(t TypedSender, message string, expectedBreaks int, su
 // message, so a later error came from pressing Enter, not from typing.
 // noteFrame (nil for none) sees every post-paste, pre-Enter frame a check
 // is handed, in order, before the check judges it.
-//
-// boundary.BeforeEnter runs first on the frame the innermost check is
-// handed, which is the last frame read before the Enter: after
-// TypedComposerCheck's repaint wait, and on a deferred submit's frame.
-func typeAndSubmit(t TypedSender, message string, expectedBreaks int, suggestionShown bool, noteFrame func(string, error), boundary InputBoundary) (typedFully bool, err error) {
+func typeAndSubmit(t TypedSender, message string, expectedBreaks int, suggestionShown bool, noteFrame func(string, error)) (typedFully bool, err error) {
 	if noteFrame == nil {
 		noteFrame = func(string, error) {}
 	}
@@ -293,18 +272,6 @@ func typeAndSubmit(t TypedSender, message string, expectedBreaks int, suggestion
 		inner := PasteTruncationCheck(expectedBreaks)
 		pasteCheck = func(pane string, captureErr error) (bool, error) {
 			noteFrame(pane, captureErr)
-			return inner(pane, captureErr)
-		}
-	}
-	if boundary.Enabled() {
-		inner := pasteCheck
-		pasteCheck = func(pane string, captureErr error) (bool, error) {
-			if refusal := boundary.BeforeEnter(pane, captureErr, message); refusal != nil {
-				return false, refusal
-			}
-			if inner == nil {
-				return true, nil
-			}
 			return inner(pane, captureErr)
 		}
 	}
