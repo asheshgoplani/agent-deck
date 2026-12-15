@@ -65,11 +65,9 @@ func wantHomeAccepted(t *testing.T, home string) {
 }
 
 // A group member could plant config.toml in a group-writable home and run
-// code as this user: refused, not just warned about (the group is faked as
-// shared: a private group is accepted, see home_check_private_group_test.go).
+// code as this user: refused, not just warned about, whatever the group.
 func TestHomeCheck_RefusesGroupWritableHome(t *testing.T) {
 	setupHome(t)
-	sharedGroup(t)
 	home := mkdirMode(t, filepath.Join(t.TempDir(), "deck"), 0o770)
 	wantHomeRefused(t, home, "group-writable")
 }
@@ -80,7 +78,6 @@ func TestHomeCheck_RefusesWritableAncestorWithoutSticky(t *testing.T) {
 	for name, mode := range map[string]os.FileMode{"group": 0o770, "world": 0o777} {
 		t.Run(name, func(t *testing.T) {
 			setupHome(t)
-			sharedGroup(t)
 			shared := mkdirMode(t, filepath.Join(t.TempDir(), "shared"), mode)
 			home := mkdirMode(t, filepath.Join(shared, "deck"), 0o700)
 			wantHomeRefused(t, home, "without the sticky bit")
@@ -94,12 +91,25 @@ func TestHomeCheck_RefusesWritableAncestorWithoutSticky(t *testing.T) {
 	}
 }
 
-// A sticky world-writable ancestor owned by the user or root (like /tmp)
-// lets nobody else rename the user's entries: accepted.
-func TestHomeCheck_AcceptsStickyAncestor(t *testing.T) {
-	setupHome(t)
-	sticky := mkdirMode(t, filepath.Join(t.TempDir(), "tmp"), 0o777|os.ModeSticky)
-	wantHomeAccepted(t, mkdirMode(t, filepath.Join(sticky, "deck"), 0o700))
+// The sticky bit excuses a writable ancestor only when root owns it (like
+// /tmp). A sticky directory the user owns and lets others write gets the
+// plain rule: refused, and the fix names go-w (or g-w) on it.
+func TestHomeCheck_RefusesOwnStickyWritableAncestor(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mode os.FileMode
+		verb string
+	}{
+		"1777": {0o777 | os.ModeSticky, "chmod go-w "},
+		"1775": {0o775 | os.ModeSticky, "chmod g-w "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupHome(t)
+			sticky := mkdirMode(t, filepath.Join(t.TempDir(), "tmp"), tc.mode)
+			home := mkdirMode(t, filepath.Join(sticky, "deck"), 0o700)
+			wantHomeRefused(t, home, "not owned by root")
+			wantHomeRefused(t, home, tc.verb+shellArg(sticky))
+		})
+	}
 }
 
 func TestHomeCheck_AcceptsHomeUnderRootOwnedStickyTmp(t *testing.T) {
@@ -124,7 +134,6 @@ func TestHomeCheck_AcceptsHomeUnderRootOwnedStickyTmp(t *testing.T) {
 // in a group-writable directory is refused.
 func TestHomeCheck_RefusesSymlinkIntoGroupWritableDir(t *testing.T) {
 	setupHome(t)
-	sharedGroup(t)
 	shared := mkdirMode(t, filepath.Join(t.TempDir(), "shared"), 0o770)
 	target := mkdirMode(t, filepath.Join(shared, "deck"), 0o700)
 	link := filepath.Join(t.TempDir(), "deck-link")
@@ -139,7 +148,6 @@ func TestHomeCheck_RefusesSymlinkIntoGroupWritableDir(t *testing.T) {
 func TestHomeCheck_RefusesUnsafeConfig(t *testing.T) {
 	t.Run("group-writable", func(t *testing.T) {
 		setupHome(t)
-		sharedGroup(t)
 		home := mkdirMode(t, filepath.Join(t.TempDir(), "deck"), 0o700)
 		writeMode(t, filepath.Join(home, "config.toml"), "", 0o660)
 		wantHomeRefused(t, home, "config.toml")

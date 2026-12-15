@@ -3,50 +3,19 @@
 package agentpaths
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/user"
 	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
 )
 
-// Seams for the private-group lookups (tests fake the accounts).
-var (
-	homeCurrentUser   = user.Current
-	homeLookupGroupID = user.LookupGroupId
-	homePasswdPath    = "/etc/passwd"
-	homeGroupPath     = "/etc/group"
-	homeNSSwitchPath  = "/etc/nsswitch.conf"
-	// homeNSSwitchFallbackPath is read when homeNSSwitchPath is missing,
-	// as openSUSE's glibc does.
-	homeNSSwitchFallbackPath = "/usr/etc/nsswitch.conf"
-	// homeUserdbDirs hold systemd's static JSON user, group and membership
-	// records (nss-systemd(8), userdbd(8)); homeUserdbServices holds its
-	// varlink services, where io.systemd.Home serves systemd-homed users.
-	homeUserdbDirs     = []string{"/etc/userdb", "/run/userdb", "/run/host/userdb", "/usr/lib/userdb", "/usr/local/lib/userdb"}
-	homeUserdbServices = "/run/systemd/userdb"
-)
-
 // maxSymlinkHops bounds resolveChecked the way the kernel's ELOOP limit
 // bounds a path walk.
 const maxSymlinkHops = 40
-
-// privateGroupHint ends a group-write refusal (never a world-write one): on
-// a user-private-group host (umask 002) the refusal would otherwise read as
-// a false positive.
-const privateGroupHint = "(group write is accepted only when the group is your own private group, read from local files only)"
-
-// groupWriteFix is the remedy a group-write refusal names for path.
-func groupWriteFix(path string) string {
-	return "chmod g-w " + DisplayPath(path)
-}
 
 // checkHomeDir judges an AGENT_DECK_HOME the way OpenSSH's StrictModes judges
 // ~/.ssh: nobody but this user (and root) may write the home or its
@@ -57,19 +26,25 @@ func groupWriteFix(path string) string {
 //   - Every existing component of the literal path, of the path each symlink
 //     on the way names (one hop at a time) and of the resolved target: a
 //     symlink must be owned by this user or root; an ancestor directory must
-//     be owned by this user or root, and when others can write it, or a
-//     group other than the user's private group (see privateGroup) can, it
-//     must also be sticky (like /tmp), so nobody else can rename this user's
-//     entries in it.
+//     be owned by this user or root and must not be writable by its group or
+//     by others (see checkTraversal; only a root-owned sticky directory such
+//     as /tmp is excused).
 //   - A missing home is created 0700 (with any missing parents) after its
 //     existing ancestors passed, so no later MkdirAll with a looser mode can
 //     create it world-readable.
 //   - The home (the symlink's target) must be a directory owned by this user
-//     that others cannot write, nor a group other than the user's private
-//     group.
+//     that neither its group nor others can write.
 //   - An existing config.toml in it must be a regular file (a symlink is
 //     judged as above, with its targets' ancestors) owned by this user that
-//     others cannot write, nor a group other than the user's private group.
+//     neither its group nor others can write.
+//
+// Group write is refused whatever the group: no file or service can prove
+// that a group holds nobody but this user (members come from nsswitch
+// sources, systemd userdb, PAM and more), so none is trusted. With a POSIX
+// ACL the group bits are the ACL mask, so a named user or group granted
+// write shows up as group write and is refused too. An ACL that does not
+// show in the mode bits (NFSv4, see aclWriteGrant) is read where the system
+// exposes it.
 //
 // The check itself changes no mode and touches nothing inside the home
 // (callers that later tighten the state roots, such as
@@ -110,7 +85,7 @@ func checkHomeDir(dir string) (fileID, error) {
 	if err := checkHomeOwner(dir, info); err != nil {
 		return fileID{}, err
 	}
-	if err := checkNotWritableByOthers(HomeEnv+" "+DisplayPath(dir), dir, info, "another user could plant its config.toml", "chmod 700 it"); err != nil {
+	if err := checkNotWritableByOthers(HomeEnv+" "+DisplayPath(dir), dir, real, nil, info, "another user could plant its config.toml"); err != nil {
 		return fileID{}, err
 	}
 	if err := checkHomeConfig(dir, filepath.Join(real, homeConfigFileName)); err != nil {
@@ -130,309 +105,60 @@ func checkHomeOwner(dir string, info os.FileInfo) error {
 	return nil
 }
 
-// checkNotWritableByOthers refuses a world-writable object, and a
-// group-writable one unless its group is the user's private group; what
-// names it in the message, path is the object itself, risk says what could
-// happen and worldFix what to do about world write (group write names
-// "chmod g-w <path>").
-func checkNotWritableByOthers(what, path string, info os.FileInfo, risk, worldFix string) error {
+// checkNotWritableByOthers refuses an object its group or others can write;
+// what names it in the message, path is how the user names it (the fix,
+// chmod g-w or go-w, is given on that path), real is the object itself
+// with no symlink left (f, when not nil, is it opened; its ACL is read from
+// f or real), and risk says what could happen.
+func checkNotWritableByOthers(what, path, real string, f *os.File, info os.FileInfo, risk string) error {
 	perm := info.Mode().Perm()
-	if perm&0o002 != 0 {
-		return fmt.Errorf("%s is world-writable (mode %04o): %s; %s", what, perm, risk, worldFix)
+	switch {
+	case perm&0o002 != 0:
+		return fmt.Errorf("%s is world-writable (mode %04o): %s; %s", what, perm, risk, writeFix(perm, path))
+	case perm&0o020 != 0:
+		return fmt.Errorf("%s is group-writable (mode %04o): %s; %s", what, perm, risk, writeFix(perm, path))
 	}
-	if perm&0o020 != 0 && !privateGroupOf(info) {
-		return fmt.Errorf("%s is group-writable (mode %04o): %s; %s %s", what, perm, risk, groupWriteFix(path), privateGroupHint)
+	return checkNoWriteACL(what, real, f, risk)
+}
+
+// checkNoWriteACL refuses an object whose ACL lets someone other than its
+// owner write it although the mode bits do not show it (see aclWriteGrant);
+// an ACL that cannot be read is refused too.
+func checkNoWriteACL(what, path string, f *os.File, risk string) error {
+	who, err := aclWriteGrant(path, f)
+	if err != nil {
+		return fmt.Errorf("%s: cannot read its ACL (%v), so who else can write it is unknown; %s", what, err, aclFix)
+	}
+	if who != "" {
+		return fmt.Errorf("%s has an ACL that lets %s write it: %s; %s", what, DisplayPath(who), risk, aclFix)
 	}
 	return nil
 }
 
-// privateGroupOf reports whether info's group is the user's private group.
-func privateGroupOf(info os.FileInfo) bool {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && privateGroup(st.Gid)
+// writeFix is the remedy for an object whose mode perm lets its group or
+// others write it: chmod g-w, or go-w when others can write too, on paths.
+func writeFix(perm os.FileMode, paths ...string) string {
+	verb := "chmod g-w"
+	if perm&0o002 != 0 {
+		verb = "chmod go-w"
+	}
+	for _, p := range paths {
+		verb += " " + shellArg(p)
+	}
+	return verb
 }
 
-// privateGroup reports whether gid is the user's private group, the
-// Debian/Ubuntu USERGROUPS_ENAB layout behind umask 002, where every
-// directory the user makes is 0775 and every file 0664. Group write there
-// gives nobody else access, so it is accepted like the user's own (as
-// Debian's OpenSSH does for StrictModes, which likewise never trusts the
-// group's name).
-//
-// The rule fails closed: every condition must hold, and whatever cannot be
-// determined counts as shared, so the object is refused.
-//
-//   - The host is Linux, where the account database is configured by
-//     nsswitch.conf (elsewhere, such as macOS Directory Services, it cannot
-//     all be read from files).
-//   - gid is the user's primary gid.
-//   - passwd, group and initgroups come from plain local files only
-//     (privateGroupDBLocal): any other source (sss, ldap, systemd, winbind,
-//     compat, ...) could add a member these scans cannot see.
-//   - systemd userdb holds no records (userdbHoldsRecords): a drop-in or
-//     homed record can carry any gid or memberOf.
-//   - Every line of /etc/group and /etc/passwd is well formed, has no NIS
-//     "+"/"-" include, and has gid (and uid) fields that parse as base-10
-//     numbers in range, compared as numbers the way glibc reads them
-//     ("01001" is 1001): a field glibc would read differently cannot be
-//     judged.
-//   - /etc/group has an entry for gid, and no entry for gid lists a member
-//     other than the user.
-//   - /etc/passwd has the user's own entry, once, with this uid and gid, and
-//     no other entry has gid as its primary gid.
-//   - Both files were read to the end.
-//
-// The group's name is not evidence: a group named after the user can still
-// hold another account (usermod -aG, or a shared primary gid).
-func privateGroup(gid uint32) bool {
-	if runtime.GOOS != "linux" {
-		return false
+// shellArg prints p for a command line the user can paste: as it is when
+// it needs no quoting, else in single quotes (a path with a character that
+// is not printable is shown Go-quoted by DisplayPath instead).
+func shellArg(p string) string {
+	if d := DisplayPath(p); d != p {
+		return d
 	}
-	u, err := homeCurrentUser()
-	if err != nil || u.Username == "" {
-		return false
+	if p != "" && strings.Trim(p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-+./,:@%=") == "" {
+		return p
 	}
-	primary, okG := parseAccountID(u.Gid)
-	uid, okU := parseAccountID(u.Uid)
-	if !okG || !okU || primary != gid {
-		return false
-	}
-	if _, err := homeLookupGroupID(strconv.FormatUint(uint64(gid), 10)); err != nil {
-		return false
-	}
-	if !privateGroupDBLocal() || userdbHoldsRecords() {
-		return false
-	}
-	found := false
-	ok := scanColonFile(homeGroupPath, func(f []string) bool {
-		// name:password:gid:member,member
-		if len(f) != 4 || f[0] == "" {
-			return false
-		}
-		n, ok := parseAccountID(f[2])
-		if !ok {
-			return false
-		}
-		if n != gid {
-			return true
-		}
-		found = true
-		for _, m := range strings.Split(f[3], ",") {
-			if m != "" && m != u.Username {
-				return false
-			}
-		}
-		return true
-	})
-	if !ok || !found {
-		return false
-	}
-	self := false
-	ok = scanColonFile(homePasswdPath, func(f []string) bool {
-		// name:password:uid:gid:gecos:home:shell
-		if len(f) != 7 || f[0] == "" {
-			return false
-		}
-		u2, okU := parseAccountID(f[2])
-		g2, okG := parseAccountID(f[3])
-		if !okU || !okG {
-			return false
-		}
-		if f[0] == u.Username || u2 == uid {
-			if self || f[0] != u.Username || u2 != uid || g2 != gid {
-				return false
-			}
-			self = true
-			return true
-		}
-		return g2 != gid
-	})
-	return ok && self
-}
-
-// parseAccountID reads a uid or gid field as glibc's files parser does
-// (strtoul, base 10), but only when that reading is clean: plain digits
-// within 32 bits. A sign, white space, an empty field or an overflow (which
-// glibc would wrap onto another id) is not judged.
-func parseAccountID(s string) (uint32, bool) {
-	if s == "" || strings.TrimLeft(s, "0123456789") != "" {
-		return 0, false
-	}
-	n, err := strconv.ParseUint(s, 10, 32)
-	if err != nil {
-		return 0, false
-	}
-	return uint32(n), true
-}
-
-// userdbHoldsRecords reports whether systemd's userdb could serve an
-// account the passwd and group scans do not see: any entry in a drop-in
-// dir (.user, .group, .membership records; a memberOf or members field
-// adds a member to any group), or a systemd-homed service. A dir that
-// exists but cannot be listed counts as holding records.
-func userdbHoldsRecords() bool {
-	for _, dir := range homeUserdbDirs {
-		entries, err := os.ReadDir(dir)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil || len(entries) > 0 {
-			return true
-		}
-	}
-	entries, err := os.ReadDir(homeUserdbServices)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false
-	}
-	if err != nil {
-		return true
-	}
-	for _, e := range entries {
-		if e.Name() == "io.systemd.Home" {
-			return true
-		}
-	}
-	return false
-}
-
-// nssSpace is the white space of C's isspace, which glibc's nsswitch.conf
-// parser splits on.
-const nssSpace = " \t\n\v\f\r"
-
-// privateGroupDBLocal reports whether the passwd, group and initgroups
-// databases come from plain local files only, reading nsswitch.conf the way
-// glibc does (nss_database.c process_line, nss_action_parse.c):
-//
-//   - a '#' starts a comment;
-//   - a database name ends at white space or ':', and any run of white space
-//     and colons after it is skipped (the colon is optional); names are
-//     matched without regard to case, so no spelling escapes the check;
-//   - a source name ends at white space or '[', and an action "[...]" ends
-//     at ']' with or without white space around it.
-//
-// The only accepted source is "files". Anything glibc would not read
-// cleanly (an unclosed or unknown action, an action before any source or
-// right after another, a database line with no source, a line with no
-// database name) is refused, and both passwd and group need a line
-// (initgroups, when present, is judged too). With no /etc/nsswitch.conf,
-// /usr/etc/nsswitch.conf is read (openSUSE); with neither, which sources
-// apply is not known, and the answer is no.
-func privateGroupDBLocal() bool {
-	data, err := os.ReadFile(homeNSSwitchPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		data, err = os.ReadFile(homeNSSwitchFallbackPath)
-	}
-	if err != nil {
-		return false
-	}
-	seen := map[string]bool{}
-	for _, line := range strings.Split(string(data), "\n") {
-		if i := strings.IndexByte(line, '#'); i >= 0 {
-			line = line[:i]
-		}
-		line = strings.TrimLeft(line, nssSpace)
-		if line == "" {
-			continue
-		}
-		end := strings.IndexAny(line, ":"+nssSpace)
-		if end == 0 {
-			return false
-		}
-		if end < 0 {
-			end = len(line)
-		}
-		db := strings.ToLower(line[:end])
-		if db != "passwd" && db != "group" && db != "initgroups" {
-			continue
-		}
-		if !filesOnlySources(strings.TrimLeft(line[end:], ":"+nssSpace)) {
-			return false
-		}
-		seen[db] = true
-	}
-	return seen["passwd"] && seen["group"]
-}
-
-// filesOnlySources reports whether a database's service list names
-// "files" and nothing else, with only well-formed actions between.
-func filesOnlySources(list string) bool {
-	sources, afterSource := 0, false
-	for {
-		list = strings.TrimLeft(list, nssSpace)
-		if list == "" {
-			return sources > 0
-		}
-		if list[0] == '[' {
-			closing := strings.IndexByte(list, ']')
-			if !afterSource || closing < 0 || !validNSSActions(list[1:closing]) {
-				return false
-			}
-			list, afterSource = list[closing+1:], false
-			continue
-		}
-		end := strings.IndexAny(list, "["+nssSpace)
-		if end < 0 {
-			end = len(list)
-		}
-		if list[:end] != "files" {
-			return false
-		}
-		list, sources, afterSource = list[end:], sources+1, true
-	}
-}
-
-// validNSSActions reports whether s, the inside of an nsswitch.conf "[...]",
-// is one or more "[!]STATUS=ACTION" items glibc accepts.
-func validNSSActions(s string) bool {
-	statuses := map[string]bool{"success": true, "notfound": true, "unavail": true, "tryagain": true}
-	actions := map[string]bool{"return": true, "continue": true, "merge": true}
-	items := 0
-	for {
-		s = strings.TrimLeft(s, nssSpace)
-		if s == "" {
-			return items > 0
-		}
-		s = strings.TrimPrefix(s, "!")
-		eq := strings.IndexByte(s, '=')
-		if eq < 0 || !statuses[strings.ToLower(strings.Trim(s[:eq], nssSpace))] {
-			return false
-		}
-		s = strings.TrimLeft(s[eq+1:], nssSpace)
-		end := strings.IndexAny(s, nssSpace)
-		if end < 0 {
-			end = len(s)
-		}
-		if !actions[strings.ToLower(s[:end])] {
-			return false
-		}
-		s, items = s[end:], items+1
-	}
-}
-
-// scanColonFile calls fn with the fields of each entry of a passwd-style
-// file until fn returns false. It reports whether every entry passed; an
-// unreadable file does not, nor one with an NIS include line ("+" or "-"
-// prefix), whose entries live elsewhere.
-func scanColonFile(path string, fn func(fields []string) bool) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if line[0] == '+' || line[0] == '-' {
-			return false
-		}
-		if !fn(strings.Split(line, ":")) {
-			return false
-		}
-	}
-	return sc.Err() == nil
+	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 }
 
 // trustedOwner reports whether uid is this user or root: the only owners
@@ -444,10 +170,14 @@ func trustedOwner(uid uint32) bool {
 // checkTraversal checks every existing component of p from the root down,
 // with Lstat, for the home dir (named in messages). A symlink component must
 // have a trusted owner; every directory above p must have a trusted owner
-// and, when others can write it, or a group other than the user's private
-// group can, the sticky bit. p itself, when not a symlink, is left to the
-// caller. The walk stops at the first missing
-// component: what is missing is created 0700 later.
+// and must not be writable by its group or by others, unless it is owned by
+// root and sticky (like /tmp: nobody else can rename this user's entries in
+// it). A sticky directory this user owns is not excused: the rule for what
+// the user controls is the plain one, and chmod g-w (or go-w) fixes it.
+// Every writable directory on the way is named in one refusal, so one
+// chmod fixes them all. p itself, when not a symlink, is left to the
+// caller. The walk stops at the first missing component: what is missing
+// is created 0700 later.
 func checkTraversal(dir, p string) error {
 	var chain []string
 	for q := p; ; q = filepath.Dir(q) {
@@ -456,11 +186,20 @@ func checkTraversal(dir, p string) error {
 			break
 		}
 	}
+	var writable []string // directories on the way others can write
+	var first error       // the refusal naming the first of them
+	var modes os.FileMode // the union of their modes, for the chmod verb
+	refuse := func() error {
+		if first == nil {
+			return nil
+		}
+		return fmt.Errorf("%w; %s", first, writeFix(modes, writable...))
+	}
 	for i := len(chain) - 1; i >= 0; i-- {
 		q := chain[i]
 		info, err := os.Lstat(q)
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+			return refuse()
 		}
 		if err != nil {
 			return fmt.Errorf("checking %s %s: %s: %w", HomeEnv, DisplayPath(dir), DisplayPath(q), err)
@@ -481,18 +220,26 @@ func checkTraversal(dir, p string) error {
 		if !trustedOwner(uid) {
 			return fmt.Errorf("%s %s: directory %s is owned by uid %d, not %d or root: its owner could replace the home", HomeEnv, DisplayPath(dir), DisplayPath(q), uid, os.Getuid())
 		}
-		perm := info.Mode().Perm()
-		if info.Mode()&fs.ModeSticky != 0 {
+		perm, sticky := info.Mode().Perm(), info.Mode()&fs.ModeSticky != 0
+		if sticky && uid == 0 {
 			continue
 		}
-		if perm&0o002 != 0 {
-			return fmt.Errorf("%s %s: directory %s is writable by group or others (mode %04o) without the sticky bit: another user could replace the home; chmod go-w it", HomeEnv, DisplayPath(dir), DisplayPath(q), perm)
+		if perm&0o022 != 0 {
+			if first == nil {
+				why := "without the sticky bit"
+				if sticky {
+					why = "and is not owned by root (the sticky bit is trusted only on root-owned directories such as /tmp)"
+				}
+				first = fmt.Errorf("%s %s: directory %s is writable by group or others (mode %04o) %s: another user could replace the home", HomeEnv, DisplayPath(dir), DisplayPath(q), perm, why)
+			}
+			writable, modes = append(writable, q), modes|perm
+			continue
 		}
-		if perm&0o020 != 0 && !privateGroupOf(info) {
-			return fmt.Errorf("%s %s: directory %s is writable by group or others (mode %04o) without the sticky bit: another user could replace the home; %s %s", HomeEnv, DisplayPath(dir), DisplayPath(q), perm, groupWriteFix(q), privateGroupHint)
+		if err := checkNoWriteACL(HomeEnv+" "+DisplayPath(dir)+": directory "+DisplayPath(q), q, nil, "another user could replace the home"); err != nil {
+			return err
 		}
 	}
-	return nil
+	return refuse()
 }
 
 // resolveChecked resolves the absolute path p one symlink at a time, the way
@@ -562,21 +309,20 @@ func checkHomeConfig(dir, cfg string) error {
 // checkTrustedFile judges the file at path: a symlink must have a trusted
 // owner, every hop's target is judged with its ancestors (resolveChecked),
 // and the file it resolves to (with that file's ancestors) must be a regular
-// file owned by this user that others cannot write, nor a group other than
-// the user's private group.
+// file owned by this user that neither its group nor others can write.
 // It returns the resolved file's info; a missing file is fs.ErrNotExist.
 func checkTrustedFile(dir, path string) (os.FileInfo, error) {
 	li, err := os.Lstat(path)
 	if err != nil {
 		return nil, fmt.Errorf("checking %s: %w", DisplayPath(path), err)
 	}
+	real := path
 	if li.Mode()&fs.ModeSymlink != 0 {
 		uid, _ := ownerOf(li)
 		if !trustedOwner(uid) {
 			return nil, fmt.Errorf("%s %s: symlink %s is owned by uid %d, not %d or root: its owner could repoint it", HomeEnv, DisplayPath(dir), DisplayPath(path), uid, os.Getuid())
 		}
-		real, err := resolveChecked(dir, path)
-		if err != nil {
+		if real, err = resolveChecked(dir, path); err != nil {
 			return nil, err
 		}
 		if err := checkTraversal(dir, real); err != nil {
@@ -586,15 +332,16 @@ func checkTrustedFile(dir, path string) (os.FileInfo, error) {
 			return nil, fmt.Errorf("checking %s: %w", DisplayPath(real), err)
 		}
 	}
-	if err := judgeTrustedFile(path, li); err != nil {
+	if err := judgeTrustedFile(path, real, nil, li); err != nil {
 		return nil, err
 	}
 	return li, nil
 }
 
 // judgeTrustedFile applies the file rules of checkTrustedFile to info, the
-// (l)stat or fstat of what path names.
-func judgeTrustedFile(path string, info os.FileInfo) error {
+// lstat of real (what path resolves to), or the fstat of f when f is not
+// nil.
+func judgeTrustedFile(path, real string, f *os.File, info os.FileInfo) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%s in %s is not a regular file (mode %v)", DisplayPath(path), HomeEnv, info.Mode())
 	}
@@ -602,7 +349,7 @@ func judgeTrustedFile(path string, info os.FileInfo) error {
 	if !ok || int(uid) != os.Getuid() {
 		return fmt.Errorf("%s in %s is owned by uid %d, not %d", DisplayPath(path), HomeEnv, uid, os.Getuid())
 	}
-	return checkNotWritableByOthers(DisplayPath(path)+" in "+HomeEnv, path, info, "another user could change the commands it names", "chmod 600 it")
+	return checkNotWritableByOthers(DisplayPath(path)+" in "+HomeEnv, path, real, f, info, "another user could change the commands it names")
 }
 
 // OpenHomeFile opens name (a file directly in the active AGENT_DECK_HOME,
@@ -675,7 +422,7 @@ func OpenHomeFile(name string) (*os.File, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("checking %s: %w", DisplayPath(path), err)
 	}
-	if err := judgeTrustedFile(path, fi); err != nil {
+	if err := judgeTrustedFile(path, path, f, fi); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
