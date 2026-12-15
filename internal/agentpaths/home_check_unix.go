@@ -179,6 +179,22 @@ func trustedOwner(uid uint32) bool {
 // caller. The walk stops at the first missing component: what is missing
 // is created 0700 later.
 func checkTraversal(dir, p string) error {
+	return walkTraversal(dir, p, false)
+}
+
+// checkLeftDir judges the directory d that a path walks through and then
+// leaves with "..", with its ancestors, as checkTraversal judges a
+// directory on the way: d is never the home nor a parent of it, so nothing
+// else would judge it, yet whoever can write d (or a directory above it)
+// can replace the component just walked with a link and send the ".."
+// somewhere else.
+func checkLeftDir(dir, d string) error {
+	return walkTraversal(dir, d, true)
+}
+
+// walkTraversal is checkTraversal; with judgeLast, p itself is judged as a
+// directory on the way too, and must be one.
+func walkTraversal(dir, p string, judgeLast bool) error {
 	var chain []string
 	for q := p; ; q = filepath.Dir(q) {
 		chain = append(chain, q)
@@ -214,7 +230,10 @@ func checkTraversal(dir, p string) error {
 			}
 			continue
 		}
-		if i == 0 || !info.IsDir() {
+		if i == 0 && judgeLast && !info.IsDir() {
+			return fmt.Errorf("checking %s %s: %s/..: %w", HomeEnv, DisplayPath(dir), DisplayPath(q), syscall.ENOTDIR)
+		}
+		if (i == 0 && !judgeLast) || !info.IsDir() {
 			continue
 		}
 		if !trustedOwner(uid) {
@@ -258,6 +277,11 @@ func resolveChecked(dir, p string) (string, error) {
 		case "", ".":
 			continue
 		case "..":
+			// The kernel walks through resolved before it leaves it; see
+			// checkLeftDir.
+			if err := checkLeftDir(dir, resolved); err != nil {
+				return "", err
+			}
 			resolved = filepath.Dir(resolved)
 			continue
 		}
