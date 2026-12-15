@@ -41,6 +41,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 )
 
 const telegramPluginID = "telegram@claude-plugins-official"
@@ -281,7 +283,7 @@ func WorkerScratchDirRoot() (string, error) {
 func workerScratchDirRoot() string {
 	dir, err := dataPath("worker-scratch", "worker-scratch")
 	if err != nil {
-		return filepath.Join(os.TempDir(), "agent-deck", "worker-scratch")
+		return agentpaths.TempFallbackPath("agent-deck", "worker-scratch")
 	}
 	return dir
 }

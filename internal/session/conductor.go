@@ -1472,22 +1472,30 @@ func HeartbeatDaemonStale(name string) bool {
 	}
 	expectedScript := filepath.Join(dir, "heartbeat.sh")
 
-	refersElsewhere := func(path string) bool {
+	// The generated daemon holds the script path encoded the way its
+	// template writes it (XML text in a plist, an escaped ExecStart=
+	// argument in a unit), so look for that form. An ordinary path encodes
+	// to itself; one no template can carry is looked for as is.
+	refersElsewhere := func(path string, kind serviceFieldKind) bool {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return false
 		}
-		return !strings.Contains(string(data), expectedScript)
+		want, encErr := encodeServiceField(serviceField{value: expectedScript, kind: kind}, "the conductor heartbeat")
+		if encErr != nil {
+			want = expectedScript
+		}
+		return !strings.Contains(string(data), want)
 	}
 
 	if plistPath, err := HeartbeatPlistPath(name); err == nil {
 		if _, statErr := os.Stat(plistPath); statErr == nil {
-			return refersElsewhere(plistPath)
+			return refersElsewhere(plistPath, plistText)
 		}
 	}
 	if svcPath, err := SystemdHeartbeatServicePath(name); err == nil {
 		if _, statErr := os.Stat(svcPath); statErr == nil {
-			return refersElsewhere(svcPath)
+			return refersElsewhere(svcPath, systemdExecArg)
 		}
 	}
 	return false

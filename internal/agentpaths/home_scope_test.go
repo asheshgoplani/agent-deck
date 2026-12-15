@@ -1,6 +1,8 @@
 package agentpaths
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -50,5 +52,20 @@ func TestDisplayPath_EscapesControlChars(t *testing.T) {
 	got := DisplayPath("/srv/a\nb\x1b[2J")
 	if strings.ContainsAny(got, "\n\x1b") {
 		t.Fatalf("control chars kept: %q", got)
+	}
+}
+
+// TempFallbackPath keeps the temp fallback exactly as it was without an
+// override, and never returns a temp path with one.
+func TestTempFallbackPath(t *testing.T) {
+	for _, v := range []string{"", "relative/home"} {
+		t.Setenv(HomeEnv, v)
+		if got, want := TempFallbackPath("agent-deck", "logs"), filepath.Join(os.TempDir(), "agent-deck", "logs"); got != want {
+			t.Errorf("%s=%q: TempFallbackPath = %q, want %q", HomeEnv, v, got, want)
+		}
+	}
+	t.Setenv(HomeEnv, t.TempDir())
+	if got, want := TempFallbackPath("agent-deck", "logs"), RefusedHomePath("agent-deck", "logs"); got != want {
+		t.Errorf("override: TempFallbackPath = %q, want %q", got, want)
 	}
 }

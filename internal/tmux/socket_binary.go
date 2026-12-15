@@ -160,10 +160,11 @@ func withSocketBinaryPATH(socketName string, env []string) []string {
 
 // newSessionSpawnCommand is newSpawnCommand for a session's start on
 // socketName: the spawned client (tmux, or systemd-run --scope execing
-// it) carries the socket binary's PATH to the new pane.
+// it) carries the socket binary's PATH to the new pane, and, with an
+// AGENT_DECK_HOME, no home into a shared server (deckHomeSpawnEnv).
 func newSessionSpawnCommand(socketName, launcher string, args ...string) *exec.Cmd {
 	cmd := newSpawnCommand(launcher, args...)
-	cmd.Env = withSocketBinaryPATH(socketName, cmd.Env)
+	cmd.Env = deckHomeSpawnEnv(socketName, withSocketBinaryPATH(socketName, cmd.Env))
 	return cmd
 }
 

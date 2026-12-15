@@ -1200,9 +1200,10 @@ func (s *Session) Start(command string) error {
 	// is later deleted. See workdir_guard.go.
 	cmd := newSpawnCommand(launcher, args...)
 	// The socket's own binary goes first on the client's PATH, which tmux
-	// hands to the new pane (see withSocketBinaryPATH); retries below use
-	// newSessionSpawnCommand, which does the same.
-	cmd.Env = withSocketBinaryPATH(s.SocketName, cmd.Env)
+	// hands to the new pane (see withSocketBinaryPATH), and a custom deck's
+	// home stays out of a shared server (deckHomeSpawnEnv); retries below
+	// use newSessionSpawnCommand, which does the same.
+	cmd.Env = deckHomeSpawnEnv(s.SocketName, withSocketBinaryPATH(s.SocketName, cmd.Env))
 	output, err := commandCombinedOutput(cmd)
 	if err != nil {
 		if isDirectTmuxLauncher(s.SocketName, launcher) {

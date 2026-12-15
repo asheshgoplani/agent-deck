@@ -65,7 +65,7 @@ func BadgeUpdatesDir() string {
 	}
 	dir, err := agentpaths.EffectiveDataPath("badge-updates", "badge-updates")
 	if err != nil {
-		return filepath.Join(os.TempDir(), "agent-deck", "badge-updates")
+		return agentpaths.TempFallbackPath("agent-deck", "badge-updates")
 	}
 	return dir
 }

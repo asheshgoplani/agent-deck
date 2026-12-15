@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+	"github.com/asheshgoplani/agent-deck/internal/childenv"
 )
 
 // Every pane a custom deck (AGENT_DECK_HOME) makes must resolve that deck's
@@ -55,6 +56,27 @@ func tmuxSupportsPaneEnv(ver string) bool {
 func isDeckHomeSocket(socketName string) bool {
 	name, ok := agentpaths.HomeSocketName()
 	return ok && strings.TrimSpace(socketName) == name
+}
+
+// deckHomeSpawnEnv returns env for a client that may start socketName's
+// server (new-session, directly or through systemd-run --scope). A server
+// keeps the environment of the client that started it as its global
+// environment and hands it to every pane that does not override it. So on
+// a shared socket ([tmux] socket_name or --tmux-socket naming one other
+// than this home's own) the client must not carry AGENT_DECK_HOME, or the
+// default deck's panes there, which pass no -e, would get this custom home.
+// This deck's own pane gets it with new-session -e (a tmux without it is
+// refused there, deckHomeNewSessionCheck). On the home's own socket env is
+// returned unchanged: that server serves only this deck. Without an override
+// env is returned unchanged. env nil means the process environment.
+func deckHomeSpawnEnv(socketName string, env []string) []string {
+	if _, ok := agentpaths.HomeOverride(); !ok || isDeckHomeSocket(socketName) {
+		return env
+	}
+	if env == nil {
+		return childenv.ForSelfReexec(agentpaths.HomeEnv)
+	}
+	return childenv.SelfReexecFilter(env, agentpaths.HomeEnv)
 }
 
 // deckHomeEnvRefusal is the error for a pane that cannot get the home: the
@@ -122,9 +144,10 @@ func deckHomePaneEnvArgs(socketName, command string) ([]string, error) {
 // file is loaded, never in a command line sent over the bus, so '%' needs
 // nothing. Hence, only with an active override:
 //   - service: the AGENT_DECK_HOME token gets "$" -> "$$" (exact on every
-//     version; nothing else in the argv changes), and the unit gets
-//     --setenv=AGENT_DECK_HOME=<home> (environment values are not expanded)
-//     so a server the unit starts carries the home, also for tmux < 3.2;
+//     version; nothing else in the argv changes), and on this home's own
+//     socket the unit gets --setenv=AGENT_DECK_HOME=<home> (environment
+//     values are not expanded) so a server the unit starts carries the
+//     home, also for tmux < 3.2 (never on a shared socket: deckHomeSpawnEnv);
 //   - scope: --expand-environment=no when systemd-run is 254 or newer.
 
 // systemdRunBinary is what the systemd-run version probe runs; tests point
@@ -183,10 +206,12 @@ func systemdScopeDeckHomeArgs() []string {
 }
 
 // systemdServiceDeckHomeArgs returns the --setenv flag for a transient
-// service with an active override, nil otherwise.
-func systemdServiceDeckHomeArgs() []string {
+// service on this home's own socket with an active override, nil otherwise:
+// on a shared socket the server the unit starts would keep the home in its
+// global environment (see deckHomeSpawnEnv), and the pane gets it with -e.
+func systemdServiceDeckHomeArgs(socketName string) []string {
 	home, ok := agentpaths.HomeOverride()
-	if !ok {
+	if !ok || !isDeckHomeSocket(socketName) {
 		return nil
 	}
 	return []string{"--setenv=" + agentpaths.HomeEnv + "=" + home}

@@ -1962,7 +1962,7 @@ func resolvedTranscriptPath(path string) string {
 func getCostEventsDir() string {
 	path, err := agentpaths.EffectiveDataPath("cost-events", "cost-events")
 	if err != nil {
-		return filepath.Join(os.TempDir(), "agent-deck", "cost-events")
+		return agentpaths.TempFallbackPath("agent-deck", "cost-events")
 	}
 	return path
 }

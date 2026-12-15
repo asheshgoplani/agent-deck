@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"unicode"
 )
@@ -66,4 +68,27 @@ func DisplayPath(p string) string {
 		}
 	}
 	return p
+}
+
+// RefusedHomePath stands in for a path under an active AGENT_DECK_HOME that
+// failed its safety check (ValidateHome says why; main refuses to start on
+// it). It lies under os.DevNull, which is not a directory, so every create,
+// open or read through it fails and no state lands anywhere else.
+func RefusedHomePath(parts ...string) string {
+	all := append([]string{os.DevNull, "agent-deck-home-refused"}, parts...)
+	return filepath.Join(all...)
+}
+
+// TempFallbackPath is the last-resort path a caller uses when its data path
+// does not resolve: <TempDir>/<parts...> without an active AGENT_DECK_HOME
+// (as before), and RefusedHomePath(parts...) with one. Under an override the
+// data dir is the home and fails only when the home was refused; moving the
+// deck's state to a temp dir other users and decks share would run it
+// against a different store.
+func TempFallbackPath(parts ...string) string {
+	if _, ok := HomeOverride(); ok {
+		return RefusedHomePath(parts...)
+	}
+	all := append([]string{os.TempDir()}, parts...)
+	return filepath.Join(all...)
 }

@@ -238,7 +238,7 @@ func (s *Session) startCommandSpec(workDir, command string) (string, []string) {
 		// AGENT_DECK_HOME only (nil/unchanged otherwise): the unit's
 		// environment carries the home, and the manager's $VAR expansion
 		// gives the -e token back literally. See deck_home_launch.go.
-		svcArgs = append(svcArgs, systemdServiceDeckHomeArgs()...)
+		svcArgs = append(svcArgs, systemdServiceDeckHomeArgs(s.SocketName)...)
 		svcArgs = append(svcArgs, bin)
 		svcArgs = append(svcArgs, systemdServiceTmuxArgs(tmuxArgs)...)
 		return "systemd-run", svcArgs

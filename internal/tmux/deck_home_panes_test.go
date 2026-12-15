@@ -331,7 +331,9 @@ func TestDeckHome_SystemdRunServiceKeepsLiteralHome(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "d$HOME%n${X}")
 	t.Setenv("AGENT_DECK_HOME", home)
 	fakeSystemdRun(t, "255")
-	const socket = "adh-svc"
+	// The home's own socket: only there does the unit carry the home
+	// (TestDeckHome_SystemdRunServiceSharedSocketNoSetenv).
+	socket := dedicatedSocket(t)
 	fakeSocketTmux(t, socket, "3.4")
 	s := &Session{Name: "agentdeck_svc", SocketName: socket, LaunchAs: "service"}
 	launcher, args := s.startCommandSpec("/tmp", "")
