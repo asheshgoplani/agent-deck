@@ -782,6 +782,7 @@ type Instance struct {
 	hookReceivedAt              time.Time   // The hook record's received_at_ns (HookStatus.ReceivedAt)
 	hookPriorWaitingAt          time.Time   // The turn a restart or exit record replaced (HookStatus.PriorWaitingAt)
 	acknowledgedAt              time.Time   // When the user last marked this session seen (from SQLite on load)
+	acknowledgedAtExact         bool        // acknowledgedAt is a visit in this process (ns), not one read back (ms)
 	linkedClaudeSessionID       string      // Last Claude id confirmClaudeSessionLink wrote a session_links row for
 	skipRecoveryTurn            bool        // SkipConductorRecoveryTurn: the next spawn sends no recovery turn
 	restartReason               string      // SetRestartReason: why the next restart happens, for its resume note
@@ -2758,6 +2759,9 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			i.hookLastUpdate = hs.UpdatedAt
 			i.hookReceivedAt, i.hookPriorWaitingAt = hs.ReceivedAt, hs.PriorWaitingAt
 			i.hookSessionID = hs.SessionID
+			if i.tmuxSession != nil {
+				i.tmuxSession.BumpAckGeneration() // a new hook record: see UpdateHookStatus
+			}
 			// #1846: a disk-read hook sample is activity evidence too.
 			// Flushed by this function's persistLastActivity defer.
 			i.noteAgentActivityLocked(hs.UpdatedAt)
@@ -2774,7 +2778,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			// not a turn: only the turn it replaced counts (HookTurnUnseen).
 			needsAnswer := hs.Event == "PermissionRequest" || hs.Event == "Notification"
 			if i.tmuxSession != nil && (hs.Status == "running" ||
-				(hs.Status == "waiting" && (needsAnswer || HookTurnUnseen(hs, i.acknowledgedAt)))) {
+				(hs.Status == "waiting" && (needsAnswer || HookTurnUnseen(hs, i.acknowledgedAt, i.acknowledgedAtExact)))) {
 				i.tmuxSession.ResetAcknowledged()
 			}
 		}
@@ -3825,12 +3829,13 @@ func RestartPriorWaitingNS(prevStatus, prevEvent string, prevTS, prevReceivedNS,
 // it replaced (PriorWaitingAt) counts, or each storage reload would undo the
 // visit (#2950). A "dead" record is read the same way: it is no turn, but it
 // passes on the turn a restart's kill wrote it over. With no visit time a
-// replaced turn is unseen, as a Stop would be.
-func HookTurnUnseen(hs *HookStatus, visit time.Time) bool {
+// replaced turn is unseen, as a Stop would be. exact is the visit's
+// precision (hookPredatesVisitAt).
+func HookTurnUnseen(hs *HookStatus, visit time.Time, exact bool) bool {
 	if IsRestartHook(hs.Event) || hs.Status == "dead" {
-		return !hs.PriorWaitingAt.IsZero() && !HookPredatesVisit(time.Time{}, hs.PriorWaitingAt, visit)
+		return !hs.PriorWaitingAt.IsZero() && !hookPredatesVisitAt(time.Time{}, hs.PriorWaitingAt, visit, exact)
 	}
-	return !HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, visit)
+	return !hookPredatesVisitAt(hs.UpdatedAt, hs.ReceivedAt, visit, exact)
 }
 
 // keepCarriedTurnUnseenLocked clears the seen mark when the "dead" record
@@ -3840,7 +3845,7 @@ func HookTurnUnseen(hs *HookStatus, visit time.Time) bool {
 // mark is cleared: every pass reads the record again, and a repeat reset
 // would move waiting_since to now each time. Caller holds i.mu.
 func (i *Instance) keepCarriedTurnUnseenLocked() {
-	if i.tmuxSession != nil && i.tmuxSession.IsAcknowledged() && i.hookSeenMarkHidesTurnLocked(i.acknowledgedAt) {
+	if i.tmuxSession != nil && i.tmuxSession.IsAcknowledged() && i.hookSeenMarkHidesTurnLocked(i.acknowledgedAt, i.acknowledgedAtExact) {
 		i.tmuxSession.ResetAcknowledged()
 	}
 }
@@ -3850,14 +3855,14 @@ func (i *Instance) keepCarriedTurnUnseenLocked() {
 // visit time (a legacy stored "idle" row) still covers a plain turn, the
 // rule of the first-hook check since #2985, but not one a restart or exit
 // record carries: that one reads unseen, as the cold read shows it.
-func seenMarkHidesTurn(hs *HookStatus, visit time.Time) bool {
+func seenMarkHidesTurn(hs *HookStatus, visit time.Time, exact bool) bool {
 	if hs.Status != "waiting" && hs.Status != "dead" {
 		return false
 	}
 	if visit.IsZero() && hs.PriorWaitingAt.IsZero() {
 		return false
 	}
-	return HookTurnUnseen(hs, visit)
+	return HookTurnUnseen(hs, visit, exact)
 }
 
 // hookSeenMarkHidesTurnLocked is seenMarkHidesTurn for the hook record in
@@ -3865,7 +3870,7 @@ func seenMarkHidesTurn(hs *HookStatus, visit time.Time) bool {
 // (HookDeadFromEarlierSpawn), but the turn it carried stays as evidence
 // until a new record replaces it, so the shared-ack sync cannot hide it
 // again. Caller holds i.mu.
-func (i *Instance) hookSeenMarkHidesTurnLocked(visit time.Time) bool {
+func (i *Instance) hookSeenMarkHidesTurnLocked(visit time.Time, exact bool) bool {
 	status := i.hookStatus
 	if status == "" && !i.hookPriorWaitingAt.IsZero() {
 		status = "dead"
@@ -3873,20 +3878,38 @@ func (i *Instance) hookSeenMarkHidesTurnLocked(visit time.Time) bool {
 	return seenMarkHidesTurn(&HookStatus{
 		Status: status, Event: i.hookEvent, UpdatedAt: i.hookLastUpdate,
 		ReceivedAt: i.hookReceivedAt, PriorWaitingAt: i.hookPriorWaitingAt,
-	}, visit)
+	}, visit, exact)
+}
+
+// visitMissesTurnLocked reports whether the hook record held here shows a
+// turn newer than the latest visit: a waiting turn its seen mark would hide
+// (seenMarkHidesTurn), or a running turn that started after it. Caller holds
+// i.mu.
+func (i *Instance) visitMissesTurnLocked() bool {
+	if i.hookStatus == "running" {
+		return !i.acknowledgedAt.IsZero() &&
+			!hookPredatesVisitAt(i.hookLastUpdate, i.hookReceivedAt, i.acknowledgedAt, i.acknowledgedAtExact)
+	}
+	return i.hookSeenMarkHidesTurnLocked(i.acknowledgedAt, i.acknowledgedAtExact)
 }
 
 // HookPredatesVisit reports whether a hook event happened before the user's
-// last visit. The hook "ts" is whole seconds, so without the handler's
-// received time a Stop in the visit's own second counts as newer: a seen turn
-// shown as new beats a new turn shown as seen. A visit read from state.db
-// (acknowledged_at) or from another host has only milliseconds: it covers a
-// Stop in its own millisecond, or a visit just after the Stop would leave it
-// unseen. A local visit keeps its sub-millisecond part and is compared
-// exactly. A visit with no sub-millisecond part counts as stored.
+// last visit, read from state.db or another host (hookPredatesVisitAt).
 func HookPredatesVisit(updated, received, visit time.Time) bool {
+	return hookPredatesVisitAt(updated, received, visit, false)
+}
+
+// hookPredatesVisitAt reports whether a hook event happened before the
+// user's last visit. The hook "ts" is whole seconds, so without the
+// handler's received time a Stop in the visit's own second counts as newer:
+// a seen turn shown as new beats a new turn shown as seen. A visit read from
+// state.db (acknowledged_at) or from another host has only milliseconds: it
+// covers a Stop in its own millisecond, or a visit just after the Stop would
+// leave it unseen. A visit made in this process (exact) keeps its
+// nanoseconds and is compared exactly.
+func hookPredatesVisitAt(updated, received, visit time.Time, exact bool) bool {
 	if !received.IsZero() {
-		if visit.Equal(visit.Truncate(time.Millisecond)) {
+		if !exact {
 			return !received.Truncate(time.Millisecond).After(visit)
 		}
 		return !received.After(visit)
@@ -3911,9 +3934,18 @@ func (i *Instance) AcknowledgedAt() time.Time {
 	return i.acknowledgedAt
 }
 
+// AcknowledgedAtExact reports whether AcknowledgedAt is a visit made in this
+// process (nanoseconds) rather than one read from state.db or another host
+// (milliseconds). See hookPredatesVisitAt.
+func (i *Instance) AcknowledgedAtExact() bool {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.acknowledgedAtExact
+}
+
 // ClearAcknowledgedAt drops the visit time once the session is marked unread.
 func (i *Instance) ClearAcknowledgedAt() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.acknowledgedAt = time.Time{}
+	i.acknowledgedAt, i.acknowledgedAtExact = time.Time{}, false
 }

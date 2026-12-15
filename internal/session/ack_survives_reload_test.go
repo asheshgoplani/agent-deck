@@ -1171,6 +1171,124 @@ func TestObservedRowWaitingOnRespawnKeepsLaterVisit(t *testing.T) {
 	require.True(t, inst.tmuxSession.IsAcknowledged(), "the older waiting row cleared the seen mark of a later visit")
 }
 
+// A visit sets the seen mark outside the instance lock, so it can wait for
+// the tmux lock behind a pane respawn. A turn that lands meanwhile is newer
+// than the visit: its Stop (the running edge missed), or a turn that only
+// started and stops after the visit's mark is written, must stay unseen.
+func TestVisitBehindRespawnKeepsNewerTurnUnseen(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		meantime string // the hook fed while the visit waits
+	}{
+		{"stop after the visit", "Stop"},
+		{"turn started after the visit", "UserPromptSubmit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst := newIssue2361Instance(t, "test-ack-visit-respawn")
+			seenAt := time.Now().Add(-10 * time.Second)
+			inst.UpdateHookStatus(&HookStatus{Status: "waiting", Event: "Stop", SessionID: "owner-session",
+				UpdatedAt: time.Unix(seenAt.Unix(), 0), ReceivedAt: seenAt})
+			inst.tmuxSession.ResetAcknowledged()
+			release := holdTmuxLockWithRespawn(t, inst)
+
+			visited, fed := make(chan struct{}), make(chan struct{})
+			fedStarted := false
+			t.Cleanup(func() {
+				release()
+				<-visited
+				if fedStarted {
+					<-fed
+				}
+			})
+			go func() { inst.AcknowledgeVisit(); close(visited) }()
+			waitParkedOnTmuxLock(t, 1)
+			fedStarted = true
+			hookAt := time.Now()
+			status := "waiting"
+			if tc.meantime == "UserPromptSubmit" {
+				status = "running"
+			}
+			go func() {
+				inst.UpdateHookStatus(&HookStatus{Status: status, Event: tc.meantime, SessionID: "owner-session",
+					UpdatedAt: time.Unix(hookAt.Unix(), 0), ReceivedAt: hookAt})
+				close(fed)
+			}()
+			waitParkedOnTmuxLock(t, 2) // the hook is fed and waits to end the startup phase
+			release()
+			<-visited
+			<-fed
+
+			if tc.meantime == "UserPromptSubmit" {
+				stopAt := time.Now()
+				inst.UpdateHookStatus(&HookStatus{Status: "waiting", Event: "Stop", SessionID: "owner-session",
+					UpdatedAt: time.Unix(stopAt.Unix(), 0), ReceivedAt: stopAt})
+			}
+			require.False(t, inst.tmuxSession.IsAcknowledged(), "the older visit marked the newer turn seen")
+			require.NoError(t, inst.UpdateStatus())
+			require.Equal(t, StatusWaiting, inst.GetStatusThreadSafe(), "the older visit hid the newer turn")
+		})
+	}
+}
+
+// An observed idle row whose seen mark is rejected (an input landed while it
+// waited on the tmux lock) is older than that input: it must not publish
+// idle without its mark either.
+func TestObservedIdleRowRejectedMarkKeepsStatus(t *testing.T) {
+	inst := newIssue2361Instance(t, "test-ack-observed-rejected")
+	inst.Status = StatusWaiting
+	inst.tmuxSession.ResetAcknowledged()
+	release := holdTmuxLockWithRespawn(t, inst)
+
+	observed, fed := make(chan struct{}), make(chan struct{})
+	fedStarted := false
+	t.Cleanup(func() {
+		release()
+		<-observed
+		if fedStarted {
+			<-fed
+		}
+	})
+	go func() { inst.ApplyObservedStatus(StatusIdle, true); close(observed) }()
+	waitParkedOnTmuxLock(t, 1)
+	fedStarted = true
+	go func() {
+		now := time.Now()
+		inst.UpdateHookStatus(&HookStatus{Status: "running", Event: "UserPromptSubmit", SessionID: "owner-session",
+			UpdatedAt: time.Unix(now.Unix(), 0), ReceivedAt: now})
+		close(fed)
+	}()
+	waitParkedOnTmuxLock(t, 2) // the hook is fed and waits to end the startup phase
+	release()
+	<-observed
+	<-fed
+
+	require.False(t, inst.tmuxSession.IsAcknowledged(), "precondition: the row's seen mark was rejected")
+	require.NotEqual(t, StatusIdle, inst.GetStatusThreadSafe(), "the row published idle without its seen mark")
+}
+
+// A stopped or error row does not touch the seen mark, so applying it reads
+// nothing from tmux and never waits behind a pane respawn (the storage
+// watcher applies rows on the TUI loop).
+func TestObservedStatusOnlyRowDoesNotWaitBehindRespawn(t *testing.T) {
+	for _, next := range []Status{StatusStopped, StatusError} {
+		t.Run(string(next), func(t *testing.T) {
+			inst := newIssue2361Instance(t, "test-ack-observed-status-only")
+			inst.Status = StatusWaiting
+			release := holdTmuxLockWithRespawn(t, inst)
+
+			applied := make(chan struct{})
+			t.Cleanup(func() { release(); <-applied })
+			go func() { inst.ApplyObservedStatus(next, false); close(applied) }()
+			select {
+			case <-applied:
+			case <-time.After(time.Second):
+				t.Fatal("a status-only row waited behind the pane respawn")
+			}
+			require.Equal(t, next, inst.GetStatusThreadSafe())
+		})
+	}
+}
+
 // holdTmuxLockWithRespawn starts a pane respawn that holds the tmux
 // session's lock until the returned func is called: a tmux shim on PATH
 // blocks respawn-pane and runs every other command on the real tmux.
@@ -1240,16 +1358,19 @@ func TestColdHookRead_VisitInStopMillisecondCoversIt(t *testing.T) {
 		{"stored visit, stop in the next millisecond", false, 750 * time.Microsecond, 1100 * time.Microsecond, true},
 		{"local visit, stop just before it", true, 500 * time.Microsecond, 250 * time.Microsecond, false},
 		{"local visit, stop just after it", true, 100 * time.Microsecond, 900 * time.Microsecond, true},
+		// A local visit can fall exactly on a millisecond: it is still exact.
+		{"local visit on a millisecond, stop just after it", true, 0, 100 * time.Microsecond, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inst := newIssue2361Instance(t, "test-ack-visit-ms")
 			ms := time.Unix(time.Now().Add(-time.Minute).Unix(), 0).Add(500 * time.Millisecond)
 			visit := ms.Add(tc.visit)
-			if !tc.local {
-				visit = time.UnixMilli(visit.UnixMilli()) // as read from state.db
+			if tc.local {
+				inst.AcknowledgeVisitAt(visit)
+			} else {
+				inst.tmuxSession.Acknowledge()
+				inst.acknowledgedAt = time.UnixMilli(visit.UnixMilli()) // as read from state.db
 			}
-			inst.tmuxSession.Acknowledge()
-			inst.acknowledgedAt = visit
 
 			writeAckHookFile(t, inst, ms.Truncate(time.Second), ms.Add(tc.stop))
 			require.NoError(t, inst.UpdateStatus())

@@ -79,6 +79,9 @@ type MenuSession struct {
 	Acknowledged bool `json:"-"`
 	// AcknowledgedAt is when the user last looked, for the same overlay.
 	AcknowledgedAt time.Time `json:"-"`
+	// VisitExact: AcknowledgedAt is a visit made in the serving process
+	// (nanoseconds), not one read from state.db (milliseconds).
+	VisitExact bool `json:"-"`
 	// GatewayDown is the live verdict of a Hermes session's gateway probe
 	// (Instance.HermesGatewayDown): the overlay keeps its error. Not part of
 	// the API.
@@ -231,6 +234,7 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		Status:             inst.GetStatusThreadSafe(),
 		Acknowledged:       acknowledged,
 		AcknowledgedAt:     inst.AcknowledgedAt(),
+		VisitExact:         inst.AcknowledgedAtExact(),
 		GatewayDown:        inst.HermesGatewayDown(),
 		Substate:           string(inst.CachedSubstate()),
 		SubstateDetail:     inst.SubstateDetail(),

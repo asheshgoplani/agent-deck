@@ -888,30 +888,43 @@ func (s *Session) ReconcileAcknowledged(ack, force bool) bool {
 }
 
 // clearAcknowledgedLocked clears the seen mark when a status pass sees the
-// pane busy. A clear that changes the mark counts as a seen-mark write
-// (ackGen), so an observation that decided before it cannot set the mark
-// again over the busy pane. Caller holds s.mu.
+// pane busy or at an unseen prompt. Every such sample counts as a new
+// revision (ackGen), set bit or not: a mark decided before it must not land
+// over it (running and seen). Caller holds s.mu.
 func (s *Session) clearAcknowledgedLocked() {
-	if s.stateTracker.acknowledged {
-		s.stateTracker.acknowledged = false
-		s.ackGen.Add(1)
-	}
+	s.stateTracker.acknowledged = false
+	s.ackGen.Add(1)
 }
 
-// AckGeneration returns the seen-mark generation for ReconcileAcknowledgedIf.
-// It takes no lock, so it never waits on a pane respawn.
+// AckGeneration returns the seen-mark revision (ackGen) for
+// ReconcileAcknowledgedRev. It takes no lock, so it never waits on a pane
+// respawn.
 func (s *Session) AckGeneration() uint64 { return s.ackGen.Load() }
 
-// ReconcileAcknowledgedIf is ReconcileAcknowledged applied only when no
-// seen-mark write and no new pane generation happened since gen was read
-// (AckGeneration): a mark decided from older state must not undo a newer one.
+// BumpAckGeneration records an input the caller holds outside this session
+// (a hook record): a mark decided before it is decided again.
+func (s *Session) BumpAckGeneration() { s.ackGen.Add(1) }
+
+// ReconcileAcknowledgedIf is ReconcileAcknowledgedRev reporting only whether
+// the mark changed.
 func (s *Session) ReconcileAcknowledgedIf(gen uint64, ack, force bool) bool {
+	changed, _, _ := s.ReconcileAcknowledgedRev(gen, ack, force)
+	return changed
+}
+
+// ReconcileAcknowledgedRev is ReconcileAcknowledged applied only when the
+// revision is still gen (AckGeneration): a mark decided from older state must
+// not undo a newer input. ok reports whether it was applied, and next is the
+// revision after it, so the caller can commit what it decided with the mark
+// only if nothing landed after the write either.
+func (s *Session) ReconcileAcknowledgedRev(gen uint64, ack, force bool) (changed, ok bool, next uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ackGen.Load() != gen {
-		return false
+		return false, false, 0
 	}
-	return s.reconcileAcknowledgedLocked(ack, force)
+	changed = s.reconcileAcknowledgedLocked(ack, force)
+	return changed, true, s.ackGen.Load()
 }
 
 func (s *Session) reconcileAcknowledgedLocked(ack, force bool) bool {

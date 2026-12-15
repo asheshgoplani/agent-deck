@@ -763,13 +763,20 @@ func (i *Instance) ApplyObservedStatusAt(next Status, persistedAck bool, persist
 	if _, ok := ParsePersistedStatus(string(next)); !ok {
 		return false
 	}
+	// A stopped or error row leaves the seen mark alone: no tmux call, so
+	// the caller never waits behind a pane respawn.
+	i.mu.Lock()
+	if next == StatusStopped || next == StatusError {
+		defer i.mu.Unlock()
+		return i.setObservedStatusLocked(next)
+	}
 	// The seen mark is written outside i.mu: the tmux session's lock can be
 	// held by a pane respawn (a subprocess), and status readers must not
-	// wait behind it. The mark generation is read first, in the same i.mu
-	// section order as a Stop (UpdateHookStatus) or a visit, and the mark is
-	// written only if nothing wrote it since (ReconcileAcknowledgedIf): a
-	// newer Stop or visit wins over this older row.
-	i.mu.Lock()
+	// wait behind it. The revision (AckGeneration) is read first: the mark
+	// is written only if no input landed since (a hook, a visit, a busy
+	// sample, a new pane), and the status only if none landed after the
+	// mark either. Otherwise this older row is dropped; the next status
+	// pass reads the newer input.
 	tmuxSess := i.tmuxSession
 	var gen uint64
 	if tmuxSess != nil {
@@ -779,64 +786,79 @@ func (i *Instance) ApplyObservedStatusAt(next Status, persistedAck bool, persist
 	acked := tmuxSess != nil && tmuxSess.IsAcknowledged()
 
 	i.mu.Lock()
-	visit := persistedAckAt
+	visit, exact := persistedAckAt, false
 	if i.acknowledgedAt.After(visit) {
-		visit = i.acknowledgedAt
+		visit, exact = i.acknowledgedAt, i.acknowledgedAtExact
 	}
-	hidesTurn := i.hookSeenMarkHidesTurnLocked(visit)
+	hidesTurn := i.hookSeenMarkHidesTurnLocked(visit, exact)
 	// With no visit time on either side the mark cannot be ordered, but such
 	// an idle row records no visit (normal paths stamp one): a live turn this
 	// instance shows as unseen is newer than it, so the row cannot hide it.
 	liveUnseen := visit.IsZero() && i.hookStatus == "waiting" &&
 		tmuxSess != nil && !acked &&
 		HookTurnUnseen(&HookStatus{Status: i.hookStatus, Event: i.hookEvent, UpdatedAt: i.hookLastUpdate,
-			ReceivedAt: i.hookReceivedAt, PriorWaitingAt: i.hookPriorWaitingAt}, visit)
-	if next == StatusIdle && (hidesTurn || liveUnseen) {
+			ReceivedAt: i.hookReceivedAt, PriorWaitingAt: i.hookPriorWaitingAt}, visit, exact)
+	if (next == StatusIdle && (hidesTurn || liveUnseen)) || i.tmuxSession != tmuxSess {
 		// The idle verdict and its seen mark go together: keep both out.
 		i.mu.Unlock()
 		return false
 	}
-	prev := i.Status
-	statusChanged := prev != next
-	if statusChanged {
-		i.Status = next
-		if next != StatusError && next != StatusStopped {
-			i.lastErrorCheck = time.Time{}
-		}
-		if next != StatusIdle {
-			i.lastIdleCheck = time.Time{}
-		}
+	if tmuxSess == nil {
+		defer i.mu.Unlock()
+		return i.setObservedStatusLocked(next)
 	}
+	force := i.Status != next
 	i.mu.Unlock()
 
-	ackChanged := false
-	if tmuxSess != nil {
-		switch next {
-		case StatusRunning, StatusStarting:
-			// Running/starting is authoritative (never acknowledged), as in
-			// the full load, which ignores the acknowledged column for them.
-			ackChanged = tmuxSess.ReconcileAcknowledgedIf(gen, false, statusChanged)
-		case StatusWaiting:
-			// A waiting row follows its persisted seen mark, matching the full
-			// load (convertToInstances rebuilds waiting as unseen, then
-			// ApplySharedAcknowledged(true) when the acknowledged column is set).
-			// The stored mark covers only turns before its visit: a turn this
-			// instance holds as unseen (for example one a restart record
-			// replaced) stays unseen, as in SetAcknowledgedFromSharedAt.
-			if persistedAck && !hidesTurn {
-				ackChanged = tmuxSess.ReconcileAcknowledgedIf(gen, true, false)
-				i.noteVisit(persistedAckAt)
-			} else {
-				ackChanged = tmuxSess.ReconcileAcknowledgedIf(gen, false, statusChanged)
-			}
-		case StatusIdle:
-			// Idle reconciles to acknowledged even when status is unchanged so
-			// an unacknowledged tmux session matches the full-load path.
-			ackChanged = tmuxSess.ReconcileAcknowledgedIf(gen, true, statusChanged)
-			i.noteVisit(persistedAckAt)
-		}
+	var ack, noteVisit bool
+	switch next {
+	case StatusWaiting:
+		// A waiting row follows its persisted seen mark, matching the full
+		// load (convertToInstances rebuilds waiting as unseen, then
+		// ApplySharedAcknowledged(true) when the acknowledged column is set).
+		// The stored mark covers only turns before its visit: a turn this
+		// instance holds as unseen (for example one a restart record
+		// replaced) stays unseen, as in SetAcknowledgedFromSharedAt.
+		ack = persistedAck && !hidesTurn
+		noteVisit = ack
+		force = force && !ack
+	case StatusIdle:
+		// Idle reconciles to acknowledged even when status is unchanged so
+		// an unacknowledged tmux session matches the full-load path.
+		ack, noteVisit = true, true
 	}
-	return statusChanged || ackChanged
+	// Running/starting is authoritative (never acknowledged), as in the
+	// full load, which ignores the acknowledged column for them.
+	ackChanged, ok, rev := tmuxSess.ReconcileAcknowledgedRev(gen, ack, force)
+	if !ok {
+		return false
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.tmuxSession != tmuxSess || tmuxSess.AckGeneration() != rev {
+		return ackChanged
+	}
+	if noteVisit {
+		i.noteVisitLocked(persistedAckAt, false)
+	}
+	return i.setObservedStatusLocked(next) || ackChanged
+}
+
+// setObservedStatusLocked applies an observed status and resets the probe
+// clocks it makes stale. Reports whether the status changed. Caller holds
+// i.mu.
+func (i *Instance) setObservedStatusLocked(next Status) bool {
+	if i.Status == next {
+		return false
+	}
+	i.Status = next
+	if next != StatusError && next != StatusStopped {
+		i.lastErrorCheck = time.Time{}
+	}
+	if next != StatusIdle {
+		i.lastIdleCheck = time.Time{}
+	}
+	return true
 }
 
 // ApplyObservedLastAccessed updates LastAccessedAt in place from a persisted
@@ -996,32 +1018,19 @@ func (i *Instance) SetAcknowledgedFromShared(ack bool) {
 // cold hook read here orders the Stop against that visit, not the one loaded
 // at startup.
 func (i *Instance) SetAcknowledgedFromSharedAt(at time.Time) {
-	// The check under i.mu, the mark after it only if nothing wrote the mark
-	// since, as in ApplyObservedStatusAt: a Stop between them stays unseen.
-	i.mu.Lock()
-	ts := i.tmuxSession
-	// Running/starting is authoritative: don't let stale shared ack force
-	// an active session back to idle.
-	if ts == nil || i.Status == StatusRunning || i.Status == StatusStarting {
-		i.mu.Unlock()
-		return
-	}
-	// The shared mark covers only turns before its visit. A waiting status
-	// write leaves it in storage, so a turn this instance holds as unseen
-	// (the first-hook rule cleared the mark for it) must not be hidden by an
-	// older visit; a later one still clears it.
-	visit := at
-	if i.acknowledgedAt.After(visit) {
-		visit = i.acknowledgedAt
-	}
-	if i.hookSeenMarkHidesTurnLocked(visit) {
-		i.mu.Unlock()
-		return
-	}
-	gen := ts.AckGeneration()
-	i.noteVisitLocked(at)
-	i.mu.Unlock()
-	ts.ReconcileAcknowledgedIf(gen, true, true) // Acknowledge, unless a mark landed since
+	i.markSeen(func(bool) bool {
+		// Running/starting is authoritative: don't let stale shared ack
+		// force an active session back to idle.
+		if i.tmuxSession == nil || i.Status == StatusRunning || i.Status == StatusStarting {
+			return false
+		}
+		// The shared mark covers only turns before its visit. A waiting
+		// status write leaves it in storage, so a turn this instance holds
+		// as unseen (the first-hook rule cleared the mark for it) must not
+		// be hidden by an older visit; a later one still clears it.
+		i.noteVisitLocked(at, false)
+		return !i.visitMissesTurnLocked()
+	})
 }
 
 // AcknowledgeVisit marks the session seen because the user just looked at it
@@ -1032,33 +1041,51 @@ func (i *Instance) AcknowledgeVisit() {
 }
 
 // AcknowledgeVisitAt is AcknowledgeVisit for a visit observed at at, a
-// little before this call (a web visit, #3472): a Stop received after at's
-// millisecond stays unseen (HookPredatesVisit).
-// The time is noted under i.mu, then the mark is set outside it (a pane
-// respawn can hold the tmux lock): an observation decided before the visit
-// writes its mark only if the visit has not (ApplyObservedStatusAt).
+// little before this call (a web visit, #3472): a Stop received after at
+// stays unseen (hookPredatesVisitAt, compared exactly: the time is this
+// process's own). The visit marks seen what this instance shows when it is
+// made; if a hook or a busy sample lands before the mark is written, the
+// mark is written only if that input is no turn newer than the visit.
 func (i *Instance) AcknowledgeVisitAt(at time.Time) {
-	i.mu.Lock()
-	ts := i.tmuxSession
-	i.noteVisitLocked(at)
-	i.mu.Unlock()
-	if ts != nil {
-		ts.Acknowledge()
-	}
+	i.markSeen(func(retry bool) bool {
+		if !retry {
+			i.noteVisitLocked(at, true)
+			return true
+		}
+		return !i.visitMissesTurnLocked()
+	})
 }
 
-// noteVisit is noteVisitLocked for a caller that does not hold i.mu.
-func (i *Instance) noteVisit(at time.Time) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	i.noteVisitLocked(at)
+// markSeen sets the seen mark outside i.mu: a pane respawn can hold the
+// tmux session's lock, and status readers must not wait behind it. allow
+// runs under i.mu and decides whether the mark may be set; the revision
+// (AckGeneration) is read in the same section, and the mark is written only
+// if no input landed since (a hook, a busy sample, a new pane, another mark
+// write). When one did, allow decides again (retry) against what it changed.
+func (i *Instance) markSeen(allow func(retry bool) bool) {
+	for retry := false; ; retry = true {
+		i.mu.Lock()
+		ok := allow(retry)
+		ts := i.tmuxSession
+		var gen uint64
+		if ts != nil {
+			gen = ts.AckGeneration()
+		}
+		i.mu.Unlock()
+		if !ok || ts == nil {
+			return
+		}
+		if _, applied, _ := ts.ReconcileAcknowledgedRev(gen, true, true); applied {
+			return
+		}
+	}
 }
 
 // noteVisitLocked moves the in-memory visit time forward to at. It never
 // moves it back, so an older shared row cannot undo a newer local visit.
 // Caller holds i.mu.
-func (i *Instance) noteVisitLocked(at time.Time) {
+func (i *Instance) noteVisitLocked(at time.Time, exact bool) {
 	if at.After(i.acknowledgedAt) {
-		i.acknowledgedAt = at
+		i.acknowledgedAt, i.acknowledgedAtExact = at, exact
 	}
 }

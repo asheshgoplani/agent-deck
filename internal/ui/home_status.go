@@ -105,6 +105,7 @@ func (h *Home) publishWebSessionStates(instances []*session.Instance) {
 			Tool:           inst.GetToolThreadSafe(),
 			Acknowledged:   acknowledged,
 			AcknowledgedAt: inst.AcknowledgedAt(),
+			VisitExact:     inst.AcknowledgedAtExact(),
 			GatewayDown:    inst.HermesGatewayDown(),
 			LatestPrompt:   prompt,
 		}

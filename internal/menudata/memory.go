@@ -15,6 +15,7 @@ type MenuSessionState struct {
 	Tool           string
 	Acknowledged   bool
 	AcknowledgedAt time.Time
+	VisitExact     bool
 	GatewayDown    bool
 	// LatestPrompt is the session's latest prompt preview. The status pass
 	// refreshes it from the transcript between full snapshot publishes.
@@ -265,6 +266,7 @@ func (m *MemoryMenuData) UpdateSessionStates(states map[string]MenuSessionState,
 		item.Session.Status = state.Status
 		item.Session.Acknowledged = state.Acknowledged
 		item.Session.AcknowledgedAt = state.AcknowledgedAt
+		item.Session.VisitExact = state.VisitExact
 		item.Session.GatewayDown = state.GatewayDown
 		item.Session.LatestPrompt = state.LatestPrompt
 		if state.Tool != "" {

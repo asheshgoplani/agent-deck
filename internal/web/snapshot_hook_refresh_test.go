@@ -678,3 +678,23 @@ func TestApplyHookStatusToMenuSession_HermesGatewayFailureWins(t *testing.T) {
 		t.Fatalf("overlay over a failing gateway = %q, want %q", sess.Status, session.StatusError)
 	}
 }
+
+// A visit made in the serving process keeps its nanoseconds, even one that
+// falls exactly on a millisecond: a Stop just after it in that millisecond
+// is unseen in the overlay too, as in the TUI.
+func TestApplyHookStatusToMenuSession_LocalVisitOnMillisecondIsExact(t *testing.T) {
+	inst := session.NewInstance("web-visit-ms", t.TempDir())
+	inst.Tool = "claude"
+	inst.SetTmuxSessionForTest(tmux.NewSession("web-visit-ms", t.TempDir()))
+	visit := time.Unix(time.Now().Add(-time.Minute).Unix(), 0).Add(500 * time.Millisecond)
+	inst.AcknowledgeVisitAt(visit)
+
+	sess := toMenuSession(inst)
+	sess.Status = session.StatusIdle
+	stop := &session.HookStatus{Status: "waiting", Event: "Stop", UpdatedAt: visit.Truncate(time.Second),
+		ReceivedAt: visit.Add(100 * time.Microsecond)}
+	applyHookStatusToMenuSession(sess, stop, time.Now())
+	if sess.Status != session.StatusWaiting {
+		t.Fatalf("a Stop after a local visit in its millisecond: status = %q, want %q", sess.Status, session.StatusWaiting)
+	}
+}

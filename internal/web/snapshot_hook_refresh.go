@@ -64,7 +64,7 @@ func applyHookStatusToMenuSession(sess *MenuSession, hs *session.HookStatus, now
 	// than the visit is still unseen. A restart is not a turn, only the turn
 	// it replaced counts (session.HookTurnUnseen, #2950). An open menu still
 	// needs an answer, so the seen mark never hides it.
-	acked := sess.Acknowledged && hs != nil && !session.HookTurnUnseen(hs, sess.AcknowledgedAt) &&
+	acked := sess.Acknowledged && hs != nil && !session.HookTurnUnseen(hs, sess.AcknowledgedAt, sess.VisitExact) &&
 		sess.Substate != string(session.SubstateInteractiveMenu)
 	out := sessionstatus.Derive(sessionstatus.Input{
 		Tool:              sess.Tool,

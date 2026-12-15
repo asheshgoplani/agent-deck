@@ -581,10 +581,13 @@ type Session struct {
 	// phase 1 and Instance.TmuxSocketName. Never mutate after Start().
 	SocketName string
 
-	// ackGen counts seen-mark writes (Acknowledge, ResetAcknowledged, a
-	// busy pane clearing the mark, ...) and new pane generations. Bumped under mu, read without it, so a
-	// caller can decide under its own lock and apply the mark later only if
-	// nothing wrote it meanwhile (ReconcileAcknowledgedIf).
+	// ackGen is the revision of everything that decides the seen mark:
+	// mark writes (Acknowledge, ResetAcknowledged, ...), every busy sample,
+	// a new pane (Start, RespawnPane, the startup-timeout hold) and the
+	// hook records the session layer feeds (BumpAckGeneration). Bumped
+	// under mu or atomically, read without it, so a caller can decide under
+	// its own lock and apply the mark later only if nothing landed meanwhile
+	// (ReconcileAcknowledgedRev).
 	ackGen atomic.Uint64
 
 	// mu protects all mutable fields below from concurrent access
@@ -2474,6 +2477,10 @@ func (s *Session) RespawnPane(command string) error {
 	// the generation claim: neither path may kill a pane and then publish state
 	// for a different process generation.
 	s.mu.Lock()
+	// A mark decided for the old pane must not land on the new one. Bumped
+	// on the claim, not after the respawn: a visit made while it runs is a
+	// visit to the new pane.
+	s.ackGen.Add(1)
 
 	// LOC-4: the respawn command carries the session's env prelude; log the
 	// variable names only, never their values.
@@ -2504,7 +2511,6 @@ func (s *Session) RespawnPane(command string) error {
 	s.startupTimedOut = false
 	s.lastStableStatus = "waiting"
 	s.stateTracker = nil
-	s.ackGen.Add(1)
 	s.cachedPromptDetector = nil
 	s.cachedPromptDetectorTool = ""
 	s.mu.Unlock()
