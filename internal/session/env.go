@@ -52,6 +52,7 @@ func managedEnvLayerExports(source string, env map[string]string, res *secretRes
 //  8. One-shot restart overrides (`session restart --env`)
 //  9. Strip TELEGRAM_STATE_DIR (v1.7.40, S8)
 //  10. AGENTDECK_IDENTITY_FILE export (identity injection)
+//  11. AGENT_DECK_HOME re-export, only under an active override
 //
 // Note: This does NOT handle [shell].launch_shell wrapping — that happens at the
 // prepareCommand layer (instance.go) after env sourcing, so the shell startup
@@ -109,6 +110,9 @@ func (i *Instance) buildEnvSourceCommand() string {
 		}
 		if identityExport := i.identityEnvExport(); identityExport != "" {
 			sources = append(sources, identityExport)
+		}
+		if homeExport := i.deckHomeReexport(); homeExport != "" {
+			sources = append(sources, homeExport)
 		}
 		sources = append(secretLoads, sources...)
 		if len(sources) == 0 {
@@ -244,6 +248,16 @@ func (i *Instance) buildEnvSourceCommand() string {
 		sources = append(sources, identityExport)
 	}
 
+	// 11. Under an active AGENT_DECK_HOME, this deck's home again, after
+	//     every sourced file and inline command. managedEnvLayerExports
+	//     reserves the key in the map layers, but [shell].env_files,
+	//     init_script, a tool env_file and a conductor env file are sourced
+	//     as shell and could export it, pointing the pane's hooks at another
+	//     deck. Without an override nothing is added.
+	if homeExport := i.deckHomeReexport(); homeExport != "" {
+		sources = append(sources, homeExport)
+	}
+
 	sources = append(secretLoads, sources...)
 	if len(sources) == 0 {
 		return ""
@@ -251,6 +265,21 @@ func (i *Instance) buildEnvSourceCommand() string {
 
 	// Join all sources with && and add trailing && for the main command
 	return strings.Join(sources, " && ") + " && "
+}
+
+// deckHomeReexport is the step 11 export of the active AGENT_DECK_HOME, or
+// "" without an override. A sandboxed session gets none: its prefix runs in
+// the container, where the host home is kept out on purpose (see
+// sandboxStaticEnv).
+func (i *Instance) deckHomeReexport() string {
+	if i.IsSandboxed() {
+		return ""
+	}
+	home, ok := agentpaths.HomeOverride()
+	if !ok {
+		return ""
+	}
+	return "export " + agentpaths.HomeEnv + "=" + shellQuote(home)
 }
 
 // themeEnvExport returns a shell export command for COLORFGBG based on the
