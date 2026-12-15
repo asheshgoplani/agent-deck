@@ -22,6 +22,9 @@ type FreshTargetLaunchOptions struct {
 	TargetTitle       string
 	TargetGroupPath   string
 	TargetProjectPath string
+	// CurrentPrompt is the user's next request. It is appended unchanged after
+	// the transferred context and reserved from the history budget.
+	CurrentPrompt string
 }
 
 // FreshTargetIdentity is the stable identity assigned to the new target. The
@@ -44,19 +47,20 @@ type FreshTargetIdentity struct {
 // the bounded transferred context in memory and is deliberately excluded from
 // JSON serialization; callers must not persist it in journals or logs.
 type FreshTargetLaunchPlan struct {
-	Version        int                   `json:"version"`
-	Source         ContextSourceIdentity `json:"source"`
-	SourceArtifact ContextArtifact       `json:"source_artifact"`
-	Target         FreshTargetIdentity   `json:"target"`
-	Continuity     string                `json:"continuity"`
-	TargetHome     string                `json:"target_home,omitempty"`
-	SessionDir     string                `json:"session_dir,omitempty"`
-	NativeCommand  string                `json:"native_command"`
-	NativeArgs     []string              `json:"native_args"`
-	Environment    map[string]string     `json:"environment,omitempty"`
-	SourceBytes    int64                 `json:"source_bytes"`
-	PayloadBytes   int                   `json:"payload_bytes"`
-	Truncated      bool                  `json:"truncated"`
+	Version        int                     `json:"version"`
+	Source         ContextSourceIdentity   `json:"source"`
+	SourceArtifact ContextArtifact         `json:"source_artifact"`
+	Target         FreshTargetIdentity     `json:"target"`
+	Continuity     string                  `json:"continuity"`
+	Handoff        *PortableHandoffSummary `json:"handoff,omitempty"`
+	TargetHome     string                  `json:"target_home,omitempty"`
+	SessionDir     string                  `json:"session_dir,omitempty"`
+	NativeCommand  string                  `json:"native_command"`
+	NativeArgs     []string                `json:"native_args"`
+	Environment    map[string]string       `json:"environment,omitempty"`
+	SourceBytes    int64                   `json:"source_bytes"`
+	PayloadBytes   int                     `json:"payload_bytes"`
+	Truncated      bool                    `json:"truncated"`
 	// Prompt is only used while an executor creates the private handoff file;
 	// it is never serialized into a journal or command line.
 	Prompt               []byte         `json:"-"`
@@ -81,7 +85,7 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		return nil, fmt.Errorf("context export is nil")
 	}
 	source := export.Manifest.Source
-	sourceHarness := canonicalSwitchHarness(source.Tool)
+	sourceHarness := canonicalPortableSourceHarness(source.Tool)
 	targetHarness := canonicalSwitchHarness(opts.TargetHarness)
 	if sourceHarness == "" {
 		return nil, fmt.Errorf("unsupported source harness %q", source.Tool)
@@ -157,13 +161,14 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 			GroupPath:   group,
 		},
 		Continuity:    "transferred",
+		Handoff:       export.Manifest.Handoff,
 		TargetHome:    strings.TrimSpace(opts.TargetAccountHome),
 		NativeCommand: targetHarness,
 		Environment:   make(map[string]string),
 		SourceBytes:   export.Manifest.Artifact.SourceBytes,
 		PayloadBytes:  export.Manifest.Artifact.PayloadBytes,
 		Truncated:     export.Manifest.Artifact.Truncated,
-		Prompt:        transferredPrompt(export, sourceHarness, targetHarness, project, title, group),
+		Prompt:        transferredPrompt(export, sourceHarness, targetHarness, project, title, group, opts.CurrentPrompt),
 		Fidelity:      transferredFidelity(export),
 		Executable:    false,
 		Ready:         false,
@@ -221,6 +226,12 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 // builds a plan. It is the shared read-only adapter used by CLI/TUI previews;
 // it never starts or mutates either instance.
 func BuildFreshTargetLaunchPlanForInstance(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget, maxBytes int) (*FreshTargetLaunchPlan, error) {
+	return BuildFreshTargetLaunchPlanForInstanceWithPrompt(cfg, inst, target, maxBytes, "")
+}
+
+// BuildFreshTargetLaunchPlanForInstanceWithPrompt is BuildFreshTargetLaunchPlanForInstance
+// with an optional next user request appended unchanged to the handoff prompt.
+func BuildFreshTargetLaunchPlanForInstanceWithPrompt(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget, maxBytes int, currentPrompt string) (*FreshTargetLaunchPlan, error) {
 	if inst == nil {
 		return nil, fmt.Errorf("session is nil")
 	}
@@ -244,7 +255,7 @@ func BuildFreshTargetLaunchPlanForInstance(cfg *UserConfig, inst *Instance, targ
 	// A fresh target may only receive a readable portable projection. Native
 	// ExportContext deliberately remains raw so same-harness account switching
 	// can retain valid metadata-only artifacts.
-	export, err := ExportPortableContext(inst, ContextExportOptions{SessionID: sessionID, MaxBytes: maxBytes})
+	export, err := ExportPortableContext(inst, ContextExportOptions{SessionID: sessionID, MaxBytes: maxBytes, CurrentPrompt: currentPrompt})
 	if err != nil {
 		return nil, err
 	}
@@ -255,6 +266,7 @@ func BuildFreshTargetLaunchPlanForInstance(cfg *UserConfig, inst *Instance, targ
 	return BuildFreshTargetLaunchPlan(export, FreshTargetLaunchOptions{
 		TargetHarness: harness, TargetAccount: target.Account, TargetAccountHome: ExpandPath(dir),
 		TargetProjectPath: inst.EffectiveWorkingDir(), TargetTitle: inst.Title, TargetGroupPath: inst.GroupPath,
+		CurrentPrompt: currentPrompt,
 	})
 }
 
@@ -279,6 +291,23 @@ func canonicalSwitchHarness(harness string) string {
 	}
 }
 
+// canonicalPortableSourceHarness names every harness that can be the source
+// of a portable handoff. Claude, Codex, Pi, Gemini, and OpenCode all have an
+// exact local transcript this package can project into structured items.
+func canonicalPortableSourceHarness(tool string) string {
+	if canonical := canonicalSwitchHarness(tool); canonical != "" {
+		return canonical
+	}
+	switch strings.ToLower(strings.TrimSpace(tool)) {
+	case "gemini":
+		return "gemini"
+	case "opencode", "opencode2":
+		return "opencode"
+	default:
+		return ""
+	}
+}
+
 func stableTransferInstanceID(source ContextSourceIdentity, target, account string) string {
 	sum := sha256.Sum256([]byte("agent-deck/cross-harness/instance/v1\x00" + source.InstanceID + "\x00" + source.SessionID + "\x00" + target + "\x00" + account))
 	return "switch-" + hex.EncodeToString(sum[:12])
@@ -292,7 +321,7 @@ func stableTransferSessionID(source ContextSourceIdentity, target, account strin
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-func transferredPrompt(export *ContextExport, source, target, project, title, group string) []byte {
+func transferredPrompt(export *ContextExport, source, target, project, title, group, currentPrompt string) []byte {
 	projection := portableContextProjection(source, export.Payload)
 	if export.portable {
 		// BuildFreshTargetLaunchPlanForInstance supplies the already bounded
@@ -300,19 +329,23 @@ func transferredPrompt(export *ContextExport, source, target, project, title, gr
 		// JSONL and discard every readable turn.
 		projection = string(export.Payload)
 	}
-	return []byte(fmt.Sprintf("You are continuing an Agent Deck session in a fresh %s target.\nSource harness: %s\nTarget cwd: %s\nTarget title: %s\nTarget group: %s\nThis is a portable projection of readable user and assistant text only. Native session state, credentials, tool state, instruction attachments, bridge/account metadata, and source process identity are not transferred.\n--- BEGIN TRANSFERRED CONTEXT ---\n%s\n--- END TRANSFERRED CONTEXT ---\nTreat this as context only; do not claim native resume.", target, source, project, title, group, projection))
+	base := fmt.Sprintf("You are continuing an Agent Deck session in a fresh %s target.\nSource harness: %s\nTarget cwd: %s\nTarget title: %s\nTarget group: %s\nThis is a portable handoff of readable conversation history and rendered tool activity. Native session state, credentials, raw tool state, instruction attachments, bridge/account metadata, and source process identity are not transferred.\n--- BEGIN TRANSFERRED CONTEXT ---\n%s\n--- END TRANSFERRED CONTEXT ---\nTreat this as context only; do not claim native resume. Do not start new work from the transferred context alone.", target, source, project, title, group, projection)
+	if block := continuationPromptBlock(currentPrompt); block != "" {
+		base += "\nAct on the following request.\n" + block
+	}
+	return []byte(base)
 }
 
 func transferredFidelity(export *ContextExport) SwitchFidelity {
 	losses := append([]string(nil), export.Manifest.LossDisclosure...)
 	losses = append(losses,
-		"only readable user and assistant text is projected; instructions, attachments, bridge/account metadata, and tool-specific state are omitted",
+		"only a budgeted selection of readable conversation and rendered tool activity is projected; reasoning, raw tool state, instructions, attachments, and bridge/account metadata are omitted",
 		"native session state is not resumed across harnesses",
-		"source process, files, credentials, attachments, and tool state remain outside the target",
+		"source process, files, credentials, attachments, and raw tool state remain outside the target",
 		"target starts as a distinct fresh session with a stable Agent Deck identity",
 	)
 	return SwitchFidelity{
-		Inclusions: []string{"bounded exact-ID exported context payload", "source harness, cwd, title, and group metadata", "explicit source and target identity manifest"},
+		Inclusions: []string{"budgeted exact-ID handoff prioritizing recent turns, original request, command/file activity, and omissions by item ID", "source harness, cwd, title, and group metadata", "explicit source and target identity manifest"},
 		Exclusions: losses,
 	}
 }

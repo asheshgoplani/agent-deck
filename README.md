@@ -24,7 +24,7 @@ Agent Deck is a research preview for orchestrating agent harnesses: Claude Code,
 
 - **Run several harnesses on one project.** Claude Code plans, Codex builds, Gemini CLI reviews, each in its own session with its own live status: running, waiting for you, idle or error.
 - **Jump between them.** Arrow keys move through the list and the preview shows the live agent. `Enter` attaches, `Ctrl+Q` comes back.
-- **Hand work from one to another.** `agent-deck session send <session> "..."` types a message into any running session, so one agent (or you) can pass a task to another. `agent-deck session handoff` builds a prompt that carries a Claude conversation into a fresh Codex session.
+- **Hand work from one to another.** `agent-deck session send <session> "..."` types a message into any running session, so one agent (or you) can pass a task to another. `agent-deck session switch <session> --to-harness codex --confirm-context-loss --message "..."` moves a session from Claude, Codex, Pi, Gemini, or OpenCode to a fresh Claude/Codex/Pi target with a budgeted portable handoff of its conversation and tool activity, then continues on your next request.
 - **Let agents start agents.** An agent can run `agent-deck launch` to start a new session and `agent-deck session output` to read its last answer.
 - **Fork a conversation** to try another direction (Claude Code, Codex, OpenCode, Pi, Antigravity and Oh My Pi).
 - **Run a conductor.** A long-running agent watches your other sessions and reports through Telegram, Slack, Discord or Mattermost.

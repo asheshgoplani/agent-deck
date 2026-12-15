@@ -22,6 +22,9 @@ import (
 type ContextExportOptions struct {
 	SessionID string
 	MaxBytes  int
+	// CurrentPrompt is the user's next request accompanying a handoff. It is
+	// reserved from the history budget and is never shortened.
+	CurrentPrompt string
 }
 
 // ContextSourceIdentity is the identity that an eventual switch journal must
@@ -56,12 +59,13 @@ type ContextArtifact struct {
 // callers performing a cross-harness handoff must label it transferred rather
 // than presenting it as native resume.
 type ContextManifest struct {
-	Version        int                   `json:"version"`
-	Source         ContextSourceIdentity `json:"source"`
-	TargetTool     string                `json:"target_tool,omitempty"`
-	Artifact       ContextArtifact       `json:"artifact"`
-	Continuity     string                `json:"continuity"` // native or transferred
-	LossDisclosure []string              `json:"loss_disclosure,omitempty"`
+	Version        int                     `json:"version"`
+	Source         ContextSourceIdentity   `json:"source"`
+	TargetTool     string                  `json:"target_tool,omitempty"`
+	Artifact       ContextArtifact         `json:"artifact"`
+	Continuity     string                  `json:"continuity"` // native or transferred
+	Handoff        *PortableHandoffSummary `json:"handoff,omitempty"`
+	LossDisclosure []string                `json:"loss_disclosure,omitempty"`
 }
 
 // ContextExport contains no destination and performs no writes. Payload is a
@@ -89,9 +93,13 @@ func exportContext(inst *Instance, opts ContextExportOptions, portable bool) (*C
 	}
 	switch {
 	case IsClaudeCompatible(inst.Tool):
-		return exportClaudeContext(inst, opts.MaxBytes, portable)
+		return exportClaudeContext(inst, opts.MaxBytes, portable, opts.CurrentPrompt)
 	case IsCodexCompatible(inst.Tool):
-		return exportCodexContext(inst, opts.MaxBytes, portable)
+		return exportCodexContext(inst, opts.MaxBytes, portable, opts.CurrentPrompt)
+	case inst.Tool == "gemini":
+		return exportGeminiContext(inst, opts.MaxBytes, opts.CurrentPrompt)
+	case CanonicalToolName(inst.Tool) == "opencode":
+		return exportOpenCodeContext(inst, opts.MaxBytes, opts.CurrentPrompt)
 	case inst.Tool == "pi":
 		sessionID := strings.TrimSpace(opts.SessionID)
 		if sessionID == "" {
@@ -101,7 +109,7 @@ func exportContext(inst *Instance, opts ContextExportOptions, portable bool) (*C
 				return nil, err
 			}
 		}
-		return exportPiContext(inst, sessionID, opts.MaxBytes, portable)
+		return exportPiContext(inst, sessionID, opts.MaxBytes, portable, opts.CurrentPrompt)
 	default:
 		return nil, fmt.Errorf("context export is unsupported for tool %q", inst.Tool)
 	}
@@ -111,10 +119,10 @@ func exportContext(inst *Instance, opts ContextExportOptions, portable bool) (*C
 // Configured account directories are searched only for that exact ID; no mtime
 // or newest-file fallback is permitted.
 func ExportClaudeContext(inst *Instance, maxBytes int) (*ContextExport, error) {
-	return exportClaudeContext(inst, maxBytes, false)
+	return exportClaudeContext(inst, maxBytes, false, "")
 }
 
-func exportClaudeContext(inst *Instance, maxBytes int, portable bool) (*ContextExport, error) {
+func exportClaudeContext(inst *Instance, maxBytes int, portable bool, currentPrompt string) (*ContextExport, error) {
 	if inst == nil || !IsClaudeCompatible(inst.Tool) {
 		return nil, fmt.Errorf("Claude context export requires a Claude session")
 	}
@@ -137,16 +145,16 @@ func exportClaudeContext(inst *Instance, maxBytes int, portable bool) (*ContextE
 	}
 	return exportContextArtifact(chosen.Path, ContextSourceIdentity{
 		InstanceID: inst.ID, Tool: inst.Tool, SessionID: inst.ClaudeSessionID, Account: inst.Account, ProjectPath: inst.ProjectPath, WorkingDir: inst.EffectiveWorkingDir(), Title: inst.Title, GroupPath: inst.GroupPath,
-	}, "claude-jsonl", "native", maxBytes, inst.ClaudeSessionID, portable)
+	}, "claude-jsonl", "native", maxBytes, inst.ClaudeSessionID, portable, currentPrompt)
 }
 
 // ExportCodexContext exports the rollout named by inst.CodexSessionID. More
 // than one exact-ID match is a collision and is refused rather than guessed.
 func ExportCodexContext(inst *Instance, maxBytes int) (*ContextExport, error) {
-	return exportCodexContext(inst, maxBytes, false)
+	return exportCodexContext(inst, maxBytes, false, "")
 }
 
-func exportCodexContext(inst *Instance, maxBytes int, portable bool) (*ContextExport, error) {
+func exportCodexContext(inst *Instance, maxBytes int, portable bool, currentPrompt string) (*ContextExport, error) {
 	if inst == nil || !IsCodexCompatible(inst.Tool) {
 		return nil, fmt.Errorf("Codex context export requires a Codex session")
 	}
@@ -166,10 +174,10 @@ func exportCodexContext(inst *Instance, maxBytes int, portable bool) (*ContextEx
 	}
 	return exportContextArtifact(path, ContextSourceIdentity{
 		InstanceID: inst.ID, Tool: inst.Tool, SessionID: inst.CodexSessionID, Account: inst.Account, ProjectPath: inst.ProjectPath, WorkingDir: inst.EffectiveWorkingDir(), Title: inst.Title, GroupPath: inst.GroupPath,
-	}, "codex-rollout-jsonl", "native", maxBytes, inst.CodexSessionID, portable)
+	}, "codex-rollout-jsonl", "native", maxBytes, inst.CodexSessionID, portable, currentPrompt)
 }
 
-func exportPiContext(inst *Instance, sessionID string, maxBytes int, portable bool) (*ContextExport, error) {
+func exportPiContext(inst *Instance, sessionID string, maxBytes int, portable bool, currentPrompt string) (*ContextExport, error) {
 	if inst == nil || inst.Tool != "pi" {
 		return nil, fmt.Errorf("Pi context export requires a Pi session")
 	}
@@ -190,7 +198,7 @@ func exportPiContext(inst *Instance, sessionID string, maxBytes int, portable bo
 	path := artifact.Path
 	return exportContextArtifact(path, ContextSourceIdentity{
 		InstanceID: inst.ID, Tool: inst.Tool, SessionID: sessionID, Account: inst.Account, ProjectPath: inst.ProjectPath, WorkingDir: inst.EffectiveWorkingDir(), Title: inst.Title, GroupPath: inst.GroupPath,
-	}, "pi-session-jsonl", "native", maxBytes, sessionID, portable)
+	}, "pi-session-jsonl", "native", maxBytes, sessionID, portable, currentPrompt)
 }
 
 // claudeExactTranscriptCopies lists every on-disk copy of inst's exact
@@ -449,9 +457,9 @@ const maxReadableContextArtifactBytes int64 = 64 << 20
 // portable path is deliberately opt-in and used only by a cross-harness launch
 // plan, so metadata-only but valid native artifacts remain exportable for
 // native switching and diagnostics.
-func exportContextArtifact(path string, source ContextSourceIdentity, format, continuity string, maxBytes int, expectedID string, portable bool) (*ContextExport, error) {
+func exportContextArtifact(path string, source ContextSourceIdentity, format, continuity string, maxBytes int, expectedID string, portable bool, currentPrompt string) (*ContextExport, error) {
 	if portable {
-		return exportPortableArtifact(path, source, format, continuity, maxBytes, expectedID)
+		return exportPortableArtifactWithPrompt(path, source, format, continuity, maxBytes, expectedID, currentPrompt)
 	}
 	return exportArtifact(path, source, format, continuity, maxBytes, expectedID)
 }
@@ -488,6 +496,10 @@ func exportArtifact(path string, source ContextSourceIdentity, format, continuit
 }
 
 func exportPortableArtifact(path string, source ContextSourceIdentity, format, continuity string, maxBytes int, expectedID string) (*ContextExport, error) {
+	return exportPortableArtifactWithPrompt(path, source, format, continuity, maxBytes, expectedID, "")
+}
+
+func exportPortableArtifactWithPrompt(path string, source ContextSourceIdentity, format, continuity string, maxBytes int, expectedID string, currentPrompt string) (*ContextExport, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, fmt.Errorf("inspect context artifact: %w", err)
@@ -502,25 +514,26 @@ func exportPortableArtifact(path string, source ContextSourceIdentity, format, c
 	if err := validateJSONLIdentity(data, expectedID); err != nil {
 		return nil, fmt.Errorf("validate context artifact %s: %w", path, err)
 	}
-	projection, readable := projectPortableContext(source.Tool, data)
+	items, err := extractHandoffItems(source.Tool, data)
+	if err != nil {
+		return nil, err
+	}
+	payloadText, summary, readable := renderPortableHandoff(items, maxBytes, currentPrompt)
 	if !readable {
 		return nil, fmt.Errorf("exact context artifact has no readable user or assistant text; refusing to create a target from non-conversation or unknown records")
 	}
-	if maxBytes <= 0 {
-		maxBytes = DefaultHandoffMaxChars
-	}
-	payload, truncated := boundedReadableContextPayload([]byte(projection), maxBytes)
+	payload := []byte(payloadText)
 	sourceHash := sha256.Sum256(data)
 	payloadHash := sha256.Sum256(payload)
-	losses := []string{"portable payload contains readable user and assistant text only; raw native metadata is retained only by source hash/manifest"}
-	if truncated {
-		losses = append(losses, fmt.Sprintf("readable context truncated to %d bytes after projection; source remains identified by its full hash", maxBytes))
+	losses := []string{"portable payload contains a prioritized, budgeted selection of readable conversation and rendered tool activity; raw native metadata, reasoning, attachments, and tool state are not transferred"}
+	if summary.Omitted > 0 {
+		losses = append(losses, fmt.Sprintf("handoff selected %d of %d items; %d omitted items remain referenced by ID in the source transcript", summary.Selected, summary.Total, summary.Omitted))
 	}
 	return &ContextExport{
 		Manifest: ContextManifest{
 			Version: 1, Source: source,
-			Artifact:   ContextArtifact{Path: path, Format: format, SourceBytes: int64(len(data)), SourceSHA256: hex.EncodeToString(sourceHash[:]), PayloadBytes: len(payload), PayloadSHA256: hex.EncodeToString(payloadHash[:]), Truncated: truncated},
-			Continuity: continuity, LossDisclosure: losses,
+			Artifact:   ContextArtifact{Path: path, Format: format, SourceBytes: int64(len(data)), SourceSHA256: hex.EncodeToString(sourceHash[:]), PayloadBytes: len(payload), PayloadSHA256: hex.EncodeToString(payloadHash[:]), Truncated: summary.Omitted > 0},
+			Continuity: continuity, Handoff: &summary, LossDisclosure: losses,
 		},
 		Payload:  payload,
 		portable: true,

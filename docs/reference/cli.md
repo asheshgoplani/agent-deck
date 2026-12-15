@@ -5168,6 +5168,7 @@ Usage: agent-deck session switch <id|title> --to-harness <harness> [--to-account
 Switch a session through the common source-preserving backend.
 Same-harness native switches are supported where verified; cross-harness directions create fresh targets and wait for native readiness evidence.
 Configured account presence is reported; OAuth authentication is never verified here.
+Portable handoff sources: Claude, Codex, Pi, Gemini, OpenCode. Fresh targets: Claude, Codex, Pi.
 Pi cross-harness plans use the default account only; named Pi accounts fail explicitly.
 Run from inside the session it targets, the switch is handed to a detached
 agent-deck (the restart ends the calling pane): the command prints that
@@ -5181,6 +5182,8 @@ process's pid and log file and exits 0; the switch's own result is in the log.
     	Output the switch result as JSON
   -max-bytes int
     	Maximum transferred context bytes for cross-harness handoff (default 32000)
+  -message string
+    	Optional next request appended unchanged to a cross-harness handoff so the target continues immediately
   -no-settle
     	After a native restart, do not run switch-settle (ready, known prompts, plugins, kick, verify)
   -no-start
@@ -5264,7 +5267,7 @@ Nothing is mutated. Native execution is separate; cross-harness output is plan-o
 
 Capability levels:
   native-resume    Same-harness Claude→Claude: exact copy + claude --resume
-  transcript-tail  Cross-harness Claude/Codex/Pi: bounded context to a fresh target (lossy)
+  transcript-tail  Cross-harness Claude/Codex/Pi/Gemini/OpenCode → fresh Claude/Codex/Pi: budgeted structured handoff (lossy)
   unsupported      No switch path (Hermes, bare --ssh shell sessions, …)
 
 Execution labels:

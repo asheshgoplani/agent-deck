@@ -116,6 +116,36 @@ and, once confirmed, runs the remote's own `session switch`; transcripts and
 credentials never leave the remote. See
 [docs/REMOTE-COMMANDS.md](../../docs/REMOTE-COMMANDS.md#switching-a-remote-sessions-account-or-harness).
 
+#### Switch a session's harness with a portable handoff
+
+`agent-deck session switch <session> --to-harness <claude|codex|pi> --confirm-context-loss`
+moves a session from Claude, Codex, Pi, Gemini, or OpenCode to a fresh Claude,
+Codex, or Pi target. The target receives a bounded portable handoff built from
+the exact source transcript, then supersedes the source row (archived and
+reversible). It never resumes the old provider's native session.
+
+The handoff follows the t3code portable-handoff algorithm: the newest user and
+assistant turns, the original request, the latest command/file activity, and
+other conversation turns are selected under the `--max-bytes` budget (default
+32000). Rendered command outcomes include exit codes and a bounded output tail;
+file edits and tool calls are listed as structured activity. Thinking traces,
+attachments, raw tool state, and credentials are excluded. Selected items are
+not cut, omitted items stay referenced by ID in the source transcript, and
+`--message "<next request>"` reserves room for your next prompt and appends it
+unchanged so the target continues immediately. Omitted history can be recovered
+from the source transcript or with `agent-deck recall` when the index is enabled.
+
+```bash
+agent-deck session switch-preview my-project --to-harness codex --json
+agent-deck session switch my-project --to-harness codex --confirm-context-loss \
+    --message "Add the regression test and run it"
+```
+
+The TUI exposes the same move in the Edit Session dialog (`Shift+P`): choose a
+different target harness and confirm the loss disclosure. Gemini and OpenCode
+are supported handoff sources; fresh switch targets are Claude, Codex, and Pi.
+Remote sessions still refuse this locally and switch on their own host.
+
 ### Session naming
 
 Titles and groups answer different questions — "what is this, at a glance?" versus "why do these sessions belong together?" — and each has its own controls.

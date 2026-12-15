@@ -1,8 +1,12 @@
 # Harness switch safety limits
 
 Cross-harness switching creates a distinct fresh row and transfers only the bounded
-portable context. It does not copy credentials, conductor roles, watcher routing,
-or service ownership.
+portable context: a prioritized selection of readable conversation turns and
+rendered tool activity (commands, file changes, tool calls) with omitted items
+referenced by ID. Reasoning traces, attachments, raw tool state, credentials,
+conductor roles, watcher routing, and service ownership are not copied. Sources
+are Claude, Codex, Pi, Gemini, and OpenCode; fresh targets are Claude, Codex,
+and Pi.
 
 A cross-harness request requires authoritative ownership validation and is refused
 when its source is a managed conductor, a known watcher bridge target, or has
