@@ -3934,13 +3934,13 @@ func (i *Instance) AcknowledgedAt() time.Time {
 	return i.acknowledgedAt
 }
 
-// AcknowledgedAtExact reports whether AcknowledgedAt is a visit made in this
-// process (nanoseconds) rather than one read from state.db or another host
-// (milliseconds). See hookPredatesVisitAt.
-func (i *Instance) AcknowledgedAtExact() bool {
+// AcknowledgedVisit returns AcknowledgedAt and, read under the same lock,
+// whether it is a visit made in this process (nanoseconds) rather than one
+// read from state.db or another host (milliseconds). See hookPredatesVisitAt.
+func (i *Instance) AcknowledgedVisit() (at time.Time, exact bool) {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
-	return i.acknowledgedAtExact
+	return i.acknowledgedAt, i.acknowledgedAtExact
 }
 
 // ClearAcknowledgedAt drops the visit time once the session is marked unread.

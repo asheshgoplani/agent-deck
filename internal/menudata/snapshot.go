@@ -217,6 +217,7 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		tmuxName = tmuxSess.TmuxName()
 	}
 	modelInfo := inst.LaunchModelInfo()
+	visitAt, visitExact := inst.AcknowledgedVisit()
 	acknowledged := false
 	if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
 		acknowledged = tmuxSess.IsAcknowledged()
@@ -233,8 +234,8 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		MCPSupported:       session.ToolSupportsMCPManager(inst.GetToolThreadSafe()),
 		Status:             inst.GetStatusThreadSafe(),
 		Acknowledged:       acknowledged,
-		AcknowledgedAt:     inst.AcknowledgedAt(),
-		VisitExact:         inst.AcknowledgedAtExact(),
+		AcknowledgedAt:     visitAt,
+		VisitExact:         visitExact,
 		GatewayDown:        inst.HermesGatewayDown(),
 		Substate:           string(inst.CachedSubstate()),
 		SubstateDetail:     inst.SubstateDetail(),

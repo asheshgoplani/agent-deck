@@ -786,8 +786,10 @@ func (i *Instance) ApplyObservedStatusAt(next Status, persistedAck bool, persist
 	acked := tmuxSess != nil && tmuxSess.IsAcknowledged()
 
 	i.mu.Lock()
+	// On a tie the local visit wins: it is the same visit, stored at
+	// milliseconds, and only the local copy knows its precision.
 	visit, exact := persistedAckAt, false
-	if i.acknowledgedAt.After(visit) {
+	if !i.acknowledgedAt.Before(visit) {
 		visit, exact = i.acknowledgedAt, i.acknowledgedAtExact
 	}
 	hidesTurn := i.hookSeenMarkHidesTurnLocked(visit, exact)
@@ -1018,7 +1020,13 @@ func (i *Instance) SetAcknowledgedFromShared(ack bool) {
 // cold hook read here orders the Stop against that visit, not the one loaded
 // at startup.
 func (i *Instance) SetAcknowledgedFromSharedAt(at time.Time) {
-	i.markSeen(func(bool) bool {
+	i.markSeen(func(retry bool) bool {
+		// An input landed before the mark was written (a busy sample, say,
+		// whose running status this instance has not committed yet): drop
+		// it. The next sweep decides again once that input is committed.
+		if retry {
+			return false
+		}
 		// Running/starting is authoritative: don't let stale shared ack
 		// force an active session back to idle.
 		if i.tmuxSession == nil || i.Status == StatusRunning || i.Status == StatusStarting {
