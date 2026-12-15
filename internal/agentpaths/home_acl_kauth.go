@@ -136,7 +136,11 @@ func parseAttrReply(buf []byte) ([]byte, error) {
 	if le.Uint32(buf[4:])&attrCmnExtendedSecurity == 0 {
 		return nil, nil // the filesystem keeps no ACL for it
 	}
-	off, n := int64(int32(le.Uint32(buf[attrReplyExtSec:]))), uint64(le.Uint32(buf[attrReplyExtSec+4:]))
+	// attr_dataoffset is a signed 32-bit offset: sign-extend it by hand.
+	off, n := int64(le.Uint32(buf[attrReplyExtSec:])), uint64(le.Uint32(buf[attrReplyExtSec+4:]))
+	if off >= 1<<31 {
+		off -= 1 << 32
+	}
 	if n == 0 {
 		return nil, nil
 	}

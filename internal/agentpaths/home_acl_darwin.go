@@ -30,14 +30,16 @@ func getattrlist(path string, f *os.File, buf []byte) error {
 	}
 	var errno unix.Errno
 	if f != nil {
-		_, _, errno = unix.Syscall6(unix.SYS_FGETATTRLIST, f.Fd(), uintptr(unsafe.Pointer(&al)),
+		_, _, errno = unix.Syscall6(unix.SYS_FGETATTRLIST, //nolint:staticcheck // x/sys has no fgetattrlist wrapper; no cgo
+			f.Fd(), uintptr(unsafe.Pointer(&al)),
 			uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), unix.FSOPT_PACK_INVAL_ATTRS, 0)
 	} else {
 		p, err := unix.BytePtrFromString(path)
 		if err != nil {
 			return err
 		}
-		_, _, errno = unix.Syscall6(unix.SYS_GETATTRLIST, uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&al)),
+		_, _, errno = unix.Syscall6(unix.SYS_GETATTRLIST, //nolint:staticcheck // x/sys has no getattrlist wrapper; no cgo
+			uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&al)),
 			uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), unix.FSOPT_NOFOLLOW|unix.FSOPT_PACK_INVAL_ATTRS, 0)
 	}
 	if errno != 0 {
