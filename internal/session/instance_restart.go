@@ -399,6 +399,7 @@ func (i *Instance) killInternal(sync bool) error {
 	}
 	i.Status = StatusStopped
 	i.stopRevision++
+	i.bumpAckRevisionLocked() // an observed row decided before the stop must not publish over it
 	// A deliberate stop releases any auth hold: the session's whole runtime state
 	// is being discarded, and the next start is by definition a user act — the
 	// same intent the hold is waiting for. Without this, a session that showed a

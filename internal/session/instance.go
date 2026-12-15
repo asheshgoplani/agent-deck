@@ -783,6 +783,7 @@ type Instance struct {
 	hookPriorWaitingAt          time.Time   // The turn a restart or exit record replaced (HookStatus.PriorWaitingAt)
 	acknowledgedAt              time.Time   // When the user last marked this session seen (from SQLite on load)
 	acknowledgedAtExact         bool        // acknowledgedAt is a visit in this process (ns), not one read back (ms)
+	visitMu                     sync.Mutex  // Guards acknowledgedAt(Exact), not mu: a visit publishes its time inside its mark write (noteVisit). A leaf lock
 	linkedClaudeSessionID       string      // Last Claude id confirmClaudeSessionLink wrote a session_links row for
 	skipRecoveryTurn            bool        // SkipConductorRecoveryTurn: the next spawn sends no recovery turn
 	restartReason               string      // SetRestartReason: why the next restart happens, for its resume note
@@ -2759,9 +2760,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			i.hookLastUpdate = hs.UpdatedAt
 			i.hookReceivedAt, i.hookPriorWaitingAt = hs.ReceivedAt, hs.PriorWaitingAt
 			i.hookSessionID = hs.SessionID
-			if i.tmuxSession != nil {
-				i.tmuxSession.BumpAckGeneration() // a new hook record: see UpdateHookStatus
-			}
+			i.bumpAckRevisionLocked() // a new hook record: see UpdateHookStatus
 			// #1846: a disk-read hook sample is activity evidence too.
 			// Flushed by this function's persistLastActivity defer.
 			i.noteAgentActivityLocked(hs.UpdatedAt)
@@ -2777,8 +2776,9 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			// always resets, as UpdateHookStatus treats it. A restart is
 			// not a turn: only the turn it replaced counts (HookTurnUnseen).
 			needsAnswer := hs.Event == "PermissionRequest" || hs.Event == "Notification"
+			visit, exact := i.lastVisit()
 			if i.tmuxSession != nil && (hs.Status == "running" ||
-				(hs.Status == "waiting" && (needsAnswer || HookTurnUnseen(hs, i.acknowledgedAt, i.acknowledgedAtExact)))) {
+				(hs.Status == "waiting" && (needsAnswer || HookTurnUnseen(hs, visit, exact)))) {
 				i.tmuxSession.ResetAcknowledged()
 			}
 		}
@@ -2881,8 +2881,8 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 				// older than the user's last visit was already seen, unless
 				// it was marked unread since (another TUI, the CLI or web
 				// clears the mark without this instance's visit time).
-				if i.tmuxSession != nil && i.tmuxSession.IsAcknowledged() &&
-					HookPredatesVisit(i.hookLastUpdate, time.Time{}, i.acknowledgedAt) {
+				if visit, _ := i.lastVisit(); i.tmuxSession != nil && i.tmuxSession.IsAcknowledged() &&
+					HookPredatesVisit(i.hookLastUpdate, time.Time{}, visit) {
 					i.Status = StatusIdle
 				} else {
 					if i.tmuxSession != nil {
@@ -3845,7 +3845,7 @@ func HookTurnUnseen(hs *HookStatus, visit time.Time, exact bool) bool {
 // mark is cleared: every pass reads the record again, and a repeat reset
 // would move waiting_since to now each time. Caller holds i.mu.
 func (i *Instance) keepCarriedTurnUnseenLocked() {
-	if i.tmuxSession != nil && i.tmuxSession.IsAcknowledged() && i.hookSeenMarkHidesTurnLocked(i.acknowledgedAt, i.acknowledgedAtExact) {
+	if i.tmuxSession != nil && i.tmuxSession.IsAcknowledged() && i.hookSeenMarkHidesTurnLocked(i.lastVisit()) {
 		i.tmuxSession.ResetAcknowledged()
 	}
 }
@@ -3882,15 +3882,28 @@ func (i *Instance) hookSeenMarkHidesTurnLocked(visit time.Time, exact bool) bool
 }
 
 // visitMissesTurnLocked reports whether the hook record held here shows a
-// turn newer than the latest visit: a waiting turn its seen mark would hide
-// (seenMarkHidesTurn), or a running turn that started after it. Caller holds
-// i.mu.
-func (i *Instance) visitMissesTurnLocked() bool {
-	if i.hookStatus == "running" {
-		return !i.acknowledgedAt.IsZero() &&
-			!hookPredatesVisitAt(i.hookLastUpdate, i.hookReceivedAt, i.acknowledgedAt, i.acknowledgedAtExact)
+// turn newer than the latest visit once a visit at at (exact: see
+// hookPredatesVisitAt) is noted (noteVisit): a waiting turn its seen
+// mark would hide (seenMarkHidesTurn), or a running turn that started after
+// it. Caller holds i.mu.
+func (i *Instance) visitMissesTurnLocked(at time.Time, exact bool) bool {
+	if last, lastExact := i.lastVisit(); !at.After(last) {
+		at, exact = last, lastExact
 	}
-	return i.hookSeenMarkHidesTurnLocked(i.acknowledgedAt, i.acknowledgedAtExact)
+	if i.hookStatus == "running" {
+		return !at.IsZero() && !hookPredatesVisitAt(i.hookLastUpdate, i.hookReceivedAt, at, exact)
+	}
+	return i.hookSeenMarkHidesTurnLocked(at, exact)
+}
+
+// bumpAckRevisionLocked records an input to the seen mark held in this
+// instance (a hook record, a stop, a spawn seed): a mark or an observed row
+// decided before it decides again (markSeen, ApplyObservedStatusAt). Caller
+// holds i.mu.
+func (i *Instance) bumpAckRevisionLocked() {
+	if i.tmuxSession != nil {
+		i.tmuxSession.BumpAckGeneration()
+	}
 }
 
 // HookPredatesVisit reports whether a hook event happened before the user's
@@ -3929,23 +3942,28 @@ func (i *Instance) HermesGatewayDown() bool {
 // AcknowledgedAt returns when the user last marked this session seen, as
 // loaded from storage, or zero when unknown.
 func (i *Instance) AcknowledgedAt() time.Time {
-	i.mu.RLock()
-	defer i.mu.RUnlock()
-	return i.acknowledgedAt
+	at, _ := i.lastVisit()
+	return at
 }
 
 // AcknowledgedVisit returns AcknowledgedAt and, read under the same lock,
 // whether it is a visit made in this process (nanoseconds) rather than one
 // read from state.db or another host (milliseconds). See hookPredatesVisitAt.
 func (i *Instance) AcknowledgedVisit() (at time.Time, exact bool) {
-	i.mu.RLock()
-	defer i.mu.RUnlock()
+	return i.lastVisit()
+}
+
+// lastVisit is AcknowledgedVisit. It takes only visitMu, so callers may
+// hold mu.
+func (i *Instance) lastVisit() (time.Time, bool) {
+	i.visitMu.Lock()
+	defer i.visitMu.Unlock()
 	return i.acknowledgedAt, i.acknowledgedAtExact
 }
 
 // ClearAcknowledgedAt drops the visit time once the session is marked unread.
 func (i *Instance) ClearAcknowledgedAt() {
-	i.mu.Lock()
-	defer i.mu.Unlock()
+	i.visitMu.Lock()
+	defer i.visitMu.Unlock()
 	i.acknowledgedAt, i.acknowledgedAtExact = time.Time{}, false
 }

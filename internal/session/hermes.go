@@ -167,6 +167,7 @@ func (i *Instance) seedHermesHookGeneration(status string, pending bool) (string
 	// The same second/receipt pair the watcher reads back from the file.
 	i.hookLastUpdate = time.Unix(seed.Timestamp, 0)
 	i.hookReceivedAt, i.hookPriorWaitingAt = receivedAtFromNS(seed.ReceivedAtNS), receivedAtFromNS(seed.PriorWaitingNS)
+	i.bumpAckRevisionLocked() // a new hook record, as UpdateHookStatus records one
 	// The watcher's feed of this seed is no new event: order the turn it
 	// carries here, as UpdateHookStatus does for a restart record.
 	i.keepCarriedTurnUnseenLocked()

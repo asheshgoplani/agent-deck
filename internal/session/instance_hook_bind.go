@@ -154,9 +154,7 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	i.setCodexGenerationEvidence(status)
 	// A hook record is an input to the seen mark: a visit or an observed row
 	// that decided before it decides again (ApplyObservedStatusAt, markSeen).
-	if i.tmuxSession != nil {
-		i.tmuxSession.BumpAckGeneration()
-	}
+	i.bumpAckRevisionLocked()
 
 	// Permission-type events are always attention-needed, even if the user
 	// previously acknowledged this session. A mid-task permission block is new
@@ -189,8 +187,9 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	firstTurn := prevHookStatus == "" ||
 		(isNewEvent && (IsRestartHook(prevHookEvent) || IsRestartHook(status.Event))) ||
 		(!status.PriorWaitingAt.IsZero() && !status.PriorWaitingAt.Equal(prevHookPriorWaitingAt))
+	visit, exact := i.lastVisit()
 	if firstTurn && status.Status == "waiting" && i.tmuxSession != nil &&
-		seenMarkHidesTurn(status, i.acknowledgedAt, i.acknowledgedAtExact) {
+		seenMarkHidesTurn(status, visit, exact) {
 		defer func() {
 			if !rejected {
 				i.tmuxSession.ResetAcknowledged()
