@@ -16,6 +16,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/childenv"
 	"github.com/asheshgoplani/agent-deck/internal/orders"
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -495,6 +496,13 @@ func runOrdersInstall(stdout io.Writer, args []string, install bool) error {
 	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Fprintln(stdout, "Usage: agent-deck orders install|uninstall")
 		return nil
+	}
+	what := "orders install"
+	if !install {
+		what = "orders uninstall"
+	}
+	if err := agentpaths.DefaultDeckOnly(what); err != nil {
+		return err
 	}
 	if !install {
 		if err := session.UninstallOrdersDaemon(); err != nil {

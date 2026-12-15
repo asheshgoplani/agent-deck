@@ -10,6 +10,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/update"
 )
 
@@ -58,12 +59,22 @@ var (
 // timer that reads another, updates-on config.toml at this one
 // (PlanUpdateTimerRepoint). A skip is reported in the result, never as an
 // error.
+//
+// Under AGENT_DECK_HOME it does nothing: the timer and the services the
+// heal repoints belong to the default deck (agentpaths.DefaultDeckOnly).
 func AutoEnsureUpdateTimer(log *slog.Logger) (update.TimerEnsureResult, error) {
-	settings := updateTimerSettings()
-	off := settings.AutomaticUpdatesOff()
 	skip := func(reason string) (update.TimerEnsureResult, error) {
 		return update.TimerEnsureResult{Action: update.TimerActionSkipped, Reason: reason}, nil
 	}
+	if err := agentpaths.DefaultDeckOnly("the update timer heal"); err != nil {
+		if log == nil {
+			log = logging.ForComponent(logging.CompUpdate)
+		}
+		log.Debug("update_timer_heal_skipped_custom_home", slog.String("reason", err.Error()))
+		return skip(err.Error())
+	}
+	settings := updateTimerSettings()
+	off := settings.AutomaticUpdatesOff()
 	if !settings.GetManageTimer() {
 		if off != "" {
 			return skip(off)

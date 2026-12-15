@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/xml"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/unitenv"
 )
 
@@ -86,6 +88,12 @@ type serviceHeal struct {
 // Read-only, like PlanRepointWhenOff: it asks the init system only when a
 // file needs the rewrite.
 func WithServiceHealWhenOff(c TimerConfig, r Runner, p TimerEnsurePlan, services []ServiceFile) TimerEnsurePlan {
+	// The services are the default deck's: a deck run with AGENT_DECK_HOME
+	// never repoints or restarts them.
+	if err := agentpaths.DefaultDeckOnly("the background service heal"); err != nil {
+		updateLog.Debug("service_heal_skipped_custom_home", slog.String("reason", err.Error()))
+		return p
+	}
 	if r == nil || c.configHomeErr() != nil || (c.GOOS != "linux" && c.GOOS != "darwin") {
 		return p
 	}

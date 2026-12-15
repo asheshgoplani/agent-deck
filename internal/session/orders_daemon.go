@@ -5,8 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/platform"
 )
 
@@ -94,10 +94,15 @@ func GenerateSystemdOrdersService() (string, error) {
 		return "", err
 	}
 	agentDeck := ordersAgentDeckPath()
-	unit := strings.ReplaceAll(systemdOrdersServiceTemplate, "__AGENT_DECK__", agentDeck)
-	unit = strings.ReplaceAll(unit, "__SOURCE__", OrdersTickSource)
-	unit = strings.ReplaceAll(unit, "__HOME__", home)
-	unit = strings.ReplaceAll(unit, "__PATH__", buildDaemonPath(FindAgentDeck()))
+	unit, err := renderServiceTemplate(systemdOrdersServiceTemplate, "the standing-orders timer",
+		serviceField{"__AGENT_DECK__", agentDeck, systemdExecArg},
+		serviceField{"__SOURCE__", OrdersTickSource, serviceRaw},
+		serviceField{"__HOME__", home, systemdPathValue},
+		serviceField{"__PATH__", buildDaemonPath(FindAgentDeck()), systemdQuoted},
+	)
+	if err != nil {
+		return "", err
+	}
 	return withServiceConfigHome(unit, false, "the standing-orders timer")
 }
 
@@ -110,11 +115,16 @@ func GenerateOrdersLaunchdPlist() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	plist := strings.ReplaceAll(ordersLaunchdTemplate, "__LABEL__", ordersLaunchdLabel)
-	plist = strings.ReplaceAll(plist, "__AGENT_DECK__", ordersAgentDeckPath())
-	plist = strings.ReplaceAll(plist, "__SOURCE__", OrdersTickSource)
-	plist = strings.ReplaceAll(plist, "__HOME__", home)
-	plist = strings.ReplaceAll(plist, "__PATH__", buildDaemonPath(FindAgentDeck()))
+	plist, err := renderServiceTemplate(ordersLaunchdTemplate, "the standing-orders timer",
+		serviceField{"__LABEL__", ordersLaunchdLabel, plistText},
+		serviceField{"__AGENT_DECK__", ordersAgentDeckPath(), plistText},
+		serviceField{"__SOURCE__", OrdersTickSource, plistText},
+		serviceField{"__HOME__", home, plistText},
+		serviceField{"__PATH__", buildDaemonPath(FindAgentDeck()), plistText},
+	)
+	if err != nil {
+		return "", err
+	}
 	return withServiceConfigHome(plist, true, "the standing-orders timer")
 }
 
@@ -131,6 +141,9 @@ func ordersLaunchdPath() (string, error) {
 // returns the timer/plist path. Without a systemd user session nothing is
 // written and the error says how to run the tick from cron instead.
 func InstallOrdersDaemon() (string, error) {
+	if err := agentpaths.DefaultDeckOnly("the standing-orders timer install"); err != nil {
+		return "", err
+	}
 	switch platform.Detect() {
 	case platform.PlatformMacOS:
 		return installOrdersLaunchd()
@@ -195,6 +208,9 @@ func installOrdersLaunchd() (string, error) {
 // UninstallOrdersDaemon stops and removes the host's standing-orders timer.
 // A timer that is not installed is not an error.
 func UninstallOrdersDaemon() error {
+	if err := agentpaths.DefaultDeckOnly("the standing-orders timer removal"); err != nil {
+		return err
+	}
 	switch platform.Detect() {
 	case platform.PlatformMacOS:
 		path, err := ordersLaunchdPath()

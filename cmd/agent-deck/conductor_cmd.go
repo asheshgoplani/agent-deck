@@ -16,6 +16,7 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
@@ -110,6 +111,18 @@ func handleConductor(profile string, args []string) {
 		fmt.Fprintf(os.Stderr, "Unknown conductor command: %s\n", args[0])
 		fmt.Fprintln(os.Stderr)
 		printConductorHelp()
+		exitCLI(1)
+	}
+}
+
+// exitUnlessDefaultDeck refuses a conductor command that installs, repoints
+// or removes the host's conductor services (bridge, heartbeat, notifier and
+// standing-orders units have one fixed name or label per user and serve the
+// default deck) while AGENT_DECK_HOME is set: it prints why and exits 1
+// before anything is written.
+func exitUnlessDefaultDeck(what string) {
+	if err := agentpaths.DefaultDeckOnly(what); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
 	}
 }
@@ -289,6 +302,7 @@ func handleConductorSetup(profile string, args []string) {
 	name, extras, err := parseConductorSetupArgs(fs, args)
 	exitOnFlagError(err)
 	exitOnEnvFlagError(fs, envFlags)
+	exitUnlessDefaultDeck("conductor setup")
 
 	if name == "" {
 		fmt.Fprintln(os.Stderr, "Error: conductor name is required")
@@ -909,6 +923,7 @@ func handleConductorTeardown(_ string, args []string) {
 	if err := parseCLIFlags(fs, normalizeArgs(fs, flagArgs)); err != nil {
 		exitCLI(1)
 	}
+	exitUnlessDefaultDeck("conductor teardown")
 
 	if !*allConductors && name == "" {
 		fmt.Fprintln(os.Stderr, "Error: conductor name or --all is required")
@@ -1845,6 +1860,7 @@ func handleConductorMigrateDir(_ string, args []string) {
 	if err := parseCLIFlags(fs, normalizeArgs(fs, flagArgs)); err != nil {
 		exitCLI(1)
 	}
+	exitUnlessDefaultDeck("conductor migrate-dir")
 	if strings.TrimSpace(target) == "" {
 		fmt.Fprintln(os.Stderr, "Error: migrate-dir requires a target path")
 		fmt.Fprintln(os.Stderr)

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/platform"
 	"github.com/asheshgoplani/agent-deck/internal/unitenv"
 )
@@ -1394,13 +1395,17 @@ func GenerateHeartbeatPlist(name string, intervalMinutes int) (string, error) {
 		return "", err
 	}
 
-	plist := strings.ReplaceAll(conductorHeartbeatPlistTemplate, "__LABEL__", label)
-	plist = strings.ReplaceAll(plist, "__SCRIPT_PATH__", scriptPath)
-	plist = strings.ReplaceAll(plist, "__LOG_PATH__", logPath)
-	plist = strings.ReplaceAll(plist, "__HOME__", homeDir)
-	plist = strings.ReplaceAll(plist, "__INTERVAL__", fmt.Sprintf("%d", intervalSeconds))
-	plist = strings.ReplaceAll(plist, "__PATH__", buildDaemonPath(agentDeckPath))
-
+	plist, err := renderServiceTemplate(conductorHeartbeatPlistTemplate, "the conductor heartbeat",
+		serviceField{"__LABEL__", label, plistText},
+		serviceField{"__SCRIPT_PATH__", scriptPath, plistText},
+		serviceField{"__LOG_PATH__", logPath, plistText},
+		serviceField{"__HOME__", homeDir, plistText},
+		serviceField{"__INTERVAL__", fmt.Sprintf("%d", intervalSeconds), plistText},
+		serviceField{"__PATH__", buildDaemonPath(agentDeckPath), plistText},
+	)
+	if err != nil {
+		return "", err
+	}
 	return withServiceConfigHome(plist, true, "the conductor heartbeat")
 }
 
@@ -1419,7 +1424,13 @@ func withServiceConfigHome(content string, launchd bool, what string) (string, e
 	if launchd {
 		entry = unitenv.LaunchdConfigHomeEntry(configHome)
 	}
-	return strings.Replace(content, "__CONFIG_HOME_ENV__", entry, 1), nil
+	// The placeholder follows every substituted value in each template, so
+	// the last occurrence is it even if a value happens to spell it.
+	i := strings.LastIndex(content, "__CONFIG_HOME_ENV__")
+	if i < 0 {
+		return content, nil
+	}
+	return content[:i] + entry + content[i+len("__CONFIG_HOME_ENV__"):], nil
 }
 
 // HeartbeatPlistPath returns the path where a conductor's heartbeat plist should be installed
@@ -2378,19 +2389,18 @@ func GenerateLaunchdPlist() (string, error) {
 		return "", err
 	}
 
-	plist := strings.ReplaceAll(conductorPlistTemplate, "__PYTHON3__", python3Path)
-	plist = strings.ReplaceAll(plist, "__BRIDGE_PATH__", bridgePath)
-	plist = strings.ReplaceAll(plist, "__LOG_PATH__", logPath)
-	plist = strings.ReplaceAll(plist, "__HOME__", homeDir)
-	plist = strings.ReplaceAll(plist, "__XDG_DATA_HOME__", unitenv.XMLText(dataBase))
-	plist = strings.ReplaceAll(plist, "__CONDUCTOR_DIR__", unitenv.XMLText(condDir))
-	agentDeckPath := FindAgentDeck()
-	plist = strings.ReplaceAll(plist, "__PATH__", buildDaemonPath(agentDeckPath))
-	// Last, so no other value can change the one the bridge reads its
-	// config.toml from.
-	plist = strings.ReplaceAll(plist, "__XDG_CONFIG_HOME__", unitenv.XMLText(configBase))
-
-	return plist, nil
+	// One pass (renderServiceTemplate), so no other value can change the
+	// one the bridge reads its config.toml from.
+	return renderServiceTemplate(conductorPlistTemplate, "the conductor bridge",
+		serviceField{"__PYTHON3__", python3Path, plistText},
+		serviceField{"__BRIDGE_PATH__", bridgePath, plistText},
+		serviceField{"__LOG_PATH__", logPath, plistText},
+		serviceField{"__HOME__", homeDir, plistText},
+		serviceField{"__XDG_DATA_HOME__", dataBase, plistText},
+		serviceField{"__CONDUCTOR_DIR__", condDir, plistText},
+		serviceField{"__PATH__", buildDaemonPath(FindAgentDeck()), plistText},
+		serviceField{"__XDG_CONFIG_HOME__", configBase, plistText},
+	)
 }
 
 // LaunchdPlistPath returns the path where the plist should be installed
@@ -2772,14 +2782,14 @@ func GenerateSystemdBridgeService() (string, error) {
 		unitenv.SystemdLine(unitenv.ConfigHomeEnv, configBase) +
 		strings.TrimSuffix(unitenv.SystemdLine("AGENT_DECK_CONDUCTOR_DIR", condDir), "\n")
 
-	unit := strings.ReplaceAll(systemdBridgeServiceTemplate, "__PYTHON3__", python3Path)
-	unit = strings.ReplaceAll(unit, "__BRIDGE_PATH__", bridgePath)
-	unit = strings.ReplaceAll(unit, "__LOG_PATH__", logPath)
-	unit = strings.ReplaceAll(unit, "__HOME__", homeDir)
-	unit = strings.ReplaceAll(unit, "__XDG_ENV__", xdgEnv)
-	agentDeckPath := FindAgentDeck()
-	unit = strings.ReplaceAll(unit, "__PATH__", buildDaemonPath(agentDeckPath))
-	return unit, nil
+	return renderServiceTemplate(systemdBridgeServiceTemplate, "the conductor bridge",
+		serviceField{"__PYTHON3__", python3Path, systemdExecArg},
+		serviceField{"__BRIDGE_PATH__", bridgePath, systemdExecArg},
+		serviceField{"__LOG_PATH__", logPath, systemdPathValue},
+		serviceField{"__HOME__", homeDir, systemdPathValue},
+		serviceField{"__XDG_ENV__", xdgEnv, serviceRaw},
+		serviceField{"__PATH__", buildDaemonPath(FindAgentDeck()), systemdQuoted},
+	)
 }
 
 // GenerateTransitionNotifierLaunchdPlist returns a launchd plist for the transition notifier daemon.
@@ -2798,10 +2808,15 @@ func GenerateTransitionNotifierLaunchdPlist() (string, error) {
 		return "", fmt.Errorf("transition notifier log path: %w", err)
 	}
 
-	plist := strings.ReplaceAll(transitionNotifierPlistTemplate, "__AGENT_DECK__", execPath)
-	plist = strings.ReplaceAll(plist, "__LOG_PATH__", logPath)
-	plist = strings.ReplaceAll(plist, "__HOME__", homeDir)
-	plist = strings.ReplaceAll(plist, "__PATH__", buildDaemonPath(agentDeckPath))
+	plist, err := renderServiceTemplate(transitionNotifierPlistTemplate, "the notify daemon",
+		serviceField{"__AGENT_DECK__", execPath, plistText},
+		serviceField{"__LOG_PATH__", logPath, plistText},
+		serviceField{"__HOME__", homeDir, plistText},
+		serviceField{"__PATH__", buildDaemonPath(agentDeckPath), plistText},
+	)
+	if err != nil {
+		return "", err
+	}
 	return withServiceConfigHome(plist, true, "the notify daemon")
 }
 
@@ -2830,10 +2845,15 @@ func GenerateSystemdTransitionNotifierService() (string, error) {
 		return "", fmt.Errorf("transition notifier log path: %w", err)
 	}
 
-	unit := strings.ReplaceAll(systemdTransitionNotifierServiceTemplate, "__AGENT_DECK__", execPath)
-	unit = strings.ReplaceAll(unit, "__LOG_PATH__", logPath)
-	unit = strings.ReplaceAll(unit, "__HOME__", homeDir)
-	unit = strings.ReplaceAll(unit, "__PATH__", buildDaemonPath(agentDeckPath))
+	unit, err := renderServiceTemplate(systemdTransitionNotifierServiceTemplate, "the notify daemon",
+		serviceField{"__AGENT_DECK__", execPath, systemdExecArg},
+		serviceField{"__LOG_PATH__", logPath, systemdPathValue},
+		serviceField{"__HOME__", homeDir, systemdPathValue},
+		serviceField{"__PATH__", buildDaemonPath(agentDeckPath), systemdQuoted},
+	)
+	if err != nil {
+		return "", err
+	}
 	return withServiceConfigHome(unit, false, "the notify daemon")
 }
 
@@ -2856,11 +2876,15 @@ func GenerateSystemdHeartbeatService(name string) (string, error) {
 		return "", err
 	}
 	scriptPath := filepath.Join(dir, "heartbeat.sh")
-	unit := strings.ReplaceAll(systemdHeartbeatServiceTemplate, "__NAME__", name)
-	unit = strings.ReplaceAll(unit, "__SCRIPT_PATH__", scriptPath)
-	unit = strings.ReplaceAll(unit, "__HOME__", homeDir)
-	agentDeckPath := FindAgentDeck()
-	unit = strings.ReplaceAll(unit, "__PATH__", buildDaemonPath(agentDeckPath))
+	unit, err := renderServiceTemplate(systemdHeartbeatServiceTemplate, "the conductor heartbeat",
+		serviceField{"__NAME__", name, serviceRaw},
+		serviceField{"__SCRIPT_PATH__", scriptPath, systemdExecArg},
+		serviceField{"__HOME__", homeDir, systemdPathValue},
+		serviceField{"__PATH__", buildDaemonPath(FindAgentDeck()), systemdQuoted},
+	)
+	if err != nil {
+		return "", err
+	}
 	return withServiceConfigHome(unit, false, "the conductor heartbeat")
 }
 
@@ -2893,6 +2917,9 @@ func systemdUserAvailable() bool {
 // macOS: launchd plist; Linux: systemd user service.
 // Returns the unit/plist file path on success.
 func InstallBridgeDaemon() (string, error) {
+	if err := agentpaths.DefaultDeckOnly("the conductor bridge daemon install"); err != nil {
+		return "", err
+	}
 	plat := platform.Detect()
 	switch plat {
 	case platform.PlatformMacOS:
@@ -2971,6 +2998,9 @@ func installBridgeDaemonSystemd() (string, error) {
 
 // InstallTransitionNotifierDaemon installs and starts the transition notifier daemon.
 func InstallTransitionNotifierDaemon() (string, error) {
+	if err := agentpaths.DefaultDeckOnly("the notify daemon install"); err != nil {
+		return "", err
+	}
 	plat := platform.Detect()
 	switch plat {
 	case platform.PlatformMacOS:
@@ -3090,6 +3120,9 @@ func installTransitionNotifierSystemd() (string, error) {
 
 // UninstallBridgeDaemon stops and removes the bridge daemon.
 func UninstallBridgeDaemon() error {
+	if err := agentpaths.DefaultDeckOnly("the conductor bridge daemon removal"); err != nil {
+		return err
+	}
 	plat := platform.Detect()
 	switch plat {
 	case platform.PlatformMacOS:
@@ -3131,6 +3164,9 @@ func uninstallBridgeDaemonSystemd() error {
 
 // UninstallTransitionNotifierDaemon stops and removes the transition notifier daemon.
 func UninstallTransitionNotifierDaemon() error {
+	if err := agentpaths.DefaultDeckOnly("the notify daemon removal"); err != nil {
+		return err
+	}
 	plat := platform.Detect()
 	switch plat {
 	case platform.PlatformMacOS:
@@ -3261,6 +3297,9 @@ func TransitionNotifierDaemonHint() string {
 // InstallHeartbeatDaemon installs and starts the heartbeat timer for a conductor.
 // macOS: launchd plist; Linux: systemd timer/service pair.
 func InstallHeartbeatDaemon(name, profile string, intervalMinutes int) error {
+	if err := agentpaths.DefaultDeckOnly("the conductor heartbeat install"); err != nil {
+		return err
+	}
 	plat := platform.Detect()
 	switch plat {
 	case platform.PlatformMacOS:
@@ -3339,6 +3378,9 @@ func installHeartbeatDaemonSystemd(name string, intervalMinutes int) error {
 
 // UninstallHeartbeatDaemon stops and removes the heartbeat timer for a conductor.
 func UninstallHeartbeatDaemon(name string) error {
+	if err := agentpaths.DefaultDeckOnly("the conductor heartbeat removal"); err != nil {
+		return err
+	}
 	plat := platform.Detect()
 	var err error
 	switch plat {

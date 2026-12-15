@@ -532,6 +532,12 @@ func drainPendingLaunchAgents(log *slog.Logger) error {
 	if runtime.GOOS != "darwin" || !update.HasPendingRebootstrap() {
 		return nil
 	}
+	// The pending agents are the default deck's services: a deck run with
+	// AGENT_DECK_HOME leaves them for the default deck's next run.
+	if err := agentpaths.DefaultDeckOnly("launch agent re-registration"); err != nil {
+		log.Debug("unattended_pending_drain_skipped_custom_home", slog.String("reason", err.Error()))
+		return nil
+	}
 	return drainPendingLaunchAgentsUnlessSweeping(log, session.RemoteSweepInProgress)
 }
 
@@ -715,6 +721,27 @@ type timerEnsureJSON struct {
 
 func runTimerCommandOpts(cfg update.TimerConfig, r update.Runner, action string, opts timerCommandOptions, out io.Writer) int {
 	log := updateCLILog.With(slog.String("action", action), slog.Bool("dry_run", opts.DryRun))
+	if action != "status" {
+		// The update timer is the default deck's: from a deck run with
+		// AGENT_DECK_HOME, --install-timer and --uninstall-timer refuse and
+		// the automatic --ensure-timer is a skip.
+		if refusal := agentpaths.DefaultDeckOnly("the update timer"); refusal != nil {
+			log.Debug("timer_command_skipped_custom_home", slog.String("reason", refusal.Error()))
+			if action == "ensure" {
+				res := update.TimerEnsureResult{Action: update.TimerActionSkipped, Reason: refusal.Error()}
+				if opts.JSON {
+					if err := writeIndentedJSON(out, timerEnsureJSON{TimerEnsureResult: res}); err != nil {
+						return 1
+					}
+					return 0
+				}
+				fmt.Fprintln(out, res.Line())
+				return 0
+			}
+			fmt.Fprintf(out, "Error: %v\n", refusal)
+			return 1
+		}
+	}
 	switch action {
 	case "status":
 		st := update.QueryTimerStatus(cfg, r)
