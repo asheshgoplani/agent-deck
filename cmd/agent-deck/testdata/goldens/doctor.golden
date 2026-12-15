@@ -1,6 +1,7 @@
 Runtime health
   Budgets: status pass <250 ms; descriptors <512 + 16 per session; tmux calls <=2 per session; remote poll <2000 ms
   runtime health unknown: no samples
+Home: default (XDG dirs / ~/.agent-deck; AGENT_DECK_HOME not set)
 Profile store: <SANDBOX_HOME>/.local/share/agent-deck (xdg, reason=xdg_only)
   legacy <SANDBOX_HOME>/.agent-deck: no profiles
   xdg    <SANDBOX_HOME>/.local/share/agent-deck: 6 sessions (goldens=6) [active]
