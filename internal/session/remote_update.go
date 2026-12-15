@@ -263,6 +263,21 @@ func RemoteSweepInProgress() (RemoteSweep, bool) {
 	return liveSweep(loadRemoteVersionCache().Sweep)
 }
 
+// DefaultDeckRemoteSweepInProgress is RemoteSweepInProgress for the default
+// deck's sweep record, whether or not AGENT_DECK_HOME is set: the launchd
+// pending drain guards the default deck's web service (whose child runs that
+// deck's sweeps), so a drain run from a custom deck must read that deck's
+// record, not its own. Without an override it equals RemoteSweepInProgress.
+func DefaultDeckRemoteSweepInProgress() (RemoteSweep, bool) {
+	dir, err := agentpaths.DefaultDeckCacheDir()
+	if err != nil {
+		return RemoteSweep{}, false
+	}
+	remoteVersionCacheMu.Lock()
+	defer remoteVersionCacheMu.Unlock()
+	return liveSweep(loadRemoteVersionCacheAt(filepath.Join(dir, remoteVersionCacheFile)).Sweep)
+}
+
 func liveSweep(m *remoteSweepMarker) (RemoteSweep, bool) {
 	if m == nil || m.PID <= 0 || time.Since(m.StartedAt) > remoteSweepStale || !sweepProcessAlive(m.PID) {
 		return RemoteSweep{}, false
@@ -285,11 +300,15 @@ func remoteVersionCachePath() (string, error) {
 }
 
 func loadRemoteVersionCache() remoteVersionCache {
-	var cache remoteVersionCache
 	path, err := remoteVersionCachePath()
 	if err != nil {
-		return cache
+		return remoteVersionCache{}
 	}
+	return loadRemoteVersionCacheAt(path)
+}
+
+func loadRemoteVersionCacheAt(path string) remoteVersionCache {
+	var cache remoteVersionCache
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return cache

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/update"
@@ -88,5 +90,46 @@ func TestAgentDeckHome_DrainFindsDefaultDeckPendingMarker(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(custom, update.PendingRebootstrapFileName)); err == nil {
 		t.Fatalf("a pending marker appeared inside the custom home %s", custom)
+	}
+}
+
+// Round-3 review (Fable 4): the pending marker is the default deck's, and
+// so is the web service whose sweep child the drain guard protects. A drain
+// run from a custom AGENT_DECK_HOME must see a sweep recorded in the default
+// deck's cache and defer, not read the custom home's (empty) sweep record
+// and boot that service out mid-sweep.
+func TestAgentDeckHome_DrainDefersForDefaultDeckSweep(t *testing.T) {
+	defaultCache := isolateDeckDirs(t)
+	if err := os.MkdirAll(defaultCache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := `{"labels":["com.agentdeck.web"],"updated_at":"2026-12-15T10:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(defaultCache, update.PendingRebootstrapFileName), []byte(marker), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sweep := fmt.Sprintf(`{"remotes":{},"sweep":{"pid":%d,"started_at":%q,"remotes":["box"]}}`, os.Getpid(), time.Now().UTC().Format(time.RFC3339))
+	if err := os.WriteFile(filepath.Join(defaultCache, "remote-versions.json"), []byte(sweep), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(agentpaths.HomeEnv, t.TempDir())
+
+	called := false
+	orig := drainPendingRebootstrapSeam
+	drainPendingRebootstrapSeam = func(update.RebootstrapOptions) (update.RebootstrapResult, error) {
+		called = true
+		return update.RebootstrapResult{}, nil
+	}
+	t.Cleanup(func() { drainPendingRebootstrapSeam = orig })
+
+	out := captureStdout(t, func() {
+		if err := drainPendingLaunchAgentsOn("darwin", slog.Default()); err != nil {
+			t.Errorf("drainPendingLaunchAgentsOn: %v", err)
+		}
+	})
+	if called {
+		t.Fatalf("drained the default deck's launch agents during its running sweep (output %q)", out)
+	}
+	if !strings.Contains(out, "deferred") {
+		t.Fatalf("output does not report the deferral: %q", out)
 	}
 }

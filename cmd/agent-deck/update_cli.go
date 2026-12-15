@@ -543,7 +543,9 @@ func drainPendingLaunchAgentsOn(goos string, log *slog.Logger) error {
 	if goos != "darwin" || !update.HasPendingRebootstrap() {
 		return nil
 	}
-	return drainPendingLaunchAgentsUnlessSweeping(log, session.RemoteSweepInProgress)
+	// The sweep record is read from the default deck too: the guard protects
+	// that deck's web service, whatever deck runs the drain.
+	return drainPendingLaunchAgentsUnlessSweeping(log, session.DefaultDeckRemoteSweepInProgress)
 }
 
 // drainPendingLaunchAgentsUnlessSweeping is the GOOS-independent core of
