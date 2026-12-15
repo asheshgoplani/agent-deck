@@ -36,6 +36,26 @@ blocks in a row, then pending records remain queued for another delivery path.
 Any Stop with `stop_hook_active=false` resets the budget. A queue holding only
 info-tier records never blocks; those records wait for the parent's next turn.
 
+## Only the session's own Claude drains its inbox
+
+A headless `claude -p` run inside a session's pane (from a Bash tool call, a
+plugin or a hook) inherits `AGENTDECK_INSTANCE_ID` and fires the same hooks. Its
+UserPromptSubmit and Stop hooks never drain that session's inbox or comms ledger
+([#3617](https://github.com/asheshgoplani/agent-deck/issues/3617)). Only the
+Claude session id that owns the inbox does. That is the id recorded in
+`<hooks dir>/<instance>.drainsid`, or the session's stored `claude_session_id`.
+A hook from any other session id is skipped. It consumes nothing, so the records
+stay queued for the owner. A hook whose Claude session record names
+`entrypoint: "sdk-cli"` (a headless `claude -p`) is skipped even before the
+session has a stored binding.
+
+`/clear` in the session's own Claude starts a new session id. Its SessionStart
+hook (`source: "clear"`, which `claude -p` never sends) hands the inbox to that
+id. SessionStart is asynchronous, so the first prompt after `/clear` can miss one
+drain, but nothing is lost: the same turn's Stop, or the next prompt, delivers
+the records. A `/resume` or a restart that changes the id is picked up as soon
+as the daemon rebinds the session.
+
 ## Upgrade each host and Claude configuration
 
 1. Upgrade the installed Agent Deck binary on the local or remote host. A local

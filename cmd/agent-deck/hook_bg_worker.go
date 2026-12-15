@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -45,28 +46,75 @@ func hookFromClaudeBackgroundWorker() bool {
 // maxBgWorkerAncestorHops processes) and returns the kind recorded in the first
 // ~/.claude/sessions/<pid>.json that carries one.
 func nearestClaudeAncestorKind(pid int) (string, bool) {
+	rec, ok := nearestClaudeAncestorRecord(pid)
+	if !ok || rec.Kind == "" {
+		return "", false
+	}
+	return rec.Kind, true
+}
+
+// claudeSessionRecord is the part of ~/.claude/sessions/<pid>.json read here.
+type claudeSessionRecord struct {
+	Kind       string `json:"kind"`
+	Entrypoint string `json:"entrypoint"`
+}
+
+// nearestClaudeAncestorRecord walks up from pid (at most
+// maxBgWorkerAncestorHops processes) and returns the first
+// ~/.claude/sessions/<pid>.json record found, trimmed. ok is false when none
+// is found or the nearest one does not decode.
+func nearestClaudeAncestorRecord(pid int) (claudeSessionRecord, bool) {
 	claudeDir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
 	if claudeDir == "" {
 		dir, err := sandboxguard.HomeJoin("Claude config dir (~/.claude)", ".claude")
 		if err != nil {
-			return "", false
+			return claudeSessionRecord{}, false
 		}
 		claudeDir = dir
 	}
 	for hop := 0; hop < maxBgWorkerAncestorHops && pid > 1; hop++ {
-		data, err := os.ReadFile(filepath.Join(claudeDir, "sessions", strconv.Itoa(pid)+".json"))
+		data, err := readFileBounded(filepath.Join(claudeDir, "sessions", strconv.Itoa(pid)+".json"), maxClaudeSessionRecordBytes)
 		if err == nil {
-			var rec struct {
-				Kind string `json:"kind"`
+			var rec claudeSessionRecord
+			if json.Unmarshal(data, &rec) != nil {
+				return claudeSessionRecord{}, false
 			}
-			if json.Unmarshal(data, &rec) == nil && strings.TrimSpace(rec.Kind) != "" {
-				return strings.TrimSpace(rec.Kind), true
-			}
-			return "", false
+			rec.Kind, rec.Entrypoint = strings.TrimSpace(rec.Kind), strings.TrimSpace(rec.Entrypoint)
+			return rec, true
 		}
 		pid = parentPIDOf(pid)
 	}
-	return "", false
+	return claudeSessionRecord{}, false
+}
+
+// maxClaudeSessionRecordBytes bounds the read of one Claude session record; a
+// real one is a few hundred bytes.
+const maxClaudeSessionRecordBytes = 64 << 10
+
+// readFileBounded reads at most limit bytes of path; a longer file is an error.
+func readFileBounded(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("reading %s: larger than %d bytes", filepath.Base(path), limit)
+	}
+	return data, nil
+}
+
+// hookFromHeadlessClaude reports whether this hook was fired by a headless
+// `claude -p` (issue #3617): the nearest Claude session record names
+// entrypoint "sdk-cli". The pane's own interactive Claude names "cli". No
+// record (macOS beyond the direct parent, /proc missing) is no evidence.
+func hookFromHeadlessClaude() bool {
+	rec, ok := nearestClaudeAncestorRecord(os.Getppid())
+	return ok && rec.Entrypoint == "sdk-cli"
 }
 
 // scrubClaudeJobDirForCommand removes CLAUDE_JOB_DIR from this process's
@@ -117,6 +165,30 @@ func logBgWorkerHookDropOnce(instanceID, sessionID, event string) {
 		Source:     "hook_payload",
 		Candidate:  sessionID,
 		Reason:     "hook_from_background_worker",
+		HookEvent:  event,
+	})
+	if err := os.MkdirAll(hooksDir, 0o700); err == nil {
+		_ = os.WriteFile(markerPath, []byte(sessionID), 0o600)
+	}
+}
+
+// logForeignInboxDrainRefusedOnce records one session-id lifecycle reject per
+// (instance, foreign session) when a hook is refused the inbox drain (#3617),
+// so a chatty `claude -p` child does not flood the log.
+func logForeignInboxDrainRefusedOnce(instanceID, sessionID string, v session.InboxDrainVerdict, event string) {
+	hooksDir := getHooksDir()
+	markerPath := filepath.Join(hooksDir, filepath.Base(instanceID)+".foreign-drain-refused")
+	if existing, err := readFileBounded(markerPath, maxClaudeSessionRecordBytes); err == nil && strings.TrimSpace(string(existing)) == sessionID {
+		return
+	}
+	_ = session.WriteSessionIDLifecycleEvent(session.SessionIDLifecycleEvent{
+		InstanceID: instanceID,
+		Tool:       "claude",
+		Action:     "reject",
+		Source:     "hook_payload",
+		OldID:      v.Owner,
+		Candidate:  sessionID,
+		Reason:     "inbox_drain_" + v.Reason,
 		HookEvent:  event,
 	})
 	if err := os.MkdirAll(hooksDir, 0o700); err == nil {

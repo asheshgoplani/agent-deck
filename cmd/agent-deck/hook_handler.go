@@ -553,16 +553,47 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	// order or a heartbeat started this turn; the turn's Stop clears it,
 	// unless the Stop is blocked below and the same turn goes on.
 	stopBlocked := false
+	// Issue #3617: a headless `claude -p` run inside this pane inherits
+	// AGENTDECK_INSTANCE_ID. Its prompt and Stop hooks must not drain this
+	// instance's inbox or ledger, nor set or clear its turn origin: only the
+	// session id that owns the inbox may (session.AuthorizeInboxDrain). A
+	// /clear in the pane's own Claude hands the ownership to its new id.
+	inboxOwner := true
+	switch edge := claudeTurnEdge(payload); edge {
+	case "prompt", "stop":
+		v := session.AuthorizeInboxDrain(instanceID, payload.SessionID, hookFromHeadlessClaude)
+		if !v.Allowed {
+			inboxOwner = false
+			logForeignInboxDrainRefusedOnce(instanceID, strings.TrimSpace(payload.SessionID), v, payload.HookEventName)
+		}
+	case "start":
+		// A SessionStart clears the turn origin and may print the fleet
+		// snapshot: only for the owner, or for a /clear in the pane's own
+		// Claude, which hands the inbox to its new id.
+		if payload.Source == "clear" && session.ClaimInboxDrainOnClear(instanceID, payload.SessionID, hookFromHeadlessClaude()) {
+			break
+		}
+		v := session.AuthorizeInboxDrain(instanceID, payload.SessionID, hookFromHeadlessClaude)
+		if !v.Allowed {
+			inboxOwner = false
+			logForeignInboxDrainRefusedOnce(instanceID, strings.TrimSpace(payload.SessionID), v, payload.HookEventName)
+		}
+	}
 	switch claudeTurnEdge(payload) {
 	case "prompt":
+		if !inboxOwner {
+			break
+		}
 		if err := session.RecordTurnOrigin(instanceID, rawString(payload.Prompt)); err != nil {
 			hookHandlerLog.Warn("turn_origin_write_failed", slog.String("error", err.Error()))
 		}
 	case "start":
-		session.ClearTurnOrigin(instanceID)
+		if inboxOwner {
+			session.ClearTurnOrigin(instanceID)
+		}
 	case "stop":
 		defer func() {
-			if !stopBlocked {
+			if inboxOwner && !stopBlocked {
 				session.ClearTurnOrigin(instanceID)
 			}
 		}()
@@ -695,7 +726,7 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	// a wake nudge, a heartbeat or a human started already carries every
 	// pending child record and the model acts with zero tool calls. The
 	// fleet snapshot follows, as a one-line delta emitted only when changed.
-	if ctxEvent := claudeContextEventName(payload.HookEventName); ctxEvent != "" {
+	if ctxEvent := claudeContextEventName(payload.HookEventName); ctxEvent != "" && inboxOwner {
 		isSessionStart := normalizeHookEventKey(payload.HookEventName) == "sessionstart"
 		var parts []string
 		// Fleet snapshot first: it is the slow part (a storage load) and the
@@ -745,7 +776,7 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	// SYNCHRONOUSLY. The install flips the conductor's Stop hook to sync — see
 	// the maintainer note in the PR. Emitting here is harmless under the legacy
 	// async install (Claude ignores stdout) and activates once sync lands.
-	if isStopHookEvent(payload.HookEventName) && stopHookDrainEnabled(getClaudeConfigDirForHooks()) {
+	if isStopHookEvent(payload.HookEventName) && inboxOwner && stopHookDrainEnabled(getClaudeConfigDirForHooks()) {
 		// Comms Ledger canary: the turn that ended confirms what it carried;
 		// urgent ledger records pending block once more. When the ledger does
 		// not block, the inbox's Stop drain runs for what the inbox holds.
