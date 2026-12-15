@@ -819,3 +819,28 @@ func TestIssue3617_NestedClaudeDroppedWhole(t *testing.T) {
 		t.Fatalf("the pane's own Claude must still drain, got:\n%s", out)
 	}
 }
+
+// Review: codex 2. The turn-origin file is read without following a
+// symlink: a link planted at its path cannot turn an attended turn into an
+// "order" turn whose permission prompts are denied.
+func TestIssue3617_SymlinkedTurnOriginIsNotRead(t *testing.T) {
+	setup3617(t)
+	bindStored3617(t, p3617Own)
+	hooks := getHooksDir()
+	if err := os.MkdirAll(hooks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("order:planted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(hooks, p3617Instance+".turn-origin")); err != nil {
+		t.Fatal(err)
+	}
+	if got := session.LoadTurnOrigin(p3617Instance); got != "" {
+		t.Fatalf("a symlinked turn-origin file was read as %q", got)
+	}
+	if out := permission3617(t, p3617Own); strings.Contains(out, `"deny"`) {
+		t.Fatalf("a symlinked turn-origin file denied an attended permission prompt: %q", out)
+	}
+}
