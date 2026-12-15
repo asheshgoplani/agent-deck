@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1030,4 +1032,47 @@ func TestObservedIdleRowWithoutVisitKeepsLiveTurnUnseen(t *testing.T) {
 	inst.acknowledgedAt = time.Now() // a real visit after the turn
 	inst.ApplyObservedStatus(StatusIdle, true)
 	require.True(t, inst.tmuxSession.IsAcknowledged(), "a visit after the turn did not mark it seen")
+}
+
+// waitBlockedOnInstanceLock waits until a goroutine running fn is parked on
+// an RWMutex Lock: with the test holding inst.mu, the instance lock.
+func waitBlockedOnInstanceLock(t *testing.T, fn string) {
+	t.Helper()
+	buf := make([]byte, 1<<20)
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		n := runtime.Stack(buf, true)
+		for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+			if strings.Contains(g, "sync.(*RWMutex).Lock(") && strings.Contains(g, fn) {
+				return
+			}
+		}
+	}
+	t.Fatalf("no goroutine in %s blocked on the instance lock", fn)
+}
+
+// An observation of an older waiting row and a visit land together: the row
+// was read before the visit, so the visit wins whichever applies first. The
+// visit's seen mark and its time are set under the instance lock the
+// observation holds, so the observation cannot clear a mark set by a visit
+// it has not seen. The test holds that lock and queues the observation, then
+// the visit, behind it.
+func TestObservedWaitingRowKeepsConcurrentVisit(t *testing.T) {
+	inst := newIssue2361Instance(t, "test-ack-observed-visit-race")
+	stopAt := time.Now().Add(-time.Second)
+	inst.UpdateHookStatus(&HookStatus{Status: "waiting", Event: "Stop", SessionID: "owner-session",
+		UpdatedAt: time.Unix(stopAt.Unix(), 0), ReceivedAt: stopAt})
+	inst.tmuxSession.ResetAcknowledged()
+
+	inst.mu.Lock()
+	observed, visited := make(chan struct{}), make(chan struct{})
+	go func() { inst.ApplyObservedStatus(StatusWaiting, false); close(observed) }()
+	waitBlockedOnInstanceLock(t, "(*Instance).ApplyObservedStatus")
+	go func() { inst.AcknowledgeVisit(); close(visited) }()
+	waitBlockedOnInstanceLock(t, "(*Instance).AcknowledgeVisit")
+	inst.mu.Unlock()
+	<-observed
+	<-visited
+
+	require.True(t, inst.tmuxSession.IsAcknowledged(), "the older waiting row cleared the seen mark of a visit that landed with it")
+	require.False(t, inst.AcknowledgedAt().Before(stopAt), "the visit time was lost")
 }
