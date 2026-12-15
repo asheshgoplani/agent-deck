@@ -1006,3 +1006,28 @@ func TestObservedIdleRowKeepsLiveTurnUnseen(t *testing.T) {
 	require.True(t, inst.tmuxSession.IsAcknowledged(), "a visit after the turn did not mark it seen")
 	require.Equal(t, StatusIdle, inst.GetStatusThreadSafe())
 }
+
+// The zero-visit form: a session never visited (no seen mark, no visit time
+// on the row or here) shows a live turn as unseen. An idle row read before
+// that turn carries no visit, so it cannot mark the turn seen.
+func TestObservedIdleRowWithoutVisitKeepsLiveTurnUnseen(t *testing.T) {
+	inst := newIssue2361Instance(t, "test-ack-observed-idle-novisit")
+
+	inst.UpdateHookStatus(&HookStatus{Status: "running", Event: "UserPromptSubmit", SessionID: "owner-session",
+		UpdatedAt: time.Unix(time.Now().Add(-2*time.Second).Unix(), 0)})
+	require.NoError(t, inst.UpdateStatus())
+	inst.UpdateHookStatus(&HookStatus{Status: "waiting", Event: "Stop", SessionID: "owner-session",
+		UpdatedAt: time.Unix(time.Now().Add(-time.Second).Unix(), 0)})
+	require.NoError(t, inst.UpdateStatus())
+	require.Equal(t, StatusWaiting, inst.GetStatusThreadSafe(), "precondition: the live turn shows waiting")
+	require.False(t, inst.tmuxSession.IsAcknowledged(), "precondition: the live turn is unseen")
+
+	inst.ApplyObservedStatus(StatusIdle, false)
+	require.False(t, inst.tmuxSession.IsAcknowledged(), "an idle row with no visit marked the live turn seen")
+	require.NoError(t, inst.UpdateStatus())
+	require.Equal(t, StatusWaiting, inst.GetStatusThreadSafe(), "an idle row with no visit hid the live turn")
+
+	inst.acknowledgedAt = time.Now() // a real visit after the turn
+	inst.ApplyObservedStatus(StatusIdle, true)
+	require.True(t, inst.tmuxSession.IsAcknowledged(), "a visit after the turn did not mark it seen")
+}

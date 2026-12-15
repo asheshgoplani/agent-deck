@@ -769,7 +769,14 @@ func (i *Instance) ApplyObservedStatusAt(next Status, persistedAck bool, persist
 		visit = i.acknowledgedAt
 	}
 	hidesTurn := i.hookSeenMarkHidesTurnLocked(visit)
-	if next == StatusIdle && hidesTurn {
+	// With no visit time on either side the mark cannot be ordered, but such
+	// an idle row records no visit (normal paths stamp one): a live turn this
+	// instance shows as unseen is newer than it, so the row cannot hide it.
+	liveUnseen := visit.IsZero() && i.hookStatus == "waiting" &&
+		i.tmuxSession != nil && !i.tmuxSession.IsAcknowledged() &&
+		HookTurnUnseen(&HookStatus{Status: i.hookStatus, Event: i.hookEvent, UpdatedAt: i.hookLastUpdate,
+			ReceivedAt: i.hookReceivedAt, PriorWaitingAt: i.hookPriorWaitingAt}, visit)
+	if next == StatusIdle && (hidesTurn || liveUnseen) {
 		// The idle verdict and its seen mark go together: keep both out.
 		i.mu.Unlock()
 		return false
