@@ -1,6 +1,9 @@
 package tmux
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // #2817: new-session -e (Session.LaunchEnv) exists from tmux 3.2 on. An
 // older or unknown tmux must report no support so the session layer keeps
@@ -39,5 +42,29 @@ func TestLaunchEnvToken_TrailingSemicolon_Issue2817(t *testing.T) {
 		if got := launchEnvToken(in); got != want {
 			t.Errorf("launchEnvToken(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Every pane of a deck with AGENT_DECK_HOME gets the variable at new-session,
+// so the hook handler run in it resolves the same home (see withDeckHomeEnv).
+func TestWithDeckHomeEnv(t *testing.T) {
+	home := t.TempDir()
+	for _, tc := range []struct {
+		name, value string
+		in, want    []string
+	}{
+		{"unset", "", []string{"A=1"}, []string{"A=1"}},
+		{"relative is ignored", "rel/deck", nil, nil},
+		{"absolute is added", home, []string{"A=1"}, []string{"A=1", "AGENT_DECK_HOME=" + home}},
+		{"absolute with no other env", home, nil, []string{"AGENT_DECK_HOME=" + home}},
+		{"an explicit value is kept", home, []string{"AGENT_DECK_HOME=/x"}, []string{"AGENT_DECK_HOME=/x"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AGENT_DECK_HOME", tc.value)
+			got := withDeckHomeEnv(tc.in)
+			if strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+				t.Fatalf("withDeckHomeEnv(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
 	}
 }

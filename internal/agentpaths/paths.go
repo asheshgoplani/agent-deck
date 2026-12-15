@@ -38,13 +38,17 @@ func HomeOverride() (string, bool) {
 	return filepath.Clean(value), true
 }
 
-// homeOverrideDir is HomeOverride with the test-time real-home guard applied.
+// homeOverrideDir is HomeOverride with the test-time real-home guard and the
+// ownership and mode checks of prepareHomeDir applied.
 func homeOverrideDir() (string, bool, error) {
 	dir, ok := HomeOverride()
 	if !ok {
 		return "", false, nil
 	}
 	if err := ensureSafeForTest(dir); err != nil {
+		return "", true, err
+	}
+	if err := prepareHomeDir(dir); err != nil {
 		return "", true, err
 	}
 	return dir, true, nil

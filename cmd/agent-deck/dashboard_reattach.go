@@ -39,6 +39,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
@@ -65,6 +66,7 @@ var dashboardHostPassEnv = []string{
 	"AGENTDECK_PROFILE", "AGENTDECK_ACCOUNT",
 	"CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR",
 	"PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+	agentpaths.HomeEnv,
 }
 
 // primaryFreshness matches the ElectPrimary timeout used by the guard.
@@ -99,6 +101,19 @@ func dashboardHostSessionName(profile string) string {
 	}
 	sum := sha256.Sum256([]byte(p))
 	return "deck-" + b.String() + "-" + hex.EncodeToString(sum[:4])
+}
+
+// dashboardHostHomeSuffix tells apart the hosted dashboards of decks with
+// their own AGENT_DECK_HOME: the host socket is shared per user, so two
+// decks with a "default" profile would otherwise attach to one dashboard.
+// Empty without the override, so the existing names do not change.
+func dashboardHostHomeSuffix() string {
+	home, ok := agentpaths.HomeOverride()
+	if !ok {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(home))
+	return "-home-" + hex.EncodeToString(sum[:4])
 }
 
 type hostConditions struct {
@@ -227,7 +242,7 @@ func hostDashboardOrContinue(profile string, args []string, c hostConditions) {
 	if err != nil {
 		return
 	}
-	name := dashboardHostSessionName(resolvedProfileName(profile))
+	name := dashboardHostSessionName(resolvedProfileName(profile)) + dashboardHostHomeSuffix()
 	if !dashboardHostExists(tmuxBin, name) {
 		if _, live := primaryOwnerForProfile(profile); live {
 			return

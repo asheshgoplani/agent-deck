@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/health"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
@@ -75,13 +76,14 @@ func handleDoctor(args []string) {
 				State  string `json:"state"`
 				Config string `json:"config"`
 			} `json:"codex_hooks"`
+			Home       deckHomeReport                `json:"agent_deck_home"`
 			PiHooks    piHooksReport                 `json:"pi_hooks"`
 			StoreRoots *session.StoreRootSelection   `json:"store_roots,omitempty"`
 			StoreError string                        `json:"store_roots_error,omitempty"`
 			IndicMarks *tmux.IndicZeroWidthMarksInfo `json:"tmux_indic_zero_width_marks,omitempty"`
 			Telemetry  string                        `json:"telemetry"`
 			ShadowedBy []update.ShadowCopy           `json:"shadowed_by"`
-		}{AccountSlots: slots, Health: runtimeHealth, IndicMarks: indicMarks, Telemetry: telemetryDoctorLine(), ShadowedBy: shadowed, PiHooks: piHooks}
+		}{AccountSlots: slots, Health: runtimeHealth, IndicMarks: indicMarks, Telemetry: telemetryDoctorLine(), ShadowedBy: shadowed, PiHooks: piHooks, Home: deckHome()}
 		report.CodexHooks.State = codexHooks
 		report.CodexHooks.Config = codexConfig
 		if storeRootsErr != nil {
@@ -96,6 +98,7 @@ func handleDoctor(args []string) {
 		return
 	}
 	fmt.Print(health.Format(runtimeHealth))
+	fmt.Println(deckHome().line())
 	fmt.Print(formatStoreRoots(storeRoots, storeRootsErr))
 	fmt.Printf("Codex notify %s\n", codexHooksLine(codexHooks, codexConfig))
 	fmt.Printf("pi %s\n", piHooksLine(piHooks))
@@ -125,6 +128,36 @@ func handleDoctor(args []string) {
 			fmt.Printf("; %s", slot.Reason)
 		}
 		fmt.Println()
+	}
+}
+
+// deckHomeReport is doctor's view of AGENT_DECK_HOME: whether it is set and
+// in effect, and the directory everything then lives in.
+type deckHomeReport struct {
+	Set  bool   `json:"set"`
+	Path string `json:"path,omitempty"`
+	// Ignored holds a set value that is not used (relative path).
+	Ignored string `json:"ignored,omitempty"`
+}
+
+func deckHome() deckHomeReport {
+	if home, ok := agentpaths.HomeOverride(); ok {
+		return deckHomeReport{Set: true, Path: home}
+	}
+	if raw := strings.TrimSpace(os.Getenv(agentpaths.HomeEnv)); raw != "" {
+		return deckHomeReport{Ignored: raw}
+	}
+	return deckHomeReport{}
+}
+
+func (r deckHomeReport) line() string {
+	switch {
+	case r.Set:
+		return fmt.Sprintf("Home: %s (%s; config, data and cache all live here)", r.Path, agentpaths.HomeEnv)
+	case r.Ignored != "":
+		return fmt.Sprintf("Home: default (XDG dirs / ~/.agent-deck); %s=%q ignored: not an absolute path", agentpaths.HomeEnv, r.Ignored)
+	default:
+		return fmt.Sprintf("Home: default (XDG dirs / ~/.agent-deck; %s not set)", agentpaths.HomeEnv)
 	}
 }
 

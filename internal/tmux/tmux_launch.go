@@ -171,7 +171,7 @@ func (s *Session) startCommandSpec(workDir, command string) (string, []string) {
 	// FormatLiteral makes tmux take the path as written.
 	tmuxArgs := buildInnerTmuxArgs(s.SocketName, "new-session", "-d", "-s", s.Name, "-c", FormatLiteral(workDir),
 		"-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows))
-	tmuxArgs = append(tmuxArgs, launchEnvArgs(s.LaunchEnv)...)
+	tmuxArgs = append(tmuxArgs, launchEnvArgs(withDeckHomeEnv(s.LaunchEnv))...)
 	if startWithInitialProcess {
 		// Deliver the pane command as SEPARATE argv tokens (bash, -c, command)
 		// rather than a single shell-quoted string. This is the crux of the

@@ -1,6 +1,10 @@
 package tmux
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+)
 
 // new-session -e (environment for the new session and its first pane) is
 // tmux >= 3.2.
@@ -29,6 +33,30 @@ func tmuxSupportsLaunchEnv(ver string) bool {
 // has to deliver the variables some other way.
 func SupportsLaunchEnv() bool {
 	return tmuxSupportsLaunchEnv(hostTmuxVersionString())
+}
+
+// withDeckHomeEnv returns env plus AGENT_DECK_HOME=<home> when this deck runs
+// with that override and env does not set it already. Every pane must resolve
+// the same home as the deck that made it: `agent-deck hook-handler`, run by
+// the agent's hooks, writes its status under the home it resolves, and a hook
+// that fell back to ~/.agent-deck would report to the other deck. Inheriting
+// it from the tmux server is not enough: a server started earlier without it
+// (the shared default socket, or a deck restarted with a new home) hands its
+// own environment to new panes.
+func withDeckHomeEnv(env []string) []string {
+	home, ok := agentpaths.HomeOverride()
+	if !ok {
+		return env
+	}
+	prefix := agentpaths.HomeEnv + "="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			return env
+		}
+	}
+	out := make([]string, 0, len(env)+1)
+	out = append(out, env...)
+	return append(out, prefix+home)
 }
 
 // launchEnvArgs returns the new-session `-e NAME=value` pairs for env, or

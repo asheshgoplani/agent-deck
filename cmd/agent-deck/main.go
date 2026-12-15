@@ -28,6 +28,7 @@ import (
 	"github.com/muesli/termenv"
 	"golang.org/x/term"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/childenv"
 	"github.com/asheshgoplani/agent-deck/internal/core"
 	"github.com/asheshgoplani/agent-deck/internal/costs"
@@ -5488,13 +5489,19 @@ func printHelp() {
 	fmt.Println("  AGENTDECK_COLOR      Color mode: truecolor, 256, 16, none")
 	fmt.Println()
 	fmt.Println("Configuration:")
+	home, homeSet := agentpaths.HomeOverride()
+	if homeSet {
+		fmt.Printf("  Home: %s (%s: config, data and cache all live here)\n", home, agentpaths.HomeEnv)
+	}
 	if configPath, err := session.GetUserConfigPath(); err == nil {
 		fmt.Printf("  Config file: %s\n", configPath)
 	} else {
 		fmt.Println("  Config file: $XDG_CONFIG_HOME/agent-deck/config.toml (default ~/.config/agent-deck/config.toml)")
 	}
-	fmt.Println("  Since v1.9.49 config lives under the XDG base dirs, not ~/.agent-deck.")
-	fmt.Println("  Run 'agent-deck migrate-paths' to copy legacy ~/.agent-deck files across.")
+	if !homeSet {
+		fmt.Println("  Since v1.9.49 config lives under the XDG base dirs, not ~/.agent-deck.")
+		fmt.Println("  Run 'agent-deck migrate-paths' to copy legacy ~/.agent-deck files across.")
+	}
 	fmt.Println()
 	fmt.Println("Keyboard shortcuts (in TUI):")
 	fmt.Println("  n          New session")
