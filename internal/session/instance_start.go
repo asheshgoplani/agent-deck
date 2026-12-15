@@ -207,11 +207,12 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 		return fmt.Errorf("tmux session not initialized")
 	}
 
-	if err := send.WaitForAgentReady(i.tmuxSession, i.Tool, send.DefaultAgentReadyTimeout, send.PromptGates{
+	gates := send.PromptGates{
 		ClaudeComposer:      IsClaudeCompatible(i.Tool),
 		CodexPrompt:         IsCodexCompatible(i.Tool),
 		AntigravityComposer: IsAntigravityCompatible(i.Tool),
-	}); err != nil {
+	}
+	if err := send.WaitForAgentReady(i.tmuxSession, i.Tool, send.DefaultAgentReadyTimeout, gates); err != nil {
 		return fmt.Errorf("waiting for agent to be ready: %w", err)
 	}
 
@@ -258,7 +259,10 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 	if UsesClaudeDeliveryVerify(i.Tool) {
 		expectedBreaks = send.ExpectedPasteMarkerLineBreaks(message)
 	}
-	_, sendErr := send.TypeAndSubmitReport(i.tmuxSession, message, expectedBreaks, suggestionShownBeforeSend, probe.ComposerEmpty, probe.FullBody)
+	// The readiness above can be 300 ms old by now. The input boundary looks
+	// again immediately before the paste and before the Enter, so a trust or
+	// approval menu drawn since then gets no keys (PR #3606 review).
+	_, sendErr := send.TypeAndSubmitReportAt(i.tmuxSession, message, expectedBreaks, suggestionShownBeforeSend, probe.ComposerEmpty, probe.FullBody, InputBoundaryFor(i.Tool, gates))
 	if sendErr != nil {
 		var notSubmitted *send.NotSubmittedError
 		if errors.As(sendErr, &notSubmitted) {

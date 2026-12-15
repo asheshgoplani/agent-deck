@@ -173,6 +173,32 @@ func antigravityMenuAfterFooter(content string) bool {
 	return false
 }
 
+// AntigravityMenuOpen reports a sign-in, workspace-trust or first-run menu
+// at the bottom of an Antigravity pane: a menu row after the live footer, or
+// one in the last rows with no composer frame drawn below it. The send
+// path's input boundary asks it just before the paste and the Enter.
+func AntigravityMenuOpen(content string) bool {
+	content = StripANSI(content)
+	if antigravityMenuAfterFooter(content) {
+		return true
+	}
+	if antigravityPrompt.MatchString(content) || antigravityBusy.MatchString(content) || antigravityQueued.MatchString(content) {
+		return false
+	}
+	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
+	seen := 0
+	for i := len(lines) - 1; i >= 0 && seen < 6; i-- {
+		if strings.TrimSpace(lines[i]) == "" {
+			continue
+		}
+		seen++
+		if antigravityMenuRow.MatchString(lines[i]) {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *PromptDetector) hasOMPPrompt(content string) bool {
 	if strings.Contains(content, "⟨esc⟩") {
 		return false

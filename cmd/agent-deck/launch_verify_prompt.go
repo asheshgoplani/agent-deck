@@ -61,9 +61,11 @@ func launchPromptCheckApplies(tool string) bool {
 func launchPromptSendOptions(target sendRetryTarget, tool string) sendRetryOptions {
 	probe := send.ProbeComposer(target.CapturePaneFresh, session.UsesClaudeDeliveryVerify(tool))
 	return sendRetryOptions{
-		maxRetries:                  8,
-		checkDelay:                  150 * time.Millisecond,
-		tool:                        tool,
+		maxRetries: 8,
+		checkDelay: 150 * time.Millisecond,
+		tool:       tool,
+		// No readiness wait ran: an open menu or an unreadable pane refuses.
+		inputBoundary:               session.InputBoundaryFor(tool, send.PromptGates{}),
 		composerPasteFreeBeforeSend: probe.PasteMarkerFree,
 		suggestionShownBeforeSend:   probe.SuggestionShown,
 		composerEmptyBeforeSend:     probe.ComposerEmpty,
@@ -116,7 +118,8 @@ func verifyPromptConsumedAfterLaunchAttributed(
 		}
 		return
 	}
-	if ownPasteMarker && capture.OK && send.ComposerHoldsPasteMarker(capture.Raw, tmux.StripANSI) {
+	if ownPasteMarker && capture.OK && send.ComposerHoldsPasteMarker(capture.Raw, tmux.StripANSI) &&
+		!send.MenuOpenOnPane(session.PromptDetectorTool(tool), capture.Raw) {
 		// The composer holds our own collapsed paste marker: the body already
 		// arrived and only the Enter was lost. A bare Enter is the whole
 		// recovery — retyping the message would append a second copy of the
@@ -134,7 +137,7 @@ func verifyPromptConsumedAfterLaunchAttributed(
 			}
 			return capture.Raw, nil
 		}, session.UsesClaudeDeliveryVerify(tool))
-		_, err := send.TypeAndSubmitReport(target, message, 0, probe.SuggestionShown, probe.ComposerEmpty, probe.FullBody)
+		_, err := send.TypeAndSubmitReportAt(target, message, 0, probe.SuggestionShown, probe.ComposerEmpty, probe.FullBody, session.InputBoundaryFor(tool, send.PromptGates{}))
 		// The retry's own verdict says what it left in the input box, so
 		// it is reported here, not polled.
 		var notSubmitted *send.NotSubmittedError

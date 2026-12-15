@@ -1657,6 +1657,15 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 	}
 
 	tun.retry.tool = tool
+	// The readiness wait ran before this function and can be 300 ms old;
+	// the guard above is Claude/Codex only. Look again immediately before
+	// the paste and the Enter (PR #3606 review). A --no-wait send never
+	// established a composer, so only a menu or an unreadable pane refuses.
+	boundaryGates := send.PromptGates{}
+	if !noWait {
+		boundaryGates = sendReadyGates(tool, false)
+	}
+	tun.retry.inputBoundary = session.InputBoundaryFor(tool, boundaryGates)
 	// #2148 item 4b: give `session send` the same #2079 truncation guard the
 	// launch/instance path already has. A single-line message (or a
 	// non-Claude target, since claudeLike gates this) never collapses behind
@@ -1674,6 +1683,9 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 		recordResidue(tun, message, residue)
 	}
 	if guard := tun.retry.promptGuard; guard != nil && guard.refused && guard.typedBatches == 0 {
+		res.untyped = true
+	}
+	if refused := (*send.InputBoundaryError)(nil); errors.As(err, &refused) && !refused.Typed {
 		res.untyped = true
 	}
 	if delivery == deliveryDelivered {
