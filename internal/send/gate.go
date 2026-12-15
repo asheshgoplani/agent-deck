@@ -477,17 +477,40 @@ func (g *GatedPane) begin(message string) {
 	g.message, g.typed, g.promptRow = message, 0, ""
 }
 
+// A pane that is still drawing its input line (a shell or agent that has
+// just started, or one mid-redraw) is read again for up to firstInputWait
+// before the first batch is refused. Nothing is typed while it waits, and
+// an open menu or an unreadable pane is refused at once.
+var (
+	firstInputWait = time.Second
+	firstInputPoll = 50 * time.Millisecond
+)
+
 // judge captures the pinned pane and decides whether the next batch, of
 // stage, may go out. A pass counts the batch as sent.
 func (g *GatedPane) judge(t gatedTransport, stage gateStage) error {
+	deadline := time.Now().Add(firstInputWait)
+	for {
+		retry, err := g.judgeOnce(t, stage)
+		if err == nil || !retry || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(firstInputPoll)
+	}
+}
+
+// judgeOnce is one capture and verdict. retry reports a refusal of the
+// first batch for want of a ready input line (no menu, pane readable).
+func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, err error) {
 	raw, captureErr := t.CapturePaneFresh()
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	first := stage == stageType && g.typed == 0
 	refuse := func(menu bool, reason string) error {
 		return &InputBoundaryError{Typed: g.typed > 0 || stage == stageEnter, Menu: menu, Reason: reason}
 	}
 	if captureErr != nil {
-		return refuse(false, fmt.Sprintf("pane unreadable before %s (%v)", stageName(stage), captureErr))
+		return false, refuse(false, fmt.Sprintf("pane unreadable before %s (%v)", stageName(stage), captureErr))
 	}
 	content := tmux.StripANSI(raw)
 	ok := false
@@ -505,12 +528,12 @@ func (g *GatedPane) judge(t gatedTransport, stage gateStage) error {
 	}
 	if !ok {
 		if menuShownAtInput(g.tool, content) {
-			return refuse(true, fmt.Sprintf("interactive menu open before %s", stageName(stage)))
+			return false, refuse(true, fmt.Sprintf("interactive menu open before %s", stageName(stage)))
 		}
-		return refuse(false, fmt.Sprintf("no ready input prompt before %s", stageName(stage)))
+		return first, refuse(false, fmt.Sprintf("no ready input prompt before %s", stageName(stage)))
 	}
 	g.typed++
-	return nil
+	return false, nil
 }
 
 func knownComposerFamily(tool string) bool {

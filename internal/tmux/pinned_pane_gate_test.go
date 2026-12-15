@@ -8,8 +8,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
+
+// gatedSend is an automated submit of message into the pane s points at,
+// through the shared submit every send path uses. A raw *tmux.Session is
+// gated there with the shell family's rule.
+func gatedSend(s *tmux.Session, message string) error {
+	_, err := send.TypeAndSubmitReport(s, message, 0, false, false, nil)
+	return err
+}
 
 // Codex review finding 3: the pane a send judged and the pane it wrote to
 // could differ, and the check ran before transport preparation. These run a
@@ -76,7 +85,7 @@ func TestGatedSend_KeysGoToThePaneThatWasJudged(t *testing.T) {
 		}
 	})
 	sess := &tmux.Session{Name: "gate", SocketName: g.socket}
-	err := gatedSend(sess, "shell", "echo PINNED_OK")
+	err := gatedSend(sess, "echo PINNED_OK")
 
 	if strings.Contains(g.capture(menu), "PINNED_OK") {
 		t.Fatalf("the keys went to the menu pane the operator switched to; err=%v; menu pane:\n%s", err, g.capture(menu))
@@ -114,7 +123,7 @@ func TestGatedSend_CheckRunsAfterTransportPreparation(t *testing.T) {
 		}
 	})
 	sess := &tmux.Session{Name: "gate", SocketName: g.socket}
-	err := gatedSend(sess, "shell", "first line\nsecond line")
+	err := gatedSend(sess, "first line\nsecond line")
 
 	mu.Lock()
 	defer mu.Unlock()

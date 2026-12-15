@@ -45,10 +45,15 @@ hook() {
 }
 hook SessionStart
 hook Stop
-stty -echo
 printf 'Claude Code synthetic fixture\n\342\235\257 '
 busy=0
+# The terminal echoes what is typed, like a real composer (agent-deck's send
+# input gate presses Enter only when the prompt line shows the message).
+# Once a line is read, its echo is erased so the screen is what it was
+# before: the bare prompt when idle, an empty row when busy.
 while IFS= read -r line; do
+  printf '\033[1A\r\033[2K'
+  if [ "$busy" = 0 ]; then printf '\342\235\257 '; fi
   case "$line" in
     *VC_GO*)
       if [ "$busy" = 1 ]; then

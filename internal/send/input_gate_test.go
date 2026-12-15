@@ -480,6 +480,11 @@ func TestComposerAtInput_PatternTools(t *testing.T) {
 	if !ComposerAtInput("pi", piReady) {
 		t.Fatal("pi composer not read as ready")
 	}
+	div := strings.Repeat("─", 40)
+	pi10 := "⏺ pi is ready.\n\n✻ done\n\n" + div + "\n❯ run the tests\n" + div + "\n  0.0%/1.0M (auto) (fake) pi-fake • max\n"
+	if !ComposerAtInput("pi", pi10) {
+		t.Fatal("pi 1.0 composer (context-usage status line) not read as ready")
+	}
 	for name, frame := range map[string]string{
 		"blank":                 "",
 		"menu under the footer": piReady + "Allow bash?\n❯ 1. Yes\n  2. No\n",

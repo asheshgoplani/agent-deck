@@ -264,6 +264,13 @@ func TypeAndSubmitReport(t TypedSender, message string, expectedBreaks int, sugg
 // noteFrame (nil for none) sees every post-paste, pre-Enter frame a check
 // is handed, in order, before the check judges it.
 func typeAndSubmit(t TypedSender, message string, expectedBreaks int, suggestionShown bool, noteFrame func(string, error)) (typedFully bool, err error) {
+	if s, ok := t.(*tmux.Session); ok {
+		// Every caller passes a gated pane (send.Gated). A raw tmux
+		// session that reaches the shared submit anyway is gated too, with
+		// the shell family's rule: the strictest one, an empty prompt row
+		// before the paste and exactly the message on it before the Enter.
+		t = Gated(s, GateShell)
+	}
 	if noteFrame == nil {
 		noteFrame = func(string, error) {}
 	}

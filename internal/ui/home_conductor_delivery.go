@@ -134,18 +134,12 @@ func (h *Home) conductorPaneFromStorage(conductorName string) (string, string, *
 	return findConductorTarget(instances, conductorName)
 }
 
-// findConductorPane returns the id and tmux session of the non-archived
-// conductor named conductorName, or a nil session when there is none or it
-// has no tmux session. The stored conductor name wins over the title, so a
-// decorated or renamed conductor still receives its deliveries. An archived
-// session keeps the conductor's identity but is not the conductor any more,
-// and it may come before the live one.
-func findConductorPane(instances []*session.Instance, conductorName string) (string, *tmux.Session) {
-	id, _, ts := findConductorTarget(instances, conductorName)
-	return id, ts
-}
-
-// findConductorTarget is findConductorPane plus the conductor's tool.
+// findConductorTarget returns the id, tool and tmux session of the
+// non-archived conductor named conductorName, or a nil session when there is
+// none or it has no tmux session. The stored conductor name wins over the
+// title, so a decorated or renamed conductor still receives its deliveries.
+// An archived session keeps the conductor's identity but is not the
+// conductor any more, and it may come before the live one.
 func findConductorTarget(instances []*session.Instance, conductorName string) (string, string, *tmux.Session) {
 	for _, inst := range instances {
 		// Title and ArchivedAt are written under the instance's own lock
