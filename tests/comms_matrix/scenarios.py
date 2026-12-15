@@ -192,10 +192,14 @@ def ledger_parent_pi_child(rig):
     enrolled = any(p.endswith('/' + rig.parent + '.json') for p in markers)
     # The fleet snapshot names the child too; it is state, not delivery.
     hook_env = dict(rig.hook_envs.get(rig.parent, {}), AGENTDECK_NO_CHILDREN_CONTEXT='1')
+    # The parent's own Claude reports the session id agent-deck launched it
+    # with: only that id may drain its inbox (issue #3617).
+    shown_parent = json.loads(rig.cli('session', 'show', rig.parent, '--json').stdout)
+    parent_sid = shown_parent.get('claude_session_id') or 'matrix-parent-thread'
 
     def prompt(words):
         payload = rig.fixture('claude_userpromptsubmit_v1.json')
-        payload.update(session_id='matrix-parent-thread', cwd=str(rig.root / 'work'), prompt=words)
+        payload.update(session_id=parent_sid, cwd=str(rig.root / 'work'), prompt=words)
         saved, rig.hook_envs[rig.parent] = rig.hook_envs.get(rig.parent), hook_env
         try:
             out = rig.hook('claude', 'UserPromptSubmit', payload, rig.parent).stdout
