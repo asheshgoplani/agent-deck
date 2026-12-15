@@ -171,7 +171,7 @@ func (s *Session) startCommandSpec(workDir, command string) (string, []string) {
 	// FormatLiteral makes tmux take the path as written.
 	tmuxArgs := buildInnerTmuxArgs(s.SocketName, "new-session", "-d", "-s", s.Name, "-c", FormatLiteral(workDir),
 		"-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows))
-	tmuxArgs = append(tmuxArgs, launchEnvArgs(withDeckHomeEnv(s.LaunchEnv))...)
+	tmuxArgs = append(tmuxArgs, launchEnvArgs(s.SocketName, withDeckHomeEnv(s.LaunchEnv))...)
 	if startWithInitialProcess {
 		// Deliver the pane command as SEPARATE argv tokens (bash, -c, command)
 		// rather than a single shell-quoted string. This is the crux of the
@@ -234,9 +234,13 @@ func (s *Session) startCommandSpec(workDir, command string) (string, []string) {
 			// sibling panes) when the unit is stopped.
 			"--property=KillMode=none",
 			"--property=TimeoutStopSec=15s",
-			bin,
 		}
-		svcArgs = append(svcArgs, tmuxArgs...)
+		// AGENT_DECK_HOME only (nil/unchanged otherwise): the unit's
+		// environment carries the home, and the manager's $VAR expansion
+		// gives the -e token back literally. See deck_home_launch.go.
+		svcArgs = append(svcArgs, systemdServiceDeckHomeArgs()...)
+		svcArgs = append(svcArgs, bin)
+		svcArgs = append(svcArgs, systemdServiceTmuxArgs(tmuxArgs)...)
 		return "systemd-run", svcArgs
 
 	case launchModeScope:
@@ -244,12 +248,7 @@ func (s *Session) startCommandSpec(workDir, command string) (string, []string) {
 		// its cgroup can host the shared tmux server. KillMode=none prevents
 		// stopping this per-session scope from taking that server (and all
 		// sibling sessions) with it.
-		scopeArgs := []string{
-			"--user", "--scope", "--quiet", "--collect", "--unit", unitBase,
-			"--property=KillMode=none", bin,
-		}
-		scopeArgs = append(scopeArgs, tmuxArgs...)
-		return "systemd-run", scopeArgs
+		return "systemd-run", buildScopeArgsFromTmuxArgs(s.Name, bin, tmuxArgs)
 
 	default:
 		return bin, tmuxArgs
@@ -268,7 +267,11 @@ func buildScopeArgsFromTmuxArgs(sessionName, bin string, tmuxArgs []string) []st
 	// selected scope. Otherwise a transient service failure would silently
 	// reintroduce a per-session cgroup that can kill a shared server.
 	scopeArgs := []string{"--user", "--scope", "--quiet", "--collect", "--unit", unitBase,
-		"--property=KillMode=none", bin}
+		"--property=KillMode=none"}
+	// AGENT_DECK_HOME on systemd 254+ only: keep the -e token literal
+	// (deck_home_launch.go). Without an override this adds nothing.
+	scopeArgs = append(scopeArgs, systemdScopeDeckHomeArgs()...)
+	scopeArgs = append(scopeArgs, bin)
 	return append(scopeArgs, tmuxArgs...)
 }
 

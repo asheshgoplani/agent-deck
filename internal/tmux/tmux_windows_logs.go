@@ -44,6 +44,13 @@ func (s *Session) SplitShellPane(workdir string) error {
 		shell = "/bin/sh"
 	}
 	args := []string{"split-window", "-h", "-t", s.Name}
+	// AGENT_DECK_HOME: the new pane gets this deck's home (see
+	// deckHomePaneEnvArgs); nothing is added without an override.
+	homeEnv, err := deckHomePaneEnvArgs(s.SocketName, "split-window")
+	if err != nil {
+		return err
+	}
+	args = append(args, homeEnv...)
 	if workdir != "" {
 		args = append(args, "-c", FormatLiteral(workdir), bashBinary, "-c", cwdAssertCommand(workdir, "exec "+shellescape.Quote(shell)))
 	} else {
@@ -65,6 +72,13 @@ func (s *Session) NewShellWindow(workdir string) error {
 		shell = "/bin/sh"
 	}
 	args := []string{"new-window", "-P", "-F", "#{window_id}", "-t", s.Name}
+	// AGENT_DECK_HOME: the new window gets this deck's home (see
+	// deckHomePaneEnvArgs); nothing is added without an override.
+	homeEnv, err := deckHomePaneEnvArgs(s.SocketName, "new-window")
+	if err != nil {
+		return err
+	}
+	args = append(args, homeEnv...)
 	if workdir != "" {
 		args = append(args, "-c", FormatLiteral(workdir), bashBinary, "-c", cwdAssertCommand(workdir, "exec "+shellescape.Quote(shell)))
 	} else {

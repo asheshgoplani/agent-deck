@@ -7,8 +7,36 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 )
+
+// managedEnvLayerExports is buildEnvMapExports for a managed launch env
+// layer (group/conductor claude env, [tools.X].env, conductor meta.json env,
+// `session restart --env`) with AGENT_DECK_HOME reserved: under an active
+// override the pane already got this deck's home from tmux (-e), and these
+// layers run after that, so a key that set it (or a secret ref that would
+// unset it) would point the pane's hooks at another deck. The key is
+// dropped and the drop debug-logged. Without an override the map is used as
+// is. A process in the pane can still change its own environment (same
+// user, same trust boundary); that is out of scope here.
+func managedEnvLayerExports(source string, env map[string]string, res *secretResolver) envExports {
+	if _, reserved := env[agentpaths.HomeEnv]; reserved {
+		if _, ok := agentpaths.HomeOverride(); ok {
+			kept := make(map[string]string, len(env)-1)
+			for k, v := range env {
+				if k != agentpaths.HomeEnv {
+					kept[k] = v
+				}
+			}
+			sessionLog.Debug("deck_home_env_reserved",
+				slog.String("layer", source),
+				slog.String("key", agentpaths.HomeEnv))
+			env = kept
+		}
+	}
+	return buildEnvMapExports(source, env, res)
+}
 
 // buildEnvSourceCommand builds shell commands to source .env files before the main command.
 // Returns empty string if no env files or theme vars are configured.
@@ -70,7 +98,7 @@ func (i *Instance) buildEnvSourceCommand() string {
 		}
 	}
 	if config == nil {
-		if restartEnv := buildEnvMapExports("restart env", i.restartEnv, secrets); !restartEnv.empty() {
+		if restartEnv := managedEnvLayerExports("restart env", i.restartEnv, secrets); !restartEnv.empty() {
 			addEnvLayer(launchEnvKindRestart, restartEnv)
 		} else {
 			pruneLaunchEnvKind(i.ID, launchEnvKindRestart)
@@ -189,7 +217,7 @@ func (i *Instance) buildEnvSourceCommand() string {
 
 	// 8. Explicit restart overrides are applied after every configured source,
 	//    so the command-line value wins for this replacement process.
-	if restartEnv := buildEnvMapExports("restart env", i.restartEnv, secrets); !restartEnv.empty() {
+	if restartEnv := managedEnvLayerExports("restart env", i.restartEnv, secrets); !restartEnv.empty() {
 		addEnvLayer(launchEnvKindRestart, restartEnv)
 	} else {
 		pruneLaunchEnvKind(i.ID, launchEnvKindRestart)
@@ -566,11 +594,11 @@ func (i *Instance) toolInlineEnvExports(res *secretResolver) envExports {
 	if def == nil || len(def.Env) == 0 {
 		return envExports{}
 	}
-	return buildEnvMapExports("tools."+i.Tool+".env", def.Env, res)
+	return managedEnvLayerExports("tools."+i.Tool+".env", def.Env, res)
 }
 
 func (i *Instance) buildRestartEnvPrefix() string {
-	exports := buildEnvMapExports("restart env", i.restartEnv, nil)
+	exports := managedEnvLayerExports("restart env", i.restartEnv, nil)
 	if exports.empty() {
 		return ""
 	}
@@ -599,7 +627,7 @@ func (i *Instance) claudeInlineEnvExports(config *UserConfig, res *secretResolve
 			}
 		}
 	}
-	return buildEnvMapExports("groups/conductors claude env", merged, res)
+	return managedEnvLayerExports("groups/conductors claude env", merged, res)
 }
 
 // getToolEnvFile returns the env_file setting for the current tool.
@@ -714,7 +742,7 @@ func (i *Instance) conductorEnvExports(ignoreMissing bool, res *secretResolver) 
 		}
 	}
 
-	out := buildEnvMapExports("conductor "+name+" meta.json env", meta.Env, res)
+	out := managedEnvLayerExports("conductor "+name+" meta.json env", meta.Env, res)
 	if fileSource != "" {
 		out.all = joinShell(fileSource, out.all)
 		out.plain = joinShell(fileSource, out.plain)

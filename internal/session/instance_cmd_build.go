@@ -506,7 +506,13 @@ func (i *Instance) setInteractiveShellLaunchEnv() {
 // is the remote one behind the ssh client, which a local launch environment
 // never reaches (ssh forwards no AGENTDECK_* variables).
 func (i *Instance) shellEnvAtLaunch() bool {
-	return !i.IsSSH() && tmux.SupportsLaunchEnv()
+	// SupportsLaunchEnvOn is SupportsLaunchEnv without AGENT_DECK_HOME; with
+	// it, it asks the socket's own tmux, as tmux.Session.Start gates -e.
+	socket := i.TmuxSocketName
+	if i.tmuxSession != nil {
+		socket = i.tmuxSession.SocketName
+	}
+	return !i.IsSSH() && tmux.SupportsLaunchEnvOn(socket)
 }
 
 // ensureInteractiveShellEnv is the fallback for a shell that
