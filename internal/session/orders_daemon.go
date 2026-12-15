@@ -95,7 +95,7 @@ func GenerateSystemdOrdersService() (string, error) {
 	}
 	agentDeck := ordersAgentDeckPath()
 	unit, err := renderServiceTemplate(systemdOrdersServiceTemplate, "the standing-orders timer",
-		serviceField{"__AGENT_DECK__", agentDeck, systemdExecArg},
+		serviceField{"__AGENT_DECK__", agentDeck, systemdExecPath},
 		serviceField{"__SOURCE__", OrdersTickSource, serviceRaw},
 		serviceField{"__HOME__", home, systemdPathValue},
 		serviceField{"__PATH__", buildDaemonPath(FindAgentDeck()), systemdQuoted},

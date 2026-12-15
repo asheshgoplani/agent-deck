@@ -21,6 +21,11 @@ const (
 	// systemdExecArg is inside a double-quoted ExecStart= argument: as
 	// systemdQuoted, and '$' is doubled, so no variable expands.
 	systemdExecArg
+	// systemdExecPath is the double-quoted program path, the first word of
+	// ExecStart=: as systemdQuoted. '$' is left single, because systemd
+	// substitutes variables (and unescapes "$$") in the arguments only, so a
+	// doubled '$' there would name another file (systemd.service(5)).
+	systemdExecPath
 	// systemdPathValue is an unquoted path setting (WorkingDirectory=,
 	// StandardOutput=append:), which a template may also put inside a
 	// double-quoted Environment= word (HOME): '%' is doubled, and a

@@ -2791,7 +2791,7 @@ func GenerateSystemdBridgeService() (string, error) {
 		strings.TrimSuffix(unitenv.SystemdLine("AGENT_DECK_CONDUCTOR_DIR", condDir), "\n")
 
 	return renderServiceTemplate(systemdBridgeServiceTemplate, "the conductor bridge",
-		serviceField{"__PYTHON3__", python3Path, systemdExecArg},
+		serviceField{"__PYTHON3__", python3Path, systemdExecPath},
 		serviceField{"__BRIDGE_PATH__", bridgePath, systemdExecArg},
 		serviceField{"__LOG_PATH__", logPath, systemdPathValue},
 		serviceField{"__HOME__", homeDir, systemdPathValue},
@@ -2854,7 +2854,7 @@ func GenerateSystemdTransitionNotifierService() (string, error) {
 	}
 
 	unit, err := renderServiceTemplate(systemdTransitionNotifierServiceTemplate, "the notify daemon",
-		serviceField{"__AGENT_DECK__", execPath, systemdExecArg},
+		serviceField{"__AGENT_DECK__", execPath, systemdExecPath},
 		serviceField{"__LOG_PATH__", logPath, systemdPathValue},
 		serviceField{"__HOME__", homeDir, systemdPathValue},
 		serviceField{"__PATH__", buildDaemonPath(agentDeckPath), systemdQuoted},
