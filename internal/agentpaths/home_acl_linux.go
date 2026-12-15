@@ -28,7 +28,9 @@ const (
 )
 
 // aclFix is the remedy an ACL refusal names.
-const aclFix = "remove that ACL entry (nfs4_setfacl -x) or use a directory without one"
+func aclFix(string) string {
+	return "remove that ACL entry (nfs4_setfacl -x) or use a directory without one"
+}
 
 // homeGetxattr reads the extended attribute name of f when f is not nil,
 // else of path without following a symlink. Tests replace it.

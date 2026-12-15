@@ -1,20 +1,20 @@
-//go:build unix && !linux
+//go:build unix && !linux && !darwin
 
 package agentpaths
 
 import "os"
 
 // aclFix is the remedy an ACL refusal names (never given here).
-const aclFix = "remove that ACL entry"
+func aclFix(string) string { return "remove that ACL entry" }
 
-// aclWriteGrant reads no ACL off Linux. A POSIX-style ACL shows in the mode
-// bits as the mask and is refused there. macOS and BSD extended ACLs
-// (chmod +a, NFSv4 ACLs on ZFS/UFS) do not, and are out of scope: reading
-// them needs libc (acl_get_link_np) and this build uses no cgo. Only the
-// owner or root can put an entry on the user's own home or config.toml, or
-// an inheritable one on a directory the user or root owns (every directory
-// on the way must be), so the entry is the user's or root's own choice, as
-// a chmod would be. The docs say so.
+// aclWriteGrant reads no ACL here (FreeBSD, OpenBSD, NetBSD and the other
+// unix builds; Linux and macOS have their own). A POSIX.1e ACL shows in the
+// mode bits as the mask and is refused there. A FreeBSD NFSv4 ACL (ZFS, UFS
+// with nfsv4acls) does not, and is out of scope: these systems are not
+// release targets, and there is no machine to test the raw __acl_get_link
+// call on, so an inheritable entry on a parent can make a home agent-deck
+// creates writable by another account without the check seeing it. The
+// docs say so.
 func aclWriteGrant(string, *os.File) (string, error) {
 	return "", nil
 }

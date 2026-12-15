@@ -43,8 +43,8 @@ const maxSymlinkHops = 40
 // sources, systemd userdb, PAM and more), so none is trusted. With a POSIX
 // ACL the group bits are the ACL mask, so a named user or group granted
 // write shows up as group write and is refused too. An ACL that does not
-// show in the mode bits (NFSv4, see aclWriteGrant) is read where the system
-// exposes it.
+// show in the mode bits (NFSv4 on Linux, any ACL on macOS; see
+// aclWriteGrant) is read where the system exposes it.
 //
 // The check itself changes no mode and touches nothing inside the home
 // (callers that later tighten the state roots, such as
@@ -127,10 +127,10 @@ func checkNotWritableByOthers(what, path, real string, f *os.File, info os.FileI
 func checkNoWriteACL(what, path string, f *os.File, risk string) error {
 	who, err := aclWriteGrant(path, f)
 	if err != nil {
-		return fmt.Errorf("%s: cannot read its ACL (%v), so who else can write it is unknown; %s", what, err, aclFix)
+		return fmt.Errorf("%s: cannot read its ACL (%v), so who else can write it is unknown; %s", what, err, aclFix(path))
 	}
 	if who != "" {
-		return fmt.Errorf("%s has an ACL that lets %s write it: %s; %s", what, DisplayPath(who), risk, aclFix)
+		return fmt.Errorf("%s has an ACL that lets %s write it: %s; %s", what, DisplayPath(who), risk, aclFix(path))
 	}
 	return nil
 }
