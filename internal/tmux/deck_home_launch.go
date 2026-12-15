@@ -94,6 +94,11 @@ func deckHomeEnvRefusal(home, socketName, command, ver, minVer string) error {
 		command, agentpaths.HomeEnv, agentpaths.DisplayPath(home), ver, server, command, minVer, own, minVer)
 }
 
+// newSessionCommandName names new-session in a refusal message. It is a
+// package constant, not a literal in the function, so the #1694 lint
+// (TestNewSessionSpawnsCarryExplicitSize) does not take a message for a spawn.
+const newSessionCommandName = "new-session"
+
 // deckHomeNewSessionCheck refuses a new-session on socketName when the
 // active home cannot reach the new pane: that socket's tmux has no
 // new-session -e (< 3.2) and the server is not this deck's own socket. nil
@@ -107,7 +112,7 @@ func deckHomeNewSessionCheck(socketName string) error {
 	if tmuxSupportsLaunchEnv(ver) {
 		return nil
 	}
-	return deckHomeEnvRefusal(home, socketName, "new-session", ver,
+	return deckHomeEnvRefusal(home, socketName, newSessionCommandName, ver,
 		fmt.Sprintf("%d.%d", launchEnvMinTmuxMajor, launchEnvMinTmuxMinor))
 }
 
