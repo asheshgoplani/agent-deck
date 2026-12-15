@@ -585,10 +585,20 @@ type Session struct {
 	// mark writes (Acknowledge, ResetAcknowledged, ...), every busy sample,
 	// a new pane (Start, RespawnPane, the startup-timeout hold) and the
 	// hook records the session layer feeds (BumpAckGeneration). Bumped
-	// under mu or atomically, read without it, so a caller can decide under
-	// its own lock and apply the mark later only if nothing landed meanwhile
-	// (ReconcileAcknowledgedRev).
+	// under mu or under ackMu, read without either, so a caller can decide
+	// under its own lock and apply the mark later only if nothing landed
+	// meanwhile (ReconcileAcknowledgedRev).
 	ackGen atomic.Uint64
+	// ackMu orders a hook bump against a mark write: the write checks the
+	// revision, writes and returns the new one under it, so a hook lands
+	// wholly before (the write is rejected) or after (the revision moves
+	// past the one returned). hookBumps counts the hook bumps, so ackGen
+	// minus hookBumps moves only on pane-side inputs (AckRevision). Never
+	// held across anything but the write's then callback, which takes only
+	// a leaf lock: lock order is Instance.mu, then mu, then ackMu, then
+	// Instance.visitMu.
+	ackMu     sync.Mutex
+	hookBumps uint64 // guarded by ackMu
 
 	// mu protects all mutable fields below from concurrent access
 	mu sync.Mutex

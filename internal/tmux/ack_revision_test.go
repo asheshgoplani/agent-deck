@@ -45,3 +45,32 @@ func TestStartupExpiryRejectsSeenMarkDecidedBefore(t *testing.T) {
 		t.Fatal("a seen mark decided before the startup-timeout hold replaced the pane landed on the new pane")
 	}
 }
+
+// A hook record bumps the revision without the tmux lock. One that lands
+// while a mark write is between its revision check and the write must not
+// be folded into the revision the write returns: the caller would then
+// publish a status decided before the hook (a stale idle row).
+func TestHookBumpDuringMarkWriteMovesPastReturnedRevision(t *testing.T) {
+	s := NewSession("ack-rev-hook-race", t.TempDir())
+	gen := s.AckGeneration()
+	bumped := make(chan struct{})
+	testHookAckRevChecked = func() {
+		testHookAckRevChecked = nil
+		go func() { s.BumpAckGeneration(); close(bumped) }()
+		select { // the bump lands here unless the write holds it off
+		case <-bumped:
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	t.Cleanup(func() { testHookAckRevChecked = nil })
+
+	_, ok, rev := s.ReconcileAcknowledgedRev(gen, true, true)
+	select {
+	case <-bumped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hook bump never landed")
+	}
+	if ok && s.AckGeneration() == rev {
+		t.Fatal("a hook bump between the revision check and the mark write was folded into the returned revision")
+	}
+}

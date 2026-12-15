@@ -901,9 +901,30 @@ func (s *Session) clearAcknowledgedLocked() {
 // respawn.
 func (s *Session) AckGeneration() uint64 { return s.ackGen.Load() }
 
+// AckRevision returns AckGeneration and, read with it, the part of it that
+// moves only on pane-side inputs (a busy sample, a new pane, a mark write),
+// not on the inputs the session layer feeds (BumpAckGeneration). It never
+// waits on a pane respawn.
+func (s *Session) AckRevision() (gen, pane uint64) {
+	s.ackMu.Lock()
+	defer s.ackMu.Unlock()
+	gen = s.ackGen.Load()
+	return gen, gen - s.hookBumps
+}
+
 // BumpAckGeneration records an input the caller holds outside this session
-// (a hook record): a mark decided before it is decided again.
-func (s *Session) BumpAckGeneration() { s.ackGen.Add(1) }
+// (a hook record, a stop): a mark decided before it is decided again. It
+// takes ackMu, not mu, so it never waits on a pane respawn.
+func (s *Session) BumpAckGeneration() {
+	s.ackMu.Lock()
+	defer s.ackMu.Unlock()
+	s.hookBumps++
+	s.ackGen.Add(1)
+}
+
+// testHookAckRevChecked, when set by a test, runs in
+// ReconcileAcknowledgedRev between the revision check and the write.
+var testHookAckRevChecked func()
 
 // ReconcileAcknowledgedIf is ReconcileAcknowledgedRev reporting only whether
 // the mark changed.
@@ -918,12 +939,27 @@ func (s *Session) ReconcileAcknowledgedIf(gen uint64, ack, force bool) bool {
 // revision after it, so the caller can commit what it decided with the mark
 // only if nothing landed after the write either.
 func (s *Session) ReconcileAcknowledgedRev(gen uint64, ack, force bool) (changed, ok bool, next uint64) {
+	return s.ReconcileAcknowledgedRevThen(gen, ack, force, nil)
+}
+
+// ReconcileAcknowledgedRevThen is ReconcileAcknowledgedRev that runs then,
+// when the mark is applied, in the same step (a visit time published with
+// its mark). then must be short and take no lock but a leaf one.
+func (s *Session) ReconcileAcknowledgedRevThen(gen uint64, ack, force bool, then func()) (changed, ok bool, next uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ackMu.Lock() // check, write and next as one step against a hook bump
+	defer s.ackMu.Unlock()
 	if s.ackGen.Load() != gen {
 		return false, false, 0
 	}
+	if testHookAckRevChecked != nil {
+		testHookAckRevChecked()
+	}
 	changed = s.reconcileAcknowledgedLocked(ack, force)
+	if then != nil {
+		then()
+	}
 	return changed, true, s.ackGen.Load()
 }
 
