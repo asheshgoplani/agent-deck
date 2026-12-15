@@ -295,7 +295,18 @@ That one directory holds all of the deck's config, data and cache in a flat layo
 - an existing `config.toml` in it passes the same owner and write checks;
 - the path holds no control character (newline, tab, escape and so on).
 
-Group write is accepted when the group is your own private group: your primary group, with no other member. The group's name does not count. agent-deck reads `/etc/group` and `/etc/passwd`: the group must be listed in `/etc/group` with no member but you, and no other account may have it as its primary group. That is the Debian and Ubuntu default with umask `002`, so a directory made with `mkdir` (`0775`) or a `config.toml` saved by an editor (`0664`) is fine there. Any other group-writable directory needs `chmod go-w`. If the members cannot all be read, group write is refused: the group is missing from `/etc/group`, a lookup fails, either file is unreadable or has NIS `+`/`-` lines, or `/etc/nsswitch.conf` names an account source other than `files`, `compat` or `systemd` (for example `sss` or `ldap`). Symlinks are followed one hop at a time, and the directory holding each link is checked like any other parent.
+Group write is refused unless the group is provably your own private group. The rule fails closed: every condition below must hold, and anything agent-deck cannot check counts as a failure. The group's name does not count.
+
+- The machine runs Linux.
+- The group is your primary group.
+- `/etc/nsswitch.conf` (or `/usr/etc/nsswitch.conf` when it is missing) has `passwd` and `group` lines, and they and any `initgroups` line name only `files`. Any other source refuses group write: `systemd`, `compat`, `sss`, `ldap`, `winbind` and so on. agent-deck reads the file the way glibc does, so `[NOTFOUND=continue]ldap` with no space and a line with no colon count too.
+- There are no systemd userdb records in `/etc/userdb`, `/run/userdb`, `/run/host/userdb`, `/usr/lib/userdb` or `/usr/local/lib/userdb`, and no systemd-homed service.
+- Every line of `/etc/group` and `/etc/passwd` is well formed, has no NIS `+`/`-` line, and has a plain decimal uid and gid. Ids are compared as numbers, the way glibc reads them, so `01001` is gid `1001`.
+- `/etc/group` lists the group with no member but you.
+- `/etc/passwd` has your own entry, once, and no other account has the group as its primary group.
+- Both files were read to the end.
+
+This matches a Debian-style setup with umask `002` and a files-only `nsswitch.conf`: a directory made with `mkdir` (`0775`) or a `config.toml` saved by an editor (`0664`) is fine there. Ubuntu's default `nsswitch.conf` lists `systemd`, so there group write is refused. When group write is refused, the error names the fix: `chmod g-w <path>` on the home, its `config.toml` or the parent directory it names. A group password (`/etc/gshadow`, `newgrp`) is not checked. Symlinks are followed one hop at a time, and the directory holding each link is checked like any other parent.
 
 If any check fails, agent-deck exits with an error that names the problem. It never falls back to the default directories or to a temp directory. On non-Unix platforms such as Windows, the override is rejected.
 
