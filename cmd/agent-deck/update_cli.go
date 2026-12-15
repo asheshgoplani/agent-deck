@@ -529,13 +529,18 @@ func remoteFollowUpForTrigger(trigger string, log *slog.Logger) func(latest stri
 // daemon's sweep child while it was mid-write. A deferred drain is picked
 // up by the next run once the sweep has cleared the marker.
 func drainPendingLaunchAgents(log *slog.Logger) error {
-	if runtime.GOOS != "darwin" || !update.HasPendingRebootstrap() {
-		return nil
-	}
-	// The pending agents are the default deck's services: a deck run with
-	// AGENT_DECK_HOME leaves them for the default deck's next run.
-	if err := agentpaths.DefaultDeckOnly("launch agent re-registration"); err != nil {
-		log.Debug("unattended_pending_drain_skipped_custom_home", slog.String("reason", err.Error()))
+	return drainPendingLaunchAgentsOn(runtime.GOOS, log)
+}
+
+// drainPendingRebootstrapSeam lets tests observe whether a pending marker
+// would be drained without touching launchd.
+var drainPendingRebootstrapSeam = update.DrainPendingRebootstrap
+
+func drainPendingLaunchAgentsOn(goos string, log *slog.Logger) error {
+	// No AGENT_DECK_HOME gate: the marker is the default deck's (see
+	// update.defaultPendingPath) and draining it only re-registers plists
+	// already on disk, the same as rebootstrapLaunchAgentsOn.
+	if goos != "darwin" || !update.HasPendingRebootstrap() {
 		return nil
 	}
 	return drainPendingLaunchAgentsUnlessSweeping(log, session.RemoteSweepInProgress)
@@ -551,7 +556,7 @@ func drainPendingLaunchAgentsUnlessSweeping(log *slog.Logger, sweepInProgress fu
 		return nil
 	}
 	fmt.Println("Re-registering launchd agents a previous update left pending...")
-	res, err := update.DrainPendingRebootstrap(update.RebootstrapOptions{Logger: log})
+	res, err := drainPendingRebootstrapSeam(update.RebootstrapOptions{Logger: log})
 	if err != nil {
 		return err
 	}
@@ -666,15 +671,14 @@ func rebootstrapLaunchAgentsOn(goos string, log *slog.Logger) error {
 	if goos != "darwin" {
 		return nil
 	}
-	// The com.agentdeck.* agents are host-wide and belong to the default
-	// deck: a custom AGENT_DECK_HOME never reloads them (they keep running
-	// the shared binary path, so the default deck re-registers them on its
-	// next update or by hand).
-	if refusal := agentpaths.DefaultDeckOnly("re-registering launchd agents"); refusal != nil {
-		fmt.Printf("Skipped: %v\n", refusal)
-		fmt.Println("  If com.agentdeck.* agents crash-loop afterwards, bootout and bootstrap them by hand, or run 'agent-deck update' from the default deck.")
-		return nil
-	}
+	// Not gated on AGENT_DECK_HOME, unlike the units a custom deck must not
+	// install or heal. The com.agentdeck.* agents belong to the default deck
+	// but run the shared binary this run just replaced, and launchd refuses
+	// them until they are re-registered; skipping here left them
+	// crash-looping with no record for the default deck. Re-registration
+	// writes no plist and reads nothing from this deck's config: it boots
+	// out and bootstraps the plists already in ~/Library/LaunchAgents, and
+	// a deferral or failure goes to the default deck's pending marker.
 	fmt.Println("Re-registering launchd agents that run agent-deck...")
 	res, err := rebootstrapLaunchAgentsSeam(update.RebootstrapOptions{Logger: log})
 	if err != nil {

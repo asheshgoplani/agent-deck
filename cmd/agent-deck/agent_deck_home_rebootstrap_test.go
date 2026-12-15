@@ -2,6 +2,8 @@ package main
 
 import (
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -9,33 +11,82 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/update"
 )
 
-// The com.agentdeck.* launch agents are host-wide units of the default deck:
-// an update run from a custom AGENT_DECK_HOME must not reload them.
-func TestAgentDeckHome_UpdateDoesNotRebootstrapLaunchAgents(t *testing.T) {
-	t.Setenv(agentpaths.HomeEnv, t.TempDir())
+// isolateDeckDirs gives the test a throwaway HOME and XDG_CACHE_HOME (the
+// default deck's cache, where the launchd pending marker lives) and returns
+// that default cache dir.
+func isolateDeckDirs(t *testing.T) (defaultCache string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	xdgCache := filepath.Join(home, "xdg-cache")
+	t.Setenv("XDG_CACHE_HOME", xdgCache)
+	return filepath.Join(xdgCache, agentpaths.AppDirName)
+}
+
+// An update run from a custom AGENT_DECK_HOME replaces the shared binary, so
+// it must still re-register the com.agentdeck.* agents that run it: launchd
+// refuses an agent whose program file was replaced until it is
+// re-registered, and the default deck has no record that it should. The
+// re-registration only boots out and bootstraps the plists already on disk,
+// so nothing of the custom home reaches them.
+func TestAgentDeckHome_UpdateRebootstrapsDefaultDeckLaunchAgents(t *testing.T) {
+	isolateDeckDirs(t)
+	for _, value := range []string{"", t.TempDir()} {
+		t.Setenv(agentpaths.HomeEnv, value)
+		called := false
+		orig := rebootstrapLaunchAgentsSeam
+		rebootstrapLaunchAgentsSeam = func(update.RebootstrapOptions) (update.RebootstrapResult, error) {
+			called = true
+			return update.RebootstrapResult{}, nil
+		}
+		out := captureStdout(t, func() {
+			if err := rebootstrapLaunchAgentsOn("darwin", slog.Default()); err != nil {
+				t.Errorf("rebootstrapLaunchAgentsOn: %v", err)
+			}
+		})
+		rebootstrapLaunchAgentsSeam = orig
+		if !called {
+			t.Fatalf("%s=%q: launch agents running the replaced binary were not re-registered (output %q)", agentpaths.HomeEnv, value, out)
+		}
+		if strings.Contains(out, "Skipped") {
+			t.Fatalf("%s=%q: output still reports a skip: %q", agentpaths.HomeEnv, value, out)
+		}
+	}
+}
+
+// A pending marker (an agent a run deferred or could not bring back) is
+// host-wide state about the default deck's agents: a run from a custom
+// AGENT_DECK_HOME must find it in the default deck's cache and drain it,
+// never look for it inside the custom home and silently drop it.
+func TestAgentDeckHome_DrainFindsDefaultDeckPendingMarker(t *testing.T) {
+	defaultCache := isolateDeckDirs(t)
+	if err := os.MkdirAll(defaultCache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := `{"labels":["com.agentdeck.web"],"updated_at":"2026-12-15T10:00:00Z"}`
+	if err := os.WriteFile(filepath.Join(defaultCache, update.PendingRebootstrapFileName), []byte(marker), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	custom := t.TempDir()
+	t.Setenv(agentpaths.HomeEnv, custom)
+
 	called := false
-	orig := rebootstrapLaunchAgentsSeam
-	rebootstrapLaunchAgentsSeam = func(update.RebootstrapOptions) (update.RebootstrapResult, error) {
+	orig := drainPendingRebootstrapSeam
+	drainPendingRebootstrapSeam = func(update.RebootstrapOptions) (update.RebootstrapResult, error) {
 		called = true
 		return update.RebootstrapResult{}, nil
 	}
-	t.Cleanup(func() { rebootstrapLaunchAgentsSeam = orig })
+	t.Cleanup(func() { drainPendingRebootstrapSeam = orig })
 
 	out := captureStdout(t, func() {
-		if err := rebootstrapLaunchAgentsOn("darwin", slog.Default()); err != nil {
-			t.Errorf("rebootstrapLaunchAgentsOn: %v", err)
+		if err := drainPendingLaunchAgentsOn("darwin", slog.Default()); err != nil {
+			t.Errorf("drainPendingLaunchAgentsOn: %v", err)
 		}
 	})
-	if called {
-		t.Fatal("launch agents were re-registered from a custom AGENT_DECK_HOME")
-	}
-	if !strings.Contains(out, "Skipped") || !strings.Contains(out, agentpaths.HomeEnv) {
-		t.Fatalf("output %q does not explain the skip", out)
-	}
-
-	t.Setenv(agentpaths.HomeEnv, "")
-	_ = captureStdout(t, func() { _ = rebootstrapLaunchAgentsOn("darwin", slog.Default()) })
 	if !called {
-		t.Fatal("default deck: launch agents were not re-registered")
+		t.Fatalf("the default deck's pending launch agents were not drained from a custom %s (output %q)", agentpaths.HomeEnv, out)
+	}
+	if _, err := os.Stat(filepath.Join(custom, update.PendingRebootstrapFileName)); err == nil {
+		t.Fatalf("a pending marker appeared inside the custom home %s", custom)
 	}
 }

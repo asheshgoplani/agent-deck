@@ -206,6 +206,11 @@ func xdgDir(envName string, fallbackParts ...string) (string, error) {
 	if dir, ok, err := homeOverrideDir(); ok {
 		return dir, err
 	}
+	return xdgBaseDir(envName, fallbackParts...)
+}
+
+// xdgBaseDir is xdgDir without AGENT_DECK_HOME: the default deck's dir.
+func xdgBaseDir(envName string, fallbackParts ...string) (string, error) {
 	if value := strings.TrimSpace(os.Getenv(envName)); value != "" {
 		if filepath.IsAbs(value) {
 			dir := filepath.Join(value, AppDirName)
@@ -240,6 +245,15 @@ func DataDir() (string, error) {
 
 func CacheDir() (string, error) {
 	return xdgDir("XDG_CACHE_HOME", ".cache")
+}
+
+// DefaultDeckCacheDir is the default deck's cache dir, whether or not
+// AGENT_DECK_HOME is set: for host-wide state that belongs to the default
+// deck's services (the launchd re-registration marker) and must be found by
+// the default deck even when a custom deck wrote it. Without an override it
+// equals CacheDir.
+func DefaultDeckCacheDir() (string, error) {
+	return xdgBaseDir("XDG_CACHE_HOME", ".cache")
 }
 
 func statExists(path string) (bool, error) {

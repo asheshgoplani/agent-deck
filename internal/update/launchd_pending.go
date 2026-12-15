@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 )
 
 // launchdServiceEnv is set by launchd on every process of a service and
@@ -140,10 +142,14 @@ func PendingRebootstrap(path string) ([]string, error) {
 	return pendingLabels(agents), nil
 }
 
-// defaultPendingPath is the marker in the cache dir ("" when the cache dir
-// cannot be resolved: then nothing is ever recorded or drained).
+// defaultPendingPath is the marker in the default deck's cache dir ("" when
+// that cannot be resolved: then nothing is ever recorded or drained). It
+// ignores AGENT_DECK_HOME: the agents it names are the host-wide
+// com.agentdeck.* services, and a custom deck that replaced their shared
+// binary must leave the record where the default deck's next run (and any
+// other deck's) drains it, not inside its own home where nobody else looks.
 func defaultPendingPath() string {
-	dir, err := getCacheDir()
+	dir, err := agentpaths.DefaultDeckCacheDir()
 	if err != nil {
 		return ""
 	}
