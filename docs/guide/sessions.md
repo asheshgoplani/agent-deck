@@ -291,22 +291,21 @@ That one directory holds all of the deck's config, data and cache in a flat layo
 **Home checks.** Every command, including `--help` and `uninstall`, creates a missing home with mode `0700` (and any missing parents), after its existing parents pass the checks below. agent-deck never changes the mode of an existing home: a `0750` home stays `0750`. Before using the home, agent-deck checks that:
 
 - it is a directory owned by you, and neither group nor others can write to it;
-- no existing parent directory can be written by others, unless that parent is sticky (like `/tmp`) and owned by root or you;
-- an existing `config.toml` in it passes the same owner and write checks;
+- every existing parent directory is owned by you or root, and none can be written by group or others unless it is owned by root and sticky (like `/tmp`);
+- an existing `config.toml` in it is a regular file owned by you that neither group nor others can write;
 - the path holds no control character (newline, tab, escape and so on).
 
-Group write is refused unless the group is provably your own private group. The rule fails closed: every condition below must hold, and anything agent-deck cannot check counts as a failure. The group's name does not count.
+Group write is always refused, whatever the group. agent-deck does not look up who is in your group: a group's members can come from `/etc/group`, from other `nsswitch.conf` sources (`systemd`, `sss`, `ldap` and so on), from systemd userdb records, from PAM, or from a group password, and no file agent-deck can read proves that nobody else is in it. So a home made with `mkdir` under umask `002` (`0775`), or a `config.toml` saved as `0664`, is refused. A sticky parent you own (`chmod 1777`) is refused too; the sticky bit is trusted only on root-owned directories such as `/tmp`.
 
-- The machine runs Linux.
-- The group is your primary group.
-- `/etc/nsswitch.conf` (or `/usr/etc/nsswitch.conf` when it is missing) has `passwd` and `group` lines, and they and any `initgroups` line name only `files`. Any other source refuses group write: `systemd`, `compat`, `sss`, `ldap`, `winbind` and so on. agent-deck reads the file the way glibc does, so `[NOTFOUND=continue]ldap` with no space and a line with no colon count too.
-- There are no systemd userdb records in `/etc/userdb`, `/run/userdb`, `/run/host/userdb`, `/usr/lib/userdb` or `/usr/local/lib/userdb`, and no systemd-homed service.
-- Every line of `/etc/group` and `/etc/passwd` is well formed, has no NIS `+`/`-` line, and has a plain decimal uid and gid. Ids are compared as numbers, the way glibc reads them, so `01001` is gid `1001`.
-- `/etc/group` lists the group with no member but you.
-- `/etc/passwd` has your own entry, once, and no other account has the group as its primary group.
-- Both files were read to the end.
+The fix is one command, and the error prints it with the exact paths: `chmod g-w <path>` (or `chmod go-w <path>` when others can write too). When several parents are writable, the error names them all in that one command. Homes agent-deck creates itself are `0700` (and `config.toml` is written `0600`), so this only affects folders you made yourself: the home, or a parent on the way to it.
 
-This matches a Debian-style setup with umask `002` and a files-only `nsswitch.conf`: a directory made with `mkdir` (`0775`) or a `config.toml` saved by an editor (`0664`) is fine there. Ubuntu's default `nsswitch.conf` lists `systemd`, so there group write is refused. When group write is refused, the error names the fix: `chmod g-w <path>` on the home, its `config.toml` or the parent directory it names. A group password (`/etc/gshadow`, `newgrp`) is not checked. Symlinks are followed one hop at a time, and the directory holding each link is checked like any other parent.
+ACLs count as write access too:
+
+- **POSIX ACLs** (`setfacl`): an entry that lets another user or group write shows in the mode's group bits (they hold the ACL mask), so it is refused as group write. `chmod g-w` clears the mask, which also takes write away from every such entry. A default ACL on a parent (`setfacl -d`) is inherited by a folder you make with `mkdir`, so that folder is refused; a home agent-deck creates is still `0700` with an empty mask, so nobody else can write it.
+- **NFSv4 ACLs** do not show in the mode bits. On Linux, agent-deck reads them (`system.nfs4_acl` on an NFS mount, `system.nfs4_acl_xdr` on OpenZFS) and refuses an object whose ACL lets anyone but its owner write it, or whose ACL it cannot read. Remove the entry with `nfs4_setfacl -x`.
+- **macOS and BSD ACLs** (`chmod +a`, NFSv4 ACLs on ZFS or UFS) are not read. Only you or root can put such an entry on your home or `config.toml`, or an inheritable one on a parent you or root own.
+
+Symlinks are followed one hop at a time, and the directory holding each link is checked like any other parent.
 
 If any check fails, agent-deck exits with an error that names the problem. It never falls back to the default directories or to a temp directory. On non-Unix platforms such as Windows, the override is rejected.
 
