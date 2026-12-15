@@ -22,6 +22,15 @@ type accounts struct {
 	group   string // /etc/group body ("-" = file missing)
 	passwd  string // /etc/passwd body ("-" = file missing)
 	nss     string // nsswitch.conf body ("" = files only, "-" = file missing, "/" = unreadable)
+	// usrNSS is the /usr/etc/nsswitch.conf body glibc falls back to when
+	// /etc's is missing ("" = missing too).
+	usrNSS string
+	// userdb lists systemd userdb record files, each "<dir index>/<name>"
+	// in the fake drop-in dirs (all empty or missing by default); a name
+	// ending in "/" makes that dir unreadable.
+	userdb []string
+	// userdbServices lists sockets in the fake /run/systemd/userdb.
+	userdbServices []string
 }
 
 // fakeAccounts points the private-group lookups at a.
@@ -29,9 +38,11 @@ func fakeAccounts(t *testing.T, a accounts) {
 	t.Helper()
 	prevUser, prevGroup := homeCurrentUser, homeLookupGroupID
 	prevPasswd, prevGroupPath, prevNSS := homePasswdPath, homeGroupPath, homeNSSwitchPath
+	prevUsrNSS, prevUserdb, prevUserdbSvc := homeNSSwitchFallbackPath, homeUserdbDirs, homeUserdbServices
 	t.Cleanup(func() {
 		homeCurrentUser, homeLookupGroupID = prevUser, prevGroup
 		homePasswdPath, homeGroupPath, homeNSSwitchPath = prevPasswd, prevGroupPath, prevNSS
+		homeNSSwitchFallbackPath, homeUserdbDirs, homeUserdbServices = prevUsrNSS, prevUserdb, prevUserdbSvc
 	})
 	homeCurrentUser = func() (*user.User, error) {
 		if a.gid == "" {
@@ -49,6 +60,58 @@ func fakeAccounts(t *testing.T, a accounts) {
 	homePasswdPath = filepath.Join(dir, "passwd")
 	homeGroupPath = filepath.Join(dir, "group")
 	homeNSSwitchPath = filepath.Join(dir, "nsswitch.conf")
+	homeNSSwitchFallbackPath = filepath.Join(dir, "usr-etc-nsswitch.conf")
+	if a.usrNSS != "" {
+		if err := os.WriteFile(homeNSSwitchFallbackPath, []byte(a.usrNSS), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Five fake userdb drop-in dirs (the first two exist, empty) and a fake
+	// varlink service dir: the real /etc/userdb, /run/userdb, ... are never read.
+	homeUserdbDirs = nil
+	for i := 0; i < 5; i++ {
+		d := filepath.Join(dir, "userdb"+strconv.Itoa(i))
+		if i < 2 {
+			if err := os.Mkdir(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		homeUserdbDirs = append(homeUserdbDirs, d)
+	}
+	homeUserdbServices = filepath.Join(dir, "userdb-services")
+	for _, rec := range a.userdb {
+		i, name, _ := strings.Cut(rec, "/")
+		n, err := strconv.Atoi(i)
+		if err != nil {
+			t.Fatalf("bad userdb fixture %q", rec)
+		}
+		d := homeUserdbDirs[n]
+		if name == "" {
+			// Unlistable (holds anything, as far as we know): a file where
+			// the dir should be fails ReadDir even for root.
+			if err := os.Remove(d); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(d, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, svc := range a.userdbServices {
+		if err := os.MkdirAll(homeUserdbServices, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(homeUserdbServices, svc), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	nss := a.nss
 	if nss == "" {
 		nss = "passwd: files\ngroup: files\n"
@@ -108,9 +171,23 @@ var groupWriteLayouts = map[string]func(t *testing.T) (home, groupWritable, want
 	},
 }
 
+// wantPrivateGroupAccepted expects a home whose only group-writable object
+// is in a clean private group to be accepted on Linux; elsewhere (macOS
+// Directory Services, the BSDs) the account database is not read the way
+// glibc reads it, so the exception never applies and it is refused.
+func wantPrivateGroupAccepted(t *testing.T, home, want string) {
+	t.Helper()
+	if runtime.GOOS == "linux" {
+		wantHomeAccepted(t, home)
+		return
+	}
+	wantHomeRefused(t, home, want)
+}
+
 // On a user-private-group host (Debian/Ubuntu, umask 002) every directory
 // the user makes is 0775 and every file 0664, but the group holds only the
-// user: group write there gives nobody else access, so it is accepted.
+// user: group write there gives nobody else access, so it is accepted when
+// the accounts come from plain local files only.
 func TestHomeCheck_AcceptsPrivateGroupWrite(t *testing.T) {
 	groups := map[string]func(gid string) accounts{
 		"group named after the user": func(gid string) accounts {
@@ -119,20 +196,23 @@ func TestHomeCheck_AcceptsPrivateGroupWrite(t *testing.T) {
 		"group with no other member": func(gid string) accounts {
 			return accounts{gid: gid, nssName: "deckers", group: "deckers:x:" + gid + ":me\n", passwd: meLine(gid)}
 		},
-		"nsswitch files systemd (Ubuntu default)": func(gid string) accounts {
-			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid), nss: "passwd:  files systemd\ngroup:   files [SUCCESS=merge] systemd\nhosts: files dns ldap\n"}
+		"Debian/Ubuntu files-only nsswitch": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid), nss: "passwd:  files\ngroup:   files\nshadow: files\nhosts: files dns ldap\n"}
 		},
-		"nsswitch compat": func(gid string) accounts {
-			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid), nss: "passwd: compat\ngroup: compat\n"}
+		"files with an action and initgroups files": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid), nss: "passwd: files\ngroup: files [SUCCESS=merge] files\ninitgroups: files\n"}
+		},
+		"gid written with a leading zero elsewhere, no member": func(gid string) accounts {
+			return accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\nalias:x:0" + gid + ":me\n", passwd: meLine(gid)}
 		},
 	}
 	for layout, build := range groupWriteLayouts {
 		for group, acct := range groups {
 			t.Run(layout+"/"+group, func(t *testing.T) {
 				setupHome(t)
-				home, obj, _ := build(t)
+				home, obj, want := build(t)
 				fakeAccounts(t, acct(gidOf(t, obj)))
-				wantHomeAccepted(t, home)
+				wantPrivateGroupAccepted(t, home, want)
 			})
 		}
 	}
@@ -380,18 +460,30 @@ func TestHomeCheck_RefusesControlCharacter(t *testing.T) {
 	}
 }
 
-// With no nsswitch.conf, Linux (musl, or glibc's default) reads accounts
-// from files only, so a clean private group is still accepted; elsewhere
-// (macOS Directory Services) the accounts cannot all be read.
+// With no /etc/nsswitch.conf, glibc on openSUSE reads /usr/etc/nsswitch.conf
+// (judged the same way); with neither, which sources apply is not known
+// from files (a vendor default, musl), so the exception does not apply.
 func TestHomeCheck_PrivateGroupWithoutNSSwitch(t *testing.T) {
-	setupHome(t)
-	home := mkdirMode(t, filepath.Join(t.TempDir(), "deck"), 0o775)
-	gid := gidOf(t, home)
-	fakeAccounts(t, accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid), nss: "-"})
-	if runtime.GOOS == "linux" {
-		wantHomeAccepted(t, home)
-	} else {
-		wantHomeRefused(t, home, "group-writable")
+	for name, tc := range map[string]struct {
+		usrNSS string
+		accept bool
+	}{
+		"neither file":              {"", false},
+		"/usr/etc files only":       {"passwd: files\ngroup: files\n", true},
+		"/usr/etc names sss":        {"passwd: files sss\ngroup: files sss\n", false},
+		"/usr/etc lacks group line": {"passwd: files\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupHome(t)
+			home := mkdirMode(t, filepath.Join(t.TempDir(), "deck"), 0o775)
+			gid := gidOf(t, home)
+			fakeAccounts(t, accounts{gid: gid, nssName: "me", group: "me:x:" + gid + ":\n", passwd: meLine(gid), nss: "-", usrNSS: tc.usrNSS})
+			if tc.accept {
+				wantPrivateGroupAccepted(t, home, "group-writable")
+			} else {
+				wantHomeRefused(t, home, "group-writable")
+			}
+		})
 	}
 }
 
