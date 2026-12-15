@@ -41,29 +41,53 @@ info-tier records never blocks; those records wait for the parent's next turn.
 A headless `claude -p` run inside a session's pane (from a Bash tool call, a
 plugin or a hook) inherits `AGENTDECK_INSTANCE_ID` and fires the same hooks
 ([#3617](https://github.com/asheshgoplani/agent-deck/issues/3617)). The hook
-handler decides once, early, who fired each hook. It uses the process tree and
-Claude's own session records (`~/.claude/sessions/<pid>.json`), never the hook
-payload alone.
+handler decides once, early, who fired each hook. It uses the process tree, each
+process's name and Claude's own session records (`<config dir>/sessions/<pid>.json`),
+never the hook payload alone.
 
-- **Another Claude, proven.** The Claude that fired the hook is headless (its
-  record names an `sdk…` entrypoint, such as `claude -p`), or it runs inside
-  another Claude below the pane's tmux server. The hook is dropped whole, like a
-  Claude background worker's hook: no status, no comms spool line, no inbox or
-  ledger drain, no turn-origin change.
+- **The firer.** The hook's nearest ancestor that is not a shell or a plain exec
+  wrapper (`sh`, `bash`, `env`, `timeout`, ...): the process that ran the hook
+  command. It is a Claude when it is named `claude` or holds a live record.
+- **Records from every config dir.** Records are read from the hook's
+  `CLAUDE_CONFIG_DIR`, `~/.claude`, every `~/.claude-*` directory and the
+  profile's configured Claude dir. A child Claude started under another
+  account's config dir still finds its parent's record.
+- **A record counts only for its live process.** Its `pid` and `procStart` must
+  be those of the process that now holds that pid. A record left behind by a
+  crashed Claude, whose pid was later reused, is ignored. So a missing or stale
+  record never makes the session's own Claude look foreign: at worst its hook is
+  left unproven for a turn.
+
+The decision:
+
+- **Another process, proven.** The firer is a headless Claude (its own live
+  record names an `sdk…` entrypoint, such as `claude -p`); or it is a Claude
+  with a live Claude record above it, below the pane's tmux server (a Claude
+  started inside the session's Claude); or the payload is another agent's shape
+  (Codex `turn_id`, Cursor `conversation_id`) fired inside a Claude. The hook is
+  dropped whole, like a Claude background worker's hook: no status, no comms
+  spool line, no inbox or ledger drain, no turn-origin change.
 - **The session's own Claude, proven.** The hook's `session_id` is the
-  session's stored `claude_session_id`. Or the hook was fired by the first
-  interactive Claude below the pane's tmux server, while the stored conversation
-  does not run in another live Claude process. Only such a hook drains the inbox
-  and the comms ledger.
+  session's stored `claude_session_id`, and the firer is not inside another
+  live Claude. Or the firer is a Claude right below the pane's tmux server (the
+  one `$TMUX` names), with no live Claude record above it, while the stored
+  conversation does not run in another live Claude process. Only such a hook
+  drains the inbox and the comms ledger.
 - **Not proven either way.** For example: no session id, no process evidence
-  and an id other than the stored one. The hook does everything else as before,
-  but it consumes nothing. The records stay queued for the next proven hook.
+  and an id other than the stored one; a firer that is not a Claude, inside the
+  session's Claude; or a Codex or Cursor payload under a Claude session. The
+  hook does everything else as before, but it consumes nothing. The records stay
+  queued for the next proven hook.
 
 `/clear`, `/resume`, a Claude update or a restart can change the session id.
 With process evidence (Linux `/proc`, the macOS process table), the pane's own
-Claude is recognised at once, so its first prompt drains. Without process
-evidence, nothing is consumed until the daemon rebinds the stored id; records
-are delayed, never lost.
+Claude is recognised at once, so its first prompt drains, with or without a
+session record. Without process evidence (the pane's tmux server is not
+visible, for example inside a sandbox with its own pid namespace, or on another
+OS), nothing is consumed until the daemon rebinds the stored id. Records are
+delayed, never lost. Such a hook cannot be told apart from a Claude started
+inside the session's Claude in the same sandbox, which is the case this rule
+exists for.
 
 The turn origin (standing orders, heartbeats) decides whether a permission
 prompt is denied as unattended. It keeps the session id of the prompt that set

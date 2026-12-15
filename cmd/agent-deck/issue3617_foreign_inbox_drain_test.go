@@ -304,7 +304,7 @@ func headless3617(t *testing.T, claudeDir string) {
 	if err := os.MkdirAll(sessions, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rec := `{"pid":` + strconv.Itoa(os.Getppid()) + `,"sessionId":"` + p3617Child + `","kind":"interactive","entrypoint":"sdk-cli"}`
+	rec := `{"pid":` + strconv.Itoa(os.Getppid()) + `,"sessionId":"` + p3617Child + `","kind":"interactive","entrypoint":"sdk-cli","procStart":"` + procStart3617(t, os.Getppid()) + `"}`
 	if err := os.WriteFile(filepath.Join(sessions, strconv.Itoa(os.Getppid())+".json"), []byte(rec), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -637,11 +637,47 @@ func TestIssue3617_GeminiNewSessionStartKeepsFleetSnapshot(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 // Process-tree cases: the real hook-handler binary runs under a fake pane
-// (a copy of /bin/sh named "tmux" standing in for the tmux server, shells
-// standing in for Claude processes, each with a Claude session record).
+// (a copy of /bin/sh named "tmux" standing in for the tmux server, copies
+// of /bin/sh named "claude" standing in for Claude processes, each with a
+// Claude session record tied to it by pid and procStart).
 // ---------------------------------------------------------------------------
 
 type paneProc3617 struct{ entrypoint, sessionID string }
+
+// paneProc is one process of a fake pane chain.
+type paneProc struct {
+	// comm is the process name: "claude" (default), "sh", "codex", ...
+	comm                  string
+	entrypoint, sessionID string
+	// recDir is the Claude config dir under home holding its record
+	// (default ".claude"); noRecord writes none.
+	recDir   string
+	noRecord bool
+	// staleRecord writes a record left by an earlier process that held the
+	// same pid: its procStart is not the live process's.
+	staleRecord bool
+}
+
+// procStart3617 is pid's procStart, derived the way Claude derives the one it
+// writes in its record: /proc/<pid>/stat starttime where /proc exists, else
+// `ps -o lstart=` under LC_ALL=C TZ=UTC.
+func procStart3617(t *testing.T, pid int) string {
+	t.Helper()
+	if data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil {
+		s := string(data)
+		if fields := strings.Fields(s[strings.LastIndexByte(s, ')')+1:]); len(fields) > 19 {
+			return fields[19]
+		}
+		t.Fatalf("malformed /proc/%d/stat", pid)
+	}
+	cmd := exec.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(pid))
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("procStart of %d: %v", pid, err)
+	}
+	return strings.TrimSpace(string(out))
+}
 
 // setupPane3617 points this process at the same state the binary sees
 // (agentDeckTestEnv), so the binding and the inbox written here are its own.
@@ -664,7 +700,22 @@ func setupPane3617(t *testing.T) (home string) {
 
 // hookInPane3617 runs one hook-handler call fired by the last process of
 // chain; chain[0] is the pane's top process, right under the fake tmux.
+// Every process is a Claude with a live record.
 func hookInPane3617(t *testing.T, home string, chain []paneProc3617, payload string) string {
+	t.Helper()
+	procs := make([]paneProc, len(chain))
+	for i, p := range chain {
+		procs[i] = paneProc{entrypoint: p.entrypoint, sessionID: p.sessionID}
+	}
+	return hookInPaneChain(t, home, procs, "", payload)
+}
+
+// hookInPaneChain runs one hook-handler call fired by the last process of
+// chain, under a fake tmux server (a copy of /bin/sh named "tmux", named by
+// $TMUX as the pane's server). Each chain process is a copy of /bin/sh named
+// after its comm. hookConfigDir (under home) is the hook's
+// CLAUDE_CONFIG_DIR, as inherited from its firing Claude ("" = unset).
+func hookInPaneChain(t *testing.T, home string, chain []paneProc, hookConfigDir, payload string) string {
 	t.Helper()
 	bin := channelsCLIBinary(t)
 	dir := t.TempDir()
@@ -672,9 +723,19 @@ func hookInPane3617(t *testing.T, home string, chain []paneProc3617, payload str
 	if err != nil {
 		t.Skipf("no /bin/sh: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "tmux"), sh, 0o755); err != nil {
-		t.Fatal(err)
+	named := func(comm string) string {
+		if comm == "sh" {
+			return "/bin/sh"
+		}
+		path := filepath.Join(dir, comm)
+		if _, err := os.Stat(path); err != nil {
+			if err := os.WriteFile(path, sh, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return path
 	}
+	tmux := named("tmux")
 	if err := os.WriteFile(filepath.Join(dir, "payload"), []byte(payload), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -684,29 +745,35 @@ func hookInPane3617(t *testing.T, home string, chain []paneProc3617, payload str
 			t.Fatal(err)
 		}
 	}
-	write("tmux.sh", "/bin/sh "+q(filepath.Join(dir, "level0.sh"))+"\ntrue\n")
+	for i := range chain {
+		if chain[i].comm == "" {
+			chain[i].comm = "claude"
+		}
+	}
+	write("tmux.sh", "export TMUX=/tmp/fake-tmux-3617,$$,0\n"+q(named(chain[0].comm))+" "+q(filepath.Join(dir, "level0.sh"))+"\ntrue\n")
 	for i := range chain {
 		pidFile := q(filepath.Join(dir, "pid"+strconv.Itoa(i)))
 		if i < len(chain)-1 {
-			write("level"+strconv.Itoa(i)+".sh", "echo $$ > "+pidFile+"\n/bin/sh "+q(filepath.Join(dir, "level"+strconv.Itoa(i+1)+".sh"))+"\ntrue\n")
+			write("level"+strconv.Itoa(i)+".sh", "echo $$ > "+pidFile+"\n"+q(named(chain[i+1].comm))+" "+q(filepath.Join(dir, "level"+strconv.Itoa(i+1)+".sh"))+"\ntrue\n")
 			continue
 		}
-		write("level"+strconv.Itoa(i)+".sh", "echo $$ > "+pidFile+"\n"+
+		exp := "unset CLAUDE_CONFIG_DIR\n"
+		if hookConfigDir != "" {
+			exp = "export CLAUDE_CONFIG_DIR=" + q(filepath.Join(home, hookConfigDir)) + "\n"
+		}
+		write("level"+strconv.Itoa(i)+".sh", "echo $$ > "+pidFile+"\n"+exp+
 			"while [ ! -e "+q(filepath.Join(dir, "go"))+" ]; do sleep 0.01; done\n"+
 			q(bin)+" hook-handler < "+q(filepath.Join(dir, "payload"))+" > "+q(filepath.Join(dir, "out"))+" 2> "+q(filepath.Join(dir, "err"))+"\n"+
 			"echo $? > "+q(filepath.Join(dir, "rc"))+"\n")
 	}
-	cmd := exec.Command(filepath.Join(dir, "tmux"), filepath.Join(dir, "tmux.sh"))
+	cmd := exec.Command(tmux, filepath.Join(dir, "tmux.sh"))
 	cmd.Env = agentDeckTestEnv(home, []string{
 		"AGENTDECK_INSTANCE_ID=" + p3617Instance,
 		"AGENTDECK_NO_CHILDREN_CONTEXT=1",
+		"AGENTDECK_DSP_MODE=1",
 		"CLAUDE_JOB_DIR=",
 	})
 	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	sessions := filepath.Join(home, ".claude", "sessions")
-	if err := os.MkdirAll(sessions, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(15 * time.Second)
@@ -723,7 +790,23 @@ func hookInPane3617(t *testing.T, home string, chain []paneProc3617, payload str
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		rec := `{"pid":` + pid + `,"sessionId":"` + p.sessionID + `","kind":"interactive","entrypoint":"` + p.entrypoint + `"}`
+		if p.noRecord {
+			continue
+		}
+		recDir := p.recDir
+		if recDir == "" {
+			recDir = ".claude"
+		}
+		sessions := filepath.Join(home, recDir, "sessions")
+		if err := os.MkdirAll(sessions, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		n, _ := strconv.Atoi(pid)
+		start := procStart3617(t, n)
+		if p.staleRecord {
+			start = "1" // the crashed process that held this pid before
+		}
+		rec := `{"pid":` + pid + `,"sessionId":"` + p.sessionID + `","kind":"interactive","entrypoint":"` + p.entrypoint + `","procStart":"` + start + `"}`
 		if err := os.WriteFile(filepath.Join(sessions, pid+".json"), []byte(rec), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -778,7 +861,7 @@ func TestIssue3617_BoundConversationAliveElsewhereDefers(t *testing.T) {
 		t.Fatal(err)
 	}
 	alive := strconv.Itoa(os.Getpid()) // a live process standing in for the bound Claude
-	rec := `{"pid":` + alive + `,"sessionId":"` + p3617Own + `","kind":"interactive","entrypoint":"cli"}`
+	rec := `{"pid":` + alive + `,"sessionId":"` + p3617Own + `","kind":"interactive","entrypoint":"cli","procStart":"` + procStart3617(t, os.Getpid()) + `"}`
 	if err := os.WriteFile(filepath.Join(sessions, alive+".json"), []byte(rec), 0o600); err != nil {
 		t.Fatal(err)
 	}

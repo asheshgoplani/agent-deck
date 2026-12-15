@@ -530,7 +530,7 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 			logBgWorkerHookDropOnce(instanceID, hookSessionID, payload.HookEventName)
 			return
 		}
-		if reason := proc.foreignReason(); reason != "" {
+		if reason := proc.foreignReason(otherAgentShapedPayload(payload)); reason != "" {
 			logForeignClaudeHookOnce(instanceID, hookSessionID, "reject", "hook_from_"+reason, "", payload.HookEventName)
 			return
 		}
@@ -584,6 +584,13 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 		if !own.Owner {
 			logForeignClaudeHookOnce(instanceID, hookSID, "reject", "inbox_deferred_"+own.Reason, own.Bound, payload.HookEventName)
 		}
+	} else if otherAgentShapedPayload(payload) && isPromptOrStopHookEvent(payload.HookEventName) && claudeInstanceFn(instanceID) {
+		// A Claude instance's own Claude never sends another agent's
+		// payload shape: a Codex (turn_id) or Cursor (conversation_id)
+		// prompt or Stop under a Claude instance is a child run from the
+		// pane (e.g. `codex exec` from a Bash tool). It consumes nothing.
+		inboxOwner = false
+		logForeignClaudeHookOnce(instanceID, hookSID, "reject", "inbox_deferred_other_agent_payload", "", payload.HookEventName)
 	}
 	switch edge {
 	case "prompt":
