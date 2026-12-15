@@ -221,6 +221,9 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`session switch-account`](#agent-deck-session-switch-account)
   - [`session switch-preview`](#agent-deck-session-switch-preview)
   - [`session switch-settle`](#agent-deck-session-switch-settle)
+  - [`session transfer-export`](#agent-deck-session-transfer-export)
+  - [`session transfer-import`](#agent-deck-session-transfer-import)
+  - [`session transfer-info`](#agent-deck-session-transfer-info)
   - [`session unarchive`](#agent-deck-session-unarchive)
   - [`session unset-parent`](#agent-deck-session-unset-parent)
   - [`session update`](#agent-deck-session-update)
@@ -4004,6 +4007,11 @@ Commands:
   switch-account <id> <account>  Switch Claude account and migrate the conversation
   switch-settle <id>             Finish a switch hands-free: ready, prompts, plugins, kick, verify
   move <id> <path>        Move session to a new path (migrates Claude history)
+  move <id> --to-remote <name>     Move a local session to a registered remote deck
+  move <id> --from-remote <name>   Move a remote session to this machine
+  transfer-info <id>      Show whether a session has an active turn or shell command before moving
+  transfer-export <id>    Export a session bundle for moving between hosts
+  transfer-import         Import a session bundle from stdin
   send <id> <message>     Send a message to a running session (--queue: never silently lost, see send-status; --image <path>)
   ref <source> <target>   Type a short reference to <source> into <target>'s composer, not sent (--print: only print it)
   image-upload <id>       Stage an attachment from stdin (--name <uuid>.png --json; max 20 MiB)
@@ -4536,6 +4544,8 @@ Derive per-session numbers (turns, turn duration, waiting time, send outcomes, r
 ```text
 Usage: agent-deck session move <id|title> <new-path> [options]
        agent-deck session move <id|title> --to-profile <name> [--force]
+       agent-deck session move <id|title> --to-remote <name> [--force]
+       agent-deck session move <id|title> --from-remote <name> [--force]
 
 Move a session to a new project path (default form), migrating its Claude
 conversation history from ~/.claude/projects/<old>/ to <new>/.
@@ -4543,11 +4553,18 @@ conversation history from ~/.claude/projects/<old>/ to <new>/.
 With --to-profile, instead migrate the session row to another profile's DB,
 preserving all metadata and associated rows (cost_events, watcher_events).
 
+With --to-remote or --from-remote, move the session between this machine and
+a registered remote deck, carrying its metadata and conversation history.
+A session that is mid-turn or running a shell command is refused unless
+--force confirms cancelling it before the move.
+
 Options:
   -copy
     	Copy Claude session history instead of moving (preserves old path data)
   -force
-    	With --to-profile: migrate running sessions (tmux process keeps running)
+    	With --to-profile: migrate running sessions (tmux process keeps running); with --to-remote/--from-remote: cancel an active turn or shell command before moving
+  -from-remote string
+    	Move a session from the registered remote deck <name> to this machine
   -group string
     	Also move to this group path (optional)
   -json
@@ -4559,6 +4576,8 @@ Options:
     	Minimal output
   -to-profile string
     	Migrate the session to another profile's DB (issue #928); incompatible with <new-path>
+  -to-remote string
+    	Move a local session to the registered remote deck <name>
 
 Examples:
   agent-deck session move my-project /new/path
@@ -4566,6 +4585,8 @@ Examples:
   agent-deck session move my-project /new/path --no-restart
   agent-deck session move my-project /new/path --copy
   agent-deck session move my-project --to-profile march
+  agent-deck session move my-project --to-remote lab
+  agent-deck session move my-project --from-remote lab --force
 ```
 
 ## agent-deck session output
@@ -5366,6 +5387,55 @@ Options:
     	Restart the session first (the self-switch path: after session set account)
   -timeout duration
     	How long to wait for the session to become ready (default 3m0s)
+```
+
+## agent-deck session transfer-export
+
+```text
+Usage: agent-deck session transfer-export <id|title> --json [--stop] [--cancel-busy]
+
+Export a session as a portable JSON bundle for moving it to another host.
+
+Options:
+  -cancel-busy
+    	Confirm cancelling an active turn or shell command before stopping
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+  -stop
+    	Stop the source session before exporting it
+```
+
+## agent-deck session transfer-import
+
+```text
+Usage: agent-deck session transfer-import [--json] < bundle.json
+
+Import a session bundle from stdin into this host's session registry.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
+## agent-deck session transfer-info
+
+```text
+Usage: agent-deck session transfer-info <id|title> [options]
+
+Report whether a session is running and whether it has an active turn or shell command.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
 ```
 
 ## agent-deck session unarchive

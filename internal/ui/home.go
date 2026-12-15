@@ -272,6 +272,7 @@ type Home struct {
 	newDialog            *NewDialog
 	pendingRemoteName    string                // #1353: remote target for the open new-session dialog ("" = local)
 	groupDialog          *GroupDialog          // For creating/renaming groups
+	pendingSessionMove   *sessionMoveIntent    // Cross-host move waiting on a busy-source confirmation
 	forkDialog           *ForkDialog           // For forking sessions
 	confirmDialog        *ConfirmDialog        // For confirming destructive actions
 	hookTrustDialog      *HookTrustDialog      // First-use / changed worktree hook approval
@@ -3335,6 +3336,12 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return h, h.fetchPreview(msg.instance, msg.instance.ID, -1)
 		}
 		return h, nil
+
+	case sessionMoveProbeMsg:
+		return h.handleSessionMoveProbe(msg)
+
+	case sessionMoveResultMsg:
+		return h.handleSessionMoveResult(msg)
 
 	case sessionDeletedMsg:
 		// CRITICAL FIX: Skip processing during reload to prevent state corruption
@@ -6641,14 +6648,14 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if item.IsCreatingPlaceholder() {
 				h.setError(errSessionStillCreating)
 			} else if item.Type == session.ItemTypeSession {
-				h.groupDialog.ShowMove(h.scopedGroupPaths())
+				h.groupDialog.ShowMoveWithTargets(h.scopedGroupPaths(), remoteMoveTargets())
 			} else if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil {
 				// Remote sessions live in the remote's own state DB, so the
 				// local tree cannot move them. Offer the group paths currently
 				// observed on that remote (the only groups the remote knows
 				// about); the confirmed move is routed over SSH in
 				// GroupDialogMove (see moveRemoteSessionToGroup).
-				h.groupDialog.ShowMove(h.remoteGroupPaths(item.RemoteName))
+				h.groupDialog.ShowMoveWithTargets(h.remoteGroupPaths(item.RemoteName), h.localMoveExtras())
 			} else {
 				h.explainKeyNeedsSession("move to group")
 			}
