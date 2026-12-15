@@ -3826,7 +3826,7 @@ func RestartPriorWaitingNS(prevStatus, prevEvent string, prevTS, prevReceivedNS,
 // replaced turn is unseen, as a Stop would be.
 func HookTurnUnseen(hs *HookStatus, visit time.Time) bool {
 	if IsRestartHook(hs.Event) || hs.Status == "dead" {
-		return !hs.PriorWaitingAt.IsZero() && (visit.IsZero() || !hs.PriorWaitingAt.Before(visit))
+		return !hs.PriorWaitingAt.IsZero() && !HookPredatesVisit(time.Time{}, hs.PriorWaitingAt, visit)
 	}
 	return !HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, visit)
 }
@@ -3877,10 +3877,13 @@ func (i *Instance) hookSeenMarkHidesTurnLocked(visit time.Time) bool {
 // HookPredatesVisit reports whether a hook event happened before the user's
 // last visit. The hook "ts" is whole seconds, so without the handler's
 // received time a Stop in the visit's own second counts as newer: a seen turn
-// shown as new beats a new turn shown as seen.
+// shown as new beats a new turn shown as seen. The received time is compared
+// at the millisecond state.db stores a visit in (acknowledged_at): a visit
+// in the Stop's own millisecond covers it, wherever the visit was read from,
+// or a remote visit just after the Stop would leave it unseen.
 func HookPredatesVisit(updated, received, visit time.Time) bool {
 	if !received.IsZero() {
-		return received.Before(visit)
+		return !received.Truncate(time.Millisecond).After(visit)
 	}
 	return updated.Before(visit.Truncate(time.Second))
 }

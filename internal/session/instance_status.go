@@ -1022,8 +1022,8 @@ func (i *Instance) AcknowledgeVisit() {
 }
 
 // AcknowledgeVisitAt is AcknowledgeVisit for a visit observed at at, a
-// little before this call (a web visit, #3472): a Stop received after at
-// stays unseen.
+// little before this call (a web visit, #3472): a Stop received after at's
+// millisecond stays unseen (HookPredatesVisit).
 // The mark and its time are set under one lock, so an observation applied
 // meanwhile (ApplyObservedStatusAt) sees the visit whole or not at all.
 func (i *Instance) AcknowledgeVisitAt(at time.Time) {

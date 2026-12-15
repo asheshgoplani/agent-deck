@@ -954,10 +954,11 @@ func TestHermesSameSecondSeedOverSeenRecordOrdersCarriedTurn(t *testing.T) {
 			}
 			reader.UpdateHookStatus(cached)
 			reader.tmuxSession.Acknowledge()
-			reader.acknowledgedAt = second.Add(time.Microsecond)
+			reader.acknowledgedAt = second.Add(time.Millisecond)
 
 			// The turn after the visit, then the other process's seed over it.
-			turnAt := second.Add(2 * time.Microsecond)
+			// A later millisecond: a visit covers its own (HookPredatesVisit).
+			turnAt := second.Add(2 * time.Millisecond)
 			turn := fmt.Sprintf(`{"status":"waiting","event":"post_llm_call","ts":%d,"received_at_ns":%d}`, second.Unix(), turnAt.UnixNano())
 			path := filepath.Join(GetHooksDir(), id+".json")
 			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
@@ -1075,4 +1076,33 @@ func TestObservedWaitingRowKeepsConcurrentVisit(t *testing.T) {
 
 	require.True(t, inst.tmuxSession.IsAcknowledged(), "the older waiting row cleared the seen mark of a visit that landed with it")
 	require.False(t, inst.AcknowledgedAt().Before(stopAt), "the visit time was lost")
+}
+
+// state.db stores a visit in milliseconds (acknowledged_at) while the hook
+// handler's received time is in nanoseconds. A visit in the Stop's own
+// millisecond covers it, before or after it within that millisecond: read
+// back from storage the two cannot be ordered, and a visit just after the
+// Stop must not leave it unseen. A Stop in a later millisecond is unseen.
+func TestColdHookRead_VisitInStopMillisecondCoversIt(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stop   time.Duration // after the visit's stored millisecond
+		unseen bool
+	}{
+		{"stop just before the visit", 250 * time.Microsecond, false},
+		{"stop just after the visit", 900 * time.Microsecond, false},
+		{"stop in the next millisecond", 1100 * time.Microsecond, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst := newIssue2361Instance(t, "test-ack-visit-ms")
+			second := time.Unix(time.Now().Add(-time.Minute).Unix(), 0)
+			visit := second.Add(500*time.Millisecond + 750*time.Microsecond)
+			inst.tmuxSession.Acknowledge()
+			inst.acknowledgedAt = time.UnixMilli(visit.UnixMilli()) // as read from state.db
+
+			writeAckHookFile(t, inst, second, second.Add(500*time.Millisecond+tc.stop))
+			require.NoError(t, inst.UpdateStatus())
+			require.Equal(t, tc.unseen, !inst.tmuxSession.IsAcknowledged(), "unseen")
+		})
+	}
 }
