@@ -190,8 +190,10 @@ agent-deck session switch-account <session> <account> --settle-strict
 # Skip the restart (e.g. switch several sessions, restart later)
 agent-deck session switch-account <session> <account> --no-restart
 
-# Equivalent low-level form — also migrates the conversation; restart required
-agent-deck session set <session> account <account>
+# Cross-harness: portable handoff from Claude/Codex/Pi/Gemini/OpenCode to a fresh Claude/Codex/Pi target,
+# optionally continuing on your next request in the same step
+agent-deck session switch <session> --to-harness codex --confirm-context-loss \
+    --message "Add the regression test and run it"
 ```
 
 **How it works / guarantees:**

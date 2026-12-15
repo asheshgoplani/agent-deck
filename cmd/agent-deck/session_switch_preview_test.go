@@ -166,7 +166,7 @@ func TestSessionSwitchPreviewHelperProcess(t *testing.T) {
 	if len(args) < 2 {
 		os.Exit(2)
 	}
-	if args[0] != "session" || args[1] != "switch-preview" {
+	if args[0] != "session" || (args[1] != "switch-preview" && args[1] != "switch") {
 		os.Exit(2)
 	}
 	handleSession(session.DefaultProfile, args[1:])

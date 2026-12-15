@@ -37,6 +37,7 @@ func handleSessionSwitchPreview(profile string, args []string) {
 		fmt.Println()
 		fmt.Println("Capability levels:")
 		fmt.Println("  native-resume    Same-harness Claude→Claude: exact copy + claude --resume")
+		fmt.Println("  transcript-tail  Cross-harness Claude/Codex/Pi/Gemini/OpenCode → fresh Claude/Codex/Pi: budgeted structured handoff (lossy)")
 		fmt.Println("  transcript-tail  Claude, Codex, Pi and Antigravity transfer bounded context to a fresh target (lossy)")
 		fmt.Println("  unsupported      No switch path (Hermes, bare --ssh shell sessions, …)")
 		fmt.Println()
@@ -224,6 +225,9 @@ func printSwitchPreviewHuman(preview *session.SwitchPreview, maxChars int) {
 	if preview.LaunchPlan != nil {
 		fmt.Printf("Launch plan: fresh %s target %s (executable=%t, ready=%t)\n", preview.LaunchPlan.Target.Tool, preview.LaunchPlan.Target.InstanceID, preview.LaunchPlan.Executable, preview.LaunchPlan.Ready)
 		fmt.Printf("  native launch: %s %s\n", preview.LaunchPlan.NativeCommand, strings.Join(preview.LaunchPlan.NativeArgs, " "))
+		if preview.LaunchPlan.Handoff != nil {
+			fmt.Printf("  handoff: selected %d of %d items; omitted %d (budget %d bytes)\n", preview.LaunchPlan.Handoff.Selected, preview.LaunchPlan.Handoff.Total, preview.LaunchPlan.Handoff.Omitted, preview.LaunchPlan.Handoff.BudgetBytes)
+		}
 		fmt.Println("  The source remains active until the fresh target provides native readiness evidence.")
 	}
 

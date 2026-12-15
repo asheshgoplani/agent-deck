@@ -22,13 +22,16 @@ const (
 	CapabilityNativeResume SwitchCapability = "native-resume"
 
 	// CapabilityTranscriptTail applies to every supported cross-harness
-	// direction among Claude, Codex, Pi, and Antigravity. The exact-ID export is
-	// delivered as context to a fresh target; it is never native continuity.
+	// direction from Claude, Codex, Pi, Antigravity, Gemini, or OpenCode to a different
+	// Claude, Codex, Pi, or Antigravity target. A bounded exact-ID export is delivered as
+	// context to a fresh target; it is never native continuity.
 	CapabilityTranscriptTail SwitchCapability = "transcript-tail"
 
 	// CapabilityUnsupported applies to Hermes, custom tools, remote sessions,
 	// and any combination where no exact export path exists. Pi is supported as
-	// a cross-harness source or target with its default account only.
+	// a cross-harness source or target with its default account only. Gemini and
+	// OpenCode are supported sources; their targets use the same default-account
+	// semantics but are not yet accepted as fresh switch targets.
 	CapabilityUnsupported SwitchCapability = "unsupported"
 )
 
@@ -480,7 +483,19 @@ func resolveSourceSessionID(inst *Instance) string {
 	if inst.ClaudeSessionID != "" {
 		return inst.ClaudeSessionID
 	}
-	return inst.CodexSessionID
+	if inst.CodexSessionID != "" {
+		return inst.CodexSessionID
+	}
+	if inst.GeminiSessionID != "" {
+		return inst.GeminiSessionID
+	}
+	if inst.OpenCodeSessionID != "" {
+		return inst.OpenCodeSessionID
+	}
+	if inst.PiSessionID != "" {
+		return inst.PiSessionID
+	}
+	return ""
 }
 
 // resolveTargetAccountInfo returns the config dir and AccountStatus for the
@@ -571,7 +586,7 @@ func resolveTargetAccountInfo(cfg *UserConfig, harness, account string) (dir str
 //	distinct supported harnesses: transcript-tail
 //	*      → *:       unsupported    (no migration path)
 func determineCapability(sourceTool, targetHarness string) SwitchCapability {
-	source := canonicalSwitchHarness(sourceTool)
+	source := canonicalPortableSourceHarness(sourceTool)
 	target := canonicalSwitchHarness(targetHarness)
 	switch {
 	case source == "" || target == "":
@@ -625,13 +640,15 @@ func fidelityForTranscriptTail() SwitchFidelity {
 	return SwitchFidelity{
 		Inclusions: []string{
 			fmt.Sprintf("exact exported context payload bounded to %d bytes", DefaultHandoffMaxChars),
+			"prioritized selection: recent turns, original request, command outcomes, file changes and tool calls",
+			"omitted items referenced by ID so the selection is not mistaken for the whole history",
 			"source harness, cwd, title, and group metadata",
 			"explicitly distinct target identity",
 		},
 		Exclusions: []string{
 			"native session state (target is fresh; no native resume)",
 			"source process, credentials, and permission settings",
-			"attachments and harness-specific tool state",
+			"attachments, reasoning traces, and raw harness-specific tool state",
 			"context beyond the export character/byte budget",
 			"target readiness or authentication verification",
 		},
@@ -654,28 +671,34 @@ func refusalForUnsupported(sourceTool, targetHarness string) *SwitchRefusal {
 	case sourceTool == "hermes":
 		return &SwitchRefusal{
 			Code:    "unsupported-tool",
-			Message: "Hermes sessions have no account abstraction or transcript export. Switching is not supported.",
+			Message: "Hermes sessions are not yet a supported switch source: no exact portable handoff exporter exists for them.",
 		}
-	case sourceTool == "pi":
+	case sourceTool == "gemini" || CanonicalToolName(sourceTool) == "opencode":
+		if targetHarness == sourceTool || targetHarness == "opencode" || targetHarness == "opencode2" {
+			return &SwitchRefusal{
+				Code:    "unsupported-combination",
+				Message: fmt.Sprintf("no same-harness switch path exists from %q to %q; %s has no native conversation copy/resume switch. Switch to a different supported target (Claude, Codex, or Pi) with a portable handoff instead.", sourceTool, targetHarness, sourceTool),
+			}
+		}
 		return &SwitchRefusal{
-			Code:    "unsupported-tool",
-			Message: "Pi sessions have no account abstraction or transcript export. Switching is not supported.",
+			Code:    "unsupported-target",
+			Message: fmt.Sprintf("%q is not a supported switch target: fresh targets are supported for Claude, Codex, and Pi. Switch %s to one of those with a portable handoff instead.", targetHarness, sourceTool),
 		}
 	case targetHarness == "hermes":
 		return &SwitchRefusal{
 			Code:    "unsupported-target",
 			Message: "Hermes is not a supported switch target: no context import path exists.",
 		}
-	case targetHarness == "pi":
+	case targetHarness == "gemini" || CanonicalToolName(targetHarness) == "opencode":
 		return &SwitchRefusal{
 			Code:    "unsupported-target",
-			Message: "Pi is not a supported switch target: no context import path exists.",
+			Message: fmt.Sprintf("%q is not a supported switch target yet: fresh targets are supported for Claude, Codex, and Pi.", targetHarness),
 		}
 	default:
 		return &SwitchRefusal{
 			Code: "unsupported-combination",
 			Message: fmt.Sprintf(
-				"no switch path exists from %q to %q. Native resume is available for Claude and Codex. Cross-harness plans support Claude, Codex, Pi, and Antigravity.",
+				"no switch path exists from %q to %q. Supported: same-harness account resume for Claude/Codex, or cross-harness portable handoffs from Claude, Codex, Pi, Antigravity, Gemini, or OpenCode to a different Claude, Codex, Pi, or Antigravity target.",
 				sourceTool, targetHarness),
 		}
 	}
