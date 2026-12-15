@@ -286,22 +286,27 @@ Set `AGENT_DECK_HOME` to an absolute path to run a second deck that shares nothi
 AGENT_DECK_HOME=$HOME/decks/work agent-deck
 ```
 
-That one directory holds all of the deck's config, data and cache in a flat layout: `config.toml`, `profiles/<profile>/state.db`, `hooks/`, logs and caches side by side. The XDG dirs and `~/.agent-deck` are not read, and `migrate-paths` has nothing to do. Profiles (`-p`, `AGENTDECK_PROFILE`) work as usual inside it. An empty or relative value is ignored.
+That one directory holds all of the deck's config, data and cache in a flat layout: `config.toml`, `profiles/<profile>/state.db`, `hooks/`, logs and caches side by side. The XDG dirs and `~/.agent-deck` are not read, and `migrate-paths` has nothing to do. Profiles (`-p`, `AGENTDECK_PROFILE`) work as usual inside it. An empty or relative value is ignored: agent-deck then behaves exactly as if the variable were unset.
 
-Give the deck its own tmux server too, in `$AGENT_DECK_HOME/config.toml`:
+**Home checks.** A missing directory is created with mode `0700`. Before using the home, agent-deck checks that:
 
-```toml
-[tmux]
-socket_name = "agent-deck-work"
-```
+- it is a directory owned by you, and neither group nor others can write to it;
+- no existing parent directory can be written by others, unless that parent is sticky (like `/tmp`) and owned by root or you;
+- an existing `config.toml` in it passes the same owner and write checks.
 
-**Safety.** A missing directory is created with mode `0700`. An existing one that is not a directory, is owned by another user or is world-writable is refused, and every command fails. Group-writable only warns. Symlinks are followed and the target is checked. Existing modes are never changed.
+If any check fails, agent-deck exits with an error that names the problem. It never falls back to the default directories or to a temp directory. On non-Unix platforms such as Windows, the override is rejected.
 
-**Sessions and hooks.** Every tmux session the deck creates gets `AGENT_DECK_HOME` (via `new-session -e`, tmux 3.2+), so agents and their hooks write to the same home. On older tmux, panes inherit it from the tmux server, so a separate `socket_name` is required there. Docker sandbox sessions follow the home automatically. SSH remotes use the remote host's own home.
+**Its own tmux server.** A custom deck runs its sessions on its own tmux socket by default, `agent-deck-home-<digest>`, where `<digest>` is 16 hex digits derived from the home path. Your default deck and a custom deck therefore never share a tmux server. Set `[tmux] socket_name` in `$AGENT_DECK_HOME/config.toml` to choose the name yourself.
 
-**Not covered.** Daemons installed as launchd or systemd units (conductor, update timer, orders daemon) and the conductor bridge do not carry `AGENT_DECK_HOME`. They serve the default deck.
+**Sessions and hooks.** Every pane the deck creates gets `AGENT_DECK_HOME` when the session is created, respawned or given a new window, so agents and their hooks use the same home. A tool's `env` setting or restart env cannot override it. A process in the pane runs as you, so if it changes its own environment that is within your trust boundary and out of scope. SSH remotes use the remote host's own home. Docker sandbox containers do not receive the variable.
 
-`agent-deck --help` and `agent-deck doctor` show a `Home:` line when it is set.
+**Per-home state.** Caches (voice, capture frames) live in the home. The hosted dashboard is per home, and agent-deck checks that a running dashboard belongs to this home before it reattaches.
+
+**Default deck only.** Host-wide services have one unit or label per user and belong to the default deck: the conductor bridge, heartbeat and notifier units, the orders daemon, the notify daemon, the update timer and service healing. From a custom home, the commands that install, change or restart them stop with an error. Run them from a shell without `AGENT_DECK_HOME`.
+
+**Uninstall.** With the variable set, `agent-deck uninstall` removes only the agent-deck files it recognizes inside the home. It never removes the home directory itself or files it does not recognize.
+
+**Diagnostics.** While the variable is set to an absolute path, `agent-deck --help` lists it and shows a `Home:` line, and `agent-deck doctor` prints a `Home:` line (`agent_deck_home` in `--json`). Without it, or with a relative value, their output is unchanged.
 
 ## Feedback
 
