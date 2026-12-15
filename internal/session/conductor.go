@@ -1466,6 +1466,13 @@ func RemoveHeartbeatPlist(name string) error {
 // launchctl/systemctl calls) and best-effort: a missing or unreadable daemon
 // returns false, since there is nothing installed to warn about.
 func HeartbeatDaemonStale(name string) bool {
+	// The heartbeat units are the default deck's (one fixed name per user),
+	// and 'conductor setup', the only repair, is refused under
+	// AGENT_DECK_HOME. Comparing them with this deck's script path would
+	// only send the user to a command that will not run.
+	if agentpaths.DefaultDeckOnly("conductor setup") != nil {
+		return false
+	}
 	dir, err := ConductorNameDir(name)
 	if err != nil {
 		return false
