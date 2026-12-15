@@ -139,3 +139,24 @@ func TestDeckHome_SandboxPrefixHasNoHomeExport(t *testing.T) {
 		t.Errorf("sandboxed prefix carries %s: %q", agentpaths.HomeEnv, got)
 	}
 }
+
+// Round-3 review (Fable 1): an --ssh session's env prefix runs in the
+// REMOTE shell (wrapForSSH splices it into ssh's last argument). It must not
+// carry this host's AGENT_DECK_HOME there: the remote deck uses its own home.
+func TestDeckHome_SSHPrefixHasNoHomeExport(t *testing.T) {
+	home := deckHomeWithConfig(t, filepath.Join(t.TempDir(), "deck"), "[launch]\ninject_identity = false\n")
+	inst := &Instance{ID: "home-ssh", Tool: "shell", ProjectPath: t.TempDir(), SSHHost: "example.invalid", SSHRemotePath: "~/proj"}
+	if !inst.IsSSH() {
+		t.Fatal("fixture is not an ssh session")
+	}
+	prefix := inst.buildEnvSourceCommand()
+	remote := inst.wrapForSSH(prefix + "true")
+	if strings.Contains(remote, agentpaths.HomeEnv) || strings.Contains(remote, home) {
+		t.Errorf("remote command exports this host's %s (%s): %s", agentpaths.HomeEnv, home, remote)
+	}
+	// The same session without --ssh does get the re-export.
+	local := &Instance{ID: "home-local", Tool: "shell", ProjectPath: t.TempDir()}
+	if got := local.buildEnvSourceCommand(); !strings.Contains(got, agentpaths.HomeEnv) {
+		t.Errorf("local prefix lost the %s re-export: %q", agentpaths.HomeEnv, got)
+	}
+}

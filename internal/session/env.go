@@ -270,9 +270,12 @@ func (i *Instance) buildEnvSourceCommand() string {
 // deckHomeReexport is the step 11 export of the active AGENT_DECK_HOME, or
 // "" without an override. A sandboxed session gets none: its prefix runs in
 // the container, where the host home is kept out on purpose (see
-// sandboxStaticEnv).
+// sandboxStaticEnv). An --ssh session gets none either: its prefix runs in
+// the remote shell (wrapForSSH), where this host's path means nothing, so an
+// agent-deck run there uses the remote host's own home (its default deck, or
+// an AGENT_DECK_HOME set on that host).
 func (i *Instance) deckHomeReexport() string {
-	if i.IsSandboxed() {
+	if i.IsSandboxed() || i.IsSSH() {
 		return ""
 	}
 	home, ok := agentpaths.HomeOverride()
