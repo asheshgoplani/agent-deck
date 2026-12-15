@@ -3,35 +3,66 @@
 package agentpaths
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
+	"unicode"
 )
+
+// Seams for the private-group lookups (tests fake the accounts).
+var (
+	homeCurrentUser   = user.Current
+	homeLookupGroupID = user.LookupGroupId
+	homePasswdPath    = "/etc/passwd"
+	homeGroupPath     = "/etc/group"
+)
+
+// maxSymlinkHops bounds resolveChecked the way the kernel's ELOOP limit
+// bounds a path walk.
+const maxSymlinkHops = 40
+
+// privateGroupHint ends a group-write refusal: on a user-private-group host
+// (umask 002) the refusal would otherwise read as a false positive.
+const privateGroupHint = "(group write is accepted only when the group is your own private group)"
 
 // checkHomeDir judges an AGENT_DECK_HOME the way OpenSSH's StrictModes judges
 // ~/.ssh: nobody but this user (and root) may write the home or its
 // config.toml, or replace either through a directory on the way to them.
 //
-//   - Every existing component of the literal path and of its
-//     symlink-resolved target: a symlink must be owned by this user or root;
-//     an ancestor directory must be owned by this user or root, and when
-//     group or others can write it, it must also be sticky (like /tmp), so
-//     nobody else can rename this user's entries in it.
+//   - The path must not hold a control character: it is printed in help,
+//     doctor and error messages, where one would break or forge a line.
+//   - Every existing component of the literal path, of the path each symlink
+//     on the way names (one hop at a time) and of the resolved target: a
+//     symlink must be owned by this user or root; an ancestor directory must
+//     be owned by this user or root, and when others can write it, or a
+//     group other than the user's private group (see privateGroup) can, it
+//     must also be sticky (like /tmp), so nobody else can rename this user's
+//     entries in it.
 //   - A missing home is created 0700 (with any missing parents) after its
 //     existing ancestors passed, so no later MkdirAll with a looser mode can
 //     create it world-readable.
 //   - The home (the symlink's target) must be a directory owned by this user
-//     that neither group nor others can write.
+//     that others cannot write, nor a group other than the user's private
+//     group.
 //   - An existing config.toml in it must be a regular file (a symlink is
-//     judged as above, with its target's ancestors) owned by this user that
-//     neither group nor others can write.
+//     judged as above, with its targets' ancestors) owned by this user that
+//     others cannot write, nor a group other than the user's private group.
 //
-// An existing home's mode is never changed, and nothing inside it is touched.
-// It returns the identity of the accepted directory.
+// The check itself changes no mode and touches nothing inside the home
+// (callers that later tighten the state roots, such as
+// session.EnsureStateRootPrivate, may chmod the home to 0700). It returns the
+// identity of the accepted directory.
 func checkHomeDir(dir string) (fileID, error) {
+	if strings.IndexFunc(dir, unicode.IsControl) >= 0 {
+		return fileID{}, fmt.Errorf("%s %s contains a control character; use a path without one", HomeEnv, DisplayPath(dir))
+	}
 	if err := checkTraversal(dir, dir); err != nil {
 		return fileID{}, err
 	}
@@ -44,9 +75,9 @@ func checkHomeDir(dir string) (fileID, error) {
 			return fileID{}, err
 		}
 	}
-	real, err := filepath.EvalSymlinks(dir)
+	real, err := resolveChecked(dir, dir)
 	if err != nil {
-		return fileID{}, fmt.Errorf("checking %s %s: %w", HomeEnv, DisplayPath(dir), err)
+		return fileID{}, err
 	}
 	if real != dir {
 		if err := checkTraversal(dir, real); err != nil {
@@ -63,7 +94,7 @@ func checkHomeDir(dir string) (fileID, error) {
 	if err := checkHomeOwner(dir, info); err != nil {
 		return fileID{}, err
 	}
-	if err := checkNotWritableByOthers(HomeEnv+" "+DisplayPath(dir), info, "another user could plant its config.toml; chmod 700 it"); err != nil {
+	if err := checkNotWritableByOthers(HomeEnv+" "+DisplayPath(dir), info, "another user could plant its config.toml; chmod 700 it "+privateGroupHint); err != nil {
 		return fileID{}, err
 	}
 	if err := checkHomeConfig(dir, filepath.Join(real, homeConfigFileName)); err != nil {
@@ -83,17 +114,93 @@ func checkHomeOwner(dir string, info os.FileInfo) error {
 	return nil
 }
 
-// checkNotWritableByOthers refuses a group- or world-writable object; what
+// checkNotWritableByOthers refuses a world-writable object, and a
+// group-writable one unless its group is the user's private group; what
 // names it in the message, hint says what to do.
 func checkNotWritableByOthers(what string, info os.FileInfo, hint string) error {
 	perm := info.Mode().Perm()
 	if perm&0o002 != 0 {
 		return fmt.Errorf("%s is world-writable (mode %04o): %s", what, perm, hint)
 	}
-	if perm&0o020 != 0 {
+	if perm&0o020 != 0 && !privateGroupOf(info) {
 		return fmt.Errorf("%s is group-writable (mode %04o): %s", what, perm, hint)
 	}
 	return nil
+}
+
+// privateGroupOf reports whether info's group is the user's private group.
+func privateGroupOf(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && privateGroup(st.Gid)
+}
+
+// privateGroup reports whether gid is the user's private group, the
+// Debian/Ubuntu USERGROUPS_ENAB layout behind umask 002, where every
+// directory the user makes is 0775 and every file 0664. Group write there
+// gives nobody else access, so it is accepted like the user's own (as
+// Debian's OpenSSH does for StrictModes). gid must be the user's primary gid
+// from the passwd entry (not merely the process gid), and the group must be
+// named after the user or have no other member: no other name in its
+// /etc/group member list and no other /etc/passwd entry with it as its
+// primary gid. Whatever cannot be determined (a failed lookup, an NSS-only
+// group with another name, an unreadable passwd or group file) counts as
+// shared, so the object is refused as before.
+func privateGroup(gid uint32) bool {
+	u, err := homeCurrentUser()
+	want := strconv.FormatUint(uint64(gid), 10)
+	if err != nil || u.Gid != want || u.Username == "" {
+		return false
+	}
+	g, err := homeLookupGroupID(want)
+	if err != nil {
+		return false
+	}
+	if g.Name == u.Username {
+		return true
+	}
+	found := false
+	ok := scanColonFile(homeGroupPath, func(f []string) bool {
+		// name:password:gid:member,member
+		if len(f) < 4 || f[2] != want {
+			return true
+		}
+		found = true
+		for _, m := range strings.Split(f[3], ",") {
+			if m != "" && m != u.Username {
+				return false
+			}
+		}
+		return true
+	})
+	if !ok || !found {
+		return false
+	}
+	return scanColonFile(homePasswdPath, func(f []string) bool {
+		// name:password:uid:gid:...
+		return len(f) < 4 || f[3] != want || f[0] == u.Username
+	})
+}
+
+// scanColonFile calls fn with the fields of each entry of a passwd-style
+// file until fn returns false. It reports whether every entry passed; an
+// unreadable file does not.
+func scanColonFile(path string, fn func(fields []string) bool) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if !fn(strings.Split(line, ":")) {
+			return false
+		}
+	}
+	return sc.Err() == nil
 }
 
 // trustedOwner reports whether uid is this user or root: the only owners
@@ -105,8 +212,9 @@ func trustedOwner(uid uint32) bool {
 // checkTraversal checks every existing component of p from the root down,
 // with Lstat, for the home dir (named in messages). A symlink component must
 // have a trusted owner; every directory above p must have a trusted owner
-// and, when group or others can write it, the sticky bit. p itself, when not
-// a symlink, is left to the caller. The walk stops at the first missing
+// and, when others can write it, or a group other than the user's private
+// group can, the sticky bit. p itself, when not a symlink, is left to the
+// caller. The walk stops at the first missing
 // component: what is missing is created 0700 later.
 func checkTraversal(dir, p string) error {
 	var chain []string
@@ -142,11 +250,57 @@ func checkTraversal(dir, p string) error {
 			return fmt.Errorf("%s %s: directory %s is owned by uid %d, not %d or root: its owner could replace the home", HomeEnv, DisplayPath(dir), DisplayPath(q), uid, os.Getuid())
 		}
 		perm := info.Mode().Perm()
-		if perm&0o022 != 0 && info.Mode()&fs.ModeSticky == 0 {
-			return fmt.Errorf("%s %s: directory %s is writable by group or others (mode %04o) without the sticky bit: another user could replace the home; chmod go-w it", HomeEnv, DisplayPath(dir), DisplayPath(q), perm)
+		if info.Mode()&fs.ModeSticky == 0 && (perm&0o002 != 0 || perm&0o020 != 0 && !privateGroupOf(info)) {
+			return fmt.Errorf("%s %s: directory %s is writable by group or others (mode %04o) without the sticky bit: another user could replace the home; chmod go-w it %s", HomeEnv, DisplayPath(dir), DisplayPath(q), perm, privateGroupHint)
 		}
 	}
 	return nil
+}
+
+// resolveChecked resolves the absolute path p one symlink at a time, the way
+// the kernel walks it, and runs checkTraversal on the path each link names.
+// Checking only the literal and the fully resolved path would skip the
+// directory holding an intermediate link (safe/deck -> shared/cur -> real):
+// whoever can write shared could repoint cur. It returns the resolved path;
+// a missing component is an fs.ErrNotExist error, more than maxSymlinkHops
+// links is ELOOP.
+func resolveChecked(dir, p string) (string, error) {
+	resolved, rest := string(filepath.Separator), p
+	for hops := 0; rest != ""; {
+		var name string
+		name, rest, _ = strings.Cut(rest, string(filepath.Separator))
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
+			continue
+		}
+		next := filepath.Join(resolved, name)
+		info, err := os.Lstat(next)
+		if err != nil {
+			return "", fmt.Errorf("checking %s %s: %s: %w", HomeEnv, DisplayPath(dir), DisplayPath(next), err)
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			resolved = next
+			continue
+		}
+		if hops++; hops > maxSymlinkHops {
+			return "", fmt.Errorf("checking %s %s: %s: %w", HomeEnv, DisplayPath(dir), DisplayPath(p), syscall.ELOOP)
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", fmt.Errorf("checking %s %s: %s: %w", HomeEnv, DisplayPath(dir), DisplayPath(next), err)
+		}
+		if filepath.IsAbs(target) {
+			resolved = string(filepath.Separator)
+		}
+		if err := checkTraversal(dir, filepath.Join(resolved, target)); err != nil {
+			return "", err
+		}
+		rest = target + string(filepath.Separator) + rest
+	}
+	return resolved, nil
 }
 
 // checkHomeConfig judges an existing config.toml at cfg (see checkHomeDir).
@@ -160,8 +314,10 @@ func checkHomeConfig(dir, cfg string) error {
 }
 
 // checkTrustedFile judges the file at path: a symlink must have a trusted
-// owner, and the file it resolves to (with that file's ancestors) must be a
-// regular file owned by this user that neither group nor others can write.
+// owner, every hop's target is judged with its ancestors (resolveChecked),
+// and the file it resolves to (with that file's ancestors) must be a regular
+// file owned by this user that others cannot write, nor a group other than
+// the user's private group.
 // It returns the resolved file's info; a missing file is fs.ErrNotExist.
 func checkTrustedFile(dir, path string) (os.FileInfo, error) {
 	li, err := os.Lstat(path)
@@ -173,9 +329,9 @@ func checkTrustedFile(dir, path string) (os.FileInfo, error) {
 		if !trustedOwner(uid) {
 			return nil, fmt.Errorf("%s %s: symlink %s is owned by uid %d, not %d or root: its owner could repoint it", HomeEnv, DisplayPath(dir), DisplayPath(path), uid, os.Getuid())
 		}
-		real, err := filepath.EvalSymlinks(path)
+		real, err := resolveChecked(dir, path)
 		if err != nil {
-			return nil, fmt.Errorf("checking %s: %w", DisplayPath(path), err)
+			return nil, err
 		}
 		if err := checkTraversal(dir, real); err != nil {
 			return nil, err
@@ -200,7 +356,7 @@ func judgeTrustedFile(path string, info os.FileInfo) error {
 	if !ok || int(uid) != os.Getuid() {
 		return fmt.Errorf("%s in %s is owned by uid %d, not %d", DisplayPath(path), HomeEnv, uid, os.Getuid())
 	}
-	return checkNotWritableByOthers(DisplayPath(path)+" in "+HomeEnv, info, "another user could change the commands it names; chmod 600 it")
+	return checkNotWritableByOthers(DisplayPath(path)+" in "+HomeEnv, info, "another user could change the commands it names; chmod 600 it "+privateGroupHint)
 }
 
 // OpenHomeFile opens name (a file directly in the active AGENT_DECK_HOME,
