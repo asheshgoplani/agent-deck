@@ -2290,7 +2290,8 @@ func (h *Home) renderHelpBarFull() string {
 				item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil) {
 				primaryHints = append(primaryHints, h.helpKey(openShellHereKey, "Shell"))
 			}
-			if item.Type == session.ItemTypeSession && item.Session != nil {
+			if (item.Type == session.ItemTypeSession && item.Session != nil) ||
+				(item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil) {
 				if key := h.actionKey(hotkeyPromptSession); key != "" {
 					primaryHints = append(primaryHints, h.helpKey(key, "Send"))
 				}

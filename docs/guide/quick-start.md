@@ -27,10 +27,13 @@ Press `Enter` to submit, `Ctrl+J` for a newline, or `Esc` to cancel.
 `Ctrl+X`, then `E`, opens the draft in `$VISUAL` / `$EDITOR` (fallback: `vi`);
 returning from the editor restores the draft without sending it.
 Queueing uses native Claude/OpenCode 2 queueing where available and waits for
-the current turn to finish on other commands.
+the current turn to finish on other commands; on a remote row Claude still
+queues natively and other harnesses wait for the turn to finish.
 OpenCode 2 queueing uses its session API and requires a detected session ID;
 unconfirmed delivery is reported without retrying or falling back to terminal keys.
-The main-menu composer currently supports local sessions only, not remote-session rows.
+The main-menu composer works on both local and remote session rows: a remote
+row sends through that remote's own `agent-deck session send` over SSH, with the
+same Send/Queue keys and without copying local config or account settings there.
 
 | Key | Action |
 |-----|--------|
@@ -54,6 +57,7 @@ The main-menu composer currently supports local sessions only, not remote-sessio
 | `E` | Container shell (sandboxed sessions) |
 | `c` / `B` | Copy last AI response / session info (repo, path, branch) |
 | `C` | Context inspector (what the session is sent, ranked by cost) |
+| `x` | Send this session's output to another local or remote session (prefilled, not submitted) |
 | `V` / `Y` | Copy visible terminal text / a fenced code block |
 | `Shift+drag` | Select text natively (`Option+drag` in iTerm2) — see below |
 | `Alt+W` | Show me around: what you can do, your agents and sign-in |

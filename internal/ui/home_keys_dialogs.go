@@ -1884,14 +1884,22 @@ func (h *Home) copySessionOutput(inst *session.Instance) tea.Cmd {
 	}
 }
 
-// sendOutputToSession returns a tea.Cmd that sends the source session's output to the target.
+// sendOutputToSession returns a tea.Cmd that sends a local source session's
+// output to a local target session.
 func (h *Home) sendOutputToSession(source, target *session.Instance) tea.Cmd {
+	return h.sendOutputToEndpoint(localOutputEndpoint(source), localOutputEndpoint(target))
+}
+
+// sendOutputToEndpoint returns a tea.Cmd that sends a local or remote source
+// session's output to a local or remote target.
+func (h *Home) sendOutputToEndpoint(source, target sendOutputEndpoint) tea.Cmd {
 	peers := h.snapshotInstances()
 	return func() tea.Msg {
-		content, err := getSessionContent(source, peers)
+		content, err := getSendOutputContent(source, peers)
 		if err != nil {
 			return sendOutputResultMsg{
-				targetTitle: target.Title,
+				sourceTitle: source.title(),
+				targetTitle: target.title(),
 				err:         err,
 			}
 		}
@@ -1903,27 +1911,20 @@ func (h *Home) sendOutputToSession(source, target *session.Instance) tea.Cmd {
 
 		// Wrap with header/footer
 		wrapped := fmt.Sprintf("--- Output from [%s] ---\n%s\n--- End output from [%s] ---\n",
-			source.Title, content, source.Title)
+			source.title(), content, source.title())
 
-		tmuxSession := target.GetTmuxSession()
-		if tmuxSession == nil {
+		if err := sendWrappedOutputToEndpoint(target, wrapped); err != nil {
 			return sendOutputResultMsg{
-				targetTitle: target.Title,
-				err:         fmt.Errorf("target session has no tmux pane"),
-			}
-		}
-
-		if err := tmuxSession.SendKeysChunked(wrapped); err != nil {
-			return sendOutputResultMsg{
-				targetTitle: target.Title,
-				err:         fmt.Errorf("send failed: %w", err),
+				sourceTitle: source.title(),
+				targetTitle: target.title(),
+				err:         err,
 			}
 		}
 
 		lineCount := strings.Count(content, "\n")
 		return sendOutputResultMsg{
-			sourceTitle: source.Title,
-			targetTitle: target.Title,
+			sourceTitle: source.title(),
+			targetTitle: target.title(),
 			lineCount:   lineCount,
 		}
 	}
@@ -1933,11 +1934,11 @@ func (h *Home) sendOutputToSession(source, target *session.Instance) tea.Cmd {
 func (h *Home) handleSessionPickerDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
-		selected := h.sessionPickerDialog.GetSelected()
-		source := h.sessionPickerDialog.GetSource()
+		selected, selectedOK := h.sessionPickerDialog.GetSelectedEndpoint()
+		source, sourceOK := h.sessionPickerDialog.GetSourceEndpoint()
 		h.sessionPickerDialog.Hide()
-		if selected != nil && source != nil {
-			return h, h.sendOutputToSession(source, selected)
+		if selectedOK && sourceOK {
+			return h, h.sendOutputToEndpoint(source, selected)
 		}
 		return h, nil
 	case "esc":

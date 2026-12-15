@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -10,14 +11,87 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
+// sendOutputEndpoint identifies a local session or one session on a
+// configured remote, the source or a target of the "x" send-output picker.
+type sendOutputEndpoint struct {
+	local      *session.Instance
+	remoteName string
+	remote     *session.RemoteSessionInfo
+}
+
+func localOutputEndpoint(inst *session.Instance) sendOutputEndpoint {
+	return sendOutputEndpoint{local: inst}
+}
+
+func remoteOutputEndpoint(remoteName string, rs *session.RemoteSessionInfo) sendOutputEndpoint {
+	if rs == nil {
+		return sendOutputEndpoint{remoteName: remoteName}
+	}
+	copied := *rs
+	return sendOutputEndpoint{remoteName: remoteName, remote: &copied}
+}
+
+func (e sendOutputEndpoint) isRemote() bool { return e.remote != nil }
+
+func (e sendOutputEndpoint) valid() bool {
+	if e.isRemote() {
+		return e.remoteName != "" && session.ValidRemoteSessionID(e.remote.ID)
+	}
+	return e.local != nil
+}
+
+func (e sendOutputEndpoint) title() string {
+	if e.isRemote() {
+		return e.remote.Title
+	}
+	if e.local != nil {
+		return e.local.Title
+	}
+	return ""
+}
+
+func (e sendOutputEndpoint) tool() string {
+	if e.isRemote() {
+		return e.remote.Tool
+	}
+	if e.local != nil {
+		return e.local.Tool
+	}
+	return ""
+}
+
+func (e sendOutputEndpoint) status() session.Status {
+	if e.isRemote() {
+		return session.Status(strings.ToLower(strings.TrimSpace(e.remote.Status)))
+	}
+	if e.local != nil {
+		return e.local.GetStatusThreadSafe()
+	}
+	return ""
+}
+
+// sameSession reports whether both endpoints name the same session. A local
+// session and a remote session can share an id; they are different sessions.
+func (e sendOutputEndpoint) sameSession(other sendOutputEndpoint) bool {
+	if e.isRemote() != other.isRemote() {
+		return false
+	}
+	if e.isRemote() {
+		return e.remoteName == other.remoteName && e.remote != nil && other.remote != nil && e.remote.ID == other.remote.ID
+	}
+	return e.local != nil && other.local != nil && e.local.ID == other.local.ID
+}
+
 // SessionPickerDialog presents a list of sessions for the user to select from.
 // Used by the "x" (send output) feature to pick a target session.
 type SessionPickerDialog struct {
 	visible       bool
 	width, height int
-	sessions      []*session.Instance // Filtered target sessions (excludes source)
+	sessions      []*session.Instance  // local filtered targets (local-only API/tests)
+	targets       []sendOutputEndpoint // all filtered targets (local then remote)
 	cursor        int
 	sourceSession *session.Instance
+	source        sendOutputEndpoint
 }
 
 // sessionPickerBaseWidth is the picker's width when its rows are short on a
@@ -39,19 +113,80 @@ func NewSessionPickerDialog() *SessionPickerDialog {
 func (d *SessionPickerDialog) Show(source *session.Instance, allInstances []*session.Instance) {
 	d.visible = true
 	d.sourceSession = source
+	d.source = localOutputEndpoint(source)
 	d.cursor = 0
 
 	// Filter: exclude source session and error-status sessions
 	d.sessions = nil
+	d.targets = nil
 	for _, inst := range allInstances {
-		if inst.ID == source.ID {
+		if inst == nil {
 			continue
 		}
-		if inst.Status == session.StatusError || inst.Status == session.StatusStopped {
+		if source != nil && inst.ID == source.ID {
+			continue
+		}
+		status := inst.GetStatusThreadSafe()
+		if status == session.StatusError || status == session.StatusStopped {
 			continue
 		}
 		d.sessions = append(d.sessions, inst)
+		d.targets = append(d.targets, localOutputEndpoint(inst))
 	}
+}
+
+// ShowOutput opens the picker for a local or remote source, offering every
+// active local session and every active session on the configured remotes.
+// Local rows come first, then remotes by name; the source itself and
+// error/stopped/queued rows are left out.
+func (d *SessionPickerDialog) ShowOutput(source sendOutputEndpoint, localInstances []*session.Instance, remoteSessions map[string][]session.RemoteSessionInfo) {
+	d.visible = true
+	d.source = source
+	if source.isRemote() {
+		d.sourceSession = nil
+	} else {
+		d.sourceSession = source.local
+	}
+	d.cursor = 0
+	d.sessions = nil
+	d.targets = nil
+	for _, inst := range localInstances {
+		if inst == nil {
+			continue
+		}
+		ep := localOutputEndpoint(inst)
+		if source.sameSession(ep) {
+			continue
+		}
+		status := inst.GetStatusThreadSafe()
+		if status == session.StatusError || status == session.StatusStopped {
+			continue
+		}
+		d.sessions = append(d.sessions, inst)
+		d.targets = append(d.targets, ep)
+	}
+	names := make([]string, 0, len(remoteSessions))
+	for name := range remoteSessions {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, rs := range remoteSessions[name] {
+			ep := remoteOutputEndpoint(name, &rs)
+			if !ep.valid() || source.sameSession(ep) || remoteOutputTargetUnavailable(rs.Status) {
+				continue
+			}
+			d.targets = append(d.targets, ep)
+		}
+	}
+}
+
+func remoteOutputTargetUnavailable(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case string(session.StatusError), string(session.StatusStopped), string(session.StatusQueued):
+		return true
+	}
+	return false
 }
 
 // Hide closes the dialog and resets state.
@@ -59,7 +194,9 @@ func (d *SessionPickerDialog) Hide() {
 	d.visible = false
 	d.cursor = 0
 	d.sourceSession = nil
+	d.source = sendOutputEndpoint{}
 	d.sessions = nil
+	d.targets = nil
 }
 
 // IsVisible returns whether the dialog is currently shown.
@@ -73,17 +210,32 @@ func (d *SessionPickerDialog) SetSize(w, h int) {
 	d.height = h
 }
 
-// GetSelected returns the session at the current cursor position, or nil.
+// GetSelected returns the local session at the current cursor position, or
+// nil (including when the selected target is remote).
 func (d *SessionPickerDialog) GetSelected() *session.Instance {
-	if len(d.sessions) == 0 || d.cursor >= len(d.sessions) {
+	ep, ok := d.GetSelectedEndpoint()
+	if !ok {
 		return nil
 	}
-	return d.sessions[d.cursor]
+	return ep.local
 }
 
-// GetSource returns the source session.
+// GetSelectedEndpoint returns the selected local or remote target.
+func (d *SessionPickerDialog) GetSelectedEndpoint() (sendOutputEndpoint, bool) {
+	if len(d.targets) == 0 || d.cursor < 0 || d.cursor >= len(d.targets) {
+		return sendOutputEndpoint{}, false
+	}
+	return d.targets[d.cursor], true
+}
+
+// GetSource returns the local source session, or nil for a remote source.
 func (d *SessionPickerDialog) GetSource() *session.Instance {
 	return d.sourceSession
+}
+
+// GetSourceEndpoint returns the local or remote source.
+func (d *SessionPickerDialog) GetSourceEndpoint() (sendOutputEndpoint, bool) {
+	return d.source, d.source.valid()
 }
 
 // Update handles key events for the picker.
@@ -94,12 +246,12 @@ func (d *SessionPickerDialog) Update(msg tea.KeyMsg) (*SessionPickerDialog, tea.
 
 	switch msg.String() {
 	case "j", "down":
-		if len(d.sessions) > 0 {
-			d.cursor = (d.cursor + 1) % len(d.sessions)
+		if len(d.targets) > 0 {
+			d.cursor = (d.cursor + 1) % len(d.targets)
 		}
 	case "k", "up":
-		if len(d.sessions) > 0 {
-			d.cursor = (d.cursor - 1 + len(d.sessions)) % len(d.sessions)
+		if len(d.targets) > 0 {
+			d.cursor = (d.cursor - 1 + len(d.targets)) % len(d.targets)
 		}
 	case "esc":
 		d.Hide()
@@ -141,23 +293,31 @@ func (d *SessionPickerDialog) View() string {
 	lines = append(lines, titleStyle.Render("Send Output To..."))
 
 	sourceName := "unknown"
-	if d.sourceSession != nil {
+	if d.source.valid() {
+		sourceName = d.source.title()
+		if d.source.isRemote() {
+			sourceName += " @" + d.source.remoteName
+		}
+	} else if d.sourceSession != nil {
 		sourceName = d.sourceSession.Title
 	}
 	lines = append(lines, sourceStyle.Render(fmt.Sprintf("Source: \"%s\"", sourceName)))
 	lines = append(lines, "")
 
-	if len(d.sessions) == 0 {
+	if len(d.targets) == 0 {
 		lines = append(lines, normalStyle.Render("No sessions available"))
 	} else {
-		for i, inst := range d.sessions {
-			indicator := statusIndicator(inst.Status)
+		for i, ep := range d.targets {
+			indicator := statusIndicator(ep.status())
 			tool := ""
-			if inst.Tool != "" {
-				tool = fmt.Sprintf(" (%s)", inst.Tool)
+			if ep.tool() != "" {
+				tool = fmt.Sprintf(" (%s)", ep.tool())
 			}
 
-			label := fmt.Sprintf("%s %s%s", indicator, inst.Title, tool)
+			label := fmt.Sprintf("%s %s%s", indicator, ep.title(), tool)
+			if ep.isRemote() {
+				label += " @" + ep.remoteName
+			}
 			if i == d.cursor {
 				lines = append(lines, "> "+selectedStyle.Render(label))
 			} else {

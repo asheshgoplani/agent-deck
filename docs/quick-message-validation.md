@@ -109,7 +109,8 @@ turn. The temporary session was deleted afterward.
   evidence of a failing or hanging test; the four-minute package budget expired
   after earlier tests had consumed it. No production fix is needed for these
   container-setup failures.
-- The remote composer remains explicitly unsupported and its transport test
-  skipped; an executable regression prevents remote rows targeting local input.
+- At this validation snapshot remote rows were unsupported and their transport
+  test skipped; remote-row Send/Queue now runs the remote's own `session send`
+  over SSH, covered by the tests added for that feature.
 - The full repository test suite was not run for this revision. Durable queue
   integration for other harnesses remains the maintainer's suggested follow-up.
