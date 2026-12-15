@@ -278,6 +278,31 @@ Precedence at session creation: `--tmux-socket` flag > `[tmux].socket_name` > em
 
 **`TMUX_TMPDIR` is honored.** Socket path resolution follows tmux's standard rules: if you set `TMUX_TMPDIR=/custom/dir`, agent-deck's socket lives at `/custom/dir/tmux-<uid>/agent-deck`. No extra config needed.
 
+## Running a separate deck with AGENT_DECK_HOME
+
+Set `AGENT_DECK_HOME` to an absolute path to run a second deck that shares nothing with your usual one:
+
+```bash
+AGENT_DECK_HOME=$HOME/decks/work agent-deck
+```
+
+That one directory holds all of the deck's config, data and cache in a flat layout: `config.toml`, `profiles/<profile>/state.db`, `hooks/`, logs and caches side by side. The XDG dirs and `~/.agent-deck` are not read, and `migrate-paths` has nothing to do. Profiles (`-p`, `AGENTDECK_PROFILE`) work as usual inside it. An empty or relative value is ignored.
+
+Give the deck its own tmux server too, in `$AGENT_DECK_HOME/config.toml`:
+
+```toml
+[tmux]
+socket_name = "agent-deck-work"
+```
+
+**Safety.** A missing directory is created with mode `0700`. An existing one that is not a directory, is owned by another user or is world-writable is refused, and every command fails. Group-writable only warns. Symlinks are followed and the target is checked. Existing modes are never changed.
+
+**Sessions and hooks.** Every tmux session the deck creates gets `AGENT_DECK_HOME` (via `new-session -e`, tmux 3.2+), so agents and their hooks write to the same home. On older tmux, panes inherit it from the tmux server, so a separate `socket_name` is required there. Docker sandbox sessions follow the home automatically. SSH remotes use the remote host's own home.
+
+**Not covered.** Daemons installed as launchd or systemd units (conductor, update timer, orders daemon) and the conductor bridge do not carry `AGENT_DECK_HOME`. They serve the default deck.
+
+`agent-deck --help` and `agent-deck doctor` show a `Home:` line when it is set.
+
 ## Feedback
 
 Found a bug or have an idea? Send feedback without leaving your terminal. Press `Ctrl+E` in the TUI to open the FeedbackDialog, or run `agent-deck feedback` from the shell to submit a rating and a short note.

@@ -2152,14 +2152,14 @@ description = "GitHub access"
 | Variable | Purpose |
 |----------|---------|
 | `AGENTDECK_PROFILE` | Override default profile |
-| `AGENT_DECK_HOME` | One absolute directory for all of agent-deck's config, data and cache (flat, like the legacy `~/.agent-deck`); the XDG dirs and `~/.agent-deck` are then never read. Gives a second, fully separate deck on one machine; give that deck its own `[tmux].socket_name` too |
+| `AGENT_DECK_HOME` | One absolute directory for all of agent-deck's config, data and cache (flat, like the legacy `~/.agent-deck`); the XDG dirs and `~/.agent-deck` are then never read. Empty or relative values are ignored. Created `0700` if missing; refused if not a directory, owned by another user or world-writable. Passed to every tmux session the deck creates. Gives a second, fully separate deck on one machine; give that deck its own `[tmux].socket_name` too |
 | `CLAUDE_CONFIG_DIR` | Override Claude config dir |
 | `AGENTDECK_DEBUG=1` | Enable debug logging |
 | `AGENTDECK_IDENTITY_FILE` | Set in every spawned session: path of the model-readable identity block for that session (see `[launch] inject_identity`) |
 
 ## Data Locations
 
-With `AGENT_DECK_HOME` set to an absolute path, that directory is the only root: `config.toml`, `profiles/`, `hooks/`, logs and caches all live directly in it, no XDG dir or `~/.agent-deck` is consulted, the table below does not apply and `migrate-paths` has nothing to do.
+With `AGENT_DECK_HOME` set to an absolute path, that directory is the only root: `config.toml`, `profiles/`, `hooks/`, logs and caches all live directly in it, no XDG dir or `~/.agent-deck` is consulted, the table below does not apply and `migrate-paths` has nothing to do. Profiles work as usual inside it (`<home>/profiles/<name>/`). A missing directory is created with mode `0700`; an existing one that is not a directory, is owned by another user or is world-writable is refused and every command fails; group-writable only warns. Symlinks are followed and the target is judged; modes are never changed. Every tmux session the deck creates gets `AGENT_DECK_HOME` through `new-session -e` (tmux 3.2+), so agents and their hooks use the same home; on older tmux panes inherit it from the tmux server, so give the deck its own `[tmux] socket_name`. Docker sandbox hooks follow it automatically; SSH remotes use the remote host's own home. launchd/systemd daemons (conductor, update timer, orders daemon) and the conductor bridge do not carry it and serve the default deck. `agent-deck doctor` prints a `Home:` line (`agent_deck_home` in `--json`).
 
 Session state lives in one **profile store** per profile: `profiles/<profile>/state.db` under a single data root, either the XDG data dir (`$XDG_DATA_HOME/agent-deck`, default `~/.local/share/agent-deck`) or the legacy `~/.agent-deck`. Which root is active is decided per process by this table, never by a bare directory stat or by which copy has more rows:
 
