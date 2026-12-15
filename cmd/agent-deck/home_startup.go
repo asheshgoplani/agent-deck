@@ -18,8 +18,22 @@ func checkHomeAtStartup(stderr io.Writer) int {
 		return 0
 	}
 	if err := agentpaths.ValidateHome(); err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", err)
+		// The error may wrap an os error that names the raw path (a
+		// failed mkdir), so the whole message goes through DisplayPath.
+		fmt.Fprintf(stderr, "Error: %s\n", agentpaths.DisplayPath(err.Error()))
 		return 1
 	}
 	return 0
+}
+
+// homeDisplay renders text that may hold a path under AGENT_DECK_HOME for a
+// human output line: through agentpaths.DisplayPath while the override is
+// active, so a control character in the home cannot forge output or drive
+// the terminal; as is without it, so default output stays byte for byte
+// what it was.
+func homeDisplay(s string) string {
+	if _, ok := agentpaths.HomeOverride(); !ok {
+		return s
+	}
+	return agentpaths.DisplayPath(s)
 }

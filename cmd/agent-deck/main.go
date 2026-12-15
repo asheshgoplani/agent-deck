@@ -5503,7 +5503,7 @@ func printHelp() {
 		fmt.Printf("  Home: %s (%s: config, data and cache all live here)\n", agentpaths.DisplayPath(home), agentpaths.HomeEnv)
 	}
 	if configPath, err := session.GetUserConfigPath(); err == nil {
-		fmt.Printf("  Config file: %s\n", configPath)
+		fmt.Printf("  Config file: %s\n", homeDisplay(configPath))
 	} else {
 		fmt.Println("  Config file: $XDG_CONFIG_HOME/agent-deck/config.toml (default ~/.config/agent-deck/config.toml)")
 	}
@@ -5787,6 +5787,7 @@ func handleUninstall(args []string) {
 		}
 	}
 	printUninstallHomeKept("  ")
+	printUninstallDefaultDeckKept("  ")
 
 	fmt.Println()
 
@@ -5998,6 +5999,7 @@ func handleUninstall(args []string) {
 
 	if homeSet {
 		printUninstallHomeKept("")
+		printUninstallDefaultDeckKept("")
 	} else if *keepData {
 		fmt.Println("Note: XDG config/data/cache locations and legacy ~/.agent-deck/ were preserved.")
 		fmt.Println("      Remove them manually with trash after reviewing their contents.")

@@ -165,25 +165,26 @@ func doctorHomeLine() (string, bool) {
 
 // formatStoreRoots renders the profile store roots for `doctor`: the active
 // root with its reason, both candidates with per-profile session counts, and
-// a WARNING line when both roots hold profiles.
+// a WARNING line when both roots hold profiles. Under AGENT_DECK_HOME every
+// root is the home, so each path-bearing line goes through homeDisplay.
 func formatStoreRoots(sel session.StoreRootSelection, err error) string {
 	if err != nil {
-		return fmt.Sprintf("Profile store: unknown (%v)\n", err)
+		return fmt.Sprintf("Profile store: unknown (%s)\n", homeDisplay(err.Error()))
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Profile store: %s (%s, reason=%s)\n", sel.Active, sel.Kind, sel.Reason)
+	fmt.Fprintf(&b, "Profile store: %s (%s, reason=%s)\n", homeDisplay(sel.Active), sel.Kind, sel.Reason)
 	for _, root := range []session.StoreRootInfo{sel.Legacy, sel.XDG} {
 		marker := ""
 		if root.Kind == sel.Kind {
 			marker = " [active]"
 		}
-		fmt.Fprintf(&b, "  %-6s %s: %s%s\n", root.Kind, root.Path, formatStoreRootState(root), marker)
+		fmt.Fprintf(&b, "  %-6s %s: %s%s\n", root.Kind, homeDisplay(root.Path), formatStoreRootState(root), marker)
 	}
 	if warning := sel.Warning(); warning != "" {
-		fmt.Fprintf(&b, "  WARNING: %s\n", warning)
+		fmt.Fprintf(&b, "  WARNING: %s\n", homeDisplay(warning))
 	}
 	if note := sel.Note(); note != "" {
-		fmt.Fprintf(&b, "  Note: %s\n", note)
+		fmt.Fprintf(&b, "  Note: %s\n", homeDisplay(note))
 	}
 	return b.String()
 }
