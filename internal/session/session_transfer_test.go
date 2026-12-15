@@ -1,0 +1,460 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func transferTestSetup(t *testing.T, home string) (*Storage, string) {
+	t.Helper()
+	return transferTestStorage(t, home, "transfer_test"), home
+}
+
+func transferTestStorage(t *testing.T, home, profile string) *Storage {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	t.Setenv("AGENTDECK_PROFILE", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	ClearUserConfigCache()
+	t.Cleanup(ClearUserConfigCache)
+	storage, err := NewStorageWithProfile(profile)
+	if err != nil {
+		t.Fatalf("NewStorageWithProfile: %v", err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	return storage
+}
+
+func saveTransferRemoteConfig(t *testing.T, remoteName string) {
+	t.Helper()
+	cfg, err := LoadUserConfig()
+	if err != nil {
+		t.Fatalf("LoadUserConfig: %v", err)
+	}
+	if cfg == nil {
+		cfg = &UserConfig{}
+	}
+	if cfg.Remotes == nil {
+		cfg.Remotes = map[string]RemoteConfig{}
+	}
+	cfg.Remotes[remoteName] = RemoteConfig{Host: "fake@example.invalid"}
+	if err := SaveUserConfig(cfg); err != nil {
+		t.Fatalf("SaveUserConfig: %v", err)
+	}
+	ClearUserConfigCache()
+}
+
+func seedTransferSession(t *testing.T, storage *Storage, inst *Instance) {
+	t.Helper()
+	tree := NewGroupTree([]*Instance{inst})
+	if err := storage.InsertSessionAndVerify(inst, tree); err != nil {
+		t.Fatalf("seed transfer session: %v", err)
+	}
+}
+
+func TestSessionTransferRoundTripPreservesMetadataAndClaudeTranscript(t *testing.T) {
+	home := t.TempDir()
+	srcHome := filepath.Join(home, "src")
+	dstHome := filepath.Join(home, "dst")
+	if err := os.MkdirAll(srcHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dstHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(home, "project")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	src, _ := transferTestSetup(t, srcHome)
+	inst := NewInstanceWithTool("transfer me", project, "claude")
+	inst.ID = "transfer-session-1"
+	inst.Title = "transfer me"
+	inst.GroupPath = "team/research"
+	inst.Account = ""
+	inst.ClaudeSessionID = "11111111-1111-1111-1111-111111111111"
+	inst.ClaudeDetectedAt = time.Unix(1700000000, 0).UTC()
+	inst.ToolOptionsJSON = json.RawMessage(`{"dangerously_skip_permissions":true}`)
+	inst.Notes = "keep these notes"
+	inst.Favorite = true
+	seedTransferSession(t, src, inst)
+
+	projectKey := ConvertToClaudeDirName(inst.EffectiveWorkingDir())
+	transcriptDir := filepath.Join(srcHome, ".claude", "projects", projectKey)
+	if err := os.MkdirAll(filepath.Join(transcriptDir, inst.ClaudeSessionID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(transcriptDir, inst.ClaudeSessionID+".jsonl")
+	transcriptBody := "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}\n"
+	if err := os.WriteFile(transcript, []byte(transcriptBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(transcriptDir, inst.ClaudeSessionID, "subagent.jsonl"), []byte("{\"type\":\"assistant\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	instances, groups, err := src.LoadWithGroups()
+	if err != nil {
+		t.Fatalf("load source: %v", err)
+	}
+	bundle, err := BuildSessionTransferBundle(src, inst, instances, groups, false)
+	if err != nil {
+		t.Fatalf("BuildSessionTransferBundle: %v", err)
+	}
+	if len(bundle.Artifacts) != 2 {
+		t.Fatalf("artifacts = %d, want transcript + subagent file", len(bundle.Artifacts))
+	}
+	if bundle.Group == nil || bundle.Group.Path != "team/research" {
+		t.Fatalf("bundle group = %+v, want team/research", bundle.Group)
+	}
+	if bundle.Session.TmuxSession != "" || bundle.Session.Status != StatusStopped {
+		t.Fatalf("bundle runtime fields not cleared: tmux=%q status=%q", bundle.Session.TmuxSession, bundle.Session.Status)
+	}
+
+	dst, _ := transferTestSetup(t, dstHome)
+	result, err := ImportSessionTransferBundle(dst, bundle)
+	if err != nil {
+		t.Fatalf("ImportSessionTransferBundle: %v", err)
+	}
+	if !result.Success || result.ID != inst.ID || result.Title != "transfer me" || result.Artifacts != 2 {
+		t.Fatalf("import result = %+v", result)
+	}
+	row, err := dst.GetDB().LoadInstanceByID(inst.ID)
+	if err != nil || row == nil {
+		t.Fatalf("destination row: %v, %v", row, err)
+	}
+	if row.Title != inst.Title || row.ProjectPath != project || row.GroupPath != inst.GroupPath {
+		t.Fatalf("destination row metadata = %+v", row)
+	}
+	if row.Status != string(StatusStopped) || row.TmuxSession == "" {
+		t.Fatalf("destination runtime fields = status %q tmux %q", row.Status, row.TmuxSession)
+	}
+	dstInst := findTransferInstance(instancesFromStorage(t, dst), inst.ID)
+	if dstInst == nil {
+		t.Fatal("destination session did not load")
+	}
+	if dstInst.ClaudeSessionID != inst.ClaudeSessionID || dstInst.Notes != inst.Notes || !dstInst.Favorite {
+		t.Fatalf("destination session fields = %+v", dstInst)
+	}
+
+	dstTranscript := filepath.Join(dstHome, ".claude", "projects", projectKey, inst.ClaudeSessionID+".jsonl")
+	got, err := os.ReadFile(dstTranscript)
+	if err != nil {
+		t.Fatalf("read destination transcript: %v", err)
+	}
+	if string(got) != transcriptBody {
+		t.Fatalf("destination transcript = %q, want %q", got, transcriptBody)
+	}
+	subagent, err := os.ReadFile(filepath.Join(dstHome, ".claude", "projects", projectKey, inst.ClaudeSessionID, "subagent.jsonl"))
+	if err != nil {
+		t.Fatalf("read destination subagent transcript: %v", err)
+	}
+	if string(subagent) != "{\"type\":\"assistant\"}\n" {
+		t.Fatalf("destination subagent transcript = %q", subagent)
+	}
+
+	if _, err := ImportSessionTransferBundle(dst, bundle); err == nil || !strings.Contains(err.Error(), "already has a session") {
+		t.Fatalf("duplicate import error = %v, want already-exists refusal", err)
+	}
+}
+
+func instancesFromStorage(t *testing.T, storage *Storage) []*Instance {
+	t.Helper()
+	instances, _, err := storage.LoadWithGroups()
+	if err != nil {
+		t.Fatalf("load destination: %v", err)
+	}
+	return instances
+}
+
+func TestSessionTransferBundleValidationRejectsUnsafeInput(t *testing.T) {
+	valid := &SessionTransferBundle{
+		Version: SessionTransferBundleVersion,
+		Session: &InstanceData{
+			ID:          "abcdef01-1700000000",
+			Title:       "safe",
+			ProjectPath: "/tmp/project",
+			Tool:        "claude",
+		},
+	}
+	if err := validateSessionTransferBundle(valid); err != nil {
+		t.Fatalf("valid bundle rejected: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(*SessionTransferBundle)
+		want   string
+	}{
+		{"version", func(b *SessionTransferBundle) { b.Version = 99 }, "unsupported"},
+		{"missing session", func(b *SessionTransferBundle) { b.Session = nil }, "no session"},
+		{"bad id", func(b *SessionTransferBundle) { b.Session.ID = "../bad" }, "invalid session id"},
+		{"relative path", func(b *SessionTransferBundle) { b.Session.ProjectPath = "relative/path" }, "invalid project path"},
+		{"path traversal artifact", func(b *SessionTransferBundle) {
+			b.Artifacts = []SessionTransferArtifact{{Kind: "claude", Path: "../escape"}}
+		}, "escapes"},
+		{"unknown artifact kind", func(b *SessionTransferBundle) {
+			b.Artifacts = []SessionTransferArtifact{{Kind: "shell", Path: "x"}}
+		}, "unsupported transfer artifact kind"},
+		{"control char path", func(b *SessionTransferBundle) { b.Session.ProjectPath = "/tmp/bad\x1b" }, "invalid project path"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle := *valid
+			sessionCopy := *valid.Session
+			bundle.Session = &sessionCopy
+			tc.mutate(&bundle)
+			err := validateSessionTransferBundle(&bundle)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("validate error = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestMoveLocalSessionToRemoteImportsAndDeletesSource(t *testing.T) {
+	home := t.TempDir()
+	storage := transferTestStorage(t, home, "transfer_move_src")
+	saveTransferRemoteConfig(t, "lab")
+	project := filepath.Join(home, "project")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	inst := &Instance{
+		ID:          "local-move-1000",
+		Title:       "move to lab",
+		ProjectPath: project,
+		GroupPath:   "work",
+		Tool:        "shell",
+		Status:      StatusStopped,
+		CreatedAt:   time.Now(),
+	}
+	seedTransferSession(t, storage, inst)
+
+	var gotBundle SessionTransferBundle
+	var called []string
+	runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
+	runner.runFn = func(_ context.Context, args ...string) ([]byte, error) {
+		called = append(called, strings.Join(args, " "))
+		return nil, nil
+	}
+	runner.runStdinFn = func(_ context.Context, stdin []byte, args ...string) ([]byte, error) {
+		called = append(called, strings.Join(args, " "))
+		if len(args) < 2 || args[0] != "session" || args[1] != "transfer-import" {
+			return nil, errors.New("unexpected command " + strings.Join(args, " "))
+		}
+		if err := json.Unmarshal(stdin, &gotBundle); err != nil {
+			return nil, err
+		}
+		return []byte(`{"success":true,"id":"local-move-1000","title":"move to lab","started":false,"artifacts":0}`), nil
+	}
+	oldRunner := newSessionTransferRunner
+	newSessionTransferRunner = func(string, RemoteConfig) *SSHRunner { return runner }
+	t.Cleanup(func() { newSessionTransferRunner = oldRunner })
+
+	result, err := MoveLocalSessionToRemote(context.Background(), "transfer_move_src", "lab", inst.ID, SessionTransferOptions{})
+	if err != nil {
+		t.Fatalf("MoveLocalSessionToRemote: %v", err)
+	}
+	if result.From != "local" || result.To != "remote:lab" || result.ID != inst.ID {
+		t.Fatalf("result = %+v", result)
+	}
+	if gotBundle.Version != SessionTransferBundleVersion || gotBundle.Session == nil || gotBundle.Session.ID != inst.ID {
+		t.Fatalf("remote received bundle = %+v", gotBundle)
+	}
+	if gotBundle.Session.ProjectPath != project || gotBundle.Session.GroupPath != "work" || gotBundle.Session.Status != StatusStopped {
+		t.Fatalf("remote received session = %+v", gotBundle.Session)
+	}
+	row, err := storage.GetDB().LoadInstanceByID(inst.ID)
+	if err != nil {
+		t.Fatalf("load source row: %v", err)
+	}
+	if row != nil {
+		t.Fatalf("source row survived the move: %+v", row)
+	}
+	if len(called) != 1 || !strings.Contains(called[0], "transfer-import") {
+		t.Fatalf("remote calls = %v, want one transfer-import", called)
+	}
+}
+
+func TestMoveRemoteSessionToLocalImportsAndDeletesRemoteSource(t *testing.T) {
+	home := t.TempDir()
+	storage := transferTestStorage(t, home, "transfer_move_dst")
+	saveTransferRemoteConfig(t, "lab")
+	project := filepath.Join(home, "project")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	remoteID := "remote-move-1000"
+	bundle := SessionTransferBundle{
+		Version: SessionTransferBundleVersion,
+		Session: &InstanceData{
+			ID:          remoteID,
+			Title:       "bring me home",
+			ProjectPath: project,
+			GroupPath:   "personal",
+			Tool:        "shell",
+			Status:      StatusRunning,
+		},
+	}
+	bundleJSON, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
+	runner.runFn = func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		switch {
+		case len(args) >= 2 && args[0] == "session" && args[1] == "transfer-info":
+			return []byte(`{"id":"remote-move-1000","title":"bring me home","tool":"shell","status":"idle","running":false,"busy":false}`), nil
+		case len(args) >= 2 && args[0] == "remove":
+			return []byte(`{"success":true}`), nil
+		default:
+			return nil, errors.New("unexpected command " + strings.Join(args, " "))
+		}
+	}
+	runner.runStdinFn = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		if len(args) >= 2 && args[0] == "session" && args[1] == "transfer-export" {
+			return bundleJSON, nil
+		}
+		return nil, errors.New("unexpected stdin command " + strings.Join(args, " "))
+	}
+	oldRunner := newSessionTransferRunner
+	newSessionTransferRunner = func(string, RemoteConfig) *SSHRunner { return runner }
+	t.Cleanup(func() { newSessionTransferRunner = oldRunner })
+
+	result, err := MoveRemoteSessionToLocal(context.Background(), "transfer_move_dst", "lab", remoteID, SessionTransferOptions{})
+	if err != nil {
+		t.Fatalf("MoveRemoteSessionToLocal: %v", err)
+	}
+	if result.From != "remote:lab" || result.To != "local" || result.ID != remoteID || result.Started {
+		t.Fatalf("result = %+v", result)
+	}
+	row, err := storage.GetDB().LoadInstanceByID(remoteID)
+	if err != nil || row == nil {
+		t.Fatalf("local row = %+v, err %v", row, err)
+	}
+	if row.Title != "bring me home" || row.GroupPath != "personal" || row.ProjectPath != project {
+		t.Fatalf("local row = %+v", row)
+	}
+	sawRemove := false
+	for _, call := range calls {
+		if strings.Contains(call, "remove remote-move-1000 --force") {
+			sawRemove = true
+		}
+	}
+	if !sawRemove {
+		t.Fatalf("remote calls = %v, want source removal", calls)
+	}
+}
+
+func TestMoveRemoteSessionToLocalRefusesBusyBeforeExport(t *testing.T) {
+	home := t.TempDir()
+	_ = transferTestStorage(t, home, "transfer_busy_dst")
+	saveTransferRemoteConfig(t, "lab")
+	var calls []string
+	runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
+	runner.runFn = func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return []byte(`{"id":"remote-busy-1000","title":"busy","tool":"claude","status":"running","running":true,"busy":true,"activity":"turn"}`), nil
+	}
+	runner.runStdinFn = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return nil, errors.New("export must not run while busy")
+	}
+	oldRunner := newSessionTransferRunner
+	newSessionTransferRunner = func(string, RemoteConfig) *SSHRunner { return runner }
+	t.Cleanup(func() { newSessionTransferRunner = oldRunner })
+
+	_, err := MoveRemoteSessionToLocal(context.Background(), "transfer_busy_dst", "lab", "remote-busy-1000", SessionTransferOptions{})
+	var busy *TransferBusyError
+	if !errors.As(err, &busy) {
+		t.Fatalf("error = %v, want TransferBusyError", err)
+	}
+	if busy.Info.Activity != "turn" {
+		t.Fatalf("busy info = %+v", busy.Info)
+	}
+	if len(calls) != 1 || !strings.Contains(calls[0], "transfer-info") {
+		t.Fatalf("calls = %v, want only transfer-info before confirmation", calls)
+	}
+}
+
+func TestRemoteExportBusyErrorDecodesAsTransferBusy(t *testing.T) {
+	runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
+	runner.runStdinFn = func(_ context.Context, _ []byte, _ ...string) ([]byte, error) {
+		return []byte(`{"success":false,"error":"session is mid-turn","code":"SESSION_BUSY","id":"remote-busy","title":"busy","tool":"claude","status":"running","running":true,"busy":true,"activity":"turn"}`), errors.New("exit status 1")
+	}
+	_, err := runner.ExportSessionTransfer(context.Background(), "remote-busy", TransferExportOptions{Stop: true})
+	var busy *TransferBusyError
+	if !errors.As(err, &busy) || busy.Info.Activity != "turn" {
+		t.Fatalf("ExportSessionTransfer error = %v, want TransferBusyError", err)
+	}
+}
+
+func TestImportSessionTransferBundleStartsShellWhenSourceRan(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	home := t.TempDir()
+	storage := transferTestStorage(t, home, "transfer_start_src")
+	project := filepath.Join(home, "project")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bundle := &SessionTransferBundle{
+		Version:    SessionTransferBundleVersion,
+		WasRunning: true,
+		Session: &InstanceData{
+			ID:          "transfer-start-1000",
+			Title:       "running shell move",
+			ProjectPath: project,
+			GroupPath:   "work",
+			Tool:        "shell",
+			Status:      StatusRunning,
+		},
+	}
+	result, err := ImportSessionTransferBundle(storage, bundle)
+	if err != nil {
+		t.Fatalf("ImportSessionTransferBundle: %v", err)
+	}
+	if !result.Started {
+		t.Fatalf("import result = %+v, want started destination session", result)
+	}
+	inst := findTransferInstance(instancesFromStorage(t, storage), bundle.Session.ID)
+	if inst == nil {
+		t.Fatal("imported session not found")
+	}
+	t.Cleanup(func() { _ = inst.KillAndWait() })
+	if !inst.Exists() {
+		t.Fatal("imported session did not start its tmux session")
+	}
+}
+
+func TestSessionTransferImportRejectsMissingProjectPath(t *testing.T) {
+	home := t.TempDir()
+	storage, _ := transferTestSetup(t, home)
+	inst := NewInstanceWithTool("missing path", filepath.Join(home, "does-not-exist"), "shell")
+	inst.ID = "transfer-missing-path"
+	bundle := &SessionTransferBundle{
+		Version: SessionTransferBundleVersion,
+		Session: &InstanceData{
+			ID:          inst.ID,
+			Title:       inst.Title,
+			ProjectPath: inst.ProjectPath,
+			Tool:        "shell",
+		},
+	}
+	if _, err := ImportSessionTransferBundle(storage, bundle); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("import missing path error = %v, want does-not-exist refusal", err)
+	}
+}

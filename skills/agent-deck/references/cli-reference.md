@@ -1253,9 +1253,11 @@ agent-deck group move <group> --to-profile <name> [--force]   # move every sessi
 agent-deck group change <group> [<dest>]                     # reparent a group (no dest = root)
 agent-deck group reorder <name> --up|--down|--position N
 agent-deck session move <id|title> <new-path> [--group <g>] [--copy] [--no-restart]
+agent-deck session move <id|title> --to-remote <name> [--force]
+agent-deck session move <id|title> --from-remote <name> [--force]
 ```
 
-Use `""` or `root` to move to default group. `session move` moves a session to a new path and carries its Claude history along.
+Use `""` or `root` to move to default group. `session move` moves a session to a new path and carries its Claude history along. `--to-remote` moves a local session to an attached remote deck and `--from-remote` brings one back; both carry metadata and conversation history, stop the source first, and ask before cancelling an active turn or a foreground command in its shell (`--force` confirms that cancellation in the non-interactive CLI). The source row is removed only after the destination confirms the import. Both hosts need an agent-deck version that supports the transfer.
 
 ## Profile Commands
 

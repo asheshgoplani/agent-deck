@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,17 +25,26 @@ func handleSessionMove(profile string, args []string) {
 	noRestart := fs.Bool("no-restart", false, "Skip automatic restart after migration")
 	copyHistory := fs.Bool("copy", false, "Copy Claude session history instead of moving (preserves old path data)")
 	toProfile := fs.String("to-profile", "", "Migrate the session to another profile's DB (issue #928); incompatible with <new-path>")
-	force := fs.Bool("force", false, "With --to-profile: migrate running sessions (tmux process keeps running)")
+	toRemote := fs.String("to-remote", "", "Move a local session to the registered remote deck <name>")
+	fromRemote := fs.String("from-remote", "", "Move a session from the registered remote deck <name> to this machine")
+	force := fs.Bool("force", false, "With --to-profile: migrate running sessions (tmux process keeps running); with --to-remote/--from-remote: cancel an active turn or shell command before moving")
 
 	fs.Usage = func() {
 		fmt.Println("Usage: agent-deck session move <id|title> <new-path> [options]")
 		fmt.Println("       agent-deck session move <id|title> --to-profile <name> [--force]")
+		fmt.Println("       agent-deck session move <id|title> --to-remote <name> [--force]")
+		fmt.Println("       agent-deck session move <id|title> --from-remote <name> [--force]")
 		fmt.Println()
 		fmt.Println("Move a session to a new project path (default form), migrating its Claude")
 		fmt.Println("conversation history from ~/.claude/projects/<old>/ to <new>/.")
 		fmt.Println()
 		fmt.Println("With --to-profile, instead migrate the session row to another profile's DB,")
 		fmt.Println("preserving all metadata and associated rows (cost_events, watcher_events).")
+		fmt.Println()
+		fmt.Println("With --to-remote or --from-remote, move the session between this machine and")
+		fmt.Println("a registered remote deck, carrying its metadata and conversation history.")
+		fmt.Println("A session that is mid-turn or running a shell command is refused unless")
+		fmt.Println("--force confirms cancelling it before the move.")
 		fmt.Println()
 		fmt.Println("Options:")
 		fs.PrintDefaults()
@@ -45,6 +55,8 @@ func handleSessionMove(profile string, args []string) {
 		fmt.Println("  agent-deck session move my-project /new/path --no-restart")
 		fmt.Println("  agent-deck session move my-project /new/path --copy")
 		fmt.Println("  agent-deck session move my-project --to-profile march")
+		fmt.Println("  agent-deck session move my-project --to-remote lab")
+		fmt.Println("  agent-deck session move my-project --from-remote lab --force")
 	}
 
 	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
@@ -53,6 +65,45 @@ func handleSessionMove(profile string, args []string) {
 
 	quietMode := *quiet || *quietShort
 	out := NewCLIOutput(*jsonOutput, quietMode)
+
+	// Cross-host migration mode: completely different path from the path and
+	// profile moves below. Branch before either so neither rewrites metadata
+	// locally first.
+	if *toRemote != "" || *fromRemote != "" {
+		if *toRemote != "" && *fromRemote != "" {
+			out.Error("--to-remote and --from-remote are mutually exclusive", ErrCodeInvalidOperation)
+			fs.Usage()
+			exitCLI(1)
+		}
+		if *toProfile != "" {
+			out.Error("--to-remote/--from-remote are incompatible with --to-profile", ErrCodeInvalidOperation)
+			fs.Usage()
+			exitCLI(1)
+		}
+		if fs.NArg() != 1 {
+			out.Error("session move --to-remote/--from-remote requires <id|title>", ErrCodeInvalidOperation)
+			fs.Usage()
+			exitCLI(1)
+		}
+		var incompatible []string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "group", "no-restart", "copy":
+				incompatible = append(incompatible, "--"+f.Name)
+			}
+		})
+		if len(incompatible) > 0 {
+			out.Error(fmt.Sprintf("--to-remote/--from-remote are incompatible with: %s", incompatible), ErrCodeInvalidOperation)
+			fs.Usage()
+			exitCLI(1)
+		}
+		if *toRemote != "" {
+			handleSessionMoveToRemote(profile, *toRemote, fs.Arg(0), *force, out)
+		} else {
+			handleSessionMoveFromRemote(profile, *fromRemote, fs.Arg(0), *force, out)
+		}
+		return
+	}
 
 	// Cross-profile migration mode (issue #928): different argument shape and
 	// completely different code path. Branch as early as possible so the
@@ -224,6 +275,92 @@ func handleSessionMove(profile string, args []string) {
 		"source_claude_config_dir": srcConfigDir,
 		"target_claude_config_dir": dstConfigDir,
 	})
+}
+
+func transferMoveError(out *CLIOutput, err error) {
+	var busy *session.TransferBusyError
+	if errors.As(err, &busy) {
+		out.ErrorWithData(
+			fmt.Sprintf("%v; pass --force to cancel it and move", err),
+			ErrCodeSessionBusy, transferBusyData(busy.Info))
+		exitCLI(1)
+	}
+	out.Error(err.Error(), ErrCodeInvalidOperation)
+	exitCLI(1)
+}
+
+// handleSessionMoveToRemote implements `session move <id|title> --to-remote <name>`.
+func handleSessionMoveToRemote(profile, remoteName, identifier string, force bool, out *CLIOutput) {
+	instances, releaseStore, err := openSessionInstances(profile)
+	if err != nil {
+		out.Error(err.Error(), ErrCodeNotFound)
+		exitCLI(1)
+	}
+	inst, errMsg, errCode := ResolveSession(identifier, instances)
+	releaseStore()
+	if inst == nil {
+		out.Error(errMsg, errCode)
+		if errCode == ErrCodeNotFound {
+			exitCLI(2)
+		}
+		exitCLI(1)
+		return
+	}
+	result, err := session.MoveLocalSessionToRemote(context.Background(), profile, remoteName, inst.ID, session.SessionTransferOptions{CancelBusy: force})
+	if err != nil {
+		transferMoveError(out, err)
+		return
+	}
+	out.Success(fmt.Sprintf("Moved %q to remote %q", result.Title, remoteName), transferResultJSON(result))
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
+	}
+}
+
+// handleSessionMoveFromRemote implements `session move <id|title> --from-remote <name>`.
+func handleSessionMoveFromRemote(profile, remoteName, identifier string, force bool, out *CLIOutput) {
+	rc, exists, loadErr := resolveRemoteConfig(remoteName)
+	if loadErr != nil {
+		out.Error(fmt.Sprintf("load configuration: %v", loadErr), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	if !exists {
+		out.Error(fmt.Sprintf("remote %q is not configured", remoteName), ErrCodeNotFound)
+		exitCLI(1)
+	}
+	runner := session.NewSSHRunner(remoteName, rc)
+	remoteInfo, err := runner.ResolveSession(context.Background(), identifier)
+	if err != nil {
+		if errors.Is(err, session.ErrRemoteSessionNotFound) {
+			out.Error(err.Error(), ErrCodeNotFound)
+			exitCLI(2)
+		}
+		out.Error(err.Error(), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	result, err := session.MoveRemoteSessionToLocal(context.Background(), profile, remoteName, remoteInfo.ID, session.SessionTransferOptions{CancelBusy: force})
+	if err != nil {
+		transferMoveError(out, err)
+		return
+	}
+	out.Success(fmt.Sprintf("Moved %q from remote %q to this machine", result.Title, remoteName), transferResultJSON(result))
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
+	}
+}
+
+func transferResultJSON(result *session.SessionTransferResult) map[string]interface{} {
+	data := map[string]interface{}{
+		"success":   result.Success,
+		"id":        result.ID,
+		"title":     result.Title,
+		"from":      result.From,
+		"to":        result.To,
+		"started":   result.Started,
+		"artifacts": result.Artifacts,
+		"warnings":  result.Warnings,
+	}
+	return data
 }
 
 // handleSessionMoveToProfile implements `session move <id> --to-profile <name>`

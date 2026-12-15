@@ -2739,7 +2739,7 @@ func remoteVerbReadOnly(args []string) bool {
 	case "inbox":
 		return second == "export" || second == "writer-status"
 	case "session":
-		return second == "show" || second == "output" || second == "pane"
+		return second == "show" || second == "output" || second == "pane" || second == "transfer-info"
 	case "update":
 		// The timer status is a read; the timer install/heal is not, but
 		// it is idempotent (an active current timer is left alone), so a

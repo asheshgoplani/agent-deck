@@ -52,6 +52,20 @@ Remote configuration is stored under `[remotes]` in `$XDG_CONFIG_HOME/agent-deck
 
 Pressing `n` on a remote group or session opens the full new-session dialog in **remote mode**: path suggestions come from the remote host, the remote session's group is pre-filled, and the create routes over SSH with your chosen tool — sessions are never accidentally created on localhost.
 
+### Moving a session between local and a remote
+
+`Shift+M` opens the move menu. On a local session it offers the local groups and `Move to remote: <name>` for every attached remote; on a remote session it offers that remote's groups and `Move to this machine (local)`. Selecting a cross-host destination probes the source first: when it is mid-turn or running a shell command, a confirmation asks whether to cancel that turn or command before moving. Declining leaves both hosts unchanged.
+
+A cross-host move stops the source, exports its row and conversation files over SSH, imports it on the destination, starts it there when the source was running, and removes the source row only after the destination accepts it. Claude (`projects/<key>/<session>.jsonl` and its subagent files), Codex rollouts, Gemini chats, Pi session files and OpenCode storage trees travel with the session; other tools move metadata and report a warning. The project path must already exist on the destination host (and both hosts need an agent-deck that supports the move; update an older remote with `agent-deck remote update <name>`). If the move fails after stopping the source, the source row stays on its original host as stopped so you can retry or restart it.
+
+The same operations are available from the CLI:
+
+```bash
+agent-deck session move my-session --to-remote lab
+agent-deck session move my-session --from-remote lab
+agent-deck session move my-session --from-remote lab --force  # also confirms cancelling a busy turn/shell command
+```
+
 ## Web Mode
 
 Open the left menu + browser terminal UI:
