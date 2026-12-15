@@ -34,6 +34,7 @@ func (s *Session) AcknowledgeWithSnapshot() {
 
 	// Set acknowledged state immediately without capturing
 	s.stateTracker.acknowledged = true
+	s.ackGen.Add(1)
 	s.stateTracker.acknowledgedAt = time.Now() // Set grace period start
 	s.lastStableStatus = "idle"
 
@@ -858,6 +859,7 @@ func (s *Session) Acknowledge() {
 
 	s.ensureStateTrackerLocked()
 	s.stateTracker.acknowledged = true
+	s.ackGen.Add(1)
 	s.resetPromptNoBusyHoldLocked()
 	s.lastStableStatus = "idle"
 }
@@ -871,6 +873,7 @@ func (s *Session) ResetAcknowledged() {
 
 	s.ensureStateTrackerLocked()
 	s.stateTracker.acknowledged = false
+	s.ackGen.Add(1)
 	s.resetPromptNoBusyHoldLocked()
 	s.stateTracker.waitingSince = time.Now() // Track when session became waiting for ordering
 	s.lastStableStatus = "waiting"
@@ -881,13 +884,33 @@ func (s *Session) ResetAcknowledged() {
 func (s *Session) ReconcileAcknowledged(ack, force bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.reconcileAcknowledgedLocked(ack, force)
+}
 
+// AckGeneration returns the seen-mark generation for ReconcileAcknowledgedIf.
+// It takes no lock, so it never waits on a pane respawn.
+func (s *Session) AckGeneration() uint64 { return s.ackGen.Load() }
+
+// ReconcileAcknowledgedIf is ReconcileAcknowledged applied only when no
+// seen-mark write and no new pane generation happened since gen was read
+// (AckGeneration): a mark decided from older state must not undo a newer one.
+func (s *Session) ReconcileAcknowledgedIf(gen uint64, ack, force bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ackGen.Load() != gen {
+		return false
+	}
+	return s.reconcileAcknowledgedLocked(ack, force)
+}
+
+func (s *Session) reconcileAcknowledgedLocked(ack, force bool) bool {
 	s.ensureStateTrackerLocked()
 	changed := s.stateTracker.acknowledged != ack
 	if !changed && !force {
 		return false
 	}
 	s.stateTracker.acknowledged = ack
+	s.ackGen.Add(1)
 	s.resetPromptNoBusyHoldLocked()
 	if ack {
 		s.lastStableStatus = "idle"
@@ -917,6 +940,7 @@ func (s *Session) ApplySharedAcknowledged(ack bool) {
 	}
 
 	s.stateTracker.acknowledged = ack
+	s.ackGen.Add(1)
 	s.resetPromptNoBusyHoldLocked()
 	if ack {
 		s.stateTracker.acknowledgedAt = time.Now()

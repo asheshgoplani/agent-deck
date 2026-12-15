@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1081,6 +1083,130 @@ func TestObservedWaitingRowKeepsConcurrentVisit(t *testing.T) {
 
 	require.True(t, inst.tmuxSession.IsAcknowledged(), "the older waiting row cleared the seen mark of a visit that landed with it")
 	require.False(t, inst.AcknowledgedAt().Before(stopAt), "the visit time was lost")
+}
+
+// A pane respawn holds the tmux session's lock across a tmux subprocess (up
+// to tmuxMutationTimeout). A visit, a shared ack or an observation applied
+// meanwhile waits for that lock to set the seen mark, but must not hold the
+// instance lock while it waits, or every status reader of the session waits
+// behind the respawn.
+func TestSeenMarkWriteDoesNotBlockReadersBehindRespawn(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mark func(*Instance)
+	}{
+		{"visit", func(i *Instance) { i.AcknowledgeVisit() }},
+		{"shared ack", func(i *Instance) { i.SetAcknowledgedFromSharedAt(time.Now()) }},
+		{"observed idle row", func(i *Instance) { i.ApplyObservedStatus(StatusIdle, true) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst := newIssue2361Instance(t, "test-ack-respawn-lock")
+			inst.Status = StatusWaiting
+			release := holdTmuxLockWithRespawn(t, inst)
+
+			marked, read := make(chan struct{}), make(chan struct{})
+			t.Cleanup(func() { release(); <-marked; <-read })
+			go func() { tc.mark(inst); close(marked) }()
+			waitParkedOnTmuxLock(t, 1)
+			go func() { inst.GetStatusThreadSafe(); close(read) }()
+			select {
+			case <-read:
+			case <-time.After(time.Second):
+				t.Fatal("a status reader waited behind the pane respawn: the seen mark held the instance lock while waiting on the tmux session lock")
+			}
+		})
+	}
+}
+
+// An observation of an older waiting row reads the seen mark's generation,
+// then waits for the tmux lock (a respawn holds it). A visit lands and sets
+// the mark while the observation is still deciding (the test holds the
+// instance lock it needs next): the older row's mark must not undo the visit.
+func TestObservedRowWaitingOnRespawnKeepsLaterVisit(t *testing.T) {
+	inst := newIssue2361Instance(t, "test-ack-respawn-visit")
+	stopAt := time.Now().Add(-time.Second)
+	inst.UpdateHookStatus(&HookStatus{Status: "waiting", Event: "Stop", SessionID: "owner-session",
+		UpdatedAt: time.Unix(stopAt.Unix(), 0), ReceivedAt: stopAt})
+	inst.tmuxSession.ResetAcknowledged()
+	release := holdTmuxLockWithRespawn(t, inst)
+
+	observed, visited := make(chan struct{}), make(chan struct{})
+	locked := false
+	t.Cleanup(func() {
+		if locked {
+			inst.mu.Unlock()
+		}
+		release()
+		<-observed
+		<-visited
+	})
+	go func() { inst.ApplyObservedStatus(StatusWaiting, false); close(observed) }()
+	waitParkedOnTmuxLock(t, 1)
+	go func() { inst.AcknowledgeVisit(); close(visited) }()
+	waitParkedOnTmuxLock(t, 2)
+	inst.mu.Lock()
+	locked = true
+	release()
+	select {
+	case <-visited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the visit did not finish while the observation was deciding")
+	}
+	waitBlockedOnInstanceLock(t, "(*Instance).ApplyObservedStatus")
+	locked = false
+	inst.mu.Unlock()
+	<-observed
+
+	require.True(t, inst.tmuxSession.IsAcknowledged(), "the older waiting row cleared the seen mark of a later visit")
+}
+
+// holdTmuxLockWithRespawn starts a pane respawn that holds the tmux
+// session's lock until the returned func is called: a tmux shim on PATH
+// blocks respawn-pane and runs every other command on the real tmux.
+func holdTmuxLockWithRespawn(t *testing.T, inst *Instance) (release func()) {
+	t.Helper()
+	realTmux, err := exec.LookPath("tmux")
+	require.NoError(t, err)
+	dir := t.TempDir()
+	started, gate := filepath.Join(dir, "started"), filepath.Join(dir, "release")
+	shim := "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = respawn-pane ]; then\n    : > '" + started +
+		"'\n    while [ ! -f '" + gate + "' ]; do sleep 0.01; done\n  fi\ndone\nexec '" + realTmux + "' \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tmux"), []byte(shim), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	respawned := make(chan error, 1)
+	go func() { respawned <- inst.tmuxSession.RespawnPane("sleep 300") }()
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			_ = os.WriteFile(gate, nil, 0o600)
+			<-respawned
+		})
+	}
+	t.Cleanup(release)
+	require.Eventually(t, func() bool { _, err := os.Stat(started); return err == nil },
+		5*time.Second, time.Millisecond, "respawn-pane did not start")
+	return release
+}
+
+// waitParkedOnTmuxLock waits until n Instance methods are parked on a tmux
+// Session's mutex.
+func waitParkedOnTmuxLock(t *testing.T, n int) {
+	t.Helper()
+	buf := make([]byte, 1<<20)
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		size, parked := runtime.Stack(buf, true), 0
+		for _, g := range strings.Split(string(buf[:size]), "\n\n") {
+			if strings.Contains(g, "sync.(*Mutex).Lock(") && strings.Contains(g, "tmux.(*Session).") &&
+				strings.Contains(g, "session.(*Instance).") {
+				parked++
+			}
+		}
+		if parked >= n {
+			return
+		}
+	}
+	t.Fatalf("fewer than %d seen-mark writes parked on the tmux session lock", n)
 }
 
 // state.db stores a visit in milliseconds (acknowledged_at) while the hook

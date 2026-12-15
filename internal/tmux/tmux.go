@@ -581,6 +581,12 @@ type Session struct {
 	// phase 1 and Instance.TmuxSocketName. Never mutate after Start().
 	SocketName string
 
+	// ackGen counts seen-mark writes (Acknowledge, ResetAcknowledged, ...)
+	// and new pane generations. Bumped under mu, read without it, so a
+	// caller can decide under its own lock and apply the mark later only if
+	// nothing wrote it meanwhile (ReconcileAcknowledgedIf).
+	ackGen atomic.Uint64
+
 	// mu protects all mutable fields below from concurrent access
 	mu sync.Mutex
 
@@ -1164,6 +1170,7 @@ func (s *Session) Start(command string) error {
 	s.startupTimedOut = false
 	s.lastStableStatus = "waiting"
 	s.stateTracker = nil
+	s.ackGen.Add(1)
 	s.cachedPromptDetector = nil
 	s.cachedPromptDetectorTool = ""
 	s.mu.Unlock()
@@ -2497,6 +2504,7 @@ func (s *Session) RespawnPane(command string) error {
 	s.startupTimedOut = false
 	s.lastStableStatus = "waiting"
 	s.stateTracker = nil
+	s.ackGen.Add(1)
 	s.cachedPromptDetector = nil
 	s.cachedPromptDetectorTool = ""
 	s.mu.Unlock()
