@@ -894,7 +894,10 @@ func (w *StatusFileWatcher) processFile(filePath string) {
 	}
 }
 
-// GetHooksDir returns the path to the hooks status directory.
+// GetHooksDir returns the path to the hooks status directory. When the data
+// dir cannot be resolved it falls back to a private temp dir, except under an
+// active AGENT_DECK_HOME, where it returns an unusable path (see
+// tempAgentDeckPath) so hook state never leaves the deck.
 func GetHooksDir() string {
 	path, err := dataPath("hooks", "hooks")
 	if err != nil {

@@ -51,7 +51,12 @@ func runMigratePaths(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if home, ok := agentpaths.HomeOverride(); ok {
-		fmt.Fprintf(stdout, "%s is set: config, data and cache all live in %s; nothing to migrate\n", agentpaths.HomeEnv, home)
+		// Validate before reporting success: an unsafe home is an error.
+		if err := agentpaths.ValidateHome(); err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "%s is set: config, data and cache all live in %s; nothing to migrate\n", agentpaths.HomeEnv, agentpaths.DisplayPath(home))
 		return 0
 	}
 

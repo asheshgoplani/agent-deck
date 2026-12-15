@@ -500,6 +500,11 @@ func main() {
 	// #3412: no child may inherit macOS MallocStackLogging*; most children
 	// (tmux polls, the tmux server) inherit this process's env as is.
 	childenv.ScrubMallocStackLoggingEnv()
+	// An active AGENT_DECK_HOME that fails its safety check stops every
+	// command here, before the first config load. A no-op without one.
+	if code := checkHomeAtStartup(os.Stderr); code != 0 {
+		exitCLI(code)
+	}
 	// Must run before the first config load (initUpdateSettings below).
 	configurePermissionWarnings(os.Args[1:])
 

@@ -1,73 +1,65 @@
 package agentpaths
 
 import (
-	"errors"
-	"fmt"
-	"io/fs"
-	"os"
 	"sync"
 )
 
-// homeDirChecked caches prepareHomeDir's verdict per directory: every path
-// resolver goes through it, so the stat runs once per process and home.
-var homeDirChecked sync.Map // dir -> error (nil when accepted)
+// homeConfigFileName is the deck's config.toml: it names the commands the
+// deck runs, so the home check judges it along with the directory.
+const homeConfigFileName = "config.toml"
 
-var homeDirWarned sync.Map // dir -> struct{}
+// fileID is a file's identity (device and inode): the same pathname may name
+// a different object later, this may not.
+type fileID struct {
+	dev, ino uint64
+}
+
+// homeDirChecked caches accepted homes: dir -> the fileID of the directory
+// that passed checkHomeDir. Only success is cached, so a refusal is
+// re-evaluated on the next call (a fixed mode is picked up by a running
+// TUI). A cached verdict is reused only while the path still resolves to the
+// same directory, so a home swapped after the check is checked again.
+var homeDirChecked sync.Map // dir -> fileID
+
+// afterHomeCheckHook, when set (tests only), runs in OpenHomeFile between the
+// home check and the open, the window a swapped home would use.
+var afterHomeCheckHook func()
 
 // prepareHomeDir makes $AGENT_DECK_HOME safe to use as the one root of a
 // deck. config.toml in it names the commands the deck runs, so a home that
-// another user can write would let them run code as this user:
-//
-//   - missing: created 0700 (with any missing parents), so no later
-//     MkdirAll with a looser mode can create it world-readable;
-//   - not a directory, owned by another uid or world-writable: refused, every
-//     resolver returns the error;
-//   - group-writable: accepted with one warning on stderr.
-//
-// The check follows a symlink and judges its target, the same way
-// ~/.agent-deck may be a symlink today. An existing home's mode is never
-// changed, and nothing inside it is touched.
+// another user can write, or replace, would let them run code as this user.
+// See checkHomeDir for the rules.
 func prepareHomeDir(dir string) error {
-	if v, ok := homeDirChecked.Load(dir); ok {
-		if v == nil {
-			return nil
-		}
-		return v.(error)
-	}
-	err := checkHomeDir(dir)
-	if err == nil {
-		homeDirChecked.Store(dir, nil)
-		return nil
-	}
-	homeDirChecked.Store(dir, err)
+	_, err := validatedHome(dir)
 	return err
 }
 
-func checkHomeDir(dir string) error {
-	info, err := os.Stat(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("creating %s %s: %w", HomeEnv, dir, err)
+// validatedHome returns the identity of the accepted home at dir: from the
+// cache while dir still resolves to the directory that passed, else by a
+// full checkHomeDir.
+func validatedHome(dir string) (fileID, error) {
+	if v, ok := homeDirChecked.Load(dir); ok {
+		cached := v.(fileID)
+		if id, err := statID(dir); err == nil && id == cached {
+			return id, nil
 		}
-		info, err = os.Stat(dir)
+		homeDirChecked.CompareAndDelete(dir, cached)
 	}
+	id, err := checkHomeDir(dir)
 	if err != nil {
-		return fmt.Errorf("checking %s %s: %w", HomeEnv, dir, err)
+		return fileID{}, err
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s %s is not a directory", HomeEnv, dir)
+	homeDirChecked.Store(dir, id)
+	return id, nil
+}
+
+// ValidateHome checks the active $AGENT_DECK_HOME (see checkHomeDir) and
+// returns why it is refused. It returns nil without an active override.
+// Entry points call it to fail fast instead of falling back to other state.
+func ValidateHome() error {
+	_, ok, err := homeOverrideDir()
+	if !ok {
+		return nil
 	}
-	if err := checkHomeOwner(dir, info); err != nil {
-		return err
-	}
-	perm := info.Mode().Perm()
-	if perm&0o002 != 0 {
-		return fmt.Errorf("%s %s is world-writable (mode %04o): another user could plant its config.toml; chmod 700 it", HomeEnv, dir, perm)
-	}
-	if perm&0o020 != 0 {
-		if _, seen := homeDirWarned.LoadOrStore(dir, struct{}{}); !seen {
-			fmt.Fprintf(os.Stderr, "agent-deck: warning: %s %s is group-writable (mode %04o); chmod 700 it\n", HomeEnv, dir, perm)
-		}
-	}
-	return nil
+	return err
 }
