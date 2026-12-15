@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"unicode"
+
+	"golang.org/x/sys/unix"
 )
 
 // maxSymlinkHops bounds resolveChecked the way the kernel's ELOOP limit
@@ -32,7 +34,7 @@ const maxSymlinkHops = 40
 //   - A missing home is created 0700 (with any missing parents) only after
 //     its existing ancestors passed AND the folder it would be created in,
 //     reached through any links on the way, passed as a folder on the way
-//     (see checkCreateParent): a refused home is never created. What was
+//     (see createHome): a refused home is never created. What was
 //     created is then judged again like an existing home. So no later
 //     MkdirAll with a looser mode can create it world-readable.
 //   - The home (the symlink's target) must be a directory owned by this user
@@ -61,15 +63,13 @@ func checkHomeDir(dir string) (fileID, error) {
 		return fileID{}, err
 	}
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
-		// os.MkdirAll follows the links in dir: judge the folder it would
-		// create the home in before anything is made, so a refused home is
-		// never created (nor, on macOS, inherits an ACL) where another
-		// account can write.
-		if err := checkCreateParent(dir); err != nil {
+		// The links in dir decide where the home lands: judge the folder
+		// it would be created in before anything is made, and create
+		// below that folder only, so a refused home is never created
+		// (nor, on macOS, inherits an ACL) where another account can
+		// write.
+		if err := createHome(dir); err != nil {
 			return fileID{}, err
-		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fileID{}, fmt.Errorf("creating %s %s: %w", HomeEnv, DisplayPath(dir), err)
 		}
 		if h := afterHomeCreateHook; h != nil {
 			h(dir)
@@ -107,36 +107,114 @@ func checkHomeDir(dir string) (fileID, error) {
 	return idOf(info), nil
 }
 
-// checkCreateParent judges the folder a missing home dir would be created
-// in: the deepest existing part of dir, resolved one link at a time with
-// every link and every target's ancestors judged (resolveChecked), is then
-// judged with its own ancestors as a folder on the way (checkLeftDir:
-// owner, group or world write, the ACL on macOS and Linux). A folder that
-// passes is one nobody else can write or repoint, so what MkdirAll then
-// creates in it is created 0700 and inherits no ACL entry that grants
-// write (an inheritable one on that folder would have been refused). Any
-// Lstat error but a missing component refuses.
-func checkCreateParent(dir string) error {
-	anc := dir
-	for {
-		_, err := os.Lstat(anc)
-		if err == nil {
+// createHome creates the missing home dir 0700, with any missing parents,
+// only below a folder that passed. The deepest existing part of dir,
+// resolved one link at a time with every link and every target's ancestors
+// judged (resolveChecked), is judged with its own ancestors as a folder on
+// the way (checkLeftDir: owner, group or world write, the ACL on macOS and
+// Linux). A folder that passes is one nobody else can write or repoint, so
+// what is created in it is created 0700 and inherits no ACL entry that
+// grants write (an inheritable one on that folder would have been refused).
+// Any Lstat error but a missing component refuses.
+//
+// The missing levels are then made one at a time relative to that folder,
+// opened (mkdirBelow), never by path: in a root-owned sticky folder such as
+// /tmp another account may add a missing name between the check and the
+// create, and a create by path would follow a link put there. A level that
+// appeared in that window is not created in: nothing more is made, and the
+// path is judged again from the top (so a second agent-deck creating the
+// same home passes, and a planted link or folder is refused).
+func createHome(dir string) error {
+	for tries := 0; ; tries++ {
+		if tries > 0 {
+			if err := checkTraversal(dir, dir); err != nil {
+				return err
+			}
+		}
+		anc, missing := dir, []string(nil)
+		for {
+			_, err := os.Lstat(anc)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("checking %s %s: %s: %w", HomeEnv, DisplayPath(dir), DisplayPath(anc), err)
+			}
+			up := filepath.Dir(anc)
+			if up == anc {
+				return fmt.Errorf("checking %s %s: %w", HomeEnv, DisplayPath(dir), err)
+			}
+			missing = append([]string{filepath.Base(anc)}, missing...)
+			anc = up
+		}
+		if len(missing) == 0 {
+			return nil // it appeared meanwhile; the caller judges it
+		}
+		real, err := resolveChecked(dir, anc)
+		if err != nil {
+			return err
+		}
+		if err := checkLeftDir(dir, real); err != nil {
+			return err
+		}
+		raced, err := mkdirBelow(dir, real, missing)
+		if err != nil {
+			return err
+		}
+		if !raced {
+			return nil
+		}
+		if tries == 2 {
+			return fmt.Errorf("creating %s %s: a folder on the way kept appearing while it was being created; try again", HomeEnv, DisplayPath(dir))
+		}
+	}
+}
+
+// homeDirOpenFlags opens a directory and nothing else, never through a link
+// at the last name.
+const homeDirOpenFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+
+// mkdirBelow creates the names in missing, each in the one before it, the
+// first in parent (a folder createHome judged), 0700. Each level is made
+// with mkdirat in the opened level above and then opened with openat and
+// O_NOFOLLOW, so no level is reached by path again and no link is
+// followed. raced reports that a name already existed: nothing at or
+// below it was created, and the caller judges the path again.
+func mkdirBelow(dir, parent string, missing []string) (raced bool, err error) {
+	fail := func(p string, err error) error {
+		return fmt.Errorf("creating %s %s: %s: %w", HomeEnv, DisplayPath(dir), DisplayPath(p), err)
+	}
+	fd, err := unix.Open(parent, homeDirOpenFlags, 0)
+	if err != nil {
+		return false, fail(parent, err)
+	}
+	defer func() { unix.Close(fd) }()
+	p := parent
+	for i, name := range missing {
+		if name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) {
+			return false, fail(filepath.Join(p, name), syscall.EINVAL)
+		}
+		if h := beforeHomeMkdirHook; h != nil {
+			h(p, name)
+		}
+		p = filepath.Join(p, name)
+		if err := unix.Mkdirat(fd, name, 0o700); err != nil {
+			if errors.Is(err, unix.EEXIST) {
+				return true, nil
+			}
+			return false, fail(p, err)
+		}
+		if i == len(missing)-1 {
 			break
 		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("checking %s %s: %s: %w", HomeEnv, DisplayPath(dir), DisplayPath(anc), err)
+		next, err := unix.Openat(fd, name, homeDirOpenFlags, 0)
+		if err != nil {
+			return false, fail(p, err)
 		}
-		up := filepath.Dir(anc)
-		if up == anc {
-			return fmt.Errorf("checking %s %s: %w", HomeEnv, DisplayPath(dir), err)
-		}
-		anc = up
+		unix.Close(fd)
+		fd = next
 	}
-	real, err := resolveChecked(dir, anc)
-	if err != nil {
-		return err
-	}
-	return checkLeftDir(dir, real)
+	return false, nil
 }
 
 func checkHomeOwner(dir string, info os.FileInfo) error {

@@ -30,6 +30,12 @@ var afterHomeCheckHook func()
 // again, the window a racing change would use.
 var afterHomeCreateHook func(dir string)
 
+// beforeHomeMkdirHook, when set (tests only), runs in mkdirBelow after the
+// folder a missing home is created in was judged and opened, right before
+// each missing level name is created in parent, the window a planted name
+// would use.
+var beforeHomeMkdirHook func(parent, name string)
+
 // prepareHomeDir makes $AGENT_DECK_HOME safe to use as the one root of a
 // deck. config.toml in it names the commands the deck runs, so a home that
 // another user can write, or replace, would let them run code as this user.
