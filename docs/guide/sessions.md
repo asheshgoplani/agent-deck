@@ -288,7 +288,7 @@ AGENT_DECK_HOME=$HOME/decks/work agent-deck
 
 That one directory holds all of the deck's config, data and cache in a flat layout: `config.toml`, `profiles/<profile>/state.db`, `hooks/`, logs and caches side by side. The XDG dirs and `~/.agent-deck` are not read, and `migrate-paths` has nothing to do. Profiles (`-p`, `AGENTDECK_PROFILE`) work as usual inside it. An empty or relative value is ignored: agent-deck then behaves exactly as if the variable were unset.
 
-**Home checks.** Every command, including `--help` and `uninstall`, creates a missing home with mode `0700` (and any missing parents), after its existing parents pass the checks below. agent-deck never changes the mode of an existing home: a `0750` home stays `0750`. Before using the home, agent-deck checks that:
+**Home checks.** Every command, including `--help` and `uninstall`, creates a missing home with mode `0700` (and any missing parents), after its existing parents pass the checks below. When the path goes through a symlink, the folder the home would be created in (where the link really points) is checked first too, so a home that would be refused is never created. agent-deck never changes the mode of an existing home: a `0750` home stays `0750`. Before using the home, agent-deck checks that:
 
 - it is a directory owned by you, and neither group nor others can write to it;
 - every existing parent directory is owned by you or root, and none can be written by group or others unless it is owned by root and sticky (like `/tmp`);
