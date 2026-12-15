@@ -3814,7 +3814,7 @@ func RestartPriorWaitingNS(prevStatus, prevEvent string, prevTS, prevReceivedNS,
 		return prevReceivedNS
 	case prevTS > 0:
 		// The next second: a visit covers it only at or after the second's
-		// end, at any compare precision (HookPredatesVisit truncates to ms).
+		// end, at either precision HookPredatesVisit compares at.
 		return time.Unix(prevTS+1, 0).UnixNano()
 	}
 	return 0
@@ -3879,13 +3879,17 @@ func (i *Instance) hookSeenMarkHidesTurnLocked(visit time.Time) bool {
 // HookPredatesVisit reports whether a hook event happened before the user's
 // last visit. The hook "ts" is whole seconds, so without the handler's
 // received time a Stop in the visit's own second counts as newer: a seen turn
-// shown as new beats a new turn shown as seen. The received time is compared
-// at the millisecond state.db stores a visit in (acknowledged_at): a visit
-// in the Stop's own millisecond covers it, wherever the visit was read from,
-// or a remote visit just after the Stop would leave it unseen.
+// shown as new beats a new turn shown as seen. A visit read from state.db
+// (acknowledged_at) or from another host has only milliseconds: it covers a
+// Stop in its own millisecond, or a visit just after the Stop would leave it
+// unseen. A local visit keeps its sub-millisecond part and is compared
+// exactly. A visit with no sub-millisecond part counts as stored.
 func HookPredatesVisit(updated, received, visit time.Time) bool {
 	if !received.IsZero() {
-		return !received.Truncate(time.Millisecond).After(visit)
+		if visit.Equal(visit.Truncate(time.Millisecond)) {
+			return !received.Truncate(time.Millisecond).After(visit)
+		}
+		return !received.After(visit)
 	}
 	return updated.Before(visit.Truncate(time.Second))
 }

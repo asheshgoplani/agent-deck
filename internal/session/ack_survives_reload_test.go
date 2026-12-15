@@ -1084,28 +1084,37 @@ func TestObservedWaitingRowKeepsConcurrentVisit(t *testing.T) {
 }
 
 // state.db stores a visit in milliseconds (acknowledged_at) while the hook
-// handler's received time is in nanoseconds. A visit in the Stop's own
+// handler's received time is in nanoseconds. A stored visit in the Stop's own
 // millisecond covers it, before or after it within that millisecond: read
 // back from storage the two cannot be ordered, and a visit just after the
-// Stop must not leave it unseen. A Stop in a later millisecond is unseen.
+// Stop must not leave it unseen. A Stop in a later millisecond is unseen. A
+// local visit keeps its nanoseconds and is compared exactly: a Stop after it
+// in the same millisecond is unseen.
 func TestColdHookRead_VisitInStopMillisecondCoversIt(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		stop   time.Duration // after the visit's stored millisecond
+		local  bool          // the visit keeps its sub-millisecond part
+		visit  time.Duration // after the start of the visit's millisecond
+		stop   time.Duration // after the start of the visit's millisecond
 		unseen bool
 	}{
-		{"stop just before the visit", 250 * time.Microsecond, false},
-		{"stop just after the visit", 900 * time.Microsecond, false},
-		{"stop in the next millisecond", 1100 * time.Microsecond, true},
+		{"stored visit, stop just before it", false, 750 * time.Microsecond, 250 * time.Microsecond, false},
+		{"stored visit, stop just after it", false, 750 * time.Microsecond, 900 * time.Microsecond, false},
+		{"stored visit, stop in the next millisecond", false, 750 * time.Microsecond, 1100 * time.Microsecond, true},
+		{"local visit, stop just before it", true, 500 * time.Microsecond, 250 * time.Microsecond, false},
+		{"local visit, stop just after it", true, 100 * time.Microsecond, 900 * time.Microsecond, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inst := newIssue2361Instance(t, "test-ack-visit-ms")
-			second := time.Unix(time.Now().Add(-time.Minute).Unix(), 0)
-			visit := second.Add(500*time.Millisecond + 750*time.Microsecond)
+			ms := time.Unix(time.Now().Add(-time.Minute).Unix(), 0).Add(500 * time.Millisecond)
+			visit := ms.Add(tc.visit)
+			if !tc.local {
+				visit = time.UnixMilli(visit.UnixMilli()) // as read from state.db
+			}
 			inst.tmuxSession.Acknowledge()
-			inst.acknowledgedAt = time.UnixMilli(visit.UnixMilli()) // as read from state.db
+			inst.acknowledgedAt = visit
 
-			writeAckHookFile(t, inst, second, second.Add(500*time.Millisecond+tc.stop))
+			writeAckHookFile(t, inst, ms.Truncate(time.Second), ms.Add(tc.stop))
 			require.NoError(t, inst.UpdateStatus())
 			require.Equal(t, tc.unseen, !inst.tmuxSession.IsAcknowledged(), "unseen")
 		})
