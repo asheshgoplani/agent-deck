@@ -15,6 +15,7 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/docker"
 	"github.com/asheshgoplani/agent-deck/internal/shellwords"
 	"github.com/asheshgoplani/agent-deck/internal/sshcontrol"
@@ -399,11 +400,47 @@ func collectDockerEnvVars(names []string) map[string]string {
 		}
 	}
 	for _, name := range names {
+		if dropsSandboxHome(name) {
+			sessionLog.Warn("sandbox_env_home_dropped", slog.String("source", "environment"))
+			continue
+		}
 		if val, ok := os.LookupEnv(name); ok {
 			env[name] = val
 		}
 	}
 	return env
+}
+
+// sandboxStaticEnv is the [docker] environment_values map baked into a
+// container. With AGENT_DECK_HOME active on the host it drops that variable:
+// inside the container it would point agent-deck at another path than the
+// instance-scoped hooks mount, which is how hook status reaches the host.
+// Without the override the map is used as configured.
+func sandboxStaticEnv(values map[string]string) map[string]string {
+	if _, ok := agentpaths.HomeOverride(); !ok {
+		return values
+	}
+	if _, has := values[agentpaths.HomeEnv]; !has {
+		return values
+	}
+	out := make(map[string]string, len(values))
+	for k, v := range values {
+		if k != agentpaths.HomeEnv {
+			out[k] = v
+		}
+	}
+	sessionLog.Warn("sandbox_env_home_dropped", slog.String("source", "environment_values"))
+	return out
+}
+
+// dropsSandboxHome reports whether the host AGENT_DECK_HOME must stay out of
+// a container: it is active on the host. See sandboxStaticEnv.
+func dropsSandboxHome(name string) bool {
+	if name != agentpaths.HomeEnv {
+		return false
+	}
+	_, ok := agentpaths.HomeOverride()
+	return ok
 }
 
 // ensureSandboxContainer creates and starts the Docker container if needed,
@@ -623,7 +660,7 @@ func buildSandboxConfig(
 	}
 
 	if userCfg != nil && len(userCfg.Docker.EnvironmentValues) > 0 {
-		configOpts = append(configOpts, docker.WithEnvironment(userCfg.Docker.EnvironmentValues))
+		configOpts = append(configOpts, docker.WithEnvironment(sandboxStaticEnv(userCfg.Docker.EnvironmentValues)))
 	}
 
 	// Multi-repo: mount each path under /workspace/<dirname> instead of single project mount.

@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 )
 
 // Pane frame reuse across one-shot status passes.
@@ -115,7 +117,19 @@ func paneFrameDirUnder(rt string) string {
 	if fi, err := os.Lstat(parent); err != nil || !fi.IsDir() || !ownedByMe(fi) {
 		return ""
 	}
-	return filepath.Join(parent, "pane-frames")
+	return filepath.Join(parent, paneFrameLeaf())
+}
+
+// paneFrameLeaf is the frame directory's name: pane-frames, or with
+// AGENT_DECK_HOME set pane-frames-home-<home digest>. The runtime dir is
+// per user, not per deck, and two decks can capture panes on sockets of the
+// same name; scoping the directory keeps each deck's stored pane contents
+// to itself.
+func paneFrameLeaf() string {
+	if home, ok := agentpaths.HomeOverride(); ok {
+		return "pane-frames-home-" + agentpaths.HomeDigest(home)
+	}
+	return "pane-frames"
 }
 
 // paneListRun runs the pane listing client. A package var for tests.

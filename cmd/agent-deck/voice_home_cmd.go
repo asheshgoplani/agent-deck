@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/voicedesk"
 )
@@ -228,18 +229,30 @@ func voiceHomeCacheKey(configured string, cfg voicedesk.Config) string {
 	return string(b)
 }
 
+// voiceHomeCachePath is the cache file of profile's resolved voice home:
+// below the user cache dir, or, with AGENT_DECK_HOME set, in that home (the
+// deck's cache dir), so decks with equal profile names and voice settings
+// never reuse each other's home session.
 func voiceHomeCachePath(profile string) string {
-	dir, err := os.UserCacheDir()
-	if err != nil || dir == "" {
-		return ""
-	}
 	name := strings.Map(func(r rune) rune {
 		if r == '/' || r == '\\' || r == os.PathSeparator || r < ' ' {
 			return '_'
 		}
 		return r
 	}, profile)
-	return filepath.Join(dir, "agent-deck", "voice-home-"+name+".json")
+	file := "voice-home-" + name + ".json"
+	if _, ok := agentpaths.HomeOverride(); ok {
+		dir, err := agentpaths.CacheDir()
+		if err != nil || dir == "" {
+			return ""
+		}
+		return filepath.Join(dir, file)
+	}
+	dir, err := os.UserCacheDir()
+	if err != nil || dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "agent-deck", file)
 }
 
 func readVoiceHomeCache(profile, key string, now time.Time) (VoiceHome, bool) {

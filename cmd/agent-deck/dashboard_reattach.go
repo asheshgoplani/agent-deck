@@ -62,12 +62,25 @@ const dashboardHostedEnv = "AGENT_DECK_DASHBOARD_HOSTED"
 // that started the server, so a later AGENTDECK_PROFILE=work agent-deck
 // would otherwise run another profile. Set ones are passed, unset ones are
 // removed. Values are names and paths, safe on a command line.
+//
+// AGENT_DECK_HOME is not in the list: a custom deck hosts its dashboard on
+// its own server (dashboardHostSocketName), which only launches of that
+// home start, and re-states the home there (dashboardHostEnvArgs). The
+// default deck's server and command line stay as they were.
 var dashboardHostPassEnv = []string{
 	"AGENTDECK_PROFILE", "AGENTDECK_ACCOUNT",
 	"CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR",
 	"PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
-	agentpaths.HomeEnv,
 }
+
+// dashboardHostHomeOption and dashboardHostProfileOption are the session
+// user options a custom deck's host session records its identity in: the
+// home (as agentpaths.HomeOverride reports it) and the resolved profile. An
+// existing host session is attached to only when both match this launch.
+const (
+	dashboardHostHomeOption    = "@agent-deck-home"
+	dashboardHostProfileOption = "@agent-deck-profile"
+)
 
 // primaryFreshness matches the ElectPrimary timeout used by the guard.
 const primaryFreshness = 30 * time.Second
@@ -103,17 +116,32 @@ func dashboardHostSessionName(profile string) string {
 	return "deck-" + b.String() + "-" + hex.EncodeToString(sum[:4])
 }
 
-// dashboardHostHomeSuffix tells apart the hosted dashboards of decks with
-// their own AGENT_DECK_HOME: the host socket is shared per user, so two
-// decks with a "default" profile would otherwise attach to one dashboard.
-// Empty without the override, so the existing names do not change.
-func dashboardHostHomeSuffix() string {
+// dashboardHostName is the host session for a resolved profile. Without
+// AGENT_DECK_HOME it is dashboardHostSessionName, as it always was. A custom
+// deck's name starts with "home-<64-bit home digest>-": every ordinary name
+// starts with "deck-", so no profile of any deck can produce it, and two
+// homes would need a 64-bit digest collision to share one. Its host server
+// is the home's own as well (dashboardHostSocketName), and attaching checks
+// the recorded identity (dashboardHostIdentityOK), so the name is a third
+// line of separation, not the only one.
+func dashboardHostName(resolved string) string {
 	home, ok := agentpaths.HomeOverride()
 	if !ok {
-		return ""
+		return dashboardHostSessionName(resolved)
 	}
-	sum := sha256.Sum256([]byte(home))
-	return "-home-" + hex.EncodeToString(sum[:4])
+	return "home-" + agentpaths.HomeDigest(home) + "-" + dashboardHostSessionName(resolved)
+}
+
+// dashboardHostSocketName is the host server's tmux socket (-L):
+// agent-deck-ui, or for a custom deck agent-deck-ui-<its session socket
+// name> (agentpaths.HomeSocketName, "agent-deck-home-<digest>"). A custom
+// deck never shares a host server, and with it the server's global
+// environment, with the default deck or with another home.
+func dashboardHostSocketName() string {
+	if sock, ok := agentpaths.HomeSocketName(); ok {
+		return dashboardHostSocket + "-" + sock
+	}
+	return dashboardHostSocket
 }
 
 type hostConditions struct {
@@ -143,7 +171,7 @@ func shouldHostDashboard(c hostConditions) bool {
 // is the launching environment; the command runs through envBin so the
 // dashboard gets this launch's profile and account, not the server's.
 func dashboardHostCreateArgs(name, envBin, exe string, args, env []string, width, height int) []string {
-	out := []string{"-L", dashboardHostSocket, "-f", "/dev/null", "start-server"}
+	out := []string{"-L", dashboardHostSocketName(), "-f", "/dev/null", "start-server"}
 	for _, opt := range [][]string{
 		{"-g", "default-terminal", "screen-256color"},
 		{"-g", "prefix", "None"},
@@ -169,7 +197,9 @@ func dashboardHostCreateArgs(name, envBin, exe string, args, env []string, width
 
 // dashboardHostEnvArgs is the env(1) prefix for dashboardHostPassEnv: -u
 // for every variable unset in env, then NAME=value for every set one
-// (options before assignments, as env(1) requires).
+// (options before assignments, as env(1) requires). With an active
+// AGENT_DECK_HOME the home is re-stated last, in its cleaned form, so the
+// hosted dashboard is the deck its host server and name belong to.
 func dashboardHostEnvArgs(env []string) []string {
 	set := map[string]string{}
 	for _, kv := range env {
@@ -185,17 +215,43 @@ func dashboardHostEnvArgs(env []string) []string {
 			unset = append(unset, "-u", k)
 		}
 	}
+	if home, ok := agentpaths.HomeOverride(); ok {
+		assign = append(assign, agentpaths.HomeEnv+"="+home)
+	}
 	return append(unset, assign...)
 }
+
+// dashboardHostIdentityArgs are the tmux commands, appended to the create
+// command line, that record a custom deck's home and resolved profile on
+// the new host session. None without AGENT_DECK_HOME. They run only when
+// new-session succeeded (tmux stops a command list at the first error), so
+// losing a creation race never overwrites the winner's identity.
+func dashboardHostIdentityArgs(name, resolved string) []string {
+	home, ok := agentpaths.HomeOverride()
+	if !ok {
+		return nil
+	}
+	target := dashboardHostOptionTarget(name)
+	return []string{
+		";", "set-option", "-t", target, dashboardHostHomeOption, home,
+		";", "set-option", "-t", target, dashboardHostProfileOption, resolved,
+	}
+}
+
+// dashboardHostOptionTarget is the exact-match target of the host session
+// for set-option and show-options. Their -t is a target pane, where "=name"
+// alone would not name a session; "=name:" does.
+func dashboardHostOptionTarget(name string) string { return "=" + name + ":" }
 
 // dashboardHostAttachArgs attaches this terminal and detaches any other
 // client (-d): the newest terminal gets the dashboard.
 func dashboardHostAttachArgs(name string) []string {
-	return []string{"-L", dashboardHostSocket, "attach-session", "-d", "-t", "=" + name}
+	return []string{"-L", dashboardHostSocketName(), "attach-session", "-d", "-t", "=" + name}
 }
 
 // isDashboardHostChild reports whether this process is the hosted
-// dashboard: $TMUX names the agent-deck-ui socket, or (after a self-restart,
+// dashboard: $TMUX names the agent-deck-ui socket (or this custom deck's
+// host socket, see dashboardHostSocketName), or (after a self-restart,
 // $TMUX already dropped) the hosted marker is set, $TMUX is empty and the
 // parent is tmux (the host server). The parent check keeps a marker leaked
 // into some other process's environment from counting.
@@ -208,7 +264,8 @@ func isDashboardHostChild(getenv func(string) string, parentIsTmux func() bool) 
 	if i := strings.IndexByte(raw, ','); i >= 0 {
 		path = raw[:i]
 	}
-	return filepath.Base(path) == dashboardHostSocket
+	base := filepath.Base(path)
+	return base == dashboardHostSocket || base == dashboardHostSocketName()
 }
 
 // enterDashboardHostChild runs first in main. In the hosted dashboard it
@@ -242,23 +299,68 @@ func hostDashboardOrContinue(profile string, args []string, c hostConditions) {
 	if err != nil {
 		return
 	}
-	name := dashboardHostSessionName(resolvedProfileName(profile)) + dashboardHostHomeSuffix()
+	resolved := resolvedProfileName(profile)
+	name := dashboardHostName(resolved)
+	if !dashboardHostReady(tmuxBin, name, resolved, profile, args) {
+		return
+	}
+	execDashboardHostAttach(tmuxBin, name, c.beforeExec)
+}
+
+// dashboardHostIdentityOK reports whether an existing host session may be
+// attached to by this launch. Without AGENT_DECK_HOME it always may (the
+// name is the identity, as before). A custom deck's session must carry this
+// home and this resolved profile (dashboardHostIdentityArgs); one that
+// records another, or none, is never attached to.
+func dashboardHostIdentityOK(tmuxBin, name, resolved string) bool {
+	home, ok := agentpaths.HomeOverride()
+	if !ok {
+		return true
+	}
+	return dashboardHostOption(tmuxBin, name, dashboardHostHomeOption) == home &&
+		dashboardHostOption(tmuxBin, name, dashboardHostProfileOption) == resolved
+}
+
+// dashboardHostOption reads a session user option of the host session, ""
+// when it is unset or tmux failed.
+func dashboardHostOption(tmuxBin, name, option string) string {
+	// tmuxBin is exec.LookPath("tmux"); name is dashboardHostName output and
+	// option a constant. Separate argv, no shell.
+	cmd := exec.Command(tmuxBin, "-L", dashboardHostSocketName(), "show-options", "-qv", "-t", dashboardHostOptionTarget(name), option) //nolint:gosec // G204: tmux from LookPath, constant flags and option, sanitized session name
+	cmd.Env = inheritedEnviron()
+	var out strings.Builder
+	cmd.Stdout = &out
+	if runBounded(cmd, 5*time.Second) != nil {
+		return ""
+	}
+	return strings.TrimSuffix(out.String(), "\n")
+}
+
+// dashboardHostReady makes sure the host session name exists (creating it
+// when needed) and may be attached to. false means: open a plain dashboard.
+func dashboardHostReady(tmuxBin, name, resolved, profile string, args []string) bool {
 	if !dashboardHostExists(tmuxBin, name) {
 		if _, live := primaryOwnerForProfile(profile); live {
-			return
+			return false
 		}
 		exe, err := os.Executable()
 		if err != nil {
-			return
+			return false
 		}
 		// Two terminals racing here both try to create; the loser's create
 		// fails as a duplicate and it attaches to the winner's dashboard.
-		if err := createDashboardHost(tmuxBin, name, exe, args); err != nil && !dashboardHostExists(tmuxBin, name) {
+		if err := createDashboardHost(tmuxBin, name, resolved, exe, args); err != nil && !dashboardHostExists(tmuxBin, name) {
 			fmt.Fprintf(os.Stderr, "Could not start the dashboard inside tmux (%v); starting it here instead.\n", err)
-			return
+			return false
 		}
 	}
-	execDashboardHostAttach(tmuxBin, name, c.beforeExec)
+	if !dashboardHostIdentityOK(tmuxBin, name, resolved) {
+		home, _ := agentpaths.HomeOverride()
+		fmt.Fprintf(os.Stderr, "The dashboard in tmux session %s was not started for %s=%s and profile %q; starting it here instead.\n",
+			name, agentpaths.HomeEnv, agentpaths.DisplayPath(home), resolved)
+		return false
+	}
+	return true
 }
 
 func resolvedProfileName(profile string) string {
@@ -271,12 +373,12 @@ func resolvedProfileName(profile string) string {
 func dashboardHostExists(tmuxBin, name string) bool {
 	// tmuxBin is exec.LookPath("tmux"); name is dashboardHostSessionName
 	// output, limited to [A-Za-z0-9_-]. Separate argv, no shell.
-	cmd := exec.Command(tmuxBin, "-L", dashboardHostSocket, "has-session", "-t", "="+name) //nolint:gosec // G204: tmux from LookPath, constant flags, sanitized session name
+	cmd := exec.Command(tmuxBin, "-L", dashboardHostSocketName(), "has-session", "-t", "="+name) //nolint:gosec // G204: tmux from LookPath, constant flags, sanitized session name
 	cmd.Env = inheritedEnviron()
 	return runBounded(cmd, 5*time.Second) == nil
 }
 
-func createDashboardHost(tmuxBin, name, exe string, args []string) error {
+func createDashboardHost(tmuxBin, name, resolved, exe string, args []string) error {
 	envBin, err := exec.LookPath("env")
 	if err != nil {
 		return err
@@ -287,10 +389,17 @@ func createDashboardHost(tmuxBin, name, exe string, args []string) error {
 	// the profile and account variables through env(1).
 	env := inheritedEnviron()
 	words := append([]string{name, envBin, exe}, args...)
-	if err := checkTmuxWords(append(words, dashboardHostEnvArgs(env)...)); err != nil {
+	words = append(words, dashboardHostEnvArgs(env)...)
+	identity := dashboardHostIdentityArgs(name, resolved)
+	for _, w := range identity {
+		if w != ";" {
+			words = append(words, w)
+		}
+	}
+	if err := checkTmuxWords(words); err != nil {
 		return err
 	}
-	argv := dashboardHostCreateArgs(name, envBin, exe, args, env, w, h)
+	argv := append(dashboardHostCreateArgs(name, envBin, exe, args, env, w, h), identity...)
 	// Every argument is this user's own: tmux and env from LookPath, this
 	// binary (os.Executable), this launch's os.Args, and this user's own
 	// environment values; the session name is sanitized. They go to tmux as
@@ -330,7 +439,7 @@ func execDashboardHostAttach(tmuxBin, name string, beforeExec func()) {
 	argv := append([]string{"tmux"}, dashboardHostAttachArgs(name)...)
 	err := syscall.Exec(tmuxBin, argv, inheritedEnviron()) //nolint:forbidigo // the user's own terminal client
 	fmt.Fprintf(os.Stderr, "Could not attach to the dashboard in tmux (%v).\n", err)
-	fmt.Fprintf(os.Stderr, "Attach by hand: tmux -L %s attach -t %s\n", dashboardHostSocket, name)
+	fmt.Fprintf(os.Stderr, "Attach by hand: tmux -L %s attach -t %s\n", dashboardHostSocketName(), name)
 	exitCLI(1)
 }
 

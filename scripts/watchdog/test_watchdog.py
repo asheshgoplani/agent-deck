@@ -993,5 +993,32 @@ class TestCliRefusedRestart(unittest.TestCase):
                          "someone else's guard firing is not our restart failing")
 
 
+class TestAgentDeckRoot(unittest.TestCase):
+    """AGENT_DECK_ROOT wins; otherwise an absolute AGENT_DECK_HOME is the
+    deck's one directory (hooks/ and watchdog/ below it, as agent-deck itself
+    uses); otherwise ~/.agent-deck as before. An empty or relative
+    AGENT_DECK_HOME is ignored, exactly as agent-deck ignores it."""
+
+    HOME = Path("/home/u")
+
+    def root(self, env):
+        return wd_mod.resolve_agent_deck_root(env, self.HOME)
+
+    def test_default(self):
+        self.assertEqual(self.root({}), self.HOME / ".agent-deck")
+
+    def test_agent_deck_home(self):
+        self.assertEqual(self.root({"AGENT_DECK_HOME": "/srv/deck/"}), Path("/srv/deck"))
+        self.assertEqual(self.root({"AGENT_DECK_HOME": " /srv/deck "}), Path("/srv/deck"))
+
+    def test_inactive_agent_deck_home_ignored(self):
+        for value in ("", "  ", "rel/deck"):
+            self.assertEqual(self.root({"AGENT_DECK_HOME": value}), self.HOME / ".agent-deck", value)
+
+    def test_explicit_root_wins(self):
+        env = {"AGENT_DECK_ROOT": "/opt/root", "AGENT_DECK_HOME": "/srv/deck"}
+        self.assertEqual(self.root(env), Path("/opt/root"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
