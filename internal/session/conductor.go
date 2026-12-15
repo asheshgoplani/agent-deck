@@ -958,7 +958,55 @@ func ListConductorsForProfile(profile string) ([]ConductorMeta, error) {
 	return filtered, nil
 }
 
+// conductorTemplateDirs are the directories the instructions templates name:
+// {CONDUCTOR_DIR} (where conductors live) and {INBOX_DIR} (where child
+// completions queue).
+type conductorTemplateDirs struct {
+	conductor, inbox string
+}
+
+// legacyConductorTemplateDirs is what the templates said before they named
+// the active dirs: every file an earlier release wrote carries these, and a
+// classic ~/.agent-deck install still renders exactly them.
+var legacyConductorTemplateDirs = conductorTemplateDirs{
+	conductor: "~/.agent-deck/conductor",
+	inbox:     "~/.agent-deck/inboxes",
+}
+
+// activeConductorTemplateDirs resolves the dirs this deck actually uses, so an
+// XDG install (or a [conductor].dir override) is not told to look under
+// ~/.agent-deck. Paths under HOME are shown as ~/..., which keeps a classic
+// install byte-identical to legacyConductorTemplateDirs.
+func activeConductorTemplateDirs() conductorTemplateDirs {
+	dirs := legacyConductorTemplateDirs
+	if dir, err := ConductorDir(); err == nil {
+		dirs.conductor = homeRelativeTemplatePath(dir)
+	}
+	dirs.inbox = homeRelativeTemplatePath(InboxDir())
+	return dirs
+}
+
+// homeRelativeTemplatePath writes p as ~/... when it lies under HOME.
+func homeRelativeTemplatePath(p string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	home = filepath.Clean(home)
+	if rel, ok := strings.CutPrefix(filepath.Clean(p), home+string(os.PathSeparator)); ok {
+		return "~/" + filepath.ToSlash(rel)
+	}
+	return p
+}
+
+// renderConductorInstructionsTemplate renders baseTemplate as a classic
+// ~/.agent-deck install sees it. Installers use
+// renderConductorInstructionsTemplateAt with activeConductorTemplateDirs.
 func renderConductorInstructionsTemplate(baseTemplate, name, profile string, spec ConductorAgentSpec) string {
+	return renderConductorInstructionsTemplateAt(legacyConductorTemplateDirs, baseTemplate, name, profile, spec)
+}
+
+func renderConductorInstructionsTemplateAt(dirs conductorTemplateDirs, baseTemplate, name, profile string, spec ConductorAgentSpec) string {
 	content := strings.ReplaceAll(baseTemplate, "{NAME}", name)
 	content = strings.ReplaceAll(content, "{AGENT}", spec.Agent)
 	content = strings.ReplaceAll(content, "{AGENT_DISPLAY}", spec.DisplayName)
@@ -971,6 +1019,9 @@ func renderConductorInstructionsTemplate(baseTemplate, name, profile string, spe
 	} else {
 		content = strings.ReplaceAll(content, "{PROFILE}", profile)
 	}
+	// Dirs go in last so text in a path is never taken for a placeholder.
+	content = strings.ReplaceAll(content, "{CONDUCTOR_DIR}", dirs.conductor)
+	content = strings.ReplaceAll(content, "{INBOX_DIR}", dirs.inbox)
 	return content
 }
 
@@ -978,10 +1029,23 @@ func renderConductorInstructionsTemplate(baseTemplate, name, profile string, spe
 // generation of baseTemplate, newest first, exactly as the release that shipped
 // it would have written the file.
 func renderConductorInstructionsGenerations(baseTemplate, name, profile string, spec ConductorAgentSpec) []string {
+	return renderConductorInstructionsGenerationsAt(legacyConductorTemplateDirs, baseTemplate, name, profile, spec)
+}
+
+// renderConductorInstructionsGenerationsAt renders the prior generations with
+// dirs. When dirs are not the legacy ones it also lists the current template
+// and every prior generation with the legacy dirs: releases before the
+// templates named the active dirs wrote ~/.agent-deck whatever the deck dir
+// was, and an untouched file from one of them must still upgrade in place.
+func renderConductorInstructionsGenerationsAt(dirs conductorTemplateDirs, baseTemplate, name, profile string, spec ConductorAgentSpec) []string {
 	generations := conductorInstructionsGenerations(baseTemplate)
-	rendered := make([]string, 0, len(generations))
+	rendered := make([]string, 0, 2*len(generations)+1)
 	for _, generation := range generations {
-		rendered = append(rendered, renderConductorInstructionsTemplate(generation, name, profile, spec))
+		rendered = append(rendered, renderConductorInstructionsTemplateAt(dirs, generation, name, profile, spec))
+	}
+	if dirs != legacyConductorTemplateDirs {
+		rendered = append(rendered, renderConductorInstructionsTemplate(baseTemplate, name, profile, spec))
+		rendered = append(rendered, renderConductorInstructionsGenerations(baseTemplate, name, profile, spec)...)
 	}
 	return rendered
 }
@@ -1016,6 +1080,15 @@ func previousConductorAgentSpec(existing *ConductorMeta, spec ConductorAgentSpec
 func renderConductorClaudeTemplate(baseTemplate, name, profile string) string {
 	spec, _ := GetConductorAgentSpec(ConductorAgentClaude)
 	return renderConductorInstructionsTemplate(baseTemplate, name, profile, spec)
+}
+
+// renderActiveConductorClaudeTemplate renders the Claude template naming this
+// deck's dirs. The pre-policy and pre-learnings migrations match old files
+// with renderConductorClaudeTemplate (those releases always wrote
+// ~/.agent-deck) and write their replacement with this.
+func renderActiveConductorClaudeTemplate(baseTemplate, name, profile string) string {
+	spec, _ := GetConductorAgentSpec(ConductorAgentClaude)
+	return renderConductorInstructionsTemplateAt(activeConductorTemplateDirs(), baseTemplate, name, profile, spec)
 }
 
 func matchesTemplateContent(actual, expected string) bool {
@@ -1074,6 +1147,7 @@ func retireStaleConductorInstructions(dir, fileName, name, profile string) (stri
 // generatedConductorInstructions renders every template generation that any
 // agent writing fileName would have produced for this conductor.
 func generatedConductorInstructions(fileName, name, profile string) []string {
+	dirs := activeConductorTemplateDirs()
 	var rendered []string
 	for _, agent := range slices.Sorted(maps.Keys(conductorAgentSpecs)) {
 		spec := conductorAgentSpecs[agent]
@@ -1081,8 +1155,8 @@ func generatedConductorInstructions(fileName, name, profile string) []string {
 			continue
 		}
 		template := conductorPerNameTemplateFor(spec.Agent)
-		rendered = append(rendered, renderConductorInstructionsTemplate(template, name, profile, spec))
-		rendered = append(rendered, renderConductorInstructionsGenerations(template, name, profile, spec)...)
+		rendered = append(rendered, renderConductorInstructionsTemplateAt(dirs, template, name, profile, spec))
+		rendered = append(rendered, renderConductorInstructionsGenerationsAt(dirs, template, name, profile, spec)...)
 	}
 	return rendered
 }
@@ -1190,16 +1264,17 @@ func SetupConductorWithAgent(name, profile, agent string, heartbeatEnabled bool,
 		// symlink keeps the user's customization; an existing regular file may
 		// carry in-place edits, so re-running setup must not clobber it.
 		perNameTemplate := conductorPerNameTemplateFor(spec.Agent)
-		content := renderConductorInstructionsTemplate(perNameTemplate, name, profile, spec)
-		oldGenerations := renderConductorInstructionsGenerations(perNameTemplate, name, profile, spec)
+		dirs := activeConductorTemplateDirs()
+		content := renderConductorInstructionsTemplateAt(dirs, perNameTemplate, name, profile, spec)
+		oldGenerations := renderConductorInstructionsGenerationsAt(dirs, perNameTemplate, name, profile, spec)
 		// When the conductor is switching between two agents that share an
 		// instructions filename (codex and pi both read AGENTS.md), the sibling
 		// agent's generated content is replaceable too; otherwise it would be
 		// stranded under the new agent's name. Hand edits and symlinks stay.
 		if previousSpec, ok := previousConductorAgentSpec(existing, spec); ok {
 			siblingTemplate := conductorPerNameTemplateFor(previousSpec.Agent)
-			oldGenerations = append(oldGenerations, renderConductorInstructionsTemplate(siblingTemplate, name, profile, previousSpec))
-			oldGenerations = append(oldGenerations, renderConductorInstructionsGenerations(siblingTemplate, name, profile, previousSpec)...)
+			oldGenerations = append(oldGenerations, renderConductorInstructionsTemplateAt(dirs, siblingTemplate, name, profile, previousSpec))
+			oldGenerations = append(oldGenerations, renderConductorInstructionsGenerationsAt(dirs, siblingTemplate, name, profile, previousSpec)...)
 		}
 		if err := writeGeneratedFileOrMigrate(targetPath, oldGenerations, content, 0o644); err != nil {
 			return fmt.Errorf("failed to write %s: %w", spec.InstructionsFileName, err)
@@ -1991,8 +2066,9 @@ func InstallSharedConductorInstructions(agent, customPath string) error {
 	// No custom path: create the current generated template, or migrate an exact
 	// copy of a prior generated-template generation. Customized files and
 	// symlinks are preserved.
-	content := renderConductorInstructionsTemplate(conductorSharedClaudeMDTemplate, "", DefaultProfile, spec)
-	oldGenerations := renderConductorInstructionsGenerations(conductorSharedClaudeMDTemplate, "", DefaultProfile, spec)
+	dirs := activeConductorTemplateDirs()
+	content := renderConductorInstructionsTemplateAt(dirs, conductorSharedClaudeMDTemplate, "", DefaultProfile, spec)
+	oldGenerations := renderConductorInstructionsGenerationsAt(dirs, conductorSharedClaudeMDTemplate, "", DefaultProfile, spec)
 	if err := writeGeneratedFileOrMigrate(targetPath, oldGenerations, content, 0o644); err != nil {
 		return fmt.Errorf("failed to write shared %s: %w", spec.InstructionsFileName, err)
 	}
@@ -2158,7 +2234,7 @@ func MigrateConductorPolicySplit() ([]string, error) {
 			continue
 		}
 
-		updatedTemplate := renderConductorClaudeTemplate(conductorPerNameClaudeMDTemplate, name, meta.Profile)
+		updatedTemplate := renderActiveConductorClaudeTemplate(conductorPerNameClaudeMDTemplate, name, meta.Profile)
 		if err := os.WriteFile(claudePath, []byte(updatedTemplate), 0o644); err != nil {
 			return migrated, fmt.Errorf("failed to migrate %s CLAUDE.md: %w", name, err)
 		}
@@ -2250,7 +2326,7 @@ func MigrateConductorLearnings() ([]string, error) {
 			continue
 		}
 
-		updated := renderConductorClaudeTemplate(conductorPerNameClaudeMDTemplate, name, meta.Profile)
+		updated := renderActiveConductorClaudeTemplate(conductorPerNameClaudeMDTemplate, name, meta.Profile)
 		if err := os.WriteFile(claudePath, []byte(updated), 0o644); err != nil {
 			return migrated, fmt.Errorf("failed to migrate %s CLAUDE.md: %w", name, err)
 		}
