@@ -1,0 +1,13 @@
+package session
+
+import "testing"
+
+// Issue #3617 review (codex 2): the hook handler's drop markers are pruned
+// with the instance's other hook artifacts.
+func TestIssue3617_DropMarkersArePrunedWithTheInstance(t *testing.T) {
+	for _, name := range []string{"inst-3617.bg-worker-dropped", "inst-3617.foreign-claude-hook", ".inst-3617.foreign-claude-hook.tmp-123"} {
+		if got := hookArtifactID(name); got != "inst-3617" {
+			t.Errorf("hookArtifactID(%q) = %q, want inst-3617", name, got)
+		}
+	}
+}

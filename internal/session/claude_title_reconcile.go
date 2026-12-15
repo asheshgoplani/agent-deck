@@ -65,7 +65,8 @@ func freshestClaudeSessionMetaIn(claudeDir, sessionID string) (claudeSessionMeta
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(claudeDir, "sessions", entry.Name()))
+		// No symlink, no FIFO (it would block the hook), bounded (#3617).
+		data, err := ReadHookMarker(filepath.Join(claudeDir, "sessions", entry.Name()), maxClaudeSessionRecordRead)
 		if err != nil {
 			continue
 		}
@@ -169,7 +170,8 @@ func ClaudeSessionRecordsIn(claudeDir, sessionID string) []ClaudeSessionRecord {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(claudeDir, "sessions", entry.Name()))
+		// No symlink, no FIFO (it would block the hook), bounded (#3617).
+		data, err := ReadHookMarker(filepath.Join(claudeDir, "sessions", entry.Name()), maxClaudeSessionRecordRead)
 		if err != nil {
 			continue
 		}
@@ -290,3 +292,7 @@ func (i *Instance) ReconcileTitleFromClaude(sessionID string) (string, bool) {
 	}
 	return name, true
 }
+
+// maxClaudeSessionRecordRead bounds one ~/.claude/sessions/<pid>.json read; a
+// real record is a few hundred bytes.
+const maxClaudeSessionRecordRead = 64 << 10

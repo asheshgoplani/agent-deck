@@ -193,9 +193,13 @@ def ledger_parent_pi_child(rig):
     # The fleet snapshot names the child too; it is state, not delivery.
     hook_env = dict(rig.hook_envs.get(rig.parent, {}), AGENTDECK_NO_CHILDREN_CONTEXT='1')
     # The parent's own Claude reports the session id agent-deck launched it
-    # with: only that id may drain its inbox (issue #3617).
+    # with. The replayed hook has no Claude process tree behind it, so only
+    # that stored id proves it the parent's own and lets it drain (issue
+    # #3617). No fallback: an unbound parent would make this case vacuous.
     shown_parent = json.loads(rig.cli('session', 'show', rig.parent, '--json').stdout)
-    parent_sid = shown_parent.get('claude_session_id') or 'matrix-parent-thread'
+    parent_sid = shown_parent.get('claude_session_id')
+    if not parent_sid:
+        raise AssertionError('ledger-parent-pi-child: the parent has no stored claude_session_id')
 
     def prompt(words):
         payload = rig.fixture('claude_userpromptsubmit_v1.json')

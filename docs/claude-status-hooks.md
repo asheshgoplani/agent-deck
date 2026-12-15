@@ -39,22 +39,38 @@ info-tier records never blocks; those records wait for the parent's next turn.
 ## Only the session's own Claude drains its inbox
 
 A headless `claude -p` run inside a session's pane (from a Bash tool call, a
-plugin or a hook) inherits `AGENTDECK_INSTANCE_ID` and fires the same hooks. Its
-UserPromptSubmit and Stop hooks never drain that session's inbox or comms ledger
-([#3617](https://github.com/asheshgoplani/agent-deck/issues/3617)). Only the
-Claude session id that owns the inbox does. That is the id recorded in
-`<hooks dir>/<instance>.drainsid`, or the session's stored `claude_session_id`.
-A hook from any other session id is skipped. It consumes nothing, so the records
-stay queued for the owner. A hook whose Claude session record names
-`entrypoint: "sdk-cli"` (a headless `claude -p`) is skipped even before the
-session has a stored binding.
+plugin or a hook) inherits `AGENTDECK_INSTANCE_ID` and fires the same hooks
+([#3617](https://github.com/asheshgoplani/agent-deck/issues/3617)). The hook
+handler decides once, early, who fired each hook. It uses the process tree and
+Claude's own session records (`~/.claude/sessions/<pid>.json`), never the hook
+payload alone.
 
-`/clear` in the session's own Claude starts a new session id. Its SessionStart
-hook (`source: "clear"`, which `claude -p` never sends) hands the inbox to that
-id. SessionStart is asynchronous, so the first prompt after `/clear` can miss one
-drain, but nothing is lost: the same turn's Stop, or the next prompt, delivers
-the records. A `/resume` or a restart that changes the id is picked up as soon
-as the daemon rebinds the session.
+- **Another Claude, proven.** The Claude that fired the hook is headless (its
+  record names an `sdk…` entrypoint, such as `claude -p`), or it runs inside
+  another Claude below the pane's tmux server. The hook is dropped whole, like a
+  Claude background worker's hook: no status, no comms spool line, no inbox or
+  ledger drain, no turn-origin change.
+- **The session's own Claude, proven.** The hook's `session_id` is the
+  session's stored `claude_session_id`. Or the hook was fired by the first
+  interactive Claude below the pane's tmux server, while the stored conversation
+  does not run in another live Claude process. Only such a hook drains the inbox
+  and the comms ledger.
+- **Not proven either way.** For example: no session id, no process evidence
+  and an id other than the stored one. The hook does everything else as before,
+  but it consumes nothing. The records stay queued for the next proven hook.
+
+`/clear`, `/resume`, a Claude update or a restart can change the session id.
+With process evidence (Linux `/proc`, the macOS process table), the pane's own
+Claude is recognised at once, so its first prompt drains. Without process
+evidence, nothing is consumed until the daemon rebinds the stored id; records
+are delayed, never lost.
+
+The turn origin (standing orders, heartbeats) decides whether a permission
+prompt is denied as unattended. It keeps the session id of the prompt that set
+it. A hook that is not proven the session's own may set it, but may clear only
+its own session's origin. A SessionStart, which runs asynchronously, clears only
+an origin left by another session. It never clears the origin of the turn it
+raced.
 
 ## Upgrade each host and Claude configuration
 

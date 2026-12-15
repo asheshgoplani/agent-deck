@@ -187,6 +187,18 @@ func TestHookHandler_ClaudePromptHookStillPrintsItsEnvelope(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, piParentID+".json"), marker, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The hook carries the instance's stored Claude session id: with no
+	// Claude process tree behind this test, that binding is what proves it
+	// the instance's own Claude, which alone may consume (issue #3617).
+	storage, err := session.NewStorageWithProfile("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	if err := storage.Save([]*session.Instance{{ID: piParentID, Title: "claude-parent", Tool: "claude",
+		ProjectPath: t.TempDir(), Command: "claude", ClaudeSessionID: "8f3c2a1e-0000-4000-8000-000000000001"}}); err != nil {
+		t.Fatal(err)
+	}
 	payload := `{"hook_event_name":"UserPromptSubmit","session_id":"8f3c2a1e-0000-4000-8000-000000000001","prompt":"hi","cwd":"/tmp"}`
 	out := captureStdout(t, func() { runHookHandlerWith(t, payload) })
 	var env map[string]any

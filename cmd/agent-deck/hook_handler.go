@@ -510,15 +510,30 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return
 	}
-	// Issue #2683: a Claude background/supervisor worker carries the env of
-	// whichever pane first started it; never credit its hooks to that pane.
-	if !isKimiHookPayload(payload) && hookFromClaudeBackgroundWorker() {
-		bgSessionID := strings.TrimSpace(payload.SessionID)
-		if bgSessionID == "" {
-			bgSessionID = strings.TrimSpace(payload.ConversationID)
+	// Who fired this hook (hook_claude_process.go), decided once from the
+	// process tree and Claude's own session records, never from the payload.
+	// A hook proven to come from another Claude than the pane's own is
+	// dropped whole, before any side effect (status, trace, comms spool,
+	// inbox, ledger, turn origin):
+	//   - issue #2683: a Claude background/supervisor worker carries the env
+	//     of whichever pane first started it;
+	//   - issue #3617: a headless `claude -p` (or any Claude started inside
+	//     the pane's Claude) inherits AGENTDECK_INSTANCE_ID.
+	var proc claudeHookProcess
+	if !isKimiHookPayload(payload) {
+		proc = inspectClaudeHookProcess()
+		hookSessionID := strings.TrimSpace(payload.SessionID)
+		if hookSessionID == "" {
+			hookSessionID = strings.TrimSpace(payload.ConversationID)
 		}
-		logBgWorkerHookDropOnce(instanceID, bgSessionID, payload.HookEventName)
-		return
+		if proc.backgroundWorker() {
+			logBgWorkerHookDropOnce(instanceID, hookSessionID, payload.HookEventName)
+			return
+		}
+		if reason := proc.foreignReason(); reason != "" {
+			logForeignClaudeHookOnce(instanceID, hookSessionID, "reject", "hook_from_"+reason, "", payload.HookEventName)
+			return
+		}
 	}
 	// Agent activity tracing (ASK-129): one redacted spool line, no SQLite,
 	// errors ignored; a no-op unless [trace] level / AGENTDECK_TRACE is on.
@@ -553,48 +568,34 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	// order or a heartbeat started this turn; the turn's Stop clears it,
 	// unless the Stop is blocked below and the same turn goes on.
 	stopBlocked := false
-	// Issue #3617: a headless `claude -p` run inside this pane inherits
-	// AGENTDECK_INSTANCE_ID. Its prompt and Stop hooks must not drain this
-	// instance's inbox or ledger, nor set or clear its turn origin: only the
-	// session id that owns the inbox may (session.AuthorizeInboxDrain). A
-	// /clear in the pane's own Claude hands the ownership to its new id.
+	// Issue #3617: the one ownership decision for a Claude turn edge. Only a
+	// hook proven to be the instance's own Claude (its stored session id, or
+	// the pane's own interactive Claude by process evidence) may consume the
+	// inbox or the ledger. An unproven hook (a legitimate id change with no
+	// process evidence, or a child no proof caught) leaves the records queued
+	// for the next proven hook; everything else it does runs as before, and
+	// its turn-origin marker is kept (session.RecordTurnOriginFor).
 	inboxOwner := true
-	switch edge := claudeTurnEdge(payload); edge {
-	case "prompt", "stop":
-		v := session.AuthorizeInboxDrain(instanceID, payload.SessionID, hookFromHeadlessClaude)
-		if !v.Allowed {
-			inboxOwner = false
-			logForeignInboxDrainRefusedOnce(instanceID, strings.TrimSpace(payload.SessionID), v, payload.HookEventName)
-		}
-	case "start":
-		// A SessionStart clears the turn origin and may print the fleet
-		// snapshot: only for the owner, or for a /clear in the pane's own
-		// Claude, which hands the inbox to its new id.
-		if payload.Source == "clear" && session.ClaimInboxDrainOnClear(instanceID, payload.SessionID, hookFromHeadlessClaude()) {
-			break
-		}
-		v := session.AuthorizeInboxDrain(instanceID, payload.SessionID, hookFromHeadlessClaude)
-		if !v.Allowed {
-			inboxOwner = false
-			logForeignInboxDrainRefusedOnce(instanceID, strings.TrimSpace(payload.SessionID), v, payload.HookEventName)
+	edge := claudeTurnEdge(payload)
+	hookSID := strings.TrimSpace(payload.SessionID)
+	if edge != "" && !isKimiHookPayload(payload) {
+		own := decideClaudeHookOwnership(instanceID, hookSID, proc)
+		inboxOwner = own.Owner
+		if !own.Owner {
+			logForeignClaudeHookOnce(instanceID, hookSID, "reject", "inbox_deferred_"+own.Reason, own.Bound, payload.HookEventName)
 		}
 	}
-	switch claudeTurnEdge(payload) {
+	switch edge {
 	case "prompt":
-		if !inboxOwner {
-			break
-		}
-		if err := session.RecordTurnOrigin(instanceID, rawString(payload.Prompt)); err != nil {
+		if err := session.RecordTurnOriginFor(instanceID, hookSID, rawString(payload.Prompt), inboxOwner); err != nil {
 			hookHandlerLog.Warn("turn_origin_write_failed", slog.String("error", err.Error()))
 		}
 	case "start":
-		if inboxOwner {
-			session.ClearTurnOrigin(instanceID)
-		}
+		session.ClearTurnOriginOnSessionStart(instanceID, hookSID, inboxOwner)
 	case "stop":
 		defer func() {
-			if inboxOwner && !stopBlocked {
-				session.ClearTurnOrigin(instanceID)
+			if !stopBlocked {
+				session.EndTurnOrigin(instanceID, hookSID, inboxOwner)
 			}
 		}()
 	}
@@ -726,7 +727,7 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	// a wake nudge, a heartbeat or a human started already carries every
 	// pending child record and the model acts with zero tool calls. The
 	// fleet snapshot follows, as a one-line delta emitted only when changed.
-	if ctxEvent := claudeContextEventName(payload.HookEventName); ctxEvent != "" && inboxOwner {
+	if ctxEvent := claudeContextEventName(payload.HookEventName); ctxEvent != "" {
 		isSessionStart := normalizeHookEventKey(payload.HookEventName) == "sessionstart"
 		var parts []string
 		// Fleet snapshot first: it is the slow part (a storage load) and the
@@ -740,8 +741,9 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 		// Drain only on UserPromptSubmit, which the install makes synchronous;
 		// SessionStart is async and its additionalContext timing is the
 		// harness's, so records are never consumed there.
+		// Only the instance's proven own Claude consumes (issue #3617).
 		var ledger *session.LedgerDelivery
-		if !isSessionStart {
+		if !isSessionStart && inboxOwner {
 			// Comms Ledger canary: an enrolled parent reads its records
 			// from the ledger (acknowledging what a wake line showed);
 			// every other session keeps the inbox drain.

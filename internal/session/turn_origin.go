@@ -66,25 +66,60 @@ func validTurnOriginID(instanceID string) bool {
 }
 
 // RecordTurnOrigin stores the origin of the turn this prompt starts, or
-// clears it when the prompt is attended.
+// clears it when the prompt is attended. It records no session id: the hook
+// handler uses RecordTurnOriginFor.
 func RecordTurnOrigin(instanceID, prompt string) error {
+	return RecordTurnOriginFor(instanceID, "", prompt, true)
+}
+
+// maxTurnOriginBytes bounds the read of a turn-origin file: an origin line
+// and a session id line.
+const maxTurnOriginBytes = 1024
+
+// Issue #3617 (review rework): the turn origin is a safety marker. While it
+// names an order or a heartbeat, a permission prompt is denied instead of
+// taking the DSP allow path. A hook the handler cannot prove to be the
+// session's own Claude (owner=false: no process evidence and not the bound
+// conversation) may therefore SET it but never wipe one another conversation
+// set. The file keeps the session id of the prompt that set it, so:
+//
+//   - an unattended prompt always records (origin, session id);
+//   - an attended prompt or a Stop clears it when the hook is the owner, or
+//     when it carries the same non-empty session id that set it;
+//   - a SessionStart (asynchronous, so it may run after the first prompt of
+//     the session it starts) clears only an origin left by ANOTHER session,
+//     and only for the owner: it never clears the marker of the turn it
+//     raced.
+
+// RecordTurnOriginFor stores the origin of the turn this prompt starts, with
+// the prompt's session id. An attended prompt clears the origin, subject to
+// the ownership rule above.
+func RecordTurnOriginFor(instanceID, sessionID, prompt string, owner bool) error {
 	if !validTurnOriginID(instanceID) {
 		return nil
 	}
+	sessionID = strings.TrimSpace(sessionID)
 	origin := TurnOriginForPrompt(prompt)
 	if origin == "" {
-		ClearTurnOrigin(instanceID)
+		EndTurnOrigin(instanceID, sessionID, owner)
 		return nil
+	}
+	if strings.ContainsAny(sessionID, "\r\n") || len(sessionID) > 256 {
+		sessionID = ""
 	}
 	if err := os.MkdirAll(GetHooksDir(), 0o700); err != nil {
 		return err
+	}
+	content := origin
+	if sessionID != "" {
+		content += "\n" + sessionID
 	}
 	path := turnOriginPath(instanceID)
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
-	_, werr := tmp.WriteString(origin)
+	_, werr := tmp.WriteString(content)
 	if cerr := tmp.Close(); werr == nil {
 		werr = cerr
 	}
@@ -97,7 +132,7 @@ func RecordTurnOrigin(instanceID, prompt string) error {
 	return werr
 }
 
-// ClearTurnOrigin marks the session's turn as over (Stop).
+// ClearTurnOrigin marks the session's turn as over (Stop), unconditionally.
 func ClearTurnOrigin(instanceID string) {
 	if !validTurnOriginID(instanceID) {
 		return
@@ -105,17 +140,55 @@ func ClearTurnOrigin(instanceID string) {
 	_ = os.Remove(turnOriginPath(instanceID))
 }
 
+// EndTurnOrigin is the Stop (or attended prompt) clear: the owner clears
+// unconditionally; any other hook only an origin its own session id set.
+func EndTurnOrigin(instanceID, sessionID string, owner bool) {
+	if owner {
+		ClearTurnOrigin(instanceID)
+		return
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if _, setBy, ok := loadTurnOriginFile(instanceID); ok && sessionID != "" && setBy == sessionID {
+		ClearTurnOrigin(instanceID)
+	}
+}
+
+// ClearTurnOriginOnSessionStart is the SessionStart clear: only the owner,
+// and only an origin another session id (or a legacy file without one) set.
+func ClearTurnOriginOnSessionStart(instanceID, sessionID string, owner bool) {
+	if !owner {
+		return
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if _, setBy, ok := loadTurnOriginFile(instanceID); ok && (setBy == "" || setBy != sessionID) {
+		ClearTurnOrigin(instanceID)
+	}
+}
+
 // LoadTurnOrigin returns the origin of the session's current turn ("" when
 // attended or unknown).
 func LoadTurnOrigin(instanceID string) string {
+	origin, _, _ := loadTurnOriginFile(instanceID)
+	return origin
+}
+
+// loadTurnOriginFile reads the origin and the session id that set it. The
+// file is read without following a symlink and only when it is a regular
+// file of bounded size.
+func loadTurnOriginFile(instanceID string) (origin, sessionID string, ok bool) {
 	if !validTurnOriginID(instanceID) {
-		return ""
+		return "", "", false
 	}
-	data, err := os.ReadFile(turnOriginPath(instanceID))
+	data, err := ReadHookMarker(turnOriginPath(instanceID), maxTurnOriginBytes)
 	if err != nil {
-		return ""
+		return "", "", false
 	}
-	return strings.TrimSpace(string(data))
+	first, rest, _ := strings.Cut(string(data), "\n")
+	origin = strings.TrimSpace(first)
+	if origin == "" {
+		return "", "", false
+	}
+	return origin, strings.TrimSpace(rest), true
 }
 
 // IsOrderTurnOrigin reports whether origin is a standing-order turn.
