@@ -25,6 +25,11 @@ var homeDirChecked sync.Map // dir -> fileID
 // home check and the open, the window a swapped home would use.
 var afterHomeCheckHook func()
 
+// afterHomeCreateHook, when set (tests only), runs in checkHomeDir right
+// after a missing home is created and before what was created is judged
+// again, the window a racing change would use.
+var afterHomeCreateHook func(dir string)
+
 // prepareHomeDir makes $AGENT_DECK_HOME safe to use as the one root of a
 // deck. config.toml in it names the commands the deck runs, so a home that
 // another user can write, or replace, would let them run code as this user.

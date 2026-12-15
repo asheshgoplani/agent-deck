@@ -29,9 +29,12 @@ const maxSymlinkHops = 40
 //     be owned by this user or root and must not be writable by its group or
 //     by others (see checkTraversal; only a root-owned sticky directory such
 //     as /tmp is excused).
-//   - A missing home is created 0700 (with any missing parents) after its
-//     existing ancestors passed, so no later MkdirAll with a looser mode can
-//     create it world-readable.
+//   - A missing home is created 0700 (with any missing parents) only after
+//     its existing ancestors passed AND the folder it would be created in,
+//     reached through any links on the way, passed as a folder on the way
+//     (see checkCreateParent): a refused home is never created. What was
+//     created is then judged again like an existing home. So no later
+//     MkdirAll with a looser mode can create it world-readable.
 //   - The home (the symlink's target) must be a directory owned by this user
 //     that neither its group nor others can write.
 //   - An existing config.toml in it must be a regular file (a symlink is
@@ -58,8 +61,18 @@ func checkHomeDir(dir string) (fileID, error) {
 		return fileID{}, err
 	}
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		// os.MkdirAll follows the links in dir: judge the folder it would
+		// create the home in before anything is made, so a refused home is
+		// never created (nor, on macOS, inherits an ACL) where another
+		// account can write.
+		if err := checkCreateParent(dir); err != nil {
+			return fileID{}, err
+		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fileID{}, fmt.Errorf("creating %s %s: %w", HomeEnv, DisplayPath(dir), err)
+		}
+		if h := afterHomeCreateHook; h != nil {
+			h(dir)
 		}
 		// Judge what now exists (a racing creator is caught here).
 		if err := checkTraversal(dir, dir); err != nil {
@@ -92,6 +105,38 @@ func checkHomeDir(dir string) (fileID, error) {
 		return fileID{}, err
 	}
 	return idOf(info), nil
+}
+
+// checkCreateParent judges the folder a missing home dir would be created
+// in: the deepest existing part of dir, resolved one link at a time with
+// every link and every target's ancestors judged (resolveChecked), is then
+// judged with its own ancestors as a folder on the way (checkLeftDir:
+// owner, group or world write, the ACL on macOS and Linux). A folder that
+// passes is one nobody else can write or repoint, so what MkdirAll then
+// creates in it is created 0700 and inherits no ACL entry that grants
+// write (an inheritable one on that folder would have been refused). Any
+// Lstat error but a missing component refuses.
+func checkCreateParent(dir string) error {
+	anc := dir
+	for {
+		_, err := os.Lstat(anc)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("checking %s %s: %s: %w", HomeEnv, DisplayPath(dir), DisplayPath(anc), err)
+		}
+		up := filepath.Dir(anc)
+		if up == anc {
+			return fmt.Errorf("checking %s %s: %w", HomeEnv, DisplayPath(dir), err)
+		}
+		anc = up
+	}
+	real, err := resolveChecked(dir, anc)
+	if err != nil {
+		return err
+	}
+	return checkLeftDir(dir, real)
 }
 
 func checkHomeOwner(dir string, info os.FileInfo) error {

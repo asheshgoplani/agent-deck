@@ -161,3 +161,52 @@ func TestHomeCheck_DarwinACLRemedyWorks(t *testing.T) {
 	}
 	wantHomeAccepted(t, home)
 }
+
+// A missing home reached through a link into a folder with an inheritable
+// allow entry (safe/L -> Projects): judged where it would land BEFORE it is
+// made, so nothing is created there and nothing inherits the entry.
+func TestHomeCheck_DarwinMissingHomeBehindLinkCreatesNothing(t *testing.T) {
+	for name, rel := range map[string][]string{
+		"home":          {"deck"},
+		"missing level": {"new", "deck"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupHome(t)
+			root := t.TempDir()
+			safe := mkdirMode(t, filepath.Join(root, "safe"), 0o700)
+			shared := mkdirMode(t, filepath.Join(root, "Projects"), 0o700)
+			chmodACL(t, shared, "+a", "group:staff allow add_file,add_subdirectory,delete_child,file_inherit,directory_inherit")
+			createLink(t, shared, filepath.Join(safe, "L"))
+			before := treeSnapshot(t, root)
+			home := filepath.Join(append([]string{safe, "L"}, rel...)...)
+			wantHomeRefused(t, home, "chmod -N")
+			wantSameTree(t, root, before)
+			if _, err := os.Lstat(filepath.Join(shared, rel[0])); err == nil {
+				t.Errorf("created under the shared folder: %s", lsACL(t, filepath.Join(shared, rel[0])))
+			}
+		})
+	}
+}
+
+// An ACL entry that shows up on a created home after the mkdir (the test
+// seam stands in for the window) is refused with the chmod -N fix.
+func TestHomeCheck_DarwinCreatedHomeACLRecheckedAfterCreate(t *testing.T) {
+	setupHome(t)
+	root := mkdirMode(t, filepath.Join(t.TempDir(), "r"), 0o700)
+	home := filepath.Join(root, "deck")
+	afterHomeCreateHook = func(dir string) {
+		if dir == home {
+			chmodACL(t, home, "+a", "everyone allow add_file,add_subdirectory")
+		}
+	}
+	t.Cleanup(func() { afterHomeCreateHook = nil })
+	real, err := filepath.EvalSymlinks(root) // /var is /private/var
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(HomeEnv, home)
+	want := "chmod -N " + filepath.Join(real, "deck")
+	if err := ValidateHome(); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("ValidateHome() = %v; want an error naming %q", err, want)
+	}
+}
