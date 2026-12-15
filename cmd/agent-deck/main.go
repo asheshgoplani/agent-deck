@@ -5490,13 +5490,17 @@ func printHelp() {
 	fmt.Println()
 	fmt.Println("Environment Variables:")
 	fmt.Println("  AGENTDECK_PROFILE    Default profile to use")
-	fmt.Println("  AGENT_DECK_HOME      One directory for all config, data and cache (separate deck)")
+	// AGENT_DECK_HOME is documented here only while it is active, so the
+	// default --help stays byte for byte what it was before the variable.
+	home, homeSet := agentpaths.HomeOverride()
+	if homeSet {
+		fmt.Println("  AGENT_DECK_HOME      One directory for all config, data and cache (separate deck)")
+	}
 	fmt.Println("  AGENTDECK_COLOR      Color mode: truecolor, 256, 16, none")
 	fmt.Println()
 	fmt.Println("Configuration:")
-	home, homeSet := agentpaths.HomeOverride()
 	if homeSet {
-		fmt.Printf("  Home: %s (%s: config, data and cache all live here)\n", home, agentpaths.HomeEnv)
+		fmt.Printf("  Home: %s (%s: config, data and cache all live here)\n", agentpaths.DisplayPath(home), agentpaths.HomeEnv)
 	}
 	if configPath, err := session.GetUserConfigPath(); err == nil {
 		fmt.Printf("  Config file: %s\n", configPath)

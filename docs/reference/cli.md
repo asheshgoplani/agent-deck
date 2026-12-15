@@ -506,7 +506,6 @@ Shell Completion:
 
 Environment Variables:
   AGENTDECK_PROFILE    Default profile to use
-  AGENT_DECK_HOME      One directory for all config, data and cache (separate deck)
   AGENTDECK_COLOR      Color mode: truecolor, 256, 16, none
 
 Configuration:

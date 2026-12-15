@@ -76,14 +76,14 @@ func handleDoctor(args []string) {
 				State  string `json:"state"`
 				Config string `json:"config"`
 			} `json:"codex_hooks"`
-			Home       deckHomeReport                `json:"agent_deck_home"`
+			Home       *deckHomeReport               `json:"agent_deck_home,omitempty"`
 			PiHooks    piHooksReport                 `json:"pi_hooks"`
 			StoreRoots *session.StoreRootSelection   `json:"store_roots,omitempty"`
 			StoreError string                        `json:"store_roots_error,omitempty"`
 			IndicMarks *tmux.IndicZeroWidthMarksInfo `json:"tmux_indic_zero_width_marks,omitempty"`
 			Telemetry  string                        `json:"telemetry"`
 			ShadowedBy []update.ShadowCopy           `json:"shadowed_by"`
-		}{AccountSlots: slots, Health: runtimeHealth, IndicMarks: indicMarks, Telemetry: telemetryDoctorLine(), ShadowedBy: shadowed, PiHooks: piHooks, Home: deckHome()}
+		}{AccountSlots: slots, Health: runtimeHealth, IndicMarks: indicMarks, Telemetry: telemetryDoctorLine(), ShadowedBy: shadowed, PiHooks: piHooks, Home: doctorHomeJSON()}
 		report.CodexHooks.State = codexHooks
 		report.CodexHooks.Config = codexConfig
 		if storeRootsErr != nil {
@@ -98,7 +98,9 @@ func handleDoctor(args []string) {
 		return
 	}
 	fmt.Print(health.Format(runtimeHealth))
-	fmt.Println(deckHome().line())
+	if line, ok := doctorHomeLine(); ok {
+		fmt.Println(line)
+	}
 	fmt.Print(formatStoreRoots(storeRoots, storeRootsErr))
 	fmt.Printf("Codex notify %s\n", codexHooksLine(codexHooks, codexConfig))
 	fmt.Printf("pi %s\n", piHooksLine(piHooks))
@@ -131,34 +133,34 @@ func handleDoctor(args []string) {
 	}
 }
 
-// deckHomeReport is doctor's view of AGENT_DECK_HOME: whether it is set and
-// in effect, and the directory everything then lives in.
+// deckHomeReport is doctor's view of an active AGENT_DECK_HOME: the
+// directory all of this deck's config, data and cache live in. Doctor reports
+// it only while an absolute override is in effect; without one (unset, empty
+// or an ignored relative value) doctor's text and JSON are unchanged.
 type deckHomeReport struct {
 	Set  bool   `json:"set"`
-	Path string `json:"path,omitempty"`
-	// Ignored holds a set value that is not used (relative path).
-	Ignored string `json:"ignored,omitempty"`
+	Path string `json:"path"`
 }
 
-func deckHome() deckHomeReport {
-	if home, ok := agentpaths.HomeOverride(); ok {
-		return deckHomeReport{Set: true, Path: home}
+// doctorHomeJSON is the agent_deck_home member of doctor --json, or nil (the
+// member is omitted) without an active override.
+func doctorHomeJSON() *deckHomeReport {
+	home, ok := agentpaths.HomeOverride()
+	if !ok {
+		return nil
 	}
-	if raw := strings.TrimSpace(os.Getenv(agentpaths.HomeEnv)); raw != "" {
-		return deckHomeReport{Ignored: raw}
-	}
-	return deckHomeReport{}
+	return &deckHomeReport{Set: true, Path: home}
 }
 
-func (r deckHomeReport) line() string {
-	switch {
-	case r.Set:
-		return fmt.Sprintf("Home: %s (%s; config, data and cache all live here)", r.Path, agentpaths.HomeEnv)
-	case r.Ignored != "":
-		return fmt.Sprintf("Home: default (XDG dirs / ~/.agent-deck); %s=%q ignored: not an absolute path", agentpaths.HomeEnv, r.Ignored)
-	default:
-		return fmt.Sprintf("Home: default (XDG dirs / ~/.agent-deck; %s not set)", agentpaths.HomeEnv)
+// doctorHomeLine is doctor's Home line and true, or "" and false without an
+// active override. The path goes through DisplayPath so a control character
+// in the variable cannot forge doctor output.
+func doctorHomeLine() (string, bool) {
+	home, ok := agentpaths.HomeOverride()
+	if !ok {
+		return "", false
 	}
+	return fmt.Sprintf("Home: %s (%s; config, data and cache all live here)", agentpaths.DisplayPath(home), agentpaths.HomeEnv), true
 }
 
 // formatStoreRoots renders the profile store roots for `doctor`: the active
