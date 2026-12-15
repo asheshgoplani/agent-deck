@@ -2053,7 +2053,7 @@ func (h *Home) renderHelpBarCompact() string {
 				contextHints = append(contextHints, h.helpKeyShort(key, "Restart"))
 			}
 			if key := h.actionKey(hotkeyPromptSession); key != "" {
-				contextHints = append(contextHints, h.helpKeyShort(key, "Send"))
+				contextHints = append(contextHints, h.helpKeyShort(key, "Msg"))
 			}
 			if item.Session != nil && item.Session.CanRestartFresh() && restartFreshKey != "" {
 				contextHints = append(contextHints, h.helpKeyShort(restartFreshKey, "Fresh"))
@@ -2079,17 +2079,22 @@ func (h *Home) renderHelpBarCompact() string {
 					contextHints = append(contextHints, h.helpKeyShort(key, h.previewModeShort()))
 				}
 			}
-			if key := h.actionKey(hotkeyCopyOutput); key != "" {
-				contextHints = append(contextHints, h.helpKeyShort(key, "Copy"))
-			}
-			if key := h.actionKey(hotkeyCopyPane); key != "" {
-				contextHints = append(contextHints, h.helpKeyShort(key, "Copy pane"))
+			localSession := item.Type == session.ItemTypeSession && item.Session != nil
+			if localSession {
+				if key := h.actionKey(hotkeyCopyOutput); key != "" {
+					contextHints = append(contextHints, h.helpKeyShort(key, "Copy"))
+				}
+				if key := h.actionKey(hotkeyCopyPane); key != "" {
+					contextHints = append(contextHints, h.helpKeyShort(key, "Copy pane"))
+				}
 			}
 			if key := h.actionKey(hotkeySendOutput); key != "" {
 				contextHints = append(contextHints, h.helpKeyShort(key, "Send"))
 			}
-			if key := h.actionKey(hotkeyEditNotes); key != "" {
-				contextHints = append(contextHints, h.helpKeyShort(key, "Notes"))
+			if localSession {
+				if key := h.actionKey(hotkeyEditNotes); key != "" {
+					contextHints = append(contextHints, h.helpKeyShort(key, "Notes"))
+				}
 			}
 		}
 	}
@@ -2293,7 +2298,7 @@ func (h *Home) renderHelpBarFull() string {
 			if (item.Type == session.ItemTypeSession && item.Session != nil) ||
 				(item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil) {
 				if key := h.actionKey(hotkeyPromptSession); key != "" {
-					primaryHints = append(primaryHints, h.helpKey(key, "Send"))
+					primaryHints = append(primaryHints, h.helpKey(key, "Msg"))
 				}
 				if key := h.actionKey(hotkeyQueueMessage); key != "" {
 					primaryHints = append(primaryHints, h.helpKey(key, "Queue"))
@@ -2304,16 +2309,17 @@ func (h *Home) renderHelpBarFull() string {
 					primaryHints = append(primaryHints, h.helpKey(editPathsKey, "Paths"))
 				}
 			}
-			if copyKey != "" {
+			localSession := item.Type == session.ItemTypeSession && item.Session != nil
+			if localSession && copyKey != "" {
 				primaryHints = append(primaryHints, h.helpKey(copyKey, "Copy"))
 			}
-			if copyPaneKey != "" {
+			if localSession && copyPaneKey != "" {
 				primaryHints = append(primaryHints, h.helpKey(copyPaneKey, "Copy pane"))
 			}
 			if sendKey != "" {
 				primaryHints = append(primaryHints, h.helpKey(sendKey, "Send"))
 			}
-			if notesKey != "" {
+			if localSession && notesKey != "" {
 				primaryHints = append(primaryHints, h.helpKey(notesKey, "Notes"))
 			}
 			if renameKey != "" {

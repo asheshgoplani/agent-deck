@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
@@ -36,7 +37,8 @@ var fetchRemoteOutputContent = func(remoteName, sessionID string) (string, error
 	if err != nil {
 		return "", err
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), remoteOutputTimeout)
+	defer cancel()
 	content, outputErr := runner.FetchSessionOutput(ctx, sessionID)
 	if outputErr == nil && strings.TrimSpace(content) != "" {
 		return content, nil
@@ -49,13 +51,17 @@ var fetchRemoteOutputContent = func(remoteName, sessionID string) (string, error
 		}
 	}
 	if outputErr != nil {
-		return "", fmt.Errorf("fetching output from %s: %w", remoteName, outputErr)
+		return "", boundedRemoteError("fetching output", remoteName, outputErr)
 	}
 	if paneErr != nil {
-		return "", fmt.Errorf("fetching output from %s: %w", remoteName, paneErr)
+		return "", boundedRemoteError("fetching output", remoteName, paneErr)
 	}
 	return "", fmt.Errorf("no output available for this session")
 }
+
+// remoteOutputTimeout bounds one remote source-content fetch (response plus
+// pane fallback) so a hung link cannot hold the command forever.
+const remoteOutputTimeout = 2 * time.Minute
 
 // sendWrappedOutputToEndpoint places wrapped session content into the
 // target's composer without submitting. Local targets use the same tmux
@@ -78,7 +84,11 @@ func sendWrappedOutputToEndpoint(target sendOutputEndpoint, wrapped string) erro
 	if !target.valid() {
 		return fmt.Errorf("invalid remote session id")
 	}
-	args := []string{"session", "send", "--draft", "--message-file", "-", "--", target.remote.ID}
+	args := []string{
+		"session", "send", "--draft",
+		"--message-sha256=" + remoteMessageSHA256(wrapped),
+		"--message-file", "-", "--", target.remote.ID,
+	}
 	return runRemoteSessionSend(target.remoteName, args, wrapped)
 }
 

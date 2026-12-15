@@ -27,13 +27,13 @@ Press `Enter` to submit, `Ctrl+J` for a newline, or `Esc` to cancel.
 `Ctrl+X`, then `E`, opens the draft in `$VISUAL` / `$EDITOR` (fallback: `vi`);
 returning from the editor restores the draft without sending it.
 Queueing uses native Claude/OpenCode 2 queueing where available and waits for
-the current turn to finish on other commands; on a remote row Claude still
-queues natively and other harnesses wait for the turn to finish.
+the current turn to finish on other commands.
 OpenCode 2 queueing uses its session API and requires a detected session ID;
 unconfirmed delivery is reported without retrying or falling back to terminal keys.
 The main-menu composer works on both local and remote session rows: a remote
-row sends through that remote's own `agent-deck session send` over SSH, with the
-same Send/Queue keys and without copying local config or account settings there.
+row sends through that remote's own `agent-deck session send` over SSH (`o`
+with `--no-wait`, `Shift+Q` with durable `--queue` on the remote), carries a
+message sha256 and a local timeout, and copies no local config or account data.
 
 | Key | Action |
 |-----|--------|

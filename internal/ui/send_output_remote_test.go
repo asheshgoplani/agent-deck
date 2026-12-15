@@ -1,12 +1,15 @@
 package ui
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
@@ -26,6 +29,7 @@ func TestSessionPickerDialog_ShowOutputIncludesLocalAndRemoteTargets(t *testing.
 			{ID: "r1", Title: "source", Tool: "claude", Status: "running"},
 			{ID: "r2", Title: "queued", Tool: "claude", Status: string(session.StatusQueued)},
 			{ID: "r3", Title: "box job", Tool: "claude", Status: "waiting"},
+			{ID: "r4", Title: "archived job", Tool: "claude", Status: "running", Archived: true},
 		},
 		"lab": {
 			{ID: "r1", Title: "lab job", Tool: "codex", Status: "idle"},
@@ -64,6 +68,62 @@ func TestSessionPickerDialog_ShowOutputIncludesLocalAndRemoteTargets(t *testing.
 		if !strings.Contains(view, want) {
 			t.Fatalf("picker view missing %q:\n%s", want, view)
 		}
+	}
+	if strings.Contains(view, "archived job") {
+		t.Fatalf("picker offered an archived remote session:\n%s", view)
+	}
+}
+
+func TestSessionPickerDialog_ShowOutputWindowsTargets(t *testing.T) {
+	InitTheme("dark")
+	d := NewSessionPickerDialog()
+	d.SetSize(100, 24)
+	source := remoteOutputEndpoint("box", &session.RemoteSessionInfo{ID: "src", Title: "source", Tool: "claude", Status: "running"})
+	rows := make([]session.RemoteSessionInfo, 0, 45)
+	for i := 0; i < 45; i++ {
+		rows = append(rows, session.RemoteSessionInfo{ID: fmt.Sprintf("r%02d", i), Title: fmt.Sprintf("target-%02d", i), Tool: "claude", Status: "idle"})
+	}
+	d.ShowOutput(source, nil, map[string][]session.RemoteSessionInfo{"box": rows})
+	checkView := func(label string) string {
+		t.Helper()
+		view := d.View()
+		if got := lipgloss.Height(view); got > 24 {
+			t.Fatalf("%s: dialog height = %d, want <= 24", label, got)
+		}
+		for _, keep := range []string{`Source: "source @box"`, "Enter send | Esc cancel | j/k navigate"} {
+			if !strings.Contains(view, keep) {
+				t.Fatalf("%s: view missing %q:\n%s", label, keep, view)
+			}
+		}
+		return view
+	}
+	view := checkView("top")
+	if !strings.Contains(view, "> ") || !strings.Contains(view, "target-00") || !strings.Contains(view, "↓") {
+		t.Fatalf("top window should show target-00 and a below marker:\n%s", view)
+	}
+	d.cursor = 30
+	view = checkView("middle")
+	if !strings.Contains(view, "target-30") || !strings.Contains(view, "↑") || !strings.Contains(view, "↓") {
+		t.Fatalf("middle window should show target-30 with both markers:\n%s", view)
+	}
+	d.cursor = len(d.targets) - 1
+	view = checkView("bottom")
+	if !strings.Contains(view, "target-44") || !strings.Contains(view, "↑") || strings.Contains(view, "↓") {
+		t.Fatalf("bottom window should show target-44 without a below marker:\n%s", view)
+	}
+}
+
+func TestBoundedRemoteError(t *testing.T) {
+	err := errors.New("first remote line " + strings.Repeat("x", 500) + "\nsecond line")
+	got := boundedRemoteError("fetching output", "box", err).Error()
+	if strings.Contains(got, "\n") {
+		t.Fatalf("bounded error kept multiple lines: %q", got)
+	}
+	if !strings.HasPrefix(got, "fetching output from box: first remote line") {
+		t.Fatalf("bounded error = %q", got)
+	}
+	if !strings.Contains(got, "…") || len([]rune(got)) > 300 {
+		t.Fatalf("bounded error was not truncated: %q", got)
 	}
 }
 
@@ -183,7 +243,7 @@ func TestSendOutputRemoteSourceToRemoteTarget(t *testing.T) {
 	if gotRemote != "lab" {
 		t.Fatalf("remote = %q", gotRemote)
 	}
-	if got := strings.Join(gotArgs, " "); got != "session send --draft --message-file - -- r2" {
+	if got := strings.Join(gotArgs, " "); got != "session send --draft --message-sha256="+remoteMessageSHA256(gotText)+" --message-file - -- r2" {
 		t.Fatalf("args = %q", got)
 	}
 	if !strings.Contains(gotText, "--- Output from [remote source] ---") ||
@@ -261,7 +321,7 @@ func TestSendOutputLocalSourceToRemoteTarget(t *testing.T) {
 	if gotRemote != "box" {
 		t.Fatalf("remote = %q", gotRemote)
 	}
-	if got := strings.Join(gotArgs, " "); got != "session send --draft --message-file - -- r2" {
+	if got := strings.Join(gotArgs, " "); got != "session send --draft --message-sha256="+remoteMessageSHA256(gotText)+" --message-file - -- r2" {
 		t.Fatalf("args = %q", got)
 	}
 	if !strings.Contains(gotText, "LOCAL CONTENT") || !strings.Contains(gotText, "--- Output from [local source] ---") {

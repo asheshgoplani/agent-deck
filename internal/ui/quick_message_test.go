@@ -145,6 +145,21 @@ func TestQuickMessageRemoteStoppedAndQueuedRefused(t *testing.T) {
 	}
 }
 
+func TestQuickMessageRemoteOfflineRefused(t *testing.T) {
+	h, rs, lastSeen := offlineRemoteHome(t)
+	h.clearError()
+	if cmd := h.openRemotePromptInput("dev", &rs); cmd != nil {
+		t.Fatal("offline remote composer refusal returned a command while backoff holds")
+	}
+	if h.promptInputDialog.IsVisible() {
+		t.Fatal("composer opened for an offline remote")
+	}
+	want := "dev is offline (last seen " + lastSeen.Format("15:04") + "); retrying in 40s"
+	if h.err == nil || h.err.Error() != want {
+		t.Fatalf("footer = %v, want %q", h.err, want)
+	}
+}
+
 // TestQuickMessageDefaultBindings preserves the existing Send and Skills keys.
 func TestQuickMessageDefaultBindings(t *testing.T) {
 	for action, want := range map[string]string{
@@ -258,28 +273,52 @@ func TestQuickMessageArgs(t *testing.T) {
 }
 
 func TestQuickMessageRemoteArgs(t *testing.T) {
+	const text = "hello"
+	const digest = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
 	for _, tc := range []struct {
 		name  string
-		tool  string
 		queue bool
 		want  string
 	}{
-		{"claude send", "claude", false, "--no-wait"},
-		{"claude queue uses native queue", "claude", true, "--no-wait"},
-		{"codex send", "codex", false, "--no-wait"},
-		{"codex queue waits for turn end", "codex", true, "--defer-if-busy"},
-		{"unknown queue waits for turn end", "gemini", true, "--defer-if-busy"},
+		{"send uses no-wait", false, "--no-wait"},
+		{"queue uses durable remote queue", true, "--queue"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			args := strings.Join(quickRemoteMessageArgs("r1", tc.tool, tc.queue), " ")
-			want := "session send " + tc.want + " --message-file - -- r1"
+			args := strings.Join(quickRemoteMessageArgs("r1", tc.queue, text), " ")
+			want := "session send " + tc.want + " --message-sha256=" + digest + " --message-file - -- r1"
 			if args != want {
 				t.Fatalf("args = %q, want %q", args, want)
 			}
-			if strings.Contains(args, "--profile") {
-				t.Fatalf("remote send leaked a local profile: %q", args)
+			for _, forbidden := range []string{"--profile", "--defer-if-busy"} {
+				if strings.Contains(args, forbidden) {
+					t.Fatalf("remote send args contain %q: %q", forbidden, args)
+				}
 			}
 		})
+	}
+}
+
+func TestQuickMessageRemoteMessageSHA256TrimsNewlines(t *testing.T) {
+	const want = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+	for _, text := range []string{"hello", "hello\n", "hello\r\n\n"} {
+		if got := remoteMessageSHA256(text); got != want {
+			t.Fatalf("remoteMessageSHA256(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+func TestRemoteCappedBuffer(t *testing.T) {
+	b := &remoteCappedBuffer{max: 5}
+	n, err := b.Write([]byte("abcdefgh"))
+	if err != nil || n != 8 {
+		t.Fatalf("Write = %d, %v; want 8, nil", n, err)
+	}
+	if got := b.String(); got != "abcde" {
+		t.Fatalf("buffer = %q, want abcde", got)
+	}
+	n, err = b.Write([]byte("ij"))
+	if err != nil || n != 2 || b.String() != "abcde" {
+		t.Fatalf("second Write = %d, %v, %q", n, err, b.String())
 	}
 }
 
@@ -318,7 +357,7 @@ func TestQuickMessageRemoteSubmitRoutesToRemote(t *testing.T) {
 	if calls != 1 || gotRemote != "box" || gotText != "follow up" {
 		t.Fatalf("remote send calls = %d, remote = %q, text = %q", calls, gotRemote, gotText)
 	}
-	if got := strings.Join(gotArgs, " "); got != "session send --no-wait --message-file - -- r1" {
+	if got := strings.Join(gotArgs, " "); got != "session send --no-wait --message-sha256=9b90887d1e2510b2cd18a645d0199bb0223bdd82d106bbe1f61373d444fb00b2 --message-file - -- r1" {
 		t.Fatalf("remote send args = %q", got)
 	}
 	if local.Tool != "claude" {
@@ -346,6 +385,25 @@ func TestQuickMessageRemoteSubmitMissingAndStopped(t *testing.T) {
 	}
 	if h.err == nil || !strings.Contains(h.err.Error(), "not running") {
 		t.Fatalf("stopped remote session error = %v", h.err)
+	}
+}
+
+func TestQuickMessageRemoteQueueDecidedOnRemote(t *testing.T) {
+	rs := &session.RemoteSessionInfo{ID: "r1", Title: "remote job", Tool: "remote-claude", Status: string(session.StatusRunning)}
+	orig := runRemoteSessionSend
+	t.Cleanup(func() { runRemoteSessionSend = orig })
+	var gotArgs []string
+	runRemoteSessionSend = func(_ string, args []string, _ string) error {
+		gotArgs = args
+		return nil
+	}
+	out := quickRemoteMessageCmd("box", rs, promptSubmitMsg{remoteName: "box", remoteSessionID: rs.ID, text: "hello", queue: true})().(promptDeliveryMsg)
+	if out.err != nil {
+		t.Fatalf("err = %v", out.err)
+	}
+	joined := strings.Join(gotArgs, " ")
+	if !strings.Contains(joined, "session send --queue ") || strings.Contains(joined, "--defer-if-busy") || strings.Contains(joined, "--no-wait") {
+		t.Fatalf("remote queue args = %q", joined)
 	}
 }
 

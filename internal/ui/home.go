@@ -1534,21 +1534,26 @@ func (h *Home) openPromptInput(inst *session.Instance) {
 
 // openRemotePromptInput opens the same inline composer for one session on a
 // configured remote. The remote's own `session send` checks the pane and
-// agent on that host; locally we only refuse rows that cannot have a pane.
-func (h *Home) openRemotePromptInput(remoteName string, rs *session.RemoteSessionInfo) {
+// agent on that host; locally we refuse offline, queued and stopped rows
+// before opening the composer, matching attach.
+func (h *Home) openRemotePromptInput(remoteName string, rs *session.RemoteSessionInfo) tea.Cmd {
 	if rs == nil || remoteName == "" {
-		return
+		return nil
 	}
 	if h.showRemoteQueueNotice(remoteName, rs) {
-		return
+		return nil
+	}
+	if cmd, refused := h.refuseOfflineAttach(remoteName); refused {
+		return cmd
 	}
 	if remoteSessionIsStopped(rs) {
 		h.setError(fmt.Errorf("session %q on %s is not running; start it before prompting", rs.Title, remoteName))
-		return
+		return nil
 	}
 	h.promptInputDialog.SetSize(h.width, h.height)
 	h.promptInputDialog.ShowRemote(remoteName, rs.ID, rs.Title)
 	h.syncViewport()
+	return nil
 }
 
 // resolveITermOpenAs reads the [ui] iterm_open_as setting from the user
@@ -7154,6 +7159,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Send or queue without attaching. Window rows target the parent
 		// session's managed agent pane, as session send does. Remote session
 		// rows target that host's own session send over SSH.
+		var cmd tea.Cmd
 		if h.cursor >= 0 && h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
 			switch item.Type {
@@ -7166,7 +7172,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				if remoteName == "" && item.RemoteSession != nil {
 					remoteName = item.RemoteSession.RemoteName
 				}
-				h.openRemotePromptInput(remoteName, item.RemoteSession)
+				cmd = h.openRemotePromptInput(remoteName, item.RemoteSession)
 			default:
 				h.explainKeyNeedsSession("send message")
 			}
@@ -7174,7 +7180,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.promptInputDialog.queue = key == defaultHotkeyBindings[hotkeyQueueMessage]
 			}
 		}
-		return h, nil
+		return h, cmd
 
 	case " ":
 		if len(h.flatItems) > 0 {
@@ -7506,6 +7512,11 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					h.explainKeyNeedsSession("send output")
 				}
 				return h, nil
+			}
+			if source.isRemote() {
+				if cmd, refused := h.refuseOfflineAttach(source.remoteName); refused {
+					return h, cmd
+				}
 			}
 			h.sessionPickerDialog.SetSize(h.width, h.height)
 			h.sessionPickerDialog.ShowOutput(source, h.snapshotInstances(), h.snapshotRemoteSessionsForOutput())

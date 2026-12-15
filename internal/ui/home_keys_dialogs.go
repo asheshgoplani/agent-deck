@@ -1884,12 +1884,6 @@ func (h *Home) copySessionOutput(inst *session.Instance) tea.Cmd {
 	}
 }
 
-// sendOutputToSession returns a tea.Cmd that sends a local source session's
-// output to a local target session.
-func (h *Home) sendOutputToSession(source, target *session.Instance) tea.Cmd {
-	return h.sendOutputToEndpoint(localOutputEndpoint(source), localOutputEndpoint(target))
-}
-
 // sendOutputToEndpoint returns a tea.Cmd that sends a local or remote source
 // session's output to a local or remote target.
 func (h *Home) sendOutputToEndpoint(source, target sendOutputEndpoint) tea.Cmd {
@@ -1989,22 +1983,6 @@ func (h *Home) handleWorktreeFinishDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd
 	}
 
 	return h, nil
-}
-
-// getOtherActiveSessions returns sessions excluding the given ID and error/stopped-status sessions.
-func (h *Home) getOtherActiveSessions(excludeID string) []*session.Instance {
-	var result []*session.Instance
-	for _, inst := range h.instances {
-		if inst.ID == excludeID {
-			continue
-		}
-		s := inst.GetStatusThreadSafe()
-		if s == session.StatusError || s == session.StatusStopped {
-			continue
-		}
-		result = append(result, inst)
-	}
-	return result
 }
 
 // getSessionContent retrieves displayable content from a session.

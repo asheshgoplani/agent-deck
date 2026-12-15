@@ -172,6 +172,9 @@ func (d *SessionPickerDialog) ShowOutput(source sendOutputEndpoint, localInstanc
 	sort.Strings(names)
 	for _, name := range names {
 		for _, rs := range remoteSessions[name] {
+			if rs.Archived {
+				continue
+			}
 			ep := remoteOutputEndpoint(name, &rs)
 			if !ep.valid() || source.sameSession(ep) || remoteOutputTargetUnavailable(rs.Status) {
 				continue
@@ -307,7 +310,12 @@ func (d *SessionPickerDialog) View() string {
 	if len(d.targets) == 0 {
 		lines = append(lines, normalStyle.Render("No sessions available"))
 	} else {
-		for i, ep := range d.targets {
+		start, end := windowBounds(d.cursor, len(d.targets), d.visibleRows())
+		if start > 0 {
+			lines = append(lines, normalStyle.Render(fmt.Sprintf("  ↑ %d more", start)))
+		}
+		for i := start; i < end; i++ {
+			ep := d.targets[i]
 			indicator := statusIndicator(ep.status())
 			tool := ""
 			if ep.tool() != "" {
@@ -323,6 +331,9 @@ func (d *SessionPickerDialog) View() string {
 			} else {
 				lines = append(lines, "  "+normalStyle.Render(label))
 			}
+		}
+		if end < len(d.targets) {
+			lines = append(lines, normalStyle.Render(fmt.Sprintf("  ↓ %d more", len(d.targets)-end)))
 		}
 	}
 
@@ -342,6 +353,24 @@ func (d *SessionPickerDialog) View() string {
 		Render(content)
 
 	return centerInScreen(box, d.width, d.height)
+}
+
+// sessionPickerDialogChrome is the non-target vertical chrome of the picker:
+// DialogBoxStyle border (2) + padding (2), title (1), source + margin/blank
+// (2), worst-case ↑/↓ overflow markers (2), blank before footer (1), footer
+// (1). Conservative so the rendered dialog stays within the terminal height.
+const sessionPickerDialogChrome = 13
+
+func (d *SessionPickerDialog) visibleRows() int {
+	const def = 12
+	if d.height <= 0 {
+		return def
+	}
+	rows := d.height - sessionPickerDialogChrome
+	if rows < 1 {
+		return 1
+	}
+	return rows
 }
 
 // statusIndicator returns the status symbol for a session.
