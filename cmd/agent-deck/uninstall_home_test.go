@@ -56,62 +56,73 @@ func removalLines(out string) []string {
 	return lines
 }
 
-func lineNamesPath(line, path string) bool {
-	return strings.HasSuffix(line, " "+path) || strings.HasSuffix(line, ": "+path)
+// assertHomeUntouched fails unless the home and every given path in it
+// still exist.
+func assertHomeUntouched(t *testing.T, out, deckHome string, paths ...[]string) {
+	t.Helper()
+	info, err := os.Lstat(deckHome)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("uninstall must keep the AGENT_DECK_HOME directory %s (lstat err=%v)\n%s", deckHome, err, out)
+	}
+	for _, group := range paths {
+		for _, p := range group {
+			if _, err := os.Lstat(p); err != nil {
+				t.Errorf("uninstall removed %s from the AGENT_DECK_HOME: %v\n%s", p, err, out)
+			}
+		}
+	}
+}
+
+// assertHomeListed fails unless out names no home path for removal, lists
+// every artifact as left in place and says the home was not touched.
+func assertHomeListed(t *testing.T, out, deckHome string, artifacts []string) {
+	t.Helper()
+	for _, line := range removalLines(out) {
+		if strings.Contains(line, deckHome) {
+			t.Errorf("uninstall lists a path in the AGENT_DECK_HOME for removal: %q\n%s", line, out)
+		}
+	}
+	if strings.Contains(out, "Removing "+deckHome) || strings.Contains(out, "Removed: "+deckHome) {
+		t.Errorf("uninstall reports removing something in the AGENT_DECK_HOME:\n%s", out)
+	}
+	if !strings.Contains(out, "remove them by hand") {
+		t.Errorf("uninstall should say the agent-deck entries are left for removal by hand:\n%s", out)
+	}
+	for _, p := range artifacts {
+		if !strings.Contains(out, "    "+p+"\n") {
+			t.Errorf("uninstall should list agent-deck entry %s as left in place:\n%s", p, out)
+		}
+	}
+	if !strings.Contains(out, deckHome+" itself and the 2 other entries in it were not touched.") {
+		t.Errorf("uninstall should say the home and its other entries were not touched:\n%s", out)
+	}
 }
 
 // TestUninstallHomeOverride_DryRunNeverListsHomeOrUnrelatedFiles is the
 // regression test for Codex finding 2: with AGENT_DECK_HOME set, the home
 // itself was a removal candidate, so uninstall would RemoveAll a workspace
-// that also holds the user's own files.
+// that also holds the user's own files. Nothing in the home is a removal
+// candidate now; the agent-deck entries are listed as left in place.
 func TestUninstallHomeOverride_DryRunNeverListsHomeOrUnrelatedFiles(t *testing.T) {
 	deckHome, artifacts, unrelated := setupUninstallHomeOverride(t)
 
 	out := captureStdoutForTask6(t, func() {
 		handleUninstall([]string{"--dry-run", "--keep-tmux-config"})
 	})
-	removals := removalLines(out)
 
-	for _, line := range removals {
-		if lineNamesPath(line, deckHome) {
-			t.Errorf("dry run lists the AGENT_DECK_HOME itself for removal: %q\n%s", line, out)
-		}
-		for _, p := range unrelated {
-			if lineNamesPath(line, p) {
-				t.Errorf("dry run lists unrelated file %s for removal: %q\n%s", p, line, out)
-			}
-		}
-	}
-	for _, p := range artifacts {
-		found := false
-		for _, line := range removals {
-			if lineNamesPath(line, p) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Errorf("dry run does not list agent-deck artifact %s for removal:\n%s", p, out)
-		}
-	}
-	if !strings.Contains(out, "notes.txt") || !strings.Contains(out, "my-project") {
-		t.Errorf("dry run should say which unrecognized entries stay in the home:\n%s", out)
-	}
+	assertHomeListed(t, out, deckHome, artifacts)
 	if !strings.Contains(out, "Dry run complete. No changes made.") {
 		t.Errorf("dry run did not complete:\n%s", out)
 	}
-	for _, p := range append(append([]string{deckHome}, artifacts...), unrelated...) {
-		if _, err := os.Lstat(p); err != nil {
-			t.Errorf("dry run changed %s: %v", p, err)
-		}
-	}
+	assertHomeUntouched(t, out, deckHome, artifacts, unrelated)
 }
 
-// TestUninstallHomeOverride_RemovesOnlyArtifacts runs a real uninstall (-y:
-// no prompts, no backup; data removal on) and checks that agent-deck
-// artifacts are gone while the home, the user's files and the target of an
-// artifact-named symlink survive.
-func TestUninstallHomeOverride_RemovesOnlyArtifacts(t *testing.T) {
+// TestUninstallHomeOverride_RemovesNothingInHome runs a real uninstall (-y:
+// no prompts, no backup; data removal on) and checks that the home, the
+// agent-deck entries in it, the user's files and the target of an
+// artifact-named symlink all survive, and that the entries are listed for
+// removal by hand.
+func TestUninstallHomeOverride_RemovesNothingInHome(t *testing.T) {
 	deckHome, artifacts, unrelated := setupUninstallHomeOverride(t)
 
 	outside := filepath.Join(t.TempDir(), "outside-hooks")
@@ -126,26 +137,27 @@ func TestUninstallHomeOverride_RemovesOnlyArtifacts(t *testing.T) {
 		handleUninstall([]string{"-y", "--keep-tmux-config"})
 	})
 
-	info, err := os.Lstat(deckHome)
-	if err != nil || !info.IsDir() {
-		t.Fatalf("uninstall must keep the AGENT_DECK_HOME directory %s (lstat err=%v)\n%s", deckHome, err, out)
-	}
-	for _, p := range unrelated {
-		if _, err := os.Lstat(p); err != nil {
-			t.Errorf("uninstall removed unrelated %s: %v\n%s", p, err, out)
-		}
-	}
-	for _, p := range append(artifacts, hooksLink) {
-		if _, err := os.Lstat(p); !os.IsNotExist(err) {
-			t.Errorf("uninstall should remove agent-deck artifact %s, lstat err=%v\n%s", p, err, out)
-		}
-	}
+	assertHomeUntouched(t, out, deckHome, artifacts, unrelated, []string{hooksLink})
+	assertHomeListed(t, out, deckHome, append(artifacts, hooksLink))
 	if _, err := os.Stat(marker); err != nil {
 		t.Errorf("symlink target outside the home must survive: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "you may remove it yourself") {
-		t.Errorf("uninstall should tell the user the home was kept and they may remove it:\n%s", out)
+	if !strings.Contains(out, "Uninstall complete!") {
+		t.Errorf("uninstall did not complete:\n%s", out)
 	}
+}
+
+// TestUninstallHomeOverride_KeepDataRemovesNothingInHome: --keep-data
+// changes nothing under an override; the home is listed the same way.
+func TestUninstallHomeOverride_KeepDataRemovesNothingInHome(t *testing.T) {
+	deckHome, artifacts, unrelated := setupUninstallHomeOverride(t)
+
+	out := captureStdoutForTask6(t, func() {
+		handleUninstall([]string{"-y", "--keep-data", "--keep-tmux-config"})
+	})
+
+	assertHomeUntouched(t, out, deckHome, artifacts, unrelated)
+	assertHomeListed(t, out, deckHome, artifacts)
 }
 
 // TestUninstallDataCandidates_HomeOverrideIsNotARemovalTarget: the preview
@@ -171,6 +183,34 @@ func TestUninstallHomeOverride_RecognizesVoiceHomeCache(t *testing.T) {
 	for _, name := range []string{"voice-home-default.json", "voice-home-work.json"} {
 		if !isUninstallHomeArtifact(name) {
 			t.Errorf("isUninstallHomeArtifact(%q) = false, want true", name)
+		}
+	}
+}
+
+// TestUninstallHomeOverride_RealRunKeepsRecognizedNameUserDirs: a home may
+// be a workspace whose own skills/ or agents/ share a name with an
+// agent-deck entry. Names alone cannot tell them apart, so a real -y run
+// (no prompt, no backup, data removal on) must leave them, and everything
+// else in the home, in place and print their paths for removal by hand.
+func TestUninstallHomeOverride_RealRunKeepsRecognizedNameUserDirs(t *testing.T) {
+	deckHome, _, _ := setupUninstallHomeOverride(t)
+	userSkill := filepath.Join(deckHome, "skills", "my-skill", "SKILL.md")
+	userAgent := filepath.Join(deckHome, "agents", "reviewer.md")
+	mustWrite(t, userSkill, "# mine")
+	mustWrite(t, userAgent, "# mine")
+
+	out := captureStdoutForTask6(t, func() {
+		handleUninstall([]string{"-y", "--keep-tmux-config"})
+	})
+
+	for _, p := range []string{userSkill, userAgent} {
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("uninstall removed %s from the AGENT_DECK_HOME: %v\n%s", p, err, out)
+		}
+	}
+	for _, p := range []string{filepath.Join(deckHome, "skills"), filepath.Join(deckHome, "agents")} {
+		if !strings.Contains(out, "    "+p+"\n") {
+			t.Errorf("uninstall should print %s for the user to remove by hand:\n%s", p, out)
 		}
 	}
 }

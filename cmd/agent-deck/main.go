@@ -5733,7 +5733,7 @@ func handleUninstall(args []string) {
 			}
 			seenChecked[cleanPath] = struct{}{}
 			if c.itemType == uninstallHomeItemType {
-				fmt.Printf("  - %s (agent-deck entries inside %s)\n", agentpaths.DisplayPath(cleanPath), agentpaths.HomeEnv)
+				fmt.Printf("  - %s (%s; listed, never removed)\n", agentpaths.DisplayPath(cleanPath), agentpaths.HomeEnv)
 				continue
 			}
 			fmt.Printf("  - %s (%s)\n", cleanPath, strings.ToLower(c.label))
@@ -5777,12 +5777,6 @@ func handleUninstall(args []string) {
 			} else {
 				fmt.Printf("  • Legacy directory: %s\n", item.path)
 				fmt.Println("    Including: pre-XDG sessions, config, logs, cache")
-			}
-		case uninstallHomeArtifactType:
-			if *keepData {
-				fmt.Printf("  ○ Agent Deck entry: %s (keeping)\n", agentpaths.DisplayPath(item.path))
-			} else {
-				fmt.Printf("  • Agent Deck entry: %s\n", agentpaths.DisplayPath(item.path))
 			}
 		case "tmux":
 			if *keepTmuxConfig {
@@ -5939,8 +5933,10 @@ func handleUninstall(args []string) {
 		}
 	}
 
-	// 4. XDG and legacy data locations
-	if !*keepData {
+	// 4. XDG and legacy data locations. AGENT_DECK_HOME has none: nothing
+	// in it is removed (printUninstallHomeKept lists it below).
+	_, homeSet := agentpaths.HomeOverride()
+	if !*keepData && !homeSet {
 		// Data-safety (Blocker 1, 2026-06-04 incident): back up EVERY data
 		// location that will be deleted (XDG config + data + cache + legacy),
 		// not just legacy ~/.agent-deck. Refuse to delete an un-backed-up XDG
@@ -5985,19 +5981,6 @@ func handleUninstall(args []string) {
 				continue
 			}
 
-			if item.itemType == uninstallHomeArtifactType {
-				// AGENT_DECK_HOME: remove the entry, never the home.
-				home, _ := agentpaths.HomeOverride()
-				shown := agentpaths.DisplayPath(item.path)
-				fmt.Printf("Removing %s...\n", shown)
-				if err := removeUninstallHomeArtifact(home, item.path); err != nil {
-					fmt.Printf("Warning: failed to remove %s: %s\n", shown, agentpaths.DisplayPath(err.Error()))
-				} else {
-					fmt.Printf("✓ Removed: %s\n", shown)
-				}
-				continue
-			}
-
 			fmt.Printf("Removing %s...\n", item.path)
 			if err := removeUninstallLocation(item.path); err != nil {
 				fmt.Printf("Warning: failed to remove %s: %v\n", item.path, err)
@@ -6013,7 +5996,7 @@ func handleUninstall(args []string) {
 	fmt.Println("╚════════════════════════════════════════╝")
 	fmt.Println()
 
-	if _, ok := agentpaths.HomeOverride(); ok {
+	if homeSet {
 		printUninstallHomeKept("")
 	} else if *keepData {
 		fmt.Println("Note: XDG config/data/cache locations and legacy ~/.agent-deck/ were preserved.")
