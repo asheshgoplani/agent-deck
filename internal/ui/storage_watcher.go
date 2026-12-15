@@ -37,13 +37,17 @@ type StorageWatcher struct {
 	pendingObs        *statedb.RegistrySnapshotResult
 	pendingObsVersion int64
 	pendingObsEpoch   uint64
-	// pendingObsAcks is the status row (the "seen" mark and its visit time)
-	// per instance ID, read together with pendingObs. The mark lives outside
-	// the registry snapshot, but the in-place apply needs it to treat a row as
-	// the full load does (issue #3420).
-	pendingObsAcks map[string]statedb.StatusRow
-	sequence       uint64
-	closed         bool
+	// pendingObsAcks is the acknowledged column ("seen" mark) per instance ID,
+	// read together with pendingObs. The mark lives outside the registry
+	// snapshot, but the in-place apply needs it to treat a waiting row as the
+	// full load does (issue #3420).
+	pendingObsAcks map[string]bool
+	// pendingObsAckAt is the acknowledged_at column (the visit time) per
+	// instance ID, read with pendingObsAcks: the in-place apply orders an
+	// observed row against a turn held as unseen by it.
+	pendingObsAckAt map[string]time.Time
+	sequence        uint64
+	closed          bool
 }
 
 type storageLoadTicket struct {
@@ -144,6 +148,8 @@ func (sw *StorageWatcher) checkAndNotify() {
 			before, after = start, end
 		}
 	}
+	acks := acknowledgedByID(statuses)
+	ackAt := acknowledgedAtByID(statuses)
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 	if sw.closed {
@@ -163,7 +169,8 @@ func (sw *StorageWatcher) checkAndNotify() {
 	} else if !reflect.DeepEqual(snapshot, sw.acknowledged) {
 		if !sw.pending {
 			sw.pendingObs = snapshot
-			sw.pendingObsAcks = statuses
+			sw.pendingObsAcks = acks
+			sw.pendingObsAckAt = ackAt
 			sw.pendingObsVersion = after
 			sw.pendingObsEpoch = epoch
 		}
@@ -177,10 +184,43 @@ func (sw *StorageWatcher) checkAndNotify() {
 
 // peekPending reports the pending work classified by checkAndNotify without
 // touching the observer connection lock.
-func (sw *StorageWatcher) peekPending() (fullReload bool, obs *statedb.RegistrySnapshotResult, acks map[string]statedb.StatusRow, version int64, epoch uint64) {
+func (sw *StorageWatcher) peekPending() (fullReload bool, obs *statedb.RegistrySnapshotResult, acks map[string]bool, version int64, epoch uint64) {
+	fullReload, obs, acks, _, version, epoch = sw.peekPendingWithVisits()
+	return
+}
+
+// peekPendingWithVisits is peekPending plus the visit time per instance ID,
+// read with the same lock.
+func (sw *StorageWatcher) peekPendingWithVisits() (fullReload bool, obs *statedb.RegistrySnapshotResult, acks map[string]bool, ackAt map[string]time.Time, version int64, epoch uint64) {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
-	return sw.pending, sw.pendingObs, sw.pendingObsAcks, sw.pendingObsVersion, sw.pendingObsEpoch
+	return sw.pending, sw.pendingObs, sw.pendingObsAcks, sw.pendingObsAckAt, sw.pendingObsVersion, sw.pendingObsEpoch
+}
+
+// acknowledgedByID extracts the acknowledged column (the full load's source
+// for the "seen" mark) per instance ID.
+func acknowledgedByID(statuses map[string]statedb.StatusRow) map[string]bool {
+	if statuses == nil {
+		return nil
+	}
+	acks := make(map[string]bool, len(statuses))
+	for id, row := range statuses {
+		acks[id] = row.Acknowledged
+	}
+	return acks
+}
+
+// acknowledgedAtByID extracts the acknowledged_at column (the visit time)
+// per instance ID.
+func acknowledgedAtByID(statuses map[string]statedb.StatusRow) map[string]time.Time {
+	if statuses == nil {
+		return nil
+	}
+	ackAt := make(map[string]time.Time, len(statuses))
+	for id, row := range statuses {
+		ackAt[id] = row.AcknowledgedAt
+	}
+	return ackAt
 }
 
 // acknowledgeObservation advances acknowledged to snap after Home applies an
