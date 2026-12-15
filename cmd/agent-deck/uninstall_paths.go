@@ -241,6 +241,8 @@ var uninstallHomeArtifactNames = map[string]struct{}{
 	"worktree-script-consent.json": {}, "macos-plugin-warning-state.json": {},
 	"web-default-token": {}, ".nav-hint-v1760-shown": {}, ".onboarding-hints-seen": {},
 	".onboarding-welcome-seen": {},
+	// scripts/watchdog/watchdog.py keeps its state in $AGENT_DECK_HOME/watchdog.
+	"watchdog": {},
 	// cache (migrationItems)
 	"update-cache.json": {}, "pricing.json": {}, "debug.log": {}, "cost-debug.log": {},
 	// cache (other fixed names)
@@ -360,4 +362,29 @@ func printUninstallHomeKept(indent string) {
 		}
 	}
 	fmt.Printf("%s  %s itself and the %d other entries in it were not touched.\n", indent, shown, len(others))
+}
+
+// printUninstallDefaultDeckKept names the default deck's dirs (the deck that
+// runs without AGENT_DECK_HOME) that exist and that an uninstall under the
+// override leaves in place. The run still removes what the decks share (the
+// binary, the Homebrew package, the tmux config block), so without this
+// line "Uninstall complete!" would read as if all agent-deck state were
+// gone. indent prefixes every line. Without an override it prints nothing.
+func printUninstallDefaultDeckKept(indent string) {
+	if _, ok := agentpaths.HomeOverride(); !ok {
+		return
+	}
+	var existing []agentpaths.DefaultDeckDir
+	for _, dir := range agentpaths.DefaultDeckDirs() {
+		if _, err := os.Lstat(dir.Path); err == nil {
+			existing = append(existing, dir)
+		}
+	}
+	if len(existing) == 0 {
+		return
+	}
+	fmt.Printf("%s○ Default deck (without %s): not touched; run uninstall without %s to remove them:\n", indent, agentpaths.HomeEnv, agentpaths.HomeEnv)
+	for _, dir := range existing {
+		fmt.Printf("%s    %s: %s\n", indent, dir.Label, agentpaths.DisplayPath(dir.Path))
+	}
 }
