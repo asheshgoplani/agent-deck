@@ -655,11 +655,28 @@ func unattendedSweepDecision(config *session.UserConfig, sweep session.RemoteSwe
 // it is a no-op. The returned error already names the agent and the repair
 // commands.
 func rebootstrapLaunchAgentsAfterInstall(log *slog.Logger) error {
-	if runtime.GOOS != "darwin" {
+	return rebootstrapLaunchAgentsOn(runtime.GOOS, log)
+}
+
+// rebootstrapLaunchAgentsSeam lets tests observe whether the launchd agents
+// would be touched.
+var rebootstrapLaunchAgentsSeam = update.RebootstrapLaunchAgents
+
+func rebootstrapLaunchAgentsOn(goos string, log *slog.Logger) error {
+	if goos != "darwin" {
+		return nil
+	}
+	// The com.agentdeck.* agents are host-wide and belong to the default
+	// deck: a custom AGENT_DECK_HOME never reloads them (they keep running
+	// the shared binary path, so the default deck re-registers them on its
+	// next update or by hand).
+	if refusal := agentpaths.DefaultDeckOnly("re-registering launchd agents"); refusal != nil {
+		fmt.Printf("Skipped: %v\n", refusal)
+		fmt.Println("  If com.agentdeck.* agents crash-loop afterwards, bootout and bootstrap them by hand, or run 'agent-deck update' from the default deck.")
 		return nil
 	}
 	fmt.Println("Re-registering launchd agents that run agent-deck...")
-	res, err := update.RebootstrapLaunchAgents(update.RebootstrapOptions{Logger: log})
+	res, err := rebootstrapLaunchAgentsSeam(update.RebootstrapOptions{Logger: log})
 	if err != nil {
 		return err
 	}

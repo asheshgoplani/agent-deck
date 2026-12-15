@@ -4272,7 +4272,9 @@ type TmuxSettings struct {
 	// migration procedure.
 	//
 	// Precedence at Instance creation: CLI flag `--tmux-socket <name>`
-	// wins, else this config value, else empty.
+	// wins, else this config value, else empty. Under an active
+	// AGENT_DECK_HOME "empty" becomes the home's dedicated socket,
+	// agent-deck-home-<16 hex digest of the home> (see GetSocketName).
 	SocketName string `toml:"socket_name,omitempty"`
 
 	// Binaries maps a tmux -L socket name to the tmux binary agent-deck runs

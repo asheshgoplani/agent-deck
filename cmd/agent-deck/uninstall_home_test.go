@@ -164,3 +164,13 @@ func TestUninstallDataCandidates_HomeOverrideIsNotARemovalTarget(t *testing.T) {
 		t.Fatalf("home candidate = %+v: must be the home and not a whole-dir removal type", c)
 	}
 }
+
+// The voice home cache lives directly in a custom home
+// (voiceHomeCachePath), so uninstall must recognize it as agent-deck's.
+func TestUninstallHomeOverride_RecognizesVoiceHomeCache(t *testing.T) {
+	for _, name := range []string{"voice-home-default.json", "voice-home-work.json"} {
+		if !isUninstallHomeArtifact(name) {
+			t.Errorf("isUninstallHomeArtifact(%q) = false, want true", name)
+		}
+	}
+}

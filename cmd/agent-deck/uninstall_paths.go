@@ -249,13 +249,18 @@ var uninstallHomeArtifactNames = map[string]struct{}{
 }
 
 // uninstallHomeArtifactPatterns are the glob-named artifacts: migrationItems'
-// globs plus the rotated debug.log backups lumberjack writes.
+// globs, the rotated debug.log backups lumberjack writes and the voice home
+// cache.
 var uninstallHomeArtifactPatterns = []string{
 	"sessions.json*",
 	"debug-dump-*.jsonl",
 	"crash-dump-*.jsonl",
 	"debug-*.log",
 	"debug-*.log.gz",
+	// voiceHomeCachePath: under the override the voice home cache (and its
+	// atomic-write temp file) sits directly in the home.
+	"voice-home-*.json",
+	".voice-home-*",
 }
 
 func isUninstallHomeArtifact(name string) bool {
