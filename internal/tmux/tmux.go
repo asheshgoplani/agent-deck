@@ -581,8 +581,8 @@ type Session struct {
 	// phase 1 and Instance.TmuxSocketName. Never mutate after Start().
 	SocketName string
 
-	// ackGen counts seen-mark writes (Acknowledge, ResetAcknowledged, ...)
-	// and new pane generations. Bumped under mu, read without it, so a
+	// ackGen counts seen-mark writes (Acknowledge, ResetAcknowledged, a
+	// busy pane clearing the mark, ...) and new pane generations. Bumped under mu, read without it, so a
 	// caller can decide under its own lock and apply the mark later only if
 	// nothing wrote it meanwhile (ReconcileAcknowledgedIf).
 	ackGen atomic.Uint64

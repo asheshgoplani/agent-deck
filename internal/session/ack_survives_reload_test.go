@@ -1105,9 +1105,17 @@ func TestSeenMarkWriteDoesNotBlockReadersBehindRespawn(t *testing.T) {
 			release := holdTmuxLockWithRespawn(t, inst)
 
 			marked, read := make(chan struct{}), make(chan struct{})
-			t.Cleanup(func() { release(); <-marked; <-read })
+			readStarted := false
+			t.Cleanup(func() {
+				release()
+				<-marked
+				if readStarted {
+					<-read
+				}
+			})
 			go func() { tc.mark(inst); close(marked) }()
 			waitParkedOnTmuxLock(t, 1)
+			readStarted = true
 			go func() { inst.GetStatusThreadSafe(); close(read) }()
 			select {
 			case <-read:
@@ -1131,17 +1139,20 @@ func TestObservedRowWaitingOnRespawnKeepsLaterVisit(t *testing.T) {
 	release := holdTmuxLockWithRespawn(t, inst)
 
 	observed, visited := make(chan struct{}), make(chan struct{})
-	locked := false
+	locked, visitStarted := false, false
 	t.Cleanup(func() {
 		if locked {
 			inst.mu.Unlock()
 		}
 		release()
 		<-observed
-		<-visited
+		if visitStarted {
+			<-visited
+		}
 	})
 	go func() { inst.ApplyObservedStatus(StatusWaiting, false); close(observed) }()
 	waitParkedOnTmuxLock(t, 1)
+	visitStarted = true
 	go func() { inst.AcknowledgeVisit(); close(visited) }()
 	waitParkedOnTmuxLock(t, 2)
 	inst.mu.Lock()

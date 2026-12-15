@@ -155,7 +155,7 @@ func (s *Session) GetStatus() (string, error) {
 			s.ensureStateTrackerLocked()
 			s.stateTracker.lastChangeTime = time.Now()
 			s.stateTracker.realActivityConfirmed = true
-			s.stateTracker.acknowledged = false
+			s.clearAcknowledgedLocked()
 			s.resetPromptNoBusyHoldLocked()
 			s.stateTracker.spinnerTracker.MarkBusy()
 			s.lastStableStatus = "active"
@@ -297,7 +297,7 @@ func (s *Session) GetStatus() (string, error) {
 			if isExplicitlyBusy {
 				s.stateTracker.lastChangeTime = time.Now()
 				s.stateTracker.realActivityConfirmed = true
-				s.stateTracker.acknowledged = false
+				s.clearAcknowledgedLocked()
 				s.resetPromptNoBusyHoldLocked()
 				s.stateTracker.lastActivityTimestamp = currentTS
 				s.lastStableStatus = "active"
@@ -461,7 +461,7 @@ func (s *Session) GetStatus() (string, error) {
 					if isExplicitlyBusy {
 						s.stateTracker.lastChangeTime = now
 						s.stateTracker.realActivityConfirmed = true
-						s.stateTracker.acknowledged = false
+						s.clearAcknowledgedLocked()
 						s.resetPromptNoBusyHoldLocked()
 						s.stateTracker.activityCheckStart = time.Time{} // Reset window
 						s.stateTracker.activityChangeCount = 0
@@ -713,7 +713,7 @@ func (s *Session) getStatusFallback(capture func() (string, error)) (string, err
 		s.ensureStateTrackerLocked()
 		s.stateTracker.lastChangeTime = time.Now()
 		s.stateTracker.realActivityConfirmed = true
-		s.stateTracker.acknowledged = false
+		s.clearAcknowledgedLocked()
 		s.resetPromptNoBusyHoldLocked()
 		s.lastStableStatus = "active"
 		s.startupAt = time.Time{}
@@ -762,7 +762,7 @@ func (s *Session) getStatusFallback(capture func() (string, error)) (string, err
 			return "active", nil
 		}
 		s.resetPromptNoBusyHoldLocked()
-		s.stateTracker.acknowledged = false
+		s.clearAcknowledgedLocked()
 		if s.lastStableStatus != "waiting" {
 			s.stateTracker.waitingSince = time.Now()
 		}
@@ -885,6 +885,17 @@ func (s *Session) ReconcileAcknowledged(ack, force bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.reconcileAcknowledgedLocked(ack, force)
+}
+
+// clearAcknowledgedLocked clears the seen mark when a status pass sees the
+// pane busy. A clear that changes the mark counts as a seen-mark write
+// (ackGen), so an observation that decided before it cannot set the mark
+// again over the busy pane. Caller holds s.mu.
+func (s *Session) clearAcknowledgedLocked() {
+	if s.stateTracker.acknowledged {
+		s.stateTracker.acknowledged = false
+		s.ackGen.Add(1)
+	}
 }
 
 // AckGeneration returns the seen-mark generation for ReconcileAcknowledgedIf.
@@ -1154,7 +1165,7 @@ func (s *Session) markBackgroundWorkActiveLocked(content string, currentTS int64
 	s.ensureStateTrackerLocked()
 	s.stateTracker.lastChangeTime = time.Now()
 	s.stateTracker.realActivityConfirmed = true
-	s.stateTracker.acknowledged = false
+	s.clearAcknowledgedLocked()
 	s.resetPromptNoBusyHoldLocked()
 	if currentTS != 0 {
 		s.stateTracker.lastActivityTimestamp = currentTS
