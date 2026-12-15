@@ -1657,12 +1657,14 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 	}
 
 	tun.retry.tool = tool
-	// The readiness wait ran before this function and can be 300 ms old;
-	// the guard above is Claude/Codex only. Look again immediately before
-	// the paste and the Enter (PR #3606 review). A --no-wait send never
-	// established a composer, so only a menu or an unreadable pane refuses.
+	// The readiness wait ran before this function and can be 300 ms old.
+	// Look again immediately before the paste and the Enter (PR #3606
+	// review). The composer draft guard above (Claude, Codex) has just
+	// required a visible composer on its own capture, and a --no-wait send
+	// never established one: for those only a menu or an unreadable pane
+	// refuses. Every other tool also re-checks its readiness composer gate.
 	boundaryGates := send.PromptGates{}
-	if !noWait {
+	if _, draftGuarded := composerDraftReaderFor(tool); !noWait && !draftGuarded {
 		boundaryGates = sendReadyGates(tool, false)
 	}
 	tun.retry.inputBoundary = session.InputBoundaryFor(tool, boundaryGates)
