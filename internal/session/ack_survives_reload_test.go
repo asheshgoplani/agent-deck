@@ -1043,7 +1043,12 @@ func waitBlockedOnInstanceLock(t *testing.T, fn string) {
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		n := runtime.Stack(buf, true)
 		for _, g := range strings.Split(string(buf[:n]), "\n\n") {
-			if strings.Contains(g, "sync.(*RWMutex).Lock(") && strings.Contains(g, fn) {
+			// Parked, not still spinning in lockSlow: the header names the
+			// wait reason, so the lock hands off in queue order.
+			header, _, _ := strings.Cut(g, "\n")
+			parked := strings.Contains(header, "[sync.RWMutex.Lock") || strings.Contains(header, "[sync.Mutex.Lock") ||
+				strings.Contains(header, "[semacquire")
+			if parked && strings.Contains(g, "sync.(*RWMutex).Lock(") && strings.Contains(g, fn) {
 				return
 			}
 		}
@@ -1052,7 +1057,7 @@ func waitBlockedOnInstanceLock(t *testing.T, fn string) {
 }
 
 // An observation of an older waiting row and a visit land together: the row
-// was read before the visit, so the visit wins whichever applies first. The
+// was read before the visit, and the observation takes the lock first. The
 // visit's seen mark and its time are set under the instance lock the
 // observation holds, so the observation cannot clear a mark set by a visit
 // it has not seen. The test holds that lock and queues the observation, then

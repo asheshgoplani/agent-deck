@@ -3798,8 +3798,8 @@ func IsRestartHook(event string) bool {
 
 // RestartPriorWaitingNS is the prior_waiting_ns a restart record writes over
 // the previous record of the same hook file: when that one was a "waiting"
-// turn, the time it was received (ns), or the end of its "ts" second when the
-// file predates received_at_ns. A restart over another restart keeps that
+// turn, the time it was received (ns), or the start of the second after its
+// "ts" when the file predates received_at_ns. A restart over another restart keeps that
 // one's value. The file holds one record, so without this a turn that ended
 // unseen just before a restart would be lost to every reader (HookTurnUnseen).
 // A "dead" record (SessionEnd) passes the value on the same way: the kill of
@@ -3813,7 +3813,9 @@ func RestartPriorWaitingNS(prevStatus, prevEvent string, prevTS, prevReceivedNS,
 	case prevReceivedNS > 0:
 		return prevReceivedNS
 	case prevTS > 0:
-		return time.Unix(prevTS+1, 0).UnixNano() - 1
+		// The next second: a visit covers it only at or after the second's
+		// end, at any compare precision (HookPredatesVisit truncates to ms).
+		return time.Unix(prevTS+1, 0).UnixNano()
 	}
 	return 0
 }
