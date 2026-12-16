@@ -2231,6 +2231,51 @@ type NotificationsConfig struct {
 	// no parent, which the transition path cannot reach at all.
 	Desktop bool `toml:"desktop,omitempty"`
 
+	// AppName is sent as the notification's application name
+	// (notify-send --app-name) so a notification daemon can filter, mute or
+	// style agent-deck alerts, e.g. "agent-deck". Empty (default) sends none.
+	// Linux notify-send only; ignored by cmux and macOS (#3628).
+	AppName string `toml:"app_name,omitempty"`
+
+	// Category is the freedesktop notification category, e.g. "im.received"
+	// (notify-send --category). Empty (default) sends none. Linux only.
+	Category string `toml:"category,omitempty"`
+
+	// Sound is played with every desktop alert: a freedesktop sound-theme
+	// name such as "complete" (sent as a sound-name hint), or a file path
+	// (sent as a sound-file hint, or given to sound_command). Empty (default)
+	// means no sound. On macOS only a system sound name (e.g. "Glass") maps.
+	Sound string `toml:"sound,omitempty"`
+
+	// SoundWaiting overrides Sound for the waiting status. Unset uses Sound;
+	// "" turns sound off for waiting alerts only.
+	SoundWaiting *string `toml:"sound_waiting,omitempty"`
+
+	// SoundError overrides Sound for the error status. Unset uses Sound;
+	// "" turns sound off for error alerts only.
+	SoundError *string `toml:"sound_error,omitempty"`
+
+	// SoundCommand is a player argv, e.g. ["pw-play"] or
+	// ["canberra-gtk-play", "-f"]. When set, the resolved sound is appended
+	// as its last argument and played by it (no shell, bounded run), and the
+	// notifier gets no sound hint. Empty (default) uses the notifier's hint.
+	SoundCommand []string `toml:"sound_command,omitempty"`
+
+	// SkipAttached skips the whole alert (banner, sound and command) for a
+	// session that a non-control-mode tmux client is attached to, i.e. one
+	// you are looking at. Asked of the session's own tmux socket with
+	// list-clients. Default: false. If tmux cannot answer, the alert fires.
+	SkipAttached bool `toml:"skip_attached,omitempty"`
+
+	// Command is an argv run on every desktop alert with a JSON event on
+	// stdin (id, title, profile, from, to, parent_session_id, tmux_session,
+	// tool, timestamp, message). Executed directly, never through a shell;
+	// no session text is put in argv; bounded by a 10s timeout; runs off the
+	// daemon's poll loop; output and errors go to the debug log only.
+	// title and message are agent-influenced text: the receiver must treat
+	// them as untrusted. Empty (default) runs nothing. Requires desktop = true.
+	Command []string `toml:"command,omitempty"`
+
 	// Sort picks the order of the notification bar (and so which session each
 	// Ctrl+b 1-9 key jumps to). "waiting" (default) lists the session that
 	// started waiting most recently first. "last_accessed" lists the session
@@ -2263,6 +2308,23 @@ func normalizeNotificationSort(mode string) string {
 // operator outside the TUI, so it must be asked for.
 func (n NotificationsConfig) GetDesktopEnabled() bool {
 	return n.Desktop
+}
+
+// SoundFor returns the sound to play for an alert entering status: the
+// per-status override when set (even to "", which means off), else Sound.
+// Empty means no sound.
+func (n NotificationsConfig) SoundFor(status string) string {
+	var override *string
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "waiting":
+		override = n.SoundWaiting
+	case "error":
+		override = n.SoundError
+	}
+	if override != nil {
+		return strings.TrimSpace(*override)
+	}
+	return strings.TrimSpace(n.Sound)
 }
 
 // GetTransitionEventsEnabled returns whether transition event dispatch is enabled.
