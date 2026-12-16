@@ -63,6 +63,11 @@ func TestImportTransferIgnoresUntrustedExecutionAndRoutingFields(t *testing.T) {
 	bundle.Session.ToolOptionsJSON = json.RawMessage(`{"evil":true}`)
 	bundle.Session.Account = "other-account"
 	bundle.Session.SSHHost = "evil.example"
+	bundle.Session.SSHRemotePath = "/tmp/evil-remote"
+	bundle.Session.SandboxContainer = "evil-container"
+	bundle.Session.WorktreePath = filepath.Join(home, "victim-worktree")
+	bundle.Session.WorktreeRepoRoot = filepath.Join(home, "victim-repo")
+	bundle.Session.WorktreeBranch = "evil-branch"
 	result, err := ImportSessionTransferBundle(storage, bundle)
 	if err != nil {
 		t.Fatalf("ImportSessionTransferBundle: %v", err)
@@ -86,8 +91,11 @@ func TestImportTransferIgnoresUntrustedExecutionAndRoutingFields(t *testing.T) {
 	if len(inst.Channels) != 0 || len(inst.Plugins) != 0 || len(inst.InstructionsFiles) != 0 || len(inst.ExtraArgs) != 0 {
 		t.Fatalf("bundle executable settings retained: channels=%v plugins=%v instructions=%v extra=%v", inst.Channels, inst.Plugins, inst.InstructionsFiles, inst.ExtraArgs)
 	}
-	if inst.Account != "" || inst.SSHHost != "" || len(inst.ToolOptionsJSON) != 0 {
-		t.Fatalf("bundle host/account settings retained: account=%q ssh=%q options=%s", inst.Account, inst.SSHHost, inst.ToolOptionsJSON)
+	if inst.Account != "" || inst.SSHHost != "" || inst.SSHRemotePath != "" || inst.SandboxContainer != "" || len(inst.ToolOptionsJSON) != 0 {
+		t.Fatalf("bundle host/account settings retained: account=%q ssh=%q remote=%q sandbox=%q options=%s", inst.Account, inst.SSHHost, inst.SSHRemotePath, inst.SandboxContainer, inst.ToolOptionsJSON)
+	}
+	if inst.WorktreePath != "" || inst.WorktreeRepoRoot != "" || inst.WorktreeBranch != "" {
+		t.Fatalf("bundle worktree paths retained for later local cleanup: path=%q root=%q branch=%q", inst.WorktreePath, inst.WorktreeRepoRoot, inst.WorktreeBranch)
 	}
 
 	claudeBundle := transferTestBundle("transfer-security-2", "security-claude-1", "claude", project)
