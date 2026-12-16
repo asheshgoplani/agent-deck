@@ -3906,6 +3906,15 @@ func (i *Instance) bumpAckRevisionLocked() {
 	}
 }
 
+// bumpAckLifecycleLocked records a lifecycle input (a confirmed stop or
+// kill): like bumpAckRevisionLocked, but a local visit decided before it is
+// dropped, not retried as it is on a hook record. Caller holds i.mu.
+func (i *Instance) bumpAckLifecycleLocked() {
+	if i.tmuxSession != nil {
+		i.tmuxSession.BumpAckLifecycle()
+	}
+}
+
 // HookPredatesVisit reports whether a hook event happened before the user's
 // last visit, read from state.db or another host (hookPredatesVisitAt).
 func HookPredatesVisit(updated, received, visit time.Time) bool {

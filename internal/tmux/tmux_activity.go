@@ -245,7 +245,7 @@ func (s *Session) expireStartupHandover() bool {
 	s.startupTimedOut = true
 	s.startupAt = time.Time{}
 	s.lastStableStatus = "error"
-	s.ackGen.Add(1) // the pane is replaced: a mark decided before is stale
+	s.bumpAckPaneLocked() // the pane is replaced: a mark decided before is stale
 
 	restartTarget := s.DisplayName
 	if strings.TrimSpace(restartTarget) == "" {

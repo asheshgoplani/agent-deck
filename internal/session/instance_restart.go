@@ -218,6 +218,7 @@ func (i *Instance) recreateTmuxSession() {
 	// Issue #663: multi-repo sessions must cwd into MultiRepoTempDir, not
 	// ProjectPath (which is a symlink into that parent dir). Delegates to
 	// EffectiveWorkingDir so single-repo sessions keep using ProjectPath.
+	retireTmuxBinding(i.tmuxSession)
 	i.tmuxSession = tmux.NewSession(i.Title, i.EffectiveWorkingDir())
 	i.tmuxSession.GroupPath = i.GroupPath
 	// Preserve the socket the instance was originally created on (issue
@@ -278,7 +279,18 @@ func (i *Instance) restoreTmuxBindingOnFailure(prevTmux *tmux.Session, prevKille
 	}
 	mcpLog.Info("restart_binding_restored",
 		slog.String("session_name", prevTmux.Name))
+	retireTmuxBinding(i.tmuxSession)
 	i.tmuxSession = prevTmux
+}
+
+// retireTmuxBinding moves the seen revision of a tmux session object the
+// instance is about to drop for another: a visit or observed row decided
+// against it is rejected at its mark write or commit instead of landing on
+// the old object and stamping the rebound instance.
+func retireTmuxBinding(old *tmux.Session) {
+	if old != nil {
+		old.BumpAckLifecycle()
+	}
 }
 
 func (i *Instance) prepareRestartMCPConfig() {
@@ -399,7 +411,7 @@ func (i *Instance) killInternal(sync bool) error {
 	}
 	i.Status = StatusStopped
 	i.stopRevision++
-	i.bumpAckRevisionLocked() // an observed row decided before the stop must not publish over it
+	i.bumpAckLifecycleLocked() // an observed row or visit decided before the stop must not publish over it
 	// A deliberate stop releases any auth hold: the session's whole runtime state
 	// is being discarded, and the next start is by definition a user act — the
 	// same intent the hold is waiting for. Without this, a session that showed a

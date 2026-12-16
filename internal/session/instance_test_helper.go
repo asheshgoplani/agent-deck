@@ -21,3 +21,11 @@ func (i *Instance) SetTerminatedPaneSubstateForTest(sub Substate) {
 	defer i.mu.Unlock()
 	i.terminatedPaneSubstate = sub
 }
+
+// SetMarkSeenHookForTest sets the hook markSeen runs between a visit's
+// decision and its mark write, so tests in other packages (internal/ui) can
+// land an input in that window. nil clears it. Test-only, like the helpers
+// above.
+func SetMarkSeenHookForTest(f func()) {
+	testHookMarkSeenUnlocked = f
+}

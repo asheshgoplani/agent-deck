@@ -835,16 +835,32 @@ func (i *Instance) ApplyObservedStatusAt(next Status, persistedAck bool, persist
 	if !ok {
 		return false
 	}
+	// The final check and the status and visit writes are one in-memory
+	// step (CommitAtRevision): every input that moves the revision, a busy
+	// sample included, lands wholly before it (the row is dropped) or after
+	// it (that input's own status pass decides next).
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.tmuxSession != tmuxSess || tmuxSess.AckGeneration() != rev {
+	if i.tmuxSession != tmuxSess {
 		return ackChanged
 	}
-	if noteVisit {
-		i.noteVisit(persistedAckAt, false)
-	}
-	return i.setObservedStatusLocked(next) || ackChanged
+	published := false
+	tmuxSess.CommitAtRevision(rev, func() {
+		if testHookObservedRevChecked != nil {
+			testHookObservedRevChecked()
+		}
+		if noteVisit {
+			i.noteVisit(persistedAckAt, false)
+		}
+		published = i.setObservedStatusLocked(next)
+	})
+	return published || ackChanged
 }
+
+// testHookObservedRevChecked, when set by a test, runs in
+// ApplyObservedStatusAt between the row's final revision check and its
+// status and visit writes, inside their one step (CommitAtRevision).
+var testHookObservedRevChecked func()
 
 // setObservedStatusLocked applies an observed status and resets the probe
 // clocks it makes stale. Reports whether the status changed. Caller holds
@@ -1040,9 +1056,10 @@ func (i *Instance) SetAcknowledgedFromSharedAt(at time.Time) {
 
 // AcknowledgeVisit marks the session seen because the user just looked at it
 // (attach, embedded focus, notification switch) and records the visit time in
-// memory, matching the time SetAcknowledged stores in SQLite.
-func (i *Instance) AcknowledgeVisit() {
-	i.AcknowledgeVisitAt(time.Now())
+// memory, matching the time SetAcknowledged stores in SQLite. It reports
+// whether the visit was accepted (AcknowledgeVisitAt).
+func (i *Instance) AcknowledgeVisit() bool {
+	return i.AcknowledgeVisitAt(time.Now())
 }
 
 // AcknowledgeVisitAt is AcknowledgeVisit for a visit observed at at, a
@@ -1052,9 +1069,12 @@ func (i *Instance) AcknowledgeVisit() {
 // made. If only a hook lands before the mark is written, the mark is
 // written if that hook shows no turn newer than the visit, at most
 // localVisitRetries more times; any other input (a busy sample, a new pane,
-// another mark write) drops the visit.
-func (i *Instance) AcknowledgeVisitAt(at time.Time) {
-	i.markSeen(at, true, localVisitRetries, func(retry bool) bool {
+// another mark write, a confirmed stop, a new tmux session object) drops the
+// visit. It reports whether the visit was accepted: the caller persists the
+// visit (state.db) and reports it acknowledged only then, so a dropped visit
+// cannot come back through the shared-ack sweep.
+func (i *Instance) AcknowledgeVisitAt(at time.Time) bool {
+	return i.markSeen(at, true, localVisitRetries, func(retry bool) bool {
 		return !retry || !i.visitMissesTurnLocked(at, true)
 	})
 }
@@ -1072,11 +1092,15 @@ var testHookMarkSeenUnlocked func()
 // it. allow runs under i.mu and decides whether the mark may be set; the
 // revision (AckRevision) is read in the same section, and the mark is
 // written only if no input landed since. When only hooks did, allow decides
-// again (retry) against them, up to retries times; when a pane-side input
-// did (a busy sample, a new pane, another mark write) or the tmux session
-// changed, the visit is dropped. The visit time is published only with an
-// accepted mark, so a rejected one moves nothing a later comparison reads.
-func (i *Instance) markSeen(at time.Time, exact bool, retries int, allow func(retry bool) bool) {
+// again (retry) against them, up to retries times; when a pane-side or
+// lifecycle input did (a busy sample, a new pane, another mark write, a
+// confirmed stop) or the tmux session object changed, the visit is dropped.
+// A retry never waits on tmux I/O: it is dropped when the revision has
+// already moved or the tmux session's lock is held (a pane respawn). The
+// visit time is published only with an accepted mark, so a rejected one
+// moves nothing a later comparison reads. Reports whether the mark was
+// written.
+func (i *Instance) markSeen(at time.Time, exact bool, retries int, allow func(retry bool) bool) bool {
 	var ts0 *tmux.Session
 	var pane0 uint64
 	for n := 0; n <= retries; n++ {
@@ -1084,24 +1108,31 @@ func (i *Instance) markSeen(at time.Time, exact bool, retries int, allow func(re
 		ts := i.tmuxSession
 		if ts == nil || (n > 0 && ts != ts0) || !allow(n > 0) {
 			i.mu.Unlock()
-			return
+			return false
 		}
 		gen, pane := ts.AckRevision()
 		i.mu.Unlock()
 		if n == 0 {
 			ts0, pane0 = ts, pane
 		} else if pane != pane0 {
-			return
+			return false
 		}
 		if testHookMarkSeenUnlocked != nil {
 			testHookMarkSeenUnlocked()
 		}
 		// The visit time is published in the mark write's own step, so a
-		// hook fed after it orders its turn against this visit.
-		if _, ok, _ := ts.ReconcileAcknowledgedRevThen(gen, true, true, func() { i.noteVisit(at, exact) }); ok {
-			return
+		// hook fed after it orders its turn against this visit. Only the
+		// first attempt may wait for the tmux lock, as before retries
+		// existed; a retry that would wait is dropped instead.
+		reconcile := ts.ReconcileAcknowledgedRevThen
+		if n > 0 {
+			reconcile = ts.TryReconcileAcknowledgedRevThen
+		}
+		if _, ok, _ := reconcile(gen, true, true, func() { i.noteVisit(at, exact) }); ok {
+			return true
 		}
 	}
+	return false
 }
 
 // noteVisit moves the in-memory visit time forward to at. It never moves it
