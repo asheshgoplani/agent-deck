@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,15 +59,17 @@ func TestIssue3617_DeferredClaudeWakeNamesTheDrain(t *testing.T) {
 // The TTL sweep never deletes the records of an instance whose last turn
 // edge was deferred; it still sweeps every other instance's.
 func TestIssue3617_TTLSweepKeepsDeferredInstanceRecords(t *testing.T) {
-	deferredID, plainID := "inst-deferred-3617ttl", "inst-plain-3617ttl"
+	// Unique ids and fingerprints per run: the producer's in-process dedup
+	// cache outlives a removed inbox file (go test -count=N).
+	run := strconv.FormatInt(time.Now().UnixNano(), 36)
+	deferredID, plainID := "inst-deferred-3617ttl-"+run, "inst-plain-3617ttl-"+run
 	writeDeferredMarker3617(t, deferredID, "not_the_launched_agent")
 	old := time.Now().Add(-30 * 24 * time.Hour)
 	for _, id := range []string{deferredID, plainID} {
-		id := id
 		t.Cleanup(func() { _ = os.Remove(InboxPathFor(id)) })
 		ev := TransitionNotificationEvent{
 			ChildSessionID: "kid-3617ttl", ChildTitle: "kid", FromStatus: "running", ToStatus: "waiting",
-			Timestamp: old, LastOutputHash: "h-" + id, Text: "old record for " + id,
+			Timestamp: old, LastOutputHash: "h-" + id + "-" + run, Text: "old record for " + id,
 		}
 		if err := WriteInboxEvent(id, ev); err != nil {
 			t.Fatal(err)
