@@ -1743,60 +1743,89 @@ func (h *Home) handleGroupDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		case GroupDialogMove:
 			target := h.groupDialog.GetSelectedMoveTarget()
-			if h.cursor < len(h.flatItems) {
-				item := h.flatItems[h.cursor]
-				switch target.Kind {
-				case MoveTargetRemote, MoveTargetLocal:
-					h.groupDialog.Hide()
-					if item.IsCreatingPlaceholder() {
-						h.setError(errSessionStillCreating)
+			var item session.Item
+			haveItem := false
+			if source := h.groupDialog.GetMoveSource(); source != nil {
+				if source.IsRemote {
+					rs := h.findMoveSourceRemote(source.RemoteName, source.RemoteSessionID)
+					if rs == nil {
+						h.groupDialog.Hide()
+						h.setError(fmt.Errorf("session %q no longer exists on remote %q", source.Title, source.RemoteName))
 						return h, nil
 					}
-					var intent sessionMoveIntent
-					if target.Kind == MoveTargetRemote && item.Type == session.ItemTypeSession && item.Session != nil {
-						intent = sessionMoveIntent{
-							direction:      moveSessionToRemote,
-							remoteName:     target.RemoteName,
-							localSessionID: item.Session.ID,
-							title:          item.Session.Title,
-						}
-					} else if target.Kind == MoveTargetLocal && item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil && item.RemoteName != "" {
-						intent = sessionMoveIntent{
-							direction:       moveSessionFromRemote,
-							remoteName:      item.RemoteName,
-							remoteSessionID: item.RemoteSession.ID,
-							title:           item.RemoteSession.Title,
-						}
-					} else {
-						h.setError(fmt.Errorf("selected session cannot be moved that way"))
+					item = session.Item{
+						Type:          session.ItemTypeRemoteSession,
+						RemoteName:    source.RemoteName,
+						RemoteSession: rs,
+					}
+				} else {
+					inst := h.findMoveSourceInstance(source.LocalSessionID)
+					if inst == nil {
+						h.groupDialog.Hide()
+						h.setError(fmt.Errorf("session %q no longer exists", source.Title))
 						return h, nil
 					}
-					telCmd = telemetryFeatureFromTUI("move_group", false)
-					return h, tea.Batch(h.probeSessionMove(intent), telCmd)
+					item = session.Item{Type: session.ItemTypeSession, Session: inst}
 				}
-				targetGroupPath := target.GroupPath
-				if targetGroupPath != "" {
-					// A creating-session placeholder (Type == ItemTypeSession,
-					// Session == nil) must not reach MoveSessionToGroup or the
-					// item.Session.ID deref below — both panic (#1540).
-					if item.Type == session.ItemTypeSession && item.Session != nil {
-						h.groupTree.MoveSessionToGroup(item.Session, targetGroupPath)
-						h.pendingGroupOps = append(h.pendingGroupOps, pendingGroupOp{
-							kind: groupOpMove, sessionID: item.Session.ID, targetPath: targetGroupPath,
-						})
-						telCmd = telemetryFeatureFromTUI("move_group", false)
-						h.instancesMu.Lock()
-						h.instances = h.groupTree.GetAllInstances()
-						h.instancesMu.Unlock()
-						h.rebuildFlatItems()
-						h.saveInstances()
-					} else if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil && item.RemoteName != "" {
-						// The row lives in the remote's own DB; run
-						// `agent-deck group move` there over SSH (mirrors the
-						// remote-rename path) and refresh the fleet cache when the
-						// remote confirms via remoteMoveResultMsg.
-						remoteCmd = h.moveRemoteSessionToGroup(item.RemoteSession.Title, item.RemoteName, item.RemoteSession.ID, targetGroupPath)
+				haveItem = true
+			} else if h.cursor < len(h.flatItems) {
+				item = h.flatItems[h.cursor]
+				haveItem = true
+			}
+			if !haveItem {
+				break
+			}
+			switch target.Kind {
+			case MoveTargetRemote, MoveTargetLocal:
+				h.groupDialog.Hide()
+				if item.IsCreatingPlaceholder() {
+					h.setError(errSessionStillCreating)
+					return h, nil
+				}
+				var intent sessionMoveIntent
+				if target.Kind == MoveTargetRemote && item.Type == session.ItemTypeSession && item.Session != nil {
+					intent = sessionMoveIntent{
+						direction:      moveSessionToRemote,
+						remoteName:     target.RemoteName,
+						localSessionID: item.Session.ID,
+						title:          item.Session.Title,
 					}
+				} else if target.Kind == MoveTargetLocal && item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil && item.RemoteName != "" {
+					intent = sessionMoveIntent{
+						direction:       moveSessionFromRemote,
+						remoteName:      item.RemoteName,
+						remoteSessionID: item.RemoteSession.ID,
+						title:           item.RemoteSession.Title,
+					}
+				} else {
+					h.setError(fmt.Errorf("selected session cannot be moved that way"))
+					return h, nil
+				}
+				telCmd = telemetryFeatureFromTUI("move_group", false)
+				return h, tea.Batch(h.probeSessionMove(intent), telCmd)
+			}
+			targetGroupPath := target.GroupPath
+			if targetGroupPath != "" {
+				// A creating-session placeholder (Type == ItemTypeSession,
+				// Session == nil) must not reach MoveSessionToGroup or the
+				// item.Session.ID deref below — both panic (#1540).
+				if item.Type == session.ItemTypeSession && item.Session != nil {
+					h.groupTree.MoveSessionToGroup(item.Session, targetGroupPath)
+					h.pendingGroupOps = append(h.pendingGroupOps, pendingGroupOp{
+						kind: groupOpMove, sessionID: item.Session.ID, targetPath: targetGroupPath,
+					})
+					telCmd = telemetryFeatureFromTUI("move_group", false)
+					h.instancesMu.Lock()
+					h.instances = h.groupTree.GetAllInstances()
+					h.instancesMu.Unlock()
+					h.rebuildFlatItems()
+					h.saveInstances()
+				} else if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil && item.RemoteName != "" {
+					// The row lives in the remote's own DB; run
+					// `agent-deck group move` there over SSH (mirrors the
+					// remote-rename path) and refresh the fleet cache when the
+					// remote confirms via remoteMoveResultMsg.
+					remoteCmd = h.moveRemoteSessionToGroup(item.RemoteSession.Title, item.RemoteName, item.RemoteSession.ID, targetGroupPath)
 				}
 			}
 		case GroupDialogRenameSession:

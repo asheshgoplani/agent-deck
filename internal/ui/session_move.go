@@ -45,6 +45,23 @@ func (h *Home) localMoveExtras() []MoveTarget {
 	}}
 }
 
+func (h *Home) registerSessionMove(intent sessionMoveIntent) bool {
+	if h.movingSessions == nil {
+		h.movingSessions = make(map[string]struct{})
+	}
+	key := intent.key()
+	if _, busy := h.movingSessions[key]; busy {
+		return false
+	}
+	h.movingSessions[key] = struct{}{}
+	h.sessionMoveWG.Add(1)
+	return true
+}
+
+func (h *Home) unregisterSessionMove(intent sessionMoveIntent) {
+	delete(h.movingSessions, intent.key())
+}
+
 // probeSessionMove checks the source session's activity before a cross-host
 // move. The local probe runs off the UI goroutine; the remote one asks the
 // remote deck for fresh status rather than trusting a cached listing.
@@ -72,11 +89,21 @@ func (h *Home) probeSessionMove(intent sessionMoveIntent) tea.Cmd {
 // moveSessionCmd performs the cross-host move. cancelBusy is true only after
 // the user confirmed cancelling an active turn or shell command.
 func (h *Home) moveSessionCmd(intent sessionMoveIntent, cancelBusy bool) tea.Cmd {
+	if !h.registerSessionMove(intent) {
+		return func() tea.Msg {
+			return sessionMoveResultMsg{
+				intent:        intent,
+				err:           fmt.Errorf("a move is already running for %q", intent.title),
+				notRegistered: true,
+			}
+		}
+	}
 	profile := h.profile
 	if intent.direction == moveSessionFromRemote {
 		h.setRemotePending(intent.remoteSessionID, "moving…")
 	}
 	return func() tea.Msg {
+		defer h.sessionMoveWG.Done()
 		opts := session.SessionTransferOptions{CancelBusy: cancelBusy}
 		if intent.direction == moveSessionFromRemote {
 			result, err := session.MoveRemoteSessionToLocal(context.Background(), profile, intent.remoteName, intent.remoteSessionID, opts)
@@ -106,15 +133,25 @@ func (h *Home) handleSessionMoveProbe(msg sessionMoveProbeMsg) (tea.Model, tea.C
 }
 
 func (h *Home) handleSessionMoveResult(msg sessionMoveResultMsg) (tea.Model, tea.Cmd) {
+	if msg.notRegistered {
+		if msg.err != nil {
+			h.setError(fmt.Errorf("failed to move %q: %w", msg.intent.title, msg.err))
+		}
+		return h, nil
+	}
 	var busy *session.TransferBusyError
 	if errors.As(msg.err, &busy) {
+		h.unregisterSessionMove(msg.intent)
 		if msg.intent.direction == moveSessionFromRemote {
 			h.setRemotePending(msg.intent.remoteSessionID, "")
 		}
 		h.promptBusySessionMove(msg.intent, busy.Info)
 		return h, nil
 	}
-	h.pendingSessionMove = nil
+	h.unregisterSessionMove(msg.intent)
+	if h.pendingSessionMove != nil && h.pendingSessionMove.same(msg.intent) {
+		h.pendingSessionMove = nil
+	}
 	if msg.intent.direction == moveSessionFromRemote {
 		h.setRemotePending(msg.intent.remoteSessionID, "")
 		h.noteRemoteActionSettled(msg.intent.remoteName)
@@ -146,4 +183,32 @@ func (h *Home) handleSessionMoveResult(msg sessionMoveResultMsg) (tea.Model, tea
 		h.confirmDialog.ShowNotice("Session moved with warnings", strings.Join(msg.result.Warnings, "\n"))
 	}
 	return h, cmd
+}
+
+func (h *Home) findMoveSourceInstance(id string) *session.Instance {
+	if h.instanceByID != nil {
+		if inst := h.instanceByID[id]; inst != nil {
+			return inst
+		}
+	}
+	h.instancesMu.RLock()
+	defer h.instancesMu.RUnlock()
+	for _, inst := range h.instances {
+		if inst != nil && inst.ID == id {
+			return inst
+		}
+	}
+	return nil
+}
+
+func (h *Home) findMoveSourceRemote(remoteName, id string) *session.RemoteSessionInfo {
+	h.remoteSessionsMu.RLock()
+	defer h.remoteSessionsMu.RUnlock()
+	for i := range h.remoteSessions[remoteName] {
+		if h.remoteSessions[remoteName][i].ID == id {
+			cp := h.remoteSessions[remoteName][i]
+			return &cp
+		}
+	}
+	return nil
 }

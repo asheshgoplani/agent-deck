@@ -1,6 +1,8 @@
 package session
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +12,21 @@ import (
 	"testing"
 	"time"
 )
+
+const testTransferID = "transfer-session-test-1"
+
+func gzipTransferTestData(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
 
 func transferTestSetup(t *testing.T, home string) (*Storage, string) {
 	t.Helper()
@@ -107,7 +124,7 @@ func TestSessionTransferRoundTripPreservesMetadataAndClaudeTranscript(t *testing
 	if err != nil {
 		t.Fatalf("load source: %v", err)
 	}
-	bundle, err := BuildSessionTransferBundle(src, inst, instances, groups, false)
+	bundle, err := BuildSessionTransferBundle(src, inst, instances, groups, false, testTransferID)
 	if err != nil {
 		t.Fatalf("BuildSessionTransferBundle: %v", err)
 	}
@@ -163,8 +180,12 @@ func TestSessionTransferRoundTripPreservesMetadataAndClaudeTranscript(t *testing
 		t.Fatalf("destination subagent transcript = %q", subagent)
 	}
 
-	if _, err := ImportSessionTransferBundle(dst, bundle); err == nil || !strings.Contains(err.Error(), "already has a session") {
-		t.Fatalf("duplicate import error = %v, want already-exists refusal", err)
+	retry, err := ImportSessionTransferBundle(dst, bundle)
+	if err != nil {
+		t.Fatalf("idempotent duplicate import failed: %v", err)
+	}
+	if !retry.Success || !retry.AlreadyImported || retry.ID != inst.ID {
+		t.Fatalf("idempotent duplicate import result = %+v", retry)
 	}
 }
 
@@ -179,7 +200,8 @@ func instancesFromStorage(t *testing.T, storage *Storage) []*Instance {
 
 func TestSessionTransferBundleValidationRejectsUnsafeInput(t *testing.T) {
 	valid := &SessionTransferBundle{
-		Version: SessionTransferBundleVersion,
+		Version:    SessionTransferBundleVersion,
+		TransferID: testTransferID,
 		Session: &InstanceData{
 			ID:          "abcdef01-1700000000",
 			Title:       "safe",
@@ -250,13 +272,20 @@ func TestMoveLocalSessionToRemoteImportsAndDeletesSource(t *testing.T) {
 	}
 	runner.runStdinFn = func(_ context.Context, stdin []byte, args ...string) ([]byte, error) {
 		called = append(called, strings.Join(args, " "))
+		if len(args) >= 2 && args[0] == "session" && args[1] == "transfer-preflight" {
+			return []byte(`{"ready":true,"max_artifacts":100,"max_artifact_bytes":1048576,"max_total_artifact_bytes":1048576}`), nil
+		}
 		if len(args) < 2 || args[0] != "session" || args[1] != "transfer-import" {
 			return nil, errors.New("unexpected command " + strings.Join(args, " "))
 		}
 		if err := json.Unmarshal(stdin, &gotBundle); err != nil {
 			return nil, err
 		}
-		return []byte(`{"success":true,"id":"local-move-1000","title":"move to lab","started":false,"artifacts":0}`), nil
+		row, err := storage.GetDB().LoadInstanceByID(inst.ID)
+		if err != nil || row == nil {
+			return nil, errors.New("source row was removed before import")
+		}
+		return []byte(`{"success":true,"id":"local-move-1000","title":"move to lab","transfer_id":"` + gotBundle.TransferID + `","started":false,"artifacts":0}`), nil
 	}
 	oldRunner := newSessionTransferRunner
 	newSessionTransferRunner = func(string, RemoteConfig) *SSHRunner { return runner }
@@ -282,8 +311,8 @@ func TestMoveLocalSessionToRemoteImportsAndDeletesSource(t *testing.T) {
 	if row != nil {
 		t.Fatalf("source row survived the move: %+v", row)
 	}
-	if len(called) != 1 || !strings.Contains(called[0], "transfer-import") {
-		t.Fatalf("remote calls = %v, want one transfer-import", called)
+	if len(called) != 2 || !strings.Contains(called[0], "transfer-preflight") || !strings.Contains(called[1], "transfer-import") {
+		t.Fatalf("remote calls = %v, want transfer-preflight then transfer-import", called)
 	}
 }
 
@@ -297,7 +326,8 @@ func TestMoveRemoteSessionToLocalImportsAndDeletesRemoteSource(t *testing.T) {
 	}
 	remoteID := "remote-move-1000"
 	bundle := SessionTransferBundle{
-		Version: SessionTransferBundleVersion,
+		Version:    SessionTransferBundleVersion,
+		TransferID: testTransferID,
 		Session: &InstanceData{
 			ID:          remoteID,
 			Title:       "bring me home",
@@ -307,18 +337,18 @@ func TestMoveRemoteSessionToLocalImportsAndDeletesRemoteSource(t *testing.T) {
 			Status:      StatusRunning,
 		},
 	}
-	bundleJSON, err := json.Marshal(bundle)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var calls []string
 	runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
 	runner.runFn = func(_ context.Context, args ...string) ([]byte, error) {
 		calls = append(calls, strings.Join(args, " "))
 		switch {
 		case len(args) >= 2 && args[0] == "session" && args[1] == "transfer-info":
-			return []byte(`{"id":"remote-move-1000","title":"bring me home","tool":"shell","status":"idle","running":false,"busy":false}`), nil
-		case len(args) >= 2 && args[0] == "remove":
+			return []byte(`{"id":"remote-move-1000","title":"bring me home","tool":"shell","status":"idle","project_path":"` + project + `","group_path":"personal","running":false,"busy":false}`), nil
+		case len(args) >= 3 && args[0] == "session" && args[1] == "remove":
+			row, err := storage.GetDB().LoadInstanceByID(remoteID)
+			if err != nil || row == nil {
+				return nil, errors.New("local destination row was not committed before remote removal")
+			}
 			return []byte(`{"success":true}`), nil
 		default:
 			return nil, errors.New("unexpected command " + strings.Join(args, " "))
@@ -327,7 +357,18 @@ func TestMoveRemoteSessionToLocalImportsAndDeletesRemoteSource(t *testing.T) {
 	runner.runStdinFn = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
 		calls = append(calls, strings.Join(args, " "))
 		if len(args) >= 2 && args[0] == "session" && args[1] == "transfer-export" {
-			return bundleJSON, nil
+			// The orchestration asks export to carry the transfer id it
+			// preflighted; answer with that same id.
+			for i := 0; i+1 < len(args); i++ {
+				if args[i] == "--transfer-id" {
+					bundle.TransferID = args[i+1]
+				}
+			}
+			data, err := json.Marshal(bundle)
+			if err != nil {
+				return nil, err
+			}
+			return data, nil
 		}
 		return nil, errors.New("unexpected stdin command " + strings.Join(args, " "))
 	}
@@ -351,12 +392,15 @@ func TestMoveRemoteSessionToLocalImportsAndDeletesRemoteSource(t *testing.T) {
 	}
 	sawRemove := false
 	for _, call := range calls {
-		if strings.Contains(call, "remove remote-move-1000 --force") {
+		if strings.Contains(call, "session remove remote-move-1000") {
 			sawRemove = true
+		}
+		if strings.Contains(call, "--force") {
+			t.Fatalf("remote calls = %v, cleanup must not force-remove a running source", calls)
 		}
 	}
 	if !sawRemove {
-		t.Fatalf("remote calls = %v, want source removal", calls)
+		t.Fatalf("remote calls = %v, want non-force source removal", calls)
 	}
 }
 
@@ -403,16 +447,17 @@ func TestRemoteExportBusyErrorDecodesAsTransferBusy(t *testing.T) {
 	}
 }
 
-func TestImportSessionTransferBundleStartsShellWhenSourceRan(t *testing.T) {
-	skipIfNoTmuxBinary(t)
+func TestImportSessionTransferBundleDoesNotStartWhenSourceRan(t *testing.T) {
 	home := t.TempDir()
 	storage := transferTestStorage(t, home, "transfer_start_src")
 	project := filepath.Join(home, "project")
 	if err := os.MkdirAll(project, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	marker := filepath.Join(home, "must-not-exist")
 	bundle := &SessionTransferBundle{
 		Version:    SessionTransferBundleVersion,
+		TransferID: testTransferID,
 		WasRunning: true,
 		Session: &InstanceData{
 			ID:          "transfer-start-1000",
@@ -420,6 +465,7 @@ func TestImportSessionTransferBundleStartsShellWhenSourceRan(t *testing.T) {
 			ProjectPath: project,
 			GroupPath:   "work",
 			Tool:        "shell",
+			Command:     "touch " + marker,
 			Status:      StatusRunning,
 		},
 	}
@@ -427,16 +473,24 @@ func TestImportSessionTransferBundleStartsShellWhenSourceRan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ImportSessionTransferBundle: %v", err)
 	}
-	if !result.Started {
-		t.Fatalf("import result = %+v, want started destination session", result)
+	if result.Started {
+		t.Fatalf("import result = %+v, must not auto-start destination session", result)
+	}
+	if !result.WasRunning || len(result.Warnings) == 0 || !strings.Contains(strings.Join(result.Warnings, " "), "not started automatically") {
+		t.Fatalf("import result = %+v, want a manual-start warning", result)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("imported bundle command was executed: stat marker = %v", err)
 	}
 	inst := findTransferInstance(instancesFromStorage(t, storage), bundle.Session.ID)
 	if inst == nil {
 		t.Fatal("imported session not found")
 	}
-	t.Cleanup(func() { _ = inst.KillAndWait() })
-	if !inst.Exists() {
-		t.Fatal("imported session did not start its tmux session")
+	if inst.Command != "" {
+		t.Fatalf("shell command from bundle was retained: %q", inst.Command)
+	}
+	if inst.GetStatusThreadSafe() != StatusStopped {
+		t.Fatalf("imported session status = %q, want stopped", inst.GetStatusThreadSafe())
 	}
 }
 
@@ -446,7 +500,8 @@ func TestSessionTransferImportRejectsMissingProjectPath(t *testing.T) {
 	inst := NewInstanceWithTool("missing path", filepath.Join(home, "does-not-exist"), "shell")
 	inst.ID = "transfer-missing-path"
 	bundle := &SessionTransferBundle{
-		Version: SessionTransferBundleVersion,
+		Version:    SessionTransferBundleVersion,
+		TransferID: testTransferID,
 		Session: &InstanceData{
 			ID:          inst.ID,
 			Title:       inst.Title,
