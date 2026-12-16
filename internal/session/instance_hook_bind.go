@@ -143,6 +143,7 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	i.hookStatus = status.Status
 	i.hookEvent = status.Event
 	i.hookLastUpdate = status.UpdatedAt
+	i.hookCwd = status.Cwd
 	i.setCodexGenerationEvidence(status)
 
 	// Permission-type events are always attention-needed, even if the user
@@ -1169,7 +1170,7 @@ func (i *Instance) applyHookSessionIDLocked() {
 	case i.Tool == "antigravity":
 		// #3622: checked and bound by UpdateAntigravitySession outside i.mu.
 		if !isTerminalHookEvent(i.hookEvent) {
-			i.noteAntigravityHookConversationLocked(i.hookSessionID, "", i.hookLastUpdate)
+			i.noteAntigravityHookConversationLocked(i.hookSessionID, i.hookCwd, i.hookLastUpdate)
 		}
 	}
 }

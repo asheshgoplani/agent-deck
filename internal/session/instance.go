@@ -792,6 +792,7 @@ type Instance struct {
 	hookStatus    string // running, idle, waiting, dead (empty = no hook data)
 	hookEvent     string // Hook event name that caused the last status (e.g. "PermissionRequest")
 	hookSessionID string // Session ID from hook payload
+	hookCwd       string // cwd the latest hook reported ("" = none), for the foreign-folder check
 	// claudeSupersededIDs holds Claude session ids this instance moved away
 	// from by following a continued-in handoff (#2683). A late hook still
 	// carrying one must not revert ClaudeSessionID to the stalled copy.
@@ -2776,10 +2777,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// Read the hook file from disk once to give CLI the same fast path as the TUI.
 	if i.hookStatus == "" && pass.HookStatusTool(i.Tool) {
 		if hs := readHookStatusForPass(i.ID); hs != nil && !(pass.IsCodexCompatible(i.Tool) && i.codexHookFromForeignThread(hs)) {
-			i.hookStatus = hs.Status
-			i.hookEvent = hs.Event
-			i.hookLastUpdate = hs.UpdatedAt
-			i.hookSessionID = hs.SessionID
+			i.adoptColdHookFieldsLocked(hs)
 			// #1846: a disk-read hook sample is activity evidence too.
 			// Flushed by this function's persistLastActivity defer.
 			i.noteAgentActivityLocked(hs.UpdatedAt)
@@ -3813,4 +3811,14 @@ func (i *Instance) ClearAcknowledgedAt() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.acknowledgedAt = time.Time{}
+}
+
+// adoptColdHookFieldsLocked copies a hook file read from disk (the CLI's cold
+// load, which has no StatusFileWatcher) into the instance's hook fields.
+func (i *Instance) adoptColdHookFieldsLocked(hs *HookStatus) {
+	i.hookStatus = hs.Status
+	i.hookEvent = hs.Event
+	i.hookLastUpdate = hs.UpdatedAt
+	i.hookSessionID = hs.SessionID
+	i.hookCwd = hs.Cwd
 }

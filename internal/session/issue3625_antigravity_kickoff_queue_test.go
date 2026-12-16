@@ -323,3 +323,25 @@ func TestIssue3625_ParentInboxGetsNotTypedRecord(t *testing.T) {
 		t.Fatal("a session with no parent got a record")
 	}
 }
+
+// Review nit (#3631): a failed first run read must fail closed. Even if a
+// later read succeeds, the kickoff is not queued for a run it was not
+// proven to have waited on.
+func TestIssue3625_FirstRunReadFailureFailsClosed(t *testing.T) {
+	inst, _, queued, notified := issue3625Setup(t, "antigravity", &send.AntigravityMenuError{Menu: send.AntigravityMenuWorkspaceTrust})
+	calls := 0
+	kickoffRunToken = func(*Instance) (string, error) {
+		calls++
+		if calls == 1 {
+			return "", fmt.Errorf("tmux: server busy")
+		}
+		return issue3625Run, nil
+	}
+	err := inst.sendKickoffWhenReady(issue3625Kickoff)
+	if err == nil || !strings.Contains(err.Error(), "not sent") {
+		t.Fatalf("err = %v, want a failed start saying the message was not sent", err)
+	}
+	if len(*queued) != 0 || len(*notified) != 0 || inst.KickoffQueued() != nil {
+		t.Fatalf("queued=%q notified=%d; a kickoff must not be queued for an unknown run", *queued, len(*notified))
+	}
+}

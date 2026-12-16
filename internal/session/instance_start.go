@@ -224,10 +224,11 @@ func (i *Instance) sendWhenReady(message string, kickoff bool) error {
 	i.kickoffQueued = nil
 	queueable := kickoff && IsAntigravityCompatible(i.Tool)
 	var runToken string
+	var runErr error
 	if queueable {
 		// The run this kickoff belongs to, read before the wait: a queued
 		// kickoff is typed only into this run (issue #3625).
-		runToken, _ = kickoffRunToken(i)
+		runToken, runErr = kickoffRunToken(i)
 	}
 	if err := agentReadyWait(i.tmuxSession, i.Tool, send.DefaultAgentReadyTimeout, send.PromptGates{
 		ClaudeComposer:      IsClaudeCompatible(i.Tool),
@@ -238,6 +239,11 @@ func (i *Instance) sendWhenReady(message string, kickoff bool) error {
 		RefuseOpenMenu: queueable,
 	}); err != nil {
 		if queueable {
+			if runErr != nil && !errors.Is(err, send.ErrPaneExited) {
+				// The run this kickoff waited on is unknown: never queue it
+				// for whatever run exists later.
+				return fmt.Errorf("waiting for agent to be ready: %w; the -m message was not sent: cannot identify the session's run to queue it for: %v", err, runErr)
+			}
 			return i.queueAntigravityKickoff(message, runToken, err)
 		}
 		return fmt.Errorf("waiting for agent to be ready: %w", err)
