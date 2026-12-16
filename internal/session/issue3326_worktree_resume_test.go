@@ -616,3 +616,71 @@ func TestIssue3326_DottedConfigDirNamesRemovedWorktree(t *testing.T) {
 		t.Fatalf("the dotted config dir must not make a regular transcript unreadable, got %q", cmd)
 	}
 }
+
+func TestIssue3326_LinkedClaudeWithoutWorktrees(t *testing.T) {
+	for _, kind := range []string{"shared", "dangling"} {
+		t.Run(kind, func(t *testing.T) {
+			repo, projects := setupIssue3326Repo(t)
+			target := t.TempDir()
+			if kind == "dangling" {
+				target = filepath.Join(target, "missing")
+			}
+			if err := os.Symlink(target, filepath.Join(repo, ".claude")); err != nil {
+				t.Fatal(err)
+			}
+			if cmd := newIssue3326Instance(repo).buildClaudeResumeCommand(); strings.Contains(cmd, "agent-deck:") {
+				t.Errorf("fresh start printed a notice: %q", cmd)
+			}
+
+			key := filepath.Join(projects, ConvertToClaudeDirName(repo))
+			if err := os.MkdirAll(key, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			body := `{"type":"user","sessionId":"` + issue3326ID + `"}` + "\n"
+			if err := os.WriteFile(filepath.Join(key, issue3326ID+".jsonl"), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
+			if !strings.Contains(cmd, "--resume "+issue3326ID) || strings.Contains(cmd, "agent-deck:") {
+				t.Errorf("want quiet resume, got %q", cmd)
+			}
+
+			moveIntoWorktree(t, repo, projects, "gone", "orphaned", false)
+			got := newIssue3326Instance(repo).locateMovedClaudeConversation(issue3326ID)
+			if got.Dir != "" || !strings.Contains(got.Notice, "no longer exists") {
+				t.Errorf("missing orphan notice, got %+v", got)
+			}
+		})
+	}
+}
+
+func TestIssue3326_OutsideParentWithWorktrees(t *testing.T) {
+	repo, _ := setupIssue3326Repo(t)
+	shared := t.TempDir()
+	if err := os.Mkdir(filepath.Join(shared, "worktrees"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, filepath.Join(repo, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	got := newIssue3326Instance(repo).locateMovedClaudeConversation(issue3326ID)
+	if got.Dir != "" || !strings.Contains(got.Notice, "resolves outside") {
+		t.Fatalf("expected a refusal for existing worktrees, got %+v", got)
+	}
+}
+
+func TestIssue3326_WorktreeParentInsideSession(t *testing.T) {
+	repo, projects := setupIssue3326Repo(t)
+	local := filepath.Join(repo, "local")
+	if err := os.Mkdir(local, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(local, filepath.Join(repo, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	wt := moveIntoWorktree(t, repo, projects, "topic", "hello", true)
+	got := newIssue3326Instance(repo).locateMovedClaudeConversation(issue3326ID)
+	if got.Dir != wt || got.Notice != "" {
+		t.Fatalf("expected local worktree %q, got %+v", wt, got)
+	}
+}

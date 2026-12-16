@@ -1,6 +1,7 @@
 package atomicfile_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -405,5 +406,77 @@ func TestWriteFileWithin_RefusesDanglingDirLink(t *testing.T) {
 		if _, err := os.Lstat(dest); !os.IsNotExist(err) {
 			t.Errorf("%s: created %s (err %v)", name, dest, err)
 		}
+	}
+}
+
+func TestWriteFileWithin_RequiresLocalName(t *testing.T) {
+	root := t.TempDir()
+	for _, path := range []string{root, filepath.Join(t.TempDir(), "other")} {
+		if err := atomicfile.CheckWithin(root, path); err == nil {
+			t.Errorf("accepted a path that is not a child of the root: %q", path)
+		}
+	}
+	// A pair of dots inside a name is ordinary filename data.
+	dir := filepath.Join(root, "v1..v2")
+	if err := os.Symlink(filepath.Join(root, "missing"), dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicfile.CheckWithin(root, filepath.Join(dir, "config")); err == nil {
+		t.Fatal("accepted a dangling directory link")
+	}
+}
+
+func TestWriteFileWithin_AbsoluteDirectoryLink(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "dir")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicfile.WriteFileWithin(root, filepath.Join(link, "sub", "config"), []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "sub", "config")); err != nil || string(got) != "new" {
+		t.Fatalf("local target holds %q, %v", got, err)
+	}
+}
+
+func TestOrdinaryWrites_ParentPermissionsAndLinks(t *testing.T) {
+	for name, write := range map[string]func(string, []byte) error{
+		"WriteFile":        func(p string, data []byte) error { return atomicfile.WriteFile(p, data, 0o600) },
+		"WriteFileDurable": func(p string, data []byte) error { return atomicfile.WriteFileDurable(p, data, 0o600) },
+		"WritePrivate":     atomicfile.WritePrivate,
+		"ReplacePrivate":   atomicfile.ReplacePrivate,
+	} {
+		t.Run(name+"/write-and-search", func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0o300); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+			path := filepath.Join(dir, "config")
+			if err := write(path, []byte("value")); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != "value" {
+				t.Fatalf("read back %q, %v", got, err)
+			}
+		})
+		t.Run(name+"/dangling-parent", func(t *testing.T) {
+			dir := t.TempDir()
+			link := filepath.Join(dir, "link")
+			if err := os.Symlink("missing", link); err != nil {
+				t.Fatal(err)
+			}
+			if err := write(filepath.Join(link, "sub", "config"), []byte("value")); !errors.Is(err, os.ErrExist) {
+				t.Errorf("want existing link error, got %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, "missing")); !os.IsNotExist(err) {
+				t.Fatalf("created dangling link target, stat error %v", err)
+			}
+		})
 	}
 }
