@@ -230,6 +230,20 @@ func TestIssue3621AntigravityStopSentinelBecomesDoneRecord(t *testing.T) {
 	}
 }
 
+// #3621: a quoted line in the reply just before the sentinel does not hide
+// it (agy echoes prompts with the same ">" marker).
+func TestIssue3621AntigravitySentinelAfterQuotedLine(t *testing.T) {
+	issue3621FakeTmux(t, "  > Q\n\n  Summary of the doc:\n  > quoted doc line\n\n  ===AGENTDECK_DONE=== status=fail summary=doc missing\n\n"+
+		agyRule+"> \n"+agyRule+"  ? for shortcuts\n")
+	d, byID, parentID, childID := issue3621Daemon(t, "_test-3621-agy-quote")
+	d.emitDoneSignals("_test-3621-agy-quote", byID, map[string]*HookStatus{childID: {Status: "waiting", Event: "Stop", UpdatedAt: time.Now()}})
+	d.notifier.Flush()
+	got := readInboxLines(t, parentID)
+	if len(got) != 1 || got[0].DoneStatus != "fail" || got[0].DoneSummary != "doc missing" {
+		t.Fatalf("inbox = %+v, want one fail record %q", got, "doc missing")
+	}
+}
+
 // #3621 negatives: a sentinel in the operator's prompt, a turn still running,
 // or a non-Stop event never produce a done record.
 func TestIssue3621AntigravityNoDoneWithoutOwnSentinel(t *testing.T) {
@@ -239,6 +253,10 @@ func TestIssue3621AntigravityNoDoneWithoutOwnSentinel(t *testing.T) {
 		{"sentinel only in the prompt", agyPromptQuotesSentinelPane, "Stop"},
 		{"turn still running", strings.Replace(agyFinishedPane, "? for shortcuts", "esc to cancel", 1), "Stop"},
 		{"session start, not a turn end", agyFinishedPane, "SessionStart"},
+		{"sentinel in a later paragraph of the prompt", "  > Do the task.\n\n  ===AGENTDECK_DONE=== status=ok summary=from prompt\n\n  Still working, not done.\n\n" + agyRule + "> \n" + agyRule + "  ? for shortcuts\n", "Stop"},
+		{"prompt is the last row, no reply yet", "  > Do the task and print\n  ===AGENTDECK_DONE=== status=ok summary=from prompt\n\n" + agyRule + "> \n" + agyRule + "  ? for shortcuts\n", "Stop"},
+		{"sentinel inside an unclosed code fence", "  > Show the format\n\n  ```\n  ===AGENTDECK_DONE=== status=ok summary=example\n\n" + agyRule + "> \n" + agyRule + "  ? for shortcuts\n", "Stop"},
+		{"sentinel not the last row", "  > Task\n\n  ===AGENTDECK_DONE=== status=ok summary=early\n  but then more work followed\n\n" + agyRule + "> \n" + agyRule + "  ? for shortcuts\n", "Stop"},
 	}
 	for n, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
