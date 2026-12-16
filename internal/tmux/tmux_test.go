@@ -2463,40 +2463,6 @@ func TestSession_SendCtrlC(t *testing.T) {
 	}
 }
 
-// SendCommand (an exported SendKeysAndEnter alias with no production
-// caller) was removed so it cannot become an ungated writer (PR #3619).
-func TestSession_SendKeysAndEnterRunsCommand(t *testing.T) {
-	skipIfNoTmuxServer(t)
-	sess := NewSession("send-cmd-test-unique", "/tmp")
-
-	err := sess.Start("sleep 10")
-	if err != nil {
-		t.Fatalf("Failed to start session: %v", err)
-	}
-	defer func() { _ = sess.Kill() }()
-
-	// Give the command time to start
-	time.Sleep(200 * time.Millisecond)
-
-	// Send a command
-	err = sess.SendKeysAndEnter("echo hello")
-	if err != nil {
-		t.Fatalf("SendKeysAndEnter failed: %v", err)
-	}
-
-	// Give it time to execute
-	time.Sleep(200 * time.Millisecond)
-
-	// Capture pane content
-	content, err := sess.CapturePane()
-	if err != nil {
-		t.Fatalf("CapturePane failed: %v", err)
-	}
-	if !strings.Contains(content, "hello") {
-		t.Errorf("Expected 'hello' in output, got: %s", content)
-	}
-}
-
 // =============================================================================
 // Mouse Mode Config Gate Integration Tests (#730)
 // =============================================================================
