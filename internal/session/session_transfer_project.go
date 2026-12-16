@@ -57,7 +57,11 @@ func validateTransferDestinationProject(path string) error {
 	// not currently configured. Check both spellings for symlink aliases.
 	for _, pair := range [][2]string{{home, filepath.Clean(path)}, {resolveProbeTarget(home), resolveProbeTarget(path)}} {
 		rel, err := filepath.Rel(pair[0], pair[1])
-		if err == nil && strings.HasPrefix(rel, ".claude") {
+		if err != nil {
+			continue
+		}
+		first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+		if first == ".claude" || strings.HasPrefix(first, ".claude-") {
 			return fmt.Errorf("project path %q is inside a destination data directory", path)
 		}
 	}

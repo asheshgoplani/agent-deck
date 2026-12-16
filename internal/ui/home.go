@@ -703,6 +703,8 @@ type Home struct {
 	mcpLoadingSessions   map[string]time.Time        // sessionID -> MCP reload time
 	movingSessions       map[string]struct{}         // cross-host move intent key -> in flight
 	sessionMoveWG        sync.WaitGroup              // joins in-flight cross-host move commands on shutdown
+	sessionMoveClosed    bool                        // shutdown closed move admission; rejects late probes/results
+	deferredMovePrompts  []deferredMovePrompt        // prompts queued because another confirmation was open
 	forkingSessions      map[string]time.Time        // sessionID -> fork start time (fork in progress)
 	setupRunningSessions map[string]time.Time        // sessionID -> setup script start time
 	creatingSessions     map[string]*CreatingSession // tempID -> placeholder for worktree creation in progress
@@ -7846,6 +7848,9 @@ func (h *Home) performQuit(shutdownPool bool) tea.Cmd {
 // performFinalShutdown performs the actual cleanup logic before exiting
 // This is called via quitMsg after the splash screen has had time to render
 func (h *Home) performFinalShutdown(shutdownPool bool) tea.Cmd {
+	// Close move admission before waiting: a probe result arriving during the
+	// shutdown wait must not register a new transfer after the join.
+	h.sessionMoveClosed = true
 	// Deletes still on the undo stack can no longer be undone once the TUI
 	// exits: take them here, on the Update goroutine, and sweep them below.
 	finalDeletes := undoEntryIDs(h.takeUndoStack())

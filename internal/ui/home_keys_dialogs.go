@@ -444,8 +444,17 @@ func persistClaudeDialogDefaults(opts *session.ClaudeOptions, args []string) {
 	_ = session.SaveUserConfig(cfg)
 }
 
-// handleConfirmDialogKey handles keys when confirmation dialog is visible
+// handleConfirmDialogKey handles keys when confirmation dialog is visible and
+// presents any deferred move prompt once the dialog closes.
 func (h *Home) handleConfirmDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	model, cmd := h.handleConfirmDialogKeyInner(msg)
+	if !h.confirmDialog.IsVisible() && !h.isQuitting {
+		h.flushDeferredMovePrompts()
+	}
+	return model, cmd
+}
+
+func (h *Home) handleConfirmDialogKeyInner(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Let the dialog handle arrow/tab navigation first.
 	h.confirmDialog.Update(msg)
 

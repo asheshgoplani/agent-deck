@@ -207,7 +207,9 @@ func (m sessionMoveIntent) key() string {
 	if m.direction == moveSessionFromRemote {
 		return "from:" + m.remoteName + ":" + m.remoteSessionID
 	}
-	return "to:" + m.remoteName + ":" + m.localSessionID
+	// Local moves are keyed by the source only: two moves of the same local
+	// session to different remotes must not run concurrently.
+	return "local:" + m.localSessionID
 }
 
 func (m sessionMoveIntent) same(other sessionMoveIntent) bool {
@@ -228,6 +230,15 @@ type sessionMoveResultMsg struct {
 	result        *session.SessionTransferResult
 	err           error
 	notRegistered bool
+}
+
+// deferredMovePrompt is a busy confirmation or move warning that arrived while
+// another confirmation was open; it is presented after that dialog closes.
+type deferredMovePrompt struct {
+	kind    string // "busy" or "notice"
+	intent  sessionMoveIntent
+	info    session.SessionTransferInfo
+	message string
 }
 
 // remoteGroupResultMsg reports the outcome of an SSH-routed "create group"

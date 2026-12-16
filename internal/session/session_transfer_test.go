@@ -112,7 +112,11 @@ case "$*" in
   *) exit 2 ;;
 esac
 `
-	t.Setenv("TRANSFER_PROJECT", project)
+	canonicalProject, err := filepath.EvalSymlinks(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRANSFER_PROJECT", canonicalProject)
 	if err := os.WriteFile(script, []byte(shim), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -635,18 +639,23 @@ func TestMoveRemoteSessionToLocalImportsAndDeletesRemoteSource(t *testing.T) {
 		},
 	}
 	var calls []string
+	var cleanupCall string
+	committedBeforeCleanup := false
+	bundle.SourceGeneration = 7
 	runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
 	runner.runFn = func(_ context.Context, args ...string) ([]byte, error) {
 		calls = append(calls, strings.Join(args, " "))
 		switch {
 		case len(args) >= 2 && args[0] == "session" && args[1] == "transfer-info":
 			return []byte(`{"id":"remote-move-1000","title":"bring me home","tool":"shell","status":"idle","project_path":"` + project + `","group_path":"personal","running":false,"busy":false}`), nil
-		case len(args) >= 3 && args[0] == "session" && args[1] == "remove":
+		case len(args) >= 3 && args[0] == "session" && args[1] == "transfer-cleanup":
 			row, err := storage.GetDB().LoadInstanceByID(remoteID)
 			if err != nil || row == nil || ReadTransferIDFromToolData(row.ToolData) != bundle.TransferID {
 				t.Fatalf("local transfer %q was not committed before remote removal: %v, %v", bundle.TransferID, row, err)
 			}
-			return []byte(`{"success":true}`), nil
+			committedBeforeCleanup = true
+			cleanupCall = strings.Join(args, " ")
+			return []byte(`{"success":true,"removed":true}`), nil
 		default:
 			return nil, errors.New("unexpected command " + strings.Join(args, " "))
 		}
@@ -687,9 +696,12 @@ func TestMoveRemoteSessionToLocalImportsAndDeletesRemoteSource(t *testing.T) {
 	if row.Title != "bring me home" || row.GroupPath != "personal" || row.ProjectPath != project {
 		t.Fatalf("local row = %+v", row)
 	}
+	if !committedBeforeCleanup {
+		t.Fatal("local destination row was not committed before remote cleanup")
+	}
 	sawRemove := false
 	for _, call := range calls {
-		if strings.Contains(call, "session remove remote-move-1000") {
+		if strings.Contains(call, "session transfer-cleanup remote-move-1000") {
 			sawRemove = true
 		}
 		if strings.Contains(call, "--force") {
@@ -697,7 +709,13 @@ func TestMoveRemoteSessionToLocalImportsAndDeletesRemoteSource(t *testing.T) {
 		}
 	}
 	if !sawRemove {
-		t.Fatalf("remote calls = %v, want non-force source removal", calls)
+		t.Fatalf("remote calls = %v, want transfer-specific source cleanup", calls)
+	}
+	if !result.SourceRemoved {
+		t.Fatal("successful cleanup did not mark the remote source removed")
+	}
+	if !strings.Contains(cleanupCall, "transfer-cleanup remote-move-1000 "+bundle.TransferID+" 7") {
+		t.Fatalf("cleanup call = %q, want transfer id and source generation", cleanupCall)
 	}
 }
 

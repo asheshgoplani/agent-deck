@@ -118,6 +118,8 @@ func handleSession(profile string, args []string) {
 		handleSessionTransferImport(profile, args[1:])
 	case "transfer-status":
 		handleSessionTransferStatus(profile, args[1:])
+	case "transfer-cleanup":
+		handleSessionTransferCleanup(profile, args[1:])
 	case "image-upload":
 		handleSessionImageUpload(profile, args[1:])
 	case "send":
@@ -202,6 +204,7 @@ func printSessionHelp() {
 	fmt.Println("  transfer-export <id>    Export a session bundle for moving between hosts (--json required)")
 	fmt.Println("  transfer-import         Import a session bundle from stdin")
 	fmt.Println("  transfer-status <tid> <id>  Report whether a transfer committed its destination row")
+	fmt.Println("  transfer-cleanup <id> <tid> <gen>  Remove a transferred remote source only if unchanged")
 	fmt.Println("  send <id> <message>     Send a message to a running session (--queue: never silently lost, see send-status; --image <path>)")
 	fmt.Println("  ref <source> <target>   Type a short reference to <source> into <target>'s composer, not sent (--print: only print it)")
 	fmt.Println("  image-upload <id>       Stage an attachment from stdin (--name <uuid>.png --json; max 20 MiB)")

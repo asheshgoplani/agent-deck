@@ -560,11 +560,15 @@ func (r *SSHRunner) execSSH(ctx context.Context, args []string, stdin []byte, re
 		if stdin != nil {
 			cmd.Stdin = bytes.NewReader(stdin)
 		}
-		stderr := &sshStderrCapture{refused: refused}
+		stderrLimit := int64(64 << 10)
+		if outputLimit < stderrLimit {
+			stderrLimit = outputLimit
+		}
+		stderr := &sshStderrCapture{refused: refused, limit: stderrLimit, cancel: cancel}
 		cmd.Stdout = &stdout
 		cmd.Stderr = stderr
 		err := runSSHCommand(cmd)
-		if stdout.exceeded {
+		if stdout.exceeded || stderr.exceeded {
 			return stdout.Bytes(), stderr.buf.Bytes(), fmt.Errorf("%w: limit %d bytes", errRemoteOutputTooLarge, outputLimit)
 		}
 		return stdout.Bytes(), stderr.buf.Bytes(), err
@@ -582,18 +586,38 @@ func (r *SSHRunner) execSSH(ctx context.Context, args []string, stdin []byte, re
 }
 
 type sshStderrCapture struct {
-	buf     bytes.Buffer
-	refused chan<- struct{}
-	emitted bool
+	buf      bytes.Buffer
+	limit    int64 // <= 0 means unbounded
+	exceeded bool
+	cancel   context.CancelFunc
+	refused  chan<- struct{}
+	emitted  bool
 }
 
 func (s *sshStderrCapture) Write(p []byte) (int, error) {
-	n, err := s.buf.Write(p)
+	if s.limit > 0 {
+		remaining := s.limit - int64(s.buf.Len())
+		if remaining > 0 {
+			take := p
+			if int64(len(take)) > remaining {
+				take = take[:remaining]
+			}
+			_, _ = s.buf.Write(take)
+		}
+		if remaining <= 0 || int64(len(p)) > remaining {
+			s.exceeded = true
+			if s.cancel != nil {
+				s.cancel()
+			}
+		}
+	} else if n, err := s.buf.Write(p); err != nil {
+		return n, err
+	}
 	if !s.emitted && s.refused != nil && isSSHChannelExhaustion(s.buf.String()) {
 		s.emitted = true
 		s.refused <- struct{}{}
 	}
-	return n, err
+	return len(p), nil
 }
 
 // logSSHStderr records an ssh run's stderr at debug (success) or warn (failure).
@@ -2110,6 +2134,38 @@ func (r *SSHRunner) runWithStdin(ctx context.Context, stdin []byte, args ...stri
 // gets longer than the command timeout); 0 means the 30 s default.
 func (r *SSHRunner) runWithStdinFor(ctx context.Context, timeout time.Duration, stdin []byte, args ...string) ([]byte, error) {
 	return r.runWithStdinForLimit(ctx, timeout, stdin, 0, args...)
+}
+
+// runBoundedNoStdin is a read-only bounded remote command without stdin.
+// Test runners that stub Run (runFn) keep receiving those calls; production
+// uses the bounded one-shot exec path.
+func (r *SSHRunner) runBoundedNoStdin(ctx context.Context, timeout time.Duration, outputLimit int64, args ...string) ([]byte, error) {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	limitOutput := func(out []byte, err error) ([]byte, error) {
+		if err == nil && outputLimit > 0 && int64(len(out)) > outputLimit {
+			return nil, fmt.Errorf("%w: limit %d bytes", errRemoteOutputTooLarge, outputLimit)
+		}
+		return out, err
+	}
+	if r.runFn != nil {
+		return limitOutput(r.runFn(timeoutCtx, args...))
+	}
+	if r.runStdinFn != nil {
+		return limitOutput(r.runStdinFn(timeoutCtx, nil, args...))
+	}
+	if err := ValidateSSHHost(r.Host); err != nil {
+		return nil, err
+	}
+	_ = sshcontrol.Dir()
+	remoteCmd := r.buildRemoteCommand(args...)
+	if remoteVerbReadOnly(args) {
+		remoteCmd = remoteCommandWithDeadline(timeoutCtx, remoteCmd)
+	}
+	return r.runExecLimit(timeoutCtx, remoteCmd, nil, remoteVerbReadOnly(args), outputLimit)
 }
 
 // runWithStdinForLimit is runWithStdinFor with a local stdout byte cap.

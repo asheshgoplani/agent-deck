@@ -220,3 +220,46 @@ func TestSessionMoveFromRemoteRefusesMissingRemote(t *testing.T) {
 		t.Fatalf("error should name the missing remote: stdout=%s stderr=%s", stdout, stderr)
 	}
 }
+
+func TestSessionTransferCleanupCLI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess CLI test skipped in short mode")
+	}
+	home := t.TempDir()
+	bootstrapProfile(t, home, "src")
+	id := addInProfile(t, home, "src", "cleanup-cli", filepath.Join(home, "proj"))
+	out, stderr, code := runAgentDeck(t, home,
+		"-p", "src", "session", "transfer-cleanup", id, "transfer-cli-cleanup-1", "0", "--json")
+	if code != 0 {
+		t.Fatalf("transfer-cleanup failed: code=%d stdout=%s stderr=%s", code, out, stderr)
+	}
+	var result session.SessionTransferCleanupResult
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("parse transfer-cleanup: %v\nstdout: %s", err, out)
+	}
+	if !result.Success || !result.Removed {
+		t.Fatalf("cleanup result = %+v", result)
+	}
+	if list := listJSONForProfile(t, home, "src"); strings.Contains(list, id) {
+		t.Fatalf("cleanup left source session:\n%s", list)
+	}
+}
+
+func TestSessionMoveTransferIDFlagValidation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess CLI test skipped in short mode")
+	}
+	home := t.TempDir()
+	bootstrapProfile(t, home, "src")
+	id := addInProfile(t, home, "src", "transfer-id-cli", filepath.Join(home, "proj"))
+	stdout, stderr, code := runAgentDeck(t, home,
+		"-p", "src", "session", "move", id, "--to-remote", "ghost", "--transfer-id", "bad")
+	if code == 0 || !strings.Contains(strings.ToLower(stdout+stderr), "invalid transfer id") {
+		t.Fatalf("invalid --transfer-id: code=%d stdout=%s stderr=%s", code, stdout, stderr)
+	}
+	stdout, stderr, code = runAgentDeck(t, home,
+		"-p", "src", "session", "move", id, "--transfer-id", "transfer-cli-valid-1")
+	if code == 0 || !strings.Contains(strings.ToLower(stdout+stderr), "only valid with") {
+		t.Fatalf("--transfer-id without remote: code=%d stdout=%s stderr=%s", code, stdout, stderr)
+	}
+}

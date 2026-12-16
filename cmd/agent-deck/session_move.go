@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -28,12 +29,13 @@ func handleSessionMove(profile string, args []string) {
 	toRemote := fs.String("to-remote", "", "Move a local session to the registered remote deck <name>")
 	fromRemote := fs.String("from-remote", "", "Move a session from the registered remote deck <name> to this machine")
 	force := fs.Bool("force", false, "With --to-profile: migrate running sessions (tmux process keeps running); with --to-remote/--from-remote: cancel an active turn or shell command before moving")
+	transferID := fs.String("transfer-id", "", "With --to-remote/--from-remote: reuse a transfer id from an unresolved move to reconcile its destination row")
 
 	fs.Usage = func() {
 		fmt.Println("Usage: agent-deck session move <id|title> <new-path> [options]")
 		fmt.Println("       agent-deck session move <id|title> --to-profile <name> [--force]")
-		fmt.Println("       agent-deck session move <id|title> --to-remote <name> [--force]")
-		fmt.Println("       agent-deck session move <id|title> --from-remote <name> [--force]")
+		fmt.Println("       agent-deck session move <id|title> --to-remote <name> [--force] [--transfer-id <id>]")
+		fmt.Println("       agent-deck session move <id|title> --from-remote <name> [--force] [--transfer-id <id>]")
 		fmt.Println()
 		fmt.Println("Move a session to a new project path (default form), migrating its Claude")
 		fmt.Println("conversation history from ~/.claude/projects/<old>/ to <new>/.")
@@ -98,12 +100,24 @@ func handleSessionMove(profile string, args []string) {
 			fs.Usage()
 			exitCLI(1)
 		}
+		requestedTransferID := strings.TrimSpace(*transferID)
+		if requestedTransferID != "" {
+			if err := session.ValidateSessionTransferID(requestedTransferID); err != nil {
+				out.Error(err.Error(), ErrCodeInvalidOperation)
+				exitCLI(1)
+			}
+		}
 		if *toRemote != "" {
-			handleSessionMoveToRemote(profile, *toRemote, fs.Arg(0), *force, out)
+			handleSessionMoveToRemote(profile, *toRemote, fs.Arg(0), *force, requestedTransferID, out)
 		} else {
-			handleSessionMoveFromRemote(profile, *fromRemote, fs.Arg(0), *force, out)
+			handleSessionMoveFromRemote(profile, *fromRemote, fs.Arg(0), *force, requestedTransferID, out)
 		}
 		return
+	}
+	if strings.TrimSpace(*transferID) != "" {
+		out.Error("--transfer-id is only valid with --to-remote or --from-remote", ErrCodeInvalidOperation)
+		fs.Usage()
+		exitCLI(1)
 	}
 
 	// Cross-profile migration mode (issue #928): different argument shape and
@@ -291,7 +305,7 @@ func transferMoveError(out *CLIOutput, err error) {
 }
 
 // handleSessionMoveToRemote implements `session move <id|title> --to-remote <name>`.
-func handleSessionMoveToRemote(profile, remoteName, identifier string, force bool, out *CLIOutput) {
+func handleSessionMoveToRemote(profile, remoteName, identifier string, force bool, transferID string, out *CLIOutput) {
 	instances, releaseStore, err := openSessionInstances(profile)
 	if err != nil {
 		out.Error(err.Error(), ErrCodeNotFound)
@@ -307,7 +321,7 @@ func handleSessionMoveToRemote(profile, remoteName, identifier string, force boo
 		exitCLI(1)
 		return
 	}
-	result, err := session.MoveLocalSessionToRemote(context.Background(), profile, remoteName, inst.ID, session.SessionTransferOptions{CancelBusy: force})
+	result, err := session.MoveLocalSessionToRemote(context.Background(), profile, remoteName, inst.ID, session.SessionTransferOptions{CancelBusy: force, TransferID: transferID})
 	if err != nil {
 		transferMoveError(out, err)
 		return
@@ -319,7 +333,7 @@ func handleSessionMoveToRemote(profile, remoteName, identifier string, force boo
 }
 
 // handleSessionMoveFromRemote implements `session move <id|title> --from-remote <name>`.
-func handleSessionMoveFromRemote(profile, remoteName, identifier string, force bool, out *CLIOutput) {
+func handleSessionMoveFromRemote(profile, remoteName, identifier string, force bool, transferID string, out *CLIOutput) {
 	rc, exists, loadErr := resolveRemoteConfig(remoteName)
 	if loadErr != nil {
 		out.Error(fmt.Sprintf("load configuration: %v", loadErr), ErrCodeInvalidOperation)
@@ -339,7 +353,7 @@ func handleSessionMoveFromRemote(profile, remoteName, identifier string, force b
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
-	result, err := session.MoveRemoteSessionToLocal(context.Background(), profile, remoteName, remoteInfo.ID, session.SessionTransferOptions{CancelBusy: force})
+	result, err := session.MoveRemoteSessionToLocal(context.Background(), profile, remoteName, remoteInfo.ID, session.SessionTransferOptions{CancelBusy: force, TransferID: transferID})
 	if err != nil {
 		transferMoveError(out, err)
 		return
@@ -362,6 +376,7 @@ func transferResultJSON(result *session.SessionTransferResult) map[string]interf
 		"started":          result.Started,
 		"was_running":      result.WasRunning,
 		"artifacts":        result.Artifacts,
+		"source_removed":   result.SourceRemoved,
 		"warnings":         result.Warnings,
 	}
 	return data

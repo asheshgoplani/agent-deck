@@ -1108,6 +1108,10 @@ var ErrInsertNotPersistent = errors.New("insert not persistent: row dropped by c
 // InsertSessionAndVerify inserts one new snapshot and verifies its presence.
 // The insert and optional groups commit together. Missing rows are reported to
 // the caller; retrying an UPSERT here would undo another writer's deletion.
+var insertSessionVerifyExists = func(s *Storage, id string) (bool, error) {
+	return s.InstanceExists(id)
+}
+
 func (s *Storage) InsertSessionAndVerify(newInstance *Instance, groupTree *GroupTree) error {
 	if newInstance == nil {
 		return fmt.Errorf("nil instance")
@@ -1121,7 +1125,7 @@ func (s *Storage) InsertSessionAndVerify(newInstance *Instance, groupTree *Group
 	// committed liveness observation instead of aborting. The instance the
 	// launch goes on to report must describe that merged row.
 	adoptCommittedLiveness(newInstance, rows[0])
-	exists, err := s.InstanceExists(newInstance.ID)
+	exists, err := insertSessionVerifyExists(s, newInstance.ID)
 	if err != nil {
 		return fmt.Errorf("verify insert of %s: %w", newInstance.ID, err)
 	}

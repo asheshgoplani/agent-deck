@@ -68,6 +68,7 @@ The destination is preflighted before the source is stopped: it must be reachabl
 The destination rebuilds the command from its own tool allow-list and local config, drops conductor/parent/channel/plugin/routing fields, and installs conversation files in locally resolved tool directories without overwriting existing files. Moves are idempotent by transfer id, so an ambiguous SSH response is checked before the source row is removed. Remote cleanup refuses a session that restarted in the meantime.
 
 The project path must already exist as a directory on the destination host, outside Agent Deck and harness data directories. Both hosts need an agent-deck that supports the move; update an older remote with `agent-deck remote update <name>`. If the move fails after stopping the source, the source row stays on its original host as stopped so you can retry or restart it.
+The project path must already exist as a directory on the destination host, outside Agent Deck and harness data directories. Both hosts need an agent-deck that supports the move; update an older remote with `agent-deck remote update <name>`. If the move fails after stopping the source, the source row stays on its original host as stopped so you can retry or restart it. When an SSH failure leaves the outcome unknown, the error prints the transfer id; rerun the same move with `--transfer-id <id>` to reconcile the destination row before source cleanup. Remote cleanup removes the source only if it is still the same stopped source generation, so a source that restarted in the meantime is retained.
 
 The same operations are available from the CLI:
 
@@ -75,6 +76,7 @@ The same operations are available from the CLI:
 agent-deck session move my-session --to-remote lab
 agent-deck session move my-session --from-remote lab
 agent-deck session move my-session --from-remote lab --force  # also confirms cancelling a busy turn/shell command
+agent-deck session move my-session --to-remote lab --transfer-id transfer-...  # reconcile an unknown outcome
 ```
 
 ## Web Mode
