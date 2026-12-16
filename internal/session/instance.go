@@ -158,6 +158,9 @@ type Instance struct {
 	// forked or was created before the field existed.
 	ForkedFrom string `json:"forked_from,omitempty"`
 
+	// TransferID is the idempotency key recorded when this row arrived through
+	// a cross-host move. Empty for ordinary local sessions.
+	TransferID string `json:"-"`
 	// ConductorName is the stable conductor key ([conductors.<name>],
 	// meta.json), stamped by `conductor setup` and persisted in the tool_data
 	// extras zone. The title is display-only and may be decorated or renamed.

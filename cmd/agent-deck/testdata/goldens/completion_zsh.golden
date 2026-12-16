@@ -90,7 +90,7 @@ _agent_deck() {
         ;;
     session)
         if (( CURRENT == start + 1 )); then
-            subs=(start stop remove cleanup prune archive unarchive restart revive fork handoff attach focus show viewers current primer set-parent unset-parent update set-transition-notify set-title-lock set switch-account switch-settle move transfer-info transfer-export transfer-import send ref approve send-keys command commands output children search)
+            subs=(start stop remove cleanup prune archive unarchive restart revive fork handoff attach focus show viewers current primer set-parent unset-parent update set-transition-notify set-title-lock set switch-account switch-settle move transfer-info transfer-preflight transfer-export transfer-import transfer-status send ref approve send-keys command commands output children search)
             compadd -a subs
             return
         fi
@@ -437,6 +437,8 @@ _agent_deck() {
     session:switch-settle:0) kind=sessions ;;
     session:transfer-export:0) kind=sessions ;;
     session:transfer-info:0) kind=sessions ;;
+    session:transfer-status:0) kind=sessions ;;
+    session:transfer-status:1) kind=sessions ;;
     session:unarchive:0) kind=sessions ;;
     session:unset-parent:0) kind=sessions ;;
     session:update:0) kind=sessions ;;

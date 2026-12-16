@@ -224,6 +224,8 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`session transfer-export`](#agent-deck-session-transfer-export)
   - [`session transfer-import`](#agent-deck-session-transfer-import)
   - [`session transfer-info`](#agent-deck-session-transfer-info)
+  - [`session transfer-preflight`](#agent-deck-session-transfer-preflight)
+  - [`session transfer-status`](#agent-deck-session-transfer-status)
   - [`session unarchive`](#agent-deck-session-unarchive)
   - [`session unset-parent`](#agent-deck-session-unset-parent)
   - [`session update`](#agent-deck-session-update)
@@ -4010,8 +4012,10 @@ Commands:
   move <id> --to-remote <name>     Move a local session to a registered remote deck
   move <id> --from-remote <name>   Move a remote session to this machine
   transfer-info <id>      Show whether a session has an active turn or shell command before moving
-  transfer-export <id>    Export a session bundle for moving between hosts
+  transfer-preflight      Check whether this host can receive a move before the source stops
+  transfer-export <id>    Export a session bundle for moving between hosts (--json required)
   transfer-import         Import a session bundle from stdin
+  transfer-status <tid> <id>  Report whether a transfer committed its destination row
   send <id> <message>     Send a message to a running session (--queue: never silently lost, see send-status; --image <path>)
   ref <source> <target>   Type a short reference to <source> into <target>'s composer, not sent (--print: only print it)
   image-upload <id>       Stage an attachment from stdin (--name <uuid>.png --json; max 20 MiB)
@@ -4555,8 +4559,9 @@ preserving all metadata and associated rows (cost_events, watcher_events).
 
 With --to-remote or --from-remote, move the session between this machine and
 a registered remote deck, carrying its metadata and conversation history.
-A session that is mid-turn or running a shell command is refused unless
---force confirms cancelling it before the move.
+The destination session is never started automatically; review it and start it
+manually when ready. A session that is mid-turn or running a shell command is
+refused unless --force confirms cancelling it before the move.
 
 Options:
   -copy
@@ -5406,6 +5411,8 @@ Options:
     	Minimal output
   -stop
     	Stop the source session before exporting it
+  -transfer-id string
+    	Use this transfer id for import idempotency (generated when empty)
 ```
 
 ## agent-deck session transfer-import
@@ -5429,6 +5436,36 @@ Options:
 Usage: agent-deck session transfer-info <id|title> [options]
 
 Report whether a session is running and whether it has an active turn or shell command.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
+## agent-deck session transfer-preflight
+
+```text
+Usage: agent-deck session transfer-preflight --json < preflight.json
+
+Check whether this host can receive a session move before the source is stopped.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
+## agent-deck session transfer-status
+
+```text
+Usage: agent-deck session transfer-status <transfer-id> <session-id> [options]
+
+Report whether a session move committed its destination row.
 
 Options:
   -json

@@ -701,6 +701,8 @@ type Home struct {
 	remoteRestarting     map[string]struct{}         // remote restart operation ID -> in flight
 	remoteForking        map[string]struct{}         // remote fork operation ID -> in flight
 	mcpLoadingSessions   map[string]time.Time        // sessionID -> MCP reload time
+	movingSessions       map[string]struct{}         // cross-host move intent key -> in flight
+	sessionMoveWG        sync.WaitGroup              // joins in-flight cross-host move commands on shutdown
 	forkingSessions      map[string]time.Time        // sessionID -> fork start time (fork in progress)
 	setupRunningSessions map[string]time.Time        // sessionID -> setup script start time
 	creatingSessions     map[string]*CreatingSession // tempID -> placeholder for worktree creation in progress
@@ -6647,15 +6649,22 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// would deref a nil *Instance and panic (#1540).
 			if item.IsCreatingPlaceholder() {
 				h.setError(errSessionStillCreating)
-			} else if item.Type == session.ItemTypeSession {
-				h.groupDialog.ShowMoveWithTargets(h.scopedGroupPaths(), remoteMoveTargets())
+			} else if item.Type == session.ItemTypeSession && item.Session != nil {
+				source := &MoveSource{LocalSessionID: item.Session.ID, Title: item.Session.Title}
+				h.groupDialog.ShowMoveWithTargetsForSource(h.scopedGroupPaths(), remoteMoveTargets(), source)
 			} else if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil {
 				// Remote sessions live in the remote's own state DB, so the
 				// local tree cannot move them. Offer the group paths currently
 				// observed on that remote (the only groups the remote knows
 				// about); the confirmed move is routed over SSH in
 				// GroupDialogMove (see moveRemoteSessionToGroup).
-				h.groupDialog.ShowMoveWithTargets(h.remoteGroupPaths(item.RemoteName), h.localMoveExtras())
+				source := &MoveSource{
+					IsRemote:        true,
+					RemoteName:      item.RemoteName,
+					RemoteSessionID: item.RemoteSession.ID,
+					Title:           item.RemoteSession.Title,
+				}
+				h.groupDialog.ShowMoveWithTargetsForSource(h.remoteGroupPaths(item.RemoteName), h.localMoveExtras(), source)
 			} else {
 				h.explainKeyNeedsSession("move to group")
 			}
@@ -7847,6 +7856,9 @@ func (h *Home) performFinalShutdown(shutdownPool bool) tea.Cmd {
 		if len(finalDeletes) > 0 {
 			runBounded(5*time.Second, func() { finalizeRemovedSessions(h.storage, "delete", finalDeletes) })
 		}
+		// Let any cross-host move finish before shutdown tears down state it
+		// is using. The command itself is bounded by its SSH/transfer timeouts.
+		h.sessionMoveWG.Wait()
 		h.removeHeartbeat()
 		// Stop system stats collector
 		if h.sshCollector != nil {

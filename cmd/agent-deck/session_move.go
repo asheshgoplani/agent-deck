@@ -43,8 +43,9 @@ func handleSessionMove(profile string, args []string) {
 		fmt.Println()
 		fmt.Println("With --to-remote or --from-remote, move the session between this machine and")
 		fmt.Println("a registered remote deck, carrying its metadata and conversation history.")
-		fmt.Println("A session that is mid-turn or running a shell command is refused unless")
-		fmt.Println("--force confirms cancelling it before the move.")
+		fmt.Println("The destination session is never started automatically; review it and start it")
+		fmt.Println("manually when ready. A session that is mid-turn or running a shell command is")
+		fmt.Println("refused unless --force confirms cancelling it before the move.")
 		fmt.Println()
 		fmt.Println("Options:")
 		fs.PrintDefaults()
@@ -351,14 +352,17 @@ func handleSessionMoveFromRemote(profile, remoteName, identifier string, force b
 
 func transferResultJSON(result *session.SessionTransferResult) map[string]interface{} {
 	data := map[string]interface{}{
-		"success":   result.Success,
-		"id":        result.ID,
-		"title":     result.Title,
-		"from":      result.From,
-		"to":        result.To,
-		"started":   result.Started,
-		"artifacts": result.Artifacts,
-		"warnings":  result.Warnings,
+		"success":          result.Success,
+		"id":               result.ID,
+		"title":            result.Title,
+		"transfer_id":      result.TransferID,
+		"already_imported": result.AlreadyImported,
+		"from":             result.From,
+		"to":               result.To,
+		"started":          result.Started,
+		"was_running":      result.WasRunning,
+		"artifacts":        result.Artifacts,
+		"warnings":         result.Warnings,
 	}
 	return data
 }

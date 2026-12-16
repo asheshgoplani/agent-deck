@@ -11,7 +11,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
-const maxTransferImportBytes = 1 << 30
+const maxTransferImportBytes = session.MaxSessionTransferBundleBytes
 
 func transferActivityDescription(info session.SessionTransferInfo) string {
 	if info.Activity == "shell" {
@@ -87,6 +87,7 @@ func handleSessionTransferExport(profile string, args []string) {
 	quietShort := fs.Bool("q", false, "Minimal output (short)")
 	stop := fs.Bool("stop", false, "Stop the source session before exporting it")
 	cancelBusy := fs.Bool("cancel-busy", false, "Confirm cancelling an active turn or shell command before stopping")
+	transferIDFlag := fs.String("transfer-id", "", "Use this transfer id for import idempotency (generated when empty)")
 	fs.Usage = func() {
 		fmt.Println("Usage: agent-deck session transfer-export <id|title> --json [--stop] [--cancel-busy]")
 		fmt.Println()
@@ -103,6 +104,17 @@ func handleSessionTransferExport(profile string, args []string) {
 		exitCLI(1)
 	}
 	out := NewCLIOutput(*jsonOutput, *quiet || *quietShort)
+	if !*jsonOutput {
+		out.Error("session transfer-export requires --json so the bundle is written to stdout", ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	transferID := strings.TrimSpace(*transferIDFlag)
+	if transferID == "" {
+		transferID = session.NewSessionTransferID()
+	} else if err := session.ValidateSessionTransferID(transferID); err != nil {
+		out.Error(err.Error(), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
 	storage, instances, groups, err := loadSessionData(profile)
 	if err != nil {
 		out.Error(err.Error(), ErrCodeNotFound)
@@ -139,14 +151,10 @@ func handleSessionTransferExport(profile string, args []string) {
 			exitCLI(1)
 		}
 	}
-	bundle, err := session.BuildSessionTransferBundle(storage, inst, instances, groups, info.Running)
+	bundle, err := session.BuildSessionTransferBundle(storage, inst, instances, groups, info.Running, transferID)
 	if err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
-	}
-	if !*jsonOutput {
-		out.Success(fmt.Sprintf("Exported session: %s", inst.Title), nil)
-		return
 	}
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetEscapeHTML(false)
@@ -180,7 +188,7 @@ func handleSessionTransferImport(profile string, args []string) {
 		out.Error(fmt.Sprintf("read session transfer bundle: %v", err), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
-	if len(payload) > maxTransferImportBytes {
+	if int64(len(payload)) > maxTransferImportBytes {
 		out.Error("session transfer bundle is too large", ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
@@ -204,5 +212,98 @@ func handleSessionTransferImport(profile string, args []string) {
 		out.Error(message, ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
+	if !*jsonOutput {
+		for _, warning := range result.Warnings {
+			fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
+		}
+	}
 	out.Success(fmt.Sprintf("Imported session: %s", result.Title), result)
+}
+
+// handleSessionTransferPreflight validates whether this host can accept the
+// move described on stdin without installing files or changing state.
+func handleSessionTransferPreflight(profile string, args []string) {
+	fs := flag.NewFlagSet("session transfer-preflight", flag.ContinueOnError)
+	jsonOutput := fs.Bool("json", false, "Output as JSON")
+	quiet := fs.Bool("quiet", false, "Minimal output")
+	quietShort := fs.Bool("q", false, "Minimal output (short)")
+	fs.Usage = func() {
+		fmt.Println("Usage: agent-deck session transfer-preflight --json < preflight.json")
+		fmt.Println()
+		fmt.Println("Check whether this host can receive a session move before the source is stopped.")
+		fmt.Println()
+		fmt.Println("Options:")
+		fs.PrintDefaults()
+	}
+	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
+		exitCLI(1)
+	}
+	out := NewCLIOutput(*jsonOutput, *quiet || *quietShort)
+	payload, err := io.ReadAll(io.LimitReader(os.Stdin, (1<<20)+1))
+	if err != nil {
+		out.Error(fmt.Sprintf("read session transfer preflight: %v", err), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	if len(payload) > 1<<20 {
+		out.Error("session transfer preflight is too large", ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	var preflight session.SessionTransferPreflight
+	if err := json.Unmarshal(payload, &preflight); err != nil {
+		out.Error(fmt.Sprintf("invalid session transfer preflight: %v", err), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	storage, err := session.NewStorageWithProfile(profile)
+	if err != nil {
+		out.Error(fmt.Sprintf("open session storage: %v", err), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	defer storage.Close()
+	result, err := session.PreflightSessionTransferImport(storage, &preflight)
+	if err != nil {
+		out.Error(err.Error(), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	out.Success("Ready to receive moved session", result)
+}
+
+// handleSessionTransferStatus reports whether a transfer id committed the
+// destination session, used to resolve an ambiguous import response.
+func handleSessionTransferStatus(profile string, args []string) {
+	fs := flag.NewFlagSet("session transfer-status", flag.ContinueOnError)
+	jsonOutput := fs.Bool("json", false, "Output as JSON")
+	quiet := fs.Bool("quiet", false, "Minimal output")
+	quietShort := fs.Bool("q", false, "Minimal output (short)")
+	fs.Usage = func() {
+		fmt.Println("Usage: agent-deck session transfer-status <transfer-id> <session-id> [options]")
+		fmt.Println()
+		fmt.Println("Report whether a session move committed its destination row.")
+		fmt.Println()
+		fmt.Println("Options:")
+		fs.PrintDefaults()
+	}
+	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
+		exitCLI(1)
+	}
+	if fs.NArg() != 2 {
+		fs.Usage()
+		exitCLI(1)
+	}
+	out := NewCLIOutput(*jsonOutput, *quiet || *quietShort)
+	storage, err := session.NewStorageWithProfile(profile)
+	if err != nil {
+		out.Error(fmt.Sprintf("open session storage: %v", err), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	defer storage.Close()
+	result, err := session.SessionTransferStatus(storage, fs.Arg(0), fs.Arg(1))
+	if err != nil {
+		out.Error(err.Error(), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	message := fmt.Sprintf("No imported session for transfer %s", fs.Arg(0))
+	if result.Found {
+		message = fmt.Sprintf("Imported session: %s", result.Title)
+	}
+	out.Success(message, result)
 }

@@ -39,6 +39,17 @@ type MoveTarget struct {
 	RemoteName string
 }
 
+// MoveSource captures the row that opened the Shift+M move dialog. The dialog
+// resolves this identity rather than the live cursor, which can move while the
+// modal is open.
+type MoveSource struct {
+	IsRemote        bool
+	LocalSessionID  string
+	RemoteName      string
+	RemoteSessionID string
+	Title           string
+}
+
 // GroupDialog handles group creation, renaming, and moving sessions
 type GroupDialog struct {
 	visible       bool
@@ -52,6 +63,7 @@ type GroupDialog struct {
 	parentName    string       // Display name of parent group (for subgroup creation)
 	groupPaths    []string     // Available target group paths (for move)
 	moveExtras    []MoveTarget // Cross-host move destinations offered after the local group paths
+	moveSource    *MoveSource  // Source session captured when the move menu opened
 	selected      int          // Selected entry index across groupPaths + moveExtras (for move)
 	sessionID     string       // Session ID being renamed (for rename session)
 	validationErr string       // Inline validation error displayed inside the dialog
@@ -313,13 +325,32 @@ func (g *GroupDialog) ShowMove(groupPaths []string) {
 // by cross-host destinations (remote hosts for a local session, or "this
 // machine" for a remote session).
 func (g *GroupDialog) ShowMoveWithTargets(groupPaths []string, extras []MoveTarget) {
+	g.ShowMoveWithTargetsForSource(groupPaths, extras, nil)
+}
+
+// ShowMoveWithTargetsForSource opens the move menu with a captured source row.
+func (g *GroupDialog) ShowMoveWithTargetsForSource(groupPaths []string, extras []MoveTarget, source *MoveSource) {
 	g.visible = true
 	g.mode = GroupDialogMove
 	g.remoteName = "" // not a create; reset any stale remote create context
 	g.validationErr = ""
 	g.groupPaths = groupPaths
 	g.moveExtras = append([]MoveTarget(nil), extras...)
+	g.moveSource = nil
+	if source != nil {
+		cp := *source
+		g.moveSource = &cp
+	}
 	g.selected = 0
+}
+
+// GetMoveSource returns the session captured when the move menu opened, if any.
+func (g *GroupDialog) GetMoveSource() *MoveSource {
+	if g.moveSource == nil {
+		return nil
+	}
+	cp := *g.moveSource
+	return &cp
 }
 
 func (g *GroupDialog) moveTargetCount() int {

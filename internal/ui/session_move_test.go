@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -184,5 +186,119 @@ func TestSessionMoveBusyProbeAsksBeforeCancellingTurn(t *testing.T) {
 	home.dismissConfirmDialog()
 	if home.pendingSessionMove != nil || home.confirmDialog.IsVisible() {
 		t.Fatal("dismissing busy confirmation did not clear pending move")
+	}
+}
+
+func TestShiftMMoveUsesCapturedSourceAfterCursorMoves(t *testing.T) {
+	withTempAgentDeckHome(t, `
+[remotes.lab]
+host = "alice@lab.example"
+agent_deck_path = "/usr/local/bin/agent-deck"
+profile = "work"
+`)
+	home := NewHome()
+	home.width = 120
+	home.height = 40
+	home.initialLoading = false
+	first := &session.Instance{
+		ID: "local-source-a", Title: "source A", ProjectPath: "/tmp/a", GroupPath: "work", Tool: "claude",
+	}
+	second := &session.Instance{
+		ID: "local-source-b", Title: "source B", ProjectPath: "/tmp/b", GroupPath: "work", Tool: "claude",
+	}
+	home.instances = []*session.Instance{first, second}
+	home.flatItems = []session.Item{
+		{Type: session.ItemTypeSession, Session: first},
+		{Type: session.ItemTypeSession, Session: second},
+	}
+	home.cursor = 0
+	if _, _ = home.handleMainKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'M'}}); !home.groupDialog.IsVisible() {
+		t.Fatal("M on a local session did not open the move menu")
+	}
+	source := home.groupDialog.GetMoveSource()
+	if source == nil || source.LocalSessionID != first.ID {
+		t.Fatalf("captured move source = %+v, want %s", source, first.ID)
+	}
+
+	// The cursor now points at B and A disappears before Enter. The move must
+	// refuse rather than silently moving B.
+	home.instances = []*session.Instance{second}
+	home.flatItems = home.flatItems[1:]
+	home.cursor = 0
+	home.groupDialog.selected = len(home.groupDialog.groupPaths)
+	_, cmd := home.handleGroupDialogKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd != nil {
+		t.Fatal("removed captured source still started a move")
+	}
+	if home.err == nil || !strings.Contains(home.err.Error(), "no longer exists") {
+		t.Fatalf("error = %v, want missing captured source refusal", home.err)
+	}
+}
+
+func TestSessionMoveResultPreservesUnrelatedPendingConfirmation(t *testing.T) {
+	withTempAgentDeckHome(t, "")
+	home := NewHome()
+	home.width = 120
+	home.height = 40
+	home.initialLoading = false
+	intentA := sessionMoveIntent{direction: moveSessionToRemote, remoteName: "lab", localSessionID: "move-a", title: "A"}
+	intentB := sessionMoveIntent{direction: moveSessionFromRemote, remoteName: "lab", remoteSessionID: "move-b", title: "B"}
+	home.pendingSessionMove = &intentB
+	_, _ = home.handleSessionMoveResult(sessionMoveResultMsg{intent: intentA, err: errors.New("boom")})
+	if home.pendingSessionMove == nil || !home.pendingSessionMove.same(intentB) {
+		t.Fatalf("unrelated pending confirmation was cleared: %+v", home.pendingSessionMove)
+	}
+}
+
+func TestSessionMoveTracksInFlightStateAndBlocksRestart(t *testing.T) {
+	withTempAgentDeckHome(t, "")
+	home := NewHome()
+	home.width = 120
+	home.height = 40
+	home.initialLoading = false
+	intent := sessionMoveIntent{direction: moveSessionToRemote, remoteName: "missing-remote", localSessionID: "missing-session", title: "missing"}
+	cmd := home.moveSessionCmd(intent, false)
+	if cmd == nil {
+		t.Fatal("moveSessionCmd returned nil")
+	}
+	if len(home.movingSessions) != 1 || !home.sessionActionInFlight() {
+		t.Fatalf("move not tracked as in-flight: %+v", home.movingSessions)
+	}
+	if reason := home.restartBlockReason(); !strings.Contains(reason, "session action") {
+		t.Fatalf("restart reason = %q, want in-flight session action block", reason)
+	}
+	msg, ok := cmd().(sessionMoveResultMsg)
+	if !ok {
+		t.Fatalf("move cmd returned unexpected message %T", msg)
+	}
+	_, _ = home.handleSessionMoveResult(msg)
+	if len(home.movingSessions) != 0 || home.sessionActionInFlight() {
+		t.Fatalf("completed move still tracked as in-flight: %+v", home.movingSessions)
+	}
+}
+
+func TestFinalShutdownWaitsForInFlightSessionMove(t *testing.T) {
+	withTempAgentDeckHome(t, "")
+	home := NewHome()
+	home.width = 120
+	home.height = 40
+	home.initialLoading = false
+	home.sessionMoveWG.Add(1)
+	shutdown := home.performFinalShutdown(false)
+	done := make(chan struct{})
+	go func() {
+		_ = shutdown()
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("shutdown returned while a move command was still in flight")
+	case <-time.After(50 * time.Millisecond):
+	}
+	home.sessionMoveWG.Done()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown did not finish after the in-flight move ended")
 	}
 }

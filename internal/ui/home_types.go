@@ -203,6 +203,20 @@ func (m sessionMoveIntent) toLabel() string {
 	return "local"
 }
 
+func (m sessionMoveIntent) key() string {
+	if m.direction == moveSessionFromRemote {
+		return "from:" + m.remoteName + ":" + m.remoteSessionID
+	}
+	return "to:" + m.remoteName + ":" + m.localSessionID
+}
+
+func (m sessionMoveIntent) same(other sessionMoveIntent) bool {
+	return m.direction == other.direction &&
+		m.remoteName == other.remoteName &&
+		m.localSessionID == other.localSessionID &&
+		m.remoteSessionID == other.remoteSessionID
+}
+
 type sessionMoveProbeMsg struct {
 	intent sessionMoveIntent
 	info   session.SessionTransferInfo
@@ -210,9 +224,10 @@ type sessionMoveProbeMsg struct {
 }
 
 type sessionMoveResultMsg struct {
-	intent sessionMoveIntent
-	result *session.SessionTransferResult
-	err    error
+	intent        sessionMoveIntent
+	result        *session.SessionTransferResult
+	err           error
+	notRegistered bool
 }
 
 // remoteGroupResultMsg reports the outcome of an SSH-routed "create group"

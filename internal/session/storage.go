@@ -107,6 +107,7 @@ type StorageData struct {
 // InstanceData represents the serializable session data
 type InstanceData struct {
 	ID                 string `json:"id"`
+	TransferID         string `json:"transfer_id,omitempty"` // idempotency key for a cross-host move
 	Title              string `json:"title"`
 	ProjectPath        string `json:"project_path"`
 	GroupPath          string `json:"group_path"`
@@ -1513,6 +1514,7 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		}
 		applyDevinSessionID(m, devinSID)
 		applyDevinDetectedAt(m, devinDetectedAt)
+		applyToolDataString(m, "transfer_id", inst.TransferID)
 		// The TUI saves the live pointers the switch worker updates, so read
 		// the successor under its lock (#3639).
 		applyCrossHarnessLineage(m, inst.SupersededByThreadSafe(), inst.Supersedes)
@@ -1939,6 +1941,7 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 		inst := &Instance{
 			storageProfile:               s.profile,
 			ID:                           instData.ID,
+			TransferID:                   instData.TransferID,
 			Title:                        termtext.Clean(instData.Title),
 			ProjectPath:                  projectPath,
 			GroupPath:                    groupPath,
