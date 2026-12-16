@@ -89,6 +89,8 @@ type SessionTransferArtifact struct {
 // SessionTransferPreflight is the metadata a destination validates before the
 // source is stopped: the destination checks its local tool allow-list, project
 // path, transfer-id collision and artifact limits without mutating anything.
+// Native OpenCode exports count as one artifact; their size is checked when
+// the stopped source produces the export.
 type SessionTransferPreflight struct {
 	TransferID       string `json:"transfer_id"`
 	SessionID        string `json:"session_id"`
@@ -99,6 +101,7 @@ type SessionTransferPreflight struct {
 	ArtifactCount    int    `json:"artifact_count,omitempty"`
 	ArtifactBytes    int64  `json:"artifact_bytes,omitempty"`
 	ArtifactMaxBytes int64  `json:"artifact_max_bytes,omitempty"`
+	OpenCodeExport   bool   `json:"opencode_export,omitempty"`
 }
 
 // SessionTransferPreflightResult reports whether the destination can accept
@@ -109,6 +112,7 @@ type SessionTransferPreflightResult struct {
 	MaxArtifacts          int   `json:"max_artifacts"`
 	MaxArtifactBytes      int64 `json:"max_artifact_bytes"`
 	MaxTotalArtifactBytes int64 `json:"max_total_artifact_bytes"`
+	OpenCodeExport        bool  `json:"opencode_export,omitempty"`
 }
 
 // SessionTransferStatusResult answers an import-status query by transfer id
@@ -136,6 +140,7 @@ type SessionTransferInfo struct {
 	ArtifactCount    int    `json:"artifact_count,omitempty"`
 	ArtifactBytes    int64  `json:"artifact_bytes,omitempty"`
 	ArtifactMaxBytes int64  `json:"artifact_max_bytes,omitempty"`
+	OpenCodeExport   bool   `json:"opencode_export,omitempty"`
 }
 
 // SessionTransferOptions controls a cross-host move.
@@ -221,8 +226,24 @@ func ReadTransferIDFromToolData(td json.RawMessage) string {
 }
 
 func validateTransferID(id string) error {
-	if !ValidRemoteSessionID(id) || len(id) < 9 {
+	if !validTransferSessionID(id) || len(id) < 9 {
 		return fmt.Errorf("invalid transfer id %q", id)
+	}
+	return nil
+}
+
+// Transfer IDs are used as path components or positional arguments.
+func validTransferSessionID(id string) bool {
+	return ValidRemoteSessionID(id) && openCodeSessionIDPattern.MatchString(id)
+}
+
+func validateTransferTitle(raw string) error {
+	title := strings.TrimSpace(termtext.CleanField(raw))
+	if title == "" {
+		return fmt.Errorf("empty title")
+	}
+	if ConductorNameFromTitle(title) != "" {
+		return fmt.Errorf("conductor titles cannot be transferred")
 	}
 	return nil
 }
@@ -243,6 +264,7 @@ func ProbeTransferInfo(inst *Instance) SessionTransferInfo {
 	info.ProjectPath = inst.ProjectPath
 	info.GroupPath = inst.GroupPath
 	info.Status = string(inst.GetStatusThreadSafe())
+	info.OpenCodeExport = usesOpenCodeTransferExport(inst)
 
 	if ts := inst.GetTmuxSession(); ts != nil && ts.Exists() && !ts.AllPanesDead() {
 		info.Running = true
@@ -250,6 +272,9 @@ func ProbeTransferInfo(inst *Instance) SessionTransferInfo {
 	if candidates, _, err := collectSessionTransferArtifactCandidates(inst, nil); err == nil {
 		info.ArtifactCount, info.ArtifactBytes = transferCandidateStats(candidates)
 		info.ArtifactMaxBytes = transferCandidateMaxSize(candidates)
+		if info.OpenCodeExport {
+			info.ArtifactCount++
+		}
 	}
 	if !info.Running {
 		return info
@@ -471,6 +496,8 @@ func transferArtifactKindForTool(tool string) string {
 		return "gemini"
 	case "pi":
 		return "pi"
+	case "omp":
+		return "omp"
 	case "opencode":
 		return "opencode"
 	default:
@@ -589,11 +616,11 @@ func PreflightSessionTransferImport(storage *Storage, preflight *SessionTransfer
 	if err := validateTransferID(preflight.TransferID); err != nil {
 		return nil, err
 	}
-	if !ValidRemoteSessionID(preflight.SessionID) {
+	if !validTransferSessionID(preflight.SessionID) {
 		return nil, fmt.Errorf("invalid session id %q in transfer preflight", preflight.SessionID)
 	}
-	if strings.TrimSpace(termtext.CleanField(preflight.Title)) == "" {
-		return nil, fmt.Errorf("session %q has an empty title", preflight.SessionID)
+	if err := validateTransferTitle(preflight.Title); err != nil {
+		return nil, fmt.Errorf("session %q: %w", preflight.SessionID, err)
 	}
 	if err := validateTransferProjectPath(preflight.ProjectPath); err != nil {
 		return nil, fmt.Errorf("session %q has an invalid project path", preflight.SessionID)
@@ -601,7 +628,8 @@ func PreflightSessionTransferImport(storage *Storage, preflight *SessionTransfer
 	if containsTransferControl(preflight.GroupPath) {
 		return nil, fmt.Errorf("session %q has an invalid group path", preflight.SessionID)
 	}
-	if _, err := localTransferTool(preflight.Tool); err != nil {
+	tool, err := localTransferTool(preflight.Tool)
+	if err != nil {
 		return nil, err
 	}
 	info, err := os.Stat(preflight.ProjectPath)
@@ -627,6 +655,7 @@ func PreflightSessionTransferImport(storage *Storage, preflight *SessionTransfer
 		existingTransferID := ReadTransferIDFromToolData(row.ToolData)
 		if existingTransferID != "" && existingTransferID == preflight.TransferID {
 			result.AlreadyImported = true
+			result.OpenCodeExport = preflight.OpenCodeExport
 			return result, nil
 		}
 		return nil, fmt.Errorf("destination already has a session with id %q", preflight.SessionID)
@@ -639,6 +668,12 @@ func PreflightSessionTransferImport(storage *Storage, preflight *SessionTransfer
 	}
 	if preflight.ArtifactMaxBytes < 0 || preflight.ArtifactMaxBytes > limits.MaxArtifactBytes {
 		return nil, fmt.Errorf("transfer contains a %d-byte conversation file; destination limit is %d", preflight.ArtifactMaxBytes, limits.MaxArtifactBytes)
+	}
+	if preflight.OpenCodeExport {
+		if tool != "opencode" || !supportsOpenCodeTransfer(&Instance{Tool: tool, Command: GetToolCommand(tool)}) {
+			return nil, fmt.Errorf("the destination needs OpenCode 2 to import this chat")
+		}
+		result.OpenCodeExport = true
 	}
 	return result, nil
 }
@@ -657,6 +692,9 @@ func PreflightLocalSessionTransfer(profile string, preflight *SessionTransferPre
 func checkTransferPreflightStats(preflight *SessionTransferPreflight, limits *SessionTransferPreflightResult) error {
 	if limits == nil {
 		return fmt.Errorf("destination returned no preflight limits")
+	}
+	if preflight.OpenCodeExport && !limits.OpenCodeExport {
+		return fmt.Errorf("destination Agent Deck does not support native OpenCode chat imports")
 	}
 	if preflight.ArtifactCount > limits.MaxArtifacts {
 		return fmt.Errorf("transfer has %d conversation files; destination limit is %d", preflight.ArtifactCount, limits.MaxArtifacts)
@@ -679,7 +717,7 @@ func SessionTransferStatus(storage *Storage, transferID, sessionID string) (*Ses
 	if err := validateTransferID(transferID); err != nil {
 		return nil, err
 	}
-	if !ValidRemoteSessionID(sessionID) {
+	if !validTransferSessionID(sessionID) {
 		return nil, fmt.Errorf("invalid session id %q", sessionID)
 	}
 	row, err := storage.GetDB().LoadInstanceByID(sessionID)
@@ -720,6 +758,13 @@ func ImportSessionTransferBundle(storage *Storage, bundle *SessionTransferBundle
 	if err != nil {
 		return nil, err
 	}
+	// Keep the row collision check, chat installation and row publication
+	// together for concurrent imports into the resolved destination profile.
+	lock, err := AcquireConfigFileLockTimeout(filepath.Join(filepath.Dir(storage.dbPath), "transfer-import"), 30*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("locking destination profile for transfer: %w", err)
+	}
+	defer lock.Release()
 	if existing, err := storage.GetDB().LoadInstanceByID(data.ID); err != nil {
 		return nil, fmt.Errorf("check destination session %q: %w", data.ID, err)
 	} else if existing != nil {
@@ -768,20 +813,8 @@ func ImportSessionTransferBundle(storage *Storage, bundle *SessionTransferBundle
 		warnings = append(warnings, fmt.Sprintf("conversation history for %s was not included in the transfer; the session moves without it", data.Tool))
 	}
 
-	written, piPath, installer, err := installTransferArtifacts(inst, bundle.Artifacts)
-	if err != nil {
-		return nil, err
-	}
-	if piPath != "" {
-		inst.PiSessionPath = piPath
-	}
-
 	existingInstances, existingGroups, err := storage.LoadWithGroups()
 	if err != nil {
-		rollbackErr := installer.rollback()
-		if rollbackErr != nil {
-			return nil, fmt.Errorf("load destination sessions: %w (rollback also failed: %v)", err, rollbackErr)
-		}
 		return nil, fmt.Errorf("load destination sessions: %w", err)
 	}
 	all := make([]*Instance, 0, len(existingInstances)+1)
@@ -794,6 +827,13 @@ func ImportSessionTransferBundle(storage *Storage, bundle *SessionTransferBundle
 	tree := NewGroupTreeWithGroups(all, existingGroups)
 	applyTransferGroupMetadata(tree, existingGroups, inst.GroupPath, bundle.Group)
 
+	written, piPath, installer, err := installTransferArtifacts(inst, bundle.Artifacts)
+	if err != nil {
+		return nil, err
+	}
+	if piPath != "" {
+		inst.PiSessionPath = piPath
+	}
 	if err := storage.InsertSessionAndVerify(inst, tree); err != nil {
 		rollbackErr := installer.rollback()
 		if rollbackErr != nil {
@@ -916,6 +956,9 @@ func MoveLocalSessionToRemote(ctx context.Context, profile, remoteName, sessionI
 		return nil, fmt.Errorf("inspect conversation files: %w", err)
 	}
 	count, total := transferCandidateStats(candidates)
+	if info.OpenCodeExport {
+		count++
+	}
 	preflight := &SessionTransferPreflight{
 		TransferID:       transferID,
 		SessionID:        inst.ID,
@@ -926,6 +969,7 @@ func MoveLocalSessionToRemote(ctx context.Context, profile, remoteName, sessionI
 		ArtifactCount:    count,
 		ArtifactBytes:    total,
 		ArtifactMaxBytes: transferCandidateMaxSize(candidates),
+		OpenCodeExport:   info.OpenCodeExport,
 	}
 	runner := newSessionTransferRunner(remoteName, rc)
 	preflightResult, err := runner.TransferPreflight(ctx, preflight)
@@ -1082,6 +1126,7 @@ func MoveRemoteSessionToLocal(ctx context.Context, profile, remoteName, sessionI
 		ArtifactCount:    info.ArtifactCount,
 		ArtifactBytes:    info.ArtifactBytes,
 		ArtifactMaxBytes: info.ArtifactMaxBytes,
+		OpenCodeExport:   info.OpenCodeExport,
 	}
 	preflightResult, err := PreflightLocalSessionTransfer(profile, preflight)
 	if err != nil {
@@ -1113,6 +1158,9 @@ func MoveRemoteSessionToLocal(ctx context.Context, profile, remoteName, sessionI
 	}
 	if bundle.TransferID != transferID {
 		return nil, fmt.Errorf("remote %q returned a bundle for transfer %q, expected %q; nothing imported or removed", remoteName, bundle.TransferID, transferID)
+	}
+	if preflight.OpenCodeExport && (len(bundle.Artifacts) != 1 || bundle.Artifacts[0].Kind != openCodeExportArtifact) {
+		return nil, fmt.Errorf("remote %q did not include the expected OpenCode chat export; nothing imported or removed", remoteName)
 	}
 	storage, err := NewStorageWithProfile(profile)
 	if err != nil {
@@ -1170,6 +1218,9 @@ func collectSessionTransferArtifactCandidates(inst *Instance, peers []*Instance)
 	if inst == nil {
 		return nil, nil, nil
 	}
+	if usesOpenCodeTransferExport(inst) {
+		return nil, nil, nil
+	}
 	var candidates []transferArtifactCandidate
 	addFile := func(kind, relPath, path string) error {
 		info, err := os.Lstat(path)
@@ -1215,6 +1266,9 @@ func collectSessionTransferArtifactCandidates(inst *Instance, peers []*Instance)
 			if err != nil {
 				return err
 			}
+			if kind == "claude" && !isClaudeTransferSidecar(filepath.ToSlash(rel)) {
+				return nil
+			}
 			return addFile(kind, filepath.Join(relBase, rel), path)
 		})
 	}
@@ -1258,7 +1312,10 @@ func collectSessionTransferArtifactCandidates(inst *Instance, peers []*Instance)
 		}
 	}
 	if inst.Tool == "gemini" && inst.GeminiSessionID != "" {
-		path := transferGeminiTranscriptPath(inst)
+		path, err := transferGeminiTranscriptPath(inst)
+		if err != nil {
+			return nil, nil, err
+		}
 		if path != "" {
 			if err := addFile("gemini", filepath.Base(path), path); err != nil {
 				return nil, nil, err
@@ -1269,6 +1326,30 @@ func collectSessionTransferArtifactCandidates(inst *Instance, peers []*Instance)
 		if artifact, err := resolveExactPiSessionArtifact(inst); err == nil && artifact.Path != "" {
 			if err := addFile("pi", filepath.Base(artifact.Path), artifact.Path); err != nil {
 				return nil, nil, err
+			}
+		}
+	}
+	if inst.Tool == "omp" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, nil, err
+		}
+		dir, err := transferArtifactRoot(inst, "omp", home)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := ensureNoSymlinkPath(dir); err != nil {
+			return nil, nil, err
+		}
+		files, err := os.ReadDir(dir)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, nil, err
+		}
+		for _, file := range files {
+			if strings.HasSuffix(file.Name(), ".jsonl") {
+				if err := addFile("omp", file.Name(), filepath.Join(dir, file.Name())); err != nil {
+					return nil, nil, err
+				}
 			}
 		}
 	}
@@ -1304,10 +1385,10 @@ func collectSessionTransferArtifactCandidates(inst *Instance, peers []*Instance)
 	}
 
 	var warnings []string
-	if native := nativeConversationID(inst); native != "" && inst.Tool != "" && inst.Tool != "shell" {
+	if inst.Tool != "" && inst.Tool != "shell" {
 		if !supported {
 			warnings = append(warnings, fmt.Sprintf("conversation history for %s is not transferred; the session moves without it", inst.Tool))
-		} else if len(candidates) == 0 {
+		} else if len(candidates) == 0 && nativeConversationID(inst) != "" {
 			warnings = append(warnings, fmt.Sprintf("conversation history for %s was not found; the session moves without it", inst.Tool))
 		}
 	}
@@ -1315,6 +1396,22 @@ func collectSessionTransferArtifactCandidates(inst *Instance, peers []*Instance)
 }
 
 func collectSessionTransferArtifacts(inst *Instance, peers []*Instance) ([]SessionTransferArtifact, []string, error) {
+	if usesOpenCodeTransferExport(inst) {
+		limit := min(maxTransferArtifactBytes, maxTransferTotalArtifactBytes)
+		data, err := openCodeTransferExport(inst, limit)
+		if err != nil {
+			return nil, nil, err
+		}
+		gz, _, err := gzipTransferReader(bytes.NewReader(data), limit)
+		if err != nil {
+			return nil, nil, err
+		}
+		return []SessionTransferArtifact{{
+			Kind: openCodeExportArtifact,
+			Path: inst.OpenCodeSessionID + ".json",
+			Gzip: gz,
+		}}, nil, nil
+	}
 	candidates, warnings, err := collectSessionTransferArtifactCandidates(inst, peers)
 	if err != nil {
 		return nil, nil, err
@@ -1391,20 +1488,6 @@ func transferClaudeTranscriptPath(inst *Instance) string {
 	return ""
 }
 
-func transferGeminiTranscriptPath(inst *Instance) string {
-	if inst == nil || inst.GeminiSessionID == "" || len(inst.GeminiSessionID) < 8 {
-		return ""
-	}
-	sessionsDir := GetGeminiSessionsDir(inst.ProjectPath)
-	if sessionsDir != "" {
-		pattern := filepath.Join(sessionsDir, "session-*-"+inst.GeminiSessionID[:8]+".json")
-		if files, _ := filepath.Glob(pattern); len(files) > 0 {
-			return files[0]
-		}
-	}
-	return findGeminiSessionInAllProjects(inst.GeminiSessionID)
-}
-
 func findOpenCodeTransferSession(storageDir, sessionID string) string {
 	sessionRoot := filepath.Join(storageDir, "session")
 	target := sessionID + ".json"
@@ -1428,12 +1511,16 @@ func gzipTransferFile(path string, limit int64) ([]byte, int64, error) {
 		return nil, 0, fmt.Errorf("open transfer artifact: %w", err)
 	}
 	defer f.Close()
+	return gzipTransferReader(f, limit)
+}
+
+func gzipTransferReader(r io.Reader, limit int64) ([]byte, int64, error) {
 	var buf bytes.Buffer
 	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
 	if err != nil {
 		return nil, 0, err
 	}
-	written, err := io.Copy(zw, io.LimitReader(f, limit+1))
+	written, err := io.Copy(zw, io.LimitReader(r, limit+1))
 	if err != nil {
 		_ = zw.Close()
 		return nil, 0, fmt.Errorf("read transfer artifact: %w", err)
@@ -1442,7 +1529,7 @@ func gzipTransferFile(path string, limit int64) ([]byte, int64, error) {
 		return nil, 0, err
 	}
 	if written > limit {
-		return nil, 0, fmt.Errorf("transfer artifact %s exceeds %d bytes", path, limit)
+		return nil, 0, fmt.Errorf("transfer artifact exceeds %d bytes", limit)
 	}
 	return buf.Bytes(), written, nil
 }
@@ -1471,6 +1558,16 @@ func installTransferArtifacts(inst *Instance, artifacts []SessionTransferArtifac
 	installer := &transferArtifactInstaller{}
 	if err := checkTransferArtifactStats(len(artifacts), 0); err != nil {
 		return 0, "", installer, fmt.Errorf("install conversation files: %w", err)
+	}
+	if len(artifacts) == 1 && artifacts[0].Kind == openCodeExportArtifact {
+		data, err := gunzipTransferArtifact(artifacts[0].Gzip, min(maxTransferArtifactBytes, maxTransferTotalArtifactBytes))
+		if err != nil {
+			return 0, "", installer, fmt.Errorf("read OpenCode chat export: %w", err)
+		}
+		if err := importOpenCodeTransfer(inst, data); err != nil {
+			return 0, "", installer, err
+		}
+		return 1, "", installer, nil
 	}
 	home, _ := os.UserHomeDir()
 	var piPath string
@@ -1515,6 +1612,10 @@ func installTransferArtifacts(inst *Instance, artifacts []SessionTransferArtifac
 		if err != nil {
 			_ = installer.rollback()
 			return written, piPath, installer, fmt.Errorf("read %s artifact %q: %w", artifact.Kind, artifact.Path, err)
+		}
+		if artifact.Kind == "gemini" && !matchesGeminiTransferChat(bytes.NewReader(data), inst.GeminiSessionID) {
+			_ = installer.rollback()
+			return written, piPath, installer, fmt.Errorf("Gemini chat %q does not match the bound session", artifact.Path)
 		}
 		total += int64(len(data))
 		if err := ensureNoSymlinkPath(filepath.Dir(target)); err != nil {
@@ -1625,14 +1726,13 @@ func transferArtifactRoot(inst *Instance, kind, home string) (string, error) {
 		}
 		return homeDir, nil
 	case "gemini":
-		dir := GetGeminiSessionsDir(inst.ProjectPath)
-		if dir == "" {
-			return "", fmt.Errorf("resolve Gemini sessions dir for transfer")
-		}
-		return dir, nil
+		dir, _, err := geminiTransferChatDirs(inst.ProjectPath)
+		return dir, err
 	case "pi":
 		dir := filepath.Join(home, ".pi", "agent-deck", inst.ID)
 		return dir, nil
+	case "omp":
+		return filepath.Join(home, ".omp", "agent-deck", inst.ID), nil
 	case "opencode":
 		dir := openCodeStorageDir(home)
 		if dir == "" {
@@ -1714,11 +1814,11 @@ func validateSessionTransferBundle(bundle *SessionTransferBundle) error {
 		return err
 	}
 	s := bundle.Session
-	if !ValidRemoteSessionID(s.ID) {
+	if !validTransferSessionID(s.ID) {
 		return fmt.Errorf("invalid session id %q in transfer bundle", s.ID)
 	}
-	if strings.TrimSpace(termtext.CleanField(s.Title)) == "" {
-		return fmt.Errorf("session %q has an empty title", s.ID)
+	if err := validateTransferTitle(s.Title); err != nil {
+		return fmt.Errorf("session %q: %w", s.ID, err)
 	}
 	canonical, err := localTransferTool(s.Tool)
 	if err != nil {
@@ -1732,23 +1832,23 @@ func validateSessionTransferBundle(bundle *SessionTransferBundle) error {
 	}
 	switch canonical {
 	case "claude":
-		if s.ClaudeSessionID != "" && !ValidRemoteSessionID(s.ClaudeSessionID) {
+		if s.ClaudeSessionID != "" && !codexSessionIDPattern.MatchString(s.ClaudeSessionID) {
 			return fmt.Errorf("invalid Claude session id %q in transfer bundle", s.ClaudeSessionID)
 		}
 	case "codex":
-		if s.CodexSessionID != "" && !ValidRemoteSessionID(s.CodexSessionID) {
+		if s.CodexSessionID != "" && !codexSessionIDPattern.MatchString(s.CodexSessionID) {
 			return fmt.Errorf("invalid Codex session id %q in transfer bundle", s.CodexSessionID)
 		}
 	case "gemini":
-		if s.GeminiSessionID != "" && !ValidRemoteSessionID(s.GeminiSessionID) {
+		if s.GeminiSessionID != "" && !codexSessionIDPattern.MatchString(s.GeminiSessionID) {
 			return fmt.Errorf("invalid Gemini session id %q in transfer bundle", s.GeminiSessionID)
 		}
 	case "opencode":
-		if s.OpenCodeSessionID != "" && !ValidRemoteSessionID(s.OpenCodeSessionID) {
+		if s.OpenCodeSessionID != "" && (!validTransferSessionID(s.OpenCodeSessionID) || !strings.HasPrefix(s.OpenCodeSessionID, "ses_") || len(s.OpenCodeSessionID) == len("ses_")) {
 			return fmt.Errorf("invalid OpenCode session id %q in transfer bundle", s.OpenCodeSessionID)
 		}
 	case "pi":
-		if bundle.PiSessionID != "" && !ValidRemoteSessionID(bundle.PiSessionID) {
+		if bundle.PiSessionID != "" && !validTransferSessionID(bundle.PiSessionID) {
 			return fmt.Errorf("invalid Pi session id %q in transfer bundle", bundle.PiSessionID)
 		}
 	}
@@ -1767,7 +1867,7 @@ func validateSessionTransferBundle(bundle *SessionTransferBundle) error {
 	}
 	for _, artifact := range bundle.Artifacts {
 		switch artifact.Kind {
-		case "claude", "codex", "gemini", "pi", "opencode":
+		case "claude", "codex", "gemini", "pi", "omp", "opencode", openCodeExportArtifact:
 		default:
 			return fmt.Errorf("unsupported transfer artifact kind %q", artifact.Kind)
 		}
@@ -1775,7 +1875,11 @@ func validateSessionTransferBundle(bundle *SessionTransferBundle) error {
 		if err != nil {
 			return fmt.Errorf("invalid transfer artifact path %q: %w", artifact.Path, err)
 		}
-		if expectedKind == "" || artifact.Kind != expectedKind {
+		if canonical == "opencode" && artifact.Kind == openCodeExportArtifact {
+			if len(bundle.Artifacts) != 1 {
+				return fmt.Errorf("an OpenCode chat export must be the only artifact")
+			}
+		} else if expectedKind == "" || artifact.Kind != expectedKind {
 			return fmt.Errorf("transfer artifact kind %q is not valid for tool %q", artifact.Kind, canonical)
 		}
 		if err := validateTransferArtifactPath(artifact.Kind, filepath.ToSlash(rel), s, bundle.PiSessionID, messageIDs); err != nil {
@@ -1785,6 +1889,21 @@ func validateSessionTransferBundle(bundle *SessionTransferBundle) error {
 	return nil
 }
 
+func isClaudeTransferSidecar(rel string) bool {
+	dir, name, ok := strings.Cut(rel, "/")
+	if !ok || !validTransferSessionID(name) {
+		return false
+	}
+	switch dir {
+	case "subagents":
+		return strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".meta.json")
+	case "tool-results":
+		return true
+	default:
+		return false
+	}
+}
+
 func validateTransferArtifactPath(kind, rel string, s *InstanceData, piID string, messageIDs map[string]bool) error {
 	parts := strings.Split(rel, "/")
 	switch kind {
@@ -1792,7 +1911,7 @@ func validateTransferArtifactPath(kind, rel string, s *InstanceData, piID string
 		if s.ClaudeSessionID == "" {
 			return fmt.Errorf("Claude transcript has no bound session id")
 		}
-		if rel == s.ClaudeSessionID+".jsonl" || (len(parts) > 1 && parts[0] == s.ClaudeSessionID) {
+		if rel == s.ClaudeSessionID+".jsonl" || (parts[0] == s.ClaudeSessionID && isClaudeTransferSidecar(strings.Join(parts[1:], "/"))) {
 			return nil
 		}
 		return fmt.Errorf("path is outside the bound Claude conversation")
@@ -1805,13 +1924,7 @@ func validateTransferArtifactPath(kind, rel string, s *InstanceData, piID string
 		}
 		return nil
 	case "gemini":
-		if s.GeminiSessionID == "" {
-			return fmt.Errorf("Gemini chat has no bound session id")
-		}
-		if len(parts) != 1 || !strings.HasSuffix(parts[0], ".json") {
-			return fmt.Errorf("path is outside the bound Gemini chat")
-		}
-		if len(s.GeminiSessionID) >= 8 && !strings.Contains(parts[0], s.GeminiSessionID[:8]) {
+		if len(parts) != 1 || !geminiTransferFilename(parts[0], s.GeminiSessionID) {
 			return fmt.Errorf("path is outside the bound Gemini chat")
 		}
 		return nil
@@ -1819,8 +1932,15 @@ func validateTransferArtifactPath(kind, rel string, s *InstanceData, piID string
 		if piID == "" {
 			return fmt.Errorf("Pi transcript has no bound session id")
 		}
+		fallthrough
+	case "omp":
 		if len(parts) != 1 || !strings.HasSuffix(parts[0], ".jsonl") {
-			return fmt.Errorf("path is outside the bound Pi transcript")
+			return fmt.Errorf("path is outside the session transcript directory")
+		}
+		return nil
+	case openCodeExportArtifact:
+		if s.OpenCodeSessionID == "" || rel != s.OpenCodeSessionID+".json" {
+			return fmt.Errorf("OpenCode chat export does not match the bound session")
 		}
 		return nil
 	case "opencode":

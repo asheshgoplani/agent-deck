@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,192 @@ func seedTransferSession(t *testing.T, storage *Storage, inst *Instance) {
 	}
 }
 
+func TestSessionTransferRoundTripOpenCodeExport(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	script := filepath.Join(root, "opencode")
+	for _, dir := range []string{project, filepath.Join(root, "src"), filepath.Join(root, "dst")} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Match OpenCode's CLI contract, including a conflict that exits successfully.
+	shim := `#!/bin/sh
+set -eu
+case "$*" in
+  --version) echo "2.5.1" ;;
+  "session export ses_transfer")
+    cat "$HOME/native-chat.json" ;;
+  "session import "*)
+    test "$4" = --directory
+    test "$5" = "$PWD"
+    if test -e "$HOME/native-chat.json"; then
+      echo 'Session already exists' >&2
+      exit 0
+    fi
+    ! grep -Eq '"permissions"|"parentID"' "$3" || exit 2
+    cp "$3" "$HOME/native-chat.json"
+    echo 'Imported session: ses_transfer' ;;
+  *) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(script, []byte(shim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	src, srcHome := transferTestSetup(t, filepath.Join(root, "src"))
+	inst := NewInstanceWithTool("native chat", project, "opencode")
+	inst.Command = script
+	inst.OpenCodeSessionID = "ses_transfer"
+	chat := `{"info":{"id":"ses_transfer","parentID":"ses_other","permissions":[{"action":"shell","permission":"allow"}],"location":{"directory":` +
+		strconv.Quote(project) + `}},"messages":[{"id":"msg_transfer","text":"remember ROUNDTRIP"}]}`
+	if err := os.WriteFile(filepath.Join(srcHome, "native-chat.json"), []byte(chat), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := BuildSessionTransferBundle(src, inst, nil, nil, false, testTransferID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bundle.Artifacts) != 1 || len(bundle.Warnings) != 0 {
+		t.Fatalf("exported %d artifacts with warnings %v, want one native export", len(bundle.Artifacts), bundle.Warnings)
+	}
+
+	dst, dstHome := transferTestSetup(t, filepath.Join(root, "dst"))
+	cfg, err := LoadUserConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.OpenCode.Command = script
+	if err := SaveUserConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ClearUserConfigCache()
+	preflight := &SessionTransferPreflight{
+		TransferID: bundle.TransferID, SessionID: inst.ID, Title: inst.Title,
+		ProjectPath: project, Tool: inst.Tool, ArtifactCount: 1, OpenCodeExport: true,
+	}
+	ready, err := PreflightSessionTransferImport(dst, preflight)
+	if err != nil || !ready.OpenCodeExport {
+		t.Fatalf("native preflight = %+v, %v", ready, err)
+	}
+	ready.OpenCodeExport = false // an Agent Deck that predates native chat imports
+	if err := checkTransferPreflightStats(preflight, ready); err == nil {
+		t.Fatal("an older destination acknowledged an unsupported OpenCode chat import")
+	}
+	dstChat := filepath.Join(dstHome, "native-chat.json")
+	if err := os.WriteFile(dstChat, []byte(strings.Replace(chat, "ROUNDTRIP", "existing", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportSessionTransferBundle(dst, bundle); err == nil || !strings.Contains(err.Error(), "existing") {
+		t.Fatalf("import over unrelated destination history = %v", err)
+	}
+	if row, err := dst.GetDB().LoadInstanceByID(inst.ID); err != nil || row != nil {
+		t.Fatalf("failed import published a deck row: %v, %v", row, err)
+	}
+	if err := os.Remove(dstChat); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := ImportSessionTransferBundle(dst, bundle)
+	if err != nil || !result.Success || result.Started {
+		t.Fatalf("native import = %+v, %v", result, err)
+	}
+	body, err := os.ReadFile(dstChat)
+	if err != nil || !bytes.Contains(body, []byte("remember ROUNDTRIP")) {
+		t.Fatalf("destination transcript = %s, %v", body, err)
+	}
+	moved := findTransferInstance(instancesFromStorage(t, dst), inst.ID)
+	if moved == nil || moved.OpenCodeSessionID != inst.OpenCodeSessionID {
+		t.Fatalf("destination lost the resume binding: %+v", moved)
+	}
+	if err := dst.DeleteInstance(inst.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportSessionTransferBundle(dst, bundle); err != nil {
+		t.Fatalf("retry after the chat was committed but before the deck row was recorded: %v", err)
+	}
+}
+
+func TestSessionTransferRoundTripOMP(t *testing.T) {
+	root := t.TempDir()
+	src, srcHome := transferTestSetup(t, filepath.Join(root, "src"))
+	inst := NewInstanceWithTool("OMP chat", root, "omp")
+	chat := filepath.Join(".omp", "agent-deck", inst.ID, "2026-12-16_session.jsonl")
+	body := []byte("{\"type\":\"session\",\"id\":\"omp-conversation\"}\n{\"type\":\"message\"}\n")
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(srcHome, chat)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcHome, chat), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := BuildSessionTransferBundle(src, inst, nil, nil, false, testTransferID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst, dstHome := transferTestSetup(t, filepath.Join(root, "dst"))
+	result, err := ImportSessionTransferBundle(dst, bundle)
+	if err != nil || result.Artifacts != 1 {
+		t.Fatalf("OMP import = %+v, %v", result, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dstHome, chat)); err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("destination transcript = %s, %v", got, err)
+	}
+}
+
+func TestSessionTransferRoundTripGeminiRegisteredJSONL(t *testing.T) {
+	root := t.TempDir()
+	const sid = "08e56790-2a84-431a-9cb2-e24649a04585"
+	const filename = "session-2026-12-16T09-45-08e56790.jsonl"
+	register := func(slug string) {
+		t.Helper()
+		data, err := json.Marshal(map[string]any{"projects": map[string]string{root: slug}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(geminiUserDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(geminiUserDir(), "projects.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("GEMINI_CLI_HOME", "")
+	src, _ := transferTestSetup(t, filepath.Join(root, "src"))
+	register("project-1")
+	inst := NewInstanceWithTool("Gemini chat", root, "gemini")
+	inst.GeminiSessionID = sid
+	chats := filepath.Join(geminiUserDir(), "tmp", "project-1", "chats")
+	if err := os.MkdirAll(chats, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	chat := []byte(`{"sessionId":"` + sid + `","projectHash":"hash"}` + "\n" +
+		`{"id":"message","type":"user","content":"remember ROUNDTRIP"}` + "\n")
+	if err := os.WriteFile(filepath.Join(chats, filename), chat, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := bytes.Replace(chat, []byte(sid), []byte("08e56790-4c13-419a-9f50-5777eba29666"), 1)
+	if err := os.WriteFile(filepath.Join(chats, "session-2026-12-16T09-44-08e56790.jsonl"), other, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := BuildSessionTransferBundle(src, inst, nil, nil, false, testTransferID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst, _ := transferTestSetup(t, filepath.Join(root, "dst"))
+	register("project-2")
+	result, err := ImportSessionTransferBundle(dst, bundle)
+	if err != nil || result.Artifacts != 1 {
+		t.Fatalf("Gemini import = %+v, %v", result, err)
+	}
+	moved := findTransferInstance(instancesFromStorage(t, dst), inst.ID)
+	if moved == nil || moved.GeminiSessionID != sid {
+		t.Fatalf("destination lost the Gemini session ID: %+v", moved)
+	}
+	path := filepath.Join(geminiUserDir(), "tmp", "project-2", "chats", filename)
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, chat) {
+		t.Fatalf("destination transcript = %s, %v", got, err)
+	}
+}
+
 func TestSessionTransferRoundTripPreservesMetadataAndClaudeTranscript(t *testing.T) {
 	home := t.TempDir()
 	srcHome := filepath.Join(home, "src")
@@ -108,7 +295,7 @@ func TestSessionTransferRoundTripPreservesMetadataAndClaudeTranscript(t *testing
 
 	projectKey := ConvertToClaudeDirName(inst.EffectiveWorkingDir())
 	transcriptDir := filepath.Join(srcHome, ".claude", "projects", projectKey)
-	if err := os.MkdirAll(filepath.Join(transcriptDir, inst.ClaudeSessionID), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(transcriptDir, inst.ClaudeSessionID, "subagents"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	transcript := filepath.Join(transcriptDir, inst.ClaudeSessionID+".jsonl")
@@ -116,7 +303,7 @@ func TestSessionTransferRoundTripPreservesMetadataAndClaudeTranscript(t *testing
 	if err := os.WriteFile(transcript, []byte(transcriptBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(transcriptDir, inst.ClaudeSessionID, "subagent.jsonl"), []byte("{\"type\":\"assistant\"}\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(transcriptDir, inst.ClaudeSessionID, "subagents", "worker.jsonl"), []byte("{\"type\":\"assistant\"}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -172,7 +359,7 @@ func TestSessionTransferRoundTripPreservesMetadataAndClaudeTranscript(t *testing
 	if string(got) != transcriptBody {
 		t.Fatalf("destination transcript = %q, want %q", got, transcriptBody)
 	}
-	subagent, err := os.ReadFile(filepath.Join(dstHome, ".claude", "projects", projectKey, inst.ClaudeSessionID, "subagent.jsonl"))
+	subagent, err := os.ReadFile(filepath.Join(dstHome, ".claude", "projects", projectKey, inst.ClaudeSessionID, "subagents", "worker.jsonl"))
 	if err != nil {
 		t.Fatalf("read destination subagent transcript: %v", err)
 	}
