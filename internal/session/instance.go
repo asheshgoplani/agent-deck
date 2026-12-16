@@ -349,6 +349,13 @@ type Instance struct {
 	// own conversation is still being created.
 	antigravityForkKnownIDs map[string]bool
 	antigravityForkSentAt   time.Time // When /fork was sent; only newer conversations can be the child
+	// antigravitySpawnKnownIDs snapshots the workspace conversations that
+	// existed when an unbound session spawned agy; discovery never binds one
+	// of them (#3622). Nil means no snapshot. Persisted in tool_data.
+	antigravitySpawnKnownIDs map[string]bool
+	// antigravityHookID is a conversation ID a lifecycle hook from this pane
+	// reported that is not bound yet (#3622).
+	antigravityHookID string
 	// antigravitySyncMu serializes discovery and its tmux/SQLite writes, so a
 	// slower scan cannot publish an older binding after a newer one.
 	antigravitySyncMu sync.Mutex
@@ -1972,6 +1979,8 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	i.setInteractiveShellLaunchEnv()
 	if antigravityTmuxFork {
 		i.captureAntigravityForkKnownConversations()
+	} else {
+		i.captureAntigravitySpawnSnapshot()
 	}
 	noteFreshStart(i, time.Now()) // #2954: before the spawn, so the daemon judges its boot
 	i.armTmuxDiagnosticRedaction()
@@ -2296,6 +2305,8 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 				slog.String("reason", "fork_awaiting_start"))
 			break
 		}
+		// Discovery's time bound, as Start() records it (#3622).
+		i.AntigravityStartedAt = time.Now().UnixMilli()
 		command, promptEmbeddedInCommand = i.buildAntigravityCommandWithPrompt(message)
 		command = i.buildAntigravityLaunchCommand(command)
 	case i.Tool == "opencode":
@@ -2436,6 +2447,8 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	i.setInteractiveShellLaunchEnv()
 	if antigravityTmuxFork {
 		i.captureAntigravityForkKnownConversations()
+	} else {
+		i.captureAntigravitySpawnSnapshot()
 	}
 	noteFreshStart(i, time.Now()) // #2954, sister path to Start()
 	i.armTmuxDiagnosticRedaction(message)

@@ -132,6 +132,7 @@ func (i *Instance) clearSessionBindingForFreshStart() error {
 		i.AntigravitySessionID = ""
 		i.AntigravityDetectedAt = time.Time{}
 		i.antigravityForkParentID = ""
+		i.antigravityHookID = ""
 		i.antigravityPendingID = ""
 		i.antigravityPendingAt = time.Time{}
 		i.antigravityBindingPending = false
@@ -1216,6 +1217,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 
 	i.retireFastDeathWatchers() // #2805
 	i.setInteractiveShellLaunchEnv()
+	i.captureAntigravitySpawnSnapshot() // #3622; no-op for other tools
 	i.armTmuxDiagnosticRedaction()
 	if err := i.tmuxSession.Start(command); err != nil {
 		mcpLog.Debug("restart_start_failed", slog.String("error", i.spawnPromptErrorText(err)))
