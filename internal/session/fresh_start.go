@@ -65,11 +65,14 @@ func freshStartObservable(claudeCmd string) bool {
 
 // noteFreshStart writes i's token before the spawn when the command just built
 // starts a new conversation (launchesFresh, consumed here) whose turns this
-// host sees (claudeTurnSeqObservable). Otherwise it removes a stale one.
+// host sees (claudeTurnSeqObservable). Otherwise it removes a stale one and
+// records the spawn for judgeUntokenedBoot.
 func noteFreshStart(i *Instance, now time.Time) {
 	fresh := i.launchesFresh.Swap(false)
 	clearFreshStartToken(i.ID)
+	clearUntokenedStart(i.ID)
 	if !fresh || !claudeTurnSeqObservable(i) {
+		noteUntokenedStart(i, now)
 		return
 	}
 	seq := readHookTurnSeq(i.ID)
@@ -259,28 +262,105 @@ func judgeFreshStart(inst *Instance, to string, ts time.Time, substate string) (
 	return tok, freshStartNews
 }
 
+// untokenedStartDir holds, under the runtime data dir, what judgeUntokenedBoot
+// knows of a Claude spawn that got no fresh-start token: <id>.json is written
+// just before the spawn, and <id>.boot once the daemon has seen its boot. Both
+// hold the spawn time, so a confirmation counts for its own spawn only.
+const untokenedStartDir = "untokened-start"
+
+const (
+	untokenedSpawnSuffix = ".json"
+	untokenedBootSuffix  = ".boot"
+)
+
+type untokenedStart struct {
+	At time.Time `json:"at"`
+}
+
+// noteUntokenedStart records a Claude spawn at now. A Start calls it through
+// noteFreshStart, a restart directly.
+func noteUntokenedStart(i *Instance, now time.Time) {
+	if IsClaudeCompatible(i.Tool) {
+		writeTokenFile(untokenedStartDir, i.ID, untokenedSpawnSuffix, untokenedStart{At: now})
+	}
+}
+
+func readUntokenedStart(id, suffix string) (time.Time, bool) {
+	path, err := runtimeTokenPath(untokenedStartDir, id, suffix)
+	if err != nil {
+		return time.Time{}, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	var start untokenedStart
+	if err := json.Unmarshal(data, &start); err != nil || start.At.IsZero() {
+		return time.Time{}, false
+	}
+	return start.At, true
+}
+
+func clearUntokenedStart(id string) {
+	for _, suffix := range []string{untokenedSpawnSuffix, untokenedBootSuffix} {
+		if path, err := runtimeTokenPath(untokenedStartDir, id, suffix); err == nil {
+			_ = os.Remove(path)
+		}
+	}
+}
+
 // judgeUntokenedBoot is judgeFreshStart for a Claude child that got no
 // fresh-start token: a custom or wrapped launch command, whose builder branch
 // cannot tell whether it starts a new conversation. Its boot edges took the
-// legacy branch and woke the parent with an untiered, urgent status line. A
-// child with no readable transcript, inside the boot timeout, whose turn_seq
-// is still zero has run no turn; the zero proves that only when every turn
-// bumps it (claudeTurnSeqObservable, #3012). At its empty prompt with a hook
-// fired, the edge is the boot. With no hook yet, or a pane that shows nothing
-// recognisable, it is not judged yet: past the boot timeout it is news, as a
-// login screen must be. A menu or an error is news at once.
+// legacy branch and woke the parent with an untiered, urgent status line.
+//
+// The edge is the boot when the child has no readable transcript, shows its
+// empty prompt, and the last hook of this spawn is its SessionStart, with a
+// turn count recorded as zero (hookTurnSeqZero, #3012). That SessionStart also
+// shows that the hooks fire in whatever config dir a wrapper picked. Any other
+// hook since the spawn is news: a PermissionRequest or a blocking Notification
+// moves no count, and the first runs before its dialog is drawn. A count that
+// is missing or unreadable is news too.
+//
+// With no SessionStart yet, or a pane that shows nothing recognisable, the
+// edge is not judged yet, until the boot timeout, counted from the spawn (a
+// queued launch is older than that when it starts). Past it the edge is news,
+// as a login screen must be. A confirmed boot is remembered for its spawn: the
+// same prompt acknowledged later (waiting -> idle) is still the boot. A menu
+// or an error is news at once.
 func judgeUntokenedBoot(inst *Instance, readableTranscript bool, to string, ts time.Time, substate string) freshStartVerdict {
 	st := normalizeStatusString(to)
 	if readableTranscript || !IsClaudeCompatible(inst.Tool) || (st != string(StatusIdle) && st != string(StatusWaiting)) {
 		return freshStartNews
 	}
-	if inst.CreatedAt.IsZero() || ts.Sub(inst.CreatedAt) > restartBootTimeout() {
+	spawnedAt, ok := readUntokenedStart(inst.ID, untokenedSpawnSuffix)
+	if !ok || ts.Before(spawnedAt.Truncate(time.Second)) {
 		return freshStartNews
 	}
+	// The hook file before the count: the handler writes them the other way
+	// round, so a SessionStart seen here has its count on disk.
+	hs := restartHookStatus(inst.ID)
+	fired := hookEventSince(hs, freshStartToken{At: spawnedAt})
+	ended := fired && hookSessionEnd(hs)
+	started := fired && !ended && strings.EqualFold(strings.TrimSpace(hs.Event), "SessionStart")
+	if fired && !ended && !started {
+		return freshStartNews
+	}
+	// SessionStart is async and can land over a PermissionRequest.
+	if other, _ := hookHistoryTurnSince(inst.ID, spawnedAt); other {
+		return freshStartNews
+	}
+	zero, readable := hookTurnSeqZero(inst.ID)
 	// claudeTurnSeqObservable checks the dir the deck resolves. A command
 	// that sets CLAUDE_CONFIG_DIR itself runs under a dir the deck cannot
 	// see, so a zero there proves nothing.
-	if strings.Contains(inst.Command, "CLAUDE_CONFIG_DIR") || readHookTurnSeq(inst.ID) != 0 || !claudeTurnSeqObservable(inst) {
+	if !readable || (started && !zero) || strings.Contains(inst.Command, "CLAUDE_CONFIG_DIR") || !claudeTurnSeqObservable(inst) {
+		return freshStartNews
+	}
+	bootOf, confirmed := readUntokenedStart(inst.ID, untokenedBootSuffix)
+	confirmed = confirmed && bootOf.Equal(spawnedAt) && zero && !ended
+	expired := ts.Sub(spawnedAt) > restartBootTimeout()
+	if expired && !confirmed {
 		return freshStartNews
 	}
 	if substate == string(tmux.SubstateNone) {
@@ -288,11 +368,18 @@ func judgeUntokenedBoot(inst *Instance, readableTranscript bool, to string, ts t
 	}
 	switch tmux.Substate(substate) {
 	case tmux.SubstateIdleAtEmptyPrompt:
-		if hs := restartHookStatus(inst.ID); hs != nil && !hookSessionEnd(hs) {
+		if confirmed {
+			return freshStartBoot
+		}
+		if started {
+			writeTokenFile(untokenedStartDir, inst.ID, untokenedBootSuffix, untokenedStart{At: spawnedAt})
 			return freshStartBoot
 		}
 		return freshStartNotYet
 	case tmux.SubstateNone:
+		if expired {
+			return freshStartNews
+		}
 		return freshStartNotYet
 	}
 	return freshStartNews
@@ -334,6 +421,32 @@ func (d *TransitionDaemon) sweepFreshStartTokens(byID map[string]*Instance, now 
 			clearFreshStartToken(id) // unreadable: nothing to judge by
 		case now.Sub(tok.At) > restartTokenOrphanAge, inst != nil && freshStartTurnSeen(inst, tok):
 			spendFreshStartToken(id, tok)
+		}
+	}
+	sweepUntokenedStarts(byID, now)
+}
+
+// sweepUntokenedStarts removes the spawn records and confirmations of sessions
+// no profile has had for restartTokenOrphanAge. Those of the sessions in byID
+// are kept fresh instead: a boot can be acknowledged days later.
+func sweepUntokenedStarts(byID map[string]*Instance, now time.Time) {
+	dir, err := runtimeDataPath(untokenedStartDir)
+	if err != nil {
+		return
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		path, age := filepath.Join(dir, e.Name()), now.Sub(info.ModTime())
+		if byID[strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))] != nil {
+			if age > restartTokenOrphanAge/2 {
+				_ = os.Chtimes(path, now, now)
+			}
+		} else if age > restartTokenOrphanAge {
+			_ = os.Remove(path)
 		}
 	}
 }

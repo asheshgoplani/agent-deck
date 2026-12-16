@@ -1,6 +1,8 @@
 package session
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -47,11 +49,11 @@ func TestUntieredBootEdge(t *testing.T) {
 					t.Fatalf("InjectClaudeHooks: %v", err)
 				}
 			}
+			path := hookStatusFilePath(f.child.ID)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			if tc.turnRan {
-				path := hookStatusFilePath(f.child.ID)
-				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-					t.Fatal(err)
-				}
 				if err := os.WriteFile(path, []byte(`{"status":"running","event":"UserPromptSubmit","turn_seq":1}`), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -63,6 +65,10 @@ func TestUntieredBootEdge(t *testing.T) {
 				f.child.Command = `env CLAUDE_CONFIG_DIR=/tmp/other claude`
 			}
 			f.child.CreatedAt = time.Now().Add(-tc.age)
+			f.untokenedSpawn(t, f.child.CreatedAt)
+			if tc.sessionStart && !tc.turnRan {
+				f.turnSeqFile(t, 0) // the handler's SessionStart records the zero
+			}
 			savedSub, savedPane, savedHook := turnCachedSubstate, restartPaneSubstate, restartHookStatus
 			turnCachedSubstate = func(*Instance) Substate { return tc.substate }
 			restartPaneSubstate = func(*Instance) string { return string(tc.pane) }
@@ -105,5 +111,274 @@ func TestUntieredBootEdge(t *testing.T) {
 				t.Fatalf("first reply must wake once: records=%+v wakes=%d", got, *f.sends)
 			}
 		})
+	}
+}
+
+// untokenedSpawn writes the record a spawn with no fresh-start token leaves,
+// raw so that the test builds on a binary without it.
+func (f *turnTestFixture) untokenedSpawn(t *testing.T, at time.Time) {
+	t.Helper()
+	writeTokenFile("untokened-start", f.child.ID, ".json", map[string]any{"at": at})
+}
+
+// untokenedBoot is a wrapped Claude child spawned at spawned: hooks installed,
+// the count recorded as zero, its SessionStart fired a second later and its
+// pane at the empty prompt. A test changes what its case is about.
+type untokenedBoot struct {
+	*turnTestFixture
+	hook *HookStatus
+	pane Substate
+}
+
+func newUntokenedBoot(t *testing.T, spawned time.Time) *untokenedBoot {
+	t.Helper()
+	b := &untokenedBoot{turnTestFixture: newTurnTestFixture(t), pane: SubstateIdleAtEmptyPrompt}
+	if _, err := InjectClaudeHooks(GetClaudeConfigDir()); err != nil {
+		t.Fatalf("InjectClaudeHooks: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(hookStatusFilePath(b.child.ID)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b.child.Command = `/bin/sh -c 'exec claude "$@"' agentdeck`
+	b.child.CreatedAt = spawned
+	b.untokenedSpawn(t, spawned)
+	b.turnSeqFile(t, 0)
+	b.hookEvent("SessionStart", spawned.Add(time.Second))
+	savedSub, savedPane, savedHook := turnCachedSubstate, restartPaneSubstate, restartHookStatus
+	turnCachedSubstate = func(*Instance) Substate { return b.pane }
+	restartPaneSubstate = func(*Instance) string { return string(b.pane) }
+	restartHookStatus = func(string) *HookStatus { return b.hook }
+	t.Cleanup(func() { turnCachedSubstate, restartPaneSubstate, restartHookStatus = savedSub, savedPane, savedHook })
+	return b
+}
+
+func (b *untokenedBoot) hookEvent(event string, at time.Time) {
+	b.hook = &HookStatus{Status: "waiting", Event: event, UpdatedAt: at.Truncate(time.Second), ReceivedAt: at}
+}
+
+func (b *untokenedBoot) edge(status string, at time.Time) bool {
+	_, ok := b.d.emitTurn("default", b.child, b.byID, "running", status, at, true)
+	return ok
+}
+
+// boot is an edge that must be judged the boot now, not retried later.
+func (b *untokenedBoot) boot(t *testing.T, status string, at time.Time) {
+	t.Helper()
+	if !b.edge(status, at) {
+		t.Fatalf("the %s edge must be judged the boot, not left for the next poll", status)
+	}
+	b.wantQuiet(t)
+}
+
+func (b *untokenedBoot) wantWake(t *testing.T) {
+	t.Helper()
+	if got := b.inboxRecords(t); len(got) != 1 || !got[0].IsUrgent() || *b.sends != 1 {
+		t.Fatalf("the edge must wake the parent once: records=%+v wakes=%d", got, *b.sends)
+	}
+}
+
+func (b *untokenedBoot) wantQuiet(t *testing.T) {
+	t.Helper()
+	if got := b.inboxRecords(t); len(got) != 0 || *b.sends != 0 {
+		t.Fatalf("the boot must not wake the parent: records=%+v wakes=%d", got, *b.sends)
+	}
+}
+
+// The permission hook runs before its dialog is drawn, and neither it nor a
+// blocking Notification moves turn_seq: the pane still shows the empty prompt,
+// but the child waits for an answer.
+func TestUntieredBootEdge_PermissionPromptIsNotBoot(t *testing.T) {
+	for _, event := range []string{"PermissionRequest", "Notification"} {
+		t.Run(event, func(t *testing.T) {
+			now := time.Now()
+			b := newUntokenedBoot(t, now.Add(-10*time.Second))
+			b.hookEvent(event, now.Add(-time.Second))
+			b.edge("waiting", now)
+			b.wantWake(t)
+		})
+		t.Run(event+" after a confirmed boot", func(t *testing.T) {
+			now := time.Now()
+			b := newUntokenedBoot(t, now.Add(-10*time.Second))
+			b.boot(t, "idle", now.Add(-5*time.Second))
+			b.hookEvent(event, now.Add(-time.Second))
+			b.edge("waiting", now)
+			b.wantWake(t)
+		})
+	}
+	// SessionStart is async: it can land over the permission hook in the hook
+	// file, and only the event history still shows the request.
+	t.Run("SessionStart lands last", func(t *testing.T) {
+		now := time.Now()
+		b := newUntokenedBoot(t, now.Add(-10*time.Second))
+		line := fmt.Sprintf(`{"at":%q,"event":"PermissionRequest"}`+"\n", now.Add(-time.Second).Format(time.RFC3339Nano))
+		path := filepath.Join(filepath.Dir(hookStatusFilePath(b.child.ID)), b.child.ID+".events.jsonl")
+		if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		b.edge("waiting", now)
+		b.wantWake(t)
+	})
+}
+
+// A count that is missing or cannot be read is not a zero, and a hook of an
+// earlier process says nothing about this one's config dir.
+func TestUntieredBootEdge_UnknownTurnSeqIsNotZero(t *testing.T) {
+	for name, breakIt := range map[string]func(t *testing.T, b *untokenedBoot, hook, sidecar string){
+		"no count recorded": func(t *testing.T, _ *untokenedBoot, _, sidecar string) {
+			if err := os.Remove(sidecar); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"malformed count": func(t *testing.T, _ *untokenedBoot, _, sidecar string) {
+			if err := os.WriteFile(sidecar, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"unreadable count": func(t *testing.T, _ *untokenedBoot, _, sidecar string) {
+			if err := os.Remove(sidecar); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(sidecar, 0o700); err != nil { // root reads any mode
+				t.Fatal(err)
+			}
+		},
+		"malformed hook file": func(t *testing.T, b *untokenedBoot, _, _ string) {
+			writeHookFileForTest(t, b.child.ID, `{"status":"waiting","event":"SessionStart","turn_seq":"x"}`)
+		},
+		"unreadable hook file": func(t *testing.T, _ *untokenedBoot, hook, _ string) {
+			if err := os.Mkdir(hook, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			b := newUntokenedBoot(t, now.Add(-10*time.Second))
+			hook := hookStatusFilePath(b.child.ID)
+			breakIt(t, b, hook, filepath.Join(filepath.Dir(hook), b.child.ID+".turnseq"))
+			b.edge("idle", now)
+			b.wantWake(t)
+		})
+	}
+	t.Run("only an earlier process's hooks fired", func(t *testing.T) {
+		now := time.Now()
+		b := newUntokenedBoot(t, now.Add(-10*time.Second))
+		b.hookEvent("SessionStart", now.Add(-time.Minute))
+		if b.edge("idle", now) {
+			t.Fatal("not the boot until this process's SessionStart fires")
+		}
+		b.wantQuiet(t)
+		b.edge("idle", now.Add(10*time.Minute))
+		b.wantWake(t)
+	})
+	t.Run("no spawn record", func(t *testing.T) {
+		now := time.Now()
+		b := newUntokenedBoot(t, now.Add(-10*time.Second))
+		path, err := runtimeTokenPath("untokened-start", b.child.ID, ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		b.edge("idle", now)
+		b.wantWake(t)
+	})
+}
+
+// The boot window starts at the spawn, not when the row was added: a launch
+// can wait in its group's queue for longer than the window.
+func TestUntieredBootEdge_WindowStartsAtSpawn(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-5*time.Second))
+	b.child.CreatedAt = now.Add(-10 * time.Minute)
+	b.boot(t, "idle", now)
+}
+
+// A confirmed boot stays one for that process: acknowledged after the window
+// (waiting -> idle at the same prompt), it wakes nobody. A turn or a new spawn
+// ends that.
+func TestUntieredBootEdge_ConfirmedBootOutlivesWindow(t *testing.T) {
+	later := func(now time.Time) time.Time { return now.Add(10 * time.Minute) }
+	for name, tc := range map[string]struct {
+		then func(t *testing.T, b *untokenedBoot, now time.Time)
+		wake bool
+	}{
+		"acknowledged": {func(*testing.T, *untokenedBoot, time.Time) {}, false},
+		// The TUI removes the hook file on attach-return (ClearHookStatus).
+		"acknowledged by an attach": {func(_ *testing.T, b *untokenedBoot, _ time.Time) { b.hook = nil }, false},
+		"daemon restarted":          {func(_ *testing.T, b *untokenedBoot, _ time.Time) { b.restartDaemon() }, false},
+		"two days of sweeps": {func(t *testing.T, b *untokenedBoot, now time.Time) {
+			for h := 1; h <= 48; h++ {
+				b.d.sweepFreshStartTokens(b.byID, now.Add(time.Duration(h)*time.Hour))
+			}
+		}, false},
+		"a turn ran": {func(t *testing.T, b *untokenedBoot, _ time.Time) { b.turnSeqFile(t, 1) }, true},
+		"a new spawn, not confirmed": {func(t *testing.T, b *untokenedBoot, now time.Time) {
+			b.untokenedSpawn(t, now.Add(time.Minute))
+		}, true},
+		"the process ended": {func(_ *testing.T, b *untokenedBoot, now time.Time) {
+			b.hookEvent("SessionEnd", now.Add(time.Minute))
+		}, true},
+		"pane unrecognised": {func(_ *testing.T, b *untokenedBoot, _ time.Time) { b.pane = SubstateNone }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			b := newUntokenedBoot(t, now.Add(-10*time.Second))
+			b.boot(t, "waiting", now)
+			tc.then(t, b, now)
+			if tc.wake {
+				b.edge("idle", later(now))
+				b.wantWake(t)
+			} else {
+				b.boot(t, "idle", later(now))
+			}
+		})
+	}
+}
+
+// The records of a removed session do not pile up.
+func TestUntieredBootEdge_OrphanRecordsAreSwept(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-10*time.Second))
+	b.boot(t, "idle", now)
+	b.d.sweepFreshStartTokens(nil, now.Add(25*time.Hour))
+	for _, suffix := range []string{".json", ".boot"} {
+		path, err := runtimeTokenPath("untokened-start", b.child.ID, suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s outlived its session: %v", suffix, err)
+		}
+	}
+}
+
+// Every spawn starts its own boot window: a restart must replace the record of
+// the process it ends, or its boot would be judged by the old one.
+func TestUntieredBootEdge_EverySpawnIsRecorded(t *testing.T) {
+	requireTmux(t)
+	home := isolatedHomeDir(t)
+	setupStubClaudeOnPATH(t, home)
+	inst := newClaudeInstanceForDispatch(t, home)
+	path, err := runtimeTokenPath("untokened-start", inst.ID, ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, spawn := range []struct {
+		name string
+		run  func() error
+	}{{"start", inst.Start}, {"restart", inst.Restart}} {
+		before := time.Now()
+		if err := spawn.run(); err != nil {
+			t.Fatalf("%s: %v", spawn.name, err)
+		}
+		var rec struct {
+			At time.Time `json:"at"`
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || json.Unmarshal(data, &rec) != nil || rec.At.Before(before) || rec.At.After(time.Now()) {
+			t.Fatalf("%s left no record of its own spawn: %s (%v)", spawn.name, data, err)
+		}
 	}
 }

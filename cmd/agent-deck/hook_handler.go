@@ -1157,7 +1157,14 @@ func writeHookStatusFileLocked(instanceID string, statusFile hookStatusFile, mut
 	// file is harmless (readers take the larger), behind it would let an
 	// attach-return take the count back. A count only the status file had
 	// (a step-1 file) is copied over on the next write of any event.
-	if statusFile.TurnSeq > sidecarSeq {
+	// A SessionStart records a count of zero too, so that a reader can tell
+	// "no turn yet" from a count that nobody keeps.
+	recordZero := false
+	if statusFile.TurnSeq == 0 && normalizeHookEventKey(statusFile.Event) == "sessionstart" {
+		_, err := os.Lstat(turnSeqPath)
+		recordZero = errors.Is(err, os.ErrNotExist)
+	}
+	if statusFile.TurnSeq > sidecarSeq || recordZero {
 		if err := atomicHookWrite(turnSeqPath, []byte(strconv.FormatUint(statusFile.TurnSeq, 10))); err != nil {
 			hookHandlerLog.Warn("hook_turn_seq_write_failed",
 				slog.String("path", turnSeqPath),
