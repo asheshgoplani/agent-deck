@@ -2916,7 +2916,20 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 						return nil
 					}
 				}
+				// An Antigravity menu (sign-in, workspace trust) blocks on
+				// the operator: waiting even once seen (#3624). Captured only
+				// when the session would otherwise read idle.
+				agyMenu := false
+				if i.tmuxSession != nil && i.tmuxSession.IsAcknowledged() && pass.IsAntigravityCompatible(i.Tool) {
+					open, stopped := i.antigravityMenuOnScreenLocked(pass)
+					if stopped {
+						return nil
+					}
+					agyMenu = open
+				}
 				switch {
+				case agyMenu:
+					i.Status = StatusWaiting
 				case foregroundBusy:
 					// Stop can arrive before Claude removes its live spinner.
 					// A fresh waiting hook cannot override that frame (#2502).
@@ -3126,6 +3139,12 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 		// even after the user has attached; keep surfacing that as running.
 		if i.Tool == "shell" && i.shellForegroundRunning(pass) {
 			i.Status = StatusRunning
+		} else if open, stopped := i.antigravityMenuOnScreenLocked(pass); stopped {
+			return nil
+		} else if open {
+			// An Antigravity menu (sign-in, workspace trust) blocks on
+			// the operator: waiting even once seen (#3624).
+			i.Status = StatusWaiting
 		} else {
 			i.Status = StatusIdle
 		}

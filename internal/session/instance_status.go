@@ -625,6 +625,9 @@ func (i *Instance) Substate() Substate {
 	// Codex: the pane cannot tell a finished turn from an idle composer, the
 	// rollout can (#3483). Only a bare, empty composer is refined.
 	sub = i.codexIdleSubstate(sub, ev.CodexAtComposer && codexComposerEmpty(ev.CodexRaw))
+	// Antigravity under a wrapper command: read the frame with agy's rules
+	// (#3624).
+	sub = i.antigravityPaneSubstate(sub, tmuxSess)
 	// The substate capture can be newer than the waiting-hook probe. Use its
 	// narrow current-composer cue, never generic running text in scrollback.
 	if sub == SubstateRunning && liveSpinner {

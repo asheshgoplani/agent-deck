@@ -1435,11 +1435,16 @@ func (d *TransitionDaemon) emitDoneSignals(profile string, byID map[string]*Inst
 		if hs == nil {
 			continue
 		}
+		inst := byID[id]
 		sig, ok := d.doneSignalFor(profile, id, hs)
+		if !ok {
+			// Antigravity's Stop carries no transcript: read the
+			// reply from the child's pane (#3621).
+			sig, ok = d.antigravityPaneDone(profile, inst, hs)
+		}
 		if !ok {
 			continue
 		}
-		inst := byID[id]
 		if inst == nil {
 			continue
 		}

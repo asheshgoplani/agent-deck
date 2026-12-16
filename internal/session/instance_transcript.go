@@ -2144,6 +2144,8 @@ func (i *Instance) getTerminalLastResponse() (*ResponseOutput, error) {
 		return parseGeminiOutput(content)
 	case IsCodexCompatible(i.Tool):
 		return parseCodexOutput(content)
+	case IsAntigravityCompatible(i.Tool):
+		return parseAntigravityOutput(content, i.Tool)
 	default:
 		return parseGenericOutput(content, i.Tool)
 	}
