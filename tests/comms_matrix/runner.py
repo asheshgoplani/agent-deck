@@ -238,8 +238,8 @@ class Rig:
         out = Path(str(capture) + '.hook-out.json')
         with contextlib.suppress(FileNotFoundError):
             out.unlink()
-        hook_env = dict(self.env, **(env if env is not None else self.hook_envs.get(identity, {})),
-                        AGENTDECK_INSTANCE_ID=identity)
+        hook_env = dict(self.env, **(env if env is not None else self.hook_envs.get(identity, {})))
+        hook_env['AGENTDECK_INSTANCE_ID'] = identity
         tmp = Path(str(capture) + '.hook.json.tmp')
         tmp.write_text(json.dumps(dict(argv=[BINARY, 'hook-handler'], env=hook_env, stdin=json.dumps(payload))))
         tmp.replace(str(capture) + '.hook.json')
