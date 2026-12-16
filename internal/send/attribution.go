@@ -95,7 +95,7 @@ func (a EnterAttribution) NudgeEnter(p EnterPresser, c PaneCapture, strip func(s
 	if p == nil || a.BareEnterBlocked(c, strip) {
 		return false
 	}
-	return p.SendEnter() == nil
+	return ensureGated(p).(EnterPresser).SendEnter() == nil
 }
 
 // BareEnterBlocked reports whether an automated BARE Enter (one not preceded

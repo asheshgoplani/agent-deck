@@ -81,10 +81,15 @@ const (
 	GateGemini      = "gemini"
 	GateAntigravity = "antigravity"
 	GateOpenCode    = "opencode"
-	// GateShell is the family of every tool without a known composer: a
-	// plain shell and custom tools. Its composer is a prompt line at the
-	// bottom of the pane.
+	// GateShell is the plain shell's family (and a raw pane's): its composer
+	// is a prompt line at the bottom of the pane (gate_shell.go).
 	GateShell = "shell"
+	// GateCustom is a custom tool with no known composer. With
+	// prompt_patterns configured, one of them in the bottom rows is its
+	// composer; without, a shell-style prompt row is held to the shell rule
+	// and anything else passes unless it shows a menu, a dialog or an
+	// approval panel (main's behaviour, plus those refusals).
+	GateCustom = "custom"
 )
 
 // detectorGateTools have a prompt detector of their own but no composer
@@ -98,6 +103,18 @@ var detectorGateTools = map[string]bool{"cursor": true, "deepseek": true, "omp":
 // else, blank, half drawn, a dialog, a menu, an unknown shape, is false.
 // tool is a gate family (session.InputGateTool).
 func ComposerAtInput(tool, content string) bool {
+	return composerAtInput(tool, content, nil)
+}
+
+// composerAtInput is ComposerAtInput with the tool's resolved prompt
+// patterns (the built-in defaults merged with the user's config.toml
+// overrides and extras); nil means the defaults. An approval, permission or
+// trust panel at the input surface refuses for every family, before any
+// family's own reader is asked (ApprovalPanelAtInput).
+func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns) bool {
+	if ApprovalPanelAtInput(content) {
+		return false
+	}
 	switch tool {
 	case GateClaude:
 		return claudeComposerAtBottom(content)
@@ -109,15 +126,147 @@ func ComposerAtInput(tool, content string) bool {
 		return tmux.AntigravityComposerAtBottom(content)
 	case GateOpenCode, "opencode2":
 		return tmux.AgentComposerVisible("opencode", content)
+	case "devin":
+		return devinComposerAtBottom(content)
+	case GateCustom:
+		if patterns != nil && len(patterns.PromptStrings)+len(patterns.PromptRegexps) > 0 {
+			return patternsAtBottom(patterns, content)
+		}
+		if _, ok := shellPromptRow(content); ok {
+			return true
+		}
+		return customSurfaceClear(content)
 	}
 	if detectorGateTools[tool] {
+		// cursor, deepseek, omp: their detector's prompt, with no numbered
+		// menu and (above) no approval panel at the input surface. Their
+		// detectors count an approval as waiting, so the approval check is
+		// what makes this an allow-list of the composer.
 		return tmux.NewPromptDetector(tool).HasPrompt(content) && !menuRowsAtBottom(content)
 	}
 	if patternGateTool(tool) {
+		if patterns != nil {
+			return patternsAtBottom(patterns, content)
+		}
 		return patternComposerAtBottom(tool, content)
 	}
 	_, ok := shellPromptRow(content)
 	return ok
+}
+
+// devinComposerAtBottom: Devin's ruled composer, a "❭" row with a border
+// rule right above it and one below its continuation rows, followed by at
+// most Devin's two footer rows. Devin's tool-approval panel draws "❭ Allow"
+// with no rules and a key-hint footer, so it never matches (captured live:
+// status_corpus/devin-local-3000.15.14-*.txt).
+func devinComposerAtBottom(content string) bool {
+	lines := trimmedLines(content)
+	cell := -1
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-12; i-- {
+		if strings.HasPrefix(lines[i], "❭") {
+			cell = i
+			break
+		}
+	}
+	if cell < 1 || !IsComposerBorderLine(lines[cell-1]) {
+		return false
+	}
+	end := -1
+	for i := cell + 1; i < len(lines); i++ {
+		if IsComposerBorderLine(lines[i]) {
+			end = i
+			break
+		}
+		if strings.TrimSpace(lines[i]) != "" && !startsIndented(lines[i]) {
+			return false
+		}
+	}
+	if end < 0 || len(nonBlank(lines[end+1:])) > 2 {
+		return false
+	}
+	for _, l := range lines[end+1:] {
+		if dialogFooter(l) || optionRow.MatchString(l) {
+			return false
+		}
+	}
+	return true
+}
+
+// customSurfaceClear is the rule for a custom tool that configures no
+// prompt_patterns and does not show a shell-style prompt row: main sent to
+// such a pane without looking, and the gate keeps that, except that a blank
+// pane, a selection menu, a dialog footer or an approval panel at the
+// bottom refuses (session.GatedPane logs a warning that the tool has no
+// prompt pattern to check).
+func customSurfaceClear(content string) bool {
+	rows := nonBlank(trimmedLines(content))
+	if len(rows) == 0 || menuRowsAtBottom(content) {
+		return false
+	}
+	if len(rows) > approvalRows {
+		rows = rows[len(rows)-approvalRows:]
+	}
+	for _, r := range rows {
+		if dialogFooter(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// patternsAtBottom is patternComposerAtBottom for resolved patterns.
+func patternsAtBottom(resolved *tmux.ResolvedPatterns, content string) bool {
+	_, _, ok := patternRowAtBottom(resolved, content)
+	return ok
+}
+
+// patternRowAtBottom finds the bottom-most of the last 8 rows that one of
+// the prompt patterns matches, with no menu and no dialog footer in those
+// rows. It returns the row's index in trimmedLines and the text before the
+// match. A pattern that is itself a question marks a dialog and is not used.
+func patternRowAtBottom(resolved *tmux.ResolvedPatterns, content string) (idx int, prefix string, ok bool) {
+	if resolved == nil || menuRowsAtBottom(content) {
+		return -1, "", false
+	}
+	lines := trimmedLines(content)
+	from := len(lines)
+	for seen := 0; from > 0 && seen < 8; {
+		from--
+		if strings.TrimSpace(lines[from]) != "" {
+			seen++
+		}
+	}
+	for _, r := range lines[from:] {
+		if dialogFooter(r) {
+			return -1, "", false
+		}
+	}
+	for i := len(lines) - 1; i >= from; i-- {
+		for _, p := range resolved.PromptStrings {
+			if p != "" && !strings.Contains(p, "?") {
+				if at := strings.Index(lines[i], p); at >= 0 {
+					return i, lines[i][:at], true
+				}
+			}
+		}
+		for _, re := range resolved.PromptRegexps {
+			if strings.Contains(re.String(), `\?`) {
+				continue
+			}
+			if loc := re.FindStringIndex(lines[i]); loc != nil {
+				return i, lines[i][:loc[0]], true
+			}
+		}
+	}
+	// Patterns that span rows (or anchor on the frame) are matched on the
+	// bottom rows joined; they give no row anchor.
+	bottom := strings.Join(lines[from:], "\n")
+	for _, re := range resolved.PromptRegexps {
+		if !strings.Contains(re.String(), `\?`) && re.MatchString(bottom) {
+			return len(lines) - 1, "", true
+		}
+	}
+	return -1, "", false
 }
 
 // patternGateTool: a built-in tool with no composer reader of its own (pi,
@@ -144,30 +293,7 @@ func patternComposerAtBottom(tool, content string) bool {
 		gatePatterns[tool] = resolved
 	}
 	gatePatternsMu.Unlock()
-	if resolved == nil || menuRowsAtBottom(content) {
-		return false
-	}
-	rows := nonBlank(trimmedLines(content))
-	if len(rows) > 8 {
-		rows = rows[len(rows)-8:]
-	}
-	for _, r := range rows {
-		if dialogFooter(r) {
-			return false
-		}
-	}
-	bottom := strings.Join(rows, "\n")
-	for _, p := range resolved.PromptStrings {
-		if !strings.Contains(p, "?") && strings.Contains(bottom, p) {
-			return true
-		}
-	}
-	for _, re := range resolved.PromptRegexps {
-		if !strings.Contains(re.String(), `\?`) && re.MatchString(bottom) {
-			return true
-		}
-	}
-	return false
+	return patternsAtBottom(resolved, content)
 }
 
 // menuShownAtInput is only a label for a refusal (menu_open rather than
@@ -210,11 +336,19 @@ func claudeComposerAtBottom(content string) bool {
 		return false
 	}
 	for _, l := range lines[bottom+1:] {
-		if optionRow.MatchString(l) || dialogFooter(l) {
+		// Claude's footer can carry a custom status line ("1. main ✓") and
+		// "↓ to navigate" for background shells: only a highlighted option
+		// or a dialog's confirm/cancel hint below the box is a dialog.
+		if selectedOptionRow.MatchString(l) || claudeDialogFooter(l) {
 			return false
 		}
 	}
 	return true
+}
+
+func claudeDialogFooter(line string) bool {
+	l := strings.ToLower(line)
+	return strings.Contains(l, "enter to confirm") || strings.Contains(l, "esc to cancel") || strings.Contains(l, "enter to select")
 }
 
 // --- Codex ------------------------------------------------------------------
@@ -263,7 +397,7 @@ func geminiInputBoxAtBottom(content string) bool {
 			break
 		}
 	}
-	if bottom < 0 || len(nonBlank(lines[bottom+1:])) > 3 {
+	if bottom < 0 || len(nonBlank(lines[bottom+1:])) > 6 {
 		return false
 	}
 	for _, l := range lines[bottom+1:] {
@@ -286,39 +420,6 @@ func geminiInputBoxAtBottom(content string) bool {
 	}
 	first := strings.TrimSpace(strings.Trim(strings.TrimSpace(lines[top+1]), "│"))
 	return first == ">" || strings.HasPrefix(first, "> ") || first == "!" || strings.HasPrefix(first, "! ")
-}
-
-// --- Shell and custom tools -------------------------------------------------
-
-// shellPromptEnd is a prompt line's end: a prompt glyph with nothing typed
-// after it ("user@host:~$", "%", "#", "❯", "➜", "fish>", "> ").
-var shellPromptEnd = regexp.MustCompile(`[$#%❯➜>]$`)
-
-// shellPromptRow returns the bottom row (right-trimmed) when it is an empty
-// prompt line, the input surface of a shell or a custom tool.
-func shellPromptRow(content string) (string, bool) {
-	lines := trimmedLines(content)
-	if len(lines) == 0 {
-		return "", false
-	}
-	row := strings.TrimRight(lines[len(lines)-1], " \t ")
-	if strings.TrimSpace(row) == "" || !shellPromptEnd.MatchString(row) || optionRow.MatchString(row) {
-		return "", false
-	}
-	return row, true
-}
-
-// shellSurface returns the rows from the last row that starts with
-// promptRow to the bottom, joined with all whitespace removed: the prompt
-// line and what was typed on it, soft wrap included.
-func shellSurface(content, promptRow string) (string, bool) {
-	lines := trimmedLines(content)
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.HasPrefix(lines[i], promptRow) {
-			return squash(strings.Join(lines[i:], "")), true
-		}
-	}
-	return "", false
 }
 
 // --- shared -----------------------------------------------------------------
@@ -408,25 +509,68 @@ type panePinner interface {
 // One GatedPane serves one send operation and its retries: it pins the pane
 // on first use and keeps it.
 type GatedPane struct {
-	raw  any
-	tool string
+	raw      any
+	tool     string
+	patterns *tmux.ResolvedPatterns // the tool's resolved prompt patterns; nil: defaults
 
-	mu        sync.Mutex
-	resolved  bool
-	pane      gatedTransport
-	pinErr    error
-	promptRow string // shell family: the prompt line typing started on
-	message   string // what the current operation types
-	typed     int    // key batches this operation sent
+	mu       sync.Mutex
+	resolved bool
+	pane     gatedTransport
+	pinErr   error
+	prompt   *shellPrompt   // shell rule: the prompt row typing started on
+	anchor   *patternAnchor // custom prompt_patterns: the row the pattern matched
+	message  string         // what the current operation types
+	typed    int            // key batches this operation sent
+}
+
+// patternAnchor is where a custom tool's prompt pattern matched before the
+// first batch: typing may replace a placeholder the pattern matched, so
+// later batches need the same row, with the same text before the match,
+// under unchanged rows.
+type patternAnchor struct {
+	idx    int
+	prefix string
+	above  []string
 }
 
 // Gated wraps target behind the input gate for gate family tool
 // (session.InputGateTool). A *GatedPane is returned as is.
 func Gated(target any, tool string) *GatedPane {
+	return GatedWithPatterns(target, tool, nil)
+}
+
+// GatedWithPatterns is Gated with the tool's resolved prompt patterns (its
+// defaults merged with the user's config.toml prompt_patterns and
+// prompt_patterns_extra). They are the composer signal of a pattern tool
+// and of a custom tool; nil means the built-in defaults.
+func GatedWithPatterns(target any, tool string, patterns *tmux.ResolvedPatterns) *GatedPane {
 	if g, ok := target.(*GatedPane); ok {
 		return g
 	}
-	return &GatedPane{raw: target, tool: tool}
+	return &GatedPane{raw: target, tool: tool, patterns: patterns}
+}
+
+// InputGate marks a gated pane: the shared submit paths re-gate any target
+// that can reach a real pane (it can pin one) unless it carries this.
+// Wrappers that forward to a GatedPane return it.
+func (g *GatedPane) InputGate() *GatedPane { return g }
+
+// inputGated is implemented by *GatedPane and by wrappers that forward to
+// one.
+type inputGated interface{ InputGate() *GatedPane }
+
+// ensureGated returns target unchanged when it is gated, or when it cannot
+// reach a tmux pane (it cannot pin one: a test fake). Anything else, a raw
+// *tmux.Session or a wrapper that embeds one, is gated with the shell rule,
+// the strictest family.
+func ensureGated(target any) any {
+	if _, ok := target.(inputGated); ok {
+		return target
+	}
+	if _, ok := target.(panePinner); ok {
+		return Gated(target, GateShell)
+	}
+	return target
 }
 
 // Tool is the gate family.
@@ -474,7 +618,7 @@ func (g *GatedPane) GetStatus() (string, error) {
 func (g *GatedPane) begin(message string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.message, g.typed, g.promptRow = message, 0, ""
+	g.message, g.typed, g.prompt, g.anchor = message, 0, nil, nil
 }
 
 // A pane that is still drawing its input line (a shell or agent that has
@@ -513,21 +657,9 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		return false, refuse(false, fmt.Sprintf("pane unreadable before %s (%v)", stageName(stage), captureErr))
 	}
 	content := tmux.StripANSI(raw)
-	ok := false
-	if g.tool == GateShell || !knownComposerFamily(g.tool) {
-		ok = g.shellAllows(content, stage)
-	} else {
-		ok = ComposerAtInput(g.tool, content)
-		if !ok && g.tool == GateClaude {
-			// A Claude build that draws its prompt without the rule-bounded
-			// box ("❯" alone on the bottom row): held to the shell rule, an
-			// empty prompt row before the paste and exactly this send's
-			// text after it before the Enter.
-			ok = g.shellAllows(content, stage) || g.claudeGhostPrompt(raw, content, stage)
-		}
-	}
+	ok := g.allows(raw, content, stage)
 	if !ok {
-		if menuShownAtInput(g.tool, content) {
+		if menuShownAtInput(g.tool, content) || ApprovalPanelAtInput(content) {
 			return false, refuse(true, fmt.Sprintf("interactive menu open before %s", stageName(stage)))
 		}
 		return first, refuse(false, fmt.Sprintf("no ready input prompt before %s", stageName(stage)))
@@ -536,38 +668,95 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	return false, nil
 }
 
+// allows is the verdict on one frame for the next batch, of stage.
+func (g *GatedPane) allows(raw, content string, stage gateStage) bool {
+	switch {
+	case g.prompt != nil:
+		// A shell rule recorded its prompt row before the first batch.
+		return shellSurfaceAllows(*g.prompt, raw, content, g.message, stage != stageType)
+	case g.anchor != nil:
+		return g.anchorAllows(content)
+	}
+	first := stage == stageType && g.typed == 0
+	switch {
+	case g.tool == GateShell || !knownComposerFamily(g.tool):
+		return first && g.recordShellPrompt(raw)
+	case g.tool == GateCustom:
+		if g.hasPatterns() {
+			if !first {
+				return composerAtInput(GateCustom, content, g.patterns)
+			}
+			idx, prefix, ok := patternRowAtBottom(g.patterns, content)
+			if ok && !ApprovalPanelAtInput(content) {
+				g.anchor = &patternAnchor{idx: idx, prefix: prefix, above: append([]string(nil), trimmedLines(content)[:idx]...)}
+			}
+			return ok && !ApprovalPanelAtInput(content)
+		}
+		if first && g.recordShellPrompt(raw) {
+			return true
+		}
+		return !ApprovalPanelAtInput(content) && customSurfaceClear(content)
+	}
+	if composerAtInput(g.tool, content, g.patterns) {
+		return true
+	}
+	if g.tool == GateClaude && first {
+		// A Claude build that draws its prompt without the rule-bounded box:
+		// "❯" alone on the bottom row (or with only a dimmed suggestion),
+		// held to the shell rule. A shell prompt with text before the glyph
+		// ("user@box:~$", "~/work ❯") is a shell, not Claude, and refuses.
+		if p, ok := readShellPrompt(raw); ok && strings.TrimSpace(p.row) == "❯" && p.rprompt == "" {
+			g.prompt = &p
+			return true
+		}
+		return g.claudeGhostPrompt(raw, content)
+	}
+	return false
+}
+
+func (g *GatedPane) hasPatterns() bool {
+	return g.patterns != nil && len(g.patterns.PromptStrings)+len(g.patterns.PromptRegexps) > 0
+}
+
+// recordShellPrompt reads the shell rule's empty prompt row and records it.
+func (g *GatedPane) recordShellPrompt(raw string) bool {
+	p, ok := readShellPrompt(raw)
+	if ok {
+		g.prompt = &p
+	}
+	return ok
+}
+
+// anchorAllows: a custom tool's pattern matches the bottom rows again, or
+// the row it matched before the first batch is still there with the same
+// text before the match and the same rows above it; in both cases with no
+// approval panel, menu or dialog footer at the bottom.
+func (g *GatedPane) anchorAllows(content string) bool {
+	if ApprovalPanelAtInput(content) || menuRowsAtBottom(content) {
+		return false
+	}
+	if patternsAtBottom(g.patterns, content) {
+		return true
+	}
+	lines := trimmedLines(content)
+	a := g.anchor
+	if a.idx >= len(lines) || !sameRows(lines[:a.idx], a.above) || !strings.HasPrefix(lines[a.idx], a.prefix) {
+		return false
+	}
+	for _, l := range lines[a.idx:] {
+		if dialogFooter(l) {
+			return false
+		}
+	}
+	return true
+}
+
 func knownComposerFamily(tool string) bool {
 	switch tool {
-	case GateClaude, GateCodex, GateGemini, GateAntigravity, GateOpenCode, "opencode2":
+	case GateClaude, GateCodex, GateGemini, GateAntigravity, GateOpenCode, "opencode2", GateCustom:
 		return true
 	}
 	return detectorGateTools[tool] || patternGateTool(tool)
-}
-
-// shellAllows is the shell family's rule. Before the first batch the bottom
-// row must be an empty prompt line, which is recorded. Later batches need
-// that prompt line with this operation's text after it, exactly: a prefix
-// of it while typing, all of it before the Enter.
-func (g *GatedPane) shellAllows(content string, stage gateStage) bool {
-	if g.promptRow == "" {
-		if stage != stageType {
-			return false
-		}
-		row, ok := shellPromptRow(content)
-		if ok {
-			g.promptRow = row
-		}
-		return ok
-	}
-	surface, ok := shellSurface(content, g.promptRow)
-	if !ok {
-		return false
-	}
-	want := squash(g.promptRow + tmux.MessageText(g.message))
-	if stage == stageType {
-		return strings.HasPrefix(want, surface) && strings.HasPrefix(surface, squash(g.promptRow))
-	}
-	return surface == want
 }
 
 // claudeGhostPrompt: before the first batch, a box-less Claude prompt on
@@ -575,19 +764,21 @@ func (g *GatedPane) shellAllows(content string, stage gateStage) bool {
 // (ComposerBodyIsSuggestion, read from the ANSI capture) is an empty
 // prompt. The suggestion is replaced by what is typed, so the later batches
 // are held to the shell rule against the bare "❯".
-func (g *GatedPane) claudeGhostPrompt(raw, content string, stage gateStage) bool {
-	if g.promptRow != "" || stage != stageType {
+func (g *GatedPane) claudeGhostPrompt(raw, content string) bool {
+	lines := trimmedLines(content)
+	if len(lines) == 0 {
 		return false
 	}
-	rows := nonBlank(trimmedLines(content))
-	if len(rows) == 0 {
-		return false
-	}
-	last := strings.TrimSpace(rows[len(rows)-1])
+	idx := len(lines) - 1
+	last := strings.TrimSpace(lines[idx])
 	if !strings.HasPrefix(last, "❯ ") || optionRow.MatchString(last) || !ComposerBodyIsSuggestion(raw) {
 		return false
 	}
-	g.promptRow = "❯"
+	vis := trimmedLines(visibleText(raw))
+	if len(vis) != len(lines) {
+		return false
+	}
+	g.prompt = &shellPrompt{row: "❯", idx: idx, above: append([]string(nil), vis[:idx]...), height: paneHeight(visibleText(raw))}
 	return true
 }
 
@@ -625,11 +816,11 @@ func (g *GatedPane) AwaitInput(timeout, poll time.Duration) bool {
 }
 
 func (g *GatedPane) inputShown(content string) bool {
-	if !knownComposerFamily(g.tool) {
+	if !knownComposerFamily(g.tool) || g.tool == GateShell {
 		_, ok := shellPromptRow(content)
 		return ok
 	}
-	return ComposerAtInput(g.tool, content)
+	return composerAtInput(g.tool, content, g.patterns)
 }
 
 // SendKeysAndEnter types keys and presses Enter, both gated.

@@ -2463,7 +2463,9 @@ func TestSession_SendCtrlC(t *testing.T) {
 	}
 }
 
-func TestSession_SendCommand(t *testing.T) {
+// SendCommand (an exported SendKeysAndEnter alias with no production
+// caller) was removed so it cannot become an ungated writer (PR #3619).
+func TestSession_SendKeysAndEnterRunsCommand(t *testing.T) {
 	skipIfNoTmuxServer(t)
 	sess := NewSession("send-cmd-test-unique", "/tmp")
 
@@ -2477,9 +2479,9 @@ func TestSession_SendCommand(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 
 	// Send a command
-	err = sess.SendCommand("echo hello")
+	err = sess.SendKeysAndEnter("echo hello")
 	if err != nil {
-		t.Fatalf("SendCommand failed: %v", err)
+		t.Fatalf("SendKeysAndEnter failed: %v", err)
 	}
 
 	// Give it time to execute

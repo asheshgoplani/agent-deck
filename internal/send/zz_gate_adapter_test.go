@@ -1,5 +1,7 @@
 package send
 
+import "github.com/asheshgoplani/agent-deck/internal/tmux"
+
 // The input-gate tests reach production code through these two adapters,
 // so the same test files also run against the head before the gate (the
 // red run swaps in an adapter that calls that head's API). Here they are the
@@ -19,3 +21,10 @@ type gatePane interface {
 
 // gatedPane is the pane an automated retry or draft writes to.
 func gatedPane(p any, family string) gatePane { return Gated(p, family) }
+
+// gatedSubmitPatterns is gatedSubmit for a tool judged by resolved prompt
+// patterns (a custom tool's config.toml prompt_patterns).
+func gatedSubmitPatterns(p TypedSender, family string, patterns *tmux.ResolvedPatterns, message string) error {
+	_, err := TypeAndSubmitReport(GatedWithPatterns(p, family, patterns), message, 0, false, false, nil)
+	return err
+}

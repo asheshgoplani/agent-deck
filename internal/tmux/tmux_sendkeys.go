@@ -866,11 +866,6 @@ func (s *Session) IsClaudeRunning() bool {
 	return false
 }
 
-// SendCommand sends a command to the tmux session and presses Enter
-func (s *Session) SendCommand(command string) error {
-	return s.SendKeysAndEnter(command)
-}
-
 // ErrInsertHasLineBreak is returned by InsertTextToPrimaryWindow for text
 // that carries a CR or LF: either one is a submit key to a shell or to a
 // composer without bracketed paste, so it could send the draft.

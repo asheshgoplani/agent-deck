@@ -484,7 +484,7 @@ func handleMCPAttach(profile string, args []string) {
 			time.Sleep(2 * time.Second)
 			if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil && inst.Tool != "cursor" {
 				// Cursor restart already resumes the agent session.
-				sendMCPContinue(profile, storage, inst, instances, tmuxSess.SendKeysAndEnter, *jsonOutput || quietMode)
+				sendMCPContinue(profile, storage, inst, instances, session.GatedPane(tmuxSess, inst.Tool).SendKeysAndEnter, *jsonOutput || quietMode)
 			}
 		}
 	}
@@ -657,7 +657,7 @@ func handleMCPDetach(profile string, args []string) {
 			time.Sleep(2 * time.Second)
 			if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil && inst.Tool != "cursor" {
 				// Cursor restart already resumes the agent session.
-				sendMCPContinue(profile, storage, inst, instances, tmuxSess.SendKeysAndEnter, *jsonOutput || quietMode)
+				sendMCPContinue(profile, storage, inst, instances, session.GatedPane(tmuxSess, inst.Tool).SendKeysAndEnter, *jsonOutput || quietMode)
 			}
 		}
 	}
@@ -1008,6 +1008,9 @@ func handleMCPServerStatus(args []string) {
 // sendMCPContinue types the "continue" that resumes an agent after an MCP
 // restart. It is an agent wake: with an enforced cost budget spent it is not
 // typed (the restart itself still happened) and a warning says so.
+// sendMCPContinue types "continue" after an MCP attach/detach restart. send
+// must be a gated pane's SendKeysAndEnter (session.GatedPane): the agent may
+// still be booting or showing a startup dialog after the blind sleep.
 func sendMCPContinue(profile string, storage *session.Storage, inst *session.Instance, instances []*session.Instance, send func(string) error, quiet bool) {
 	if r := budgetForSend(profile, inst, instances, storage); r.Action == costs.BudgetActionStop {
 		session.PublishBudgetExceeded(profile, inst.ID, "mcp_continue", r)

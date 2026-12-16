@@ -282,6 +282,10 @@ type gatedContextPane struct {
 	gate *send.GatedPane
 }
 
+// InputGate marks the pane as gated, so the shared submit does not gate it
+// a second time with the shell rule (it embeds a *tmux.Session).
+func (p gatedContextPane) InputGate() *send.GatedPane { return p.gate }
+
 func (p gatedContextPane) CapturePaneFresh() (string, error)  { return p.gate.CapturePaneFresh() }
 func (p gatedContextPane) SendKeysAndEnter(keys string) error { return p.gate.SendKeysAndEnter(keys) }
 func (p gatedContextPane) SendCtrlC() error                   { return p.gate.SendCtrlC() }

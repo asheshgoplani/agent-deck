@@ -2,7 +2,9 @@ package session
 
 import (
 	"strings"
+	"sync"
 
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
@@ -11,9 +13,9 @@ import (
 // (send.ComposerAtInput): the composer shape the gate must positively see
 // before any key goes into the pane. Compatible custom tools take their
 // base tool's family; another built-in tool is judged by its own prompt
-// patterns in the bottom rows; a custom tool with no known composer is a
-// shell-family tool, whose composer is an empty prompt line at the bottom of
-// the pane.
+// patterns in the bottom rows; the plain shell is the shell family; a
+// custom tool with no known composer is the custom family, judged by its
+// configured prompt_patterns (GatedPane resolves them).
 func InputGateTool(tool string) string {
 	switch {
 	case IsClaudeCompatible(tool):
@@ -29,18 +31,64 @@ func InputGateTool(tool string) string {
 	switch t {
 	case send.GateGemini, send.GateOpenCode, "opencode2", "cursor", "deepseek", "omp":
 		return t
+	case "", send.GateShell:
+		return send.GateShell
 	}
-	if t != "" && tmux.DefaultRawPatterns(t) != nil {
+	if tmux.DefaultRawPatterns(t) != nil {
 		// A built-in tool without a composer reader: its own prompt
 		// patterns, scoped to the bottom rows (send.ComposerAtInput).
 		return t
 	}
-	return send.GateShell
+	return send.GateCustom
 }
+
+var customGateWarned sync.Map
 
 // GatedPane wraps target (normally the session's *tmux.Session) behind the
 // input gate for tool. Every automated write into an agent pane goes
 // through one (send.Gated).
+//
+// A pattern tool and a custom tool are judged by their resolved prompt
+// patterns: the built-in defaults merged with the user's config.toml
+// prompt_patterns and prompt_patterns_extra (MergeToolPatterns), the same
+// patterns status detection reads the pane with.
 func GatedPane(target any, tool string) *send.GatedPane {
-	return send.Gated(target, InputGateTool(tool))
+	family := InputGateTool(tool)
+	var resolved *tmux.ResolvedPatterns
+	switch {
+	case family == send.GateCustom:
+		resolved = gatePromptPatterns(tool)
+		if resolved == nil || len(resolved.PromptStrings)+len(resolved.PromptRegexps) == 0 {
+			if _, seen := customGateWarned.LoadOrStore(tool, true); !seen {
+				logging.ForComponent(logging.CompSession).Warn("input_gate_custom_tool_without_prompt_patterns",
+					"tool", tool,
+					"detail", "automated sends are refused only on a blank pane, a menu, a dialog or an approval panel; set prompt_patterns for this tool to gate them on its composer")
+			}
+		}
+	case family != send.GateShell && family == strings.ToLower(strings.TrimSpace(tool)) && tmux.DefaultRawPatterns(family) != nil && !composerReaderFamily(family):
+		resolved = gatePromptPatterns(tool)
+	}
+	return send.GatedWithPatterns(target, family, resolved)
+}
+
+// composerReaderFamily: families judged by a composer reader of their own,
+// not by prompt patterns.
+func composerReaderFamily(family string) bool {
+	switch family {
+	case send.GateClaude, send.GateCodex, send.GateGemini, send.GateAntigravity, send.GateOpenCode, "opencode2", "cursor", "deepseek", "omp", "devin":
+		return true
+	}
+	return false
+}
+
+func gatePromptPatterns(tool string) *tmux.ResolvedPatterns {
+	raw := MergeToolPatterns(tool)
+	if raw == nil {
+		return nil
+	}
+	resolved, err := tmux.CompilePatterns(raw)
+	if err != nil {
+		return nil
+	}
+	return resolved
 }
