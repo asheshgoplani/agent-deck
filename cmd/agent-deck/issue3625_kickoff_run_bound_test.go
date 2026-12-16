@@ -201,7 +201,7 @@ func TestIssue3625_QueuedKickoffTypedOnceIntoItsRun(t *testing.T) {
 	}
 }
 
-// B4 (also opus should-fix 1): the guarded queue child's readiness wait
+// Review round 1: the guarded queue child's readiness wait
 // ends with no menu Agent Deck recognizes (a reworded trust title, an update
 // prompt) or with the pane's process gone. Nothing was typed, so the queued
 // kickoff stays queued for a retry; it is never settled as typed with an
@@ -247,7 +247,7 @@ func (issue3625UnknownScreen) CapturePaneFresh() (string, error) {
 	return "Antigravity 2.0 is available\n  Install now?   Later\n", nil
 }
 
-// B4 and should-fix (fable 3, opus 1): a kickoff whose composer never came up
+// Review round 1: a kickoff whose composer never came up
 // within the retry budget fails untyped and the parent is told once.
 func TestIssue3625_KickoffBudgetEndTellsParent(t *testing.T) {
 	h := issue3625RunBoundSetup(t, 300*time.Millisecond) // the budget ends while the menu still refuses the kickoff

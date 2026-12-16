@@ -264,7 +264,7 @@ func TestIssue3625_KickoffNotQueuedForAReplacedRun(t *testing.T) {
 	}
 }
 
-// Fable review should-fix 2: only the -m kickoff is ever queued. The
+// Review round 1: only the -m kickoff is ever queued. The
 // /fork command (sendMessageWhenReady) fails as before on a failed wait,
 // without RefuseOpenMenu, and nothing is queued or told to the parent.
 func TestIssue3625_ForkCommandIsNeverQueued(t *testing.T) {
