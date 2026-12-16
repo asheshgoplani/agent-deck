@@ -192,10 +192,9 @@ def ledger_parent_pi_child(rig):
     enrolled = any(p.endswith('/' + rig.parent + '.json') for p in markers)
     # The fleet snapshot names the child too; it is state, not delivery.
     hook_env = dict(rig.hook_envs.get(rig.parent, {}), AGENTDECK_NO_CHILDREN_CONTEXT='1')
-    # The parent's own Claude reports the session id agent-deck launched it
-    # with. The replayed hook has no Claude process tree behind it, so only
-    # that stored id proves it the parent's own and lets it drain (issue
-    # #3617). No fallback: an unbound parent would make this case vacuous.
+    # The parent's own Claude fires its prompt hook from its pane, as Claude
+    # does: only a hook proven to come from the launched agent drains (issue
+    # #3617). It reports the session id agent-deck launched it with.
     shown_parent = json.loads(rig.cli('session', 'show', rig.parent, '--json').stdout)
     parent_sid = shown_parent.get('claude_session_id')
     if not parent_sid:
@@ -204,11 +203,7 @@ def ledger_parent_pi_child(rig):
     def prompt(words):
         payload = rig.fixture('claude_userpromptsubmit_v1.json')
         payload.update(session_id=parent_sid, cwd=str(rig.root / 'work'), prompt=words)
-        saved, rig.hook_envs[rig.parent] = rig.hook_envs.get(rig.parent), hook_env
-        try:
-            out = rig.hook('claude', 'UserPromptSubmit', payload, rig.parent).stdout
-        finally:
-            rig.hook_envs[rig.parent] = saved
+        out = rig.pane_hook('claude', 'UserPromptSubmit', payload, rig.parent, env=hook_env).stdout
         injected = json.loads(out) if out.strip() else {}
         return injected.get('hookSpecificOutput', {}).get('additionalContext', '')
 
