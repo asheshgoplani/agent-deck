@@ -73,20 +73,38 @@ func TestIssue3617_ChildWithoutRecordDoesNotDrain(t *testing.T) {
 	}
 }
 
-// Round 2, claude F2 (any firer): a hook run by a process that is not a
-// Claude, inside the pane's Claude, is that Claude's descendant: it never
-// consumes, even when it carries the parent's own id.
-func TestIssue3617_NonClaudeDescendantNeverConsumes(t *testing.T) {
-	home := setupPane3617(t)
-	bindStored3617(t, p3617Own)
-	queue3617(t, "parent-only-node", true)
-	out := hookInPaneChain(t, home, []paneProc{
-		{entrypoint: "cli", sessionID: p3617Own},
-		{comm: "sh", noRecord: true},
-		{comm: "node", noRecord: true},
-	}, "", paneHook3617("UserPromptSubmit", p3617Own, `,"prompt":"hello"`))
-	if strings.Contains(out, "parent-only-node") || !session.InboxHasPending(p3617Instance) {
-		t.Fatalf("a non-Claude process inside the pane's Claude consumed the inbox:\n%s", out)
+// Round 2, claude F2 (any firer), under the round-3 rule: a hook reached
+// through a process the pane's Claude started as a Bash tool call (or as an
+// MCP server), not as a hook, was not fired by that Claude: something it
+// started ran the hook command. It never consumes, even with the parent's
+// own id. (A hook command routed through a launcher is covered by
+// TestIssue3617_OwnHookThroughAnyLauncherDrains.)
+func TestIssue3617_NonHookDescendantNeverConsumes(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		chain []paneProc
+	}{
+		{"bash tool", []paneProc{
+			{entrypoint: "cli", sessionID: p3617Own},
+			{comm: "bash", noRecord: true, spawn: "bash"},
+			{comm: "node", noRecord: true},
+			{comm: "sh", noRecord: true},
+		}},
+		{"mcp server", []paneProc{
+			{entrypoint: "cli", sessionID: p3617Own},
+			{comm: "bun", noRecord: true, spawn: "mcp"},
+			{comm: "sh", noRecord: true},
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := setupPane3617(t)
+			bindStored3617(t, p3617Own)
+			queue3617(t, "parent-only-node", true)
+			out := hookInPaneChain(t, home, c.chain, "", paneHook3617("UserPromptSubmit", p3617Own, `,"prompt":"hello"`))
+			if strings.Contains(out, "parent-only-node") || !session.InboxHasPending(p3617Instance) {
+				t.Fatalf("a process the pane's Claude did not run as a hook consumed the inbox:\n%s", out)
+			}
+		})
 	}
 }
 

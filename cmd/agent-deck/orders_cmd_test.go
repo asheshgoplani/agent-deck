@@ -22,6 +22,8 @@ func TestOrders_OrderTurnCannotChangeOrdersAndPromptIsDenied(t *testing.T) {
 	home := t.TempDir()
 	runConductorSetupCLI(t, home, "ops")
 	env := []string{"AGENTDECK_INSTANCE_ID=0a1b2c3d-1700000000", "AGENTDECK_TITLE=conductor-ops"}
+	// The hooks below are the conductor's own Claude (issue #3617 rule).
+	env = append(env, launchedClaudeHookEnv(t, home, "0a1b2c3d-1700000000")...)
 	run := func(stdin string, args ...string) (string, string, int) {
 		t.Helper()
 		return runAgentDeckEnv(t, home, stdin, env, args...)
@@ -195,6 +197,8 @@ func TestHookHandler_HeartbeatTurnPermissionPromptIsDenied(t *testing.T) {
 	home := t.TempDir()
 	runConductorSetupCLI(t, home, "ops")
 	env := []string{"AGENTDECK_INSTANCE_ID=0a1b2c3d-1700000001", "AGENTDECK_TITLE=conductor-ops"}
+	// The hooks below are the conductor's own Claude (issue #3617 rule).
+	env = append(env, launchedClaudeHookEnv(t, home, "0a1b2c3d-1700000001")...)
 	hook := func(payload string) string {
 		t.Helper()
 		out, errOut, code := runAgentDeckEnv(t, home, payload, env, "hook-handler")
@@ -226,6 +230,8 @@ func TestHookHandler_NestedPiSessionStartKeepsTheTurnUnattended(t *testing.T) {
 	home := t.TempDir()
 	runConductorSetupCLI(t, home, "ops")
 	env := []string{"AGENTDECK_INSTANCE_ID=0a1b2c3d-1700000002", "AGENTDECK_TITLE=conductor-ops"}
+	// The hooks below are the conductor's own Claude (issue #3617 rule).
+	env = append(env, launchedClaudeHookEnv(t, home, "0a1b2c3d-1700000002")...)
 	hook := func(payload string) string {
 		t.Helper()
 		out, errOut, code := runAgentDeckEnv(t, home, payload, env, "hook-handler")
@@ -258,6 +264,8 @@ func TestOrders_PastedOrderWakeIsStillAnOrderTurn(t *testing.T) {
 	home := t.TempDir()
 	runConductorSetupCLI(t, home, "ops")
 	env := []string{"AGENTDECK_INSTANCE_ID=0a1b2c3d-1700000001", "AGENTDECK_TITLE=conductor-ops"}
+	// The hooks below are the conductor's own Claude (issue #3617 rule).
+	env = append(env, launchedClaudeHookEnv(t, home, "0a1b2c3d-1700000001")...)
 	run := func(stdin string, args ...string) (string, string, int) {
 		t.Helper()
 		return runAgentDeckEnv(t, home, stdin, env, args...)

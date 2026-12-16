@@ -187,9 +187,10 @@ func TestHookHandler_ClaudePromptHookStillPrintsItsEnvelope(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, piParentID+".json"), marker, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The hook carries the instance's stored Claude session id: with no
-	// Claude process tree behind this test, that binding is what proves it
-	// the instance's own Claude, which alone may consume (issue #3617).
+	// The hook is the instance's own Claude: agent-deck's launch receipt
+	// names it and it fired the hook as a hook (issue #3617), which alone
+	// may consume.
+	launchedClaudeInProcess(t, piParentID)
 	storage, err := session.NewStorageWithProfile("default")
 	if err != nil {
 		t.Fatal(err)

@@ -54,6 +54,41 @@ type deliveryEnv struct {
 	*issue2530Env
 }
 
+// paneHook runs `agent-deck hook-handler` with payload the way f's Claude
+// runs its own hooks: the fake in f's pane spawns it as a hook command, with
+// its CLAUDE_PID and CLAUDE_PROJECT_DIR. Issue #3617: only a hook proven to
+// come from the instance's launched Claude drains the inbox or moves the
+// turn origin, and a hook run from the test process proves nothing.
+func (e *deliveryEnv) paneHook(f *fakeTarget, payload string, extraEnv ...string) (stdout, stderr string, code int) {
+	e.t.Helper()
+	env := map[string]string{}
+	for _, kv := range append(append([]string{}, e.env...), extraEnv...) {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			env[k] = v
+		}
+	}
+	req, _ := json.Marshal(map[string]any{
+		"argv": []string{e.bin, "-p", deliveryE2EProfile, "hook-handler"}, "env": env, "stdin": payload,
+	})
+	dir := filepath.Join(f.project, ".fake")
+	out := filepath.Join(dir, "fire-hook.out.json")
+	_ = os.Remove(out)
+	writeFile(e.t, filepath.Join(dir, "fire-hook.json.tmp"), string(req), 0o600)
+	if err := os.Rename(filepath.Join(dir, "fire-hook.json.tmp"), filepath.Join(dir, "fire-hook.json")); err != nil {
+		e.t.Fatal(err)
+	}
+	var res struct {
+		Stdout, Stderr string
+		Code           int
+	}
+	issue2530WaitFor(e.t, 30*time.Second, "the pane's Claude to run its hook", func() bool {
+		b, err := os.ReadFile(out)
+		return err == nil && json.Unmarshal(b, &res) == nil
+	})
+	_ = os.Remove(out)
+	return res.Stdout, res.Stderr, res.Code
+}
+
 type fakeTarget struct {
 	id, claudeSID, tmux, project, transcript string
 	phaseN                                   int

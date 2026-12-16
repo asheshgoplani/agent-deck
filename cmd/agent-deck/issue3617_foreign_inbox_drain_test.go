@@ -41,11 +41,44 @@ func setup3617(t *testing.T) (claudeDir string) {
 	t.Setenv("AGENTDECK_INSTANCE_ID", p3617Instance)
 	t.Setenv("AGENTDECK_NO_CHILDREN_CONTEXT", "1")
 	t.Setenv(session.StopHookSyncMarkerEnv, "")
+	// The pane's launched Claude, in process: agent-deck's launch receipt
+	// names this test's parent process, and a hook of the instance's own
+	// Claude carries that process's CLAUDE_PID (see hook3617).
+	if err := session.ClaimLaunchReceiptForTest(p3617Instance, os.Getppid()); err != nil {
+		t.Fatalf("launch receipt: %v", err)
+	}
+	t.Setenv("CLAUDE_PID", "")
+	t.Setenv("CLAUDE_PROJECT_DIR", "")
 	return claudeDir
 }
 
+// asOwn3617 makes the next in-process hooks those of the instance's launched
+// Claude: a hook command it spawned carries its CLAUDE_PID and
+// CLAUDE_PROJECT_DIR. asUnknown3617 makes them hooks with no such evidence
+// (an older Claude, or a child no process proof covers).
+func asOwn3617(t *testing.T) {
+	t.Setenv("CLAUDE_PID", strconv.Itoa(os.Getppid()))
+	t.Setenv("CLAUDE_PROJECT_DIR", "/tmp/project-3617")
+}
+
+func asUnknown3617(t *testing.T) {
+	t.Setenv("CLAUDE_PID", "")
+	t.Setenv("CLAUDE_PROJECT_DIR", "")
+	os.Unsetenv("CLAUDE_PID")
+	os.Unsetenv("CLAUDE_PROJECT_DIR")
+}
+
+// hook3617 runs one in-process hook. The parent's own ids (p3617Own, and
+// p3617Cleared after a /clear) come from the instance's launched Claude; any
+// other id comes from a process with no proof (unknown). The nested and
+// headless children, proven by the process tree, run in a fake pane below.
 func hook3617(t *testing.T, event, sessionID string, extra string) string {
 	t.Helper()
+	if sessionID == p3617Own || sessionID == p3617Cleared {
+		asOwn3617(t)
+	} else {
+		asUnknown3617(t)
+	}
 	payload := `{"hook_event_name":"` + event + `","session_id":"` + sessionID + `","cwd":"/tmp"` + extra + `}`
 	return captureStdout(t, func() { runHookHandlerWith(t, payload) })
 }
@@ -244,9 +277,9 @@ func TestIssue3617_HeadlessClearDoesNotClaim(t *testing.T) {
 	bindStored3617(t, p3617Own)
 	_ = prompt3617(t, p3617Own)
 	headless3617(t, claudeDir)
-	_ = hook3617(t, "SessionStart", p3617Child, `,"source":"clear"`)
+	_ = childHook3617(t, "SessionStart", p3617Child, `,"source":"clear"`)
 	queue3617(t, "not-for-headless-clear", false)
-	if out := prompt3617(t, p3617Child); strings.Contains(out, "not-for-headless-clear") {
+	if out := childHook3617(t, "UserPromptSubmit", p3617Child, `,"prompt":"hello"`); strings.Contains(out, "not-for-headless-clear") {
 		t.Fatalf("a headless claude -p took the inbox with SessionStart(clear):\n%s", out)
 	}
 	if !session.InboxHasPending(p3617Instance) {
@@ -296,18 +329,60 @@ func TestIssue3617_ClearRecoveredByStoredRebind(t *testing.T) {
 	}
 }
 
-// headless3617 writes the Claude session record a `claude -p` leaves for the
-// process that runs the hook: kind interactive, entrypoint sdk-cli.
+// headless3617 stands the test process's parent in for a `claude -p` run
+// inside the pane's Claude: its parent (the test's grandparent) is the
+// instance's launched Claude (agent-deck's launch receipt names it, and its
+// live record marks it a Claude), and the test's parent holds a live record
+// with entrypoint sdk-cli. Hooks run with childHook3617 carry the child's
+// CLAUDE_PID, as the hook commands that child spawns do: two agent processes
+// on the hook's path, so the hook was fired inside another agent.
 func headless3617(t *testing.T, claudeDir string) {
 	t.Helper()
 	sessions := filepath.Join(claudeDir, "sessions")
 	if err := os.MkdirAll(sessions, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	rec := `{"pid":` + strconv.Itoa(os.Getppid()) + `,"sessionId":"` + p3617Child + `","kind":"interactive","entrypoint":"sdk-cli","procStart":"` + procStart3617(t, os.Getppid()) + `"}`
-	if err := os.WriteFile(filepath.Join(sessions, strconv.Itoa(os.Getppid())+".json"), []byte(rec), 0o600); err != nil {
-		t.Fatal(err)
+	parent := procParent3617(t, os.Getppid())
+	for _, r := range []struct {
+		pid             int
+		sid, entrypoint string
+	}{{os.Getppid(), p3617Child, "sdk-cli"}, {parent, p3617Own, "cli"}} {
+		rec := `{"pid":` + strconv.Itoa(r.pid) + `,"sessionId":"` + r.sid + `","kind":"interactive","entrypoint":"` + r.entrypoint + `","procStart":"` + procStart3617(t, r.pid) + `"}`
+		if err := os.WriteFile(filepath.Join(sessions, strconv.Itoa(r.pid)+".json"), []byte(rec), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
+	if err := session.ClaimLaunchReceiptForTest(p3617Instance, parent); err != nil {
+		t.Fatalf("launch receipt: %v", err)
+	}
+}
+
+// procParent3617 is pid's parent pid.
+func procParent3617(t *testing.T, pid int) int {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("needs /proc")
+	}
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		t.Skipf("no /proc: %v", err)
+	}
+	s := string(data)
+	fields := strings.Fields(s[strings.LastIndexByte(s, ')')+1:])
+	ppid, _ := strconv.Atoi(fields[1])
+	if ppid <= 1 {
+		t.Skip("the test's parent has no parent to stand in for the pane's Claude")
+	}
+	return ppid
+}
+
+// childHook3617 runs one in-process hook fired by the headless3617 child.
+func childHook3617(t *testing.T, event, sessionID, extra string) string {
+	t.Helper()
+	t.Setenv("CLAUDE_PID", strconv.Itoa(os.Getppid()))
+	t.Setenv("CLAUDE_PROJECT_DIR", "/tmp/project-3617")
+	payload := `{"hook_event_name":"` + event + `","session_id":"` + sessionID + `","cwd":"/tmp"` + extra + `}`
+	return captureStdout(t, func() { runHookHandlerWith(t, payload) })
 }
 
 // ---------------------------------------------------------------------------
@@ -333,10 +408,10 @@ func TestIssue3617_HeadlessClaudeDroppedWhole(t *testing.T) {
 	headless3617(t, setup3617(t))
 	t.Cleanup(session.SetCommsLedgerForTest(true))
 	queue3617(t, "record-for-unbound", false)
-	if out := prompt3617(t, p3617Child); strings.Contains(out, "record-for-unbound") {
+	if out := childHook3617(t, "UserPromptSubmit", p3617Child, `,"prompt":"hello"`); strings.Contains(out, "record-for-unbound") {
 		t.Fatalf("a headless claude -p drained an unbound parent's inbox:\n%s", out)
 	}
-	_ = hook3617(t, "Stop", p3617Child, `,"stop_hook_active":false,"last_assistant_message":"child text"`)
+	_ = childHook3617(t, "Stop", p3617Child, `,"stop_hook_active":false,"last_assistant_message":"child text"`)
 	if !session.InboxHasPending(p3617Instance) {
 		t.Fatal("the headless child consumed the parent's inbox")
 	}
@@ -356,10 +431,10 @@ func TestIssue3617_HeadlessWithParentsOwnIDDropped(t *testing.T) {
 	bindStored3617(t, p3617Own)
 	headless3617(t, claudeDir)
 	queue3617(t, "not-for-headless-resume", true)
-	if out := prompt3617(t, p3617Own); strings.Contains(out, "not-for-headless-resume") {
+	if out := childHook3617(t, "UserPromptSubmit", p3617Own, `,"prompt":"hello"`); strings.Contains(out, "not-for-headless-resume") {
 		t.Fatalf("a headless claude -p resuming the parent's id drained its inbox:\n%s", out)
 	}
-	if out := stop3617(t, p3617Own); strings.Contains(out, "not-for-headless-resume") {
+	if out := childHook3617(t, "Stop", p3617Own, `,"stop_hook_active":false`); strings.Contains(out, "not-for-headless-resume") {
 		t.Fatalf("a headless claude -p resuming the parent's id blocked its Stop with the record:\n%s", out)
 	}
 	if !session.InboxHasPending(p3617Instance) {
@@ -427,36 +502,50 @@ func TestIssue3617_MalformedSessionIDDoesNotDrain(t *testing.T) {
 	}
 }
 
-// Review: codex 4 (mandatory). The parent's Claude changed its id (/resume,
-// /clear, a client update) and nothing proves the new id yet (no process
-// evidence, the daemon has not rebound). A heartbeat turn started under the
-// new id must still be unattended: its permission prompt is denied, never
-// sent down the DSP allow path. Its records stay queued (not lost) until
-// the rebind.
-func TestIssue3617_UnprovenIDChangeKeepsUnattendedDenial(t *testing.T) {
+// Review: codex 4 (mandatory), under the round-3 rule. A hook the handler
+// cannot prove (no process evidence: an older Claude without CLAUDE_PID, a
+// sandbox) changes no turn origin at all: it never clears the marker an
+// unattended turn set, so that turn's permission prompt is still denied; and
+// it never sets one either. Such a hook never gets agent-deck's DSP allow:
+// Claude's own prompt decides. Its records stay queued for the owner.
+func TestIssue3617_UnknownHookChangesNoTurnOriginAndNeverAllows(t *testing.T) {
 	setup3617(t)
-	rebind := bindStored3617(t, p3617Own)
+	bindStored3617(t, p3617Own)
 	t.Setenv("AGENTDECK_DSP_MODE", "1")
-	queue3617(t, "after-handoff", false)
-	_ = hook3617(t, "UserPromptSubmit", p3617Cleared, heartbeat3617)
+	_ = hook3617(t, "UserPromptSubmit", p3617Own, heartbeat3617)
 	if got := session.LoadTurnOrigin(p3617Instance); got != session.TurnOriginHeartbeat {
-		t.Fatalf("the heartbeat turn under the new id lost its turn origin: %q", got)
+		t.Fatalf("setup: the owner's heartbeat turn origin = %q", got)
 	}
-	out := permission3617(t, p3617Cleared)
-	if !strings.Contains(out, `"behavior":"deny"`) || strings.Contains(out, `"permissionDecision":"allow"`) {
-		t.Fatalf("an unattended turn under a not-yet-proven id must be denied, hook printed %q", out)
+	queue3617(t, "for-the-owner", false)
+	_ = hook3617(t, "UserPromptSubmit", p3617Child, `,"prompt":"attended"`)
+	_ = hook3617(t, "SessionStart", p3617Child, `,"source":"startup"`)
+	_ = stop3617(t, p3617Child)
+	if got := session.LoadTurnOrigin(p3617Instance); got != session.TurnOriginHeartbeat {
+		t.Fatalf("an unknown hook changed the unattended turn origin to %q", got)
+	}
+	if out := permission3617(t, p3617Child); !strings.Contains(out, `"behavior":"deny"`) || strings.Contains(out, `"permissionDecision":"allow"`) {
+		t.Fatalf("the unattended turn's permission prompt must stay denied, hook printed %q", out)
 	}
 	if !session.InboxHasPending(p3617Instance) {
-		t.Fatal("the unproven hook consumed the inbox")
+		t.Fatal("an unknown hook consumed the inbox")
 	}
-	// The turn's own Stop (same id) ends the turn: the marker it set clears.
-	_ = stop3617(t, p3617Cleared)
+	// The owner's next (attended) prompt gets the records and ends the
+	// unattended turn.
+	if out := prompt3617(t, p3617Own); !strings.Contains(out, "for-the-owner") {
+		t.Fatalf("the owner's next prompt must get the records, got:\n%s", out)
+	}
 	if got := session.LoadTurnOrigin(p3617Instance); got != "" {
-		t.Fatalf("the Stop of the turn that set the origin must clear it, got %q", got)
+		t.Fatalf("the owner's attended prompt must clear the turn origin, got %q", got)
 	}
-	rebind(p3617Cleared)
-	if out := prompt3617(t, p3617Cleared); !strings.Contains(out, "after-handoff") {
-		t.Fatalf("after the rebind the records must be delivered, got:\n%s", out)
+	_ = hook3617(t, "UserPromptSubmit", p3617Child, heartbeat3617)
+	if got := session.LoadTurnOrigin(p3617Instance); got != "" {
+		t.Fatalf("an unknown hook set the turn origin to %q", got)
+	}
+	if out := permission3617(t, p3617Child); strings.Contains(out, `"permissionDecision":"allow"`) {
+		t.Fatalf("an unknown hook got agent-deck's allow: %q", out)
+	}
+	if out := permission3617(t, p3617Own); !strings.Contains(out, `"permissionDecision":"allow"`) {
+		t.Fatalf("the owner's attended permission prompt must keep the DSP allow, got %q", out)
 	}
 }
 
@@ -512,10 +601,13 @@ func TestIssue3617_HookMarkersNeverFollowSymlinks(t *testing.T) {
 	_ = prompt3617(t, p3617Own)   // the instance's own Claude
 	_ = prompt3617(t, p3617Child) // an unproven other id
 	headless3617(t, claudeDir)
-	_ = prompt3617(t, p3617Child) // a headless child, dropped
-	if err := os.Remove(filepath.Join(claudeDir, "sessions", strconv.Itoa(os.Getppid())+".json")); err != nil {
-		t.Fatal(err)
+	_ = childHook3617(t, "UserPromptSubmit", p3617Child, `,"prompt":"hello"`) // a headless child, dropped
+	for _, pid := range []int{os.Getppid(), procParent3617(t, os.Getppid())} {
+		if err := os.Remove(filepath.Join(claudeDir, "sessions", strconv.Itoa(pid)+".json")); err != nil {
+			t.Fatal(err)
+		}
 	}
+	asUnknown3617(t)
 	t.Setenv("CLAUDE_JOB_DIR", t.TempDir())
 	_ = prompt3617(t, p3617Child) // a background worker, dropped
 	for _, n := range names {
@@ -645,17 +737,72 @@ func TestIssue3617_GeminiNewSessionStartKeepsFleetSnapshot(t *testing.T) {
 type paneProc3617 struct{ entrypoint, sessionID string }
 
 // paneProc is one process of a fake pane chain.
+//
+// Each process is a copy of /bin/sh named after its comm (or the real shell
+// for bash, dash, zsh and busybox when the host has it). A process named
+// "claude" stands in for a Claude: like a real one, it sets CLAUDE_PID to its
+// own pid in the environment of everything it spawns, and CLAUDE_PROJECT_DIR
+// only for a hook command (the child of the chain's last Claude); its other
+// children are Bash tool calls. The hook handler itself never looks at names.
 type paneProc struct {
 	// comm is the process name: "claude" (default), "sh", "codex", ...
 	comm                  string
 	entrypoint, sessionID string
 	// recDir is the Claude config dir under home holding its record
-	// (default ".claude"); noRecord writes none.
+	// (default ".claude"); the process is started with it as its
+	// CLAUDE_CONFIG_DIR when it is not the default. noRecord writes none.
 	recDir   string
 	noRecord bool
 	// staleRecord writes a record left by an earlier process that held the
 	// same pid: its procStart is not the live process's.
 	staleRecord bool
+	// noProcStart writes a record without procStart (an older Claude).
+	noProcStart bool
+	// oldAgent: a Claude too old to set CLAUDE_PID (it still sets
+	// CLAUDE_PROJECT_DIR for its hooks).
+	oldAgent bool
+	// spawn overrides how this process's parent Claude started it: "hook",
+	// "bash" (a Bash tool call) or "mcp" (an MCP server).
+	spawn string
+}
+
+func (p paneProc) isClaude() bool { return p.comm == "claude" }
+
+// paneOpts are the options of one fake pane run.
+type paneOpts struct {
+	chain []paneProc
+	// hookConfigDir (under home) is the hook's CLAUDE_CONFIG_DIR, as
+	// inherited from its firing Claude ("" = unset).
+	hookConfigDir string
+	payload       string
+	// receipt: "" writes agent-deck's launch receipt for the pane root
+	// (chain[0]) with every process down to the first Claude attributed as
+	// a member, as a spawn does; "none" writes none; "reused" writes one
+	// whose leader start identity is another process's (the pid reused).
+	receipt string
+	// hookVia: "" runs the hook command directly; "env-S" runs it through
+	// `env -S`.
+	hookVia string
+	// leakPID exports a CLAUDE_PID from outside the pane into the fake
+	// tmux server's environment, as a tmux server started from a Claude's
+	// shell does.
+	leakPID bool
+}
+
+// realShell returns the host's own binary for a shell name the fake pane can
+// run its sh scripts with (and its extra argument), or "".
+func realShell(comm string) (string, []string) {
+	switch comm {
+	case "bash", "dash", "zsh":
+		if p, err := exec.LookPath(comm); err == nil {
+			return p, nil
+		}
+	case "busybox":
+		if p, err := exec.LookPath("busybox"); err == nil {
+			return p, []string{"sh"}
+		}
+	}
+	return "", nil
 }
 
 // procStart3617 is pid's procStart, derived the way Claude derives the one it
@@ -680,7 +827,8 @@ func procStart3617(t *testing.T, pid int) string {
 }
 
 // setupPane3617 points this process at the same state the binary sees
-// (agentDeckTestEnv), so the binding and the inbox written here are its own.
+// (agentDeckTestEnv), so the binding, the receipt and the inbox written here
+// are its own.
 func setupPane3617(t *testing.T) (home string) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
@@ -699,7 +847,7 @@ func setupPane3617(t *testing.T) (home string) {
 }
 
 // hookInPane3617 runs one hook-handler call fired by the last process of
-// chain; chain[0] is the pane's top process, right under the fake tmux.
+// chain; chain[0] is the pane's root process, right under the fake tmux.
 // Every process is a Claude with a live record.
 func hookInPane3617(t *testing.T, home string, chain []paneProc3617, payload string) string {
 	t.Helper()
@@ -710,22 +858,36 @@ func hookInPane3617(t *testing.T, home string, chain []paneProc3617, payload str
 	return hookInPaneChain(t, home, procs, "", payload)
 }
 
-// hookInPaneChain runs one hook-handler call fired by the last process of
-// chain, under a fake tmux server (a copy of /bin/sh named "tmux", named by
-// $TMUX as the pane's server). Each chain process is a copy of /bin/sh named
-// after its comm. hookConfigDir (under home) is the hook's
-// CLAUDE_CONFIG_DIR, as inherited from its firing Claude ("" = unset).
+// hookInPaneChain runs one hook-handler call under a fake pane with the
+// default options (launch receipt for chain[0]).
 func hookInPaneChain(t *testing.T, home string, chain []paneProc, hookConfigDir, payload string) string {
 	t.Helper()
+	return hookInPane(t, home, paneOpts{chain: chain, hookConfigDir: hookConfigDir, payload: payload})
+}
+
+// hookInPane runs one hook-handler call under a fake tmux server (a copy of
+// /bin/sh named "tmux", named by $TMUX as the pane's server), fired from the
+// last process of o.chain.
+func hookInPane(t *testing.T, home string, o paneOpts) string {
+	t.Helper()
+	chain := append([]paneProc(nil), o.chain...)
 	bin := channelsCLIBinary(t)
 	dir := t.TempDir()
 	sh, err := os.ReadFile("/bin/sh")
 	if err != nil {
 		t.Skipf("no /bin/sh: %v", err)
 	}
+	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 	named := func(comm string) string {
 		if comm == "sh" {
 			return "/bin/sh"
+		}
+		if p, args := realShell(comm); p != "" {
+			s := q(p)
+			for _, a := range args {
+				s += " " + q(a)
+			}
+			return s
 		}
 		path := filepath.Join(dir, comm)
 		if _, err := os.Stat(path); err != nil {
@@ -733,13 +895,15 @@ func hookInPaneChain(t *testing.T, home string, chain []paneProc, hookConfigDir,
 				t.Fatal(err)
 			}
 		}
-		return path
+		return q(path)
 	}
-	tmux := named("tmux")
-	if err := os.WriteFile(filepath.Join(dir, "payload"), []byte(payload), 0o600); err != nil {
+	tmux := filepath.Join(dir, "tmux")
+	if err := os.WriteFile(tmux, sh, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	if err := os.WriteFile(filepath.Join(dir, "payload"), []byte(o.payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	write := func(name, body string) {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
@@ -750,20 +914,71 @@ func hookInPaneChain(t *testing.T, home string, chain []paneProc, hookConfigDir,
 			chain[i].comm = "claude"
 		}
 	}
-	write("tmux.sh", "export TMUX=/tmp/fake-tmux-3617,$$,0\n"+q(named(chain[0].comm))+" "+q(filepath.Join(dir, "level0.sh"))+"\ntrue\n")
+	lastClaude := -1
+	for i, p := range chain {
+		if p.isClaude() {
+			lastClaude = i
+		}
+	}
+	// childEnv is what process i exports for the process it spawns next
+	// (chain[i+1], or the hook command for the last process).
+	childEnv := func(i int) string {
+		var b strings.Builder
+		p := chain[i]
+		if p.isClaude() {
+			if !p.oldAgent {
+				b.WriteString("export CLAUDE_PID=$$\n")
+			}
+			spawn := "bash"
+			if i == lastClaude {
+				spawn = "hook"
+			}
+			if i+1 < len(chain) && chain[i+1].spawn != "" {
+				spawn = chain[i+1].spawn
+			}
+			switch spawn {
+			case "hook":
+				b.WriteString("export CLAUDE_PROJECT_DIR=/tmp/project-3617\n")
+			case "mcp":
+				b.WriteString("export CLAUDE_PROJECT_DIR=/tmp/project-3617\nunset CLAUDE_PID\n")
+			default:
+				b.WriteString("unset CLAUDE_PROJECT_DIR\n")
+			}
+		}
+		if i+1 < len(chain) {
+			if d := chain[i+1].recDir; d != "" && d != ".claude" {
+				b.WriteString("export CLAUDE_CONFIG_DIR=" + q(filepath.Join(home, d)) + "\n")
+			}
+		}
+		return b.String()
+	}
+	leak := "unset CLAUDE_PID CLAUDE_PROJECT_DIR\n"
+	if o.leakPID {
+		leak = "export CLAUDE_PID=4194301\nunset CLAUDE_PROJECT_DIR\n"
+	}
+	rootEnv := ""
+	if d := chain[0].recDir; d != "" && d != ".claude" {
+		rootEnv = "export CLAUDE_CONFIG_DIR=" + q(filepath.Join(home, d)) + "\n"
+	}
+	write("tmux.sh", "export TMUX=/tmp/fake-tmux-3617,$$,0\n"+leak+rootEnv+named(chain[0].comm)+" "+q(filepath.Join(dir, "level0.sh"))+"\ntrue\n")
 	for i := range chain {
 		pidFile := q(filepath.Join(dir, "pid"+strconv.Itoa(i)))
 		if i < len(chain)-1 {
-			write("level"+strconv.Itoa(i)+".sh", "echo $$ > "+pidFile+"\n"+q(named(chain[i+1].comm))+" "+q(filepath.Join(dir, "level"+strconv.Itoa(i+1)+".sh"))+"\ntrue\n")
+			write("level"+strconv.Itoa(i)+".sh", "echo $$ > "+pidFile+"\n"+childEnv(i)+
+				named(chain[i+1].comm)+" "+q(filepath.Join(dir, "level"+strconv.Itoa(i+1)+".sh"))+"\ntrue\n")
 			continue
 		}
 		exp := "unset CLAUDE_CONFIG_DIR\n"
-		if hookConfigDir != "" {
-			exp = "export CLAUDE_CONFIG_DIR=" + q(filepath.Join(home, hookConfigDir)) + "\n"
+		if o.hookConfigDir != "" {
+			exp = "export CLAUDE_CONFIG_DIR=" + q(filepath.Join(home, o.hookConfigDir)) + "\n"
 		}
-		write("level"+strconv.Itoa(i)+".sh", "echo $$ > "+pidFile+"\n"+exp+
+		run := q(bin) + " hook-handler"
+		if o.hookVia == "env-S" {
+			run = "env -S " + q(bin+" hook-handler")
+		}
+		write("level"+strconv.Itoa(i)+".sh", "echo $$ > "+pidFile+"\n"+childEnv(i)+exp+
 			"while [ ! -e "+q(filepath.Join(dir, "go"))+" ]; do sleep 0.01; done\n"+
-			q(bin)+" hook-handler < "+q(filepath.Join(dir, "payload"))+" > "+q(filepath.Join(dir, "out"))+" 2> "+q(filepath.Join(dir, "err"))+"\n"+
+			run+" < "+q(filepath.Join(dir, "payload"))+" > "+q(filepath.Join(dir, "out"))+" 2> "+q(filepath.Join(dir, "err"))+"\n"+
 			"echo $? > "+q(filepath.Join(dir, "rc"))+"\n")
 	}
 	cmd := exec.Command(tmux, filepath.Join(dir, "tmux.sh"))
@@ -777,6 +992,7 @@ func hookInPaneChain(t *testing.T, home string, chain []paneProc, hookConfigDir,
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(15 * time.Second)
+	pids := make([]int, len(chain))
 	for i, p := range chain {
 		var pid string
 		for {
@@ -790,6 +1006,7 @@ func hookInPaneChain(t *testing.T, home string, chain []paneProc, hookConfigDir,
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
+		pids[i], _ = strconv.Atoi(pid)
 		if p.noRecord {
 			continue
 		}
@@ -801,17 +1018,20 @@ func hookInPaneChain(t *testing.T, home string, chain []paneProc, hookConfigDir,
 		if err := os.MkdirAll(sessions, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		n, _ := strconv.Atoi(pid)
-		start := procStart3617(t, n)
+		start := `,"procStart":"` + procStart3617(t, pids[i]) + `"`
 		if p.staleRecord {
-			start = "1" // the crashed process that held this pid before
+			start = `,"procStart":"1"` // the crashed process that held this pid before
 		}
-		rec := `{"pid":` + pid + `,"sessionId":"` + p.sessionID + `","kind":"interactive","entrypoint":"` + p.entrypoint + `","procStart":"` + start + `"}`
+		if p.noProcStart {
+			start = ""
+		}
+		rec := `{"pid":` + pid + `,"sessionId":"` + p.sessionID + `","kind":"interactive","entrypoint":"` + p.entrypoint + `"` + start + `}`
 		if err := os.WriteFile(filepath.Join(sessions, pid+".json"), []byte(rec), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Remove(filepath.Join(sessions, pid+".json")) })
 	}
+	writeLaunchReceipt3617(t, o.receipt, chain, pids)
 	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -825,6 +1045,62 @@ func hookInPaneChain(t *testing.T, home string, chain []paneProc, hookConfigDir,
 	}
 	out, _ := os.ReadFile(filepath.Join(dir, "out"))
 	return string(out)
+}
+
+// writeLaunchReceipt3617 writes agent-deck's launch receipt for the fake
+// pane, as a spawn does: the pane root as leader, and every process down to
+// the pane's first Claude as attributed members.
+func writeLaunchReceipt3617(t *testing.T, mode string, chain []paneProc, pids []int) {
+	t.Helper()
+	switch mode {
+	case "none":
+		return
+	case "other":
+		// The launched process is alive but not on the hook's path.
+		if err := session.ClaimLaunchReceiptForTest(p3617Instance, os.Getppid()); err != nil {
+			t.Fatalf("launch receipt: %v", err)
+		}
+		return
+	}
+	var members []int
+	for i := 1; i < len(chain); i++ {
+		members = append(members, pids[i])
+		if chain[i].isClaude() {
+			break
+		}
+	}
+	if len(chain) > 0 && chain[0].isClaude() {
+		members = nil
+	}
+	if err := session.ClaimLaunchReceiptForTest(p3617Instance, pids[0], members...); err != nil {
+		t.Fatalf("launch receipt: %v", err)
+	}
+	if mode == "reused" {
+		reuseLaunchReceiptLeader3617(t)
+	}
+}
+
+// reuseLaunchReceiptLeader3617 rewrites the receipt's leader start identity,
+// as if the process agent-deck launched had died and its pid been reused.
+func reuseLaunchReceiptLeader3617(t *testing.T) {
+	t.Helper()
+	path, err := session.LaunchReceiptPathForTest(p3617Instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r map[string]any
+	if err := json.Unmarshal(data, &r); err != nil {
+		t.Fatal(err)
+	}
+	r["leader"].(map[string]any)["start_id"] = "1"
+	out, _ := json.Marshal(r)
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func paneHook3617(event, sessionID, extra string) string {
@@ -850,29 +1126,24 @@ func TestIssue3617_PaneClaudeNewIDDrainsAtOnce(t *testing.T) {
 	}
 }
 
-// The same pane Claude is not proven the owner while the stored conversation
-// still runs in ANOTHER live Claude process (a second Claude in the same tmux
-// session that inherited the instance env): the records wait.
-func TestIssue3617_BoundConversationAliveElsewhereDefers(t *testing.T) {
+// A Claude in the pane's tmux server that agent-deck did not launch for the
+// instance (a second Claude started by hand with the instance's environment)
+// is not the launched agent: the launch receipt names another process. Its
+// hooks are unknown: the records wait.
+func TestIssue3617_ClaudeOutsideLaunchReceiptDefers(t *testing.T) {
 	home := setupPane3617(t)
 	bindStored3617(t, p3617Own)
-	sessions := filepath.Join(home, ".claude", "sessions")
-	if err := os.MkdirAll(sessions, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	alive := strconv.Itoa(os.Getpid()) // a live process standing in for the bound Claude
-	rec := `{"pid":` + alive + `,"sessionId":"` + p3617Own + `","kind":"interactive","entrypoint":"cli","procStart":"` + procStart3617(t, os.Getpid()) + `"}`
-	if err := os.WriteFile(filepath.Join(sessions, alive+".json"), []byte(rec), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	queue3617(t, "stays-with-bound", true)
-	out := hookInPane3617(t, home, []paneProc3617{{"cli", p3617Child}},
-		paneHook3617("UserPromptSubmit", p3617Child, `,"prompt":"hello"`))
-	if strings.Contains(out, "stays-with-bound") {
-		t.Fatalf("a second Claude drained while the bound conversation is alive:\n%s", out)
+	queue3617(t, "stays-with-launched", true)
+	out := hookInPane(t, home, paneOpts{
+		chain:   []paneProc{{entrypoint: "cli", sessionID: p3617Child}},
+		payload: paneHook3617("UserPromptSubmit", p3617Child, `,"prompt":"hello"`),
+		receipt: "other",
+	})
+	if strings.Contains(out, "stays-with-launched") {
+		t.Fatalf("a Claude agent-deck did not launch drained the inbox:\n%s", out)
 	}
 	if !session.InboxHasPending(p3617Instance) {
-		t.Fatal("the second Claude consumed the inbox")
+		t.Fatal("a Claude agent-deck did not launch consumed the inbox")
 	}
 }
 
