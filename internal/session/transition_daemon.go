@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -1838,7 +1839,7 @@ func hookStatusFilePath(instanceID string) string {
 
 // HookTurnSeqSuffix names the file next to the hook file that holds the
 // instance's turn_seq as a decimal (#3012). The hook handler writes it on each
-// turn edge, under the status lock. It outlives <id>.json, which the TUI
+// turn edge, and a 0 at the first SessionStart, under the status lock. It outlives <id>.json, which the TUI
 // removes on every attach-return (ClearHookStatus); only the prune of a
 // deleted session's artifacts removes it.
 const HookTurnSeqSuffix = ".turnseq"
@@ -1883,6 +1884,42 @@ func readHookTurnSeq(instanceID string) uint64 {
 // package (the web overlay, issue #3603).
 func ReadHookStatusFile(instanceID string) *HookStatus {
 	return readHookStatusFile(instanceID)
+}
+
+// hookTurnSeqZero tells a turn_seq recorded as zero from the zero
+// readHookTurnSeq also returns for a count that is missing or unreadable.
+// readable is false when a file that holds the count cannot be read or parsed,
+// or holds a count above zero. zero needs the 0 the handler writes to
+// <id>.turnseq at SessionStart.
+func hookTurnSeqZero(instanceID string) (zero, readable bool) {
+	if data, err := readStatusFileNoFollow(hookStatusFilePath(instanceID)); err == nil {
+		var raw struct {
+			TurnSeq uint64 `json:"turn_seq"`
+		}
+		if json.Unmarshal(data, &raw) != nil || raw.TurnSeq != 0 {
+			return false, false
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, false
+	}
+	hooksDir := GetHooksDir()
+	for _, path := range []string{
+		filepath.Join(hooksDir, instanceID+HookTurnSeqSuffix),
+		filepath.Join(hooksDir, "sandbox", instanceID, instanceID+HookTurnSeqSuffix),
+	} {
+		data, err := readStatusFileNoFollow(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, false
+		}
+		if n, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64); err != nil || n != 0 {
+			return false, false
+		}
+		zero = true
+	}
+	return zero, true
 }
 
 func readHookStatusFile(instanceID string) *HookStatus {

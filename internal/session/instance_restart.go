@@ -687,6 +687,16 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	// recording a failure against it if that pane died.
 	i.bumpSpawnGenAndBarrier()
 
+	// This spawn's record for judgeUntokenedBoot (fresh_start.go), before any
+	// path below respawns; it replaces the previous spawn's.
+	clearUntokenedStart(i.ID)
+	noteUntokenedStart(i, time.Now())
+	defer func() {
+		if err != nil {
+			clearUntokenedStart(i.ID)
+		}
+	}()
+
 	if len(env) > 0 {
 		i.restartEnv = make(map[string]string, len(env))
 		for key, value := range env {
