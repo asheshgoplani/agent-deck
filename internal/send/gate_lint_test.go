@@ -134,7 +134,12 @@ var transportFiles = map[string]bool{
 // string literal anywhere in a production file (call argument, slice or
 // array element, const, var, ...) whose value is one, or whose first word
 // is one ("send-keys -l -t"), is a pane write.
-var tmuxWriteCommands = map[string]bool{"send-keys": true, "paste-buffer": true, "load-buffer": true, "set-buffer": true}
+var tmuxWriteCommands = map[string]bool{"send-keys": true, "paste-buffer": true, "load-buffer": true, "set-buffer": true, "send-prefix": true}
+
+// tmuxCommandStringCommands take another tmux command as a string argument
+// ("if-shell true 'send y Enter'", "set-hook -t x pane-focus-in 'send y'"):
+// each later literal argument is judged as a tmux command line (round 5).
+var tmuxCommandStringCommands = map[string]bool{"if-shell": true, "set-hook": true, "bind-key": true, "confirm-before": true, "command-prompt": true, "display-menu": true, "run-shell": true}
 
 // tmuxShellWrite is a shell command line that writes keys into a pane
 // (shellTmuxWrite reads the rest: prefixes, chained commands).
@@ -317,6 +322,7 @@ type gateScan struct {
 	argvLits map[*ast.BasicLit]argvContext // literals that read as a tmux argv word
 	argvRest map[*ast.BasicLit][]string    // the literal argv words after them
 	split    map[*ast.BasicLit]bool        // literals split into an argv (strings.Fields)
+	cmdStr   map[*ast.BasicLit]bool        // literals that are a tmux command line (if-shell's)
 	computed map[ast.Node]bool             // nested parts of a computed string already judged
 	// computedRest holds the argv words after a computed word at tmux's
 	// command position.
@@ -333,7 +339,7 @@ func (noImports) Import(path string) (*types.Package, error) {
 }
 
 func newGateScan(rel string, file *ast.File, fset *token.FileSet) *gateScan {
-	g := &gateScan{rel: rel, fset: fset, argvLits: map[*ast.BasicLit]argvContext{}, argvRest: map[*ast.BasicLit][]string{}, split: map[*ast.BasicLit]bool{}, computed: map[ast.Node]bool{}, computedRest: map[ast.Expr][]string{}}
+	g := &gateScan{rel: rel, fset: fset, argvLits: map[*ast.BasicLit]argvContext{}, argvRest: map[*ast.BasicLit][]string{}, split: map[*ast.BasicLit]bool{}, cmdStr: map[*ast.BasicLit]bool{}, computed: map[ast.Node]bool{}, computedRest: map[ast.Expr][]string{}}
 	g.info = &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
 	// The file is checked alone, so names from its package's other files
 	// and its imports are errors; they are ignored. What matters is that
@@ -452,6 +458,16 @@ func (g *gateScan) tmuxWriteLiteral(lit *ast.BasicLit, v string) (string, bool) 
 	if !isArgv || strings.TrimSpace(v) != v {
 		ctx = ctxText
 	}
+	if g.cmdStr[lit] {
+		for _, seg := range strings.Split(v, ";") {
+			ws := skipTmuxFlags(strings.Fields(strings.TrimSuffix(strings.TrimSpace(seg), `\`)))
+			if len(ws) > 0 {
+				if cmd, ok := tmuxWriteWord(ws[0], ws[1:], ctxTmux); ok {
+					return cmd, true
+				}
+			}
+		}
+	}
 	words := strings.Fields(v)
 	if g.split[lit] {
 		for k := range words {
@@ -499,10 +515,12 @@ func (g *gateScan) markArgv(list []ast.Expr, tmuxCall bool, isList bool) {
 			tmuxCall = false
 		}
 		switch {
-		case v == "tmux":
+		case v == "tmux" || strings.HasSuffix(v, "/tmux"):
 			inTmux = true
 			g.markCommandPos(list[i+1:], ctxTmux)
-		case inTmux && (v == ";" || v == `\;`):
+		case v == ";" || inTmux && v == `\;`:
+			// A lone ";" chains a tmux command whatever argv[0] is (round 5:
+			// append(args, ";", "send", ...)).
 			// tmux runs the next command of a sequence too.
 			g.markCommandPos(list[i+1:], ctxTmux)
 		}
@@ -540,8 +558,45 @@ func (g *gateScan) markCommandPos(list []ast.Expr, ctx argvContext) {
 				}
 			}
 			g.argvRest[lit] = rest
+			if name, _, _ := resolveTmuxCommand(v); ctx == ctxTmux && tmuxCommandStringCommands[name] {
+				for _, e := range list[j+1:] {
+					if l, ok := e.(*ast.BasicLit); ok && l.Kind == token.STRING {
+						g.cmdStr[l] = true
+					}
+				}
+			}
 			return
 		}
+	}
+}
+
+// markCallRest records, for each literal argument of a call that is not
+// already at a command position and is followed right away by a literal
+// short flag ("-t"), the literal arguments after it: an alias such as
+// "send" before a tmux flag in the same call is a write, whatever argv[0]
+// is (round 5: a tmuxBin variable, append). A long flag ("send --help",
+// agent-deck's own "session send --json") is not tmux's.
+func (g *gateScan) markCallRest(args []ast.Expr) {
+	for i, a := range args {
+		lit, ok := a.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING || i+1 >= len(args) {
+			continue
+		}
+		if _, done := g.argvRest[lit]; done {
+			continue
+		}
+		if f, ok := stringLit(args[i+1]); !ok || !strings.HasPrefix(f, "-") || strings.HasPrefix(f, "--") {
+			continue
+		}
+		var rest []string
+		for _, e := range args[i+1:] {
+			r, ok := stringLit(e)
+			if !ok {
+				break
+			}
+			rest = append(rest, r)
+		}
+		g.argvRest[lit] = rest
 	}
 }
 
@@ -567,6 +622,28 @@ func constString(e ast.Expr) (string, []*ast.BasicLit, bool) {
 		return v, []*ast.BasicLit{x}, ok
 	case *ast.ParenExpr:
 		return constString(x.X)
+	case *ast.Ident:
+		// A named const or variable set from literals (round 5).
+		if x.Obj == nil {
+			return "", nil, false
+		}
+		switch d := x.Obj.Decl.(type) {
+		case *ast.ValueSpec:
+			for k, n := range d.Names {
+				if n.Name == x.Name && k < len(d.Values) && d.Values[k] != ast.Expr(x) {
+					return constString(d.Values[k])
+				}
+			}
+		case *ast.AssignStmt:
+			if len(d.Lhs) == len(d.Rhs) {
+				for k, l := range d.Lhs {
+					if id, ok := l.(*ast.Ident); ok && id.Name == x.Name && d.Rhs[k] != ast.Expr(x) {
+						return constString(d.Rhs[k])
+					}
+				}
+			}
+		}
+		return "", nil, false
 	case *ast.BinaryExpr:
 		if x.Op != token.ADD {
 			return "", nil, false
@@ -622,6 +699,12 @@ func constString(e ast.Expr) (string, []*ast.BasicLit, bool) {
 				return strings.ToLower(args[0]), lits, true
 			}
 			return strings.TrimSpace(args[0]), lits, true
+		case sel.Sel.Name == "ToUpper" && n == 1:
+			return strings.ToUpper(args[0]), lits, true
+		case sel.Sel.Name == "TrimPrefix" && n == 2:
+			return strings.TrimPrefix(args[0], args[1]), lits, true
+		case sel.Sel.Name == "TrimSuffix" && n == 2:
+			return strings.TrimSuffix(args[0], args[1]), lits, true
 		}
 	}
 	return "", nil, false
@@ -649,6 +732,7 @@ func (g *gateScan) inspect(site string, n ast.Node) {
 				name = f.Sel.Name
 			}
 			g.markArgv(x.Args, strings.Contains(strings.ToLower(name), "tmux"), false)
+			g.markCallRest(x.Args)
 			switch name {
 			case "Fields", "Split", "SplitN", "SplitAfter", "FieldsFunc":
 				// An argv split from one literal: a write command at any word.
@@ -665,6 +749,11 @@ func (g *gateScan) inspect(site string, n ast.Node) {
 			g.computedWrite(site, x)
 		case *ast.BinaryExpr:
 			g.computedWrite(site, x)
+		case *ast.Ident:
+			if _, atCmd := g.computedRest[x]; atCmd {
+				// A named const or variable at tmux's command position.
+				g.computedWrite(site, x)
+			}
 		case *ast.CompositeLit:
 			// An argv is a slice or array literal, or an element literal
 			// with its type elided ([][]string{{"send-keys", ...}}).

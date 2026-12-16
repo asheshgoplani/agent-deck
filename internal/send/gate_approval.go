@@ -321,8 +321,25 @@ func panelInRows(rows []string, ours []bool, mode panelMode) (string, bool) {
 			continue
 		}
 		sib := stripBox(rows[i+1])
-		if optionLabel(sib) && leadingWidth(sib) > utf8.RuneCountInString(m[1]) && near(i+1) && theirs(i, i+1) {
+		glyphAt := utf8.RuneCountInString(m[1])
+		if !optionLabel(sib) || leadingWidth(sib) <= glyphAt || !near(i+1) {
+			continue
+		}
+		if theirs(i, i+1) {
 			return "a highlighted option with a sibling option", true
+		}
+		// Round 5 (conductor decision 1): both rows are ours, so the rest
+		// of the run of sibling rows under them must be ours too. A further
+		// option row that is not ours makes the shape the tool's: a select
+		// whose first rows read like the message.
+		for j := i + 2; j < len(rows); j++ {
+			r := stripBox(rows[j])
+			if strings.TrimSpace(r) == "" || !(optionLabel(r) && leadingWidth(r) > glyphAt || optionRow.MatchString(r) || highlightedRow.MatchString(r)) {
+				break
+			}
+			if !ours[j] {
+				return "a highlighted option with a sibling option", true
+			}
 		}
 	}
 	bottom := cand
@@ -389,6 +406,7 @@ type ownText struct {
 	// in place of the composer changes them.
 	above []string
 	row   int
+	lines int // the message's line breaks: how far a paste can scroll it
 }
 
 // ownAbove is how many rows above the input row must stay unchanged.
@@ -414,7 +432,7 @@ func newOwnText(tool string, lines []string, patterns *tmux.ResolvedPatterns, me
 	for _, l := range lines[from:minInt(row, len(lines))] {
 		above = append(above, strings.TrimRight(l, " \t\u00a0"))
 	}
-	return &ownText{want: squash(tmux.MessageText(message)), above: above, row: row}
+	return &ownText{want: squash(tmux.MessageText(message)), above: above, row: row, lines: strings.Count(tmux.MessageText(message), "\n")}
 }
 
 func minInt(a, b int) int {
@@ -451,6 +469,14 @@ func ownMarks(lines []string, reg region, own *ownText) []bool {
 		// The surface's delimiter moved onto a row of our own text (a prompt
 		// pattern that also matches a typed line): the row typing started on.
 		ours = ownBlock(lines, reg, own, own.row)
+	}
+	if reg.input < 0 {
+		// No delimiter, a full pane: a multi-line paste scrolls the rows up,
+		// the row typing started on and the rows above it with them (round
+		// 5). At most one row per line of the message.
+		for k := 1; !anyTrue(ours) && k <= own.lines && own.row-k >= 0; k++ {
+			ours = ownBlock(lines, reg, own, own.row-k)
+		}
 	}
 	return ours
 }
@@ -516,6 +542,12 @@ func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 		first := squash(stripBox(lines[input]))
 		for _, head := range []string{first, strings.TrimLeft(first, promptGlyphs)} {
 			if j := head + rest.String(); utf8.RuneCountInString(j) >= minTypedBlock && strings.HasSuffix(want, j) {
+				if _, panel := panelInRows(lines[input:end+1], make([]bool, end+1-input), modeDelimited); panel {
+					// Round 5 (conductor decision 1): a tail that reads as
+					// a panel is not taken as ours; a select drawn in the
+					// frame looks the same. The draft is left typed.
+					return ours
+				}
 				return mark(end)
 			}
 		}
