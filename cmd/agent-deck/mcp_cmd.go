@@ -484,7 +484,7 @@ func handleMCPAttach(profile string, args []string) {
 			time.Sleep(2 * time.Second)
 			if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil && inst.Tool != "cursor" {
 				// Cursor restart already resumes the agent session.
-				sendMCPContinue(profile, storage, inst, instances, session.GatedPane(tmuxSess, inst.Tool).SendKeysAndEnter, *jsonOutput || quietMode)
+				sendMCPContinue(profile, storage, inst, instances, mcpContinueSend(session.GatedPane(tmuxSess, inst.Tool)), *jsonOutput || quietMode)
 			}
 		}
 	}
@@ -657,7 +657,7 @@ func handleMCPDetach(profile string, args []string) {
 			time.Sleep(2 * time.Second)
 			if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil && inst.Tool != "cursor" {
 				// Cursor restart already resumes the agent session.
-				sendMCPContinue(profile, storage, inst, instances, session.GatedPane(tmuxSess, inst.Tool).SendKeysAndEnter, *jsonOutput || quietMode)
+				sendMCPContinue(profile, storage, inst, instances, mcpContinueSend(session.GatedPane(tmuxSess, inst.Tool)), *jsonOutput || quietMode)
 			}
 		}
 	}
@@ -1009,8 +1009,9 @@ func handleMCPServerStatus(args []string) {
 // restart. It is an agent wake: with an enforced cost budget spent it is not
 // typed (the restart itself still happened) and a warning says so.
 // sendMCPContinue types "continue" after an MCP attach/detach restart. send
-// must be a gated pane's SendKeysAndEnter (session.GatedPane): the agent may
-// still be booting or showing a startup dialog after the blind sleep.
+// must go through a gated pane (mcpContinueSend over session.GatedPane): the
+// agent may still be booting or showing a startup dialog after the restart.
+// A refused send is reported, never dropped silently.
 func sendMCPContinue(profile string, storage *session.Storage, inst *session.Instance, instances []*session.Instance, send func(string) error, quiet bool) {
 	if r := budgetForSend(profile, inst, instances, storage); r.Action == costs.BudgetActionStop {
 		session.PublishBudgetExceeded(profile, inst.ID, "mcp_continue", r)
@@ -1019,5 +1020,27 @@ func sendMCPContinue(profile string, storage *session.Storage, inst *session.Ins
 		}
 		return
 	}
-	_ = send("continue")
+	if err := send("continue"); err != nil && !quiet {
+		fmt.Fprintf(os.Stderr, "Warning: restarted, but \"continue\" was not sent: %v\n", err)
+	}
+}
+
+// mcpContinuePane is the gated pane an MCP restart's "continue" goes to.
+type mcpContinuePane interface {
+	AwaitInput(timeout, poll time.Duration) bool
+	SendKeysAndEnter(keys string) error
+}
+
+// mcpContinueWait bounds the wait for the restarted agent's composer. main
+// typed "continue" blind 2 s after the restart and tmux buffered it until the
+// agent read its input; the gate refuses a pane that is still booting, so the
+// send first waits for the composer, as `launch --no-wait` does.
+var mcpContinueWait = 30 * time.Second
+
+// mcpContinueSend waits for p's input composer, then types through the gate.
+func mcpContinueSend(p mcpContinuePane) func(string) error {
+	return func(msg string) error {
+		p.AwaitInput(mcpContinueWait, 200*time.Millisecond)
+		return p.SendKeysAndEnter(msg)
+	}
 }

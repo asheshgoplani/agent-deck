@@ -27,8 +27,15 @@ import (
 // capture) are dropped. A menu whose highlighted row starts with the same
 // glyph as the prompt is not the prompt row: the rows above it differ.
 
-// shellPromptEnd is a prompt line's end with nothing typed after it.
-var shellPromptEnd = regexp.MustCompile(`(?:[$#%❯➜>λ»]|In \[\d+\]:|\.\.\.:)$`)
+// shellPromptEnd is a prompt line's end with nothing typed after it: a
+// prompt glyph, IPython's "In [n]:", or a powerline separator (agnoster and
+// other powerline themes end the prompt in U+E0B0..U+E0B4 or U+E0BC).
+var shellPromptEnd = regexp.MustCompile(`(?:[$#%❯➜>λ»\x{e0b0}\x{e0b1}\x{e0b2}\x{e0b4}\x{e0bc}]|In \[\d+\]:|\.\.\.:)$`)
+
+// glyphLedPrompt is oh-my-zsh's default robbyrussell theme (and themes
+// built on it): "➜" then the directory, an optional "git:(branch)" and an
+// optional dirty mark: "➜  work git:(main) ✗". It ends in no prompt glyph.
+var glyphLedPrompt = regexp.MustCompile(`^\s*➜\s+\S+(?:\s+(?:git|hg|svn):\([^)]*\))?(?:\s+[✗✔])?$`)
 
 // progressEnd is "100%" and the like: a figure, not zsh's "%" prompt.
 var progressEnd = regexp.MustCompile(`\d%$`)
@@ -46,8 +53,21 @@ type shellPrompt struct {
 }
 
 func promptRowOK(row string) bool {
-	return shellPromptEnd.MatchString(row) && !progressEnd.MatchString(row) &&
+	return (shellPromptEnd.MatchString(row) || glyphLedPrompt.MatchString(row)) && !progressEnd.MatchString(row) &&
 		!optionRow.MatchString(row) && !yesNoCue.MatchString(row)
+}
+
+// highlightedLastOption: the row is a glyph-led row and the row above it is
+// a sibling option indented past the glyph (a selection whose cursor is on
+// its last option), not a prompt.
+func highlightedLastOption(lines []string, idx int) bool {
+	m := highlightedRow.FindStringSubmatch(lines[idx])
+	if m == nil || idx == 0 {
+		return false
+	}
+	above := lines[idx-1]
+	return strings.TrimSpace(above) != "" && optionLabel(above) && leadingWidth(above) > len([]rune(m[1])) &&
+		highlightedRow.FindStringSubmatch(above) == nil
 }
 
 // shellPromptRow returns the last non-empty row (right-trimmed) when it is
@@ -72,6 +92,9 @@ func readShellPrompt(raw string) (shellPrompt, bool) {
 		return shellPrompt{}, false
 	}
 	p := shellPrompt{row: row, idx: idx, above: append([]string(nil), lines[:idx]...), height: paneHeight(content)}
+	if highlightedLastOption(lines, idx) {
+		return shellPrompt{}, false
+	}
 	if promptRowOK(row) {
 		return p, true
 	}
@@ -90,8 +113,10 @@ func paneHeight(content string) int {
 
 // shellSurfaceAllows judges a later batch against the recorded prompt. raw
 // is the capture (ANSI intact); content is it stripped, for the menu and
-// approval checks.
-func shellSurfaceAllows(p shellPrompt, raw, content, message string, enter bool) bool {
+// approval checks. pending reports, before the Enter, a prompt row that is
+// still in place and shows a strict prefix of what was typed: the echo has
+// not finished, and the gate reads the pane again (EchoWait).
+func shellSurfaceAllows(p shellPrompt, raw, content, message string, enter bool) (ok, pending bool) {
 	visible := visibleText(raw)
 	lines := trimmedLines(visible)
 	want := squash(p.row + tmux.MessageText(message))
@@ -120,25 +145,26 @@ func shellSurfaceAllows(p shellPrompt, raw, content, message string, enter bool)
 			// The prompt row itself scrolled off: the pane shows only typed
 			// text, which must be part of this operation's text, and no menu.
 			if surface == "" || menuRowsAtBottom(content) || ApprovalPanelAtInput(content) {
-				return false
+				return false, false
 			}
 			if enter {
-				return strings.HasSuffix(want, surface)
+				return strings.HasSuffix(want, surface), false
 			}
-			return strings.Contains(want, surface)
+			return strings.Contains(want, surface), false
 		}
 		if !strings.HasPrefix(lines[i], p.row) {
-			return false
+			return false, false
 		}
 		if scroll > 0 && (menuRowsAtBottom(content) || ApprovalPanelAtInput(content)) {
-			return false
+			return false, false
 		}
+		prefix := strings.HasPrefix(want, surface) && strings.HasPrefix(surface, squash(p.row))
 		if enter {
-			return surface == want
+			return surface == want, prefix && surface != want
 		}
-		return strings.HasPrefix(want, surface) && strings.HasPrefix(surface, squash(p.row))
+		return prefix, false
 	}
-	return false
+	return false, false
 }
 
 func sameRows(a, b []string) bool {

@@ -2615,6 +2615,21 @@ type SendSettings struct {
 	// with one "[agent-deck from:<sender-id>]" line. Claude reply routing
 	// is automatic; Pi attribution requires an explicit reply. Default true (nil).
 	TagSends *bool `toml:"tag_sends,omitempty"`
+
+	// EchoWaitMS bounds, in milliseconds, how long an automated send to a
+	// shell session waits for the typed text to finish echoing on the prompt
+	// row before it withholds the Enter and reports the text typed but not
+	// submitted. Values <= 0 mean the default, 2000.
+	EchoWaitMS int `toml:"echo_wait_ms,omitempty"`
+}
+
+// GetSendEchoWait is [send] echo_wait_ms as a duration; 0 means the gate's
+// default (send.EchoWait).
+func (c *UserConfig) GetSendEchoWait() time.Duration {
+	if c == nil || c.Send.EchoWaitMS <= 0 {
+		return 0
+	}
+	return time.Duration(c.Send.EchoWaitMS) * time.Millisecond
 }
 
 // GetTagSends reports whether `session send` tags agent-originated sends.

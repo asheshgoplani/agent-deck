@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"path/filepath"
 	"regexp"
@@ -31,7 +32,9 @@ var rawPaneWrites = map[string]bool{
 }
 
 // paneWriteSites lists every other production use, keyed
-// "path:function:writer", with how many uses that function has and why
+// "path:function:writer" (for a package-level const, var or type, the
+// first name it declares stands in for the function), with how many uses
+// that function has and why
 // they are safe. A new use, also inside a listed function, changes the
 // count and fails the guard.
 type paneSite struct {
@@ -40,6 +43,7 @@ type paneSite struct {
 }
 
 var paneWriteSites = map[string]paneSite{
+	"cmd/agent-deck/mcp_cmd.go:mcpContinueSend:SendKeysAndEnter":                                                           {1, "gated: p is the session.GatedPane that handleMCPAttach / handleMCPDetach made"},
 	"cmd/agent-deck/launch_verify_prompt.go:verifyPromptConsumedAfterLaunchAttributed:SendEnter":                           {1, "gated: target is the gated pane sendLaunchPromptNoWait returned"},
 	"cmd/agent-deck/session_context_verify.go:gatedContextPane.SendCtrlC:SendCtrlC":                                        {1, "gated: forwards to the pane's send.Gated"},
 	"cmd/agent-deck/session_context_verify.go:gatedContextPane.SendKeysAndEnter:SendKeysAndEnter":                          {1, "gated: forwards to the pane's send.Gated"},
@@ -76,9 +80,13 @@ var paneWriteSites = map[string]paneSite{
 	"cmd/agent-deck/session_send_keys_cmd.go:runSendKeysStream:SendEnter":                                                  {1, "operator: `session send-keys --stream`"},
 	"cmd/agent-deck/session_send_keys_cmd.go:runSendKeysStream:SendKeys":                                                   {1, "operator: `session send-keys --stream`"},
 	"cmd/agent-deck/session_send_keys_cmd.go:runSendKeysStream:SendNamedKey":                                               {1, "operator: `session send-keys --stream`"},
+	"internal/session/remote_keysender.go:RemoteKeySender.run:tmux send-keys":                                              {1, "operator: runs `agent-deck session send-keys` on the remote for TUI insert mode"},
+	"internal/tmux/keysender.go:localKeySender.SendEnter:tmux send-keys":                                                   {1, "operator: control-mode stream writer used only by TUI insert mode (session send-keys --stream)"},
+	"internal/tmux/keysender.go:localKeySender.SendKeys:tmux send-keys":                                                    {1, "operator: control-mode stream writer used only by TUI insert mode (session send-keys --stream)"},
+	"internal/tmux/keysender.go:localKeySender.SendNamedKey:tmux send-keys":                                                {1, "operator: control-mode stream writer used only by TUI insert mode (session send-keys --stream)"},
 	"internal/session/remote_keysender.go:OpenStreamingRemoteKeySender:tmux send-keys":                                     {1, "operator: runs `agent-deck session send-keys --stream` on the remote for TUI insert mode"},
-	"cmd/agent-deck/session_switch_settle.go:settleTmuxDeps:SendNamedKeyToPrimaryWindow":                                   {1, "operator: the settle keys of a session switch the operator ran"},
-	"internal/session/wait_timer.go:waitTimerSendKey:SendNamedKeyToPrimaryWindow":                                          {1, "operator: the key of a wait timer the operator set"},
+	"cmd/agent-deck/session_switch_settle.go:settleTmuxDeps:SendNamedKeyToPrimaryWindow":                                   {1, "menu by design: answers the trust and setup dialogs that finish a session switch without a human"},
+	"internal/session/wait_timer.go:waitTimerSendKey:SendNamedKeyToPrimaryWindow":                                          {1, "menu by design: presses the wait timer's key only when no person is attached"},
 	"internal/sessionref/sessionref.go:insertTmux:InsertTextToPrimaryWindowChecked":                                        {1, "operator: `session ref` inserts one line, never Enter, behind its own menu guard"},
 	"internal/slashcmd/screen.go:runner.modelDialog:SendNamedKey":                                                          {2, "operator: `session command` answers the dialog of the slash command it ran"},
 	"internal/slashcmd/screen.go:runner.navigatePicker:SendKeys":                                                           {1, "operator: `session command` picker navigation"},
@@ -104,6 +112,14 @@ var paneWriteSites = map[string]paneSite{
 	"internal/tmux/pipemanager.go:PipeManager.RefreshAllPaneInfo:SendCommand":                                              {1, "not a pane write: ControlPipe.SendCommand runs a tmux control-mode query"},
 	"internal/tmux/pipemanager.go:PipeManager.refreshAllActivitiesBySocket:SendCommand":                                    {1, "not a pane write: ControlPipe.SendCommand runs a tmux control-mode query"},
 	"internal/tmux/config_error_view.go:Session.DismissConfigErrorView:tmux send-keys":                                     {1, "not app input: `send-keys -X cancel` leaves tmux copy mode"},
+	"cmd/agent-deck/completion_cmd.go:completionTree:tmux send-keys":                                                       {2, "not a write: the agent-deck `session send-keys` subcommand name"},
+	"cmd/agent-deck/perf_cmd.go:cliTimedSubcommands:tmux send-keys":                                                        {1, "not a write: the agent-deck `session send-keys` subcommand name"},
+	"cmd/agent-deck/remote_exec.go:remoteCommandArgs:tmux send-keys":                                                       {1, "not a write: matches the agent-deck `session send-keys` subcommand name"},
+	"cmd/agent-deck/session_cmd.go:handleSession:tmux send-keys":                                                           {1, "not a write: dispatches the agent-deck `session send-keys` subcommand"},
+	"cmd/agent-deck/telemetry_features.go:cliFeatures:tmux send-keys":                                                      {1, "not a write: the agent-deck `session send-keys` subcommand name"},
+	"cmd/agent-deck/session_send_keys_cmd.go:handleSessionSendKeys:tmux send-keys":                                         {2, "not a write: error text"},
+	"cmd/agent-deck/session_send_keys_cmd.go:refuseIfSuggestionShown:tmux send-keys":                                       {1, "not a write: error text"},
+	"internal/tmux/socket.go:errSendKeysTimeout:shell tmux write":                                                          {1, "not a write: error text"},
 }
 
 // transportFiles are the gate and the tmux transport it drives: the only
@@ -114,82 +130,326 @@ var transportFiles = map[string]bool{
 	"internal/tmux/pinned_pane.go":   true,
 }
 
-// tmuxWriteCommands are tmux commands that put keys or text into a pane.
-// A string literal naming one, passed to any call (exec.Command, a tmux
-// helper, a remote runner), is a pane write.
+// tmuxWriteCommands are tmux commands that put keys or text into a pane. A
+// string literal anywhere in a production file (call argument, slice or
+// array element, const, var, ...) whose value is one, or whose first word
+// is one ("send-keys -l -t"), is a pane write.
 var tmuxWriteCommands = map[string]bool{"send-keys": true, "paste-buffer": true, "load-buffer": true, "set-buffer": true}
+
+// tmuxWriteAliases are tmux's short names for the write commands. "send" is
+// also an ordinary word and an agent-deck subcommand, so an alias counts
+// only where it reads as a tmux command: followed by a flag ("send -t x"),
+// or as the whole literal at tmux's command position (see markArgv).
+var tmuxWriteAliases = map[string]bool{"send": true, "pasteb": true, "loadb": true, "setb": true}
 
 // tmuxShellWrite is a shell command line that writes keys into a pane.
 var tmuxShellWrite = regexp.MustCompile(`tmux\s+(?:-\S+\s+\S+\s+)*(?:send-keys|send|paste-buffer|pasteb|load-buffer|loadb|set-buffer|setb)\b`)
+
+const (
+	sendPkgPath    = "github.com/asheshgoplani/agent-deck/internal/send"
+	sessionPkgPath = "github.com/asheshgoplani/agent-deck/internal/session"
+)
+
+// gateConstructors are the functions that return a gated pane, by the
+// import path of the package that declares them.
+var gateConstructors = map[string]map[string]bool{
+	sendPkgPath:    {"Gated": true, "GatedWithPatterns": true},
+	sessionPkgPath: {"GatedPane": true},
+}
 
 type paneWriteUse struct {
 	key  string // path:function:what
 	line int
 }
 
-// paneWriteUses returns every pane write in a production file: a reference
-// (call or method value) to a raw writer, a tmux write command literal
-// passed to a call, a tmux shell command line, and a method named InputGate
-// (which marks a target as gated).
-func paneWriteUses(rel string, file *ast.File, fset *token.FileSet) []paneWriteUse {
-	var uses []paneWriteUse
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Body == nil {
+// gateScan is what the guard knows about one file: what each identifier
+// resolves to (go/types on the file alone, imports left unresolved), which
+// package the file itself is, and which variables (by declaration, not by
+// name) hold a fresh gate.
+type gateScan struct {
+	rel      string
+	fset     *token.FileSet
+	info     *types.Info
+	selfPath string // import path of the file's own package, if it is send or session
+	gated    map[types.Object]bool
+	argvLits map[*ast.BasicLit]bool // literals that read as a tmux argv word
+	uses     []paneWriteUse
+}
+
+// noImports fails every import, so go/types gives each one a stand-in
+// package that keeps its import path and accepts any selector on it.
+type noImports struct{}
+
+func (noImports) Import(path string) (*types.Package, error) {
+	return nil, fmt.Errorf("guard resolves identifiers only, not %s", path)
+}
+
+func newGateScan(rel string, file *ast.File, fset *token.FileSet) *gateScan {
+	g := &gateScan{rel: rel, fset: fset, argvLits: map[*ast.BasicLit]bool{}}
+	g.info = &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
+	// The file is checked alone, so names from its package's other files
+	// and its imports are errors; they are ignored. What matters is that
+	// each local identifier resolves to its own declaration, scope by scope.
+	conf := types.Config{Importer: noImports{}, Error: func(error) {}, DisableUnusedImportCheck: true}
+	_, _ = conf.Check(file.Name.Name, fset, []*ast.File{file}, g.info)
+	// A bare Gated(...) / GatedPane(...) is the real one only inside the
+	// real package: the file's path and its package clause must both say so.
+	dir := rel[:max(strings.LastIndex(rel, "/"), 0)]
+	switch {
+	case dir == "internal/send" && file.Name.Name == "send":
+		g.selfPath = sendPkgPath
+	case dir == "internal/session" && file.Name.Name == "session":
+		g.selfPath = sessionPkgPath
+	}
+	g.gated = g.gatedObjects(file)
+	return g
+}
+
+// freshFromGate: x is a call of the real send.Gated / send.GatedWithPatterns
+// / session.GatedPane, resolved through the file's imports, not by name.
+func (g *gateScan) freshFromGate(x ast.Expr) bool {
+	call, ok := x.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	switch f := call.Fun.(type) {
+	case *ast.SelectorExpr:
+		pkg, ok := f.X.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		// Not a *types.PkgName: a local variable named like the package.
+		pn, ok := g.info.Uses[pkg].(*types.PkgName)
+		return ok && gateConstructors[pn.Imported().Path()][f.Sel.Name]
+	case *ast.Ident:
+		if g.selfPath == "" || !gateConstructors[g.selfPath][f.Name] {
+			return false
+		}
+		// Unresolved: declared in another file of the package. A func at
+		// package scope: this file's own (the real package cannot declare
+		// it twice). A local variable or func literal of that name is never
+		// the gate.
+		switch obj := g.info.Uses[f].(type) {
+		case nil:
+			return true
+		case *types.Func:
+			return obj.Parent() == obj.Pkg().Scope()
+		}
+	}
+	return false
+}
+
+// objectOf is the declaration an identifier defines or refers to.
+func (g *gateScan) objectOf(e ast.Expr) types.Object {
+	id, ok := e.(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	return g.info.ObjectOf(id)
+}
+
+// gatedObjects returns the variables defined as x := <fresh gate> and
+// never assigned again or have their address taken. Keyed by declaration,
+// so an inner `g := s` that shadows a gated g is a different variable.
+func (g *gateScan) gatedObjects(file *ast.File) map[types.Object]bool {
+	fresh := map[types.Object]bool{}
+	assigns := map[types.Object]int{}
+	escaped := map[types.Object]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for i, lhs := range x.Lhs {
+				obj := g.objectOf(lhs)
+				if obj == nil {
+					continue
+				}
+				assigns[obj]++
+				// Defs, not Uses: a := that redeclares an existing
+				// variable is an assignment to it, not a fresh one.
+				if id := lhs.(*ast.Ident); x.Tok == token.DEFINE && len(x.Lhs) == len(x.Rhs) && g.info.Defs[id] != nil && g.freshFromGate(x.Rhs[i]) {
+					fresh[obj] = true
+				}
+			}
+		case *ast.RangeStmt:
+			for _, e := range []ast.Expr{x.Key, x.Value} {
+				if obj := g.objectOf(e); obj != nil {
+					assigns[obj]++
+				}
+			}
+		case *ast.UnaryExpr:
+			if obj := g.objectOf(x.X); obj != nil && x.Op == token.AND {
+				escaped[obj] = true
+			}
+		}
+		return true
+	})
+	gated := map[types.Object]bool{}
+	for obj := range fresh {
+		if assigns[obj] == 1 && !escaped[obj] {
+			gated[obj] = true
+		}
+	}
+	return gated
+}
+
+func (g *gateScan) add(site, what string, pos token.Pos) {
+	g.uses = append(g.uses, paneWriteUse{g.rel + ":" + site + ":" + what, g.fset.Position(pos).Line})
+}
+
+// tmuxWriteLiteral reports the tmux write command a string literal names.
+func (g *gateScan) tmuxWriteLiteral(lit *ast.BasicLit, v string) (string, bool) {
+	words := strings.Fields(v)
+	if len(words) == 0 {
+		return "", false
+	}
+	switch first := words[0]; {
+	case tmuxWriteCommands[first]:
+		return first, true
+	case tmuxWriteAliases[first] && len(words) > 1 && strings.HasPrefix(words[1], "-"):
+		return first, true
+	case tmuxWriteAliases[first] && len(words) == 1 && strings.TrimSpace(v) == v && g.argvLits[lit]:
+		return first, true
+	}
+	return "", false
+}
+
+// markArgv records the literal at tmux's command position in list, where
+// an alias is a write: the first word after a "tmux" literal and its global
+// flags, the first literal argument of a call whose name says tmux, or the
+// first element of a slice or array literal (an argv for tmux).
+func (g *gateScan) markArgv(list []ast.Expr, tmuxCall bool, isList bool) {
+	if isList && len(list) > 0 {
+		g.markCommandPos(list[:1])
+	}
+	for i, e := range list {
+		v, ok := stringLit(e)
+		if !ok {
 			continue
 		}
-		name := fn.Name.Name
-		if fn.Recv != nil && len(fn.Recv.List) > 0 {
-			name = recvName(fn.Recv.List[0].Type) + "." + name
-			if fn.Name.Name == "InputGate" {
-				uses = append(uses, paneWriteUse{rel + ":" + name + ":InputGate", fset.Position(fn.Pos()).Line})
+		if tmuxCall {
+			g.markCommandPos(list[i:])
+			tmuxCall = false
+		}
+		if v == "tmux" {
+			g.markCommandPos(list[i+1:])
+		}
+	}
+}
+
+// tmuxValueFlags are tmux's global flags that take a value.
+var tmuxValueFlags = map[string]bool{"-L": true, "-S": true, "-f": true, "-c": true, "-T": true}
+
+// markCommandPos marks the first literal of list that is not a tmux global
+// flag or a flag's value.
+func (g *gateScan) markCommandPos(list []ast.Expr) {
+	for j := 0; j < len(list); {
+		v, ok := stringLit(list[j])
+		switch {
+		case !ok:
+			return
+		case tmuxValueFlags[v]:
+			j += 2
+		case strings.HasPrefix(v, "-"):
+			j++
+		default:
+			g.argvLits[list[j].(*ast.BasicLit)] = true
+			return
+		}
+	}
+}
+
+func stringLit(e ast.Expr) (string, bool) {
+	lit, ok := e.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", false
+	}
+	v, err := strconv.Unquote(lit.Value)
+	return v, err == nil
+}
+
+// inspect records every pane write under n, naming the site `site`.
+func (g *gateScan) inspect(site string, n ast.Node) {
+	ast.Inspect(n, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			name := ""
+			switch f := x.Fun.(type) {
+			case *ast.Ident:
+				name = f.Name
+			case *ast.SelectorExpr:
+				name = f.Sel.Name
+			}
+			g.markArgv(x.Args, strings.Contains(strings.ToLower(name), "tmux"), false)
+		case *ast.CompositeLit:
+			// An argv is a slice or array literal, or an element literal
+			// with its type elided ([][]string{{"send-keys", ...}}).
+			_, isList := x.Type.(*ast.ArrayType)
+			isList = isList || x.Type == nil
+			g.markArgv(x.Elts, false, isList)
+		case *ast.SelectorExpr:
+			if !rawPaneWrites[x.Sel.Name] || g.freshFromGate(x.X) {
+				return true
+			}
+			if obj := g.objectOf(x.X); obj != nil && g.gated[obj] {
+				return true
+			}
+			g.add(site, x.Sel.Name, x.Pos())
+		case *ast.BasicLit:
+			if x.Kind != token.STRING {
+				return true
+			}
+			v, err := strconv.Unquote(x.Value)
+			if err != nil {
+				return true
+			}
+			if cmd, ok := g.tmuxWriteLiteral(x, v); ok {
+				g.add(site, "tmux "+cmd, x.Pos())
+			} else if tmuxShellWrite.MatchString(v) {
+				g.add(site, "shell tmux write", x.Pos())
 			}
 		}
-		gatedVars := map[string]bool{}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.AssignStmt:
-				// Only a definition (x := Gated(...)) marks x gated: a
-				// reassignment may sit in one branch only.
-				if x.Tok != token.DEFINE {
-					return true
-				}
-				for i, rhs := range x.Rhs {
-					if i < len(x.Lhs) && freshFromGate(rhs) {
-						if id, ok := x.Lhs[i].(*ast.Ident); ok {
-							gatedVars[id.Name] = true
-						}
-					}
-				}
-			case *ast.SelectorExpr:
-				if !rawPaneWrites[x.Sel.Name] || freshFromGate(x.X) {
-					return true
-				}
-				if id, ok := x.X.(*ast.Ident); ok && gatedVars[id.Name] {
-					return true
-				}
-				uses = append(uses, paneWriteUse{rel + ":" + name + ":" + x.Sel.Name, fset.Position(x.Pos()).Line})
-			case *ast.CallExpr:
-				for _, arg := range x.Args {
-					lit, ok := arg.(*ast.BasicLit)
-					if !ok || lit.Kind != token.STRING {
-						continue
-					}
-					if v, err := strconv.Unquote(lit.Value); err == nil && tmuxWriteCommands[v] {
-						uses = append(uses, paneWriteUse{rel + ":" + name + ":tmux " + v, fset.Position(lit.Pos()).Line})
-					}
-				}
-			case *ast.BasicLit:
-				if x.Kind == token.STRING {
-					if v, err := strconv.Unquote(x.Value); err == nil && tmuxShellWrite.MatchString(v) {
-						uses = append(uses, paneWriteUse{rel + ":" + name + ":shell tmux write", fset.Position(x.Pos()).Line})
-					}
+		return true
+	})
+}
+
+// paneWriteUses returns every pane write in a production file: a reference
+// (call or method value) to a raw writer, a string literal naming a tmux
+// write command, a tmux shell command line, and a method named InputGate
+// (which marks a target as gated). It walks the whole file: function
+// bodies, and the values of package-level const and var declarations
+// (named by their first declared name).
+func paneWriteUses(rel string, file *ast.File, fset *token.FileSet) []paneWriteUse {
+	g := newGateScan(rel, file, fset)
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			name := d.Name.Name
+			if d.Recv != nil && len(d.Recv.List) > 0 {
+				name = recvName(d.Recv.List[0].Type) + "." + name
+				if d.Name.Name == "InputGate" {
+					g.add(name, "InputGate", d.Pos())
 				}
 			}
-			return true
-		})
+			if d.Body != nil {
+				g.inspect(name, d.Body)
+			}
+		case *ast.GenDecl:
+			if d.Tok == token.IMPORT {
+				continue
+			}
+			for _, spec := range d.Specs {
+				switch s := spec.(type) {
+				case *ast.ValueSpec:
+					for _, v := range s.Values {
+						g.inspect(s.Names[0].Name, v)
+					}
+				case *ast.TypeSpec:
+					g.inspect(s.Name.Name, s.Type)
+				}
+			}
+		}
 	}
-	return uses
+	return g.uses
 }
 
 func TestPaneWritesGoThroughTheInputGate(t *testing.T) {
@@ -253,24 +513,6 @@ func TestPaneWritesGoThroughTheInputGate(t *testing.T) {
 	}
 }
 
-// freshFromGate: the receiver is send.Gated(...) or session.GatedPane(...)
-// itself.
-func freshFromGate(x ast.Expr) bool {
-	call, ok := x.(*ast.CallExpr)
-	if !ok {
-		return false
-	}
-	switch f := call.Fun.(type) {
-	case *ast.SelectorExpr:
-		return gateConstructors[f.Sel.Name]
-	case *ast.Ident:
-		return gateConstructors[f.Name]
-	}
-	return false
-}
-
-var gateConstructors = map[string]bool{"Gated": true, "GatedPane": true, "GatedWithPatterns": true}
-
 func recvName(e ast.Expr) string {
 	switch t := e.(type) {
 	case *ast.StarExpr:
@@ -289,6 +531,9 @@ func recvName(e ast.Expr) string {
 // inside a function that is already listed (the count changes).
 func TestPaneWriteGuard_CatchesBypassShapes(t *testing.T) {
 	src := `package p
+
+import "github.com/asheshgoplani/agent-deck/internal/send"
+
 func bypass(s *tmux.Session) {
 	_ = exec.Command("tmux", "send-keys", "-t", s.Name, "y", "Enter").Run()
 	press := s.SendEnter
@@ -332,5 +577,234 @@ func gated(s *tmux.Session) {
 		if strings.HasPrefix(k, "x/bypass.go:gated:") {
 			t.Errorf("%s: a write on a fresh gate was flagged", k)
 		}
+	}
+}
+
+// scanInline runs the guard over one inline source file at a path outside
+// internal/send and internal/session, as any other package would be.
+func scanInline(t *testing.T, src string) map[string]int {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "bypass.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, u := range paneWriteUses("x/bypass.go", file, fset) {
+		got[u.key]++
+	}
+	return got
+}
+
+// Each shape here compiled and passed the guard before round 3 of review:
+// tmux aliases, a write command in a slice literal, a const or a Fields
+// string, a package-level func literal, a gated name shadowed or reassigned,
+// and a local function or variable posing as the gate. Method values and
+// wrappers were already caught; they stay pinned here.
+func TestPaneWriteGuard_Round3BypassShapes(t *testing.T) {
+	const imports = `import (
+	"os/exec"
+	"strings"
+
+	"github.com/asheshgoplani/agent-deck/internal/send"
+	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
+)
+
+var _ = strings.Fields
+var _ = session.GatedPane
+var _ = send.Gated
+var _ = exec.Command
+`
+	cases := []struct {
+		name string
+		src  string
+		want map[string]int
+	}{
+		{"alias send", `package p
+` + imports + `
+func bypass(s *tmux.Session) {
+	_ = exec.Command("tmux", "send", "-t", s.Name(), "y", "Enter").Run()
+	_ = exec.Command("tmux", "-S", "/tmp/sock", "send", "-t", s.Name(), "Enter").Run()
+}
+`, map[string]int{"x/bypass.go:bypass:tmux send": 2}},
+		{"alias pasteb loadb setb", `package p
+` + imports + `
+func bypass(s *tmux.Session) {
+	_ = exec.Command("tmux", "loadb", "-").Run()
+	_ = exec.Command("tmux", "setb", "y").Run()
+	_ = exec.Command("tmux", "pasteb", "-t", s.Name()).Run()
+}
+`, map[string]int{"x/bypass.go:bypass:tmux loadb": 1, "x/bypass.go:bypass:tmux setb": 1, "x/bypass.go:bypass:tmux pasteb": 1}},
+		{"slice literal argv", `package p
+` + imports + `
+func bypass(s *tmux.Session) {
+	args := []string{"send-keys", "-t", s.Name(), "y", "Enter"}
+	_ = exec.Command("tmux", args...).Run()
+	short := []string{"send", "-t", s.Name(), "Enter"}
+	_ = exec.Command("tmux", short...).Run()
+}
+`, map[string]int{"x/bypass.go:bypass:tmux send-keys": 1, "x/bypass.go:bypass:tmux send": 1}},
+		{"Fields literal", `package p
+` + imports + `
+func bypass(s *tmux.Session) {
+	args := append(strings.Fields("send-keys -t"), s.Name(), "y", "Enter")
+	_ = exec.Command("tmux", args...).Run()
+}
+`, map[string]int{"x/bypass.go:bypass:tmux send-keys": 1}},
+		{"const write command", `package p
+` + imports + `
+const writeCmd = "send-keys"
+
+func bypass(s *tmux.Session) {
+	const pasteCmd = "paste-buffer"
+	_ = exec.Command("tmux", writeCmd, "-t", s.Name(), "y", "Enter").Run()
+	_ = exec.Command("tmux", pasteCmd, "-t", s.Name()).Run()
+}
+`, map[string]int{"x/bypass.go:writeCmd:tmux send-keys": 1, "x/bypass.go:bypass:tmux paste-buffer": 1}},
+		{"package-level func literal var", `package p
+` + imports + `
+var press = func(s *tmux.Session) error { return s.SendEnter() }
+
+var (
+	argv = []string{"load-buffer", "-"}
+)
+`, map[string]int{"x/bypass.go:press:SendEnter": 1, "x/bypass.go:argv:tmux load-buffer": 1}},
+		{"shadowed gated name in inner block", `package p
+` + imports + `
+func bypass(s *tmux.Session) {
+	g := send.Gated(s, "shell")
+	_ = g.SendEnter()
+	if s != nil {
+		g := s
+		_ = g.SendKeysAndEnter("y")
+	}
+}
+`, map[string]int{"x/bypass.go:bypass:SendKeysAndEnter": 1}},
+		{"shadowed gated name in bare block", `package p
+` + imports + `
+func bypass(s *tmux.Session) error {
+	g := send.Gated(s, "shell")
+	_ = g.SendKeysAndEnter("y")
+	{
+		g := s
+		return g.SendEnter()
+	}
+}
+`, map[string]int{"x/bypass.go:bypass:SendEnter": 1}},
+		{"gated name reassigned", `package p
+` + imports + `
+type keys interface{ SendEnter() error }
+
+func bypass(s *tmux.Session) error {
+	var g keys
+	g2 := send.Gated(s, "shell")
+	g = g2
+	g2 = nil
+	_ = g
+	_ = g2
+	h := session.GatedPane(s, "shell")
+	h = nil
+	return h.SendEnter()
+}
+`, map[string]int{"x/bypass.go:bypass:SendEnter": 1}},
+		{"local Gated spoof", `package p
+` + imports + `
+func Gated(s *tmux.Session, tool string) *tmux.Session { return s }
+
+func bypass(s *tmux.Session) {
+	_ = Gated(s, "shell").SendEnter()
+	g := Gated(s, "shell")
+	_ = g.SendKeysAndEnter("y")
+}
+`, map[string]int{"x/bypass.go:bypass:SendEnter": 1, "x/bypass.go:bypass:SendKeysAndEnter": 1}},
+		{"local GatedPane and GatedWithPatterns spoof", `package p
+` + imports + `
+func GatedPane(s *tmux.Session, tool string) *tmux.Session { return s }
+
+type spoof struct{}
+
+func (spoof) GatedWithPatterns(s *tmux.Session, tool string, p any) *tmux.Session { return s }
+
+func bypass(s *tmux.Session) {
+	_ = GatedPane(s, "shell").SendEnter()
+	sp := spoof{}
+	_ = sp.GatedWithPatterns(s, "shell", nil).SendKeysAndEnter("y")
+}
+`, map[string]int{"x/bypass.go:bypass:SendEnter": 1, "x/bypass.go:bypass:SendKeysAndEnter": 1}},
+		{"bare Gated in a package named send outside internal/send", `package send
+
+import "github.com/asheshgoplani/agent-deck/internal/tmux"
+
+func Gated(s *tmux.Session, tool string) *tmux.Session { return s }
+
+func bypass(s *tmux.Session) {
+	_ = Gated(s, "shell").SendEnter()
+}
+`, map[string]int{"x/bypass.go:bypass:SendEnter": 1}},
+		{"package named send from another path or shadowed by a variable", `package p
+
+import (
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
+	session "example.com/not/agentdeck/session"
+)
+
+type spoof struct{}
+
+func (spoof) Gated(s *tmux.Session, tool string) *tmux.Session { return s }
+
+func bypass(s *tmux.Session) {
+	_ = session.GatedPane(s, "shell").SendEnter()
+	send := spoof{}
+	_ = send.Gated(s, "shell").SendKeysAndEnter("y")
+}
+`, map[string]int{"x/bypass.go:bypass:SendEnter": 1, "x/bypass.go:bypass:SendKeysAndEnter": 1}},
+		{"method value and wrapper", `package p
+` + imports + `
+type rawPresser struct{ s *tmux.Session }
+
+func (r rawPresser) Go() error { return r.s.SendEnter() }
+
+func bypass(s *tmux.Session) {
+	f := s.SendKeysAndEnter
+	_ = f("y")
+}
+`, map[string]int{"x/bypass.go:rawPresser.Go:SendEnter": 1, "x/bypass.go:bypass:SendKeysAndEnter": 1}},
+		{"legitimate gate and ordinary strings are not flagged", `package p
+` + imports + `
+const hint = "send a message first so the agent can start"
+
+var subcommands = []string{"start", "send", "send-status"}
+
+func gated(s *tmux.Session, cmd string) error {
+	g := send.Gated(s, "shell")
+	_ = g.SendKeysAndEnter("y")
+	_ = send.Gated(s, "shell").SendEnter()
+	p := session.GatedPane(s, "claude")
+	_ = p.SendEnter()
+	switch cmd {
+	case "send", "loadb":
+		return exec.Command("agent-deck", "session", "send", "x", "please send it").Run()
+	}
+	_ = []string{"session", "send", "x"}
+	_ = []string{"tmux", "session_start", "send", "worktree"}
+	return nil
+}
+`, map[string]int{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := scanInline(t, tc.src)
+			for k, n := range tc.want {
+				if got[k] != n {
+					t.Errorf("%s: guard saw %d use(s), want %d (all: %v)", k, got[k], n, got)
+				}
+			}
+			for k, n := range got {
+				if _, ok := tc.want[k]; !ok {
+					t.Errorf("%s: %d unexpected use(s) (all: %v)", k, n, got)
+				}
+			}
+		})
 	}
 }

@@ -29,9 +29,11 @@ import (
 //  3. It lets a batch through only when that capture positively shows the
 //     tool's input composer as the current input surface (an allow-list per
 //     tool family). A blank, partial, unknown or unreadable frame refuses.
-//  4. It judges only the input surface at the bottom of the pane, never
-//     transcript rows above it, and never decides by searching the message
-//     text in the pane.
+//  4. It judges only the input surface at the bottom of the pane, as each
+//     tool delimits it, never transcript rows above it. A block of rows
+//     that shows this operation's own text is ours, not the tool's: it is
+//     never read as a cue, a menu or a panel (round 3). Finding the message
+//     in the pane never authorises a batch on its own.
 
 // ErrInputBoundary is wrapped by every refusal of the input gate.
 var ErrInputBoundary = errors.New("input prompt changed before the send")
@@ -92,9 +94,8 @@ const (
 	GateCustom = "custom"
 )
 
-// detectorGateTools have a prompt detector of their own but no composer
-// reader: the detector's prompt plus no menu in the bottom rows is their
-// input surface.
+// detectorGateTools had only a status detector before round 3; each now
+// has a reader of its own input surface (gate_tools.go).
 var detectorGateTools = map[string]bool{"cursor": true, "deepseek": true, "omp": true, "devin": true}
 
 // ComposerAtInput reports whether content (ANSI stripped) positively shows
@@ -103,23 +104,25 @@ var detectorGateTools = map[string]bool{"cursor": true, "deepseek": true, "omp":
 // else, blank, half drawn, a dialog, a menu, an unknown shape, is false.
 // tool is a gate family (session.InputGateTool).
 func ComposerAtInput(tool, content string) bool {
-	return composerAtInput(tool, content, nil)
+	return composerAtInput(tool, content, nil, "")
 }
 
 // composerAtInput is ComposerAtInput with the tool's resolved prompt
 // patterns (the built-in defaults merged with the user's config.toml
-// overrides and extras); nil means the defaults. An approval, permission or
-// trust panel at the input surface refuses for every family, before any
-// family's own reader is asked (ApprovalPanelAtInput).
-func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns) bool {
-	if ApprovalPanelAtInput(content) {
+// overrides and extras); nil means the defaults. typed is the text this
+// operation has already typed ("" before the first batch): rows that hold
+// it are ours, never the tool's. An approval, permission or trust panel at
+// the input surface refuses for every family, before any family's own
+// reader is asked (approvalPanel).
+func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, typed string) bool {
+	if _, panel := approvalPanel(tool, trimmedLines(content), patterns, typed); panel {
 		return false
 	}
 	switch tool {
 	case GateClaude:
 		return claudeComposerAtBottom(content)
 	case GateCodex:
-		return !tmux.CodexMenuOpen(content) && codexCellAtBottom(content)
+		return !tmux.CodexMenuOpen(content) && codexCellAtBottom(content, typed)
 	case GateGemini:
 		return geminiInputBoxAtBottom(content)
 	case GateAntigravity:
@@ -135,14 +138,15 @@ func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns) bool
 		if _, ok := shellPromptRow(content); ok {
 			return true
 		}
-		return customSurfaceClear(content)
+		return customSurfaceClear(content, typed)
 	}
-	if detectorGateTools[tool] {
-		// cursor, deepseek, omp: their detector's prompt, with no numbered
-		// menu and (above) no approval panel at the input surface. Their
-		// detectors count an approval as waiting, so the approval check is
-		// what makes this an allow-list of the composer.
-		return tmux.NewPromptDetector(tool).HasPrompt(content) && !menuRowsAtBottom(content)
+	switch tool {
+	case "cursor":
+		return cursorComposerAtBottom(content, typed)
+	case "deepseek":
+		return deepseekReadyAtBottom(content, typed)
+	case "omp":
+		return ompComposerAtBottom(content, typed)
 	}
 	if patternGateTool(tool) {
 		if patterns != nil {
@@ -198,20 +202,15 @@ func devinComposerAtBottom(content string) bool {
 // pane, a selection menu, a dialog footer or an approval panel at the
 // bottom refuses (session.GatedPane logs a warning that the tool has no
 // prompt pattern to check).
-func customSurfaceClear(content string) bool {
+func customSurfaceClear(content, typed string) bool {
 	rows := nonBlank(trimmedLines(content))
 	if len(rows) == 0 || menuRowsAtBottom(content) {
 		return false
 	}
-	if len(rows) > approvalRows {
-		rows = rows[len(rows)-approvalRows:]
-	}
-	for _, r := range rows {
-		if dialogFooter(r) {
-			return false
-		}
-	}
-	return true
+	// A dialog's footer is its bottom row; rows above it are transcript, and
+	// a row that holds what we typed is ours.
+	ours := typedRows(rows, squash(tmux.MessageText(typed)))
+	return !dialogFooter(rows[len(rows)-1]) || ours[len(rows)-1]
 }
 
 // patternsAtBottom is patternComposerAtBottom for resolved patterns.
@@ -221,8 +220,8 @@ func patternsAtBottom(resolved *tmux.ResolvedPatterns, content string) bool {
 }
 
 // patternRowAtBottom finds the bottom-most of the last 8 rows that one of
-// the prompt patterns matches, with no menu and no dialog footer in those
-// rows. It returns the row's index in trimmedLines and the text before the
+// the prompt patterns matches, with no menu in those rows (a dialog's key
+// hints are approvalPanel's: it reads them on the input surface only). It returns the row's index in trimmedLines and the text before the
 // match. A pattern that is itself a question marks a dialog and is not used.
 func patternRowAtBottom(resolved *tmux.ResolvedPatterns, content string) (idx int, prefix string, ok bool) {
 	if resolved == nil || menuRowsAtBottom(content) {
@@ -234,11 +233,6 @@ func patternRowAtBottom(resolved *tmux.ResolvedPatterns, content string) (idx in
 		from--
 		if strings.TrimSpace(lines[from]) != "" {
 			seen++
-		}
-	}
-	for _, r := range lines[from:] {
-		if dialogFooter(r) {
-			return -1, "", false
 		}
 	}
 	for i := len(lines) - 1; i >= from; i-- {
@@ -286,14 +280,7 @@ var (
 // prompt pattern that is itself a question ("Trust this folder?") marks a
 // dialog, never a composer, and is not used.
 func patternComposerAtBottom(tool, content string) bool {
-	gatePatternsMu.Lock()
-	resolved, ok := gatePatterns[tool]
-	if !ok {
-		resolved, _ = tmux.CompilePatterns(tmux.DefaultRawPatterns(tool))
-		gatePatterns[tool] = resolved
-	}
-	gatePatternsMu.Unlock()
-	return patternsAtBottom(resolved, content)
+	return patternsAtBottom(defaultPatterns(tool), content)
 }
 
 // menuShownAtInput is only a label for a refusal (menu_open rather than
@@ -356,8 +343,9 @@ func claudeDialogFooter(line string) bool {
 // codexCellAtBottom: the last column-0 "›" cell is the bottom of the pane:
 // every non-blank row after it is indented (input continuation and the
 // model footer).
-func codexCellAtBottom(content string) bool {
+func codexCellAtBottom(content, typed string) bool {
 	lines := trimmedLines(content)
+	ours := typedRows(lines, squash(tmux.MessageText(typed)))
 	start := -1
 	for i := len(lines) - 1; i >= 0; i-- {
 		if strings.HasPrefix(lines[i], codexPromptGlyph) {
@@ -368,11 +356,12 @@ func codexCellAtBottom(content string) bool {
 	if start < 0 {
 		return false
 	}
-	for _, l := range lines[start+1:] {
+	for i := start + 1; i < len(lines); i++ {
+		l := lines[i]
 		if strings.TrimSpace(l) != "" && !startsIndented(l) {
 			return false
 		}
-		if dialogFooter(l) {
+		if dialogFooter(l) && !ours[i] {
 			return false
 		}
 	}
@@ -521,6 +510,7 @@ type GatedPane struct {
 	anchor   *patternAnchor // custom prompt_patterns: the row the pattern matched
 	message  string         // what the current operation types
 	typed    int            // key batches this operation sent
+	echo     time.Duration  // EchoWait for this pane; 0: the default
 }
 
 // patternAnchor is where a custom tool's prompt pattern matched before the
@@ -633,7 +623,11 @@ var (
 // judge captures the pinned pane and decides whether the next batch, of
 // stage, may go out. A pass counts the batch as sent.
 func (g *GatedPane) judge(t gatedTransport, stage gateStage) error {
-	deadline := time.Now().Add(firstInputWait)
+	wait := firstInputWait
+	if stage != stageType || g.typedCount() > 0 {
+		wait = g.echoWait()
+	}
+	deadline := time.Now().Add(wait)
 	for {
 		retry, err := g.judgeOnce(t, stage)
 		if err == nil || !retry || time.Now().After(deadline) {
@@ -641,6 +635,36 @@ func (g *GatedPane) judge(t gatedTransport, stage gateStage) error {
 		}
 		time.Sleep(firstInputPoll)
 	}
+}
+
+func (g *GatedPane) typedCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.typed
+}
+
+// EchoWait bounds how long the gate re-reads a shell pane whose prompt row
+// still shows only the start of what was typed (a slow echo: an ssh hop, a
+// loaded host) before it withholds the Enter and reports the text typed
+// but not submitted. It never presses Enter on a frame it has not judged.
+// [send] echo_wait_ms in config.toml sets it (session.GatedPane).
+var EchoWait = 2 * time.Second
+
+func (g *GatedPane) echoWait() time.Duration {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.echo > 0 {
+		return g.echo
+	}
+	return EchoWait
+}
+
+// SetEchoWait sets this pane's EchoWait; d <= 0 keeps the default.
+func (g *GatedPane) SetEchoWait(d time.Duration) *GatedPane {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.echo = d
+	return g
 }
 
 // judgeOnce is one capture and verdict. retry reports a refusal of the
@@ -657,10 +681,21 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		return false, refuse(false, fmt.Sprintf("pane unreadable before %s (%v)", stageName(stage), captureErr))
 	}
 	content := tmux.StripANSI(raw)
-	ok := g.allows(raw, content, stage)
+	ok, pending := g.allows(raw, content, stage)
 	if !ok {
-		if menuShownAtInput(g.tool, content) || ApprovalPanelAtInput(content) {
+		if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.typedText()); panel {
+			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", why)
+			return false, refuse(true, fmt.Sprintf("interactive menu open before %s (%s at the input surface)", stageName(stage), why))
+		}
+		if menuShownAtInput(g.tool, content) {
+			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "menu")
 			return false, refuse(true, fmt.Sprintf("interactive menu open before %s", stageName(stage)))
+		}
+		if pending {
+			return true, refuse(false, fmt.Sprintf("no ready input prompt before %s: the typed text did not finish echoing", stageName(stage)))
+		}
+		if !first {
+			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "input surface not recognised")
 		}
 		return first, refuse(false, fmt.Sprintf("no ready input prompt before %s", stageName(stage)))
 	}
@@ -668,37 +703,50 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	return false, nil
 }
 
-// allows is the verdict on one frame for the next batch, of stage.
-func (g *GatedPane) allows(raw, content string, stage gateStage) bool {
+// typedText is the text this operation has typed so far, "" before the
+// first batch. Rows that hold it are ours, not the tool's.
+func (g *GatedPane) typedText() string {
+	if g.typed == 0 {
+		return ""
+	}
+	return g.message
+}
+
+// allows is the verdict on one frame for the next batch, of stage. pending
+// reports a shell prompt row that still shows only the start of the typed
+// text (its echo has not finished): the gate reads it again for a while.
+func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bool) {
+	typed := g.typedText()
 	switch {
 	case g.prompt != nil:
 		// A shell rule recorded its prompt row before the first batch.
 		return shellSurfaceAllows(*g.prompt, raw, content, g.message, stage != stageType)
 	case g.anchor != nil:
-		return g.anchorAllows(content)
+		return g.anchorAllows(content, stage), false
 	}
 	first := stage == stageType && g.typed == 0
 	switch {
 	case g.tool == GateShell || !knownComposerFamily(g.tool):
-		return first && g.recordShellPrompt(raw)
+		return first && g.recordShellPrompt(raw), false
 	case g.tool == GateCustom:
+		_, panel := approvalPanel(GateCustom, trimmedLines(content), g.patterns, typed)
 		if g.hasPatterns() {
 			if !first {
-				return composerAtInput(GateCustom, content, g.patterns)
+				return composerAtInput(GateCustom, content, g.patterns, typed), false
 			}
 			idx, prefix, ok := patternRowAtBottom(g.patterns, content)
-			if ok && !ApprovalPanelAtInput(content) {
+			if ok && !panel {
 				g.anchor = &patternAnchor{idx: idx, prefix: prefix, above: append([]string(nil), trimmedLines(content)[:idx]...)}
 			}
-			return ok && !ApprovalPanelAtInput(content)
+			return ok && !panel, false
 		}
 		if first && g.recordShellPrompt(raw) {
-			return true
+			return true, false
 		}
-		return !ApprovalPanelAtInput(content) && customSurfaceClear(content)
+		return !panel && customSurfaceClear(content, typed), false
 	}
-	if composerAtInput(g.tool, content, g.patterns) {
-		return true
+	if composerAtInput(g.tool, content, g.patterns, typed) {
+		return true, false
 	}
 	if g.tool == GateClaude && first {
 		// A Claude build that draws its prompt without the rule-bounded box:
@@ -707,11 +755,11 @@ func (g *GatedPane) allows(raw, content string, stage gateStage) bool {
 		// ("user@box:~$", "~/work ❯") is a shell, not Claude, and refuses.
 		if p, ok := readShellPrompt(raw); ok && strings.TrimSpace(p.row) == "❯" && p.rprompt == "" {
 			g.prompt = &p
-			return true
+			return true, false
 		}
-		return g.claudeGhostPrompt(raw, content)
+		return g.claudeGhostPrompt(raw, content), false
 	}
-	return false
+	return false, false
 }
 
 func (g *GatedPane) hasPatterns() bool {
@@ -729,10 +777,13 @@ func (g *GatedPane) recordShellPrompt(raw string) bool {
 
 // anchorAllows: a custom tool's pattern matches the bottom rows again, or
 // the row it matched before the first batch is still there with the same
-// text before the match and the same rows above it; in both cases with no
-// approval panel, menu or dialog footer at the bottom.
-func (g *GatedPane) anchorAllows(content string) bool {
-	if ApprovalPanelAtInput(content) || menuRowsAtBottom(content) {
+// text before the match and the same rows above it, and from that row down
+// the pane shows the start of this operation's text (round 3: a pattern at
+// column 0 has no text before it, so any row used to pass); in both cases
+// with no approval panel or menu at the input surface.
+func (g *GatedPane) anchorAllows(content string, stage gateStage) bool {
+	typed := g.typedText()
+	if _, panel := approvalPanel(GateCustom, trimmedLines(content), g.patterns, typed); panel || menuRowsAtBottom(content) {
 		return false
 	}
 	if patternsAtBottom(g.patterns, content) {
@@ -743,17 +794,20 @@ func (g *GatedPane) anchorAllows(content string) bool {
 	if a.idx >= len(lines) || !sameRows(lines[:a.idx], a.above) || !strings.HasPrefix(lines[a.idx], a.prefix) {
 		return false
 	}
+	var shown strings.Builder
 	for _, l := range lines[a.idx:] {
-		if dialogFooter(l) {
-			return false
-		}
+		shown.WriteString(stripBox(l))
 	}
-	return true
+	head := []rune(squash(tmux.MessageText(g.message)))
+	if len(head) > 24 {
+		head = head[:24]
+	}
+	return strings.Contains(squash(shown.String()), string(head))
 }
 
 func knownComposerFamily(tool string) bool {
 	switch tool {
-	case GateClaude, GateCodex, GateGemini, GateAntigravity, GateOpenCode, "opencode2", GateCustom:
+	case GateClaude, GateCodex, GateGemini, GateAntigravity, GateOpenCode, "opencode2", GateCustom, "cursor", "deepseek", "omp":
 		return true
 	}
 	return detectorGateTools[tool] || patternGateTool(tool)
@@ -820,7 +874,7 @@ func (g *GatedPane) inputShown(content string) bool {
 		_, ok := shellPromptRow(content)
 		return ok
 	}
-	return composerAtInput(g.tool, content, g.patterns)
+	return composerAtInput(g.tool, content, g.patterns, "")
 }
 
 // SendKeysAndEnter types keys and presses Enter, both gated.

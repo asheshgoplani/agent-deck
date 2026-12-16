@@ -68,7 +68,11 @@ func GatedPane(target any, tool string) *send.GatedPane {
 	case family != send.GateShell && family == strings.ToLower(strings.TrimSpace(tool)) && tmux.DefaultRawPatterns(family) != nil && !composerReaderFamily(family):
 		resolved = gatePromptPatterns(tool)
 	}
-	return send.GatedWithPatterns(target, family, resolved)
+	g := send.GatedWithPatterns(target, family, resolved)
+	if cfg, err := LoadUserConfig(); err == nil {
+		g.SetEchoWait(cfg.GetSendEchoWait())
+	}
+	return g
 }
 
 // composerReaderFamily: families judged by a composer reader of their own,
