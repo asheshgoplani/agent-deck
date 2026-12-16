@@ -20,7 +20,8 @@ import (
 //     the parent's wake line names the drain, session show / status report
 //     inbox_deferred_<reason> with the cure;
 //   - B: the pane's own Claude is proven in the real setups: restarted by
-//     hand in the pane's shell (the receipt's member refresh), too old to
+//     hand in the pane's shell (round 6: no longer; the refresh that did
+//     it was removed, and a hand restart is a visible deferral), too old to
 //     set CLAUDE_PID (its live record, when it is the only agent), and under
 //     a tmux server whose environment carries CLAUDE_PROJECT_DIR;
 //   - C: the unattended guards fail safe: an unknown hook may set an
@@ -199,30 +200,32 @@ func TestIssue3617_LeakedProjectDirInPaneEnv(t *testing.T) {
 }
 
 // Round 4, fable probe F / claude "started after the spawn window"
-// (decision B). Claude restarted by hand in the pane's shell (the receipt
-// names only the shell: the spawn window attributed nothing below it). The
-// receipt's members are refreshed for the pane root's new direct child, and
-// the same pid + start identity rule proves it: its hooks drain, now and on
-// the next turn. A process that is not the pane root's direct child is not
-// added, and a child Claude under the restarted one is still foreign.
+// (decision B), revised in round 6: the receipt refresh is removed. A
+// Claude restarted by hand in the pane's shell (the receipt names only the
+// shell), also after the Claude proven earlier in this receipt generation
+// exited, is unknown: it drains nothing, is not added to the receipt, and
+// its wait is a visible deferral whose cure is a restart through Agent
+// Deck. A process that is not the pane root's direct child is not added
+// either, and a child Claude under the restarted one is still foreign.
 func TestIssue3617_OwnClaudeRestartedByHandInPane(t *testing.T) {
 	shell := paneProc{comm: "bash", noRecord: true}
-	t.Run("drains and is recorded", func(t *testing.T) {
+	t.Run("visible deferral with its cure", func(t *testing.T) {
 		home := setupPane3617(t)
 		bindStored3617(t, p3617Own)
 		queue3617(t, "own-relaunch", true)
-		// Round 5 (decision 4): the Claude proven earlier in this receipt
-		// generation exited (its pid now names another process).
+		// The Claude proven earlier in this receipt generation exited (its
+		// pid now names another process).
 		gone := func([]int) { writeOwnerProven3617(t, os.Getpid(), "1") }
 		out := hookInPane(t, home, paneOpts{chain: []paneProc{shell, own3617r4}, receipt: "leader-only", payload: prompt3617r4(p3617Own), beforeGo: gone})
-		requireDrained3617(t, out, "own-relaunch", "the pane's Claude restarted by hand")
-		if n := receiptMembers3617(t); n != 1 {
-			t.Fatalf("the receipt must now record the restarted Claude as its one member, has %d", n)
+		requireKept3617(t, out, "own-relaunch", "the pane's Claude restarted by hand")
+		if n := receiptMembers3617(t); n != 0 {
+			t.Fatalf("the restarted Claude was added to the receipt (%d members): a refresh ran", n)
 		}
-		queue3617(t, "own-relaunch-2", true)
+		requireVisibleDeferral3617r6(t, "the pane's Claude restarted by hand")
 		out = hookInPane(t, home, paneOpts{chain: []paneProc{shell, own3617r4}, receipt: "leader-only", beforeGo: gone,
 			payload: paneHook3617("Stop", p3617Own, `,"stop_hook_active":false`)})
-		requireDrained3617(t, out, "own-relaunch-2", "the restarted Claude's Stop")
+		requireKept3617(t, out, "own-relaunch", "the restarted Claude's Stop")
+		requireVisibleDeferral3617r6(t, "the restarted Claude's Stop")
 	})
 	t.Run("not the pane root's direct child", func(t *testing.T) {
 		home := setupPane3617(t)

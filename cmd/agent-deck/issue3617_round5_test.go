@@ -21,11 +21,12 @@ import (
 //   - 2: an unknown hook sets an unattended turn origin only when none is
 //     set, never overwrites one, and clears only one it set itself (its
 //     session id + a per-set token);
-//   - 3: an unknown hook while the agent proven in this receipt generation
-//     is still alive is a child of a healthy session: no deferral mark;
-//   - 4: the receipt's member refresh runs only when the agent proven in
-//     this receipt generation is gone, so a direct child of a pane root
-//     that is itself a marker-less agent never becomes the owner by it;
+//   - 3: an unknown hook below the agent proven in this receipt generation,
+//     while it is still alive, is a child of a healthy session: no
+//     deferral mark;
+//   - 4: (round 6: the receipt's member refresh is removed) a direct child
+//     of a pane root that is itself a marker-less agent never becomes the
+//     owner;
 //   - 5: a marker-less agent below the owner's MCP server is a pinned
 //     residual (it drains and gets the allow, as on main).
 //
@@ -284,8 +285,7 @@ func TestIssue3617_OwnerHookRecordsTheProvenAgent(t *testing.T) {
 // Round 5, review finding B3 (decision 4). The pane root is the
 // instance's own agent but carries no marker the rule can read. A child
 // Claude that is its DIRECT child (exec'd by a tool call) must not become
-// the owner through the member refresh: nothing proven in this generation
-// is gone.
+// the owner (round 6: there is no member refresh at all).
 func TestIssue3617_RefreshNeverAdoptsChildOfMarkerlessRoot(t *testing.T) {
 	root := paneProc{oldAgent: true, noRecord: true}
 	for name, child := range map[string]paneProc{
@@ -305,37 +305,35 @@ func TestIssue3617_RefreshNeverAdoptsChildOfMarkerlessRoot(t *testing.T) {
 	}
 }
 
-// Round 5 (decision 4): a Claude started by hand in the pane's shell is
-// adopted only after the Claude proven earlier in this receipt generation
-// is gone. With nothing proven, or the proven one still running, it stays
-// unknown: a visible deferral with its cure.
-func TestIssue3617_HandRestartAdoptedOnlyAfterProvenAgentIsGone(t *testing.T) {
+// Round 5 (decision 4), revised in round 6 (the refresh is removed): a
+// Claude started by hand in the pane's shell is never adopted. Whether
+// nothing was proven before it, the proven Claude still runs beside it, or
+// the proven Claude is gone, it stays unknown: a visible deferral with its
+// cure, and the receipt gains no member.
+func TestIssue3617_HandRestartIsAVisibleDeferral(t *testing.T) {
 	shell := paneProc{comm: "bash", noRecord: true}
 	chain := []paneProc{shell, own3617r4}
-	t.Run("nothing proven: unknown, visible", func(t *testing.T) {
-		home := setupPane3617(t)
-		bindStored3617(t, p3617Own)
-		queue3617(t, "r5-relaunch-unproven", true)
-		out := hookInPane(t, home, paneOpts{chain: chain, receipt: "leader-only", payload: prompt3617r4(p3617Own)})
-		requireKept3617(t, out, "r5-relaunch-unproven", "a direct child of the shell with nothing proven before it")
-		if n := receiptMembers3617(t); n != 0 {
-			t.Fatalf("refresh added %d members with nothing proven gone", n)
-		}
-		if got := deferredReason3617(t); got != "not_the_launched_agent" {
-			t.Fatalf("the deferral must be visible, reason %q", got)
-		}
-	})
-	t.Run("proven agent still running", func(t *testing.T) {
-		home := setupPane3617(t)
-		bindStored3617(t, p3617Own)
-		queue3617(t, "r5-relaunch-alive", true)
-		out := hookInPane(t, home, paneOpts{chain: chain, receipt: "leader-only", payload: prompt3617r4(p3617Own),
-			beforeGo: func([]int) { writeOwnerProven3617(t, os.Getpid(), "") }})
-		requireKept3617(t, out, "r5-relaunch-alive", "a direct child of the shell while the proven Claude runs")
-		if n := receiptMembers3617(t); n != 0 {
-			t.Fatalf("refresh added %d members while the proven agent runs", n)
-		}
-	})
+	for _, c := range []struct {
+		name  string
+		prove func(t *testing.T)
+	}{
+		{"nothing proven", func(t *testing.T) {}},
+		{"proven agent still running", func(t *testing.T) { writeOwnerProven3617(t, os.Getpid(), "") }},
+		{"proven agent gone", func(t *testing.T) { writeOwnerProven3617(t, os.Getpid(), "1") }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := setupPane3617(t)
+			bindStored3617(t, p3617Own)
+			queue3617(t, "r5-relaunch", true)
+			out := hookInPane(t, home, paneOpts{chain: chain, receipt: "leader-only", payload: prompt3617r4(p3617Own),
+				beforeGo: func([]int) { c.prove(t) }})
+			requireKept3617(t, out, "r5-relaunch", "a direct child of the shell ("+c.name+")")
+			if n := receiptMembers3617(t); n != 0 {
+				t.Fatalf("refresh added %d members (%s)", n, c.name)
+			}
+			requireVisibleDeferral3617r6(t, "a hand restart ("+c.name+")")
+		})
+	}
 }
 
 // Round 5, review findings A4 / B2 (decision 5), pinned: a
