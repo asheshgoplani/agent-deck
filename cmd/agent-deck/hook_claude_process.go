@@ -44,7 +44,9 @@ import (
 // identity, so a reused pid never matches. A process that is, right now, the
 // leader's DIRECT child but no member yet (a Claude restarted by hand in the
 // pane's shell after the spawn window) is recorded in the receipt by
-// session.RefreshLaunchReceiptPaneChild and then verified the same way.
+// session.RefreshLaunchReceiptPaneChild, only when the agent last proven
+// the instance's own Claude in this receipt generation is gone, and then
+// verified the same way.
 //
 // The verdict:
 //
@@ -59,10 +61,13 @@ import (
 //     consumes the inbox and the ledger.
 //   - UNKNOWN: anything else (no marker, no receipt, a receipt that does not
 //     verify, an environment that cannot be read, a record without
-//     procStart, no /proc). The hook consumes nothing; the handler records
-//     the deferral (session.RecordInboxDeferred), so the wait is visible and
-//     the records are never swept. It may set an unattended turn origin and
-//     clears only one its own session id set.
+//     procStart, no /proc). The hook consumes nothing. Unless the agent
+//     last proven the instance's own Claude in this receipt generation is
+//     still alive (then the hook is a child of a healthy session), the
+//     handler records the deferral (session.RecordInboxDeferred), so the
+//     wait is visible and the records are never swept. It may set an
+//     unattended turn origin only when none is set, and clears only one it
+//     set itself.
 //
 // A CLAUDE_PID that leaked into the pane from outside it (a tmux server
 // started from a Claude's shell passes its environment to every pane) is the
@@ -70,9 +75,12 @@ import (
 // CLAUDE_PROJECT_DIR the pane root was started with is inherited the same
 // way: a process carrying that value proves nothing about its spawn.
 //
-// Residual (docs/claude-status-hooks.md): an agent that marks nothing,
-// started from the owner's hook command (or a hook-handler run by an older
-// Claude's MCP server), inherits the hook pair and is taken for the owner.
+// Residuals (docs/claude-status-hooks.md): an agent that marks nothing,
+// started from the owner's hook command, inherits the hook pair and is
+// taken for the owner. And a hook handler run under the session's own MCP
+// server, by the server itself or by an agent below it that marks nothing
+// (an older `claude -p`), is credited to the session's Claude at any Claude
+// version: an MCP server gets the pair an older Claude gives its hooks.
 
 // maxProcWalkHops bounds the whole walk (hook to the pane root or init).
 const maxProcWalkHops = 32
@@ -156,6 +164,11 @@ type claudeHookProcess struct {
 	Firer int
 	// Agents counts the agent processes on the path.
 	Agents int
+	// receipt and agentPID: for an owner verdict, the live receipt it was
+	// proven against and the agent it is credited to
+	// (session.RecordOwnerProven).
+	receipt  *procowner.Receipt
+	agentPID int
 }
 
 // foreignReason names the proof that the hook was fired inside another agent
@@ -456,6 +469,9 @@ func inspectHookAgents(pid int, instanceID string, hook hookSpawnEnv) claudeHook
 	default:
 		p.Verdict, p.Reason = verdictOwner, "launched_agent"
 	}
+	if p.Verdict == verdictOwner {
+		p.receipt, p.agentPID = receipt, chain[agentIdx].pid
+	}
 	return p
 }
 
@@ -475,7 +491,9 @@ func noClaudePIDBelow(chain []procHop, idx, leaked int) bool {
 // member, verified live. A process that is, right now, the DIRECT child of
 // the verified leader but not yet a member (a Claude restarted by hand in
 // the pane's shell after the spawn window) is first recorded in the receipt
-// by agent-deck's member refresh, and then verified by the same rule.
+// by agent-deck's member refresh, which runs only when the agent proven
+// earlier in this receipt generation is gone, and then verified by the same
+// rule.
 func launchedAgent(instanceID string, receipt *procowner.Receipt, chain []procHop, idx int) bool {
 	pid := chain[idx].pid
 	if launchedIdentity(receipt, pid) {

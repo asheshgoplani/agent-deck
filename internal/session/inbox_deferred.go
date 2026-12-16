@@ -21,8 +21,12 @@ import (
 //   - `session show` and `status -v --json` report inbox_deferred_<reason>
 //     with the cure.
 //
-// The instance's next proven own turn edge removes the marker (its
-// synchronous drain delivers what waited).
+// The marker is lifted only after a proven own turn edge's drains leave
+// nothing pending (round 5): a drain takes what fits its budget, so while a
+// backlog remains the marker stays with the reason owner_draining, and the
+// sweep keeps sparing it. An unknown edge while the agent proven in this
+// receipt generation is still alive (a child of a healthy session) marks
+// nothing (owner_proven.go).
 
 // InboxDeferredSuffix names the marker file in the hooks dir.
 const InboxDeferredSuffix = ".inbox-deferred"
@@ -30,8 +34,29 @@ const InboxDeferredSuffix = ".inbox-deferred"
 // maxInboxDeferredBytes bounds the read of the marker: a reason and a time.
 const maxInboxDeferredBytes = 512
 
-// InboxDeferredCure is the one cure for every deferred reason.
+// InboxDeferredCure is the cure for a session whose own Claude could not be
+// proven.
 const InboxDeferredCure = "restart this session through Agent Deck"
+
+// InboxDeferredOwnerDraining is the reason while the session's own Claude,
+// proven again, is still delivering a backlog that waited.
+const InboxDeferredOwnerDraining = "owner_draining"
+
+// inboxDeferredDocs points at the deferral's docs, for a deferral a restart
+// does not cure.
+const inboxDeferredDocs = "if it stays, see docs/claude-status-hooks.md (Deferred inbox)"
+
+// Cure is what clears this deferral.
+func (d InboxDeferral) Cure() string {
+	switch d.Reason {
+	case InboxDeferredOwnerDraining:
+		return "none needed: the session's own Claude delivers the rest on its next turns (or run the drain command)"
+	}
+	// A restart cures a hand-restarted or unrecorded Claude; it does not
+	// cure every reason (an older Claude with no usable session record, a
+	// CLAUDE_PROJECT_DIR leaked into the pane with the hook's own value).
+	return InboxDeferredCure + "; " + inboxDeferredDocs
+}
 
 // InboxDeferral is the state the marker records.
 type InboxDeferral struct {
@@ -73,19 +98,26 @@ func sanitizeDeferredReason(reason string) string {
 }
 
 // RecordInboxDeferred marks the instance's last Claude turn edge as deferred.
-// An existing marker for the same reason keeps its first time.
+// An existing marker keeps its first time, also when the reason changes: the
+// records have waited since then.
 func RecordInboxDeferred(instanceID, reason string) error {
 	if !validTurnOriginID(instanceID) {
 		return nil
 	}
 	reason = sanitizeDeferredReason(reason)
-	if d, ok := LoadInboxDeferred(instanceID); ok && d.Reason == reason {
-		return nil
+	since := time.Now()
+	if d, ok := LoadInboxDeferred(instanceID); ok {
+		if d.Reason == reason {
+			return nil
+		}
+		if !d.Since.IsZero() {
+			since = d.Since
+		}
 	}
 	if err := os.MkdirAll(GetHooksDir(), 0o700); err != nil {
 		return err
 	}
-	content := reason + "\n" + strconv.FormatInt(time.Now().Unix(), 10)
+	content := reason + "\n" + strconv.FormatInt(since.Unix(), 10)
 	return WriteHookMarker(inboxDeferredPath(instanceID), []byte(content))
 }
 

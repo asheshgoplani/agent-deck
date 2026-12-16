@@ -4485,7 +4485,7 @@ func handleStatus(profile string, args []string) {
 					}
 				}
 				if d, ok := session.LoadInboxDeferred(inst.ID); ok {
-					suffix += "  [" + d.Code() + ": " + session.InboxDeferredCure + "]"
+					suffix += "  [" + d.Code() + ": " + d.Cure() + "]"
 				}
 				fmt.Printf("  %s %-16s %-10s %-22s %s%s\n", symbol, inst.Title, inst.Tool, truncate(modelStatusDisplay(inst), 22), path, suffix)
 			}

@@ -1,6 +1,9 @@
 package session
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -80,17 +83,31 @@ const maxTurnOriginBytes = 1024
 // or a heartbeat, a permission prompt is denied instead of taking the DSP
 // allow path, and `agent-deck orders add` refuses. A hook the handler cannot
 // prove to be the session's own Claude (owner=false: the ownership verdict
-// is "unknown") may therefore SET it, failing safe, but never wipe one
-// another conversation set. The file keeps the session id of the prompt
-// that set it, so:
+// is "unknown") may therefore SET it, failing safe, but never take over or
+// wipe one it did not set (round 5, exact):
 //
-//   - an unattended prompt always records (origin, session id);
-//   - an attended prompt or a Stop clears it when the hook is the owner, or
-//     when it carries the same non-empty session id that set it;
+//   - the owner's unattended prompt always records (origin, session id),
+//     replacing whatever was there;
+//   - an unknown hook's unattended prompt records only when NO origin is
+//     set (an atomic no-replace link, so it never overwrites one, even in a
+//     race). Its origin carries a fresh per-set token, which the hook also
+//     leaves in the claim file (<id>.turn-origin-claim: session id + token);
+//   - an attended prompt or a Stop clears the origin when the hook is the
+//     owner; an unknown hook clears it only when the origin carries a token
+//     and the claim names the same token and the hook's own non-empty
+//     session id: an origin the owner set (no token) or another hook set
+//     (another claim) is never cleared by it, and a stale claim matches no
+//     later origin;
 //   - a SessionStart (asynchronous, so it may run after the first prompt of
 //     the session it starts) clears only an origin left by ANOTHER session,
 //     and only for the owner: it never clears the marker of the turn it
 //     raced.
+
+const turnOriginClaimSuffix = ".turn-origin-claim"
+
+func turnOriginClaimPath(instanceID string) string {
+	return filepath.Join(GetHooksDir(), instanceID+turnOriginClaimSuffix)
+}
 
 // RecordTurnOriginFor stores the origin of the turn this prompt starts, with
 // the prompt's session id. An attended prompt clears the origin, subject to
@@ -111,6 +128,9 @@ func RecordTurnOriginFor(instanceID, sessionID, prompt string, owner bool) error
 	if err := os.MkdirAll(GetHooksDir(), 0o700); err != nil {
 		return err
 	}
+	if !owner {
+		return setUnknownTurnOrigin(instanceID, origin, sessionID)
+	}
 	content := origin
 	if sessionID != "" {
 		content += "\n" + sessionID
@@ -129,8 +149,48 @@ func RecordTurnOriginFor(instanceID, sessionID, prompt string, owner bool) error
 	}
 	if werr != nil {
 		_ = os.Remove(tmp.Name())
+	} else {
+		_ = os.Remove(turnOriginClaimPath(instanceID))
 	}
 	return werr
+}
+
+// setUnknownTurnOrigin is an unknown hook's set: only when no origin is
+// set, never replacing one, with a fresh per-set token.
+func setUnknownTurnOrigin(instanceID, origin, sessionID string) error {
+	if _, _, _, ok := loadTurnOriginFile(instanceID); ok {
+		return nil // already unattended: the fail-safe holds, keep it
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return err
+	}
+	token := hex.EncodeToString(raw[:])
+	path := turnOriginPath(instanceID)
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	_, werr := tmp.WriteString(origin + "\n" + sessionID + "\n" + token)
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return werr
+	}
+	// link(2) never replaces an existing entry: an origin set meanwhile
+	// (by the owner or another hook) wins.
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil
+		}
+		return err
+	}
+	if sessionID == "" {
+		return nil // nothing to clear it by: only the owner clears it
+	}
+	return WriteHookMarker(turnOriginClaimPath(instanceID), []byte(sessionID+"\n"+token))
 }
 
 // ClearTurnOrigin marks the session's turn as over (Stop), unconditionally.
@@ -139,17 +199,28 @@ func ClearTurnOrigin(instanceID string) {
 		return
 	}
 	_ = os.Remove(turnOriginPath(instanceID))
+	_ = os.Remove(turnOriginClaimPath(instanceID))
 }
 
 // EndTurnOrigin is the Stop (or attended prompt) clear: the owner clears
-// unconditionally; any other hook only an origin its own session id set.
+// unconditionally; any other hook only an origin it set itself (its session
+// id and the per-set token in the claim).
 func EndTurnOrigin(instanceID, sessionID string, owner bool) {
 	if owner {
 		ClearTurnOrigin(instanceID)
 		return
 	}
 	sessionID = strings.TrimSpace(sessionID)
-	if _, setBy, ok := loadTurnOriginFile(instanceID); ok && sessionID != "" && setBy == sessionID {
+	_, setBy, token, ok := loadTurnOriginFile(instanceID)
+	if !ok || sessionID == "" || setBy != sessionID || token == "" {
+		return
+	}
+	data, err := ReadHookMarker(turnOriginClaimPath(instanceID), maxTurnOriginBytes)
+	if err != nil {
+		return
+	}
+	claimSID, claimToken, _ := strings.Cut(string(data), "\n")
+	if strings.TrimSpace(claimSID) == sessionID && strings.TrimSpace(claimToken) == token {
 		ClearTurnOrigin(instanceID)
 	}
 }
@@ -161,7 +232,7 @@ func ClearTurnOriginOnSessionStart(instanceID, sessionID string, owner bool) {
 		return
 	}
 	sessionID = strings.TrimSpace(sessionID)
-	if _, setBy, ok := loadTurnOriginFile(instanceID); ok && (setBy == "" || setBy != sessionID) {
+	if _, setBy, _, ok := loadTurnOriginFile(instanceID); ok && (setBy == "" || setBy != sessionID) {
 		ClearTurnOrigin(instanceID)
 	}
 }
@@ -169,27 +240,34 @@ func ClearTurnOriginOnSessionStart(instanceID, sessionID string, owner bool) {
 // LoadTurnOrigin returns the origin of the session's current turn ("" when
 // attended or unknown).
 func LoadTurnOrigin(instanceID string) string {
-	origin, _, _ := loadTurnOriginFile(instanceID)
+	origin, _, _, _ := loadTurnOriginFile(instanceID)
 	return origin
 }
 
-// loadTurnOriginFile reads the origin and the session id that set it. The
-// file is read without following a symlink and only when it is a regular
-// file of bounded size.
-func loadTurnOriginFile(instanceID string) (origin, sessionID string, ok bool) {
+// loadTurnOriginFile reads the origin, the session id that set it and the
+// per-set token of an unknown hook's set ("" for the owner's). The file is
+// read without following a symlink and only when it is a regular file of
+// bounded size.
+func loadTurnOriginFile(instanceID string) (origin, sessionID, token string, ok bool) {
 	if !validTurnOriginID(instanceID) {
-		return "", "", false
+		return "", "", "", false
 	}
 	data, err := ReadHookMarker(turnOriginPath(instanceID), maxTurnOriginBytes)
 	if err != nil {
-		return "", "", false
+		return "", "", "", false
 	}
-	first, rest, _ := strings.Cut(string(data), "\n")
-	origin = strings.TrimSpace(first)
+	lines := strings.SplitN(string(data), "\n", 3)
+	origin = strings.TrimSpace(lines[0])
 	if origin == "" {
-		return "", "", false
+		return "", "", "", false
 	}
-	return origin, strings.TrimSpace(rest), true
+	if len(lines) > 1 {
+		sessionID = strings.TrimSpace(lines[1])
+	}
+	if len(lines) > 2 {
+		token = strings.TrimSpace(lines[2])
+	}
+	return origin, sessionID, token, true
 }
 
 // IsOrderTurnOrigin reports whether origin is a standing-order turn.

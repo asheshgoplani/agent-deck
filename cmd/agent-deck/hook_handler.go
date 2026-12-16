@@ -575,8 +575,16 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	// instance's inbox-deferred marker: no TTL sweep, a wake line that names
 	// `agent-deck inbox drain`, inbox_deferred_<reason> in session show).
 	// The turn origin fails safe: an unknown hook may SET an unattended
-	// origin and may clear only an origin its own session id set; only the
-	// owner clears any. Everything else it does runs as before.
+	// origin when none is set, never overwrites one, and may clear only an
+	// origin it set itself; only the owner clears any. Everything else it
+	// does runs as before.
+	//
+	// Round 5: the deferral marker is lifted only once the owner's drains
+	// have delivered the whole backlog (settleInboxDeferral, after them),
+	// never before a budget-limited partial drain, so nothing that waited is
+	// ever TTL-swept. An unknown hook while the agent proven in this receipt
+	// generation is still alive is a child of a healthy session: no
+	// deferral mark.
 	inboxOwner := true
 	edge := claudeTurnEdge(payload)
 	hookSID := strings.TrimSpace(payload.SessionID)
@@ -586,11 +594,22 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 		if !inboxOwner {
 			logForeignClaudeHookOnce(instanceID, hookSID, "reject", "inbox_deferred_"+proc.Reason, "", payload.HookEventName)
 		}
+		if inboxOwner {
+			if err := session.RecordOwnerProven(instanceID, proc.receipt, proc.agentPID); err != nil {
+				hookHandlerLog.Warn("owner_proven_write_failed", slog.String("error", err.Error()))
+			}
+		}
 		if edge == "prompt" || edge == "stop" {
-			if inboxOwner {
-				session.ClearInboxDeferred(instanceID)
-			} else if err := session.RecordInboxDeferred(instanceID, proc.Reason); err != nil {
-				hookHandlerLog.Warn("inbox_deferred_write_failed", slog.String("error", err.Error()))
+			switch {
+			case inboxOwner:
+				// Deferred: runs after this hook's drains.
+				defer settleInboxDeferral(instanceID)
+			case session.OwnerProvenAlive(instanceID):
+				// A child of the healthy, proven session: nothing to mark.
+			default:
+				if err := session.RecordInboxDeferred(instanceID, proc.Reason); err != nil {
+					hookHandlerLog.Warn("inbox_deferred_write_failed", slog.String("error", err.Error()))
+				}
 			}
 		}
 	} else if otherAgentShapedPayload(payload) && isPromptOrStopHookEvent(payload.HookEventName) && claudeInstanceFn(instanceID) {
@@ -2024,4 +2043,23 @@ func getCostEventsDir() string {
 // Respects CLAUDE_CONFIG_DIR env var and agent-deck config resolution.
 func getClaudeConfigDirForHooks() string {
 	return session.GetClaudeConfigDir()
+}
+
+// settleInboxDeferral runs after an owner prompt or Stop hook's drains
+// (issue #3617, round 5). A deferral is lifted only when nothing is left to
+// deliver; while records remain (a drain takes only what fits its budget,
+// and an async Stop drains nothing), the marker stays, with the reason
+// owner_draining, so the TTL sweep still keeps them and status says the
+// session's own Claude is delivering them.
+func settleInboxDeferral(instanceID string) {
+	if !session.InboxDeferred(instanceID) {
+		return
+	}
+	if !session.InboxHasPending(instanceID) {
+		session.ClearInboxDeferred(instanceID)
+		return
+	}
+	if err := session.RecordInboxDeferred(instanceID, session.InboxDeferredOwnerDraining); err != nil {
+		hookHandlerLog.Warn("inbox_deferred_write_failed", slog.String("error", err.Error()))
+	}
 }

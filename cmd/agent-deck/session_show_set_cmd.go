@@ -1399,7 +1399,7 @@ func inboxDeferredJSON(instanceID string, d session.InboxDeferral) map[string]in
 	out := map[string]interface{}{
 		"state":  d.Code(),
 		"reason": d.Reason,
-		"cure":   session.InboxDeferredCure,
+		"cure":   d.Cure(),
 		"drain":  session.InboxDrainCommand(instanceID),
 	}
 	if !d.Since.IsZero() {
@@ -1416,9 +1416,14 @@ func formatInboxDeferred(instanceID string, d session.InboxDeferral) string {
 		sb.WriteString(" (since " + d.Since.Local().Format(time.RFC3339) + ")")
 	}
 	sb.WriteString("\n")
-	sb.WriteString("         This session's hooks could not be proven to come from its own agent,\n")
-	sb.WriteString("         so its inbox records are waiting (kept, not swept).\n")
-	sb.WriteString("         Cure: " + session.InboxDeferredCure + ".\n")
+	if d.Reason == session.InboxDeferredOwnerDraining {
+		sb.WriteString("         This session's own agent is proven again and is delivering the inbox\n")
+		sb.WriteString("         records that waited; the rest are kept (not swept) until delivered.\n")
+	} else {
+		sb.WriteString("         This session's hooks could not be proven to come from its own agent,\n")
+		sb.WriteString("         so its inbox records are waiting (kept, not swept).\n")
+	}
+	sb.WriteString("         Cure: " + d.Cure() + ".\n")
 	sb.WriteString("         Read them now: " + session.InboxDrainCommand(instanceID) + "\n")
 	return sb.String()
 }

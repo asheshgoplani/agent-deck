@@ -95,6 +95,14 @@ func LaunchReceiptPathForTest(instanceID string) (string, error) {
 // parent is not the leader is never added. It returns the receipt as it is
 // on disk afterwards (nil when there is no live receipt or pid does not
 // qualify).
+//
+// Round 5: the refresh runs only when the agent last proven to be the
+// instance's own Claude in this receipt generation is GONE (its pid dead or
+// its start identity another process's; owner_proven.go). While it lives,
+// or when nothing was ever proven in this generation (a pane root that is
+// itself an agent the rule cannot read), a direct child of the pane root
+// never becomes a member by the refresh alone: it stays unknown, which is a
+// visible deferral with its cure.
 func RefreshLaunchReceiptPaneChild(instanceID string, pid int) (*procowner.Receipt, error) {
 	if pid <= 1 {
 		return nil, nil
@@ -110,6 +118,9 @@ func RefreshLaunchReceiptPaneChild(instanceID string, pid int) (*procowner.Recei
 			return procowner.ErrNoChange
 		}
 		if procowner.VerifyMember(prober, current.Leader).State != procowner.StateOwned {
+			return procowner.ErrNoChange
+		}
+		if !provenOwnerGone(instanceID, current, prober) {
 			return procowner.ErrNoChange
 		}
 		leader, err := prober.Inspect(current.Leader.PID)
