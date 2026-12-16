@@ -1716,6 +1716,9 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	}
 	defer release()
 	if spawnedSince(i.ID, beforeLock) {
+		if movedSince(i.ID, beforeLock) {
+			return errInstanceMovedOrRemoved
+		}
 		return nil
 	}
 	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
@@ -2174,6 +2177,9 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	}
 	defer release()
 	if spawnedSince(i.ID, beforeLock) {
+		if movedSince(i.ID, beforeLock) {
+			return errInstanceMovedOrRemoved
+		}
 		return nil
 	}
 	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {

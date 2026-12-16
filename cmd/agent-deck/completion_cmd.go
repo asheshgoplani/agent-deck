@@ -141,7 +141,7 @@ var completionTree = []completionNode{
 			"restart", "revive", "fork", "handoff", "attach", "focus", "show",
 			"viewers", "current", "primer", "set-parent", "unset-parent", "update", "set-transition-notify",
 			"set-title-lock", "set", "switch-account", "switch-settle", "move",
-			"transfer-info", "transfer-preflight", "transfer-export", "transfer-import", "transfer-status",
+			"transfer-info", "transfer-preflight", "transfer-export", "transfer-import", "transfer-status", "transfer-cleanup",
 			"send", "ref", "approve",
 			"send-keys", "command", "commands", "output", "children", "search",
 		},

@@ -46,6 +46,9 @@ func (h *Home) localMoveExtras() []MoveTarget {
 }
 
 func (h *Home) registerSessionMove(intent sessionMoveIntent) bool {
+	if h.sessionMoveClosed {
+		return false
+	}
 	if h.movingSessions == nil {
 		h.movingSessions = make(map[string]struct{})
 	}
@@ -91,9 +94,13 @@ func (h *Home) probeSessionMove(intent sessionMoveIntent) tea.Cmd {
 func (h *Home) moveSessionCmd(intent sessionMoveIntent, cancelBusy bool) tea.Cmd {
 	if !h.registerSessionMove(intent) {
 		return func() tea.Msg {
+			msg := "a move is already running for " + fmt.Sprintf("%q", intent.title)
+			if h.sessionMoveClosed {
+				msg = fmt.Sprintf("move of %q cancelled: shutting down", intent.title)
+			}
 			return sessionMoveResultMsg{
 				intent:        intent,
-				err:           fmt.Errorf("a move is already running for %q", intent.title),
+				err:           errors.New(msg),
 				notRegistered: true,
 			}
 		}
@@ -115,12 +122,45 @@ func (h *Home) moveSessionCmd(intent sessionMoveIntent, cancelBusy bool) tea.Cmd
 }
 
 func (h *Home) promptBusySessionMove(intent sessionMoveIntent, info session.SessionTransferInfo) {
+	if h.confirmDialog.IsVisible() {
+		h.deferredMovePrompts = append(h.deferredMovePrompts, deferredMovePrompt{kind: "busy", intent: intent, info: info})
+		return
+	}
 	h.pendingSessionMove = &intent
 	h.confirmDialog.SetSize(h.width, h.height)
 	h.confirmDialog.ShowMoveSessionBusy(intent.title, intent.fromLabel(), intent.toLabel(), info.Activity)
 }
 
+func (h *Home) showMoveWarnings(title, message string) {
+	if h.confirmDialog.IsVisible() {
+		h.deferredMovePrompts = append(h.deferredMovePrompts, deferredMovePrompt{kind: "notice", message: title + "\n" + message})
+		return
+	}
+	h.confirmDialog.SetSize(h.width, h.height)
+	h.confirmDialog.ShowNotice(title, message)
+}
+
+func (h *Home) flushDeferredMovePrompts() {
+	if h.isQuitting {
+		return
+	}
+	for !h.confirmDialog.IsVisible() && len(h.deferredMovePrompts) > 0 {
+		next := h.deferredMovePrompts[0]
+		h.deferredMovePrompts = h.deferredMovePrompts[1:]
+		if next.kind == "busy" {
+			h.promptBusySessionMove(next.intent, next.info)
+		} else {
+			title, body, _ := strings.Cut(next.message, "\n")
+			h.confirmDialog.SetSize(h.width, h.height)
+			h.confirmDialog.ShowNotice(title, body)
+		}
+	}
+}
+
 func (h *Home) handleSessionMoveProbe(msg sessionMoveProbeMsg) (tea.Model, tea.Cmd) {
+	if h.sessionMoveClosed {
+		return h, nil
+	}
 	if msg.err != nil {
 		h.setError(fmt.Errorf("cannot move %q: %w", msg.intent.title, msg.err))
 		return h, nil
@@ -172,15 +212,14 @@ func (h *Home) handleSessionMoveResult(msg sessionMoveResultMsg) (tea.Model, tea
 	}
 	h.invalidatePreviewCache(msg.intent.localSessionID)
 	h.invalidatePreviewCache(msg.intent.remoteSessionID)
-	if msg.intent.direction == moveSessionFromRemote {
+	if msg.intent.direction == moveSessionFromRemote && msg.result.SourceRemoved {
 		h.dropRemoteSession(msg.intent.remoteName, msg.intent.remoteSessionID)
 	}
 	state := h.preserveState()
 	cmd := tea.Batch(h.sessionLoadCmd(&state, false), h.fetchRemoteSessions)
 	h.setNotice("moved %q from %s to %s", msg.result.Title, msg.result.From, msg.result.To)
 	if len(msg.result.Warnings) > 0 {
-		h.confirmDialog.SetSize(h.width, h.height)
-		h.confirmDialog.ShowNotice("Session moved with warnings", strings.Join(msg.result.Warnings, "\n"))
+		h.showMoveWarnings("Session moved with warnings", strings.Join(msg.result.Warnings, "\n"))
 	}
 	return h, cmd
 }

@@ -219,6 +219,7 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`session switch-account`](#agent-deck-session-switch-account)
   - [`session switch-preview`](#agent-deck-session-switch-preview)
   - [`session switch-settle`](#agent-deck-session-switch-settle)
+  - [`session transfer-cleanup`](#agent-deck-session-transfer-cleanup)
   - [`session transfer-export`](#agent-deck-session-transfer-export)
   - [`session transfer-import`](#agent-deck-session-transfer-import)
   - [`session transfer-info`](#agent-deck-session-transfer-info)
@@ -3990,6 +3991,7 @@ Commands:
   transfer-export <id>    Export a session bundle for moving between hosts (--json required)
   transfer-import         Import a session bundle from stdin
   transfer-status <tid> <id>  Report whether a transfer committed its destination row
+  transfer-cleanup <id> <tid> <gen>  Remove a transferred remote source only if unchanged
   send <id> <message>     Send a message to a running session (--queue: never silently lost, see send-status; --image <path>)
   ref <source> <target>   Type a short reference to <source> into <target>'s composer, not sent (--print: only print it)
   image-upload <id>       Stage an attachment from stdin (--name <uuid>.png --json; max 20 MiB)
@@ -4510,8 +4512,8 @@ Derive per-session numbers (turns, turn duration, waiting time, send outcomes, r
 ```text
 Usage: agent-deck session move <id|title> <new-path> [options]
        agent-deck session move <id|title> --to-profile <name> [--force]
-       agent-deck session move <id|title> --to-remote <name> [--force]
-       agent-deck session move <id|title> --from-remote <name> [--force]
+       agent-deck session move <id|title> --to-remote <name> [--force] [--transfer-id <id>]
+       agent-deck session move <id|title> --from-remote <name> [--force] [--transfer-id <id>]
 
 Move a session to a new project path (default form), migrating its Claude
 conversation history from ~/.claude/projects/<old>/ to <new>/.
@@ -4545,6 +4547,8 @@ Options:
     	Migrate the session to another profile's DB (issue #928); incompatible with <new-path>
   -to-remote string
     	Move a local session to the registered remote deck <name>
+  -transfer-id string
+    	With --to-remote/--from-remote: reuse a transfer id from an unresolved move to reconcile its destination row
 
 Examples:
   agent-deck session move my-project /new/path
@@ -5355,6 +5359,21 @@ Options:
     	How long to wait for the session to become ready (default 3m0s)
 ```
 
+## agent-deck session transfer-cleanup
+
+```text
+Usage: agent-deck session transfer-cleanup <session-id> <transfer-id> <source-generation> [options]
+
+Remove a transferred source row if it is still the same stopped source generation.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
 ## agent-deck session transfer-export
 
 ```text
@@ -5367,6 +5386,12 @@ Options:
     	Confirm cancelling an active turn or shell command before stopping
   -json
     	Output as JSON
+  -max-artifact-bytes int
+    	Destination-approved per-file byte limit (0 = source limits)
+  -max-artifacts int
+    	Destination-approved artifact count limit (0 = source limits)
+  -max-total-artifact-bytes int
+    	Destination-approved total byte limit (0 = source limits)
   -q	Minimal output (short)
   -quiet
     	Minimal output

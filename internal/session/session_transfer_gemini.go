@@ -56,13 +56,49 @@ func geminiTransferFilename(name, id string) bool {
 	return strings.HasSuffix(name, suffix) || strings.HasSuffix(name, suffix+"l")
 }
 
-func matchesGeminiTransferChat(r io.Reader, id string) bool {
-	var header struct {
-		SessionID string `json:"sessionId"`
+const geminiTransferIdentityBudget int64 = 1 << 20
+
+// geminiTransferSessionID reads only the top-level sessionId field, stopping
+// as soon as it is found instead of decoding the whole conversation.
+func geminiTransferSessionID(r io.Reader) (string, error) {
+	decoder := json.NewDecoder(r)
+	tok, err := decoder.Token()
+	if err != nil {
+		return "", err
 	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return "", fmt.Errorf("Gemini chat is not a JSON object")
+	}
+	for decoder.More() {
+		keyTok, err := decoder.Token()
+		if err != nil {
+			return "", err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return "", fmt.Errorf("Gemini chat has a non-string key")
+		}
+		if key == "sessionId" {
+			var id string
+			if err := decoder.Decode(&id); err != nil {
+				return "", err
+			}
+			return id, nil
+		}
+		var skip json.RawMessage
+		if err := decoder.Decode(&skip); err != nil {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("Gemini chat has no sessionId")
+}
+
+func matchesGeminiTransferChat(r io.Reader, id string) bool {
 	// A legacy JSON file contains one conversation object; JSONL starts with
 	// a metadata object followed by message records.
-	return json.NewDecoder(r).Decode(&header) == nil && header.SessionID == id
+	got, err := geminiTransferSessionID(r)
+	return err == nil && got == id
 }
 
 func transferGeminiTranscriptPath(inst *Instance) (string, error) {
@@ -107,22 +143,29 @@ func transferGeminiTranscriptPath(inst *Instance) (string, error) {
 				_ = f.Close()
 				return "", fmt.Errorf("refusing non-regular transfer artifact %s", filePath)
 			}
-			if info.Size() > maxTransferArtifactBytes {
-				_ = f.Close()
-				return "", fmt.Errorf("Gemini chat %q exceeds %d bytes", filePath, maxTransferArtifactBytes)
+			budget := geminiTransferIdentityBudget
+			if maxTransferArtifactBytes > 0 && maxTransferArtifactBytes < budget {
+				budget = maxTransferArtifactBytes
 			}
-			reader := &io.LimitedReader{R: f, N: maxTransferArtifactBytes + 1}
-			matches := matchesGeminiTransferChat(reader, inst.GeminiSessionID)
+			reader := &io.LimitedReader{R: f, N: budget}
+			identity, identityErr := geminiTransferSessionID(reader)
 			_ = f.Close()
-			if reader.N == 0 {
+			if identityErr != nil {
+				if info.Size() > maxTransferArtifactBytes {
+					return "", fmt.Errorf("Gemini chat %q exceeds %d bytes or its identity could not be determined: %w", filePath, maxTransferArtifactBytes, identityErr)
+				}
+				return "", fmt.Errorf("determine Gemini chat identity for %q: %w", filePath, identityErr)
+			}
+			if identity != inst.GeminiSessionID {
+				continue
+			}
+			if info.Size() > maxTransferArtifactBytes {
 				return "", fmt.Errorf("Gemini chat %q exceeds %d bytes", filePath, maxTransferArtifactBytes)
 			}
-			if matches {
-				if strings.HasSuffix(filePath, ".jsonl") {
-					return filePath, nil
-				}
-				legacyChat = filePath
+			if strings.HasSuffix(filePath, ".jsonl") {
+				return filePath, nil
 			}
+			legacyChat = filePath
 		}
 		if legacyChat != "" {
 			return legacyChat, nil

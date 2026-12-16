@@ -302,3 +302,118 @@ func TestFinalShutdownWaitsForInFlightSessionMove(t *testing.T) {
 		t.Fatal("shutdown did not finish after the in-flight move ended")
 	}
 }
+
+func TestSessionMoveIntentKeyUsesLocalSourceNotDestination(t *testing.T) {
+	a := sessionMoveIntent{direction: moveSessionToRemote, remoteName: "lab-a", localSessionID: "local-same"}
+	b := sessionMoveIntent{direction: moveSessionToRemote, remoteName: "lab-b", localSessionID: "local-same"}
+	if a.key() != b.key() {
+		t.Fatalf("local source keys differ by destination: %q vs %q", a.key(), b.key())
+	}
+	if a.same(b) {
+		t.Fatal("same() must stay destination-sensitive")
+	}
+}
+
+func TestSessionMoveClosedRejectsLateProbeAndStart(t *testing.T) {
+	withTempAgentDeckHome(t, "")
+	home := NewHome()
+	home.width = 120
+	home.height = 40
+	home.initialLoading = false
+	home.sessionMoveClosed = true
+	intent := sessionMoveIntent{direction: moveSessionToRemote, remoteName: "lab", localSessionID: "late-id", title: "late"}
+	info := session.SessionTransferInfo{ID: "late-id", Title: "late", Tool: "shell", Running: true, Busy: true, Activity: "shell"}
+	if _, cmd := home.handleSessionMoveProbe(sessionMoveProbeMsg{intent: intent, info: info}); cmd != nil {
+		t.Fatal("late probe started a move after admission closed")
+	}
+	if home.confirmDialog.IsVisible() || home.pendingSessionMove != nil || len(home.movingSessions) != 0 {
+		t.Fatalf("late probe changed shutdown state: visible=%v pending=%+v moving=%+v", home.confirmDialog.IsVisible(), home.pendingSessionMove, home.movingSessions)
+	}
+	if cmd := home.moveSessionCmd(intent, false); cmd == nil {
+		t.Fatal("closed moveSessionCmd returned nil cmd")
+	} else if msg, ok := cmd().(sessionMoveResultMsg); !ok || !msg.notRegistered {
+		t.Fatalf("closed move result = %#v, want notRegistered", msg)
+	}
+	if len(home.movingSessions) != 0 {
+		t.Fatalf("closed move registered in-flight work: %+v", home.movingSessions)
+	}
+}
+
+func TestSessionMoveDefersBusyPromptUntilOpenConfirmationCloses(t *testing.T) {
+	withTempAgentDeckHome(t, "")
+	home := NewHome()
+	home.width = 120
+	home.height = 40
+	home.initialLoading = false
+	home.confirmDialog.ShowRemoveSession("other-session", "Other")
+	intent := sessionMoveIntent{direction: moveSessionToRemote, remoteName: "lab", localSessionID: "busy-a", title: "Busy A"}
+	info := session.SessionTransferInfo{ID: "busy-a", Title: "Busy A", Tool: "shell", Running: true, Busy: true, Activity: "shell"}
+	if _, cmd := home.handleSessionMoveProbe(sessionMoveProbeMsg{intent: intent, info: info}); cmd != nil {
+		t.Fatal("busy probe started a move")
+	}
+	if home.confirmDialog.GetConfirmType() != ConfirmRemoveSession {
+		t.Fatalf("open confirmation was replaced: type=%v", home.confirmDialog.GetConfirmType())
+	}
+	if home.pendingSessionMove != nil {
+		t.Fatal("deferred busy prompt attached before its dialog was shown")
+	}
+	_, _ = home.handleConfirmDialogKey(tea.KeyMsg{Type: tea.KeyEsc})
+	if !home.confirmDialog.IsVisible() || home.confirmDialog.GetConfirmType() != ConfirmMoveSessionBusy {
+		t.Fatalf("deferred busy prompt not shown after close: visible=%v type=%v", home.confirmDialog.IsVisible(), home.confirmDialog.GetConfirmType())
+	}
+	if home.pendingSessionMove == nil || !home.pendingSessionMove.same(intent) {
+		t.Fatalf("pending move = %+v, want deferred busy intent", home.pendingSessionMove)
+	}
+}
+
+func TestSessionMoveKeepsRemoteRowOnCleanupRefusalAndDefersWarnings(t *testing.T) {
+	withTempAgentDeckHome(t, "")
+	home := NewHome()
+	home.width = 120
+	home.height = 40
+	home.initialLoading = false
+	home.remoteSessions = map[string][]session.RemoteSessionInfo{
+		"lab": {{ID: "remote-row-1", Title: "Remote Row"}},
+	}
+	home.confirmDialog.ShowRemoveSession("other-session", "Other")
+	intent := sessionMoveIntent{
+		direction: moveSessionFromRemote, remoteName: "lab", remoteSessionID: "remote-row-1", title: "Remote Row",
+	}
+	result := &session.SessionTransferResult{
+		Success: true, ID: "remote-row-1", Title: "Remote Row", From: "remote:lab", To: "local",
+		SourceRemoved: false, Warnings: []string{"source row on lab was not removed"},
+	}
+	_, _ = home.handleSessionMoveResult(sessionMoveResultMsg{intent: intent, result: result})
+	if home.confirmDialog.GetConfirmType() != ConfirmRemoveSession {
+		t.Fatalf("open confirmation was replaced by move warning: type=%v", home.confirmDialog.GetConfirmType())
+	}
+	if len(home.remoteSessions["lab"]) != 1 || home.remoteSessions["lab"][0].ID != "remote-row-1" {
+		t.Fatalf("remote row dropped despite unconfirmed cleanup: %+v", home.remoteSessions["lab"])
+	}
+	_, _ = home.handleConfirmDialogKey(tea.KeyMsg{Type: tea.KeyEsc})
+	if home.confirmDialog.GetConfirmType() != ConfirmNotice || !strings.Contains(home.confirmDialog.noticeBody, "not removed") {
+		t.Fatalf("deferred warning notice = %+v", home.confirmDialog)
+	}
+}
+
+func TestSessionMoveDropsRemoteRowOnlyWhenSourceRemoved(t *testing.T) {
+	withTempAgentDeckHome(t, "")
+	home := NewHome()
+	home.width = 120
+	home.height = 40
+	home.initialLoading = false
+	home.remoteSessions = map[string][]session.RemoteSessionInfo{
+		"lab": {{ID: "remote-row-2", Title: "Remote Row"}},
+	}
+	intent := sessionMoveIntent{
+		direction: moveSessionFromRemote, remoteName: "lab", remoteSessionID: "remote-row-2", title: "Remote Row",
+	}
+	result := &session.SessionTransferResult{
+		Success: true, ID: "remote-row-2", Title: "Remote Row", From: "remote:lab", To: "local",
+		SourceRemoved: true,
+	}
+	_, _ = home.handleSessionMoveResult(sessionMoveResultMsg{intent: intent, result: result})
+	if len(home.remoteSessions["lab"]) != 0 {
+		t.Fatalf("remote row not dropped after confirmed cleanup: %+v", home.remoteSessions["lab"])
+	}
+}

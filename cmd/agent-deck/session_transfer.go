@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -92,6 +93,9 @@ func handleSessionTransferExport(profile string, args []string) {
 	stop := fs.Bool("stop", false, "Stop the source session before exporting it")
 	cancelBusy := fs.Bool("cancel-busy", false, "Confirm cancelling an active turn or shell command before stopping")
 	transferIDFlag := fs.String("transfer-id", "", "Use this transfer id for import idempotency (generated when empty)")
+	maxArtifacts := fs.Int("max-artifacts", 0, "Destination-approved artifact count limit (0 = source limits)")
+	maxArtifactBytes := fs.Int64("max-artifact-bytes", 0, "Destination-approved per-file byte limit (0 = source limits)")
+	maxTotalArtifactBytes := fs.Int64("max-total-artifact-bytes", 0, "Destination-approved total byte limit (0 = source limits)")
 	fs.Usage = func() {
 		fmt.Println("Usage: agent-deck session transfer-export <id|title> --json [--stop] [--cancel-busy]")
 		fmt.Println()
@@ -119,7 +123,7 @@ func handleSessionTransferExport(profile string, args []string) {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
-	storage, instances, groups, err := loadSessionData(profile)
+	storage, instances, _, err := loadSessionData(profile)
 	if err != nil {
 		out.Error(err.Error(), ErrCodeNotFound)
 		exitCLI(1)
@@ -133,6 +137,28 @@ func handleSessionTransferExport(profile string, args []string) {
 		}
 		exitCLI(1)
 		return
+	}
+	if inst.IsSSH() {
+		out.Error(fmt.Sprintf("session %q is an SSH-wrapper session and cannot be exported across hosts", inst.Title), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	release, err := session.LockSessionForTransfer(inst.ID)
+	if err != nil {
+		out.Error(err.Error(), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	defer release()
+	var groups []*session.GroupData
+	storage, instances, groups, err = loadSessionData(profile)
+	if err != nil {
+		out.Error(err.Error(), ErrCodeNotFound)
+		exitCLI(1)
+	}
+	defer storage.Close()
+	inst = findTransferSessionByID(instances, inst.ID)
+	if inst == nil {
+		out.Error("session disappeared while preparing export", ErrCodeNotFound)
+		exitCLI(1)
 	}
 	if inst.IsSSH() {
 		out.Error(fmt.Sprintf("session %q is an SSH-wrapper session and cannot be exported across hosts", inst.Title), ErrCodeInvalidOperation)
@@ -153,17 +179,41 @@ func handleSessionTransferExport(profile string, args []string) {
 		out.Error(fmt.Sprintf("session %q is running; pass --stop to stop it before exporting", inst.Title), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
+	var approvedLimits *session.SessionTransferPreflightResult
+	if *maxArtifacts > 0 || *maxArtifactBytes > 0 || *maxTotalArtifactBytes > 0 {
+		limits := session.TransferArtifactLimits()
+		if *maxArtifacts < 0 || *maxArtifactBytes < 0 || *maxTotalArtifactBytes < 0 {
+			out.Error("transfer limits must not be negative", ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
+		if *maxArtifacts > 0 && *maxArtifacts < limits.MaxArtifacts {
+			limits.MaxArtifacts = *maxArtifacts
+		}
+		if *maxArtifactBytes > 0 && *maxArtifactBytes < limits.MaxArtifactBytes {
+			limits.MaxArtifactBytes = *maxArtifactBytes
+		}
+		if *maxTotalArtifactBytes > 0 && *maxTotalArtifactBytes < limits.MaxTotalArtifactBytes {
+			limits.MaxTotalArtifactBytes = *maxTotalArtifactBytes
+		}
+		approvedLimits = &limits
+	}
+	if err := session.CheckTransferSourceLimits(info, approvedLimits); err != nil {
+		out.Error(err.Error(), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	sourceWasRunning := info.Running
 	if *stop && info.Running {
 		if err := session.StopSessionForTransfer(storage, inst, info); err != nil {
 			out.Error(err.Error(), ErrCodeInvalidOperation)
 			exitCLI(1)
 		}
 	}
-	bundle, err := session.BuildSessionTransferBundle(storage, inst, instances, groups, info.Running, transferID)
+	bundle, err := session.BuildSessionTransferBundle(storage, inst, instances, groups, sourceWasRunning, transferID)
 	if err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
+	bundle.SourceGeneration = session.SessionTransferSourceGeneration(inst.ID)
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(bundle); err != nil {
@@ -273,6 +323,64 @@ func handleSessionTransferPreflight(profile string, args []string) {
 		exitCLI(1)
 	}
 	out.Success("Ready to receive moved session", result)
+}
+
+func findTransferSessionByID(instances []*session.Instance, id string) *session.Instance {
+	for _, inst := range instances {
+		if inst != nil && inst.ID == id {
+			return inst
+		}
+	}
+	return nil
+}
+
+// handleSessionTransferCleanup removes a remote move source only when it is
+// still the same stopped generation that was exported.
+func handleSessionTransferCleanup(profile string, args []string) {
+	fs := flag.NewFlagSet("session transfer-cleanup", flag.ContinueOnError)
+	jsonOutput := fs.Bool("json", false, "Output as JSON")
+	quiet := fs.Bool("quiet", false, "Minimal output")
+	quietShort := fs.Bool("q", false, "Minimal output (short)")
+	fs.Usage = func() {
+		fmt.Println("Usage: agent-deck session transfer-cleanup <session-id> <transfer-id> <source-generation> [options]")
+		fmt.Println()
+		fmt.Println("Remove a transferred source row if it is still the same stopped source generation.")
+		fmt.Println()
+		fmt.Println("Options:")
+		fs.PrintDefaults()
+	}
+	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
+		exitCLI(1)
+	}
+	if fs.NArg() != 3 {
+		fs.Usage()
+		exitCLI(1)
+	}
+	out := NewCLIOutput(*jsonOutput, *quiet || *quietShort)
+	generation, err := strconv.ParseUint(fs.Arg(2), 10, 64)
+	if err != nil {
+		out.Error("invalid source generation", ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	storage, err := session.NewStorageWithProfile(profile)
+	if err != nil {
+		out.Error(fmt.Sprintf("open session storage: %v", err), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	defer storage.Close()
+	result, err := session.CleanupTransferredSource(storage, fs.Arg(0), fs.Arg(1), generation)
+	if err != nil {
+		out.Error(err.Error(), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	message := "Removed transferred source session"
+	switch {
+	case result.AlreadyGone:
+		message = "Transferred source session was already gone"
+	case !result.Removed:
+		message = "Kept transferred source session: " + result.Reason
+	}
+	out.Success(message, result)
 }
 
 // handleSessionTransferStatus reports whether a transfer id committed the
