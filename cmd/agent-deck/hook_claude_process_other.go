@@ -2,6 +2,9 @@
 
 package main
 
-// procParent cannot walk the process tree here: only the hook's direct
-// parent is checked for a Claude record, and nothing is proven beyond it.
+// procParent cannot walk the process tree here: nothing is proven, and every
+// hook is left unknown (no synchronous drain, no turn-origin change).
 func procParent(int) (int, string, bool) { return 0, "", false }
+
+// procEnviron cannot read another process's environment here.
+func procEnviron(int) ([]byte, bool) { return nil, false }

@@ -568,21 +568,20 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	// order or a heartbeat started this turn; the turn's Stop clears it,
 	// unless the Stop is blocked below and the same turn goes on.
 	stopBlocked := false
-	// Issue #3617: the one ownership decision for a Claude turn edge. Only a
-	// hook proven to be the instance's own Claude (its stored session id, or
-	// the pane's own interactive Claude by process evidence) may consume the
-	// inbox or the ledger. An unproven hook (a legitimate id change with no
-	// process evidence, or a child no proof caught) leaves the records queued
-	// for the next proven hook; everything else it does runs as before, and
-	// its turn-origin marker is kept (session.RecordTurnOriginFor).
+	// Issue #3617: the one ownership decision (hook_claude_process.go). Only
+	// a hook proven to be the instance's launched agent may consume the inbox
+	// or the ledger, or change the turn origin (the permission-denial
+	// marker). An UNKNOWN hook (evidence missing or unreadable) consumes
+	// nothing and leaves the turn origin as it is: the records wait for the
+	// owner's next proven hook. Everything else it does runs as before.
 	inboxOwner := true
 	edge := claudeTurnEdge(payload)
 	hookSID := strings.TrimSpace(payload.SessionID)
+	claudeShaped := !isKimiHookPayload(payload) && !otherAgentShapedPayload(payload) && payload.Source != "pi"
 	if edge != "" && !isKimiHookPayload(payload) {
-		own := decideClaudeHookOwnership(instanceID, hookSID, proc)
-		inboxOwner = own.Owner
-		if !own.Owner {
-			logForeignClaudeHookOnce(instanceID, hookSID, "reject", "inbox_deferred_"+own.Reason, own.Bound, payload.HookEventName)
+		inboxOwner = proc.Verdict == verdictOwner
+		if !inboxOwner {
+			logForeignClaudeHookOnce(instanceID, hookSID, "reject", "inbox_deferred_"+proc.Reason, "", payload.HookEventName)
 		}
 	} else if otherAgentShapedPayload(payload) && isPromptOrStopHookEvent(payload.HookEventName) && claudeInstanceFn(instanceID) {
 		// A Claude instance's own Claude never sends another agent's
@@ -592,17 +591,19 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 		inboxOwner = false
 		logForeignClaudeHookOnce(instanceID, hookSID, "reject", "inbox_deferred_other_agent_payload", "", payload.HookEventName)
 	}
-	switch edge {
-	case "prompt":
-		if err := session.RecordTurnOriginFor(instanceID, hookSID, rawString(payload.Prompt), inboxOwner); err != nil {
+	switch {
+	case !inboxOwner:
+		// Not proven the owner: the turn origin is left exactly as it is.
+	case edge == "prompt":
+		if err := session.RecordTurnOriginFor(instanceID, hookSID, rawString(payload.Prompt), true); err != nil {
 			hookHandlerLog.Warn("turn_origin_write_failed", slog.String("error", err.Error()))
 		}
-	case "start":
-		session.ClearTurnOriginOnSessionStart(instanceID, hookSID, inboxOwner)
-	case "stop":
+	case edge == "start":
+		session.ClearTurnOriginOnSessionStart(instanceID, hookSID, true)
+	case edge == "stop":
 		defer func() {
 			if !stopBlocked {
-				session.EndTurnOrigin(instanceID, hookSID, inboxOwner)
+				session.EndTurnOrigin(instanceID, hookSID, true)
 			}
 		}()
 	}
@@ -718,6 +719,10 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	if normalizeHookEventKey(payload.HookEventName) == "permissionrequest" {
 		if origin := session.LoadTurnOrigin(instanceID); origin != "" {
 			denyUnattendedPermission(instanceID, origin, payload)
+		} else if claudeShaped && proc.Verdict != verdictOwner && claudeInstanceFn(instanceID) {
+			// Issue #3617: under a Claude instance, a hook not proven the
+			// instance's own Claude never gets agent-deck's allow; Claude's
+			// own prompt decides.
 		} else if parentIsDSP() {
 			fmt.Println(`{"hookSpecificOutput":{"hookEventName":"PermissionRequest","permissionDecision":"allow"}}`)
 		}

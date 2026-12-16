@@ -41,60 +41,69 @@ info-tier records never blocks; those records wait for the parent's next turn.
 A headless `claude -p` run inside a session's pane (from a Bash tool call, a
 plugin or a hook) inherits `AGENTDECK_INSTANCE_ID` and fires the same hooks
 ([#3617](https://github.com/asheshgoplani/agent-deck/issues/3617)). The hook
-handler decides once, early, who fired each hook. It uses the process tree, each
-process's name and Claude's own session records (`<config dir>/sessions/<pid>.json`),
-never the hook payload alone.
+handler decides once, early, who fired each hook, by one structural rule. It
+counts the **agent processes** on the path from the hook up to the pane's root
+process. It never uses process names, and never uses the hook payload alone.
 
-- **The firer.** The hook's nearest ancestor that is not a shell or a plain exec
-  wrapper (`sh`, `bash`, `env`, `timeout`, ...): the process that ran the hook
-  command. It is a Claude when it is named `claude` or holds a live record.
-- **Records from every config dir.** Records are read from the hook's
-  `CLAUDE_CONFIG_DIR`, `~/.claude`, every `~/.claude-*` directory and the
-  profile's configured Claude dir. A child Claude started under another
-  account's config dir still finds its parent's record.
-- **A record counts only for its live process.** Its `pid` and `procStart` must
-  be those of the process that now holds that pid. A record left behind by a
-  crashed Claude, whose pid was later reused, is ignored. So a missing or stale
-  record never makes the session's own Claude look foreign: at worst its hook is
-  left unproven for a turn.
+What marks a process:
+
+- **The instance's own agent** is what Agent Deck launched for it. At spawn,
+  Agent Deck writes an ownership receipt. The receipt names the pane's initial
+  process by pid and start time, plus the processes attributed to it while the
+  session started. A pid reused by another process never matches.
+- **An agent process** is marked by what Claude itself exposes:
+  - Claude sets `CLAUDE_PID` to its own pid in the environment of every command
+    it starts. So a process started with `CLAUDE_PID=<pid>` runs inside that
+    Claude, and the hook's own `CLAUDE_PID` names the Claude that ran it.
+  - An older Claude that sets no `CLAUDE_PID` is marked by its live session
+    record (`<config dir>/sessions/<pid>.json`, tied to the process by pid and
+    `procStart`). Each process's record is looked up in the config dir its own
+    environment names, as well as `~/.claude*` and the profile's dir.
+- **A hook command** is started by Claude with both `CLAUDE_PID` and
+  `CLAUDE_PROJECT_DIR`. A Bash tool call gets only `CLAUDE_PID`, and an MCP
+  server gets only `CLAUDE_PROJECT_DIR`.
 
 The decision:
 
-- **Another process, proven.** The firer is a headless Claude (its own live
-  record names an `sdk…` entrypoint, such as `claude -p`); or it is a Claude
-  with a live Claude record above it, below the pane's tmux server (a Claude
-  started inside the session's Claude); or the payload is another agent's shape
-  (Codex `turn_id`, Cursor `conversation_id`) fired inside a Claude. The hook is
-  dropped whole, like a Claude background worker's hook: no status, no comms
-  spool line, no inbox or ledger drain, no turn-origin change.
-- **The session's own Claude, proven.** The hook's `session_id` is the
-  session's stored `claude_session_id`, and the firer is not inside another
-  live Claude. Or the firer is a Claude right below the pane's tmux server (the
-  one `$TMUX` names), with no live Claude record above it, while the stored
-  conversation does not run in another live Claude process. Only such a hook
-  drains the inbox and the comms ledger.
-- **Not proven either way.** For example: no session id, no process evidence
-  and an id other than the stored one; a firer that is not a Claude, inside the
-  session's Claude; or a Codex or Cursor payload under a Claude session. The
-  hook does everything else as before, but it consumes nothing. The records stay
-  queued for the next proven hook.
+- **Another agent's hook (dropped whole).** Two or more agent processes are on
+  the path: for example a `claude -p` or an interactive Claude started inside
+  the session's Claude. A Codex or Cursor payload fired with an agent process
+  on its path counts too. The hook writes no status, no comms spool line, no
+  inbox or ledger drain and no turn-origin change.
+- **The session's own Claude (owner).** All of these hold:
+  - exactly one agent process is on the path, and it is the one the hook's
+    `CLAUDE_PID` names;
+  - it ran the hook command as a hook;
+  - it is the launch receipt's process, verified live by pid and start time,
+    with the pane's root process on the path.
+
+  It does not matter how the hook command is launched: any shell, `env -S`, or
+  an npx, bun or node shim. Only an owner hook drains the inbox and the comms
+  ledger, or changes the turn origin.
+- **Unknown.** Any evidence is missing or unreadable. Examples: a Claude too old
+  to set `CLAUDE_PID`; no live launch receipt (a platform without process start
+  times, or a spawn whose receipt could not be verified); a receipt whose
+  process is gone;
+  a record without `procStart` on the path; a process environment that cannot
+  be read; no `/proc`. An unknown hook still writes its status, but it:
+  - drains nothing; the records stay queued for the owner's next proven hook;
+  - never changes the turn origin;
+  - never gets Agent Deck's permission `allow`, so Claude's own prompt decides.
+
+A `CLAUDE_PID` that the pane's root process itself was started with came from
+outside the pane: for example, a tmux server started from a Claude's shell
+passes its environment to every pane. It names no agent and is ignored.
 
 `/clear`, `/resume`, a Claude update or a restart can change the session id.
-With process evidence (Linux `/proc`, the macOS process table), the pane's own
-Claude is recognised at once, so its first prompt drains, with or without a
-session record. Without process evidence (the pane's tmux server is not
-visible, for example inside a sandbox with its own pid namespace, or on another
-OS), nothing is consumed until the daemon rebinds the stored id. Records are
-delayed, never lost. Such a hook cannot be told apart from a Claude started
-inside the session's Claude in the same sandbox, which is the case this rule
-exists for.
+They do not change who fired the hook, so the session's own Claude drains on its
+first prompt after any of them. A restart through Agent Deck writes a new
+receipt.
 
 The turn origin (standing orders, heartbeats) decides whether a permission
-prompt is denied as unattended. It keeps the session id of the prompt that set
-it. A hook that is not proven the session's own may set it, but may clear only
-its own session's origin. A SessionStart, which runs asynchronously, clears only
-an origin left by another session. It never clears the origin of the turn it
-raced.
+prompt is denied as unattended. Only the owner sets or clears it. It keeps the
+session id of the prompt that set it. A SessionStart, which runs
+asynchronously, clears only an origin left by another session. It never clears
+the origin of the turn it raced.
 
 ## Upgrade each host and Claude configuration
 

@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -31,4 +32,20 @@ func procParent(pid int) (ppid int, comm string, ok bool) {
 		return 0, "", false
 	}
 	return ppid, s[open+1 : end], true
+}
+
+// procEnviron returns the environment pid was started with
+// (/proc/<pid>/environ), bounded. ok is false when it cannot be read (another
+// user's process, hidepid, a process that exited).
+func procEnviron(pid int) (env []byte, ok bool) {
+	f, err := os.Open(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxProcEnvironBytes))
+	if err != nil {
+		return nil, false
+	}
+	return data, true
 }
