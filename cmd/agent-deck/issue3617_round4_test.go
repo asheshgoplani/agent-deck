@@ -211,13 +211,16 @@ func TestIssue3617_OwnClaudeRestartedByHandInPane(t *testing.T) {
 		home := setupPane3617(t)
 		bindStored3617(t, p3617Own)
 		queue3617(t, "own-relaunch", true)
-		out := hookInPane(t, home, paneOpts{chain: []paneProc{shell, own3617r4}, receipt: "leader-only", payload: prompt3617r4(p3617Own)})
+		// Round 5 (decision 4): the Claude proven earlier in this receipt
+		// generation exited (its pid now names another process).
+		gone := func([]int) { writeOwnerProven3617(t, os.Getpid(), "1") }
+		out := hookInPane(t, home, paneOpts{chain: []paneProc{shell, own3617r4}, receipt: "leader-only", payload: prompt3617r4(p3617Own), beforeGo: gone})
 		requireDrained3617(t, out, "own-relaunch", "the pane's Claude restarted by hand")
 		if n := receiptMembers3617(t); n != 1 {
 			t.Fatalf("the receipt must now record the restarted Claude as its one member, has %d", n)
 		}
 		queue3617(t, "own-relaunch-2", true)
-		out = hookInPane(t, home, paneOpts{chain: []paneProc{shell, own3617r4}, receipt: "leader-only",
+		out = hookInPane(t, home, paneOpts{chain: []paneProc{shell, own3617r4}, receipt: "leader-only", beforeGo: gone,
 			payload: paneHook3617("Stop", p3617Own, `,"stop_hook_active":false`)})
 		requireDrained3617(t, out, "own-relaunch-2", "the restarted Claude's Stop")
 	})

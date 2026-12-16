@@ -796,6 +796,12 @@ type paneOpts struct {
 	// server's environment, as a tmux server started from a Claude hook or
 	// MCP server (or a user's export) does.
 	leakProjectDir string
+	// beforeGo runs once every process of the pane is up and the receipt is
+	// written, before the hook fires, with the processes' pids (pids[0] is
+	// the pane root): state an earlier hook of the same pane left.
+	beforeGo func(pids []int)
+	// env adds variables to the fake tmux server's environment.
+	env []string
 }
 
 // realShell returns the host's own binary for a shell name the fake pane can
@@ -1002,12 +1008,12 @@ func hookInPane(t *testing.T, home string, o paneOpts) string {
 			"echo $? > "+q(filepath.Join(dir, "rc"))+"\n")
 	}
 	cmd := exec.Command(tmux, filepath.Join(dir, "tmux.sh"))
-	cmd.Env = agentDeckTestEnv(home, []string{
+	cmd.Env = agentDeckTestEnv(home, append([]string{
 		"AGENTDECK_INSTANCE_ID=" + p3617Instance,
 		"AGENTDECK_NO_CHILDREN_CONTEXT=1",
 		"AGENTDECK_DSP_MODE=1",
 		"CLAUDE_JOB_DIR=",
-	})
+	}, o.env...))
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1052,6 +1058,9 @@ func hookInPane(t *testing.T, home string, o paneOpts) string {
 		t.Cleanup(func() { _ = os.Remove(filepath.Join(sessions, pid+".json")) })
 	}
 	writeLaunchReceipt3617(t, o.receipt, chain, pids)
+	if o.beforeGo != nil {
+		o.beforeGo(pids)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
