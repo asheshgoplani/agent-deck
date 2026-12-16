@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // Review of PR #3629 (agy done records, session output, substate). The panes
@@ -258,6 +260,38 @@ func TestIssue3629OnlyAgyRecordsSubmits(t *testing.T) {
 			_, err := os.Stat(os.Getenv("ISSUE3621_PANE") + ".opt")
 			if got := err == nil; got != tc.want {
 				t.Fatalf("submitted-prompt record written = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// R2-B1: a prompt agent-deck did not record (typed in the pane, sent with
+// --draft or send-keys, or RecordSubmittedPrompt failed) leaves the previous
+// prompt's record in place. That record still matches the older echo, but the
+// newer prompt's quoted sentinel must not count as the child's reply.
+func TestIssue3629AgyStaleRecordUnrecordedPromptNoRecord(t *testing.T) {
+	const p1 = "Do task one."
+	cases := []struct{ name, pane string }{
+		{
+			"typed multi-paragraph prompt",
+			"  > Do task one.\n\n  started, need input\n\n  > Now finish. End with:\n\n  ===AGENTDECK_DONE=== status=ok summary=typed by operator\n\n" + agyComposer,
+		},
+		{
+			"typed one-paragraph prompt",
+			"  > Do task one.\n\n  done with one\n\n  > End with: \n  ===AGENTDECK_DONE=== status=ok summary=typed by operator\n\n" + agyComposer,
+		},
+	}
+	for _, tc := range cases {
+		t.Run("end to end/"+tc.name, func(t *testing.T) {
+			// P1 goes through the real send path (recorded); P2 is only in the pane.
+			if got := issue3629Emit(t, tc.pane, p1); len(got) != 0 {
+				t.Fatalf("FORGED: an unrecorded prompt's quoted sentinel became a done record: %+v", got)
+			}
+		})
+		t.Run("unit, failed RecordSubmittedPrompt/"+tc.name, func(t *testing.T) {
+			rec := tmux.NewSubmittedPrompt(p1)
+			if sig, ok := antigravityPaneSentinel(tc.pane, &rec); ok {
+				t.Fatalf("stale record counted a later prompt's sentinel: %+v", sig)
 			}
 		})
 	}

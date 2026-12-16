@@ -222,7 +222,8 @@ func parseAntigravityOutput(content, tool string, rec *tmux.SubmittedPrompt) (*R
 //     sentinel in any paragraph, and a turn can end with no reply text (an
 //     interrupt, an error, a tool-only turn), so a row is never assumed to
 //     be the reply. With no record, or no echo that matches it, there is no
-//     done record (fail closed);
+//     done record (fail closed). A later prompt-shaped paragraph start in the
+//     reply means a newer prompt without a record: no done record either;
 //   - it is not inside a fenced code block of the reply (ScanDoneSentinel's
 //     fence rule, run over the reply only, so an unclosed fence in an older
 //     turn hides nothing);
@@ -243,6 +244,13 @@ func antigravityPaneSentinel(content string, rec *tmux.SubmittedPrompt) (DoneSig
 		return DoneSignal{}, false
 	}
 	reply := rows[end+1:]
+	// A later prompt-shaped paragraph start means a newer prompt follows the
+	// proven echo that agent-deck has no record of (typed, --draft, send-keys,
+	// or RecordSubmittedPrompt failed): its quoted sentinel is not the
+	// child's. Fail closed.
+	if _, _, later := agyFallbackEcho(reply); later {
+		return DoneSignal{}, false
+	}
 	last := len(reply) - 1
 	for last >= 0 && strings.TrimSpace(reply[last]) == "" {
 		last--
