@@ -2620,7 +2620,7 @@ type SendSettings struct {
 	// shell session waits for the typed text to finish echoing on the prompt
 	// row before it withholds the Enter and reports the text typed but not
 	// submitted. Values <= 0 mean the default, 2000.
-	EchoWaitMS int `toml:"echo_wait_ms,omitempty"`
+	EchoWaitMS int `toml:"echo_wait_ms,omitzero"`
 }
 
 // GetSendEchoWait is [send] echo_wait_ms as a duration; 0 means the gate's
