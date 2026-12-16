@@ -202,23 +202,43 @@ func (i *Instance) ensureClaudeSessionIDFromDisk() {
 
 // sendMessageWhenReady waits for the agent to be ready and sends the message.
 // Uses the shared WaitForAgentReady helper (same semantics as `session send`).
+// A failed wait fails the send; only the -m kickoff (sendKickoffWhenReady) is
+// ever queued.
 func (i *Instance) sendMessageWhenReady(message string) error {
+	return i.sendWhenReady(message, false)
+}
+
+// sendKickoffWhenReady is sendMessageWhenReady for StartWithMessage's -m
+// kickoff. An Antigravity kickoff that cannot be typed at start (a setup
+// menu, or no composer in time while the pane runs) is queued, bound to this
+// run, instead of failing the start (issue #3625).
+func (i *Instance) sendKickoffWhenReady(message string) error {
+	return i.sendWhenReady(message, true)
+}
+
+func (i *Instance) sendWhenReady(message string, kickoff bool) error {
 	if i.tmuxSession == nil {
 		return fmt.Errorf("tmux session not initialized")
 	}
 
 	i.kickoffQueued = nil
-	antigravity := IsAntigravityCompatible(i.Tool)
+	queueable := kickoff && IsAntigravityCompatible(i.Tool)
+	var runToken string
+	if queueable {
+		// The run this kickoff belongs to, read before the wait: a queued
+		// kickoff is typed only into this run (issue #3625).
+		runToken, _ = kickoffRunToken(i)
+	}
 	if err := agentReadyWait(i.tmuxSession, i.Tool, send.DefaultAgentReadyTimeout, send.PromptGates{
 		ClaudeComposer:      IsClaudeCompatible(i.Tool),
 		CodexPrompt:         IsCodexCompatible(i.Tool),
-		AntigravityComposer: antigravity,
+		AntigravityComposer: IsAntigravityCompatible(i.Tool),
 		// Issue #3625: agy's sign-in or workspace-trust menu waits for a
-		// person. End the wait there and queue the kickoff instead.
-		RefuseOpenMenu: antigravity,
+		// person. End the kickoff wait there and queue the kickoff instead.
+		RefuseOpenMenu: queueable,
 	}); err != nil {
-		if antigravity {
-			return i.queueAntigravityKickoff(message, err)
+		if queueable {
+			return i.queueAntigravityKickoff(message, runToken, err)
 		}
 		return fmt.Errorf("waiting for agent to be ready: %w", err)
 	}

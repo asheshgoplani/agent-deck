@@ -637,6 +637,10 @@ type Instance struct {
 	// menu, or no composer in time) and went to the send queue instead
 	// (issue #3625). Not persisted; read it with KickoffQueued.
 	kickoffQueued *KickoffQueued
+	// kickoffRunToken is the run (tmux.Session.RunToken) a kickoff being
+	// queued belongs to. Set only while queueAntigravityKickoff hands it to
+	// the queued-message sink, which binds the queued send to that run.
+	kickoffRunToken string
 
 	// PromptSuggestions is the per-session override for Claude Code prompt
 	// suggestions: "children-off", "on" or "off"; empty means unset (profile,
@@ -2146,7 +2150,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 
 // startMessageSender delivers StartWithMessage's message once the agent is
 // ready. Tests replace it to make the delivery fail.
-var startMessageSender = (*Instance).sendMessageWhenReady
+var startMessageSender = (*Instance).sendKickoffWhenReady
 
 // StartWithMessage starts the session and sends an initial message when ready
 // The message is sent synchronously after detecting the agent's prompt

@@ -46,6 +46,8 @@ type Send struct {
 	// IgnoreBudget delivers even when an enforced cost budget is spent
 	// (`session send --queue --ignore-budget`, a person's message).
 	IgnoreBudget bool
+	// RunToken binds the send to one run of the target (Record.RunToken).
+	RunToken string
 }
 
 // Enqueue writes s to dir as a new record: queued, or failed at once when
@@ -156,6 +158,7 @@ func newRecord(dir string, s Send, now time.Time) (*Record, error) {
 		ClaudeSessionID: s.ClaudeSessionID,
 		Key:             s.Key, WaitWhileStopped: s.WaitWhileStopped,
 		IgnoreBudget: s.IgnoreBudget,
+		RunToken:     s.RunToken,
 	}
 	if !s.Deadline.IsZero() {
 		rec.Deadline = s.Deadline.UTC().Format(time.RFC3339Nano)

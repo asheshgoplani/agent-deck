@@ -117,6 +117,13 @@ type Record struct {
 	// WaitWhileStopped: the worker waits for a target that is not running,
 	// until the deadline if there is one, instead of failing the send.
 	WaitWhileStopped bool `json:"wait_while_stopped,omitempty"`
+	// RunToken binds the send to the run of the target that queued it (a
+	// tmux.Session.RunToken: pane id and pane process). Only that run may
+	// receive it: once the run is gone or replaced (stop, restart, an exited
+	// process, a new start) the worker fails the send untyped, and the
+	// delivering child refuses untyped. An Antigravity -m kickoff queued at
+	// start carries one (issue #3625).
+	RunToken string `json:"run_token,omitempty"`
 }
 
 // Final reports whether the worker is done with the record.

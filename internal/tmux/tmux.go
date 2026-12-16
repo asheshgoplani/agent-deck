@@ -2663,3 +2663,51 @@ func (s *Session) IsAltScreen() (bool, error) {
 func parseAlternateOn(output string) bool {
 	return strings.TrimSpace(output) == "1"
 }
+
+// ErrRunGone reports that a session has no live primary pane: the session is
+// gone, or its pane's process exited (remain-on-exit keeps a dead pane).
+var ErrRunGone = errors.New("tmux run gone")
+
+// RunToken identifies the run in the session's primary pane: its pane id and
+// the pid of the process the pane started, "%<id>:<pid>". A restart
+// (respawn-pane) gives a new pid; a stop and a fresh start give a new pane. A
+// queued kickoff records it, so it is typed only into the run that queued it
+// (issue #3625). It returns ErrRunGone (wrapped) when the session or its
+// pane's process is gone, and another error when tmux could not be read.
+func (s *Session) RunToken() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), hasSessionProbeTimeout)
+	defer cancel()
+	out, err := s.primaryPaneFormat(ctx, "#{pane_id}:#{pane_pid}|#{pane_dead}")
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && runTargetMissing(strings.TrimSpace(string(exitErr.Stderr))) {
+			return "", fmt.Errorf("%w: session %s does not exist", ErrRunGone, s.TmuxName())
+		}
+		// A probe that timed out or failed otherwise proves nothing; only
+		// a definitive "no such session" reads as gone. The cached Exists
+		// is not consulted: it can still list a session just killed.
+		if ctx.Err() == nil && !s.existsProbe() {
+			return "", fmt.Errorf("%w: session %s does not exist", ErrRunGone, s.TmuxName())
+		}
+		return "", err
+	}
+	return parseRunToken(out)
+}
+
+// runTargetMissing reports a list-panes failure that proves the session (or
+// its window) is gone.
+func runTargetMissing(stderr string) bool {
+	return tmuxSessionMissing(stderr) || strings.HasPrefix(stderr, "can't find window")
+}
+
+// parseRunToken interprets the "#{pane_id}:#{pane_pid}|#{pane_dead}" line.
+func parseRunToken(raw string) (string, error) {
+	token, dead, ok := strings.Cut(strings.TrimSpace(raw), "|")
+	if !ok || !strings.HasPrefix(token, "%") || !strings.Contains(token, ":") {
+		return "", fmt.Errorf("unreadable pane identity %q", raw)
+	}
+	if dead == "1" {
+		return "", fmt.Errorf("%w: pane process exited", ErrRunGone)
+	}
+	return token, nil
+}

@@ -307,7 +307,7 @@ func WaitForAgentReady(target AgentReadyChecker, tool string, timeout time.Durat
 	}
 
 	if antigravity {
-		return fmt.Errorf("Antigravity composer not ready after %s; check the session for sign-in, workspace trust, or setup prompts", timeout)
+		return fmt.Errorf("%w after %s; check the session for sign-in, workspace trust, or setup prompts", ErrAntigravityNotReady, timeout)
 	}
 	return fmt.Errorf("agent not ready after %s", timeout)
 }
@@ -351,6 +351,11 @@ func paneLooksBusy(content string) bool {
 	return strings.Contains(lower, "ctrl+c to interrupt") ||
 		strings.Contains(lower, "esc to interrupt")
 }
+
+// ErrAntigravityNotReady is returned (wrapped) by WaitForAgentReady when an
+// Antigravity composer did not appear within the timeout. The wait types
+// nothing, so nothing has been typed when it is returned (issue #3625).
+var ErrAntigravityNotReady = errors.New("Antigravity composer not ready")
 
 // ErrPaneExited is returned (wrapped) by WaitForAgentReady when the agent's
 // pane process has exited, so no composer can ever appear (issue #3625).

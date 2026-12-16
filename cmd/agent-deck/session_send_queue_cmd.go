@@ -652,7 +652,10 @@ func classifyChild(result map[string]interface{}, code int) (childOutcome, strin
 	if notSentDeliveries[delivery] {
 		return childNotSent, delivery
 	}
-	if delivery == deliveryMenuOpen {
+	// A menu refusal, and (issue #3625) an Antigravity composer that never
+	// came up or a run-bound send whose run ended, are retried only when the
+	// child says it typed nothing.
+	if delivery == deliveryMenuOpen || delivery == deliveryNotReady || delivery == deliveryRunEnded {
 		if reason, _ := result["error"].(string); strings.Contains(reason, "no keys typed") {
 			return childNotSent, delivery
 		}
@@ -726,6 +729,14 @@ func deliverQueuedMode(profile, dir string, rec *sendqueue.Record, watch bool) {
 			fail("target removed")
 			return
 		}
+		// Issue #3625: a send bound to one run (an Antigravity -m kickoff)
+		// is never typed into a later one.
+		if rec.RunToken != "" {
+			if ended, how := queuedRunEnded(inst, rec.RunToken); ended {
+				fail(kickoffDroppedReason + " (" + how + ")")
+				return
+			}
+		}
 		// A routed watcher event is for the conductor, not for one session of
 		// it (#2537). A cross-harness switch archives the conductor's session
 		// but keeps its pane, and activates a successor under the same title:
@@ -783,6 +794,24 @@ func deliverQueuedMode(profile, dir string, rec *sendqueue.Record, watch bool) {
 		}
 		if processQueueControl(profile, dir, rec) {
 			continue
+		}
+		if rec.RunToken != "" {
+			check, how := queuedRunCheck(inst, rec.RunToken)
+			if check == runEnded {
+				fail(kickoffDroppedReason + " (" + how + ")")
+				return
+			}
+			if check == runUnknown {
+				// The run cannot be confirmed now: nothing is typed this
+				// round. Within the budget it is checked again.
+				if pastDeadline() {
+					fail("not delivered before the retry budget ran out: the run it was queued for could not be confirmed; nothing was typed")
+					return
+				}
+				_ = set(func(r *sendqueue.Record) { r.Reason = "retrying: the run it was queued for could not be confirmed" })
+				sleepUnlessQueueControl(dir, rec.SessionID, poll)
+				continue
+			}
 		}
 		path := session.LiveTranscriptPath(inst, instances)
 		var from int64

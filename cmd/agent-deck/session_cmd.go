@@ -855,6 +855,15 @@ const (
 	// per-target lock after the bounded wait (messaging audit P2-2, #2104).
 	// Nothing was typed, so a retry is safe.
 	deliveryTargetBusy = "target_busy"
+	// deliveryNotReady: no input sent because an Antigravity composer never
+	// came up during the readiness wait (no menu Agent Deck recognizes, or the
+	// pane's process exited). The wait types nothing, so a retry is safe
+	// (issue #3625).
+	deliveryNotReady = "not_ready"
+	// deliveryRunEnded: no input sent because the send is bound to a run of
+	// the target (sendqueue.Record.RunToken) that was stopped, restarted or
+	// exited. It is never typed into a later run (issue #3625).
+	deliveryRunEnded = "run_ended"
 	// deliveryAcceptanceRefused: no input sent because exact Codex turn
 	// acceptance could not be established (an unresolved earlier
 	// submission, another session owning the identity, the acceptance lock
