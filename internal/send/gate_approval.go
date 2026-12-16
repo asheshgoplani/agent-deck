@@ -412,7 +412,7 @@ func newOwnText(tool string, lines []string, patterns *tmux.ResolvedPatterns, me
 	}
 	above := make([]string, 0, ownAbove)
 	for _, l := range lines[from:minInt(row, len(lines))] {
-		above = append(above, strings.TrimRight(l, " \t "))
+		above = append(above, strings.TrimRight(l, " \t\u00a0"))
 	}
 	return &ownText{want: squash(tmux.MessageText(message)), above: above, row: row}
 }
@@ -534,7 +534,7 @@ func sameAbove(lines []string, row int, above []string) bool {
 		return false
 	}
 	for k, l := range lines[from:row] {
-		if strings.TrimRight(l, " \t ") != above[k] {
+		if strings.TrimRight(l, " \t\u00a0") != above[k] {
 			return false
 		}
 	}
