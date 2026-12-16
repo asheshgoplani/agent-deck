@@ -71,9 +71,10 @@ func TestRejectedSharedAckKeepsVisitTime(t *testing.T) {
 	require.True(t, inst.AcknowledgedAt().IsZero(), "the rejected shared ack moved the visit time")
 }
 
-// A deliberate stop and a Hermes spawn seed change what this instance shows
-// without a hook feed. An observed idle row decided before either, its seen
-// mark waiting on the tmux lock, must not publish idle over it.
+// A deliberate stop or kill, and a Hermes spawn seed, change what this
+// instance shows without a hook feed. An observed idle row decided before
+// any of them, its seen mark waiting on the tmux lock, must not publish idle
+// over it.
 func TestObservedIdleRowDecidedBeforeLifecycleCommitIsDropped(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -81,6 +82,7 @@ func TestObservedIdleRowDecidedBeforeLifecycleCommitIsDropped(t *testing.T) {
 		commit func(*Instance) error
 	}{
 		{"stop", false, func(inst *Instance) error { inst.MarkStopped(); return nil }},
+		{"kill", false, func(inst *Instance) error { return inst.Kill() }},
 		{"hermes spawn seed", true, func(inst *Instance) error {
 			_, err := inst.seedHermesHookGeneration("running", true)
 			return err
