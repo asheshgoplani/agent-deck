@@ -55,7 +55,8 @@ What marks a process:
   in the pane's shell, or in the shell an exit-to-shell session leaves), the
   hook handler records that child in the receipt, by pid and start time, and
   the same rule then applies to it. Only a direct child of the verified root
-  process is ever added.
+  process is ever added, and only after the Claude proven earlier in the same
+  receipt is gone.
 - **An agent process** is marked by what Claude itself exposes:
   - Claude sets `CLAUDE_PID` to its own pid in the environment of every command
     it starts. So a process started with `CLAUDE_PID=<pid>` runs inside that
@@ -103,12 +104,29 @@ The decision:
     the details are in the turn's context;
   - `agent-deck session show` and `agent-deck status -v --json` report
     `inbox_deferred_<reason>` with the cure: restart this session through
-    Agent Deck. The session's next proven prompt or Stop delivers what waited
-    and ends the deferral;
-  - it may set an unattended turn origin (heartbeat or order) and clears only
-    one its own session id set, so the unattended guards fail safe;
+    Agent Deck (a restart does not cure every reason, for example an older
+    Claude with no usable session record, or the `CLAUDE_PROJECT_DIR` case
+    below);
+  - the deferral ends only when the session's own Claude, proven again, has
+    delivered everything that waited. One prompt delivers what fits its
+    budget, and a Stop hook installed async delivers nothing, so until the
+    inbox is empty the state reads `inbox_deferred_owner_draining` and the
+    records stay kept;
+  - it may set an unattended turn origin (heartbeat or order) only when none
+    is set, never overwrites one, and clears only one it set itself, so the
+    unattended guards fail safe;
   - it never gets Agent Deck's permission `allow`, so Claude's own prompt
     decides.
+
+  An unknown hook while the Claude last proven to be the session's own, in
+  the session's current launch receipt, is still running is a child of a
+  healthy session (for example an older `claude -p` from a Bash tool). It
+  drains nothing, as above, but it does not mark the session deferred. Once
+  that Claude is gone, an unknown hook defers again.
+
+  The first wake line of a session is typed before any hook of it was
+  deferred, so it can still say the details are in the turn's context; the
+  wake lines after a deferred prompt or Stop name the drain.
 
 A `CLAUDE_PID` that the pane's root process itself was started with came from
 outside the pane: for example, a tmux server started from a Claude's shell
@@ -120,13 +138,19 @@ set itself, marks a hook command.
 `/clear`, `/resume`, a Claude update or a restart can change the session id.
 They do not change who fired the hook, so the session's own Claude drains on its
 first prompt after any of them. A restart through Agent Deck writes a new
-receipt. A Claude restarted by hand directly in the pane's shell is recorded as
-described above.
+receipt. A Claude restarted by hand directly in the pane's shell is added to the
+receipt only when the Claude proven earlier in the same receipt is gone (its pid
+dead or reused): the new process must be the pane root's direct child and the
+hook's own agent. When nothing was proven before it (for example it was
+restarted before its first prompt), or the proven Claude still runs, it stays
+unknown: deferred and visible, cured by a restart through Agent Deck.
 
 The turn origin (standing orders, heartbeats) decides whether a permission
 prompt is denied as unattended. It keeps the session id of the prompt that set
-it. The owner clears it; any other Claude hook only clears an origin its own
-session id set. A SessionStart, which runs asynchronously, clears only an
+it. The owner sets and clears it at will. Any other Claude hook sets it only
+when none is set, with a fresh token it also records as its claim, and clears
+it only when the origin carries its own session id and its own claim's token:
+it can never take over, then clear, an origin the owner or another hook set. A SessionStart, which runs asynchronously, clears only an
 origin left by another session, and only for the owner. It never clears the
 origin of the turn it raced.
 
@@ -145,15 +169,24 @@ Known limits of the rule (residuals):
   dir.** Then a hook command and a Bash tool call look the same, so the
   session's own Claude is unknown (visible, as above) until the tmux server is
   started without it.
-- **An older Claude's MCP server.** A Claude that sets no `CLAUDE_PID` gives
-  its MCP servers the same environment as its hook commands. A hook handler
-  run by an MCP server with no agent of its own on the path is credited to the
-  session's Claude, as on main.
+- **The session's own MCP server, at any Claude version.** Claude gives its
+  MCP servers `CLAUDE_PROJECT_DIR` and no `CLAUDE_PID`, which is what an older
+  Claude gives its hook commands. So a hook handler run under the session's
+  MCP server is credited to the session's Claude, as on main: one the server
+  runs itself, and one of an agent below it that marks nothing (an older
+  `claude -p`: no `CLAUDE_PID`, no live record). It drains, can clear the turn
+  origin and gets the DSP `allow`. A child agent below the server that marks
+  itself (a modern Claude) is still another agent's hook.
+- **Ledger segments.** A deferral keeps inbox records from the 7-day sweep;
+  the comms ledger's sealed segments still expire on their own 90-day
+  retention.
 - **If a future Claude sets `CLAUDE_PROJECT_DIR` for Bash tool calls**, the
   Bash-tool refusal above no longer holds.
 
-Closing the first three needs evidence a child cannot inherit (a per-spawn
-token), which is a separate change.
+Closing the first and third (both: a child that marks nothing inherits the
+hook pair) needs evidence a child cannot inherit (a per-spawn token), which is
+a separate change; the second needs the tmux server started without the leaked
+value.
 
 On macOS the walk reads parents and environments through `sysctl`
 (`kern.proc.pid`, `kern.procargs2`; same user only). The start-time checks still run `ps`:
