@@ -109,9 +109,11 @@ const (
 	antigravityComposerFrame = antigravityComposerTop + antigravityComposerBody + antigravityComposerBot + antigravityTaskDrawer + `[^\n]*`
 	// Toasts may follow the footer. Any later ruled UI invalidates it,
 	// even during a partial redraw before the new footer arrives.
-	antigravityFooterEnd   = `[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?){0,3}(?:\n[ \t]*)*\z`
+	antigravityReadyEnd    = `[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?){0,3}(?:\n[ \t]*)*\z`
 	antigravityReadyFooter = antigravityComposerTop + antigravityComposerBody + antigravityComposerBot +
-		`((` + antigravityTaskDrawer + `)([^\n]*\? for shortcuts\b[^\n]*)` + antigravityFooterEnd + `)`
+		`((` + antigravityTaskDrawer + `)([^\n]*\? for shortcuts\b[^\n]*)` + antigravityReadyEnd + `)`
+	// Keep busy/queued visible while the next composer is still being drawn.
+	antigravityFooterEnd  = `[^\n]*(?:\n[^\n]*){0,3}(?:\n[ \t]*)*\z`
 	antigravityBusyFooter = antigravityComposerFrame + `(?i:\besc to (?:cancel|interrupt)\b)` + antigravityFooterEnd
 	// When a turn is running with follow-up input queued, Antigravity renders
 	// "Press up to edit queued messages" in the composer placeholder or in the
@@ -131,19 +133,20 @@ const (
 )
 
 var (
-	antigravityPrompt    = regexp.MustCompile(antigravityReadyFooter)
-	antigravityTaskCount = regexp.MustCompile(`\b[1-9][0-9]* task\(s\)`)
-	antigravityBusy      = regexp.MustCompile(antigravityBusyFooter)
-	antigravityQueued    = regexp.MustCompile(antigravityQueuedBusy)
+	antigravityPrompt     = regexp.MustCompile(antigravityReadyFooter)
+	antigravityTaskCount  = regexp.MustCompile(`\b[1-9][0-9]* (?:task|subagent)\(s\)`)
+	antigravityDrawerMenu = regexp.MustCompile(`(?m)^[ \t]*[>❯]?[ \t]*\d+\.[ \t]|\?[ \t]*$`)
+	antigravityBusy       = regexp.MustCompile(antigravityBusyFooter)
+	antigravityQueued     = regexp.MustCompile(antigravityQueuedBusy)
 	// antigravityMenuRow matches a sign-in, workspace-trust or first-run row.
 	antigravityMenuRow = regexp.MustCompile(`(?i)(?:Trust this folder\?|Do you trust the contents of this project\?|Select login method:|\d+\. Google OAuth\b|(?:Choose|Select) (?:your |a )?(?:colou?r scheme|rendering mode)|Rendering mode\b)`)
 )
 
-// A composer has two rules, plus one for an optional drawer. Bound both
-// status and send scans by those rules, regardless of the drawer height.
+// Retain a full frame (two composer rules and one drawer rule) plus
+// the two rules of a partial redraw, regardless of drawer height.
 func antigravityFrameTail(content string) string {
 	end := len(content)
-	for rules := 0; rules < 3; {
+	for rules := 0; rules < 5; {
 		at := strings.LastIndex(content[:end], "─────")
 		if at < 0 {
 			break
@@ -162,13 +165,25 @@ func antigravityReady(frame string) bool {
 	if match == nil {
 		return false
 	}
-	tail, drawer, footer := match[1], match[2], match[3]
-	if drawer != "" && !antigravityTaskCount.MatchString(footer) {
-		return false
-	}
-	// A menu can interrupt a drawer or replace the UI below a stale footer.
-	return !antigravityMenuRow.MatchString(tail) &&
+	drawer, footer := match[2], match[3]
+	return (drawer == "" || antigravityTaskCount.MatchString(footer)) &&
+		!antigravityFrameHasMenu(match) &&
 		!antigravityBusy.MatchString(frame) && !antigravityQueued.MatchString(frame)
+}
+
+// A menu can interrupt the drawer or appear below a stale footer.
+func antigravityFrameHasMenu(match []string) bool {
+	tail, drawer := match[1], match[2]
+	return antigravityMenuRow.MatchString(tail) || antigravityDrawerMenu.MatchString(drawer)
+}
+
+// The send gate checks raw panes, including partial redraws without a full frame.
+func antigravityMenuAfterFooter(content string) bool {
+	if match := antigravityPrompt.FindStringSubmatch(content); match != nil {
+		return antigravityFrameHasMenu(match)
+	}
+	idx := strings.LastIndex(content, "? for shortcuts")
+	return idx >= 0 && antigravityMenuRow.MatchString(content[idx:])
 }
 
 func (d *PromptDetector) hasOMPPrompt(content string) bool {

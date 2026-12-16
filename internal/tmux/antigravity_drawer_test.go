@@ -37,6 +37,9 @@ func TestAntigravityTaskDrawerStatus(t *testing.T) {
 		wantPrompt  bool
 		wantVerdict FrameVerdict
 	}{
+		{"subagent only", idleComposer + "  ● Agent(worker) Generating\n" + rule + "? for shortcuts · 1 subagent(s)\n", false, true, FrameWaiting},
+		{"busy during redraw", idleComposer + timerDrawer + "esc to cancel · 1 task(s)\n" + idleComposer, true, false, FrameActive},
+		{"queued during redraw", queuedComposer + timerDrawer + "? for shortcuts · 1 task(s)\n" + rule, true, false, FrameActive},
 		{"rule in command", idleComposer + "  ● echo ───── running\n" + rule + "? for shortcuts · 1 task(s)\n", false, true, FrameWaiting},
 		{"redacted live agy capture", string(capture), false, true, FrameWaiting},
 		{"tall busy drawer", idleComposer + tall + "esc to cancel · 30 task(s)\n", true, false, FrameActive},
@@ -143,7 +146,17 @@ func TestAntigravityDrawerRejectsUnsafeFrames(t *testing.T) {
 	const footer = "────────\n? for shortcuts · 1 task(s)\n"
 	const ready = composer + task + footer
 	for name, pane := range map[string]string{
-		"menu in drawer":            composer + task + "  Trust this folder?\n  1. Yes\n" + footer,
+		"options":        composer + task + "  ❯ 1. Yes\n    2. No\n" + footer,
+		"question":       composer + task + "  Allow this action?  \n" + footer,
+		"menu in drawer": composer + task + "  Trust this folder?\n  1. Yes\n" + footer,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !antigravityMenuAfterFooter(pane) || NewPromptDetector("antigravity").HasPrompt(pane) {
+				t.Fatal("menu must block both the input gate and readiness")
+			}
+		})
+	}
+	for name, pane := range map[string]string{
 		"no task count":             composer + task + "────────\n? for shortcuts\n",
 		"partial redraw":            ready + composer,
 		"indented redraw":           ready + "  ────────\n  >\n  ────────\n",
@@ -154,6 +167,36 @@ func TestAntigravityDrawerRejectsUnsafeFrames(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if NewPromptDetector("antigravity").HasPrompt(pane) {
 				t.Fatal("unsafe frame accepted as ready")
+			}
+		})
+	}
+}
+
+func TestAntigravityBusyPatternWindows(t *testing.T) {
+	const rule = "────────\n"
+	const idle = rule + ">\n" + rule
+	const queued = rule + "> Press up to edit queued messages\n" + rule
+	tall := strings.Repeat("  ● timer running\n", 30) + rule
+	raw := MergeRawPatterns(DefaultRawPatterns("antigravity"), nil, &RawPatterns{BusyPatterns: []string{"re:custom-busy"}})
+	patterns, err := CompilePatterns(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, tool, pane string
+		busy             bool
+	}{
+		{"stale custom marker", "antigravity", rule + "custom-busy\n" + strings.Repeat("text\n", 30) + idle + "? for shortcuts\n", false},
+		{"recent custom marker", "antigravity", "custom-busy\n" + idle + "? for shortcuts\n", true},
+		{"inherited busy", "wrapper", idle + tall + "esc to cancel · 30 task(s)\n", true},
+		{"inherited queued", "wrapper", queued + tall + "? for shortcuts · 30 task(s)\n", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewSession("drawer", t.TempDir())
+			s.customToolName = tt.tool
+			s.SetPatterns(patterns)
+			if got := s.hasBusyIndicator(tt.pane); got != tt.busy {
+				t.Fatalf("busy = %v, want %v", got, tt.busy)
 			}
 		})
 	}
