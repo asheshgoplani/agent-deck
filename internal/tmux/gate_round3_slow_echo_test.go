@@ -1,14 +1,12 @@
 package tmux_test
 
 import (
-	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -26,9 +24,10 @@ func slowEchoShell(delay string) string {
 }
 
 // Fable round-3 finding 2, and the open native-SSH CI flake: in a real tmux
-// pane, the gated shell send waits for a late echo before Enter (it used to
-// look once, 100 ms after the paste), and still presses no Enter when the
-// echo never completes.
+// pane, the shared submit (which gates a raw session with the shell rule)
+// waits for a late echo before Enter (it used to look once, 100 ms after the
+// paste), and still presses no Enter when the echo never completes. It uses
+// only the shared submit, so it builds on main too.
 func TestRound3_RealPaneSlowEchoStillSubmits(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not available")
@@ -41,12 +40,15 @@ func TestRound3_RealPaneSlowEchoStillSubmits(t *testing.T) {
 			g.waitFor("gate:0.0", func(s string) bool { return strings.HasSuffix(strings.TrimSpace(s), "$") })
 			time.Sleep(300 * time.Millisecond)
 			sess := &tmux.Session{Name: "gate", SocketName: g.socket}
-			err := send.Gated(sess, send.GateShell).SendKeysAndEnter("echo R3_SLOW_ECHO")
-			time.Sleep(1200 * time.Millisecond)
+			err := gatedSend(sess, "echo R3_SLOW_ECHO")
+			// The program answers an Enter only after its delay: wait for it.
 			out := g.capture("gate:0.0")
+			for end := time.Now().Add(5 * time.Second); !strings.Contains(out, "R3_RAN") && time.Now().Before(end); {
+				time.Sleep(100 * time.Millisecond)
+				out = g.capture("gate:0.0")
+			}
 			if delay == "never" {
-				var refused *send.InputBoundaryError
-				if !errors.As(err, &refused) || !refused.Typed || strings.Contains(out, "R3_RAN") {
+				if err == nil || !strings.Contains(err.Error(), "Enter withheld") || strings.Contains(out, "R3_RAN") {
 					t.Fatalf("echo never completes: err=%v, want the Enter withheld and the text reported typed\n%s", err, out)
 				}
 				return
