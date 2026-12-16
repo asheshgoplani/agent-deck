@@ -502,13 +502,14 @@ func TestIssue3617_MalformedSessionIDDoesNotDrain(t *testing.T) {
 	}
 }
 
-// Review: codex 4 (mandatory), under the round-3 rule. A hook the handler
-// cannot prove (no process evidence: an older Claude without CLAUDE_PID, a
-// sandbox) changes no turn origin at all: it never clears the marker an
-// unattended turn set, so that turn's permission prompt is still denied; and
-// it never sets one either. Such a hook never gets agent-deck's DSP allow:
-// Claude's own prompt decides. Its records stay queued for the owner.
-func TestIssue3617_UnknownHookChangesNoTurnOriginAndNeverAllows(t *testing.T) {
+// Review: codex 4 (mandatory), under the round-4 rule. A hook the handler
+// cannot prove (no process evidence: a sandbox, a Claude it cannot tie to
+// the launch) never clears the marker an unattended turn of another
+// conversation set, so that turn's permission prompt is still denied. It may
+// set one (fail safe) and clear only the one its own session id set. Such a
+// hook never gets agent-deck's DSP allow: Claude's own prompt decides. Its
+// records stay queued for the owner.
+func TestIssue3617_UnknownHookNeverClearsAnotherOriginNorAllows(t *testing.T) {
 	setup3617(t)
 	bindStored3617(t, p3617Own)
 	t.Setenv("AGENTDECK_DSP_MODE", "1")
@@ -537,13 +538,16 @@ func TestIssue3617_UnknownHookChangesNoTurnOriginAndNeverAllows(t *testing.T) {
 	if got := session.LoadTurnOrigin(p3617Instance); got != "" {
 		t.Fatalf("the owner's attended prompt must clear the turn origin, got %q", got)
 	}
+	// Round 4 (decision C): an unknown heartbeat SETS the origin (fail
+	// safe), so its permission prompt is denied; it never gets the allow.
 	_ = hook3617(t, "UserPromptSubmit", p3617Child, heartbeat3617)
-	if got := session.LoadTurnOrigin(p3617Instance); got != "" {
-		t.Fatalf("an unknown hook set the turn origin to %q", got)
+	if got := session.LoadTurnOrigin(p3617Instance); got != session.TurnOriginHeartbeat {
+		t.Fatalf("an unknown heartbeat must set the unattended origin, got %q", got)
 	}
 	if out := permission3617(t, p3617Child); strings.Contains(out, `"permissionDecision":"allow"`) {
 		t.Fatalf("an unknown hook got agent-deck's allow: %q", out)
 	}
+	_ = stop3617(t, p3617Child)
 	if out := permission3617(t, p3617Own); !strings.Contains(out, `"permissionDecision":"allow"`) {
 		t.Fatalf("the owner's attended permission prompt must keep the DSP allow, got %q", out)
 	}
@@ -778,7 +782,8 @@ type paneOpts struct {
 	// receipt: "" writes agent-deck's launch receipt for the pane root
 	// (chain[0]) with every process down to the first Claude attributed as
 	// a member, as a spawn does; "none" writes none; "reused" writes one
-	// whose leader start identity is another process's (the pid reused).
+	// whose leader start identity is another process's (the pid reused);
+	// "leader-only" names the pane root alone.
 	receipt string
 	// hookVia: "" runs the hook command directly; "env-S" runs it through
 	// `env -S`.
@@ -787,6 +792,10 @@ type paneOpts struct {
 	// tmux server's environment, as a tmux server started from a Claude's
 	// shell does.
 	leakPID bool
+	// leakProjectDir exports this CLAUDE_PROJECT_DIR into the fake tmux
+	// server's environment, as a tmux server started from a Claude hook or
+	// MCP server (or a user's export) does.
+	leakProjectDir string
 }
 
 // realShell returns the host's own binary for a shell name the fake pane can
@@ -942,7 +951,13 @@ func hookInPane(t *testing.T, home string, o paneOpts) string {
 			case "mcp":
 				b.WriteString("export CLAUDE_PROJECT_DIR=/tmp/project-3617\nunset CLAUDE_PID\n")
 			default:
-				b.WriteString("unset CLAUDE_PROJECT_DIR\n")
+				if o.leakProjectDir != "" {
+					// Claude passes its own (inherited) environment on to a
+					// Bash tool call: the pane's leaked value.
+					b.WriteString("export CLAUDE_PROJECT_DIR=" + q(o.leakProjectDir) + "\n")
+				} else {
+					b.WriteString("unset CLAUDE_PROJECT_DIR\n")
+				}
 			}
 		}
 		if i+1 < len(chain) {
@@ -955,6 +970,11 @@ func hookInPane(t *testing.T, home string, o paneOpts) string {
 	leak := "unset CLAUDE_PID CLAUDE_PROJECT_DIR\n"
 	if o.leakPID {
 		leak = "export CLAUDE_PID=4194301\nunset CLAUDE_PROJECT_DIR\n"
+	}
+	if o.leakProjectDir != "" {
+		leak = strings.Replace(leak, "unset CLAUDE_PROJECT_DIR\n", "", 1)
+		leak = strings.Replace(leak, " CLAUDE_PROJECT_DIR\n", "\n", 1)
+		leak += "export CLAUDE_PROJECT_DIR=" + q(o.leakProjectDir) + "\n"
 	}
 	rootEnv := ""
 	if d := chain[0].recDir; d != "" && d != ".claude" {
@@ -1069,7 +1089,9 @@ func writeLaunchReceipt3617(t *testing.T, mode string, chain []paneProc, pids []
 			break
 		}
 	}
-	if len(chain) > 0 && chain[0].isClaude() {
+	if (len(chain) > 0 && chain[0].isClaude()) || mode == "leader-only" {
+		// "leader-only": the spawn attributed nothing below the pane root
+		// (a Claude started in the pane's shell after the spawn window).
 		members = nil
 	}
 	if err := session.ClaimLaunchReceiptForTest(p3617Instance, pids[0], members...); err != nil {

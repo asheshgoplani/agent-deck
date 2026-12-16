@@ -219,20 +219,21 @@ func TestIssue3617_HeadlessChildBehindThreeWrappersDropped(t *testing.T) {
 }
 
 // The rule's UNKNOWN cases: the evidence is missing or does not verify. The
-// hook drains nothing and changes no turn origin (an unattended marker stays
-// set, none is set), and it gets no DSP allow. Its status is still written:
-// it may be the instance's own Claude. The records wait for a proven hook.
+// hook drains nothing, never clears a turn origin another conversation set
+// (round 4, decision C: it may set an unattended one, failing safe), and it
+// gets no DSP allow. Its status is still written: it may be the instance's
+// own Claude. The records wait, visibly (issue3617_round4_test.go).
 func TestIssue3617_MissingEvidenceIsUnknown(t *testing.T) {
 	own := paneProc{entrypoint: "cli", sessionID: p3617Own}
 	cases := []struct {
 		name string
 		o    paneOpts
 	}{
-		{"a Claude that sets no CLAUDE_PID", paneOpts{chain: []paneProc{{entrypoint: "cli", sessionID: p3617Own, oldAgent: true}}}},
+		{"a Claude that sets no CLAUDE_PID and has no live record", paneOpts{chain: []paneProc{{oldAgent: true, noRecord: true}}}},
 		{"no launch receipt", paneOpts{chain: []paneProc{own}, receipt: "none"}},
 		{"the launched pid reused", paneOpts{chain: []paneProc{own}, receipt: "reused"}},
 		{"a record without procStart on the path", paneOpts{chain: []paneProc{own, {comm: "sh", spawn: "hook", entrypoint: "cli", sessionID: p3617Child, noProcStart: true}}}},
-		{"a CLAUDE_PID leaked from outside the pane", paneOpts{chain: []paneProc{{entrypoint: "cli", sessionID: p3617Own, oldAgent: true}}, leakPID: true}},
+		{"a CLAUDE_PID leaked from outside the pane", paneOpts{chain: []paneProc{{oldAgent: true, noRecord: true}}, leakPID: true}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -259,8 +260,8 @@ func TestIssue3617_MissingEvidenceIsUnknown(t *testing.T) {
 			}
 			// The owner's Stop delivers the records that waited (it blocks
 			// with them, so the turn goes on); its next Stop ends the turn.
-			// Then an unknown heartbeat sets nothing and an unknown
-			// permission prompt gets no allow.
+			// Then an unknown heartbeat sets the origin (fail safe) and an
+			// unknown permission prompt is denied, never allowed.
 			_ = hookInPaneChain(t, home, []paneProc{own}, "", paneHook3617("Stop", p3617Own, `,"stop_hook_active":false`))
 			if session.InboxHasPending(p3617Instance) {
 				t.Fatal("the owner's Stop must deliver the records that waited")
@@ -271,8 +272,8 @@ func TestIssue3617_MissingEvidenceIsUnknown(t *testing.T) {
 			}
 			o.payload = paneHook3617("UserPromptSubmit", p3617Cleared, heartbeat3617)
 			_ = hookInPane(t, home, o)
-			if got := session.LoadTurnOrigin(p3617Instance); got != "" {
-				t.Fatalf("an unknown hook set the turn origin to %q", got)
+			if got := session.LoadTurnOrigin(p3617Instance); got != session.TurnOriginHeartbeat {
+				t.Fatalf("an unknown heartbeat must set the unattended origin, got %q", got)
 			}
 			o.payload = paneHook3617("PermissionRequest", p3617Cleared, `,"tool_name":"Bash","tool_input":{"command":"ls"}`)
 			if out := hookInPane(t, home, o); strings.Contains(out, `"permissionDecision":"allow"`) {

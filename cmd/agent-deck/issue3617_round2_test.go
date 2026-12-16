@@ -73,12 +73,13 @@ func TestIssue3617_ChildWithoutRecordDoesNotDrain(t *testing.T) {
 	}
 }
 
-// Round 2, claude F2 (any firer), under the round-3 rule: a hook reached
-// through a process the pane's Claude started as a Bash tool call (or as an
-// MCP server), not as a hook, was not fired by that Claude: something it
-// started ran the hook command. It never consumes, even with the parent's
-// own id. (A hook command routed through a launcher is covered by
-// TestIssue3617_OwnHookThroughAnyLauncherDrains.)
+// Round 2, claude F2 (any firer), under the round-4 rule: a hook reached
+// through a process the pane's Claude started as a Bash tool call, not as a
+// hook, was not fired by that Claude: something it started ran the hook
+// command. It never consumes, even with the parent's own id. (A hook
+// command routed through a launcher is covered by
+// TestIssue3617_OwnHookThroughAnyLauncherDrains.) The MCP-server case is a
+// pinned residual since round 4: TestIssue3617_ResidualMCPServerDescendant.
 func TestIssue3617_NonHookDescendantNeverConsumes(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -90,10 +91,10 @@ func TestIssue3617_NonHookDescendantNeverConsumes(t *testing.T) {
 			{comm: "node", noRecord: true},
 			{comm: "sh", noRecord: true},
 		}},
-		{"mcp server", []paneProc{
-			{entrypoint: "cli", sessionID: p3617Own},
-			{comm: "bun", noRecord: true, spawn: "mcp"},
-			{comm: "sh", noRecord: true},
+		{"node under a bash tool, own CLAUDE_PID only", []paneProc{
+			{entrypoint: "cli", sessionID: p3617Own, oldAgent: true},
+			{comm: "bash", noRecord: true, spawn: "bash"},
+			{comm: "node", noRecord: true},
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
