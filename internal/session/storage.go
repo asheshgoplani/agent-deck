@@ -1303,10 +1303,7 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 	antigravityDetectedAt := inst.AntigravityDetectedAt
 	antigravityCleared := inst.antigravitySessionCleared
 	antigravityForkParent := inst.antigravityForkParentID
-	var antigravitySpawnKnown map[string]bool
-	if len(inst.antigravitySpawnKnownIDs) <= antigravitySpawnKnownMax {
-		antigravitySpawnKnown = inst.antigravitySpawnKnownIDs
-	}
+	antigravitySpawnKnown := inst.antigravitySpawnKnownIDs
 	inst.mu.RUnlock()
 	// Devin's captured conversation id rides the same extras zone; a save that
 	// never observed the binding omits the key and MergeToolDataExtras keeps it.

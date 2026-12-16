@@ -143,6 +143,10 @@ func (i *Instance) clearSessionBindingForFreshStart() error {
 			_ = tmuxSess.UnsetEnvironment("ANTIGRAVITY_SESSION_ID")
 		}
 		if hadBinding {
+			// #3622: until this restart's spawn writes its snapshot, a
+			// process that loads the now-unbound row must not scan-bind
+			// the previous run's conversation.
+			i.dropAntigravityHookForRun(true)
 			i.persistAntigravitySessionBinding("", time.Time{})
 		}
 	}

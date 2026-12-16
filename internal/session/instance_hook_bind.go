@@ -237,7 +237,7 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	case i.Tool == "antigravity":
 		// #3622: the pane's own conversation; verified and bound by the next
 		// Antigravity sync, outside i.mu.
-		i.noteAntigravityHookConversationLocked(sessionID, status.UpdatedAt)
+		i.noteAntigravityHookConversationLocked(sessionID, status.Cwd, status.UpdatedAt)
 	case i.Tool == "hermes":
 		i.bindHermesSessionFromHook(sessionID, hookSource, status.Event, status.Platform, status.Cwd, status.UpdatedAt)
 	case i.Tool == "kimi":
@@ -1169,7 +1169,7 @@ func (i *Instance) applyHookSessionIDLocked() {
 	case i.Tool == "antigravity":
 		// #3622: checked and bound by UpdateAntigravitySession outside i.mu.
 		if !isTerminalHookEvent(i.hookEvent) {
-			i.noteAntigravityHookConversationLocked(i.hookSessionID, i.hookLastUpdate)
+			i.noteAntigravityHookConversationLocked(i.hookSessionID, "", i.hookLastUpdate)
 		}
 	}
 }

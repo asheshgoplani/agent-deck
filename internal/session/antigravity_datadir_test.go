@@ -162,10 +162,12 @@ data_dir = "~/.gemini2/antigravity-cli"
 	// Both sessions share workDir, but point at distinct data_dirs: neither
 	// should treat the other as an ambiguous sibling, and each must bind its
 	// own account's conversation.
+	sessA.antigravitySpawnKnownIDs = map[string]bool{} // spawned by this process (#3622)
 	gotA := sessA.WaitForAntigravitySession(AntigravityConfirmWait)
 	if gotA != "conv-account-a" {
 		t.Fatalf("sessA bound %q, want %q", gotA, "conv-account-a")
 	}
+	sessB.antigravitySpawnKnownIDs = map[string]bool{} // spawned by this process (#3622)
 	gotB := sessB.WaitForAntigravitySession(AntigravityConfirmWait)
 	if gotB != "conv-account-b" {
 		t.Fatalf("sessB bound %q, want %q", gotB, "conv-account-b")
@@ -302,10 +304,12 @@ data_dir = "~/.gemini2/antigravity-cli"
 	b := saveAntigravityProfileSession(t, storageB, "agy-profile-b", workDir, "")
 
 	statedb.SetGlobal(storageA.GetDB())
+	a.antigravitySpawnKnownIDs = map[string]bool{} // spawned by this process (#3622)
 	if got := a.WaitForAntigravitySession(AntigravityConfirmWait); got != "conv-prof-a" {
 		t.Fatalf("profile-a bound %q, want %q", got, "conv-prof-a")
 	}
 	statedb.SetGlobal(storageB.GetDB())
+	b.antigravitySpawnKnownIDs = map[string]bool{} // spawned by this process (#3622)
 	if got := b.WaitForAntigravitySession(AntigravityConfirmWait); got != "conv-prof-b" {
 		t.Fatalf("profile-b bound %q, want %q", got, "conv-prof-b")
 	}
@@ -479,6 +483,7 @@ data_dir = "~/agy-global"
 			t.Errorf("%s: fork snapshot did not read the launch directory", child.Title)
 		}
 	}
+	inst.antigravitySpawnKnownIDs = map[string]bool{} // spawned by this process (#3622)
 	if got := inst.WaitForAntigravitySession(AntigravityConfirmWait); got != "conv-inherited" {
 		t.Fatalf("bound %q, want conv-inherited", got)
 	}

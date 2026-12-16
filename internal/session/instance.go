@@ -354,7 +354,8 @@ type Instance struct {
 	// of them (#3622). Nil means no snapshot. Persisted in tool_data.
 	antigravitySpawnKnownIDs map[string]bool
 	// antigravityHookID is a conversation ID a lifecycle hook from this pane
-	// reported that is not bound yet (#3622).
+	// reported while the session was unbound; it fills the empty binding once
+	// it is proven new to this run (#3622).
 	antigravityHookID string
 	// antigravitySyncMu serializes discovery and its tmux/SQLite writes, so a
 	// slower scan cannot publish an older binding after a newer one.

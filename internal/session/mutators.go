@@ -416,6 +416,10 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 			inst.antigravitySessionCleared = false
 		}
 		inst.persistAntigravitySessionBinding(normalized, inst.AntigravityDetectedAt)
+		// #3622: an explicit set or clear is the user's choice. A pending
+		// hook ID is dropped, and after a clear nothing is bound again by a
+		// scan or the pane's next hook before a restart.
+		inst.dropAntigravityHookForRun(normalized == "")
 		postCommit = makeSessionEnvPostCommit(inst, "ANTIGRAVITY_SESSION_ID", normalized)
 
 	case FieldOpenCodeSessionID:

@@ -170,24 +170,22 @@ func antigravityMetadataUpdatedAfter(t *testing.T, raw []byte, id string, after 
 	return parseAntigravityTimestamp(entry.Summary.UpdatedAt).After(after)
 }
 
-// The hook payload carries the pane's own conversation id. It must replace a
-// binding the disk scan made, so a session already bound to the wrong
-// conversation recovers and restart resumes the right one.
-func TestIssue3622_HookConversationIDReplacesScanBinding(t *testing.T) {
+// The hook payload carries the pane's own conversation id. It fills the
+// empty binding of an unbound session with a conversation new to this run,
+// so restart resumes the right one without waiting for a disk scan.
+func TestIssue3622_HookConversationIDFillsEmptyBinding(t *testing.T) {
 	_, workDir, dataDir := issue3622Setup(t)
+	inst := NewInstanceWithGroupAndTool("agy-3622-hook", workDir, "default", "antigravity")
+	inst.Command = "agy"
+	inst.captureAntigravitySpawnSnapshot()
+	inst.AntigravityStartedAt = time.Now().Add(-10 * time.Second).UnixMilli()
 	writeAntigravityMetadata(t, dataDir, map[string]any{
-		"conv-alpha": antigravityTestConversationEntry("conv-alpha", workDir, time.Now().Add(-7*time.Second), false),
+		"conv-alpha": antigravityTestConversationEntry("conv-alpha", workDir, time.Now().Add(time.Hour), false),
 		"conv-bravo": antigravityTestConversationEntry("conv-bravo", workDir, time.Now(), false),
 	})
 	if err := os.WriteFile(filepath.Join(dataDir, "conversations", "conv-bravo.db"), []byte("bravo"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	inst := NewInstanceWithGroupAndTool("agy-3622-hook", workDir, "default", "antigravity")
-	inst.Command = "agy"
-	inst.AntigravityStartedAt = time.Now().Add(-10 * time.Second).UnixMilli()
-	inst.AntigravitySessionID = "conv-alpha" // wrong binding from the old scan
-	inst.AntigravityDetectedAt = time.Now()
 
 	inst.UpdateHookStatus(&HookStatus{
 		Status:    "running",
@@ -207,7 +205,7 @@ func TestIssue3622_HookConversationIDReplacesScanBinding(t *testing.T) {
 
 // Hook stdin is untrusted input. Only a well-formed ID, from a hook dated
 // after the current spawn, naming a conversation that exists in this
-// session's data dir and that no other session owns, may change the binding.
+// session's data dir and that no other session owns, may fill the binding.
 func TestIssue3622_HookBindingGuards(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -240,9 +238,11 @@ func TestIssue3622_HookBindingGuards(t *testing.T) {
 			inst := NewInstanceWithGroupAndTool("agy-3622-guard", workDir, "default", "antigravity")
 			inst.Command = "agy"
 			inst.AntigravityStartedAt = started.UnixMilli()
-			inst.AntigravitySessionID = "conv-alpha"
-			inst.AntigravityDetectedAt = time.Now()
+			inst.antigravitySpawnKnownIDs = map[string]bool{"conv-alpha": true}
 			inst.antigravityForkParentID = tc.forkFrom
+			if tc.forkFrom != "" {
+				inst.antigravityForkKnownIDs = map[string]bool{"conv-alpha": true}
+			}
 			all := []*Instance{inst}
 			if tc.owner {
 				other := NewInstanceWithGroupAndTool("agy-3622-owner", workDir, "default", "antigravity")
@@ -261,8 +261,8 @@ func TestIssue3622_HookBindingGuards(t *testing.T) {
 			}
 			inst.UpdateHookStatus(&HookStatus{Status: "running", Event: tc.event, SessionID: tc.hookID, UpdatedAt: at})
 			inst.SyncAntigravitySessionID()
-			if got := inst.AntigravitySessionID; got != "conv-alpha" {
-				t.Fatalf("binding = %q, want it unchanged (conv-alpha)", got)
+			if got := inst.AntigravitySessionID; got != "" {
+				t.Fatalf("binding = %q, want it to stay unbound", got)
 			}
 		})
 	}

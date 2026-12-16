@@ -485,6 +485,7 @@ func TestAntigravityWorkspaceCandidateAmbiguousWithUnboundSibling(t *testing.T) 
 		t.Fatalf("save: %v", err)
 	}
 
+	a.antigravitySpawnKnownIDs = map[string]bool{} // spawned by this process (#3622)
 	if got := a.SyncAntigravitySessionID(); got != "" {
 		t.Fatalf("first scan bound %q", got)
 	}
@@ -504,6 +505,7 @@ func TestAntigravityWorkspaceCandidateAmbiguousWithUnboundSibling(t *testing.T) 
 	if err := loneStorage.SaveWithGroups([]*Instance{lone}, NewGroupTreeWithGroups([]*Instance{lone}, nil)); err != nil {
 		t.Fatalf("save lone: %v", err)
 	}
+	lone.antigravitySpawnKnownIDs = map[string]bool{} // spawned by this process (#3622)
 	if got := lone.WaitForAntigravitySession(AntigravityConfirmWait); got != "conv-shared" {
 		t.Fatalf("lone session bound %q, want conv-shared", got)
 	}
@@ -535,6 +537,7 @@ func TestAntigravityStoppedSiblingDoesNotBlockBinding(t *testing.T) {
 	if err := storage.SaveWithGroups([]*Instance{live, stopped}, NewGroupTreeWithGroups([]*Instance{live, stopped}, nil)); err != nil {
 		t.Fatalf("save: %v", err)
 	}
+	live.antigravitySpawnKnownIDs = map[string]bool{} // spawned by this process (#3622)
 	if got := live.WaitForAntigravitySession(AntigravityConfirmWait); got != "conv-shared" {
 		t.Fatalf("live session bound %q, want conv-shared", got)
 	}
@@ -684,6 +687,7 @@ func TestAntigravityWaitForSessionAllowsSecondSighting(t *testing.T) {
 	inst := NewInstance("agy-wait", workDir)
 	inst.Tool, inst.Command = "antigravity", "agy"
 	inst.AntigravityStartedAt = time.Now().Add(-time.Minute).UnixMilli()
+	inst.antigravitySpawnKnownIDs = map[string]bool{} // spawned by this process (#3622)
 	if got := inst.WaitForAntigravitySession(AntigravityConfirmWait); got != "conv-new" {
 		t.Fatalf("WaitForAntigravitySession() = %q, want conv-new", got)
 	}
