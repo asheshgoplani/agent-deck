@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -1095,8 +1096,9 @@ var testHookMarkSeenUnlocked func()
 // again (retry) against them, up to retries times; when a pane-side or
 // lifecycle input did (a busy sample, a new pane, another mark write, a
 // confirmed stop) or the tmux session object changed, the visit is dropped.
-// A retry never waits on tmux I/O: it is dropped when the revision has
-// already moved or the tmux session's lock is held (a pane respawn). The
+// A retry never waits on tmux I/O: it is dropped when Instance.mu is held
+// (Kill runs its tmux command under it), the revision has already moved or
+// the tmux session's lock is held (a pane respawn). The
 // visit time is published only with an accepted mark, so a rejected one
 // moves nothing a later comparison reads. Reports whether the mark was
 // written.
@@ -1104,7 +1106,17 @@ func (i *Instance) markSeen(at time.Time, exact bool, retries int, allow func(re
 	var ts0 *tmux.Session
 	var pane0 uint64
 	for n := 0; n <= retries; n++ {
-		i.mu.Lock()
+		if n == 0 {
+			i.mu.Lock()
+		} else if !i.mu.TryLock() {
+			// A retry never waits on Instance.mu either: Kill holds it
+			// across its tmux command.
+			sessionLog.Info("local_visit_retry_dropped",
+				slog.String("instance_id", logging.SanitizeValue(i.ID)),
+				slog.String("reason", "instance_lock_held"),
+				slog.Int("attempt", n))
+			return false
+		}
 		ts := i.tmuxSession
 		if ts == nil || (n > 0 && ts != ts0) || !allow(n > 0) {
 			i.mu.Unlock()
