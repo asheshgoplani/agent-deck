@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -446,10 +447,44 @@ func TestResolveOpenCodeService(t *testing.T) {
 		t.Fatal("password from a registration for a different URL must not be used")
 	}
 
+	// The service reports the address it is bound to. That address is what
+	// the registration holds too, but a wildcard is dialed over loopback.
+	local := map[string]string{
+		"http://0.0.0.0:4096":   "http://127.0.0.1:4096",
+		"http://:::4096":        "http://[::1]:4096", // OpenCode prints IPv6 unbracketed
+		"http://[::]:4096":      "http://[::1]:4096",
+		"http://::1:4096":       "http://[::1]:4096",
+		"http://localhost:4096": "http://localhost:4096",
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatalf("interface addresses: %v", err)
+	}
+	for _, addr := range addrs {
+		if ipNet, ok := addr.(*net.IPNet); ok && ipNet.IP.To4() != nil {
+			own := "http://" + net.JoinHostPort(ipNet.IP.String(), "4096")
+			local[own] = own
+		}
+	}
+	for reported, want := range local {
+		stub(reported)
+		writeRegistration(reported)
+		svc, err := inst.resolveOpenCodeService()
+		if err != nil {
+			t.Errorf("resolve %s: %v", reported, err)
+			continue
+		}
+		if svc.URL != want || svc.Password != sharedTestPassword {
+			t.Errorf("resolve %s = {URL:%q, password set:%v}, want URL %q with password", reported, svc.URL, svc.Password != "", want)
+		}
+	}
+
 	// The password is only ever sent to this machine.
-	stub("http://example.com:49374")
-	if _, err := inst.resolveOpenCodeService(); err == nil {
-		t.Fatal("a non-loopback service URL must be refused")
+	for _, remote := range []string{"http://example.com:49374", "http://192.0.2.1:4096", "http://2001:db8::1:4096"} {
+		stub(remote)
+		if _, err := inst.resolveOpenCodeService(); err == nil {
+			t.Errorf("service URL on another machine must be refused: %s", remote)
+		}
 	}
 	stub("no service running")
 	if _, err := inst.resolveOpenCodeService(); err == nil {

@@ -585,7 +585,7 @@ func busyStatus(busy map[string]bool) string {
 }
 
 // authorize adds the 2.x service's basic auth. The service URL is checked to
-// be loopback before a password is ever attached (resolveOpenCodeService).
+// be on this machine before a password is ever attached (resolveOpenCodeService).
 func (src openCodeEventSource) authorize(req *http.Request) {
 	if src.password != "" {
 		req.SetBasicAuth("opencode", src.password)

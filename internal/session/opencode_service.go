@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -49,7 +50,7 @@ func (i *Instance) OpenCodeSSETarget() (SSETarget, bool) {
 // background service listens (`opencode service status` prints the URL) and
 // reads the service password from the registration file the service writes
 // for its own clients. The password is used only when that file describes the
-// same URL, and only for a loopback URL.
+// same URL, and only for an address of this machine.
 func (i *Instance) resolveOpenCodeService() (openCodeService, error) {
 	binary, ok := i.openCodeLaunchBinary()
 	if !ok {
@@ -63,27 +64,78 @@ func resolveOpenCodeServiceForBinary(binary string) (openCodeService, error) {
 	if err != nil {
 		return openCodeService{}, err
 	}
-	serviceURL, err := parseOpenCodeServiceURL(string(out))
+	reported, dialURL, err := parseOpenCodeServiceURL(string(out))
 	if err != nil {
 		return openCodeService{}, err
 	}
-	return openCodeService{URL: serviceURL, Password: openCodeServicePassword(serviceURL)}, nil
+	// The registration holds the URL as reported, not the one we dial.
+	return openCodeService{URL: dialURL, Password: openCodeServicePassword(reported)}, nil
 }
 
 // parseOpenCodeServiceURL takes the first line of `opencode service status`
-// and accepts it only as an http(s) URL on this machine.
-func parseOpenCodeServiceURL(out string) (string, error) {
+// and accepts it only as an http(s) URL on this machine. It returns the URL as
+// reported and the URL to connect to. They differ when the service reports the
+// address it is bound to: a wildcard (0.0.0.0, ::) is dialed over loopback, and
+// OpenCode prints IPv6 hosts without brackets.
+func parseOpenCodeServiceURL(out string) (reported, dialURL string, err error) {
 	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
-	line = strings.TrimRight(strings.TrimSpace(line), "/")
-	u, err := url.Parse(line)
+	reported = strings.TrimRight(strings.TrimSpace(line), "/")
+	u, err := url.Parse(bracketIPv6Host(reported))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("opencode service status: not a service URL: %q", line)
+		return "", "", fmt.Errorf("opencode service status: not a service URL: %q", reported)
 	}
-	host := u.Hostname()
-	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return "", fmt.Errorf("opencode service status: refusing non-loopback service %q", host)
+	host, ok := localDialHost(u.Hostname())
+	if !ok {
+		return "", "", fmt.Errorf("opencode service status: refusing service on another machine %q", u.Hostname())
 	}
-	return line, nil
+	if port := u.Port(); port != "" {
+		u.Host = net.JoinHostPort(host, port)
+	}
+	return reported, u.String(), nil
+}
+
+// bracketIPv6Host rewrites http://:::4096 to http://[::]:4096, which url.Parse
+// needs. Any other input is returned unchanged.
+func bracketIPv6Host(raw string) string {
+	scheme, hostPort, ok := strings.Cut(raw, "://")
+	colon := strings.LastIndex(hostPort, ":")
+	if !ok || colon < 0 {
+		return raw
+	}
+	host, port := hostPort[:colon], hostPort[colon+1:]
+	if !strings.Contains(host, ":") || net.ParseIP(host) == nil {
+		return raw
+	}
+	return scheme + "://" + net.JoinHostPort(host, port)
+}
+
+// localDialHost returns the host to connect to for a service bound to host,
+// or false when host is not an address of this machine. Names other than
+// localhost are refused: what they resolve to can change between this check
+// and the connection that carries the password.
+func localDialHost(host string) (string, bool) {
+	if host == "localhost" {
+		return host, true
+	}
+	ip := net.ParseIP(host)
+	switch {
+	case ip == nil:
+		return "", false
+	case ip.Equal(net.IPv4zero):
+		return "127.0.0.1", true
+	case ip.Equal(net.IPv6unspecified):
+		return "::1", true
+	case ip.IsLoopback():
+		return host, true
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return "", false
+	}
+	return host, slices.ContainsFunc(addrs, func(addr net.Addr) bool {
+		ipNet, ok := addr.(*net.IPNet)
+		return ok && ipNet.IP.Equal(ip)
+	})
 }
 
 // openCodeServicePassword reads $XDG_STATE_HOME/opencode/service.json
