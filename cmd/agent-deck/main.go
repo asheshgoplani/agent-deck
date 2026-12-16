@@ -4386,6 +4386,10 @@ func handleStatus(profile string, args []string) {
 
 		// BackgroundWork: see buildListJSONRows (issue #2473).
 		BackgroundWork *tmux.BackgroundWork `json:"background_work,omitempty"`
+		// InboxDeferred is inbox_deferred_<reason> while the session's last
+		// Claude turn edge could not be proven its own (issue #3617); the
+		// cure is to restart it through Agent Deck.
+		InboxDeferred string `json:"inbox_deferred,omitempty"`
 	}
 	type statusJSON struct {
 		Waiting  int                 `json:"waiting"`
@@ -4420,6 +4424,9 @@ func handleStatus(profile string, args []string) {
 				SubstateDetail: inst.SubstateDetail(),
 				BackgroundWork: inst.BackgroundWorkJSON(),
 				Path:           inst.ProjectPath,
+			}
+			if d, ok := session.LoadInboxDeferred(inst.ID); ok {
+				sj.InboxDeferred = d.Code()
 			}
 			if modelInfo := inst.LaunchModelInfo(); modelInfo.ModelID != "" {
 				sj.ModelID = modelInfo.ModelID
@@ -4476,6 +4483,9 @@ func handleStatus(profile string, args []string) {
 					if exitCode := inst.ExitCode(); exitCode != nil {
 						suffix = fmt.Sprintf("  [%s: %d]", lbl, *exitCode)
 					}
+				}
+				if d, ok := session.LoadInboxDeferred(inst.ID); ok {
+					suffix += "  [" + d.Code() + ": " + session.InboxDeferredCure + "]"
 				}
 				fmt.Printf("  %s %-16s %-10s %-22s %s%s\n", symbol, inst.Title, inst.Tool, truncate(modelStatusDisplay(inst), 22), path, suffix)
 			}

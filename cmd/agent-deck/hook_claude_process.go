@@ -41,25 +41,38 @@ import (
 // And the instance's own agent is identified by what agent-deck launched for
 // it: the ownership receipt (#1873) written at spawn names the pane's initial
 // process (the leader) and its attributed descendants by pid AND start
-// identity, so a reused pid never matches.
+// identity, so a reused pid never matches. A process that is, right now, the
+// leader's DIRECT child but no member yet (a Claude restarted by hand in the
+// pane's shell after the spawn window) is recorded in the receipt by
+// session.RefreshLaunchReceiptPaneChild and then verified the same way.
 //
 // The verdict:
 //
 //   - FOREIGN: two or more agent processes on the path. The hook was fired
 //     inside another agent (a `claude -p`, an interactive Claude, a Codex
 //     started from the session's Claude). It is dropped whole.
-//   - OWNER: exactly one agent on the path, it is the hook's firer, and it is
-//     the launch receipt's leader or an attributed member, verified live by
-//     pid and start identity, with the leader on the path. Only an owner hook
-//     consumes the inbox and the ledger, or changes the turn origin.
-//   - UNKNOWN: anything else (no CLAUDE_PID, no receipt, a receipt that does
-//     not verify, an environment that cannot be read, a record without
-//     procStart, no /proc). The hook consumes nothing and changes no turn
-//     origin; the records stay queued for the owner's next proven hook.
+//   - OWNER: exactly one agent on the path, it is the hook's firer (named by
+//     the hook's CLAUDE_PID; for a Claude that sets none, the one agent,
+//     marked by its live record), it spawned the hook command as a hook, and
+//     it is the launch receipt's leader or a member, verified live by pid and
+//     start identity, with the leader on the path. Only an owner hook
+//     consumes the inbox and the ledger.
+//   - UNKNOWN: anything else (no marker, no receipt, a receipt that does not
+//     verify, an environment that cannot be read, a record without
+//     procStart, no /proc). The hook consumes nothing; the handler records
+//     the deferral (session.RecordInboxDeferred), so the wait is visible and
+//     the records are never swept. It may set an unattended turn origin and
+//     clears only one its own session id set.
 //
 // A CLAUDE_PID that leaked into the pane from outside it (a tmux server
 // started from a Claude's shell passes its environment to every pane) is the
-// value the pane's root process itself was started with; it is ignored.
+// value the pane's root process itself was started with; it is ignored. A
+// CLAUDE_PROJECT_DIR the pane root was started with is inherited the same
+// way: a process carrying that value proves nothing about its spawn.
+//
+// Residual (docs/claude-status-hooks.md): an agent that marks nothing,
+// started from the owner's hook command (or a hook-handler run by an older
+// Claude's MCP server), inherits the hook pair and is taken for the owner.
 
 // maxProcWalkHops bounds the whole walk (hook to the pane root or init).
 const maxProcWalkHops = 32
@@ -114,9 +127,13 @@ type procHop struct {
 	// claudePID is the CLAUDE_PID in that environment (0: none): the agent
 	// the process runs inside.
 	claudePID int
-	// hookCtx: that environment carries CLAUDE_PROJECT_DIR, which Claude
-	// sets for the commands it runs as hooks (and for MCP servers), never
-	// for a Bash tool call.
+	// projectDir/hasPD: the CLAUDE_PROJECT_DIR in that environment, which
+	// Claude sets for the commands it runs as hooks (and for MCP servers),
+	// never for a Bash tool call.
+	projectDir string
+	hasPD      bool
+	// hookCtx: hasPD with a value that did not leak in from outside the
+	// pane (see inspectHookAgents).
 	hookCtx bool
 	rec     claudeSessionRecord
 	state   recordState
@@ -163,15 +180,16 @@ type hookSpawnEnv struct {
 	// claudePID: the hook's CLAUDE_PID, the Claude that ran the hook
 	// command (or the agent a non-hook process runs inside).
 	claudePID string
-	// hookCtx: the hook's environment carries CLAUDE_PROJECT_DIR.
-	hookCtx bool
+	// projectDir/hasPD: the hook's CLAUDE_PROJECT_DIR.
+	projectDir string
+	hasPD      bool
 }
 
 // inspectClaudeHookProcess walks up from this hook's parent process.
 var inspectClaudeHookProcess = func() claudeHookProcess {
-	_, hookCtx := os.LookupEnv("CLAUDE_PROJECT_DIR")
+	pd, hasPD := os.LookupEnv("CLAUDE_PROJECT_DIR")
 	return inspectHookAgents(os.Getppid(), os.Getenv("AGENTDECK_INSTANCE_ID"),
-		hookSpawnEnv{claudePID: os.Getenv("CLAUDE_PID"), hookCtx: hookCtx})
+		hookSpawnEnv{claudePID: os.Getenv("CLAUDE_PID"), projectDir: pd, hasPD: hasPD})
 }
 
 // inspectClaudeProcessFrom walks up from pid for the background-worker
@@ -260,6 +278,9 @@ var launchReceiptFn = session.LaunchReceiptForHook
 // launchProberFn is the start-identity source the receipt was written with.
 var launchProberFn = procowner.NewProber
 
+// refreshLaunchMemberFn is a seam over session.RefreshLaunchReceiptPaneChild.
+var refreshLaunchMemberFn = session.RefreshLaunchReceiptPaneChild
+
 // inspectHookAgents walks from pid (the hook's parent) up to the pane root
 // and decides. instanceID "" decides nothing (the bg record only).
 func inspectHookAgents(pid int, instanceID string, hook hookSpawnEnv) claudeHookProcess {
@@ -292,7 +313,7 @@ func inspectHookAgents(pid int, instanceID string, hook hookSpawnEnv) claudeHook
 			if v, ok := envValue(env, "CLAUDE_PID"); ok {
 				h.claudePID = parsePID(v)
 			}
-			_, h.hookCtx = envValue(env, "CLAUDE_PROJECT_DIR")
+			h.projectDir, h.hasPD = envValue(env, "CLAUDE_PROJECT_DIR")
 		}
 		hopDirs := dirs
 		if v, ok := envValue(env, "CLAUDE_CONFIG_DIR"); envOK && ok && strings.TrimSpace(v) != "" {
@@ -325,11 +346,22 @@ func inspectHookAgents(pid int, instanceID string, hook hookSpawnEnv) claudeHook
 	}
 
 	// A CLAUDE_PID the pane root itself was started with came from outside
-	// the pane (the tmux server's environment): it names no agent here.
+	// the pane (the tmux server's environment): it names no agent here. The
+	// same holds for a CLAUDE_PROJECT_DIR the pane root was started with:
+	// a process carrying that inherited value proves nothing either way
+	// about how it was spawned, so only a value Claude set itself (any
+	// other value) counts as hook context.
 	leaked := 0
+	leakedPD, pdLeaked := "", false
 	if reachedLeader {
-		leaked = chain[len(chain)-1].claudePID
+		root := chain[len(chain)-1]
+		leaked = root.claudePID
+		leakedPD, pdLeaked = root.projectDir, root.hasPD
 	}
+	for i := range chain {
+		chain[i].hookCtx = chain[i].hasPD && !(pdLeaked && chain[i].projectDir == leakedPD)
+	}
+	hookCtx := hook.hasPD && !(pdLeaked && hook.projectDir == leakedPD)
 	index := map[int]int{}
 	for i, h := range chain {
 		index[h.pid] = i
@@ -378,14 +410,34 @@ func inspectHookAgents(pid int, instanceID string, hook hookSpawnEnv) claudeHook
 		p.Firer = firer
 	}
 
+	// The agent the hook is credited to: the one its CLAUDE_PID names, or,
+	// for a Claude too old to set CLAUDE_PID (none on the hook nor on any
+	// process below the agent), the ONE agent on the path when that agent
+	// is marked by its own live record.
+	agentIdx, viaRecord := -1, false
+	switch {
+	case firer != 0 && firerOnPath:
+		agentIdx = firerIdx
+	case firer == 0 && p.Agents == 1:
+		for i, a := range agent {
+			if a && chain[i].state == recordLive && noClaudePIDBelow(chain, i, leaked) {
+				agentIdx, viaRecord = i, true
+			}
+		}
+	}
+	wantPID := 0
+	if agentIdx >= 0 && !viaRecord {
+		wantPID = chain[agentIdx].pid
+	}
+
 	switch {
 	case p.Agents >= 2:
 		p.Verdict, p.Reason = verdictForeign, "nested_agent"
 	case len(chain) == 0:
 		p.Reason = "no_process_evidence"
-	case firer == 0:
+	case agentIdx < 0 && firer == 0:
 		p.Reason = "no_agent_marker"
-	case !firerOnPath:
+	case agentIdx < 0:
 		p.Reason = "agent_marker_off_path"
 	case receipt == nil:
 		p.Reason = "no_launch_receipt"
@@ -395,35 +447,72 @@ func inspectHookAgents(pid int, instanceID string, hook hookSpawnEnv) claudeHook
 		p.Reason = "environment_unreadable"
 	case unverified:
 		p.Reason = "unverified_record_on_path"
-	case !spawnedAsHook(chain, firerIdx, hook):
+	case !spawnedAsHook(chain, agentIdx, hookCtx, firer, wantPID, leaked):
 		p.Reason = "not_spawned_as_hook"
-	case !launchedIdentity(receipt, chain[firerIdx].pid):
+	case !launchedAgent(instanceID, receipt, chain, agentIdx):
 		p.Reason = "not_the_launched_agent"
+	case viaRecord:
+		p.Verdict, p.Reason = verdictOwner, "launched_agent_record"
 	default:
 		p.Verdict, p.Reason = verdictOwner, "launched_agent"
 	}
 	return p
 }
 
-// spawnedAsHook reports whether the firer ran the hook's command AS A HOOK:
-// the process it spawned on the hook's path (or the hook itself) was started
-// with the firer's CLAUDE_PID and with CLAUDE_PROJECT_DIR, the pair Claude
-// gives a hook command. A Bash tool call gets CLAUDE_PID without
-// CLAUDE_PROJECT_DIR, an MCP server CLAUDE_PROJECT_DIR without CLAUDE_PID:
-// a hook reached through either was fired by something the firer started
-// (another agent, a script), not by the firer. When the firer itself was
-// started with CLAUDE_PROJECT_DIR (inherited from outside), the pair proves
-// nothing.
-func spawnedAsHook(chain []procHop, firerIdx int, hook hookSpawnEnv) bool {
-	f := chain[firerIdx]
-	if f.hookCtx {
+// noClaudePIDBelow reports that no process below chain[idx] (and so,
+// through inheritance, not the hook either) carries a CLAUDE_PID other than
+// the leaked one: the agent at idx is a Claude that sets none.
+func noClaudePIDBelow(chain []procHop, idx, leaked int) bool {
+	for i := 0; i < idx; i++ {
+		if chain[i].claudePID != 0 && chain[i].claudePID != leaked {
+			return false
+		}
+	}
+	return true
+}
+
+// launchedAgent reports whether chain[idx] is the receipt's leader or a
+// member, verified live. A process that is, right now, the DIRECT child of
+// the verified leader but not yet a member (a Claude restarted by hand in
+// the pane's shell after the spawn window) is first recorded in the receipt
+// by agent-deck's member refresh, and then verified by the same rule.
+func launchedAgent(instanceID string, receipt *procowner.Receipt, chain []procHop, idx int) bool {
+	pid := chain[idx].pid
+	if launchedIdentity(receipt, pid) {
+		return true
+	}
+	if idx != len(chain)-2 {
 		return false
 	}
-	if firerIdx == 0 {
-		return hook.hookCtx && parsePID(hook.claudePID) == f.pid
+	refreshed, err := refreshLaunchMemberFn(instanceID, pid)
+	return err == nil && refreshed != nil && launchedIdentity(refreshed, pid)
+}
+
+// spawnedAsHook reports whether the agent at idx ran the hook's command AS
+// A HOOK: the process it spawned on the hook's path (or the hook itself) was
+// started with CLAUDE_PROJECT_DIR and with wantPID as its CLAUDE_PID (the
+// agent's own pid; 0 for a Claude too old to set one), the pair Claude
+// gives a hook command. A Bash tool call gets CLAUDE_PID without
+// CLAUDE_PROJECT_DIR, an MCP server CLAUDE_PROJECT_DIR without CLAUDE_PID:
+// a hook reached through either was fired by something the agent started
+// (another agent, a script), not by the agent. When the agent itself was
+// started with a CLAUDE_PROJECT_DIR of its own (not the pane's inherited
+// one), the pair proves nothing. hookClaudePID is the hook's CLAUDE_PID with
+// a leaked value already removed; a hop carrying the leaked value carries
+// none of its own.
+func spawnedAsHook(chain []procHop, idx int, hookCtx bool, hookClaudePID, wantPID, leaked int) bool {
+	if chain[idx].hookCtx {
+		return false
 	}
-	child := chain[firerIdx-1]
-	return child.hookCtx && child.claudePID == f.pid
+	if idx == 0 {
+		return hookCtx && hookClaudePID == wantPID
+	}
+	child := chain[idx-1]
+	childPID := child.claudePID
+	if childPID == leaked {
+		childPID = 0
+	}
+	return child.hookCtx && childPID == wantPID
 }
 
 // launchedIdentity reports whether pid is, right now, the receipt's leader or

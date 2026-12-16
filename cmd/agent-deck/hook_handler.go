@@ -570,10 +570,13 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	stopBlocked := false
 	// Issue #3617: the one ownership decision (hook_claude_process.go). Only
 	// a hook proven to be the instance's launched agent may consume the inbox
-	// or the ledger, or change the turn origin (the permission-denial
-	// marker). An UNKNOWN hook (evidence missing or unreadable) consumes
-	// nothing and leaves the turn origin as it is: the records wait for the
-	// owner's next proven hook. Everything else it does runs as before.
+	// or the ledger. An UNKNOWN hook (evidence missing or unreadable)
+	// consumes nothing: the records wait, and the wait is visible (the
+	// instance's inbox-deferred marker: no TTL sweep, a wake line that names
+	// `agent-deck inbox drain`, inbox_deferred_<reason> in session show).
+	// The turn origin fails safe: an unknown hook may SET an unattended
+	// origin and may clear only an origin its own session id set; only the
+	// owner clears any. Everything else it does runs as before.
 	inboxOwner := true
 	edge := claudeTurnEdge(payload)
 	hookSID := strings.TrimSpace(payload.SessionID)
@@ -583,6 +586,13 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 		if !inboxOwner {
 			logForeignClaudeHookOnce(instanceID, hookSID, "reject", "inbox_deferred_"+proc.Reason, "", payload.HookEventName)
 		}
+		if edge == "prompt" || edge == "stop" {
+			if inboxOwner {
+				session.ClearInboxDeferred(instanceID)
+			} else if err := session.RecordInboxDeferred(instanceID, proc.Reason); err != nil {
+				hookHandlerLog.Warn("inbox_deferred_write_failed", slog.String("error", err.Error()))
+			}
+		}
 	} else if otherAgentShapedPayload(payload) && isPromptOrStopHookEvent(payload.HookEventName) && claudeInstanceFn(instanceID) {
 		// A Claude instance's own Claude never sends another agent's
 		// payload shape: a Codex (turn_id) or Cursor (conversation_id)
@@ -591,19 +601,17 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 		inboxOwner = false
 		logForeignClaudeHookOnce(instanceID, hookSID, "reject", "inbox_deferred_other_agent_payload", "", payload.HookEventName)
 	}
-	switch {
-	case !inboxOwner:
-		// Not proven the owner: the turn origin is left exactly as it is.
-	case edge == "prompt":
-		if err := session.RecordTurnOriginFor(instanceID, hookSID, rawString(payload.Prompt), true); err != nil {
+	switch edge {
+	case "prompt":
+		if err := session.RecordTurnOriginFor(instanceID, hookSID, rawString(payload.Prompt), inboxOwner); err != nil {
 			hookHandlerLog.Warn("turn_origin_write_failed", slog.String("error", err.Error()))
 		}
-	case edge == "start":
-		session.ClearTurnOriginOnSessionStart(instanceID, hookSID, true)
-	case edge == "stop":
+	case "start":
+		session.ClearTurnOriginOnSessionStart(instanceID, hookSID, inboxOwner)
+	case "stop":
 		defer func() {
 			if !stopBlocked {
-				session.EndTurnOrigin(instanceID, hookSID, true)
+				session.EndTurnOrigin(instanceID, hookSID, inboxOwner)
 			}
 		}()
 	}

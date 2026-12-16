@@ -76,12 +76,13 @@ func RecordTurnOrigin(instanceID, prompt string) error {
 // and a session id line.
 const maxTurnOriginBytes = 1024
 
-// Issue #3617 (review rework): the turn origin is a safety marker. While it
-// names an order or a heartbeat, a permission prompt is denied instead of
-// taking the DSP allow path. A hook the handler cannot prove to be the
-// session's own Claude (owner=false: no process evidence and not the bound
-// conversation) may therefore SET it but never wipe one another conversation
-// set. The file keeps the session id of the prompt that set it, so:
+// Issue #3617: the turn origin is a safety marker. While it names an order
+// or a heartbeat, a permission prompt is denied instead of taking the DSP
+// allow path, and `agent-deck orders add` refuses. A hook the handler cannot
+// prove to be the session's own Claude (owner=false: the ownership verdict
+// is "unknown") may therefore SET it, failing safe, but never wipe one
+// another conversation set. The file keeps the session id of the prompt
+// that set it, so:
 //
 //   - an unattended prompt always records (origin, session id);
 //   - an attended prompt or a Stop clears it when the hook is the owner, or
