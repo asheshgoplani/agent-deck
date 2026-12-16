@@ -2446,6 +2446,14 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err, message))
 	}
 	i.persistLaunchDecision() // before any message wait (sister path to Start())
+	// A prompt agy took on its command line never passes the send path, which
+	// records what it submits: record it here, so the pane reader can tell
+	// the echoed prompt from the reply (#3621 review B1).
+	if message != "" && promptEmbeddedInCommand && IsAntigravityCompatible(i.Tool) {
+		if err := i.tmuxSession.RecordSubmittedPrompt(message); err != nil {
+			sessionLog.Warn("record_submitted_prompt_failed", slog.String("error", err.Error()))
+		}
+	}
 
 	// One generation for this spawn, shared by the ownership claim and the
 	// fast-death watcher (sister path to Start()).

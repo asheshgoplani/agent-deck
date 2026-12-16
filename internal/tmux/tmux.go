@@ -770,6 +770,12 @@ type Session struct {
 	// transport. Set per tool by the session layer via SetFramePastes.
 	framePastes bool
 
+	// recordSubmits makes every SendKeysAndEnter-family submit record a
+	// digest of its text as the session's submitted-prompt record
+	// (submitted_prompt.go). Set per tool by the session layer via
+	// SetRecordSubmits.
+	recordSubmits bool
+
 	// Custom patterns for generic tool support
 	customToolName       string
 	customBusyPatterns   []string

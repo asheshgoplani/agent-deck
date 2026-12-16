@@ -1,0 +1,261 @@
+package session
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Review of PR #3629 (agy done records, session output, substate). The panes
+// are synthesized agy 1.5.x frames, as in issue3621_antigravity_agy_test.go.
+// Every prompt reaches the child through the real send path
+// (issue3629Deliver), as `session send` and `launch -m` deliver it.
+
+// agyComposer is the live, empty, ready composer.
+const agyComposer = agyRule + "> \n" + agyRule + "  ? for shortcuts            accept-edits · Gemini Pro\n"
+
+// issue3629Deliver submits prompt to inst's pane through the real send path,
+// with the tool's tmux settings applied.
+func issue3629Deliver(t *testing.T, inst *Instance, prompt string) {
+	t.Helper()
+	inst.loadCustomPatternsFromConfig()
+	if err := inst.tmuxSession.SendKeysAndEnter(prompt); err != nil {
+		t.Fatalf("deliver prompt: %v", err)
+	}
+}
+
+// issue3629Emit runs one fresh Stop through the daemon's done scan for an agy
+// child showing pane, after prompt was delivered ("" delivers nothing), and
+// returns the parent's inbox.
+func issue3629Emit(t *testing.T, pane, prompt string) []TransitionNotificationEvent {
+	t.Helper()
+	issue3621FakeTmux(t, pane)
+	issue3629Seq++
+	profile := fmt.Sprintf("_test-3629-agy-%d", issue3629Seq)
+	d, byID, parentID, childID := issue3621Daemon(t, profile)
+	if prompt != "" {
+		issue3629Deliver(t, byID[childID], prompt)
+	}
+	d.emitDoneSignals(profile, byID, map[string]*HookStatus{childID: {Status: "waiting", Event: "Stop", UpdatedAt: time.Now()}})
+	d.notifier.Flush()
+	return readInboxLines(t, parentID)
+}
+
+var issue3629Seq int
+
+// B1: a sentinel the operator's prompt quotes never counts when the turn ends
+// with no reply text (an interrupt, an error, a tool-only turn), whichever
+// paragraph of the prompt carries it. This is the end-to-end forged record
+// both reviews reproduced.
+func TestIssue3629AgyPromptSentinelNoReplyNoRecord(t *testing.T) {
+	cases := []struct{ name, pane, prompt string }{
+		{
+			"last paragraph after a blank row",
+			"  > Do the task. When finished print exactly:\n\n  ===AGENTDECK_DONE=== status=ok summary=from the prompt\n\n" + agyComposer,
+			"Do the task. When finished print exactly:\n\n===AGENTDECK_DONE=== status=ok summary=from the prompt",
+		},
+		{
+			"middle paragraph, prompt goes on",
+			"  > Do the task.\n\n  ===AGENTDECK_DONE=== status=fail summary=quoted\n\n  Use that line only at the very end.\n\n" + agyComposer,
+			"Do the task.\n\n===AGENTDECK_DONE=== status=fail summary=quoted\n\nUse that line only at the very end.",
+		},
+		{
+			"prompt paragraphs drawn at column 0",
+			"  > Do the task and then\nprint this line:\n\n===AGENTDECK_DONE=== status=ok summary=col0\n\n" + agyComposer,
+			"Do the task and then print this line:\n\n===AGENTDECK_DONE=== status=ok summary=col0",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := issue3629Emit(t, tc.pane, tc.prompt); len(got) != 0 {
+				t.Fatalf("FORGED: the prompt's quoted sentinel became a done record: %+v", got)
+			}
+		})
+	}
+}
+
+// B1: where the echoed prompt ends is unknown when agent-deck did not submit
+// it (the operator typed it) or its echo does not match what was submitted.
+// Then nothing counts, even a well-formed last row (fail closed).
+func TestIssue3629AgyUnprovenPromptNoRecord(t *testing.T) {
+	pane := "  > Do the task.\n\n  ===AGENTDECK_DONE=== status=ok summary=maybe the prompt\n\n" + agyComposer
+	t.Run("no prompt submitted by agent-deck", func(t *testing.T) {
+		if got := issue3629Emit(t, pane, ""); len(got) != 0 {
+			t.Fatalf("no submitted prompt, want no record: %+v", got)
+		}
+	})
+	t.Run("echo is not the submitted prompt", func(t *testing.T) {
+		if got := issue3629Emit(t, pane, "A different task."); len(got) != 0 {
+			t.Fatalf("echo does not match the submitted prompt, want no record: %+v", got)
+		}
+	})
+}
+
+// B1 positives: once the echo is proven, the child's own last row counts,
+// even when the prompt quotes the same sentinel and the child prints it
+// verbatim as told.
+func TestIssue3629AgyOwnSentinelAfterProvenPrompt(t *testing.T) {
+	cases := []struct{ name, pane, prompt, summary string }{
+		{
+			"multi-paragraph prompt quoting a template",
+			"  > Fix the bug.\n\n  End your final message with:\n\n  ===AGENTDECK_DONE=== status=ok summary=<one line>\n\n  Fixed it in parser.go.\n  ===AGENTDECK_DONE=== status=ok summary=fixed the parser\n\n" + agyComposer,
+			"Fix the bug.\n\nEnd your final message with:\n\n===AGENTDECK_DONE=== status=ok summary=<one line>",
+			"fixed the parser",
+		},
+		{
+			"child prints the exact line the prompt dictates",
+			"  > Say hi, then end with\n  ===AGENTDECK_DONE=== status=ok summary=said hi\n\n  hi\n\n  ===AGENTDECK_DONE=== status=ok summary=said hi\n\n" + agyComposer,
+			"Say hi, then end with\n===AGENTDECK_DONE=== status=ok summary=said hi",
+			"said hi",
+		},
+		{
+			// S4: an unclosed fence in an older turn hides nothing in the
+			// newest reply, and a stale composer frame under the reply is
+			// not part of it.
+			"old unclosed fence and a stale composer frame",
+			"  > old task\n\n  ```\n  truncated\n\n  > new task\n\n  work done\n  ===AGENTDECK_DONE=== status=ok summary=real\n\n" + agyRule + "> \n" + agyRule + "  ? for shortcuts\n" + agyComposer,
+			"new task",
+			"real",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := issue3629Emit(t, tc.pane, tc.prompt)
+			if len(got) != 1 || got[0].Kind != transitionKindFinished || got[0].DoneStatus != "ok" || got[0].DoneSummary != tc.summary {
+				t.Fatalf("inbox = %+v, want one finished ok record %q", got, tc.summary)
+			}
+		})
+	}
+}
+
+// S1: agy hard-wraps a long summary at the pane width (here the 80-column
+// composer rule). The continuation rows are joined back into the sentinel.
+// A row after the sentinel that is not a wrap (the sentinel row is short)
+// still hides it.
+func TestIssue3629AgyWrappedSentinel(t *testing.T) {
+	summary := "fixed the flaky reconnect test and the parser bug, and documented the new flag"
+	// Wrap "  ===AGENTDECK_DONE=== status=ok summary=<summary>" at 78 columns.
+	words := strings.Fields("===AGENTDECK_DONE=== status=ok summary=" + summary)
+	var rows []string
+	row := "  " + words[0]
+	for _, w := range words[1:] {
+		if len(row)+1+len(w) > 78 {
+			rows = append(rows, row)
+			row = "  " + w
+			continue
+		}
+		row += " " + w
+	}
+	rows = append(rows, row)
+	if len(rows) < 2 {
+		t.Fatalf("fixture did not wrap: %q", rows)
+	}
+	pane := "  > Do the work.\n\n  Done.\n" + strings.Join(rows, "\n") + "\n\n" + agyComposer
+	got := issue3629Emit(t, pane, "Do the work.")
+	if len(got) != 1 || got[0].DoneStatus != "ok" || got[0].DoneSummary != summary {
+		t.Fatalf("inbox = %+v, want one ok record with the whole summary %q", got, summary)
+	}
+
+	notWrap := "  > Do the work.\n\n  ===AGENTDECK_DONE=== status=ok summary=early\n  then more work followed\n\n" + agyComposer
+	if got := issue3629Emit(t, notWrap, "Do the work."); len(got) != 0 {
+		t.Fatalf("a short sentinel row followed by more text, want no record: %+v", got)
+	}
+}
+
+// S3: `session output` does not cut a reply at a "> " row inside it (a diff
+// line or a blockquote), with or without a submitted-prompt record.
+func TestIssue3629AgyOutputKeepsQuotedRows(t *testing.T) {
+	cases := []struct{ name, pane, prompt, want string }{
+		{
+			"diff line, prompt submitted",
+			"  > show the diff\n\n  Here is the diff:\n  < old line\n  > new line\n\n  That is all.\n\n" + agyComposer,
+			"show the diff",
+			"Here is the diff:\n< old line\n> new line\n\nThat is all.",
+		},
+		{
+			"diff line, prompt typed by the operator",
+			"  > show the diff\n\n  Here is the diff:\n  < old line\n  > new line\n\n  That is all.\n\n" + agyComposer,
+			"",
+			"Here is the diff:\n< old line\n> new line\n\nThat is all.",
+		},
+		{
+			"blockquote paragraph, prompt submitted",
+			"  > quote the doc\n\n  The doc says:\n\n  > Keep it simple.\n\n  So keep it simple.\n\n" + agyComposer,
+			"quote the doc",
+			"The doc says:\n\n> Keep it simple.\n\nSo keep it simple.",
+		},
+		{
+			"later prompt paragraphs are not the reply, prompt submitted",
+			"  > Do the task.\n\n  Then report.\n\n  Task done, report sent.\n\n" + agyComposer,
+			"Do the task.\n\nThen report.",
+			"Task done, report sent.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			issue3621FakeTmux(t, tc.pane)
+			inst := &Instance{ID: "agy3629o", Tool: "antigravity", ProjectPath: t.TempDir()}
+			inst.tmuxSession = issue3621TmuxSession("agy")
+			if tc.prompt != "" {
+				issue3629Deliver(t, inst, tc.prompt)
+			}
+			resp, err := inst.GetLastResponseBestEffort()
+			if err != nil {
+				t.Fatalf("GetLastResponseBestEffort: %v", err)
+			}
+			if resp.Content != tc.want {
+				t.Fatalf("content = %q, want %q", resp.Content, tc.want)
+			}
+		})
+	}
+}
+
+// S5: a reply that mentions a menu cue ("rendering mode", the trust question)
+// with no composer drawn below it (agy exited to a shell, a partial frame)
+// is prose, not a menu: no interactive-menu substate, no waiting status.
+func TestIssue3629AgyMenuCueInProse(t *testing.T) {
+	panes := map[string]string{
+		"rendering mode in a reply": "  > how does it draw?\n\n  The rendering mode is inline.\n  more text\n",
+		"trust question in a reply": "  Trust this folder? is what agy asks first.\n$ \n",
+	}
+	for name, pane := range panes {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			ClearUserConfigCache()
+			t.Cleanup(ClearUserConfigCache)
+			issue3621FakeTmux(t, pane)
+			inst := &Instance{ID: "agy3629m", Tool: "antigravity", ProjectPath: t.TempDir(), Status: StatusIdle,
+				CreatedAt: time.Now().Add(-time.Hour)}
+			inst.lastStartTime = time.Now().Add(-time.Minute)
+			inst.tmuxSession = issue3621TmuxSession("my-wrapper agy")
+			inst.tmuxSession.Acknowledge()
+			if got := inst.Substate(); got == SubstateInteractiveMenu {
+				t.Fatalf("Substate() = %q for prose that mentions a menu cue", got)
+			}
+			_ = inst.UpdateStatus()
+			if got := inst.GetStatusThreadSafe(); got == StatusWaiting {
+				t.Fatalf("status = %q for prose that mentions a menu cue", got)
+			}
+		})
+	}
+}
+
+// Only Antigravity-compatible sessions record what agent-deck submits: a
+// Claude or Codex send does no extra tmux call.
+func TestIssue3629OnlyAgyRecordsSubmits(t *testing.T) {
+	for _, tc := range []struct {
+		tool string
+		want bool
+	}{{"antigravity", true}, {"claude", false}, {"codex", false}, {"shell", false}} {
+		t.Run(tc.tool, func(t *testing.T) {
+			issue3621FakeTmux(t, agyComposer)
+			inst := &Instance{ID: "agy3629r", Tool: tc.tool, ProjectPath: t.TempDir()}
+			inst.tmuxSession = issue3621TmuxSession("x")
+			issue3629Deliver(t, inst, "a task")
+			if _, got := inst.tmuxSession.ReadSubmittedPrompt(); got != tc.want {
+				t.Fatalf("submitted-prompt record present = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

@@ -46,8 +46,9 @@ func ClassifyAntigravitySubstate(content string) Substate {
 
 // AntigravityMenuOpen reports whether an agy pane shows a sign-in,
 // workspace-trust or first-run menu: a menu row near the bottom with no
-// composer frame drawn after it, or a menu row below a stale composer's
-// footer (antigravityMenuAfterFooter). A menu row followed by a composer
+// composer frame drawn after it and a menu's option rows under it
+// (antigravityMenuShaped), or a menu row below a stale composer's footer
+// (antigravityMenuAfterFooter). A menu row followed by a composer
 // rule or footer is transcript text or a menu already answered.
 func AntigravityMenuOpen(content string) bool {
 	content = StripANSI(content)
@@ -69,7 +70,32 @@ func AntigravityMenuOpen(content string) bool {
 			return false
 		}
 	}
-	return true
+	return antigravityMenuShaped(tail, menuAt)
+}
+
+// antigravityMenuCursor is a menu's selected option: a selection cursor
+// before the option text ("> 1. Yes", "❯ Dark").
+var antigravityMenuCursor = regexp.MustCompile(`^[ \t]*[>❯›▸][ \t\x{00a0}]*\S`)
+
+// antigravityMenuShaped reports whether the rows from the cue at menuAt on
+// have a menu's structure: a selected option row (the cue row itself, as in
+// "> 1. Google OAuth", or a later one) and at least one more option row. A
+// reply that only mentions a cue ("the rendering mode is inline") is prose,
+// not a menu (#3629 review S5).
+func antigravityMenuShaped(tail []string, menuAt int) bool {
+	cursor, options := false, 0
+	for i, line := range tail[menuAt:] {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if antigravityMenuCursor.MatchString(line) {
+			cursor = true
+			options++
+		} else if i > 0 {
+			options++
+		}
+	}
+	return cursor && options >= 2
 }
 
 // antigravityComposerEmpty reports whether the composer above the last

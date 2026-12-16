@@ -2145,7 +2145,11 @@ func (i *Instance) getTerminalLastResponse() (*ResponseOutput, error) {
 	case IsCodexCompatible(i.Tool):
 		return parseCodexOutput(content)
 	case IsAntigravityCompatible(i.Tool):
-		return parseAntigravityOutput(content, i.Tool)
+		var rec *tmux.SubmittedPrompt
+		if r, ok := i.tmuxSession.ReadSubmittedPrompt(); ok {
+			rec = &r
+		}
+		return parseAntigravityOutput(content, i.Tool, rec)
 	default:
 		return parseGenericOutput(content, i.Tool)
 	}

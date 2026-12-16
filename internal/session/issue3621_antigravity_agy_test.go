@@ -103,16 +103,22 @@ const (
 
 // issue3621FakeTmux puts a tmux on PATH whose capture-pane prints the file
 // named by $ISSUE3621_PANE, so the real capture and parsing run with no tmux
-// server (the issue3483FakeTmux pattern).
+// server (the issue3483FakeTmux pattern). set-option stores its last argument
+// (the submitted-prompt record) in $ISSUE3621_PANE.opt and show-options
+// prints it back; send-keys, load-buffer and paste-buffer succeed.
 func issue3621FakeTmux(t *testing.T, pane string) {
 	t.Helper()
 	dir := t.TempDir()
 	script := `#!/bin/sh
+for last; do :; done
 for arg in "$@"; do
  case "$arg" in
- has-session) exit 0 ;;
+ has-session|send-keys|paste-buffer) exit 0 ;;
+ load-buffer) cat >/dev/null; exit 0 ;;
  list-panes|display-message) printf '0\n'; exit 0 ;;
  capture-pane) cat "$ISSUE3621_PANE"; exit 0 ;;
+ set-option) printf '%s\n' "$last" > "$ISSUE3621_PANE.opt"; exit 0 ;;
+ show-options) cat "$ISSUE3621_PANE.opt" 2>/dev/null; exit 0 ;;
  esac
 done
 exit 1
@@ -209,6 +215,7 @@ func issue3621Daemon(t *testing.T, profile string) (*TransitionDaemon, map[strin
 func TestIssue3621AntigravityStopSentinelBecomesDoneRecord(t *testing.T) {
 	issue3621FakeTmux(t, agyFinishedPane)
 	d, byID, parentID, childID := issue3621Daemon(t, "_test-3621-agy-done")
+	issue3629Deliver(t, byID[childID], "Reply with exactly the word BRAVO, then finish.")
 	hs := map[string]*HookStatus{childID: {Status: "waiting", Event: "Stop", UpdatedAt: time.Now()}}
 
 	d.emitDoneSignals("_test-3621-agy-done", byID, hs)
@@ -236,6 +243,7 @@ func TestIssue3621AntigravitySentinelAfterQuotedLine(t *testing.T) {
 	issue3621FakeTmux(t, "  > Q\n\n  Summary of the doc:\n  > quoted doc line\n\n  ===AGENTDECK_DONE=== status=fail summary=doc missing\n\n"+
 		agyRule+"> \n"+agyRule+"  ? for shortcuts\n")
 	d, byID, parentID, childID := issue3621Daemon(t, "_test-3621-agy-quote")
+	issue3629Deliver(t, byID[childID], "Q")
 	d.emitDoneSignals("_test-3621-agy-quote", byID, map[string]*HookStatus{childID: {Status: "waiting", Event: "Stop", UpdatedAt: time.Now()}})
 	d.notifier.Flush()
 	got := readInboxLines(t, parentID)
@@ -248,21 +256,22 @@ func TestIssue3621AntigravitySentinelAfterQuotedLine(t *testing.T) {
 // or a non-Stop event never produce a done record.
 func TestIssue3621AntigravityNoDoneWithoutOwnSentinel(t *testing.T) {
 	cases := []struct {
-		name, pane, event string
+		name, pane, prompt, event string
 	}{
-		{"sentinel only in the prompt", agyPromptQuotesSentinelPane, "Stop"},
-		{"turn still running", strings.Replace(agyFinishedPane, "? for shortcuts", "esc to cancel", 1), "Stop"},
-		{"session start, not a turn end", agyFinishedPane, "SessionStart"},
-		{"sentinel in a later paragraph of the prompt", "  > Do the task.\n\n  ===AGENTDECK_DONE=== status=ok summary=from prompt\n\n  Still working, not done.\n\n" + agyRule + "> \n" + agyRule + "  ? for shortcuts\n", "Stop"},
-		{"prompt is the last row, no reply yet", "  > Do the task and print\n  ===AGENTDECK_DONE=== status=ok summary=from prompt\n\n" + agyRule + "> \n" + agyRule + "  ? for shortcuts\n", "Stop"},
-		{"sentinel inside an unclosed code fence", "  > Show the format\n\n  ```\n  ===AGENTDECK_DONE=== status=ok summary=example\n\n" + agyRule + "> \n" + agyRule + "  ? for shortcuts\n", "Stop"},
-		{"sentinel not the last row", "  > Task\n\n  ===AGENTDECK_DONE=== status=ok summary=early\n  but then more work followed\n\n" + agyRule + "> \n" + agyRule + "  ? for shortcuts\n", "Stop"},
+		{"sentinel only in the prompt", agyPromptQuotesSentinelPane, "Work on the task. When done print:\n===AGENTDECK_DONE=== status=ok summary=from the prompt", "Stop"},
+		{"turn still running", strings.Replace(agyFinishedPane, "? for shortcuts", "esc to cancel", 1), "Reply with exactly the word BRAVO, then finish.", "Stop"},
+		{"session start, not a turn end", agyFinishedPane, "Reply with exactly the word BRAVO, then finish.", "SessionStart"},
+		{"sentinel in a later paragraph of the prompt", "  > Do the task.\n\n  ===AGENTDECK_DONE=== status=ok summary=from prompt\n\n  Still working, not done.\n\n" + agyRule + "> \n" + agyRule + "  ? for shortcuts\n", "Do the task.\n\n===AGENTDECK_DONE=== status=ok summary=from prompt", "Stop"},
+		{"prompt is the last row, no reply yet", "  > Do the task and print\n  ===AGENTDECK_DONE=== status=ok summary=from prompt\n\n" + agyRule + "> \n" + agyRule + "  ? for shortcuts\n", "Do the task and print ===AGENTDECK_DONE=== status=ok summary=from prompt", "Stop"},
+		{"sentinel inside an unclosed code fence", "  > Show the format\n\n  ```\n  ===AGENTDECK_DONE=== status=ok summary=example\n\n" + agyRule + "> \n" + agyRule + "  ? for shortcuts\n", "Show the format", "Stop"},
+		{"sentinel not the last row", "  > Task\n\n  ===AGENTDECK_DONE=== status=ok summary=early\n  but then more work followed\n\n" + agyRule + "> \n" + agyRule + "  ? for shortcuts\n", "Task", "Stop"},
 	}
 	for n, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			issue3621FakeTmux(t, tc.pane)
 			profile := fmt.Sprintf("_test-3621-agy-neg-%d", n)
 			d, byID, parentID, childID := issue3621Daemon(t, profile)
+			issue3629Deliver(t, byID[childID], tc.prompt)
 			d.emitDoneSignals(profile, byID, map[string]*HookStatus{childID: {Status: "waiting", Event: tc.event, UpdatedAt: time.Now()}})
 			d.notifier.Flush()
 			if got := readInboxLines(t, parentID); len(got) != 0 {

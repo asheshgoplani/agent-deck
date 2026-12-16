@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
@@ -20,6 +21,9 @@ import (
 // Pane text is untrusted input. The reply is only the text between the last
 // echoed prompt and the live composer: the prompt itself (which can quote a
 // sentinel line), the composer draft and the footer are never part of it.
+// Where the echoed prompt ends is proven against the digest of the text
+// agent-deck submitted (tmux.SubmittedPrompt); the done scan reads nothing
+// without that proof.
 
 var (
 	// agyRuleLine is a horizontal rule framing the composer.
@@ -27,42 +31,132 @@ var (
 	// agyPromptEcho is the operator's prompt as agy echoes it in the
 	// transcript. An empty "> " is a stale composer, not a prompt.
 	agyPromptEcho = regexp.MustCompile(`^[ \t]*>[ \t\x{00a0}]*\S`)
+	// agyBareMarker is the ">" row of a stale composer frame.
+	agyBareMarker = regexp.MustCompile(`^[ \t]*>[ \t\x{00a0}]*$`)
 )
 
-// parseAntigravityReply returns the last reply in an agy pane (ANSI
-// stripped). prompted is false when the pane shows no composer or no echoed
-// prompt above it: then there is no turn to read, and reply is "".
-func parseAntigravityReply(content string) (reply string, prompted bool) {
+const (
+	// agyWrapSlack is how far short of the composer rule's width a row may
+	// end and still be read as hard-wrapped. agy indents the transcript and
+	// keeps a right margin; a row this close to the full width cannot have
+	// taken the next row's first word.
+	agyWrapSlack = 6
+	// agyWrapMaxRows bounds how many rows one wrapped sentinel may span.
+	agyWrapMaxRows = 8
+	// agyEchoCandidates bounds how many echo-shaped rows, from the bottom,
+	// are tried against the submitted-prompt record.
+	agyEchoCandidates = 64
+)
+
+// agyTranscript returns the rows above the live composer, with the rows of
+// any stale composer frame that inline redraw left in the transcript (rules,
+// footers, a bare ">" marker) dropped, and the live composer rule's width in
+// columns. ok is false when no live composer is drawn.
+func agyTranscript(content string) (rows []string, width int, ok bool) {
 	lines := strings.Split(content, "\n")
 	top := antigravityComposerTop(lines)
 	if top < 0 {
-		return "", false
+		return nil, 0, false
 	}
-	transcript := lines[:top]
-	prompt := -1
-	for i := len(transcript) - 1; i >= 0; i-- {
-		if agyPromptEcho.MatchString(transcript[i]) && !agyRuleLine.MatchString(transcript[i]) {
-			prompt = i
-			break
-		}
-	}
-	if prompt < 0 {
-		return "", false
-	}
-	// The prompt runs on to the first blank row: a long prompt wraps. agy
-	// draws no end marker, so a prompt with its own blank rows shows its
-	// later paragraphs here too; the done scan does not rely on this
-	// boundary (antigravityPaneSentinel).
-	start := prompt + 1
-	for start < len(transcript) && strings.TrimSpace(transcript[start]) != "" {
-		start++
-	}
-	var body []string
-	for _, line := range transcript[start:] {
-		// Inline redraw can leave a stale composer frame in the transcript.
-		if agyRuleLine.MatchString(line) || strings.Contains(line, "? for shortcuts") {
+	rows = make([]string, 0, top)
+	for _, line := range lines[:top] {
+		if agyStaleFrameRow(line) {
 			continue
 		}
+		rows = append(rows, line)
+	}
+	return rows, utf8.RuneCountInString(strings.TrimRight(lines[top], " \t")), true
+}
+
+// agyStaleFrameRow reports a row of a stale composer frame: a rule, a
+// footer or a bare ">" marker. The substring tests keep the regexes off
+// ordinary transcript rows.
+func agyStaleFrameRow(line string) bool {
+	return (strings.Contains(line, "─────") && agyRuleLine.MatchString(line)) ||
+		(strings.Contains(line, ">") && agyBareMarker.MatchString(line)) ||
+		strings.Contains(line, "? for shortcuts")
+}
+
+// agyProvenEcho finds the last echoed prompt in rows whose text is exactly
+// the prompt agent-deck submitted (rec), and returns the index of the echo's
+// first and last rows. The comparison ignores whitespace, so it holds however
+// agy wraps or indents the echo. ok is false when no echo matches: then where
+// the prompt ends is unknown.
+func agyProvenEcho(rows []string, rec tmux.SubmittedPrompt) (first, last int, ok bool) {
+	tried := 0
+	for p := len(rows) - 1; p >= 0 && tried < agyEchoCandidates; p-- {
+		if !strings.Contains(rows[p], ">") || !agyPromptEcho.MatchString(rows[p]) {
+			continue
+		}
+		tried++
+		text := strings.TrimLeft(rows[p], " \t\u00a0")
+		acc := tmux.StripAllSpace(strings.TrimPrefix(text, ">"))
+		for j := p; ; {
+			if len(acc) == rec.Len {
+				if rec.Matches(acc) {
+					return p, j, true
+				}
+				break
+			}
+			if len(acc) > rec.Len {
+				break
+			}
+			j++
+			if j >= len(rows) {
+				break
+			}
+			acc += tmux.StripAllSpace(rows[j])
+		}
+	}
+	return 0, 0, false
+}
+
+// agyFallbackEcho is the echoed prompt when no submitted-prompt record
+// matches (the operator typed it, or agy echoed it in another form): the last
+// echo-shaped row that starts a paragraph, so a diff or quoted line inside a
+// reply is not taken for it. The prompt is guessed to run on to the first
+// blank row; agy draws no end marker, so a prompt with its own blank rows
+// shows its later paragraphs in the reply. Only `session output` uses this
+// guess, never the done scan.
+func agyFallbackEcho(rows []string) (first, last int, ok bool) {
+	for p := len(rows) - 1; p >= 0; p-- {
+		if !strings.Contains(rows[p], ">") || !agyPromptEcho.MatchString(rows[p]) || (p > 0 && strings.TrimSpace(rows[p-1]) != "") {
+			continue
+		}
+		last = p
+		for last+1 < len(rows) && strings.TrimSpace(rows[last+1]) != "" {
+			last++
+		}
+		return p, last, true
+	}
+	return 0, 0, false
+}
+
+// parseAntigravityReply returns the last reply in an agy pane (ANSI
+// stripped): the rows after the last echoed prompt. rec is the
+// submitted-prompt record, nil when unknown. prompted is false when the pane
+// shows no composer or no echoed prompt above it: then there is no turn to
+// read, and reply is "".
+func parseAntigravityReply(content string, rec *tmux.SubmittedPrompt) (reply string, prompted bool) {
+	rows, _, ok := agyTranscript(content)
+	if !ok {
+		return "", false
+	}
+	last := -1
+	if rec != nil {
+		if _, end, proven := agyProvenEcho(rows, *rec); proven {
+			last = end
+		}
+	}
+	if last < 0 {
+		_, end, found := agyFallbackEcho(rows)
+		if !found {
+			return "", false
+		}
+		last = end
+	}
+	body := make([]string, 0, len(rows)-last-1)
+	for _, line := range rows[last+1:] {
 		body = append(body, strings.TrimRight(line, " \t"))
 	}
 	return strings.Join(dedentLines(trimBlankEdges(body)), "\n"), true
@@ -108,9 +202,10 @@ func dedentLines(lines []string) []string {
 
 // parseAntigravityOutput is the `session output` reader for an agy pane
 // (#3623). It never falls back to the generic reader, which stops at the
-// composer's ">" row and returns the footer below it.
-func parseAntigravityOutput(content, tool string) (*ResponseOutput, error) {
-	reply, prompted := parseAntigravityReply(tmux.StripANSI(content))
+// composer's ">" row and returns the footer below it. rec is the
+// submitted-prompt record, nil when unknown.
+func parseAntigravityOutput(content, tool string, rec *tmux.SubmittedPrompt) (*ResponseOutput, error) {
+	reply, prompted := parseAntigravityReply(tmux.StripANSI(content), rec)
 	if !prompted || reply == "" {
 		return nil, fmt.Errorf("no response found in Antigravity output")
 	}
@@ -119,52 +214,95 @@ func parseAntigravityOutput(content, tool string) (*ResponseOutput, error) {
 
 // antigravityPaneSentinel returns the completion sentinel that ends an agy
 // pane's transcript (#3621). Workers are told to END their final message
-// with it, so only the last row above the live composer counts, and only
-// when it is the child's own text:
+// with it, so only the last line above the live composer counts, and only
+// when the pane proves it is the child's own text:
 //
-//   - not inside a fenced code block of the transcript (ScanDoneSentinel's
-//     fence rule, run over everything above the composer);
-//   - not part of the last echoed prompt. Where an echoed prompt ends is a
-//     guess (agy draws no end marker), so the rule is narrow on purpose: a
-//     sentinel the operator's prompt quotes is never the last row once the
-//     child has replied, and a turn whose last row is still the prompt has
-//     no reply.
-func antigravityPaneSentinel(content string) (DoneSignal, bool) {
-	lines := strings.Split(content, "\n")
-	top := antigravityComposerTop(lines)
-	if top < 0 {
+//   - it sits after the echo of the prompt agent-deck submitted (rec), with
+//     the echo matched exactly (agyProvenEcho). A prompt can quote a
+//     sentinel in any paragraph, and a turn can end with no reply text (an
+//     interrupt, an error, a tool-only turn), so a row is never assumed to
+//     be the reply. With no record, or no echo that matches it, there is no
+//     done record (fail closed);
+//   - it is not inside a fenced code block of the reply (ScanDoneSentinel's
+//     fence rule, run over the reply only, so an unclosed fence in an older
+//     turn hides nothing);
+//   - a sentinel agy hard-wrapped over several rows is joined back into one
+//     line, but only when every row but the last is full: it ends within
+//     agyWrapSlack columns of the composer rule's width once the next row's
+//     first word is added.
+func antigravityPaneSentinel(content string, rec *tmux.SubmittedPrompt) (DoneSignal, bool) {
+	if rec == nil {
 		return DoneSignal{}, false
 	}
-	var transcript []string
-	for _, line := range lines[:top] {
-		if agyRuleLine.MatchString(line) || strings.Contains(line, "? for shortcuts") {
-			continue // a stale composer frame left by inline redraw
-		}
-		transcript = append(transcript, line)
-	}
-	last := len(transcript) - 1
-	for last >= 0 && strings.TrimSpace(transcript[last]) == "" {
-		last--
-	}
-	if last < 0 {
-		return DoneSignal{}, false
-	}
-	own, ok := ParseDoneSentinel(transcript[last])
+	rows, width, ok := agyTranscript(content)
 	if !ok {
 		return DoneSignal{}, false
 	}
-	if sig, found := ScanDoneSentinel(strings.Join(transcript[:last+1], "\n")); !found || sig != own {
-		return DoneSignal{}, false // the last row sits inside a code fence
+	_, end, proven := agyProvenEcho(rows, *rec)
+	if !proven {
+		return DoneSignal{}, false
 	}
-	for i := last; i >= 0; i-- {
-		if strings.TrimSpace(transcript[i]) == "" {
-			break // a blank row separates the last row from any prompt above
-		}
-		if agyPromptEcho.MatchString(transcript[i]) {
-			return DoneSignal{}, false // the last row continues the echoed prompt
+	reply := rows[end+1:]
+	last := len(reply) - 1
+	for last >= 0 && strings.TrimSpace(reply[last]) == "" {
+		last--
+	}
+	if last < 0 {
+		return DoneSignal{}, false // the turn has no reply text
+	}
+	marker := -1
+	for i := last; i >= 0 && i > last-agyWrapMaxRows && strings.TrimSpace(reply[i]) != ""; i-- {
+		if strings.HasPrefix(strings.TrimLeft(reply[i], " \t"), DoneSentinelMarker) {
+			marker = i
+			break
 		}
 	}
-	return own, true
+	if marker < 0 {
+		return DoneSignal{}, false
+	}
+	if _, ok := ParseDoneSentinel(reply[marker]); !ok || agyInsideFence(reply, marker) {
+		return DoneSignal{}, false
+	}
+	parts := []string{strings.TrimSpace(reply[marker])}
+	for i := marker; i < last; i++ {
+		if !agyRowWrapped(reply[i], reply[i+1], width) {
+			return DoneSignal{}, false // a row after the sentinel is not its continuation
+		}
+		parts = append(parts, strings.TrimSpace(reply[i+1]))
+	}
+	return ParseDoneSentinel(strings.Join(parts, " "))
+}
+
+// agyInsideFence reports whether rows[idx] sits inside a fenced code block
+// opened earlier in rows, by ScanDoneSentinel's fence rule.
+func agyInsideFence(rows []string, idx int) bool {
+	var open codeFence
+	for _, line := range rows[:idx] {
+		trimmed := strings.TrimLeft(line, " \t")
+		indent := indentWidth(line[:len(line)-len(trimmed)])
+		if open.n > 0 {
+			if indent <= open.indent+3 && open.closedBy(trimmed) {
+				open = codeFence{}
+			}
+			continue
+		}
+		if f, isFence := fenceOpener(trimmed); isFence {
+			f.indent = indent
+			open = f
+		}
+	}
+	return open.n > 0
+}
+
+// agyRowWrapped reports whether row was hard-wrapped onto next: row plus a
+// space plus next's first word would not fit in width (less agyWrapSlack).
+func agyRowWrapped(row, next string, width int) bool {
+	fields := strings.Fields(next)
+	if width <= 0 || len(fields) == 0 {
+		return false
+	}
+	used := utf8.RuneCountInString(strings.TrimRight(row, " \t"))
+	return used+1+utf8.RuneCountInString(fields[0]) > width-agyWrapSlack
 }
 
 // antigravityComposerTop returns the index of the live composer's top rule:
@@ -195,7 +333,13 @@ func (i *Instance) antigravityTurnSentinel() (sig DoneSignal, found, settled boo
 	if !tmux.NewPromptDetector("antigravity").HasPrompt(content) {
 		return DoneSignal{}, false, false
 	}
-	sig, found = antigravityPaneSentinel(content)
+	// No record of the submitted prompt: where the prompt ends is unknown,
+	// so nothing counts (antigravityPaneSentinel).
+	var rec *tmux.SubmittedPrompt
+	if r, ok := ts.ReadSubmittedPrompt(); ok {
+		rec = &r
+	}
+	sig, found = antigravityPaneSentinel(content, rec)
 	return sig, found, true
 }
 

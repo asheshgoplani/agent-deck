@@ -722,6 +722,10 @@ func (i *Instance) loadCustomPatternsFromConfig() {
 	// A composer that ingests a typed burst character by character needs the
 	// body framed; see framePasteForTool.
 	i.tmuxSession.SetFramePastes(framePasteForTool(i.Tool))
+	// Antigravity's reply is read from the pane; record what agent-deck
+	// submits so the reader can tell the echoed prompt from the reply
+	// (#3621 review B1).
+	i.tmuxSession.SetRecordSubmits(IsAntigravityCompatible(i.Tool))
 
 	// Merge built-in defaults with any user config overrides/extras
 	raw := MergeToolPatterns(i.Tool)
