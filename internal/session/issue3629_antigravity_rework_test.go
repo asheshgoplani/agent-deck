@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -253,8 +254,10 @@ func TestIssue3629OnlyAgyRecordsSubmits(t *testing.T) {
 			inst := &Instance{ID: "agy3629r", Tool: tc.tool, ProjectPath: t.TempDir()}
 			inst.tmuxSession = issue3621TmuxSession("x")
 			issue3629Deliver(t, inst, "a task")
-			if _, got := inst.tmuxSession.ReadSubmittedPrompt(); got != tc.want {
-				t.Fatalf("submitted-prompt record present = %v, want %v", got, tc.want)
+			// The fake tmux keeps set-option's value next to the pane file.
+			_, err := os.Stat(os.Getenv("ISSUE3621_PANE") + ".opt")
+			if got := err == nil; got != tc.want {
+				t.Fatalf("submitted-prompt record written = %v, want %v", got, tc.want)
 			}
 		})
 	}

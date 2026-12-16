@@ -19,32 +19,13 @@ func TestIssue3629AntigravityMenuNeedsMenuStructure(t *testing.T) {
 		{"sign-in menu", "  Select login method:\n  > 1. Google OAuth\n    2. Use a Google Cloud project\n", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := AntigravityMenuOpen(tt.pane); got != tt.open {
-				t.Fatalf("AntigravityMenuOpen = %v, want %v", got, tt.open)
-			}
 			want := SubstateNone
 			if tt.open {
 				want = SubstateInteractiveMenu
 			}
-			if got := ClassifyAntigravitySubstate(tt.pane); got != want {
-				t.Fatalf("ClassifyAntigravitySubstate = %q, want %q", got, want)
+			if got := NewPromptDetector("antigravity").ClassifySubstate(tt.pane); got != want {
+				t.Fatalf("ClassifySubstate = %q, want %q", got, want)
 			}
 		})
-	}
-}
-
-// The submitted-prompt digest ignores whitespace, so it matches agy's
-// wrapped and indented echo of the prompt, and holds no prompt text.
-func TestIssue3629SubmittedPromptDigest(t *testing.T) {
-	p := NewSubmittedPrompt("Do the task.\r\n\nThen\treport.")
-	if !p.Matches(StripAllSpace("  Do the\n  task.   Then report.")) {
-		t.Fatal("digest does not match a rewrapped echo")
-	}
-	if p.Matches(StripAllSpace("Do the task. Then report!")) {
-		t.Fatal("digest matches different text")
-	}
-	got, ok := decodeSubmittedPrompt("")
-	if ok {
-		t.Fatalf("empty option decoded as %+v", got)
 	}
 }

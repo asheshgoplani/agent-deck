@@ -223,6 +223,9 @@ func tmuxExec(socketName string, args ...string) *exec.Cmd {
 func tmuxExecContext(ctx context.Context, socketName string, args ...string) *exec.Cmd {
 	assertTmuxSpawnIsolated(socketName, args)
 	forgetNoServerProofIfStarting(socketName, args)
+	// #nosec G204,G702 -- as tmuxExec: the binary is "tmux" or the user's
+	// configured [tmux.binaries] path, and every dynamic value is a distinct
+	// argv element, never passed through a shell.
 	cmd := exec.CommandContext(ctx, BinaryFor(socketName), tmuxArgs(socketName, args...)...)
 	cmd.WaitDelay = tmuxSubprocessWaitDelay
 	cmd.Env = withSocketBinaryPATH(socketName, childenv.WithoutClaudeJobDir()) // #2683; PATH: see withSocketBinaryPATH
