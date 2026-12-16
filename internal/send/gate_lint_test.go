@@ -27,6 +27,7 @@ var rawPaneWrites = map[string]bool{
 	"SendEnter": true, "SendEnterChecked": true, "SendEnterToPrimaryWindow": true, "SendKeysToPrimaryWindow": true,
 	"SendNamedKey": true, "SendNamedKeyToPrimaryWindow": true, "SendCtrlC": true, "SendCtrlCChecked": true,
 	"SendCtrlU": true, "InsertTextToPrimaryWindow": true, "InsertTextToPrimaryWindowChecked": true,
+	"SendCommand": true,
 }
 
 // paneWriteSites lists every other production use, keyed
@@ -96,6 +97,12 @@ var paneWriteSites = map[string]paneSite{
 	"internal/session/claude_resume_picker.go:autoResolveClaudeResumePicker:SendEnter":                                     {1, "menu by design: presses Enter only on a recognized Claude resume picker"},
 	"internal/session/instance_cmd_build.go:Instance.ensureInteractiveShellEnv:SendKeysAndEnter":                           {1, "bootstrap: agent-deck's own export line into a shell session it just created"},
 	"internal/tmux/tmux.go:Session.Start:SendKeysAndEnter":                                                                 {1, "bootstrap: the start command typed into the pane's fresh shell when it is not the initial process"},
+	"internal/tmux/controlpipe.go:ControlPipe.CapturePaneVia:SendCommand":                                                  {1, "not a pane write: ControlPipe.SendCommand runs a tmux control-mode query"},
+	"internal/tmux/pipemanager.go:PipeManager.AttachedSessionsViaPipe:SendCommand":                                         {1, "not a pane write: ControlPipe.SendCommand runs a tmux control-mode query"},
+	"internal/tmux/pipemanager.go:PipeManager.GetWindowActivity:SendCommand":                                               {1, "not a pane write: ControlPipe.SendCommand runs a tmux control-mode query"},
+	"internal/tmux/pipemanager.go:PipeManager.RefreshAllPaneAndActivityBySocket:SendCommand":                               {1, "not a pane write: ControlPipe.SendCommand runs a tmux control-mode query"},
+	"internal/tmux/pipemanager.go:PipeManager.RefreshAllPaneInfo:SendCommand":                                              {1, "not a pane write: ControlPipe.SendCommand runs a tmux control-mode query"},
+	"internal/tmux/pipemanager.go:PipeManager.refreshAllActivitiesBySocket:SendCommand":                                    {1, "not a pane write: ControlPipe.SendCommand runs a tmux control-mode query"},
 	"internal/tmux/config_error_view.go:Session.DismissConfigErrorView:tmux send-keys":                                     {1, "not app input: `send-keys -X cancel` leaves tmux copy mode"},
 }
 
