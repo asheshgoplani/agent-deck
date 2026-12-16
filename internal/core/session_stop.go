@@ -131,6 +131,12 @@ func EnqueueQueuedStartMessage(profile, profileDir string, inst *session.Instanc
 		SessionID: inst.ID, SessionTitle: inst.Title, Tool: inst.Tool, Running: true,
 		Message: message, Sender: "cli", Deadline: now.Add(sendqueue.DefaultRetryBudget),
 		WaitWhileStopped: true,
+		// Issue #3625: an Antigravity kickoff is typed guarded. At a
+		// sign-in or workspace-trust menu the `session send` child then
+		// refuses with "no keys typed", which the queue retries until the
+		// composer is up, instead of waiting out its readiness timeout and
+		// settling the send as typed with an unknown outcome.
+		RequireInputPrompt: session.IsAntigravityCompatible(inst.Tool),
 	}
 	rec, err := sendqueue.Enqueue(profile, sendqueue.Dir(profileDir), s, now)
 	if err != nil {

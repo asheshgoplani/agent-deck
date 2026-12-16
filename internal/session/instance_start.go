@@ -207,11 +207,19 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 		return fmt.Errorf("tmux session not initialized")
 	}
 
-	if err := send.WaitForAgentReady(i.tmuxSession, i.Tool, send.DefaultAgentReadyTimeout, send.PromptGates{
+	i.kickoffQueued = nil
+	antigravity := IsAntigravityCompatible(i.Tool)
+	if err := agentReadyWait(i.tmuxSession, i.Tool, send.DefaultAgentReadyTimeout, send.PromptGates{
 		ClaudeComposer:      IsClaudeCompatible(i.Tool),
 		CodexPrompt:         IsCodexCompatible(i.Tool),
-		AntigravityComposer: IsAntigravityCompatible(i.Tool),
+		AntigravityComposer: antigravity,
+		// Issue #3625: agy's sign-in or workspace-trust menu waits for a
+		// person. End the wait there and queue the kickoff instead.
+		RefuseOpenMenu: antigravity,
 	}); err != nil {
+		if antigravity {
+			return i.queueAntigravityKickoff(message, err)
+		}
 		return fmt.Errorf("waiting for agent to be ready: %w", err)
 	}
 

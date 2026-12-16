@@ -69,8 +69,15 @@ type PromptGates struct {
 	// end the wait with ErrMenuOpen at the point the session would otherwise
 	// read ready, instead of waiting for the operator to answer it. Set for
 	// a guarded `session send` (--require-input-prompt), which refuses rather
-	// than waits. The launch kickoff leaves it unset: it waits for a startup
-	// dialog to clear, then types once (issue #3463).
+	// than waits. The Codex launch kickoff leaves it unset: it waits for a
+	// startup dialog to clear, then types once (issue #3463).
+	//
+	// With AntigravityComposer it makes an Antigravity sign-in,
+	// workspace-trust or first-run menu end the wait with an
+	// *AntigravityMenuError (an ErrMenuOpen) once seen on
+	// startupPromptConfirmations polls in a row, whatever the status. The
+	// Antigravity launch kickoff sets it and queues the kickoff instead
+	// (issue #3625).
 	RefuseOpenMenu bool
 }
 
@@ -132,9 +139,27 @@ func WaitForAgentReady(target AgentReadyChecker, tool string, timeout time.Durat
 	startupPromptSeen := 0
 	startupMenuSeen := 0
 	codex := gates.CodexPrompt || strings.EqualFold(tool, "codex")
+	antigravity := gates.AntigravityComposer || tool == "antigravity"
+	antigravityMenuSeen := 0
+	paneGoneSeen := 0
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		time.Sleep(pollInterval)
+
+		// Issue #3625: an Antigravity pane whose process exited (for
+		// example "No, exit" at the workspace-trust menu) never shows a
+		// composer. Two readings in a row, so one indeterminate probe does
+		// not end the wait.
+		if antigravity {
+			if paneProcessGone(target) {
+				paneGoneSeen++
+				if paneGoneSeen >= paneGoneConfirmations {
+					return fmt.Errorf("%w before the Antigravity composer was ready", ErrPaneExited)
+				}
+			} else {
+				paneGoneSeen = 0
+			}
+		}
 
 		status, err := target.GetStatus()
 		if err != nil {
@@ -143,8 +168,23 @@ func WaitForAgentReady(target AgentReadyChecker, tool string, timeout time.Durat
 			// so an unreadable poll restarts it rather than carrying it.
 			startupPromptSeen = 0
 			startupMenuSeen = 0
+			antigravityMenuSeen = 0
 			readyCount = 0
 			continue
+		}
+
+		// Issue #3625: a guarded wait (the launch kickoff, a guarded send)
+		// ends at an Antigravity sign-in, workspace-trust or first-run menu
+		// instead of waiting for a person to answer it. Nothing is typed.
+		if antigravity && gates.RefuseOpenMenu {
+			if menu := captureAntigravityMenu(target); menu != "" {
+				antigravityMenuSeen++
+				if antigravityMenuSeen >= startupPromptConfirmations {
+					return &AntigravityMenuError{Menu: menu}
+				}
+			} else {
+				antigravityMenuSeen = 0
+			}
 		}
 
 		// Startup-window bypass: prompt visible in pane but GetStatus still
@@ -216,7 +256,7 @@ func WaitForAgentReady(target AgentReadyChecker, tool string, timeout time.Durat
 		if (sawActive && (status == "waiting" || status == "idle")) || alreadyReady {
 			// Antigravity's login and workspace-trust menus may be idle but
 			// must never receive a startup prompt or its submitting Enter.
-			if (gates.AntigravityComposer || tool == "antigravity") && !paneShowsReadyPrompt(target, tool, gates) {
+			if antigravity && !paneShowsReadyPrompt(target, tool, gates) {
 				continue
 			}
 			if gates.ClaudeComposer {
@@ -266,7 +306,7 @@ func WaitForAgentReady(target AgentReadyChecker, tool string, timeout time.Durat
 		}
 	}
 
-	if gates.AntigravityComposer || tool == "antigravity" {
+	if antigravity {
 		return fmt.Errorf("Antigravity composer not ready after %s; check the session for sign-in, workspace trust, or setup prompts", timeout)
 	}
 	return fmt.Errorf("agent not ready after %s", timeout)
@@ -310,4 +350,57 @@ func paneLooksBusy(content string) bool {
 	lower := strings.ToLower(content)
 	return strings.Contains(lower, "ctrl+c to interrupt") ||
 		strings.Contains(lower, "esc to interrupt")
+}
+
+// ErrPaneExited is returned (wrapped) by WaitForAgentReady when the agent's
+// pane process has exited, so no composer can ever appear (issue #3625).
+var ErrPaneExited = errors.New("agent process exited")
+
+// Antigravity setup menus WaitForAgentReady can report (AntigravityMenuError).
+const (
+	AntigravityMenuWorkspaceTrust = tmux.AntigravitySetupMenuWorkspaceTrust
+	AntigravityMenuSignIn         = tmux.AntigravitySetupMenuSignIn
+	AntigravityMenuSetup          = tmux.AntigravitySetupMenuFirstRun
+)
+
+// AntigravityMenuError is the ErrMenuOpen WaitForAgentReady returns for an
+// Antigravity setup menu. Menu is one of the AntigravityMenu* constants,
+// never pane text.
+type AntigravityMenuError struct{ Menu string }
+
+func (e *AntigravityMenuError) Error() string {
+	return fmt.Sprintf("%v (Antigravity %s prompt)", errMenuOpenNoKeys, e.Menu)
+}
+
+func (e *AntigravityMenuError) Unwrap() error { return ErrMenuOpen }
+
+// paneGoneConfirmations is how many polls in a row must find the pane's
+// process gone before an Antigravity wait ends with ErrPaneExited.
+const paneGoneConfirmations = 2
+
+// paneLiveness is the liveness surface *tmux.Session offers. A checker
+// without it (test fakes) is never reported gone.
+type paneLiveness interface {
+	Exists() bool
+	IsPaneDead() bool
+}
+
+// paneProcessGone reports whether target's tmux session is gone or its pane
+// process has exited.
+func paneProcessGone(target AgentReadyChecker) bool {
+	live, ok := target.(paneLiveness)
+	if !ok {
+		return false
+	}
+	return !live.Exists() || live.IsPaneDead()
+}
+
+// captureAntigravityMenu is the Antigravity setup menu a fresh capture shows
+// (tmux.AntigravitySetupMenu), or "" (also for an unreadable pane).
+func captureAntigravityMenu(target AgentReadyChecker) string {
+	raw, err := target.CapturePaneFresh()
+	if err != nil {
+		return ""
+	}
+	return tmux.AntigravitySetupMenu(tmux.StripANSI(raw))
 }

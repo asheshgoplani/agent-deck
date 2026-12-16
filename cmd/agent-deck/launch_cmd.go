@@ -1090,6 +1090,11 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	if trustWarning != nil {
 		jsonData["warnings"] = []*session.LaunchWarning{trustWarning}
 	}
+	// Issue #3625: an Antigravity kickoff queued behind a sign-in or
+	// workspace-trust menu is pending, with a KICKOFF_QUEUED warning.
+	if initialMessage != "" && startWithMessage {
+		addKickoffQueuedJSON(jsonData, newInstance.KickoffQueued())
+	}
 	addModelInfoJSON(jsonData, newInstance.LaunchModelInfo())
 	addEffortJSON(jsonData, newInstance)
 	addClaudeOptionsJSON(jsonData, newInstance)
@@ -1104,11 +1109,11 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 
 	msg := fmt.Sprintf("Launched session: %s", newInstance.Title)
 	if initialMessage != "" {
-		if *noWait {
-			msg += " (message sent with --no-wait)"
-		} else {
-			msg += " (message sent)"
+		var kq *session.KickoffQueued
+		if startWithMessage {
+			kq = newInstance.KickoffQueued()
 		}
+		msg += launchKickoffSuffix(*noWait, kq)
 	}
 	out.Success(msg, jsonData)
 }

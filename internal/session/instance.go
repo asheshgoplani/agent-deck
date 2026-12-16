@@ -631,6 +631,12 @@ type Instance struct {
 	// Persisted in the tool_data extras zone (queued_start.go).
 	QueuedMessage string `json:"queued_message,omitempty"`
 
+	// kickoffQueued is set by StartWithMessage when an Antigravity -m
+	// kickoff could not be typed at start (a sign-in or workspace-trust
+	// menu, or no composer in time) and went to the send queue instead
+	// (issue #3625). Not persisted; read it with KickoffQueued.
+	kickoffQueued *KickoffQueued
+
 	// PromptSuggestions is the per-session override for Claude Code prompt
 	// suggestions: "children-off", "on" or "off"; empty means unset (profile,
 	// then [launch] config, then children-off). See prompt_suggestions.go.
@@ -2157,6 +2163,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		return i.Start()
 	}
 	defer func() { i.recordTelemetryStartError(startErr) }()
+	i.kickoffQueued = nil // set again below if this start queues its kickoff (#3625)
 	// Every error this start returns may quote the message (or the startup
 	// query): a delivery failure, a wrapper or fork error. Callers log it,
 	// show it and write it to switch journals, so it is a spawn diagnostic
