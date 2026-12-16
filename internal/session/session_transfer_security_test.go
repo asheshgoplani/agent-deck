@@ -126,7 +126,7 @@ func TestImportTransferArtifactsUseLocalRootsAndRefuseOverwrites(t *testing.T) {
 	t.Setenv("CODEX_HOME", "")
 	storage, home, project := transferSecurityStorage(t, "security_artifacts")
 	evilRoot := filepath.Join(home, "evil-codex-home")
-	codexID := "codex-sid-1234"
+	codexID := "12345678-1234-1234-1234-123456789abc"
 	bundle := transferTestBundle("transfer-artifacts-1", "artifacts-codex-1", "codex", project)
 	bundle.Session.CodexSessionID = codexID
 	bundle.Session.Command = "CODEX_HOME=" + evilRoot + " codex"
@@ -159,7 +159,7 @@ func TestImportTransferArtifactsUseLocalRootsAndRefuseOverwrites(t *testing.T) {
 
 	// Existing destination files are never moved aside or overwritten.
 	overwriteBundle := transferTestBundle("transfer-artifacts-2", "artifacts-codex-2", "codex", project)
-	overwriteID := "codex-sid-5678"
+	overwriteID := "87654321-4321-4321-4321-cba987654321"
 	overwriteBundle.Session.CodexSessionID = overwriteID
 	overwritePath := "sessions/2026/01/01/rollout-2026-01-01-" + overwriteID + ".jsonl"
 	overwriteTarget := filepath.Join(home, ".codex", overwritePath)
@@ -227,6 +227,42 @@ func TestImportTransferArtifactsUseLocalRootsAndRefuseOverwrites(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(outside); string(got) != "outside" {
 		t.Fatalf("symlink target was modified: %q", got)
+	}
+}
+
+func TestTransferRejectsUnsafeIdentitiesAndClaudeSidecars(t *testing.T) {
+	storage, _, project := transferSecurityStorage(t, "unsafe_transfer_input")
+	for _, tc := range []struct {
+		name string
+		tool string
+		edit func(*SessionTransferBundle)
+	}{
+		{"option-shaped Claude ID", "claude", func(b *SessionTransferBundle) { b.Session.ClaudeSessionID = "--invalid" }},
+		{"option-shaped Codex ID", "codex", func(b *SessionTransferBundle) { b.Session.CodexSessionID = "--invalid" }},
+		{"option-shaped Gemini ID", "gemini", func(b *SessionTransferBundle) { b.Session.GeminiSessionID = "--invalid" }},
+		{"option-shaped OpenCode ID", "opencode", func(b *SessionTransferBundle) { b.Session.OpenCodeSessionID = "--invalid" }},
+		{"dot-only Deck ID", "omp", func(b *SessionTransferBundle) { b.Session.ID = "..." }},
+		{"dot-only transfer ID", "pi", func(b *SessionTransferBundle) { b.TransferID = "........." }},
+		{"dot-only Pi ID", "pi", func(b *SessionTransferBundle) { b.PiSessionID = ".." }},
+		{"reserved conductor title", "shell", func(b *SessionTransferBundle) { b.Session.Title = "conductor-testing" }},
+		{"unrecognized Claude sidecar", "claude", func(b *SessionTransferBundle) {
+			b.Session.ClaudeSessionID = "11111111-1111-1111-1111-111111111111"
+			b.Artifacts = []SessionTransferArtifact{{Kind: "claude", Path: b.Session.ClaudeSessionID + "/notes.md"}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle := transferTestBundle(testTransferID, "unsafe-transfer", tc.tool, project)
+			tc.edit(bundle)
+			if err := validateSessionTransferBundle(bundle); err == nil {
+				t.Fatal("invalid input passed bundle validation")
+			}
+		})
+	}
+	for _, id := range []string{".", "..", "..."} {
+		check := &SessionTransferPreflight{TransferID: testTransferID, SessionID: id, Title: "session", ProjectPath: project, Tool: "omp"}
+		if _, err := PreflightSessionTransferImport(storage, check); err == nil {
+			t.Errorf("unsafe session ID %q passed preflight", id)
+		}
 	}
 }
 
@@ -643,7 +679,7 @@ func TestImportTransferRollsBackInstalledArtifactsOnLaterFailure(t *testing.T) {
 	bundle.Session.ClaudeSessionID = claudeID
 	bundle.Artifacts = []SessionTransferArtifact{
 		{Kind: "claude", Path: claudeID + ".jsonl", Gzip: gzipTransferTestData(t, []byte("{\"ok\":true}\n"))},
-		{Kind: "claude", Path: claudeID + "/subagent.jsonl", Gzip: []byte("not-gzip")},
+		{Kind: "claude", Path: claudeID + "/subagents/worker.jsonl", Gzip: []byte("not-gzip")},
 	}
 	if _, err := ImportSessionTransferBundle(storage, bundle); err == nil {
 		t.Fatal("import with corrupt second artifact succeeded")
