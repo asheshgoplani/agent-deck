@@ -265,6 +265,7 @@ func TestMoveLocalSessionToRemoteImportsAndDeletesSource(t *testing.T) {
 
 	var gotBundle SessionTransferBundle
 	var called []string
+	genBefore := spawnGenerationSnapshot(inst.ID)
 	runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
 	runner.runFn = func(_ context.Context, args ...string) ([]byte, error) {
 		called = append(called, strings.Join(args, " "))
@@ -280,6 +281,9 @@ func TestMoveLocalSessionToRemoteImportsAndDeletesSource(t *testing.T) {
 		}
 		if err := json.Unmarshal(stdin, &gotBundle); err != nil {
 			return nil, err
+		}
+		if !instanceSpawnLockHeld(inst.ID) {
+			return nil, errors.New("transfer-import ran without holding the local source spawn lock")
 		}
 		row, err := storage.GetDB().LoadInstanceByID(inst.ID)
 		if err != nil || row == nil {
@@ -313,6 +317,12 @@ func TestMoveLocalSessionToRemoteImportsAndDeletesSource(t *testing.T) {
 	}
 	if len(called) != 2 || !strings.Contains(called[0], "transfer-preflight") || !strings.Contains(called[1], "transfer-import") {
 		t.Fatalf("remote calls = %v, want transfer-preflight then transfer-import", called)
+	}
+	if instanceSpawnLockHeld(inst.ID) {
+		t.Fatal("local source spawn lock was not released after the move")
+	}
+	if !spawnedSince(inst.ID, genBefore) {
+		t.Fatal("move did not advance the source spawn generation to fence a queued start")
 	}
 }
 
