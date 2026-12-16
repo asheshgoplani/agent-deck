@@ -50,13 +50,10 @@ What marks a process:
 - **The instance's own agent** is what Agent Deck launched for it. At spawn,
   Agent Deck writes an ownership receipt. The receipt names the pane's initial
   process by pid and start time, plus the processes attributed to it while the
-  session started. A pid reused by another process never matches. When the
-  pane's root process has a new direct child later (a Claude restarted by hand
-  in the pane's shell, or in the shell an exit-to-shell session leaves), the
-  hook handler records that child in the receipt, by pid and start time, and
-  the same rule then applies to it. Only a direct child of the verified root
-  process is ever added, and only after the Claude proven earlier in the same
-  receipt is gone.
+  session started. A pid reused by another process never matches. Nothing is
+  added to the receipt after the session started: a Claude restarted by hand
+  in the pane's shell (or in the shell an exit-to-shell session leaves) is
+  not the launched agent, so its hooks are unknown (see below).
 - **An agent process** is marked by what Claude itself exposes:
   - Claude sets `CLAUDE_PID` to its own pid in the environment of every command
     it starts. So a process started with `CLAUDE_PID=<pid>` runs inside that
@@ -118,11 +115,15 @@ The decision:
   - it never gets Agent Deck's permission `allow`, so Claude's own prompt
     decides.
 
-  An unknown hook while the Claude last proven to be the session's own, in
-  the session's current launch receipt, is still running is a child of a
-  healthy session (for example an older `claude -p` from a Bash tool). It
-  drains nothing, as above, but it does not mark the session deferred. Once
-  that Claude is gone, an unknown hook defers again.
+  An unknown hook below the Claude last proven to be the session's own, in
+  the session's current launch receipt, while that Claude still runs, is a
+  child of a healthy session (for example an older `claude -p` from a Bash
+  tool). So is one whose process path has left the pane's process tree (a
+  child detached and re-parented to init). It drains nothing, as above, but
+  it does not mark the session deferred. Any other unknown hook defers
+  visibly: once the proven Claude is gone, and also for a Claude started by
+  hand in the pane's shell beside it (the proven one suspended or running in
+  the background). The proven Claude stays the session's own.
 
   The first wake line of a session is typed before any hook of it was
   deferred, so it can still say the details are in the turn's context; the
@@ -138,21 +139,31 @@ set itself, marks a hook command.
 `/clear`, `/resume`, a Claude update or a restart can change the session id.
 They do not change who fired the hook, so the session's own Claude drains on its
 first prompt after any of them. A restart through Agent Deck writes a new
-receipt. A Claude restarted by hand directly in the pane's shell is added to the
-receipt only when the Claude proven earlier in the same receipt is gone (its pid
-dead or reused): the new process must be the pane root's direct child and the
-hook's own agent. When nothing was proven before it (for example it was
-restarted before its first prompt), or the proven Claude still runs, it stays
-unknown: deferred and visible, cured by a restart through Agent Deck.
+receipt. A Claude restarted by hand directly in the pane's shell is never
+added to the receipt: it stays unknown, deferred and visible
+(`inbox_deferred_not_the_launched_agent`), and the cure is to restart this
+session through Agent Deck. Earlier revisions of this change adopted such a
+Claude once the Claude proven before it was gone. That was removed, because a
+child of the proven Claude could meet the same condition: a child started in
+the first seconds under a pane root that marks nothing, or an orphan the
+kernel re-parents to a pane root that is a child subreaper.
 
 The turn origin (standing orders, heartbeats) decides whether a permission
 prompt is denied as unattended. It keeps the session id of the prompt that set
 it. The owner sets and clears it at will. Any other Claude hook sets it only
 when none is set, with a fresh token it also records as its claim, and clears
 it only when the origin carries its own session id and its own claim's token:
-it can never take over, then clear, an origin the owner or another hook set. A SessionStart, which runs asynchronously, clears only an
-origin left by another session, and only for the owner. It never clears the
-origin of the turn it raced.
+it can never take over, then clear, an origin the owner or another hook set.
+Every set and clear runs under one lock per session (a bounded wait), so that
+check and the delete are one step: an origin the owner sets at the same moment
+is never the one removed. If the wait runs out, the owner goes on, and another
+hook's clear does nothing. A SessionStart, which runs asynchronously, clears
+only an origin left by another session, and only for the owner. It never clears
+the origin of the turn it raced. One consequence: when the session's own Claude
+cannot be proven either (its hooks are unknown too), its unattended prompt does
+not replace an origin a child set first, and that child's Stop then clears it.
+The permission `allow` is still withheld for unknown hooks, so only the
+`orders add` guard is affected.
 
 Known limits of the rule (residuals):
 
