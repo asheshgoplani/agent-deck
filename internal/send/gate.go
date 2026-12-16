@@ -30,10 +30,12 @@ import (
 //     tool's input composer as the current input surface (an allow-list per
 //     tool family). A blank, partial, unknown or unreadable frame refuses.
 //  4. It judges only the input surface at the bottom of the pane, as each
-//     tool delimits it, never transcript rows above it. A block of rows
-//     that shows this operation's own text is ours, not the tool's: it is
-//     never read as a cue, a menu or a panel (round 3). Finding the message
-//     in the pane never authorises a batch on its own.
+//     tool delimits it, never transcript rows above it. Rows that show this
+//     operation's own text are ours only by position (round 4): a block
+//     that starts on the surface's input row, under the same rows that were
+//     above that row before the first batch, and shows the start of the
+//     message. A shape that uses any other row is the tool's. Finding the
+//     message in the pane never authorises a batch on its own.
 
 // ErrInputBoundary is wrapped by every refusal of the input gate.
 var ErrInputBoundary = errors.New("input prompt changed before the send")
@@ -104,25 +106,27 @@ var detectorGateTools = map[string]bool{"cursor": true, "deepseek": true, "omp":
 // else, blank, half drawn, a dialog, a menu, an unknown shape, is false.
 // tool is a gate family (session.InputGateTool).
 func ComposerAtInput(tool, content string) bool {
-	return composerAtInput(tool, content, nil, "")
+	return composerAtInput(tool, content, nil, nil)
 }
 
 // composerAtInput is ComposerAtInput with the tool's resolved prompt
 // patterns (the built-in defaults merged with the user's config.toml
-// overrides and extras); nil means the defaults. typed is the text this
-// operation has already typed ("" before the first batch): rows that hold
-// it are ours, never the tool's. An approval, permission or trust panel at
+// overrides and extras); nil means the defaults. own is the text this
+// operation has already typed and where (nil before the first batch): rows
+// that hold it at that place are ours, never the tool's (ownMarks). An approval, permission or trust panel at
 // the input surface refuses for every family, before any family's own
 // reader is asked (approvalPanel).
-func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, typed string) bool {
-	if _, panel := approvalPanel(tool, trimmedLines(content), patterns, typed); panel {
+func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own *ownText) bool {
+	lines := trimmedLines(content)
+	if _, panel := approvalPanel(tool, lines, patterns, own); panel {
 		return false
 	}
+	ours := ownMarksFor(tool, lines, patterns, own)
 	switch tool {
 	case GateClaude:
 		return claudeComposerAtBottom(content)
 	case GateCodex:
-		return !tmux.CodexMenuOpen(content) && codexCellAtBottom(content, typed)
+		return !tmux.CodexMenuOpen(content) && codexCellAtBottom(content, ours)
 	case GateGemini:
 		return geminiInputBoxAtBottom(content)
 	case GateAntigravity:
@@ -133,26 +137,26 @@ func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, type
 		return devinComposerAtBottom(content)
 	case GateCustom:
 		if patterns != nil && len(patterns.PromptStrings)+len(patterns.PromptRegexps) > 0 {
-			return patternsAtBottom(patterns, content)
+			return patternsAtBottom(patterns, content, own)
 		}
 		if _, ok := shellPromptRow(content); ok {
 			return true
 		}
-		return customSurfaceClear(content, typed)
+		return customSurfaceClear(content, ours)
 	}
 	switch tool {
 	case "cursor":
-		return cursorComposerAtBottom(content, typed)
+		return cursorComposerAtBottom(content, ours)
 	case "deepseek":
-		return deepseekReadyAtBottom(content, typed)
+		return deepseekReadyAtBottom(content, ours)
 	case "omp":
-		return ompComposerAtBottom(content, typed)
+		return ompComposerAtBottom(content, ours)
 	}
 	if patternGateTool(tool) {
 		if patterns != nil {
-			return patternsAtBottom(patterns, content)
+			return patternsAtBottom(patterns, content, own)
 		}
-		return patternComposerAtBottom(tool, content)
+		return patternsAtBottom(defaultPatterns(tool), content, own)
 	}
 	_, ok := shellPromptRow(content)
 	return ok
@@ -199,32 +203,51 @@ func devinComposerAtBottom(content string) bool {
 // customSurfaceClear is the rule for a custom tool that configures no
 // prompt_patterns and does not show a shell-style prompt row: main sent to
 // such a pane without looking, and the gate keeps that, except that a blank
-// pane, a selection menu, a dialog footer or an approval panel at the
-// bottom refuses (session.GatedPane logs a warning that the tool has no
-// prompt pattern to check).
-func customSurfaceClear(content, typed string) bool {
-	rows := nonBlank(trimmedLines(content))
-	if len(rows) == 0 || menuRowsAtBottom(content) {
+// pane, a dialog footer as the bottom row, or a panel whose rows reach the
+// bottom row (approvalPanel, modeBottom) refuses. Lists and quotes in the
+// transcript above the bottom row never refuse (round 4, conductor
+// decision 3). session.GatedPane logs a warning that the tool has no prompt
+// pattern to check. ours marks the rows of this operation's text.
+func customSurfaceClear(content string, ours []bool) bool {
+	lines := trimmedLines(content)
+	if len(nonBlank(lines)) == 0 {
 		return false
 	}
-	// A dialog's footer is its bottom row; rows above it are transcript, and
-	// a row that holds what we typed is ours.
-	ours := typedRows(rows, squash(tmux.MessageText(typed)))
-	return !dialogFooter(rows[len(rows)-1]) || ours[len(rows)-1]
+	last := len(lines) - 1
+	return !dialogFooter(lines[last]) || (last < len(ours) && ours[last])
 }
 
-// patternsAtBottom is patternComposerAtBottom for resolved patterns.
-func patternsAtBottom(resolved *tmux.ResolvedPatterns, content string) bool {
-	_, _, ok := patternRowAtBottom(resolved, content)
+// patternsAtBottom: one of the resolved prompt patterns matches the last
+// rows of the pane, with no menu there that is not our text.
+func patternsAtBottom(resolved *tmux.ResolvedPatterns, content string, own *ownText) bool {
+	_, _, ok := patternRowAtBottom(resolved, content, own)
 	return ok
 }
 
 // patternRowAtBottom finds the bottom-most of the last 8 rows that one of
 // the prompt patterns matches, with no menu in those rows (a dialog's key
-// hints are approvalPanel's: it reads them on the input surface only). It returns the row's index in trimmedLines and the text before the
-// match. A pattern that is itself a question marks a dialog and is not used.
-func patternRowAtBottom(resolved *tmux.ResolvedPatterns, content string) (idx int, prefix string, ok bool) {
-	if resolved == nil || menuRowsAtBottom(content) {
+// hints are approvalPanel's: it reads them on the input surface only). It
+// returns the row's index in trimmedLines and the text before the match. A
+// pattern that is itself a question marks a dialog and is not used. own is
+// this operation's text: a menu shape made only of its rows, typed at the
+// matched row, is our text (round 4: "> 1. run the tests" typed at a "> "
+// prompt).
+func patternRowAtBottom(resolved *tmux.ResolvedPatterns, content string, own *ownText) (idx int, prefix string, ok bool) {
+	idx, prefix, ok = patternRowAt(resolved, content)
+	if !ok {
+		return -1, "", false
+	}
+	lines := trimmedLines(content)
+	ours := ownMarks(lines, region{start: idx, input: idx, end: len(lines) - 1, delimited: true}, own)
+	if menuRowsAtBottomExcept(lines, ours) {
+		return -1, "", false
+	}
+	return idx, prefix, true
+}
+
+// patternRowAt is patternRowAtBottom without the menu check.
+func patternRowAt(resolved *tmux.ResolvedPatterns, content string) (idx int, prefix string, ok bool) {
+	if resolved == nil {
 		return -1, "", false
 	}
 	lines := trimmedLines(content)
@@ -274,14 +297,6 @@ var (
 	gatePatternsMu sync.Mutex
 	gatePatterns   = map[string]*tmux.ResolvedPatterns{}
 )
-
-// patternComposerAtBottom: one of tool's prompt patterns matches the last
-// rows of the pane, and those rows hold no menu and no dialog footer. A
-// prompt pattern that is itself a question ("Trust this folder?") marks a
-// dialog, never a composer, and is not used.
-func patternComposerAtBottom(tool, content string) bool {
-	return patternsAtBottom(defaultPatterns(tool), content)
-}
 
 // menuShownAtInput is only a label for a refusal (menu_open rather than
 // composer_blocked): the refusal itself comes from ComposerAtInput.
@@ -343,9 +358,8 @@ func claudeDialogFooter(line string) bool {
 // codexCellAtBottom: the last column-0 "›" cell is the bottom of the pane:
 // every non-blank row after it is indented (input continuation and the
 // model footer).
-func codexCellAtBottom(content, typed string) bool {
+func codexCellAtBottom(content string, ours []bool) bool {
 	lines := trimmedLines(content)
-	ours := typedRows(lines, squash(tmux.MessageText(typed)))
 	start := -1
 	for i := len(lines) - 1; i >= 0; i-- {
 		if strings.HasPrefix(lines[i], codexPromptGlyph) {
@@ -508,6 +522,7 @@ type GatedPane struct {
 	pinErr   error
 	prompt   *shellPrompt   // shell rule: the prompt row typing started on
 	anchor   *patternAnchor // custom prompt_patterns: the row the pattern matched
+	own      *ownText       // where this operation's text was typed (first batch)
 	message  string         // what the current operation types
 	typed    int            // key batches this operation sent
 	echo     time.Duration  // EchoWait for this pane; 0: the default
@@ -608,7 +623,7 @@ func (g *GatedPane) GetStatus() (string, error) {
 func (g *GatedPane) begin(message string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.message, g.typed, g.prompt, g.anchor = message, 0, nil, nil
+	g.message, g.typed, g.prompt, g.anchor, g.own = message, 0, nil, nil, nil
 }
 
 // A pane that is still drawing its input line (a shell or agent that has
@@ -683,7 +698,7 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	content := tmux.StripANSI(raw)
 	ok, pending := g.allows(raw, content, stage)
 	if !ok {
-		if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.typedText()); panel {
+		if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {
 			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", why)
 			return false, refuse(true, fmt.Sprintf("interactive menu open before %s (%s at the input surface)", stageName(stage), why))
 		}
@@ -699,24 +714,29 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		}
 		return first, refuse(false, fmt.Sprintf("no ready input prompt before %s", stageName(stage)))
 	}
+	if first && g.message != "" {
+		// Where the text goes: from now on, rows hold our text only at this
+		// place (ownMarks).
+		g.own = newOwnText(g.tool, trimmedLines(content), g.patterns, g.message)
+	}
 	g.typed++
 	return false, nil
 }
 
-// typedText is the text this operation has typed so far, "" before the
-// first batch. Rows that hold it are ours, not the tool's.
-func (g *GatedPane) typedText() string {
+// ownText is the text this operation has typed so far and where, nil
+// before the first batch.
+func (g *GatedPane) ownText() *ownText {
 	if g.typed == 0 {
-		return ""
+		return nil
 	}
-	return g.message
+	return g.own
 }
 
 // allows is the verdict on one frame for the next batch, of stage. pending
 // reports a shell prompt row that still shows only the start of the typed
 // text (its echo has not finished): the gate reads it again for a while.
 func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bool) {
-	typed := g.typedText()
+	typed := g.ownText()
 	switch {
 	case g.prompt != nil:
 		// A shell rule recorded its prompt row before the first batch.
@@ -734,7 +754,7 @@ func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bo
 			if !first {
 				return composerAtInput(GateCustom, content, g.patterns, typed), false
 			}
-			idx, prefix, ok := patternRowAtBottom(g.patterns, content)
+			idx, prefix, ok := patternRowAtBottom(g.patterns, content, nil)
 			if ok && !panel {
 				g.anchor = &patternAnchor{idx: idx, prefix: prefix, above: append([]string(nil), trimmedLines(content)[:idx]...)}
 			}
@@ -743,7 +763,7 @@ func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bo
 		if first && g.recordShellPrompt(raw) {
 			return true, false
 		}
-		return !panel && customSurfaceClear(content, typed), false
+		return !panel && customSurfaceClear(content, ownMarksFor(GateCustom, trimmedLines(content), g.patterns, typed)), false
 	}
 	if composerAtInput(g.tool, content, g.patterns, typed) {
 		return true, false
@@ -782,14 +802,14 @@ func (g *GatedPane) recordShellPrompt(raw string) bool {
 // column 0 has no text before it, so any row used to pass); in both cases
 // with no approval panel or menu at the input surface.
 func (g *GatedPane) anchorAllows(content string, stage gateStage) bool {
-	typed := g.typedText()
-	if _, panel := approvalPanel(GateCustom, trimmedLines(content), g.patterns, typed); panel || menuRowsAtBottom(content) {
+	typed := g.ownText()
+	lines := trimmedLines(content)
+	if _, panel := approvalPanel(GateCustom, lines, g.patterns, typed); panel || menuRowsAtBottomExcept(lines, ownMarksFor(GateCustom, lines, g.patterns, typed)) {
 		return false
 	}
-	if patternsAtBottom(g.patterns, content) {
+	if patternsAtBottom(g.patterns, content, typed) {
 		return true
 	}
-	lines := trimmedLines(content)
 	a := g.anchor
 	if a.idx >= len(lines) || !sameRows(lines[:a.idx], a.above) || !strings.HasPrefix(lines[a.idx], a.prefix) {
 		return false
@@ -874,7 +894,7 @@ func (g *GatedPane) inputShown(content string) bool {
 		_, ok := shellPromptRow(content)
 		return ok
 	}
-	return composerAtInput(g.tool, content, g.patterns, "")
+	return composerAtInput(g.tool, content, g.patterns, nil)
 }
 
 // SendKeysAndEnter types keys and presses Enter, both gated.

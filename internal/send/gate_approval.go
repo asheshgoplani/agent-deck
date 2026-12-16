@@ -28,9 +28,9 @@ import (
 //     option row with a sibling option under it, two or more numbered
 //     option rows, bracketed answer keys ("[y] yes  [n] no"), a selection's
 //     key-hint footer as the bottom row, a yes/no question as the bottom
-//     row, and OMP's captured "Allow tool:" header. Rows that hold the text
-//     this operation typed are not read either: they are our text, not the
-//     tool's.
+//     row, and OMP's captured "Allow tool:" header. A shape made only of
+//     rows that hold the text this operation typed, at the place it typed
+//     it, is our text, not the tool's (ownMarks).
 
 const approvalRows = 8
 
@@ -73,60 +73,97 @@ var bracketKey = regexp.MustCompile(`\[[[:alnum:]]\]\s*[[:alpha:]]`)
 // known: the surface is the bottom-most framed composer when there is one,
 // else the last approvalRows rows. It only ever refuses.
 func ApprovalPanelAtInput(content string) bool {
-	_, found := approvalPanel("", trimmedLines(content), nil, "")
+	_, found := approvalPanel("", trimmedLines(content), nil, nil)
 	return found
 }
 
 // approvalPanel judges the input surface of tool's pane (lines are
-// trimmedLines of the ANSI-stripped capture). typed is the text this
-// operation has already typed, "" before the first batch. It returns why
-// the surface is a panel.
-func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns, typed string) (string, bool) {
-	start, delimited := inputRegion(tool, lines, patterns)
-	if start < 0 || start >= len(lines) {
+// trimmedLines of the ANSI-stripped capture). own is the text this
+// operation has already typed and where it was typed (nil before the first
+// batch). It returns why the surface is a panel.
+func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns, own *ownText) (string, bool) {
+	reg := inputRegion(tool, lines, patterns, own)
+	if reg.start < 0 || reg.start >= len(lines) {
 		return "", false
 	}
-	return panelInRows(lines[start:], typed, delimited)
+	mode := modeDelimited
+	switch {
+	case !reg.delimited && tool == GateCustom:
+		// A custom tool with no surface of its own (round 4, conductor
+		// decision 3): main's behaviour, plus a refusal only for a panel
+		// whose rows reach the bottom row, where the cursor is.
+		mode = modeBottom
+	case !reg.delimited:
+		mode = modeLastRows
+	}
+	ours := ownMarks(lines, reg, own)
+	return panelInRows(lines[reg.start:], ours[reg.start:], mode)
 }
 
-// inputRegion is where tool's live input surface starts in lines, and
-// whether that start is the tool's own delimiter (false: the last
-// approvalRows rows, for a tool whose surface is unknown).
-func inputRegion(tool string, lines []string, patterns *tmux.ResolvedPatterns) (int, bool) {
+// region is a tool's live input surface in a pane's rows.
+type region struct {
+	start int // the first row of the surface
+	// input is the row this operation's text starts on (the composer's
+	// first row, the row a prompt anchors), -1 when the surface has no
+	// delimiter of its own.
+	input int
+	// end is the last row that can hold typed text: the row above a
+	// frame's bottom border, else the last row of the pane.
+	end       int
+	delimited bool // start is the tool's own delimiter
+	framed    bool // the surface is a frame the tool draws (input..end)
+}
+
+// inputRegion is tool's live input surface in lines.
+func inputRegion(tool string, lines []string, patterns *tmux.ResolvedPatterns, own *ownText) region {
 	if len(nonBlank(lines)) == 0 {
-		return -1, false
+		return region{start: -1, input: -1, end: -1}
 	}
+	last := len(lines) - 1
+	open := func(i int) region { return region{start: i, input: i, end: last, delimited: true} }
 	switch {
 	case tool == GateShell:
-		return len(lines) - 1, true
+		return open(last)
 	case tool == GateCodex:
 		if i := lastRowWithPrefix(lines, codexPromptGlyph, false, len(lines)); i >= 0 {
-			return i, true
+			return open(i)
 		}
 	case tool == "cursor":
 		if i := lastRowWithPrefix(lines, codexPromptGlyph, true, 12); i >= 0 {
-			return i, true
+			return open(i)
 		}
 	case tool == "deepseek":
-		return len(lines) - 1, true
+		// The tty echoes what is typed on the rows under the dsh web line.
+		for i := last; i >= 0; i-- {
+			if dshWebReady.MatchString(strings.TrimSpace(lines[i])) {
+				return region{start: i, input: i + 1, end: last, delimited: true}
+			}
+		}
+		return open(last)
 	case tool == "omp":
 		if i := ompEditorTop(lines); i >= 0 {
-			return i, true
+			return region{start: i, input: i + 1, end: last, delimited: true}
 		}
 	case tool == GateCustom || patternGateTool(tool):
 		resolved := patterns
 		if resolved == nil && tool != GateCustom {
 			resolved = defaultPatterns(tool)
 		}
-		if idx, _, ok := patternRowAtBottom(resolved, strings.Join(lines, "\n")); ok {
+		if idx, _, ok := patternRowAtBottom(resolved, strings.Join(lines, "\n"), own); ok {
 			if top, bottom := bottomFrame(lines); top >= 0 && top < idx && bottom >= idx-3 {
-				return top, true
+				// The pattern row is inside the frame, or is a status row
+				// under it (pi): the text is typed inside the frame.
+				input := idx
+				if idx >= bottom {
+					input = top + 1
+				}
+				return region{start: top, input: input, end: bottom - 1, delimited: true, framed: true}
 			}
-			return idx, true
+			return open(idx)
 		}
 	}
 	if top, bottom := bottomFrame(lines); top >= 0 && len(nonBlank(lines[bottom+1:])) <= 6 {
-		return top, true
+		return region{start: top, input: top + 1, end: bottom - 1, delimited: true, framed: true}
 	}
 	start := len(lines)
 	for seen := 0; start > 0 && seen < approvalRows; {
@@ -135,7 +172,7 @@ func inputRegion(tool string, lines []string, patterns *tmux.ResolvedPatterns) (
 			seen++
 		}
 	}
-	return start, false
+	return region{start: start, input: -1, end: last}
 }
 
 // lastRowWithPrefix is the last row (of the last within rows) that starts
@@ -176,57 +213,97 @@ func bottomFrame(lines []string) (top, bottom int) {
 	return -1, -1
 }
 
-// panelInRows judges the rows of an input surface. delimited is false when
-// the rows are only the last rows of a pane whose surface is unknown: then
-// an option list counts only at the bottom of them.
-func panelInRows(rows []string, typed string, delimited bool) (string, bool) {
-	want := squash(tmux.MessageText(typed))
-	ours := typedRows(rows, want)
-	cand := make([]int, 0, len(rows)) // non-blank rows that are not our text
+// panelMode is how far up an input surface a panel's rows may sit.
+type panelMode int
+
+const (
+	// modeDelimited: the rows are the tool's own input surface; a panel
+	// anywhere in them counts.
+	modeDelimited panelMode = iota
+	// modeLastRows: the rows are only the last rows of a pane whose tool is
+	// not known (the shell rule's check); an option list counts within two
+	// rows of the bottom.
+	modeLastRows
+	// modeBottom: a custom tool with no delimiter: a panel counts only when
+	// its rows reach the bottom row of the pane, where the cursor is. A list
+	// or a quote in the transcript above the input row never refuses.
+	modeBottom
+)
+
+// panelInRows judges the rows of an input surface. ours marks the rows that
+// hold this operation's text (ownMarks). A shape made only of our rows is
+// our text; a shape that uses any other row is the tool's, even when some
+// of its rows read like our text (round 4: a row that could be our text or
+// an option is not ours).
+func panelInRows(rows []string, ours []bool, mode panelMode) (string, bool) {
+	var all, cand []int // non-blank rows; those that are not ours
 	for i, r := range rows {
-		if strings.TrimSpace(r) == "" || ours[i] {
+		if strings.TrimSpace(r) == "" {
 			continue
 		}
-		cand = append(cand, i)
+		all = append(all, i)
+		if !ours[i] {
+			cand = append(cand, i)
+		}
 	}
 	if len(cand) == 0 {
 		return "", false
 	}
-	last := cand[len(cand)-1]
-	nearBottom := func(i int) bool {
-		if delimited {
-			return true
-		}
-		after := 0
-		for _, c := range cand {
+	after := func(i int) int {
+		n := 0
+		for _, c := range all {
 			if c > i {
-				after++
+				n++
 			}
 		}
-		return after <= 2
+		return n
 	}
-	keys := 0
-	for _, i := range cand {
+	near := func(i int) bool {
+		switch mode {
+		case modeLastRows:
+			return after(i) <= 2
+		case modeBottom:
+			return after(i) == 0
+		}
+		return true
+	}
+	theirs := func(idx ...int) bool {
+		for _, i := range idx {
+			if !ours[i] {
+				return true
+			}
+		}
+		return false
+	}
+	keys, theirKeys := 0, 0
+	for _, i := range all {
 		r := rows[i]
-		if allowToolRow.MatchString(r) {
+		if allowToolRow.MatchString(r) && !ours[i] && (mode != modeBottom || optionsBelow(rows, i)) {
 			return "a tool approval header (Allow tool:)", true
 		}
-		keys += len(bracketKey.FindAllString(r, -1))
+		if mode == modeBottom && after(i) > 1 {
+			continue
+		}
+		n := len(bracketKey.FindAllString(r, -1))
+		keys += n
+		if !ours[i] {
+			theirKeys += n
+		}
 	}
-	if keys >= 2 {
+	if keys >= 2 && theirKeys > 0 {
 		return "bracketed answer keys", true
 	}
 	// Numbered options: two or more consecutive option rows, or one
 	// highlighted among them (menuRowsAtBottom's shape).
-	for k := 0; k < len(cand); {
+	for k := 0; k < len(all); {
 		j, selected := k, false
-		for j < len(cand) && optionRow.MatchString(rows[cand[j]]) && (j == k || cand[j] == cand[j-1]+1) {
-			if selectedOptionRow.MatchString(rows[cand[j]]) {
+		for j < len(all) && optionRow.MatchString(rows[all[j]]) && (j == k || all[j] == all[j-1]+1) {
+			if selectedOptionRow.MatchString(rows[all[j]]) {
 				selected = true
 			}
 			j++
 		}
-		if j-k >= 2 && (selected || nearBottom(cand[j-1])) {
+		if j-k >= 2 && ((selected && mode != modeBottom) || near(all[j-1])) && theirs(all[k:j]...) {
 			return "a numbered option list", true
 		}
 		if j > k {
@@ -237,21 +314,29 @@ func panelInRows(rows []string, typed string, delimited bool) (string, bool) {
 	}
 	// An unnumbered selection: a highlighted row with a sibling option right
 	// under it, indented past the cursor glyph.
-	for idx, i := range cand {
+	for idx, i := range all {
 		r := stripBox(rows[i])
 		m := highlightedRow.FindStringSubmatch(r)
-		if m == nil || utf8.RuneCountInString(m[3]) > 80 || idx+1 >= len(cand) || cand[idx+1] != i+1 {
+		if m == nil || utf8.RuneCountInString(m[3]) > 80 || idx+1 >= len(all) || all[idx+1] != i+1 {
 			continue
 		}
 		sib := stripBox(rows[i+1])
-		if optionLabel(sib) && leadingWidth(sib) > utf8.RuneCountInString(m[1]) && nearBottom(i+1) {
+		if optionLabel(sib) && leadingWidth(sib) > utf8.RuneCountInString(m[1]) && near(i+1) && theirs(i, i+1) {
 			return "a highlighted option with a sibling option", true
 		}
 	}
-	for _, i := range cand {
-		if i != last && (len(cand) < 2 || i != cand[len(cand)-2]) {
-			continue
+	bottom := cand
+	if mode == modeBottom {
+		bottom = nil
+		for _, i := range all {
+			if after(i) <= 1 && !ours[i] {
+				bottom = append(bottom, i)
+			}
 		}
+	} else if len(bottom) > 2 {
+		bottom = bottom[len(bottom)-2:]
+	}
+	for _, i := range bottom {
 		l := strings.ToLower(rows[i])
 		for _, c := range approvalChrome {
 			if strings.Contains(l, c) {
@@ -259,10 +344,28 @@ func panelInRows(rows []string, typed string, delimited bool) (string, bool) {
 			}
 		}
 	}
-	if last == len(rows)-1 && yesNoCue.MatchString(rows[last]) {
+	if last := len(rows) - 1; !ours[last] && yesNoCue.MatchString(rows[last]) {
 		return "a yes/no question on the input row", true
 	}
 	return "", false
+}
+
+// optionsBelow: every non-blank row under row i is an option row (at most
+// three of them, one highlighted): a header's panel reaching the bottom.
+func optionsBelow(rows []string, i int) bool {
+	n, highlighted := 0, false
+	for _, r := range rows[i+1:] {
+		if strings.TrimSpace(r) == "" {
+			continue
+		}
+		n++
+		if highlightedRow.MatchString(stripBox(r)) || selectedOptionRow.MatchString(r) {
+			highlighted = true
+		} else if !optionLabel(r) && !optionRow.MatchString(r) {
+			return false
+		}
+	}
+	return n >= 1 && n <= 3 && highlighted
 }
 
 // optionLabel: a row that can be a sibling option: short, one label, not a
@@ -275,69 +378,206 @@ func optionLabel(row string) bool {
 	return !strings.Contains(t, "·") && !strings.Contains(t, "   ") && !strings.Contains(t, "│")
 }
 
-// typedRows marks the rows of lines that hold this operation's text (want
-// is it squashed, "" for nothing typed yet). Typed text is drawn as one
-// block of consecutive rows (wrapped, or one row per line); a block is ours
-// only when its rows, joined, are a run of want at least as long as want or
-// minTypedBlock runes. A row may start with the prompt the text follows
-// ("› ", "copilot> "). Short option rows that happen to be words of the
-// message ("Yes", "No") never make such a block on their own.
-func typedRows(lines []string, want string) []bool {
+// ownText is the text this operation typed, and where it typed it (round
+// 4, conductor decision 1: our text is excluded by position, never by text
+// alone).
+type ownText struct {
+	want string // the message, squashed
+	// above is the rows right above the input row, and row the input row,
+	// in the frame the first batch was judged on. The text may be ours only
+	// while the rows above the input row are still those rows: a panel drawn
+	// in place of the composer changes them.
+	above []string
+	row   int
+}
+
+// ownAbove is how many rows above the input row must stay unchanged.
+const ownAbove = 2
+
+// newOwnText records where message is about to be typed into tool's pane
+// (lines: the frame the first batch was judged on).
+func newOwnText(tool string, lines []string, patterns *tmux.ResolvedPatterns, message string) *ownText {
+	reg := inputRegion(tool, lines, patterns, nil)
+	row := reg.input
+	if row < 0 {
+		// No delimiter: the row the cursor is on, the bottom row.
+		row = len(lines) - 1
+	}
+	if row < 0 {
+		return nil
+	}
+	from := row - ownAbove
+	if from < 0 {
+		from = 0
+	}
+	above := make([]string, 0, ownAbove)
+	for _, l := range lines[from:minInt(row, len(lines))] {
+		above = append(above, strings.TrimRight(l, " \t "))
+	}
+	return &ownText{want: squash(tmux.MessageText(message)), above: above, row: row}
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// ownMarks marks the rows of lines that hold this operation's text. They
+// are ours only by position:
+//
+//   - the block starts on the input row of the tool's surface (reg.input;
+//     for a surface with no delimiter, the row typing started on), and stays
+//     inside the frame when the tool draws one;
+//   - the rows right above the input row are the ones that were there
+//     before the first batch;
+//   - the block, joined, is the start of the message (all of it, or at
+//     least minTypedBlock runes of it: a long text still wrapping in), or,
+//     inside a frame, its tail (a scrolled composer), never a run from its
+//     middle.
+//
+// Everything else is judged as the tool's, whatever it says.
+func ownMarks(lines []string, reg region, own *ownText) []bool {
+	if own == nil || own.want == "" {
+		return make([]bool, len(lines))
+	}
+	input := reg.input
+	if input < 0 {
+		input = own.row
+	}
+	ours := ownBlock(lines, reg, own, input)
+	if input != own.row && !anyTrue(ours) {
+		// The surface's delimiter moved onto a row of our own text (a prompt
+		// pattern that also matches a typed line): the row typing started on.
+		ours = ownBlock(lines, reg, own, own.row)
+	}
+	return ours
+}
+
+func anyTrue(b []bool) bool {
+	for _, v := range b {
+		if v {
+			return true
+		}
+	}
+	return false
+}
+
+// ownBlock is ownMarks for a block that starts on row input.
+func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 	ours := make([]bool, len(lines))
-	if want == "" {
+	if input < 0 || input >= len(lines) || !sameAbove(lines, input, own.above) {
 		return ours
 	}
+	if len(own.above) < ownAbove && input != own.row {
+		// The input row was at the top of the pane, where nothing scrolls:
+		// it must still be there, with no row drawn above it.
+		return ours
+	}
+	end := reg.end
+	if end < input || end >= len(lines) {
+		end = len(lines) - 1
+	}
+	want := own.want
 	need := utf8.RuneCountInString(want)
 	if need > minTypedBlock {
 		need = minTypedBlock
 	}
-	for i := 0; i < len(lines); {
-		var joined strings.Builder
-		j := i
-		for ; j < len(lines); j++ {
-			if strings.TrimSpace(lines[j]) == "" {
-				continue
-			}
-			piece, ok := typedPiece(lines[j], want, j == i)
-			if !ok {
-				break
-			}
-			joined.WriteString(piece)
+	mark := func(to int) []bool {
+		for k := input; k <= to; k++ {
+			ours[k] = strings.TrimSpace(lines[k]) != ""
 		}
-		if j > i && strings.Contains(want, joined.String()) && utf8.RuneCountInString(joined.String()) >= need {
-			for k := i; k < j; k++ {
-				ours[k] = strings.TrimSpace(lines[k]) != ""
+		return ours
+	}
+	// The start of the message, from the input row down.
+	pos, last := 0, -1
+	for i := input; i <= end && pos < len(want); i++ {
+		if strings.TrimSpace(lines[i]) == "" {
+			continue
+		}
+		piece, ok := ownPiece(lines[i], want[pos:], i == input)
+		if !ok {
+			break
+		}
+		pos += len(piece)
+		last = i
+	}
+	if last >= 0 && utf8.RuneCountInString(want[:pos]) >= need {
+		return mark(last)
+	}
+	// A framed composer scrolled to its end: the frame's rows are the tail
+	// of the message.
+	if reg.framed {
+		var rest strings.Builder
+		for i := input + 1; i <= end; i++ {
+			rest.WriteString(squash(stripBox(lines[i])))
+		}
+		first := squash(stripBox(lines[input]))
+		for _, head := range []string{first, strings.TrimLeft(first, promptGlyphs)} {
+			if j := head + rest.String(); utf8.RuneCountInString(j) >= minTypedBlock && strings.HasSuffix(want, j) {
+				return mark(end)
 			}
 		}
-		if j == i {
-			j++
-		}
-		i = j
 	}
 	return ours
+}
+
+// sameAbove: the rows right above row are above (compared without trailing
+// blanks).
+func sameAbove(lines []string, row int, above []string) bool {
+	if above == nil {
+		return false
+	}
+	from := row - len(above)
+	if from < 0 || row > len(lines) {
+		return false
+	}
+	for k, l := range lines[from:row] {
+		if strings.TrimRight(l, " \t ") != above[k] {
+			return false
+		}
+	}
+	return true
 }
 
 // minTypedBlock is how much of a long message a block of rows must show to
 // be ours.
 const minTypedBlock = 24
 
-// typedPiece is the part of row that can be this operation's text: the row
-// without its frame, without a leading prompt glyph, or (on the first row of
-// a block) after a prompt.
-func typedPiece(row, want string, first bool) (string, bool) {
+// promptGlyphs are the characters a composer or prompt draws before the
+// text typed into it.
+const promptGlyphs = "❯›▶▸►→>●◉❭➜$#%λ»:╰─"
+
+// ownPiece is the part of row that continues the message at rest (want
+// from the current position): the row without its frame, and without one
+// or more leading prompt glyphs when the row itself does not continue it
+// (round 4: the message's own leading ">", "#", "$" or ":" is kept). On the
+// input row the text may also follow a prompt ("copilot> ").
+func ownPiece(row, rest string, first bool) (string, bool) {
 	s := squash(stripBox(row))
 	if s == "" {
 		return "", false
 	}
-	if strings.Contains(want, s) {
-		return s, true
-	}
-	if t := strings.TrimLeft(s, "❯›▶▸►→>●◉❭➜$#%λ»:╰─"); t != "" && t != s && strings.Contains(want, t) {
-		return t, true
+	for t := s; t != ""; {
+		if strings.HasPrefix(rest, t) {
+			return t, true
+		}
+		r, size := utf8.DecodeRuneInString(t)
+		if !strings.ContainsRune(promptGlyphs, r) {
+			break
+		}
+		t = t[size:]
 	}
 	if first {
+		// After a prompt ("copilot> ", "you: "): the text right after a
+		// prompt glyph, or a long enough start of the message.
 		for k := range s {
-			if k > 0 && utf8.RuneCountInString(s[k:]) >= minTypedLine && strings.HasPrefix(want, s[k:]) {
+			if k == 0 || !strings.HasPrefix(rest, s[k:]) {
+				continue
+			}
+			before, _ := utf8.DecodeLastRuneInString(s[:k])
+			if s[k:] == rest || strings.ContainsRune(promptGlyphs, before) || utf8.RuneCountInString(s[k:]) >= minTypedLine {
 				return s[k:], true
 			}
 		}
@@ -348,6 +588,42 @@ func typedPiece(row, want string, first bool) (string, bool) {
 // minTypedLine is the shortest start of the typed text that marks a row as
 // ours when the row also holds a prompt before it.
 const minTypedLine = 6
+
+// ownMarksFor is ownMarks on tool's input surface in lines.
+func ownMarksFor(tool string, lines []string, patterns *tmux.ResolvedPatterns, own *ownText) []bool {
+	if own == nil {
+		return make([]bool, len(lines))
+	}
+	return ownMarks(lines, inputRegion(tool, lines, patterns, own), own)
+}
+
+// menuRowsAtBottomExcept is menuRowsAtBottom on lines where a menu made
+// only of our rows (ours) is our text, not a menu.
+func menuRowsAtBottomExcept(lines []string, ours []bool) bool {
+	var idx []int
+	for i, l := range lines {
+		if strings.TrimSpace(l) != "" {
+			idx = append(idx, i)
+		}
+	}
+	if len(idx) > 6 {
+		idx = idx[len(idx)-6:]
+	}
+	selected, options, theirs := false, 0, false
+	for _, i := range idx {
+		r := lines[i]
+		if selectedOptionRow.MatchString(r) {
+			selected = true
+		}
+		if optionRow.MatchString(r) {
+			options++
+			if i >= len(ours) || !ours[i] {
+				theirs = true
+			}
+		}
+	}
+	return selected && options >= 2 && theirs
+}
 
 // stripBox drops a box's side borders from a row.
 func stripBox(row string) string {

@@ -300,6 +300,8 @@ func TestDraft_MenuGetsNoKeys(t *testing.T) {
 // Claude review finding 4: the skill restart's "continue" goes through the
 // gate.
 func TestSkillContinue_MenuGetsNoKeys(t *testing.T) {
+	defer func(w time.Duration) { mcpContinueWait = w }(mcpContinueWait)
+	mcpContinueWait = 300 * time.Millisecond
 	g := menuTarget("claude")
 	err := skillContinue(g, "claude")
 	if got := g.total(); got != 0 || err == nil {

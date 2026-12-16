@@ -136,14 +136,156 @@ var transportFiles = map[string]bool{
 // is one ("send-keys -l -t"), is a pane write.
 var tmuxWriteCommands = map[string]bool{"send-keys": true, "paste-buffer": true, "load-buffer": true, "set-buffer": true}
 
-// tmuxWriteAliases are tmux's short names for the write commands. "send" is
-// also an ordinary word and an agent-deck subcommand, so an alias counts
-// only where it reads as a tmux command: followed by a flag ("send -t x"),
-// or as the whole literal at tmux's command position (see markArgv).
-var tmuxWriteAliases = map[string]bool{"send": true, "pasteb": true, "loadb": true, "setb": true}
-
-// tmuxShellWrite is a shell command line that writes keys into a pane.
+// tmuxShellWrite is a shell command line that writes keys into a pane
+// (shellTmuxWrite reads the rest: prefixes, chained commands).
 var tmuxShellWrite = regexp.MustCompile(`tmux\s+(?:-\S+\s+\S+\s+)*(?:send-keys|send|paste-buffer|pasteb|load-buffer|loadb|set-buffer|setb)\b`)
+
+// tmuxCommands is every tmux 3.x command and its alias. tmux runs a word
+// that is an alias, a full name, or a prefix of exactly one full name
+// ("send-k", "paste-buf", "set-b"), so the guard resolves a command word the
+// same way (round 4).
+var tmuxCommands = map[string]string{
+	"attach-session": "attach", "bind-key": "bind", "break-pane": "breakp", "capture-pane": "capturep",
+	"choose-buffer": "", "choose-client": "", "choose-tree": "", "clear-history": "clearhist",
+	"clear-prompt-history": "clearphist", "clock-mode": "", "command-prompt": "", "confirm-before": "confirm",
+	"copy-mode": "", "customize-mode": "", "delete-buffer": "deleteb", "detach-client": "detach",
+	"display-menu": "menu", "display-message": "display", "display-panes": "displayp", "display-popup": "popup",
+	"find-window": "findw", "has-session": "has", "if-shell": "if", "join-pane": "joinp", "kill-pane": "killp",
+	"kill-server": "", "kill-session": "", "kill-window": "killw", "last-pane": "lastp", "last-window": "last",
+	"link-window": "linkw", "list-buffers": "lsb", "list-clients": "lsc", "list-commands": "lscm",
+	"list-keys": "lsk", "list-panes": "lsp", "list-sessions": "ls", "list-windows": "lsw",
+	"load-buffer": "loadb", "lock-client": "lockc", "lock-server": "lock", "lock-session": "locks",
+	"move-pane": "movep", "move-window": "movew", "new-session": "new", "new-window": "neww",
+	"next-layout": "nextl", "next-window": "next", "paste-buffer": "pasteb", "pipe-pane": "pipep",
+	"previous-layout": "prevl", "previous-window": "prev", "refresh-client": "refresh", "rename-session": "rename",
+	"rename-window": "renamew", "resize-pane": "resizep", "resize-window": "resizew", "respawn-pane": "respawnp",
+	"respawn-window": "respawnw", "rotate-window": "rotatew", "run-shell": "run", "save-buffer": "saveb",
+	"select-layout": "selectl", "select-pane": "selectp", "select-window": "selectw", "send-keys": "send",
+	"send-prefix": "", "server-access": "", "set-buffer": "setb", "set-environment": "setenv", "set-hook": "",
+	"set-option": "set", "set-window-option": "setw", "show-buffer": "showb", "show-environment": "showenv",
+	"show-hooks": "", "show-messages": "showmsgs", "show-options": "show", "show-prompt-history": "showphist",
+	"show-window-options": "showw", "source-file": "source", "split-window": "splitw", "start-server": "start",
+	"suspend-client": "suspendc", "swap-pane": "swapp", "swap-window": "swapw", "switch-client": "switchc",
+	"unbind-key": "unbind", "unlink-window": "unlinkw", "wait-for": "wait",
+}
+
+// resolveTmuxCommand is the full name tmux runs for word: an alias, a full
+// name, or a prefix of exactly one full name. alias reports an alias, and
+// prefix a strict prefix.
+func resolveTmuxCommand(word string) (name string, alias, prefix bool) {
+	for full, a := range tmuxCommands {
+		if word == full {
+			return full, false, false
+		}
+		if a != "" && word == a {
+			return full, true, false
+		}
+	}
+	match := ""
+	for full := range tmuxCommands {
+		if strings.HasPrefix(full, word) {
+			if match != "" {
+				return "", false, false
+			}
+			match = full
+		}
+	}
+	return match, false, match != ""
+}
+
+// argvContext is how sure the guard is that a word is at tmux's command
+// position.
+type argvContext int
+
+const (
+	ctxText argvContext = iota // the first word of any string
+	ctxList                    // the first element of a slice literal, a computed string
+	ctxTmux                    // after a "tmux" word, a ";" in a tmux argv, or in a call named tmux
+)
+
+// tmuxWriteWord reports the write command word names, with rest the words
+// after it. A full write command name always counts. An alias, or a prefix
+// with a dash in it ("send-k"), counts before a flag or at an argv's command
+// position; a prefix with no dash ("pa", "loa") only after tmux itself.
+// pipe-pane counts only with -I (it feeds a command's output into the
+// pane).
+func tmuxWriteWord(word string, rest []string, ctx argvContext) (string, bool) {
+	name, alias, prefix := resolveTmuxCommand(word)
+	if name == "" || word == "" {
+		return "", false
+	}
+	write := tmuxWriteCommands[name]
+	if name == "pipe-pane" {
+		for _, r := range rest {
+			if strings.HasPrefix(r, "-") && !strings.HasPrefix(r, "--") && strings.Contains(r, "I") {
+				write = true
+			}
+		}
+	}
+	if !write {
+		return "", false
+	}
+	flagNext := len(rest) > 0 && strings.HasPrefix(rest[0], "-")
+	switch {
+	case !alias && !prefix:
+		return word, true
+	case alias || strings.Contains(word, "-"):
+		if flagNext || ctx >= ctxList {
+			return word, true
+		}
+	case ctx == ctxTmux:
+		return word, true
+	}
+	return "", false
+}
+
+// skipTmuxFlags drops tmux's global flags (and their values) from the front
+// of words.
+func skipTmuxFlags(words []string) []string {
+	for len(words) > 0 && strings.HasPrefix(words[0], "-") {
+		if tmuxValueFlags[words[0]] && len(words) > 1 {
+			words = words[1:]
+		}
+		words = words[1:]
+	}
+	return words
+}
+
+// shellTmuxWrite reports a write in a shell command line: the command word
+// after "tmux" and its flags, or after a ";" that chains another tmux
+// command ("tmux display ok ';' send-keys ...").
+func shellTmuxWrite(v string) (string, bool) {
+	if m := tmuxShellWrite.FindString(v); m != "" {
+		return m, true
+	}
+	var toks []string
+	for _, t := range strings.Fields(v) {
+		toks = append(toks, strings.Trim(t, `'"`))
+	}
+	in := false
+	for i := 0; i < len(toks); i++ {
+		t := toks[i]
+		switch {
+		case t == "tmux" || strings.HasSuffix(t, "/tmux"):
+			in = true
+		case !in:
+			continue
+		case t == "&&" || t == "||" || t == "|":
+			in = false
+			continue
+		case t != ";" && t != `\;`:
+			continue
+		}
+		rest := skipTmuxFlags(toks[i+1:])
+		if len(rest) == 0 {
+			continue
+		}
+		if cmd, ok := tmuxWriteWord(strings.TrimSuffix(rest[0], ";"), rest[1:], ctxTmux); ok {
+			return cmd, true
+		}
+	}
+	return "", false
+}
 
 const (
 	sendPkgPath    = "github.com/asheshgoplani/agent-deck/internal/send"
@@ -172,8 +314,14 @@ type gateScan struct {
 	info     *types.Info
 	selfPath string // import path of the file's own package, if it is send or session
 	gated    map[types.Object]bool
-	argvLits map[*ast.BasicLit]bool // literals that read as a tmux argv word
-	uses     []paneWriteUse
+	argvLits map[*ast.BasicLit]argvContext // literals that read as a tmux argv word
+	argvRest map[*ast.BasicLit][]string    // the literal argv words after them
+	split    map[*ast.BasicLit]bool        // literals split into an argv (strings.Fields)
+	computed map[ast.Node]bool             // nested parts of a computed string already judged
+	// computedRest holds the argv words after a computed word at tmux's
+	// command position.
+	computedRest map[ast.Expr][]string
+	uses         []paneWriteUse
 }
 
 // noImports fails every import, so go/types gives each one a stand-in
@@ -185,7 +333,7 @@ func (noImports) Import(path string) (*types.Package, error) {
 }
 
 func newGateScan(rel string, file *ast.File, fset *token.FileSet) *gateScan {
-	g := &gateScan{rel: rel, fset: fset, argvLits: map[*ast.BasicLit]bool{}}
+	g := &gateScan{rel: rel, fset: fset, argvLits: map[*ast.BasicLit]argvContext{}, argvRest: map[*ast.BasicLit][]string{}, split: map[*ast.BasicLit]bool{}, computed: map[ast.Node]bool{}, computedRest: map[ast.Expr][]string{}}
 	g.info = &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
 	// The file is checked alone, so names from its package's other files
 	// and its imports are errors; they are ignored. What matters is that
@@ -296,21 +444,40 @@ func (g *gateScan) add(site, what string, pos token.Pos) {
 	g.uses = append(g.uses, paneWriteUse{g.rel + ":" + site + ":" + what, g.fset.Position(pos).Line})
 }
 
-// tmuxWriteLiteral reports the tmux write command a string literal names.
+// tmuxWriteLiteral reports the tmux write command a string literal names:
+// its first word after any tmux global flags ("-L sock send-keys"), or, in
+// a literal split into an argv (strings.Fields), any of its words.
 func (g *gateScan) tmuxWriteLiteral(lit *ast.BasicLit, v string) (string, bool) {
+	ctx, isArgv := g.argvLits[lit]
+	if !isArgv || strings.TrimSpace(v) != v {
+		ctx = ctxText
+	}
 	words := strings.Fields(v)
-	if len(words) == 0 {
+	if g.split[lit] {
+		for k := range words {
+			if cmd, ok := tmuxWriteWord(words[k], words[k+1:], max(ctx, ctxList)); ok {
+				return cmd, true
+			}
+		}
 		return "", false
 	}
-	switch first := words[0]; {
-	case tmuxWriteCommands[first]:
-		return first, true
-	case tmuxWriteAliases[first] && len(words) > 1 && strings.HasPrefix(words[1], "-"):
-		return first, true
-	case tmuxWriteAliases[first] && len(words) == 1 && strings.TrimSpace(v) == v && g.argvLits[lit]:
-		return first, true
+	return valueWriteWord(v, ctx, g.argvRest[lit])
+}
+
+// valueWriteWord judges a string at an argv position of confidence ctx;
+// rest is the argv words after it.
+func valueWriteWord(v string, ctx argvContext, rest []string) (string, bool) {
+	words := skipTmuxFlags(strings.Fields(v))
+	switch len(words) {
+	case 0:
+		return "", false
+	case 1:
+		words = append(words, rest...)
+	default:
+		// Several words: text ("send a message"), unless a flag follows.
+		ctx = ctxText
 	}
-	return "", false
+	return tmuxWriteWord(words[0], words[1:], ctx)
 }
 
 // markArgv records the literal at tmux's command position in list, where
@@ -319,19 +486,25 @@ func (g *gateScan) tmuxWriteLiteral(lit *ast.BasicLit, v string) (string, bool) 
 // first element of a slice or array literal (an argv for tmux).
 func (g *gateScan) markArgv(list []ast.Expr, tmuxCall bool, isList bool) {
 	if isList && len(list) > 0 {
-		g.markCommandPos(list[:1])
+		g.markCommandPos(list[:1], ctxList)
 	}
+	inTmux := tmuxCall
 	for i, e := range list {
 		v, ok := stringLit(e)
 		if !ok {
 			continue
 		}
 		if tmuxCall {
-			g.markCommandPos(list[i:])
+			g.markCommandPos(list[i:], ctxTmux)
 			tmuxCall = false
 		}
-		if v == "tmux" {
-			g.markCommandPos(list[i+1:])
+		switch {
+		case v == "tmux":
+			inTmux = true
+			g.markCommandPos(list[i+1:], ctxTmux)
+		case inTmux && (v == ";" || v == `\;`):
+			// tmux runs the next command of a sequence too.
+			g.markCommandPos(list[i+1:], ctxTmux)
 		}
 	}
 }
@@ -340,22 +513,118 @@ func (g *gateScan) markArgv(list []ast.Expr, tmuxCall bool, isList bool) {
 var tmuxValueFlags = map[string]bool{"-L": true, "-S": true, "-f": true, "-c": true, "-T": true}
 
 // markCommandPos marks the first literal of list that is not a tmux global
-// flag or a flag's value.
-func (g *gateScan) markCommandPos(list []ast.Expr) {
+// flag or a flag's value, with the literal words after it.
+func (g *gateScan) markCommandPos(list []ast.Expr, ctx argvContext) {
 	for j := 0; j < len(list); {
 		v, ok := stringLit(list[j])
 		switch {
 		case !ok:
+			if ctx == ctxTmux {
+				// A computed command word: judged by computedWrite.
+				g.markComputed(list[j], list[j+1:])
+			}
 			return
 		case tmuxValueFlags[v]:
 			j += 2
 		case strings.HasPrefix(v, "-"):
 			j++
 		default:
-			g.argvLits[list[j].(*ast.BasicLit)] = true
+			lit := list[j].(*ast.BasicLit)
+			if ctx > g.argvLits[lit] {
+				g.argvLits[lit] = ctx
+			}
+			var rest []string
+			for _, e := range list[j+1:] {
+				if r, ok := stringLit(e); ok {
+					rest = append(rest, r)
+				}
+			}
+			g.argvRest[lit] = rest
 			return
 		}
 	}
+}
+
+// markComputed records the argv words after a computed command word.
+func (g *gateScan) markComputed(e ast.Expr, after []ast.Expr) {
+	var rest []string
+	for _, a := range after {
+		if r, ok := stringLit(a); ok {
+			rest = append(rest, r)
+		}
+	}
+	g.computedRest[e] = rest
+}
+
+// constString evaluates e when it is a string built only from literals:
+// "send"+"-keys", fmt.Sprintf("%s-keys", "send"),
+// strings.ReplaceAll("send_keys", "_", "-"), strings.Join of a literal
+// slice, and the like. It also returns the literals it used.
+func constString(e ast.Expr) (string, []*ast.BasicLit, bool) {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		v, ok := stringLit(x)
+		return v, []*ast.BasicLit{x}, ok
+	case *ast.ParenExpr:
+		return constString(x.X)
+	case *ast.BinaryExpr:
+		if x.Op != token.ADD {
+			return "", nil, false
+		}
+		a, la, ok1 := constString(x.X)
+		b, lb, ok2 := constString(x.Y)
+		return a + b, append(la, lb...), ok1 && ok2
+	case *ast.CallExpr:
+		sel, ok := x.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return "", nil, false
+		}
+		var args []string
+		var lits []*ast.BasicLit
+		for _, a := range x.Args {
+			if cl, ok := a.(*ast.CompositeLit); ok {
+				var parts []string
+				for _, el := range cl.Elts {
+					v, l, ok := constString(el)
+					if !ok {
+						return "", nil, false
+					}
+					parts = append(parts, v)
+					lits = append(lits, l...)
+				}
+				args = append(args, strings.Join(parts, "\x00"))
+				continue
+			}
+			v, l, ok := constString(a)
+			if !ok {
+				return "", nil, false
+			}
+			args = append(args, v)
+			lits = append(lits, l...)
+		}
+		switch n := len(args); {
+		case sel.Sel.Name == "Sprintf" && n >= 1:
+			fa := make([]any, 0, n-1)
+			for _, a := range args[1:] {
+				fa = append(fa, a)
+			}
+			return fmt.Sprintf(args[0], fa...), lits, true
+		case sel.Sel.Name == "Sprint" || sel.Sel.Name == "Concat":
+			return strings.Join(args, ""), lits, true
+		case sel.Sel.Name == "ReplaceAll" && n == 3:
+			return strings.ReplaceAll(args[0], args[1], args[2]), lits, true
+		case sel.Sel.Name == "Replace" && n == 4:
+			return strings.Replace(args[0], args[1], args[2], -1), lits, true
+		case sel.Sel.Name == "Join" && n == 2:
+			return strings.Join(strings.Split(args[0], "\x00"), args[1]), lits, true
+		case (sel.Sel.Name == "ToLower" || sel.Sel.Name == "TrimSpace" || sel.Sel.Name == "Clone") && n == 1:
+			if sel.Sel.Name == "ToLower" {
+				return strings.ToLower(args[0]), lits, true
+			}
+			return strings.TrimSpace(args[0]), lits, true
+		}
+	}
+	return "", nil, false
 }
 
 func stringLit(e ast.Expr) (string, bool) {
@@ -380,6 +649,22 @@ func (g *gateScan) inspect(site string, n ast.Node) {
 				name = f.Sel.Name
 			}
 			g.markArgv(x.Args, strings.Contains(strings.ToLower(name), "tmux"), false)
+			switch name {
+			case "Fields", "Split", "SplitN", "SplitAfter", "FieldsFunc":
+				// An argv split from one literal: a write command at any word.
+				if len(x.Args) > 0 {
+					if lit, ok := x.Args[0].(*ast.BasicLit); ok {
+						g.split[lit] = true
+					}
+				}
+			case "MethodByName":
+				// Reflection names a method by string: a raw writer can hide
+				// behind it ("Send"+"Enter").
+				g.add(site, "reflect MethodByName", x.Pos())
+			}
+			g.computedWrite(site, x)
+		case *ast.BinaryExpr:
+			g.computedWrite(site, x)
 		case *ast.CompositeLit:
 			// An argv is a slice or array literal, or an element literal
 			// with its type elided ([][]string{{"send-keys", ...}}).
@@ -404,12 +689,54 @@ func (g *gateScan) inspect(site string, n ast.Node) {
 			}
 			if cmd, ok := g.tmuxWriteLiteral(x, v); ok {
 				g.add(site, "tmux "+cmd, x.Pos())
-			} else if tmuxShellWrite.MatchString(v) {
+			} else if _, ok := shellTmuxWrite(v); ok {
 				g.add(site, "shell tmux write", x.Pos())
 			}
 		}
 		return true
 	})
+}
+
+// computedWrite flags a string built from literals ("send"+"-keys",
+// fmt.Sprintf("%s-keys", "send"), strings.ReplaceAll("send_keys", "_",
+// "-")) that spells a tmux write command, when none of its literals does on
+// its own. Only the outermost expression is judged.
+func (g *gateScan) computedWrite(site string, e ast.Expr) {
+	if g.computed[e] {
+		return
+	}
+	v, lits, ok := constString(e)
+	if !ok || len(lits) == 0 {
+		return
+	}
+	if _, single := e.(*ast.BasicLit); single {
+		return
+	}
+	ast.Inspect(e, func(n ast.Node) bool {
+		if n != nil {
+			g.computed[n] = true
+		}
+		return true
+	})
+	for _, l := range lits {
+		lv, _ := stringLit(l)
+		if _, ok := g.tmuxWriteLiteral(l, lv); ok {
+			return
+		}
+		if _, ok := shellTmuxWrite(lv); ok {
+			return
+		}
+	}
+	ctx := ctxList
+	rest, atCmd := g.computedRest[e]
+	if atCmd {
+		ctx = ctxTmux
+	}
+	if cmd, ok := valueWriteWord(v, ctx, rest); ok {
+		g.add(site, "tmux "+cmd, e.Pos())
+	} else if _, ok := shellTmuxWrite(v); ok {
+		g.add(site, "shell tmux write", e.Pos())
+	}
 }
 
 // paneWriteUses returns every pane write in a production file: a reference
@@ -452,8 +779,10 @@ func paneWriteUses(rel string, file *ast.File, fset *token.FileSet) []paneWriteU
 	return g.uses
 }
 
-func TestPaneWritesGoThroughTheInputGate(t *testing.T) {
-	root := filepath.Join("..", "..")
+// scanTree runs the guard over every production Go file under root's cmd
+// and internal directories, skipping directories named testdata.
+func scanTree(t *testing.T, root string) (map[string]int, map[string][]int) {
+	t.Helper()
 	found := map[string]int{}
 	lines := map[string][]int{}
 	for _, dir := range []string{"cmd", "internal"} {
@@ -464,7 +793,9 @@ func TestPaneWritesGoThroughTheInputGate(t *testing.T) {
 			rel, _ := filepath.Rel(root, path)
 			rel = filepath.ToSlash(rel)
 			if d.IsDir() {
-				if strings.Contains(rel, "testdata") {
+				// Only a directory named testdata holds fixtures (round 4: a
+				// package whose path merely contains the word was skipped).
+				if d.Name() == "testdata" {
 					return filepath.SkipDir
 				}
 				return nil
@@ -487,6 +818,11 @@ func TestPaneWritesGoThroughTheInputGate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return found, lines
+}
+
+func TestPaneWritesGoThroughTheInputGate(t *testing.T) {
+	found, lines := scanTree(t, filepath.Join("..", ".."))
 	var wrong []string
 	for key, n := range found {
 		site, listed := paneWriteSites[key]

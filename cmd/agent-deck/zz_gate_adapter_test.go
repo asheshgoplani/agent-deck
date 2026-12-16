@@ -1,6 +1,8 @@
 package main
 
 import (
+	"io"
+
 	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -24,6 +26,12 @@ func draftInto(target sendRetryTarget, tool, message string) error {
 // skillContinue is the `skill` restart's "continue".
 func skillContinue(target sendRetryTarget, tool string) error {
 	return sendSkillContinue(target, tool)
+}
+
+// skillContinueReport is what the `skill` restart prints for the
+// "continue" send's result.
+func skillContinueReport(err error, quiet bool, w io.Writer) {
+	reportSkillContinue(err, quiet, w)
 }
 
 // retryTarget is the target a send's verify loop (and its stalled-queue

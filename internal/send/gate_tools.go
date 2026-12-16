@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
-	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 var gateLog = logging.ForComponent(logging.CompSession)
@@ -23,15 +22,14 @@ var gateLog = logging.ForComponent(logging.CompSession)
 // hint, a typed one holds the text, and rows under it may only be the rest
 // of what this operation typed. A slash-command popup, a setup list or an
 // approval panel draws rows under the input row, or no editor at all.
-func ompComposerAtBottom(content, typed string) bool {
+func ompComposerAtBottom(content string, ours []bool) bool {
 	lines := trimmedLines(content)
 	top := ompEditorTop(lines)
 	if top < 0 {
 		return false
 	}
-	ours := typedRows(lines[top+1:], squash(tmux.MessageText(typed)))
-	for i, l := range lines[top+2:] {
-		if strings.TrimSpace(l) != "" && !ours[i+1] {
+	for i := top + 2; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) != "" && (i >= len(ours) || !ours[i]) {
 			return false
 		}
 	}
@@ -63,9 +61,8 @@ var dshWebReady = regexp.MustCompile(`^dsh web:\s+https?://\S+$`)
 
 // deepseekReadyAtBottom: the dsh web ready line is the last row of the pane,
 // or is followed only by what this operation typed (the tty echoes it).
-func deepseekReadyAtBottom(content, typed string) bool {
+func deepseekReadyAtBottom(content string, ours []bool) bool {
 	lines := trimmedLines(content)
-	ours := typedRows(lines, squash(tmux.MessageText(typed)))
 	for i := len(lines) - 1; i >= 0; i-- {
 		l := strings.TrimSpace(lines[i])
 		if l == "" {
@@ -89,9 +86,8 @@ func deepseekReadyAtBottom(content, typed string) bool {
 // footer under it. Older builds draw a "›" cell (the status detector's
 // marker) with only indented footer rows, or this operation's text, under
 // it.
-func cursorComposerAtBottom(content, typed string) bool {
+func cursorComposerAtBottom(content string, ours []bool) bool {
 	lines := trimmedLines(content)
-	ours := typedRows(lines, squash(tmux.MessageText(typed)))
 	if top, bottom := bottomFrame(lines); top >= 0 && strings.HasPrefix(strings.TrimSpace(lines[bottom]), "└") {
 		first := strings.TrimSpace(stripBox(lines[top+1]))
 		if strings.HasPrefix(first, "→") && len(nonBlank(lines[bottom+1:])) <= 3 {

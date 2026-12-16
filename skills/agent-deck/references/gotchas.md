@@ -18,20 +18,15 @@ Friction points discovered during real usage. Work around them per the patterns 
 
 ### `session send --no-wait` can leave prompts typed-but-not-submitted
 
-On a freshly-launched Claude session, `agent-deck session send --no-wait <id> "..."` may paste the message into the input buffer before Claude is fully ready, leaving it TYPED but not SUBMITTED. Classic race.
+On a freshly launched session, `agent-deck session send --no-wait <id> "..."` waits up to 30 s for the agent's composer, types through the input gate, and presses Enter only when the composer is still the input surface. When the agent is not ready in time, or a trust, approval or selection dialog is up, the send types nothing, or leaves the text typed and reports `typed_not_submitted`, instead of pressing Enter.
 
-**Workaround (always safe):**
-```bash
-agent-deck -p <profile> session send <id> "..." --no-wait -q
-sleep 3
-# Get the tmux session name and send Enter to submit
-TMUX=$(agent-deck -p <profile> session show --json <id> | jq -r .tmux_session)
-tmux send-keys -t "$TMUX" Enter
-```
+**What to do:**
 
-The Enter is idempotent — if already submitted, it's just a no-op newline. Use this pattern every time you `session send --no-wait` to a freshly-launched session.
+- Look first: `agent-deck -p <profile> session output <id> --pane`.
+- A dialog or menu is up: it is the owner's (or the agent's) to answer. Do not press Enter into it.
+- The agent was still starting: send again with plain `agent-deck -p <profile> session send <id> "..."` (no `--no-wait`); its readiness wait (`--timeout`, default 10m) covers the start, and its composer guard reports text left in the box before it types.
 
-**Alternative:** omit `--no-wait` so the built-in readiness wait (`--timeout`, default 10m) kicks in before submitting.
+**Never press a raw Enter to finish a send** (`tmux send-keys ... Enter`, or `session send-keys --enter`). It goes in without looking at the pane: if a menu or dialog is open, the Enter picks its highlighted option. Every automated keystroke goes through `agent-deck session send`.
 
 ### Slash commands typed with `session send` are unsafe
 
