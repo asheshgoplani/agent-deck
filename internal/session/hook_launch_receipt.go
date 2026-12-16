@@ -3,7 +3,6 @@ package session
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/procowner"
 )
@@ -81,79 +80,4 @@ func ClaimLaunchReceiptForTest(instanceID string, leaderPID int, members ...int)
 // LaunchReceiptPathForTest is where the instance's ownership receipt lives.
 func LaunchReceiptPathForTest(instanceID string) (string, error) {
 	return ownershipStore().Path(instanceID)
-}
-
-// RefreshLaunchReceiptPaneChild is the receipt's member refresh for a pane
-// whose root's direct child changed after the spawn window (issue #3617,
-// round 4: a Claude restarted by hand in the pane's shell, or in the shell an
-// exit-to-shell session leaves). Attribution at spawn records the leader's
-// descendants for the first seconds only; this records pid as a member when,
-// right now, it is a DIRECT child of the receipt's leader and the leader is
-// still the process the spawn recorded (pid, start identity, uid, boot). The
-// same pid + start-identity rule then applies to it as to any member. A
-// process that started before the leader, runs as another user, or whose
-// parent is not the leader is never added. It returns the receipt as it is
-// on disk afterwards (nil when there is no live receipt or pid does not
-// qualify).
-//
-// Round 5: the refresh runs only when the agent last proven to be the
-// instance's own Claude in this receipt generation is GONE (its pid dead or
-// its start identity another process's; owner_proven.go). While it lives,
-// or when nothing was ever proven in this generation (a pane root that is
-// itself an agent the rule cannot read), a direct child of the pane root
-// never becomes a member by the refresh alone: it stays unknown, which is a
-// visible deferral with its cure.
-func RefreshLaunchReceiptPaneChild(instanceID string, pid int) (*procowner.Receipt, error) {
-	if pid <= 1 {
-		return nil, nil
-	}
-	store := ownershipStore()
-	prober := ownershipProber
-	var out *procowner.Receipt
-	err := store.Update(instanceID, func(current *procowner.Receipt) error {
-		if current.InstanceID != instanceID || strings.TrimSpace(current.State) != procowner.StateLive || current.Provider != prober.Name() {
-			return procowner.ErrNoChange
-		}
-		if boot, err := prober.BootID(); err != nil || boot != current.BootID {
-			return procowner.ErrNoChange
-		}
-		if procowner.VerifyMember(prober, current.Leader).State != procowner.StateOwned {
-			return procowner.ErrNoChange
-		}
-		if !provenOwnerGone(instanceID, current, prober) {
-			return procowner.ErrNoChange
-		}
-		leader, err := prober.Inspect(current.Leader.PID)
-		if err != nil || leader.StartID != current.Leader.StartID || leader.UID != current.Leader.UID {
-			return procowner.ErrNoChange
-		}
-		info, err := prober.Inspect(pid)
-		if err != nil || info.PID != pid || info.PPID != leader.PID || info.UID != leader.UID || info.IsZombie() {
-			return procowner.ErrNoChange
-		}
-		if cmp, err := procowner.CompareStart(prober, info.StartID, leader.StartID); err != nil || cmp < 0 {
-			return procowner.ErrNoChange
-		}
-		m := procowner.Member{
-			PID: info.PID, StartID: info.StartID, PGID: info.PGID, UID: info.UID,
-			Comm: info.Comm, Role: procowner.RoleDescendant, SeenAt: time.Now().Unix(),
-		}
-		if current.HasMember(m) {
-			cp := *current
-			out = &cp
-			return procowner.ErrNoChange
-		}
-		if len(current.Members) >= procowner.MaxMembers {
-			return procowner.ErrNoChange
-		}
-		current.Members = append(current.Members, m)
-		current.UpdatedAt = m.SeenAt
-		cp := *current
-		out = &cp
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }

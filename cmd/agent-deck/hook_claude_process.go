@@ -41,12 +41,11 @@ import (
 // And the instance's own agent is identified by what agent-deck launched for
 // it: the ownership receipt (#1873) written at spawn names the pane's initial
 // process (the leader) and its attributed descendants by pid AND start
-// identity, so a reused pid never matches. A process that is, right now, the
-// leader's DIRECT child but no member yet (a Claude restarted by hand in the
-// pane's shell after the spawn window) is recorded in the receipt by
-// session.RefreshLaunchReceiptPaneChild, only when the agent last proven
-// the instance's own Claude in this receipt generation is gone, and then
-// verified the same way.
+// identity, so a reused pid never matches. Nothing adds a member after the
+// spawn window (round 6: the receipt refresh was removed, because a child of
+// the proven Claude could pass its gate). A Claude restarted by hand in the
+// pane's shell is therefore unknown: a visible deferral whose cure is to
+// restart the session through Agent Deck.
 //
 // The verdict:
 //
@@ -61,13 +60,13 @@ import (
 //     consumes the inbox and the ledger.
 //   - UNKNOWN: anything else (no marker, no receipt, a receipt that does not
 //     verify, an environment that cannot be read, a record without
-//     procStart, no /proc). The hook consumes nothing. Unless the agent
-//     last proven the instance's own Claude in this receipt generation is
-//     still alive (then the hook is a child of a healthy session), the
-//     handler records the deferral (session.RecordInboxDeferred), so the
-//     wait is visible and the records are never swept. It may set an
-//     unattended turn origin only when none is set, and clears only one it
-//     set itself.
+//     procStart, no /proc). The hook consumes nothing. Unless it is a child
+//     of a healthy session (the agent last proven the instance's own Claude
+//     in this receipt generation is alive AND on the hook's path, or the
+//     path has left the pane's process tree), the handler records the
+//     deferral (session.RecordInboxDeferred), so the wait is visible and
+//     the records are never swept. It may set an unattended turn origin
+//     only when none is set, and clears only one it set itself.
 //
 // A CLAUDE_PID that leaked into the pane from outside it (a tmux server
 // started from a Claude's shell passes its environment to every pane) is the
@@ -169,6 +168,28 @@ type claudeHookProcess struct {
 	// (session.RecordOwnerProven).
 	receipt  *procowner.Receipt
 	agentPID int
+	// path and reachedLeader: the pids walked from the hook up, and whether
+	// the walk reached the receipt's leader (the pane root).
+	path          []int
+	reachedLeader bool
+}
+
+// childOfLiveOwner reports whether an unknown hook is a child of the
+// healthy session whose proven agent is provenPID: that agent is on the
+// hook's path, or the path never reached the pane root (a child detached
+// from the pane's tree, e.g. orphaned to init). A Claude started in the
+// pane's shell next to the proven one (suspended, or a background job) is
+// neither: its wait must be visible.
+func (p claudeHookProcess) childOfLiveOwner(provenPID int) bool {
+	if !p.reachedLeader {
+		return true
+	}
+	for _, pid := range p.path {
+		if pid == provenPID {
+			return true
+		}
+	}
+	return false
 }
 
 // foreignReason names the proof that the hook was fired inside another agent
@@ -291,9 +312,6 @@ var launchReceiptFn = session.LaunchReceiptForHook
 // launchProberFn is the start-identity source the receipt was written with.
 var launchProberFn = procowner.NewProber
 
-// refreshLaunchMemberFn is a seam over session.RefreshLaunchReceiptPaneChild.
-var refreshLaunchMemberFn = session.RefreshLaunchReceiptPaneChild
-
 // inspectHookAgents walks from pid (the hook's parent) up to the pane root
 // and decides. instanceID "" decides nothing (the bg record only).
 func inspectHookAgents(pid int, instanceID string, hook hookSpawnEnv) claudeHookProcess {
@@ -342,6 +360,11 @@ func inspectHookAgents(pid int, instanceID string, hook hookSpawnEnv) claudeHook
 			break
 		}
 		pid = ppid
+	}
+
+	p.reachedLeader = reachedLeader
+	for _, h := range chain {
+		p.path = append(p.path, h.pid)
 	}
 
 	// The nearest record within maxBgWorkerAncestorHops (#2683 semantics).
@@ -462,7 +485,7 @@ func inspectHookAgents(pid int, instanceID string, hook hookSpawnEnv) claudeHook
 		p.Reason = "unverified_record_on_path"
 	case !spawnedAsHook(chain, agentIdx, hookCtx, firer, wantPID, leaked):
 		p.Reason = "not_spawned_as_hook"
-	case !launchedAgent(instanceID, receipt, chain, agentIdx):
+	case !launchedIdentity(receipt, chain[agentIdx].pid):
 		p.Reason = "not_the_launched_agent"
 	case viaRecord:
 		p.Verdict, p.Reason = verdictOwner, "launched_agent_record"
@@ -485,25 +508,6 @@ func noClaudePIDBelow(chain []procHop, idx, leaked int) bool {
 		}
 	}
 	return true
-}
-
-// launchedAgent reports whether chain[idx] is the receipt's leader or a
-// member, verified live. A process that is, right now, the DIRECT child of
-// the verified leader but not yet a member (a Claude restarted by hand in
-// the pane's shell after the spawn window) is first recorded in the receipt
-// by agent-deck's member refresh, which runs only when the agent proven
-// earlier in this receipt generation is gone, and then verified by the same
-// rule.
-func launchedAgent(instanceID string, receipt *procowner.Receipt, chain []procHop, idx int) bool {
-	pid := chain[idx].pid
-	if launchedIdentity(receipt, pid) {
-		return true
-	}
-	if idx != len(chain)-2 {
-		return false
-	}
-	refreshed, err := refreshLaunchMemberFn(instanceID, pid)
-	return err == nil && refreshed != nil && launchedIdentity(refreshed, pid)
 }
 
 // spawnedAsHook reports whether the agent at idx ran the hook's command AS

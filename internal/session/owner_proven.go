@@ -10,16 +10,19 @@ import (
 
 // Issue #3617 (round 5): the agent the hook handler last PROVED to be the
 // instance's own Claude, in the instance's current launch receipt
-// generation. The hook handler writes it on an owner verdict and reads it
-// in two places:
+// generation. The hook handler writes it on an owner verdict (only when it
+// changes) and reads it for one thing: an UNKNOWN hook whose path runs
+// through that agent while it is still alive (same pid, same start
+// identity), or that has left the pane's process tree, is a child of a
+// healthy session. It consumes nothing, as before, but it marks no
+// deferral (ProvenOwnerAlive). Any other unknown hook (a Claude started by
+// hand in the pane's shell, also while the proven one is suspended or in
+// the background) defers visibly.
 //
-//   - an UNKNOWN hook while that agent is still alive (same pid, same start
-//     identity) is a child of a healthy session: it consumes nothing, as
-//     before, but it marks no deferral (OwnerProvenAlive);
-//   - the receipt's member refresh after a hand restart runs only when that
-//     agent is GONE (its pid dead or its start identity another process's):
-//     the pane's shell started a new process after the proven Claude
-//     exited (RefreshLaunchReceiptPaneChild).
+// Round 6: the marker never makes a process an owner. The receipt's member
+// refresh it once gated was removed: a child of the proven Claude could
+// open that gate (a spawn-window member under a pane root that marks
+// nothing, or an orphan re-parented to a subreaper pane root).
 //
 // It names a receipt generation and its leader, so a marker from another
 // spawn (a restart through agent-deck writes a new generation) proves
@@ -96,36 +99,27 @@ func RecordOwnerProven(instanceID string, r *procowner.Receipt, pid int) error {
 	return WriteHookMarker(ownerProvenPath(instanceID), data)
 }
 
-// OwnerProvenAlive reports whether the agent last proven to be the
+// ProvenOwnerAlive reports whether the agent last proven to be the
 // instance's own Claude, in the instance's current live receipt, is still
 // running (same pid and start identity), with the receipt's leader still
-// the process the spawn recorded.
-func OwnerProvenAlive(instanceID string) bool {
+// the process the spawn recorded, and names its pid.
+func ProvenOwnerAlive(instanceID string) (int, bool) {
 	m, ok := loadOwnerProven(instanceID)
 	if !ok {
-		return false
+		return 0, false
 	}
 	r, err := LaunchReceiptForHook(instanceID)
 	if err != nil || r == nil || !m.provenIn(r) || r.Provider != ownershipProber.Name() {
-		return false
+		return 0, false
 	}
 	if boot, err := ownershipProber.BootID(); err != nil || boot != r.BootID {
-		return false
+		return 0, false
 	}
 	if procowner.VerifyMember(ownershipProber, r.Leader).State != procowner.StateOwned {
-		return false
+		return 0, false
 	}
-	return m.alive(ownershipProber)
-}
-
-// provenOwnerGone reports, for the receipt current (read under the store's
-// lock), that an agent was proven the instance's own Claude in it and that
-// agent is gone. The leader itself never counts: while it verifies it is
-// alive, and when it is the agent the pane has no shell to restart in.
-func provenOwnerGone(instanceID string, current *procowner.Receipt, prober procowner.Prober) bool {
-	m, ok := loadOwnerProven(instanceID)
-	if !ok || !m.provenIn(current) || m.PID == current.Leader.PID {
-		return false
+	if !m.alive(ownershipProber) {
+		return 0, false
 	}
-	return !m.alive(prober)
+	return m.PID, true
 }

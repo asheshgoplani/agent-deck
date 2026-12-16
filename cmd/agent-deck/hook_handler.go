@@ -582,9 +582,11 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	// Round 5: the deferral marker is lifted only once the owner's drains
 	// have delivered the whole backlog (settleInboxDeferral, after them),
 	// never before a budget-limited partial drain, so nothing that waited is
-	// ever TTL-swept. An unknown hook while the agent proven in this receipt
-	// generation is still alive is a child of a healthy session: no
-	// deferral mark.
+	// ever TTL-swept. An unknown hook below the agent proven in this receipt
+	// generation, while it is still alive, is a child of a healthy session:
+	// no deferral mark. Round 6: a Claude started beside it in the pane's
+	// shell (the proven one suspended or in the background) is not below
+	// it, so its wait is marked, with the cure.
 	inboxOwner := true
 	edge := claudeTurnEdge(payload)
 	hookSID := strings.TrimSpace(payload.SessionID)
@@ -604,7 +606,7 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 			case inboxOwner:
 				// Deferred: runs after this hook's drains.
 				defer settleInboxDeferral(instanceID)
-			case session.OwnerProvenAlive(instanceID):
+			case childOfHealthySession(instanceID, proc):
 				// A child of the healthy, proven session: nothing to mark.
 			default:
 				if err := session.RecordInboxDeferred(instanceID, proc.Reason); err != nil {
@@ -2043,6 +2045,13 @@ func getCostEventsDir() string {
 // Respects CLAUDE_CONFIG_DIR env var and agent-deck config resolution.
 func getClaudeConfigDirForHooks() string {
 	return session.GetClaudeConfigDir()
+}
+
+// childOfHealthySession reports whether an unknown hook is a child of the
+// instance's live, proven own Claude (claudeHookProcess.childOfLiveOwner).
+func childOfHealthySession(instanceID string, proc claudeHookProcess) bool {
+	pid, alive := session.ProvenOwnerAlive(instanceID)
+	return alive && proc.childOfLiveOwner(pid)
 }
 
 // settleInboxDeferral runs after an owner prompt or Stop hook's drains

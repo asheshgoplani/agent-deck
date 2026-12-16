@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Turn origin: who started the turn a session is in right now. The hook
@@ -105,6 +106,31 @@ const maxTurnOriginBytes = 1024
 
 const turnOriginClaimSuffix = ".turn-origin-claim"
 
+// Round 6: every set and clear of the origin runs under one per-instance
+// lock (<id>.turn-origin.lock in the hooks dir: the in-process mutex plus a
+// flock, AcquireConfigFileLockTimeout), so an unknown hook's
+// compare-and-delete (its session id and per-set token, checked against the
+// claim) and the delete itself are one step: an origin the owner renames
+// into place meanwhile is never the one removed. The wait is bounded
+// (turnOriginLockWait). When it runs out, the owner goes on without the
+// lock (its set must not be lost), an unknown hook's set still links
+// (no-replace, it can overwrite nothing), and an unknown hook's clear does
+// nothing: fail-safe.
+const turnOriginLockWait = 2 * time.Second
+
+// lockTurnOrigin takes the instance's turn-origin lock; release is never
+// nil. ok is false when the bounded wait ran out.
+func lockTurnOrigin(instanceID string) (release func(), ok bool) {
+	if err := os.MkdirAll(GetHooksDir(), 0o700); err != nil {
+		return func() {}, false
+	}
+	l, err := AcquireConfigFileLockTimeout(turnOriginPath(instanceID), turnOriginLockWait)
+	if err != nil {
+		return func() {}, false
+	}
+	return l.Release, true
+}
+
 func turnOriginClaimPath(instanceID string) string {
 	return filepath.Join(GetHooksDir(), instanceID+turnOriginClaimSuffix)
 }
@@ -128,6 +154,8 @@ func RecordTurnOriginFor(instanceID, sessionID, prompt string, owner bool) error
 	if err := os.MkdirAll(GetHooksDir(), 0o700); err != nil {
 		return err
 	}
+	release, _ := lockTurnOrigin(instanceID)
+	defer release()
 	if !owner {
 		return setUnknownTurnOrigin(instanceID, origin, sessionID)
 	}
@@ -198,19 +226,34 @@ func ClearTurnOrigin(instanceID string) {
 	if !validTurnOriginID(instanceID) {
 		return
 	}
+	release, _ := lockTurnOrigin(instanceID)
+	defer release()
+	clearTurnOriginLocked(instanceID)
+}
+
+func clearTurnOriginLocked(instanceID string) {
 	_ = os.Remove(turnOriginPath(instanceID))
 	_ = os.Remove(turnOriginClaimPath(instanceID))
 }
 
 // EndTurnOrigin is the Stop (or attended prompt) clear: the owner clears
 // unconditionally; any other hook only an origin it set itself (its session
-// id and the per-set token in the claim).
+// id and the per-set token in the claim), compared and deleted under the
+// turn-origin lock.
 func EndTurnOrigin(instanceID, sessionID string, owner bool) {
 	if owner {
 		ClearTurnOrigin(instanceID)
 		return
 	}
 	sessionID = strings.TrimSpace(sessionID)
+	if !validTurnOriginID(instanceID) || sessionID == "" {
+		return
+	}
+	release, locked := lockTurnOrigin(instanceID)
+	defer release()
+	if !locked {
+		return // fail-safe: an unknown hook never clears unlocked
+	}
 	_, setBy, token, ok := loadTurnOriginFile(instanceID)
 	if !ok || sessionID == "" || setBy != sessionID || token == "" {
 		return
@@ -221,7 +264,7 @@ func EndTurnOrigin(instanceID, sessionID string, owner bool) {
 	}
 	claimSID, claimToken, _ := strings.Cut(string(data), "\n")
 	if strings.TrimSpace(claimSID) == sessionID && strings.TrimSpace(claimToken) == token {
-		ClearTurnOrigin(instanceID)
+		clearTurnOriginLocked(instanceID)
 	}
 }
 
@@ -231,9 +274,14 @@ func ClearTurnOriginOnSessionStart(instanceID, sessionID string, owner bool) {
 	if !owner {
 		return
 	}
+	if !validTurnOriginID(instanceID) {
+		return
+	}
 	sessionID = strings.TrimSpace(sessionID)
+	release, _ := lockTurnOrigin(instanceID)
+	defer release()
 	if _, setBy, _, ok := loadTurnOriginFile(instanceID); ok && (setBy == "" || setBy != sessionID) {
-		ClearTurnOrigin(instanceID)
+		clearTurnOriginLocked(instanceID)
 	}
 }
 
