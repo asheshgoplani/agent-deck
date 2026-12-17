@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -319,7 +320,16 @@ func tmuxCommand(socketName string, args ...string) *exec.Cmd {
 // browser, which is unconditionally UTF-8. That is the same reasoning that
 // already pins TERM=xterm-256color in tmuxAttachCommand below.
 func tmuxCommandContext(ctx context.Context, socketName string, args ...string) *exec.Cmd {
-	utf8Args := tmuxutf8.Prepend(args)
+	socketPath, hasSocket := tmuxSocketFromEnv()
+	// An attach carries tmux's -N (3.2+) so a refused connection to a busy
+	// server fails the attach instead of unlinking the live socket and
+	// starting an empty server over it (#3634). The version is that of the
+	// binary this command runs: the socket's own, else the host's.
+	versionSocket := strings.TrimSpace(socketName)
+	if versionSocket == "" && hasSocket {
+		versionSocket = filepath.Base(socketPath)
+	}
+	utf8Args := tmuxutf8.Prepend(tmux.AttachArgs(versionSocket, args...))
 	// Explicit per-session socket name wins — this is the v1.7.50 path.
 	if trimmed := strings.TrimSpace(socketName); trimmed != "" {
 		finalArgs := append([]string{tmuxutf8.Flag, "-L", trimmed}, utf8Args[1:]...)
@@ -332,8 +342,6 @@ func tmuxCommandContext(ctx context.Context, socketName string, args ...string) 
 		cmd.Env = environWithoutTMUX(os.Environ())
 		return cmd
 	}
-
-	socketPath, hasSocket := tmuxSocketFromEnv()
 
 	finalArgs := utf8Args
 	if hasSocket {

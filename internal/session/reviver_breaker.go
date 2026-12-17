@@ -15,8 +15,9 @@ import (
 // "successfully" reconnects their pipes — which die again immediately. Because
 // pm.Connect returns nil each time, there is no failure signal, so the reviver
 // respawns the same dead pipes forever (observed: 37 respawns of ~7 sessions in
-// 9 minutes). Pressing R in the TUI just triggers another doomed attach. Only a
-// full `pkill tmux` + relaunch recovers, and nothing tells the user that.
+// 9 minutes). Pressing R in the TUI just triggers another doomed attach, and
+// nothing tells the user why. The warning below says what to check; it never
+// advises killing tmux, which ends every live session (#3634).
 //
 // The breaker detects futility by transition, not by action return code: a
 // revive is futile when the session is ClassErrored AGAIN on a later sweep
@@ -186,6 +187,19 @@ func (b *ReviveBreaker) recordFutileLocked(e *breakerEntry, id, title string, no
 	b.maybeWarnWedgeLocked(now)
 }
 
+// WedgeRemedy is the advice the reviver_tmux_wedge_suspected warning carries.
+// It never tells anyone to kill tmux: `pkill tmux` ends every live session,
+// and the most common cause of many open circuits at once is not a dead
+// server at all. When a client's refused connection made tmux unlink a busy
+// server's socket (#3634), that server and all of its sessions are still
+// running; `kill -USR1 <server pid>` makes it recreate its socket and brings
+// every session back.
+const WedgeRemedy = "many sessions on one tmux server cannot be reached; reconnect/R cannot fix this. " +
+	"Check the server: `tmux ls` (add -L <socket> for an agent-deck socket). " +
+	"If it says no server is running but a `tmux` server process still runs (`ps -ax -o pid,command | grep tmux`), " +
+	"its socket file was removed: `kill -USR1 <server pid>` recreates it and brings the sessions back. " +
+	"Do not kill tmux: that ends every session on the server"
+
 // maybeWarnWedgeLocked emits one rate-limited wedge warning when enough circuits
 // are open simultaneously that the cause is server-wide. Caller holds b.mu.
 func (b *ReviveBreaker) maybeWarnWedgeLocked(now time.Time) {
@@ -205,7 +219,7 @@ func (b *ReviveBreaker) maybeWarnWedgeLocked(now time.Time) {
 	if b.log != nil {
 		b.log.Warn("reviver_tmux_wedge_suspected",
 			slog.Int("open_circuits", open),
-			slog.String("remedy", "tmux server likely wedged; reconnect/R cannot recover it — run `pkill tmux` then relaunch agent-deck"))
+			slog.String("remedy", WedgeRemedy))
 	}
 }
 

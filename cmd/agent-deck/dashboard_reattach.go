@@ -41,6 +41,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // dashboardHostSocket is the tmux server (-L) that hosts the opt-in
@@ -174,9 +175,13 @@ func dashboardHostEnvArgs(env []string) []string {
 }
 
 // dashboardHostAttachArgs attaches this terminal and detaches any other
-// client (-d): the newest terminal gets the dashboard.
+// client (-d): the newest terminal gets the dashboard. The host server was
+// just started by dashboardHostCreateArgs, so the attach carries tmux's -N
+// (on tmux 3.2+): a refused connection to a busy server must fail the attach,
+// not unlink that server's socket and start another (#3634).
 func dashboardHostAttachArgs(name string) []string {
-	return []string{"-L", dashboardHostSocket, "attach-session", "-d", "-t", "=" + name}
+	args := []string{"-L", dashboardHostSocket, "attach-session", "-d", "-t", "=" + name}
+	return tmux.AttachArgs(dashboardHostSocket, args...)
 }
 
 // isDashboardHostChild reports whether this process is the hosted

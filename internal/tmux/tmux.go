@@ -1184,6 +1184,20 @@ func (s *Session) Start(command string) error {
 	//
 	// workDir was resolved and validated at the top of Start (#1713).
 	launcher, args := s.startCommandSpec(workDir, command)
+	// When a server is known to be running on this socket, new-session gets
+	// tmux's -N: if that server is too busy to accept (a refused connect on
+	// macOS), a plain new-session would unlink its live socket and start a
+	// second server, hiding every existing session (#3634). Without that
+	// evidence (the first session, a CLI process with no pipes) the spawn
+	// stays as it was, so it can start the first server. Only a direct tmux
+	// spawn: the systemd-run forms exist only on Linux, where a connect to a
+	// busy server waits instead of being refused, and a service unit's tmux
+	// stderr never reaches this process to tell a refusal from a failure.
+	plainArgs := args
+	noStartGuarded := false
+	if isDirectTmuxLauncher(s.SocketName, launcher) && serverKnownRunning(s.SocketName) && noStartServerSupported(s.SocketName) {
+		args, noStartGuarded = withNoStartServerForNewSession(args)
+	}
 	// This spawn may start the socket's server: a no-server proof recorded
 	// before it must not answer for the session it creates.
 	forgetNoServerProof(s.SocketName)
@@ -1197,6 +1211,22 @@ func (s *Session) Start(command string) error {
 	// newSessionSpawnCommand, which does the same.
 	cmd.Env = withSocketBinaryPATH(s.SocketName, cmd.Env)
 	output, err := commandCombinedOutput(cmd)
+	if err != nil && noStartGuarded {
+		refused, _ := newSessionRefusedByLiveSocket(string(output))
+		switch {
+		case socketFileMissing(resolveTmuxSocketPath(os.Getenv, os.Getuid(), s.SocketName, nil)):
+			// The server is gone along with its socket file: there is
+			// nothing to unlink, so the plain spawn may start a server.
+			args = plainArgs
+			output, err = commandCombinedOutput(newSessionSpawnCommand(s.SocketName, launcher, args...))
+		case refused:
+			// The socket file is there and refused: a busy server (or one
+			// that died leaving its socket). A plain new-session would unlink
+			// it, so fail this start; the caller can try again.
+			return fmt.Errorf("failed to create tmux session: the tmux server on socket %q refused the connection, not starting a second server over its socket (try again): %w (output: %s)",
+				s.SocketName, err, s.diagnostic(strings.TrimSpace(string(output))))
+		}
+	}
 	if err != nil {
 		if isDirectTmuxLauncher(s.SocketName, launcher) {
 			if recovered, recoverErr := recoverFromStaleDefaultSocketIfNeeded(string(output)); recoverErr != nil {

@@ -69,7 +69,7 @@ func TestStartAndAttach_DefaultSessionInsideConfiguredSocketPane(t *testing.T) {
 	t.Run("attach", func(t *testing.T) {
 		s := &Session{Name: "agentdeck_def_1234abcd"}
 		cmd := s.attachCmd(t.Context())
-		want := []string{"-u", "-L", "default", "attach-session", "-t", "agentdeck_def_1234abcd"}
+		want := slices.Concat([]string{"-u", "-L", "default"}, hostAttachGlobals("default"), []string{"attach-session", "-t", "agentdeck_def_1234abcd"})
 		if !slices.Equal(cmd.Args[1:], want) {
 			t.Fatalf("attach argv = %q, want %q", cmd.Args[1:], want)
 		}

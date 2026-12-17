@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // Issue #3253: after a dropped ssh connection the old dashboard keeps
@@ -238,10 +241,30 @@ func TestDashboardHostCommands(t *testing.T) {
 			t.Errorf("create args missing %q:\n%s", want, joined)
 		}
 	}
-	attach := strings.Join(dashboardHostAttachArgs("deck-work"), " ")
-	if attach != "-L "+dashboardHostSocket+" attach-session -d -t =deck-work" {
-		t.Errorf("attach args = %q", attach)
+	// The attach carries tmux's -N on 3.2+ (#3634): it must never start a
+	// server of its own, which on a refused connect means unlinking the host
+	// server's socket. An older tmux keeps the plain attach.
+	for version, want := range map[string]string{
+		"3.6a": "-L " + dashboardHostSocket + " -N attach-session -d -t =deck-work",
+		"3.1c": "-L " + dashboardHostSocket + " attach-session -d -t =deck-work",
+	} {
+		fakeTmuxVersionForSocket(t, dashboardHostSocket, version)
+		if attach := strings.Join(dashboardHostAttachArgs("deck-work"), " "); attach != want {
+			t.Errorf("tmux %s: attach args = %q, want %q", version, attach, want)
+		}
 	}
+}
+
+// fakeTmuxVersionForSocket points socket's [tmux.binaries] entry at a stub
+// whose `-V` prints "tmux <version>", so the -N gate sees that tmux.
+func fakeTmuxVersionForSocket(t *testing.T, socket, version string) {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "tmux")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'tmux "+version+"'\n"), 0o755); err != nil { // #nosec G306 -- test stub must be executable
+		t.Fatal(err)
+	}
+	tmux.SetSocketBinaries(map[string]string{socket: bin})
+	t.Cleanup(func() { tmux.SetSocketBinaries(nil) })
 }
 
 func TestIsDashboardHostChild(t *testing.T) {
