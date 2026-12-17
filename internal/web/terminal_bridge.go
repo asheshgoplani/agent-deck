@@ -281,6 +281,12 @@ func tmuxSessionExists(name, socketName string) (bool, error) {
 
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		// A refused connect to a socket a server still holds is not a
+		// missing session: on macOS a busy, live server refuses (#3634).
+		// Report it as an error the client retries, not "not found".
+		if refused := tmux.RefusedSocketError(string(output)); refused != nil {
+			return false, fmt.Errorf("tmux has-session: %w", refused)
+		}
 		return false, nil
 	}
 

@@ -340,6 +340,12 @@ func isEmptyTmuxServerResult(err error) bool {
 	if strings.HasPrefix(stderr, "error connecting to ") {
 		return false
 	}
+	// A refused connect to a socket a server still holds is not an empty
+	// server either: on macOS a busy, live server refuses (#3634). Reporting
+	// it as empty would prove every session on the socket absent.
+	if IsRefusedSocketDiagnostic(string(exitErr.Stderr)) {
+		return false
+	}
 	return strings.Contains(stderr, "no server running") || strings.Contains(stderr, "no sessions")
 }
 

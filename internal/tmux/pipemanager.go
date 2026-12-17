@@ -2443,13 +2443,11 @@ func softKillProcessGroup(pgid int, grace time.Duration, stillOurs func() bool) 
 // makes the reconnect loop tear control pipes down for sessions that are
 // alive.
 func tmuxSessionExistsOnSocket(socketName, name string) bool {
-	if hasSessionProvenGone(socketName) {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), hasSessionProbeTimeout)
-	defer cancel()
-	err := commandRun(tmuxExecContext(ctx, socketName, "has-session", "-t", name))
-	return hasSessionProbeAssumesAlive(ctx, socketName, err)
+	// A refused connect to a socket a server still holds is indeterminate
+	// and reads as alive (#3634, refused_socket.go).
+	return probeLivenessOnSocket(socketName, func(ctx context.Context) *exec.Cmd {
+		return tmuxExecContext(ctx, socketName, "has-session", "-t", name)
+	}) != LivenessAbsent
 }
 
 // --- Global singleton ---

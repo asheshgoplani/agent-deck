@@ -369,7 +369,7 @@ func PrefetchPaneFrameKeys(sessions []*Session) (wait func()) {
 			continue
 		}
 		socket := strings.TrimSpace(s.SocketName)
-		if seen[socket] || hasSessionProvenGone(socket) {
+		if seen[socket] || socketUnreachableRecently(socket) {
 			continue
 		}
 		seen[socket] = true

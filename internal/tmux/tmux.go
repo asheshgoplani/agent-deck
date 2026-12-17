@@ -1633,6 +1633,11 @@ func ProbeSessionOnSocket(socketName, name string) (bool, error) {
 	}
 	stderr := strings.TrimSpace(string(exitErr.Stderr))
 	noteNoServerStderr(socketName, stderr)
+	// A refused connect to a socket a server still holds is not a missing
+	// server: on macOS a busy, live server refuses (#3634).
+	if refused := RefusedSocketError(stderr); refused != nil {
+		return false, fmt.Errorf("tmux has-session probe for %q: %w", name, refused)
+	}
 	if tmuxSessionMissing(stderr) {
 		return false, nil
 	}
@@ -1680,13 +1685,9 @@ func (s *Session) existsProbe() bool {
 	//
 	// A socket another client just found serverless answers without the fork:
 	// this has-session would exit non-zero and read as gone (no_server_proof.go).
-	if hasSessionProvenGone(s.SocketName) {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), hasSessionProbeTimeout)
-	defer cancel()
-	err := commandRun(s.tmuxCmdContext(ctx, "has-session", "-t", s.TmuxName()))
-	return hasSessionProbeAssumesAlive(ctx, s.SocketName, err)
+	// A refused connect to a socket a server still holds is indeterminate
+	// and reads as alive (#3634, refused_socket.go).
+	return s.existsProbeState() != LivenessAbsent
 }
 
 // AbsentFromCache reports, without spawning a subprocess, that the current
@@ -1740,13 +1741,8 @@ func (s *Session) existsInProcess() bool {
 // a stale default-socket cache) costs that has-session plus its share of
 // one list-sessions per socket per listing age.
 func (s *Session) ExistsListed(listed func() map[string]struct{}) (exists, listedAbsent bool) {
-	if s.existsInProcess() {
-		return true, false
-	}
-	if listingProvesAbsent(listed(), s.TmuxName()) {
-		return false, true
-	}
-	return s.existsProbe(), false
+	state, listedAbsent := s.ExistsListedState(listed)
+	return state != LivenessAbsent, listedAbsent
 }
 
 // listingProvesAbsent reports whether a complete list-sessions result proves
@@ -1921,7 +1917,7 @@ func allPanesDeadFromList(raw string) bool {
 func (s *Session) PaneDeadExitStatus() (int, bool) {
 	// A session the listing shows absent has no pane to report on; skip the
 	// fork that would only fail.
-	if s.AbsentFromCache() || hasSessionProvenGone(s.SocketName) {
+	if s.AbsentFromCache() || socketUnreachableRecently(s.SocketName) {
 		return 0, false
 	}
 	// Bounded like IsPaneDead: this runs on the notify-daemon poll loop, so a

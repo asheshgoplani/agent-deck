@@ -14,7 +14,11 @@ import (
 // A no-server proof records that a tmux client on a socket just found no
 // server listening there: tmux printed "no server running on <path>"
 // (nothing accepts on the socket file) or "error connecting to <path> (No such
-// file or directory)" (no socket file). Every has-session on that socket would
+// file or directory)" (no socket file). A refusal is a proof only when no
+// socket is bound at the path any more (a file an exited server left
+// behind): on macOS a busy, live server refuses connects too (#3634), and
+// that refusal is recorded as indeterminate instead (socketRefusedRecently,
+// refused_socket.go). Every has-session on that socket would
 // then exit non-zero, which the liveness probes (existsProbe,
 // tmuxSessionExistsOnSocket) read as "gone". With the server gone, 200 stored
 // sessions paid 400 has-session forks per `list --json` just to read the same
@@ -50,6 +54,10 @@ type noServerProof struct {
 	// that reuses the inode number still reads as different).
 	missing bool
 	file    fs.FileInfo
+	// held: the refusal came from a socket some process still has bound at
+	// path, a server that may be busy (#3634). Not a proof: liveness probes
+	// read it as indeterminate.
+	held bool
 }
 
 var (
@@ -130,6 +138,7 @@ func noteNoServerStderr(socketName, stderr string) {
 		if proof.file = socketFile(path); proof.file == nil {
 			return
 		}
+		proof.held = socketFileHeld(path)
 	}
 	key := noServerProofKey(socketName)
 	noServerProofMu.Lock()
@@ -138,19 +147,50 @@ func noteNoServerStderr(socketName, stderr string) {
 	noServerProofMu.Unlock()
 }
 
-// socketProvenServerless reports whether a fresh proof says socketName has no
-// tmux server, re-checked against the socket file now. A proof that no longer
-// holds is dropped.
-func socketProvenServerless(socketName string) bool {
+// freshNoServerRecord returns socketName's fresh record, re-checked against
+// the socket file now. A record that no longer holds is dropped.
+func freshNoServerRecord(socketName string) (noServerProof, bool) {
 	key := noServerProofKey(socketName)
 	noServerProofMu.Lock()
 	defer noServerProofMu.Unlock()
 	proof, ok := noServerProofs[key]
 	if !ok {
-		return false
+		return noServerProof{}, false
 	}
 	if time.Now().Sub(proof.at) >= noServerProofTTL || !proof.stillHolds() {
 		delete(noServerProofs, key)
+		return noServerProof{}, false
+	}
+	return proof, true
+}
+
+// socketProvenServerless reports whether a fresh proof says socketName has no
+// tmux server, re-checked against the socket file now. A refusal by a socket
+// that is still bound (a server that may be busy, #3634) is not a proof: that
+// record is socketRefusedRecently.
+func socketProvenServerless(socketName string) bool {
+	proof, ok := freshNoServerRecord(socketName)
+	return ok && !proof.held
+}
+
+// socketRefusedRecently reports whether a client on socketName was just
+// refused by a socket still bound at its path (same file, same mtime): the
+// server may be busy (#3634). Liveness probes read it as indeterminate
+// without asking tmux again.
+func socketRefusedRecently(socketName string) bool {
+	proof, ok := freshNoServerRecord(socketName)
+	return ok && proof.held
+}
+
+// socketUnreachableRecently reports, without a subprocess, that a tmux client
+// on socketName would not reach a server right now: no server, or a socket
+// that just refused. Only callers that skip optional work (captures,
+// pane-exit reads) use it; it says nothing about whether sessions are gone.
+func socketUnreachableRecently(socketName string) bool {
+	if _, ok := freshNoServerRecord(socketName); !ok {
+		return false
+	}
+	if mismatched, fresh := cachedSocketMismatch(strings.TrimSpace(socketName)); fresh && mismatched {
 		return false
 	}
 	return true
