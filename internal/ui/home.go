@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"io"
 	"log/slog"
 	"os"
@@ -8993,7 +8994,7 @@ func (h *Home) renderSessionItem(
 	}
 	instStatus := instState.status
 	instSubstate := instState.substate
-	instTool := instState.tool
+	instTool := termtext.CleanField(instState.tool)
 
 	// Tree style for connectors - Use ColorText for clear visibility of box-drawing characters
 	treeStyle := TreeConnectorStyle

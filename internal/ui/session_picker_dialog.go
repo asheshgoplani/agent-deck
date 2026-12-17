@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -154,7 +155,7 @@ func (d *SessionPickerDialog) View() string {
 			indicator := statusIndicator(inst.Status)
 			tool := ""
 			if inst.Tool != "" {
-				tool = fmt.Sprintf(" (%s)", inst.Tool)
+				tool = fmt.Sprintf(" (%s)", termtext.CleanField(inst.Tool))
 			}
 
 			label := fmt.Sprintf("%s %s%s", indicator, inst.Title, tool)

@@ -66,6 +66,43 @@ func TestNotesKeepSGRColours(t *testing.T) {
 	}
 }
 
+// renderPreviewFor selects inst in a real group tree and renders the preview.
+func renderPreviewFor(t *testing.T, inst *session.Instance) string {
+	t.Helper()
+	h := NewHome()
+	h.width, h.height = 140, 50
+	h.initialLoading = false
+	h.instancesMu.Lock()
+	h.instances = []*session.Instance{inst}
+	h.instanceByID[inst.ID] = inst
+	h.instancesMu.Unlock()
+	h.groupTree = session.NewGroupTree(h.instances)
+	h.rebuildFlatItems()
+	found := false
+	for i, it := range h.flatItems {
+		if it.Type == session.ItemTypeSession && it.Session == inst {
+			h.cursor = i
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("session not in flatItems: %d items", len(h.flatItems))
+	}
+	return h.renderPreviewPane(120, 45)
+}
+
+func assertClean(t *testing.T, what, out string) {
+	t.Helper()
+	for _, bad := range []string{"\x07", "\u009b", "\u009d", "\u0090", "\u009c"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("%s contains %q: %q", what, bad, out)
+		}
+	}
+	if strings.Contains(sgrRE.ReplaceAllString(out, ""), "\x1b") {
+		t.Fatalf("%s: raw escape: %q", what, out)
+	}
+}
+
 func TestMultiRepoPreviewPathsDoNotReachTerminal(t *testing.T) {
 	for _, p := range escapePayloads {
 		inst := &session.Instance{
@@ -73,18 +110,96 @@ func TestMultiRepoPreviewPathsDoNotReachTerminal(t *testing.T) {
 			MultiRepoEnabled: true,
 			AdditionalPaths:  []string{"/repos/web" + p + "tail"},
 		}
-		h := NewHome()
-		h.instances = []*session.Instance{inst}
-		h.rebuildFlatItems()
-		out := h.renderPreviewPane(100, 40)
-		plain := out
-		for _, bad := range []string{"\x07", "\u009b", "\u009d", "\u0090", "\u009c", "evil.example", "52;c;"} {
-			if strings.Contains(plain, bad) {
-				t.Fatalf("preview contains %q for payload %q", bad, p)
-			}
+		out := renderPreviewFor(t, inst)
+		// Non-vacuous: the session's repo text must actually be drawn.
+		if !strings.Contains(ansi.Strip(out), "/repos/web") {
+			t.Fatalf("multi-repo path not drawn (vacuous render): %q", out)
 		}
-		if strings.Contains(sgrRE.ReplaceAllString(out, ""), "\x1b") {
-			t.Fatalf("raw escape in multi-repo preview: %q", out)
+		if !strings.Contains(ansi.Strip(out), "Multi-Repo") {
+			t.Fatalf("Multi-Repo section not rendered: %q", out)
+		}
+		assertClean(t, "multi-repo preview", out)
+	}
+}
+
+func TestToolNameFromWebPatchDoesNotReachTerminal(t *testing.T) {
+	for _, p := range escapePayloads {
+		inst := &session.Instance{ID: "t1", Title: "tt", Tool: "claude", ProjectPath: "/p"}
+		// Same call the web PATCH mutator makes (stored raw; ingress check is separate).
+		if _, _, err := session.SetField(inst, session.FieldTool, "x"+p+"y", nil); err != nil {
+			t.Fatal(err)
+		}
+		h := NewHome()
+		h.width, h.height = 140, 50
+		var b strings.Builder
+		h.renderSessionItem(&b, session.Item{Type: session.ItemTypeSession, Session: inst, Level: 1, Path: "work", IsLastInGroup: true}, false, h.getSessionRenderSnapshot(), 240)
+		assertClean(t, "list row", b.String())
+		if !strings.Contains(ansi.Strip(b.String()), "tt") {
+			t.Fatalf("row not drawn: %q", b.String())
+		}
+
+		assertClean(t, "preview", renderPreviewFor(t, inst))
+		assertClean(t, "info card", h.renderSessionInfoCard(inst, 100, 30))
+
+		g := &session.Group{Name: "grp", Path: "grp"}
+		h.instances = []*session.Instance{inst}
+		inst.GroupPath = "grp"
+		h.groupTree = session.NewGroupTree(h.instances)
+		assertClean(t, "group preview", h.renderGroupPreview(g, 100, 30))
+
+		pd := NewSessionPickerDialog()
+		pd.Show(&session.Instance{ID: "src"}, []*session.Instance{inst})
+		pd.SetSize(100, 40)
+		assertClean(t, "session picker", pd.View())
+
+		sw := NewSessionSwitcher()
+		sw.Show("src", []*session.Instance{inst}, nil)
+		assertClean(t, "switcher", sw.View())
+
+		assertClean(t, "search row", renderSearchResult(inst, "", false, 80))
+	}
+}
+
+func TestInfoCardPathGroupModelDoNotReachTerminal(t *testing.T) {
+	for _, p := range escapePayloads {
+		inst := &session.Instance{ID: "c1", Title: "card", Tool: "claude", ProjectPath: "/repo" + p + "end"}
+		h := NewHome()
+		card := h.renderSessionInfoCard(inst, 100, 30)
+		if !strings.Contains(ansi.Strip(card), "/repo") {
+			t.Fatalf("path not drawn: %q", card)
+		}
+		assertClean(t, "info card path", card)
+
+		inst2 := &session.Instance{ID: "c2", Title: "g", Tool: "claude", ProjectPath: "/p", GroupPath: "g" + p}
+		inst2.Tool = "claude"
+		if err := inst2.ApplyLaunchModel("opus" + p); err != nil {
+			t.Skipf("model refused at set time: %v", err)
+		}
+		out := renderPreviewFor(t, inst2)
+		assertClean(t, "group badge / model lines", out)
+		var b strings.Builder
+		renderLaunchModelInfoLines(&b, inst2)
+		assertClean(t, "model lines", b.String())
+
+		var gb strings.Builder
+		h.initialLoading = false
+		h.renderGroupItem(&gb, session.Item{Type: session.ItemTypeGroup, Group: &session.Group{Name: "gr" + p, Path: "gr"}, Level: 0, Path: "gr"}, false, 0, nil, 120)
+		assertClean(t, "group row", gb.String())
+	}
+}
+
+func TestNotesCRDoesNotAddRows(t *testing.T) {
+	h := NewHome()
+	base := &session.Instance{ID: "r0", Title: "t", Tool: "claude", Notes: "one\ntwo\nthree"}
+	want := strings.Count(h.renderNotesSection(base, 80, 8), "\n")
+	for _, n := range []string{"one\r\ntwo\r\nthree", "one\r\ntwo\r\nthree\r\n", "one\ntwo\nthree\r"} {
+		inst := &session.Instance{ID: "r1", Title: "t", Tool: "claude", Notes: n}
+		out := h.renderNotesSection(inst, 80, 8)
+		if got := strings.Count(out, "\n"); got != want {
+			t.Fatalf("notes %q: %d rows, want %d: %q", n, got, want, out)
+		}
+		if strings.Contains(out, "\r") {
+			t.Fatalf("CR left in output: %q", out)
 		}
 	}
 }

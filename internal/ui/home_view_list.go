@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"strings"
 	"time"
 
@@ -326,7 +327,7 @@ func (h *Home) renderGroupItem(
 	listWidth int,
 ) {
 	group := item.Group
-	groupName := group.Name
+	groupName := termtext.CleanField(group.Name)
 	if h.groupViewMode == session.GroupViewActiveTop {
 		for i := 0; i < itemIndex && i < len(h.flatItems); i++ {
 			if h.flatItems[i].Type == session.ItemTypeGroup && h.flatItems[i].Path == item.Path {

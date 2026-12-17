@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"sort"
 	"strings"
 	"time"
@@ -248,7 +249,7 @@ func (s *SessionSwitcher) dialogView(availableWidth int) string {
 		}
 		tool := ""
 		if inst.Tool != "" {
-			tool = fmt.Sprintf(" (%s)", inst.Tool)
+			tool = fmt.Sprintf(" (%s)", termtext.CleanField(inst.Tool))
 		}
 		title := label + tool
 

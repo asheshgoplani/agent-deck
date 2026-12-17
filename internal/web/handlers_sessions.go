@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -410,6 +411,13 @@ func (s *Server) handleSessionPatch(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 
+	// tool is enum-like (claude, codex, a configured custom tool name): refuse
+	// anything outside a strict charset instead of storing and drawing it.
+	if t := req.Tool; t != nil && !validToolName(*t) {
+		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid tool name")
+		return
+	}
+
 	changed, restartRequired, err := s.mutator.UpdateSession(sessionID, updates)
 	if err != nil {
 		// session.MutationError signals client-side bad input; "not found"
@@ -562,3 +570,9 @@ func (s *Server) loadArchivedMenuSnapshot() (*MenuSnapshot, error) {
 	}
 	return nil, fmt.Errorf("archived session list is not available")
 }
+
+// toolNameRE is the charset of a tool identifier: letters, digits, dot, dash
+// and underscore, starting alphanumeric. Empty is allowed (clears the field).
+var toolNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+func validToolName(s string) bool { return s == "" || toolNameRE.MatchString(s) }

@@ -117,17 +117,17 @@ func renderLaunchModelInfoLines(b *strings.Builder, inst *session.Instance) {
 		model = info.ModelID
 	}
 	b.WriteString(labelStyle.Render("Model:   "))
-	b.WriteString(valueStyle.Render(model))
+	b.WriteString(valueStyle.Render(termtext.CleanField(model)))
 	b.WriteString("\n")
 
 	if info.Version != "" {
 		b.WriteString(labelStyle.Render("Version: "))
-		b.WriteString(valueStyle.Render(info.Version))
+		b.WriteString(valueStyle.Render(termtext.CleanField(info.Version)))
 		b.WriteString("\n")
 	}
 
 	b.WriteString(labelStyle.Render("Model ID:"))
-	b.WriteString(valueStyle.Render(" " + info.ModelID))
+	b.WriteString(valueStyle.Render(" " + termtext.CleanField(info.ModelID)))
 	b.WriteString("\n")
 }
 
@@ -690,7 +690,7 @@ func (h *Home) renderSessionInfoCard(inst *session.Instance, width, height int) 
 
 	// Snapshot status/tool under read lock for thread safety
 	cardStatus := inst.GetStatusThreadSafe()
-	cardTool := inst.DisplayToolThreadSafe()
+	cardTool := termtext.CleanField(inst.DisplayToolThreadSafe())
 
 	// Header with tool icon
 	icon := ToolIcon(cardTool)
@@ -707,7 +707,7 @@ func (h *Home) renderSessionInfoCard(inst *session.Instance, width, height int) 
 	valueStyle := lipgloss.NewStyle().Foreground(ColorText)
 
 	// Path
-	b.WriteString(fmt.Sprintf("%s %s\n", labelStyle.Render("Path:"), valueStyle.Render(inst.ProjectPath)))
+	b.WriteString(fmt.Sprintf("%s %s\n", labelStyle.Render("Path:"), valueStyle.Render(termtext.CleanField(inst.ProjectPath))))
 
 	// Status with color
 	var statusColor lipgloss.Color
@@ -1013,12 +1013,12 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		Foreground(ColorBg).
 		Background(ColorPurple).
 		Padding(0, 1).
-		Render(selected.DisplayToolThreadSafe())
+		Render(termtext.CleanField(selected.DisplayToolThreadSafe()))
 	groupBadge := lipgloss.NewStyle().
 		Foreground(ColorBg).
 		Background(ColorCyan).
 		Padding(0, 1).
-		Render(selected.GroupPath)
+		Render(termtext.CleanField(selected.GroupPath))
 	b.WriteString(toolBadge)
 	b.WriteString(" ")
 	b.WriteString(groupBadge)
@@ -2123,7 +2123,10 @@ func (h *Home) renderNotesSection(inst *session.Instance, width, maxLines int) s
 			notesBodyLines = 1
 		}
 
-		rawNotes := strings.TrimRight(inst.Notes, "\n")
+		// Normalise line breaks first: a CR (alone or in CRLF) is a row break,
+		// never a stray control byte that could add rows after cleaning.
+		rawNotes := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(inst.Notes)
+		rawNotes = strings.TrimRight(rawNotes, "\n")
 		rawLines := strings.Split(rawNotes, "\n")
 		if len(rawLines) == 1 && strings.TrimSpace(rawLines[0]) == "" {
 			rawLines = nil
@@ -2141,6 +2144,7 @@ func (h *Home) renderNotesSection(inst *session.Instance, width, maxLines int) s
 				// Notes are web-editable free text: draw-time clean, keeping
 				// only SGR colours (stored value is never rewritten).
 				safe := termtext.CleanKeepSGR(line)
+				safe = strings.ReplaceAll(safe, "\n", "")
 				// #937 v2: cellTruncate (not ansi.Truncate) is the truncation
 				// gate for pane content. ansi/uniseg miss keycap clusters
 				// (#️⃣ 0️⃣–9️⃣ *️⃣) — exactly the emoji @jennings reported
@@ -2342,7 +2346,7 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 	headerStyle := lipgloss.NewStyle().
 		Foreground(ColorCyan).
 		Bold(true)
-	b.WriteString(headerStyle.Render("📁 " + group.Name))
+	b.WriteString(headerStyle.Render("📁 " + termtext.CleanField(group.Name)))
 	b.WriteString("\n\n")
 
 	// Archived cross-harness sources superseded by a "Restart with new
@@ -2482,7 +2486,7 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 			}
 			status := lipgloss.NewStyle().Foreground(statusColor).Render(statusIcon)
 			name := lipgloss.NewStyle().Foreground(ColorText).Render(sess.Title)
-			tool := lipgloss.NewStyle().Foreground(ColorPurple).Faint(true).Render(sess.Tool)
+			tool := lipgloss.NewStyle().Foreground(ColorPurple).Faint(true).Render(termtext.CleanField(sess.Tool))
 
 			b.WriteString(fmt.Sprintf("  %s %s %s\n", status, name, tool))
 		}
