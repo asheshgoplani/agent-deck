@@ -155,8 +155,6 @@ complete -c agent-deck -f -n "__agent_deck_at session switch-account 4" -a "(age
 complete -c agent-deck -f -n "__agent_deck_at session switch-settle 3" -a "(agent-deck (__agent_deck_profile_arg) __complete sessions)"
 complete -c agent-deck -f -n "__agent_deck_at session transfer-export 3" -a "(agent-deck (__agent_deck_profile_arg) __complete sessions)"
 complete -c agent-deck -f -n "__agent_deck_at session transfer-info 3" -a "(agent-deck (__agent_deck_profile_arg) __complete sessions)"
-complete -c agent-deck -f -n "__agent_deck_at session transfer-status 3" -a "(agent-deck (__agent_deck_profile_arg) __complete sessions)"
-complete -c agent-deck -f -n "__agent_deck_at session transfer-status 4" -a "(agent-deck (__agent_deck_profile_arg) __complete sessions)"
 complete -c agent-deck -f -n "__agent_deck_at session unarchive 3" -a "(agent-deck (__agent_deck_profile_arg) __complete sessions)"
 complete -c agent-deck -f -n "__agent_deck_at session unset-parent 3" -a "(agent-deck (__agent_deck_profile_arg) __complete sessions)"
 complete -c agent-deck -f -n "__agent_deck_at session update 3" -a "(agent-deck (__agent_deck_profile_arg) __complete sessions)"

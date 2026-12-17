@@ -437,8 +437,6 @@ _agent_deck() {
     session:switch-settle:0) kind=sessions ;;
     session:transfer-export:0) kind=sessions ;;
     session:transfer-info:0) kind=sessions ;;
-    session:transfer-status:0) kind=sessions ;;
-    session:transfer-status:1) kind=sessions ;;
     session:unarchive:0) kind=sessions ;;
     session:unset-parent:0) kind=sessions ;;
     session:update:0) kind=sessions ;;
