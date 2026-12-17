@@ -123,6 +123,18 @@ func TestIssue3639_ForkSetsForkedFrom(t *testing.T) {
 		t.Fatalf("direct ForkedFrom = %q, want %q", direct.ForkedFrom, src.ID)
 	}
 
+	// The non-Claude branch of the dispatcher records it too.
+	// (A remote Pi session: its fork command checks the source on the host.)
+	piSrc := NewInstanceWithGroupAndTool("pi origin", t.TempDir(), "work", "pi")
+	piSrc.SSHHost = "build-host"
+	piFork, _, err := piSrc.CreateForkedInstanceForTool("pi fork", "", nil)
+	if err != nil {
+		t.Fatalf("pi fork: %v", err)
+	}
+	if piFork.ForkedFrom != piSrc.ID {
+		t.Fatalf("pi ForkedFrom = %q, want %q", piFork.ForkedFrom, piSrc.ID)
+	}
+
 	// The link is written to tool_data on save.
 	row, err := instanceToRow(forked)
 	if err != nil {

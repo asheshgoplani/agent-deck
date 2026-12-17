@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -135,11 +137,17 @@ func TestIssue3639_ForkRowCueAndLinkHighlight(t *testing.T) {
 	if !h.forkLinkedToSelection(fork) || h.forkLinkedToSelection(other) {
 		t.Fatal("selecting the origin must link its fork and nothing else")
 	}
+	oldProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(oldProfile) })
 	linked := h.forkRowBadge(fork, false)
 	issue3639Select(t, h, other.ID)
 	plain := h.forkRowBadge(fork, false)
 	if ansi.Strip(linked) != " "+forkGlyph || ansi.Strip(plain) != " "+forkGlyph {
 		t.Fatalf("badge text: linked %q plain %q", ansi.Strip(linked), ansi.Strip(plain))
+	}
+	if linked == plain {
+		t.Fatalf("linked badge is styled like the plain cue: %q", linked)
 	}
 	if h.forkRowBadge(origin, false) != "" {
 		t.Fatal("an origin with no linked selection has no badge")
@@ -184,5 +192,39 @@ func TestIssue3639_PreviewNamesOriginLiveRenamedAndDeleted(t *testing.T) {
 	// A session that is not a fork shows no origin line.
 	if line := h.forkOriginLine(origin); line != "" {
 		t.Fatalf("non-fork origin line = %q", line)
+	}
+}
+
+// An origin switched to another harness gets a new id; the old row stays,
+// archived and superseded. The fork follows the replacement.
+func TestIssue3639_ForkFollowsASwitchedOrigin(t *testing.T) {
+	h, origin, fork, _ := issue3639Home(t)
+	h.embeddedLayout = false
+	switched := session.NewInstanceWithGroupAndTool("switched base", "/tmp/exp", "lab", "codex")
+	switched.ID = "switched-3639"
+	switched.Supersedes = origin.ID
+	origin.SupersededBy = switched.ID
+	h.instancesMu.Lock()
+	h.instances = append(h.instances, switched)
+	h.instanceByID[switched.ID] = switched
+	h.instancesMu.Unlock()
+	h.groupTree = session.NewGroupTree(h.instances)
+	h.rebuildFlatItems()
+
+	issue3639Select(t, h, fork.ID)
+	if p := ansi.Strip(h.renderPreviewPane(100, 30)); !strings.Contains(p, "fork of switched base") {
+		t.Fatalf("preview did not follow the switched origin:\n%s", p)
+	}
+	if !h.forkLinkedToSelection(switched) {
+		t.Fatal("selected fork does not light up the switched origin")
+	}
+	issue3639Select(t, h, switched.ID)
+	if !h.forkLinkedToSelection(fork) {
+		t.Fatal("selected switched origin does not light up its fork")
+	}
+	// A supersession cycle stops instead of spinning.
+	switched.SupersededBy = origin.ID
+	if h.forkOrigin(fork) == nil {
+		t.Fatal("cycle lost the origin")
 	}
 }
