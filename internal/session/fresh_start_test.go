@@ -715,3 +715,46 @@ func TestIssue2954_MenuWhileDaemonDownWakes(t *testing.T) {
 		t.Fatalf("the menu must wake the parent once after the info line: records %q, wakes %d", got, *f.sends)
 	}
 }
+
+// The tokened twin of TestUntieredBootEdge_AnsweredHookDoesNotHideLaterMenu
+// and TestUntieredBootEdge_SecondMenuWakesAgain: after the boot's info line,
+// an answered permission prompt does not hide a later menu, and each menu is
+// its own wake.
+func TestIssue2954_EachBootAttentionWakes(t *testing.T) {
+	for name, hook := range map[string]bool{"a menu": false, "a permission prompt": true} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			f := newTurnTestFixture(t)
+			st := stubRestartPIDs(t)
+			st.substate = string(SubstateIdleAtEmptyPrompt)
+			cached := SubstateIdleAtEmptyPrompt
+			prevCached := turnCachedSubstate
+			t.Cleanup(func() { turnCachedSubstate = prevCached })
+			turnCachedSubstate = func(*Instance) Substate { return cached }
+			f.freshStartSeq(t, now.Add(-60*time.Second), 0) // a current token: hook events other than a prompt are no turn
+			f.turnSeq(t, 0)
+			st.hook = &HookStatus{Status: "waiting", Event: "SessionStart", UpdatedAt: now.Add(-59 * time.Second)}
+			hookHistory(t, f.child.ID, "SessionStart")
+			poll := func() { f.d.recordTerminalTurns("default", f.byID, f.status("waiting"), nil) }
+			poll()
+			if hook {
+				st.hook = &HookStatus{Status: "waiting", Event: "PermissionRequest", UpdatedAt: now.Add(-30 * time.Second)}
+				appendHookHistoryLine(t, f.child.ID, "PermissionRequest", now.Add(-30*time.Second))
+			}
+			cached = SubstateInteractiveMenu
+			poll()
+			poll()
+			if got := f.pending(t); len(got) != 2 || got[1] != "urgent: " || *f.sends != 1 {
+				t.Fatalf("the first attention must wake the parent once: records %q, wakes %d", got, *f.sends)
+			}
+			cached = SubstateIdleAtEmptyPrompt
+			poll()
+			cached = SubstateInteractiveMenu
+			poll()
+			poll()
+			if got := f.pending(t); len(got) != 3 || got[2] != "urgent: " || *f.sends != 2 {
+				t.Fatalf("a later menu must wake the parent again: records %q, wakes %d", got, *f.sends)
+			}
+		})
+	}
+}

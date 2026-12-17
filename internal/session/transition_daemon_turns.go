@@ -222,6 +222,12 @@ func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID ma
 		}
 		// Legacy signal, no text: emit as before. The notifier's dedup is the
 		// only improvement available without a transcript.
+		if event.LastOutputHash == "" {
+			// A quiet boot's menu or permission prompt: its occurrence is
+			// the wake's identity, so the notifier and the inbox keep a
+			// later one apart from it.
+			event.LastOutputHash = d.bootAttention(inst, to, captured, time.Now())
+		}
 		result := d.notifier.NotifyTransition(event)
 		if commitCodex != nil {
 			commitCodex(result)

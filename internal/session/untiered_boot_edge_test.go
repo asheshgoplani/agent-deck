@@ -484,3 +484,89 @@ func TestUntieredBootEdge_MenuWhileDaemonDownWakes(t *testing.T) {
 	b.d.recordTerminalTurns("default", b.byID, statuses, nil)
 	b.wantWake(t)
 }
+
+// wantWakes is wantWake for the n-th wake of one child: n urgent records, n
+// wakes.
+func (b *untokenedBoot) wantWakes(t *testing.T, n int, why string) {
+	t.Helper()
+	got := b.inboxRecords(t)
+	urgent := 0
+	for _, r := range got {
+		if r.IsUrgent() {
+			urgent++
+		}
+	}
+	if len(got) != n || urgent != n || *b.sends != n {
+		t.Fatalf("%s: want %d wakes, got records=%+v wakes=%d", why, n, got, *b.sends)
+	}
+}
+
+// A permission prompt answered in a quiet boot (the pane seen clear well
+// after its hook) does not hide a menu that opens later: the hook stays in
+// the history, but it no longer asks for anything.
+func TestUntieredBootEdge_AnsweredHookDoesNotHideLaterMenu(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-60*time.Second))
+	statuses := map[string]string{b.child.ID: "waiting", b.parent.ID: "waiting"}
+	poll := func() { b.d.recordTerminalTurns("default", b.byID, statuses, nil) }
+	poll()
+	b.wantQuiet(t)
+	b.hookEvent("PermissionRequest", now.Add(-30*time.Second))
+	b.pane = SubstateInteractiveMenu
+	poll()
+	poll()
+	b.wantWakes(t, 1, "the permission prompt")
+	b.pane = SubstateIdleAtEmptyPrompt
+	poll()
+	b.wantWakes(t, 1, "the prompt answered")
+	b.pane = SubstateInteractiveMenu
+	poll()
+	poll()
+	b.wantWakes(t, 2, "a later menu after the answered prompt")
+}
+
+// Each menu of a quiet boot is its own wake: the second one must not share
+// the first one's identity, or the notifier and the inbox fold it into the
+// first.
+func TestUntieredBootEdge_SecondMenuWakesAgain(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-60*time.Second))
+	statuses := map[string]string{b.child.ID: "waiting", b.parent.ID: "waiting"}
+	poll := func() { b.d.recordTerminalTurns("default", b.byID, statuses, nil) }
+	poll()
+	b.wantQuiet(t)
+	b.pane = SubstateInteractiveMenu
+	poll()
+	b.wantWakes(t, 1, "the first menu")
+	b.pane = SubstateIdleAtEmptyPrompt
+	poll()
+	b.pane = SubstateInteractiveMenu
+	poll()
+	poll()
+	b.wantWakes(t, 2, "the second menu")
+	b.restartDaemon()
+	b.d.seedTurnBaseline("default", b.byID, statuses)
+	poll()
+	b.wantWakes(t, 2, "the second menu, held over a daemon restart")
+}
+
+// The restarted daemon seeds as told only the attention the last wake
+// carried: a new permission prompt that came while it was down is news,
+// though the last wake came after the boot.
+func TestUntieredBootEdge_NewPromptWhileDaemonDownWakes(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-60*time.Second))
+	statuses := map[string]string{b.child.ID: "waiting", b.parent.ID: "waiting"}
+	poll := func() { b.d.recordTerminalTurns("default", b.byID, statuses, nil) }
+	poll()
+	b.wantQuiet(t)
+	b.hookEvent("PermissionRequest", now.Add(-40*time.Second))
+	b.pane = SubstateInteractiveMenu
+	poll()
+	b.wantWakes(t, 1, "the first prompt")
+	b.restartDaemon()
+	b.hookEvent("PermissionRequest", now.Add(-5*time.Second))
+	b.d.seedTurnBaseline("default", b.byID, statuses)
+	poll()
+	b.wantWakes(t, 2, "the prompt that came while the daemon was down")
+}
