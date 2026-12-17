@@ -505,7 +505,9 @@ func (d *TransitionDaemon) bootAttention(inst *Instance, to string, captured *Ho
 	}
 	sub, seenAt := string(turnCachedSubstate(inst)), now
 	if sub == string(tmux.SubstateNone) {
-		if s.at.IsZero() || now.Sub(s.at) >= bootPaneRecheck || now.Before(s.at) {
+		// A capture older than the last clear the cache showed is stale: a
+		// menu after that clear is a new occurrence, so capture again.
+		if s.at.IsZero() || now.Sub(s.at) >= bootPaneRecheck || now.Before(s.at) || s.at.Before(s.clearAt) {
 			s.at, s.sub = now, restartPaneSubstate(inst)
 		}
 		sub, seenAt = s.sub, s.at
