@@ -595,4 +595,14 @@ func (s *Server) loadArchivedMenuSnapshot() (*MenuSnapshot, error) {
 // and underscore, starting alphanumeric. Empty is allowed (clears the field).
 var toolNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
-func validToolName(s string) bool { return s == "" || toolNameRE.MatchString(s) }
+// validToolName accepts "", every built-in (all inside toolNameRE), any name
+// in toolNameRE, and, by exact match, a custom tool the user's config defines
+// ([tools."my tool"] may be any TOML key: a space, non-ASCII, "c++"), as long
+// as it carries no control, escape, bidi or invisible character. Such a name
+// comes from the operator's own config, which the new-session dialog offers.
+func validToolName(s string) bool {
+	if s == "" || toolNameRE.MatchString(s) {
+		return true
+	}
+	return termtext.Safe(s) && session.GetToolDef(s) != nil
+}
