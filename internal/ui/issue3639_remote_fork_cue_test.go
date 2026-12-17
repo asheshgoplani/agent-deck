@@ -73,6 +73,13 @@ func TestIssue3639_RemoteForkPreviewNamesOrigin(t *testing.T) {
 
 func TestIssue3639_RemoteForkPreviewDeletedOrigin(t *testing.T) {
 	h := issue3639RemoteHome(t, []session.RemoteSessionInfo{issue3639RemoteFork})
+	// Rows that may not be every row (the default active-only poll): the
+	// origin is not loaded, not deleted (fourth rework).
+	if got := issue3639RemotePreview(h, issue3639RemoteFork); !strings.Contains(got, forkGlyph+" fork of origin-r") || strings.Contains(got, "(deleted)") {
+		t.Fatalf("remote fork with an unlisted origin must name its short id:\n%s", got)
+	}
+	// A complete listing without it: deleted.
+	h.remoteListComplete = map[string]bool{"lab": true}
 	if got := issue3639RemotePreview(h, issue3639RemoteFork); !strings.Contains(got, forkGlyph+" fork of (deleted)") {
 		t.Fatalf("remote fork with a missing origin does not read (deleted):\n%s", got)
 	}

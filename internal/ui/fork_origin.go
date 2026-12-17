@@ -2,8 +2,10 @@ package ui
 
 import (
 	"strings"
+	"sync/atomic"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
@@ -14,6 +16,10 @@ import (
 // fork's row, "fork of <origin>" in the preview header, and, while either end
 // of the link is selected, a highlighted ⑂ on the other end's row. Sorting,
 // filtering and the tree are untouched.
+//
+// The origin id is used exactly as stored (no trimming): legacy rows keep
+// their ids byte for byte, and the lookup keys on it. Only drawn text is
+// cleaned, where it is drawn.
 
 // forkGlyph marks a fork's row and, while linked to the selection, its
 // origin's row. One terminal cell.
@@ -22,26 +28,35 @@ const forkGlyph = "⑂"
 // forkOriginDeletedLabel names an origin that is no longer in the deck.
 const forkOriginDeletedLabel = "(deleted)"
 
+// drawnTitle is a session's title as rows draw it, cleaned of escape
+// sequences, read without taking that session's Instance.mu: from the render
+// snapshot, as the list rows read it. UpdateStatus holds mu as a writer
+// across tmux calls, and a reader queued behind it would stall View() for
+// seconds (#1753). Only a session the snapshot has not seen yet (just
+// created) is read under its lock, as getSessionRenderState does.
+func (h *Home) drawnTitle(inst *session.Instance) string {
+	if snap := h.getSessionRenderSnapshot(); snap != nil {
+		if state, ok := snap[inst.ID]; ok {
+			return state.title
+		}
+	}
+	return termtext.CleanField(inst.GetTitleThreadSafe())
+}
+
 // forkOriginTitle resolves a fork's origin live by id, so a rename of the
 // origin follows and a deleted origin reads as "(deleted)". ok is false for a
-// session that is not a fork.
-//
-// The title is read under the instance lock (the web server renames on its
-// own goroutine) and, like the id fallback, is cleaned of escape sequences
-// whole: both come from a stored row and go straight to the terminal.
+// session that is not a fork. The title comes from the render snapshot
+// (drawnTitle), never under the origin's lock; the id fallback is cleaned
+// where it is drawn.
 func (h *Home) forkOriginTitle(inst *session.Instance) (title string, ok bool) {
-	if inst == nil {
-		return "", false
-	}
-	originID := strings.TrimSpace(inst.ForkedFrom)
-	if originID == "" {
+	if inst == nil || inst.ForkedFrom == "" {
 		return "", false
 	}
 	origin := h.forkOrigin(inst)
 	if origin == nil {
 		return forkOriginDeletedLabel, true
 	}
-	title = strings.TrimSpace(termtext.CleanField(origin.GetTitleThreadSafe()))
+	title = strings.TrimSpace(h.drawnTitle(origin))
 	if title == "" {
 		title = strings.TrimSpace(termtext.CleanField(origin.ID))
 	}
@@ -56,18 +71,15 @@ const forkOriginHops = 8
 // archived as superseded), the session that replaced it. nil when the fork
 // has no origin or the origin is gone, including an origin whose replacement
 // is gone: the archived predecessor left behind is not the origin any more.
-// The lineage is read under its lock: the switch writes it in the background.
+// The lineage is read under archiveMu (not Instance.mu): the switch writes
+// it in the background.
 func (h *Home) forkOrigin(inst *session.Instance) *session.Instance {
-	if inst == nil {
+	if inst == nil || inst.ForkedFrom == "" {
 		return nil
 	}
-	id := strings.TrimSpace(inst.ForkedFrom)
-	if id == "" {
-		return nil
-	}
-	origin := h.getInstanceByID(id)
+	origin := h.getInstanceByID(inst.ForkedFrom)
 	for hop := 0; origin != nil && hop < forkOriginHops; hop++ {
-		next := strings.TrimSpace(origin.SupersededByThreadSafe())
+		next := origin.SupersededByThreadSafe()
 		if next == "" || next == origin.ID {
 			break
 		}
@@ -106,21 +118,68 @@ func (h *Home) forkLinkedToSelection(inst *session.Instance) bool {
 	return origin != nil && origin.ID == sel.ID
 }
 
+// forkBadge is one rendered row cue. arg is the same text already boxed for
+// the row's fmt.Sprintf, so a fork row costs the frame no allocation.
+type forkBadge struct {
+	text string
+	arg  any
+}
+
+// forkBadges are the three row cues, rendered once per theme and color
+// profile instead of on every row of every frame.
+type forkBadges struct {
+	gen              uint64
+	profile          termenv.Profile
+	dim, sel, linked forkBadge
+}
+
+var forkBadgeCache atomic.Pointer[forkBadges]
+
+func newForkBadge(style lipgloss.Style) forkBadge {
+	text := style.Render(" " + forkGlyph)
+	return forkBadge{text: text, arg: text}
+}
+
+// currentForkBadges returns the cues for the current theme and profile.
+func currentForkBadges() *forkBadges {
+	gen, profile := styleGen.Load(), lipgloss.ColorProfile()
+	if c := forkBadgeCache.Load(); c != nil && c.gen == gen && c.profile == profile {
+		return c
+	}
+	c := &forkBadges{
+		gen:     gen,
+		profile: profile,
+		dim:     newForkBadge(DimStyle),
+		sel:     newForkBadge(SessionStatusSelStyle),
+		linked:  newForkBadge(lipgloss.NewStyle().Foreground(ColorYellow).Bold(true)),
+	}
+	forkBadgeCache.Store(c)
+	return c
+}
+
+// emptyForkBadge is the cue of a row that has none.
+var emptyForkBadge = forkBadge{arg: ""}
+
 // forkRowBadge is the row cue: a dim ⑂ on every fork, and a highlighted ⑂ on
 // whichever row is linked to the selected one (so the origin of a selected
 // fork lights up, and the forks of a selected origin do).
 func (h *Home) forkRowBadge(inst *session.Instance, selected bool) string {
-	isFork := inst != nil && strings.TrimSpace(inst.ForkedFrom) != ""
+	return h.forkRowBadgeCue(inst, selected).text
+}
+
+// forkRowBadgeCue is forkRowBadge with the text pre-boxed for fmt.
+func (h *Home) forkRowBadgeCue(inst *session.Instance, selected bool) forkBadge {
+	isFork := inst != nil && inst.ForkedFrom != ""
 	linked := !selected && h.forkLinkedToSelection(inst)
 	if !isFork && !linked {
-		return ""
+		return emptyForkBadge
 	}
-	style := DimStyle
+	c := currentForkBadges()
 	switch {
 	case selected:
-		style = SessionStatusSelStyle
+		return c.sel
 	case linked:
-		style = lipgloss.NewStyle().Foreground(ColorYellow).Bold(true)
+		return c.linked
 	}
-	return style.Render(" " + forkGlyph)
+	return c.dim
 }

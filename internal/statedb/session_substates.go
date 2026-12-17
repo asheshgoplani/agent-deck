@@ -3,7 +3,6 @@ package statedb
 import (
 	"database/sql"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -178,7 +177,7 @@ func (s *StateDB) ReadSessionStatusFeed() ([]SessionStatusRow, error) {
 			r.SupersededBy = superseded.String
 		}
 		if forkedFrom.Valid {
-			r.ForkedFrom = strings.TrimSpace(forkedFrom.String)
+			r.ForkedFrom = forkedFrom.String
 		}
 		if statusChanged.Valid {
 			r.StatusChangedAt = time.UnixMilli(statusChanged.Int64).UTC()

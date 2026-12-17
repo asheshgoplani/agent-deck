@@ -167,7 +167,7 @@ func applyRowToolData(d *InstanceData, r *statedb.InstanceRow) {
 	d.IdentityInjectionDisabled = v.IdentityInjectionDisabled
 	d.ConductorName = v.ConductorName
 	d.ReportsTo = strings.TrimSpace(v.ReportsTo)
-	d.ForkedFrom = strings.TrimSpace(v.ForkedFrom)
+	d.ForkedFrom = v.ForkedFrom // exact: the origin lookup keys on it
 	d.ContextLevel = v.ContextLevel
 	if len(v.InstructionsFiles) > 0 {
 		d.InstructionsFiles = v.InstructionsFiles

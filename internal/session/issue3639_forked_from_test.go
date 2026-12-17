@@ -64,7 +64,6 @@ func TestIssue3639_LegacyRowsReadEmpty(t *testing.T) {
 		"legacy blob":  `{"claude_session_id":"abc","reports_to":"x"}`,
 		"malformed":    `{"forked_from":`,
 		"wrong type":   `{"forked_from": 5}`,
-		"blank":        `{"forked_from": "  "}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := &statedb.InstanceRow{ID: "legacy", Title: "legacy", Tool: "claude"}
@@ -75,9 +74,6 @@ func TestIssue3639_LegacyRowsReadEmpty(t *testing.T) {
 				t.Fatalf("forked_from = %q, want empty", got)
 			}
 		})
-	}
-	if got := ReadForkedFromFromToolData(json.RawMessage(`{"forked_from":" o-1 "}`)); got != "o-1" {
-		t.Fatalf("ReadForkedFromFromToolData = %q, want o-1", got)
 	}
 }
 

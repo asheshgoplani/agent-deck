@@ -2502,7 +2502,7 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 				statusIcon, statusColor = "■", ColorTextDim
 			}
 			status := lipgloss.NewStyle().Foreground(statusColor).Render(statusIcon)
-			name := lipgloss.NewStyle().Foreground(ColorText).Render(termtext.CleanField(sess.GetTitleThreadSafe()))
+			name := lipgloss.NewStyle().Foreground(ColorText).Render(h.drawnTitle(sess)) // lock-free (#1753), cleaned
 			tool := lipgloss.NewStyle().Foreground(ColorPurple).Faint(true).Render(sess.Tool)
 
 			b.WriteString(fmt.Sprintf("  %s %s %s\n", status, name, tool))

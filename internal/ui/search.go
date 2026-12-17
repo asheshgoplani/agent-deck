@@ -437,7 +437,9 @@ func (s *Search) View() string {
 // renderSearchResult draws one result row; remote is the remote's name for a
 // remote session ("" for a local one) and ends the name, so a middle cut keeps it.
 func renderSearchResult(item *session.Instance, remote string, selected bool, width int) string {
-	name := termtext.CleanField(item.GetTitleThreadSafe()) + " (" + termtext.CleanField(item.Tool) + ")"
+	// Main's raw field read (no Instance.mu: a row must not wait on a
+	// session mid-UpdateStatus, #1753), cleaned where it is drawn.
+	name := termtext.CleanField(item.Title) + " (" + termtext.CleanField(item.Tool) + ")"
 	if remote != "" {
 		name += " @" + remote
 	}

@@ -143,7 +143,9 @@ func (d *SessionPickerDialog) View() string {
 
 	sourceName := "unknown"
 	if d.sourceSession != nil {
-		sourceName = termtext.CleanField(d.sourceSession.GetTitleThreadSafe())
+		// Raw read as on main: never wait on a session's lock while
+		// drawing (#1753). Cleaned where drawn.
+		sourceName = termtext.CleanField(d.sourceSession.Title)
 	}
 	lines = append(lines, sourceStyle.Render(fmt.Sprintf("Source: \"%s\"", sourceName)))
 	lines = append(lines, "")
@@ -158,7 +160,7 @@ func (d *SessionPickerDialog) View() string {
 				tool = fmt.Sprintf(" (%s)", inst.Tool)
 			}
 
-			label := fmt.Sprintf("%s %s%s", indicator, termtext.CleanField(inst.GetTitleThreadSafe()), tool)
+			label := fmt.Sprintf("%s %s%s", indicator, termtext.CleanField(inst.Title), tool)
 			if i == d.cursor {
 				lines = append(lines, "> "+selectedStyle.Render(label))
 			} else {

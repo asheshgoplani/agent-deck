@@ -363,6 +363,7 @@ func (h *Home) applyRemoteFetch(msg remoteSessionsFetchedMsg) (tea.Model, tea.Cm
 	// #1170: merge rather than wholesale-replace so a remote that errored
 	// this round keeps its last-good sessions instead of flickering out.
 	h.remoteSessions = mergeRemoteSessions(h.remoteSessions, msg.sessions, msg.failed)
+	h.markRemoteListCompleteLocked(msg)
 	h.storeRemoteSyncCountsLocked(msg.syncCounts)
 	for name := range msg.sessions {
 		if !msg.failed[name] {
@@ -1569,5 +1570,27 @@ func (h *Home) fetchRemoteCreationCatalog(remoteName string) tea.Cmd {
 		defer cancel()
 		catalog, err := runner.FetchCreationCatalog(ctx)
 		return remoteCreationCatalogFetchedMsg{remoteName: remoteName, catalog: catalog, err: err}
+	}
+}
+
+// markRemoteListCompleteLocked records, per remote this result listed,
+// whether its rows are now every row the remote has (#3639): a polled
+// listing that included the archived scope. An active-only poll keeps the
+// archived rows as last seen and a push's scope is not known, so neither
+// counts. Caller holds remoteSessionsMu.
+func (h *Home) markRemoteListCompleteLocked(msg remoteSessionsFetchedMsg) {
+	for name := range msg.sessions {
+		if msg.failed[name] {
+			continue
+		}
+		complete := !msg.pushed && !msg.activeOnly[name]
+		if !complete {
+			delete(h.remoteListComplete, name)
+			continue
+		}
+		if h.remoteListComplete == nil {
+			h.remoteListComplete = make(map[string]bool)
+		}
+		h.remoteListComplete[name] = true
 	}
 }

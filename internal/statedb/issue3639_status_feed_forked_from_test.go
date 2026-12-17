@@ -25,3 +25,17 @@ func TestIssue3639_StatusFeedReadsForkedFrom(t *testing.T) {
 		t.Fatalf("origin ForkedFrom = %q, want empty", got)
 	}
 }
+
+// Fourth rework: the feed gives the stored origin id byte for byte.
+func TestIssue3639_StatusFeedKeepsExactForkedFrom(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.SaveInstance(&InstanceRow{
+		ID: "fork", Title: "title fork", ProjectPath: "/p", GroupPath: "g", Order: 2,
+		Tool: "claude", Status: "idle", CreatedAt: time.Now(), ToolData: json.RawMessage(`{"forked_from":"legacy-origin "}`),
+	}); err != nil {
+		t.Fatalf("SaveInstance: %v", err)
+	}
+	if got := feedByID(t, db)["fork"].ForkedFrom; got != "legacy-origin " {
+		t.Fatalf("fork ForkedFrom = %q, want %q", got, "legacy-origin ")
+	}
+}

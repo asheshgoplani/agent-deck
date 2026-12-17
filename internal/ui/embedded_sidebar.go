@@ -306,7 +306,7 @@ func (h *Home) renderEmbeddedSessionItem(
 	}
 	// #3639: the fork cue lives on the metadata line; at one line per
 	// session it moves onto the identity line, after the title.
-	isFork := strings.TrimSpace(inst.ForkedFrom) != ""
+	isFork := inst.ForkedFrom != ""
 	forkSuffix := ""
 	if rowLines == 1 && isFork {
 		forkSuffix = " " + forkGlyph

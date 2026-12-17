@@ -909,6 +909,12 @@ type Home struct {
 
 	// Remote sessions (Phase 2: Agent-Deck Remotes)
 	remoteSessions map[string][]session.RemoteSessionInfo // remoteName -> sessions
+	// remoteListComplete marks remotes whose held rows came from a listing
+	// with every row, archived ones included (#3639): only then does a
+	// missing origin mean deleted rather than not loaded. The default
+	// active-only poll, a push and the startup cache leave it false.
+	// Guarded by remoteSessionsMu.
+	remoteListComplete map[string]bool
 	// remoteGroups holds each remote's FULL group path list as reported by
 	// its own state DB (`agent-deck group list --json`, fetched on the same
 	// fleet poll). Unlike session-derived buckets it includes EMPTY groups,
@@ -9196,7 +9202,10 @@ func (h *Home) renderSessionItem(
 
 	// Fork cue (#3639): ⑂ on a fork, highlighted on the row linked to the
 	// selected one (a selected fork's origin, a selected origin's forks).
-	forkBadge := h.forkRowBadge(inst, selected)
+	// Rendered once per theme, and boxed once, so the cue costs the frame
+	// no allocation.
+	forkCue := h.forkRowBadgeCue(inst, selected)
+	forkBadge := forkCue.text
 
 	// Last-update timestamp badge — see pickBadgeTime for the formula.
 	// Selected rows reuse the selection-bar style instead of dim, so the
@@ -9367,7 +9376,7 @@ func (h *Home) renderSessionItem(
 		multiRepoBadge,
 		sshBadge,
 		agentBadge,
-		forkBadge,
+		forkCue.arg,
 		viewersBadgeText,
 		triggersBadgeText,
 		accountBadge,
