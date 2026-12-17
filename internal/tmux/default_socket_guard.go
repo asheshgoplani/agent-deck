@@ -104,7 +104,9 @@ func resolveTmuxSocketPath(lookupEnv func(string) string, uid int, socketName st
 		}
 		name = defaultTmuxSocketName
 	}
-	base := strings.TrimSpace(lookupEnv("TMUX_TMPDIR"))
+	// tmux uses TMUX_TMPDIR as it is whenever it is non-empty; trimming it
+	// would name another directory (#3634 review).
+	base := lookupEnv("TMUX_TMPDIR")
 	if base == "" {
 		base = "/tmp"
 	}

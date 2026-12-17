@@ -158,6 +158,14 @@ func TestResolveTmuxSocketPath(t *testing.T) {
 			args: []string{"-L", " spaced", "list-sessions"},
 			want: filepath.Join("/tmp", "tmux-501", " spaced"),
 		},
+		{
+			// tmux takes TMUX_TMPDIR as it is (any non-empty value), so a
+			// trailing space is part of the directory (#3634 review).
+			name: "whitespace in TMUX_TMPDIR is significant",
+			env:  map[string]string{"TMUX_TMPDIR": "/tmp/socket dir "},
+			args: []string{"-L", "adeck", "list-sessions"},
+			want: filepath.Join("/tmp/socket dir ", "tmux-501", "adeck"),
+		},
 	}
 
 	for _, tc := range cases {
