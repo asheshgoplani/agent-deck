@@ -570,3 +570,27 @@ func TestUntieredBootEdge_NewPromptWhileDaemonDownWakes(t *testing.T) {
 	poll()
 	b.wantWakes(t, 2, "the prompt that came while the daemon was down")
 }
+
+// A boot whose confirmation cannot be saved is not judged the boot: its
+// dropped edge would commit the poll key, and with no confirmation the boot
+// is not quiet, so a later menu would repeat that key and never wake.
+func TestUntieredBootEdge_UnsavedConfirmationIsRetried(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-10*time.Second))
+	path, err := runtimeTokenPath("untokened-start", b.child.ID, ".boot") // literals: the test builds on main
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A non-empty directory at the path: the rename over it fails.
+	if err := os.MkdirAll(filepath.Join(path, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	statuses := map[string]string{b.child.ID: "waiting", b.parent.ID: "waiting"}
+	poll := func() { b.d.recordTerminalTurns("default", b.byID, statuses, nil) }
+	poll()
+	poll()
+	b.wantQuiet(t)
+	b.pane = SubstateInteractiveMenu
+	poll()
+	b.wantWake(t)
+}

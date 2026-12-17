@@ -402,11 +402,12 @@ var restartPIDAlive = func(pid int) bool {
 func writeRestartFile(id, suffix string, v any) { writeTokenFile("restart-resume", id, suffix, v) }
 
 // writeTokenFile writes one token file atomically (a temp file renamed over
-// it), so a reader sees the old file or the new one, never part of one.
-func writeTokenFile(dir, id, suffix string, v any) {
+// it), so a reader sees the old file or the new one, never part of one. It
+// reports whether the file was written; a failure is logged.
+func writeTokenFile(dir, id, suffix string, v any) bool {
 	path, err := runtimeTokenPath(dir, id, suffix)
 	if err != nil {
-		return
+		return false
 	}
 	data, err := json.Marshal(v)
 	if err == nil {
@@ -419,7 +420,9 @@ func writeTokenFile(dir, id, suffix string, v any) {
 	}
 	if err != nil {
 		sessionLog.Warn("restart_token_write_failed", slog.String("dir", dir), slog.String("instance_id", id), slog.String("error", err.Error()))
+		return false
 	}
+	return true
 }
 
 func readRestartToken(id string) (restartToken, bool) {
