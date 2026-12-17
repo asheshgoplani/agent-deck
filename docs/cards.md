@@ -97,9 +97,9 @@ The service counts the desk as shared if any of these is true:
 
 - it runs inside tmux, or was started from an agent session (`TMUX`, `TMUX_PANE`, `AGENTDECK_INSTANCE_ID` or `AGENTDECK_CARD_TOKEN` set);
 - a tmux server of the same uid accepts connections (`$TMUX_TMPDIR` or `/tmp`, `tmux-UID/*`);
-- the process that asked for the secret card runs as the service's uid. The service looks up the owner of the asking loopback connection in `/proc/net/tcp` and `/proc/net/tcp6`. This is exact, not a guess. If the owner cannot be found, the card is refused;
+- the process that asked for the secret card runs as the service's uid. The service looks up the owner of the asking loopback connection in `/proc/net/tcp` and `/proc/net/tcp6`. It is a safety net, not proof. If the owner cannot be found, or the row has no owner (a client that closed its connection at once leaves an ownerless row), the card is refused. Only a row owned by a different uid passes. A same-host relay run by another user hides the real asker;
 - on Linux, another process of the same uid is a tmux server or client, or has `AGENTDECK_CARD_TOKEN`, `AGENTDECK_INSTANCE_ID` or `TMUX_PANE` in `/proc/PID/environ`. The check uses the uid only, never the group;
-- on Linux, another process of the same uid cannot be inspected (for example it runs with another group, or is not dumpable). It might be an agent, so the desk counts as shared;
+- on Linux (a login to the service account, with processes such as `sshd` or `systemd --user` that cannot be inspected, also counts), another process of the same uid cannot be inspected (for example it runs with another group, or is not dumpable). It might be an agent, so the desk counts as shared;
 - `/proc` shows no other process at all and the service is not in the host PID namespace (for example systemd `PrivatePIDs=`). The agents would be invisible, so the desk counts as shared. Do not give the unit a private PID namespace;
 - the platform is not Linux, so other processes cannot be inspected. The check fails closed.
 

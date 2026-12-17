@@ -2,6 +2,7 @@ package cards
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -137,5 +138,41 @@ func TestRework2StartupChecksSessionFile(t *testing.T) {
 	good, _ := testDeskConfig(t, "bitwarden_session_file = "+strconvQuote(sessionFile(t, "fixture"))+"\n", "")
 	if notes := strings.Join(good.StartupNotes(), "\n"); strings.Contains(notes, "bitwarden_session_file") {
 		t.Fatalf("good session file reported: %s", notes)
+	}
+}
+
+// Rework 3: a row whose socket has no owner (the client closed it: inode 0,
+// uid 0) is UNKNOWN, never "a different user".
+func TestRework3PeerUIDOrphanRowIsUnknown(t *testing.T) {
+	if runtime.GOARCH == "s390x" || runtime.GOARCH == "ppc64" {
+		t.Skip("fixture is little-endian")
+	}
+	hdr := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	row := func(sl, local, rem string, uid, inode int) string {
+		return fmt.Sprintf("   %s: %s %s 01 00000000:00000000 00:00000000 00000000  %d        0 %d 1 0000000000000000 20 4 30 10 -1\n", sl, local, rem, uid, inode)
+	}
+	cases := []struct {
+		name, tcp string
+		uid       int
+		ok        bool
+	}{
+		{"owned row", row("0", "0100007F:9C40", "0100007F:20E5", 1000, 5), 1000, true},
+		{"orphan inode 0 uid 0", row("0", "0100007F:9C40", "0100007F:20E5", 0, 0), 0, false},
+		{"orphan inode 0 uid 1000", row("0", "0100007F:9C40", "0100007F:20E5", 1000, 0), 0, false},
+		{"uid 0 with an inode", row("0", "0100007F:9C40", "0100007F:20E5", 0, 7), 0, false},
+		{"no row", "", 0, false},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "net"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "net", "tcp"), []byte(hdr+c.tcp), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		uid, err := peerUIDFrom(dir, "127.0.0.1:40000", "127.0.0.1:8421")
+		if (err == nil) != c.ok || (c.ok && uid != c.uid) {
+			t.Errorf("%s: uid %d err %v, want uid %d ok=%v", c.name, uid, err, c.uid, c.ok)
+		}
 	}
 }

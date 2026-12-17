@@ -212,7 +212,10 @@ var LookupPeerUID = func(remote, local string) (int, error) {
 	return peerUIDFrom("/proc", remote, local)
 }
 
-var errNoPeer = errors.New("peer connection not found")
+var (
+	errNoPeer     = errors.New("peer connection not found")
+	errOrphanPeer = errors.New("the asking socket has no owner (closed already)")
+)
 
 func peerUIDFrom(procRoot, remote, local string) (int, error) {
 	r, err := netip.ParseAddrPort(remote)
@@ -232,7 +235,7 @@ func peerUIDFrom(procRoot, remote, local string) (int, error) {
 		}
 		for _, line := range strings.Split(string(raw), "\n")[1:] {
 			f := strings.Fields(line)
-			if len(f) < 8 {
+			if len(f) < 10 {
 				continue
 			}
 			// The client end: its local address is our remote, and its
@@ -245,6 +248,16 @@ func peerUIDFrom(procRoot, remote, local string) (int, error) {
 			uid, err := strconv.Atoi(f[7])
 			if err != nil {
 				return 0, err
+			}
+			inode, err := strconv.ParseUint(f[9], 10, 64)
+			if err != nil {
+				return 0, err
+			}
+			// A socket its owner has closed stays in the table as an
+			// orphan: inode 0, uid 0. That says nothing about who asked, so
+			// it is UNKNOWN. Uid 0 is believed only for a root service.
+			if inode == 0 || (uid == 0 && os.Getuid() != 0) {
+				return 0, errOrphanPeer
 			}
 			return uid, nil
 		}
