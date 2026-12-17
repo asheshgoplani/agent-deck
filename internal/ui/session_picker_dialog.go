@@ -2,13 +2,13 @@ package ui
 
 import (
 	"fmt"
-	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // SessionPickerDialog presents a list of sessions for the user to select from.

@@ -19,6 +19,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/git"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // overlayDropdown paints `overlay` on top of `base` starting at the given
@@ -3440,7 +3441,7 @@ func (d *NewDialog) View() string {
 	content.WriteString(titleStyle.Render(title))
 	content.WriteString("\n")
 	groupInfoStyle := lipgloss.NewStyle().Foreground(ColorPurple) // Purple for group context
-	content.WriteString(groupInfoStyle.Render("  in group: " + d.parentGroupName))
+	content.WriteString(groupInfoStyle.Render("  in group: " + termtext.CleanField(d.parentGroupName)))
 	content.WriteString("\n")
 
 	if d.remoteCatalog != nil && d.remoteCatalog.Legacy {
@@ -3496,7 +3497,7 @@ func (d *NewDialog) View() string {
 			if toolLabel == "" {
 				toolLabel = "shell"
 			}
-			entry := fmt.Sprintf("%s  (%s @ %s)", rs.Title, toolLabel, shortPath)
+			entry := termtext.CleanField(fmt.Sprintf("%s  (%s @ %s)", rs.Title, toolLabel, shortPath))
 
 			if i == d.recentSessionCursor {
 				content.WriteString(pickerSelectedStyle.Render("  ▶ " + entry))
@@ -3677,7 +3678,7 @@ func (d *NewDialog) View() string {
 		items = append(items, conductorItem{label: "None", idx: 0})
 		for i, inst := range d.conductorSessions {
 			name := conductorDisplayName(inst)
-			shortPath := inst.ProjectPath
+			shortPath := termtext.CleanField(inst.ProjectPath)
 			if home, err := os.UserHomeDir(); err == nil {
 				shortPath = strings.Replace(shortPath, home, "~", 1)
 			}

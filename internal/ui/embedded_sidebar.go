@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -405,7 +406,7 @@ func renderEmbeddedTerminal(title, status, tool, preview string, width, height, 
 	header = lipgloss.NewStyle().Foreground(ColorAccent).Bold(true).Render(
 		fitCellWidth(header, contentWidth),
 	)
-	meta := strings.TrimSpace(tool)
+	meta := strings.TrimSpace(termtext.CleanField(tool))
 	if meta != "" {
 		meta += "  ·  "
 	}

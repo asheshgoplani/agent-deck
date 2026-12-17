@@ -11,6 +11,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/ctxinspect"
 	"github.com/asheshgoplani/agent-deck/internal/ctxinspect/ctxtext"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // ContextPager is the full-screen, read-only overlay over one session's
@@ -1647,14 +1648,14 @@ func (p *ContextPager) headerIdentity() string {
 	parts := []string{name}
 	if p.report != nil {
 		rep := p.report
-		parts = append(parts, contextOrDefault(rep.Harness, p.tool))
+		parts = append(parts, termtext.CleanField(contextOrDefault(rep.Harness, p.tool)))
 		if adapter := strings.TrimSpace(rep.Adapter); adapter != "" && adapter != rep.Harness {
 			parts = append(parts, "adapter "+adapter)
 		}
 		parts = append(parts, contextOrDefault(rep.Model, "model not recorded"))
 		parts = append(parts, "window "+contextWindowLine(rep.Window))
 	} else if strings.TrimSpace(p.tool) != "" {
-		parts = append(parts, p.tool)
+		parts = append(parts, termtext.CleanField(p.tool))
 	}
 	return strings.Join(parts, " · ")
 }

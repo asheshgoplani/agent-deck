@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"strings"
 	"time"
 
@@ -10,6 +9,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/provider"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // renderSessionList renders the left panel with hierarchical session list

@@ -2,12 +2,12 @@ package ui
 
 import (
 	"fmt"
-	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -441,11 +441,11 @@ func renderSearchResult(item *session.Instance, remote string, selected bool, wi
 	if remote != "" {
 		name += " @" + remote
 	}
-	group := item.GroupPath
+	group := termtext.CleanField(item.GroupPath)
 	if group == "" {
 		group = session.DefaultGroupPath
 	}
-	pathTail := filepath.Base(strings.TrimRight(item.ProjectPath, string(filepath.Separator)))
+	pathTail := termtext.CleanField(filepath.Base(strings.TrimRight(item.ProjectPath, string(filepath.Separator))))
 	if item.ProjectPath == "" {
 		pathTail = "?"
 	}

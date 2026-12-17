@@ -141,20 +141,40 @@ func TestToolNameFromWebPatchDoesNotReachTerminal(t *testing.T) {
 		assertClean(t, "preview", renderPreviewFor(t, inst))
 		assertClean(t, "info card", h.renderSessionInfoCard(inst, 100, 30))
 
-		g := &session.Group{Name: "grp", Path: "grp"}
+		// The tree's own group, so the preview draws the session row (a bare
+		// &session.Group has no sessions and draws nothing to check).
 		h.instances = []*session.Instance{inst}
 		inst.GroupPath = "grp"
 		h.groupTree = session.NewGroupTree(h.instances)
-		assertClean(t, "group preview", h.renderGroupPreview(g, 100, 30))
+		g := h.groupTree.Groups["grp"]
+		if g == nil {
+			t.Fatal("group grp not in tree")
+		}
+		gp := h.renderGroupPreview(g, 100, 30)
+		if !strings.Contains(ansi.Strip(gp), "tt") || !toolDrawn(gp) {
+			t.Fatalf("group preview did not draw the session row: %q", gp)
+		}
+		assertClean(t, "group preview", gp)
 
 		pd := NewSessionPickerDialog()
 		pd.Show(&session.Instance{ID: "src"}, []*session.Instance{inst})
 		pd.SetSize(100, 40)
 		assertClean(t, "session picker", pd.View())
 
+		// The switcher only opens with two live sessions; with one it stays
+		// hidden and View is "", which proves nothing.
+		other := &session.Instance{ID: "t2", Title: "other", Tool: "claude", ProjectPath: "/q"}
+		inst.SetStatusThreadSafe(session.StatusIdle)
+		other.SetStatusThreadSafe(session.StatusIdle)
 		sw := NewSessionSwitcher()
-		sw.Show("src", []*session.Instance{inst}, nil)
-		assertClean(t, "switcher", sw.View())
+		if !sw.Show("t2", []*session.Instance{inst, other}, nil) {
+			t.Fatal("switcher did not open with two live sessions")
+		}
+		swOut := sw.View()
+		if !strings.Contains(ansi.Strip(swOut), "tt") || !toolDrawn(swOut) {
+			t.Fatalf("switcher did not draw the session: %q", swOut)
+		}
+		assertClean(t, "switcher", swOut)
 
 		assertClean(t, "search row", renderSearchResult(inst, "", false, 80))
 	}
@@ -211,4 +231,11 @@ func TestTruncatePathCleansControls(t *testing.T) {
 			t.Fatalf("truncatePath leaked %q", got)
 		}
 	}
+}
+
+// toolDrawn reports that the cleaned tool name "x"+payload+"y" is on screen
+// (OSC 8 keeps its link text).
+func toolDrawn(out string) bool {
+	text := ansi.Strip(out)
+	return strings.Contains(text, "xy") || strings.Contains(text, "xlinky")
 }

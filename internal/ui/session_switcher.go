@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"sort"
 	"strings"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // switcherIdleCommit is how long the switcher waits after the last Ctrl+S /

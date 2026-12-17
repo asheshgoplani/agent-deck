@@ -13,6 +13,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/git"
 	"github.com/asheshgoplani/agent-deck/internal/jujutsu"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // forkFocusTarget identifies a focusable element in the fork dialog. The set of
@@ -656,7 +657,7 @@ func (d *ForkDialog) View() string {
 			if strings.HasPrefix(p, home) {
 				p = "~" + p[len(home):]
 			}
-			return filepath.Base(p)
+			return termtext.CleanField(filepath.Base(p))
 		}
 
 		selectedStyle := lipgloss.NewStyle().Foreground(ColorAccent).Bold(true)

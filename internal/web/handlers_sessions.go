@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 type sessionsListResponse struct {
@@ -70,6 +71,21 @@ func (s *Server) handleSessionsCollection(w http.ResponseWriter, r *http.Request
 		}
 		if req.ProjectPath == "" {
 			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "projectPath is required")
+			return
+		}
+		// Same tool check as PATCH, and no control or escape characters in
+		// the paths: they name things, so a hostile one is refused, not
+		// rewritten (before create_dir can make a directory of that name).
+		if !validToolName(req.Tool) {
+			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid tool name")
+			return
+		}
+		if !termtext.Safe(req.ProjectPath) {
+			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid projectPath")
+			return
+		}
+		if !termtext.Safe(req.GroupPath) {
+			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid groupPath")
 			return
 		}
 		if s.mutator == nil {
@@ -456,6 +472,10 @@ func (s *Server) handleSessionMove(w http.ResponseWriter, r *http.Request, sessi
 	var req MoveSessionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid request body")
+		return
+	}
+	if !termtext.Safe(req.GroupPath) {
+		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid groupPath")
 		return
 	}
 	movedTo, restartRequired, err := s.mutator.MoveSessionToGroup(sessionID, strings.TrimSpace(req.GroupPath))

@@ -21,6 +21,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/sessionref"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // hotkeySessionRef is the pick/drop action. Every plain letter is taken and
@@ -326,9 +327,9 @@ func (h *Home) sessionRefToastActive() bool {
 func (h *Home) renderSessionRefToastOverHelpBar(helpBar string) string {
 	var line string
 	if h.sessionRef.toastOK {
-		line = lipgloss.NewStyle().Foreground(ColorGreen).Bold(true).Render(" ✓ " + h.err.Error())
+		line = lipgloss.NewStyle().Foreground(ColorGreen).Bold(true).Render(" ✓ " + termtext.CleanField(h.err.Error()))
 	} else {
-		line = ErrorStyle.Render(" ✗ " + h.err.Error())
+		line = ErrorStyle.Render(" ✗ " + termtext.CleanField(h.err.Error()))
 	}
 	if h.width > 0 && cellWidth(line) > h.width {
 		line = ansi.Truncate(line, h.width, "…")

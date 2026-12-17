@@ -56,7 +56,10 @@ const maxSGR = 64
 
 type filter struct {
 	keepSGR bool
-	state   filterState
+	// frame is CleanFrame's mode: CR is dropped instead of becoming a
+	// newline (a frame's rows are fixed), and a kept SGR may be longer.
+	frame bool
+	state filterState
 	// seq is the CSI so far (ESC [ params) when keepSGR; nil once it can
 	// no longer be a kept SGR.
 	seq      []byte
@@ -129,7 +132,7 @@ func (f *filter) byte(c byte) {
 		switch {
 		case c >= 0x20 && c <= 0x3f:
 			if f.seq != nil {
-				if len(f.seq) >= maxSGR || !(c >= '0' && c <= '9' || c == ';' || c == ':') {
+				if len(f.seq) >= f.sgrLimit() || !(c >= '0' && c <= '9' || c == ';' || c == ':') {
 					f.seq = nil
 				} else {
 					f.seq = append(f.seq, c)
@@ -259,6 +262,9 @@ func (f *filter) utfBytes(r rune) []byte {
 func (f *filter) ascii(c byte) {
 	switch {
 	case c == '\r':
+		if f.frame {
+			return
+		}
 		f.flushCR()
 		f.cr = true
 	case c == '\n':
@@ -310,6 +316,18 @@ func (f *filter) rune(r rune, enc []byte) {
 	}
 }
 
+// maxFrameSGR bounds a kept SGR in a frame. The deck's own styles can stack
+// several attributes and two 24-bit colours into one sequence, so it is
+// looser than maxSGR; a longer one is still dropped.
+const maxFrameSGR = 256
+
+func (f *filter) sgrLimit() int {
+	if f.frame {
+		return maxFrameSGR
+	}
+	return maxSGR
+}
+
 func run(s string, keepSGR bool) string {
 	f := filter{keepSGR: keepSGR, out: make([]byte, 0, len(s))}
 	f.feed([]byte(s))
@@ -346,6 +364,70 @@ func CleanField(s string) string {
 		return s
 	}
 	return Clean(run(s, false))
+}
+
+// CleanFrame is the last step before a whole rendered TUI frame reaches the
+// terminal: it keeps printable text, newlines, tabs and SGR sequences
+// (colours and attributes, ESC [ digits ; : m) and drops every other escape
+// sequence whole (OSC 52 clipboard writes, OSC 8 links, cursor moves, DCS,
+// their C1 forms) along with CR, BEL, a bare ESC and every other control,
+// bidi and invisible character, exactly as CleanKeepSGR does except that CR
+// goes (a frame's row count is fixed). Escapes the renderer needs beyond SGR
+// must be added after it.
+//
+// It reads the frame once. A frame with nothing to drop, the normal case, is
+// returned as is without allocating; otherwise the filter takes over at the
+// first byte that needs it, and the clean prefix is copied, not re-read.
+func CleanFrame(s string) string {
+	i := frameDirtyAt(s)
+	if i < 0 {
+		return s
+	}
+	f := filter{keepSGR: true, frame: true, out: make([]byte, 0, len(s))}
+	f.out = append(f.out, s[:i]...)
+	for ; i < len(s); i++ {
+		f.byte(s[i])
+	}
+	f.finish()
+	return string(f.out)
+}
+
+// frameDirtyAt returns the index of the first byte CleanFrame would change,
+// or -1. The index is always the start of a character or of an escape
+// sequence, where the filter is in its ground state, so the filter can start
+// there.
+func frameDirtyAt(s string) int {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 0x20 && c < 0x7f, c == '\n', c == '\t':
+		case c == 0x1b:
+			// Only a complete SGR the filter would keep is clean.
+			j := i + 2
+			if j > len(s) || s[i+1] != '[' {
+				return i
+			}
+			for j < len(s) && j-i < maxFrameSGR && (s[j] >= '0' && s[j] <= '9' || s[j] == ';' || s[j] == ':') {
+				j++
+			}
+			if j >= len(s) || s[j] != 'm' || j-i > maxFrameSGR {
+				return i
+			}
+			i = j
+		case c < 0x80:
+			return i // C0 control, DEL
+		default:
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if r == utf8.RuneError && size == 1 {
+				return i
+			}
+			if unicode.IsControl(r) || isBidiControl(r) || isInvisibleSeparator(r) {
+				return i
+			}
+			i += size - 1
+		}
+	}
+	return -1
 }
 
 // isPlainLine reports text with nothing to filter: printable ASCII only.

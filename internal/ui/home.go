@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"io"
 	"log/slog"
 	"os"
@@ -41,6 +40,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/sysinfo"
 	"github.com/asheshgoplani/agent-deck/internal/telemetry"
 	"github.com/asheshgoplani/agent-deck/internal/terminal"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 	"github.com/asheshgoplani/agent-deck/internal/triggers"
 	"github.com/asheshgoplani/agent-deck/internal/update"
@@ -3641,7 +3641,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.target != nil && msg.targetReady {
 			h.confirmDialog.ShowNotice("Harness transfer verified",
-				fmt.Sprintf("New %s target %q is verified and ready. %s", msg.target.Tool, msg.target.Title, msg.summary))
+				fmt.Sprintf("New %s target %q is verified and ready. %s", termtext.CleanField(msg.target.Tool), msg.target.Title, msg.summary))
 			return h, settleCmd
 		}
 		if msg.nativeResult != nil && msg.nativeResult.DestinationReady {
