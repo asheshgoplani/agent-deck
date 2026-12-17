@@ -46,6 +46,12 @@ func refusingSocketOnly(t *testing.T) (socket, path string) {
 	socket = "i3634r"
 	path = filepath.Join(dir, socket)
 	refusingSocketFile(t, path)
+	if refusingSocketOwnerPID > 0 {
+		// The kernel table is hidden (macOS): the socket's owner is known
+		// only from the pid its server reported earlier.
+		RecordServerPID(socket, refusingSocketOwnerPID)
+		t.Cleanup(func() { forgetServerPIDForTest(path) })
+	}
 	ResetSocketSessionCacheForTest()
 	resetSocketMismatchCacheForTest()
 	t.Cleanup(ResetSocketSessionCacheForTest)

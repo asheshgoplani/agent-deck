@@ -26,10 +26,14 @@ import (
 // Elsewhere (macOS, where a busy server's full accept queue refuses
 // connects) there is no such table, so a few connects are spread over
 // socketHeldProbeWindow: a live server accepts one as soon as its queue
-// drains, while an exited server's file refuses every one. A server that
-// stays unable to accept for the whole window reads as not held. Each
-// verdict is kept for socketHeldVerdictTTL per socket file (same inode and
-// mtime), so a dead socket does not cost the window on every probe.
+// drains. Refused connects alone prove nothing there: a server stopped or
+// stalled for longer than the window refuses every one. So a socket that
+// refuses them all still reads as held while the tmux server pid recorded
+// for that socket path (server_pid_record.go) is a running tmux process,
+// and reads as not held only when no pid is recorded, or that pid is gone
+// or now another program. Each verdict is kept for socketHeldVerdictTTL
+// per socket file (same inode and mtime), so a dead socket does not cost
+// the window on every probe.
 func socketFileHeld(path string) bool {
 	info := socketFile(path)
 	if info == nil {
@@ -40,7 +44,8 @@ func socketFileHeld(path string) bool {
 	}
 	held, known := socketBoundInProcNet(path)
 	if !known {
-		held = socketAcceptsWithin(path, socketHeldProbeAttempts, socketHeldProbeWindow)
+		held = socketAcceptsWithin(path, socketHeldProbeAttempts, socketHeldProbeWindow) ||
+			recordedTmuxServerRunning(path)
 	}
 	storeSocketHeld(path, info, held)
 	return held
