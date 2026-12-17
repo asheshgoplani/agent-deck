@@ -960,6 +960,9 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 		if rs.Tool != "" {
 			secondText += " · " + strings.ToLower(rs.DisplayTool())
 		}
+		if remoteIsFork(rs) {
+			secondText += " · " + forkGlyph + " fork" // #3639
+		}
 		if !h.compactSidebar {
 			secondText += " · " + item.RemoteName
 		}
@@ -1053,6 +1056,9 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 	remoteViewers, remoteViewersKnown := rs.ViewerList()
 	remoteViewersBadge := renderViewersBadge(remoteViewers, remoteViewersKnown, selected)
 
+	// Fork cue (#3639): the dim ⑂ a local fork's row carries.
+	forkBadge := remoteForkRowBadge(rs, selected)
+
 	// Parent-child fold badge (#3223): chevron + child count on a remote
 	// parent row, last on the row as on a local parent row.
 	childFoldBadge := ""
@@ -1074,7 +1080,7 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 	// the whole row shows the title as it always did and the trailing badges
 	// are clipped, as before.
 	head := cellWidth(remoteRowGutter(selected) + indent + treeConnector + " " + statusIcon + " ")
-	badges := cellWidth(toolStr) + cellWidth(remoteViewersBadge) + cellWidth(pendingStr) + cellWidth(childFoldBadge)
+	badges := cellWidth(toolStr) + cellWidth(forkBadge) + cellWidth(remoteViewersBadge) + cellWidth(pendingStr) + cellWidth(childFoldBadge)
 	titleFloor := min(cellWidth(titleStr), remoteTitleMinWidth)
 
 	// 🎙 voice badge right after the title when this remote row holds the
@@ -1098,7 +1104,7 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 	}
 	titleStr = cellTruncate(titleStr, titleBudget, "...")
 
-	b.WriteString(fmt.Sprintf("%s%s%s %s %s%s%s%s%s%s\n",
+	b.WriteString(fmt.Sprintf("%s%s%s %s %s%s%s%s%s%s%s\n",
 		remoteRowGutter(selected), // align with group/session hotkey gutter
 		indent,
 		DimStyle.Render(treeConnector),
@@ -1106,6 +1112,7 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 		titleStyle.Render(titleStr),
 		voiceBadgeText,
 		toolStr,
+		forkBadge,
 		remoteViewersBadge,
 		pendingStr,
 		childFoldBadge,

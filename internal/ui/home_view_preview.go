@@ -341,6 +341,10 @@ func (h *Home) renderRemotePreview(item session.Item, width, height int) string 
 	b.WriteString("\n\n")
 
 	dimStyle := lipgloss.NewStyle().Foreground(ColorTextDim)
+	// #3639: a remote fork names its origin on the same remote.
+	if line := h.remoteForkOriginLine(item.RemoteName, rs); line != "" {
+		b.WriteString(dimStyle.Render(truncateDisplay(line, max(0, width-4), "…")) + "\n")
+	}
 	b.WriteString(dimStyle.Render("Remote:  ") + item.RemoteName + "\n")
 	b.WriteString(dimStyle.Render("Path:    ") + rs.Path + "\n")
 	if rs.Tool != "" {
