@@ -59,3 +59,23 @@ func TestDashboardHostAttachHint(t *testing.T) {
 		}
 	}
 }
+
+// TestDashboardHostExecArgv_FollowsExecTarget: the argv exec'd must be
+// gated on the executable that is exec'd (tmuxBin), even when it is not the
+// tmux PATH resolves now: 3.1c on PATH with a 3.8a tmuxBin keeps -N, and
+// the reverse drops it.
+func TestDashboardHostExecArgv_FollowsExecTarget(t *testing.T) {
+	for _, tc := range []struct {
+		path, exec string
+		wantN      bool
+	}{
+		{path: "3.1c", exec: "3.8a", wantN: true},
+		{path: "3.8a", exec: "3.1c", wantN: false},
+	} {
+		t.Setenv("PATH", filepath.Dir(dashboardTmuxStub(t, tc.path)))
+		argv := dashboardHostExecArgv(dashboardTmuxStub(t, tc.exec), "deck-work")
+		if got := slices.Contains(argv, "-N"); got != tc.wantN {
+			t.Errorf("PATH tmux %s, exec'd tmux %s: argv %q, -N = %v, want %v", tc.path, tc.exec, argv, got, tc.wantN)
+		}
+	}
+}

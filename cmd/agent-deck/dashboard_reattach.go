@@ -339,14 +339,20 @@ func checkTmuxWords(words []string) error {
 	return nil
 }
 
+// dashboardHostExecArgv is the argv execDashboardHostAttach execs tmuxBin
+// with: the -N gate follows tmuxBin itself, the executable that runs.
+func dashboardHostExecArgv(tmuxBin, name string) []string {
+	return append([]string{"tmux"}, dashboardHostAttachArgsFor(tmuxBin, name)...)
+}
+
 func execDashboardHostAttach(tmuxBin, name string, beforeExec func()) {
 	if beforeExec != nil {
 		beforeExec()
 	}
-	argv := append([]string{"tmux"}, dashboardHostAttachArgs(name)...)
-	err := syscall.Exec(tmuxBin, argv, inheritedEnviron()) //nolint:forbidigo // the user's own terminal client
+	argv := dashboardHostExecArgv(tmuxBin, name)
+	err := syscall.Exec(tmuxBin, argv, inheritedEnviron()) //nolint:forbidigo,gosec // G702: tmux from LookPath, argv built here, no shell; the user's own terminal client
 	fmt.Fprintf(os.Stderr, "Could not attach to the dashboard in tmux (%v).\n", err)
-	fmt.Fprintf(os.Stderr, "Attach by hand: tmux -L %s attach -t %s\n", dashboardHostSocket, name)
+	fmt.Fprintf(os.Stderr, "Attach by hand: %s\n", dashboardHostAttachHint(tmuxBin, name))
 	exitCLI(1)
 }
 

@@ -92,7 +92,7 @@ func executableVersionString(exe string) string {
 func probeExecutableVersion(exe string) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), executableVersionProbeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "-V") // #nosec G204 -- a tmux executable from PATH or [tmux.binaries], fixed argv
+	cmd := exec.CommandContext(ctx, exe, "-V") //nolint:gosec // G204/G702: a tmux executable from PATH or [tmux.binaries], fixed argv, no shell
 	// A killed script can leave a child holding the output pipe; stop
 	// waiting for it shortly after the deadline.
 	cmd.WaitDelay = 500 * time.Millisecond
