@@ -45,7 +45,7 @@ func RecordServerPID(socketName string, pid int) {
 	if pid <= 0 {
 		return
 	}
-	path := SocketPathFor(socketName)
+	path := serverPIDKey(SocketPathFor(socketName))
 	serverPIDsMu.Lock()
 	serverPIDs[path] = recordedServerPID{pid: pid, at: time.Now()}
 	serverPIDsMu.Unlock()
@@ -60,7 +60,7 @@ func RecordedServerPID(socketName string) (int, bool) {
 
 // RecordedServerPIDAt is RecordedServerPID plus when the pid was recorded.
 func RecordedServerPIDAt(socketName string) (int, time.Time, bool) {
-	path := SocketPathFor(socketName)
+	path := serverPIDKey(SocketPathFor(socketName))
 	serverPIDsMu.Lock()
 	defer serverPIDsMu.Unlock()
 	r, ok := serverPIDs[path]

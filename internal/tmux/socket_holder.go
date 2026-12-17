@@ -31,7 +31,7 @@ import (
 // refuses them all still reads as held while the tmux server pid recorded
 // for that socket path (server_pid_record.go) is a running tmux process,
 // and reads as not held only when no pid is recorded, or that pid is gone
-// or now another program. Each verdict is kept for socketHeldVerdictTTL
+// or its readable name is not tmux (an unreadable name reads as held). Each verdict is kept for socketHeldVerdictTTL
 // per socket file (same inode and mtime), so a dead socket does not cost
 // the window on every probe.
 func socketFileHeld(path string) bool {
@@ -45,7 +45,7 @@ func socketFileHeld(path string) bool {
 	held, known := socketBoundInProcNet(path)
 	if !known {
 		held = socketAcceptsWithin(path, socketHeldProbeAttempts, socketHeldProbeWindow) ||
-			recordedTmuxServerRunning(path)
+			recordedTmuxServerMayRun(path)
 	}
 	storeSocketHeld(path, info, held)
 	return held

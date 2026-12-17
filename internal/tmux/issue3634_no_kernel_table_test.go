@@ -26,7 +26,7 @@ var refusingSocketOwnerPID int
 // forgetServerPIDForTest drops the pid recorded for the socket at path.
 func forgetServerPIDForTest(path string) {
 	serverPIDsMu.Lock()
-	delete(serverPIDs, normalizeTmpPath(path))
+	delete(serverPIDs, serverPIDKey(path))
 	serverPIDsMu.Unlock()
 }
 
