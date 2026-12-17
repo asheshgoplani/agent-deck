@@ -201,7 +201,7 @@ func resolveDanglingLeaf(path string) (string, error) {
 		}
 		visited[canonical] = true
 
-		next, err := os.Readlink(canonical)
+		next, err := os.Readlink(current)
 		if err != nil {
 			return "", fmt.Errorf("atomicfile: readlink %s: %w", current, err)
 		}
