@@ -88,7 +88,7 @@ Cards live for one second to one hour, ten minutes by default. The phone polls w
 On a shared-uid desk the card service runs as the same unix user as tmux and the agents. This is how agent-deck runs by default. Any agent can then read the service's process environment, the environment of `bw` while it runs, the Bitwarden session file and the user's keychain. A card that asks the owner for a password would hand it back to the agent in two steps. So the service refuses secret cards there, at open and again just before the save:
 
 ```text
-secret cards refused: this card service runs as the same unix user (uid 1000) as agent sessions (a tmux server of this user is running (/tmp/tmux-1000/default)), so any agent could read the vault session or the keychain entry back. Run the card service in its own account: see docs/cards.md#separate-account
+secret cards refused: this card service runs as the same unix user (uid 1000) as agent sessions (the process that asked for this card runs as this same user), so any agent could read the vault session or the keychain entry back. Run the card service in its own account: see docs/cards.md#separate-account
 ```
 
 Approve and pick-one cards keep working. Templates of kind `secret` still load, so the same `cards.toml` works after you move the service to its own account. At startup the service prints `cards: shared-uid desk: secret cards are refused; approve and pick-one only` and the reason.
@@ -97,14 +97,19 @@ The service counts the desk as shared if any of these is true:
 
 - it runs inside tmux, or was started from an agent session (`TMUX`, `TMUX_PANE`, `AGENTDECK_INSTANCE_ID` or `AGENTDECK_CARD_TOKEN` set);
 - a tmux server of the same uid accepts connections (`$TMUX_TMPDIR` or `/tmp`, `tmux-UID/*`);
-- on Linux, another process of the same uid has `AGENTDECK_CARD_TOKEN`, `AGENTDECK_INSTANCE_ID` or `TMUX_PANE` in `/proc/PID/environ`;
+- the process that asked for the secret card runs as the service's uid. The service looks up the owner of the asking loopback connection in `/proc/net/tcp` and `/proc/net/tcp6`. This is exact, not a guess. If the owner cannot be found, the card is refused;
+- on Linux, another process of the same uid is a tmux server or client, or has `AGENTDECK_CARD_TOKEN`, `AGENTDECK_INSTANCE_ID` or `TMUX_PANE` in `/proc/PID/environ`. The check uses the uid only, never the group;
+- on Linux, another process of the same uid cannot be inspected (for example it runs with another group, or is not dumpable). It might be an agent, so the desk counts as shared;
+- `/proc` shows no other process at all and the service is not in the host PID namespace (for example systemd `PrivatePIDs=`). The agents would be invisible, so the desk counts as shared. Do not give the unit a private PID namespace;
 - the platform is not Linux, so other processes cannot be inspected. The check fails closed.
 
-`i_understand_agents_can_read_secrets_on_this_desk = true` at the top of `cards.toml` turns the refusal off. Every start then prints a `WARNING` line. Use it only with a throwaway vault or a keychain that holds nothing else, because every agent on the desk can read what you save.
+These checks are a safety net, not the boundary. They look at the desk when a secret card opens and again just before the save. An agent that starts later under the same uid can still read a keychain entry or session file saved earlier. The boundary is the [separate account](#separate-account).
+
+`i_understand_agents_can_read_secrets_on_this_desk = true` at the top of `cards.toml` turns the refusal off. The key must be spelled exactly in lower case; any other spelling makes the service refuse to start. Every start then prints a `WARNING` line. Use it only with a throwaway vault or a keychain that holds nothing else, because every agent on the desk can read what you save.
 
 ## Bitwarden session
 
-`bitwarden_session_file` names a file that holds the output of `bw unlock --raw`. The service reads it only when the owner taps Save. The file must be a regular file (a symlink is refused), owned by the service user, with no group or other permissions (`chmod 600`), and at most 4 KiB. A trailing newline is removed. The value goes to `bw` as `BW_SESSION` in the environment of that one child process. It is never read from the service's own environment: a value there stays readable in `/proc/PID/environ` for the life of the process even after it is removed. If the file is missing or wrong, the save fails closed and the card is cancelled. When the session expires, unlock again and rewrite the file; no restart is needed. `bw` itself only accepts the session through its environment, so it is readable in `/proc/PID/environ` of `bw` by the same uid while `bw` runs. That is one more reason for the separate account.
+`bitwarden_session_file` names a file that holds the output of `bw unlock --raw`. The service reads it only when the owner taps Save. The file must be a regular file (a symlink is refused), owned by the service user, with no group or other permissions (`chmod 600`), and at most 4 KiB. A trailing newline is removed. The value goes to `bw` as `BW_SESSION` in the environment of that one child process. It is never read from the service's own environment: a value there stays readable in `/proc/PID/environ` for the life of the process even after it is removed. If the file is missing or wrong, the save fails closed and the card is cancelled. The service also checks the file at start and prints a `WARNING` if it is missing or unsafe, so you can fix it before anyone types a secret. When the session expires, unlock again and rewrite the file; no restart is needed. `bw` itself only accepts the session through its environment, so it is readable in `/proc/PID/environ` of `bw` by the same uid while `bw` runs. That is one more reason for the separate account.
 
 ## Separate account
 
