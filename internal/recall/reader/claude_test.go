@@ -359,3 +359,48 @@ func TestBudget(t *testing.T) {
 		t.Fatal("deadline")
 	}
 }
+
+func TestClaudeLocateUnderAncestorMatchingSkipName(t *testing.T) {
+	// Ancestor directory above root matches skip dir name ("workflows").
+	root := filepath.Join(t.TempDir(), "workflows", "claude")
+	proj := filepath.Join(root, "projects", "-Users-x-proj")
+	skippedToolResults := filepath.Join(proj, "s1", "tool-results")
+	skippedWorkflows := filepath.Join(root, "projects", "workflows")
+	for _, d := range []string{proj, skippedToolResults, skippedWorkflows} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	valid := filepath.Join(proj, "s1.jsonl")
+	skip1 := filepath.Join(skippedToolResults, "big.jsonl")
+	skip2 := filepath.Join(skippedWorkflows, "wf.jsonl")
+	for _, f := range []string{valid, skip1, skip2} {
+		if err := os.WriteFile(f, []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	roots := []Root{{Dir: root}}
+	c := Claude{}
+	var found []SourceRef
+	if err := c.Discover(context.Background(), roots, func(ref SourceRef) error {
+		found = append(found, ref)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || found[0].NativeID != "s1" {
+		t.Fatalf("Discover = %+v, want [s1]", found)
+	}
+
+	ref, ok := c.Locate(valid, roots)
+	if !ok || ref.NativeID != "s1" {
+		t.Fatalf("Locate(%s) = (%+v, %v), want NativeID=s1 ok=true", valid, ref, ok)
+	}
+	if _, ok := c.Locate(skip1, roots); ok {
+		t.Fatalf("Locate(%s) unexpectedly matched skipped tool-results file", skip1)
+	}
+	if _, ok := c.Locate(skip2, roots); ok {
+		t.Fatalf("Locate(%s) unexpectedly matched skipped workflows file", skip2)
+	}
+}

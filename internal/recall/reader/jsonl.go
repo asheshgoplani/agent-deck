@@ -372,9 +372,13 @@ func (l layout) locate(path string, roots []Root) (SourceRef, bool) {
 		if !ok {
 			continue
 		}
-		for _, seg := range strings.Split(filepath.Dir(real), string(os.PathSeparator)) {
-			if l.skip[seg] {
-				return SourceRef{}, false
+		baseSub, _ := fsEvalSymlinks(filepath.Join(r.Dir, l.base, sub))
+		relDir, err := filepath.Rel(baseSub, filepath.Dir(real))
+		if err == nil && relDir != "." {
+			for _, seg := range strings.Split(relDir, string(os.PathSeparator)) {
+				if l.skip[seg] {
+					return SourceRef{}, false
+				}
 			}
 		}
 		ref := fileRef(l.harness, r, real, info)
