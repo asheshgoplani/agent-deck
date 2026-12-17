@@ -264,3 +264,55 @@ func TestGuardComposerDraft_ReconfirmStillPreservesRealDraft(t *testing.T) {
 		t.Fatalf("real draft must remain untouched: %+v, interrupts=%d", res, target.ctrlCCalls)
 	}
 }
+
+// Issue #3643: Claude Code's light theme paints the prompt suggestion in
+// 256-colour grey 38;5;240 (capture-pane -e from Claude Code 2.1.348/2.1.351).
+// Grey is classified by colour band, not by one index.
+func TestComposerBodyIsSuggestion_Issue3643_GreyBands(t *testing.T) {
+	suggestion := []struct{ name, sgr string }{
+		{"light theme capture 240", "\x1b[38;5;240m"},
+		{"ramp low edge 238", "\x1b[38;5;238m"},
+		{"ramp 244", "\x1b[38;5;244m"},
+		{"ramp high edge 246", "\x1b[38;5;246m"},
+		{"truecolour grey 88", "\x1b[38;2;88;88;88m"},
+		{"truecolour slight tint", "\x1b[38;2;100;104;100m"},
+	}
+	for _, c := range suggestion {
+		t.Run("suggestion/"+c.name, func(t *testing.T) {
+			line := "\x1b[39m❯ " + c.sgr + "yes, mark it ready for review\x1b[39m"
+			if !ComposerBodyIsSuggestion(pane(line)) {
+				t.Fatalf("%q must read as a suggestion", c.sgr)
+			}
+		})
+	}
+	draft := []struct{ name, sgr string }{
+		{"default fg", "\x1b[39m"},
+		{"bright white 231", "\x1b[38;5;231m"},
+		{"ramp 232 near black", "\x1b[38;5;232m"},
+		{"ramp 237", "\x1b[38;5;237m"},
+		{"ramp 247", "\x1b[38;5;247m"},
+		{"ramp 250 light text", "\x1b[38;5;250m"},
+		{"ramp 255 near white", "\x1b[38;5;255m"},
+		{"cube red 196", "\x1b[38;5;196m"},
+		{"truecolour near black", "\x1b[38;2;10;20;30m"},
+		{"truecolour light 220", "\x1b[38;2;220;220;220m"},
+		{"truecolour saturated mid", "\x1b[38;2;99;168;248m"},
+		{"truecolour tinted mid", "\x1b[38;2;100;130;100m"},
+	}
+	for _, c := range draft {
+		t.Run("draft/"+c.name, func(t *testing.T) {
+			line := "\x1b[39m❯ " + c.sgr + "typed by a person\x1b[39m"
+			if ComposerBodyIsSuggestion(pane(line)) {
+				t.Fatalf("%q must stay an operator draft", c.sgr)
+			}
+		})
+	}
+}
+
+// A mixed body (grey start, normal text after) is typed input.
+func TestComposerBodyIsSuggestion_Issue3643_GreyThenNormalIsDraft(t *testing.T) {
+	line := "\x1b[39m❯ \x1b[38;5;240mgrey\x1b[39m then typed"
+	if ComposerBodyIsSuggestion(pane(line)) {
+		t.Fatal("text after the grey run is typed; body must read as a draft")
+	}
+}
