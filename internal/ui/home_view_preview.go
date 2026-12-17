@@ -15,6 +15,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/provider"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/sysinfo"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -696,7 +697,7 @@ func (h *Home) renderSessionInfoCard(inst *session.Instance, width, height int) 
 	header := lipgloss.NewStyle().
 		Bold(true).
 		Foreground(ColorAccent).
-		Render(fmt.Sprintf("%s %s", icon, inst.Title))
+		Render(fmt.Sprintf("%s %s", icon, termtext.CleanField(inst.GetTitleThreadSafe())))
 	b.WriteString(header)
 	b.WriteString("\n")
 	b.WriteString(strings.Repeat("─", max(0, min(width-4, 40))))
@@ -907,10 +908,11 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		h.previewCacheMu.RLock()
 		preview := h.previewCache[pvKey]
 		h.previewCacheMu.RUnlock()
-		return renderEmbeddedTerminal(
-			selected.Title,
+		return renderEmbeddedTerminalOrigin(
+			termtext.CleanField(selected.GetTitleThreadSafe()),
 			string(selected.GetStatusThreadSafe()),
 			selected.DisplayToolThreadSafe(),
+			h.forkOriginLine(selected), // #3639
 			preview,
 			width,
 			height,
@@ -922,6 +924,12 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		h.previewCacheMu.RLock()
 		preview := h.previewCache[pvKey]
 		h.previewCacheMu.RUnlock()
+		// #3639: a fork names its origin above its live terminal too.
+		if line := h.forkOriginLine(selected); line != "" && height > 1 {
+			header := lipgloss.NewStyle().Foreground(ColorTextDim).Render(
+				fitCellWidth(truncateDisplay(line, max(1, width), "…"), max(1, width)))
+			return header + "\n" + h.renderDetachedTerminalContent(preview, width, height-1)
+		}
 		return h.renderDetachedTerminalContent(preview, width, height)
 	}
 
@@ -947,7 +955,8 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	// Header with session name and status
 	statusBadge := lipgloss.NewStyle().Foreground(statusColor).Render(statusIcon + " " + processExitLabel(string(selectedStatus), selected.CachedSubstate(), selected.ExitCode()))
 	nameStyle := lipgloss.NewStyle().Bold(true).Foreground(ColorAccent)
-	b.WriteString(nameStyle.Render(selected.Title))
+	// A stored title goes to the terminal: escape sequences go whole.
+	b.WriteString(nameStyle.Render(termtext.CleanField(selected.GetTitleThreadSafe())))
 	b.WriteString("  ")
 	b.WriteString(statusBadge)
 	b.WriteString("\n")
@@ -2481,7 +2490,7 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 				statusIcon, statusColor = "■", ColorTextDim
 			}
 			status := lipgloss.NewStyle().Foreground(statusColor).Render(statusIcon)
-			name := lipgloss.NewStyle().Foreground(ColorText).Render(sess.Title)
+			name := lipgloss.NewStyle().Foreground(ColorText).Render(termtext.CleanField(sess.GetTitleThreadSafe()))
 			tool := lipgloss.NewStyle().Foreground(ColorPurple).Faint(true).Render(sess.Tool)
 
 			b.WriteString(fmt.Sprintf("  %s %s %s\n", status, name, tool))

@@ -10,6 +10,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/recall/query"
 	"github.com/asheshgoplani/agent-deck/internal/recall/reader"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -419,8 +420,9 @@ func (gs *GlobalSearch) applySearchResults(res query.SearchResult) {
 	gs.results = make([]*GlobalSearchResult, 0, len(res.Hits))
 	for _, h := range res.Hits {
 		r := &GlobalSearchResult{
-			SessID: h.SessID, Harness: h.Harness, Profile: h.Profile, SessionID: h.NativeID, DeckID: h.DeckID,
-			Title: h.Title, Snippet: h.Snippet, CWD: h.CWD, BodyHits: h.BodyHits, CardHit: h.CardHit,
+			SessID: h.SessID, Harness: h.Harness, Profile: h.Profile, SessionID: termtext.CleanField(h.NativeID), DeckID: h.DeckID,
+			// Transcript text: escape sequences go whole before the overlay draws it.
+			Title: termtext.CleanField(h.Title), Snippet: termtext.CleanField(h.Snippet), CWD: termtext.CleanField(h.CWD), BodyHits: h.BodyHits, CardHit: h.CardHit,
 			Missing: h.Missing, Sidechain: h.Sidechain,
 		}
 		r.EndedAt = unixOrZeroTime(firstNonZero(h.EndedAt, h.StartedAt))

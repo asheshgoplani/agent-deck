@@ -11,6 +11,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/menudata"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -462,7 +463,7 @@ func (h *Home) refreshSessionRenderSnapshot(instances []*session.Instance) {
 			// pending-title reapply can mutate it concurrently from the Bubble
 			// Tea event-loop goroutine.
 			account:      inst.GetAccountThreadSafe(),
-			title:        inst.GetTitleThreadSafe(),
+			title:        termtext.CleanField(inst.GetTitleThreadSafe()),
 			autoName:     inst.GetAutoName(),
 			autoNameDesc: inst.GetAutoNameDescription(),
 		}
@@ -514,7 +515,7 @@ func (h *Home) getSessionRenderState(inst *session.Instance) sessionRenderState 
 		tool:           inst.DisplayToolThreadSafe(),
 		account:        account,
 		accountDisplay: newAccountPresentation(account, h.accountSlotsConfigured.Load()),
-		title:          inst.GetTitleThreadSafe(),
+		title:          termtext.CleanField(inst.GetTitleThreadSafe()),
 		autoName:       inst.GetAutoName(),
 		autoNameDesc:   inst.GetAutoNameDescription(),
 	}

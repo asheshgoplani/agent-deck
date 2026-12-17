@@ -6,6 +6,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // Issue #3639: a fork stays where forks go today (same level, no extra
@@ -24,6 +25,10 @@ const forkOriginDeletedLabel = "(deleted)"
 // forkOriginTitle resolves a fork's origin live by id, so a rename of the
 // origin follows and a deleted origin reads as "(deleted)". ok is false for a
 // session that is not a fork.
+//
+// The title is read under the instance lock (the web server renames on its
+// own goroutine) and, like the id fallback, is cleaned of escape sequences
+// whole: both come from a stored row and go straight to the terminal.
 func (h *Home) forkOriginTitle(inst *session.Instance) (title string, ok bool) {
 	if inst == nil {
 		return "", false
@@ -36,9 +41,9 @@ func (h *Home) forkOriginTitle(inst *session.Instance) (title string, ok bool) {
 	if origin == nil {
 		return forkOriginDeletedLabel, true
 	}
-	title = strings.TrimSpace(origin.Title)
+	title = strings.TrimSpace(termtext.CleanField(origin.GetTitleThreadSafe()))
 	if title == "" {
-		title = origin.ID
+		title = strings.TrimSpace(termtext.CleanField(origin.ID))
 	}
 	return title, true
 }
@@ -49,7 +54,9 @@ const forkOriginHops = 8
 // forkOrigin is the live session a fork came from: the recorded origin, or,
 // when that origin was switched to another harness (a new id, the old row
 // archived as superseded), the session that replaced it. nil when the fork
-// has no origin or the origin is gone.
+// has no origin or the origin is gone, including an origin whose replacement
+// is gone: the archived predecessor left behind is not the origin any more.
+// The lineage is read under its lock: the switch writes it in the background.
 func (h *Home) forkOrigin(inst *session.Instance) *session.Instance {
 	if inst == nil {
 		return nil
@@ -60,15 +67,14 @@ func (h *Home) forkOrigin(inst *session.Instance) *session.Instance {
 	}
 	origin := h.getInstanceByID(id)
 	for hop := 0; origin != nil && hop < forkOriginHops; hop++ {
-		next := strings.TrimSpace(origin.SupersededBy)
+		next := strings.TrimSpace(origin.SupersededByThreadSafe())
 		if next == "" || next == origin.ID {
 			break
 		}
-		replacement := h.getInstanceByID(next)
-		if replacement == nil {
-			break
-		}
-		origin = replacement
+		// A replacement that is gone leaves the origin gone. Superseded
+		// rows are hidden from the list, so the predecessor's title would
+		// name a session the user cannot find.
+		origin = h.getInstanceByID(next)
 	}
 	return origin
 }

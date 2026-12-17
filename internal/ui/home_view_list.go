@@ -9,6 +9,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/provider"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // renderSessionList renders the left panel with hierarchical session list
@@ -468,7 +469,7 @@ func (h *Home) renderCreatingPreview(creating *CreatingSession, width, height in
 	// Description
 	descStyle := lipgloss.NewStyle().
 		Foreground(ColorText)
-	b.WriteString(centerStyle.Render(descStyle.Render("Setting up " + creating.Title + "...")))
+	b.WriteString(centerStyle.Render(descStyle.Render("Setting up " + termtext.CleanField(creating.Title) + "...")))
 	b.WriteString("\n\n")
 
 	// Elapsed time

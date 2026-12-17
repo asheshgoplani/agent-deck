@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // SessionPickerDialog presents a list of sessions for the user to select from.
@@ -142,7 +143,7 @@ func (d *SessionPickerDialog) View() string {
 
 	sourceName := "unknown"
 	if d.sourceSession != nil {
-		sourceName = d.sourceSession.Title
+		sourceName = termtext.CleanField(d.sourceSession.GetTitleThreadSafe())
 	}
 	lines = append(lines, sourceStyle.Render(fmt.Sprintf("Source: \"%s\"", sourceName)))
 	lines = append(lines, "")
@@ -157,7 +158,7 @@ func (d *SessionPickerDialog) View() string {
 				tool = fmt.Sprintf(" (%s)", inst.Tool)
 			}
 
-			label := fmt.Sprintf("%s %s%s", indicator, inst.Title, tool)
+			label := fmt.Sprintf("%s %s%s", indicator, termtext.CleanField(inst.GetTitleThreadSafe()), tool)
 			if i == d.cursor {
 				lines = append(lines, "> "+selectedStyle.Render(label))
 			} else {
