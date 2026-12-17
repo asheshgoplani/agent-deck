@@ -944,12 +944,17 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 			indentSteps = fits
 		}
 		indent := strings.Repeat("  ", indentSteps)
-		firstPlain := indent + marker + statusIcon + " " + toolPrefix + rs.Title
+		// #3639: with no metadata line the fork cue rides the identity line.
+		forkSuffix := ""
+		if rowLines == 1 && remoteIsFork(rs) {
+			forkSuffix = " " + forkGlyph
+		}
+		firstPlain := indent + marker + statusIcon + " " + toolPrefix + rs.Title + forkSuffix
 		first := indent + marker + statusStyle.Render(statusIcon) + " "
 		if toolPrefix != "" {
 			first += GetToolStyle(strings.ToLower(rs.Tool)).Bold(true).Render(sidebarToolIcon(rs.Tool)) + " "
 		}
-		first = fitCellWidth(first+titleStyle.Render(rs.Title), max(1, listWidth))
+		first = fitCellWidth(first+titleStyle.Render(rs.Title)+DimStyle.Render(forkSuffix), max(1, listWidth))
 		secondText := strings.TrimSpace(rs.Status)
 		if rs.Archived {
 			secondText = "archived"

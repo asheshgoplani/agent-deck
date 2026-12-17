@@ -95,3 +95,32 @@ func TestIssue3639_RemoteForkPreviewCleansOriginTitle(t *testing.T) {
 		t.Fatalf("remote fork preview lost the cleaned origin title:\n%s", ansi.Strip(raw))
 	}
 }
+
+// A one-line embedded rail drops the metadata line; the remote fork keeps
+// its ⑂ on the identity line, as a local fork does.
+func TestIssue3639_RemoteOneLineCardKeepsForkCue(t *testing.T) {
+	h := issue3639RemoteHome(t, []session.RemoteSessionInfo{issue3639RemoteOrigin, issue3639RemoteFork})
+	h.embeddedLayout = true
+	h.sidebarDensity = session.SidebarDensityMinimal
+	if row := issue3639RemoteRow(h, issue3639RemoteFork, false); !strings.Contains(row, forkGlyph) {
+		t.Fatalf("one-line remote fork card has no %s cue:\n%s", forkGlyph, row)
+	}
+	if row := issue3639RemoteRow(h, issue3639RemoteOrigin, false); strings.Contains(row, forkGlyph) {
+		t.Fatalf("one-line non-fork remote card shows %s:\n%s", forkGlyph, row)
+	}
+}
+
+// The attached embedded terminal of a remote fork names its origin.
+func TestIssue3639_RemoteEmbeddedTerminalNamesOrigin(t *testing.T) {
+	h := issue3639RemoteHome(t, []session.RemoteSessionInfo{issue3639RemoteOrigin, issue3639RemoteFork})
+	h.embeddedLayout = true
+	fork := issue3639RemoteFork
+	fork.RemoteName = "lab"
+	h.flatItems = []session.Item{{Type: session.ItemTypeRemoteSession, RemoteName: "lab", RemoteSession: &fork}}
+	h.cursor = 0
+	h.embeddedMode = true
+	h.insertModeRemoteName, h.insertModeRemoteID = "lab", fork.ID
+	if p := ansi.Strip(h.renderPreviewPane(100, 30)); !strings.Contains(p, "fork of remote base") {
+		t.Fatalf("attached remote embedded terminal does not name the origin:\n%s", p)
+	}
+}

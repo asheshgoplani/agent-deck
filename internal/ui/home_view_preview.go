@@ -836,10 +836,11 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			h.previewCacheMu.RLock()
 			preview := h.previewCache[key]
 			h.previewCacheMu.RUnlock()
-			return renderEmbeddedTerminal(
-				item.RemoteSession.Title,
+			return renderEmbeddedTerminalOrigin(
+				termtext.CleanField(item.RemoteSession.Title),
 				item.RemoteSession.Status,
 				item.RemoteSession.DisplayTool()+" · "+item.RemoteName,
+				h.remoteForkOriginLine(item.RemoteName, item.RemoteSession), // #3639
 				preview,
 				width,
 				height,
