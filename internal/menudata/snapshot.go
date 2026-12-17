@@ -93,8 +93,12 @@ type MenuSession struct {
 	GroupPath       string `json:"groupPath"`
 	ProjectPath     string `json:"projectPath"`
 	ParentSessionID string `json:"parentSessionId,omitempty"`
-	Order           int    `json:"order"`
-	TmuxSession     string `json:"tmuxSession,omitempty"`
+	// ForkedFrom is the id of the session this one was forked from (#3639,
+	// Instance.ForkedFrom): a label, not a tree parent. Absent when not a
+	// fork.
+	ForkedFrom  string `json:"forkedFrom,omitempty"`
+	Order       int    `json:"order"`
+	TmuxSession string `json:"tmuxSession,omitempty"`
 	// TmuxSocketName is the tmux -L selector captured at session creation
 	// (Instance.TmuxSocketName). Surfaced so the web PTY bridge can reach
 	// sessions running on an isolated socket (issue #687, v1.7.50).
@@ -232,6 +236,7 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		GroupPath:          inst.GroupPath,
 		ProjectPath:        inst.ProjectPath,
 		ParentSessionID:    inst.ParentSessionID,
+		ForkedFrom:         inst.ForkedFrom,
 		Order:              inst.Order,
 		TmuxSession:        tmuxName,
 		TmuxSocketName:     inst.TmuxSocketName,
