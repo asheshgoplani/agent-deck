@@ -179,10 +179,41 @@ func lookupRemoteOrigins(ctx context.Context, runner remoteFetchRunner, ids []st
 func (h *Home) forgetRemoteOriginEvidenceLocked(remoteName string) {
 	delete(h.remoteOriginGone, remoteName)
 	delete(h.remoteOriginLookups, remoteName)
+	delete(h.remoteOriginSighted, remoteName)
 	if h.remoteOriginGen == nil {
 		h.remoteOriginGen = make(map[string]uint64)
 	}
 	h.remoteOriginGen[remoteName]++
+}
+
+// noteRemoteOriginsSeenLocked records that the remote just sent rows (a
+// poll, a focus pass, a push or a confirmed create): each is present now.
+// That outdates any absence recorded for it, so the id leaves
+// remoteOriginGone and a later miss shows its short id until a fresh exact
+// lookup answers; and a lookup of it still in flight may have answered
+// before the session came back, so its "gone" is not recorded
+// (remoteOriginSighted). Only rows the remote sent count: held rows kept
+// from an earlier listing are no new evidence. Caller holds
+// remoteSessionsMu.
+func (h *Home) noteRemoteOriginsSeenLocked(remoteName string, rows []session.RemoteSessionInfo) {
+	gone, inFlight := h.remoteOriginGone[remoteName], h.remoteOriginLookups[remoteName]
+	if len(gone) == 0 && len(inFlight) == 0 {
+		return
+	}
+	for i := range rows {
+		id := rows[i].ID
+		delete(gone, id)
+		if !inFlight[id] {
+			continue
+		}
+		if h.remoteOriginSighted == nil {
+			h.remoteOriginSighted = make(map[string]map[string]bool)
+		}
+		if h.remoteOriginSighted[remoteName] == nil {
+			h.remoteOriginSighted[remoteName] = make(map[string]bool)
+		}
+		h.remoteOriginSighted[remoteName][id] = true
+	}
 }
 
 // applyRemoteOriginLookup records the ids a lookup found gone. A failed
@@ -190,7 +221,9 @@ func (h *Home) forgetRemoteOriginEvidenceLocked(remoteName string) {
 // the origin keeps its short id and the next complete listing asks again.
 // A lookup started before the remote was repointed (an older generation)
 // touches nothing: its in-flight marks were cleared with the repoint, and
-// the ids it holds may be in flight again for the new host.
+// the ids it holds may be in flight again for the new host. An id the
+// remote was seen to have after the lookup started (remoteOriginSighted)
+// is not recorded gone: that answer is older than the sighting.
 func (h *Home) applyRemoteOriginLookup(msg remoteOriginLookupMsg) {
 	matches := h.remotePollConfigMatches(msg.remote, msg.config)
 	h.remoteSessionsMu.Lock()
@@ -198,8 +231,13 @@ func (h *Home) applyRemoteOriginLookup(msg remoteOriginLookupMsg) {
 	if msg.gen != h.remoteOriginGen[msg.remote] {
 		return
 	}
+	sighted := make(map[string]bool, len(msg.ids))
 	for _, id := range msg.ids {
 		delete(h.remoteOriginLookups[msg.remote], id)
+		if h.remoteOriginSighted[msg.remote][id] {
+			sighted[id] = true
+			delete(h.remoteOriginSighted[msg.remote], id)
+		}
 	}
 	if msg.err != nil {
 		uiLog.Info("remote_origin_lookup_failed", slog.String("remote", msg.remote), slog.String("error", msg.err.Error()))
@@ -209,7 +247,7 @@ func (h *Home) applyRemoteOriginLookup(msg remoteOriginLookupMsg) {
 		return
 	}
 	for _, id := range msg.ids {
-		if msg.present[id] {
+		if msg.present[id] || sighted[id] {
 			delete(h.remoteOriginGone[msg.remote], id)
 			continue
 		}

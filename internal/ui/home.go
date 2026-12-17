@@ -923,6 +923,12 @@ type Home struct {
 	// changes scope between them is in neither. Guarded by remoteSessionsMu.
 	remoteOriginGone    map[string]map[string]bool
 	remoteOriginLookups map[string]map[string]bool
+	// remoteOriginSighted marks, per remote, in-flight lookup ids that a
+	// listing, focus pass or push showed present after the lookup started
+	// (noteRemoteOriginsSeenLocked): that lookup's "gone" answer is older
+	// than the sighting and is not recorded. Cleared with the lookup's
+	// reply. Guarded by remoteSessionsMu.
+	remoteOriginSighted map[string]map[string]bool
 	// remoteOriginGen counts, per remote name, how often the name was
 	// pointed at another host or dropped (seedRemotePolls). Both maps above
 	// are cleared when it moves, and a lookup carries the generation it was

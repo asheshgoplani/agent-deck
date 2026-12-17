@@ -229,6 +229,7 @@ func (h *Home) insertRemoteSession(info session.RemoteSessionInfo) {
 		sessions = append(sessions, info)
 	}
 	h.remoteSessions[info.RemoteName] = sessions
+	h.noteRemoteOriginsSeenLocked(info.RemoteName, []session.RemoteSessionInfo{info})
 	h.remoteSessionsMu.Unlock()
 	h.cachedStatusCounts.valid.Store(false)
 	h.rebuildFlatItemsKeepingSelection()
@@ -353,6 +354,13 @@ func (h *Home) applyRemoteFetch(msg remoteSessionsFetchedMsg) (tea.Model, tea.Cm
 	}
 	h.remoteSessionsMu.Lock()
 	prevSessions := h.remoteSessions
+	for name, rows := range msg.sessions {
+		// The rows the remote sent, before held archived rows are merged
+		// back in: each outdates earlier absence evidence for its id.
+		if !msg.failed[name] {
+			h.noteRemoteOriginsSeenLocked(name, rows)
+		}
+	}
 	for name := range msg.activeOnly {
 		// Only the active scope was asked for: the archived rows held for
 		// this remote stay as last seen (DESIGN decision 1).
