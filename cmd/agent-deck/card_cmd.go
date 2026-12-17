@@ -22,10 +22,11 @@ const cardUsage = `Usage: agent-deck card <command> [options]
 Ask the paired phone for a signed decision. Set AGENTDECK_CARD_TOKEN
 to this session's capability (docs/cards.md). All output is JSON.
 
+Commands:
   ask --type approve --title "Continue?" [--detail TEXT] [--timeout 10m]
   ask --type pick-one --title "Which?" --option A --option B
   ask --type secret --title "New login" --sink bitwarden|keychain
-  ask --type TEMPLATE --field NAME=VALUE
+  ask --type TEMPLATE --field NAME=VALUE  request a template
   open [same options]   create and return immediately
   wait ID               wait for a final answer
   list                  this session's cards and recent results
@@ -109,14 +110,14 @@ func runCard(args []string, out io.Writer) error {
 	if port == "" {
 		port = "8420"
 	}
-	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+	portNumber, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || portNumber == 0 {
 		return errors.New("invalid AGENTDECK_CARD_PORT")
 	}
-	origin := "http://127.0.0.1:" + port
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
 	for {
-		b, err := cardCall(client, origin, token, req)
+		b, err := cardCall(client, portNumber, token, req)
 		if err != nil {
 			return err
 		}
@@ -141,19 +142,20 @@ func runCard(args []string, out io.Writer) error {
 	}
 }
 
-func cardCall(client *http.Client, origin, token string, r cards.Request) ([]byte, error) {
+func cardCall(client *http.Client, port uint64, token string, r cards.Request) ([]byte, error) {
+	origin := "http://127.0.0.1:" + strconv.FormatUint(port, 10)
 	body, err := json.Marshal(r)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest(http.MethodPost, origin+"/api/card-requests", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, origin+"/api/card-requests", bytes.NewReader(body)) // #nosec G704 -- fixed IPv4 loopback and path, numeric port only
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", origin)
 	req.Header.Set("X-Card-Session", token)
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) // #nosec G704 -- loopback only, no proxy or redirect
 	if err != nil {
 		return nil, errors.New("cannot reach local card server")
 	}

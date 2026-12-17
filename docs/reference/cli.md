@@ -847,10 +847,11 @@ Usage: agent-deck card <command> [options]
 Ask the paired phone for a signed decision. Set AGENTDECK_CARD_TOKEN
 to this session's capability (docs/cards.md). All output is JSON.
 
+Commands:
   ask --type approve --title "Continue?" [--detail TEXT] [--timeout 10m]
   ask --type pick-one --title "Which?" --option A --option B
   ask --type secret --title "New login" --sink bitwarden|keychain
-  ask --type TEMPLATE --field NAME=VALUE
+  ask --type TEMPLATE --field NAME=VALUE  request a template
   open [same options]   create and return immediately
   wait ID               wait for a final answer
   list                  this session's cards and recent results
