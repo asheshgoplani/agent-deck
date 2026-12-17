@@ -57,7 +57,6 @@ func TestIssue3634_SymlinkedTmpdirPIDKey(t *testing.T) {
 	}
 }
 
-
 // TestProcessTmuxState_Unknown: a live pid whose name cannot be read is
 // unknown, not "not tmux"; ProcessIsTmux (used for signal advice) stays false.
 func TestProcessTmuxState_Unknown(t *testing.T) {
