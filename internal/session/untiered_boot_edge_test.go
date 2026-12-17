@@ -594,3 +594,29 @@ func TestUntieredBootEdge_UnsavedConfirmationIsRetried(t *testing.T) {
 	poll()
 	b.wantWake(t)
 }
+
+// A pane capture stands in for the cached substate only until the cache
+// shows something newer: a menu that comes back after a cached clear is a
+// new occurrence, though the cache falls back to none within bootPaneRecheck
+// of the capture that saw the first menu.
+func TestUntieredBootEdge_MenuAfterCachedClearWakesAgain(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-60*time.Second))
+	cached := SubstateIdleAtEmptyPrompt
+	saved := turnCachedSubstate
+	turnCachedSubstate = func(*Instance) Substate { return cached }
+	t.Cleanup(func() { turnCachedSubstate = saved })
+	statuses := map[string]string{b.child.ID: "waiting", b.parent.ID: "waiting"}
+	poll := func() { b.d.recordTerminalTurns("default", b.byID, statuses, nil) }
+	poll()
+	b.wantQuiet(t)
+	cached, b.pane = SubstateNone, SubstateInteractiveMenu
+	poll()
+	b.wantWakes(t, 1, "the first menu, seen by a pane capture")
+	cached = SubstateIdleAtEmptyPrompt
+	poll()
+	cached = SubstateNone
+	poll()
+	poll()
+	b.wantWakes(t, 2, "a menu after a cached clear")
+}
