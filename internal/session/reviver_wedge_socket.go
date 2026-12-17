@@ -7,7 +7,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
@@ -23,10 +22,11 @@ import (
 //     wait and retry. No signal: SIGUSR1 makes tmux re-create its listener,
 //     unlinking whatever occupies the path first.
 //   - socket file missing (Lstat ENOENT) and the tmux server pid recorded from
-//     that socket's own server still running: `kill -USR1 <that pid>` makes it
-//     recreate the socket and brings every session back.
-//   - socket file missing and no live recorded pid: say the pid is unknown and
-//     name no command.
+//     that socket's own server still running as a tmux process:
+//     `kill -USR1 <that pid>` makes it recreate the socket and brings every
+//     session back.
+//   - socket file missing and no recorded pid, or one that is gone or now
+//     another program (the number was reused): say so and name no command.
 //
 // It never advises killing tmux, and never picks processes by name.
 
@@ -86,16 +86,10 @@ func wedgeSocketAdvice(socketName string) string {
 	switch {
 	case !ok:
 		return fmt.Sprintf("The socket %s is missing, and the tmux server pid for that socket is unknown (agent-deck never recorded one), so no recovery command can be named safely. ", path)
-	case !processRunning(pid):
-		return fmt.Sprintf("The socket %s is missing, and the tmux server pid recorded for that socket (%d) is no longer running: that server has exited, and there is nothing to signal. ", path, pid)
+	case !tmux.ProcessIsTmux(pid):
+		return fmt.Sprintf("The socket %s is missing, and the tmux server pid recorded for that socket (%d) is no longer a running tmux process: that server has exited, and there is nothing to signal. ", path, pid)
 	}
 	return fmt.Sprintf("The socket %s is missing, but the tmux server pid for that socket, %d (from that server's own answer %s ago), is still running: "+
 		"`kill -USR1 %d` makes that server recreate its socket and brings its sessions back. Send it to that pid only, and only while the socket is missing. ",
 		path, pid, time.Since(at).Round(time.Second), pid)
-}
-
-// processRunning reports whether pid exists and is this user's to signal
-// (signal 0 delivers nothing).
-func processRunning(pid int) bool {
-	return pid > 0 && syscall.Kill(pid, 0) == nil
 }

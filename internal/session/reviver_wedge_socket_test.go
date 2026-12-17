@@ -1,14 +1,17 @@
 package session
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
@@ -107,7 +110,7 @@ func TestWedgeRemedy_SocketPresent_AdvisesRetryOnly(t *testing.T) {
 // recovery: the server recreates its socket and every session comes back.
 func TestWedgeRemedy_SocketMissingKnownServerPID_AdvisesUSR1ToThatPID(t *testing.T) {
 	path := wedgeSocketPath(t, "wedge-missing-known")
-	pid := os.Getpid() // a pid that is certainly running
+	pid := privateTmuxServerPID(t) // a running tmux server
 	tmux.RecordServerPID("wedge-missing-known", pid)
 
 	remedy := wedgeRemedyOnSocket(t, "wedge-missing-known")
@@ -157,5 +160,63 @@ func TestWedgeRemedy_SocketMissingRecordedPIDGone_NoKillCommand(t *testing.T) {
 	assertNoDestructiveAdvice(t, remedy)
 	if strings.Contains(remedy, "kill -") {
 		t.Errorf("the recorded server pid for %s is gone, but the remedy has a kill command: %q", path, remedy)
+	}
+}
+
+// privateTmuxServerPID starts a tmux server on a private socket of the
+// test's own and returns its pid. Cleanup ends only the test's own named
+// session (the server then exits by itself).
+func privateTmuxServerPID(t *testing.T) int {
+	t.Helper()
+	bin, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Skip("tmux not installed")
+	}
+	dir, err := os.MkdirTemp("", "wdgsrv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "s")
+	const name = "wedge-owner"
+	run := func(args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, append([]string{"-S", sock, "-f", "/dev/null"}, args...)...)
+		cmd.Env = append(os.Environ(), "TMUX=")
+		return cmd.CombinedOutput()
+	}
+	if out, err := run("new-session", "-d", "-s", name, "sleep 120"); err != nil {
+		t.Fatalf("private tmux server: %v: %s", err, out)
+	}
+	t.Cleanup(func() { _, _ = run("kill-session", "-t", "="+name) })
+	out, err := run("display-message", "-p", "-t", "="+name, "#{pid}")
+	if err != nil {
+		t.Fatalf("private tmux server pid: %v: %s", err, out)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil || pid <= 1 {
+		t.Fatalf("private tmux server pid %q: %v", out, err)
+	}
+	return pid
+}
+
+// TestWedgeRemedy_SocketMissingRecordedPIDReused_NoKillCommand: the recorded
+// server pid is running, but it is no longer tmux: the server exited and the
+// system gave the number to another program. A `kill -USR1` to it would end
+// that program, so no command may be named (#3634 confirm review).
+func TestWedgeRemedy_SocketMissingRecordedPIDReused_NoKillCommand(t *testing.T) {
+	path := wedgeSocketPath(t, "wedge-missing-reused")
+	cmd := exec.Command("sleep", "120")
+	if err := cmd.Start(); err != nil {
+		t.Skipf("cannot start sleep: %v", err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	tmux.RecordServerPID("wedge-missing-reused", cmd.Process.Pid)
+
+	remedy := wedgeRemedyOnSocket(t, "wedge-missing-reused")
+	assertNoDestructiveAdvice(t, remedy)
+	if strings.Contains(remedy, "kill -") || strings.Contains(remedy, strconv.Itoa(cmd.Process.Pid)+"`") {
+		t.Errorf("the recorded server pid for %s now belongs to a sleep, but the remedy has a kill command: %q", path, remedy)
 	}
 }
