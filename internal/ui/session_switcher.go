@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // switcherIdleCommit is how long the switcher waits after the last Ctrl+S /
@@ -248,7 +249,7 @@ func (s *SessionSwitcher) dialogView(availableWidth int) string {
 		}
 		tool := ""
 		if inst.Tool != "" {
-			tool = fmt.Sprintf(" (%s)", inst.Tool)
+			tool = fmt.Sprintf(" (%s)", termtext.CleanField(inst.Tool))
 		}
 		title := label + tool
 

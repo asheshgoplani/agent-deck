@@ -322,9 +322,11 @@ func shouldPersistAutoNameDesc(autoName bool, paneTitle, lastPersisted string) (
 	return paneTitle, true
 }
 
-// displaySessionTitle keeps the session name as the primary label.
+// displaySessionTitle keeps the session name as the primary label. It is
+// cleaned here, where it is drawn, never where it is stored: the stored
+// title is routing data (#3639).
 func displaySessionTitle(inst *session.Instance, _ string) string {
-	return inst.Title
+	return termtext.CleanField(inst.Title)
 }
 
 // displaySessionTitleFromState is displaySessionTitle computed purely from a
