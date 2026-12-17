@@ -1212,17 +1212,21 @@ func (s *Session) Start(command string) error {
 	cmd.Env = withSocketBinaryPATH(s.SocketName, cmd.Env)
 	output, err := commandCombinedOutput(cmd)
 	if err != nil && noStartGuarded {
-		refused, _ := newSessionRefusedByLiveSocket(string(output))
-		switch {
-		case socketFileMissing(resolveTmuxSocketPath(os.Getenv, os.Getuid(), s.SocketName, nil)):
-			// The server is gone along with its socket file: there is
-			// nothing to unlink, so the plain spawn may start a server.
+		// The socket this spawn used comes from its own argv and env: the
+		// argv may pin one the socket name alone does not ("-L default"
+		// inside a pane on a configured socket, where $TMUX names another).
+		switch classifyGuardedNewSessionFailure(string(output), spawnSocketPath(cmd.Env, os.Getuid(), args)) {
+		case guardedNewSessionRetryPlain:
+			// tmux found that socket file missing and it still is: the
+			// server is gone along with it, there is nothing to unlink, so
+			// the plain spawn may start a server.
 			args = plainArgs
 			output, err = commandCombinedOutput(newSessionSpawnCommand(s.SocketName, launcher, args...))
-		case refused:
+		case guardedNewSessionTryAgain:
 			// The socket file is there and refused: a busy server (or one
-			// that died leaving its socket). A plain new-session would unlink
-			// it, so fail this start; the caller can try again.
+			// that died leaving its socket), or the diagnostic did not prove
+			// this spawn's socket missing. A plain new-session could unlink
+			// a live socket, so fail this start; the caller can try again.
 			return fmt.Errorf("failed to create tmux session: the tmux server on socket %q refused the connection, not starting a second server over its socket (try again): %w (output: %s)",
 				s.SocketName, err, s.diagnostic(strings.TrimSpace(string(output))))
 		}

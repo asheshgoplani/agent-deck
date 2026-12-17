@@ -228,19 +228,3 @@ func (pm *PipeManager) hasAlivePipeOnSocket(socketName string) bool {
 	}
 	return false
 }
-
-// newSessionRefusedByLiveSocket reports whether a failed `-N new-session`
-// found the socket file present but refused ("no server running on <path>"):
-// the server there is busy (or died leaving its socket behind). Start must
-// not fall back to a plain new-session then, which would unlink that socket
-// and orphan a live server. A missing socket file ("error connecting to
-// <path> (No such file or directory)") is not this case: there is nothing to
-// unlink, so the plain new-session that starts a server is safe.
-func newSessionRefusedByLiveSocket(output string) (refused, socketMissing bool) {
-	for _, line := range strings.Split(output, "\n") {
-		if _, missing, ok := parseNoServerStderr(line); ok {
-			return !missing, missing
-		}
-	}
-	return false, false
-}
