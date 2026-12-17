@@ -64,7 +64,7 @@ func WriteFileDurable(path string, data []byte, perm os.FileMode) error {
 // unrelated file of the user. A link that stays inside root is preserved like
 // WriteFile does.
 func WriteFileWithin(root, path string, data []byte, perm os.FileMode) error {
-	target, err := resolveTarget(path)
+	target, err := resolveWithinTarget(path)
 	if err != nil {
 		return err
 	}
@@ -78,11 +78,85 @@ func WriteFileWithin(root, path string, data []byte, perm os.FileMode) error {
 // with, without writing. Callers that open a file beside path first (a lock)
 // check both paths before touching either.
 func CheckWithin(root, path string) error {
-	target, err := resolveTarget(path)
+	target, err := resolveWithinTarget(path)
 	if err != nil {
 		return err
 	}
 	return requireWithin(root, path, target)
+}
+
+// resolveWithinTarget is resolveTarget followed by canonicalTarget, so the
+// containment check and the rename see exactly the same path.
+func resolveWithinTarget(path string) (string, error) {
+	target, err := resolveTarget(path)
+	if err != nil {
+		return "", err
+	}
+	return canonicalTarget(target)
+}
+
+// canonicalTarget returns target with its directory resolved the way the
+// kernel would resolve it: component by component, each symlink followed
+// before a later ".." applies. A
+// symlink target can hold "dirlink/../name"; filepath.Dir and filepath.Join
+// clean that lexically to a different directory than the one os.Rename
+// reaches, so the containment check would judge one file and the write would
+// create another. The result is realDir/base, where realDir is resolved
+// through every existing component and only plain names follow it, so
+// filepath.Dir(result) and os.Rename(_, result) agree. Any resolution error,
+// or a "." or ".." among the components that do not exist yet, is refused.
+func canonicalTarget(target string) (string, error) {
+	dir, base := splitRaw(target)
+	if base == "" || base == "." || base == ".." {
+		return "", fmt.Errorf("atomicfile: refusing to write %s: it does not name a file", target)
+	}
+	realDir, err := resolveDir(dir)
+	if err != nil {
+		return "", fmt.Errorf("atomicfile: resolve %s: %w", target, err)
+	}
+	return filepath.Join(realDir, base), nil
+}
+
+// splitRaw splits p before its last element without cleaning, so any ".." in
+// the directory part is left for resolveDir to apply after symlinks.
+func splitRaw(p string) (dir, base string) {
+	vol := filepath.VolumeName(p)
+	i := len(p) - 1
+	for i >= len(vol) && !os.IsPathSeparator(p[i]) {
+		i--
+	}
+	base = p[i+1:]
+	dir = p[:i+1]
+	if dir == vol {
+		dir += "."
+	}
+	return dir, base
+}
+
+// resolveDir resolves dir with filepath.EvalSymlinks, which works component
+// by component like the kernel. Components that do not exist yet are kept as
+// written after the deepest existing ancestor (writeTemp creates them); a "."
+// or ".." among them has no kernel meaning yet and is refused.
+func resolveDir(dir string) (string, error) {
+	var missing []string
+	for {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			return filepath.Join(append([]string{resolved}, missing...)...), nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent, name := splitRaw(strings.TrimRight(dir, string(filepath.Separator)+"/"))
+		switch {
+		case name == "" || parent == dir:
+			return "", err
+		case name == "." || name == "..":
+			return "", fmt.Errorf("%q follows a missing directory in %s: %w", name, dir, err)
+		}
+		missing = append([]string{name}, missing...)
+		dir = parent
+	}
 }
 
 // ErrOutsideRoot is wrapped by the errors WriteFileWithin and CheckWithin
@@ -168,8 +242,14 @@ func resolveTarget(path string) (string, error) {
 	}
 	// Dangling chain: the chain ends at a missing leaf. Walk it hop-by-hop to
 	// that leaf so the write lands past every symlink — a single Readlink would
-	// stop at an intermediate link and the rename would clobber it.
-	return resolveDanglingLeaf(path)
+	// stop at an intermediate link and the rename would clobber it. The leaf
+	// may hold a raw "dirlink/.."; canonicalTarget resolves it so the temp
+	// file and the rename land in the same, real directory.
+	leaf, err := resolveDanglingLeaf(path)
+	if err != nil {
+		return "", err
+	}
+	return canonicalTarget(leaf)
 }
 
 // resolveDanglingLeaf walks a chain of symlinks whose final target does not yet
@@ -191,11 +271,14 @@ func resolveDanglingLeaf(path string) (string, error) {
 		if info.Mode()&os.ModeSymlink == 0 {
 			return current, nil // real non-symlink leaf
 		}
-		dir, err := filepath.EvalSymlinks(filepath.Dir(current))
+		// Resolve the link's directory from the raw string: filepath.Dir would
+		// clean a "dirlink/.." left by an earlier hop before dirlink is followed.
+		rawDir, base := splitRaw(current)
+		dir, err := filepath.EvalSymlinks(rawDir)
 		if err != nil {
 			return "", fmt.Errorf("atomicfile: resolve parent of %s: %w", current, err)
 		}
-		canonical := filepath.Join(dir, filepath.Base(current))
+		canonical := filepath.Join(dir, base)
 		if visited[canonical] {
 			return "", fmt.Errorf("atomicfile: symlink loop at %s", current)
 		}
@@ -206,7 +289,13 @@ func resolveDanglingLeaf(path string) (string, error) {
 			return "", fmt.Errorf("atomicfile: readlink %s: %w", current, err)
 		}
 		if !filepath.IsAbs(next) {
-			next = filepath.Join(dir, next)
+			// Join the raw strings, not filepath.Join: cleaning would collapse
+			// "dirlink/.." in the link's target before the kernel follows
+			// dirlink. The next hop and the final canonicalTarget resolve it.
+			if !os.IsPathSeparator(dir[len(dir)-1]) {
+				dir += string(filepath.Separator)
+			}
+			next = dir + next
 		}
 		current = next
 	}
