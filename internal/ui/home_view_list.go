@@ -273,6 +273,24 @@ func (h *Home) renderItem(
 	snapshot map[string]sessionRenderState,
 	listWidth int,
 ) {
+	if h.sidebarDimmedForEmbeddedFocus() && !h.embeddedFocusRowIsActive(item) {
+		var tmp strings.Builder
+		h.renderItemStyled(&tmp, item, selected, itemIndex, groupStats, snapshot, listWidth)
+		b.WriteString(dimSidebarRows(tmp.String()))
+		return
+	}
+	h.renderItemStyled(b, item, selected, itemIndex, groupStats, snapshot, listWidth)
+}
+
+func (h *Home) renderItemStyled(
+	b *strings.Builder,
+	item session.Item,
+	selected bool,
+	itemIndex int,
+	groupStats map[string]groupRenderStats,
+	snapshot map[string]sessionRenderState,
+	listWidth int,
+) {
 	switch item.Type {
 	case session.ItemTypeGroup:
 		h.renderGroupItem(b, item, selected, itemIndex, groupStats, listWidth)

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Embedded layout: while the embedded terminal has keyboard focus, the sidebar title, group headers and every row except the one receiving input are drawn in the theme's `text_dim` color; Ctrl+Q restores them. Visual only (#3638, thanks @koenzhao).
+
 ## [1.16.45] - 2026-12-11
 
 ### Highlights

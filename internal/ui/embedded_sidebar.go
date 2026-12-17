@@ -440,3 +440,49 @@ func renderEmbeddedTerminal(title, status, tool, preview string, width, height, 
 	}
 	return strings.Join(append([]string{header, meta}, lines...), "\n")
 }
+
+// sidebarDimmedForEmbeddedFocus reports whether the sidebar should be drawn in
+// text_dim because the embedded terminal, not the dashboard, owns the keyboard
+// (#3638). Purely presentational: key routing never reads it.
+func (h *Home) sidebarDimmedForEmbeddedFocus() bool {
+	return h.embeddedLayout && h.embeddedMode
+}
+
+// embeddedFocusRowIsActive reports whether item is (part of) the row receiving
+// input while the embedded terminal has focus; that row keeps its normal style.
+func (h *Home) embeddedFocusRowIsActive(item session.Item) bool {
+	switch item.Type {
+	case session.ItemTypeSession:
+		return item.Session != nil && h.embeddedSessionIs(item.Session.ID)
+	case session.ItemTypeWindow:
+		return h.embeddedSessionIs(item.WindowSessionID)
+	case session.ItemTypeRemoteSession:
+		return item.RemoteSession != nil && h.embeddedRemoteSessionIs(item.RemoteName, item.RemoteSession.ID)
+	}
+	return false
+}
+
+// dimSidebarRows repaints rendered sidebar lines in the theme's text_dim.
+// Colours are stripped first so row text, width and height are unchanged.
+func dimSidebarRows(rendered string) string {
+	dim := lipgloss.NewStyle().Foreground(ColorTextDim)
+	lines := strings.Split(rendered, "\n")
+	for i, l := range lines {
+		if l == "" {
+			continue
+		}
+		lines[i] = dim.Render(ansi.Strip(l))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// renderSidebarTitle is renderPanelTitle for the sidebar heading; the title
+// text (not its underline) goes text_dim while the embedded terminal has focus.
+func (h *Home) renderSidebarTitle(title string, width int) string {
+	out := h.renderPanelTitle(title, width)
+	if !h.sidebarDimmedForEmbeddedFocus() {
+		return out
+	}
+	first, rest, _ := strings.Cut(out, "\n")
+	return dimSidebarRows(first) + "\n" + rest
+}
