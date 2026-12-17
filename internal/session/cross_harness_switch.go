@@ -481,7 +481,7 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		return pendingCrossHarness(journalPath, journal, result, "atomic source/target supersession pending: "+err.Error())
 	}
 	source.SetArchivedAtThreadSafe(time.Now().UTC())
-	source.SupersededBy = target.ID
+	source.SetSupersededByThreadSafe(target.ID)
 	target.SetArchivedAtThreadSafe(time.Time{})
 	target.Supersedes = source.ID
 	journal.State, journal.Failure, journal.NativeSessionID, journal.Superseded = crossHarnessReady, "", evidence.SessionID, true
