@@ -760,8 +760,8 @@ func (h *Home) renderSessionInfoCard(inst *session.Instance, width, height int) 
 	if sessionID == "" {
 		sessionID = card.OpenCodeSessionID
 	}
-	if sessionID == "" {
-		sessionID = inst.GetGenericSessionID()
+	if sessionID == "" && ok {
+		sessionID = inst.GenericSessionIDWith(card) // scope from the copy (#3639)
 	}
 	if sessionID != "" {
 		shortID := sessionID
@@ -1160,7 +1160,8 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		mrLabelStyle := lipgloss.NewStyle().Foreground(ColorText)
 		mrValueStyle := lipgloss.NewStyle().Foreground(ColorText)
 
-		for i, p := range selected.AllProjectPaths() {
+		// The first path from the copy: a web edit writes it (#3639).
+		for i, p := range append([]string{sf.ProjectPath}, selected.AdditionalPaths...) {
 			label := fmt.Sprintf("  %d. ", i+1)
 			b.WriteString(mrLabelStyle.Render(label))
 			b.WriteString(mrValueStyle.Render(truncatePath(p, width-4-len(label))))
@@ -1512,7 +1513,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 
 			labelStyle := lipgloss.NewStyle().Foreground(ColorText)
 
-			genericID := selected.GetGenericSessionID()
+			genericID := selected.GenericSessionIDWith(sf) // scope from the copy (#3639)
 			if genericID != "" {
 				statusText, statusStyle := connectionStatusLine(selected.IsArchived(), selectedStatus)
 				valueStyle := lipgloss.NewStyle().Foreground(ColorText)
@@ -1531,7 +1532,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			}
 
 			// Resume hint when tool supports restart with session resume
-			if selected.CanRestartGeneric() {
+			if selected.CanRestartGenericWith(sf) {
 				if restartKey := h.actionKey(hotkeyRestart); restartKey != "" {
 					hintStyle := lipgloss.NewStyle().Foreground(ColorText).Italic(true)
 					keyStyle := lipgloss.NewStyle().Foreground(ColorAccent).Bold(true)

@@ -30,6 +30,8 @@ type DisplayFields struct {
 	GeminiSessionID   string
 	OpenCodeSessionID string
 	CodexSessionID    string
+	// AntigravitySessionID is the bound Antigravity conversation, raw.
+	AntigravitySessionID string
 
 	LastAccessedAt time.Time
 	LastActivityAt time.Time
@@ -44,28 +46,29 @@ func (f DisplayFields) IsMaestro() bool {
 // displayFieldsLocked copies the fields; the caller holds mu.
 func (inst *Instance) displayFieldsLocked() DisplayFields {
 	return DisplayFields{
-		Title:               inst.Title,
-		Tool:                inst.Tool,
-		DisplayTool:         inst.displayToolLocked(),
-		Command:             inst.Command,
-		Wrapper:             inst.Wrapper,
-		ProjectPath:         inst.ProjectPath,
-		Plugins:             inst.Plugins,
-		Color:               inst.Color,
-		Notes:               inst.Notes,
-		Account:             inst.Account,
-		Pin:                 inst.Pin,
-		Status:              inst.Status,
-		TitleLocked:         inst.TitleLocked,
-		AutoName:            inst.AutoName,
-		AutoNameDescription: inst.autoNameDescription,
-		ClaudeSessionID:     inst.ClaudeSessionID,
-		GeminiSessionID:     inst.GeminiSessionID,
-		OpenCodeSessionID:   inst.OpenCodeSessionID,
-		CodexSessionID:      inst.CodexSessionID,
-		LastAccessedAt:      inst.LastAccessedAt,
-		LastActivityAt:      inst.lastActivityAt,
-		AuthHeld:            inst.authHeld,
+		Title:                inst.Title,
+		Tool:                 inst.Tool,
+		DisplayTool:          inst.displayToolLocked(),
+		Command:              inst.Command,
+		Wrapper:              inst.Wrapper,
+		ProjectPath:          inst.ProjectPath,
+		Plugins:              inst.Plugins,
+		Color:                inst.Color,
+		Notes:                inst.Notes,
+		Account:              inst.Account,
+		Pin:                  inst.Pin,
+		Status:               inst.Status,
+		TitleLocked:          inst.TitleLocked,
+		AutoName:             inst.AutoName,
+		AutoNameDescription:  inst.autoNameDescription,
+		ClaudeSessionID:      inst.ClaudeSessionID,
+		GeminiSessionID:      inst.GeminiSessionID,
+		OpenCodeSessionID:    inst.OpenCodeSessionID,
+		CodexSessionID:       inst.CodexSessionID,
+		AntigravitySessionID: inst.AntigravitySessionID,
+		LastAccessedAt:       inst.LastAccessedAt,
+		LastActivityAt:       inst.lastActivityAt,
+		AuthHeld:             inst.authHeld,
 	}
 }
 
@@ -87,6 +90,23 @@ func (inst *Instance) TryDisplayFieldsThreadSafe() (DisplayFields, bool) {
 	}
 	defer inst.mu.RUnlock()
 	return inst.displayFieldsLocked(), true
+}
+
+// DisplayLastActivityTimeWith is DisplayLastActivityTime with the stored
+// activity and access times taken from f, a locked copy, so a reader on the
+// TUI's update loop never waits on mu (#1753, #3639).
+func (inst *Instance) DisplayLastActivityTimeWith(f DisplayFields) time.Time {
+	ts, ok := inst.LastObservedActivity()
+	if f.LastActivityAt.After(ts) {
+		ts, ok = f.LastActivityAt, true
+	}
+	if ok {
+		return ts
+	}
+	if !f.LastAccessedAt.IsZero() {
+		return f.LastAccessedAt
+	}
+	return inst.CreatedAt
 }
 
 // SetPinThreadSafe sets Pin under the write lock.

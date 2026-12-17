@@ -1168,7 +1168,7 @@ func (h *Home) handlePluginDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		h.forceSaveInstances()
 		h.pluginDialog.Hide()
 
-		if targetInst.CanRestart() && !h.hasActiveAnimation(targetInst.ID) {
+		if targetInst.CanRestartWith(targetInst.DisplayFieldsThreadSafe()) && !h.hasActiveAnimation(targetInst.ID) { // locked copy (#3639)
 			return h, h.restartSession(targetInst)
 		}
 		return h, nil
@@ -1413,7 +1413,7 @@ func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.setError(fmt.Errorf("saved — restart skipped, session is starting; press R when ready"))
 				return h, nil
 			}
-			if !inst.CanRestart() {
+			if !inst.CanRestartWith(inst.DisplayFieldsThreadSafe()) { // locked copy (#3639)
 				uiLog.Debug("edit_session_skip_restart_cannot", slog.String("session_id", sessionID))
 				h.setError(fmt.Errorf("saved — start the session to apply tool/extra-args/permission changes"))
 				return h, nil
@@ -1474,7 +1474,9 @@ func (h *Home) applyMultiRepoPathChanges(inst *session.Instance, newPaths []stri
 		// Update instance fields under write lock to avoid races with
 		// the background status worker that reads via instanceByID.
 		h.instancesMu.Lock()
-		current.ProjectPath = newProjectPath
+		// The path under the session's lock too: the TUI's draws read it
+		// under that lock, not under instancesMu (#3639).
+		current.SetProjectPathThreadSafe(newProjectPath)
 		current.AdditionalPaths = newAdditionalPaths
 		if current.GetTmuxSession() != nil {
 			current.GetTmuxSession().WorkDir = tempDir

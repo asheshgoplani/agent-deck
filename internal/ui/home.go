@@ -7370,7 +7370,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					h.setError(fmt.Errorf("session is starting, please wait..."))
 					return h, nil
 				}
-				if item.Session.CanRestart() {
+				if item.Session.CanRestartWith(item.Session.DisplayFieldsThreadSafe()) { // locked copy, key action (#3639)
 					// Track as resuming for animation (before async call starts)
 					h.resumingSessions[item.Session.ID] = time.Now()
 					return h, h.restartSession(item.Session)
@@ -9236,7 +9236,8 @@ func (h *Home) renderSessionItem(
 		if selected {
 			mrStyle = SessionStatusSelStyle
 		}
-		pathCount := len(inst.AllProjectPaths())
+		// The count only: the path itself is a web-edited field (#3639).
+		pathCount := 1 + len(inst.AdditionalPaths)
 		multiRepoBadge = mrStyle.Render(fmt.Sprintf(" [multi-repo: %d]", pathCount))
 	}
 

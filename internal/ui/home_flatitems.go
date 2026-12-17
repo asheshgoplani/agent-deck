@@ -209,7 +209,7 @@ func (h *Home) partitionParentFolds(now time.Time) (folds map[string]bool, filte
 				filtered = true
 				continue
 			}
-			if h.timeFilter != session.TimeFilterAll && !h.timeFilter.Matches(s.DisplayLastActivityTime(), now) {
+			if h.timeFilter != session.TimeFilterAll && !h.timeFilter.Matches(h.sessionActivityTime(s), now) {
 				filtered = true
 				continue
 			}
@@ -678,9 +678,9 @@ func (h *Home) rebuildFlatItemsAt(now time.Time) {
 					continue
 				}
 				hasCandidates = true
-				if h.timeFilter.Matches(inst.DisplayLastActivityTime(), now) {
+				if h.timeFilter.Matches(h.sessionActivityTime(inst), now) {
 					hasMatches = true
-					h.recordTimeFilterExpiry(inst.DisplayLastActivityTime(), now)
+					h.recordTimeFilterExpiry(h.sessionActivityTime(inst), now)
 					markGroupPathAndAncestors(groupsWithMatches, group.Path)
 				}
 			}
@@ -709,7 +709,7 @@ func (h *Home) rebuildFlatItemsAt(now time.Time) {
 			for _, item := range h.flatItems {
 				if item.Type == session.ItemTypeGroup && groupsWithMatches[item.Path] {
 					filtered = append(filtered, item)
-				} else if item.Type == session.ItemTypeSession && item.Session != nil && h.timeFilter.Matches(item.Session.DisplayLastActivityTime(), now) {
+				} else if item.Type == session.ItemTypeSession && item.Session != nil && h.timeFilter.Matches(h.sessionActivityTime(item.Session), now) {
 					filtered = append(filtered, item)
 				}
 			}

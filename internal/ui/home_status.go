@@ -571,6 +571,14 @@ func (h *Home) sessionPath(inst *session.Instance) string {
 	return f.ProjectPath
 }
 
+// sessionActivityTime is Instance.DisplayLastActivityTime for the TUI's update
+// loop: the stored times from sessionFields, never waiting on the session's
+// lock (#1753, #3639).
+func (h *Home) sessionActivityTime(inst *session.Instance) time.Time {
+	f, _ := h.sessionFields(inst)
+	return inst.DisplayLastActivityTimeWith(f)
+}
+
 // sessionTool is inst's stored launch tool (sessionFields), "" when unknown.
 func (h *Home) sessionTool(inst *session.Instance) string {
 	f, _ := h.sessionFields(inst)
@@ -609,7 +617,9 @@ func (h *Home) sessionCanRestartFresh(inst *session.Instance) bool {
 	if !live {
 		return false
 	}
-	return inst.CanRestartFresh()
+	// Decided on the copy just taken: CanRestartFresh would take the lock
+	// again, and wait if a writer arrived since (#1753, #3639).
+	return inst.CanRestartFreshWith(f)
 }
 
 // markNavigationActivity records a short "hot" window where background workers
