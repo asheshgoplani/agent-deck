@@ -79,6 +79,9 @@ func (f *filter) feed(p []byte) {
 // U+FFFD per byte (shown, not silently lost), a cut escape sequence is
 // dropped.
 func (f *filter) finish() {
+	if f.state == stString {
+		f.utf = nil
+	}
 	if len(f.utf) > 0 {
 		for range f.utf {
 			f.out = append(f.out, "�"...)
@@ -151,15 +154,7 @@ func (f *filter) byte(c byte) {
 			f.ground(c)
 		}
 	case stString:
-		switch c {
-		case 0x07, 0x9c, 0x18, 0x1a:
-			f.state = stGround
-		case 0x1b:
-			f.state = stStringEsc
-		case '\n':
-			f.state = stGround
-			f.ground(c)
-		}
+		f.inString(c)
 	case stStringEsc:
 		if c == '\\' {
 			f.state = stGround
@@ -188,6 +183,45 @@ func (f *filter) startSeq(sgrPossible bool) {
 	if f.keepSGR && sgrPossible {
 		f.seq = make([]byte, 0, 16)
 		f.seqIsSGR = true
+	}
+}
+
+// inString handles one byte inside an OSC/DCS/SOS/PM/APC control string.
+// UTF-8 runes are decoded so continuation bytes equal to 0x9c do not terminate
+// the string early, while both UTF-8 U+009C and raw 8-bit 0x9c still act as ST.
+func (f *filter) inString(c byte) {
+	if len(f.utf) == 0 && c < utf8.RuneSelf {
+		switch c {
+		case 0x07, 0x18, 0x1a:
+			f.state = stGround
+		case 0x1b:
+			f.state = stStringEsc
+		case '\n':
+			f.state = stGround
+			f.ground(c)
+		}
+		return
+	}
+	f.utf = append(f.utf, c)
+	if !utf8.FullRune(f.utf) {
+		return
+	}
+	r, size := utf8.DecodeRune(f.utf)
+	if r == utf8.RuneError && size == 1 {
+		bad := f.utf[0]
+		rest := append([]byte(nil), f.utf[1:]...)
+		f.utf = f.utf[:0]
+		if bad == 0x9c {
+			f.state = stGround
+		}
+		for _, b := range rest {
+			f.byte(b)
+		}
+		return
+	}
+	f.utf = f.utf[:0]
+	if r == 0x9c {
+		f.state = stGround
 	}
 }
 
