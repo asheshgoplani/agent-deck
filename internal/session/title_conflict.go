@@ -46,7 +46,7 @@ func TitleConflictAt(instances []*Instance, inst *Instance, newTitle string) *In
 func CheckTitleConflict(instances []*Instance, inst *Instance, newTitle string) error {
 	// The title is stored cleaned (SetTitleThreadSafe), so compare that form:
 	// "foo\x1b" must collide with an existing "foo".
-	newTitle = termtext.CleanField(newTitle)
+	newTitle = termtext.Clean(newTitle)
 	if inst == nil || newTitle == inst.GetTitleThreadSafe() {
 		return nil
 	}

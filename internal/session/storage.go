@@ -1661,7 +1661,7 @@ func (s *Storage) LoadRecentSessions() ([]*statedb.RecentSessionRow, error) {
 
 	rows, err := s.db.LoadRecentSessions()
 	for _, r := range rows {
-		r.Title = termtext.CleanField(r.Title) // rendered in the TUI's recent list
+		r.Title = termtext.Clean(r.Title) // rendered in the TUI's recent list
 	}
 	return rows, err
 }
@@ -1827,7 +1827,7 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 		inst := &Instance{
 			storageProfile:               s.profile,
 			ID:                           instData.ID,
-			Title:                        termtext.CleanField(instData.Title),
+			Title:                        termtext.Clean(instData.Title),
 			ProjectPath:                  projectPath,
 			GroupPath:                    groupPath,
 			Order:                        instData.Order,

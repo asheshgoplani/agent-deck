@@ -1336,9 +1336,7 @@ func (inst *Instance) GetTitleThreadSafe() string {
 // reapplication) must go through this rather than assigning Title directly,
 // or GetTitleThreadSafe's read lock buys nothing.
 func (inst *Instance) SetTitleThreadSafe(t string) {
-	// CleanField, not Clean: a whole escape sequence goes, so no printable
-	// fragment like "[2J" is left in the row or a fork's origin line (#3639).
-	t = termtext.CleanField(t)
+	t = termtext.Clean(t)
 	inst.mu.Lock()
 	inst.Title = t
 	inst.mu.Unlock()
@@ -1481,7 +1479,7 @@ func (inst *Instance) ClearParent() {
 
 // NewInstance creates a new session instance
 func NewInstance(title, projectPath string) *Instance {
-	title = termtext.CleanField(title) // see NewInstanceWithTool
+	title = termtext.Clean(title) // see NewInstanceWithTool
 	id := GenerateID()
 	// Seed the tmux socket from the installation-wide config. Callers that
 	// want to override (the `--tmux-socket` CLI flag) set
@@ -1613,8 +1611,7 @@ func NewInstanceWithGroup(title, projectPath, groupPath string) *Instance {
 func NewInstanceWithTool(title, projectPath, tool string) *Instance {
 	// The title is printed by `list` and rendered in the TUI and the tmux
 	// status line; a control character in it could drive the terminal.
-	// CleanField drops whole sequences, not just their control bytes.
-	title = termtext.CleanField(title)
+	title = termtext.Clean(title)
 	id := GenerateID()
 	socket := GetTmuxSettings().GetSocketName()
 	tmuxSess := tmux.NewSession(title, projectPath)
