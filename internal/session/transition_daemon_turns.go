@@ -44,13 +44,15 @@ import (
 // commit; in both cases the caller leaves its bookkeeping untouched so the
 // next poll retries.
 func (d *TransitionDaemon) emitTurn(profile string, inst *Instance, byID map[string]*Instance, from, to string, ts time.Time, observedFlip bool) (TransitionNotificationEvent, bool) {
-	return d.emitTurnWith(profile, inst, byID, from, to, ts, observedFlip, nil)
+	return d.emitTurnWith(profile, inst, byID, from, to, ts, observedFlip, nil, nil)
 }
 
 // emitTurnWith is emitTurn for a pi child whose verdict the caller already
-// derived from one status snapshot (nil: read one here).
-func (d *TransitionDaemon) emitTurnWith(profile string, inst *Instance, byID map[string]*Instance, from, to string, ts time.Time, observedFlip bool, pi *piTurnVerdict) (TransitionNotificationEvent, bool) {
-	event, ok := d.emitTurnInner(profile, inst, byID, from, to, ts, observedFlip, pi)
+// derived from one status snapshot (nil: read one here), and with the hook
+// the caller read for this pass (nil: none). The boot judges count a blocking
+// event in it as news: the hook file can lose it to an async SessionStart.
+func (d *TransitionDaemon) emitTurnWith(profile string, inst *Instance, byID map[string]*Instance, from, to string, ts time.Time, observedFlip bool, pi *piTurnVerdict, captured *HookStatus) (TransitionNotificationEvent, bool) {
+	event, ok := d.emitTurnInner(profile, inst, byID, from, to, ts, observedFlip, pi, captured)
 	// A transiently failed commit leaves the run open so the fallback (or
 	// the next poll) retries it.
 	if ok && event.DeliveryResult != transitionDeliveryFailed {
@@ -65,7 +67,7 @@ func (d *TransitionDaemon) emitTurnWith(profile string, inst *Instance, byID map
 // child's pane (a seam for tests; it never captures the pane).
 var turnCachedSubstate = func(inst *Instance) Substate { return inst.CachedSubstate() }
 
-func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID map[string]*Instance, from, to string, ts time.Time, observedFlip bool, pi *piTurnVerdict) (TransitionNotificationEvent, bool) {
+func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID map[string]*Instance, from, to string, ts time.Time, observedFlip bool, pi *piTurnVerdict, captured *HookStatus) (TransitionNotificationEvent, bool) {
 	event := TransitionNotificationEvent{
 		ChildSessionID: inst.ID,
 		ChildTitle:     inst.Title,
@@ -139,7 +141,7 @@ func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID ma
 	}
 	// Issue #2954: nor is a fresh start's arrival at its empty prompt
 	// (fresh_start.go). A resuming restart leaves no fresh-start token.
-	switch ftok, verdict := judgeFreshStart(inst, to, event.Timestamp, event.Substate); verdict {
+	switch ftok, verdict := judgeFreshStart(inst, to, event.Timestamp, event.Substate, captured); verdict {
 	case freshStartNotYet:
 		// Only the poll pass (recordTerminalTurns) retries a false: it keeps
 		// its key uncommitted. The snapshot edge and hook candidates discard it.
@@ -204,7 +206,7 @@ func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID ma
 		}
 		// Nor is the boot of a Claude child that got no fresh-start token
 		// (fresh_start.go, judgeUntokenedBoot).
-		switch judgeUntokenedBoot(inst, readableTranscript, to, ts, event.Substate) {
+		switch judgeUntokenedBoot(inst, readableTranscript, to, ts, event.Substate, captured) {
 		case freshStartNotYet:
 			return event, false
 		case freshStartBoot:

@@ -654,3 +654,64 @@ func writeConfigTOML(t *testing.T, home, body string) {
 	ClearUserConfigCache()
 	t.Cleanup(ClearUserConfigCache)
 }
+
+// The tokened twin of TestUntieredBootEdge_CapturedBlockingEventIsNews and
+// TestReviewUntokenedBootRechecksVisibleMenuAtSameStatus: a blocking event the
+// daemon read, then lost to an async SessionStart, and a menu after the boot's
+// info line at the same status, each reach the parent as urgent.
+func TestIssue2954_BootDoesNotHideLaterAttention(t *testing.T) {
+	for name, run := range map[string]func(f *turnTestFixture, cached *Substate){
+		"a captured PermissionRequest": func(f *turnTestFixture, _ *Substate) {
+			candidate := hookTransitionCandidate{ToStatus: "waiting", Timestamp: time.Now().Truncate(time.Second), Event: "PermissionRequest"}
+			f.d.emitHookTransitionCandidates("default", f.byID, f.status("waiting"), f.status("waiting"), map[string]hookTransitionCandidate{f.child.ID: candidate})
+		},
+		"a menu after the boot at the same status": func(f *turnTestFixture, cached *Substate) {
+			f.d.recordTerminalTurns("default", f.byID, f.status("waiting"), nil)
+			*cached = SubstateInteractiveMenu
+			f.d.recordTerminalTurns("default", f.byID, f.status("waiting"), nil)
+			f.d.recordTerminalTurns("default", f.byID, f.status("waiting"), nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newTurnTestFixture(t)
+			st := stubRestartPIDs(t)
+			st.substate = string(SubstateIdleAtEmptyPrompt)
+			cached := SubstateIdleAtEmptyPrompt
+			prevCached := turnCachedSubstate
+			t.Cleanup(func() { turnCachedSubstate = prevCached })
+			turnCachedSubstate = func(*Instance) Substate { return cached }
+			f.freshStart(time.Now().Add(-2 * time.Second))
+			st.hook = sessionStartNow()
+			hookHistory(t, f.child.ID, "SessionStart")
+			run(f, &cached)
+			got := f.pending(t)
+			if len(got) == 0 || got[len(got)-1] != "urgent: " || *f.sends != 1 {
+				t.Fatalf("the parent must be woken once: records %q, wakes %d", got, *f.sends)
+			}
+		})
+	}
+}
+
+// The tokened twin of TestUntieredBootEdge_MenuWhileDaemonDownWakes: the boot's
+// info line is not the menu's wake.
+func TestIssue2954_MenuWhileDaemonDownWakes(t *testing.T) {
+	f := newTurnTestFixture(t)
+	st := stubRestartPIDs(t)
+	st.substate = string(SubstateIdleAtEmptyPrompt)
+	cached := SubstateIdleAtEmptyPrompt
+	prevCached := turnCachedSubstate
+	t.Cleanup(func() { turnCachedSubstate = prevCached })
+	turnCachedSubstate = func(*Instance) Substate { return cached }
+	f.freshStart(time.Now().Add(-2 * time.Second))
+	st.hook = sessionStartNow()
+	hookHistory(t, f.child.ID, "SessionStart")
+	f.d.recordTerminalTurns("default", f.byID, f.status("waiting"), nil)
+	f.restartDaemon()
+	cached = SubstateInteractiveMenu
+	f.d.seedTurnBaseline("default", f.byID, f.status("waiting"))
+	f.d.recordTerminalTurns("default", f.byID, f.status("waiting"), nil)
+	got := f.pending(t)
+	if len(got) != 2 || got[1] != "urgent: " || *f.sends != 1 {
+		t.Fatalf("the menu must wake the parent once after the info line: records %q, wakes %d", got, *f.sends)
+	}
+}
