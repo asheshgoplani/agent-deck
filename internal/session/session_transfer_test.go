@@ -93,12 +93,15 @@ func TestSessionTransferRoundTripOpenCodeExport(t *testing.T) {
 	shim := `#!/bin/sh
 set -eu
 case "$*" in
+  "session "*) test -z "$(ls -A .)" && test "$PWD" != "$TRANSFER_PROJECT" || exit 2 ;;
+esac
+case "$*" in
   --version) echo "2.5.1" ;;
   "session export ses_transfer")
     cat "$HOME/native-chat.json" ;;
   "session import "*)
     test "$4" = --directory
-    test "$5" = "$PWD"
+    test "$5" = "$TRANSFER_PROJECT"
     if test -e "$HOME/native-chat.json"; then
       echo 'Session already exists' >&2
       exit 0
@@ -109,6 +112,7 @@ case "$*" in
   *) exit 2 ;;
 esac
 `
+	t.Setenv("TRANSFER_PROJECT", project)
 	if err := os.WriteFile(script, []byte(shim), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -135,6 +139,8 @@ esac
 		t.Fatal(err)
 	}
 	cfg.OpenCode.Command = script
+	autoTrust := true
+	cfg.Security.AutoTrustFolders = &autoTrust
 	if err := SaveUserConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +149,17 @@ esac
 		TransferID: bundle.TransferID, SessionID: inst.ID, Title: inst.Title,
 		ProjectPath: project, Tool: inst.Tool, ArtifactCount: 1, OpenCodeExport: true,
 	}
+	if _, err := PreflightSessionTransferImport(dst, preflight); err == nil || !strings.Contains(err.Error(), "trusted_folders") {
+		t.Fatalf("untrusted native preflight = %v", err)
+	}
+	if _, err := ImportSessionTransferBundle(dst, bundle); err == nil || !strings.Contains(err.Error(), "trusted_folders") {
+		t.Fatalf("untrusted native import = %v", err)
+	}
+	cfg.Security.TrustedFolders = []string{project}
+	if err := SaveUserConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ClearUserConfigCache()
 	ready, err := PreflightSessionTransferImport(dst, preflight)
 	if err != nil || !ready.OpenCodeExport {
 		t.Fatalf("native preflight = %+v, %v", ready, err)
@@ -189,12 +206,24 @@ func TestSessionTransferRoundTripOMP(t *testing.T) {
 	root := t.TempDir()
 	src, srcHome := transferTestSetup(t, filepath.Join(root, "src"))
 	inst := NewInstanceWithTool("OMP chat", root, "omp")
-	chat := filepath.Join(".omp", "agent-deck", inst.ID, "2026-12-16_session.jsonl")
+	chat := filepath.Join(".omp", "agent-deck", inst.ID, "2026-12-15_session.jsonl")
+	other := filepath.Join(filepath.Dir(chat), "2026-12-16_session.jsonl")
 	body := []byte("{\"type\":\"session\",\"id\":\"omp-conversation\"}\n{\"type\":\"message\"}\n")
 	if err := os.MkdirAll(filepath.Dir(filepath.Join(srcHome, chat)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(srcHome, chat), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcHome, other), []byte(`{"type":"session","id":"other"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := os.Chtimes(filepath.Join(srcHome, chat), now, now); err != nil {
+		t.Fatal(err)
+	}
+	yesterday := now.Add(-24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(srcHome, other), yesterday, yesterday); err != nil {
 		t.Fatal(err)
 	}
 	bundle, err := BuildSessionTransferBundle(src, inst, nil, nil, false, testTransferID)
@@ -203,11 +232,71 @@ func TestSessionTransferRoundTripOMP(t *testing.T) {
 	}
 	dst, dstHome := transferTestSetup(t, filepath.Join(root, "dst"))
 	result, err := ImportSessionTransferBundle(dst, bundle)
-	if err != nil || result.Artifacts != 1 {
+	if err != nil || result.Artifacts != 2 {
 		t.Fatalf("OMP import = %+v, %v", result, err)
 	}
 	if got, err := os.ReadFile(filepath.Join(dstHome, chat)); err != nil || !bytes.Equal(got, body) {
 		t.Fatalf("destination transcript = %s, %v", got, err)
+	}
+	resumed, err := os.Stat(filepath.Join(dstHome, chat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, err := os.Stat(filepath.Join(dstHome, other))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resumed.ModTime().After(older.ModTime()) {
+		t.Fatal("OMP --continue would select the wrong transcript")
+	}
+}
+
+func TestTransferRejectsOMPChatsWithExternalImages(t *testing.T) {
+	storage, home, project := transferSecurityStorage(t, "transfer_omp_blob")
+	inst := NewInstanceWithTool("OMP chat", project, "omp")
+	chat := filepath.Join(home, ".omp", "agent-deck", inst.ID, "2026-12-16_session.jsonl")
+	body := []byte(`{"type":"session","id":"omp-conversation"}` + "\n" +
+		`{"type":"message","message":{"content":[{"type":"image","data":"blob:sha256:` + strings.Repeat("a", 64) + `"}]}}` + "\n")
+	if err := os.MkdirAll(filepath.Dir(chat), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(chat, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProbeTransferInfo(inst, nil); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Errorf("OMP source discovery accepted an external image: %v", err)
+	}
+	if err := os.Remove(chat); err != nil {
+		t.Fatal(err)
+	}
+	bundle := transferTestBundle(testTransferID, inst.ID, "omp", project)
+	bundle.Artifacts = []SessionTransferArtifact{{Kind: "omp", Path: filepath.Base(chat), Gzip: gzipTransferTestData(t, body)}}
+	if _, err := ImportSessionTransferBundle(storage, bundle); err == nil || !strings.Contains(err.Error(), "external") {
+		t.Errorf("OMP destination accepted an external image: %v", err)
+	}
+}
+
+func TestTransferRejectsOversizedGeminiChat(t *testing.T) {
+	_, _, project := transferSecurityStorage(t, "transfer_gemini_limit")
+	t.Setenv("GEMINI_CLI_HOME", "")
+	oldLimit := maxTransferArtifactBytes
+	maxTransferArtifactBytes = 512
+	t.Cleanup(func() { maxTransferArtifactBytes = oldLimit })
+	inst := NewInstanceWithTool("Gemini chat", project, "gemini")
+	inst.GeminiSessionID = "08e56790-2a84-431a-9cb2-e24649a04585"
+	chats, _, err := geminiTransferChatDirs(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(chats, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"sessionId":"` + inst.GeminiSessionID + `","messages":[{"content":"` + strings.Repeat("x", 1024) + `"}]}`
+	if err := os.WriteFile(filepath.Join(chats, "session-2026-12-16T09-45-08e56790.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := transferGeminiTranscriptPath(inst); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized Gemini chat silently omitted: %v", err)
 	}
 }
 
@@ -306,6 +395,13 @@ func TestSessionTransferRoundTripPreservesMetadataAndClaudeTranscript(t *testing
 	if err := os.WriteFile(filepath.Join(transcriptDir, inst.ClaudeSessionID, "subagents", "worker.jsonl"), []byte("{\"type\":\"assistant\"}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	results := filepath.Join(transcriptDir, inst.ClaudeSessionID, "tool-results")
+	if err := os.Mkdir(results, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(results, "toolu_123.txt"), []byte("tool output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	instances, groups, err := src.LoadWithGroups()
 	if err != nil {
@@ -315,8 +411,8 @@ func TestSessionTransferRoundTripPreservesMetadataAndClaudeTranscript(t *testing
 	if err != nil {
 		t.Fatalf("BuildSessionTransferBundle: %v", err)
 	}
-	if len(bundle.Artifacts) != 2 {
-		t.Fatalf("artifacts = %d, want transcript + subagent file", len(bundle.Artifacts))
+	if len(bundle.Artifacts) != 3 {
+		t.Fatalf("artifacts = %d, want transcript, subagent and tool result", len(bundle.Artifacts))
 	}
 	if bundle.Group == nil || bundle.Group.Path != "team/research" {
 		t.Fatalf("bundle group = %+v, want team/research", bundle.Group)
@@ -330,7 +426,7 @@ func TestSessionTransferRoundTripPreservesMetadataAndClaudeTranscript(t *testing
 	if err != nil {
 		t.Fatalf("ImportSessionTransferBundle: %v", err)
 	}
-	if !result.Success || result.ID != inst.ID || result.Title != "transfer me" || result.Artifacts != 2 {
+	if !result.Success || result.ID != inst.ID || result.Title != "transfer me" || result.Artifacts != 3 {
 		t.Fatalf("import result = %+v", result)
 	}
 	row, err := dst.GetDB().LoadInstanceByID(inst.ID)
@@ -365,6 +461,10 @@ func TestSessionTransferRoundTripPreservesMetadataAndClaudeTranscript(t *testing
 	}
 	if string(subagent) != "{\"type\":\"assistant\"}\n" {
 		t.Fatalf("destination subagent transcript = %q", subagent)
+	}
+	toolResult, err := os.ReadFile(filepath.Join(dstHome, ".claude", "projects", projectKey, inst.ClaudeSessionID, "tool-results", "toolu_123.txt"))
+	if err != nil || string(toolResult) != "tool output" {
+		t.Fatalf("destination tool result = %q, %v", toolResult, err)
 	}
 
 	retry, err := ImportSessionTransferBundle(dst, bundle)
@@ -543,8 +643,8 @@ func TestMoveRemoteSessionToLocalImportsAndDeletesRemoteSource(t *testing.T) {
 			return []byte(`{"id":"remote-move-1000","title":"bring me home","tool":"shell","status":"idle","project_path":"` + project + `","group_path":"personal","running":false,"busy":false}`), nil
 		case len(args) >= 3 && args[0] == "session" && args[1] == "remove":
 			row, err := storage.GetDB().LoadInstanceByID(remoteID)
-			if err != nil || row == nil {
-				return nil, errors.New("local destination row was not committed before remote removal")
+			if err != nil || row == nil || ReadTransferIDFromToolData(row.ToolData) != bundle.TransferID {
+				t.Fatalf("local transfer %q was not committed before remote removal: %v, %v", bundle.TransferID, row, err)
 			}
 			return []byte(`{"success":true}`), nil
 		default:

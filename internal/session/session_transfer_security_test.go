@@ -245,9 +245,25 @@ func TestTransferRejectsUnsafeIdentitiesAndClaudeSidecars(t *testing.T) {
 		{"dot-only transfer ID", "pi", func(b *SessionTransferBundle) { b.TransferID = "........." }},
 		{"dot-only Pi ID", "pi", func(b *SessionTransferBundle) { b.PiSessionID = ".." }},
 		{"reserved conductor title", "shell", func(b *SessionTransferBundle) { b.Session.Title = "conductor-testing" }},
+		{"mixed-case conductor title", "shell", func(b *SessionTransferBundle) { b.Session.Title = "Conductor-testing" }},
 		{"unrecognized Claude sidecar", "claude", func(b *SessionTransferBundle) {
 			b.Session.ClaudeSessionID = "11111111-1111-1111-1111-111111111111"
 			b.Artifacts = []SessionTransferArtifact{{Kind: "claude", Path: b.Session.ClaudeSessionID + "/notes.md"}}
+		}},
+		{"non-result Claude sidecar", "claude", func(b *SessionTransferBundle) {
+			b.Session.ClaudeSessionID = "11111111-1111-1111-1111-111111111111"
+			b.Artifacts = []SessionTransferArtifact{{Kind: "claude", Path: b.Session.ClaudeSessionID + "/tool-results/settings.json"}}
+		}},
+		{"nested legacy OpenCode session", "opencode", func(b *SessionTransferBundle) {
+			b.Session.OpenCodeSessionID = "ses_testing"
+			b.Artifacts = []SessionTransferArtifact{{Kind: "opencode", Path: "session/global/nested/ses_testing.json"}}
+		}},
+		{"nested legacy OpenCode part", "opencode", func(b *SessionTransferBundle) {
+			b.Session.OpenCodeSessionID = "ses_testing"
+			b.Artifacts = []SessionTransferArtifact{
+				{Kind: "opencode", Path: "message/ses_testing/msg_testing.json"},
+				{Kind: "opencode", Path: "part/msg_testing/nested/prt_testing.json"},
+			}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -262,6 +278,52 @@ func TestTransferRejectsUnsafeIdentitiesAndClaudeSidecars(t *testing.T) {
 		check := &SessionTransferPreflight{TransferID: testTransferID, SessionID: id, Title: "session", ProjectPath: project, Tool: "omp"}
 		if _, err := PreflightSessionTransferImport(storage, check); err == nil {
 			t.Errorf("unsafe session ID %q passed preflight", id)
+		}
+	}
+}
+
+func TestTransferRejectsProjectsInsideDestinationDataRoots(t *testing.T) {
+	storage, home, project := transferSecurityStorage(t, "transfer_data_root")
+	cfg, err := LoadUserConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claude := filepath.Join(home, "custom-claude")
+	cfg.Claude.ConfigDir = claude
+	if err := SaveUserConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ClearUserConfigCache()
+	codex := filepath.Join(home, "custom-codex")
+	t.Setenv("CODEX_HOME", codex)
+	dataDir, err := GetAgentDeckDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{
+		claude, codex, geminiUserDir(), filepath.Join(home, ".pi"),
+		filepath.Join(home, ".omp"), openCodeStorageDir(home), dataDir,
+	} {
+		dir := filepath.Join(root, "workspace")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(project, "alias")
+		if err := os.Symlink(dir, link); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{dir, link} {
+			bundle := transferTestBundle(testTransferID, "data-root-session", "shell", path)
+			preflight := &SessionTransferPreflight{TransferID: bundle.TransferID, SessionID: bundle.Session.ID, Title: bundle.Session.Title, Tool: bundle.Session.Tool, ProjectPath: path}
+			if _, err := PreflightSessionTransferImport(storage, preflight); err == nil || !strings.Contains(err.Error(), "data directory") {
+				t.Errorf("preflight for %q = %v, want data directory refusal", path, err)
+			}
+			if _, err := ImportSessionTransferBundle(storage, bundle); err == nil || !strings.Contains(err.Error(), "data directory") {
+				t.Errorf("import for %q = %v, want data directory refusal", path, err)
+			}
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -650,7 +712,10 @@ func TestProbeTransferInfoShellBusyOnNonDefaultSocket(t *testing.T) {
 		GroupPath: "work", Tool: "shell", Status: StatusIdle, CreatedAt: time.Now(),
 		TmuxSocketName: socket, tmuxSession: sess,
 	}
-	info := ProbeTransferInfo(inst)
+	info, err := ProbeTransferInfo(inst, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !info.Running || !info.Busy || info.Activity != "shell" {
 		paneCmd, dead, paneErr := sess.PrimaryPaneCommand()
 		t.Fatalf("ProbeTransferInfo = %+v, want running busy shell on non-default socket (paneCmd=%q dead=%v err=%v busyHelper=%v)", info, paneCmd, dead, paneErr, shellCommandRunningForTransfer(inst))
@@ -663,7 +728,10 @@ func TestProbeTransferInfoDoesNotMutateInstanceStatus(t *testing.T) {
 		ProjectPath: t.TempDir(), Status: StatusRunning, CreatedAt: time.Now(),
 	}
 	before := inst.GetStatusThreadSafe()
-	info := ProbeTransferInfo(inst)
+	info, err := ProbeTransferInfo(inst, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if info.Running {
 		t.Fatalf("probe of non-running instance reported running: %+v", info)
 	}

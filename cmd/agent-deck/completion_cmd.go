@@ -170,7 +170,6 @@ var completionTree = []completionNode{
 			"move":                  {argSession},
 			"transfer-info":         {argSession},
 			"transfer-export":       {argSession},
-			"transfer-status":       {argSession, argSession},
 			"send":                  {argSession},
 			"ref":                   {argSession, argSession},
 			"approve":               {argSession},
