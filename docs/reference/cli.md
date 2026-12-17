@@ -858,6 +858,12 @@ Commands:
   cancel ID             withdraw a pending card
 
 Use --json with any command. Never put secrets in arguments or card text.
+
+Exit codes for ask and wait:
+  0  approved
+  2  denied
+  3  expired or cancelled
+  1  error (including a failed secret save or a refused card)
 ```
 
 ## agent-deck codex-hooks

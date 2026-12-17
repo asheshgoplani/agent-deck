@@ -32,7 +32,13 @@ Commands:
   list                  this session's cards and recent results
   cancel ID             withdraw a pending card
 
-Use --json with any command. Never put secrets in arguments or card text.`
+Use --json with any command. Never put secrets in arguments or card text.
+
+Exit codes for ask and wait:
+  0  approved
+  2  denied
+  3  expired or cancelled
+  1  error (including a failed secret save or a refused card)`
 
 func configuredCards() (*cards.Desk, error) {
 	key := os.Getenv("AGENTDECK_CARD_OWNER_KEY")
@@ -49,8 +55,27 @@ func configuredCards() (*cards.Desk, error) {
 func handleCard(args []string) {
 	if err := runCard(args, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "card:", err)
-		exitCLI(1)
+		exitCLI(cardExitCode(err))
 	}
+}
+
+// cardFinal is a final state other than approved, reported by ask or wait.
+type cardFinal struct{ state string }
+
+func (e cardFinal) Error() string { return e.state }
+
+// cardExitCode maps runCard's error to the documented exit codes.
+func cardExitCode(err error) int {
+	var final cardFinal
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &final) && final.state == "denied":
+		return 2
+	case errors.As(err, &final):
+		return 3
+	}
+	return 1
 }
 
 func runCard(args []string, out io.Writer) error {
@@ -138,6 +163,15 @@ func runCard(args []string, out io.Writer) error {
 		if res.Error != "" {
 			return errors.New("secret sink failed")
 		}
+		if cmd == "ask" || cmd == "wait" {
+			switch res.State {
+			case "approved":
+			case "denied", "expired", "cancelled":
+				return cardFinal{res.State}
+			default:
+				return errors.New("unexpected card state")
+			}
+		}
 		return nil
 	}
 }
@@ -165,9 +199,15 @@ func cardCall(client *http.Client, port uint64, token string, r cards.Request) (
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK || !json.Valid(b) {
-		switch strings.TrimSpace(string(b)) {
-		case "too many cards", "invalid card request", "card access denied", "answer rejected":
-			return nil, errors.New(strings.TrimSpace(string(b)))
+		text := strings.TrimSpace(string(b))
+		switch text {
+		case "too many cards", "invalid card request", "card access denied", "answer rejected", "too many wrong card capabilities":
+			return nil, errors.New(text)
+		}
+		// The shared-uid refusal names the risk and the fix. Pass it on if
+		// it is one printable line.
+		if strings.HasPrefix(text, "secret cards refused: ") && len(text) <= 1024 && !strings.ContainsFunc(text, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			return nil, errors.New(text)
 		}
 		return nil, errors.New("card request failed (check card setup and session)")
 	}
