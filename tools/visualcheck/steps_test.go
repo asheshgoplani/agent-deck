@@ -61,6 +61,11 @@ func TestForkRowWaiting(t *testing.T) {
 	if forkRowWaiting(idle) {
 		t.Error("a fork row still showing idle was accepted while the preview says waiting")
 	}
+	// #3639: at 80 columns the ⑂ fork cue squeezes the worktree badge to "[f…]".
+	cued := "  \u25b6\u2514\u2500 \u25d0 claude-wait\u2026 [f\u2026] \u2442  \u2502 claude-waiting (fork)  \u25d0 waiting"
+	if !forkRowWaiting(cued) {
+		t.Error("a fork row with the fork cue was not accepted")
+	}
 	if forkRowWaiting("SESSIONS\n   \u251c\u2500 \u25d0 claude-waiting") {
 		t.Error("a frame without the fork row was accepted")
 	}
