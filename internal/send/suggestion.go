@@ -1,6 +1,7 @@
 package send
 
 import (
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -65,7 +66,7 @@ func composerMarkerBody(line string) (string, bool) {
 // `\e[38;5;8m` instead of `\e[2m`, defeating a dim-only check.
 type sgrState struct {
 	dim     bool // SGR 2 (faint)
-	grey    bool // bright-black foreground: SGR 90 or 38;5;8
+	grey    bool // grey foreground: SGR 90, 38;5;8, mid ramp, low-saturation truecolour
 	inverse bool // SGR 7: the cell Claude paints its cursor on
 }
 
@@ -97,12 +98,12 @@ func applySGR(params string, st *sgrState) {
 				switch strings.TrimSpace(parts[i+1]) {
 				case "5":
 					if p == "38" {
-						st.grey = i+2 < len(parts) && strings.TrimSpace(parts[i+2]) == "8"
+						st.grey = i+2 < len(parts) && isSuggestionGrey256(strings.TrimSpace(parts[i+2]))
 					}
 					i += 2 // 5;n
 				case "2":
 					if p == "38" {
-						st.grey = false
+						st.grey = i+4 < len(parts) && isSuggestionGreyRGB(parts[i+2], parts[i+3], parts[i+4])
 					}
 					i += 4 // 2;r;g;b
 				default:
@@ -127,6 +128,46 @@ func applySGR(params string, st *sgrState) {
 			}
 		}
 	}
+}
+
+// Suggestion-grey bands (issue #3643). Claude Code's light theme paints the
+// prompt suggestion 38;5;240; the dark theme uses dim or 38;5;8. The band is
+// deliberately tight: a mid grey only. Near-black (232-237) and light greys
+// (247-255, incl. the 231/250+ whites used for real text) stay "draft", so a
+// person's typing is never misread as a suggestion and overwritten.
+const (
+	suggestionGreyRampLo = 238 // 256-colour greyscale ramp, inclusive
+	suggestionGreyRampHi = 246
+	suggestionGreyRGBLo  = 64  // truecolour channel brightness, inclusive
+	suggestionGreyRGBHi  = 160
+	suggestionGreyRGBTol = 8 // max spread between channels (low saturation)
+)
+
+// isSuggestionGrey256 reports whether a 38;5;n index is suggestion grey:
+// bright-black 8 or the mid greyscale ramp band.
+func isSuggestionGrey256(n string) bool {
+	v, err := strconv.Atoi(n)
+	if err != nil {
+		return false
+	}
+	return v == 8 || (v >= suggestionGreyRampLo && v <= suggestionGreyRampHi)
+}
+
+// isSuggestionGreyRGB reports whether 38;2;r;g;b is a low-saturation mid grey.
+func isSuggestionGreyRGB(rs, gs, bs string) bool {
+	var c [3]int
+	for i, s := range []string{rs, gs, bs} {
+		v, err := strconv.Atoi(strings.TrimSpace(s))
+		if err != nil || v < suggestionGreyRGBLo || v > suggestionGreyRGBHi {
+			return false
+		}
+		c[i] = v
+	}
+	lo, hi := c[0], c[0]
+	for _, v := range c[1:] {
+		lo, hi = min(lo, v), max(hi, v)
+	}
+	return hi-lo <= suggestionGreyRGBTol
 }
 
 // isForegroundColourParam reports whether p sets the foreground colour

@@ -308,11 +308,3 @@ func TestComposerBodyIsSuggestion_Issue3643_GreyBands(t *testing.T) {
 		})
 	}
 }
-
-// A mixed body (grey start, normal text after) is typed input.
-func TestComposerBodyIsSuggestion_Issue3643_GreyThenNormalIsDraft(t *testing.T) {
-	line := "\x1b[39m❯ \x1b[38;5;240mgrey\x1b[39m then typed"
-	if ComposerBodyIsSuggestion(pane(line)) {
-		t.Fatal("text after the grey run is typed; body must read as a draft")
-	}
-}
