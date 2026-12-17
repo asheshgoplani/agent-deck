@@ -21,10 +21,12 @@ import (
 // answer in time (a wedged binary, a stalled filesystem) reads as unknown.
 const executableVersionProbeTimeout = 2 * time.Second
 
-// executableVersionFailureTTL is how long a failed probe is remembered, so
-// a broken binary is not re-run on every attach; a success is kept for the
-// life of the process.
-const executableVersionFailureTTL = 30 * time.Second
+// executableVersionFailureTTL is how long a failed probe is remembered:
+// long enough that a burst of attaches shares one failure, short enough
+// that a tmux which supports -N regains it soon after a transient failure
+// (until then its attaches carry no -N). A success is kept for the life of
+// the process.
+const executableVersionFailureTTL = 2 * time.Second
 
 type executableVersionEntry struct {
 	done chan struct{} // closed once ver/ok/at are set

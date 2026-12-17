@@ -94,3 +94,20 @@ func TestSocketTmuxVersionString_SlowProbeDoesNotBlockOtherSockets(t *testing.T)
 		t.Fatal("slow probe never returned")
 	}
 }
+
+// TestAttachArgsForBinary_FailedProbeRetriedSoon: a `-V` that failed once
+// (a transient error) is remembered only briefly, so a tmux that supports
+// -N regains it within a few seconds instead of attaching unguarded for
+// half a minute (#3634 confirm review).
+func TestAttachArgsForBinary_FailedProbeRetriedSoon(t *testing.T) {
+	flag := filepath.Join(t.TempDir(), "failed-once")
+	exe := writeTmuxStub(t, "if [ ! -e '"+flag+"' ]; then : > '"+flag+"'; exit 1; fi\necho 'tmux 3.8a'")
+	assert.NotContains(t, AttachArgsForBinary(exe, attachArgv...), "-N", "the failed first probe reads as unknown")
+	time.Sleep(executableVersionFailureRetryForTest)
+	assert.Contains(t, AttachArgsForBinary(exe, attachArgv...), "-N",
+		"a failed -V probe still cached after %s: tmux 3.8a attaches without -N", executableVersionFailureRetryForTest)
+}
+
+// executableVersionFailureRetryForTest is how soon a failed probe must be
+// retried.
+const executableVersionFailureRetryForTest = 2500 * time.Millisecond
