@@ -420,9 +420,10 @@ func (gs *GlobalSearch) applySearchResults(res query.SearchResult) {
 	gs.results = make([]*GlobalSearchResult, 0, len(res.Hits))
 	for _, h := range res.Hits {
 		r := &GlobalSearchResult{
-			SessID: h.SessID, Harness: h.Harness, Profile: h.Profile, SessionID: termtext.CleanField(h.NativeID), DeckID: h.DeckID,
-			// Transcript text: escape sequences go whole before the overlay draws it.
-			Title: termtext.CleanField(h.Title), Snippet: termtext.CleanField(h.Snippet), CWD: termtext.CleanField(h.CWD), BodyHits: h.BodyHits, CardHit: h.CardHit,
+			// Stored as the index has them: the id and CWD pick and resume the
+			// session, so View cleans transcript text only where it draws it.
+			SessID: h.SessID, Harness: h.Harness, Profile: h.Profile, SessionID: h.NativeID, DeckID: h.DeckID,
+			Title: h.Title, Snippet: h.Snippet, CWD: h.CWD, BodyHits: h.BodyHits, CardHit: h.CardHit,
 			Missing: h.Missing, Sidechain: h.Sidechain,
 		}
 		r.EndedAt = unixOrZeroTime(firstNonZero(h.EndedAt, h.StartedAt))
@@ -506,7 +507,7 @@ func (gs *GlobalSearch) View() string {
 		}
 		left.WriteString(lipgloss.NewStyle().Foreground(ColorComment).Render(summary))
 		for i, r := range gs.results {
-			title := clipCells(firstNonEmpty(r.Title, r.Snippet, r.SessionID), max(leftWidth-14, 20))
+			title := clipCells(termtext.CleanField(firstNonEmpty(r.Title, r.Snippet, r.SessionID)), max(leftWidth-14, 20))
 			prefix := "  "
 			if r.InAgentDeck {
 				prefix = "• "
@@ -537,18 +538,20 @@ func (gs *GlobalSearch) View() string {
 
 	var right strings.Builder
 	if sel := gs.Selected(); sel != nil {
-		right.WriteString(lipgloss.NewStyle().Foreground(ColorCyan).Bold(true).Render("📄 "+firstNonEmpty(sel.Title, "(untitled)")) + "\n")
-		meta := sel.Harness
+		// Every field is index data: clean it here, never in the stored result.
+		right.WriteString(lipgloss.NewStyle().Foreground(ColorCyan).Bold(true).Render("📄 "+firstNonEmpty(termtext.CleanField(sel.Title), "(untitled)")) + "\n")
+		meta := termtext.CleanField(sel.Harness)
 		if sel.Profile != "" {
-			meta += "/" + sel.Profile
+			meta += "/" + termtext.CleanField(sel.Profile)
 		}
-		meta += "  " + shortNative(sel.SessionID)
+		// Clean before shortening so the cut never lands inside a sequence.
+		meta += "  " + shortNative(termtext.CleanField(sel.SessionID))
 		if sel.DeckID != "" {
-			meta += "  deck:" + sel.DeckID
+			meta += "  deck:" + termtext.CleanField(sel.DeckID)
 		}
 		right.WriteString(lipgloss.NewStyle().Foreground(ColorComment).Render(meta) + "\n")
-		if sel.CWD != "" {
-			right.WriteString(lipgloss.NewStyle().Foreground(ColorComment).Render("📁 "+clipLeft(sel.CWD, rightWidth-5)) + "\n")
+		if cwd := termtext.CleanField(sel.CWD); cwd != "" {
+			right.WriteString(lipgloss.NewStyle().Foreground(ColorComment).Render("📁 "+clipLeft(cwd, rightWidth-5)) + "\n")
 		}
 		right.WriteString("\n")
 		lines := gs.previewLines(sel, rightWidth-2)
@@ -602,7 +605,7 @@ func (gs *GlobalSearch) resultMeta(r *GlobalSearchResult) string {
 	if !r.EndedAt.IsZero() {
 		parts = append(parts, humanizeSince(time.Since(r.EndedAt)))
 	}
-	parts = append(parts, r.Harness)
+	parts = append(parts, termtext.CleanField(r.Harness))
 	if r.CardHit {
 		parts = append(parts, "title/hint")
 	}
@@ -619,8 +622,8 @@ func (gs *GlobalSearch) resultMeta(r *GlobalSearchResult) string {
 // then the card and the first turns once `recall show` answered.
 func (gs *GlobalSearch) previewLines(sel *GlobalSearchResult, width int) []string {
 	var lines []string
-	if sel.Snippet != "" {
-		for _, l := range gs.wrapText(sel.Snippet, width) {
+	if snippet := termtext.CleanField(sel.Snippet); snippet != "" {
+		for _, l := range gs.wrapText(snippet, width) {
 			lines = append(lines, gs.highlightMatches(l, gs.query))
 		}
 		lines = append(lines, "")
@@ -634,9 +637,9 @@ func (gs *GlobalSearch) previewLines(sel *GlobalSearchResult, width int) []strin
 	}
 	s := d.Session
 	lines = append(lines, lipgloss.NewStyle().Foreground(ColorComment).Render(
-		fmt.Sprintf("%d turns • %d tool calls • %d errors • model %s", s.Turns, s.ToolCalls, s.Errors, firstNonEmpty(s.Model, "-"))))
+		fmt.Sprintf("%d turns • %d tool calls • %d errors • model %s", s.Turns, s.ToolCalls, s.Errors, firstNonEmpty(termtext.CleanField(s.Model), "-"))))
 	if s.Hints != "" || s.Tags != "" {
-		lines = append(lines, lipgloss.NewStyle().Foreground(ColorComment).Render("hints: "+firstNonEmpty(s.Hints, "-")+"  tags: "+firstNonEmpty(s.Tags, "-")))
+		lines = append(lines, lipgloss.NewStyle().Foreground(ColorComment).Render("hints: "+firstNonEmpty(termtext.CleanField(s.Hints), "-")+"  tags: "+firstNonEmpty(termtext.CleanField(s.Tags), "-")))
 	}
 	lines = append(lines, "")
 	for _, m := range d.Messages {
@@ -644,7 +647,9 @@ func (gs *GlobalSearch) previewLines(sel *GlobalSearchResult, width int) []strin
 		if m.Role == "user" {
 			prefix, color = "👤 ", ColorGreen
 		}
-		text := strings.Join(strings.Fields(m.Text), " ")
+		// Transcript text: fold whitespace first so CleanField's line-break
+		// removal cannot glue words together.
+		text := termtext.CleanField(strings.Join(strings.Fields(m.Text), " "))
 		for i, w := range gs.wrapText(text, width-len(prefix)) {
 			if i == 0 {
 				lines = append(lines, lipgloss.NewStyle().Foreground(color).Render(prefix)+gs.highlightMatches(w, gs.query))

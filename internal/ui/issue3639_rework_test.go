@@ -239,11 +239,11 @@ func TestIssue3639_OtherTitleSurfacesEscapesStripped(t *testing.T) {
 	gs.applySearchResults(query.SearchResult{Hits: []query.Hit{{
 		Title: issue3639Hostile, Snippet: issue3639Hostile, CWD: "/tmp/" + issue3639Hostile, NativeID: issue3639Hostile,
 	}}})
-	for _, r := range gs.results {
-		for _, f := range []string{r.Title, r.Snippet, r.CWD, r.SessionID} {
-			issue3639AssertTerminalSafe(t, "global search result", f)
-		}
-	}
+	// The stored hit stays raw (its id and CWD are action data); the overlay
+	// is what must not carry the sequences.
+	gs.SetSize(120, 40)
+	gs.visible = true
+	issue3639AssertTerminalSafe(t, "global search overlay", gs.View())
 
 	h := NewHome()
 	issue3639AssertTerminalSafe(t, "creating preview",
