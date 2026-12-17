@@ -576,11 +576,16 @@ func (h *Home) View() string {
 //   - resetScrollRegion (ESC [ r), prefixed by View;
 //   - per-row DECAWM off/on (ESC [ ? 7 l / ESC [ ? 7 h), an SGR reset and,
 //     on rows the width conventions disagree on, erase-to-end-of-line
-//     (ESC [ K): all from clampViewToViewport, run on the filtered rows.
+//     (ESC [ K), plus an OSC 8 closer on a row whose fitting cut its link's
+//     closer: all from clampViewToViewport, run on the filtered rows.
 //
-// The deck draws no OSC 8 links or other OSC into the frame; OSC 22 pointer
-// shapes and synchronized-output marks are written straight to the terminal
-// outside View. A clean frame (the normal case) is returned as is, without
+// The only OSC the filter keeps is a strictly checked OSC 8 link, which it
+// re-emits itself and closes at the end of its row (see termtext.CleanFrame):
+// the embedded terminal and the attached-pane preview draw the links the
+// agent printed. Web-set text is cleaned where it is drawn, which drops every
+// OSC, so web data cannot make a link. OSC 22 pointer shapes and
+// synchronized-output marks are written straight to the terminal outside
+// View. A clean frame (the normal case) is returned as is, without
 // allocating.
 func (h *Home) composeFrame() string {
 	content, clamp := h.renderFrame()
@@ -1604,7 +1609,19 @@ func clampRows(content string, width, height int, autoWrapOff bool) string {
 		if autoWrapOff {
 			rendered.WriteString(ansi.ResetModeAutoWrap)
 		}
-		rendered.WriteString(fitTerminalRow(expandTabs(line), width))
+		row := fitTerminalRow(expandTabs(line), width)
+		if !autoWrapOff {
+			// fitViewportRows runs before the frame filter, which keeps no
+			// erase from the drawn content; the final clamp adds its own
+			// erase to every row that still needs one.
+			row = strings.TrimSuffix(row, sgrReset+ansi.EraseLineRight)
+		}
+		rendered.WriteString(row)
+		if autoWrapOff && rowLeavesLinkOpen(row) {
+			// Fitting may cut a row's OSC 8 closer off with its tail; the
+			// link must not reach into the next row.
+			rendered.WriteString(oscLinkClose)
+		}
 		if autoWrapOff {
 			rendered.WriteString(ansi.SetModeAutoWrap)
 		}
@@ -1612,6 +1629,15 @@ func clampRows(content string, width, height int, autoWrapOff bool) string {
 	}
 
 	return rendered.String()
+}
+
+// oscLinkClose ends an OSC 8 link, in the form termtext.CleanFrame emits.
+const oscLinkClose = "\x1b]8;;\x07"
+
+// rowLeavesLinkOpen reports a row whose last OSC 8 is not a closer.
+func rowLeavesLinkOpen(row string) bool {
+	i := strings.LastIndex(row, "\x1b]8;")
+	return i >= 0 && !strings.HasPrefix(row[i:], oscLinkClose)
 }
 
 // ensureExactWidth ensures each line in content has exactly the specified visual width.

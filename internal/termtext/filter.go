@@ -22,7 +22,7 @@ import (
 //     forms), ended by BEL, ST (ESC \ or U+009C), or a newline; an
 //     unterminated one does not swallow the lines after it. OSC 8 hyperlinks
 //     are such strings: opener and closer both go, the link text between
-//     them is ordinary text and stays;
+//     them is ordinary text and stays (only CleanFrame keeps checked links);
 //   - nF escapes (intermediates 0x20-0x2f then a final 0x30-0x7e) and
 //     two-character escapes (ESC 0x30-0x7e).
 //
@@ -61,9 +61,17 @@ type filter struct {
 	frame bool
 	state filterState
 	// seq is the CSI so far (ESC [ params) when keepSGR; nil once it can
-	// no longer be a kept SGR.
+	// no longer be a kept SGR. seqBuf is its reused backing array.
 	seq      []byte
+	seqBuf   []byte
 	seqIsSGR bool
+	// osc is the body of an ESC ] string so far, in frame mode while it can
+	// still be an OSC 8 link to keep (oscOK); see emitLink.
+	osc   []byte
+	oscOK bool
+	// link is an OSC 8 link the frame filter emitted and has not closed. A
+	// newline or the end of input closes it, so no link spans two rows.
+	link bool
 	// utf is a UTF-8 sequence cut by the end of a write.
 	utf []byte
 	// cr is a CR not yet emitted: a newline, or nothing if LF follows.
@@ -78,19 +86,23 @@ func (f *filter) feed(p []byte) {
 	}
 }
 
-// finish ends the input: a pending CR is a newline, a cut UTF-8 sequence is
-// U+FFFD per byte (shown, not silently lost), a cut escape sequence is
-// dropped.
+// finish ends the input: a cut UTF-8 sequence is read byte by byte as
+// invalid bytes, exactly as when a newline or any other byte cuts it (U+FFFD,
+// or dropped as the C1 control it names), a pending CR is a newline, an open
+// link is closed and a cut escape sequence is dropped.
 func (f *filter) finish() {
-	if f.state == stString {
-		f.utf = nil
-	}
-	if len(f.utf) > 0 {
-		for range f.utf {
-			f.out = append(f.out, "�"...)
+	for (f.state == stGround || f.state == stEsc || f.state == stCSI || f.state == stNF) && len(f.utf) > 0 {
+		bad := f.utf[0]
+		rest := append([]byte(nil), f.utf[1:]...)
+		f.utf = f.utf[:0]
+		f.invalid(bad)
+		for _, b := range rest {
+			f.byte(b)
 		}
-		f.utf = nil
 	}
+	f.utf = nil
+	f.oscOK = false
+	f.closeLink()
 	f.flushCR()
 	f.state = stGround
 	f.seq = nil
@@ -117,6 +129,8 @@ func (f *filter) byte(c byte) {
 			}
 		case c == ']' || c == 'P' || c == 'X' || c == '^' || c == '_':
 			f.state = stString
+			f.oscOK = f.frame && c == ']'
+			f.osc = f.osc[:0]
 		case c >= 0x20 && c <= 0x2f:
 			f.state = stNF
 		case c >= 0x30 && c <= 0x7e:
@@ -161,9 +175,11 @@ func (f *filter) byte(c byte) {
 	case stStringEsc:
 		if c == '\\' {
 			f.state = stGround
+			f.endString()
 			return
 		}
 		// ESC ends the string and starts a new escape.
+		f.dropString()
 		f.state = stEsc
 		f.byte(c)
 	case stNF:
@@ -184,9 +200,135 @@ func (f *filter) startSeq(sgrPossible bool) {
 	f.seq = nil
 	f.seqIsSGR = false
 	if f.keepSGR && sgrPossible {
-		f.seq = make([]byte, 0, 16)
+		if f.seqBuf == nil {
+			f.seqBuf = make([]byte, 0, 32)
+		}
+		f.seq = f.seqBuf[:0]
 		f.seqIsSGR = true
 	}
+}
+
+// endString runs when a control string ends with BEL or ESC \ (the two ST
+// forms): an OSC 8 link the frame filter may keep is re-emitted, anything
+// else is dropped.
+func (f *filter) endString() {
+	if f.oscOK {
+		f.oscOK = false
+		if params, uri, ok := parseLink(f.osc); ok {
+			f.emitLink(params, uri)
+			return
+		}
+	}
+	f.dropString()
+}
+
+// dropString drops a control string. Dropping one while a link is open
+// closes the link: the dropped string may have been an OSC 8 that pointed the
+// text after it elsewhere, and that text must not stay on the old target.
+func (f *filter) dropString() {
+	f.oscOK = false
+	f.closeLink()
+}
+
+// emitLink writes an OSC 8 link from the parts parseLink checked, always
+// ended by BEL. An empty uri is the closer, written with no parameters, and
+// only when a link is open.
+func (f *filter) emitLink(params, uri []byte) {
+	if len(uri) == 0 {
+		f.closeLink() // a closer with no link open is dropped
+		return
+	}
+	f.out = append(f.out, "\x1b]8;"...)
+	f.out = append(f.out, params...)
+	f.out = append(f.out, ';')
+	f.out = append(f.out, uri...)
+	f.out = append(f.out, 0x07)
+	f.link = true
+}
+
+func (f *filter) closeLink() {
+	if f.link {
+		f.out = append(f.out, linkClose...)
+		f.link = false
+	}
+}
+
+// linkClose ends an OSC 8 link.
+const linkClose = "\x1b]8;;\x07"
+
+// Bounds of an OSC 8 link the frame filter keeps.
+const (
+	maxLinkParams = 256
+	maxLinkURI    = 2048
+	maxLinkBody   = len("8;") + maxLinkParams + len(";") + maxLinkURI
+)
+
+// parseLink reads the body of an OSC string (what came between ESC ] and the
+// ST) as an OSC 8 link the frame filter may keep: "8;" params ";" uri, where
+// params is [A-Za-z0-9=:_.-]* (at most 256 bytes) and uri is either empty
+// (the closer) or printable ASCII without space (at most 2048 bytes) whose
+// scheme is http, https or file. Anything else is not a link to keep.
+func parseLink[T string | []byte](body T) (params, uri T, ok bool) {
+	if len(body) < 3 || len(body) > maxLinkBody || body[0] != '8' || body[1] != ';' {
+		return params, uri, false
+	}
+	rest := body[2:]
+	semi := -1
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if c == ';' {
+			semi = i
+			break
+		}
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
+			c == '=' || c == ':' || c == '_' || c == '.' || c == '-') {
+			return params, uri, false
+		}
+	}
+	if semi < 0 || semi > maxLinkParams {
+		return params, uri, false
+	}
+	p, u := rest[:semi], rest[semi+1:]
+	if len(u) == 0 {
+		return p, u, true
+	}
+	if len(u) > maxLinkURI {
+		return params, uri, false
+	}
+	for i := 0; i < len(u); i++ {
+		if c := u[i]; c <= 0x20 || c >= 0x7f {
+			return params, uri, false
+		}
+	}
+	if !hasLinkScheme(u) {
+		return params, uri, false
+	}
+	return p, u, true
+}
+
+// hasLinkScheme reports a uri starting with http://, https:// or file://
+// (scheme case ignored) and holding something after it.
+func hasLinkScheme[T string | []byte](uri T) bool {
+	for _, scheme := range [...]string{"http://", "https://", "file://"} {
+		if len(uri) <= len(scheme) {
+			continue
+		}
+		match := true
+		for i := 0; i < len(scheme); i++ {
+			c := uri[i]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != scheme[i] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 // inString handles one byte inside an OSC/DCS/SOS/PM/APC control string.
@@ -195,16 +337,31 @@ func (f *filter) startSeq(sgrPossible bool) {
 func (f *filter) inString(c byte) {
 	if len(f.utf) == 0 && c < utf8.RuneSelf {
 		switch c {
-		case 0x07, 0x18, 0x1a:
+		case 0x07:
 			f.state = stGround
+			f.endString()
+		case 0x18, 0x1a:
+			f.state = stGround
+			f.dropString()
 		case 0x1b:
 			f.state = stStringEsc
 		case '\n':
 			f.state = stGround
+			f.dropString()
 			f.ground(c)
+		default:
+			if f.oscOK {
+				if len(f.osc) >= maxLinkBody {
+					f.oscOK = false
+				} else {
+					f.osc = append(f.osc, c)
+				}
+			}
 		}
 		return
 	}
+	// Not ASCII: no OSC 8 link to keep.
+	f.oscOK = false
 	f.utf = append(f.utf, c)
 	if !utf8.FullRune(f.utf) {
 		return
@@ -216,6 +373,7 @@ func (f *filter) inString(c byte) {
 		f.utf = f.utf[:0]
 		if bad == 0x9c {
 			f.state = stGround
+			f.dropString()
 		}
 		for _, b := range rest {
 			f.byte(b)
@@ -225,6 +383,7 @@ func (f *filter) inString(c byte) {
 	f.utf = f.utf[:0]
 	if r == 0x9c {
 		f.state = stGround
+		f.dropString()
 	}
 }
 
@@ -250,13 +409,7 @@ func (f *filter) ground(c byte) {
 		return
 	}
 	f.utf = f.utf[:0]
-	f.rune(r, f.utfBytes(r))
-}
-
-func (f *filter) utfBytes(r rune) []byte {
-	var b [utf8.UTFMax]byte
-	n := utf8.EncodeRune(b[:], r)
-	return b[:n]
+	f.rune(r)
 }
 
 func (f *filter) ascii(c byte) {
@@ -269,6 +422,7 @@ func (f *filter) ascii(c byte) {
 		f.cr = true
 	case c == '\n':
 		f.cr = false
+		f.closeLink()
 		f.out = append(f.out, '\n')
 	case c == '\t':
 		f.flushCR()
@@ -291,7 +445,9 @@ func (f *filter) c1(r rune) {
 		f.state = stCSI
 		f.startSeq(false)
 	case 0x90, 0x98, 0x9d, 0x9e, 0x9f:
+		// The C1 forms of OSC are never kept as links: only ESC ] is.
 		f.state = stString
+		f.oscOK = false
 	}
 }
 
@@ -305,14 +461,14 @@ func (f *filter) invalid(b byte) {
 	f.out = append(f.out, "�"...)
 }
 
-func (f *filter) rune(r rune, enc []byte) {
+func (f *filter) rune(r rune) {
 	switch {
 	case r >= 0x80 && r <= 0x9f:
 		f.c1(r)
 	case unicode.IsControl(r) || isBidiControl(r) || isInvisibleSeparator(r):
 	default:
 		f.flushCR()
-		f.out = append(f.out, enc...)
+		f.out = utf8.AppendRune(f.out, r)
 	}
 }
 
@@ -367,15 +523,28 @@ func CleanField(s string) string {
 }
 
 // CleanFrame is the last step before a whole rendered TUI frame reaches the
-// terminal: it keeps printable text, newlines, tabs and SGR sequences
-// (colours and attributes, ESC [ digits ; : m) and drops every other escape
-// sequence whole (OSC 52 clipboard writes, OSC 8 links, cursor moves, DCS,
-// their C1 forms) along with CR, BEL, a bare ESC and every other control,
-// bidi and invisible character, exactly as CleanKeepSGR does except that CR
-// goes (a frame's row count is fixed). Escapes the renderer needs beyond SGR
-// must be added after it.
+// terminal: it keeps printable text, newlines, tabs, SGR sequences (colours
+// and attributes, ESC [ digits ; : m) and strictly checked OSC 8 links, and
+// drops every other escape sequence whole (OSC 52 clipboard writes, cursor
+// moves, DCS, their C1 forms) along with CR, BEL, a bare ESC and every other
+// control, bidi and invisible character, exactly as CleanKeepSGR does except
+// that CR goes (a frame's row count is fixed). Escapes the renderer needs
+// beyond these must be added after it.
 //
-// It reads the frame once. A frame with nothing to drop, the normal case, is
+// OSC 8 links are kept because the embedded terminal and the attached-pane
+// preview draw the links the agent printed (the vt emulator renders them).
+// A link is never copied: the filter re-emits it from its checked parts as
+// ESC ] 8 ; params ; uri BEL, where it came as ESC ] 8 (not its C1 form),
+// ended by BEL or ESC \, with params [A-Za-z0-9=:_.-]* and a printable
+// ASCII uri with scheme http, https or file (see parseLink). An empty uri is
+// the closer, re-emitted without params when a link is open. Any other OSC 8 is dropped whole and
+// its link text kept; dropping one while a link is open closes that link.
+// Every link is closed before the next newline and at the end of the frame,
+// so no link reaches into another row. Text set over the web is cleaned
+// where it is drawn (termtext.CleanField and friends drop every OSC), so web
+// data still cannot make a link.
+//
+// It reads the frame once. A frame with nothing to change, the normal case, is
 // returned as is without allocating; otherwise the filter takes over at the
 // first byte that needs it, and the clean prefix is copied, not re-read.
 func CleanFrame(s string) string {
@@ -383,7 +552,7 @@ func CleanFrame(s string) string {
 	if i < 0 {
 		return s
 	}
-	f := filter{keepSGR: true, frame: true, out: make([]byte, 0, len(s))}
+	f := filter{keepSGR: true, frame: true, out: make([]byte, 0, len(s)+len(linkClose))}
 	f.out = append(f.out, s[:i]...)
 	for ; i < len(s); i++ {
 		f.byte(s[i])
@@ -394,40 +563,77 @@ func CleanFrame(s string) string {
 
 // frameDirtyAt returns the index of the first byte CleanFrame would change,
 // or -1. The index is always the start of a character or of an escape
-// sequence, where the filter is in its ground state, so the filter can start
-// there.
+// sequence, where the filter is in its ground state with no link open, so the
+// filter can start there. A link already in the filter's own form (opener
+// ESC ] 8 ; params ; uri BEL, then closer ESC ] 8 ; ; BEL) is clean; an opener
+// still open at a newline or at the end is where the filter must start, as it
+// adds the closer, and so is any later dirty byte in that row.
 func frameDirtyAt(s string) int {
+	openAt := -1 // the last link opener in this row not yet closed
+	// dirty starts the filter at an open link's opener, not after it, so
+	// the filter knows the link is open and closes it at the row's end.
+	dirty := func(i int) int {
+		if openAt >= 0 {
+			return openAt
+		}
+		return i
+	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
-		case c >= 0x20 && c < 0x7f, c == '\n', c == '\t':
+		case c >= 0x20 && c < 0x7f, c == '\t':
+		case c == '\n':
+			if openAt >= 0 {
+				return openAt
+			}
 		case c == 0x1b:
+			if i+1 < len(s) && s[i+1] == ']' {
+				end := strings.IndexByte(s[i+2:min(len(s), i+2+maxLinkBody+1)], 0x07)
+				if end < 0 {
+					return dirty(i)
+				}
+				body := s[i+2 : i+2+end]
+				params, uri, ok := parseLink(body)
+				if !ok || len(uri) == 0 && len(params) > 0 {
+					return dirty(i)
+				}
+				if len(uri) == 0 {
+					if openAt < 0 {
+						return i // no link open: the filter drops the closer
+					}
+					openAt = -1
+				} else {
+					openAt = i
+				}
+				i += 2 + end
+				continue
+			}
 			// Only a complete SGR the filter would keep is clean.
 			j := i + 2
 			if j > len(s) || s[i+1] != '[' {
-				return i
+				return dirty(i)
 			}
 			for j < len(s) && j-i < maxFrameSGR && (s[j] >= '0' && s[j] <= '9' || s[j] == ';' || s[j] == ':') {
 				j++
 			}
 			if j >= len(s) || s[j] != 'm' || j-i > maxFrameSGR {
-				return i
+				return dirty(i)
 			}
 			i = j
 		case c < 0x80:
-			return i // C0 control, DEL
+			return dirty(i) // C0 control, DEL
 		default:
 			r, size := utf8.DecodeRuneInString(s[i:])
 			if r == utf8.RuneError && size == 1 {
-				return i
+				return dirty(i)
 			}
 			if unicode.IsControl(r) || isBidiControl(r) || isInvisibleSeparator(r) {
-				return i
+				return dirty(i)
 			}
 			i += size - 1
 		}
 	}
-	return -1
+	return openAt
 }
 
 // isPlainLine reports text with nothing to filter: printable ASCII only.

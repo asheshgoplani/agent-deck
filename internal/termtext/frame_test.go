@@ -7,7 +7,16 @@ import (
 
 var frameHostile = []string{
 	"\x1b]52;c;ZXZpbA==\x07",
-	"\x1b]8;;http://evil.example\x1b\\link\x1b]8;;\x1b\\",
+	"\x1b]8;;javascript:alert(1)\x1b\\link\x1b]8;;\x1b\\",
+	"\u009d8;;http://evil.example\u009clink",
+	"\x1b]8;;http://evil example\x07link",
+	"\x1b]8;a b;http://evil.example\x07link",
+	"\x1b]8;;ftp://evil.example\x07link",
+	"\x1b]8;;http://ev\u00efl.example\x07link",
+	"\x1b]8;;http://\x07link",
+	"\x1b]8;;http://evil.example\x9clink",
+	"\x1b]8;;http://evil.example",
+	"\x1b]8;;\x07",
 	"\x1b[2;2H",
 	"\x1b[?7l",
 	"\x1bPq#0;2;0;0;0\x1b\\",
@@ -44,7 +53,8 @@ func TestCleanFrameDropsEverythingElse(t *testing.T) {
 // The fast path and the filter must agree: CleanFrame starting the filter at
 // the first dirty byte is the same as filtering the whole frame.
 func TestCleanFrameMatchesFullFilter(t *testing.T) {
-	parts := append([]string{"plain ", "\x1b[0m", "\x1b[38;5;99m", "\n", "\t", "é", "✓", "\x1b[m"}, frameHostile...)
+	parts := append([]string{"plain ", "\x1b[0m", "\x1b[38;5;99m", "\n", "\t", "é", "✓", "\x1b[m",
+		"\x1b]8;;http://e.com\x07", "\x1b]8;;\x07", "\x1b]8;p=1;https://e.com/x\x1b\\"}, frameHostile...)
 	for _, a := range parts {
 		for _, b := range parts {
 			for _, c := range parts {
@@ -58,6 +68,36 @@ func TestCleanFrameMatchesFullFilter(t *testing.T) {
 					t.Fatalf("CleanFrame(%q) = %q, full filter %q", s, got, want)
 				}
 			}
+		}
+	}
+}
+
+// OSC 8 links (the embedded terminal's and the pane preview's) are kept, but
+// re-emitted from their checked parts: BEL-ended, the closer without params.
+func TestCleanFrameKeepsCheckedLinks(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		// the vt emulator's own form passes unchanged (fast path)
+		{"a\x1b]8;;https://example.com/r?l=2#x\x07LINK\x1b]8;;\x07b", ""},
+		{"\x1b]8;id=a.b:c_d-1;http://h/p\x07L\x1b]8;;\x07", ""},
+		{"\x1b]8;;file:///tmp/x.go\x07L\x1b]8;;\x07\n\x1b]8;;HTTPS://E.COM\x07M\x1b]8;;\x07", ""},
+		// ESC \ is normalised to BEL, closer params dropped
+		{"\x1b]8;;http://e.com\x1b\\L\x1b]8;id=1;\x1b\\", "\x1b]8;;http://e.com\x07L\x1b]8;;\x07"},
+		// a link still open at a newline or at the end is closed there
+		{"\x1b]8;;http://e.com\x07L\nM", "\x1b]8;;http://e.com\x07L\x1b]8;;\x07\nM"},
+		{"\x1b]8;;http://e.com\x07L", "\x1b]8;;http://e.com\x07L\x1b]8;;\x07"},
+		// a dropped OSC 8 (or any dropped string) closes the open link
+		{"\x1b]8;;http://e.com\x07L\x1b]8;;javascript:x\x07M", "\x1b]8;;http://e.com\x07L\x1b]8;;\x07M"},
+		// a later dirty byte in a row with an open link
+		{"\x1b]8;;http://e.com\x07L\x07M", "\x1b]8;;http://e.com\x07LM\x1b]8;;\x07"},
+		// a closer with no link open goes
+		{"a\x1b]8;;\x07b", "ab"},
+	} {
+		want := tc.want
+		if want == "" {
+			want = tc.in
+		}
+		if got := CleanFrame(tc.in); got != want {
+			t.Errorf("CleanFrame(%q)\n got %q\nwant %q", tc.in, got, want)
 		}
 	}
 }

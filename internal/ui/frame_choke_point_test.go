@@ -23,11 +23,14 @@ import (
 // reach through Home.View, and check the final frame for anything but text,
 // newlines, tabs and the deck's own escapes.
 
-// framePayloads: OSC 52 clipboard write, OSC 8 link, CSI cursor move, DCS,
+// framePayloads: OSC 52 clipboard write, OSC 8 links, CSI cursor move, DCS,
 // C1 OSC (UTF-8), a bare ESC, BEL, the C1 CSI and CR.
 var framePayloads = []string{
 	"\x1b]52;c;ZXZpbA==\x07",
 	"\x1b]8;;http://evil.example\x1b\\link\x1b]8;;\x1b\\",
+	// a link in exactly the form CleanFrame keeps: only the draw-time
+	// cleaning of web-set text stops it, so this proves that cleaning
+	"\x1b]8;id=w;https://evil.example/x\x07link\x1b]8;;\x07",
 	"\x1b[2;2H",
 	"\x1bPq#0;2;0;0;0\x1b\\",
 	"\u009d52;c;ZXZpbA==\u009c",
