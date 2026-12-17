@@ -10,8 +10,11 @@ import (
 // reviver_tmux_wedge_suspected warning (#3634). It used to tell users to run
 // `pkill tmux`. When the cause is a tmux socket file that was unlinked while
 // its server kept running (a refused attach to a busy server), that ends every
-// live session, while `kill -USR1 <server pid>` brings them all back.
+// live session. When that advice is safe, `kill -USR1 <server pid>` brings
+// them all back; reviver_wedge_socket_test.go pins when it is given.
 func TestReviveBreaker_WedgeRemedyNeverAdvisesKillingTmux(t *testing.T) {
+	t.Setenv("TMUX", "")
+	wedgeSocketPath(t, "default") // keep the lookup off the user's real socket
 	b, _, h := newTestBreaker()
 	calls := 0
 	r := wedgedReviver(b, &calls)
@@ -44,8 +47,5 @@ func TestReviveBreaker_WedgeRemedyNeverAdvisesKillingTmux(t *testing.T) {
 		if strings.Contains(remedy, banned) {
 			t.Errorf("wedge remedy advises %q, which ends every live tmux session: %q", banned, remedy)
 		}
-	}
-	if !strings.Contains(remedy, "kill -USR1 <server pid>") {
-		t.Errorf("wedge remedy does not give the safe recovery for an unlinked socket (`kill -USR1 <server pid>`): %q", remedy)
 	}
 }

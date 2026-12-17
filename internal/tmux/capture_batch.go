@@ -235,6 +235,7 @@ func primeCaptureChunk(socket string, chunk []*Session, store *paneFrameStore) (
 		timedOut = ctx.Err() == context.DeadlineExceeded
 		cancel()
 		frames, keys := splitCaptureBatchKeyed(string(out), marker, len(chunk))
+		recordServerPIDFromFrameKeys(socket, keys) // server_pid_record.go
 		now := time.Now()
 		for i, frame := range frames {
 			chunk[i].primeCapture(frame, now)

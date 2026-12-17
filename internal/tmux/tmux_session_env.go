@@ -197,6 +197,7 @@ func (s *Session) liveSetup() string {
 	if len(fields) != 7 || fields[6] != name || slices.Contains(fields[:6], "") {
 		return ""
 	}
+	recordServerPIDFromFrameKeys(s.SocketName, fields[:1]) // server_pid_record.go
 	return live
 }
 

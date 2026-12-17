@@ -44,6 +44,7 @@ type breakerEntry struct {
 	cooldown      time.Duration // current backoff window
 	cooldownUntil time.Time     // no probe until this instant
 	lastSeen      time.Time     // for TTL pruning
+	socket        string        // tmux -L name of the session (reviver_wedge_socket.go)
 }
 
 // Breaker tuning. Kept in one block so review can adjust N / backoff / TTL
@@ -187,19 +188,6 @@ func (b *ReviveBreaker) recordFutileLocked(e *breakerEntry, id, title string, no
 	b.maybeWarnWedgeLocked(now)
 }
 
-// WedgeRemedy is the advice the reviver_tmux_wedge_suspected warning carries.
-// It never tells anyone to kill tmux: `pkill tmux` ends every live session,
-// and the most common cause of many open circuits at once is not a dead
-// server at all. When a client's refused connection made tmux unlink a busy
-// server's socket (#3634), that server and all of its sessions are still
-// running; `kill -USR1 <server pid>` makes it recreate its socket and brings
-// every session back.
-const WedgeRemedy = "many sessions on one tmux server cannot be reached; reconnect/R cannot fix this. " +
-	"Check the server: `tmux ls` (add -L <socket> for an agent-deck socket). " +
-	"If it says no server is running but a `tmux` server process still runs (`ps -ax -o pid,command | grep tmux`), " +
-	"its socket file was removed: `kill -USR1 <server pid>` recreates it and brings the sessions back. " +
-	"Do not kill tmux: that ends every session on the server"
-
 // maybeWarnWedgeLocked emits one rate-limited wedge warning when enough circuits
 // are open simultaneously that the cause is server-wide. Caller holds b.mu.
 func (b *ReviveBreaker) maybeWarnWedgeLocked(now time.Time) {
@@ -219,7 +207,7 @@ func (b *ReviveBreaker) maybeWarnWedgeLocked(now time.Time) {
 	if b.log != nil {
 		b.log.Warn("reviver_tmux_wedge_suspected",
 			slog.Int("open_circuits", open),
-			slog.String("remedy", WedgeRemedy))
+			slog.String("remedy", b.wedgeRemedyLocked()))
 	}
 }
 
