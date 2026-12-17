@@ -28,7 +28,9 @@ func TestIssue1706_WebMutatorResolvesProjectPathOnCreate(t *testing.T) {
 	// SetField canonicalizes a path, so comparing the raw request value against
 	// the old one reports another spelling of the stored path as a real change
 	// (and as restart-required).
-	if !strings.Contains(body, "newValue = inst.ProjectPath") {
+	// The stored path is read under the session's lock: the TUI's
+	// follow-cwd writes it under that lock from the update loop (#3639).
+	if !strings.Contains(body, "newValue = inst.GetProjectPathThreadSafe()") {
 		t.Fatal("WebMutator.UpdateSession must compare the stored path, not the raw request value (#1706)")
 	}
 }

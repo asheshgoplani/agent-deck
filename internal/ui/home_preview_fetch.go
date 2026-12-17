@@ -71,7 +71,7 @@ func (h *Home) cleanupExpiredAnimations(
 		// Use appropriate timeout based on tool
 		// Claude and Gemini use longer timeout (MCP loading can be slow)
 		timeout := defaultTimeout
-		if session.IsClaudeCompatible(inst.Tool) || inst.Tool == "gemini" {
+		if tool := h.sessionTool(inst); session.IsClaudeCompatible(tool) || tool == "gemini" {
 			timeout = claudeTimeout
 		}
 		if time.Since(startTime) > timeout {
@@ -130,7 +130,9 @@ func (h *Home) hasActiveAnimation(sessionID string) bool {
 	timeSinceStart := time.Since(startTime)
 
 	// Brief minimum to prevent flicker during rapid status changes
-	if timeSinceStart < launchAnimationMinDuration(inst.GetToolThreadSafe()) {
+	// #3639/#1753: tool and status as a non-blocking copy on the update loop.
+	af, _ := h.sessionFields(inst)
+	if timeSinceStart < launchAnimationMinDuration(af.Tool) {
 		return true
 	}
 
@@ -143,8 +145,8 @@ func (h *Home) hasActiveAnimation(sessionID string) bool {
 	// - StatusRunning (GREEN): Claude is actively processing
 	// - StatusWaiting (YELLOW): Claude is at prompt, waiting for input
 	// - StatusIdle (GRAY): Claude has stopped and user acknowledged
-	animStatus := inst.GetStatusThreadSafe()
-	animTool := inst.GetToolThreadSafe()
+	animStatus := af.Status
+	animTool := af.Tool
 	if animStatus == session.StatusRunning ||
 		animStatus == session.StatusWaiting ||
 		animStatus == session.StatusIdle {
@@ -546,7 +548,7 @@ func (h *Home) detectOpenCodeSessionCmd(inst *session.Instance) tea.Cmd {
 		// Return message to trigger save
 		return openCodeDetectionCompleteMsg{
 			instanceID: instanceID,
-			sessionID:  inst.OpenCodeSessionID,
+			sessionID:  inst.DisplayFieldsThreadSafe().OpenCodeSessionID, // off the loop, under the lock (#3639)
 		}
 	}
 }
@@ -578,10 +580,11 @@ func (h *Home) fetchAnalytics(inst *session.Instance) tea.Cmd {
 	}
 	sessionID := inst.ID
 
-	fetchTool := inst.GetToolThreadSafe()
+	ff, _ := h.sessionFields(inst) // #3639: never the live fields
+	fetchTool := ff.Tool
 	switch fetchTool {
 	case "claude":
-		claudeSessionID := inst.ClaudeSessionID
+		claudeSessionID := ff.ClaudeSessionID
 		return func() tea.Msg {
 			// Get JSONL path for this session
 			jsonlPath := inst.GetJSONLPath()

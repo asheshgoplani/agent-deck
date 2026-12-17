@@ -211,7 +211,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		inst.SyncTmuxDisplayName()
 
 	case FieldPath:
-		oldValue = inst.ProjectPath
+		inst.withReadLock(func() { oldValue = inst.ProjectPath })
 		// #1706: store the canonical absolute path so tmux, the Claude project
 		// slug and the #1731 hook-cwd check all read the same directory. An SSH
 		// session's path names a directory on the remote host, so this machine's
@@ -227,7 +227,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		inst.withWriteLock(func() { inst.ProjectPath = resolved })
 
 	case FieldCommand:
-		oldValue = inst.Command
+		inst.withReadLock(func() { oldValue = inst.Command })
 		// #1821: any direct command edit through this generic mutator
 		// invalidates the SubcommandPassthrough provenance guarantee —
 		// that flag means "resolveSessionCommand itself validated this
@@ -249,7 +249,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		})
 
 	case FieldTool:
-		oldValue = inst.Tool
+		inst.withReadLock(func() { oldValue = inst.Tool })
 		if inst.Tool == "opencode" {
 			oldValue = inst.OpenCodeCommandName()
 		}
@@ -277,15 +277,15 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		})
 
 	case FieldWrapper:
-		oldValue = inst.Wrapper
+		inst.withReadLock(func() { oldValue = inst.Wrapper })
 		inst.withWriteLock(func() { inst.Wrapper = value })
 
 	case FieldNotes:
-		oldValue = inst.Notes
+		inst.withReadLock(func() { oldValue = inst.Notes })
 		inst.withWriteLock(func() { inst.Notes = value })
 
 	case FieldColor:
-		oldValue = inst.Color
+		inst.withReadLock(func() { oldValue = inst.Color })
 		trimmed := strings.TrimSpace(value)
 		if !IsValidSessionColor(trimmed) {
 			return oldValue, nil, &MutationError{
@@ -302,7 +302,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 				Msg:   fmt.Sprintf("channels only supported for claude sessions (this session's tool is %q); requires --channels on the claude binary", inst.Tool),
 			}
 		}
-		oldValue = strings.Join(inst.Channels, ",")
+		inst.withReadLock(func() { oldValue = strings.Join(inst.Channels, ",") })
 		parsed := []string{}
 		for _, raw := range strings.Split(value, ",") {
 			if s := strings.TrimSpace(raw); s != "" {
@@ -322,7 +322,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 				Msg:   fmt.Sprintf("plugins only supported for claude sessions (this session's tool is %q); plugins are Claude Code enabledPlugins entries applied per-session via the worker scratch settings.json", inst.Tool),
 			}
 		}
-		oldValue = strings.Join(inst.Plugins, ",")
+		inst.withReadLock(func() { oldValue = strings.Join(inst.Plugins, ",") })
 		parsed := []string{}
 		for _, raw := range strings.Split(value, ",") {
 			s := strings.TrimSpace(raw)
@@ -366,7 +366,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 				Msg:   fmt.Sprintf("extra-args only supported for claude sessions (this session's tool is %q); claude is the only tool whose builder appends user extra args", inst.Tool),
 			}
 		}
-		oldValue = strings.Join(inst.ExtraArgs, " ")
+		inst.withReadLock(func() { oldValue = strings.Join(inst.ExtraArgs, " ") })
 		tokens := extraArgsTokens
 		if tokens == nil && value != "" {
 			tokens = strings.Fields(value)
@@ -383,7 +383,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		inst.withWriteLock(func() { inst.ExtraArgs = cleaned })
 
 	case FieldClaudeSessionID:
-		oldValue = inst.ClaudeSessionID
+		inst.withReadLock(func() { oldValue = inst.ClaudeSessionID })
 		inst.withWriteLock(func() {
 			inst.ClaudeSessionID = value
 			inst.ClaudeDetectedAt = time.Now()
@@ -404,7 +404,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		}
 
 	case FieldGeminiSessionID:
-		oldValue = inst.GeminiSessionID
+		inst.withReadLock(func() { oldValue = inst.GeminiSessionID })
 		inst.withWriteLock(func() {
 			inst.GeminiSessionID = value
 			inst.GeminiDetectedAt = time.Now()
@@ -412,7 +412,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		postCommit = makeSessionEnvPostCommit(inst, "GEMINI_SESSION_ID", value)
 
 	case FieldAntigravitySessionID:
-		oldValue = inst.AntigravitySessionID
+		inst.withReadLock(func() { oldValue = inst.AntigravitySessionID })
 		normalized, err := normalizeToolSessionID(field, value)
 		if err != nil {
 			return oldValue, nil, err
@@ -431,7 +431,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		postCommit = makeSessionEnvPostCommit(inst, "ANTIGRAVITY_SESSION_ID", normalized)
 
 	case FieldOpenCodeSessionID:
-		oldValue = inst.OpenCodeSessionID
+		inst.withReadLock(func() { oldValue = inst.OpenCodeSessionID })
 		normalized, err := normalizeToolSessionID(field, value)
 		if err != nil {
 			return oldValue, nil, err
@@ -442,7 +442,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		})
 
 	case FieldCodexSessionID:
-		oldValue = inst.CodexSessionID
+		inst.withReadLock(func() { oldValue = inst.CodexSessionID })
 		normalized, err := normalizeToolSessionID(field, value)
 		if err != nil {
 			return oldValue, nil, err
@@ -455,7 +455,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 	case FieldToolSessionID:
 		// Trim so whitespace-only is a clear; resume argv must not inject bare spaces.
 		value = strings.TrimSpace(value)
-		oldValue = inst.GenericSessionID
+		inst.withReadLock(func() { oldValue = inst.GenericSessionID })
 		var scope genericSessionScope
 		if value != "" {
 			// An operator binding an id binds it for THIS tool running THIS
@@ -565,7 +565,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 
 	case FieldWaitTimeout:
 		// ASK-119: live; the wait timer's next tick reads the new value.
-		oldValue = inst.WaitTimeout
+		inst.withReadLock(func() { oldValue = inst.WaitTimeout })
 		norm, perr := normalizeWaitTimeout(value)
 		if perr != nil {
 			return oldValue, nil, &MutationError{Field: field, Msg: perr.Error()}
@@ -576,7 +576,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		// #2260: empty clears the override (inherit group/global); anything
 		// else must be one of none/primer/full. Restart-required — the level
 		// is baked into the spawn command's identity/primer flag.
-		oldValue = inst.ContextLevel
+		inst.withReadLock(func() { oldValue = inst.ContextLevel })
 		trimmed := strings.TrimSpace(value)
 		level := ""
 		if trimmed != "" {
@@ -592,7 +592,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		// #3206: the value replaces the whole list; empty clears it.
 		// Restart-required — the files are read into the identity block at
 		// the next spawn.
-		oldValue = strings.Join(inst.InstructionsFiles, ",")
+		inst.withReadLock(func() { oldValue = strings.Join(inst.InstructionsFiles, ",") })
 		files, perr := NormalizeInstructionsFiles([]string{value})
 		if perr != nil {
 			return oldValue, nil, &MutationError{Field: field, Msg: perr.Error()}
@@ -601,7 +601,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 
 	case FieldPromptSuggestions:
 		// Restart-required: the setting is an env var in the spawn command.
-		oldValue = inst.PromptSuggestions
+		inst.withReadLock(func() { oldValue = inst.PromptSuggestions })
 		mode := ""
 		if trimmed := strings.TrimSpace(value); trimmed != "" {
 			norm, perr := NormalizePromptSuggestions(trimmed)
@@ -653,7 +653,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		}
 
 	case FieldTmuxSocket:
-		oldValue = inst.TmuxSocketName
+		inst.withReadLock(func() { oldValue = inst.TmuxSocketName })
 		name := strings.TrimSpace(value)
 		if name != "" && !tmuxSocketNamePattern.MatchString(name) {
 			return oldValue, nil, &MutationError{Field: field, Msg: fmt.Sprintf("invalid tmux socket name %q: expected letters, digits, '.', '_' or '-' (max 64), or '' for the default server", name)}
@@ -684,7 +684,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		// pin-sessions: anchor the session to the top/bottom of its group,
 		// exempt from the status/recency sort. "" clears the pin. Live: the
 		// next rebuildFlatItems re-sorts and the row lands in its band.
-		oldValue = string(inst.Pin)
+		inst.withReadLock(func() { oldValue = string(inst.Pin) })
 		switch PinMode(strings.TrimSpace(value)) {
 		case PinNone, PinTop, PinBottom:
 			inst.withWriteLock(func() { inst.Pin = PinMode(strings.TrimSpace(value)) })

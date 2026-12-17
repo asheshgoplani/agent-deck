@@ -21,6 +21,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/sessionref"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // hotkeySessionRef is the pick/drop action. Every plain letter is taken and
@@ -109,11 +110,11 @@ func (h *Home) startSessionRefPick() {
 		return
 	}
 	if strings.TrimSpace(src.SSHHost) != "" {
-		h.sessionRefToast(false, "%s runs on %s: remote sessions can't give a reference yet", src.Title, src.SSHHost)
+		h.sessionRefToast(false, "%s runs on %s: remote sessions can't give a reference yet", termtext.CleanField(h.sessionTitle(src)), src.SSHHost)
 		return
 	}
 	h.sessionRef.srcID = src.ID
-	h.sessionRef.srcTitle = src.Title
+	h.sessionRef.srcTitle = h.sessionTitle(src)
 }
 
 // handleSessionRefPickKey runs before the main switch while picking.
@@ -175,20 +176,19 @@ func (h *Home) sessionRefTarget() (src, dst *session.Instance, why string) {
 		sessionref.Endpoint{Inst: src, Profile: h.profile},
 		sessionref.Endpoint{Inst: dst, Profile: h.profile},
 		false, nil); r != nil {
-		return src, nil, sessionRefRefusalText(r, dst)
+		return src, nil, sessionRefRefusalText(r, h.sessionTitle(dst))
 	}
-	if st := dst.GetStatusThreadSafe(); st == session.StatusStopped || st == session.StatusError {
-		return src, nil, fmt.Sprintf("%s is not running: start it first (%s)", dst.Title, h.actionKey(hotkeyRestart))
+	// #3639: status and title as a copy that never waits on the target's
+	// lock and never reads the fields a web PATCH or the sweep writes.
+	if f, _ := h.sessionFields(dst); f.Status == session.StatusStopped || f.Status == session.StatusError {
+		return src, nil, fmt.Sprintf("%s is not running: start it first (%s)", termtext.CleanField(h.sessionTitle(dst)), h.actionKey(hotkeyRestart))
 	}
 	return src, dst, ""
 }
 
 // sessionRefRefusalText is the short TUI wording for a core refusal.
-func sessionRefRefusalText(r *sessionref.Refusal, dst *session.Instance) string {
-	title := ""
-	if dst != nil {
-		title = dst.Title
-	}
+func sessionRefRefusalText(r *sessionref.Refusal, dstTitle string) string {
+	title := termtext.CleanField(dstTitle)
 	switch r.Code {
 	case sessionref.CodeSameSession:
 		return "that is the same session: pick a different one"
@@ -233,7 +233,7 @@ func (h *Home) dropSessionRef() tea.Cmd {
 	opts := sessionref.Options{Insert: h.sessionRef.insert, Capture: h.sessionRef.capture, Running: h.sessionExists}
 	srcEP := sessionref.Endpoint{Inst: src, Profile: h.profile}
 	dstEP := sessionref.Endpoint{Inst: dst, Profile: h.profile}
-	dstTitle := dst.Title
+	dstTitle := h.sessionTitle(dst)
 	return func() tea.Msg {
 		res, err := hand(srcEP, dstEP, opts)
 		return sessionRefResultMsg{srcID: srcID, srcTitle: srcTitle, dstTitle: dstTitle, res: res, err: err}
@@ -250,7 +250,7 @@ func (h *Home) handleSessionRefResult(msg sessionRefResultMsg) {
 	text := "could not hand the reference"
 	var r *sessionref.Refusal
 	if errors.As(msg.err, &r) {
-		text = sessionRefRefusalText(r, &session.Instance{Title: msg.dstTitle})
+		text = sessionRefRefusalText(r, msg.dstTitle)
 	} else if msg.err != nil {
 		text = msg.err.Error()
 	}
@@ -267,11 +267,12 @@ func (h *Home) sessionRefHintText() string {
 	src, dst, why := h.sessionRefTarget()
 	a := h.sessionRef.srcTitle
 	if src != nil {
-		a = src.Title
+		a = h.sessionTitle(src)
 	}
+	a = termtext.CleanField(a)
 	switch {
 	case dst != nil:
-		return fmt.Sprintf("◆ %s ───▶ %s   ⏎ drop · esc cancel · nothing is sent", a, dst.Title)
+		return fmt.Sprintf("◆ %s ───▶ %s   ⏎ drop · esc cancel · nothing is sent", a, termtext.CleanField(h.sessionTitle(dst)))
 	case why != "":
 		return fmt.Sprintf("◆ %s -> ✗ %s", a, why)
 	default:

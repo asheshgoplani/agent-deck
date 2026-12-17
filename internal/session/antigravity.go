@@ -1846,7 +1846,16 @@ func (i *Instance) waitForAntigravityForkChild(forkSentAt time.Time, knownBefore
 // CanForkAntigravity reports whether this Antigravity session currently has a
 // resolvable conversation ID to fork from.
 func (i *Instance) CanForkAntigravity() bool {
-	if i.Tool != "antigravity" {
+	i.mu.RLock()
+	tool, wrapper := i.Tool, i.Wrapper
+	i.mu.RUnlock()
+	return i.canForkAntigravity(tool, wrapper)
+}
+
+// canForkAntigravity is CanForkAntigravity with the tool and wrapper SetField
+// writes under mu read by the caller under that lock (#3639).
+func (i *Instance) canForkAntigravity(tool, wrapper string) bool {
+	if tool != "antigravity" {
 		return false
 	}
 	sid := i.effectiveAntigravitySessionID()
@@ -1872,7 +1881,7 @@ func (i *Instance) CanForkAntigravity() bool {
 		// would refuse must not offer the key in the first place.
 		return false
 	}
-	if _, ok := stripAntigravityConversationFromWrapper(i.Wrapper); !ok {
+	if _, ok := stripAntigravityConversationFromWrapper(wrapper); !ok {
 		return false
 	}
 	if explicit || (!detectedAt.IsZero() && time.Since(detectedAt) < 5*time.Minute) {

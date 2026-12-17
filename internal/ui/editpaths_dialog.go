@@ -47,7 +47,7 @@ func NewEditPathsDialog() *EditPathsDialog {
 func (d *EditPathsDialog) Show(inst *session.Instance, pathSuggestions []string) {
 	d.visible = true
 	d.sessionID = inst.ID
-	d.sessionTitle = inst.Title
+	d.sessionTitle = inst.GetTitleThreadSafe() // a web rename writes it under the lock (#3639)
 	d.validationErr = ""
 
 	// Resolve symlinks back to original paths for display.

@@ -23,6 +23,9 @@ func buildSessionInfoForCopy(inst *session.Instance) string {
 	}
 
 	var b strings.Builder
+	// Runs in a tea.Cmd, off the update loop: the path under the session's
+	// lock, which a web or CLI edit takes to write it (#3639).
+	projectPath := inst.GetProjectPathThreadSafe()
 
 	if inst.IsMultiRepo() {
 		b.WriteString("Paths:\n")
@@ -35,7 +38,7 @@ func buildSessionInfoForCopy(inst *session.Instance) string {
 		}
 		path := inst.WorktreePath
 		if path == "" {
-			path = inst.ProjectPath
+			path = projectPath
 		}
 		if path != "" {
 			fmt.Fprintf(&b, "Path: %s\n", path)
@@ -43,8 +46,8 @@ func buildSessionInfoForCopy(inst *session.Instance) string {
 		if inst.WorktreeBranch != "" {
 			fmt.Fprintf(&b, "Branch: %s\n", inst.WorktreeBranch)
 		}
-	} else if inst.ProjectPath != "" {
-		fmt.Fprintf(&b, "Path: %s\n", inst.ProjectPath)
+	} else if projectPath != "" {
+		fmt.Fprintf(&b, "Path: %s\n", projectPath)
 	}
 
 	// Session ID line (matches the "Session:" value shown in the preview pane),
@@ -73,7 +76,7 @@ func (h *Home) copySessionInfo(inst *session.Instance) tea.Cmd {
 			return copyResultMsg{err: fmt.Errorf("clipboard: %w", err)}
 		}
 		return copyResultMsg{
-			sessionTitle: inst.Title,
+			sessionTitle: inst.GetTitleThreadSafe(),
 			lineCount:    result.LineCount,
 		}
 	}

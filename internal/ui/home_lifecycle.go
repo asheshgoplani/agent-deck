@@ -312,7 +312,9 @@ func (h *Home) bulkRemoveErrored() tea.Cmd {
 	for _, inst := range h.instances {
 		// pin-protects-from-stop: pinned errored sessions are left alone in
 		// bulk removal; an explicit Shift+D on the session still works.
-		if inst.Status == session.StatusError && inst.Pin == session.PinNone {
+		// #3639: the sweep writes Status under the session's lock, not
+		// instancesMu: a non-blocking copy.
+		if f, ok := h.sessionFields(inst); ok && f.Status == session.StatusError && f.Pin == session.PinNone {
 			ids = append(ids, inst.ID)
 			prevs = append(prevs, captureUndoState(inst))
 		}
@@ -465,8 +467,12 @@ func switchSourceSnapshotFromInstances(inst *session.Instance, instances []*sess
 			if loadErr != nil {
 				managementUnknown = true
 			} else {
+				// The title under the session's lock (#3639): this runs on
+				// the update loop and in a tea.Cmd, while a web or CLI
+				// rename writes it from another goroutine.
+				title := inst.GetTitleThreadSafe()
 				for _, client := range clients {
-					if client.Conductor == inst.ID || client.Conductor == inst.Title || session.ConductorSessionTitle(client.Conductor) == inst.Title || inst.IsConductorNamed(client.Conductor, inst.Title) {
+					if client.Conductor == inst.ID || client.Conductor == title || session.ConductorSessionTitle(client.Conductor) == title || inst.IsConductorNamed(client.Conductor, title) {
 						watcherTarget = true
 						break
 					}
@@ -545,7 +551,10 @@ func (h *Home) switchSessionHarnessWithOptions(sessionID, harness, account strin
 	generation := h.switchGenerations[sessionID]
 	sourceTool, sourceAccount := captured.Tool, captured.Account
 	sourceProject, sourceTitle, sourceGroup := captured.ProjectPath, captured.Title, captured.GroupPath
-	sourceCommand, sourceStatus := captured.Command, captured.Status
+	// Status is the sweep's, written under the session's lock rather than
+	// instancesMu: a non-blocking copy (#3639).
+	capturedFields, _ := h.sessionFields(captured)
+	sourceCommand, sourceStatus := captured.Command, capturedFields.Status
 	sourceClaudeID, sourceCodexID, sourceCWD := captured.ClaudeSessionID, captured.CodexSessionID, captured.EffectiveWorkingDir()
 	modalIdentity := session.CaptureSwitchModalIdentity(captured)
 	h.instancesMu.Unlock()
@@ -620,8 +629,8 @@ func (h *Home) restartSession(inst *session.Instance) tea.Cmd {
 	mcpUILog.Debug(
 		"restart_session_called",
 		slog.String("id", inst.ID),
-		slog.String("title", inst.Title),
-		slog.String("tool", inst.Tool),
+		slog.String("title", h.sessionTitle(inst)),
+		slog.String("tool", h.sessionTool(inst)),
 	)
 	return func() tea.Msg {
 		mcpUILog.Debug("restart_session_executing", slog.String("id", id))
@@ -668,8 +677,8 @@ func (h *Home) restartSessionFreshWith(
 	mcpUILog.Debug(
 		"restart_session_fresh_called",
 		slog.String("id", inst.ID),
-		slog.String("title", inst.Title),
-		slog.String("tool", inst.Tool),
+		slog.String("title", h.sessionTitle(inst)),
+		slog.String("tool", h.sessionTool(inst)),
 	)
 	return func() tea.Msg {
 		mcpUILog.Debug("restart_session_fresh_executing", slog.String("id", id))
@@ -1020,7 +1029,7 @@ func (h *Home) runWorktreeSetup(inst *session.Instance) tea.Cmd {
 	id := inst.ID
 	repoRoot := inst.WorktreeRepoRoot
 	wtPath := inst.WorktreePath
-	title := inst.Title
+	title := h.sessionTitle(inst)
 	return func() tea.Msg {
 		scriptPath, _ := git.FindWorktreeSetupScript(repoRoot)
 		if scriptPath == "" {

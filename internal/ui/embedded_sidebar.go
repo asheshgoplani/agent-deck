@@ -232,6 +232,13 @@ func (h *Home) renderEmbeddedSessionItem(
 		return
 	}
 
+	// #3639: Tool, Color and Pin as a copy taken only if the session's lock
+	// is free right now (a web PATCH writes them under it), else the
+	// snapshot's copy; never the live fields, never a wait.
+	rowFields, live := inst.TryDisplayFieldsThreadSafe()
+	if !live {
+		rowFields = state.fields
+	}
 	statusIcon, statusStyle := rowStatusGlyph(state.status, state.substate, inst.IsArchived())
 	_, restarting := h.resumingSessions[inst.ID]
 	if restarting {
@@ -248,7 +255,7 @@ func (h *Home) renderEmbeddedSessionItem(
 	// display text; Unicode lowercasing has different equivalence rules.
 	rawTool := strings.TrimSpace(state.tool)
 	if rawTool == "" {
-		rawTool = strings.TrimSpace(inst.Tool)
+		rawTool = strings.TrimSpace(rowFields.Tool)
 	}
 	tool := strings.ToLower(rawTool)
 	toolIcon := ""
@@ -257,8 +264,8 @@ func (h *Home) renderEmbeddedSessionItem(
 	}
 
 	titleStyle := rowTitleStyle(state.status)
-	if inst.Color != "" {
-		titleStyle = titleStyle.Foreground(lipgloss.Color(inst.Color))
+	if rowFields.Color != "" {
+		titleStyle = titleStyle.Foreground(lipgloss.Color(rowFields.Color))
 	}
 
 	// Read the label from the snapshot, not Instance.Title: the snapshot exists
@@ -270,7 +277,7 @@ func (h *Home) renderEmbeddedSessionItem(
 	if label == "" {
 		label = termtext.CleanField(inst.ID)
 	}
-	if inst.Pin != session.PinNone {
+	if rowFields.Pin != session.PinNone {
 		label = "📌 " + label
 	}
 

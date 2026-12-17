@@ -68,19 +68,21 @@ func (h *Home) copyVisiblePane(inst *session.Instance) tea.Cmd {
 			copyText = clipboard.Copy
 		}
 
+		// Off the update loop: the title under the session's lock (#3639).
+		title := inst.GetTitleThreadSafe()
 		raw, err := capture(inst)
 		if err != nil {
-			return copyPaneResultMsg{sessionTitle: inst.Title, err: err}
+			return copyPaneResultMsg{sessionTitle: title, err: err}
 		}
 		payload := normalizeVisiblePane(raw)
 		if payload == "" {
-			return copyPaneResultMsg{sessionTitle: inst.Title, empty: true}
+			return copyPaneResultMsg{sessionTitle: title, empty: true}
 		}
 
 		result, err := copyText(payload, tmux.GetTerminalInfo().SupportsOSC52)
 		if err != nil {
-			return copyPaneResultMsg{sessionTitle: inst.Title, err: err}
+			return copyPaneResultMsg{sessionTitle: title, err: err}
 		}
-		return copyPaneResultMsg{sessionTitle: inst.Title, lineCount: result.LineCount}
+		return copyPaneResultMsg{sessionTitle: title, lineCount: result.LineCount}
 	}
 }

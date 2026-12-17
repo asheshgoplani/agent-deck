@@ -216,17 +216,23 @@ func (h *Home) buildGroupRenderStats(snapshot map[string]sessionRenderState) map
 				continue
 			}
 			directSessions++
-			// Same field the session row paints (renderSessionItem), so a
-			// group name and its row can never disagree.
-			if sess.Color != "" {
+			// Same field, read the same way, as the session row paints it
+			// (renderSessionItem), so a group name and its row can never
+			// disagree: a copy under a lock free right now, else the
+			// snapshot's (a web PATCH writes Color, #3639).
+			state, ok := snapshot[sess.ID]
+			color := state.fields.Color
+			if f, live := sess.TryDisplayFieldsThreadSafe(); live {
+				color = f.Color
+			}
+			if color != "" {
 				directTinted++
-				if directTint == "" || sess.Color < directTint {
-					directTint = sess.Color
+				if directTint == "" || color < directTint {
+					directTint = color
 				}
 			}
 			// A member the snapshot has not seen yet is read only if its
 			// lock is free now: a draw never waits on a session (#1753).
-			state, ok := snapshot[sess.ID]
 			status := state.status
 			if !ok {
 				status, _ = sess.TryStatusThreadSafe()

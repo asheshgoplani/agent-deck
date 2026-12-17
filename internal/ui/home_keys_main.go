@@ -160,7 +160,7 @@ func (h *Home) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// filters as needed (#2655).
 			h.revealParentFold(selected)
 			if !h.jumpToSessionByID(selected.ID, selected.GroupPath) {
-				h.setError(fmt.Errorf("'%s' not visible after clearing filters (session may be gone)", selected.Title))
+				h.setError(fmt.Errorf("'%s' not visible after clearing filters (session may be gone)", h.sessionTitle(selected)))
 			}
 		}
 		h.search.Hide()
@@ -351,7 +351,10 @@ func (h *Home) beginNotesEditing(inst *session.Instance) {
 	}
 	h.notesEditing = true
 	h.notesEditingSessionID = inst.ID
-	h.notesEditor.SetValue(inst.Notes)
+	// Under the session's lock, waiting if a writer holds it: a web PATCH
+	// edits Notes (#3639), and a stand-in here would be saved back over them.
+	// A key action, not a draw.
+	h.notesEditor.SetValue(inst.GetNotesThreadSafe())
 	h.notesEditor.Focus()
 }
 
@@ -378,7 +381,7 @@ func (h *Home) handleNotesEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		inst := h.instanceByID[h.notesEditingSessionID]
 		h.instancesMu.RUnlock()
 		if inst != nil {
-			inst.Notes = notes
+			inst.SetNotesThreadSafe(notes)
 			h.forceSaveInstances()
 		}
 		h.stopNotesEditing()

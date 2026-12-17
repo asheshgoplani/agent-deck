@@ -19,7 +19,7 @@ type promptDeliveryMsg struct{ err error }
 // session send's readiness, draft protection, and reporting for terminal delivery.
 // Other queue requests wait for turn end rather than using durable delivery retry.
 func quickMessageCmd(profile string, inst *session.Instance, msg promptSubmitMsg) tea.Cmd {
-	tool := inst.Tool
+	tool := inst.GetToolThreadSafe() // a web PATCH writes it under the lock (#3639)
 	openCode2 := inst.SupportsOpenCodeQueue()
 	args := quickMessageArgs(profile, msg)
 	if msg.queue && session.IsClaudeCompatible(tool) {

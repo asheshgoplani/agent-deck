@@ -607,12 +607,15 @@ type quickForkSpec struct {
 // (Claude-opts inheritance, degradation notices, dispatch) lives in
 // quickForkSession. parentSandboxed is source.IsSandboxed().
 func quickForkInputs(source *session.Instance, fork session.ForkSettings, parentSandboxed bool) quickForkSpec {
-	slug := git.SanitizeBranchName(strings.ToLower(strings.TrimSpace(source.Title)))
+	// The title under the source's lock: a web or CLI rename writes it under
+	// that lock from another goroutine (#3639). A key action, not a draw.
+	title := source.GetTitleThreadSafe()
+	slug := git.SanitizeBranchName(strings.ToLower(strings.TrimSpace(title)))
 	if slug == "" {
 		slug = "fork"
 	}
 	return quickForkSpec{
-		Title:     source.Title + " (fork)",
+		Title:     title + " (fork)",
 		GroupPath: source.GroupPath,
 		Branch:    fork.GetBranchPrefix() + slug,
 		Plan:      fork.Resolve(parentSandboxed),
@@ -626,7 +629,7 @@ func quickForkInputs(source *session.Instance, fork session.ForkSettings, parent
 // machinery.
 func resolveQuickForkSpec(source *session.Instance, fork session.ForkSettings) quickForkSpec {
 	in := quickForkInputs(source, fork, source.IsSandboxed())
-	return gateForkStateForBackend(in, source.ProjectPath)
+	return gateForkStateForBackend(in, source.GetProjectPathThreadSafe())
 }
 
 // gateForkStateForBackend disables with-state materialization when the source
@@ -675,7 +678,7 @@ func (h *Home) quickForkSession(source *session.Instance) tea.Cmd {
 	// so the second `f` would fail. Bump to fork/<slug>-2, -3, … so you can fan out
 	// multiple alternative forks from one session.
 	if in.Plan.Worktree {
-		in.Branch = uniqueForkBranch(source.ProjectPath, in.Branch)
+		in.Branch = uniqueForkBranch(h.sessionPath(source), in.Branch)
 	}
 
 	// Inherit the parent's persisted Claude launch options (transient worktree
@@ -738,10 +741,12 @@ func (h *Home) quickCreateSession() tea.Cmd {
 	geminiYoloMode := false
 
 	if sourceSession != nil {
-		// Cursor on a session: inherit from THAT session (duplicate-like)
-		projectPath = sourceSession.ProjectPath
-		tool = sourceSession.Tool
-		command = sourceSession.Command
+		// Cursor on a session: inherit from THAT session (duplicate-like).
+		// #3639: path, tool and command as a non-blocking copy.
+		sf, _ := h.sessionFields(sourceSession)
+		projectPath = sf.ProjectPath
+		tool = sf.Tool
+		command = sf.Command
 		if len(sourceSession.ToolOptionsJSON) > 0 {
 			toolOptionsJSON = session.StripResumeFields(sourceSession.ToolOptionsJSON)
 		}
@@ -996,9 +1001,14 @@ func (h *Home) activeConductorSessions() []*session.Instance {
 
 	var out []*session.Instance
 	for _, inst := range h.instances {
-		if inst.IsConductor &&
-			inst.Status != session.StatusError &&
-			inst.Status != session.StatusStopped {
+		if !inst.IsConductor {
+			continue
+		}
+		// The sweep writes Status under the session's lock, not
+		// instancesMu: a non-blocking copy (#3639).
+		if f, ok := h.sessionFields(inst); ok &&
+			f.Status != session.StatusError &&
+			f.Status != session.StatusStopped {
 			out = append(out, inst)
 		}
 	}
@@ -1034,7 +1044,8 @@ func (h *Home) forkSessionWithDialog(source *session.Instance) tea.Cmd {
 	conductors := h.activeConductorSessions()
 	suggestedParentID := h.suggestConductorParent()
 	h.forkDialog.SetSize(h.width, h.height)
-	h.forkDialog.ShowWithParentSandboxed(source.Title, source.ProjectPath, source.GroupPath, conductors, suggestedParentID, source.IsSandboxed())
+	sf, _ := h.sessionFields(source) // #3639: never the live fields
+	h.forkDialog.ShowWithParentSandboxed(sf.Title, sf.ProjectPath, source.GroupPath, conductors, suggestedParentID, source.IsSandboxed())
 	return nil
 }
 

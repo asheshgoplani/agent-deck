@@ -963,7 +963,7 @@ func (h *Home) showClaudeHooksBox(install bool) (shown bool) {
 // settings (ASK-211 round 2); the question stays open for later.
 func claudeHooksRelevant(instances []*session.Instance) bool {
 	for _, inst := range instances {
-		if inst != nil && session.IsClaudeCompatible(inst.Tool) {
+		if inst != nil && session.IsClaudeCompatible(inst.GetToolThreadSafe()) {
 			return true
 		}
 	}
@@ -1099,7 +1099,7 @@ func (h *Home) handleMCPDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				mcpUILog.Debug(
 					"dialog_session_found",
 					slog.String("session_id", targetInst.ID),
-					slog.String("title", targetInst.Title),
+					slog.String("title", h.sessionTitle(targetInst)),
 				)
 			}
 
@@ -1238,7 +1238,11 @@ func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return h, nil
 		}
 
+		// Diffed under instancesMu, which every SetField writer holds
+		// (#3639), like the prefill in Show.
+		h.instancesMu.RLock()
 		changes := h.editSessionDialog.GetChanges(inst)
+		h.instancesMu.RUnlock()
 		fields := make([]string, len(changes))
 		for i, c := range changes {
 			fields[i] = c.Field
@@ -1265,11 +1269,13 @@ func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		accountSwitch := ""
 		switchHarness := ""
 		switchAccount := false
+		// #3639: the stored tool as a non-blocking copy, never the live field.
+		instTool := h.sessionTool(inst)
 		for _, c := range changes {
 			if c.Field == session.FieldAccount && strings.TrimSpace(c.Value) != "" {
 				accountSwitch, switchAccount = c.Value, true
 			}
-			if c.Field == session.FieldTool && strings.TrimSpace(c.Value) != "" && session.CanonicalToolName(c.Value) != session.CanonicalToolName(inst.Tool) {
+			if c.Field == session.FieldTool && strings.TrimSpace(c.Value) != "" && session.CanonicalToolName(c.Value) != session.CanonicalToolName(instTool) {
 				switchHarness = c.Value
 			}
 		}
@@ -1284,12 +1290,12 @@ func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 			if switchHarness == "" {
-				switchHarness = inst.Tool
+				switchHarness = instTool
 			}
 			// A different harness is necessarily a bounded, lossy export. Show
 			// the same fidelity disclosure as the CLI preview and require an
 			// explicit confirmation before any target lifecycle operation.
-			if session.CanonicalSwitchHarnessForUI(switchHarness) != session.CanonicalSwitchHarnessForUI(inst.Tool) {
+			if session.CanonicalSwitchHarnessForUI(switchHarness) != session.CanonicalSwitchHarnessForUI(instTool) {
 				cfg, _ := session.LoadUserConfig()
 				sourceSnapshot := h.switchSourceSnapshot(inst)
 				preview := session.PreviewSwitchWithMaxBytesAndSnapshot(cfg, inst, session.SwitchPreviewTarget{Harness: switchHarness, Account: accountSwitch}, session.DefaultHandoffMaxChars, &sourceSnapshot)
@@ -1298,7 +1304,9 @@ func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return h, nil
 				}
 				h.editSessionDialog.Hide()
+				h.instancesMu.RLock() // the source snapshot, like matches() (#3639)
 				h.confirmDialog.ShowCrossHarnessTransfer(inst, switchHarness, accountSwitch, preview.Fidelity.Exclusions)
+				h.instancesMu.RUnlock()
 				return h, nil
 			}
 			// Same harness, other account: also a stop + conversation move +
@@ -1306,7 +1314,9 @@ func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// does). The dialog stays open underneath; Switch runs it,
 			// Cancel returns to the account row with nothing written.
 			h.confirmDialog.SetSize(h.width, h.height)
+			h.instancesMu.RLock() // the source snapshot, like matches() (#3639)
 			h.confirmDialog.ShowSwitchAccount(inst, switchHarness, accountSwitch)
+			h.instancesMu.RUnlock()
 			return h, nil
 		}
 
@@ -1369,7 +1379,10 @@ func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Mirror the rename-path #697 race fix: queue title so a watcher
 		// reload can re-apply it after the load swap.
 		if titleChanged {
-			h.pendingTitleChanges[sessionID] = pendingTitle{title: inst.Title, locked: inst.TitleLocked}
+			// The committed title and lock, read under the session's lock
+			// after instancesMu was released (#3639). A key action, not a draw.
+			committed := inst.DisplayFieldsThreadSafe()
+			h.pendingTitleChanges[sessionID] = pendingTitle{title: committed.Title, locked: committed.TitleLocked}
 			h.invalidatePreviewCache(sessionID)
 		}
 		h.rebuildFlatItems()
@@ -1504,7 +1517,7 @@ func (h *Home) handleSkillDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 			sessionID := h.skillDialog.GetSessionID()
 			targetInst := h.getInstanceByID(sessionID)
-			if targetInst != nil && session.ShouldRestartProjectSkills(targetInst.Tool) {
+			if targetInst != nil && session.ShouldRestartProjectSkills(h.sessionTool(targetInst)) {
 				h.skillDialog.Hide()
 				return h, h.restartSession(targetInst)
 			}
@@ -1878,7 +1891,7 @@ func (h *Home) copySessionOutput(inst *session.Instance) tea.Cmd {
 			return copyResultMsg{err: fmt.Errorf("clipboard: %w", err)}
 		}
 		return copyResultMsg{
-			sessionTitle: inst.Title,
+			sessionTitle: inst.GetTitleThreadSafe(), // off the update loop (#3639)
 			lineCount:    result.LineCount,
 		}
 	}
@@ -2037,7 +2050,7 @@ func sendTargetInactive(s session.Status) bool {
 // returns no content.
 func getSessionContent(inst *session.Instance, peers []*session.Instance) (string, error) {
 	var live string
-	if session.IsClaudeCompatible(inst.Tool) {
+	if session.IsClaudeCompatible(inst.GetToolThreadSafe()) {
 		live = inst.GetSessionIDFromTmux()
 	}
 	return getSessionContentWithLive(inst, live, peers)
@@ -2049,7 +2062,7 @@ func getSessionContent(inst *session.Instance, peers []*session.Instance) (strin
 func getSessionContentWithLive(inst *session.Instance, liveClaudeID string, peers []*session.Instance) (string, error) {
 	// This runs on a command goroutine while the status worker rebinds the
 	// id under the instance's lock, so read and write it through the lock.
-	if session.IsClaudeCompatible(inst.Tool) && liveClaudeID != "" && liveClaudeID != inst.ClaudeSessionIDThreadSafe() {
+	if session.IsClaudeCompatible(inst.GetToolThreadSafe()) && liveClaudeID != "" && liveClaudeID != inst.ClaudeSessionIDThreadSafe() {
 		// #1815: read from this session's OWN pane env — weak vouch.
 		session.BindClaudeSessionIDFromOwnPane(inst, liveClaudeID)
 	}

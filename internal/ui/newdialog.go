@@ -19,6 +19,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/git"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // overlayDropdown paints `overlay` on top of `base` starting at the given
@@ -231,6 +232,7 @@ type NewDialog struct {
 	recentSnapshot      *dialogSnapshot // saved state to restore on Esc
 	// Conducting parent selector.
 	conductorSessions []*session.Instance // nil when no conductors; populated by ShowInGroup
+	conductorLabels   []conductorLabel    // conductorSessions' names and paths, captured at open
 	conductorCursor   int                 // 0 = "None", 1..N index into conductorSessions
 
 	// enterAdvances mirrors config.toml [ui] new_session_enter_advances (PR
@@ -600,6 +602,7 @@ func (d *NewDialog) ShowInGroup(groupPath, groupName, defaultPath string, conduc
 	d.showRecentPicker = false // reset recent picker
 	d.recentSessionCursor = 0
 	d.conductorSessions = conductors
+	d.conductorLabels = captureConductorLabels(conductors)
 	d.conductorCursor = 0
 	for i, c := range conductors {
 		if c.ID == suggestedParentID {
@@ -1697,6 +1700,7 @@ func (d *NewDialog) ResetRemoteDefaults() {
 	d.inheritedSettings = nil
 	d.inheritedExpanded = false
 	d.conductorSessions = nil
+	d.conductorLabels = nil
 	d.conductorCursor = 0
 	d.modelSuggestions = nil
 	d.worktreeEnabled = false
@@ -3675,9 +3679,9 @@ func (d *NewDialog) View() string {
 		}
 		items := make([]conductorItem, 0, len(d.conductorSessions)+1)
 		items = append(items, conductorItem{label: "None", idx: 0})
-		for i, inst := range d.conductorSessions {
-			name := conductorDisplayName(inst)
-			shortPath := inst.ProjectPath
+		for i, cl := range conductorLabelsFor(d.conductorSessions, &d.conductorLabels) {
+			name := termtext.CleanField(cl.name)
+			shortPath := termtext.CleanField(cl.path)
 			if home, err := os.UserHomeDir(); err == nil {
 				shortPath = strings.Replace(shortPath, home, "~", 1)
 			}
@@ -4291,7 +4295,7 @@ func (d *NewDialog) GetParentProjectPath() string {
 	if d.conductorCursor == 0 || len(d.conductorSessions) == 0 {
 		return ""
 	}
-	return d.conductorSessions[d.conductorCursor-1].ProjectPath
+	return conductorLabelsFor(d.conductorSessions, &d.conductorLabels)[d.conductorCursor-1].path
 }
 
 // reapplyDefaultAccount re-runs the #2895 default after the Parent row
@@ -4376,8 +4380,10 @@ func (d *NewDialog) SetRemoteCreationCatalog(catalog *session.RemoteCreationCata
 	d.SetRemoteAccounts(catalog.Accounts)
 	d.SetRemoteMCPs(catalog.MCPs)
 	d.conductorSessions = nil
+	d.conductorLabels = nil
 	for _, parent := range catalog.Conductors {
 		d.conductorSessions = append(d.conductorSessions, &session.Instance{ID: parent.ID, Title: parent.Title})
+		d.conductorLabels = append(d.conductorLabels, conductorLabel{name: parent.Title})
 	}
 	d.validationErr = ""
 	d.updateToolOptions()

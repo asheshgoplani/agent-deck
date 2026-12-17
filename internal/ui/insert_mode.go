@@ -11,6 +11,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/terminal"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // defaultInsertBatchDuration is the production debounce window for coalescing
@@ -120,7 +121,7 @@ func (h *Home) enterInsertMode() bool {
 		h.insertModeSessionID = target.local.ID
 		h.insertModeRemoteName = ""
 		h.insertModeRemoteID = ""
-		h.insertTool = target.local.GetToolThreadSafe()
+		h.insertTool = h.sessionTool(target.local) // #3639: never waits
 	}
 	return true
 }
@@ -217,7 +218,7 @@ func (h *Home) selectedInsertTarget() (insertTargetRef, bool) {
 			return insertTargetRef{}, false
 		}
 		if item.Session.GetTmuxSession() == nil {
-			h.setError(fmt.Errorf("insert mode: session %q has no tmux pane", item.Session.Title))
+			h.setError(fmt.Errorf("insert mode: session %q has no tmux pane", h.sessionTitle(item.Session)))
 			return insertTargetRef{}, false
 		}
 		return insertTargetRef{local: item.Session}, true
@@ -798,13 +799,14 @@ func (h *Home) insertTargetDisplayName() string {
 		defer h.remoteSessionsMu.RUnlock()
 		for _, s := range h.remoteSessions[h.insertModeRemoteName] {
 			if s.ID == h.insertModeRemoteID {
-				return h.insertModeRemoteName + "/" + s.Title
+				return h.insertModeRemoteName + "/" + termtext.CleanField(s.Title)
 			}
 		}
 		return h.insertModeRemoteName + "/" + h.insertModeRemoteID
 	}
 	if inst := h.getInstanceByID(h.insertModeSessionID); inst != nil {
-		return inst.Title
+		// #3639: the title as a non-blocking copy, cleaned where drawn.
+		return termtext.CleanField(h.sessionTitle(inst))
 	}
 	return ""
 }

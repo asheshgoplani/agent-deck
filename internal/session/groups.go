@@ -277,10 +277,13 @@ func attentionPriority(s Status) int {
 //	                — see group_sort config)
 //	2  pin-bottom   fixed at the bottom, exempt from status/recency
 func pinZone(inst *Instance) int {
-	if inst.IsMaestro() {
+	// Title and Pin as sortKeysThreadSafe reads them: SetField writes both
+	// under the session's lock from the web and CLI goroutines (#3639).
+	k := inst.sortKeysThreadSafe()
+	if k.title == MaestroSessionTitle {
 		return -1
 	}
-	switch inst.Pin {
+	switch k.pin {
 	case PinTop:
 		return 0
 	case PinBottom:
@@ -363,7 +366,7 @@ func SortInstancesByActionable(insts []*Instance) {
 	if mode == GroupSortAlphabetical {
 		foldedTitle = make(map[*Instance]string, len(insts))
 		for _, inst := range insts {
-			foldedTitle[inst] = strings.ToLower(inst.Title)
+			foldedTitle[inst] = strings.ToLower(inst.sortKeysThreadSafe().title)
 		}
 	}
 	// Read each attention stamp once too: DisplayLastActivityTime touches the
@@ -548,7 +551,8 @@ func displaySignature(group *Group, mode string) string {
 	for _, s := range group.Sessions {
 		// Title is folded the way the alphabetical mode compares it, so a
 		// case-only rename does not force a re-sort.
-		fmt.Fprintf(&b, "|%q:%d:%q:%q:%d", s.ID, s.Order, s.Pin, strings.ToLower(s.Title), s.CreatedAt.UnixNano())
+		k := s.sortKeysThreadSafe() // #3639: never the live fields
+		fmt.Fprintf(&b, "|%q:%d:%q:%q:%d", s.ID, s.Order, k.pin, strings.ToLower(k.title), s.CreatedAt.UnixNano())
 	}
 	return b.String()
 }

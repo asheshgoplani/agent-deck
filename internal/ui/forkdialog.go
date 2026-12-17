@@ -13,6 +13,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/git"
 	"github.com/asheshgoplani/agent-deck/internal/jujutsu"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // forkFocusTarget identifies a focusable element in the fork dialog. The set of
@@ -57,7 +58,8 @@ type ForkDialog struct {
 
 	// Conductor parent selector
 	conductorSessions []*session.Instance
-	conductorCursor   int // 0 = None, 1..n = conductorSessions[0..n-1]
+	conductorLabels   []conductorLabel // conductorSessions' names and paths, captured at Show
+	conductorCursor   int              // 0 = None, 1..n = conductorSessions[0..n-1]
 }
 
 // forkDialogBaseWidth is the Fork box's .Width() up to 80 columns and
@@ -167,7 +169,7 @@ func (d *ForkDialog) GetParentProjectPath() string {
 	if d.conductorCursor == 0 || d.conductorCursor > len(d.conductorSessions) {
 		return ""
 	}
-	return d.conductorSessions[d.conductorCursor-1].ProjectPath
+	return conductorLabelsFor(d.conductorSessions, &d.conductorLabels)[d.conductorCursor-1].path
 }
 
 // Show displays the dialog with pre-filled values
@@ -209,6 +211,7 @@ func (d *ForkDialog) ShowWithParentSandboxed(originalName, projectPath, groupPat
 
 	// Conductor parent selector
 	d.conductorSessions = conductors
+	d.conductorLabels = captureConductorLabels(conductors)
 	d.conductorCursor = 0
 	for i, c := range conductors {
 		if c.ID == suggestedParentID {
@@ -667,9 +670,8 @@ func (d *ForkDialog) View() string {
 		} else {
 			conductorSection += itemStyle.Render("    None") + "\n"
 		}
-		for i, inst := range d.conductorSessions {
-			name := conductorDisplayName(inst)
-			label := name + " (" + shortPath(inst.ProjectPath) + ")"
+		for i, cl := range conductorLabelsFor(d.conductorSessions, &d.conductorLabels) {
+			label := termtext.CleanField(cl.name) + " (" + termtext.CleanField(shortPath(cl.path)) + ")"
 			if d.conductorCursor == i+1 {
 				conductorSection += selectedStyle.Render("  ▶ "+label) + "\n"
 			} else {
@@ -852,6 +854,47 @@ func conductorDisplayName(inst *session.Instance) string {
 		return name
 	}
 	return inst.GetTitleThreadSafe()
+}
+
+// conductorLabel is a conductor's name and project path as the pickers draw
+// and use them, captured when the dialog opens (raw; cleaned where drawn).
+type conductorLabel struct {
+	name string
+	path string
+}
+
+// captureConductorLabels copies each conductor's name and path when a dialog
+// opens, on the update loop, so View never resolves a name per frame (meta
+// lookups, the session's lock) and never reads the path a web PATCH or CLI
+// edit writes under that lock (#3639). A session whose lock is busy right
+// now is labelled by its ID with no path.
+func captureConductorLabels(conductors []*session.Instance) []conductorLabel {
+	if len(conductors) == 0 {
+		return nil
+	}
+	labels := make([]conductorLabel, len(conductors))
+	for i, inst := range conductors {
+		f, ok := inst.TryDisplayFieldsThreadSafe()
+		if !ok {
+			labels[i] = conductorLabel{name: inst.ID}
+			continue
+		}
+		name := inst.ResolveConductorNameThreadSafe()
+		if name == "" {
+			name = f.Title
+		}
+		labels[i] = conductorLabel{name: name, path: f.ProjectPath}
+	}
+	return labels
+}
+
+// conductorLabelsFor is the labels captured for sessions, captured now when
+// they were not (a caller that set the sessions directly).
+func conductorLabelsFor(sessions []*session.Instance, labels *[]conductorLabel) []conductorLabel {
+	if len(*labels) != len(sessions) {
+		*labels = captureConductorLabels(sessions)
+	}
+	return *labels
 }
 
 // restylePlaceholders re-applies the palette's placeholder colour to the

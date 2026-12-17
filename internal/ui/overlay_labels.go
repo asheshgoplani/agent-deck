@@ -12,6 +12,9 @@ type overlayLabel struct {
 	title  string
 	tool   string
 	status session.Status
+	// path is the stored project path, raw; the search row cleans the tail
+	// it draws. Empty when nothing was captured (snapshot without it, busy).
+	path string
 }
 
 // overlayLabels gives an overlay its session labels without reading an
@@ -24,7 +27,9 @@ type overlayLabels struct {
 	// snapshot is the Home's render snapshot (an atomic load); nil when the
 	// overlay is not wired to a Home.
 	snapshot func() map[string]sessionRenderState
-	held     map[*session.Instance]overlayLabel
+	// held is each item's fields as last copied on the update loop (raw,
+	// stored values), under a lock that was free at that moment.
+	held map[*session.Instance]session.DisplayFields
 }
 
 // fromSnapshot is the published label for inst, if the snapshot has it.
@@ -36,41 +41,57 @@ func (l *overlayLabels) fromSnapshot(inst *session.Instance) (overlayLabel, bool
 	if !ok {
 		return overlayLabel{}, false
 	}
-	return overlayLabel{title: state.title, tool: termtext.CleanField(state.tool), status: state.status}, true
+	return overlayLabel{title: state.title, tool: termtext.CleanField(state.tool), status: state.status, path: state.fields.ProjectPath}, true
 }
 
-// hold captures, on the update loop, a label for each item the snapshot does
-// not have yet (a session added since the last refresh). It only reads a
-// session whose lock is free right now, so filling an overlay never waits on
-// a status sweep either; a busy one is drawn by its ID until the snapshot
-// catches up.
+// hold copies, on the update loop, each item's fields (title, tool, path,
+// status) for the overlay to match and draw. It only reads a session whose
+// lock is free right now (TryDisplayFieldsThreadSafe), so filling or
+// filtering an overlay never waits on a status sweep or a web edit; a busy
+// session keeps the copy held from the last pass, if any.
 func (l *overlayLabels) hold(items []*session.Instance) {
-	l.held = nil
+	prev := l.held
+	l.held = make(map[*session.Instance]session.DisplayFields, len(items))
 	for _, inst := range items {
 		if inst == nil {
 			continue
 		}
-		if _, ok := l.fromSnapshot(inst); ok {
-			continue
+		if f, ok := inst.TryDisplayFieldsThreadSafe(); ok {
+			l.held[inst] = f
+		} else if f, ok := prev[inst]; ok {
+			l.held[inst] = f
 		}
-		title, tool, status, ok := inst.TryLabelsThreadSafe()
-		if !ok {
-			continue
-		}
-		if l.held == nil {
-			l.held = make(map[*session.Instance]overlayLabel)
-		}
-		l.held[inst] = overlayLabel{title: termtext.CleanField(title), tool: termtext.CleanField(tool), status: status}
 	}
+}
+
+// searchFields is what the `/` filter matches inst on, never read from the
+// Instance itself: the copy hold took on the update loop, else the render
+// snapshot's, else only the session's immutable ID (a busy session the
+// snapshot has not seen yet is found by its ID, which is also what View
+// draws for it, and by no status word).
+func (l *overlayLabels) searchFields(inst *session.Instance) session.SearchFields {
+	if f, ok := l.held[inst]; ok {
+		return session.SearchFields{Title: f.Title, ProjectPath: f.ProjectPath, Tool: f.Tool, Status: f.Status}
+	}
+	if l.snapshot != nil {
+		if state, ok := l.snapshot()[inst.ID]; ok {
+			f := state.fields
+			return session.SearchFields{Title: f.Title, ProjectPath: f.ProjectPath, Tool: f.Tool, Status: state.status}
+		}
+	}
+	return session.SearchFields{Title: inst.ID}
 }
 
 // label is what View draws for inst. It never takes Instance.mu.
 func (l *overlayLabels) label(inst *session.Instance) overlayLabel {
 	if lbl, ok := l.fromSnapshot(inst); ok {
+		if f, held := l.held[inst]; held {
+			lbl.path = f.ProjectPath
+		}
 		return lbl
 	}
-	if lbl, ok := l.held[inst]; ok {
-		return lbl
+	if f, ok := l.held[inst]; ok {
+		return overlayLabel{title: termtext.CleanField(f.Title), tool: termtext.CleanField(f.DisplayTool), status: f.Status, path: f.ProjectPath}
 	}
 	if inst == nil {
 		return overlayLabel{}

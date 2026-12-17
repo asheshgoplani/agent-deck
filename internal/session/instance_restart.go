@@ -1662,37 +1662,28 @@ func (i *Instance) CanRestart() bool {
 // CanRestartFresh returns true when the session has a known tool session binding
 // that can be intentionally discarded to start with a new session ID.
 func (i *Instance) CanRestartFresh() bool {
-	if IsClaudeCompatible(i.Tool) {
-		return i.ClaudeSessionID != ""
+	// The tool and session ids are read as one locked copy: SetField writes
+	// them under mu from the web and CLI goroutines (#3639).
+	f := i.DisplayFieldsThreadSafe()
+	if can, decided := f.CanRestartFreshFromFields(); decided {
+		return can
 	}
-	if i.Tool == "gemini" {
-		return i.GeminiSessionID != ""
-	}
-	if i.Tool == "opencode" {
-		return i.OpenCodeSessionID != ""
-	}
-	if i.Tool == "codex" {
-		return i.CodexSessionID != ""
-	}
-	// Hermes and Kimi fresh-restart discard the resume binding and start a new session.
-	if i.Tool == "hermes" || i.Tool == "kimi" {
-		return true
-	}
+	tool := f.Tool
 	// Devin fresh-restart, like Antigravity's, is only meaningful when there
 	// is a recorded conversation to discard.
-	if i.Tool == "devin" {
+	if tool == "devin" {
 		return i.devinRecordedResumeID() != ""
 	}
 	// Antigravity fresh-restart is only meaningful when a binding exists to
 	// discard; otherwise every restart already starts a new conversation.
-	if i.Tool == "antigravity" {
+	if tool == "antigravity" {
 		return i.effectiveAntigravitySessionID() != ""
 	}
 	// DeepSeek fresh-restart is only meaningful when there is a resume binding
 	// to discard. With [deepseek].resume_flag unset (the default) every restart
 	// is already fresh, so offering "restart fresh" as a distinct action would
 	// promise a difference that does not exist.
-	if i.Tool == "deepseek" {
+	if tool == "deepseek" {
 		return DeepSeekSupportsResume()
 	}
 	return i.CanRestartGeneric()

@@ -829,6 +829,10 @@ type Instance struct {
 	// Use GetStatus()/SetStatus() and GetTool()/SetTool() for thread-safe access.
 	// UpdateStatus() acquires the write lock internally.
 	mu sync.RWMutex
+	// sortKeys is the title and pin last read under mu by a list sort
+	// (sortKeysThreadSafe), used when mu is busy so a sort never waits on
+	// it and never reads the fields SetField writes under it (#3639).
+	sortKeys atomic.Pointer[instanceSortKeys]
 
 	// archiveMu guards ArchivedAt (IsArchived, SetArchivedAtThreadSafe) and
 	// SupersededBy (SupersededByThreadSafe), which the switch sets together.
@@ -3768,25 +3772,31 @@ func (i *Instance) SetOMPOptions(opts *OMPOptions) error {
 // `mcp_servers:` schema (user-scoped, YAML), not Claude's project-scoped
 // .mcp.json — agent-deck does not manage it yet.
 func (i *Instance) GetMCPInfo() *MCPInfo {
+	return i.MCPInfoWith(i.DisplayFieldsThreadSafe())
+}
+
+// MCPInfoWith is GetMCPInfo for the tool, command and project path in f, a
+// copy taken under the session's lock (#3639).
+func (i *Instance) MCPInfoWith(f DisplayFields) *MCPInfo {
 	switch {
-	case IsCodexCompatible(i.Tool):
+	case IsCodexCompatible(f.Tool):
 		if i.isRemoteSession() {
 			return &MCPInfo{}
 		}
-		return GetCodexMCPInfo(i.getCodexHomeDir())
-	case IsClaudeCompatible(i.Tool):
-		return GetMCPInfo(i.ProjectPath)
-	case i.Tool == "gemini":
-		return GetGeminiMCPInfo(i.ProjectPath)
-	case i.Tool == "cursor":
-		return GetCursorMCPInfo(i.ProjectPath)
-	case CanonicalToolName(i.Tool) == "opencode":
+		return GetCodexMCPInfo(i.codexHomeForCommand(i.resolveCodexCommand(f.Command)))
+	case IsClaudeCompatible(f.Tool):
+		return GetMCPInfo(f.ProjectPath)
+	case f.Tool == "gemini":
+		return GetGeminiMCPInfo(f.ProjectPath)
+	case f.Tool == "cursor":
+		return GetCursorMCPInfo(f.ProjectPath)
+	case CanonicalToolName(f.Tool) == "opencode":
 		// <project>/opencode.json (local) + ~/.config/opencode/opencode.json
 		// (global), the same files WriteLocalMCPConfig/WriteGlobalMCPConfig
 		// write. Without this, `mcp attached` lists nothing and a global
 		// attach/detach rebuilds the list from empty, dropping catalog
 		// servers already attached (#3457).
-		return GetOpenCodeMCPInfo(i.ProjectPath)
+		return GetOpenCodeMCPInfo(f.ProjectPath)
 	default:
 		return nil
 	}
