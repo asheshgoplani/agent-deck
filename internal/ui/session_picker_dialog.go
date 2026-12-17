@@ -35,21 +35,25 @@ func NewSessionPickerDialog() *SessionPickerDialog {
 	return &SessionPickerDialog{}
 }
 
-// Show opens the picker with the source session and all available instances.
-// Filters out the source session and sessions in error status.
-func (d *SessionPickerDialog) Show(source *session.Instance, allInstances []*session.Instance) {
+// Show opens the picker with the source session and its targets (from the
+// `x` key, Home.getOtherActiveSessions). It drops the source, and any target
+// whose current status is error or stopped. That status is read only if the
+// target's lock is free right now, so Show never waits (#1753); a busy
+// target stays, and sendOutputToSession checks it again before sending. The
+// labels (render snapshot or held copy) give display text only: a status in
+// them can be older than the session's, so it never decides a target.
+func (d *SessionPickerDialog) Show(source *session.Instance, targets []*session.Instance) {
 	d.visible = true
 	d.sourceSession = source
 	d.cursor = 0
-	d.labels.hold(allInstances)
+	d.labels.hold(targets)
 
-	// Filter: exclude source session and error-status sessions
 	d.sessions = nil
-	for _, inst := range allInstances {
-		if inst.ID == source.ID {
+	for _, inst := range targets {
+		if inst == nil || inst.ID == source.ID {
 			continue
 		}
-		if st := d.labels.label(inst).status; st == session.StatusError || st == session.StatusStopped {
+		if st, ok := inst.TryStatusThreadSafe(); ok && sendTargetInactive(st) {
 			continue
 		}
 		d.sessions = append(d.sessions, inst)

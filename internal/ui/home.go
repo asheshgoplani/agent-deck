@@ -923,6 +923,12 @@ type Home struct {
 	// changes scope between them is in neither. Guarded by remoteSessionsMu.
 	remoteOriginGone    map[string]map[string]bool
 	remoteOriginLookups map[string]map[string]bool
+	// remoteOriginGen counts, per remote name, how often the name was
+	// pointed at another host or dropped (seedRemotePolls). Both maps above
+	// are cleared when it moves, and a lookup carries the generation it was
+	// started under: one that answers for an older generation is about
+	// another host and records nothing. Guarded by remoteSessionsMu.
+	remoteOriginGen map[string]uint64
 	// remoteGroups holds each remote's FULL group path list as reported by
 	// its own state DB (`agent-deck group list --json`, fetched on the same
 	// fleet poll). Unlike session-derived buckets it includes EMPTY groups,
@@ -7461,7 +7467,9 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return h, nil
 				}
 				h.sessionPickerDialog.SetSize(h.width, h.height)
-				h.sessionPickerDialog.Show(item.Session, h.instances)
+				// The targets are the live list just read, not the
+				// render snapshot: the snapshot only labels them.
+				h.sessionPickerDialog.Show(item.Session, others)
 			} else {
 				h.explainKeyNeedsSession("send output")
 			}

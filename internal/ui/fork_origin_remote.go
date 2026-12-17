@@ -86,6 +86,7 @@ func (h *Home) remoteForkOriginLine(remoteName string, rs *session.RemoteSession
 type remoteOriginLookupMsg struct {
 	remote  string
 	config  session.RemoteConfig
+	gen     uint64 // remoteOriginGen[remote] when the lookup started
 	ids     []string
 	present map[string]bool
 	err     error
@@ -129,11 +130,12 @@ func (h *Home) remoteOriginLookupCmdLocked(remoteName string) tea.Cmd {
 	}
 	runner := h.remoteRunner(remoteName, rc)
 	ctx := h.ctx
+	gen := h.remoteOriginGen[remoteName]
 	return func() tea.Msg {
 		lookupCtx, cancel := context.WithTimeout(ctx, rc.GetCommandTimeout())
 		defer cancel()
 		present, err := lookupRemoteOrigins(lookupCtx, runner, ids)
-		return remoteOriginLookupMsg{remote: remoteName, config: rc, ids: ids, present: present, err: err}
+		return remoteOriginLookupMsg{remote: remoteName, config: rc, gen: gen, ids: ids, present: present, err: err}
 	}
 }
 
@@ -169,13 +171,33 @@ func lookupRemoteOrigins(ctx context.Context, runner remoteFetchRunner, ids []st
 	return present, nil
 }
 
+// forgetRemoteOriginEvidenceLocked drops what remoteName's lookups learned
+// and the lookups still in flight, and moves its generation on so their
+// answers are ignored: the name now means another host (or none), and the
+// old host's answer says nothing about the new one. Caller holds
+// remoteSessionsMu.
+func (h *Home) forgetRemoteOriginEvidenceLocked(remoteName string) {
+	delete(h.remoteOriginGone, remoteName)
+	delete(h.remoteOriginLookups, remoteName)
+	if h.remoteOriginGen == nil {
+		h.remoteOriginGen = make(map[string]uint64)
+	}
+	h.remoteOriginGen[remoteName]++
+}
+
 // applyRemoteOriginLookup records the ids a lookup found gone. A failed
 // lookup, or one for a remote whose config changed since, records nothing:
 // the origin keeps its short id and the next complete listing asks again.
+// A lookup started before the remote was repointed (an older generation)
+// touches nothing: its in-flight marks were cleared with the repoint, and
+// the ids it holds may be in flight again for the new host.
 func (h *Home) applyRemoteOriginLookup(msg remoteOriginLookupMsg) {
 	matches := h.remotePollConfigMatches(msg.remote, msg.config)
 	h.remoteSessionsMu.Lock()
 	defer h.remoteSessionsMu.Unlock()
+	if msg.gen != h.remoteOriginGen[msg.remote] {
+		return
+	}
 	for _, id := range msg.ids {
 		delete(h.remoteOriginLookups[msg.remote], id)
 	}

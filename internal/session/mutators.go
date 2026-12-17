@@ -207,7 +207,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		// An explicit rename is user intent: lock the title so the #572
 		// Claude-name sync (plan titles, /rename) can't revert it on the
 		// next hook event. Unlock via `session set <id> title-locked false`.
-		inst.TitleLocked = true
+		inst.withWriteLock(func() { inst.TitleLocked = true })
 		inst.SyncTmuxDisplayName()
 
 	case FieldPath:
@@ -217,18 +217,17 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		// session's path names a directory on the remote host, so this machine's
 		// cwd is not a valid anchor for it — leave those verbatim.
 		if inst.IsSSH() {
-			inst.ProjectPath = value
+			inst.withWriteLock(func() { inst.ProjectPath = value })
 			break
 		}
 		resolved, resErr := ResolveProjectPath(value)
 		if resErr != nil {
 			return oldValue, nil, &MutationError{Field: field, Msg: resErr.Error()}
 		}
-		inst.ProjectPath = resolved
+		inst.withWriteLock(func() { inst.ProjectPath = resolved })
 
 	case FieldCommand:
 		oldValue = inst.Command
-		inst.Command = value
 		// #1821: any direct command edit through this generic mutator
 		// invalidates the SubcommandPassthrough provenance guarantee —
 		// that flag means "resolveSessionCommand itself validated this
@@ -243,39 +242,47 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		// happens to look like a subcommand — is the safe default; the
 		// flag can only become true again through the CLI passthrough
 		// route that actually validates it.
-		inst.SubcommandPassthrough = false
-		inst.TrackCommandExit = false
+		inst.withWriteLock(func() {
+			inst.Command = value
+			inst.SubcommandPassthrough = false
+			inst.TrackCommandExit = false
+		})
 
 	case FieldTool:
 		oldValue = inst.Tool
 		if inst.Tool == "opencode" {
 			oldValue = inst.OpenCodeCommandName()
 		}
-		inst.Tool = CanonicalToolName(value)
-		if value == "opencode2" || (oldValue == "opencode2" && value == "opencode") {
-			inst.Command = value
-		} else if oldValue == "opencode2" && inst.Tool != "opencode" {
-			inst.Command = ""
-		}
-		inst.TrackCommandExit = false
-		// Leaving claude → drop encoded ClaudeOptions so a same-submit
-		// skip/auto toggle (Tool applies last) doesn't leave ghost flags
-		// for a future shell→claude switch. UnmarshalClaudeOptions
-		// returns nil for non-claude wrappers, so other tools' options
-		// pass through.
-		if !IsClaudeCompatible(value) {
-			if opts, _ := UnmarshalClaudeOptions(inst.ToolOptionsJSON); opts != nil {
-				inst.ToolOptionsJSON = nil
+		// Tool and Command are what displayToolLocked reads under the read
+		// lock (TryLabelsThreadSafe, DisplayToolThreadSafe), so they are
+		// written under the write lock: a web edit runs on its own goroutine.
+		inst.withWriteLock(func() {
+			inst.Tool = CanonicalToolName(value)
+			if value == "opencode2" || (oldValue == "opencode2" && value == "opencode") {
+				inst.Command = value
+			} else if oldValue == "opencode2" && inst.Tool != "opencode" {
+				inst.Command = ""
 			}
-		}
+			inst.TrackCommandExit = false
+			// Leaving claude → drop encoded ClaudeOptions so a same-submit
+			// skip/auto toggle (Tool applies last) doesn't leave ghost flags
+			// for a future shell→claude switch. UnmarshalClaudeOptions
+			// returns nil for non-claude wrappers, so other tools' options
+			// pass through.
+			if !IsClaudeCompatible(value) {
+				if opts, _ := UnmarshalClaudeOptions(inst.ToolOptionsJSON); opts != nil {
+					inst.ToolOptionsJSON = nil
+				}
+			}
+		})
 
 	case FieldWrapper:
 		oldValue = inst.Wrapper
-		inst.Wrapper = value
+		inst.withWriteLock(func() { inst.Wrapper = value })
 
 	case FieldNotes:
 		oldValue = inst.Notes
-		inst.Notes = value
+		inst.withWriteLock(func() { inst.Notes = value })
 
 	case FieldColor:
 		oldValue = inst.Color
@@ -286,7 +293,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 				Msg:   fmt.Sprintf("invalid color %q — expected '#RRGGBB', ANSI '0'..'255', or '' to clear", trimmed),
 			}
 		}
-		inst.Color = trimmed
+		inst.withWriteLock(func() { inst.Color = trimmed })
 
 	case FieldChannels:
 		if inst.Tool != "claude" {
@@ -302,7 +309,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 				parsed = append(parsed, s)
 			}
 		}
-		inst.Channels = parsed
+		inst.withWriteLock(func() { inst.Channels = parsed })
 
 	case FieldPlugins:
 		// RFC docs/rfc/PLUGIN_ATTACH.md §4.5. Catalog-only validation:
@@ -343,7 +350,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 			}
 			parsed = append(parsed, s)
 		}
-		inst.Plugins = parsed
+		inst.withWriteLock(func() { inst.Plugins = parsed })
 
 		// Channel auto-link reconciliation (RFC §4.7, fixes G4+C2).
 		// syncPluginChannels handles the opt-out case internally — when
@@ -371,18 +378,19 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 			}
 		}
 		if len(cleaned) == 0 {
-			inst.ExtraArgs = nil
-		} else {
-			inst.ExtraArgs = cleaned
+			cleaned = nil
 		}
+		inst.withWriteLock(func() { inst.ExtraArgs = cleaned })
 
 	case FieldClaudeSessionID:
 		oldValue = inst.ClaudeSessionID
-		inst.ClaudeSessionID = value
+		inst.withWriteLock(func() {
+			inst.ClaudeSessionID = value
+			inst.ClaudeDetectedAt = time.Now()
+		})
 		// #1815: an operator naming the conversation id for this session is
 		// an explicit ownership declaration.
-		inst.markClaudeSessionIDVerified()
-		inst.ClaudeDetectedAt = time.Now()
+		inst.markClaudeSessionIDValueVerified(value)
 		postCommit = makeSessionEnvPostCommit(inst, "CLAUDE_SESSION_ID", value)
 		// Issue #923 (reporter @bautrey): when the user explicitly clears
 		// the session id, the hook .sid sidecar at
@@ -397,8 +405,10 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 
 	case FieldGeminiSessionID:
 		oldValue = inst.GeminiSessionID
-		inst.GeminiSessionID = value
-		inst.GeminiDetectedAt = time.Now()
+		inst.withWriteLock(func() {
+			inst.GeminiSessionID = value
+			inst.GeminiDetectedAt = time.Now()
+		})
 		postCommit = makeSessionEnvPostCommit(inst, "GEMINI_SESSION_ID", value)
 
 	case FieldAntigravitySessionID:
@@ -407,14 +417,16 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		if err != nil {
 			return oldValue, nil, err
 		}
-		inst.AntigravitySessionID = normalized
-		if normalized == "" {
-			inst.AntigravityDetectedAt = time.Time{}
-			inst.antigravitySessionCleared = true
-		} else {
-			inst.AntigravityDetectedAt = time.Now()
-			inst.antigravitySessionCleared = false
-		}
+		inst.withWriteLock(func() {
+			inst.AntigravitySessionID = normalized
+			if normalized == "" {
+				inst.AntigravityDetectedAt = time.Time{}
+				inst.antigravitySessionCleared = true
+			} else {
+				inst.AntigravityDetectedAt = time.Now()
+				inst.antigravitySessionCleared = false
+			}
+		})
 		inst.persistAntigravitySessionBinding(normalized, inst.AntigravityDetectedAt)
 		postCommit = makeSessionEnvPostCommit(inst, "ANTIGRAVITY_SESSION_ID", normalized)
 
@@ -424,8 +436,10 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		if err != nil {
 			return oldValue, nil, err
 		}
-		inst.OpenCodeSessionID = normalized
-		inst.OpenCodeDetectedAt = time.Now()
+		inst.withWriteLock(func() {
+			inst.OpenCodeSessionID = normalized
+			inst.OpenCodeDetectedAt = time.Now()
+		})
 
 	case FieldCodexSessionID:
 		oldValue = inst.CodexSessionID
@@ -433,33 +447,37 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		if err != nil {
 			return oldValue, nil, err
 		}
-		inst.CodexSessionID = normalized
-		inst.CodexDetectedAt = time.Now()
+		inst.withWriteLock(func() {
+			inst.CodexSessionID = normalized
+			inst.CodexDetectedAt = time.Now()
+		})
 
 	case FieldToolSessionID:
 		// Trim so whitespace-only is a clear; resume argv must not inject bare spaces.
 		value = strings.TrimSpace(value)
 		oldValue = inst.GenericSessionID
-		inst.GenericSessionID = value
-		if value == "" {
-			inst.GenericDetectedAt = time.Time{}
-			// Mark intentional clear so instanceToRow writes explicit empty
-			// into tool_data; sticky merge only preserves on key omission.
-			inst.genericSessionIDCleared = true
-			inst.GenericSessionTool = ""
-			inst.GenericSessionCommand = ""
-			inst.GenericSessionLocation = ""
-		} else {
-			inst.GenericDetectedAt = time.Now()
-			inst.genericSessionIDCleared = false
+		var scope genericSessionScope
+		if value != "" {
 			// An operator binding an id binds it for THIS tool running THIS
 			// command at THIS location; the id stops being eligible if any of
 			// the three changes.
-			scope := inst.currentGenericSessionScope()
+			scope = inst.currentGenericSessionScope()
+		}
+		inst.withWriteLock(func() {
+			inst.GenericSessionID = value
+			if value == "" {
+				inst.GenericDetectedAt = time.Time{}
+				// Mark intentional clear so instanceToRow writes explicit empty
+				// into tool_data; sticky merge only preserves on key omission.
+				inst.genericSessionIDCleared = true
+			} else {
+				inst.GenericDetectedAt = time.Now()
+				inst.genericSessionIDCleared = false
+			}
 			inst.GenericSessionTool = scope.Tool
 			inst.GenericSessionCommand = scope.Command
 			inst.GenericSessionLocation = scope.Location
-		}
+		})
 		// Write-through to the store the instance was loaded from (or the
 		// global one for an instance that has none; skipped when neither
 		// exists). A later full SaveWithGroups still applies the value via
@@ -489,7 +507,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		if perr != nil {
 			return oldValue, nil, &MutationError{Field: field, Msg: perr.Error()}
 		}
-		inst.TitleLocked = b
+		inst.withWriteLock(func() { inst.TitleLocked = b })
 
 	case FieldNoTransitionNotify:
 		oldValue = strconv.FormatBool(inst.NoTransitionNotify)
@@ -497,7 +515,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		if perr != nil {
 			return oldValue, nil, &MutationError{Field: field, Msg: perr.Error()}
 		}
-		inst.NoTransitionNotify = b
+		inst.withWriteLock(func() { inst.NoTransitionNotify = b })
 
 	case FieldSkipPermissions:
 		oldValue, err = setClaudeOptionBool(inst, field, value,
@@ -543,7 +561,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		if perr != nil {
 			return oldValue, nil, &MutationError{Field: field, Msg: perr.Error()}
 		}
-		inst.IdleTimeoutSecs = secs
+		inst.withWriteLock(func() { inst.IdleTimeoutSecs = secs })
 
 	case FieldWaitTimeout:
 		// ASK-119: live; the wait timer's next tick reads the new value.
@@ -552,7 +570,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		if perr != nil {
 			return oldValue, nil, &MutationError{Field: field, Msg: perr.Error()}
 		}
-		inst.WaitTimeout = norm
+		inst.withWriteLock(func() { inst.WaitTimeout = norm })
 
 	case FieldContextLevel:
 		// #2260: empty clears the override (inherit group/global); anything
@@ -560,15 +578,15 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		// is baked into the spawn command's identity/primer flag.
 		oldValue = inst.ContextLevel
 		trimmed := strings.TrimSpace(value)
-		if trimmed == "" {
-			inst.ContextLevel = ""
-		} else {
+		level := ""
+		if trimmed != "" {
 			norm, perr := NormalizeContextLevel(trimmed)
 			if perr != nil {
 				return oldValue, nil, &MutationError{Field: field, Msg: perr.Error()}
 			}
-			inst.ContextLevel = norm
+			level = norm
 		}
+		inst.withWriteLock(func() { inst.ContextLevel = level })
 
 	case FieldInstructionsFile:
 		// #3206: the value replaces the whole list; empty clears it.
@@ -579,19 +597,21 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		if perr != nil {
 			return oldValue, nil, &MutationError{Field: field, Msg: perr.Error()}
 		}
-		inst.InstructionsFiles = files
+		inst.withWriteLock(func() { inst.InstructionsFiles = files })
 
 	case FieldPromptSuggestions:
 		// Restart-required: the setting is an env var in the spawn command.
 		oldValue = inst.PromptSuggestions
-		inst.PromptSuggestions = ""
+		mode := ""
 		if trimmed := strings.TrimSpace(value); trimmed != "" {
-			mode, perr := NormalizePromptSuggestions(trimmed)
+			norm, perr := NormalizePromptSuggestions(trimmed)
 			if perr != nil {
+				inst.withWriteLock(func() { inst.PromptSuggestions = "" })
 				return oldValue, nil, &MutationError{Field: field, Msg: perr.Error()}
 			}
-			inst.PromptSuggestions = mode
+			mode = norm
 		}
+		inst.withWriteLock(func() { inst.PromptSuggestions = mode })
 
 	case FieldModel:
 		// #1436: persist the operator's selected model into the tool-specific
@@ -644,7 +664,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		if tmuxSessionRunning(inst) {
 			return oldValue, nil, &MutationError{Field: field, Msg: "session is running: stop it first (agent-deck session stop <id>), then set tmux-socket and start it"}
 		}
-		inst.TmuxSocketName = name
+		inst.withWriteLock(func() { inst.TmuxSocketName = name })
 		if ts := inst.GetTmuxSession(); ts != nil {
 			ts.SocketName = name
 		}
@@ -655,8 +675,10 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		if perr != nil {
 			return oldValue, nil, &MutationError{Field: field, Msg: fmt.Sprintf("invalid favorite %q — expected true or false", value)}
 		}
-		inst.favoriteCleared = inst.Favorite && !fav
-		inst.Favorite = fav
+		inst.withWriteLock(func() {
+			inst.favoriteCleared = inst.Favorite && !fav
+			inst.Favorite = fav
+		})
 
 	case FieldPin:
 		// pin-sessions: anchor the session to the top/bottom of its group,
@@ -665,7 +687,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		oldValue = string(inst.Pin)
 		switch PinMode(strings.TrimSpace(value)) {
 		case PinNone, PinTop, PinBottom:
-			inst.Pin = PinMode(strings.TrimSpace(value))
+			inst.withWriteLock(func() { inst.Pin = PinMode(strings.TrimSpace(value)) })
 		default:
 			return oldValue, nil, &MutationError{
 				Field: field,

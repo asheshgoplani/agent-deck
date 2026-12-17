@@ -1295,6 +1295,17 @@ func (inst *Instance) DisplayToolThreadSafe() string {
 	return inst.displayToolLocked()
 }
 
+// TryStatusThreadSafe is GetStatusThreadSafe for a caller on the TUI's update
+// loop that must not queue behind a status sweep holding mu (#1753): ok is
+// false, and nothing is read, when a writer holds or waits for the lock.
+func (inst *Instance) TryStatusThreadSafe() (status Status, ok bool) {
+	if !inst.mu.TryRLock() {
+		return "", false
+	}
+	defer inst.mu.RUnlock()
+	return inst.Status, true
+}
+
 // TryLabelsThreadSafe reads the title, display tool and status under the read
 // lock only when it is free now; ok is false, and nothing is read, when a
 // writer holds or waits for it. For callers on the TUI's goroutines that must
@@ -1357,6 +1368,17 @@ func (inst *Instance) SetTitleThreadSafe(t string) {
 	inst.mu.Lock()
 	inst.Title = t
 	inst.mu.Unlock()
+}
+
+// withWriteLock runs set under the instance's write lock. SetField writes
+// every plain field through it, as SetTitleThreadSafe does for the title, so
+// a reader that holds mu (TryLabelsThreadSafe, DisplayToolThreadSafe) never
+// overlaps a web or CLI edit made on another goroutine. set must only assign
+// fields: it must not call anything that takes mu.
+func (inst *Instance) withWriteLock(set func()) {
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+	set()
 }
 
 // SetToolThreadSafe sets the tool name with write-lock protection.

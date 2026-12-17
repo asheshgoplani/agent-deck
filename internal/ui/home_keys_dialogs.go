@@ -1888,10 +1888,20 @@ func (h *Home) copySessionOutput(inst *session.Instance) tea.Cmd {
 func (h *Home) sendOutputToSession(source, target *session.Instance) tea.Cmd {
 	peers := h.snapshotInstances()
 	return func() tea.Msg {
+		// Off the update loop, so these reads may wait for the locks. The
+		// target was picked from a list read without waiting
+		// (getOtherActiveSessions), so its state is checked again here.
+		sourceTitle, targetTitle := source.GetTitleThreadSafe(), target.GetTitleThreadSafe()
+		if st := target.GetStatusThreadSafe(); sendTargetInactive(st) {
+			return sendOutputResultMsg{
+				targetTitle: targetTitle,
+				err:         fmt.Errorf("target session is %s", st),
+			}
+		}
 		content, err := getSessionContent(source, peers)
 		if err != nil {
 			return sendOutputResultMsg{
-				targetTitle: target.Title,
+				targetTitle: targetTitle,
 				err:         err,
 			}
 		}
@@ -1903,27 +1913,27 @@ func (h *Home) sendOutputToSession(source, target *session.Instance) tea.Cmd {
 
 		// Wrap with header/footer
 		wrapped := fmt.Sprintf("--- Output from [%s] ---\n%s\n--- End output from [%s] ---\n",
-			source.Title, content, source.Title)
+			sourceTitle, content, sourceTitle)
 
 		tmuxSession := target.GetTmuxSession()
 		if tmuxSession == nil {
 			return sendOutputResultMsg{
-				targetTitle: target.Title,
+				targetTitle: targetTitle,
 				err:         fmt.Errorf("target session has no tmux pane"),
 			}
 		}
 
 		if err := tmuxSession.SendKeysChunked(wrapped); err != nil {
 			return sendOutputResultMsg{
-				targetTitle: target.Title,
+				targetTitle: targetTitle,
 				err:         fmt.Errorf("send failed: %w", err),
 			}
 		}
 
 		lineCount := strings.Count(content, "\n")
 		return sendOutputResultMsg{
-			sourceTitle: source.Title,
-			targetTitle: target.Title,
+			sourceTitle: sourceTitle,
+			targetTitle: targetTitle,
 			lineCount:   lineCount,
 		}
 	}
@@ -1990,20 +2000,30 @@ func (h *Home) handleWorktreeFinishDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd
 	return h, nil
 }
 
-// getOtherActiveSessions returns sessions excluding the given ID and error/stopped-status sessions.
+// getOtherActiveSessions is the `x` picker's targets: every session but
+// excludeID whose current status is not error or stopped. It runs on the
+// update loop, so it reads each status only if the session's lock is free
+// right now (#1753). A session whose lock is busy (a status sweep is updating
+// it) is offered, since its current state cannot be read without waiting;
+// sendOutputToSession checks it again, off the loop, before sending. The
+// render snapshot is never used here: it can be older than the session's
+// state, and it only gives the picker its display text.
 func (h *Home) getOtherActiveSessions(excludeID string) []*session.Instance {
 	var result []*session.Instance
 	for _, inst := range h.instances {
-		if inst.ID == excludeID {
+		if inst == nil || inst.ID == excludeID {
 			continue
 		}
-		s := inst.GetStatusThreadSafe()
-		if s == session.StatusError || s == session.StatusStopped {
-			continue
+		if s, ok := inst.TryStatusThreadSafe(); !ok || !sendTargetInactive(s) {
+			result = append(result, inst)
 		}
-		result = append(result, inst)
 	}
 	return result
+}
+
+// sendTargetInactive reports a status that cannot take sent output.
+func sendTargetInactive(s session.Status) bool {
+	return s == session.StatusError || s == session.StatusStopped
 }
 
 // getSessionContent retrieves displayable content from a session.
