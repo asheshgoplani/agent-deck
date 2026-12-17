@@ -64,11 +64,18 @@ func (s *Server) handleCards(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// cameThroughProxy reports a request relayed by a same-host reverse proxy
+// (Tailscale Serve, Caddy, nginx). The agent route is for local sessions only.
+func cameThroughProxy(r *http.Request) bool {
+	return requestCameThroughLocalProxy(r) || r.Header.Get("Forwarded") != "" ||
+		r.Header.Get("X-Real-Ip") != "" || r.Header.Get("X-Forwarded-Host") != "" || r.Header.Get("X-Forwarded-Proto") != ""
+}
+
 // The agent has only a session capability. Never give it the web owner token.
 func (s *Server) handleCardRequest(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
+	if err != nil || !net.ParseIP(host).IsLoopback() || cameThroughProxy(r) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -85,7 +92,12 @@ func (s *Server) handleCardRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.cfg.Cards.Do(r.Header.Get("X-Card-Session"), req)
+	if errors.Is(err, cards.ErrThrottled) {
+		http.Error(w, err.Error(), http.StatusTooManyRequests)
+		return
+	}
 	if err != nil {
+		// Fixed server texts only; the shared-uid refusal names the fix.
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
