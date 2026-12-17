@@ -539,7 +539,7 @@ func (h *Home) getSessionRenderState(inst *session.Instance) sessionRenderState 
 //   - DRAW paths (View, every render helper, the help bar, previews, cards,
 //     list rows, overlay View methods) never wait on a session's lock. They
 //     use the render snapshot or a TryRLock copy: sessionFields and its
-//     wrappers (sessionTitle, sessionPath, sessionStatus, sessionTool,
+//     wrappers (sessionTitle, sessionStatus, sessionTool,
 //     sessionCanFork, sessionCanRestartFresh), the session package's Try*
 //     getters, getSessionRenderState. The display fallback (the snapshot's
 //     older copy, the ID as a title, "" as a path) is allowed there, and in
@@ -660,12 +660,6 @@ func (h *Home) sessionTitle(inst *session.Instance) string {
 func (h *Home) sessionStatus(inst *session.Instance) session.Status {
 	f, _ := h.sessionFields(inst)
 	return f.Status
-}
-
-// sessionPath is inst's stored project path (sessionFields), "" when unknown.
-func (h *Home) sessionPath(inst *session.Instance) string {
-	f, _ := h.sessionFields(inst)
-	return f.ProjectPath
 }
 
 // sessionActivityTime is Instance.DisplayLastActivityTime for the TUI's update
