@@ -28,6 +28,7 @@ import (
 	"github.com/muesli/termenv"
 	"golang.org/x/term"
 
+	"github.com/asheshgoplani/agent-deck/internal/cards"
 	"github.com/asheshgoplani/agent-deck/internal/childenv"
 	"github.com/asheshgoplani/agent-deck/internal/core"
 	"github.com/asheshgoplani/agent-deck/internal/costs"
@@ -489,6 +490,9 @@ func execSelfRestart(w io.Writer, settings session.TmuxSettings, exe string, han
 }
 
 func main() {
+	if os.Getenv("AGENTDECK_CARD_OWNER_KEY") != "" {
+		cards.CaptureSession()
+	}
 	processStart := time.Now() // tui.first_frame start (optiming); one clock read
 	// #3412: before any goroutine starts, so os.Stderr is only reassigned
 	// while main is the only goroutine. A no-op off macOS.
@@ -789,6 +793,9 @@ func main() {
 			return
 		case "todo":
 			handleTodo(profile, args[1:])
+			return
+		case "card":
+			handleCard(args[1:])
 			return
 		case "ask":
 			handleAsk(profile, args[1:])
@@ -1985,7 +1992,7 @@ var commandRegistry = map[string]bool{
 	"group": true, "try": true, "launch": true, "conductor": true,
 	"agents": true, "agent": true,
 	"telegram-doctor": true, "watcher": true, "openclaw": true, "oc": true,
-	"remote": true, "remote-agent": true, "provider": true, "system": true, "worktree": true, "wt": true, "costs": true, "stats": true, "discover": true, "open": true, "switch": true, "todo": true, "ask": true, "browser": true, "file": true, "events": true, "triggers": true, "orders": true, "trace": true, "daemon": true, "usage": true, "web": true, "config": true, "recall": true, "connect": true, "voice": true, "needs-me": true,
+	"remote": true, "remote-agent": true, "provider": true, "system": true, "worktree": true, "wt": true, "costs": true, "stats": true, "discover": true, "open": true, "switch": true, "todo": true, "card": true, "ask": true, "browser": true, "file": true, "events": true, "triggers": true, "orders": true, "trace": true, "daemon": true, "usage": true, "web": true, "config": true, "recall": true, "connect": true, "voice": true, "needs-me": true,
 	"uninstall": true, "migrate-paths": true, "hook-handler": true,
 	"codex-notify": true, "hooks": true, "codex-hooks": true, "gemini-hooks": true,
 	"hermes-hooks": true, "kimi-hooks": true, "cursor-hooks": true, "tmux-hooks": true, "pi-hooks": true, "deepseek": true, "notify-daemon": true,
@@ -5310,6 +5317,7 @@ func printHelp() {
 	fmt.Println("  switch <query>   Show a session in the Mac app (or attach here) by id, title or part of one [--json]")
 	fmt.Println("  todo <op>        The owner's to-do list: add, list, done, undo, remove [--json] (docs/todos.md)")
 	fmt.Println("  open <file|url>  Show a page in the Mac app Browser panel [--session <id|title>]")
+	fmt.Println("  card <command>   Ask the paired phone for a signed decision (docs/cards.md)")
 	fmt.Println("  ask <kind>       Ask the owner for a secret, choice or text in a dialog (docs/ask.md)")
 	fmt.Println("  browser <op>     Drive the session's Mac app Browser: open, tabs, close, click, type, read, shot")
 	fmt.Println("  file bundle      Export a page folder as a size-capped tar [--session <id>]")

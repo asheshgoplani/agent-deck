@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/cards"
 	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -22,6 +23,7 @@ import (
 
 // Config defines runtime options for the web server.
 type Config struct {
+	Cards        *cards.Desk
 	ListenAddr   string
 	Profile      string
 	ReadOnly     bool
