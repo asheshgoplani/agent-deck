@@ -12,7 +12,7 @@ The existing HTTPS endpoint must route GET and POST on `/api/cards`, preserve th
 
 ## Templates
 
-Replace the example digest before starting. The server validates the entire file at startup. Fields are required plain text substitutions in the title. No template expressions execute. Only listed sessions can use a template. The phone shows whether a card is a built-in kind ("Built-in: approve") or a named template ("Template: approve-bitwarden-write") and which session asked. By default a session can also ask for every built-in card, so treat all message text as an agent request, never proof of authority. To narrow that, list the built-in kinds a session may use under `[builtin_kinds]`. A session that is not listed may use all of them. An empty list limits the session to the templates it is allowed.
+Replace the example digest before starting. The server validates the entire file at startup. Fields are required plain text substitutions in the title. No template expressions execute. Only listed sessions can use a template. The phone shows whether a card is a built-in kind ("Built-in card: approve") or a named template ("Template: approve-bitwarden-write") and which session asked. By default a session can also ask for every built-in card, so treat all message text as an agent request, never proof of authority. To narrow that, list the built-in kinds a session may use under `[builtin_kinds]`. A session that is not listed may use all of them. An empty list limits the session to the templates it is allowed.
 
 Top-level keys go before the first table:
 
