@@ -2488,10 +2488,12 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 				break
 			}
 
-			// Status icon
+			// Status icon. Title, tool and status are drawn without
+			// waiting on the member's lock (#1753), cleaned.
+			lbl := h.drawnLabel(sess)
 			statusIcon := "○"
 			statusColor := ColorTextDim
-			switch sess.Status {
+			switch lbl.status {
 			case session.StatusRunning:
 				statusIcon, statusColor = "●", ColorGreen
 			case session.StatusWaiting:
@@ -2502,8 +2504,8 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 				statusIcon, statusColor = "■", ColorTextDim
 			}
 			status := lipgloss.NewStyle().Foreground(statusColor).Render(statusIcon)
-			name := lipgloss.NewStyle().Foreground(ColorText).Render(h.drawnTitle(sess)) // lock-free (#1753), cleaned
-			tool := lipgloss.NewStyle().Foreground(ColorPurple).Faint(true).Render(sess.Tool)
+			name := lipgloss.NewStyle().Foreground(ColorText).Render(lbl.title)
+			tool := lipgloss.NewStyle().Foreground(ColorPurple).Faint(true).Render(lbl.tool)
 
 			b.WriteString(fmt.Sprintf("  %s %s %s\n", status, name, tool))
 		}

@@ -41,12 +41,14 @@ func NewSessionPickerDialog() *SessionPickerDialog {
 // target's lock is free right now, so Show never waits (#1753); a busy
 // target stays, and sendOutputToSession checks it again before sending. The
 // labels (render snapshot or held copy) give display text only: a status in
-// them can be older than the session's, so it never decides a target.
+// them can be older than the session's, so it never decides a target. The
+// source's label is held with the targets', so View names a source the
+// snapshot has not seen yet, again without waiting on its lock.
 func (d *SessionPickerDialog) Show(source *session.Instance, targets []*session.Instance) {
 	d.visible = true
 	d.sourceSession = source
 	d.cursor = 0
-	d.labels.hold(targets)
+	d.labels.hold(append([]*session.Instance{source}, targets...))
 
 	d.sessions = nil
 	for _, inst := range targets {

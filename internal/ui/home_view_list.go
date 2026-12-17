@@ -224,10 +224,12 @@ func (h *Home) buildGroupRenderStats(snapshot map[string]sessionRenderState) map
 					directTint = sess.Color
 				}
 			}
+			// A member the snapshot has not seen yet is read only if its
+			// lock is free now: a draw never waits on a session (#1753).
 			state, ok := snapshot[sess.ID]
 			status := state.status
 			if !ok {
-				status = sess.GetStatusThreadSafe()
+				status, _ = sess.TryStatusThreadSafe()
 			}
 			switch status {
 			case session.StatusRunning:

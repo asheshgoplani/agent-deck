@@ -29,18 +29,30 @@ const forkGlyph = "⑂"
 const forkOriginDeletedLabel = "(deleted)"
 
 // drawnTitle is a session's title as rows draw it, cleaned of escape
-// sequences, read without taking that session's Instance.mu: from the render
-// snapshot, as the list rows read it. UpdateStatus holds mu as a writer
-// across tmux calls, and a reader queued behind it would stall View() for
-// seconds (#1753). Only a session the snapshot has not seen yet (just
-// created) is read under its lock, as getSessionRenderState does.
+// sequences, read without waiting on that session's Instance.mu
+// (drawnLabel).
 func (h *Home) drawnTitle(inst *session.Instance) string {
+	return h.drawnLabel(inst).title
+}
+
+// drawnLabel is a session's title, display tool and status as a draw shows
+// them, cleaned for the terminal, without waiting on its Instance.mu:
+// UpdateStatus holds mu as a writer across tmux calls and a web edit
+// (WebMutator.UpdateSession) takes it too, and a reader queued behind either
+// would stall View() (#1753). It reads the render snapshot, as the list rows
+// do; a session the snapshot has not seen yet (just added) is read only if
+// its lock is free right now, else drawn by its cleaned ID with no tool or
+// status until the next refresh.
+func (h *Home) drawnLabel(inst *session.Instance) overlayLabel {
 	if snap := h.getSessionRenderSnapshot(); snap != nil {
 		if state, ok := snap[inst.ID]; ok {
-			return state.title
+			return overlayLabel{title: state.title, tool: termtext.CleanField(state.tool), status: state.status}
 		}
 	}
-	return termtext.CleanField(inst.GetTitleThreadSafe())
+	if title, tool, status, ok := inst.TryLabelsThreadSafe(); ok {
+		return overlayLabel{title: termtext.CleanField(title), tool: termtext.CleanField(tool), status: status}
+	}
+	return overlayLabel{title: termtext.CleanField(inst.ID)}
 }
 
 // forkOriginTitle resolves a fork's origin live by id, so a rename of the
