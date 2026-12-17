@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 
@@ -69,12 +70,15 @@ func (r *RemoteSessionInfo) Clean() {
 		&r.TranscriptPath, &r.Title, &r.Path, &r.Group, &r.Tool, &r.Command,
 		&r.Status, &r.CreatedAt, &r.Account, &r.Substate, &r.SubstateDetail,
 		&r.LastActivityAt, &r.WaitingSince, &r.ConductorName,
-		// ForkedFrom is an ID but only a display hint (the fork cue and
-		// the "fork of" lookup), so it is cleaned rather than refused: a
-		// bad value must not drop the row (#3639).
-		&r.ForkedFrom,
 	} {
 		*f = termtext.CleanField(*f)
+	}
+	// ForkedFrom is matched against row IDs (the "fork of" lookup), so it is
+	// never cleaned: cleaning could turn a malformed ID into another row's
+	// valid one. It is optional, so a malformed value reads as absent
+	// rather than dropping the row (#3639).
+	if r.ForkedFrom != "" && !ValidRemoteSessionID(string(r.ForkedFrom)) {
+		r.ForkedFrom = ""
 	}
 	if r.Viewers != nil {
 		viewers := make([]tmux.Viewer, len(*r.Viewers))
@@ -260,4 +264,19 @@ func (c *RemoteCreationCatalog) sanitize() {
 		conductors = append(conductors, cd)
 	}
 	c.Conductors = conductors
+}
+
+// LenientString is a string field a remote may send malformed without
+// failing the whole reply: any JSON value other than a string (a number,
+// object, array, bool or null) decodes to "". It encodes as a plain string.
+type LenientString string
+
+// UnmarshalJSON reads a JSON string; anything else is "".
+func (s *LenientString) UnmarshalJSON(b []byte) error {
+	var v string
+	if json.Unmarshal(b, &v) != nil {
+		v = ""
+	}
+	*s = LenientString(v)
+	return nil
 }

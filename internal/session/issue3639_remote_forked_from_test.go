@@ -46,8 +46,9 @@ func TestIssue3639_RemoteSessionInfoOlderRemoteNoForkedFrom(t *testing.T) {
 	}
 }
 
-// A hostile forked_from never reaches the TUI with control characters,
-// and the row itself is kept (the origin is a display hint, not a key).
+// A hostile forked_from never reaches the TUI: it is not a valid ID, so it
+// reads as absent (never cleaned into some other ID), and the row itself is
+// kept (the origin is an optional hint, not a key).
 func TestIssue3639_RemoteForkedFromSanitized(t *testing.T) {
 	rows, err := parseRemoteSessions([]byte(`[{"id":"fork-1","title":"fork","forked_from":"origin\u001b]52;c;aGk=\u0007-1"}]`))
 	if err != nil {
@@ -56,13 +57,13 @@ func TestIssue3639_RemoteForkedFromSanitized(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("row with a hostile forked_from was dropped: rows=%d", len(rows))
 	}
+	if rows[0].ForkedFrom != "" {
+		t.Fatalf("hostile forked_from kept as %q, want \"\"", rows[0].ForkedFrom)
+	}
 	encoded, _ := json.Marshal(rows)
 	var forwarded []map[string]any
 	_ = json.Unmarshal(encoded, &forwarded)
-	got, _ := forwarded[0]["forked_from"].(string)
-	for _, r := range got {
-		if r < 0x20 || r == 0x7f {
-			t.Fatalf("forked_from kept a control character: %q", got)
-		}
+	if got, has := forwarded[0]["forked_from"]; has {
+		t.Fatalf("hostile forked_from forwarded as %q: %s", got, encoded)
 	}
 }

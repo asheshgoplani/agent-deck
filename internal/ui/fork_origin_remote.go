@@ -16,7 +16,7 @@ import (
 
 // remoteIsFork reports whether a remote row is a fork.
 func remoteIsFork(rs *session.RemoteSessionInfo) bool {
-	return rs != nil && strings.TrimSpace(rs.ForkedFrom) != ""
+	return rs != nil && strings.TrimSpace(string(rs.ForkedFrom)) != ""
 }
 
 // remoteForkRowBadge is the dim ⑂ cue on a remote fork's classic row, ""
@@ -40,7 +40,7 @@ func (h *Home) remoteForkOriginLine(remoteName string, rs *session.RemoteSession
 	if !remoteIsFork(rs) {
 		return ""
 	}
-	originID := strings.TrimSpace(rs.ForkedFrom)
+	originID := strings.TrimSpace(string(rs.ForkedFrom))
 	title := forkOriginDeletedLabel
 	h.remoteSessionsMu.RLock()
 	for _, other := range h.remoteSessions[remoteName] {
