@@ -315,8 +315,10 @@ func (h *Home) applyRemoteFocusPass(msg remoteSessionsFetchedMsg) {
 	if len(msg.focusGone) > 0 {
 		// An active-only pass dropped held rows it could not see: one may
 		// only have been archived, so the rows are no longer every row the
-		// remote has (#3639).
+		// remote has (#3639). Absence recorded against the old listing goes
+		// with it.
 		delete(h.remoteListComplete, name)
+		delete(h.remoteOriginGone, name)
 	}
 	if h.remoteFocusFresh == nil {
 		h.remoteFocusFresh = make(map[string]map[string]time.Time)

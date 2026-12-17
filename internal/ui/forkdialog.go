@@ -169,7 +169,18 @@ func (d *ForkDialog) GetParentProjectPath() string {
 	if d.conductorCursor == 0 || d.conductorCursor > len(d.conductorSessions) {
 		return ""
 	}
-	return conductorLabelsFor(d.conductorSessions, &d.conductorLabels)[d.conductorCursor-1].path
+	return conductorParentPath(d.conductorSessions[d.conductorCursor-1])
+}
+
+// conductorParentPath is the stored project path of the conductor a dialog
+// submit makes the parent: an ACTION read under the session's lock, never
+// the label copy, which is "" when the lock was busy as the dialog opened
+// (#3639).
+func conductorParentPath(inst *session.Instance) string {
+	if inst == nil {
+		return ""
+	}
+	return inst.GetProjectPathThreadSafe()
 }
 
 // Show displays the dialog with pre-filled values
@@ -211,7 +222,7 @@ func (d *ForkDialog) ShowWithParentSandboxed(originalName, projectPath, groupPat
 
 	// Conductor parent selector
 	d.conductorSessions = conductors
-	d.conductorLabels = captureConductorLabels(conductors)
+	d.conductorLabels = captureConductorLabels(conductors, true)
 	d.conductorCursor = 0
 	for i, c := range conductors {
 		if c.ID == suggestedParentID {
@@ -867,14 +878,23 @@ type conductorLabel struct {
 // opens, on the update loop, so View never resolves a name per frame (meta
 // lookups, the session's lock) and never reads the path a web PATCH or CLI
 // edit writes under that lock (#3639). A session whose lock is busy right
-// now is labelled by its ID with no path.
-func captureConductorLabels(conductors []*session.Instance) []conductorLabel {
+// now is labelled by its ID with no path when wait is false (a draw); a
+// dialog opening (an action) passes wait and reads the stored values. The
+// path drawn here is a label only: the parent path a submit stores comes
+// from conductorParentPath, never from this copy.
+func captureConductorLabels(conductors []*session.Instance, wait bool) []conductorLabel {
 	if len(conductors) == 0 {
 		return nil
 	}
 	labels := make([]conductorLabel, len(conductors))
 	for i, inst := range conductors {
-		f, ok := inst.TryDisplayFieldsThreadSafe()
+		var f session.DisplayFields
+		ok := true
+		if wait {
+			f = inst.DisplayFieldsThreadSafe()
+		} else {
+			f, ok = inst.TryDisplayFieldsThreadSafe()
+		}
 		if !ok {
 			labels[i] = conductorLabel{name: inst.ID}
 			continue
@@ -892,7 +912,7 @@ func captureConductorLabels(conductors []*session.Instance) []conductorLabel {
 // they were not (a caller that set the sessions directly).
 func conductorLabelsFor(sessions []*session.Instance, labels *[]conductorLabel) []conductorLabel {
 	if len(*labels) != len(sessions) {
-		*labels = captureConductorLabels(sessions)
+		*labels = captureConductorLabels(sessions, false)
 	}
 	return *labels
 }

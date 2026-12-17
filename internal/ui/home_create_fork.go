@@ -672,19 +672,22 @@ func (h *Home) quickForkSession(source *session.Instance) tea.Cmd {
 		fork = cfg.Fork
 	}
 	in := resolveQuickForkSpec(source, fork)
+	// The stored path and options, never the display fallback: a "" path
+	// would detect the TUI process's own repo (#3639).
+	sf := h.actionFields(source)
 
 	// Repeated quick forks of the same source would otherwise collide on the
 	// deterministic branch name (comprehensive fork forces a fresh worktree+branch),
 	// so the second `f` would fail. Bump to fork/<slug>-2, -3, … so you can fan out
 	// multiple alternative forks from one session.
 	if in.Plan.Worktree {
-		in.Branch = uniqueForkBranch(h.sessionPath(source), in.Branch)
+		in.Branch = uniqueForkBranch(sf.ProjectPath, in.Branch)
 	}
 
 	// Inherit the parent's persisted Claude launch options (transient worktree
 	// fields are json:"-" so they are never carried over). nil falls back to
 	// global config downstream, as before.
-	opts := source.GetClaudeOptions()
+	opts := sf.ClaudeOptions()
 
 	result := h.buildForkCmd(
 		source, in.Title, in.GroupPath, in.Branch,
@@ -742,13 +745,15 @@ func (h *Home) quickCreateSession() tea.Cmd {
 
 	if sourceSession != nil {
 		// Cursor on a session: inherit from THAT session (duplicate-like).
-		// #3639: path, tool and command as a non-blocking copy.
-		sf, _ := h.sessionFields(sourceSession)
+		// #3639: the stored path, tool, command and options (a locked
+		// copy), never the display fallback: a "" path would fall through
+		// to the TUI process's working directory below.
+		sf := h.actionFields(sourceSession)
 		projectPath = sf.ProjectPath
 		tool = sf.Tool
 		command = sf.Command
-		if len(sourceSession.ToolOptionsJSON) > 0 {
-			toolOptionsJSON = session.StripResumeFields(sourceSession.ToolOptionsJSON)
+		if len(sf.ToolOptionsJSON) > 0 {
+			toolOptionsJSON = session.StripResumeFields(sf.ToolOptionsJSON)
 		}
 		if sourceSession.GeminiYoloMode != nil && *sourceSession.GeminiYoloMode {
 			geminiYoloMode = true
@@ -769,17 +774,19 @@ func (h *Home) quickCreateSession() tea.Cmd {
 				}
 			}
 		}
+		h.instancesMu.RUnlock()
 		if mostRecent != nil {
-			tool = mostRecent.Tool
-			command = mostRecent.Command
-			if len(mostRecent.ToolOptionsJSON) > 0 {
-				toolOptionsJSON = session.StripResumeFields(mostRecent.ToolOptionsJSON)
+			// Tool, command and options under the session's lock (#3639).
+			mf := h.actionFields(mostRecent)
+			tool = mf.Tool
+			command = mf.Command
+			if len(mf.ToolOptionsJSON) > 0 {
+				toolOptionsJSON = session.StripResumeFields(mf.ToolOptionsJSON)
 			}
 			if mostRecent.GeminiYoloMode != nil && *mostRecent.GeminiYoloMode {
 				geminiYoloMode = true
 			}
 		}
-		h.instancesMu.RUnlock()
 	}
 
 	// Fallback for path
@@ -997,18 +1004,19 @@ func (h *Home) suggestConductorParent() string {
 // in the current profile (h.instances is already scoped to the active profile).
 func (h *Home) activeConductorSessions() []*session.Instance {
 	h.instancesMu.RLock()
-	defer h.instancesMu.RUnlock()
-
-	var out []*session.Instance
+	var conductors []*session.Instance
 	for _, inst := range h.instances {
-		if !inst.IsConductor {
-			continue
+		if inst.IsConductor {
+			conductors = append(conductors, inst)
 		}
-		// The sweep writes Status under the session's lock, not
-		// instancesMu: a non-blocking copy (#3639).
-		if f, ok := h.sessionFields(inst); ok &&
-			f.Status != session.StatusError &&
-			f.Status != session.StatusStopped {
+	}
+	h.instancesMu.RUnlock()
+
+	// The dialog offers these as the new session's parent: the sweep's
+	// status under each session's lock, never a stale copy (#3639).
+	var out []*session.Instance
+	for _, inst := range conductors {
+		if s := h.actionStatus(inst); s != session.StatusError && s != session.StatusStopped {
 			out = append(out, inst)
 		}
 	}
@@ -1019,20 +1027,28 @@ func (h *Home) activeConductorSessions() []*session.Instance {
 // session in the given group, or empty string if no sessions exist.
 func (h *Home) mostRecentPathInGroup(groupPath string) string {
 	h.instancesMu.RLock()
-	defer h.instancesMu.RUnlock()
-
-	var mostRecent *session.Instance
+	var inGroup []*session.Instance
 	for _, inst := range h.instances {
-		if inst.GroupPath == groupPath && inst.ProjectPath != "" {
-			if mostRecent == nil || inst.CreatedAt.After(mostRecent.CreatedAt) {
-				mostRecent = inst
-			}
+		if inst.GroupPath == groupPath {
+			inGroup = append(inGroup, inst)
 		}
 	}
-	if mostRecent != nil {
-		return mostRecent.ProjectPath
+	h.instancesMu.RUnlock()
+
+	// The path is read under each session's lock, after instancesMu is
+	// released (#3639).
+	var mostRecent *session.Instance
+	path := ""
+	for _, inst := range inGroup {
+		p := h.actionPath(inst)
+		if p == "" {
+			continue
+		}
+		if mostRecent == nil || inst.CreatedAt.After(mostRecent.CreatedAt) {
+			mostRecent, path = inst, p
+		}
 	}
-	return ""
+	return path
 }
 
 // forkSessionWithDialog opens the fork dialog to customize title and group
@@ -1044,7 +1060,7 @@ func (h *Home) forkSessionWithDialog(source *session.Instance) tea.Cmd {
 	conductors := h.activeConductorSessions()
 	suggestedParentID := h.suggestConductorParent()
 	h.forkDialog.SetSize(h.width, h.height)
-	sf, _ := h.sessionFields(source) // #3639: never the live fields
+	sf := h.actionFields(source) // editable values: the stored title and path (#3639)
 	h.forkDialog.ShowWithParentSandboxed(sf.Title, sf.ProjectPath, source.GroupPath, conductors, suggestedParentID, source.IsSandboxed())
 	return nil
 }

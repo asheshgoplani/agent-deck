@@ -602,7 +602,7 @@ func (d *NewDialog) ShowInGroup(groupPath, groupName, defaultPath string, conduc
 	d.showRecentPicker = false // reset recent picker
 	d.recentSessionCursor = 0
 	d.conductorSessions = conductors
-	d.conductorLabels = captureConductorLabels(conductors)
+	d.conductorLabels = captureConductorLabels(conductors, true)
 	d.conductorCursor = 0
 	for i, c := range conductors {
 		if c.ID == suggestedParentID {
@@ -4292,10 +4292,10 @@ func (d *NewDialog) GetParentSessionID() string {
 
 // GetParentProjectPath returns the selected conductor's project path, or "".
 func (d *NewDialog) GetParentProjectPath() string {
-	if d.conductorCursor == 0 || len(d.conductorSessions) == 0 {
+	if d.conductorCursor == 0 || d.conductorCursor > len(d.conductorSessions) {
 		return ""
 	}
-	return conductorLabelsFor(d.conductorSessions, &d.conductorLabels)[d.conductorCursor-1].path
+	return conductorParentPath(d.conductorSessions[d.conductorCursor-1])
 }
 
 // reapplyDefaultAccount re-runs the #2895 default after the Parent row

@@ -1269,8 +1269,9 @@ func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		accountSwitch := ""
 		switchHarness := ""
 		switchAccount := false
-		// #3639: the stored tool as a non-blocking copy, never the live field.
-		instTool := h.sessionTool(inst)
+		// #3639: the stored tool, read under the session's lock: it decides
+		// whether the save switches harness.
+		instTool := h.actionTool(inst)
 		for _, c := range changes {
 			if c.Field == session.FieldAccount && strings.TrimSpace(c.Value) != "" {
 				accountSwitch, switchAccount = c.Value, true
@@ -1519,7 +1520,7 @@ func (h *Home) handleSkillDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 			sessionID := h.skillDialog.GetSessionID()
 			targetInst := h.getInstanceByID(sessionID)
-			if targetInst != nil && session.ShouldRestartProjectSkills(h.sessionTool(targetInst)) {
+			if targetInst != nil && session.ShouldRestartProjectSkills(h.actionTool(targetInst)) {
 				h.skillDialog.Hide()
 				return h, h.restartSession(targetInst)
 			}

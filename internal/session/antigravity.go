@@ -1846,19 +1846,24 @@ func (i *Instance) waitForAntigravityForkChild(forkSentAt time.Time, knownBefore
 // CanForkAntigravity reports whether this Antigravity session currently has a
 // resolvable conversation ID to fork from.
 func (i *Instance) CanForkAntigravity() bool {
-	i.mu.RLock()
-	tool, wrapper := i.Tool, i.Wrapper
-	i.mu.RUnlock()
-	return i.canForkAntigravity(tool, wrapper)
+	return i.canForkAntigravity(i.DisplayFieldsThreadSafe())
 }
 
 // canForkAntigravity is CanForkAntigravity with the tool and wrapper SetField
 // writes under mu read by the caller under that lock (#3639).
-func (i *Instance) canForkAntigravity(tool, wrapper string) bool {
+//
+// Every stored field it needs (tool, wrapper, command, bound id, detection
+// time) comes from f, so a TUI draw deciding on its non-blocking copy never
+// takes mu here (#3639).
+func (i *Instance) canForkAntigravity(f DisplayFields) bool {
+	tool, wrapper := f.Tool, f.Wrapper
 	if tool != "antigravity" {
 		return false
 	}
-	sid := i.effectiveAntigravitySessionID()
+	sid := strings.TrimSpace(f.AntigravitySessionID)
+	if sid == "" {
+		sid = extractAntigravityConversationID(f.Command, f.Wrapper)
+	}
 	if sid == "" {
 		return false
 	}
@@ -1872,11 +1877,9 @@ func (i *Instance) canForkAntigravity(tool, wrapper string) bool {
 		// execution scope.
 		return false
 	}
-	i.mu.RLock()
-	detectedAt := i.AntigravityDetectedAt
-	explicit := extractAntigravityConversationID(i.Command, i.Wrapper) != ""
-	i.mu.RUnlock()
-	if _, ok := stripAntigravitySessionFlags(i.antigravityCommand()); !ok {
+	detectedAt := f.AntigravityDetectedAt
+	explicit := extractAntigravityConversationID(f.Command, f.Wrapper) != ""
+	if _, ok := stripAntigravitySessionFlags(antigravityCommandFor(f.Command)); !ok {
 		// CanFork drives the TUI/Web affordance; a command the fork builder
 		// would refuse must not offer the key in the first place.
 		return false

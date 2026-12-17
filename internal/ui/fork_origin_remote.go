@@ -56,16 +56,13 @@ func (h *Home) remoteForkOriginLine(remoteName string, rs *session.RemoteSession
 	originID := string(rs.ForkedFrom)
 	title, found := "", false
 	h.remoteSessionsMu.RLock()
-	for _, other := range h.remoteSessions[remoteName] {
-		if other.ID != originID {
-			continue
-		}
+	rows := h.remoteSessions[remoteName]
+	if i := remoteOriginRow(rows, originID); i >= 0 {
 		found = true
-		title = strings.TrimSpace(termtext.CleanField(other.Title))
+		title = strings.TrimSpace(termtext.CleanField(rows[i].Title))
 		if title == "" {
-			title = termtext.CleanField(other.ID)
+			title = termtext.CleanField(rows[i].ID)
 		}
-		break
 	}
 	// Both: the held rows are a complete listing that lacks the origin,
 	// and an exact lookup found it gone.
@@ -79,6 +76,34 @@ func (h *Home) remoteForkOriginLine(remoteName string, rs *session.RemoteSession
 		title = truncateDisplay(termtext.CleanField(originID), remoteForkShortIDLen, "…")
 	}
 	return forkGlyph + " fork of " + title
+}
+
+// remoteOriginRow is the index in rows of the session a fork of originID
+// comes from, -1 when rows lack it: the row with that id, or, when the
+// origin was switched to another harness on the remote, the row that
+// replaced it. The remote's listings hide the archived source of a switch,
+// so the chain is followed backwards, through each replacement's
+// Supersedes, as the local path follows SupersededBy (forkOrigin). A hop
+// through a source the listings hide cannot be followed; that origin keeps
+// its short id or the lookup's answer.
+func remoteOriginRow(rows []session.RemoteSessionInfo, originID string) int {
+	id := originID
+	for hop := 0; hop <= forkOriginHops; hop++ {
+		next := -1
+		for i := range rows {
+			if rows[i].ID == id {
+				return i
+			}
+			if next < 0 && string(rows[i].Supersedes) == id && rows[i].ID != id {
+				next = i
+			}
+		}
+		if next < 0 {
+			return -1
+		}
+		id = rows[next].ID
+	}
+	return -1
 }
 
 // remoteOriginLookupMsg is the answer of one exact origin lookup: of the
@@ -101,6 +126,10 @@ func (h *Home) remoteOriginLookupCmdLocked(remoteName string) tea.Cmd {
 	held := make(map[string]bool, len(rows))
 	for i := range rows {
 		held[rows[i].ID] = true
+		// A switched origin is named through its replacement.
+		if s := string(rows[i].Supersedes); s != "" {
+			held[s] = true
+		}
 	}
 	var ids []string
 	asked := map[string]bool{}

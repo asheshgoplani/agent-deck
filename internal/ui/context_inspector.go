@@ -111,7 +111,7 @@ func (h *Home) refreshContextInspector() tea.Cmd {
 // or the overlay silently shows another session's context (#1349/#1400).
 func (h *Home) inspectContextCmd(inst *session.Instance) tea.Cmd {
 	sessionID := inst.ID
-	ref := strings.TrimSpace(h.sessionTitle(inst))
+	ref := strings.TrimSpace(h.actionTitle(inst)) // resolves the session: the stored title (#3639)
 	if ref == "" {
 		ref = sessionID
 	}

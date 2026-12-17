@@ -75,7 +75,7 @@ func (i *Instance) CanForkWith(f DisplayFields) bool {
 	// Antigravity CLI sessions fork from a bound or explicit --conversation ID
 	// via `agy --conversation <id>` + `/fork`.
 	if f.Tool == "antigravity" {
-		return i.canForkAntigravity(f.Tool, f.Wrapper)
+		return i.canForkAntigravity(f)
 	}
 
 	// DeepSeek Harness 0.1.0-rc.6 has no fork/branch command: the launcher owns

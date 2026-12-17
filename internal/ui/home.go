@@ -2954,7 +2954,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 						// this a reapplied user rename stays unlocked, so the next
 						// #572 Claude-name sync reverts it to the cwd-folder
 						// default — the "my rename keeps disappearing" bug (#697).
-						if f, ok := h.sessionFields(inst); !ok || f.TitleLocked != pt.locked {
+						if h.actionFields(inst).TitleLocked != pt.locked {
 							inst.SetTitleLockedThreadSafe(pt.locked)
 							applied = true
 						}
@@ -6417,12 +6417,9 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			item := h.flatItems[h.cursor]
 			if item.Type == session.ItemTypeSession && item.Session != nil {
 				inst := item.Session
-				// #3639: read and write Pin under the session's lock (a CLI
-				// or web edit takes it); a busy session is left as it is.
-				f, ok := h.sessionFields(inst)
-				if !ok {
-					return h, nil
-				}
+				// #3639: the stored Pin (a CLI or web edit writes it under the
+				// session's lock), read under that lock: an action.
+				f := h.actionFields(inst)
 				switch f.Pin {
 				case session.PinNone:
 					inst.SetPinThreadSafe(session.PinTop)
@@ -6480,7 +6477,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
 			if item.Type == session.ItemTypeSession && item.Session != nil {
-				sf, _ := h.sessionFields(item.Session)
+				sf := h.actionFields(item.Session) // the manager edits files under the stored path (#3639)
 				if !session.ToolSupportsMCPManager(sf.Tool) {
 					h.setError(fmt.Errorf("MCP management is not supported for tool %q", sf.Tool))
 					return h, nil
@@ -6508,7 +6505,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
 			if item.Type == session.ItemTypeSession && item.Session != nil &&
-				session.IsClaudeCompatible(h.sessionTool(item.Session)) {
+				session.IsClaudeCompatible(h.actionTool(item.Session)) {
 				h.pluginDialog.SetSize(h.width, h.height)
 				if err := h.pluginDialog.Show(item.Session); err != nil {
 					h.setError(err)
@@ -6536,7 +6533,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					h.setError(fmt.Errorf("session is starting, please wait..."))
 					return h, nil
 				}
-				if h.sessionCanFork(item.Session) {
+				if h.actionCanFork(item.Session) {
 					return h, h.quickForkSession(item.Session)
 				}
 				h.setError(forkNotPossible(item.Session))
@@ -6577,7 +6574,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					h.setError(fmt.Errorf("session is starting, please wait..."))
 					return h, nil
 				}
-				if h.sessionCanFork(item.Session) {
+				if h.actionCanFork(item.Session) {
 					return h, h.forkSessionWithDialog(item.Session)
 				}
 				h.setError(forkNotPossible(item.Session))
@@ -6595,9 +6592,9 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
 			if item.Type == session.ItemTypeSession && item.Session != nil &&
-				session.SupportsProjectSkills(h.sessionTool(item.Session)) {
+				session.SupportsProjectSkills(h.actionTool(item.Session)) {
 				h.skillDialog.SetSize(h.width, h.height)
-				sf, _ := h.sessionFields(item.Session)
+				sf := h.actionFields(item.Session) // the manager edits files under the stored path (#3639)
 				if err := h.skillDialog.Show(sf.ProjectPath, item.Session.ID, sf.Tool); err != nil {
 					h.setError(err)
 				}
@@ -6760,7 +6757,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if item.Type == session.ItemTypeGroup {
 				h.groupDialog.ShowRename(item.Path, item.Group.Name)
 			} else if item.Type == session.ItemTypeSession && item.Session != nil {
-				h.groupDialog.ShowRenameSession(item.Session.ID, h.sessionTitle(item.Session))
+				h.groupDialog.ShowRenameSession(item.Session.ID, h.actionTitle(item.Session)) // editable value: the stored title (#3639)
 			} else if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil {
 				h.groupDialog.ShowRenameSession("remote:"+item.RemoteName+":"+item.RemoteSession.ID, item.RemoteSession.Title)
 			}
@@ -7031,8 +7028,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
 			if item.Type == session.ItemTypeSession && item.Session != nil {
-				sf, _ := h.sessionFields(item.Session)
-				status := sf.Status
+				status := h.actionStatus(item.Session) // gates a removal (#3639)
 				if status == session.StatusStopped || status == session.StatusError {
 					h.confirmDialog.ShowRemoveSession(item.Session.ID, h.sessionTitle(item.Session))
 				} else {
@@ -7054,15 +7050,13 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+x":
 		// Bulk remove all errored sessions from the registry.
 		count := 0
-		h.instancesMu.RLock()
-		for _, inst := range h.instances {
-			// The sweep writes Status under the session's lock, not
-			// instancesMu: a non-blocking copy (#3639).
-			if f, ok := h.sessionFields(inst); ok && f.Status == session.StatusError {
+		// The sweep writes Status under the session's lock, not
+		// instancesMu: the stored status, read under that lock (#3639).
+		for _, inst := range h.snapshotInstances() {
+			if inst != nil && h.actionStatus(inst) == session.StatusError {
 				count++
 			}
 		}
-		h.instancesMu.RUnlock()
 		if count == 0 {
 			h.setError(fmt.Errorf("no errored sessions to remove"))
 			return h, nil
@@ -7151,7 +7145,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					h.setError(fmt.Errorf("quick approve sends '1' to a Claude prompt; this window runs %q", item.WindowTool))
 				}
 			case session.ItemTypeSession:
-				if item.Session != nil && session.IsClaudeCompatible(h.sessionTool(item.Session)) {
+				if item.Session != nil && session.IsClaudeCompatible(h.actionTool(item.Session)) {
 					h.quickApprove(item.Session, -1)
 				} else if item.Session != nil {
 					h.setError(fmt.Errorf("quick approve sends '1' to a Claude prompt; '%s' runs %q", h.sessionTitle(item.Session), h.sessionTool(item.Session)))
@@ -7262,8 +7256,9 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if item.Type == session.ItemTypeSession && item.Session != nil {
 				inst := item.Session
 				toggled := false
-				// #3639: tool, title and status as a non-blocking copy.
-				yf, _ := h.sessionFields(inst)
+				// #3639: tool, title and status as the stored values (a
+				// toggle acts on them).
+				yf := h.actionFields(inst)
 
 				switch yf.Tool {
 				case "gemini":
@@ -7393,7 +7388,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					h.setError(fmt.Errorf("session is starting, please wait..."))
 					return h, nil
 				}
-				if h.sessionCanRestartFresh(item.Session) {
+				if item.Session.CanRestartFreshWith(h.actionFields(item.Session)) { // locked copy, key action (#3639)
 					h.resumingSessions[item.Session.ID] = time.Now()
 					return h, h.restartSessionFresh(item.Session)
 				}
@@ -7525,8 +7520,8 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "ctrl+g":
 		// Open Gemini model selection dialog (only for Gemini sessions)
-		if inst := h.getSelectedSession(); inst != nil && h.sessionTool(inst) == "gemini" {
-			cmd := h.geminiModelDialog.Show(inst.ID, inst.GeminiModel)
+		if inst := h.getSelectedSession(); inst != nil && h.actionTool(inst) == "gemini" {
+			cmd := h.geminiModelDialog.Show(inst.ID, h.actionFields(inst).GeminiModel)
 			return h, cmd
 		} else if inst != nil {
 			h.setError(fmt.Errorf("model picker is for Gemini sessions; '%s' runs %q", h.sessionTitle(inst), h.sessionTool(inst)))
@@ -7820,7 +7815,7 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 		parentInst.MarkAccessed()
 		acknowledgeWaitingVisit(parentInst)
 		h.isAttaching.Store(true)
-		opts, stopPasteHint := h.windowAttachOptions(tmuxSess, h.sessionTool(parentInst))
+		opts, stopPasteHint := h.windowAttachOptions(tmuxSess, h.actionTool(parentInst))
 		return execHoldingInput(attachWindowCmd{
 			session:     tmuxSess,
 			windowIndex: item.WindowIndex,
@@ -8166,7 +8161,7 @@ func (h *Home) buildForkCmd(
 	worktreeApplied := false
 	notice := ""
 	if toggles.Worktree && branchName != "" {
-		worktreePath, repoRoot, fallback, errMsg := resolveWorktreeTarget(h.sessionPath(source), branchName, toggles.ExplicitWorktree)
+		worktreePath, repoRoot, fallback, errMsg := resolveWorktreeTarget(h.actionPath(source), branchName, toggles.ExplicitWorktree)
 		if errMsg != "" {
 			return forkBuildResult{errMsg: errMsg}
 		}
@@ -8369,8 +8364,9 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 	// hook-driven sync only runs on the next turn boundary). Reconcile from the
 	// agent's current Claude session name here — before tmuxSess.Attach() emits
 	// the badge from DisplayName — so detach/reattach reliably refreshes it.
-	// #3639: tool, session id and lock flag as a non-blocking copy.
-	af, _ := h.sessionFields(inst)
+	// #3639: tool, session id and lock flag as the stored values: the
+	// reconcile below writes the title.
+	af := h.actionFields(inst)
 	if session.IsClaudeCompatible(af.Tool) {
 		sessionID := session.ReadHookSessionAnchor(inst.ID)
 		if sessionID == "" {
@@ -8579,13 +8575,9 @@ func (h *Home) followAttachReturnCwd(msg statusUpdateMsg) {
 		return
 	}
 
-	// #3639: read and write the path under the session's lock (a web or
-	// CLI edit takes it); a busy session keeps its path this time.
-	f, ok := h.sessionFields(inst)
-	if !ok {
-		return
-	}
-	oldPath := strings.TrimSpace(f.ProjectPath)
+	// #3639: the stored path, read under the session's lock (a web or CLI
+	// edit takes it): it decides a write.
+	oldPath := strings.TrimSpace(h.actionPath(inst))
 	if oldPath == workDir {
 		return
 	}

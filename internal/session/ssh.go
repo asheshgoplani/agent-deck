@@ -3381,6 +3381,14 @@ type RemoteSessionInfo struct {
 	// from a remote too old to send the key.
 	ForkedFrom LenientString `json:"forked_from,omitempty"`
 
+	// Supersedes is the remote's `list --json` supersedes: the ID, on the
+	// remote, of the archived session this one replaced in a cross-harness
+	// switch. The remote's listings hide that archived source, so a fork
+	// of it finds its origin through the replacement's Supersedes, as a
+	// local fork follows SupersededBy (#3639). Validated like ForkedFrom;
+	// "" when absent or from a remote too old to send it.
+	Supersedes LenientString `json:"supersedes,omitempty"`
+
 	// Set locally, not from JSON
 	RemoteName string `json:"-"`
 }

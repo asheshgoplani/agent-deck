@@ -306,20 +306,22 @@ func (h *Home) removeSession(inst *session.Instance) tea.Cmd {
 // Emits one sessionDeletedMsg per removed session; Update is idempotent
 // on repeated deletedIDs.
 func (h *Home) bulkRemoveErrored() tea.Cmd {
-	h.instancesMu.RLock()
-	ids := make([]string, 0, len(h.instances))
-	prevs := make([]undoPrevState, 0, len(h.instances))
-	for _, inst := range h.instances {
+	insts := h.snapshotInstances()
+	ids := make([]string, 0, len(insts))
+	prevs := make([]undoPrevState, 0, len(insts))
+	for _, inst := range insts {
+		if inst == nil {
+			continue
+		}
 		// pin-protects-from-stop: pinned errored sessions are left alone in
 		// bulk removal; an explicit Shift+D on the session still works.
 		// #3639: the sweep writes Status under the session's lock, not
-		// instancesMu: a non-blocking copy.
-		if f, ok := h.sessionFields(inst); ok && f.Status == session.StatusError && f.Pin == session.PinNone {
+		// instancesMu: the stored values, read under that lock (an action).
+		if f := h.actionFields(inst); f.Status == session.StatusError && f.Pin == session.PinNone {
 			ids = append(ids, inst.ID)
 			prevs = append(prevs, captureUndoState(inst))
 		}
 	}
-	h.instancesMu.RUnlock()
 
 	cmds := make([]tea.Cmd, 0, len(ids))
 	for i, id := range ids {
@@ -549,12 +551,13 @@ func (h *Home) switchSessionHarnessWithOptions(sessionID, harness, account strin
 	}
 	h.switchGenerations[sessionID]++
 	generation := h.switchGenerations[sessionID]
-	sourceTool, sourceAccount := captured.Tool, captured.Account
-	sourceProject, sourceTitle, sourceGroup := captured.ProjectPath, captured.Title, captured.GroupPath
-	// Status is the sweep's, written under the session's lock rather than
-	// instancesMu: a non-blocking copy (#3639).
-	capturedFields, _ := h.sessionFields(captured)
-	sourceCommand, sourceStatus := captured.Command, capturedFields.Status
+	// Tool, account, path, title, command and status as the stored values,
+	// one copy under the session's lock: the sweep writes Status, and a web
+	// PATCH the rest, under that lock (#3639).
+	capturedFields := h.actionFields(captured)
+	sourceTool, sourceAccount := capturedFields.Tool, capturedFields.Account
+	sourceProject, sourceTitle, sourceGroup := capturedFields.ProjectPath, capturedFields.Title, captured.GroupPath
+	sourceCommand, sourceStatus := capturedFields.Command, capturedFields.Status
 	sourceClaudeID, sourceCodexID, sourceCWD := captured.ClaudeSessionID, captured.CodexSessionID, captured.EffectiveWorkingDir()
 	modalIdentity := session.CaptureSwitchModalIdentity(captured)
 	h.instancesMu.Unlock()

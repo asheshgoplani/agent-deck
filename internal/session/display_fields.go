@@ -1,6 +1,9 @@
 package session
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // DisplayFields is one consistent copy of the session fields the TUI reads
 // for drawing and for its update-loop actions. SetField (web PATCH, CLI and
@@ -32,10 +35,30 @@ type DisplayFields struct {
 	CodexSessionID    string
 	// AntigravitySessionID is the bound Antigravity conversation, raw.
 	AntigravitySessionID string
+	// AntigravityDetectedAt is when the bound conversation was detected.
+	AntigravityDetectedAt time.Time
+	// ToolOptionsJSON is the stored per-tool options blob. Writers replace
+	// the slice under mu and never edit it in place, so the copy is safe to
+	// read after the lock is dropped. GeminiModel is the Gemini override.
+	ToolOptionsJSON json.RawMessage
+	GeminiModel     string
 
 	LastAccessedAt time.Time
 	LastActivityAt time.Time
 	AuthHeld       bool
+}
+
+// ClaudeOptions is Instance.GetClaudeOptions on the copy: nil when none is
+// stored or the blob does not decode.
+func (f DisplayFields) ClaudeOptions() *ClaudeOptions {
+	if len(f.ToolOptionsJSON) == 0 {
+		return nil
+	}
+	opts, err := UnmarshalClaudeOptions(f.ToolOptionsJSON)
+	if err != nil {
+		return nil
+	}
+	return opts
 }
 
 // IsMaestro is Instance.IsMaestro on the copy.
@@ -46,29 +69,32 @@ func (f DisplayFields) IsMaestro() bool {
 // displayFieldsLocked copies the fields; the caller holds mu.
 func (inst *Instance) displayFieldsLocked() DisplayFields {
 	return DisplayFields{
-		Title:                inst.Title,
-		Tool:                 inst.Tool,
-		DisplayTool:          inst.displayToolLocked(),
-		Command:              inst.Command,
-		Wrapper:              inst.Wrapper,
-		ProjectPath:          inst.ProjectPath,
-		Plugins:              inst.Plugins,
-		Color:                inst.Color,
-		Notes:                inst.Notes,
-		Account:              inst.Account,
-		Pin:                  inst.Pin,
-		Status:               inst.Status,
-		TitleLocked:          inst.TitleLocked,
-		AutoName:             inst.AutoName,
-		AutoNameDescription:  inst.autoNameDescription,
-		ClaudeSessionID:      inst.ClaudeSessionID,
-		GeminiSessionID:      inst.GeminiSessionID,
-		OpenCodeSessionID:    inst.OpenCodeSessionID,
-		CodexSessionID:       inst.CodexSessionID,
-		AntigravitySessionID: inst.AntigravitySessionID,
-		LastAccessedAt:       inst.LastAccessedAt,
-		LastActivityAt:       inst.lastActivityAt,
-		AuthHeld:             inst.authHeld,
+		Title:                 inst.Title,
+		Tool:                  inst.Tool,
+		DisplayTool:           inst.displayToolLocked(),
+		Command:               inst.Command,
+		Wrapper:               inst.Wrapper,
+		ProjectPath:           inst.ProjectPath,
+		Plugins:               inst.Plugins,
+		Color:                 inst.Color,
+		Notes:                 inst.Notes,
+		Account:               inst.Account,
+		Pin:                   inst.Pin,
+		Status:                inst.Status,
+		TitleLocked:           inst.TitleLocked,
+		AutoName:              inst.AutoName,
+		AutoNameDescription:   inst.autoNameDescription,
+		ClaudeSessionID:       inst.ClaudeSessionID,
+		GeminiSessionID:       inst.GeminiSessionID,
+		OpenCodeSessionID:     inst.OpenCodeSessionID,
+		CodexSessionID:        inst.CodexSessionID,
+		AntigravitySessionID:  inst.AntigravitySessionID,
+		AntigravityDetectedAt: inst.AntigravityDetectedAt,
+		ToolOptionsJSON:       inst.ToolOptionsJSON,
+		GeminiModel:           inst.GeminiModel,
+		LastAccessedAt:        inst.LastAccessedAt,
+		LastActivityAt:        inst.lastActivityAt,
+		AuthHeld:              inst.authHeld,
 	}
 }
 

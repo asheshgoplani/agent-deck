@@ -213,7 +213,11 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 	if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
 		tmuxName = tmuxSess.TmuxName()
 	}
-	modelInfo := inst.LaunchModelInfo()
+	// The fields SetField (web PATCH, CLI, TUI edits) writes under the
+	// session's lock, as one copy under that lock: this runs on the TUI's
+	// list rebuild while a web edit runs on its own goroutine (#3639).
+	f := inst.DisplayFieldsThreadSafe()
+	modelInfo := inst.LaunchModelInfoWith(f)
 	acknowledged := false
 	if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
 		acknowledged = tmuxSess.IsAcknowledged()
@@ -221,20 +225,20 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 
 	return &MenuSession{
 		ID:                 inst.ID,
-		Title:              inst.Title,
-		Tool:               inst.GetToolThreadSafe(),
+		Title:              f.Title,
+		Tool:               f.Tool,
 		ModelID:            modelInfo.ModelID,
 		Model:              modelInfo.Model,
 		ModelVersion:       modelInfo.Version,
-		CanFork:            inst.CanFork(),
-		MCPSupported:       session.ToolSupportsMCPManager(inst.GetToolThreadSafe()),
-		Status:             inst.GetStatusThreadSafe(),
+		CanFork:            inst.CanForkWith(f),
+		MCPSupported:       session.ToolSupportsMCPManager(f.Tool),
+		Status:             f.Status,
 		Acknowledged:       acknowledged,
 		AcknowledgedAt:     inst.AcknowledgedAt(),
 		Substate:           string(inst.CachedSubstate()),
 		SubstateDetail:     inst.SubstateDetail(),
 		GroupPath:          inst.GroupPath,
-		ProjectPath:        inst.ProjectPath,
+		ProjectPath:        f.ProjectPath,
 		ParentSessionID:    inst.ParentSessionID,
 		ForkedFrom:         inst.ForkedFrom,
 		Order:              inst.Order,
@@ -245,20 +249,20 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		ArchivedAt:         inst.ArchivedAtThreadSafe(),
 		IsConductor:        inst.IsConductor,
 		ConductorName:      inst.ResolveConductorNameThreadSafe(),
-		ClaudeSessionID:    inst.ClaudeSessionID,
-		GeminiSessionID:    inst.GeminiSessionID,
-		GeminiModel:        inst.GeminiModel,
+		ClaudeSessionID:    f.ClaudeSessionID,
+		GeminiSessionID:    f.GeminiSessionID,
+		GeminiModel:        f.GeminiModel,
 		GeminiYoloMode:     inst.GeminiYoloMode,
-		CodexSessionID:     inst.CodexSessionID,
-		OpenCodeSessionID:  inst.OpenCodeSessionID,
+		CodexSessionID:     f.CodexSessionID,
+		OpenCodeSessionID:  f.OpenCodeSessionID,
 		LatestPrompt:       inst.LatestPrompt,
-		Notes:              inst.Notes,
-		Color:              inst.Color,
-		Command:            inst.Command,
-		Wrapper:            inst.Wrapper,
+		Notes:              f.Notes,
+		Color:              f.Color,
+		Command:            f.Command,
+		Wrapper:            f.Wrapper,
 		Channels:           inst.Channels,
 		ExtraArgs:          inst.ExtraArgs,
-		ToolOptionsJSON:    inst.ToolOptionsJSON,
+		ToolOptionsJSON:    f.ToolOptionsJSON,
 		Sandbox:            inst.Sandbox,
 		SandboxContainer:   inst.SandboxContainer,
 		SSHHost:            inst.SSHHost,
@@ -270,7 +274,7 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		WorktreePath:       inst.WorktreePath,
 		WorktreeRepoRoot:   inst.WorktreeRepoRoot,
 		WorktreeBranch:     inst.WorktreeBranch,
-		TitleLocked:        inst.TitleLocked,
+		TitleLocked:        f.TitleLocked,
 		NoTransitionNotify: inst.NoTransitionNotify,
 		LoadedMCPNames:     inst.LoadedMCPNames,
 		GeminiAnalytics:    inst.GeminiAnalytics,

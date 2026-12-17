@@ -121,7 +121,7 @@ func (h *Home) enterInsertMode() bool {
 		h.insertModeSessionID = target.local.ID
 		h.insertModeRemoteName = ""
 		h.insertModeRemoteID = ""
-		h.insertTool = h.sessionTool(target.local) // #3639: never waits
+		h.insertTool = h.actionTool(target.local) // #3639: decides the keys sent: the stored tool
 	}
 	return true
 }

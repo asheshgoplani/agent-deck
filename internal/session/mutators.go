@@ -736,7 +736,17 @@ func chainPostCommit(first, second func()) func() {
 // wrapper. Empty wrapper → fresh ClaudeOptions{}, so legacy sessions
 // (created before any options panel touched them) get a populated blob.
 // Rejects on non-claude tools, since the launcher would never read it.
-func setClaudeOptionBool(inst *Instance, field, value string, get func(*ClaudeOptions) bool, set func(*ClaudeOptions, bool)) (string, error) {
+//
+// The read-modify-write runs under the session's write lock: the TUI's
+// preview reads ToolOptionsJSON under that lock (DisplayFields), and a web
+// PATCH runs on its own goroutine (#3639).
+func setClaudeOptionBool(inst *Instance, field, value string, get func(*ClaudeOptions) bool, set func(*ClaudeOptions, bool)) (oldVal string, err error) {
+	inst.withWriteLock(func() { oldVal, err = setClaudeOptionBoolLocked(inst, field, value, get, set) })
+	return oldVal, err
+}
+
+// setClaudeOptionBoolLocked is setClaudeOptionBool; the caller holds mu.
+func setClaudeOptionBoolLocked(inst *Instance, field, value string, get func(*ClaudeOptions) bool, set func(*ClaudeOptions, bool)) (string, error) {
 	if !IsClaudeCompatible(inst.Tool) {
 		return "", &MutationError{
 			Field: field,

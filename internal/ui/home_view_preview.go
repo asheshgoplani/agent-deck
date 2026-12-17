@@ -95,14 +95,12 @@ func renderDetectedAtLine(b *strings.Builder, detectedAt time.Time) {
 
 // renderLaunchModelInfoLines renders the per-session model/version override,
 // or an explicit tool-default marker when the tool supports model selection.
-func renderLaunchModelInfoLines(b *strings.Builder, inst *session.Instance) {
-	if inst == nil {
-		return
-	}
-	// #3639: the tool is read as a try-locked copy (a web PATCH edits it);
-	// with the session's lock busy the lines are left to the next frame.
-	f, ok := inst.TryDisplayFieldsThreadSafe()
-	if !ok || !session.SupportsLaunchModel(f.Tool) {
+//
+// #3639: the tool, the options blob a web PATCH replaces and the launch
+// command all come from f, the draw's non-blocking copy (Home.sessionFields);
+// ok false (no copy) leaves the lines out.
+func renderLaunchModelInfoLines(b *strings.Builder, inst *session.Instance, f session.DisplayFields, ok bool) {
+	if inst == nil || !ok || !session.SupportsLaunchModel(f.Tool) {
 		return
 	}
 
@@ -110,7 +108,7 @@ func renderLaunchModelInfoLines(b *strings.Builder, inst *session.Instance) {
 	valueStyle := lipgloss.NewStyle().Foreground(ColorAccent)
 	dimStyle := lipgloss.NewStyle().Foreground(ColorText).Italic(true)
 
-	info := inst.LaunchModelInfoFor(f.Tool)
+	info := inst.LaunchModelInfoWith(f)
 	if info.ModelID == "" {
 		b.WriteString(labelStyle.Render("Model:   "))
 		b.WriteString(dimStyle.Render("tool default"))
@@ -739,7 +737,8 @@ func (h *Home) renderSessionInfoCard(inst *session.Instance, width, height int) 
 		statusColor = ColorTextDim
 	}
 	statusStyle := lipgloss.NewStyle().Foreground(statusColor)
-	b.WriteString(fmt.Sprintf("%s %s\n", labelStyle.Render("Status:"), statusStyle.Render(processExitLabel(string(cardStatus), inst.CachedSubstate(), inst.ExitCode()))))
+	cardSub, cardExit, _ := h.sessionDrawProcessState(inst) // never waits (#3639)
+	b.WriteString(fmt.Sprintf("%s %s\n", labelStyle.Render("Status:"), statusStyle.Render(processExitLabel(string(cardStatus), cardSub, cardExit))))
 
 	// Tool
 	b.WriteString(fmt.Sprintf("%s %s\n", labelStyle.Render("Tool:"), valueStyle.Render(cardTool)))
@@ -931,6 +930,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	if !ok {
 		sf = session.DisplayFields{Title: selected.ID}
 	}
+	sfOK := ok
 
 	// Compute preview cache key (window-aware)
 	pvKey := selected.ID
@@ -986,7 +986,8 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	}
 
 	// Header with session name and status
-	statusBadge := lipgloss.NewStyle().Foreground(statusColor).Render(statusIcon + " " + processExitLabel(string(selectedStatus), selected.CachedSubstate(), selected.ExitCode()))
+	selSub, selExit, selBG := h.sessionDrawProcessState(selected) // never waits (#3639)
+	statusBadge := lipgloss.NewStyle().Foreground(statusColor).Render(statusIcon + " " + processExitLabel(string(selectedStatus), selSub, selExit))
 	nameStyle := lipgloss.NewStyle().Bold(true).Foreground(ColorAccent)
 	// A stored title goes to the terminal: escape sequences go whole.
 	b.WriteString(nameStyle.Render(termtext.CleanField(sf.Title)))
@@ -997,7 +998,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	// Issue #2473: a session running because of background work (a Workflow,
 	// background agents, shells, a Monitor) at an empty prompt says what is
 	// running, right under the status. In-memory read; no capture.
-	if line := backgroundWorkLine(selected.BackgroundWork()); line != "" {
+	if line := backgroundWorkLine(selBG); line != "" {
 		b.WriteString(lipgloss.NewStyle().Foreground(ColorGreen).Render(truncateVisible(line, width-4)))
 		b.WriteString("\n")
 	}
@@ -1204,7 +1205,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			b.WriteString(statusStyle.Render("○ Not connected"))
 			b.WriteString("\n")
 		}
-		renderLaunchModelInfoLines(&b, selected)
+		renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 
 		// MCP servers - compact format with source indicators and sync status
 		mcpInfo := selected.MCPInfoWith(sf)
@@ -1392,7 +1393,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			b.WriteString(labelStyle.Render("Session: "))
 			b.WriteString(valueStyle.Render(sf.GeminiSessionID))
 			b.WriteString("\n")
-			renderLaunchModelInfoLines(&b, selected)
+			renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 
 			// MCPs for Gemini (global only)
 			mcpInfo := selected.MCPInfoWith(sf)
@@ -1402,7 +1403,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			b.WriteString(labelStyle.Render("Status:  "))
 			b.WriteString(statusStyle.Render("○ Not connected"))
 			b.WriteString("\n")
-			renderLaunchModelInfoLines(&b, selected)
+			renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 		}
 	}
 
@@ -1417,7 +1418,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		b.WriteString(labelStyle.Render("Tool:    "))
 		b.WriteString(valueStyle.Render("Cursor Agent CLI"))
 		b.WriteString("\n")
-		renderLaunchModelInfoLines(&b, selected)
+		renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 
 		mcpInfo := selected.MCPInfoWith(sf)
 		renderSimpleMCPLine(&b, mcpInfo, width)
@@ -1448,7 +1449,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			b.WriteString(labelStyle.Render("Session: "))
 			b.WriteString(valueStyle.Render(sf.OpenCodeSessionID))
 			b.WriteString("\n")
-			renderLaunchModelInfoLines(&b, selected)
+			renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 
 			// Show when session was detected
 			if !selected.OpenCodeDetectedAt.IsZero() {
@@ -1471,14 +1472,14 @@ func (h *Home) renderPreviewPane(width, height int) string {
 				b.WriteString(labelStyle.Render("Status:  "))
 				b.WriteString(statusStyle.Render("◐ Detecting session..."))
 				b.WriteString("\n")
-				renderLaunchModelInfoLines(&b, selected)
+				renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 			} else {
 				// Detection completed but no session found
 				statusStyle := lipgloss.NewStyle().Foreground(ColorText)
 				b.WriteString(labelStyle.Render("Status:  "))
 				b.WriteString(statusStyle.Render("○ No session found"))
 				b.WriteString("\n")
-				renderLaunchModelInfoLines(&b, selected)
+				renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 			}
 		}
 
@@ -1493,7 +1494,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		b.WriteString("\n")
 
 		renderToolStatusLine(&b, sf.CodexSessionID, selected.CodexDetectedAt, true, selected.IsArchived(), sf.Status)
-		renderLaunchModelInfoLines(&b, selected)
+		renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 		if sf.CodexSessionID != "" {
 			renderDetectedAtLine(&b, selected.CodexDetectedAt)
 		}

@@ -178,9 +178,9 @@ func (h *Home) sessionRefTarget() (src, dst *session.Instance, why string) {
 		false, nil); r != nil {
 		return src, nil, sessionRefRefusalText(r, h.sessionTitle(dst))
 	}
-	// #3639: status and title as a copy that never waits on the target's
-	// lock and never reads the fields a web PATCH or the sweep writes.
-	if f, _ := h.sessionFields(dst); f.Status == session.StatusStopped || f.Status == session.StatusError {
+	// #3639: the stored status, read under the target's lock: it gates
+	// typing into the target.
+	if s := h.actionStatus(dst); s == session.StatusStopped || s == session.StatusError {
 		return src, nil, fmt.Sprintf("%s is not running: start it first (%s)", termtext.CleanField(h.sessionTitle(dst)), h.actionKey(hotkeyRestart))
 	}
 	return src, dst, ""
@@ -325,11 +325,14 @@ func (h *Home) sessionRefToastActive() bool {
 // renderSessionRefToastOverHelpBar draws the toast in the help bar's key row
 // (a line below the help bar is clipped by the viewport), keeping line one.
 func (h *Home) renderSessionRefToastOverHelpBar(helpBar string) string {
+	// The text carries stored session titles: cleaned here, where it is
+	// drawn (#3639).
+	text := termtext.CleanField(h.err.Error())
 	var line string
 	if h.sessionRef.toastOK {
-		line = lipgloss.NewStyle().Foreground(ColorGreen).Bold(true).Render(" ✓ " + h.err.Error())
+		line = lipgloss.NewStyle().Foreground(ColorGreen).Bold(true).Render(" ✓ " + text)
 	} else {
-		line = ErrorStyle.Render(" ✗ " + h.err.Error())
+		line = ErrorStyle.Render(" ✗ " + text)
 	}
 	if h.width > 0 && cellWidth(line) > h.width {
 		line = ansi.Truncate(line, h.width, "…")

@@ -1598,6 +1598,12 @@ func (h *Home) markRemoteListCompleteLocked(msg remoteSessionsFetchedMsg) tea.Cm
 			continue
 		}
 		complete := !msg.pushed && !msg.activeOnly[name]
+		// Absence evidence is about one moment. A new listing, complete or
+		// not, outdates it: a session restored since (undo) and moved
+		// between this listing's two scope requests is in neither half, so
+		// an id still missing is looked up again instead of reading
+		// "(deleted)" on old evidence (#3639).
+		delete(h.remoteOriginGone, name)
 		if !complete {
 			delete(h.remoteListComplete, name)
 			continue
