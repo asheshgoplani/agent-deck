@@ -411,7 +411,12 @@ func judgeUntokenedBoot(inst *Instance, readableTranscript bool, to string, ts t
 			return freshStartBoot
 		}
 		if started {
-			writeTokenFile(untokenedStartDir, inst.ID, untokenedBootSuffix, untokenedStart{At: spawnedAt})
+			// The confirmation is what keeps the boot quiet (quietBootSince):
+			// without it the dropped edge's poll key would hide a later menu.
+			// Judge again next poll; past the boot timeout the edge is news.
+			if !writeTokenFile(untokenedStartDir, inst.ID, untokenedBootSuffix, untokenedStart{At: spawnedAt}) {
+				return freshStartNotYet
+			}
 			return freshStartBoot
 		}
 		return freshStartNotYet
