@@ -69,6 +69,10 @@ func (r *RemoteSessionInfo) Clean() {
 		&r.TranscriptPath, &r.Title, &r.Path, &r.Group, &r.Tool, &r.Command,
 		&r.Status, &r.CreatedAt, &r.Account, &r.Substate, &r.SubstateDetail,
 		&r.LastActivityAt, &r.WaitingSince, &r.ConductorName,
+		// ForkedFrom is an ID but only a display hint (the fork cue and
+		// the "fork of" lookup), so it is cleaned rather than refused: a
+		// bad value must not drop the row (#3639).
+		&r.ForkedFrom,
 	} {
 		*f = termtext.CleanField(*f)
 	}

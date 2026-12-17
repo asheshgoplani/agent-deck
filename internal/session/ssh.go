@@ -3372,6 +3372,14 @@ type RemoteSessionInfo struct {
 	// read a missing key as "not a favourite".
 	Favorite *bool `json:"favorite,omitempty"`
 
+	// ForkedFrom is the remote's `list --json` forked_from (#3639): the ID,
+	// on the remote, of the session this one was forked from, so a fleet row
+	// shows the same fork cue a local fork does. A display hint only, never a
+	// key: a malformed value is cleaned (RemoteSessionInfo.Clean), not a
+	// reason to drop the row. "" for a session that is not a fork and from a
+	// remote too old to send the key.
+	ForkedFrom string `json:"forked_from,omitempty"`
+
 	// Set locally, not from JSON
 	RemoteName string `json:"-"`
 }
