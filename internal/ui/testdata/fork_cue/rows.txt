@@ -1,0 +1,12 @@
+selected=unrelated
+   ├─ ○ experiment base claude
+   ├─ ○ experiment base (fork) claude ⑂
+  ▶└─ ○ unrelated claude
+selected=experiment base (fork)
+   ├─ ○ experiment base claude ⑂
+  ▶├─ ○ experiment base (fork) claude ⑂
+   └─ ○ unrelated claude
+selected=experiment base
+  ▶├─ ○ experiment base claude
+   ├─ ○ experiment base (fork) claude ⑂
+   └─ ○ unrelated claude

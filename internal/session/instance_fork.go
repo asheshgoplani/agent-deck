@@ -433,6 +433,7 @@ func (i *Instance) createForkedClaudeInstance(
 	// depends on it (a parented Claude session starts with prompt
 	// suggestions off), and Start() runs the baked command verbatim.
 	parent.applyTo(forked)
+	markForkOf(forked, i) // #3639: the fork remembers its origin
 
 	opts = inheritForkModel(i, opts)
 	cmd, err := i.buildClaudeForkCommandForTarget(forked, opts)
@@ -504,6 +505,7 @@ func (i *Instance) CreateForkedInstanceForToolUnder(newTitle, newGroupPath strin
 	}
 	if err == nil {
 		parent.applyTo(forked)
+		markForkOf(forked, i) // #3639: the fork remembers its origin
 	}
 	return forked, cmd, err
 }

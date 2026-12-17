@@ -9194,6 +9194,10 @@ func (h *Home) renderSessionItem(
 		agentBadge = agStyle.Render(" ⚙")
 	}
 
+	// Fork cue (#3639): ⑂ on a fork, highlighted on the row linked to the
+	// selected one (a selected fork's origin, a selected origin's forks).
+	forkBadge := h.forkRowBadge(inst, selected)
+
 	// Last-update timestamp badge — see pickBadgeTime for the formula.
 	// Selected rows reuse the selection-bar style instead of dim, so the
 	// badge stays legible inside the highlight.
@@ -9265,7 +9269,7 @@ func (h *Home) renderSessionItem(
 		cellWidth(status) + 1 + cellWidth(tool) +
 		cellWidth(maestroBadge) + cellWidth(yoloBadge) + cellWidth(worktreeBadge) +
 		cellWidth(sandboxBadge) + cellWidth(multiRepoBadge) + cellWidth(sshBadge) +
-		cellWidth(agentBadge) + cellWidth(timestampBadge)
+		cellWidth(agentBadge) + cellWidth(forkBadge) + cellWidth(timestampBadge)
 	// Keep a useful title before spending narrow-row space on a worktree badge.
 	if listWidth > 0 && listWidth < 40 && worktreeBadge != "" {
 		originalWidth := cellWidth(worktreeBadge)
@@ -9346,7 +9350,7 @@ func (h *Home) renderSessionItem(
 	// The leading gutter (leftGutterWidth) keeps sessions aligned with group
 	// rows, which reserve the same gutter for root hotkey numbers.
 	row := fmt.Sprintf(
-		"%s%s%s%s%s%s %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s",
+		"%s%s%s%s%s%s %s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s",
 		strings.Repeat(" ", leftGutterWidth),
 		baseIndent,
 		selectionPrefix,
@@ -9363,6 +9367,7 @@ func (h *Home) renderSessionItem(
 		multiRepoBadge,
 		sshBadge,
 		agentBadge,
+		forkBadge,
 		viewersBadgeText,
 		triggersBadgeText,
 		accountBadge,

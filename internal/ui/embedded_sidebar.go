@@ -322,6 +322,9 @@ func (h *Home) renderEmbeddedSessionItem(
 	if restarting {
 		metadataParts = append(metadataParts, "restarting…")
 	}
+	if strings.TrimSpace(inst.ForkedFrom) != "" {
+		metadataParts = append(metadataParts, forkGlyph+" fork") // #3639
+	}
 	if !h.compactSidebar && state.paneTitle != "" && state.paneTitle != label {
 		metadataParts = append(metadataParts, state.paneTitle)
 	}

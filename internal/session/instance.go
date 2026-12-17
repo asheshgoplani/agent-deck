@@ -151,6 +151,12 @@ type Instance struct {
 	// reportsToCleared makes the next save write an explicit empty
 	// reports_to, so the extras merge does not carry the old value forward.
 	reportsToCleared bool
+	// ForkedFrom is the id of the session this one was forked from (issue
+	// #3639), set once at fork time and never cleared. A label only: the
+	// fork's tree position, grouping and routing ignore it. Persisted in the
+	// tool_data extras zone (forked_from.go); "" for a session that was not
+	// forked or was created before the field existed.
+	ForkedFrom string `json:"forked_from,omitempty"`
 
 	// ConductorName is the stable conductor key ([conductors.<name>],
 	// meta.json), stamped by `conductor setup` and persisted in the tool_data

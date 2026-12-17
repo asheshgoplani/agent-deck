@@ -67,6 +67,7 @@ const fullToolDataBlob = `{
 	"track_command_exit": true,
 	"pi_socket_exported": true, "launched_tool": "pi", "launch_tmux_session": "tmux-1",
 	"identity_injection_disabled": true, "conductor_name": "cn", "reports_to": " boss ",
+	"forked_from": " origin ",
 	"context_level": "high", "instructions_files": ["AGENTS.md"], "queued_message": "q",
 	"prompt_suggestions": "off", "wait_timeout": "5m",
 	"intended_switch": {"account": "acc", "model": "mod", "reason": "r", "at": "2026-01-02T03:04:05Z", "expires_at": "2026-01-03T03:04:05Z"},
@@ -110,6 +111,8 @@ func TestRowToolDataMatchesPerKeyHelpers(t *testing.T) {
 		"other tmux session":  `{"pi_socket_exported": true, "launched_tool": "pi", "launch_tmux_session": "tmux-2"}`,
 		"other opencode id":   `{"opencode_session_id": "o-2", "opencode_session_location": {"session_id": "o-1", "directory": "/dir"}}`,
 		"empty instructions":  `{"instructions_files": [], "reports_to": "   "}`,
+		"blank forked_from":   `{"forked_from": "   "}`,
+		"mistyped fork link":  `{"notes": "n", "forked_from": 7}`,
 	}
 	for name, blob := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -147,8 +150,8 @@ func TestFullToolDataBlobCoversEveryField(t *testing.T) {
 			setByHelpers++
 		}
 	}
-	// The 28 schema values (the sandbox decoded) and the 38 per-key fields.
-	const want = 28 + 38
+	// The 28 schema values (the sandbox decoded) and the 39 per-key fields.
+	const want = 28 + 39
 	if setByHelpers != want {
 		t.Errorf("full blob sets %d InstanceData fields, want %d: extend fullToolDataBlob for a new key", setByHelpers, want)
 	}

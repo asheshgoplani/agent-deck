@@ -797,6 +797,8 @@ agent-deck session fork <id|title> [-t "title"] [-g "group"]
 ```
 
 Creates a new session with the same conversation context for supported tools.
+The fork records its origin as `forked_from` (the origin's id) in its `--json`
+output, `session show --json` and `list --json`; look the title up by id.
 
 **Requirements:**
 - Claude sessions must have a valid Claude session ID
@@ -1657,6 +1659,8 @@ Complete reference for agent-deck Terminal UI features.
 - Group (auto-selected)
 
 **Controls:** `Enter` fork | `Esc` cancel
+
+**Fork link:** a fork stays at the same level as other sessions and shows `⑂` on its row. Its preview header reads `⑂ fork of <origin title>`, with the title looked up live, so a renamed origin shows its new name and a removed one shows `(deleted)`. While a fork is selected its origin's row shows a highlighted `⑂`, and while an origin is selected its forks' `⑂` is highlighted.
 
 ### Delete Confirmation (`d`)
 

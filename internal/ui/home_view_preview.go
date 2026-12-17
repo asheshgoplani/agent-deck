@@ -975,6 +975,11 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	pathStr := truncatePath(selected.ProjectPath, width-4)
 	b.WriteString(infoStyle.Render("📁 " + pathStr))
 	b.WriteString("\n")
+	// #3639: a fork names its origin, resolved live by id.
+	if line := h.forkOriginLine(selected); line != "" {
+		b.WriteString(infoStyle.Render(truncateDisplay(line, max(0, width-4), "…")))
+		b.WriteString("\n")
+	}
 
 	// Activity time - shows when session was last active. Composed with
 	// sessionActivityTime — the SAME formula as the row badge (issue #1846:
