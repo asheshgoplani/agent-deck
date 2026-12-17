@@ -41,6 +41,10 @@ func newCardLab(t *testing.T, top string, shared bool) *cardLab {
 		return false, ""
 	}
 	t.Cleanup(func() { cards.DetectSharedUID = prev })
+	// Recorded requests have no real connection; the agent runs as another user.
+	prevPeer := cards.LookupPeerUID
+	cards.LookupPeerUID = func(string, string) (int, error) { return os.Getuid() + 1, nil }
+	t.Cleanup(func() { cards.LookupPeerUID = prevPeer })
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)

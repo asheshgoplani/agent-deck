@@ -189,6 +189,7 @@ func TestSharedUIDProbe(t *testing.T) {
 		}
 		l.(*net.UnixListener).SetUnlinkOnClose(false)
 		_ = l.Close()
+		proc(t, p, "7", "HOME=/x\x00") // a visible, clean process
 		if shared, why := p.detect(); shared {
 			t.Fatal("stale socket counted as live:", why)
 		}

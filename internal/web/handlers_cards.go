@@ -91,7 +91,12 @@ func (s *Server) handleCardRequest(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	result, err := s.cfg.Cards.Do(r.Header.Get("X-Card-Session"), req)
+	// The connection's two ends let the desk find which unix user asked.
+	caller := cards.Caller{Remote: r.RemoteAddr}
+	if local, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		caller.Local = local.String()
+	}
+	result, err := s.cfg.Cards.DoFrom(caller, r.Header.Get("X-Card-Session"), req)
 	if errors.Is(err, cards.ErrThrottled) {
 		http.Error(w, err.Error(), http.StatusTooManyRequests)
 		return

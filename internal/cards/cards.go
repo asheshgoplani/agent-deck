@@ -98,6 +98,7 @@ type Desk struct {
 	builtin     map[string][]string
 	store       func(ctx context.Context, sink, account, label string, value []byte) (string, error)
 	probe       func() (bool, string)
+	peerUID     func(remote, local string) (int, error) // nil: LookupPeerUID
 	allowShared bool
 	sessionFile string
 	helpers     helpers
@@ -150,6 +151,13 @@ func Load(path, key string) (*Desk, error) {
 	}
 	if cfg.SessionFile != "" && !filepath.IsAbs(cfg.SessionFile) {
 		return nil, errConfig
+	}
+	// The TOML decoder matches keys without regard to case; the opt-out
+	// must be spelled exactly.
+	for _, k := range md.Keys() {
+		if len(k) == 1 && strings.EqualFold(k[0], OptOutKey) && k[0] != OptOutKey {
+			return nil, errConfig
+		}
 	}
 	d := &Desk{owner: owner, sessions: map[string]string{}, templates: map[string]template{}, builtin: map[string][]string{},
 		probe: DetectSharedUID, allowShared: cfg.AllowShared, sessionFile: cfg.SessionFile, helpers: resolveHelpers(),
@@ -356,8 +364,13 @@ func (d *Desk) sweep(now time.Time) {
 	}
 }
 
-// Do resolves the session exclusively from the provisioned capability.
-func (d *Desk) Do(token string, r Request) (any, error) {
+// Do serves a request from a caller whose connection is unknown, so it never
+// opens a secret card unless the owner opted out. The web service uses DoFrom.
+func (d *Desk) Do(token string, r Request) (any, error) { return d.DoFrom(Caller{}, token, r) }
+
+// DoFrom resolves the session exclusively from the provisioned capability.
+// caller is the loopback connection the request came on.
+func (d *Desk) DoFrom(caller Caller, token string, r Request) (any, error) {
 	hash := sha256.Sum256([]byte(token))
 	session := d.sessions[string(hash[:])]
 	if token == "" || session == "" {
@@ -372,6 +385,9 @@ func (d *Desk) Do(token string, r Request) (any, error) {
 			return nil, errRate
 		}
 		if d.kindOf(r) == "secret" {
+			if err := d.peerGuard(caller); err != nil {
+				return nil, err
+			}
 			if err := d.secretGuard(); err != nil {
 				return nil, err
 			}

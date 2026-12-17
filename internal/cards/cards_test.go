@@ -57,6 +57,8 @@ allowed_sessions=["alice"]
 		t.Fatal(err)
 	}
 	d.probe = func() (bool, string) { return false, "" }
+	// Requests come from an agent account other than the service's.
+	d.peerUID = func(string, string) (int, error) { return os.Getuid() + 1, nil }
 	return d, key
 }
 
