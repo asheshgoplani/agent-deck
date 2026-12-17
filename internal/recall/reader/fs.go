@@ -170,7 +170,7 @@ func sidecarExists(path string) bool {
 	return err == nil
 }
 
-func fsEvalSymlinks(path string) (string, error) {
+var fsEvalSymlinks = func(path string) (string, error) {
 	fsCounts.eval.Add(1)
 	return filepath.EvalSymlinks(path)
 }

@@ -115,6 +115,24 @@ func readLine(br *bufio.Reader, scratch *[]byte, stop func(n int) bool) (line []
 	}
 }
 
+// hasSkipDir reports whether name matches a directory in skip, folding case
+// so Discover (directory-entry names) and Locate (caller path spelling on
+// case-insensitive volumes) make the same decision.
+func hasSkipDir(skip map[string]bool, name string) bool {
+	if len(skip) == 0 {
+		return false
+	}
+	if skip[name] {
+		return true
+	}
+	for k, v := range skip {
+		if v && strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // walkFiles calls emit for every regular file under dir (recursively, one
 // readdir per directory and one lstat per file) whose name passes keep,
 // skipping directories named in skip. It is the discovery walk every
@@ -132,7 +150,7 @@ func walkFiles(ctx context.Context, dir string, skip map[string]bool, keep func(
 		path := dir + string(os.PathSeparator) + name
 		switch {
 		case d.IsDir():
-			if skip[name] {
+			if hasSkipDir(skip, name) {
 				continue
 			}
 			if err := walkFiles(ctx, path, skip, keep, emit); err != nil {
@@ -238,16 +256,17 @@ func rootsOf(roots []Root, harness string) []Root {
 	return out
 }
 
-// locateUnder resolves path and returns it with its FileInfo and the root
-// whose subdir (resolved) contains it, when it is a regular file there.
-func locateUnder(path, subdir string, roots []Root) (string, os.FileInfo, Root, bool) {
+// locateUnder resolves path and returns it with its FileInfo, the root
+// whose subdir (resolved) contains it, and that resolved subdir base, when
+// path is a regular file there.
+func locateUnder(path, subdir string, roots []Root) (string, os.FileInfo, Root, string, bool) {
 	real, err := fsEvalSymlinks(path)
 	if err != nil {
-		return "", nil, Root{}, false
+		return "", nil, Root{}, "", false
 	}
 	info, err := fsStat(real)
 	if err != nil || !info.Mode().IsRegular() {
-		return "", nil, Root{}, false
+		return "", nil, Root{}, "", false
 	}
 	for _, r := range roots {
 		base, err := fsEvalSymlinks(filepath.Join(r.Dir, subdir))
@@ -255,10 +274,10 @@ func locateUnder(path, subdir string, roots []Root) (string, os.FileInfo, Root, 
 			continue
 		}
 		if real == base || strings.HasPrefix(real, base+string(os.PathSeparator)) {
-			return real, info, r, true
+			return real, info, r, base, true
 		}
 	}
-	return "", nil, Root{}, false
+	return "", nil, Root{}, "", false
 }
 
 // RootIssue describes one configured root a harness could not read: not a
@@ -368,21 +387,29 @@ func (l layout) locate(path string, roots []Root) (SourceRef, bool) {
 		subdirs = []string{""}
 	}
 	for _, sub := range subdirs {
-		real, info, r, ok := locateUnder(path, filepath.Join(l.base, sub), roots)
+		real, info, r, baseSub, ok := locateUnder(path, filepath.Join(l.base, sub), roots)
 		if !ok {
 			continue
 		}
-		baseSub, _ := fsEvalSymlinks(filepath.Join(r.Dir, l.base, sub))
 		relDir, err := filepath.Rel(baseSub, filepath.Dir(real))
-		if err == nil && relDir != "." {
+		if err != nil || relDir == ".." || strings.HasPrefix(relDir, ".."+string(os.PathSeparator)) {
+			return SourceRef{}, false
+		}
+		if relDir != "." {
 			for _, seg := range strings.Split(relDir, string(os.PathSeparator)) {
-				if l.skip[seg] {
+				if hasSkipDir(l.skip, seg) {
 					return SourceRef{}, false
 				}
 			}
 		}
+		base := baseSub
+		if sub != "" {
+			base, err = fsEvalSymlinks(filepath.Join(r.Dir, l.base))
+			if err != nil {
+				return SourceRef{}, false
+			}
+		}
 		ref := fileRef(l.harness, r, real, info)
-		base, _ := fsEvalSymlinks(filepath.Join(r.Dir, l.base))
 		if !l.ident(&ref, base) {
 			return SourceRef{}, false
 		}
