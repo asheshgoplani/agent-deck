@@ -19,6 +19,10 @@ type DisplayFields struct {
 	Wrapper     string
 	ProjectPath string
 	Plugins     []string // shared backing array: read it, never write it
+	// Channels and ExtraArgs share their backing arrays too: SetField
+	// replaces the slices under mu, never edits them in place.
+	Channels    []string
+	ExtraArgs   []string
 	Color       string
 	Notes       string
 	Account     string
@@ -43,6 +47,11 @@ type DisplayFields struct {
 	ToolOptionsJSON json.RawMessage
 	GeminiModel     string
 
+	// GeminiYoloMode is the per-session Gemini YOLO override; Set is false
+	// when there is none (the global config decides).
+	GeminiYoloMode    bool
+	GeminiYoloModeSet bool
+
 	LastAccessedAt time.Time
 	LastActivityAt time.Time
 	AuthHeld       bool
@@ -61,6 +70,30 @@ func (f DisplayFields) ClaudeOptions() *ClaudeOptions {
 	return opts
 }
 
+// CodexOptions is Instance.GetCodexOptions on the copy.
+func (f DisplayFields) CodexOptions() *CodexOptions {
+	if len(f.ToolOptionsJSON) == 0 {
+		return nil
+	}
+	opts, err := UnmarshalCodexOptions(f.ToolOptionsJSON)
+	if err != nil {
+		return nil
+	}
+	return opts
+}
+
+// HermesOptions is Instance.GetHermesOptions on the copy.
+func (f DisplayFields) HermesOptions() *HermesOptions {
+	if len(f.ToolOptionsJSON) == 0 {
+		return nil
+	}
+	opts, err := UnmarshalHermesOptions(f.ToolOptionsJSON)
+	if err != nil {
+		return nil
+	}
+	return opts
+}
+
 // IsMaestro is Instance.IsMaestro on the copy.
 func (f DisplayFields) IsMaestro() bool {
 	return f.Title == MaestroSessionTitle
@@ -68,7 +101,13 @@ func (f DisplayFields) IsMaestro() bool {
 
 // displayFieldsLocked copies the fields; the caller holds mu.
 func (inst *Instance) displayFieldsLocked() DisplayFields {
+	yolo, yoloSet := false, inst.GeminiYoloMode != nil
+	if yoloSet {
+		yolo = *inst.GeminiYoloMode
+	}
 	return DisplayFields{
+		GeminiYoloMode:        yolo,
+		GeminiYoloModeSet:     yoloSet,
 		Title:                 inst.Title,
 		Tool:                  inst.Tool,
 		DisplayTool:           inst.displayToolLocked(),
@@ -76,6 +115,8 @@ func (inst *Instance) displayFieldsLocked() DisplayFields {
 		Wrapper:               inst.Wrapper,
 		ProjectPath:           inst.ProjectPath,
 		Plugins:               inst.Plugins,
+		Channels:              inst.Channels,
+		ExtraArgs:             inst.ExtraArgs,
 		Color:                 inst.Color,
 		Notes:                 inst.Notes,
 		Account:               inst.Account,

@@ -57,7 +57,7 @@ func (h *Home) remoteForkOriginLine(remoteName string, rs *session.RemoteSession
 	title, found := "", false
 	h.remoteSessionsMu.RLock()
 	rows := h.remoteSessions[remoteName]
-	if i := remoteOriginRow(rows, originID); i >= 0 {
+	if i := remoteOriginRow(rows, originID, h.remoteOriginNext[remoteName]); i >= 0 {
 		found = true
 		title = strings.TrimSpace(termtext.CleanField(rows[i].Title))
 		if title == "" {
@@ -82,38 +82,53 @@ func (h *Home) remoteForkOriginLine(remoteName string, rs *session.RemoteSession
 // comes from, -1 when rows lack it: the row with that id, or, when the
 // origin was switched to another harness on the remote, the row that
 // replaced it. The remote's listings hide the archived source of a switch,
-// so the chain is followed backwards, through each replacement's
-// Supersedes, as the local path follows SupersededBy (forkOrigin). A hop
-// through a source the listings hide cannot be followed; that origin keeps
-// its short id or the lookup's answer.
-func remoteOriginRow(rows []session.RemoteSessionInfo, originID string) int {
+// so each hop is taken through a held replacement's Supersedes, as the
+// local path follows SupersededBy (forkOrigin), or, for a source the
+// listings hide, through the edge an origin lookup learned (next). The walk
+// stops at a cycle and after forkOriginHops hops.
+func remoteOriginRow(rows []session.RemoteSessionInfo, originID string, next map[string]string) int {
 	id := originID
-	for hop := 0; hop <= forkOriginHops; hop++ {
-		next := -1
+	seen := make(map[string]bool, 4)
+	for hop := 0; hop <= forkOriginHops && id != "" && !seen[id]; hop++ {
+		seen[id] = true
+		succ := ""
 		for i := range rows {
 			if rows[i].ID == id {
 				return i
 			}
-			if next < 0 && string(rows[i].Supersedes) == id && rows[i].ID != id {
-				next = i
+			if succ == "" && string(rows[i].Supersedes) == id && rows[i].ID != id {
+				succ = rows[i].ID
 			}
 		}
-		if next < 0 {
-			return -1
+		if succ == "" {
+			succ = next[id]
 		}
-		id = rows[next].ID
+		id = succ
 	}
 	return -1
 }
 
+// remoteOriginLookupMaxIDs caps how many ids one origin lookup asks about
+// across its rounds.
+const remoteOriginLookupMaxIDs = 256
+
+// remoteLookupRunner is a runner that can ask for rows the listings hide
+// (session.SSHRunner.LookupSessions).
+type remoteLookupRunner interface {
+	LookupSessions(ctx context.Context, ids []string) ([]session.RemoteSessionInfo, error)
+}
+
 // remoteOriginLookupMsg is the answer of one exact origin lookup: of the
-// ids asked for, present names those the remote still has, in either scope.
+// ids asked for, present names those the remote still has, in either scope,
+// or that a session replaced in a cross-harness switch; next holds the
+// switch edges it learned (id -> replacement).
 type remoteOriginLookupMsg struct {
 	remote  string
 	config  session.RemoteConfig
 	gen     uint64 // remoteOriginGen[remote] when the lookup started
 	ids     []string
 	present map[string]bool
+	next    map[string]string
 	err     error
 }
 
@@ -123,26 +138,37 @@ type remoteOriginLookupMsg struct {
 // holds remoteSessionsMu.
 func (h *Home) remoteOriginLookupCmdLocked(remoteName string) tea.Cmd {
 	rows := h.remoteSessions[remoteName]
+	next := h.remoteOriginNext[remoteName]
 	held := make(map[string]bool, len(rows))
 	for i := range rows {
 		held[rows[i].ID] = true
-		// A switched origin is named through its replacement.
-		if s := string(rows[i].Supersedes); s != "" {
-			held[s] = true
-		}
 	}
 	var ids []string
 	asked := map[string]bool{}
 	for i := range rows {
 		id := string(rows[i].ForkedFrom)
-		if id == "" || held[id] || asked[id] || h.remoteOriginGone[remoteName][id] || h.remoteOriginLookups[remoteName][id] {
+		if id == "" || asked[id] || h.remoteOriginGone[remoteName][id] || h.remoteOriginLookups[remoteName][id] {
 			continue
 		}
 		asked[id] = true
+		// Held, or named through a known replacement.
+		if remoteOriginRow(rows, id, next) >= 0 {
+			continue
+		}
 		ids = append(ids, id)
 	}
 	if len(ids) == 0 {
 		return nil
+	}
+	// The sources the held replacements name but the listings hide: asked
+	// about too, so a switch chain is followed back to an origin whose own
+	// row may be gone while a replacement of it lives on.
+	var hidden []string
+	for i := range rows {
+		if s := string(rows[i].Supersedes); s != "" && !held[s] && !asked[s] && next[s] == "" {
+			asked[s] = true
+			hidden = append(hidden, s)
+		}
 	}
 	rc, ok := h.remotePollConfig[remoteName]
 	if !ok {
@@ -163,16 +189,87 @@ func (h *Home) remoteOriginLookupCmdLocked(remoteName string) tea.Cmd {
 	return func() tea.Msg {
 		lookupCtx, cancel := context.WithTimeout(ctx, rc.GetCommandTimeout())
 		defer cancel()
-		present, err := lookupRemoteOrigins(lookupCtx, runner, ids)
-		return remoteOriginLookupMsg{remote: remoteName, config: rc, gen: gen, ids: ids, present: present, err: err}
+		present, learned, err := lookupRemoteOrigins(lookupCtx, runner, ids, hidden, held)
+		return remoteOriginLookupMsg{remote: remoteName, config: rc, gen: gen, ids: ids, present: present, next: learned, err: err}
 	}
 }
 
-// lookupRemoteOrigins asks the remote, in one request, which of ids it has
-// in either scope: a focus request over both scopes (one listing at one
-// moment, so no scope change can hide a session), or the plain full listing
-// from a remote without the sync protocol.
-func lookupRemoteOrigins(ctx context.Context, runner remoteFetchRunner, ids []string) (map[string]bool, error) {
+// lookupRemoteOrigins asks the remote which of ids it still has, in either
+// scope, the hidden sources of cross-harness switches included
+// (remoteLookupRunner): one request at one moment, so no scope change can
+// hide a session. Each row it gets back names its switch edges
+// (Supersedes, SupersededBy); a session an edge reaches that is neither
+// held nor asked yet is asked about in the next round, so a chain of
+// switches is followed to its live end, at most forkOriginHops rounds and
+// remoteOriginLookupMaxIDs ids, cycle-safe. An origin with a known
+// replacement is present: its line names the replacement, never
+// "(deleted)". hidden are the held replacements' hidden sources, asked in
+// the first round. A runner without the lookup answers from a focus
+// request or its plain listing, which hide switched sources.
+func lookupRemoteOrigins(ctx context.Context, runner remoteFetchRunner, ids, hidden []string, held map[string]bool) (map[string]bool, map[string]string, error) {
+	lr, ok := runner.(remoteLookupRunner)
+	if !ok {
+		present, err := listRemoteOrigins(ctx, runner, ids)
+		return present, nil, err
+	}
+	next := make(map[string]string)
+	found := make(map[string]bool)
+	queued := make(map[string]bool)
+	ask := make([]string, 0, len(ids)+len(hidden))
+	for _, id := range append(append([]string(nil), ids...), hidden...) {
+		if !queued[id] && len(ask) < remoteOriginLookupMaxIDs {
+			queued[id] = true
+			ask = append(ask, id)
+		}
+	}
+	for round := 0; round <= forkOriginHops && len(ask) > 0; round++ {
+		rows, err := lr.LookupSessions(ctx, ask)
+		if err != nil {
+			return nil, nil, err
+		}
+		var more []string
+		follow := func(id string) {
+			if id != "" && !held[id] && !queued[id] && len(queued) < remoteOriginLookupMaxIDs {
+				queued[id] = true
+				more = append(more, id)
+			}
+		}
+		for i := range rows {
+			r := &rows[i]
+			// The reply also carries the remote's hot rows; only the
+			// asked rows are evidence here.
+			if !queued[r.ID] {
+				continue
+			}
+			found[r.ID] = true
+			if s := string(r.Supersedes); s != "" && s != r.ID {
+				if next[s] == "" {
+					next[s] = r.ID
+				}
+				follow(s)
+			}
+			if s := string(r.SupersededBy); s != "" && s != r.ID {
+				if next[r.ID] == "" {
+					next[r.ID] = s
+				}
+				follow(s)
+			}
+		}
+		ask = more
+	}
+	present := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if found[id] || next[id] != "" {
+			present[id] = true
+		}
+	}
+	return present, next, nil
+}
+
+// listRemoteOrigins is the lookup of a runner without LookupSessions: a
+// focus request over both scopes, or the plain full listing from a remote
+// without the sync protocol.
+func listRemoteOrigins(ctx context.Context, runner remoteFetchRunner, ids []string) (map[string]bool, error) {
 	var rows []session.RemoteSessionInfo
 	if sr, ok := runner.(remoteSyncRunner); ok {
 		res, err := sr.FocusSessions(ctx, session.RemoteSyncScopeAll, ids)
@@ -209,6 +306,7 @@ func (h *Home) forgetRemoteOriginEvidenceLocked(remoteName string) {
 	delete(h.remoteOriginGone, remoteName)
 	delete(h.remoteOriginLookups, remoteName)
 	delete(h.remoteOriginSighted, remoteName)
+	delete(h.remoteOriginNext, remoteName)
 	if h.remoteOriginGen == nil {
 		h.remoteOriginGen = make(map[string]uint64)
 	}
@@ -274,6 +372,17 @@ func (h *Home) applyRemoteOriginLookup(msg remoteOriginLookupMsg) {
 	}
 	if !matches {
 		return
+	}
+	if len(msg.next) > 0 {
+		if h.remoteOriginNext == nil {
+			h.remoteOriginNext = make(map[string]map[string]string)
+		}
+		if h.remoteOriginNext[msg.remote] == nil {
+			h.remoteOriginNext[msg.remote] = make(map[string]string, len(msg.next))
+		}
+		for id, succ := range msg.next {
+			h.remoteOriginNext[msg.remote][id] = succ
+		}
 	}
 	for _, id := range msg.ids {
 		if msg.present[id] || sighted[id] {

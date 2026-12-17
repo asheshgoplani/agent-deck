@@ -3389,6 +3389,12 @@ type RemoteSessionInfo struct {
 	// "" when absent or from a remote too old to send it.
 	Supersedes LenientString `json:"supersedes,omitempty"`
 
+	// SupersededBy is the remote's `list --json` superseded_by: the ID of
+	// the session that replaced this one in a cross-harness switch. Only an
+	// origin lookup (SSHRunner.LookupSessions) sees such rows, and follows
+	// it forward to the live replacement (#3639). Validated like ForkedFrom.
+	SupersededBy LenientString `json:"superseded_by,omitempty"`
+
 	// Set locally, not from JSON
 	RemoteName string `json:"-"`
 }

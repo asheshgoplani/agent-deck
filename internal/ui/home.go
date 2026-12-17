@@ -935,6 +935,12 @@ type Home struct {
 	// started under: one that answers for an older generation is about
 	// another host and records nothing. Guarded by remoteSessionsMu.
 	remoteOriginGen map[string]uint64
+	// remoteOriginNext holds, per remote, the cross-harness switch edges
+	// an origin lookup learned (id -> the session that replaced it), from
+	// rows the listings hide: remoteOriginRow follows them to the live
+	// replacement however many switches deep (#3639). Cleared with the
+	// generation. Guarded by remoteSessionsMu.
+	remoteOriginNext map[string]map[string]string
 	// remoteGroups holds each remote's FULL group path list as reported by
 	// its own state DB (`agent-deck group list --json`, fetched on the same
 	// fleet poll). Unlike session-derived buckets it includes EMPTY groups,
@@ -7260,80 +7266,14 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				// toggle acts on them).
 				yf := h.actionFields(inst)
 
+				// The read-modify-write runs under the session lock, so it
+				// never overlaps the render-snapshot copy of the options.
+				var userConfig *session.UserConfig
 				switch yf.Tool {
-				case "gemini":
-					currentYolo := false
-					if inst.GeminiYoloMode != nil {
-						currentYolo = *inst.GeminiYoloMode
-					} else {
-						userConfig, _ := session.LoadUserConfig()
-						if userConfig != nil {
-							currentYolo = userConfig.Gemini.YoloMode
-						}
-					}
-					newYolo := !currentYolo
-					inst.GeminiYoloMode = &newYolo
-					toggled = true
-
-				case "codex":
-					currentYolo := false
-					opts := inst.GetCodexOptions()
-					if opts != nil && opts.YoloMode != nil {
-						currentYolo = *opts.YoloMode
-					} else {
-						userConfig, _ := session.LoadUserConfig()
-						if userConfig != nil {
-							currentYolo = userConfig.Codex.YoloMode
-						}
-					}
-					newYolo := !currentYolo
-					if opts == nil {
-						opts = &session.CodexOptions{}
-					}
-					opts.YoloMode = &newYolo
-					_ = inst.SetCodexOptions(opts)
-					toggled = true
-
-				case "hermes":
-					currentYolo := false
-					opts := inst.GetHermesOptions()
-					if opts != nil && opts.YoloMode != nil {
-						currentYolo = *opts.YoloMode
-					} else {
-						userConfig, _ := session.LoadUserConfig()
-						if userConfig != nil {
-							currentYolo = userConfig.Hermes.YoloMode
-						}
-					}
-					newYolo := !currentYolo
-					if opts == nil {
-						opts = &session.HermesOptions{}
-					}
-					opts.YoloMode = &newYolo
-					_ = inst.SetHermesOptions(opts)
-					toggled = true
-
-				case "kimi":
-					mode := session.KimiPermissionAlwaysAsk
-					opts := inst.GetKimiOptions()
-					if opts != nil && opts.PermissionMode != "" {
-						mode = opts.PermissionMode
-					} else if userConfig, _ := session.LoadUserConfig(); userConfig != nil {
-						mode = session.NormalizeKimiPermissionMode(userConfig.Kimi.PermissionMode)
-					}
-					if opts == nil {
-						opts = &session.KimiOptions{}
-					}
-					switch mode {
-					case session.KimiPermissionAlwaysAsk:
-						opts.PermissionMode = session.KimiPermissionAskWhenNeeded
-					default:
-						// ask-when-needed or never-ask: "y" turns yolo off.
-						opts.PermissionMode = session.KimiPermissionAlwaysAsk
-					}
-					_ = inst.SetKimiOptions(opts)
-					toggled = true
+				case "gemini", "codex", "hermes", "kimi":
+					userConfig, _ = session.LoadUserConfig()
 				}
+				toggled = inst.ToggleYoloThreadSafe(yf.Tool, userConfig)
 
 				if toggled {
 					h.saveInstances()
@@ -9174,10 +9114,13 @@ func (h *Home) renderSessionItem(
 	// YOLO badge for Gemini/Codex sessions with YOLO mode enabled
 	yoloBadge := ""
 	showYolo := false
-	if instTool == "gemini" && inst.GeminiYoloMode != nil && *inst.GeminiYoloMode {
+	// #3639: the options from the row's copy (rowFields), never the live
+	// Instance: a web skip_permissions edit and the y toggle rewrite them
+	// under the session lock.
+	if instTool == "gemini" && rowFields.GeminiYoloModeSet && rowFields.GeminiYoloMode {
 		showYolo = true
 	} else if instTool == "codex" {
-		if opts := inst.GetCodexOptions(); opts != nil && opts.YoloMode != nil && *opts.YoloMode {
+		if opts := rowFields.CodexOptions(); opts != nil && opts.YoloMode != nil && *opts.YoloMode {
 			showYolo = true
 		}
 	} else if instTool == "hermes" {
@@ -9185,7 +9128,7 @@ func (h *Home) renderSessionItem(
 		// fall back to the global [hermes].yolo_mode in user config. Without the
 		// fallback the badge lies about state for sessions launched with YOLO via
 		// global config but no per-session override.
-		if opts := inst.GetHermesOptions(); opts != nil && opts.YoloMode != nil {
+		if opts := rowFields.HermesOptions(); opts != nil && opts.YoloMode != nil {
 			showYolo = *opts.YoloMode
 		} else if cfg, _ := session.LoadUserConfig(); cfg != nil && cfg.Hermes.YoloMode {
 			showYolo = true

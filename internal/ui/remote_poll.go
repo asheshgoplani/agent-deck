@@ -69,6 +69,11 @@ func (h *Home) seedRemotePolls(remotes map[string]session.RemoteConfig) {
 			}
 		}
 	}
+	for name := range h.remoteOriginNext {
+		if _, exists := remotes[name]; !exists {
+			h.forgetRemoteOriginEvidenceLocked(name)
+		}
+	}
 	for name := range h.remotePollBackoffs {
 		if _, exists := remotes[name]; !exists {
 			delete(h.remotePollBackoffs, name)

@@ -141,7 +141,7 @@ func (i *Instance) claudeForkTranscriptOnDisk(f DisplayFields) bool {
 	if i.MultiRepoEnabled && i.MultiRepoTempDir != "" {
 		workDir = i.MultiRepoTempDir
 	}
-	return exactClaudeTranscriptPath(GetClaudeConfigDirForInstance(i), f.ProjectPath, f.ClaudeSessionID, workDir) != ""
+	return exactClaudeTranscriptPath(GetClaudeConfigDirForFields(i, f), f.ProjectPath, f.ClaudeSessionID, workDir) != ""
 }
 
 // CanForkPi returns true if this Pi session can be forked by Agent Deck.

@@ -252,7 +252,7 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		ClaudeSessionID:    f.ClaudeSessionID,
 		GeminiSessionID:    f.GeminiSessionID,
 		GeminiModel:        f.GeminiModel,
-		GeminiYoloMode:     inst.GeminiYoloMode,
+		GeminiYoloMode:     geminiYoloMode(f),
 		CodexSessionID:     f.CodexSessionID,
 		OpenCodeSessionID:  f.OpenCodeSessionID,
 		LatestPrompt:       inst.LatestPrompt,
@@ -260,8 +260,8 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		Color:              f.Color,
 		Command:            f.Command,
 		Wrapper:            f.Wrapper,
-		Channels:           inst.Channels,
-		ExtraArgs:          inst.ExtraArgs,
+		Channels:           f.Channels,
+		ExtraArgs:          f.ExtraArgs,
 		ToolOptionsJSON:    f.ToolOptionsJSON,
 		Sandbox:            inst.Sandbox,
 		SandboxContainer:   inst.SandboxContainer,
@@ -279,4 +279,14 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		LoadedMCPNames:     inst.LoadedMCPNames,
 		GeminiAnalytics:    inst.GeminiAnalytics,
 	}
+}
+
+// geminiYoloMode is the per-session Gemini YOLO override from the locked
+// copy, nil when there is none (#3639).
+func geminiYoloMode(f session.DisplayFields) *bool {
+	if !f.GeminiYoloModeSet {
+		return nil
+	}
+	v := f.GeminiYoloMode
+	return &v
 }

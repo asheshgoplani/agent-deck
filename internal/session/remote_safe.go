@@ -83,6 +83,9 @@ func (r *RemoteSessionInfo) Clean() {
 	if r.Supersedes != "" && !ValidRemoteSessionID(string(r.Supersedes)) {
 		r.Supersedes = ""
 	}
+	if r.SupersededBy != "" && !ValidRemoteSessionID(string(r.SupersededBy)) {
+		r.SupersededBy = ""
+	}
 	if r.Viewers != nil {
 		viewers := make([]tmux.Viewer, len(*r.Viewers))
 		copy(viewers, *r.Viewers)

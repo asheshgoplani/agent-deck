@@ -172,9 +172,12 @@ func (h *Home) sessionRefTarget() (src, dst *session.Instance, why string) {
 	if dst == nil {
 		return src, nil, ""
 	}
+	// #3639: this runs on every frame, so the refusal wording takes the
+	// draw copies (sessionRefDrawFields), never the live Instance.
+	srcF, dstF := h.sessionRefDrawFields(src), h.sessionRefDrawFields(dst)
 	if r := sessionref.Check(
-		sessionref.Endpoint{Inst: src, Profile: h.profile},
-		sessionref.Endpoint{Inst: dst, Profile: h.profile},
+		sessionref.Endpoint{Inst: src, Profile: h.profile, Fields: &srcF},
+		sessionref.Endpoint{Inst: dst, Profile: h.profile, Fields: &dstF},
 		false, nil); r != nil {
 		return src, nil, sessionRefRefusalText(r, h.sessionTitle(dst))
 	}
@@ -184,6 +187,16 @@ func (h *Home) sessionRefTarget() (src, dst *session.Instance, why string) {
 		return src, nil, fmt.Sprintf("%s is not running: start it first (%s)", termtext.CleanField(h.sessionTitle(dst)), h.actionKey(hotkeyRestart))
 	}
 	return src, dst, ""
+}
+
+// sessionRefDrawFields is inst's fields for a draw: the try-lock or
+// snapshot copy (sessionFields), else the ID as its title. It never waits
+// on the session's lock.
+func (h *Home) sessionRefDrawFields(inst *session.Instance) session.DisplayFields {
+	if f, ok := h.sessionFields(inst); ok {
+		return f
+	}
+	return session.DisplayFields{Title: inst.ID}
 }
 
 // sessionRefRefusalText is the short TUI wording for a core refusal.

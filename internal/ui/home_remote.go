@@ -1604,6 +1604,18 @@ func (h *Home) markRemoteListCompleteLocked(msg remoteSessionsFetchedMsg) tea.Cm
 		// an id still missing is looked up again instead of reading
 		// "(deleted)" on old evidence (#3639).
 		delete(h.remoteOriginGone, name)
+		// A lookup still in flight started before this listing, so its
+		// "gone" is older than it and is not recorded either
+		// (remoteOriginSighted); the id is looked up again.
+		for id := range h.remoteOriginLookups[name] {
+			if h.remoteOriginSighted == nil {
+				h.remoteOriginSighted = make(map[string]map[string]bool)
+			}
+			if h.remoteOriginSighted[name] == nil {
+				h.remoteOriginSighted[name] = make(map[string]bool)
+			}
+			h.remoteOriginSighted[name][id] = true
+		}
 		if !complete {
 			delete(h.remoteListComplete, name)
 			continue

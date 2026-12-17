@@ -755,9 +755,7 @@ func (h *Home) quickCreateSession() tea.Cmd {
 		if len(sf.ToolOptionsJSON) > 0 {
 			toolOptionsJSON = session.StripResumeFields(sf.ToolOptionsJSON)
 		}
-		if sourceSession.GeminiYoloMode != nil && *sourceSession.GeminiYoloMode {
-			geminiYoloMode = true
-		}
+		geminiYoloMode = sf.GeminiYoloModeSet && sf.GeminiYoloMode
 	} else {
 		// Cursor on a group header: use group defaults + most recent session
 		projectPath = h.getDefaultPathForGroup(groupPath)
@@ -783,9 +781,7 @@ func (h *Home) quickCreateSession() tea.Cmd {
 			if len(mf.ToolOptionsJSON) > 0 {
 				toolOptionsJSON = session.StripResumeFields(mf.ToolOptionsJSON)
 			}
-			if mostRecent.GeminiYoloMode != nil && *mostRecent.GeminiYoloMode {
-				geminiYoloMode = true
-			}
+			geminiYoloMode = mf.GeminiYoloModeSet && mf.GeminiYoloMode
 		}
 	}
 
