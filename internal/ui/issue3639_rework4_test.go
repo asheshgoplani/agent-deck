@@ -56,7 +56,10 @@ func TestIssue3639_DrawPathsDoNotWaitOnOtherSessionsLock(t *testing.T) {
 		t.Fatal("no lab group")
 	}
 	probe(other, "renderGroupPreview (member mu held)", func() string { return h.renderGroupPreview(group, 100, 30) })
-	probe(other, "renderSearchResult (result mu held)", func() string { return renderSearchResult(other, "", false, 80) })
+	h.search.SetSize(100, 30)
+	h.search.SetItems([]*session.Instance{origin, other})
+	h.search.Show()
+	probe(other, "search overlay (result mu held)", h.search.View)
 
 	picker := NewSessionPickerDialog()
 	picker.SetSize(100, 30)
@@ -121,7 +124,13 @@ func TestIssue3639_RemoteActiveOnlyPollMissIsNotDeleted(t *testing.T) {
 	h = newSyncHome(t, gone)
 	h.remoteFocusPrimed = map[string]bool{"dev": true}
 	h.changeStatusFilter(FilterModeArchived)
-	h.Update(pollDev(h))
+	_, lookup := h.Update(pollDev(h))
+	// Fifth rework: the listing alone does not say deleted; its exact
+	// lookup across both scopes does.
+	if got := preview(h); strings.Contains(got, forkOriginDeletedLabel) {
+		t.Fatalf("a two-scope listing alone must not say deleted:\n%s", got)
+	}
+	issue3639RunLookups(t, h, lookup)
 	if got := preview(h); !strings.Contains(got, forkGlyph+" fork of "+forkOriginDeletedLabel) {
 		t.Fatalf("complete listing without the origin: want %s:\n%s", forkOriginDeletedLabel, got)
 	}

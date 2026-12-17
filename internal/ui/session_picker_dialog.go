@@ -8,7 +8,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
-	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // SessionPickerDialog presents a list of sessions for the user to select from.
@@ -19,6 +18,7 @@ type SessionPickerDialog struct {
 	sessions      []*session.Instance // Filtered target sessions (excludes source)
 	cursor        int
 	sourceSession *session.Instance
+	labels        overlayLabels // titles, tools and statuses, never read from an Instance in View
 }
 
 // sessionPickerBaseWidth is the picker's width when its rows are short on a
@@ -41,6 +41,7 @@ func (d *SessionPickerDialog) Show(source *session.Instance, allInstances []*ses
 	d.visible = true
 	d.sourceSession = source
 	d.cursor = 0
+	d.labels.hold(allInstances)
 
 	// Filter: exclude source session and error-status sessions
 	d.sessions = nil
@@ -48,7 +49,7 @@ func (d *SessionPickerDialog) Show(source *session.Instance, allInstances []*ses
 		if inst.ID == source.ID {
 			continue
 		}
-		if inst.Status == session.StatusError || inst.Status == session.StatusStopped {
+		if st := d.labels.label(inst).status; st == session.StatusError || st == session.StatusStopped {
 			continue
 		}
 		d.sessions = append(d.sessions, inst)
@@ -143,9 +144,7 @@ func (d *SessionPickerDialog) View() string {
 
 	sourceName := "unknown"
 	if d.sourceSession != nil {
-		// Raw read as on main: never wait on a session's lock while
-		// drawing (#1753). Cleaned where drawn.
-		sourceName = termtext.CleanField(d.sourceSession.Title)
+		sourceName = d.labels.label(d.sourceSession).title
 	}
 	lines = append(lines, sourceStyle.Render(fmt.Sprintf("Source: \"%s\"", sourceName)))
 	lines = append(lines, "")
@@ -154,13 +153,14 @@ func (d *SessionPickerDialog) View() string {
 		lines = append(lines, normalStyle.Render("No sessions available"))
 	} else {
 		for i, inst := range d.sessions {
-			indicator := statusIndicator(inst.Status)
+			lbl := d.labels.label(inst)
+			indicator := statusIndicator(lbl.status)
 			tool := ""
-			if inst.Tool != "" {
-				tool = fmt.Sprintf(" (%s)", inst.Tool)
+			if lbl.tool != "" {
+				tool = fmt.Sprintf(" (%s)", lbl.tool)
 			}
 
-			label := fmt.Sprintf("%s %s%s", indicator, termtext.CleanField(inst.Title), tool)
+			label := fmt.Sprintf("%s %s%s", indicator, lbl.title, tool)
 			if i == d.cursor {
 				lines = append(lines, "> "+selectedStyle.Render(label))
 			} else {

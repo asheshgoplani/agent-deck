@@ -276,6 +276,10 @@ func NewHomeWithProfileAndMode(profile string, headless bool) *Home {
 	}
 	h.sessionRenderSnapshot.Store(make(map[string]sessionRenderState))
 	h.newDialog.titleTaken = h.newSessionTitleTaken
+	// The `/` search and the send-output picker draw titles from the render
+	// snapshot, never from an Instance a web rename is writing.
+	h.search.labels.snapshot = h.getSessionRenderSnapshot
+	h.sessionPickerDialog.labels.snapshot = h.getSessionRenderSnapshot
 
 	h.reloadHotkeysFromConfig()
 

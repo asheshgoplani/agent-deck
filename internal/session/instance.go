@@ -1292,6 +1292,23 @@ func (inst *Instance) ObservedTool() string {
 func (inst *Instance) DisplayToolThreadSafe() string {
 	inst.mu.RLock()
 	defer inst.mu.RUnlock()
+	return inst.displayToolLocked()
+}
+
+// TryLabelsThreadSafe reads the title, display tool and status under the read
+// lock only when it is free now; ok is false, and nothing is read, when a
+// writer holds or waits for it. For callers on the TUI's goroutines that must
+// never queue behind a status sweep holding Instance.mu (#1753).
+func (inst *Instance) TryLabelsThreadSafe() (title, tool string, status Status, ok bool) {
+	if !inst.mu.TryRLock() {
+		return "", "", "", false
+	}
+	defer inst.mu.RUnlock()
+	return inst.Title, inst.displayToolLocked(), inst.Status, true
+}
+
+// displayToolLocked is DisplayToolThreadSafe's rule; the caller holds mu.
+func (inst *Instance) displayToolLocked() string {
 	tool := inst.Tool
 	if inst.observedTool != "" && inst.observedTool != "shell" {
 		tool = inst.observedTool

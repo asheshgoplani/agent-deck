@@ -915,6 +915,14 @@ type Home struct {
 	// active-only poll, a push and the startup cache leave it false.
 	// Guarded by remoteSessionsMu.
 	remoteListComplete map[string]bool
+	// remoteOriginGone holds, per remote, fork origin ids an exact lookup
+	// across both scopes found gone (#3639): only these read "(deleted)". A
+	// complete listing that lacks an origin starts the lookup
+	// (remoteOriginLookups, in flight) instead of saying so itself, because
+	// its active and archived halves are two requests and a session that
+	// changes scope between them is in neither. Guarded by remoteSessionsMu.
+	remoteOriginGone    map[string]map[string]bool
+	remoteOriginLookups map[string]map[string]bool
 	// remoteGroups holds each remote's FULL group path list as reported by
 	// its own state DB (`agent-deck group list --json`, fetched on the same
 	// fleet poll). Unlike session-derived buckets it includes EMPTY groups,
@@ -3788,6 +3796,10 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.cachedStatusCounts.valid.Store(false)
 		h.rebuildFlatItems()
 		return h, tea.Batch(msg.fetches...)
+
+	case remoteOriginLookupMsg:
+		h.applyRemoteOriginLookup(msg)
+		return h, nil
 
 	case remoteSessionsFetchedMsg:
 		if msg.focus {

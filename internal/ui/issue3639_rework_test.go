@@ -233,7 +233,7 @@ func TestIssue3639_OtherTitleSurfacesEscapesStripped(t *testing.T) {
 	picker.Show(src, []*session.Instance{src, dst})
 	issue3639AssertTerminalSafe(t, "session picker", picker.View())
 
-	issue3639AssertTerminalSafe(t, "search row", renderSearchResult(dst, "", false, 80))
+	issue3639AssertTerminalSafe(t, "search row", renderSearchResult(heldSearchLabel(dst), dst, "", false, 80))
 
 	gs := NewGlobalSearch()
 	gs.applySearchResults(query.SearchResult{Hits: []query.Hit{{

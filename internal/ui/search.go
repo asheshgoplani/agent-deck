@@ -50,6 +50,7 @@ type Search struct {
 	scopedGroup    string                                 // Non-empty => filter items to this exact GroupPath (v1.7.60)
 	notice         string                                 // why G landed here instead of Recall; drawn under the input until Hide
 	localOnly      bool                                   // SetRemoteItems adds nothing until Hide (G fallback, Alt+/ with no group)
+	labels         overlayLabels                          // local rows' titles and tools, never read from the Instance in View
 }
 
 // NewSearch creates a new search overlay
@@ -192,6 +193,7 @@ func (s *Search) SetItems(items []*session.Instance) {
 	} else {
 		s.allItems = items
 	}
+	s.labels.hold(s.allItems)
 	s.updateResults()
 }
 
@@ -373,7 +375,7 @@ func (s *Search) View() string {
 	end := min(start+maxResults, len(s.results))
 	resultRows := make([]string, 0, end-start)
 	for i := start; i < end; i++ {
-		resultRows = append(resultRows, renderSearchResult(s.results[i], s.remoteRefs[s.results[i]].remote, i == s.cursor, overlayWidth-overlayStyle.GetHorizontalFrameSize()-resultItemStyle.GetHorizontalFrameSize()))
+		resultRows = append(resultRows, renderSearchResult(s.resultLabel(s.results[i]), s.results[i], s.remoteRefs[s.results[i]].remote, i == s.cursor, overlayWidth-overlayStyle.GetHorizontalFrameSize()-resultItemStyle.GetHorizontalFrameSize()))
 	}
 	if len(resultRows) == 0 {
 		resultRows = []string{""}
@@ -434,12 +436,23 @@ func (s *Search) View() string {
 	return centerInScreen(overlay, s.width, s.height)
 }
 
-// renderSearchResult draws one result row; remote is the remote's name for a
-// remote session ("" for a local one) and ends the name, so a middle cut keeps it.
-func renderSearchResult(item *session.Instance, remote string, selected bool, width int) string {
-	// Main's raw field read (no Instance.mu: a row must not wait on a
-	// session mid-UpdateStatus, #1753), cleaned where it is drawn.
-	name := termtext.CleanField(item.Title) + " (" + termtext.CleanField(item.Tool) + ")"
+// resultLabel is the title and tool a result row draws. A remote stand-in is
+// the overlay's own copy, built from a remote listing and never written
+// after, so its fields are read as they are; a local session's come from
+// overlayLabels, never from the Instance, which a web rename writes from
+// another goroutine and a status sweep holds locked (#1753).
+func (s *Search) resultLabel(item *session.Instance) overlayLabel {
+	if _, remote := s.remoteRefs[item]; remote {
+		return overlayLabel{title: termtext.CleanField(item.Title), tool: termtext.CleanField(item.Tool), status: item.Status}
+	}
+	return s.labels.label(item)
+}
+
+// renderSearchResult draws one result row from its label (title and tool
+// cleaned for the terminal); remote is the remote's name for a remote session
+// ("" for a local one) and ends the name, so a middle cut keeps it.
+func renderSearchResult(lbl overlayLabel, item *session.Instance, remote string, selected bool, width int) string {
+	name := lbl.title + " (" + lbl.tool + ")"
 	if remote != "" {
 		name += " @" + remote
 	}

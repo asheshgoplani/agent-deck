@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"context"
+	"log/slog"
 	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
@@ -40,9 +44,11 @@ const remoteForkShortIDLen = 8
 // remoteForkOriginLine is the preview line for a remote fork, "" otherwise:
 // "⑂ fork of <origin title>", the origin looked up by id among the rows the
 // UI holds for remoteName. A miss is "(deleted)" only when those rows are a
-// complete listing (remoteListComplete); the default poll lists active rows
-// only, so an archived origin is merely not loaded and is named by its short
-// id instead.
+// complete listing (remoteListComplete) and an exact lookup across both
+// scopes found the origin gone (remoteOriginGone); the default
+// poll lists active rows only, an active-only focus pass drops rows it no
+// longer sees, and a two-scope poll can miss a session that changed scope
+// between its requests, so any other miss names the origin by its short id.
 func (h *Home) remoteForkOriginLine(remoteName string, rs *session.RemoteSessionInfo) string {
 	if !remoteIsFork(rs) {
 		return ""
@@ -61,14 +67,136 @@ func (h *Home) remoteForkOriginLine(remoteName string, rs *session.RemoteSession
 		}
 		break
 	}
-	complete := h.remoteListComplete[remoteName]
+	// Both: the held rows are a complete listing that lacks the origin,
+	// and an exact lookup found it gone.
+	gone := h.remoteListComplete[remoteName] && h.remoteOriginGone[remoteName][originID]
 	h.remoteSessionsMu.RUnlock()
 	switch {
 	case found:
-	case complete:
+	case gone:
 		title = forkOriginDeletedLabel
 	default:
 		title = truncateDisplay(termtext.CleanField(originID), remoteForkShortIDLen, "…")
 	}
 	return forkGlyph + " fork of " + title
+}
+
+// remoteOriginLookupMsg is the answer of one exact origin lookup: of the
+// ids asked for, present names those the remote still has, in either scope.
+type remoteOriginLookupMsg struct {
+	remote  string
+	config  session.RemoteConfig
+	ids     []string
+	present map[string]bool
+	err     error
+}
+
+// remoteOriginLookupCmdLocked starts an exact lookup of the fork origins
+// that remoteName's rows (a complete listing) lack and that are neither
+// known gone nor already being looked up; nil when there are none. Caller
+// holds remoteSessionsMu.
+func (h *Home) remoteOriginLookupCmdLocked(remoteName string) tea.Cmd {
+	rows := h.remoteSessions[remoteName]
+	held := make(map[string]bool, len(rows))
+	for i := range rows {
+		held[rows[i].ID] = true
+	}
+	var ids []string
+	asked := map[string]bool{}
+	for i := range rows {
+		id := string(rows[i].ForkedFrom)
+		if id == "" || held[id] || asked[id] || h.remoteOriginGone[remoteName][id] || h.remoteOriginLookups[remoteName][id] {
+			continue
+		}
+		asked[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rc, ok := h.remotePollConfig[remoteName]
+	if !ok {
+		return nil
+	}
+	if h.remoteOriginLookups == nil {
+		h.remoteOriginLookups = make(map[string]map[string]bool)
+	}
+	if h.remoteOriginLookups[remoteName] == nil {
+		h.remoteOriginLookups[remoteName] = make(map[string]bool)
+	}
+	for _, id := range ids {
+		h.remoteOriginLookups[remoteName][id] = true
+	}
+	runner := h.remoteRunner(remoteName, rc)
+	ctx := h.ctx
+	return func() tea.Msg {
+		lookupCtx, cancel := context.WithTimeout(ctx, rc.GetCommandTimeout())
+		defer cancel()
+		present, err := lookupRemoteOrigins(lookupCtx, runner, ids)
+		return remoteOriginLookupMsg{remote: remoteName, config: rc, ids: ids, present: present, err: err}
+	}
+}
+
+// lookupRemoteOrigins asks the remote, in one request, which of ids it has
+// in either scope: a focus request over both scopes (one listing at one
+// moment, so no scope change can hide a session), or the plain full listing
+// from a remote without the sync protocol.
+func lookupRemoteOrigins(ctx context.Context, runner remoteFetchRunner, ids []string) (map[string]bool, error) {
+	var rows []session.RemoteSessionInfo
+	if sr, ok := runner.(remoteSyncRunner); ok {
+		res, err := sr.FocusSessions(ctx, session.RemoteSyncScopeAll, ids)
+		if err != nil {
+			return nil, err
+		}
+		rows = res.Sessions
+	} else {
+		listed, _, err := runner.FetchSessions(ctx)
+		if err != nil {
+			return nil, err
+		}
+		rows = listed
+	}
+	present := make(map[string]bool, len(ids))
+	want := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
+	for i := range rows {
+		if want[rows[i].ID] {
+			present[rows[i].ID] = true
+		}
+	}
+	return present, nil
+}
+
+// applyRemoteOriginLookup records the ids a lookup found gone. A failed
+// lookup, or one for a remote whose config changed since, records nothing:
+// the origin keeps its short id and the next complete listing asks again.
+func (h *Home) applyRemoteOriginLookup(msg remoteOriginLookupMsg) {
+	matches := h.remotePollConfigMatches(msg.remote, msg.config)
+	h.remoteSessionsMu.Lock()
+	defer h.remoteSessionsMu.Unlock()
+	for _, id := range msg.ids {
+		delete(h.remoteOriginLookups[msg.remote], id)
+	}
+	if msg.err != nil {
+		uiLog.Info("remote_origin_lookup_failed", slog.String("remote", msg.remote), slog.String("error", msg.err.Error()))
+		return
+	}
+	if !matches {
+		return
+	}
+	for _, id := range msg.ids {
+		if msg.present[id] {
+			delete(h.remoteOriginGone[msg.remote], id)
+			continue
+		}
+		if h.remoteOriginGone == nil {
+			h.remoteOriginGone = make(map[string]map[string]bool)
+		}
+		if h.remoteOriginGone[msg.remote] == nil {
+			h.remoteOriginGone[msg.remote] = make(map[string]bool)
+		}
+		h.remoteOriginGone[msg.remote][id] = true
+	}
 }

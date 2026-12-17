@@ -78,8 +78,13 @@ func TestIssue3639_RemoteForkPreviewDeletedOrigin(t *testing.T) {
 	if got := issue3639RemotePreview(h, issue3639RemoteFork); !strings.Contains(got, forkGlyph+" fork of origin-r") || strings.Contains(got, "(deleted)") {
 		t.Fatalf("remote fork with an unlisted origin must name its short id:\n%s", got)
 	}
-	// A complete listing without it: deleted.
+	// A complete listing without it is not enough (fifth rework)...
 	h.remoteListComplete = map[string]bool{"lab": true}
+	if got := issue3639RemotePreview(h, issue3639RemoteFork); strings.Contains(got, "(deleted)") {
+		t.Fatalf("a listing alone must not call the origin deleted:\n%s", got)
+	}
+	// ...an exact lookup that found it gone is.
+	h.remoteOriginGone = map[string]map[string]bool{"lab": {"origin-r": true}}
 	if got := issue3639RemotePreview(h, issue3639RemoteFork); !strings.Contains(got, forkGlyph+" fork of (deleted)") {
 		t.Fatalf("remote fork with a missing origin does not read (deleted):\n%s", got)
 	}
