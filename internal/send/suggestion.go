@@ -133,12 +133,12 @@ func applySGR(params string, st *sgrState) {
 // Suggestion-grey bands (issue #3643). Claude Code's light theme paints the
 // prompt suggestion 38;5;240; the dark theme uses dim or 38;5;8. The band is
 // deliberately tight: a mid grey only. Near-black (232-237) and light greys
-// (247-255, incl. the 231/250+ whites used for real text) stay "draft", so a
+// (247-255, the whites used for real text) stay "draft", so a
 // person's typing is never misread as a suggestion and overwritten.
 const (
 	suggestionGreyRampLo = 238 // 256-colour greyscale ramp, inclusive
 	suggestionGreyRampHi = 246
-	suggestionGreyRGBLo  = 64  // truecolour channel brightness, inclusive
+	suggestionGreyRGBLo  = 64 // truecolour channel brightness, inclusive
 	suggestionGreyRGBHi  = 160
 	suggestionGreyRGBTol = 8 // max spread between channels (low saturation)
 )
@@ -245,22 +245,23 @@ func inlineCompletionSigil(r rune) bool {
 //     cells are all dim or grey (native terminal cursor mode), unless the
 //     first cell is an inline-completion sigil.
 //
-// Real input is never dim, so a single plain cell after the first one
-// rejects the inverse and native-cursor forms. Returns false for a body
+// In every form EVERY visible cell must be dim or grey: a single plain cell
+// anywhere (even after a grey first run, such as a paste chip) means the
+// body is a draft, never a suggestion. Returns false for a body
 // with no visible cell (an empty composer).
 func bodyIsPlaceholder(s string) bool {
 	cells, ok := composerCells(s)
 	if !ok || len(cells) == 0 {
 		return false
 	}
-	if cells[0].st.suggestionStyled() {
-		return true
-	}
 	tail := cells[1:]
 	for _, c := range tail {
 		if !c.st.suggestionStyled() {
 			return false
 		}
+	}
+	if cells[0].st.suggestionStyled() {
+		return true
 	}
 	if cells[0].st.inverse {
 		return len(tail) > 0
