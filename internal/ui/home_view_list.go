@@ -949,12 +949,21 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 		if rowLines == 1 && remoteIsFork(rs) {
 			forkSuffix = " " + forkGlyph
 		}
-		firstPlain := indent + marker + statusIcon + " " + toolPrefix + rs.Title + forkSuffix
+		// The row is cut to listWidth below; shorten a long title first so
+		// the fork glyph keeps its cells.
+		title := rs.Title
+		if forkSuffix != "" {
+			room := listWidth - cellWidth(indent+marker+statusIcon+" "+toolPrefix) - cellWidth(forkSuffix)
+			if cellWidth(title) > room {
+				title = cellTruncate(title, max(0, room), "…")
+			}
+		}
+		firstPlain := indent + marker + statusIcon + " " + toolPrefix + title + forkSuffix
 		first := indent + marker + statusStyle.Render(statusIcon) + " "
 		if toolPrefix != "" {
 			first += GetToolStyle(strings.ToLower(rs.Tool)).Bold(true).Render(sidebarToolIcon(rs.Tool)) + " "
 		}
-		first = fitCellWidth(first+titleStyle.Render(rs.Title)+DimStyle.Render(forkSuffix), max(1, listWidth))
+		first = fitCellWidth(first+titleStyle.Render(title)+DimStyle.Render(forkSuffix), max(1, listWidth))
 		secondText := strings.TrimSpace(rs.Status)
 		if rs.Archived {
 			secondText = "archived"

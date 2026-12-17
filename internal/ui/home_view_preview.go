@@ -857,6 +857,13 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			h.previewCacheMu.RLock()
 			preview := h.previewCache[key]
 			h.previewCacheMu.RUnlock()
+			// #3639: a remote fork names its origin above its live terminal,
+			// as a local fork does.
+			if line := h.remoteForkOriginLine(item.RemoteName, item.RemoteSession); line != "" && height > 1 {
+				header := lipgloss.NewStyle().Foreground(ColorTextDim).Render(
+					fitCellWidth(truncateDisplay(line, max(1, width), "…"), max(1, width)))
+				return header + "\n" + h.renderDetachedTerminalContent(preview, width, height-1)
+			}
 			return h.renderDetachedTerminalContent(preview, width, height)
 		}
 		return h.renderRemotePreview(item, width, height)

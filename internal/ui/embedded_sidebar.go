@@ -310,6 +310,13 @@ func (h *Home) renderEmbeddedSessionItem(
 	forkSuffix := ""
 	if rowLines == 1 && isFork {
 		forkSuffix = " " + forkGlyph
+		// The row is cut to listWidth below, so a long title would cut the
+		// glyph off; shorten the title first to keep the cue's cells.
+		prefixPlain := gutter + indent + marker + chevron + statusIcon + " " + toolPrefix
+		room := listWidth - cellWidth(prefixPlain) - cellWidth(forkSuffix)
+		if cellWidth(label) > room {
+			label = cellTruncate(label, max(0, room), "…")
+		}
 	}
 
 	firstPlain := gutter + indent + marker + chevron + statusIcon + " " + toolPrefix + label + forkSuffix
