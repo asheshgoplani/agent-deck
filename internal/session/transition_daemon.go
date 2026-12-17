@@ -1212,7 +1212,13 @@ func (d *TransitionDaemon) seedTurnBaseline(profile string, byID map[string]*Ins
 			continue
 		}
 		signal := d.turnSignal(inst)
-		lastTo, lastHash, lastAt, notified := d.notifier.lastNotifiedRecord(id)
+		lastTo, lastHash, notified := d.notifier.lastNotifiedTurn(id)
+		told := ""
+		if signal == "" && strings.HasPrefix(lastHash, bootAttentionPrefix) {
+			// The last wake told a quiet boot's attention; its turn signal
+			// is still the empty one.
+			told, lastHash = lastHash, ""
+		}
 		if notified && (lastTo != to || lastHash != signal) &&
 			!(attentionClass(lastTo) == attentionClass(to) && d.codexRunRecordCovers(inst, to)) {
 			// Changed while down: recordTerminalTurns notifies it once. A
@@ -1223,9 +1229,9 @@ func (d *TransitionDaemon) seedTurnBaseline(profile string, byID map[string]*Ins
 		key := to + "|" + signal
 		if signal == "" {
 			// A quiet boot's menu or permission prompt (bootAttention) is
-			// seeded as told only when a record since the boot told it.
-			if attention, since := d.bootAttention(inst, to, nil, time.Now()); attention != "" && notified && !lastAt.Before(since.Truncate(time.Second)) {
-				key += "|" + attention
+			// seeded as told only when the last wake carried it.
+			if attention := d.bootAttention(inst, to, nil, time.Now()); attention != "" && notified && d.adoptToldAttention(id, attention, told) {
+				key += "|" + told
 			}
 		}
 		seen[id] = key
@@ -1327,7 +1333,7 @@ func (d *TransitionDaemon) recordTerminalTurns(
 			// opens or a permission hook fires; what asks for an answer is
 			// part of the key, so the key the dropped boot committed does not
 			// hide it.
-			if attention, _ := d.bootAttention(inst, to, hookStatuses[id], time.Now()); attention != "" {
+			if attention := d.bootAttention(inst, to, hookStatuses[id], time.Now()); attention != "" {
 				key += "|" + attention
 			}
 		}

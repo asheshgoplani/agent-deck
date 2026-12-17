@@ -2,9 +2,11 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -333,17 +335,6 @@ func blockingHookSince(hs *HookStatus, tok freshStartToken) bool {
 	return hs != nil && hookEventBlocksTurn(hs.Event) && hookEventSince(hs, tok)
 }
 
-// blockingHookHistorySince reports whether the hook event history holds a
-// blocking event at or after since.
-func blockingHookHistorySince(id string, since time.Time) bool {
-	for _, ev := range restartHookHistory(id) {
-		if hookEventBlocksTurn(ev.Event) && !ev.At.Before(since) {
-			return true
-		}
-	}
-	return false
-}
-
 // judgeUntokenedBoot is judgeFreshStart for a Claude child that got no
 // fresh-start token: a custom or wrapped launch command, whose builder branch
 // cannot tell whether it starts a new conversation. Its boot edges took the
@@ -438,9 +429,30 @@ func judgeUntokenedBoot(inst *Instance, readableTranscript bool, to string, ts t
 // statuses): at most once per child per interval.
 const bootPaneRecheck = 10 * time.Second
 
+// bootAttentionPrefix starts the identity bootAttention gives one occurrence
+// of attention in a quiet boot. It is the poll key's attention part and the
+// LastOutputHash of the wake, so the notifier and the inbox tell two
+// occurrences apart and the notify record keeps the one the parent was told.
+const bootAttentionPrefix = "boot-attention:"
+
+// sameHookEventSlack is how far apart two times of one hook event can read:
+// the hook file keeps whole seconds and the history line reads the clock up
+// to restartHistoryClockLag later.
+const sameHookEventSlack = time.Second + restartHistoryClockLag
+
+// bootPaneSample is what bootAttention remembers of a child in a quiet boot.
 type bootPaneSample struct {
-	at  time.Time
-	sub string
+	since time.Time // the boot these fields belong to
+	at    time.Time // when sub was captured (the throttled capture only)
+	sub   string
+	// clearAt is the last time the pane showed nothing that asks for an answer.
+	clearAt time.Time
+	// pane is the pane attention seen last ("pane:<substate>"), paneAt the
+	// first time it was seen in its current run.
+	pane   string
+	paneAt time.Time
+	// hookAt is the time of the blocking hook event in hand.
+	hookAt time.Time
 }
 
 // quietBootSince returns the start of the boot the daemon kept quiet for
@@ -461,43 +473,153 @@ func quietBootSince(inst *Instance) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// bootAttention names what asks for an answer from a Claude child at waiting
-// or idle in a quiet boot (quietBootSince): "hook" for a blocking hook event
-// of this process (captured, in the hook file or in its history), "pane:<s>"
-// for a menu or an error on the pane, "" for none. The poll pass keys on it:
-// the boot's status and signal do not change when a menu opens, so without it
-// the key the dropped boot committed hides the menu. since is the boot's
-// start, zero when inst is in no quiet boot.
-func (d *TransitionDaemon) bootAttention(inst *Instance, to string, captured *HookStatus, now time.Time) (attention string, since time.Time) {
+// bootAttention gives the identity of what asks for an answer from a Claude
+// child at waiting or idle in a quiet boot (quietBootSince), "" for none. The
+// boot's status and empty signal do not change when a menu opens, so the poll
+// key carries this identity, and the wake carries it as its LastOutputHash.
+//
+// A blocking hook event of this process (captured, in the hook file or in
+// its history) is the attention until it is answered: the pane is seen clear
+// blockingHookGrace after it (the hook fires before its dialog is drawn), or
+// a later hook event that is not a SessionStart comes in. A menu or an error
+// on the pane is the attention otherwise; each run of it is one occurrence,
+// so a later menu is news even after the parent heard of an earlier one.
+func (d *TransitionDaemon) bootAttention(inst *Instance, to string, captured *HookStatus, now time.Time) string {
 	st := normalizeStatusString(to)
 	if (st != string(StatusWaiting) && st != string(StatusIdle)) || !IsClaudeCompatible(inst.Tool) {
-		return "", time.Time{}
+		return ""
 	}
 	since, ok := quietBootSince(inst)
 	if !ok {
 		delete(d.bootPanes, inst.ID)
-		return "", time.Time{}
+		return ""
 	}
-	tok := freshStartToken{At: since}
-	if blockingHookSince(captured, tok) || blockingHookSince(restartHookStatus(inst.ID), tok) || blockingHookHistorySince(inst.ID, since) {
-		return "hook", since
+	s := d.bootPanes[inst.ID]
+	if !s.since.Equal(since) {
+		s = bootPaneSample{since: since}
 	}
-	sub := string(turnCachedSubstate(inst))
+	sub, seenAt := string(turnCachedSubstate(inst)), now
 	if sub == string(tmux.SubstateNone) {
-		sample, ok := d.bootPanes[inst.ID]
-		if !ok || now.Sub(sample.at) >= bootPaneRecheck || now.Before(sample.at) {
-			sample = bootPaneSample{at: now, sub: restartPaneSubstate(inst)}
-			if d.bootPanes == nil {
-				d.bootPanes = map[string]bootPaneSample{}
-			}
-			d.bootPanes[inst.ID] = sample
+		if s.at.IsZero() || now.Sub(s.at) >= bootPaneRecheck || now.Before(s.at) {
+			s.at, s.sub = now, restartPaneSubstate(inst)
 		}
-		sub = sample.sub
+		sub, seenAt = s.sub, s.at
 	}
+	pane := ""
 	if sub == string(tmux.SubstateInteractiveMenu) || paneErrorText(sub) != "" {
-		return "pane:" + sub, since
+		pane = "pane:" + sub
 	}
-	return "", since
+	switch {
+	case pane == "":
+		if seenAt.After(s.clearAt) {
+			s.clearAt = seenAt
+		}
+		s.pane, s.paneAt = "", time.Time{}
+	case pane != s.pane:
+		s.pane, s.paneAt = pane, seenAt
+	}
+	if at, ok := latestBlockingHook(inst.ID, captured, since); ok && (s.hookAt.IsZero() || at.Sub(s.hookAt) > sameHookEventSlack) {
+		s.hookAt = at
+	} else if !ok {
+		s.hookAt = time.Time{}
+	}
+	if d.bootPanes == nil {
+		d.bootPanes = map[string]bootPaneSample{}
+	}
+	d.bootPanes[inst.ID] = s
+	if !s.hookAt.IsZero() && s.clearAt.Sub(s.hookAt) < blockingHookGrace {
+		return bootAttentionID(since, "hook", s.hookAt)
+	}
+	if pane != "" {
+		return bootAttentionID(since, pane, s.paneAt)
+	}
+	return ""
+}
+
+func bootAttentionID(since time.Time, kind string, at time.Time) string {
+	return fmt.Sprintf("%s%d:%s@%d", bootAttentionPrefix, since.UnixNano(), kind, at.UnixNano())
+}
+
+// splitBootAttentionID returns the boot and kind part of id and its time.
+func splitBootAttentionID(id string) (bootKind string, at time.Time, ok bool) {
+	i := strings.LastIndexByte(id, '@')
+	if !strings.HasPrefix(id, bootAttentionPrefix) || i < 0 {
+		return "", time.Time{}, false
+	}
+	n, err := strconv.ParseInt(id[i+1:], 10, 64)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	return id[:i], time.Unix(0, n), true
+}
+
+// adoptToldAttention reports whether told, the identity of the last wake
+// the notifier recorded for inst, is the occurrence current names, and makes
+// bootAttention give told for it from now on. A daemon that was down cannot
+// see a pane close and open again: a pane attention of the same boot and kind
+// is the told one. A blocking hook is the told one when its event time is
+// the same.
+func (d *TransitionDaemon) adoptToldAttention(id, current, told string) bool {
+	curKind, curAt, ok := splitBootAttentionID(current)
+	toldKind, toldAt, ok2 := splitBootAttentionID(told)
+	if !ok || !ok2 || curKind != toldKind {
+		return false
+	}
+	s := d.bootPanes[id]
+	switch {
+	case strings.HasSuffix(curKind, ":hook"):
+		if diff := curAt.Sub(toldAt); diff > sameHookEventSlack || diff < -sameHookEventSlack {
+			return false
+		}
+		s.hookAt = toldAt
+	default:
+		s.paneAt = toldAt
+	}
+	d.bootPanes[id] = s
+	return true
+}
+
+// latestBlockingHook returns the time of the last PermissionRequest or
+// blocking Notification of the process started at since, from captured, the
+// hook file or the history, unless a later hook event that is not a
+// SessionStart (async, it can land at any time) answered it.
+func latestBlockingHook(id string, captured *HookStatus, since time.Time) (time.Time, bool) {
+	tok := freshStartToken{At: since}
+	var latest, other time.Time
+	for _, hs := range []*HookStatus{captured, restartHookStatus(id)} {
+		if !hookEventSince(hs, tok) {
+			continue
+		}
+		at := hs.ReceivedAt
+		if at.IsZero() {
+			at = hs.UpdatedAt
+		}
+		switch e := strings.TrimSpace(hs.Event); {
+		case hookEventBlocksTurn(e):
+			if at.After(latest) {
+				latest = at
+			}
+		case !strings.EqualFold(e, "SessionStart") && at.After(other):
+			other = at
+		}
+	}
+	for _, ev := range restartHookHistory(id) {
+		if ev.At.Before(since) {
+			continue
+		}
+		switch e := strings.TrimSpace(ev.Event); {
+		case hookEventBlocksTurn(e):
+			if ev.At.After(latest) {
+				latest = ev.At
+			}
+		case !strings.EqualFold(e, "SessionStart") && ev.At.After(other):
+			other = ev.At
+		}
+	}
+	if latest.IsZero() || other.Sub(latest) > sameHookEventSlack {
+		return time.Time{}, false
+	}
+	return latest, true
 }
 
 // emitFreshStartBoot is emitTurn's result for a fresh child at its prompt: one

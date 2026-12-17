@@ -195,6 +195,12 @@ func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID ma
 		// Issue #2900: a Codex turn whose hook evidence is stale carries a
 		// signal minted from its observed run, and a late hook completion of
 		// a run already recorded that way is absorbed.
+		if event.LastOutputHash == "" {
+			// A quiet boot's menu or permission prompt: its occurrence is
+			// the wake's identity, so the notifier and the inbox keep a
+			// later one apart from it.
+			event.LastOutputHash = d.bootAttention(inst, to, captured, time.Now())
+		}
 		absorb, commitCodex := d.codexTurnGate(profile, inst, &event, time.Now())
 		if absorb {
 			event.DeliveryResult = transitionDeliveryDropped
