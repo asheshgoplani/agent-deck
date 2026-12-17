@@ -331,7 +331,12 @@ func CleanLines(s string) string { return strings.TrimSpace(CleanText(s)) }
 // colours and text attributes), for captured pane content shown as a
 // coloured preview. Every other sequence goes whole, OSC 8 hyperlinks
 // included (their link text stays).
-func CleanKeepSGR(s string) string { return run(s, true) }
+func CleanKeepSGR(s string) string {
+	if isPlainLine(s) {
+		return s // nothing to filter: no allocation
+	}
+	return run(s, true)
+}
 
 // CleanField makes one decoded field (a title, a status, a version, an error
 // string) safe to print on one line: escape sequences go whole, then Clean

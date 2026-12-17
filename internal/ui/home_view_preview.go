@@ -15,6 +15,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/provider"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/sysinfo"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -2137,7 +2138,9 @@ func (h *Home) renderNotesSection(inst *session.Instance, width, maxLines int) s
 				displayLines = rawLines[:notesBodyLines]
 			}
 			for _, line := range displayLines {
-				safe := stripControlCharsPreserveANSI(line)
+				// Notes are web-editable free text: draw-time clean, keeping
+				// only SGR colours (stored value is never rewritten).
+				safe := termtext.CleanKeepSGR(line)
 				// #937 v2: cellTruncate (not ansi.Truncate) is the truncation
 				// gate for pane content. ansi/uniseg miss keycap clusters
 				// (#️⃣ 0️⃣–9️⃣ *️⃣) — exactly the emoji @jennings reported
@@ -2254,6 +2257,8 @@ func remapANSIBackground(s, replacement string) string {
 // See internal/ui/cellwidth.go for the upstream disagreement that
 // motivates this shim.
 func truncatePath(path string, maxLen int) string {
+	// Paths can be set from the web or CLI; clean at draw time only.
+	path = termtext.CleanField(path)
 	pathWidth := cellWidth(path)
 	if pathWidth <= maxLen {
 		return path
