@@ -147,7 +147,11 @@ func resolveDir(dir string) (string, error) {
 		if !os.IsNotExist(err) {
 			return "", err
 		}
-		parent, name := splitRaw(strings.TrimRight(dir, string(filepath.Separator)+"/"))
+		trimmed := dir
+		for len(trimmed) > 1 && os.IsPathSeparator(trimmed[len(trimmed)-1]) {
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+		parent, name := splitRaw(trimmed)
 		switch {
 		case name == "" || parent == dir:
 			return "", err
