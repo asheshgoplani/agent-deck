@@ -6,11 +6,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 )
 
 const openCodeExportArtifact = "opencode-export"
+
+func validLegacyOpenCodeProjectID(id string) bool {
+	return id == "global" ||
+		((len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == "")
+}
+
+func legacyOpenCodeJSONName(name, prefix string) bool {
+	id, ok := strings.CutSuffix(name, ".json")
+	return ok && strings.HasPrefix(id, prefix) && len(id) > len(prefix) && validTransferSessionID(id)
+}
 
 func usesOpenCodeTransferExport(inst *Instance) bool {
 	return inst != nil && inst.Tool == "opencode" && inst.OpenCodeSessionID != "" && supportsOpenCodeTransfer(inst)
@@ -27,7 +38,12 @@ func runOpenCodeTransferCommand(inst *Instance, limit int64, args ...string) ([]
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sessionTransferTimeout)
 	defer cancel()
-	cmd, err := inst.openCodeCLICommand(ctx, inst.ProjectPath, args...)
+	dir, err := os.MkdirTemp("", "agent-deck-opencode-transfer-")
+	if err != nil {
+		return nil, fmt.Errorf("create OpenCode transfer working directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	cmd, err := inst.openCodeCLICommand(ctx, dir, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +82,7 @@ func decodeOpenCodeChatExport(data []byte, sessionID string) (openCodeChatExport
 
 func openCodeTransferExport(inst *Instance, limit int64) ([]byte, error) {
 	id, err := normalizeToolSessionID(FieldOpenCodeSessionID, inst.OpenCodeSessionID)
-	if err != nil || id == "" || id != inst.OpenCodeSessionID {
+	if err != nil || !strings.HasPrefix(id, "ses_") || len(id) == len("ses_") || id != inst.OpenCodeSessionID {
 		return nil, fmt.Errorf("invalid OpenCode session id for transfer")
 	}
 	data, err := runOpenCodeTransferCommand(inst, limit, "session", "export", id)
@@ -79,7 +95,38 @@ func openCodeTransferExport(inst *Instance, limit int64) ([]byte, error) {
 	return data, nil
 }
 
+func trustedOpenCodeTransferProject(path string) (string, error) {
+	// OpenCode's server can load config at --directory even when the CLI
+	// runs from an empty directory. Only the destination's explicit trust
+	// list can authorize this unattended step.
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve OpenCode transfer project: %w", err)
+	}
+	if real != filepath.Clean(path) {
+		if err := validateTransferDestinationProject(real); err != nil {
+			return "", err
+		}
+	}
+	cfg, err := LoadUserConfig()
+	if err != nil {
+		return "", fmt.Errorf("read destination configuration: %w", err)
+	}
+	if cfg != nil {
+		for _, entry := range cfg.Security.TrustedFolders {
+			if root := ExpandPath(strings.TrimSpace(entry)); root != "" && folderWithin(real, resolveProbeTarget(root)) {
+				return real, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("OpenCode chat import requires project %q in the destination's [security] trusted_folders", path)
+}
+
 func importOpenCodeTransfer(inst *Instance, data []byte) error {
+	project, err := trustedOpenCodeTransferProject(inst.ProjectPath)
+	if err != nil {
+		return err
+	}
 	id := inst.OpenCodeSessionID
 	chat, err := decodeOpenCodeChatExport(data, id)
 	if err != nil {
@@ -109,7 +156,7 @@ func importOpenCodeTransfer(inst *Instance, data []byte) error {
 	if closeErr != nil {
 		return fmt.Errorf("close staged OpenCode chat: %w", closeErr)
 	}
-	output, err := runOpenCodeTransferCommand(inst, 4096, "session", "import", file.Name(), "--directory", inst.ProjectPath)
+	output, err := runOpenCodeTransferCommand(inst, 4096, "session", "import", file.Name(), "--directory", project)
 	if err == nil && strings.TrimSpace(string(output)) == "Imported session: "+id {
 		return nil
 	}
@@ -118,7 +165,7 @@ func importOpenCodeTransfer(inst *Instance, data []byte) error {
 	// the chat before Agent Deck recorded the row. Accept a retry only when
 	// the chat already at the destination is the same one at the intended path.
 	existing, exportErr := openCodeTransferExport(inst, maxTransferArtifactBytes)
-	if exportErr == nil && matchesOpenCodeTransfer(existing, id, inst.ProjectPath, chat.Messages) {
+	if exportErr == nil && matchesOpenCodeTransfer(existing, id, project, chat.Messages) {
 		return nil
 	}
 	if exportErr == nil {

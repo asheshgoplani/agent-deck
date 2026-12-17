@@ -71,7 +71,11 @@ func handleSessionTransferInfo(profile string, args []string) {
 		exitCLI(1)
 		return
 	}
-	info := session.ProbeTransferInfo(inst)
+	info, err := session.ProbeTransferInfo(inst, instances)
+	if err != nil {
+		out.Error(err.Error(), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
 	message := fmt.Sprintf("%s: %s", info.Title, info.Status)
 	if info.Busy {
 		message = fmt.Sprintf("%s: %s", info.Title, transferActivityDescription(info))
@@ -134,7 +138,11 @@ func handleSessionTransferExport(profile string, args []string) {
 		out.Error(fmt.Sprintf("session %q is an SSH-wrapper session and cannot be exported across hosts", inst.Title), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
-	info := session.ProbeTransferInfo(inst)
+	info, err := session.ProbeTransferInfo(inst, instances)
+	if err != nil {
+		out.Error(err.Error(), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
 	if info.Running && info.Busy && !*cancelBusy {
 		out.ErrorWithData(
 			fmt.Sprintf("session %q %s; pass --cancel-busy to cancel it and move", inst.Title, transferActivityDescription(info)),

@@ -98,8 +98,25 @@ func transferGeminiTranscriptPath(inst *Instance) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			matches := matchesGeminiTransferChat(io.LimitReader(f, maxTransferArtifactBytes), inst.GeminiSessionID)
+			info, err := f.Stat()
+			if err != nil {
+				_ = f.Close()
+				return "", fmt.Errorf("inspect Gemini chat %q: %w", filePath, err)
+			}
+			if !info.Mode().IsRegular() {
+				_ = f.Close()
+				return "", fmt.Errorf("refusing non-regular transfer artifact %s", filePath)
+			}
+			if info.Size() > maxTransferArtifactBytes {
+				_ = f.Close()
+				return "", fmt.Errorf("Gemini chat %q exceeds %d bytes", filePath, maxTransferArtifactBytes)
+			}
+			reader := &io.LimitedReader{R: f, N: maxTransferArtifactBytes + 1}
+			matches := matchesGeminiTransferChat(reader, inst.GeminiSessionID)
 			_ = f.Close()
+			if reader.N == 0 {
+				return "", fmt.Errorf("Gemini chat %q exceeds %d bytes", filePath, maxTransferArtifactBytes)
+			}
 			if matches {
 				if strings.HasSuffix(filePath, ".jsonl") {
 					return filePath, nil

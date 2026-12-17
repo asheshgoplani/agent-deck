@@ -1277,7 +1277,7 @@ agent-deck session move <id|title> --from-remote <name> [--force]
 
 Use `""` or `root` to move to default group. `session move` moves a session to a new path and carries its Claude history along. `--to-remote` moves a local session to an attached remote deck and `--from-remote` brings one back; both preflight the destination before stopping the source, carry inert metadata and conversation history, and ask before cancelling an active turn or a foreground command in its shell (`--force` confirms that cancellation in the non-interactive CLI). The destination rebuilds the launch command from its own tool allow-list and local config, does not start the moved session automatically, and removes the source row only after the destination confirms the import (moves are idempotent by transfer id). Both hosts need an agent-deck version that supports the transfer; `session transfer-preflight` and `session transfer-status` are the destination/status protocol commands.
 
-OpenCode 2 moves the selected chat through its native export/import commands and requires OpenCode 2 on both hosts. Claude Code, Codex, Gemini CLI, Pi, and Oh My Pi move their transcript files. An unsupported harness reports that its chat history was not transferred.
+OpenCode 2 moves the selected chat through its native export/import commands and requires OpenCode 2 on both hosts and the project or a parent directory in the destination's `[security] trusted_folders`. Claude Code, Codex, Gemini CLI, Pi, and Oh My Pi move their transcript files; Oh My Pi chats that reference external image data are refused. The project must be outside the destination's Agent Deck and harness data directories. An unsupported harness reports that its chat history was not transferred.
 
 ## Profile Commands
 
