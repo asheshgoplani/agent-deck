@@ -114,6 +114,10 @@ type TransitionDaemon struct {
 	// same turn, not a stale-signal turn, so it must not be forced urgent and
 	// journaled again. nil-safe; see forgetJournaledTurnsOfRunning.
 	journaledRun map[string]map[string]string
+	// bootPanes is the last pane substate bootAttention captured per child
+	// (fresh_start.go), so a quiet boot costs one capture per bootPaneRecheck.
+	bootPanes map[string]bootPaneSample
+
 	// lastSelfTurn is the last turn emitTurn skipped per top-level conductor
 	// (issue #2481). Those turns are not journaled, so this is what tells a
 	// re-observation of the same turn from a new one.
@@ -979,7 +983,7 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 		// classifies the turn from the transcript and journals it once. A
 		// pending (unflushed) turn is picked up by recordTerminalTurns on the
 		// next poll, so skipping the edge here loses nothing.
-		_, _ = d.emitTurn(profile, inst, byID, from, to, time.Now(), true)
+		_, _ = d.emitTurnWith(profile, inst, byID, from, to, time.Now(), true, nil, hookStatuses[id])
 	}
 	// Issue #2806: an idle child whose process died; no turn, so not emitTurn.
 	d.confirmIdleExits(profile, byID, prev, statuses, notifyEnabled, time.Now())
@@ -1208,14 +1212,23 @@ func (d *TransitionDaemon) seedTurnBaseline(profile string, byID map[string]*Ins
 			continue
 		}
 		signal := d.turnSignal(inst)
-		if lastTo, lastHash, ok := d.notifier.lastNotifiedTurn(id); ok && (lastTo != to || lastHash != signal) &&
+		lastTo, lastHash, lastAt, notified := d.notifier.lastNotifiedRecord(id)
+		if notified && (lastTo != to || lastHash != signal) &&
 			!(attentionClass(lastTo) == attentionClass(to) && d.codexRunRecordCovers(inst, to)) {
 			// Changed while down: recordTerminalTurns notifies it once. A
 			// Codex record under a run signal never equals the hook signal
 			// (issue #2900): it is seeded when the hook holds nothing newer.
 			continue
 		}
-		seen[id] = to + "|" + signal
+		key := to + "|" + signal
+		if signal == "" {
+			// A quiet boot's menu or permission prompt (bootAttention) is
+			// seeded as told only when a record since the boot told it.
+			if attention, since := d.bootAttention(inst, to, nil, time.Now()); attention != "" && notified && !lastAt.Before(since.Truncate(time.Second)) {
+				key += "|" + attention
+			}
+		}
+		seen[id] = key
 	}
 }
 
@@ -1309,8 +1322,22 @@ func (d *TransitionDaemon) recordTerminalTurns(
 			signal = transitionEventOutputHash(inst)
 		}
 		key := to + "|" + signal
+		if signal == "" && pi == nil {
+			// A quiet boot keeps its status and its empty signal when a menu
+			// opens or a permission hook fires; what asks for an answer is
+			// part of the key, so the key the dropped boot committed does not
+			// hide it.
+			if attention, _ := d.bootAttention(inst, to, hookStatuses[id], time.Now()); attention != "" {
+				key += "|" + attention
+			}
+		}
 		previous, known := seen[id]
 		if known && previous == key {
+			continue
+		}
+		if known && strings.HasPrefix(previous, key+"|") {
+			// The menu or prompt the parent was told about is gone: no news.
+			seen[id] = key
 			continue
 		}
 		// NOTE ON A SUPPRESSION THAT WAS TRIED AND REMOVED. A first observation
@@ -1351,9 +1378,9 @@ func (d *TransitionDaemon) recordTerminalTurns(
 		// under the size signal and then again under the turn signal.
 		var ok bool
 		if pi != nil {
-			_, ok = d.emitTurnWith(profile, inst, byID, string(StatusRunning), to, time.Now(), false, pi)
+			_, ok = d.emitTurnWith(profile, inst, byID, string(StatusRunning), to, time.Now(), false, pi, hookStatuses[id])
 		} else {
-			_, ok = d.emitTurn(profile, inst, byID, string(StatusRunning), to, time.Now(), false)
+			_, ok = d.emitTurnWith(profile, inst, byID, string(StatusRunning), to, time.Now(), false, nil, hookStatuses[id])
 		}
 		if !ok {
 			continue
@@ -1370,6 +1397,7 @@ func (d *TransitionDaemon) recordTerminalTurns(
 	for id := range seen {
 		if _, ok := statuses[id]; !ok {
 			delete(seen, id)
+			delete(d.bootPanes, id)
 		}
 	}
 }
@@ -1407,7 +1435,7 @@ func (d *TransitionDaemon) recordOrphanedPiRuns(profile string, inst *Instance, 
 			at = time.Unix(0, o.TurnEndNS)
 		}
 		v := &piTurnVerdict{Signal: signal}
-		if _, ok := d.emitTurnWith(profile, inst, byID, string(StatusRunning), string(StatusWaiting), at, false, v); ok {
+		if _, ok := d.emitTurnWith(profile, inst, byID, string(StatusRunning), string(StatusWaiting), at, false, v, nil); ok {
 			next[signal] = true
 		}
 	}
@@ -2074,7 +2102,11 @@ func (d *TransitionDaemon) emitHookTransitionCandidates(
 		// for an interactive agent, so omitting it would miss most alerts.
 		d.notifyDesktop(profile, inst, to)
 
-		_, _ = d.emitTurn(profile, inst, byID, string(StatusRunning), to, candidate.Timestamp, false)
+		// The candidate's event goes along: the hook file it came from can
+		// hold a later event by now (an async SessionStart over a
+		// PermissionRequest), and the boot judges must still see it.
+		captured := &HookStatus{Status: candidate.ToStatus, Event: candidate.Event, UpdatedAt: candidate.Timestamp}
+		_, _ = d.emitTurnWith(profile, inst, byID, string(StatusRunning), to, candidate.Timestamp, false, nil, captured)
 	}
 }
 

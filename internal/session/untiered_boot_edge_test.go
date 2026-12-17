@@ -69,6 +69,9 @@ func TestUntieredBootEdge(t *testing.T) {
 			if tc.sessionStart && !tc.turnRan {
 				f.turnSeqFile(t, 0) // the handler's SessionStart records the zero
 			}
+			if tc.sessionStart {
+				appendHookHistoryLine(t, f.child.ID, "SessionStart", time.Now())
+			}
 			savedSub, savedPane, savedHook := turnCachedSubstate, restartPaneSubstate, restartHookStatus
 			turnCachedSubstate = func(*Instance) Substate { return tc.substate }
 			restartPaneSubstate = func(*Instance) string { return string(tc.pane) }
@@ -126,13 +129,14 @@ func (f *turnTestFixture) untokenedSpawn(t *testing.T, at time.Time) {
 // pane at the empty prompt. A test changes what its case is about.
 type untokenedBoot struct {
 	*turnTestFixture
+	t    *testing.T
 	hook *HookStatus
 	pane Substate
 }
 
 func newUntokenedBoot(t *testing.T, spawned time.Time) *untokenedBoot {
 	t.Helper()
-	b := &untokenedBoot{turnTestFixture: newTurnTestFixture(t), pane: SubstateIdleAtEmptyPrompt}
+	b := &untokenedBoot{turnTestFixture: newTurnTestFixture(t), t: t, pane: SubstateIdleAtEmptyPrompt}
 	if _, err := InjectClaudeHooks(GetClaudeConfigDir()); err != nil {
 		t.Fatalf("InjectClaudeHooks: %v", err)
 	}
@@ -152,8 +156,29 @@ func newUntokenedBoot(t *testing.T, spawned time.Time) *untokenedBoot {
 	return b
 }
 
+// hookEvent is what the hook handler does for event at at: it writes the
+// hook file, then appends the event to the history unless [health] is off.
 func (b *untokenedBoot) hookEvent(event string, at time.Time) {
 	b.hook = &HookStatus{Status: "waiting", Event: event, UpdatedAt: at.Truncate(time.Second), ReceivedAt: at}
+	if cfg, err := LoadUserConfig(); err == nil && cfg != nil && !cfg.Health.IsEnabled() {
+		return
+	}
+	appendHookHistoryLine(b.t, b.child.ID, event, at)
+}
+
+// appendHookHistoryLine appends event at at to id's hook event history, the
+// file cmd/agent-deck/hook_events.go writes.
+func appendHookHistoryLine(t *testing.T, id, event string, at time.Time) {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(hookStatusFilePath(id)), id+".events.jsonl")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := fmt.Fprintf(f, `{"at":%q,"event":%q}`+"\n", at.Format(time.RFC3339Nano), event); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (b *untokenedBoot) edge(status string, at time.Time) bool {
@@ -337,11 +362,21 @@ func TestUntieredBootEdge_ConfirmedBootOutlivesWindow(t *testing.T) {
 	}
 }
 
-// The records of a removed session do not pile up.
+// The records of a session no profile holds any more do not pile up.
 func TestUntieredBootEdge_OrphanRecordsAreSwept(t *testing.T) {
 	now := time.Now()
 	b := newUntokenedBoot(t, now.Add(-10*time.Second))
 	b.boot(t, "idle", now)
+	storage, err := NewStorageWithProfile("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storage.Close()
+	// The registry row goes; the deletion's own cleanup does not run, so the
+	// sweep alone must take the records.
+	if _, err := storage.DeleteInstanceDeferredCleanup(b.child.ID); err != nil {
+		t.Fatal(err)
+	}
 	b.d.sweepFreshStartTokens(nil, now.Add(25*time.Hour))
 	for _, suffix := range []string{".json", ".boot"} {
 		path, err := runtimeTokenPath("untokened-start", b.child.ID, suffix)
@@ -381,4 +416,71 @@ func TestUntieredBootEdge_EverySpawnIsRecorded(t *testing.T) {
 			t.Fatalf("%s left no record of its own spawn: %s (%v)", spawn.name, data, err)
 		}
 	}
+}
+
+// The daemon read a blocking hook event; the async SessionStart lands over it
+// in the hook file before the edge is judged, and the event's history line
+// has not landed yet. The event the daemon read is the news.
+func TestUntieredBootEdge_CapturedBlockingEventIsNews(t *testing.T) {
+	for _, event := range []string{"PermissionRequest", "Notification"} {
+		t.Run(event, func(t *testing.T) {
+			now := time.Now()
+			b := newUntokenedBoot(t, now.Add(-10*time.Second))
+			candidate := hookTransitionCandidate{ToStatus: "waiting", Timestamp: now.Add(-2 * time.Second).Truncate(time.Second), Event: event}
+			statuses := map[string]string{b.child.ID: "waiting", b.parent.ID: "waiting"}
+			b.d.emitHookTransitionCandidates("default", b.byID, statuses, statuses, map[string]hookTransitionCandidate{b.child.ID: candidate})
+			b.wantWake(t)
+		})
+	}
+}
+
+// The handler appends the history line after it writes the hook file: a
+// SessionStart that is not in the history yet proves no boot.
+func TestUntieredBootEdge_SessionStartNeedsItsHistoryLine(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-10*time.Second))
+	noHookHistory(t, b.child.ID)
+	if b.edge("idle", now) {
+		t.Fatal("a SessionStart missing from the history must leave the edge for the next poll")
+	}
+	b.wantQuiet(t)
+	appendHookHistoryLine(t, b.child.ID, "SessionStart", now.Add(-9*time.Second))
+	b.boot(t, "idle", now)
+}
+
+// A menu held over many polls wakes the parent once, a daemon restart does not
+// tell it again, and the menu closing is no news.
+func TestUntieredBootEdge_HeldMenuWakesOnce(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-10*time.Second))
+	statuses := map[string]string{b.child.ID: "waiting", b.parent.ID: "waiting"}
+	poll := func() { b.d.recordTerminalTurns("default", b.byID, statuses, nil) }
+	poll()
+	b.wantQuiet(t)
+	b.pane = SubstateInteractiveMenu
+	for range 3 {
+		poll()
+	}
+	b.wantWake(t)
+	b.restartDaemon()
+	b.d.seedTurnBaseline("default", b.byID, statuses)
+	poll()
+	b.pane = SubstateIdleAtEmptyPrompt
+	poll()
+	b.wantWake(t)
+}
+
+// A menu that opened while the daemon was down was never told: the restarted
+// daemon's seed must not count it as told.
+func TestUntieredBootEdge_MenuWhileDaemonDownWakes(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-10*time.Second))
+	statuses := map[string]string{b.child.ID: "waiting", b.parent.ID: "waiting"}
+	b.d.recordTerminalTurns("default", b.byID, statuses, nil)
+	b.wantQuiet(t)
+	b.restartDaemon()
+	b.pane = SubstateInteractiveMenu
+	b.d.seedTurnBaseline("default", b.byID, statuses)
+	b.d.recordTerminalTurns("default", b.byID, statuses, nil)
+	b.wantWake(t)
 }

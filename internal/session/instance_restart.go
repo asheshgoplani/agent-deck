@@ -648,10 +648,11 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	// recording a failure against it if that pane died.
 	i.bumpSpawnGenAndBarrier()
 
-	// This spawn's record for judgeUntokenedBoot (fresh_start.go), before any
-	// path below respawns; it replaces the previous spawn's.
+	// The previous spawn's record for judgeUntokenedBoot (fresh_start.go)
+	// goes now; the paths below that spawn a Claude child write this one's
+	// right before the spawn (noteUntokenedRespawn), so plugin and MCP
+	// preparation do not eat the boot window.
 	clearUntokenedStart(i.ID)
-	noteUntokenedStart(i, time.Now())
 	defer func() {
 		if err != nil {
 			clearUntokenedStart(i.ID)
@@ -753,6 +754,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		// This is more reliable than Ctrl+C + wait for shell + send command
 		// respawn-pane -k kills the current process and starts the new command atomically
 		i.armTmuxDiagnosticRedaction()
+		noteUntokenedRespawn(i)
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			mcpLog.Debug("respawn_pane_claude_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart Claude session: %w", i.spawnPromptError(err))
@@ -1034,6 +1036,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			i.ensureClaudeConfigDirEnv()
 
 			i.armTmuxDiagnosticRedaction()
+			noteUntokenedRespawn(i)
 			if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 				sessionLog.Info(
 					"restart_generic_respawn_failed",
@@ -1227,6 +1230,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	i.retireFastDeathWatchers() // #2805
 	i.setInteractiveShellLaunchEnv()
 	i.armTmuxDiagnosticRedaction()
+	noteUntokenedRespawn(i)
 	if err := i.tmuxSession.Start(command); err != nil {
 		mcpLog.Debug("restart_start_failed", slog.String("error", i.spawnPromptErrorText(err)))
 		// #1924: Start() and its sister path have recorded this since #1580,
