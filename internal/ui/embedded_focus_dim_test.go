@@ -184,3 +184,37 @@ func TestSidebarNotDimmedWithoutEmbeddedLayout(t *testing.T) {
 		t.Fatal("classic layout title must not change with focus")
 	}
 }
+
+// Review finding: sibling tmux windows share WindowSessionID, so the active
+// check must use the attached window index (the ":N" attach target).
+func TestEmbeddedFocusDimsSiblingWindows(t *testing.T) {
+	home, inst := dimFocusHome(t, session.SidebarDensityCompact)
+	focusEmbedded(home, inst)
+	home.insertModeHasWindow, home.insertModeWindowIndex = true, 2
+
+	w2 := session.Item{Type: session.ItemTypeWindow, WindowSessionID: inst.ID, WindowIndex: 2, Level: 2}
+	w3 := session.Item{Type: session.ItemTypeWindow, WindowSessionID: inst.ID, WindowIndex: 3, Level: 2}
+	if !home.embeddedFocusRowIsActive(w2) {
+		t.Fatal("attached window 2 must keep its normal style")
+	}
+	if home.embeddedFocusRowIsActive(w3) {
+		t.Fatal("sibling window 3 must dim while window 2 is attached")
+	}
+
+	// Attached to the session itself (no window): no window row is active.
+	home.insertModeHasWindow, home.insertModeWindowIndex = false, 0
+	if home.embeddedFocusRowIsActive(w2) || home.embeddedFocusRowIsActive(w3) {
+		t.Fatal("window rows must dim when the session itself is attached")
+	}
+}
+
+func TestEmbeddedFocusWindowIdentityFollowsAttach(t *testing.T) {
+	home, inst := dimFocusHome(t, session.SidebarDensityCompact)
+	home.embeddedMode = true
+	home.insertModeSessionID = inst.ID
+	home.insertModeHasWindow, home.insertModeWindowIndex = true, 2
+	home.exitInsertMode()
+	if home.insertModeHasWindow || home.insertModeWindowIndex != 0 {
+		t.Fatal("window identity must reset on exit")
+	}
+}

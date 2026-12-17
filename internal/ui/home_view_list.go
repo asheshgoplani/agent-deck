@@ -14,6 +14,9 @@ import (
 // renderSessionList renders the left panel with hierarchical session list
 func (h *Home) renderSessionList(width, height int) string {
 	var b strings.Builder
+	// Fresh scratch and dim SGR per frame (theme or colour profile may change).
+	h.dimScratch.Reset()
+	h.dimOpen, h.dimClose = "", ""
 
 	if len(h.flatItems) == 0 {
 		// Responsive empty state - adapts to available space
@@ -274,9 +277,15 @@ func (h *Home) renderItem(
 	listWidth int,
 ) {
 	if h.sidebarDimmedForEmbeddedFocus() && !h.embeddedFocusRowIsActive(item) {
-		var tmp strings.Builder
-		h.renderItemStyled(&tmp, item, selected, itemIndex, groupStats, snapshot, listWidth)
-		b.WriteString(dimSidebarRows(tmp.String()))
+		// Reused per-render scratch: the row is drawn once, then streamed to b
+		// in text_dim. The scratch is never Reset mid-frame (Reset drops its
+		// buffer), so rows are substrings of one growing allocation.
+		if h.dimOpen == "" && h.dimClose == "" {
+			h.dimOpen, h.dimClose = dimSGR()
+		}
+		start := h.dimScratch.Len()
+		h.renderItemStyled(&h.dimScratch, item, selected, itemIndex, groupStats, snapshot, listWidth)
+		writeDimmed(b, h.dimScratch.String()[start:], h.dimOpen, h.dimClose)
 		return
 	}
 	h.renderItemStyled(b, item, selected, itemIndex, groupStats, snapshot, listWidth)

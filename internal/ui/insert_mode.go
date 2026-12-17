@@ -110,6 +110,7 @@ func (h *Home) enterInsertMode() bool {
 	h.insertMode = true
 	if target.isRemote() {
 		h.insertModeSessionID = ""
+		h.insertModeHasWindow, h.insertModeWindowIndex = false, 0
 		h.insertModeRemoteName = target.remoteName
 		h.insertModeRemoteID = target.remoteID
 		h.insertTool = target.remoteTool
@@ -118,6 +119,7 @@ func (h *Home) enterInsertMode() bool {
 		h.pauseRemoteChatForAttach(target.remoteName, target.remoteID)
 	} else {
 		h.insertModeSessionID = target.local.ID
+		h.insertModeHasWindow, h.insertModeWindowIndex = target.hasWindow, target.windowIndex
 		h.insertModeRemoteName = ""
 		h.insertModeRemoteID = ""
 		h.insertTool = target.local.GetToolThreadSafe()
@@ -154,10 +156,12 @@ func (h *Home) enterEmbeddedMode() bool {
 		h.previewScrollOffset = 0
 		if target.isRemote() {
 			h.insertModeSessionID = ""
+			h.insertModeHasWindow, h.insertModeWindowIndex = false, 0
 			h.insertModeRemoteName = target.remoteName
 			h.insertModeRemoteID = target.remoteID
 		} else {
 			h.insertModeSessionID = target.local.ID
+			h.insertModeHasWindow, h.insertModeWindowIndex = target.hasWindow, target.windowIndex
 			h.insertModeRemoteName = ""
 			h.insertModeRemoteID = ""
 		}
@@ -294,6 +298,7 @@ func (h *Home) exitInsertMode() {
 	h.embeddedMode = false
 	h.previewScrollOffset = 0
 	h.insertModeSessionID = ""
+	h.insertModeHasWindow, h.insertModeWindowIndex = false, 0
 	h.insertModeRemoteName = ""
 	h.insertModeRemoteID = ""
 	h.insertBuf.Reset()

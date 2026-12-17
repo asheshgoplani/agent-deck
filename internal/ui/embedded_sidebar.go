@@ -455,25 +455,90 @@ func (h *Home) embeddedFocusRowIsActive(item session.Item) bool {
 	case session.ItemTypeSession:
 		return item.Session != nil && h.embeddedSessionIs(item.Session.ID)
 	case session.ItemTypeWindow:
-		return h.embeddedSessionIs(item.WindowSessionID)
+		// Sibling windows share WindowSessionID; only the attached ":N" lights.
+		return h.embeddedSessionIs(item.WindowSessionID) &&
+			h.insertModeHasWindow && h.insertModeWindowIndex == item.WindowIndex
 	case session.ItemTypeRemoteSession:
 		return item.RemoteSession != nil && h.embeddedRemoteSessionIs(item.RemoteName, item.RemoteSession.ID)
 	}
 	return false
 }
 
-// dimSidebarRows repaints rendered sidebar lines in the theme's text_dim.
-// Colours are stripped first so row text, width and height are unchanged.
-func dimSidebarRows(rendered string) string {
-	dim := lipgloss.NewStyle().Foreground(ColorTextDim)
-	lines := strings.Split(rendered, "\n")
-	for i, l := range lines {
-		if l == "" {
+// dimSGR returns the SGR open/close pair that paints text in the theme's
+// text_dim for the current colour profile (empty when colour is off).
+func dimSGR() (open, closeSeq string) {
+	const probe = "x"
+	r := lipgloss.NewStyle().Foreground(ColorTextDim).Render(probe)
+	open, closeSeq, _ = strings.Cut(r, probe)
+	return open, closeSeq
+}
+
+// writeDimmed writes rendered to b with every line's own colours dropped and
+// repainted in text_dim. One pass, no per-line allocations: row text, width
+// and height are unchanged.
+func writeDimmed(b *strings.Builder, rendered, open, closeSeq string) {
+	for len(rendered) > 0 {
+		line, rest, hasNL := strings.Cut(rendered, "\n")
+		if line != "" {
+			b.WriteString(open)
+			writeStripped(b, line)
+			b.WriteString(closeSeq)
+		}
+		if hasNL {
+			b.WriteByte('\n')
+		}
+		rendered = rest
+	}
+}
+
+// writeStripped copies s to b without ANSI escape sequences (CSI, OSC, and
+// two-byte escapes), matching ansi.Strip for the sequences lipgloss emits.
+func writeStripped(b *strings.Builder, s string) {
+	start := 0
+	for i := 0; i < len(s); {
+		if s[i] != 0x1b {
+			i++
 			continue
 		}
-		lines[i] = dim.Render(ansi.Strip(l))
+		b.WriteString(s[start:i])
+		i++
+		if i < len(s) {
+			switch s[i] {
+			case '[':
+				i++
+				for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
+					i++
+				}
+				i++
+			case ']':
+				i++
+				for i < len(s) && s[i] != 0x07 {
+					if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+						i++
+						break
+					}
+					i++
+				}
+				i++
+			default:
+				i++
+			}
+		}
+		if i > len(s) {
+			i = len(s)
+		}
+		start = i
 	}
-	return strings.Join(lines, "\n")
+	b.WriteString(s[start:])
+}
+
+// dimSidebarRows repaints rendered sidebar lines in the theme's text_dim.
+func dimSidebarRows(rendered string) string {
+	open, closeSeq := dimSGR()
+	var b strings.Builder
+	b.Grow(len(rendered))
+	writeDimmed(&b, rendered, open, closeSeq)
+	return b.String()
 }
 
 // renderSidebarTitle is renderPanelTitle for the sidebar heading; the title
