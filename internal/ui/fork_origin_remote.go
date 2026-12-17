@@ -112,6 +112,11 @@ func remoteOriginRow(rows []session.RemoteSessionInfo, originID string, next map
 // across its rounds.
 const remoteOriginLookupMaxIDs = 256
 
+// remoteOriginNextMaxEdges caps the learned switch edges kept per remote.
+// One lookup learns at most a few times remoteOriginLookupMaxIDs edges, so
+// an honest remote stays far below it.
+const remoteOriginNextMaxEdges = 1024
+
 // remoteLookupRunner is a runner that can ask for rows the listings hide
 // (session.SSHRunner.LookupSessions).
 type remoteLookupRunner interface {
@@ -380,8 +385,19 @@ func (h *Home) applyRemoteOriginLookup(msg remoteOriginLookupMsg) {
 		if h.remoteOriginNext[msg.remote] == nil {
 			h.remoteOriginNext[msg.remote] = make(map[string]string, len(msg.next))
 		}
+		learned := h.remoteOriginNext[msg.remote]
 		for id, succ := range msg.next {
-			h.remoteOriginNext[msg.remote][id] = succ
+			learned[id] = succ
+		}
+		// A remote that forges edges must not grow this without bound:
+		// evict older edges (not the ones just learned) past the cap.
+		for id := range learned {
+			if len(learned) <= remoteOriginNextMaxEdges {
+				break
+			}
+			if _, fresh := msg.next[id]; !fresh {
+				delete(learned, id)
+			}
 		}
 	}
 	for _, id := range msg.ids {

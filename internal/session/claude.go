@@ -375,9 +375,11 @@ func resolveClaudeConfigDirUnguarded(opts resolveOpts) (path, source string) {
 		// no matching [profiles.<account>.claude].config_dir block — so an
 		// unconfigured account name is a silent no-op, matching the
 		// permissive style of the other levels.
-		account := opts.inst.Account
+		var account string
 		if opts.fields != nil {
 			account = opts.fields.Account
+		} else {
+			account = opts.inst.Account
 		}
 		if userConfig != nil && account != "" {
 			if accountDir := userConfig.GetProfileClaudeConfigDir(account); accountDir != "" {
