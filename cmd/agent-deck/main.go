@@ -489,9 +489,14 @@ func execSelfRestart(w io.Writer, settings session.TmuxSettings, exe string, han
 	return ui.ExecSelf(exe, handoff)
 }
 
+// cardsDroppedEnvSession records that BW_SESSION was set at start-up.
+var cardsDroppedEnvSession bool
+
 func main() {
 	if os.Getenv("AGENTDECK_CARD_OWNER_KEY") != "" {
-		cards.CaptureSession()
+		// Never use BW_SESSION from the environment; keep children from
+		// inheriting it. The web start-up prints a warning.
+		cardsDroppedEnvSession = cards.DropEnvSession()
 	}
 	processStart := time.Now() // tui.first_frame start (optiming); one clock read
 	// #3412: before any goroutine starts, so os.Stderr is only reassigned

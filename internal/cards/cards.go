@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -44,6 +45,7 @@ type Card struct {
 	Nonce     string    `json:"nonce"`
 	SessionID string    `json:"session_id"`
 	Kind      string    `json:"kind"`
+	Template  string    `json:"template,omitempty"`
 	Title     string    `json:"title"`
 	Detail    string    `json:"detail"`
 	Options   []string  `json:"options,omitempty"`
@@ -91,20 +93,38 @@ type Desk struct {
 	owner     *ecdsa.PublicKey
 	sessions  map[string]string
 	templates map[string]template
-	store     func(context.Context, string, string, []byte) (string, error)
-	mu        sync.Mutex
-	entries   map[string]*entry
-	limits    map[string]*rate.Limiter
+	// builtin maps a session to the built-in kinds it may ask for. A session
+	// that is not listed may ask for every built-in kind.
+	builtin     map[string][]string
+	store       func(ctx context.Context, sink, account, label string, value []byte) (string, error)
+	probe       func() (bool, string)
+	allowShared bool
+	sessionFile string
+	helpers     helpers
+	badCaps     *rate.Limiter
+	mu          sync.Mutex
+	entries     map[string]*entry
+	limits      map[string]*rate.Limiter
 }
 
+// Per-session caps keep one session from filling the shared store or inbox.
+const (
+	maxEntries            = 1024
+	maxSessionEntries     = 64
+	maxPendingWire        = 1 << 20
+	maxSessionPendingWire = 256 << 10
+)
+
 var (
-	errConfig   = errors.New("invalid cards.toml or phone public key")
-	ErrDenied   = errors.New("card access denied")
-	errRequest  = errors.New("invalid card request")
-	errAnswer   = errors.New("answer rejected")
-	errRate     = errors.New("too many cards")
-	identifier  = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
-	placeholder = regexp.MustCompile(`\{([a-zA-Z0-9_-]+)\}`)
+	errConfig  = errors.New("invalid cards.toml or phone public key")
+	ErrDenied  = errors.New("card access denied")
+	errRequest = errors.New("invalid card request")
+	errAnswer  = errors.New("answer rejected")
+	errRate    = errors.New("too many cards")
+	// ErrThrottled answers wrong capabilities once their global budget is spent.
+	ErrThrottled = errors.New("too many wrong card capabilities")
+	identifier   = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+	placeholder  = regexp.MustCompile(`\{([a-zA-Z0-9_-]+)\}`)
 )
 
 func Load(path, key string) (*Desk, error) {
@@ -118,14 +138,34 @@ func Load(path, key string) (*Desk, error) {
 		return nil, errConfig
 	}
 	var cfg struct {
-		Sessions  map[string]string
-		Templates []template
+		Sessions     map[string]string
+		Templates    []template
+		BuiltinKinds map[string][]string `toml:"builtin_kinds"`
+		SessionFile  string              `toml:"bitwarden_session_file"`
+		AllowShared  bool                `toml:"i_understand_agents_can_read_secrets_on_this_desk"`
 	}
 	md, err := toml.DecodeFile(path, &cfg)
 	if err != nil || len(md.Undecoded()) > 0 || len(cfg.Sessions) == 0 {
 		return nil, errConfig
 	}
-	d := &Desk{owner: owner, sessions: map[string]string{}, templates: map[string]template{}, store: StoreSecret, entries: map[string]*entry{}, limits: map[string]*rate.Limiter{}}
+	if cfg.SessionFile != "" && !filepath.IsAbs(cfg.SessionFile) {
+		return nil, errConfig
+	}
+	d := &Desk{owner: owner, sessions: map[string]string{}, templates: map[string]template{}, builtin: map[string][]string{},
+		probe: DetectSharedUID, allowShared: cfg.AllowShared, sessionFile: cfg.SessionFile, helpers: resolveHelpers(),
+		badCaps: rate.NewLimiter(rate.Every(time.Second), 10), entries: map[string]*entry{}, limits: map[string]*rate.Limiter{}}
+	d.store = d.storeSecret
+	for session, kinds := range cfg.BuiltinKinds {
+		if cfg.Sessions[session] == "" {
+			return nil, errConfig
+		}
+		for i, k := range kinds {
+			if !builtin(k) || slices.Contains(kinds[:i], k) {
+				return nil, errConfig
+			}
+		}
+		d.builtin[session] = slices.Clone(kinds)
+	}
 	for id, digest := range cfg.Sessions {
 		b, err := hex.DecodeString(digest)
 		if err != nil || len(b) != sha256.Size || !identifier.MatchString(id) || d.sessions[string(b)] != "" {
@@ -199,11 +239,47 @@ func validKind(kind, sink string, options []string) bool {
 	return true
 }
 
+// kindOf names the card kind a request asks for, resolving templates.
+// Templates are immutable after Load, so this needs no lock.
+func (d *Desk) kindOf(r Request) string {
+	if t, ok := d.templates[r.Type]; ok {
+		return t.Kind
+	}
+	return r.Type
+}
+
+// room makes space for one more entry of session, dropping that session's
+// oldest finished result if it is at its cap. Runs under mu.
+func (d *Desk) room(session string) bool {
+	var oldest *entry
+	var oldestID string
+	n := 0
+	for id, e := range d.entries {
+		if e.card.SessionID != session {
+			continue
+		}
+		n++
+		if !e.writing && e.result.State != "pending" && (oldest == nil || e.card.ExpiresAt.Before(oldest.card.ExpiresAt)) {
+			oldest, oldestID = e, id
+		}
+	}
+	if n < maxSessionEntries {
+		return len(d.entries) < maxEntries
+	}
+	if oldest == nil {
+		return false
+	}
+	delete(d.entries, oldestID)
+	return len(d.entries) < maxEntries
+}
+
 func (d *Desk) open(session string, r Request, now time.Time) (Result, error) {
-	if !d.limits[session].Allow() || len(d.entries) >= 1024 {
+	if !d.room(session) {
 		return Result{}, errRate
 	}
+	var templateID string
 	if t, ok := d.templates[r.Type]; ok {
+		templateID = t.ID
 		if !slices.Contains(t.Allowed, session) {
 			return Result{}, ErrDenied
 		}
@@ -219,13 +295,15 @@ func (d *Desk) open(session string, r Request, now time.Time) (Result, error) {
 		r.Type, r.Sink, r.Options = t.Kind, t.Sink, t.Options
 	} else if len(r.Fields) != 0 {
 		return Result{}, errRequest
+	} else if allowed, limited := d.builtin[session]; limited && builtin(r.Type) && !slices.Contains(allowed, r.Type) {
+		return Result{}, ErrDenied
 	}
 	if !validKind(r.Type, r.Sink, r.Options) || !valid(r.Title, 200, false) || (r.Detail != "" && !valid(r.Detail, 4096, true)) || r.Timeout < time.Second || r.Timeout > time.Hour {
 		return Result{}, errRequest
 	}
-	c := Card{ID: rand.Text(), Nonce: rand.Text(), SessionID: session, Kind: r.Type, Title: r.Title, Detail: r.Detail, Options: slices.Clone(r.Options), Sink: r.Sink, ExpiresAt: now.Add(r.Timeout).UTC()}
+	c := Card{ID: rand.Text(), Nonce: rand.Text(), SessionID: session, Kind: r.Type, Template: templateID, Title: r.Title, Detail: r.Detail, Options: slices.Clone(r.Options), Sink: r.Sink, ExpiresAt: now.Add(r.Timeout).UTC()}
 	if c.Kind == "secret" {
-		c.Name = "card-" + c.ID
+		c.Name = itemLabel(c)
 	}
 	res := Result{ID: c.ID, State: "pending"}
 	// Keep the entire encoded inbox below the phone's 1 MiB response limit.
@@ -234,17 +312,32 @@ func (d *Desk) open(session string, r Request, now time.Time) (Result, error) {
 		return Result{}, errRequest
 	}
 	size := len(wire) + 1
-	total := size + 3
+	total, mine := size+3, size
 	for _, e := range d.entries {
 		if e.result.State == "pending" {
 			total += e.wireSize
+			if e.card.SessionID == session {
+				mine += e.wireSize
+			}
 		}
 	}
-	if total > 1<<20 {
+	if total > maxPendingWire || mine > maxSessionPendingWire {
 		return Result{}, errRate
 	}
 	d.entries[c.ID] = &entry{card: c, result: res, wireSize: size}
 	return res, nil
+}
+
+// account is the public lookup key of a stored secret; secret_ref uses it.
+func account(c Card) string { return "card-" + c.ID }
+
+// itemLabel is the readable Bitwarden item name and keychain label.
+func itemLabel(c Card) string {
+	title := c.Title
+	if utf8.RuneCountInString(title) > 100 {
+		title = string([]rune(title)[:100])
+	}
+	return "agent-deck " + account(c) + ": " + title
 }
 
 // sweep runs under mu. A claimed write owns the decision until the helper
@@ -268,7 +361,21 @@ func (d *Desk) Do(token string, r Request) (any, error) {
 	hash := sha256.Sum256([]byte(token))
 	session := d.sessions[string(hash[:])]
 	if token == "" || session == "" {
+		if !d.badCaps.Allow() {
+			return nil, ErrThrottled
+		}
 		return nil, ErrDenied
+	}
+	if r.Action == "open" {
+		// Rate-limit before probing the host, then probe outside the lock.
+		if !d.limits[session].Allow() {
+			return nil, errRate
+		}
+		if d.kindOf(r) == "secret" {
+			if err := d.secretGuard(); err != nil {
+				return nil, err
+			}
+		}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -363,6 +470,10 @@ func (d *Desk) Answer(ctx context.Context, body []byte, signature string) error 
 		if err != nil {
 			e.result.State = "cancelled"
 			e.result.Error = "sink failed"
+			var shared *SharedUIDError
+			if errors.As(err, &shared) {
+				e.result.Error = "secret cards refused: shared-uid desk (docs/cards.md#separate-account)"
+			}
 			return ErrSink
 		}
 		e.result.SecretRef = ref
@@ -371,12 +482,21 @@ func (d *Desk) Answer(ctx context.Context, body []byte, signature string) error 
 	return nil
 }
 
-// Keep helper panics and their arguments out of the web recovery logger.
+// write keeps helper panics and their arguments out of the web recovery
+// logger. The write is detached from the request: a phone that gives up
+// must not kill bw mid-write. It has its own 30 second limit instead.
 func (d *Desk) write(ctx context.Context, c Card, secret []byte) (ref string, err error) {
 	defer func() {
 		if recover() != nil {
 			ref, err = "", ErrSink
 		}
 	}()
-	return d.store(ctx, c.Sink, c.Name, secret)
+	// Re-check at sink time: the desk may have become shared since open.
+	if err := d.secretGuard(); err != nil {
+		clear(secret)
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	return d.store(ctx, c.Sink, account(c), c.Name, secret)
 }

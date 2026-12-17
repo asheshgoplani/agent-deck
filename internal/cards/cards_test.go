@@ -21,6 +21,13 @@ import (
 
 func testDesk(t *testing.T) (*Desk, *ecdsa.PrivateKey) {
 	t.Helper()
+	return testDeskConfig(t, "", "")
+}
+
+// testDeskConfig adds top-level keys (before any table) and extra tables. The
+// desk never probes the host: it starts on a fake, separate-account desk.
+func testDeskConfig(t *testing.T, top, tables string) (*Desk, *ecdsa.PrivateKey) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +37,8 @@ func testDesk(t *testing.T) (*Desk, *ecdsa.PrivateKey) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "cards.toml")
-	config := fmt.Sprintf(`[sessions]
+	config := top + fmt.Sprintf(`
+[sessions]
 alice="%x"
 bob="%x"
 
@@ -40,7 +48,7 @@ title="Publish {project}?"
 fields=["project"]
 kind="approve"
 allowed_sessions=["alice"]
-`, sha256.Sum256([]byte("alice-token")), sha256.Sum256([]byte("bob-token")))
+`, sha256.Sum256([]byte("alice-token")), sha256.Sum256([]byte("bob-token"))) + tables
 	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +56,7 @@ allowed_sessions=["alice"]
 	if err != nil {
 		t.Fatal(err)
 	}
+	d.probe = func() (bool, string) { return false, "" }
 	return d, key
 }
 
@@ -131,8 +140,8 @@ func TestOwnerOnly(t *testing.T) {
 func TestSecretFailureConsumesCard(t *testing.T) {
 	d, k := testDesk(t)
 	c := openTest(t, d, Request{Type: "secret", Sink: "bitwarden", Title: "Test"})
-	d.store = func(_ context.Context, s, n string, value []byte) (string, error) {
-		if string(value) != "fixture" || s != c.Sink || n != c.Name {
+	d.store = func(_ context.Context, s, account, label string, value []byte) (string, error) {
+		if string(value) != "fixture" || s != c.Sink || account != "card-"+c.ID || label != c.Name {
 			t.Error("wrong sink input")
 		}
 		return "", fmt.Errorf("fixture")
