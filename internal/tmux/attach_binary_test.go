@@ -1,0 +1,96 @@
+//go:build !windows
+
+package tmux
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// writeTmuxStub writes an executable "tmux" in a fresh directory whose body
+// is script (a /bin/sh script without the #! line).
+func writeTmuxStub(t *testing.T, script string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "tmux")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o755)) // #nosec G306 -- test stub must be executable
+	return path
+}
+
+var attachArgv = []string{"-L", "s3634", "attach-session", "-t", "x"}
+
+// TestAttachArgsForBinary_ProbesThatExecutable: the -N gate reads the version
+// of the executable the caller launches (#3634), not the host's tmux or a
+// socket's configured binary. Each half fails on one kind of host when the
+// gate reads anything else.
+func TestAttachArgsForBinary_ProbesThatExecutable(t *testing.T) {
+	for version, wantN := range map[string]bool{"3.1c": false, "3.8a": true} {
+		exe := fakeTmuxBinary(t, version)
+		got := AttachArgsForBinary(exe, attachArgv...)
+		assert.Equal(t, wantN, slices.Contains(got, "-N"), "tmux %s: attach argv %q", version, got)
+	}
+}
+
+// TestAttachArgsForBinary_ConcurrentCallersShareOneProbe: callers racing on
+// the same executable run `-V` once, and the result is cached by path.
+func TestAttachArgsForBinary_ConcurrentCallersShareOneProbe(t *testing.T) {
+	count := filepath.Join(t.TempDir(), "count")
+	exe := writeTmuxStub(t, "echo probe >> '"+count+"'\nsleep 0.3\necho 'tmux 3.8a'")
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			assert.Contains(t, AttachArgsForBinary(exe, attachArgv...), "-N")
+		}()
+	}
+	wg.Wait()
+	assert.Contains(t, AttachArgsForBinary(exe, attachArgv...), "-N")
+	raw, _ := os.ReadFile(count)
+	assert.Equal(t, 1, strings.Count(string(raw), "probe"), "-V probes run: %q", raw)
+}
+
+// TestAttachArgsForBinary_HungProbeIsBounded: a `-V` that never answers
+// (a wedged binary, a stalled filesystem) gives up within the probe budget
+// and reads as unknown (no -N), instead of hanging the attach.
+func TestAttachArgsForBinary_HungProbeIsBounded(t *testing.T) {
+	exe := writeTmuxStub(t, "sleep 20\necho 'tmux 3.8a'")
+	start := time.Now()
+	got := AttachArgsForBinary(exe, attachArgv...)
+	assert.Less(t, time.Since(start), 4*time.Second, "probe of a hung tmux -V was not bounded")
+	assert.NotContains(t, got, "-N", "unknown version must keep the plain attach")
+}
+
+// TestSocketTmuxVersionString_SlowProbeDoesNotBlockOtherSockets: one
+// configured binary whose `-V` hangs must not stall the version probe of
+// every other socket (the cache mutex is not held across the probe), and is
+// itself bounded.
+func TestSocketTmuxVersionString_SlowProbeDoesNotBlockOtherSockets(t *testing.T) {
+	setSocketBinariesForTest(t, map[string]string{
+		"slow3634": writeTmuxStub(t, "sleep 20\necho 'tmux 3.8a'"),
+		"fast3634": fakeTmuxBinary(t, "3.6a"),
+	})
+	slowDone := make(chan time.Duration, 1)
+	go func() {
+		start := time.Now()
+		_ = socketTmuxVersionString("slow3634")
+		slowDone <- time.Since(start)
+	}()
+	time.Sleep(200 * time.Millisecond) // let the slow probe take the cache first
+	start := time.Now()
+	assert.Equal(t, "3.6a", socketTmuxVersionString("fast3634"))
+	assert.Less(t, time.Since(start), time.Second, "fast socket waited on another socket's probe")
+	select {
+	case d := <-slowDone:
+		assert.Less(t, d, 4*time.Second, "slow probe was not bounded")
+	case <-time.After(25 * time.Second):
+		t.Fatal("slow probe never returned")
+	}
+}

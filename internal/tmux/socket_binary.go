@@ -86,33 +86,17 @@ func BinaryForSocketPath(socketPath string) string {
 	return BinaryFor(filepath.Base(socketPath))
 }
 
-var (
-	binaryVersionMu    sync.Mutex
-	binaryVersionCache = map[string]string{}
-)
-
 // socketTmuxVersionString is hostTmuxVersionString for the binary that
 // serves socketName. A socket without its own binary reads the host's
-// version; one with a binary probes `<binary> -V` once per path. A failed
-// probe gives "" (unknown), as the host probe does, and is retried next
-// time.
+// version; one with a binary probes `<binary> -V` once per path, bounded
+// and outside any shared lock (executableVersionString). A failed probe
+// gives "" (unknown), as the host probe does.
 func socketTmuxVersionString(socketName string) string {
 	bin, ok := ConfiguredBinary(socketName)
 	if !ok {
 		return hostTmuxVersionString()
 	}
-	binaryVersionMu.Lock()
-	defer binaryVersionMu.Unlock()
-	if v, ok := binaryVersionCache[bin]; ok {
-		return v
-	}
-	out, err := commandCombinedOutput(exec.Command(bin, "-V")) // #nosec G204 -- configured binary path, fixed argv
-	if err != nil {
-		return ""
-	}
-	v := parseTmuxVersion(strings.TrimSpace(string(out)))
-	binaryVersionCache[bin] = v
-	return v
+	return executableVersionString(bin)
 }
 
 // withSocketBinaryPATH returns env with the directory of socketName's

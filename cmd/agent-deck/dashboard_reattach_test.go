@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
-	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // Issue #3253: after a dropped ssh connection the old dashboard keeps
@@ -248,23 +246,11 @@ func TestDashboardHostCommands(t *testing.T) {
 		"3.6a": "-L " + dashboardHostSocket + " -N attach-session -d -t =deck-work",
 		"3.1c": "-L " + dashboardHostSocket + " attach-session -d -t =deck-work",
 	} {
-		fakeTmuxVersionForSocket(t, dashboardHostSocket, version)
+		t.Setenv("PATH", filepath.Dir(dashboardTmuxStub(t, version)))
 		if attach := strings.Join(dashboardHostAttachArgs("deck-work"), " "); attach != want {
 			t.Errorf("tmux %s: attach args = %q, want %q", version, attach, want)
 		}
 	}
-}
-
-// fakeTmuxVersionForSocket points socket's [tmux.binaries] entry at a stub
-// whose `-V` prints "tmux <version>", so the -N gate sees that tmux.
-func fakeTmuxVersionForSocket(t *testing.T, socket, version string) {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), "tmux")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'tmux "+version+"'\n"), 0o755); err != nil { // #nosec G306 -- test stub must be executable
-		t.Fatal(err)
-	}
-	tmux.SetSocketBinaries(map[string]string{socket: bin})
-	t.Cleanup(func() { tmux.SetSocketBinaries(nil) })
 }
 
 func TestIsDashboardHostChild(t *testing.T) {

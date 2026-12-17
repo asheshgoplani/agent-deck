@@ -178,10 +178,35 @@ func dashboardHostEnvArgs(env []string) []string {
 // client (-d): the newest terminal gets the dashboard. The host server was
 // just started by dashboardHostCreateArgs, so the attach carries tmux's -N
 // (on tmux 3.2+): a refused connection to a busy server must fail the attach,
-// not unlink that server's socket and start another (#3634).
-func dashboardHostAttachArgs(name string) []string {
+// not unlink that server's socket and start another (#3634). The gate reads
+// the version of tmuxBin, the executable that is exec'd.
+func dashboardHostAttachArgsFor(tmuxBin, name string) []string {
 	args := []string{"-L", dashboardHostSocket, "attach-session", "-d", "-t", "=" + name}
-	return tmux.AttachArgs(dashboardHostSocket, args...)
+	return tmux.AttachArgsForBinary(tmuxBin, args...)
+}
+
+// dashboardHostAttachArgs is dashboardHostAttachArgsFor for the tmux the
+// hosted dashboard launches (dashboardHostTmux).
+func dashboardHostAttachArgs(name string) []string {
+	return dashboardHostAttachArgsFor(dashboardHostTmux(), name)
+}
+
+// dashboardHostTmux is the tmux executable the hosted dashboard runs for
+// every call on its host server (has-session, create, attach): "tmux" from
+// PATH, as an absolute path, or "" when there is none.
+func dashboardHostTmux() string {
+	bin, err := exec.LookPath("tmux")
+	if err != nil {
+		return ""
+	}
+	return tmux.ResolveExecutable(bin)
+}
+
+// dashboardHostAttachHint is the command printed for attaching by hand when
+// the exec fails, with -N when tmuxBin supports it (#3634).
+func dashboardHostAttachHint(tmuxBin, name string) string {
+	args := tmux.AttachArgsForBinary(tmuxBin, "-L", dashboardHostSocket, "attach", "-t", name)
+	return "tmux " + strings.Join(args, " ")
 }
 
 // isDashboardHostChild reports whether this process is the hosted
@@ -228,8 +253,9 @@ func hostDashboardOrContinue(profile string, args []string, c hostConditions) {
 	if !shouldHostDashboard(c) {
 		return
 	}
-	tmuxBin, err := exec.LookPath("tmux")
-	if err != nil {
+	// Resolved once: the same executable is probed for -N and launched.
+	tmuxBin := dashboardHostTmux()
+	if tmuxBin == "" {
 		return
 	}
 	name := dashboardHostSessionName(resolvedProfileName(profile))

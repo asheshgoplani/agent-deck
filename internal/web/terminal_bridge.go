@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -321,22 +320,29 @@ func tmuxCommand(socketName string, args ...string) *exec.Cmd {
 // already pins TERM=xterm-256color in tmuxAttachCommand below.
 func tmuxCommandContext(ctx context.Context, socketName string, args ...string) *exec.Cmd {
 	socketPath, hasSocket := tmuxSocketFromEnv()
+	trimmed := strings.TrimSpace(socketName)
+	// The tmux this command runs: the socket's own binary ([tmux.binaries]:
+	// a tmux client only talks to a server of its own version), else "tmux"
+	// from PATH. Resolved once, so the -N gate below probes the very
+	// executable that is launched.
+	bin := "tmux"
+	switch {
+	case trimmed != "":
+		bin = tmux.BinaryFor(trimmed)
+	case hasSocket:
+		bin = tmux.BinaryForSocketPath(socketPath)
+	}
+	exe := tmux.ResolveExecutable(bin)
 	// An attach carries tmux's -N (3.2+) so a refused connection to a busy
 	// server fails the attach instead of unlinking the live socket and
-	// starting an empty server over it (#3634). The version is that of the
-	// binary this command runs: the socket's own, else the host's.
-	versionSocket := strings.TrimSpace(socketName)
-	if versionSocket == "" && hasSocket {
-		versionSocket = filepath.Base(socketPath)
-	}
-	utf8Args := tmuxutf8.Prepend(tmux.AttachArgs(versionSocket, args...))
+	// starting an empty server over it (#3634).
+	utf8Args := tmuxutf8.Prepend(tmux.AttachArgsForBinary(exe, args...))
 	// Explicit per-session socket name wins — this is the v1.7.50 path.
-	if trimmed := strings.TrimSpace(socketName); trimmed != "" {
+	if trimmed != "" {
 		finalArgs := append([]string{tmuxutf8.Flag, "-L", trimmed}, utf8Args[1:]...)
-		// The socket's own binary ([tmux.binaries]): a tmux client only
-		// talks to a server of its own version.
 		// #nosec G204 G702 -- "tmux" or the user's configured [tmux.binaries] path; args are an argv slice, never a shell
-		cmd := exec.CommandContext(ctx, tmux.BinaryFor(trimmed), finalArgs...)
+		cmd := exec.CommandContext(ctx, exe, finalArgs...)
+		cmd.Args[0] = bin // argv[0] stays the name; cmd.Path is the resolved exe
 		// Unset TMUX so tmux-in-tmux guards don't trip: we are explicitly
 		// directing this to a different server than the one we're in.
 		cmd.Env = environWithoutTMUX(os.Environ())
@@ -348,12 +354,9 @@ func tmuxCommandContext(ctx context.Context, socketName string, args ...string) 
 		finalArgs = append([]string{tmuxutf8.Flag, "-S", socketPath}, utf8Args[1:]...)
 	}
 
-	bin := "tmux"
-	if hasSocket {
-		bin = tmux.BinaryForSocketPath(socketPath)
-	}
 	// #nosec G702 -- "tmux" or the user's configured [tmux.binaries] path; args are an argv slice, never a shell
-	cmd := exec.CommandContext(ctx, bin, finalArgs...)
+	cmd := exec.CommandContext(ctx, exe, finalArgs...)
+	cmd.Args[0] = bin
 	if hasSocket {
 		cmd.Env = environWithoutTMUX(os.Environ())
 	}
