@@ -87,7 +87,7 @@ var rowToolDataDecodes, rowToolDataFallbacks atomic.Int64
 func instanceDataFromRow(r *statedb.InstanceRow) *InstanceData {
 	d := &InstanceData{
 		ID:                  r.ID,
-		Title:               termtext.Clean(r.Title),
+		Title:               termtext.CleanField(r.Title), // whole sequences, no "[2J" left (#3639)
 		ProjectPath:         r.ProjectPath,
 		GroupPath:           r.GroupPath,
 		Order:               r.Order,

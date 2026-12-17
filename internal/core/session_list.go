@@ -283,7 +283,7 @@ func liveSessionRows(ctx context.Context, profile string, instances, all []*sess
 		row.Favorite = inst.Favorite
 		row.Archived = inst.IsArchived()
 		row.ArchivedAt = inst.ArchivedAtThreadSafe()
-		row.SupersededBy = inst.SupersededBy
+		row.SupersededBy = inst.SupersededByThreadSafe()
 		row.Supersedes = inst.Supersedes
 		lastActivity := inst.DisplayLastActivityTime()
 		row.LastActivityAt = lastActivity.Format(time.RFC3339Nano)

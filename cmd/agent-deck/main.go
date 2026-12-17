@@ -3749,7 +3749,7 @@ func buildListJSONRowsWithVoice(profileName string, instances, all []*session.In
 			Favorite:          inst.Favorite,
 			Archived:          inst.IsArchived(),
 			ArchivedAt:        inst.ArchivedAtThreadSafe(),
-			SupersededBy:      inst.SupersededBy,
+			SupersededBy:      inst.SupersededByThreadSafe(),
 			Supersedes:        inst.Supersedes,
 			CodexSessionID:    inst.CodexSessionID,
 			ClaudeSessionID:   inst.ClaudeSessionID,

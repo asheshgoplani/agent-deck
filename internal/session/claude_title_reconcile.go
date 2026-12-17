@@ -232,7 +232,7 @@ func (i *Instance) ResolveTitleFromClaude(sessionID string) (string, bool) {
 	name, cwd := ClaudeSessionNameAndCwd(sessionID)
 	// Titles are stored cleaned; compare the cleaned name, or a name with a
 	// control character would differ forever and be rewritten on every hook.
-	name = termtext.Clean(name)
+	name = termtext.CleanField(name)
 	if name == "" || name == i.Title {
 		return "", false
 	}

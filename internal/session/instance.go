@@ -830,7 +830,8 @@ type Instance struct {
 	// UpdateStatus() acquires the write lock internally.
 	mu sync.RWMutex
 
-	// archiveMu guards ArchivedAt alone (IsArchived, SetArchivedAtThreadSafe).
+	// archiveMu guards ArchivedAt (IsArchived, SetArchivedAtThreadSafe) and
+	// SupersededBy (SupersededByThreadSafe), which the switch sets together.
 	// It is not mu: UpdateStatus holds mu across tool detection and metadata
 	// I/O, and the TUI checks the archive state of every row it renders.
 	archiveMu sync.RWMutex
@@ -1335,7 +1336,9 @@ func (inst *Instance) GetTitleThreadSafe() string {
 // reapplication) must go through this rather than assigning Title directly,
 // or GetTitleThreadSafe's read lock buys nothing.
 func (inst *Instance) SetTitleThreadSafe(t string) {
-	t = termtext.Clean(t)
+	// CleanField, not Clean: a whole escape sequence goes, so no printable
+	// fragment like "[2J" is left in the row or a fork's origin line (#3639).
+	t = termtext.CleanField(t)
 	inst.mu.Lock()
 	inst.Title = t
 	inst.mu.Unlock()
@@ -1478,7 +1481,7 @@ func (inst *Instance) ClearParent() {
 
 // NewInstance creates a new session instance
 func NewInstance(title, projectPath string) *Instance {
-	title = termtext.Clean(title) // see NewInstanceWithTool
+	title = termtext.CleanField(title) // see NewInstanceWithTool
 	id := GenerateID()
 	// Seed the tmux socket from the installation-wide config. Callers that
 	// want to override (the `--tmux-socket` CLI flag) set
@@ -1610,7 +1613,8 @@ func NewInstanceWithGroup(title, projectPath, groupPath string) *Instance {
 func NewInstanceWithTool(title, projectPath, tool string) *Instance {
 	// The title is printed by `list` and rendered in the TUI and the tmux
 	// status line; a control character in it could drive the terminal.
-	title = termtext.Clean(title)
+	// CleanField drops whole sequences, not just their control bytes.
+	title = termtext.CleanField(title)
 	id := GenerateID()
 	socket := GetTmuxSettings().GetSocketName()
 	tmuxSess := tmux.NewSession(title, projectPath)

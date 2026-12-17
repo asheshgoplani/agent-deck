@@ -9,6 +9,7 @@ import (
 // carries an escape sequence (stored by an older `openclaw sync`, or typed into
 // a web request) must come back from storage and from the constructor without
 // control or bidi characters, so it cannot drive the terminal on every open.
+// Whole sequences go (#3639): no "]52;..." body is left printable.
 const hostileTitle = "agent\x1b]52;c;aGk=\x07\r\n‮evil"
 
 func TestStorageLoad_CleansControlCharactersInTitle(t *testing.T) {
@@ -32,7 +33,7 @@ func TestStorageLoad_CleansControlCharactersInTitle(t *testing.T) {
 	if len(loaded) != 1 || len(lite) != 1 {
 		t.Fatalf("loaded %d / lite %d instances, want 1", len(loaded), len(lite))
 	}
-	const want = "agent]52;c;aGk=evil"
+	const want = "agentevil"
 	if loaded[0].Title != want {
 		t.Errorf("LoadWithGroups title = %q, want %q", loaded[0].Title, want)
 	}
@@ -43,7 +44,7 @@ func TestStorageLoad_CleansControlCharactersInTitle(t *testing.T) {
 
 func TestNewInstanceWithTool_CleansControlCharactersInTitle(t *testing.T) {
 	inst := NewInstanceWithTool(hostileTitle, t.TempDir(), "shell")
-	if want := "agent]52;c;aGk=evil"; inst.Title != want {
+	if want := "agentevil"; inst.Title != want {
 		t.Fatalf("title = %q, want %q", inst.Title, want)
 	}
 }
@@ -53,7 +54,7 @@ func TestNewInstanceWithTool_CleansControlCharactersInTitle(t *testing.T) {
 func TestSetTitleThreadSafe_CleansControlCharacters(t *testing.T) {
 	inst := &Instance{Title: "old"}
 	inst.SetTitleThreadSafe(hostileTitle)
-	if want := "agent]52;c;aGk=evil"; inst.Title != want {
+	if want := "agentevil"; inst.Title != want {
 		t.Fatalf("title = %q, want %q", inst.Title, want)
 	}
 }

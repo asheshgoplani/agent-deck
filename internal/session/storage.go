@@ -1401,7 +1401,9 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		}
 		applyDevinSessionID(m, devinSID)
 		applyDevinDetectedAt(m, devinDetectedAt)
-		applyCrossHarnessLineage(m, inst.SupersededBy, inst.Supersedes)
+		// The TUI saves the live pointers the switch worker updates, so read
+		// the successor under its lock (#3639).
+		applyCrossHarnessLineage(m, inst.SupersededByThreadSafe(), inst.Supersedes)
 		return true
 	})
 
@@ -1659,7 +1661,7 @@ func (s *Storage) LoadRecentSessions() ([]*statedb.RecentSessionRow, error) {
 
 	rows, err := s.db.LoadRecentSessions()
 	for _, r := range rows {
-		r.Title = termtext.Clean(r.Title) // rendered in the TUI's recent list
+		r.Title = termtext.CleanField(r.Title) // rendered in the TUI's recent list
 	}
 	return rows, err
 }
@@ -1825,7 +1827,7 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 		inst := &Instance{
 			storageProfile:               s.profile,
 			ID:                           instData.ID,
-			Title:                        termtext.Clean(instData.Title),
+			Title:                        termtext.CleanField(instData.Title),
 			ProjectPath:                  projectPath,
 			GroupPath:                    groupPath,
 			Order:                        instData.Order,
