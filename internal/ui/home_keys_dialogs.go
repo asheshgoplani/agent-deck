@@ -444,8 +444,17 @@ func persistClaudeDialogDefaults(opts *session.ClaudeOptions, args []string) {
 	_ = session.SaveUserConfig(cfg)
 }
 
-// handleConfirmDialogKey handles keys when confirmation dialog is visible
+// handleConfirmDialogKey handles keys when confirmation dialog is visible and
+// presents any deferred move prompt once the dialog closes.
 func (h *Home) handleConfirmDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	model, cmd := h.handleConfirmDialogKeyInner(msg)
+	if !h.confirmDialog.IsVisible() && !h.isQuitting {
+		h.flushDeferredMovePrompts()
+	}
+	return model, cmd
+}
+
+func (h *Home) handleConfirmDialogKeyInner(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Let the dialog handle arrow/tab navigation first.
 	h.confirmDialog.Update(msg)
 
@@ -570,7 +579,11 @@ func (h *Home) handleConfirmDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // same-harness account switch returns to the Edit Session dialog, which is
 // still open underneath, with focus on the account row and nothing written.
 func (h *Home) dismissConfirmDialog() {
-	switchDeclined := h.confirmDialog.GetConfirmType() == ConfirmSwitchAccount
+	confirmType := h.confirmDialog.GetConfirmType()
+	switchDeclined := confirmType == ConfirmSwitchAccount
+	if confirmType == ConfirmMoveSessionBusy {
+		h.pendingSessionMove = nil
+	}
 	h.confirmDialog.Hide()
 	if switchDeclined && h.editSessionDialog.IsVisible() {
 		h.editSessionDialog.FocusField(session.FieldAccount)
@@ -744,6 +757,14 @@ func (h *Home) confirmAction() tea.Cmd {
 			h.confirmDialog.Hide()
 			return h.removeSession(inst)
 		}
+	case ConfirmMoveSessionBusy:
+		intent := h.pendingSessionMove
+		h.pendingSessionMove = nil
+		h.confirmDialog.Hide()
+		if intent == nil {
+			return nil
+		}
+		return h.moveSessionCmd(*intent, true)
 	case ConfirmRemoveRemoteSession:
 		sessionID := h.confirmDialog.GetTargetID()
 		remoteName := h.confirmDialog.GetRemoteName()
@@ -1730,9 +1751,70 @@ func (h *Home) handleGroupDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.saveInstances()
 			}
 		case GroupDialogMove:
-			targetGroupPath := h.groupDialog.GetSelectedGroup()
-			if targetGroupPath != "" && h.cursor < len(h.flatItems) {
-				item := h.flatItems[h.cursor]
+			target := h.groupDialog.GetSelectedMoveTarget()
+			var item session.Item
+			haveItem := false
+			if source := h.groupDialog.GetMoveSource(); source != nil {
+				if source.IsRemote {
+					rs := h.findMoveSourceRemote(source.RemoteName, source.RemoteSessionID)
+					if rs == nil {
+						h.groupDialog.Hide()
+						h.setError(fmt.Errorf("session %q no longer exists on remote %q", source.Title, source.RemoteName))
+						return h, nil
+					}
+					item = session.Item{
+						Type:          session.ItemTypeRemoteSession,
+						RemoteName:    source.RemoteName,
+						RemoteSession: rs,
+					}
+				} else {
+					inst := h.findMoveSourceInstance(source.LocalSessionID)
+					if inst == nil {
+						h.groupDialog.Hide()
+						h.setError(fmt.Errorf("session %q no longer exists", source.Title))
+						return h, nil
+					}
+					item = session.Item{Type: session.ItemTypeSession, Session: inst}
+				}
+				haveItem = true
+			} else if h.cursor < len(h.flatItems) {
+				item = h.flatItems[h.cursor]
+				haveItem = true
+			}
+			if !haveItem {
+				break
+			}
+			switch target.Kind {
+			case MoveTargetRemote, MoveTargetLocal:
+				h.groupDialog.Hide()
+				if item.IsCreatingPlaceholder() {
+					h.setError(errSessionStillCreating)
+					return h, nil
+				}
+				var intent sessionMoveIntent
+				if target.Kind == MoveTargetRemote && item.Type == session.ItemTypeSession && item.Session != nil {
+					intent = sessionMoveIntent{
+						direction:      moveSessionToRemote,
+						remoteName:     target.RemoteName,
+						localSessionID: item.Session.ID,
+						title:          item.Session.Title,
+					}
+				} else if target.Kind == MoveTargetLocal && item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil && item.RemoteName != "" {
+					intent = sessionMoveIntent{
+						direction:       moveSessionFromRemote,
+						remoteName:      item.RemoteName,
+						remoteSessionID: item.RemoteSession.ID,
+						title:           item.RemoteSession.Title,
+					}
+				} else {
+					h.setError(fmt.Errorf("selected session cannot be moved that way"))
+					return h, nil
+				}
+				telCmd = telemetryFeatureFromTUI("move_group", false)
+				return h, tea.Batch(h.probeSessionMove(intent), telCmd)
+			}
+			targetGroupPath := target.GroupPath
+			if targetGroupPath != "" {
 				// A creating-session placeholder (Type == ItemTypeSession,
 				// Session == nil) must not reach MoveSessionToGroup or the
 				// item.Session.ID deref below — both panic (#1540).

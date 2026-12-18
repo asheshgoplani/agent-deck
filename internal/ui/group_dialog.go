@@ -19,6 +19,36 @@ const (
 	GroupDialogRenameSession
 )
 
+// MoveTargetKind distinguishes a same-host group move from a cross-host move
+// offered in the same Shift+M menu.
+type MoveTargetKind int
+
+const (
+	MoveTargetGroup MoveTargetKind = iota
+	MoveTargetRemote
+	MoveTargetLocal
+)
+
+// MoveTarget is one non-group destination in the Shift+M move menu: moving a
+// local session to a named remote, or a remote session to this machine.
+type MoveTarget struct {
+	Kind       MoveTargetKind
+	Label      string
+	GroupPath  string
+	RemoteName string
+}
+
+// MoveSource captures the row that opened the Shift+M move dialog. The dialog
+// resolves this identity rather than the live cursor, which can move while the
+// modal is open.
+type MoveSource struct {
+	IsRemote        bool
+	LocalSessionID  string
+	RemoteName      string
+	RemoteSessionID string
+	Title           string
+}
+
 // GroupDialog handles group creation, renaming, and moving sessions
 type GroupDialog struct {
 	visible       bool
@@ -28,12 +58,14 @@ type GroupDialog struct {
 	focusIndex    int             // 0 = nameInput, 1 = pathInput (Create mode only)
 	width         int
 	height        int
-	groupPath     string   // Current group being edited (for rename) or parent path (for create subgroup)
-	parentName    string   // Display name of parent group (for subgroup creation)
-	groupPaths    []string // Available target group paths (for move)
-	selected      int      // Selected group index (for move)
-	sessionID     string   // Session ID being renamed (for rename session)
-	validationErr string   // Inline validation error displayed inside the dialog
+	groupPath     string       // Current group being edited (for rename) or parent path (for create subgroup)
+	parentName    string       // Display name of parent group (for subgroup creation)
+	groupPaths    []string     // Available target group paths (for move)
+	moveExtras    []MoveTarget // Cross-host move destinations offered after the local group paths
+	moveSource    *MoveSource  // Source session captured when the move menu opened
+	selected      int          // Selected entry index across groupPaths + moveExtras (for move)
+	sessionID     string       // Session ID being renamed (for rename session)
+	validationErr string       // Inline validation error displayed inside the dialog
 
 	// Tab toggle between Root and Subgroup modes (Issue #111)
 	contextParentPath string // Original cursor context parent path (for toggling back)
@@ -85,6 +117,9 @@ func (g *GroupDialog) preferredWidth() int {
 	case GroupDialogMove:
 		for _, p := range g.groupPaths {
 			widest = max(widest, cellWidth(p)+groupDialogItemPadding)
+		}
+		for _, target := range g.moveExtras {
+			widest = max(widest, cellWidth(target.Label)+groupDialogItemPadding)
 		}
 	case GroupDialogCreate:
 		if g.parentName != "" {
@@ -282,12 +317,66 @@ func (g *GroupDialog) ShowRename(currentPath, currentName string) {
 
 // ShowMove shows the dialog for moving a session to a group path.
 func (g *GroupDialog) ShowMove(groupPaths []string) {
+	g.ShowMoveWithTargets(groupPaths, nil)
+}
+
+// ShowMoveWithTargets opens the move menu with same-host group paths followed
+// by cross-host destinations (remote hosts for a local session, or "this
+// machine" for a remote session).
+func (g *GroupDialog) ShowMoveWithTargets(groupPaths []string, extras []MoveTarget) {
+	g.ShowMoveWithTargetsForSource(groupPaths, extras, nil)
+}
+
+// ShowMoveWithTargetsForSource opens the move menu with a captured source row.
+func (g *GroupDialog) ShowMoveWithTargetsForSource(groupPaths []string, extras []MoveTarget, source *MoveSource) {
 	g.visible = true
 	g.mode = GroupDialogMove
 	g.remoteName = "" // not a create; reset any stale remote create context
 	g.validationErr = ""
 	g.groupPaths = groupPaths
+	g.moveExtras = append([]MoveTarget(nil), extras...)
+	g.moveSource = nil
+	if source != nil {
+		cp := *source
+		g.moveSource = &cp
+	}
 	g.selected = 0
+}
+
+// GetMoveSource returns the session captured when the move menu opened, if any.
+func (g *GroupDialog) GetMoveSource() *MoveSource {
+	if g.moveSource == nil {
+		return nil
+	}
+	cp := *g.moveSource
+	return &cp
+}
+
+func (g *GroupDialog) moveTargetCount() int {
+	return len(g.groupPaths) + len(g.moveExtras)
+}
+
+func (g *GroupDialog) moveTargetAt(index int) MoveTarget {
+	if index < 0 {
+		return MoveTarget{}
+	}
+	if index < len(g.groupPaths) {
+		return MoveTarget{Kind: MoveTargetGroup, Label: g.groupPaths[index], GroupPath: ""}
+	}
+	extra := index - len(g.groupPaths)
+	if extra >= 0 && extra < len(g.moveExtras) {
+		return g.moveExtras[extra]
+	}
+	return MoveTarget{}
+}
+
+// GetSelectedMoveTarget returns the highlighted entry of the move menu.
+func (g *GroupDialog) GetSelectedMoveTarget() MoveTarget {
+	target := g.moveTargetAt(g.selected)
+	if target.Kind == MoveTargetGroup && g.selected >= 0 && g.selected < len(g.groupPaths) {
+		target.GroupPath = g.groupPaths[g.selected]
+	}
+	return target
 }
 
 // ShowRenameSession shows the dialog for renaming a session
@@ -549,7 +638,7 @@ func (g *GroupDialog) Update(msg tea.KeyMsg) (*GroupDialog, tea.Cmd) {
 				g.selected--
 			}
 		case "down", "j":
-			if g.selected < len(g.groupPaths)-1 {
+			if g.selected < g.moveTargetCount()-1 {
 				g.selected++
 			}
 		}
@@ -705,24 +794,34 @@ func (g *GroupDialog) View() string {
 		content = g.nameInput.View()
 	case GroupDialogMove:
 		title = "Move to Group"
+		if len(g.moveExtras) > 0 {
+			title = "Move Session"
+		}
 		// A path wider than the box keeps its end (the target group) on
 		// one row instead of wrapping; the selection still uses the full path.
 		pathWidth := max(titleWidth-groupDialogItemPadding, 1)
 		var items []string
-		for i, groupPath := range g.groupPaths {
-			groupPath = truncateDisplayLeft(groupPath, pathWidth, "…")
+		for i := 0; i < g.moveTargetCount(); i++ {
+			target := g.moveTargetAt(i)
+			label := target.Label
+			if target.Kind == MoveTargetGroup {
+				label = truncateDisplayLeft(label, pathWidth, "…")
+			} else {
+				label = truncateDisplay(label, pathWidth, "…")
+			}
 			if i == g.selected {
 				items = append(items, lipgloss.NewStyle().
 					Foreground(ColorBg).
 					Background(ColorAccent).
 					Bold(true).
 					Padding(0, 1).
-					Render(groupPath))
+					Render(label))
 			} else {
-				items = append(items, lipgloss.NewStyle().
-					Foreground(ColorText).
-					Padding(0, 1).
-					Render(groupPath))
+				style := lipgloss.NewStyle().Foreground(ColorText)
+				if target.Kind != MoveTargetGroup {
+					style = style.Foreground(ColorCyan)
+				}
+				items = append(items, style.Padding(0, 1).Render(label))
 			}
 		}
 		content = strings.Join(items, "\n")

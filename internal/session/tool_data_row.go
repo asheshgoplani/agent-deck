@@ -32,6 +32,7 @@ import (
 type rowToolData struct {
 	statedb.ToolDataBlob
 
+	TransferID                string                  `json:"transfer_id"`
 	OpenCodeSessionLocation   openCodeSessionLocation `json:"opencode_session_location"`
 	IdleTimeoutSecs           int64                   `json:"idle_timeout_secs"`
 	Favorite                  bool                    `json:"favorite"`
@@ -164,6 +165,7 @@ func applyRowToolData(d *InstanceData, r *statedb.InstanceRow) {
 		d.PiSocketExported, d.LaunchedTool = v.PiSocketExported, v.LaunchedTool
 	}
 	d.IdentityInjectionDisabled = v.IdentityInjectionDisabled
+	d.TransferID = v.TransferID
 	d.ConductorName = v.ConductorName
 	d.ReportsTo = strings.TrimSpace(v.ReportsTo)
 	d.ContextLevel = v.ContextLevel
@@ -264,6 +266,7 @@ func applyRowToolDataSlow(d *InstanceData, r *statedb.InstanceRow) {
 	d.PiSocketExported = rowPiSocketExported(r)
 	d.LaunchedTool = rowLaunchedTool(r)
 	d.IdentityInjectionDisabled = ReadIdentityInjectionDisabledFromToolData(r.ToolData)
+	d.TransferID = ReadTransferIDFromToolData(r.ToolData)
 	d.ConductorName = ReadConductorNameFromToolData(r.ToolData)
 	d.ReportsTo = ReadReportsToFromToolData(r.ToolData)
 	d.ContextLevel = ReadContextLevelFromToolData(r.ToolData)

@@ -106,6 +106,7 @@ type StorageData struct {
 // InstanceData represents the serializable session data
 type InstanceData struct {
 	ID                 string `json:"id"`
+	TransferID         string `json:"transfer_id,omitempty"` // idempotency key for a cross-host move
 	Title              string `json:"title"`
 	ProjectPath        string `json:"project_path"`
 	GroupPath          string `json:"group_path"`
@@ -993,6 +994,10 @@ var ErrInsertNotPersistent = errors.New("insert not persistent: row dropped by c
 // InsertSessionAndVerify inserts one new snapshot and verifies its presence.
 // The insert and optional groups commit together. Missing rows are reported to
 // the caller; retrying an UPSERT here would undo another writer's deletion.
+var insertSessionVerifyExists = func(s *Storage, id string) (bool, error) {
+	return s.InstanceExists(id)
+}
+
 func (s *Storage) InsertSessionAndVerify(newInstance *Instance, groupTree *GroupTree) error {
 	if newInstance == nil {
 		return fmt.Errorf("nil instance")
@@ -1006,7 +1011,7 @@ func (s *Storage) InsertSessionAndVerify(newInstance *Instance, groupTree *Group
 	// committed liveness observation instead of aborting. The instance the
 	// launch goes on to report must describe that merged row.
 	adoptCommittedLiveness(newInstance, rows[0])
-	exists, err := s.InstanceExists(newInstance.ID)
+	exists, err := insertSessionVerifyExists(s, newInstance.ID)
 	if err != nil {
 		return fmt.Errorf("verify insert of %s: %w", newInstance.ID, err)
 	}
@@ -1397,6 +1402,7 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		}
 		applyDevinSessionID(m, devinSID)
 		applyDevinDetectedAt(m, devinDetectedAt)
+		applyToolDataString(m, "transfer_id", inst.TransferID)
 		applyCrossHarnessLineage(m, inst.SupersededBy, inst.Supersedes)
 		return true
 	})
@@ -1821,6 +1827,7 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 		inst := &Instance{
 			storageProfile:               s.profile,
 			ID:                           instData.ID,
+			TransferID:                   instData.TransferID,
 			Title:                        termtext.Clean(instData.Title),
 			ProjectPath:                  projectPath,
 			GroupPath:                    groupPath,

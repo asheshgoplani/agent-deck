@@ -379,6 +379,13 @@ func (r *SSHRunner) run(ctx context.Context, args ...string) ([]byte, error) {
 // stdin, when non-nil, is fed to every attempt from the start, so a retried
 // read sees the same input as the refused one.
 func (r *SSHRunner) runExec(ctx context.Context, remoteCmd string, stdin []byte, readOnly bool) ([]byte, error) {
+	return r.runExecLimit(ctx, remoteCmd, stdin, readOnly, 0)
+}
+
+// runExecLimit is runExec with an optional stdout byte cap. A non-positive
+// limit keeps the historical unbounded behavior. When output exceeds the cap,
+// the local buffer stops growing and the SSH process is canceled.
+func (r *SSHRunner) runExecLimit(ctx context.Context, remoteCmd string, stdin []byte, readOnly bool, outputLimit int64) ([]byte, error) {
 	var stdout, stderr []byte
 	var err error
 	retried := false
@@ -394,7 +401,7 @@ func (r *SSHRunner) runExec(ctx context.Context, remoteCmd string, stdin []byte,
 		finished := make(chan result, 1)
 		refused := make(chan struct{}, 1)
 		go func() {
-			out, detail, runErr := r.execSSH(sharedCtx, r.sshBaseArgs(remoteCmd), stdin, refused)
+			out, detail, runErr := r.execSSH(sharedCtx, r.sshBaseArgs(remoteCmd), stdin, refused, outputLimit)
 			finished <- result{out, detail, runErr}
 		}()
 	attempt:
@@ -424,7 +431,7 @@ func (r *SSHRunner) runExec(ctx context.Context, remoteCmd string, stdin []byte,
 			dedicatedCtx, dedicatedCancel := context.WithCancel(ctx)
 			dedicated := make(chan result, 1)
 			go func() {
-				out, detail, runErr := r.execSSH(dedicatedCtx, r.dedicatedSSHArgs(remoteCmd), stdin, nil)
+				out, detail, runErr := r.execSSH(dedicatedCtx, r.dedicatedSSHArgs(remoteCmd), stdin, nil, outputLimit)
 				dedicated <- result{out, detail, runErr}
 			}()
 			var retry result
@@ -464,10 +471,10 @@ func (r *SSHRunner) runExec(ctx context.Context, remoteCmd string, stdin []byte,
 		}
 		cancel()
 	} else {
-		stdout, stderr, err = r.execSSH(ctx, r.sshBaseArgs(remoteCmd), stdin, nil)
+		stdout, stderr, err = r.execSSH(ctx, r.sshBaseArgs(remoteCmd), stdin, nil, outputLimit)
 	}
 	if !retried && err != nil && ctx.Err() == nil && readOnly && isSSHChannelExhaustion(string(stderr)) {
-		out, retryStderr, retryErr := r.execSSH(ctx, r.dedicatedSSHArgs(remoteCmd), stdin, nil)
+		out, retryStderr, retryErr := r.execSSH(ctx, r.dedicatedSSHArgs(remoteCmd), stdin, nil, outputLimit)
 		if retryErr == nil {
 			r.logSSHStderr(ctx, retryStderr, false)
 			r.setLastStderr(retryStderr)
@@ -510,7 +517,62 @@ func muxFallbackGrace(ctx context.Context) time.Duration {
 }
 
 // execSSH runs one ssh invocation and returns stdout, stderr and the exit error.
-func (r *SSHRunner) execSSH(ctx context.Context, args []string, stdin []byte, refused chan<- struct{}) ([]byte, []byte, error) {
+var errRemoteOutputTooLarge = errors.New("remote output exceeds size limit")
+
+// limitedBuffer keeps at most limit bytes of command stdout. Once the limit is
+// crossed it cancels the SSH command and discards the remainder so a hostile
+// or broken remote cannot exhaust local memory. A limit <= 0 is unbounded.
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	limit    int64
+	exceeded bool
+	cancel   context.CancelFunc
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.limit > 0 {
+		remaining := b.limit - int64(b.buf.Len())
+		if int64(len(p)) > remaining {
+			if remaining > 0 {
+				_, _ = b.buf.Write(p[:remaining])
+			}
+			b.exceeded = true
+			if b.cancel != nil {
+				b.cancel()
+			}
+			return len(p), nil
+		}
+	}
+	return b.buf.Write(p)
+}
+
+func (b *limitedBuffer) Bytes() []byte { return b.buf.Bytes() }
+
+func (r *SSHRunner) execSSH(ctx context.Context, args []string, stdin []byte, refused chan<- struct{}, outputLimit int64) ([]byte, []byte, error) {
+	if outputLimit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		var stdout limitedBuffer
+		stdout.limit = outputLimit
+		stdout.cancel = cancel
+		cmd := newSSHCommand(ctx, args...)
+		if stdin != nil {
+			cmd.Stdin = bytes.NewReader(stdin)
+		}
+		stderrLimit := int64(64 << 10)
+		if outputLimit < stderrLimit {
+			stderrLimit = outputLimit
+		}
+		stderr := &sshStderrCapture{refused: refused, limit: stderrLimit, cancel: cancel}
+		cmd.Stdout = &stdout
+		cmd.Stderr = stderr
+		err := runSSHCommand(cmd)
+		if stdout.exceeded || stderr.exceeded {
+			return stdout.Bytes(), stderr.buf.Bytes(), fmt.Errorf("%w: limit %d bytes", errRemoteOutputTooLarge, outputLimit)
+		}
+		return stdout.Bytes(), stderr.buf.Bytes(), err
+	}
 	cmd := newSSHCommand(ctx, args...)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
@@ -524,18 +586,38 @@ func (r *SSHRunner) execSSH(ctx context.Context, args []string, stdin []byte, re
 }
 
 type sshStderrCapture struct {
-	buf     bytes.Buffer
-	refused chan<- struct{}
-	emitted bool
+	buf      bytes.Buffer
+	limit    int64 // <= 0 means unbounded
+	exceeded bool
+	cancel   context.CancelFunc
+	refused  chan<- struct{}
+	emitted  bool
 }
 
 func (s *sshStderrCapture) Write(p []byte) (int, error) {
-	n, err := s.buf.Write(p)
+	if s.limit > 0 {
+		remaining := s.limit - int64(s.buf.Len())
+		if remaining > 0 {
+			take := p
+			if int64(len(take)) > remaining {
+				take = take[:remaining]
+			}
+			_, _ = s.buf.Write(take)
+		}
+		if remaining <= 0 || int64(len(p)) > remaining {
+			s.exceeded = true
+			if s.cancel != nil {
+				s.cancel()
+			}
+		}
+	} else if n, err := s.buf.Write(p); err != nil {
+		return n, err
+	}
 	if !s.emitted && s.refused != nil && isSSHChannelExhaustion(s.buf.String()) {
 		s.emitted = true
 		s.refused <- struct{}{}
 	}
-	return n, err
+	return len(p), nil
 }
 
 // logSSHStderr records an ssh run's stderr at debug (success) or warn (failure).
@@ -2051,26 +2133,69 @@ func (r *SSHRunner) runWithStdin(ctx context.Context, stdin []byte, args ...stri
 // runWithStdinFor is runWithStdin under its own deadline (an image upload
 // gets longer than the command timeout); 0 means the 30 s default.
 func (r *SSHRunner) runWithStdinFor(ctx context.Context, timeout time.Duration, stdin []byte, args ...string) ([]byte, error) {
+	return r.runWithStdinForLimit(ctx, timeout, stdin, 0, args...)
+}
+
+// runBoundedNoStdin is a read-only bounded remote command without stdin.
+// Test runners that stub Run (runFn) keep receiving those calls; production
+// uses the bounded one-shot exec path.
+func (r *SSHRunner) runBoundedNoStdin(ctx context.Context, timeout time.Duration, outputLimit int64, args ...string) ([]byte, error) {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
 	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if r.runStdinFn != nil {
-		return r.runStdinFn(timeoutCtx, stdin, args...)
+	limitOutput := func(out []byte, err error) ([]byte, error) {
+		if err == nil && outputLimit > 0 && int64(len(out)) > outputLimit {
+			return nil, fmt.Errorf("%w: limit %d bytes", errRemoteOutputTooLarge, outputLimit)
+		}
+		return out, err
 	}
 	if r.runFn != nil {
-		return r.runFn(timeoutCtx, args...)
+		return limitOutput(r.runFn(timeoutCtx, args...))
 	}
-	remoteCmd := r.buildRemoteCommand(args...)
-	if r.remoteExecFn != nil {
-		return r.remoteExecFn(timeoutCtx, remoteCmd, stdin)
+	if r.runStdinFn != nil {
+		return limitOutput(r.runStdinFn(timeoutCtx, nil, args...))
 	}
 	if err := ValidateSSHHost(r.Host); err != nil {
 		return nil, err
 	}
 	_ = sshcontrol.Dir()
-	return r.runExec(timeoutCtx, remoteCmd, stdin, remoteVerbReadOnly(args))
+	remoteCmd := r.buildRemoteCommand(args...)
+	if remoteVerbReadOnly(args) {
+		remoteCmd = remoteCommandWithDeadline(timeoutCtx, remoteCmd)
+	}
+	return r.runExecLimit(timeoutCtx, remoteCmd, nil, remoteVerbReadOnly(args), outputLimit)
+}
+
+// runWithStdinForLimit is runWithStdinFor with a local stdout byte cap.
+func (r *SSHRunner) runWithStdinForLimit(ctx context.Context, timeout time.Duration, stdin []byte, outputLimit int64, args ...string) ([]byte, error) {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	limitOutput := func(out []byte, err error) ([]byte, error) {
+		if err == nil && outputLimit > 0 && int64(len(out)) > outputLimit {
+			return nil, fmt.Errorf("%w: limit %d bytes", errRemoteOutputTooLarge, outputLimit)
+		}
+		return out, err
+	}
+	if r.runStdinFn != nil {
+		return limitOutput(r.runStdinFn(timeoutCtx, stdin, args...))
+	}
+	if r.runFn != nil {
+		return limitOutput(r.runFn(timeoutCtx, args...))
+	}
+	remoteCmd := r.buildRemoteCommand(args...)
+	if r.remoteExecFn != nil {
+		return limitOutput(r.remoteExecFn(timeoutCtx, remoteCmd, stdin))
+	}
+	if err := ValidateSSHHost(r.Host); err != nil {
+		return nil, err
+	}
+	_ = sshcontrol.Dir()
+	return r.runExecLimit(timeoutCtx, remoteCmd, stdin, remoteVerbReadOnly(args), outputLimit)
 }
 
 // remoteVersionRe matches the first semver-looking token (with optional
@@ -2739,7 +2864,7 @@ func remoteVerbReadOnly(args []string) bool {
 	case "inbox":
 		return second == "export" || second == "writer-status"
 	case "session":
-		return second == "show" || second == "output" || second == "pane"
+		return second == "show" || second == "output" || second == "pane" || second == "transfer-info" || second == "transfer-preflight" || second == "transfer-status"
 	case "update":
 		// The timer status is a read; the timer install/heal is not, but
 		// it is idempotent (an active current timer is left alone), so a

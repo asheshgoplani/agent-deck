@@ -504,7 +504,7 @@ func TestRemoteVerbReadOnly(t *testing.T) {
 	readOnly := [][]string{
 		{"list", "--json"}, {"ls"}, {"accounts", "--json"}, {"group", "list", "--json"},
 		{"costs", "summary", "--json"}, {"mcp", "list", "--quiet"}, {"skill", "list"},
-		{"session", "output", "s1", "--json"}, {"session", "pane", "s1"}, {"session", "show", "s1"}, {"version"},
+		{"session", "output", "s1", "--json"}, {"session", "pane", "s1"}, {"session", "show", "s1"}, {"session", "transfer-info", "s1", "--json"}, {"version"},
 		{"inbox", "export", "--json"}, {"inbox", "writer-status", "--json"},
 	}
 	for _, args := range readOnly {
@@ -515,7 +515,7 @@ func TestRemoteVerbReadOnly(t *testing.T) {
 	mutating := [][]string{
 		nil, {"add", "/p"}, {"remove", "s1"}, {"session", "restart", "s1"}, {"session", "fork", "--json", "s1"},
 		{"session", "stop", "s1"}, {"group", "move", "g", "--position", "1"}, {"mcp", "attach", "s1", "x"}, {"costs"},
-		{"session", "archive", "s1"}, {"session", "unarchive", "s1"}, {"inbox", "clear"},
+		{"session", "archive", "s1"}, {"session", "unarchive", "s1"}, {"session", "transfer-export", "s1", "--json"}, {"session", "transfer-import", "--json"}, {"inbox", "clear"},
 	}
 	for _, args := range mutating {
 		if remoteVerbReadOnly(args) {

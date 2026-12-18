@@ -1826,6 +1826,51 @@ func (s *Session) primaryPaneFormat(ctx context.Context, format string) (string,
 	return strings.TrimSpace(first), nil
 }
 
+// PrimaryPaneCommand returns the primary pane's foreground command and dead
+// flag, queried directly on this session's own socket (never from the
+// default-socket pane cache). Callers that decide whether a foreground shell
+// command would be interrupted use this instead of cached instance status.
+func (s *Session) PrimaryPaneCommand() (command string, dead bool, err error) {
+	out, err := s.runBoundedOutput("list-panes", "-t", "="+s.primaryWindowTarget(), "-F", tmuxFmt("#{pane_current_command}", "#{pane_dead}"))
+	if err != nil {
+		return "", false, err
+	}
+	first, _, _ := strings.Cut(string(out), "\n")
+	parts := strings.SplitN(strings.TrimRight(first, "\r"), tmuxFieldSep, 2)
+	if len(parts) != 2 {
+		return "", false, fmt.Errorf("tmux list-panes returned an unexpected pane state")
+	}
+	return parts[0], parts[1] == "1", nil
+}
+
+// LivePaneCommands returns the foreground command of every live pane in the
+// session, across all windows, queried directly on this session's own socket.
+// Dead panes (remain-on-exit) are skipped. A caller checking whether stopping
+// the session would interrupt foreground work must inspect every live pane,
+// not just the primary pane.
+func (s *Session) LivePaneCommands() ([]string, error) {
+	out, err := s.runBoundedOutput("list-panes", "-s", "-t", exactSessionTarget(s.TmuxName()), "-F", tmuxFmt("#{pane_current_command}", "#{pane_dead}"))
+	if err != nil {
+		return nil, err
+	}
+	var commands []string
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.SplitN(line, tmuxFieldSep, 2)
+		if len(parts) != 2 {
+			return nil, fmt.Errorf("tmux list-panes returned an unexpected pane state")
+		}
+		if parts[1] == "1" {
+			continue
+		}
+		commands = append(commands, strings.TrimSpace(parts[0]))
+	}
+	return commands, nil
+}
+
 // AllPanesDead reports whether every pane of the session is dead
 // (#{pane_dead} = 1). With remain-on-exit on, tmux keeps a session whose
 // process has exited, so has-session (Exists) still succeeds although

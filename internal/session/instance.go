@@ -152,6 +152,9 @@ type Instance struct {
 	// reports_to, so the extras merge does not carry the old value forward.
 	reportsToCleared bool
 
+	// TransferID is the idempotency key recorded when this row arrived through
+	// a cross-host move. Empty for ordinary local sessions.
+	TransferID string `json:"-"`
 	// ConductorName is the stable conductor key ([conductors.<name>],
 	// meta.json), stamped by `conductor setup` and persisted in the tool_data
 	// extras zone. The title is display-only and may be decorated or renamed.
@@ -1713,6 +1716,9 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	}
 	defer release()
 	if spawnedSince(i.ID, beforeLock) {
+		if movedSince(i.ID, beforeLock) {
+			return errInstanceMovedOrRemoved
+		}
 		return nil
 	}
 	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
@@ -2171,6 +2177,9 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	}
 	defer release()
 	if spawnedSince(i.ID, beforeLock) {
+		if movedSince(i.ID, beforeLock) {
+			return errInstanceMovedOrRemoved
+		}
 		return nil
 	}
 	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {

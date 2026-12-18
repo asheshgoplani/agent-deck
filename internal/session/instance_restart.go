@@ -584,8 +584,13 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	// A one-shot environment request is explicit operator intent. If another
 	// spawn won while this call waited for the lock, restart that fresh process
 	// so the requested environment is not silently discarded.
-	if spawnedSince(i.ID, beforeLock) && len(env) == 0 {
-		return errRestartLostSpawn
+	if spawnedSince(i.ID, beforeLock) {
+		if movedSince(i.ID, beforeLock) {
+			return errInstanceMovedOrRemoved
+		}
+		if len(env) == 0 {
+			return errRestartLostSpawn
+		}
 	}
 	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
 		return err
