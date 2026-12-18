@@ -1,5 +1,3 @@
-//go:build darwin
-
 package terminal
 
 import (
@@ -7,7 +5,7 @@ import (
 	"testing"
 )
 
-// On darwin, buildITerm2AppleScript should embed the tmux attach command
+// buildITerm2AppleScript should embed the tmux attach command
 // inside an AppleScript that targets iTerm2's default profile. We verify the
 // script shape without actually invoking osascript.
 //
