@@ -512,15 +512,32 @@ func provJSONWalk(v any, key string, seeded map[string]bool) any {
 	return v
 }
 
-var provStoreN int
+var (
+	provStoreN int
+	// provStores holds one hostile store per tool for the running test:
+	// it is written once and loaded afresh for every frame.
+	provStores map[string]*session.Storage
+)
 
+// provBuildStore loads a deck from the hostile store for tool, writing that
+// store on first use.
 func provBuildStore(t *testing.T, tool string, status session.Status, seeded map[string]bool) *provDeck {
+	storage := provStores[tool]
+	if storage == nil {
+		storage = provWriteStore(t, tool, status, seeded)
+		provStores[tool] = storage
+	}
+	return provLoadStore(t, storage, status)
+}
+
+// provWriteStore saves a fully seeded pair of sessions, then overwrites
+// every text column and every JSON string in the store itself with SQL.
+func provWriteStore(t *testing.T, tool string, status session.Status, seeded map[string]bool) *session.Storage {
 	provStoreN++
 	storage, err := session.NewStorageWithProfile(fmt.Sprintf("_prov_store_%d", provStoreN))
 	if err != nil {
 		t.Fatalf("storage: %v", err)
 	}
-	defer storage.Close()
 	// 1. a fully populated pair of sessions, saved the normal way
 	mem := provBuild(t, tool, status, true, map[string]bool{})
 	for _, i := range mem.insts {
@@ -574,7 +591,11 @@ func provBuildStore(t *testing.T, tool string, status session.Status, seeded map
 			t.Fatal(err)
 		}
 	}
-	// 3. load as the TUI does
+	return storage
+}
+
+// provLoadStore loads the sessions and groups as the TUI does.
+func provLoadStore(t *testing.T, storage *session.Storage, status session.Status) *provDeck {
 	insts, groups, err := storage.LoadWithGroups()
 	if err != nil {
 		t.Fatalf("load: %v", err)
@@ -597,6 +618,13 @@ func provBuildStore(t *testing.T, tool string, status session.Status, seeded map
 // TestFrameProvenanceStoreRoundTrip writes hostile rows into the real store
 // with SQL and loads them the way the TUI does.
 func TestFrameProvenanceStoreRoundTrip(t *testing.T) {
+	provStores = map[string]*session.Storage{}
+	t.Cleanup(func() {
+		for _, st := range provStores {
+			_ = st.Close()
+		}
+		provStores = nil
+	})
 	provRunWith(t, []string{
 		"title", "project_path", "notes", "account", "claude_session_id", "codex_session_id",
 		"gemini_session_id", "opencode_session_id", "loaded_mcp_names", "worktree_branch",
