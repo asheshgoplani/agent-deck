@@ -10,8 +10,10 @@ import (
 )
 
 // The embedded terminal and the attached-pane preview draw the OSC 8 links
-// the agent printed (8c2a7d7d, 12dd4800). The frame filter keeps them,
-// re-emitted from checked parts, and each row closes its own links.
+// the agent printed (8c2a7d7d, 12dd4800). Both tag the links the vt
+// emulator renders as the deck's own (termtext.TagLinks); the frame filter
+// keeps only tagged links, re-emitted from checked parts without the tag, and
+// each row closes its own links.
 
 const frameLinkURL = "https://example.invalid/report?line=2"
 

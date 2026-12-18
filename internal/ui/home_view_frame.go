@@ -579,11 +579,13 @@ func (h *Home) View() string {
 //     (ESC [ K), plus an OSC 8 closer on a row whose fitting cut its link's
 //     closer: all from clampViewToViewport, run on the filtered rows.
 //
-// The only OSC the filter keeps is a strictly checked OSC 8 link, which it
-// re-emits itself and closes at the end of its row (see termtext.CleanFrame):
-// the embedded terminal and the attached-pane preview draw the links the
-// agent printed. Web-set text is cleaned where it is drawn, which drops every
-// OSC, so web data cannot make a link. OSC 22 pointer shapes and
+// The only OSC the filter keeps is an OSC 8 link the deck's own pane
+// renderer made: the embedded terminal and the attached-pane preview tag the
+// links the vt emulator renders with a per-process secret
+// (termtext.TagLinks), and the filter re-emits only tagged links, checked and
+// without the tag, closing each at the end of its row. Stored, web, remote
+// and agent text cannot know the tag, so no draw site can make a link, cleaned
+// or not (draw sites still clean as a second line). OSC 22 pointer shapes and
 // synchronized-output marks are written straight to the terminal outside
 // View. A clean frame (the normal case) is returned as is, without
 // allocating.

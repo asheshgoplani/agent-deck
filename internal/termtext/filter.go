@@ -22,7 +22,8 @@ import (
 //     forms), ended by BEL, ST (ESC \ or U+009C), or a newline; an
 //     unterminated one does not swallow the lines after it. OSC 8 hyperlinks
 //     are such strings: opener and closer both go, the link text between
-//     them is ordinary text and stays (only CleanFrame keeps checked links);
+//     them is ordinary text and stays (only CleanFrame keeps a link, and only
+//     one the deck's pane renderer tagged);
 //   - nF escapes (intermediates 0x20-0x2f then a final 0x30-0x7e) and
 //     two-character escapes (ESC 0x30-0x7e).
 //
@@ -217,14 +218,21 @@ func (f *filter) startSeq(sgrPossible bool) {
 }
 
 // endString runs when a control string ends with BEL or ESC \ (the two ST
-// forms): an OSC 8 link the frame filter may keep is re-emitted, anything
-// else is dropped.
+// forms): an OSC 8 link the deck's pane renderer tagged (see TagLinks) is
+// re-emitted without its tag, a closer ends the open link, anything else is
+// dropped.
 func (f *filter) endString() {
 	if f.oscOK {
 		f.oscOK = false
 		if params, uri, ok := parseLink(f.osc); ok {
-			f.emitLink(params, uri)
-			return
+			if len(uri) == 0 {
+				f.closeLink() // a closer only ends a link the filter opened
+				return
+			}
+			if params, ok = cutLinkTag(params); ok {
+				f.emitLink(params, uri)
+				return
+			}
 		}
 	}
 	f.dropString()
@@ -532,29 +540,32 @@ func CleanField(s string) string {
 
 // CleanFrame is the last step before a whole rendered TUI frame reaches the
 // terminal: it keeps printable text, newlines, tabs, SGR sequences (colours
-// and attributes, ESC [ digits ; : m) and strictly checked OSC 8 links, and
-// drops every other escape sequence whole (OSC 52 clipboard writes, cursor
-// moves, DCS, their C1 forms) along with CR, BEL, a bare ESC and every other
-// control, bidi and invisible character, exactly as CleanKeepSGR does except
-// that CR goes (a frame's row count is fixed). Escapes the renderer needs
-// beyond these must be added after it.
+// and attributes, ESC [ digits ; : m) and the OSC 8 links the deck's own pane
+// renderer made, and drops every other escape sequence whole (OSC 52
+// clipboard writes, cursor moves, DCS, their C1 forms, any other OSC 8) along
+// with CR, BEL, a bare ESC and every other control, bidi and invisible
+// character, exactly as CleanKeepSGR does except that CR goes (a frame's row
+// count is fixed). Escapes the renderer needs beyond these must be added
+// after it.
 //
-// OSC 8 links are kept because the embedded terminal and the attached-pane
-// preview draw the links the agent printed (the vt emulator renders them).
-// A link is never copied: the filter re-emits it from its checked parts as
-// ESC ] 8 ; params ; uri BEL, where it came as ESC ] 8 (not its C1 form),
-// ended by BEL or ESC \, with params [A-Za-z0-9=:_.-]* and a printable
-// ASCII uri with scheme http, https or file (see parseLink). An empty uri is
-// the closer, re-emitted without params when a link is open. Any other OSC 8 is dropped whole and
-// its link text kept; dropping one while a link is open closes that link.
-// Every link is closed before the next newline and at the end of the frame,
-// so no link reaches into another row. Text set over the web is cleaned
-// where it is drawn (termtext.CleanField and friends drop every OSC), so web
-// data still cannot make a link.
+// Links are kept by provenance, not by where text was cleaned: only an
+// opener tagged by TagLinks, which the embedded terminal and the attached-pane
+// preview run on what the vt emulator rendered, survives. Text from the
+// store, the web, a remote or an agent cannot know the per-process tag, so a
+// draw site that forgets to clean such text still cannot show a link. A kept
+// link is never copied: the filter re-emits it from its checked parts,
+// without the tag, as ESC ] 8 ; params ; uri BEL, where it came as ESC ] 8
+// (not its C1 form), ended by BEL or ESC \, with params [A-Za-z0-9=:_.-]*
+// and a printable ASCII uri with scheme http, https or file (see parseLink).
+// An OSC 8 with an empty uri is the closer, re-emitted without params when a
+// link is open. Dropping any other control string while a link is open closes
+// that link. Every link is closed before the next newline and at the end of
+// the frame, so no link reaches into another row.
 //
-// It reads the frame once. A frame with nothing to change, the normal case, is
-// returned as is without allocating; otherwise the filter takes over at the
-// first byte that needs it, and the clean prefix is copied, not re-read.
+// It reads the frame once. A frame with nothing to change and no link, the
+// normal case, is returned as is without allocating; otherwise the filter
+// takes over at the first byte that needs it, and the clean prefix is copied,
+// not re-read.
 func CleanFrame(s string) string {
 	i := frameDirtyAt(s)
 	if i < 0 {
@@ -571,77 +582,40 @@ func CleanFrame(s string) string {
 
 // frameDirtyAt returns the index of the first byte CleanFrame would change,
 // or -1. The index is always the start of a character or of an escape
-// sequence, where the filter is in its ground state with no link open, so the
-// filter can start there. A link already in the filter's own form (opener
-// ESC ] 8 ; params ; uri BEL, then closer ESC ] 8 ; ; BEL) is clean; an opener
-// still open at a newline or at the end is where the filter must start, as it
-// adds the closer, and so is any later dirty byte in that row.
+// sequence, where the filter is in its ground state, so the filter can start
+// there. Every OSC is dirty: a link the filter keeps loses its tag.
 func frameDirtyAt(s string) int {
-	openAt := -1 // the last link opener in this row not yet closed
-	// dirty starts the filter at an open link's opener, not after it, so
-	// the filter knows the link is open and closes it at the row's end.
-	dirty := func(i int) int {
-		if openAt >= 0 {
-			return openAt
-		}
-		return i
-	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
-		case c >= 0x20 && c < 0x7f, c == '\t':
-		case c == '\n':
-			if openAt >= 0 {
-				return openAt
-			}
+		case c >= 0x20 && c < 0x7f, c == '\t', c == '\n':
 		case c == 0x1b:
-			if i+1 < len(s) && s[i+1] == ']' {
-				end := strings.IndexByte(s[i+2:min(len(s), i+2+maxLinkBody+1)], 0x07)
-				if end < 0 {
-					return dirty(i)
-				}
-				body := s[i+2 : i+2+end]
-				params, uri, ok := parseLink(body)
-				if !ok || len(uri) == 0 && len(params) > 0 {
-					return dirty(i)
-				}
-				if len(uri) == 0 {
-					if openAt < 0 {
-						return i // no link open: the filter drops the closer
-					}
-					openAt = -1
-				} else {
-					openAt = i
-				}
-				i += 2 + end
-				continue
-			}
 			// Only a complete SGR the filter would keep is clean.
 			j := i + 2
 			if j > len(s) || s[i+1] != '[' {
-				return dirty(i)
+				return i
 			}
 			for j < len(s) && j-i < maxFrameSGR && (s[j] >= '0' && s[j] <= '9' || s[j] == ';' || s[j] == ':') {
 				j++
 			}
 			if j >= len(s) || s[j] != 'm' || j-i > maxFrameSGR {
-				return dirty(i)
+				return i
 			}
 			i = j
 		case c < 0x80:
-			return dirty(i) // C0 control, DEL
+			return i // C0 control, DEL
 		default:
 			r, size := utf8.DecodeRuneInString(s[i:])
 			if r == utf8.RuneError && size == 1 {
-				return dirty(i)
+				return i
 			}
 			if unicode.IsControl(r) || isBidiControl(r) || isInvisibleSeparator(r) {
-				return dirty(i)
+				return i
 			}
 			i += size - 1
 		}
 	}
-	return openAt
+	return -1
 }
 
 // isPlainLine reports text with nothing to filter: printable ASCII only.
