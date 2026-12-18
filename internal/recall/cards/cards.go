@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/recall"
+	"github.com/asheshgoplani/agent-deck/internal/recall/classify"
 	"github.com/asheshgoplani/agent-deck/internal/recall/store"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/trace"
@@ -31,28 +32,123 @@ const FormatVersion = 1
 // PreviewChars is the card preview clip on export.
 const PreviewChars = 200
 
-// syncPreview covers both directions, including imports from older senders.
-// Scrub before the wire limit can split a token. Local search stays unchanged.
+// Sync previews: the card preview is scrubbed on both export and import.
+// Local search keeps the raw stored preview.
 //
-// The stored preview is already the first prompt clipped to PreviewChars
-// bytes, so a secret that crosses that limit arrives cut short, below the
-// length the scrub rules recognise. Text at or over the limit is treated as
-// clipped: after the scrub and the clip, the token-like run that touches the
-// end is dropped, so no fragment of a cut secret leaves or lands.
-func syncPreview(text string) string {
-	out := recall.ClipBytes(trace.Scrub(text), PreviewChars)
-	if len(text) > PreviewChars-utf8.UTFMax {
-		out = strings.TrimRightFunc(out, isTokenByte)
+// Ingest stores the first prompt clipped to PreviewChars bytes before any
+// scrub, so a secret that crosses the limit is stored cut short, below the
+// length the scrub rules recognise. Export therefore derives the preview
+// from the full first prompt when it still has it (exportPreview): scrub,
+// then clip, so every secret the scrubber knows is seen whole. Text that
+// cannot be recovered (a card with no first prompt in the store, a stored
+// preview that no longer matches it, every import) goes through
+// clippedPreview, which drops a trailing fragment that may be the start of
+// a cut secret.
+
+// fragmentMin is the shortest trailing run clippedPreview drops: a shorter
+// piece is below every length gate of the scrubber (the shortest, a
+// Bearer/Basic value, is 6) and too short to identify a secret.
+const fragmentMin = 6
+
+// redactedMarker is trace.Scrub's replacement text.
+const redactedMarker = "[redacted]"
+
+// exportPreview is the sync preview of a local card. full is the session's
+// first prompt as stored in msg (empty when there is none) and stored is
+// the card's preview. When stored is the ingest clip of full, the preview
+// is built from full: scrub, then clip, and only when the clip cut inside
+// a token-like run, drop that run. A complete prompt of up to PreviewChars
+// bytes is therefore exported exactly as scrubbed. Otherwise it falls back
+// to clippedPreview(stored).
+//
+// The msg body is itself clipped to recall.TextClipBytes, so when the
+// scrub shrinks a body that may have been clipped below the limit, its end
+// is a cut too and gets clippedPreview's trailing-fragment drop.
+func exportPreview(full, stored string) string {
+	bodyClipped := len(full) > recall.TextClipBytes-utf8.UTFMax
+	full = strings.TrimSpace(full)
+	if full == "" || recall.ClipBytes(full, PreviewChars) != stored {
+		return clippedPreview(stored)
+	}
+	scrubbed := trace.Scrub(full)
+	out := recall.ClipBytes(scrubbed, PreviewChars)
+	if len(out) == len(scrubbed) {
+		if n := fragmentRun(out); bodyClipped && n >= fragmentMin {
+			out = out[:len(out)-n]
+		}
+		return out
+	}
+	if len(out) > 0 && isFragmentByte(out[len(out)-1]) && isFragmentByte(scrubbed[len(out)]) {
+		out = out[:len(out)-fragmentRun(out)]
+	}
+	// A clip inside a marker leaves a piece such as "[redac": drop it.
+	for i := len(redactedMarker) - 1; i > 0; i-- {
+		if strings.HasSuffix(out, redactedMarker[:i]) {
+			return out[:len(out)-i]
+		}
 	}
 	return out
 }
 
-// isTokenByte reports the characters a secret token, a base64 or hex blob,
-// or a name=value pair is made of.
-func isTokenByte(r rune) bool {
-	return r < utf8.RuneSelf && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
-		strings.ContainsRune("+/=_.~-:", r))
+// clippedPreview is the sync preview of text whose full form is unknown: a
+// stored preview with no matching first prompt, or an imported one (an
+// older sender exported the raw clip). Text shorter than PreviewChars less
+// one UTF-8 rune cannot be a clip and is only scrubbed. Longer text may
+// end in the start of a cut secret, so after the scrub and the clip its
+// trailing fragment run is dropped when that run is fragmentMin bytes or
+// longer. The run is measured per secret alphabet (fragmentRun), so a path
+// or a dotted name keeps everything before its last word-like piece.
+func clippedPreview(text string) string {
+	out := recall.ClipBytes(trace.Scrub(text), PreviewChars)
+	if len(text) > PreviewChars-utf8.UTFMax {
+		if n := fragmentRun(out); n >= fragmentMin {
+			out = out[:len(out)-n]
+		}
+	}
+	return out
 }
+
+// fragmentRun is the length of the longest suffix of s that can be the
+// start of a secret a length-gated scrub rule matches, measured in that
+// rule's alphabet:
+//   - a base64 blob: [A-Za-z0-9+/_=]
+//   - a provider token (sk-, gh*_, github_pat_, xox*-, AIza, glpat-), a
+//     hex blob or an AWS key id: [A-Za-z0-9_-]
+//   - a JWT: [A-Za-z0-9_.-] from an "eyJ" at a word start
+//
+// So a dotted name or a path such as docs/guide.md only yields its last
+// word-like piece. A Bearer/Basic value and a name=value pair need no drop:
+// their rules match a cut value of 6 bytes or more (or of any length).
+func fragmentRun(s string) int {
+	n := max(suffixRun(s, isBase64Byte), suffixRun(s, isTokenByte))
+	dotted := s[len(s)-suffixRun(s, isJWTByte):]
+	for i := 0; i+3 <= len(dotted); i++ {
+		if dotted[i:i+3] == "eyJ" && (i == 0 || !isWordByte(dotted[i-1])) {
+			return max(n, len(dotted)-i)
+		}
+	}
+	return n
+}
+
+func suffixRun(s string, in func(byte) bool) int {
+	n := 0
+	for n < len(s) && in(s[len(s)-1-n]) {
+		n++
+	}
+	return n
+}
+
+func isWordByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+}
+
+func isBase64Byte(c byte) bool { return isWordByte(c) || c == '+' || c == '/' || c == '=' }
+
+func isTokenByte(c byte) bool { return isWordByte(c) || c == '-' }
+
+func isJWTByte(c byte) bool { return isTokenByte(c) || c == '.' }
+
+func isFragmentByte(c byte) bool { return isBase64Byte(c) || isJWTByte(c) }
 
 // Line kinds.
 const (
@@ -170,11 +266,12 @@ func Export(w io.Writer, st *store.Store, since time.Time, now time.Time) (Trail
 	tr := Trailer{Kind: KindTrailer}
 	rows, err := st.R.Query(`SELECT s.sess_id, s.harness, s.profile, s.native_id, s.deck_id, COALESCE(s.repo,''), COALESCE(s.branch,''), COALESCE(s.title,''), COALESCE(s.title_src,''),
 		COALESCE(s.started_at,0), COALESCE(s.ended_at,0), s.turns, s.tool_calls, s.errors, s.interrupts, s.compacts, COALESCE(s.model,''), s.is_sidechain, s.derived_rev,
-		c.title, c.hints, c.tags, c.summary, c.preview
+		c.title, c.hints, c.tags, c.summary, c.preview,
+		(SELECT m.body FROM msg m WHERE m.sess_id=s.sess_id AND m.class=? ORDER BY m.seq LIMIT 1)
 		FROM session s LEFT JOIN card c ON c.sess_id=s.sess_id
 		WHERE s.host_uid=? AND s.digest_only=0 AND (COALESCE(s.ended_at, s.started_at, 0) >= ?
 			OR EXISTS (SELECT 1 FROM artifact a WHERE a.sess_id=s.sess_id AND a.created_at >= ?))
-		ORDER BY s.sess_id`, store.LocalHostUID, sinceTS, sinceTS)
+		ORDER BY s.sess_id`, int(classify.Prompt), store.LocalHostUID, sinceTS, sinceTS)
 	if err != nil {
 		return tr, err
 	}
@@ -185,9 +282,10 @@ func Export(w io.Writer, st *store.Store, since time.Time, now time.Time) (Trail
 		var id int64
 		var sidechain int
 		var cTitle, cHints, cTags, cSummary, cPreview *string
+		var firstPrompt []byte
 		if err := rows.Scan(&id, &s.Harness, &s.Profile, &s.NativeID, &s.DeckID, &s.Repo, &s.Branch, &s.Title, &s.TitleSrc,
 			&s.StartedAt, &s.EndedAt, &s.Turns, &s.ToolCalls, &s.Errors, &s.Interrupts, &s.Compacts, &s.Model, &sidechain, &s.DerivedRev,
-			&cTitle, &cHints, &cTags, &cSummary, &cPreview); err != nil {
+			&cTitle, &cHints, &cTags, &cSummary, &cPreview, &firstPrompt); err != nil {
 			return tr, err
 		}
 		s.Kind, s.Sidechain = KindSession, sidechain == 1
@@ -197,7 +295,7 @@ func Export(w io.Writer, st *store.Store, since time.Time, now time.Time) (Trail
 		tr.Sessions++
 		if cTitle != nil || cHints != nil || cTags != nil || cSummary != nil || cPreview != nil {
 			c := Card{Kind: KindCard, NativeID: s.NativeID, Harness: s.Harness, Profile: s.Profile,
-				Title: deref(cTitle), Hints: deref(cHints), Tags: deref(cTags), Summary: deref(cSummary), Preview: syncPreview(deref(cPreview))}
+				Title: deref(cTitle), Hints: deref(cHints), Tags: deref(cTags), Summary: deref(cSummary), Preview: exportPreview(firstPromptText(firstPrompt), deref(cPreview))}
 			if err := enc.Encode(c); err != nil {
 				return tr, err
 			}
@@ -269,6 +367,16 @@ func exportEdges(enc *json.Encoder, st *store.Store, r sessRef) (int, error) {
 		n++
 	}
 	return n, rows.Err()
+}
+
+// firstPromptText decompresses a first-prompt body; a body that does not
+// decode yields "" so the export falls back to the stored preview.
+func firstPromptText(body []byte) string {
+	text, err := recall.DecompressBody(body)
+	if err != nil {
+		return ""
+	}
+	return string(text)
 }
 
 func deref(s *string) string {
@@ -402,7 +510,7 @@ func Import(r io.Reader, st *store.Store, alias string, now time.Time) (ImportRe
 			}
 			if _, err := tx.Exec(`INSERT INTO card(sess_id, title, hints, tags, summary, preview) VALUES (?, ?, ?, ?, ?, ?)
 				ON CONFLICT(sess_id) DO UPDATE SET title=excluded.title, hints=excluded.hints, tags=excluded.tags, summary=excluded.summary, preview=excluded.preview`,
-				id, c.Title, c.Hints, c.Tags, c.Summary, syncPreview(c.Preview)); err != nil {
+				id, c.Title, c.Hints, c.Tags, c.Summary, clippedPreview(c.Preview)); err != nil {
 				return res, err
 			}
 			res.Cards++
