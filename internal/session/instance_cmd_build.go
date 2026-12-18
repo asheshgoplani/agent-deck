@@ -1379,7 +1379,12 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 // In each of those cases the caller keeps the existing behaviour unchanged.
 
 func (i *Instance) antigravityCommand() string {
-	command := strings.TrimSpace(i.Command)
+	return antigravityCommandFor(i.Command)
+}
+
+// antigravityCommandFor is antigravityCommand for a stored command value.
+func antigravityCommandFor(stored string) string {
+	command := strings.TrimSpace(stored)
 	if command == "" {
 		return GetToolCommand("antigravity")
 	}
@@ -1387,7 +1392,7 @@ func (i *Instance) antigravityCommand() string {
 	if strings.EqualFold(first, "antigravity") {
 		return GetToolCommand("antigravity") + command[len(first):]
 	}
-	return i.Command
+	return stored
 }
 
 func (i *Instance) buildAntigravityCommandWithPrompt(prompt string) (string, bool) {

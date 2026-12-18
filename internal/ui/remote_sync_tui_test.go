@@ -80,7 +80,14 @@ func (r fakeSyncRunner) FocusSessions(_ context.Context, scope string, ids []str
 		refreshed = append(refreshed, rs.ID)
 	}
 	var rows []session.RemoteSessionInfo
-	for _, rs := range *r.active {
+	held := *r.active
+	switch scope {
+	case session.RemoteSyncScopeArchived:
+		held = *r.archived
+	case session.RemoteSyncScopeAll:
+		held = append(append([]session.RemoteSessionInfo(nil), *r.active...), *r.archived...)
+	}
+	for _, rs := range held {
 		if f, ok := sent[rs.ID]; ok {
 			rs = f
 			delete(sent, rs.ID)

@@ -4384,22 +4384,30 @@ Options:
 ## agent-deck session focus
 
 ```text
-Usage: agent-deck session focus [--remote <name>] <id|title> [--attach] [--json]
+Usage: agent-deck session focus [--remote <name>] <id|title> [--attach [--viewer-of <id|title> | --all-clients]] [--json]
 
 Signal the running agent-deck TUI (same profile) to reveal and
 select the session with the given id or title on its next refresh.
 With --attach, the TUI opens/attaches the session (as if you
 pressed Enter on it) instead of only moving the cursor.
+--attach moves ONE terminal: the one viewing the calling session
+(or --viewer-of), else the most recently active one on the target's
+tmux server. When none views it, the TUI opens the session on its
+next refresh. --all-clients switches every attached terminal.
 With --remote, <id> is a session on that remote: the TUI selects
 its row under Remotes. Nothing local is created.
 
 Options:
+  -all-clients
+    	With --attach: switch every terminal attached to the target's tmux server (the old behaviour)
   -attach
     	Open/attach the session, not just select it
   -json
     	Output the written request as JSON
   -remote string
     	Focus a session of this configured remote (see 'agent-deck remote list'); <id> is the remote's own session id
+  -viewer-of id|title
+    	With --attach: move the terminal viewing this session id|title (default: the calling session's, else the most recently active terminal on the target's tmux server)
 ```
 
 ## agent-deck session fork
@@ -5792,13 +5800,18 @@ Examples:
 ## agent-deck switch
 
 ```text
-Usage: agent-deck switch <query> [--json] [--no-attach] [--wait <duration>]
+Usage: agent-deck switch <query> [--json] [--no-attach] [--wait <duration>] [--viewer | --viewer-of <id|title>]
 
 Show a session in the AgentDeck app (or this terminal). <query> is an id, an id prefix, a title or part of one; group names count too.
+With --viewer (or --viewer-of S) it moves only the terminal where you are reading the calling session (or S) to <query>: the most recently active one when several show it, none when nobody does (exit 4). Other terminals and the app stay where they are.
   -json
     	print one JSON object; never attaches in the terminal
   -no-attach
     	do not attach in this terminal when the app is not reached
+  -viewer
+    	show the session in the terminal where the calling session is being viewed (most recently active one), not in the app
+  -viewer-of id|title
+    	like --viewer, but the terminal viewing this session id|title
   -wait duration
     	how long to wait for the app to acknowledge (at most 2m0s) (default 2s)
 ```

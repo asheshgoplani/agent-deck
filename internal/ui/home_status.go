@@ -11,6 +11,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/menudata"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -197,13 +198,16 @@ func (h *Home) reconcileLivePipes() {
 			if ts.MissingCached() && inst.GetStatusThreadSafe() == session.StatusStopped {
 				continue
 			}
-			socketByName[ts.TmuxName()] = inst.TmuxSocketName
+			// Off the update loop: the socket under the session's lock,
+			// which SetField takes to move it (#3639).
+			socket := inst.GetTmuxSocketNameThreadSafe()
+			socketByName[ts.TmuxName()] = socket
 			if nameToID != nil {
 				nameToID[ts.TmuxName()] = inst.ID
 			}
-			if !socketSeen[inst.TmuxSocketName] {
-				socketSeen[inst.TmuxSocketName] = true
-				sockets = append(sockets, inst.TmuxSocketName)
+			if !socketSeen[socket] {
+				socketSeen[socket] = true
+				sockets = append(sockets, socket)
 			}
 		}
 	}
@@ -297,6 +301,17 @@ type sessionRenderState struct {
 	title          string // Instance.Title at snapshot time
 	autoName       bool   // session may show a captured/live task description as a suffix
 	autoNameDesc   string // last persisted auto-name description (fallback when paneTitle empty)
+	// fields is the session's stored fields (raw) copied under Instance.mu
+	// when the snapshot was built: what a TUI reader uses when the
+	// session's lock is busy (Home.sessionFields), never read from the
+	// Instance on the draw path (#3639).
+	fields session.DisplayFields
+	// exitCode and bgWork are Instance.ExitCode and BackgroundWork at
+	// snapshot time: what the preview and info card draw when the
+	// session's lock is busy (sessionDrawProcessState), so those draws never
+	// wait on it (#1753, #3639).
+	exitCode *int
+	bgWork   tmux.BackgroundWork
 	// archived is true for any archived session, including an archived
 	// cross-harness source superseded by a "Restart with new session ID"
 	// target. The header pill skips these so it matches `agent-deck status`
@@ -321,9 +336,11 @@ func shouldPersistAutoNameDesc(autoName bool, paneTitle, lastPersisted string) (
 	return paneTitle, true
 }
 
-// displaySessionTitle keeps the session name as the primary label.
+// displaySessionTitle keeps the session name as the primary label. It is
+// cleaned here, where it is drawn, never where it is stored: the stored
+// title is routing data (#3639).
 func displaySessionTitle(inst *session.Instance, _ string) string {
-	return inst.Title
+	return termtext.CleanField(inst.Title)
 }
 
 // displaySessionTitleFromState is displaySessionTitle computed purely from a
@@ -334,24 +351,10 @@ func displaySessionTitleFromState(state sessionRenderState) string {
 	return state.title
 }
 
-// sessionDisplayLabels keeps the session name first, with a useful pane or
-// saved task description as an optional dim suffix. Both overview and switcher
-// use this ordering.
-func sessionDisplayLabels(inst *session.Instance, paneTitle string) (title, subtitle string) {
-	title = displaySessionTitle(inst, paneTitle)
-	subtitle = paneTitle
-	if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil && subtitle == tmuxSess.TmuxName() {
-		subtitle = ""
-	}
-	if inst.GetAutoName() && subtitle == "" {
-		subtitle = cleanPaneTitle(inst.GetAutoNameDescription())
-	}
-	return title, subtitle
-}
-
-// sessionDisplayLabelsFromState is the lock-free form of sessionDisplayLabels,
-// reading everything from the render snapshot (#1753). Auto-named sessions
-// show a live or saved task description after the name.
+// sessionDisplayLabelsFromState keeps the session name first, with a useful
+// pane or saved task description as an optional dim suffix, reading
+// everything from the render snapshot (#1753). Both overview and switcher use
+// this ordering.
 func sessionDisplayLabelsFromState(state sessionRenderState) (title, subtitle string) {
 	title = displaySessionTitleFromState(state)
 	subtitle = state.paneTitle
@@ -451,20 +454,23 @@ func (h *Home) refreshSessionRenderSnapshot(instances []*session.Instance) {
 		if inst == nil {
 			continue
 		}
+		// Label fields: read here, on the refresher's goroutine, as one
+		// locked copy, so the render path never takes Instance.mu per row
+		// (#1753) and never reads a field SetField (web PATCH, CLI, TUI
+		// edits) or ReconcileTitleFromClaude writes under that lock (#3639).
+		fields := inst.DisplayFieldsThreadSafe()
 		state := sessionRenderState{
-			status:   inst.GetStatusThreadSafe(),
-			substate: inst.CachedSubstate(),
-			tool:     inst.DisplayToolThreadSafe(),
-			archived: inst.IsArchived(),
-			// Label fields: read here, on the refresher's goroutine, so the
-			// render path never takes Instance.mu per row (#1753). Title goes
-			// through GetTitleThreadSafe because SetField/ReconcileTitleFromClaude/
-			// pending-title reapply can mutate it concurrently from the Bubble
-			// Tea event-loop goroutine.
-			account:      inst.GetAccountThreadSafe(),
-			title:        inst.GetTitleThreadSafe(),
-			autoName:     inst.GetAutoName(),
-			autoNameDesc: inst.GetAutoNameDescription(),
+			status:       fields.Status,
+			substate:     inst.CachedSubstate(),
+			exitCode:     inst.ExitCode(),
+			bgWork:       inst.BackgroundWork(),
+			tool:         fields.DisplayTool,
+			archived:     inst.IsArchived(),
+			account:      fields.Account,
+			title:        termtext.CleanField(fields.Title),
+			autoName:     fields.AutoName,
+			autoNameDesc: fields.AutoNameDescription,
+			fields:       fields,
 		}
 		// Look up pane title from the already-refreshed tmux cache.
 		// Only RefreshPaneInfoCache (called from backgroundStatusUpdate) keeps
@@ -505,19 +511,206 @@ func (h *Home) getSessionRenderState(inst *session.Instance) sessionRenderState 
 			return state
 		}
 	}
-	// Fallback for newly-added sessions before snapshot refresh. This path DOES
-	// take Instance.mu (briefly, as a reader); it is bounded to sessions that a
-	// snapshot refresh has not seen yet, never the steady-state whole list.
-	account := inst.GetAccountThreadSafe()
-	return sessionRenderState{
-		status:         inst.GetStatusThreadSafe(),
-		tool:           inst.DisplayToolThreadSafe(),
-		account:        account,
-		accountDisplay: newAccountPresentation(account, h.accountSlotsConfigured.Load()),
-		title:          inst.GetTitleThreadSafe(),
-		autoName:       inst.GetAutoName(),
-		autoNameDesc:   inst.GetAutoNameDescription(),
+	// Fallback for a session added since the last snapshot refresh: one copy
+	// of its fields, read only if its lock is free right now, so a row draw
+	// never queues behind a status sweep or a web edit (#1753, #3639). A busy
+	// one is drawn by its cleaned ID until the next refresh.
+	fields, ok := inst.TryDisplayFieldsThreadSafe()
+	if !ok {
+		return sessionRenderState{
+			title:          termtext.CleanField(inst.ID),
+			accountDisplay: newAccountPresentation("", h.accountSlotsConfigured.Load()),
+		}
 	}
+	return sessionRenderState{
+		status:         fields.Status,
+		tool:           fields.DisplayTool,
+		account:        fields.Account,
+		accountDisplay: newAccountPresentation(fields.Account, h.accountSlotsConfigured.Load()),
+		title:          termtext.CleanField(fields.Title),
+		autoName:       fields.AutoName,
+		autoNameDesc:   fields.AutoNameDescription,
+		fields:         fields,
+	}
+}
+
+// Reading a session's stored fields from the TUI (#3639). THE RULE:
+//
+//   - DRAW paths (View, every render helper, the help bar, previews, cards,
+//     list rows, overlay View methods) never wait on a session's lock. They
+//     use the render snapshot or a TryRLock copy: sessionFields and its
+//     wrappers (sessionTitle, sessionStatus, sessionTool,
+//     sessionCanFork, sessionCanRestartFresh), the session package's Try*
+//     getters, getSessionRenderState. The display fallback (the snapshot's
+//     older copy, the ID as a title, "" as a path) is allowed there, and in
+//     notices, logs and confirmation prompts that only show a name.
+//   - ACTION paths (a key handler or dialog submit that fills an editable
+//     value, decides on or acts on a field, creates a fork or a worktree,
+//     sends or types into a session, saves) use the real stored value: a
+//     blocking locked read through actionFields and its wrappers
+//     (actionTitle, actionPath, actionStatus, actionTool, actionCanFork).
+//     NEVER the display fallback: no ID as a title, no "" path, no stale
+//     snapshot copy. Waiting here is bounded by the writer (a status sweep,
+//     a web edit) and happens once per key press, not per frame.
+//
+// Stored data is never rewritten for display: values are raw, cleaned where
+// they are drawn (termtext.CleanField).
+
+// actionFields is inst's stored fields for an ACTION path (see the rule
+// above): one copy under the session's read lock, waiting for a writer.
+func (h *Home) actionFields(inst *session.Instance) session.DisplayFields {
+	if inst == nil {
+		return session.DisplayFields{}
+	}
+	return inst.DisplayFieldsThreadSafe()
+}
+
+// actionTitle is inst's stored title for an ACTION path, raw.
+func (h *Home) actionTitle(inst *session.Instance) string {
+	return h.actionFields(inst).Title
+}
+
+// actionPath is inst's stored project path for an ACTION path.
+func (h *Home) actionPath(inst *session.Instance) string {
+	return h.actionFields(inst).ProjectPath
+}
+
+// actionStatus is inst's stored status for an ACTION path.
+func (h *Home) actionStatus(inst *session.Instance) session.Status {
+	return h.actionFields(inst).Status
+}
+
+// actionTool is inst's stored launch tool for an ACTION path.
+func (h *Home) actionTool(inst *session.Instance) string {
+	return h.actionFields(inst).Tool
+}
+
+// actionCanFork is Instance.CanFork for an ACTION path, decided on one
+// locked copy.
+func (h *Home) actionCanFork(inst *session.Instance) bool {
+	return inst != nil && inst.CanForkWith(h.actionFields(inst))
+}
+
+// sessionFields is inst's stored fields for a reader on the TUI's update
+// loop or draw path, never waiting on Instance.mu and never reading the
+// Instance's fields unlocked (#3639): a copy taken under the lock when it is
+// free right now (current values), else the copy the render snapshot took,
+// else ok is false and the caller falls back to the session's immutable ID.
+func (h *Home) sessionFields(inst *session.Instance) (session.DisplayFields, bool) {
+	if inst == nil {
+		return session.DisplayFields{}, false
+	}
+	if f, ok := inst.TryDisplayFieldsThreadSafe(); ok {
+		return f, true
+	}
+	if snap := h.getSessionRenderSnapshot(); snap != nil {
+		if state, ok := snap[inst.ID]; ok {
+			return state.fields, true
+		}
+	}
+	return session.DisplayFields{}, false
+}
+
+// sessionDrawProcessState is inst's cached substate, observed exit code and
+// background work for a DRAW path: read live when the session's lock is free
+// right now, else the render snapshot's copy (zero when the session is not
+// in it yet). Never waits on the lock (#1753, #3639).
+func (h *Home) sessionDrawProcessState(inst *session.Instance) (sub session.Substate, exit *int, bg tmux.BackgroundWork) {
+	if inst == nil {
+		return session.SubstateNone, nil, tmux.BackgroundWork{}
+	}
+	var snapState sessionRenderState
+	snapLoaded := false
+	snapshot := func() sessionRenderState {
+		if !snapLoaded {
+			snapLoaded = true
+			if snap := h.getSessionRenderSnapshot(); snap != nil {
+				snapState = snap[inst.ID]
+			}
+		}
+		return snapState
+	}
+	var ok bool
+	if sub, ok = inst.TryCachedSubstate(); !ok {
+		sub = snapshot().substate
+	}
+	if exit, ok = inst.TryExitCode(); !ok {
+		exit = snapshot().exitCode
+	}
+	if bg, ok = inst.TryBackgroundWork(); !ok {
+		bg = snapshot().bgWork
+	}
+	return sub, exit, bg
+}
+
+// sessionTitle is inst's stored title for an update-loop message or prompt
+// (sessionFields), else its ID. Raw: clean it where it is drawn.
+func (h *Home) sessionTitle(inst *session.Instance) string {
+	if inst == nil {
+		return ""
+	}
+	if f, ok := h.sessionFields(inst); ok {
+		return f.Title
+	}
+	return inst.ID
+}
+
+// sessionStatus is inst's status (sessionFields): the sweep writes it under
+// the session's lock. "" when there is no copy.
+func (h *Home) sessionStatus(inst *session.Instance) session.Status {
+	f, _ := h.sessionFields(inst)
+	return f.Status
+}
+
+// sessionActivityTime is Instance.DisplayLastActivityTime for the TUI's update
+// loop: the stored times from sessionFields, never waiting on the session's
+// lock (#1753, #3639).
+func (h *Home) sessionActivityTime(inst *session.Instance) time.Time {
+	f, _ := h.sessionFields(inst)
+	return inst.DisplayLastActivityTimeWith(f)
+}
+
+// sessionTool is inst's stored launch tool (sessionFields), "" when unknown.
+func (h *Home) sessionTool(inst *session.Instance) string {
+	f, _ := h.sessionFields(inst)
+	return f.Tool
+}
+
+// sessionCanFork is Instance.CanFork for the TUI's update loop and draw
+// paths, decided on the non-blocking copy of the session's fields
+// (sessionFields); false when there is none.
+func (h *Home) sessionCanFork(inst *session.Instance) bool {
+	f, ok := h.sessionFields(inst)
+	return ok && inst.CanForkWith(f)
+}
+
+// sessionCanRestartFresh is Instance.CanRestartFresh for the TUI's update loop
+// and draw paths, decided from a try-locked copy of the tool and session ids
+// (sessionFields). The tools whose rule reads more of the session (Devin,
+// Antigravity, DeepSeek, generic tools) still go through CanRestartFresh when
+// the lock is free, whose helpers take the lock briefly and may consult tmux
+// (pre-existing); with the lock busy they count as not restartable until the
+// next draw.
+func (h *Home) sessionCanRestartFresh(inst *session.Instance) bool {
+	if inst == nil {
+		return false
+	}
+	f, live := inst.TryDisplayFieldsThreadSafe()
+	if !live {
+		var ok bool
+		if f, ok = h.sessionFields(inst); !ok {
+			return false
+		}
+	}
+	if can, decided := f.CanRestartFreshFromFields(); decided {
+		return can
+	}
+	if !live {
+		return false
+	}
+	// Decided on the copy just taken: CanRestartFresh would take the lock
+	// again, and wait if a writer arrived since (#1753, #3639).
+	return inst.CanRestartFreshWith(f)
 }
 
 // markNavigationActivity records a short "hot" window where background workers
@@ -893,7 +1086,7 @@ func (h *Home) feedHookStatuses(instances []*session.Instance, pass *session.Sta
 		return
 	}
 	for _, inst := range instances {
-		if !pass.HookStatusTool(inst.Tool) {
+		if !pass.HookStatusTool(inst.GetToolThreadSafe()) {
 			continue
 		}
 		if hs := h.hookWatcher.GetHookStatus(inst.ID); hs != nil {
@@ -1005,8 +1198,8 @@ func (h *Home) consumeAckSignal() string {
 			_ = inst.UpdateStatus()
 			notifLog.Debug(
 				"session_acknowledged",
-				slog.String("title", inst.Title),
-				slog.String("status", string(inst.Status)),
+				slog.String("title", inst.GetTitleThreadSafe()),
+				slog.String("status", string(inst.GetStatusThreadSafe())),
 			)
 		}
 	}
@@ -1151,7 +1344,7 @@ func (h *Home) persistPolledStatuses(db *statedb.StateDB, instances []*session.I
 			continue
 		}
 		if !ok {
-			_ = db.WriteStatus(inst.ID, status, inst.Tool)
+			_ = db.WriteStatus(inst.ID, status, inst.GetToolThreadSafe())
 			h.lastPersistedStatus[inst.ID] = status
 			continue
 		}
@@ -1160,7 +1353,7 @@ func (h *Home) persistPolledStatuses(db *statedb.StateDB, instances []*session.I
 		// process still holds the pre-stop status in memory, and the
 		// sweep then classifies the vanished pane as "error". Last writer
 		// wins would turn the deliberate stop into an error.
-		committed, applied := writeStatusIfCurrent(db, inst.ID, prev, status, inst.Tool)
+		committed, applied := writeStatusIfCurrent(db, inst.ID, prev, status, inst.GetToolThreadSafe())
 		if !applied && committed != "" {
 			inst.SetStatusThreadSafe(session.Status(committed))
 			status = committed

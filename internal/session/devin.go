@@ -118,6 +118,15 @@ func (i *Instance) devinRecordedResumeID() string {
 	return strings.TrimSpace(i.GetGenericSessionID())
 }
 
+// devinRecordedResumeIDWith is devinRecordedResumeID with the generic id's
+// scope taken from f, a locked copy (#3639).
+func (i *Instance) devinRecordedResumeIDWith(f DisplayFields) string {
+	if sid := i.devinBindingID(); sid != "" {
+		return sid
+	}
+	return strings.TrimSpace(i.GenericSessionIDWith(f))
+}
+
 // devinStartCommand is the launch command of Start and StartWithMessage:
 // resume the conversation this instance owns when it has one, so a stopped
 // session that is started again continues it instead of opening a new one

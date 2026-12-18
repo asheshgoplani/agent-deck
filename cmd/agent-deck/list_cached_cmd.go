@@ -42,13 +42,16 @@ type statusFeed struct {
 // statusFeedRow is one session of the status feed. Fields are only ever
 // added within a version; a removal or a change of meaning bumps Version.
 type statusFeedRow struct {
-	ID              string     `json:"id"`
-	Title           string     `json:"title"`
-	Tool            string     `json:"tool"`
-	Group           string     `json:"group"`
-	ParentSessionID string     `json:"parent_session_id,omitempty"`
-	Archived        bool       `json:"archived"`
-	ArchivedAt      *time.Time `json:"archived_at,omitempty"`
+	ID              string `json:"id"`
+	Title           string `json:"title"`
+	Tool            string `json:"tool"`
+	Group           string `json:"group"`
+	ParentSessionID string `json:"parent_session_id,omitempty"`
+	// ForkedFrom is the id of the session this one was forked from (#3639),
+	// absent when it is not a fork.
+	ForkedFrom string     `json:"forked_from,omitempty"`
+	Archived   bool       `json:"archived"`
+	ArchivedAt *time.Time `json:"archived_at,omitempty"`
 	// Status is the status last stored by the process that polls the
 	// session (TUI, notify daemon or a lifecycle command).
 	Status          string     `json:"status"`
@@ -152,6 +155,7 @@ func buildStatusFeed(profile string, includeSuperseded, noArchived bool, now tim
 			Tool:            r.Tool,
 			Group:           r.Group,
 			ParentSessionID: r.ParentSessionID,
+			ForkedFrom:      r.ForkedFrom,
 			Archived:        archived,
 			ArchivedAt:      optionalTime(r.ArchivedAt),
 			Status:          StatusString(session.Status(r.Status)),
