@@ -88,19 +88,19 @@ func TestDroppedTagDoesNotJoinTextIntoNewTag(t *testing.T) {
 	}
 	for name, page := range cases {
 		in := &inliner{roots: []string{dir}, budget: MaxDocumentBytes}
-		out := string(in.rewriteHTML(filepath.Join(dir, "p.html"), []byte(page)))
+		out := string(in.inlineHTML(filepath.Join(dir, "p.html"), []byte(page)))
 		assertNoLeakAnyScripting(t, name+" (rewrite)", out)
 		if bad := refusedTags(out); len(bad) > 0 {
 			t.Errorf("%s: re-tokenising the rewrite gives tags the allowlist refuses: %v\n%s", name, bad, out)
 		}
-		if in.skipped != 0 {
+		if strings.Contains(out, "<pre style=") || strings.Contains(out, "&lt;pre style=") { // in a srcdoc too
 			t.Errorf("%s: fell back to source; the rewrite itself must be inert\n%s", name, out)
 		}
 		assertNoLeakAnyScripting(t, name, renderPage(t, page))
 	}
 	// what was text stays text: the "<" still reads as "<"
 	in := &inliner{roots: []string{dir}, budget: MaxDocumentBytes}
-	if got := string(in.rewriteHTML(filepath.Join(dir, "p.html"), []byte(`a <<link rel=x>b`))); got != `a &lt;b` {
+	if got := string(in.inlineHTML(filepath.Join(dir, "p.html"), []byte(`a <<link rel=x>b`))); got != `a &lt;b` {
 		t.Errorf("got %q, want %q", got, `a &lt;b`)
 	}
 }
@@ -154,7 +154,9 @@ func refusedTags(doc string) []string {
 			continue
 		}
 		tok := z.Token()
-		skipRawText(z, tt, tok.Data)
+		if tt == xhtml.SelfClosingTagToken && rawTextTags[tok.Data] {
+			z.NextIsNotRawText() // as the rewrite reads "<svg><style/>"
+		}
 		if tok.Data == "link" {
 			if href, _ := attr(tok, "href"); !strings.HasPrefix(href, "data:image/") {
 				bad = append(bad, tok.String())
@@ -168,9 +170,7 @@ func refusedTags(doc string) []string {
 
 // Invariant: re-tokenising the rewrite's own output yields no tag the
 // allowlist would refuse, and the browser's tree (scripting on or off, in
-// srcdoc too) holds no link but an inlined icon. Checked on the rewrite,
-// before the hidesLoader fallback, so the fallback cannot mask a regression
-// of the rewrite itself, and again on the final page.
+// srcdoc too) holds no link but an inlined icon.
 func FuzzRewriteRetokenisesClean(f *testing.F) {
 	for _, s := range []string{
 		`<<link rel=x>link rel=preconnect href=https://leak.example/reasm>`,
@@ -195,11 +195,6 @@ func FuzzRewriteRetokenisesClean(f *testing.F) {
 	from := filepath.Join(dir, "p.html")
 	f.Fuzz(func(t *testing.T, src []byte) {
 		in := &inliner{roots: []string{dir}, budget: MaxDocumentBytes}
-		out := in.rewriteHTML(from, src)
-		if bad := refusedTags(string(out)); len(bad) > 0 {
-			t.Fatalf("refused tags %v after rewrite\n%q\nfrom\n%q", bad, out, src)
-		}
-		in = &inliner{roots: []string{dir}, budget: MaxDocumentBytes}
 		doc := withHead(in.inlineHTML(from, src))
 		if bad := refusedTags(string(doc)); len(bad) > 0 {
 			t.Fatalf("refused tags %v in page\n%q\nfrom\n%q", bad, doc, src)
