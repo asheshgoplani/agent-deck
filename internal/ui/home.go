@@ -1751,9 +1751,14 @@ type attachReturnSyncedMsg struct{}
 
 // getAttachedSessionID returns the instance ID of the currently attached agentdeck session.
 // This detects which session the user is viewing, even if they switched via tmux directly.
+//
+// It runs once per status sweep, right after the sweep's tmux refresh. The
+// attached list comes through a live control pipe, or from the batched
+// listing that refresh took (no older than PollCacheReuseAge), and only
+// otherwise from a list-clients client of its own (#3657).
 func (h *Home) getAttachedSessionID() string {
-	attachedSessions, err := tmux.GetAttachedSessions()
-	if err != nil || len(attachedSessions) == 0 {
+	attachedSessions := tmux.GetAttachedSessionsOnSocketsWithin(tmux.PollCacheReuseAge)
+	if len(attachedSessions) == 0 {
 		return ""
 	}
 
