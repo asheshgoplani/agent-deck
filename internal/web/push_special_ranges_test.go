@@ -43,3 +43,25 @@ func TestPublicPushAddr_RefusesSpecialPurposeIPv6(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicPushAddr_RefusesZonedIPv6(t *testing.T) {
+	for _, addr := range []string{
+		"64:ff9b::7f00:1%eth0",
+		"2002:7f00:1::1%eth0",
+		"2001::1%eth0",
+		"::7f00:1%eth0",
+		"::ffff:0:a00:1%eth0",
+		"fec0::1%eth0",
+		"2607:f8b0:4004:800::200e%eth0",
+	} {
+		if publicPushAddr(netip.MustParseAddr(addr)) {
+			t.Errorf("%s accepted as a public push address", addr)
+		}
+	}
+	if err := validatePushEndpoint("https://[64:ff9b::7f00:1%25eth0]/x"); err == nil {
+		t.Error("zoned NAT64 push endpoint accepted")
+	}
+	if err := pushDialControl("tcp6", "[64:ff9b::7f00:1%eth0]:443", nil); err == nil {
+		t.Error("zoned NAT64 dial address accepted")
+	}
+}

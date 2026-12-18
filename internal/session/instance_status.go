@@ -407,6 +407,11 @@ func (i *Instance) ExitCode() *int {
 	}
 	i.mu.RLock()
 	defer i.mu.RUnlock()
+	return i.exitCodeLocked()
+}
+
+// exitCodeLocked is ExitCode; the caller holds mu.
+func (i *Instance) exitCodeLocked() *int {
 	if i.terminatedPaneSubstate != SubstateProcessExited ||
 		(i.Status != StatusIdle && i.Status != StatusError) || i.terminatedPaneExitCode == nil {
 		return nil
@@ -719,6 +724,44 @@ func (i *Instance) CachedSubstate() Substate {
 		return SubstateNone
 	}
 	return i.reconcileSubstate(tmuxSess.CachedSubstate())
+}
+
+// TryCachedSubstate is CachedSubstate for TUI draw paths, which must never
+// queue behind a writer of mu (#1753, #3639): ok is false when the lock is
+// busy, and the caller draws the render snapshot's copy instead.
+func (i *Instance) TryCachedSubstate() (Substate, bool) {
+	if !i.mu.TryRLock() {
+		return SubstateNone, false
+	}
+	auth := i.authHeld
+	term := SubstateNone
+	if i.Status == StatusError || i.Status == StatusIdle {
+		term = i.terminatedPaneSubstate
+	}
+	i.mu.RUnlock()
+	if auth {
+		return SubstateAuth401, true
+	}
+	if term != SubstateNone {
+		return term, true
+	}
+	tmuxSess := i.GetTmuxSession()
+	if tmuxSess == nil {
+		return SubstateNone, true
+	}
+	return i.tryReconcileSubstate(tmuxSess.CachedSubstate())
+}
+
+// TryExitCode is ExitCode for TUI draw paths: ok is false when mu is busy.
+func (i *Instance) TryExitCode() (*int, bool) {
+	if i == nil {
+		return nil, true
+	}
+	if !i.mu.TryRLock() {
+		return nil, false
+	}
+	defer i.mu.RUnlock()
+	return i.exitCodeLocked(), true
 }
 
 // ParsePersistedStatus validates a persisted row.Status string against the

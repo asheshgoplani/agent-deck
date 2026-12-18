@@ -176,7 +176,7 @@ func TestToolNameFromWebPatchDoesNotReachTerminal(t *testing.T) {
 		}
 		assertClean(t, "switcher", swOut)
 
-		assertClean(t, "search row", renderSearchResult(inst, "", false, 80))
+		assertClean(t, "search row", renderSearchResult(heldSearchLabel(inst), inst, "", false, 80))
 	}
 }
 
@@ -198,7 +198,7 @@ func TestInfoCardPathGroupModelDoNotReachTerminal(t *testing.T) {
 		out := renderPreviewFor(t, inst2)
 		assertClean(t, "group badge / model lines", out)
 		var b strings.Builder
-		renderLaunchModelInfoLines(&b, inst2)
+		renderLaunchModelInfoLines(&b, inst2, inst2.DisplayFieldsThreadSafe(), true)
 		assertClean(t, "model lines", b.String())
 
 		var gb strings.Builder

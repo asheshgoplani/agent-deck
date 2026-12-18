@@ -1139,10 +1139,13 @@ func (h *Home) renderFrame() (string, bool) {
 		}
 		dismissHint := lipgloss.NewStyle().Foreground(ColorText).Render(
 			fmt.Sprintf(" (auto-dismiss in %ds)", int(remaining.Seconds())+1))
-		errMsg := ErrorStyle.Render("⚠ "+termtext.CleanField(h.err.Error())) + dismissHint
+		// The message can carry a session's stored title (a rejected send
+		// target, a copy notice): cleaned here, where it is drawn (#3639).
+		footerText := termtext.CleanField(h.err.Error())
+		errMsg := ErrorStyle.Render("⚠ "+footerText) + dismissHint
 		if isFooterNotice(h.err) {
 			// Something worked: a check mark, not the warning sign.
-			errMsg = SuccessStyle.Render("✓ "+termtext.CleanField(h.err.Error())) + dismissHint
+			errMsg = SuccessStyle.Render("✓ "+footerText) + dismissHint
 		}
 		b.WriteString("\n")
 		b.WriteString(errMsg)
@@ -2006,25 +2009,25 @@ func (h *Home) renderHelpBarMinimal() string {
 			contextKeys = renderKeys("⏎", newKey, quickKey, groupKey)
 		} else {
 			contextKeys = renderKeys("⏎", newKey, quickKey, restartKey)
-			if item.Session != nil && item.Session.CanRestartFresh() {
+			if item.Session != nil && h.sessionCanRestartFresh(item.Session) {
 				freshRendered := renderKeys(restartFreshKey)
 				if freshRendered != "" {
 					contextKeys += " " + freshRendered
 				}
 			}
-			if item.Session != nil && item.Session.CanFork() {
+			if item.Session != nil && h.sessionCanFork(item.Session) {
 				forkRendered := renderKeys(forkKey)
 				if forkRendered != "" {
 					contextKeys += " " + forkRendered
 				}
 			}
-			if item.Session != nil && session.ToolSupportsMCPManager(item.Session.Tool) {
+			if item.Session != nil && session.ToolSupportsMCPManager(h.sessionTool(item.Session)) {
 				mcpRendered := renderKeys(mcpKey)
 				if mcpRendered != "" {
 					contextKeys += " " + mcpRendered
 				}
 			}
-			if item.Session != nil && session.SupportsProjectSkills(item.Session.Tool) {
+			if item.Session != nil && session.SupportsProjectSkills(h.sessionTool(item.Session)) {
 				skillsRendered := renderKeys(skillsKey)
 				if skillsRendered != "" {
 					contextKeys += " " + skillsRendered
@@ -2113,10 +2116,10 @@ func (h *Home) renderHelpBarCompact() string {
 			if key := h.actionKey(hotkeyPromptSession); key != "" {
 				contextHints = append(contextHints, h.helpKeyShort(key, "Send"))
 			}
-			if item.Session != nil && item.Session.CanRestartFresh() && restartFreshKey != "" {
+			if item.Session != nil && h.sessionCanRestartFresh(item.Session) && restartFreshKey != "" {
 				contextHints = append(contextHints, h.helpKeyShort(restartFreshKey, "Fresh"))
 			}
-			if item.Session != nil && item.Session.CanFork() {
+			if item.Session != nil && h.sessionCanFork(item.Session) {
 				if key := h.actionKey(hotkeyQuickFork); key != "" {
 					contextHints = append(contextHints, h.helpKeyShort(key, "Fork"))
 				}
@@ -2124,12 +2127,12 @@ func (h *Home) renderHelpBarCompact() string {
 			if key := h.actionKey(hotkeyQueueMessage); key != "" {
 				contextHints = append(contextHints, h.helpKeyShort(key, "Queue"))
 			}
-			if item.Session != nil && session.SupportsProjectSkills(item.Session.Tool) {
+			if item.Session != nil && session.SupportsProjectSkills(h.sessionTool(item.Session)) {
 				if key := h.actionKey(hotkeySkillsManager); key != "" {
 					contextHints = append(contextHints, h.helpKeyShort(key, "Skills"))
 				}
 			}
-			if item.Session != nil && session.ToolSupportsMCPManager(item.Session.Tool) {
+			if item.Session != nil && session.ToolSupportsMCPManager(h.sessionTool(item.Session)) {
 				if key := h.actionKey(hotkeyMCPManager); key != "" {
 					contextHints = append(contextHints, h.helpKeyShort(key, "MCP"))
 				}
@@ -2316,17 +2319,17 @@ func (h *Home) renderHelpBarFull() string {
 			if restartKey != "" {
 				primaryHints = append(primaryHints, h.helpKey(restartKey, "Restart"))
 			}
-			if item.Session != nil && item.Session.CanRestartFresh() && restartFreshKey != "" {
+			if item.Session != nil && h.sessionCanRestartFresh(item.Session) && restartFreshKey != "" {
 				primaryHints = append(primaryHints, h.helpKey(restartFreshKey, "Restart Fresh"))
 			}
 			// Only show fork hints when the selected tool supports Agent Deck forking.
-			if item.Session != nil && item.Session.CanFork() {
+			if item.Session != nil && h.sessionCanFork(item.Session) {
 				if forkKeys != "" {
 					primaryHints = append(primaryHints, h.helpKey(forkKeys, "Fork"))
 				}
 			}
 			// Show MCP Manager and preview mode toggle for Claude and Gemini sessions
-			if item.Session != nil && session.ToolSupportsMCPManager(item.Session.Tool) {
+			if item.Session != nil && session.ToolSupportsMCPManager(h.sessionTool(item.Session)) {
 				if mcpKey != "" {
 					primaryHints = append(primaryHints, h.helpKey(mcpKey, "MCP"))
 				}
@@ -2334,7 +2337,7 @@ func (h *Home) renderHelpBarFull() string {
 					primaryHints = append(primaryHints, h.helpKey(previewKey, h.previewModeShort()))
 				}
 			}
-			if item.Session != nil && session.SupportsProjectSkills(item.Session.Tool) {
+			if item.Session != nil && session.SupportsProjectSkills(h.sessionTool(item.Session)) {
 				if skillsKey != "" {
 					primaryHints = append(primaryHints, h.helpKey(skillsKey, "Skills"))
 				}
@@ -2726,7 +2729,7 @@ func (h *Home) curatedContextHints(item session.Item) []footerHint {
 		if s == nil {
 			return hints
 		}
-		if sessionIsQueued(s) {
+		if h.sessionIsQueued(s) {
 			// Queued: waiting for a group slot, no tmux yet — so it is neither
 			// attachable (no pane to enter) nor restartable (nothing running to
 			// restart). The only meaningful actions are dropping it from the
@@ -2735,12 +2738,12 @@ func (h *Home) curatedContextHints(item session.Item) []footerHint {
 			// tmux (PR #1289 review nit 2b).
 			add(h.actionKey(hotkeyDelete), "delete")
 			add(newQuick, "new")
-		} else if sessionIsDead(s) {
+		} else if h.sessionIsDead(s) {
 			// Dead (stopped or error): restart, then restart-fresh when the
 			// tool tracks a session id, then delete — the actions for a session
 			// that broke or was parked, in order of likely intent.
 			add(h.actionKey(hotkeyRestart), "restart")
-			if s.CanRestartFresh() {
+			if h.sessionCanRestartFresh(s) {
 				add(h.actionKey(hotkeyRestartFresh), "restart fresh")
 			}
 			add(h.actionKey(hotkeyDelete), "delete")
@@ -2749,7 +2752,7 @@ func (h *Home) curatedContextHints(item session.Item) []footerHint {
 			// most relevant follow-up (fork while forkable, else new).
 			add("⏎", "attach")
 			add(h.actionKey(hotkeyRestart), "restart")
-			if s.CanFork() {
+			if h.sessionCanFork(s) {
 				add(h.actionKey(hotkeyQuickFork), "fork")
 			} else {
 				add(newQuick, "new")
@@ -2782,19 +2785,21 @@ func (h *Home) curatedContextHints(item session.Item) []footerHint {
 }
 
 // sessionIsDead reports whether a session is stopped or errored — the states
-// for which restart, rather than attach, is the relevant footer action. Reads
-// the status via the thread-safe getter since the render goroutine runs
-// concurrently with backgroundStatusUpdate (PR #1289 review nit 2).
-func sessionIsDead(s *session.Instance) bool {
-	status := s.GetStatusThreadSafe()
-	return status == session.StatusStopped || status == session.StatusError
+// for which restart, rather than attach, is the relevant footer action. The
+// status is read without waiting on the session's lock, which the background
+// status sweep holds as a writer (PR #1289 review nit 2, #1753): a copy
+// taken under a lock free right now, else the render snapshot's.
+func (h *Home) sessionIsDead(s *session.Instance) bool {
+	f, _ := h.sessionFields(s)
+	return f.Status == session.StatusStopped || f.Status == session.StatusError
 }
 
 // sessionIsQueued reports whether a session is waiting for a group slot and has
 // no tmux yet — so it is neither attachable nor restartable. Reads the status
-// via the thread-safe getter for the same concurrency reason as sessionIsDead.
-func sessionIsQueued(s *session.Instance) bool {
-	return s.GetStatusThreadSafe() == session.StatusQueued
+// as sessionIsDead does.
+func (h *Home) sessionIsQueued(s *session.Instance) bool {
+	f, _ := h.sessionFields(s)
+	return f.Status == session.StatusQueued
 }
 
 // renderHelpBarCurated renders the lighter, context-aware footer (the default

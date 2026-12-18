@@ -13,8 +13,8 @@ import { loadMatrix } from '../helpers/parity-matrix.js'
 const MATRIX = loadMatrix()
 
 // Pinned counts so silent row deletion fails the build.
-const EXPECTED_STATE_ROWS = 47
-const EXPECTED_PRESENT_FIELDS = 44
+const EXPECTED_STATE_ROWS = 48
+const EXPECTED_PRESENT_FIELDS = 45
 
 const PRESENT = MATRIX.stateFields.filter((f) => !f.isMissing && f.jsonKey)
 const MISSING = MATRIX.stateFields.filter((f) => f.isMissing)
@@ -38,7 +38,8 @@ test.describe('parity: matrix structural invariants', () => {
 test.describe('parity: state fields surfaced by /api/sessions', () => {
   test.beforeEach(async ({ request }) => {
     await request.post('/__fixture/reset')
-    // Fork sess-001 so a session in the snapshot has parentSessionId set.
+    // Fork sess-001 so a session in the snapshot has parentSessionId and
+    // forkedFrom (#3639) set.
     // The matrix promises that field is present in the JSON shape; an empty
     // string would be omitted by Go's `omitempty` tag, so we need at least
     // one session that legitimately carries it.

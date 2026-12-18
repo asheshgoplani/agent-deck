@@ -532,7 +532,7 @@ func CleanKeepSGR(s string) string {
 // string) safe to print on one line: escape sequences go whole, then Clean
 // drops what is left of the controls, line breaks included.
 func CleanField(s string) string {
-	if isPlainLine(s) {
+	if isSafeLine(s) {
 		return s
 	}
 	return Clean(run(s, false))
@@ -624,6 +624,33 @@ func isPlainLine(s string) bool {
 		if c := s[i]; c < 0x20 || c >= 0x7f {
 			return false
 		}
+	}
+	return true
+}
+
+// isSafeLine reports text with nothing to filter, so CleanField can return
+// it without allocating: valid UTF-8 with no control (C0, DEL, C1, which
+// covers ESC, CSI and line breaks), bidi control or invisible separator. The
+// TUI cleans every title on every snapshot refresh, and CJK or emoji titles
+// must not pay for a filter run each time (#3639).
+func isSafeLine(s string) bool {
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			if c < 0x20 || c == 0x7f {
+				return false
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			return false
+		}
+		if unicode.IsControl(r) || isBidiControl(r) || isInvisibleSeparator(r) {
+			return false
+		}
+		i += size
 	}
 	return true
 }

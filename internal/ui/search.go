@@ -50,6 +50,7 @@ type Search struct {
 	scopedGroup    string                                 // Non-empty => filter items to this exact GroupPath (v1.7.60)
 	notice         string                                 // why G landed here instead of Recall; drawn under the input until Hide
 	localOnly      bool                                   // SetRemoteItems adds nothing until Hide (G fallback, Alt+/ with no group)
+	labels         overlayLabels                          // local rows' titles and tools, never read from the Instance in View
 }
 
 // NewSearch creates a new search overlay
@@ -328,14 +329,31 @@ func (s *Search) Update(msg tea.Msg) (*Search, tea.Cmd) {
 // in name order: FilterByQuery ranks by match distance with a stable sort, so
 // a closer remote match comes before a weaker local one, and equal matches
 // keep local first, then remote-name order.
+//
+// A local session is matched on the copy overlayLabels.hold takes here on the
+// update loop under a lock that is free right now, never on the Instance's
+// fields: a web PATCH (WebMutator.UpdateSession) rewrites the title and tool
+// from another goroutine (#3639). The results are the instances themselves,
+// so Enter acts on the stored session.
 func (s *Search) updateResults() {
+	s.labels.hold(s.allItems)
 	items := s.allItems
 	if len(s.remoteItems) > 0 {
 		items = make([]*session.Instance, 0, len(s.allItems)+len(s.remoteItems))
 		items = append(append(items, s.allItems...), s.remoteItems...)
 	}
-	s.results = append([]*session.Instance(nil), session.FilterByQuery(items, s.input.Value())...)
+	s.results = append([]*session.Instance(nil), session.FilterByQueryFields(items, s.input.Value(), s.searchFields)...)
 	s.cursor = 0
+}
+
+// searchFields is what the filter matches item on: a remote stand-in's own
+// copy (built from a remote listing, never written after), else the local
+// session's held copy (overlayLabels.searchFields).
+func (s *Search) searchFields(item *session.Instance) session.SearchFields {
+	if _, remote := s.remoteRefs[item]; remote {
+		return session.SearchFields{Title: item.Title, ProjectPath: item.ProjectPath, Tool: item.Tool, Status: item.Status}
+	}
+	return s.labels.searchFields(item)
 }
 
 // View renders the search overlay
@@ -373,7 +391,7 @@ func (s *Search) View() string {
 	end := min(start+maxResults, len(s.results))
 	resultRows := make([]string, 0, end-start)
 	for i := start; i < end; i++ {
-		resultRows = append(resultRows, renderSearchResult(s.results[i], s.remoteRefs[s.results[i]].remote, i == s.cursor, overlayWidth-overlayStyle.GetHorizontalFrameSize()-resultItemStyle.GetHorizontalFrameSize()))
+		resultRows = append(resultRows, renderSearchResult(s.resultLabel(s.results[i]), s.results[i], s.remoteRefs[s.results[i]].remote, i == s.cursor, overlayWidth-overlayStyle.GetHorizontalFrameSize()-resultItemStyle.GetHorizontalFrameSize()))
 	}
 	if len(resultRows) == 0 {
 		resultRows = []string{""}
@@ -434,10 +452,27 @@ func (s *Search) View() string {
 	return centerInScreen(overlay, s.width, s.height)
 }
 
-// renderSearchResult draws one result row; remote is the remote's name for a
-// remote session ("" for a local one) and ends the name, so a middle cut keeps it.
-func renderSearchResult(item *session.Instance, remote string, selected bool, width int) string {
-	name := termtext.CleanField(item.Title) + " (" + termtext.CleanField(item.Tool) + ")"
+// resultLabel is the title and tool a result row draws. A remote stand-in is
+// the overlay's own copy, built from a remote listing and never written
+// after, so its fields are read as they are; a local session's come from
+// overlayLabels, never from the Instance, which a web rename writes from
+// another goroutine and a status sweep holds locked (#1753).
+func (s *Search) resultLabel(item *session.Instance) overlayLabel {
+	if _, remote := s.remoteRefs[item]; remote {
+		return overlayLabel{title: termtext.CleanField(item.Title), tool: termtext.CleanField(item.Tool), status: item.Status, path: item.ProjectPath}
+	}
+	return s.labels.label(item)
+}
+
+// renderSearchResult draws one result row from its label (title and tool
+// cleaned for the terminal, the path tail cleaned here); remote is the
+// remote's name for a remote session ("" for a local one) and ends the name,
+// so a middle cut keeps it. The project path comes from the label, never the
+// live Instance, which a web PATCH or CLI edit rewrites under its lock. The
+// group is read from the item: GroupPath is moved under Home.instancesMu, not
+// Instance.mu (out of #3639's scope), and is cleaned here like the path.
+func renderSearchResult(lbl overlayLabel, item *session.Instance, remote string, selected bool, width int) string {
+	name := lbl.title + " (" + lbl.tool + ")"
 	if remote != "" {
 		name += " @" + remote
 	}
@@ -445,8 +480,8 @@ func renderSearchResult(item *session.Instance, remote string, selected bool, wi
 	if group == "" {
 		group = session.DefaultGroupPath
 	}
-	pathTail := termtext.CleanField(filepath.Base(strings.TrimRight(item.ProjectPath, string(filepath.Separator))))
-	if item.ProjectPath == "" {
+	pathTail := termtext.CleanField(filepath.Base(strings.TrimRight(lbl.path, string(filepath.Separator))))
+	if lbl.path == "" || pathTail == "" {
 		pathTail = "?"
 	}
 	// Give the title the row first. Metadata uses the remaining space and

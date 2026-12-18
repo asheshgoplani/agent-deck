@@ -232,6 +232,13 @@ func (h *Home) renderEmbeddedSessionItem(
 		return
 	}
 
+	// #3639: Tool, Color and Pin as a copy taken only if the session's lock
+	// is free right now (a web PATCH writes them under it), else the
+	// snapshot's copy; never the live fields, never a wait.
+	rowFields, live := inst.TryDisplayFieldsThreadSafe()
+	if !live {
+		rowFields = state.fields
+	}
 	statusIcon, statusStyle := rowStatusGlyph(state.status, state.substate, inst.IsArchived())
 	_, restarting := h.resumingSessions[inst.ID]
 	if restarting {
@@ -248,7 +255,7 @@ func (h *Home) renderEmbeddedSessionItem(
 	// display text; Unicode lowercasing has different equivalence rules.
 	rawTool := strings.TrimSpace(state.tool)
 	if rawTool == "" {
-		rawTool = strings.TrimSpace(inst.Tool)
+		rawTool = strings.TrimSpace(rowFields.Tool)
 	}
 	tool := strings.ToLower(rawTool)
 	toolIcon := ""
@@ -257,8 +264,8 @@ func (h *Home) renderEmbeddedSessionItem(
 	}
 
 	titleStyle := rowTitleStyle(state.status)
-	if inst.Color != "" {
-		titleStyle = titleStyle.Foreground(lipgloss.Color(inst.Color))
+	if rowFields.Color != "" {
+		titleStyle = titleStyle.Foreground(lipgloss.Color(rowFields.Color))
 	}
 
 	// Read the label from the snapshot, not Instance.Title: the snapshot exists
@@ -268,9 +275,9 @@ func (h *Home) renderEmbeddedSessionItem(
 	displayTitle, _ := sessionDisplayLabelsFromState(state)
 	label := strings.TrimSpace(displayTitle)
 	if label == "" {
-		label = inst.ID
+		label = termtext.CleanField(inst.ID)
 	}
-	if inst.Pin != session.PinNone {
+	if rowFields.Pin != session.PinNone {
 		label = "📌 " + label
 	}
 
@@ -304,13 +311,30 @@ func (h *Home) renderEmbeddedSessionItem(
 	if rowLines == 1 && toolIcon != "" {
 		toolPrefix = toolIcon + " "
 	}
+	// #3639: the fork cue lives on the metadata line; at one line per
+	// session it moves onto the identity line, after the title.
+	isFork := inst.ForkedFrom != ""
+	forkSuffix := ""
+	if rowLines == 1 && isFork {
+		forkSuffix = " " + forkGlyph
+		// The row is cut to listWidth below, so a long title would cut the
+		// glyph off; shorten the title first to keep the cue's cells.
+		prefixPlain := gutter + indent + marker + chevron + statusIcon + " " + toolPrefix
+		room := listWidth - cellWidth(prefixPlain) - cellWidth(forkSuffix)
+		if cellWidth(label) > room {
+			label = cellTruncate(label, max(0, room), "…")
+		}
+	}
 
-	firstPlain := gutter + indent + marker + chevron + statusIcon + " " + toolPrefix + label
+	firstPlain := gutter + indent + marker + chevron + statusIcon + " " + toolPrefix + label + forkSuffix
 	first := gutter + indent + marker + chevron + statusStyle.Render(statusIcon) + " "
 	if toolPrefix != "" {
 		first += GetToolStyle(tool).Bold(true).Render(toolIcon) + " "
 	}
 	first += titleStyle.Render(label)
+	if forkSuffix != "" {
+		first += DimStyle.Render(forkSuffix)
+	}
 
 	metadataParts := make([]string, 0, 6)
 	metadataParts = append(metadataParts, statusText)
@@ -322,6 +346,9 @@ func (h *Home) renderEmbeddedSessionItem(
 	}
 	if restarting {
 		metadataParts = append(metadataParts, "restarting…")
+	}
+	if isFork {
+		metadataParts = append(metadataParts, forkGlyph+" fork") // #3639
 	}
 	if !h.compactSidebar && state.paneTitle != "" && state.paneTitle != label {
 		metadataParts = append(metadataParts, state.paneTitle)
@@ -398,6 +425,13 @@ func renderSidebarMetadataLine(prefix, text string, width int, highlighted bool)
 }
 
 func renderEmbeddedTerminal(title, status, tool, preview string, width, height, scrollOffset int) string {
+	return renderEmbeddedTerminalOrigin(title, status, tool, "", preview, width, height, scrollOffset)
+}
+
+// renderEmbeddedTerminalOrigin is renderEmbeddedTerminal for a fork: origin
+// is its "⑂ fork of <origin>" line (#3639), shown on the meta line; "" for a
+// session that is not a fork.
+func renderEmbeddedTerminalOrigin(title, status, tool, origin, preview string, width, height, scrollOffset int) string {
 	contentWidth := max(1, width-2)
 	header := title
 	if status != "" {
@@ -409,6 +443,9 @@ func renderEmbeddedTerminal(title, status, tool, preview string, width, height, 
 	meta := strings.TrimSpace(termtext.CleanField(tool))
 	if meta != "" {
 		meta += "  ·  "
+	}
+	if origin != "" {
+		meta += origin + "  ·  "
 	}
 	meta += "Ctrl+Q detach"
 	meta = lipgloss.NewStyle().Foreground(ColorTextDim).Render(fitCellWidth(meta, contentWidth))

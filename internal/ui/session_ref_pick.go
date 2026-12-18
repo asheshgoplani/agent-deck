@@ -110,11 +110,11 @@ func (h *Home) startSessionRefPick() {
 		return
 	}
 	if strings.TrimSpace(src.SSHHost) != "" {
-		h.sessionRefToast(false, "%s runs on %s: remote sessions can't give a reference yet", src.Title, src.SSHHost)
+		h.sessionRefToast(false, "%s runs on %s: remote sessions can't give a reference yet", termtext.CleanField(h.sessionTitle(src)), src.SSHHost)
 		return
 	}
 	h.sessionRef.srcID = src.ID
-	h.sessionRef.srcTitle = src.Title
+	h.sessionRef.srcTitle = h.sessionTitle(src)
 }
 
 // handleSessionRefPickKey runs before the main switch while picking.
@@ -172,24 +172,36 @@ func (h *Home) sessionRefTarget() (src, dst *session.Instance, why string) {
 	if dst == nil {
 		return src, nil, ""
 	}
+	// #3639: this runs on every frame, so the refusal wording takes the
+	// draw copies (sessionRefDrawFields), never the live Instance.
+	srcF, dstF := h.sessionRefDrawFields(src), h.sessionRefDrawFields(dst)
 	if r := sessionref.Check(
-		sessionref.Endpoint{Inst: src, Profile: h.profile},
-		sessionref.Endpoint{Inst: dst, Profile: h.profile},
+		sessionref.Endpoint{Inst: src, Profile: h.profile, Fields: &srcF},
+		sessionref.Endpoint{Inst: dst, Profile: h.profile, Fields: &dstF},
 		false, nil); r != nil {
-		return src, nil, sessionRefRefusalText(r, dst)
+		return src, nil, sessionRefRefusalText(r, h.sessionTitle(dst))
 	}
-	if st := dst.GetStatusThreadSafe(); st == session.StatusStopped || st == session.StatusError {
-		return src, nil, fmt.Sprintf("%s is not running: start it first (%s)", dst.Title, h.actionKey(hotkeyRestart))
+	// #3639: the stored status, read under the target's lock: it gates
+	// typing into the target.
+	if s := h.actionStatus(dst); s == session.StatusStopped || s == session.StatusError {
+		return src, nil, fmt.Sprintf("%s is not running: start it first (%s)", termtext.CleanField(h.sessionTitle(dst)), h.actionKey(hotkeyRestart))
 	}
 	return src, dst, ""
 }
 
-// sessionRefRefusalText is the short TUI wording for a core refusal.
-func sessionRefRefusalText(r *sessionref.Refusal, dst *session.Instance) string {
-	title := ""
-	if dst != nil {
-		title = dst.Title
+// sessionRefDrawFields is inst's fields for a draw: the try-lock or
+// snapshot copy (sessionFields), else the ID as its title. It never waits
+// on the session's lock.
+func (h *Home) sessionRefDrawFields(inst *session.Instance) session.DisplayFields {
+	if f, ok := h.sessionFields(inst); ok {
+		return f
 	}
+	return session.DisplayFields{Title: inst.ID}
+}
+
+// sessionRefRefusalText is the short TUI wording for a core refusal.
+func sessionRefRefusalText(r *sessionref.Refusal, dstTitle string) string {
+	title := termtext.CleanField(dstTitle)
 	switch r.Code {
 	case sessionref.CodeSameSession:
 		return "that is the same session: pick a different one"
@@ -234,7 +246,7 @@ func (h *Home) dropSessionRef() tea.Cmd {
 	opts := sessionref.Options{Insert: h.sessionRef.insert, Capture: h.sessionRef.capture, Running: h.sessionExists}
 	srcEP := sessionref.Endpoint{Inst: src, Profile: h.profile}
 	dstEP := sessionref.Endpoint{Inst: dst, Profile: h.profile}
-	dstTitle := dst.Title
+	dstTitle := h.sessionTitle(dst)
 	return func() tea.Msg {
 		res, err := hand(srcEP, dstEP, opts)
 		return sessionRefResultMsg{srcID: srcID, srcTitle: srcTitle, dstTitle: dstTitle, res: res, err: err}
@@ -251,7 +263,7 @@ func (h *Home) handleSessionRefResult(msg sessionRefResultMsg) {
 	text := "could not hand the reference"
 	var r *sessionref.Refusal
 	if errors.As(msg.err, &r) {
-		text = sessionRefRefusalText(r, &session.Instance{Title: msg.dstTitle})
+		text = sessionRefRefusalText(r, msg.dstTitle)
 	} else if msg.err != nil {
 		text = msg.err.Error()
 	}
@@ -268,11 +280,12 @@ func (h *Home) sessionRefHintText() string {
 	src, dst, why := h.sessionRefTarget()
 	a := h.sessionRef.srcTitle
 	if src != nil {
-		a = src.Title
+		a = h.sessionTitle(src)
 	}
+	a = termtext.CleanField(a)
 	switch {
 	case dst != nil:
-		return fmt.Sprintf("◆ %s ───▶ %s   ⏎ drop · esc cancel · nothing is sent", a, dst.Title)
+		return fmt.Sprintf("◆ %s ───▶ %s   ⏎ drop · esc cancel · nothing is sent", a, termtext.CleanField(h.sessionTitle(dst)))
 	case why != "":
 		return fmt.Sprintf("◆ %s -> ✗ %s", a, why)
 	default:
@@ -325,11 +338,14 @@ func (h *Home) sessionRefToastActive() bool {
 // renderSessionRefToastOverHelpBar draws the toast in the help bar's key row
 // (a line below the help bar is clipped by the viewport), keeping line one.
 func (h *Home) renderSessionRefToastOverHelpBar(helpBar string) string {
+	// The text carries stored session titles: cleaned here, where it is
+	// drawn (#3639).
+	text := termtext.CleanField(h.err.Error())
 	var line string
 	if h.sessionRef.toastOK {
-		line = lipgloss.NewStyle().Foreground(ColorGreen).Bold(true).Render(" ✓ " + termtext.CleanField(h.err.Error()))
+		line = lipgloss.NewStyle().Foreground(ColorGreen).Bold(true).Render(" ✓ " + text)
 	} else {
-		line = ErrorStyle.Render(" ✗ " + termtext.CleanField(h.err.Error()))
+		line = ErrorStyle.Render(" ✗ " + text)
 	}
 	if h.width > 0 && cellWidth(line) > h.width {
 		line = ansi.Truncate(line, h.width, "…")

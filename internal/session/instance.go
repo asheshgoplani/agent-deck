@@ -151,6 +151,12 @@ type Instance struct {
 	// reportsToCleared makes the next save write an explicit empty
 	// reports_to, so the extras merge does not carry the old value forward.
 	reportsToCleared bool
+	// ForkedFrom is the id of the session this one was forked from (issue
+	// #3639), set once at fork time and never cleared. A label only: the
+	// fork's tree position, grouping and routing ignore it. Persisted in the
+	// tool_data extras zone (forked_from.go); "" for a session that was not
+	// forked or was created before the field existed.
+	ForkedFrom string `json:"forked_from,omitempty"`
 
 	// ConductorName is the stable conductor key ([conductors.<name>],
 	// meta.json), stamped by `conductor setup` and persisted in the tool_data
@@ -823,8 +829,13 @@ type Instance struct {
 	// Use GetStatus()/SetStatus() and GetTool()/SetTool() for thread-safe access.
 	// UpdateStatus() acquires the write lock internally.
 	mu sync.RWMutex
+	// sortKeys is the title and pin last read under mu by a list sort
+	// (sortKeysThreadSafe), used when mu is busy so a sort never waits on
+	// it and never reads the fields SetField writes under it (#3639).
+	sortKeys atomic.Pointer[instanceSortKeys]
 
-	// archiveMu guards ArchivedAt alone (IsArchived, SetArchivedAtThreadSafe).
+	// archiveMu guards ArchivedAt (IsArchived, SetArchivedAtThreadSafe) and
+	// SupersededBy (SupersededByThreadSafe), which the switch sets together.
 	// It is not mu: UpdateStatus holds mu across tool detection and metadata
 	// I/O, and the TUI checks the archive state of every row it renders.
 	archiveMu sync.RWMutex
@@ -1285,6 +1296,34 @@ func (inst *Instance) ObservedTool() string {
 func (inst *Instance) DisplayToolThreadSafe() string {
 	inst.mu.RLock()
 	defer inst.mu.RUnlock()
+	return inst.displayToolLocked()
+}
+
+// TryStatusThreadSafe is GetStatusThreadSafe for a caller on the TUI's update
+// loop that must not queue behind a status sweep holding mu (#1753): ok is
+// false, and nothing is read, when a writer holds or waits for the lock.
+func (inst *Instance) TryStatusThreadSafe() (status Status, ok bool) {
+	if !inst.mu.TryRLock() {
+		return "", false
+	}
+	defer inst.mu.RUnlock()
+	return inst.Status, true
+}
+
+// TryLabelsThreadSafe reads the title, display tool and status under the read
+// lock only when it is free now; ok is false, and nothing is read, when a
+// writer holds or waits for it. For callers on the TUI's goroutines that must
+// never queue behind a status sweep holding Instance.mu (#1753).
+func (inst *Instance) TryLabelsThreadSafe() (title, tool string, status Status, ok bool) {
+	if !inst.mu.TryRLock() {
+		return "", "", "", false
+	}
+	defer inst.mu.RUnlock()
+	return inst.Title, inst.displayToolLocked(), inst.Status, true
+}
+
+// displayToolLocked is DisplayToolThreadSafe's rule; the caller holds mu.
+func (inst *Instance) displayToolLocked() string {
 	tool := inst.Tool
 	if inst.observedTool != "" && inst.observedTool != "shell" {
 		tool = inst.observedTool
@@ -1333,6 +1372,17 @@ func (inst *Instance) SetTitleThreadSafe(t string) {
 	inst.mu.Lock()
 	inst.Title = t
 	inst.mu.Unlock()
+}
+
+// withWriteLock runs set under the instance's write lock. SetField writes
+// every plain field through it, as SetTitleThreadSafe does for the title, so
+// a reader that holds mu (TryLabelsThreadSafe, DisplayToolThreadSafe) never
+// overlaps a web or CLI edit made on another goroutine. set must only assign
+// fields: it must not call anything that takes mu.
+func (inst *Instance) withWriteLock(set func()) {
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+	set()
 }
 
 // SetToolThreadSafe sets the tool name with write-lock protection.
@@ -3731,25 +3781,31 @@ func (i *Instance) SetOMPOptions(opts *OMPOptions) error {
 // `mcp_servers:` schema (user-scoped, YAML), not Claude's project-scoped
 // .mcp.json — agent-deck does not manage it yet.
 func (i *Instance) GetMCPInfo() *MCPInfo {
+	return i.MCPInfoWith(i.DisplayFieldsThreadSafe())
+}
+
+// MCPInfoWith is GetMCPInfo for the tool, command and project path in f, a
+// copy taken under the session's lock (#3639).
+func (i *Instance) MCPInfoWith(f DisplayFields) *MCPInfo {
 	switch {
-	case IsCodexCompatible(i.Tool):
+	case IsCodexCompatible(f.Tool):
 		if i.isRemoteSession() {
 			return &MCPInfo{}
 		}
-		return GetCodexMCPInfo(i.getCodexHomeDir())
-	case IsClaudeCompatible(i.Tool):
-		return GetMCPInfo(i.ProjectPath)
-	case i.Tool == "gemini":
-		return GetGeminiMCPInfo(i.ProjectPath)
-	case i.Tool == "cursor":
-		return GetCursorMCPInfo(i.ProjectPath)
-	case CanonicalToolName(i.Tool) == "opencode":
+		return GetCodexMCPInfo(i.codexHomeForCommand(i.resolveCodexCommand(f.Command)))
+	case IsClaudeCompatible(f.Tool):
+		return GetMCPInfo(f.ProjectPath)
+	case f.Tool == "gemini":
+		return GetGeminiMCPInfo(f.ProjectPath)
+	case f.Tool == "cursor":
+		return GetCursorMCPInfo(f.ProjectPath)
+	case CanonicalToolName(f.Tool) == "opencode":
 		// <project>/opencode.json (local) + ~/.config/opencode/opencode.json
 		// (global), the same files WriteLocalMCPConfig/WriteGlobalMCPConfig
 		// write. Without this, `mcp attached` lists nothing and a global
 		// attach/detach rebuilds the list from empty, dropping catalog
 		// servers already attached (#3457).
-		return GetOpenCodeMCPInfo(i.ProjectPath)
+		return GetOpenCodeMCPInfo(f.ProjectPath)
 	default:
 		return nil
 	}
