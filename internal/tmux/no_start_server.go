@@ -209,10 +209,10 @@ func serverKnownRunning(socketName string) bool {
 	if pm := GetPipeManager(); pm != nil && pm.hasAlivePipeOnSocket(socket) {
 		return true
 	}
-	// The shared cache merges names across servers. Only a fresh count
-	// from this socket's own listing can justify guarding its first start.
+	// The shared cache merges names across servers. Only a fresh,
+	// nonempty listing of this socket can justify guarding a start.
 	sessionCacheMu.RLock()
-	listed := !sessionCacheStale() && sessionCacheListedCounts[socket] > 0
+	listed := !sessionCacheStale() && len(sessionCacheListings[socket]) > 0
 	sessionCacheMu.RUnlock()
 	if listed {
 		return true

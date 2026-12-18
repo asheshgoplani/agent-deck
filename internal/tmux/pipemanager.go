@@ -294,8 +294,8 @@ func (pm *PipeManager) RefreshAllActivities() (map[string]int64, map[string][]Wi
 	return sessions, windows, err
 }
 
-// refreshAllActivitiesBySocket is RefreshAllActivities plus the session count for each successful listing.
-func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[string][]WindowInfo, map[string]int, error) {
+// refreshAllActivitiesBySocket is RefreshAllActivities plus each successful per-socket listing.
+func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[string][]WindowInfo, socketListings, error) {
 	pm.mu.RLock()
 	pipes := selectPipesPerSocket(pm.pipes)
 	pm.mu.RUnlock()
@@ -306,7 +306,7 @@ func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[str
 
 	sessionCache := make(map[string]int64)
 	windowCache := make(map[string][]WindowInfo)
-	listed := make(map[string]int, len(pipes))
+	listed := make(socketListings, len(pipes))
 	var firstErr error
 	for _, pipe := range pipes {
 		// Must use the same tmuxFieldSep as parseListWindowsOutput (shared with the
@@ -321,7 +321,7 @@ func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[str
 			continue
 		}
 		sc, wc := parseListWindowsOutput(output)
-		listed[pipe.socketName] = len(sc)
+		listed[pipe.socketName] = sc
 		maps.Copy(sessionCache, sc)
 		maps.Copy(windowCache, wc)
 	}

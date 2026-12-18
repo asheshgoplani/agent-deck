@@ -165,14 +165,14 @@ func TestTakeInventoryKeepsPublishedCachesFresh(t *testing.T) {
 func TestPrefetchedListingNeverReplacesNewerCache(t *testing.T) {
 	fakeInventoryTmux(t, "echo 'unexpected tmux call' >&2\nexit 1\n")
 	sessionCacheMu.Lock()
-	prevS, prevST, prevL := sessionCacheData, sessionCacheTime, sessionCacheListedCounts
+	prevS, prevST, prevL := sessionCacheData, sessionCacheTime, sessionCacheListings
 	sessionCacheMu.Unlock()
 	paneCacheMu.Lock()
 	prevP, prevPT := paneCacheData, paneCacheTime
 	paneCacheMu.Unlock()
 	t.Cleanup(func() {
 		sessionCacheMu.Lock()
-		sessionCacheData, sessionCacheTime, sessionCacheListedCounts = prevS, prevST, prevL
+		sessionCacheData, sessionCacheTime, sessionCacheListings = prevS, prevST, prevL
 		sessionCacheMu.Unlock()
 		paneCacheMu.Lock()
 		paneCacheData, paneCacheTime = prevP, prevPT
@@ -182,7 +182,8 @@ func TestPrefetchedListingNeverReplacesNewerCache(t *testing.T) {
 	now := time.Now()
 	older := now.Add(-100 * time.Millisecond)
 	sessionCacheMu.Lock()
-	sessionCacheData, sessionCacheTime, sessionCacheListedCounts = map[string]int64{"newer": 1}, now, map[string]int{DefaultSocketName(): 1}
+	sessionCacheData, sessionCacheTime = map[string]int64{"newer": 1}, now
+	sessionCacheListings = socketListings{DefaultSocketName(): sessionCacheData}
 	sessionCacheMu.Unlock()
 	paneCacheMu.Lock()
 	paneCacheData, paneCacheTime = map[string]PaneInfo{"newer": {}}, now

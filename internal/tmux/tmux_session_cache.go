@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"strings"
 	"sync"
@@ -55,17 +56,20 @@ func IsServerAlive() bool {
 	return alive
 }
 
+// socketListings keeps the individual activity maps from this refresh,
+// before merging names or retaining older data from other sockets. A key
+// with an empty map means listed but empty. A missing key means unknown.
+// Treat the inner maps as immutable: other caches may share them.
+type socketListings map[string]map[string]int64
+
 // Session cache - reduces subprocess spawns from O(n) to O(1) per tick
 // Instead of calling `tmux has-session` and `tmux display-message` for each session,
 // we call `tmux list-sessions` ONCE and cache both existence and activity timestamps
 var (
-	sessionCacheMu   sync.RWMutex
-	sessionCacheData map[string]int64 // session_name -> activity_timestamp (0 if not in cache)
-	sessionCacheTime time.Time
-	// Counts from this refresh only, before merging or retaining names from
-	// other sockets. A zero count means listed but empty, a missing key
-	// means the refresh tells us nothing about that server.
-	sessionCacheListedCounts map[string]int
+	sessionCacheMu       sync.RWMutex
+	sessionCacheData     map[string]int64 // session_name -> activity_timestamp (0 if not in cache)
+	sessionCacheTime     time.Time
+	sessionCacheListings socketListings
 )
 
 // sessionCacheTTL is the single TTL governing both sessionExistsFromCache
@@ -102,7 +106,7 @@ func RefreshSessionCache() {
 			sessionCacheMu.Lock()
 			sessionCacheData = activities
 			sessionCacheTime = time.Now()
-			sessionCacheListedCounts = listed
+			sessionCacheListings = listed
 			sessionCacheMu.Unlock()
 
 			windowCacheMu.Lock()
@@ -152,7 +156,7 @@ func RefreshSessionCache() {
 		sessionCacheMu.Lock()
 		sessionCacheData = nil
 		sessionCacheTime = time.Time{}
-		sessionCacheListedCounts = nil
+		sessionCacheListings = nil
 		sessionCacheMu.Unlock()
 		// A poller must not reuse a snapshot whose session cache is gone.
 		forgetPollSnapshot()
@@ -166,7 +170,7 @@ func RefreshSessionCache() {
 	sessionCacheMu.Lock()
 	sessionCacheData = newSessionCache
 	sessionCacheTime = listing.at
-	sessionCacheListedCounts = map[string]int{socket: len(newSessionCache)}
+	sessionCacheListings = socketListings{socket: newSessionCache}
 	sessionCacheMu.Unlock()
 
 	windowCacheMu.Lock()
@@ -436,11 +440,33 @@ func defaultSocketListingFromCache(name string) (exists, fresh bool) {
 	sessionCacheMu.RLock()
 	defer sessionCacheMu.RUnlock()
 
-	if _, listed := sessionCacheListedCounts[DefaultSocketName()]; sessionCacheStale() || !listed {
+	if _, listed := sessionCacheListings[DefaultSocketName()]; sessionCacheStale() || !listed {
 		return false, false
 	}
 	_, exists = sessionCacheData[name]
 	return exists, true
+}
+
+// forgetKilledSession removes only the named session from the evidence
+// used by serverKnownRunning. Killing the last session normally exits tmux
+// but leaves its socket behind. A subsequent restart must be able to start
+// the first server again, while any surviving sessions still need -N.
+func forgetKilledSession(socket, name string) {
+	socket = strings.TrimSpace(socket)
+	sessionCacheMu.Lock()
+	sessions := sessionCacheListings[socket]
+	if _, ok := sessions[name]; ok {
+		remaining := maps.Clone(sessions)
+		delete(remaining, name)
+		sessionCacheListings[socket] = remaining
+	}
+	sessionCacheMu.Unlock()
+
+	socketSessionCacheMu.Lock()
+	if entry := socketSessionCache[socket]; entry != nil {
+		delete(entry.names, name)
+	}
+	socketSessionCacheMu.Unlock()
 }
 
 // registerSessionInCache adds a newly created session to the cache
@@ -453,6 +479,10 @@ func registerSessionInCache(name string) {
 	// Initialize cache if nil
 	if sessionCacheData == nil {
 		sessionCacheData = make(map[string]int64)
+	} else {
+		// A single-server refresh shares this map with its listing. A
+		// registration (possibly on another socket) is not listing evidence.
+		sessionCacheData = maps.Clone(sessionCacheData)
 	}
 
 	// Add session with current time as activity

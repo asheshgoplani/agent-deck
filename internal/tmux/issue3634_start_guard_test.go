@@ -81,3 +81,40 @@ func TestIssue3634_DefaultServerListing(t *testing.T) {
 		t.Fatal("other socket proved default running")
 	}
 }
+
+// A restart can immediately follow the last kill. tmux leaves its socket
+// file behind, so a guard based on the old listing would reject that start.
+func TestIssue3634_RestartAfterLastSessionKilled(t *testing.T) {
+	socket, _ := serverlessSocket(t, false)
+	defer SetDefaultSocketName(DefaultSocketName())
+	SetDefaultSocketName(socket)
+	ResetSocketSessionCacheForTest()
+	t.Cleanup(ResetSocketSessionCacheForTest)
+	t.Cleanup(invalidateSessionAndPaneCaches)
+	a, b := NewSession("first", t.TempDir()), NewSession("second", t.TempDir())
+	a.SocketName, b.SocketName = socket, socket
+	for _, s := range []*Session{a, b} {
+		if err := s.Start(""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	RefreshSessionCache()
+	refreshSocketSessionCache(socket, defaultListSessionsOnSocket)
+	if err := a.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if !serverKnownRunning(socket) {
+		t.Fatal("killing one session dropped the guard for the survivor")
+	}
+	if err := b.KillAndWait(); err != nil {
+		t.Fatal(err)
+	}
+	if serverKnownRunning(socket) {
+		t.Error("a killed session still arms the start guard")
+	}
+	replacement := NewSession("replacement", t.TempDir())
+	replacement.SocketName = socket
+	if err := replacement.Start(""); err != nil {
+		t.Fatalf("restart after last kill: %v", err)
+	}
+}

@@ -341,7 +341,11 @@ func (s *Session) KillAndWait() error {
 	// synchronous stop.
 	killCtx, cancelKill := context.WithTimeout(context.Background(), tmuxMutationTimeout)
 	defer cancelKill()
-	killErr := commandRun(s.tmuxCmdContext(killCtx, "kill-session", "-t", s.Name))
+	name := s.TmuxName()
+	killErr := commandRun(s.tmuxCmdContext(killCtx, "kill-session", "-t", name))
+	if killErr == nil {
+		forgetKilledSession(s.SocketName, name)
+	}
 
 	reapErr := EnsurePIDsDead(oldPIDs, 3*time.Second)
 	// A partial walk covered only the pids it found; report the gap alongside

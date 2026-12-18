@@ -2080,7 +2080,11 @@ func (s *Session) Kill() error {
 	// SIGKILLed at the deadline yields a non-nil err, which the ProbeExists re-probe
 	// below resolves: if the server did process the kill, the session is gone and
 	// this returns success anyway.
-	err := s.runBoundedMutation("kill-session", "-t", s.Name)
+	name := s.TmuxName()
+	err := s.runBoundedMutation("kill-session", "-t", name)
+	if err == nil {
+		forgetKilledSession(s.SocketName, name)
+	}
 
 	// Verify old processes are dead; escalate to SIGKILL if needed. No new
 	// process exists on this path — the session is gone — so nothing is spared.
