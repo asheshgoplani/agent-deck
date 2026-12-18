@@ -1145,6 +1145,13 @@ type Home struct {
 	insertMode          bool
 	embeddedMode        bool
 	insertModeSessionID string
+	// Window the embedded client is attached to (the ":N" attach target),
+	// so sibling windows of one session are told apart.
+	insertModeHasWindow   bool
+	insertModeWindowIndex int
+	// Per-frame scratch for dimming sidebar rows (embedded_sidebar.go).
+	dimScratch        strings.Builder
+	dimOpen, dimClose string
 	// Full-fidelity embedded session state. Production wires sessionInput and
 	// sessionOutput from main; package tests that omit them keep exercising the
 	// legacy capture/send-keys path until their focused seam is migrated.

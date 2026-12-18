@@ -1717,7 +1717,7 @@ func (h *Home) renderDualColumnLayout(contentHeight int) string {
 		sessionsTitle = fmt.Sprintf("SESSIONS %d%%", 100-pct)
 		previewTitle = fmt.Sprintf("PREVIEW %d%%", pct)
 	}
-	leftTitle := h.renderPanelTitle(sessionsTitle, leftWidth)
+	leftTitle := h.renderSidebarTitle(sessionsTitle, leftWidth)
 	leftContent := h.renderSessionList(leftWidth, panelContentHeight)
 	// CRITICAL: Ensure left content has exactly panelContentHeight lines
 	leftContent = ensureExactHeight(leftContent, panelContentHeight)
@@ -1824,7 +1824,7 @@ func (h *Home) renderStackedLayout(totalHeight int) string {
 	}
 
 	// Session list (full width)
-	listTitle := h.renderPanelTitle(h.sidebarTitle(), h.width)
+	listTitle := h.renderSidebarTitle(h.sidebarTitle(), h.width)
 	listContent := h.renderSessionList(h.width, listHeight-2) // -2 for title
 	listContent = ensureExactHeight(listContent, listHeight-2)
 	b.WriteString(listTitle)
@@ -1855,7 +1855,7 @@ func (h *Home) renderSingleColumnLayout(totalHeight int) string {
 	// Full height for list
 	listHeight := totalHeight - 2 // -2 for title
 
-	listTitle := h.renderPanelTitle(h.sidebarTitle(), h.width)
+	listTitle := h.renderSidebarTitle(h.sidebarTitle(), h.width)
 	listContent := h.renderSessionList(h.width, listHeight)
 	listContent = ensureExactHeight(listContent, listHeight)
 
