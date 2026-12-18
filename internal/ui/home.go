@@ -446,6 +446,7 @@ type Home struct {
 	// Preview cache (async fetching - View() must be pure, no blocking I/O)
 	previewCache      map[string]string    // previewKey -> cached preview content
 	previewCacheTime  map[string]time.Time // previewKey -> when cached (for expiration)
+	previewStored     map[string]bool      // previewKey -> cached text is a stored fallback record, not pane output
 	previewCacheMu    sync.RWMutex         // Protects previewCache for thread-safety
 	previewFetchingID string               // ID currently being fetched (prevents duplicate fetches)
 
@@ -3024,6 +3025,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 					h.previewCacheTime[msg.initialPreviewKey] = time.Now()
 					if msg.initialPreviewErr == nil {
 						h.previewCache[msg.initialPreviewKey] = expandTabs(msg.initialPreviewContent)
+						h.setPreviewSourceLocked(msg.initialPreviewKey, msg.initialPreviewPane)
 					}
 					h.previewCacheMu.Unlock()
 				}
@@ -4869,6 +4871,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// ingest — one chokepoint for local and remote previews alike — so
 			// the cached content is already what the terminal will render.
 			h.previewCache[msg.previewKey] = expandTabs(msg.content)
+			h.setPreviewSourceLocked(msg.previewKey, msg.fromPane)
 		}
 		h.previewCacheMu.Unlock()
 		return h, nil

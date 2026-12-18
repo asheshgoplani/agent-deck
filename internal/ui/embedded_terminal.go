@@ -271,6 +271,19 @@ func renderTerminalSnapshot(
 	size embeddedTerminalSize,
 	scrollOffset int,
 ) (string, int) {
+	return renderTerminalSnapshotSource(content, size, scrollOffset, true)
+}
+
+// renderTerminalSnapshotSource renders content through the snapshot emulator.
+// tagLinks is true only when content is a live pane capture; stored text
+// (spawn-failure and auth-hold records) passes false, so its links stay
+// untagged and the frame filter drops them.
+func renderTerminalSnapshotSource(
+	content string,
+	size embeddedTerminalSize,
+	scrollOffset int,
+	tagLinks bool,
+) (string, int) {
 	size = clampEmbeddedTerminalSize(size)
 	lines := strings.Split(content, "\n")
 	if len(lines) > 0 && lines[len(lines)-1] == "" {
@@ -288,7 +301,10 @@ func renderTerminalSnapshot(
 	_, _ = emulator.WriteString(strings.Join(lines, "\r\n"))
 	// The emulator's links are the pane's own: tag them so the frame
 	// filter keeps them (termtext.CleanFrame drops every untagged link).
-	rendered := termtext.TagLinks(emulator.Render())
+	rendered := emulator.Render()
+	if tagLinks {
+		rendered = termtext.TagLinks(rendered)
+	}
 	return ensureExactWidth(ensureExactHeight(rendered, size.Rows), size.Cols), scrollOffset
 }
 

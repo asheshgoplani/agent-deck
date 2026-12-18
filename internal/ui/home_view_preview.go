@@ -851,8 +851,9 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			key := remotePreviewCacheKey(item.RemoteName, item.RemoteSession.ID)
 			h.previewCacheMu.RLock()
 			preview := h.previewCache[key]
+			fromPane := h.previewFromPaneLocked(key)
 			h.previewCacheMu.RUnlock()
-			return h.renderDetachedTerminalContent(preview, width, height)
+			return h.renderDetachedTerminalContent(preview, fromPane, width, height)
 		}
 		return h.renderRemotePreview(item, width, height)
 	}
@@ -922,8 +923,9 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	if h.embeddedLayout && selectedStatus != session.StatusStopped && selectedStatus != session.StatusError {
 		h.previewCacheMu.RLock()
 		preview := h.previewCache[pvKey]
+		fromPane := h.previewFromPaneLocked(pvKey)
 		h.previewCacheMu.RUnlock()
-		return h.renderDetachedTerminalContent(preview, width, height)
+		return h.renderDetachedTerminalContent(preview, fromPane, width, height)
 	}
 
 	// Session info header box
