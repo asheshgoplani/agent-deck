@@ -16,6 +16,7 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
 - [`agents`](#agent-deck-agents)
 - [`ask`](#agent-deck-ask)
 - [`browser`](#agent-deck-browser)
+- [`card`](#agent-deck-card)
 - [`codex-hooks`](#agent-deck-codex-hooks)
 - [`completion`](#agent-deck-completion)
 - [`conductor`](#agent-deck-conductor)
@@ -332,6 +333,7 @@ Commands:
   switch <query>   Show a session in the Mac app (or attach here) by id, title or part of one [--json]
   todo <op>        The owner's to-do list: add, list, done, undo, remove [--json] (docs/todos.md)
   open <file|url>  Show a page in the Mac app Browser panel [--session <id|title>]
+  card <command>   Ask the paired phone for a signed decision (docs/cards.md)
   ask <kind>       Ask the owner for a secret, choice or text in a dialog (docs/ask.md)
   browser <op>     Drive the session's Mac app Browser: open, tabs, close, click, type, read, shot
   file bundle      Export a page folder as a size-capped tar [--session <id>]
@@ -835,6 +837,33 @@ Off until two opt-ins are on (neither is a security boundary):
 Exit codes: 0 ok, 1 error, 2 browser.enabled off (JSON code BROWSER_DISABLED),
 3 not_connected (no answer in time), 4 owner_driving.
 Details: docs/macapp-browser.md
+```
+
+## agent-deck card
+
+```text
+Usage: agent-deck card <command> [options]
+
+Ask the paired phone for a signed decision. Set AGENTDECK_CARD_TOKEN
+to this session's capability (docs/cards.md). All output is JSON.
+
+Commands:
+  ask --type approve --title "Continue?" [--detail TEXT] [--timeout 10m]
+  ask --type pick-one --title "Which?" --option A --option B
+  ask --type secret --title "New login" --sink bitwarden|keychain
+  ask --type TEMPLATE --field NAME=VALUE  request a template
+  open [same options]   create and return immediately
+  wait ID               wait for a final answer
+  list                  this session's cards and recent results
+  cancel ID             withdraw a pending card
+
+Use --json with any command. Never put secrets in arguments or card text.
+
+Exit codes for ask and wait:
+  0  approved
+  2  denied
+  3  expired or cancelled
+  1  error (including a failed secret save or a refused card)
 ```
 
 ## agent-deck codex-hooks

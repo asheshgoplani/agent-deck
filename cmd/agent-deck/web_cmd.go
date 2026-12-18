@@ -179,7 +179,24 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 	for _, r := range refusedRoots {
 		fmt.Fprintf(os.Stderr, "Warning: [web] file_link_roots entry %q ignored: %s\n", r.Entry, r.Reason)
 	}
+	desk, err := configuredCards()
+	if err != nil {
+		return nil, startup, err
+	}
+	if desk != nil && (resolvedToken == "" || !resolveMutationsEnabled(options.readOnly)) {
+		return nil, startup, fmt.Errorf("cards require owner authentication and web mutations")
+	}
+	if desk != nil {
+		// Name the shared-uid risk (or the opt-out) on every start.
+		for _, line := range desk.StartupNotes() {
+			fmt.Fprintln(os.Stderr, line)
+		}
+		if cardsDroppedEnvSession {
+			fmt.Fprintln(os.Stderr, "Warning: cards: BW_SESSION in the service environment is ignored. It stays readable in /proc/<pid>/environ of this process for its whole life; restart without it and set bitwarden_session_file in cards.toml (docs/cards.md#separate-account).")
+		}
+	}
 	server := web.NewServer(web.Config{
+		Cards:               desk,
 		ListenAddr:          options.listenAddr,
 		AllowedHosts:        append(session.GetWebAllowedHosts(), options.allowedHosts...),
 		Profile:             effectiveProfile,
