@@ -1,7 +1,10 @@
 package send
 
 import (
+	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/mattn/go-runewidth"
 
@@ -44,10 +47,9 @@ const (
 //     filling it from the left edge (" Fix the flaky… ─", one leading space);
 //   - the first non-blank row between them starts with the prompt marker at
 //     column 0;
-//   - no row below the bottom border carries the prompt marker, other than
-//     the slash-command menu's highlighted entry ("  ❯ /deploy"): only the
-//     footer, the status line and that menu sit there, never a second input
-//     box or a dialog's options;
+//   - no row below the bottom border is a dialog's or picker's highlighted
+//     option (selectionRowBelow): only the footer, the status line (which
+//     may start with the marker) and the slash-command menu sit there;
 //   - no column-0 plain rule wider than the bottom border sits within
 //     footerReach lines above the top border: that is a real composer's
 //     bottom rule with a second, narrower frame drawn under its footer.
@@ -90,8 +92,8 @@ func validComposerFrame(lines []string, top, bottom int) bool {
 	if !promptRowFirst(lines[top+1 : bottom]) {
 		return false
 	}
-	for _, row := range lines[bottom+1:] {
-		if selectionRowBelow(row) {
+	for i := bottom + 1; i < len(lines); i++ {
+		if selectionRowBelow(lines, bottom, i) {
 			return false
 		}
 	}
@@ -132,17 +134,76 @@ func promptRowFirst(body []string) bool {
 	return false
 }
 
-// selectionRowBelow reports a row under the bottom border that carries the
-// prompt marker, the slash-command menu's highlighted entry excepted.
-func selectionRowBelow(row string) bool {
-	t := strings.TrimLeft(row, " \t\u00a0")
+// selectionRowBelow reports that row i of rows, under the bottom border at
+// index bottom, is an input row or a dialog's or picker's highlighted
+// option, which owns the keyboard rather than the frame above it:
+//
+//   - the prompt marker, then a numbered option ("❯ 1. Yes"), at any indent;
+//   - the marker with nothing after it: a dialog's text field ("API token:"
+//     over " ❯ ");
+//   - the marker, then text, with the next row an unselected sibling
+//     option: it starts at the column of the highlighted row's text, with a
+//     letter or digit (the /resume picker's "❯ Fix the login test" over
+//     "  Another session");
+//   - the marker, then text, when the frame is not at the bottom of the
+//     pane: more than footerReach rows follow its bottom border, so the row
+//     is pane content (a prompt echoed in the transcript), not its footer.
+//
+// The rows left are the slash-command menu's entry ("  ❯ /deploy") and a
+// status line that starts with the marker ("❯ ~/proj main"): Claude draws
+// that one in the footer right under its composer, and the footer row under
+// it starts with a glyph or sits at its own indent.
+func selectionRowBelow(rows []string, bottom, i int) bool {
+	row := rows[i]
+	if selectedOptionRow.MatchString(row) {
+		return true
+	}
+	indent := len(row) - len(strings.TrimLeft(row, " \t"))
+	t := row[indent:]
+	var rest string
+	ok := false
 	for _, marker := range []string{"❯", "›"} {
-		if rest, ok := strings.CutPrefix(t, marker); ok {
-			return !strings.HasPrefix(strings.TrimLeft(rest, " \u00a0"), "/")
+		if rest, ok = strings.CutPrefix(t, marker); ok {
+			break
 		}
 	}
-	return false
+	if !ok {
+		return false
+	}
+	text := strings.TrimLeft(rest, " \u00a0")
+	if strings.TrimSpace(text) == "" {
+		return true
+	}
+	if strings.HasPrefix(text, "/") {
+		return false
+	}
+	if lastNonBlank(rows)-bottom > footerReach {
+		return true
+	}
+	if i+1 >= len(rows) {
+		return false
+	}
+	textCol := indent + 1 + (len(rest) - len(text)) // the marker is one cell
+	next := rows[i+1]
+	nextText := strings.TrimLeft(next, " ")
+	if len(next)-len(nextText) != textCol || nextText == "" {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(nextText)
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
+
+// lastNonBlank is the index of the last row of rows with text, or -1.
+func lastNonBlank(rows []string) int {
+	for i := len(rows) - 1; i >= 0; i-- {
+		if strings.TrimSpace(rows[i]) != "" {
+			return i
+		}
+	}
+	return -1
+}
+
+var selectedOptionRow = regexp.MustCompile(`^[\s\x{00a0}]*[❯›][\s\x{00a0}]*\d+\.(\s|$)`)
 
 func isPromptMarkerRow(row string) bool {
 	return strings.HasPrefix(row, "❯") || strings.HasPrefix(row, "›")
