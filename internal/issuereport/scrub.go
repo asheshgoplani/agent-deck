@@ -222,13 +222,6 @@ var commonIdentityWords = map[string]bool{
 	"agent-deck": true, "agentdeck": true,
 }
 
-// commonAliasWords are ordinary prose words kept readable when they appear
-// only as an ssh Host alias pointing at a different HostName. Real hostnames,
-// users and agent-deck remotes are still governed by commonIdentityWords alone.
-var commonAliasWords = map[string]bool{
-	"backup": true, "office": true,
-}
-
 // distinctiveName reports whether a configured name is safe to replace as
 // a bare word: it has a '-', '.' or digit, or is 6+ characters, and is
 // not a common word.
@@ -435,7 +428,7 @@ func loadIdentityLocked() {
 	}
 	for _, h := range aliases {
 		identitySlotHosts[strings.ToLower(h)] = true
-		if distinctiveName(h) && !commonAliasWords[strings.ToLower(h)] {
+		if distinctiveName(h) {
 			bare = append(bare, h)
 		}
 	}

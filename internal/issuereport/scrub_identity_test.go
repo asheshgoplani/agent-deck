@@ -153,6 +153,20 @@ func TestScrub_CommonAliasWordsStillRedactedAsRealIdentities(t *testing.T) {
 			wantWord:  "backup",
 			wantScrub: "<host> stayed real",
 		},
+		{
+			name:      "space Host backup with tab HostName",
+			sshConfig: "Host backup\n\tHostName\tmac-mini-7\n",
+			probe:     "backup routed to mac-mini-7",
+			wantWord:  "backup",
+			wantScrub: "<host> routed to <host>",
+		},
+		{
+			name:      "space Host office with tab HostName",
+			sshConfig: "Host office\n\tHostName\tmac-mini-8\n",
+			probe:     "office routed to mac-mini-8",
+			wantWord:  "office",
+			wantScrub: "<host> routed to <host>",
+		},
 	}
 
 	for _, tc := range cases {

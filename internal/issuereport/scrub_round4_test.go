@@ -84,14 +84,14 @@ func TestScrub_SSHConfigUsersAreWords(t *testing.T) {
 	})
 }
 
-// NIT-N14: a letters-only ssh alias that only points at another HostName
-// (Host backup office / HostName nas...) is replaced in host slots, not
-// in prose. An alias that is the host's real name (no HostName), agent-deck
-// remote names and names with a digit, '-' or '.' stay replaced everywhere.
+// Distinctive ssh aliases (including plain-word ones like backup/office) are
+// bare-word redacted when configured, while short/common aliases like dev stay
+// replaced only in host slots.
 func TestScrub_PlainAliasesOnlyInHostSlots(t *testing.T) {
 	withConfiguredIdentity(t, review3Remotes, review3SSHConfig)
 	checkScrub(t, []struct{ name, in, want string }{
-		{"prose", "backup job on office failed", "backup job on office failed"},
+		{"prose", "backup job on office failed", "<host> job on <host> failed"},
+		{"common alias prose", "dev branch failed", "dev branch failed"},
 		{"ssh slot", "ssh office uptime", "ssh <host> uptime"},
 		{"scp slot", "scp f backup:/tmp", "scp f <host>:/tmp"},
 		{"tmux slot", `"agentdeck_office_12"`, `"agentdeck_<host>_12"`},
