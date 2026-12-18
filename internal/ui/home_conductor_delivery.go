@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -426,16 +427,30 @@ func conductorComposerHoldsPasteMarker(raw string) bool {
 // conductor can report its tool as "shell".
 //
 // For a Claude-read pane whose bottom-most frame is Claude's composer
-// (send.ComposerBounds), only the live UI is read: the frame and what is
-// drawn under it. The transcript above the frame is output, and it may show
-// dialog text (Claude's session survey, a reply quoting "❯ 1. Yes" or
-// "Esc to cancel") while the composer owns the keyboard. A dialog drawn
-// under a frame is still read; one drawn in its place leaves no valid
-// frame, so the whole pane is read as before.
+// (send.ComposerBounds), the transcript above the frame is output: it may
+// show dialog text (Claude's session survey, a reply quoting "❯ 1. Yes" or
+// "Esc to cancel") while the composer owns the keyboard. So the dialog
+// checks read the frame and what is drawn under it, plus only the rows
+// above it that a dialog draws itself (dialogChromeRow). A numbered option
+// anywhere under the frame is a dialog. A dialog drawn in place of the
+// composer leaves no valid frame, and the whole pane is read as before.
 func conductorDialogOpen(tool, content string) bool {
 	if conductorReadsClaudeComposer(tool) {
 		lines := strings.Split(content, "\n")
-		if top, _ := send.ComposerBounds(lines); top >= 0 {
+		if top, bottom := send.ComposerBounds(lines); top >= 0 {
+			for _, row := range lines[bottom+1:] {
+				if numberedOptionRow.MatchString(row) {
+					// A dialog's option under the frame: the frame is
+					// drawn inside a dialog, not Claude's composer.
+					return true
+				}
+			}
+			for _, row := range lines[max(0, top-dialogChromeReach):top] {
+				if dialogChromeRow(row) {
+					// The frame sits right under a dialog's own rows.
+					return true
+				}
+			}
 			content = strings.Join(lines[top:], "\n")
 		}
 	}
@@ -443,6 +458,32 @@ func conductorDialogOpen(tool, content string) bool {
 		return true
 	}
 	return tool != "" && tool != session.ConductorAgentClaude && session.InteractiveMenuOpen(tool, content)
+}
+
+// numberedOptionRow is a dialog's numbered option, highlighted or not
+// ("❯ 1. Yes", "   2. No, and tell Claude what to do differently"). Claude
+// draws none under its composer.
+var numberedOptionRow = regexp.MustCompile(`^[\s\x{00a0}]*(?:[❯›][\s\x{00a0}]*)?\d+\.\s`)
+
+// dialogChromeReach is how far above the composer frame dialogChromeRow
+// looks: a tall AskUserQuestion's highlighted option sits up to about 20
+// rows above its bottom.
+const dialogChromeReach = 24
+
+// dialogChromeRow reports a row drawn by a dialog itself, not by a reply in
+// the transcript: a highlighted numbered option at the dialog's indent of at
+// most one column (" ❯ 1. Yes"), or a row that starts with a key hint
+// ("Enter to confirm · Esc to cancel") at an indent of at most two. Reply
+// text starts with "⏺ " or continues two columns in, so a reply that quotes
+// a highlighted option, or quotes the hint inside a sentence, is not one.
+func dialogChromeRow(row string) bool {
+	t := strings.TrimLeft(row, " ")
+	indent := len(row) - len(t)
+	if indent <= 1 && numberedOptionRow.MatchString(t) && (strings.HasPrefix(t, "❯") || strings.HasPrefix(t, "›")) {
+		return true
+	}
+	l := strings.ToLower(t)
+	return indent <= 2 && (strings.HasPrefix(l, "enter to ") || strings.HasPrefix(l, "esc to "))
 }
 
 // conductorReadsClaudeComposer reports a conductor whose composer is read

@@ -106,8 +106,16 @@ func TestComposerFrame_TwoRowStatusLineStartingWithMarker(t *testing.T) {
 // the /resume list has.
 func TestComposerFrame_ShortPickerBelowStillRejects(t *testing.T) {
 	frame := "──────────\n❯ \x1b[2mrun it again\x1b[0m\n──────────\n"
-	raw := frame + "Resume Session\n\n❯ Fix the flaky login test     2 hours ago\n  Another session title        1 day ago\n"
-	if !ComposerFrameRejected(tmux.StripANSI(raw)) {
-		t.Errorf("frame over a two-entry picker accepted:\n%s", raw)
+	for _, raw := range []string{
+		frame + "Resume Session\n\n❯ Fix the flaky login test     2 hours ago\n  Another session title        1 day ago\n",
+		// Folder trust, right under the frame: one sibling and a key hint.
+		frame + " ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel\n",
+	} {
+		if !ComposerFrameRejected(tmux.StripANSI(raw)) {
+			t.Errorf("frame over a two-entry picker accepted:\n%s", raw)
+		}
+		if composerProvenanceFree(raw, tmux.StripANSI, ComposerDraft) {
+			t.Errorf("draft guard would type over a two-entry picker:\n%s", raw)
+		}
 	}
 }

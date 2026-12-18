@@ -73,7 +73,7 @@ func TestConductorDelivery_TranscriptDialogTextDoesNotBlockRecovery(t *testing.T
 	}
 	survey := fixtureTail(t, "../tmux/testdata/status_corpus/claude-local-huawei_cfe7d2c4.txt", 40)
 	quotedOption := "⏺ The dialog showed:\n\n  Do you want to proceed?\n  ❯ 1. Yes\n    2. No\n"
-	quotedFooter := "⏺ Then it said:\n\n  Enter to confirm · Esc to cancel\n"
+	quotedFooter := "⏺ Then it showed the footer \"Enter to confirm · Esc to cancel\" and\n  waited for a key.\n\n"
 	cases := map[string][2]string{
 		"session survey": {survey, strings.Replace(survey, "❯\u00a0\n", "❯\u00a0"+conductorEnterMsg+"\n", 1)},
 		"quoted option":  {quotedOption + frame(""), quotedOption + frame(conductorEnterMsg)},
@@ -103,10 +103,14 @@ func TestConductorDelivery_LiveDialogStillGetsNoEnter(t *testing.T) {
 	perm := rule + "\n Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently (esc)\n"
 	ourBox := rule + "\n❯ " + conductorEnterMsg + "\n" + rule + "\n"
 	panes := map[string]string{
-		"permission dialog under quoted survey":    quoted + perm,
-		"our text in a box over a permission menu": quoted + ourBox + " Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
-		"our text in a box over a hint footer":     quoted + ourBox + " Select model\n\n   Default\n   Opus\n\n Enter to confirm · Esc to cancel\n",
-		"our text in a box, dialog below footer":   quoted + ourBox + "  ⏵⏵ bypass permissions on\n\n Allow this edit?\n   Yes\n   No\n Esc to cancel\n",
+		"permission dialog under quoted survey":     quoted + perm,
+		"our text in a box over a permission menu":  quoted + ourBox + " Do you want to proceed?\n ❯ 1. Yes\n   2. No\n",
+		"our text in a box over a hint footer":      quoted + ourBox + " Select model\n\n   Default\n   Opus\n\n Enter to confirm · Esc to cancel\n",
+		"our text in a box, dialog below footer":    quoted + ourBox + "  ⏵⏵ bypass permissions on\n\n Allow this edit?\n   Yes\n   No\n Esc to cancel\n",
+		"our text in a box between dialog options":  strings.Replace(perm, "   2. No", ourBox+"   2. No", 1),
+		"our text in a box under a permission menu": quoted + perm + "\n" + ourBox,
+		"our text in a box under a trust footer":    " Quick safety check: Is this a project you trust?\n\n   1. Yes, I trust this folder\n   2. No, exit\n\n Enter to confirm · Esc to cancel\n" + ourBox,
+		"our text in a box above a workflow pill":   fixtureTailCut(t, "../tmux/testdata/background_work/workflow-permission-menu.txt", 40, 2) + ourBox + "\n  ◯ probe-two-agents  ▰▰▱▱  1/2 · 22s\n",
 	}
 	for name, pane := range panes {
 		f := &fakeConductorPane{captures: []string{idleConductorComposer(), pane}, statuses: []string{"waiting"}}
@@ -116,6 +120,32 @@ func TestConductorDelivery_LiveDialogStillGetsNoEnter(t *testing.T) {
 		}
 		if err == nil {
 			t.Errorf("%s: dialog confirmed the delivery", name)
+		}
+	}
+}
+
+// fixtureTailCut is fixtureTail without its last cut lines.
+func fixtureTailCut(t *testing.T, path string, n, cut int) string {
+	t.Helper()
+	l := strings.Split(strings.TrimRight(fixtureTail(t, path, n), "\n"), "\n")
+	return strings.Join(l[:len(l)-cut], "\n") + "\n"
+}
+
+// Real dialogs that draw their rows at an indent of two (the MCP server
+// prompt, the usage-limit notice) with a box holding our text under them:
+// no Enter.
+func TestConductorDelivery_IndentedDialogOverBoxGetsNoEnter(t *testing.T) {
+	rule := strings.Repeat("─", 62)
+	ourBox := rule + "\n❯ " + conductorEnterMsg + "\n" + rule + "\n"
+	for _, f := range []string{
+		"../tmux/testdata/status_corpus/claude-local-codex-bar_e2e1c2e8.txt",
+		"../tmux/testdata/status_corpus/claude-remote-agentbox-LEDGER-proj-a_fd8d422e.txt",
+	} {
+		pane := fixtureTail(t, f, 40) + ourBox
+		p := &fakeConductorPane{captures: []string{idleConductorComposer(), pane}, statuses: []string{"waiting"}}
+		err := deliverToConductorPaneGuarded(p, conductorEnterMsg, conductorGuardOpts(), 10, 0)
+		if p.enterCalls != 0 || err == nil {
+			t.Errorf("%s: enters=%d err=%v, want 0 Enters, not confirmed", f, p.enterCalls, err)
 		}
 	}
 }

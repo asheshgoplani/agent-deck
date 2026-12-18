@@ -84,9 +84,9 @@ func codexComposer(raw string, strip func(string) string, inputOnly bool) (strin
 				next++
 			}
 			if next < len(rows) && startsIndented(rows[next]) {
-				if inputOnly {
-					// Codex 0.167: the footer follows a blank row, so
-					// the input ends here.
+				if inputOnly && codexFooterRows(rows[next:]) {
+					// Codex 0.167: the footer follows a blank row and
+					// ends the pane, so the input ends here.
 					stoppedAtBlank = true
 					break
 				}
@@ -103,4 +103,20 @@ func codexComposer(raw string, strip func(string) string, inputOnly bool) (strin
 
 	parts := append([]string{first}, cont...)
 	return NormalizePromptText(strings.Join(parts, " ")), true
+}
+
+// codexFooterRows reports rows that can be the footer Codex draws under its
+// composer: up to three non-blank rows, all indented, ending the pane.
+func codexFooterRows(rows []string) bool {
+	n := 0
+	for _, r := range rows {
+		if strings.TrimSpace(r) == "" {
+			continue
+		}
+		if !startsIndented(r) {
+			return false
+		}
+		n++
+	}
+	return n > 0 && n <= 3
 }

@@ -184,9 +184,11 @@ func selectionRowBelow(rows []string, bottom, i int) bool {
 	textCol := indent + 1 + (len(rest) - len(text)) // the marker is one cell
 	// Right under the bottom border the row may be a status line whose
 	// second row is indented under its text ("  ❯ ~/proj main" over
-	// "    opus 5.5 · 40k"): there a picker needs two aligned siblings.
+	// "    opus 5.5 · 40k"): there a picker needs two aligned siblings, or
+	// one and a dialog's key hint under it ("Enter to confirm · Esc to
+	// cancel", the folder-trust prompt).
 	need := 1
-	if i == bottom+1 {
+	if i == bottom+1 && !keyHintBelow(rows[i+1:]) {
 		need = 2
 	}
 	for k := 1; k <= need; k++ {
@@ -195,6 +197,18 @@ func selectionRowBelow(rows []string, bottom, i int) bool {
 		}
 	}
 	return true
+}
+
+// keyHintBelow reports a dialog's key-hint row ("Enter to confirm",
+// "Esc to cancel", "Enter to select") among rows.
+func keyHintBelow(rows []string) bool {
+	for _, r := range rows {
+		l := strings.ToLower(r)
+		if strings.Contains(l, "enter to confirm") || strings.Contains(l, "esc to cancel") || strings.Contains(l, "enter to select") {
+			return true
+		}
+	}
+	return false
 }
 
 // alignedSibling reports an unselected picker option: a row whose text

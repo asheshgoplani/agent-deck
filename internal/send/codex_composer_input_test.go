@@ -24,7 +24,10 @@ func TestCodexComposerInput(t *testing.T) {
 		"0.15x footer":  {"› hello there\n  gpt-6-sol · /work/sb · Context 100% left\n", "hello there"},
 		"0.15x wrapped": {"› hello\n  there\n  gpt-6-sol · /work/sb · Context 100% left\n", "hello there"},
 		"placeholder":   {"› Ask Codex to do anything\n\n  GPT-6.1 Terra low Fast · ~/work/proj\n", ""},
-		"no composer":   {"  Press enter to continue\n", ""},
+		// Our text echoed in the transcript, reply rows under it: the
+		// rows after the blank are not a footer, so they stay in.
+		"transcript echo": {"› hello there\n\n  one\n  two\n  three\n  four\n", "hello there one two three"},
+		"no composer":     {"  Press enter to continue\n", ""},
 	} {
 		in, ok := CodexComposerInput(c.pane, tmux.StripANSI)
 		if in != c.want || ok != (name != "no composer") {
