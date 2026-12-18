@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,5 +88,29 @@ func TestProcessStartTime_PSFallbackReadOncePerLiveProcess(t *testing.T) {
 	}
 	if got := psRuns(); got != 1 {
 		t.Fatalf("%d status passes ran ps %d times for one live process; want 1", passes, got)
+	}
+}
+
+// A /proc read is never cached: it is cheap and exact, and taken every time.
+func TestProcessStartTime_ProcReadNotCached(t *testing.T) {
+	reads := 0
+	prevRead := readProcStatFile
+	readProcStatFile = func(pid int) ([]byte, error) {
+		reads++
+		return []byte(fmt.Sprintf("%d (claude) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 %d 0 0", pid, 1000+reads)), nil
+	}
+	t.Cleanup(func() { readProcStatFile = prevRead })
+
+	const pid = 424242
+	a, errA := ProcessStartTime(pid)
+	b, errB := ProcessStartTime(pid)
+	if errA != nil || errB != nil {
+		t.Fatalf("ProcessStartTime(%d) errors: %v, %v", pid, errA, errB)
+	}
+	if a == b {
+		t.Fatalf("two /proc reads returned the same start time %q; want each read taken fresh", a)
+	}
+	if reads != 2 {
+		t.Fatalf("/proc reads = %d, want 2", reads)
 	}
 }

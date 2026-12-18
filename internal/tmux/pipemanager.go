@@ -20,6 +20,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/events"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
+	"github.com/asheshgoplani/agent-deck/internal/procstart"
 )
 
 // PipeManager manages ControlPipes for all active tmux sessions.
@@ -2131,7 +2132,15 @@ func ProcessStartTime(pid int) (string, error) {
 	if pid <= 0 {
 		return "", fmt.Errorf("invalid pid %d", pid)
 	}
-	return processStartTimes.read(pid)
+	return processStartTimes.Read(pid, readProcessStartTimeUncached)
+}
+
+// processStartTimes caches the start times ProcessStartTime read with `ps`;
+// see procstart.Cache for when a cached value is used.
+var processStartTimes = procstart.New()
+
+func readProcessStartTimeUncached(pid int) (string, bool, error) {
+	return readProcessIdentitySource(context.Background(), pid)
 }
 
 // readProcStatFile reads /proc/<pid>/stat. It is a seam so a test can make the
