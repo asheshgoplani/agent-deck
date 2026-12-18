@@ -415,7 +415,8 @@ func sessionEnvironmentValue(output, key string) string {
 }
 
 // GetEnvironment gets an environment variable from this tmux session.
-// Uses a cache (30s for hits, 5s for misses — issue #1728) to avoid spawning
+// Uses a cache (30s for hits, 5 min for hits of hostOwnedEnvKeys, 5s for
+// misses — issues #1728, #3657) to avoid spawning
 // tmux show-environment subprocesses on every poll cycle. Call
 // InvalidateEnvCache() after SetEnvironment to clear.
 func (s *Session) GetEnvironment(key string) (string, error) {
@@ -425,11 +426,7 @@ func (s *Session) GetEnvironment(key string) (string, error) {
 	s.envCacheMu.RLock()
 	if s.envCache != nil {
 		if entry, ok := s.envCache[key]; ok {
-			ttl := envCacheTTL
-			if !entry.found {
-				ttl = envNegativeCacheTTL
-			}
-			if time.Since(entry.time) < ttl {
+			if time.Since(entry.time) < envCacheTTLFor(key, entry.found) {
 				s.envCacheMu.RUnlock()
 				if !entry.found {
 					return "", fmt.Errorf("variable not found: %s", key)

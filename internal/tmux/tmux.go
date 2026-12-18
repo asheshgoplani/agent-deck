@@ -828,8 +828,33 @@ const (
 	// within seconds; in-process SetEnvironment invalidates the entry
 	// immediately, so the common bind path never waits this out.
 	envNegativeCacheTTL = 5 * time.Second
-	startupStateWindow  = 2 * time.Minute
+	// hostOwnedEnvCacheTTL is how long a found value of a variable in
+	// hostOwnedEnvKeys is trusted (#3657). Only agent-deck's own host-side
+	// SetEnvironment writes those: in this process that drops the entry at
+	// once, and another process that writes one also writes the state db,
+	// which makes a TUI or web reload rebuild the Session with an empty cache.
+	// Re-reading them every envCacheTTL was most of an idle TUI's tmux
+	// clients (one show-environment per Claude session every 30 s).
+	hostOwnedEnvCacheTTL = 5 * time.Minute
+	startupStateWindow   = 2 * time.Minute
 )
+
+// hostOwnedEnvKeys are the session variables that only agent-deck itself
+// sets, from outside the pane (no tool or pane wrapper writes them).
+var hostOwnedEnvKeys = map[string]bool{"CLAUDE_SESSION_ID": true}
+
+// envCacheTTLFor is how long a cached GetEnvironment answer for key is
+// trusted.
+func envCacheTTLFor(key string, found bool) time.Duration {
+	switch {
+	case !found:
+		return envNegativeCacheTTL
+	case hostOwnedEnvKeys[key]:
+		return hostOwnedEnvCacheTTL
+	default:
+		return envCacheTTL
+	}
+}
 
 // invalidateCache clears the CapturePane cache.
 // MUST be called after any action that might change terminal content.
