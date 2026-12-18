@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"maps"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -510,6 +511,19 @@ func (in *inliner) rewriteHTML(from string, src []byte) []byte {
 			}
 			skipRawText(z, kind, t.Data)
 			if rewritten, ok := in.rewriteTag(from, t); ok {
+				if rewritten == "" {
+					// A dropped tag leaves nothing between the text on
+					// either side: "<" + "<link rel=x>" + "link …>" would
+					// join into a new tag the allowlist never saw. The only
+					// such "<" is a bare one ending the text before (a "<"
+					// followed by "<" is text; "</<" and "<!<" are bogus
+					// comments that end at the dropped tag's ">"), so make
+					// it the inert "&lt;" it already reads as.
+					if b := out.Bytes(); len(b) > 0 && b[len(b)-1] == '<' {
+						out.Truncate(len(b) - 1)
+						out.WriteString("&lt;")
+					}
+				}
 				out.WriteString(rewritten)
 				continue
 			}
@@ -588,14 +602,35 @@ func hidesLoader(doc []byte) bool {
 		}
 		t := z.Token()
 		skipRawText(z, tt, t.Data) // read exactly as the rewrite did
+		if t.Data == "link" {
+			// the rewrite keeps a <link> only as an inlined icon; any other
+			// was put together from the pieces around a dropped tag
+			if href, _ := attr(t, "href"); !strings.HasPrefix(href, "data:image/") {
+				return true
+			}
+		}
 		if loaderTags[t.Data] {
 			seen[sig(t.Data, t.Attr)]++
 		}
 	}
-	root, err := xhtml.Parse(bytes.NewReader(doc))
-	if err != nil {
-		return true
+	// Scripting on (the page) and off: a sandboxed srcdoc frame (the page
+	// sets "sandbox" itself) runs with scripting off, where a browser reads
+	// <noscript> content as markup, not raw text.
+	for _, scripting := range []bool{true, false} {
+		root, err := xhtml.ParseWithOptions(bytes.NewReader(doc), xhtml.ParseOptionEnableScripting(scripting))
+		if err != nil {
+			return true
+		}
+		if treeHides(root, maps.Clone(seen), sig) {
+			return true
+		}
 	}
+	return false
+}
+
+// treeHides reports whether the tree holds an HTML loader element not in
+// seen (the tokenizer's loader tags, by signature; consumed as matched).
+func treeHides(root *xhtml.Node, seen map[string]int, sig func(string, []xhtml.Attribute) string) bool {
 	hidden := false
 	var walk func(*xhtml.Node)
 	walk = func(n *xhtml.Node) {
