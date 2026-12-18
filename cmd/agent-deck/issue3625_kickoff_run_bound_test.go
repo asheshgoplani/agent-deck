@@ -3,9 +3,8 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,38 +23,22 @@ type issue3625RunBound struct {
 	target  *session.Instance
 	dir     string
 	rec     *sendqueue.Record
-	menu    atomic.Bool // the stub child refuses untyped while set (agy's trust menu)
-	mu      sync.Mutex
 	typed   []string
 	notices []string
-	done    chan struct{}
 }
 
-func (h *issue3625RunBound) typedNow() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return append([]string(nil), h.typed...)
-}
-
-func (h *issue3625RunBound) noticesNow() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return append([]string(nil), h.notices...)
-}
-
-// issue3625RunBoundSetup starts an Antigravity session's pane, queues its
-// kickoff bound to that run (what StartWithMessage does at a trust menu), and
-// starts the worker with a stub child that refuses untyped while h.menu is
-// set and otherwise "types" the message.
-func issue3625RunBoundSetup(t *testing.T, budget time.Duration) *issue3625RunBound {
+// Refuse the first attempt at the menu. On retry, change the pane after the
+// worker checked the run but before the delivery child checks it again.
+// A nil transition keeps the menu up until the budget expires.
+func issue3625RunBoundSetup(t *testing.T, budget time.Duration, transition func(*issue3625RunBound)) *issue3625RunBound {
+	t.Helper()
 	t.Setenv("AGENTDECK_EVENTS_BUS", "off")
 	t.Setenv("AGENTDECK_SEND_WORKER_POLL", "40ms")
 	t.Setenv("AGENTDECK_SEND_RETRY_BACKOFF_MAX", "100ms")
 	t.Setenv("AGENTDECK_SEND_LAND_WINDOW", "300ms")
 	skipIfNoTmuxBinaryCLI(t)
 	profile := "_test_issue3625_run_bound"
-	h := &issue3625RunBound{done: make(chan struct{})}
-	h.menu.Store(true)
+	h := &issue3625RunBound{}
 	h.target = session.NewInstanceWithTool("agy-child", t.TempDir(), "antigravity")
 	h.target.GroupPath = session.DefaultGroupPath
 	t.Cleanup(func() { _ = h.target.GetTmuxSession().Kill() })
@@ -66,7 +49,7 @@ func issue3625RunBoundSetup(t *testing.T, budget time.Duration) *issue3625RunBou
 	if err := saveSessionData(storage, []*session.Instance{h.target}, nil); err != nil {
 		t.Fatal(err)
 	}
-	_ = storage.Close()
+	defer storage.Close()
 	if err := h.target.GetTmuxSession().Start("sleep 600"); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +57,7 @@ func issue3625RunBoundSetup(t *testing.T, budget time.Duration) *issue3625RunBou
 	if err != nil {
 		t.Fatalf("RunToken of the live pane: %v", err)
 	}
-	h.dir = t.TempDir()
+	h.dir = filepath.Dir(storage.Path())
 	t.Cleanup(core.SetSendWorkerSpawnForTest(func(string, string) error { return nil }))
 	if err := core.EnqueueKickoffForRun(profile, h.dir, h.target, "OLD KICKOFF", run); err != nil {
 		t.Fatal(err)
@@ -93,49 +76,38 @@ func issue3625RunBoundSetup(t *testing.T, budget time.Duration) *issue3625RunBou
 		}
 	}
 
+	t.Setenv(queueSendIDEnv, h.rec.SendID)
+	attempts := 0
 	prevChild := sendChildGuarded
 	sendChildGuarded = func(_, _, message, resultPath string) (int, func() int, error) {
-		if h.menu.Load() {
+		attempts++
+		if attempts == 1 || transition == nil {
 			_ = os.WriteFile(resultPath, []byte(`{"success":false,"delivery":"menu_open","error":"interactive menu open: input prompt unavailable; no keys typed"}`), 0o600)
 			return 4242, func() int { return 1 }, nil
 		}
-		h.mu.Lock()
+		if attempts == 2 {
+			transition(h)
+		}
+		if queuedRunRefusal(storage, h.target.GetTmuxSession()) != "" {
+			_ = os.WriteFile(resultPath, []byte(`{"success":false,"delivery":"run_ended","error":"run ended; no keys typed"}`), 0o600)
+			return 4242, func() int { return 1 }, nil
+		}
 		h.typed = append(h.typed, message)
-		h.mu.Unlock()
 		_ = os.WriteFile(resultPath, []byte(`{"success":true,"submitted":true,"delivery":"submitted"}`), 0o600)
 		return 4242, func() int { return 0 }, nil
 	}
 	t.Cleanup(func() { sendChildGuarded = prevChild })
 	prevNotify := notifyKickoffNotTyped
 	notifyKickoffNotTyped = func(_ string, r *sendqueue.Record, why string) {
-		h.mu.Lock()
 		h.notices = append(h.notices, why)
-		h.mu.Unlock()
 	}
 	t.Cleanup(func() { notifyKickoffNotTyped = prevNotify })
 
-	go func() { deliverQueued(profile, sendqueue.Dir(h.dir), h.rec); close(h.done) }()
-	// The worker sits at the menu, refusing untyped.
-	time.Sleep(400 * time.Millisecond)
-	if got := h.typedNow(); len(got) != 0 {
-		t.Fatalf("typed at the menu: %q", got)
+	deliverQueued(profile, sendqueue.Dir(h.dir), h.rec)
+	if transition != nil && attempts < 2 {
+		t.Fatalf("worker stopped before retry, attempts = %d", attempts)
 	}
 	return h
-}
-
-func (h *issue3625RunBound) wait(t *testing.T, max time.Duration) *sendqueue.Record {
-	t.Helper()
-	select {
-	case <-h.done:
-	case <-time.After(max):
-		got, _ := sendqueue.Load(sendqueue.Dir(h.dir), h.rec.SendID)
-		t.Fatalf("the worker still holds the kickoff after %s (record %s %q): it waits for a later run instead of dropping it", max, got.State, got.Reason)
-	}
-	got, err := sendqueue.Load(sendqueue.Dir(h.dir), h.rec.SendID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return got
 }
 
 // B1: the run that queued the kickoff ends (stop, restart, "No, exit") and
@@ -150,7 +122,6 @@ func TestIssue3625_QueuedKickoffNeverTypedIntoLaterRun(t *testing.T) {
 			if err := h.target.GetTmuxSession().Kill(); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(200 * time.Millisecond)
 			if err := h.target.GetTmuxSession().Start("sleep 600"); err != nil {
 				t.Fatal(err)
 			}
@@ -167,17 +138,15 @@ func TestIssue3625_QueuedKickoffNeverTypedIntoLaterRun(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := issue3625RunBoundSetup(t, 0)
-			tc.event(t, h)
-			h.menu.Store(false) // the later run's composer is up
-			got := h.wait(t, 10*time.Second)
-			if typed := h.typedNow(); len(typed) != 0 {
+			h := issue3625RunBoundSetup(t, 0, func(h *issue3625RunBound) { tc.event(t, h) })
+			got := h.rec
+			if typed := h.typed; len(typed) != 0 {
 				t.Fatalf("the stale kickoff was typed into a later run of the session: %q (record %s)", typed, got.State)
 			}
 			if got.State != sendqueue.StateFailed || !strings.HasPrefix(got.Reason, "dropped, not typed") {
 				t.Fatalf("record = %s %q, want failed and dropped, not typed", got.State, got.Reason)
 			}
-			if n := h.noticesNow(); len(n) != 1 || n[0] != session.KickoffEndRunEnded {
+			if n := h.notices; len(n) != 1 || n[0] != session.KickoffEndRunEnded {
 				t.Fatalf("parent notices = %q, want exactly one %q", n, session.KickoffEndRunEnded)
 			}
 		})
@@ -187,16 +156,15 @@ func TestIssue3625_QueuedKickoffNeverTypedIntoLaterRun(t *testing.T) {
 // Guard: the same run's composer comes up after the menu. The kickoff is
 // typed exactly once and the parent gets no not-typed notice.
 func TestIssue3625_QueuedKickoffTypedOnceIntoItsRun(t *testing.T) {
-	h := issue3625RunBoundSetup(t, 0)
-	h.menu.Store(false)
-	got := h.wait(t, 10*time.Second)
-	if typed := h.typedNow(); len(typed) != 1 || typed[0] != "OLD KICKOFF" {
+	h := issue3625RunBoundSetup(t, 0, func(*issue3625RunBound) {})
+	got := h.rec
+	if typed := h.typed; len(typed) != 1 || typed[0] != "OLD KICKOFF" {
 		t.Fatalf("typed = %q, want the kickoff exactly once", typed)
 	}
 	if got.State != sendqueue.StateSubmitted && got.State != sendqueue.StateLanded {
 		t.Fatalf("record = %s %q, want submitted", got.State, got.Reason)
 	}
-	if n := h.noticesNow(); len(n) != 0 {
+	if n := h.notices; len(n) != 0 {
 		t.Fatalf("parent notices = %q, want none for a typed kickoff", n)
 	}
 }
@@ -250,12 +218,59 @@ func (issue3625UnknownScreen) CapturePaneFresh() (string, error) {
 // Review round 1: a kickoff whose composer never came up
 // within the retry budget fails untyped and the parent is told once.
 func TestIssue3625_KickoffBudgetEndTellsParent(t *testing.T) {
-	h := issue3625RunBoundSetup(t, 300*time.Millisecond) // the budget ends while the menu still refuses the kickoff
-	got := h.wait(t, 10*time.Second)
-	if got.State != sendqueue.StateFailed || len(h.typedNow()) != 0 {
-		t.Fatalf("record = %s %q typed=%q, want failed untyped", got.State, got.Reason, h.typedNow())
+	h := issue3625RunBoundSetup(t, 300*time.Millisecond, nil) // the budget ends while the menu still refuses the kickoff
+	got := h.rec
+	if got.State != sendqueue.StateFailed || len(h.typed) != 0 {
+		t.Fatalf("record = %s %q typed=%q, want failed untyped", got.State, got.Reason, h.typed)
 	}
-	if n := h.noticesNow(); len(n) != 1 || n[0] != session.KickoffEndBudget {
+	if n := h.notices; len(n) != 1 || n[0] != session.KickoffEndBudget {
 		t.Fatalf("parent notices = %q, want exactly one %q", n, session.KickoffEndBudget)
+	}
+}
+
+type issue3625Composer struct {
+	mockSendRetryTarget
+	afterPaste string
+}
+
+func (p *issue3625Composer) CapturePaneFresh() (string, error) {
+	if p.sendKeysCalls > 0 {
+		return p.afterPaste, nil
+	}
+	return p.mockSendRetryTarget.CapturePaneFresh()
+}
+
+func TestIssue3625_QueuedKickoffPreservesDraft(t *testing.T) {
+	frame := func(body string) string {
+		return "────────────────\n> " + body + "\n────────────────\n? for shortcuts\n"
+	}
+	empty, draft := frame(""), frame("my unfinished draft")
+	for _, tc := range []struct {
+		name    string
+		panes   []string
+		blocked bool
+	}{
+		{"draft", []string{draft}, true},
+		{"continuation", []string{frame("\n  second line")}, true},
+		{"draft appears before paste", []string{empty, draft}, true},
+		{"own paste", []string{empty}, false},
+		{"older draft", []string{draft + empty}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pane := &issue3625Composer{afterPaste: frame("queued kickoff")}
+			pane.panes = tc.panes
+			tun := testGuardTuning(sendRetryOptions{maxRetries: 1})
+			tun.requireInputPrompt = true
+			res, err := executeSend(pane, "antigravity", "queued kickoff", false, tun)
+			if !tc.blocked {
+				if err != nil || pane.sendKeysCalls != 1 {
+					t.Fatalf("send calls = %d, error = %v", pane.sendKeysCalls, err)
+				}
+				return
+			}
+			if err == nil || !res.untyped || pane.sendKeysCalls != 0 || !notSentDeliveries[res.delivery] {
+				t.Fatalf("expected a retry without typing, calls = %d, delivery = %q, error = %v", pane.sendKeysCalls, res.delivery, err)
+			}
+		})
 	}
 }

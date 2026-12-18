@@ -135,7 +135,7 @@ func (i *Instance) clearSessionBindingForFreshStart() error {
 		i.antigravityHookID = ""
 		i.antigravityPendingID = ""
 		i.antigravityPendingAt = time.Time{}
-		i.antigravityBindingPending = false
+		i.antigravityBindingPending = ""
 		i.antigravitySessionCleared = true
 		tmuxSess := i.tmuxSession
 		i.mu.Unlock()

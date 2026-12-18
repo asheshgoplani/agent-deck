@@ -1935,6 +1935,51 @@ func (s *StateDB) WriteAntigravitySessionBinding(id, sessionID string, detectedA
 	return s.writeHarnessSessionBinding(id, sessionID, "antigravity", detectedAt)
 }
 
+// ClaimAntigravitySessionBinding commits discovery only if the row is still
+// unbound and has the same pre-spawn snapshot. A nil snapshot matches only
+// an absent key (explicit resume command or fork with its own proof). An
+// explicit clear invalidates the snapshot with ["*"]. A lost claim must
+// never create a session link.
+func (s *StateDB) ClaimAntigravitySessionBinding(id, sessionID string, detectedAt time.Time, snapshot json.RawMessage) (bool, error) {
+	var expected any
+	if snapshot != nil {
+		expected = string(snapshot)
+	}
+	var claimed bool
+	err := withBusyRetry(func() error {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		res, err := tx.Exec(
+			`UPDATE instances
+			    SET tool_data = json_set(COALESCE(tool_data, '{}'),
+			          '$.antigravity_session_id', ?, '$.antigravity_detected_at', ?)
+			  WHERE id = ? AND tool = 'antigravity'
+			    AND COALESCE(json_extract(tool_data, '$.antigravity_session_id'), '') = ''
+			    AND json_extract(tool_data, '$.antigravity_spawn_known_ids') IS json(?)
+			    AND NOT EXISTS (SELECT 1 FROM json_each(tool_data, '$.antigravity_spawn_known_ids')
+			                     WHERE value IN ('*', ?))`,
+			sessionID, detectedAt.Unix(), id, expected, sessionID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		claimed = n == 1
+		if claimed {
+			if err := upsertSessionLink(tx, id, "antigravity", sessionID, "", true, detectedAt); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	})
+	return claimed && err == nil, err
+}
+
 // WriteDevinSessionBinding records the Devin session id captured from
 // devin's own sessions.db after spawn, so restart resumes that id rather
 // than the newest conversation in a shared working directory. Empty

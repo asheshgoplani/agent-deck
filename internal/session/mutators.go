@@ -402,11 +402,14 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		postCommit = makeSessionEnvPostCommit(inst, "GEMINI_SESSION_ID", value)
 
 	case FieldAntigravitySessionID:
+		inst.antigravitySyncMu.Lock()
+		defer inst.antigravitySyncMu.Unlock()
 		oldValue = inst.AntigravitySessionID
 		normalized, err := normalizeToolSessionID(field, value)
 		if err != nil {
 			return oldValue, nil, err
 		}
+		inst.mu.Lock()
 		inst.AntigravitySessionID = normalized
 		if normalized == "" {
 			inst.AntigravityDetectedAt = time.Time{}
@@ -415,11 +418,14 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 			inst.AntigravityDetectedAt = time.Now()
 			inst.antigravitySessionCleared = false
 		}
-		inst.persistAntigravitySessionBinding(normalized, inst.AntigravityDetectedAt)
+		detectedAt := inst.AntigravityDetectedAt
+		inst.mu.Unlock()
 		// #3622: an explicit set or clear is the user's choice. A pending
 		// hook ID is dropped, and after a clear nothing is bound again by a
 		// scan or the pane's next hook before a restart.
+		// Invalidate the snapshot before making the row unbound.
 		inst.dropAntigravityHookForRun(normalized == "")
+		inst.persistAntigravitySessionBinding(normalized, detectedAt)
 		postCommit = makeSessionEnvPostCommit(inst, "ANTIGRAVITY_SESSION_ID", normalized)
 
 	case FieldOpenCodeSessionID:

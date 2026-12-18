@@ -335,7 +335,7 @@ type Instance struct {
 	antigravityForkParentID     string          // Source conversation of a fork whose child has not bound its own ID
 	antigravityPendingID        string          // Workspace candidate awaiting a second observation
 	antigravityPendingAt        time.Time       // When antigravityPendingID was first seen
-	antigravityBindingPending   bool            // Bound in memory but not yet written to SQLite
+	antigravityBindingPending   string          // Candidate awaiting a successful SQLite claim
 	antigravityBindingRetries   int             // Failed SQLite writes, for retry backoff
 	antigravityBindingRetryAt   time.Time       // Earliest next retry for a failed binding write
 	antigravityOwnedLoggedID    string          // Sibling-owned candidate already logged (avoids per-scan noise)

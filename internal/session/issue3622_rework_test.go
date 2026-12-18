@@ -327,3 +327,71 @@ func TestIssue3622_HookFillsOnlyWithConversationNewToThisRun(t *testing.T) {
 		}
 	})
 }
+
+// A daemon may have loaded the row before a separate CLI process changed it.
+// The old watcher must respect both an explicit choice and an invalidated
+// snapshot, including when a later restart has already taken a new snapshot.
+func TestIssue3622_PreviouslyLoadedWatcher(t *testing.T) {
+	for _, tc := range []struct{ action, want string }{
+		{"set", "conv-wanted"},
+		{"clear", ""},
+		{"new snapshot", ""},
+		{"unchanged", "conv-live"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			_, workDir, dataDir := issue3622Setup(t)
+			storage := issue3622UseStorage(t)
+			inst := NewInstanceWithGroupAndTool("agy-explicit", workDir, "default", "antigravity")
+			inst.Command = "agy"
+			inst.captureAntigravitySpawnSnapshot()
+			all := []*Instance{inst}
+			if err := storage.SaveWithGroups(all, NewGroupTreeWithGroups(all, nil)); err != nil {
+				t.Fatal(err)
+			}
+			watcher := issue3622Reload(t, storage, inst.ID)
+			issue3622WriteDB(t, dataDir, "conv-live", "conv-wanted")
+			cli := issue3622Reload(t, storage, inst.ID)
+			switch tc.action {
+			case "new snapshot":
+				cli.captureAntigravitySpawnSnapshot()
+			case "set", "clear":
+				if _, _, err := SetField(cli, FieldAntigravitySessionID, "conv-wanted", nil); err != nil {
+					t.Fatal(err)
+				}
+				if tc.action == "clear" {
+					if _, _, err := SetField(cli, FieldAntigravitySessionID, "", nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := storage.SaveWithGroups([]*Instance{cli}, nil); err != nil {
+				t.Fatal(err)
+			}
+			watcher.UpdateHookStatus(&HookStatus{Status: "waiting", Event: "Stop", SessionID: "conv-live", Cwd: workDir, UpdatedAt: time.Now()})
+			if got := watcher.SyncAntigravitySessionID(); got != tc.want {
+				t.Errorf("sync returned %q, want %q", got, tc.want)
+			}
+			links, err := storage.GetDB().ListSessionLinks(inst.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var bound string
+			for _, link := range links {
+				if link.Harness == "antigravity" && link.Authoritative {
+					bound = link.NativeID
+				}
+			}
+			if bound != tc.want {
+				t.Errorf("authoritative conversation = %q, want %q", bound, tc.want)
+			}
+			for name, row := range map[string]*Instance{"watcher": watcher, "stored": issue3622Reload(t, storage, inst.ID)} {
+				if got := row.AntigravitySessionID; got != tc.want {
+					t.Errorf("%s binding = %q, want %q, resume = %q", name, got, tc.want, row.buildAntigravityResumeCommand())
+				}
+				if tc.action == "clear" && antigravitySpawnSnapshotUsable(row.antigravitySpawnKnownIDs) {
+					t.Errorf("%s retained a usable snapshot after clear", name)
+				}
+			}
+		})
+	}
+}

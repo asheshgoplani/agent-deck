@@ -123,6 +123,7 @@ func TestAntigravityCrossProfileStoppedSessionDoesNotBlock(t *testing.T) {
 	statedb.SetGlobal(storageA.GetDB())
 	a := saveAntigravityProfileSession(t, storageA, "agy-profile-a", workDir, "")
 	a.antigravitySpawnKnownIDs = map[string]bool{} // spawned by this process (#3622)
+	a.persistAntigravitySpawnKnown(a.antigravitySpawnKnownIDs)
 	if got := a.WaitForAntigravitySession(AntigravityConfirmWait); got != "conv-mine" {
 		t.Fatalf("session bound %q, want conv-mine", got)
 	}

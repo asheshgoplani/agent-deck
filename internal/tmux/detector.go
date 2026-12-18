@@ -133,11 +133,21 @@ const (
 
 var (
 	antigravityPrompt = regexp.MustCompile(antigravityReadyFooter)
+	antigravityEmpty  = regexp.MustCompile(antigravityComposerTop +
+		`[ \t]*>[ \t\x{00a0}]*(?:\n[ \t\x{00a0}]*)*\n` +
+		antigravityComposerBot + `[^\n]*\? for shortcuts\b` + antigravityNoRuleFooterEnd)
 	antigravityBusy   = regexp.MustCompile(antigravityBusyFooter)
 	antigravityQueued = regexp.MustCompile(antigravityQueuedBusy)
 	// antigravityMenuRow matches a sign-in, workspace-trust or first-run row.
 	antigravityMenuRow = regexp.MustCompile(`(?i)(?:Trust this folder\?|Do you trust the contents of this project\?|Select login method:|\d+\. Google OAuth\b|(?:Choose|Select) (?:your |a )?(?:colou?r scheme|rendering mode)|Rendering mode\b)`)
 )
+
+// AntigravityComposerEmpty checks the entire ruled input area of a ready
+// pane, including continuation lines. A newer rule below the footer makes
+// an older empty frame insufficient. Callers pass ANSI-stripped content.
+func AntigravityComposerEmpty(content string) bool {
+	return antigravityEmpty.MatchString(content)
+}
 
 // antigravityMenuAfterFooter rejects a matched ready footer when a menu row
 // follows it. Inline redraw can leave an old composer and its footer visible
