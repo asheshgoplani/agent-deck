@@ -399,6 +399,15 @@ agent-deck session attach [--shell tmux|window] <id|title>
 
 Interactive PTY mode. Press `Ctrl+Q` to detach. `--shell tmux` opens a split pane, and `--shell window` opens a new tmux window, in the session's worktree (or project directory) before attaching. A session queued behind a group's `--max-concurrent` cap has no pane yet: attach exits 1 with `Error: session '<title>' is queued until group '<group>' has a free slot` (other stopped sessions: `is not running`).
 
+### session focus
+
+```bash
+agent-deck session focus <id|title> [--attach [--viewer-of <id|title> | --all-clients]] [--json]
+agent-deck session focus --remote <name> <id> [--attach] [--json]
+```
+
+Asks the running TUI (same profile) to select the session on its next refresh. `--attach` opens it, and moves ONE terminal: the one viewing `--viewer-of`, else the one viewing the calling session (`AGENTDECK_INSTANCE_ID` or the current tmux session), else the most recently active one on the target's tmux server; only terminals of your own user. When none moves, the TUI opens the session on its next refresh (with no scope, a TUI paused in an attach on another tmux server is detached so it comes back). `--all-clients` keeps the old behaviour: every terminal on the target's tmux server switches. `--json` with `--attach` adds `viewer` (`switched` or `no_viewer`), `via` and `client`. Unknown names exit 2.
+
 ### session show
 
 ```bash
@@ -899,9 +908,13 @@ Accounts are the profiles named in `config.toml` (`[profiles.<name>.claude].conf
 agent-deck switch "api server"          # id, id prefix, title, part of a title, group words
 agent-deck switch "voice 0956" --json   # {status, query, session, via, candidates, elapsed_ms}
 agent-deck switch docs --no-attach --wait 5s
+agent-deck switch "api server" --viewer           # in the terminal where the user reads the calling session
+agent-deck switch "api server" --viewer-of docs   # in the terminal where the user reads "docs"
 ```
 
-Resolves exact id, unique id prefix, exact title (any case), then a fuzzy title and group match; numbers must match exactly and archived sessions are left out. On the Mac it opens `agentdeck://focus?session=<id>`; elsewhere it publishes `macapp.switch` and waits `--wait` (default 2s) for `macapp.switch.ack`. With no app it attaches in the terminal, or with `--json`/`--no-attach` reports `queued`. Exit 2 = no match, exit 3 = ambiguous (up to five `candidates`). Not `session switch`, which changes a session's harness or account. Details: `docs/switch.md`.
+Resolves exact id, unique id prefix, exact title (any case), then a fuzzy title and group match; numbers must match exactly and archived sessions are left out. On the Mac it opens `agentdeck://focus?session=<id>`; elsewhere it publishes `macapp.switch` and waits `--wait` (default 2s) for `macapp.switch.ack`. With no app it attaches in the terminal, or with `--json`/`--no-attach` reports `queued`. Exit 2 = no match, exit 3 = ambiguous (up to five `candidates`). Not `session switch`, which changes a session's harness or account.
+
+`--viewer` / `--viewer-of <id|title>` skip the app: the most recently active terminal (of your own user only) viewing the calling session, or the named one, shows the match, and no other terminal moves. Same tmux server: that client switches (a TUI in it follows). Other server: the agent-deck TUI's client detaches and the TUI attaches the match through its focus request; a plain terminal is replaced by `agent-deck session attach <id>`. Nobody viewing: nothing moves, exit 4, `{status:"no_viewer"}`. The JSON adds `viewer_of` `{id, title}` and `client` (the moved tty); `via` is `terminal`, `tui` or `none`. `--viewer` outside a session or an unknown `--viewer-of` exits 2. Without the flags the Mac app path is unchanged. Details: `docs/switch.md`.
 
 ### todo - The owner's to-do list
 

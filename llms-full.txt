@@ -819,6 +819,24 @@ agent-deck session attach <id|title>
 
 Interactive PTY mode. Press `Ctrl+Q` to detach.
 
+### session focus
+
+```bash
+agent-deck session focus <id|title> [--attach [--viewer-of <id|title> | --all-clients]] [--json]
+```
+
+Asks the running TUI (same profile) to select the session. `--attach` opens it and moves ONE terminal: the one viewing `--viewer-of`, else the one viewing the calling session, else the most recently active one on the target's tmux server (your own user's terminals only). When none moves, the TUI opens it on its next refresh. `--all-clients` keeps the old behaviour (every terminal on the target's tmux server switches).
+
+### switch
+
+```bash
+agent-deck switch "api server" [--json]         # in the AgentDeck Mac app, else this terminal
+agent-deck switch "api server" --viewer         # in the terminal where the user reads the calling session
+agent-deck switch "api server" --viewer-of docs # in the terminal where the user reads "docs"
+```
+
+`--viewer` / `--viewer-of` move only the most recently active terminal (of your own user) viewing that session: same tmux server, its client switches; another server, the agent-deck TUI reattaches through its focus request and a plain terminal is replaced by an attach. Nobody viewing: nothing moves, exit 4, JSON `status` `no_viewer` with `viewer_of` `{id, title}`; a move adds `client` (the tty). Without the flags the Mac app path is unchanged. Details: docs/switch.md.
+
 ### session show
 
 ```bash
