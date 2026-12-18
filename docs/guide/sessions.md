@@ -192,6 +192,18 @@ Waiting sessions appear right in your tmux status bar. Press `Ctrl+b`, release, 
 
 By default the session that started waiting most recently is `[1]`. To order the bar by the session you used most recently instead, like Alt+Tab, set `sort = "last_accessed"` under `[notifications]` in `config.toml` (default: `"waiting"`). Only visits through the agent-deck TUI count: attaching from its session list and jumping with the bar's `Ctrl+b` number keys. Attaching with the `agent-deck` CLI or the web UI does not change the order. `minimal = true` ignores `sort`.
 
+### Show a session in the terminal you are reading
+
+An agent in session A can bring session B up where you read A, and move no other terminal:
+
+```bash
+agent-deck switch B --viewer            # the terminal viewing the calling session
+agent-deck switch B --viewer-of A       # the terminal viewing A
+agent-deck session focus B --attach     # the same; with no viewer the TUI opens B
+```
+
+The most recently active terminal viewing A moves; with none, nothing moves (`switch` exits 4, status `no_viewer`; `session focus --attach` leaves B for the TUI to open on its next refresh). On the same tmux server the client switches like a `Ctrl+b` jump. On another server the agent-deck TUI reattaches to B itself, and a plain terminal is replaced by an attach of B. Only terminals of your own user move, and only to sessions of your profile. `session focus --attach --all-clients` keeps the old behaviour (every terminal on B's tmux server switches). Details: [docs/switch.md](../switch.md).
+
 ## Forking sessions
 
 Press `f` to **quick-fork** the selected session, or `Shift+F` for the fork **dialog** (customize title, group, branch, and toggles). A fork inherits the parent's conversation context through each tool's native fork — supported for **Claude, OpenCode, Pi, Codex, Oh My Pi, and Antigravity** (and Codex-compatible custom tools) across the TUI, CLI (`agent-deck session fork <id>`), and Web UI.
