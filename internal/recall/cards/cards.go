@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -40,10 +41,18 @@ const PreviewChars = 200
 // length the scrub rules recognise. Export therefore derives the preview
 // from the full first prompt when it still has it (exportPreview): scrub,
 // then clip, so every secret the scrubber knows is seen whole. Text that
-// cannot be recovered (a card with no first prompt in the store, a stored
-// preview that no longer matches it, every import) goes through
-// syncPreview, which drops a trailing fragment that may be the start of
-// a cut secret.
+// cannot be recovered (a card with no first prompt in the store, or a
+// stored preview that no longer matches it) goes through syncPreview,
+// which drops a trailing fragment that may be the start of a cut secret.
+//
+// Export marks every card preview it writes as safe (Card.PreviewSafe):
+// it ends in no cut secret. Import keeps a marked preview as it is, after
+// its own scrub. An unmarked preview comes from an older sender, which
+// sent the raw ingest clip or its scrub: the scrub of earlier secrets and
+// import's terminal cleaning (termtext.CleanText) can shrink that clip
+// well under PreviewChars, so its length cannot tell a complete preview
+// from a clip, and legacyImportPreview always drops its trailing fragment.
+// Older importers ignore the marker field, so new streams still import.
 
 // fragmentMin is the shortest trailing run syncPreview drops: a shorter
 // piece is below every length gate of the scrubber (the shortest, a
@@ -73,8 +82,8 @@ func exportPreview(full, stored string) string {
 	scrubbed := trace.Scrub(full)
 	out := recall.ClipBytes(scrubbed, PreviewChars)
 	if len(out) == len(scrubbed) {
-		if n := fragmentRun(out); bodyClipped && n >= fragmentMin {
-			out = out[:len(out)-n]
+		if bodyClipped {
+			return dropFragment(out)
 		}
 		return out
 	}
@@ -82,30 +91,66 @@ func exportPreview(full, stored string) string {
 		out = out[:len(out)-fragmentRun(out)]
 	}
 	// A clip inside a marker leaves a piece such as "[redac": drop it.
-	for i := len(redactedMarker) - 1; i > 0; i-- {
-		if strings.HasSuffix(out, redactedMarker[:i]) {
-			return out[:len(out)-i]
-		}
-	}
-	return out
+	return trimMarker(out)
 }
 
-// syncPreview is the sync preview of text whose full form is unknown: an
-// imported preview (an older sender exported the raw clip) or a stored
-// preview with no matching first prompt. Text shorter than PreviewChars
+// syncPreview is the export preview of a stored preview whose full form
+// is unknown: no first prompt in the store, or one it no longer matches.
+// The stored preview is the raw ingest clip, so text shorter than PreviewChars
 // less one UTF-8 rune cannot be a clip and is only scrubbed. Longer text may
 // end in the start of a cut secret, so after the scrub and the clip its
 // trailing fragment run is dropped when that run is fragmentMin bytes or
 // longer. The run is measured per secret alphabet (fragmentRun), so a path
 // or a dotted name keeps everything before its last word-like piece.
 func syncPreview(text string) string {
-	out := recall.ClipBytes(trace.Scrub(text), PreviewChars)
-	if len(text) > PreviewChars-utf8.UTFMax {
-		if n := fragmentRun(out); n >= fragmentMin {
-			out = out[:len(out)-n]
+	if len(text) <= PreviewChars-utf8.UTFMax {
+		return recall.ClipBytes(trace.Scrub(text), PreviewChars)
+	}
+	return dropFragment(recall.ClipBytes(trace.Scrub(text), PreviewChars))
+}
+
+// importPreview is the stored preview of an imported card, after
+// termtext.CleanText. A preview marked safe by its sender is only scrubbed
+// again (and, should that scrub lengthen it past the limit, clipped as
+// exportPreview clips); an unmarked one is legacyImportPreview's.
+func importPreview(text string, safe bool) string {
+	if !safe {
+		return legacyImportPreview(text)
+	}
+	scrubbed := trace.Scrub(text)
+	out := recall.ClipBytes(scrubbed, PreviewChars)
+	if len(out) == len(scrubbed) {
+		return out
+	}
+	return trimMarker(dropFragment(out))
+}
+
+// legacyImportPreview is the stored preview of a card from an older
+// sender: scrubbed, clipped, and its trailing fragment run of fragmentMin
+// bytes or more always dropped, whatever its length. A complete preview
+// that ends in a long word loses that word; a cut secret never lands.
+func legacyImportPreview(text string) string {
+	return dropFragment(recall.ClipBytes(trace.Scrub(text), PreviewChars))
+}
+
+// dropFragment drops the trailing fragment run of s when it is fragmentMin
+// bytes or longer.
+func dropFragment(s string) string {
+	if n := fragmentRun(s); n >= fragmentMin {
+		return s[:len(s)-n]
+	}
+	return s
+}
+
+// trimMarker drops a "[redacted]" marker cut at the end of s, such as
+// "[redac".
+func trimMarker(s string) string {
+	for i := len(redactedMarker) - 1; i > 0; i-- {
+		if strings.HasSuffix(s, redactedMarker[:i]) {
+			return s[:len(s)-i]
 		}
 	}
-	return out
+	return s
 }
 
 // fragmentRun is the length of the longest suffix of s that can be the
@@ -115,12 +160,18 @@ func syncPreview(text string) string {
 //   - a provider token (sk-, gh*_, github_pat_, xox*-, AIza, glpat-), a
 //     hex blob or an AWS key id: [A-Za-z0-9_-]
 //   - a JWT: [A-Za-z0-9_.-] from an "eyJ" at a word start
+//   - a URL password: everything after the ":" of a trailing
+//     scheme://user: up to the end, punctuation included, since a cut
+//     password never reaches the "@" the scrub rule needs
 //
 // So a dotted name or a path such as docs/guide.md only yields its last
 // word-like piece. A Bearer/Basic value and a name=value pair need no drop:
 // their rules match a cut value of 6 bytes or more (or of any length).
 func fragmentRun(s string) int {
 	n := max(suffixRun(s, isBase64Byte), suffixRun(s, isTokenByte))
+	if m := urlPasswordTail.FindStringSubmatchIndex(s); m != nil {
+		n = max(n, len(s)-m[2])
+	}
 	dotted := s[len(s)-suffixRun(s, isJWTByte):]
 	for i := 0; i+3 <= len(dotted); i++ {
 		if dotted[i:i+3] == "eyJ" && (i == 0 || !isWordByte(dotted[i-1])) {
@@ -129,6 +180,12 @@ func fragmentRun(s string) int {
 	}
 	return n
 }
+
+// urlPasswordTail matches a URL whose userinfo password runs to the end
+// of the text; group 1 is the password. The scheme is not matched: an
+// earlier scrub rule may already have replaced it, glued to the text
+// before it, with "[redacted]".
+var urlPasswordTail = regexp.MustCompile(`://[^\s:/?#@\[\]]*:([^\s/?#]*)$`)
 
 func suffixRun(s string, in func(byte) bool) int {
 	n := 0
@@ -207,6 +264,10 @@ type Card struct {
 	Tags     string `json:"tags,omitempty"`
 	Summary  string `json:"summary,omitempty"`
 	Preview  string `json:"preview,omitempty"`
+	// PreviewSafe marks a preview whose sender ends it in no cut secret
+	// (this version's Export always does). An older sender leaves it unset,
+	// and an older importer ignores it.
+	PreviewSafe bool `json:"preview_safe,omitempty"`
 }
 
 // Artifact is one derived row.
@@ -295,7 +356,7 @@ func Export(w io.Writer, st *store.Store, since time.Time, now time.Time) (Trail
 		tr.Sessions++
 		if cTitle != nil || cHints != nil || cTags != nil || cSummary != nil || cPreview != nil {
 			c := Card{Kind: KindCard, NativeID: s.NativeID, Harness: s.Harness, Profile: s.Profile,
-				Title: deref(cTitle), Hints: deref(cHints), Tags: deref(cTags), Summary: deref(cSummary), Preview: exportPreview(firstPromptText(firstPrompt), deref(cPreview))}
+				Title: deref(cTitle), Hints: deref(cHints), Tags: deref(cTags), Summary: deref(cSummary), Preview: exportPreview(firstPromptText(firstPrompt), deref(cPreview)), PreviewSafe: true}
 			if err := enc.Encode(c); err != nil {
 				return tr, err
 			}
@@ -510,7 +571,7 @@ func Import(r io.Reader, st *store.Store, alias string, now time.Time) (ImportRe
 			}
 			if _, err := tx.Exec(`INSERT INTO card(sess_id, title, hints, tags, summary, preview) VALUES (?, ?, ?, ?, ?, ?)
 				ON CONFLICT(sess_id) DO UPDATE SET title=excluded.title, hints=excluded.hints, tags=excluded.tags, summary=excluded.summary, preview=excluded.preview`,
-				id, c.Title, c.Hints, c.Tags, c.Summary, syncPreview(c.Preview)); err != nil {
+				id, c.Title, c.Hints, c.Tags, c.Summary, importPreview(c.Preview, c.PreviewSafe)); err != nil {
 				return res, err
 			}
 			res.Cards++

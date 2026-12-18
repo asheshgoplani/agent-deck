@@ -16,22 +16,31 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/recall/ingest"
 	"github.com/asheshgoplani/agent-deck/internal/recall/reader"
 	"github.com/asheshgoplani/agent-deck/internal/recall/store"
+	"github.com/asheshgoplani/agent-deck/internal/trace"
+)
+
+// awsKeyID and awsKeyID2 are AWS key id shaped test values, built so the
+// source holds no key id literal.
+var (
+	awsKeyID  = "AKIA" + "IOSFODNN7EXAMPLE"
+	awsKeyID2 = "AKIA" + "J7Q2ZK4M5N6P8R0T"
 )
 
 // crossingSecrets are secrets of every length-gated scrub rule, plus the
-// name=value and Bearer forms. prefix is shown as context; value is the
-// part that must not leak.
-var crossingSecrets = []struct{ name, prefix, value string }{
-	{"aws40", "", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"},
-	{"pathed", "src/", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"},
-	{"hex64", "", strings.Repeat("0123456789abcdef", 4)},
-	{"sk", "sk-", "ant-api03-" + strings.Repeat("Zq9", 12)},
-	{"ghp", "ghp_", strings.Repeat("Gh7k", 9)},
-	{"akia", "", "AKIAIOSFODNN7EXAMPLE"},
-	{"glpat", "glpat-", strings.Repeat("Gl4b", 5)},
-	{"jwt", "", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlc2lnbmF0dXJl"},
-	{"named", "token=", strings.Repeat("Pw7x", 6)},
-	{"bearer", "Bearer ", strings.Repeat("Ab1.", 8)},
+// name=value, Bearer and URL password forms. prefix and suffix are shown
+// as context; value is the part that must not leak.
+var crossingSecrets = []struct{ name, prefix, value, suffix string }{
+	{"aws40", "", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", ""},
+	{"pathed", "src/", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", ""},
+	{"hex64", "", strings.Repeat("0123456789abcdef", 4), ""},
+	{"sk", "sk-", "ant-api03-" + strings.Repeat("Zq9", 12), ""},
+	{"ghp", "ghp_", strings.Repeat("Gh7k", 9), ""},
+	{"akia", "", awsKeyID, ""},
+	{"glpat", "glpat-", strings.Repeat("Gl4b", 5), ""},
+	{"jwt", "", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlc2lnbmF0dXJl", ""},
+	{"named", "token=", strings.Repeat("Pw7x", 6), ""},
+	{"bearer", "Bearer ", strings.Repeat("Ab1.", 8), ""},
+	{"urlPassword", "postgres://admin:", "Tr0ub4dor&3horse!battery", "@db.internal:5432/app"},
 }
 
 // crossingPrompt places sec so that it starts at byte lead+1.
@@ -59,7 +68,7 @@ func secretPiece(s, value string) string {
 func TestSyncPreview_SecretCrossingLimitNeverLeaks(t *testing.T) {
 	for _, s := range crossingSecrets {
 		for lead := 140; lead < PreviewChars; lead++ {
-			got := syncPreview(recall.ClipBytes(crossingPrompt(lead, s.prefix+s.value), PreviewChars))
+			got := syncPreview(recall.ClipBytes(crossingPrompt(lead, s.prefix+s.value+s.suffix), PreviewChars))
 			if len(got) > PreviewChars || !utf8.ValidString(got) {
 				t.Fatalf("%s/%d: bad preview (%d bytes): %q", s.name, lead, len(got), got)
 			}
@@ -183,18 +192,19 @@ func exportPreviews(t *testing.T, st *store.Store) (string, map[string]string) {
 	return stream.String(), previews
 }
 
-// legacyStream rewrites every card preview of stream to raw[native id], as
-// an older sender exported it.
+// legacyStream rewrites every card line of stream as an older sender
+// exported it: the preview is raw[native id] and no preview_safe marker.
 func legacyStream(t *testing.T, stream string, raw map[string]string) string {
 	t.Helper()
 	var out strings.Builder
 	for _, line := range strings.Split(strings.TrimSpace(stream), "\n") {
-		var c Card
+		var c map[string]any
 		if err := json.Unmarshal([]byte(line), &c); err != nil {
 			t.Fatal(err)
 		}
-		if c.Kind == KindCard {
-			c.Preview = raw[c.NativeID]
+		if c["kind"] == KindCard {
+			c["preview"] = raw[c["native_id"].(string)]
+			delete(c, "preview_safe")
 			b, err := json.Marshal(c)
 			if err != nil {
 				t.Fatal(err)
@@ -246,7 +256,7 @@ func TestCards_SecretCrossingLimitExportAndImport(t *testing.T) {
 	var prompts []string
 	for _, s := range crossingSecrets {
 		for lead := 140; lead < PreviewChars; lead++ {
-			p := crossingPrompt(lead, s.prefix+s.value)
+			p := crossingPrompt(lead, s.prefix+s.value+s.suffix)
 			samples = append(samples, sample{fmt.Sprintf("%s/%d", s.name, lead), s.value, p})
 			prompts = append(prompts, p)
 		}
@@ -280,12 +290,12 @@ func TestCards_ExportPreviewFromFullPrompt(t *testing.T) {
 	read37 := read38[:185]
 	// The msg body is clipped at recall.TextClipBytes; a scrub that shrinks
 	// it under the limit leaves its end a cut, handled like the clip.
-	longBody := strings.Repeat("Qx7v", 2043) + "z AKIAIOSFODNN7EXAMPLE and more"
+	longBody := strings.Repeat("Qx7v", 2043) + "z " + awsKeyID + " and more"
 	cases := []struct{ name, prompt, want string }{
 		{"cutBetweenWords", read38 + "notes more words", read38 + "notes more"},
 		{"cutInsideWord", read38 + "documentation here", read38},
 		{"cutInsidePath", read37 + "docs/user-guide/recall-sync.md", read37 + "docs/"},
-		{"secretEndsAtLimit", read38 + "AKIAIOSFODNN7EXAMPLE rest of the prompt", read38 + "[redacted]"},
+		{"secretEndsAtLimit", read38 + awsKeyID + " rest of the prompt", read38 + "[redacted]"},
 		{"markerCut", read37 + "token=" + strings.Repeat("Pw7x", 10), read37 + "token="},
 		{"secretCrossing", read38[:180] + "use " + crossingSecrets[0].value + " for the upload", read38[:180] + "use [redacted] for "},
 		{"bodyClipCutsSecret", longBody, "[redacted] "},
@@ -313,14 +323,91 @@ func TestCards_ExportPreviewFromFullPrompt(t *testing.T) {
 			t.Errorf("%s: local preview changed to %q", c.name, stored)
 		}
 	}
-	// The receiving side cannot tell a complete preview from a clip, so a
-	// benign preview imports as the fallback leaves it: the doc path and
-	// the dotted names keep their paths, only a long last word may go.
+	// The sender marks its previews safe, so every one imports exactly as
+	// exported, a complete benign preview included.
 	imported := importPreviews(t, stream)
+	for i, c := range cases {
+		if got := imported[ids[i]]; got != c.want {
+			t.Errorf("%s: imported preview = %q, want %q", c.name, got, c.want)
+		}
+	}
+	// An older sender's stream carries no marker: its preview cannot be
+	// told from a clip, so a trailing word-like run of 6 bytes or more is
+	// dropped whatever the length; paths and dotted names keep the rest.
+	raw := map[string]string{}
+	for i, c := range cases {
+		raw[ids[i]] = recall.ClipBytes(c.prompt, PreviewChars)
+	}
+	legacy := importPreviews(t, legacyStream(t, stream, raw))
 	for i, c := range benignPreviews {
-		id := ids[len(cases)-len(benignPreviews)+i]
-		if got := imported[id]; got != c.clipped {
-			t.Errorf("%s: imported preview = %q, want %q", c.name, got, c.clipped)
+		want := c.clipped
+		if c.name == "prose196" {
+			want = read38
+		}
+		if got := legacy[ids[len(cases)-len(benignPreviews)+i]]; got != want {
+			t.Errorf("%s: legacy imported preview = %q, want %q", c.name, got, want)
+		}
+	}
+}
+
+// legacyLeads are the openings of a prompt that make an older sender's
+// preview arrive shorter than its 200-byte clip: an earlier key the
+// sender scrubbed to "[redacted]", and CRLF line ends, ANSI colour and
+// zero-width spaces that import's terminal cleaning removes.
+var legacyLeads = []struct{ name, head, unit string }{
+	{"earlierKey", "key " + awsKeyID2 + " and ", "a "},
+	{"crlf", "", "ab\r\n"},
+	{"ansi", "", "\x1b[31mred\x1b[0m "},
+	{"zwsp", "", "a\u200b "},
+}
+
+// legacyPrompt fills head with unit to lead bytes, then places sec after
+// a space so that it starts at byte lead+1.
+func legacyPrompt(head, unit string, lead int, sec string) string {
+	p := head
+	for len(p)+len(unit) <= lead {
+		p += unit
+	}
+	return p + strings.Repeat("a", lead-len(p)) + " " + sec + " and some trailing words"
+}
+
+// TestCards_LegacyImportOfShrunkClipNeverLeaks: an older sender exported
+// the raw ingest clip, or its scrub (ClipBytes(Scrub(clip), 200)). An
+// earlier key the scrub shortened, or controls the importer's cleaning
+// removes, bring that clip under 197 bytes, yet it may still end in the
+// start of a secret cut at byte 200. No piece of it may land.
+func TestCards_LegacyImportOfShrunkClipNeverLeaks(t *testing.T) {
+	type sample struct{ name, value, prompt string }
+	var samples []sample
+	var prompts []string
+	for _, l := range legacyLeads {
+		for _, s := range crossingSecrets {
+			for lead := 150; lead < PreviewChars; lead++ {
+				p := legacyPrompt(l.head, l.unit, lead, s.prefix+s.value+s.suffix)
+				samples = append(samples, sample{fmt.Sprintf("%s/%s/%d", l.name, s.name, lead), s.value, p})
+				prompts = append(prompts, p)
+			}
+		}
+	}
+	st, ids := indexedPrompts(t, prompts)
+	stream, _ := exportPreviews(t, st)
+	rawClip, scrubbedClip := map[string]string{}, map[string]string{}
+	for i, id := range ids {
+		clip := recall.ClipBytes(samples[i].prompt, PreviewChars)
+		rawClip[id] = clip
+		scrubbedClip[id] = recall.ClipBytes(trace.Scrub(clip), PreviewChars)
+	}
+	for wire, raw := range map[string]map[string]string{"raw clip": rawClip, "scrubbed clip": scrubbedClip} {
+		imported := importPreviews(t, legacyStream(t, stream, raw))
+		for i, id := range ids {
+			s := samples[i]
+			got := imported[id]
+			if len(got) > PreviewChars || !utf8.ValidString(got) {
+				t.Fatalf("%s %s: bad preview (%d bytes): %q", s.name, wire, len(got), got)
+			}
+			if frag := secretPiece(got, s.value); frag != "" {
+				t.Fatalf("%s %s: imported preview carries a %d-byte piece %q of the secret:\n%q", s.name, wire, len(frag), frag, got)
+			}
 		}
 	}
 }
