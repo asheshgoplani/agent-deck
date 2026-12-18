@@ -339,7 +339,7 @@ func (h *Home) renderEmbeddedSessionItem(
 	metadataParts := make([]string, 0, 6)
 	metadataParts = append(metadataParts, statusText)
 	if tool != "" {
-		metadataParts = append(metadataParts, tool)
+		metadataParts = append(metadataParts, termtext.CleanField(tool))
 	}
 	if state.substate != "" {
 		metadataParts = append(metadataParts, string(state.substate))
@@ -440,7 +440,7 @@ func renderEmbeddedTerminalOrigin(title, status, tool, origin, preview string, w
 	header = lipgloss.NewStyle().Foreground(ColorAccent).Bold(true).Render(
 		fitCellWidth(header, contentWidth),
 	)
-	meta := strings.TrimSpace(tool)
+	meta := strings.TrimSpace(termtext.CleanField(tool))
 	if meta != "" {
 		meta += "  ·  "
 	}

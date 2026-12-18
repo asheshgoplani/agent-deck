@@ -3496,19 +3496,28 @@ func (i *Instance) Preview() (string, error) {
 
 // PreviewFull returns all terminal output
 func (i *Instance) PreviewFull() (string, error) {
+	content, _, err := i.PreviewFullSource()
+	return content, err
+}
+
+// PreviewFullSource is PreviewFull plus where the text came from: fromPane is
+// true only for a live capture of the session's pane. The spawn-failure and
+// auth-hold fallback (#1580) is stored records, not pane output, so a caller
+// that tags links as the pane's own must not tag it.
+func (i *Instance) PreviewFullSource() (content string, fromPane bool, err error) {
 	if i.tmuxSession == nil {
-		return "", fmt.Errorf("tmux session not initialized")
+		return "", false, fmt.Errorf("tmux session not initialized")
 	}
 
-	content, err := i.tmuxSession.CaptureFullHistory()
+	content, err = i.tmuxSession.CaptureFullHistory()
 	if err != nil {
 		// #1580: pane gone — fall back to the recorded spawn failure.
 		if fallback := i.spawnFailurePreview(); fallback != "" {
-			return fallback, nil
+			return fallback, false, nil
 		}
-		return "", err
+		return "", false, err
 	}
-	return content, nil
+	return content, true, nil
 }
 
 // spawnFailurePreview returns the formatted diagnostic for a session whose pane

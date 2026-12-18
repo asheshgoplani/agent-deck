@@ -21,6 +21,7 @@ import (
 func (h *Home) invalidatePreviewCache(sessionID string) {
 	h.previewCacheMu.Lock()
 	delete(h.previewCache, sessionID)
+	delete(h.previewStored, sessionID)
 	delete(h.previewCacheTime, sessionID)
 	h.previewCacheMu.Unlock()
 }
@@ -247,14 +248,16 @@ func (h *Home) fetchPreview(inst *session.Instance, key string, windowIndex int)
 		}
 		var content string
 		var err error
+		fromPane := true
 		if windowIndex >= 0 {
 			content, err = inst.PreviewWindowFull(windowIndex)
 		} else {
-			content, err = inst.PreviewFull()
+			content, fromPane, err = inst.PreviewFullSource()
 		}
 		return previewFetchedMsg{
 			previewKey: key,
 			content:    content,
+			fromPane:   fromPane,
 			err:        err,
 			started:    started,
 		}
@@ -632,4 +635,24 @@ func (h *Home) fetchAnalytics(inst *session.Instance) tea.Cmd {
 	}
 
 	return nil
+}
+
+// previewFromPaneLocked reports whether the cached preview at key is a live
+// pane capture. Only a stored fallback record (spawn failure, auth hold) is
+// marked otherwise. Caller holds previewCacheMu.
+func (h *Home) previewFromPaneLocked(key string) bool {
+	return !h.previewStored[key]
+}
+
+// setPreviewSourceLocked records where the cached preview at key came from.
+// Caller holds previewCacheMu.
+func (h *Home) setPreviewSourceLocked(key string, fromPane bool) {
+	if fromPane {
+		delete(h.previewStored, key)
+		return
+	}
+	if h.previewStored == nil {
+		h.previewStored = make(map[string]bool)
+	}
+	h.previewStored[key] = true
 }
