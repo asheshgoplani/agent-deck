@@ -755,6 +755,11 @@ func makeSessionEnvPostCommit(inst *Instance, envName, value string) func() {
 	return func() {
 		if tmuxSess.Exists() {
 			_ = tmux.Exec(socket, "set-environment", "-t", tmuxSess.Name, envName, value).Run()
+			// The write bypasses Session.SetEnvironment, so drop this
+			// handle's env cache too: a status pass in this process would
+			// otherwise read the old id back from the cache and rebind to
+			// it (CLAUDE_SESSION_ID is cached for minutes since #3657).
+			tmuxSess.InvalidateEnvCache()
 		}
 	}
 }
@@ -784,6 +789,7 @@ func makeGenericSessionEnvPostCommit(inst *Instance, value string, names []strin
 			}
 			_ = tmux.Exec(socket, "set-environment", "-t", tmuxSess.Name, envName, value).Run()
 		}
+		tmuxSess.InvalidateEnvCache()
 	}
 }
 
