@@ -144,7 +144,8 @@ func promptRowFirst(body []string) bool {
 //   - the marker, then text, with the next row an unselected sibling
 //     option: it starts at the column of the highlighted row's text, with a
 //     letter or digit (the /resume picker's "❯ Fix the login test" over
-//     "  Another session");
+//     "  Another session"). Right under the bottom border it takes two such
+//     rows: a status line's second row may sit under its first one's text;
 //   - the marker, then text, when the frame is not at the bottom of the
 //     pane: more than footerReach rows follow its bottom border, so the row
 //     is pane content (a prompt echoed in the transcript), not its footer.
@@ -152,7 +153,7 @@ func promptRowFirst(body []string) bool {
 // The rows left are the slash-command menu's entry ("  ❯ /deploy") and a
 // status line that starts with the marker ("❯ ~/proj main"): Claude draws
 // that one in the footer right under its composer, and the footer row under
-// it starts with a glyph or sits at its own indent.
+// it starts with a glyph, sits at its own indent, or is a second status row.
 func selectionRowBelow(rows []string, bottom, i int) bool {
 	row := rows[i]
 	if selectedOptionRow.MatchString(row) {
@@ -180,16 +181,30 @@ func selectionRowBelow(rows []string, bottom, i int) bool {
 	if lastNonBlank(rows)-bottom > footerReach {
 		return true
 	}
-	if i+1 >= len(rows) {
-		return false
-	}
 	textCol := indent + 1 + (len(rest) - len(text)) // the marker is one cell
-	next := rows[i+1]
-	nextText := strings.TrimLeft(next, " ")
-	if len(next)-len(nextText) != textCol || nextText == "" {
+	// Right under the bottom border the row may be a status line whose
+	// second row is indented under its text ("  ❯ ~/proj main" over
+	// "    opus 5.5 · 40k"): there a picker needs two aligned siblings.
+	need := 1
+	if i == bottom+1 {
+		need = 2
+	}
+	for k := 1; k <= need; k++ {
+		if i+k >= len(rows) || !alignedSibling(rows[i+k], textCol) {
+			return false
+		}
+	}
+	return true
+}
+
+// alignedSibling reports an unselected picker option: a row whose text
+// starts at column col with a letter or digit.
+func alignedSibling(row string, col int) bool {
+	text := strings.TrimLeft(row, " ")
+	if len(row)-len(text) != col || text == "" {
 		return false
 	}
-	r, _ := utf8.DecodeRuneInString(nextText)
+	r, _ := utf8.DecodeRuneInString(text)
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 

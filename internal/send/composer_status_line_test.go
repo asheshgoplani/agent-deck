@@ -79,3 +79,35 @@ func TestComposerFrame_InputRowOrTranscriptBelowStillRejects(t *testing.T) {
 		}
 	}
 }
+
+// A status line of two rows, the second indented under the first one's
+// text, is still the footer of a real composer, not a picker (#3660).
+func TestComposerFrame_TwoRowStatusLineStartingWithMarker(t *testing.T) {
+	for _, status := range []string{
+		"  ❯ ~/proj  main\n    opus 5.5 · 40k",
+		"❯ ~/proj  main\n  opus 5.5 · 40k",
+		"  ❯ ~/proj  main\n    opus 5.5 · 40k\n  ⏵⏵ bypass permissions on",
+	} {
+		raw := "⏺ ok\n\n" + fakeFrameRule + "\n❯ \n" + fakeFrameRule + "\n" + status + "\n"
+		if ComposerFrameRejected(raw) {
+			t.Errorf("status %q: real composer rejected", status)
+		}
+		if r := ClaudeComposerReady(raw); !r.Ready {
+			t.Errorf("status %q: ClaudeComposerReady = %+v, want ready", status, r)
+		}
+		if !composerProvenanceFree(raw, tmux.StripANSI, ComposerDraft) {
+			t.Errorf("status %q: draft guard refuses an empty composer", status)
+		}
+	}
+}
+
+// A two-entry picker away from the frame's bottom border keeps the single
+// aligned-sibling rule; one drawn right under it needs two siblings, which
+// the /resume list has.
+func TestComposerFrame_ShortPickerBelowStillRejects(t *testing.T) {
+	frame := "──────────\n❯ \x1b[2mrun it again\x1b[0m\n──────────\n"
+	raw := frame + "Resume Session\n\n❯ Fix the flaky login test     2 hours ago\n  Another session title        1 day ago\n"
+	if !ComposerFrameRejected(tmux.StripANSI(raw)) {
+		t.Errorf("frame over a two-entry picker accepted:\n%s", raw)
+	}
+}
