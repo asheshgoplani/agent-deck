@@ -7960,7 +7960,7 @@ func (h *Home) sendToConductor(d conductorDelivery) {
 		return
 	}
 	defer lock.Release()
-	if err := deliverToConductorPane(ts, d.Text); err != nil {
+	if err := deliverToConductorPane(h.conductorToolPane(id, ts), d.Text); err != nil {
 		uiLog.Warn("dispatch_health_alert_send_failed",
 			slog.String("tmux_session", ts.Name),
 			slog.String("error", err.Error()))
