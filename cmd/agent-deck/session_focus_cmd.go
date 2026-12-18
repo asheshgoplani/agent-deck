@@ -508,19 +508,29 @@ func focusAttachViewer(db *statedb.StateDB, profile string, instances []*session
 	return routeFocusViewer(db, profile, scope, target, nowNano, tmuxViewerDriver{}, tmuxPIDDetacher{})
 }
 
+// buildViewerRequest is buildViewerSwitchRequest, replaceable in tests (the
+// real one needs a live tmux session for the target).
+var buildViewerRequest = buildViewerSwitchRequest
+
 // routeFocusViewer moves one terminal to target (switchViewer). When none
 // can move (nobody views the scope, or the target is not running) it falls
 // back to the focus_request the TUI consumes on its next refresh; with no
 // scope, a TUI paused in an attach on another tmux server is detached (that
 // one client, by its recorded pid) so it comes back and reads the request.
 func routeFocusViewer(db *statedb.StateDB, profile string, scope, target *session.Instance, nowNano int64, drv viewerDriver, tuiDetacher tuiClientDetacher) (viewerSwitchOutcome, error) {
-	req, err := buildViewerSwitchRequest(db, profile, scope, target, nowNano)
+	req, err := buildViewerRequest(db, profile, scope, target, nowNano)
 	if err != nil && !errors.Is(err, errViewerTargetNotRunning) {
 		return viewerSwitchOutcome{}, err
 	}
 	if err == nil {
 		out, err := switchViewer(req, drv)
-		if err != nil || out.Status == viewerStatusSwitched {
+		switch {
+		case tmux.IsTimeout(err):
+			// A wedged client is not a failure: like SwitchAttachedClients, treat
+			// a timed-out switch/detach as "not switched" and write the
+			// focus_request below, rather than failing the click with nothing
+			// written.
+		case err != nil || out.Status == viewerStatusSwitched:
 			return out, err
 		}
 	}

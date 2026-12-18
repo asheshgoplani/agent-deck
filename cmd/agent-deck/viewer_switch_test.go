@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -480,6 +481,48 @@ func TestRouteFocusViewer_NotRunningFallback(t *testing.T) {
 			}
 			if id, attach, _ := session.DecodeFocusRequestAttach(det.sawRow, now, session.FocusRequestTTL); id != target.ID || !attach {
 				t.Fatalf("row at detach time = %q, want it written before the detach", det.sawRow)
+			}
+		})
+	}
+}
+
+// A tmux timeout while moving the viewer (a wedged client) must not fail the
+// click: the focus_request is still written, as the old sweep did. Any other
+// switch error still surfaces and writes nothing.
+func TestRouteFocusViewer_TimeoutFallsBackToFocusRequest(t *testing.T) {
+	old := buildViewerRequest
+	t.Cleanup(func() { buildViewerRequest = old })
+	buildViewerRequest = func(_ *statedb.StateDB, _ string, _, target *session.Instance, _ int64) (viewerSwitchRequest, error) {
+		r := baseViewerRequest()
+		r.TargetID = target.ID
+		return r, nil
+	}
+	tests := []struct {
+		name      string
+		listErr   error
+		wantErr   bool
+		wantFocus bool
+	}{
+		{"timeout listing viewers", fmt.Errorf("list-clients: %w", tmux.ErrTimeout), false, true},
+		{"other error surfaces", errors.New("boom"), true, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newTempStateDB(t)
+			target := instOnSocket("t1", "agent-deck")
+			now := time.Now().UnixNano()
+			drv := &fakeViewerDriver{listErr: tc.listErr}
+			out, err := routeFocusViewer(db, "_test", instOnSocket("s1", "agent-deck"), target, now, drv, nil)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			raw, _ := session.ReadFocusRequest(db)
+			id, attach, _ := session.DecodeFocusRequestAttach(raw, now, session.FocusRequestTTL)
+			if got := id == target.ID && attach; got != tc.wantFocus {
+				t.Fatalf("focus request written = %v (%q), want %v", got, raw, tc.wantFocus)
+			}
+			if tc.wantFocus && out.Status != viewerStatusNoViewer {
+				t.Fatalf("outcome = %+v, want no_viewer", out)
 			}
 		})
 	}

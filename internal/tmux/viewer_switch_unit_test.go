@@ -60,7 +60,8 @@ func TestPickViewer(t *testing.T) {
 		{"unknown user never picked", []Viewer{v("a", "", 9), v("b", "alice", 1)}, "alice", "b", true},
 		{"only others", []Viewer{v("a", "bob", 9), v("b", "", 8)}, "alice", "", false},
 		{"empty caller user picks nothing", []Viewer{v("a", "", 9)}, "", "", false},
-		{"tie keeps the first", []Viewer{v("a", "alice", 5), v("b", "alice", 5)}, "alice", "a", true},
+		{"tie goes to the lower name", []Viewer{v("b", "alice", 5), v("a", "alice", 5)}, "alice", "a", true},
+		{"tie is order independent", []Viewer{v("a", "alice", 5), v("b", "alice", 5)}, "alice", "a", true},
 	}
 	for _, tc := range tests {
 		got, ok := PickViewer(tc.viewers, tc.user)

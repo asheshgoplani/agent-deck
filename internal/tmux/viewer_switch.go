@@ -64,7 +64,10 @@ func PickViewer(viewers []Viewer, user string) (Viewer, bool) {
 		if user == "" || v.User != user {
 			continue
 		}
-		if !found || v.Activity.After(best.Activity) {
+		// Ties (activity has one-second resolution) go to the lower client
+		// name, so the pick does not depend on tmux's listing order.
+		if !found || v.Activity.After(best.Activity) ||
+			(v.Activity.Equal(best.Activity) && v.Name < best.Name) {
 			best, found = v, true
 		}
 	}

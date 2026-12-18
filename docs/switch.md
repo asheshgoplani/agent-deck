@@ -61,6 +61,21 @@ as other session verbs). The app is not used, and no other terminal moves.
 session, exits 2. The session to show must be running. Without these flags
 `switch` works as above (Mac app first).
 
+Known limitations:
+
+- Control-mode clients (`tmux -CC`, as iTerm2's tmux integration uses) are
+  never picked: they cannot be told apart from agent-deck's own pipes, so a
+  session you read through iTerm2 integration reports `no_viewer`.
+- The web terminal and the Mac app's bridge terminals are ordinary tmux
+  clients. If one was the most recently active viewer, it is the one that
+  moves, not the terminal you are looking at.
+- Of several viewers with the same activity second, the lowest client name
+  (tty path) is moved.
+
+For notification clicks, `agent-deck session focus --attach --all-clients`
+opts out of picking one terminal: every terminal on the target's tmux server
+switches, as before.
+
 Security: only tmux clients of the user running the command are moved, and
 only to sessions of your profile.
 
