@@ -50,6 +50,7 @@ type ProfileSessions struct {
 type SessionRow struct {
 	ID                string         `json:"id"`
 	ParentSessionID   string         `json:"parent_session_id,omitempty"`
+	ForkedFrom        string         `json:"forked_from,omitempty" doc:"id of the session this one was forked from (resolve its title by id; it may since have been renamed or deleted); absent when not a fork"`
 	ParentProjectPath string         `json:"parent_project_path,omitempty"`
 	Title             string         `json:"title"`
 	Path              string         `json:"path"`
@@ -182,6 +183,7 @@ func staticSessionRow(inst *session.Instance, instances []*session.Instance, pro
 	return SessionRow{
 		ID:                inst.ID,
 		ParentSessionID:   inst.ParentSessionID,
+		ForkedFrom:        inst.ForkedFrom,
 		ParentProjectPath: parentProjectPath(inst, instances),
 		Title:             inst.Title,
 		Path:              inst.ProjectPath,
@@ -281,7 +283,7 @@ func liveSessionRows(ctx context.Context, profile string, instances, all []*sess
 		row.Favorite = inst.Favorite
 		row.Archived = inst.IsArchived()
 		row.ArchivedAt = inst.ArchivedAtThreadSafe()
-		row.SupersededBy = inst.SupersededBy
+		row.SupersededBy = inst.SupersededByThreadSafe()
 		row.Supersedes = inst.Supersedes
 		lastActivity := inst.DisplayLastActivityTime()
 		row.LastActivityAt = lastActivity.Format(time.RFC3339Nano)

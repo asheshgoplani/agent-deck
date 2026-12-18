@@ -20,6 +20,7 @@ func parseHost(value string) (allowedHost, bool) {
 		return allowedHost{}, false
 	}
 	var name, port string
+	hasPort := false
 	switch {
 	case strings.HasPrefix(value, "["):
 		if strings.HasSuffix(value, "]") {
@@ -30,11 +31,13 @@ func parseHost(value string) (allowedHost, bool) {
 			if err != nil {
 				return allowedHost{}, false
 			}
+			hasPort = true
 		}
 	case strings.Count(value, ":") > 1:
 		name = value // Unbracketed IPv6 without a port.
 	case strings.Contains(value, ":"):
 		name, port, _ = strings.Cut(value, ":")
+		hasPort = true
 	default:
 		name = value
 	}
@@ -69,7 +72,7 @@ func parseHost(value string) (allowedHost, bool) {
 			return allowedHost{}, false
 		}
 		port = strconv.Itoa(n)
-	} else if strings.HasSuffix(value, ":") {
+	} else if hasPort {
 		return allowedHost{}, false
 	}
 	return allowedHost{name, port}, true

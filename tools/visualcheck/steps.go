@@ -759,7 +759,10 @@ func forkRowWaiting(pane string) bool {
 		// Only the list column: the preview column on the same line can
 		// carry its own "◐ waiting".
 		list, _, _ := strings.Cut(line, "│")
-		if strings.Contains(list, "▶") && strings.Contains(list, "[for") {
+		// The fork row carries its worktree badge ("[fork/…]") and, since
+		// #3639, the ⑂ fork cue, which at 80 columns squeezes the badge
+		// down to "[f…]".
+		if strings.Contains(list, "▶") && (strings.Contains(list, "[for") || strings.Contains(list, "[f…] ⑂")) {
 			return strings.Contains(list, "◐")
 		}
 	}

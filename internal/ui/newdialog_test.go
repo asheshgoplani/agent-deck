@@ -450,7 +450,7 @@ func TestRenderLaunchModelInfoLines_ShowsModelAndVersion(t *testing.T) {
 	}
 
 	var b strings.Builder
-	renderLaunchModelInfoLines(&b, inst)
+	renderLaunchModelInfoLines(&b, inst, inst.DisplayFieldsThreadSafe(), true)
 	out := b.String()
 
 	for _, want := range []string{"Model:", "GPT", "Version:", "5.5", "Model ID:", "gpt-5.5"} {

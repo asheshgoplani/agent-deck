@@ -152,7 +152,7 @@ func (h *Home) processHookPass() {
 	live := make(map[string]struct{}, len(instances))
 	for _, inst := range instances {
 		live[inst.ID] = struct{}{}
-		if !session.HookStatusTool(inst.Tool) || !h.isPolledByMe(inst.ID) {
+		if !session.HookStatusTool(inst.GetToolThreadSafe()) || !h.isPolledByMe(inst.ID) {
 			continue
 		}
 		hs := h.hookWatcher.GetHookStatus(inst.ID)
