@@ -1192,6 +1192,21 @@ func (s *Session) Start(command string) error {
 	}
 	workDir = resolvedWorkDir
 
+	// Check if session already exists (shouldn't happen with unique IDs, but handle gracefully)
+	switch s.ExistsState() {
+	case LivenessIndeterminate:
+		// A refused probe on a held socket says nothing about a collision.
+		// Leave the session untouched and never start over that socket.
+		return fmt.Errorf("checking tmux session before start: %w", ErrServerRefused)
+	case LivenessPresent:
+		// Session with this exact name exists - regenerate with new unique suffix
+		sanitized := sanitizeName(s.DisplayName)
+		renamed := SessionPrefix + sanitized + "_" + generateShortID()
+		s.nameMu.Lock()
+		s.Name = renamed
+		s.nameMu.Unlock()
+	}
+
 	s.nameMu.Lock()
 	s.Command = command
 	s.nameMu.Unlock()
@@ -1206,16 +1221,6 @@ func (s *Session) Start(command string) error {
 	s.cachedPromptDetector = nil
 	s.cachedPromptDetectorTool = ""
 	s.mu.Unlock()
-
-	// Check if session already exists (shouldn't happen with unique IDs, but handle gracefully)
-	if s.Exists() {
-		// Session with this exact name exists - regenerate with new unique suffix
-		sanitized := sanitizeName(s.DisplayName)
-		renamed := SessionPrefix + sanitized + "_" + generateShortID()
-		s.nameMu.Lock()
-		s.Name = renamed
-		s.nameMu.Unlock()
-	}
 
 	// Create new tmux session in detached mode with the command as the initial
 	// process. This avoids the slow shell-wait-sendkeys path (~2s pane ready poll).

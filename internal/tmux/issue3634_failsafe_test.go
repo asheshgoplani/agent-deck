@@ -74,3 +74,14 @@ func TestProcessTmuxState_Unknown(t *testing.T) {
 		t.Errorf("gone pid: state = %v, want not tmux", got)
 	}
 }
+
+func TestProcessIsTmux_RequiresServerName(t *testing.T) {
+	old := processCommandName
+	t.Cleanup(func() { processCommandName = old })
+	for _, name := range []string{"tmux-helper", "tmux: client", "tmuxinator"} {
+		processCommandName = func(int) (string, bool) { return name, true }
+		if ProcessIsTmux(os.Getpid()) {
+			t.Errorf("%q must not receive signal advice", name)
+		}
+	}
+}

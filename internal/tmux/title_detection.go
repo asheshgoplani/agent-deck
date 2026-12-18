@@ -248,7 +248,7 @@ func invalidateSessionAndPaneCaches() {
 	sessionCacheMu.Lock()
 	sessionCacheData = nil
 	sessionCacheTime = time.Time{}
-	sessionCacheListsDefault = false
+	sessionCacheListedCounts = nil
 	sessionCacheMu.Unlock()
 
 	paneCacheMu.Lock()
@@ -276,8 +276,11 @@ func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult,
 	if requirePanes && len(panes) == 0 {
 		return false
 	}
-	_, listsDefault := updated[DefaultSocketName()]
-	publishSessionAndPaneCaches(sessions, panes, tools, listsDefault)
+	listed := make(map[string]int, len(updated))
+	for socket, result := range updated {
+		listed[socket] = len(result.Sessions)
+	}
+	publishSessionAndPaneCaches(sessions, panes, tools, listed)
 	return true
 }
 
@@ -326,12 +329,12 @@ func mergeSocketPaneCachesLocked(updated map[string]SocketPaneRefreshResult, kee
 	return mergedSessions, mergedPanes, mergedTools
 }
 
-func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]PaneInfo, windowTools map[string]map[int]string, listsDefault bool) {
+func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]PaneInfo, windowTools map[string]map[int]string, listed map[string]int) {
 	now := time.Now()
 	sessionCacheMu.Lock()
 	sessionCacheData = sessions
 	sessionCacheTime = now
-	sessionCacheListsDefault = listsDefault
+	sessionCacheListedCounts = listed
 	sessionCacheMu.Unlock()
 
 	paneCacheMu.Lock()

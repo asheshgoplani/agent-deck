@@ -1,7 +1,6 @@
 package tmux
 
 import (
-	"context"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -64,6 +63,7 @@ func ResolveExecutable(bin string) string {
 // callers for one exe share a single probe; the cache mutex is never held
 // while a probe runs, so a slow binary stalls only its own callers.
 func executableVersionString(exe string) string {
+	exe = ResolveExecutable(exe)
 	for {
 		executableVersionMu.Lock()
 		e, found := executableVersionCache[exe]
@@ -92,17 +92,11 @@ func executableVersionString(exe string) string {
 }
 
 func probeExecutableVersion(exe string) (string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), executableVersionProbeTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "-V") //nolint:gosec // G204/G702: a tmux executable from PATH or [tmux.binaries], fixed argv, no shell
-	// A killed script can leave a child holding the output pipe; stop
-	// waiting for it shortly after the deadline.
-	cmd.WaitDelay = 500 * time.Millisecond
-	out, err := commandCombinedOutput(cmd)
+	raw, err := cachedTmuxVersionRaw(exe)
 	if err != nil {
 		return "", false
 	}
-	ver := parseTmuxVersion(strings.TrimSpace(string(out)))
+	ver := parseTmuxVersion(raw)
 	return ver, ver != ""
 }
 

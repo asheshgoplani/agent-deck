@@ -61,11 +61,16 @@ func configuredPaneDefaultSocket(t *testing.T) (outer, def string) {
 		resetSocketMismatchCacheForTest()
 		_ = os.RemoveAll(tmp)
 	})
-	// A status pass listed the default server a moment ago, so Start guards
-	// its new-session with -N.
-	refreshSocketSessionCache("", func(string) (map[string]struct{}, error) {
-		return map[string]struct{}{"other": {}}, nil
-	})
+	// Publish a successful default listing through the shared cache, then
+	// restore the real client for the guarded spawn.
+	previous := os.Getenv("PATH")
+	t.Setenv("PATH", filepath.Dir(writeTmuxStub(t, "echo 'other|1|0|@0|work'")))
+	RefreshSessionCache()
+	t.Setenv("PATH", previous)
+	t.Cleanup(invalidateSessionAndPaneCaches)
+	if found, fresh := defaultSocketListingFromCache("other"); !found || !fresh {
+		t.Fatal("default server listing was not published")
+	}
 	return outer, def
 }
 

@@ -25,8 +25,8 @@ import (
 //     that socket's own server still running as a tmux process:
 //     `kill -USR1 <that pid>` makes it recreate the socket and brings every
 //     session back.
-//   - socket file missing and no recorded pid, or one that is gone or now
-//     another program (the number was reused): say so and name no command.
+//   - socket file missing and no recorded pid, or a pid whose server
+//     identity cannot be verified: give no signal advice.
 //
 // It never advises killing tmux, and never picks processes by name.
 
@@ -87,7 +87,7 @@ func wedgeSocketAdvice(socketName string) string {
 	case !ok:
 		return fmt.Sprintf("The socket %s is missing, and the tmux server pid for that socket is unknown (agent-deck never recorded one), so no recovery command can be named safely. ", path)
 	case !tmux.ProcessIsTmux(pid):
-		return fmt.Sprintf("The socket %s is missing, and the tmux server pid recorded for that socket (%d) is no longer a running tmux process: that server has exited, and there is nothing to signal. ", path, pid)
+		return fmt.Sprintf("The socket %s is missing. Agent-deck could not verify that the recorded pid still belongs to its tmux server. Wait a minute and retry. ", path)
 	}
 	return fmt.Sprintf("The socket %s is missing, but the tmux server pid for that socket, %d (from that server's own answer %s ago), is still running: "+
 		"`kill -USR1 %d` makes that server recreate its socket and brings its sessions back. Send it to that pid only, and only while the socket is missing. ",

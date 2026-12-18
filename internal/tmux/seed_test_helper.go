@@ -120,13 +120,13 @@ func SeedSessionCacheForTest(t testing.TB, names ...string) {
 	sessionCacheMu.Lock()
 	sessionCacheData = data
 	sessionCacheTime = time.Now()
-	sessionCacheListsDefault = true
+	sessionCacheListedCounts = map[string]int{DefaultSocketName(): len(data)}
 	sessionCacheMu.Unlock()
 	t.Cleanup(func() {
 		sessionCacheMu.Lock()
 		sessionCacheData = nil
 		sessionCacheTime = time.Time{}
-		sessionCacheListsDefault = false
+		sessionCacheListedCounts = nil
 		sessionCacheMu.Unlock()
 	})
 }

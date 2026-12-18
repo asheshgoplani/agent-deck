@@ -35,7 +35,8 @@ func readProcessCommandName(pid int) (string, bool) {
 		if err != nil {
 			return "", false
 		}
-		return strings.TrimSpace(string(b)), true
+		name := strings.TrimSpace(string(b))
+		return name, name != ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -57,14 +58,13 @@ type processState int
 
 const (
 	processStateNotTmux processState = iota // gone, not this user's, or another program
-	processStateTmux                        // a running process named tmux...
-	processStateUnknown                     // running, but its name cannot be read
+	processStateTmux                        // a running process with a tmux server name
+	processStateUnknown                     // running, but identity is uncertain
 )
 
 // processTmuxState classifies pid. A pid that is gone (or not this user's) or
-// whose name is readable and does not start with "tmux" is not tmux. A
-// running pid whose name cannot be read (ps failed or timed out) is unknown:
-// callers that must fail safe treat it as possibly tmux.
+// a known unrelated process cannot hold the socket. An unreadable name or
+// ambiguous tmux prefix keeps the busy verdict without authorizing advice.
 func processTmuxState(pid int) processState {
 	if pid <= 0 || syscall.Kill(pid, 0) != nil {
 		return processStateNotTmux
@@ -73,15 +73,17 @@ func processTmuxState(pid int) processState {
 	switch {
 	case !ok:
 		return processStateUnknown
-	case strings.HasPrefix(name, "tmux"):
+	case name == "tmux" || name == "tmux: server":
 		return processStateTmux
+	case strings.HasPrefix(name, "tmux"):
+		return processStateUnknown
 	}
 	return processStateNotTmux
 }
 
 // ProcessIsTmux reports whether pid is a running process of this user's
-// (signal 0 is allowed) whose command name is readable and starts with
-// "tmux": a tmux server reads "tmux: server" on Linux and "tmux" on macOS.
+// (signal 0 is allowed) whose command name matches a server exactly:
+// "tmux: server" on Linux or "tmux" on macOS.
 // A pid that is gone, not this user's, now another program, or whose name
 // cannot be read reads false (it is used to name a pid in advice).
 func ProcessIsTmux(pid int) bool {
@@ -118,8 +120,8 @@ func recordedServerPIDForPath(path string) (int, bool) {
 }
 
 // recordedTmuxServerMayRun reports whether the server pid recorded for the
-// socket at path is still a running tmux process, or is running with a name
-// that cannot be read (fail safe: busy, retry).
+// socket at path is still a running tmux process, or its identity is
+// uncertain (fail safe: busy, retry).
 func recordedTmuxServerMayRun(path string) bool {
 	pid, ok := recordedServerPIDForPath(path)
 	return ok && processTmuxState(pid) != processStateNotTmux

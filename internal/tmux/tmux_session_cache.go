@@ -62,8 +62,10 @@ var (
 	sessionCacheMu   sync.RWMutex
 	sessionCacheData map[string]int64 // session_name -> activity_timestamp (0 if not in cache)
 	sessionCacheTime time.Time
-	// True only when the latest publish listed the default socket itself: retained or other-socket entries prove no absence.
-	sessionCacheListsDefault bool
+	// Counts from this refresh only, before merging or retaining names from
+	// other sockets. A zero count means listed but empty, a missing key
+	// means the refresh tells us nothing about that server.
+	sessionCacheListedCounts map[string]int
 )
 
 // sessionCacheTTL is the single TTL governing both sessionExistsFromCache
@@ -100,7 +102,7 @@ func RefreshSessionCache() {
 			sessionCacheMu.Lock()
 			sessionCacheData = activities
 			sessionCacheTime = time.Now()
-			sessionCacheListsDefault = listed[DefaultSocketName()]
+			sessionCacheListedCounts = listed
 			sessionCacheMu.Unlock()
 
 			windowCacheMu.Lock()
@@ -115,11 +117,12 @@ func RefreshSessionCache() {
 
 	// Subprocess fallback: list-windows -a (3s timeout to prevent freeze when
 	// server is dead), unless PrefetchInventory already listed it.
-	listing, prefetched := takeInventory(DefaultSocketName(), inventoryWindows)
+	socket := DefaultSocketName()
+	listing, prefetched := takeInventory(socket, inventoryWindows)
 	if !prefetched {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		cmd := tmuxExecContext(ctx, DefaultSocketName(), "list-windows", "-a", "-F", listWindowsFormat)
+		cmd := tmuxExecContext(ctx, socket, "list-windows", "-a", "-F", listWindowsFormat)
 		listing.out, listing.err = commandOutput(cmd)
 		listing.expired = ctx.Err() != nil
 		listing.at = time.Now()
@@ -137,7 +140,7 @@ func RefreshSessionCache() {
 	}
 	output, err := listing.out, listing.err
 	if err != nil && !listing.expired {
-		noteNoServer(DefaultSocketName(), err)
+		noteNoServer(socket, err)
 	}
 	// "no server running" is an authoritative empty listing, not a failed
 	// one. Caching it as invalid sent every session's status check to its
@@ -149,7 +152,7 @@ func RefreshSessionCache() {
 		sessionCacheMu.Lock()
 		sessionCacheData = nil
 		sessionCacheTime = time.Time{}
-		sessionCacheListsDefault = false
+		sessionCacheListedCounts = nil
 		sessionCacheMu.Unlock()
 		// A poller must not reuse a snapshot whose session cache is gone.
 		forgetPollSnapshot()
@@ -163,7 +166,7 @@ func RefreshSessionCache() {
 	sessionCacheMu.Lock()
 	sessionCacheData = newSessionCache
 	sessionCacheTime = listing.at
-	sessionCacheListsDefault = true
+	sessionCacheListedCounts = map[string]int{socket: len(newSessionCache)}
 	sessionCacheMu.Unlock()
 
 	windowCacheMu.Lock()
@@ -433,7 +436,7 @@ func defaultSocketListingFromCache(name string) (exists, fresh bool) {
 	sessionCacheMu.RLock()
 	defer sessionCacheMu.RUnlock()
 
-	if sessionCacheStale() || !sessionCacheListsDefault {
+	if _, listed := sessionCacheListedCounts[DefaultSocketName()]; sessionCacheStale() || !listed {
 		return false, false
 	}
 	_, exists = sessionCacheData[name]

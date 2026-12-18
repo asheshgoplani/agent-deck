@@ -111,3 +111,36 @@ func TestAttachArgsForBinary_FailedProbeRetriedSoon(t *testing.T) {
 // executableVersionFailureRetryForTest is how soon a failed probe must be
 // retried.
 const executableVersionFailureRetryForTest = 2500 * time.Millisecond
+
+func TestHostAttachVersionProbe(t *testing.T) {
+	setSocketBinariesForTest(t, nil)
+	check := func(t *testing.T, want bool) {
+		t.Helper()
+		for _, flag := range []string{"-C", "-u"} {
+			args := tmuxArgs("", flag, "attach-session", "-t", "work")
+			assert.Equal(t, want, slices.Contains(args, "-N"), "host attach %q", args)
+		}
+	}
+	t.Run("retry", func(t *testing.T) {
+		flag := filepath.Join(t.TempDir(), "failed-once")
+		exe := writeTmuxStub(t, "if [ ! -e '"+flag+"' ]; then : > '"+flag+"'; exit 1; fi\necho 'tmux 3.8a'")
+		t.Setenv("PATH", filepath.Dir(exe)+":"+os.Getenv("PATH"))
+		check(t, false)
+		require.FileExists(t, flag)
+		time.Sleep(executableVersionFailureRetryForTest)
+		check(t, true)
+	})
+	t.Run("slow", func(t *testing.T) {
+		flag := filepath.Join(t.TempDir(), "started")
+		exe := writeTmuxStub(t, ": > '"+flag+"'\nexec sleep 6")
+		t.Setenv("PATH", filepath.Dir(exe)+":"+os.Getenv("PATH"))
+		start := time.Now()
+		check(t, false)
+		assert.Less(t, time.Since(start), 4*time.Second)
+		require.FileExists(t, flag)
+	})
+	t.Run("old", func(t *testing.T) {
+		t.Setenv("PATH", filepath.Dir(fakeTmuxBinary(t, "3.1c")))
+		check(t, false)
+	})
+}
