@@ -1644,7 +1644,7 @@ func (p *ContextPager) View() string {
 // window, with the window's source, because a denominator with no provenance
 // turns an honest numerator into a misleading percentage.
 func (p *ContextPager) headerIdentity() string {
-	name := contextOrDefault(p.title, contextOrDefault(p.sessionID, "session"))
+	name := termtext.CleanField(contextOrDefault(p.title, contextOrDefault(p.sessionID, "session")))
 	parts := []string{name}
 	if p.report != nil {
 		rep := p.report

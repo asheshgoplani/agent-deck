@@ -697,7 +697,7 @@ func (h *Home) renderSessionInfoCard(inst *session.Instance, width, height int) 
 	header := lipgloss.NewStyle().
 		Bold(true).
 		Foreground(ColorAccent).
-		Render(fmt.Sprintf("%s %s", icon, inst.Title))
+		Render(fmt.Sprintf("%s %s", icon, termtext.CleanField(inst.Title)))
 	b.WriteString(header)
 	b.WriteString("\n")
 	b.WriteString(strings.Repeat("─", max(0, min(width-4, 40))))
@@ -909,7 +909,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		preview := h.previewCache[pvKey]
 		h.previewCacheMu.RUnlock()
 		return renderEmbeddedTerminal(
-			selected.Title,
+			termtext.CleanField(selected.Title),
 			string(selected.GetStatusThreadSafe()),
 			selected.DisplayToolThreadSafe(),
 			preview,
@@ -948,7 +948,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	// Header with session name and status
 	statusBadge := lipgloss.NewStyle().Foreground(statusColor).Render(statusIcon + " " + processExitLabel(string(selectedStatus), selected.CachedSubstate(), selected.ExitCode()))
 	nameStyle := lipgloss.NewStyle().Bold(true).Foreground(ColorAccent)
-	b.WriteString(nameStyle.Render(selected.Title))
+	b.WriteString(nameStyle.Render(termtext.CleanField(selected.Title)))
 	b.WriteString("  ")
 	b.WriteString(statusBadge)
 	b.WriteString("\n")
@@ -1048,7 +1048,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		// Branch
 		if selected.WorktreeBranch != "" {
 			b.WriteString(wtLabelStyle.Render("Branch:  "))
-			b.WriteString(wtBranchStyle.Render(selected.WorktreeBranch))
+			b.WriteString(wtBranchStyle.Render(termtext.CleanField(selected.WorktreeBranch)))
 			b.WriteString("\n")
 		}
 
@@ -2485,7 +2485,7 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 				statusIcon, statusColor = "■", ColorTextDim
 			}
 			status := lipgloss.NewStyle().Foreground(statusColor).Render(statusIcon)
-			name := lipgloss.NewStyle().Foreground(ColorText).Render(sess.Title)
+			name := lipgloss.NewStyle().Foreground(ColorText).Render(termtext.CleanField(sess.Title))
 			tool := lipgloss.NewStyle().Foreground(ColorPurple).Faint(true).Render(termtext.CleanField(sess.Tool))
 
 			b.WriteString(fmt.Sprintf("  %s %s %s\n", status, name, tool))

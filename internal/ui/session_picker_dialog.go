@@ -158,7 +158,7 @@ func (d *SessionPickerDialog) View() string {
 				tool = fmt.Sprintf(" (%s)", termtext.CleanField(inst.Tool))
 			}
 
-			label := fmt.Sprintf("%s %s%s", indicator, inst.Title, tool)
+			label := fmt.Sprintf("%s %s%s", indicator, termtext.CleanField(inst.Title), tool)
 			if i == d.cursor {
 				lines = append(lines, "> "+selectedStyle.Render(label))
 			} else {

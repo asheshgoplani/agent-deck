@@ -1321,7 +1321,8 @@ func (inst *Instance) GetTitleThreadSafe() string {
 	inst.mu.RLock()
 	t := inst.Title
 	inst.mu.RUnlock()
-	return t
+	// A title loaded from the store was never through SetTitleThreadSafe.
+	return termtext.Clean(t)
 }
 
 // SetTitleThreadSafe sets the session title with write-lock protection. All

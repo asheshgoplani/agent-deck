@@ -71,7 +71,7 @@ func (d *EditSessionDialog) Show(inst *session.Instance) {
 	d.visible = true
 	d.remoteName, d.remoteAccounts, d.remoteAccountsLoaded = "", nil, false
 	d.sessionID = inst.ID
-	d.sessionTitle = inst.Title
+	d.sessionTitle = termtext.CleanField(inst.Title)
 	d.groupName = termtext.CleanField(displayGroupName(inst.GroupPath))
 	d.sourceTool = inst.Tool
 	d.sourceAccount = inst.Account
@@ -264,7 +264,7 @@ func (d *EditSessionDialog) ShowRemote(info session.RemoteSessionInfo, remoteNam
 	d.visible = true
 	d.remoteName, d.remoteAccounts, d.remoteAccountsLoaded = remoteName, nil, false
 	d.sessionID = info.ID
-	d.sessionTitle = info.Title
+	d.sessionTitle = termtext.CleanField(info.Title)
 	d.groupName = displayGroupName(info.Group)
 	d.sourceTool = info.Tool
 	d.sourceAccount = info.Account

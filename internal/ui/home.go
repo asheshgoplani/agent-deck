@@ -9137,7 +9137,7 @@ func (h *Home) renderSessionItem(
 	// Worktree branch badge for sessions running in git worktrees.
 	worktreeBadge := ""
 	if inst.IsWorktree() && inst.WorktreeBranch != "" {
-		branch := inst.WorktreeBranch
+		branch := termtext.CleanField(inst.WorktreeBranch)
 		branch = truncateDisplay(branch, 15, "...")
 		wtStyle := lipgloss.NewStyle().Foreground(ColorCyan)
 		if selected {
@@ -9170,7 +9170,7 @@ func (h *Home) renderSessionItem(
 	// SSH badge for remote sessions.
 	sshBadge := ""
 	if inst.IsSSH() {
-		host := inst.SSHHost
+		host := termtext.CleanField(inst.SSHHost)
 		host = truncateDisplay(host, 20, "...")
 		sshStyle := lipgloss.NewStyle().Foreground(ColorYellow)
 		if selected {
