@@ -361,6 +361,36 @@ func WithExtraVolumes(volumes map[string]string) ContainerConfigOption {
 	}
 }
 
+// MultiRepoMount maps a host repo path to its unique directory name and mount
+// point under /workspace.
+type MultiRepoMount struct {
+	HostPath      string
+	DirName       string
+	ContainerPath string
+}
+
+// MultiRepoMounts assigns each host repo path a unique directory name under
+// /workspace, appending -1, -2, ... as needed so generated names never collide
+// with another repo's basename or an already-assigned suffix.
+func MultiRepoMounts(paths []string) []MultiRepoMount {
+	mounts := make([]MultiRepoMount, 0, len(paths))
+	used := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		base := filepath.Base(p)
+		dirname := base
+		for n := 1; used[dirname]; n++ {
+			dirname = fmt.Sprintf("%s-%d", base, n)
+		}
+		used[dirname] = true
+		mounts = append(mounts, MultiRepoMount{
+			HostPath:      p,
+			DirName:       dirname,
+			ContainerPath: filepath.Join(containerWorkDir, dirname),
+		})
+	}
+	return mounts
+}
+
 // WithMultiRepoPaths replaces the default single-project mount with one mount per
 // project path, each under /workspace/<dirname>. The container working directory
 // is set to /workspace so the agent can navigate between repos.
@@ -375,16 +405,10 @@ func WithMultiRepoPaths(paths []string) ContainerConfigOption {
 			newVols = append(newVols, v)
 		}
 		// Mount each path under /workspace/<dirname>, deduplicating names
-		seen := make(map[string]int)
-		for _, p := range paths {
-			dirname := filepath.Base(p)
-			if n := seen[dirname]; n > 0 {
-				dirname = fmt.Sprintf("%s-%d", dirname, n)
-			}
-			seen[filepath.Base(p)]++
+		for _, m := range MultiRepoMounts(paths) {
 			newVols = append(newVols, VolumeMount{
-				hostPath:      p,
-				containerPath: filepath.Join(containerWorkDir, dirname),
+				hostPath:      m.HostPath,
+				containerPath: m.ContainerPath,
 			})
 		}
 		cfg.volumes = newVols
