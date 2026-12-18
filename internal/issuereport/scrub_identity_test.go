@@ -75,15 +75,29 @@ Host=jumpbox
 }
 
 func TestScrub_SSHConfigTabSeparated(t *testing.T) {
-	withConfiguredIdentity(t, "", "Host\tbuildmac-direct\n\tHostName\tmac-mini-7\n\tUser\tbuilder9\nHost\talpha-box beta-box\n")
+	withConfiguredIdentity(t, "", "Host\tbuildbox\n    HostName\tmac-mini-7\n\tUser builder9\nHost\talpha-box\tbeta-box\n")
 	for _, tc := range []struct{ in, want string }{
-		{"froze on buildmac-direct", "froze on <host>"},
+		{"froze on buildbox", "froze on <host>"},
 		{"resolved mac-mini-7 ok", "resolved <host> ok"},
 		{"logged in as builder9", "logged in as <user>"},
 		{"alpha-box and beta-box", "<host> and <host>"},
 	} {
 		if got := Scrub(tc.in, testHome); got != tc.want {
 			t.Errorf("Scrub(%q)\n got: %q\nwant: %q", tc.in, got, tc.want)
+		}
+	}
+
+	is := Build(Report{
+		Kind:         KindBug,
+		Title:        "buildbox hangs on mac-mini-7",
+		WhatHappened: "session on buildbox could not reach mac-mini-7 as builder9",
+	}, Diagnostics{})
+	for _, leaked := range []string{"buildbox", "mac-mini-7", "builder9"} {
+		if strings.Contains(is.Title, leaked) {
+			t.Errorf("Build().Title leaked %q: %q", leaked, is.Title)
+		}
+		if strings.Contains(is.Body, leaked) {
+			t.Errorf("Build().Body leaked %q: %q", leaked, is.Body)
 		}
 	}
 }

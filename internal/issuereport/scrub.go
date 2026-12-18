@@ -219,7 +219,7 @@ var commonIdentityWords = map[string]bool{
 	"gitlab": true, "origin": true, "upstream": true, "default": true, "docker": true,
 	"router": true, "laptop": true, "desktop": true, "mini": true, "macbook": true,
 	"remote": true, "agent": true, "deck": true, "session": true, "config": true,
-	"agent-deck": true, "agentdeck": true,
+	"agent-deck": true, "agentdeck": true, "backup": true, "office": true,
 }
 
 // distinctiveName reports whether a configured name is safe to replace as
@@ -258,10 +258,9 @@ type configuredNames struct {
 	// name (no HostName, or HostName equal to the alias). They are
 	// replaced as bare words when distinctive.
 	hosts []string
-	// aliases are ssh Host aliases that point at another HostName. One
-	// with a digit, '-' or '.' is replaced like a host; a letters-only one
-	// ("Host backup office") is often an ordinary word and is replaced
-	// only where a host goes.
+	// aliases are ssh Host aliases that point at another HostName. Distinctive
+	// aliases (not in commonIdentityWords) are replaced as bare words; short or
+	// common ones are replaced only where a host goes.
 	aliases []string
 	// users are agent-deck remote logins and ssh-config User values.
 	users []string
@@ -431,7 +430,7 @@ func loadIdentityLocked() {
 	}
 	for _, h := range aliases {
 		identitySlotHosts[strings.ToLower(h)] = true
-		if distinctiveName(h) && strings.ContainsAny(h, "-.0123456789") {
+		if distinctiveName(h) {
 			bare = append(bare, h)
 		}
 	}
