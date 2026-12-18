@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,7 +59,11 @@ type Config struct {
 	PushVAPIDPrivateKey string
 	PushVAPIDSubject    string
 	PushTestInterval    time.Duration
-	RemoteFleet         RemoteFleetLoader
+	// PushDenyPrefixes adds opt-in prefixes the push guard refuses on top
+	// of its built-in list, such as a network-specific NAT64 prefix
+	// ([web] push_deny_prefixes). Empty by default.
+	PushDenyPrefixes []netip.Prefix
+	RemoteFleet      RemoteFleetLoader
 	// SignedInDevicesFile keeps the devices that recently signed in across
 	// restarts (SignedInDevicesPath). Empty: kept in memory only.
 	SignedInDevicesFile string

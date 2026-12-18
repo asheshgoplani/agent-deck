@@ -236,14 +236,43 @@ func (s *pushSubscriptionFileStore) readLocked() (*pushSubscriptionFile, error) 
 		return nil, fmt.Errorf("read push subscriptions: %w", err)
 	}
 
-	var data pushSubscriptionFile
-	if err := json.Unmarshal(raw, &data); err != nil {
+	var file struct {
+		UpdatedAt     time.Time         `json:"updatedAt"`
+		Subscriptions []json.RawMessage `json:"subscriptions"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
 		return nil, fmt.Errorf("parse push subscriptions: %w", err)
 	}
-	if data.Subscriptions == nil {
-		data.Subscriptions = []pushSubscription{}
+	data := pushSubscriptionFile{UpdatedAt: file.UpdatedAt, Subscriptions: []pushSubscription{}}
+	for i, entry := range file.Subscriptions {
+		if sub, ok := loadStoredPushSubscription(i, entry); ok {
+			data.Subscriptions = append(data.Subscriptions, sub)
+		}
 	}
 	return &data, nil
+}
+
+// loadStoredPushSubscription re-validates one stored entry on load (defence
+// in depth behind the dial check). A file written by an older release, or
+// edited by hand, can hold an entry that does not decode or whose endpoint
+// the subscribe-time rules refuse; that entry is logged and left out, and
+// the next write drops it from the file. The others still load.
+func loadStoredPushSubscription(index int, entry json.RawMessage) (pushSubscription, bool) {
+	var sub pushSubscription
+	if err := json.Unmarshal(entry, &sub); err != nil {
+		pushLog.Warn("push_subscription_dropped_on_load",
+			slog.Int("index", index),
+			slog.String("reason", "entry does not decode"))
+		return pushSubscription{}, false
+	}
+	if err := storedPushSubscriptionCheck(sub); err != nil {
+		pushLog.Warn("push_subscription_dropped_on_load",
+			slog.Int("index", index),
+			slog.String("endpoint", endpointForLog(sub.Endpoint)),
+			slog.String("reason", err.Error()))
+		return pushSubscription{}, false
+	}
+	return sub, true
 }
 
 func (s *pushSubscriptionFileStore) writeLocked(data *pushSubscriptionFile) error {
@@ -414,6 +443,7 @@ func newPushService(cfg Config, menuData MenuDataLoader) (pushServiceAPI, error)
 	if err != nil {
 		return nil, err
 	}
+	setPushExtraDenyPrefixes(cfg.PushDenyPrefixes)
 
 	return &pushService{
 		enabled:      true,
