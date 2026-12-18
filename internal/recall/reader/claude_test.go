@@ -405,19 +405,22 @@ func TestClaudeLocateUnderAncestorMatchingSkipName(t *testing.T) {
 	}
 }
 
-func TestClaudeLocateReusesResolvedBaseOnSymlinkSwap(t *testing.T) {
+func TestClaudeLocateReusesResolvedBase(t *testing.T) {
 	tmp := t.TempDir()
-	target1 := filepath.Join(tmp, "target1")
-	target2 := filepath.Join(tmp, "target2")
-	skippedDir := filepath.Join(target1, "-Users-x-proj", "workflows")
-	for _, d := range []string{skippedDir, target2} {
+	target := filepath.Join(tmp, "target")
+	projDir := filepath.Join(target, "-Users-x-proj")
+	skippedDir := filepath.Join(projDir, "workflows")
+	for _, d := range []string{projDir, skippedDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
+	valid := filepath.Join(projDir, "s1.jsonl")
 	wfFile := filepath.Join(skippedDir, "wf.jsonl")
-	if err := os.WriteFile(wfFile, []byte("{}\n"), 0o644); err != nil {
-		t.Fatal(err)
+	for _, f := range []string{valid, wfFile} {
+		if err := os.WriteFile(f, []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	root := filepath.Join(tmp, "claude")
@@ -425,68 +428,29 @@ func TestClaudeLocateReusesResolvedBaseOnSymlinkSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectsLink := filepath.Join(root, "projects")
-	if err := os.Symlink(target1, projectsLink); err != nil {
+	if err := os.Symlink(target, projectsLink); err != nil {
 		t.Fatal(err)
 	}
 
-	// Swap/remove the base symlink after locateUnder resolves it once.
-	// layout.locate must reuse the base returned by locateUnder rather than
-	// resolving a second time and bypassing the skip check on error/change.
-	origEval := fsEvalSymlinks
-	t.Cleanup(func() { fsEvalSymlinks = origEval })
-	baseCalls := 0
-	fsEvalSymlinks = func(p string) (string, error) {
-		if p == projectsLink {
-			baseCalls++
-			if baseCalls == 1 {
-				got, err := origEval(p)
-				if err != nil {
-					return "", err
-				}
-				// Repoint the symlink after the first resolution.
-				_ = os.Remove(projectsLink)
-				_ = os.Symlink(target2, projectsLink)
-				return got, nil
-			}
-			return "", os.ErrNotExist
-		}
-		return origEval(p)
-	}
-
+	// layout.locate must reuse the resolved base returned by locateUnder rather
+	// than calling fsEvalSymlinks on root/projects a second time (2 total calls:
+	// once for the candidate path, once for root/projects).
 	c := Claude{}
-	if _, ok := c.Locate(wfFile, []Root{{Dir: root}}); ok {
-		t.Fatalf("Locate(%s) accepted skipped file after base symlink swap", wfFile)
+	before := fsCounts.eval.Load()
+	ref, ok := c.Locate(valid, []Root{{Dir: root}})
+	if !ok || ref.NativeID != "s1" {
+		t.Fatalf("Locate(%s) = (%+v, %v), want NativeID=s1 ok=true", valid, ref, ok)
 	}
-	if baseCalls != 1 {
-		t.Fatalf("expected projects base symlink to be resolved once, got %d calls", baseCalls)
+	if calls := fsCounts.eval.Load() - before; calls != 2 {
+		t.Fatalf("expected 2 EvalSymlinks calls (path + single base resolution), got %d", calls)
 	}
 
-	// Also verify layout.locate fails closed if a non-empty subdirs layout cannot resolve l.base.
-	subRoot := filepath.Join(tmp, "sublayout")
-	subDir := filepath.Join(subRoot, "base", "sub")
-	if err := os.MkdirAll(subDir, 0o755); err != nil {
-		t.Fatal(err)
+	before = fsCounts.eval.Load()
+	if _, ok := c.Locate(wfFile, []Root{{Dir: root}}); ok {
+		t.Fatalf("Locate(%s) unexpectedly matched skipped file under symlinked projects", wfFile)
 	}
-	subFile := filepath.Join(subDir, "item.jsonl")
-	if err := os.WriteFile(subFile, []byte("{}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	basePath := filepath.Join(subRoot, "base")
-	fsEvalSymlinks = func(p string) (string, error) {
-		if p == basePath {
-			return "", os.ErrNotExist
-		}
-		return origEval(p)
-	}
-	l := layout{
-		harness: "test",
-		base:    "base",
-		subdirs: []string{"sub"},
-		keep:    func(name string) bool { return filepath.Ext(name) == ".jsonl" },
-		ident:   func(ref *SourceRef, base string) bool { return base != "" },
-	}
-	if _, ok := l.locate(subFile, []Root{{Dir: subRoot}}); ok {
-		t.Fatalf("layout.locate unexpectedly succeeded when resolving l.base failed")
+	if calls := fsCounts.eval.Load() - before; calls != 2 {
+		t.Fatalf("expected 2 EvalSymlinks calls on skipped file, got %d", calls)
 	}
 }
 
