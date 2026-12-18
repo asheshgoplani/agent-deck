@@ -235,7 +235,7 @@ func renderList(out *bytes.Buffer, lines []string, i int) int {
 			}
 			break
 		}
-		for len(item) > 0 && item[len(item)-1] == "" {
+		for len(item) > 1 && item[len(item)-1] == "" {
 			item = item[:len(item)-1]
 		}
 		class := ""
