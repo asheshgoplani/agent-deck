@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -161,5 +162,40 @@ func TestProcessStartCache_ProcReadNotCached(t *testing.T) {
 	}
 	if reads != 2 || processStartTimes.len() != 0 {
 		t.Fatalf("/proc reads = %d, cache entries = %d; want 2 and 0", reads, processStartTimes.len())
+	}
+}
+
+// Status passes in the TUI and web read start times from several goroutines
+// at once; the cache must stay consistent under -race and still read each
+// live pid once.
+func TestProcessStartCache_ConcurrentReaders(t *testing.T) {
+	isolateProcessStartCache(t)
+	psRuns := fakePSStartTime(t, "")
+	processStartFingerprint = func(pid int) (string, bool) { return fmt.Sprint(pid), true }
+	processStartAlive = func(int) bool { return true }
+
+	pids := []int{6001, 6002, 6003}
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				pid := pids[i%len(pids)]
+				if _, err := ProcessStartTime(pid); err != nil {
+					t.Errorf("ProcessStartTime(%d) error: %v", pid, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	// Goroutines that miss at the same moment may each run ps once, but no
+	// pid is read more than once per goroutine, and every entry is cached.
+	if got := psRuns(); got < len(pids) || got > len(pids)*8 {
+		t.Fatalf("ps runs = %d, want between %d and %d", got, len(pids), len(pids)*8)
+	}
+	if n := processStartTimes.len(); n != len(pids) {
+		t.Fatalf("cache holds %d entries, want %d", n, len(pids))
 	}
 }
