@@ -1,6 +1,7 @@
 package send
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -256,14 +257,21 @@ func inlineCompletionSigil(r rune) bool {
 	return strings.ContainsRune("/@!#&:?", r)
 }
 
-// holdsAttachmentMarker reports whether visible composer text contains a
-// collapsed paste or image chip. Claude draws those chips in grey inside a
-// real draft (issue #3649 review), and a suggestion never contains one, so
-// their presence settles the question before any colour is read.
-func holdsAttachmentMarker(text string) bool {
-	t := strings.ToLower(text)
-	return strings.Contains(t, "[pasted") || strings.Contains(t, "[image")
+// holdsAttachmentMarker reports whether the visible cells of a composer
+// region (padding and row breaks removed, so a chip wrapped across rows
+// still matches) contain a collapsed paste or image chip: "[Pasted text #1
+// +3 lines]", "[Pasted Content …]", "[...Truncated text #1 +200 lines...]",
+// "[Image #2]", "[image 640x480 PNG]". Claude draws those chips
+// in grey inside a real draft (issue #3649 review), and a suggestion never
+// contains one, so their presence settles the question before any colour
+// is read.
+func holdsAttachmentMarker(cells string) bool {
+	return attachmentMarkerRe.MatchString(strings.ToLower(cells))
 }
+
+// "[image" followed by anything but a letter, so "[images]" in a
+// suggestion's prose is not a chip but "[image 640x480 PNG]" is.
+var attachmentMarkerRe = regexp.MustCompile(`\[pasted|\[\.*truncated|\[image([^a-z]|$)`)
 
 // bodyIsPlaceholder reports whether an ANSI-bearing composer region (the
 // body after the prompt glyph plus every continuation row, joined by "\n")
@@ -392,31 +400,52 @@ func composerRegion(lines []string, i int, framed bool) (region string, ok bool)
 	return strings.Join(append(rows, lines[i+1:]...), "\n"), true
 }
 
-// ComposerBodyIsSuggestion reports whether the composer in raw (ANSI-bearing)
-// pane content currently shows a Claude placeholder or prompt suggestion
-// (see bodyIsPlaceholder for the renderings) rather than operator input. The
-// composer is the LAST marker line in the pane; earlier marker lines are
-// submitted history. Every row of the input box is decided on, not only the
-// marker row: a wrapped or multi-line draft continues below it.
-func ComposerBodyIsSuggestion(raw string) bool {
-	lines := strings.Split(raw, "\n")
-	// With a validated frame the composer is its prompt row, not a marker
-	// line printed under it; with a rejected frame there is none.
-	framed := false
+// composerInputRegion returns the raw input region of the composer in raw
+// (see composerRegion) and whether one was found. Inside a validated Claude
+// frame it is anchored at the frame's prompt row, the first non-blank row,
+// and runs to the bottom border: a prompt glyph on a later row is typed
+// text, never a second composer. Without a frame the composer is the LAST
+// marker line in the pane; earlier marker lines are submitted history. A
+// rejected frame has no composer.
+func composerInputRegion(raw string) (string, bool) {
 	switch body, st := framedRawLines(raw); st {
 	case frameFound:
-		lines, framed = body, true
-	case frameRejected:
-		return false
-	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		if _, ok := composerMarkerBody(lines[i]); !ok {
-			continue
+		for i, l := range body {
+			if strings.TrimSpace(tmux.StripANSI(l)) != "" {
+				return composerRegion(body, i, true)
+			}
 		}
-		region, ok := composerRegion(lines, i, framed)
-		return ok && bodyIsPlaceholder(region)
+		return "", false
+	case frameRejected:
+		return "", false
 	}
-	return false
+	lines := strings.Split(raw, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if _, ok := composerMarkerBody(lines[i]); ok {
+			return composerRegion(lines, i, false)
+		}
+	}
+	return "", false
+}
+
+// composerRegionText is the visible text of a composer input region, all
+// rows joined and whitespace-normalized ("" when there is none).
+func composerRegionText(raw string, strip func(string) string) string {
+	region, ok := composerInputRegion(raw)
+	if !ok {
+		return ""
+	}
+	return NormalizePromptText(orIdentity(strip)(region))
+}
+
+// ComposerBodyIsSuggestion reports whether the composer in raw (ANSI-bearing)
+// pane content currently shows a Claude placeholder or prompt suggestion
+// (see bodyIsPlaceholder for the renderings) rather than operator input.
+// Every row of the input box is decided on, not only the prompt row: a
+// wrapped or multi-line draft continues below it (composerInputRegion).
+func ComposerBodyIsSuggestion(raw string) bool {
+	region, ok := composerInputRegion(raw)
+	return ok && bodyIsPlaceholder(region)
 }
 
 // ComposerHoldsUnsentMessage is HasUnsentComposerPrompt for a raw

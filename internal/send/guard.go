@@ -26,7 +26,8 @@ func IsComposerPlaceholder(text string) bool {
 	if strings.EqualFold(t, ClaudeQueuedHint) {
 		return true
 	}
-	return strings.HasPrefix(t, `Try "`) && strings.HasSuffix(t, `"`)
+	// Exactly one quoted example: `Try "a" more "b"` is typed text.
+	return strings.HasPrefix(t, `Try "`) && strings.HasSuffix(t, `"`) && strings.Count(t, `"`) == 2
 }
 
 // ClaudeQueuedHint is the composer placeholder Claude Code renders while it
@@ -60,13 +61,22 @@ func ComposerDraft(raw string, strip func(string) string) (draft string, compose
 	if ComposerBodyIsSuggestion(raw) {
 		return "", true
 	}
+	// The prompt reader stops at the first blank row (and, without a
+	// frame, at the prompt row). The composer reads as empty only when
+	// the WHOLE input region is empty or a placeholder too: an empty or
+	// hint-shaped first paragraph must not hide text below it (issue
+	// #3649 review). When in doubt it is a draft.
+	region := composerRegionText(raw, strip)
 	body, ok := CurrentComposerPrompt(strip(raw))
-	if !ok {
+	if !ok && region == "" {
 		return "", false
 	}
 	body = NormalizePromptText(body)
-	if IsComposerPlaceholder(body) {
-		return "", true
+	if body == "" || IsComposerPlaceholder(body) {
+		if region == "" || IsComposerPlaceholder(region) {
+			return "", true
+		}
+		return region, true
 	}
 	return body, true
 }

@@ -33,6 +33,8 @@ var review3649Drafts = []struct{ name, body string }{
 	{"image-next-row", "\x1b[38;2;136;136;136m" + review3649Image + review3649Normal + "\n  please check 界" + review3649Cursor},
 	{"grey-next-row-plain-no-reset", review3649Grey + "suggested words\x1b[0m\n  typed"},
 	{"chip-alone", review3649Grey + review3649Paste + review3649Normal + review3649Cursor},
+	{"truncated-chip-alone", review3649Grey + "[...Truncated text #1 +200 lines...]" + review3649Normal},
+	{"lowercase-image-alone", review3649Dim + "[image 640x480 PNG]\x1b[0m"},
 	{"image-alone", review3649Grey + review3649Image + review3649Normal + review3649Cursor},
 	{"chip-alone-no-cursor", review3649Grey + review3649Paste + review3649Normal},
 	{"wide-first-then-chip", "界 " + review3649Grey + review3649Paste + review3649Normal + review3649Cursor},
@@ -64,6 +66,8 @@ var review3649Suggestions = []struct{ name, row string }{
 	{"2295-unfocused", fixture2295GhostUnfocused},
 	{"light-theme-3643", "❯ " + review3649Grey + "yes, mark it ready for review" + review3649Normal},
 	{"dim-reset", "❯ " + review3649Dim + "add a subtract function\x1b[0m"},
+	{"dim-markdown-images", "❯ " + review3649Dim + "add [images] to the docs page\x1b[0m"},
+	{"focused-truecolor-grey", "❯ \x1b[7mR\x1b[0m\x1b[38;2;128;128;128mun the release checklist\x1b[0m"},
 	{"wrapped-grey", "❯ " + review3649Grey + "yes, mark it ready for review and then\n  check the release notes" + review3649Normal},
 }
 
@@ -140,6 +144,9 @@ func TestIssue3649_CodexContinuationRowsAreDecided(t *testing.T) {
 		{"plain-placeholder", "› Ask Codex to do anything" + footer, false},
 		{"placeholder-then-row", "› Ask Codex to do anything\n  operator draft" + footer, true},
 		{"chip-blank-row-then-draft", "› " + review3649Grey + review3649Paste + review3649Normal + "\n\n  operator draft" + footer, true},
+		{"dim-placeholder-three-row-footer", "› " + review3649Dim + "Ask Codex to do anything\x1b[0m" + twoRowFooter + "  ⚠ 3 warnings · f2 to view\n", false},
+		{"draft-dot-row-before-one-row-footer", "› " + review3649Grey + "token\x1b[0m\n\n  keep · my draft\n  gpt-6 · project\n", true},
+		{"draft-row-before-two-row-footer-no-gap", "› " + review3649Grey + "token\x1b[0m\n\n  keep · my draft\n  gpt-6 · project\n  ← for agents · ? for shortcuts\n", true},
 		{"dim-placeholder-two-row-footer", "› " + review3649Dim + "Ask Codex to do anything\x1b[0m" + twoRowFooter, false},
 		{"dim-suggestion-two-row-footer", "› " + review3649Dim + "Explain this codebase\x1b[0m" + twoRowFooter, false},
 		{"chip-then-draft-two-row-footer", "› " + review3649Grey + review3649Paste + review3649Normal + "\n  operator draft" + twoRowFooter, true},

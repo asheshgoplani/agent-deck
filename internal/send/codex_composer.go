@@ -119,13 +119,15 @@ func codexComposer(raw string, strip func(string) string, inputOnly bool) (strin
 // Codex composer cell whose glyph row is rows[start] (indented rows,
 // bridging blank rows, the extent codexCells gives the cell), and footer:
 // how many of them are input rather than Codex's model/hint footer, for the
-// placeholder decision. Codex 0.167 draws a one- or two-row footer after a
-// blank row, so the rows after the cell's LAST blank gap are the footer, at
-// most two of them; any more count as input. With no blank gap, the cell's
-// last row is the footer, the reader's long-standing convention. rows must
+// placeholder decision. Rows are excluded as footer only on positive
+// evidence: the cell's last row when it is footer-shaped
+// (codexFooterShaped), or, Codex 0.167's layout, the whole group after the
+// cell's last blank row when it is at most maxCodexFooterRows rows: one
+// footer-shaped row followed only by hint rows (codexHintRow). Anything else counts as input, so an
+// unrecognized row can only make a placeholder read as a draft. rows must
 // be ANSI-free.
 func codexCellRows(rows []string, start int) (cell []int, footer int) {
-	gap := -1
+	lastGap := -1
 	for j := start + 1; j < len(rows); j++ {
 		if startsIndented(rows[j]) && strings.TrimSpace(rows[j]) != "" {
 			cell = append(cell, j)
@@ -137,22 +139,47 @@ func codexCellRows(rows []string, start int) (cell []int, footer int) {
 				next++
 			}
 			if next < len(rows) && startsIndented(rows[next]) {
-				gap = len(cell)
+				lastGap = len(cell)
 				j = next - 1
 				continue
 			}
 		}
 		break
 	}
-	const maxFooterRows = 2
-	switch {
-	case len(cell) == 0:
-		return cell, 0
-	case gap < 0:
-		return cell, len(cell) - 1
-	default:
-		return cell, max(gap, len(cell)-maxFooterRows)
+	n := len(cell)
+	if n == 0 || !codexFooterShaped(rows[cell[n-1]]) {
+		return cell, n
 	}
+	if lastGap >= 0 && n-lastGap <= maxCodexFooterRows && codexHintRow(rows[cell[n-1]]) {
+		// One model/context line, then hint rows only.
+		group := codexFooterShaped(rows[cell[lastGap]])
+		for _, j := range cell[lastGap+1:] {
+			group = group && codexHintRow(rows[j])
+		}
+		if group {
+			return cell, lastGap
+		}
+	}
+	return cell, n - 1
+}
+
+// maxCodexFooterRows is the most rows Codex draws in its footer (model,
+// hints, warnings); codexFooterRows uses the same bound.
+const maxCodexFooterRows = 3
+
+// codexFooterShaped reports a row shaped like a line of the footer Codex
+// draws under its composer: the model/context line ("gpt-6-sol · ~/proj ·
+// Context 70% left") or the hint line ("← for agents · ? for shortcuts",
+// "⚠ 3 warnings · f2 to view").
+func codexFooterShaped(row string) bool {
+	return strings.Contains(row, "·") || codexHintRow(row)
+}
+
+// codexHintRow reports Codex 0.167's second footer row: key hints or the
+// right-aligned warnings counter.
+func codexHintRow(row string) bool {
+	r := strings.ToLower(row)
+	return strings.Contains(r, "for shortcuts") || strings.Contains(r, "for agents") || strings.Contains(row, "⚠")
 }
 
 // codexFooterRows reports rows that can be the footer Codex draws under its
