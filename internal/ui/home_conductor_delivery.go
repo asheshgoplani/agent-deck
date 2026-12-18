@@ -127,6 +127,31 @@ func (h *Home) conductorPaneFromStorage(conductorName string) (string, *tmux.Ses
 	return findConductorPane(instances, conductorName)
 }
 
+// configuredToolPane is a conductor's tmux session that reports the tool its
+// instance is configured with, so delivery reads that agent's composer even
+// when the launch command names a wrapper.
+type configuredToolPane struct {
+	*tmux.Session
+	tool string
+}
+
+func (p configuredToolPane) DetectTool() string { return p.tool }
+
+// conductorToolPane wraps ts with the configured tool of the conductor
+// instance id. When the instance is not loaded (a headless owner, a lookup
+// race) ts is returned as is and answers from its launch command.
+func (h *Home) conductorToolPane(id string, ts *tmux.Session) guardableConductorPane {
+	if !h.headless {
+		h.instancesMu.RLock()
+		inst := sessionByID(h.instances, id)
+		h.instancesMu.RUnlock()
+		if inst != nil && inst.Tool != "" {
+			return configuredToolPane{Session: ts, tool: inst.Tool}
+		}
+	}
+	return ts
+}
+
 // findConductorPane returns the id and tmux session of the non-archived
 // conductor named conductorName, or a nil session when there is none or it
 // has no tmux session. The stored conductor name wins over the title, so a
@@ -206,8 +231,14 @@ func conductorComposerGuardOptions() send.ComposerGuardOptions {
 }
 
 // deliverToConductorPaneGuarded waits for operator input to clear naturally.
-// If it remains or cannot be read, refuse before sending any input.
+// If it remains or cannot be read, refuse before sending any input. The
+// composer is read with the conductor tool's own reader (conductorDraftReader)
+// unless guardOpts names one.
 func deliverToConductorPaneGuarded(p guardableConductorPane, msg string, guardOpts send.ComposerGuardOptions, maxChecks int, checkDelay time.Duration) error {
+	tool := conductorPaneTool(p)
+	if guardOpts.Draft == nil {
+		guardOpts.Draft = conductorDraftReader(tool)
+	}
 	guard := send.GuardComposerDraft(p, guardOpts)
 	if guard.Refused {
 		return fmt.Errorf("message not sent: composer is occupied or unreadable; existing draft preserved")
@@ -216,7 +247,37 @@ func deliverToConductorPaneGuarded(p guardableConductorPane, msg string, guardOp
 	// needs: the guard's pre-send capture saw a composer with no
 	// "[Pasted text …]" marker, so a marker seen during verification is the
 	// collapsed rendering of OUR framed multi-line payload (issue #1855).
-	return deliverToConductorPaneAttributed(p, msg, guard.ComposerPasteMarkerFree, maxChecks, checkDelay)
+	return deliverToConductorPaneForTool(p, tool, msg, guard.ComposerPasteMarkerFree, maxChecks, checkDelay)
+}
+
+// toolNamedPane is a pane that knows which agent runs in it. *tmux.Session
+// answers from its launch command; sendToConductor wraps it with the
+// conductor instance's configured tool.
+type toolNamedPane interface {
+	DetectTool() string
+}
+
+// conductorPaneTool is the agent running in p, or "" when p cannot say
+// (read as Claude, the default conductor agent).
+func conductorPaneTool(p any) string {
+	if t, ok := p.(toolNamedPane); ok {
+		return t.DetectTool()
+	}
+	return ""
+}
+
+// conductorDraftReader reads the composer of the conductor's own agent, as
+// the CLI's composerDraftReaderFor does: pi's editor box is two plain rules
+// with no prompt marker, which Claude's reader reports as an unreadable
+// frame, and Codex has its own reader (#2536).
+func conductorDraftReader(tool string) send.ComposerDraftReader {
+	switch {
+	case tool == session.ConductorAgentPi:
+		return send.PiComposerDraft
+	case tool != "" && !session.IsClaudeCompatible(tool) && session.IsCodexCompatible(tool):
+		return send.CodexComposerDraft
+	}
+	return send.ComposerDraft
 }
 
 // conductorPane is the slice of *tmux.Session that reliable delivery needs.
@@ -235,11 +296,6 @@ type guardableConductorPane interface {
 	conductorPane
 }
 
-// blindEnterCap bounds the fallback Enter presses for agents whose composer is
-// not introspectable, so a message that was actually delivered (and the agent
-// has since gone idle) is not spammed with empty submissions.
-const blindEnterCap = 3
-
 // deliverToConductorPaneAttributed is deliverToConductorPane with the verify
 // budget exposed for tests and the #1777 paste-marker provenance explicit;
 // production callers use the default budget (~10s). ownPasteMarker carries
@@ -248,12 +304,24 @@ const blindEnterCap = 3
 // to this delivery's own bracketed-paste collapse (issue #1855) rather than
 // to a foreign paste parked in the composer.
 func deliverToConductorPaneAttributed(p conductorPane, msg string, ownPasteMarker bool, maxChecks int, checkDelay time.Duration) error {
+	return deliverToConductorPaneForTool(p, conductorPaneTool(p), msg, ownPasteMarker, maxChecks, checkDelay)
+}
+
+// deliverToConductorPaneForTool types msg and confirms it was submitted.
+//
+// It re-presses Enter only when the pane positively shows the conductor's
+// composer holding the text it just typed, and never while a dialog, picker
+// or permission prompt is on screen: Enter there picks the highlighted
+// option ("1. Yes"). A pane it cannot read that way (no composer it can
+// identify, a frame that is not the composer, a dialog) gets no key at all:
+// the loop keeps looking until the budget runs out, then reports the
+// message as not confirmed and leaves whatever was typed where it is.
+func deliverToConductorPaneForTool(p conductorPane, tool, msg string, ownPasteMarker bool, maxChecks int, checkDelay time.Duration) error {
 	if err := p.SendKeysAndEnter(msg); err != nil {
 		return err
 	}
 	attrib := send.EnterAttribution{Message: msg, OwnPasteMarker: ownPasteMarker}
 	sawUnsent := false
-	blindEnters := 0
 	for i := 0; i < maxChecks; i++ {
 		if checkDelay > 0 {
 			time.Sleep(checkDelay)
@@ -271,11 +339,40 @@ func deliverToConductorPaneAttributed(p conductorPane, msg string, ownPasteMarke
 			continue
 		}
 		content := tmux.StripANSI(raw)
+		if conductorDialogOpen(tool, content) {
+			// A dialog or picker owns the keyboard: Enter would answer it.
+			// Wait for it to close; never press.
+			continue
+		}
 
+		if tool == session.ConductorAgentPi || (tool != "" && !session.IsClaudeCompatible(tool) && session.IsCodexCompatible(tool)) {
+			// Pi and Codex: read the box with the tool's own reader.
+			draft, visible := conductorDraftReader(tool)(raw, tmux.StripANSI)
+			switch {
+			case !visible:
+				// No composer identified: no key.
+			case send.DraftIsOurMessage(draft, msg):
+				sawUnsent = true
+				if err := p.SendEnter(); err != nil {
+					return fmt.Errorf("retry enter: %w", err)
+				}
+			case draft == "":
+				// The box is shown empty: our message left it.
+				return nil
+			}
+			continue
+		}
+
+		if send.ComposerFrameRejected(content) {
+			// Border lines that are not Claude's composer: the input box
+			// cannot be located, so neither an Enter nor a "submitted"
+			// reading can be trusted.
+			continue
+		}
 		switch {
 		case send.ComposerHoldsUnsentMessage(raw, msg, tmux.StripANSI):
-			// Introspectable composer still holds the message: the trailing
-			// Enter was swallowed, so re-press it. Surface a tmux rejection
+			// The composer still holds the message: the trailing Enter was
+			// swallowed, so re-press it. Surface a tmux rejection
 			// immediately rather than letting it masquerade as a timeout. A
 			// prompt suggestion that echoes msg is not our stuck message: it
 			// falls through to the "composer rendered" arm, never an Enter.
@@ -283,18 +380,15 @@ func deliverToConductorPaneAttributed(p conductorPane, msg string, ownPasteMarke
 			if err := p.SendEnter(); err != nil {
 				return fmt.Errorf("retry enter: %w", err)
 			}
-		case send.ComposerHoldsPasteMarker(raw, tmux.StripANSI):
+		case conductorComposerHoldsPasteMarker(raw):
 			// The composer holds a "[Pasted text …]" marker instead of the
 			// message body. Since the transport frames every multi-line
 			// payload as a bracketed paste (issue #1855), this is the NORMAL
 			// delivered-but-unsubmitted shape of our own send — but only
 			// provenance can say so, because the marker hides the content.
 			// NudgeEnter presses Enter only when the collapse is attributable
-			// (ownPasteMarker, or a pane with no composer introspection);
-			// otherwise it withholds, this case confirms nothing, and the
-			// loop times out honestly instead of the old behavior of falling
-			// through to "a composer is rendered without our message" and
-			// reporting an unsent message as submitted.
+			// (ownPasteMarker); otherwise it withholds, this case confirms
+			// nothing, and the loop times out honestly.
 			if attrib.NudgeEnter(p, send.Captured(raw), tmux.StripANSI) {
 				sawUnsent = true
 			}
@@ -302,18 +396,30 @@ func deliverToConductorPaneAttributed(p conductorPane, msg string, ownPasteMarke
 			// The composer previously held the message and is now clear, or a
 			// composer is rendered without our message: submitted.
 			return nil
-		case blindEnters < blindEnterCap:
-			// No composer introspection (e.g. codex/cursor) and not yet active.
-			// Re-press Enter a bounded number of times in case the delayed Enter
-			// was dropped, then defer to the status signal above. A visible
-			// composer holding foreign content never reaches this arm — the
-			// HasCurrentComposerPrompt case above returns first — so this blind
-			// Enter cannot submit text nobody authored (#1777 audit).
-			blindEnters++
-			if err := p.SendEnter(); err != nil {
-				return fmt.Errorf("retry enter: %w", err)
-			}
 		}
+		// Otherwise no composer is identified (#3660): no blind Enter. The
+		// delayed Enter of SendKeysAndEnter is the only one such a pane gets;
+		// the status signal above still confirms it.
 	}
 	return fmt.Errorf("watcher dispatch not confirmed submitted (status never active, composer still pending) after %s", time.Duration(maxChecks)*checkDelay)
+}
+
+// conductorComposerHoldsPasteMarker reports a paste marker inside a visible
+// Claude composer. It does not fall back to the whole pane: with no composer
+// identified there is nothing an Enter may be pressed into.
+func conductorComposerHoldsPasteMarker(raw string) bool {
+	draft, visible := send.ComposerDraft(raw, tmux.StripANSI)
+	return visible && draft != send.ComposerFrameUnreadable && send.HasUnsentPastedPrompt(draft)
+}
+
+// conductorDialogOpen reports a selection dialog, picker or permission prompt
+// at the bottom of the pane (stripped content): a highlighted numbered option,
+// an "Enter to confirm" / "Esc to cancel" footer, or the tool's interactive
+// menu substate. Claude's menu detector always runs: a wrapped Claude
+// conductor can report its tool as "shell".
+func conductorDialogOpen(tool, content string) bool {
+	if send.DialogOpen(content) || session.InteractiveMenuOpen(session.ConductorAgentClaude, content) {
+		return true
+	}
+	return tool != "" && tool != session.ConductorAgentClaude && session.InteractiveMenuOpen(tool, content)
 }
