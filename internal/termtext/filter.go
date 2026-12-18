@@ -88,14 +88,22 @@ func (f *filter) feed(p []byte) {
 
 // finish ends the input: a cut UTF-8 sequence is read byte by byte as
 // invalid bytes, exactly as when a newline or any other byte cuts it (U+FFFD,
-// or dropped as the C1 control it names), a pending CR is a newline, an open
-// link is closed and a cut escape sequence is dropped.
+// or dropped as the C1 control it names; inside a control string a 0x9c ends
+// the string and the rest is read after it), a pending CR is a newline, an
+// open link is closed and a cut escape sequence is dropped.
 func (f *filter) finish() {
-	for (f.state == stGround || f.state == stEsc || f.state == stCSI || f.state == stNF) && len(f.utf) > 0 {
+	for len(f.utf) > 0 {
 		bad := f.utf[0]
 		rest := append([]byte(nil), f.utf[1:]...)
 		f.utf = f.utf[:0]
-		f.invalid(bad)
+		if f.state == stString {
+			if bad == 0x9c {
+				f.state = stGround
+				f.dropString()
+			}
+		} else {
+			f.invalid(bad)
+		}
 		for _, b := range rest {
 			f.byte(b)
 		}
