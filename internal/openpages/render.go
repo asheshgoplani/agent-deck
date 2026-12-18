@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"maps"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -317,8 +318,12 @@ func (in *inliner) linkedPage(from, raw string) (string, bool) {
 	return id, ok
 }
 
-// inlineCSS replaces url() and @import references of a stylesheet at from.
+// inlineCSS replaces url(), @import and image-set() references of a
+// stylesheet at from. CSS keywords are ASCII case-insensitive and may be
+// written with escapes (u\72l(…) is url(…)): escaped names are spelled out
+// first, then matched without regard to case.
 func (in *inliner) inlineCSS(from, css string, depth int) string {
+	css = unescapeCSSKeywords(css)
 	css = cssImport.ReplaceAllStringFunc(css, func(m string) string {
 		g := cssImport.FindStringSubmatch(m)
 		ref := g[1] + g[2]
@@ -333,29 +338,176 @@ func (in *inliner) inlineCSS(from, css string, depth int) string {
 		inner := in.inlineCSS(real, string(raw), depth+1)
 		return `@import url("data:text/css;base64,` + base64.StdEncoding.EncodeToString([]byte(inner)) + `")`
 	})
-	return cssURL.ReplaceAllStringFunc(css, func(m string) string {
+	css = cssURL.ReplaceAllStringFunc(css, func(m string) string {
 		g := cssURL.FindStringSubmatch(m)
 		ref := g[1] + g[2] + g[3]
-		if strings.HasPrefix(strings.TrimSpace(ref), "data:") || strings.HasPrefix(ref, "#") {
+		if keep, uri := in.cssRef(from, ref); !keep {
+			return `url("` + uri + `")`
+		}
+		return m
+	})
+	return in.inlineImageSets(from, css)
+}
+
+// cssRef is what a CSS reference becomes: kept as written (a data: URI or a
+// fragment), or the inlined data: URI, or about:invalid when it cannot be
+// inlined (so nothing is fetched).
+func (in *inliner) cssRef(from, ref string) (bool, string) {
+	if strings.HasPrefix(strings.TrimSpace(ref), "data:") || strings.HasPrefix(ref, "#") {
+		return true, ""
+	}
+	if _, uri, ok := in.asset(from, ref); ok {
+		return false, uri
+	}
+	return false, "about:invalid"
+}
+
+// inlineImageSets rewrites the strings of image-set() and -webkit-image-set(),
+// which are URLs like url() (a string inside a nested function, such as
+// type("image/avif"), is not).
+func (in *inliner) inlineImageSets(from, css string) string {
+	var out strings.Builder
+	for {
+		loc := cssImageSet.FindStringIndex(css)
+		if loc == nil {
+			out.WriteString(css)
+			return out.String()
+		}
+		out.WriteString(css[:loc[1]])
+		css = css[loc[1]:]
+		depth, i := 1, 0
+		for i < len(css) && depth > 0 {
+			switch ch := css[i]; {
+			case ch == '\\':
+				i += 2
+				continue
+			case ch == '(':
+				depth++
+			case ch == ')':
+				depth--
+			case ch == '"' || ch == '\'':
+				end := i + 1
+				for end < len(css) && css[end] != ch && css[end] != '\n' {
+					if css[end] == '\\' {
+						end++
+					}
+					end++
+				}
+				end = min(end, len(css))
+				next := end // past the closing quote, when there is one
+				if end < len(css) && css[end] == ch {
+					next++
+				}
+				if depth == 1 {
+					if keep, uri := in.cssRef(from, css[i+1:end]); !keep {
+						out.WriteString(css[:i] + `"` + uri + `"`)
+						css, i = css[next:], 0
+						continue
+					}
+				}
+				i = next - 1
+			}
+			i++
+		}
+		i = min(i, len(css))
+		out.WriteString(css[:i])
+		css = css[i:]
+	}
+}
+
+// unescapeCSSKeywords spells out an escaped name that is url, image-set,
+// -webkit-image-set or import (as in u\72l( or @\69mport). The escape and its
+// letter mean the same in every CSS context (ident, string, comment), so
+// only the spelling changes.
+func unescapeCSSKeywords(css string) string {
+	if !strings.Contains(css, `\`) {
+		return css
+	}
+	return cssEscapedName.ReplaceAllStringFunc(css, func(m string) string {
+		if !strings.Contains(m, `\`) {
 			return m
 		}
-		_, uri, ok := in.asset(from, ref)
-		if !ok {
-			// Not inlinable: drop the reference so nothing is fetched.
-			return `url("about:invalid")`
+		var b strings.Builder
+		for i := 0; i < len(m); {
+			if m[i] != '\\' {
+				b.WriteByte(m[i])
+				i++
+				continue
+			}
+			i++
+			j := i
+			var v rune
+			for j < len(m) && j-i < 6 && isHex(m[j]) {
+				v = v<<4 | hexValue(m[j])
+				j++
+			}
+			if j == i { // \x: the character itself
+				b.WriteByte(m[i])
+				i++
+				continue
+			}
+			if v == 0 || v > 0x10FFFF || v >= 0xD800 && v <= 0xDFFF {
+				v = 0xFFFD
+			}
+			b.WriteRune(v)
+			i = j
+			if i < len(m) && m[i] == '\r' && i+1 < len(m) && m[i+1] == '\n' {
+				i += 2
+			} else if i < len(m) && strings.IndexByte(" \t\n\r\f", m[i]) >= 0 {
+				i++
+			}
 		}
-		return `url("` + uri + `")`
+		switch d := strings.ToLower(b.String()); d {
+		case "url", "image-set", "-webkit-image-set", "import":
+			return d
+		}
+		return m
 	})
 }
 
+func isHex(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+func hexValue(c byte) rune {
+	switch {
+	case c >= 'a':
+		return rune(c-'a') + 10
+	case c >= 'A':
+		return rune(c-'A') + 10
+	}
+	return rune(c - '0')
+}
+
 var (
-	cssURL    = regexp.MustCompile(`url\(\s*(?:"([^"]*)"|'([^']*)'|([^'")\s]*))\s*\)`)
-	cssImport = regexp.MustCompile(`@import\s+(?:"([^"]*)"|'([^']*)')`)
+	cssURL    = regexp.MustCompile(`(?i)url\(\s*(?:"([^"]*)"|'([^']*)'|([^'")\s]*))\s*\)`)
+	cssImport = regexp.MustCompile(`(?i)@import(?:\s|/\*[\s\S]*?\*/)*(?:"([^"]*)"|'([^']*)')`)
+	// image-set( or -webkit-image-set(, any case
+	cssImageSet = regexp.MustCompile(`(?i)(?:-webkit-)?image-set\(`)
+	// a run of name characters and escapes (\hex+whitespace, \char)
+	cssEscapedName = regexp.MustCompile(`(?:[A-Za-z0-9_-]|\\(?:[0-9A-Fa-f]{1,6}(?:\r\n|[ \t\n\r\f])?|[^\n\r\f0-9A-Fa-f]))+`)
 )
 
 // inlineHTML rewrites the page's relative loads to data: URIs and leaves
 // everything else byte for byte. A stylesheet <link> becomes a <style>.
+//
+// The rewrite reads the page with the tokenizer, which knows nothing of
+// SVG/MathML (foreign content), where a browser reads some text the
+// tokenizer takes as raw text or a comment as markup. The result is
+// therefore checked against the tree a browser builds (hidesLoader): a page
+// whose tree would hold a loader the rewrite never saw as a tag is shown as
+// its source text instead, never live.
 func (in *inliner) inlineHTML(from string, src []byte) []byte {
+	doc := in.rewriteHTML(from, src)
+	if hidesLoader(doc) {
+		in.skipped++
+		return []byte(`<pre style="white-space:pre-wrap;font:14px/1.5 ui-monospace,Menlo,monospace;padding:12px">` +
+			html.EscapeString(string(src)) + `</pre>`)
+	}
+	return doc
+}
+
+func (in *inliner) rewriteHTML(from string, src []byte) []byte {
 	var out bytes.Buffer
 	z := xhtml.NewTokenizer(bytes.NewReader(src))
 	raw := "" // the raw-text element the tokenizer is in, if any
@@ -372,12 +524,36 @@ func (in *inliner) inlineHTML(from string, src []byte) []byte {
 			if kind == xhtml.StartTagToken && rawTextTags[t.Data] {
 				raw = t.Data
 			}
+			skipRawText(z, kind, t.Data)
 			if rewritten, ok := in.rewriteTag(from, t); ok {
+				if rewritten == "" {
+					// A dropped tag leaves nothing between the text on
+					// either side: "<" + "<link rel=x>" + "link …>" would
+					// join into a new tag the allowlist never saw. The only
+					// such "<" is a bare one ending the text before (a "<"
+					// followed by "<" is text; "</<" and "<!<" are bogus
+					// comments that end at the dropped tag's ">"), so make
+					// it the inert "&lt;" it already reads as.
+					if b := out.Bytes(); len(b) > 0 && b[len(b)-1] == '<' {
+						out.Truncate(len(b) - 1)
+						out.WriteString("&lt;")
+					}
+				}
 				out.WriteString(rewritten)
 				continue
 			}
 		case xhtml.EndTagToken:
 			raw = ""
+		case xhtml.CommentToken:
+			// "<![CDATA[x>" is a bogus comment to the tokenizer (and to a
+			// browser in HTML), ending at the first ">"; in SVG/MathML a
+			// browser reads a CDATA section up to "]]>". Ending it in "]]>"
+			// at that same ">" makes all three agree on where it stops.
+			if bytes.HasPrefix(rawBytes, []byte("<![CDATA[")) && !bytes.HasSuffix(rawBytes, []byte("]]>")) {
+				out.Write(bytes.TrimSuffix(rawBytes, []byte(">")))
+				out.WriteString("]]>")
+				continue
+			}
 		case xhtml.TextToken:
 			if raw != "" {
 				text := string(rawBytes)
@@ -397,6 +573,100 @@ func (in *inliner) inlineHTML(from string, src []byte) []byte {
 // foreign content for svg/math style and script).
 var rawTextTags = map[string]bool{"script": true, "style": true, "noscript": true, "iframe": true, "noembed": true,
 	"noframes": true, "xmp": true, "textarea": true, "title": true, "plaintext": true}
+
+// skipRawText keeps the tokenizer reading markup after a self-closing
+// raw-text tag (<style/>, <title/>, …). The tokenizer would read raw text,
+// ignoring "/>"; a browser honours "/>" in SVG/MathML, the one place it
+// means anything, and reads what follows as markup, so the rewrite sees
+// those tags. (In HTML a browser ignores "/>" and reads raw text; there the
+// rewrite sees more tags than the browser, and hidesLoader catches any
+// comment or attribute that would then hide a loader.)
+func skipRawText(z *xhtml.Tokenizer, kind xhtml.TokenType, name string) {
+	if kind == xhtml.SelfClosingTagToken && rawTextTags[name] {
+		z.NextIsNotRawText()
+	}
+}
+
+// loaderTags are the elements whose mere presence makes the engine load
+// (the set escapeLoaders makes plain text inside raw text).
+var loaderTags = map[string]bool{"link": true, "iframe": true, "frame": true, "object": true, "embed": true}
+
+// hidesLoader reports whether the tree a browser builds from doc (x/net/html's
+// parser, the HTML5 tree builder: foreign content, CDATA, "/>" in SVG)
+// holds an HTML loader element that the tokenizer does not see as that same
+// tag (name and attributes): one the rewrite never checked. A document the
+// parser refuses counts as hiding one.
+func hidesLoader(doc []byte) bool {
+	sig := func(name string, attrs []xhtml.Attribute) string {
+		var b strings.Builder
+		b.WriteString(name)
+		for _, a := range attrs {
+			b.WriteString("\x00" + a.Namespace + ":" + a.Key + "=" + a.Val)
+		}
+		return b.String()
+	}
+	seen := map[string]int{}
+	z := xhtml.NewTokenizer(bytes.NewReader(doc))
+	for {
+		tt := z.Next()
+		if tt == xhtml.ErrorToken {
+			break
+		}
+		if tt != xhtml.StartTagToken && tt != xhtml.SelfClosingTagToken {
+			continue
+		}
+		t := z.Token()
+		skipRawText(z, tt, t.Data) // read exactly as the rewrite did
+		if t.Data == "link" {
+			// the rewrite keeps a <link> only as an inlined icon; any other
+			// was put together from the pieces around a dropped tag
+			if href, _ := attr(t, "href"); !strings.HasPrefix(href, "data:image/") {
+				return true
+			}
+		}
+		if loaderTags[t.Data] {
+			seen[sig(t.Data, t.Attr)]++
+		}
+	}
+	// Scripting on (the page) and off: a sandboxed srcdoc frame (the page
+	// sets "sandbox" itself) runs with scripting off, where a browser reads
+	// <noscript> content as markup, not raw text.
+	for _, scripting := range []bool{true, false} {
+		root, err := xhtml.ParseWithOptions(bytes.NewReader(doc), xhtml.ParseOptionEnableScripting(scripting))
+		if err != nil {
+			return true
+		}
+		if treeHides(root, maps.Clone(seen), sig) {
+			return true
+		}
+	}
+	return false
+}
+
+// treeHides reports whether the tree holds an HTML loader element not in
+// seen (the tokenizer's loader tags, by signature; consumed as matched).
+func treeHides(root *xhtml.Node, seen map[string]int, sig func(string, []xhtml.Attribute) string) bool {
+	hidden := false
+	var walk func(*xhtml.Node)
+	walk = func(n *xhtml.Node) {
+		if hidden {
+			return
+		}
+		if n.Type == xhtml.ElementNode && n.Namespace == "" && loaderTags[n.Data] {
+			k := sig(n.Data, n.Attr)
+			if seen[k] == 0 {
+				hidden = true
+				return
+			}
+			seen[k]--
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	return hidden
+}
 
 var (
 	reLoader     = regexp.MustCompile(`(?i)<(\s*(?:link|iframe|frame|object|embed|meta)(?:[\s/>]|$))`)
