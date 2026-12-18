@@ -62,7 +62,7 @@ func renderToolStatusLine(b *strings.Builder, sessionID string, detectedAt time.
 		b.WriteString("\n")
 
 		b.WriteString(labelStyle.Render("Session: "))
-		b.WriteString(valueStyle.Render(sessionID))
+		b.WriteString(valueStyle.Render(termtext.CleanField(sessionID)))
 		b.WriteString("\n")
 	} else if threeState && detectedAt.IsZero() {
 		statusStyle := lipgloss.NewStyle().Foreground(ColorYellow)
@@ -1149,7 +1149,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			// Full session ID on its own line (kept even when archived/stopped so
 			// the conversation can be resumed)
 			b.WriteString(labelStyle.Render("Session: "))
-			b.WriteString(valueStyle.Render(selected.ClaudeSessionID))
+			b.WriteString(valueStyle.Render(termtext.CleanField(selected.ClaudeSessionID)))
 			b.WriteString("\n")
 		} else {
 			statusStyle := lipgloss.NewStyle().Foreground(ColorText)
@@ -1195,7 +1195,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 
 			// Helper to add MCP with appropriate styling
 			addMCP := func(name, source string) {
-				label := name + " (" + source + ")"
+				label := termtext.CleanField(name) + " (" + termtext.CleanField(source) + ")"
 				if !hasLoadedMCPs {
 					// Old session without LoadedMCPNames - show all as normal (no sync info)
 					mcpParts = append(mcpParts, valueStyle.Render(label))
@@ -1232,7 +1232,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 				for _, name := range selected.LoadedMCPNames {
 					if !currentSet[name] {
 						// Still running but removed from config
-						mcpParts = append(mcpParts, staleStyle.Render(name+" ✕"))
+						mcpParts = append(mcpParts, staleStyle.Render(termtext.CleanField(name)+" ✕"))
 					}
 				}
 			}
@@ -1343,7 +1343,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			b.WriteString("\n")
 
 			b.WriteString(labelStyle.Render("Session: "))
-			b.WriteString(valueStyle.Render(selected.GeminiSessionID))
+			b.WriteString(valueStyle.Render(termtext.CleanField(selected.GeminiSessionID)))
 			b.WriteString("\n")
 			renderLaunchModelInfoLines(&b, selected)
 
@@ -1399,7 +1399,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			b.WriteString("\n")
 
 			b.WriteString(labelStyle.Render("Session: "))
-			b.WriteString(valueStyle.Render(selected.OpenCodeSessionID))
+			b.WriteString(valueStyle.Render(termtext.CleanField(selected.OpenCodeSessionID)))
 			b.WriteString("\n")
 			renderLaunchModelInfoLines(&b, selected)
 
@@ -2443,7 +2443,7 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 				}
 			}
 			b.WriteString("  ")
-			b.WriteString(repoBranchStyle.Render("• " + br.branch))
+			b.WriteString(repoBranchStyle.Render("• " + termtext.CleanField(br.branch)))
 			b.WriteString(dirtyMark)
 			b.WriteString("\n")
 		}

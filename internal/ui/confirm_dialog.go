@@ -385,7 +385,7 @@ func displayConfirmAccount(account string) string {
 	if strings.TrimSpace(account) == "" {
 		return "default"
 	}
-	return account
+	return termtext.CleanField(account)
 }
 
 // ShowSwitchAccount asks before the Edit Session dialog moves a session to
@@ -875,8 +875,8 @@ func (c *ConfirmDialog) View() string {
 
 	case ConfirmDeleteGroup:
 		title = "⚠  Delete Group?"
-		warning = fmt.Sprintf("This will delete the group:\n\n  \"%s\"", c.targetName)
-		details = fmt.Sprintf("• All sessions will be MOVED to the '%s' group\n• Sessions will NOT be killed\n• The group structure will be lost", c.destName)
+		warning = fmt.Sprintf("This will delete the group:\n\n  \"%s\"", termtext.CleanField(c.targetName))
+		details = fmt.Sprintf("• All sessions will be MOVED to the '%s' group\n• Sessions will NOT be killed\n• The group structure will be lost", termtext.CleanField(c.destName))
 		borderColor = ColorRed
 		buttonRow := lipgloss.JoinHorizontal(lipgloss.Center,
 			renderButton("Delete", ColorRed, c.focusedButton == 0), "  ",
@@ -929,7 +929,7 @@ func (c *ConfirmDialog) View() string {
 		if c.remoteName != "" {
 			title = "Switch Account on " + c.remoteName + "?"
 		}
-		warning = fmt.Sprintf("Move this session to another %s account:\n\n  \"%s\"\n  %s  →  %s", c.targetHarness, c.targetName, displayConfirmAccount(c.switchFrom), displayConfirmAccount(c.targetAccount))
+		warning = fmt.Sprintf("Move this session to another %s account:\n\n  \"%s\"\n  %s  →  %s", termtext.CleanField(c.targetHarness), termtext.CleanField(c.targetName), displayConfirmAccount(c.switchFrom), displayConfirmAccount(c.targetAccount))
 		details = "• The session is stopped and restarted with its conversation carried over\n• Tools, MCPs, plugins and usage limits follow the new account\n• Authentication is not checked until the restarted harness reports ready"
 		details += c.remoteSwitchDetails()
 		borderColor = ColorYellow
@@ -941,7 +941,7 @@ func (c *ConfirmDialog) View() string {
 
 	case ConfirmArchiveDestinationSwitch:
 		title = "Archive Destination Copy?"
-		warning = fmt.Sprintf("Move this session to another %s account:\n\n  \"%s\"\n  %s  →  %s", c.targetHarness, c.targetName, displayConfirmAccount(c.switchFrom), displayConfirmAccount(c.targetAccount))
+		warning = fmt.Sprintf("Move this session to another %s account:\n\n  \"%s\"\n  %s  →  %s", termtext.CleanField(c.targetHarness), termtext.CleanField(c.targetName), displayConfirmAccount(c.switchFrom), displayConfirmAccount(c.targetAccount))
 		details = "The target account already has a conversation for this session that is newer or has diverged:\n\n  " + c.noticeBody + "\n\n• Its current copy is archived alongside it as \"<file>.pre-switch-<timestamp>\", never deleted\n• The source conversation is then installed in its place and the switch proceeds"
 		borderColor = ColorRed
 		buttonRow := lipgloss.JoinHorizontal(lipgloss.Center,

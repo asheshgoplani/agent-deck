@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // EditPathsDialog allows editing the repo paths of an existing multi-repo session.
@@ -367,7 +368,7 @@ func (d *EditPathsDialog) View() string {
 
 	content.WriteString(titleStyle.Render("Edit Multi-Repo Paths"))
 	content.WriteString("\n")
-	sessionLabel := fmt.Sprintf("  session: %s", d.sessionTitle)
+	sessionLabel := fmt.Sprintf("  session: %s", termtext.CleanField(d.sessionTitle))
 	sessionLabel = truncateDisplay(sessionLabel, innerWidth, "…")
 	content.WriteString(dimStyle.Render(sessionLabel))
 	content.WriteString("\n\n")
@@ -396,7 +397,7 @@ func (d *EditPathsDialog) View() string {
 			content.WriteString(d.pathInput.View())
 			content.WriteString("\n")
 		} else {
-			display := p
+			display := termtext.CleanField(p)
 			if display == "" {
 				display = "(empty)"
 			}
