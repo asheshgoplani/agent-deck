@@ -1977,6 +1977,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	i.armTmuxDiagnosticRedaction()
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
+		clearUntokenedStart(i.ID)
 		// #1580: persist the tmux-level failure so the preview / session show /
 		// lifecycle log can surface it instead of a bare "error".
 		i.recordTmuxStartFailure(diagnosticCommand, err)
@@ -2441,6 +2442,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	i.armTmuxDiagnosticRedaction(message)
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
+		clearUntokenedStart(i.ID)
 		// #1580: persist the tmux-level failure (sister path to Start()).
 		i.recordTmuxStartFailure(diagnosticCommand, err, message)
 		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err, message))

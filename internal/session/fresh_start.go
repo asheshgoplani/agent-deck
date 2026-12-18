@@ -2,8 +2,11 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -65,11 +68,14 @@ func freshStartObservable(claudeCmd string) bool {
 
 // noteFreshStart writes i's token before the spawn when the command just built
 // starts a new conversation (launchesFresh, consumed here) whose turns this
-// host sees (claudeTurnSeqObservable). Otherwise it removes a stale one.
+// host sees (claudeTurnSeqObservable). Otherwise it removes a stale one and
+// records the spawn for judgeUntokenedBoot.
 func noteFreshStart(i *Instance, now time.Time) {
 	fresh := i.launchesFresh.Swap(false)
 	clearFreshStartToken(i.ID)
+	clearUntokenedStart(i.ID)
 	if !fresh || !claudeTurnSeqObservable(i) {
+		noteUntokenedStart(i, now)
 		return
 	}
 	seq := readHookTurnSeq(i.ID)
@@ -215,6 +221,8 @@ const (
 // judgeFreshStart decides a flip of inst to `to` at ts against its token.
 // substate is what the pass cached for the pane; with nothing cached (the TUI
 // owns the statuses, or the pane read recognised nothing) the pane is read.
+// captured is the hook the daemon read for this pass: a blocking event there
+// is news even when an async SessionStart has since landed over it.
 // SessionStart reads as waiting before Claude draws its input box, so a pane
 // that still shows nothing is not yet the boot. Nor is the empty prompt until
 // a turn would be seen right now (freshStartHooksSeen): otherwise a kickoff
@@ -222,9 +230,9 @@ const (
 // unchanged, looking like the boot. The boot timeout
 // bounds both waits: past it the empty prompt or an unrecognised pane spends
 // the token and is news, so a later prompt adds no line after it.
-func judgeFreshStart(inst *Instance, to string, ts time.Time, substate string) (freshStartToken, freshStartVerdict) {
+func judgeFreshStart(inst *Instance, to string, ts time.Time, substate string, captured *HookStatus) (freshStartToken, freshStartVerdict) {
 	tok, ok := readFreshStartToken(inst.ID)
-	if !ok || ts.Before(tok.At.Truncate(time.Second)) {
+	if !ok || ts.Before(tok.At.Truncate(time.Second)) || blockingHookSince(captured, tok) {
 		return tok, freshStartNews
 	}
 	st := normalizeStatusString(to)
@@ -257,6 +265,368 @@ func judgeFreshStart(inst *Instance, to string, ts time.Time, substate string) (
 		return tok, freshStartNotYet
 	}
 	return tok, freshStartNews
+}
+
+// untokenedStartDir holds, under the runtime data dir, what judgeUntokenedBoot
+// knows of a Claude spawn that got no fresh-start token: <id>.json is written
+// just before the spawn, and <id>.boot once the daemon has seen its boot. Both
+// hold the spawn time, so a confirmation counts for its own spawn only.
+const untokenedStartDir = "untokened-start"
+
+const (
+	untokenedSpawnSuffix = ".json"
+	untokenedBootSuffix  = ".boot"
+)
+
+type untokenedStart struct {
+	At time.Time `json:"at"`
+}
+
+// noteUntokenedStart records a Claude spawn at now. A Start calls it through
+// noteFreshStart, a restart directly.
+func noteUntokenedStart(i *Instance, now time.Time) {
+	if IsClaudeCompatible(i.Tool) {
+		writeTokenFile(untokenedStartDir, i.ID, untokenedSpawnSuffix, untokenedStart{At: now})
+	}
+}
+
+// noteUntokenedRespawn replaces the record of i's previous spawn with one
+// for the spawn that follows at once. A restart calls it right before each
+// spawn of a Claude child, after the preparation that runs before it.
+func noteUntokenedRespawn(i *Instance) {
+	clearUntokenedStart(i.ID)
+	noteUntokenedStart(i, time.Now())
+}
+
+func readUntokenedStart(id, suffix string) (time.Time, bool) {
+	path, err := runtimeTokenPath(untokenedStartDir, id, suffix)
+	if err != nil {
+		return time.Time{}, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	var start untokenedStart
+	if err := json.Unmarshal(data, &start); err != nil || start.At.IsZero() {
+		return time.Time{}, false
+	}
+	return start.At, true
+}
+
+func clearUntokenedStart(id string) {
+	for _, suffix := range []string{untokenedSpawnSuffix, untokenedBootSuffix} {
+		if path, err := runtimeTokenPath(untokenedStartDir, id, suffix); err == nil {
+			_ = os.Remove(path)
+		}
+	}
+}
+
+// hookHistoryEnabled reports whether the hook handler writes the hook event
+// history (<id>.events.jsonl): it shares the health sampler's kill switch.
+func hookHistoryEnabled() bool {
+	cfg, err := LoadUserConfig()
+	return err == nil && cfg != nil && cfg.Health.IsEnabled()
+}
+
+// blockingHookSince reports whether hs is a PermissionRequest or a blocking
+// Notification (hookEventBlocksTurn) of the process started at tok.At.
+func blockingHookSince(hs *HookStatus, tok freshStartToken) bool {
+	return hs != nil && hookEventBlocksTurn(hs.Event) && hookEventSince(hs, tok)
+}
+
+// judgeUntokenedBoot is judgeFreshStart for a Claude child that got no
+// fresh-start token: a custom or wrapped launch command, whose builder branch
+// cannot tell whether it starts a new conversation. Its boot edges took the
+// legacy branch and woke the parent with an untiered, urgent status line.
+//
+// The edge is the boot when the child has no readable transcript, shows its
+// empty prompt, and the last hook of this spawn is its SessionStart, with a
+// turn count recorded as zero (hookTurnSeqZero, #3012) and the SessionStart
+// in the hook event history. That SessionStart also shows that the hooks fire
+// in whatever config dir a wrapper picked. Any other hook since the spawn is
+// news: a PermissionRequest or a blocking Notification moves no count, and
+// the first runs before its dialog is drawn. captured is the hook the daemon
+// read for this pass: SessionStart is async and can land over a blocking
+// event after the daemon read it, so a blocking event there is news too. The
+// history is the only record of what the hook file lost, so with it off
+// ([health] enabled = false) nothing proves the boot and the edge is news. A
+// count that is missing or unreadable is news too.
+//
+// With no SessionStart yet, or a pane that shows nothing recognisable, the
+// edge is not judged yet, until the boot timeout, counted from the spawn (a
+// queued launch is older than that when it starts). Past it the edge is news,
+// as a login screen must be. A confirmed boot is remembered for its spawn: the
+// same prompt acknowledged later (waiting -> idle) is still the boot. A menu
+// or an error is news at once.
+func judgeUntokenedBoot(inst *Instance, readableTranscript bool, to string, ts time.Time, substate string, captured *HookStatus) freshStartVerdict {
+	st := normalizeStatusString(to)
+	if readableTranscript || !IsClaudeCompatible(inst.Tool) || (st != string(StatusIdle) && st != string(StatusWaiting)) {
+		return freshStartNews
+	}
+	spawnedAt, ok := readUntokenedStart(inst.ID, untokenedSpawnSuffix)
+	if !ok || ts.Before(spawnedAt.Truncate(time.Second)) {
+		return freshStartNews
+	}
+	// The hook file before the count: the handler writes them the other way
+	// round, so a SessionStart seen here has its count on disk.
+	spawn := freshStartToken{At: spawnedAt}
+	if blockingHookSince(captured, spawn) {
+		return freshStartNews
+	}
+	hs := restartHookStatus(inst.ID)
+	fired := hookEventSince(hs, spawn)
+	ended := fired && hookSessionEnd(hs)
+	started := fired && !ended && strings.EqualFold(strings.TrimSpace(hs.Event), "SessionStart")
+	if (fired && !ended && !started) || !hookHistoryEnabled() {
+		return freshStartNews
+	}
+	// SessionStart is async and can land over a PermissionRequest.
+	other, seen := hookHistoryTurnSince(inst.ID, spawnedAt)
+	if other {
+		return freshStartNews
+	}
+	// The handler appends the history line after it writes the hook file:
+	// until the line is there, the SessionStart is not proven.
+	started = started && seen
+	zero, readable := hookTurnSeqZero(inst.ID)
+	// claudeTurnSeqObservable checks the dir the deck resolves. A command
+	// that sets CLAUDE_CONFIG_DIR itself runs under a dir the deck cannot
+	// see, so a zero there proves nothing.
+	if !readable || (started && !zero) || strings.Contains(inst.Command, "CLAUDE_CONFIG_DIR") || !claudeTurnSeqObservable(inst) {
+		return freshStartNews
+	}
+	bootOf, confirmed := readUntokenedStart(inst.ID, untokenedBootSuffix)
+	confirmed = confirmed && bootOf.Equal(spawnedAt) && zero && !ended
+	expired := ts.Sub(spawnedAt) > restartBootTimeout()
+	if expired && !confirmed {
+		return freshStartNews
+	}
+	if substate == string(tmux.SubstateNone) {
+		substate = restartPaneSubstate(inst)
+	}
+	switch tmux.Substate(substate) {
+	case tmux.SubstateIdleAtEmptyPrompt:
+		if confirmed {
+			return freshStartBoot
+		}
+		if started {
+			// The confirmation is what keeps the boot quiet (quietBootSince):
+			// without it the dropped edge's poll key would hide a later menu.
+			// Judge again next poll; past the boot timeout the edge is news.
+			if !writeTokenFile(untokenedStartDir, inst.ID, untokenedBootSuffix, untokenedStart{At: spawnedAt}) {
+				return freshStartNotYet
+			}
+			return freshStartBoot
+		}
+		return freshStartNotYet
+	case tmux.SubstateNone:
+		if expired {
+			return freshStartNews
+		}
+		return freshStartNotYet
+	}
+	return freshStartNews
+}
+
+// bootPaneRecheck bounds how often bootAttention captures the pane of a
+// quiet boot when the pass cached no substate for it (the TUI owns the
+// statuses): at most once per child per interval.
+const bootPaneRecheck = 10 * time.Second
+
+// bootAttentionPrefix starts the identity bootAttention gives one occurrence
+// of attention in a quiet boot. It is the poll key's attention part and the
+// LastOutputHash of the wake, so the notifier and the inbox tell two
+// occurrences apart and the notify record keeps the one the parent was told.
+const bootAttentionPrefix = "boot-attention:"
+
+// sameHookEventSlack is how far apart two times of one hook event can read:
+// the hook file keeps whole seconds and the history line reads the clock up
+// to restartHistoryClockLag later.
+const sameHookEventSlack = time.Second + restartHistoryClockLag
+
+// bootPaneSample is what bootAttention remembers of a child in a quiet boot.
+type bootPaneSample struct {
+	since time.Time // the boot these fields belong to
+	at    time.Time // when sub was captured (the throttled capture only)
+	sub   string
+	// clearAt is the last time the pane showed nothing that asks for an answer.
+	clearAt time.Time
+	// pane is the pane attention seen last ("pane:<substate>"), paneAt the
+	// first time it was seen in its current run.
+	pane   string
+	paneAt time.Time
+	// hookAt is the time of the blocking hook event in hand.
+	hookAt time.Time
+}
+
+// quietBootSince returns the start of the boot the daemon kept quiet for
+// inst, while no turn has run since: an untokened spawn whose boot it
+// confirmed (the .boot of the current spawn record, the count still zero), or
+// a fresh-start token (#2954) with no turn seen.
+func quietBootSince(inst *Instance) (time.Time, bool) {
+	if spawnedAt, ok := readUntokenedStart(inst.ID, untokenedSpawnSuffix); ok {
+		bootOf, confirmed := readUntokenedStart(inst.ID, untokenedBootSuffix)
+		if zero, readable := hookTurnSeqZero(inst.ID); confirmed && bootOf.Equal(spawnedAt) && zero && readable {
+			return spawnedAt, true
+		}
+		return time.Time{}, false
+	}
+	if tok, ok := readFreshStartToken(inst.ID); ok && !freshStartTurnSeen(inst, tok) {
+		return tok.At, true
+	}
+	return time.Time{}, false
+}
+
+// bootAttention gives the identity of what asks for an answer from a Claude
+// child at waiting or idle in a quiet boot (quietBootSince), "" for none. The
+// boot's status and empty signal do not change when a menu opens, so the poll
+// key carries this identity, and the wake carries it as its LastOutputHash.
+//
+// A blocking hook event of this process (captured, in the hook file or in
+// its history) is the attention until it is answered: the pane is seen clear
+// blockingHookGrace after it (the hook fires before its dialog is drawn), or
+// a later hook event that is not a SessionStart comes in. A menu or an error
+// on the pane is the attention otherwise; each run of it is one occurrence,
+// so a later menu is news even after the parent heard of an earlier one.
+func (d *TransitionDaemon) bootAttention(inst *Instance, to string, captured *HookStatus, now time.Time) string {
+	st := normalizeStatusString(to)
+	if (st != string(StatusWaiting) && st != string(StatusIdle)) || !IsClaudeCompatible(inst.Tool) {
+		return ""
+	}
+	since, ok := quietBootSince(inst)
+	if !ok {
+		delete(d.bootPanes, inst.ID)
+		return ""
+	}
+	s := d.bootPanes[inst.ID]
+	if !s.since.Equal(since) {
+		s = bootPaneSample{since: since}
+	}
+	sub, seenAt := string(turnCachedSubstate(inst)), now
+	if sub == string(tmux.SubstateNone) {
+		// A capture older than the last clear the cache showed is stale: a
+		// menu after that clear is a new occurrence, so capture again.
+		if s.at.IsZero() || now.Sub(s.at) >= bootPaneRecheck || now.Before(s.at) || s.at.Before(s.clearAt) {
+			s.at, s.sub = now, restartPaneSubstate(inst)
+		}
+		sub, seenAt = s.sub, s.at
+	}
+	pane := ""
+	if sub == string(tmux.SubstateInteractiveMenu) || paneErrorText(sub) != "" {
+		pane = "pane:" + sub
+	}
+	switch {
+	case pane == "":
+		if seenAt.After(s.clearAt) {
+			s.clearAt = seenAt
+		}
+		s.pane, s.paneAt = "", time.Time{}
+	case pane != s.pane:
+		s.pane, s.paneAt = pane, seenAt
+	}
+	if at, ok := latestBlockingHook(inst.ID, captured, since); ok && (s.hookAt.IsZero() || at.Sub(s.hookAt) > sameHookEventSlack) {
+		s.hookAt = at
+	} else if !ok {
+		s.hookAt = time.Time{}
+	}
+	if d.bootPanes == nil {
+		d.bootPanes = map[string]bootPaneSample{}
+	}
+	d.bootPanes[inst.ID] = s
+	if !s.hookAt.IsZero() && s.clearAt.Sub(s.hookAt) < blockingHookGrace {
+		return bootAttentionID(since, "hook", s.hookAt)
+	}
+	if pane != "" {
+		return bootAttentionID(since, pane, s.paneAt)
+	}
+	return ""
+}
+
+func bootAttentionID(since time.Time, kind string, at time.Time) string {
+	return fmt.Sprintf("%s%d:%s@%d", bootAttentionPrefix, since.UnixNano(), kind, at.UnixNano())
+}
+
+// splitBootAttentionID returns the boot and kind part of id and its time.
+func splitBootAttentionID(id string) (bootKind string, at time.Time, ok bool) {
+	i := strings.LastIndexByte(id, '@')
+	if !strings.HasPrefix(id, bootAttentionPrefix) || i < 0 {
+		return "", time.Time{}, false
+	}
+	n, err := strconv.ParseInt(id[i+1:], 10, 64)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	return id[:i], time.Unix(0, n), true
+}
+
+// adoptToldAttention reports whether told, the identity of the last wake
+// the notifier recorded for inst, is the occurrence current names, and makes
+// bootAttention give told for it from now on. A daemon that was down cannot
+// see a pane close and open again: a pane attention of the same boot and kind
+// is the told one. A blocking hook is the told one when its event time is
+// the same.
+func (d *TransitionDaemon) adoptToldAttention(id, current, told string) bool {
+	curKind, curAt, ok := splitBootAttentionID(current)
+	toldKind, toldAt, ok2 := splitBootAttentionID(told)
+	if !ok || !ok2 || curKind != toldKind {
+		return false
+	}
+	s := d.bootPanes[id]
+	switch {
+	case strings.HasSuffix(curKind, ":hook"):
+		if diff := curAt.Sub(toldAt); diff > sameHookEventSlack || diff < -sameHookEventSlack {
+			return false
+		}
+		s.hookAt = toldAt
+	default:
+		s.paneAt = toldAt
+	}
+	d.bootPanes[id] = s
+	return true
+}
+
+// latestBlockingHook returns the time of the last PermissionRequest or
+// blocking Notification of the process started at since, from captured, the
+// hook file or the history, unless a later hook event that is not a
+// SessionStart (async, it can land at any time) answered it.
+func latestBlockingHook(id string, captured *HookStatus, since time.Time) (time.Time, bool) {
+	tok := freshStartToken{At: since}
+	var latest, other time.Time
+	for _, hs := range []*HookStatus{captured, restartHookStatus(id)} {
+		if !hookEventSince(hs, tok) {
+			continue
+		}
+		at := hs.ReceivedAt
+		if at.IsZero() {
+			at = hs.UpdatedAt
+		}
+		switch e := strings.TrimSpace(hs.Event); {
+		case hookEventBlocksTurn(e):
+			if at.After(latest) {
+				latest = at
+			}
+		case !strings.EqualFold(e, "SessionStart") && at.After(other):
+			other = at
+		}
+	}
+	for _, ev := range restartHookHistory(id) {
+		if ev.At.Before(since) {
+			continue
+		}
+		switch e := strings.TrimSpace(ev.Event); {
+		case hookEventBlocksTurn(e):
+			if ev.At.After(latest) {
+				latest = ev.At
+			}
+		case !strings.EqualFold(e, "SessionStart") && ev.At.After(other):
+			other = ev.At
+		}
+	}
+	if latest.IsZero() || other.Sub(latest) > sameHookEventSlack {
+		return time.Time{}, false
+	}
+	return latest, true
 }
 
 // emitFreshStartBoot is emitTurn's result for a fresh child at its prompt: one
@@ -296,5 +666,54 @@ func (d *TransitionDaemon) sweepFreshStartTokens(byID map[string]*Instance, now 
 		case now.Sub(tok.At) > restartTokenOrphanAge, inst != nil && freshStartTurnSeen(inst, tok):
 			spendFreshStartToken(id, tok)
 		}
+	}
+	sweepUntokenedStarts(byID, now)
+}
+
+// sweepUntokenedStarts removes the spawn records and confirmations of sessions
+// no profile has had for restartTokenOrphanAge. Those of the sessions in byID
+// are kept fresh instead: a boot can be acknowledged days later. byID holds
+// one profile, so a record outside it is removed only when no profile's
+// registry holds its session (hookRegistryIDs). A registry that cannot be
+// read keeps every record until the next try, a day later.
+func sweepUntokenedStarts(byID map[string]*Instance, now time.Time) {
+	dir, err := runtimeDataPath(untokenedStartDir)
+	if err != nil {
+		return
+	}
+	entries, _ := os.ReadDir(dir)
+	var (
+		registered  map[string]bool
+		registryErr error
+		loaded      bool
+	)
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		id := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))
+		path, age := filepath.Join(dir, e.Name()), now.Sub(info.ModTime())
+		if byID[id] != nil {
+			if age > restartTokenOrphanAge/2 {
+				_ = os.Chtimes(path, now, now)
+			}
+			continue
+		}
+		if age <= restartTokenOrphanAge {
+			continue
+		}
+		if !loaded {
+			registered, registryErr = hookRegistryIDs()
+			loaded = true
+			if registryErr != nil {
+				sessionLog.Warn("untokened_start_sweep_registry_unreadable", slog.String("error", registryErr.Error()))
+			}
+		}
+		if registryErr != nil || registered[id] {
+			_ = os.Chtimes(path, now, now)
+			continue
+		}
+		_ = os.Remove(path)
 	}
 }
