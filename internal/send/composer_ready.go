@@ -173,7 +173,19 @@ var spinnerLine = regexp.MustCompile(`^\s*\S\s+[A-Z][\p{L}'-]*…\s*\(\d`)
 // top border Claude 2.1.296 draws with the session name in it
 // ("──────── my-session ─").
 func IsComposerBorderLine(line string) bool {
-	return IsComposerDividerLine(line) || strings.HasPrefix(strings.TrimSpace(line), strings.Repeat("─", 10))
+	return IsComposerDividerLine(line) || strings.HasPrefix(strings.TrimSpace(line), strings.Repeat("─", 10)) ||
+		isTitledTopBorder(strings.TrimSpace(line))
+}
+
+// isTitledTopBorder reports a top border whose session name leaves fewer than
+// ten leading dashes ("──── a-long-name ─"), or fills it entirely: Claude Code
+// 2.1.352 then draws the name from the left edge, cut with "…", and keeps only
+// the closing " ─" (" Fix the flaky login test and then look at the ret… ─").
+// A branched session is named "<first prompt> (Branch)", so a narrow (phone)
+// width shows this often.
+func isTitledTopBorder(trimmed string) bool {
+	return strings.HasSuffix(trimmed, " ─") &&
+		(strings.HasPrefix(trimmed, "─") || strings.HasSuffix(trimmed, "… ─"))
 }
 
 func tailLines(content string, n int) []string {
