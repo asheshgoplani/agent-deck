@@ -736,10 +736,11 @@ func handleSessionFork(profile string, args []string) {
 	out.Success(
 		fmt.Sprintf("Forked session: %s -> %s (%s)", inst.Title, forkedInst.Title, TruncateID(forkedInst.ID)),
 		map[string]interface{}{
-			"success":   true,
-			"parent_id": inst.ID,
-			"new_id":    forkedInst.ID,
-			"new_title": forkedInst.Title,
+			"success":     true,
+			"parent_id":   inst.ID,
+			"new_id":      forkedInst.ID,
+			"new_title":   forkedInst.Title,
+			"forked_from": forkedInst.ForkedFrom, // #3639
 		},
 	)
 }

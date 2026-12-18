@@ -330,6 +330,10 @@ func getMCPInfoUncached(projectPath string) *MCPInfo {
 type resolveOpts struct {
 	inst      *Instance
 	groupPath string
+	// fields, when set, is a copy of inst's fields taken under its lock:
+	// the account, title and path are read from it instead of the Instance,
+	// which a web or CLI edit rewrites under that lock (#3639).
+	fields *DisplayFields
 }
 
 // resolveClaudeConfigDir is the single source of truth for the Claude
@@ -371,14 +375,26 @@ func resolveClaudeConfigDirUnguarded(opts resolveOpts) (path, source string) {
 		// no matching [profiles.<account>.claude].config_dir block — so an
 		// unconfigured account name is a silent no-op, matching the
 		// permissive style of the other levels.
-		if userConfig != nil && opts.inst.Account != "" {
-			if accountDir := userConfig.GetProfileClaudeConfigDir(opts.inst.Account); accountDir != "" {
+		var account string
+		if opts.fields != nil {
+			account = opts.fields.Account
+		} else {
+			account = opts.inst.Account
+		}
+		if userConfig != nil && account != "" {
+			if accountDir := userConfig.GetProfileClaudeConfigDir(account); accountDir != "" {
 				return accountDir, "account"
 			}
 		}
 		// Instance chain: conductor / group beat env.
 		if userConfig != nil {
-			if name := conductorNameFromInstance(opts.inst); name != "" {
+			name := ""
+			if opts.fields != nil {
+				name = opts.inst.resolveConductorName(opts.fields.Title, opts.fields.ProjectPath)
+			} else {
+				name = conductorNameFromInstance(opts.inst)
+			}
+			if name != "" {
 				if conductorDir := userConfig.GetConductorClaudeConfigDir(name); conductorDir != "" {
 					return conductorDir, "conductor"
 				}
@@ -516,6 +532,14 @@ func conductorNameFromInstance(inst *Instance) string {
 // than env in intent).
 func GetClaudeConfigDirForInstance(inst *Instance) string {
 	path, _ := resolveClaudeConfigDir(resolveOpts{inst: inst})
+	return path
+}
+
+// GetClaudeConfigDirForFields is GetClaudeConfigDirForInstance with the
+// account, title and path taken from f, a copy of inst's fields made under
+// its lock, so a TUI draw or web snapshot never reads them live (#3639).
+func GetClaudeConfigDirForFields(inst *Instance, f DisplayFields) string {
+	path, _ := resolveClaudeConfigDir(resolveOpts{inst: inst, fields: &f})
 	return path
 }
 

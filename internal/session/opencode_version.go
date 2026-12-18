@@ -204,5 +204,11 @@ func (i *Instance) openCodeRejectsV1LaunchFlags() bool {
 // SupportsOpenCodeQueue reports whether the configured local binary supports
 // OpenCode's session-bound native queue API, using the launch version probe.
 func (i *Instance) SupportsOpenCodeQueue() bool {
-	return i != nil && i.Tool == "opencode" && i.openCodeRejectsV1LaunchFlags()
+	return i != nil && i.SupportsOpenCodeQueueFor(i.GetToolThreadSafe())
+}
+
+// SupportsOpenCodeQueueFor is SupportsOpenCodeQueue for tool, the launch tool
+// the caller read under the session's lock (a web PATCH writes it, #3639).
+func (i *Instance) SupportsOpenCodeQueueFor(tool string) bool {
+	return i != nil && tool == "opencode" && i.openCodeRejectsV1LaunchFlags()
 }

@@ -4,26 +4,26 @@ SESSIONS                                                               │ PREVI
 ────────────────────────────────────────────────────────────────────── │ ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 1·▾ alpha (8) ● 1 ◐ 2                                                  │ claude-waiting (fork)  ◐ waiting
    ├─ ○ opencode-idle opencode                                         │ 📁 /tmp/vc-<tmp>
-   ├─ ○ claude-idle claude                                             │ ⏱ <age>
-   ├─ ◐ claude-waiting claude                                          │ ◉ no viewers
-   ├─ ■ claude-stopped claude                                          │  claude   alpha
-  ▶└─ ◐ claude-waiting (fork) claude [fork/claude-...]                 │ ──────────────────────────────────────────────────────── Worktree ────────────────────────────────────────────────────────
-    ▾ backend (3) ● 1                                                  │ Branch:  fork/claude-waiting
-     ├─ ○ codex-idle codex                                             │ Repo:    /tmp/vc-<tmp>
-     ├─ ● claude-running claude                                        │ Path:    /tmp/vc-<tmp>
-     └─ ✕ claude-error claude                                          │ Status:  clean
-2·▾ beta (4) ◐ 1                                                       │ Setup:   b re-run setup script
-   ├─ ○ gemini-idle gemini                                             │ Finish:  W merge + cleanup
-   ├─ ○ pi-idle pi                                                     │ ───────────────────────────────────────────────────────── Claude ─────────────────────────────────────────────────────────
-   ├─ ◐ claude-i18n claude                                             │ Status:  ● Connected
-   └─ ○ shell-live shell                                               │ Session: <uuid>
-  ▾ remotes/lab (0) · offline                                          │ Model:   tool default
+   ├─ ○ claude-idle claude                                             │ ⑂ fork of claude-waiting
+   ├─ ◐ claude-waiting claude ⑂                                        │ ⏱ <age>
+   ├─ ■ claude-stopped claude                                          │ ◉ no viewers
+  ▶└─ ◐ claude-waiting (fork) claude [fork/claude-...] ⑂               │  claude   alpha
+    ▾ backend (3) ● 1                                                  │ ──────────────────────────────────────────────────────── Worktree ────────────────────────────────────────────────────────
+     ├─ ○ codex-idle codex                                             │ Branch:  fork/claude-waiting
+     ├─ ● claude-running claude                                        │ Repo:    /tmp/vc-<tmp>
+     └─ ✕ claude-error claude                                          │ Path:    /tmp/vc-<tmp>
+2·▾ beta (4) ◐ 1                                                       │ Status:  clean
+   ├─ ○ gemini-idle gemini                                             │ Setup:   b re-run setup script
+   ├─ ○ pi-idle pi                                                     │ Finish:  W merge + cleanup
+   ├─ ◐ claude-i18n claude                                             │ ───────────────────────────────────────────────────────── Claude ─────────────────────────────────────────────────────────
+   └─ ○ shell-live shell                                               │ Status:  ● Connected
+  ▾ remotes/lab (0) · offline                                          │ Session: <uuid>
+                                                                       │ Model:   tool default
                                                                        │ Fork:    f quick fork, F fork with options
                                                                        │
                                                                        │ ───────────────────────────────────────────────────────── Output ─────────────────────────────────────────────────────────
                                                                        │ Claude Code synthetic fixture
                                                                        │ ❯
-                                                                       │
                                                                        │
                                                                        │
                                                                        │

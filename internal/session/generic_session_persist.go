@@ -140,7 +140,15 @@ func (i *Instance) persistGenericSessionIDIfChanged(sessionID string) {
 	if i == nil || sessionID == "" {
 		return
 	}
-	scope := i.currentGenericSessionScope()
+	i.persistGenericSessionIDIfChangedIn(sessionID, i.currentGenericSessionScope())
+}
+
+// persistGenericSessionIDIfChangedIn is persistGenericSessionIDIfChanged with
+// the current scope given (genericSessionScopeFor).
+func (i *Instance) persistGenericSessionIDIfChangedIn(sessionID string, scope genericSessionScope) {
+	if i == nil || sessionID == "" {
+		return
+	}
 	if i.GenericSessionID == sessionID && i.recordedGenericSessionScope() == scope {
 		return
 	}
@@ -161,7 +169,7 @@ func (i *Instance) persistGenericSessionIDIfChanged(sessionID string) {
 	if err != nil {
 		sessionLog.Warn("generic_session_bind_persist_failed",
 			slog.String("instance_id", logging.SanitizeValue(i.ID)),
-			slog.String("tool", logging.SanitizeValue(i.Tool)),
+			slog.String("tool", logging.SanitizeValue(scope.Tool)),
 			slog.String("session_id_fingerprint", fingerprintSessionID(sessionID)),
 			slog.String("error", logging.SanitizeValue(err.Error())))
 	}

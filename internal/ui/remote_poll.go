@@ -33,6 +33,8 @@ func (h *Home) seedRemotePolls(remotes map[string]session.RemoteConfig) {
 			delete(h.remoteFocusPrimed, name)
 			delete(h.remoteFocusFresh, name)
 			delete(h.remoteSyncCounts, name)
+			delete(h.remoteListComplete, name)
+			h.forgetRemoteOriginEvidenceLocked(name)
 		}
 		state := states[name]
 		if !state.Matches(rc) {
@@ -58,6 +60,18 @@ func (h *Home) seedRemotePolls(remotes map[string]session.RemoteConfig) {
 	for name := range h.remotePolls {
 		if _, exists := remotes[name]; !exists {
 			delete(h.remotePolls, name)
+		}
+	}
+	for _, evidence := range []map[string]map[string]bool{h.remoteOriginGone, h.remoteOriginLookups, h.remoteOriginSighted} {
+		for name := range evidence {
+			if _, exists := remotes[name]; !exists {
+				h.forgetRemoteOriginEvidenceLocked(name)
+			}
+		}
+	}
+	for name := range h.remoteOriginNext {
+		if _, exists := remotes[name]; !exists {
+			h.forgetRemoteOriginEvidenceLocked(name)
 		}
 	}
 	for name := range h.remotePollBackoffs {

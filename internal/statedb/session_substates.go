@@ -115,6 +115,9 @@ type SessionStatusRow struct {
 	Status          string
 	ArchivedAt      time.Time // zero when not archived
 	SupersededBy    string
+	// ForkedFrom is the tool_data forked_from (#3639): the id of the session
+	// this one was forked from, "" when it is not a fork.
+	ForkedFrom string
 	// StatusChangedAt is zero when no status change was ever stamped.
 	StatusChangedAt time.Time
 	// SubstateObserved is false when no status pass has recorded a substate.
@@ -149,6 +152,7 @@ func (s *StateDB) ReadSessionStatusFeed() ([]SessionStatusRow, error) {
 	}
 	query := `SELECT i.id, i.title, i.tool, i.group_path, i.parent_session_id, i.status, i.archived_at,
 		CASE WHEN json_valid(i.tool_data) THEN json_extract(i.tool_data, '$.cross_harness_superseded_by') ELSE NULL END,
+		CASE WHEN json_valid(i.tool_data) THEN json_extract(i.tool_data, '$.forked_from') ELSE NULL END,
 		` + changeCols + `, ` + subCols + `
 		FROM instances i` + changeJoin + subJoin + ` ORDER BY i.sort_order, i.id`
 	rows, err := s.db.Query(query)
@@ -160,10 +164,10 @@ func (s *StateDB) ReadSessionStatusFeed() ([]SessionStatusRow, error) {
 	for rows.Next() {
 		var r SessionStatusRow
 		var archivedUnix int64
-		var superseded, substate, detail sql.NullString
+		var superseded, forkedFrom, substate, detail sql.NullString
 		var statusChanged, subChanged, subObserved sql.NullInt64
 		if err := rows.Scan(&r.ID, &r.Title, &r.Tool, &r.Group, &r.ParentSessionID, &r.Status, &archivedUnix,
-			&superseded, &statusChanged, &substate, &detail, &subChanged, &subObserved); err != nil {
+			&superseded, &forkedFrom, &statusChanged, &substate, &detail, &subChanged, &subObserved); err != nil {
 			return nil, fmt.Errorf("statedb: read status feed: %w", err)
 		}
 		if archivedUnix > 0 {
@@ -171,6 +175,9 @@ func (s *StateDB) ReadSessionStatusFeed() ([]SessionStatusRow, error) {
 		}
 		if superseded.Valid {
 			r.SupersededBy = superseded.String
+		}
+		if forkedFrom.Valid {
+			r.ForkedFrom = forkedFrom.String
 		}
 		if statusChanged.Valid {
 			r.StatusChangedAt = time.UnixMilli(statusChanged.Int64).UTC()

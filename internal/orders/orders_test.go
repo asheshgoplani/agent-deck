@@ -394,3 +394,20 @@ func TestTick_LogWriteFailureIsReported(t *testing.T) {
 		t.Fatalf("a failed orders.log write must be reported, outcomes: %+v", out)
 	}
 }
+
+func TestEdit_EmptyNameRejectedWithoutTouchingPreambleOrPanicking(t *testing.T) {
+	if got, err := SetStatus(sampleOrders, "", StatusPaused); err == nil {
+		t.Fatalf("SetStatus with empty name succeeded and mutated preamble:\n%s", got)
+	}
+	if got, err := Remove(sampleOrders, ""); err == nil {
+		t.Fatalf("Remove with empty name succeeded and dropped preamble:\n%s", got)
+	}
+	// When the file has no preamble, secs[0].lines is empty; SetStatus must
+	// return an error rather than panicking on kept[:-1].
+	if got, err := SetStatus(ciOrder, "", StatusPaused); err == nil {
+		t.Fatalf("SetStatus with empty name on headerless file succeeded:\n%s", got)
+	}
+	if got, err := Remove(ciOrder, ""); err == nil {
+		t.Fatalf("Remove with empty name on headerless file succeeded:\n%s", got)
+	}
+}

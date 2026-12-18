@@ -359,3 +359,149 @@ func TestBudget(t *testing.T) {
 		t.Fatal("deadline")
 	}
 }
+
+func TestClaudeLocateUnderAncestorMatchingSkipName(t *testing.T) {
+	// Ancestor directory above root matches skip dir name ("workflows").
+	root := filepath.Join(t.TempDir(), "workflows", "claude")
+	proj := filepath.Join(root, "projects", "-Users-x-proj")
+	skippedToolResults := filepath.Join(proj, "s1", "tool-results")
+	skippedWorkflows := filepath.Join(root, "projects", "workflows")
+	for _, d := range []string{proj, skippedToolResults, skippedWorkflows} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	valid := filepath.Join(proj, "s1.jsonl")
+	skip1 := filepath.Join(skippedToolResults, "big.jsonl")
+	skip2 := filepath.Join(skippedWorkflows, "wf.jsonl")
+	for _, f := range []string{valid, skip1, skip2} {
+		if err := os.WriteFile(f, []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	roots := []Root{{Dir: root}}
+	c := Claude{}
+	var found []SourceRef
+	if err := c.Discover(context.Background(), roots, func(ref SourceRef) error {
+		found = append(found, ref)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || found[0].NativeID != "s1" {
+		t.Fatalf("Discover = %+v, want [s1]", found)
+	}
+
+	ref, ok := c.Locate(valid, roots)
+	if !ok || ref.NativeID != "s1" {
+		t.Fatalf("Locate(%s) = (%+v, %v), want NativeID=s1 ok=true", valid, ref, ok)
+	}
+	if _, ok := c.Locate(skip1, roots); ok {
+		t.Fatalf("Locate(%s) unexpectedly matched skipped tool-results file", skip1)
+	}
+	if _, ok := c.Locate(skip2, roots); ok {
+		t.Fatalf("Locate(%s) unexpectedly matched skipped workflows file", skip2)
+	}
+}
+
+func TestClaudeLocateReusesResolvedBase(t *testing.T) {
+	tmp := t.TempDir()
+	target := filepath.Join(tmp, "target")
+	projDir := filepath.Join(target, "-Users-x-proj")
+	skippedDir := filepath.Join(projDir, "workflows")
+	for _, d := range []string{projDir, skippedDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	valid := filepath.Join(projDir, "s1.jsonl")
+	wfFile := filepath.Join(skippedDir, "wf.jsonl")
+	for _, f := range []string{valid, wfFile} {
+		if err := os.WriteFile(f, []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root := filepath.Join(tmp, "claude")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectsLink := filepath.Join(root, "projects")
+	if err := os.Symlink(target, projectsLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// layout.locate must reuse the resolved base returned by locateUnder rather
+	// than calling fsEvalSymlinks on root/projects a second time (2 total calls:
+	// once for the candidate path, once for root/projects).
+	c := Claude{}
+	before := fsCounts.eval.Load()
+	ref, ok := c.Locate(valid, []Root{{Dir: root}})
+	if !ok || ref.NativeID != "s1" {
+		t.Fatalf("Locate(%s) = (%+v, %v), want NativeID=s1 ok=true", valid, ref, ok)
+	}
+	if calls := fsCounts.eval.Load() - before; calls != 2 {
+		t.Fatalf("expected 2 EvalSymlinks calls (path + single base resolution), got %d", calls)
+	}
+
+	before = fsCounts.eval.Load()
+	if _, ok := c.Locate(wfFile, []Root{{Dir: root}}); ok {
+		t.Fatalf("Locate(%s) unexpectedly matched skipped file under symlinked projects", wfFile)
+	}
+	if calls := fsCounts.eval.Load() - before; calls != 2 {
+		t.Fatalf("expected 2 EvalSymlinks calls on skipped file, got %d", calls)
+	}
+}
+
+func TestClaudeSkipDirsCaseInsensitiveConsistency(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "claude")
+	proj := filepath.Join(root, "projects", "-Users-x-proj")
+	upperWorkflows := filepath.Join(proj, "Workflows")
+	mixedToolResults := filepath.Join(proj, "Tool-Results")
+	lowerWorkflows := filepath.Join(root, "projects", "workflows")
+	for _, d := range []string{proj, upperWorkflows, mixedToolResults, lowerWorkflows} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	valid := filepath.Join(proj, "s1.jsonl")
+	skipUpper := filepath.Join(upperWorkflows, "wf.jsonl")
+	skipMixed := filepath.Join(mixedToolResults, "big.jsonl")
+	skipLower := filepath.Join(lowerWorkflows, "wf2.jsonl")
+	for _, f := range []string{valid, skipUpper, skipMixed, skipLower} {
+		if err := os.WriteFile(f, []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	roots := []Root{{Dir: root}}
+	c := Claude{}
+
+	var found []SourceRef
+	if err := c.Discover(context.Background(), roots, func(ref SourceRef) error {
+		found = append(found, ref)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || found[0].NativeID != "s1" {
+		t.Fatalf("Discover = %+v, want [s1]", found)
+	}
+
+	if ref, ok := c.Locate(valid, roots); !ok || ref.NativeID != "s1" {
+		t.Fatalf("Locate(%s) = (%+v, %v), want NativeID=s1 ok=true", valid, ref, ok)
+	}
+	for _, skipped := range []string{skipUpper, skipMixed, skipLower} {
+		if _, ok := c.Locate(skipped, roots); ok {
+			t.Fatalf("Locate(%s) unexpectedly matched skipped directory", skipped)
+		}
+	}
+
+	// Simulate a case-insensitive volume where the caller passes "Workflows" for
+	// an on-disk "workflows" directory and EvalSymlinks preserves caller casing.
+	altCase := filepath.Join(root, "projects", "Workflows", "wf2.jsonl")
+	if _, ok := c.Locate(altCase, roots); ok {
+		t.Fatalf("Locate(%s) unexpectedly matched differently-cased skip dir", altCase)
+	}
+}

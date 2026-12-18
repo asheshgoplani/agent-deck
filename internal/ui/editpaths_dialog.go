@@ -47,13 +47,14 @@ func NewEditPathsDialog() *EditPathsDialog {
 func (d *EditPathsDialog) Show(inst *session.Instance, pathSuggestions []string) {
 	d.visible = true
 	d.sessionID = inst.ID
-	d.sessionTitle = inst.Title
+	d.sessionTitle = inst.GetTitleThreadSafe() // a web rename writes it under the lock (#3639)
 	d.validationErr = ""
 
 	// Resolve symlinks back to original paths for display.
 	// MultiRepoTempDir contains symlinks; resolve them for the user.
 	var realPaths []string
-	for _, p := range inst.AllProjectPaths() {
+	// The first path under the session's lock: a web edit writes it (#3639).
+	for _, p := range append([]string{inst.GetProjectPathThreadSafe()}, inst.AdditionalPaths...) {
 		if target, err := filepath.EvalSymlinks(p); err == nil {
 			realPaths = append(realPaths, target)
 		} else {
