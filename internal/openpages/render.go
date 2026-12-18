@@ -482,7 +482,17 @@ var (
 // therefore checked against the tree a browser builds (hidesLoader): a page
 // whose tree would hold a loader the rewrite never saw as a tag is shown as
 // its source text instead, never live.
+//
+// NUL bytes are removed first. x/net/html reads a NUL before the body as
+// text that starts the body, while Chromium ignores it and stays in the
+// head: the trees differ (an element the browser keeps in the head is, in
+// Go's tree, in a body a later <frameset> throws away), and the check above
+// would read the wrong one. A browser never shows a NUL (it drops it, or
+// shows U+FFFD in its place), so pages read the same without them.
 func (in *inliner) inlineHTML(from string, src []byte) []byte {
+	if bytes.IndexByte(src, 0) >= 0 {
+		src = bytes.ReplaceAll(src, []byte{0}, nil)
+	}
 	doc := in.rewriteHTML(from, src)
 	if hidesLoader(doc) {
 		in.skipped++
@@ -613,19 +623,58 @@ func hidesLoader(doc []byte) bool {
 			seen[sig(t.Data, t.Attr)]++
 		}
 	}
+	// x/net/html stops building the tree at a <template> opened while an
+	// SVG/MathML element is open (in <desc>, <mi>, <foreignObject>, …): from
+	// there it drops every start tag and text that is not foreign content,
+	// where a browser keeps reading. The tree would then miss whatever
+	// follows, so the parse must reach a marker put at the very end, as
+	// text: the document's own hash, which the document cannot contain.
+	// Before it, "]]>" ends a CDATA section, "-->" a comment and "<p>" leaves
+	// SVG/MathML, so in a parser that did not stop the marker is a text node
+	// wherever the document ends, and in one that stopped it is never added
+	// (text outside foreign content is dropped). A document that ends inside
+	// a tag swallows the marker and falls back to source. A frameset page
+	// drops all text after its frameset; it cannot have stopped before it
+	// (the stopped parser drops <frameset>), so its frameset stands for the
+	// marker.
+	sum := sha256.Sum256(doc)
+	end := fmt.Sprintf("openpages-end-%x", sum)
+	marked := append(append(bytes.Clone(doc), "]]>--><p>"...), end...)
 	// Scripting on (the page) and off: a sandboxed srcdoc frame (the page
 	// sets "sandbox" itself) runs with scripting off, where a browser reads
 	// <noscript> content as markup, not raw text.
 	for _, scripting := range []bool{true, false} {
-		root, err := xhtml.ParseWithOptions(bytes.NewReader(doc), xhtml.ParseOptionEnableScripting(scripting))
+		root, err := xhtml.ParseWithOptions(bytes.NewReader(marked), xhtml.ParseOptionEnableScripting(scripting))
 		if err != nil {
 			return true
 		}
-		if treeHides(root, maps.Clone(seen), sig) {
+		if !treeHolds(root, end) || treeHides(root, maps.Clone(seen), sig) {
 			return true
 		}
 	}
 	return false
+}
+
+// treeHolds reports whether a text node of the tree holds s, or the tree
+// has an HTML frameset (see hidesLoader).
+func treeHolds(root *xhtml.Node, s string) bool {
+	found := false
+	var walk func(*xhtml.Node)
+	walk = func(n *xhtml.Node) {
+		if found {
+			return
+		}
+		if n.Type == xhtml.ElementNode && n.Namespace == "" && n.Data == "frameset" ||
+			n.Type == xhtml.TextNode && strings.Contains(n.Data, s) {
+			found = true
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	return found
 }
 
 // treeHides reports whether the tree holds an HTML loader element not in
