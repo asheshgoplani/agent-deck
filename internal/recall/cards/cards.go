@@ -42,10 +42,10 @@ const PreviewChars = 200
 // then clip, so every secret the scrubber knows is seen whole. Text that
 // cannot be recovered (a card with no first prompt in the store, a stored
 // preview that no longer matches it, every import) goes through
-// clippedPreview, which drops a trailing fragment that may be the start of
+// syncPreview, which drops a trailing fragment that may be the start of
 // a cut secret.
 
-// fragmentMin is the shortest trailing run clippedPreview drops: a shorter
+// fragmentMin is the shortest trailing run syncPreview drops: a shorter
 // piece is below every length gate of the scrubber (the shortest, a
 // Bearer/Basic value, is 6) and too short to identify a secret.
 const fragmentMin = 6
@@ -59,16 +59,16 @@ const redactedMarker = "[redacted]"
 // is built from full: scrub, then clip, and only when the clip cut inside
 // a token-like run, drop that run. A complete prompt of up to PreviewChars
 // bytes is therefore exported exactly as scrubbed. Otherwise it falls back
-// to clippedPreview(stored).
+// to syncPreview(stored).
 //
 // The msg body is itself clipped to recall.TextClipBytes, so when the
 // scrub shrinks a body that may have been clipped below the limit, its end
-// is a cut too and gets clippedPreview's trailing-fragment drop.
+// is a cut too and gets syncPreview's trailing-fragment drop.
 func exportPreview(full, stored string) string {
 	bodyClipped := len(full) > recall.TextClipBytes-utf8.UTFMax
 	full = strings.TrimSpace(full)
 	if full == "" || recall.ClipBytes(full, PreviewChars) != stored {
-		return clippedPreview(stored)
+		return syncPreview(stored)
 	}
 	scrubbed := trace.Scrub(full)
 	out := recall.ClipBytes(scrubbed, PreviewChars)
@@ -90,15 +90,15 @@ func exportPreview(full, stored string) string {
 	return out
 }
 
-// clippedPreview is the sync preview of text whose full form is unknown: a
-// stored preview with no matching first prompt, or an imported one (an
-// older sender exported the raw clip). Text shorter than PreviewChars less
-// one UTF-8 rune cannot be a clip and is only scrubbed. Longer text may
+// syncPreview is the sync preview of text whose full form is unknown: an
+// imported preview (an older sender exported the raw clip) or a stored
+// preview with no matching first prompt. Text shorter than PreviewChars
+// less one UTF-8 rune cannot be a clip and is only scrubbed. Longer text may
 // end in the start of a cut secret, so after the scrub and the clip its
 // trailing fragment run is dropped when that run is fragmentMin bytes or
 // longer. The run is measured per secret alphabet (fragmentRun), so a path
 // or a dotted name keeps everything before its last word-like piece.
-func clippedPreview(text string) string {
+func syncPreview(text string) string {
 	out := recall.ClipBytes(trace.Scrub(text), PreviewChars)
 	if len(text) > PreviewChars-utf8.UTFMax {
 		if n := fragmentRun(out); n >= fragmentMin {
@@ -510,7 +510,7 @@ func Import(r io.Reader, st *store.Store, alias string, now time.Time) (ImportRe
 			}
 			if _, err := tx.Exec(`INSERT INTO card(sess_id, title, hints, tags, summary, preview) VALUES (?, ?, ?, ?, ?, ?)
 				ON CONFLICT(sess_id) DO UPDATE SET title=excluded.title, hints=excluded.hints, tags=excluded.tags, summary=excluded.summary, preview=excluded.preview`,
-				id, c.Title, c.Hints, c.Tags, c.Summary, clippedPreview(c.Preview)); err != nil {
+				id, c.Title, c.Hints, c.Tags, c.Summary, syncPreview(c.Preview)); err != nil {
 				return res, err
 			}
 			res.Cards++
