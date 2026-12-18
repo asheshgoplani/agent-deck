@@ -113,15 +113,18 @@ func TestMetaRefreshNeverReachesThePage(t *testing.T) {
 }
 
 // A page whose meta a browser would read but the rewrite could not see is
-// shown as its source, never live.
+// never live: it is either shown as its source, or the meta is removed with
+// the foreign content that hid it (#3672 strips loaders inside SVG/MathML).
 func TestHiddenMetaRefreshFallsBackToSource(t *testing.T) {
 	src := `<!doctype html><p>hi</p><svg><title/><meta http-equiv=refresh content="0;url=` + metaHit + `"></svg>`
 	doc, r := renderBody(t, "p.html", src)
 	if live := liveNavMetas(t, doc); len(live) > 0 {
 		t.Fatalf("live meta %q:\n%s", live, doc)
 	}
-	if !strings.Contains(doc, "&lt;meta http-equiv=refresh") || r.Skipped == 0 {
-		t.Errorf("hidden meta refresh: want the escaped source and Skipped>0, got skipped=%d:\n%s", r.Skipped, doc)
+	asSource := strings.Contains(doc, "&lt;meta http-equiv=refresh") && r.Skipped > 0
+	removed := !strings.Contains(strings.ToLower(doc), "refresh") && !strings.Contains(doc, metaHit)
+	if !asSource && !removed {
+		t.Errorf("hidden meta refresh: want the escaped source (Skipped>0) or the meta removed, got skipped=%d:\n%s", r.Skipped, doc)
 	}
 }
 
