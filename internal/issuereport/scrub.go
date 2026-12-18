@@ -219,7 +219,14 @@ var commonIdentityWords = map[string]bool{
 	"gitlab": true, "origin": true, "upstream": true, "default": true, "docker": true,
 	"router": true, "laptop": true, "desktop": true, "mini": true, "macbook": true,
 	"remote": true, "agent": true, "deck": true, "session": true, "config": true,
-	"agent-deck": true, "agentdeck": true, "backup": true, "office": true,
+	"agent-deck": true, "agentdeck": true,
+}
+
+// commonAliasWords are ordinary prose words kept readable when they appear
+// only as an ssh Host alias pointing at a different HostName. Real hostnames,
+// users and agent-deck remotes are still governed by commonIdentityWords alone.
+var commonAliasWords = map[string]bool{
+	"backup": true, "office": true,
 }
 
 // distinctiveName reports whether a configured name is safe to replace as
@@ -324,14 +331,12 @@ func sshConfigNames(path string) (c configuredNames) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		sep := strings.IndexAny(line, " \t=")
-		if sep < 0 {
-			continue
-		}
-		key := strings.ToLower(strings.TrimSpace(line[:sep]))
-		val := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line[sep+1:]), "="))
-		if val == "" {
-			continue
+		var key, val string
+		if sep := strings.IndexAny(line, " \t="); sep < 0 {
+			key = strings.ToLower(line)
+		} else {
+			key = strings.ToLower(strings.TrimSpace(line[:sep]))
+			val = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line[sep+1:]), "="))
 		}
 		switch key {
 		case "host":
@@ -345,7 +350,7 @@ func sshConfigNames(path string) (c configuredNames) {
 		case "match":
 			cur = nil
 		case "hostname":
-			if !strings.ContainsAny(val, "*?%") {
+			if val != "" && !strings.ContainsAny(val, "*?%") {
 				hn := strings.Trim(val, `"`)
 				c.hosts = append(c.hosts, hn)
 				if cur != nil && cur.hostName == "" {
@@ -430,7 +435,7 @@ func loadIdentityLocked() {
 	}
 	for _, h := range aliases {
 		identitySlotHosts[strings.ToLower(h)] = true
-		if distinctiveName(h) {
+		if distinctiveName(h) && !commonAliasWords[strings.ToLower(h)] {
 			bare = append(bare, h)
 		}
 	}

@@ -102,6 +102,80 @@ func TestScrub_SSHConfigTabSeparated(t *testing.T) {
 	}
 }
 
+func TestScrub_CommonAliasWordsStillRedactedAsRealIdentities(t *testing.T) {
+	cases := []struct {
+		name      string
+		remotes   string
+		sshConfig string
+		probe     string
+		wantWord  string
+		wantScrub string
+	}{
+		{
+			name:      "host backup without HostName",
+			sshConfig: "Host backup\n\tPort 2222\n",
+			probe:     "backup timed out",
+			wantWord:  "backup",
+			wantScrub: "<host> timed out",
+		},
+		{
+			name:      "HostName office",
+			sshConfig: "Host jump\n\tHostName office\n",
+			probe:     "office refused connection",
+			wantWord:  "office",
+			wantScrub: "<host> refused connection",
+		},
+		{
+			name:      "tab-separated HostName backup",
+			sshConfig: "Host\tjumpbox\n\tHostName\tbackup\n",
+			probe:     "jumpbox routed to backup",
+			wantWord:  "backup",
+			wantScrub: "<host> routed to <host>",
+		},
+		{
+			name:      "User backup",
+			sshConfig: "Host\tjumpbox\n\tUser\tbackup\n",
+			probe:     "logged in as backup",
+			wantWord:  "backup",
+			wantScrub: "logged in as <user>",
+		},
+		{
+			name:      "agent-deck remote named office",
+			remotes:   "[remotes.office]\nhost = \"ops@10.0.0.9\"\n",
+			probe:     "office sync stalled",
+			wantWord:  "office",
+			wantScrub: "<host> sync stalled",
+		},
+		{
+			name:      "empty Host resets previous block",
+			sshConfig: "Host backup\nHost=\nHostName nas.example.net\n",
+			probe:     "backup stayed real",
+			wantWord:  "backup",
+			wantScrub: "<host> stayed real",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withConfiguredIdentity(t, tc.remotes, tc.sshConfig)
+			if got := Scrub(tc.probe, testHome); got != tc.wantScrub {
+				t.Errorf("Scrub(%q)\n got: %q\nwant: %q", tc.probe, got, tc.wantScrub)
+			}
+			is := Build(Report{
+				Kind:         KindBug,
+				Title:        tc.probe,
+				WhatHappened: "details: " + tc.probe,
+			}, Diagnostics{})
+			if strings.Contains(is.Title, tc.wantWord) {
+				t.Errorf("Build().Title leaked %q: %q", tc.wantWord, is.Title)
+			}
+			if strings.Contains(is.Body, tc.wantWord) {
+				t.Errorf("Build().Body leaked %q: %q", tc.wantWord, is.Body)
+			}
+		})
+	}
+}
+
 // MAJOR-1: host names in places only a host goes are scrubbed even when
 // the name is not configured anywhere (the Mac app does not know deckbox).
 func TestScrub_HostSlots(t *testing.T) {
