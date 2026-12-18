@@ -60,7 +60,7 @@ func (a *GitHubAdapter) Setup(_ context.Context, config AdapterConfig) error {
 		bind = "127.0.0.1"
 	}
 
-	a.addr = bind + ":" + port
+	a.addr = joinBindAddr(bind, port)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /github", a.handleWebhook)

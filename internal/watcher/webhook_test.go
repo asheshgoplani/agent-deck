@@ -595,3 +595,26 @@ func TestWebhook_Listen_ContextCancel(t *testing.T) {
 		t.Fatal("Listen did not return within 5s after cancel")
 	}
 }
+
+func TestWebhook_Setup_IPv6Bind(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings map[string]string
+		want     string
+	}{
+		{name: "unbracketed loopback", settings: map[string]string{"bind": "::1", "port": "18460"}, want: "[::1]:18460"},
+		{name: "bracketed loopback", settings: map[string]string{"bind": "[::1]", "port": "18460"}, want: "[::1]:18460"},
+		{name: "unbracketed wildcard", settings: map[string]string{"bind": "::", "port": "18460", "secret": "0123456789abcdef0123456789abcdef"}, want: "[::]:18460"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := &WebhookAdapter{}
+			if err := a.Setup(context.Background(), AdapterConfig{Type: "webhook", Name: "test", Settings: tt.settings}); err != nil {
+				t.Fatalf("Setup: %v", err)
+			}
+			if a.addr != tt.want {
+				t.Fatalf("a.addr = %q, want %q", a.addr, tt.want)
+			}
+		})
+	}
+}

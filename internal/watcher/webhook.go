@@ -126,7 +126,7 @@ func (a *WebhookAdapter) Setup(_ context.Context, config AdapterConfig) error {
 				config.Name, toml))
 	}
 
-	a.addr = bind + ":" + port
+	a.addr = joinBindAddr(bind, port)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /webhook", a.handlePost)
@@ -382,6 +382,14 @@ func isLoopbackHost(host string) bool {
 		host = h
 	}
 	return host != "" && isLoopbackBind(host)
+}
+
+// joinBindAddr combines a bind host (bare or bracketed IPv6, IPv4, or hostname)
+// and port into a host:port address suitable for net.Listen.
+func joinBindAddr(bind, port string) string {
+	host := strings.TrimSpace(bind)
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	return net.JoinHostPort(host, port)
 }
 
 // webhookTomlPath names the watcher.toml a watcher's settings live in, for
