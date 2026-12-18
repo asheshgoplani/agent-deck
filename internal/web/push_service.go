@@ -443,7 +443,10 @@ func newPushService(cfg Config, menuData MenuDataLoader) (pushServiceAPI, error)
 	if err != nil {
 		return nil, err
 	}
-	setPushExtraDenyPrefixes(cfg.PushDenyPrefixes)
+	// [web] push_deny_prefixes: opt-in extra ranges, such as a NAT64
+	// network-specific prefix. `agent-deck web` warns about bad entries.
+	denyPrefixes, _ := ParsePushDenyPrefixes(session.GetWebPushDenyPrefixes())
+	setPushExtraDenyPrefixes(denyPrefixes)
 
 	return &pushService{
 		enabled:      true,
