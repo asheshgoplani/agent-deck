@@ -261,6 +261,18 @@ only fire while the tab is unfocused. The switch is hidden when the server runs
 without `--push` or the browser has no Push API. Push needs a secure context:
 `http://127.0.0.1` or `localhost`, or HTTPS (for example Tailscale Serve).
 
+The server sends each notification to the endpoint the browser subscribed
+with, so it refuses endpoints it should never reach: anything but `https`,
+credentials in the URL, `localhost` names, and loopback, private, link-local,
+CGNAT and IANA special-purpose addresses, including addresses that wrap an
+IPv4 address (NAT64 `64:ff9b::/96`, 6to4, Teredo, ISATAP). It checks when the
+browser subscribes, when it loads saved subscriptions, and again at every
+connect, so a name that resolves to a private address is refused too. Any port
+is allowed, because self-hosted push servers (ntfy, UnifiedPush) often run on
+one other than 443. If the host sits behind a NAT64 gateway with its own
+prefix, add that prefix to `[web] push_deny_prefixes` in `config.toml`: no
+built-in list can know it.
+
 On a touch-only device (a phone, or a tablet without a mouse) the session
 terminal is a cropped view of the shared tmux window: it does not resize the
 window for desktop viewers of the same session. This needs tmux 3.2 or newer
