@@ -47,6 +47,13 @@ func TestGetEnvironment_HostOwnedKeyCachedLonger(t *testing.T) {
 	}
 
 	read("CLAUDE_SESSION_ID", "abc")
+	// A Session past its first envYoungWindow (a long-lived one).
+	s.envCacheMu.Lock()
+	s.envCacheSince = time.Now().Add(-time.Hour)
+	e0 := s.envCache["CLAUDE_SESSION_ID"]
+	e0.young = false
+	s.envCache["CLAUDE_SESSION_ID"] = e0
+	s.envCacheMu.Unlock()
 	// Ten idle status passes, 30 s apart: still the first read.
 	for i := 0; i < 10; i++ {
 		age("CLAUDE_SESSION_ID", envCacheTTL+time.Second)
@@ -78,5 +85,43 @@ func TestGetEnvironment_HostOwnedKeyCachedLonger(t *testing.T) {
 	read("AGENTDECK_TEST_OTHER", "x")
 	if got := countShimForks(t, forkLog); got != 6 {
 		t.Fatalf("other variable past 30 s: %d forks, want 6", got)
+	}
+}
+
+// TestGetEnvironment_FreshSessionKeepsShortTTL is the #3657 review race.
+// Another process's SetField commits the db first and writes the pane env
+// after. A reload in that gap builds a new Session whose first read sees the
+// old id; with the 5 min host-owned TTL it would be trusted for minutes. A
+// value read in a Session's first envYoungWindow keeps the 30 s TTL.
+func TestGetEnvironment_FreshSessionKeepsShortTTL(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	realTmux, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Skip("tmux not available")
+	}
+	name := fmt.Sprintf("agentdeck_envyoung_%d", time.Now().UnixNano())
+	if out, err := exec.Command(realTmux, "new-session", "-d", "-s", name, "sleep", "60").CombinedOutput(); err != nil {
+		t.Fatalf("new-session: %v: %s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command(realTmux, "kill-session", "-t", name).Run() })
+	setEnv := func(v string) {
+		if out, err := exec.Command(realTmux, "set-environment", "-t", name, "CLAUDE_SESSION_ID", v).CombinedOutput(); err != nil {
+			t.Fatalf("set-environment: %v: %s", err, out)
+		}
+	}
+	setEnv("old")
+
+	s := &Session{Name: name} // as built by a storage reload: empty cache
+	if got, _ := s.GetEnvironment("CLAUDE_SESSION_ID"); got != "old" {
+		t.Fatalf("first read = %q, want old", got)
+	}
+	setEnv("new") // the other process finishes its pane write
+	s.envCacheMu.Lock()
+	e := s.envCache["CLAUDE_SESSION_ID"]
+	e.time = time.Now().Add(-envCacheTTL - time.Second)
+	s.envCache["CLAUDE_SESSION_ID"] = e
+	s.envCacheMu.Unlock()
+	if got, _ := s.GetEnvironment("CLAUDE_SESSION_ID"); got != "new" {
+		t.Fatalf("read 31 s after a first read made right after a reload = %q, want new: the stale id was trusted for the 5 min host-owned TTL", got)
 	}
 }

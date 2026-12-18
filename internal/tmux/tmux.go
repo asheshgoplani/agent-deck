@@ -787,6 +787,8 @@ type Session struct {
 	// Environment variable cache (reduces tmux show-environment subprocess spawns)
 	envCache   map[string]envCacheEntry
 	envCacheMu sync.RWMutex
+	// envCacheSince is when the first entry was stored (see envCacheEntry.young).
+	envCacheSince time.Time
 
 	// injectStatusLine controls whether ConfigureStatusBar actually modifies tmux.
 	// When false, the status bar configuration is skipped entirely.
@@ -837,6 +839,9 @@ const (
 	// clients (one show-environment per Claude session every 30 s).
 	hostOwnedEnvCacheTTL = 5 * time.Minute
 	startupStateWindow   = 2 * time.Minute
+	// envYoungWindow bounds how long after its first env read a Session's
+	// entries stay on the short TTL (#3657 review: cross-process SetField gap).
+	envYoungWindow = 30 * time.Second
 )
 
 // hostOwnedEnvKeys are the session variables that only agent-deck itself
@@ -854,6 +859,15 @@ func envCacheTTLFor(key string, found bool) time.Duration {
 	default:
 		return envCacheTTL
 	}
+}
+
+// envEntryTTL is envCacheTTLFor, except a young entry never gets the long
+// host-owned TTL.
+func envEntryTTL(key string, e envCacheEntry) time.Duration {
+	if e.young && e.found {
+		return envCacheTTL
+	}
+	return envCacheTTLFor(key, e.found)
 }
 
 // invalidateCache clears the CapturePane cache.

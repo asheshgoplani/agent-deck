@@ -22,6 +22,12 @@ type envCacheEntry struct {
 	// larger half of a sustained 150-350% CPU subprocess storm.
 	found bool
 	time  time.Time
+	// young marks an entry stored in the first envYoungWindow after this
+	// Session first cached anything (a fresh Session after a storage reload).
+	// A value read that soon can predate another process's SetField, which
+	// commits the db first and writes the pane env after, so it keeps the
+	// short TTL instead of the 5 min host-owned one.
+	young bool
 }
 
 // ReconnectSession creates a Session object for an existing tmux session
@@ -426,7 +432,7 @@ func (s *Session) GetEnvironment(key string) (string, error) {
 	s.envCacheMu.RLock()
 	if s.envCache != nil {
 		if entry, ok := s.envCache[key]; ok {
-			if time.Since(entry.time) < envCacheTTLFor(key, entry.found) {
+			if time.Since(entry.time) < envEntryTTL(key, entry) {
 				s.envCacheMu.RUnlock()
 				if !entry.found {
 					return "", fmt.Errorf("variable not found: %s", key)
@@ -462,6 +468,10 @@ func (s *Session) storeEnvCacheEntry(key string, entry envCacheEntry) {
 	if s.envCache == nil {
 		s.envCache = make(map[string]envCacheEntry)
 	}
+	if s.envCacheSince.IsZero() {
+		s.envCacheSince = entry.time
+	}
+	entry.young = entry.time.Sub(s.envCacheSince) < envYoungWindow
 	s.envCache[key] = entry
 	s.envCacheMu.Unlock()
 }
@@ -471,5 +481,6 @@ func (s *Session) storeEnvCacheEntry(key string, entry envCacheEntry) {
 func (s *Session) InvalidateEnvCache() {
 	s.envCacheMu.Lock()
 	s.envCache = nil
+	s.envCacheSince = time.Time{}
 	s.envCacheMu.Unlock()
 }
