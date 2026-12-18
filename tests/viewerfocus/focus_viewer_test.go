@@ -1,4 +1,4 @@
-package main
+package viewerfocus
 
 import (
 	"context"
@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+
+	"github.com/asheshgoplani/agent-deck/internal/testutil"
+	"github.com/asheshgoplani/agent-deck/tests/eval/harness"
 )
 
 // #3653: `session focus --attach X` ran switch-client on EVERY client of the
@@ -35,12 +38,13 @@ type focusE2ESession struct {
 
 func newFocusE2E(t *testing.T) *focusE2E {
 	t.Helper()
+	testutil.SkipShort(t, "runs the real agent-deck binary end to end")
 	for _, tool := range []string{"tmux", "python3"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("requires %s", tool)
 		}
 	}
-	e := &focusE2E{t: t, bin: channelsCLIBinary(t), home: t.TempDir()}
+	e := &focusE2E{t: t, bin: harness.NewSandbox(t).BinPath, home: t.TempDir()}
 	e.socket = fmt.Sprintf("focus3653-%d", time.Now().UnixNano())
 	e.write(filepath.Join(e.home, ".config", "agent-deck", "config.toml"), "[tmux]\nsocket_name = '"+e.socket+"'\n")
 	e.write(filepath.Join(e.home, ".zshrc"), "# focus viewer test\n")
