@@ -77,16 +77,18 @@ func agyStaleFrameRow(line string) bool {
 		strings.Contains(line, "? for shortcuts")
 }
 
-// agyProvenEcho finds the last echoed prompt in rows whose text is exactly
-// the prompt agent-deck submitted (rec), and returns the index of the echo's
-// first and last rows. The comparison ignores whitespace, so it holds however
-// agy wraps or indents the echo. ok is false when no echo matches: then where
-// the prompt ends is unknown.
+// agyProvenEcho requires a unique match in the captured transcript. A
+// later typed prompt can repeat the entire submission as its first paragraph.
+// Its remaining paragraphs are indistinguishable from a reply. Neither a
+// second match nor an incomplete search proves which echo we submitted.
 func agyProvenEcho(rows []string, rec tmux.SubmittedPrompt) (first, last int, ok bool) {
 	tried := 0
-	for p := len(rows) - 1; p >= 0 && tried < agyEchoCandidates; p-- {
+	for p := len(rows) - 1; p >= 0; p-- {
 		if !strings.Contains(rows[p], ">") || !agyPromptEcho.MatchString(rows[p]) {
 			continue
+		}
+		if tried == agyEchoCandidates {
+			return 0, 0, false
 		}
 		tried++
 		text := strings.TrimLeft(rows[p], " \t\u00a0")
@@ -94,7 +96,10 @@ func agyProvenEcho(rows []string, rec tmux.SubmittedPrompt) (first, last int, ok
 		for j := p; ; {
 			if len(acc) == rec.Len {
 				if rec.Matches(acc) {
-					return p, j, true
+					if ok {
+						return 0, 0, false
+					}
+					first, last, ok = p, j, true
 				}
 				break
 			}
@@ -108,7 +113,7 @@ func agyProvenEcho(rows []string, rec tmux.SubmittedPrompt) (first, last int, ok
 			acc += tmux.StripAllSpace(rows[j])
 		}
 	}
-	return 0, 0, false
+	return first, last, ok
 }
 
 // agyFallbackEcho is the echoed prompt when no submitted-prompt record
@@ -146,6 +151,16 @@ func parseAntigravityReply(content string, rec *tmux.SubmittedPrompt) (reply str
 	if rec != nil {
 		if _, end, proven := agyProvenEcho(rows, *rec); proven {
 			last = end
+			// A later paragraph may be a typed follow-up. For display
+			// only, keep a blockquote introduced by a colon as part of
+			// the answer. Completion never relies on this heuristic.
+			reply := rows[end+1:]
+			if start, _, later := agyFallbackEcho(reply); later {
+				before := trimBlankEdges(reply[:start])
+				if len(before) == 0 || !strings.HasSuffix(strings.TrimSpace(before[len(before)-1]), ":") {
+					last = -1
+				}
+			}
 		}
 	}
 	if last < 0 {

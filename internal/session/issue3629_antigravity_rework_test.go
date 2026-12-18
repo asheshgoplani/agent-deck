@@ -171,6 +171,12 @@ func TestIssue3629AgyWrappedSentinel(t *testing.T) {
 func TestIssue3629AgyOutputKeepsQuotedRows(t *testing.T) {
 	cases := []struct{ name, pane, prompt, want string }{
 		{
+			"recorded question followed by a typed question",
+			agyTwoTurnsPane,
+			"First question",
+			"The newest answer,\non two lines.",
+		},
+		{
 			"diff line, prompt submitted",
 			"  > show the diff\n\n  Here is the diff:\n  < old line\n  > new line\n\n  That is all.\n\n" + agyComposer,
 			"show the diff",
@@ -272,6 +278,15 @@ func TestIssue3629OnlyAgyRecordsSubmits(t *testing.T) {
 func TestIssue3629AgyStaleRecordUnrecordedPromptNoRecord(t *testing.T) {
 	const p1 = "Do task one."
 	cases := []struct{ name, pane string }{
+		{
+			"typed prompt repeats the recorded first paragraph",
+			"  > Do task one.\n\n  started, need input\n\n  > Do task one.\n\n  ===AGENTDECK_DONE=== status=ok summary=typed by operator\n\n" + agyComposer,
+		},
+		{
+			"earlier match outside the candidate budget",
+			"  > Do task one.\n\n" + strings.Repeat("  > another turn\n\n", agyEchoCandidates) +
+				"  > Do task one.\n\n  ===AGENTDECK_DONE=== status=ok summary=typed by operator\n\n" + agyComposer,
+		},
 		{
 			"typed multi-paragraph prompt",
 			"  > Do task one.\n\n  started, need input\n\n  > Now finish. End with:\n\n  ===AGENTDECK_DONE=== status=ok summary=typed by operator\n\n" + agyComposer,
