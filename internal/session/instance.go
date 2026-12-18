@@ -754,6 +754,9 @@ type Instance struct {
 	// return to that profile instead of whichever database is process-global.
 	restartDB atomic.Pointer[statedb.StateDB]
 
+	// Only set during a same-account Claude refresh.
+	switchResume atomic.Pointer[claudeSwitchResume]
+
 	// One-shot prompt path claimed by cleanup at the end of this spawn.
 	spawnPromptPath atomic.Pointer[string]
 
@@ -1810,6 +1813,9 @@ func (i *Instance) start(fresh bool) (startErr error) {
 				slog.String("path", i.ProjectPath),
 				slog.String("reason", "fresh_session"))
 			command = i.buildClaudeLaunchCommand(i.Command, "", fresh)
+		}
+		if plan := i.switchResume.Load(); plan != nil && !plan.built.Load() {
+			return fmt.Errorf("refusing to launch a different conversation during account refresh")
 		}
 	case i.Tool == "gemini":
 		command = i.buildGeminiCommand(i.Command)

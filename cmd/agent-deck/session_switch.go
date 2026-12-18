@@ -60,11 +60,6 @@ func handleSessionSwitch(profile string, args []string) {
 		out.Error(errMsg, errCode)
 		exitCLI(1)
 	}
-	// #2897: a native switch stops the pane this process runs in when it
-	// targets the calling session; hand it to a detached child.
-	if handOffIfSelfTarget(out, profile, "switch", args, inst) {
-		return
-	}
 	cfg, cfgErr := session.LoadUserConfig()
 	if cfgErr != nil {
 		out.Error(fmt.Sprintf("load config: %v", cfgErr), ErrCodeInvalidOperation)
@@ -73,6 +68,17 @@ func handleSessionSwitch(profile string, args []string) {
 	target := session.SwitchPreviewTarget{Harness: strings.TrimSpace(*toHarness), Account: strings.TrimSpace(*toAccount)}
 	sourceSnapshot := switchSourceSnapshot(inst, instances)
 	preview := session.PreviewSwitchWithMaxBytesAndSnapshot(cfg, inst, target, *maxBytes, &sourceSnapshot)
+	// #2897: preserve the detached handoff for switches that can stop
+	// the caller. A named same-account Claude refresh shares switch-account's
+	// preflight, so predictable refusals are reported here.
+	handOff := true
+	if callerRunsInsideTarget(inst) && preview.TargetAccount != "" && preview.TargetAccount == inst.Account &&
+		session.IsClaudeCompatible(inst.Tool) && session.IsClaudeCompatible(preview.TargetHarness) {
+		handOff = preview.Refusal == nil && !*noStart && session.SameAccountSwitchRestarts(cfg, inst, preview.TargetAccount)
+	}
+	if handOff && handOffIfSelfTarget(out, profile, "switch", args, inst) {
+		return
+	}
 	var result *session.HarnessSwitchResult
 	var crossResult *session.CrossHarnessSwitchResult
 	var oldPIDs []int

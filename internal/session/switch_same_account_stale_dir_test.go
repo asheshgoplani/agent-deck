@@ -16,15 +16,32 @@ import (
 // no-op just because the account NAME matches: it has to restart the session
 // (same conversation, new scratch generation from the configured dir).
 func TestSwitchSameAccount_StaleLiveConfigDir(t *testing.T) {
+	const sid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	const turn = `{"type":"user","sessionId":"` + sid + `","message":{"role":"user","content":"hello"}}` + "\n"
 	cases := []struct {
 		name        string
 		running     bool
 		seededFrom  string // "old", "account" or "" (no scratch generation)
 		noStart     bool
+		store       string
+		explicitID  string
+		diskOnly    bool
+		changedID   bool
+		finalFlush  bool
+		lostAtStart bool
+		wantError   bool
 		wantRestart bool
 		wantText    string
 	}{
-		{name: "scratch seeded from old dir restarts", running: true, seededFrom: "old", wantRestart: true, wantText: "restarted onto"},
+		{name: "scratch seeded from old dir restarts", store: "shared", running: true, seededFrom: "old", wantRestart: true, wantText: "restarted onto"},
+		{name: "identical separate stores resume", running: true, seededFrom: "old", store: "copy", wantRestart: true, wantText: "restarted onto"},
+		{name: "source only", running: true, seededFrom: "old", wantError: true},
+		{name: "stale target", running: true, seededFrom: "old", store: "stale", wantError: true},
+		{name: "disk scan is not ownership", running: true, seededFrom: "old", store: "copy", diskOnly: true, wantError: true},
+		{name: "command selects another id", running: true, seededFrom: "old", store: "copy", explicitID: "11111111-2222-3333-4444-555555555555", wantError: true},
+		{name: "source advances on stop", running: true, seededFrom: "old", store: "copy", finalFlush: true, wantError: true},
+		{name: "launch changes identity", running: true, seededFrom: "old", store: "copy", changedID: true, wantError: true},
+		{name: "launch falls back to fresh with same id", running: true, seededFrom: "old", store: "copy", lostAtStart: true, wantError: true},
 		{name: "scratch seeded from account dir stays a no-op", running: true, seededFrom: "account", wantText: "no-op"},
 		{name: "no scratch and no live evidence stays a no-op", running: true, seededFrom: "", wantText: "no-op"},
 		{name: "stopped session stays a no-op", running: false, seededFrom: "old", wantText: "no-op"},
@@ -48,6 +65,22 @@ config_dir = "~/acct-work"
 				require.NoError(t, os.MkdirAll(d, 0o700))
 			}
 
+			key := ConvertToClaudeDirName(project)
+			write := func(dir, body string) {
+				t.Helper()
+				path := filepath.Join(dir, "projects", key, sid+".jsonl")
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+				require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+			}
+			write(oldDir, turn+turn)
+			switch tc.store {
+			case "shared":
+				require.NoError(t, os.Symlink(filepath.Join(oldDir, "projects"), filepath.Join(accountDir, "projects")))
+			case "copy":
+				write(accountDir, turn+turn)
+			case "stale":
+				write(accountDir, turn)
+			}
 			scratch := ""
 			if tc.seededFrom != "" {
 				scratch = filepath.Join(home, "scratch", "generation-1")
@@ -56,20 +89,70 @@ config_dir = "~/acct-work"
 				if tc.seededFrom == "account" {
 					source = accountDir
 				}
+				require.NoError(t, os.Symlink(filepath.Join(source, "projects"), filepath.Join(scratch, "projects")))
 				require.NoError(t, os.WriteFile(filepath.Join(scratch, ".agentdeck-scratch-source"), []byte(source+"\n"), 0o600))
+			}
+
+			for _, dir := range []string{oldDir, accountDir, scratch} {
+				if dir != "" {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"cleanupPeriodDays":36500}`), 0o600))
+				}
 			}
 
 			origRunning, origStart, origStop := nativeSwitchRunning, nativeSwitchStart, nativeSwitchStop
 			t.Cleanup(func() { nativeSwitchRunning, nativeSwitchStart, nativeSwitchStop = origRunning, origStart, origStop })
 			nativeSwitchRunning = func(*Instance) bool { return tc.running }
 			stops, starts := 0, 0
-			nativeSwitchStop = func(*Instance) error { stops++; return nil }
-			nativeSwitchStart = func(*Instance) error { starts++; return nil }
+			nativeSwitchStop = func(*Instance) error {
+				stops++
+				if tc.finalFlush {
+					write(oldDir, turn+turn+turn)
+				}
+				return nil
+			}
+			var command string
+			nativeSwitchStart = func(i *Instance) error {
+				starts++
+				if tc.lostAtStart {
+					write(accountDir, "")
+				}
+				i.prepareWorkerScratchConfigDirForSpawn()
+				i.ensureClaudeSessionIDFromDisk()
+				command = i.buildClaudeResumeCommand()
+				if tc.changedID {
+					i.ClaudeSessionID = "11111111-2222-3333-4444-555555555555"
+				}
+				return nil
+			}
 
-			const sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 			inst := &Instance{ID: "same-acct-" + strings.ReplaceAll(tc.name, " ", "-"), Title: "worker", ProjectPath: project, GroupPath: "test", Tool: "claude", Command: "claude", Account: "work", ClaudeSessionID: sid, Status: StatusWaiting, CreatedAt: time.Now(), WorkerScratchConfigDir: scratch}
 
+			if tc.store == "shared" {
+				inst.Channels = []string{"plugin:telegram@claude-plugins-official"}
+			}
+			if tc.explicitID != "" {
+				inst.Command = "claude --session-id " + tc.explicitID
+			}
+			if tc.diskOnly {
+				inst.markClaudeSessionIDFromDiskScan(sid)
+			}
 			result, err := ExecuteHarnessSwitch(cfg, inst, HarnessSwitchOptions{Target: SwitchPreviewTarget{Harness: "claude", Account: "work"}, NoStart: tc.noStart})
+			if tc.wantError {
+				require.Errorf(t, err, "stops=%d starts=%d fresh=%t", stops, starts, strings.Contains(command, "--session-id "))
+				require.Nil(t, result)
+				if tc.lostAtStart || tc.changedID {
+					require.Equal(t, 1, starts)
+				} else {
+					require.Zero(t, starts)
+					if tc.finalFlush {
+						require.Equal(t, 1, stops)
+					} else {
+						require.Zero(t, stops)
+					}
+					require.Equal(t, sid, inst.ClaudeSessionID)
+				}
+				return
+			}
 			require.NoError(t, err)
 			require.NotNil(t, result)
 			require.True(t, result.Committed)
@@ -81,6 +164,14 @@ config_dir = "~/acct-work"
 				require.Equal(t, 1, stops, "the stale session must be stopped once")
 				require.Equal(t, 1, starts, "the stale session must be started once (resume onto a new generation)")
 				require.True(t, result.Restarted)
+				require.Contains(t, command, "--resume "+sid)
+				require.NotContains(t, command, "--session-id ")
+				require.Equal(t, inst.ClaudeSessionID, result.nativeTarget.ClaudeID)
+				if tc.store == "shared" {
+					require.NotEmpty(t, inst.WorkerScratchConfigDir)
+					require.NotEqual(t, scratch, inst.WorkerScratchConfigDir)
+					require.Contains(t, command, "CLAUDE_CONFIG_DIR="+inst.WorkerScratchConfigDir)
+				}
 			} else {
 				require.Zero(t, stops)
 				require.Zero(t, starts)

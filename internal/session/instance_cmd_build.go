@@ -1941,6 +1941,12 @@ func (i *Instance) buildClaudeResumeCommand() string {
 					"agent-deck: resuming the copy of this conversation in the session folder; a Claude worktree may hold another copy: "+where))
 			}
 		}
+		// A fresh --session-id command can carry the same UUID. Only this
+		// exact --resume branch confirms continuity for an account refresh.
+		if plan := i.switchResume.Load(); plan != nil {
+			dir := i.applyWorkerScratchOverride(GetClaudeConfigDirForInstance(i))
+			plan.built.Store(i.ClaudeSessionID == plan.id && !i.configDirLeftToCommand && claudeProjectsRoot(dir) == plan.targetRoot)
+		}
 		return fmt.Sprintf("%s%s%sexec %s --resume %s%s",
 			envPrefix, bashExportPrefix, resumeNotice, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 	}
