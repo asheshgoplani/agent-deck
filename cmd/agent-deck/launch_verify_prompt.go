@@ -21,6 +21,11 @@ import (
 // message's real line count before it is safe to call this a success.
 type promptConsumeOutcome int
 
+// launchNoWaitInputWait bounds how long `launch -m --no-wait` waits for the
+// input gate to see the new agent's composer before it types the prompt.
+// It returns as soon as the composer shows; the gate refuses after it.
+const launchNoWaitInputWait = 30 * time.Second
+
 const (
 	// promptNotConsumed: the composer still shows unsent/foreign content, or
 	// never rendered at all. Caller may retry.
@@ -69,6 +74,20 @@ func launchPromptSendOptions(target sendRetryTarget, tool string) sendRetryOptio
 		composerEmptyBeforeSend:     probe.ComposerEmpty,
 		composerBody:                probe.FullBody,
 	}
+}
+
+// sendLaunchPromptNoWait types the `launch -m --no-wait` prompt. Every key
+// goes through the input gate (send.Gated): one pinned pane, judged
+// immediately before each batch. No readiness wait ran, so it first waits,
+// up to inputWait, for the gate to see the agent's composer: a blank or
+// booting pane, or a startup dialog, gets no keys (PR #3619). It returns the
+// gated target and the options, which the verify pass reuses.
+func sendLaunchPromptNoWait(target sendRetryTarget, tool, message string, inputWait time.Duration) (sendRetryTarget, sendRetryOptions, error) {
+	gated := session.GatedPane(target, tool)
+	gated.AwaitInput(inputWait, 200*time.Millisecond)
+	opts := launchPromptSendOptions(gated, tool)
+	_, err := sendWithRetryTarget(gated, message, skipClaudeDeliveryVerify(tool), opts)
+	return gated, opts, err
 }
 
 // verifyPromptConsumedAfterLaunchAttributed checks that the launch prompt was
@@ -120,7 +139,8 @@ func verifyPromptConsumedAfterLaunchAttributed(
 		// The composer holds our own collapsed paste marker: the body already
 		// arrived and only the Enter was lost. A bare Enter is the whole
 		// recovery — retyping the message would append a second copy of the
-		// prompt behind the marker and submit both.
+		// prompt behind the marker and submit both. The Enter goes through
+		// the input gate like every other key (target is a send.Gated pane).
 		_ = target.SendEnter()
 	} else {
 		// Typing replaces a prompt suggestion; with one shown, Enter follows

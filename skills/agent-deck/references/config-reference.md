@@ -1402,11 +1402,13 @@ Tunes `agent-deck session send` (comms redesign PR5).
 ```toml
 [send]
 tag_sends = true   # prefix agent-originated sends with [agent-deck from:<id>]
+echo_wait_ms = 2000   # how long a send to a shell waits for its text to echo before Enter
 ```
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `tag_sends` | bool | `true` | Claude-to-Claude `session send` messages (`AGENTDECK_INSTANCE_ID` set) start with `[agent-deck from:<sender-id>]`, so the receiver's reply is classified as a send and, when the sender is not its parent, committed to the sender's inbox as an urgent `reply` record that wakes it (also when the receiver has no parent). Pi-to-Pi and Pi-to-Claude messages include the same source ID; the receiver reads the sender's `tool` from `session show <sender-id> --json` and replies explicitly with `session send <sender-id> "answer"`, because attribution does not guarantee automatic Pi reply delivery. `false` disables tagging globally; `--no-tag` disables it per send. Claude `launch` initial messages retain the existing kickoff tag when the caller is the child's linked parent and its turns are reported (#3131). Human shells, unsupported sender/target pairs, drafts, bare slash commands, Pi `!`/`!!` commands, heartbeats, self-sends and already-enveloped messages remain unchanged. |
+| `echo_wait_ms` | int | `2000` | An automated send to a shell session (and to a Claude that drew a bare `❯` prompt) presses Enter only once the prompt row shows exactly the typed text. While the row still shows only the start of it (a slow echo over ssh or on a loaded host), the send reads the pane again for up to this many milliseconds; if the echo never completes, the text is left typed and the send reports `typed_not_submitted` instead of pressing a blind Enter. `0` or unset means 2000; values above 30000 are capped at 30000. |
 
 ## [costs] token sync
 

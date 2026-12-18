@@ -487,6 +487,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `selfheal.opt_out_sessions` | `[]string` | lists session ids/titles that opt OUT of self-heal. |
 | `selfheal.per_session_per_window` | `int` | overrides the per-session recovery cap (default 2 / 6h; auth_401 is always 1). 0 uses the default. Starting dial; tuned from observe data. |
 | `send` | `SendSettings` | tunes `agent-deck session send` ([send] section). See SendSettings. |
+| `send.echo_wait_ms` | `int` | bounds, in milliseconds, how long an automated send to a shell session waits for the typed text to finish echoing on the prompt row before it withholds the Enter and reports the text typed but not submitted. Values &lt;= 0 mean the default, 2000; values above 30000 are capped at 30000. |
 | `send.tag_sends` | `*bool` | prefixes Claude-to-Claude, Pi-to-Pi and Pi-to-Claude sends with one "[agent-deck from:&lt;sender-id>]" line. Claude reply routing is automatic; Pi attribution requires an explicit reply. Default true (nil). |
 | `send_transport` | `string` | selects how `agent-deck session send` delivers to a Claude-compatible target. "tmux" (default) pins the historical keystroke path; "auto" opts in to Claude Code's messaging socket when one is available, falling back to tmux keystrokes otherwise. Discussion #2089. |
 | `sessions` | `SessionsSettings` | holds settings for how agent-deck looks after running sessions. |

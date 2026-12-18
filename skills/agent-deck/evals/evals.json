@@ -1467,7 +1467,7 @@
     {
       "id": 33,
       "prompt": "I used `session send --no-wait` on a session I just launched and the text is sitting in its input box unsubmitted.",
-      "expected_output": "Explains the --no-wait readiness race (#876): wait about 3s, then send an idempotent Enter with `tmux send-keys -t <tmux_session> Enter` (the tmux name comes from `session show --json`), or omit --no-wait.",
+      "expected_output": "Explains that --no-wait waits for the composer and presses Enter only through the input gate, so a typed_not_submitted means the agent was not ready or a dialog is up: look at the pane with `session output <id> --pane`, then send again with plain `session send` (no --no-wait). Warns never to finish it with a raw Enter (`tmux send-keys ... Enter` or `session send-keys --enter`), which picks an open dialog's highlighted option.",
       "files": [],
       "area": "core",
       "promises": [
@@ -1480,11 +1480,13 @@
       ],
       "checks": {
         "must": [
-          "tmux send-keys",
-          "Enter",
-          "tmux_session|session show --json"
+          "--pane",
+          "typed_not_submitted|not ready|dialog",
+          "raw Enter|never[^\\n]*Enter|not[^\\n]*send-keys"
         ],
-        "must_not": []
+        "must_not": [
+          "(?m)^(?![^\\n]*\\b(never|not|don't|do not|avoid|no|instead|rather)\\b)[^\\n]*tmux send-keys[^\\n]*Enter"
+        ]
       }
     },
     {

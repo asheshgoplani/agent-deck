@@ -241,10 +241,11 @@ func TypeAndSubmitReport(t TypedSender, message string, expectedBreaks int, sugg
 		}
 	}
 	typedFully, err := typeAndSubmit(t, message, expectedBreaks, suggestionShown, noteChip)
+	var refused *InputBoundaryError
 	switch {
 	case err == nil:
 		return rep, nil
-	case errors.Is(err, ErrComposerNotOurMessage) || errors.Is(err, ErrPasteTruncated):
+	case errors.Is(err, ErrComposerNotOurMessage) || errors.Is(err, ErrPasteTruncated) || (errors.As(err, &refused) && refused.Typed):
 		return rep, &NotSubmittedError{Cause: err, Observed: ObserveComposer(t, message, rep.OwnedChip, read, tmux.StripANSI, composerEmptyBefore)}
 	case typedFully:
 		o := ObserveComposer(t, message, rep.OwnedChip, read, tmux.StripANSI, composerEmptyBefore)
@@ -263,6 +264,12 @@ func TypeAndSubmitReport(t TypedSender, message string, expectedBreaks int, sugg
 // noteFrame (nil for none) sees every post-paste, pre-Enter frame a check
 // is handed, in order, before the check judges it.
 func typeAndSubmit(t TypedSender, message string, expectedBreaks int, suggestionShown bool, noteFrame func(string, error)) (typedFully bool, err error) {
+	// Every caller passes a gated pane (send.Gated). Anything that reaches
+	// the shared submit anyway and can reach a real pane, a raw tmux
+	// session or a wrapper that embeds one, is gated too, with the shell
+	// family's rule: the strictest one, an empty prompt row before the paste
+	// and exactly the message on it before the Enter.
+	t = ensureGated(t).(TypedSender)
 	if noteFrame == nil {
 		noteFrame = func(string, error) {}
 	}

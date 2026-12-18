@@ -218,10 +218,13 @@ func TestExecuteSend_HoldsWhileOperatorDraftPresent(t *testing.T) {
 	mock := &mockSendRetryTarget{
 		statuses: []string{"active", "active"},
 		panes: []string{
-			claudeComposer("instruct deploy ag"), // guard: busy
-			claudeComposer("instruct deploy ag"), // guard: still busy
-			claudeComposer(""),                   // guard: operator cleared it
-			"",                                   // verification loop
+			claudeComposer("instruct deploy ag"),    // guard: busy
+			claudeComposer("instruct deploy ag"),    // guard: still busy
+			claudeComposer(""),                      // guard: operator cleared it
+			claudeComposer(""),                      // input gate: before the paste
+			claudeComposer("[EVENT] child waiting"), // typed-text check
+			claudeComposer("[EVENT] child waiting"), // input gate: before the Enter
+			"",                                      // verification loop
 		},
 	}
 	tun := testGuardTuning(sendRetryOptions{maxRetries: 5, checkDelay: 0, verifyDelivery: true})
@@ -311,7 +314,8 @@ func TestExecuteSend_NonClaudeToolSkipsGuard(t *testing.T) {
 	// in for the remaining unguarded tools.
 	mock := &mockSendRetryTarget{
 		statuses: []string{"waiting"},
-		panes:    []string{claudeComposer("looks like a draft")},
+		// The input gate still reads gemini's ready input box before it types.
+		panes: []string{readyFrames["gemini"](""), readyFrames["gemini"]("run tests")},
 	}
 	tun := testGuardTuning(sendRetryOptions{maxRetries: 2, checkDelay: 0})
 	res, err := executeSend(mock, "gemini", "run tests", false, tun)
@@ -331,7 +335,9 @@ func TestExecuteSend_HappyPathUnchanged(t *testing.T) {
 	// chunked restore, submitted.
 	mock := &mockSendRetryTarget{
 		statuses: []string{"active", "active"},
-		panes:    []string{claudeComposer(""), ""},
+		// guard, input gate before the paste, typed-text check, input gate
+		// before the Enter, verification.
+		panes: []string{claudeComposer(""), claudeComposer(""), claudeComposer("status update please"), claudeComposer("status update please"), ""},
 	}
 	tun := testGuardTuning(sendRetryOptions{maxRetries: 5, checkDelay: 0, verifyDelivery: true})
 	res, err := executeSend(mock, "claude", "status update please", false, tun)
