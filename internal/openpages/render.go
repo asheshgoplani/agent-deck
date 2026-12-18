@@ -383,7 +383,10 @@ func (in *inliner) inlineHTML(from string, src []byte) []byte {
 var rawTextTags = map[string]bool{"script": true, "style": true, "noscript": true, "iframe": true, "noembed": true,
 	"noframes": true, "xmp": true, "textarea": true, "title": true, "plaintext": true}
 
-var reLoader = regexp.MustCompile(`(?i)<(\s*(?:link|iframe|frame|object|embed)(?:[\s/>]|$))`)
+var (
+	reLoader     = regexp.MustCompile(`(?i)<(\s*(?:link|iframe|frame|object|embed)(?:[\s/>]|$))`)
+	reStyleClose = regexp.MustCompile(`(?i)<(/style)`)
+)
 
 // escapeLoaders makes every tag that loads inside raw text plain text however
 // a parser reads it: \x3c in a script (a JS string keeps its value), \3c in a
@@ -427,7 +430,9 @@ func (in *inliner) rewriteTag(from string, t xhtml.Token) (string, bool) {
 		if i >= 0 && kind == "stylesheet" {
 			if real, uri, ok := in.asset(from, href); ok && strings.HasPrefix(uri, "data:text/css;") {
 				raw, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(uri, "data:text/css;base64,"))
-				return "<style>" + in.inlineCSS(real, string(raw), 0) + "</style>", true
+				css := in.inlineCSS(real, string(raw), 0)
+				css = reStyleClose.ReplaceAllString(css, `\3c $1`)
+				return "<style>" + escapeLoaders("style", css) + "</style>", true
 			}
 		}
 		if i >= 0 && kind == "icon" {
