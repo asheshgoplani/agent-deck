@@ -94,15 +94,15 @@ func RenderLinked(roots []string, p Page, links map[string]string) (Rendered, er
 	}
 	switch kind {
 	case KindHTML:
-		r.HTML = withHead(in.inlineHTML(real, src))
 		if t := htmlTitle(src); t != "" {
 			r.Title = t
 		}
+		r.HTML = in.page(r.Title, in.inlineHTML(real, src), src)
 	case KindMarkdown:
 		if t := markdownTitle(src); t != "" {
 			r.Title = t
 		}
-		r.HTML = withHead(in.inlineHTML(real, RenderMarkdown(src, r.Title)))
+		r.HTML = in.page(r.Title, in.inlineHTML(real, RenderMarkdown(src, r.Title)), src)
 	case KindImage:
 		t := assetType(real)
 		if t == "" || !contentMatches(t, src) {
@@ -110,7 +110,7 @@ func RenderLinked(roots []string, p Page, links map[string]string) (Rendered, er
 		}
 		r.HTML = []byte(wrapBody(r.Title, `<img alt="`+html.EscapeString(p.Name)+`" src="data:`+t+`;base64,`+base64.StdEncoding.EncodeToString(src)+`" style="max-width:100%;height:auto">`))
 	default:
-		r.HTML = []byte(wrapBody(r.Title, `<pre style="white-space:pre-wrap;font:14px/1.5 ui-monospace,Menlo,monospace;padding:12px">`+html.EscapeString(string(src))+`</pre>`))
+		r.HTML = []byte(wrapBody(r.Title, sourceView(src)))
 	}
 	r.Inlined, r.Skipped = in.inlined, in.skipped
 	return r, nil
@@ -161,6 +161,21 @@ func withHead(doc []byte) []byte {
 	out = append(out, doc[:at]...)
 	out = append(out, head...)
 	return append(out, doc[at:]...)
+}
+
+// page is the rewritten document doc with the page policy on top, or, when a
+// browser would still find a navigating meta in it (the tokenizer and the
+// browser read the markup differently), the page source as plain text.
+func (in *inliner) page(title string, doc, src []byte) []byte {
+	if hasNavigatingMeta(doc) {
+		in.skipped++
+		return []byte(wrapBody(title, sourceView(src)))
+	}
+	return withHead(doc)
+}
+
+func sourceView(src []byte) string {
+	return `<pre style="white-space:pre-wrap;font:14px/1.5 ui-monospace,Menlo,monospace;padding:12px">` + html.EscapeString(string(src)) + `</pre>`
 }
 
 func wrapBody(title, body string) string {
@@ -703,7 +718,7 @@ func treeHides(root *xhtml.Node, seen map[string]int, sig func(string, []xhtml.A
 }
 
 var (
-	reLoader     = regexp.MustCompile(`(?i)<(\s*(?:link|iframe|frame|object|embed)(?:[\s/>]|$))`)
+	reLoader     = regexp.MustCompile(`(?i)<(\s*(?:link|iframe|frame|object|embed|meta)(?:[\s/>]|$))`)
 	reStyleClose = regexp.MustCompile(`(?i)<(/style)`)
 )
 
@@ -761,6 +776,16 @@ func (in *inliner) rewriteTag(from string, t xhtml.Token) (string, bool) {
 			}
 		}
 		return "", true
+	case "meta":
+		// <meta http-equiv=refresh> navigates with no script and no CSP
+		// check (CSP has no navigation directive); Link, set-cookie and
+		// unknown ones are no better. Only the harmless ones are kept.
+		for _, a := range t.Attr {
+			if a.Key == "http-equiv" && !safeHTTPEquiv(a.Val) {
+				return "", true
+			}
+		}
+		return "", false
 	case "a", "area":
 		href, i := attr(t, "href")
 		if i < 0 {
@@ -831,6 +856,78 @@ func (in *inliner) rewriteTag(from string, t xhtml.Token) (string, bool) {
 		return "", false
 	}
 	return t.String(), true
+}
+
+// safeHTTPEquiv reports whether a <meta http-equiv> value is one a page may
+// keep: it only sets the encoding, the style set or the language, or adds a
+// restriction. Anything else (refresh, Link, set-cookie, unknown) is dropped,
+// whatever its case or surrounding whitespace.
+func safeHTTPEquiv(v string) bool {
+	switch strings.ToLower(strings.Trim(v, " \t\n\f\r")) {
+	case "content-type", "content-security-policy", "x-dns-prefetch-control", "default-style", "content-language", "x-ua-compatible":
+		return true
+	}
+	return false
+}
+
+// hasNavigatingMeta parses doc as a browser does, with scripting on (the page)
+// and off (a sandboxed srcdoc frame, or a reader with scripting off), and
+// reports whether it holds a meta with an http-equiv outside safeHTTPEquiv,
+// in the document or in any iframe srcdoc, however deep. It catches what the
+// tokenizer-based rewrite cannot see: markup a browser reads where the
+// tokenizer reads raw text (<svg><title/>, a </noscript> inside an
+// attribute). A parse error, or srcdoc nested deeper than maxSrcdocDepth,
+// counts as a hit.
+func hasNavigatingMeta(doc []byte) bool { return navigatingMeta(doc, 0) }
+
+const maxSrcdocDepth = 8
+
+// reMetaOrSrcdoc: a document with neither word holds no meta element and no
+// frame document (tag and attribute names are never entity-encoded).
+var reMetaOrSrcdoc = regexp.MustCompile(`(?i)meta|srcdoc`)
+
+func navigatingMeta(doc []byte, depth int) bool {
+	if !reMetaOrSrcdoc.Match(doc) {
+		return false
+	}
+	if depth > maxSrcdocDepth {
+		return true
+	}
+	srcdocs := map[string]bool{} // each frame document once, whichever parse found it
+	for _, scripting := range []bool{true, false} {
+		root, err := xhtml.ParseWithOptions(bytes.NewReader(doc), xhtml.ParseOptionEnableScripting(scripting))
+		if err != nil || navigatingMetaIn(root, srcdocs) {
+			return true
+		}
+	}
+	for v := range srcdocs {
+		if navigatingMeta([]byte(v), depth+1) {
+			return true
+		}
+	}
+	return false
+}
+
+func navigatingMetaIn(n *xhtml.Node, srcdocs map[string]bool) bool {
+	if n.Type == xhtml.ElementNode {
+		for _, a := range n.Attr {
+			if a.Namespace != "" {
+				continue
+			}
+			if n.Data == "meta" && a.Key == "http-equiv" && !safeHTTPEquiv(a.Val) {
+				return true
+			}
+			if a.Key == "srcdoc" && n.Namespace == "" && (n.Data == "iframe" || n.Data == "frame") {
+				srcdocs[a.Val] = true
+			}
+		}
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if navigatingMetaIn(c, srcdocs) {
+			return true
+		}
+	}
+	return false
 }
 
 // linkKind is "stylesheet" or "icon" when every rel token is one of those
