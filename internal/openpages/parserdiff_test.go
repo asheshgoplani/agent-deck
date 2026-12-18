@@ -38,7 +38,6 @@ func assertLoaderNotMarkup(t *testing.T, name, doc string) {
 			continue
 		}
 		tok := z.Token()
-		skipRawText(z, tt, tok.Data)
 		if v, i := attr(tok, "srcdoc"); i >= 0 && (tok.Data == "iframe" || tok.Data == "frame") {
 			assertLoaderNotMarkup(t, name+" (srcdoc)", v)
 		}
