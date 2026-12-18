@@ -59,15 +59,23 @@ func SupportsNativeFork(tool string) bool {
 // CanFork returns true if this session currently has the source state needed
 // by its native fork implementation.
 func (i *Instance) CanFork() bool {
+	return i.CanForkWith(i.DisplayFieldsThreadSafe())
+}
+
+// CanForkWith is CanFork decided on f, a copy of the session's fields taken
+// under its lock (DisplayFieldsThreadSafe, or the TUI's non-blocking copy),
+// so the tool, session ids and path SetField writes under that lock are
+// never read live (#3639).
+func (i *Instance) CanForkWith(f DisplayFields) bool {
 	// Gemini CLI doesn't support forking
-	if i.Tool == "gemini" {
+	if f.Tool == "gemini" {
 		return false
 	}
 
 	// Antigravity CLI sessions fork from a bound or explicit --conversation ID
 	// via `agy --conversation <id>` + `/fork`.
-	if i.Tool == "antigravity" {
-		return i.CanForkAntigravity()
+	if f.Tool == "antigravity" {
+		return i.canForkAntigravity(f)
 	}
 
 	// DeepSeek Harness 0.1.0-rc.6 has no fork/branch command: the launcher owns
@@ -75,31 +83,31 @@ func (i *Instance) CanFork() bool {
 	// through to the Claude branch below would also return false, but only by
 	// accident (empty ClaudeSessionID) — say it explicitly so a future Claude
 	// change cannot silently start offering a fork dsh cannot perform.
-	if i.Tool == "deepseek" {
+	if f.Tool == "deepseek" {
 		return false
 	}
 
 	// OpenCode sessions can fork if session ID is recent
-	if i.Tool == "opencode" {
-		return i.CanForkOpenCode()
+	if f.Tool == "opencode" {
+		return i.canForkOpenCode(f)
 	}
 
 	// Pi sessions fork by source JSONL path under Agent Deck's per-instance
 	// Pi session directory. The launch command validates that a JSONL exists.
-	if i.Tool == "pi" {
-		return i.CanForkPi()
+	if f.Tool == "pi" {
+		return i.canForkPi(f.Tool)
 	}
 
 	// omp sessions fork by source JSONL path under Agent Deck's per-instance
 	// omp session directory, identical shape to Pi's fork gate.
-	if i.Tool == "omp" {
-		return i.CanForkOMP()
+	if f.Tool == "omp" {
+		return i.canForkOMP(f.Tool)
 	}
 
 	// Codex-compatible sessions fork via `codex fork <sid>`, gated on a
 	// flushed on-disk rollout (same invariant as `codex resume`).
-	if IsCodexCompatible(i.Tool) {
-		return i.CanForkCodex()
+	if IsCodexCompatible(f.Tool) {
+		return i.canForkCodex(f)
 	}
 
 	// Claude sessions can fork if the session ID was detected recently, or if
@@ -108,13 +116,13 @@ func (i *Instance) CanFork() bool {
 	// #3032: a one-shot CLI never refreshes ClaudeDetectedAt for a session that
 	// already has an id, so the clock alone refused every session older than
 	// five minutes.
-	if i.ClaudeSessionID == "" {
+	if f.ClaudeSessionID == "" {
 		return false
 	}
 	if time.Since(i.ClaudeDetectedAt) < 5*time.Minute {
 		return true
 	}
-	return i.claudeForkTranscriptOnDisk()
+	return i.claudeForkTranscriptOnDisk(f)
 }
 
 // claudeForkTranscriptOnDisk reports whether this session's Claude transcript
@@ -125,16 +133,24 @@ func (i *Instance) CanFork() bool {
 // paths. Remote (--ssh) sessions have no local transcript, so the clock alone
 // still decides for them; non-Claude tools never get here with a Claude id
 // that matters.
-func (i *Instance) claudeForkTranscriptOnDisk() bool {
-	if !IsClaudeCompatible(i.Tool) || !i.TranscriptIsResolvableLocally() {
+func (i *Instance) claudeForkTranscriptOnDisk(f DisplayFields) bool {
+	if !IsClaudeCompatible(f.Tool) || !i.TranscriptIsResolvableLocally() {
 		return false
 	}
-	return exactClaudeTranscriptPath(GetClaudeConfigDirForInstance(i), i.ProjectPath, i.ClaudeSessionID, i.EffectiveWorkingDir()) != ""
+	workDir := f.ProjectPath
+	if i.MultiRepoEnabled && i.MultiRepoTempDir != "" {
+		workDir = i.MultiRepoTempDir
+	}
+	return exactClaudeTranscriptPath(GetClaudeConfigDirForFields(i, f), f.ProjectPath, f.ClaudeSessionID, workDir) != ""
 }
 
 // CanForkPi returns true if this Pi session can be forked by Agent Deck.
 func (i *Instance) CanForkPi() bool {
-	if i.Tool != "pi" || i.ID == "" {
+	return i.canForkPi(i.GetToolThreadSafe())
+}
+
+func (i *Instance) canForkPi(tool string) bool {
+	if tool != "pi" || i.ID == "" {
 		return false
 	}
 	// For local non-sandboxed Pi sessions, require an actual source JSONL so
@@ -433,6 +449,7 @@ func (i *Instance) createForkedClaudeInstance(
 	// depends on it (a parented Claude session starts with prompt
 	// suggestions off), and Start() runs the baked command verbatim.
 	parent.applyTo(forked)
+	markForkOf(forked, i) // #3639: the fork remembers its origin
 
 	opts = inheritForkModel(i, opts)
 	cmd, err := i.buildClaudeForkCommandForTarget(forked, opts)
@@ -504,6 +521,7 @@ func (i *Instance) CreateForkedInstanceForToolUnder(newTitle, newGroupPath strin
 	}
 	if err == nil {
 		parent.applyTo(forked)
+		markForkOf(forked, i) // #3639: the fork remembers its origin
 	}
 	return forked, cmd, err
 }
@@ -581,11 +599,15 @@ func (i *Instance) RebuildPiForkCommand(forked *Instance) error {
 // is a newer codex CLI subcommand; if the installed binary predates it the
 // launched command fails into a recoverable error state.
 func (i *Instance) CanForkCodex() bool {
-	if !IsCodexCompatible(i.Tool) || i.CodexSessionID == "" {
+	return i.canForkCodex(i.DisplayFieldsThreadSafe())
+}
+
+func (i *Instance) canForkCodex(f DisplayFields) bool {
+	if !IsCodexCompatible(f.Tool) || f.CodexSessionID == "" {
 		return false
 	}
-	sessionID, err := normalizeToolSessionID(FieldCodexSessionID, i.CodexSessionID)
-	return err == nil && sessionID != "" && sessionID == strings.TrimSpace(i.CodexSessionID) && codexRolloutExistsInHome(sessionID, i.getCodexHomeDir())
+	sessionID, err := normalizeToolSessionID(FieldCodexSessionID, f.CodexSessionID)
+	return err == nil && sessionID != "" && sessionID == strings.TrimSpace(f.CodexSessionID) && codexRolloutExistsInHome(sessionID, i.codexHomeForCommand(i.resolveCodexCommand(f.Command)))
 }
 
 // buildCodexForkCommandForTarget builds the one-time `codex fork <parent-sid>`

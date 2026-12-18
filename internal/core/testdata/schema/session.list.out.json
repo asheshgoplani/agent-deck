@@ -111,6 +111,10 @@
           "description": "live",
           "type": "boolean"
         },
+        "forked_from": {
+          "description": "id of the session this one was forked from (resolve its title by id; it may since have been renamed or deleted); absent when not a fork",
+          "type": "string"
+        },
         "group": {
           "type": "string"
         },

@@ -79,6 +79,9 @@ func (f *filter) feed(p []byte) {
 // U+FFFD per byte (shown, not silently lost), a cut escape sequence is
 // dropped.
 func (f *filter) finish() {
+	if f.state == stString {
+		f.utf = nil
+	}
 	if len(f.utf) > 0 {
 		for range f.utf {
 			f.out = append(f.out, "�"...)
@@ -151,15 +154,7 @@ func (f *filter) byte(c byte) {
 			f.ground(c)
 		}
 	case stString:
-		switch c {
-		case 0x07, 0x9c, 0x18, 0x1a:
-			f.state = stGround
-		case 0x1b:
-			f.state = stStringEsc
-		case '\n':
-			f.state = stGround
-			f.ground(c)
-		}
+		f.inString(c)
 	case stStringEsc:
 		if c == '\\' {
 			f.state = stGround
@@ -188,6 +183,45 @@ func (f *filter) startSeq(sgrPossible bool) {
 	if f.keepSGR && sgrPossible {
 		f.seq = make([]byte, 0, 16)
 		f.seqIsSGR = true
+	}
+}
+
+// inString handles one byte inside an OSC/DCS/SOS/PM/APC control string.
+// UTF-8 runes are decoded so continuation bytes equal to 0x9c do not terminate
+// the string early, while both UTF-8 U+009C and raw 8-bit 0x9c still act as ST.
+func (f *filter) inString(c byte) {
+	if len(f.utf) == 0 && c < utf8.RuneSelf {
+		switch c {
+		case 0x07, 0x18, 0x1a:
+			f.state = stGround
+		case 0x1b:
+			f.state = stStringEsc
+		case '\n':
+			f.state = stGround
+			f.ground(c)
+		}
+		return
+	}
+	f.utf = append(f.utf, c)
+	if !utf8.FullRune(f.utf) {
+		return
+	}
+	r, size := utf8.DecodeRune(f.utf)
+	if r == utf8.RuneError && size == 1 {
+		bad := f.utf[0]
+		rest := append([]byte(nil), f.utf[1:]...)
+		f.utf = f.utf[:0]
+		if bad == 0x9c {
+			f.state = stGround
+		}
+		for _, b := range rest {
+			f.byte(b)
+		}
+		return
+	}
+	f.utf = f.utf[:0]
+	if r == 0x9c {
+		f.state = stGround
 	}
 }
 
@@ -303,18 +337,35 @@ func CleanKeepSGR(s string) string { return run(s, true) }
 // string) safe to print on one line: escape sequences go whole, then Clean
 // drops what is left of the controls, line breaks included.
 func CleanField(s string) string {
-	if isPlainLine(s) {
+	if isSafeLine(s) {
 		return s
 	}
 	return Clean(run(s, false))
 }
 
-// isPlainLine reports text with nothing to filter: printable ASCII only.
-func isPlainLine(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if c := s[i]; c < 0x20 || c >= 0x7f {
+// isSafeLine reports text with nothing to filter, so CleanField can return
+// it without allocating: valid UTF-8 with no control (C0, DEL, C1, which
+// covers ESC, CSI and line breaks), bidi control or invisible separator. The
+// TUI cleans every title on every snapshot refresh, and CJK or emoji titles
+// must not pay for a filter run each time (#3639).
+func isSafeLine(s string) bool {
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			if c < 0x20 || c == 0x7f {
+				return false
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
 			return false
 		}
+		if unicode.IsControl(r) || isBidiControl(r) || isInvisibleSeparator(r) {
+			return false
+		}
+		i += size
 	}
 	return true
 }

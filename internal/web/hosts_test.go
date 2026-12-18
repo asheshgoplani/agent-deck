@@ -113,6 +113,28 @@ func TestHostAllowlistRejectsMalformedAndForwardedAuthorities(t *testing.T) {
 	}
 }
 
+func TestParseHostUnbracketedIPv6TrailingDoubleColon(t *testing.T) {
+	for _, raw := range []string{"::", "2001:db8::", "fd7a:115c:a1e0::"} {
+		got, ok := parseHost(raw)
+		if !ok || got.name != raw || got.port != "" {
+			t.Errorf("parseHost(%q) = (%+v, %v), want ({name:%q port:\"\"}, true)", raw, got, ok, raw)
+		}
+	}
+	for _, bad := range []string{"localhost:", "[::1]:", "[2001:db8::]:", "2001:db8::1:"} {
+		if _, ok := parseHost(bad); ok {
+			t.Errorf("parseHost(%q) accepted malformed trailing colon", bad)
+		}
+	}
+	s := NewServer(Config{ListenAddr: "127.0.0.1:8420", AllowedHosts: []string{"2001:db8::"}})
+	r := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	r.Host = "[2001:db8::]:8420"
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("allowed unbracketed IPv6 host rejected: got %d, want 200", w.Code)
+	}
+}
+
 func TestForeignHostRequestsRejected(t *testing.T) {
 	s := NewServer(Config{ListenAddr: "127.0.0.1:8420"})
 	for _, path := range []string{"/api/sessions", "/ws/session/fake"} {

@@ -129,14 +129,17 @@ func TestConductorDelivery_MenuGetsNoKeys(t *testing.T) {
 }
 
 // The menu opens after the delivery's Enter (a tool asks for approval of the
-// turn it just started): the blind retry Enters must not answer it.
+// turn it just started): no retry Enter may answer it. At most the submit
+// itself is pressed; a draft guard that cannot read the tool's composer
+// (#3660 reads antigravity's frame with Claude's reader) refuses before the
+// paste, so no Enter at all is also safe.
 func TestConductorDelivery_BlindEnterNeverReachesMenu(t *testing.T) {
 	for _, tool := range []string{"gemini", "antigravity", "my-custom-tool"} {
 		t.Run(tool, func(t *testing.T) {
 			p := &gateConductorPane{frame: gateReady[tool], menu: gateMenus[tool], flipOnEnter: true}
 			_ = deliverConductor(p, tool, "Heartbeat: check your sessions")
-			if _, enters, _ := p.counts(); enters != 1 {
-				t.Fatalf("%s: %d Enter(s), want only the submit; %d reached the menu", tool, enters, enters-1)
+			if keys, enters, _ := p.counts(); enters > 1 || enters != keys {
+				t.Fatalf("%s: %d paste(s), %d Enter(s), want at most the submit after its paste", tool, keys, enters)
 			}
 		})
 	}

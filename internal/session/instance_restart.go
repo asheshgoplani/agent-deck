@@ -1545,13 +1545,25 @@ func (i *Instance) ClearLaunchModel() error {
 // For custom tools with session resume config: can restart if session ID available
 // For other sessions: only if dead/error state
 func (i *Instance) CanRestart() bool {
+	// The fields CanRestartWith reads, read here as before (unlocked).
+	return i.CanRestartWith(DisplayFields{
+		Tool: i.Tool, Command: i.Command, ProjectPath: i.ProjectPath, Status: i.Status,
+		ClaudeSessionID: i.ClaudeSessionID, GeminiSessionID: i.GeminiSessionID,
+		OpenCodeSessionID: i.OpenCodeSessionID, CodexSessionID: i.CodexSessionID,
+	})
+}
+
+// CanRestartWith is CanRestart decided on f, a locked copy of the tool,
+// session ids and status, for the TUI: a web edit writes the tool and the
+// status sweep the status under mu from their own goroutines (#3639).
+func (i *Instance) CanRestartWith(f DisplayFields) bool {
 	// Gemini sessions with known session ID can always be restarted
-	if i.Tool == "gemini" && i.GeminiSessionID != "" {
+	if f.Tool == "gemini" && f.GeminiSessionID != "" {
 		return true
 	}
 
 	// Claude sessions with known session ID can always be restarted
-	if IsClaudeCompatible(i.Tool) && i.ClaudeSessionID != "" {
+	if IsClaudeCompatible(f.Tool) && f.ClaudeSessionID != "" {
 		return true
 	}
 
@@ -1563,47 +1575,47 @@ func (i *Instance) CanRestart() bool {
 	// to the dead-or-error fallback below and the registry refuses
 	// restart even when the underlying tmux pane is alive — the false-
 	// error class this issue tracks. Mirrors the opencode/codex policy.
-	if IsClaudeCompatible(i.Tool) {
+	if IsClaudeCompatible(f.Tool) {
 		return true
 	}
 
 	// OpenCode sessions with known session ID can always be restarted
-	if i.Tool == "opencode" && i.OpenCodeSessionID != "" {
+	if f.Tool == "opencode" && f.OpenCodeSessionID != "" {
 		return true
 	}
 
 	// OpenCode sessions without ID can still restart (will start fresh)
 	// This allows restart even before session ID is detected
-	if i.Tool == "opencode" {
+	if f.Tool == "opencode" {
 		return true
 	}
 
 	// Codex sessions with known session ID can always be restarted
-	if IsCodexCompatible(i.Tool) && i.CodexSessionID != "" {
+	if IsCodexCompatible(f.Tool) && f.CodexSessionID != "" {
 		return true
 	}
 
 	// Codex sessions without ID can still restart (will start fresh)
 	// This allows restart even before session ID is detected
-	if IsCodexCompatible(i.Tool) {
+	if IsCodexCompatible(f.Tool) {
 		return true
 	}
 
 	// Pi sessions are scoped to an Agent Deck instance-specific session dir and
 	// can always be relaunched with --continue.
-	if i.Tool == "pi" {
+	if f.Tool == "pi" {
 		return true
 	}
 
 	// omp sessions are scoped to an Agent Deck instance-specific session dir
 	// and can always be relaunched with --continue (verified live: --continue
 	// on a fresh empty --session-dir starts a new session gracefully).
-	if i.Tool == "omp" {
+	if f.Tool == "omp" {
 		return true
 	}
 
 	// Cursor sessions resume via --continue on restart (workspace-scoped chat).
-	if i.Tool == "cursor" {
+	if f.Tool == "cursor" {
 		return true
 	}
 
@@ -1611,10 +1623,10 @@ func (i *Instance) CanRestart() bool {
 	// (#2582). Always restartable (resumes when an id is recorded, else starts
 	// fresh) rather than only when dead/errored,
 	// which left a live hermes session silently un-restartable.
-	if i.Tool == "hermes" {
+	if f.Tool == "hermes" {
 		return true
 	}
-	if i.Tool == "kimi" {
+	if f.Tool == "kimi" {
 		return true
 	}
 
@@ -1629,7 +1641,7 @@ func (i *Instance) CanRestart() bool {
 	// a recorded task there is nothing to restart INTO — the rebuild would be
 	// `dsh --profile headless`, which dsh rejects. Claiming restartability there
 	// promises an action that can only fail (PR #1942 review, P1c).
-	if i.Tool == "deepseek" {
+	if f.Tool == "deepseek" {
 		if i.deepSeekPromptDelivery() == DeepSeekPromptCommandLine {
 			return strings.TrimSpace(i.DeepSeekTask) != ""
 		}
@@ -1638,7 +1650,7 @@ func (i *Instance) CanRestart() bool {
 
 	// Antigravity restarts with its stored command, including any explicit
 	// --conversation flag. Without one, it starts a fresh conversation.
-	if i.Tool == "antigravity" {
+	if f.Tool == "antigravity" {
 		return true
 	}
 
@@ -1646,56 +1658,56 @@ func (i *Instance) CanRestart() bool {
 	// fresh when none is recorded, so a live Devin session can always restart.
 	// Without this it fell through to CanRestartGeneric, which has no
 	// definition for the built-in name, and a live session was refused.
-	if i.Tool == "devin" {
+	if f.Tool == "devin" {
 		return true
 	}
 
 	// Custom tools: check if they have session resume support
-	if i.CanRestartGeneric() {
+	if i.CanRestartGenericWith(f) {
 		return true
 	}
 
 	// Other sessions: only if dead or error
-	return i.Status == StatusError || i.tmuxSession == nil || !i.tmuxSession.Exists()
+	return f.Status == StatusError || i.tmuxSession == nil || !i.tmuxSession.Exists()
 }
 
 // CanRestartFresh returns true when the session has a known tool session binding
 // that can be intentionally discarded to start with a new session ID.
 func (i *Instance) CanRestartFresh() bool {
-	if IsClaudeCompatible(i.Tool) {
-		return i.ClaudeSessionID != ""
+	// The tool and session ids are read as one locked copy: SetField writes
+	// them under mu from the web and CLI goroutines (#3639).
+	return i.CanRestartFreshWith(i.DisplayFieldsThreadSafe())
+}
+
+// CanRestartFreshWith is CanRestartFresh decided on f, a locked copy of the
+// session's fields, without reading them again: the TUI passes the copy it
+// took without waiting (#1753, #3639). The generic-id rule may still ask tmux.
+func (i *Instance) CanRestartFreshWith(f DisplayFields) bool {
+	if can, decided := f.CanRestartFreshFromFields(); decided {
+		return can
 	}
-	if i.Tool == "gemini" {
-		return i.GeminiSessionID != ""
-	}
-	if i.Tool == "opencode" {
-		return i.OpenCodeSessionID != ""
-	}
-	if i.Tool == "codex" {
-		return i.CodexSessionID != ""
-	}
-	// Hermes and Kimi fresh-restart discard the resume binding and start a new session.
-	if i.Tool == "hermes" || i.Tool == "kimi" {
-		return true
-	}
+	tool := f.Tool
 	// Devin fresh-restart, like Antigravity's, is only meaningful when there
 	// is a recorded conversation to discard.
-	if i.Tool == "devin" {
-		return i.devinRecordedResumeID() != ""
+	if tool == "devin" {
+		return i.devinRecordedResumeIDWith(f) != ""
 	}
 	// Antigravity fresh-restart is only meaningful when a binding exists to
 	// discard; otherwise every restart already starts a new conversation.
-	if i.Tool == "antigravity" {
-		return i.effectiveAntigravitySessionID() != ""
+	if tool == "antigravity" {
+		if bound := strings.TrimSpace(f.AntigravitySessionID); bound != "" {
+			return true
+		}
+		return extractAntigravityConversationID(f.Command, f.Wrapper) != ""
 	}
 	// DeepSeek fresh-restart is only meaningful when there is a resume binding
 	// to discard. With [deepseek].resume_flag unset (the default) every restart
 	// is already fresh, so offering "restart fresh" as a distinct action would
 	// promise a difference that does not exist.
-	if i.Tool == "deepseek" {
+	if tool == "deepseek" {
 		return DeepSeekSupportsResume()
 	}
-	return i.CanRestartGeneric()
+	return i.CanRestartGenericWith(f)
 }
 
 // regenerateMCPConfig regenerates .mcp.json with current pool status

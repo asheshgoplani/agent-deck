@@ -39,6 +39,19 @@ const (
 type Endpoint struct {
 	Inst    *session.Instance
 	Profile string
+	// Fields, when set, is a copy of Inst's fields the caller already took
+	// under its lock (the TUI's draw copy, which must not wait). Otherwise
+	// the title, path and tool are read under Inst's lock when needed: a
+	// web or CLI edit rewrites them under it (#3639).
+	Fields *session.DisplayFields
+}
+
+// fields is the endpoint's title, path and tool as one locked copy.
+func (e Endpoint) fields() session.DisplayFields {
+	if e.Fields != nil {
+		return *e.Fields
+	}
+	return e.Inst.DisplayFieldsThreadSafe()
 }
 
 // Options tunes Hand. The zero value inserts into B through tmux.
@@ -126,25 +139,28 @@ func Check(src, dst Endpoint, needRunning bool, running func(*session.Instance) 
 		return refuse(CodeMissingSession, "both a source and a target session are required")
 	}
 	a, b := src.Inst, dst.Inst
+	// Titles are read only to word a refusal.
+	aTitle := func() string { return src.fields().Title }
+	bTitle := func() string { return dst.fields().Title }
 	if a == b || (a.ID != "" && a.ID == b.ID) {
-		return refuse(CodeSameSession, "pick a different session: %q cannot take a reference to itself", b.Title)
+		return refuse(CodeSameSession, "pick a different session: %q cannot take a reference to itself", bTitle())
 	}
 	if normProfile(src.Profile) != normProfile(dst.Profile) {
 		return refuse(CodeCrossProfile, "%q is in profile %q and %q is in profile %q: a reference only works inside one profile",
-			a.Title, normProfile(src.Profile), b.Title, normProfile(dst.Profile))
+			aTitle(), normProfile(src.Profile), bTitle(), normProfile(dst.Profile))
 	}
 	if isRemote(a) {
-		return refuse(CodeSourceRemote, "%q runs on %s (remote): remote sessions can't give a reference yet", a.Title, a.SSHHost)
+		return refuse(CodeSourceRemote, "%q runs on %s (remote): remote sessions can't give a reference yet", aTitle(), a.SSHHost)
 	}
 	if isRemote(b) {
-		return refuse(CodeTargetRemote, "%q runs on %s (remote): remote sessions can't take a reference yet", b.Title, b.SSHHost)
+		return refuse(CodeTargetRemote, "%q runs on %s (remote): remote sessions can't take a reference yet", bTitle(), b.SSHHost)
 	}
 	if needRunning {
 		if running == nil {
 			running = func(i *session.Instance) bool { return i.Exists() }
 		}
 		if !running(b) {
-			return refuse(CodeTargetNotRunning, "%q is not running: start it first, or use --print to copy the reference", b.Title)
+			return refuse(CodeTargetNotRunning, "%q is not running: start it first, or use --print to copy the reference", bTitle())
 		}
 	}
 	return nil
@@ -174,13 +190,14 @@ func Build(src Endpoint, dst *session.Instance, transcript string) (text, line s
 		return "", ""
 	}
 	_ = dst // B is not named in the text: B's agent reads it in its own pane.
+	af := src.fields()
 	status := clean(string(a.GetStatusThreadSafe()))
 	if status == "" {
 		status = "unknown"
 	}
 	id := clean(a.ID)
-	head := fmt.Sprintf("[ref] session %s (%s)", strconv.Quote(clean(a.Title)), id)
-	if p := clean(a.ProjectPath); p != "" {
+	head := fmt.Sprintf("[ref] session %s (%s)", strconv.Quote(clean(af.Title)), id)
+	if p := clean(af.ProjectPath); p != "" {
 		head += lineSep + p
 	}
 	head += lineSep + "status " + status
@@ -209,6 +226,10 @@ func Hand(src, dst Endpoint, opts Options) (*Result, error) {
 		return nil, r
 	}
 	a, b := src.Inst, dst.Inst
+	// One locked copy per side: the text, the result and the refusals all
+	// name the same stored values (#3639).
+	af, bf := src.fields(), dst.fields()
+	src.Fields = &af
 	transcript := ""
 	if opts.Transcript != nil {
 		transcript = opts.Transcript(a)
@@ -219,14 +240,14 @@ func Hand(src, dst Endpoint, opts Options) (*Result, error) {
 	res := &Result{
 		Source: SourceInfo{
 			ID:         a.ID,
-			Title:      a.Title,
-			Path:       a.ProjectPath,
+			Title:      af.Title,
+			Path:       af.ProjectPath,
 			Status:     string(a.GetStatusThreadSafe()),
-			Tool:       a.Tool,
+			Tool:       af.Tool,
 			Transcript: clean(transcript),
 			Profile:    strings.TrimSpace(src.Profile),
 		},
-		Target: TargetInfo{ID: b.ID, Title: b.Title},
+		Target: TargetInfo{ID: b.ID, Title: bf.Title},
 		Text:   text,
 		Line:   line,
 	}
@@ -235,10 +256,10 @@ func Hand(src, dst Endpoint, opts Options) (*Result, error) {
 	}
 	var err error
 	if opts.Insert == nil {
-		err = insertTmux(b, line, opts.Capture)
+		err = insertTmux(b, bf, line, opts.Capture)
 	} else {
 		if opts.Capture != nil {
-			if r := menuGuard(b, opts.Capture); r != nil {
+			if r := menuGuard(b, bf, opts.Capture); r != nil {
 				return res, r
 			}
 		}
@@ -248,7 +269,7 @@ func Hand(src, dst Endpoint, opts Options) (*Result, error) {
 		if r, ok := err.(*Refusal); ok {
 			return res, r
 		}
-		return res, refuse(CodeInsertFailed, "could not type the reference into %q: %v", b.Title, err)
+		return res, refuse(CodeInsertFailed, "could not type the reference into %q: %v", bf.Title, err)
 	}
 	res.Inserted = true
 	return res, nil
@@ -259,16 +280,17 @@ func Hand(src, dst Endpoint, opts Options) (*Result, error) {
 // read at all. For a vim-mode B it also refuses while B is working
 // (targetBusy): the insert starts with Escape, and Escape interrupts a
 // running Claude turn. It returns nil when typing is safe.
-func menuGuard(target *session.Instance, capture func(*session.Instance) (string, error)) *Refusal {
+// tf is the target's locked copy (title, tool).
+func menuGuard(target *session.Instance, tf session.DisplayFields, capture func(*session.Instance) (string, error)) *Refusal {
 	raw, err := capture(target)
 	if err != nil {
-		return refuse(CodeTargetNoPane, "could not read %q's terminal, so nothing was typed: %v", target.Title, err)
+		return refuse(CodeTargetNoPane, "could not read %q's terminal, so nothing was typed: %v", tf.Title, err)
 	}
-	if session.PaneMenuOpen(target.Tool, raw) {
-		return refuse(CodeTargetMenuOpen, "%q is showing a menu/prompt; answer it first (nothing was typed)", target.Title)
+	if session.PaneMenuOpen(tf.Tool, raw) {
+		return refuse(CodeTargetMenuOpen, "%q is showing a menu/prompt; answer it first (nothing was typed)", tf.Title)
 	}
-	if vimMode(target) && targetBusy(target, raw) {
-		return refuse(CodeTargetBusyVim, "%q is working; drop again when it is waiting (vim mode: the Escape before typing would interrupt it; nothing was typed)", target.Title)
+	if vimMode(target) && targetBusy(target, tf.Tool, raw) {
+		return refuse(CodeTargetBusyVim, "%q is working; drop again when it is waiting (vim mode: the Escape before typing would interrupt it; nothing was typed)", tf.Title)
 	}
 	return nil
 }
@@ -283,23 +305,23 @@ func vimMode(target *session.Instance) bool {
 // targetBusy reports whether B is working on a turn: its pane reads running
 // (session.PaneBusy) or its status is running. Either one is enough; a stale
 // running status only costs a refusal, never a key.
-func targetBusy(target *session.Instance, raw string) bool {
-	return target.GetStatusThreadSafe() == session.StatusRunning || session.PaneBusy(target.Tool, raw)
+func targetBusy(target *session.Instance, tool, raw string) bool {
+	return target.GetStatusThreadSafe() == session.StatusRunning || session.PaneBusy(tool, raw)
 }
 
 // insertTmux types line into B's managed agent window; never presses Enter.
 // The menu guard runs before every key batch, so a menu that opens between
 // the vim-mode Escape and the text still stops the insert.
-func insertTmux(target *session.Instance, line string, capture func(*session.Instance) (string, error)) error {
+func insertTmux(target *session.Instance, tf session.DisplayFields, line string, capture func(*session.Instance) (string, error)) error {
 	ts := target.GetTmuxSession()
 	if ts == nil {
-		return refuse(CodeTargetNoPane, "%q has no tmux pane", target.Title)
+		return refuse(CodeTargetNoPane, "%q has no tmux pane", tf.Title)
 	}
 	if capture == nil {
 		capture = func(*session.Instance) (string, error) { return ts.CapturePrimaryPaneFresh() }
 	}
 	return ts.InsertTextToPrimaryWindowChecked(line, func() error {
-		if r := menuGuard(target, capture); r != nil {
+		if r := menuGuard(target, tf, capture); r != nil {
 			return r
 		}
 		return nil

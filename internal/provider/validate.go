@@ -188,12 +188,19 @@ func validateHostKey(k string) error {
 	if len(k) > maxHostKeyBytes {
 		return errors.New("key too long")
 	}
+	if strings.ContainsAny(k, "\r\n") {
+		return errors.New("want one line of the form \"<type> <base64>\"")
+	}
 	fields := strings.Split(k, " ")
 	if len(fields) != 2 || !hostKeyType.MatchString(fields[0]) || fields[1] == "" {
 		return errors.New("want one line of the form \"<type> <base64>\"")
 	}
-	if _, err := base64.StdEncoding.DecodeString(fields[1]); err != nil {
+	decoded, err := base64.StdEncoding.DecodeString(fields[1])
+	if err != nil {
 		return fmt.Errorf("key is not base64: %w", err)
+	}
+	if len(decoded) == 0 {
+		return errors.New("want one line of the form \"<type> <base64>\"")
 	}
 	return nil
 }

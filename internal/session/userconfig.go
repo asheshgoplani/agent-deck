@@ -1180,6 +1180,14 @@ type WebSettings struct {
 	// only copies the path.
 	FileLinkRoots []string `toml:"file_link_roots,omitempty"`
 
+	// PushDenyPrefixes lists extra IP prefixes (CIDR, or a single address)
+	// that web push endpoints may never reach, on top of the built-in
+	// private and special-purpose ranges. For a host behind a NAT64 with a
+	// network-specific prefix (RFC 6052), list that prefix: its addresses
+	// look public but the gateway maps them into the IPv4 LAN. Empty (the
+	// default) adds nothing.
+	PushDenyPrefixes []string `toml:"push_deny_prefixes,omitempty"`
+
 	// PhoneView turns on the phone layout of the web UI: on a phone-sized
 	// screen the browser shows a session list and a Chat or Terminal screen
 	// instead of the desktop panes. nil (omitted) defaults to false. The
@@ -5718,6 +5726,16 @@ func GetWebTrustedDomains() []string {
 		return nil
 	}
 	return NormalizeTrustedDomains(config.Web.TrustedDomains)
+}
+
+// GetWebPushDenyPrefixes returns the raw `[web].push_deny_prefixes`
+// entries; the web package parses them (web.ParsePushDenyPrefixes).
+func GetWebPushDenyPrefixes() []string {
+	config, err := LoadUserConfig()
+	if err != nil || config == nil {
+		return nil
+	}
+	return append([]string(nil), config.Web.PushDenyPrefixes...)
 }
 
 // GetWebFileLinkRoots returns the expanded, absolute `[web].file_link_roots`

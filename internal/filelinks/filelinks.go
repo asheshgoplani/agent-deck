@@ -366,12 +366,62 @@ func isText(b []byte, truncated bool) bool {
 	if bytes.IndexByte(b, 0) >= 0 {
 		return false
 	}
-	if truncated {
-		for i := 0; i < utf8.UTFMax && len(b) > 0 && !utf8.Valid(b); i++ {
-			b = b[:len(b)-1]
+	if utf8.Valid(b) {
+		return true
+	}
+	if !truncated {
+		return false
+	}
+	for n := 1; n < utf8.UTFMax && n <= len(b); n++ {
+		tail := b[len(b)-n:]
+		if isIncompleteUTF8(tail) && utf8.Valid(b[:len(b)-n]) {
+			return true
 		}
 	}
-	return utf8.Valid(b)
+	return false
+}
+
+// isIncompleteUTF8 reports whether b is a strict, valid prefix of a multi-byte
+// RFC 3629 UTF-8 sequence (1 to 3 bytes that can be completed by continuation
+// bytes in 0x80..0xBF).
+func isIncompleteUTF8(b []byte) bool {
+	switch len(b) {
+	case 1:
+		return b[0] >= 0xC2 && b[0] <= 0xF4
+	case 2:
+		switch {
+		case b[0] == 0xE0:
+			return b[1] >= 0xA0 && b[1] <= 0xBF
+		case b[0] == 0xED:
+			return b[1] >= 0x80 && b[1] <= 0x9F
+		case b[0] >= 0xE1 && b[0] <= 0xEF:
+			return b[1] >= 0x80 && b[1] <= 0xBF
+		case b[0] == 0xF0:
+			return b[1] >= 0x90 && b[1] <= 0xBF
+		case b[0] >= 0xF1 && b[0] <= 0xF3:
+			return b[1] >= 0x80 && b[1] <= 0xBF
+		case b[0] == 0xF4:
+			return b[1] >= 0x80 && b[1] <= 0x8F
+		default:
+			return false
+		}
+	case 3:
+		if b[2] < 0x80 || b[2] > 0xBF {
+			return false
+		}
+		switch {
+		case b[0] == 0xF0:
+			return b[1] >= 0x90 && b[1] <= 0xBF
+		case b[0] >= 0xF1 && b[0] <= 0xF3:
+			return b[1] >= 0x80 && b[1] <= 0xBF
+		case b[0] == 0xF4:
+			return b[1] >= 0x80 && b[1] <= 0x8F
+		default:
+			return false
+		}
+	default:
+		return false
+	}
 }
 
 // WithProjectRoot returns roots plus a session's project directory, when that
