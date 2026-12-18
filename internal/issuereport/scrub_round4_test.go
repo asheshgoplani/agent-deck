@@ -102,6 +102,79 @@ func TestScrub_PlainAliasesOnlyInHostSlots(t *testing.T) {
 	})
 }
 
+func TestScrub_CueWordAliasDoesNotRevealSlotTarget(t *testing.T) {
+	cases := []struct {
+		name   string
+		sshCfg string
+		input  string
+		want   string
+		target string
+	}{
+		{
+			name:   "same block lookup dev",
+			sshCfg: "Host lookup dev\n\tHostName fixture-machine\n",
+			input:  "lookup dev",
+			want:   "<host> <host>",
+			target: "dev",
+		},
+		{
+			name:   "separate blocks lookup prod",
+			sshCfg: "Host lookup\n\tHostName box-a\nHost prod\n\tHostName box-b\n",
+			input:  "lookup prod",
+			want:   "<host> <host>",
+			target: "prod",
+		},
+		{
+			name:   "same block attach build",
+			sshCfg: "Host attach build\n\tHostName fixture-machine\n",
+			input:  "remote attach build",
+			want:   "remote <host> <host>",
+			target: "build",
+		},
+		{
+			name:   "separate blocks attach dev",
+			sshCfg: "Host attach\n\tHostName box-a\nHost dev\n\tHostName box-b\n",
+			input:  "remote attach dev",
+			want:   "remote <host> <host>",
+			target: "dev",
+		},
+		{
+			name:   "same block remove srv",
+			sshCfg: "Host remove srv\n\tHostName fixture-machine\n",
+			input:  "remote remove srv",
+			want:   "remote <host> <host>",
+			target: "srv",
+		},
+		{
+			name:   "separate blocks remove dev",
+			sshCfg: "Host remove\n\tHostName box-a\nHost dev\n\tHostName box-b\n",
+			input:  "remote remove dev",
+			want:   "remote <host> <host>",
+			target: "dev",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withConfiguredIdentity(t, "", tc.sshCfg)
+			if got := Scrub(tc.input, ""); got != tc.want || strings.Contains(got, tc.target) {
+				t.Errorf("Scrub(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+			out := Build(Report{
+				Kind:         KindBug,
+				Title:        tc.input,
+				WhatHappened: tc.input,
+			}, Diagnostics{})
+			if wantTitle := "[bug] " + tc.want; out.Title != wantTitle || strings.Contains(out.Title, tc.target) {
+				t.Errorf("Build().Title = %q, want %q", out.Title, wantTitle)
+			}
+			if wantActual := "Actual: " + tc.want + "\n"; !strings.Contains(out.Body, wantActual) {
+				t.Errorf("Build().Body = %q, want %q", out.Body, wantActual)
+			}
+		})
+	}
+}
+
 // fuzzAtoms are the pieces the property test glues together: the review's
 // repros, shell snippets, log lines, hosts, logins, tokens and markdown.
 var fuzzAtoms = []string{

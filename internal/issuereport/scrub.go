@@ -598,6 +598,7 @@ func scrubOnce(s, home string) string {
 		return PlaceholderHost
 	})
 
+	s = scrubHostSlots(s)
 	hosts, users := identity()
 	for _, h := range slotHosts() {
 		s = replaceTmuxName(s, h, PlaceholderHost)
