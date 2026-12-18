@@ -74,6 +74,20 @@ Host=jumpbox
 	}
 }
 
+func TestScrub_SSHConfigTabSeparated(t *testing.T) {
+	withConfiguredIdentity(t, "", "Host\tbuildmac-direct\n\tHostName\tmac-mini-7\n\tUser\tbuilder9\nHost\talpha-box beta-box\n")
+	for _, tc := range []struct{ in, want string }{
+		{"froze on buildmac-direct", "froze on <host>"},
+		{"resolved mac-mini-7 ok", "resolved <host> ok"},
+		{"logged in as builder9", "logged in as <user>"},
+		{"alpha-box and beta-box", "<host> and <host>"},
+	} {
+		if got := Scrub(tc.in, testHome); got != tc.want {
+			t.Errorf("Scrub(%q)\n got: %q\nwant: %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 // MAJOR-1: host names in places only a host goes are scrubbed even when
 // the name is not configured anywhere (the Mac app does not know deckbox).
 func TestScrub_HostSlots(t *testing.T) {

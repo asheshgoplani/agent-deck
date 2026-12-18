@@ -325,15 +325,15 @@ func sshConfigNames(path string) (c configuredNames) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		key, val, ok := strings.Cut(line, " ")
-		if k2, v2, ok2 := strings.Cut(line, "="); ok2 && (!ok || len(k2) < len(key)) {
-			key, val, ok = k2, v2, true
-		}
-		if !ok {
+		sep := strings.IndexAny(line, " \t=")
+		if sep < 0 {
 			continue
 		}
-		key = strings.ToLower(strings.TrimSpace(key))
-		val = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(val), "="))
+		key := strings.ToLower(strings.TrimSpace(line[:sep]))
+		val := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line[sep+1:]), "="))
+		if val == "" {
+			continue
+		}
 		switch key {
 		case "host":
 			cur = &block{}
