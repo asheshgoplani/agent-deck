@@ -73,6 +73,29 @@ var (
 
 func isBlank(s string) bool { return strings.TrimSpace(s) == "" }
 
+func isClosingFence(line, fence string) bool {
+	if fence == "" {
+		return false
+	}
+	spaces := 0
+	for spaces < len(line) && spaces < 4 && line[spaces] == ' ' {
+		spaces++
+	}
+	if spaces > 3 {
+		return false
+	}
+	rest := line[spaces:]
+	ch := fence[0]
+	n := 0
+	for n < len(rest) && rest[n] == ch {
+		n++
+	}
+	if n < len(fence) {
+		return false
+	}
+	return strings.Trim(rest[n:], " \t") == ""
+}
+
 func renderBlocks(out *bytes.Buffer, lines []string) {
 	i := 0
 	for i < len(lines) {
@@ -86,7 +109,7 @@ func renderBlocks(out *bytes.Buffer, lines []string) {
 			lang := m[2]
 			i++
 			var code []string
-			for i < len(lines) && !strings.HasPrefix(strings.TrimLeft(lines[i], " "), fence[:3]) {
+			for i < len(lines) && !isClosingFence(lines[i], fence) {
 				code = append(code, lines[i])
 				i++
 			}
@@ -235,7 +258,7 @@ func renderList(out *bytes.Buffer, lines []string, i int) int {
 			}
 			break
 		}
-		for len(item) > 0 && item[len(item)-1] == "" {
+		for len(item) > 1 && item[len(item)-1] == "" {
 			item = item[:len(item)-1]
 		}
 		class := ""

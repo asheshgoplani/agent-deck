@@ -120,3 +120,44 @@ func TestSafe(t *testing.T) {
 		t.Fatal("Safe misjudged")
 	}
 }
+
+func TestCleanUTF8With0x9CInControlString(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"check mark emoji in OSC title", "\x1b]0;Build ✅ passed\x07ok", "ok"},
+		{"U-umlaut in OSC title", "\x1b]0;Über\x07ok", "ok"},
+		{"CJK with 0x9c continuation byte in OSC-8 URL", "\x1b]8;;https://example.com/东/p\x1b\\link\x1b]8;;\x1b\\", "link"},
+		{"rune with 0x9c followed by 0x9b in OSC title", "\x1b]0;▛title\x07visible", "visible"},
+		{"raw 8-bit ST terminates control string", "\x1b]0;t\x9cok", "ok"},
+		{"UTF-8 U+009C ST terminates control string", "\x1b]0;t\u009cok", "ok"},
+		{"cut UTF-8 inside control string dropped on finish", "\x1b]0;cut \xc3", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CleanText(tc.in); got != tc.want {
+				t.Fatalf("CleanText(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			if got := CleanField(tc.in); got != tc.want {
+				t.Fatalf("CleanField(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			if got := CleanKeepSGR(tc.in); got != tc.want {
+				t.Fatalf("CleanKeepSGR(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			for cut := 0; cut <= len(tc.in); cut++ {
+				var buf bytes.Buffer
+				w := NewWriter(&buf)
+				_, _ = w.Write([]byte(tc.in[:cut]))
+				_, _ = w.Write([]byte(tc.in[cut:]))
+				if err := w.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if buf.String() != tc.want {
+					t.Fatalf("Writer cut %d of %q = %q, want %q", cut, tc.in, buf.String(), tc.want)
+				}
+			}
+		})
+	}
+}

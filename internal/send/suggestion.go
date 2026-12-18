@@ -346,13 +346,14 @@ func isComposerSpace(r rune) bool {
 
 // composerRegion returns the raw composer region that starts at the marker
 // row lines[i]: the body after the prompt glyph and every row below it that
-// still belongs to the input box, joined by "\n". The box ends at Claude's
-// bottom border; with no border below, a Codex cell (glyph at column 0)
-// ends before its footer (codexCellRows);
+// still belongs to the input box, joined by "\n". When framed, lines is the
+// inside of a validated Claude frame and every row below the prompt counts.
+// Otherwise the box ends at Claude's bottom border; with no border below, a
+// Codex cell (glyph at column 0) ends before its footer (codexCellRows), and
 // anything else runs to the end of the capture. ok is false when visible
 // text precedes the glyph on the marker row: that row is not a composer
 // prompt this reader understands.
-func composerRegion(lines []string, i int) (region string, ok bool) {
+func composerRegion(lines []string, i int, framed bool) (region string, ok bool) {
 	body, found := composerMarkerBody(lines[i])
 	if !found {
 		return "", false
@@ -367,6 +368,11 @@ func composerRegion(lines []string, i int) (region string, ok bool) {
 		}
 	}
 	rows := []string{body}
+	if framed {
+		// lines is the inside of a validated Claude frame: every row
+		// below the prompt is input.
+		return strings.Join(append(rows, lines[i+1:]...), "\n"), true
+	}
 	below := make([]string, 0, len(lines)-i)
 	below = append(below, strippedMarker)
 	for j := i + 1; j < len(lines); j++ {
@@ -394,11 +400,20 @@ func composerRegion(lines []string, i int) (region string, ok bool) {
 // marker row: a wrapped or multi-line draft continues below it.
 func ComposerBodyIsSuggestion(raw string) bool {
 	lines := strings.Split(raw, "\n")
+	// With a validated frame the composer is its prompt row, not a marker
+	// line printed under it; with a rejected frame there is none.
+	framed := false
+	switch body, st := framedRawLines(raw); st {
+	case frameFound:
+		lines, framed = body, true
+	case frameRejected:
+		return false
+	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		if _, ok := composerMarkerBody(lines[i]); !ok {
 			continue
 		}
-		region, ok := composerRegion(lines, i)
+		region, ok := composerRegion(lines, i, framed)
 		return ok && bodyIsPlaceholder(region)
 	}
 	return false
