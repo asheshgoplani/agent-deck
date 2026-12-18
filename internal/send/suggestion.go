@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // Claude Code renders a prompt suggestion (a predicted next user message,
@@ -181,18 +183,26 @@ func isForegroundColourParam(p string) bool {
 	return false
 }
 
-// composerCell is one visible (non-padding) character of a composer body and
-// the rendering state it was painted in.
+// composerCell is one cell of a composer region and the rendering state it
+// was painted in. Padding cells (spaces, NBSP, row breaks) are kept only
+// when they carry the cursor (inverse), so the cursor's position is known.
 type composerCell struct {
 	r  rune
 	st sgrState
+	// pad marks a padding cell (a space painted inverse: the cursor).
+	pad bool
+	// plainGap reports unstyled padding (or a row break) between this cell
+	// and the previous visible one.
+	plainGap bool
 }
 
-// composerCells decodes an ANSI-bearing composer body into its visible
-// cells, skipping the padding Claude puts around the text. ok is false when
-// the body ends inside an unterminated escape sequence.
+// composerCells decodes an ANSI-bearing composer region into its visible
+// cells plus any inverse padding cell (the cursor on a blank). The SGR state
+// carries across row breaks, as tmux capture-pane -e emits it. ok is false
+// when the region ends inside an unterminated escape sequence.
 func composerCells(s string) (cells []composerCell, ok bool) {
 	var st sgrState
+	gap := false
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
 			j := i + 2
@@ -209,19 +219,32 @@ func composerCells(s string) (cells []composerCell, ok bool) {
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
-		if !isComposerSpace(r) {
-			cells = append(cells, composerCell{r: r, st: st})
-		}
 		i += size
+		switch {
+		case r == '\n':
+			gap = true
+		case isComposerSpace(r):
+			if st.inverse {
+				cells = append(cells, composerCell{r: r, st: st, pad: true, plainGap: gap})
+				gap = false
+				continue
+			}
+			if !st.suggestionStyled() {
+				gap = true
+			}
+		default:
+			cells = append(cells, composerCell{r: r, st: st, plainGap: gap})
+			gap = false
+		}
 	}
 	return cells, true
 }
 
-// minNativeCursorTail is how many placeholder-styled cells must follow a
-// plain first cell before the body reads as a suggestion drawn under a
-// native terminal cursor. A single typed character followed by an inline
-// completion is excluded separately (inlineCompletionSigil); the length
-// floor keeps a stray dim glyph from qualifying.
+// minNativeCursorTail is how many placeholder-styled cells must follow the
+// cursor cell (inverse, or plain under a native terminal cursor) before the
+// body reads as a suggestion. A single typed character followed by an
+// inline completion is excluded separately (inlineCompletionSigil); the
+// length floor keeps a stray dim glyph from qualifying.
 const minNativeCursorTail = 2
 
 // inlineCompletionSigil reports whether r is a first character after which
@@ -233,40 +256,82 @@ func inlineCompletionSigil(r rune) bool {
 	return strings.ContainsRune("/@!#&:?", r)
 }
 
-// bodyIsPlaceholder reports whether an ANSI-bearing composer body is a
-// placeholder or prompt suggestion rather than operator input. It accepts
-// the three renderings Claude uses for an empty composer's placeholder:
+// holdsAttachmentMarker reports whether visible composer text contains a
+// collapsed paste or image chip. Claude draws those chips in grey inside a
+// real draft (issue #3649 review), and a suggestion never contains one, so
+// their presence settles the question before any colour is read.
+func holdsAttachmentMarker(text string) bool {
+	t := strings.ToLower(text)
+	return strings.Contains(t, "[pasted") || strings.Contains(t, "[image")
+}
+
+// bodyIsPlaceholder reports whether an ANSI-bearing composer region (the
+// body after the prompt glyph plus every continuation row, joined by "\n")
+// is a placeholder or prompt suggestion rather than operator input. The
+// rule fails closed: anything short of a whole recognized suggestion shape
+// is a draft. A blocked send is recoverable; typing into a draft is not.
 //
-//   - every cell from the first on is dim or grey (unfocused terminal, and
-//     the older autosuggestion; issue #1777 added the grey variants);
-//   - the first cell is inverse (Claude's own cursor) and every following
-//     cell is dim or grey (focused terminal, 2.1.295);
+// It accepts only the three renderings Claude uses for an empty composer's
+// placeholder:
+//
+//   - every visible cell is dim or grey and no cursor is drawn (unfocused
+//     terminal, and the older autosuggestion; issue #1777 added the grey
+//     variants, issue #3643 the light-theme grey);
+//   - the first cell is inverse (Claude's own cursor) and at least
+//     minNativeCursorTail following cells, adjacent to it, are dim or grey
+//     (focused terminal, 2.1.295);
 //   - the first cell is plain and at least minNativeCursorTail following
-//     cells are all dim or grey (native terminal cursor mode), unless the
-//     first cell is an inline-completion sigil.
+//     cells, adjacent to it, are dim or grey (native terminal cursor mode).
 //
-// In every form EVERY visible cell must be dim or grey: a single plain cell
-// anywhere (even after a grey first run, such as a paste chip) means the
-// body is a draft, never a suggestion. Returns false for a body
-// with no visible cell (an empty composer).
+// It returns false when:
+//
+//   - any cell after the first is plain, on any row: a grey paste chip
+//     followed by typed text, on the same row or a continuation row, is a
+//     draft;
+//   - the text holds a paste or image chip (holdsAttachmentMarker);
+//   - the cursor (an inverse cell, padding included) sits anywhere but on
+//     the first visible cell: Claude puts it on text[0] of a suggestion, so
+//     a cursor inside or after the text marks typed input;
+//   - a cursor-form first cell is an inline-completion sigil, or is
+//     separated from the styled tail by unstyled padding;
+//   - the region has no visible cell (an empty composer).
+//
+// An all-grey or all-dim draft drawn with no visible cursor still reads as
+// a suggestion: the bytes are identical to one, and colour alone cannot
+// separate them.
 func bodyIsPlaceholder(s string) bool {
 	cells, ok := composerCells(s)
-	if !ok || len(cells) == 0 {
+	if !ok {
+		return false
+	}
+	var text strings.Builder
+	visible := 0
+	for _, c := range cells {
+		text.WriteRune(c.r)
+		if !c.pad {
+			visible++
+		}
+	}
+	if visible == 0 || holdsAttachmentMarker(text.String()) {
+		return false
+	}
+	first := cells[0]
+	if first.pad {
+		// The cursor sits on a blank before the text: typed input.
 		return false
 	}
 	tail := cells[1:]
 	for _, c := range tail {
-		if !c.st.suggestionStyled() {
+		if c.pad || c.st.inverse || !c.st.suggestionStyled() {
 			return false
 		}
 	}
-	if cells[0].st.suggestionStyled() {
+	if first.st.suggestionStyled() && !first.st.inverse {
 		return true
 	}
-	if cells[0].st.inverse {
-		return len(tail) > 0
-	}
-	return len(tail) >= minNativeCursorTail && !inlineCompletionSigil(cells[0].r)
+	// Cursor forms: the cursor (inverse or native) on text[0], the rest of
+	// the suggestion styled right after it.
+	return len(tail) >= minNativeCursorTail && !tail[0].plainGap && !inlineCompletionSigil(first.r)
 }
 
 func isCSIFinal(b byte) bool {
@@ -276,22 +341,65 @@ func isCSIFinal(b byte) bool {
 // isComposerSpace covers the padding Claude puts between the marker and the
 // body, including the NBSP it uses for cursor placement.
 func isComposerSpace(r rune) bool {
-	return r == ' ' || r == '\t' || r == '\r' || r == ' '
+	return r == ' ' || r == '\t' || r == '\r' || r == '\u00a0'
+}
+
+// composerRegion returns the raw composer region that starts at the marker
+// row lines[i]: the body after the prompt glyph and every row below it that
+// still belongs to the input box, joined by "\n". The box ends at Claude's
+// bottom border; with no border below, a Codex cell (glyph at column 0)
+// ends before its footer (codexCellRows);
+// anything else runs to the end of the capture. ok is false when visible
+// text precedes the glyph on the marker row: that row is not a composer
+// prompt this reader understands.
+func composerRegion(lines []string, i int) (region string, ok bool) {
+	body, found := composerMarkerBody(lines[i])
+	if !found {
+		return "", false
+	}
+	strippedMarker := tmux.StripANSI(lines[i])
+	for _, marker := range composerMarkers {
+		if idx := strings.Index(strippedMarker, marker); idx >= 0 {
+			if strings.TrimSpace(strippedMarker[:idx]) != "" {
+				return "", false
+			}
+			break
+		}
+	}
+	rows := []string{body}
+	below := make([]string, 0, len(lines)-i)
+	below = append(below, strippedMarker)
+	for j := i + 1; j < len(lines); j++ {
+		row := tmux.StripANSI(lines[j])
+		if IsComposerBorderLine(row) {
+			return strings.Join(append(rows, lines[i+1:j]...), "\n"), true
+		}
+		below = append(below, row)
+	}
+	if strings.HasPrefix(strippedMarker, codexPromptGlyph) {
+		cell, footer := codexCellRows(below, 0)
+		for _, j := range cell[:footer] {
+			rows = append(rows, lines[i+j])
+		}
+		return strings.Join(rows, "\n"), true
+	}
+	return strings.Join(append(rows, lines[i+1:]...), "\n"), true
 }
 
 // ComposerBodyIsSuggestion reports whether the composer in raw (ANSI-bearing)
 // pane content currently shows a Claude placeholder or prompt suggestion
 // (see bodyIsPlaceholder for the renderings) rather than operator input. The
 // composer is the LAST marker line in the pane; earlier marker lines are
-// submitted history.
+// submitted history. Every row of the input box is decided on, not only the
+// marker row: a wrapped or multi-line draft continues below it.
 func ComposerBodyIsSuggestion(raw string) bool {
 	lines := strings.Split(raw, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
-		body, ok := composerMarkerBody(lines[i])
-		if !ok {
+		if _, ok := composerMarkerBody(lines[i]); !ok {
 			continue
 		}
-		return bodyIsPlaceholder(body)
+		region, ok := composerRegion(lines, i)
+		return ok && bodyIsPlaceholder(region)
 	}
 	return false
 }

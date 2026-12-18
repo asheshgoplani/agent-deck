@@ -43,23 +43,52 @@ func CodexComposerDraft(raw string, strip func(string) string) (draft string, co
 	}
 
 	first := NormalizePromptText(strings.TrimPrefix(rows[start], codexPromptGlyph))
+	cell, footer := codexCellRows(rows, start)
+	// Draft text keeps the reader's long-standing extent: every row but the
+	// cell's last indented one.
+	var cont []string
+	if len(cell) > 0 {
+		for _, j := range cell[:len(cell)-1] {
+			cont = append(cont, rows[j])
+		}
+	}
 	if first != "" {
-		if first == codexDefaultPlaceholder {
+		if first == codexDefaultPlaceholder && footer == 0 {
 			return "", true
 		}
-		if start < len(rawRows) && len(rawRows) == len(rows) {
-			if body, ok := composerMarkerBody(rawRows[start]); ok && bodyIsPlaceholder(body) {
-				return "", true
+		// The placeholder decision covers every input row of the cell, not
+		// only the glyph row: a grey paste chip followed by typed rows is a
+		// draft (issue #3649 review).
+		if len(rawRows) == len(rows) {
+			if body, ok := composerMarkerBody(rawRows[start]); ok {
+				region := []string{body}
+				for _, j := range cell[:footer] {
+					region = append(region, rawRows[j])
+				}
+				if bodyIsPlaceholder(strings.Join(region, "\n")) {
+					return "", true
+				}
 			}
 		}
 	}
 
-	// Continuation rows: indented rows, and blank rows inside a multi-line
-	// draft, the same extent codexCells gives the composer cell.
-	var cont []string
+	parts := append([]string{first}, cont...)
+	return NormalizePromptText(strings.Join(parts, " ")), true
+}
+
+// codexCellRows returns the indices of the non-blank rows that continue the
+// Codex composer cell whose glyph row is rows[start] (indented rows,
+// bridging blank rows, the extent codexCells gives the cell), and footer:
+// how many of them are input rather than Codex's model/hint footer. Codex
+// 0.167 draws a one- or two-row footer after a blank row, so the rows after
+// the cell's last blank gap are the footer, at most two of them; any more
+// count as input. With no blank gap, the cell's last row is the footer, the
+// reader's long-standing convention. rows must be ANSI-free.
+func codexCellRows(rows []string, start int) (cell []int, footer int) {
+	gap := -1
 	for j := start + 1; j < len(rows); j++ {
 		if startsIndented(rows[j]) && strings.TrimSpace(rows[j]) != "" {
-			cont = append(cont, rows[j])
+			cell = append(cell, j)
 			continue
 		}
 		if strings.TrimSpace(rows[j]) == "" {
@@ -68,17 +97,20 @@ func CodexComposerDraft(raw string, strip func(string) string) (draft string, co
 				next++
 			}
 			if next < len(rows) && startsIndented(rows[next]) {
+				gap = len(cell)
 				j = next - 1
 				continue
 			}
 		}
 		break
 	}
-	// The last indented row of the cell is Codex's footer.
-	if len(cont) > 0 {
-		cont = cont[:len(cont)-1]
+	const maxFooterRows = 2
+	switch {
+	case len(cell) == 0:
+		return cell, 0
+	case gap < 0:
+		return cell, len(cell) - 1
+	default:
+		return cell, max(gap, len(cell)-maxFooterRows)
 	}
-
-	parts := append([]string{first}, cont...)
-	return NormalizePromptText(strings.Join(parts, " ")), true
 }
