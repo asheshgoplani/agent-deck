@@ -375,13 +375,14 @@ func WithMultiRepoPaths(paths []string) ContainerConfigOption {
 			newVols = append(newVols, v)
 		}
 		// Mount each path under /workspace/<dirname>, deduplicating names
-		seen := make(map[string]int)
+		used := make(map[string]bool, len(paths))
 		for _, p := range paths {
-			dirname := filepath.Base(p)
-			if n := seen[dirname]; n > 0 {
-				dirname = fmt.Sprintf("%s-%d", dirname, n)
+			base := filepath.Base(p)
+			dirname := base
+			for n := 1; used[dirname]; n++ {
+				dirname = fmt.Sprintf("%s-%d", base, n)
 			}
-			seen[filepath.Base(p)]++
+			used[dirname] = true
 			newVols = append(newVols, VolumeMount{
 				hostPath:      p,
 				containerPath: filepath.Join(containerWorkDir, dirname),
