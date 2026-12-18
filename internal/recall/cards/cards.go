@@ -17,6 +17,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/recall"
 	"github.com/asheshgoplani/agent-deck/internal/recall/store"
@@ -32,8 +33,25 @@ const PreviewChars = 200
 
 // syncPreview covers both directions, including imports from older senders.
 // Scrub before the wire limit can split a token. Local search stays unchanged.
+//
+// The stored preview is already the first prompt clipped to PreviewChars
+// bytes, so a secret that crosses that limit arrives cut short, below the
+// length the scrub rules recognise. Text at or over the limit is treated as
+// clipped: after the scrub and the clip, the token-like run that touches the
+// end is dropped, so no fragment of a cut secret leaves or lands.
 func syncPreview(text string) string {
-	return recall.ClipBytes(trace.Scrub(text), PreviewChars)
+	out := recall.ClipBytes(trace.Scrub(text), PreviewChars)
+	if len(text) > PreviewChars-utf8.UTFMax {
+		out = strings.TrimRightFunc(out, isTokenByte)
+	}
+	return out
+}
+
+// isTokenByte reports the characters a secret token, a base64 or hex blob,
+// or a name=value pair is made of.
+func isTokenByte(r rune) bool {
+	return r < utf8.RuneSelf && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+		strings.ContainsRune("+/=_.~-:", r))
 }
 
 // Line kinds.
