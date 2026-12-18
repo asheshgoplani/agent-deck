@@ -313,6 +313,9 @@ func FormatEvery(d time.Duration) string {
 
 // SetStatus sets (or replaces) the status: line of one order.
 func SetStatus(text, name, status string) (string, error) {
+	if name == "" {
+		return "", fmt.Errorf("no order named %q", name)
+	}
 	secs := splitSections(text)
 	for i, s := range secs {
 		if s.name != name {
@@ -339,6 +342,9 @@ func SetStatus(text, name, status string) (string, error) {
 
 // Remove drops one order's section.
 func Remove(text, name string) (string, error) {
+	if name == "" {
+		return "", fmt.Errorf("no order named %q", name)
+	}
 	secs := splitSections(text)
 	for i, s := range secs {
 		if s.name == name {
