@@ -46,7 +46,7 @@ func provSeed(v reflect.Value, skip map[string]bool, depth int, seeded map[strin
 		return
 	}
 	switch v.Kind() {
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if v.IsNil() {
 			if v.CanSet() && v.Type().Elem().Kind() == reflect.Struct && v.Type().Elem().PkgPath() == "github.com/asheshgoplani/agent-deck/internal/session" {
 				v.Set(reflect.New(v.Type().Elem()))
@@ -97,7 +97,7 @@ func provSeed(v reflect.Value, skip map[string]bool, depth int, seeded map[strin
 					fv.Set(m)
 					seeded[f.Name] = true
 				}
-			case reflect.Struct, reflect.Ptr:
+			case reflect.Struct, reflect.Pointer:
 				provSeed(fv, skip, depth+1, seeded)
 			}
 		}

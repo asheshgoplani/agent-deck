@@ -34,7 +34,7 @@ func seedStrings(v reflect.Value, p string, skip map[string]bool, depth int) {
 		return
 	}
 	switch v.Kind() {
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if !v.IsNil() {
 			seedStrings(v.Elem(), p, skip, depth+1)
 		}
@@ -59,7 +59,7 @@ func seedStrings(v reflect.Value, p string, skip map[string]bool, depth int) {
 						seedStrings(fv.Index(j), p, skip, depth+1)
 					}
 				}
-			case reflect.Struct, reflect.Ptr:
+			case reflect.Struct, reflect.Pointer:
 				seedStrings(fv, p, skip, depth+1)
 			}
 		}
