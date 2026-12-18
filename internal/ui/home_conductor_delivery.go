@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/costs"
@@ -345,13 +346,19 @@ func deliverToConductorPaneForTool(p conductorPane, tool, msg string, ownPasteMa
 			continue
 		}
 
-		if tool == session.ConductorAgentPi || (tool != "" && !session.IsClaudeCompatible(tool) && session.IsCodexCompatible(tool)) {
+		if !conductorReadsClaudeComposer(tool) {
 			// Pi and Codex: read the box with the tool's own reader.
 			draft, visible := conductorDraftReader(tool)(raw, tmux.StripANSI)
+			// What the box shows as typed: Codex's input rows without its
+			// footer, which Codex 0.167 draws after a blank row.
+			typed := draft
+			if tool != session.ConductorAgentPi {
+				typed, _ = send.CodexComposerInput(raw, tmux.StripANSI)
+			}
 			switch {
 			case !visible:
 				// No composer identified: no key.
-			case send.DraftIsOurMessage(draft, msg):
+			case send.DraftIsOurMessage(typed, msg):
 				sawUnsent = true
 				if err := p.SendEnter(); err != nil {
 					return fmt.Errorf("retry enter: %w", err)
@@ -417,9 +424,29 @@ func conductorComposerHoldsPasteMarker(raw string) bool {
 // an "Enter to confirm" / "Esc to cancel" footer, or the tool's interactive
 // menu substate. Claude's menu detector always runs: a wrapped Claude
 // conductor can report its tool as "shell".
+//
+// For a Claude-read pane whose bottom-most frame is Claude's composer
+// (send.ComposerBounds), only the live UI is read: the frame and what is
+// drawn under it. The transcript above the frame is output, and it may show
+// dialog text (Claude's session survey, a reply quoting "❯ 1. Yes" or
+// "Esc to cancel") while the composer owns the keyboard. A dialog drawn
+// under a frame is still read; one drawn in its place leaves no valid
+// frame, so the whole pane is read as before.
 func conductorDialogOpen(tool, content string) bool {
+	if conductorReadsClaudeComposer(tool) {
+		lines := strings.Split(content, "\n")
+		if top, _ := send.ComposerBounds(lines); top >= 0 {
+			content = strings.Join(lines[top:], "\n")
+		}
+	}
 	if send.DialogOpen(content) || session.InteractiveMenuOpen(session.ConductorAgentClaude, content) {
 		return true
 	}
 	return tool != "" && tool != session.ConductorAgentClaude && session.InteractiveMenuOpen(tool, content)
+}
+
+// conductorReadsClaudeComposer reports a conductor whose composer is read
+// with Claude's reader: anything but pi and Codex (conductorDraftReader).
+func conductorReadsClaudeComposer(tool string) bool {
+	return tool != session.ConductorAgentPi && (tool == "" || session.IsClaudeCompatible(tool) || !session.IsCodexCompatible(tool))
 }
