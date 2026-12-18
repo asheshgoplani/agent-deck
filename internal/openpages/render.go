@@ -667,6 +667,62 @@ func hidesLoader(doc []byte) bool {
 			return true
 		}
 	}
+	return readsCDATAAtIntegrationPoint(doc, sum)
+}
+
+var cdataOpen = []byte("<![CDATA[")
+
+// readsCDATAAtIntegrationPoint reports whether x/net/html reads a CDATA
+// section where Chromium does not. Go reads "<![CDATA[" as CDATA whenever the
+// current node is an SVG/MathML element; Chromium not at an HTML or MathML
+// text integration point (svg desc, title, foreignObject; math mi, mo, mn,
+// ms, mtext, annotation-xml), where it is a bogus comment that ends at the
+// first ">" and what follows is markup. There Go's tree holds text where the
+// browser's holds elements, so the check above cannot be trusted. The rewrite
+// ends each CDATA it reads as a comment at that same ">", but not one inside
+// what it reads as raw text (<noscript>, markup in a sandboxed srcdoc frame;
+// an SVG <style>).
+//
+// A copy of doc is parsed with a mark after each "<![CDATA[": the mark is in
+// a text node only where Go read a CDATA section (or raw text). Any such
+// text node at an integration point, or in an HTML element that is not raw
+// text (an element the parser reopened there), counts as one. The mark is
+// letters and digits only: it moves no token boundary in either reading.
+func readsCDATAAtIntegrationPoint(doc []byte, sum [sha256.Size]byte) bool {
+	if !bytes.Contains(doc, cdataOpen) {
+		return false
+	}
+	mark := fmt.Sprintf("openpagescdata%x", sum)
+	marked := bytes.ReplaceAll(doc, cdataOpen, append(bytes.Clone(cdataOpen), mark...))
+	for _, scripting := range []bool{true, false} {
+		root, err := xhtml.ParseWithOptions(bytes.NewReader(marked), xhtml.ParseOptionEnableScripting(scripting))
+		if err != nil || cdataTextAtIntegrationPoint(root, mark) {
+			return true
+		}
+	}
+	return false
+}
+
+func cdataTextAtIntegrationPoint(n *xhtml.Node, mark string) bool {
+	if n.Type == xhtml.TextNode && strings.Contains(n.Data, mark) {
+		p := n.Parent
+		if p == nil || p.Type != xhtml.ElementNode {
+			return true
+		}
+		if p.Namespace == "" {
+			return !rawTextTags[p.Data]
+		}
+		switch p.Data {
+		case "desc", "title", "foreignObject", "mi", "mo", "mn", "ms", "mtext", "annotation-xml":
+			return true
+		}
+		return false
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if cdataTextAtIntegrationPoint(c, mark) {
+			return true
+		}
+	}
 	return false
 }
 

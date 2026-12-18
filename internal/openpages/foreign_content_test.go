@@ -235,6 +235,8 @@ func FuzzInlineHTML(f *testing.F) {
 		`<svg><desc><template></template></desc></svg><style/><a title="</style><link rel=preconnect href=//x>">`,
 		`<svg><desc><template></template><svg><style><a title="</style><!--"><p><link rel=preconnect href=//x>--></desc><![CDATA[`,
 		"\x00<style/><a title=\"</style><link rel=preconnect href=//x t='\">'><frameset>",
+		`<iframe sandbox srcdoc="&lt;noscript&gt;&lt;svg&gt;&lt;desc&gt;&lt;![CDATA[x&gt;&lt;style/&gt;&lt;a title='&lt;/noscript&gt;'&gt;&lt;a title='&lt;/style&gt;&lt;link rel=preconnect href=//x&gt;'&gt;"></iframe>`,
+		`<svg><style><desc><![CDATA[x><xmp><a title='</style>'><a title='</xmp><link rel=preconnect href=//x>'>`,
 	} {
 		f.Add([]byte(s))
 	}
