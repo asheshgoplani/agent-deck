@@ -64,7 +64,32 @@ func composerMarkerBody(line string) (string, bool) {
 	if best < 0 {
 		return "", false
 	}
-	return line[best+size:], true
+	// Keep the rendering state set before the glyph: a colour that starts
+	// before the prompt still paints the first input cell (issue #3649
+	// review). Replaying the prefix's SGR sequences reproduces it.
+	return sgrSequences(line[:best]) + line[best+size:], true
+}
+
+// sgrSequences returns the SGR escape sequences in s, in order.
+func sgrSequences(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != 0x1b || i+1 >= len(s) || s[i+1] != '[' {
+			continue
+		}
+		j := i + 2
+		for j < len(s) && !isCSIFinal(s[j]) {
+			j++
+		}
+		if j >= len(s) {
+			break
+		}
+		if s[j] == 'm' {
+			b.WriteString(s[i : j+1])
+		}
+		i = j
+	}
+	return b.String()
 }
 
 // atColumnZero reports whether a stripped row starts with a prompt glyph at
@@ -475,19 +500,26 @@ func composerInputRegion(raw string) (string, bool) {
 	}
 	lines := strings.Split(raw, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
-		if atColumnZero(tmux.StripANSI(lines[i])) {
-			return composerRegion(lines, i, false)
+		if !atColumnZero(tmux.StripANSI(lines[i])) {
+			continue
 		}
+		// Two prompt rows in a row (a typed prompt with a prompt-shaped
+		// status line under it): which one is the input is unclear, so
+		// there is no readable region and nothing reads as a suggestion.
+		if i > 0 && atColumnZero(tmux.StripANSI(lines[i-1])) {
+			return "", false
+		}
+		return composerRegion(lines, i, false)
 	}
 	return "", false
 }
 
 // composerRegionVetoesHint reports draft evidence in the composer's raw
 // input region that text matching (the idle hint `Try "..."`, the queued
-// hint) must never override: a paste or image chip, or a cursor anywhere
-// but on the first visible cell. Claude draws its hints with the cursor on
-// their first character; a cursor inside or after the text, or a chip,
-// marks typed input.
+// hint) must never override: a paste or image chip, a cursor anywhere but
+// on the first visible cell, or text that starts below the prompt row.
+// Claude draws its hints on the prompt row with the cursor on their first
+// character; anything else marks typed input.
 func composerRegionVetoesHint(raw string) bool {
 	region, ok := composerInputRegion(raw)
 	if !ok {
@@ -498,10 +530,19 @@ func composerRegionVetoesHint(raw string) bool {
 		return true
 	}
 	var text strings.Builder
+	seen := false
 	for i, c := range cells {
 		text.WriteRune(c.r)
 		if (i > 0 && c.st.inverse) || (i == 0 && c.pad && len(cells) > 1) {
 			return true
+		}
+		if !c.pad && !seen {
+			seen = true
+			if c.row != 0 {
+				// The first visible cell sits below the prompt row:
+				// Claude draws its hints on the prompt row.
+				return true
+			}
 		}
 	}
 	return holdsAttachmentMarker(text.String())

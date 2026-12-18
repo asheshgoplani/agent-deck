@@ -97,13 +97,10 @@ func codexComposer(raw string, strip func(string) string, inputOnly bool) (strin
 			cont = append(cont, rows[j])
 		}
 	} else {
-		// Every row of the cell but a footer-shaped last one: the guard
-		// counts anything else as operator text.
-		for _, j := range cell {
+		// Every row before the footer, the boundary the placeholder
+		// decision uses: the guard counts all of it as operator text.
+		for _, j := range cell[:footer] {
 			cont = append(cont, rows[j])
-		}
-		if len(cont) > 0 && codexFooterShaped(cont[len(cont)-1]) {
-			cont = cont[:len(cont)-1]
 		}
 	}
 
@@ -118,7 +115,7 @@ func codexComposer(raw string, strip func(string) string, inputOnly bool) (strin
 // cursor counts as non-blank), and footer: how many of them are input
 // rather than Codex's model/hint footer, for the placeholder decision. Rows
 // are excluded as footer only on positive evidence: the cell's last row
-// when it is footer-shaped (codexFooterShaped), or, Codex 0.167's layout,
+// when it is a model or hint row and holds no cursor, or, Codex 0.167's layout,
 // the whole group after the cell's last blank row when it is at most
 // maxCodexFooterRows rows: a model/context line (codexModelLine) followed
 // only by hint rows (codexHintRow). Anything else counts as input, so an
@@ -147,14 +144,17 @@ func codexCellRows(rows, raw []string, start int) (cell []int, footer int) {
 		}
 		break
 	}
+	// A row holding the cursor is input, whatever its text says.
+	model := func(j int) bool { return !rowHasCursor(raw, j) && codexModelLine(rows[j]) }
+	hint := func(j int) bool { return !rowHasCursor(raw, j) && codexHintRow(rows[j]) }
 	n := len(cell)
-	if n == 0 || !codexFooterShaped(rows[cell[n-1]]) {
+	if n == 0 || !(model(cell[n-1]) || hint(cell[n-1])) {
 		return cell, n
 	}
-	if lastGap >= 0 && n-lastGap <= maxCodexFooterRows && codexModelLine(rows[cell[lastGap]]) {
+	if lastGap >= 0 && n-lastGap <= maxCodexFooterRows && model(cell[lastGap]) {
 		group := true
 		for _, j := range cell[lastGap+1:] {
-			group = group && codexHintRow(rows[j])
+			group = group && hint(j)
 		}
 		if group {
 			return cell, lastGap
@@ -197,34 +197,30 @@ func rowHasCursor(raw []string, j int) bool {
 // hints, warnings).
 const maxCodexFooterRows = 3
 
-// codexFooterShaped reports a row shaped like a line of the footer Codex
-// draws under its composer (codexModelLine or codexHintRow). A row holding a
-// paste or image chip is never footer.
-func codexFooterShaped(row string) bool {
-	return codexModelLine(row) || codexHintRow(row)
-}
-
 // codexModelLine reports Codex's model/context footer line, e.g.
 // "gpt-6-sol · ~/proj · Context 70% left" or "GPT-6.1 Terra low Fast ·
-// ~/work/proj": a "·"-separated line that names a model, a context figure
-// or, after a "·", a path.
+// ~/work/proj": it starts with a model id (a word holding a hyphen or a
+// digit), up to four more words, then "·". An ordinary sentence such as
+// "review · ~/work/changes" is not one.
 func codexModelLine(row string) bool {
-	if !strings.Contains(row, "·") || holdsAttachmentMarker(strings.Join(strings.Fields(row), "")) {
+	if holdsAttachmentMarker(strings.Join(strings.Fields(row), "")) {
 		return false
 	}
 	return codexModelRe.MatchString(row)
 }
 
-var codexModelRe = regexp.MustCompile(`(?i)^\s*(gpt|o\d|codex|claude|gemini)[\w.\-]*|context \d+%|·\s*[~/]`)
+var codexModelRe = regexp.MustCompile(`^\s*[A-Za-z][\w.]*[-\d][\w.\-]*(\s+[\w.\-%]+){0,4}\s+·`)
 
-// codexHintRow reports Codex 0.167's hint footer row: key hints or the
-// warnings counter ("← for agents · ? for shortcuts", "⚠ 3 warnings · f2
-// to view").
+// codexHintRow reports Codex 0.167's hint footer row, made only of its key
+// hints and warnings counter ("← for agents · ? for shortcuts", "⚠ 3
+// warnings · f2 to view", cut short at narrow widths). A sentence that
+// merely contains "for agents" or "3 warnings" is not one.
 func codexHintRow(row string) bool {
-	if holdsAttachmentMarker(strings.Join(strings.Fields(row), "")) {
-		return false
-	}
-	return codexHintRe.MatchString(row)
+	return codexHintAnchorRe.MatchString(row) &&
+		strings.TrimSpace(codexHintTokenRe.ReplaceAllString(row, "")) == ""
 }
 
-var codexHintRe = regexp.MustCompile(`(?i)for shortcuts|for agents|\d+ warnings?\b|f2 to view`)
+var (
+	codexHintAnchorRe = regexp.MustCompile(`←\s*for\s+agents|\?\s*for\s+shortcuts|⚠\s*\d`)
+	codexHintTokenRe  = regexp.MustCompile(`←\s*for\s+agents|\?\s*for\s+shortcuts|⚠\s*\d+(\s*w[a-z]*)?|f2(\s+to(\s+v[a-z]*)?)?|·`)
+)
