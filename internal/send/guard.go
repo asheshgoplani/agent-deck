@@ -73,7 +73,7 @@ func ComposerDraft(raw string, strip func(string) string) (draft string, compose
 	}
 	body = NormalizePromptText(body)
 	if body == "" || IsComposerPlaceholder(body) {
-		if region == "" || IsComposerPlaceholder(region) {
+		if region == "" || (IsComposerPlaceholder(region) && !composerRegionVetoesHint(raw)) {
 			return "", true
 		}
 		return region, true
@@ -264,6 +264,9 @@ func clearComposerResult(start time.Time, raw string, strip func(string) string,
 		body, ok := full(raw, strip)
 		empty = ok && FullBodyEmpty(body)
 	}
+	// A chip or a displaced cursor in the box is never empty, whatever its
+	// text looks like.
+	empty = empty && !composerRegionVetoesHint(raw)
 	return ComposerGuardResult{
 		Held:                    time.Since(start),
 		ComposerPasteMarkerFree: true,

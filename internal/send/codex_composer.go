@@ -1,6 +1,9 @@
 package send
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // Codex composer introspection for the composer-draft guard (issues #1409,
 // #2536).
@@ -58,20 +61,22 @@ func codexComposer(raw string, strip func(string) string, inputOnly bool) (strin
 	}
 
 	first := NormalizePromptText(strings.TrimPrefix(rows[start], codexPromptGlyph))
+	var rawAligned []string
+	if len(rawRows) == len(rows) {
+		rawAligned = rawRows
+	}
+	cell, footer := codexCellRows(rows, rawAligned, start)
 	if first != "" {
-		cell, footer := codexCellRows(rows, start)
-		if first == codexDefaultPlaceholder && footer == 0 {
+		if first == codexDefaultPlaceholder && footer == 0 && !rowHasCursor(rawAligned, start) {
 			return "", true
 		}
 		// The placeholder decision covers every input row of the cell, not
-		// only the glyph row: a grey paste chip followed by typed rows is a
-		// draft (issue #3649 review).
-		if len(rawRows) == len(rows) {
+		// only the glyph row, blank and cursor-only rows included: a grey
+		// paste chip followed by typed rows is a draft (issue #3649 review).
+		if rawAligned != nil {
 			if body, ok := composerMarkerBody(rawRows[start]); ok {
-				region := []string{body}
-				for _, j := range cell[:footer] {
-					region = append(region, rawRows[j])
-				}
+				end := codexInputEnd(cell, footer, start)
+				region := append([]string{body}, rawRows[start+1:end]...)
 				if bodyIsPlaceholder(strings.Join(region, "\n")) {
 					return "", true
 				}
@@ -79,63 +84,59 @@ func codexComposer(raw string, strip func(string) string, inputOnly bool) (strin
 		}
 	}
 
-	// Continuation rows: indented rows, and blank rows inside a multi-line
-	// draft, the same extent codexCells gives the composer cell.
 	var cont []string
-	stoppedAtBlank := false
-	for j := start + 1; j < len(rows); j++ {
-		if startsIndented(rows[j]) && strings.TrimSpace(rows[j]) != "" {
+	if inputOnly {
+		// Only the input rows, the boundary the placeholder decision uses.
+		// With no recognizable footer the reader keeps its long-standing
+		// convention that the cell's last row is the footer.
+		in := cell[:footer]
+		if footer == len(cell) && footer > 0 {
+			in = cell[:footer-1]
+		}
+		for _, j := range in {
 			cont = append(cont, rows[j])
-			continue
 		}
-		if strings.TrimSpace(rows[j]) == "" {
-			next := j + 1
-			for next < len(rows) && strings.TrimSpace(rows[next]) == "" {
-				next++
-			}
-			if next < len(rows) && startsIndented(rows[next]) {
-				if inputOnly && codexFooterRows(rows[next:]) {
-					// Codex 0.167: the footer follows a blank row and
-					// ends the pane, so the input ends here.
-					stoppedAtBlank = true
-					break
-				}
-				j = next - 1
-				continue
-			}
+	} else {
+		// Every row of the cell but a footer-shaped last one: the guard
+		// counts anything else as operator text.
+		for _, j := range cell {
+			cont = append(cont, rows[j])
 		}
-		break
-	}
-	// The last indented row of the cell is Codex's footer.
-	if len(cont) > 0 && !stoppedAtBlank {
-		cont = cont[:len(cont)-1]
+		if len(cont) > 0 && codexFooterShaped(cont[len(cont)-1]) {
+			cont = cont[:len(cont)-1]
+		}
 	}
 
 	parts := append([]string{first}, cont...)
 	return NormalizePromptText(strings.Join(parts, " ")), true
 }
 
-// codexCellRows returns the indices of the non-blank rows that continue the
-// Codex composer cell whose glyph row is rows[start] (indented rows,
-// bridging blank rows, the extent codexCells gives the cell), and footer:
-// how many of them are input rather than Codex's model/hint footer, for the
-// placeholder decision. Rows are excluded as footer only on positive
-// evidence: the cell's last row when it is footer-shaped
-// (codexFooterShaped), or, Codex 0.167's layout, the whole group after the
-// cell's last blank row when it is at most maxCodexFooterRows rows: one
-// footer-shaped row followed only by hint rows (codexHintRow). Anything else counts as input, so an
+// codexCellRows returns the indices of the rows that continue the Codex
+// composer cell whose glyph row is rows[start] (indented non-blank rows,
+// bridging blank rows, the extent codexCells gives the cell; with raw, the
+// ANSI-bearing rows aligned with rows, a row holding only the inverse
+// cursor counts as non-blank), and footer: how many of them are input
+// rather than Codex's model/hint footer, for the placeholder decision. Rows
+// are excluded as footer only on positive evidence: the cell's last row
+// when it is footer-shaped (codexFooterShaped), or, Codex 0.167's layout,
+// the whole group after the cell's last blank row when it is at most
+// maxCodexFooterRows rows: a model/context line (codexModelLine) followed
+// only by hint rows (codexHintRow). Anything else counts as input, so an
 // unrecognized row can only make a placeholder read as a draft. rows must
 // be ANSI-free.
-func codexCellRows(rows []string, start int) (cell []int, footer int) {
+func codexCellRows(rows, raw []string, start int) (cell []int, footer int) {
+	blank := func(j int) bool {
+		return strings.TrimSpace(rows[j]) == "" && !rowHasCursor(raw, j)
+	}
 	lastGap := -1
 	for j := start + 1; j < len(rows); j++ {
-		if startsIndented(rows[j]) && strings.TrimSpace(rows[j]) != "" {
+		if startsIndented(rows[j]) && !blank(j) {
 			cell = append(cell, j)
 			continue
 		}
-		if strings.TrimSpace(rows[j]) == "" {
+		if blank(j) {
 			next := j + 1
-			for next < len(rows) && strings.TrimSpace(rows[next]) == "" {
+			for next < len(rows) && blank(next) {
 				next++
 			}
 			if next < len(rows) && startsIndented(rows[next]) {
@@ -150,9 +151,8 @@ func codexCellRows(rows []string, start int) (cell []int, footer int) {
 	if n == 0 || !codexFooterShaped(rows[cell[n-1]]) {
 		return cell, n
 	}
-	if lastGap >= 0 && n-lastGap <= maxCodexFooterRows && codexHintRow(rows[cell[n-1]]) {
-		// One model/context line, then hint rows only.
-		group := codexFooterShaped(rows[cell[lastGap]])
+	if lastGap >= 0 && n-lastGap <= maxCodexFooterRows && codexModelLine(rows[cell[lastGap]]) {
+		group := true
 		for _, j := range cell[lastGap+1:] {
 			group = group && codexHintRow(rows[j])
 		}
@@ -163,37 +163,68 @@ func codexCellRows(rows []string, start int) (cell []int, footer int) {
 	return cell, n - 1
 }
 
+// codexInputEnd is the row index (exclusive) where the input rows of a
+// Codex cell end: the first footer row, or just past the cell's last row.
+func codexInputEnd(cell []int, footer, start int) int {
+	switch {
+	case footer < len(cell):
+		return cell[footer]
+	case len(cell) > 0:
+		return cell[len(cell)-1] + 1
+	}
+	return start + 1
+}
+
+// rowHasCursor reports whether raw row j paints an inverse cell (the
+// cursor), which a stripped row shows as blank. False without raw rows.
+func rowHasCursor(raw []string, j int) bool {
+	if j < 0 || j >= len(raw) {
+		return false
+	}
+	cells, ok := composerCells(raw[j])
+	if !ok {
+		return true
+	}
+	for _, c := range cells {
+		if c.st.inverse {
+			return true
+		}
+	}
+	return false
+}
+
 // maxCodexFooterRows is the most rows Codex draws in its footer (model,
-// hints, warnings); codexFooterRows uses the same bound.
+// hints, warnings).
 const maxCodexFooterRows = 3
 
 // codexFooterShaped reports a row shaped like a line of the footer Codex
-// draws under its composer: the model/context line ("gpt-6-sol · ~/proj ·
-// Context 70% left") or the hint line ("← for agents · ? for shortcuts",
-// "⚠ 3 warnings · f2 to view").
+// draws under its composer (codexModelLine or codexHintRow). A row holding a
+// paste or image chip is never footer.
 func codexFooterShaped(row string) bool {
-	return strings.Contains(row, "·") || codexHintRow(row)
+	return codexModelLine(row) || codexHintRow(row)
 }
 
-// codexHintRow reports Codex 0.167's second footer row: key hints or the
-// right-aligned warnings counter.
-func codexHintRow(row string) bool {
-	r := strings.ToLower(row)
-	return strings.Contains(r, "for shortcuts") || strings.Contains(r, "for agents") || strings.Contains(row, "⚠")
-}
-
-// codexFooterRows reports rows that can be the footer Codex draws under its
-// composer: up to three non-blank rows, all indented, ending the pane.
-func codexFooterRows(rows []string) bool {
-	n := 0
-	for _, r := range rows {
-		if strings.TrimSpace(r) == "" {
-			continue
-		}
-		if !startsIndented(r) {
-			return false
-		}
-		n++
+// codexModelLine reports Codex's model/context footer line, e.g.
+// "gpt-6-sol · ~/proj · Context 70% left" or "GPT-6.1 Terra low Fast ·
+// ~/work/proj": a "·"-separated line that names a model, a context figure
+// or, after a "·", a path.
+func codexModelLine(row string) bool {
+	if !strings.Contains(row, "·") || holdsAttachmentMarker(strings.Join(strings.Fields(row), "")) {
+		return false
 	}
-	return n > 0 && n <= 3
+	return codexModelRe.MatchString(row)
 }
+
+var codexModelRe = regexp.MustCompile(`(?i)^\s*(gpt|o\d|codex|claude|gemini)[\w.\-]*|context \d+%|·\s*[~/]`)
+
+// codexHintRow reports Codex 0.167's hint footer row: key hints or the
+// warnings counter ("← for agents · ? for shortcuts", "⚠ 3 warnings · f2
+// to view").
+func codexHintRow(row string) bool {
+	if holdsAttachmentMarker(strings.Join(strings.Fields(row), "")) {
+		return false
+	}
+	return codexHintRe.MatchString(row)
+}
+
+var codexHintRe = regexp.MustCompile(`(?i)for shortcuts|for agents|\d+ warnings?\b|f2 to view`)

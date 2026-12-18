@@ -332,7 +332,7 @@ func ProbeComposer(capture func() (string, error), claude bool) ComposerProbe {
 	if claude {
 		p.SuggestionShown = ComposerBodyIsSuggestion(raw)
 		body, ok := ClaudeComposerFullBody(raw, tmux.StripANSI)
-		p.ComposerEmpty = ok && FullBodyEmpty(body)
+		p.ComposerEmpty = ok && FullBodyEmpty(body) && !composerRegionVetoesHint(raw)
 	}
 	return p
 }

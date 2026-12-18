@@ -2,6 +2,9 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -89,6 +92,107 @@ func TestIssue3649_ReviewLayoutsNeverReachTyping(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			target := &mockSendRetryTarget{panes: []string{tc.raw}, sendKeysErr: errors.New("mock transport stopped at typing boundary")}
 			result, _ := executeSend(target, tc.tool, "send example", false, sendExecTuning{})
+			if target.sendKeysCalls != 0 || result.delivery != deliveryComposerBlocked {
+				t.Errorf("draft must block before typing: delivery=%s sends=%d", result.delivery, target.sendKeysCalls)
+			}
+		})
+	}
+}
+
+// The third round of review rendered nine composers in a private tmux
+// (testdata/issue3649) and added layouts around the prompt row: a line
+// break right after the prompt, a later or inline prompt glyph, a cursor
+// alone on a row, a coloured first glyph, hint text holding a chip or a
+// cursor, and Codex rows that only resemble a footer. All hold operator
+// input and must block before typing.
+func TestIssue3649_Round3LayoutsNeverReachTyping(t *testing.T) {
+	const grey = "\x1b[38;5;240m"
+	const rgb = "\x1b[38;2;120;124;120m"
+	const dim = "\x1b[2m"
+	const reset = "\x1b[0m"
+	const cur = "\x1b[7m " + reset
+	const chip = "[Pasted text #1 +3 lines]"
+	const img = "[Image #2]"
+	const direct = "\n  gpt-6-sol · /work/sb · Context 100% left\n"
+	const hints = "\n  ← for agents · ? for shortcuts\n"
+	const two = "\n\n  GPT-6.1 Terra low Fast · ~/work/proj" + hints
+	const token = "› " + grey + "token" + reset
+	const title = "› Ask Codex to do anything"
+	div := strings.Repeat("─", 40)
+	const unframed = "some prior output\n"
+	type test struct{ name, tool, raw string }
+	var cases []test
+	files, err := filepath.Glob(filepath.Join("testdata", "issue3649", "*.ansi"))
+	if err != nil || len(files) != 9 {
+		t.Fatalf("captures: %v %v", files, err)
+	}
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimSuffix(filepath.Base(f), ".ansi")
+		tool := "claude"
+		if strings.HasPrefix(name, "cx-") {
+			tool = "codex"
+		}
+		cases = append(cases, test{name, tool, string(raw)})
+	}
+	cases = append(cases, []test{
+		{"cl-break-dim", "claude", claudeComposer("\n  " + dim + "private draft" + reset)},
+		{"cl-break-plain", "claude", claudeComposer("\n  private draft")},
+		{"cl-break-chip", "claude", claudeComposer("\n  " + grey + chip + reset)},
+		{"cl-break-red-then-grey", "claude", claudeComposer("\n  \x1b[31m界" + grey + "token" + reset)},
+		{"cl-mid-gap", "claude", claudeComposer(rgb + "notes" + reset + "\n\n  " + dim + "keep my draft" + reset)},
+		{"cl-mid-gap-normal", "claude", claudeComposer(rgb + "notes" + reset + "\n\n  keep my draft")},
+		{"cl-unframed-quoted", "claude", "❯ " + chip + "\n  › " + rgb + "notes" + reset + "\n"},
+		{"cl-unframed-inline", "claude", "❯ \n  keep the ❯ glyph" + cur + "\n"},
+		{"cl-unframed-hr", "claude", "❯ \n  ----------\n  my draft 界" + cur + "\n"},
+		{"cl-unframed-tag", "claude", "❯ \n  my draft 界" + cur + "\n"},
+		{"cl-framed-marker", "claude", claudeComposer("first line\n  ❯ " + grey + "token" + reset)},
+		{"cl-hint-image", "claude", claudeComposer("Try \"" + rgb + img + reset + "\"" + cur)},
+		{"cl-hint-text", "claude", claudeComposer("Try \"use this branch\"" + cur)},
+		{"cl-hint-middle", "claude", claudeComposer("Try \"use \x1b[7mt" + reset + "his branch\"")},
+		{"cl-hint-split-chip", "claude", claudeComposer("Try \"" + grey + "[Pas\n  ted text #1 +3 lines]" + reset + "\"")},
+		{"cl-hint-plus-text", "claude", claudeComposer("Try \"a\"\n\n  my notes" + cur)},
+		{"cl-red-then-grey", "claude", claudeComposer("\x1b[31m界" + grey + "token" + reset)},
+		{"cl-inverse-after", "claude", claudeComposer(grey + "token" + reset + "\n  " + cur)},
+		{"cl-dim-inline", "claude", claudeComposer(dim + "token" + reset + " plain " + grey + "text" + reset)},
+		{"cx-inline-no-chip", "codex", "› keep my draft 界 ❯ " + rgb + "token" + reset + direct},
+		{"cx-inline-other", "codex", "› keep my draft 界 › " + rgb + "token" + reset + direct},
+		{"cx-inline-dim", "codex", "› keep my draft 界 ❯ " + dim + "token" + reset + two},
+		{"cx-empty-one", "codex", "› \n  " + img + direct},
+		{"cx-empty-nofooter", "codex", "› \n  " + img + "\n"},
+		{"cx-inverse-one", "codex", token + "\n  " + cur + direct},
+		{"cx-inverse-same", "codex", token + cur + direct},
+		{"cx-inverse-dim", "codex", "› " + dim + "token" + reset + "\n  " + cur + two},
+		{"cx-inverse-title", "codex", title + cur + two},
+		{"cx-hint-gap-dot", "codex", token + "\n\n  keep · my draft" + hints},
+		{"cx-hint-gap-image", "codex", token + "\n\n  " + img + " for agents" + hints},
+		{"cx-hint-gap-plain", "codex", title + "\n\n  ⚠ review my notes" + hints},
+		{"cx-hint-gap-control", "codex", token + "\n\n  keep · my draft" + direct},
+		{"cx-hint-2-control", "codex", token + "\n\n  " + img + " for agents" + two},
+		{"cx-hint-gap-warning", "codex", token + "\n\n  ⚠ keep my draft\n  ⚠ 3 warnings · f2 to view\n"},
+		{"cx-grey-plain-two", "codex", token + "\n  keep my draft 界" + two},
+		{"cx-chip-wide-two", "codex", "› " + grey + chip + reset + "\n  界" + two},
+		{"cx-mixed-plain-one", "codex", token + "\n  " + dim + "hold" + reset + " this" + direct},
+
+		{"framed-later-glyph-grey", "claude", claudeComposer("please review\n  ❯ " + grey + "notes above" + reset)},
+		{"framed-later-glyph-dim", "claude", claudeComposer("please review\n  › " + dim + "notes above" + reset)},
+		{"unframed-later-glyph-grey", "claude", unframed + "❯ please review\n  ❯ " + grey + "notes above" + reset + "\n"},
+		{"unframed-later-glyph-chip", "claude", unframed + "❯ please review\n  ❯ " + grey + "[Pasted text #1 +3 lines]" + reset + "\n"},
+		{"framed-hint-then-row", "claude", claudeComposer("Try \"fix lint\"\n  and the tests")},
+		{"framed-sgr-split-chip", "claude", claudeComposer(grey + "[Pas" + reset + grey + "ted text #2]" + reset)},
+		{"framed-suggestion-then-chip-row", "claude", claudeComposer(dim + "run the tests\x1b[22m\n  " + grey + "[Image #2]" + reset)},
+		{"framed-nbsp-chip", "claude", claudeComposer(grey + "[Pasted\u00a0text #1 +3 lines]" + reset)},
+		{"two-frames-lower-holds-draft", "claude", "x\n" + div + "\n❯ " + dim + "ghost" + reset + "\n" + div + "\n" + div + "\n❯ typed\n" + div + "\n"},
+		{"codex-break-then-typed-two-footer", "codex", "› \n  typed after break\n\n  GPT-6.1 Terra · ~/p\n  ← for agents · ? for shortcuts\n"},
+		{"codex-chip-dot-row-two-footer", "codex", "› " + grey + "[Pasted Content 900 chars]" + reset + "\n  a · b\n\n  GPT-6.1 Terra · ~/p\n  ← for agents · ? for shortcuts\n"},
+	}...)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			target := &mockSendRetryTarget{panes: []string{c.raw}, sendKeysErr: errors.New("mock transport stopped at typing boundary")}
+			result, _ := executeSend(target, c.tool, "send example", false, sendExecTuning{})
 			if target.sendKeysCalls != 0 || result.delivery != deliveryComposerBlocked {
 				t.Errorf("draft must block before typing: delivery=%s sends=%d", result.delivery, target.sendKeysCalls)
 			}

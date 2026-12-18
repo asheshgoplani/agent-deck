@@ -52,14 +52,31 @@ import (
 var composerMarkers = []string{"❯", "›"}
 
 // composerMarkerBody returns the remainder of line following the composer
-// marker, and whether a marker was present.
+// marker, and whether a marker was present. The EARLIEST glyph on the line
+// is the prompt; a later "❯" or "›" is text on the prompt row.
 func composerMarkerBody(line string) (string, bool) {
+	best, size := -1, 0
 	for _, marker := range composerMarkers {
-		if idx := strings.Index(line, marker); idx >= 0 {
-			return line[idx+len(marker):], true
+		if idx := strings.Index(line, marker); idx >= 0 && (best < 0 || idx < best) {
+			best, size = idx, len(marker)
 		}
 	}
-	return "", false
+	if best < 0 {
+		return "", false
+	}
+	return line[best+size:], true
+}
+
+// atColumnZero reports whether a stripped row starts with a prompt glyph at
+// column 0, where Claude and Codex draw their composer prompt. An indented
+// glyph is a continuation row, a menu option or quoted text.
+func atColumnZero(stripped string) bool {
+	for _, marker := range composerMarkers {
+		if strings.HasPrefix(stripped, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // sgrState is the running rendering state a suggestion can hide behind.
@@ -71,6 +88,7 @@ type sgrState struct {
 	dim     bool // SGR 2 (faint)
 	grey    bool // grey foreground: SGR 90, 38;5;8, mid ramp, low-saturation truecolour
 	inverse bool // SGR 7: the cell Claude paints its cursor on
+	fg      bool // an explicit foreground colour (not the default) is set
 }
 
 // suggestionStyled reports whether a cell in this state is placeholder
@@ -102,11 +120,13 @@ func applySGR(params string, st *sgrState) {
 				case "5":
 					if p == "38" {
 						st.grey = i+2 < len(parts) && isSuggestionGrey256(strings.TrimSpace(parts[i+2]))
+						st.fg = true
 					}
 					i += 2 // 5;n
 				case "2":
 					if p == "38" {
 						st.grey = i+4 < len(parts) && isSuggestionGreyRGB(parts[i+2], parts[i+3], parts[i+4])
+						st.fg = true
 					}
 					i += 4 // 2;r;g;b
 				default:
@@ -124,10 +144,11 @@ func applySGR(params string, st *sgrState) {
 		case "27":
 			st.inverse = false
 		case "90":
-			st.grey = true
+			st.grey, st.fg = true, true
 		default:
 			if isForegroundColourParam(p) {
 				st.grey = false
+				st.fg = p != "39"
 			}
 		}
 	}
@@ -195,6 +216,11 @@ type composerCell struct {
 	// plainGap reports unstyled padding (or a row break) between this cell
 	// and the previous visible one.
 	plainGap bool
+	// row counts the row breaks before this cell: 0 is the prompt row.
+	row int
+	// blankRowBefore reports a blank row between this cell and the previous
+	// one (two or more row breaks with only padding between).
+	blankRowBefore bool
 }
 
 // composerCells decodes an ANSI-bearing composer region into its visible
@@ -204,6 +230,12 @@ type composerCell struct {
 func composerCells(s string) (cells []composerCell, ok bool) {
 	var st sgrState
 	gap := false
+	row, breaks := 0, 0
+	add := func(c composerCell) {
+		c.plainGap, c.row, c.blankRowBefore = gap, row, breaks >= 2
+		cells = append(cells, c)
+		gap, breaks = false, 0
+	}
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
 			j := i + 2
@@ -224,18 +256,18 @@ func composerCells(s string) (cells []composerCell, ok bool) {
 		switch {
 		case r == '\n':
 			gap = true
+			row++
+			breaks++
 		case isComposerSpace(r):
 			if st.inverse {
-				cells = append(cells, composerCell{r: r, st: st, pad: true, plainGap: gap})
-				gap = false
+				add(composerCell{r: r, st: st, pad: true})
 				continue
 			}
 			if !st.suggestionStyled() {
 				gap = true
 			}
 		default:
-			cells = append(cells, composerCell{r: r, st: st, plainGap: gap})
-			gap = false
+			add(composerCell{r: r, st: st})
 		}
 	}
 	return cells, true
@@ -269,9 +301,10 @@ func holdsAttachmentMarker(cells string) bool {
 	return attachmentMarkerRe.MatchString(strings.ToLower(cells))
 }
 
-// "[image" followed by anything but a letter, so "[images]" in a
-// suggestion's prose is not a chip but "[image 640x480 PNG]" is.
-var attachmentMarkerRe = regexp.MustCompile(`\[pasted|\[\.*truncated|\[image([^a-z]|$)`)
+// Matched without spaces, so "[image 640x480 PNG]" reads "[image640…]";
+// Markdown such as "[images]" or "[pasted](url)" in a suggestion is not a
+// chip.
+var attachmentMarkerRe = regexp.MustCompile(`\[pasted(text|content)|\[\.*truncated|\[image[#\d]`)
 
 // bodyIsPlaceholder reports whether an ANSI-bearing composer region (the
 // body after the prompt glyph plus every continuation row, joined by "\n")
@@ -300,8 +333,11 @@ var attachmentMarkerRe = regexp.MustCompile(`\[pasted|\[\.*truncated|\[image([^a
 //   - the cursor (an inverse cell, padding included) sits anywhere but on
 //     the first visible cell: Claude puts it on text[0] of a suggestion, so
 //     a cursor inside or after the text marks typed input;
-//   - a cursor-form first cell is an inline-completion sigil, or is
-//     separated from the styled tail by unstyled padding;
+//   - the first visible cell is not on the prompt row, or a blank row
+//     separates two runs (a second paragraph);
+//   - a cursor-form first cell is an inline-completion sigil, carries an
+//     explicit non-grey colour, or is separated from the styled tail by
+//     unstyled padding;
 //   - the region has no visible cell (an empty composer).
 //
 // An all-grey or all-dim draft drawn with no visible cursor still reads as
@@ -324,13 +360,17 @@ func bodyIsPlaceholder(s string) bool {
 		return false
 	}
 	first := cells[0]
-	if first.pad {
-		// The cursor sits on a blank before the text: typed input.
+	if first.pad || first.row != 0 {
+		// The cursor sits on a blank before the text, or the prompt row is
+		// empty and the text starts on a later row: typed input. Claude
+		// starts a suggestion on the prompt row.
 		return false
 	}
 	tail := cells[1:]
 	for _, c := range tail {
-		if c.pad || c.st.inverse || !c.st.suggestionStyled() {
+		if c.pad || c.st.inverse || !c.st.suggestionStyled() || c.blankRowBefore {
+			// A plain cell, a cursor past the first cell, or a blank row
+			// (a second paragraph): a suggestion is one styled run.
 			return false
 		}
 	}
@@ -338,7 +378,12 @@ func bodyIsPlaceholder(s string) bool {
 		return true
 	}
 	// Cursor forms: the cursor (inverse or native) on text[0], the rest of
-	// the suggestion styled right after it.
+	// the suggestion styled right after it. The cursor cell carries no
+	// colour of its own: an explicitly coloured first glyph (red 界 before
+	// a grey run) is typed text.
+	if first.st.fg && !first.st.grey {
+		return false
+	}
 	return len(tail) >= minNativeCursorTail && !tail[0].plainGap && !inlineCompletionSigil(first.r)
 }
 
@@ -356,8 +401,9 @@ func isComposerSpace(r rune) bool {
 // row lines[i]: the body after the prompt glyph and every row below it that
 // still belongs to the input box, joined by "\n". When framed, lines is the
 // inside of a validated Claude frame and every row below the prompt counts.
-// Otherwise the box ends at Claude's bottom border; with no border below, a
-// Codex cell (glyph at column 0) ends before its footer (codexCellRows), and
+// Otherwise the box ends at a column-0 border (an indented rule is typed
+// text); with no border below, a Codex cell (glyph at column 0) ends before
+// its footer (codexCellRows), blank and cursor-only rows included, and
 // anything else runs to the end of the capture. ok is false when visible
 // text precedes the glyph on the marker row: that row is not a composer
 // prompt this reader understands.
@@ -367,13 +413,8 @@ func composerRegion(lines []string, i int, framed bool) (region string, ok bool)
 		return "", false
 	}
 	strippedMarker := tmux.StripANSI(lines[i])
-	for _, marker := range composerMarkers {
-		if idx := strings.Index(strippedMarker, marker); idx >= 0 {
-			if strings.TrimSpace(strippedMarker[:idx]) != "" {
-				return "", false
-			}
-			break
-		}
+	if prefix, _, cut := cutAtFirstMarker(strippedMarker); !cut || strings.TrimSpace(prefix) != "" {
+		return "", false
 	}
 	rows := []string{body}
 	if framed {
@@ -385,19 +426,31 @@ func composerRegion(lines []string, i int, framed bool) (region string, ok bool)
 	below = append(below, strippedMarker)
 	for j := i + 1; j < len(lines); j++ {
 		row := tmux.StripANSI(lines[j])
-		if IsComposerBorderLine(row) {
+		if IsComposerBorderLine(row) && !strings.HasPrefix(row, " ") {
 			return strings.Join(append(rows, lines[i+1:j]...), "\n"), true
 		}
 		below = append(below, row)
 	}
 	if strings.HasPrefix(strippedMarker, codexPromptGlyph) {
-		cell, footer := codexCellRows(below, 0)
-		for _, j := range cell[:footer] {
-			rows = append(rows, lines[i+j])
-		}
-		return strings.Join(rows, "\n"), true
+		cell, footer := codexCellRows(below, lines[i:], 0)
+		end := codexInputEnd(cell, footer, 0)
+		return strings.Join(append(rows, lines[i+1:i+end]...), "\n"), true
 	}
 	return strings.Join(append(rows, lines[i+1:]...), "\n"), true
+}
+
+// cutAtFirstMarker splits a stripped row at its earliest prompt glyph.
+func cutAtFirstMarker(row string) (before, after string, found bool) {
+	best, size := -1, 0
+	for _, marker := range composerMarkers {
+		if idx := strings.Index(row, marker); idx >= 0 && (best < 0 || idx < best) {
+			best, size = idx, len(marker)
+		}
+	}
+	if best < 0 {
+		return row, "", false
+	}
+	return row[:best], row[best+size:], true
 }
 
 // composerInputRegion returns the raw input region of the composer in raw
@@ -405,8 +458,9 @@ func composerRegion(lines []string, i int, framed bool) (region string, ok bool)
 // frame it is anchored at the frame's prompt row, the first non-blank row,
 // and runs to the bottom border: a prompt glyph on a later row is typed
 // text, never a second composer. Without a frame the composer is the LAST
-// marker line in the pane; earlier marker lines are submitted history. A
-// rejected frame has no composer.
+// row with a prompt glyph at column 0; earlier ones are submitted history,
+// and an indented glyph is a continuation of the input. A rejected frame
+// has no composer.
 func composerInputRegion(raw string) (string, bool) {
 	switch body, st := framedRawLines(raw); st {
 	case frameFound:
@@ -421,11 +475,36 @@ func composerInputRegion(raw string) (string, bool) {
 	}
 	lines := strings.Split(raw, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
-		if _, ok := composerMarkerBody(lines[i]); ok {
+		if atColumnZero(tmux.StripANSI(lines[i])) {
 			return composerRegion(lines, i, false)
 		}
 	}
 	return "", false
+}
+
+// composerRegionVetoesHint reports draft evidence in the composer's raw
+// input region that text matching (the idle hint `Try "..."`, the queued
+// hint) must never override: a paste or image chip, or a cursor anywhere
+// but on the first visible cell. Claude draws its hints with the cursor on
+// their first character; a cursor inside or after the text, or a chip,
+// marks typed input.
+func composerRegionVetoesHint(raw string) bool {
+	region, ok := composerInputRegion(raw)
+	if !ok {
+		return false
+	}
+	cells, ok := composerCells(region)
+	if !ok {
+		return true
+	}
+	var text strings.Builder
+	for i, c := range cells {
+		text.WriteRune(c.r)
+		if (i > 0 && c.st.inverse) || (i == 0 && c.pad && len(cells) > 1) {
+			return true
+		}
+	}
+	return holdsAttachmentMarker(text.String())
 }
 
 // composerRegionText is the visible text of a composer input region, all
