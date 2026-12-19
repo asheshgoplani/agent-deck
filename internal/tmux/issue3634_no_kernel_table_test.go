@@ -200,8 +200,9 @@ func TestSocketFileHeld_NoKernelTable(t *testing.T) {
 
 // recordServerPIDForPathForTest records pid for the socket at path itself.
 func recordServerPIDForPathForTest(path string, pid int) {
+	key := serverPIDKey(path)
 	serverPIDsMu.Lock()
-	serverPIDs[normalizeTmpPath(path)] = recordedServerPID{pid: pid, at: time.Now()}
+	serverPIDs[key] = recordedServerPID{pid: pid, at: time.Now()}
 	serverPIDsMu.Unlock()
 }
 
@@ -219,4 +220,16 @@ func TestProcessIsTmux(t *testing.T) {
 	if ProcessIsTmux(0) || ProcessIsTmux(-1) {
 		t.Error("ProcessIsTmux accepted a non-positive pid")
 	}
+}
+
+// A bound, non-listening fixture is observable directly on Linux. On
+// systems without the socket table, supply the other evidence a busy
+// server can provide. Leave no-PID tests free to model an unknown owner.
+func recordRefusingOwnerIfNeeded(t *testing.T, path string) {
+	t.Helper()
+	if _, known := socketBoundInProcNet(path); known || refusingSocketOwnerPID > 0 {
+		return
+	}
+	recordServerPIDForPathForTest(path, privateTmuxServerPID(t))
+	t.Cleanup(func() { forgetServerPIDForTest(path) })
 }

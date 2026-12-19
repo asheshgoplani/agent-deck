@@ -14,7 +14,8 @@ import (
 func TestSocketFileHeld(t *testing.T) {
 	dir := t.TempDir()
 	refusing := filepath.Join(dir, "refusing")
-	refusingSocketFile(t, refusing) // bound, never listens
+	refusingSocketFile(t, refusing)
+	recordRefusingOwnerIfNeeded(t, refusing)
 	stale := filepath.Join(dir, "stale")
 	leaveStaleSocketFile(t, stale) // nothing bound
 	listening := filepath.Join(dir, "listening")

@@ -143,8 +143,8 @@ func RefreshSessionCache() {
 		}
 	}
 	output, err := listing.out, listing.err
-	if err != nil && !listing.expired {
-		noteNoServer(socket, err)
+	if err != nil && !listing.expired && noteNoServer(socket, err) {
+		return // ambiguous refusal: leave the old listing to expire
 	}
 	// "no server running" is an authoritative empty listing, not a failed
 	// one. Caching it as invalid sent every session's status check to its
@@ -313,7 +313,9 @@ func sessionNamesFromListing(socketName string, l tmuxListing) (map[string]struc
 		if l.expired {
 			return nil, context.DeadlineExceeded
 		}
-		noteNoServer(socketName, err)
+		if noteNoServer(socketName, err) {
+			return nil, err
+		}
 		if isEmptyTmuxServerResult(err) {
 			return map[string]struct{}{}, nil
 		}

@@ -184,14 +184,14 @@ func AttachArgs(socketName string, args ...string) []string {
 }
 
 // withNoStartServerForNewSession returns a copy of a new-session spawn argv
-// (direct tmux or wrapped in systemd-run) with -N inserted just before its
-// first "new-session". Start uses it only when the server is known to be
+// for direct tmux with -N inserted before the command, after any socket
+// name (even "new-session"). Start uses it only when the server is known to be
 // running: -N on the very first new-session would refuse to start the server
 // the session needs. The second result is false when args has no
 // new-session.
 func withNoStartServerForNewSession(args []string) ([]string, bool) {
-	idx := slices.Index(args, newSessionCommand)
-	if idx < 0 {
+	idx := tmuxCommandIndex(args)
+	if idx < 0 || args[idx] != newSessionCommand {
 		return slices.Clone(args), false
 	}
 	return slices.Insert(slices.Clone(args), idx, noStartServerFlag), true
@@ -209,6 +209,11 @@ func serverKnownRunning(socketName string) bool {
 	if pm := GetPipeManager(); pm != nil && pm.hasAlivePipeOnSocket(socket) {
 		return true
 	}
+	return socketHasFreshListing(socket)
+}
+
+func socketHasFreshListing(socketName string) bool {
+	socket := strings.TrimSpace(socketName)
 	// The shared cache merges names across servers. Only a fresh,
 	// nonempty listing of this socket can justify guarding a start.
 	sessionCacheMu.RLock()

@@ -395,8 +395,8 @@ func RefreshSessionAndPaneCaches() {
 		"list-panes", "-a", "-F",
 		tmuxFmt("#{session_name}", "#{window_activity}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}"))
 	output, err := commandOutput(cmd)
-	if err != nil && ctx.Err() == nil {
-		noteNoServer(DefaultSocketName(), err)
+	if err != nil && ctx.Err() == nil && noteNoServer(DefaultSocketName(), err) {
+		return // ambiguous refusal: leave the old listing to expire
 	}
 	if err != nil && ctx.Err() == nil && isEmptyTmuxServerResult(err) {
 		output, err = nil, nil

@@ -93,24 +93,24 @@ func RefusedSocketError(stderr string) error {
 // unlike a pipe, is handed to the child as its fd 2 as is: there is no copy
 // goroutine and no EOF to wait for, so a forked child holding the descriptor
 // cannot stall the probe (the reason the liveness probes have no pipes, see
-// socketHasProtocolMismatch). If no file can be made the probe runs without
-// a capture, as before.
-func runHasSessionProbe(cmd *exec.Cmd) (stderr string, err error) {
+// socketHasProtocolMismatch). Track capture failures separately from a
+// successful capture of empty stderr.
+func runHasSessionProbe(cmd *exec.Cmd) (stderr string, captured bool, err error) {
 	sink, createErr := os.CreateTemp("", "agent-deck-tmux-probe-*")
 	if createErr != nil {
-		return "", commandRun(cmd)
+		return "", false, commandRun(cmd)
 	}
 	_ = os.Remove(sink.Name()) // the open descriptor keeps it usable
 	defer sink.Close()
 	cmd.Stderr = sink
 	if err = commandRun(cmd); err == nil {
-		return "", nil
+		return "", true, nil
 	}
 	if _, seekErr := sink.Seek(0, io.SeekStart); seekErr != nil {
-		return "", err
+		return "", false, err
 	}
-	out, _ := io.ReadAll(io.LimitReader(sink, 4096))
-	return string(out), err
+	out, readErr := io.ReadAll(io.LimitReader(sink, 4096))
+	return string(out), readErr == nil, err
 }
 
 // hasSessionLiveness is the verdict of one completed has-session probe on
@@ -121,8 +121,7 @@ func hasSessionLiveness(ctx context.Context, socketName string, err error, stder
 	if err != nil && ctx.Err() == nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.Exited() {
-			noteNoServerStderr(socketName, stderr)
-			if IsRefusedSocketDiagnostic(stderr) {
+			if noteNoServerStderr(socketName, stderr) {
 				return LivenessIndeterminate
 			}
 		}
@@ -145,7 +144,15 @@ func probeLivenessOnSocket(socketName string, build func(ctx context.Context) *e
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), hasSessionProbeTimeout)
 	defer cancel()
-	stderr, err := runHasSessionProbe(build(ctx))
+	stderr, captured, err := runHasSessionProbe(build(ctx))
+	if err != nil && !captured {
+		// With no diagnostic a negative probe cannot distinguish a missing
+		// session from a refusal. Do not start over a potentially live socket.
+		if socketFileHeld(SocketPathFor(socketName)) || socketHasFreshListing(socketName) {
+			return LivenessIndeterminate
+		}
+		stderr = ""
+	}
 	return hasSessionLiveness(ctx, socketName, err, stderr)
 }
 

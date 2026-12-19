@@ -112,39 +112,44 @@ func socketFileMissing(path string) bool {
 
 // noteNoServer records a proof for socketName when err is a tmux client that
 // ran to a non-zero exit with a no-server diagnostic on its captured stderr.
-// Callers pass only errors from a completed, unexpired command.
-func noteNoServer(socketName string, err error) {
+// Callers pass only errors from a completed, unexpired command. True means
+// a potentially live server refused the probe. Keep the previous listing
+// with its original timestamp instead of publishing an empty result.
+func noteNoServer(socketName string, err error) bool {
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) || exitErr.ProcessState == nil || !exitErr.Exited() {
-		return
+		return false
 	}
-	noteNoServerStderr(socketName, string(exitErr.Stderr))
+	return noteNoServerStderr(socketName, string(exitErr.Stderr))
 }
 
 // noteNoServerStderr is noteNoServer for a caller that captured stderr itself.
 // The socket path is checked right after the client exited: a socket file
 // that already looks different (a server came up meanwhile) records nothing.
-func noteNoServerStderr(socketName, stderr string) {
+func noteNoServerStderr(socketName, stderr string) bool {
 	path, missing, ok := parseNoServerStderr(stderr)
 	if !ok {
-		return
+		return false
 	}
 	proof := noServerProof{path: path, missing: missing}
 	if missing {
 		if !socketFileMissing(path) {
-			return
+			return false
 		}
 	} else {
 		if proof.file = socketFile(path); proof.file == nil {
-			return
+			return false
 		}
-		proof.held = socketFileHeld(path)
+		// Without a kernel table or recorded PID a busy socket can look
+		// stale. A recent successful listing is independent evidence.
+		proof.held = socketFileHeld(path) || socketHasFreshListing(socketName)
 	}
 	key := noServerProofKey(socketName)
 	noServerProofMu.Lock()
 	proof.at = time.Now()
 	noServerProofs[key] = proof
 	noServerProofMu.Unlock()
+	return proof.held
 }
 
 // freshNoServerRecord returns socketName's fresh record, re-checked against

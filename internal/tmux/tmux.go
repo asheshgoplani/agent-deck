@@ -1676,11 +1676,8 @@ func ProbeSessionOnSocket(socketName, name string) (bool, error) {
 		return false, fmt.Errorf("tmux has-session probe for %q did not complete: %w", name, err)
 	}
 	stderr := strings.TrimSpace(string(exitErr.Stderr))
-	noteNoServerStderr(socketName, stderr)
-	// A refused connect to a socket a server still holds is not a missing
-	// server: on macOS a busy, live server refuses (#3634).
-	if refused := RefusedSocketError(stderr); refused != nil {
-		return false, fmt.Errorf("tmux has-session probe for %q: %w", name, refused)
+	if noteNoServerStderr(socketName, stderr) {
+		return false, fmt.Errorf("tmux has-session probe for %q: %w: %s", name, ErrServerRefused, stderr)
 	}
 	if tmuxSessionMissing(stderr) {
 		return false, nil

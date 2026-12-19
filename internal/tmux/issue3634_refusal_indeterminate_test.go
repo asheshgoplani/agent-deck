@@ -19,10 +19,8 @@ import (
 // as "session gone", must not be recorded as a no-server proof, and must not
 // become an empty listing that proves every row on the socket absent.
 
-// These tests need no tmux server at all: a socket file that is bound but
-// never listens refuses every connect, as macOS answers a busy server. They
-// use only APIs that also exist before the fix, so they build (and fail) on
-// the base.
+// A socket bound without listening refuses every connect. Where the kernel
+// cannot report the binding, model the live server with a recorded PID.
 
 // refusingSocketOnly points TMUX_TMPDIR at a fresh private directory and
 // leaves a socket file that refuses every connect at the path tmux resolves
@@ -64,6 +62,7 @@ func refusingSocketOnly(t *testing.T) (socket, path string) {
 // report an error), never answer "gone".
 func TestIssue3634_RefusedHasSessionIsIndeterminate(t *testing.T) {
 	socket, path := refusingSocketOnly(t)
+	recordRefusingOwnerIfNeeded(t, path)
 	s := &Session{Name: "agentdeck_refused_0123abcd", SocketName: socket}
 
 	if !s.Exists() {
@@ -89,7 +88,8 @@ func TestIssue3634_RefusedHasSessionIsIndeterminate(t *testing.T) {
 // is neither an empty server nor a no-server proof while the socket file
 // stands.
 func TestIssue3634_RefusedListingIsNotNoServerProof(t *testing.T) {
-	socket, _ := refusingSocketOnly(t)
+	socket, path := refusingSocketOnly(t)
+	recordRefusingOwnerIfNeeded(t, path)
 
 	names, err := ListSessionNamesOnSocket(socket)
 	if err == nil {

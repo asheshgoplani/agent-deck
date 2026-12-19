@@ -12,6 +12,12 @@ import (
 )
 
 func TestIssue3634_StartStopsOnRecordedRefusal(t *testing.T) {
+	t.Run("captured", func(t *testing.T) { checkStartOnRecordedRefusal(t, false) })
+	t.Run("missing TMPDIR", func(t *testing.T) { checkStartOnRecordedRefusal(t, true) })
+}
+
+func checkStartOnRecordedRefusal(t *testing.T, missingTempDir bool) {
+	t.Helper()
 	hideKernelSocketTable(t)
 	pid := privateTmuxServerPID(t)
 	socket, path := refusingSocketOnly(t)
@@ -23,6 +29,10 @@ func TestIssue3634_StartStopsOnRecordedRefusal(t *testing.T) {
 	setSocketBinariesForTest(t, map[string]string{socket: exe})
 	s := NewSession("busy", t.TempDir())
 	s.SocketName = socket
+	// The socket and project can survive the loss of the probe's TMPDIR.
+	if missingTempDir {
+		t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "nonexistent"))
+	}
 	before := s.Name
 	err := s.Start("")
 	calls, readErr := os.ReadFile(log)

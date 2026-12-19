@@ -17,6 +17,7 @@ func TestIssue3634_RefusedPTYAttachIsRetryableError(t *testing.T) {
 	dir := t.TempDir()
 	refusing := filepath.Join(dir, "refusing")
 	refusingSocketFile(t, refusing)
+	recordRefusingOwnerIfNeeded(t, refusing)
 	missing := filepath.Join(dir, "missing")
 	stale := filepath.Join(dir, "stale")
 	leaveStaleSocketFile(t, stale) // an exited server's file: nothing holds it
