@@ -182,3 +182,57 @@ func TestHTTPServer_StartAfterParentCancel_Fails(t *testing.T) {
 		t.Fatal("Start after parent cancel succeeded, want error")
 	}
 }
+
+func TestHTTPServer_ConcurrentStartStopNoRace(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+
+	for i := range 5 {
+		probeHit := make(chan struct{}, 4)
+		// Always answer 503 so Start spawns the child and enters waitReady.
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case probeHit <- struct{}{}:
+			default:
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+
+		server := NewHTTPServer(context.Background(), "race-test", ts.URL, ts.URL, "sh", []string{"-c", "exec sleep 30"}, nil, 3*time.Second)
+
+		startDone := make(chan error, 1)
+		go func() {
+			startDone <- server.Start()
+		}()
+
+		// Wait for the initial external-server check (1st probe), then either
+		// race Stop immediately against process/logWriter setup or right when
+		// waitReady polls (2nd probe).
+		<-probeHit
+		if i%2 == 1 {
+			<-probeHit
+		}
+
+		if err := server.Stop(); err != nil {
+			ts.Close()
+			t.Fatalf("iter %d: Stop: %v", i, err)
+		}
+
+		select {
+		case err := <-startDone:
+			if err == nil {
+				ts.Close()
+				t.Fatalf("iter %d: Start succeeded after concurrent Stop, want error", i)
+			}
+		case <-time.After(5 * time.Second):
+			ts.Close()
+			t.Fatalf("iter %d: Start did not return after concurrent Stop", i)
+		}
+
+		if got := server.GetStatus(); got != StatusStopped {
+			ts.Close()
+			t.Fatalf("iter %d: status after Stop = %v, want %v", i, got, StatusStopped)
+		}
+		ts.Close()
+	}
+}
