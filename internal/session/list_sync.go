@@ -527,6 +527,25 @@ func RemoteSyncFocusAnswer(journalPath string, rows []RemoteSyncRow, req RemoteS
 	if err != nil {
 		return RemoteSyncEnvelope{}, err
 	}
+	return remoteSyncFocusEnvelope(epoch, scope, rows, req), nil
+}
+
+// RemoteSyncLookupAnswer is a focus pass that touches no journal: the
+// fork-origin lookup (#3639), which asks with --include-superseded for
+// rows the listings hide. Recording those in the journal would make the
+// next cursor reply report them removed, so the reply is built from rows
+// alone, with no epoch. Counts is left for the caller.
+func RemoteSyncLookupAnswer(rows []RemoteSyncRow, req RemoteSyncRequest) (RemoteSyncEnvelope, error) {
+	scope, err := ParseRemoteSyncScope(req.Scope)
+	if err != nil {
+		return RemoteSyncEnvelope{}, err
+	}
+	return remoteSyncFocusEnvelope("", scope, rows, req), nil
+}
+
+// remoteSyncFocusEnvelope is a focus reply: rows, then the ids asked for
+// that rows lack, in Removed.
+func remoteSyncFocusEnvelope(epoch, scope string, rows []RemoteSyncRow, req RemoteSyncRequest) RemoteSyncEnvelope {
 	env := RemoteSyncEnvelope{Sync: RemoteSyncVersion, Epoch: epoch, Cursor: req.Cursor, Scope: scope, Sessions: []RemoteSyncRow{}, Removed: []string{}}
 	have := make(map[string]bool, len(rows))
 	for _, r := range rows {
@@ -539,5 +558,5 @@ func RemoteSyncFocusAnswer(journalPath string, rows []RemoteSyncRow, req RemoteS
 			env.Removed = append(env.Removed, id)
 		}
 	}
-	return env, nil
+	return env
 }

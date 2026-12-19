@@ -20,6 +20,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/events"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
+	"github.com/asheshgoplani/agent-deck/internal/procstart"
 )
 
 // PipeManager manages ControlPipes for all active tmux sessions.
@@ -2071,11 +2072,20 @@ func readProcessExe(pid int) (string, error) {
 // state from "the identity changed" and is handled differently — see
 // softKillProcessChecked.
 func readProcessIdentity(budget context.Context, pid int) (string, error) {
+	identity, _, err := readProcessIdentitySource(budget, pid)
+	return identity, err
+}
+
+// readProcessIdentitySource is readProcessIdentity, and also reports whether
+// the identity came from the `ps` fallback (an exec) rather than a /proc read.
+// ProcessStartTime caches only the ps reads (#3656): a /proc read is already
+// cheap and exact, so it is taken fresh every time.
+func readProcessIdentitySource(budget context.Context, pid int) (identity string, viaPS bool, err error) {
 	data, err := readProcStatWithin(pid)
 	if err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errProcStatReadsStalled)) {
 		// The read stalled. Do not fall back to ps, which reads the same file
 		// and would stall too: report no identity, which fails closed.
-		return "", err
+		return "", false, err
 	}
 	if err == nil {
 		// Same parse as readParentPID: the comm field can contain ')', so
@@ -2083,14 +2093,14 @@ func readProcessIdentity(budget context.Context, pid int) (string, error) {
 		// starttime (field 22) sits at index 19.
 		idx := strings.LastIndex(string(data), ")")
 		if idx < 0 {
-			return "", fmt.Errorf("malformed /proc/%d/stat", pid)
+			return "", false, fmt.Errorf("malformed /proc/%d/stat", pid)
 		}
 		fields := strings.Fields(string(data[idx+1:]))
 		const startTimeIndex = 19
 		if len(fields) <= startTimeIndex {
-			return "", fmt.Errorf("/proc/%d/stat: too few fields", pid)
+			return "", false, fmt.Errorf("/proc/%d/stat: too few fields", pid)
 		}
-		return fields[startTimeIndex], nil
+		return fields[startTimeIndex], false, nil
 	}
 	// Bounded, unlike the sibling ps probes, and bounded by the CALLER's budget
 	// as well as by its own cap. A deadline miss surfaces as an error, which
@@ -2100,13 +2110,13 @@ func readProcessIdentity(budget context.Context, pid int) (string, error) {
 	// #nosec G204 -- "ps" is a fixed binary; only arg is strconv.Itoa(int).
 	out, err := exec.CommandContext(ctx, "ps", "-p", strconv.Itoa(pid), "-o", "lstart=").Output()
 	if err != nil {
-		return "", err
+		return "", true, err
 	}
-	identity := strings.TrimSpace(string(out))
+	identity = strings.TrimSpace(string(out))
 	if identity == "" {
-		return "", fmt.Errorf("no start time for pid %d", pid)
+		return "", true, fmt.Errorf("no start time for pid %d", pid)
 	}
-	return identity, nil
+	return identity, true, nil
 }
 
 // ProcessStartTime returns the start time of the process that holds pid now,
@@ -2114,11 +2124,23 @@ func readProcessIdentity(budget context.Context, pid int) (string, error) {
 // `ps -o lstart=`): an opaque token that tells one process holding a pid from
 // a later one that reuses it. Only equality between two reads is meaningful.
 // An error means it could not be read, never that the process changed.
+//
+// A start time read through `ps` is cached per pid (processStartTimes, #3656):
+// the status pass asks for the same live process every couple of seconds, and
+// its start time cannot change while it lives.
 func ProcessStartTime(pid int) (string, error) {
 	if pid <= 0 {
 		return "", fmt.Errorf("invalid pid %d", pid)
 	}
-	return readProcessIdentity(context.Background(), pid)
+	return processStartTimes.Read(pid, readProcessStartTimeUncached)
+}
+
+// processStartTimes caches the start times ProcessStartTime read with `ps`;
+// see procstart.Cache for when a cached value is used.
+var processStartTimes = procstart.New()
+
+func readProcessStartTimeUncached(pid int) (string, bool, error) {
+	return readProcessIdentitySource(context.Background(), pid)
 }
 
 // readProcStatFile reads /proc/<pid>/stat. It is a seam so a test can make the

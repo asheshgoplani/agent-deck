@@ -100,8 +100,12 @@ type MenuSession struct {
 	GroupPath       string `json:"groupPath"`
 	ProjectPath     string `json:"projectPath"`
 	ParentSessionID string `json:"parentSessionId,omitempty"`
-	Order           int    `json:"order"`
-	TmuxSession     string `json:"tmuxSession,omitempty"`
+	// ForkedFrom is the id of the session this one was forked from (#3639,
+	// Instance.ForkedFrom): a label, not a tree parent. Absent when not a
+	// fork.
+	ForkedFrom  string `json:"forkedFrom,omitempty"`
+	Order       int    `json:"order"`
+	TmuxSession string `json:"tmuxSession,omitempty"`
 	// TmuxSocketName is the tmux -L selector captured at session creation
 	// (Instance.TmuxSocketName). Surfaced so the web PTY bridge can reach
 	// sessions running on an isolated socket (issue #687, v1.7.50).
@@ -216,7 +220,11 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 	if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
 		tmuxName = tmuxSess.TmuxName()
 	}
-	modelInfo := inst.LaunchModelInfo()
+	// The fields SetField (web PATCH, CLI, TUI edits) writes under the
+	// session's lock, as one copy under that lock: this runs on the TUI's
+	// list rebuild while a web edit runs on its own goroutine (#3639).
+	f := inst.DisplayFieldsThreadSafe()
+	modelInfo := inst.LaunchModelInfoWith(f)
 	visitAt, visitExact := inst.AcknowledgedVisit()
 	acknowledged := false
 	if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
@@ -225,14 +233,14 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 
 	return &MenuSession{
 		ID:                 inst.ID,
-		Title:              inst.Title,
-		Tool:               inst.GetToolThreadSafe(),
+		Title:              f.Title,
+		Tool:               f.Tool,
 		ModelID:            modelInfo.ModelID,
 		Model:              modelInfo.Model,
 		ModelVersion:       modelInfo.Version,
-		CanFork:            inst.CanFork(),
-		MCPSupported:       session.ToolSupportsMCPManager(inst.GetToolThreadSafe()),
-		Status:             inst.GetStatusThreadSafe(),
+		CanFork:            inst.CanForkWith(f),
+		MCPSupported:       session.ToolSupportsMCPManager(f.Tool),
+		Status:             f.Status,
 		Acknowledged:       acknowledged,
 		AcknowledgedAt:     visitAt,
 		VisitExact:         visitExact,
@@ -240,8 +248,9 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		Substate:           string(inst.CachedSubstate()),
 		SubstateDetail:     inst.SubstateDetail(),
 		GroupPath:          inst.GroupPath,
-		ProjectPath:        inst.ProjectPath,
+		ProjectPath:        f.ProjectPath,
 		ParentSessionID:    inst.ParentSessionID,
+		ForkedFrom:         inst.ForkedFrom,
 		Order:              inst.Order,
 		TmuxSession:        tmuxName,
 		TmuxSocketName:     inst.TmuxSocketName,
@@ -250,20 +259,20 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		ArchivedAt:         inst.ArchivedAtThreadSafe(),
 		IsConductor:        inst.IsConductor,
 		ConductorName:      inst.ResolveConductorNameThreadSafe(),
-		ClaudeSessionID:    inst.ClaudeSessionID,
-		GeminiSessionID:    inst.GeminiSessionID,
-		GeminiModel:        inst.GeminiModel,
-		GeminiYoloMode:     inst.GeminiYoloMode,
-		CodexSessionID:     inst.CodexSessionID,
-		OpenCodeSessionID:  inst.OpenCodeSessionID,
+		ClaudeSessionID:    f.ClaudeSessionID,
+		GeminiSessionID:    f.GeminiSessionID,
+		GeminiModel:        f.GeminiModel,
+		GeminiYoloMode:     geminiYoloMode(f),
+		CodexSessionID:     f.CodexSessionID,
+		OpenCodeSessionID:  f.OpenCodeSessionID,
 		LatestPrompt:       inst.LatestPrompt,
-		Notes:              inst.Notes,
-		Color:              inst.Color,
-		Command:            inst.Command,
-		Wrapper:            inst.Wrapper,
-		Channels:           inst.Channels,
-		ExtraArgs:          inst.ExtraArgs,
-		ToolOptionsJSON:    inst.ToolOptionsJSON,
+		Notes:              f.Notes,
+		Color:              f.Color,
+		Command:            f.Command,
+		Wrapper:            f.Wrapper,
+		Channels:           f.Channels,
+		ExtraArgs:          f.ExtraArgs,
+		ToolOptionsJSON:    f.ToolOptionsJSON,
 		Sandbox:            inst.Sandbox,
 		SandboxContainer:   inst.SandboxContainer,
 		SSHHost:            inst.SSHHost,
@@ -275,9 +284,19 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		WorktreePath:       inst.WorktreePath,
 		WorktreeRepoRoot:   inst.WorktreeRepoRoot,
 		WorktreeBranch:     inst.WorktreeBranch,
-		TitleLocked:        inst.TitleLocked,
+		TitleLocked:        f.TitleLocked,
 		NoTransitionNotify: inst.NoTransitionNotify,
 		LoadedMCPNames:     inst.LoadedMCPNames,
 		GeminiAnalytics:    inst.GeminiAnalytics,
 	}
+}
+
+// geminiYoloMode is the per-session Gemini YOLO override from the locked
+// copy, nil when there is none (#3639).
+func geminiYoloMode(f session.DisplayFields) *bool {
+	if !f.GeminiYoloModeSet {
+		return nil
+	}
+	v := f.GeminiYoloMode
+	return &v
 }

@@ -165,16 +165,19 @@ func (p *Pricer) CacheAge() time.Duration {
 }
 
 // GetPrice returns the price for a model with fallback: override > cache > hardcoded.
+// Within each tier, an exact key match takes precedence over the normalized
+// (date-stripped) model name so dated overrides and cached prices are respected.
 func (p *Pricer) GetPrice(model string) (ModelPrice, bool) {
 	normalized := normalizeModel(model)
-	if mp, ok := p.overrides[normalized]; ok {
-		return mp, true
-	}
-	if mp, ok := p.cached[normalized]; ok {
-		return mp, true
-	}
-	if mp, ok := p.defaults[normalized]; ok {
-		return mp, true
+	for _, table := range []map[string]ModelPrice{p.overrides, p.cached, p.defaults} {
+		if mp, ok := table[model]; ok {
+			return mp, true
+		}
+		if normalized != model {
+			if mp, ok := table[normalized]; ok {
+				return mp, true
+			}
+		}
 	}
 	return ModelPrice{}, false
 }

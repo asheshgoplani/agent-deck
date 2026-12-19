@@ -808,6 +808,8 @@ type Session struct {
 	// Environment variable cache (reduces tmux show-environment subprocess spawns)
 	envCache   map[string]envCacheEntry
 	envCacheMu sync.RWMutex
+	// envCacheSince is when the first entry was stored (see envCacheEntry.young).
+	envCacheSince time.Time
 
 	// injectStatusLine controls whether ConfigureStatusBar actually modifies tmux.
 	// When false, the status bar configuration is skipped entirely.
@@ -849,8 +851,45 @@ const (
 	// within seconds; in-process SetEnvironment invalidates the entry
 	// immediately, so the common bind path never waits this out.
 	envNegativeCacheTTL = 5 * time.Second
-	startupStateWindow  = 2 * time.Minute
+	// hostOwnedEnvCacheTTL is how long a found value of a variable in
+	// hostOwnedEnvKeys is trusted (#3657). Only agent-deck's own host-side
+	// SetEnvironment writes those: in this process that drops the entry at
+	// once, and another process that writes one also writes the state db,
+	// which makes a TUI or web reload rebuild the Session with an empty cache.
+	// Re-reading them every envCacheTTL was most of an idle TUI's tmux
+	// clients (one show-environment per Claude session every 30 s).
+	hostOwnedEnvCacheTTL = 5 * time.Minute
+	startupStateWindow   = 2 * time.Minute
+	// envYoungWindow bounds how long after its first env read a Session's
+	// entries stay on the short TTL (#3657 review: cross-process SetField gap).
+	envYoungWindow = 30 * time.Second
 )
+
+// hostOwnedEnvKeys are the session variables that only agent-deck itself
+// sets, from outside the pane (no tool or pane wrapper writes them).
+var hostOwnedEnvKeys = map[string]bool{"CLAUDE_SESSION_ID": true}
+
+// envCacheTTLFor is how long a cached GetEnvironment answer for key is
+// trusted.
+func envCacheTTLFor(key string, found bool) time.Duration {
+	switch {
+	case !found:
+		return envNegativeCacheTTL
+	case hostOwnedEnvKeys[key]:
+		return hostOwnedEnvCacheTTL
+	default:
+		return envCacheTTL
+	}
+}
+
+// envEntryTTL is envCacheTTLFor, except a young entry never gets the long
+// host-owned TTL.
+func envEntryTTL(key string, e envCacheEntry) time.Duration {
+	if e.young && e.found {
+		return envCacheTTL
+	}
+	return envCacheTTLFor(key, e.found)
+}
 
 // invalidateCache clears the CapturePane cache.
 // MUST be called after any action that might change terminal content.
@@ -1155,8 +1194,8 @@ func (s *Session) Start(command string) error {
 		if !s.WorkDirIsPlaceholder {
 			statusLog.Warn("tmux_start_refused_bad_workdir",
 				slog.String("session", logging.SanitizeValue(s.Name)),
-				slog.String("requested_workdir", logValue(s.diagnostic(s.WorkDir))),
-				slog.String("error", logValue(s.diagnostic(workDirErr.Error()))))
+				slog.String("requested_workdir", s.diagnostic(s.WorkDir)),
+				slog.String("error", s.diagnostic(workDirErr.Error())))
 			return workDirErr
 		}
 		// An SSH session's local path is a placeholder: the pane only runs an
@@ -1164,8 +1203,8 @@ func (s *Session) Start(command string) error {
 		// Keep tmux's historical $HOME landing, but say so instead of hiding it.
 		statusLog.Warn("tmux_start_placeholder_workdir_fallback",
 			slog.String("session", logging.SanitizeValue(s.Name)),
-			slog.String("requested_workdir", logValue(s.diagnostic(workDir))),
-			slog.String("error", logValue(s.diagnostic(workDirErr.Error()))))
+			slog.String("requested_workdir", s.diagnostic(workDir)),
+			slog.String("error", s.diagnostic(workDirErr.Error())))
 		home, homeErr := resolveStartWorkDir(os.Getenv("HOME"))
 		if homeErr != nil {
 			return workDirErr
@@ -1537,21 +1576,13 @@ func (s *Session) Start(command string) error {
 	return nil
 }
 
-// logValue keeps a user-provided value (a path, or an error text that
-// repeats one) on one log line: control characters are escaped by
-// logging.SanitizeValue, and no raw CR or LF is left either way.
-func logValue(v string) string {
-	v = logging.SanitizeValue(v)
-	v = strings.ReplaceAll(v, "\n", "")
-	return strings.ReplaceAll(v, "\r", "")
-}
-
-// diagnostic passes text through DiagnosticRedactor when one is set.
+// diagnostic sanitizes the final log value, including any text produced by
+// the optional prompt redactor.
 func (s *Session) diagnostic(text string) string {
-	if s == nil || s.DiagnosticRedactor == nil {
-		return text
+	if s != nil && s.DiagnosticRedactor != nil {
+		text = s.DiagnosticRedactor(text)
 	}
-	return s.DiagnosticRedactor(text)
+	return logging.SanitizeValue(text)
 }
 
 // killAfterPaneCwdFailure tears down a session whose pane provably landed in a
@@ -2496,12 +2527,13 @@ func (s *Session) RespawnPane(command string) error {
 
 	// LOC-4: the respawn command carries the session's env prelude; log the
 	// variable names only, never their values.
-	loggedArgs := logging.RedactCommandEnvArgs(args)
-	if s.DiagnosticCommand != "" && len(loggedArgs) > fixedArgs {
-		loggedArgs = append(loggedArgs[:fixedArgs:fixedArgs], s.DiagnosticCommand)
-	}
-	for k := range loggedArgs {
-		loggedArgs[k] = s.diagnostic(loggedArgs[k])
+	loggedArgs := make([]string, 0, len(args))
+	for k, arg := range args {
+		if k == fixedArgs && s.DiagnosticCommand != "" {
+			loggedArgs = append(loggedArgs, s.diagnostic(s.DiagnosticCommand))
+			break
+		}
+		loggedArgs = append(loggedArgs, s.diagnostic(logging.RedactCommandEnv(arg)))
 	}
 	mcpLog.Debug("respawn_pane_executing", slog.Any("args", loggedArgs))
 	ctx, cancel := context.WithTimeout(context.Background(), tmuxMutationTimeout)

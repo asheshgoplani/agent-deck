@@ -772,7 +772,7 @@ func (m *WebMutator) UpdateSession(id string, updates map[string]string) ([]stri
 		// as changed and restart-required.
 		newValue := value
 		if field == session.FieldPath {
-			newValue = inst.ProjectPath
+			newValue = inst.GetProjectPathThreadSafe()
 		}
 		if oldValue == newValue {
 			continue

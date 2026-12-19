@@ -32,6 +32,26 @@ func (i *Instance) SetArchivedAtThreadSafe(t time.Time) {
 	i.archiveMu.Unlock()
 }
 
+// SupersededByThreadSafe returns SupersededBy, read under the archive lock.
+// The cross-harness switch writes the lineage on a background goroutine
+// (with ArchivedAt, under the same lock) while the TUI resolves a fork's
+// origin through it on the render path (#3639).
+func (i *Instance) SupersededByThreadSafe() string {
+	if i == nil {
+		return ""
+	}
+	i.archiveMu.RLock()
+	defer i.archiveMu.RUnlock()
+	return i.SupersededBy
+}
+
+// SetSupersededByThreadSafe sets SupersededBy under the archive lock.
+func (i *Instance) SetSupersededByThreadSafe(id string) {
+	i.archiveMu.Lock()
+	i.SupersededBy = id
+	i.archiveMu.Unlock()
+}
+
 // MarkStopped records a deliberate stop for a session whose pane is already
 // gone, so there is nothing for Kill to tear down. Archiving such a session
 // would otherwise keep whatever status the dead pane left behind (usually
@@ -73,7 +93,7 @@ func FilterInstancesByArchive(instances []*Instance, archived bool) []*Instance 
 func VisibleInstances(instances []*Instance) []*Instance {
 	visible := make([]*Instance, 0, len(instances))
 	for _, inst := range instances {
-		if inst != nil && !(inst.IsArchived() && inst.SupersededBy != "") {
+		if inst != nil && !(inst.IsArchived() && inst.SupersededByThreadSafe() != "") {
 			visible = append(visible, inst)
 		}
 	}

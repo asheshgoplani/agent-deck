@@ -95,9 +95,11 @@ func (h *Home) telemetrySample() {
 		defer h.instancesMu.RUnlock()
 		out := make([]telemetry.SessionSample, 0, len(h.instances))
 		for _, inst := range h.instances {
+			// A non-blocking copy: the sample runs on the update loop (#3639).
+			f, _ := h.sessionFields(inst)
 			out = append(out, telemetry.SessionSample{
-				Tool:   inst.GetToolThreadSafe(),
-				Status: telemetry.SessionStatus(inst.GetStatusThreadSafe()),
+				Tool:   f.Tool,
+				Status: telemetry.SessionStatus(f.Status),
 			})
 		}
 		return out
@@ -106,7 +108,7 @@ func (h *Home) telemetrySample() {
 
 // telemetryAttachStart remembers the attached session's tool and start.
 func (h *Home) telemetryAttachStart(inst *session.Instance) {
-	h.tel.attachTool = inst.GetToolThreadSafe()
+	h.tel.attachTool = h.sessionTool(inst)
 	h.tel.attachAt = time.Now()
 }
 

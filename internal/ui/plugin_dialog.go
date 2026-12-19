@@ -54,7 +54,10 @@ func (d *PluginDialog) Show(inst *session.Instance) error {
 	}
 
 	d.sessionID = inst.ID
-	d.tool = inst.Tool
+	// Tool and plugins under the session's lock, which a web PATCH takes to
+	// write them (#3639). A key action, not a draw.
+	fields := inst.DisplayFieldsThreadSafe()
+	d.tool = fields.Tool
 	d.channelLinkDisabled = inst.PluginChannelLinkDisabled
 	d.cursor = 0
 
@@ -62,7 +65,7 @@ func (d *PluginDialog) Show(inst *session.Instance) error {
 	names := session.GetAvailablePluginNames()
 
 	enabledSet := map[string]bool{}
-	for _, n := range inst.Plugins {
+	for _, n := range fields.Plugins {
 		enabledSet[n] = true
 	}
 	d.initialEnabled = make(map[string]bool, len(names))

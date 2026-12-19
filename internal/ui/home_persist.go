@@ -242,6 +242,7 @@ func warmStartupState(msg *loadSessionsMsg, p startupWarmupParams) {
 		costs          *initialCostTotals
 		previewKey     string
 		previewContent string
+		previewPane    bool
 		previewErr     error
 		previewFetched bool
 		triggers       *triggersPolledMsg
@@ -329,10 +330,11 @@ func warmStartupState(msg *loadSessionsMsg, p startupWarmupParams) {
 				twg.Add(1)
 				go func() {
 					defer twg.Done()
-					content, err := target.PreviewFull()
+					content, fromPane, err := target.PreviewFullSource()
 					res.mu.Lock()
 					res.previewKey = target.ID
 					res.previewContent = content
+					res.previewPane = fromPane
 					res.previewErr = err
 					res.previewFetched = true
 					res.mu.Unlock()
@@ -359,6 +361,7 @@ func warmStartupState(msg *loadSessionsMsg, p startupWarmupParams) {
 	msg.initialCosts = res.costs
 	msg.initialPreviewKey = res.previewKey
 	msg.initialPreviewContent = res.previewContent
+	msg.initialPreviewPane = res.previewPane
 	msg.initialPreviewErr = res.previewErr
 	msg.initialPreviewFetched = res.previewFetched
 	msg.initialTriggers = res.triggers

@@ -360,6 +360,10 @@ func handleSessionCurrent(profileArg string, args []string) {
 	if instData.ReportsTo != "" {
 		jsonData["reports_to"] = instData.ReportsTo
 	}
+	// Issue #3639: the session this one was forked from, when it is a fork.
+	if instData.ForkedFrom != "" {
+		jsonData["forked_from"] = instData.ForkedFrom
+	}
 	if instData.WorktreeBranch != "" {
 		jsonData["worktree_branch"] = instData.WorktreeBranch
 	}

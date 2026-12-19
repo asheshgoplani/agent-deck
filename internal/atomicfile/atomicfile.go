@@ -191,17 +191,22 @@ func resolveDanglingLeaf(path string) (string, error) {
 		if info.Mode()&os.ModeSymlink == 0 {
 			return current, nil // real non-symlink leaf
 		}
-		if visited[current] {
+		dir, err := filepath.EvalSymlinks(filepath.Dir(current))
+		if err != nil {
+			return "", fmt.Errorf("atomicfile: resolve parent of %s: %w", current, err)
+		}
+		canonical := filepath.Join(dir, filepath.Base(current))
+		if visited[canonical] {
 			return "", fmt.Errorf("atomicfile: symlink loop at %s", current)
 		}
-		visited[current] = true
+		visited[canonical] = true
 
 		next, err := os.Readlink(current)
 		if err != nil {
 			return "", fmt.Errorf("atomicfile: readlink %s: %w", current, err)
 		}
 		if !filepath.IsAbs(next) {
-			next = filepath.Join(filepath.Dir(current), next)
+			next = filepath.Join(dir, next)
 		}
 		current = next
 	}

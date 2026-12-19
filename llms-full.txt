@@ -723,7 +723,7 @@ agent-deck ls  # Alias
 
 `list --json --sync` is the remote poller's form (wire contract v1): one line of compact JSON, `{"sync":1,"epoch","cursor","full","more","next","scope","sessions","removed","counts":{"active","archived"}}`. `sessions` rows carry the fields a remote client decodes (`RemoteSessionInfo`) plus `order`. `--scope active|archived|all` (default `all`) picks the rows, `--cursor <epoch>.<seq>` from the previous reply asks only for what changed since (rows to upsert, ids in `removed`), and a missing or unusable cursor (another epoch, a lost journal) gets a full listing (`"full": true`). `--limit N` pages a reply: a delta page has `"more": true` and its own cursor, a full page a `next` token for `--page`. `--focus id,id` refreshes only those sessions plus running, waiting, starting, conductor and favourite ones and echoes the cursor. The server keeps its change journal in `list-sync.json` beside the profile's `state.db`. A build without `--sync` rejects it with `flag provided but not defined: -sync` (exit 2), and plain `list --json` output is unchanged.
 
-`list --cached --json` is the read path for tools that watch many sessions (status feed v1, issue #3220). It reads the profile's `state.db` read-only and starts no tmux process and captures no pane, so its cost stays flat under CPU load (about 30 ms for 500 sessions). It prints one line of JSON, `{"format":"agent-deck/status-feed","version":1,"profile","generated_at","sessions":[...]}`, versioned on its own, separate from the `list --json` array. Each row has `id`, `title`, `tool`, `group`, `parent_session_id` (when set), `archived`, `archived_at` (when archived), `status` (the status last stored by the TUI, the notify daemon or a lifecycle command), `status_changed_at` (when known), and `substate`: the last substate a status pass recorded (`""` = none), with `substate_detail`, `substate_changed_at`, `substate_observed_at` and `substate_age_ms` (`generated_at` minus `substate_observed_at`). The `substate_*` times are absent when no pass ever recorded one. `substate_observed_at` is when agent-deck last classified that session's pane (or recorded a verdict such as a terminated pane); a running TUI or notify daemon records a change on the pass that sees it and re-writes an unchanged substate at most every 30 s when the pane was classified again. A pass that reads status from hooks does not re-read the pane, so for hook-driven sessions (Claude, Codex) the substate can be older than the status: if `status_changed_at` is later than `substate_observed_at`, the substate predates the current status. A large `substate_age_ms` means nothing has classified that pane lately (no TUI or daemon running, or the session is not polled); a tool that needs a fresh answer can call `session show <id>` for it. `--no-archived` and `--include-superseded` work as for `list`; `--cached` needs `--json` and cannot be combined with `--all`, `--sync` or `--stats`. Fields are only added within a version; a removal or change of meaning bumps `version`. A missing `state.db` is an empty feed.
+`list --cached --json` is the read path for tools that watch many sessions (status feed v1, issue #3220). It reads the profile's `state.db` read-only and starts no tmux process and captures no pane, so its cost stays flat under CPU load (about 30 ms for 500 sessions). It prints one line of JSON, `{"format":"agent-deck/status-feed","version":1,"profile","generated_at","sessions":[...]}`, versioned on its own, separate from the `list --json` array. Each row has `id`, `title`, `tool`, `group`, `parent_session_id` (when set), `forked_from` (the id of the session it was forked from, when it is a fork), `archived`, `archived_at` (when archived), `status` (the status last stored by the TUI, the notify daemon or a lifecycle command), `status_changed_at` (when known), and `substate`: the last substate a status pass recorded (`""` = none), with `substate_detail`, `substate_changed_at`, `substate_observed_at` and `substate_age_ms` (`generated_at` minus `substate_observed_at`). The `substate_*` times are absent when no pass ever recorded one. `substate_observed_at` is when agent-deck last classified that session's pane (or recorded a verdict such as a terminated pane); a running TUI or notify daemon records a change on the pass that sees it and re-writes an unchanged substate at most every 30 s when the pane was classified again. A pass that reads status from hooks does not re-read the pane, so for hook-driven sessions (Claude, Codex) the substate can be older than the status: if `status_changed_at` is later than `substate_observed_at`, the substate predates the current status. A large `substate_age_ms` means nothing has classified that pane lately (no TUI or daemon running, or the session is not polled); a tool that needs a fresh answer can call `session show <id>` for it. `--no-archived` and `--include-superseded` work as for `list`; `--cached` needs `--json` and cannot be combined with `--all`, `--sync` or `--stats`. Fields are only added within a version; a removal or change of meaning bumps `version`. A missing `state.db` is an empty feed.
 
 ### remove - Remove session
 
@@ -797,6 +797,8 @@ agent-deck session fork <id|title> [-t "title"] [-g "group"]
 ```
 
 Creates a new session with the same conversation context for supported tools.
+The fork records its origin as `forked_from` (the origin's id) in its `--json`
+output, `session show --json` and `list --json`; look the title up by id.
 
 **Requirements:**
 - Claude sessions must have a valid Claude session ID
@@ -817,6 +819,24 @@ agent-deck session attach <id|title>
 
 Interactive PTY mode. Press `Ctrl+Q` to detach.
 
+### session focus
+
+```bash
+agent-deck session focus <id|title> [--attach [--viewer-of <id|title> | --all-clients]] [--json]
+```
+
+Asks the running TUI (same profile) to select the session. `--attach` opens it and moves ONE terminal: the one viewing `--viewer-of`, else the one viewing the calling session, else the most recently active one on the target's tmux server (your own user's terminals only). When none moves, the TUI opens it on its next refresh. `--all-clients` keeps the old behaviour (every terminal on the target's tmux server switches).
+
+### switch
+
+```bash
+agent-deck switch "api server" [--json]         # in the AgentDeck Mac app, else this terminal
+agent-deck switch "api server" --viewer         # in the terminal where the user reads the calling session
+agent-deck switch "api server" --viewer-of docs # in the terminal where the user reads "docs"
+```
+
+`--viewer` / `--viewer-of` move only the most recently active terminal (of your own user) viewing that session: same tmux server, its client switches; another server, the agent-deck TUI reattaches through its focus request and a plain terminal is replaced by an attach. Nobody viewing: nothing moves, exit 4, JSON `status` `no_viewer` with `viewer_of` `{id, title}`; a move adds `client` (the tty). Without the flags the Mac app path is unchanged. Details: docs/switch.md.
+
 ### session show
 
 ```bash
@@ -827,6 +847,7 @@ Auto-detects current session if no ID provided.
 
 **JSON output includes:**
 - Session details (id, title, status, path, group, tool)
+- `color` matches `list --json`. It is a hex string such as `"#2f86d6"` or an ANSI palette index such as `"203"`. Both commands omit it when unset.
 - Claude/Gemini session ID
 - Attached MCPs (local, global, project)
 - tmux session name
@@ -1657,6 +1678,8 @@ Complete reference for agent-deck Terminal UI features.
 - Group (auto-selected)
 
 **Controls:** `Enter` fork | `Esc` cancel
+
+**Fork link:** a fork stays at the same level as other sessions and shows `⑂` on its row. Its preview header reads `⑂ fork of <origin title>`, with the title looked up live, so a renamed origin shows its new name and a removed one shows `(deleted)` (on a remote, an origin not loaded by the active-only view shows by its short id instead), and an origin switched to another harness is followed to its replacement. While a fork is selected its origin's row shows a highlighted `⑂`, and while an origin is selected its forks' `⑂` is highlighted.
 
 ### Delete Confirmation (`d`)
 
