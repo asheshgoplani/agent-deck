@@ -21,3 +21,16 @@ Use when the user says "go to X", "switch to X", "open X session", "take me to X
 - Numbers must match exactly: "0956" is not "0955". Never change a number to find a match.
 - Do not pass `--no-attach` or drop `--json`; the JSON path never takes over the terminal.
 - Keep replies short and plain. No ids unless the user asks.
+
+## From an agent: show a session where the user reads you
+
+When an agent (running in session A) wants the user to see session B in the terminal where they are reading A, without moving the app or any other terminal:
+
+```bash
+agent-deck switch "B" --viewer --json            # the terminal viewing the calling session
+agent-deck switch "B" --viewer-of "A" --json     # the terminal viewing A
+```
+
+- `switched`: the most recently active terminal viewing A now shows B (`client` is its tty; `via` is `terminal` or `tui`).
+- `no_viewer` (exit 4): nobody is reading A; nothing moved. Say so; do not retry without `--viewer`.
+- Only the user's own terminals move, and only to sessions of this profile.

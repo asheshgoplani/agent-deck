@@ -185,7 +185,7 @@ func TestShiftUpOnRemoteGroupForwardsOrRefusesHonestly(t *testing.T) {
 	if cmd := h.moveRemoteItem(h.flatItems[h.cursor], 1); cmd != nil {
 		t.Fatal("host header returned a command")
 	}
-	if h.err == nil || !strings.Contains(h.err.Error(), "config.toml") {
+	if h.err == nil || !strings.Contains(h.err.Error(), "remote hosts are sorted by name") {
 		t.Fatalf("host header: err = %v", h.err)
 	}
 

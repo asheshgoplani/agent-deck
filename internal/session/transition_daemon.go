@@ -721,8 +721,13 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 		// own has-session / list-panes: ~5 tmux processes per session per
 		// pass. Exists() still trusts only a positive hit and confirms a miss
 		// (or a session on another socket) with a direct probe.
-		tmux.RefreshExistingSessions()
-		tmux.RefreshPaneInfoCache()
+		//
+		// Issue #3657: one batched tmux client fills the session, window and
+		// pane caches together (the TUI's #3419 path), not a list-windows -a
+		// and a list-panes -a client of their own on every pass. Max age 0:
+		// every pass lists tmux afresh, as before, so a session killed since
+		// the previous pass is never answered from its listing.
+		tmux.RefreshPollCaches(0)
 		if d.passStatus != nil {
 			d.passTmuxRefreshedAt = time.Now()
 		}
@@ -768,6 +773,12 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 					} else if confirmedLinks != nil {
 						delete(confirmedLinks, inst.ID)
 					}
+				} else if hs.Status == HookStatusExited {
+					// A dead row's clean exit that landed after its error
+					// verdict (issue #3603): judged again on this pass, not
+					// after the confirmed-ghost interval. No session-id
+					// rebind (#1349).
+					inst.ReopenErrorForLateCleanExit()
 				}
 				hookStatuses[inst.ID] = hs
 				if candidate, ok := terminalHookTransitionCandidate(inst.Tool, hs); ok {
@@ -1855,6 +1866,14 @@ func readHookTurnSeq(instanceID string) uint64 {
 	return seq
 }
 
+// ReadHookStatusFile is the canonical reader of an instance's hook file:
+// no-follow and size-bounded, with the launch-generation checks applied, so a
+// record from another generation reads as none. For readers outside this
+// package (the web overlay, issue #3603).
+func ReadHookStatusFile(instanceID string) *HookStatus {
+	return readHookStatusFile(instanceID)
+}
+
 func readHookStatusFile(instanceID string) *HookStatus {
 	if strings.TrimSpace(instanceID) == "" {
 		return nil
@@ -1896,6 +1915,8 @@ func readHookStatusFile(instanceID string) *HookStatus {
 		PiOrphanRuns             []PiOrphanRun `json:"pi_orphan_runs"`
 		ReceivedAtNS             int64         `json:"received_at_ns"`
 		TurnSeq                  uint64        `json:"turn_seq"`
+		ExitDisposition          string        `json:"exit_disposition"`
+		LaunchToken              string        `json:"launch_token"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil
@@ -1911,7 +1932,7 @@ func readHookStatusFile(instanceID string) *HookStatus {
 		updatedAt = time.Unix(raw.Timestamp, 0)
 	}
 	hookStatus := &HookStatus{
-		Status:                   raw.Status,
+		Status:                   HookRecordStatus(raw.Status, raw.ExitDisposition),
 		SessionID:                raw.SessionID,
 		Event:                    raw.Event,
 		UpdatedAt:                updatedAt,
@@ -1929,6 +1950,7 @@ func readHookStatusFile(instanceID string) *HookStatus {
 		CodexCompletedSequence:   raw.CodexCompletedSequence,
 		HookGeneration:           raw.HookGeneration,
 		Sequence:                 raw.Sequence,
+		LaunchToken:              raw.LaunchToken,
 		PiSettleTurnID:           raw.PiSettleTurnID,
 		PiSettleSessionID:        raw.PiSettleSessionID,
 		PiSettledAt:              raw.PiSettledAt,

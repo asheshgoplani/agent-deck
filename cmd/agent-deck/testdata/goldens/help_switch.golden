@@ -1,9 +1,14 @@
-Usage: agent-deck switch <query> [--json] [--no-attach] [--wait <duration>]
+Usage: agent-deck switch <query> [--json] [--no-attach] [--wait <duration>] [--viewer | --viewer-of <id|title>]
 
 Show a session in the AgentDeck app (or this terminal). <query> is an id, an id prefix, a title or part of one; group names count too.
+With --viewer (or --viewer-of S) it moves only the terminal where you are reading the calling session (or S) to <query>: the most recently active one when several show it, none when nobody does (exit 4). Other terminals and the app stay where they are.
   -json
     	print one JSON object; never attaches in the terminal
   -no-attach
     	do not attach in this terminal when the app is not reached
+  -viewer
+    	show the session in the terminal where the calling session is being viewed (most recently active one), not in the app
+  -viewer-of id|title
+    	like --viewer, but the terminal viewing this session id|title
   -wait duration
     	how long to wait for the app to acknowledge (at most 2m0s) (default 2s)

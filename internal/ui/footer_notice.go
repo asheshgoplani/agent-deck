@@ -61,5 +61,7 @@ func (h *Home) explainKeyNeedsSession(action string) {
 // forkNotPossible is the footer reason for f/F on a session that cannot fork,
 // in the words `agent-deck session fork` uses.
 func forkNotPossible(inst *session.Instance) error {
-	return fmt.Errorf("session '%s' cannot be forked: no resumable session for tool %s", inst.Title, inst.Tool)
+	// Under the session's lock: a web PATCH writes title and tool (#3639).
+	f := inst.DisplayFieldsThreadSafe()
+	return fmt.Errorf("session '%s' cannot be forked: no resumable session for tool %s", f.Title, f.Tool)
 }

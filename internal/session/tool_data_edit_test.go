@@ -27,6 +27,7 @@ func toolDataFixtures() []*Instance {
 	full.TrackCommandExit = true
 	full.IdentityInjectionDisabled = true
 	full.ReportsTo = "parent-1"
+	full.ForkedFrom = "origin-1"
 	full.ContextLevel = "full"
 	full.InstructionsFiles = []string{"a.md", "b <&> c.md"}
 	full.QueuedMessage = "hello \"quoted\" <b>"
@@ -97,6 +98,7 @@ func chainedExtras(t *testing.T, inst *Instance) json.RawMessage {
 	td = WriteIdentityInjectionDisabledToToolData(td, inst.IdentityInjectionDisabled)
 	td = WriteConductorNameToToolData(td, inst.storedConductorName())
 	td = WriteReportsToToToolData(td, inst.ReportsTo, inst.reportsToCleared)
+	td = WriteForkedFromToToolData(td, inst.ForkedFrom)
 	td = WriteContextLevelToToolData(td, inst.ContextLevel)
 	td = WriteInstructionsFilesToToolData(td, inst.InstructionsFiles)
 	td = WriteQueuedMessageToToolData(td, inst.QueuedMessage)

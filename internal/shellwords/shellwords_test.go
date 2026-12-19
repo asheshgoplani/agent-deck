@@ -112,6 +112,12 @@ func TestExecutableBaseSkipsLaunchPrefixes(t *testing.T) {
 		{`nice --adjustment=5 pi`, "pi"},
 		{`nice --adjustment 5 pi`, "pi"},
 		{`env -u FOO nice -n 5 codex`, "codex"},
+		{`env -C/etc codex`, "codex"},
+		{`env -iC/Users/alice/projects claude`, "claude"},
+		{`env -uAWS_KEYS codex`, "codex"},
+		{`env -iuFOO_u pi`, "pi"},
+		{`exec -amya codex`, "codex"},
+		{`nice -n10 codex`, "codex"},
 		{`exec`, ""},
 		{`env -u`, ""},
 		{`nice -n`, ""},
@@ -135,5 +141,10 @@ func TestCommandWords(t *testing.T) {
 	got := CommandWords(words)
 	if len(got) != 3 || got[0] != "bash" || got[1] != "-c" || got[2] != "pi --continue" {
 		t.Fatalf("CommandWords() = %q, want [bash -c pi --continue]", got)
+	}
+
+	attached := CommandWords([]string{"env", "-C/etc", "codex", "--yolo"})
+	if len(attached) != 2 || attached[0] != "codex" || attached[1] != "--yolo" {
+		t.Fatalf("CommandWords(attached) = %q, want [codex --yolo]", attached)
 	}
 }

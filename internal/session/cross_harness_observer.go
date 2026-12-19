@@ -255,7 +255,7 @@ func observeCrossHarnessEvidence(now time.Time, target *Instance, expected Fresh
 }
 
 func freshCrossHarnessHook(status *HookStatus, modifiedAt, startedAt, now time.Time) bool {
-	if status == nil || status.Status == "" || status.Status == "dead" || status.UpdatedAt.IsZero() || modifiedAt.IsZero() || startedAt.IsZero() {
+	if status == nil || status.Status == "" || status.Status == "dead" || status.Status == HookStatusExited || status.UpdatedAt.IsZero() || modifiedAt.IsZero() || startedAt.IsZero() {
 		return false
 	}
 	if !modifiedAt.After(startedAt) {

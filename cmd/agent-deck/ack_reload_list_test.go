@@ -40,7 +40,7 @@ func seedAckedClaudeSession(t *testing.T, visitAgo, stopAgo time.Duration) (home
 		t.Fatal(err)
 	}
 
-	dbPath, err := session.GetDBPathForProfile("ch_support_test")
+	dbPath, err := session.GetDBPathForProfile(cliTestProfile)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,7 +1,6 @@
 package session
 
 import (
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -48,10 +47,9 @@ func NewRecallRegistry(profile string, reg *statedb.StateDB) *RecallRegistry {
 		if err != nil {
 			continue
 		}
-		if _, err := os.Stat(path); err != nil {
-			continue
-		}
-		db, err := statedb.Open(path)
+		// Existing-only: a store removed since the listing is skipped,
+		// never recreated (#3579).
+		db, err := statedb.OpenExisting(path)
 		if err != nil {
 			continue
 		}

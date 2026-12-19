@@ -153,10 +153,11 @@ func (s *RemoteFleetScanner) refreshOnce(ctx context.Context) {
 		now = time.Now
 	}
 	observedAt := now().UTC()
+	remotes := ActiveRemotes(config.Remotes)
 
 	s.mu.Lock()
 	for name := range s.states {
-		if _, configured := config.Remotes[name]; !configured {
+		if _, configured := remotes[name]; !configured {
 			delete(s.states, name)
 		}
 	}
@@ -164,8 +165,8 @@ func (s *RemoteFleetScanner) refreshOnce(ctx context.Context) {
 		name   string
 		config RemoteConfig
 	}
-	jobs := make([]job, 0, len(config.Remotes))
-	for name, remoteConfig := range config.Remotes {
+	jobs := make([]job, 0, len(remotes))
+	for name, remoteConfig := range remotes {
 		state, ok := s.states[name]
 		if !ok || !observedAt.Before(state.nextAttempt) {
 			jobs = append(jobs, job{name, remoteConfig})
@@ -212,7 +213,7 @@ func (s *RemoteFleetScanner) refreshOnce(ctx context.Context) {
 		}
 		s.mu.Unlock()
 	}
-	s.publishSnapshot(observedAt, config.Remotes)
+	s.publishSnapshot(observedAt, remotes)
 }
 
 func (s *RemoteFleetScanner) scanRemote(ctx context.Context, name string, config RemoteConfig, observedAt time.Time) remoteFleetState {

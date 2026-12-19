@@ -156,3 +156,31 @@ func isPiComposerBorder(line string) bool {
 	}
 	return false
 }
+
+// PiEditorBody returns the rows inside pi's editor box (piComposerBoxVisible's
+// shape: two editor borders, 1..12 rows between them, the lower border among
+// the last 8 non-blank lines) and whether such a box is on screen. The
+// bottom-most box wins. content must be ANSI-stripped.
+func PiEditorBody(content string) ([]string, bool) {
+	lines := strings.Split(content, "\n")
+	end := len(lines) - 1
+	for end >= 0 && strings.TrimSpace(lines[end]) == "" {
+		end--
+	}
+	nonBlank := 0
+	for lower := end; lower > 0 && nonBlank < 8; lower-- {
+		if strings.TrimSpace(lines[lower]) == "" {
+			continue
+		}
+		nonBlank++
+		if !isPiComposerBorder(lines[lower]) {
+			continue
+		}
+		for upper := lower - 1; upper >= 0 && lower-upper-1 <= 12; upper-- {
+			if isPiComposerBorder(lines[upper]) && lower-upper-1 >= 1 {
+				return lines[upper+1 : lower], true
+			}
+		}
+	}
+	return nil, false
+}

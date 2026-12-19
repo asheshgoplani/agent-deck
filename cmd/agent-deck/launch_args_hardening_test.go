@@ -202,7 +202,7 @@ func TestWorktreeFinishRefusesOptionShapedInto(t *testing.T) {
 func setStoredWorktree(t *testing.T, home, id, wt, repo, branch string) {
 	t.Helper()
 	t.Setenv("HOME", home)
-	t.Setenv("AGENTDECK_PROFILE", "ch_support_test")
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	storage, err := session.NewStorageWithProfile("")
@@ -313,7 +313,7 @@ func TestSessionForkRefusesOptionShapedWorktreeBranch(t *testing.T) {
 	source.ClaudeSessionID = "00000000-0000-4000-8000-000000000093"
 	source.ClaudeDetectedAt = time.Now()
 	instances := []*session.Instance{source}
-	storage, err := session.NewStorageWithProfile("ch_support_test")
+	storage, err := session.NewStorageWithProfile(cliTestProfile)
 	if err != nil {
 		t.Fatalf("NewStorageWithProfile: %v", err)
 	}
