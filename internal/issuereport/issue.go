@@ -113,11 +113,14 @@ func (r Report) Validate() error {
 // Build turns a report plus diagnostics into the issue to file. All user
 // text and diagnostics are passed through Scrub.
 func Build(r Report, d Diagnostics) Issue {
+	if !refreshReportIdentity() {
+		return redactedIssue(r.Kind)
+	}
 	home, _ := os.UserHomeDir()
 	sc := func(s string) string { return strings.TrimSpace(Scrub(strings.TrimSpace(StripControl(s, true)), home)) }
 
 	what, expected, steps := sc(r.WhatHappened), sc(r.Expected), sc(r.Steps)
-	title := StripKindPrefix(oneLine(sc(r.Title)))
+	title := StripKindPrefix(oneLine(sc(StripKindPrefix(r.Title))))
 	if title == "" {
 		title = StripKindPrefix(oneLine(firstLine(what)))
 	}
@@ -140,7 +143,7 @@ func Build(r Report, d Diagnostics) Issue {
 		tool = sc(d.Tool)
 	}
 
-	is := Issue{Title: TitlePrefix(r.Kind) + title, Labels: LabelsFor(r.Kind)}
+	is := Issue{Labels: LabelsFor(r.Kind)}
 	sections := func(n int) []section {
 		c := func(s string) string { return capText(s, n) }
 		if r.Kind == KindIdea {
@@ -168,13 +171,13 @@ func Build(r Report, d Diagnostics) Issue {
 			{hAIModel, model},
 		}
 	}
-	// Final pass over the assembled title and body, the way SanitizeIssue
-	// scrubs a handed-back issue: a preview is then exactly what --issue
+	// As in SanitizeIssue, scrub the title text separately from the fixed
+	// prefix (an SSH alias may be "feature"). A preview is exactly what --issue
 	// accepts, byte for byte (the Mac app's send path). Every preview must
 	// also be sendable, so each field is capped (cut text marked
 	// "(trimmed)", the log keeping its newest lines) and the cap is
 	// lowered until the body fits MaxBodyLen.
-	is.Title = Scrub(is.Title, home)
+	is.Title = TitlePrefix(r.Kind) + Scrub(title, home)
 	for n := fieldCap; ; n = n * 3 / 4 {
 		is.Body = scrubBody(r.Kind, renderBody(sections(n), footerPrefix+surface), home)
 		if len(is.Body) <= MaxBodyLen || n <= minFieldCap {
@@ -182,6 +185,21 @@ func Build(r Report, d Diagnostics) Issue {
 		}
 	}
 	return is
+}
+
+// Report fields have no provenance markers. When the SSH identity list is
+// incomplete, even an ordinary-looking word may be an included name. Keep
+// only the fixed form structure and replace every free-text field.
+func redactedIssue(k Kind) Issue {
+	var sections []section
+	for _, heading := range Headings(k) {
+		sections = append(sections, section{heading, PlaceholderPath})
+	}
+	return Issue{
+		Title:  TitlePrefix(k) + PlaceholderPath,
+		Labels: LabelsFor(k),
+		Body:   renderBody(sections, PlaceholderPath),
+	}
 }
 
 // fieldCap is the first cap, in bytes, on each field of a built body;
@@ -317,15 +335,17 @@ func SanitizeIssue(k Kind, is Issue) (Issue, error) {
 	if len(is.Body) > MaxBodyLen {
 		return bad(fmt.Sprintf("issue body is %d bytes; the limit is %d", len(is.Body), MaxBodyLen))
 	}
-	home, _ := os.UserHomeDir()
-	out := Issue{
-		Title:  Scrub(StripControl(is.Title, false), home),
-		Labels: append([]string(nil), is.Labels...),
-		Body:   scrubBody(k, StripControl(is.Body, true), home),
-	}
 	prefix := TitlePrefix(k)
-	if !strings.HasPrefix(out.Title, prefix) || strings.TrimSpace(strings.TrimPrefix(out.Title, prefix)) == "" {
+	title, ok := strings.CutPrefix(StripControl(is.Title, false), prefix)
+	if !ok || strings.TrimSpace(title) == "" {
 		return bad(fmt.Sprintf("issue title must start with %q and say something after it", prefix))
+	}
+	out := Issue{Labels: append([]string(nil), is.Labels...), Body: StripControl(is.Body, true)}
+	complete := refreshReportIdentity()
+	if complete {
+		home, _ := os.UserHomeDir()
+		out.Title = prefix + Scrub(title, home)
+		out.Body = scrubBody(k, out.Body, home)
 	}
 	want := LabelsFor(k)
 	got := append([]string(nil), out.Labels...)
@@ -342,6 +362,9 @@ func SanitizeIssue(k Kind, is Issue) (Issue, error) {
 		if !strings.Contains("\n"+out.Body, "\n### "+h+"\n") {
 			return bad(fmt.Sprintf("issue body lacks the %q section of the %s form", h, k))
 		}
+	}
+	if !complete {
+		return redactedIssue(k), nil
 	}
 	return out, nil
 }

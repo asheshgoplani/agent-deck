@@ -383,6 +383,8 @@ Prepare clear answers to:
 
 Fastest route: `agent-deck feedback bug` asks for what happened, what you expected and the steps, fills the bug form below with version, OS, terminal and recent log metadata (time, severity and component), shows you the full text and files it after you answer `y` (`--dry-run` only prints it). Ideas go through `agent-deck feedback idea`. From an agent session use `agent-deck feedback bug --from-agent --title T --what W --json` once a person has run `agent-deck feedback agent-consent`: no prompt, scrubbed text without log lines, `found-by-agent` label, and an open agent issue with the same title gets a "seen again" comment instead of a duplicate.
 
+If the reporter cannot read the complete SSH configuration, bug and idea previews show `<path>` in place of all free text. Check that each SSH `Include` matches readable files under `~/.ssh`, then preview again with `--dry-run`.
+
 By hand:
 
 Blank issues are off in this repo, so use the **Bug report** form:

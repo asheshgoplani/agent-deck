@@ -18,6 +18,7 @@ import (
 // Placeholders Scrub writes in place of what it removes. They are plain
 // ASCII so they survive URL encoding and Markdown rendering unchanged.
 const (
+	PlaceholderPath  = "<path>"
 	PlaceholderToken = "<token>"
 	PlaceholderEmail = "<email>"
 	PlaceholderHost  = "<host>"
@@ -254,6 +255,7 @@ var localIdentity = func() (hosts []string, users []string) {
 // or ssh about.
 type configuredNames struct {
 	hosts, users, paths []string
+	sshIncomplete       bool
 }
 
 // Configured identities are shared across report prose and diagnostics.
@@ -280,7 +282,9 @@ var configuredIdentity = func() (c configuredNames) {
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		c.readSSH(filepath.Join(home, ".ssh"))
+		c.sshIncomplete = !c.readSSH(filepath.Join(home, ".ssh"))
+	} else {
+		c.sshIncomplete = true
 	}
 	return c
 }
@@ -297,18 +301,29 @@ var (
 	// host name, replaced only where a host goes. identityUsers are
 	// this machine's login, the logins of agent-deck [remotes] and the
 	// ssh-config User values, minus common shared logins.
-	identityHosts     []string
-	identitySlotHosts map[string]bool
-	identitySlotList  []string
-	identityUsers     []string
-	identityPaths     []string
+	identityHosts      []string
+	identitySlotHosts  map[string]bool
+	identitySlotList   []string
+	identityUsers      []string
+	identityPaths      []string
+	identityIncomplete bool
 )
 
-func identity() ([]string, []string, []string) {
+func identity() ([]string, []string, []string, bool) {
 	identityMu.Lock()
 	defer identityMu.Unlock()
 	loadIdentityLocked()
-	return identityHosts, identityUsers, identityPaths
+	return identityHosts, identityUsers, identityPaths, identityIncomplete
+}
+
+// Recheck includes at each preview and replay boundary. An earlier diagnostic
+// or a long-running TUI may have cached identities before a config changed.
+func refreshReportIdentity() bool {
+	identityMu.Lock()
+	defer identityMu.Unlock()
+	identityAt = time.Time{}
+	loadIdentityLocked()
+	return !identityIncomplete
 }
 
 func loadIdentityLocked() {
@@ -337,6 +352,7 @@ func loadIdentityLocked() {
 	identitySlotList = cleanIdentity(append(local, configured...), true)
 	sort.SliceStable(c.paths, func(i, j int) bool { return len(c.paths[i]) > len(c.paths[j]) })
 	identityPaths = c.paths
+	identityIncomplete = c.sshIncomplete
 	var users []string
 	for _, u := range cleanIdentity(append(lu, c.users...), false) {
 		if !commonIdentityWords[strings.ToLower(u)] {
@@ -379,6 +395,7 @@ func cleanIdentity(in []string, hosts bool) []string {
 
 // Scrub returns s with private data replaced by placeholders:
 //
+//   - all text if SSH identity collection is incomplete -> <path>
 //   - paths under home (and any other /home/<name> or /Users/<name>) -> ~
 //   - private key blocks -> <private-key>
 //   - tokens (gh*_, github_pat_, sk-, xox*, AKIA, AIza, bot tokens, JWTs,
@@ -411,15 +428,19 @@ func scrubOnce(s, home string) string {
 	if s == "" {
 		return s
 	}
-	hosts, users, paths := identity()
+	hosts, users, paths, incomplete := identity()
+	// Free text also reaches Scrub directly, e.g. a follow-up comment.
+	if incomplete {
+		return PlaceholderPath
+	}
 	for _, path := range paths {
 		if !strings.Contains(path, "/") {
-			s = replaceWord(s, path, "<path>", false)
+			s = replaceWord(s, path, PlaceholderPath, false)
 			continue
 		}
-		s = strings.ReplaceAll(s, path, "<path>")
+		s = strings.ReplaceAll(s, path, PlaceholderPath)
 		if home != "" && strings.HasPrefix(path, "~/") {
-			s = strings.ReplaceAll(s, home+path[1:], "<path>")
+			s = strings.ReplaceAll(s, home+path[1:], PlaceholderPath)
 		}
 	}
 	home = strings.TrimRight(home, "/")
@@ -427,7 +448,7 @@ func scrubOnce(s, home string) string {
 		s = replaceHome(s, home)
 	}
 	s = otherHomePattern.ReplaceAllString(s, "~")
-	s = sshPathPattern.ReplaceAllString(s, "<path>")
+	s = sshPathPattern.ReplaceAllString(s, PlaceholderPath)
 
 	s = privateKeyPattern.ReplaceAllString(s, PlaceholderKey)
 	s = pemBlockPattern.ReplaceAllString(s, PlaceholderKey)

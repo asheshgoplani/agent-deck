@@ -18,7 +18,7 @@ Host BuildTower
  RemoteForward 9000 reversebox:80
  IdentityFile "/opt/key store/keyfile7"
 Match host matchbox,anotherbox originalhost initialbox user matchuser localuser localname
-Include parts/*.conf ../outside.conf
+Include parts/*.conf
 `)
 	home, _ := os.UserHomeDir()
 	parts := filepath.Join(home, ".ssh", "parts")
@@ -60,6 +60,19 @@ unstructuredprivate
 	clean, err := SanitizeIssue(KindBug, is)
 	if err != nil || clean.Text() != is.Text() {
 		t.Errorf("preview did not round-trip: %v", err)
+	}
+
+	// An outside include must neither be read nor leave the preview relying
+	// on a partial list of names. Check confinement separately from prose.
+	writeSSHFixture(t, "config", "Include parts/*.conf ../outside.conf")
+	resetIdentity()
+	for _, name := range configuredIdentity().hosts {
+		if name == "outsidebox" {
+			t.Fatal("read an SSH include outside the root")
+		}
+	}
+	if strings.Contains(Build(r, d).Text(), "outsidebox") {
+		t.Fatal("kept uncertain text after an outside include")
 	}
 }
 
