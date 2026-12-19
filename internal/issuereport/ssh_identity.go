@@ -77,7 +77,9 @@ func (c *configuredNames) readSSH(dir string) {
 					if !filepath.IsLocal(pattern) || len(seen) >= 128 {
 						continue
 					}
-					matches, _ := fs.Glob(root.FS(), filepath.ToSlash(pattern))
+					// fs.FS paths cannot contain empty or dot components.
+					pattern = filepath.ToSlash(filepath.Clean(pattern))
+					matches, _ := fs.Glob(root.FS(), pattern)
 					for _, match := range matches {
 						read(match, depth+1)
 					}
@@ -115,9 +117,16 @@ func (c *configuredNames) sshNames(key string, args []string) {
 		}
 	case "identityfile", "certificatefile", "identityagent", "controlpath", "userknownhostsfile", "revokedhostkeys":
 		for _, path := range args {
-			if len(path) > 1 && strings.Contains(path, "/") {
-				c.paths = append(c.paths, path)
+			if len(path) <= 1 || strings.EqualFold(path, "none") {
+				continue
 			}
+			// A bare filename must be distinctive enough to scrub in prose.
+			// IdentityAgent can also name an environment variable.
+			agentVar := key == "identityagent" && (path == "SSH_AUTH_SOCK" || strings.HasPrefix(path, "$"))
+			if !strings.Contains(path, "/") && (agentVar || !distinctiveName(path)) {
+				continue
+			}
+			c.paths = append(c.paths, path)
 		}
 	case "proxyjump", "proxycommand", "localforward", "remoteforward", "dynamicforward":
 		if key == "proxycommand" && len(args) == 1 {

@@ -62,3 +62,61 @@ unstructuredprivate
 		t.Errorf("preview did not round-trip: %v", err)
 	}
 }
+
+func TestIssue3695SSHConfigForms(t *testing.T) {
+	const included = "LUNARHOST8 cometuser7 nebulaserver7"
+	for _, tc := range []struct{ name, config, private string }{
+		{"relative include", "Include parts/*.conf", included},
+		{"dot relative include", "Include ./parts/*.conf", included},
+		{"embedded dot include", "Include parts//./*.conf", included},
+		{"home include", "Include ~/.ssh/parts/config.conf", included},
+		{"relative identity filename", "IdentityFile pilotkey7", "pilotkey7"},
+		{"other filenames", `CertificateFile pilotcert7
+IdentityAgent pilotsock7
+ControlPath pilotmux7
+UserKnownHostsFile pilotknown7 backupknown7
+RevokedHostKeys pilotrevoked7`, "pilotcert7 pilotsock7 pilotmux7 pilotknown7 backupknown7 pilotrevoked7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withConfiguredIdentity(t, "", tc.config)
+			dir := filepath.Join(os.Getenv("HOME"), ".ssh")
+			if err := os.MkdirAll(filepath.Join(dir, "parts"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for file, data := range map[string]string{
+				"parts/config.conf": "Host LunarHost8\n User cometuser7\nInclude second.conf\n",
+				"second.conf":       "Host nebulaserver7\nInclude ./config\n",
+			} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, kind := range []Kind{KindBug, KindIdea} {
+				const keep = "reconnect stalled"
+				r := Report{Kind: kind, Title: keep, WhatHappened: "could not connect to " + tc.private, Expected: "ready", Steps: "retry"}
+				issue := Build(r, Diagnostics{Version: "1.2.3"})
+				clean, err := SanitizeIssue(kind, issue)
+				if err != nil || clean.Text() != issue.Text() {
+					t.Errorf("%s preview round trip failed: %v", kind, err)
+				}
+				if !strings.Contains(issue.Text(), keep) {
+					t.Errorf("%s lost ordinary prose", kind)
+				}
+				for _, word := range strings.Fields(tc.private) {
+					if strings.Contains(strings.ToLower(issue.Text()), strings.ToLower(word)) {
+						t.Errorf("%s retained %q", kind, word)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestIssue3695LiteralFilenameBoundaries(t *testing.T) {
+	withConfiguredIdentity(t, "", "IdentityFile pilotkey7\nIdentityFile none\nIdentityFile git\nIdentityAgent SSH_AUTH_SOCK\n")
+	const input = "pilotkey7 and pilotkey70, none, git and SSH_AUTH_SOCK"
+	const want = "<path> and pilotkey70, none, git and SSH_AUTH_SOCK"
+	if got := Scrub(input, os.Getenv("HOME")); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

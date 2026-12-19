@@ -413,6 +413,10 @@ func scrubOnce(s, home string) string {
 	}
 	hosts, users, paths := identity()
 	for _, path := range paths {
+		if !strings.Contains(path, "/") {
+			s = replaceWord(s, path, "<path>", false)
+			continue
+		}
 		s = strings.ReplaceAll(s, path, "<path>")
 		if home != "" && strings.HasPrefix(path, "~/") {
 			s = strings.ReplaceAll(s, home+path[1:], "<path>")
