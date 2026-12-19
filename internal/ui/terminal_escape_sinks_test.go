@@ -73,6 +73,23 @@ func TestNotesPreviewDrawsStoredSGRAsPlainText(t *testing.T) {
 	}
 }
 
+func TestNotesPreviewExpandsTabsBeforeTruncation(t *testing.T) {
+	inst := &session.Instance{ID: "tabs", Notes: "one\ttwo\n\tstep by step"}
+	expanded := &session.Instance{ID: "spaces", Notes: "one    two\n    step by step"}
+	h := NewHome()
+	// At width 14 the body has ten cells, so the indentation forces a cut.
+	for _, width := range []int{80, 14} {
+		got := h.renderNotesSection(inst, width, 8)
+		if want := h.renderNotesSection(expanded, width, 8); got != want {
+			t.Errorf("width %d: preview = %q, want %q", width, got, want)
+		}
+	}
+	h.beginNotesEditing(inst)
+	if got := h.notesEditor.Value(); got != expanded.Notes {
+		t.Errorf("editor = %q, want %q", got, expanded.Notes)
+	}
+}
+
 // renderPreviewFor selects inst in a real group tree and renders the preview.
 func renderPreviewFor(t *testing.T, inst *session.Instance) string {
 	t.Helper()

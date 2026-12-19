@@ -2194,7 +2194,8 @@ func (h *Home) renderNotesSection(inst *session.Instance, width, maxLines int) s
 			}
 			for _, line := range displayLines {
 				// Only the theme supplies styling for stored notes.
-				safe := termtext.CleanField(line)
+				// Match the editor's tab width before measuring the line.
+				safe := strings.ReplaceAll(termtext.CleanText(line), "\t", "    ")
 				// #937 v2: cellTruncate (not ansi.Truncate) is the truncation
 				// gate for pane content. ansi/uniseg miss keycap clusters
 				// (#️⃣ 0️⃣–9️⃣ *️⃣) — exactly the emoji @jennings reported
