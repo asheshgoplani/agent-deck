@@ -1221,7 +1221,13 @@ func completeFork(
 	// instance: a Claude fork's first start runs the command baked here, and
 	// its launch env depends on the parent.
 	parent := session.ForkParent{SessionID: parentSessionID, ProjectPath: parentProjectPath}
-	inst, err := deps.createInstance(source, title, groupPath, opts, parent)
+	// A one-word Claude wrapper's fork must know it runs in a sandbox
+	// before its command is built, as in the CLI.
+	buildOpts := opts
+	if toggles.Sandbox {
+		buildOpts = source.SandboxForkOptions(opts, "")
+	}
+	inst, err := deps.createInstance(source, title, groupPath, buildOpts, parent)
 	if err != nil {
 		if withStateWorktreeCreated {
 			deps.rollback(opts.WorktreeRepoRoot, opts.WorktreePath, opts.WorktreeBranch)

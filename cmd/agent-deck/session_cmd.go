@@ -671,6 +671,12 @@ func handleSessionFork(profile string, args []string) {
 		opts.WorktreeBranch = wtBranch
 	}
 
+	// A one-word Claude wrapper's fork must know it runs in a sandbox
+	// before its command is built, so it never inherits the host wrapper.
+	if *sandbox {
+		opts = inst.SandboxForkOptions(opts, *sandboxImage)
+	}
+
 	// Create the forked instance
 	var forkedInst *session.Instance
 	forkedInst, _, err = inst.CreateForkedInstanceForTool(forkTitle, forkGroup, opts)
