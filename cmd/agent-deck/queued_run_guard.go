@@ -8,8 +8,8 @@ package main
 //     untyped once the run is gone or replaced (a stop, a restart, an exited
 //     process such as "No, exit" at agy's trust menu, a new start with or
 //     without a new -m);
-//   - the delivering `session send` child checks it again after its readiness
-//     wait, just before the first keystroke, and refuses untyped (run_ended);
+//   - the delivering child rechecks at each guarded batch, including Enter.
+//     A refusal after a paste must never trigger a retry.
 //   - whenever such a send ends without a confirmed typing, the session's
 //     parent gets one urgent record saying so.
 
@@ -64,16 +64,22 @@ func queuedRunEnded(inst *session.Instance, token string) (bool, string) {
 	return check == runEnded, how
 }
 
-// queuedRunRefusal is the `session send --queue-worker` child's check, just
-// before typing, that a run-bound queued send still targets its run. It
-// returns why it must not type, or "".
+// queuedRunRefusal returns why the child cannot type. A legacy worker
+// without a send ID has no run binding. Once given an ID we must be able
+// to read its record to distinguish an ordinary send from a kickoff.
 func queuedRunRefusal(storage *session.Storage, ts *tmux.Session) string {
 	sendID := os.Getenv(queueSendIDEnv)
-	if sendID == "" || storage == nil {
+	if sendID == "" {
 		return ""
 	}
+	if storage == nil {
+		return "cannot verify the queued send without storage"
+	}
 	rec, err := sendqueue.Load(sendQueueDir(storage), sendID)
-	if err != nil || rec.RunToken == "" {
+	if err != nil || rec.SendID != sendID {
+		return "cannot verify the queued send record"
+	}
+	if rec.RunToken == "" {
 		return ""
 	}
 	current, err := ts.RunToken()

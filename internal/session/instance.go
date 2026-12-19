@@ -333,15 +333,15 @@ type Instance struct {
 	// Antigravity CLI integration. Persisted in the tool_data extras zone
 	// (antigravity.go), so no schema change is needed and older binaries
 	// carry it forward untouched.
-	AntigravitySessionID        string          `json:"-"`
-	AntigravityDetectedAt       time.Time       `json:"-"`
-	AntigravityStartedAt        int64           `json:"-"` // Unix millis when Antigravity started (for session matching, not persisted)
-	lastAntigravityScanAt       time.Time       // Rate-limits ~/.gemini/antigravity-cli metadata scans
-	antigravitySessionCleared   bool            // Set on explicit SetField clear so sticky merge clears it
-	antigravityForkParentID     string          // Source conversation of a fork whose child has not bound its own ID
-	antigravityPendingID        string          // Workspace candidate awaiting a second observation
-	antigravityPendingAt        time.Time       // When antigravityPendingID was first seen
-	antigravityBindingPending   string          // Candidate awaiting a successful SQLite claim
+	AntigravitySessionID        string    `json:"-"`
+	AntigravityDetectedAt       time.Time `json:"-"`
+	AntigravityStartedAt        int64     `json:"-"` // Unix millis when Antigravity started (for session matching, not persisted)
+	lastAntigravityScanAt       time.Time // Rate-limits ~/.gemini/antigravity-cli metadata scans
+	antigravitySessionCleared   bool      // Set on explicit SetField clear so sticky merge clears it
+	antigravityForkParentID     string    // Source conversation of a fork whose child has not bound its own ID
+	antigravityPendingID        string    // Workspace candidate awaiting a second observation
+	antigravityPendingAt        time.Time // When antigravityPendingID was first seen
+	antigravityBindingPending   *statedb.AntigravityBindingClaim
 	antigravityBindingRetries   int             // Failed SQLite writes, for retry backoff
 	antigravityBindingRetryAt   time.Time       // Earliest next retry for a failed binding write
 	antigravityOwnedLoggedID    string          // Sibling-owned candidate already logged (avoids per-scan noise)
@@ -2036,10 +2036,11 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	diagnosticCommand := i.spawnDiagnosticCommand(command)
 	i.retireFastDeathWatchers() // #2805
 	i.setInteractiveShellLaunchEnv()
+	var selection *statedb.AntigravityBindingClaim
 	if antigravityTmuxFork {
 		i.captureAntigravityForkKnownConversations()
 	} else {
-		i.captureAntigravitySpawnSnapshot()
+		selection = i.captureAntigravitySpawnSnapshot()
 	}
 	noteFreshStart(i, time.Now()) // #2954: before the spawn, so the daemon judges its boot
 	i.armTmuxDiagnosticRedaction()
@@ -2050,7 +2051,8 @@ func (i *Instance) start(fresh bool) (startErr error) {
 		i.recordTmuxStartFailure(diagnosticCommand, err)
 		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err))
 	}
-	i.commitLaunchToken()     // the pane is this launch's now (#3603)
+	i.commitLaunchToken() // the pane is this launch's now (#3603)
+	i.commitAntigravitySelection(selection)
 	i.persistLaunchDecision() // the pane spawned: the launch decision is now a fact
 
 	// gen AND the wake channel are both produced here, in the caller, so no
@@ -2485,10 +2487,11 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	}
 	i.retireFastDeathWatchers() // #2805
 	i.setInteractiveShellLaunchEnv()
+	var selection *statedb.AntigravityBindingClaim
 	if antigravityTmuxFork {
 		i.captureAntigravityForkKnownConversations()
 	} else {
-		i.captureAntigravitySpawnSnapshot()
+		selection = i.captureAntigravitySpawnSnapshot()
 	}
 	noteFreshStart(i, time.Now()) // #2954, sister path to Start()
 	i.armTmuxDiagnosticRedaction(message)
@@ -2498,7 +2501,8 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		i.recordTmuxStartFailure(diagnosticCommand, err, message)
 		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err, message))
 	}
-	i.commitLaunchToken()     // the pane is this launch's now (#3603)
+	i.commitLaunchToken() // the pane is this launch's now (#3603)
+	i.commitAntigravitySelection(selection)
 	i.persistLaunchDecision() // before any message wait (sister path to Start())
 
 	// One generation for this spawn, shared by the ownership claim and the

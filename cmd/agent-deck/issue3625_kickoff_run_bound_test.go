@@ -308,3 +308,48 @@ compatible_with = "antigravity"
 		})
 	}
 }
+
+// The delivery child must still know which run to check when it reaches
+// the composer. Losing the queue record cannot turn this into a direct send.
+func TestIssue3631MissingQueueRecord(t *testing.T) {
+	storage, err := session.NewStorageWithProfile("_test_missing_record")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storage.Close()
+	target := session.NewInstanceWithTool("agy-child", t.TempDir(), "antigravity")
+	t.Setenv(queueSendIDEnv, strings.Repeat("0", 26))
+	if queuedRunRefusal(storage, target.GetTmuxSession()) == "" {
+		t.Error("allowed typing without a queue record")
+	}
+}
+
+func TestIssue3631RunChangeAtBatch(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		stopAt       int
+		wantDelivery string
+		wantPastes   int32
+	}{
+		{"before paste", 1, deliveryRunEnded, 0},
+		{"before enter", 2, deliveryTypedNotSubmitted, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pane := &mockSendRetryTarget{panes: []string{"────────────────\n> \n────────────────\n? for shortcuts\n"}}
+			tun := testGuardTuning(sendRetryOptions{maxRetries: 1})
+			tun.requireInputPrompt = true
+			checks := 0
+			tun.runRefusal = func() string {
+				checks++
+				if checks >= tc.stopAt {
+					return "run ended"
+				}
+				return ""
+			}
+			res, err := executeSend(pane, "antigravity", "kickoff", false, tun)
+			if err == nil || res.delivery != tc.wantDelivery || res.untyped != (tc.wantPastes == 0) || pane.sendKeysCalls != tc.wantPastes || pane.sendEnterCalls != 0 {
+				t.Fatalf("checks=%d pastes=%d enter=%d delivery=%q untyped=%t err=%v", checks, pane.sendKeysCalls, pane.sendEnterCalls, res.delivery, res.untyped, err)
+			}
+		})
+	}
+}

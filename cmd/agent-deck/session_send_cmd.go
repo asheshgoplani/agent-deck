@@ -551,11 +551,12 @@ func handleSessionSend(profile string, args []string) {
 		}
 	}
 
-	// Issue #3625: a queued send bound to one run of the target (an
-	// Antigravity -m kickoff) is typed only into that run. The readiness wait
-	// can outlast a stop, restart or exit; checked after it, just before the
-	// first keystroke, a replaced or gone run refuses untyped.
-	if *queueWorker {
+	// Run-bound kickoffs always use the guarded transport, including manual
+	// release. Check inside the transport lock, after the readiness wait.
+	var runRefusal func() string
+	if *queueWorker && *requireInputPrompt && session.IsAntigravityCompatible(inst.Tool) {
+		runRefusal = func() string { return queuedRunRefusal(storage, tmuxSess) }
+	} else if *queueWorker {
 		if refusal := queuedRunRefusal(storage, tmuxSess); refusal != "" {
 			if acceptanceGuard != nil {
 				acceptanceGuard.Release()
@@ -653,6 +654,7 @@ func handleSessionSend(profile string, args []string) {
 	// Both modes run the composer-draft guard (issue #1409) and submit
 	// verification with a machine-checkable delivery status (issue #1413).
 	tun := sendTuning(*noWait, *requireInputPrompt)
+	tun.runRefusal = runRefusal
 	// Named as the origin if this send's text is ever left in the target's
 	// input box (see describeBlockedComposer).
 	tun.residueSender = residueSenderFor(senderID, *noTag, *queueWorker)
@@ -753,7 +755,7 @@ func handleSessionSend(profile string, args []string) {
 			// left it. Retrying the same body is pointless; the actionable
 			// advice is to break the line or send a file reference.
 			out.ErrorWithData(fmt.Sprintf("message too long for '%s' to receive as one line: %v", inst.Title, sendErr), ErrCodeDeliveryFailed, extra)
-		case deliveryMenuOpen, deliveryPaneGone:
+		case deliveryMenuOpen, deliveryPaneGone, deliveryRunEnded:
 			// Positive evidence the send did not go through (issue #1793):
 			// the evidence line is the message.
 			out.ErrorWithData(fmt.Sprintf("message not submitted to '%s': %v", inst.Title, sendErr), ErrCodeDeliveryFailed, extra)
@@ -1506,6 +1508,7 @@ func (r sendDeliveryResult) jsonFields() map[string]interface{} {
 // tests can shrink them and production paths share one definition.
 type sendExecTuning struct {
 	requireInputPrompt bool
+	runRefusal         func() string // checked immediately before each guarded queue batch
 	// guardTypedLegOnly lets a guarded send take the Claude messaging
 	// socket when send_transport selects it (issue #3389): the guard then
 	// covers only the typed leg, which a socket refusal still falls back to.
@@ -1624,7 +1627,7 @@ func noWaitSendTuning() sendExecTuning {
 func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun sendExecTuning) (sendDeliveryResult, error) {
 	res := sendDeliveryResult{}
 	if tun.requireInputPrompt {
-		guard := &promptGuardTarget{sendRetryTarget: target, tool: tool}
+		guard := &promptGuardTarget{sendRetryTarget: target, tool: tool, runRefusal: tun.runRefusal}
 		target = guard
 		tun.retry.promptGuard = guard
 	}

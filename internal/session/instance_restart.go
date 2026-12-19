@@ -132,10 +132,7 @@ func (i *Instance) clearSessionBindingForFreshStart() error {
 		i.AntigravitySessionID = ""
 		i.AntigravityDetectedAt = time.Time{}
 		i.antigravityForkParentID = ""
-		i.antigravityHookID = ""
-		i.antigravityPendingID = ""
-		i.antigravityPendingAt = time.Time{}
-		i.antigravityBindingPending = ""
+		i.resetAntigravityDiscoveryLocked()
 		i.antigravitySessionCleared = true
 		tmuxSess := i.tmuxSession
 		i.mu.Unlock()
@@ -1227,7 +1224,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 
 	i.retireFastDeathWatchers() // #2805
 	i.setInteractiveShellLaunchEnv()
-	i.captureAntigravitySpawnSnapshot() // #3622; no-op for other tools
+	selection := i.captureAntigravitySpawnSnapshot()
 	i.armTmuxDiagnosticRedaction()
 	if err := i.tmuxSession.Start(command); err != nil {
 		mcpLog.Debug("restart_start_failed", slog.String("error", i.spawnPromptErrorText(err)))
@@ -1241,6 +1238,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		return fmt.Errorf("failed to restart tmux session: %w", i.spawnPromptError(err))
 	}
 	i.commitLaunchToken() // the pane is this launch's now (#3603)
+	i.commitAntigravitySelection(selection)
 
 	mcpLog.Debug("restart_start_succeeded")
 

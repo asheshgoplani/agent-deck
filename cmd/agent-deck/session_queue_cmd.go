@@ -261,7 +261,11 @@ func processQueueControl(profile, dir string, rec *sendqueue.Record) bool {
 	}
 	if rec.RunToken != "" {
 		// Issue #3625: never into a later run than the one it was queued for.
-		if ended, how := queuedRunEnded(inst, rec.RunToken); ended {
+		check, how := queuedRunCheck(inst, rec.RunToken)
+		switch check {
+		case runUnknown:
+			return refuse("cannot verify the queued run; nothing was typed")
+		case runEnded:
 			return refuse(fmt.Sprintf("%s: the run it was queued for ended (%s); nothing was typed", deliveryRunEnded, how))
 		}
 	}

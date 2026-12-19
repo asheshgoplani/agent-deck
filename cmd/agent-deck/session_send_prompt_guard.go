@@ -76,6 +76,8 @@ type promptGuardTarget struct {
 	refused      bool
 	menuOpen     bool
 	refusalPane  string
+	runRefusal   func() string
+	runReason    string
 }
 
 func (g *promptGuardTarget) check(raw string, captureErr error) error {
@@ -164,6 +166,13 @@ func (g *promptGuardTarget) authorizeBatch() error {
 			return guardErr
 		}
 	}
+	if g.runRefusal != nil {
+		if reason := g.runRefusal(); reason != "" {
+			g.refused = true
+			g.runReason = reason
+			return errInputPromptUnavailable
+		}
+	}
 	g.typedBatches++
 	return nil
 }
@@ -236,11 +245,17 @@ func (g *promptGuardTarget) SendKeysChunked(keys string) error {
 
 func (g *promptGuardTarget) refusal() (string, error) {
 	if g.typedBatches > 0 {
+		if g.runReason != "" {
+			return deliveryTypedNotSubmitted, fmt.Errorf("typed, not submitted: %s", g.runReason)
+		}
 		pane := []rune(g.refusalPane)
 		if len(pane) > 2048 {
 			pane = pane[len(pane)-2048:]
 		}
 		return deliveryTypedNotSubmitted, fmt.Errorf("typed, not submitted: %d keystroke batch(es) typed before refusal; pane=%q", g.typedBatches, string(pane))
+	}
+	if g.runReason != "" {
+		return deliveryRunEnded, fmt.Errorf("%s; no keys typed", g.runReason)
 	}
 	if g.menuOpen {
 		return deliveryMenuOpen, fmt.Errorf("input prompt unavailable; no keys typed")

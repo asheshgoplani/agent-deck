@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -318,37 +319,63 @@ func antigravityConversationsOnDisk(dataDir string) (map[string]bool, bool) {
 	return known, true
 }
 
-// captureAntigravitySpawnSnapshot records, just before an unbound session
-// spawns agy, every conversation that already exists in its data dir, in any
-// folder. None of them can be the conversation this pane is about to create,
-// so neither a disk scan nor a hook binds one of them, even when agy touches
-// its metadata after the spawn (#3622). When the data dir cannot be read the
-// snapshot is unknown and the session stays unbound. The snapshot is written
-// to the session's row before the spawn, so a process that loads the row
-// while agy starts sees it too. A session that resumes a known conversation
-// needs no snapshot.
-func (i *Instance) captureAntigravitySpawnSnapshot() {
+// captureAntigravitySpawnSnapshot prepares one of two kinds of unbound
+// launch. Discovery needs the existing conversations recorded before agy
+// can refresh them. An explicit selection needs the previous row as its
+// compare value and may commit only after the pane successfully starts.
+func (i *Instance) captureAntigravitySpawnSnapshot() *statedb.AntigravityBindingClaim {
 	if i.Tool != "antigravity" {
-		return
+		return nil
 	}
-	// Keep the pre-spawn snapshot stable throughout discovery and claim.
 	i.antigravitySyncMu.Lock()
 	defer i.antigravitySyncMu.Unlock()
+	i.mu.Lock()
+	i.resetAntigravityDiscoveryLocked()
+	bound, parent := i.AntigravitySessionID, i.antigravityForkParentID
+	command, wrapper := i.Command, i.Wrapper
+	previous := i.antigravitySpawnKnownIDs
+	i.mu.Unlock()
+	if bound != "" {
+		return nil
+	}
+	if selected := extractAntigravityConversationID(command, wrapper); selected != "" && selected != parent {
+		snapshot, _ := antigravitySpawnKnownJSON(previous)
+		return &statedb.AntigravityBindingClaim{
+			ConversationID: selected, Command: command, Wrapper: wrapper,
+			Snapshot: snapshot, ExplicitLaunch: true,
+		}
+	}
+
 	var known map[string]bool
-	if i.effectiveAntigravitySessionID() == "" && i.SSHHost == "" && !i.IsSandboxed() {
+	if i.SSHHost == "" && !i.IsSandboxed() {
 		var ok bool
 		known, ok = antigravityConversationsOnDisk(i.antigravityDataDir())
-		if !ok {
+		if !ok || len(known) > antigravitySpawnKnownMax {
 			known = map[string]bool{antigravitySpawnUnknown: true}
 		}
 	}
 	i.mu.Lock()
 	i.antigravitySpawnKnownIDs = known
-	i.antigravityBindingPending = ""
-	i.antigravityHookID = ""
 	i.mu.Unlock()
 	if known != nil {
 		i.persistAntigravitySpawnKnown(known)
+	}
+	return nil
+}
+
+func (i *Instance) commitAntigravitySelection(selection *statedb.AntigravityBindingClaim) {
+	if selection == nil {
+		return
+	}
+	i.antigravitySyncMu.Lock()
+	defer i.antigravitySyncMu.Unlock()
+	i.mu.RLock()
+	unchanged := i.AntigravitySessionID == "" && i.Command == selection.Command && i.Wrapper == selection.Wrapper
+	known := i.antigravitySpawnKnownIDs
+	i.mu.RUnlock()
+	snapshot, _ := antigravitySpawnKnownJSON(known)
+	if unchanged && bytes.Equal(snapshot, selection.Snapshot) {
+		i.claimAntigravityConversation(*selection)
 	}
 }
 
@@ -377,8 +404,7 @@ func (i *Instance) persistAntigravitySpawnKnown(known map[string]bool) {
 // this process or another, before a restart takes a new snapshot (#3622).
 func (i *Instance) dropAntigravityHookForRun(cleared bool) {
 	i.mu.Lock()
-	i.antigravityHookID = ""
-	i.antigravityBindingPending = ""
+	i.resetAntigravityDiscoveryLocked()
 	if !cleared {
 		i.mu.Unlock()
 		return
@@ -1732,21 +1758,37 @@ func (i *Instance) captureAntigravityForkKnownConversations() {
 	i.mu.Unlock()
 }
 
-// bindAntigravityConversation serializes local discovery under
-// antigravitySyncMu. A separate process can set or clear the binding while
-// we scan, so claim the row before exposing the candidate to memory or tmux.
+// Pending sightings and write retries belong to a single launch.
+func (i *Instance) resetAntigravityDiscoveryLocked() {
+	i.antigravityBindingPending = nil
+	i.antigravityBindingRetries = 0
+	i.antigravityBindingRetryAt = time.Time{}
+	i.antigravityPendingID = ""
+	i.antigravityPendingAt = time.Time{}
+	i.antigravityHookID = ""
+}
+
 func (i *Instance) bindAntigravityConversation(candidate string) string {
+	i.mu.RLock()
+	command, wrapper, known := i.Command, i.Wrapper, i.antigravitySpawnKnownIDs
+	i.mu.RUnlock()
+	snapshot, _ := antigravitySpawnKnownJSON(known)
+	return i.claimAntigravityConversation(statedb.AntigravityBindingClaim{
+		ConversationID: candidate, Command: command, Wrapper: wrapper, Snapshot: snapshot,
+	})
+}
+
+// The caller holds antigravitySyncMu. A separate process can set or clear
+// the binding while we scan, so claim before publishing to memory or tmux.
+func (i *Instance) claimAntigravityConversation(claim statedb.AntigravityBindingClaim) string {
+	candidate := claim.ConversationID
 	if candidate == "" || antigravityValidConversationID(candidate) != candidate {
 		return ""
 	}
 	now := time.Now()
-	i.mu.RLock()
-	known := i.antigravitySpawnKnownIDs
-	i.mu.RUnlock()
-	snapshot, _ := antigravitySpawnKnownJSON(known)
 	var current *statedb.InstanceRow
 	err := i.withOwningStateDB(func(db *statedb.StateDB) error {
-		claimed, err := db.ClaimAntigravitySessionBinding(i.ID, candidate, now, snapshot)
+		claimed, err := db.ClaimAntigravitySessionBinding(i.ID, claim, now)
 		if err != nil || claimed {
 			return err
 		}
@@ -1761,22 +1803,17 @@ func (i *Instance) bindAntigravityConversation(candidate string) string {
 	i.mu.Lock()
 	if err != nil && !errors.Is(err, errNoStateDB) {
 		// Retry the conditional claim, never an unconditional binding write.
-		if i.antigravityBindingPending == candidate {
+		if i.antigravityBindingPending != nil {
 			i.antigravityBindingRetries++
 			delay := antigravityScanMinInterval << min(i.antigravityBindingRetries, 4)
 			i.antigravityBindingRetryAt = now.Add(min(delay, 30*time.Second))
 		}
-		i.antigravityBindingPending = candidate
+		i.antigravityBindingPending = &claim
 		i.mu.Unlock()
 		sessionLog.Warn("antigravity_session_claim_failed", slog.String("error", err.Error()))
 		return ""
 	}
-	i.antigravityBindingPending = ""
-	i.antigravityBindingRetries = 0
-	i.antigravityBindingRetryAt = time.Time{}
-	i.antigravityPendingID = ""
-	i.antigravityPendingAt = time.Time{}
-	i.antigravityHookID = ""
+	i.resetAntigravityDiscoveryLocked()
 	if current != nil {
 		// The winning writer owns tmux. Refresh just the binding and
 		// discovery state so a stale watcher cannot retry the old hook.
@@ -1790,6 +1827,7 @@ func (i *Instance) bindAntigravityConversation(candidate string) string {
 		return id
 	}
 	i.AntigravitySessionID = candidate
+	i.antigravitySpawnKnownIDs = nil
 	i.AntigravityDetectedAt = now
 	i.antigravitySessionCleared = false
 	i.antigravityForkParentID = ""
@@ -1838,11 +1876,20 @@ func (i *Instance) SyncAntigravitySessionID() string {
 	if currentID != "" {
 		return currentID
 	}
-	if bindingPending != "" {
+	if bindingPending != nil {
 		if time.Now().Before(retryAt) {
 			return ""
 		}
-		return i.bindAntigravityConversation(bindingPending)
+		return i.claimAntigravityConversation(*bindingPending)
+	}
+	// A configured selector takes precedence over any hook from a previous
+	// process. A watcher cannot turn a cleared or superseded run into a new
+	// explicit launch. Only the spawn path can consume that snapshot.
+	if explicit := extractAntigravityConversationID(command, wrapper); explicit != "" && explicit != excludeID {
+		if spawnKnown != nil {
+			return ""
+		}
+		return i.bindAntigravityConversation(explicit)
 	}
 	// A lifecycle hook from this pane names its own conversation: that is
 	// proof the disk scan cannot give. It only fills an empty binding (#3622).
@@ -1852,10 +1899,7 @@ func (i *Instance) SyncAntigravitySessionID() string {
 
 	candidate := ""
 	trusted := false
-	if explicit := extractAntigravityConversationID(command, wrapper); explicit != "" && explicit != excludeID {
-		candidate, trusted = explicit, true
-	}
-	if candidate == "" && tmuxSession != nil {
+	if tmuxSession != nil {
 		if envID, err := tmuxSession.GetEnvironment("ANTIGRAVITY_SESSION_ID"); err == nil {
 			envID = strings.TrimSpace(envID)
 			if envID != "" && envID != excludeID && antigravitySessionIDPattern.MatchString(envID) {

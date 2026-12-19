@@ -1994,16 +1994,25 @@ func (s *StateDB) WriteAntigravitySessionBinding(id, sessionID string, detectedA
 	return s.writeHarnessSessionBinding(id, sessionID, "antigravity", detectedAt)
 }
 
-// ClaimAntigravitySessionBinding commits discovery only if the row is still
-// unbound and has the same pre-spawn snapshot. A nil snapshot matches only
-// an absent key (explicit resume command or fork with its own proof). An
-// explicit clear invalidates the snapshot with ["*"]. A lost claim must
-// never create a session link.
-func (s *StateDB) ClaimAntigravitySessionBinding(id, sessionID string, detectedAt time.Time, snapshot json.RawMessage) (bool, error) {
+// AntigravityBindingClaim keeps the proposed ID together with the launch
+// state that justified it. Retries must compare the original observations.
+type AntigravityBindingClaim struct {
+	ConversationID   string
+	Command, Wrapper string
+	Snapshot         json.RawMessage
+	ExplicitLaunch   bool
+}
+
+// ClaimAntigravitySessionBinding consumes the observed snapshot and writes
+// the authoritative link in one transaction. An explicit launch may select
+// an old conversation. Discovery must also prove novelty and recheck local
+// ownership under the write lock, after the cross-profile scan.
+func (s *StateDB) ClaimAntigravitySessionBinding(id string, claim AntigravityBindingClaim, detectedAt time.Time) (bool, error) {
 	var expected any
-	if snapshot != nil {
-		expected = string(snapshot)
+	if claim.Snapshot != nil {
+		expected = string(claim.Snapshot)
 	}
+	sessionID := claim.ConversationID
 	var claimed bool
 	err := withBusyRetry(func() error {
 		tx, err := s.db.Begin()
@@ -2013,14 +2022,20 @@ func (s *StateDB) ClaimAntigravitySessionBinding(id, sessionID string, detectedA
 		defer func() { _ = tx.Rollback() }()
 		res, err := tx.Exec(
 			`UPDATE instances
-			    SET tool_data = json_set(COALESCE(tool_data, '{}'),
+			    SET tool_data = json_set(json_remove(COALESCE(tool_data, '{}'), '$.antigravity_spawn_known_ids'),
 			          '$.antigravity_session_id', ?, '$.antigravity_detected_at', ?)
-			  WHERE id = ? AND tool = 'antigravity'
+			  WHERE id = ? AND tool = 'antigravity' AND command = ? AND wrapper = ?
 			    AND COALESCE(json_extract(tool_data, '$.antigravity_session_id'), '') = ''
 			    AND json_extract(tool_data, '$.antigravity_spawn_known_ids') IS json(?)
-			    AND NOT EXISTS (SELECT 1 FROM json_each(tool_data, '$.antigravity_spawn_known_ids')
-			                     WHERE value IN ('*', ?))`,
-			sessionID, detectedAt.Unix(), id, expected, sessionID)
+			    AND (? OR (
+			        NOT EXISTS (SELECT 1 FROM json_each(tool_data, '$.antigravity_spawn_known_ids')
+			                     WHERE value IN ('*', ?))
+			        AND NOT EXISTS (SELECT 1 FROM instances AS other
+			                         WHERE other.id <> instances.id AND other.tool = 'antigravity'
+			                           AND json_extract(other.tool_data, '$.antigravity_session_id') = ?)
+			    ))`,
+			sessionID, detectedAt.Unix(), id, claim.Command, claim.Wrapper, expected,
+			claim.ExplicitLaunch, sessionID, sessionID)
 		if err != nil {
 			return err
 		}

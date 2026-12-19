@@ -234,7 +234,7 @@ func TestAntigravityBindingRetriesAFailedWrite(t *testing.T) {
 	inst.restartDB.Store(nil)
 	inst.storageSnapshot = nil
 	inst.bindAntigravityConversation("conv-retry")
-	if inst.antigravityBindingPending != "conv-retry" || inst.AntigravitySessionID != "" {
+	if inst.antigravityBindingPending == nil || inst.antigravityBindingPending.ConversationID != "conv-retry" || inst.AntigravitySessionID != "" {
 		t.Fatal("a failed SQLite write was not recorded as pending")
 	}
 
@@ -248,7 +248,7 @@ func TestAntigravityBindingRetriesAFailedWrite(t *testing.T) {
 	if got := inst.SyncAntigravitySessionID(); got != "conv-retry" {
 		t.Fatalf("SyncAntigravitySessionID() = %q, want conv-retry", got)
 	}
-	if inst.antigravityBindingPending != "" {
+	if inst.antigravityBindingPending != nil {
 		t.Fatal("the retry did not clear the pending flag")
 	}
 	rows, err := reopened.LoadInstances()
