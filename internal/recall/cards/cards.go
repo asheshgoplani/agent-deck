@@ -563,6 +563,15 @@ func Import(r io.Reader, st *store.Store, alias string, now time.Time) (ImportRe
 				continue
 			}
 			cleanFields(&c.Title, &c.Hints, &c.Tags)
+			// Scrub the wire text before terminal cleaning: a stray ESC [
+			// would otherwise eat the first letter of a credential. An
+			// unmarked preview also loses its trailing fragment run while
+			// its prefixes are still intact.
+			if c.PreviewSafe {
+				c.Preview = trace.Scrub(c.Preview)
+			} else {
+				c.Preview, c.PreviewSafe = legacyImportPreview(c.Preview), true
+			}
 			c.Summary, c.Preview = termtext.CleanText(c.Summary), termtext.CleanText(c.Preview)
 			id, err := sessID(c.Harness, c.Profile, c.NativeID)
 			if err != nil {

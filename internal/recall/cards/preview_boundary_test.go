@@ -389,6 +389,21 @@ func TestCards_LegacyImportOfShrunkClipNeverLeaks(t *testing.T) {
 			}
 		}
 	}
+	// An incomplete escape sequence can consume the first letter of a
+	// secret during terminal cleaning. Cut the JWT at and just past its
+	// first dot, and also send complete credentials followed by prose.
+	const header = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+	const jwt = header + "eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlc2lnbmF0dXJl"
+	const atDot = PreviewChars - len(" \x1b["+header)
+	for _, s := range []sample{
+		{"jwtCutAtDot", jwt, crossingPrompt(atDot, "\x1b["+jwt)},
+		{"jwtCutPastDot", jwt, crossingPrompt(atDot-1, "\x1b["+jwt)},
+		{"jwtComplete", jwt, crossingPrompt(0, "\x1b["+jwt)},
+		{"akiaComplete", awsKeyID, crossingPrompt(0, "\x1b[0 "+awsKeyID)},
+	} {
+		samples = append(samples, s)
+		prompts = append(prompts, s.prompt)
+	}
 	st, ids := indexedPrompts(t, prompts)
 	stream, _ := exportPreviews(t, st)
 	rawClip, scrubbedClip := map[string]string{}, map[string]string{}
@@ -401,12 +416,15 @@ func TestCards_LegacyImportOfShrunkClipNeverLeaks(t *testing.T) {
 		imported := importPreviews(t, legacyStream(t, stream, raw))
 		for i, id := range ids {
 			s := samples[i]
-			got := imported[id]
+			got, ok := imported[id]
+			if !ok {
+				t.Fatalf("%s %s: missing imported preview", s.name, wire)
+			}
 			if len(got) > PreviewChars || !utf8.ValidString(got) {
 				t.Fatalf("%s %s: bad preview (%d bytes): %q", s.name, wire, len(got), got)
 			}
 			if frag := secretPiece(got, s.value); frag != "" {
-				t.Fatalf("%s %s: imported preview carries a %d-byte piece %q of the secret:\n%q", s.name, wire, len(frag), frag, got)
+				t.Errorf("%s %s: imported preview carries a %d-byte piece of the secret", s.name, wire, len(frag))
 			}
 		}
 	}
