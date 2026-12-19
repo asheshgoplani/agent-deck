@@ -274,3 +274,37 @@ func TestIssue3625_QueuedKickoffPreservesDraft(t *testing.T) {
 		})
 	}
 }
+
+func TestIssue3625_QueuedKickoffCompatibleTool(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("AGENT_DECK_HOME", "")
+	t.Cleanup(session.ClearUserConfigCache)
+	writeAddUserConfig(t, home, `[tools.agwrap]
+command = "agy-wrapper"
+compatible_with = "antigravity"
+`)
+	settings := filepath.Join(home, ".config", "agent-deck", "settings.json")
+	if err := os.WriteFile(settings, []byte(`{"cleanupPeriodDays":36500}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !session.IsAntigravityCompatible("agwrap") {
+		t.Fatal("fixture config not loaded")
+	}
+	for _, tool := range []string{"antigravity", "agwrap"} {
+		t.Run(tool, func(t *testing.T) {
+			frame := "────────────────\n> \n────────────────\n? for shortcuts\n"
+			pane := &mockSendRetryTarget{statuses: []string{"active", "waiting"}, panes: []string{frame}}
+			if err := send.WaitForAgentReady(pane, tool, 3*time.Second, sendReadyGates(tool, true)); err != nil {
+				t.Fatal(err)
+			}
+			tun := testGuardTuning(sendRetryOptions{maxRetries: 1})
+			tun.requireInputPrompt = true
+			res, err := executeSend(pane, tool, "queued kickoff", false, tun)
+			if err != nil || pane.sendKeysCalls != 1 {
+				t.Errorf("ready composer, detector=%q, calls=%d, delivery=%s, untyped=%v, error=%v", session.PromptDetectorTool(tool), pane.sendKeysCalls, res.delivery, res.untyped, err)
+			}
+		})
+	}
+}
