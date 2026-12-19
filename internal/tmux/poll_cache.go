@@ -132,15 +132,6 @@ func (c *pollCache) clear() {
 	c.mu.Unlock()
 }
 
-func (c *pollCache) len() int {
-	if c == nil {
-		return 0
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.entries)
-}
-
 // pollStateEpoch changes whenever this process changes tmux session state
 // (start, kill, respawn, duplicate sweep). Cache entries record the epoch
 // they were captured under, so a change invalidates every entry even inside
