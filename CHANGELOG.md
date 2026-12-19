@@ -7,6 +7,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.46] - 2026-12-19
+
+### Highlights
+
+- Sort local and remote sessions by how long they've waited with `Alt+S`. Select a fork to see its origin.
+- Reply from web Chat, including on a phone, and deny Codex requests from push notifications.
+- Switch one terminal at a time, pause offline remotes and use less CPU for quiet sessions.
+
+### Upgrade notes
+
+- `session focus <target> --attach` now moves one terminal. Add `--all-clients` for the previous behavior.
+- Run `agent-deck pi-hooks install` to keep Pi marked `running` during long tool calls (#3539, thanks @seanfreiburg).
+- `session children` hides archived rows and includes `archived` in JSON. Use `--all` to include archived children, except with `--follow` (#3578, thanks @tarekrached).
+- Session lookups report unknown `-p` or `AGENTDECK_PROFILE` values instead of creating empty profiles. Rerun `agent-deck conductor setup <name>` to stop prompts for writes to `state.json` and `task-log.md` (#3585, #3608, thanks @greenclaw).
+- Use `agent-deck remote exec <name> ...` for remotes named `pause` or `resume`.
+- Import existing Recall cards again to apply preview redaction. See Known issues for remote queries and Codex instructions.
+
+### New features
+
+- `Alt+S` cycles through manual order, longest waiting, newest started, name and status within groups. Pinned sessions stay first. The TUI saves the choice locally. Return to manual order for `K` and `J` (#3488, thanks @barjatiyasaurabh, @mglmnz and @djs959).
+- New forks show `⑂`, the original title in the preview and `forked_from` in JSON. Selecting either session highlights its counterpart. The embedded sidebar dims when the terminal has focus (#3642, #3640, thanks @koenzhao).
+- Click a session or window preview to attach. Closing the phone keyboard preserves terminal scroll position (#3555).
+- `agent-deck switch <target> --viewer` moves the most recent terminal viewing the caller. `--viewer-of <source>` names the source. With no viewer it exits 4 (#3678, thanks Tarek @tarekrached).
+- `remote pause <name>` and `remote resume <name>` work offline. Pausing skips automatic polling, updates and scheduled talkback on this controller. Explicit commands still work (#3576, thanks @tarekrached).
+- Under `[web]`, enable `chat_send` and `mutations_enabled` to queue local Chat replies. Sending is off by default. Delivery checks avoid duplicate worker starts (#3385, #3559, thanks @ckjeter).
+- Web push offers **Deny** and **Review** for Codex approvals. Claude requests and read-only servers get **Review** only (#3398).
+- Desktop notifications support sounds, `skip_attached`, a `command` receiving JSON that can include the latest reply, and Linux `app_name` and `category` settings (#3630, thanks @mglmnz).
+- `[launch]` accepts `identity_append_file` for up to 8 KiB of shared instructions, including on remote and sandbox launches. Use an absolute path or `~/` (#3557, thanks @dpalic).
+- Antigravity supports account-specific `data_dir` for restart and fork (#3524, thanks @philippedev101). Devin conversations appear in the web timeline, `recall timeline` and `recall follow` (#3538, thanks @ckjeter).
+- `launch --color` sets a hex or ANSI color before startup. `session show --json` includes it (#3582, #3577, thanks @tarekrached).
+- `list --json` identifies the unique microphone target with `voice_target` (#3560). `doctor` warns about config entries for missing groups and conductors (#3601, thanks @greenclaw).
+
+### Fixes
+
+- Press `Enter` to resume a stopped remote session. On updated hosts, `Shift+T` replaces a saved conversation with a fresh one. OpenCode 2 stays busy during turns and shell jobs. Local OpenCode services listening on all interfaces work over local connections without HTTP proxies (#3383, #3400, #3633, thanks David @dtvillafana).
+- The embedded sidebar indents sessions under remote groups, honors `hide_default_tool_badge` and explains fixed host order (#3598, #3599, #3600, thanks @koenzhao).
+- Linux system themes follow the desktop portal. `group show --resolved` includes skills in text output (#3376, #3374, thanks @c2keesey).
+- The TUI avoids a redundant startup reload and repeated tmux setup when you rename another session (#3558, #3567, thanks @jcw024).
+- Update notices wait until restart is possible. SSH paste hints clear on detach, failed starts restore archive state and daemon restarts avoid duplicate Codex alerts (#3556, thanks @kickinrad).
+- Claude `/exit` leaves a stopped session. Nested `claude -p` processes leave the parent's inbox alone (#3607, #3618, thanks @greenclaw).
+- Long Codex prompts survive tmux and systemd launch. Failed launches free the session title for retry (#3377, #3581, thanks @c2keesey and @tarekrached).
+- Single absolute wrapper paths containing `claude` in the filename get resume and fork options. Claude sends to Codex identify the sender so a reply can wake it with notifications enabled (#3575, #3580, thanks @tarekrached).
+- Claude sends use the bottom input box even when a session name fills the border (#3659, #3660, thanks @andrewschreiber).
+- Sends recognize wrapped text and report unconfirmed Codex delivery. Antigravity stays busy with a queued follow-up, and `open` shows the responding client and host when available (#3532).
+- Separate Codex homes keep separate thread caches. Older Claude sessions opened from search resume, queues skip archived sessions, renamed hook binaries work and invisible replies no longer wake parents (#3530, #3531).
+- Phone Chat stays above the browser toolbar (#3636, thanks @ostkrok).
+- Web file links open matching PDFs, PNG, JPEG, GIF, WebP and plain text (`.txt`, `.md`, `.log`) in the tab and download other files. Text detection handles partial UTF-8 (#3650, #3671, thanks @bautrey).
+- Markdown handles empty list items and matching code fences. Recall ignores directory exclusions above the search root. Costs prefer exact dated prices (#3664, #3663, #3646, #3676).
+- Go dependencies include an emoji width update that agrees with the TUI (#3612, thanks @maxfi).
+- Docker mount names stay unique. Tool detection handles attached option values under `env` and `nice`. The web server accepts IPv6 hosts ending in `::`, and issue reports read tab-separated SSH settings (#3675, #3661, #3666, #3667).
+- Conductors read forwarded Discord messages and reject empty order names. Release checks find earlier test attempts (#3544, #3670).
+- Update retries handle unexpected reset times, logs include ignored theme colors, and microphone badges match remote names regardless of case. Consecutive Linux process scans release their slots in time (#3534, #3550).
+
+Thanks to Steven (@751836594) for 14 merged PRs.
+
+### Performance
+
+- The notification daemon shares tmux lookups and skips repeated scans of quiet panes and unchanged transcripts (#3561).
+- macOS reuses process start times. Idle TUIs, the notification daemon and short commands launch fewer tmux clients. Web polling continues (#3679, #3680, thanks @tarekrached for the reports and measurements).
+- Remote Chat reserves less memory when merging large histories (#3588).
+
+### Security
+
+- Recall limits database, queue and lock files to their owner. Card export and import redact recognized secrets, including fragments at the preview limit. Local text is unchanged (#3563, #3564, #3684).
+- Shared pages block automatic redirects and hidden resource loads in CSS, SVG and MathML. Ambiguous markup can display as source (#3669, #3672, #3673, #3682, #3681).
+- Web push rechecks stored subscriptions and blocks more private addresses. Add custom NAT64 prefixes to `push_deny_prefixes` under `[web]`. Remote timelines validate cursors and IDs before SSH calls (#3665, #3668, #3590).
+- Links reject control and direction-changing characters. The TUI filters terminal controls and handles multibyte text correctly. Session and tmux log entries stay on one line (#3533, #3655, #3644, #3591).
+- File writes check destinations after resolving directory links. Remote providers reject empty or multiline SSH host keys (#3645, #3648, #3674).
+- CI updates CodeQL and stops saving checkout credentials in Git configuration (#3611, #3614).
+
+### Docs and site
+
+- The remote guide explains shared group ordering with `Shift+Up` and `Shift+Down` and alphabetical host order (#3597, thanks @koenzhao).
+- Guides explain who can see Codex instructions and why Recall keeps cards for missing transcripts. Design notes cover observability, shared storage and evaluations (#3685, #3565, #3546).
+- CI handles package mirror outages, tracks intermittent failures and tests inbox delivery. Telemetry and fork tests are more reliable (#3548, #3545, #3553, #3551, #3689, #3690, thanks @asheshgoplani).
+- Dependabot updated Vite and the Node setup action. Lighthouse and workflow checks also received updates (#3637, #3536, #3554, #3549).
+
+### Known issues
+
+- **Codex** shows text from `identity_append_file` and per-session instruction files in the process list. Other users on a multi-user host can see it. Keep secrets out of those files. A fix is planned (#3687).
+- **Recall** can return the first 200 bytes of a prompt without redaction in previews sent to your controller over your own SSH connection. If the prompt contained a secret, remote `recall list`, `recall search` or `recall show` may reveal it. A fix is coming in the next release (#3693).
+
+<!-- QA-DISCLOSED -->
+
 ## [1.16.45] - 2026-12-11
 
 ### Highlights
