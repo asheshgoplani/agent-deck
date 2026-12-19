@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/asheshgoplani/agent-deck/internal/recall"
+	"github.com/asheshgoplani/agent-deck/internal/recall/previewtext"
 	_ "modernc.org/sqlite"
 )
 
@@ -81,7 +82,46 @@ func OpenCurrent(path string) (*Store, error) {
 		}
 		return createNew(path)
 	}
+	if err := s.migratePreviews(); err != nil {
+		s.Close()
+		return nil, err
+	}
 	return s, nil
+}
+
+// metaPreviewScrub marks that card previews written before ingest scrubbed
+// them have been dealt with.
+const metaPreviewScrub = "preview_scrub_ver"
+
+// migratePreviews fails closed on previews stored by an older reader: a card
+// whose session has no source parsed at the current reader version (an
+// imported card, or a transcript that is gone and so can never be
+// reparsed) gets the placeholder instead of the old raw clip. Cards whose
+// source is current were written by the scrubbing ingest and are kept; the
+// ones awaiting a sweep are recomputed by it. Runs once per database.
+func (s *Store) migratePreviews() error {
+	var v string
+	err := s.W.QueryRow(`SELECT v FROM meta WHERE k=?`, metaPreviewScrub).Scan(&v)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	tx, err := s.W.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`UPDATE card SET preview=? WHERE COALESCE(preview,'')<>'' AND NOT EXISTS (
+		SELECT 1 FROM source WHERE source.sess_id=card.sess_id AND source.reader_ver>=?)`,
+		previewtext.LegacyPlaceholder, recall.ReaderVersion); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO meta(k, v) VALUES (?, '1') ON CONFLICT(k) DO UPDATE SET v='1'`, metaPreviewScrub); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // createNew opens a fresh recall.db at path and lays down the schema.
@@ -164,6 +204,9 @@ func (s *Store) create() error {
 		}
 	}
 	if _, err := tx.Exec(`INSERT INTO meta(k, v) VALUES ('schema_version', ?)`, strconv.Itoa(recall.SchemaVersion)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO meta(k, v) VALUES (?, '1')`, metaPreviewScrub); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT INTO host(host_uid, alias, is_local, last_seen) VALUES (?, 'this machine', 1, 0)`, LocalHostUID); err != nil {

@@ -257,8 +257,9 @@ func TestCards_ScrubPreviewOnExportAndImport(t *testing.T) {
 		t.Error("export did not redact the first prompt while preserving its context")
 	}
 	var n int
-	if err := src.R.QueryRow("SELECT count(*) FROM card WHERE preview=?", secret).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("local preview changed: count=%d, err=%v", n, err)
+	// Ingest scrubs the preview before clipping, so the stored text is already safe.
+	if err := src.R.QueryRow("SELECT count(*) FROM card WHERE preview=?", safe).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("local preview not scrubbed at ingest: count=%d, err=%v", n, err)
 	}
 
 	// An older sender can still send raw preview text.

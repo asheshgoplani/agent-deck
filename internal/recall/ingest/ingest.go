@@ -24,6 +24,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/recall"
 	"github.com/asheshgoplani/agent-deck/internal/recall/classify"
 	"github.com/asheshgoplani/agent-deck/internal/recall/enrich"
+	"github.com/asheshgoplani/agent-deck/internal/recall/previewtext"
 	"github.com/asheshgoplani/agent-deck/internal/recall/reader"
 	"github.com/asheshgoplani/agent-deck/internal/recall/store"
 )
@@ -1386,7 +1387,7 @@ func (in *Ingester) projectCard(tx *sql.Tx, sessID int64) error {
 	err := tx.QueryRow(`SELECT body FROM msg WHERE sess_id=? AND class=? ORDER BY seq LIMIT 1`, sessID, int(classify.Prompt)).Scan(&body)
 	if err == nil {
 		if text, err := recall.DecompressBody(body); err == nil {
-			preview = recall.ClipBytes(strings.TrimSpace(string(text)), previewChars)
+			preview = previewtext.IngestPreview(string(text), previewtext.BodyClipped(len(text)))
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err

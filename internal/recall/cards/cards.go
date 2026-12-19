@@ -15,23 +15,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/recall"
 	"github.com/asheshgoplani/agent-deck/internal/recall/classify"
+	"github.com/asheshgoplani/agent-deck/internal/recall/previewtext"
 	"github.com/asheshgoplani/agent-deck/internal/recall/store"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
-	"github.com/asheshgoplani/agent-deck/internal/trace"
 )
 
 // FormatVersion is the export format; an import refuses a newer one.
 const FormatVersion = 1
 
 // PreviewChars is the card preview clip on export.
-const PreviewChars = 200
+const PreviewChars = previewtext.PreviewChars
 
 // Sync previews: the card preview is scrubbed on both export and import.
 // Local search keeps the raw stored preview.
@@ -54,14 +53,6 @@ const PreviewChars = 200
 // from a clip, and legacyImportPreview always drops its trailing fragment.
 // Older importers ignore the marker field, so new streams still import.
 
-// fragmentMin is the shortest trailing run syncPreview drops: a shorter
-// piece is below every length gate of the scrubber (the shortest, a
-// Bearer/Basic value, is 6) and too short to identify a secret.
-const fragmentMin = 6
-
-// redactedMarker is trace.Scrub's replacement text.
-const redactedMarker = "[redacted]"
-
 // exportPreview is the sync preview of a local card. full is the session's
 // first prompt as stored in msg (empty when there is none) and stored is
 // the card's preview. When stored is the ingest clip of full, the preview
@@ -74,27 +65,12 @@ const redactedMarker = "[redacted]"
 // scrub shrinks a body that may have been clipped below the limit, its end
 // is a cut too and gets syncPreview's trailing-fragment drop.
 func exportPreview(full, stored string) string {
-	bodyClipped := len(full) > recall.TextClipBytes-utf8.UTFMax
+	bodyClipped := previewtext.BodyClipped(len(full))
 	full = strings.TrimSpace(full)
 	if full == "" || recall.ClipBytes(full, PreviewChars) != stored {
 		return syncPreview(stored)
 	}
-	scrubbed, strict, ok := cleanScrub(full)
-	if !ok {
-		return legacyPlaceholder
-	}
-	out := recall.ClipBytes(scrubbed, PreviewChars)
-	if len(out) == len(scrubbed) {
-		if bodyClipped {
-			return dropFragment(out, strict)
-		}
-		return out
-	}
-	if len(out) > 0 && isFragmentByte(out[len(out)-1]) && isFragmentByte(scrubbed[len(out)]) {
-		out = out[:len(out)-fragmentRun(out, strict)]
-	}
-	// A clip inside a marker leaves a piece such as "[redac": drop it.
-	return trimMarker(out)
+	return previewtext.Preview(full, bodyClipped)
 }
 
 // syncPreview is the export preview of a stored preview whose full form
@@ -106,14 +82,14 @@ func exportPreview(full, stored string) string {
 // longer. The run is measured per secret alphabet (fragmentRun), so a path
 // or a dotted name keeps everything before its last word-like piece.
 func syncPreview(text string) string {
-	scrubbed, strict, ok := cleanScrub(text)
+	scrubbed, strict, ok := previewtext.CleanScrub(text)
 	if !ok {
 		return legacyPlaceholder
 	}
 	if len(text) <= PreviewChars-utf8.UTFMax {
 		return recall.ClipBytes(scrubbed, PreviewChars)
 	}
-	return dropFragment(recall.ClipBytes(scrubbed, PreviewChars), strict)
+	return previewtext.DropFragment(recall.ClipBytes(scrubbed, PreviewChars), strict)
 }
 
 // importPreview is the stored preview of an imported card, after
@@ -124,7 +100,7 @@ func importPreview(text string, safe bool) string {
 	if !safe {
 		return legacyImportPreview(text)
 	}
-	scrubbed, strict, ok := cleanScrub(text)
+	scrubbed, strict, ok := previewtext.CleanScrub(text)
 	if !ok {
 		return legacyPlaceholder
 	}
@@ -132,12 +108,8 @@ func importPreview(text string, safe bool) string {
 	if len(out) == len(scrubbed) {
 		return out
 	}
-	return trimMarker(dropFragment(out, strict))
+	return previewtext.TrimMarker(previewtext.DropFragment(out, strict))
 }
-
-// legacyPlaceholder replaces the preview of a card from an older sender
-// whose text may be a clip of a longer prompt.
-const legacyPlaceholder = "[preview unavailable]"
 
 // legacyImportPreview is the stored preview of a card from an older
 // sender. Its text was clipped before the sender scrubbed it (and a scrub
@@ -145,113 +117,6 @@ const legacyPlaceholder = "[preview unavailable]"
 // secret), so a secret may be cut or split and no scrub can recognise a
 // fragment: fail closed and store legacyPlaceholder, whatever the text.
 func legacyImportPreview(string) string { return legacyPlaceholder }
-
-// cleanScrub is the one canonical text step of every preview path. It runs
-// both orders of the two text steps:
-//
-//	A  = Scrub(CleanText(s))      normalise, then scrub
-//	B  = CleanText(Scrub(s))      scrub the raw text, then normalise
-//	B2 = Scrub(B)
-//
-// and returns A only when A == B2. Neither order is safe alone: scrubbing
-// the raw text lets an escape or invisible byte hide a token from the
-// scrub's word-boundary rules or glue a tail onto "[redacted]" once the
-// byte is removed; normalising first lets an escape eat the first letter of
-// a complete token (ESC[ AKIA...) or glue it to the word before it (BEL,
-// ZWSP, LRI, ESC=), so the scrub misses a token the raw scrub redacted.
-// The two orders disagree only when control or invisible bytes interact
-// with a secret-shaped run, so failing closed then (ok=false: the caller
-// stores legacyPlaceholder instead of a preview) is never weaker than
-// either order. Text without such bytes always gives A == B2.
-//
-// strict reports that normalising changed the text, so a CSI sequence may
-// have eaten bytes; a cut run is then dropped by the wider strict fragment
-// rule (see fragmentRun).
-func cleanScrub(s string) (out string, strict, ok bool) {
-	clean := termtext.CleanText(s)
-	a := trace.Scrub(clean)
-	b2 := trace.Scrub(termtext.CleanText(trace.Scrub(s)))
-	return a, clean != s, a == b2
-}
-
-// dropFragment drops the trailing fragment run of s when it is fragmentMin
-// bytes or longer; strict widens the run (fragmentRun).
-func dropFragment(s string, strict bool) string {
-	if n := fragmentRun(s, strict); n >= fragmentMin {
-		return s[:len(s)-n]
-	}
-	return s
-}
-
-// trimMarker drops a "[redacted]" marker cut at the end of s, such as
-// "[redac".
-func trimMarker(s string) string {
-	for i := len(redactedMarker) - 1; i > 0; i-- {
-		if strings.HasSuffix(s, redactedMarker[:i]) {
-			return s[:len(s)-i]
-		}
-	}
-	return s
-}
-
-// fragmentRun is the length of the longest suffix of s that can be the
-// start of a secret a length-gated scrub rule matches, measured in that
-// rule's alphabet:
-//   - a base64 blob: [A-Za-z0-9+/_=]
-//   - a provider token (sk-, gh*_, github_pat_, xox*-, AIza, glpat-), a
-//     hex blob or an AWS key id: [A-Za-z0-9_-]
-//   - a JWT: [A-Za-z0-9_.-] from an "eyJ" at a word start
-//   - a URL password: everything after the ":" of a trailing
-//     scheme://user: up to the end, punctuation included, since a cut
-//     password never reaches the "@" the scrub rule needs
-//
-// So a dotted name or a path such as docs/guide.md only yields its last
-// word-like piece. A Bearer/Basic value and a name=value pair need no drop:
-// their rules match a cut value of 6 bytes or more (or of any length).
-func fragmentRun(s string, strict bool) int {
-	n := max(suffixRun(s, isBase64Byte), suffixRun(s, isTokenByte))
-	if strict {
-		// Cleaning may have removed the head of a dotted token: the whole
-		// trailing dotted run goes, an unrecognisable JWT piece included.
-		n = max(n, suffixRun(s, isJWTByte))
-	}
-	if m := urlPasswordTail.FindStringSubmatchIndex(s); m != nil {
-		n = max(n, len(s)-m[2])
-	}
-	dotted := s[len(s)-suffixRun(s, isJWTByte):]
-	for i := 0; i+3 <= len(dotted); i++ {
-		if dotted[i:i+3] == "eyJ" && (i == 0 || !isWordByte(dotted[i-1])) {
-			return max(n, len(dotted)-i)
-		}
-	}
-	return n
-}
-
-// urlPasswordTail matches a URL whose userinfo password runs to the end
-// of the text; group 1 is the password. The scheme is not matched: an
-// earlier scrub rule may already have replaced it, glued to the text
-// before it, with "[redacted]".
-var urlPasswordTail = regexp.MustCompile(`://[^\s:/?#@\[\]]*:([^\s/?#]*)$`)
-
-func suffixRun(s string, in func(byte) bool) int {
-	n := 0
-	for n < len(s) && in(s[len(s)-1-n]) {
-		n++
-	}
-	return n
-}
-
-func isWordByte(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
-}
-
-func isBase64Byte(c byte) bool { return isWordByte(c) || c == '+' || c == '/' || c == '=' }
-
-func isTokenByte(c byte) bool { return isWordByte(c) || c == '-' }
-
-func isJWTByte(c byte) bool { return isTokenByte(c) || c == '.' }
-
-func isFragmentByte(c byte) bool { return isBase64Byte(c) || isJWTByte(c) }
 
 // Line kinds.
 const (
@@ -772,3 +637,10 @@ func boolInt(b bool) int {
 	}
 	return 0
 }
+
+// legacyPlaceholder replaces the preview of a card whose text cannot be
+// trusted (shared with ingest).
+const legacyPlaceholder = previewtext.LegacyPlaceholder
+
+// cleanScrub is previewtext.CleanScrub.
+func cleanScrub(s string) (out string, strict, ok bool) { return previewtext.CleanScrub(s) }

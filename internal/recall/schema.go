@@ -67,7 +67,8 @@ const SchemaVersion = 2
 
 // ReaderVersion is stamped on every source row. Bumping it forces a full
 // reparse of every source on the next sweep without dropping the database.
-const ReaderVersion = 1
+// 2: card previews are scrubbed before the clip at ingest, so all are recomputed.
+const ReaderVersion = 2
 
 // Source states (source.state).
 const (
