@@ -1,8 +1,6 @@
 package tmux
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"sort"
 	"strconv"
@@ -141,11 +139,6 @@ func (c *pollCache) len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.entries)
-}
-
-func fingerprintOf(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])
 }
 
 // pollStateEpoch changes whenever this process changes tmux session state
