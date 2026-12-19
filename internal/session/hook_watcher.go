@@ -261,6 +261,8 @@ type HookStatus struct {
 	UpdatedAt                time.Time // When this status was received
 	CodexStartedGeneration   string
 	CodexCompletedGeneration string
+	CodexReplyFrom           string
+	CodexReplyText           string
 	CodexStartedSessionID    string
 	CodexCompletedSessionID  string
 	CodexStartedSequence     uint64

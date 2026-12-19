@@ -496,7 +496,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `selfheal.opt_out_sessions` | `[]string` | lists session ids/titles that opt OUT of self-heal. |
 | `selfheal.per_session_per_window` | `int` | overrides the per-session recovery cap (default 2 / 6h; auth_401 is always 1). 0 uses the default. Starting dial; tuned from observe data. |
 | `send` | `SendSettings` | tunes `agent-deck session send` ([send] section). See SendSettings. |
-| `send.tag_sends` | `*bool` | prefixes Claude-to-Claude, Pi-to-Pi and Pi-to-Claude sends with one "[agent-deck from:&lt;sender-id>]" line. Claude reply routing is automatic; Pi attribution requires an explicit reply. Default true (nil). |
+| `send.tag_sends` | `*bool` | prefixes Claude-to-Claude, Claude-to-Codex, Pi-to-Pi and Pi-to-Claude sends with one "[agent-deck from:&lt;sender-id>]" line. Claude senders get automatic replies (Codex needs a verified sender pane, accepted local turn and notify). Pi requires an explicit reply. Default true (nil). |
 | `send_transport` | `string` | selects how `agent-deck session send` delivers to a Claude-compatible target. "tmux" (default) pins the historical keystroke path; "auto" opts in to Claude Code's messaging socket when one is available, falling back to tmux keystrokes otherwise. Discussion #2089. |
 | `sessions` | `SessionsSettings` | holds settings for how agent-deck looks after running sessions. |
 | `sessions.auto_refresh_idle_builds` | `*bool` | restarts a Claude or Codex session onto a newer installed build of its tool once it sits idle at an empty prompt, resuming its conversation (see idle_build_refresh.go). Default: true (nil = true); the profile value wins over the global one. |
