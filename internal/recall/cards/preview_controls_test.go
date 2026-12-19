@@ -85,7 +85,6 @@ var pcLeads = []pclead{
 	{"earlierAKIA", "AKIA" + "ZZZZYYYYXXXXWWWW" + " then "},
 }
 
-var pcSeps = []string{" ", "\n", "\t", "\u3000", "=", "("}
 
 func pcfill(unit string, n int) string {
 	var b strings.Builder
@@ -336,10 +335,9 @@ func TestControlsTargeted(t *testing.T) {
 		for _, cutAt := range []int{3, 6, 10, 16} {
 			// place so that the clean value is cut after cutAt+ bytes of its tail part
 			pre := strings.Repeat("w ", 100)
-			full := strings.TrimSpace(recall.ClipBytes(pre, PreviewChars-len(c.sec)+len(c.sec)-cutAt-0) + " " + c.sec + " tail")
 			// recompute lead so the raw secret ends cutAt bytes past 200
 			leadLen := PreviewChars - (len(c.sec) - cutAt) - 1
-			full = strings.TrimSpace(recall.ClipBytes(pre, leadLen) + " " + c.sec + " tail")
+			full := strings.TrimSpace(recall.ClipBytes(pre, leadLen) + " " + c.sec + " tail")
 			stored := recall.ClipBytes(full, PreviewChars)
 			exp := exportPreview(full, stored)
 			uncut := pcrealImport(t, trace.Scrub("x "+c.sec+" y"), true)
