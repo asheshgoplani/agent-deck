@@ -307,14 +307,19 @@ func (h *HelpOverlay) View() string {
 // without also suggesting "Remove". Match anywhere in a key like Ctrl+X.
 func matchesHelpTerms(item [2]string, terms []string) bool {
 	key := strings.ToLower(item[0])
-	description := " " + strings.Map(func(r rune) rune {
+	normalizeDescription := func(r rune) rune {
 		if unicode.IsPunct(r) {
 			return ' '
 		}
 		return unicode.ToLower(r)
-	}, item[1])
+	}
+	description := " " + strings.Map(normalizeDescription, item[1])
 	for _, term := range terms {
-		if !strings.Contains(key, term) && !strings.Contains(description, " "+term) {
+		if strings.Contains(key, term) {
+			continue
+		}
+		descriptionTerm := strings.TrimSpace(strings.Map(normalizeDescription, term))
+		if descriptionTerm == "" || !strings.Contains(description, " "+descriptionTerm) {
 			return false
 		}
 	}
