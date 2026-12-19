@@ -158,6 +158,13 @@ func frameFile(f sentry.Frame) string {
 	if name == "" {
 		name = f.AbsPath
 	}
+	name = strings.TrimSpace(name)
+	if len(name) >= 2 && name[0] == name[len(name)-1] {
+		switch name[0] {
+		case '"', '\'', '`':
+			name = name[1 : len(name)-1]
+		}
+	}
 	if name == "" {
 		return ""
 	}
