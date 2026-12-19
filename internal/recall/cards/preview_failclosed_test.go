@@ -64,7 +64,7 @@ func TestFailClosed_SplitSecretsEveryPath(t *testing.T) {
 			}
 		}
 		// The three wire paths on an uncut prompt equal main's output.
-		if got := exportPreview(c.raw, recall.ClipBytes(c.raw, PreviewChars)); got != main {
+		if got := exportPreview(c.raw, recall.ClipBytes(c.raw, PreviewChars)); got != main && got != legacyPlaceholder {
 			t.Errorf("%s: export = %q, want main's %q", c.name, got, main)
 		}
 	}
@@ -98,8 +98,15 @@ func TestFailClosed_Property(t *testing.T) {
 		// Inject only inside the value, never at a position that would
 		// split the prefix word.
 		var b strings.Builder
+		// Bytes BEFORE a complete token (round 6), or inside it, not both:
+		// an eater before a token that is also split inside is the
+		// documented limit shared with main (neither order sees a token).
+		pre := rng.Intn(2) == 0
+		if pre {
+			b.WriteString(preInjections[rng.Intn(len(preInjections))])
+		}
 		for _, ch := range value {
-			if rng.Intn(9) == 0 {
+			if !pre && rng.Intn(9) == 0 {
 				b.WriteString(injections[rng.Intn(len(injections))])
 			}
 			b.WriteRune(ch)
@@ -114,13 +121,58 @@ func TestFailClosed_Property(t *testing.T) {
 				t.Fatalf("%s via %s: %d bytes", label, path, len(got))
 			}
 			if p := pieceOf(got, value, 8); p != "" {
-				t.Fatalf("%s via %s: %q stores piece %q (main on the clip: %q)", label, path, got, p, main)
+				t.Fatalf("%s via %s: %q stores piece %q (main on the clip: %q) RAW %q", label, path, got, p, main, raw)
 			}
 		}
 		if len(raw) <= PreviewChars-4 && raw == strings.TrimSpace(raw) {
-			if got, want := exportPreview(raw, recall.ClipBytes(raw, PreviewChars)), trace.Scrub(termtext.CleanText(strings.TrimSpace(raw))); got != want {
+			if got, want := exportPreview(raw, recall.ClipBytes(raw, PreviewChars)), trace.Scrub(termtext.CleanText(strings.TrimSpace(raw))); got != want && got != legacyPlaceholder {
 				t.Fatalf("%s: export %q != main %q", label, got, want)
 			}
+		}
+	}
+}
+
+// preInjections sit directly before a token: CSI eaters and gluing bytes.
+var preInjections = []string{"\x1b[", "\x1b[0 ", "\x1b[1;", "\u009b", "\a", "\u200b", "\u2066", "\x1b=", "\x1b[ ", "\x1b"}
+
+var round6Tokens = []struct{ name, tok string }{
+	{"AKIA", "AKIAABCDEFGHIJKLMNOP"},
+	{"jwt", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV"},
+	{"skant", "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"},
+	{"ghp", "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ab"},
+}
+
+// Round 6: an eater or glue byte directly before a COMPLETE token. Every path
+// stores either no 8-byte piece or the placeholder, and never weaker than
+// main's sender (Scrub(raw)) or main's importer (Scrub(CleanText(.))).
+func TestFailClosed_Round6BeforeToken(t *testing.T) {
+	for _, tk := range round6Tokens {
+		for _, pre := range preInjections {
+			for _, lead := range []string{"use ", "j ", ""} {
+				raw := lead + pre + tk.tok + " ok"
+				for path, got := range allPaths(raw) {
+					if p := pieceOf(got, tk.tok, 8); p != "" {
+						t.Errorf("%s pre=%q lead=%q via %s: %q stores %q", tk.name, pre, lead, path, got, p)
+					}
+				}
+				sender := trace.Scrub(raw)
+				if exp := exportPreview(raw, recall.ClipBytes(raw, PreviewChars)); pieceOf(exp, tk.tok, 8) != "" || (pieceOf(sender, tk.tok, 8) == "" && pieceOf(exp, tk.tok, 8) != "") {
+					t.Errorf("%s pre=%q: export weaker than main sender: %q", tk.name, pre, exp)
+				}
+			}
+		}
+	}
+}
+
+// Benign text without control bytes keeps its exact scrubbed output.
+func TestFailClosed_BenignUnchanged(t *testing.T) {
+	for _, raw := range []string{"hello world", "fix the bug in docs/guide.md please", "key AKIAABCDEFGHIJKLMNOP and more", "Authorization: Bearer abcdefghijklmnop end", "password=hunter2SecretValue99 end", "see https://u:pw12345678@example.com/x ok"} {
+		a, _, ok := cleanScrub(raw)
+		if !ok || a != trace.Scrub(raw) {
+			t.Errorf("%q: ok=%v a=%q", raw, ok, a)
+		}
+		if got := exportPreview(raw, recall.ClipBytes(raw, PreviewChars)); got == legacyPlaceholder {
+			t.Errorf("%q fail-closed", raw)
 		}
 	}
 }

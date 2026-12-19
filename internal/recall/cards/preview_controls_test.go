@@ -228,7 +228,7 @@ func pcrun(t *testing.T, withControls bool, leads []pclead, seps []string, trail
 							full := strings.TrimSpace(pcfill(ld.unit, leadLen) + sep + v.sec + trail)
 							stored := recall.ClipBytes(full, PreviewChars)
 							label := fmt.Sprintf("%s/%s/%s/sep%q/start%d", s.kind, v.name, ld.name, sep, start)
-							wireBase, _ := cleanScrub(full)
+							wireBase, _, _ := cleanScrub(full)
 							impBase := wireBase
 							exp := exportPreview(full, stored)
 							if len(exp) > PreviewChars || !utf8.ValidString(exp) {

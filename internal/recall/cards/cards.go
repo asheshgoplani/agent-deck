@@ -79,7 +79,10 @@ func exportPreview(full, stored string) string {
 	if full == "" || recall.ClipBytes(full, PreviewChars) != stored {
 		return syncPreview(stored)
 	}
-	scrubbed, strict := cleanScrub(full)
+	scrubbed, strict, ok := cleanScrub(full)
+	if !ok {
+		return legacyPlaceholder
+	}
 	out := recall.ClipBytes(scrubbed, PreviewChars)
 	if len(out) == len(scrubbed) {
 		if bodyClipped {
@@ -103,7 +106,10 @@ func exportPreview(full, stored string) string {
 // longer. The run is measured per secret alphabet (fragmentRun), so a path
 // or a dotted name keeps everything before its last word-like piece.
 func syncPreview(text string) string {
-	scrubbed, strict := cleanScrub(text)
+	scrubbed, strict, ok := cleanScrub(text)
+	if !ok {
+		return legacyPlaceholder
+	}
 	if len(text) <= PreviewChars-utf8.UTFMax {
 		return recall.ClipBytes(scrubbed, PreviewChars)
 	}
@@ -118,7 +124,10 @@ func importPreview(text string, safe bool) string {
 	if !safe {
 		return legacyImportPreview(text)
 	}
-	scrubbed, strict := cleanScrub(text)
+	scrubbed, strict, ok := cleanScrub(text)
+	if !ok {
+		return legacyPlaceholder
+	}
 	out := recall.ClipBytes(scrubbed, PreviewChars)
 	if len(out) == len(scrubbed) {
 		return out
@@ -137,20 +146,32 @@ const legacyPlaceholder = "[preview unavailable]"
 // fragment: fail closed and store legacyPlaceholder, whatever the text.
 func legacyImportPreview(string) string { return legacyPlaceholder }
 
-// cleanScrub is the one canonical text step of every preview path: normalise
-// first (termtext.CleanText strips ANSI/SGR/EL, zero-width, BOM, LRM and
-// C0/C1 control bytes, so a secret they split is joined), then Scrub the
-// FULL normalised text. There is no pre-scrub on raw text: the result is
-// by construction Scrub(CleanText(s)), never weaker than main's, and no
-// removable byte can leave a glued tail behind a redaction. Clipping and
-// fragment dropping always follow on this scrubbed text.
+// cleanScrub is the one canonical text step of every preview path. It runs
+// both orders of the two text steps:
+//
+//	A  = Scrub(CleanText(s))      normalise, then scrub
+//	B  = CleanText(Scrub(s))      scrub the raw text, then normalise
+//	B2 = Scrub(B)
+//
+// and returns A only when A == B2. Neither order is safe alone: scrubbing
+// the raw text lets an escape or invisible byte hide a token from the
+// scrub's word-boundary rules or glue a tail onto "[redacted]" once the
+// byte is removed; normalising first lets an escape eat the first letter of
+// a complete token (ESC[ AKIA...) or glue it to the word before it (BEL,
+// ZWSP, LRI, ESC=), so the scrub misses a token the raw scrub redacted.
+// The two orders disagree only when control or invisible bytes interact
+// with a secret-shaped run, so failing closed then (ok=false: the caller
+// stores legacyPlaceholder instead of a preview) is never weaker than
+// either order. Text without such bytes always gives A == B2.
 //
 // strict reports that normalising changed the text, so a CSI sequence may
 // have eaten bytes; a cut run is then dropped by the wider strict fragment
 // rule (see fragmentRun).
-func cleanScrub(s string) (out string, strict bool) {
+func cleanScrub(s string) (out string, strict, ok bool) {
 	clean := termtext.CleanText(s)
-	return trace.Scrub(clean), clean != s
+	a := trace.Scrub(clean)
+	b2 := trace.Scrub(termtext.CleanText(trace.Scrub(s)))
+	return a, clean != s, a == b2
 }
 
 // dropFragment drops the trailing fragment run of s when it is fragmentMin
