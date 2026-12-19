@@ -542,19 +542,20 @@ func OpenReadOnlyLive(dbPath string) (*StateDB, error) {
 	return openReadOnlyDatabase(dbPath, false)
 }
 
-// OpenReadOnlyNoCreate reads a database without creating any file: live
-// (OpenReadOnlyLive) when its -wal and -shm sidecars already exist, so
-// rows a running process has not checkpointed are seen; otherwise
-// immutable (OpenReadOnly), because a mode=ro open of a WAL database
-// would create the sidecars. Without a -wal file the main file holds
-// every committed row.
+// OpenReadOnlyNoCreate reads an existing WAL, even if its shared memory
+// index needs rebuilding. A mode=ro connection can otherwise create a
+// missing WAL just by reading a previously checkpointed database.
 func OpenReadOnlyNoCreate(dbPath string) (*StateDB, error) {
-	_, walErr := os.Lstat(dbPath + "-wal")
-	_, shmErr := os.Lstat(dbPath + "-shm")
-	if walErr == nil && shmErr == nil {
-		return OpenReadOnlyLive(dbPath)
+	path, err := filepath.EvalSymlinks(dbPath)
+	if err != nil {
+		return nil, err
 	}
-	return OpenReadOnly(dbPath)
+	if _, err := os.Stat(path + "-wal"); os.IsNotExist(err) {
+		return OpenReadOnly(path)
+	} else if err != nil {
+		return nil, err
+	}
+	return OpenReadOnlyLive(path)
 }
 
 func openReadOnlyDatabase(dbPath string, immutable bool) (*StateDB, error) {

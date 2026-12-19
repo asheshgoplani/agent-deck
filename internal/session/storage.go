@@ -523,6 +523,59 @@ func NewReadOnlyStorageWithProfile(profile string) (*Storage, error) {
 	return newReadOnlyStorageWithProfile(profile, statedb.OpenReadOnly)
 }
 
+// DoctorInstances reads the selected profile without initializing storage,
+// running startup cleanup or migrating pending sessions.json rows.
+func DoctorInstances(profile string) ([]*Instance, error) {
+	effective, err := ResolveProfileForStorage(profile)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := GetProfileDir(effective)
+	if err != nil {
+		return nil, err
+	}
+	storage, err := newReadOnlyStorageWithProfile(effective, statedb.OpenReadOnlyNoCreate)
+	if err == nil {
+		instances, err := storage.Load()
+		_ = storage.Close()
+		if err != nil || len(instances) != 0 {
+			return instances, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	// The JSON migration imports tmux names when SQLite has no instances.
+	// Only the names are needed to distinguish tracked tmux sessions.
+	path := filepath.Join(dir, "sessions.json")
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) && storage != nil {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, os.ErrInvalid
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var data struct {
+		Instances []struct {
+			Name string `json:"tmux_session"`
+		}
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, err
+	}
+	var instances []*Instance
+	for _, row := range data.Instances {
+		instances = append(instances, &Instance{tmuxSession: &tmux.Session{Name: row.Name}})
+	}
+	return instances, nil
+}
+
 // NewLiveReadOnlyStorageWithProfile reads committed WAL state for authoritative
 // live catalogs and preflight. It does not initialize schema or write rows.
 func NewLiveReadOnlyStorageWithProfile(profile string) (*Storage, error) {

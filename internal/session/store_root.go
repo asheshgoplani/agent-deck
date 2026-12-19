@@ -226,11 +226,17 @@ func selectStoreRoot(countAll bool) (StoreRootSelection, error) {
 		return sel, nil
 	}
 
-	xdg, err := inspectStoreRoot(storeRootXDGLabel, xdgDir, countAll)
+	// Doctor counts even a closed store without creating a WAL. Regular
+	// selection only counts split stores and always coordinates with writers.
+	var open profileCountOpener
+	if countAll {
+		open = statedb.OpenReadOnlyNoCreate
+	}
+	xdg, err := inspectStoreRoot(storeRootXDGLabel, xdgDir, open)
 	if err != nil {
 		return StoreRootSelection{}, err
 	}
-	legacy, err := inspectStoreRoot(storeRootLegacyLabel, legacyDir, countAll)
+	legacy, err := inspectStoreRoot(storeRootLegacyLabel, legacyDir, open)
 	if err != nil {
 		return StoreRootSelection{}, err
 	}
@@ -241,10 +247,10 @@ func selectStoreRoot(countAll bool) (StoreRootSelection, error) {
 		sel.Divergent = true
 		if !countAll {
 			// Only now is the (comparatively costly) row count needed.
-			if sel.XDG, err = inspectStoreRoot(storeRootXDGLabel, xdgDir, true); err != nil {
+			if sel.XDG, err = inspectStoreRoot(storeRootXDGLabel, xdgDir, statedb.OpenReadOnlyLive); err != nil {
 				return StoreRootSelection{}, err
 			}
-			if sel.Legacy, err = inspectStoreRoot(storeRootLegacyLabel, legacyDir, true); err != nil {
+			if sel.Legacy, err = inspectStoreRoot(storeRootLegacyLabel, legacyDir, statedb.OpenReadOnlyLive); err != nil {
 				return StoreRootSelection{}, err
 			}
 		}
@@ -375,7 +381,7 @@ func MarkXDGStoreActive() (string, error) {
 // legacy stores into a clean XDG layout. It returns the new path, or "" when
 // the layout is not the stray shape. Nothing is deleted.
 func SetAsideStrayXDGStore() (string, error) {
-	sel, err := StoreRootReport()
+	sel, err := SelectStoreRoot()
 	if err != nil {
 		return "", err
 	}
@@ -395,9 +401,10 @@ func SetAsideStrayXDGStore() (string, error) {
 	return aside, nil
 }
 
-// inspectStoreRoot stats one root; with countRows it also opens every profile
-// store read-only (no file is created or touched) and sums the session rows.
-func inspectStoreRoot(kind, root string, countRows bool) (StoreRootInfo, error) {
+type profileCountOpener func(string) (*statedb.StateDB, error)
+
+// inspectStoreRoot stats one root and counts rows when given an opener.
+func inspectStoreRoot(kind, root string, open profileCountOpener) (StoreRootInfo, error) {
 	info := StoreRootInfo{Kind: kind, Path: root, Profiles: map[string]int{}}
 	profilesDir := filepath.Join(root, ProfilesDirName)
 	hasProfilesDir, err := pathExists(profilesDir)
@@ -414,7 +421,7 @@ func inspectStoreRoot(kind, root string, countRows bool) (StoreRootInfo, error) 
 			return info, err
 		}
 	}
-	if !countRows {
+	if open == nil {
 		return info, nil
 	}
 	info.Counted = true
@@ -430,7 +437,7 @@ func inspectStoreRoot(kind, root string, countRows bool) (StoreRootInfo, error) 
 			continue
 		}
 		dir := filepath.Join(profilesDir, entry.Name())
-		n, ok := countProfileSessions(dir)
+		n, ok := countProfileSessions(dir, open)
 		if !ok {
 			continue // no store in this directory
 		}
@@ -448,10 +455,10 @@ func inspectStoreRoot(kind, root string, countRows bool) (StoreRootInfo, error) 
 // whether it holds a store at all. A pre-SQLite sessions.json that is not
 // empty counts as one session (it auto-migrates on open); an unreadable
 // state.db reports -1 so doctor shows it, and counts as populated.
-func countProfileSessions(dir string) (int, bool) {
+func countProfileSessions(dir string, open profileCountOpener) (int, bool) {
 	dbPath := filepath.Join(dir, storeRootStateDBName)
 	if _, err := os.Stat(dbPath); err == nil {
-		db, err := statedb.OpenReadOnlyLive(dbPath)
+		db, err := open(dbPath)
 		if err != nil {
 			return -1, true
 		}
@@ -530,7 +537,7 @@ func storeElsewhere(profile, profileDir string) (string, error) {
 		return "", err
 	}
 	otherDir := filepath.Join(other, ProfilesDirName, filepath.Base(profileDir))
-	if _, ok := countProfileSessions(otherDir); ok {
+	if _, ok := countProfileSessions(otherDir, statedb.OpenReadOnlyLive); ok {
 		storeRootSelectLog.Error("store_create_refused",
 			slog.String("profile", profile),
 			slog.String("path", dbPath),

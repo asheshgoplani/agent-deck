@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 )
 
 // Every filesystem call a reader makes goes through these wrappers so a
@@ -149,7 +151,7 @@ func openSQLiteReadOnly(path, confine string) (*sql.DB, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errNotRegular
 	}
-	dsn := "file:" + real + "?mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)"
+	dsn := sqliteuri.File(real) + "?mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)"
 	if !sidecarExists(real+"-wal") || !sidecarExists(real+"-shm") {
 		dsn += "&immutable=1"
 	}
