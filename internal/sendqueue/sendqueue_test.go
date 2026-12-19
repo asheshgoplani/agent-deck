@@ -3,8 +3,12 @@ package sendqueue
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -201,5 +205,131 @@ func TestRetryDelayDoublesToCap(t *testing.T) {
 	}
 	if got := RetryDelay(base, max, 1000); got != max {
 		t.Errorf("RetryDelay(1000) = %v, want %v", got, max)
+	}
+}
+
+func TestSaveRejectsNilAndInvalidID(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "queue")
+
+	if err := Save(dir, nil); err == nil {
+		t.Fatal("Save(dir, nil) = nil, want error")
+	}
+
+	for _, id := range []string{"", "../escape", "sub/file", "not-a-ulid"} {
+		if err := Save(dir, &Record{SendID: id, State: StateQueued}); err == nil {
+			t.Errorf("Save(dir, %q) = nil, want error", id)
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(parent, "escape.json")); !os.IsNotExist(err) {
+		t.Fatalf("escaped record file created outside queue dir: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		entries, _ := os.ReadDir(dir)
+		if len(entries) != 0 {
+			t.Fatalf("unexpected files created for invalid ids: %v", entries)
+		}
+	}
+}
+
+func TestSaveConcurrentSameID(t *testing.T) {
+	dir := t.TempDir()
+	id := NewID(time.Now())
+
+	const workers = 8
+	const iters = 25
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*iters)
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				rec := &Record{
+					SendID:    id,
+					State:     StateQueued,
+					SessionID: "sess-concurrent",
+					Message:   fmt.Sprintf("worker-%d-iter-%d-%s", worker, i, strings.Repeat("x", (i%7)*32)),
+				}
+				if err := Save(dir, rec); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Fatalf("concurrent Save failed: %v", err)
+	}
+
+	got, err := Load(dir, id)
+	if err != nil {
+		t.Fatalf("Load after concurrent Save failed: %v", err)
+	}
+	if got.SendID != id || got.SessionID != "sess-concurrent" {
+		t.Fatalf("unexpected record after concurrent Save: %+v", got)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("leftover temp file %q after concurrent Save", e.Name())
+		}
+	}
+}
+
+func TestWriteFileAtomicConcurrentAndCleanup(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "keyfile")
+
+	const workers = 8
+	const iters = 25
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*iters)
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				payload := []byte(fmt.Sprintf("w=%d;i=%d;%s", worker, i, strings.Repeat("a", (i%5)*64)))
+				if err := writeFileAtomic(target, payload); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Fatalf("concurrent writeFileAtomic failed: %v", err)
+	}
+
+	// Failed rename must clean up its temp file.
+	blocked := filepath.Join(dir, "blocked-dir")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(blocked, []byte("payload")); err == nil {
+		t.Fatal("writeFileAtomic onto a directory succeeded, want error")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Fatalf("leftover temp file %q after failed writeFileAtomic", e.Name())
+		}
 	}
 }
