@@ -108,8 +108,19 @@ func socketBoundInProcNet(path string) (bound, known bool) {
 			first = false
 			continue
 		}
-		fields := strings.Fields(sc.Text())
-		if len(fields) >= 8 && strings.Join(fields[7:], " ") == path {
+		// Only the seven columns through Inode are fields. The remainder
+		// is a literal path and may contain consecutive spaces or tabs.
+		row := sc.Text()
+		for range 7 {
+			row = strings.TrimLeft(row, " \t")
+			i := strings.IndexAny(row, " \t")
+			if i < 0 {
+				row = ""
+				break
+			}
+			row = row[i+1:]
+		}
+		if row != "" && row == path {
 			return true, true
 		}
 	}

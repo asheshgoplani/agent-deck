@@ -1193,12 +1193,13 @@ func (s *Session) Start(command string) error {
 	workDir = resolvedWorkDir
 
 	// Check if session already exists (shouldn't happen with unique IDs, but handle gracefully)
-	switch s.ExistsState() {
-	case LivenessIndeterminate:
-		// A refused probe on a held socket says nothing about a collision.
-		// Leave the session untouched and never start over that socket.
+	state := s.ExistsState()
+	// A cached positive or control pipe bypasses the probe in ExistsState.
+	// A recent refusal still blocks creation, even on a name collision.
+	if state == LivenessIndeterminate || socketRefusedRecently(s.SocketName) {
 		return fmt.Errorf("checking tmux session before start: %w", ErrServerRefused)
-	case LivenessPresent:
+	}
+	if state == LivenessPresent {
 		// Session with this exact name exists - regenerate with new unique suffix
 		sanitized := sanitizeName(s.DisplayName)
 		renamed := SessionPrefix + sanitized + "_" + generateShortID()
@@ -1667,7 +1668,7 @@ func ProbeSessionOnSocket(socketName, name string) (bool, error) {
 	if !errors.As(err, &exitErr) || !exitErr.Exited() {
 		return false, fmt.Errorf("tmux has-session probe for %q did not complete: %w", name, err)
 	}
-	stderr := strings.TrimSpace(string(exitErr.Stderr))
+	stderr := strings.TrimRight(string(exitErr.Stderr), "\r\n")
 	if noteNoServerStderr(socketName, stderr) {
 		return false, fmt.Errorf("tmux has-session probe for %q: %w: %s", name, ErrServerRefused, stderr)
 	}

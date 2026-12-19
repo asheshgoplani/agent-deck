@@ -104,12 +104,14 @@ func inventoryNonce() (string, bool) {
 const inventoryMaxAge = 500 * time.Millisecond
 
 // tmuxListing is the outcome of one listing command: its stdout, its error,
-// whether its deadline expired, and when it finished.
+// whether its deadline expired, and when it finished. Prefetch also records
+// the start so a kill during the command can supersede an individual row.
 type tmuxListing struct {
 	out     []byte
 	err     error
 	expired bool
 	at      time.Time
+	started time.Time
 }
 
 var (
@@ -190,6 +192,7 @@ func prefetchInventory(socket string, parts []inventoryPart) {
 	// time (#3089).
 	ctx, cancel := context.WithTimeout(context.Background(), tmuxPollTimeout)
 	defer cancel()
+	started := time.Now()
 	out, err := commandOutput(tmuxExecContext(ctx, socket, args...))
 	expired := err != nil && ctx.Err() != nil
 	at := time.Now()
@@ -226,6 +229,7 @@ func prefetchInventory(socket string, parts []inventoryPart) {
 		inventory[socket] = map[inventoryPart]tmuxListing{}
 	}
 	for part, l := range listings {
+		l.started = started
 		inventory[socket][part] = l
 	}
 }

@@ -117,6 +117,7 @@ func RefreshSessionCache() {
 	// server is dead), unless PrefetchInventory already listed it.
 	socket := DefaultSocketName()
 	started := time.Now()
+	listingTTL := sessionCacheTTL
 	listing, prefetched := takeInventory(socket, inventoryWindows)
 	if !prefetched {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -126,7 +127,13 @@ func RefreshSessionCache() {
 		listing.expired = ctx.Err() != nil
 		listing.at = time.Now()
 	} else {
+		// Order kills against the start of the command, but keep the
+		// prefetched listing's original deadline relative to its answer.
 		started = listing.at
+		if !listing.started.IsZero() {
+			started = listing.started
+			listingTTL += listing.at.Sub(started)
+		}
 		// A prefetched listing is older than the moment it is read. A cache
 		// already published from a newer listing (another refresh ran in
 		// between) keeps its answer: the older one would bring back a
@@ -163,7 +170,7 @@ func RefreshSessionCache() {
 
 	// Stamped with the time tmux answered, so a prefetched listing expires
 	// when its own command's would have.
-	recordServerListing(socket, newSessionCache, started, sessionCacheTTL)
+	recordServerListing(socket, newSessionCache, started, listingTTL)
 	sessionCacheMu.Lock()
 	sessionCacheData = newSessionCache
 	sessionCacheTime = listing.at

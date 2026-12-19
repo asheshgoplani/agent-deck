@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"maps"
 	"sync"
 	"time"
 )
@@ -12,6 +13,7 @@ import (
 type serverListing struct {
 	names             map[string]struct{}
 	observed, expires time.Time
+	retired           map[string]time.Time // kills newer than the last complete listing
 }
 
 var (
@@ -30,14 +32,31 @@ func recordServerListing[V any](socket string, sessions map[string]V, at time.Ti
 	}
 	serverListingMu.Lock()
 	defer serverListingMu.Unlock()
-	if serverListings[path].observed.After(at) {
+	listing := serverListings[path]
+	if listing.observed.After(at) {
 		return
 	}
-	serverListings[path] = serverListing{names: names, observed: at, expires: at.Add(ttl)}
-	if len(serverListings) > 256 {
-		now := time.Now()
+	// Other in-flight listings may still predate the same kills. Forget a
+	// kill only when a newer complete listing supersedes it.
+	for name, killed := range listing.retired {
+		if killed.After(at) {
+			delete(names, name)
+		} else {
+			delete(listing.retired, name)
+		}
+	}
+	listing.names, listing.observed, listing.expires = names, at, at.Add(ttl)
+	serverListings[path] = listing
+	pruneServerListingsLocked(listing)
+}
+
+// No listing started before this cutoff could still protect a server.
+func pruneServerListingsLocked(updated serverListing) {
+	if len(serverListings) > 256 || len(updated.retired) > 256 {
+		cutoff := time.Now().Add(-socketSessionCacheTTL)
 		for key, listing := range serverListings {
-			if now.Sub(listing.observed) > socketSessionCacheTTL {
+			maps.DeleteFunc(listing.retired, func(_ string, at time.Time) bool { return at.Before(cutoff) })
+			if listing.observed.Before(cutoff) && len(listing.retired) == 0 {
 				delete(serverListings, key)
 			}
 		}
@@ -51,14 +70,18 @@ func hasListedSessions(path string) bool {
 	return len(listing.names) > 0 && time.Now().Before(listing.expires)
 }
 
-// A kill supersedes any older, prefetched listing without renewing the
-// remaining sessions. A later successful listing can add the name again.
+// A kill supersedes only its own name, even on a socket with no listing
+// yet. It neither advances the listing timestamp nor renews its lifetime.
 func retireListedSession(socket, name string) {
 	path := serverPIDKey(SocketPathFor(socket))
 	serverListingMu.Lock()
 	defer serverListingMu.Unlock()
 	listing := serverListings[path]
 	delete(listing.names, name)
-	listing.observed = time.Now()
+	if listing.retired == nil {
+		listing.retired = make(map[string]time.Time)
+	}
+	listing.retired[name] = time.Now()
 	serverListings[path] = listing
+	pruneServerListingsLocked(listing)
 }

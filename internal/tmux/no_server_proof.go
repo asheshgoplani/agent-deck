@@ -79,7 +79,8 @@ func noServerProofKey(socketName string) string {
 // qualify; anything else (a mismatch, a permission error, a missing session
 // on a live server) is not a proof.
 func parseNoServerStderr(stderr string) (path string, missing, ok bool) {
-	line := strings.TrimSpace(stderr)
+	// Whitespace before the line ending can be part of the socket name.
+	line := strings.TrimRight(stderr, "\r\n")
 	if line == "" || strings.ContainsAny(line, "\r\n") {
 		return "", false, false
 	}
