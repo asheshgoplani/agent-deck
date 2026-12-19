@@ -470,6 +470,34 @@ func TestFetchReleaseByTag(t *testing.T) {
 		_, err := FetchReleaseByTag("  ")
 		require.Error(t, err)
 	})
+
+	t.Run("rejects path traversal and query injection tags without sending HTTP requests", func(t *testing.T) {
+		var hits []string
+		guardSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits = append(hits, r.URL.RequestURI())
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"tag_name":"v1.7.4"}`))
+		}))
+		defer guardSrv.Close()
+
+		prev := apiBaseURL
+		apiBaseURL = guardSrv.URL
+		t.Cleanup(func() { apiBaseURL = prev })
+
+		for _, bad := range []string{
+			"1.7.4/../../../../user",
+			"1.7.4?per_page=1",
+			"1.7.4#fragment",
+			"1.7.4%2f..%2fuser",
+			`1.7.4\..\user`,
+			"1.7.4 extra",
+			"..",
+		} {
+			_, err := FetchReleaseByTag(bad)
+			require.Error(t, err, "expected error for tag %q", bad)
+		}
+		assert.Empty(t, hits, "invalid release tags must not trigger outbound API requests")
+	})
 }
 
 func TestPerformVerifiedUpdate_MatchingChecksumInstalls(t *testing.T) {

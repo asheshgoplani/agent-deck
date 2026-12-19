@@ -621,6 +621,21 @@ func NormalizeReleaseTag(version string) string {
 	return "v" + trimmed
 }
 
+// isValidReleaseTag rejects characters that could traverse URL paths, inject
+// query or fragment components, or carry whitespace/control bytes in an API
+// release tag lookup.
+func isValidReleaseTag(tag string) bool {
+	if tag == "" || strings.Contains(tag, "..") {
+		return false
+	}
+	for _, r := range tag {
+		if r <= 0x20 || r == 0x7f || r == '/' || r == '\\' || r == '?' || r == '#' || r == '%' {
+			return false
+		}
+	}
+	return true
+}
+
 // FetchReleaseByTag fetches a specific release from GitHub by its tag.
 // The tag may be supplied with or without the leading "v".
 func FetchReleaseByTag(tag string) (*Release, error) {
@@ -628,10 +643,13 @@ func FetchReleaseByTag(tag string) (*Release, error) {
 	if normalized == "" {
 		return nil, fmt.Errorf("empty release tag")
 	}
+	if !isValidReleaseTag(normalized) {
+		return nil, fmt.Errorf("invalid release tag %q", tag)
+	}
 
-	url := fmt.Sprintf("%s/repos/%s/releases/tags/%s", apiBaseURL, GitHubRepo, normalized)
+	reqURL := fmt.Sprintf("%s/repos/%s/releases/tags/%s", apiBaseURL, GitHubRepo, url.PathEscape(normalized))
 
-	resp, authed, err := githubAPIGet(url)
+	resp, authed, err := githubAPIGet(reqURL)
 	if err != nil {
 		if rl, ok := AsRateLimit(err); ok {
 			rl.What = "release " + normalized
