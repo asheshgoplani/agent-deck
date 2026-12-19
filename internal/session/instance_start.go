@@ -202,16 +202,50 @@ func (i *Instance) ensureClaudeSessionIDFromDisk() {
 
 // sendMessageWhenReady waits for the agent to be ready and sends the message.
 // Uses the shared WaitForAgentReady helper (same semantics as `session send`).
+// A failed wait fails the send; only the -m kickoff (sendKickoffWhenReady) is
+// ever queued.
 func (i *Instance) sendMessageWhenReady(message string) error {
+	return i.sendWhenReady(message, false)
+}
+
+// sendKickoffWhenReady is sendMessageWhenReady for StartWithMessage's -m
+// kickoff. An Antigravity kickoff that cannot be typed at start (a setup
+// menu, or no composer in time while the pane runs) is queued, bound to this
+// run, instead of failing the start (issue #3625).
+func (i *Instance) sendKickoffWhenReady(message string) error {
+	return i.sendWhenReady(message, true)
+}
+
+func (i *Instance) sendWhenReady(message string, kickoff bool) error {
 	if i.tmuxSession == nil {
 		return fmt.Errorf("tmux session not initialized")
 	}
 
-	if err := send.WaitForAgentReady(i.tmuxSession, i.Tool, send.DefaultAgentReadyTimeout, send.PromptGates{
+	i.kickoffQueued = nil
+	queueable := kickoff && IsAntigravityCompatible(i.Tool)
+	var runToken string
+	var runErr error
+	if queueable {
+		// The run this kickoff belongs to, read before the wait: a queued
+		// kickoff is typed only into this run (issue #3625).
+		runToken, runErr = kickoffRunToken(i)
+	}
+	if err := agentReadyWait(i.tmuxSession, i.Tool, send.DefaultAgentReadyTimeout, send.PromptGates{
 		ClaudeComposer:      IsClaudeCompatible(i.Tool),
 		CodexPrompt:         IsCodexCompatible(i.Tool),
 		AntigravityComposer: IsAntigravityCompatible(i.Tool),
+		// Issue #3625: agy's sign-in or workspace-trust menu waits for a
+		// person. End the kickoff wait there and queue the kickoff instead.
+		RefuseOpenMenu: queueable,
 	}); err != nil {
+		if queueable {
+			if runErr != nil && !errors.Is(err, send.ErrPaneExited) {
+				// The run this kickoff waited on is unknown: never queue it
+				// for whatever run exists later.
+				return fmt.Errorf("waiting for agent to be ready: %w; the -m message was not sent: cannot identify the session's run to queue it for: %v", err, runErr)
+			}
+			return i.queueAntigravityKickoff(message, runToken, err)
+		}
 		return fmt.Errorf("waiting for agent to be ready: %w", err)
 	}
 

@@ -221,7 +221,9 @@ func handleSessionStart(profile string, args []string) {
 	if initialMessage != "" {
 		jsonData["message"] = initialMessage
 		jsonData["message_pending"] = false
-		out.Success(fmt.Sprintf("Started session: %s (message sent)", inst.Title), jsonData)
+		// Issue #3625: an Antigravity kickoff queued behind a setup menu.
+		addKickoffQueuedJSON(jsonData, inst.KickoffQueued())
+		out.Success(fmt.Sprintf("Started session: %s%s", inst.Title, launchKickoffSuffix(false, inst.KickoffQueued())), jsonData)
 	} else {
 		out.Success(fmt.Sprintf("Started session: %s", inst.Title), jsonData)
 	}

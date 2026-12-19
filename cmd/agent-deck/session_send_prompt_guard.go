@@ -100,6 +100,13 @@ func (g *promptGuardTarget) check(raw string, captureErr error) error {
 		return errInputPromptUnavailable
 	}
 	if detector.HasPrompt(content) {
+		// A guarded agy kickoff can wait in the queue while the operator
+		// starts a draft. Refuse before the first paste so the worker can
+		// retry untouched. checkAfterTyping must allow our own pasted text.
+		if g.typedBatches == 0 && session.IsAntigravityCompatible(g.tool) && !tmux.AntigravityComposerEmpty(content) {
+			g.refused = true
+			return errInputPromptUnavailable
+		}
 		return nil
 	}
 	if code := g.busyComposerRefusal(raw); code != "" {

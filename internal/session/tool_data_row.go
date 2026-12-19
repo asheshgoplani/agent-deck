@@ -72,6 +72,7 @@ type rowToolData struct {
 	KimiSessionID           json.RawMessage `json:"kimi_session_id"`
 	AntigravitySessionID    json.RawMessage `json:"antigravity_session_id"`
 	AntigravityForkParentID json.RawMessage `json:"antigravity_fork_parent_id"`
+	AntigravitySpawnKnown   json.RawMessage `json:"antigravity_spawn_known_ids"`
 	DevinSessionID          json.RawMessage `json:"devin_session_id"`
 	SupersededBy            json.RawMessage `json:"cross_harness_superseded_by"`
 	Supersedes              json.RawMessage `json:"cross_harness_supersedes"`
@@ -213,6 +214,9 @@ func applyRowToolData(d *InstanceData, r *statedb.InstanceRow) {
 	if v.AntigravityForkParentID != nil {
 		d.AntigravityForkParentID = ReadAntigravityForkParentFromToolData(td)
 	}
+	if v.AntigravitySpawnKnown != nil {
+		d.AntigravitySpawnKnownIDs = ReadAntigravitySpawnKnownFromToolData(td)
+	}
 	if v.DevinSessionID != nil {
 		d.DevinSessionID = ReadDevinSessionIDFromToolData(td)
 	}
@@ -293,6 +297,7 @@ func applyRowToolDataSlow(d *InstanceData, r *statedb.InstanceRow) {
 	d.AntigravitySessionID = ReadAntigravitySessionIDFromToolData(r.ToolData)
 	d.AntigravityDetectedAt = ReadAntigravityDetectedAtFromToolData(r.ToolData)
 	d.AntigravityForkParentID = ReadAntigravityForkParentFromToolData(r.ToolData)
+	d.AntigravitySpawnKnownIDs = ReadAntigravitySpawnKnownFromToolData(r.ToolData)
 	d.DevinSessionID = ReadDevinSessionIDFromToolData(r.ToolData)
 	d.DevinDetectedAt = ReadDevinDetectedAtFromToolData(r.ToolData)
 	d.SupersededBy = ReadCrossHarnessSupersededByFromToolData(r.ToolData)

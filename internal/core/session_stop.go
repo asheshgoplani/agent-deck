@@ -124,6 +124,9 @@ func SetSendWorkerSpawnForTest(fn func(profile, sessionID string) error) func() 
 // and waiting there for readiness (up to send.DefaultAgentReadyTimeout) would
 // block every other mutation.
 func EnqueueQueuedStartMessage(profile, profileDir string, inst *session.Instance, message string) error {
+	if run := inst.KickoffRunToken(); run != "" {
+		return EnqueueKickoffForRun(profile, profileDir, inst, message, run)
+	}
 	now := time.Now()
 	// It is queued before the spawn: the worker waits for the pane
 	// (WaitWhileStopped) and for the agent to be idle before typing.
@@ -131,6 +134,9 @@ func EnqueueQueuedStartMessage(profile, profileDir string, inst *session.Instanc
 		SessionID: inst.ID, SessionTitle: inst.Title, Tool: inst.Tool, Running: true,
 		Message: message, Sender: "cli", Deadline: now.Add(sendqueue.DefaultRetryBudget),
 		WaitWhileStopped: true,
+		// Issue #3625: an Antigravity message is typed guarded, so a
+		// sign-in or workspace-trust menu is refused untyped and retried.
+		RequireInputPrompt: session.IsAntigravityCompatible(inst.Tool),
 	}
 	rec, err := sendqueue.Enqueue(profile, sendqueue.Dir(profileDir), s, now)
 	if err != nil {
@@ -138,6 +144,46 @@ func EnqueueQueuedStartMessage(profile, profileDir string, inst *session.Instanc
 	}
 	if err := spawnSendWorker(profile, rec.SessionID); err != nil {
 		return fmt.Errorf("starting the send worker for %s (send %s stays queued): %w", inst.Title, rec.SendID, err)
+	}
+	return nil
+}
+
+// EnqueueKickoffForRun queues an Antigravity -m kickoff its start could not
+// type (issue #3625), bound to the run that started it (run, a
+// tmux.Session.RunToken). The send is guarded (RequireInputPrompt): at a
+// sign-in or workspace-trust menu, or with no composer yet, the `session send`
+// child refuses untyped and the queue retries. It does not wait for a stopped
+// target: the worker drops it, untyped, once that run is gone or replaced
+// (stop, restart, "No, exit", a new start), and tells the parent. If the
+// worker cannot be started the send is failed at once, so no later worker
+// types a kickoff the start reported as not sent.
+func EnqueueKickoffForRun(profile, profileDir string, inst *session.Instance, message, run string) error {
+	now := time.Now()
+	dir := sendqueue.Dir(profileDir)
+	s := sendqueue.Send{
+		SessionID: inst.ID, SessionTitle: inst.Title, Tool: inst.Tool, Running: true,
+		Message: message, Sender: "cli", Deadline: now.Add(sendqueue.DefaultRetryBudget),
+		RequireInputPrompt: true,
+		RunToken:           run,
+	}
+	rec, err := sendqueue.Enqueue(profile, dir, s, now)
+	if err != nil {
+		return fmt.Errorf("queueing the -m kickoff of %s: %w", inst.Title, err)
+	}
+	if err := spawnSendWorker(profile, rec.SessionID); err != nil {
+		reason := "not typed: the send worker could not be started: " + err.Error()
+		if lock, ok, lerr := sendqueue.TryLock(dir, rec.SessionID); lerr == nil && ok {
+			// No worker holds the target, so none is typing it: fail it.
+			_, _ = sendqueue.Update(dir, rec.SendID, time.Now(), func(r *sendqueue.Record) {
+				if r.State == sendqueue.StateQueued {
+					r.State, r.Reason, r.Verdict = sendqueue.StateFailed, reason, "unknown"
+				}
+			})
+			_ = lock.Release()
+			return fmt.Errorf("starting the send worker for %s: %w; the -m kickoff was not queued", inst.Title, err)
+		}
+		// Another worker (a status read's restart) holds the target and
+		// delivers the kickoff, bound to this run.
 	}
 	return nil
 }

@@ -207,6 +207,9 @@ type InstanceData struct {
 	// AntigravityForkParentID is the parent conversation a fork child excludes
 	// until it binds its own (persisted in tool_data extras zone).
 	AntigravityForkParentID string `json:"antigravity_fork_parent_id,omitempty"`
+	// AntigravitySpawnKnownIDs are the workspace conversations that existed
+	// when an unbound session spawned agy; discovery never binds them (#3622).
+	AntigravitySpawnKnownIDs []string `json:"antigravity_spawn_known_ids,omitempty"`
 
 	// OpenCode session (persisted for resume after app restart)
 	OpenCodeSessionID  string    `json:"opencode_session_id,omitempty"`
@@ -1302,6 +1305,7 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 	antigravityDetectedAt := inst.AntigravityDetectedAt
 	antigravityCleared := inst.antigravitySessionCleared
 	antigravityForkParent := inst.antigravityForkParentID
+	antigravitySpawnKnown := inst.antigravitySpawnKnownIDs
 	inst.mu.RUnlock()
 	// Devin's captured conversation id rides the same extras zone; a save that
 	// never observed the binding omits the key and MergeToolDataExtras keeps it.
@@ -1394,6 +1398,7 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		applyKimiSessionID(m, inst.KimiSessionID)
 		applyAntigravitySessionID(m, antigravityID, antigravityDetectedAt, antigravityCleared)
 		applyAntigravityForkParent(m, antigravityForkParent)
+		applyAntigravitySpawnKnown(m, antigravitySpawnKnown)
 		// A named Antigravity slot must stay strict if its data_dir is
 		// later removed, even if it also has settings for another tool.
 		if inst.Tool == "antigravity" && account != "" {
@@ -1862,6 +1867,7 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 			AntigravitySessionID:         instData.AntigravitySessionID,
 			AntigravityDetectedAt:        instData.AntigravityDetectedAt,
 			antigravityForkParentID:      antigravityForkParentForLoad(instData.AntigravitySessionID, instData.AntigravityForkParentID),
+			antigravitySpawnKnownIDs:     antigravitySpawnKnownForLoad(instData.AntigravitySessionID, instData.AntigravitySpawnKnownIDs),
 			OpenCodeSessionID:            instData.OpenCodeSessionID,
 			OpenCodeDetectedAt:           instData.OpenCodeDetectedAt,
 			OpenCodeSessionDir:           instData.OpenCodeSessionDir,

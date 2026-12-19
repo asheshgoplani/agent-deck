@@ -207,8 +207,7 @@ func TestAntigravityDiscoveryFallbackSkipsInternalIDs(t *testing.T) {
 	}
 }
 
-// A binding that did not reach SQLite is retried on the next scan, even after
-// the session looks bound in memory.
+// A failed claim stays unpublished and is retried on the next scan.
 func TestAntigravityBindingRetriesAFailedWrite(t *testing.T) {
 	storage := newTestStorage(t)
 	db := storage.GetDB()
@@ -235,7 +234,7 @@ func TestAntigravityBindingRetriesAFailedWrite(t *testing.T) {
 	inst.restartDB.Store(nil)
 	inst.storageSnapshot = nil
 	inst.bindAntigravityConversation("conv-retry")
-	if !inst.antigravityBindingPending {
+	if inst.antigravityBindingPending != "conv-retry" || inst.AntigravitySessionID != "" {
 		t.Fatal("a failed SQLite write was not recorded as pending")
 	}
 
@@ -249,7 +248,7 @@ func TestAntigravityBindingRetriesAFailedWrite(t *testing.T) {
 	if got := inst.SyncAntigravitySessionID(); got != "conv-retry" {
 		t.Fatalf("SyncAntigravitySessionID() = %q, want conv-retry", got)
 	}
-	if inst.antigravityBindingPending {
+	if inst.antigravityBindingPending != "" {
 		t.Fatal("the retry did not clear the pending flag")
 	}
 	rows, err := reopened.LoadInstances()
@@ -485,6 +484,8 @@ func TestAntigravityWorkspaceCandidateAmbiguousWithUnboundSibling(t *testing.T) 
 		t.Fatalf("save: %v", err)
 	}
 
+	a.antigravitySpawnKnownIDs = map[string]bool{} // spawned by this process (#3622)
+	a.persistAntigravitySpawnKnown(a.antigravitySpawnKnownIDs)
 	if got := a.SyncAntigravitySessionID(); got != "" {
 		t.Fatalf("first scan bound %q", got)
 	}
@@ -504,6 +505,8 @@ func TestAntigravityWorkspaceCandidateAmbiguousWithUnboundSibling(t *testing.T) 
 	if err := loneStorage.SaveWithGroups([]*Instance{lone}, NewGroupTreeWithGroups([]*Instance{lone}, nil)); err != nil {
 		t.Fatalf("save lone: %v", err)
 	}
+	lone.antigravitySpawnKnownIDs = map[string]bool{} // spawned by this process (#3622)
+	lone.persistAntigravitySpawnKnown(lone.antigravitySpawnKnownIDs)
 	if got := lone.WaitForAntigravitySession(AntigravityConfirmWait); got != "conv-shared" {
 		t.Fatalf("lone session bound %q, want conv-shared", got)
 	}
@@ -535,6 +538,8 @@ func TestAntigravityStoppedSiblingDoesNotBlockBinding(t *testing.T) {
 	if err := storage.SaveWithGroups([]*Instance{live, stopped}, NewGroupTreeWithGroups([]*Instance{live, stopped}, nil)); err != nil {
 		t.Fatalf("save: %v", err)
 	}
+	live.antigravitySpawnKnownIDs = map[string]bool{} // spawned by this process (#3622)
+	live.persistAntigravitySpawnKnown(live.antigravitySpawnKnownIDs)
 	if got := live.WaitForAntigravitySession(AntigravityConfirmWait); got != "conv-shared" {
 		t.Fatalf("live session bound %q, want conv-shared", got)
 	}
@@ -684,6 +689,8 @@ func TestAntigravityWaitForSessionAllowsSecondSighting(t *testing.T) {
 	inst := NewInstance("agy-wait", workDir)
 	inst.Tool, inst.Command = "antigravity", "agy"
 	inst.AntigravityStartedAt = time.Now().Add(-time.Minute).UnixMilli()
+	inst.antigravitySpawnKnownIDs = map[string]bool{} // spawned by this process (#3622)
+	inst.persistAntigravitySpawnKnown(inst.antigravitySpawnKnownIDs)
 	if got := inst.WaitForAntigravitySession(AntigravityConfirmWait); got != "conv-new" {
 		t.Fatalf("WaitForAntigravitySession() = %q, want conv-new", got)
 	}

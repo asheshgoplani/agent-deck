@@ -341,7 +341,7 @@ type Instance struct {
 	antigravityForkParentID     string          // Source conversation of a fork whose child has not bound its own ID
 	antigravityPendingID        string          // Workspace candidate awaiting a second observation
 	antigravityPendingAt        time.Time       // When antigravityPendingID was first seen
-	antigravityBindingPending   bool            // Bound in memory but not yet written to SQLite
+	antigravityBindingPending   string          // Candidate awaiting a successful SQLite claim
 	antigravityBindingRetries   int             // Failed SQLite writes, for retry backoff
 	antigravityBindingRetryAt   time.Time       // Earliest next retry for a failed binding write
 	antigravityOwnedLoggedID    string          // Sibling-owned candidate already logged (avoids per-scan noise)
@@ -355,6 +355,14 @@ type Instance struct {
 	// own conversation is still being created.
 	antigravityForkKnownIDs map[string]bool
 	antigravityForkSentAt   time.Time // When /fork was sent; only newer conversations can be the child
+	// antigravitySpawnKnownIDs snapshots the workspace conversations that
+	// existed when an unbound session spawned agy; discovery never binds one
+	// of them (#3622). Nil means no snapshot. Persisted in tool_data.
+	antigravitySpawnKnownIDs map[string]bool
+	// antigravityHookID is a conversation ID a lifecycle hook from this pane
+	// reported while the session was unbound; it fills the empty binding once
+	// it is proven new to this run (#3622).
+	antigravityHookID string
 	// antigravitySyncMu serializes discovery and its tmux/SQLite writes, so a
 	// slower scan cannot publish an older binding after a newer one.
 	antigravitySyncMu sync.Mutex
@@ -630,6 +638,16 @@ type Instance struct {
 	// Persisted in the tool_data extras zone (queued_start.go).
 	QueuedMessage string `json:"queued_message,omitempty"`
 
+	// kickoffQueued is set by StartWithMessage when an Antigravity -m
+	// kickoff could not be typed at start (a sign-in or workspace-trust
+	// menu, or no composer in time) and went to the send queue instead
+	// (issue #3625). Not persisted; read it with KickoffQueued.
+	kickoffQueued *KickoffQueued
+	// kickoffRunToken is the run (tmux.Session.RunToken) a kickoff being
+	// queued belongs to. Set only while queueAntigravityKickoff hands it to
+	// the queued-message sink, which binds the queued send to that run.
+	kickoffRunToken string
+
 	// PromptSuggestions is the per-session override for Claude Code prompt
 	// suggestions: "children-off", "on" or "off"; empty means unset (profile,
 	// then [launch] config, then children-off). See prompt_suggestions.go.
@@ -780,6 +798,7 @@ type Instance struct {
 	hookStatus    string // running, idle, waiting, dead (empty = no hook data)
 	hookEvent     string // Hook event name that caused the last status (e.g. "PermissionRequest")
 	hookSessionID string // Session ID from hook payload
+	hookCwd       string // cwd the latest hook reported ("" = none), for the foreign-folder check
 	// claudeSupersededIDs holds Claude session ids this instance moved away
 	// from by following a continued-in handoff (#2683). A late hook still
 	// carrying one must not revert ClaudeSessionID to the stalled copy.
@@ -2010,6 +2029,8 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	i.setInteractiveShellLaunchEnv()
 	if antigravityTmuxFork {
 		i.captureAntigravityForkKnownConversations()
+	} else {
+		i.captureAntigravitySpawnSnapshot()
 	}
 	noteFreshStart(i, time.Now()) // #2954: before the spawn, so the daemon judges its boot
 	i.armTmuxDiagnosticRedaction()
@@ -2168,7 +2189,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 
 // startMessageSender delivers StartWithMessage's message once the agent is
 // ready. Tests replace it to make the delivery fail.
-var startMessageSender = (*Instance).sendMessageWhenReady
+var startMessageSender = (*Instance).sendKickoffWhenReady
 
 // StartWithMessage starts the session and sends an initial message when ready
 // The message is sent synchronously after detecting the agent's prompt
@@ -2186,6 +2207,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		return i.Start()
 	}
 	defer func() { i.recordTelemetryStartError(startErr) }()
+	i.kickoffQueued = nil // set again below if this start queues its kickoff (#3625)
 	// Every error this start returns may quote the message (or the startup
 	// query): a delivery failure, a wrapper or fork error. Callers log it,
 	// show it and write it to switch journals, so it is a spawn diagnostic
@@ -2325,6 +2347,8 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 			i.logNoResume("fork_awaiting_start")
 			break
 		}
+		// Discovery's time bound, as Start() records it (#3622).
+		i.AntigravityStartedAt = time.Now().UnixMilli()
 		command, promptEmbeddedInCommand = i.buildAntigravityCommandWithPrompt(message)
 		command = i.buildAntigravityLaunchCommand(command)
 	case i.Tool == "opencode":
@@ -2453,6 +2477,8 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	i.setInteractiveShellLaunchEnv()
 	if antigravityTmuxFork {
 		i.captureAntigravityForkKnownConversations()
+	} else {
+		i.captureAntigravitySpawnSnapshot()
 	}
 	noteFreshStart(i, time.Now()) // #2954, sister path to Start()
 	i.armTmuxDiagnosticRedaction(message)
@@ -2768,10 +2794,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// Read the hook file from disk once to give CLI the same fast path as the TUI.
 	if i.hookStatus == "" && pass.HookStatusTool(i.Tool) {
 		if hs := readHookStatusForPass(i.ID); hs != nil && !(pass.IsCodexCompatible(i.Tool) && i.codexHookFromForeignThread(hs)) {
-			i.hookStatus = hs.Status
-			i.hookEvent = hs.Event
-			i.hookLastUpdate = hs.UpdatedAt
-			i.hookSessionID = hs.SessionID
+			i.adoptColdHookFieldsLocked(hs)
 			// #1846: a disk-read hook sample is activity evidence too.
 			// Flushed by this function's persistLastActivity defer.
 			i.noteAgentActivityLocked(hs.UpdatedAt)
@@ -3820,4 +3843,14 @@ func (i *Instance) ClearAcknowledgedAt() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.acknowledgedAt = time.Time{}
+}
+
+// adoptColdHookFieldsLocked copies a hook file read from disk (the CLI's cold
+// load, which has no StatusFileWatcher) into the instance's hook fields.
+func (i *Instance) adoptColdHookFieldsLocked(hs *HookStatus) {
+	i.hookStatus = hs.Status
+	i.hookEvent = hs.Event
+	i.hookLastUpdate = hs.UpdatedAt
+	i.hookSessionID = hs.SessionID
+	i.hookCwd = hs.Cwd
 }

@@ -133,11 +133,21 @@ const (
 
 var (
 	antigravityPrompt = regexp.MustCompile(antigravityReadyFooter)
+	antigravityEmpty  = regexp.MustCompile(antigravityComposerTop +
+		`[ \t]*>[ \t\x{00a0}]*(?:\n[ \t\x{00a0}]*)*\n` +
+		antigravityComposerBot + `[^\n]*\? for shortcuts\b` + antigravityNoRuleFooterEnd)
 	antigravityBusy   = regexp.MustCompile(antigravityBusyFooter)
 	antigravityQueued = regexp.MustCompile(antigravityQueuedBusy)
 	// antigravityMenuRow matches a sign-in, workspace-trust or first-run row.
 	antigravityMenuRow = regexp.MustCompile(`(?i)(?:Trust this folder\?|Do you trust the contents of this project\?|Select login method:|\d+\. Google OAuth\b|(?:Choose|Select) (?:your |a )?(?:colou?r scheme|rendering mode)|Rendering mode\b)`)
 )
+
+// AntigravityComposerEmpty checks the entire ruled input area of a ready
+// pane, including continuation lines. A newer rule below the footer makes
+// an older empty frame insufficient. Callers pass ANSI-stripped content.
+func AntigravityComposerEmpty(content string) bool {
+	return antigravityEmpty.MatchString(content)
+}
 
 // antigravityMenuAfterFooter rejects a matched ready footer when a menu row
 // follows it. Inline redraw can leave an old composer and its footer visible
@@ -171,6 +181,54 @@ func antigravityMenuAfterFooter(content string) bool {
 		}
 	}
 	return false
+}
+
+// Antigravity setup menus AntigravitySetupMenu reports.
+const (
+	AntigravitySetupMenuWorkspaceTrust = "workspace-trust"
+	AntigravitySetupMenuSignIn         = "sign-in"
+	AntigravitySetupMenuFirstRun       = "setup"
+)
+
+// Whole-line forms of the menu titles (the same lines the antigravity status
+// patterns treat as waiting for a person). A line that only mentions one in
+// prose does not match.
+var (
+	antigravityTrustMenuLine  = regexp.MustCompile(`(?i)^[ \t>❯›]*(?:Trust this folder\?|Do you trust the contents of this project\?)[ \t]*$`)
+	antigravitySignInMenuLine = regexp.MustCompile(`(?i)^[ \t>❯›]*Select login method:[ \t]*$`)
+	antigravitySetupMenuLine  = regexp.MustCompile(`(?i)^[ \t>❯›]*(?:(?:choose|select) (?:your |a )?(?:colou?r scheme|rendering mode)|rendering mode)[:?]?[ \t]*$`)
+)
+
+// antigravitySetupMenuTail is how many non-blank bottom lines a live setup
+// menu is looked for in.
+const antigravitySetupMenuTail = 20
+
+// AntigravitySetupMenu reports which Antigravity setup menu (workspace trust,
+// sign-in, first-run setup) the pane (ANSI stripped) is waiting at, as one of
+// the AntigravitySetupMenu* constants, or "" when none is. Only a person can
+// answer these menus, and Enter there selects an option (issue #3625).
+//
+// A live composer (ready, busy or with queued input) at the bottom of the pane
+// is never a menu, so a transcript quoting a menu title above it does not
+// count; a menu drawn below an old composer does. The result is always one of
+// the fixed constants, never pane text.
+func AntigravitySetupMenu(content string) string {
+	if (antigravityPrompt.MatchString(content) || antigravityBusy.MatchString(content) || antigravityQueued.MatchString(content)) &&
+		!antigravityMenuAfterFooter(content) {
+		return ""
+	}
+	tail := recentTailLines(content, antigravitySetupMenuTail)
+	for i := len(tail) - 1; i >= 0; i-- {
+		switch line := tail[i]; {
+		case antigravityTrustMenuLine.MatchString(line):
+			return AntigravitySetupMenuWorkspaceTrust
+		case antigravitySignInMenuLine.MatchString(line):
+			return AntigravitySetupMenuSignIn
+		case antigravitySetupMenuLine.MatchString(line):
+			return AntigravitySetupMenuFirstRun
+		}
+	}
+	return ""
 }
 
 func (d *PromptDetector) hasOMPPrompt(content string) bool {

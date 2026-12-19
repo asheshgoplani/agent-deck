@@ -129,6 +129,16 @@ func (deps Deps) sessionStart(ctx context.Context, in SessionStartIn) (SessionSt
 	if out.Warning != "" {
 		Warn(ctx, out.Warning)
 	}
+	// Issue #3625: an Antigravity kickoff queued behind a setup menu was not
+	// typed yet; say so instead of reporting it sent.
+	if kq := inst.KickoffQueued(); kq != nil && in.Message != "" {
+		w := "waiting at " + kq.Blocker() + ": " + kq.Hint()
+		Warn(ctx, w)
+		if out.Warning != "" {
+			w = out.Warning + "; " + w
+		}
+		out.Warning = w
+	}
 	out.Status = StartStatusStarted
 	if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
 		out.Tmux = tmuxSess.Name

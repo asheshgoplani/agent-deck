@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,11 @@ const (
 	// binding requires (antigravityScanMinInterval apart) plus the final poll.
 	AntigravityConfirmWait           = antigravityScanMinInterval + 4*time.Second
 	toolDataAntigravityForkParentKey = "antigravity_fork_parent_id"
+	// toolDataAntigravitySpawnKnownKey lists the workspace conversations that
+	// existed when an unbound session spawned agy (#3622).
+	toolDataAntigravitySpawnKnownKey = "antigravity_spawn_known_ids"
+	// antigravitySpawnKnownMax bounds the persisted pre-spawn snapshot.
+	antigravitySpawnKnownMax = 4096
 )
 
 var antigravitySessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$`)
@@ -167,6 +173,297 @@ func ReadAntigravityForkParentFromToolData(td json.RawMessage) string {
 		return ""
 	}
 	return strings.TrimSpace(id)
+}
+
+// antigravitySpawnUnknown is the snapshot entry that says the pre-spawn
+// snapshot could not be taken (an unreadable data dir, or more conversations
+// than antigravitySpawnKnownMax). It is not a valid conversation ID. A session
+// whose snapshot is unknown is never bound by a disk scan or a hook: it stays
+// unbound and visible (#3622).
+const antigravitySpawnUnknown = "*"
+
+// applyAntigravitySpawnKnown records the conversations that already existed
+// when an unbound session spawned agy, so every process that scans for its
+// binding later can refuse them (#3622). A nil snapshot leaves the stored one
+// untouched; an empty one overwrites a stale list. A snapshot too large to
+// store is written as unknown, so no other process scans without it.
+func applyAntigravitySpawnKnown(m toolDataFields, known map[string]bool) bool {
+	raw, ok := antigravitySpawnKnownJSON(known)
+	if !ok {
+		return false
+	}
+	m[toolDataAntigravitySpawnKnownKey] = raw
+	return true
+}
+
+// antigravitySpawnKnownJSON is the stored form of a snapshot: sorted IDs, or
+// ["*"] when it is unknown or past antigravitySpawnKnownMax.
+func antigravitySpawnKnownJSON(known map[string]bool) (json.RawMessage, bool) {
+	if known == nil {
+		return nil, false
+	}
+	ids := make([]string, 0, len(known))
+	if known[antigravitySpawnUnknown] || len(known) > antigravitySpawnKnownMax {
+		ids = append(ids, antigravitySpawnUnknown)
+	} else {
+		for id := range known {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, false
+	}
+	return raw, true
+}
+
+// ReadAntigravitySpawnKnownFromToolData returns the stored pre-spawn snapshot,
+// or nil when none is stored. Entries that are not valid conversation IDs are
+// dropped, except the unknown marker.
+func ReadAntigravitySpawnKnownFromToolData(td json.RawMessage) []string {
+	if len(td) == 0 {
+		return nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(td, &m); err != nil {
+		return nil
+	}
+	raw, ok := m[toolDataAntigravitySpawnKnownKey]
+	if !ok {
+		return nil
+	}
+	var ids []string
+	if err := json.Unmarshal(raw, &ids); err != nil {
+		// Present but unreadable: unknown, never "no conversations".
+		return []string{antigravitySpawnUnknown}
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id == antigravitySpawnUnknown {
+			out = append(out, id)
+		} else if v := antigravityValidConversationID(id); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// antigravitySpawnKnownForLoad applies a stored snapshot only while the
+// session is still unbound; once it has its own ID the snapshot is stale.
+func antigravitySpawnKnownForLoad(boundID string, ids []string) map[string]bool {
+	if strings.TrimSpace(boundID) != "" || ids == nil {
+		return nil
+	}
+	known := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		known[id] = true
+	}
+	return known
+}
+
+// antigravitySpawnSnapshotUsable reports whether a snapshot can prove a
+// conversation new to this run: one was taken (or loaded) and it is not
+// unknown. Without it a session stays unbound until a restart takes one.
+func antigravitySpawnSnapshotUsable(known map[string]bool) bool {
+	return known != nil && !known[antigravitySpawnUnknown]
+}
+
+// antigravityConversationsOnDisk lists every conversation agy's data dir knows,
+// in any folder: conversations/*.db, every metadata cache entry and every
+// last_conversations.json entry. ok is false when a source exists but cannot
+// be read (a torn cache, an oversized file, an unreadable directory), so the
+// caller can treat the result as unknown rather than empty.
+func antigravityConversationsOnDisk(dataDir string) (map[string]bool, bool) {
+	known := map[string]bool{}
+	if dataDir == "" {
+		return known, false
+	}
+	entries, err := os.ReadDir(filepath.Join(dataDir, "conversations"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return known, false
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".db") {
+			continue
+		}
+		if id := antigravityValidConversationID(strings.TrimSuffix(name, ".db")); id != "" {
+			known[id] = true
+		}
+	}
+	metaPath := filepath.Join(dataDir, "cache", "conversation_metadata.json")
+	if meta, _, ok := readAntigravityMetadata(metaPath); ok {
+		for mapID, entry := range meta.Conversations {
+			if id := antigravityConversationEntryID(mapID, entry); id != "" {
+				known[id] = true
+			}
+			if id := antigravityValidConversationID(mapID); id != "" {
+				known[id] = true
+			}
+		}
+	} else if _, err := os.Stat(metaPath); !errors.Is(err, os.ErrNotExist) {
+		return known, false
+	}
+	lastPath := filepath.Join(dataDir, "cache", "last_conversations.json")
+	if last, ok := readAntigravityLastConversations(lastPath); ok {
+		for _, rawID := range last {
+			if id := antigravityValidConversationID(rawID); id != "" {
+				known[id] = true
+			}
+		}
+	} else if _, err := os.Stat(lastPath); !errors.Is(err, os.ErrNotExist) {
+		return known, false
+	}
+	return known, true
+}
+
+// captureAntigravitySpawnSnapshot records, just before an unbound session
+// spawns agy, every conversation that already exists in its data dir, in any
+// folder. None of them can be the conversation this pane is about to create,
+// so neither a disk scan nor a hook binds one of them, even when agy touches
+// its metadata after the spawn (#3622). When the data dir cannot be read the
+// snapshot is unknown and the session stays unbound. The snapshot is written
+// to the session's row before the spawn, so a process that loads the row
+// while agy starts sees it too. A session that resumes a known conversation
+// needs no snapshot.
+func (i *Instance) captureAntigravitySpawnSnapshot() {
+	if i.Tool != "antigravity" {
+		return
+	}
+	// Keep the pre-spawn snapshot stable throughout discovery and claim.
+	i.antigravitySyncMu.Lock()
+	defer i.antigravitySyncMu.Unlock()
+	var known map[string]bool
+	if i.effectiveAntigravitySessionID() == "" && i.SSHHost == "" && !i.IsSandboxed() {
+		var ok bool
+		known, ok = antigravityConversationsOnDisk(i.antigravityDataDir())
+		if !ok {
+			known = map[string]bool{antigravitySpawnUnknown: true}
+		}
+	}
+	i.mu.Lock()
+	i.antigravitySpawnKnownIDs = known
+	i.antigravityBindingPending = ""
+	i.antigravityHookID = ""
+	i.mu.Unlock()
+	if known != nil {
+		i.persistAntigravitySpawnKnown(known)
+	}
+}
+
+// persistAntigravitySpawnKnown writes the snapshot to the session's row now,
+// not at the next full save. A session with no row yet has nothing to update;
+// its first save carries the snapshot.
+func (i *Instance) persistAntigravitySpawnKnown(known map[string]bool) {
+	raw, ok := antigravitySpawnKnownJSON(known)
+	if !ok {
+		return
+	}
+	err := i.withOwningStateDB(func(db *statedb.StateDB) error {
+		return db.WriteToolDataExtra(i.ID, toolDataAntigravitySpawnKnownKey, raw)
+	})
+	if err != nil && !errors.Is(err, errNoStateDB) {
+		sessionLog.Warn("antigravity_spawn_snapshot_persist_failed",
+			slog.String("instance_id", logging.SanitizeValue(i.ID)),
+			slog.String("error", err.Error()))
+	}
+}
+
+// dropAntigravityHookForRun drops a pending hook ID after the user set the
+// binding explicitly. After an explicit clear (cleared is true) nothing proves
+// which conversation is this run's any more: the snapshot becomes unknown, so
+// neither a scan nor the pane's next hook binds the cleared conversation, in
+// this process or another, before a restart takes a new snapshot (#3622).
+func (i *Instance) dropAntigravityHookForRun(cleared bool) {
+	i.mu.Lock()
+	i.antigravityHookID = ""
+	i.antigravityBindingPending = ""
+	if !cleared {
+		i.mu.Unlock()
+		return
+	}
+	unknown := map[string]bool{antigravitySpawnUnknown: true}
+	i.antigravitySpawnKnownIDs = unknown
+	i.mu.Unlock()
+	i.persistAntigravitySpawnKnown(unknown)
+}
+
+// noteAntigravityHookConversationLocked records the conversation ID a
+// lifecycle hook from this session's pane reported, while the session is
+// unbound. The ID is verified and bound outside i.mu by
+// SyncAntigravitySessionID, because that check reads the state DBs and the
+// data dir. Hook stdin is untrusted: only a well-formed ID from a hook dated
+// after the current spawn is kept, and never the parent a fork child
+// excludes. A hook never replaces a binding. Caller holds i.mu.
+func (i *Instance) noteAntigravityHookConversationLocked(rawID, cwd string, at time.Time) {
+	if i.Tool != "antigravity" || strings.TrimSpace(i.AntigravitySessionID) != "" {
+		return
+	}
+	id := antigravityValidConversationID(rawID)
+	if id == "" || id == strings.TrimSpace(i.antigravityForkParentID) {
+		return
+	}
+	// A hook file written by an earlier process of this session (before a
+	// restart) names that process's conversation, not this one's. Hook times
+	// are whole seconds, so the spawn time is compared at that precision; a
+	// stale hook from the same second names a conversation in the snapshot.
+	var spawnedAt time.Time
+	if i.AntigravityStartedAt > 0 {
+		spawnedAt = time.UnixMilli(i.AntigravityStartedAt)
+	} else if !i.LastStartedAt.IsZero() {
+		spawnedAt = i.LastStartedAt
+	}
+	if !spawnedAt.IsZero() && (at.IsZero() || at.Before(spawnedAt.Truncate(time.Second))) {
+		return
+	}
+	// A hook from outside the session's folders is not this pane's agy (a
+	// nested agy run elsewhere inherits AGENTDECK_INSTANCE_ID).
+	if i.hookCwdIsForeign(cwd) {
+		return
+	}
+	i.antigravityHookID = id
+}
+
+// canAdoptAntigravityHookConversation checks whether we can bind the
+// conversation a hook from this pane reported, once it is proven new to this
+// run: a local session whose pre-spawn snapshot (or, for a fork child, the
+// pre-fork snapshot) does not hold it and whose data dir has it. It must not be bound to another
+// session. A conversation not written yet stays pending for the next sync;
+// one that can never be proven is dropped. A remote or sandboxed session is
+// not bound by hook: its data dir is not readable here. The caller holds
+// antigravitySyncMu.
+func (i *Instance) canAdoptAntigravityHookConversation(hookID string, local bool) bool {
+	drop := func() {
+		i.mu.Lock()
+		if i.antigravityHookID == hookID {
+			i.antigravityHookID = ""
+		}
+		i.mu.Unlock()
+	}
+	i.mu.RLock()
+	known := i.antigravitySpawnKnownIDs
+	if strings.TrimSpace(i.antigravityForkParentID) != "" {
+		known = i.antigravityForkKnownIDs
+	}
+	i.mu.RUnlock()
+	if !local || !antigravitySpawnSnapshotUsable(known) || known[hookID] {
+		drop()
+		return false
+	}
+	if !antigravityConversationExistsInDir(i.antigravityDataDir(), hookID) {
+		return false
+	}
+	if i.antigravitySessionIDBoundElsewhere(hookID) {
+		if i.noteAntigravityOwnedCandidate(hookID) {
+			sessionLog.Info("antigravity_hook_binding_owned_elsewhere",
+				slog.String("instance_id", logging.SanitizeValue(i.ID)),
+				slog.String("session_id", logging.SanitizeValue(hookID)))
+		}
+		drop()
+		return false
+	}
+	return true
 }
 
 // persistAntigravitySessionBinding writes the binding through the owning state
@@ -956,6 +1253,13 @@ func readAntigravityLastConversations(path string) (map[string]string, bool) {
 //     after startedAt - antigravityStartupTimeSkew; an entry with no timestamp
 //     cannot prove it belongs to this pane and is treated as old.
 func discoverAntigravityConversationFromDisk(dataDir, workDir, projectPath, currentID, excludeID string, startedAt int64) string {
+	return discoverAntigravityConversationExcluding(dataDir, workDir, projectPath, currentID, excludeID, startedAt, nil)
+}
+
+// discoverAntigravityConversationExcluding is discoverAntigravityConversationFromDisk
+// that also never adopts a conversation in spawnKnown: one that already existed
+// when this session spawned agy cannot be the one it created (#3622).
+func discoverAntigravityConversationExcluding(dataDir, workDir, projectPath, currentID, excludeID string, startedAt int64, spawnKnown map[string]bool) string {
 	if dataDir == "" {
 		return ""
 	}
@@ -995,6 +1299,9 @@ func discoverAntigravityConversationFromDisk(dataDir, workDir, projectPath, curr
 			if excludeID != "" && id == excludeID {
 				continue
 			}
+			if currentID == "" && spawnKnown[id] {
+				continue
+			}
 			if !antigravityWorkspaceMatches(entry.Summary.WorkspaceURIs, wantDirs) {
 				continue
 			}
@@ -1032,6 +1339,9 @@ func discoverAntigravityConversationFromDisk(dataDir, workDir, projectPath, curr
 				continue
 			}
 			if excludeID != "" && id == excludeID {
+				continue
+			}
+			if currentID == "" && spawnKnown[id] {
 				continue
 			}
 			normDir := normalizePath(dir)
@@ -1422,19 +1732,67 @@ func (i *Instance) captureAntigravityForkKnownConversations() {
 	i.mu.Unlock()
 }
 
-// bindAntigravityConversation publishes a binding to memory, tmux and SQLite.
-// The caller holds antigravitySyncMu, so the external writes cannot interleave
-// with another scan that would publish a newer result.
-func (i *Instance) bindAntigravityConversation(candidate string) {
+// bindAntigravityConversation serializes local discovery under
+// antigravitySyncMu. A separate process can set or clear the binding while
+// we scan, so claim the row before exposing the candidate to memory or tmux.
+func (i *Instance) bindAntigravityConversation(candidate string) string {
+	if candidate == "" || antigravityValidConversationID(candidate) != candidate {
+		return ""
+	}
 	now := time.Now()
+	i.mu.RLock()
+	known := i.antigravitySpawnKnownIDs
+	i.mu.RUnlock()
+	snapshot, _ := antigravitySpawnKnownJSON(known)
+	var current *statedb.InstanceRow
+	err := i.withOwningStateDB(func(db *statedb.StateDB) error {
+		claimed, err := db.ClaimAntigravitySessionBinding(i.ID, candidate, now, snapshot)
+		if err != nil || claimed {
+			return err
+		}
+		current, err = db.LoadInstanceByID(i.ID)
+		// A new instance can discover its ID before its first save.
+		// A previously stored instance whose row disappeared cannot.
+		if err == nil && current == nil && i.restartDB.Load() != nil {
+			return errors.New("antigravity session row disappeared")
+		}
+		return err
+	})
 	i.mu.Lock()
+	if err != nil && !errors.Is(err, errNoStateDB) {
+		// Retry the conditional claim, never an unconditional binding write.
+		if i.antigravityBindingPending == candidate {
+			i.antigravityBindingRetries++
+			delay := antigravityScanMinInterval << min(i.antigravityBindingRetries, 4)
+			i.antigravityBindingRetryAt = now.Add(min(delay, 30*time.Second))
+		}
+		i.antigravityBindingPending = candidate
+		i.mu.Unlock()
+		sessionLog.Warn("antigravity_session_claim_failed", slog.String("error", err.Error()))
+		return ""
+	}
+	i.antigravityBindingPending = ""
+	i.antigravityBindingRetries = 0
+	i.antigravityBindingRetryAt = time.Time{}
+	i.antigravityPendingID = ""
+	i.antigravityPendingAt = time.Time{}
+	i.antigravityHookID = ""
+	if current != nil {
+		// The winning writer owns tmux. Refresh just the binding and
+		// discovery state so a stale watcher cannot retry the old hook.
+		td := current.ToolData
+		id := ReadAntigravitySessionIDFromToolData(td)
+		i.AntigravitySessionID = id
+		i.AntigravityDetectedAt = ReadAntigravityDetectedAtFromToolData(td)
+		i.antigravitySpawnKnownIDs = antigravitySpawnKnownForLoad(id, ReadAntigravitySpawnKnownFromToolData(td))
+		i.antigravityForkParentID = antigravityForkParentForLoad(id, ReadAntigravityForkParentFromToolData(td))
+		i.mu.Unlock()
+		return id
+	}
 	i.AntigravitySessionID = candidate
 	i.AntigravityDetectedAt = now
 	i.antigravitySessionCleared = false
 	i.antigravityForkParentID = ""
-	i.antigravityPendingID = ""
-	i.antigravityPendingAt = time.Time{}
-	i.antigravityBindingPending = false
 	tmuxSess := i.tmuxSession
 	i.mu.Unlock()
 
@@ -1443,13 +1801,7 @@ func (i *Instance) bindAntigravityConversation(candidate string) {
 			sessionLog.Warn("antigravity_set_env_failed", slog.String("error", err.Error()))
 		}
 	}
-	if !i.persistAntigravitySessionBinding(candidate, now) {
-		i.mu.Lock()
-		if i.AntigravitySessionID == candidate {
-			i.antigravityBindingPending = true
-		}
-		i.mu.Unlock()
-	}
+	return candidate
 }
 
 // SyncAntigravitySessionID resolves and binds the Antigravity conversation ID
@@ -1465,12 +1817,14 @@ func (i *Instance) SyncAntigravitySessionID() string {
 
 	i.mu.RLock()
 	currentID := strings.TrimSpace(i.AntigravitySessionID)
-	detectedAt := i.AntigravityDetectedAt
+	retryAt := i.antigravityBindingRetryAt
 	bindingPending := i.antigravityBindingPending
 	command := i.Command
 	wrapper := i.Wrapper
 	tmuxSession := i.tmuxSession
 	excludeID := strings.TrimSpace(i.antigravityForkParentID)
+	hookID := i.antigravityHookID
+	spawnKnown := i.antigravitySpawnKnownIDs
 	startedAt := i.AntigravityStartedAt
 	if startedAt <= 0 && !i.LastStartedAt.IsZero() {
 		startedAt = i.LastStartedAt.UnixMilli()
@@ -1481,34 +1835,19 @@ func (i *Instance) SyncAntigravitySessionID() string {
 	projectPath := i.ProjectPath
 	i.mu.RUnlock()
 
-	// A binding that reached memory but not SQLite is retried before the early
-	// return; otherwise a recovered database would never see it. Failures back
-	// off so an unavailable database does not warn on every scan.
 	if currentID != "" {
-		i.mu.RLock()
-		retryAt := i.antigravityBindingRetryAt
-		i.mu.RUnlock()
-		if bindingPending && (retryAt.IsZero() || !time.Now().Before(retryAt)) {
-			if i.persistAntigravitySessionBinding(currentID, detectedAt) {
-				i.mu.Lock()
-				if i.AntigravitySessionID == currentID {
-					i.antigravityBindingPending = false
-					i.antigravityBindingRetries = 0
-					i.antigravityBindingRetryAt = time.Time{}
-				}
-				i.mu.Unlock()
-			} else {
-				i.mu.Lock()
-				i.antigravityBindingRetries++
-				delay := antigravityScanMinInterval << min(i.antigravityBindingRetries, 4)
-				if delay > 30*time.Second {
-					delay = 30 * time.Second
-				}
-				i.antigravityBindingRetryAt = time.Now().Add(delay)
-				i.mu.Unlock()
-			}
-		}
 		return currentID
+	}
+	if bindingPending != "" {
+		if time.Now().Before(retryAt) {
+			return ""
+		}
+		return i.bindAntigravityConversation(bindingPending)
+	}
+	// A lifecycle hook from this pane names its own conversation: that is
+	// proof the disk scan cannot give. It only fills an empty binding (#3622).
+	if hookID != "" && i.canAdoptAntigravityHookConversation(hookID, sshHost == "" && !sandboxed) {
+		return i.bindAntigravityConversation(hookID)
 	}
 
 	candidate := ""
@@ -1525,9 +1864,15 @@ func (i *Instance) SyncAntigravitySessionID() string {
 		}
 	}
 	dataDir := ""
-	if candidate == "" && sshHost == "" && !sandboxed {
+	// Without a usable pre-spawn snapshot nothing proves which workspace
+	// conversation is this run's: a process that loaded the row before the
+	// spawn wrote one, a session started by an older Agent Deck, or an
+	// unreadable data dir at spawn. Such a session stays unbound and visible
+	// (#3622). A fork child has its own pre-fork proof below.
+	scanAllowed := excludeID != "" || antigravitySpawnSnapshotUsable(spawnKnown)
+	if candidate == "" && sshHost == "" && !sandboxed && scanAllowed {
 		dataDir = i.antigravityDataDir()
-		candidate = discoverAntigravityConversationFromDisk(dataDir, workDir, projectPath, "", excludeID, startedAt)
+		candidate = discoverAntigravityConversationExcluding(dataDir, workDir, projectPath, "", excludeID, startedAt, spawnKnown)
 	}
 	if candidate == "" {
 		return currentID
@@ -1584,8 +1929,7 @@ func (i *Instance) SyncAntigravitySessionID() string {
 		}
 	}
 
-	i.bindAntigravityConversation(candidate)
-	return candidate
+	return i.bindAntigravityConversation(candidate)
 }
 
 // UpdateAntigravitySession refreshes the bound Antigravity conversation ID,
@@ -1597,7 +1941,7 @@ func (i *Instance) UpdateAntigravitySession() {
 		return
 	}
 	i.mu.Lock()
-	if i.AntigravitySessionID != "" && !i.antigravityBindingPending {
+	if i.AntigravitySessionID != "" {
 		i.mu.Unlock()
 		return
 	}
@@ -1831,9 +2175,11 @@ func (i *Instance) waitForAntigravityForkChild(forkSentAt time.Time, knownBefore
 					i.antigravitySyncMu.Unlock()
 					return true
 				}
-				i.bindAntigravityConversation(candidate)
+				bound := i.bindAntigravityConversation(candidate)
 				i.antigravitySyncMu.Unlock()
-				return true
+				if bound == candidate {
+					return true
+				}
 			}
 		}
 		if time.Now().After(deadline) {

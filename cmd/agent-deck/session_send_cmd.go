@@ -544,6 +544,21 @@ func handleSessionSend(profile string, args []string) {
 		}
 	}
 
+	// Issue #3625: a queued send bound to one run of the target (an
+	// Antigravity -m kickoff) is typed only into that run. The readiness wait
+	// can outlast a stop, restart or exit; checked after it, just before the
+	// first keystroke, a replaced or gone run refuses untyped.
+	if *queueWorker {
+		if refusal := queuedRunRefusal(storage, tmuxSess); refusal != "" {
+			if acceptanceGuard != nil {
+				acceptanceGuard.Release()
+			}
+			out.ErrorWithData(fmt.Sprintf("message not submitted to '%s': %s; no keys typed", inst.Title, refusal), ErrCodeDeliveryFailed,
+				map[string]interface{}{"delivery": deliveryRunEnded, "session_id": inst.ID, "session_title": inst.Title})
+			exitCLI(1)
+		}
+	}
+
 	// Record send time before the actual send. It stamps the last-sent
 	// self-heal clock and is the NotBefore guard for turn identity below; the
 	// reply for a Claude --wait/--stream is selected by durable turn identity,
@@ -2175,6 +2190,19 @@ func readyFailure(title, id string, err error) (msg, code string, data map[strin
 		return fmt.Sprintf("message not submitted to '%s': %v", title, err), ErrCodeDeliveryFailed,
 			map[string]interface{}{
 				"delivery":      deliveryMenuOpen,
+				"session_id":    id,
+				"session_title": title,
+			}
+	}
+	if errors.Is(err, send.ErrAntigravityNotReady) || errors.Is(err, send.ErrPaneExited) {
+		// Issue #3625: an Antigravity composer that never came up (a screen
+		// no menu pattern knows, or a pane whose process exited) is a
+		// definitive non-delivery too: the wait types nothing. The send
+		// queue retries it within its budget instead of settling it as
+		// typed with an unknown outcome.
+		return fmt.Sprintf("message not submitted to '%s': %v; no keys typed", title, err), ErrCodeDeliveryFailed,
+			map[string]interface{}{
+				"delivery":      deliveryNotReady,
 				"session_id":    id,
 				"session_title": title,
 			}

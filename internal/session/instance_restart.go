@@ -132,9 +132,10 @@ func (i *Instance) clearSessionBindingForFreshStart() error {
 		i.AntigravitySessionID = ""
 		i.AntigravityDetectedAt = time.Time{}
 		i.antigravityForkParentID = ""
+		i.antigravityHookID = ""
 		i.antigravityPendingID = ""
 		i.antigravityPendingAt = time.Time{}
-		i.antigravityBindingPending = false
+		i.antigravityBindingPending = ""
 		i.antigravitySessionCleared = true
 		tmuxSess := i.tmuxSession
 		i.mu.Unlock()
@@ -142,6 +143,10 @@ func (i *Instance) clearSessionBindingForFreshStart() error {
 			_ = tmuxSess.UnsetEnvironment("ANTIGRAVITY_SESSION_ID")
 		}
 		if hadBinding {
+			// #3622: until this restart's spawn writes its snapshot, a
+			// process that loads the now-unbound row must not scan-bind
+			// the previous run's conversation.
+			i.dropAntigravityHookForRun(true)
 			i.persistAntigravitySessionBinding("", time.Time{})
 		}
 	}
@@ -1216,6 +1221,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 
 	i.retireFastDeathWatchers() // #2805
 	i.setInteractiveShellLaunchEnv()
+	i.captureAntigravitySpawnSnapshot() // #3622; no-op for other tools
 	i.armTmuxDiagnosticRedaction()
 	if err := i.tmuxSession.Start(command); err != nil {
 		mcpLog.Debug("restart_start_failed", slog.String("error", i.spawnPromptErrorText(err)))

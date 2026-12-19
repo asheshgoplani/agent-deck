@@ -193,6 +193,9 @@ func finishQueuedSend(profile string, r *sendqueue.Record, notify bool) {
 	recordSendEvent(profile, r.SessionID, detail)
 	inboxOwned := notify && r.State == sendqueue.StateFailed && notifySenderOfFailedSend(profile, r)
 	ledgerQueuedSend(r, inboxOwned)
+	if notify {
+		finishRunBoundSend(profile, r) // issue #3625
+	}
 }
 
 // notifySenderOfFailedSend writes the failure into the sender session's

@@ -259,6 +259,12 @@ func processQueueControl(profile, dir string, rec *sendqueue.Record) bool {
 	if inst == nil || !inst.Exists() {
 		return refuse("target not running")
 	}
+	if rec.RunToken != "" {
+		// Issue #3625: never into a later run than the one it was queued for.
+		if ended, how := queuedRunEnded(inst, rec.RunToken); ended {
+			return refuse(fmt.Sprintf("%s: the run it was queued for ended (%s); nothing was typed", deliveryRunEnded, how))
+		}
+	}
 	// Release skips the queue's wait and backoff, never the harness's own
 	// readiness: a target that cannot take input now is refused untyped.
 	status, _ := fetchHookDrivenStatus(profile, inst.ID)

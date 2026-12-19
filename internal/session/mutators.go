@@ -412,22 +412,26 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		postCommit = makeSessionEnvPostCommit(inst, "GEMINI_SESSION_ID", value)
 
 	case FieldAntigravitySessionID:
+		inst.antigravitySyncMu.Lock()
+		defer inst.antigravitySyncMu.Unlock()
 		inst.withReadLock(func() { oldValue = inst.AntigravitySessionID })
 		normalized, err := normalizeToolSessionID(field, value)
 		if err != nil {
 			return oldValue, nil, err
 		}
+		var detectedAt time.Time
+		if normalized != "" {
+			detectedAt = time.Now()
+		}
 		inst.withWriteLock(func() {
 			inst.AntigravitySessionID = normalized
-			if normalized == "" {
-				inst.AntigravityDetectedAt = time.Time{}
-				inst.antigravitySessionCleared = true
-			} else {
-				inst.AntigravityDetectedAt = time.Now()
-				inst.antigravitySessionCleared = false
-			}
+			inst.AntigravityDetectedAt = detectedAt
+			inst.antigravitySessionCleared = normalized == ""
 		})
-		inst.persistAntigravitySessionBinding(normalized, inst.AntigravityDetectedAt)
+		// Invalidate the snapshot before making the row unbound. An
+		// older watcher must not undo the clear on the pane's next hook.
+		inst.dropAntigravityHookForRun(normalized == "")
+		inst.persistAntigravitySessionBinding(normalized, detectedAt)
 		postCommit = makeSessionEnvPostCommit(inst, "ANTIGRAVITY_SESSION_ID", normalized)
 
 	case FieldOpenCodeSessionID:
