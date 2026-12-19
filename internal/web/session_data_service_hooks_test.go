@@ -130,3 +130,57 @@ func TestRefreshStatusesHermesSubagentHookKeepsParentBinding(t *testing.T) {
 		t.Fatalf("delegate hook via web refresh rebound the entry: got %q, want %q", inst.HermesSessionID, parentID)
 	}
 }
+
+// Directory membership and the contents of existing files change
+// independently. Both must reach the next menu even without a watcher.
+func TestWebHookListingInvalidation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := session.GetHooksDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "first.json")
+	write := func(path, status string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(`{"status":"`+status+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(path, "waiting")
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultLoadHookStatuses()["first"]; got == nil || got.Status != "waiting" {
+		t.Fatalf("first read: %+v", got)
+	}
+	write(path, "running")
+	if got := defaultLoadHookStatuses()["first"]; got == nil || got.Status != "running" {
+		t.Fatalf("in-place write: %+v", got)
+	}
+	if err := os.Rename(path, filepath.Join(dir, "second.json")); err != nil {
+		t.Fatal(err)
+	}
+	old = old.Add(time.Second)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	got := defaultLoadHookStatuses()
+	if got["first"] != nil || got["second"] == nil {
+		t.Fatalf("rename: %+v", got)
+	}
+	if err := os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(path, "waiting")
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	got = defaultLoadHookStatuses()
+	if got["first"] == nil || got["second"] != nil {
+		t.Fatalf("directory replacement: %+v", got)
+	}
+}

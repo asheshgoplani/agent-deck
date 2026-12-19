@@ -313,14 +313,18 @@ func dirUnchanged(path string, last snapshot) bool {
 		return false
 	}
 	info, err := os.Lstat(path)
-	if err != nil || changed(prev, info) || !info.ModTime().Equal(prev.ModTime()) {
+	return err == nil && sameListing(prev, info, last.readAt)
+}
+
+func sameListing(prev, info os.FileInfo, readAt time.Time) bool {
+	if changed(prev, info) || !info.ModTime().Equal(prev.ModTime()) {
 		return false
 	}
 	granularity := 100 * time.Millisecond
 	if info.ModTime().Nanosecond() == 0 {
 		granularity = 2 * time.Second // whole-second (or FAT's 2 s) timestamps
 	}
-	return info.ModTime().Add(granularity).Before(last.readAt)
+	return info.ModTime().Add(granularity).Before(readAt)
 }
 
 func changed(old, current os.FileInfo) bool {
