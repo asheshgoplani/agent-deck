@@ -184,7 +184,7 @@ func ExportContext(inst *Instance, opts ContextExportOptions) (*ContextExport, e
 // ID to equal sessionID. Pi's branch-aware JSONL format is retained as source
 // bytes; the adapter does not select a newest file or infer identity from mtime.
 func ExportPiContext(inst *Instance, sessionID string, maxBytes int) (*ContextExport, error) {
-	return exportPiContext(inst, sessionID, maxBytes, false)
+	return exportPiContext(inst, sessionID, maxBytes, false, "")
 }
 
 // canonicalClaudeExactTranscriptPath returns the one account-bound location

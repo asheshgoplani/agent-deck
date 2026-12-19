@@ -77,6 +77,9 @@ type CrossHarnessSwitchOptions struct {
 	MaxBytes int
 	NoStart  bool
 	Timeout  time.Duration
+	// Message is an optional continuation request appended unchanged after
+	// the portable handoff so the target starts on the user's next task.
+	Message string
 	// SourceSnapshot is retained for preview compatibility only. Execution
 	// ignores it and requires SourceOwnership to re-read current state.
 	SourceSnapshot *SwitchSourceSnapshot
@@ -173,6 +176,7 @@ type CrossHarnessSwitchResult struct {
 	Authentication     string
 	ContextDelivery    string
 	SemanticAcceptance string
+	Handoff            *PortableHandoffSummary
 }
 
 var (
@@ -282,7 +286,7 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 	}
 	// Re-export at execution time. A preview's in-memory prompt is not an
 	// authority to mutate later and must never be persisted in the journal.
-	plan, err := BuildFreshTargetLaunchPlanForInstance(cfg, source, opts.Target, opts.MaxBytes)
+	plan, err := BuildFreshTargetLaunchPlanForInstanceWithPrompt(cfg, source, opts.Target, opts.MaxBytes, opts.Message)
 	if err != nil {
 		return nil, fmt.Errorf("exact source export for target failed: %w", err)
 	}
@@ -332,6 +336,7 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		LossDisclosure:    append([]string(nil), plan.Fidelity.Exclusions...),
 		ConfiguredAccount: configuredCrossHarnessAccount(plan.Target), Authentication: "unverified",
 		ContextDelivery: "not-delivered", SemanticAcceptance: "pending",
+		Handoff: plan.Handoff,
 	}
 	target, err := deps.Store.LoadTarget(plan.Target.InstanceID)
 	if err != nil {
