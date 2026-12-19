@@ -1222,6 +1222,13 @@ func (s *Session) Start(command string) error {
 	// Commands containing bash-specific syntax are wrapped for fish compatibility.
 	//
 	// workDir was resolved and validated at the top of Start (#1713).
+	//
+	// A custom deck (AGENT_DECK_HOME) refuses a pane that cannot get its
+	// home: a shared server whose tmux has no new-session -e would hand it
+	// another deck's environment. nil without an override.
+	if err := deckHomeNewSessionCheck(s.SocketName); err != nil {
+		return err
+	}
 	launcher, args := s.startCommandSpec(workDir, command)
 	// This spawn may start the socket's server: a no-server proof recorded
 	// before it must not answer for the session it creates.
@@ -1232,9 +1239,10 @@ func (s *Session) Start(command string) error {
 	// is later deleted. See workdir_guard.go.
 	cmd := newSpawnCommand(launcher, args...)
 	// The socket's own binary goes first on the client's PATH, which tmux
-	// hands to the new pane (see withSocketBinaryPATH); retries below use
-	// newSessionSpawnCommand, which does the same.
-	cmd.Env = withSocketBinaryPATH(s.SocketName, cmd.Env)
+	// hands to the new pane (see withSocketBinaryPATH), and a custom deck's
+	// home stays out of a shared server (deckHomeSpawnEnv); retries below
+	// use newSessionSpawnCommand, which does the same.
+	cmd.Env = deckHomeSpawnEnv(s.SocketName, withSocketBinaryPATH(s.SocketName, cmd.Env))
 	output, err := commandCombinedOutput(cmd)
 	if err != nil {
 		if isDirectTmuxLauncher(s.SocketName, launcher) {
@@ -1280,6 +1288,11 @@ func (s *Session) Start(command string) error {
 		}
 
 		tmuxArgs := stripSystemdRunPrefix(args, BinaryFor(s.SocketName))
+		if wasServiceModeArgs(args) {
+			// The service argv escaped the AGENT_DECK_HOME token for the
+			// manager's $VAR expansion; scope and direct take it literally.
+			tmuxArgs = systemdRunLiteralTmuxArgs(tmuxArgs)
+		}
 
 		// Tier 2: if the first attempt was service-mode, try scope-mode
 		// as an intermediate step BEFORE falling all the way to direct.
@@ -2481,6 +2494,14 @@ func (s *Session) RespawnPane(command string) error {
 	// command: New command to run
 	target := s.Name + ":" // Append colon to target the active pane
 	args := []string{"respawn-pane", "-k", "-t", target}
+	// A custom deck's home goes to the new process itself (-e): respawn
+	// otherwise inherits the session environment. Nothing without
+	// AGENT_DECK_HOME; refused on a shared server whose tmux lacks -e.
+	homeEnv, homeErr := deckHomePaneEnvArgs(s.SocketName, "respawn-pane")
+	if homeErr != nil {
+		return homeErr
+	}
+	args = append(args, homeEnv...)
 	fixedArgs := len(args)
 	if command != "" {
 		wrapped, wrapErr := wrapRespawnCommand(command)

@@ -73,11 +73,17 @@ systemctl --user daemon-reload
 systemctl --user enable --now agent-deck-watchdog.service
 ```
 
+One watchdog serves one deck. For a deck with its own `AGENT_DECK_HOME`, install
+the script below that home (`$AGENT_DECK_HOME/watchdog/`), give the unit its own
+name and add `Environment=AGENT_DECK_HOME=<the home>`; the unit above stays the
+default deck's.
+
 ## Configuration (env vars)
 
 | Env var | Purpose | Default |
 |---|---|---|
-| `AGENT_DECK_ROOT` | Where hook files + logs live | `~/.agent-deck` |
+| `AGENT_DECK_ROOT` | Where hook files + logs live (wins over `AGENT_DECK_HOME`) | `~/.agent-deck` |
+| `AGENT_DECK_HOME` | A deck with its own home: without `AGENT_DECK_ROOT`, an absolute value is used as the root (hooks in `$AGENT_DECK_HOME/hooks`, the watchdog's files in `$AGENT_DECK_HOME/watchdog`). It is passed on to every `agent-deck` call, so the watchdog serves that deck. Empty or relative values are ignored, as agent-deck ignores them. | unset |
 | `AGENT_DECK_BIN`  | Path to the `agent-deck` binary | `/usr/local/bin/agent-deck` |
 | `TELEGRAM_ESCALATION_CHAT_ID` | Chat ID for watchdog's own escalation alerts. **Empty by default — set it or escalations log locally only.** | `""` |
 

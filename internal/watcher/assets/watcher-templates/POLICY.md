@@ -14,7 +14,8 @@ Defaults:
   marked `triage-dropped` in the event log.
 - Triage results are written to `${XDG_DATA_HOME:-$HOME/.local/share}/agent-deck/triage/<dedup_key>/result.json`
   on new installs (or legacy `~/.agent-deck/triage/...` when existing triage
-  state is present)
+  state is present; or `$AGENT_DECK_HOME/triage/...` for a deck run with
+  `AGENT_DECK_HOME` set)
   and applied to `clients.json` by the triage reaper.
 
 ## Deduplication

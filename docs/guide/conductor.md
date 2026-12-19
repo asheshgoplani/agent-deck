@@ -74,6 +74,8 @@ root (default `~/.local/share/agent-deck/conductor/`):
 
 Claude conductors use `CLAUDE.md`. Codex conductors use `AGENTS.md`. Shared `POLICY.md` and `LEARNINGS.md` remain agent-neutral.
 
+These instruction files name the directories your install actually uses: the conductor dir (`[conductor].dir` if set, otherwise `<data dir>/conductor`) and the inbox dir, with paths under your home shown as `~/...`. A classic `~/.agent-deck` install gets the same text as before. On an XDG install or with `[conductor].dir` set, an untouched file written by an earlier release still says `~/.agent-deck`; the next `agent-deck conductor setup` rewrites it with the right directories. A file you edited is left alone, so fix its paths by hand.
+
 **CLI commands:**
 
 ```bash

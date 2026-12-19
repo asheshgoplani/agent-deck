@@ -149,9 +149,21 @@ func EnsureStateRootPrivate(w io.Writer) {
 
 // stateRootCandidates returns the distinct state roots to keep private:
 // GetAgentDeckDir, the XDG data dir and the legacy dir. A seam for tests.
+//
+// An active AGENT_DECK_HOME is never one: under the override every resolver
+// returns it, and its mode is the user's choice (the directory may be a
+// workspace shared with their group), already judged by the home check,
+// which refuses only group/other write. Without the override the list is
+// what it always was.
 var stateRootCandidates = func() []string {
 	var roots []string
 	seen := map[string]bool{}
+	if home, ok := agentpaths.HomeOverride(); ok {
+		seen[home] = true
+		if resolved, err := filepath.EvalSymlinks(home); err == nil {
+			seen[resolved] = true
+		}
+	}
 	for _, get := range []func() (string, error){GetAgentDeckDir, agentpaths.DataDir, agentpaths.LegacyDir} {
 		root, err := get()
 		if err != nil || root == "" {

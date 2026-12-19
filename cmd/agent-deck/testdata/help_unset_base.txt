@@ -1,0 +1,228 @@
+Agent Deck v<VERSION>
+Terminal session manager for AI coding agents
+
+Usage: agent-deck [-p profile] [-g group] [--select id|title] [command]
+
+Global Options:
+  -p, --profile <name>   Use specific profile (default: 'default')
+    When -p differs from a nonempty AGENTDECK_PROFILE, inherited
+    AGENTDECK_ACCOUNT, CLAUDE_CONFIG_DIR and CLAUDE_SECURESTORAGE_CONFIG_DIR
+    are ignored. Explicit --account still overrides the selected profile.
+  -g, --group <name>     Launch TUI scoped to a specific group
+  --select <id|title>    Launch TUI with cursor on a specific session (all groups stay visible)
+
+Commands:
+  (none)           Start the TUI
+  add <path>       Add a new session
+  launch [path]    Add, start, and optionally send a message in one step
+  accounts         List configured named account slots
+  harness          Installed harnesses, login and hook state: harness list|status <name> [--json]
+  limits           Claude 5h/7d and Codex weekly usage per account [--json] ([macapp] plugins)
+  doctor           Check accounts and runtime health
+  health           Runtime health snapshots and budgets [--json] [--since 1h]
+  perf             Operation timings vs targets (record with AGENTDECK_TIMINGS=1) [--json] [--since 24h]
+  try <name>       Quick experiment (create/find dated folder + session)
+  list, ls         List all sessions
+  remove, rm       Remove a session
+  rename, mv       Rename a session
+  status           Show session status summary
+  session          Manage session lifecycle
+  switch <query>   Show a session in the Mac app (or attach here) by id, title or part of one [--json]
+  todo <op>        The owner's to-do list: add, list, done, undo, remove [--json] (docs/todos.md)
+  open <file|url>  Show a page in the Mac app Browser panel [--session <id|title>]
+  ask <kind>       Ask the owner for a secret, choice or text in a dialog (docs/ask.md)
+  browser <op>     Drive the session's Mac app Browser: open, tabs, close, click, type, read, shot
+  file bundle      Export a page folder as a size-capped tar [--session <id>]
+  file read        Print a file under [web] file_link_roots [--json]
+  file roots       List [web] file_link_roots [--json]
+  fleet            Detect and recover from a fleet-wide session death
+  mcp              Manage MCP servers
+  skill            Manage project skills
+  secret           Store API keys for sessions (env = { KEY = "secret:NAME" })
+  codex-hooks      Manage Codex notify hook integration
+  gemini-hooks     Manage Gemini hook integration
+  hermes-hooks     Manage Hermes Agent hook integration
+  cursor-hooks     Manage Cursor Agent CLI hook integration
+  tmux-hooks       Manage the window policy hook on the tmux server
+  pi-hooks         Manage pi (pi-coding-agent) hook integration
+  deepseek         Inspect the DeepSeek Harness (dsh) integration
+  kimi-hooks       Manage Kimi Code hook integration
+  group            Manage groups
+  worktree, wt     Manage git worktrees
+  usage            Show remaining provider subscription quota
+  recall           Search every Claude conversation on this machine (docs/recall.md)
+  web              Start TUI with web UI server running alongside
+  connect          Connect an assistant bot (Hermes, Claude, ChatGPT, Telegram...) with a scoped token
+  needs-me         Sessions waiting for you, all profiles + remotes [--json] (docs/voice.md)
+  voice            Voice desk: voice do "<sentence>" [--json], voice state [--json] (docs/voice-desk.md)
+  remote           Manage remote agent-deck instances
+  provider         List and test sandbox providers (remote add --provider)
+  conductor        Manage conductor meta-agent orchestration
+  triggers         What wakes each session: jobs, heartbeats, channels (docs/triggers.md)
+  orders           Standing orders: cheap checks that wake a conductor only on change (docs/orders.md)
+  agents           List adopted agents, grouped by machine
+  agent            Adopt and inspect agent definitions
+  telegram-doctor  Audit channel-owning sessions for telegram drops (#1138)
+  profile          Manage profiles
+  update           Check for and install updates
+  inbox            Read completion records: inbox [drain|peek|stats|export] [<id>|self] [--json]
+  msg              Read the comms ledger: msg read|peek|ack|export|stats [--json]
+  events           Follow, publish and count events: events follow|stats|publish [--jsonl]
+  feedback         File a bug or idea, rate this version, see your reports: feedback bug|idea|mine|fixed
+  costs            Spend per session and day: costs summary [--json]
+  discover         Untracked tmux sessions and recent Claude/Codex/... conversations to import (read-only) [--json]
+  stats            Every session at a glance: status, tokens, cost, limits, security, errors [<view>] [--json]
+  hooks            Manage Claude Code hook integration: hooks install|uninstall|status [--json]
+  whats-new        What changed since the version you last saw, your fixed reports first
+  telemetry        Opt-in anonymous usage reports: status|enable|disable|preview|show-last|reset-id (see TELEMETRY.md)
+  debug-dump       Dump debug ring buffer to file for sharing
+  migrate-paths    Copy legacy ~/.agent-deck files into XDG paths and pin the XDG data root
+  uninstall        Uninstall Agent Deck
+  version          Show version
+  help             Show this help
+  completion       Print a shell completion script (bash, zsh, fish)
+
+Session Commands:
+  session send <id> <msg>   Send a message to a session (--wait, --no-wait, --json, --queue)
+  session start <id>        Start a session's tmux process
+  session stop <id>         Stop session process
+  session restart <id>      Restart session (reload MCPs)
+  session fork <id>         Fork Claude or Pi session with context
+  session attach <id>       Attach to session interactively
+  session show [id]         Show session details
+  session viewers [id]      Who is viewing a session (attached terminals)
+  session context [id]      Show what is loaded into every turn, and what you can remove
+
+Fleet Recovery Commands:
+  fleet status              Report sessions whose panes are gone (read-only)
+  fleet recover             Plan a sequential recovery sweep (add --yes to run it)
+
+MCP Commands:
+  mcp list                  List available MCPs from config.toml
+  mcp attached [id]         Show MCPs attached to a session
+  mcp attach <id> <mcp>     Attach MCP to session
+  mcp detach <id> <mcp>     Detach MCP from session
+
+Skill Commands:
+  skill list                List discoverable skills
+  skill attached [id]       Show skills attached to a session
+  skill attach <id> <name>  Attach skill to session project
+  skill detach <id> <name>  Detach skill from session project
+  skill source list         List global skill sources
+
+Codex Hook Commands:
+  codex-hooks install       Install or upgrade Codex notify hook
+  codex-hooks uninstall     Remove Codex notify hook
+  codex-hooks status        Show Codex hook install status
+  gemini-hooks install      Install Gemini hooks
+  gemini-hooks uninstall    Remove Gemini hooks
+  gemini-hooks status       Show Gemini hooks install status
+  hermes-hooks install      Install Hermes Agent hooks
+  hermes-hooks uninstall    Remove Hermes Agent hooks
+  hermes-hooks status       Show Hermes hooks install status
+  cursor-hooks install      Install Cursor hooks
+  cursor-hooks uninstall    Remove Cursor hooks
+  cursor-hooks status       Show Cursor hooks install status
+  tmux-hooks install        Install or refresh the tmux window policy hook
+  tmux-hooks uninstall      Remove the tmux window policy hook (only if agent-deck's)
+  tmux-hooks status         Show whether the tmux hook slot is agent-deck's
+  pi-hooks install          Install or upgrade the pi extension
+  pi-hooks uninstall        Remove the pi extension
+  pi-hooks status           Show pi extension, pi version and wake socket status
+  deepseek status           Show resolved dsh binary, DSH_HOME, profile
+  deepseek profiles         List profiles under $DSH_HOME/profiles
+  deepseek sessions [path]  List dsh sessions recorded for a workspace
+  kimi-hooks install        Install Kimi Code hooks
+  kimi-hooks uninstall      Remove Kimi Code hooks
+  kimi-hooks status         Show Kimi Code hooks install status
+
+Group Commands:
+  group list                List all groups
+  group create <name>       Create a new group
+  group delete <name>       Delete a group
+  group move <id> <group>   Move session to group
+
+Conductor Commands:
+  conductor setup           Set up conductor (Telegram bridge + sessions)
+  conductor teardown        Stop conductor and remove bridge daemon
+  conductor status          Show conductor health across profiles
+  conductor list            List configured conductors
+
+Remote Commands:
+  remote add <name> <user@host>             Register a remote agent-deck instance
+    --agent-deck-path <path>                Path to agent-deck binary on remote (default: agent-deck)
+    --profile <name>                        Remote profile to use (default: default)
+  remote add --provider <name> [--name x]   Create a provider sandbox and register it
+  remote remove, rm <name>                  Remove a remote
+  remote destroy <name> [--yes] [--force]   Stop a sandbox remote's sessions and destroy it
+  remote list, ls [--json]                  List configured remotes
+  remote sessions [name] [--json]           Show sessions on remote(s)
+  remote attach <name> <session>            Attach to a remote session
+  remote rename <name> <session> <title>    Rename a remote session
+  remote update [name]                      Install/upgrade agent-deck on remote(s)
+  provider list [--json]                    List sandbox providers and whether they answer
+  provider test <name> [--create]           Check a provider (create round trip with --create)
+  launch --provider <name> [--name x] <path> [flags]  Create a sandbox remote and launch there
+
+Worktree Commands:
+  worktree list             List worktrees with session associations
+  worktree info <session>   Show worktree info for a session
+  worktree cleanup          Find and remove orphaned worktrees/sessions
+
+Config Commands:
+  config show --effective [path] [--json]   Show merged [worktree] settings and their source
+                                             (built-in default / global / dir-local file)
+
+Profile Commands:
+  profile list              List all profiles
+  profile create <name>     Create a new profile
+  profile delete <name>     Delete a profile (--yes skips the prompt)
+  profile default [name]    Show or set default profile
+
+Examples:
+  agent-deck                            # Start TUI with default profile
+  agent-deck -p work                    # Start TUI with 'work' profile
+  agent-deck add .                      # Add current directory
+  agent-deck add -t "My App" -g dev .   # With title and group
+  agent-deck session start my-project   # Start a session
+  agent-deck session show               # Show current session (in tmux)
+  agent-deck session context my-project # What is loaded into every turn, ranked by cost
+  agent-deck mcp list --json            # List MCPs as JSON
+  agent-deck mcp attach my-app exa      # Attach MCP to session
+  agent-deck skill attach my-app react  # Attach skill to project
+  agent-deck group move my-app work     # Move session to group
+  agent-deck web                        # TUI + web server on 127.0.0.1:8420
+  agent-deck web --listen 127.0.0.1:9000  # TUI + web on a custom loopback port
+  agent-deck web --read-only            # TUI + web in read-only mode
+  agent-deck web --token-file FILE      # auth token (REQUIRED to bind a non-loopback address)
+  agent-deck web --help                 # Show web command flags
+
+Shell Completion:
+  agent-deck completion bash             # Print bash completion script
+  agent-deck completion zsh              # Print zsh completion script
+  agent-deck completion fish             # Print fish completion script
+
+Environment Variables:
+  AGENTDECK_PROFILE    Default profile to use
+  AGENTDECK_COLOR      Color mode: truecolor, 256, 16, none
+
+Configuration:
+  Config file: <HOME>/.config/agent-deck/config.toml
+  Since v1.9.49 config lives under the XDG base dirs, not ~/.agent-deck.
+  Run 'agent-deck migrate-paths' to copy legacy ~/.agent-deck files across.
+
+Keyboard shortcuts (in TUI):
+  n          New session
+  g          New group
+  Enter      Attach to session (with [ui].embedded_terminal = true: focus the embedded terminal pane)
+  m          MCP Manager
+  s          Skills Manager
+  C          Inspect context (what is loaded into every turn)
+  M          Move session to group
+  r          Rename session/group
+  R          Restart session
+  d          Delete session/group
+  S          Settings
+  /          Search
+  Ctrl+Q     Detach from session
+  q          Quit

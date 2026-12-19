@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/events"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -161,7 +162,15 @@ func watchBinaryVersion(ctx context.Context, cancel context.CancelFunc) {
 // <path>, remove .old), os.Executable on Linux reports the running inode as
 // "<path>.old (deleted)", which cannot be run, so probing it would read
 // "unknown" forever and the daemon would never recycle.
+//
+// Under AGENT_DECK_HOME it does not watch: the supervisor that restarts the
+// daemon is the default deck's notifier unit, so an exit here would only
+// stop this foreground daemon (agentpaths.DefaultDeckOnly).
 func watchBinaryVersionAt(ctx context.Context, cancel context.CancelFunc, executable func() (string, error), interval time.Duration) {
+	if err := agentpaths.DefaultDeckOnly("the notify daemon recycle"); err != nil {
+		logging.ForComponent(logging.CompNotif).Debug("notify_daemon_version_watch_skipped_custom_home", slog.String("reason", err.Error()))
+		return
+	}
 	exe, err := executable()
 	if err != nil || exe == "" {
 		return

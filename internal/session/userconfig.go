@@ -2,8 +2,10 @@ package session
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"github.com/asheshgoplani/agent-deck/internal/filelinks"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -4351,7 +4353,9 @@ type TmuxSettings struct {
 	// migration procedure.
 	//
 	// Precedence at Instance creation: CLI flag `--tmux-socket <name>`
-	// wins, else this config value, else empty.
+	// wins, else this config value, else empty. Under an active
+	// AGENT_DECK_HOME "empty" becomes the home's dedicated socket,
+	// agent-deck-home-<16 hex digest of the home> (see GetSocketName).
 	SocketName string `toml:"socket_name,omitempty"`
 
 	// Binaries maps a tmux -L socket name to the tmux binary agent-deck runs
@@ -4399,12 +4403,23 @@ func (t TmuxSettings) GetInjectStatusLine() bool {
 	return *t.InjectStatusLine
 }
 
-// GetSocketName returns the trimmed `[tmux].socket_name` value, or "" when
-// unset, whitespace-only, or absent. Centralising the trim here means
-// every caller — tmux.SetDefaultSocketName at startup, CLI flag merging,
-// Instance creation — sees the same sanitised value.
+// GetSocketName returns the trimmed `[tmux].socket_name` value. When it is
+// unset, whitespace-only, or absent it returns "" (the default tmux
+// server), except under an active AGENT_DECK_HOME: then it returns that
+// home's own socket, agentpaths.HomeSocketName ("agent-deck-home-<digest>"),
+// so a custom deck and the default deck never share a tmux server and its
+// global environment. An explicit socket_name always wins. Centralising this
+// here means every caller — tmux.SetDefaultSocketName at startup, CLI flag
+// merging (--tmux-socket still beats it), Instance creation, and the
+// [tmux.binaries] lookup keyed on the result — sees the same value.
 func (t TmuxSettings) GetSocketName() string {
-	return strings.TrimSpace(t.SocketName)
+	if name := strings.TrimSpace(t.SocketName); name != "" {
+		return name
+	}
+	if name, ok := agentpaths.HomeSocketName(); ok {
+		return name
+	}
+	return ""
 }
 
 // GetMouse returns whether tmux mouse mode should be enabled, defaulting to
@@ -5016,6 +5031,14 @@ func LoadUserConfig() (*UserConfig, error) {
 	// the way out, after any reload below has replaced the cache.
 	defer userConfigValidatedAt.Store(int64(userConfigClock()))
 	configPath, pathErr := GetUserConfigPath()
+	// With an active AGENT_DECK_HOME, a home that fails its safety check is
+	// an error, never defaults: the deck must not run on a config it could
+	// not trust or find. Nothing is cached, so a fixed home loads next call.
+	_, homeActive := agentpaths.HomeOverride()
+	if homeActive && pathErr != nil {
+		fresh := cloneDefaultUserConfig()
+		return &fresh, fmt.Errorf("loading config: %w", pathErr)
+	}
 
 	// Stat the file once up front so both the fast-path and the slow-path
 	// agree on the same mtime. A missing file is not an error — we fall
@@ -5058,22 +5081,47 @@ func LoadUserConfig() (*UserConfig, error) {
 		return userConfigCache, nil
 	}
 
-	info, statErr := os.Stat(configPath)
-	if os.IsNotExist(statErr) {
-		fresh := cloneDefaultUserConfig()
-		userConfigCache = &fresh
-		userConfigCacheMtime = time.Time{}
-		SetGroupSortMode(fresh.GetGroupSort())
-		userConfigCacheErr = nil
-		return userConfigCache, nil
+	var (
+		config UserConfig
+		md     toml.MetaData
+		err    error
+	)
+	if homeActive {
+		// Read through the checked home (agentpaths.OpenHomeFile): the
+		// directory must still be the one that passed, and the opened file
+		// must be a regular file only this user can write. A refusal is
+		// returned, not cached.
+		f, openErr := agentpaths.OpenHomeFile(filepath.Base(configPath))
+		if errors.Is(openErr, fs.ErrNotExist) {
+			fresh := cloneDefaultUserConfig()
+			userConfigCache = &fresh
+			userConfigCacheMtime = time.Time{}
+			SetGroupSortMode(fresh.GetGroupSort())
+			userConfigCacheErr = nil
+			return userConfigCache, nil
+		}
+		if openErr != nil {
+			fresh := cloneDefaultUserConfig()
+			return &fresh, fmt.Errorf("loading config: %w", openErr)
+		}
+		md, err = toml.NewDecoder(f).Decode(&config)
+		_ = f.Close()
+	} else {
+		info, statErr := os.Stat(configPath)
+		if os.IsNotExist(statErr) {
+			fresh := cloneDefaultUserConfig()
+			userConfigCache = &fresh
+			userConfigCacheMtime = time.Time{}
+			SetGroupSortMode(fresh.GetGroupSort())
+			userConfigCacheErr = nil
+			return userConfigCache, nil
+		}
+		if statErr == nil {
+			// LOC-8: warn (never refuse) when someone else could have written it.
+			warnUserConfigPerms(configPath, info)
+		}
+		md, err = toml.DecodeFile(configPath, &config)
 	}
-	if statErr == nil {
-		// LOC-8: warn (never refuse) when someone else could have written it.
-		warnUserConfigPerms(configPath, info)
-	}
-
-	var config UserConfig
-	md, err := toml.DecodeFile(configPath, &config)
 	if err != nil {
 		// Cache default to prevent hot-looping on a broken file, and cache
 		// the error too so every call (not just the first after the mtime

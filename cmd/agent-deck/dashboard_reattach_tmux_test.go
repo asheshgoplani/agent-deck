@@ -39,7 +39,7 @@ func TestDashboardHostLifecycle_RealTmux(t *testing.T) {
 	if dashboardHostExists(tmuxBin, name) {
 		t.Fatal("host exists before it was created")
 	}
-	if err := createDashboardHost(tmuxBin, name, "/bin/sh", []string{"-c", "sleep 60"}); err != nil {
+	if err := createDashboardHost(tmuxBin, name, "lifecycle", "/bin/sh", []string{"-c", "sleep 60"}); err != nil {
 		t.Fatalf("createDashboardHost: %v", err)
 	}
 	if !dashboardHostExists(tmuxBin, name) {
@@ -50,7 +50,7 @@ func TestDashboardHostLifecycle_RealTmux(t *testing.T) {
 	}
 	// A second terminal racing the first: its create fails as a duplicate,
 	// the dashboard is still there to attach to, and only one exists.
-	if err := createDashboardHost(tmuxBin, name, "/bin/sh", []string{"-c", "sleep 60"}); err == nil {
+	if err := createDashboardHost(tmuxBin, name, "lifecycle", "/bin/sh", []string{"-c", "sleep 60"}); err == nil {
 		t.Fatal("second create succeeded; want a duplicate-session failure")
 	}
 	if !dashboardHostExists(tmuxBin, name) {

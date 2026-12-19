@@ -292,6 +292,52 @@ Precedence at session creation: `--tmux-socket` flag > `[tmux].socket_name` > em
 
 **`TMUX_TMPDIR` is honored.** Socket path resolution follows tmux's standard rules: if you set `TMUX_TMPDIR=/custom/dir`, agent-deck's socket lives at `/custom/dir/tmux-<uid>/agent-deck`. No extra config needed.
 
+## Running a separate deck with AGENT_DECK_HOME
+
+Set `AGENT_DECK_HOME` to an absolute path to run a second deck that shares nothing with your usual one:
+
+```bash
+AGENT_DECK_HOME=$HOME/decks/work agent-deck
+```
+
+That one directory holds all of the deck's config, data and cache in a flat layout: `config.toml`, `profiles/<profile>/state.db`, `hooks/`, logs and caches side by side. The XDG dirs and `~/.agent-deck` are not read, and `migrate-paths` has nothing to do. Profiles (`-p`, `AGENTDECK_PROFILE`) work as usual inside it. An empty or relative value is ignored: agent-deck then behaves exactly as if the variable were unset.
+
+**Home checks.** Every command, including `--help` and `uninstall`, creates a missing home with mode `0700` (and any missing parents), after its existing parents pass the checks below. When the path goes through a symlink, the folder the home would be created in (where the link really points) is checked first too, so a home that would be refused is never created. agent-deck never changes the mode of an existing home: a `0750` home stays `0750`. Before using the home, agent-deck checks that:
+
+- it is a directory owned by you, and neither group nor others can write to it;
+- every existing parent directory is owned by you or root, and none can be written by group or others unless it is owned by root and sticky (like `/tmp`);
+- an existing `config.toml` in it is a regular file owned by you that neither group nor others can write;
+- the path holds no control character (newline, tab, escape and so on).
+
+Group write is always refused, whatever the group. agent-deck does not look up who is in your group: a group's members can come from `/etc/group`, from other `nsswitch.conf` sources (`systemd`, `sss`, `ldap` and so on), from systemd userdb records, from PAM, or from a group password, and no file agent-deck can read proves that nobody else is in it. So a home made with `mkdir` under umask `002` (`0775`), or a `config.toml` saved as `0664`, is refused. A sticky parent you own (`chmod 1777`) is refused too; the sticky bit is trusted only on root-owned directories such as `/tmp`.
+
+The fix is one command, and the error prints it with the exact paths: `chmod g-w <path>` (or `chmod go-w <path>` when others can write too). When several parents are writable, the error names them all in that one command. Homes agent-deck creates itself are `0700` (and `config.toml` is written `0600`), so on Linux this only affects folders you made yourself: the home, or a parent on the way to it. On macOS an ACL inherited from a parent can still let another account write a folder agent-deck creates `0700` (see below).
+
+ACLs count as write access too:
+
+- **POSIX ACLs** (`setfacl`): an entry that lets another user or group write shows in the mode's group bits (they hold the ACL mask), so it is refused as group write. `chmod g-w` clears the mask, which also takes write away from every such entry. A default ACL on a parent (`setfacl -d`) is inherited by a folder you make with `mkdir`, so that folder is refused; a home agent-deck creates is still `0700` with an empty mask, so nobody else can write it.
+- **NFSv4 ACLs** do not show in the mode bits. On Linux, agent-deck reads them (`system.nfs4_acl` on an NFS mount, `system.nfs4_acl_xdr` on OpenZFS) and refuses an object whose ACL lets anyone but its owner write it, or whose ACL it cannot read. Remove the entry with `nfs4_setfacl -x`.
+- **macOS ACLs** (`chmod +a`, Finder's "Sharing & Permissions", File Sharing) do not show in the mode bits, and an inheritable entry on a parent is copied onto a folder or file created under it, whatever its mode. agent-deck reads them on the home, its `config.toml` and every parent, and refuses an object whose ACL has an allow entry that grants any write right (write, append, add_file, add_subdirectory, delete_child, delete, writeattr, writeextattr, writesecurity, chown), inherited or not, or whose ACL it cannot read. An entry naming you is refused too: agent-deck cannot tell it from another account's without cgo, and it adds nothing your mode does not already give you. Deny entries, such as the `everyone deny delete` macOS puts on your home folder, are fine. The error prints the fix, `chmod -N <path>`, which removes every ACL entry of that path (`ls -led <path>` lists them first).
+- **BSD ACLs** (NFSv4 ACLs on FreeBSD ZFS or UFS) are not read: the BSDs are not release targets and agent-deck has no test machine for them. On a BSD, check a shared parent yourself with `getfacl` before pointing `AGENT_DECK_HOME` under it.
+
+Symlinks are followed one hop at a time, and the directory holding each link is checked like any other parent. So is every folder a link's target walks through and leaves again with `..` (`../shared/sub/../../real/deck` walks through `shared`).
+
+If any check fails, agent-deck exits with an error that names the problem. It never falls back to the default directories or to a temp directory. On non-Unix platforms such as Windows, the override is rejected.
+
+**Its own tmux server.** A custom deck runs its sessions on its own tmux socket by default, `agent-deck-home-<digest>`, where `<digest>` is 16 hex digits derived from the home path. Your default deck and a custom deck therefore never share a tmux server. Set `[tmux] socket_name` in `$AGENT_DECK_HOME/config.toml` to choose the name yourself. A `[tmux.binaries]` entry for the dedicated socket uses that name as its key. Sessions the deck created before it had its own socket keep the socket they were made on; move one with `agent-deck session set <id> tmux-socket <name>` while it is stopped. If you point a custom deck at a socket it shares with another deck, its tmux must pass the home per pane (`-e`: tmux 3.2 for new sessions, 3.0 for respawn and new windows); with an older tmux agent-deck refuses the launch instead of letting the pane inherit the other deck's home.
+
+**Sessions and hooks.** Every pane the deck creates gets `AGENT_DECK_HOME` when the session is created, respawned or given a new window, so agents and their hooks use the same home. A tool's `env` setting or restart env cannot override it. Files sourced into the pane cannot change it either: `[shell] env_files`, `[shell] init_script`, a tool `env_file` and a conductor env file are sourced first, then agent-deck exports `AGENT_DECK_HOME` again as the active home. A process in the pane runs as you, so if it changes its own environment that is within your trust boundary and out of scope. An `--ssh` session's command runs on the remote host, so it does not get this machine's `AGENT_DECK_HOME`: agent-deck on the remote uses that host's own home (its default deck, or an `AGENT_DECK_HOME` set there). Docker sandbox containers do not receive the variable.
+
+**Per-home state.** Caches (voice, capture frames) live in the home. The hosted dashboard of a custom deck runs on its own tmux socket (`agent-deck-ui-agent-deck-home-<digest>`), and agent-deck checks that a running dashboard belongs to this home and profile before it reattaches.
+
+**Default deck only.** Host-wide services have one unit or label per user and belong to the default deck: the conductor bridge, heartbeat and notifier units, the orders daemon, the notify daemon, the update timer and service healing. From a custom home, the commands that install, change or remove them (`conductor setup`, `conductor teardown`, `conductor migrate-dir`, `orders install`, `orders uninstall`, `update --install-timer`, `update --uninstall-timer`) stop with an error. The automatic steps (`update --ensure-timer`, service healing, the notify daemon restarting itself after an upgrade) are skipped. Run them from a shell without `AGENT_DECK_HOME`. `conductor status` and `list` do not report the heartbeat daemon as stale there, since the fix (`conductor setup`) is refused.
+
+On macOS, `agent-deck update` from a custom home still re-registers the `com.agentdeck.*` launch agents that run the binary it just replaced, because launchd refuses them until they are re-registered. This writes no plist and uses nothing from the custom home: it boots out and bootstraps the plists already in `~/Library/LaunchAgents`. If an agent cannot be re-registered right away, it is recorded in the default deck's cache (`launchd-rebootstrap-pending.json` under `~/.cache/agent-deck` or `$XDG_CACHE_HOME/agent-deck`), never in the custom home. The next update from any deck retries it, and `update --check` lists it.
+
+**Uninstall.** With the variable set, `agent-deck uninstall` removes nothing inside the home or the home itself, with or without `-y` or `--keep-data`. A folder of yours can share a name with one of agent-deck's (`skills/`, `agents/`, `logs/`), so uninstall does not guess. It lists the agent-deck entries it recognizes in the home, with their full paths, for you to remove by hand, and says the home and its other files were not touched. It still removes the binary, the Homebrew package and the tmux config block as usual. It does not touch the default deck either: it lists the default deck's config, data and cache directories that exist, and says to run `agent-deck uninstall` without `AGENT_DECK_HOME` to remove them.
+
+**Diagnostics.** While the variable is set to an absolute path, `agent-deck --help` lists it and shows a `Home:` line, and `agent-deck doctor` prints a `Home:` line (`agent_deck_home` in `--json`). Without it, or with a relative value, their output is unchanged. While it is set, paths printed from it are shown quoted if they hold a non-printable character.
+
 ## Feedback
 
 Found a bug or have an idea? Send feedback without leaving your terminal. Press `Ctrl+E` in the TUI to open the FeedbackDialog, or run `agent-deck feedback` from the shell to submit a rating and a short note.

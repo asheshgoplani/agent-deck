@@ -7,8 +7,36 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 )
+
+// managedEnvLayerExports is buildEnvMapExports for a managed launch env
+// layer (group/conductor claude env, [tools.X].env, conductor meta.json env,
+// `session restart --env`) with AGENT_DECK_HOME reserved: under an active
+// override the pane already got this deck's home from tmux (-e), and these
+// layers run after that, so a key that set it (or a secret ref that would
+// unset it) would point the pane's hooks at another deck. The key is
+// dropped and the drop debug-logged. Without an override the map is used as
+// is. A process in the pane can still change its own environment (same
+// user, same trust boundary); that is out of scope here.
+func managedEnvLayerExports(source string, env map[string]string, res *secretResolver) envExports {
+	if _, reserved := env[agentpaths.HomeEnv]; reserved {
+		if _, ok := agentpaths.HomeOverride(); ok {
+			kept := make(map[string]string, len(env)-1)
+			for k, v := range env {
+				if k != agentpaths.HomeEnv {
+					kept[k] = v
+				}
+			}
+			sessionLog.Debug("deck_home_env_reserved",
+				slog.String("layer", source),
+				slog.String("key", agentpaths.HomeEnv))
+			env = kept
+		}
+	}
+	return buildEnvMapExports(source, env, res)
+}
 
 // buildEnvSourceCommand builds shell commands to source .env files before the main command.
 // Returns empty string if no env files or theme vars are configured.
@@ -24,6 +52,7 @@ import (
 //  8. One-shot restart overrides (`session restart --env`)
 //  9. Strip TELEGRAM_STATE_DIR (v1.7.40, S8)
 //  10. AGENTDECK_IDENTITY_FILE export (identity injection)
+//  11. AGENT_DECK_HOME re-export, only under an active override
 //
 // Note: This does NOT handle [shell].launch_shell wrapping — that happens at the
 // prepareCommand layer (instance.go) after env sourcing, so the shell startup
@@ -70,7 +99,7 @@ func (i *Instance) buildEnvSourceCommand() string {
 		}
 	}
 	if config == nil {
-		if restartEnv := buildEnvMapExports("restart env", i.restartEnv, secrets); !restartEnv.empty() {
+		if restartEnv := managedEnvLayerExports("restart env", i.restartEnv, secrets); !restartEnv.empty() {
 			addEnvLayer(launchEnvKindRestart, restartEnv)
 		} else {
 			pruneLaunchEnvKind(i.ID, launchEnvKindRestart)
@@ -81,6 +110,9 @@ func (i *Instance) buildEnvSourceCommand() string {
 		}
 		if identityExport := i.identityEnvExport(); identityExport != "" {
 			sources = append(sources, identityExport)
+		}
+		if homeExport := i.deckHomeReexport(); homeExport != "" {
+			sources = append(sources, homeExport)
 		}
 		sources = append(secretLoads, sources...)
 		if len(sources) == 0 {
@@ -189,7 +221,7 @@ func (i *Instance) buildEnvSourceCommand() string {
 
 	// 8. Explicit restart overrides are applied after every configured source,
 	//    so the command-line value wins for this replacement process.
-	if restartEnv := buildEnvMapExports("restart env", i.restartEnv, secrets); !restartEnv.empty() {
+	if restartEnv := managedEnvLayerExports("restart env", i.restartEnv, secrets); !restartEnv.empty() {
 		addEnvLayer(launchEnvKindRestart, restartEnv)
 	} else {
 		pruneLaunchEnvKind(i.ID, launchEnvKindRestart)
@@ -216,6 +248,16 @@ func (i *Instance) buildEnvSourceCommand() string {
 		sources = append(sources, identityExport)
 	}
 
+	// 11. Under an active AGENT_DECK_HOME, this deck's home again, after
+	//     every sourced file and inline command. managedEnvLayerExports
+	//     reserves the key in the map layers, but [shell].env_files,
+	//     init_script, a tool env_file and a conductor env file are sourced
+	//     as shell and could export it, pointing the pane's hooks at another
+	//     deck. Without an override nothing is added.
+	if homeExport := i.deckHomeReexport(); homeExport != "" {
+		sources = append(sources, homeExport)
+	}
+
 	sources = append(secretLoads, sources...)
 	if len(sources) == 0 {
 		return ""
@@ -223,6 +265,24 @@ func (i *Instance) buildEnvSourceCommand() string {
 
 	// Join all sources with && and add trailing && for the main command
 	return strings.Join(sources, " && ") + " && "
+}
+
+// deckHomeReexport is the step 11 export of the active AGENT_DECK_HOME, or
+// "" without an override. A sandboxed session gets none: its prefix runs in
+// the container, where the host home is kept out on purpose (see
+// sandboxStaticEnv). An --ssh session gets none either: its prefix runs in
+// the remote shell (wrapForSSH), where this host's path means nothing, so an
+// agent-deck run there uses the remote host's own home (its default deck, or
+// an AGENT_DECK_HOME set on that host).
+func (i *Instance) deckHomeReexport() string {
+	if i.IsSandboxed() || i.IsSSH() {
+		return ""
+	}
+	home, ok := agentpaths.HomeOverride()
+	if !ok {
+		return ""
+	}
+	return "export " + agentpaths.HomeEnv + "=" + shellQuote(home)
 }
 
 // themeEnvExport returns a shell export command for COLORFGBG based on the
@@ -566,11 +626,11 @@ func (i *Instance) toolInlineEnvExports(res *secretResolver) envExports {
 	if def == nil || len(def.Env) == 0 {
 		return envExports{}
 	}
-	return buildEnvMapExports("tools."+i.Tool+".env", def.Env, res)
+	return managedEnvLayerExports("tools."+i.Tool+".env", def.Env, res)
 }
 
 func (i *Instance) buildRestartEnvPrefix() string {
-	exports := buildEnvMapExports("restart env", i.restartEnv, nil)
+	exports := managedEnvLayerExports("restart env", i.restartEnv, nil)
 	if exports.empty() {
 		return ""
 	}
@@ -599,7 +659,7 @@ func (i *Instance) claudeInlineEnvExports(config *UserConfig, res *secretResolve
 			}
 		}
 	}
-	return buildEnvMapExports("groups/conductors claude env", merged, res)
+	return managedEnvLayerExports("groups/conductors claude env", merged, res)
 }
 
 // getToolEnvFile returns the env_file setting for the current tool.
@@ -714,7 +774,7 @@ func (i *Instance) conductorEnvExports(ignoreMissing bool, res *secretResolver) 
 		}
 	}
 
-	out := buildEnvMapExports("conductor "+name+" meta.json env", meta.Env, res)
+	out := managedEnvLayerExports("conductor "+name+" meta.json env", meta.Env, res)
 	if fileSource != "" {
 		out.all = joinShell(fileSource, out.all)
 		out.plain = joinShell(fileSource, out.plain)

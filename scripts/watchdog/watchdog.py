@@ -35,7 +35,25 @@ import urllib.request
 from collections import deque
 from pathlib import Path
 
-AGENT_DECK_ROOT = Path(os.environ.get("AGENT_DECK_ROOT", str(Path.home() / ".agent-deck")))
+def resolve_agent_deck_root(environ, home):
+    """The directory the watchdog keeps its files in and watches hooks under.
+
+    AGENT_DECK_ROOT, when set, wins. Otherwise an absolute AGENT_DECK_HOME is
+    the deck's one directory: agent-deck keeps hook status in
+    $AGENT_DECK_HOME/hooks, and the watchdog keeps its own files in
+    $AGENT_DECK_HOME/watchdog. agent-deck ignores an empty or relative
+    AGENT_DECK_HOME, and so does this. Otherwise ~/.agent-deck (the legacy
+    layout; on an XDG-only install point AGENT_DECK_ROOT at the data dir).
+    """
+    if "AGENT_DECK_ROOT" in environ:
+        return Path(environ["AGENT_DECK_ROOT"])
+    deck_home = environ.get("AGENT_DECK_HOME", "").strip()
+    if deck_home and os.path.isabs(deck_home):
+        return Path(os.path.normpath(deck_home))
+    return home / ".agent-deck"
+
+
+AGENT_DECK_ROOT = resolve_agent_deck_root(os.environ, Path.home())
 HOOKS_DIR = AGENT_DECK_ROOT / "hooks"
 WATCHDOG_DIR = AGENT_DECK_ROOT / "watchdog"
 AUTORESTART_DIR = WATCHDOG_DIR / "autorestart"

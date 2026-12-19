@@ -28,6 +28,7 @@ import (
 	"github.com/muesli/termenv"
 	"golang.org/x/term"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/childenv"
 	"github.com/asheshgoplani/agent-deck/internal/core"
 	"github.com/asheshgoplani/agent-deck/internal/costs"
@@ -499,6 +500,11 @@ func main() {
 	// #3412: no child may inherit macOS MallocStackLogging*; most children
 	// (tmux polls, the tmux server) inherit this process's env as is.
 	childenv.ScrubMallocStackLoggingEnv()
+	// An active AGENT_DECK_HOME that fails its safety check stops every
+	// command here, before the first config load. A no-op without one.
+	if code := checkHomeAtStartup(os.Stderr); code != 0 {
+		exitCLI(code)
+	}
 	// Must run before the first config load (initUpdateSettings below).
 	configurePermissionWarnings(os.Args[1:])
 
@@ -5512,16 +5518,27 @@ func printHelp() {
 	fmt.Println()
 	fmt.Println("Environment Variables:")
 	fmt.Println("  AGENTDECK_PROFILE    Default profile to use")
+	// AGENT_DECK_HOME is documented here only while it is active, so the
+	// default --help stays byte for byte what it was before the variable.
+	home, homeSet := agentpaths.HomeOverride()
+	if homeSet {
+		fmt.Println("  AGENT_DECK_HOME      One directory for all config, data and cache (separate deck)")
+	}
 	fmt.Println("  AGENTDECK_COLOR      Color mode: truecolor, 256, 16, none")
 	fmt.Println()
 	fmt.Println("Configuration:")
+	if homeSet {
+		fmt.Printf("  Home: %s (%s: config, data and cache all live here)\n", agentpaths.DisplayPath(home), agentpaths.HomeEnv)
+	}
 	if configPath, err := session.GetUserConfigPath(); err == nil {
-		fmt.Printf("  Config file: %s\n", configPath)
+		fmt.Printf("  Config file: %s\n", homeDisplay(configPath))
 	} else {
 		fmt.Println("  Config file: $XDG_CONFIG_HOME/agent-deck/config.toml (default ~/.config/agent-deck/config.toml)")
 	}
-	fmt.Println("  Since v1.9.49 config lives under the XDG base dirs, not ~/.agent-deck.")
-	fmt.Println("  Run 'agent-deck migrate-paths' to copy legacy ~/.agent-deck files across.")
+	if !homeSet {
+		fmt.Println("  Since v1.9.49 config lives under the XDG base dirs, not ~/.agent-deck.")
+		fmt.Println("  Run 'agent-deck migrate-paths' to copy legacy ~/.agent-deck files across.")
+	}
 	fmt.Println()
 	fmt.Println("Keyboard shortcuts (in TUI):")
 	fmt.Println("  n          New session")
@@ -5743,6 +5760,10 @@ func handleUninstall(args []string) {
 				continue
 			}
 			seenChecked[cleanPath] = struct{}{}
+			if c.itemType == uninstallHomeItemType {
+				fmt.Printf("  - %s (%s; listed, never removed)\n", agentpaths.DisplayPath(cleanPath), agentpaths.HomeEnv)
+				continue
+			}
 			fmt.Printf("  - %s (%s)\n", cleanPath, strings.ToLower(c.label))
 		}
 		fmt.Printf("  - %s (for agent-deck config)\n", tmuxConf)
@@ -5793,6 +5814,8 @@ func handleUninstall(args []string) {
 			}
 		}
 	}
+	printUninstallHomeKept("  ")
+	printUninstallDefaultDeckKept("  ")
 
 	fmt.Println()
 
@@ -5939,8 +5962,10 @@ func handleUninstall(args []string) {
 		}
 	}
 
-	// 4. XDG and legacy data locations
-	if !*keepData {
+	// 4. XDG and legacy data locations. AGENT_DECK_HOME has none: nothing
+	// in it is removed (printUninstallHomeKept lists it below).
+	_, homeSet := agentpaths.HomeOverride()
+	if !*keepData && !homeSet {
 		// Data-safety (Blocker 1, 2026-06-04 incident): back up EVERY data
 		// location that will be deleted (XDG config + data + cache + legacy),
 		// not just legacy ~/.agent-deck. Refuse to delete an un-backed-up XDG
@@ -6000,7 +6025,10 @@ func handleUninstall(args []string) {
 	fmt.Println("╚════════════════════════════════════════╝")
 	fmt.Println()
 
-	if *keepData {
+	if homeSet {
+		printUninstallHomeKept("")
+		printUninstallDefaultDeckKept("")
+	} else if *keepData {
 		fmt.Println("Note: XDG config/data/cache locations and legacy ~/.agent-deck/ were preserved.")
 		fmt.Println("      Remove them manually with trash after reviewing their contents.")
 	}

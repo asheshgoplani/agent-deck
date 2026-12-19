@@ -100,7 +100,7 @@ Agent Deck is a research preview, provided as is under the [MIT License](LICENSE
 ## Docs
 
 - [Guide index](docs/guide/README.md): every guide and reference in one list
-- [Sessions, groups and config](docs/guide/sessions.md): MCP and skills managers, groups, search, forking, archive
+- [Sessions, groups and config](docs/guide/sessions.md): MCP and skills managers, groups, search, forking, archive, a [separate deck with `AGENT_DECK_HOME`](docs/guide/sessions.md#running-a-separate-deck-with-agent_deck_home)
 - [Worktrees and sandboxes](docs/guide/worktrees.md): git worktrees, Docker sandbox
 - [Conductor and watchers](docs/guide/conductor.md): run a fleet from your phone
 - [Tools, costs and quotas](docs/guide/tools.md): supported agents, custom tools, cost dashboard

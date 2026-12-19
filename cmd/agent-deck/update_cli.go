@@ -529,10 +529,23 @@ func remoteFollowUpForTrigger(trigger string, log *slog.Logger) func(latest stri
 // daemon's sweep child while it was mid-write. A deferred drain is picked
 // up by the next run once the sweep has cleared the marker.
 func drainPendingLaunchAgents(log *slog.Logger) error {
-	if runtime.GOOS != "darwin" || !update.HasPendingRebootstrap() {
+	return drainPendingLaunchAgentsOn(runtime.GOOS, log)
+}
+
+// drainPendingRebootstrapSeam lets tests observe whether a pending marker
+// would be drained without touching launchd.
+var drainPendingRebootstrapSeam = update.DrainPendingRebootstrap
+
+func drainPendingLaunchAgentsOn(goos string, log *slog.Logger) error {
+	// No AGENT_DECK_HOME gate: the marker is the default deck's (see
+	// update.defaultPendingPath) and draining it only re-registers plists
+	// already on disk, the same as rebootstrapLaunchAgentsOn.
+	if goos != "darwin" || !update.HasPendingRebootstrap() {
 		return nil
 	}
-	return drainPendingLaunchAgentsUnlessSweeping(log, session.RemoteSweepInProgress)
+	// The sweep record is read from the default deck too: the guard protects
+	// that deck's web service, whatever deck runs the drain.
+	return drainPendingLaunchAgentsUnlessSweeping(log, session.DefaultDeckRemoteSweepInProgress)
 }
 
 // drainPendingLaunchAgentsUnlessSweeping is the GOOS-independent core of
@@ -545,7 +558,7 @@ func drainPendingLaunchAgentsUnlessSweeping(log *slog.Logger, sweepInProgress fu
 		return nil
 	}
 	fmt.Println("Re-registering launchd agents a previous update left pending...")
-	res, err := update.DrainPendingRebootstrap(update.RebootstrapOptions{Logger: log})
+	res, err := drainPendingRebootstrapSeam(update.RebootstrapOptions{Logger: log})
 	if err != nil {
 		return err
 	}
@@ -653,11 +666,27 @@ func unattendedSweepDecision(config *session.UserConfig, sweep session.RemoteSwe
 // it is a no-op. The returned error already names the agent and the repair
 // commands.
 func rebootstrapLaunchAgentsAfterInstall(log *slog.Logger) error {
-	if runtime.GOOS != "darwin" {
+	return rebootstrapLaunchAgentsOn(runtime.GOOS, log)
+}
+
+// rebootstrapLaunchAgentsSeam lets tests observe whether the launchd agents
+// would be touched.
+var rebootstrapLaunchAgentsSeam = update.RebootstrapLaunchAgents
+
+func rebootstrapLaunchAgentsOn(goos string, log *slog.Logger) error {
+	if goos != "darwin" {
 		return nil
 	}
+	// Not gated on AGENT_DECK_HOME, unlike the units a custom deck must not
+	// install or heal. The com.agentdeck.* agents belong to the default deck
+	// but run the shared binary this run just replaced, and launchd refuses
+	// them until they are re-registered; skipping here left them
+	// crash-looping with no record for the default deck. Re-registration
+	// writes no plist and reads nothing from this deck's config: it boots
+	// out and bootstraps the plists already in ~/Library/LaunchAgents, and
+	// a deferral or failure goes to the default deck's pending marker.
 	fmt.Println("Re-registering launchd agents that run agent-deck...")
-	res, err := update.RebootstrapLaunchAgents(update.RebootstrapOptions{Logger: log})
+	res, err := rebootstrapLaunchAgentsSeam(update.RebootstrapOptions{Logger: log})
 	if err != nil {
 		return err
 	}
@@ -719,6 +748,27 @@ type timerEnsureJSON struct {
 
 func runTimerCommandOpts(cfg update.TimerConfig, r update.Runner, action string, opts timerCommandOptions, out io.Writer) int {
 	log := updateCLILog.With(slog.String("action", action), slog.Bool("dry_run", opts.DryRun))
+	if action != "status" {
+		// The update timer is the default deck's: from a deck run with
+		// AGENT_DECK_HOME, --install-timer and --uninstall-timer refuse and
+		// the automatic --ensure-timer is a skip.
+		if refusal := agentpaths.DefaultDeckOnly("the update timer"); refusal != nil {
+			log.Debug("timer_command_skipped_custom_home", slog.String("reason", refusal.Error()))
+			if action == "ensure" {
+				res := update.TimerEnsureResult{Action: update.TimerActionSkipped, Reason: refusal.Error()}
+				if opts.JSON {
+					if err := writeIndentedJSON(out, timerEnsureJSON{TimerEnsureResult: res}); err != nil {
+						return 1
+					}
+					return 0
+				}
+				fmt.Fprintln(out, res.Line())
+				return 0
+			}
+			fmt.Fprintf(out, "Error: %v\n", refusal)
+			return 1
+		}
+	}
 	switch action {
 	case "status":
 		st := update.QueryTimerStatus(cfg, r)

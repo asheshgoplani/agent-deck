@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/platform"
 	"github.com/asheshgoplani/agent-deck/internal/unitenv"
 )
@@ -957,7 +958,55 @@ func ListConductorsForProfile(profile string) ([]ConductorMeta, error) {
 	return filtered, nil
 }
 
+// conductorTemplateDirs are the directories the instructions templates name:
+// {CONDUCTOR_DIR} (where conductors live) and {INBOX_DIR} (where child
+// completions queue).
+type conductorTemplateDirs struct {
+	conductor, inbox string
+}
+
+// legacyConductorTemplateDirs is what the templates said before they named
+// the active dirs: every file an earlier release wrote carries these, and a
+// classic ~/.agent-deck install still renders exactly them.
+var legacyConductorTemplateDirs = conductorTemplateDirs{
+	conductor: "~/.agent-deck/conductor",
+	inbox:     "~/.agent-deck/inboxes",
+}
+
+// activeConductorTemplateDirs resolves the dirs this deck actually uses, so an
+// XDG install (or a [conductor].dir override) is not told to look under
+// ~/.agent-deck. Paths under HOME are shown as ~/..., which keeps a classic
+// install byte-identical to legacyConductorTemplateDirs.
+func activeConductorTemplateDirs() conductorTemplateDirs {
+	dirs := legacyConductorTemplateDirs
+	if dir, err := ConductorDir(); err == nil {
+		dirs.conductor = homeRelativeTemplatePath(dir)
+	}
+	dirs.inbox = homeRelativeTemplatePath(InboxDir())
+	return dirs
+}
+
+// homeRelativeTemplatePath writes p as ~/... when it lies under HOME.
+func homeRelativeTemplatePath(p string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	home = filepath.Clean(home)
+	if rel, ok := strings.CutPrefix(filepath.Clean(p), home+string(os.PathSeparator)); ok {
+		return "~/" + filepath.ToSlash(rel)
+	}
+	return p
+}
+
+// renderConductorInstructionsTemplate renders baseTemplate as a classic
+// ~/.agent-deck install sees it. Installers use
+// renderConductorInstructionsTemplateAt with activeConductorTemplateDirs.
 func renderConductorInstructionsTemplate(baseTemplate, name, profile string, spec ConductorAgentSpec) string {
+	return renderConductorInstructionsTemplateAt(legacyConductorTemplateDirs, baseTemplate, name, profile, spec)
+}
+
+func renderConductorInstructionsTemplateAt(dirs conductorTemplateDirs, baseTemplate, name, profile string, spec ConductorAgentSpec) string {
 	content := strings.ReplaceAll(baseTemplate, "{NAME}", name)
 	content = strings.ReplaceAll(content, "{AGENT}", spec.Agent)
 	content = strings.ReplaceAll(content, "{AGENT_DISPLAY}", spec.DisplayName)
@@ -970,6 +1019,9 @@ func renderConductorInstructionsTemplate(baseTemplate, name, profile string, spe
 	} else {
 		content = strings.ReplaceAll(content, "{PROFILE}", profile)
 	}
+	// Dirs go in last so text in a path is never taken for a placeholder.
+	content = strings.ReplaceAll(content, "{CONDUCTOR_DIR}", dirs.conductor)
+	content = strings.ReplaceAll(content, "{INBOX_DIR}", dirs.inbox)
 	return content
 }
 
@@ -977,10 +1029,23 @@ func renderConductorInstructionsTemplate(baseTemplate, name, profile string, spe
 // generation of baseTemplate, newest first, exactly as the release that shipped
 // it would have written the file.
 func renderConductorInstructionsGenerations(baseTemplate, name, profile string, spec ConductorAgentSpec) []string {
+	return renderConductorInstructionsGenerationsAt(legacyConductorTemplateDirs, baseTemplate, name, profile, spec)
+}
+
+// renderConductorInstructionsGenerationsAt renders the prior generations with
+// dirs. When dirs are not the legacy ones it also lists the current template
+// and every prior generation with the legacy dirs: releases before the
+// templates named the active dirs wrote ~/.agent-deck whatever the deck dir
+// was, and an untouched file from one of them must still upgrade in place.
+func renderConductorInstructionsGenerationsAt(dirs conductorTemplateDirs, baseTemplate, name, profile string, spec ConductorAgentSpec) []string {
 	generations := conductorInstructionsGenerations(baseTemplate)
-	rendered := make([]string, 0, len(generations))
+	rendered := make([]string, 0, 2*len(generations)+1)
 	for _, generation := range generations {
-		rendered = append(rendered, renderConductorInstructionsTemplate(generation, name, profile, spec))
+		rendered = append(rendered, renderConductorInstructionsTemplateAt(dirs, generation, name, profile, spec))
+	}
+	if dirs != legacyConductorTemplateDirs {
+		rendered = append(rendered, renderConductorInstructionsTemplate(baseTemplate, name, profile, spec))
+		rendered = append(rendered, renderConductorInstructionsGenerations(baseTemplate, name, profile, spec)...)
 	}
 	return rendered
 }
@@ -1015,6 +1080,15 @@ func previousConductorAgentSpec(existing *ConductorMeta, spec ConductorAgentSpec
 func renderConductorClaudeTemplate(baseTemplate, name, profile string) string {
 	spec, _ := GetConductorAgentSpec(ConductorAgentClaude)
 	return renderConductorInstructionsTemplate(baseTemplate, name, profile, spec)
+}
+
+// renderActiveConductorClaudeTemplate renders the Claude template naming this
+// deck's dirs. The pre-policy and pre-learnings migrations match old files
+// with renderConductorClaudeTemplate (those releases always wrote
+// ~/.agent-deck) and write their replacement with this.
+func renderActiveConductorClaudeTemplate(baseTemplate, name, profile string) string {
+	spec, _ := GetConductorAgentSpec(ConductorAgentClaude)
+	return renderConductorInstructionsTemplateAt(activeConductorTemplateDirs(), baseTemplate, name, profile, spec)
 }
 
 func matchesTemplateContent(actual, expected string) bool {
@@ -1073,6 +1147,7 @@ func retireStaleConductorInstructions(dir, fileName, name, profile string) (stri
 // generatedConductorInstructions renders every template generation that any
 // agent writing fileName would have produced for this conductor.
 func generatedConductorInstructions(fileName, name, profile string) []string {
+	dirs := activeConductorTemplateDirs()
 	var rendered []string
 	for _, agent := range slices.Sorted(maps.Keys(conductorAgentSpecs)) {
 		spec := conductorAgentSpecs[agent]
@@ -1080,8 +1155,8 @@ func generatedConductorInstructions(fileName, name, profile string) []string {
 			continue
 		}
 		template := conductorPerNameTemplateFor(spec.Agent)
-		rendered = append(rendered, renderConductorInstructionsTemplate(template, name, profile, spec))
-		rendered = append(rendered, renderConductorInstructionsGenerations(template, name, profile, spec)...)
+		rendered = append(rendered, renderConductorInstructionsTemplateAt(dirs, template, name, profile, spec))
+		rendered = append(rendered, renderConductorInstructionsGenerationsAt(dirs, template, name, profile, spec)...)
 	}
 	return rendered
 }
@@ -1189,16 +1264,17 @@ func SetupConductorWithAgent(name, profile, agent string, heartbeatEnabled bool,
 		// symlink keeps the user's customization; an existing regular file may
 		// carry in-place edits, so re-running setup must not clobber it.
 		perNameTemplate := conductorPerNameTemplateFor(spec.Agent)
-		content := renderConductorInstructionsTemplate(perNameTemplate, name, profile, spec)
-		oldGenerations := renderConductorInstructionsGenerations(perNameTemplate, name, profile, spec)
+		dirs := activeConductorTemplateDirs()
+		content := renderConductorInstructionsTemplateAt(dirs, perNameTemplate, name, profile, spec)
+		oldGenerations := renderConductorInstructionsGenerationsAt(dirs, perNameTemplate, name, profile, spec)
 		// When the conductor is switching between two agents that share an
 		// instructions filename (codex and pi both read AGENTS.md), the sibling
 		// agent's generated content is replaceable too; otherwise it would be
 		// stranded under the new agent's name. Hand edits and symlinks stay.
 		if previousSpec, ok := previousConductorAgentSpec(existing, spec); ok {
 			siblingTemplate := conductorPerNameTemplateFor(previousSpec.Agent)
-			oldGenerations = append(oldGenerations, renderConductorInstructionsTemplate(siblingTemplate, name, profile, previousSpec))
-			oldGenerations = append(oldGenerations, renderConductorInstructionsGenerations(siblingTemplate, name, profile, previousSpec)...)
+			oldGenerations = append(oldGenerations, renderConductorInstructionsTemplateAt(dirs, siblingTemplate, name, profile, previousSpec))
+			oldGenerations = append(oldGenerations, renderConductorInstructionsGenerationsAt(dirs, siblingTemplate, name, profile, previousSpec)...)
 		}
 		if err := writeGeneratedFileOrMigrate(targetPath, oldGenerations, content, 0o644); err != nil {
 			return fmt.Errorf("failed to write %s: %w", spec.InstructionsFileName, err)
@@ -1394,13 +1470,17 @@ func GenerateHeartbeatPlist(name string, intervalMinutes int) (string, error) {
 		return "", err
 	}
 
-	plist := strings.ReplaceAll(conductorHeartbeatPlistTemplate, "__LABEL__", label)
-	plist = strings.ReplaceAll(plist, "__SCRIPT_PATH__", scriptPath)
-	plist = strings.ReplaceAll(plist, "__LOG_PATH__", logPath)
-	plist = strings.ReplaceAll(plist, "__HOME__", homeDir)
-	plist = strings.ReplaceAll(plist, "__INTERVAL__", fmt.Sprintf("%d", intervalSeconds))
-	plist = strings.ReplaceAll(plist, "__PATH__", buildDaemonPath(agentDeckPath))
-
+	plist, err := renderServiceTemplate(conductorHeartbeatPlistTemplate, "the conductor heartbeat",
+		serviceField{"__LABEL__", label, plistText},
+		serviceField{"__SCRIPT_PATH__", scriptPath, plistText},
+		serviceField{"__LOG_PATH__", logPath, plistText},
+		serviceField{"__HOME__", homeDir, plistText},
+		serviceField{"__INTERVAL__", fmt.Sprintf("%d", intervalSeconds), plistText},
+		serviceField{"__PATH__", buildDaemonPath(agentDeckPath), plistText},
+	)
+	if err != nil {
+		return "", err
+	}
 	return withServiceConfigHome(plist, true, "the conductor heartbeat")
 }
 
@@ -1419,7 +1499,13 @@ func withServiceConfigHome(content string, launchd bool, what string) (string, e
 	if launchd {
 		entry = unitenv.LaunchdConfigHomeEntry(configHome)
 	}
-	return strings.Replace(content, "__CONFIG_HOME_ENV__", entry, 1), nil
+	// The placeholder follows every substituted value in each template, so
+	// the last occurrence is it even if a value happens to spell it.
+	i := strings.LastIndex(content, "__CONFIG_HOME_ENV__")
+	if i < 0 {
+		return content, nil
+	}
+	return content[:i] + entry + content[i+len("__CONFIG_HOME_ENV__"):], nil
 }
 
 // HeartbeatPlistPath returns the path where a conductor's heartbeat plist should be installed
@@ -1455,28 +1541,43 @@ func RemoveHeartbeatPlist(name string) error {
 // launchctl/systemctl calls) and best-effort: a missing or unreadable daemon
 // returns false, since there is nothing installed to warn about.
 func HeartbeatDaemonStale(name string) bool {
+	// The heartbeat units are the default deck's (one fixed name per user),
+	// and 'conductor setup', the only repair, is refused under
+	// AGENT_DECK_HOME. Comparing them with this deck's script path would
+	// only send the user to a command that will not run.
+	if agentpaths.DefaultDeckOnly("conductor setup") != nil {
+		return false
+	}
 	dir, err := ConductorNameDir(name)
 	if err != nil {
 		return false
 	}
 	expectedScript := filepath.Join(dir, "heartbeat.sh")
 
-	refersElsewhere := func(path string) bool {
+	// The generated daemon holds the script path encoded the way its
+	// template writes it (XML text in a plist, an escaped ExecStart=
+	// argument in a unit), so look for that form. An ordinary path encodes
+	// to itself; one no template can carry is looked for as is.
+	refersElsewhere := func(path string, kind serviceFieldKind) bool {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return false
 		}
-		return !strings.Contains(string(data), expectedScript)
+		want, encErr := encodeServiceField(serviceField{value: expectedScript, kind: kind}, "the conductor heartbeat")
+		if encErr != nil {
+			want = expectedScript
+		}
+		return !strings.Contains(string(data), want)
 	}
 
 	if plistPath, err := HeartbeatPlistPath(name); err == nil {
 		if _, statErr := os.Stat(plistPath); statErr == nil {
-			return refersElsewhere(plistPath)
+			return refersElsewhere(plistPath, plistText)
 		}
 	}
 	if svcPath, err := SystemdHeartbeatServicePath(name); err == nil {
 		if _, statErr := os.Stat(svcPath); statErr == nil {
-			return refersElsewhere(svcPath)
+			return refersElsewhere(svcPath, systemdExecArg)
 		}
 	}
 	return false
@@ -1965,8 +2066,9 @@ func InstallSharedConductorInstructions(agent, customPath string) error {
 	// No custom path: create the current generated template, or migrate an exact
 	// copy of a prior generated-template generation. Customized files and
 	// symlinks are preserved.
-	content := renderConductorInstructionsTemplate(conductorSharedClaudeMDTemplate, "", DefaultProfile, spec)
-	oldGenerations := renderConductorInstructionsGenerations(conductorSharedClaudeMDTemplate, "", DefaultProfile, spec)
+	dirs := activeConductorTemplateDirs()
+	content := renderConductorInstructionsTemplateAt(dirs, conductorSharedClaudeMDTemplate, "", DefaultProfile, spec)
+	oldGenerations := renderConductorInstructionsGenerationsAt(dirs, conductorSharedClaudeMDTemplate, "", DefaultProfile, spec)
 	if err := writeGeneratedFileOrMigrate(targetPath, oldGenerations, content, 0o644); err != nil {
 		return fmt.Errorf("failed to write shared %s: %w", spec.InstructionsFileName, err)
 	}
@@ -2132,7 +2234,7 @@ func MigrateConductorPolicySplit() ([]string, error) {
 			continue
 		}
 
-		updatedTemplate := renderConductorClaudeTemplate(conductorPerNameClaudeMDTemplate, name, meta.Profile)
+		updatedTemplate := renderActiveConductorClaudeTemplate(conductorPerNameClaudeMDTemplate, name, meta.Profile)
 		if err := os.WriteFile(claudePath, []byte(updatedTemplate), 0o644); err != nil {
 			return migrated, fmt.Errorf("failed to migrate %s CLAUDE.md: %w", name, err)
 		}
@@ -2224,7 +2326,7 @@ func MigrateConductorLearnings() ([]string, error) {
 			continue
 		}
 
-		updated := renderConductorClaudeTemplate(conductorPerNameClaudeMDTemplate, name, meta.Profile)
+		updated := renderActiveConductorClaudeTemplate(conductorPerNameClaudeMDTemplate, name, meta.Profile)
 		if err := os.WriteFile(claudePath, []byte(updated), 0o644); err != nil {
 			return migrated, fmt.Errorf("failed to migrate %s CLAUDE.md: %w", name, err)
 		}
@@ -2378,19 +2480,18 @@ func GenerateLaunchdPlist() (string, error) {
 		return "", err
 	}
 
-	plist := strings.ReplaceAll(conductorPlistTemplate, "__PYTHON3__", python3Path)
-	plist = strings.ReplaceAll(plist, "__BRIDGE_PATH__", bridgePath)
-	plist = strings.ReplaceAll(plist, "__LOG_PATH__", logPath)
-	plist = strings.ReplaceAll(plist, "__HOME__", homeDir)
-	plist = strings.ReplaceAll(plist, "__XDG_DATA_HOME__", unitenv.XMLText(dataBase))
-	plist = strings.ReplaceAll(plist, "__CONDUCTOR_DIR__", unitenv.XMLText(condDir))
-	agentDeckPath := FindAgentDeck()
-	plist = strings.ReplaceAll(plist, "__PATH__", buildDaemonPath(agentDeckPath))
-	// Last, so no other value can change the one the bridge reads its
-	// config.toml from.
-	plist = strings.ReplaceAll(plist, "__XDG_CONFIG_HOME__", unitenv.XMLText(configBase))
-
-	return plist, nil
+	// One pass (renderServiceTemplate), so no other value can change the
+	// one the bridge reads its config.toml from.
+	return renderServiceTemplate(conductorPlistTemplate, "the conductor bridge",
+		serviceField{"__PYTHON3__", python3Path, plistText},
+		serviceField{"__BRIDGE_PATH__", bridgePath, plistText},
+		serviceField{"__LOG_PATH__", logPath, plistText},
+		serviceField{"__HOME__", homeDir, plistText},
+		serviceField{"__XDG_DATA_HOME__", dataBase, plistText},
+		serviceField{"__CONDUCTOR_DIR__", condDir, plistText},
+		serviceField{"__PATH__", buildDaemonPath(FindAgentDeck()), plistText},
+		serviceField{"__XDG_CONFIG_HOME__", configBase, plistText},
+	)
 }
 
 // LaunchdPlistPath returns the path where the plist should be installed
@@ -2772,14 +2873,14 @@ func GenerateSystemdBridgeService() (string, error) {
 		unitenv.SystemdLine(unitenv.ConfigHomeEnv, configBase) +
 		strings.TrimSuffix(unitenv.SystemdLine("AGENT_DECK_CONDUCTOR_DIR", condDir), "\n")
 
-	unit := strings.ReplaceAll(systemdBridgeServiceTemplate, "__PYTHON3__", python3Path)
-	unit = strings.ReplaceAll(unit, "__BRIDGE_PATH__", bridgePath)
-	unit = strings.ReplaceAll(unit, "__LOG_PATH__", logPath)
-	unit = strings.ReplaceAll(unit, "__HOME__", homeDir)
-	unit = strings.ReplaceAll(unit, "__XDG_ENV__", xdgEnv)
-	agentDeckPath := FindAgentDeck()
-	unit = strings.ReplaceAll(unit, "__PATH__", buildDaemonPath(agentDeckPath))
-	return unit, nil
+	return renderServiceTemplate(systemdBridgeServiceTemplate, "the conductor bridge",
+		serviceField{"__PYTHON3__", python3Path, systemdExecPath},
+		serviceField{"__BRIDGE_PATH__", bridgePath, systemdExecArg},
+		serviceField{"__LOG_PATH__", logPath, systemdPathValue},
+		serviceField{"__HOME__", homeDir, systemdPathValue},
+		serviceField{"__XDG_ENV__", xdgEnv, serviceRaw},
+		serviceField{"__PATH__", buildDaemonPath(FindAgentDeck()), systemdQuoted},
+	)
 }
 
 // GenerateTransitionNotifierLaunchdPlist returns a launchd plist for the transition notifier daemon.
@@ -2798,10 +2899,15 @@ func GenerateTransitionNotifierLaunchdPlist() (string, error) {
 		return "", fmt.Errorf("transition notifier log path: %w", err)
 	}
 
-	plist := strings.ReplaceAll(transitionNotifierPlistTemplate, "__AGENT_DECK__", execPath)
-	plist = strings.ReplaceAll(plist, "__LOG_PATH__", logPath)
-	plist = strings.ReplaceAll(plist, "__HOME__", homeDir)
-	plist = strings.ReplaceAll(plist, "__PATH__", buildDaemonPath(agentDeckPath))
+	plist, err := renderServiceTemplate(transitionNotifierPlistTemplate, "the notify daemon",
+		serviceField{"__AGENT_DECK__", execPath, plistText},
+		serviceField{"__LOG_PATH__", logPath, plistText},
+		serviceField{"__HOME__", homeDir, plistText},
+		serviceField{"__PATH__", buildDaemonPath(agentDeckPath), plistText},
+	)
+	if err != nil {
+		return "", err
+	}
 	return withServiceConfigHome(plist, true, "the notify daemon")
 }
 
@@ -2830,10 +2936,15 @@ func GenerateSystemdTransitionNotifierService() (string, error) {
 		return "", fmt.Errorf("transition notifier log path: %w", err)
 	}
 
-	unit := strings.ReplaceAll(systemdTransitionNotifierServiceTemplate, "__AGENT_DECK__", execPath)
-	unit = strings.ReplaceAll(unit, "__LOG_PATH__", logPath)
-	unit = strings.ReplaceAll(unit, "__HOME__", homeDir)
-	unit = strings.ReplaceAll(unit, "__PATH__", buildDaemonPath(agentDeckPath))
+	unit, err := renderServiceTemplate(systemdTransitionNotifierServiceTemplate, "the notify daemon",
+		serviceField{"__AGENT_DECK__", execPath, systemdExecPath},
+		serviceField{"__LOG_PATH__", logPath, systemdPathValue},
+		serviceField{"__HOME__", homeDir, systemdPathValue},
+		serviceField{"__PATH__", buildDaemonPath(agentDeckPath), systemdQuoted},
+	)
+	if err != nil {
+		return "", err
+	}
 	return withServiceConfigHome(unit, false, "the notify daemon")
 }
 
@@ -2856,11 +2967,15 @@ func GenerateSystemdHeartbeatService(name string) (string, error) {
 		return "", err
 	}
 	scriptPath := filepath.Join(dir, "heartbeat.sh")
-	unit := strings.ReplaceAll(systemdHeartbeatServiceTemplate, "__NAME__", name)
-	unit = strings.ReplaceAll(unit, "__SCRIPT_PATH__", scriptPath)
-	unit = strings.ReplaceAll(unit, "__HOME__", homeDir)
-	agentDeckPath := FindAgentDeck()
-	unit = strings.ReplaceAll(unit, "__PATH__", buildDaemonPath(agentDeckPath))
+	unit, err := renderServiceTemplate(systemdHeartbeatServiceTemplate, "the conductor heartbeat",
+		serviceField{"__NAME__", name, serviceRaw},
+		serviceField{"__SCRIPT_PATH__", scriptPath, systemdExecArg},
+		serviceField{"__HOME__", homeDir, systemdPathValue},
+		serviceField{"__PATH__", buildDaemonPath(FindAgentDeck()), systemdQuoted},
+	)
+	if err != nil {
+		return "", err
+	}
 	return withServiceConfigHome(unit, false, "the conductor heartbeat")
 }
 
@@ -2893,6 +3008,9 @@ func systemdUserAvailable() bool {
 // macOS: launchd plist; Linux: systemd user service.
 // Returns the unit/plist file path on success.
 func InstallBridgeDaemon() (string, error) {
+	if err := agentpaths.DefaultDeckOnly("the conductor bridge daemon install"); err != nil {
+		return "", err
+	}
 	plat := platform.Detect()
 	switch plat {
 	case platform.PlatformMacOS:
@@ -2971,6 +3089,9 @@ func installBridgeDaemonSystemd() (string, error) {
 
 // InstallTransitionNotifierDaemon installs and starts the transition notifier daemon.
 func InstallTransitionNotifierDaemon() (string, error) {
+	if err := agentpaths.DefaultDeckOnly("the notify daemon install"); err != nil {
+		return "", err
+	}
 	plat := platform.Detect()
 	switch plat {
 	case platform.PlatformMacOS:
@@ -3090,6 +3211,9 @@ func installTransitionNotifierSystemd() (string, error) {
 
 // UninstallBridgeDaemon stops and removes the bridge daemon.
 func UninstallBridgeDaemon() error {
+	if err := agentpaths.DefaultDeckOnly("the conductor bridge daemon removal"); err != nil {
+		return err
+	}
 	plat := platform.Detect()
 	switch plat {
 	case platform.PlatformMacOS:
@@ -3131,6 +3255,9 @@ func uninstallBridgeDaemonSystemd() error {
 
 // UninstallTransitionNotifierDaemon stops and removes the transition notifier daemon.
 func UninstallTransitionNotifierDaemon() error {
+	if err := agentpaths.DefaultDeckOnly("the notify daemon removal"); err != nil {
+		return err
+	}
 	plat := platform.Detect()
 	switch plat {
 	case platform.PlatformMacOS:
@@ -3261,6 +3388,9 @@ func TransitionNotifierDaemonHint() string {
 // InstallHeartbeatDaemon installs and starts the heartbeat timer for a conductor.
 // macOS: launchd plist; Linux: systemd timer/service pair.
 func InstallHeartbeatDaemon(name, profile string, intervalMinutes int) error {
+	if err := agentpaths.DefaultDeckOnly("the conductor heartbeat install"); err != nil {
+		return err
+	}
 	plat := platform.Detect()
 	switch plat {
 	case platform.PlatformMacOS:
@@ -3339,6 +3469,9 @@ func installHeartbeatDaemonSystemd(name string, intervalMinutes int) error {
 
 // UninstallHeartbeatDaemon stops and removes the heartbeat timer for a conductor.
 func UninstallHeartbeatDaemon(name string) error {
+	if err := agentpaths.DefaultDeckOnly("the conductor heartbeat removal"); err != nil {
+		return err
+	}
 	plat := platform.Detect()
 	var err error
 	switch plat {

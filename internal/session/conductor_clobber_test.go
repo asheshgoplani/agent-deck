@@ -166,7 +166,9 @@ func TestGeneratedConductorInstructionsMigrateExactPriorTemplate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantShared := renderConductorInstructionsTemplate(conductorSharedClaudeMDTemplate, "", DefaultProfile, spec)
+			// The prior file names ~/.agent-deck; the upgrade names the XDG dirs
+			// this deck actually uses.
+			wantShared := renderConductorInstructionsTemplateAt(activeConductorTemplateDirs(), conductorSharedClaudeMDTemplate, "", DefaultProfile, spec)
 			if !matchesTemplateContent(string(shared), wantShared) {
 				t.Fatal("shared generated instructions were not upgraded")
 			}
@@ -198,7 +200,7 @@ func TestGeneratedConductorInstructionsMigrateExactPriorTemplate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := renderConductorInstructionsTemplate(perNameTemplate, name, DefaultProfile, spec)
+			want := renderConductorInstructionsTemplateAt(activeConductorTemplateDirs(), perNameTemplate, name, DefaultProfile, spec)
 			if !matchesTemplateContent(string(got), want) {
 				t.Fatal("per-conductor generated instructions were not upgraded")
 			}

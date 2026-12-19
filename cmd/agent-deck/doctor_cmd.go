@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/health"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
@@ -75,13 +76,14 @@ func handleDoctor(args []string) {
 				State  string `json:"state"`
 				Config string `json:"config"`
 			} `json:"codex_hooks"`
+			Home       *deckHomeReport               `json:"agent_deck_home,omitempty"`
 			PiHooks    piHooksReport                 `json:"pi_hooks"`
 			StoreRoots *session.StoreRootSelection   `json:"store_roots,omitempty"`
 			StoreError string                        `json:"store_roots_error,omitempty"`
 			IndicMarks *tmux.IndicZeroWidthMarksInfo `json:"tmux_indic_zero_width_marks,omitempty"`
 			Telemetry  string                        `json:"telemetry"`
 			ShadowedBy []update.ShadowCopy           `json:"shadowed_by"`
-		}{AccountSlots: slots, Health: runtimeHealth, IndicMarks: indicMarks, Telemetry: telemetryDoctorLine(), ShadowedBy: shadowed, PiHooks: piHooks}
+		}{AccountSlots: slots, Health: runtimeHealth, IndicMarks: indicMarks, Telemetry: telemetryDoctorLine(), ShadowedBy: shadowed, PiHooks: piHooks, Home: doctorHomeJSON()}
 		report.CodexHooks.State = codexHooks
 		report.CodexHooks.Config = codexConfig
 		if storeRootsErr != nil {
@@ -96,6 +98,9 @@ func handleDoctor(args []string) {
 		return
 	}
 	fmt.Print(health.Format(runtimeHealth))
+	if line, ok := doctorHomeLine(); ok {
+		fmt.Println(line)
+	}
 	fmt.Print(formatStoreRoots(storeRoots, storeRootsErr))
 	fmt.Printf("Codex notify %s\n", codexHooksLine(codexHooks, codexConfig))
 	fmt.Printf("pi %s\n", piHooksLine(piHooks))
@@ -128,27 +133,58 @@ func handleDoctor(args []string) {
 	}
 }
 
+// deckHomeReport is doctor's view of an active AGENT_DECK_HOME: the
+// directory all of this deck's config, data and cache live in. Doctor reports
+// it only while an absolute override is in effect; without one (unset, empty
+// or an ignored relative value) doctor's text and JSON are unchanged.
+type deckHomeReport struct {
+	Set  bool   `json:"set"`
+	Path string `json:"path"`
+}
+
+// doctorHomeJSON is the agent_deck_home member of doctor --json, or nil (the
+// member is omitted) without an active override.
+func doctorHomeJSON() *deckHomeReport {
+	home, ok := agentpaths.HomeOverride()
+	if !ok {
+		return nil
+	}
+	return &deckHomeReport{Set: true, Path: home}
+}
+
+// doctorHomeLine is doctor's Home line and true, or "" and false without an
+// active override. The path goes through DisplayPath so a control character
+// in the variable cannot forge doctor output.
+func doctorHomeLine() (string, bool) {
+	home, ok := agentpaths.HomeOverride()
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("Home: %s (%s; config, data and cache all live here)", agentpaths.DisplayPath(home), agentpaths.HomeEnv), true
+}
+
 // formatStoreRoots renders the profile store roots for `doctor`: the active
 // root with its reason, both candidates with per-profile session counts, and
-// a WARNING line when both roots hold profiles.
+// a WARNING line when both roots hold profiles. Under AGENT_DECK_HOME every
+// root is the home, so each path-bearing line goes through homeDisplay.
 func formatStoreRoots(sel session.StoreRootSelection, err error) string {
 	if err != nil {
-		return fmt.Sprintf("Profile store: unknown (%v)\n", err)
+		return fmt.Sprintf("Profile store: unknown (%s)\n", homeDisplay(err.Error()))
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Profile store: %s (%s, reason=%s)\n", sel.Active, sel.Kind, sel.Reason)
+	fmt.Fprintf(&b, "Profile store: %s (%s, reason=%s)\n", homeDisplay(sel.Active), sel.Kind, sel.Reason)
 	for _, root := range []session.StoreRootInfo{sel.Legacy, sel.XDG} {
 		marker := ""
 		if root.Kind == sel.Kind {
 			marker = " [active]"
 		}
-		fmt.Fprintf(&b, "  %-6s %s: %s%s\n", root.Kind, root.Path, formatStoreRootState(root), marker)
+		fmt.Fprintf(&b, "  %-6s %s: %s%s\n", root.Kind, homeDisplay(root.Path), formatStoreRootState(root), marker)
 	}
 	if warning := sel.Warning(); warning != "" {
-		fmt.Fprintf(&b, "  WARNING: %s\n", warning)
+		fmt.Fprintf(&b, "  WARNING: %s\n", homeDisplay(warning))
 	}
 	if note := sel.Note(); note != "" {
-		fmt.Fprintf(&b, "  Note: %s\n", note)
+		fmt.Fprintf(&b, "  Note: %s\n", homeDisplay(note))
 	}
 	return b.String()
 }

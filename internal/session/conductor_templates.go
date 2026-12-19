@@ -262,7 +262,7 @@ func conductorInstructionsGenerations(template string) []string {
 }
 
 // conductorSharedClaudeMDTemplate is the shared instructions file written to
-// ~/.agent-deck/conductor/<instructions-file> for the selected conductor agent.
+// <conductor dir>/<instructions-file> for the selected conductor agent.
 // It contains CLI reference, protocols, and formats shared by all conductors (mechanism).
 // Agent behavior (rules, auto-response policy) lives in POLICY.md, not here.
 // The active agent walks up the directory tree, so per-conductor instructions files inherit this automatically.
@@ -334,7 +334,7 @@ agent-deck inbox drain self
 
 This pulls any child completions that landed in your durable outbox while you were
 busy (issue #1225/#1226). Delivery is pull, not push: a child that finished mid-turn
-committed its completion to ` + "`" + `~/.agent-deck/inboxes/<your-id>.jsonl` + "`" + ` rather than typing
+committed its completion to ` + "`" + `{INBOX_DIR}/<your-id>.jsonl` + "`" + ` rather than typing
 into your pane. The drain marks records consumed (exactly-once effects) and prints
 them; act on each before composing your status. Your hooks drain the same queue
 automatically when your agent supports hooks (Claude Code): at the start of every turn
@@ -481,8 +481,8 @@ If the bridge cannot resolve a name (temporary API failure), the raw Slack ID ap
 - Keep state.json small (no large output dumps). Store summaries, not full text.
 `
 
-// conductorLearningsTemplate is the default LEARNINGS.md written to ~/.agent-deck/conductor/LEARNINGS.md
-// and ~/.agent-deck/conductor/<name>/LEARNINGS.md.
+// conductorLearningsTemplate is the default LEARNINGS.md written to <conductor dir>/LEARNINGS.md
+// and <conductor dir>/<name>/LEARNINGS.md.
 // It provides a structured format for conductors to log orchestration patterns learned from experience.
 // Two tiers: shared (generic patterns across all conductors) and per-conductor (project/person-specific).
 const conductorLearningsTemplate = `# Conductor Learnings
@@ -508,9 +508,9 @@ Orchestration patterns learned from experience. Review at startup and before hea
 ---
 `
 
-// conductorPolicyTemplate is the default POLICY.md written to ~/.agent-deck/conductor/POLICY.md.
+// conductorPolicyTemplate is the default POLICY.md written to <conductor dir>/POLICY.md.
 // It contains agent behavior rules (auto-response policy, escalation guidelines, response style).
-// Per-conductor overrides can be placed at ~/.agent-deck/conductor/<name>/POLICY.md.
+// Per-conductor overrides can be placed at <conductor dir>/<name>/POLICY.md.
 const conductorPolicyTemplate = `# Conductor Policy
 
 Operating rules that govern how the conductor behaves.
@@ -549,9 +549,10 @@ If you're not sure whether to auto-respond, **escalate**. The cost of a false es
 `
 
 // conductorPerNameClaudeMDTemplate is the per-conductor instructions file written to
-// ~/.agent-deck/conductor/<name>/<instructions-file>.
+// <conductor dir>/<name>/<instructions-file>.
 // It contains only the conductor's identity. Shared knowledge is inherited from the parent directory's instructions file.
-// {NAME} and {PROFILE} placeholders are replaced at setup time.
+// {NAME}, {PROFILE} and {CONDUCTOR_DIR} placeholders are replaced at setup time
+// (see renderConductorInstructionsTemplateAt).
 const conductorPerNameClaudeMDTemplate = `# Conductor: {NAME} ({PROFILE} profile)
 
 You are **{NAME}**, a conductor for the **{PROFILE}** profile running on **{AGENT_DISPLAY}**.
@@ -561,7 +562,7 @@ You are **{NAME}**, a conductor for the **{PROFILE}** profile running on **{AGEN
 - Your session title is ` + "`" + `conductor-{NAME}` + "`" + `
 - You are a persistent ` + "`" + `{AGENT_DISPLAY}` + "`" + ` session managed by agent-deck
 - You manage the **{PROFILE}** profile exclusively. Always pass ` + "`" + `-p {PROFILE}` + "`" + ` to all CLI commands.
-- You live in ` + "`" + `~/.agent-deck/conductor/{NAME}/` + "`" + `
+- You live in ` + "`" + `{CONDUCTOR_DIR}/{NAME}/` + "`" + `
 - Maintain state in ` + "`" + `./state.json` + "`" + ` and log actions in ` + "`" + `./task-log.md` + "`" + `
 - The user interacts with you directly in the TUI, via the CLI, or through remote channels (Telegram/Slack/Discord) if configured
 - You receive periodic ` + "`" + `[HEARTBEAT]` + "`" + ` messages with system status
@@ -596,7 +597,7 @@ You are **{NAME}**, a conductor for the **{PROFILE}** profile.
 
 - Your session title is ` + "`" + `conductor-{NAME}` + "`" + `
 - You manage the **{PROFILE}** profile exclusively. Always pass ` + "`" + `-p {PROFILE}` + "`" + ` to all CLI commands.
-- You live in ` + "`" + `~/.agent-deck/conductor/{NAME}/` + "`" + `
+- You live in ` + "`" + `{CONDUCTOR_DIR}/{NAME}/` + "`" + `
 - Maintain state in ` + "`" + `./state.json` + "`" + ` and log actions in ` + "`" + `./task-log.md` + "`" + `
 - The user interacts with you directly in the TUI, via the CLI, or through remote channels (Telegram/Slack/Discord) if configured
 - You receive periodic ` + "`" + `[HEARTBEAT]` + "`" + ` messages with system status
@@ -630,7 +631,7 @@ You are **{NAME}**, a conductor for the **{PROFILE}** profile.
 
 - Your session title is ` + "`" + `conductor-{NAME}` + "`" + `
 - You manage the **{PROFILE}** profile exclusively. Always pass ` + "`" + `-p {PROFILE}` + "`" + ` to all CLI commands.
-- You live in ` + "`" + `~/.agent-deck/conductor/{NAME}/` + "`" + `
+- You live in ` + "`" + `{CONDUCTOR_DIR}/{NAME}/` + "`" + `
 - Maintain state in ` + "`" + `./state.json` + "`" + ` and log actions in ` + "`" + `./task-log.md` + "`" + `
 - The user interacts with you directly in the TUI, via the CLI, or through remote channels (Telegram/Slack/Discord) if configured
 - You receive periodic ` + "`" + `[HEARTBEAT]` + "`" + ` messages with system status
@@ -659,7 +660,7 @@ You are **{NAME}**, a conductor for the **{PROFILE}** profile running on **{AGEN
 - Your session title is ` + "`" + `conductor-{NAME}` + "`" + `
 - You are a persistent ` + "`" + `{AGENT_DISPLAY}` + "`" + ` session managed by agent-deck
 - You manage the **{PROFILE}** profile exclusively. Always pass ` + "`" + `-p {PROFILE}` + "`" + ` to all CLI commands.
-- You live in ` + "`" + `~/.agent-deck/conductor/{NAME}/` + "`" + `
+- You live in ` + "`" + `{CONDUCTOR_DIR}/{NAME}/` + "`" + `
 - Maintain state in ` + "`" + `./state.json` + "`" + ` and log actions in ` + "`" + `./task-log.md` + "`" + `
 - The user interacts with you directly in the TUI, via the CLI, or through remote channels (Telegram/Slack/Discord) if configured
 - You receive periodic ` + "`" + `[HEARTBEAT]` + "`" + ` messages with system status

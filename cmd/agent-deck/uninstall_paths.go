@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -33,6 +34,11 @@ type uninstallDataCandidate struct {
 // dry-run preview uses this so it accurately lists XDG config/data/cache for
 // XDG-only installs (not just legacy + ~/.tmux.conf).
 func uninstallDataCandidates() []uninstallDataCandidate {
+	if home, ok := agentpaths.HomeOverride(); ok {
+		// AGENT_DECK_HOME is the user's directory, not one agent-deck owns
+		// by name: uninstall removes nothing in it (Codex finding 2).
+		return []uninstallDataCandidate{{itemType: uninstallHomeItemType, label: "Agent Deck home (" + agentpaths.HomeEnv + ")", path: home}}
+	}
 	var candidates []uninstallDataCandidate
 	if path, err := agentpaths.ConfigDir(); err == nil {
 		candidates = append(candidates, uninstallDataCandidate{itemType: "config", label: "Config directory", path: path})
@@ -50,6 +56,9 @@ func uninstallDataCandidates() []uninstallDataCandidate {
 }
 
 func collectUninstallDataLocations() []uninstallFoundItem {
+	if home, ok := agentpaths.HomeOverride(); ok {
+		return collectUninstallHomeArtifacts(home)
+	}
 	candidates := uninstallDataCandidates()
 
 	seen := make(map[string]struct{}, len(candidates))
@@ -193,4 +202,189 @@ func removeUninstallLocation(path string) error {
 		return os.Remove(path)
 	}
 	return os.RemoveAll(path)
+}
+
+// With AGENT_DECK_HOME set, uninstall removes nothing inside or at the
+// home: the override may be a workspace whose own skills/, agents/ or logs/
+// share a name with an agent-deck entry, and a name cannot tell them apart.
+// It lists the agent-deck entries it recognizes there for the user to
+// remove by hand (Codex finding 2, review R1).
+const (
+	// uninstallHomeItemType marks the home in the not-installed preview. It
+	// is NOT a data location: the home itself is never removed.
+	uninstallHomeItemType = "home"
+	// uninstallHomeArtifactType is one recognized agent-deck entry directly
+	// inside the home. It is NOT a data location: it is listed, never
+	// removed.
+	uninstallHomeArtifactType = "home-artifact"
+)
+
+// uninstallHomeArtifactNames are the top-level names agent-deck writes in its
+// config, data and cache dirs, which AGENT_DECK_HOME folds into one flat
+// directory. The base list mirrors agentpaths migrationItems; the rest are
+// the other fixed names resolved via agentpaths (ConfigDir, DataDir,
+// CacheDir, EffectiveDataPath, CachePath) or session.GetAgentDeckDir. The
+// list only decides what uninstall names as agent-deck's; nothing in the
+// home is removed either way.
+var uninstallHomeArtifactNames = map[string]struct{}{
+	// config (migrationItems)
+	"config.toml": {}, "config.json": {}, "skills": {},
+	// data (migrationItems)
+	"profiles": {}, "sessions.json": {}, "hooks": {}, "locks": {}, "cost-events": {},
+	"events": {}, "runtime": {}, "inboxes": {}, "conductor": {}, "watcher": {},
+	"watchers": {}, "triage": {}, "logs": {}, "feedback-state.json": {},
+	"ack-signal": {}, ".ack-signal-legacy": {}, "badge-updates": {},
+	"worker-scratch": {}, "recall.db": {}, "recall": {},
+	// data (other fixed names)
+	"sockets": {}, "multi-repo-worktrees": {}, "pages": {}, "bus": {}, "comms": {},
+	"agents": {}, "sandboxes": {}, "reports.json": {}, "telemetry-state.json": {},
+	"worktree-script-consent.json": {}, "macos-plugin-warning-state.json": {},
+	"web-default-token": {}, ".nav-hint-v1760-shown": {}, ".onboarding-hints-seen": {},
+	".onboarding-welcome-seen": {},
+	// scripts/watchdog/watchdog.py keeps its state in $AGENT_DECK_HOME/watchdog.
+	"watchdog": {},
+	// cache (migrationItems)
+	"update-cache.json": {}, "pricing.json": {}, "debug.log": {}, "cost-debug.log": {},
+	// cache (other fixed names)
+	"model-probe": {}, "remote-sync": {}, "remote-versions.json": {},
+	"statusline-owners.json": {}, "update.log": {}, "update.lock": {},
+	"update-cache.lock": {}, "launchd-rebootstrap-pending.json": {}, "tui": {},
+}
+
+// uninstallHomeArtifactPatterns are the glob-named artifacts: migrationItems'
+// globs, the rotated debug.log backups lumberjack writes and the voice home
+// cache.
+var uninstallHomeArtifactPatterns = []string{
+	"sessions.json*",
+	"debug-dump-*.jsonl",
+	"crash-dump-*.jsonl",
+	"debug-*.log",
+	"debug-*.log.gz",
+	// voiceHomeCachePath: under the override the voice home cache (and its
+	// atomic-write temp file) sits directly in the home.
+	"voice-home-*.json",
+	".voice-home-*",
+}
+
+func isUninstallHomeArtifact(name string) bool {
+	if _, ok := uninstallHomeArtifactNames[name]; ok {
+		return true
+	}
+	for _, pattern := range uninstallHomeArtifactPatterns {
+		if ok, _ := filepath.Match(pattern, name); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// scanUninstallHome lists the entries directly inside home, sorted, split
+// into recognized agent-deck artifacts (full paths) and the names of
+// everything else. It reads only the top level and follows no symlink.
+func scanUninstallHome(home string) (artifacts, others []string, err error) {
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading %s %s: %w", agentpaths.HomeEnv, home, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if isUninstallHomeArtifact(name) {
+			artifacts = append(artifacts, filepath.Join(home, name))
+		} else {
+			others = append(others, name)
+		}
+	}
+	return artifacts, others, nil
+}
+
+// collectUninstallHomeArtifacts is collectUninstallDataLocations under
+// AGENT_DECK_HOME: one item per recognized artifact, never the home, for
+// listing only. It creates nothing itself, though by the time it runs
+// checkHomeAtStartup has already created a missing home (mode 0700); a
+// home that fails the ownership and mode checks is skipped with a warning.
+func collectUninstallHomeArtifacts(home string) []uninstallFoundItem {
+	shown := agentpaths.DisplayPath(home)
+	if _, err := os.Lstat(home); err != nil {
+		return nil
+	}
+	if _, err := agentpaths.LegacyDir(); err != nil {
+		fmt.Printf("Warning: skipping %s %s: %s\n", agentpaths.HomeEnv, shown, agentpaths.DisplayPath(err.Error()))
+		return nil
+	}
+	artifacts, others, err := scanUninstallHome(home)
+	if err != nil {
+		fmt.Printf("Warning: %s\n", agentpaths.DisplayPath(err.Error()))
+		return nil
+	}
+	fmt.Printf("Found: Agent Deck home (%s) at %s\n", agentpaths.HomeEnv, shown)
+	fmt.Printf("       %d agent-deck entries, %d other entries (all left in place)\n", len(artifacts), len(others))
+	items := make([]uninstallFoundItem, 0, len(artifacts))
+	for _, path := range artifacts {
+		info, err := os.Lstat(path)
+		if err != nil {
+			continue
+		}
+		items = append(items, uninstallFoundItem{
+			itemType:    uninstallHomeArtifactType,
+			path:        path,
+			description: describeUninstallLocation(path, info),
+		})
+	}
+	return items
+}
+
+// printUninstallHomeKept tells the user that uninstall leaves AGENT_DECK_HOME
+// and everything in it in place, and lists the agent-deck entries it
+// recognizes there with their paths, for removal by hand. indent prefixes
+// every line. Without an override it prints nothing.
+func printUninstallHomeKept(indent string) {
+	home, ok := agentpaths.HomeOverride()
+	if !ok {
+		return
+	}
+	if _, err := os.Lstat(home); err != nil {
+		return
+	}
+	shown := agentpaths.DisplayPath(home)
+	fmt.Printf("%s○ Agent Deck home (%s): %s (nothing in it is removed)\n", indent, agentpaths.HomeEnv, shown)
+	artifacts, others, err := scanUninstallHome(home)
+	if err != nil {
+		return
+	}
+	if len(artifacts) > 0 {
+		fmt.Printf("%s  agent-deck entries left in place; remove them by hand once you have reviewed them:\n", indent)
+		for _, path := range artifacts {
+			fmt.Printf("%s    %s\n", indent, agentpaths.DisplayPath(path))
+		}
+	}
+	fmt.Printf("%s  %s itself and the %d other entries in it were not touched.\n", indent, shown, len(others))
+}
+
+// printUninstallDefaultDeckKept names the default deck's dirs (the deck that
+// runs without AGENT_DECK_HOME) that exist and that an uninstall under the
+// override leaves in place. The run still removes what the decks share (the
+// binary, the Homebrew package, the tmux config block), so without this
+// line "Uninstall complete!" would read as if all agent-deck state were
+// gone. indent prefixes every line. Without an override it prints nothing.
+func printUninstallDefaultDeckKept(indent string) {
+	if _, ok := agentpaths.HomeOverride(); !ok {
+		return
+	}
+	var existing []agentpaths.DefaultDeckDir
+	for _, dir := range agentpaths.DefaultDeckDirs() {
+		if _, err := os.Lstat(dir.Path); err == nil {
+			existing = append(existing, dir)
+		}
+	}
+	if len(existing) == 0 {
+		return
+	}
+	fmt.Printf("%s○ Default deck (without %s): not touched; run uninstall without %s to remove them:\n", indent, agentpaths.HomeEnv, agentpaths.HomeEnv)
+	for _, dir := range existing {
+		fmt.Printf("%s    %s: %s\n", indent, dir.Label, agentpaths.DisplayPath(dir.Path))
+	}
 }

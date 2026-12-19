@@ -67,8 +67,9 @@ if p.get('prepare'):
         assert not child.is_symlink(), 'lab auth must not symlink live config'
     for name in ('deck', 'config', 'cache', 'data', 'state', 'runtime', 'tmp', 'work', 'bin'):
         (r/name).mkdir(mode=0o700, exist_ok=False)
-    (r/'config'/'agent-deck').mkdir(mode=0o700)
-    (r/'config'/'agent-deck'/'config.toml').write_text(p['config'])
+    # AGENT_DECK_HOME is the deck's only root: its config.toml lives there,
+    # and the XDG config dir is never read while it is set.
+    (r/'deck'/'config.toml').write_text(p['config'])
     (r/'agent-deck').write_text('#!/bin/sh\nexec env -i ' + ' '.join(
         __import__('shlex').quote(k+'='+v) for k,v in env.items()) + ' ' +
         __import__('shlex').quote(p['binary']) + ' "$@"\n')
