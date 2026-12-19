@@ -36,6 +36,10 @@ type SubmittedPrompt struct {
 	Len int `json:"n"`
 	// Hash is the hex SHA-256 of the prompt with all whitespace removed.
 	Hash string `json:"h"`
+	// Before identifies the transcript immediately preceding this submit.
+	// An older record or a failed capture can still help session output,
+	// but cannot establish which turn completed.
+	Before string `json:"b,omitempty"`
 }
 
 // StripAllSpace removes every Unicode whitespace character, NBSP included.
@@ -79,10 +83,65 @@ func (s *Session) recordsSubmits() bool {
 	return s.recordSubmits
 }
 
-// RecordSubmittedPrompt stores the digest of text as the session's
-// submitted-prompt record, replacing the previous one.
+const promptAtStart = "start"
+
+// promptContext hashes up to 32 preceding nonblank rows. Older history
+// can scroll out of CaptureFullHistory while this turn is being drawn.
+// Ignore vertical spacing and indentation, and store no transcript text.
+func promptContext(rows []string) string {
+	h := sha256.New()
+	n := 0
+	for i := len(rows) - 1; i >= 0 && n < 32; i-- {
+		line := strings.TrimSpace(rows[i])
+		if line != "" {
+			h.Write([]byte(line))
+			h.Write([]byte{'\n'})
+			n++
+		}
+	}
+	if n == 0 {
+		return promptAtStart
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// MatchesContext checks that the echo follows the transcript seen at
+// submission. Without any preceding text we rely on the start of the
+// pane, which a full scrollback capture cannot establish.
+func (p SubmittedPrompt) MatchesContext(before []string, content string) bool {
+	if p.Before != promptAtStart {
+		return p.Before != "" && p.Before == promptContext(before)
+	}
+	// A fresh launch may draw a welcome banner before its first echo.
+	if len(before) > 0 && strings.HasPrefix(strings.TrimSpace(before[0]), "Antigravity CLI ") {
+		before = before[1:]
+	}
+	return strings.Count(content, "\n") < fullHistoryLines && promptContext(before) == promptAtStart
+}
+
+// RecordSubmittedPrompt records the prompt just before Enter. If the
+// composer isn't readable, replace the previous record with a digest
+// usable only for display.
 func (s *Session) RecordSubmittedPrompt(text string) error {
-	raw, err := json.Marshal(NewSubmittedPrompt(text))
+	rec := NewSubmittedPrompt(text)
+	if raw, err := s.CaptureFullHistory(); err == nil {
+		if rows, _, ok := AntigravityTranscript(StripANSI(raw)); ok {
+			rec.Before = promptContext(rows)
+		}
+	}
+	return s.writeSubmittedPrompt(rec)
+}
+
+// RecordLaunchPrompt records a prompt passed on the command line. It
+// precedes any turns in the new pane, even if agy has already drawn one.
+func (s *Session) RecordLaunchPrompt(text string) error {
+	rec := NewSubmittedPrompt(text)
+	rec.Before = promptAtStart
+	return s.writeSubmittedPrompt(rec)
+}
+
+func (s *Session) writeSubmittedPrompt(rec SubmittedPrompt) error {
+	raw, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}

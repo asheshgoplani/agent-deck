@@ -116,7 +116,13 @@ for arg in "$@"; do
  has-session|send-keys|paste-buffer) exit 0 ;;
  load-buffer) cat >/dev/null; exit 0 ;;
  list-panes|display-message) printf '0\n'; exit 0 ;;
- capture-pane) cat "$ISSUE3621_PANE"; exit 0 ;;
+ capture-pane)
+   if [ -n "$ISSUE3621_BEFORE" ] && [ ! -f "$ISSUE3621_PANE.opt" ]; then
+     printf '%s' "$ISSUE3621_BEFORE"
+   else
+     cat "$ISSUE3621_PANE"
+   fi
+   exit 0 ;;
  set-option) printf '%s\n' "$last" > "$ISSUE3621_PANE.opt"; exit 0 ;;
  show-options) cat "$ISSUE3621_PANE.opt" 2>/dev/null; exit 0 ;;
  esac
@@ -214,6 +220,7 @@ func issue3621Daemon(t *testing.T, profile string) (*TransitionDaemon, map[strin
 // sentinel at the end of its reply still becomes one finished record.
 func TestIssue3621AntigravityStopSentinelBecomesDoneRecord(t *testing.T) {
 	issue3621FakeTmux(t, agyFinishedPane)
+	t.Setenv("ISSUE3621_BEFORE", "  Antigravity CLI v1.5.30 · Gemini Pro\n\n"+agyComposer)
 	d, byID, parentID, childID := issue3621Daemon(t, "_test-3621-agy-done")
 	issue3629Deliver(t, byID[childID], "Reply with exactly the word BRAVO, then finish.")
 	hs := map[string]*HookStatus{childID: {Status: "waiting", Event: "Stop", UpdatedAt: time.Now()}}

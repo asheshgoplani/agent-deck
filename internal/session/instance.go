@@ -2450,7 +2450,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	// records what it submits: record it here, so the pane reader can tell
 	// the echoed prompt from the reply (#3621 review B1).
 	if message != "" && promptEmbeddedInCommand && IsAntigravityCompatible(i.Tool) {
-		if err := i.tmuxSession.RecordSubmittedPrompt(message); err != nil {
+		if err := i.tmuxSession.RecordLaunchPrompt(message); err != nil {
 			sessionLog.Warn("record_submitted_prompt_failed", slog.String("error", err.Error()))
 		}
 	}

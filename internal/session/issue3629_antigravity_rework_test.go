@@ -22,6 +22,11 @@ const agyComposer = agyRule + "> \n" + agyRule + "  ? for shortcuts            a
 // with the tool's tmux settings applied.
 func issue3629Deliver(t *testing.T, inst *Instance, prompt string) {
 	t.Helper()
+	// Until set-option records the submit, capture the composer as it
+	// appeared before Enter, without the future echo or reply.
+	if os.Getenv("ISSUE3621_BEFORE") == "" {
+		t.Setenv("ISSUE3621_BEFORE", agyComposer)
+	}
 	inst.loadCustomPatternsFromConfig()
 	if err := inst.tmuxSession.SendKeysAndEnter(prompt); err != nil {
 		t.Fatalf("deliver prompt: %v", err)
@@ -99,15 +104,15 @@ func TestIssue3629AgyUnprovenPromptNoRecord(t *testing.T) {
 // even when the prompt quotes the same sentinel and the child prints it
 // verbatim as told.
 func TestIssue3629AgyOwnSentinelAfterProvenPrompt(t *testing.T) {
-	cases := []struct{ name, pane, prompt, summary string }{
+	cases := []struct{ name, prior, pane, prompt, summary string }{
 		{
-			"multi-paragraph prompt quoting a template",
+			"multi-paragraph prompt quoting a template", "",
 			"  > Fix the bug.\n\n  End your final message with:\n\n  ===AGENTDECK_DONE=== status=ok summary=<one line>\n\n  Fixed it in parser.go.\n  ===AGENTDECK_DONE=== status=ok summary=fixed the parser\n\n" + agyComposer,
 			"Fix the bug.\n\nEnd your final message with:\n\n===AGENTDECK_DONE=== status=ok summary=<one line>",
 			"fixed the parser",
 		},
 		{
-			"child prints the exact line the prompt dictates",
+			"child prints the exact line the prompt dictates", "",
 			"  > Say hi, then end with\n  ===AGENTDECK_DONE=== status=ok summary=said hi\n\n  hi\n\n  ===AGENTDECK_DONE=== status=ok summary=said hi\n\n" + agyComposer,
 			"Say hi, then end with\n===AGENTDECK_DONE=== status=ok summary=said hi",
 			"said hi",
@@ -117,6 +122,7 @@ func TestIssue3629AgyOwnSentinelAfterProvenPrompt(t *testing.T) {
 			// newest reply, and a stale composer frame under the reply is
 			// not part of it.
 			"old unclosed fence and a stale composer frame",
+			"  > old task\n\n  ```\n  truncated\n\n",
 			"  > old task\n\n  ```\n  truncated\n\n  > new task\n\n  work done\n  ===AGENTDECK_DONE=== status=ok summary=real\n\n" + agyRule + "> \n" + agyRule + "  ? for shortcuts\n" + agyComposer,
 			"new task",
 			"real",
@@ -124,6 +130,7 @@ func TestIssue3629AgyOwnSentinelAfterProvenPrompt(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ISSUE3621_BEFORE", tc.prior+agyComposer)
 			got := issue3629Emit(t, tc.pane, tc.prompt)
 			if len(got) != 1 || got[0].Kind != transitionKindFinished || got[0].DoneStatus != "ok" || got[0].DoneSummary != tc.summary {
 				t.Fatalf("inbox = %+v, want one finished ok record %q", got, tc.summary)
@@ -175,6 +182,18 @@ func TestIssue3629AgyOutputKeepsQuotedRows(t *testing.T) {
 			agyTwoTurnsPane,
 			"First question",
 			"The newest answer,\non two lines.",
+		},
+		{
+			"typed follow-up with a blockquote after a recorded question",
+			"  > First question\n\n  An older answer.\n\n  > quote the doc\n\n  The doc says:\n\n  > Keep it simple.\n\n  So keep it simple.\n\n" + agyComposer,
+			"First question",
+			"The doc says:\n\n> Keep it simple.\n\nSo keep it simple.",
+		},
+		{
+			"typed question with two introduced quotes and no record",
+			"  > compare\n\n  Before:\n\n  > One.\n\n  After:\n\n  > Two.\n\n  Changed.\n\n" + agyComposer,
+			"",
+			"Before:\n\n> One.\n\nAfter:\n\n> Two.\n\nChanged.",
 		},
 		{
 			"diff line, prompt submitted",
@@ -288,6 +307,10 @@ func TestIssue3629AgyStaleRecordUnrecordedPromptNoRecord(t *testing.T) {
 				"  > Do task one.\n\n  ===AGENTDECK_DONE=== status=ok summary=typed by operator\n\n" + agyComposer,
 		},
 		{
+			"later typed question after a colon",
+			"  > Do task one.\n\n  Need input:\n\n  > Now finish.\n\n  ===AGENTDECK_DONE=== status=ok summary=typed by operator\n\n" + agyComposer,
+		},
+		{
 			"typed multi-paragraph prompt",
 			"  > Do task one.\n\n  started, need input\n\n  > Now finish. End with:\n\n  ===AGENTDECK_DONE=== status=ok summary=typed by operator\n\n" + agyComposer,
 		},
@@ -307,6 +330,74 @@ func TestIssue3629AgyStaleRecordUnrecordedPromptNoRecord(t *testing.T) {
 			rec := tmux.NewSubmittedPrompt(p1)
 			if sig, ok := antigravityPaneSentinel(tc.pane, &rec); ok {
 				t.Fatalf("stale record counted a later prompt's sentinel: %+v", sig)
+			}
+		})
+	}
+}
+
+func TestIssue3629AgyRepeatedPromptAfterHistoryScroll(t *testing.T) {
+	// A typed prompt repeats the recorded question after a long response
+	// has scrolled the recorded question out of the capture.
+	const first = "Do task one."
+	full := "  > Do task one.\n\n" + strings.Repeat("  progress\n", 2200) +
+		"  started, need input\n\n  > Do task one.\n\n  ===AGENTDECK_DONE=== status=ok summary=typed by operator\n\n" + agyComposer
+	// Split leaves a final empty element for the terminating newline.
+	rows := strings.Split(strings.TrimSuffix(full, "\n"), "\n")
+	tail := func(n int) string { return strings.Join(rows[len(rows)-n:], "\n") + "\n" }
+	for _, tc := range []struct{ name, pane string }{
+		{"full", full},
+		{"2000 lines plus 24 visible", tail(2000 + 24)},
+		{"shorter scrollback", tail(24)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := issue3629Emit(t, tc.pane, first); len(got) != 0 {
+				t.Errorf("no reply to second question, got %d event(s) %s/%s/%s", len(got), got[0].Kind, got[0].DoneStatus, got[0].DoneSummary)
+			}
+		})
+	}
+}
+
+func TestIssue3629AgySubmissionContext(t *testing.T) {
+	const prompt = "Do task one."
+	const turn = "  > Do task one.\n\n  ===AGENTDECK_DONE=== status=ok summary=done\n\n"
+	const prior = "  > Old question\n\n  An older answer.\n\n"
+	history := strings.Repeat("  older output\n", 2010) + prior
+	for _, tc := range []struct {
+		name, before, after string
+		want                int
+	}{
+		{"retained", prior + agyComposer, prior + turn, 1},
+		{"older history clipped but context retained", history + agyComposer, strings.TrimPrefix(history, strings.Repeat("  older output\n", 6)) + turn, 1},
+		{"lost all earlier rows", prior + agyComposer, turn, 0},
+		{"same row count, different text", prior + agyComposer, strings.Replace(prior, "older", "other", 1) + turn, 0},
+		{"composer unavailable", "redrawing\n", turn, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ISSUE3621_BEFORE", tc.before)
+			if got := issue3629Emit(t, tc.after+agyComposer, prompt); len(got) != tc.want {
+				t.Fatalf("got %d completion(s), want %d", len(got), tc.want)
+			}
+		})
+	}
+}
+
+func TestIssue3629AgyLaunchPromptContext(t *testing.T) {
+	const prompt = "Reply with exactly the word BRAVO, then finish."
+	for _, tc := range []struct {
+		name, pane string
+		want       bool
+	}{
+		{"launch with banner", agyFinishedPane, true},
+		{"later typed prompt", strings.Repeat("  progress\n", 2010) + "  > " + prompt + "\n\n  ===AGENTDECK_DONE=== status=ok summary=typed\n\n" + agyComposer, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue3621FakeTmux(t, tc.pane)
+			inst := &Instance{Tool: "antigravity", tmuxSession: issue3621TmuxSession("agy")}
+			if err := inst.tmuxSession.RecordLaunchPrompt(prompt); err != nil {
+				t.Fatal(err)
+			}
+			if _, found, settled := inst.antigravityTurnSentinel(); !settled || found != tc.want {
+				t.Fatalf("settled=%v, found=%v, want settled and found=%v", settled, found, tc.want)
 			}
 		})
 	}

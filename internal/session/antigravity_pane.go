@@ -25,15 +25,9 @@ import (
 // agent-deck submitted (tmux.SubmittedPrompt); the done scan reads nothing
 // without that proof.
 
-var (
-	// agyRuleLine is a horizontal rule framing the composer.
-	agyRuleLine = regexp.MustCompile(`^[ \t]*─{5,}[ \t]*$`)
-	// agyPromptEcho is the operator's prompt as agy echoes it in the
-	// transcript. An empty "> " is a stale composer, not a prompt.
-	agyPromptEcho = regexp.MustCompile(`^[ \t]*>[ \t\x{00a0}]*\S`)
-	// agyBareMarker is the ">" row of a stale composer frame.
-	agyBareMarker = regexp.MustCompile(`^[ \t]*>[ \t\x{00a0}]*$`)
-)
+// agyPromptEcho is the operator's prompt as agy echoes it in the
+// transcript. An empty "> " is a stale composer, not a prompt.
+var agyPromptEcho = regexp.MustCompile(`^[ \t]*>[ \t\x{00a0}]*\S`)
 
 const (
 	// agyWrapSlack is how far short of the composer rule's width a row may
@@ -47,35 +41,6 @@ const (
 	// are tried against the submitted-prompt record.
 	agyEchoCandidates = 64
 )
-
-// agyTranscript returns the rows above the live composer, with the rows of
-// any stale composer frame that inline redraw left in the transcript (rules,
-// footers, a bare ">" marker) dropped, and the live composer rule's width in
-// columns. ok is false when no live composer is drawn.
-func agyTranscript(content string) (rows []string, width int, ok bool) {
-	lines := strings.Split(content, "\n")
-	top := antigravityComposerTop(lines)
-	if top < 0 {
-		return nil, 0, false
-	}
-	rows = make([]string, 0, top)
-	for _, line := range lines[:top] {
-		if agyStaleFrameRow(line) {
-			continue
-		}
-		rows = append(rows, line)
-	}
-	return rows, utf8.RuneCountInString(strings.TrimRight(lines[top], " \t")), true
-}
-
-// agyStaleFrameRow reports a row of a stale composer frame: a rule, a
-// footer or a bare ">" marker. The substring tests keep the regexes off
-// ordinary transcript rows.
-func agyStaleFrameRow(line string) bool {
-	return (strings.Contains(line, "─────") && agyRuleLine.MatchString(line)) ||
-		(strings.Contains(line, ">") && agyBareMarker.MatchString(line)) ||
-		strings.Contains(line, "? for shortcuts")
-}
 
 // agyProvenEcho requires a unique match in the captured transcript. A
 // later typed prompt can repeat the entire submission as its first paragraph.
@@ -116,25 +81,31 @@ func agyProvenEcho(rows []string, rec tmux.SubmittedPrompt) (first, last int, ok
 	return first, last, ok
 }
 
-// agyFallbackEcho is the echoed prompt when no submitted-prompt record
-// matches (the operator typed it, or agy echoed it in another form): the last
-// echo-shaped row that starts a paragraph, so a diff or quoted line inside a
-// reply is not taken for it. The prompt is guessed to run on to the first
-// blank row; agy draws no end marker, so a prompt with its own blank rows
-// shows its later paragraphs in the reply. Only `session output` uses this
-// guess, never the done scan.
-func agyFallbackEcho(rows []string) (first, last int, ok bool) {
+// agyFallbackEcho finds the last prompt-shaped paragraph and guesses
+// that the prompt ends at its first blank row. Inline diff rows don't
+// start paragraphs. For display only, look past blockquotes introduced
+// by a colon. The done scan must treat even those as possible prompts.
+func agyFallbackEcho(rows []string, skipQuotes bool) (last int, ok bool) {
 	for p := len(rows) - 1; p >= 0; p-- {
 		if !strings.Contains(rows[p], ">") || !agyPromptEcho.MatchString(rows[p]) || (p > 0 && strings.TrimSpace(rows[p-1]) != "") {
 			continue
+		}
+		if skipQuotes {
+			prev := p - 1
+			for prev >= 0 && strings.TrimSpace(rows[prev]) == "" {
+				prev--
+			}
+			if prev >= 0 && strings.HasSuffix(strings.TrimSpace(rows[prev]), ":") {
+				continue
+			}
 		}
 		last = p
 		for last+1 < len(rows) && strings.TrimSpace(rows[last+1]) != "" {
 			last++
 		}
-		return p, last, true
+		return last, true
 	}
-	return 0, 0, false
+	return 0, false
 }
 
 // parseAntigravityReply returns the last reply in an agy pane (ANSI
@@ -143,7 +114,7 @@ func agyFallbackEcho(rows []string) (first, last int, ok bool) {
 // shows no composer or no echoed prompt above it: then there is no turn to
 // read, and reply is "".
 func parseAntigravityReply(content string, rec *tmux.SubmittedPrompt) (reply string, prompted bool) {
-	rows, _, ok := agyTranscript(content)
+	rows, _, ok := tmux.AntigravityTranscript(content)
 	if !ok {
 		return "", false
 	}
@@ -151,24 +122,14 @@ func parseAntigravityReply(content string, rec *tmux.SubmittedPrompt) (reply str
 	if rec != nil {
 		if _, end, proven := agyProvenEcho(rows, *rec); proven {
 			last = end
-			// A later paragraph may be a typed follow-up. For display
-			// only, keep a blockquote introduced by a colon as part of
-			// the answer. Completion never relies on this heuristic.
-			reply := rows[end+1:]
-			if start, _, later := agyFallbackEcho(reply); later {
-				before := trimBlankEdges(reply[:start])
-				if len(before) == 0 || !strings.HasSuffix(strings.TrimSpace(before[len(before)-1]), ":") {
-					last = -1
-				}
-			}
 		}
 	}
+	// Search only after the recorded prompt, including all its paragraphs.
+	if end, found := agyFallbackEcho(rows[last+1:], true); found {
+		last += 1 + end
+	}
 	if last < 0 {
-		_, end, found := agyFallbackEcho(rows)
-		if !found {
-			return "", false
-		}
-		last = end
+		return "", false
 	}
 	body := make([]string, 0, len(rows)-last-1)
 	for _, line := range rows[last+1:] {
@@ -250,12 +211,14 @@ func antigravityPaneSentinel(content string, rec *tmux.SubmittedPrompt) (DoneSig
 	if rec == nil {
 		return DoneSignal{}, false
 	}
-	rows, width, ok := agyTranscript(content)
+	rows, width, ok := tmux.AntigravityTranscript(content)
 	if !ok {
 		return DoneSignal{}, false
 	}
-	_, end, proven := agyProvenEcho(rows, *rec)
-	if !proven {
+	first, end, proven := agyProvenEcho(rows, *rec)
+	// The original echo may have scrolled out of the capture. A unique
+	// match for its text alone could be a later, operator-typed question.
+	if !proven || !rec.MatchesContext(rows[:first], content) {
 		return DoneSignal{}, false
 	}
 	reply := rows[end+1:]
@@ -263,7 +226,7 @@ func antigravityPaneSentinel(content string, rec *tmux.SubmittedPrompt) (DoneSig
 	// proven echo that agent-deck has no record of (typed, --draft, send-keys,
 	// or RecordSubmittedPrompt failed): its quoted sentinel is not the
 	// child's. Fail closed.
-	if _, _, later := agyFallbackEcho(reply); later {
+	if _, later := agyFallbackEcho(reply, false); later {
 		return DoneSignal{}, false
 	}
 	last := len(reply) - 1
@@ -326,17 +289,6 @@ func agyRowWrapped(row, next string, width int) bool {
 	}
 	used := utf8.RuneCountInString(strings.TrimRight(row, " \t"))
 	return used+1+utf8.RuneCountInString(fields[0]) > width-agyWrapSlack
-}
-
-// antigravityComposerTop returns the index of the live composer's top rule:
-// the last rule followed by the ">" row, or -1.
-func antigravityComposerTop(lines []string) int {
-	for i := len(lines) - 2; i >= 0; i-- {
-		if agyRuleLine.MatchString(lines[i]) && strings.HasPrefix(strings.TrimSpace(lines[i+1]), ">") {
-			return i
-		}
-	}
-	return -1
 }
 
 // antigravityTurnSentinel reads this session's pane for the done scan

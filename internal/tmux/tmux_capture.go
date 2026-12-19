@@ -206,6 +206,10 @@ func (s *Session) CapturePrimaryPaneFresh() (string, error) {
 	return string(output), nil
 }
 
+const fullHistoryLines = 2000
+
+var fullHistoryStart = fmt.Sprintf("-%d", fullHistoryLines)
+
 // CaptureFullHistory captures the scrollback history (limited to last 2000 lines for performance)
 func (s *Session) CaptureFullHistory() (string, error) {
 	// Limit to last 2000 lines to balance content availability with memory usage
@@ -213,7 +217,7 @@ func (s *Session) CaptureFullHistory() (string, error) {
 	// Bounded — see tmuxPollTimeout. The TUI calls this on a cadence, and it
 	// was the single largest CPU sink in the 2026-07-21 incident: three
 	// concurrent `capture-pane -S -2000` clients, each spinning >20 minutes.
-	output, err := s.runBoundedOutput("capture-pane", "-t", s.TmuxName(), "-p", "-e", "-S", "-2000")
+	output, err := s.runBoundedOutput("capture-pane", "-t", s.TmuxName(), "-p", "-e", "-S", fullHistoryStart)
 	if err != nil {
 		if captureGoneFromErr(err) {
 			return "", ErrCaptureGone
@@ -257,7 +261,7 @@ func (s *Session) CaptureHistoryLines(n int) (string, error) {
 func (s *Session) CapturePrimaryFullHistory() (string, error) {
 	// Bounded for the same reason as CaptureFullHistory: this is polled on a
 	// cadence, and an unreaped capture-pane client spins at 100% CPU forever.
-	output, err := s.runBoundedOutput("capture-pane", "-t", s.primaryWindowTarget(), "-p", "-e", "-S", "-2000")
+	output, err := s.runBoundedOutput("capture-pane", "-t", s.primaryWindowTarget(), "-p", "-e", "-S", fullHistoryStart)
 	if err != nil {
 		return "", fmt.Errorf("failed to capture primary history: %w", err)
 	}
@@ -268,7 +272,7 @@ func (s *Session) CapturePrimaryFullHistory() (string, error) {
 func (s *Session) CaptureWindowFullHistory(windowIndex int) (string, error) {
 	target := fmt.Sprintf("%s:%d", s.TmuxName(), windowIndex)
 	// Bounded — see tmuxPollTimeout.
-	output, err := s.runBoundedOutput("capture-pane", "-t", target, "-p", "-e", "-S", "-2000")
+	output, err := s.runBoundedOutput("capture-pane", "-t", target, "-p", "-e", "-S", fullHistoryStart)
 	if err != nil {
 		return "", fmt.Errorf("failed to capture window %d history: %w", windowIndex, err)
 	}
