@@ -847,6 +847,7 @@ Auto-detects current session if no ID provided.
 
 **JSON output includes:**
 - Session details (id, title, status, path, group, tool)
+- `color` matches `list --json`. It is a hex string such as `"#2f86d6"` or an ANSI palette index such as `"203"`. Both commands omit it when unset.
 - Claude/Gemini session ID
 - Attached MCPs (local, global, project)
 - tmux session name
