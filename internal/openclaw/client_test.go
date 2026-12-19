@@ -331,3 +331,111 @@ func TestClientRequestTimeout(t *testing.T) {
 	_, err := client.Request(cancelledCtx, "anything", nil)
 	assert.Error(t, err)
 }
+
+func TestClientHandleMessageDuplicateResponseDoesNotDeadlock(t *testing.T) {
+	client := NewClient(DefaultGatewayURL, "")
+	respCh := make(chan *ResponseFrame, 1)
+
+	client.pendMu.Lock()
+	client.pending["req-dup"] = respCh
+	client.pendMu.Unlock()
+
+	raw := mustMarshal(ResponseFrame{
+		Type:    FrameTypeResponse,
+		ID:      "req-dup",
+		OK:      true,
+		Payload: mustMarshal(map[string]string{"status": "ok"}),
+	})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		client.handleMessage(raw)
+		client.handleMessage(raw)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handleMessage deadlocked on duplicate response ID")
+	}
+
+	select {
+	case resp := <-respCh:
+		require.True(t, resp.OK)
+	default:
+		t.Fatal("expected first response to be delivered")
+	}
+}
+
+func TestClientReadLoopExitDoesNotDeadlockWithFullPendingChannel(t *testing.T) {
+	server := mockGateway(t, "test-password")
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	client := NewClient(wsURL, "test-password")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, client.Connect(ctx))
+
+	// Simulate a pending entry whose buffered response channel is already full
+	// (e.g. response arrived right as the caller timed out before its deferred delete).
+	staleCh := make(chan *ResponseFrame, 1)
+	staleCh <- &ResponseFrame{Type: FrameTypeResponse, ID: "req-stale", OK: true}
+	client.pendMu.Lock()
+	client.pending["req-stale"] = staleCh
+	client.pendMu.Unlock()
+
+	require.NoError(t, client.Close())
+
+	// Wait for readLoop's defer to drain and clear c.pending; before the fix,
+	// readLoop blocks forever on `ch <- ...` while holding c.pendMu.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		locked := make(chan int, 1)
+		go func() {
+			client.pendMu.Lock()
+			n := len(client.pending)
+			client.pendMu.Unlock()
+			locked <- n
+		}()
+
+		select {
+		case n := <-locked:
+			if n == 0 {
+				return
+			}
+		case <-time.After(200 * time.Millisecond):
+			t.Fatal("pendMu deadlocked during readLoop cleanup")
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for readLoop to clear pending map")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestClientConnectWithReconnectCloseNoRace(t *testing.T) {
+	server := mockGateway(t, "test-password")
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+
+	for range 10 {
+		client := NewClient(wsURL, "test-password")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		require.NoError(t, client.ConnectWithReconnect(ctx))
+		cancel()
+
+		// Close concurrently with readLoop exiting; under -race this catches
+		// unsynchronized access to autoReconnect / conn / hello.
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = client.Hello()
+		}()
+		require.NoError(t, client.Close())
+		<-done
+	}
+}

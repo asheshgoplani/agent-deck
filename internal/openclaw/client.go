@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -52,7 +53,7 @@ type Client struct {
 	closeOnce sync.Once
 
 	// Reconnection state
-	autoReconnect bool
+	autoReconnect atomic.Bool
 	backoff       time.Duration
 }
 
@@ -69,13 +70,12 @@ func NewClient(url, password string, opts ...ClientOption) *Client {
 		url = DefaultGatewayURL
 	}
 	c := &Client{
-		url:           url,
-		password:      password,
-		events:        make(chan *GatewayEvent, 256),
-		pending:       make(map[string]chan *ResponseFrame),
-		closed:        make(chan struct{}),
-		autoReconnect: false,
-		backoff:       initialBackoff,
+		url:      url,
+		password: password,
+		events:   make(chan *GatewayEvent, 256),
+		pending:  make(map[string]chan *ResponseFrame),
+		closed:   make(chan struct{}),
+		backoff:  initialBackoff,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -99,8 +99,9 @@ func (c *Client) Connect(ctx context.Context) error {
 	c.connMu.Unlock()
 
 	// Step 1: Wait for connect.challenge event
-	challenge, err := c.waitForChallenge(ctx)
+	challenge, err := c.waitForChallenge(ctx, conn)
 	if err != nil {
+		c.clearConn(conn)
 		conn.Close()
 		return remoteError{fmt.Errorf("challenge: %w", err)}
 	}
@@ -108,14 +109,17 @@ func (c *Client) Connect(ctx context.Context) error {
 	_ = challenge // nonce received but not used in password auth
 
 	// Step 2: Send connect request
-	helloOk, err := c.sendConnect(ctx)
+	helloOk, err := c.sendConnect(ctx, conn)
 	if err != nil {
+		c.clearConn(conn)
 		conn.Close()
 		return remoteError{fmt.Errorf("connect: %w", err)}
 	}
 
+	c.connMu.Lock()
 	c.hello = helloOk
 	c.backoff = initialBackoff // reset on successful connect
+	c.connMu.Unlock()
 
 	clientLog.Info("connected",
 		slog.String("server_version", helloOk.Server.Version),
@@ -124,14 +128,14 @@ func (c *Client) Connect(ctx context.Context) error {
 	)
 
 	// Start read loop
-	go c.readLoop()
+	go c.readLoop(conn)
 
 	return nil
 }
 
 // ConnectWithReconnect connects and automatically reconnects on disconnection.
 func (c *Client) ConnectWithReconnect(ctx context.Context) error {
-	c.autoReconnect = true
+	c.autoReconnect.Store(true)
 	return c.Connect(ctx)
 }
 
@@ -183,13 +187,15 @@ func (c *Client) Events() <-chan *GatewayEvent {
 
 // Hello returns the hello-ok response from the gateway, available after Connect.
 func (c *Client) Hello() *HelloOk {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
 	return c.hello
 }
 
 // Close shuts down the client and WebSocket connection.
 func (c *Client) Close() error {
 	c.closeOnce.Do(func() {
-		c.autoReconnect = false
+		c.autoReconnect.Store(false)
 		close(c.closed)
 	})
 	c.connMu.Lock()
@@ -198,6 +204,14 @@ func (c *Client) Close() error {
 		return c.conn.Close()
 	}
 	return nil
+}
+
+func (c *Client) clearConn(conn *websocket.Conn) {
+	c.connMu.Lock()
+	if c.conn == conn {
+		c.conn = nil
+	}
+	c.connMu.Unlock()
 }
 
 // --- Convenience methods ---
@@ -290,18 +304,18 @@ func (c *Client) ChannelsStatus(ctx context.Context) (json.RawMessage, error) {
 
 // --- Internal methods ---
 
-func (c *Client) waitForChallenge(ctx context.Context) (*ChallengePayload, error) {
+func (c *Client) waitForChallenge(ctx context.Context, conn *websocket.Conn) (*ChallengePayload, error) {
 	// Read a single message expecting connect.challenge
 	deadline := time.Now().Add(challengeTimeout)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
 	}
-	if err := c.conn.SetReadDeadline(deadline); err != nil {
+	if err := conn.SetReadDeadline(deadline); err != nil {
 		return nil, fmt.Errorf("set challenge read deadline: %w", err)
 	}
-	defer func() { _ = c.conn.SetReadDeadline(time.Time{}) }()
+	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
 
-	_, msg, err := c.conn.ReadMessage()
+	_, msg, err := conn.ReadMessage()
 	if err != nil {
 		return nil, fmt.Errorf("read challenge: %w", err)
 	}
@@ -328,7 +342,7 @@ func (c *Client) waitForChallenge(ctx context.Context) (*ChallengePayload, error
 	return &challenge, nil
 }
 
-func (c *Client) sendConnect(ctx context.Context) (*HelloOk, error) {
+func (c *Client) sendConnect(ctx context.Context, conn *websocket.Conn) (*HelloOk, error) {
 	id := uuid.New().String()
 	frame := RequestFrame{
 		Type:   FrameTypeRequest,
@@ -360,12 +374,12 @@ func (c *Client) sendConnect(ctx context.Context) (*HelloOk, error) {
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
 	}
-	if err := c.conn.SetReadDeadline(deadline); err != nil {
+	if err := conn.SetReadDeadline(deadline); err != nil {
 		return nil, fmt.Errorf("set hello read deadline: %w", err)
 	}
-	defer func() { _ = c.conn.SetReadDeadline(time.Time{}) }()
+	defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
 
-	_, msg, err := c.conn.ReadMessage()
+	_, msg, err := conn.ReadMessage()
 	if err != nil {
 		return nil, fmt.Errorf("read hello-ok: %w", err)
 	}
@@ -393,28 +407,32 @@ func (c *Client) sendConnect(ctx context.Context) (*HelloOk, error) {
 	return &hello, nil
 }
 
-func (c *Client) readLoop() {
+func (c *Client) readLoop(conn *websocket.Conn) {
 	defer func() {
-		c.connMu.Lock()
-		if c.conn != nil {
-			c.conn.Close()
-		}
-		c.connMu.Unlock()
+		c.clearConn(conn)
+		_ = conn.Close()
 
-		// Fail all pending requests
+		// Fail all pending requests without blocking if a response was already buffered.
 		c.pendMu.Lock()
 		for id, ch := range c.pending {
-			ch <- &ResponseFrame{
+			select {
+			case ch <- &ResponseFrame{
 				OK:    false,
 				Error: &ErrorShape{Code: "DISCONNECTED", Message: "connection closed"},
+			}:
+			default:
 			}
 			delete(c.pending, id)
 		}
 		c.pendMu.Unlock()
 
 		// Auto-reconnect
-		if c.autoReconnect {
-			go c.reconnect()
+		if c.autoReconnect.Load() {
+			select {
+			case <-c.closed:
+			default:
+				go c.reconnect()
+			}
 		}
 	}()
 
@@ -425,7 +443,7 @@ func (c *Client) readLoop() {
 		default:
 		}
 
-		_, msg, err := c.conn.ReadMessage()
+		_, msg, err := conn.ReadMessage()
 		if err != nil {
 			select {
 			case <-c.closed:
@@ -456,9 +474,15 @@ func (c *Client) handleMessage(msg []byte) {
 		}
 		c.pendMu.Lock()
 		ch, ok := c.pending[resp.ID]
+		if ok {
+			delete(c.pending, resp.ID)
+		}
 		c.pendMu.Unlock()
 		if ok {
-			ch <- &resp
+			select {
+			case ch <- &resp:
+			default:
+			}
 		}
 
 	case FrameTypeEvent:
@@ -488,7 +512,11 @@ func (c *Client) reconnect() {
 		default:
 		}
 
-		clientLog.Info("reconnecting", slog.Duration("backoff", c.backoff))
+		c.connMu.Lock()
+		backoff := c.backoff
+		c.connMu.Unlock()
+
+		clientLog.Info("reconnecting", slog.Duration("backoff", backoff))
 
 		// Notify consumers of reconnection attempt
 		select {
@@ -496,12 +524,12 @@ func (c *Client) reconnect() {
 		default:
 		}
 
-		time.Sleep(c.backoff)
-
+		timer := time.NewTimer(backoff)
 		select {
 		case <-c.closed:
+			timer.Stop()
 			return
-		default:
+		case <-timer.C:
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -510,7 +538,9 @@ func (c *Client) reconnect() {
 
 		if err != nil {
 			clientLog.Warn("reconnect_failed", slog.String("error", err.Error()))
+			c.connMu.Lock()
 			c.backoff = min(c.backoff*backoffFactor, maxBackoff)
+			c.connMu.Unlock()
 			continue
 		}
 
