@@ -866,7 +866,10 @@ func (s *Session) IsClaudeRunning() bool {
 	return false
 }
 
-// SendCommand sends a command to the tmux session and presses Enter
+// SendCommand sends a command to the tmux session and presses Enter. It is
+// a raw pane write with no gate: production code must not call it (the
+// input gate's guard test, internal/send/gate_lint_test.go, fails on any
+// use outside the tests).
 func (s *Session) SendCommand(command string) error {
 	return s.SendKeysAndEnter(command)
 }

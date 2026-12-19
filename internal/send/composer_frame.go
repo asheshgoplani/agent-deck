@@ -156,7 +156,7 @@ func promptRowFirst(body []string) bool {
 // it starts with a glyph, sits at its own indent, or is a second status row.
 func selectionRowBelow(rows []string, bottom, i int) bool {
 	row := rows[i]
-	if selectedOptionRow.MatchString(row) {
+	if composerSelectedOptionRow.MatchString(row) {
 		return true
 	}
 	indent := len(row) - len(strings.TrimLeft(row, " \t"))
@@ -232,7 +232,10 @@ func lastNonBlank(rows []string) int {
 	return -1
 }
 
-var selectedOptionRow = regexp.MustCompile(`^[\s\x{00a0}]*[❯›][\s\x{00a0}]*\d+\.(\s|$)`)
+// composerSelectedOptionRow is a highlighted numbered option ("❯ 1. Yes")
+// under Claude's composer frame. gate.go's selectedOptionRow is the
+// input gate's broader reading of a highlighted option row.
+var composerSelectedOptionRow = regexp.MustCompile(`^[\s\x{00a0}]*[❯›][\s\x{00a0}]*\d+\.(\s|$)`)
 
 func isPromptMarkerRow(row string) bool {
 	return strings.HasPrefix(row, "❯") || strings.HasPrefix(row, "›")

@@ -77,16 +77,33 @@ func checkCodexSendNotify(t *testing.T, mode string) {
 	rollout := filepath.Join(home, ".codex", "sessions", "2026", "09", "23", "rollout-2026-09-23T05-13-42-"+thread+".jsonl")
 	script := filepath.Join(project, "composer")
 	capture := filepath.Join(project, "input")
-	writeFile(t, script, `#!/bin/sh
-printf '› \033[2mAsk Codex to do anything\033[0m\n'
+	// Echo the paste inside the Codex cell. The terminal's default echo
+	// would put the body at column zero below the placeholder, outside
+	// the composer that the send gate checks again before Enter.
+	writeFile(t, script, `#!/bin/bash
+stty -echo
+idle() { printf '\033[2J\033[H› \033[2mAsk Codex to do anything\033[0m'; }
+idle
 n=0
-while IFS= read -r line; do
+line=
+prefix='› '
+while IFS= read -r -n 1 ch; do
+  if [ -n "$ch" ]; then
+    line+="$ch"
+    printf '\r\033[2K%s%s' "$prefix" "$line"
+    continue
+  fi
   printf '%s\n' "$line" >> "$1"
   if [ "$line" = 'reply with OK' ]; then
     n=$((n+1))
     printf '{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-%s"}}\n' "$n" >> "$2"
-    printf '\033[2J\033[H› \033[2mAsk Codex to do anything\033[0m\n'
+    idle
+    prefix='› '
+  elif [ -n "$line" ]; then
+    printf '\n  '
+    prefix='  '
   fi
+  line=
 done
 `, 0700)
 	if err := sess.Start(fmt.Sprintf("%q %q %q", script, capture, rollout)); err != nil {

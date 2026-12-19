@@ -79,7 +79,7 @@ func TestIssue2537_EventsForAStoppedConductorAreDeliveredOnceAfterQuit(t *testin
 	var conductor struct {
 		ID string `json:"id"`
 	}
-	out := e.cli("launch", filepath.Join(e.root, "proj"), "-t", "conductor-demo", "-c", "cat >/dev/null", "--no-parent", "--json")
+	out := e.cli("launch", filepath.Join(e.root, "proj"), "-t", "conductor-demo", "-c", promptPaneCommand, "--no-parent", "--json")
 	if err := json.Unmarshal([]byte(out), &conductor); err != nil || conductor.ID == "" {
 		t.Fatalf("launch conductor-demo: %v\n%s", err, out)
 	}
