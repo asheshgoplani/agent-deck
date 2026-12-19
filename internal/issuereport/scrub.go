@@ -1,7 +1,6 @@
 package issuereport
 
 import (
-	"bufio"
 	"net"
 	"os"
 	"os/user"
@@ -138,6 +137,7 @@ var (
 	ipv4Pattern      = regexp.MustCompile(`\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b`)
 	ipv6Candidate    = regexp.MustCompile(`(?i)[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:%[A-Za-z0-9]+)?`)
 	wordPattern      = regexp.MustCompile(`\S+`)
+	sshPathPattern   = regexp.MustCompile(`(?:~|[^\s"']*)/\.ssh/[^\s"'<>]+`)
 	otherHomePattern = regexp.MustCompile(`(/home/|/Users/)[^/\s"'<>:]+`)
 )
 
@@ -253,24 +253,10 @@ var localIdentity = func() (hosts []string, users []string) {
 // configuredNames are the hosts and logins this user has told agent-deck
 // or ssh about.
 type configuredNames struct {
-	// hosts are real host names: agent-deck [remotes] names and hosts,
-	// ssh HostName values, and ssh Host aliases that are the host's own
-	// name (no HostName, or HostName equal to the alias). They are
-	// replaced as bare words when distinctive.
-	hosts []string
-	// aliases are ssh Host aliases that point at another HostName. Distinctive
-	// aliases (not in commonIdentityWords) are replaced as bare words; short or
-	// common ones are replaced only where a host goes.
-	aliases []string
-	// users are agent-deck remote logins and ssh-config User values.
-	users []string
+	hosts, users, paths []string
 }
 
-// configuredIdentity reads the names and hosts of agent-deck's [remotes]
-// (session.LoadUserConfig) and the Host / HostName / User lines of
-// ~/.ssh/config (no wildcard patterns). They are scrubbed as bare words
-// too, so "buildmac-direct" in a title or log line does not leak even on
-// a machine that is not buildmac-direct. Overridable for tests.
+// Configured identities are shared across report prose and diagnostics.
 var configuredIdentity = func() (c configuredNames) {
 	if cfg, err := session.LoadUserConfig(); err == nil && cfg != nil {
 		for name, rc := range cfg.Remotes {
@@ -294,86 +280,7 @@ var configuredIdentity = func() (c configuredNames) {
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		sc := sshConfigNames(filepath.Join(home, ".ssh", "config"))
-		c.hosts = append(c.hosts, sc.hosts...)
-		c.aliases = append(c.aliases, sc.aliases...)
-		c.users = append(c.users, sc.users...)
-	}
-	return c
-}
-
-// sshConfigNames reads an ssh config: Host aliases (without wildcard or
-// negated patterns) split into real names and aliases of another
-// HostName, HostName values, and User values (common shared logins such
-// as git or root are dropped later by loadIdentityLocked).
-func sshConfigNames(path string) (c configuredNames) {
-	f, err := os.Open(path) // #nosec G304 -- the user's own ssh config, read only
-	if err != nil {
-		return c
-	}
-	defer f.Close()
-	type block struct {
-		aliases  []string
-		hostName string
-	}
-	var blocks []*block
-	var cur *block
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		var key, val string
-		if sep := strings.IndexAny(line, " \t="); sep < 0 {
-			key = strings.ToLower(line)
-		} else {
-			key = strings.ToLower(strings.TrimSpace(line[:sep]))
-			val = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line[sep+1:]), "="))
-		}
-		switch key {
-		case "host":
-			cur = &block{}
-			blocks = append(blocks, cur)
-			for _, h := range strings.Fields(val) {
-				if !strings.ContainsAny(h, "*?!%") {
-					cur.aliases = append(cur.aliases, strings.Trim(h, `"`))
-				}
-			}
-		case "match":
-			cur = nil
-		case "hostname":
-			if val != "" && !strings.ContainsAny(val, "*?%") {
-				hn := strings.Trim(val, `"`)
-				c.hosts = append(c.hosts, hn)
-				if cur != nil && cur.hostName == "" {
-					cur.hostName = hn
-				}
-			}
-		case "user":
-			if u := strings.Trim(val, `"`); u != "" && !strings.ContainsAny(u, "%") {
-				c.users = append(c.users, u)
-			}
-		}
-	}
-	// An alias is a real name when some block names it without pointing
-	// it at another HostName.
-	real := map[string]bool{}
-	for _, b := range blocks {
-		for _, a := range b.aliases {
-			if b.hostName == "" || strings.EqualFold(b.hostName, a) {
-				real[strings.ToLower(a)] = true
-			}
-		}
-	}
-	for _, b := range blocks {
-		for _, a := range b.aliases {
-			if real[strings.ToLower(a)] {
-				c.hosts = append(c.hosts, a)
-			} else {
-				c.aliases = append(c.aliases, a)
-			}
-		}
+		c.readSSH(filepath.Join(home, ".ssh"))
 	}
 	return c
 }
@@ -394,13 +301,14 @@ var (
 	identitySlotHosts map[string]bool
 	identitySlotList  []string
 	identityUsers     []string
+	identityPaths     []string
 )
 
-func identity() ([]string, []string) {
+func identity() ([]string, []string, []string) {
 	identityMu.Lock()
 	defer identityMu.Unlock()
 	loadIdentityLocked()
-	return identityHosts, identityUsers
+	return identityHosts, identityUsers, identityPaths
 }
 
 func loadIdentityLocked() {
@@ -411,7 +319,6 @@ func loadIdentityLocked() {
 	c := configuredIdentity()
 	local := cleanIdentity(lh, true)
 	configured := cleanIdentity(c.hosts, true)
-	aliases := cleanIdentity(c.aliases, true)
 	identitySlotHosts = map[string]bool{}
 	var bare []string
 	for _, h := range local {
@@ -426,14 +333,10 @@ func loadIdentityLocked() {
 			bare = append(bare, h)
 		}
 	}
-	for _, h := range aliases {
-		identitySlotHosts[strings.ToLower(h)] = true
-		if distinctiveName(h) {
-			bare = append(bare, h)
-		}
-	}
 	identityHosts = cleanIdentity(bare, true)
-	identitySlotList = cleanIdentity(append(append(append([]string(nil), local...), configured...), aliases...), true)
+	identitySlotList = cleanIdentity(append(local, configured...), true)
+	sort.SliceStable(c.paths, func(i, j int) bool { return len(c.paths[i]) > len(c.paths[j]) })
+	identityPaths = c.paths
 	var users []string
 	for _, u := range cleanIdentity(append(lu, c.users...), false) {
 		if !commonIdentityWords[strings.ToLower(u)] {
@@ -508,11 +411,19 @@ func scrubOnce(s, home string) string {
 	if s == "" {
 		return s
 	}
+	hosts, users, paths := identity()
+	for _, path := range paths {
+		s = strings.ReplaceAll(s, path, "<path>")
+		if home != "" && strings.HasPrefix(path, "~/") {
+			s = strings.ReplaceAll(s, home+path[1:], "<path>")
+		}
+	}
 	home = strings.TrimRight(home, "/")
 	if home != "" && home != "/" {
 		s = replaceHome(s, home)
 	}
 	s = otherHomePattern.ReplaceAllString(s, "~")
+	s = sshPathPattern.ReplaceAllString(s, "<path>")
 
 	s = privateKeyPattern.ReplaceAllString(s, PlaceholderKey)
 	s = pemBlockPattern.ReplaceAllString(s, PlaceholderKey)
@@ -599,7 +510,6 @@ func scrubOnce(s, home string) string {
 	})
 
 	s = scrubHostSlots(s)
-	hosts, users := identity()
 	for _, h := range slotHosts() {
 		s = replaceTmuxName(s, h, PlaceholderHost)
 	}
@@ -737,7 +647,7 @@ func replaceTmuxName(s, w, repl string) string {
 	if len(w) < 3 || strings.ContainsAny(w, "<>") || !strings.Contains(s, "agentdeck_") {
 		return s
 	}
-	re := wordRegexp(`agentdeck_` + regexp.QuoteMeta(w) + `($|[^A-Za-z0-9.-])`)
+	re := wordRegexp(`(?i)agentdeck_` + regexp.QuoteMeta(w) + `($|[^A-Za-z0-9.-])`)
 	return re.ReplaceAllString(s, "agentdeck_"+repl+"${1}")
 }
 
@@ -761,9 +671,9 @@ func replaceWord(s, w, repl string, dotGuard bool) string {
 	if len(w) < 3 || strings.ContainsAny(w, "<>") {
 		return s
 	}
-	re := wordRegexp(`(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(w) + `($|[^A-Za-z0-9_-])`)
+	re := wordRegexp(`(?i)(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(w) + `($|[^A-Za-z0-9_-])`)
 	if dotGuard {
-		re = wordRegexp(`(^|[^A-Za-z0-9_.-])` + regexp.QuoteMeta(w) + `($|[^A-Za-z0-9_.-]|\.(?:$|[^A-Za-z0-9_-]))`)
+		re = wordRegexp(`(?i)(^|[^A-Za-z0-9_.-])` + regexp.QuoteMeta(w) + `($|[^A-Za-z0-9_.-]|\.(?:$|[^A-Za-z0-9_-]))`)
 	}
 	// Run twice: adjacent matches share a boundary character.
 	for i := 0; i < 2; i++ {

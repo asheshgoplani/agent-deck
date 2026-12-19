@@ -196,9 +196,9 @@ func TestCollectDiagnostics_LogTailScrubbed(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "debug.log")
 	var lines []string
 	for i := 0; i < 50; i++ {
-		lines = append(lines, `{"msg":"tick","path":"`+home+`/proj","n":`+strings.Repeat("1", i%3+1)+`}`)
+		lines = append(lines, `{"level":"INFO","msg":"tick","path":"`+home+`/proj","n":`+strings.Repeat("1", i%3+1)+`}`)
 	}
-	lines = append(lines, "token "+fake("gh"+"p_", 36)+" from 10.1.2.3")
+	lines = append(lines, "level=ERROR msg=token "+fake("gh"+"p_", 36)+" from 10.1.2.3")
 	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestCollectDiagnostics_LogTailScrubbed(t *testing.T) {
 	if len(got) != 5 {
 		t.Fatalf("got %d log lines, want 5:\n%s", len(got), d.LogExcerpt)
 	}
-	if got[4] != "token <token> from <ip>" {
+	if got[4] != "level=ERROR" {
 		t.Fatalf("last line not scrubbed: %q", got[4])
 	}
 	if strings.Contains(d.LogExcerpt, home) {
