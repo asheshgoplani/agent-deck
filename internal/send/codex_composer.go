@@ -59,6 +59,14 @@ func codexComposer(raw string, strip func(string) string, inputOnly bool) (strin
 	if start < 0 {
 		return "", false
 	}
+	if !inputOnly {
+		// A layout Codex does not draw (see codexLayoutAmbiguous) is a
+		// draft: its text is every visible row from the topmost prompt
+		// row the input may start on, footer included.
+		if top, amb := codexLayoutAmbiguous(rows, start); amb {
+			return NormalizePromptText(strings.Join(rows[top:], " ")), true
+		}
+	}
 
 	first := NormalizePromptText(strings.TrimPrefix(rows[start], codexPromptGlyph))
 	var rawAligned []string
@@ -170,6 +178,33 @@ func codexCellRows(rows, raw []string, start int) (cell []int, footer int) {
 	return cell, n - 1
 }
 
+// codexLayoutAmbiguous reports a Codex composer whose rows cannot be told
+// apart reliably, so the guard reads it as a draft (issue #3649 review).
+// Codex indents every row it draws under the prompt (continuation rows,
+// footer), so a non-blank row at column 0 under the prompt row is a
+// terminal wrap of typed text or something else Codex did not draw. And a
+// prompt row directly under another column-0 run that starts with the
+// glyph may itself be a wrap of input typed above it. top is the row the
+// input may start on.
+func codexLayoutAmbiguous(rows []string, start int) (top int, ambiguous bool) {
+	top = start
+	for k := start - 1; k >= 0; k-- {
+		row := rows[k]
+		if strings.TrimSpace(row) == "" || strings.HasPrefix(row, " ") {
+			break
+		}
+		if strings.HasPrefix(row, codexPromptGlyph) {
+			top, ambiguous = k, true
+		}
+	}
+	for _, row := range rows[start+1:] {
+		if strings.TrimSpace(row) != "" && !strings.HasPrefix(row, " ") {
+			ambiguous = true
+		}
+	}
+	return top, ambiguous
+}
+
 // codexInputEnd is the row index (exclusive) where the input rows of a
 // Codex cell end: the first footer row, or just past the cell's last row.
 func codexInputEnd(cell []int, footer, start int) int {
@@ -207,16 +242,23 @@ const maxCodexFooterRows = 3
 // codexModelLine reports Codex's model/context footer line, e.g.
 // "gpt-6-sol · ~/proj · Context 70% left" or "GPT-6.1 Terra low Fast ·
 // ~/work/proj": it starts with a model id (a word holding a hyphen or a
-// digit), up to four more words, then "·". An ordinary sentence such as
-// "review · ~/work/changes" is not one.
+// digit), up to four more words, then "·", and carries a field only the
+// footer has: a known model family, a working directory or a context
+// figure. Ordinary sentences such as "review · ~/work/changes" or
+// "Follow-up · compare the attached files" are not one.
 func codexModelLine(row string) bool {
 	if holdsAttachmentMarker(strings.Join(strings.Fields(row), "")) {
 		return false
 	}
-	return codexModelRe.MatchString(row)
+	return codexModelRe.MatchString(row) &&
+		(codexModelFamilyRe.MatchString(row) || codexFooterFieldRe.MatchString(row))
 }
 
-var codexModelRe = regexp.MustCompile(`^\s*[A-Za-z][\w.]*[-\d][\w.\-]*(\s+[\w.\-%]+){0,4}\s+·`)
+var (
+	codexModelRe       = regexp.MustCompile(`^\s*[A-Za-z][\w.]*[-\d][\w.\-]*(\s+[\w.\-%]+){0,4}\s+·`)
+	codexModelFamilyRe = regexp.MustCompile(`(?i)^\s*(gpt|o\d|codex|claude|gemini)[-\d.]`)
+	codexFooterFieldRe = regexp.MustCompile(`(?i)·\s*[~/]\S*\s*(·|$)|\bcontext \d+% left\b`)
+)
 
 // codexHintRow reports Codex 0.167's hint footer row, made only of its key
 // hints and warnings counter ("← for agents · ? for shortcuts", "⚠ 3

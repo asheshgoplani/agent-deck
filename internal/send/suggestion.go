@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
+	"github.com/mattn/go-runewidth"
 )
 
 // Claude Code renders a prompt suggestion (a predicted next user message,
@@ -291,10 +292,21 @@ func composerCells(s string) (cells []composerCell, ok bool) {
 	var st sgrState
 	gap := false
 	row, breaks := 0, 0
+	// painted: a cell was added since inverse last turned on. tmux trims
+	// trailing spaces, the cursor's included, yet keeps the SGR that
+	// paints it: inverse turned on and still on at a row end, with no cell
+	// after it, is the cursor on a trimmed blank (issue #3649 review).
+	painted := true
 	add := func(c composerCell) {
 		c.plainGap, c.row, c.blankRowBefore = gap, row, breaks >= 2
 		cells = append(cells, c)
 		gap, breaks = false, 0
+		painted = true
+	}
+	trimmedCursor := func() {
+		if st.inverse && !painted {
+			add(composerCell{r: ' ', st: st, pad: true})
+		}
 	}
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
@@ -306,7 +318,11 @@ func composerCells(s string) (cells []composerCell, ok bool) {
 				return cells, false
 			}
 			if s[j] == 'm' {
+				was := st.inverse
 				applySGR(s[i+2:j], &st)
+				if st.inverse && !was {
+					painted = false
+				}
 			}
 			i = j + 1
 			continue
@@ -315,6 +331,7 @@ func composerCells(s string) (cells []composerCell, ok bool) {
 		i += size
 		switch {
 		case r == '\n':
+			trimmedCursor()
 			gap = true
 			row++
 			breaks++
@@ -330,6 +347,7 @@ func composerCells(s string) (cells []composerCell, ok bool) {
 			add(composerCell{r: r, st: st})
 		}
 	}
+	trimmedCursor()
 	return cells, true
 }
 
@@ -482,6 +500,17 @@ func composerRegion(lines []string, i int, framed bool) (region string, ok bool)
 		// below the prompt is input.
 		return strings.Join(append(rows, lines[i+1:]...), "\n"), true
 	}
+	if strings.HasPrefix(strippedMarker, codexPromptGlyph) {
+		stripped := make([]string, len(lines))
+		for j, l := range lines {
+			stripped[j] = tmux.StripANSI(l)
+		}
+		if top, amb := codexLayoutAmbiguous(stripped, i); amb {
+			// Every row from the topmost possible prompt row, read as
+			// starting below its prompt row: never a placeholder.
+			return "\n" + strings.Join(lines[top:], "\n"), true
+		}
+	}
 	below := make([]string, 0, len(lines)-i)
 	below = append(below, strippedMarker)
 	for j := i + 1; j < len(lines); j++ {
@@ -547,13 +576,95 @@ func composerInputRegion(raw string) (region, carry string, ok bool) {
 		// background. Without that background which one is the input is
 		// unclear, so the region starts at the earlier row and reads as
 		// typed text, never as an empty box or a suggestion.
-		if k := stackedPromptAbove(lines, i); k >= 0 && !glyphOnBackground(sgrCarry(lines, k), lines[k]) {
+		if r := ruleAbove(lines, i); r >= 0 {
+			// A prompt row under a column-0 rule is a status line under
+			// the composer's bottom border (the top one is out of view).
+			// The input is above the rule, wrapped rows and all: anchor
+			// at its prompt row. With no prompt row in view the input
+			// cannot be read; the region then starts below its prompt
+			// row, which no placeholder does.
+			k := promptAboveRule(lines, r)
+			if k < 0 {
+				top := r - 1
+				for top >= 0 && !(IsComposerBorderLine(tmux.StripANSI(lines[top])) && !strings.HasPrefix(tmux.StripANSI(lines[top]), " ")) {
+					top--
+				}
+				return "\n" + strings.Join(lines[top+1:r], "\n"), sgrCarry(lines, top+1), true
+			}
+			i = k
+		} else if k := stackedPromptAbove(lines, i); k >= 0 && !glyphOnBackground(sgrCarry(lines, k), lines[k]) {
 			i = k
 		}
 		region, ok := composerRegion(lines, i, false)
+		if ok && !strings.HasPrefix(tmux.StripANSI(lines[i]), codexPromptGlyph) && wrapMayReach(lines, i) {
+			// Typed input the terminal wrapped may end right above the
+			// prompt row (a status line under a wrapped draft): the
+			// prompt row's text is read as starting below its prompt,
+			// never a placeholder or a hint.
+			region = "\n" + region
+		}
 		return region, sgrCarry(lines, i), ok
 	}
 	return "", "", false
+}
+
+// wrapMayReach reports whether the rows right above lines[i] (no blank row
+// between) may be typed text the terminal wrapped down to it: a wrap needs
+// a row filled to the pane width, the widest row of the capture. A
+// submitted message (glyph on a background) right above is not one.
+func wrapMayReach(lines []string, i int) bool {
+	if i == 0 || strings.TrimSpace(tmux.StripANSI(lines[i-1])) == "" {
+		return false
+	}
+	if above := tmux.StripANSI(lines[i-1]); atColumnZero(above) && glyphOnBackground(sgrCarry(lines, i-1), lines[i-1]) {
+		return false
+	}
+	width := 0
+	for _, l := range lines {
+		width = max(width, runewidth.StringWidth(strings.TrimRight(tmux.StripANSI(l), " ")))
+	}
+	for k := i - 1; k >= 0; k-- {
+		row := strings.TrimRight(tmux.StripANSI(lines[k]), " ")
+		if row == "" {
+			break
+		}
+		if runewidth.StringWidth(row) >= width {
+			return true
+		}
+	}
+	return false
+}
+
+// ruleAbove returns the row of the column-0 rule directly above lines[i]
+// (blank rows between allowed), or -1.
+func ruleAbove(lines []string, i int) int {
+	for k := i - 1; k >= 0; k-- {
+		row := tmux.StripANSI(lines[k])
+		if strings.TrimSpace(row) == "" {
+			continue
+		}
+		if IsComposerBorderLine(row) && !strings.HasPrefix(row, " ") {
+			return k
+		}
+		return -1
+	}
+	return -1
+}
+
+// promptAboveRule returns the nearest column-0 prompt row above the rule
+// at lines[r], through any rows (a terminal wraps typed text to column
+// 0), stopping at another column-0 rule; -1 when there is none.
+func promptAboveRule(lines []string, r int) int {
+	for k := r - 1; k >= 0; k-- {
+		row := tmux.StripANSI(lines[k])
+		if atColumnZero(row) {
+			return k
+		}
+		if IsComposerBorderLine(row) && !strings.HasPrefix(row, " ") {
+			return -1
+		}
+	}
+	return -1
 }
 
 // stackedPromptAbove returns the row of the nearest column-0 prompt row
