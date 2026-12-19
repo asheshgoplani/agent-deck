@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 type sessionsListResponse struct {
@@ -69,6 +71,21 @@ func (s *Server) handleSessionsCollection(w http.ResponseWriter, r *http.Request
 		}
 		if req.ProjectPath == "" {
 			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "projectPath is required")
+			return
+		}
+		// Same tool check as PATCH, and no control or escape characters in
+		// the paths: they name things, so a hostile one is refused, not
+		// rewritten (before create_dir can make a directory of that name).
+		if !validToolName(req.Tool) {
+			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid tool name")
+			return
+		}
+		if !termtext.Safe(req.ProjectPath) {
+			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid projectPath")
+			return
+		}
+		if !termtext.Safe(req.GroupPath) {
+			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid groupPath")
 			return
 		}
 		if s.mutator == nil {
@@ -410,6 +427,13 @@ func (s *Server) handleSessionPatch(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 
+	// tool is enum-like (claude, codex, a configured custom tool name): refuse
+	// anything outside a strict charset instead of storing and drawing it.
+	if t := req.Tool; t != nil && !validToolName(*t) {
+		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid tool name")
+		return
+	}
+
 	changed, restartRequired, err := s.mutator.UpdateSession(sessionID, updates)
 	if err != nil {
 		// session.MutationError signals client-side bad input; "not found"
@@ -448,6 +472,10 @@ func (s *Server) handleSessionMove(w http.ResponseWriter, r *http.Request, sessi
 	var req MoveSessionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid request body")
+		return
+	}
+	if !termtext.Safe(req.GroupPath) {
+		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid groupPath")
 		return
 	}
 	movedTo, restartRequired, err := s.mutator.MoveSessionToGroup(sessionID, strings.TrimSpace(req.GroupPath))
@@ -561,4 +589,20 @@ func (s *Server) loadArchivedMenuSnapshot() (*MenuSnapshot, error) {
 		return loader.LoadArchivedMenuSnapshot()
 	}
 	return nil, fmt.Errorf("archived session list is not available")
+}
+
+// toolNameRE is the charset of a tool identifier: letters, digits, dot, dash
+// and underscore, starting alphanumeric. Empty is allowed (clears the field).
+var toolNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// validToolName accepts "", every built-in (all inside toolNameRE), any name
+// in toolNameRE, and, by exact match, a custom tool the user's config defines
+// ([tools."my tool"] may be any TOML key: a space, non-ASCII, "c++"), as long
+// as it carries no control, escape, bidi or invisible character. Such a name
+// comes from the operator's own config, which the new-session dialog offers.
+func validToolName(s string) bool {
+	if s == "" || toolNameRE.MatchString(s) {
+		return true
+	}
+	return termtext.Safe(s) && session.GetToolDef(s) != nil
 }

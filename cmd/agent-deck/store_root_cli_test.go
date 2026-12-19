@@ -50,14 +50,14 @@ func seedStoreCLI(t *testing.T, root, profile string, n int) string {
 
 // strayXDGFixture is the 2026-09-19/20 incident on disk: a populated legacy
 // store and an EMPTY XDG store for the same profile. The CLI helper points
-// XDG_DATA_HOME at $HOME/.local/share and selects profile ch_support_test.
+// XDG_DATA_HOME at $HOME/.local/share and selects profile default.
 func strayXDGFixture(t *testing.T) (home, legacyDB, strayDB string) {
 	t.Helper()
 	home = t.TempDir()
 	legacyRoot := filepath.Join(home, ".agent-deck")
 	xdgRoot := filepath.Join(home, ".local", "share", "agent-deck")
-	legacyDB = seedStoreCLI(t, legacyRoot, "ch_support_test", 3)
-	strayDB = seedStoreCLI(t, xdgRoot, "ch_support_test", 0)
+	legacyDB = seedStoreCLI(t, legacyRoot, cliTestProfile, 3)
+	strayDB = seedStoreCLI(t, xdgRoot, cliTestProfile, 0)
 	return home, legacyDB, strayDB
 }
 
@@ -90,7 +90,7 @@ func TestCLI_StrayEmptyXDGStore_NewProcessesKeepLegacy(t *testing.T) {
 	// The hook handler is the status writer that went blind during the
 	// incident; it runs as a fresh process per Claude Code hook event.
 	payload := `{"hook_event_name":"UserPromptSubmit","session_id":"s1","cwd":"` + home + `"}`
-	_, stderr, code = runAgentDeckEnv(t, home, payload, []string{"AGENTDECK_INSTANCE_ID=ch_support_test-seed-a"}, "hook-handler")
+	_, stderr, code = runAgentDeckEnv(t, home, payload, []string{"AGENTDECK_INSTANCE_ID=default-seed-a"}, "hook-handler")
 	if code != 0 {
 		t.Fatalf("hook-handler exit %d: %s", code, stderr)
 	}
@@ -122,8 +122,8 @@ func TestCLI_Doctor_ReportsStoreDivergence(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Profile store: " + legacyRoot + " (legacy, reason=stray_xdg_store)",
-		legacyRoot + ": 3 sessions (ch_support_test=3) [active]",
-		xdgRoot + ": 0 sessions (ch_support_test=0)",
+		legacyRoot + ": 3 sessions (default=3) [active]",
+		xdgRoot + ": 0 sessions (default=0)",
 		"WARNING: stray empty XDG profile store at " + filepath.Join(xdgRoot, session.ProfilesDirName),
 	} {
 		if !strings.Contains(stdout, want) {
@@ -145,7 +145,7 @@ func TestCLI_Doctor_ReportsStoreDivergence(t *testing.T) {
 	if sel.Active != legacyRoot || sel.Kind != "legacy" || sel.Reason != session.StoreRootReasonStrayXDG || !sel.Divergent {
 		t.Fatalf("store_roots = %+v", sel)
 	}
-	if sel.Legacy.Sessions != 3 || sel.XDG.Sessions != 0 || sel.XDG.Profiles["ch_support_test"] != 0 {
+	if sel.Legacy.Sessions != 3 || sel.XDG.Sessions != 0 || sel.XDG.Profiles[cliTestProfile] != 0 {
 		t.Fatalf("store_roots counts = legacy %+v xdg %+v", sel.Legacy, sel.XDG)
 	}
 
@@ -184,7 +184,7 @@ func snapshotPaths(snapshot map[string]bool) map[string]bool {
 func TestCLI_Doctor_CleanLayoutHasNoStoreWarning(t *testing.T) {
 	home := t.TempDir()
 	legacyRoot := filepath.Join(home, ".agent-deck")
-	seedStoreCLI(t, legacyRoot, "ch_support_test", 2)
+	seedStoreCLI(t, legacyRoot, cliTestProfile, 2)
 
 	stdout, stderr, code := runAgentDeck(t, home, "doctor")
 	if code != 0 {
@@ -193,7 +193,7 @@ func TestCLI_Doctor_CleanLayoutHasNoStoreWarning(t *testing.T) {
 	if !strings.Contains(stdout, "Profile store: "+legacyRoot+" (legacy, reason=legacy_only)") {
 		t.Fatalf("doctor output lacks the active store line:\n%s", stdout)
 	}
-	if !strings.Contains(stdout, legacyRoot+": 2 sessions (ch_support_test=2) [active]") {
+	if !strings.Contains(stdout, legacyRoot+": 2 sessions (default=2) [active]") {
 		t.Fatalf("doctor counts the clean layout wrong:\n%s", stdout)
 	}
 	if strings.Contains(stdout, "stray") || strings.Contains(stdout, "profile stores exist under both") {
@@ -261,7 +261,7 @@ func TestCLI_StrayLayout_WarnsOnceOnStderr(t *testing.T) {
 	}
 
 	payload := `{"hook_event_name":"UserPromptSubmit","session_id":"s1","cwd":"` + home + `"}`
-	_, stderr, code = runAgentDeckEnv(t, home, payload, []string{"AGENTDECK_INSTANCE_ID=ch_support_test-seed-a"}, "hook-handler")
+	_, stderr, code = runAgentDeckEnv(t, home, payload, []string{"AGENTDECK_INSTANCE_ID=default-seed-a"}, "hook-handler")
 	if code != 0 || strings.Contains(stderr, "WARNING") {
 		t.Fatalf("hook-handler exit %d, stderr must stay silent:\n%s", code, stderr)
 	}
@@ -272,7 +272,7 @@ func TestCLI_StrayLayout_WarnsOnceOnStderr(t *testing.T) {
 
 	// A clean layout is silent.
 	clean := t.TempDir()
-	seedStoreCLI(t, filepath.Join(clean, ".agent-deck"), "ch_support_test", 1)
+	seedStoreCLI(t, filepath.Join(clean, ".agent-deck"), cliTestProfile, 1)
 	if _, stderr, code = runAgentDeck(t, clean, "list"); code != 0 || strings.Contains(stderr, "WARNING") {
 		t.Fatalf("clean layout list exit %d stderr:\n%s", code, stderr)
 	}
@@ -324,7 +324,7 @@ func TestCLI_MigratePaths_PinsXDGAcrossRemoveAndNewProfile(t *testing.T) {
 	home := t.TempDir()
 	legacyRoot := filepath.Join(home, ".agent-deck")
 	xdgRoot := filepath.Join(home, ".local", "share", "agent-deck")
-	seedStoreCLI(t, legacyRoot, "ch_support_test", 3)
+	seedStoreCLI(t, legacyRoot, cliTestProfile, 3)
 
 	stdout, stderr, code := runAgentDeck(t, home, "migrate-paths")
 	if code != 0 {
@@ -359,7 +359,7 @@ func TestCLI_MigratePaths_PinsXDGAcrossRemoveAndNewProfile(t *testing.T) {
 	if sel.Kind != "xdg" || sel.Reason != session.StoreRootReasonMarker {
 		t.Fatalf("post-remove store_roots flipped: %+v", sel)
 	}
-	if sel.Legacy.Sessions != 3 || sel.XDG.Profiles["ch_support_test"] != 1 {
+	if sel.Legacy.Sessions != 3 || sel.XDG.Profiles[cliTestProfile] != 1 {
 		t.Fatalf("post-remove counts: legacy %+v xdg %+v", sel.Legacy, sel.XDG)
 	}
 	if got := listIDs(t, home); len(got) != 1 {
@@ -394,10 +394,10 @@ func TestCLI_MigratePaths_SetsAsideStrayThenMigrates(t *testing.T) {
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("stray copies = %v, %v", entries, err)
 	}
-	if _, err := os.Stat(filepath.Join(entries[0], "ch_support_test", "state.db")); err != nil {
+	if _, err := os.Stat(filepath.Join(entries[0], cliTestProfile, "state.db")); err != nil {
 		t.Fatalf("stray store not preserved: %v", err)
 	}
-	if sel := doctorStoreRoots(t, home); sel.Kind != "xdg" || sel.Reason != session.StoreRootReasonMarker || sel.XDG.Profiles["ch_support_test"] != 3 {
+	if sel := doctorStoreRoots(t, home); sel.Kind != "xdg" || sel.Reason != session.StoreRootReasonMarker || sel.XDG.Profiles[cliTestProfile] != 3 {
 		t.Fatalf("after migrate-paths store_roots = %+v", sel)
 	}
 	if got := listIDs(t, home); len(got) != 3 {
@@ -432,17 +432,17 @@ func TestCLI_Doctor_UnreadableStore(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Profile store: " + legacyRoot + " (legacy, reason=stray_xdg_store)",
-		legacyRoot + ": unreadable (ch_support_test=unreadable) [active]",
+		legacyRoot + ": unreadable (default=unreadable) [active]",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("doctor output lacks %q:\n%s", want, stdout)
 		}
 	}
-	if strings.Contains(stdout, "ch_support_test=-1") || strings.Contains(stdout, legacyRoot+": 0 sessions") {
+	if strings.Contains(stdout, "default=-1") || strings.Contains(stdout, legacyRoot+": 0 sessions") {
 		t.Fatalf("unreadable store rendered as a count:\n%s", stdout)
 	}
 	sel := doctorStoreRoots(t, home)
-	if sel.Legacy.Unreadable != 1 || sel.Legacy.Profiles["ch_support_test"] != -1 {
+	if sel.Legacy.Unreadable != 1 || sel.Legacy.Profiles[cliTestProfile] != -1 {
 		t.Fatalf("store_roots legacy = %+v", sel.Legacy)
 	}
 }

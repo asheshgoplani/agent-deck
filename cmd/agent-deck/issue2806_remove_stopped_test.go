@@ -60,7 +60,7 @@ func issue2806WorktreeSession(t *testing.T, home, title string, status session.S
 	id := addTestSession(t, home, filepath.Join(home, "proj-"+title), title)
 
 	t.Setenv("HOME", home)
-	t.Setenv("AGENTDECK_PROFILE", "ch_support_test")
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	storage, err := session.NewStorageWithProfile("")

@@ -87,7 +87,8 @@ type Record struct {
 	SentAt             string   `json:"sent_at,omitempty"`
 	// Sender is who queued the send: the calling session's id, or "cli".
 	// The delivering child journals it as the send's sender.
-	Sender string `json:"sender,omitempty"`
+	Sender      string `json:"sender,omitempty"`
+	CodexTagged bool   `json:"codex_tagged,omitempty"`
 	// ChildPID is the `session send` process delivering a typing record;
 	// its result lands in ResultPath(dir, send_id).
 	ChildPID       int    `json:"child_pid,omitempty"`

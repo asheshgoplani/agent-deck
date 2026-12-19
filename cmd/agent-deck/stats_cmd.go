@@ -171,6 +171,9 @@ func handleStats(profile string, args []string) {
 }
 
 func runStats(w io.Writer, profile, view string, format stats.Format, filter stats.Filter, now time.Time) error {
+	// A read of one profile's data (the security view also writes its
+	// trace.db): an unknown profile is refused, never created (#3579).
+	requireExistingProfile(profile)
 	ctx := context.Background()
 	var live *stats.LiveSecurity
 	if view == "security" {

@@ -350,6 +350,7 @@ func runIssue2025Helper(t *testing.T, home string, args []string) ([]byte, error
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = append(os.Environ(),
+		"AGENTDECK_PROFILE=",
 		"AGENTDECK_TELEMETRY=0",
 		"AGENTDECK_SKIP_UPDATE_CHECK=1",
 		"HOME="+home,

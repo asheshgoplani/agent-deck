@@ -14,6 +14,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/recall/reader"
 	"github.com/asheshgoplani/agent-deck/internal/recall/store"
 	"github.com/asheshgoplani/agent-deck/internal/recall/testcorpus"
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 )
 
 // harnessFixture lays out every non-Claude harness's fixture under one
@@ -219,7 +220,7 @@ func touch(t *testing.T, path string) {
 
 func appendHermesMessage(t *testing.T, dbPath, sessID, role, content string, ts float64) {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+dbPath)
+	db, err := sql.Open("sqlite", sqliteuri.File(dbPath))
 	if err != nil {
 		t.Fatal(err)
 	}

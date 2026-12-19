@@ -14,7 +14,7 @@ func TestIssue2045LaunchPersistsNamedAccountSlot(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
-	t.Setenv("AGENTDECK_PROFILE", "ch_support_test")
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
 	configDir := filepath.Join(home, ".config", "agent-deck")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -40,7 +40,7 @@ config_dir = "~/.claude-work"
 		t.Fatalf("launch exit = %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
 
-	storage, err := session.NewStorageWithProfile("ch_support_test")
+	storage, err := session.NewStorageWithProfile(cliTestProfile)
 	if err != nil {
 		t.Fatalf("open launch storage: %v", err)
 	}

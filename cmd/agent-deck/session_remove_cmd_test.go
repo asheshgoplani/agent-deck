@@ -53,7 +53,7 @@ func addTestSession(t *testing.T, home, workPath, title string) string {
 func forceSetStatus(t *testing.T, home, id string, status session.Status) {
 	t.Helper()
 	t.Setenv("HOME", home)
-	t.Setenv("AGENTDECK_PROFILE", "ch_support_test")
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
 
 	storage, err := session.NewStorageWithProfile("")
 	if err != nil {
@@ -320,7 +320,7 @@ func TestSessionRemove_RecordsRecentlyDeleted(t *testing.T) {
 	}
 
 	t.Setenv("HOME", home)
-	t.Setenv("AGENTDECK_PROFILE", "ch_support_test")
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
 	storage, err := session.NewStorageWithProfile("")
 	if err != nil {
 		t.Fatalf("open storage: %v", err)
@@ -363,7 +363,7 @@ func TestRemove_RecordsRecentlyDeleted(t *testing.T) {
 	}
 
 	t.Setenv("HOME", home)
-	t.Setenv("AGENTDECK_PROFILE", "ch_support_test")
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
 	storage, err := session.NewStorageWithProfile("")
 	if err != nil {
 		t.Fatalf("open storage: %v", err)

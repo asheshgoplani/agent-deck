@@ -77,6 +77,7 @@ func newIssue2530Env(t *testing.T) *issue2530Env {
 		_ = kill.Run()
 		_ = os.RemoveAll(root)
 	})
+	e.cli("profile", "create", issue2530Profile)
 	return e
 }
 

@@ -10,9 +10,9 @@
 // on a permission prompt while you work elsewhere therefore surfaces nowhere.
 //
 // This package is the operator-facing counterpart: it notifies the HUMAN, not
-// a parent agent. It is deliberately a leaf with no internal dependencies so
-// both internal/session and cmd/agent-deck can use it without an import cycle
-// (same constraint that shaped internal/childenv).
+// a parent agent. It is deliberately a leaf whose only internal dependency is
+// the leaf internal/childenv (to build a hook's environment), so both
+// internal/session and cmd/agent-deck can use it without an import cycle.
 //
 // Delivery is best-effort by design. A notifier that can fail a status poll,
 // block a daemon tick, or spam one banner per poll would be worse than no
@@ -59,7 +59,39 @@ type Notification struct {
 	Profile string
 	// ToStatus is the status just entered: waiting, error, or idle.
 	ToStatus string
+	// Hints are optional delivery hints ([notifications] app_name, category,
+	// sound). The zero value reproduces the original behaviour exactly.
+	Hints Hints
 }
+
+// Hints carries optional, user-configured delivery hints for one alert.
+// Every field defaults to empty, which means "not sent".
+type Hints struct {
+	// AppName is the application name a notification daemon can filter or
+	// style on (notify-send --app-name). Ignored by cmux and osascript.
+	AppName string
+	// Category is the freedesktop notification category, e.g. "im.received"
+	// (notify-send --category). Ignored by cmux and osascript.
+	Category string
+	// Sound is a freedesktop sound-theme name ("complete") or a file path
+	// (anything containing a "/"). notify-send gets a sound-name or sound-file
+	// hint; osascript gets a sound name only (file paths are ignored there);
+	// cmux ignores it.
+	Sound string
+}
+
+// IsZero reports whether no hint is set.
+func (h Hints) IsZero() bool { return h == Hints{} }
+
+// HintedBackend is a Backend that can also deliver Hints. A backend without
+// this method receives the plain Notify call and the hints are dropped.
+type HintedBackend interface {
+	NotifyHinted(ctx context.Context, title, body string, h Hints) error
+}
+
+// soundIsPath reports whether a sound value names a file rather than a
+// sound-theme name.
+func soundIsPath(sound string) bool { return strings.Contains(sound, "/") }
 
 // Title renders the notification title. Kept short: macOS truncates a banner
 // title aggressively, and the session name is the part that identifies which
@@ -160,11 +192,36 @@ func (notifySendBackend) Available() bool {
 	return err == nil
 }
 
-func (notifySendBackend) Notify(ctx context.Context, title, body string) error {
-	// #nosec G204 -- title/body are separate argv elements and no shell parses
-	// them. -- ends option parsing, while deflagged preserves the same defense
-	// in depth used by the cmux backend for exact help flags.
-	return exec.CommandContext(ctx, "notify-send", "--", deflagged(title), deflagged(body)).Run()
+func (b notifySendBackend) Notify(ctx context.Context, title, body string) error {
+	return b.NotifyHinted(ctx, title, body, Hints{})
+}
+
+func (notifySendBackend) NotifyHinted(ctx context.Context, title, body string, h Hints) error {
+	// #nosec G204 -- title/body/hints are separate argv elements and no shell
+	// parses them. -- ends option parsing, while deflagged preserves the same
+	// defense in depth used by the cmux backend for exact help flags.
+	return exec.CommandContext(ctx, "notify-send", notifySendArgs(title, body, h)...).Run()
+}
+
+// notifySendArgs builds the notify-send argv. Hints use the --opt=value form so
+// a value can never be read as a separate option, and all of them come before
+// "--". Zero hints give exactly the historical argv: "--", title, body.
+func notifySendArgs(title, body string, h Hints) []string {
+	args := make([]string, 0, 6)
+	if h.AppName != "" {
+		args = append(args, "--app-name="+h.AppName)
+	}
+	if h.Category != "" {
+		args = append(args, "--category="+h.Category)
+	}
+	if h.Sound != "" {
+		if soundIsPath(h.Sound) {
+			args = append(args, "--hint=string:sound-file:"+h.Sound)
+		} else {
+			args = append(args, "--hint=string:sound-name:"+h.Sound)
+		}
+	}
+	return append(args, "--", deflagged(title), deflagged(body))
 }
 
 // osascriptBackend is the macOS fallback for a terminal that is not cmux. It
@@ -181,16 +238,32 @@ func (osascriptBackend) Available() bool {
 	return err == nil
 }
 
-func (osascriptBackend) Notify(ctx context.Context, title, body string) error {
-	// AppleScript has no argv, so title/body MUST be embedded in the script
-	// source. Escape backslashes first, then quotes: reversing the order would
-	// re-escape the backslashes this step introduces. A session titled
-	// `foo" & (do shell script "id") & "` would otherwise execute.
+func (b osascriptBackend) Notify(ctx context.Context, title, body string) error {
+	return b.NotifyHinted(ctx, title, body, Hints{})
+}
+
+func (osascriptBackend) NotifyHinted(ctx context.Context, title, body string, h Hints) error {
+	// #nosec G204 -- the only interpolated values are escaped in
+	// osascriptScript, and the argv form means no shell parses this string.
+	return exec.CommandContext(ctx, "osascript", "-e", osascriptScript(title, body, h)).Run()
+}
+
+// osascriptScript builds the AppleScript source. AppleScript has no argv, so
+// every value MUST be embedded in the script source. Escape backslashes first,
+// then quotes: reversing the order would re-escape the backslashes this step
+// introduces. A session titled `foo" & (do shell script "id") & "` would
+// otherwise execute.
+//
+// Of the hints only a sound NAME maps (Notification Center plays system
+// sounds such as "Glass" by name). AppName, Category and a sound file path
+// have no equivalent here and are ignored.
+func osascriptScript(title, body string, h Hints) string {
 	script := `display notification "` + escapeAppleScript(body) +
 		`" with title "` + escapeAppleScript(title) + `"`
-	// #nosec G204 -- the only interpolated values are escaped above, and the
-	// argv form means no shell parses this string.
-	return exec.CommandContext(ctx, "osascript", "-e", script).Run()
+	if h.Sound != "" && !soundIsPath(h.Sound) {
+		script += ` sound name "` + escapeAppleScript(h.Sound) + `"`
+	}
+	return script
 }
 
 // escapeAppleScript makes s safe to embed in an AppleScript string literal.
@@ -231,7 +304,13 @@ func (nt *Notifier) Notify(n Notification) string {
 		if b == nil || !b.Available() {
 			continue
 		}
-		if err := b.Notify(ctx, n.Title(), n.Body()); err != nil {
+		var err error
+		if hb, ok := b.(HintedBackend); ok && !n.Hints.IsZero() {
+			err = hb.NotifyHinted(ctx, n.Title(), n.Body(), n.Hints)
+		} else {
+			err = b.Notify(ctx, n.Title(), n.Body())
+		}
+		if err != nil {
 			// Try the next backend: an available-but-failing transport (cmux
 			// installed while the app is closed) should still fall through to
 			// the OS notifier rather than swallow the alert.

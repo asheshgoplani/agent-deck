@@ -48,6 +48,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	fs := flag.NewFlagSet("launch", flag.ContinueOnError)
 	title := fs.String("title", "", "Session title (defaults to folder name; an explicit title is locked against Claude's session-name sync)")
 	titleShort := fs.String("t", "", "Session title (short)")
+	color := fs.String("color", "", "Session tint saved before first start ('#RRGGBB' or ANSI 0..255)")
 	group := fs.String("group", "", "Group path (defaults to parent folder)")
 	groupShort := fs.String("g", "", "Group path (short)")
 	command := fs.String("cmd", "", "Tool/command to run (e.g., 'claude' or 'codex --dangerously-bypass-approvals-and-sandbox')")
@@ -221,6 +222,11 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	if *capabilities {
 		writeCreationCatalog(profile, fs, *jsonOutput)
 		return
+	}
+	sessionColor := strings.TrimSpace(*color)
+	if !session.IsValidSessionColor(sessionColor) {
+		NewCLIOutput(*jsonOutput, false).Error("invalid color: expected '#RRGGBB' or ANSI 0..255", ErrCodeInvalidOperation)
+		exitCLI(1)
 	}
 	validatedAdditionalPaths, pathValidationErr := validateCreationPaths(additionalPaths)
 	if pathValidationErr != nil {
@@ -482,7 +488,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	}
 
 	// Load sessions
-	storage, instances, _, err := loadSessionData(profile)
+	storage, instances, _, err := loadSessionDataFor(profile, session.MayCreateProfile)
 	if err != nil {
 		out.Error(err.Error(), ErrCodeNotFound)
 		exitCLI(1)
@@ -578,6 +584,9 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 		typedGroup = newInstance.GroupPath
 		newInstance.GroupPath = derivedLaunchGroup(profile, typedGroup)
 	}
+
+	// SessionStart hooks can read the initial registration before Start returns.
+	newInstance.Color = sessionColor
 
 	// An initial message is a send: an enforced cost budget refuses the
 	// launch before the session is saved or started (a worktree made for it
@@ -774,8 +783,10 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 		exitCLI(1)
 	}
 
+	// A Codex kickoff also registers the session before tmux accepts the
+	// command. A rejected spawn must not leave that row looking idle.
 	var creationRollback *startupCreationRollback
-	if *startupQuery != "" {
+	if *startupQuery != "" || (initialMessage != "" && session.IsCodexCompatible(newInstance.Tool)) {
 		creationRollback = &startupCreationRollback{
 			id:        newInstance.ID,
 			removeRow: func() error { return storage.RemoveSessionAndVerify(newInstance.ID, nil, nil) },
@@ -864,7 +875,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	tree := session.NewGroupTreeWithGroups(instances, groups)
 	maxC := session.GroupMaxConcurrent(tree, newInstance.GroupPath)
 	if session.ShouldQueue(instances, newInstance.GroupPath, maxC) {
-		if creationRollback != nil {
+		if *startupQuery != "" {
 			err := creationRollback.run("queue startup query", func() error {
 				return fmt.Errorf("startup query cannot be queued; retry when group capacity is available")
 			})
@@ -879,7 +890,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 		// initial insert above — saveSessionData → SaveWithGroups is
 		// the load-modify-write rewrite that loses sibling launches'
 		// rows under concurrency.
-		if err := storage.InsertSessionAndVerify(newInstance, tree); err != nil {
+		if err := creationRollback.run("save queued state", func() error { return storage.InsertSessionAndVerify(newInstance, tree) }); err != nil {
 			out.Error(fmt.Sprintf("failed to save queued state: %v", err), ErrCodeInvalidOperation)
 			exitCLI(1)
 		}
@@ -1120,7 +1131,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 // registry that cannot be read keeps the selector too; the load further down
 // reports that error.
 func resolveLaunchGroup(profile, groupSelector string) (string, error) {
-	storage, instances, groups, err := loadSessionData(profile)
+	storage, instances, groups, err := loadSessionDataFor(profile, session.MayCreateProfile)
 	if err != nil {
 		return groupSelector, nil
 	}
@@ -1140,7 +1151,7 @@ func derivedLaunchGroup(profile, derived string) string {
 	if session.CanonicalGroupPath(derived) == derived {
 		return derived
 	}
-	storage, instances, groups, err := loadSessionData(profile)
+	storage, instances, groups, err := loadSessionDataFor(profile, session.MayCreateProfile)
 	if err != nil {
 		return derived
 	}
@@ -1165,7 +1176,7 @@ func resolveLaunchPath(rawPathArg, groupSelector, profile string) (string, error
 
 	var recentSessionPath string
 	if grp := strings.TrimSpace(groupSelector); grp != "" {
-		if storage, instances, groups, err := loadSessionData(profile); err == nil {
+		if storage, instances, groups, err := loadSessionDataFor(profile, session.MayCreateProfile); err == nil {
 			groupTree := session.NewGroupTreeWithGroups(instances, groups)
 			resolvedGroup, _ := resolveGroupPathForAdd(groupTree, grp)
 			explicitPath, hasExplicit := groupTree.ExplicitDefaultPathForGroup(resolvedGroup)

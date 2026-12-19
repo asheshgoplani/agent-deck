@@ -1156,6 +1156,11 @@ func inboxTurnKey(ev TransitionNotificationEvent) string {
 	if strings.TrimSpace(ev.TurnUUID) == "" || ev.OutputHashStale {
 		return ""
 	}
+	// A verified Codex reply carries the same opaque key as its notify spool entry.
+	if eventAnswersSend(ev) && strings.HasPrefix(ev.LastOutputHash, "codex-") &&
+		strings.HasPrefix(ev.TurnUUID, comms.KindTurn+":"+ev.ChildSessionID+":") {
+		return ev.TurnUUID
+	}
 	// TurnFingerprint uses the plain turn/finished form only when a signal
 	// exists. Require the transcript UUID signal, not a stale pane hash or
 	// a completion without a turn, and reject alternate fingerprints.

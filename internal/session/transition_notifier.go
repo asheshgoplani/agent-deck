@@ -588,7 +588,10 @@ func (n *TransitionNotifier) isDuplicate(event TransitionNotificationEvent) bool
 	// Likewise a Codex run signal (issue #2900): the daemon mints one only for
 	// a run it saw start after the child's last decided turn, so a record
 	// without a signal before it is an earlier turn, never this one.
-	if (event.LastOutputHash == "" || record.OutputHash == "") && !(record.OutputHash == "" && (strings.HasPrefix(event.LastOutputHash, "pi-run:") || strings.HasPrefix(event.LastOutputHash, "codex-run:"))) &&
+	// A verified Codex send also proves the first reply after a signal-less boot.
+	distinctRun := strings.HasPrefix(event.LastOutputHash, "pi-run:") || strings.HasPrefix(event.LastOutputHash, "codex-run:") ||
+		(eventAnswersSend(event) && strings.HasPrefix(event.LastOutputHash, "codex-"))
+	if (event.LastOutputHash == "" || record.OutputHash == "") && !(record.OutputHash == "" && distinctRun) &&
 		record.From == event.FromStatus && record.To == event.ToStatus && elapsed <= shortWindowDedupSeconds {
 		return true
 	}
@@ -772,7 +775,10 @@ func codexTurnSignal(inst *Instance) string {
 	if inst == nil || !IsCodexCompatible(inst.Tool) {
 		return ""
 	}
-	hs := readHookStatusFile(inst.ID)
+	return codexSignalForHook(inst, readHookStatusFile(inst.ID))
+}
+
+func codexSignalForHook(inst *Instance, hs *HookStatus) string {
 	if hs == nil || inst.codexHookFromForeignThread(hs) {
 		return ""
 	}

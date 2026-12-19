@@ -17,6 +17,21 @@ import (
 // Claude turn either: a pi started inside a Claude turn inherits its
 // AGENTDECK_INSTANCE_ID, and its session_start must not clear that turn's
 // origin.
+// otherAgentShapedPayload reports another agent's hook payload shape: Codex
+// (turn_id) or Cursor (conversation_id). The pane's own Claude never sends one.
+func otherAgentShapedPayload(p hookPayload) bool {
+	return rawString(p.TurnID) != "" || strings.TrimSpace(p.ConversationID) != ""
+}
+
+// isPromptOrStopHookEvent matches the events that may consume the inbox.
+func isPromptOrStopHookEvent(event string) bool {
+	switch normalizeHookEventKey(event) {
+	case "userpromptsubmit", "stop":
+		return true
+	}
+	return false
+}
+
 func claudeTurnEdge(p hookPayload) string {
 	if rawString(p.TurnID) != "" || p.ConversationID != "" || p.Source == "pi" {
 		return ""

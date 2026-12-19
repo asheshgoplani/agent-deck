@@ -226,6 +226,35 @@ class Rig:
         self.hook_outputs.append(dict(tool=tool, event=event, instance=identity, stdout=result.stdout))
         return result
 
+    def pane_hook(self, tool, event, payload, identity, env=None):
+        """Fire a hook from inside identity's pane, as its own agent does.
+
+        The fake agent in the pane runs hook-handler as its child with the
+        hook environment Claude gives its hooks (fake_harness.run_hook_request):
+        only a hook proven to come from the instance's launched agent drains
+        its inbox (issue #3617). A replay from the rig proves nothing.
+        """
+        capture = self.root / 'captures' / (identity + '.raw')
+        out = Path(str(capture) + '.hook-out.json')
+        with contextlib.suppress(FileNotFoundError):
+            out.unlink()
+        hook_env = dict(self.env, **(env if env is not None else self.hook_envs.get(identity, {})))
+        hook_env['AGENTDECK_INSTANCE_ID'] = identity
+        tmp = Path(str(capture) + '.hook.json.tmp')
+        tmp.write_text(json.dumps(dict(argv=[BINARY, 'hook-handler'], env=hook_env, stdin=json.dumps(payload))))
+        tmp.replace(str(capture) + '.hook.json')
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            with contextlib.suppress(OSError, ValueError):
+                result = json.loads(out.read_text())
+                out.unlink()
+                self.hook_outputs.append(dict(tool=tool, event=event, instance=identity, stdout=result['stdout']))
+                if result['code']:
+                    raise RuntimeError(f'pane hook {event}: exit {result["code"]}: {result["stderr"]}')
+                return subprocess.CompletedProcess([BINARY, 'hook-handler'], result['code'], result['stdout'], result['stderr'])
+            time.sleep(.05)
+        raise RuntimeError(f'the pane of {identity} never ran its {event} hook')
+
     def fixture(self, name):
         return json.loads((HERE.parents[1] / 'cmd/agent-deck/testdata/comms' / name).read_text())
 

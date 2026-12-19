@@ -222,6 +222,9 @@ func handleSessionShow(profile string, args []string) {
 		_, instructionsFiles = inst.InstructionsFilesReport()
 		jsonData["instructions_files"] = instructionsFiles
 	}
+	if inst.Color != "" {
+		jsonData["color"] = inst.Color
+	}
 	if inst.Favorite {
 		jsonData["favorite"] = true
 	}
@@ -315,6 +318,14 @@ func handleSessionShow(profile string, args []string) {
 	spawnFailure := inst.SpawnFailure()
 	if spawnFailure != nil {
 		jsonData["spawn_failure"] = spawnFailureJSON(spawnFailure)
+	}
+
+	// Issue #3617: the instance's last Claude turn edge could not be proven
+	// its own Claude's, so nothing was delivered automatically. Say so, with
+	// the cure and the command that delivers the waiting records now.
+	inboxDeferral, inboxDeferred := session.LoadInboxDeferred(inst.ID)
+	if inboxDeferred {
+		jsonData["inbox_deferred"] = inboxDeferredJSON(inst.ID, inboxDeferral)
 	}
 
 	// An auth hold explains a bare "error" that no restart can clear, and tells
@@ -460,6 +471,11 @@ func handleSessionShow(profile string, args []string) {
 	if spawnFailure != nil {
 		sb.WriteString("\n")
 		sb.WriteString(spawnFailure.FormatForDisplay())
+	}
+
+	if inboxDeferred {
+		sb.WriteString("\n")
+		sb.WriteString(formatInboxDeferred(inst.ID, inboxDeferral))
 	}
 
 	// The auth block goes LAST so it is the final thing on screen: it is the only
@@ -1380,4 +1396,38 @@ func handleSessionSetTitleLock(profile string, args []string) {
 		"session_title": inst.Title,
 		"title_locked":  locked,
 	})
+}
+
+// inboxDeferredJSON is the inbox_deferred object of session show --json.
+func inboxDeferredJSON(instanceID string, d session.InboxDeferral) map[string]interface{} {
+	out := map[string]interface{}{
+		"state":  d.Code(),
+		"reason": d.Reason,
+		"cure":   d.Cure(),
+		"drain":  session.InboxDrainCommand(instanceID),
+	}
+	if !d.Since.IsZero() {
+		out["since"] = d.Since.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
+// formatInboxDeferred is the text block of session show.
+func formatInboxDeferred(instanceID string, d session.InboxDeferral) string {
+	var sb strings.Builder
+	sb.WriteString("Inbox:   " + d.Code())
+	if !d.Since.IsZero() {
+		sb.WriteString(" (since " + d.Since.Local().Format(time.RFC3339) + ")")
+	}
+	sb.WriteString("\n")
+	if d.Reason == session.InboxDeferredOwnerDraining {
+		sb.WriteString("         This session's own agent is proven again and is delivering the inbox\n")
+		sb.WriteString("         records that waited; the rest are kept (not swept) until delivered.\n")
+	} else {
+		sb.WriteString("         This session's hooks could not be proven to come from its own agent,\n")
+		sb.WriteString("         so its inbox records are waiting (kept, not swept).\n")
+	}
+	sb.WriteString("         Cure: " + d.Cure() + ".\n")
+	sb.WriteString("         Read them now: " + session.InboxDrainCommand(instanceID) + "\n")
+	return sb.String()
 }

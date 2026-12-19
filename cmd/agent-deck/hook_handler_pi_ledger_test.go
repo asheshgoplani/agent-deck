@@ -31,10 +31,10 @@ func enrolPiParent(t *testing.T, text string) (*comms.Reader, comms.Record) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	notABackgroundWorker(t)
-	t.Setenv("AGENTDECK_PROFILE", "default")
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
 	t.Setenv("AGENTDECK_INSTANCE_ID", piParentID)
 	t.Cleanup(session.SetCommsLedgerForTest(true))
-	l, err := comms.Open("default")
+	l, err := comms.Open(cliTestProfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func enrolPiParent(t *testing.T, text string) (*comms.Reader, comms.Record) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	marker, _ := json.Marshal(map[string]any{"profile": "default", "dir": r.Dir, "tool": "pi", "at": time.Now().UnixMilli(), "pi_socket": true})
+	marker, _ := json.Marshal(map[string]any{"profile": cliTestProfile, "dir": r.Dir, "tool": "pi", "at": time.Now().UnixMilli(), "pi_socket": true})
 	if err := os.WriteFile(filepath.Join(dir, piParentID+".json"), marker, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -183,8 +183,21 @@ func TestHookHandler_ClaudePromptHookStillPrintsItsEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	marker, _ := json.Marshal(map[string]any{"profile": "default", "dir": r.Dir, "tool": "claude", "at": time.Now().UnixMilli()})
+	marker, _ := json.Marshal(map[string]any{"profile": cliTestProfile, "dir": r.Dir, "tool": "claude", "at": time.Now().UnixMilli()})
 	if err := os.WriteFile(filepath.Join(dir, piParentID+".json"), marker, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The hook is the instance's own Claude: agent-deck's launch receipt
+	// names it and it fired the hook as a hook (issue #3617), which alone
+	// may consume.
+	launchedClaudeInProcess(t, piParentID)
+	storage, err := session.NewStorageWithProfile(cliTestProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	if err := storage.Save([]*session.Instance{{ID: piParentID, Title: "claude-parent", Tool: "claude",
+		ProjectPath: t.TempDir(), Command: "claude", ClaudeSessionID: "8f3c2a1e-0000-4000-8000-000000000001"}}); err != nil {
 		t.Fatal(err)
 	}
 	payload := `{"hook_event_name":"UserPromptSubmit","session_id":"8f3c2a1e-0000-4000-8000-000000000001","prompt":"hi","cwd":"/tmp"}`
