@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -471,10 +472,10 @@ func TestFetchReleaseByTag(t *testing.T) {
 		require.Error(t, err)
 	})
 
-	t.Run("rejects path traversal and query injection tags without sending HTTP requests", func(t *testing.T) {
-		var hits []string
+	t.Run("rejects invalid tags without sending HTTP requests", func(t *testing.T) {
+		var hits atomic.Int32
 		guardSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			hits = append(hits, r.URL.RequestURI())
+			hits.Add(1)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"tag_name":"v1.7.4"}`))
 		}))
@@ -496,7 +497,19 @@ func TestFetchReleaseByTag(t *testing.T) {
 			_, err := FetchReleaseByTag(bad)
 			require.Error(t, err, "expected error for tag %q", bad)
 		}
-		assert.Empty(t, hits, "invalid release tags must not trigger outbound API requests")
+		assert.Zero(t, hits.Load(), "invalid release tags must not trigger outbound API requests")
+
+		for _, tc := range []struct{ name, tag string }{
+			{"unicode whitespace", "v1.2\u00a0part"},
+			{"unicode control", "v1.2\u0085part"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				hits.Store(0)
+				_, err := FetchReleaseByTag(tc.tag)
+				assert.Zero(t, hits.Load(), "invalid tag must be rejected before requesting metadata")
+				require.ErrorContains(t, err, "invalid release tag")
+			})
+		}
 	})
 }
 
