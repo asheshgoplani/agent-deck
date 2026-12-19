@@ -70,13 +70,31 @@ func composerMarkerBody(line string) (string, bool) {
 	return sgrSequences(line[:best]) + line[best+size:], true
 }
 
-// paintsBackground reports whether a raw row sets a background colour
-// (SGR 40-48 or 100-107).
-func paintsBackground(row string) bool {
-	return backgroundSGRRe.MatchString(row)
+// sgrCarry is the SGR state the terminal is in at the start of lines[i]:
+// every SGR sequence of the rows above it, in order. tmux capture-pane -e
+// does not repeat the state at a row start, so a colour set on an earlier
+// row (a full-width rule) still paints the row (issue #3649 review).
+func sgrCarry(lines []string, i int) string {
+	return sgrSequences(strings.Join(lines[:i], "\n"))
 }
 
-var backgroundSGRRe = regexp.MustCompile(`\x1b\[(?:[0-9:]*;)*(?:4[0-8]|10[0-7])(?:[;:][0-9:;]*)?m`)
+// glyphOnBackground reports whether the prompt glyph of row (rendered with
+// the carried state carry) is painted on a background colour, the way
+// Claude draws a submitted message in its transcript. A highlighted span
+// elsewhere on the row does not count.
+func glyphOnBackground(carry, row string) bool {
+	cells, ok := composerCells(carry + row)
+	if !ok {
+		return false
+	}
+	for _, c := range cells {
+		if c.pad {
+			continue
+		}
+		return (c.r == '❯' || c.r == '›') && c.st.bg
+	}
+	return false
+}
 
 // sgrSequences returns the SGR escape sequences in s, in order.
 func sgrSequences(s string) string {
@@ -122,6 +140,7 @@ type sgrState struct {
 	grey    bool // grey foreground: SGR 90, 38;5;8, mid ramp, low-saturation truecolour
 	inverse bool // SGR 7: the cell Claude paints its cursor on
 	fg      bool // an explicit foreground colour (not the default) is set
+	bg      bool // an explicit background colour (not the default) is set
 }
 
 // suggestionStyled reports whether a cell in this state is placeholder
@@ -148,6 +167,9 @@ func applySGR(params string, st *sgrState) {
 		p := strings.TrimSpace(parts[i])
 		switch p {
 		case "38", "48", "58":
+			if p == "48" {
+				st.bg = true
+			}
 			if i+1 < len(parts) {
 				switch strings.TrimSpace(parts[i+1]) {
 				case "5":
@@ -178,6 +200,11 @@ func applySGR(params string, st *sgrState) {
 			st.inverse = false
 		case "90":
 			st.grey, st.fg = true, true
+		case "40", "41", "42", "43", "44", "45", "46", "47",
+			"100", "101", "102", "103", "104", "105", "106", "107":
+			st.bg = true
+		case "49":
+			st.bg = false
 		default:
 			if isForegroundColourParam(p) {
 				st.grey = false
@@ -493,36 +520,57 @@ func cutAtFirstMarker(row string) (before, after string, found bool) {
 // text, never a second composer. Without a frame the composer is the LAST
 // row with a prompt glyph at column 0; earlier ones are submitted history,
 // and an indented glyph is a continuation of the input. A rejected frame
-// has no composer.
-func composerInputRegion(raw string) (string, bool) {
-	switch body, st := framedRawLines(raw); st {
+// has no composer. carry is the SGR state the rows above leave the region
+// in (sgrCarry), for the reader to apply or not.
+func composerInputRegion(raw string) (region, carry string, ok bool) {
+	switch body, before, st := framedRawLines(raw); st {
 	case frameFound:
 		for i, l := range body {
 			if strings.TrimSpace(tmux.StripANSI(l)) != "" {
-				return composerRegion(body, i, true)
+				region, ok := composerRegion(body, i, true)
+				return region, before + sgrCarry(body, i), ok
 			}
 		}
-		return "", false
+		return "", "", false
 	case frameRejected:
-		return "", false
+		return "", "", false
 	}
 	lines := strings.Split(raw, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		if !atColumnZero(tmux.StripANSI(lines[i])) {
 			continue
 		}
-		// Two prompt rows in a row: a submitted message over the prompt,
-		// which Claude paints on a background, or a typed prompt with a
-		// prompt-shaped status line under it. Without the transcript
-		// background which one is the input is unclear, so the region
-		// spans both and reads as typed text, never as an empty box or a
-		// suggestion.
-		if i > 0 && atColumnZero(tmux.StripANSI(lines[i-1])) && !paintsBackground(lines[i-1]) {
-			return composerRegion(lines, i-1, false)
+		// An earlier prompt row reached from this one through only
+		// continuation rows (indented), blank rows or a rule: a typed
+		// prompt with a prompt-shaped status line under it, or a
+		// submitted message over the prompt, which Claude paints on a
+		// background. Without that background which one is the input is
+		// unclear, so the region starts at the earlier row and reads as
+		// typed text, never as an empty box or a suggestion.
+		if k := stackedPromptAbove(lines, i); k >= 0 && !glyphOnBackground(sgrCarry(lines, k), lines[k]) {
+			i = k
 		}
-		return composerRegion(lines, i, false)
+		region, ok := composerRegion(lines, i, false)
+		return region, sgrCarry(lines, i), ok
 	}
-	return "", false
+	return "", "", false
+}
+
+// stackedPromptAbove returns the row of the nearest column-0 prompt row
+// above lines[i] that only continuation rows (indented), blank rows and
+// column-0 rules separate from it, or -1.
+func stackedPromptAbove(lines []string, i int) int {
+	for k := i - 1; k >= 0; k-- {
+		row := tmux.StripANSI(lines[k])
+		switch {
+		case atColumnZero(row):
+			return k
+		case strings.TrimSpace(row) == "", strings.HasPrefix(row, " "), IsComposerBorderLine(row):
+			continue
+		}
+		return -1
+	}
+	return -1
 }
 
 // composerRegionVetoesHint reports draft evidence in the composer's raw
@@ -532,10 +580,16 @@ func composerInputRegion(raw string) (string, bool) {
 // Claude draws its hints on the prompt row with the cursor on their first
 // character; anything else marks typed input.
 func composerRegionVetoesHint(raw string) bool {
-	region, ok := composerInputRegion(raw)
+	region, carry, ok := composerInputRegion(raw)
 	if !ok {
 		return false
 	}
+	// Read with and without the carried colour state; either one finding
+	// draft evidence vetoes (see placeholderEitherWay).
+	return cellsVetoHint(region) || cellsVetoHint(carry+region)
+}
+
+func cellsVetoHint(region string) bool {
 	cells, ok := composerCells(region)
 	if !ok {
 		return true
@@ -562,7 +616,7 @@ func composerRegionVetoesHint(raw string) bool {
 // composerRegionText is the visible text of a composer input region, all
 // rows joined and whitespace-normalized ("" when there is none).
 func composerRegionText(raw string, strip func(string) string) string {
-	region, ok := composerInputRegion(raw)
+	region, _, ok := composerInputRegion(raw)
 	if !ok {
 		return ""
 	}
@@ -575,8 +629,20 @@ func composerRegionText(raw string, strip func(string) string) string {
 // Every row of the input box is decided on, not only the prompt row: a
 // wrapped or multi-line draft continues below it (composerInputRegion).
 func ComposerBodyIsSuggestion(raw string) bool {
-	region, ok := composerInputRegion(raw)
-	return ok && bodyIsPlaceholder(region)
+	region, carry, ok := composerInputRegion(raw)
+	return ok && placeholderEitherWay(carry, region)
+}
+
+// placeholderEitherWay reports a placeholder body (bodyIsPlaceholder) read
+// both with the SGR state carried into it from the rows above (sgrCarry)
+// and from defaults. tmux does not repeat a colour at a row start, so the
+// carried read is what the terminal paints; the default read covers a
+// capture whose producer resets at every row. Each read alone can miss
+// typed text (a red first glyph whose colour starts a row earlier; plain
+// text after a grey rule), so the body is a placeholder only when both
+// agree (issue #3649 review).
+func placeholderEitherWay(carry, region string) bool {
+	return bodyIsPlaceholder(region) && bodyIsPlaceholder(carry+region)
 }
 
 // ComposerHoldsUnsentMessage is HasUnsentComposerPrompt for a raw

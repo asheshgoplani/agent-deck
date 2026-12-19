@@ -77,7 +77,7 @@ func codexComposer(raw string, strip func(string) string, inputOnly bool) (strin
 			if body, ok := composerMarkerBody(rawRows[start]); ok {
 				end := codexInputEnd(cell, footer, start)
 				region := append([]string{body}, rawRows[start+1:end]...)
-				if bodyIsPlaceholder(strings.Join(region, "\n")) {
+				if placeholderEitherWay(sgrCarry(rawRows, start), strings.Join(region, "\n")) {
 					return "", true
 				}
 			}
@@ -128,6 +128,13 @@ func codexCellRows(rows, raw []string, start int) (cell []int, footer int) {
 	lastGap := -1
 	for j := start + 1; j < len(rows); j++ {
 		if startsIndented(rows[j]) && !blank(j) {
+			cell = append(cell, j)
+			continue
+		}
+		// A row the terminal wrapped onto starts at column 0, right
+		// under the row it continues (issue #3649 review). A new prompt
+		// glyph or a rule is not one.
+		if !blank(j) && !blank(j-1) && !atColumnZero(rows[j]) && !IsComposerBorderLine(rows[j]) {
 			cell = append(cell, j)
 			continue
 		}

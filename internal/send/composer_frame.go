@@ -258,9 +258,9 @@ func ComposerFrameRejected(content string) bool {
 }
 
 // framedRawLines returns the raw (ANSI-bearing) rows of the validated
-// composer body, and the frame state. Stripping ANSI keeps line breaks, so
+// composer body, the SGR state carried into them, and the frame state. Stripping ANSI keeps line breaks, so
 // line indexes carry over from the stripped lines.
-func framedRawLines(raw string) ([]string, frameState) {
+func framedRawLines(raw string) (body []string, before string, st frameState) {
 	rawLines := composerSearchLines(raw)
 	stripped := make([]string, len(rawLines))
 	for i, l := range rawLines {
@@ -268,7 +268,11 @@ func framedRawLines(raw string) ([]string, frameState) {
 	}
 	top, bottom, st := composerFrame(stripped)
 	if st != frameFound {
-		return nil, st
+		return nil, "", st
 	}
-	return rawLines[top+1 : bottom], st
+	// before is the SGR state the rows above the body leave the terminal
+	// in (see sgrCarry), the rows cut from the search window included.
+	all := strings.Split(raw, "\n")
+	before = sgrCarry(all, len(all)-len(rawLines)+top+1)
+	return rawLines[top+1 : bottom], before, st
 }
