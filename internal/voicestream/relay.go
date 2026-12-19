@@ -111,12 +111,34 @@ const PingLine = `{"ping":1}`
 // receiver took the file over.
 const MirrorInLinger = 2 * time.Minute
 
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+func safeLogWriter(w io.Writer) io.Writer {
+	if w == nil {
+		return io.Discard
+	}
+	if _, ok := w.(*syncWriter); ok {
+		return w
+	}
+	return &syncWriter{w: w}
+}
+
 // MirrorIn is the receiving end on a stream host (`voice mirror-in`): it
 // writes each mirror line from in to dir/mirror.json and publishes the
 // result on profile's bus through an exclusive producer. After in ends it
 // lingers (see MirrorInLinger) so the host says "off" when the mirror
 // expires. log gets one line per problem, never the payload.
 func MirrorIn(ctx context.Context, profile, dir string, in io.Reader, log io.Writer) error {
+	log = safeLogWriter(log)
 	pctx, cancelProd := context.WithCancel(ctx)
 	prod := NewProducer(dir, profile)
 	prod.Log = log
@@ -139,6 +161,7 @@ func MirrorIn(ctx context.Context, profile, dir string, in io.Reader, log io.Wri
 // for: a Read blocked on stdin cannot be interrupted, so that goroutine ends
 // with the process (the CLI exits right after MirrorIn returns).
 func mirrorInLoop(ctx context.Context, dir string, in io.Reader, log io.Writer, prod *Producer) error {
+	log = safeLogWriter(log)
 	started := time.Now()
 	var lastWrite time.Time
 	lines := make(chan []byte)
