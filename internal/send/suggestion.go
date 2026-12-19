@@ -70,6 +70,14 @@ func composerMarkerBody(line string) (string, bool) {
 	return sgrSequences(line[:best]) + line[best+size:], true
 }
 
+// paintsBackground reports whether a raw row sets a background colour
+// (SGR 40-48 or 100-107).
+func paintsBackground(row string) bool {
+	return backgroundSGRRe.MatchString(row)
+}
+
+var backgroundSGRRe = regexp.MustCompile(`\x1b\[(?:[0-9:]*;)*(?:4[0-8]|10[0-7])(?:[;:][0-9:;]*)?m`)
+
 // sgrSequences returns the SGR escape sequences in s, in order.
 func sgrSequences(s string) string {
 	var b strings.Builder
@@ -503,11 +511,14 @@ func composerInputRegion(raw string) (string, bool) {
 		if !atColumnZero(tmux.StripANSI(lines[i])) {
 			continue
 		}
-		// Two prompt rows in a row (a typed prompt with a prompt-shaped
-		// status line under it): which one is the input is unclear, so
-		// there is no readable region and nothing reads as a suggestion.
-		if i > 0 && atColumnZero(tmux.StripANSI(lines[i-1])) {
-			return "", false
+		// Two prompt rows in a row: a submitted message over the prompt,
+		// which Claude paints on a background, or a typed prompt with a
+		// prompt-shaped status line under it. Without the transcript
+		// background which one is the input is unclear, so the region
+		// spans both and reads as typed text, never as an empty box or a
+		// suggestion.
+		if i > 0 && atColumnZero(tmux.StripANSI(lines[i-1])) && !paintsBackground(lines[i-1]) {
+			return composerRegion(lines, i-1, false)
 		}
 		return composerRegion(lines, i, false)
 	}
