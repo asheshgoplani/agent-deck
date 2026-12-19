@@ -80,6 +80,10 @@ See the full [Configuration Reference](config-reference.md) for details.
 
 ## Volume Mounts
 
+Multi-repository sandboxes mount each repository under `/workspace/<name>`. Repeated repository names receive suffixes such as `-1`. Each repository, extra volume and ignored directory needs a distinct destination after path normalization. If two mounts resolve to the same destination, sandbox creation stops before `docker create`. Choose a different destination or remove the conflicting entry.
+
+Docker uses colons to separate the fields of a volume argument. Avoid colons anywhere in a bind mount's source or destination, including parent directories and the resolved paths of extra volumes.
+
 ### Automatic Mounts
 
 | Host Path | Container Path | Mode | Purpose |
