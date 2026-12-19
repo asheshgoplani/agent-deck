@@ -3,7 +3,6 @@ package tmux
 import (
 	"slices"
 	"strings"
-	"time"
 )
 
 // tmux's global -N ("do not start the server") keeps a client from starting a
@@ -197,36 +196,15 @@ func withNoStartServerForNewSession(args []string) ([]string, bool) {
 	return slices.Insert(slices.Clone(args), idx, noStartServerFlag), true
 }
 
-// serverKnownRunning reports whether agent-deck has positive, current
-// evidence that a tmux server is running on socketName: a live control pipe
-// attached to a session there (its client is connected to that server right
-// now), or a fresh successful listing of that socket that named at least one
-// session (a server with sessions does not exit by itself). Nothing here
-// forks. Without such evidence Start keeps today's new-session, which may
-// start the first server.
+// A failed collision check and the eventual direct spawn both need the
+// latest evidence, even if a different socket refreshed in between.
 func serverKnownRunning(socketName string) bool {
 	socket := strings.TrimSpace(socketName)
 	if pm := GetPipeManager(); pm != nil && pm.hasAlivePipeOnSocket(socket) {
 		return true
 	}
-	return socketHasFreshListing(socket)
-}
-
-func socketHasFreshListing(socketName string) bool {
-	socket := strings.TrimSpace(socketName)
-	// The shared cache merges names across servers. Only a fresh,
-	// nonempty listing of this socket can justify guarding a start.
-	sessionCacheMu.RLock()
-	listed := !sessionCacheStale() && len(sessionCacheListings[socket]) > 0
-	sessionCacheMu.RUnlock()
-	if listed {
-		return true
-	}
-	socketSessionCacheMu.Lock()
-	defer socketSessionCacheMu.Unlock()
-	entry, ok := socketSessionCache[socket]
-	return ok && entry.warm && entry.listed && len(entry.names) > 0 &&
-		time.Since(entry.refreshedAt) <= socketSessionCacheTTL
+	path := SocketPathFor(socket)
+	return hasListedSessions(serverPIDKey(path)) || recordedTmuxServerMayRun(path)
 }
 
 // hasAlivePipeOnSocket reports whether any live control pipe is attached to a

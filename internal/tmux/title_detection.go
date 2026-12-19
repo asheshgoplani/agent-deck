@@ -248,7 +248,7 @@ func invalidateSessionAndPaneCaches() {
 	sessionCacheMu.Lock()
 	sessionCacheData = nil
 	sessionCacheTime = time.Time{}
-	sessionCacheListings = nil
+	sessionCacheListsDefault = false
 	sessionCacheMu.Unlock()
 
 	paneCacheMu.Lock()
@@ -267,6 +267,7 @@ func invalidateSessionAndPaneCaches() {
 // When requirePanes is true and the merged pane map is empty, nothing is
 // published and false is returned so the caller can fall back.
 func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult, keepOthers, requirePanes bool) bool {
+	observed := time.Now()
 	socketPaneCacheMu.Lock()
 	defer socketPaneCacheMu.Unlock()
 	sessions, panes, tools := mergeSocketPaneCachesLocked(updated, keepOthers)
@@ -276,11 +277,16 @@ func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult,
 	if requirePanes && len(panes) == 0 {
 		return false
 	}
-	listed := make(socketListings, len(updated))
+	// Retained snapshots have already been recorded at their original age.
 	for socket, result := range updated {
-		listed[socket] = result.Sessions
+		at := result.observedAt
+		if at.IsZero() {
+			at = observed
+		}
+		recordServerListing(socket, result.Sessions, at, sessionCacheTTL)
 	}
-	publishSessionAndPaneCaches(sessions, panes, tools, listed)
+	_, listsDefault := updated[DefaultSocketName()]
+	publishSessionAndPaneCaches(sessions, panes, tools, listsDefault)
 	return true
 }
 
@@ -329,12 +335,12 @@ func mergeSocketPaneCachesLocked(updated map[string]SocketPaneRefreshResult, kee
 	return mergedSessions, mergedPanes, mergedTools
 }
 
-func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]PaneInfo, windowTools map[string]map[int]string, listed socketListings) {
+func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]PaneInfo, windowTools map[string]map[int]string, listsDefault bool) {
 	now := time.Now()
 	sessionCacheMu.Lock()
 	sessionCacheData = sessions
 	sessionCacheTime = now
-	sessionCacheListings = listed
+	sessionCacheListsDefault = listsDefault
 	sessionCacheMu.Unlock()
 
 	paneCacheMu.Lock()
@@ -394,6 +400,7 @@ func RefreshSessionAndPaneCaches() {
 	cmd := tmuxExecContext(ctx, DefaultSocketName(),
 		"list-panes", "-a", "-F",
 		tmuxFmt("#{session_name}", "#{window_activity}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}"))
+	started := time.Now()
 	output, err := commandOutput(cmd)
 	if err != nil && ctx.Err() == nil && noteNoServer(DefaultSocketName(), err) {
 		return // ambiguous refusal: leave the old listing to expire
@@ -412,6 +419,7 @@ func RefreshSessionAndPaneCaches() {
 	mergeAndPublishSocketPaneCaches(
 		map[string]SocketPaneRefreshResult{
 			DefaultSocketName(): {
+				observedAt:  started,
 				Sessions:    newSessions,
 				Panes:       newPanes,
 				WindowTools: windowTools,

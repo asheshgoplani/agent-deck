@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/testutil"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -17,9 +18,8 @@ import (
 // the row's last status: flipping it to stopped or error shows live work as
 // dead, and the attach path then "restarts" a session that is still running.
 //
-// No tmux server is involved: a socket file that is bound but never listens
-// refuses every connect, as macOS answers a busy server. Only APIs that also
-// exist before the fix are used, so this builds (and fails) on the base.
+// A bound socket refuses every connect. Record a private server's PID
+// to model the earlier capture needed on hosts without /proc/net/unix.
 
 // refusingTmuxSocket points TMUX_TMPDIR at a fresh private directory and
 // leaves a socket file there that refuses every connect, at the path tmux
@@ -48,6 +48,7 @@ func refusingTmuxSocket(t *testing.T) (socket, path string) {
 	if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: path}); err != nil {
 		t.Fatal(err)
 	}
+	tmux.RecordServerPID(socket, testutil.PrivateTmuxServerPID(t))
 	tmux.ResetSocketSessionCacheForTest()
 	t.Cleanup(tmux.ResetSocketSessionCacheForTest)
 	return socket, path

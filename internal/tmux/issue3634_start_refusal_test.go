@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // Exercise Start with a collision probe that reaches the server, followed
@@ -99,9 +98,7 @@ func TestIssue3634_ListingThenRefusal(t *testing.T) {
 	if !errors.Is(err, ErrServerRefused) || strings.Contains(string(calls), "new-session") {
 		t.Errorf("expected a retry before spawn: err=%v calls=%s", err, calls)
 	}
-	sessionCacheMu.Lock()
-	sessionCacheTime = time.Now().Add(-2 * sessionCacheTTL)
-	sessionCacheMu.Unlock()
+	expireServerListingForTest(socket)
 	if serverKnownRunning(socket) {
 		t.Error("expired listing still guards a start")
 	}

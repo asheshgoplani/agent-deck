@@ -11,44 +11,35 @@ import (
 	"time"
 )
 
-// socketFileHeld reports whether a socket is still bound at path: a process
-// (a tmux server, possibly too busy to accept) holds the socket file, as
-// opposed to a file that an exited server left behind. tmux does not remove
-// its socket file when the server exits, so "no server running on <path>"
-// with the file present is the normal state after a server ended; only a
-// held socket makes that refusal indeterminate (#3634).
-//
-// On Linux the kernel lists every bound unix socket with its path in
-// /proc/net/unix, which answers exactly. (A busy Linux server never refuses
-// a connect: the connect waits. There a refusal from a held socket only
-// comes from one that is bound but not listening.)
-//
-// Elsewhere (macOS, where a busy server's full accept queue refuses
-// connects) there is no such table, so a few connects are spread over
-// socketHeldProbeWindow: a live server accepts one as soon as its queue
-// drains. Refused connects alone prove nothing there: a server stopped or
-// stalled for longer than the window refuses every one. So a socket that
-// refuses them all still reads as held while the tmux server pid recorded
-// for that socket path (server_pid_record.go) is a running tmux process,
-// and reads as not held only when no pid is recorded, or that pid is gone
-// or its readable name is not tmux (an unreadable name reads as held). Each verdict is kept for socketHeldVerdictTTL
-// per socket file (same inode and mtime), so a dead socket does not cost
-// the window on every probe.
+// Cache only what the OS observed about this file. A refused connect
+// cannot establish absence on macOS, where a full accept queue refuses
+// connects too. Consult current listing and PID evidence on every decision,
+// including cache hits. An in-flight negative probe can then never overwrite
+// a more recent answer from the server.
 func socketFileHeld(path string) bool {
 	info := socketFile(path)
 	if info == nil {
-		return false // no socket file: nothing can be bound there
+		return false
 	}
-	if held, ok := cachedSocketHeld(path, info); ok {
-		return held
+	key := serverPIDKey(path)
+	v, ok := cachedSocketHeld(key, info)
+	if !ok {
+		bound, known := socketBoundInProcNet(key)
+		if !known {
+			if hasListedSessions(key) {
+				return true
+			}
+			bound = socketAcceptsWithin(path, socketHeldProbeAttempts, socketHeldProbeWindow)
+		}
+		v = socketHeldVerdict{file: info, held: bound, kernel: known, at: time.Now()}
+		storeSocketHeld(key, v)
 	}
-	held, known := socketBoundInProcNet(path)
-	if !known {
-		held = socketAcceptsWithin(path, socketHeldProbeAttempts, socketHeldProbeWindow) ||
-			recordedTmuxServerMayRun(path)
+	// An exact kernel answer distinguishes an exited server even within
+	// a listing's lifetime. Only the connect fallback needs corroboration.
+	if v.kernel || v.held {
+		return v.held
 	}
-	storeSocketHeld(path, info, held)
-	return held
+	return hasListedSessions(key) || recordedTmuxServerMayRun(path)
 }
 
 const (
@@ -61,9 +52,10 @@ const (
 var procNetUnixPath = "/proc/net/unix"
 
 type socketHeldVerdict struct {
-	file fs.FileInfo
-	held bool
-	at   time.Time
+	file   fs.FileInfo
+	held   bool
+	kernel bool
+	at     time.Time
 }
 
 var (
@@ -71,24 +63,24 @@ var (
 	socketHeldCache = map[string]socketHeldVerdict{}
 )
 
-func cachedSocketHeld(path string, info fs.FileInfo) (held, ok bool) {
+func cachedSocketHeld(path string, info fs.FileInfo) (socketHeldVerdict, bool) {
 	socketHeldMu.Lock()
 	defer socketHeldMu.Unlock()
 	v, found := socketHeldCache[path]
 	if !found || time.Since(v.at) >= socketHeldVerdictTTL ||
 		!os.SameFile(v.file, info) || !v.file.ModTime().Equal(info.ModTime()) {
-		return false, false
+		return socketHeldVerdict{}, false
 	}
-	return v.held, true
+	return v, true
 }
 
-func storeSocketHeld(path string, info fs.FileInfo, held bool) {
+func storeSocketHeld(path string, v socketHeldVerdict) {
 	socketHeldMu.Lock()
 	defer socketHeldMu.Unlock()
 	if len(socketHeldCache) > 256 {
 		socketHeldCache = map[string]socketHeldVerdict{}
 	}
-	socketHeldCache[path] = socketHeldVerdict{file: info, held: held, at: time.Now()}
+	socketHeldCache[path] = v
 }
 
 func resetSocketHeldCacheForTest() {

@@ -110,19 +110,10 @@ func serverPIDKey(path string) string {
 	}
 }
 
-// recordedServerPIDForPath returns the server pid recorded for the socket
-// at path (as tmux printed it), if any.
-func recordedServerPIDForPath(path string) (int, bool) {
-	serverPIDsMu.Lock()
-	defer serverPIDsMu.Unlock()
-	r, ok := serverPIDs[serverPIDKey(path)]
-	return r.pid, ok
-}
-
 // recordedTmuxServerMayRun reports whether the server pid recorded for the
 // socket at path is still a running tmux process, or its identity is
 // uncertain (fail safe: busy, retry).
 func recordedTmuxServerMayRun(path string) bool {
-	pid, ok := recordedServerPIDForPath(path)
-	return ok && processTmuxState(pid) != processStateNotTmux
+	pid := ownerAtKey(serverPIDKey(path)).pid
+	return pid > 0 && processTmuxState(pid) != processStateNotTmux
 }

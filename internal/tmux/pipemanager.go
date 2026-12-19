@@ -294,8 +294,8 @@ func (pm *PipeManager) RefreshAllActivities() (map[string]int64, map[string][]Wi
 	return sessions, windows, err
 }
 
-// refreshAllActivitiesBySocket is RefreshAllActivities plus each successful per-socket listing.
-func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[string][]WindowInfo, socketListings, error) {
+// refreshAllActivitiesBySocket is RefreshAllActivities plus the set of sockets whose listing succeeded.
+func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[string][]WindowInfo, map[string]bool, error) {
 	pm.mu.RLock()
 	pipes := selectPipesPerSocket(pm.pipes)
 	pm.mu.RUnlock()
@@ -306,13 +306,14 @@ func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[str
 
 	sessionCache := make(map[string]int64)
 	windowCache := make(map[string][]WindowInfo)
-	listed := make(socketListings, len(pipes))
+	listed := make(map[string]bool, len(pipes))
 	var firstErr error
 	for _, pipe := range pipes {
 		// Must use the same tmuxFieldSep as parseListWindowsOutput (shared with the
 		// subprocess path). A control client negotiates UTF-8, so TAB would usually
 		// survive here, but the delimiter MUST still match what the parser splits on.
 		// tmux control mode requires the format string double-quoted.
+		started := time.Now()
 		output, err := pipe.SendCommand(`list-windows -a -F "` + tmuxFmt("#{session_name}", "#{window_activity}", "#{window_index}", "#{window_id}", "#{window_name}") + `"`)
 		if err != nil {
 			if firstErr == nil {
@@ -320,8 +321,9 @@ func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[str
 			}
 			continue
 		}
+		listed[pipe.socketName] = true
 		sc, wc := parseListWindowsOutput(output)
-		listed[pipe.socketName] = sc
+		recordServerListing(pipe.socketName, sc, started, sessionCacheTTL)
 		maps.Copy(sessionCache, sc)
 		maps.Copy(windowCache, wc)
 	}
@@ -367,6 +369,8 @@ func (pm *PipeManager) RefreshAllPaneInfo() (map[string]PaneInfo, map[string]map
 // SocketPaneRefreshResult holds one tmux socket's parsed list-panes snapshot
 // returned by PipeManager.RefreshAllPaneAndActivityBySocket (issue #3419).
 type SocketPaneRefreshResult struct {
+	// Bound the age of this server's evidence even if another pipe stalls.
+	observedAt  time.Time
 	Sessions    map[string]int64
 	Panes       map[string]PaneInfo
 	WindowTools map[string]map[int]string
@@ -436,6 +440,7 @@ func (pm *PipeManager) RefreshAllPaneAndActivityBySocket() (map[string]SocketPan
 	failed := make(map[string]error)
 	cmd := `list-panes -a -F "` + tmuxFmt("#{session_name}", "#{window_activity}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}") + `"`
 	for _, pipe := range pipes {
+		started := time.Now()
 		output, err := pipe.SendCommand(cmd)
 		if err != nil {
 			failed[pipe.socketName] = err
@@ -443,6 +448,7 @@ func (pm *PipeManager) RefreshAllPaneAndActivityBySocket() (map[string]SocketPan
 		}
 		sc, pc, wt := parseListPanesWithActivityOutput(output)
 		bySocket[pipe.socketName] = SocketPaneRefreshResult{
+			observedAt:  started,
 			Sessions:    sc,
 			Panes:       pc,
 			WindowTools: wt,

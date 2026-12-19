@@ -148,7 +148,7 @@ func probeLivenessOnSocket(socketName string, build func(ctx context.Context) *e
 	if err != nil && !captured {
 		// With no diagnostic a negative probe cannot distinguish a missing
 		// session from a refusal. Do not start over a potentially live socket.
-		if socketFileHeld(SocketPathFor(socketName)) || socketHasFreshListing(socketName) {
+		if socketFileHeld(SocketPathFor(socketName)) || serverKnownRunning(socketName) {
 			return LivenessIndeterminate
 		}
 		stderr = ""

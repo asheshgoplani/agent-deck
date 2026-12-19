@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"github.com/asheshgoplani/agent-deck/internal/testutil"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // Issue #3634, review blocker 3: the web terminal's has-session preflight
@@ -16,9 +19,8 @@ import (
 // session alive; the right answer is an error the client can retry, not
 // TMUX_SESSION_NOT_FOUND.
 //
-// No tmux server is involved: a socket file that is bound but never listens
-// refuses every connect, as macOS answers a busy server. Only APIs that also
-// exist before the fix are used, so this builds (and fails) on the base.
+// A bound socket refuses every connect. Record a private server's PID
+// to model the earlier capture needed on hosts without /proc/net/unix.
 func TestIssue3634_WebPreflightRefusalIsNotMissing(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not installed")
@@ -43,6 +45,7 @@ func TestIssue3634_WebPreflightRefusalIsNotMissing(t *testing.T) {
 	if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: filepath.Join(dir, socket)}); err != nil {
 		t.Fatal(err)
 	}
+	tmux.RecordServerPID(socket, testutil.PrivateTmuxServerPID(t))
 
 	exists, err := tmuxSessionExists("work", socket)
 	if err == nil {

@@ -58,6 +58,10 @@ type noServerProof struct {
 	// path, a server that may be busy (#3634). Not a proof: liveness probes
 	// read it as indeterminate.
 	held bool
+	// A negative refusal only applies to the evidence available when the
+	// socket was checked. Keep its resolved key for cheap revalidation.
+	key   string
+	owner recordedServerPID
 }
 
 var (
@@ -140,9 +144,9 @@ func noteNoServerStderr(socketName, stderr string) bool {
 		if proof.file = socketFile(path); proof.file == nil {
 			return false
 		}
-		// Without a kernel table or recorded PID a busy socket can look
-		// stale. A recent successful listing is independent evidence.
-		proof.held = socketFileHeld(path) || socketHasFreshListing(socketName)
+		proof.key = serverPIDKey(path)
+		proof.owner = ownerAtKey(proof.key)
+		proof.held = socketFileHeld(path)
 	}
 	key := noServerProofKey(socketName)
 	noServerProofMu.Lock()
@@ -162,7 +166,7 @@ func freshNoServerRecord(socketName string) (noServerProof, bool) {
 	if !ok {
 		return noServerProof{}, false
 	}
-	if time.Now().Sub(proof.at) >= noServerProofTTL || !proof.stillHolds() {
+	if time.Since(proof.at) >= noServerProofTTL || !proof.stillHolds() {
 		delete(noServerProofs, key)
 		return noServerProof{}, false
 	}
@@ -204,6 +208,11 @@ func socketUnreachableRecently(socketName string) bool {
 func (p noServerProof) stillHolds() bool {
 	if p.missing {
 		return socketFileMissing(p.path)
+	}
+	// Do not rerun connects or process checks in the per-row fast path.
+	// New evidence invalidates the proof, so the caller probes again.
+	if !p.held && (p.owner != ownerAtKey(p.key) || hasListedSessions(p.key)) {
+		return false
 	}
 	now := socketFile(p.path)
 	return now != nil && os.SameFile(now, p.file) && now.ModTime().Equal(p.file.ModTime())

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestIssue3634_StartStopsOnRecordedRefusal(t *testing.T) {
@@ -58,9 +57,7 @@ func TestIssue3634_DefaultServerListing(t *testing.T) {
 	if !serverKnownRunning(socket) || serverKnownRunning("other3634") {
 		t.Error("a fresh positive listing must guard only its own server")
 	}
-	sessionCacheMu.Lock()
-	sessionCacheTime = time.Now().Add(-2 * sessionCacheTTL)
-	sessionCacheMu.Unlock()
+	expireServerListingForTest(socket)
 	if serverKnownRunning(socket) {
 		t.Error("expired listing still guarded")
 	}
@@ -87,8 +84,8 @@ func TestIssue3634_DefaultServerListing(t *testing.T) {
 		}
 	}
 	publishOnlyOtherSocketForTest(t, true)
-	if serverKnownRunning(socket) {
-		t.Fatal("other socket proved default running")
+	if !serverKnownRunning(socket) {
+		t.Fatal("other socket erased the default server listing")
 	}
 }
 

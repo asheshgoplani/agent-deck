@@ -185,7 +185,7 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 	attached := parseAttachedClients(clientsOut)
 
 	mergeAndPublishSocketPaneCaches(map[string]SocketPaneRefreshResult{
-		socket: {Sessions: sessions, Panes: panes, WindowTools: tools},
+		socket: {observedAt: start, Sessions: sessions, Panes: panes, WindowTools: tools},
 	}, keepOtherSockets, false)
 
 	now := time.Now()

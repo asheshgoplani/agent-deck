@@ -60,11 +60,16 @@ func RecordedServerPID(socketName string) (int, bool) {
 
 // RecordedServerPIDAt is RecordedServerPID plus when the pid was recorded.
 func RecordedServerPIDAt(socketName string) (int, time.Time, bool) {
-	path := serverPIDKey(SocketPathFor(socketName))
+	r := ownerAtKey(serverPIDKey(SocketPathFor(socketName)))
+	return r.pid, r.at, r.pid > 0
+}
+
+// ownerAtKey returns the last answer, including its timestamp so that a
+// new answer from the same PID also supersedes earlier negative evidence.
+func ownerAtKey(key string) recordedServerPID {
 	serverPIDsMu.Lock()
 	defer serverPIDsMu.Unlock()
-	r, ok := serverPIDs[path]
-	return r.pid, r.at, ok
+	return serverPIDs[key]
 }
 
 // recordServerPIDFromFrameKeys records the server pid from the first

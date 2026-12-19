@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os/exec"
 	"strings"
 	"sync"
@@ -56,20 +55,15 @@ func IsServerAlive() bool {
 	return alive
 }
 
-// socketListings keeps the individual activity maps from this refresh,
-// before merging names or retaining older data from other sockets. A key
-// with an empty map means listed but empty. A missing key means unknown.
-// Treat the inner maps as immutable: other caches may share them.
-type socketListings map[string]map[string]int64
-
 // Session cache - reduces subprocess spawns from O(n) to O(1) per tick
 // Instead of calling `tmux has-session` and `tmux display-message` for each session,
 // we call `tmux list-sessions` ONCE and cache both existence and activity timestamps
 var (
-	sessionCacheMu       sync.RWMutex
-	sessionCacheData     map[string]int64 // session_name -> activity_timestamp (0 if not in cache)
-	sessionCacheTime     time.Time
-	sessionCacheListings socketListings
+	sessionCacheMu   sync.RWMutex
+	sessionCacheData map[string]int64 // session_name -> activity_timestamp (0 if not in cache)
+	sessionCacheTime time.Time
+	// True only when the latest publish listed the default socket itself: retained or other-socket entries prove no absence.
+	sessionCacheListsDefault bool
 )
 
 // sessionCacheTTL is the single TTL governing both sessionExistsFromCache
@@ -106,7 +100,7 @@ func RefreshSessionCache() {
 			sessionCacheMu.Lock()
 			sessionCacheData = activities
 			sessionCacheTime = time.Now()
-			sessionCacheListings = listed
+			sessionCacheListsDefault = listed[DefaultSocketName()]
 			sessionCacheMu.Unlock()
 
 			windowCacheMu.Lock()
@@ -122,6 +116,7 @@ func RefreshSessionCache() {
 	// Subprocess fallback: list-windows -a (3s timeout to prevent freeze when
 	// server is dead), unless PrefetchInventory already listed it.
 	socket := DefaultSocketName()
+	started := time.Now()
 	listing, prefetched := takeInventory(socket, inventoryWindows)
 	if !prefetched {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -131,6 +126,7 @@ func RefreshSessionCache() {
 		listing.expired = ctx.Err() != nil
 		listing.at = time.Now()
 	} else {
+		started = listing.at
 		// A prefetched listing is older than the moment it is read. A cache
 		// already published from a newer listing (another refresh ran in
 		// between) keeps its answer: the older one would bring back a
@@ -156,7 +152,7 @@ func RefreshSessionCache() {
 		sessionCacheMu.Lock()
 		sessionCacheData = nil
 		sessionCacheTime = time.Time{}
-		sessionCacheListings = nil
+		sessionCacheListsDefault = false
 		sessionCacheMu.Unlock()
 		// A poller must not reuse a snapshot whose session cache is gone.
 		forgetPollSnapshot()
@@ -167,10 +163,11 @@ func RefreshSessionCache() {
 
 	// Stamped with the time tmux answered, so a prefetched listing expires
 	// when its own command's would have.
+	recordServerListing(socket, newSessionCache, started, sessionCacheTTL)
 	sessionCacheMu.Lock()
 	sessionCacheData = newSessionCache
 	sessionCacheTime = listing.at
-	sessionCacheListings = socketListings{socket: newSessionCache}
+	sessionCacheListsDefault = socket == DefaultSocketName()
 	sessionCacheMu.Unlock()
 
 	windowCacheMu.Lock()
@@ -284,6 +281,8 @@ var (
 // will look like a pile of dead sessions. A successful probe returning an empty
 // set is authoritative (server present, no sessions / no server running).
 func ListSessionNamesOnSocket(socketName string) (map[string]struct{}, error) {
+	// A caller may deliberately scope this result to a single sweep
+	// (e.g. the reviver's confirm pass). Only cache publishers assign TTLs.
 	return listSessionsOnSocket(socketName)
 }
 
@@ -397,7 +396,13 @@ func sessionOnSocketFromCache(socketName, name string) (exists, fresh bool) {
 // place so a briefly-wedged server does not flap every session to "not found";
 // a successful probe is authoritative, including an empty result.
 func refreshSocketSessionCache(socket string, list func(string) (map[string]struct{}, error)) {
+	// A kill can finish while the listing is in flight.
+	started := time.Now()
 	names, err := list(socket)
+	now := time.Now()
+	if err == nil {
+		recordServerListing(socket, names, started, socketSessionCacheTTL)
+	}
 
 	socketSessionCacheMu.Lock()
 	defer socketSessionCacheMu.Unlock()
@@ -408,7 +413,7 @@ func refreshSocketSessionCache(socket string, list func(string) (map[string]stru
 		socketSessionCache[socket] = entry
 	}
 	entry.refreshing = false
-	entry.refreshedAt = time.Now()
+	entry.refreshedAt = now
 	entry.warm = true
 	entry.listed = err == nil
 	if err == nil {
@@ -442,7 +447,7 @@ func defaultSocketListingFromCache(name string) (exists, fresh bool) {
 	sessionCacheMu.RLock()
 	defer sessionCacheMu.RUnlock()
 
-	if _, listed := sessionCacheListings[DefaultSocketName()]; sessionCacheStale() || !listed {
+	if sessionCacheStale() || !sessionCacheListsDefault {
 		return false, false
 	}
 	_, exists = sessionCacheData[name]
@@ -455,14 +460,8 @@ func defaultSocketListingFromCache(name string) (exists, fresh bool) {
 // the first server again, while any surviving sessions still need -N.
 func forgetKilledSession(socket, name string) {
 	socket = strings.TrimSpace(socket)
-	sessionCacheMu.Lock()
-	sessions := sessionCacheListings[socket]
-	if _, ok := sessions[name]; ok {
-		remaining := maps.Clone(sessions)
-		delete(remaining, name)
-		sessionCacheListings[socket] = remaining
-	}
-	sessionCacheMu.Unlock()
+	retireListedSession(socket, name)
+	forgetNoServerProof(socket)
 
 	socketSessionCacheMu.Lock()
 	if entry := socketSessionCache[socket]; entry != nil {
@@ -481,10 +480,6 @@ func registerSessionInCache(name string) {
 	// Initialize cache if nil
 	if sessionCacheData == nil {
 		sessionCacheData = make(map[string]int64)
-	} else {
-		// A single-server refresh shares this map with its listing. A
-		// registration (possibly on another socket) is not listing evidence.
-		sessionCacheData = maps.Clone(sessionCacheData)
 	}
 
 	// Add session with current time as activity
