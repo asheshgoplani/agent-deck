@@ -332,18 +332,14 @@ func TestCards_ExportPreviewFromFullPrompt(t *testing.T) {
 		}
 	}
 	// An older sender's stream carries no marker: its preview cannot be
-	// told from a clip, so a trailing word-like run of 6 bytes or more is
-	// dropped whatever the length; paths and dotted names keep the rest.
+	// told from a clip, so it fails closed to the placeholder.
 	raw := map[string]string{}
 	for i, c := range cases {
 		raw[ids[i]] = recall.ClipBytes(c.prompt, PreviewChars)
 	}
 	legacy := importPreviews(t, legacyStream(t, stream, raw))
 	for i, c := range benignPreviews {
-		want := c.clipped
-		if c.name == "prose196" {
-			want = read38
-		}
+		want := legacyPlaceholder
 		if got := legacy[ids[len(cases)-len(benignPreviews)+i]]; got != want {
 			t.Errorf("%s: legacy imported preview = %q, want %q", c.name, got, want)
 		}

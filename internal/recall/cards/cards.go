@@ -126,31 +126,31 @@ func importPreview(text string, safe bool) string {
 	return trimMarker(dropFragment(out, strict))
 }
 
-// legacyImportPreview is the stored preview of a card from an older
-// sender: scrubbed, clipped, and its trailing fragment run of fragmentMin
-// bytes or more always dropped, whatever its length. A complete preview
-// that ends in a long word loses that word; a cut secret never lands.
-func legacyImportPreview(text string) string {
-	scrubbed, strict := cleanScrub(text)
-	return dropFragment(recall.ClipBytes(scrubbed, PreviewChars), strict)
-}
+// legacyPlaceholder replaces the preview of a card from an older sender
+// whose text may be a clip of a longer prompt.
+const legacyPlaceholder = "[preview unavailable]"
 
-// cleanScrub is the one canonical text step of every preview path (export,
-// fallback, marked and unmarked import): scrub the raw text, strip terminal
-// escapes and invisible bytes with termtext.CleanText so a secret they split
-// is joined and visible, then scrub again. The first scrub keeps a stray
-// ESC [ from eating the first letter of a credential before it is matched.
-// Clipping and fragment dropping always follow on this cleaned text, so no
-// later cleaning can join the pieces of a cut secret.
+// legacyImportPreview is the stored preview of a card from an older
+// sender. Its text was clipped before the sender scrubbed it (and a scrub
+// can shrink a clip below the limit, so even a short text may end in a cut
+// secret), so a secret may be cut or split and no scrub can recognise a
+// fragment: fail closed and store legacyPlaceholder, whatever the text.
+func legacyImportPreview(string) string { return legacyPlaceholder }
+
+// cleanScrub is the one canonical text step of every preview path: normalise
+// first (termtext.CleanText strips ANSI/SGR/EL, zero-width, BOM, LRM and
+// C0/C1 control bytes, so a secret they split is joined), then Scrub the
+// FULL normalised text. There is no pre-scrub on raw text: the result is
+// by construction Scrub(CleanText(s)), never weaker than main's, and no
+// removable byte can leave a glued tail behind a redaction. Clipping and
+// fragment dropping always follow on this scrubbed text.
 //
-// strict reports that the cleaning changed the text: an escape or invisible
-// byte was removed, and a CSI sequence may have eaten the first letter of a
-// token such as the "e" of "eyJ". A cut run is then dropped by the wider
-// strict fragment rule (see fragmentRun).
+// strict reports that normalising changed the text, so a CSI sequence may
+// have eaten bytes; a cut run is then dropped by the wider strict fragment
+// rule (see fragmentRun).
 func cleanScrub(s string) (out string, strict bool) {
-	pre := trace.Scrub(s)
-	clean := termtext.CleanText(pre)
-	return trace.Scrub(clean), clean != pre
+	clean := termtext.CleanText(s)
+	return trace.Scrub(clean), clean != s
 }
 
 // dropFragment drops the trailing fragment run of s when it is fragmentMin
