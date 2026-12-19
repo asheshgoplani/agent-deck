@@ -340,6 +340,8 @@ A harness or account change is saved on its own (not together with other edits) 
 
 **Controls:** `Enter` fork | `Esc` cancel
 
+**Fork link:** a fork stays at the same level as other sessions and shows `⑂` on its row. Its preview header reads `⑂ fork of <origin title>`, with the title looked up live, so a renamed origin shows its new name and a removed one shows `(deleted)` (on a remote, an origin not loaded by the active-only view shows by its short id instead), and an origin switched to another harness is followed to its replacement. While a fork is selected its origin's row shows a highlighted `⑂`, and while an origin is selected its forks' `⑂` is highlighted.
+
 ### Delete Confirmation (`d`)
 
 **For sessions:** Warning about tmux kill, process termination

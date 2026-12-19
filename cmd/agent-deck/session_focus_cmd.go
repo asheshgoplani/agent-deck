@@ -295,13 +295,19 @@ func handleSessionFocus(profile string, args []string) {
 	attach := fs.Bool("attach", false, "Open/attach the session, not just select it")
 	remote := fs.String("remote", "", "Focus a session of this configured remote (see 'agent-deck remote list'); <id> is the remote's own session id")
 	jsonOutput := fs.Bool("json", false, "Output the written request as JSON")
+	viewerOf := fs.String("viewer-of", "", "With --attach: move the terminal viewing this session `id|title` (default: the calling session's, else the most recently active terminal on the target's tmux server)")
+	allClients := fs.Bool("all-clients", false, "With --attach: switch every terminal attached to the target's tmux server (the old behaviour)")
 	fs.Usage = func() {
-		fmt.Println("Usage: agent-deck session focus [--remote <name>] <id|title> [--attach] [--json]")
+		fmt.Println("Usage: agent-deck session focus [--remote <name>] <id|title> [--attach [--viewer-of <id|title> | --all-clients]] [--json]")
 		fmt.Println()
 		fmt.Println("Signal the running agent-deck TUI (same profile) to reveal and")
 		fmt.Println("select the session with the given id or title on its next refresh.")
 		fmt.Println("With --attach, the TUI opens/attaches the session (as if you")
 		fmt.Println("pressed Enter on it) instead of only moving the cursor.")
+		fmt.Println("--attach moves ONE terminal: the one viewing the calling session")
+		fmt.Println("(or --viewer-of), else the most recently active one on the target's")
+		fmt.Println("tmux server. When none views it, the TUI opens the session on its")
+		fmt.Println("next refresh. --all-clients switches every attached terminal.")
 		fmt.Println("With --remote, <id> is a session on that remote: the TUI selects")
 		fmt.Println("its row under Remotes. Nothing local is created.")
 		fmt.Println()
@@ -340,12 +346,20 @@ func handleSessionFocus(profile string, args []string) {
 		fail(errors.New("no state database available"))
 	}
 
+	if (*viewerOf != "" || *allClients) && (!*attach || *remote != "") {
+		fail(errors.New("--viewer-of and --all-clients need --attach and a local session"))
+	}
+	if *viewerOf != "" && *allClients {
+		fail(errors.New("--viewer-of and --all-clients cannot be combined"))
+	}
+
 	var switcher liveSwitcher
 	var detacher clientDetacher
-	if *attach {
+	if *attach && *allClients {
 		switcher = tmuxLiveSwitcher{}
 		detacher = tmuxClientDetacher{}
 	}
+	var viewerOut *viewerSwitchOutcome
 	if *remote != "" {
 		var tuiDetacher tuiClientDetacher
 		if *attach {
@@ -370,7 +384,13 @@ func handleSessionFocus(profile string, args []string) {
 			}
 			id = inst.ID
 		}
-		err = routeFocus(db, instances, id, time.Now().UnixNano(), *attach, switcher, detacher)
+		if *attach && !*allClients && id != "" {
+			var out viewerSwitchOutcome
+			out, err = focusAttachViewer(db, profile, instances, id, *viewerOf, time.Now().UnixNano())
+			viewerOut = &out
+		} else {
+			err = routeFocus(db, instances, id, time.Now().UnixNano(), *attach, switcher, detacher)
+		}
 	}
 	if err != nil {
 		fail(err)
@@ -384,6 +404,15 @@ func handleSessionFocus(profile string, args []string) {
 		}
 		if *remote != "" {
 			data["remote"] = *remote
+		}
+		if viewerOut != nil {
+			// "switched": one terminal moved (client); "no_viewer": none
+			// was found and the TUI opens the session on its next refresh.
+			data["viewer"] = viewerOut.Status
+			data["via"] = viewerOut.Via
+			if viewerOut.Client != "" {
+				data["client"] = viewerOut.Client
+			}
 		}
 		out.Success("", data)
 	}
@@ -452,4 +481,72 @@ func handleSessionViewers(profile string, args []string) {
 		fmt.Fprintf(&human, "  %s\t%s\n", v.Label(time.Now()), v.TTY)
 	}
 	out.Print(human.String(), data)
+}
+
+// focusAttachViewer drives `session focus --attach <id>` without
+// --all-clients (#3653): resolve whose terminal moves, then move only it.
+// The scope is --viewer-of, else the calling session, else the most recently
+// active terminal on the target's own tmux server.
+func focusAttachViewer(db *statedb.StateDB, profile string, instances []*session.Instance, id, viewerOf string, nowNano int64) (viewerSwitchOutcome, error) {
+	target := findFocusInstance(instances, id)
+	if target == nil {
+		return viewerSwitchOutcome{}, fmt.Errorf("%w: %q", errFocusNotFound, id)
+	}
+	var scope *session.Instance
+	if viewerOf != "" {
+		s, msg, code := ResolveSession(viewerOf, instances)
+		if s == nil {
+			if code == ErrCodeNotFound {
+				return viewerSwitchOutcome{}, fmt.Errorf("%w: --viewer-of: %s", errFocusNotFound, msg)
+			}
+			return viewerSwitchOutcome{}, fmt.Errorf("--viewer-of: %s", msg)
+		}
+		scope = s
+	} else if s, _, _ := ResolveSessionOrCurrent("", instances); s != nil {
+		scope = s
+	}
+	return routeFocusViewer(db, profile, scope, target, nowNano, tmuxViewerDriver{}, tmuxPIDDetacher{})
+}
+
+// buildViewerRequest is buildViewerSwitchRequest, replaceable in tests (the
+// real one needs a live tmux session for the target).
+var buildViewerRequest = buildViewerSwitchRequest
+
+// routeFocusViewer moves one terminal to target (switchViewer). When none
+// can move (nobody views the scope, or the target is not running) it falls
+// back to the focus_request the TUI consumes on its next refresh; with no
+// scope, a TUI paused in an attach on another tmux server is detached (that
+// one client, by its recorded pid) so it comes back and reads the request.
+func routeFocusViewer(db *statedb.StateDB, profile string, scope, target *session.Instance, nowNano int64, drv viewerDriver, tuiDetacher tuiClientDetacher) (viewerSwitchOutcome, error) {
+	req, err := buildViewerRequest(db, profile, scope, target, nowNano)
+	if err != nil && !errors.Is(err, errViewerTargetNotRunning) {
+		return viewerSwitchOutcome{}, err
+	}
+	if err == nil {
+		out, err := switchViewer(req, drv)
+		switch {
+		case tmux.IsTimeout(err):
+			// A wedged client is not a failure: like SwitchAttachedClients, treat
+			// a timed-out switch/detach as "not switched" and write the
+			// focus_request below, rather than failing the click with nothing
+			// written.
+		case err != nil || out.Status == viewerStatusSwitched:
+			return out, err
+		}
+	}
+	none := viewerSwitchOutcome{Status: viewerStatusNoViewer, Via: switchViaNone}
+	if err := session.WriteFocusRequestAttach(db, target.ID, nowNano, true); err != nil {
+		return viewerSwitchOutcome{}, err
+	}
+	if scope != nil || tuiDetacher == nil {
+		return none, nil
+	}
+	rec, ok := session.ReadTUIAttach(db)
+	if !ok || sameTmuxSocket(rec.Socket, target.TmuxSocketName) {
+		return none, nil
+	}
+	if _, err := tuiDetacher.detachClient(rec.Socket, rec.ClientPID); err != nil {
+		return none, fmt.Errorf("focus request for %q was saved, but the TUI's tmux client (pid %d) could not be detached, so it opens when you return to the session list: %w", target.Title, rec.ClientPID, err)
+	}
+	return none, nil
 }

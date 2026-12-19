@@ -419,6 +419,7 @@ func runAskList(profile string, args []string, out, errOut io.Writer) int {
 	if err != nil {
 		return askExit(errOut, "ask list", err)
 	}
+	requireExistingProfile(profile) // a read: an unknown profile is refused (#3579)
 	list, err := ask.List(profile)
 	if *all {
 		list, err = ask.ListAll(profile)

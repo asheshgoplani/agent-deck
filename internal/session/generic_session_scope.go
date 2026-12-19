@@ -74,10 +74,22 @@ func (s genericSessionScope) complete() bool {
 
 // currentGenericSessionScope is the scope this instance would bind under now.
 func (i *Instance) currentGenericSessionScope() genericSessionScope {
+	return i.genericSessionScopeFor(i.Tool, i.Command, i.ProjectPath)
+}
+
+// genericSessionScopeFor is currentGenericSessionScope over a given tool,
+// command and project path: a caller that holds a locked copy of those
+// (DisplayFields) passes it instead of reading the live fields, which a web
+// edit writes under mu (#3639). The SSH destination is read from inst.
+func (i *Instance) genericSessionScopeFor(tool, command, projectPath string) genericSessionScope {
+	loc := LocalLocation(projectPath)
+	if i.IsSSH() {
+		loc = RemoteLocation(i.SSHHost, i.SSHRemotePath)
+	}
 	return genericSessionScope{
-		Tool:     strings.TrimSpace(i.Tool),
-		Command:  strings.TrimSpace(i.Command),
-		Location: LocationOf(i).String(),
+		Tool:     strings.TrimSpace(tool),
+		Command:  strings.TrimSpace(command),
+		Location: loc.String(),
 	}
 }
 
@@ -93,15 +105,20 @@ func (i *Instance) recordedGenericSessionScope() genericSessionScope {
 // genericSessionScopeMismatch returns "" when the persisted id may be resumed,
 // or a short reason why it may not.
 func (i *Instance) genericSessionScopeMismatch() string {
+	return i.genericSessionScopeMismatchWith(i.currentGenericSessionScope())
+}
+
+// genericSessionScopeMismatchWith is genericSessionScopeMismatch against a
+// given current scope (genericSessionScopeFor).
+func (i *Instance) genericSessionScopeMismatchWith(current genericSessionScope) string {
 	recorded := i.recordedGenericSessionScope()
 	if !recorded.complete() {
 		sessionLog.Debug("generic_session_scope_missing",
 			slog.String("instance_id", logging.SanitizeValue(i.ID)),
-			slog.String("tool", logging.SanitizeValue(i.Tool)),
+			slog.String("tool", logging.SanitizeValue(current.Tool)),
 			slog.String("session_id_fingerprint", fingerprintSessionID(i.GenericSessionID)))
 		return ""
 	}
-	current := i.currentGenericSessionScope()
 	if recorded.Tool != current.Tool {
 		return "conversation id was captured for tool " + recorded.Tool + ", session now runs " + current.Tool
 	}
@@ -116,10 +133,10 @@ func (i *Instance) genericSessionScopeMismatch() string {
 
 // logGenericResumeRefusal records a refusal without putting the conversation id
 // in the log. See fingerprintSessionID.
-func (i *Instance) logGenericResumeRefusal(reason string) {
+func (i *Instance) logGenericResumeRefusal(tool, reason string) {
 	sessionLog.Warn("generic_resume_refused",
 		slog.String("instance_id", logging.SanitizeValue(i.ID)),
-		slog.String("tool", logging.SanitizeValue(i.Tool)),
+		slog.String("tool", logging.SanitizeValue(tool)),
 		slog.String("session_id_fingerprint", fingerprintSessionID(i.GenericSessionID)),
 		slog.String("reason", logging.SanitizeValue(reason)),
 		slog.String("action", "start_fresh"),

@@ -101,6 +101,7 @@ agent-deck launch -g book-keeper -c claude   # no path: lands on the group's def
 
 Notes:
 - `[path]` omitted: resolves the target group's `default_path`, then the global `default_path` config key, then the group's most recent session path, then cwd — the same chain as `add` (#1303). An explicit `.` always means the current directory.
+- `--color '#2f86d6'` saves the session tint before the first start so SessionStart hooks can read it. As with `session set <id> color`, use a quoted `#RRGGBB` value or an ANSI palette index from 0 to 255.
 - `--account <name>` selects a named slot from `[profiles.<name>.claude].config_dir` for this session, matching `add --account`. Without `--account` (or `AGENTDECK_ACCOUNT`), `add` and `launch` put a Claude session on `[claude].default_account` when it is set, unless the target group or parent conductor has its own `config_dir` or `CLAUDE_CONFIG_DIR` is set in the environment (a child created from an agent-deck Claude session keeps that session's account); the same default the TUI's New Session dialog preselects.
 - `--model <id>` and `--effort <level>` are the per-session overrides behind the TUI's Model ID and Reasoning effort rows (also on `add`). Effort levels: claude `low|medium|high|xhigh|max`, codex `minimal|low|medium|high|xhigh|max|ultra` plus any level the installed Codex advertises; other tools refuse the flag. When the installed Codex describes the chosen `--model`, only that model's levels are accepted. Both are echoed in `--json` output (`model`, `effort`) and by `session show --json`.
 - `--model` accepts any ID: the model lists are suggestions, not an allowlist, and an ID the list lacks is passed to the tool as is.
@@ -139,7 +140,7 @@ A live `list --json` captures every live pane with one tmux call per socket. Whe
 
 `list --json --sync` is the remote poller's form (wire contract v1): one line of compact JSON, `{"sync":1,"epoch","cursor","full","more","next","scope","sessions","removed","counts":{"active","archived"}}`. `sessions` rows carry the fields a remote client decodes (`RemoteSessionInfo`) plus `order`. `--scope active|archived|all` (default `all`) picks the rows, `--cursor <epoch>.<seq>` from the previous reply asks only for what changed since (rows to upsert, ids in `removed`), and a missing or unusable cursor (another epoch, a lost journal) gets a full listing (`"full": true`). `--limit N` pages a reply: a delta page has `"more": true` and its own cursor, a full page a `next` token for `--page`. `--focus id,id` refreshes only those sessions plus running, waiting, starting, conductor and favourite ones and echoes the cursor. The server keeps its change journal in `list-sync.json` beside the profile's `state.db`. A build without `--sync` rejects it with `flag provided but not defined: -sync` (exit 2), and plain `list --json` output is unchanged.
 
-`list --cached --json` is the read path for tools that watch many sessions (status feed v1, issue #3220). It reads the profile's `state.db` read-only and starts no tmux process and captures no pane, so its cost stays flat under CPU load (about 30 ms for 500 sessions). It prints one line of JSON, `{"format":"agent-deck/status-feed","version":1,"profile","generated_at","sessions":[...]}`, versioned on its own, separate from the `list --json` array. Each row has `id`, `title`, `tool`, `group`, `parent_session_id` (when set), `archived`, `archived_at` (when archived), `status` (the status last stored by the TUI, the notify daemon or a lifecycle command), `status_changed_at` (when known), and `substate`: the last substate a status pass recorded (`""` = none), with `substate_detail`, `substate_changed_at`, `substate_observed_at` and `substate_age_ms` (`generated_at` minus `substate_observed_at`). The `substate_*` times are absent when no pass ever recorded one. `substate_observed_at` is when agent-deck last classified that session's pane (or recorded a verdict such as a terminated pane); a running TUI or notify daemon records a change on the pass that sees it and re-writes an unchanged substate at most every 30 s when the pane was classified again. A pass that reads status from hooks does not re-read the pane, so for hook-driven sessions (Claude, Codex) the substate can be older than the status: if `status_changed_at` is later than `substate_observed_at`, the substate predates the current status. A large `substate_age_ms` means nothing has classified that pane lately (no TUI or daemon running, or the session is not polled); a tool that needs a fresh answer can call `session show <id>` for it. `--no-archived` and `--include-superseded` work as for `list`; `--cached` needs `--json` and cannot be combined with `--all`, `--sync` or `--stats`. Fields are only added within a version; a removal or change of meaning bumps `version`. A missing `state.db` is an empty feed.
+`list --cached --json` is the read path for tools that watch many sessions (status feed v1, issue #3220). It reads the profile's `state.db` read-only and starts no tmux process and captures no pane, so its cost stays flat under CPU load (about 30 ms for 500 sessions). It prints one line of JSON, `{"format":"agent-deck/status-feed","version":1,"profile","generated_at","sessions":[...]}`, versioned on its own, separate from the `list --json` array. Each row has `id`, `title`, `tool`, `group`, `parent_session_id` (when set), `forked_from` (the id of the session it was forked from, when it is a fork), `archived`, `archived_at` (when archived), `status` (the status last stored by the TUI, the notify daemon or a lifecycle command), `status_changed_at` (when known), and `substate`: the last substate a status pass recorded (`""` = none), with `substate_detail`, `substate_changed_at`, `substate_observed_at` and `substate_age_ms` (`generated_at` minus `substate_observed_at`). The `substate_*` times are absent when no pass ever recorded one. `substate_observed_at` is when agent-deck last classified that session's pane (or recorded a verdict such as a terminated pane); a running TUI or notify daemon records a change on the pass that sees it and re-writes an unchanged substate at most every 30 s when the pane was classified again. A pass that reads status from hooks does not re-read the pane, so for hook-driven sessions (Claude, Codex) the substate can be older than the status: if `status_changed_at` is later than `substate_observed_at`, the substate predates the current status. A large `substate_age_ms` means nothing has classified that pane lately (no TUI or daemon running, or the session is not polled); a tool that needs a fresh answer can call `session show <id>` for it. `--no-archived` and `--include-superseded` work as for `list`; `--cached` needs `--json` and cannot be combined with `--all`, `--sync` or `--stats`. Fields are only added within a version; a removal or change of meaning bumps `version`. A missing `state.db` is an empty feed.
 
 Both JSON forms always include `account`: the exact stored per-session slot, including an empty string when no slot is explicitly stored. Human tables show the slot in a quoted `ACCOUNT` column, escaping controls. This is stored metadata, not a resolved account or login identity.
 
@@ -251,7 +252,7 @@ For commands that name a specific resource, the argument after that completes to
 | Kind | Used by |
 |------|---------|
 | session titles | `remove`/`rename`, most `session <verb>` subcommands (including both positions of `set-parent`), `mcp`/`plugin`/`skill attached\|attach\|detach`, `worktree info\|finish`, `group move`, `conductor move`, `remote attach\|rename` (2nd arg) |
-| remote names | `remote remove\|sessions\|attach\|rename\|update` |
+| remote names | `remote remove\|pause\|resume\|sessions\|attach\|rename\|update` |
 | profile names | `profile delete\|default`, `session switch-account` (2nd arg), and right after a leading `-p`/`--profile` |
 | group paths | `group show\|update\|delete\|move (2nd arg)\|change\|reorder` |
 | adopted agent names | `agent show` |
@@ -383,7 +384,7 @@ that do not own a Telegram channel remains in effect.
 agent-deck session fork <id|title> [-t "title"] [-g "group"] [-w <branch> [-b] [--with-state|--with-state-and-gitignored]] [--sandbox [--sandbox-image <img>]] [--json]
 ```
 
-Creates a new session with the same conversation context for supported tools. `-w` forks into a new worktree for the branch (`-b` creates the branch); `--with-state` carries the parent's uncommitted changes (`--with-state-and-gitignored` also copies gitignored files such as `.env`). `-g` resolves like `add -g` (see [Group Commands](#group-commands)); without `-g` the fork goes into the parent's group.
+Creates a new session with the same conversation context for supported tools. The fork records the session it was forked from: `forked_from` (that session's id) appears in the fork's `--json` output, in `session show --json` (always present, `""` when the session is not a fork) and in `list --json` (only on forks). Look the title up by id: the origin may have been renamed or removed since. Sessions forked before this field existed have no `forked_from`. `-w` forks into a new worktree for the branch (`-b` creates the branch); `--with-state` carries the parent's uncommitted changes (`--with-state-and-gitignored` also copies gitignored files such as `.env`). `-g` resolves like `add -g` (see [Group Commands](#group-commands)); without `-g` the fork goes into the parent's group.
 
 In the TUI, quick fork (`f`) is comprehensive by default: it creates a new git worktree + branch, carries the parent's uncommitted state, matches Docker isolation, and inherits the Claude launch options. Defaults are configured in the `[fork]` section — see [config-reference.md](config-reference.md#fork-section). The Web/API fork is a plain tool-native fork and does not apply the `[fork]` defaults.
 
@@ -399,6 +400,15 @@ agent-deck session attach [--shell tmux|window] <id|title>
 
 Interactive PTY mode. Press `Ctrl+Q` to detach. `--shell tmux` opens a split pane, and `--shell window` opens a new tmux window, in the session's worktree (or project directory) before attaching. A session queued behind a group's `--max-concurrent` cap has no pane yet: attach exits 1 with `Error: session '<title>' is queued until group '<group>' has a free slot` (other stopped sessions: `is not running`).
 
+### session focus
+
+```bash
+agent-deck session focus <id|title> [--attach [--viewer-of <id|title> | --all-clients]] [--json]
+agent-deck session focus --remote <name> <id> [--attach] [--json]
+```
+
+Asks the running TUI (same profile) to select the session on its next refresh. `--attach` opens it, and moves ONE terminal: the one viewing `--viewer-of`, else the one viewing the calling session (`AGENTDECK_INSTANCE_ID` or the current tmux session), else the most recently active one on the target's tmux server; only terminals of your own user. When none moves, the TUI opens the session on its next refresh (with no scope, a TUI paused in an attach on another tmux server is detached so it comes back). `--all-clients` keeps the old behaviour: every terminal on the target's tmux server switches. `--json` with `--attach` adds `viewer` (`switched` or `no_viewer`), `via` and `client`. Unknown names exit 2.
+
 ### session show
 
 ```bash
@@ -409,6 +419,7 @@ Auto-detects current session if no ID provided.
 
 **JSON output includes:**
 - Session details (id, title, status, path, group, tool)
+- `color` matches `list --json`. It is a hex string such as `"#2f86d6"` or an ANSI palette index such as `"203"`. Both commands omit it when unset.
 - `account`: the exact stored slot, always present including an empty string. Human output shows a quoted, control-escaped `Account:` field; neither form resolves login identity.
 - Claude/Gemini session ID
 - `opencode_session_id`: the native OpenCode conversation id, present for OpenCode sessions only (an empty string until one is known or set with `session set <id> opencode-session-id <ses_...>`)
@@ -453,7 +464,7 @@ agent-deck session current --json
 #  "tmux_session":"agentdeck_test_...","identity_file":"/.../runtime/identity/c5bfd4b4/identity.md"}
 ```
 
-The JSON form is the machine-readable identity a session fetches from inside: `tool`, `account` and `parent_session_id` are always present (empty when unset); `group`, `tmux_session`, `is_conductor`, `worktree_branch` and `identity_file` appear when set. The injected identity block (`[launch] inject_identity`) points the model here for the live record.
+The JSON form is the machine-readable identity a session fetches from inside: `tool`, `account` and `parent_session_id` are always present (empty when unset); `group`, `tmux_session`, `is_conductor`, `forked_from`, `worktree_branch` and `identity_file` appear when set. The injected identity block (`[launch] inject_identity`) points the model here for the live record.
 
 **Profile auto-detection priority:**
 1. `AGENTDECK_PROFILE` env var
@@ -778,8 +789,10 @@ Exit codes: `0` done (with `--verify`, every graded group agreed within toleranc
 ### session children
 
 ```bash
-agent-deck session children [id|title] [--json] [-q] [--follow] [--until-done] [--interval <dur>] [--heartbeat <dur>]
+agent-deck session children [id|title] [--json] [-q] [--all | --follow] [--until-done] [--interval <dur>] [--heartbeat <dur>]
 ```
+
+Archived children are hidden by default. Use `--all` to include them in a one-time listing. Each `--json` child has an `archived` boolean. The `--follow` stream excludes archived children and emits `removed` when a child is archived.
 
 List a session's sub-sessions, plus the sessions that report to it (launched from inside a sub-session), with live status and last completion history. A row's `reports_to` (in `--json`) names the session that launched it and receives its records; a nested worker shows under both its tree parent and its launcher. Completion fields (`done_status`, `done_summary`, `done_at`) describe the last asserted completion; live `status` (running/waiting/idle/error/queued) determines the current turn — a session can show completion history and still be `running` again. Defaults to the current session. Read-only: never clears the inbox, so poll it as often as you like.
 
@@ -899,9 +912,13 @@ Accounts are the profiles named in `config.toml` (`[profiles.<name>.claude].conf
 agent-deck switch "api server"          # id, id prefix, title, part of a title, group words
 agent-deck switch "voice 0956" --json   # {status, query, session, via, candidates, elapsed_ms}
 agent-deck switch docs --no-attach --wait 5s
+agent-deck switch "api server" --viewer           # in the terminal where the user reads the calling session
+agent-deck switch "api server" --viewer-of docs   # in the terminal where the user reads "docs"
 ```
 
-Resolves exact id, unique id prefix, exact title (any case), then a fuzzy title and group match; numbers must match exactly and archived sessions are left out. On the Mac it opens `agentdeck://focus?session=<id>`; elsewhere it publishes `macapp.switch` and waits `--wait` (default 2s) for `macapp.switch.ack`. With no app it attaches in the terminal, or with `--json`/`--no-attach` reports `queued`. Exit 2 = no match, exit 3 = ambiguous (up to five `candidates`). Not `session switch`, which changes a session's harness or account. Details: `docs/switch.md`.
+Resolves exact id, unique id prefix, exact title (any case), then a fuzzy title and group match; numbers must match exactly and archived sessions are left out. On the Mac it opens `agentdeck://focus?session=<id>`; elsewhere it publishes `macapp.switch` and waits `--wait` (default 2s) for `macapp.switch.ack`. With no app it attaches in the terminal, or with `--json`/`--no-attach` reports `queued`. Exit 2 = no match, exit 3 = ambiguous (up to five `candidates`). Not `session switch`, which changes a session's harness or account.
+
+`--viewer` / `--viewer-of <id|title>` skip the app: the most recently active terminal (of your own user only) viewing the calling session, or the named one, shows the match, and no other terminal moves. Same tmux server: that client switches (a TUI in it follows). Other server: the agent-deck TUI's client detaches and the TUI attaches the match through its focus request; a plain terminal is replaced by `agent-deck session attach <id>`. Nobody viewing: nothing moves, exit 4, `{status:"no_viewer"}`. The JSON adds `viewer_of` `{id, title}` and `client` (the moved tty); `via` is `terminal`, `tui` or `none`. `--viewer` outside a session or an unknown `--viewer-of` exits 2. Without the flags the Mac app path is unchanged. Details: `docs/switch.md`.
 
 ### todo - The owner's to-do list
 
@@ -1259,6 +1276,31 @@ Use `""` or `root` to move to default group. `session move` moves a session to a
 
 ## Profile Commands
 
+Select a profile with `-p <name>` before the command or set `AGENTDECK_PROFILE`.
+The flag takes precedence. The rule is applied where the profile's session
+store is opened. If the name is unknown, a command that opens the store (such
+as `list`, `status`, `session send`, `inbox` or `group list`) exits nonzero,
+lists the existing profiles on stderr (also those found only under the other
+data root) and creates nothing. Reads of other per-profile data refuse an
+unknown profile the same way: `trace`, `trace stats`, `trace ingest`,
+`events stats`, `events follow`, `list --cached --json`, `inbox export`,
+`session start`/`stop`, `ask list` and `stats`. `todo` is host-wide, and
+`secret` keeps its own per-profile store that `secret set` may start
+before the session store exists, so both are unaffected. A profile name is one
+literal directory name: `%`, `#` and `?` in it are ordinary characters.
+Commands that never open the store, such as
+`doctor`, `remote list` or `system stats`, are unaffected. The TUI, `web`,
+`add`, `launch`, `try`, `conductor setup`, `group create`, `watcher create`
+and `openclaw sync` create a missing profile on first use and, like
+`profile create`, report it once on stderr. Hook callbacks (`hook-handler`,
+`codex-notify`, `trace hook`, the statusline and usage feeds) skip an unknown
+profile quietly and never create it. Conductor `status` and `list` report a
+conductor whose profile is gone as `profile missing`. On a remote host,
+`[remotes.*] profile` must name a profile that exists there; create it with
+`agent-deck profile create <name>` on that host. The default profile still
+works on a fresh install. A missing profile inferred from `CLAUDE_CONFIG_DIR`
+still warns and falls back to the default.
+
 ```bash
 agent-deck profile list
 agent-deck profile create <name>
@@ -1396,6 +1438,15 @@ agent-deck remote rm <name>
 
 Removes a remote from configuration.
 
+### remote pause / resume
+
+```bash
+agent-deck remote pause dev
+agent-deck remote resume dev
+```
+
+Pause sets `paused = true` under `[remotes.dev]` without contacting the host. This controller skips new status polls, version checks, automatic updates and scheduled talkback until you resume. `remote list` still shows the remote as `paused` (`"paused": true` in JSON). The pause survives `remote list --retry`. Fleet-wide `remote sessions` and `remote update` skip paused hosts. Explicit commands such as `remote sessions dev` can still connect.
+
 ### remote list / ls
 
 ```bash
@@ -1403,7 +1454,7 @@ agent-deck remote list [--json] [--check]
 agent-deck remote ls [--json] [--check]
 ```
 
-Lists all configured remotes. The VERSION column shows the agent-deck version each remote last reported (learned by the TUI poll, `remote update`, or `--check`), with `↑` when it is older than this controller; `-` means never checked. `--check` asks every remote now (its version, then its `update --timer-status --json`) and refreshes that cache. Use `--json` for scripting (`version`, `version_checked_at`, `outdated`, and `timer: {installed, kind, active, last_run, next_run, legacy_unit, note}` plus `timer_checked_at` once a check has read it). Once a `--check` has read it, the last text column ends with the remote's timer (`timer active (systemd)`, `timer none (nudge only)`, `timer unknown`). A remote whose binary is too old for `--timer-status --json`, or that is unreachable, reports `"kind": "unknown"` and the command still succeeds; `kind: none` means the remote updates only when this controller nudges it, which `remote update --install-timer <name>` fixes.
+Lists all configured remotes. The VERSION column shows the agent-deck version each remote last reported (learned by the TUI poll, `remote update`, or `--check`), with `↑` when it is older than this controller; `-` means never checked. `--check` asks every unpaused remote now (its version, then its `update --timer-status --json`) and refreshes that cache. Use `--json` for scripting (`version`, `version_checked_at`, `outdated`, and `timer: {installed, kind, active, last_run, next_run, legacy_unit, note}` plus `timer_checked_at` once a check has read it). Once a `--check` has read it, the last text column ends with the remote's timer (`timer active (systemd)`, `timer none (nudge only)`, `timer unknown`). A remote whose binary is too old for `--timer-status --json`, or that is unreachable, reports `"kind": "unknown"` and the command still succeeds; `kind: none` means the remote updates only when this controller nudges it, which `remote update --install-timer <name>` fixes.
 
 ### remote sessions
 
@@ -1411,7 +1462,7 @@ Lists all configured remotes. The VERSION column shows the agent-deck version ea
 agent-deck remote sessions [name] [--json] [--with-errors|--json-envelope]
 ```
 
-Fetches active sessions from all remotes, or from a specific remote if `name` is provided. Displays title, tool, live status, and session ID. Use `--json` for scripting: it emits a bare array of sessions, so consumers piping through `jq '.[]'` keep working. If any remote cannot be reached the command exits `1` in every mode: text mode prints the error, and bare `--json` writes `[name] Error: ...` to stderr while stdout stays a bare array of the sessions from the reachable remotes.
+Fetches active sessions from all unpaused remotes, or from a specific remote if `name` is provided. Displays title, tool, live status, and session ID. Use `--json` for scripting: it emits a bare array of sessions, so consumers piping through `jq '.[]'` keep working. If any remote cannot be reached the command exits `1` in every mode: text mode prints the error, and bare `--json` writes `[name] Error: ...` to stderr while stdout stays a bare array of the sessions from the reachable remotes.
 
 To also get the failures in the JSON output, add `--with-errors` (or the equivalent `--json-envelope`, which implies `--json`): the output becomes `{"sessions": [...], "errors": [{"name", "host", "error"}]}`, and the exit code is `1` if any remote failed, as in the other modes. This envelope is always opt-in, so the plain `--json` shape stays stable for existing scripts.
 

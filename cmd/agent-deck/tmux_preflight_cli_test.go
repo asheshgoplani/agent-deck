@@ -74,7 +74,7 @@ func TestSparsePathPreflightHonorsParsedCommandBehavior(t *testing.T) {
 			name:       "fallback directory repairs path before status",
 			args:       []string{"status"},
 			wantExit:   0,
-			wantOutput: "No sessions in profile '_test'.",
+			wantOutput: "No sessions in profile 'default'.",
 			fallback:   true,
 		},
 	}
@@ -155,6 +155,7 @@ func TestSparsePathPreflightHelperProcess(t *testing.T) {
 	} else {
 		tmuxInstallDirs = nil
 	}
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
 	os.Args = append([]string{"agent-deck"}, os.Args[separator+1:]...)
 	main()
 }

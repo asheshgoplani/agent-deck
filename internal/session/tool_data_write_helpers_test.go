@@ -148,6 +148,11 @@ func WriteReportsToToToolData(td json.RawMessage, value string, cleared bool) js
 	return editToolData(td, func(m toolDataFields) bool { return applyReportsTo(m, value, cleared) })
 }
 
+// WriteForkedFromToToolData is applyForkedFrom on one blob (#3639).
+func WriteForkedFromToToolData(td json.RawMessage, value string) json.RawMessage {
+	return editToolData(td, func(m toolDataFields) bool { return applyForkedFrom(m, value) })
+}
+
 // Moved from resume_identity_persist.go: reachable only from tests.
 
 func WriteClaudeSessionUnverifiedToToolData(td json.RawMessage, unverified bool) json.RawMessage {

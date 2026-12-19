@@ -153,6 +153,7 @@ func handleSessionShow(profile string, args []string) {
 		"pin":                  string(inst.Pin),
 		"parent_session_id":    inst.ParentSessionID,
 		"parent_project_path":  inst.ParentProjectPath,
+		"forked_from":          inst.ForkedFrom, // #3639: "" when not a fork
 		"no_transition_notify": inst.NoTransitionNotify,
 		"title_locked":         inst.TitleLocked,
 		"tool":                 inst.Tool,
@@ -220,6 +221,9 @@ func handleSessionShow(profile string, args []string) {
 	if len(inst.InstructionsFiles) > 0 {
 		_, instructionsFiles = inst.InstructionsFilesReport()
 		jsonData["instructions_files"] = instructionsFiles
+	}
+	if inst.Color != "" {
+		jsonData["color"] = inst.Color
 	}
 	if inst.Favorite {
 		jsonData["favorite"] = true

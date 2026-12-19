@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
 
 // PruneResult counts the rows PruneOlderThan deleted.
@@ -60,7 +60,13 @@ func OpenReadOnly(path string) (*Store, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", sqliteuri.File(path)+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)")
+	// Percent-encoded URI: '%', '#' or '?' in the path cannot change the
+	// file SQLite opens or drop mode=ro (see statedb.FileDSN).
+	dsn, err := statedb.FileDSN(path, "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, fmt.Errorf("trace: open read-only: %w", err)
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("trace: open read-only: %w", err)
 	}

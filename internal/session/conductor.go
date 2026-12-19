@@ -602,7 +602,7 @@ func (m *ConductorMeta) GetHeartbeatIdleMinutes() int {
 // Returns zero time (and no error) when the conductor has no managed sessions;
 // callers decide whether zero means "no data" or "idle".
 func GetConductorLastActivity(name, profile string) (time.Time, error) {
-	storage, err := NewStorageWithProfile(profile)
+	storage, err := OpenStorage(profile, ExistingProfileOnly)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("storage for profile %s: %w", profile, err)
 	}

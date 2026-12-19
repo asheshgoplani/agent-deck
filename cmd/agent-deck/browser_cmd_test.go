@@ -324,7 +324,7 @@ func TestBrowserSessionResolution(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
-	const profile = "ch_support_test"
+	const profile = cliTestProfile
 	instances, err := loadOpenSessions(profile)
 	if err != nil {
 		t.Fatal(err)

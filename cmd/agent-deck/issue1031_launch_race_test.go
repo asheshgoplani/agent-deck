@@ -267,7 +267,7 @@ func cliEnvForIssue1031(home string) []string {
 	}
 	env = append(env,
 		"HOME="+home,
-		"AGENTDECK_PROFILE=ch_support_test",
+		"AGENTDECK_PROFILE="+cliTestProfile,
 		"TERM=dumb",
 	)
 	return env

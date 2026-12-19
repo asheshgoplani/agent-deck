@@ -193,7 +193,7 @@ func TestDoctorIndicZeroWidthMarksOnlyWhenOptedIn(t *testing.T) {
 func TestDoctorConfigSections(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, ".agent-deck")
-	seedStoreCLI(t, root, "ch_support_test", 0)
+	seedStoreCLI(t, root, cliTestProfile, 0)
 	db, err := statedb.Open(seedStoreCLI(t, root, "personal", 1))
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +315,7 @@ func doctorMessages(t *testing.T, home string) []string {
 }
 
 func TestDoctorStoreReadOnly(t *testing.T) {
-	for _, profile := range []string{"ch_support_test", "archive"} {
+	for _, profile := range []string{cliTestProfile, "archive"} {
 		t.Run(profile, func(t *testing.T) {
 			home := t.TempDir()
 			root := filepath.Join(home, ".agent-deck")
@@ -335,7 +335,7 @@ func TestDoctorStoreReadOnly(t *testing.T) {
 func TestDoctorLiveStore(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, ".agent-deck")
-	path := seedStoreCLI(t, root, "ch_support_test", 1)
+	path := seedStoreCLI(t, root, cliTestProfile, 1)
 	writer, err := statedb.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -397,7 +397,7 @@ create = true`, true, []string{`config: [groups."/Lab Team//Core/"] names no gro
 				t.Fatal(err)
 			}
 			if tc.profile {
-				seedStoreCLI(t, root, "default", 0)
+				seedStoreCLI(t, root, cliTestProfile, 0)
 			}
 			writeModeFixture(t, filepath.Join(root, "config.toml"), tc.config, 0600)
 			if got := doctorMessages(t, home); !reflect.DeepEqual(got, tc.want) {
@@ -415,11 +415,11 @@ func TestDoctorGroupStoreLayouts(t *testing.T) {
 			dir := root
 			switch layout {
 			case "empty database":
-				dir = filepath.Dir(seedStoreCLI(t, root, "ch_support_test", 0))
+				dir = filepath.Dir(seedStoreCLI(t, root, cliTestProfile, 0))
 			case "empty archive":
 				dir = filepath.Dir(seedStoreCLI(t, root, "archive", 0))
 			case "both roots":
-				seedStoreCLI(t, root, "active", 1)
+				seedStoreCLI(t, root, cliTestProfile, 1)
 				dir = filepath.Join(home, ".local", "share", "agent-deck", "profiles", "archive")
 			}
 			if err := os.MkdirAll(dir, 0700); err != nil {
@@ -528,8 +528,8 @@ esac
 func TestDoctorLiveSplitStore(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, ".agent-deck")
-	path := seedStoreCLI(t, root, "ch_support_test", 2)
-	seedStoreCLI(t, filepath.Join(home, ".local", "share", "agent-deck"), "ch_support_test", 1)
+	path := seedStoreCLI(t, root, cliTestProfile, 2)
+	seedStoreCLI(t, filepath.Join(home, ".local", "share", "agent-deck"), cliTestProfile, 1)
 	writer, err := statedb.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -575,12 +575,12 @@ func TestDoctorLegacyTmux(t *testing.T) {
 	for _, sqlite := range []bool{false, true} {
 		home := t.TempDir()
 		root := filepath.Join(home, ".agent-deck")
-		dir := filepath.Join(root, "profiles", "ch_support_test")
+		dir := filepath.Join(root, "profiles", cliTestProfile)
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
 		if sqlite {
-			seedStoreCLI(t, root, "ch_support_test", 0)
+			seedStoreCLI(t, root, cliTestProfile, 0)
 		}
 		writeModeFixture(t, filepath.Join(dir, "sessions.json"), `{"instances":[{"id":"tracked","tmux_session":"agentdeck_tracked"}]}`, 0600)
 		before := snapshotTree(t, dir)

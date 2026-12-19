@@ -114,6 +114,13 @@ The same rules apply to Caddy, nginx and others:
 
 Assistants and bots get their own scoped tokens. See [Connect an assistant](../assistants/README.md). Start the server with an owner token before you connect an HTTP bot.
 
+### Push notifications
+
+With `--push`, the server sends each notification to the endpoint a signed-in browser subscribed with. It refuses endpoints in loopback, private, link-local, CGNAT and IANA special-purpose ranges, `localhost` names, and addresses that wrap a private IPv4 address (NAT64 `64:ff9b::/96`, 6to4, Teredo, ISATAP), when the browser subscribes, when saved subscriptions load, and on every connect.
+
+- Any port on a public host is allowed, by design: self-hosted push servers (ntfy, UnifiedPush) often use one other than 443.
+- On a host behind a NAT64 gateway with its own prefix (RFC 6052), add that prefix to `[web] push_deny_prefixes`. The built-in list knows only the well-known prefixes, so without it `<your prefix>::<private IPv4>` looks public. `dig AAAA ipv4only.arpa` shows the prefix your network uses.
+
 ## Remotes and SSH
 
 agent-deck reaches remote machines with your own `ssh`, your keys and your `~/.ssh/config`.
