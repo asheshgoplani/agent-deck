@@ -323,7 +323,7 @@ func (nm *NotificationManager) SyncFromInstances(instances []*Instance, currentS
 		entry := &NotificationEntry{
 			SessionID:    inst.ID,
 			TmuxName:     tmuxName,
-			Title:        inst.Title,
+			Title:        inst.GetTitleThreadSafe(), // a web rename writes it under mu (#3639)
 			WaitingSince: inst.GetWaitingSince(),
 			Status:       inst.GetStatusThreadSafe(),
 		}

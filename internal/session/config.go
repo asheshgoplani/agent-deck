@@ -91,6 +91,22 @@ func GetProfileDir(profile string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return profileDirInside(profilesDir, profile)
+}
+
+// profileDirInside joins profile to profilesDir and checks that the cleaned
+// absolute result is one entry directly inside the profiles root, so no name
+// can address a directory outside it.
+func profileDirInside(profilesDir, profile string) (string, error) {
+	root, err := filepath.Abs(profilesDir)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(root, profile)
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == "." || rel != filepath.Base(rel) || rel == ".." {
+		return "", fmt.Errorf("invalid profile name: %s", profile)
+	}
 	return filepath.Join(profilesDir, profile), nil
 }
 
@@ -242,8 +258,11 @@ func CreateProfile(profile string) error {
 	}
 
 	// Initialize SQLite database for the new profile.
-	// NewStorageWithProfile auto-creates tables, so just opening it is sufficient.
-	_, err = NewStorageWithProfile(profile)
+	// OpenStorage auto-creates tables, so just opening it is sufficient.
+	st, err := OpenStorage(profile, MayCreateProfile)
+	if err == nil {
+		_ = st.Close()
+	}
 	if err != nil {
 		return fmt.Errorf("failed to initialize profile storage: %w", err)
 	}

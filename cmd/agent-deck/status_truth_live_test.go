@@ -19,7 +19,7 @@ import (
 func forceSetStartedStatus(t *testing.T, home, id string, status session.Status, startedAt time.Time) {
 	t.Helper()
 	t.Setenv("HOME", home)
-	t.Setenv("AGENTDECK_PROFILE", "ch_support_test")
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
 	storage, err := session.NewStorageWithProfile("")
 	if err != nil {
 		t.Fatalf("open storage: %v", err)

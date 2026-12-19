@@ -73,7 +73,7 @@ func appendHookEvent(instanceID string, sf hookStatusFile) {
 		return
 	}
 	ev := hookEvent{
-		At: time.Now().UTC().Format(time.RFC3339Nano), Event: sf.Event, Status: sf.Status,
+		At: time.Now().UTC().Format(time.RFC3339Nano), Event: sf.Event, Status: session.HookRecordStatus(sf.Status, sf.ExitDisposition),
 		SessionID: sf.SessionID, PID: os.Getpid(), Sequence: sf.Sequence,
 	}
 	if err := appendBoundedJSONL(hookEventHistoryPath(getHooksDir(), instanceID), ev, hookEventHistoryMax); err != nil {

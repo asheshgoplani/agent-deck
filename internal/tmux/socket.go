@@ -390,6 +390,13 @@ var tmuxMutationTimeout = 5 * time.Second
 // the latter.
 var errTmuxTimeout = errors.New("tmux command exceeded its deadline")
 
+// ErrTimeout is errTmuxTimeout for callers outside this package.
+var ErrTimeout = errTmuxTimeout
+
+// IsTimeout reports whether err is (or wraps) a tmux command we abandoned at
+// its deadline.
+func IsTimeout(err error) bool { return errors.Is(err, errTmuxTimeout) }
+
 // annotateDeadline wraps a failed run with errTmuxTimeout when the command's
 // context deadline had fired, preserving the original error for logs. The
 // deadline only matters for a run that FAILED: a command can complete

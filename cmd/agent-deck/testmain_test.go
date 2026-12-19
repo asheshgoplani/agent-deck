@@ -68,6 +68,11 @@ func runTestMain(m *testing.M) int {
 	}
 	os.Unsetenv("AGENTDECK_INSTANCE_ID")
 	os.Unsetenv("AGENT_DECK_SESSION_ID")
+	// Issue #3617: the hook handler reads these from its own environment to
+	// find the Claude that fired it. A test run from a Claude Bash tool must
+	// not inherit that Claude.
+	os.Unsetenv("CLAUDE_PID")
+	os.Unsetenv("CLAUDE_PROJECT_DIR")
 
 	// Git hooks export GIT_DIR/GIT_WORK_TREE; clear them so test subprocess git
 	// commands operate on their temp repos instead of the real repository.

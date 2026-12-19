@@ -417,6 +417,7 @@ func formatFleetStatus(as fleet.Assessment) string {
 		fmt.Fprintf(&b, "MASS DEATH detected (%d of %d should-be-alive sessions are gone)\n",
 			as.Down, as.Down+as.Alive)
 	}
+	writeFleetCleanExits(&b, as)
 	if as.Down == 0 {
 		fmt.Fprintln(&b, "Nothing to recover.")
 		return b.String()
@@ -429,6 +430,21 @@ func formatFleetStatus(as fleet.Assessment) string {
 	return b.String()
 }
 
+// writeFleetCleanExits lists the sessions left alone because the user quit
+// them (issue #3603). They are already counted in "not running"; printing them
+// explains why a row the registry still shows as waiting/error is not in the
+// plan. Nothing is printed when there are none, so the usual output is
+// unchanged.
+func writeFleetCleanExits(b *strings.Builder, as fleet.Assessment) {
+	if len(as.CleanExits) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "%d session(s) were quit by the user (clean exit) and will not be recovered:\n", len(as.CleanExits))
+	for _, c := range as.CleanExits {
+		fmt.Fprintf(b, "  %-40s status=%-8s group=%s\n", truncateFleetTitle(c.Title(), 40), c.Status, groupOrRoot(c.Instance))
+	}
+}
+
 // formatFleetRecover renders the human-readable sweep result.
 func formatFleetRecover(s fleet.Summary, plan bool) string {
 	var b strings.Builder
@@ -439,6 +455,7 @@ func formatFleetRecover(s fleet.Summary, plan bool) string {
 		fmt.Fprintf(&b, "MASS DEATH detected (%d of %d should-be-alive sessions are gone)\n",
 			as.Down, as.Down+as.Alive)
 	}
+	writeFleetCleanExits(&b, as)
 	if as.Down == 0 {
 		fmt.Fprintln(&b, "Nothing to recover.")
 		return b.String()

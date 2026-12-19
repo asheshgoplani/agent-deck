@@ -151,6 +151,12 @@ type Instance struct {
 	// reportsToCleared makes the next save write an explicit empty
 	// reports_to, so the extras merge does not carry the old value forward.
 	reportsToCleared bool
+	// ForkedFrom is the id of the session this one was forked from (issue
+	// #3639), set once at fork time and never cleared. A label only: the
+	// fork's tree position, grouping and routing ignore it. Persisted in the
+	// tool_data extras zone (forked_from.go); "" for a session that was not
+	// forked or was created before the field existed.
+	ForkedFrom string `json:"forked_from,omitempty"`
 
 	// ConductorName is the stable conductor key ([conductors.<name>],
 	// meta.json), stamped by `conductor setup` and persisted in the tool_data
@@ -769,6 +775,15 @@ type Instance struct {
 	// from the same exit-code/hook-file evidence, no disk state needed).
 	terminatedPaneSubstate Substate
 	terminatedPaneExitCode *int
+	// terminatedPaneHadExitCode records that the last terminated-pane verdict
+	// came from a known exit code, which a late hook record cannot reopen
+	// (lateCleanExitOnDiskLocked).
+	terminatedPaneHadExitCode bool
+	// pendingLaunchToken is the launch token prepareCommand minted for the
+	// spawn under way (launchTokenPending set), stored by commitLaunchToken
+	// once tmux replaced the pane (issue #3603).
+	pendingLaunchToken string
+	launchTokenPending bool
 
 	// Hook-based status detection (set by StatusFileWatcher from Claude Code hooks)
 	hookStatus    string // running, idle, waiting, dead (empty = no hook data)
@@ -823,8 +838,13 @@ type Instance struct {
 	// Use GetStatus()/SetStatus() and GetTool()/SetTool() for thread-safe access.
 	// UpdateStatus() acquires the write lock internally.
 	mu sync.RWMutex
+	// sortKeys is the title and pin last read under mu by a list sort
+	// (sortKeysThreadSafe), used when mu is busy so a sort never waits on
+	// it and never reads the fields SetField writes under it (#3639).
+	sortKeys atomic.Pointer[instanceSortKeys]
 
-	// archiveMu guards ArchivedAt alone (IsArchived, SetArchivedAtThreadSafe).
+	// archiveMu guards ArchivedAt (IsArchived, SetArchivedAtThreadSafe) and
+	// SupersededBy (SupersededByThreadSafe), which the switch sets together.
 	// It is not mu: UpdateStatus holds mu across tool detection and metadata
 	// I/O, and the TUI checks the archive state of every row it renders.
 	archiveMu sync.RWMutex
@@ -1285,6 +1305,34 @@ func (inst *Instance) ObservedTool() string {
 func (inst *Instance) DisplayToolThreadSafe() string {
 	inst.mu.RLock()
 	defer inst.mu.RUnlock()
+	return inst.displayToolLocked()
+}
+
+// TryStatusThreadSafe is GetStatusThreadSafe for a caller on the TUI's update
+// loop that must not queue behind a status sweep holding mu (#1753): ok is
+// false, and nothing is read, when a writer holds or waits for the lock.
+func (inst *Instance) TryStatusThreadSafe() (status Status, ok bool) {
+	if !inst.mu.TryRLock() {
+		return "", false
+	}
+	defer inst.mu.RUnlock()
+	return inst.Status, true
+}
+
+// TryLabelsThreadSafe reads the title, display tool and status under the read
+// lock only when it is free now; ok is false, and nothing is read, when a
+// writer holds or waits for it. For callers on the TUI's goroutines that must
+// never queue behind a status sweep holding Instance.mu (#1753).
+func (inst *Instance) TryLabelsThreadSafe() (title, tool string, status Status, ok bool) {
+	if !inst.mu.TryRLock() {
+		return "", "", "", false
+	}
+	defer inst.mu.RUnlock()
+	return inst.Title, inst.displayToolLocked(), inst.Status, true
+}
+
+// displayToolLocked is DisplayToolThreadSafe's rule; the caller holds mu.
+func (inst *Instance) displayToolLocked() string {
 	tool := inst.Tool
 	if inst.observedTool != "" && inst.observedTool != "shell" {
 		tool = inst.observedTool
@@ -1333,6 +1381,17 @@ func (inst *Instance) SetTitleThreadSafe(t string) {
 	inst.mu.Lock()
 	inst.Title = t
 	inst.mu.Unlock()
+}
+
+// withWriteLock runs set under the instance's write lock. SetField writes
+// every plain field through it, as SetTitleThreadSafe does for the title, so
+// a reader that holds mu (TryLabelsThreadSafe, DisplayToolThreadSafe) never
+// overlaps a web or CLI edit made on another goroutine. set must only assign
+// fields: it must not call anything that takes mu.
+func (inst *Instance) withWriteLock(set func()) {
+	inst.mu.Lock()
+	defer inst.mu.Unlock()
+	set()
 }
 
 // SetToolThreadSafe sets the tool name with write-lock protection.
@@ -1683,6 +1742,15 @@ func extractGroupPath(projectPath string) string {
 	return DefaultGroupName
 }
 
+// logNoResume keeps the fresh and fork records consistent across Start and
+// StartWithMessage. Only the diagnostic copies of session fields are escaped.
+func (i *Instance) logNoResume(reason string) {
+	sessionLog.Info("resume: none reason="+reason,
+		slog.String("instance_id", logging.SanitizeValue(i.ID)),
+		slog.String("path", logging.SanitizeValue(i.ProjectPath)),
+		slog.String("reason", reason))
+}
+
 // Start starts the session in tmux.
 //
 // Issue #1040: gated by acquireInstanceSpawnLock plus a "spawned-while-
@@ -1777,10 +1845,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 		// normal resume path.
 		if i.IsForkAwaitingStart && !fresh {
 			command = i.consumeClaudeForkStartCommand()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		// REQ-2 dispatch: if a Claude session id is already bound to this
@@ -1805,10 +1870,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 		if i.ClaudeSessionID != "" {
 			command = i.buildClaudeResumeCommand()
 		} else {
-			sessionLog.Info("resume: none reason=fresh_session",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fresh_session"))
+			i.logNoResume("fresh_session")
 			command = i.buildClaudeLaunchCommand(i.Command, "", fresh)
 		}
 	case i.Tool == "gemini":
@@ -1818,10 +1880,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 		if i.IsForkAwaitingStart {
 			command = i.buildAntigravityLaunchCommand(i.consumeForkStartCommand())
 			antigravityTmuxFork = true
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildAntigravityLaunchCommand(i.buildAntigravityResumeCommand())
@@ -1838,10 +1897,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 			// child session id (re-running `--fork` would re-fork the parent).
 			command = i.buildOpenCodeCommand(i.consumeForkStartCommand())
 			i.OpenCodeStartedAt = time.Now().UnixMilli()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildOpenCodeCommand(i.Command)
@@ -1855,10 +1911,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 			// parent it just forked from). The normal path stamps after
 			// buildCodexCommand, which this fork branch skips.
 			i.CodexStartedAt = time.Now().UnixMilli()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildCodexCommand(i.Command)
@@ -1867,10 +1920,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	case i.Tool == "pi":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildPiCommand(i.Command)
@@ -1881,10 +1931,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	case i.Tool == "omp":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildOMPCommand(i.Command)
@@ -1982,6 +2029,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 		i.recordTmuxStartFailure(diagnosticCommand, err)
 		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err))
 	}
+	i.commitLaunchToken()     // the pane is this launch's now (#3603)
 	i.persistLaunchDecision() // the pane spawned: the launch decision is now a fact
 
 	// gen AND the wake channel are both produced here, in the caller, so no
@@ -2251,10 +2299,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		// the --resume <parent>/--fork-session flags are silently dropped.
 		if i.IsForkAwaitingStart {
 			command = i.consumeClaudeForkStartCommand()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		// REQ-2 dispatch: resume over mint when a session id is bound. The
@@ -2277,10 +2322,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		if i.ClaudeSessionID != "" {
 			command = i.buildClaudeResumeCommand()
 		} else {
-			sessionLog.Info("resume: none reason=fresh_session",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fresh_session"))
+			i.logNoResume("fresh_session")
 			command = i.buildClaudeCommand(i.Command)
 		}
 	case i.Tool == "gemini":
@@ -2290,10 +2332,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 			command = i.buildAntigravityLaunchCommand(i.consumeForkStartCommand())
 			antigravityTmuxFork = true
 			i.AntigravityStartedAt = time.Now().UnixMilli()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command, promptEmbeddedInCommand = i.buildAntigravityCommandWithPrompt(message)
@@ -2302,10 +2341,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		if i.IsForkAwaitingStart {
 			command = i.buildOpenCodeCommand(i.consumeForkStartCommand())
 			i.OpenCodeStartedAt = time.Now().UnixMilli()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildOpenCodeCommand(i.Command)
@@ -2318,10 +2354,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 			// parent it just forked from). The normal path stamps after
 			// buildCodexCommand, which this fork branch skips.
 			i.CodexStartedAt = time.Now().UnixMilli()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command, promptEmbeddedInCommand = i.buildCodexCommandWithPrompt(i.Command, message)
@@ -2329,10 +2362,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	case i.Tool == "pi":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildPiCommand(i.Command)
@@ -2342,10 +2372,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	case i.Tool == "omp":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
-			sessionLog.Info("resume: none reason=fork_awaiting_start",
-				slog.String("instance_id", i.ID),
-				slog.String("path", i.ProjectPath),
-				slog.String("reason", "fork_awaiting_start"))
+			i.logNoResume("fork_awaiting_start")
 			break
 		}
 		command = i.buildOMPCommand(i.Command)
@@ -2445,6 +2472,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		i.recordTmuxStartFailure(diagnosticCommand, err, message)
 		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err, message))
 	}
+	i.commitLaunchToken()     // the pane is this launch's now (#3603)
 	i.persistLaunchDecision() // before any message wait (sister path to Start())
 	// A prompt agy took on its command line never passes the send path, which
 	// records what it submits: record it here, so the pane reader can tell
@@ -2663,8 +2691,10 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// two forks per row per 30s pushed whole status passes past the 250 ms
 	// health budget. A recheck of a confirmed ghost stays dead as is; a first
 	// sighting still runs the terminated-pane classification below.
+	// A clean-exit hook record that landed after the error verdict (Claude's
+	// SessionEnd runs in the background, issue #3603) is judged again.
 	if (i.Status == StatusError || i.Status == StatusStopped) && i.tmuxSession.AbsentFromCache() {
-		if !i.lastErrorCheck.IsZero() {
+		if !i.lastErrorCheck.IsZero() && !i.lateCleanExitOnDiskLocked(pass) {
 			i.lastErrorCheck = time.Now()
 			return nil
 		}
@@ -2811,11 +2841,36 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// (sessionstatus.Derive); the #2853 case is already cleared above.
 	deadFromRestartedAway := HookDeadNotOwnProcess(i.ID, i.hookStatus, i.hookLastUpdate)
 
+	// Issue #3603: a /clear or /resume SessionEnd says the process meant to
+	// go on, not that it did. A pane kept by remain-on-exit (sandbox
+	// sessions) still exists after the process died, so the waiting fast
+	// path below would hide the crash: a dead pane is judged first, by its
+	// exit code. The probe runs only while such a record is the newest.
+	if pass.HookStatusTool(i.Tool) && HookConversationSwitch(i.hookStatus, i.hookEvent) && i.tmuxSession != nil {
+		sess, stopRevision := i.tmuxSession, i.stopRevision
+		hookStatus, hookEvent, hookAt := i.hookStatus, i.hookEvent, i.hookLastUpdate
+		i.mu.Unlock()
+		dead := sess.IsPaneDead()
+		i.mu.Lock()
+		// A stop, a restart or a newer hook record while the lock was
+		// dropped: this sample is not about the current process.
+		if i.Status == StatusStopped || i.tmuxSession != sess || i.stopRevision != stopRevision ||
+			i.hookStatus != hookStatus || i.hookEvent != hookEvent || !i.hookLastUpdate.Equal(hookAt) {
+			return nil
+		}
+		if dead {
+			i.applyTerminatedPaneStatusOf(pass, sess)
+			i.refreshAuthHoldOnDeathLocked()
+			return nil
+		}
+	}
+
 	// HOOK FAST PATH: hook-based status for tools that emit lifecycle events.
 	// Freshness is tool- and state-specific (e.g. Codex running vs waiting).
 	// When this path is stale/missing, control naturally falls through to tmux
 	// polling and tool-specific session sync (tmux env/process-files/disk).
-	if pass.HookStatusTool(i.Tool) && i.hookStatus != "" && !deadFromRestartedAway &&
+	// An "exited" record (#3603) never decides a live pane: the pane path does.
+	if pass.HookStatusTool(i.Tool) && i.hookStatus != "" && i.hookStatus != HookStatusExited && !deadFromRestartedAway &&
 		(time.Since(i.hookLastUpdate) < hookFastPathFreshness(pass.IsCodexCompatible(i.Tool), i.hookStatus) ||
 			i.hookHeldByTerminalEventLocked()) {
 		i.hookLagFlipped = false
@@ -3125,6 +3180,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	if status != "inactive" {
 		i.terminatedPaneSubstate = SubstateNone
 		i.terminatedPaneExitCode = nil
+		i.terminatedPaneHadExitCode = false
 	}
 	switch status {
 	case "active":
@@ -3473,19 +3529,28 @@ func (i *Instance) Preview() (string, error) {
 
 // PreviewFull returns all terminal output
 func (i *Instance) PreviewFull() (string, error) {
+	content, _, err := i.PreviewFullSource()
+	return content, err
+}
+
+// PreviewFullSource is PreviewFull plus where the text came from: fromPane is
+// true only for a live capture of the session's pane. The spawn-failure and
+// auth-hold fallback (#1580) is stored records, not pane output, so a caller
+// that tags links as the pane's own must not tag it.
+func (i *Instance) PreviewFullSource() (content string, fromPane bool, err error) {
 	if i.tmuxSession == nil {
-		return "", fmt.Errorf("tmux session not initialized")
+		return "", false, fmt.Errorf("tmux session not initialized")
 	}
 
-	content, err := i.tmuxSession.CaptureFullHistory()
+	content, err = i.tmuxSession.CaptureFullHistory()
 	if err != nil {
 		// #1580: pane gone — fall back to the recorded spawn failure.
 		if fallback := i.spawnFailurePreview(); fallback != "" {
-			return fallback, nil
+			return fallback, false, nil
 		}
-		return "", err
+		return "", false, err
 	}
-	return content, nil
+	return content, true, nil
 }
 
 // spawnFailurePreview returns the formatted diagnostic for a session whose pane
@@ -3749,25 +3814,31 @@ func (i *Instance) SetOMPOptions(opts *OMPOptions) error {
 // `mcp_servers:` schema (user-scoped, YAML), not Claude's project-scoped
 // .mcp.json — agent-deck does not manage it yet.
 func (i *Instance) GetMCPInfo() *MCPInfo {
+	return i.MCPInfoWith(i.DisplayFieldsThreadSafe())
+}
+
+// MCPInfoWith is GetMCPInfo for the tool, command and project path in f, a
+// copy taken under the session's lock (#3639).
+func (i *Instance) MCPInfoWith(f DisplayFields) *MCPInfo {
 	switch {
-	case IsCodexCompatible(i.Tool):
+	case IsCodexCompatible(f.Tool):
 		if i.isRemoteSession() {
 			return &MCPInfo{}
 		}
-		return GetCodexMCPInfo(i.getCodexHomeDir())
-	case IsClaudeCompatible(i.Tool):
-		return GetMCPInfo(i.ProjectPath)
-	case i.Tool == "gemini":
-		return GetGeminiMCPInfo(i.ProjectPath)
-	case i.Tool == "cursor":
-		return GetCursorMCPInfo(i.ProjectPath)
-	case CanonicalToolName(i.Tool) == "opencode":
+		return GetCodexMCPInfo(i.codexHomeForCommand(i.resolveCodexCommand(f.Command)))
+	case IsClaudeCompatible(f.Tool):
+		return GetMCPInfo(f.ProjectPath)
+	case f.Tool == "gemini":
+		return GetGeminiMCPInfo(f.ProjectPath)
+	case f.Tool == "cursor":
+		return GetCursorMCPInfo(f.ProjectPath)
+	case CanonicalToolName(f.Tool) == "opencode":
 		// <project>/opencode.json (local) + ~/.config/opencode/opencode.json
 		// (global), the same files WriteLocalMCPConfig/WriteGlobalMCPConfig
 		// write. Without this, `mcp attached` lists nothing and a global
 		// attach/detach rebuilds the list from empty, dropping catalog
 		// servers already attached (#3457).
-		return GetOpenCodeMCPInfo(i.ProjectPath)
+		return GetOpenCodeMCPInfo(f.ProjectPath)
 	default:
 		return nil
 	}

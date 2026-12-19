@@ -52,7 +52,7 @@ func TestReadonlyEventCommandsObserveWithoutWriting(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("seed: %s %s", out, stderr)
 	}
-	busDir := filepath.Join(home, ".local", "share", "agent-deck", "bus", "ch_support_test")
+	busDir := filepath.Join(home, ".local", "share", "agent-deck", "bus", cliTestProfile)
 	logPath := filepath.Join(busDir, "active.ndjson")
 	before, err := os.ReadFile(logPath)
 	if err != nil {

@@ -97,7 +97,7 @@ func configuredTalkbackRemotes() map[string]RemoteConfig {
 	}
 	out := map[string]RemoteConfig{}
 	for name, rc := range cfg.Remotes {
-		if rc.TalkbackIntervalSecs > 0 {
+		if !rc.Paused && rc.TalkbackIntervalSecs > 0 {
 			out[name] = rc
 		}
 	}

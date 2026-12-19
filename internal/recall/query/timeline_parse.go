@@ -13,6 +13,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/recall"
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 )
 
 // parseTimelineSource reads native records directly. The search index
@@ -438,11 +441,8 @@ func parseTimelineOpenCode(ctx context.Context, src timelineSource, nativeID str
 }
 
 func parseTimelineHermes(ctx context.Context, src timelineSource, nativeID string) ([]Turn, error) {
-	path, id, _ := strings.Cut(src.Path, "#")
-	if nativeID != "" {
-		id = nativeID
-	}
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(2000)")
+	path, id := recall.SplitHermesSource(src.Path, nativeID)
+	db, err := sql.Open("sqlite", sqliteuri.File(path)+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(2000)")
 	if err != nil {
 		return nil, err
 	}

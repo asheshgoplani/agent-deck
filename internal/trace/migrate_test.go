@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 )
 
 // v1SchemaSQL is the trace.db schema as SchemaVersion 1 shipped it, kept
@@ -200,7 +202,7 @@ func TestSchemaV1BinaryOpensV2File(t *testing.T) {
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", sqliteuri.File(path)+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}

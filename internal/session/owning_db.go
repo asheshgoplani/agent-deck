@@ -2,7 +2,6 @@ package session
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
@@ -57,12 +56,11 @@ func (i *Instance) withOwningStateDB(write func(*statedb.StateDB) error) error {
 		return write(owner)
 	}
 	path := i.storageSnapshot.dbPath
-	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("owning state database %s: %w", path, err)
-	}
-	db, err := statedb.Open(path)
+	// Existing-only: a store removed since it was opened is an error here,
+	// never a new empty store (#3579).
+	db, err := statedb.OpenExisting(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("owning state database %s: %w", path, err)
 	}
 	defer func() { _ = db.Close() }()
 	if p := owner.Profile(); p != "" {

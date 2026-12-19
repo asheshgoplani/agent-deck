@@ -193,7 +193,7 @@ func ComposerHoldsPasteMarker(raw string, strip func(string) string) bool {
 func ComposerPasteMarkerCount(raw string, strip func(string) string) int {
 	strip = orIdentity(strip)
 	draft, visible := ComposerDraft(raw, strip)
-	if !visible {
+	if !visible || draft == ComposerFrameUnreadable {
 		return CountPasteMarkers(strip(raw))
 	}
 	return CountPasteMarkers(draft)

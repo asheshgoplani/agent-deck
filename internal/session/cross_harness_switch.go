@@ -345,6 +345,7 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		target.ParentSessionID = source.ParentSessionID
 		target.ParentProjectPath = source.ParentProjectPath
 		target.ReportsTo = source.ReportsTo
+		target.ForkedFrom = source.ForkedFrom // #3639: a switched fork is still a fork of its origin
 		target.NoTransitionNotify = source.NoTransitionNotify
 		// #3206: the session's standing instructions follow it to the new
 		// harness; its identity block carries them from the first spawn.
@@ -480,7 +481,7 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		return pendingCrossHarness(journalPath, journal, result, "atomic source/target supersession pending: "+err.Error())
 	}
 	source.SetArchivedAtThreadSafe(time.Now().UTC())
-	source.SupersededBy = target.ID
+	source.SetSupersededByThreadSafe(target.ID)
 	target.SetArchivedAtThreadSafe(time.Time{})
 	target.Supersedes = source.ID
 	journal.State, journal.Failure, journal.NativeSessionID, journal.Superseded = crossHarnessReady, "", evidence.SessionID, true

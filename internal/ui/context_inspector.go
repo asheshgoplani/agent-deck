@@ -71,7 +71,8 @@ func (h *Home) openContextInspector(inst *session.Instance) tea.Cmd {
 		return nil
 	}
 	sessionID := inst.ID
-	h.contextPager.Show(strings.TrimSpace(inst.Title), sessionID, inst.GetToolThreadSafe(), h.width, h.height)
+	cf, _ := h.sessionFields(inst) // #3639: never the live fields, never a wait
+	h.contextPager.Show(strings.TrimSpace(cf.Title), sessionID, cf.Tool, h.width, h.height)
 
 	if entry, ok := h.cachedContextReport(sessionID); ok {
 		h.applyContextEntry(entry)
@@ -110,7 +111,7 @@ func (h *Home) refreshContextInspector() tea.Cmd {
 // or the overlay silently shows another session's context (#1349/#1400).
 func (h *Home) inspectContextCmd(inst *session.Instance) tea.Cmd {
 	sessionID := inst.ID
-	ref := strings.TrimSpace(inst.Title)
+	ref := strings.TrimSpace(h.actionTitle(inst)) // resolves the session: the stored title (#3639)
 	if ref == "" {
 		ref = sessionID
 	}

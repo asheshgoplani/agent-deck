@@ -561,6 +561,7 @@ func TestAskDeliverHeaderMismatchRefusedCLI(t *testing.T) {
 func TestAskDeliverStdinCapCLI(t *testing.T) {
 	parallelSubprocessTest(t)
 	c := newAskCLI(t)
+	bootstrapProfile(t, c.home, c.profile)
 	header := `{"request_id":"0123456789abcdef","kind":"secret","name":"conductor/X","replace":false,"nonce":"0123456789abcdef","answered_by":"app"}`
 	big := strings.Repeat("v", ask.MaxSecretBytes+2)
 	out, errOut, code := c.run(header+"\n"+big, nil, "ask", "deliver", "0123456789abcdef")
@@ -734,6 +735,7 @@ func TestAskBadNameAndScopeRefused(t *testing.T) {
 func TestAskAnswerRefusesNonTTY(t *testing.T) {
 	parallelSubprocessTest(t)
 	c := newAskCLI(t)
+	bootstrapProfile(t, c.home, c.profile)
 	out, errOut, code := c.run("piped-value\n", nil, "ask", "answer", "0123456789abcdef")
 	if code != 2 || !strings.Contains(errOut, "not a terminal") || strings.Contains(out+errOut, "piped-value") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)

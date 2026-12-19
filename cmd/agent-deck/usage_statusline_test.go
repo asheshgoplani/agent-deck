@@ -322,7 +322,8 @@ func TestUsageStatuslineCollisionSlotCreatesNoProfileStore(t *testing.T) {
 	require.NoError(t, os.Symlink(channelsCLIBinary(t), filepath.Join(binDir, "agent-deck")))
 	writeMacappConfig(t, home, "[profiles.default.claude]\nconfig_dir = '"+alt+"'\n")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{}`), 0o600))
-	_, stderr, code := runAgentDeck(t, home, "hooks", "install")
+	// The ambient Claude directory must differ from the configured default slot.
+	_, stderr, code := runAgentDeckEnv(t, home, "", []string{"CLAUDE_CONFIG_DIR=" + dir}, "hooks", "install")
 	require.Equal(t, 0, code, stderr)
 	data, err := os.ReadFile(filepath.Join(dir, "settings.json"))
 	require.NoError(t, err)

@@ -102,7 +102,10 @@ Nothing blocks. Do other work in this session, in any chat, while the fleet runs
 agent-deck session children --json
 ```
 
-Lists your sub-sessions with, per child: `id`, `title`, live `status`
+Archived children are hidden from the default list and the `--follow` stream.
+Use `agent-deck session children --json --all` for a snapshot that includes them.
+
+Each child row includes `id`, `title`, an `archived` boolean, live `status`
 (running / waiting / idle / error), and last asserted completion history
 (`done_status` = ok|fail, `done_summary`, `done_at`). Defaults to the current
 session; pass an id/title to inspect another parent. **Read-only** — it never

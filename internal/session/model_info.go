@@ -20,29 +20,38 @@ func (i *Instance) LaunchModelID() string {
 	if i == nil {
 		return ""
 	}
+	return i.LaunchModelIDFor(i.GetToolThreadSafe())
+}
+
+// LaunchModelIDFor is LaunchModelID for tool, the session's launch tool read
+// by the caller under its lock (#3639).
+func (i *Instance) LaunchModelIDFor(tool string) string {
+	if i == nil {
+		return ""
+	}
 
 	switch {
-	case IsClaudeCompatible(i.Tool):
+	case IsClaudeCompatible(tool):
 		if opts := i.GetClaudeOptions(); opts != nil {
 			return strings.TrimSpace(opts.Model)
 		}
-	case i.Tool == "gemini":
+	case tool == "gemini":
 		return strings.TrimSpace(i.GeminiModel)
-	case i.Tool == "antigravity":
+	case tool == "antigravity":
 		return strings.TrimSpace(i.AntigravityLaunchModel())
-	case i.Tool == "opencode":
+	case tool == "opencode":
 		if opts := i.GetOpenCodeOptions(); opts != nil {
 			return strings.TrimSpace(opts.Model)
 		}
-	case i.Tool == "omp":
+	case tool == "omp":
 		if opts := i.GetOMPOptions(); opts != nil {
 			return strings.TrimSpace(opts.Model)
 		}
-	case i.Tool == "kimi":
+	case tool == "kimi":
 		if opts := i.GetKimiOptions(); opts != nil {
 			return strings.TrimSpace(opts.Model)
 		}
-	case IsCodexCompatible(i.Tool):
+	case IsCodexCompatible(tool):
 		if opts := i.GetCodexOptions(); opts != nil {
 			return strings.TrimSpace(opts.Model)
 		}
@@ -55,6 +64,54 @@ func (i *Instance) LaunchModelID() string {
 // override. Empty ModelID means the tool's configured default is in effect.
 func (i *Instance) LaunchModelInfo() ModelInfo {
 	return ParseModelID(i.LaunchModelID())
+}
+
+// LaunchModelIDWith is LaunchModelIDFor decided on f, a copy of the
+// session's fields taken under its lock (DisplayFieldsThreadSafe, or the
+// TUI's non-blocking copy): the tool, the options blob a web PATCH replaces,
+// the Gemini model and the launch command are never read live (#3639).
+func (i *Instance) LaunchModelIDWith(f DisplayFields) string {
+	if i == nil {
+		return ""
+	}
+	tool := f.Tool
+	switch {
+	case IsClaudeCompatible(tool):
+		if opts, err := UnmarshalClaudeOptions(f.ToolOptionsJSON); err == nil && opts != nil {
+			return strings.TrimSpace(opts.Model)
+		}
+	case tool == "gemini":
+		return strings.TrimSpace(f.GeminiModel)
+	case tool == "antigravity":
+		return strings.TrimSpace(antigravityLaunchModelFrom(antigravityCommandFor(f.Command)))
+	case tool == "opencode":
+		if opts, err := UnmarshalOpenCodeOptions(f.ToolOptionsJSON); err == nil && opts != nil {
+			return strings.TrimSpace(opts.Model)
+		}
+	case tool == "omp":
+		if opts, err := UnmarshalOMPOptions(f.ToolOptionsJSON); err == nil && opts != nil {
+			return strings.TrimSpace(opts.Model)
+		}
+	case tool == "kimi":
+		if opts, err := UnmarshalKimiOptions(f.ToolOptionsJSON); err == nil && opts != nil {
+			return strings.TrimSpace(opts.Model)
+		}
+	case IsCodexCompatible(tool):
+		if opts, err := UnmarshalCodexOptions(f.ToolOptionsJSON); err == nil && opts != nil {
+			return strings.TrimSpace(opts.Model)
+		}
+	}
+	return ""
+}
+
+// LaunchModelInfoWith is LaunchModelInfo decided on f (LaunchModelIDWith).
+func (i *Instance) LaunchModelInfoWith(f DisplayFields) ModelInfo {
+	return ParseModelID(i.LaunchModelIDWith(f))
+}
+
+// LaunchModelInfoFor is LaunchModelInfo for tool (LaunchModelIDFor).
+func (i *Instance) LaunchModelInfoFor(tool string) ModelInfo {
+	return ParseModelID(i.LaunchModelIDFor(tool))
 }
 
 // ParseModelID derives display-friendly model and version fields from common

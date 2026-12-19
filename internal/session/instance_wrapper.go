@@ -418,6 +418,19 @@ func isLiteralToolInvocation(baseCommand, literalName string) bool {
 // execution location still match this session — see generic_session_scope.go.
 // Whitespace-only values are treated as empty (not resumable).
 func (i *Instance) GetGenericSessionID() string {
+	return i.genericSessionIDIn(i.currentGenericSessionScope())
+}
+
+// GenericSessionIDWith is GetGenericSessionID with the session's tool,
+// command and project path taken from f, a locked copy, for the TUI's draw
+// paths: a web edit writes those fields under mu (#3639). Like
+// GetGenericSessionID it may ask tmux for the live id and write it through.
+func (i *Instance) GenericSessionIDWith(f DisplayFields) string {
+	return i.genericSessionIDIn(i.genericSessionScopeFor(f.Tool, f.Command, f.ProjectPath))
+}
+
+// genericSessionIDIn is GetGenericSessionID for the session's current scope.
+func (i *Instance) genericSessionIDIn(scope genericSessionScope) string {
 	// The scope check comes FIRST, before the live pane is consulted at all.
 	//
 	// A pane outlives the settings it was launched under: change the tool, the
@@ -428,12 +441,12 @@ func (i *Instance) GetGenericSessionID() string {
 	// from a legitimate one. Refusing before reading closes that laundering
 	// path: while a recorded binding disagrees with the session as it stands,
 	// nothing about this session is a source of conversation identity.
-	if reason := i.genericSessionScopeMismatch(); reason != "" {
-		i.logGenericResumeRefusal(reason)
+	if reason := i.genericSessionScopeMismatchWith(scope); reason != "" {
+		i.logGenericResumeRefusal(scope.Tool, reason)
 		return ""
 	}
 
-	for _, envName := range i.genericSessionEnvNames() {
+	for _, envName := range i.genericSessionEnvNamesFor(scope.Tool) {
 		if i.tmuxSession == nil {
 			break
 		}
@@ -442,7 +455,7 @@ func (i *Instance) GetGenericSessionID() string {
 			continue
 		}
 		if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
-			i.persistGenericSessionIDIfChanged(sessionID)
+			i.persistGenericSessionIDIfChangedIn(sessionID, scope)
 			return sessionID
 		}
 	}
@@ -507,6 +520,37 @@ func (i *Instance) DisplaySessionID() string {
 	default:
 		return i.GetGenericSessionID()
 	}
+}
+
+// DisplaySessionIDWith is DisplaySessionID decided on f, a locked copy of
+// the tool and session ids, for a reader on the TUI's goroutines (#3639).
+func (i *Instance) DisplaySessionIDWith(f DisplayFields) string {
+	switch {
+	case IsClaudeCompatible(f.Tool):
+		return f.ClaudeSessionID
+	case f.Tool == "gemini":
+		return f.GeminiSessionID
+	case f.Tool == "opencode":
+		return f.OpenCodeSessionID
+	case f.Tool == "codex":
+		return f.CodexSessionID
+	case f.Tool == "kimi":
+		return i.KimiSessionID
+	case f.Tool == "devin":
+		return i.devinRecordedResumeIDWith(f)
+	default:
+		return i.GenericSessionIDWith(f)
+	}
+}
+
+// CanRestartGenericWith is CanRestartGeneric decided on f, a locked copy of
+// the tool, command and path (#3639).
+func (i *Instance) CanRestartGenericWith(f DisplayFields) bool {
+	toolDef := GetToolDef(f.Tool)
+	if toolDef == nil || toolDef.ResumeFlag == "" {
+		return false
+	}
+	return i.GenericSessionIDWith(f) != ""
 }
 
 // CanRestartGeneric returns true if a custom tool can be restarted with session resume

@@ -3372,6 +3372,29 @@ type RemoteSessionInfo struct {
 	// read a missing key as "not a favourite".
 	Favorite *bool `json:"favorite,omitempty"`
 
+	// ForkedFrom is the remote's `list --json` forked_from (#3639): the ID,
+	// on the remote, of the session this one was forked from, so a fleet row
+	// shows the same fork cue a local fork does. Optional, so never a reason
+	// to drop the row or the reply: a value of the wrong JSON type decodes
+	// to "" (LenientString), and a malformed ID is set to ""
+	// (RemoteSessionInfo.Clean). "" for a session that is not a fork and
+	// from a remote too old to send the key.
+	ForkedFrom LenientString `json:"forked_from,omitempty"`
+
+	// Supersedes is the remote's `list --json` supersedes: the ID, on the
+	// remote, of the archived session this one replaced in a cross-harness
+	// switch. The remote's listings hide that archived source, so a fork
+	// of it finds its origin through the replacement's Supersedes, as a
+	// local fork follows SupersededBy (#3639). Validated like ForkedFrom;
+	// "" when absent or from a remote too old to send it.
+	Supersedes LenientString `json:"supersedes,omitempty"`
+
+	// SupersededBy is the remote's `list --json` superseded_by: the ID of
+	// the session that replaced this one in a cross-harness switch. Only an
+	// origin lookup (SSHRunner.LookupSessions) sees such rows, and follows
+	// it forward to the live replacement (#3639). Validated like ForkedFrom.
+	SupersededBy LenientString `json:"superseded_by,omitempty"`
+
 	// Set locally, not from JSON
 	RemoteName string `json:"-"`
 }

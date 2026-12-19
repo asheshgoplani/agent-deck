@@ -165,7 +165,8 @@ func queueSend(profile string, storage *session.Storage, inst *session.Instance,
 	s := sendqueue.Send{
 		SessionID: inst.ID, SessionTitle: inst.Title, Tool: inst.Tool, Running: inst.Exists(),
 		Message: message, Images: images, RequireInputPrompt: requireInputPrompt,
-		Sender: ledgerSender, Deadline: now.Add(sendqueue.DefaultRetryBudget), Ledger: ledgerSendAllowed(),
+		CodexTagged: tagged && session.IsCodexCompatible(inst.Tool),
+		Sender:      ledgerSender, Deadline: now.Add(sendqueue.DefaultRetryBudget), Ledger: ledgerSendAllowed(),
 		IgnoreBudget: ignoreBudget,
 	}
 	if s.Sender == "" {
@@ -829,7 +830,7 @@ var startSendWorker = sendqueue.SpawnWorker
 // missing or archived session or loops.
 func handoffSuccessor(instances []*session.Instance, inst *session.Instance) *session.Instance {
 	seen := map[string]bool{inst.ID: true}
-	for next := inst.SupersededBy; next != "" && !seen[next]; {
+	for next := inst.SupersededByThreadSafe(); next != "" && !seen[next]; {
 		s := instanceByID(instances, next)
 		if s == nil {
 			return nil
@@ -838,7 +839,7 @@ func handoffSuccessor(instances []*session.Instance, inst *session.Instance) *se
 			return s
 		}
 		seen[next] = true
-		next = s.SupersededBy
+		next = s.SupersededByThreadSafe()
 	}
 	return nil
 }
