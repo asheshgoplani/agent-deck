@@ -154,16 +154,27 @@ func TestCardPreview_SinglePlaceholder(t *testing.T) {
 	}
 }
 
-// Ingest must not scrub a huge text over and over: a 8 MiB prompt (text_tier
-// full) has to cost no more than a window.
+// Ingest must not scrub a huge text over and over: an 8 MiB prompt (text_tier
+// full) costs about what its first 2 KiB cost. Compared as a ratio of best
+// times, so it holds under -race and on a slow runner (4096x the input would
+// show as a ratio in the hundreds).
 func TestCardPreview_HugeTextIsBounded(t *testing.T) {
-	huge := strings.Repeat("lorem ipsum dolor sit amet ", 8<<20/27) + " AKIAIOSFODNN7EXAMPLE"
-	start := time.Now()
-	for i := 0; i < 50; i++ {
-		_ = previewtext.IngestPreview(huge, false)
+	unit := "lorem ipsum dolor sit amet "
+	huge := strings.Repeat(unit, 8<<20/len(unit)) + " AKIAIOSFODNN7EXAMPLE"
+	small := huge[:2048]
+	best := func(s string) time.Duration {
+		m := time.Hour
+		for i := 0; i < 7; i++ {
+			start := time.Now()
+			_ = previewtext.IngestPreview(s, false)
+			if d := time.Since(start); d < m {
+				m = d
+			}
+		}
+		return m
 	}
-	if d := time.Since(start) / 50; d > 5*time.Millisecond {
-		t.Fatalf("%v per preview of an 8 MiB prompt", d)
+	if h, s := best(huge), best(small); h > 20*s+time.Millisecond {
+		t.Fatalf("8 MiB prompt took %v, 2 KiB prefix %v", h, s)
 	}
 }
 
