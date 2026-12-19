@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 )
 
 // devinFixtureSchema is the part of Devin's sessions.db schema the rows
@@ -79,7 +81,7 @@ type devinFixture struct {
 // timeout, a write that landed during a poll failed with SQLITE_BUSY.
 func devinExec(t *testing.T, path, stmt string, args ...any) {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", sqliteuri.File(path)+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}

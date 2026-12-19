@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 )
 
 // Fixtures shaped like the other harnesses' real files on the design
@@ -198,7 +200,7 @@ func HermesHome(dir string) (string, error) {
 }
 
 func execSQL(path string, stmts ...string) error {
-	db, err := sql.Open("sqlite", "file:"+path)
+	db, err := sql.Open("sqlite", sqliteuri.File(path))
 	if err != nil {
 		return err
 	}

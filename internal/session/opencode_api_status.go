@@ -16,17 +16,10 @@ const openCodeAPIPollTimeout = 800 * time.Millisecond
 
 // openCodeAPIStatusTTL is how long a poll result is reused. A status sweep
 // is every couple of seconds; asking the service on every sweep would block
-// that pass on two loopback GETs per OpenCode 2 session.
+// that pass on two local GETs per OpenCode 2 session.
 const openCodeAPIStatusTTL = 5 * time.Second
 
-var openCodeAPIPollClient = &http.Client{
-	Timeout: openCodeAPIPollTimeout,
-	// The password is only for the loopback URL resolveOpenCodeService
-	// returned. A redirect must not carry it anywhere else.
-	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-		return http.ErrUseLastResponse
-	},
-}
+var openCodeAPIPollClient = newOpenCodeServiceClient(openCodeAPIPollTimeout)
 
 // A pass shares immutable service-wide lists. Each instance only retains
 // the two answers for its bound id between sweeps.

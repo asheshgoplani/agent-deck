@@ -28,6 +28,15 @@ func handleSession(profile string, args []string) {
 	}
 
 	switch args[0] {
+	case "start", "stop", "restart":
+		// Refuse an unknown profile before the runtime directory for it is
+		// made (#3579).
+		if !helpRequested(args[1:]) {
+			requireExistingProfile(profile)
+		}
+	}
+
+	switch args[0] {
 	case "start":
 		if coreRegistryEnabled() {
 			cliSessionStart(profile, args[1:])
@@ -671,6 +680,12 @@ func handleSessionFork(profile string, args []string) {
 		opts.WorktreeBranch = wtBranch
 	}
 
+	// A one-word Claude wrapper's fork must know it runs in a sandbox
+	// before its command is built, so it never inherits the host wrapper.
+	if *sandbox {
+		opts = inst.SandboxForkOptions(opts, *sandboxImage)
+	}
+
 	// Create the forked instance
 	var forkedInst *session.Instance
 	forkedInst, _, err = inst.CreateForkedInstanceForTool(forkTitle, forkGroup, opts)
@@ -760,6 +775,21 @@ func loadSessionData(profile string) (*session.Storage, []*session.Instance, []*
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to initialize storage: %w", err)
 	}
+	return loadStorageSessions(storage)
+}
+
+// loadSessionDataFor is loadSessionData with an explicit creation policy:
+// commands that create sessions pass session.MayCreateProfile, and metadata
+// lookups that must not create pass session.ExistingProfileOnly.
+func loadSessionDataFor(profile string, create session.ProfileCreation) (*session.Storage, []*session.Instance, []*session.GroupData, error) {
+	storage, err := session.OpenStorage(profile, create)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to initialize storage: %w", err)
+	}
+	return loadStorageSessions(storage)
+}
+
+func loadStorageSessions(storage *session.Storage) (*session.Storage, []*session.Instance, []*session.GroupData, error) {
 
 	instances, groupsData, err := storage.LoadWithGroups()
 	if err != nil {
@@ -1037,16 +1067,24 @@ func matchInstanceDataByTmuxName(instances []*session.InstanceData, tmuxSessionN
 	return nil
 }
 
-// childrenOf returns parentID's direct sub-sessions plus the sessions that
+// childrenOf is the active fleet used by --follow and parent hook summaries.
+func childrenOf(parentID string, instances []*session.Instance) []*session.Instance {
+	return childrenForListing(parentID, instances, false)
+}
+
+// childrenForListing returns parentID's direct sub-sessions plus the sessions that
 // report to it (launched from inside a sub-session, issue #3165,
 // Instance.ReportsTo), preserving the input order. A nested worker shows
 // under both its tree parent and its launcher; its row's reports_to says
 // which one receives its records. Pure helper so the filtering is
 // unit-testable without a live registry.
-func childrenOf(parentID string, instances []*session.Instance) []*session.Instance {
+func childrenForListing(parentID string, instances []*session.Instance, includeArchived bool) []*session.Instance {
 	var out []*session.Instance
 	for _, inst := range instances {
-		if inst != nil && parentID != "" && (inst.ParentSessionID == parentID || inst.ReportTargetID() == parentID) {
+		if inst == nil || parentID == "" || (inst.ParentSessionID != parentID && inst.ReportTargetID() != parentID) {
+			continue
+		}
+		if includeArchived || !inst.IsArchived() {
 			out = append(out, inst)
 		}
 	}
@@ -1061,6 +1099,7 @@ func childrenOf(parentID string, instances []*session.Instance) []*session.Insta
 func handleSessionChildren(profile string, args []string) {
 	fs := flag.NewFlagSet("session children", flag.ContinueOnError)
 	jsonOutput := fs.Bool("json", false, "Output as JSON")
+	all := fs.Bool("all", false, "Include archived children in a one-time listing (incompatible with --follow)")
 	quiet := fs.Bool("quiet", false, "Minimal output")
 	quietShort := fs.Bool("q", false, "Minimal output (short)")
 	follow := fs.Bool("follow", false, "Stream child state changes as JSONL (one event per line) until interrupted")
@@ -1071,6 +1110,7 @@ func handleSessionChildren(profile string, args []string) {
 		fmt.Println("Usage: agent-deck session children [id|title] [options]")
 		fmt.Println()
 		fmt.Println("List a session's sub-sessions with live status and last completion history.")
+		fmt.Println("Archived children are hidden by default. Each JSON row includes an archived boolean.")
 		fmt.Println("Completion fields describe the last assertion; live status determines the current turn.")
 		fmt.Println("Defaults to the current session. Read-only; does not clear the inbox.")
 		fmt.Println()
@@ -1083,6 +1123,7 @@ func handleSessionChildren(profile string, args []string) {
 		fmt.Println()
 		fmt.Println("Examples:")
 		fmt.Println("  agent-deck session children --json")
+		fmt.Println("  agent-deck session children --all --json               # include archived children")
 		fmt.Println("  agent-deck session children --follow                    # live fleet event stream")
 		fmt.Println("  agent-deck session children --follow --until-done      # exits when every child needs input or finishes")
 	}
@@ -1120,6 +1161,10 @@ func handleSessionChildren(profile string, args []string) {
 		out.Error("--until-done requires --follow", ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
+	if *all && *follow {
+		out.Error("--all cannot be combined with --follow", ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
 	// A non-positive interval makes time.Sleep a no-op, turning the poll into a
 	// busy-loop that reopens storage every pass. Reject rather than clamp: a
 	// silently different interval than asked for is its own surprise.
@@ -1132,7 +1177,7 @@ func handleSessionChildren(profile string, args []string) {
 		exitCLI(runChildrenFollow(profile, parent.ID, *interval, *heartbeat, *untilDone, os.Stdout))
 	}
 
-	kids := childrenOf(parent.ID, instances)
+	kids := childrenForListing(parent.ID, instances, *all)
 	session.RefreshInstancesForCLIStatus(kids)
 
 	rows := buildChildRows(kids, sampleChildPanes)
@@ -1143,7 +1188,11 @@ func handleSessionChildren(profile string, args []string) {
 		if done == "" {
 			done = "-"
 		}
-		fmt.Fprintf(&human, "  %s  %-20s  %-8s  done=%s  %s\n", row.ID, row.Title, row.Status, done, row.DoneSummary)
+		title := row.Title
+		if row.Archived {
+			title += " [archived]"
+		}
+		fmt.Fprintf(&human, "  %s  %-20s  %-8s  done=%s  %s\n", row.ID, title, row.Status, done, row.DoneSummary)
 	}
 	if len(kids) == 0 {
 		human.WriteString("  (no sub-sessions)\n")

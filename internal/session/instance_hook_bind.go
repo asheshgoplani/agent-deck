@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
@@ -134,6 +135,18 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 		i.codexStartedSessionID, i.codexCompletedSessionID = prevStartedSID, prevCompletedSID
 		i.codexInvalidatingGeneration = prevInvalidatingGen
 	}
+
+	// A clean exit that lands after its dead pane was judged error (Claude
+	// runs SessionEnd in the background, issue #3603) reopens that verdict:
+	// the next status pass judges the pane again instead of keeping error
+	// for the confirmed-ghost interval. Runs before the unlock, and reads the
+	// file only for a record this instance had not taken yet.
+	newRecord := status.Status != prevHookStatus || status.UpdatedAt.After(prevHookLastUpdate)
+	defer func() {
+		if !rejected && newRecord && i.hookStatus == HookStatusExited && i.lateCleanExitOnDiskLocked(nil) {
+			i.lastErrorCheck = time.Time{}
+		}
+	}()
 
 	// Detect whether this is genuinely new data (newer timestamp than last seen).
 	// Only reset acknowledgment on new events — not on re-application of the same
@@ -540,11 +553,82 @@ func (i *Instance) LastHookActivityTime() (time.Time, bool) {
 	return i.hookLastUpdate, true
 }
 
+// HookRecordsCleanExit reports whether the hook file holds the user's clean
+// exit of the agent's current launch ("exited", issue #3603;
+// exitedRecordFromCurrentLaunch). The attach return keeps such a record
+// instead of clearing it: it never makes a live pane look alive, and without
+// it the pane that /exit closed reads as error. Fleet recovery reads it to
+// leave a session the user quit alone. A nonzero exit code kept for the
+// launch outranks the record (TerminalExitVerdict): a process that crashed
+// after the user's /exit is a crash, and fleet recovers it.
+func (i *Instance) HookRecordsCleanExit() bool {
+	return TerminalExitVerdict(i.ID, readHookStatusFile(i.ID), 0, false) == ExitClean
+}
+
 // ClearHookStatus resets the hook-based status and removes the persisted hook
 // record, forcing the next UpdateStatus() to fall through to polling. Used
 // when the user manually overrides status (e.g., pressing 'u' to unacknowledge
 // after an Escape interrupt where the Stop hook didn't fire).
 func (i *Instance) ClearHookStatus() {
+	i.clearHookStatus(false)
+}
+
+// ClearHookStatusUnlessCleanExit is ClearHookStatus for the attach return
+// (issue #3603). Claude runs SessionEnd in the background, so the /exit typed
+// in the attached pane can publish its record at any moment around the
+// return. Whether the file holds the current launch's clean exit is decided
+// under the hook handler's status lock, the one it writes under, and the file
+// is removed in the same hold only when it does not: a record cannot land
+// between the check and the unlink. One that lands after the unlink is a new
+// file and reopens the verdict as any late record does. It reports whether
+// the clean exit was kept. When the lock cannot be taken the file is left
+// as it is (never removed unchecked) and false is returned, as for any other
+// record: the in-memory copies are dropped.
+func (i *Instance) ClearHookStatusUnlessCleanExit() bool {
+	return i.clearHookStatus(true)
+}
+
+// clearHookStatusCheckedForTest, when set, runs under the status lock after
+// ClearHookStatusUnlessCleanExit checked the file and before it removes it.
+var clearHookStatusCheckedForTest func()
+
+// hookStatusLockAttempts and hookStatusLockDelay bound how long the attach
+// return waits for a hook handler that holds the status lock (~1s).
+const (
+	hookStatusLockAttempts = 50
+	hookStatusLockDelay    = 20 * time.Millisecond
+)
+
+// withHookStatusLock runs fn holding the hook handler's status lock for
+// instanceID in dir (hooks/<id>.lock, or the sandbox scope's), and reports
+// whether it ran.
+func withHookStatusLock(dir, instanceID string, fn func()) bool {
+	lock, err := os.OpenFile(filepath.Join(dir, filepath.Base(instanceID)+".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = lock.Close() }()
+	for attempt := 0; ; attempt++ {
+		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if (!errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN)) || attempt+1 >= hookStatusLockAttempts {
+			return false
+		}
+		time.Sleep(hookStatusLockDelay)
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
+	fn()
+	return true
+}
+
+func (i *Instance) clearHookStatus(keepCleanExit bool) (kept bool) {
+	// A clean exit already on disk is kept whole, the in-memory copy too.
+	// The check is repeated under the lock below for one that lands now.
+	if keepCleanExit && i.HookRecordsCleanExit() {
+		return true
+	}
 	i.mu.Lock()
 	// #1846: the file removed below is the only durable record of this
 	// session's last real activity, and the in-memory copy is zeroed right
@@ -559,7 +643,7 @@ func (i *Instance) ClearHookStatus() {
 	i.persistLastActivity(true)
 	if i.Tool == "hermes" || i.Tool == "kimi" {
 		i.clearHermesHookStatuses()
-		return
+		return false
 	}
 
 	// Remove the persisted status file. Sandbox sessions bridge a PER-INSTANCE
@@ -575,13 +659,30 @@ func (i *Instance) ClearHookStatus() {
 	if i.IsSandboxed() {
 		hookPath = filepath.Join(GetHooksDir(), "sandbox", i.ID, i.ID+".json")
 	}
-	if err := os.Remove(hookPath); err != nil && !os.IsNotExist(err) {
-		sessionLog.Debug("clear_hook_status_file_failed",
-			slog.String("instance", i.ID),
-			slog.String("path", hookPath),
-			slog.String("error", err.Error()),
-		)
+	remove := func() {
+		if err := os.Remove(hookPath); err != nil && !os.IsNotExist(err) {
+			sessionLog.Debug("clear_hook_status_file_failed",
+				slog.String("instance", i.ID),
+				slog.String("path", hookPath),
+				slog.String("error", err.Error()),
+			)
+		}
 	}
+	if !keepCleanExit {
+		remove()
+		return false
+	}
+	withHookStatusLock(filepath.Dir(hookPath), i.ID, func() {
+		if HookCleanExitOfCurrentLaunch(i.ID, readHookStatusFile(i.ID)) {
+			kept = true
+			return
+		}
+		if clearHookStatusCheckedForTest != nil {
+			clearHookStatusCheckedForTest()
+		}
+		remove()
+	})
+	return kept
 }
 
 // SetGeminiYoloMode sets the YOLO mode for Gemini and syncs it to the tmux environment.

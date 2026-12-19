@@ -3,10 +3,13 @@
 Remote sibling routing and remote subagent/flap scenarios are not exercised by
 this module. Generic remote matrix coverage does not substitute for those cases.
 """
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import shlex
 from pathlib import Path
 import subprocess
+import time
 import uuid
 
 from runner import BINARY, Rig, check, write_json
@@ -106,7 +109,8 @@ def sibling_reply(rig, tool):
     rig.setup(tool, 'blocked')
     conductor = rig.parent
     receiver = rig.child
-    sender = rig.add(tool, 'matrix-sibling-sender', conductor, state='blocked')
+    # A Claude sibling can ask either harness for an automatic reply.
+    sender = rig.add('claude', 'matrix-sibling-sender', conductor, state='blocked')
     if tool == 'codex':
         rig.emit(tool, 'info', turn='receiver-ready', identity=receiver, text='Receiver is ready for sibling task.')
         rig.tick()
@@ -121,14 +125,56 @@ def sibling_reply(rig, tool):
     before_parent = rig.capture(conductor)
     before_receiver = rig.capture(receiver)
     message = 'Sibling task with distinct sender and receiver.'
-    response = rig.cli('session', 'send', '--json', '--no-wait', '--timeout', '2s', receiver, message,
+
+    def send():
+        if tool == 'codex':
+            # Run beneath a real pane in the registered sender session.
+            # The runner's own environment cannot prove this relationship.
+            name = json.loads(rig.cli('session', 'show', '--json', sender).stdout)['tmux_session']
+            result = rig.root / 'sibling-send'
+            args = [str(rig.root / 'agent-deck-env'), '-p', 'default', 'session', 'send', '--json',
+                    '--no-wait', '--timeout', '2s', receiver, message]
+            dest = shlex.quote(str(result))
+            cmd = (f'AGENTDECK_INSTANCE_ID={shlex.quote(sender)} {shlex.join(args)} '
+                   f'>{dest}.out 2>{dest}.err; echo $? >{dest}.exit')
+            rig.run(['tmux', '-L', rig.socket, 'new-window', '-d', '-t', name + ':', cmd])
+            deadline = time.monotonic() + 15
+            while not result.with_suffix('.exit').exists():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('sibling send did not finish')
+                time.sleep(.02)
+            return subprocess.CompletedProcess(args, int(result.with_suffix('.exit').read_text()),
+                                               result.with_suffix('.out').read_text(),
+                                               result.with_suffix('.err').read_text())
+        return rig.cli('session', 'send', '--json', '--no-wait', '--timeout', '2s', receiver, message,
                        env=dict(rig.env, AGENTDECK_INSTANCE_ID=sender), ok=False, timeout=15)
-    # The subsequent fixture is the receiver's recorded answer to that exact
-    # sender envelope. Receipt checks separately expose any failed typed send.
-    rig.parent = sender
-    text = rig.emit(tool, 'urgent', turn='sibling-reply', identity=receiver,
-                    text='Sibling task finished with a useful result.')
-    rig.parent = conductor
+
+    text = 'Sibling task finished with a useful result.'
+    if tool == 'codex':
+        # The fake pane only echoes. Model acceptance in the native rollout
+        # once the actual Enter arrives, while session send is verifying it.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            sending = pool.submit(send)
+            while not sending.done():
+                typed = rig.capture(receiver)[len(before_receiver):]
+                if typed.endswith(b'\r'):
+                    with transcript.open('a') as stream:
+                        stream.write(json.dumps(dict(type='event_msg', payload=dict(type='task_started', turn_id='sibling-reply'))) + '\n')
+                    break
+                time.sleep(.01)
+            response = sending.result()
+        # Notify must echo the submitted prompt. Inventing an envelope here
+        # would test whether a caller could redirect someone else's reply.
+        prompt = rig.capture(receiver)[len(before_receiver):].decode().rstrip('\r')
+        payload = rig.fixture('codex_notify_v1.json')
+        payload.update({'thread-id': thread_id(receiver), 'turn-id': 'sibling-reply', 'cwd': str(rig.root / 'work'),
+                        'input-messages': [prompt], 'last-assistant-message': text})
+        rig.hook(tool, 'agent-turn-complete', payload, receiver)
+    else:
+        response = send()
+        rig.parent = sender
+        rig.emit(tool, 'urgent', turn='sibling-reply', identity=receiver, text=text)
+        rig.parent = conductor
     rig.tick()
     records, replies = tool_turns(rig, receiver)
     replies = [row for row in replies if row['id'] not in prior_ids]
@@ -147,6 +193,17 @@ def sibling_reply(rig, tool):
               check('sibling_reply_to_sender', [row.get('reply_to') for row in replies], [sender]),
               check('sibling_reply_addresses_parent_and_sender', [set(row.get('to', [])) == {conductor, sender} for row in replies], [True]),
               check('sibling_parent_no_wake', rig.capture(conductor)[len(before_parent):].hex(), '')]
+    if tool == 'codex':
+        checks.append(check('sibling_send_accepted', response.returncode, 0))
+        checks.append(check('sibling_actual_envelope', prompt, f'[agent-deck from:{sender}]\n{message}'))
+        # A later turn quoting the same envelope has no pending send.
+        payload.update({'turn-id': 'copied-envelope', 'last-assistant-message': 'Unrelated answer.'})
+        rig.hook(tool, 'agent-turn-complete', payload, receiver)
+        rig.tick()
+        _, turns = tool_turns(rig, receiver)
+        copied = [row for row in turns if row.get('text') == 'Unrelated answer.']
+        checks.append(check('copied_envelope_cannot_route',
+                            [not row.get('reply_to') and sender not in row.get('to', []) for row in copied], [True]))
     return checks, {'sender': sender, 'receiver': receiver, 'conductor': conductor,
                     'send_receipt': {'code': response.returncode, 'stdout': response.stdout, 'stderr': response.stderr},
                     'receiver_typed_hex': typed.hex(), 'records': records,
@@ -192,15 +249,18 @@ def ledger_parent_pi_child(rig):
     enrolled = any(p.endswith('/' + rig.parent + '.json') for p in markers)
     # The fleet snapshot names the child too; it is state, not delivery.
     hook_env = dict(rig.hook_envs.get(rig.parent, {}), AGENTDECK_NO_CHILDREN_CONTEXT='1')
+    # The parent's own Claude fires its prompt hook from its pane, as Claude
+    # does: only a hook proven to come from the launched agent drains (issue
+    # #3617). It reports the session id agent-deck launched it with.
+    shown_parent = json.loads(rig.cli('session', 'show', rig.parent, '--json').stdout)
+    parent_sid = shown_parent.get('claude_session_id')
+    if not parent_sid:
+        raise AssertionError('ledger-parent-pi-child: the parent has no stored claude_session_id')
 
     def prompt(words):
         payload = rig.fixture('claude_userpromptsubmit_v1.json')
-        payload.update(session_id='matrix-parent-thread', cwd=str(rig.root / 'work'), prompt=words)
-        saved, rig.hook_envs[rig.parent] = rig.hook_envs.get(rig.parent), hook_env
-        try:
-            out = rig.hook('claude', 'UserPromptSubmit', payload, rig.parent).stdout
-        finally:
-            rig.hook_envs[rig.parent] = saved
+        payload.update(session_id=parent_sid, cwd=str(rig.root / 'work'), prompt=words)
+        out = rig.pane_hook('claude', 'UserPromptSubmit', payload, rig.parent, env=hook_env).stdout
         injected = json.loads(out) if out.strip() else {}
         return injected.get('hookSpecificOutput', {}).get('additionalContext', '')
 

@@ -330,16 +330,18 @@ func (i *Instance) invalidateCodexCompletionOnRunning() {
 // terminatedPaneStatusFor is terminatedPaneStatus answering the tool checks
 // from pass's config (nil: read per call).
 func (i *Instance) terminatedPaneStatusFor(pass *StatusUpdatePass) Status {
-	exitCode, haveExitCode := 0, false
+	var sample func() (int, bool)
 	if i.tmuxSession != nil {
-		exitCode, haveExitCode = i.tmuxSession.PaneDeadExitStatus()
+		sample = i.tmuxSession.PaneDeadExitStatus
 	}
+	exitCode, haveExitCode := launchExitEvidence(pass, i.ID, i.Tool, sample)
 	if !haveExitCode {
 		exitCode, haveExitCode = i.trackedCommandExitReceipt()
 	}
-	status, substate := classifyTerminatedPaneFor(pass, exitCode, haveExitCode, i.Tool, i.hookStatus)
+	status, substate := classifyTerminatedPaneFor(pass, exitCode, haveExitCode, i.Tool, i.terminatedPaneHookStatusLocked(pass))
 	status, substate = i.classifyCustomCommandExit(status, substate, exitCode, haveExitCode)
 	i.terminatedPaneSubstate = substate
+	i.terminatedPaneHadExitCode = haveExitCode
 	i.setTerminatedPaneExitCode(exitCode, haveExitCode)
 	return status
 }
@@ -349,19 +351,20 @@ func (i *Instance) terminatedPaneStatusFor(pass *StatusUpdatePass) Status {
 // listing already proved gone (no pane left to hold an exit status). pass
 // answers the tool checks from its config (nil: read per call).
 func (i *Instance) applyTerminatedPaneStatusOf(pass *StatusUpdatePass, tmuxSession *tmux.Session) {
-	tool := i.Tool
+	tool, instanceID := i.Tool, i.ID
 	receiptPath := i.trackedCommandExitReceiptPath()
 	paneDeadExitStatus := i.paneDeadExitStatusForTest
-	hookStatus := i.hookStatus
+	hookStatus := i.terminatedPaneHookStatusLocked(pass)
 
 	i.mu.Unlock()
-	exitCode, haveExitCode := 0, false
+	var sample func() (int, bool)
 	if tmuxSession != nil {
-		if paneDeadExitStatus == nil {
-			paneDeadExitStatus = tmuxSession.PaneDeadExitStatus
+		sample = paneDeadExitStatus
+		if sample == nil {
+			sample = tmuxSession.PaneDeadExitStatus
 		}
-		exitCode, haveExitCode = paneDeadExitStatus()
 	}
+	exitCode, haveExitCode := launchExitEvidence(pass, instanceID, tool, sample)
 	if !haveExitCode && receiptPath != "" {
 		exitCode, haveExitCode = readCommandExitReceipt(receiptPath)
 	}
@@ -372,6 +375,7 @@ func (i *Instance) applyTerminatedPaneStatusOf(pass *StatusUpdatePass, tmuxSessi
 		status, substate = i.classifyCustomCommandExit(status, substate, exitCode, haveExitCode)
 		i.Status = status
 		i.terminatedPaneSubstate = substate
+		i.terminatedPaneHadExitCode = haveExitCode
 		i.setTerminatedPaneExitCode(exitCode, haveExitCode)
 	}
 }
@@ -420,6 +424,213 @@ func (i *Instance) exitCodeLocked() *int {
 	return &code
 }
 
+// launchExitEvidence carries a Claude launch's dead-pane exit code across
+// processes and past tmux dropping the pane (issue #3603): sample asks tmux
+// (nil: no pane left to ask), a nonzero code it reports is kept for the
+// launch whose token was current before the sample (sampleLaunchPaneExit),
+// and with none reported the kept one is used. Other tools only sample.
+func launchExitEvidence(pass *StatusUpdatePass, instanceID, tool string, sample func() (int, bool)) (int, bool) {
+	if !pass.IsClaudeCompatible(tool) {
+		if sample == nil {
+			return 0, false
+		}
+		return sample()
+	}
+	if code, have := sampleLaunchPaneExit(instanceID, sample); have {
+		return code, true
+	}
+	return launchExitCode(instanceID)
+}
+
+// ErrorFromExitCode reports whether the session reads error from its dead
+// pane's known exit code, a verdict no hook record reopens (issue #3603).
+// Published to the web overlay, which can no longer read the code once tmux
+// has dropped the pane.
+func (i *Instance) ErrorFromExitCode() bool {
+	if i == nil {
+		return false
+	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.Status == StatusError && i.terminatedPaneHadExitCode
+}
+
+// terminatedPaneHookStatusLocked is the hook status a dead pane is judged by
+// (i.mu held). It reads the hook file at the decision itself, so an end
+// record the watcher has not delivered (the TUI after an attach, the daemon,
+// the CLI) still counts, and it sets aside evidence that is not about this
+// process's end (issue #3603):
+//   - the newer of the in-memory record and an end record on disk (dead,
+//     exited or a conversation switch) decides: a crash written after an
+//     older cached clean exit is a crash.
+//   - "exited" (the user quit) counts only when it is the current launch's
+//     (exitedRecordFromCurrentLaunch); otherwise it is no evidence either way.
+//   - a SessionEnd of /clear or /resume (HookConversationSwitch) ended the
+//     conversation, not the process: a pane gone after it is judged like one
+//     gone after "dead".
+func (i *Instance) terminatedPaneHookStatusLocked(pass *StatusUpdatePass) string {
+	hs := &HookStatus{Status: i.hookStatus, Event: i.hookEvent, UpdatedAt: i.hookLastUpdate}
+	if disk := i.endRecordOnDiskLocked(pass); disk != nil && !disk.UpdatedAt.Before(hs.UpdatedAt) {
+		hs = disk
+	}
+	switch {
+	case hs.Status == HookStatusExited:
+		if !HookCleanExitOfCurrentLaunch(i.ID, hs) {
+			return ""
+		}
+	case HookConversationSwitch(hs.Status, hs.Event):
+		return "dead"
+	}
+	return hs.Status
+}
+
+// endRecordOnDiskLocked is the instance's hook file when it holds a record
+// that ends a process or a conversation (dead, exited, or a conversation
+// switch), else nil (i.mu held). A Codex record from a foreign thread is not
+// this pane's.
+func (i *Instance) endRecordOnDiskLocked(pass *StatusUpdatePass) *HookStatus {
+	if i.ID == "" || !pass.HookStatusTool(i.Tool) {
+		return nil
+	}
+	hs := readHookStatusForPass(i.ID)
+	if hs == nil || (hs.Status != "dead" && hs.Status != HookStatusExited && !HookConversationSwitch(hs.Status, hs.Event)) {
+		return nil
+	}
+	if pass.IsCodexCompatible(i.Tool) && i.codexHookFromForeignThread(hs) {
+		return nil
+	}
+	return hs
+}
+
+// exitedRecordFromCurrentLaunch reports whether a clean-exit record belongs
+// to the instance's current launch, so a previous process's /exit cannot
+// turn a later crash into stopped (issue #3603). Claude runs SessionEnd in
+// the background: the handler of a quit process can start after the next
+// launch began, so no timestamp says which process quit. The record's
+// launch says it:
+//   - a hook generation on the record: the readers already refuse a record
+//     from another generation, so it is this launch's.
+//   - else its launch token (launch_token.go) must be the instance's current
+//     one.
+//   - no current token stored: the launch predates tokens. Without a spawn
+//     stamp either there is no other launch to be confused with; with one,
+//     ownership cannot be established, and ambiguous evidence is not a
+//     confirmed clean exit.
+//
+// Whatever it carries, a record from before the newest spawn began
+// (HookDeadFromEarlierSpawn) is never the current launch's: an older binary
+// restarts without rotating the token, so a previous launch's token can
+// still match.
+func exitedRecordFromCurrentLaunch(instanceID string, hs *HookStatus) bool {
+	if HookDeadFromEarlierSpawn(instanceID, HookStatusExited, hs.UpdatedAt) {
+		return false
+	}
+	if hs.HookGeneration != "" {
+		return true
+	}
+	if current, ok := currentLaunchToken(instanceID); ok {
+		return hs.LaunchToken == current
+	}
+	if hs.LaunchToken != "" {
+		return false
+	}
+	_, spawned := spawnBeganAt(instanceID)
+	return !spawned
+}
+
+// HookCleanExitOfCurrentLaunch reports whether hs is the user's clean exit
+// ("exited", issue #3603) of the instance's current launch
+// (exitedRecordFromCurrentLaunch).
+func HookCleanExitOfCurrentLaunch(instanceID string, hs *HookStatus) bool {
+	return hs != nil && hs.Status == HookStatusExited && instanceID != "" &&
+		exitedRecordFromCurrentLaunch(instanceID, hs)
+}
+
+// ExitVerdict is how an agent process that is no longer running ended, as
+// far as the evidence goes (TerminalExitVerdict).
+type ExitVerdict int
+
+const (
+	// ExitUnresolved: no exit code and no end record of this launch yet.
+	// Claude's SessionEnd runs in the background, so its record may still
+	// be on its way.
+	ExitUnresolved ExitVerdict = iota
+	// ExitClean: exit code 0, or the user quit this launch (issue #3603).
+	ExitClean
+	// ExitCrash: a nonzero exit code, or a dead / conversation-switch record
+	// of this launch's process.
+	ExitCrash
+)
+
+// TerminalExitVerdict is the one reading of an ended process's evidence that
+// every surface shares (TUI, daemon and CLI through the dead-pane classifier,
+// fleet recovery, web GET): a known exit code first, and it is final; then
+// the hook record, taken only when it is the current launch's. hs is the
+// record from the canonical reader (generation checks applied).
+func TerminalExitVerdict(instanceID string, hs *HookStatus, exitCode int, haveExitCode bool) ExitVerdict {
+	if !haveExitCode {
+		exitCode, haveExitCode = launchExitCode(instanceID)
+	}
+	if haveExitCode {
+		if exitCode == 0 {
+			return ExitClean
+		}
+		return ExitCrash
+	}
+	if hs == nil {
+		return ExitUnresolved
+	}
+	switch {
+	case hs.Status == HookStatusExited:
+		if HookCleanExitOfCurrentLaunch(instanceID, hs) {
+			return ExitClean
+		}
+	case hs.Status == "dead" || HookConversationSwitch(hs.Status, hs.Event):
+		if !HookDeadNotOwnProcess(instanceID, "dead", hs.UpdatedAt) {
+			return ExitCrash
+		}
+	}
+	return ExitUnresolved
+}
+
+// ExitVerdict is TerminalExitVerdict for a session whose tmux session is
+// gone (no exit code left to read), from its hook file on disk.
+func (i *Instance) ExitVerdict() ExitVerdict {
+	if i == nil || i.ID == "" {
+		return ExitUnresolved
+	}
+	return TerminalExitVerdict(i.ID, readHookStatusFile(i.ID), 0, false)
+}
+
+// lateCleanExitOnDiskLocked reports whether a dead pane judged error may be
+// judged again because the hook file now holds the current launch's clean
+// exit (i.mu held). Claude's SessionEnd hook runs in the background, so its
+// record can land after the pane is gone and the verdict is out. A verdict
+// from a known exit code is final.
+func (i *Instance) lateCleanExitOnDiskLocked(pass *StatusUpdatePass) bool {
+	if i.Status != StatusError || i.terminatedPaneHadExitCode {
+		return false
+	}
+	return HookCleanExitOfCurrentLaunch(i.ID, i.endRecordOnDiskLocked(pass))
+}
+
+// ReopenErrorForLateCleanExit lets a clean-exit record that arrives after its
+// dead pane was judged error reopen that verdict (issue #3603): the next
+// status pass judges the pane again instead of keeping error for the
+// confirmed-ghost interval. Used by readers that see the record outside
+// UpdateHookStatus (the transition daemon skips that for a row that is not
+// live). No-op unless the hook file holds the current launch's clean exit.
+func (i *Instance) ReopenErrorForLateCleanExit() {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.lateCleanExitOnDiskLocked(nil) {
+		i.lastErrorCheck = time.Time{}
+	}
+}
+
 // classifyTerminatedPane is the pure decision behind terminatedPaneStatus,
 // split out so the clean-exit-vs-crash rule can be exercised without a live
 // tmux server. See terminatedPaneStatus for the full rationale.
@@ -439,6 +650,8 @@ func (i *Instance) exitCodeLocked() *int {
 //   - hookStatus "running"/"starting"/"dead": a turn was still in flight (or
 //     the hook itself reported a dead session) when the pane vanished — a
 //     real crash. → StatusError.
+//   - hookStatus "exited": the tool reported that the user quit it (Claude's
+//     SessionEnd for /exit or logout, issue #3603). → StatusStopped.
 //   - hookStatus "" (no hook record ever seen for this session): there is no
 //     evidence either way. The historical default is preserved (StatusError)
 //     for backward compatibility, but SubstateUnknownExit says this verdict
@@ -464,7 +677,7 @@ func classifyTerminatedPaneFor(pass *StatusUpdatePass, exitCode int, haveExitCod
 	// it is the turn-end-edge evidence the doc comment above describes.
 	if pass.HookStatusTool(tool) {
 		switch hookStatus {
-		case "waiting", "idle":
+		case "waiting", "idle", HookStatusExited:
 			return StatusStopped, SubstateNone
 		case "":
 			return StatusError, SubstateUnknownExit

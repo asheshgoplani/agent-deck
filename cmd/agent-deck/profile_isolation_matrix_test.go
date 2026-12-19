@@ -155,7 +155,7 @@ func TestProfileIsolation_StateWritingCommandsUseTheSelectedProfile(t *testing.T
 				t.Fatal(err)
 			}
 			env := append(append([]string{}, xdg...),
-				"AGENTDECK_PROFILE="+tt.env, // overrides the helper's ch_support_test
+				"AGENTDECK_PROFILE="+tt.env, // overrides the helper's default
 				"AGENTDECK_EVENTS_BUS=off",
 				"FAKE_PROVIDER_STATE="+providerState,
 				"FAKE_PROVIDER_MODE=ok",

@@ -75,7 +75,7 @@ func (i *Instance) ClaudeLaunchName() string {
 	}
 	// Match the resume builder's generated-fork distinction. Arbitrary per-row
 	// commands bypass the normal launch builder and have no naming contract.
-	if i.Command != "" && i.Command != "claude" && !commandHasToken(i.Command, "--fork-session") && !commandHasToken(i.Command, "--session-id") {
+	if i.Command != "" && i.Command != "claude" && !commandHasToken(i.Command, "--fork-session") && !commandHasToken(i.Command, "--session-id") && i.claudeLaunchWrapper(i.Command) == "" {
 		return ""
 	}
 	return claudeTitleName(i.GetTitleThreadSafe())

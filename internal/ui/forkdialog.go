@@ -670,7 +670,7 @@ func (d *ForkDialog) View() string {
 			if strings.HasPrefix(p, home) {
 				p = "~" + p[len(home):]
 			}
-			return filepath.Base(p)
+			return termtext.CleanField(filepath.Base(p))
 		}
 
 		selectedStyle := lipgloss.NewStyle().Foreground(ColorAccent).Bold(true)

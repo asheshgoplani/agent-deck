@@ -161,3 +161,13 @@ func TestCleanUTF8With0x9CInControlString(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanKeepSGRPlainLineDoesNotAllocate(t *testing.T) {
+	s := "plain notes line with /paths and 123"
+	if n := testing.AllocsPerRun(100, func() { _ = CleanKeepSGR(s) }); n != 0 {
+		t.Fatalf("allocs = %v, want 0", n)
+	}
+	if CleanKeepSGR(s) != s {
+		t.Fatal("plain line changed")
+	}
+}

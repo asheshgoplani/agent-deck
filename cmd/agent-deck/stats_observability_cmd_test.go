@@ -16,6 +16,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/obs/retention"
 	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 	"github.com/asheshgoplani/agent-deck/internal/trace"
 )
@@ -68,7 +69,7 @@ func TestStatsSecurityCLIProbesAndStores(t *testing.T) {
 	info, err := os.Stat(path)
 	require.NoError(t, err, "stats security did not create trace.db")
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-	raw, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	raw, err := sql.Open("sqlite", sqliteuri.File(path)+"?mode=ro")
 	require.NoError(t, err)
 	var version int
 	require.NoError(t, raw.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&version))

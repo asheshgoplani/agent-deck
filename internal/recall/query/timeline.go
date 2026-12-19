@@ -140,7 +140,7 @@ func (s *Searcher) Timeline(ctx context.Context, ref string) (Timeline, error) {
 func parseStableTimelineSource(ctx context.Context, src timelineSource, nativeID string) ([]Turn, error) {
 	path := src.Path
 	if src.Harness == "hermes" {
-		path, _, _ = strings.Cut(path, "#")
+		path, _ = recall.SplitHermesSource(path, nativeID)
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		before, err := os.Stat(path)

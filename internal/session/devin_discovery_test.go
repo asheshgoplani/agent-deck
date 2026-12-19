@@ -8,6 +8,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 )
 
 // Devin session discovery tests. Fixtures mirror the real store shape — a
@@ -22,7 +24,7 @@ func withDevinFixtureDB(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "sessions.db")
-	db, err := sql.Open("sqlite", "file:"+dbPath)
+	db, err := sql.Open("sqlite", sqliteuri.File(dbPath))
 	if err != nil {
 		t.Fatalf("open fixture db: %v", err)
 	}
@@ -48,7 +50,7 @@ func withDevinFixtureDB(t *testing.T) string {
 // unix seconds, matching the live store.
 func writeDevinFixtureSession(t *testing.T, dbPath, id, workDir string, createdAt, activityAt time.Time, title string) {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+dbPath)
+	db, err := sql.Open("sqlite", sqliteuri.File(dbPath))
 	if err != nil {
 		t.Fatalf("open fixture db: %v", err)
 	}
@@ -89,7 +91,7 @@ func TestListDevinSessions_NullTitle(t *testing.T) {
 	if err := os.MkdirAll(ws, 0o755); err != nil {
 		t.Fatalf("mkdir ws: %v", err)
 	}
-	db, err := sql.Open("sqlite", "file:"+dbPath)
+	db, err := sql.Open("sqlite", sqliteuri.File(dbPath))
 	if err != nil {
 		t.Fatalf("open fixture db: %v", err)
 	}

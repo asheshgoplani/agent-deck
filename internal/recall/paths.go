@@ -2,6 +2,7 @@ package recall
 
 import (
 	"path/filepath"
+	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 )
@@ -41,4 +42,16 @@ func sidecarPath(name string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, name), nil
+}
+
+// SplitHermesSource separates the native id from a state.db#id source.
+// Both components can contain '#'. Only guess when the id is unknown.
+func SplitHermesSource(source, nativeID string) (path, id string) {
+	if nativeID != "" {
+		return strings.TrimSuffix(source, "#"+nativeID), nativeID
+	}
+	if i := strings.LastIndexByte(source, '#'); i >= 0 {
+		return source[:i], source[i+1:]
+	}
+	return source, ""
 }

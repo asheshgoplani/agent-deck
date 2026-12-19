@@ -25,7 +25,7 @@ func TestAccountReviewRegistrationRejectsBeforePersistence(t *testing.T) {
 				require.NotZero(t, code, "%s %s", stdout, stderr)
 				require.Contains(t, stdout+stderr, "account")
 				require.NoFileExists(t, filepath.Join(home, ".mcp.json"), "invalid account must not materialize its loadout")
-				db, err := statedb.Open(filepath.Join(home, ".local", "share", "agent-deck", "profiles", "ch_support_test", "state.db"))
+				db, err := statedb.Open(filepath.Join(home, ".local", "share", "agent-deck", "profiles", cliTestProfile, "state.db"))
 				require.NoError(t, err)
 				defer db.Close()
 				require.NoError(t, db.Migrate())

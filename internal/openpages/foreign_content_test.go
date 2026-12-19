@@ -231,6 +231,12 @@ func FuzzInlineHTML(f *testing.F) {
 		`<table><svg><desc><![CDATA[x]]><link rel=icon href=a.png></desc></svg></table>`,
 		`<iframe srcdoc="<svg><title/><p><link rel=preconnect href=//x>"></iframe>`,
 		`<link rel=stylesheet href=a.css><style>@IMPORT u\72l(b.css); p{background:image-set("c.png" 1x)}</style>`,
+		// Go/Chromium tree differences (parserdiff_test.go)
+		`<svg><desc><template></template></desc></svg><style/><a title="</style><link rel=preconnect href=//x>">`,
+		`<svg><desc><template></template><svg><style><a title="</style><!--"><p><link rel=preconnect href=//x>--></desc><![CDATA[`,
+		"\x00<style/><a title=\"</style><link rel=preconnect href=//x t='\">'><frameset>",
+		`<iframe sandbox srcdoc="&lt;noscript&gt;&lt;svg&gt;&lt;desc&gt;&lt;![CDATA[x&gt;&lt;style/&gt;&lt;a title='&lt;/noscript&gt;'&gt;&lt;a title='&lt;/style&gt;&lt;link rel=preconnect href=//x&gt;'&gt;"></iframe>`,
+		`<svg><style><desc><![CDATA[x><xmp><a title='</style>'><a title='</xmp><link rel=preconnect href=//x>'>`,
 	} {
 		f.Add([]byte(s))
 	}

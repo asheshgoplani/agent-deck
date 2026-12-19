@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/asheshgoplani/agent-deck/internal/recall/reader"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
@@ -419,4 +420,14 @@ func TestDiscoverBinaryIsReadOnly(t *testing.T) {
 	sort.Strings(ids)
 	require.Equal(t, []string{"claude:" + claudeID1, "codex:" + codexID1}, ids)
 	require.Empty(t, discoverSnapshotDiff(before, discoverSnapshot(t, home)), "discover must not create or modify anything under HOME")
+}
+
+func TestDiscoverFilePathHermes(t *testing.T) {
+	const db = "/home/team#one/state.db"
+	ref := reader.SourceRef{Harness: reader.HarnessHermes, NativeID: "odd#id", Path: db + "#odd#id"}
+	require.Equal(t, db, discoverFilePath(ref))
+	ref.NativeID, ref.Path = "", db+"#plain"
+	require.Equal(t, db, discoverFilePath(ref))
+	ref.Aux = "/home/other/state.db"
+	require.Equal(t, ref.Aux, discoverFilePath(ref))
 }

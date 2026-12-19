@@ -22,6 +22,8 @@ func TestOrders_OrderTurnCannotChangeOrdersAndPromptIsDenied(t *testing.T) {
 	home := t.TempDir()
 	runConductorSetupCLI(t, home, "ops")
 	env := []string{"AGENTDECK_INSTANCE_ID=0a1b2c3d-1700000000", "AGENTDECK_TITLE=conductor-ops"}
+	// The hooks below are the conductor's own Claude (issue #3617 rule).
+	env = append(env, launchedClaudeHookEnv(t, home, "0a1b2c3d-1700000000")...)
 	run := func(stdin string, args ...string) (string, string, int) {
 		t.Helper()
 		return runAgentDeckEnv(t, home, stdin, env, args...)
@@ -195,6 +197,8 @@ func TestHookHandler_HeartbeatTurnPermissionPromptIsDenied(t *testing.T) {
 	home := t.TempDir()
 	runConductorSetupCLI(t, home, "ops")
 	env := []string{"AGENTDECK_INSTANCE_ID=0a1b2c3d-1700000001", "AGENTDECK_TITLE=conductor-ops"}
+	// The hooks below are the conductor's own Claude (issue #3617 rule).
+	env = append(env, launchedClaudeHookEnv(t, home, "0a1b2c3d-1700000001")...)
 	hook := func(payload string) string {
 		t.Helper()
 		out, errOut, code := runAgentDeckEnv(t, home, payload, env, "hook-handler")
@@ -226,6 +230,8 @@ func TestHookHandler_NestedPiSessionStartKeepsTheTurnUnattended(t *testing.T) {
 	home := t.TempDir()
 	runConductorSetupCLI(t, home, "ops")
 	env := []string{"AGENTDECK_INSTANCE_ID=0a1b2c3d-1700000002", "AGENTDECK_TITLE=conductor-ops"}
+	// The hooks below are the conductor's own Claude (issue #3617 rule).
+	env = append(env, launchedClaudeHookEnv(t, home, "0a1b2c3d-1700000002")...)
 	hook := func(payload string) string {
 		t.Helper()
 		out, errOut, code := runAgentDeckEnv(t, home, payload, env, "hook-handler")
@@ -240,10 +246,14 @@ func TestHookHandler_NestedPiSessionStartKeepsTheTurnUnattended(t *testing.T) {
 	if !strings.Contains(out, `"behavior":"deny"`) {
 		t.Fatalf("a nested pi's session_start cleared the heartbeat turn's origin; the permission prompt was not denied: %q", out)
 	}
-	// A Claude SessionStart still starts with no unattended turn.
+	// A Claude SessionStart of the SAME session is that session's async
+	// start, run late (issue #3617 review, codex 4): it must not clear the
+	// origin of the turn it raced, so the turn stays unattended. A new
+	// session's SessionStart from the instance's own Claude still clears an
+	// older origin (TestIssue3617_NewSessionStartClearsStaleOrigin).
 	hook(`{"hook_event_name":"SessionStart","session_id":"s3","source":"startup"}`)
-	if out := hook(`{"hook_event_name":"PermissionRequest","session_id":"s3","tool_name":"Bash","tool_input":{"command":"ls"}}`); strings.Contains(out, `"deny"`) {
-		t.Fatalf("after a Claude SessionStart the prompt must not be denied: %q", out)
+	if out := hook(`{"hook_event_name":"PermissionRequest","session_id":"s3","tool_name":"Bash","tool_input":{"command":"ls"}}`); !strings.Contains(out, `"deny"`) {
+		t.Fatalf("a late SessionStart of the same session cleared the heartbeat turn's origin: %q", out)
 	}
 }
 
@@ -254,6 +264,8 @@ func TestOrders_PastedOrderWakeIsStillAnOrderTurn(t *testing.T) {
 	home := t.TempDir()
 	runConductorSetupCLI(t, home, "ops")
 	env := []string{"AGENTDECK_INSTANCE_ID=0a1b2c3d-1700000001", "AGENTDECK_TITLE=conductor-ops"}
+	// The hooks below are the conductor's own Claude (issue #3617 rule).
+	env = append(env, launchedClaudeHookEnv(t, home, "0a1b2c3d-1700000001")...)
 	run := func(stdin string, args ...string) (string, string, int) {
 		t.Helper()
 		return runAgentDeckEnv(t, home, stdin, env, args...)
