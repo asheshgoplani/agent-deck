@@ -1276,6 +1276,31 @@ Use `""` or `root` to move to default group. `session move` moves a session to a
 
 ## Profile Commands
 
+Select a profile with `-p <name>` before the command or set `AGENTDECK_PROFILE`.
+The flag takes precedence. The rule is applied where the profile's session
+store is opened. If the name is unknown, a command that opens the store (such
+as `list`, `status`, `session send`, `inbox` or `group list`) exits nonzero,
+lists the existing profiles on stderr (also those found only under the other
+data root) and creates nothing. Reads of other per-profile data refuse an
+unknown profile the same way: `trace`, `trace stats`, `trace ingest`,
+`events stats`, `events follow`, `list --cached --json`, `inbox export`,
+`session start`/`stop`, `ask list` and `stats`. `todo` is host-wide, and
+`secret` keeps its own per-profile store that `secret set` may start
+before the session store exists, so both are unaffected. A profile name is one
+literal directory name: `%`, `#` and `?` in it are ordinary characters.
+Commands that never open the store, such as
+`doctor`, `remote list` or `system stats`, are unaffected. The TUI, `web`,
+`add`, `launch`, `try`, `conductor setup`, `group create`, `watcher create`
+and `openclaw sync` create a missing profile on first use and, like
+`profile create`, report it once on stderr. Hook callbacks (`hook-handler`,
+`codex-notify`, `trace hook`, the statusline and usage feeds) skip an unknown
+profile quietly and never create it. Conductor `status` and `list` report a
+conductor whose profile is gone as `profile missing`. On a remote host,
+`[remotes.*] profile` must name a profile that exists there; create it with
+`agent-deck profile create <name>` on that host. The default profile still
+works on a fresh install. A missing profile inferred from `CLAUDE_CONFIG_DIR`
+still warns and falls back to the default.
+
 ```bash
 agent-deck profile list
 agent-deck profile create <name>

@@ -201,6 +201,10 @@ func execAgentDeckEnv(bin, home, stdin string, extraEnv []string, args ...string
 // makes waits this long by design; a call that does is hung.
 const agentDeckExecTimeout = 3 * time.Minute
 
+// A fresh HOME can read the built-in profile without bootstrapping a
+// database. Fixtures that inspect the subprocess store share this name.
+const cliTestProfile = "default"
+
 // agentDeckTestEnv is the environment runAgentDeckEnv gives the binary: the
 // parent's environment with HOME, XDG and agent-deck variables pointed at
 // home, then extraEnv.
@@ -256,7 +260,7 @@ func agentDeckTestEnv(home string, extraEnv []string) []string {
 	}
 	env = append(env,
 		"HOME="+home,
-		"AGENTDECK_PROFILE=ch_support_test",
+		"AGENTDECK_PROFILE="+cliTestProfile,
 		"TERM=dumb",
 		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
 		"XDG_DATA_HOME="+filepath.Join(home, ".local", "share"),
@@ -265,7 +269,7 @@ func agentDeckTestEnv(home string, extraEnv []string) []string {
 }
 
 // readSessionsJSON reads the persisted sessions for the test profile.
-// The CLI writes to ~/.agent-deck/profiles/ch_support_test/state.db AND
+// The CLI writes to ~/.agent-deck/profiles/default/state.db AND
 // (when present) sessions.json; we look at sessions.json which is the
 // human-readable mirror. Falls back to scanning state.db via `agent-deck list`
 // if needed.

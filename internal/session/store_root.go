@@ -507,20 +507,9 @@ func guardNewProfileStore(profile, profileDir string) error {
 	if _, err := os.Stat(filepath.Join(profileDir, storeRootLegacySessionsJSON)); err == nil {
 		return nil // pre-SQLite profile about to auto-migrate in place
 	}
-	active := filepath.Dir(filepath.Dir(profileDir))
-	other, err := otherStoreRoot(active)
+	other, err := storeElsewhere(profile, profileDir)
 	if err != nil {
 		return err
-	}
-	otherDir := filepath.Join(other, ProfilesDirName, filepath.Base(profileDir))
-	if _, ok := countProfileSessions(otherDir); ok {
-		storeRootSelectLog.Error("store_create_refused",
-			slog.String("profile", profile),
-			slog.String("path", dbPath),
-			slog.String("existing", filepath.Join(otherDir, storeRootStateDBName)),
-		)
-		return fmt.Errorf("%w: profile %q already has a store at %s; refusing to create %s (move that profile directory under %s, or run 'agent-deck migrate-paths --force' to consolidate under the XDG root)",
-			ErrStoreExistsElsewhere, profile, otherDir, dbPath, filepath.Dir(profileDir))
 	}
 	storeRootSelectLog.Info("store_created",
 		slog.String("profile", profile),
@@ -529,6 +518,28 @@ func guardNewProfileStore(profile, profileDir string) error {
 		slog.String("argv0", filepath.Base(os.Args[0])),
 	)
 	return nil
+}
+
+// storeElsewhere returns an ErrStoreExistsElsewhere error when the profile
+// of profileDir has a store under the other data root, and that root.
+func storeElsewhere(profile, profileDir string) (string, error) {
+	dbPath := filepath.Join(profileDir, storeRootStateDBName)
+	active := filepath.Dir(filepath.Dir(profileDir))
+	other, err := otherStoreRoot(active)
+	if err != nil {
+		return "", err
+	}
+	otherDir := filepath.Join(other, ProfilesDirName, filepath.Base(profileDir))
+	if _, ok := countProfileSessions(otherDir); ok {
+		storeRootSelectLog.Error("store_create_refused",
+			slog.String("profile", profile),
+			slog.String("path", dbPath),
+			slog.String("existing", filepath.Join(otherDir, storeRootStateDBName)),
+		)
+		return other, fmt.Errorf("%w: profile %q already has a store at %s; refusing to create %s (move that profile directory under %s, or run 'agent-deck migrate-paths --force' to consolidate under the XDG root)",
+			ErrStoreExistsElsewhere, profile, otherDir, dbPath, filepath.Dir(profileDir))
+	}
+	return other, nil
 }
 
 func pathExists(path string) (bool, error) {
