@@ -154,3 +154,30 @@ func TestRawTextCannotHideALoadingTag(t *testing.T) {
 		t.Fatalf("the hash is of the escaped script: %q", ss)
 	}
 }
+
+func TestInlinedStylesheetCannotBreakOutOfStyleTag(t *testing.T) {
+	f := newFixture(t)
+	css := `/* </STYLE><link rel="preconnect" href="https://leak.example/css"><script>alert(1)</script> */` +
+		"\np::before{content:\"</style><link rel=prefetch href=https://leak.example/str>\"}\n"
+	if err := os.WriteFile(filepath.Join(f.proj, "breakout.css"), []byte(css), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	page := `<html><head><link rel="stylesheet" href="breakout.css"></head><body><p>ok</p></body></html>`
+	if err := os.WriteFile(filepath.Join(f.proj, "p.html"), []byte(page), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Render([]string{f.proj}, Page{Path: filepath.Join(f.proj, "p.html"), Kind: KindHTML})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(r.HTML)
+	if ss := scriptSrc(t, doc); ss != "script-src 'none'" {
+		t.Fatalf("injected script from stylesheet was hashed into CSP: %q", ss)
+	}
+	if got := len(regexp.MustCompile(`(?i)</style`).FindAllStringIndex(doc, -1)); got != 1 {
+		t.Fatalf("expected exactly one </style closing tag, got %d:\n%s", got, doc)
+	}
+	if regexp.MustCompile(`(?i)<(link|iframe)[^>]*leak\.example`).MatchString(doc) {
+		t.Fatalf("loading tag escaped from inlined stylesheet:\n%s", doc)
+	}
+}

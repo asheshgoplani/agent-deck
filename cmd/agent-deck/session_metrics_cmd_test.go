@@ -18,8 +18,8 @@ import (
 // isolated HOME: one session with two turns, two sends, one restart.
 func seedMetricsJournal(t *testing.T, home string) []health.Event {
 	t.Helper()
-	// runAgentDeck points XDG_DATA_HOME under home and selects profile ch_support_test.
-	dir := filepath.Join(home, ".local", "share", "agent-deck", "profiles", "ch_support_test", "logs", "health")
+	// runAgentDeck points XDG_DATA_HOME under home and selects profile default.
+	dir := filepath.Join(home, ".local", "share", "agent-deck", "profiles", cliTestProfile, "logs", "health")
 	j := health.NewJournal(dir)
 	base := time.Now().UTC().Add(-30 * time.Minute)
 	events := []health.Event{
@@ -224,7 +224,7 @@ func TestSessionMetricsReportsDaemonObservedTurn(t *testing.T) {
 	for _, key := range []string{"XDG_CACHE_HOME", "XDG_STATE_HOME", "AGENT_DECK_HOME", "CLAUDE_CONFIG_DIR"} {
 		t.Setenv(key, "")
 	}
-	const profile = "ch_support_test" // the profile runAgentDeck selects
+	const profile = cliTestProfile // the profile runAgentDeck selects
 	t.Setenv("AGENTDECK_PROFILE", profile)
 	session.ClearUserConfigCache()
 	t.Cleanup(session.ClearUserConfigCache)
@@ -274,7 +274,7 @@ func TestSessionMetricsReportsDaemonObservedTurn(t *testing.T) {
 // end the turn early or add a second one (issue #2525).
 func TestSessionMetricsCLISubstateEventsDoNotSplitTurns(t *testing.T) {
 	home := t.TempDir()
-	dir := filepath.Join(home, ".local", "share", "agent-deck", "profiles", "ch_support_test", "logs", "health")
+	dir := filepath.Join(home, ".local", "share", "agent-deck", "profiles", cliTestProfile, "logs", "health")
 	j := health.NewJournal(dir)
 	base := time.Now().UTC().Add(-30 * time.Minute)
 	for _, e := range []health.Event{

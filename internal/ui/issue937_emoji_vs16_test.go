@@ -11,10 +11,15 @@ import (
 // emoji+VS16 (e.g. 🏷️ 🛠️ ⚙️ 🗂️) cause per-frame row-offset drift in the
 // agent-deck Bubble Tea TUI.
 //
-// Root cause: go-runewidth and terminal emulators disagree on the cell
-// width of <codepoint>+U+FE0F (Variation Selector 16) sequences.
-// runewidth reports width 1; terminals (Ghostty, Terminal.app, Warp,
-// Termius) render 2 cells. This is a stable, cross-terminal desync.
+// Root cause: go-runewidth (up to v0.0.31) and terminal emulators
+// disagreed on the cell width of <codepoint>+U+FE0F (Variation Selector
+// 16) sequences. runewidth reported width 1; terminals (Ghostty,
+// Terminal.app, Warp, Termius) render 2 cells.
+//
+// go-runewidth v0.0.32 fixed this upstream (mattn/go-runewidth#123,
+// "Count an emoji presentation sequence as 2 cells"): graphemeWidth now
+// returns 2 for a cluster whose first rune has an emoji form in
+// emoji-variation-sequences.txt and whose second rune is U+FE0F.
 //
 // Fix: replace the remaining `runewidth.StringWidth` / `runewidth.Truncate`
 // callsites in internal/ui/home.go with `ansi.StringWidth` /
@@ -26,8 +31,8 @@ import (
 // content).
 
 // vs16Cases pairs each VS16-suffixed emoji string with the cell count
-// that real terminals render it at. runewidth disagrees with every
-// non-control entry; ansi.StringWidth agrees with all.
+// that real terminals render it at. ansi.StringWidth agrees with all;
+// since go-runewidth v0.0.32 so does runewidth.StringWidth.
 var vs16Cases = []struct {
 	name   string
 	in     string
@@ -43,20 +48,26 @@ var vs16Cases = []struct {
 	{"plain_ascii", "hello", 5, "control: ASCII baseline"},
 }
 
-// Test_Issue937_RunewidthDesync_Documented captures the empirical desync
-// in go-runewidth that motivates the swap. Informational — it asserts
-// the *bug* in the upstream library; if a future runewidth release fixes
-// VS16, this test fails and the shim becomes redundant.
-func Test_Issue937_RunewidthDesync_Documented(t *testing.T) {
+// Test_Issue937_RunewidthAgrees_VS16 replaces the former
+// Test_Issue937_RunewidthDesync_Documented canary, which asserted the
+// upstream bug (runewidth < terminal width for <codepoint>+VS16) and was
+// written to fail once runewidth fixed it. It fired on the go-runewidth
+// v0.0.31 -> v0.0.33 bump: v0.0.32 (mattn/go-runewidth#123) counts an
+// emoji presentation sequence as 2 cells, matching real terminals and
+// cellWidth/ansi.StringWidth.
+//
+// internal/ui production code stays on cellWidth/ansi.StringWidth (the
+// #948 shim); this test only pins that runewidth, still used for width
+// math in other packages (e.g. cmd/agent-deck truncateWidth), agrees with
+// the terminal contract, so a regression back to width-1 VS16 surfaces.
+func Test_Issue937_RunewidthAgrees_VS16(t *testing.T) {
 	for _, tc := range vs16Cases {
-		if tc.name == "emoji_default_robot" || tc.name == "plain_ascii" {
-			continue
-		}
-		if got := runewidth.StringWidth(tc.in); got >= tc.want {
+		if got := runewidth.StringWidth(tc.in); got != tc.want {
 			t.Errorf(
-				"runewidth.StringWidth(%q) = %d, expected < %d — upstream "+
-					"may have fixed VS16; revisit the ansi.StringWidth shim",
-				tc.in, got, tc.want,
+				"runewidth.StringWidth(%q) = %d, want %d (%s) — "+
+					"go-runewidth may have regressed VS16 emoji "+
+					"presentation width (fixed in v0.0.32)",
+				tc.in, got, tc.want, tc.report,
 			)
 		}
 	}
@@ -92,7 +103,7 @@ func Test_Issue937_AnsiStringWidth_HandlesVS16(t *testing.T) {
 // offending title. Post-fix (ansi.StringWidth + ansi.Truncate), the same
 // input is correctly measured at 21 and truncated to fit.
 func Test_Issue937_TruncatePath_FitsVS16Title(t *testing.T) {
-	in := "🏷️ /Users/foo/project" // ansi width = 21, runewidth = 20
+	in := "🏷️ /Users/foo/project" // ansi width = 21 (runewidth <= v0.0.31 said 20)
 	const maxLen = 20
 	out := truncatePath(in, maxLen)
 	if got := ansi.StringWidth(out); got > maxLen {

@@ -18,6 +18,7 @@ type SessionPickerDialog struct {
 	sessions      []*session.Instance // Filtered target sessions (excludes source)
 	cursor        int
 	sourceSession *session.Instance
+	labels        overlayLabels // titles, tools and statuses, never read from an Instance in View
 }
 
 // sessionPickerBaseWidth is the picker's width when its rows are short on a
@@ -34,20 +35,27 @@ func NewSessionPickerDialog() *SessionPickerDialog {
 	return &SessionPickerDialog{}
 }
 
-// Show opens the picker with the source session and all available instances.
-// Filters out the source session and sessions in error status.
-func (d *SessionPickerDialog) Show(source *session.Instance, allInstances []*session.Instance) {
+// Show opens the picker with the source session and its targets (from the
+// `x` key, Home.getOtherActiveSessions). It drops the source, and any target
+// whose current status is error or stopped. That status is read only if the
+// target's lock is free right now, so Show never waits (#1753); a busy
+// target stays, and sendOutputToSession checks it again before sending. The
+// labels (render snapshot or held copy) give display text only: a status in
+// them can be older than the session's, so it never decides a target. The
+// source's label is held with the targets', so View names a source the
+// snapshot has not seen yet, again without waiting on its lock.
+func (d *SessionPickerDialog) Show(source *session.Instance, targets []*session.Instance) {
 	d.visible = true
 	d.sourceSession = source
 	d.cursor = 0
+	d.labels.hold(append([]*session.Instance{source}, targets...))
 
-	// Filter: exclude source session and error-status sessions
 	d.sessions = nil
-	for _, inst := range allInstances {
-		if inst.ID == source.ID {
+	for _, inst := range targets {
+		if inst == nil || inst.ID == source.ID {
 			continue
 		}
-		if inst.Status == session.StatusError || inst.Status == session.StatusStopped {
+		if st, ok := inst.TryStatusThreadSafe(); ok && sendTargetInactive(st) {
 			continue
 		}
 		d.sessions = append(d.sessions, inst)
@@ -142,7 +150,7 @@ func (d *SessionPickerDialog) View() string {
 
 	sourceName := "unknown"
 	if d.sourceSession != nil {
-		sourceName = d.sourceSession.Title
+		sourceName = d.labels.label(d.sourceSession).title
 	}
 	lines = append(lines, sourceStyle.Render(fmt.Sprintf("Source: \"%s\"", sourceName)))
 	lines = append(lines, "")
@@ -151,13 +159,14 @@ func (d *SessionPickerDialog) View() string {
 		lines = append(lines, normalStyle.Render("No sessions available"))
 	} else {
 		for i, inst := range d.sessions {
-			indicator := statusIndicator(inst.Status)
+			lbl := d.labels.label(inst)
+			indicator := statusIndicator(lbl.status)
 			tool := ""
-			if inst.Tool != "" {
-				tool = fmt.Sprintf(" (%s)", inst.Tool)
+			if lbl.tool != "" {
+				tool = fmt.Sprintf(" (%s)", lbl.tool)
 			}
 
-			label := fmt.Sprintf("%s %s%s", indicator, inst.Title, tool)
+			label := fmt.Sprintf("%s %s%s", indicator, lbl.title, tool)
 			if i == d.cursor {
 				lines = append(lines, "> "+selectedStyle.Render(label))
 			} else {

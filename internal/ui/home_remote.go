@@ -229,6 +229,7 @@ func (h *Home) insertRemoteSession(info session.RemoteSessionInfo) {
 		sessions = append(sessions, info)
 	}
 	h.remoteSessions[info.RemoteName] = sessions
+	h.noteRemoteOriginsSeenLocked(info.RemoteName, []session.RemoteSessionInfo{info})
 	h.remoteSessionsMu.Unlock()
 	h.cachedStatusCounts.valid.Store(false)
 	h.rebuildFlatItemsKeepingSelection()
@@ -353,6 +354,13 @@ func (h *Home) applyRemoteFetch(msg remoteSessionsFetchedMsg) (tea.Model, tea.Cm
 	}
 	h.remoteSessionsMu.Lock()
 	prevSessions := h.remoteSessions
+	for name, rows := range msg.sessions {
+		// The rows the remote sent, before held archived rows are merged
+		// back in: each outdates earlier absence evidence for its id.
+		if !msg.failed[name] {
+			h.noteRemoteOriginsSeenLocked(name, rows)
+		}
+	}
 	for name := range msg.activeOnly {
 		// Only the active scope was asked for: the archived rows held for
 		// this remote stay as last seen (DESIGN decision 1).
@@ -363,6 +371,7 @@ func (h *Home) applyRemoteFetch(msg remoteSessionsFetchedMsg) (tea.Model, tea.Cm
 	// #1170: merge rather than wholesale-replace so a remote that errored
 	// this round keeps its last-good sessions instead of flickering out.
 	h.remoteSessions = mergeRemoteSessions(h.remoteSessions, msg.sessions, msg.failed)
+	originLookups := h.markRemoteListCompleteLocked(msg)
 	h.storeRemoteSyncCountsLocked(msg.syncCounts)
 	for name := range msg.sessions {
 		if !msg.failed[name] {
@@ -424,6 +433,9 @@ func (h *Home) applyRemoteFetch(msg remoteSessionsFetchedMsg) (tea.Model, tea.Cm
 	focusCmd := h.retryPendingRemoteFocus(time.Now())
 	if pushAgain != nil {
 		focusCmd = tea.Batch(focusCmd, pushAgain)
+	}
+	if originLookups != nil {
+		focusCmd = tea.Batch(focusCmd, originLookups)
 	}
 	if !roundDone {
 		return h, focusCmd
@@ -794,12 +806,12 @@ func (h *Home) fetchRemoteSessions() tea.Msg {
 		return remoteSessionsFetchedMsg{gen: gen, configErr: err}
 	}
 	// The config is the truth about which remotes exist: close the channel
-	// of any remote that was removed or re-pointed at another host, so it
+	// of any remote that was paused, removed or re-pointed, so it
 	// stops pushing rows into the tree, and remember the names so a push
 	// can be checked against them (#8).
 	var remotes map[string]session.RemoteConfig
 	if config != nil {
-		remotes = config.Remotes
+		remotes = session.ActiveRemotes(config.Remotes)
 	}
 	session.ReconcileRemoteChannels(remotes)
 	configured := make(map[string]struct{}, len(remotes))
@@ -821,7 +833,7 @@ func (h *Home) fetchRemoteSessions() tea.Msg {
 	// make every remote session vanish until the TUI restarts.
 	session.CleanStaleSSHSockets()
 
-	return remoteFetchRoundMsg{gen: gen, fetches: h.remoteFetchCmds(gen, config.Remotes)}
+	return remoteFetchRoundMsg{gen: gen, fetches: h.remoteFetchCmds(gen, remotes)}
 }
 
 // remoteFetchCmds builds one Cmd per configured remote for fetch round gen.
@@ -1151,7 +1163,7 @@ func (h *Home) measureRemoteLatencies() tea.Msg {
 	// (resumeRemotesBackOnline).
 	peers := h.loadTailscalePeers(ctx)
 	for name, rc := range config.Remotes {
-		if h.remoteAuthBlocked(name, rc) {
+		if rc.Paused || h.remoteAuthBlocked(name, rc) {
 			continue
 		}
 		// Only a host whose own poll already failed to dial is skipped, so
@@ -1570,4 +1582,51 @@ func (h *Home) fetchRemoteCreationCatalog(remoteName string) tea.Cmd {
 		catalog, err := runner.FetchCreationCatalog(ctx)
 		return remoteCreationCatalogFetchedMsg{remoteName: remoteName, catalog: catalog, err: err}
 	}
+}
+
+// markRemoteListCompleteLocked records, per remote this result listed,
+// whether its rows are now every row the remote has (#3639): a polled
+// listing that included the archived scope. An active-only poll keeps the
+// archived rows as last seen and a push's scope is not known, so neither
+// counts. A complete listing that lacks a fork's origin starts an exact
+// lookup of it (remoteOriginLookupCmdLocked), returned for the caller to
+// run. Caller holds remoteSessionsMu.
+func (h *Home) markRemoteListCompleteLocked(msg remoteSessionsFetchedMsg) tea.Cmd {
+	var lookups []tea.Cmd
+	for name := range msg.sessions {
+		if msg.failed[name] {
+			continue
+		}
+		complete := !msg.pushed && !msg.activeOnly[name]
+		// Absence evidence is about one moment. A new listing, complete or
+		// not, outdates it: a session restored since (undo) and moved
+		// between this listing's two scope requests is in neither half, so
+		// an id still missing is looked up again instead of reading
+		// "(deleted)" on old evidence (#3639).
+		delete(h.remoteOriginGone, name)
+		// A lookup still in flight started before this listing, so its
+		// "gone" is older than it and is not recorded either
+		// (remoteOriginSighted); the id is looked up again.
+		for id := range h.remoteOriginLookups[name] {
+			if h.remoteOriginSighted == nil {
+				h.remoteOriginSighted = make(map[string]map[string]bool)
+			}
+			if h.remoteOriginSighted[name] == nil {
+				h.remoteOriginSighted[name] = make(map[string]bool)
+			}
+			h.remoteOriginSighted[name][id] = true
+		}
+		if !complete {
+			delete(h.remoteListComplete, name)
+			continue
+		}
+		if h.remoteListComplete == nil {
+			h.remoteListComplete = make(map[string]bool)
+		}
+		h.remoteListComplete[name] = true
+		if cmd := h.remoteOriginLookupCmdLocked(name); cmd != nil {
+			lookups = append(lookups, cmd)
+		}
+	}
+	return tea.Batch(lookups...)
 }

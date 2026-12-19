@@ -114,6 +114,7 @@ Every observable session field shown in the TUI must appear in the web API JSON 
 | `parent_session_id` | Sub-session indicator | `MenuSession.parentSessionId` + `GET /api/sessions/{id}/children` | ✅ Present; tree endpoint surfaces full conductor child topology in the right-rail Children card (`internal/web/handlers_children.go`, `tests/web/e2e/children-panel.spec.js`) |
 | `is_conductor` | (Not shown in TUI) | `MenuSession.isConductor` | ✅ Present; conductor metadata. Tree topology also surfaced at `GET /api/sessions/{id}/children` (kind derived UI-side from title/groupPath in `dataModel.js`) |
 | `conductor_name` | Conducting-parent picker (new/fork dialog) | `MenuSession.conductorName` | ✅ Present; resolved conductor name (`Instance.ResolveConductorName`), stable across a decorated or renamed title. Empty for non-conductor sessions |
+| `forked_from` | Fork cue (⑂, "fork of <origin>" in the preview) | `MenuSession.forkedFrom` | ✅ Present; id of the session this one was forked from (#3639), a label, not a tree parent. Absent when not a fork |
 | **PROCESS STATE** |
 | `tmux_session` | Internal reference | `MenuSession.tmuxSession` | ✅ Present (tmux session name) |
 | `tmux_socket_name` | (Internal) | `MenuSession.tmuxSocketName` | ✅ Present; issue #687 |

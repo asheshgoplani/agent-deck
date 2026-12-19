@@ -26,7 +26,7 @@ func launchedClaudeHookEnv(t *testing.T, home, instanceID string) []string {
 		t.Skip("the hook's process evidence needs a process table")
 	}
 	t.Setenv("HOME", home)
-	t.Setenv("AGENTDECK_PROFILE", "ch_support_test")
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	t.Setenv("XDG_CACHE_HOME", "")

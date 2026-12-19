@@ -556,8 +556,8 @@ func stateDBPath(t *testing.T, home string) string {
 	t.Helper()
 	var path string
 	for _, candidate := range []string{
-		filepath.Join(home, ".agent-deck", "profiles", "ch_support_test", "state.db"),
-		filepath.Join(home, ".local", "share", "agent-deck", "profiles", "ch_support_test", "state.db"),
+		filepath.Join(home, ".agent-deck", "profiles", cliTestProfile, "state.db"),
+		filepath.Join(home, ".local", "share", "agent-deck", "profiles", cliTestProfile, "state.db"),
 	} {
 		if _, err := os.Stat(candidate); err == nil {
 			path = candidate

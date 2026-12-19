@@ -112,6 +112,47 @@ func TestPricerModelNormalization(t *testing.T) {
 	assert.Equal(t, int64(3_000_000), mp.InputPerMtokMicro)
 }
 
+func TestPricerDatedOverrideAndCacheKeys(t *testing.T) {
+	dir := t.TempDir()
+	p := NewPricer(PricerConfig{
+		CachePath: dir,
+		Overrides: map[string]PriceOverride{
+			"claude-sonnet-4-6": {
+				InputPerMtok:  10.0,
+				OutputPerMtok: 20.0,
+			},
+			"claude-sonnet-4-6-20260301": {
+				InputPerMtok:  99.0,
+				OutputPerMtok: 199.0,
+			},
+		},
+	})
+	require.NoError(t, p.SaveCache(map[string]pricingCacheModel{
+		"custom-dated-model-20260301": {
+			InputPerMtok:  7.0,
+			OutputPerMtok: 14.0,
+		},
+	}))
+	require.NoError(t, p.LoadCache())
+
+	// Exact dated override beats undated family override.
+	mp, ok := p.GetPrice("claude-sonnet-4-6-20260301")
+	require.True(t, ok)
+	assert.Equal(t, int64(99_000_000), mp.InputPerMtokMicro)
+	assert.Equal(t, int64(199_000_000), mp.OutputPerMtokMicro)
+
+	// Other dates still fall back to the undated override.
+	mp, ok = p.GetPrice("claude-sonnet-4-6-20260401")
+	require.True(t, ok)
+	assert.Equal(t, int64(10_000_000), mp.InputPerMtokMicro)
+
+	// Exact dated cache key is found directly.
+	mp, ok = p.GetPrice("custom-dated-model-20260301")
+	require.True(t, ok)
+	assert.Equal(t, int64(7_000_000), mp.InputPerMtokMicro)
+	assert.Equal(t, int64(14_000_000), mp.OutputPerMtokMicro)
+}
+
 // TestAnthropicPricing pins exact rates for every Anthropic model in defaults
 // against Anthropic's published rates. Source:
 // https://docs.anthropic.com/en/docs/about-claude/pricing

@@ -24,6 +24,8 @@ Commands:
   add --provider <name> [--name x]
                             Create a provider sandbox and register it as a remote
   remove <name>             Remove a remote
+  pause <name>              Skip polling, automatic updates and scheduled talkback
+  resume <name>             Resume polling, automatic updates and scheduled talkback
   destroy <name> [--yes]    Stop a sandbox remote's sessions, destroy it, remove it
   list                      List configured remotes
   sessions [name] [--json] [--with-errors|--json-envelope]

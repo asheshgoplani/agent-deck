@@ -79,6 +79,9 @@ func TestSandboxValidate(t *testing.T) {
 		{name: "label value too long", mut: func(_ *testing.T, s *Sandbox) { s.Labels = map[string]string{"a": strings.Repeat("v", 257)} }, wantErr: "label"},
 		{name: "bad state", mut: func(_ *testing.T, s *Sandbox) { s.State = "exploded" }, wantErr: "state"},
 		{name: "host key with newline", mut: func(_ *testing.T, s *Sandbox) { s.HostKeys = []string{"ssh-ed25519 AAAA\n* ssh-rsa AAAA"} }, wantErr: "host_keys"},
+		{name: "host key base64 newline injection", mut: func(_ *testing.T, s *Sandbox) { s.HostKeys = []string{"ssh-ed25519 AAAA\nBBBB"} }, wantErr: "host_keys"},
+		{name: "host key trailing crlf", mut: func(_ *testing.T, s *Sandbox) { s.HostKeys = []string{"ssh-ed25519 AAAA\r\n"} }, wantErr: "host_keys"},
+		{name: "host key newline only payload", mut: func(_ *testing.T, s *Sandbox) { s.HostKeys = []string{"ssh-ed25519 \n"} }, wantErr: "host_keys"},
 		{name: "host key bad base64", mut: func(_ *testing.T, s *Sandbox) { s.HostKeys = []string{"ssh-ed25519 !!!"} }, wantErr: "host_keys"},
 	}
 	for _, tt := range tests {

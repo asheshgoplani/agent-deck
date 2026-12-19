@@ -106,11 +106,11 @@ func socketTmuxVersionString(socketName string) string {
 	if v, ok := binaryVersionCache[bin]; ok {
 		return v
 	}
-	out, err := commandCombinedOutput(exec.Command(bin, "-V")) // #nosec G204 -- configured binary path, fixed argv
+	raw, err := cachedTmuxVersionRaw(bin)
 	if err != nil {
 		return ""
 	}
-	v := parseTmuxVersion(strings.TrimSpace(string(out)))
+	v := parseTmuxVersion(raw)
 	binaryVersionCache[bin] = v
 	return v
 }

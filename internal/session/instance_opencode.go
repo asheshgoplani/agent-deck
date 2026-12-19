@@ -682,8 +682,12 @@ func normalizePath(p string) string {
 
 // CanForkOpenCode returns true if this OpenCode session can be forked
 func (i *Instance) CanForkOpenCode() bool {
-	sessionID, err := normalizeToolSessionID(FieldOpenCodeSessionID, i.OpenCodeSessionID)
-	return i.Tool == "opencode" && err == nil && sessionID != "" && sessionID == strings.TrimSpace(i.OpenCodeSessionID) && time.Since(i.OpenCodeDetectedAt) < 5*time.Minute
+	return i.canForkOpenCode(i.DisplayFieldsThreadSafe())
+}
+
+func (i *Instance) canForkOpenCode(f DisplayFields) bool {
+	sessionID, err := normalizeToolSessionID(FieldOpenCodeSessionID, f.OpenCodeSessionID)
+	return f.Tool == "opencode" && err == nil && sessionID != "" && sessionID == strings.TrimSpace(f.OpenCodeSessionID) && time.Since(i.OpenCodeDetectedAt) < 5*time.Minute
 }
 
 // ForkOpenCode returns the command to create a forked OpenCode session.

@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/comms"
 	"github.com/asheshgoplani/agent-deck/internal/desknotify"
@@ -67,6 +69,12 @@ type TransitionDaemon struct {
 	// needs input. Distinct from notifier above, which is parent-keyed and so
 	// cannot reach a top-level session. Opt-in via [notifications] desktop.
 	deskNotifier *desknotify.Notifier
+	// deskClientAttached, deskPlaySound and deskRunCommand are the
+	// [notifications] skip_attached query, sound player and command hook
+	// (#3628). nil means the real implementation; tests inject fakes.
+	deskClientAttached func(*Instance) (bool, error)
+	deskPlaySound      func(argv []string, sound string) error
+	deskRunCommand     func(argv []string, payload []byte) (desknotify.CommandResult, error)
 
 	hookWatcher *StatusFileWatcher
 
@@ -229,7 +237,7 @@ type TransitionDaemon struct {
 
 	// desktopWG tracks in-flight desktop notifications, which are dispatched
 	// off the poll loop so a wedged notifier binary cannot stall session
-	// monitoring. Only tests wait on it.
+	// monitoring. Flush (and so shutdown) joins it, bounded; tests wait on it.
 	desktopWG sync.WaitGroup
 
 	// recallBackfillMu guards recallBackfillStarted: the daemon/timer path's
@@ -721,8 +729,13 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 		// own has-session / list-panes: ~5 tmux processes per session per
 		// pass. Exists() still trusts only a positive hit and confirms a miss
 		// (or a session on another socket) with a direct probe.
-		tmux.RefreshExistingSessions()
-		tmux.RefreshPaneInfoCache()
+		//
+		// Issue #3657: one batched tmux client fills the session, window and
+		// pane caches together (the TUI's #3419 path), not a list-windows -a
+		// and a list-panes -a client of their own on every pass. Max age 0:
+		// every pass lists tmux afresh, as before, so a session killed since
+		// the previous pass is never answered from its listing.
+		tmux.RefreshPollCaches(0)
 		if d.passStatus != nil {
 			d.passTmuxRefreshedAt = time.Now()
 		}
@@ -768,6 +781,12 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 					} else if confirmedLinks != nil {
 						delete(confirmedLinks, inst.ID)
 					}
+				} else if hs.Status == HookStatusExited {
+					// A dead row's clean exit that landed after its error
+					// verdict (issue #3603): judged again on this pass, not
+					// after the confirmed-ghost interval. No session-id
+					// rebind (#1349).
+					inst.ReopenErrorForLateCleanExit()
 				}
 				hookStatuses[inst.ID] = hs
 				if candidate, ok := terminalHookTransitionCandidate(inst.Tool, hs); ok {
@@ -969,7 +988,7 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 		// ParentSessionID, which is exactly the top-level session whose
 		// operator has no other out-of-TUI signal. Gating the two together
 		// would reproduce the hole this exists to close.
-		d.notifyDesktop(profile, inst, to)
+		d.notifyDesktopTransition(profile, inst, from, to)
 
 		if !notifyEnabled || !instanceAcceptsTransitionEvents(inst) {
 			continue
@@ -1714,6 +1733,9 @@ func (d *TransitionDaemon) Flush() {
 	if d.notifier != nil {
 		d.notifier.Flush()
 	}
+	// Join the desktop alert goroutines (banner, sound, command hook), so
+	// `notify-daemon --once` does not exit before its alerts are delivered.
+	d.waitDesktopForShutdown()
 	for _, w := range d.journalWriters {
 		w.Stop(journalFlushTimeout)
 	}
@@ -1855,6 +1877,14 @@ func readHookTurnSeq(instanceID string) uint64 {
 	return seq
 }
 
+// ReadHookStatusFile is the canonical reader of an instance's hook file:
+// no-follow and size-bounded, with the launch-generation checks applied, so a
+// record from another generation reads as none. For readers outside this
+// package (the web overlay, issue #3603).
+func ReadHookStatusFile(instanceID string) *HookStatus {
+	return readHookStatusFile(instanceID)
+}
+
 func readHookStatusFile(instanceID string) *HookStatus {
 	if strings.TrimSpace(instanceID) == "" {
 		return nil
@@ -1894,6 +1924,8 @@ func readHookStatusFile(instanceID string) *HookStatus {
 		PiOrphanRuns             []PiOrphanRun `json:"pi_orphan_runs"`
 		ReceivedAtNS             int64         `json:"received_at_ns"`
 		TurnSeq                  uint64        `json:"turn_seq"`
+		ExitDisposition          string        `json:"exit_disposition"`
+		LaunchToken              string        `json:"launch_token"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil
@@ -1909,7 +1941,7 @@ func readHookStatusFile(instanceID string) *HookStatus {
 		updatedAt = time.Unix(raw.Timestamp, 0)
 	}
 	hookStatus := &HookStatus{
-		Status:                   raw.Status,
+		Status:                   HookRecordStatus(raw.Status, raw.ExitDisposition),
 		SessionID:                raw.SessionID,
 		Event:                    raw.Event,
 		UpdatedAt:                updatedAt,
@@ -1927,6 +1959,7 @@ func readHookStatusFile(instanceID string) *HookStatus {
 		CodexCompletedSequence:   raw.CodexCompletedSequence,
 		HookGeneration:           raw.HookGeneration,
 		Sequence:                 raw.Sequence,
+		LaunchToken:              raw.LaunchToken,
 		PiSettleTurnID:           raw.PiSettleTurnID,
 		PiSettleSessionID:        raw.PiSettleSessionID,
 		PiSettledAt:              raw.PiSettledAt,
@@ -2035,7 +2068,7 @@ func (d *TransitionDaemon) emitHookTransitionCandidates(
 		// transition fast enough that no `running` snapshot was ever observed
 		// (a short prompt answered between polls), which is the common case
 		// for an interactive agent, so omitting it would miss most alerts.
-		d.notifyDesktop(profile, inst, to)
+		d.notifyDesktopTransition(profile, inst, string(StatusRunning), to)
 
 		_, _ = d.emitTurn(profile, inst, byID, string(StatusRunning), to, candidate.Timestamp, false)
 	}
@@ -2203,10 +2236,17 @@ func releasesDesktopEdge(status string) bool {
 // operator. No-op unless [notifications] desktop is enabled, and best-effort
 // after that: a status poll must never fail or stall because a notifier did.
 func (d *TransitionDaemon) notifyDesktop(profile string, inst *Instance, toStatus string) {
+	d.notifyDesktopTransition(profile, inst, "", toStatus)
+}
+
+// notifyDesktopTransition is notifyDesktop with the status the session left,
+// which the [notifications] command hook receives as "from".
+func (d *TransitionDaemon) notifyDesktopTransition(profile string, inst *Instance, fromStatus, toStatus string) {
 	if d == nil || d.deskNotifier == nil || inst == nil {
 		return
 	}
-	if !GetNotificationsSettings().GetDesktopEnabled() {
+	cfg := GetNotificationsSettings()
+	if !cfg.GetDesktopEnabled() {
 		return
 	}
 	// Narrower than the parent-routing status set: see desknotify.ShouldNotify.
@@ -2247,20 +2287,176 @@ func (d *TransitionDaemon) notifyDesktop(profile string, inst *Instance, toStatu
 	// result is already advisory: Notify never returns an error, and no caller
 	// branches on whether a banner appeared. The edge record above is written
 	// BEFORE the goroutine starts, so suppression does not depend on it.
+	//
+	// Everything below that can block (the skip_attached tmux query, the
+	// sound player, the command hook, the transcript read for the hook's
+	// message) runs inside that goroutine. The tmux query, notifier, player
+	// and hook each have their own timeout; the message read is a plain file
+	// read (or a bounded capture-pane for terminal tools).
+	sound := cfg.SoundFor(toStatus)
+	soundCommand := append([]string(nil), cfg.SoundCommand...)
+	hookArgv := append([]string(nil), cfg.Command...)
+	hints := desknotify.Hints{
+		AppName:  strings.TrimSpace(cfg.AppName),
+		Category: strings.TrimSpace(cfg.Category),
+	}
+	if len(soundCommand) == 0 {
+		// No player configured: the notifier carries the sound as a hint.
+		// With a player, the hint is left out so it never plays twice.
+		hints.Sound = sound
+	}
 	notif := desknotify.Notification{
 		SessionTitle: inst.Title,
 		Profile:      profile,
 		ToStatus:     toStatus,
+		Hints:        hints,
+	}
+	var event desknotify.Event
+	if len(hookArgv) > 0 {
+		event = desknotify.Event{
+			ID:              inst.ID,
+			Title:           inst.Title,
+			Profile:         profile,
+			From:            fromStatus,
+			To:              toStatus,
+			ParentSessionID: inst.ParentSessionID,
+			Tool:            inst.Tool,
+			Timestamp:       time.Now().UTC().Format(time.RFC3339),
+		}
+	}
+	// Read the tmux handle here, on the poll loop, for the skip_attached
+	// query and the event. (lastMessageForHook still reads the Instance in
+	// the goroutine: see its comment.)
+	tmuxSess := inst.GetTmuxSession()
+	if tmuxSess != nil {
+		event.TmuxSession = tmuxSess.Name
+	}
+	skipAttached := cfg.SkipAttached
+	clientAttached := d.deskClientAttached
+	if clientAttached == nil {
+		clientAttached = func(*Instance) (bool, error) { return humanClientAttached(tmuxSess) }
+	}
+	playSound := d.deskPlaySound
+	if playSound == nil {
+		playSound = desknotify.PlaySound
+	}
+	runCommand := d.deskRunCommand
+	if runCommand == nil {
+		runCommand = desknotify.RunCommand
 	}
 	instanceID := inst.ID
 	d.desktopWG.Add(1)
 	go func() {
 		defer d.desktopWG.Done()
+		if skipAttached {
+			attached, err := clientAttached(inst)
+			if err != nil {
+				// Fail open: a missed alert is the failure this feature
+				// exists to remove, a duplicate one only an annoyance.
+				sessionLog.Debug("desktop_notification_attached_check_failed",
+					slog.String("instance_id", instanceID),
+					slog.String("error", err.Error()))
+			} else if attached {
+				sessionLog.Debug("desktop_notification_skipped_attached",
+					slog.String("instance_id", instanceID),
+					slog.String("to_status", toStatus))
+				return
+			}
+		}
 		if backend := d.deskNotifier.Notify(notif); backend != "" {
 			sessionLog.Debug("desktop_notification_sent",
 				slog.String("instance_id", instanceID),
 				slog.String("to_status", toStatus),
 				slog.String("backend", backend))
 		}
+		if len(soundCommand) > 0 && sound != "" {
+			if err := playSound(soundCommand, sound); err != nil {
+				sessionLog.Debug("desktop_notification_sound_failed",
+					slog.String("instance_id", instanceID),
+					slog.String("error", err.Error()))
+			}
+		}
+		if len(hookArgv) > 0 {
+			event.Message = lastMessageForHook(inst)
+			payload, err := event.JSON()
+			if err != nil {
+				sessionLog.Warn("desktop_notification_command_payload_failed",
+					slog.String("instance_id", instanceID),
+					slog.String("error", err.Error()))
+				return
+			}
+			res, err := runCommand(hookArgv, payload)
+			if err != nil {
+				sessionLog.Warn("desktop_notification_command_failed",
+					slog.String("instance_id", instanceID),
+					slog.String("command", hookArgv[0]),
+					slog.String("error", err.Error()),
+					slog.String("stderr", res.Stderr))
+				return
+			}
+			sessionLog.Debug("desktop_notification_command_ran",
+				slog.String("instance_id", instanceID),
+				slog.String("command", hookArgv[0]),
+				slog.String("stdout", res.Stdout),
+				slog.String("stderr", res.Stderr))
+		}
 	}()
+}
+
+// hookMessageMaxRunes caps the last-reply text sent to a command hook.
+const hookMessageMaxRunes = 4000
+
+// lastMessageForHook reads the session's last assistant reply for the command
+// hook's "message" field, or "" when none can be read. Uses the read-only
+// GetLastResponse (never the BestEffort variant, which rebinds session ids)
+// and runs off the poll loop. That is safe because the daemon builds fresh
+// Instances on every pass and nothing after notifyDesktopTransition writes the
+// fields these readers use (the Claude reader also takes the session id under
+// mu). Cut on a rune boundary.
+func lastMessageForHook(inst *Instance) string {
+	if inst == nil {
+		return ""
+	}
+	resp, err := inst.GetLastResponse()
+	if err != nil || resp == nil {
+		return ""
+	}
+	msg := strings.TrimSpace(resp.Content)
+	if utf8.RuneCountInString(msg) > hookMessageMaxRunes {
+		msg = string([]rune(msg)[:hookMessageMaxRunes])
+	}
+	return msg
+}
+
+// humanClientAttached is the real skip_attached query: list-clients on the
+// session's own tmux socket, counting only non-control-mode clients (a
+// person's terminal). Never inferred from process names.
+func humanClientAttached(ts *tmux.Session) (bool, error) {
+	if ts == nil {
+		return false, fmt.Errorf("session has no tmux session")
+	}
+	return ts.HumanClientAttached()
+}
+
+// desktopShutdownWait bounds how long a flush waits for in-flight desktop
+// alerts. Each step of one alert is bounded (3s attached query, 3s notifier,
+// 10s+2s sound player, 10s+2s hook), so this covers the worst case of all of
+// them plus slack for the message read.
+const desktopShutdownWait = 35 * time.Second
+
+// waitDesktopForShutdown joins in-flight desktop alerts, up to
+// desktopShutdownWait. Every child they run has its own timeout, so the
+// goroutines end on their own soon after even if this gives up.
+func (d *TransitionDaemon) waitDesktopForShutdown() {
+	done := make(chan struct{})
+	go func() {
+		d.desktopWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(desktopShutdownWait):
+		sessionLog.Warn("desktop_notification_shutdown_wait_timeout",
+			slog.Duration("waited", desktopShutdownWait))
+	}
 }

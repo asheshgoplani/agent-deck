@@ -102,6 +102,7 @@ func newDeliveryEnv(t *testing.T) *deliveryEnv {
 		}
 	}
 	e := &deliveryEnv{newIssue2530Env(t)}
+	e.mustRun("profile", "create", deliveryE2EProfile)
 	e.env = append(e.env,
 		"AGENTDECK_SEND_WORKER_POLL=200ms",
 		"AGENTDECK_SEND_RETRY_BACKOFF_MAX=500ms",

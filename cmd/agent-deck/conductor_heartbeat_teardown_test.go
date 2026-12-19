@@ -223,7 +223,7 @@ func TestConductorHeartbeatTickArchivedWaitingChildDoesNotWake(t *testing.T) {
 	// unarchives (it used to leave the flag set), and `session archive`
 	// stops the pane, so set the flag in the state DB, as an older binary
 	// or a TUI racing an archive could leave it.
-	db, err := statedb.Open(filepath.Join(home, ".local", "share", "agent-deck", "profiles", "ch_support_test", "state.db"))
+	db, err := statedb.Open(filepath.Join(home, ".local", "share", "agent-deck", "profiles", cliTestProfile, "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

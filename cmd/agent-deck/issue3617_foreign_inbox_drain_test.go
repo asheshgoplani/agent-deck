@@ -35,6 +35,7 @@ func setup3617(t *testing.T) (claudeDir string) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
 	claudeDir = filepath.Join(home, ".claude")
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
 	notABackgroundWorker(t)
@@ -114,7 +115,7 @@ func queue3617(t *testing.T, text string, urgent bool) {
 // returned func rebinds it, as the daemon's /clear rebind does.
 func bindStored3617(t *testing.T, sessionID string) (rebind func(string)) {
 	t.Helper()
-	storage, err := session.NewStorageWithProfile(session.GetEffectiveProfile(""))
+	storage, err := session.NewStorageWithProfile(cliTestProfile)
 	if err != nil {
 		t.Fatalf("new storage: %v", err)
 	}
@@ -714,7 +715,7 @@ func TestIssue3617_RecordFieldsDecodeIndependently(t *testing.T) {
 func TestIssue3617_GeminiNewSessionStartKeepsFleetSnapshot(t *testing.T) {
 	setup3617(t)
 	t.Setenv("AGENTDECK_NO_CHILDREN_CONTEXT", "")
-	storage, err := session.NewStorageWithProfile(session.GetEffectiveProfile(""))
+	storage, err := session.NewStorageWithProfile(cliTestProfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -853,7 +854,7 @@ func setupPane3617(t *testing.T) (home string) {
 	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("CLAUDE_JOB_DIR", "")
-	t.Setenv("AGENTDECK_PROFILE", "ch_support_test")
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	t.Setenv("XDG_CACHE_HOME", "")

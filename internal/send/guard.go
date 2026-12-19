@@ -50,6 +50,11 @@ func ComposerDraft(raw string, strip func(string) string) (draft string, compose
 	if strip == nil {
 		strip = func(s string) string { return s }
 	}
+	if ComposerFrameRejected(strip(raw)) {
+		// Border lines that are not Claude's composer: report the box as
+		// holding text so every caller refuses to type or press Enter.
+		return ComposerFrameUnreadable, true
+	}
 	// Checked against the raw bytes: a suggestion is not content, so it is
 	// never saved, cleared or restored.
 	if ComposerBodyIsSuggestion(raw) {

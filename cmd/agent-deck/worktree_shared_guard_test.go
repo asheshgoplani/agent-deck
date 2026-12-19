@@ -38,7 +38,7 @@ func sharedWorktreeSessions(t *testing.T, home string) (first, second, wt, repo 
 	second = addTestSession(t, home, filepath.Join(home, "p2"), "wt-four")
 
 	t.Setenv("HOME", home)
-	t.Setenv("AGENTDECK_PROFILE", "ch_support_test")
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	storage, err := session.NewStorageWithProfile("")
