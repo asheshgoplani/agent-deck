@@ -1940,18 +1940,21 @@ func (s *StateDB) writeHarnessSessionBinding(id, sessionID, harness string, dete
 		); err != nil {
 			return err
 		}
-		if sessionID != "" {
-			if err := upsertSessionLink(tx, id, harness, sessionID, "", true, detectedAt); err != nil {
-				return err
-			}
-		} else if _, err := tx.Exec(
-			`UPDATE session_links SET authoritative = 0 WHERE session_id = ? AND harness = ? AND authoritative <> 0`,
-			id, harness,
-		); err != nil {
+		if err := writeBindingLink(tx, id, harness, sessionID, detectedAt); err != nil {
 			return err
 		}
 		return tx.Commit()
 	})
+}
+
+func writeBindingLink(tx *sql.Tx, id, harness, sessionID string, detectedAt time.Time) error {
+	if sessionID != "" {
+		return upsertSessionLink(tx, id, harness, sessionID, "", true, detectedAt)
+	}
+	_, err := tx.Exec(
+		`UPDATE session_links SET authoritative = 0 WHERE session_id = ? AND harness = ? AND authoritative <> 0`,
+		id, harness)
+	return err
 }
 
 // WriteCodexSessionBinding is the Codex counterpart of
@@ -1991,7 +1994,57 @@ func (s *StateDB) WriteKimiSessionBinding(id, sessionID string, detectedAt time.
 // for an instance inside tool_data and session_links without overwriting
 // unrelated keys. Empty sessionID clears the stored binding.
 func (s *StateDB) WriteAntigravitySessionBinding(id, sessionID string, detectedAt time.Time) error {
-	return s.writeHarnessSessionBinding(id, sessionID, "antigravity", detectedAt)
+	return s.WriteAntigravityBindingEdit(id, sessionID, detectedAt, uuid.NewString())
+}
+
+// WriteAntigravityBindingEdit invalidates pending claims even when the new
+// value repeats a prior one. A clear must also disable automatic discovery
+// until the next launch, in the same transaction as the binding and link.
+func (s *StateDB) WriteAntigravityBindingEdit(id, sessionID string, detectedAt time.Time, revision string) error {
+	var at int64
+	if sessionID != "" {
+		if detectedAt.IsZero() {
+			detectedAt = time.Now()
+		}
+		at = detectedAt.Unix()
+	}
+	return withBusyRetry(func() error {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.Exec(
+			`UPDATE instances SET tool_data = json_set(
+			    CASE WHEN ? = '' THEN json_set(COALESCE(tool_data, '{}'), '$.antigravity_spawn_known_ids', json('["*"]'))
+			         ELSE json_remove(COALESCE(tool_data, '{}'), '$.antigravity_spawn_known_ids') END,
+			    '$.antigravity_session_id', ?, '$.antigravity_detected_at', ?, '$.antigravity_binding_revision', ?)
+			  WHERE id = ?`, sessionID, sessionID, at, revision, id); err != nil {
+			return err
+		}
+		if err := writeBindingLink(tx, id, "antigravity", sessionID, detectedAt); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
+}
+
+// RecordAntigravityLaunch publishes a new revision and its snapshot together.
+// A stale launcher cannot replace a newer launch or an intervening edit.
+// New instances without a row include both values in their first save.
+// A remote or sandboxed launch has no local snapshot. A null merge patch
+// removes the old list while still permitting a trusted tmux environment ID.
+func (s *StateDB) RecordAntigravityLaunch(id, previous, revision string, snapshot json.RawMessage) error {
+	return withBusyRetry(func() error {
+		_, err := s.db.Exec(
+			`UPDATE instances SET tool_data = json_patch(COALESCE(tool_data, '{}'), json_object(
+			    'antigravity_binding_revision', ?, 'antigravity_spawn_known_ids', json(NULLIF(?, ''))))
+			  WHERE id = ? AND tool = 'antigravity'
+			    AND COALESCE(json_extract(tool_data, '$.antigravity_session_id'), '') = ''
+			    AND COALESCE(json_extract(tool_data, '$.antigravity_binding_revision'), '') = ?`,
+			revision, string(snapshot), id, previous)
+		return err
+	})
 }
 
 // AntigravityBindingClaim keeps the proposed ID together with the launch
@@ -1999,6 +2052,7 @@ func (s *StateDB) WriteAntigravitySessionBinding(id, sessionID string, detectedA
 type AntigravityBindingClaim struct {
 	ConversationID   string
 	Command, Wrapper string
+	Revision         string
 	Snapshot         json.RawMessage
 	ExplicitLaunch   bool
 }
@@ -2026,6 +2080,7 @@ func (s *StateDB) ClaimAntigravitySessionBinding(id string, claim AntigravityBin
 			          '$.antigravity_session_id', ?, '$.antigravity_detected_at', ?)
 			  WHERE id = ? AND tool = 'antigravity' AND command = ? AND wrapper = ?
 			    AND COALESCE(json_extract(tool_data, '$.antigravity_session_id'), '') = ''
+			    AND COALESCE(json_extract(tool_data, '$.antigravity_binding_revision'), '') = ?
 			    AND json_extract(tool_data, '$.antigravity_spawn_known_ids') IS json(?)
 			    AND (? OR (
 			        NOT EXISTS (SELECT 1 FROM json_each(tool_data, '$.antigravity_spawn_known_ids')
@@ -2034,7 +2089,7 @@ func (s *StateDB) ClaimAntigravitySessionBinding(id string, claim AntigravityBin
 			                         WHERE other.id <> instances.id AND other.tool = 'antigravity'
 			                           AND json_extract(other.tool_data, '$.antigravity_session_id') = ?)
 			    ))`,
-			sessionID, detectedAt.Unix(), id, claim.Command, claim.Wrapper, expected,
+			sessionID, detectedAt.Unix(), id, claim.Command, claim.Wrapper, claim.Revision, expected,
 			claim.ExplicitLaunch, sessionID, sessionID)
 		if err != nil {
 			return err

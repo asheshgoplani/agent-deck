@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/google/uuid"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/sandboxguard"
@@ -116,6 +117,14 @@ func ReadAntigravitySessionIDFromToolData(td json.RawMessage) string {
 		return ""
 	}
 	return strings.TrimSpace(id)
+}
+
+func readAntigravityBindingRevision(td json.RawMessage) string {
+	var binding struct {
+		Revision string `json:"antigravity_binding_revision"`
+	}
+	_ = json.Unmarshal(td, &binding)
+	return binding.Revision
 }
 
 // ReadAntigravityDetectedAtFromToolData returns when the Antigravity
@@ -319,30 +328,30 @@ func antigravityConversationsOnDisk(dataDir string) (map[string]bool, bool) {
 	return known, true
 }
 
-// captureAntigravitySpawnSnapshot prepares one of two kinds of unbound
-// launch. Discovery needs the existing conversations recorded before agy
-// can refresh them. An explicit selection needs the previous row as its
-// compare value and may commit only after the pane successfully starts.
+// captureAntigravitySpawnSnapshot records a new launch before agy can
+// refresh any old conversations. Only the launcher may commit an explicit
+// selection, and only after the pane successfully starts.
 func (i *Instance) captureAntigravitySpawnSnapshot() *statedb.AntigravityBindingClaim {
 	if i.Tool != "antigravity" {
 		return nil
 	}
 	i.antigravitySyncMu.Lock()
 	defer i.antigravitySyncMu.Unlock()
-	i.mu.Lock()
-	i.resetAntigravityDiscoveryLocked()
+	i.mu.RLock()
 	bound, parent := i.AntigravitySessionID, i.antigravityForkParentID
 	command, wrapper := i.Command, i.Wrapper
-	previous := i.antigravitySpawnKnownIDs
-	i.mu.Unlock()
+	i.mu.RUnlock()
 	if bound != "" {
 		return nil
 	}
-	if selected := extractAntigravityConversationID(command, wrapper); selected != "" && selected != parent {
-		snapshot, _ := antigravitySpawnKnownJSON(previous)
+	selected := extractAntigravityConversationID(command, wrapper)
+	if selected != "" && selected != parent {
+		// Suppress discovery while the launch is pending, including when
+		// a watcher reads the row before the first successful spawn.
+		revision, snapshot := i.persistAntigravitySpawnKnown(map[string]bool{antigravitySpawnUnknown: true})
 		return &statedb.AntigravityBindingClaim{
 			ConversationID: selected, Command: command, Wrapper: wrapper,
-			Snapshot: snapshot, ExplicitLaunch: true,
+			Revision: revision, Snapshot: snapshot, ExplicitLaunch: true,
 		}
 	}
 
@@ -354,13 +363,33 @@ func (i *Instance) captureAntigravitySpawnSnapshot() *statedb.AntigravityBinding
 			known = map[string]bool{antigravitySpawnUnknown: true}
 		}
 	}
-	i.mu.Lock()
-	i.antigravitySpawnKnownIDs = known
-	i.mu.Unlock()
-	if known != nil {
-		i.persistAntigravitySpawnKnown(known)
-	}
+	i.persistAntigravitySpawnKnown(known)
 	return nil
+}
+
+// The revision identifies this observation even when two snapshots are
+// identical. The caller holds antigravitySyncMu across capture and publication.
+func (i *Instance) persistAntigravitySpawnKnown(known map[string]bool) (string, json.RawMessage) {
+	revision := uuid.NewString()
+	snapshot, _ := antigravitySpawnKnownJSON(known)
+	i.mu.Lock()
+	previous := i.antigravityBindingRevision
+	i.resetAntigravityDiscoveryLocked()
+	i.antigravityDiscoveryStale = false
+	i.antigravityForkSentAt = time.Time{}
+	i.antigravityForkKnownIDs = nil
+	i.antigravitySpawnKnownIDs = known
+	i.antigravityBindingRevision = revision
+	i.mu.Unlock()
+	err := i.withOwningStateDB(func(db *statedb.StateDB) error {
+		return db.RecordAntigravityLaunch(i.ID, previous, revision, snapshot)
+	})
+	if err != nil && !errors.Is(err, errNoStateDB) {
+		sessionLog.Warn("antigravity_spawn_snapshot_persist_failed",
+			slog.String("instance_id", logging.SanitizeValue(i.ID)),
+			slog.String("error", err.Error()))
+	}
+	return revision, snapshot
 }
 
 func (i *Instance) commitAntigravitySelection(selection *statedb.AntigravityBindingClaim) {
@@ -370,7 +399,8 @@ func (i *Instance) commitAntigravitySelection(selection *statedb.AntigravityBind
 	i.antigravitySyncMu.Lock()
 	defer i.antigravitySyncMu.Unlock()
 	i.mu.RLock()
-	unchanged := i.AntigravitySessionID == "" && i.Command == selection.Command && i.Wrapper == selection.Wrapper
+	unchanged := i.AntigravitySessionID == "" && i.Command == selection.Command && i.Wrapper == selection.Wrapper &&
+		i.antigravityBindingRevision == selection.Revision
 	known := i.antigravitySpawnKnownIDs
 	i.mu.RUnlock()
 	snapshot, _ := antigravitySpawnKnownJSON(known)
@@ -379,40 +409,24 @@ func (i *Instance) commitAntigravitySelection(selection *statedb.AntigravityBind
 	}
 }
 
-// persistAntigravitySpawnKnown writes the snapshot to the session's row now,
-// not at the next full save. A session with no row yet has nothing to update;
-// its first save carries the snapshot.
-func (i *Instance) persistAntigravitySpawnKnown(known map[string]bool) {
-	raw, ok := antigravitySpawnKnownJSON(known)
-	if !ok {
-		return
-	}
-	err := i.withOwningStateDB(func(db *statedb.StateDB) error {
-		return db.WriteToolDataExtra(i.ID, toolDataAntigravitySpawnKnownKey, raw)
-	})
-	if err != nil && !errors.Is(err, errNoStateDB) {
-		sessionLog.Warn("antigravity_spawn_snapshot_persist_failed",
-			slog.String("instance_id", logging.SanitizeValue(i.ID)),
-			slog.String("error", err.Error()))
-	}
-}
-
-// dropAntigravityHookForRun drops a pending hook ID after the user set the
-// binding explicitly. After an explicit clear (cleared is true) nothing proves
-// which conversation is this run's any more: the snapshot becomes unknown, so
-// neither a scan nor the pane's next hook binds the cleared conversation, in
-// this process or another, before a restart takes a new snapshot (#3622).
-func (i *Instance) dropAntigravityHookForRun(cleared bool) {
+// An operator edit invalidates every pending observation, including an
+// earlier explicit selection. The caller holds antigravitySyncMu.
+func (i *Instance) editAntigravityBinding(id string, detectedAt time.Time) {
+	revision := uuid.NewString()
 	i.mu.Lock()
 	i.resetAntigravityDiscoveryLocked()
-	if !cleared {
-		i.mu.Unlock()
-		return
+	i.antigravityForkSentAt = time.Time{}
+	i.antigravityForkKnownIDs = nil
+	i.AntigravitySessionID = id
+	i.AntigravityDetectedAt = detectedAt
+	i.antigravitySessionCleared = id == ""
+	i.antigravityBindingRevision = revision
+	i.antigravitySpawnKnownIDs = nil
+	if id == "" {
+		i.antigravitySpawnKnownIDs = map[string]bool{antigravitySpawnUnknown: true}
 	}
-	unknown := map[string]bool{antigravitySpawnUnknown: true}
-	i.antigravitySpawnKnownIDs = unknown
 	i.mu.Unlock()
-	i.persistAntigravitySpawnKnown(unknown)
+	i.persistAntigravitySessionBinding(id, detectedAt, revision)
 }
 
 // noteAntigravityHookConversationLocked records the conversation ID a
@@ -423,7 +437,7 @@ func (i *Instance) dropAntigravityHookForRun(cleared bool) {
 // after the current spawn is kept, and never the parent a fork child
 // excludes. A hook never replaces a binding. Caller holds i.mu.
 func (i *Instance) noteAntigravityHookConversationLocked(rawID, cwd string, at time.Time) {
-	if i.Tool != "antigravity" || strings.TrimSpace(i.AntigravitySessionID) != "" {
+	if i.Tool != "antigravity" || i.antigravityDiscoveryStale || strings.TrimSpace(i.AntigravitySessionID) != "" {
 		return
 	}
 	id := antigravityValidConversationID(rawID)
@@ -496,7 +510,7 @@ func (i *Instance) canAdoptAntigravityHookConversation(hookID string, local bool
 // DB. It reports whether the write landed so the caller can retry a failed
 // write later; a lost write must not leave an in-memory binding that looks
 // durable.
-func (i *Instance) persistAntigravitySessionBinding(sessionID string, detectedAt time.Time) bool {
+func (i *Instance) persistAntigravitySessionBinding(sessionID string, detectedAt time.Time, revision string) bool {
 	if sessionID != "" {
 		// Validate at the sink as well as at the source: the value is logged
 		// and written, and a future caller must not be able to skip the check
@@ -512,7 +526,7 @@ func (i *Instance) persistAntigravitySessionBinding(sessionID string, detectedAt
 		}
 	}
 	err := i.withOwningStateDB(func(db *statedb.StateDB) error {
-		return db.WriteAntigravitySessionBinding(i.ID, sessionID, detectedAt)
+		return db.WriteAntigravityBindingEdit(i.ID, sessionID, detectedAt, revision)
 	})
 	if errors.Is(err, errNoStateDB) {
 		// No DB to write to in this context, so there is nothing to retry.
@@ -1752,7 +1766,10 @@ func (i *Instance) noteAntigravityOwnedCandidate(candidate string) bool {
 // conversations before /fork, so neither the wait loop nor status polling can
 // mistake a sibling for the child.
 func (i *Instance) captureAntigravityForkKnownConversations() {
+	i.antigravitySyncMu.Lock()
+	defer i.antigravitySyncMu.Unlock()
 	known := i.antigravityKnownConversations()
+	i.persistAntigravitySpawnKnown(known)
 	i.mu.Lock()
 	i.antigravityForkKnownIDs = known
 	i.mu.Unlock()
@@ -1771,10 +1788,11 @@ func (i *Instance) resetAntigravityDiscoveryLocked() {
 func (i *Instance) bindAntigravityConversation(candidate string) string {
 	i.mu.RLock()
 	command, wrapper, known := i.Command, i.Wrapper, i.antigravitySpawnKnownIDs
+	revision := i.antigravityBindingRevision
 	i.mu.RUnlock()
 	snapshot, _ := antigravitySpawnKnownJSON(known)
 	return i.claimAntigravityConversation(statedb.AntigravityBindingClaim{
-		ConversationID: candidate, Command: command, Wrapper: wrapper, Snapshot: snapshot,
+		ConversationID: candidate, Command: command, Wrapper: wrapper, Revision: revision, Snapshot: snapshot,
 	})
 }
 
@@ -1819,6 +1837,15 @@ func (i *Instance) claimAntigravityConversation(claim statedb.AntigravityBinding
 		// discovery state so a stale watcher cannot retry the old hook.
 		td := current.ToolData
 		id := ReadAntigravitySessionIDFromToolData(td)
+		revision := readAntigravityBindingRevision(td)
+		if revision != claim.Revision {
+			// This watcher still has the old pane and start time. Replaying
+			// a hook against the winning revision would bypass the check.
+			i.antigravityDiscoveryStale = true
+			i.antigravityForkSentAt = time.Time{}
+			i.antigravityForkKnownIDs = nil
+		}
+		i.antigravityBindingRevision = revision
 		i.AntigravitySessionID = id
 		i.AntigravityDetectedAt = ReadAntigravityDetectedAtFromToolData(td)
 		i.antigravitySpawnKnownIDs = antigravitySpawnKnownForLoad(id, ReadAntigravitySpawnKnownFromToolData(td))
@@ -1855,6 +1882,10 @@ func (i *Instance) SyncAntigravitySessionID() string {
 
 	i.mu.RLock()
 	currentID := strings.TrimSpace(i.AntigravitySessionID)
+	if currentID != "" || i.antigravityDiscoveryStale {
+		i.mu.RUnlock()
+		return currentID
+	}
 	retryAt := i.antigravityBindingRetryAt
 	bindingPending := i.antigravityBindingPending
 	command := i.Command
@@ -1873,9 +1904,6 @@ func (i *Instance) SyncAntigravitySessionID() string {
 	projectPath := i.ProjectPath
 	i.mu.RUnlock()
 
-	if currentID != "" {
-		return currentID
-	}
 	if bindingPending != nil {
 		if time.Now().Before(retryAt) {
 			return ""
@@ -2173,14 +2201,19 @@ func (i *Instance) waitForAntigravityForkChild(forkSentAt time.Time, knownBefore
 	if timeout <= 0 {
 		timeout = antigravityForkChildTimeout
 	}
+	i.mu.RLock()
+	revision := i.antigravityBindingRevision
 	if knownBefore == nil {
-		i.mu.RLock()
 		knownBefore = i.antigravityForkKnownIDs
-		i.mu.RUnlock()
 	}
+	i.mu.RUnlock()
 	deadline := time.Now().Add(timeout)
 	for {
 		i.mu.RLock()
+		if i.antigravityDiscoveryStale || i.antigravityBindingRevision != revision {
+			i.mu.RUnlock()
+			return false
+		}
 		parentID := strings.TrimSpace(i.antigravityForkParentID)
 		currentID := strings.TrimSpace(i.AntigravitySessionID)
 		i.mu.RUnlock()
@@ -2212,6 +2245,11 @@ func (i *Instance) waitForAntigravityForkChild(forkSentAt time.Time, knownBefore
 				// window, so a status poll is never blocked behind this wait.
 				i.antigravitySyncMu.Lock()
 				i.mu.RLock()
+				if i.antigravityDiscoveryStale || i.antigravityBindingRevision != revision {
+					i.mu.RUnlock()
+					i.antigravitySyncMu.Unlock()
+					return false
+				}
 				currentID = strings.TrimSpace(i.AntigravitySessionID)
 				parentID = strings.TrimSpace(i.antigravityForkParentID)
 				i.mu.RUnlock()

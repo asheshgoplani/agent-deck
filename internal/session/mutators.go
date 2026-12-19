@@ -423,15 +423,7 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		if normalized != "" {
 			detectedAt = time.Now()
 		}
-		inst.withWriteLock(func() {
-			inst.AntigravitySessionID = normalized
-			inst.AntigravityDetectedAt = detectedAt
-			inst.antigravitySessionCleared = normalized == ""
-		})
-		// Invalidate the snapshot before making the row unbound. An
-		// older watcher must not undo the clear on the pane's next hook.
-		inst.dropAntigravityHookForRun(normalized == "")
-		inst.persistAntigravitySessionBinding(normalized, detectedAt)
+		inst.editAntigravityBinding(normalized, detectedAt)
 		postCommit = makeSessionEnvPostCommit(inst, "ANTIGRAVITY_SESSION_ID", normalized)
 
 	case FieldOpenCodeSessionID:

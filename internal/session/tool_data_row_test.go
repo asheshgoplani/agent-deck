@@ -80,7 +80,8 @@ const fullToolDataBlob = `{
 	"deepseek_task": " task ", "hermes_session_id": " h-1 ", "hermes_detected_at": 1790000008,
 	"kimi_session_id": "kimi-1", "kimi_detected_at": 1790000009,
 	"antigravity_session_id": " a-1 ", "antigravity_detected_at": 1790000010,
-	"antigravity_fork_parent_id": " ap ",
+	"antigravity_fork_parent_id": " ap ", "antigravity_spawn_known_ids": ["conv-old"],
+	"antigravity_binding_revision": "rev-1",
 	"devin_session_id": " d-1 ", "devin_detected_at": 1790000011,
 	"cross_harness_superseded_by": "sb", "cross_harness_supersedes": "ss",
 	"unknown_extra": {"kept": true}
@@ -150,8 +151,8 @@ func TestFullToolDataBlobCoversEveryField(t *testing.T) {
 			setByHelpers++
 		}
 	}
-	// The 28 schema values (the sandbox decoded) and the 39 per-key fields.
-	const want = 28 + 39
+	// The 28 schema values (the sandbox decoded) and the 41 per-key fields.
+	const want = 28 + 41
 	if setByHelpers != want {
 		t.Errorf("full blob sets %d InstanceData fields, want %d: extend fullToolDataBlob for a new key", setByHelpers, want)
 	}

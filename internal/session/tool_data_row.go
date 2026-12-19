@@ -32,6 +32,8 @@ import (
 type rowToolData struct {
 	statedb.ToolDataBlob
 
+	AntigravityBindingRevision string `json:"antigravity_binding_revision"`
+
 	OpenCodeSessionLocation   openCodeSessionLocation `json:"opencode_session_location"`
 	IdleTimeoutSecs           int64                   `json:"idle_timeout_secs"`
 	Favorite                  bool                    `json:"favorite"`
@@ -197,6 +199,7 @@ func applyRowToolData(d *InstanceData, r *statedb.InstanceRow) {
 		d.Account = inheritedAntigravityAccount(d.Account)
 	}
 	d.AntigravityDetectedAt = unixSecondsUTC(v.AntigravityDetectedAt)
+	d.AntigravityBindingRevision = v.AntigravityBindingRevision
 	d.DevinDetectedAt = unixSecondsUTC(v.DevinDetectedAt)
 
 	if v.DeepSeekTask != nil {
@@ -298,6 +301,7 @@ func applyRowToolDataSlow(d *InstanceData, r *statedb.InstanceRow) {
 	d.AntigravityDetectedAt = ReadAntigravityDetectedAtFromToolData(r.ToolData)
 	d.AntigravityForkParentID = ReadAntigravityForkParentFromToolData(r.ToolData)
 	d.AntigravitySpawnKnownIDs = ReadAntigravitySpawnKnownFromToolData(r.ToolData)
+	d.AntigravityBindingRevision = readAntigravityBindingRevision(r.ToolData)
 	d.DevinSessionID = ReadDevinSessionIDFromToolData(r.ToolData)
 	d.DevinDetectedAt = ReadDevinDetectedAtFromToolData(r.ToolData)
 	d.SupersededBy = ReadCrossHarnessSupersededByFromToolData(r.ToolData)

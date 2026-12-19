@@ -359,6 +359,10 @@ type Instance struct {
 	// existed when an unbound session spawned agy; discovery never binds one
 	// of them (#3622). Nil means no snapshot. Persisted in tool_data.
 	antigravitySpawnKnownIDs map[string]bool
+	// Changes on each unbound launch and binding edit, even if the known
+	// conversations and selected ID return to exactly the same values.
+	antigravityBindingRevision string
+	antigravityDiscoveryStale  bool // Another launch won. Resume discovery on reload or a new spawn.
 	// antigravityHookID is a conversation ID a lifecycle hook from this pane
 	// reported while the session was unbound; it fills the empty binding once
 	// it is proven new to this run (#3622).

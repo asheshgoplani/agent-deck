@@ -127,25 +127,16 @@ func (i *Instance) clearSessionBindingForFreshStart() error {
 	if i.Tool == "antigravity" {
 		// Drop the binding, its timestamp and the launch-recorded tmux env so
 		// a fresh restart opens a new conversation instead of resuming the old.
+		i.antigravitySyncMu.Lock()
+		i.editAntigravityBinding("", time.Time{})
 		i.mu.Lock()
-		hadBinding := i.AntigravitySessionID != ""
-		i.AntigravitySessionID = ""
-		i.AntigravityDetectedAt = time.Time{}
 		i.antigravityForkParentID = ""
-		i.resetAntigravityDiscoveryLocked()
-		i.antigravitySessionCleared = true
 		tmuxSess := i.tmuxSession
 		i.mu.Unlock()
 		if tmuxSess != nil {
 			_ = tmuxSess.UnsetEnvironment("ANTIGRAVITY_SESSION_ID")
 		}
-		if hadBinding {
-			// #3622: until this restart's spawn writes its snapshot, a
-			// process that loads the now-unbound row must not scan-bind
-			// the previous run's conversation.
-			i.dropAntigravityHookForRun(true)
-			i.persistAntigravitySessionBinding("", time.Time{})
-		}
+		i.antigravitySyncMu.Unlock()
 	}
 
 	if i.Tool == "devin" {
