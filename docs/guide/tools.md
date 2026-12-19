@@ -52,7 +52,9 @@ forks use the session API rather than unsupported V1 TUI flags; MCP writes use
 V2's `mcp.servers` structure. The global OpenCode config is read from and written to
 `$XDG_CONFIG_HOME/opencode/opencode.json` when `XDG_CONFIG_HOME` is set (as OpenCode
 itself does), otherwise `~/.config/opencode/opencode.json`. V2 status uses the shared service rather than
-V1's per-session SSE port, with terminal fallback when service status is unavailable.
+V1's per-session SSE port, with terminal fallback when service status is unavailable. Agent Deck connects to the URL
+`opencode service status` reports; a service listening on all interfaces (`0.0.0.0`, `::`)
+is reached over loopback, and a URL on another machine is refused.
 Service-based forks must run on the target host; this local fork path does not
 call a local service on behalf of SSH or sandbox sessions.
 
