@@ -257,7 +257,7 @@ func lookupVar(text, name, fallback string) string {
 // scriptPath returns the script a command runs: the first absolute path
 // argument (after an interpreter such as /bin/bash) that is a regular file.
 func scriptPath(command string) string {
-	for _, tok := range strings.Fields(command) {
+	for _, tok := range splitCommandTokens(command) {
 		tok = unquote(tok)
 		if !strings.HasPrefix(tok, "/") && !strings.HasPrefix(tok, "~/") {
 			continue
@@ -276,6 +276,79 @@ func scriptPath(command string) string {
 		}
 	}
 	return ""
+}
+
+// splitCommandTokens splits command on whitespace while keeping single- or
+// double-quoted tokens intact so script paths containing spaces stay whole.
+func splitCommandTokens(command string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote byte
+	inTok := false
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		if quote != 0 {
+			cur.WriteByte(c)
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+			cur.WriteByte(c)
+			inTok = true
+		case ' ', '\t', '\r', '\n':
+			if inTok {
+				out = append(out, cur.String())
+				cur.Reset()
+				inTok = false
+			}
+		default:
+			cur.WriteByte(c)
+			inTok = true
+		}
+	}
+	if inTok {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+func quoteCommandArgs(args []string) string {
+	isShell := len(args) > 0 && isShellBinary(filepath.Base(args[0]))
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		if !strings.ContainsAny(a, " \t\r\n") || (isShell && i > 0 && isShellCommandFlag(args[i-1])) {
+			quoted[i] = a
+			continue
+		}
+		switch {
+		case !strings.ContainsRune(a, '"'):
+			quoted[i] = `"` + a + `"`
+		case !strings.ContainsRune(a, '\''):
+			quoted[i] = `'` + a + `'`
+		default:
+			quoted[i] = a
+		}
+	}
+	return strings.Join(quoted, " ")
+}
+
+func isShellBinary(base string) bool {
+	switch base {
+	case "sh", "bash", "zsh", "dash":
+		return true
+	}
+	return false
+}
+
+func isShellCommandFlag(arg string) bool {
+	if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' {
+		return false
+	}
+	return strings.ContainsRune(arg[1:], 'c')
 }
 
 // --- systemd ---
@@ -336,7 +409,20 @@ func systemdUnit(dir, path string, present map[string]bool) (Found, bool) {
 	keys := unitKeys(body)
 	unit := strings.TrimSuffix(filepath.Base(path), ".service")
 	f := Found{Kind: KindSystemd, Unit: unit, ConfigPath: path}
-	command := strings.TrimLeft(strings.Join(keys["ExecStart"], "\n"), "-@:+!")
+	var execLines []string
+	for _, line := range keys["ExecStart"] {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			// An empty ExecStart= resets earlier ExecStart entries in systemd.
+			execLines = nil
+			continue
+		}
+		trimmed = strings.TrimSpace(strings.TrimLeft(trimmed, "-@:+!"))
+		if trimmed != "" {
+			execLines = append(execLines, trimmed)
+		}
+	}
+	command := strings.Join(execLines, "\n")
 	if home, err := os.UserHomeDir(); err == nil {
 		command = strings.ReplaceAll(command, "%h", home)
 	}
@@ -504,7 +590,7 @@ func launchdJob(path string) (Found, bool) {
 	if p := pl["Program"].str; p != "" && len(args) == 0 {
 		args = []string{p}
 	}
-	command := strings.Join(args, " ")
+	command := quoteCommandArgs(args)
 	f := Found{Kind: KindLaunchd, Unit: label, ConfigPath: path}
 	if !describe(&f, command) {
 		return Found{}, false

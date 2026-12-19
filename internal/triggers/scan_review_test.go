@@ -190,3 +190,94 @@ func TestScanSkipsNonWakingAgentDeckUnits(t *testing.T) {
 		t.Fatalf("found %+v", found)
 	}
 }
+
+func TestScanSystemdExecStartResetAndLinePrefixes(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "wake.sh")
+	writeFile(t, script, "#!/bin/sh\nagent-deck session send ops \"tick\"\n")
+	sys := filepath.Join(dir, "systemd")
+	// Standard systemd drop-in/reset pattern: empty ExecStart= followed by a
+	// prefixed command on the next ExecStart= line.
+	writeFile(t, filepath.Join(sys, "reset-wake.service"),
+		"[Service]\nExecStart=\nExecStart=-"+script+"\n")
+
+	found := Scan(ScanDirs{SystemdUser: sys})
+	if len(found) != 1 || found[0].Unit != "reset-wake" || found[0].Verb != "send" || found[0].Target != "ops" {
+		t.Fatalf("found %+v, want reset-wake targeting ops", found)
+	}
+}
+
+func TestScanLaunchdProgramArgumentsWithSpaces(t *testing.T) {
+	dir := t.TempDir()
+	launchDir := filepath.Join(dir, "LaunchAgents")
+
+	// 1. Direct agent-deck call with spaces in profile, target title, and source.
+	directPlist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.spaced-target</string>
+<key>ProgramArguments</key><array>
+  <string>/usr/local/bin/agent-deck</string>
+  <string>-p</string>
+  <string>my work</string>
+  <string>session</string>
+  <string>send</string>
+  <string>my project</string>
+  <string>hello world</string>
+  <string>--source</string>
+  <string>heartbeat:my ops</string>
+</array>
+</dict></plist>`
+	writeFile(t, filepath.Join(launchDir, "com.example.spaced-target.plist"), directPlist)
+
+	// 2. Wrapper script living in a directory with spaces.
+	script := filepath.Join(dir, "My Scripts", "wake.sh")
+	writeFile(t, script, "#!/bin/bash\nagent-deck session send \"inbox triage\" \"ping\"\n")
+	scriptPlist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.spaced-script</string>
+<key>ProgramArguments</key><array>
+  <string>/bin/bash</string>
+  <string>` + script + `</string>
+</array>
+</dict></plist>`
+	writeFile(t, filepath.Join(launchDir, "com.example.spaced-script.plist"), scriptPlist)
+
+	// 3. Shell -c inline command must keep its bare target intact.
+	shPlist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.sh-c</string>
+<key>ProgramArguments</key><array>
+  <string>/bin/sh</string>
+  <string>-c</string>
+  <string>agent-deck session restart ops</string>
+</array>
+</dict></plist>`
+	writeFile(t, filepath.Join(launchDir, "com.example.sh-c.plist"), shPlist)
+
+	found := Scan(ScanDirs{LaunchAgents: launchDir})
+	byUnit := map[string]Found{}
+	for _, f := range found {
+		byUnit[f.Unit] = f
+	}
+	direct, ok := byUnit["com.example.spaced-target"]
+	if !ok {
+		t.Fatalf("spaced-target plist not discovered: %+v", found)
+	}
+	if direct.TargetProfile != "my work" || direct.Target != "my project" || direct.Source != "heartbeat:my ops" {
+		t.Fatalf("spaced-target = %+v, want profile='my work' target='my project' source='heartbeat:my ops'", direct)
+	}
+	wrapped, ok := byUnit["com.example.spaced-script"]
+	if !ok {
+		t.Fatalf("spaced-script plist not discovered: %+v", found)
+	}
+	if wrapped.Verb != "send" || wrapped.Target != "inbox triage" {
+		t.Fatalf("spaced-script = %+v, want verb=send target='inbox triage'", wrapped)
+	}
+	shCmd, ok := byUnit["com.example.sh-c"]
+	if !ok {
+		t.Fatalf("sh-c plist not discovered: %+v", found)
+	}
+	if shCmd.Verb != "restart" || shCmd.Target != "ops" {
+		t.Fatalf("sh-c = %+v, want verb=restart target=ops", shCmd)
+	}
+}
