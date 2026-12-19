@@ -78,6 +78,12 @@ var (
 	// pollSnapshotAttached is the attached (non-control) session list of the
 	// last published snapshot.
 	pollSnapshotAttached []string
+	// pollSnapshotClientNames are the attached client names (the status line
+	// refresh target) and whether the listing format actually reported them.
+	// A legacy/fake two-field output leaves known=false so callers fall back
+	// to their own list-clients instead of assuming nobody is attached.
+	pollSnapshotClientNames      []string
+	pollSnapshotClientNamesKnown bool
 	// pollSnapshotFailSocket, pollSnapshotFailStart and pollSnapshotFailErr
 	// record the last listing that failed with a tmux error (a timeout on a
 	// wedged server, say). A poller that waited behind it and accepts its
@@ -98,6 +104,8 @@ func forgetPollSnapshot() {
 	pollSnapshotMu.Lock()
 	pollSnapshotStart = time.Time{}
 	pollSnapshotAttached = nil
+	pollSnapshotClientNames = nil
+	pollSnapshotClientNamesKnown = false
 	pollSnapshotFailErr = nil
 	pollSnapshotMu.Unlock()
 }
@@ -107,6 +115,8 @@ func forgetPollSnapshot() {
 func forgetPollSnapshotLocked() {
 	pollSnapshotStart = time.Time{}
 	pollSnapshotAttached = nil
+	pollSnapshotClientNames = nil
+	pollSnapshotClientNamesKnown = false
 }
 
 // pollSnapshotFreshLocked reports whether the last snapshot listed socket and
@@ -141,7 +151,7 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 	marker := pollSnapshotMarker()
 	windowsFmt := tmuxFmt("#{session_name}", "#{window_activity}", "#{window_index}", "#{window_id}", "#{window_name}")
 	panesFmt := tmuxFmt("#{session_name}", "#{window_activity}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}")
-	clientsFmt := tmuxFmt("#{session_name}", "#{client_control_mode}")
+	clientsFmt := tmuxFmt("#{session_name}", "#{client_control_mode}", "#{client_name}")
 	args := []string{
 		"list-windows", "-a", "-F", windowsFmt, ";",
 		"display-message", "-p", marker + "0", ";",
@@ -183,7 +193,7 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 
 	_, windows := parseListWindowsOutput(windowsOut)
 	sessions, panes, tools := parseListPanesWithActivityOutput(panesOut)
-	attached := parseAttachedClients(clientsOut)
+	attached, clientNames, namesKnown := parseAttachedClientEntries(clientsOut)
 
 	mergeAndPublishSocketPaneCaches(map[string]SocketPaneRefreshResult{
 		socket: {Sessions: sessions, Panes: panes, WindowTools: tools},
@@ -205,6 +215,8 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 	pollSnapshotSocket = socket
 	pollSnapshotStart = start
 	pollSnapshotAttached = attached
+	pollSnapshotClientNames = clientNames
+	pollSnapshotClientNamesKnown = namesKnown
 	pollSnapshotFailErr = nil
 	return nil
 }
@@ -222,19 +234,38 @@ func invalidateWindowCache() {
 // tmuxFmt("#{session_name}", "#{client_control_mode}") and returns the
 // sessions that have a client that is not a control-mode client.
 func parseAttachedClients(output string) []string {
-	var sessions []string
-	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
-		parts := strings.SplitN(line, tmuxFieldSep, 2)
-		if len(parts) != 2 || parts[0] == "" {
+	sessions, _, _ := parseAttachedClientEntries(output)
+	return sessions
+}
+
+// parseAttachedClientEntries parses list-clients output carrying
+// tmuxFmt("#{session_name}", "#{client_control_mode}", "#{client_name}") (or
+// the older two-field form). It reports whether every non-empty line carried
+// the client-name field; an empty listing counts as known (nobody attached).
+func parseAttachedClientEntries(output string) (sessions, clientNames []string, namesKnown bool) {
+	namesKnown = true
+	trimmed := strings.TrimSpace(output)
+	if trimmed == "" {
+		return nil, nil, true
+	}
+	for _, line := range strings.Split(trimmed, "\n") {
+		parts := strings.SplitN(line, tmuxFieldSep, 3)
+		if len(parts) < 2 || parts[0] == "" {
 			continue
+		}
+		if len(parts) < 3 {
+			namesKnown = false
 		}
 		// Skip control mode clients
 		if parts[1] == "1" {
 			continue
 		}
 		sessions = append(sessions, parts[0])
+		if len(parts) >= 3 && parts[2] != "" {
+			clientNames = append(clientNames, parts[2])
+		}
 	}
-	return sessions
+	return sessions, clientNames, namesKnown
 }
 
 // pollSnapshotMarker is a per-call random delimiter no listing will contain
@@ -269,6 +300,20 @@ func RefreshPollCaches(maxAge time.Duration) {
 	}
 	RefreshSessionCache()
 	RefreshPaneInfoCache()
+}
+
+// pollSnapshotClientNamesWithin returns the attached client names from the
+// last batched snapshot when it is fresh enough and reported them. The status
+// bar refresh uses it so a bar change does not fork a second list-clients
+// client right after the sweep's snapshot listed the clients (#3657).
+func pollSnapshotClientNamesWithin(notBefore time.Time) ([]string, bool) {
+	socket := DefaultSocketName()
+	pollSnapshotMu.Lock()
+	defer pollSnapshotMu.Unlock()
+	if !pollSnapshotFreshLocked(socket, notBefore) || !pollSnapshotClientNamesKnown {
+		return nil, false
+	}
+	return append([]string(nil), pollSnapshotClientNames...), true
 }
 
 // GetAttachedSessionsOnSocketsWithin is GetAttachedSessionsOnSockets for a

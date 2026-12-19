@@ -55,6 +55,7 @@ func (i *Instance) OpenContainerShell() (string, error) {
 	killCtx, killCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer killCancel()
 	_ = tmux.ExecContext(killCtx, i.TmuxSocketName, "kill-session", "-t", tmuxName).Run()
+	tmux.InvalidatePollCaches()
 
 	// Omit -w flag: the container's workdir was set during create (respects worktree path).
 	// Pass the docker exec command as discrete tmux args to avoid shell interpolation of
@@ -83,6 +84,7 @@ func (i *Instance) OpenContainerShell() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("creating terminal session: %s: %w", strings.TrimSpace(string(out)), err)
 	}
+	tmux.InvalidatePollCaches()
 	return tmuxName, nil
 }
 

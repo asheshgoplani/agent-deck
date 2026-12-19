@@ -64,6 +64,10 @@ var (
 	sessionCacheTime time.Time
 	// True only when the latest publish listed the default socket itself: retained or other-socket entries prove no absence.
 	sessionCacheListsDefault bool
+	// sessionCacheEpoch is the pollStateEpoch at publish time. The session
+	// listing cache only answers from this snapshot while it still matches,
+	// so a local start/kill/respawn invalidates it immediately.
+	sessionCacheEpoch uint64
 )
 
 // sessionCacheTTL is the single TTL governing both sessionExistsFromCache
@@ -101,6 +105,7 @@ func RefreshSessionCache() {
 			sessionCacheData = activities
 			sessionCacheTime = time.Now()
 			sessionCacheListsDefault = listed[DefaultSocketName()]
+			sessionCacheEpoch = pollStateEpoch.Load()
 			sessionCacheMu.Unlock()
 
 			windowCacheMu.Lock()
@@ -150,6 +155,7 @@ func RefreshSessionCache() {
 		sessionCacheData = nil
 		sessionCacheTime = time.Time{}
 		sessionCacheListsDefault = false
+		sessionCacheEpoch = 0
 		sessionCacheMu.Unlock()
 		// A poller must not reuse a snapshot whose session cache is gone.
 		forgetPollSnapshot()
@@ -164,6 +170,7 @@ func RefreshSessionCache() {
 	sessionCacheData = newSessionCache
 	sessionCacheTime = listing.at
 	sessionCacheListsDefault = true
+	sessionCacheEpoch = pollStateEpoch.Load()
 	sessionCacheMu.Unlock()
 
 	windowCacheMu.Lock()
@@ -277,7 +284,44 @@ var (
 // will look like a pile of dead sessions. A successful probe returning an empty
 // set is authoritative (server present, no sessions / no server running).
 func ListSessionNamesOnSocket(socketName string) (map[string]struct{}, error) {
-	return listSessionsOnSocket(socketName)
+	socket := strings.TrimSpace(socketName)
+	// The default socket's session set was just published by the batched
+	// poll snapshot (or RefreshSessionCache). Answering from it avoids a
+	// second `list-sessions` client on every status pass (#3657). The
+	// published epoch must still match: a local start/kill/respawn bumps
+	// pollStateEpoch and makes the old listing unusable immediately.
+	if socket == DefaultSocketName() {
+		if names, ok := sessionNamesFromPublishedCache(); ok {
+			return names, nil
+		}
+	}
+	key := sessionNamesCacheKey(socket)
+	fp := pollStateFingerprint()
+	if payload, ok := sessionNamesCache.get(key, fp); ok {
+		return decodeSessionNames(payload), nil
+	}
+	names, err := listSessionsOnSocket(socket)
+	if err != nil {
+		return nil, err
+	}
+	sessionNamesCache.put(key, fp, encodeSessionNames(names))
+	return names, nil
+}
+
+// sessionNamesFromPublishedCache returns the default socket's session-name
+// set from the fresh published session cache, or ok=false when the cache is
+// cold, stale, from another server, or predates a local state change.
+func sessionNamesFromPublishedCache() (map[string]struct{}, bool) {
+	sessionCacheMu.RLock()
+	defer sessionCacheMu.RUnlock()
+	if sessionCacheStale() || !sessionCacheListsDefault || sessionCacheEpoch != pollStateEpoch.Load() {
+		return nil, false
+	}
+	names := make(map[string]struct{}, len(sessionCacheData))
+	for name := range sessionCacheData {
+		names[name] = struct{}{}
+	}
+	return names, true
 }
 
 // defaultListSessionsOnSocket returns the set of session names on the given
@@ -448,6 +492,7 @@ func registerSessionInCache(name string) {
 
 	// Add session with current time as activity
 	sessionCacheData[name] = time.Now().Unix()
+	sessionCacheEpoch = pollStateEpoch.Load()
 }
 
 // sessionActivityFromCache gets session activity timestamp from cache

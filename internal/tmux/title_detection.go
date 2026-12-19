@@ -249,6 +249,7 @@ func invalidateSessionAndPaneCaches() {
 	sessionCacheData = nil
 	sessionCacheTime = time.Time{}
 	sessionCacheListsDefault = false
+	sessionCacheEpoch = 0
 	sessionCacheMu.Unlock()
 
 	paneCacheMu.Lock()
@@ -332,6 +333,7 @@ func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]Pan
 	sessionCacheData = sessions
 	sessionCacheTime = now
 	sessionCacheListsDefault = listsDefault
+	sessionCacheEpoch = pollStateEpoch.Load()
 	sessionCacheMu.Unlock()
 
 	paneCacheMu.Lock()
