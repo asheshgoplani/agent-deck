@@ -82,6 +82,11 @@ type hookPayload struct {
 	// child's event (issue #2582). Raw so an unexpected shape never makes the
 	// payload undecodable.
 	Extra json.RawMessage `json:"extra,omitempty"`
+
+	// Reason is Claude Code's SessionEnd reason (clear, resume, logout,
+	// prompt_input_exit, other). Raw so an unexpected type never makes the
+	// payload undecodable; only the names in claudeSessionEndStatus count.
+	Reason json.RawMessage `json:"reason,omitempty"`
 }
 
 // maxHookPlatformLen caps the platform string persisted to the status file.
@@ -279,7 +284,10 @@ func resolveStopHookActive(p hookPayload) bool {
 
 // hookStatusFile is the JSON written to ~/.agent-deck/hooks/{instance_id}.json
 type hookStatusFile struct {
-	Status                   string `json:"status"`
+	Status string `json:"status"`
+	// ExitDisposition qualifies a SessionEnd's legacy status (issue #3603;
+	// see hookRecordOnDisk and session.HookRecordStatus).
+	ExitDisposition          string `json:"exit_disposition,omitempty"`
 	SessionID                string `json:"session_id,omitempty"`
 	Event                    string `json:"event"`
 	Timestamp                int64  `json:"ts"`
@@ -292,7 +300,11 @@ type hookStatusFile struct {
 	CodexStartedSequence     uint64 `json:"codex_started_sequence,omitempty"`
 	CodexCompletedSequence   uint64 `json:"codex_completed_sequence,omitempty"`
 	HookGeneration           string `json:"hook_generation,omitempty"`
-	Sequence                 uint64 `json:"sequence,omitempty"`
+	// LaunchToken is the AGENTDECK_LAUNCH_TOKEN of the process whose hook
+	// wrote the record (issue #3603, session.LaunchTokenEnv): it ties a
+	// clean exit to that launch.
+	LaunchToken string `json:"launch_token,omitempty"`
+	Sequence    uint64 `json:"sequence,omitempty"`
 	// TurnSeq counts the instance's turn edges (UserPromptSubmit and Stop),
 	// one per edge, for the life of the hook file (#3012). Every write carries
 	// it forward under the status lock, so a /clear, a compaction or a new
@@ -400,7 +412,47 @@ func mapHookEventToStatus(p hookPayload) string {
 			return "running"
 		}
 	}
+	if normalizeHookEventKey(p.HookEventName) == "sessionend" {
+		if status, ok := claudeSessionEndStatus(rawString(p.Reason)); ok {
+			return status
+		}
+	}
 	return mapEventToStatus(p.HookEventName)
+}
+
+// claudeSessionEndStatus maps the reason of a Claude Code SessionEnd (issue
+// #3603). The user quitting (/exit, Ctrl-D, logout) is a clean exit: "exited",
+// which the dead pane turns into stopped, not error. /clear and /resume end
+// the conversation but not the process, which is back at its prompt: waiting,
+// never an exit. Any other reason (other, none, an unknown or non-string
+// value) is not matched and keeps the plain SessionEnd mapping, "dead".
+func claudeSessionEndStatus(reason string) (string, bool) {
+	switch reason {
+	case "prompt_input_exit", "logout":
+		return session.HookStatusExited, true
+	case "clear", "resume":
+		return "waiting", true
+	}
+	return "", false
+}
+
+// hookRecordOnDisk is how a mapped status is written to the hook file. Two
+// SessionEnd outcomes of issue #3603 keep a status an older agent-deck
+// already understands, with the new meaning in the optional exit_disposition
+// field (session.HookRecordStatus reads both back):
+//   - the user quit ("exited") is written as "waiting": an older reader takes
+//     a dead pane after it as stopped, as a newer one does.
+//   - a /clear or /resume ("waiting" from a SessionEnd) is written as
+//     "dead", the status every SessionEnd had before: an older reader judges
+//     a crash after it as it always did.
+func hookRecordOnDisk(status, event string) (string, string) {
+	switch {
+	case status == session.HookStatusExited:
+		return "waiting", session.HookExitDispositionExited
+	case session.HookConversationSwitch(status, event):
+		return "dead", session.HookExitDispositionSwitch
+	}
+	return status, ""
 }
 
 // mapEventToStatus maps a hook event to an agent-deck status string.
@@ -849,17 +901,19 @@ func writeHookStatusFull(instanceID, status, sessionID, event, cwd, platform, cl
 
 	sessionID = strings.TrimSpace(sessionID)
 
+	diskStatus, disposition := hookRecordOnDisk(status, event)
 	statusFile := hookStatusFile{
-		Status:     status,
-		SessionID:  sessionID,
-		Event:      event,
-		Timestamp:  time.Now().Unix(),
-		Cwd:        strings.TrimSpace(cwd),
-		Platform:   platform,
-		ClientType: strings.TrimSpace(clientType),
-		Settles:    pi.Settles,
-		PiRunID:    pi.RunID,
-		piSource:   pi.Source,
+		Status:          diskStatus,
+		ExitDisposition: disposition,
+		SessionID:       sessionID,
+		Event:           event,
+		Timestamp:       time.Now().Unix(),
+		Cwd:             strings.TrimSpace(cwd),
+		Platform:        platform,
+		ClientType:      strings.TrimSpace(clientType),
+		Settles:         pi.Settles,
+		PiRunID:         pi.RunID,
+		piSource:        pi.Source,
 
 		PromptFromID: strings.TrimSpace(promptFrom),
 	}
@@ -1062,6 +1116,9 @@ func writeHookStatusFile(instanceID string, statusFile hookStatusFile, mutateAnc
 func writeHookStatusFileLocked(instanceID string, statusFile hookStatusFile, mutateAnchor, held bool) bool {
 	hooksDir := getHooksDir()
 	generation := strings.TrimSpace(os.Getenv("AGENTDECK_HOOK_GENERATION"))
+	if token := strings.TrimSpace(os.Getenv(session.LaunchTokenEnv)); session.ValidLaunchToken(token) {
+		statusFile.LaunchToken = token
+	}
 	// Every write takes the status lock: turn_seq is read from the previous
 	// file and written back, so an unlocked write could lose an increment.
 	if !held {

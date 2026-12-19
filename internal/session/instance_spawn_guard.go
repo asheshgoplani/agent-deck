@@ -229,8 +229,9 @@ func spawnBeganAt(instanceID string) (time.Time, bool) {
 // written while a slow start still holds the lock. The hook ts has
 // whole-second resolution, so a record from the same second as the spawn's
 // start is kept too: a stop and start inside one second reads as before.
+// An "exited" record (a clean /exit, #3603) is an end record too.
 func HookDeadFromEarlierSpawn(instanceID, hookStatus string, hookAt time.Time) bool {
-	if hookStatus != "dead" || hookAt.IsZero() || instanceID == "" {
+	if (hookStatus != "dead" && hookStatus != HookStatusExited) || hookAt.IsZero() || instanceID == "" {
 		return false
 	}
 	began, ok := spawnBeganAt(instanceID)
