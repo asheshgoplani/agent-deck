@@ -1,6 +1,8 @@
 package docker
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -72,5 +74,51 @@ func TestWithMultiRepoPaths_SuffixedNameCollision(t *testing.T) {
 			}
 			assert.Equal(t, tc.want, containerPaths)
 		})
+	}
+}
+
+func TestIssue3696MountDestinations(t *testing.T) {
+	bin := t.TempDir()
+	called := filepath.Join(bin, "called")
+	t.Setenv("PATH", bin)
+	t.Setenv("DOCKER_CALLED", called)
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho \"$@\" >> \"$DOCKER_CALLED\"\n"), 0o755))
+	repos := WithMultiRepoPaths([]string{"/a/src", "/b/src"})
+	extra := func(dest string) ContainerConfigOption { return WithExtraVolumes(map[string]string{t.TempDir(): dest}) }
+	ignore := func(names ...string) ContainerConfigOption { return WithVolumeIgnores(names) }
+	for _, tc := range []struct {
+		name string
+		opts []ContainerConfigOption
+	}{
+		{"normalized extra then repos", []ContainerConfigOption{extra("/workspace/lib/../src/"), repos}},
+		{"repos then extra", []ContainerConfigOption{repos, extra("/workspace/src-1")}},
+		{"ignored alias", []ContainerConfigOption{ignore("src-1"), repos}},
+		{"extra and ignored", []ContainerConfigOption{repos, extra("/workspace//cache"), ignore("cache")}},
+		{"duplicate ignores", []ContainerConfigOption{ignore("cache", "cache")}},
+		{"duplicate extras", []ContainerConfigOption{extra("/data"), extra("/data/.")}},
+		{"workspace extra", []ContainerConfigOption{extra("/workspace"), repos}},
+		{"reserved tmpfs", []ContainerConfigOption{extra("/tmp")}},
+		{"ambiguous extra", []ContainerConfigOption{extra("/data:rw")}},
+		{"ambiguous ignore", []ContainerConfigOption{repos, ignore("src:ro")}},
+		{"dot ignore", []ContainerConfigOption{repos, ignore(".")}},
+		{"root repo", []ContainerConfigOption{WithMultiRepoPaths([]string{"/", "/a/src"})}},
+		{"dot repo", []ContainerConfigOption{WithMultiRepoPaths([]string{"/a/.", "/b/src"})}},
+		{"parent repo", []ContainerConfigOption{WithMultiRepoPaths([]string{"/a/..", "/b/src"})}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "called")
+			t.Setenv("DOCKER_CALLED", marker)
+			_, err := NewContainer("test", "image").Create(t.Context(), NewContainerConfig("/a/src", tc.opts...))
+			assert.Error(t, err)
+			assert.NoFileExists(t, marker, "must reject before invoking Docker")
+		})
+	}
+	cfg := NewContainerConfig("/a/src", extra("/workspace/assets"), ignore("cache"), repos)
+	_, err := NewContainer("test", "image").Create(t.Context(), cfg)
+	require.NoError(t, err)
+	args, err := os.ReadFile(called)
+	require.NoError(t, err)
+	for _, dest := range []string{"/workspace/src ", "/workspace/src-1 ", "/workspace/assets ", "/workspace/cache "} {
+		assert.Contains(t, string(args), dest)
 	}
 }

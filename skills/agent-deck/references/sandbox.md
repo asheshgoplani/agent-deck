@@ -80,6 +80,8 @@ See the full [Configuration Reference](config-reference.md) for details.
 
 ## Volume Mounts
 
+Multi-repository sandboxes mount each repository under `/workspace/<name>`. Repeated repository names receive suffixes such as `-1`. Each repository, extra volume and ignored directory needs a distinct destination after path normalization. If two mounts resolve to the same destination, sandbox creation stops before `docker create`. Choose a different destination or remove the conflicting entry.
+
 ### Automatic Mounts
 
 | Host Path | Container Path | Mode | Purpose |
