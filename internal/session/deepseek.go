@@ -806,7 +806,9 @@ func (i *Instance) deepSeekPromptDelivery() DeepSeekPromptDelivery {
 // "refused" without a route out is only marginally better than losing the
 // message.
 func (i *Instance) PromptDeliveryError() error {
-	if i == nil || i.Tool != "deepseek" {
+	// The tool under the lock: a web edit writes it from its own goroutine
+	// while the TUI and the web send path call this (#3639).
+	if i == nil || i.GetToolThreadSafe() != "deepseek" {
 		return nil
 	}
 	if i.deepSeekPromptDelivery() != DeepSeekPromptUnsupported {

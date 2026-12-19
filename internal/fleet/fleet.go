@@ -118,6 +118,11 @@ const (
 	// DefaultConfirmDelay separates those probes.
 	DefaultConfirmDelay = 750 * time.Millisecond
 
+	// DefaultExitGrace is how long, in all, a recovery sweep waits for the
+	// background SessionEnd of Claude sessions whose exit is unresolved
+	// (Recoverer.ExitVerdict, issue #3603).
+	DefaultExitGrace = 5 * time.Second
+
 	// DefaultMinDead is the smallest number of down sessions that can be called
 	// a mass death rather than an isolated crash.
 	DefaultMinDead = 3

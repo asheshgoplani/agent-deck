@@ -47,6 +47,7 @@ type loadSessionsMsg struct {
 	initialCosts          *initialCostTotals
 	initialPreviewKey     string
 	initialPreviewContent string
+	initialPreviewPane    bool
 	initialPreviewErr     error
 	initialPreviewFetched bool
 	initialTriggers       *triggersPolledMsg
@@ -105,6 +106,7 @@ type (
 type previewFetchedMsg struct {
 	previewKey string // cache key: sessionID or sessionID:windowIndex
 	content    string
+	fromPane   bool // true only for a live pane capture (not a stored fallback record)
 	err        error
 	started    time.Time // tui.preview stamp; zero unless timings are on
 }

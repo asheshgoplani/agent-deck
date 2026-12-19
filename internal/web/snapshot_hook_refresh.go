@@ -3,6 +3,8 @@ package web
 import (
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
+
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/sessionstatus"
 )
@@ -60,13 +62,15 @@ func applyHookStatusToMenuSession(sess *MenuSession, hs *session.HookStatus, now
 	acked := sess.Acknowledged && hs != nil &&
 		session.HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, sess.AcknowledgedAt)
 	out := sessionstatus.Derive(sessionstatus.Input{
-		Tool:              sess.Tool,
-		PriorStatus:       sess.Status,
-		Hook:              hs,
-		Now:               now,
-		AllowStaleWaiting: !session.IsCodexCompatible(sess.Tool),
-		Acknowledged:      acked,
-		InstanceID:        sess.ID,
+		Tool:                   sess.Tool,
+		PriorStatus:            sess.Status,
+		Hook:                   hs,
+		Now:                    now,
+		AllowStaleWaiting:      !session.IsCodexCompatible(sess.Tool),
+		Acknowledged:           acked,
+		InstanceID:             sess.ID,
+		PaneEnd:                func() (bool, int, bool) { return menuSessionPaneEnd(sess) },
+		PriorErrorFromExitCode: sess.ErrorFromExitCode,
 	})
 	// Same call as the Codex fast path in Instance.updateStatus: a completion
 	// older than the user's last visit was already seen. The seen mark must
@@ -76,4 +80,24 @@ func applyHookStatusToMenuSession(sess *MenuSession, hs *session.HookStatus, now
 		out.Status = session.StatusIdle
 	}
 	sess.Status = out.Status
+}
+
+// menuSessionPaneEnd reports whether a published session's process has
+// ended now: its tmux session is gone, or tmux keeps the dead pane
+// (remain-on-exit) and gives its exit code. The overlay asks it only for a
+// clean-exit hook (issue #3603), so the GET path probes tmux for a session
+// the user just quit, not per row. A row with no tmux name gives no verdict.
+// A variable so tests answer it without a tmux server.
+var menuSessionPaneEnd = func(sess *MenuSession) (ended bool, exitCode int, haveExitCode bool) {
+	if sess == nil || sess.TmuxSession == "" {
+		return false, 0, false
+	}
+	if !tmux.HasSessionOnSocket(sess.TmuxSocketName, sess.TmuxSession) {
+		return true, 0, false
+	}
+	// A nonzero code is kept for the launch, as the status pass keeps it,
+	// so it stays final after tmux drops the pane (issue #3603).
+	pane := &tmux.Session{Name: sess.TmuxSession, SocketName: sess.TmuxSocketName}
+	code, dead := session.SampleLaunchPaneExit(sess.ID, sess.Tool, pane.PaneDeadExitStatus)
+	return dead, code, dead
 }

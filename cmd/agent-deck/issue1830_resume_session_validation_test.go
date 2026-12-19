@@ -128,7 +128,7 @@ func sandboxedCLIEnv(tmpHome string) []string {
 		"XDG_CONFIG_HOME="+filepath.Join(tmpHome, ".config"),
 		"XDG_DATA_HOME="+filepath.Join(tmpHome, ".local", "share"),
 		"XDG_CACHE_HOME="+filepath.Join(tmpHome, ".cache"),
-		"AGENTDECK_PROFILE=test-1830",
+		"AGENTDECK_PROFILE="+cliTestProfile,
 		"TERM=dumb",
 	)
 }

@@ -44,3 +44,33 @@ func TestWithMultiRepoPaths_DuplicateNames(t *testing.T) {
 	assert.Contains(t, containerPaths, "/workspace/src-1")
 	assert.Contains(t, containerPaths, "/workspace/src-2")
 }
+
+func TestWithMultiRepoPaths_SuffixedNameCollision(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		paths []string
+		want  []string
+	}{
+		{
+			name:  "generated suffix collides with later basename",
+			paths: []string{"/a/src", "/b/src", "/c/src-1"},
+			want:  []string{"/workspace/src", "/workspace/src-1", "/workspace/src-1-1"},
+		},
+		{
+			name:  "earlier basename collides with generated suffix",
+			paths: []string{"/a/src-1", "/b/src", "/c/src"},
+			want:  []string{"/workspace/src-1", "/workspace/src", "/workspace/src-2"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := NewContainerConfig(tc.paths[0], WithMultiRepoPaths(tc.paths))
+			var containerPaths []string
+			for _, v := range cfg.volumes {
+				containerPaths = append(containerPaths, v.containerPath)
+			}
+			assert.Equal(t, tc.want, containerPaths)
+		})
+	}
+}

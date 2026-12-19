@@ -142,6 +142,27 @@ func UntrackedTmuxSessions(instances []*Instance) ([]UntrackedTmuxSession, error
 // zero edits for 1–3 characters, one for 4–5, and two for longer queries.
 // Supports status filters: "waiting", "running", "idle", "error"
 func FilterByQuery(instances []*Instance, query string) []*Instance {
+	return FilterByQueryFields(instances, query, func(inst *Instance) SearchFields {
+		return SearchFields{Title: inst.Title, ProjectPath: inst.ProjectPath, Tool: inst.Tool, Status: inst.Status}
+	})
+}
+
+// SearchFields are the values FilterByQueryFields matches a session on: the
+// stored title, project path and launch tool, and the status.
+type SearchFields struct {
+	Title       string
+	ProjectPath string
+	Tool        string
+	Status      Status
+}
+
+// FilterByQueryFields is FilterByQuery with the matched values supplied by
+// fields instead of read from each Instance, for a caller that shares the
+// instances with goroutines editing them (the TUI, whose sessions a web PATCH
+// renames): fields returns a copy taken under the session's lock or from a
+// published snapshot. The returned slice holds the given instances,
+// unchanged; fields is called at most once per instance.
+func FilterByQueryFields(instances []*Instance, query string, fields func(*Instance) SearchFields) []*Instance {
 	if query == "" {
 		return instances
 	}
@@ -161,7 +182,13 @@ func FilterByQuery(instances []*Instance, query string) []*Instance {
 	// overlay and tui-reference.md write the words as "/waiting": the search
 	// box is opened with "/", so a second, typed slash is accepted too.
 	if status, ok := statusFilters[strings.TrimPrefix(query, "/")]; ok {
-		return filterByStatus(instances, status)
+		filtered := make([]*Instance, 0)
+		for _, inst := range instances {
+			if fields(inst).Status == status {
+				filtered = append(filtered, inst)
+			}
+		}
+		return filtered
 	}
 
 	// Local fuzzy search on title, path, tool. Results are ranked by edit
@@ -176,7 +203,8 @@ func FilterByQuery(instances []*Instance, query string) []*Instance {
 
 	for _, inst := range instances {
 		best := -1
-		for _, field := range []string{inst.Title, inst.ProjectPath, inst.Tool} {
+		f := fields(inst)
+		for _, field := range []string{f.Title, f.ProjectPath, f.Tool} {
 			if d, ok := localQueryDistance(field, query); ok && (best < 0 || d < best) {
 				best = d
 			}
@@ -238,17 +266,6 @@ func localQueryDistance(text, query string) (int, bool) {
 		return best, true
 	}
 	return 0, false
-}
-
-// filterByStatus returns only instances with the specified status
-func filterByStatus(instances []*Instance, status Status) []*Instance {
-	filtered := make([]*Instance, 0)
-	for _, inst := range instances {
-		if inst.Status == status {
-			filtered = append(filtered, inst)
-		}
-	}
-	return filtered
 }
 
 // detectToolFromName tries to detect tool type from session name

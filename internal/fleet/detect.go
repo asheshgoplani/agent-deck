@@ -17,8 +17,14 @@ type Assessment struct {
 	Alive int
 	// Down is how many are recovery candidates (len(Candidates)).
 	Down int
-	// Skipped is how many were intentionally not running (stopped/queued/archived).
+	// Skipped is how many were intentionally not running (stopped/queued/archived,
+	// plus the CleanExits below).
 	Skipped int
+	// CleanExits are confirmed-down sessions whose stored status still claims
+	// a live agent but whose hook record says the user quit this launch on
+	// purpose (Claude /exit, issue #3603). They are counted in Skipped and
+	// never planned or restarted.
+	CleanExits []Candidate
 	// MassDeath is true when the down set is large enough, both absolutely and
 	// as a share of should-be-alive sessions, to read as a fleet-wide event
 	// rather than one crashed session.
@@ -58,6 +64,18 @@ type Detector struct {
 	// Group, when set, restricts the scan to that group path and its
 	// descendants. Everything outside is classified HealthSkipped.
 	Group string
+
+	// CleanExit reports whether a confirmed-down session's hook record holds
+	// the user's clean exit of its current launch (issue #3603). Such a row may
+	// still be stored as waiting/running/error when no status pass ran after
+	// the quit; recovering it would relaunch an agent the user closed. nil
+	// disables the check.
+	//
+	// Deliberately NOT the general dead-pane verdict: a pane that vanished
+	// after an ordinary Stop record also reads "stopped" there, which would
+	// skip every session of a mass tmux-server death — the event this package
+	// exists to recover. Only a confirmed clean exit is skipped.
+	CleanExit func(*session.Instance) bool
 }
 
 // NewDetector returns a Detector wired to real tmux probes and defaults.
@@ -74,6 +92,7 @@ func NewDetector() *Detector {
 		ConfirmDelay:  DefaultConfirmDelay,
 		MinDead:       DefaultMinDead,
 		DeadFraction:  DefaultDeadFraction,
+		CleanExit:     (*session.Instance).HookRecordsCleanExit,
 	}
 }
 
@@ -128,11 +147,17 @@ func (d *Detector) Assess(instances []*session.Instance) Assessment {
 	}
 
 	for _, p := range maybeDown {
-		as.Candidates = append(as.Candidates, Candidate{
-			Instance: p.inst,
-			Health:   HealthDown,
-			Status:   p.status,
-		})
+		c := Candidate{Instance: p.inst, Health: HealthDown, Status: p.status}
+		// Read only for confirmed-down rows: the hook file is the user's
+		// word that this launch ended on purpose, and a live pane never
+		// reaches here.
+		if d.CleanExit != nil && d.CleanExit(p.inst) {
+			c.Health = HealthSkipped
+			as.CleanExits = append(as.CleanExits, c)
+			as.Skipped++
+			continue
+		}
+		as.Candidates = append(as.Candidates, c)
 	}
 	as.Down = len(as.Candidates)
 

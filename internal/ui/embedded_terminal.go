@@ -17,6 +17,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/clipboard"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	deckterminal "github.com/asheshgoplani/agent-deck/internal/terminal"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 	"github.com/charmbracelet/x/vt"
 	"github.com/creack/pty"
@@ -270,6 +271,19 @@ func renderTerminalSnapshot(
 	size embeddedTerminalSize,
 	scrollOffset int,
 ) (string, int) {
+	return renderTerminalSnapshotSource(content, size, scrollOffset, true)
+}
+
+// renderTerminalSnapshotSource renders content through the snapshot emulator.
+// tagLinks is true only when content is a live pane capture; stored text
+// (spawn-failure and auth-hold records) passes false, so its links stay
+// untagged and the frame filter drops them.
+func renderTerminalSnapshotSource(
+	content string,
+	size embeddedTerminalSize,
+	scrollOffset int,
+	tagLinks bool,
+) (string, int) {
 	size = clampEmbeddedTerminalSize(size)
 	lines := strings.Split(content, "\n")
 	if len(lines) > 0 && lines[len(lines)-1] == "" {
@@ -285,7 +299,12 @@ func renderTerminalSnapshot(
 	emulator := vt.NewSafeEmulator(size.Cols, size.Rows)
 	defer func() { _ = emulator.Close() }()
 	_, _ = emulator.WriteString(strings.Join(lines, "\r\n"))
+	// The emulator's links are the pane's own: tag them so the frame
+	// filter keeps them (termtext.CleanFrame drops every untagged link).
 	rendered := emulator.Render()
+	if tagLinks {
+		rendered = termtext.TagLinks(rendered)
+	}
 	return ensureExactWidth(ensureExactHeight(rendered, size.Rows), size.Cols), scrollOffset
 }
 
@@ -395,10 +414,13 @@ func (t *embeddedTerminal) Resize(size embeddedTerminalSize) error {
 	return nil
 }
 
+// Render returns the emulator's screen. Its OSC 8 links are tagged as the
+// deck's own (termtext.TagLinks) so the frame filter keeps them.
 func (t *embeddedTerminal) Render() string {
 	t.emulatorFrameMu.RLock()
-	defer t.emulatorFrameMu.RUnlock()
-	return t.emulator.Render()
+	rendered := t.emulator.Render()
+	t.emulatorFrameMu.RUnlock()
+	return termtext.TagLinks(rendered)
 }
 
 func (t *embeddedTerminal) Cursor() embeddedCursorState {

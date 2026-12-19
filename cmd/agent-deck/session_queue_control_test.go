@@ -54,7 +54,7 @@ func TestQueueControlWaitsForTypingEvidence(t *testing.T) {
 	for _, operation := range []string{"release", "cancel"} {
 		t.Run(operation, func(t *testing.T) {
 			home := t.TempDir()
-			dir := filepath.Join(home, ".local", "share", "agent-deck", "profiles", "ch_support_test", "sendqueue")
+			dir := filepath.Join(home, ".local", "share", "agent-deck", "profiles", cliTestProfile, "sendqueue")
 			id := sendqueue.NewID(time.Now())
 			rec := &sendqueue.Record{SendID: id, SessionID: "typing-target", State: sendqueue.StateTyping, Attempts: 1, SentAt: time.Now().UTC().Format(time.RFC3339Nano)}
 			if err := sendqueue.Save(dir, rec); err != nil {

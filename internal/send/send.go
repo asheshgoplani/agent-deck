@@ -327,8 +327,14 @@ func ParsePromptFromComposerBlock(lines []string) (string, bool) {
 // and parses the prompt between them, with a fallback for layouts without dividers.
 func CurrentComposerPrompt(content string) (string, bool) {
 	lines := composerSearchLines(content)
-	if body, ok := framedComposerPrompt(lines); ok {
-		return body, true
+	top, bottom, st := composerFrame(lines)
+	switch st {
+	case frameFound:
+		return ParsePromptFromComposerBlock(lines[top+1 : bottom])
+	case frameRejected:
+		// Border lines that are not the composer: a prompt glyph elsewhere
+		// in the pane must not stand in for the input box.
+		return "", false
 	}
 
 	// Fallback for layouts without clear divider lines: look near the bottom
@@ -360,9 +366,9 @@ func composerSearchLines(content string) []string {
 	return lines
 }
 
-// framedComposerPrompt is CurrentComposerPrompt's primary path: the prompt
-// between the composer's borders (ComposerBounds), which matches the top
-// border Claude 2.1.296 draws with the session name in it.
+// framedComposerPrompt is the prompt between the composer's validated
+// borders (ComposerBounds), which matches the top border Claude 2.1.296
+// draws with the session name in it.
 func framedComposerPrompt(lines []string) (string, bool) {
 	top, bottom := ComposerBounds(lines)
 	if top < 0 || top+1 >= bottom {

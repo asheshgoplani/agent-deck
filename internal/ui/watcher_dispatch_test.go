@@ -174,10 +174,10 @@ func TestDeliverToConductorPane_StatusActiveIsToolAgnosticSuccess(t *testing.T) 
 	}
 }
 
-// TestDeliverToConductorPane_NonComposerSwallowRecoversViaStatus: a non-Claude
-// agent whose first Enter was dropped is recovered by bounded fallback Enters,
-// then confirmed once status flips to active.
-func TestDeliverToConductorPane_NonComposerSwallowRecoversViaStatus(t *testing.T) {
+// TestDeliverToConductorPane_NonComposerConfirmedByStatus: a pane with no
+// composer to identify gets no blind Enter (#3660); a status transition to
+// active still confirms the delayed Enter of the send itself.
+func TestDeliverToConductorPane_NonComposerConfirmedByStatus(t *testing.T) {
 	p := &fakeConductorPane{
 		statuses: []string{"idle", "idle", "active"},
 		captures: []string{nonComposerPane()},
@@ -185,22 +185,22 @@ func TestDeliverToConductorPane_NonComposerSwallowRecoversViaStatus(t *testing.T
 	if err := deliverToConductorPaneTuned(p, "[slack] u: hi", 40, 0); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if p.enterCalls != 2 {
-		t.Errorf("want 2 fallback Enters before active, got %d", p.enterCalls)
+	if p.enterCalls != 0 {
+		t.Errorf("no blind Enter expected, got %d", p.enterCalls)
 	}
 }
 
-// TestDeliverToConductorPane_NonComposerBlindEntersAreBounded: with no composer
-// introspection and no active transition, fallback Enters are capped (so a
-// delivered-but-idle agent is not spammed) and the drop is reported.
-func TestDeliverToConductorPane_NonComposerBlindEntersAreBounded(t *testing.T) {
+// TestDeliverToConductorPane_NonComposerNeverActiveIsReported: with no
+// composer and no active transition, nothing is pressed and the drop is
+// reported.
+func TestDeliverToConductorPane_NonComposerNeverActiveIsReported(t *testing.T) {
 	p := &fakeConductorPane{captures: []string{nonComposerPane()}} // status always ""
 	err := deliverToConductorPaneTuned(p, "[slack] u: hi", 40, 0)
 	if err == nil {
 		t.Fatal("expected error when no submission signal is ever observed")
 	}
-	if p.enterCalls != blindEnterCap {
-		t.Errorf("fallback Enters must be capped at %d, got %d", blindEnterCap, p.enterCalls)
+	if p.enterCalls != 0 {
+		t.Errorf("no blind Enter expected, got %d", p.enterCalls)
 	}
 }
 

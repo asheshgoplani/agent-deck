@@ -54,18 +54,13 @@ func numberedDialogOpen(content string) bool {
 	return false
 }
 
-// insideComposer reports that line i is the composer's prompt line: a border
-// line directly above it and another one below it.
+// insideComposer reports that line i is the composer's prompt line: the row
+// right under the top border of the validated composer frame
+// (send.ComposerBounds), so border-shaped pane output around a highlighted
+// option cannot pass it off as a draft.
 func insideComposer(lines []string, i int) bool {
-	if i == 0 || !send.IsComposerBorderLine(lines[i-1]) {
-		return false
-	}
-	for _, l := range lines[i+1:] {
-		if send.IsComposerBorderLine(l) {
-			return true
-		}
-	}
-	return false
+	top, bottom := send.ComposerBounds(lines)
+	return top >= 0 && i == top+1 && i < bottom
 }
 
 var selectedNumberedOption = regexp.MustCompile(`^\s*❯\s*\d+\.\s+\S`)
@@ -96,6 +91,12 @@ func (g *promptGuardTarget) check(raw string, captureErr error) error {
 		if g.typedBatches > 0 {
 			g.refusalPane = content
 		}
+		return errInputPromptUnavailable
+	}
+	if session.IsClaudeCompatible(g.tool) && send.ComposerFrameRejected(content) {
+		// Border lines that are not Claude's composer: the input box
+		// cannot be located (no_prompt), whatever the idle detector saw.
+		g.refused = true
 		return errInputPromptUnavailable
 	}
 	if detector.HasPrompt(content) {

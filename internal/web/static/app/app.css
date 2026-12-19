@@ -1427,7 +1427,7 @@ div.chat-tool, .chat-tool summary, .chat-note { overflow: hidden; text-overflow:
 /* ==================== PHONE LAYOUT (opt-in, [web] phone_view) ==================== */
 .phone-loading { margin: 0; padding: 16px; color: var(--muted); background: var(--bg); height: 100%; }
 .phone-shell {
-  height: 100%; display: flex; flex-direction: column; overflow: hidden;
+  height: var(--app-height, 100dvh); display: flex; flex-direction: column; overflow: hidden;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) calc(var(--keyboard-inset, 0px) + env(safe-area-inset-bottom)) env(safe-area-inset-left);
   background: var(--bg); color: var(--text); font-size: 16px;
 }

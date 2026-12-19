@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -123,6 +124,8 @@ type InstanceData struct {
 	ConductorName string `json:"conductor_name,omitempty"`
 	// ReportsTo mirrors Instance.ReportsTo (tool_data extras zone, issue #3165).
 	ReportsTo string `json:"reports_to,omitempty"`
+	// ForkedFrom mirrors Instance.ForkedFrom (tool_data extras zone, issue #3639).
+	ForkedFrom string `json:"forked_from,omitempty"`
 	// SubcommandPassthrough mirrors Instance.SubcommandPassthrough (#1821).
 	// Persisted via the tool_data extras zone (see
 	// applySubcommandPassthrough), not a dedicated SQL column, so
@@ -355,7 +358,42 @@ type Storage struct {
 // If profile is empty, uses the effective profile (from env var or config).
 // Automatically runs migration from old layout if needed, then opens SQLite.
 // If sessions.json exists and state.db is empty, auto-migrates data.
+//
+// Whether a missing named profile is created depends on the process: the
+// library default creates it, and the agent-deck CLI calls
+// RequireExistingProfiles so only commands that open with OpenStorage and
+// MayCreateProfile can create one.
 func NewStorageWithProfile(profile string) (*Storage, error) {
+	create, report := implicitProfileCreation()
+	st, err := OpenStorage(profile, create)
+	if err != nil && report != nil {
+		name, resolveErr := ResolveProfileForStorageQuiet(profile)
+		if resolveErr != nil {
+			name = profile
+		}
+		report(name, err)
+	}
+	return st, err
+}
+
+// OpenStorage opens a profile's store. With ExistingProfileOnly a named
+// profile without a store is an *UnknownProfileError (or, when its store
+// sits under the other data root, the ErrStoreExistsElsewhere error) and
+// nothing is created: no directory, no database. The default profile is
+// always created on first use.
+//
+// When the process installed SanitizeStorageErrors, the text of every error
+// returned here goes through that one function; errors.Is and errors.As
+// still see the original error.
+func OpenStorage(profile string, create ProfileCreation) (*Storage, error) {
+	st, err := openStorage(profile, create)
+	if err != nil {
+		return nil, sanitizeStorageError(err)
+	}
+	return st, nil
+}
+
+func openStorage(profile string, create ProfileCreation) (*Storage, error) {
 	// Run profile layout migration if needed (safe to call multiple times)
 	needsMigration, err := NeedsMigration()
 	if err != nil {
@@ -383,22 +421,45 @@ func NewStorageWithProfile(profile string) (*Storage, error) {
 		return nil, err
 	}
 
-	// A brand-new store is only created when the profile has no store under
-	// the other data root (stray XDG store incidents, 2026-09-19/20).
-	if err := guardNewProfileStore(effectiveProfile, profileDir); err != nil {
-		return nil, err
-	}
-
-	// Ensure directory exists with secure permissions (0700 = owner only)
-	if err := os.MkdirAll(profileDir, 0700); err != nil {
-		return nil, fmt.Errorf("failed to create storage directory: %w", err)
-	}
-
-	// Open SQLite database
 	dbPath := filepath.Join(profileDir, "state.db")
-	db, err := statedb.Open(dbPath)
+	var db *statedb.StateDB
+	hasDB, hasJSON, err := profileStoreState(profileDir)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open state database: %w", err)
+		return nil, fmt.Errorf("checking profile %q: %w", effectiveProfile, err)
+	}
+	switch {
+	case hasDB && create == ExistingProfileOnly && effectiveProfile != DefaultProfile:
+		// Never recreate a store removed after the check above.
+		if db, err = statedb.OpenExisting(dbPath); err != nil {
+			if _, statErr := os.Stat(dbPath); errors.Is(statErr, fs.ErrNotExist) {
+				return nil, unknownProfileError(effectiveProfile, profileDir)
+			}
+			return nil, fmt.Errorf("failed to open state database: %w", err)
+		}
+	case !hasDB && !hasJSON && create == ExistingProfileOnly && effectiveProfile != DefaultProfile:
+		return nil, unknownProfileError(effectiveProfile, profileDir)
+	default:
+		// A brand-new store is only created when the profile has no store
+		// under the other data root (stray XDG store incidents, 2026-09-19/20).
+		if err := guardNewProfileStore(effectiveProfile, profileDir); err != nil {
+			return nil, err
+		}
+
+		// Ensure directory exists with secure permissions (0700 = owner only)
+		if err := os.MkdirAll(profileDir, 0700); err != nil {
+			return nil, fmt.Errorf("failed to create storage directory: %w", err)
+		}
+
+		// Open SQLite database. A pre-SQLite sessions.json still migrates
+		// into a new state.db below; that profile already existed.
+		var created bool
+		db, created, err = statedb.OpenCreating(dbPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to open state database: %w", err)
+		}
+		if created && !hasJSON && effectiveProfile != DefaultProfile {
+			defer reportProfileCreated(effectiveProfile)
+		}
 	}
 
 	// Create tables if they don't exist.
@@ -1335,6 +1396,8 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		applyConductorName(m, inst.storedConductorName())
 		// Issue #3165: the launcher this session reports to.
 		applyReportsTo(m, inst.ReportsTo, inst.reportsToCleared)
+		// #3639: the session this one was forked from. Never cleared.
+		applyForkedFrom(m, inst.ForkedFrom)
 		// #2260: the per-session context-level override lives in the same extras
 		// zone so a restart from any process honours `session set ... context-level`.
 		applyToolDataString(m, toolDataContextLevelKey, inst.ContextLevel)
@@ -1397,7 +1460,9 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		}
 		applyDevinSessionID(m, devinSID)
 		applyDevinDetectedAt(m, devinDetectedAt)
-		applyCrossHarnessLineage(m, inst.SupersededBy, inst.Supersedes)
+		// The TUI saves the live pointers the switch worker updates, so read
+		// the successor under its lock (#3639).
+		applyCrossHarnessLineage(m, inst.SupersededByThreadSafe(), inst.Supersedes)
 		return true
 	})
 
@@ -1888,6 +1953,7 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 			IdentityInjectionDisabled:    instData.IdentityInjectionDisabled,
 			ConductorName:                instData.ConductorName,
 			ReportsTo:                    instData.ReportsTo,
+			ForkedFrom:                   instData.ForkedFrom,
 			ContextLevel:                 instData.ContextLevel,
 			InstructionsFiles:            instData.InstructionsFiles,
 			QueuedMessage:                instData.QueuedMessage,

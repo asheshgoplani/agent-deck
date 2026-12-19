@@ -197,6 +197,36 @@ func TestIsTextAllowsARuneCutAtTheSniffLimit(t *testing.T) {
 	}
 }
 
+func TestIsTextRejectsInvalidTrailingBytesWhenTruncated(t *testing.T) {
+	prefix := []byte(strings.Repeat("a", 10))
+	for _, tail := range [][]byte{
+		{0xc3},             // 1/2 of U+00E9
+		{0xe0},             // 1/3 of U+0905
+		{0xe0, 0xa4},       // 2/3 of U+0905
+		{0xf0},             // 1/4 of U+1F600
+		{0xf0, 0x9f},       // 2/4 of U+1F600
+		{0xf0, 0x9f, 0x98}, // 3/4 of U+1F600
+	} {
+		if !isText(append(append([]byte(nil), prefix...), tail...), true) {
+			t.Errorf("isText(prefix+%x, true) = false, want true", tail)
+		}
+	}
+	for _, tail := range [][]byte{
+		{0xff},
+		{0xff, 0xff, 0xff, 0xff},
+		{0x80},       // orphan continuation byte
+		{0xc0},       // overlong 2-byte lead
+		{0xe0, 0x80}, // overlong 3-byte prefix
+		{0xed, 0xa0}, // UTF-16 surrogate prefix
+		{0xf4, 0x90}, // > U+10FFFF prefix
+		{0xc3, 0xc3}, // two lead bytes
+	} {
+		if isText(append(append([]byte(nil), prefix...), tail...), true) {
+			t.Errorf("isText(prefix+%x, true) = true, want false", tail)
+		}
+	}
+}
+
 // The open goes through os.Root on the resolved root, so a symlink swapped in
 // between the resolve-and-check and the open still can't leave the root. This
 // calls the open step directly with what such a race would hand it.

@@ -268,9 +268,11 @@ var envLongOptionsWithValue = map[string]bool{"--unset": true, "--chdir": true, 
 var niceLongOptionsWithValue = map[string]bool{"--adjustment": true}
 
 // afterOptions returns the index of the first word after the options that
-// start at words[i]. A short option ending in one of shortWithValue, or a long
-// option in longWithValue, takes the next word as its value. "--" ends the
-// options, and a lone "-" (env's spelling of -i) is itself an option.
+// start at words[i]. A short option takes the next word as its value only when
+// the first option letter in shortWithValue appears at the end of the word
+// (otherwise the remaining bytes are its attached value). A long option in
+// longWithValue takes the next word as its value. "--" ends the options, and a
+// lone "-" (env's spelling of -i) is itself an option.
 func afterOptions(words []string, i int, shortWithValue string, longWithValue map[string]bool) int {
 	for i < len(words) {
 		word := words[i]
@@ -286,8 +288,13 @@ func afterOptions(words []string, i int, shortWithValue string, longWithValue ma
 			}
 		case strings.HasPrefix(word, "-"):
 			i++
-			if strings.ContainsRune(shortWithValue, rune(word[len(word)-1])) {
-				i++
+			for j := 1; j < len(word); j++ {
+				if strings.IndexByte(shortWithValue, word[j]) >= 0 {
+					if j == len(word)-1 {
+						i++
+					}
+					break
+				}
 			}
 		default:
 			return i

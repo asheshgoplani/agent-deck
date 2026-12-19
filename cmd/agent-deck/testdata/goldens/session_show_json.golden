@@ -6,6 +6,7 @@
   "can_restart": true,
   "claude_session_id": "",
   "created_at": "<TIMESTAMP>",
+  "forked_from": "",
   "group": "my-sessions",
   "hook_status": "",
   "hook_status_fresh": false,

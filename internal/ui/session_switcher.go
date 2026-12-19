@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // switcherIdleCommit is how long the switcher waits after the last Ctrl+S /
@@ -99,14 +100,22 @@ func NewSessionSwitcher() *SessionSwitcher { return &SessionSwitcher{} }
 // re-attach path and is tracked as a follow-up.
 func (s *SessionSwitcher) Show(fromID string, allInstances []*session.Instance, subtitles map[string]string) bool {
 	list := make([]*session.Instance, 0, len(allInstances))
+	// #3639/#1753: Show runs on the update loop, so each session is read
+	// only if its lock is free right now; a busy one stays switchable (as in
+	// the send-output picker) and sorts as never accessed.
+	accessed := make(map[*session.Instance]time.Time, len(allInstances))
 	for _, inst := range allInstances {
 		if inst == nil {
 			continue
 		}
-		// Mirror the send-output picker: only switchable (live) sessions.
-		switch inst.GetStatusThreadSafe() {
-		case session.StatusError, session.StatusStopped:
-			continue
+		f, ok := inst.TryDisplayFieldsThreadSafe()
+		if ok {
+			// Mirror the send-output picker: only switchable (live) sessions.
+			switch f.Status {
+			case session.StatusError, session.StatusStopped:
+				continue
+			}
+			accessed[inst] = f.LastAccessedAt
 		}
 		list = append(list, inst)
 	}
@@ -122,7 +131,7 @@ func (s *SessionSwitcher) Show(fromID string, allInstances []*session.Instance, 
 	// MarkAccessed'd on detach, so it sorts to the front — pre-selecting it
 	// means the first Ctrl+S step lands on the most-recent other session.
 	sort.SliceStable(list, func(i, j int) bool {
-		return list[i].GetLastAccessedAtThreadSafe().After(list[j].GetLastAccessedAtThreadSafe())
+		return accessed[list[i]].After(accessed[list[j]])
 	})
 
 	cursor := 0
@@ -237,18 +246,34 @@ func (s *SessionSwitcher) dialogView(availableWidth int) string {
 	natural := max(cellWidth(header), cellWidth(footerCycle), cellWidth(footerNav))
 	for i, inst := range s.sessions {
 		var indicator, label, subtitle string
-		if state, ok := s.labels[inst.ID]; ok {
+		// The configured tool: a copy under a lock free right now, else the
+		// one captured at open; never the live field a web PATCH writes
+		// (#3639), never a wait (#1753).
+		live, liveOK := inst.TryDisplayFieldsThreadSafe()
+		state, ok := s.labels[inst.ID]
+		rawTool := state.fields.Tool
+		if liveOK {
+			rawTool = live.Tool
+		}
+		if ok {
 			// Lock-free path (#1753): status and labels from the render
 			// snapshot captured at open time — no Instance.mu per row.
 			indicator = statusIndicator(state.status)
 			label, subtitle = sessionDisplayLabelsFromState(state)
+		} else if liveOK {
+			indicator = statusIndicator(live.Status)
+			label = termtext.CleanField(live.Title)
+			subtitle = s.subtitles[inst.ID]
+			if live.AutoName && subtitle == "" {
+				subtitle = cleanPaneTitle(live.AutoNameDescription)
+			}
 		} else {
-			indicator = statusIndicator(inst.GetStatusThreadSafe())
-			label, subtitle = sessionDisplayLabels(inst, s.subtitles[inst.ID])
+			indicator = statusIndicator("")
+			label = termtext.CleanField(inst.ID)
 		}
 		tool := ""
-		if inst.Tool != "" {
-			tool = fmt.Sprintf(" (%s)", inst.Tool)
+		if rawTool != "" {
+			tool = fmt.Sprintf(" (%s)", termtext.CleanField(rawTool))
 		}
 		title := label + tool
 
