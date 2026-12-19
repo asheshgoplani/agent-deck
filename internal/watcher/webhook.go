@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
@@ -99,9 +100,9 @@ func (a *WebhookAdapter) Setup(_ context.Context, config AdapterConfig) error {
 		port = "18460"
 	}
 
-	bind := config.Settings["bind"]
-	if bind == "" {
-		bind = "127.0.0.1"
+	bind, err := normalizeBindHost(config.Settings["bind"])
+	if err != nil {
+		return fmt.Errorf("webhook watcher %q: %w", config.Name, err)
 	}
 
 	raw, hasSecret := config.Settings["secret"]
@@ -126,7 +127,7 @@ func (a *WebhookAdapter) Setup(_ context.Context, config AdapterConfig) error {
 				config.Name, toml))
 	}
 
-	a.addr = joinBindAddr(bind, port)
+	a.addr = net.JoinHostPort(bind, port)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /webhook", a.handlePost)
@@ -364,10 +365,25 @@ func verifyWebhookSignature(secret, signature, stamp, sender string, body []byte
 	return hmac.Equal(mac.Sum(nil), expected)
 }
 
+// normalizeBindHost returns the unbracketed host for both the loopback check
+// and net.JoinHostPort. An empty host passed to net.Listen binds all interfaces.
+func normalizeBindHost(bind string) (string, error) {
+	if bind == "" {
+		return "127.0.0.1", nil
+	}
+	host := strings.TrimSpace(bind)
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	if host == "" || strings.ContainsAny(host, "[]") || strings.ContainsFunc(host, unicode.IsSpace) {
+		return "", fmt.Errorf("invalid bind %q: expected a hostname or IP address", bind)
+	}
+	return host, nil
+}
+
 // isLoopbackBind reports whether bind only listens on this machine:
 // localhost, an address in 127.0.0.0/8, or ::1.
 func isLoopbackBind(bind string) bool {
-	bind = strings.TrimSuffix(strings.TrimPrefix(bind, "["), "]")
 	if strings.EqualFold(bind, "localhost") {
 		return true
 	}
@@ -381,15 +397,8 @@ func isLoopbackHost(host string) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	return host != "" && isLoopbackBind(host)
-}
-
-// joinBindAddr combines a bind host (bare or bracketed IPv6, IPv4, or hostname)
-// and port into a host:port address suitable for net.Listen.
-func joinBindAddr(bind, port string) string {
-	host := strings.TrimSpace(bind)
 	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
-	return net.JoinHostPort(host, port)
+	return host != "" && isLoopbackBind(host)
 }
 
 // webhookTomlPath names the watcher.toml a watcher's settings live in, for
