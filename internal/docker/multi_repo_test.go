@@ -122,3 +122,36 @@ func TestIssue3696MountDestinations(t *testing.T) {
 		assert.Contains(t, string(args), dest)
 	}
 }
+
+func TestIssue3696BindSources(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho \"$@\" > \"$DOCKER_CALLED\"\n"), 0o755))
+
+	parent := filepath.Join(t.TempDir(), "team:blue")
+	repo := filepath.Join(parent, "demo")
+	require.NoError(t, os.MkdirAll(repo, 0o700))
+	alias := filepath.Join(t.TempDir(), "alias")
+	require.NoError(t, os.Symlink(parent, alias))
+	const src = "/a/src"
+	repos := WithMultiRepoPaths([]string{src, "/b/src"})
+	for _, tc := range []struct {
+		name string
+		cfg  *ContainerConfig
+	}{
+		{"project", NewContainerConfig(repo)},
+		{"repo leaf", NewContainerConfig(src, WithMultiRepoPaths([]string{parent, src}))},
+		{"repo parent", NewContainerConfig(src, WithMultiRepoPaths([]string{repo, src}))},
+		{"extra source", NewContainerConfig(src, repos, WithExtraVolumes(map[string]string{parent: "/data"}))},
+		{"resolved extra source", NewContainerConfig(src, repos, WithExtraVolumes(map[string]string{alias: "/data"}))},
+		{"read-only git config", NewContainerConfig(src, WithGitConfig(filepath.Join(parent, ".gitconfig")))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			marker := filepath.Join(t.TempDir(), "called")
+			t.Setenv("DOCKER_CALLED", marker)
+			_, err := NewContainer("test", "image").Create(t.Context(), tc.cfg)
+			assert.Error(t, err)
+			assert.NoFileExists(t, marker, "must reject before invoking Docker")
+		})
+	}
+}

@@ -442,6 +442,11 @@ func (cfg *ContainerConfig) validateMounts() error {
 		return nil
 	}
 	for _, v := range cfg.volumes {
+		// Docker splits -v on colons. Check the entire source as emitted,
+		// including parent directories and any resolved symlink target.
+		if strings.Contains(v.hostPath, ":") {
+			return fmt.Errorf("invalid mount source %q: path contains a colon", v.hostPath)
+		}
 		if err := add(v.containerPath); err != nil {
 			return err
 		}
