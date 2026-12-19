@@ -17,7 +17,10 @@ import (
 // composer, Codex rows wrapped to column 0. Drafts must block; the idle
 // controls must clear; "observe" layouts are logged only. cl-carry-ghost
 // (a suggestion whose grey starts on the rule above, with no reset on the
-// prompt row) holds: that is the fail-closed side and logged only.
+// prompt row) holds: that is the fail-closed side and logged only, as is
+// cx-carry-reset, a Codex placeholder in light-theme grey (Codex draws its
+// placeholder dim; outside a Claude frame grey clears only where the
+// mainline reader agrees).
 func TestIssue3649_Round6RenderedLayouts(t *testing.T) {
 	paths, err := filepath.Glob("testdata/issue3649/round6/*.ansi")
 	if err != nil || len(paths) != 48 {
@@ -42,9 +45,9 @@ func TestIssue3649_Round6RenderedLayouts(t *testing.T) {
 			d, vis := opts.Draft(raw, tmux.StripANSI)
 			want := "block"
 			switch name {
-			case "cl-stack-history", "cl-carry-reset", "cl-ghost-normal", "cx-carry-reset", "cl-hint-control":
+			case "cl-stack-history", "cl-carry-reset", "cl-ghost-normal", "cl-hint-control":
 				want = "clear"
-			case "cl-ghost-indented", "cl-hint-indented", "cl-hint-mixed", "cx-wrap-uniform", "cl-carry-ghost":
+			case "cl-ghost-indented", "cl-hint-indented", "cl-hint-mixed", "cx-wrap-uniform", "cl-carry-ghost", "cx-carry-reset":
 				want = "observe"
 			}
 			for _, require := range []bool{false, true} {

@@ -48,6 +48,17 @@ const ClaudeQueuedHint = "Press up to edit queued messages"
 //	❯ Try "write a test for <filepath>"     idle hint (plain text)
 //	❯ <ESC>[2mrun the tests again<ESC>[0m   autosuggestion (dim)
 func ComposerDraft(raw string, strip func(string) string) (draft string, composerVisible bool) {
+	d, v := newComposerDraft(raw, strip)
+	if composerFramed(raw) {
+		return d, v
+	}
+	// Outside a validated frame the composer reads empty only when the
+	// mainline reader agrees (see composer_mainline.go).
+	md, mv := mainlineComposerDraft(raw, strip)
+	return combineDrafts(d, v, md, mv)
+}
+
+func newComposerDraft(raw string, strip func(string) string) (draft string, composerVisible bool) {
 	if strip == nil {
 		strip = func(s string) string { return s }
 	}
@@ -58,7 +69,7 @@ func ComposerDraft(raw string, strip func(string) string) (draft string, compose
 	}
 	// Checked against the raw bytes: a suggestion is not content, so it is
 	// never saved, cleared or restored.
-	if ComposerBodyIsSuggestion(raw) {
+	if newComposerBodyIsSuggestion(raw) {
 		return "", true
 	}
 	// The prompt reader stops at the first blank row (and, without a

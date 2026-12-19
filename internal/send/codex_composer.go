@@ -29,8 +29,13 @@ const codexDefaultPlaceholder = "Ask Codex to do anything"
 // whether a Codex composer is visible at all. Same raw/strip contract as
 // ComposerDraft: raw keeps ANSI attributes, strip (pass tmux.StripANSI)
 // removes them for text extraction.
+//
+// The composer reads empty only when the mainline reader agrees (see
+// composer_mainline.go): a Codex pane has no frame to bound its rows.
 func CodexComposerDraft(raw string, strip func(string) string) (draft string, composerVisible bool) {
-	return codexComposer(raw, strip, false)
+	d, v := codexComposer(raw, strip, false)
+	md, mv := mainlineCodexComposerDraft(raw, strip)
+	return combineDrafts(d, v, md, mv)
 }
 
 // CodexComposerInput is CodexComposerDraft without the footer: only the

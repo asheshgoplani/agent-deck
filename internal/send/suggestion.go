@@ -739,7 +739,15 @@ func composerRegionText(raw string, strip func(string) string) string {
 // (see bodyIsPlaceholder for the renderings) rather than operator input.
 // Every row of the input box is decided on, not only the prompt row: a
 // wrapped or multi-line draft continues below it (composerInputRegion).
+//
+// Outside a validated Claude frame it is a suggestion only when the
+// mainline reader agrees (see composer_mainline.go): reading a suggestion
+// is reading the composer as empty.
 func ComposerBodyIsSuggestion(raw string) bool {
+	return newComposerBodyIsSuggestion(raw) && (composerFramed(raw) || mainlineBodyIsSuggestion(raw))
+}
+
+func newComposerBodyIsSuggestion(raw string) bool {
 	region, carry, ok := composerInputRegion(raw)
 	return ok && placeholderEitherWay(carry, region)
 }
@@ -764,7 +772,7 @@ func placeholderEitherWay(carry, region string) bool {
 // stuck message would aim a bare Enter at the suggestion. strip removes ANSI
 // (pass tmux.StripANSI; nil means identity).
 func ComposerHoldsUnsentMessage(raw, message string, strip func(string) string) bool {
-	if ComposerBodyIsSuggestion(raw) {
+	if composerMaySuggest(raw) {
 		return false
 	}
 	return HasUnsentComposerPrompt(orIdentity(strip)(raw), message)
