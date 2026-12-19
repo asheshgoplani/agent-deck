@@ -98,20 +98,28 @@ func RefreshSessionCache() {
 	finish := logging.TraceOp(perfLog, "refresh_session_cache", 100*time.Millisecond)
 	defer finish()
 
+	// Capture the poll generation before the listing is acquired. If this
+	// process changes tmux session state while the listing is in flight, the
+	// answer is obsolete and must not be published under the new generation
+	// (a pre-kill listing trusted after the kill).
+	acquiredEpoch := pollStateEpoch.Load()
+
 	// Try control mode pipe first (zero subprocess)
 	if pm := GetPipeManager(); pm != nil {
 		if activities, windows, listed, err := pm.refreshAllActivitiesBySocket(); err == nil && len(activities) > 0 {
-			sessionCacheMu.Lock()
-			sessionCacheData = activities
-			sessionCacheTime = time.Now()
-			sessionCacheListsDefault = listed[DefaultSocketName()]
-			sessionCacheEpoch = pollStateEpoch.Load()
-			sessionCacheMu.Unlock()
+			if pollStateEpoch.Load() == acquiredEpoch {
+				sessionCacheMu.Lock()
+				sessionCacheData = activities
+				sessionCacheTime = time.Now()
+				sessionCacheListsDefault = listed[DefaultSocketName()]
+				sessionCacheEpoch = pollStateEpoch.Load()
+				sessionCacheMu.Unlock()
 
-			windowCacheMu.Lock()
-			windowCacheData = windows
-			windowCacheTime = time.Now()
-			windowCacheMu.Unlock()
+				windowCacheMu.Lock()
+				windowCacheData = windows
+				windowCacheTime = time.Now()
+				windowCacheMu.Unlock()
+			}
 			return
 		}
 		// Pipe failed: log it so we can verify zero subprocess usage
@@ -165,18 +173,21 @@ func RefreshSessionCache() {
 	newSessionCache, newWindowCache := parseListWindowsOutput(string(output))
 
 	// Stamped with the time tmux answered, so a prefetched listing expires
-	// when its own command's would have.
-	sessionCacheMu.Lock()
-	sessionCacheData = newSessionCache
-	sessionCacheTime = listing.at
-	sessionCacheListsDefault = true
-	sessionCacheEpoch = pollStateEpoch.Load()
-	sessionCacheMu.Unlock()
+	// when its own command's would have. Drop the publication if the
+	// generation changed while the listing was acquired.
+	if pollStateEpoch.Load() == acquiredEpoch {
+		sessionCacheMu.Lock()
+		sessionCacheData = newSessionCache
+		sessionCacheTime = listing.at
+		sessionCacheListsDefault = true
+		sessionCacheEpoch = pollStateEpoch.Load()
+		sessionCacheMu.Unlock()
 
-	windowCacheMu.Lock()
-	windowCacheData = newWindowCache
-	windowCacheTime = listing.at
-	windowCacheMu.Unlock()
+		windowCacheMu.Lock()
+		windowCacheData = newWindowCache
+		windowCacheTime = listing.at
+		windowCacheMu.Unlock()
+	}
 }
 
 // listWindowsFormat is the `list-windows -a` format parseListWindowsOutput
@@ -279,19 +290,40 @@ var (
 // liveness for N sessions should group them by socket and call this once per
 // distinct socket (O(sockets) subprocesses instead of O(sessions)).
 //
+// It always takes a fresh listing. Callers that need a fresh answer — the
+// status pass, the reviver, and session cleanup — rely on this and must not
+// see a stale set. Reuse is an explicit opt-in: call ListSessionNamesOnSocketReused
+// with a maximum age when a caller can tolerate an answer up to that old.
+//
 // An error means the probe was indeterminate (timed out). Callers MUST treat
 // that as "assume alive" — never as "no sessions" — or a briefly-wedged server
 // will look like a pile of dead sessions. A successful probe returning an empty
 // set is authoritative (server present, no sessions / no server running).
 func ListSessionNamesOnSocket(socketName string) (map[string]struct{}, error) {
+	return listSessionsOnSocket(strings.TrimSpace(socketName))
+}
+
+// ListSessionNamesOnSocketReused answers like ListSessionNamesOnSocket but
+// first consults the bounded listing cache. A cached answer is returned only
+// when it is no older than maxAge and was recorded under the current poll
+// generation; otherwise a fresh `list-sessions` is taken and stored. maxAge <= 0
+// disables reuse and always takes a fresh listing.
+//
+// This is the explicit reuse path for callers that can tolerate an answer up
+// to maxAge old (e.g. idle background refreshes). Callers that need a fresh
+// answer must keep calling ListSessionNamesOnSocket.
+func ListSessionNamesOnSocketReused(socketName string, maxAge time.Duration) (map[string]struct{}, error) {
 	socket := strings.TrimSpace(socketName)
-	// The default socket's session set was just published by the batched
-	// poll snapshot (or RefreshSessionCache). Answering from it avoids a
-	// second `list-sessions` client on every status pass (#3657). The
-	// published epoch must still match: a local start/kill/respawn bumps
-	// pollStateEpoch and makes the old listing unusable immediately.
+	if maxAge <= 0 {
+		return listSessionsOnSocket(socket)
+	}
+	// The default socket's session set was just published by the batched poll
+	// snapshot (or RefreshSessionCache); reusing it avoids a second
+	// `list-sessions` client on an idle refresh (#3657). The published epoch
+	// must still match: a local start/kill/respawn bumps pollStateEpoch and
+	// makes the old listing unusable immediately.
 	if socket == DefaultSocketName() {
-		if names, ok := sessionNamesFromPublishedCache(); ok {
+		if names, ok := sessionNamesFromPublishedCache(maxAge); ok {
 			return names, nil
 		}
 	}
@@ -310,11 +342,15 @@ func ListSessionNamesOnSocket(socketName string) (map[string]struct{}, error) {
 
 // sessionNamesFromPublishedCache returns the default socket's session-name
 // set from the fresh published session cache, or ok=false when the cache is
-// cold, stale, from another server, or predates a local state change.
-func sessionNamesFromPublishedCache() (map[string]struct{}, bool) {
+// cold, stale, from another server, predates a local state change, or is
+// older than maxAge.
+func sessionNamesFromPublishedCache(maxAge time.Duration) (map[string]struct{}, bool) {
 	sessionCacheMu.RLock()
 	defer sessionCacheMu.RUnlock()
 	if sessionCacheStale() || !sessionCacheListsDefault || sessionCacheEpoch != pollStateEpoch.Load() {
+		return nil, false
+	}
+	if maxAge > 0 && time.Since(sessionCacheTime) > maxAge {
 		return nil, false
 	}
 	names := make(map[string]struct{}, len(sessionCacheData))

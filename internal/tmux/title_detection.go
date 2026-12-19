@@ -270,6 +270,22 @@ func invalidateSessionAndPaneCaches() {
 func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult, keepOthers, requirePanes bool) bool {
 	socketPaneCacheMu.Lock()
 	defer socketPaneCacheMu.Unlock()
+	// The data was acquired under the AcquiredEpoch carried on the results. If
+	// this process changed tmux session state while it was being acquired (a
+	// start/kill/respawn bumped pollStateEpoch), the listing is obsolete:
+	// publishing it would stamp a new epoch over stale data and let a pre-kill
+	// listing be trusted after the kill. Drop the publication entirely rather
+	// than publish stale state. An unset (zero) epoch skips the check.
+	var acquiredEpoch uint64
+	for _, res := range updated {
+		if res.AcquiredEpoch != 0 {
+			acquiredEpoch = res.AcquiredEpoch
+			break
+		}
+	}
+	if acquiredEpoch != 0 && pollStateEpoch.Load() != acquiredEpoch {
+		return false
+	}
 	sessions, panes, tools := mergeSocketPaneCachesLocked(updated, keepOthers)
 	if socketPaneMergedHook != nil {
 		socketPaneMergedHook()
@@ -356,6 +372,7 @@ func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]Pan
 // past sessionCacheTTL) instead of dropping them. A complete refresh failure
 // invalidates session, pane, and window-tool caches consistently.
 func RefreshSessionAndPaneCaches() {
+	acquiredEpoch := pollStateEpoch.Load()
 	var pipeFailedOtherSocket bool
 	if pm := GetPipeManager(); pm != nil {
 		bySocket, err := pm.RefreshAllPaneAndActivityBySocket()
@@ -370,6 +387,11 @@ func RefreshSessionAndPaneCaches() {
 				}
 			}
 			statusLog.Debug("session_pane_cache_pipe_refresh_error", "error", err, "succeeded_sockets", len(bySocket))
+		}
+		for sock := range bySocket {
+			res := bySocket[sock]
+			res.AcquiredEpoch = acquiredEpoch
+			bySocket[sock] = res
 		}
 		if len(bySocket) > 0 && mergeAndPublishSocketPaneCaches(bySocket, true, true) {
 			return
@@ -411,9 +433,10 @@ func RefreshSessionAndPaneCaches() {
 	mergeAndPublishSocketPaneCaches(
 		map[string]SocketPaneRefreshResult{
 			DefaultSocketName(): {
-				Sessions:    newSessions,
-				Panes:       newPanes,
-				WindowTools: windowTools,
+				Sessions:      newSessions,
+				Panes:         newPanes,
+				WindowTools:   windowTools,
+				AcquiredEpoch: acquiredEpoch,
 			},
 		},
 		pipeFailedOtherSocket,

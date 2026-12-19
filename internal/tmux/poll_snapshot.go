@@ -148,6 +148,7 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 	}
 
 	start := time.Now()
+	acquiredEpoch := pollStateEpoch.Load()
 	marker := pollSnapshotMarker()
 	windowsFmt := tmuxFmt("#{session_name}", "#{window_activity}", "#{window_index}", "#{window_id}", "#{window_name}")
 	panesFmt := tmuxFmt("#{session_name}", "#{window_activity}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}")
@@ -196,7 +197,7 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 	attached, clientNames, namesKnown := parseAttachedClientEntries(clientsOut)
 
 	mergeAndPublishSocketPaneCaches(map[string]SocketPaneRefreshResult{
-		socket: {Sessions: sessions, Panes: panes, WindowTools: tools},
+		socket: {Sessions: sessions, Panes: panes, WindowTools: tools, AcquiredEpoch: acquiredEpoch},
 	}, keepOtherSockets, false)
 
 	now := time.Now()

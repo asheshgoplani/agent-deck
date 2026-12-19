@@ -370,6 +370,11 @@ type SocketPaneRefreshResult struct {
 	Sessions    map[string]int64
 	Panes       map[string]PaneInfo
 	WindowTools map[string]map[int]string
+	// AcquiredEpoch is the poll generation the data was acquired under. A
+	// publication is dropped when the generation changed while the data was
+	// being acquired, so a pre-change listing cannot be trusted after a
+	// local start/kill/respawn. Zero means no epoch check (test helpers).
+	AcquiredEpoch uint64
 }
 
 // PartialPipeRefreshError reports that one or more tmux sockets failed during a

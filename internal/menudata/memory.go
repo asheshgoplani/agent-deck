@@ -120,10 +120,10 @@ func (m *MemoryMenuData) LoadMenuSnapshot() (snapshot *MenuSnapshot, err error) 
 	}()
 
 	if m.snapshot == nil {
+		// Capture the live-state fingerprint BEFORE the snapshot is loaded: a
+		// hook change during the load must not be missed until the cache expires.
+		m.captureLiveFingerprint()
 		snapshot, loadErr := m.loadFallbackSnapshotLocked()
-		if loadErr == nil {
-			m.captureLiveFingerprint()
-		}
 		return snapshot, loadErr
 	}
 	if !m.snapshotFromFallback {
