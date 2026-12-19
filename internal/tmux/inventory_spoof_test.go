@@ -62,11 +62,11 @@ func TestPrefetchInventoryCannotBeSpoofedByPaneOutput(t *testing.T) {
 			resetInventoryForTest()
 			t.Cleanup(resetInventoryForTest)
 			sessionCacheMu.Lock()
-			prevData, prevTime, prevListed := sessionCacheData, sessionCacheTime, sessionCacheListsDefault
+			prevData, prevTime, prevListed := sessionCacheData, sessionCacheTime, sessionCacheListings
 			sessionCacheMu.Unlock()
 			t.Cleanup(func() {
 				sessionCacheMu.Lock()
-				sessionCacheData, sessionCacheTime, sessionCacheListsDefault = prevData, prevTime, prevListed
+				sessionCacheData, sessionCacheTime, sessionCacheListings = prevData, prevTime, prevListed
 				sessionCacheMu.Unlock()
 			})
 

@@ -32,7 +32,7 @@ func TestTmuxVersionProbe_CachedAcrossProcesses(t *testing.T) {
 	t.Setenv("PATH", dir)
 
 	// Each defaultTmuxVersionProbe call is what one new process does (the
-	// per-process sync.Once sits above it).
+	// per-executable memory cache sits above it).
 	for i := 0; i < 5; i++ {
 		raw, err := defaultTmuxVersionProbe()
 		if err != nil || raw != "tmux 3.8" {

@@ -100,8 +100,9 @@ func TestIssue1100_BuildAttachCommand_RemoteEmptyHostReturnsEmpty(t *testing.T) 
 // the local tmux invocation shipped in #1077. The follow-up fixes for
 // #1098/#1100 must not alter the local command shape.
 func TestIssue1100_BuildAttachCommand_LocalUnchanged(t *testing.T) {
+	host := hostTmuxForTest(t)
 	got := BuildAttachCommand(AttachRequest{Name: "myproj", SocketName: "agentdeck"})
-	want := "tmux -L 'agentdeck' attach -t 'myproj'"
+	want := host + " -L 'agentdeck' -N attach -t 'myproj'"
 	if got != want {
 		t.Errorf("local BuildAttachCommand changed:\n got=%q\nwant=%q", got, want)
 	}

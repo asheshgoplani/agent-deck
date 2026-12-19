@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 )
@@ -87,7 +89,13 @@ func cachedTmuxVersionRaw(bin string) (string, error) {
 		}
 	}
 
-	out, err := commandCombinedOutput(exec.Command(bin, "-V")) // #nosec G204 -- tmux binary path, fixed argv
+	ctx, cancel := context.WithTimeout(context.Background(), executableVersionProbeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "-V") //nolint:gosec // G204/G702: a tmux executable from PATH or [tmux.binaries], fixed argv, no shell
+	// A killed script can leave a child holding the output pipe; stop
+	// waiting for it shortly after the deadline.
+	cmd.WaitDelay = 500 * time.Millisecond
+	out, err := commandCombinedOutput(cmd)
 	if err != nil {
 		return "", err
 	}

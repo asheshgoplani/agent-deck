@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"strings"
 	"sync"
@@ -55,15 +56,20 @@ func IsServerAlive() bool {
 	return alive
 }
 
+// socketListings keeps the individual activity maps from this refresh,
+// before merging names or retaining older data from other sockets. A key
+// with an empty map means listed but empty. A missing key means unknown.
+// Treat the inner maps as immutable: other caches may share them.
+type socketListings map[string]map[string]int64
+
 // Session cache - reduces subprocess spawns from O(n) to O(1) per tick
 // Instead of calling `tmux has-session` and `tmux display-message` for each session,
 // we call `tmux list-sessions` ONCE and cache both existence and activity timestamps
 var (
-	sessionCacheMu   sync.RWMutex
-	sessionCacheData map[string]int64 // session_name -> activity_timestamp (0 if not in cache)
-	sessionCacheTime time.Time
-	// True only when the latest publish listed the default socket itself: retained or other-socket entries prove no absence.
-	sessionCacheListsDefault bool
+	sessionCacheMu       sync.RWMutex
+	sessionCacheData     map[string]int64 // session_name -> activity_timestamp (0 if not in cache)
+	sessionCacheTime     time.Time
+	sessionCacheListings socketListings
 )
 
 // sessionCacheTTL is the single TTL governing both sessionExistsFromCache
@@ -100,7 +106,7 @@ func RefreshSessionCache() {
 			sessionCacheMu.Lock()
 			sessionCacheData = activities
 			sessionCacheTime = time.Now()
-			sessionCacheListsDefault = listed[DefaultSocketName()]
+			sessionCacheListings = listed
 			sessionCacheMu.Unlock()
 
 			windowCacheMu.Lock()
@@ -115,11 +121,12 @@ func RefreshSessionCache() {
 
 	// Subprocess fallback: list-windows -a (3s timeout to prevent freeze when
 	// server is dead), unless PrefetchInventory already listed it.
-	listing, prefetched := takeInventory(DefaultSocketName(), inventoryWindows)
+	socket := DefaultSocketName()
+	listing, prefetched := takeInventory(socket, inventoryWindows)
 	if !prefetched {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		cmd := tmuxExecContext(ctx, DefaultSocketName(), "list-windows", "-a", "-F", listWindowsFormat)
+		cmd := tmuxExecContext(ctx, socket, "list-windows", "-a", "-F", listWindowsFormat)
 		listing.out, listing.err = commandOutput(cmd)
 		listing.expired = ctx.Err() != nil
 		listing.at = time.Now()
@@ -136,8 +143,8 @@ func RefreshSessionCache() {
 		}
 	}
 	output, err := listing.out, listing.err
-	if err != nil && !listing.expired {
-		noteNoServer(DefaultSocketName(), err)
+	if err != nil && !listing.expired && noteNoServer(socket, err) {
+		return // ambiguous refusal: leave the old listing to expire
 	}
 	// "no server running" is an authoritative empty listing, not a failed
 	// one. Caching it as invalid sent every session's status check to its
@@ -149,7 +156,7 @@ func RefreshSessionCache() {
 		sessionCacheMu.Lock()
 		sessionCacheData = nil
 		sessionCacheTime = time.Time{}
-		sessionCacheListsDefault = false
+		sessionCacheListings = nil
 		sessionCacheMu.Unlock()
 		// A poller must not reuse a snapshot whose session cache is gone.
 		forgetPollSnapshot()
@@ -163,7 +170,7 @@ func RefreshSessionCache() {
 	sessionCacheMu.Lock()
 	sessionCacheData = newSessionCache
 	sessionCacheTime = listing.at
-	sessionCacheListsDefault = true
+	sessionCacheListings = socketListings{socket: newSessionCache}
 	sessionCacheMu.Unlock()
 
 	windowCacheMu.Lock()
@@ -306,7 +313,9 @@ func sessionNamesFromListing(socketName string, l tmuxListing) (map[string]struc
 		if l.expired {
 			return nil, context.DeadlineExceeded
 		}
-		noteNoServer(socketName, err)
+		if noteNoServer(socketName, err) {
+			return nil, err
+		}
 		if isEmptyTmuxServerResult(err) {
 			return map[string]struct{}{}, nil
 		}
@@ -338,6 +347,12 @@ func isEmptyTmuxServerResult(err error) bool {
 	// absent, so it stays unknown. The prefix check also keeps a socket path
 	// that merely contains "no server running" from matching below.
 	if strings.HasPrefix(stderr, "error connecting to ") {
+		return false
+	}
+	// A refused connect to a socket a server still holds is not an empty
+	// server either: on macOS a busy, live server refuses (#3634). Reporting
+	// it as empty would prove every session on the socket absent.
+	if IsRefusedSocketDiagnostic(string(exitErr.Stderr)) {
 		return false
 	}
 	return strings.Contains(stderr, "no server running") || strings.Contains(stderr, "no sessions")
@@ -427,11 +442,33 @@ func defaultSocketListingFromCache(name string) (exists, fresh bool) {
 	sessionCacheMu.RLock()
 	defer sessionCacheMu.RUnlock()
 
-	if sessionCacheStale() || !sessionCacheListsDefault {
+	if _, listed := sessionCacheListings[DefaultSocketName()]; sessionCacheStale() || !listed {
 		return false, false
 	}
 	_, exists = sessionCacheData[name]
 	return exists, true
+}
+
+// forgetKilledSession removes only the named session from the evidence
+// used by serverKnownRunning. Killing the last session normally exits tmux
+// but leaves its socket behind. A subsequent restart must be able to start
+// the first server again, while any surviving sessions still need -N.
+func forgetKilledSession(socket, name string) {
+	socket = strings.TrimSpace(socket)
+	sessionCacheMu.Lock()
+	sessions := sessionCacheListings[socket]
+	if _, ok := sessions[name]; ok {
+		remaining := maps.Clone(sessions)
+		delete(remaining, name)
+		sessionCacheListings[socket] = remaining
+	}
+	sessionCacheMu.Unlock()
+
+	socketSessionCacheMu.Lock()
+	if entry := socketSessionCache[socket]; entry != nil {
+		delete(entry.names, name)
+	}
+	socketSessionCacheMu.Unlock()
 }
 
 // registerSessionInCache adds a newly created session to the cache
@@ -444,6 +481,10 @@ func registerSessionInCache(name string) {
 	// Initialize cache if nil
 	if sessionCacheData == nil {
 		sessionCacheData = make(map[string]int64)
+	} else {
+		// A single-server refresh shares this map with its listing. A
+		// registration (possibly on another socket) is not listing evidence.
+		sessionCacheData = maps.Clone(sessionCacheData)
 	}
 
 	// Add session with current time as activity

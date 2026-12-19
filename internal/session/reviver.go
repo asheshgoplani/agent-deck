@@ -317,6 +317,7 @@ func (r *Reviver) reviveOneInternal(inst *Instance, class RevivalClass, firstRev
 	// whether to attempt another one.
 	attempt := true
 	if r.Breaker != nil {
+		r.Breaker.noteSocket(inst.ID, inst.TmuxSocketName)
 		attempt = r.Breaker.OnClassify(inst.ID, inst.Title, class)
 	}
 

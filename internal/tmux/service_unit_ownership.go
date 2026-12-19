@@ -415,5 +415,6 @@ func (s *Session) ServerPID() int {
 	if err != nil || pid <= 0 {
 		return 0
 	}
+	RecordServerPID(s.SocketName, pid) // server_pid_record.go
 	return pid
 }

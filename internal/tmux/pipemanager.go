@@ -294,8 +294,8 @@ func (pm *PipeManager) RefreshAllActivities() (map[string]int64, map[string][]Wi
 	return sessions, windows, err
 }
 
-// refreshAllActivitiesBySocket is RefreshAllActivities plus the set of sockets whose listing succeeded.
-func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[string][]WindowInfo, map[string]bool, error) {
+// refreshAllActivitiesBySocket is RefreshAllActivities plus each successful per-socket listing.
+func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[string][]WindowInfo, socketListings, error) {
 	pm.mu.RLock()
 	pipes := selectPipesPerSocket(pm.pipes)
 	pm.mu.RUnlock()
@@ -306,7 +306,7 @@ func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[str
 
 	sessionCache := make(map[string]int64)
 	windowCache := make(map[string][]WindowInfo)
-	listed := make(map[string]bool, len(pipes))
+	listed := make(socketListings, len(pipes))
 	var firstErr error
 	for _, pipe := range pipes {
 		// Must use the same tmuxFieldSep as parseListWindowsOutput (shared with the
@@ -320,8 +320,8 @@ func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[str
 			}
 			continue
 		}
-		listed[pipe.socketName] = true
 		sc, wc := parseListWindowsOutput(output)
+		listed[pipe.socketName] = sc
 		maps.Copy(sessionCache, sc)
 		maps.Copy(windowCache, wc)
 	}
@@ -2465,13 +2465,11 @@ func softKillProcessGroup(pgid int, grace time.Duration, stillOurs func() bool) 
 // makes the reconnect loop tear control pipes down for sessions that are
 // alive.
 func tmuxSessionExistsOnSocket(socketName, name string) bool {
-	if hasSessionProvenGone(socketName) {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), hasSessionProbeTimeout)
-	defer cancel()
-	err := commandRun(tmuxExecContext(ctx, socketName, "has-session", "-t", name))
-	return hasSessionProbeAssumesAlive(ctx, socketName, err)
+	// A refused connect to a socket a server still holds is indeterminate
+	// and reads as alive (#3634, refused_socket.go).
+	return probeLivenessOnSocket(socketName, func(ctx context.Context) *exec.Cmd {
+		return tmuxExecContext(ctx, socketName, "has-session", "-t", name)
+	}) != LivenessAbsent
 }
 
 // --- Global singleton ---

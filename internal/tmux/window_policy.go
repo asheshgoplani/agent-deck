@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 )
 
 // windowPolicyOption is one of the per-window sizing options Deck applies to
@@ -260,23 +259,10 @@ func tmuxSupportsHookArrays(ver string) bool {
 	return !ok || major >= hookArrayMinTmuxMajor
 }
 
-var (
-	hostTmuxVersionOnce sync.Once
-	hostTmuxVersion     string
-)
-
-// hostTmuxVersionString probes `tmux -V` once per process and returns the
-// parsed version ("" when the probe failed, which every consumer treats as
-// new enough). Every tmux Deck talks to is the host's: a remote attach runs
-// the remote's own agent-deck binary against the remote's tmux.
+// hostTmuxVersionString shares the bounded probe and failure retry with
+// configured sockets. A PATH change may select a different executable.
 func hostTmuxVersionString() string {
-	hostTmuxVersionOnce.Do(func() {
-		raw, err := defaultTmuxVersionProbe()
-		if err == nil {
-			hostTmuxVersion = parseTmuxVersion(raw)
-		}
-	})
-	return hostTmuxVersion
+	return executableVersionString(defaultBinary())
 }
 
 // installWindowPolicyHook is Start()'s best-effort install of the hook on

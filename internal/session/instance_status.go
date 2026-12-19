@@ -485,14 +485,22 @@ func (i *Instance) UpdateStatus() error {
 // Start() keeps the same tmux.Session and stopRevision, so its lastStartTime
 // is part of 'current' too: a probe that answered from before Start's
 // new-session (a listing, or a has-session) must not overwrite 'starting'.
+//
+// An indeterminate probe (the server's socket refused the connect while a
+// server still holds it: on macOS, a busy live server, #3634) also
+// returns current=false. It says nothing about the session, so every caller
+// keeps the row's last status, exactly as for a superseded probe.
 func (i *Instance) probeTmuxExists(pass *StatusUpdatePass) (exists, listedAbsent, current bool) {
 	s := i.tmuxSession
 	stopRevision := i.stopRevision
 	started := i.lastStartTime
 	i.mu.Unlock()
-	exists, listedAbsent = s.ExistsListed(func() map[string]struct{} { return pass.listedSessions(s.SocketName) })
+	state, listedAbsent := s.ExistsListedState(func() map[string]struct{} { return pass.listedSessions(s.SocketName) })
 	i.mu.Lock()
-	return exists, listedAbsent, i.tmuxSession == s && i.stopRevision == stopRevision && i.lastStartTime.Equal(started)
+	if state == tmux.LivenessIndeterminate {
+		return false, false, false
+	}
+	return state == tmux.LivenessPresent, listedAbsent, i.tmuxSession == s && i.stopRevision == stopRevision && i.lastStartTime.Equal(started)
 }
 
 // listingAloneProvesDead reports whether a pass listing's absence may stand
