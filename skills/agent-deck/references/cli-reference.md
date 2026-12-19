@@ -788,8 +788,10 @@ Exit codes: `0` done (with `--verify`, every graded group agreed within toleranc
 ### session children
 
 ```bash
-agent-deck session children [id|title] [--json] [-q] [--follow] [--until-done] [--interval <dur>] [--heartbeat <dur>]
+agent-deck session children [id|title] [--json] [-q] [--all | --follow] [--until-done] [--interval <dur>] [--heartbeat <dur>]
 ```
+
+Archived children are hidden by default. Use `--all` to include them in a one-time listing. Each `--json` child has an `archived` boolean. The `--follow` stream excludes archived children and emits `removed` when a child is archived.
 
 List a session's sub-sessions, plus the sessions that report to it (launched from inside a sub-session), with live status and last completion history. A row's `reports_to` (in `--json`) names the session that launched it and receives its records; a nested worker shows under both its tree parent and its launcher. Completion fields (`done_status`, `done_summary`, `done_at`) describe the last asserted completion; live `status` (running/waiting/idle/error/queued) determines the current turn — a session can show completion history and still be `running` again. Defaults to the current session. Read-only: never clears the inbox, so poll it as often as you like.
 
