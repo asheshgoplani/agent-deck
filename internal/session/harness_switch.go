@@ -20,6 +20,9 @@ type HarnessSwitchOptions struct {
 	Target   SwitchPreviewTarget
 	MaxBytes int
 	NoStart  bool
+	// CallerInTarget requires a detached handoff if the locked same-account
+	// check finds a restart, even when the earlier preview saw a no-op.
+	CallerInTarget bool
 	// Storage, when set, makes ExecuteHarnessSwitch persist the account/native-ID
 	// mutation to the registry itself, in the same operation as the transcript
 	// install, instead of leaving that write to a second caller-side step that
@@ -278,7 +281,7 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 		return nil, fmt.Errorf("Claude native resume requires a named target account; choose a configured account")
 	}
 	if preview.TargetAccount == inst.Account {
-		return nativeHarnessSwitchResult(&HarnessSwitchResult{Preview: preview, OldTool: inst.Tool, NewTool: inst.Tool, OldAccount: inst.Account, NewAccount: inst.Account, Continuity: "native", Conversation: "no-op: requested account is already active; no restart or native readiness assertion was made", Committed: true, DestinationReady: false}, identityForInstance(inst), identityForInstance(inst)), nil
+		return sameAccountClaudeSwitch(cfg, inst, preview, opts)
 	}
 	wasRunning := nativeSwitchRunning(inst)
 	if wasRunning && strings.TrimSpace(inst.ClaudeSessionID) == "" {
@@ -854,7 +857,107 @@ var (
 	nativeSwitchLiveOnAccount = liveOnAccount
 	nativeSwitchStop          = func(inst *Instance) error { return inst.KillAndWait() }
 	harnessSwitchJournalWrite = writeSwitchJournal
+	// nativeSwitchLiveOffAccount serves the same-account refresh in
+	// sameAccountClaudeSwitch.
+	nativeSwitchLiveOffAccount = liveOffAccount
 )
+
+// SameAccountSwitchRestarts reports whether switching a running Claude session
+// onto the account it already records restarts it (see
+// sameAccountClaudeSwitch). The CLI uses it to hand such a switch off to a
+// detached child when it runs inside the session it restarts.
+func SameAccountSwitchRestarts(cfg *UserConfig, inst *Instance, account string) bool {
+	if cfg == nil || inst == nil || !IsClaudeCompatible(inst.Tool) || account == "" || account != inst.Account {
+		return false
+	}
+	_, plan, err := planSameAccountRestart(cfg, inst, account, false)
+	return err == nil && plan != nil
+}
+
+// The scratch marker is only evidence of drift. Compare the projects directory
+// the worker actually uses, never a path supplied by the marker.
+func offAccountClaudeDir(inst *Instance, accountDir string) string {
+	if scratch := inst.WorkerScratchConfigDir; scratch != "" {
+		if data, err := os.ReadFile(filepath.Join(scratch, scratchSourceMarker)); err == nil {
+			if source := strings.TrimSpace(string(data)); source != "" && !sameConfigDir(source, accountDir) {
+				return scratch
+			}
+		}
+	}
+	return nativeSwitchLiveOffAccount(inst, accountDir)
+}
+
+// The CLI predicts a handoff with this same read-only check. Execution always
+// repeats it under the source lock, including in the detached child.
+func planSameAccountRestart(cfg *UserConfig, inst *Instance, account string, noStart bool) (string, *claudeSwitchResume, error) {
+	dir := cfg.GetProfileClaudeConfigDir(account)
+	if dir == "" || !nativeSwitchRunning(inst) {
+		return "", nil, nil
+	}
+	source := offAccountClaudeDir(inst, dir)
+	if source == "" {
+		return "", nil, nil
+	}
+	if noStart {
+		return dir, nil, nil
+	}
+	sid := inst.recordedClaudeSessionID()
+	if !validClaudeSessionIDForPath(sid) || sid != inst.ClaudeSessionID || !inst.resumeIdentityAllowed(sid).Allow {
+		return "", nil, fmt.Errorf("refusing to restart %q without an exact Claude session ID verified for this session; set the correct claude-session-id and retry", inst.Title)
+	}
+	plan := &claudeSwitchResume{id: sid, sourceRoot: claudeProjectsRoot(source), targetRoot: claudeProjectsRoot(dir)}
+	if _, err := plan.verifiedDigest(inst); err != nil {
+		return "", nil, fmt.Errorf("refusing to restart %q on %s: %w; restore the original config_dir or synchronize the exact transcript and retry", inst.Title, dir, err)
+	}
+	return dir, plan, nil
+}
+
+// ErrSwitchNeedsHandoff asks the CLI to retry in a detached process.
+// The caller still owns the live pane and no lifecycle action has run.
+var ErrSwitchNeedsHandoff = errors.New("account refresh would stop the calling pane")
+
+// sameAccountClaudeSwitch refreshes a stale config directory without copying
+// transcripts or changing the recorded account.
+func sameAccountClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchPreview, opts HarnessSwitchOptions) (*HarnessSwitchResult, error) {
+	result := &HarnessSwitchResult{Preview: preview, OldTool: inst.Tool, NewTool: inst.Tool, OldAccount: inst.Account, NewAccount: inst.Account, Continuity: "native", Conversation: "no-op: requested account is already active; no restart or native readiness assertion was made", Committed: true, DestinationReady: false}
+	identity := identityForInstance(inst)
+	accountDir, plan, err := planSameAccountRestart(cfg, inst, preview.TargetAccount, opts.NoStart)
+	if err != nil {
+		return nil, err
+	}
+	if accountDir == "" {
+		return nativeHarnessSwitchResult(result, identity, identity), nil
+	}
+	if opts.NoStart {
+		result.Conversation = fmt.Sprintf("account %q is already recorded, but the running session is not on its config dir %s; verify the transcript there before you restart the session", preview.TargetAccount, accountDir)
+		result.Warnings = append(result.Warnings, "the running session is on a stale config dir; it was left running because of --no-restart")
+		return nativeHarnessSwitchResult(result, identity, identity), nil
+	}
+	if opts.CallerInTarget {
+		return nil, ErrSwitchNeedsHandoff
+	}
+	if err := nativeSwitchStop(inst); err != nil {
+		return nil, fmt.Errorf("stopping %q before moving it onto %s: %w", inst.Title, accountDir, err)
+	}
+	// KillAndWait can flush a last turn and removes the scratch generation.
+	// Recheck the resolved store, which survives that cleanup.
+	plan.sha256, err = plan.verifiedDigest(inst)
+	if err != nil {
+		return nil, fmt.Errorf("session %q stopped, but its conversation changed: %w; restore the original config_dir before starting it", inst.Title, err)
+	}
+	inst.switchResume.Store(plan)
+	defer inst.switchResume.Store(nil)
+	if err := startNativeSwitchInstance(inst); err != nil {
+		return nil, fmt.Errorf("starting %q on the config dir of account %q (%s): %w", inst.Title, preview.TargetAccount, accountDir, err)
+	}
+	target := identityForInstance(inst)
+	if !plan.built.Load() || target.ClaudeID != plan.id || target.Account != identity.Account || inst.recordedClaudeSessionID() != plan.id {
+		return nil, fmt.Errorf("could not confirm the requested Claude resume for %q after start; check the running session before retrying", inst.Title)
+	}
+	result.Restarted = true
+	result.Conversation = fmt.Sprintf("account %q unchanged; the session ran on a stale config dir and was restarted onto %s with the same conversation", preview.TargetAccount, accountDir)
+	return nativeHarnessSwitchResult(result, identity, target), nil
+}
 
 func startNativeSwitchInstance(inst *Instance) error {
 	return nativeSwitchStart(inst)

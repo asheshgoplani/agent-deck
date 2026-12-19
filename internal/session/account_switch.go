@@ -16,6 +16,9 @@ var (
 
 type AccountSwitchOptions struct {
 	NoRestart bool
+	// CallerInTarget requires a detached handoff if the locked same-account
+	// check finds a restart, even when the earlier preview saw a no-op.
+	CallerInTarget bool
 	// Storage, when set, makes the switch persist the account mutation to the
 	// registry as part of this same operation instead of requiring the
 	// caller's separate CommitAccountSwitch step to be the only place that
@@ -111,6 +114,7 @@ func SwitchAccount(cfg *UserConfig, inst *Instance, account string, opts Account
 	result, err := ExecuteHarnessSwitch(cfg, inst, HarnessSwitchOptions{
 		Target:             SwitchPreviewTarget{Harness: inst.Tool, Account: account},
 		NoStart:            opts.NoRestart,
+		CallerInTarget:     opts.CallerInTarget,
 		Storage:            opts.Storage,
 		ArchiveDestination: opts.ArchiveDestination,
 	})

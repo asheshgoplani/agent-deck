@@ -111,12 +111,14 @@ func handleSessionSwitchAccount(profile string, args []string) {
 	// #2897: from inside the target, the switch's first stop ends this
 	// process; hand it to a detached child. A refusal or a no-op stops
 	// nothing, so those still answer here.
-	handOff := true
-	if callerRunsInsideTarget(inst) {
+	self := !awaitSelfHandoffParent() && callerRunsInsideTarget(inst)
+	handOff := self
+	if self {
 		preview := session.PreviewSwitch(userConfig, inst, session.SwitchPreviewTarget{Harness: inst.Tool, Account: account})
-		handOff = preview.Refusal == nil && preview.TargetAccount != inst.Account
+		handOff = preview.Refusal == nil && (preview.TargetAccount != inst.Account || (!*noRestart && session.SameAccountSwitchRestarts(userConfig, inst, account)))
 	}
-	if handOff && handOffIfSelfTarget(out, profile, "switch-account", args, inst) {
+	if handOff {
+		handOffSelfCommand(out, profile, "switch-account", append([]string{"session", "switch-account"}, args...), inst)
 		return
 	}
 
@@ -129,7 +131,12 @@ func handleSessionSwitchAccount(profile string, args []string) {
 		NoRestart:          *noRestart,
 		Storage:            storage,
 		ArchiveDestination: *archiveDestination,
+		CallerInTarget:     self,
 	})
+	if errors.Is(switchErr, session.ErrSwitchNeedsHandoff) {
+		handOffSelfCommand(out, profile, "switch-account", append([]string{"session", "switch-account"}, args...), inst)
+		return
+	}
 	if result == nil {
 		// Every abort path leaves the instance untouched, so there is nothing
 		// to persist.
