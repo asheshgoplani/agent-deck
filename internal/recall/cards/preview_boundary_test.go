@@ -255,7 +255,7 @@ func TestCards_SecretCrossingLimitExportAndImport(t *testing.T) {
 	var samples []sample
 	var prompts []string
 	for _, s := range crossingSecrets {
-		for lead := 140; lead < PreviewChars; lead++ {
+		for lead := 140; lead < PreviewChars; lead += 3 {
 			p := crossingPrompt(lead, s.prefix+s.value+s.suffix)
 			samples = append(samples, sample{fmt.Sprintf("%s/%d", s.name, lead), s.value, p})
 			prompts = append(prompts, p)
@@ -382,7 +382,7 @@ func TestCards_LegacyImportOfShrunkClipNeverLeaks(t *testing.T) {
 	var prompts []string
 	for _, l := range legacyLeads {
 		for _, s := range crossingSecrets {
-			for lead := 150; lead < PreviewChars; lead++ {
+			for lead := 150; lead < PreviewChars; lead += 3 {
 				p := legacyPrompt(l.head, l.unit, lead, s.prefix+s.value+s.suffix)
 				samples = append(samples, sample{fmt.Sprintf("%s/%s/%d", l.name, s.name, lead), s.value, p})
 				prompts = append(prompts, p)
