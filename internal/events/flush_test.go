@@ -127,6 +127,89 @@ func TestReadOnlyBusCloseDoesNotWriteDropsFile(t *testing.T) {
 	}
 }
 
+// A reader should not close its files before an already-started Ends call
+// using the reader's disk lock has finished.
+func TestReadOnlyBusCloseWaitsForInFlightEnds(t *testing.T) {
+	dir := t.TempDir()
+	writer, err := OpenAt(dir, Options{Private: true, KeepCorrupt: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err := writer.Commit("probe", "session", nil); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := OpenAt(dir, Options{ReadOnly: true, KeepCorrupt: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+
+	// Hold the disk lock so Ends blocks in flock while holding reader.ioMu.
+	if err := writer.lockDisk(); err != nil {
+		t.Fatal(err)
+	}
+	locked := true
+	defer func() {
+		if locked {
+			writer.unlockDisk()
+		}
+	}()
+	endDone := make(chan error, 1)
+	go func() {
+		_, _, err := reader.Ends()
+		endDone <- err
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for reader.ioMu.TryLock() {
+		reader.ioMu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("Ends did not enter the disk operation")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- reader.Close() }()
+	closedEarly := false
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Errorf("Close: %v", err)
+		}
+		closedEarly = true
+	case <-time.After(200 * time.Millisecond):
+	}
+	writer.unlockDisk()
+	locked = false
+	select {
+	case err := <-endDone:
+		if err != nil {
+			t.Errorf("in-flight Ends: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Ends did not return after writer released the lock")
+	}
+	if !closedEarly {
+		select {
+		case err := <-closeDone:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Close did not return after Ends finished")
+		}
+	} else {
+		// Ensure this test releases any file that Ends opened after Close.
+		reader.mu.Lock()
+		if reader.activeFile != nil {
+			_ = reader.activeFile.Close()
+		}
+		reader.mu.Unlock()
+		t.Fatal("read-only Close returned before the in-flight Ends completed")
+	}
+}
+
 func TestFlushReturnsImmediatelyOnFailedBus(t *testing.T) {
 	b, err := OpenAt(t.TempDir(), Options{})
 	if err != nil {

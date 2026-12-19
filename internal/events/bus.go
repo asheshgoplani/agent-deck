@@ -657,7 +657,11 @@ func (b *Bus) Close() error {
 		// appended, including a batch interrupted by the exit deadline.
 		b.dropped.Add(b.enqueued.Load() - b.written.Load() - b.discardedAccepted.Load())
 	}
-	if !b.readOnly {
+	if b.readOnly {
+		// Wait for in-flight readers before closing the lock descriptor.
+		b.ioMu.Lock()
+		defer b.ioMu.Unlock()
+	} else {
 		if err := b.lockDisk(); err == nil {
 			if err := b.persistDropsLocked(); err != nil {
 				b.fail(err)
