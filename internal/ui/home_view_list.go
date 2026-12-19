@@ -9,11 +9,15 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/provider"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // renderSessionList renders the left panel with hierarchical session list
 func (h *Home) renderSessionList(width, height int) string {
 	var b strings.Builder
+	// Fresh scratch and dim SGR per frame (theme or colour profile may change).
+	h.dimScratch.Reset()
+	h.dimOpen, h.dimClose = "", ""
 
 	if len(h.flatItems) == 0 {
 		// Responsive empty state - adapts to available space
@@ -215,18 +219,26 @@ func (h *Home) buildGroupRenderStats(snapshot map[string]sessionRenderState) map
 				continue
 			}
 			directSessions++
-			// Same field the session row paints (renderSessionItem), so a
-			// group name and its row can never disagree.
-			if sess.Color != "" {
+			// Same field, read the same way, as the session row paints it
+			// (renderSessionItem), so a group name and its row can never
+			// disagree: a copy under a lock free right now, else the
+			// snapshot's (a web PATCH writes Color, #3639).
+			state, ok := snapshot[sess.ID]
+			color := state.fields.Color
+			if f, live := sess.TryDisplayFieldsThreadSafe(); live {
+				color = f.Color
+			}
+			if color != "" {
 				directTinted++
-				if directTint == "" || sess.Color < directTint {
-					directTint = sess.Color
+				if directTint == "" || color < directTint {
+					directTint = color
 				}
 			}
-			state, ok := snapshot[sess.ID]
+			// A member the snapshot has not seen yet is read only if its
+			// lock is free now: a draw never waits on a session (#1753).
 			status := state.status
 			if !ok {
-				status = sess.GetStatusThreadSafe()
+				status, _ = sess.TryStatusThreadSafe()
 			}
 			switch status {
 			case session.StatusRunning:
@@ -265,6 +277,30 @@ func (h *Home) buildGroupRenderStats(snapshot map[string]sessionRenderState) map
 
 // renderItem renders a single item (group or session) for the left panel
 func (h *Home) renderItem(
+	b *strings.Builder,
+	item session.Item,
+	selected bool,
+	itemIndex int,
+	groupStats map[string]groupRenderStats,
+	snapshot map[string]sessionRenderState,
+	listWidth int,
+) {
+	if h.sidebarDimmedForEmbeddedFocus() && !h.embeddedFocusRowIsActive(item) {
+		// Reused per-render scratch: the row is drawn once, then streamed to b
+		// in text_dim. The scratch is never Reset mid-frame (Reset drops its
+		// buffer), so rows are substrings of one growing allocation.
+		if h.dimOpen == "" && h.dimClose == "" {
+			h.dimOpen, h.dimClose = dimSGR()
+		}
+		start := h.dimScratch.Len()
+		h.renderItemStyled(&h.dimScratch, item, selected, itemIndex, groupStats, snapshot, listWidth)
+		writeDimmed(b, h.dimScratch.String()[start:], h.dimOpen, h.dimClose)
+		return
+	}
+	h.renderItemStyled(b, item, selected, itemIndex, groupStats, snapshot, listWidth)
+}
+
+func (h *Home) renderItemStyled(
 	b *strings.Builder,
 	item session.Item,
 	selected bool,
@@ -326,7 +362,7 @@ func (h *Home) renderGroupItem(
 	listWidth int,
 ) {
 	group := item.Group
-	groupName := group.Name
+	groupName := termtext.CleanField(group.Name)
 	if h.groupViewMode == session.GroupViewActiveTop {
 		for i := 0; i < itemIndex && i < len(h.flatItems); i++ {
 			if h.flatItems[i].Type == session.ItemTypeGroup && h.flatItems[i].Path == item.Path {
@@ -468,7 +504,7 @@ func (h *Home) renderCreatingPreview(creating *CreatingSession, width, height in
 	// Description
 	descStyle := lipgloss.NewStyle().
 		Foreground(ColorText)
-	b.WriteString(centerStyle.Render(descStyle.Render("Setting up " + creating.Title + "...")))
+	b.WriteString(centerStyle.Render(descStyle.Render("Setting up " + termtext.CleanField(creating.Title) + "...")))
 	b.WriteString("\n\n")
 
 	// Elapsed time
@@ -943,12 +979,26 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 			indentSteps = fits
 		}
 		indent := strings.Repeat("  ", indentSteps)
-		firstPlain := indent + marker + statusIcon + " " + toolPrefix + rs.Title
+		// #3639: with no metadata line the fork cue rides the identity line.
+		forkSuffix := ""
+		if rowLines == 1 && remoteIsFork(rs) {
+			forkSuffix = " " + forkGlyph
+		}
+		// The row is cut to listWidth below; shorten a long title first so
+		// the fork glyph keeps its cells.
+		title := rs.Title
+		if forkSuffix != "" {
+			room := listWidth - cellWidth(indent+marker+statusIcon+" "+toolPrefix) - cellWidth(forkSuffix)
+			if cellWidth(title) > room {
+				title = cellTruncate(title, max(0, room), "…")
+			}
+		}
+		firstPlain := indent + marker + statusIcon + " " + toolPrefix + title + forkSuffix
 		first := indent + marker + statusStyle.Render(statusIcon) + " "
 		if toolPrefix != "" {
 			first += GetToolStyle(strings.ToLower(rs.Tool)).Bold(true).Render(sidebarToolIcon(rs.Tool)) + " "
 		}
-		first = fitCellWidth(first+titleStyle.Render(rs.Title), max(1, listWidth))
+		first = fitCellWidth(first+titleStyle.Render(title)+DimStyle.Render(forkSuffix), max(1, listWidth))
 		secondText := strings.TrimSpace(rs.Status)
 		if rs.Archived {
 			secondText = "archived"
@@ -958,6 +1008,9 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 		}
 		if rs.Tool != "" {
 			secondText += " · " + strings.ToLower(rs.DisplayTool())
+		}
+		if remoteIsFork(rs) {
+			secondText += " · " + forkGlyph + " fork" // #3639
 		}
 		if !h.compactSidebar {
 			secondText += " · " + item.RemoteName
@@ -1052,6 +1105,9 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 	remoteViewers, remoteViewersKnown := rs.ViewerList()
 	remoteViewersBadge := renderViewersBadge(remoteViewers, remoteViewersKnown, selected)
 
+	// Fork cue (#3639): the dim ⑂ a local fork's row carries.
+	forkBadge := remoteForkRowBadge(rs, selected)
+
 	// Parent-child fold badge (#3223): chevron + child count on a remote
 	// parent row, last on the row as on a local parent row.
 	childFoldBadge := ""
@@ -1073,7 +1129,7 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 	// the whole row shows the title as it always did and the trailing badges
 	// are clipped, as before.
 	head := cellWidth(remoteRowGutter(selected) + indent + treeConnector + " " + statusIcon + " ")
-	badges := cellWidth(toolStr) + cellWidth(remoteViewersBadge) + cellWidth(pendingStr) + cellWidth(childFoldBadge)
+	badges := cellWidth(toolStr) + cellWidth(forkBadge) + cellWidth(remoteViewersBadge) + cellWidth(pendingStr) + cellWidth(childFoldBadge)
 	titleFloor := min(cellWidth(titleStr), remoteTitleMinWidth)
 
 	// 🎙 voice badge right after the title when this remote row holds the
@@ -1097,7 +1153,7 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 	}
 	titleStr = cellTruncate(titleStr, titleBudget, "...")
 
-	b.WriteString(fmt.Sprintf("%s%s%s %s %s%s%s%s%s%s\n",
+	b.WriteString(fmt.Sprintf("%s%s%s %s %s%s%s%s%s%s%s\n",
 		remoteRowGutter(selected), // align with group/session hotkey gutter
 		indent,
 		DimStyle.Render(treeConnector),
@@ -1105,6 +1161,7 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 		titleStyle.Render(titleStr),
 		voiceBadgeText,
 		toolStr,
+		forkBadge,
 		remoteViewersBadge,
 		pendingStr,
 		childFoldBadge,

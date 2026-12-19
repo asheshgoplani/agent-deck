@@ -128,3 +128,28 @@ func TestSessionSetColor_PersistsValidAndRejectsInvalid(t *testing.T) {
 		t.Errorf("empty-string clear should have removed 'color' (omitempty), still present:\n%s", listJSON)
 	}
 }
+
+func TestSessionShowJSONColor(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess CLI test skipped in short mode")
+	}
+	home := t.TempDir()
+	id := addSessionJSON(t, home, "show-color", "shell")
+	for _, color := range []string{"#2f86D6", "203", ""} {
+		if stdout, stderr, code := runAgentDeck(t, home, "session", "set", id, "color", color); code != 0 {
+			t.Fatalf("set color %q: exit %d: %s %s", color, code, stdout, stderr)
+		}
+		stdout, stderr, code := runAgentDeck(t, home, "session", "show", "--json", id)
+		if code != 0 {
+			t.Fatalf("session show: exit %d: %s %s", code, stdout, stderr)
+		}
+		var shown map[string]any
+		if err := json.Unmarshal([]byte(stdout), &shown); err != nil {
+			t.Fatal(err)
+		}
+		// Match list --json: preserve the string exactly and omit it when cleared.
+		if got, ok := shown["color"]; ok != (color != "") || (ok && got != color) {
+			t.Errorf("after set color %q, session show returned color=%v (present %v)", color, got, ok)
+		}
+	}
+}

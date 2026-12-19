@@ -33,6 +33,8 @@ type Send struct {
 	RequireInputPrompt bool
 	// Sender is who queued the send: the calling session's id, or "cli".
 	Sender string
+	// CodexTagged records that the enqueuing CLI verified the sender pane and added the envelope.
+	CodexTagged bool
 	// Deadline ends the wait for a busy target; zero means no deadline.
 	Deadline time.Time
 	// Ledger also records the send in the Comms Ledger.
@@ -153,6 +155,7 @@ func newRecord(dir string, s Send, now time.Time) (*Record, error) {
 		RequireInputPrompt: s.RequireInputPrompt,
 		CreatedAt:          now.UTC().Format(time.RFC3339Nano), UpdatedAt: now.UTC().Format(time.RFC3339Nano),
 		Sender:          s.Sender,
+		CodexTagged:     s.CodexTagged,
 		ClaudeSessionID: s.ClaudeSessionID,
 		Key:             s.Key, WaitWhileStopped: s.WaitWhileStopped,
 		IgnoreBudget: s.IgnoreBudget,

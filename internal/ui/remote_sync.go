@@ -311,6 +311,15 @@ func (h *Home) applyRemoteFocusPass(msg remoteSessionsFetchedMsg) {
 		h.remoteSessions = make(map[string][]session.RemoteSessionInfo)
 	}
 	h.remoteSessions[name] = upsertRemoteRows(h.remoteSessions[name], msg.sessions[name], msg.focusGone)
+	h.noteRemoteOriginsSeenLocked(name, msg.sessions[name])
+	if len(msg.focusGone) > 0 {
+		// An active-only pass dropped held rows it could not see: one may
+		// only have been archived, so the rows are no longer every row the
+		// remote has (#3639). Absence recorded against the old listing goes
+		// with it.
+		delete(h.remoteListComplete, name)
+		delete(h.remoteOriginGone, name)
+	}
 	if h.remoteFocusFresh == nil {
 		h.remoteFocusFresh = make(map[string]map[string]time.Time)
 	}
@@ -433,7 +442,7 @@ func (h *Home) focusRemoteRow(name, id string) (remoteSessionsFetchedMsg, bool) 
 		return remoteSessionsFetchedMsg{}, false
 	}
 	rc, ok := config.Remotes[name]
-	if !ok {
+	if !ok || rc.Paused {
 		return remoteSessionsFetchedMsg{}, false
 	}
 	sr, ok := h.remoteRunner(name, rc).(remoteSyncRunner)
@@ -505,12 +514,13 @@ func (h *Home) remoteHostRoundCmd(name string) tea.Cmd {
 		if err != nil || config == nil {
 			return nil
 		}
-		rc, ok := config.Remotes[name]
+		remotes := session.ActiveRemotes(config.Remotes)
+		rc, ok := remotes[name]
 		if !ok {
 			return nil
 		}
-		names := make([]string, 0, len(config.Remotes))
-		for configured := range config.Remotes {
+		names := make([]string, 0, len(remotes))
+		for configured := range remotes {
 			names = append(names, configured)
 		}
 		gen := atomic.AddUint64(&h.remoteFetchSeq, 1)

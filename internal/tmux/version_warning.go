@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -54,13 +53,10 @@ func doCheckAndWarnTmuxVersion(probe VersionProbe, w io.Writer, goos, suppress s
 		ver)
 }
 
+// defaultTmuxVersionProbe reads the host tmux's version, from the version
+// cache when the binary has not changed (#3657).
 func defaultTmuxVersionProbe() (string, error) {
-	// #nosec G204 -- "tmux" or an absolute PATH entry, fixed argv
-	out, err := commandCombinedOutput(exec.Command(defaultBinary(), "-V"))
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
+	return cachedTmuxVersionRaw(defaultBinary())
 }
 
 var tmuxVersionRE = regexp.MustCompile(`^tmux\s+(\S+)`)

@@ -112,7 +112,7 @@ func handleTry(profile string, args []string) {
 	ensureTmuxInPathOrExit()
 
 	// Create and start session
-	storage, instances, groups, err := loadSessionData(profile)
+	storage, instances, groups, err := loadSessionDataFor(profile, session.MayCreateProfile)
 	if err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)

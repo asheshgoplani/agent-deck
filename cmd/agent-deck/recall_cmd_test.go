@@ -301,7 +301,7 @@ func TestRecall_GateRefusesWhileASessionIsBusy(t *testing.T) {
 	if _, stderr, code := runAgentDeck(t, home, "add", "-t", "busy-one", "-c", "shell", proj); code != 0 {
 		t.Fatalf("add: %s", stderr)
 	}
-	dbPath := filepath.Join(home, ".local", "share", "agent-deck", "profiles", "ch_support_test", "state.db")
+	dbPath := filepath.Join(home, ".local", "share", "agent-deck", "profiles", cliTestProfile, "state.db")
 	db, err := statedb.Open(dbPath)
 	if err != nil {
 		t.Fatalf("open state.db at %s: %v", dbPath, err)

@@ -10,6 +10,7 @@ import (
 
 // Exercise the same public pass as notify-daemon. With no TUI running, three
 // populated profiles used to refresh both tmux listings three times per tick.
+// Since #3657 the two listings are one batched tmux client per tick.
 func TestNotifyDaemonSharesRefreshAcrossQuietProfiles(t *testing.T) {
 	skipIfNoTmuxBinaryCLI(t)
 	t.Setenv("HOME", t.TempDir())
@@ -50,11 +51,11 @@ func TestNotifyDaemonSharesRefreshAcrossQuietProfiles(t *testing.T) {
 	for range ticks {
 		d.SyncOnce(t.Context())
 	}
-	// Allow one extra pair of listings for a slow pass crossing the cache
-	// refresh window. A no-op daemon must not satisfy the budget either.
+	// Allow one extra listing for a slow pass crossing the cache refresh
+	// window. A no-op daemon must not satisfy the budget either.
 	starts := tmux.SubprocessStarts() - before
 	t.Logf("%d tmux starts over %d quiet ticks", starts, ticks)
-	if starts < 2*ticks || starts > 2*ticks+2 {
-		t.Fatalf("quiet tmux starts over %d ticks = %d, want %d..%d", ticks, starts, 2*ticks, 2*ticks+2)
+	if starts < ticks || starts > ticks+1 {
+		t.Fatalf("quiet tmux starts over %d ticks = %d, want %d..%d", ticks, starts, ticks, ticks+1)
 	}
 }

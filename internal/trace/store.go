@@ -13,6 +13,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/obs/links"
 	"github.com/asheshgoplani/agent-deck/internal/obs/security"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
 
 	_ "modernc.org/sqlite"
 )
@@ -121,7 +122,13 @@ func Open(path string) (*Store, error) {
 	if err := createPrivate(path); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
+	// Percent-encoded URI, never concatenation: '?', '#' or '%' in the path
+	// stay part of the file name (see statedb.FileDSN).
+	dsn, err := statedb.FileDSN(path, "_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, fmt.Errorf("trace: open: %w", err)
+	}
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("trace: open: %w", err)
 	}

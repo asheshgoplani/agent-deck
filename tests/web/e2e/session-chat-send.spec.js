@@ -107,6 +107,32 @@ test('phone Chat tab shows a composer that fits a 375 px screen', async ({ page,
   await expect(shell.locator('.chat-send')).toContainText('From the phone')
 })
 
+test('phone composer stays above the browser toolbar', async ({ page, viewport }) => {
+  test.skip((viewport?.width || 1280) > 720, 'phone project only')
+  await setPhoneView(page)
+  await page.route('**/api/sessions/sess-001/timeline?*', timeline)
+  await page.goto('/s/sess-001')
+  const shell = page.getByTestId('phone-shell')
+  const box = shell.getByRole('textbox', { name: 'Message' })
+  await expect(box).toBeVisible()
+  // On Chrome for Android 100vh is the height with the toolbars hidden, so
+  // while they show, #app-root (min-height: 100vh) is taller than the visible
+  // area. Headless Chromium has no toolbar, so add that difference here.
+  await page.addStyleTag({ content: '#app-root { min-height: calc(100vh + 100px) }' })
+  const m = await page.evaluate(() => {
+    const bottom = el => Math.round(el.getBoundingClientRect().bottom)
+    return {
+      visible: window.innerHeight,
+      root: bottom(document.getElementById('app-root')),
+      shell: bottom(document.querySelector('.phone-shell')),
+    }
+  })
+  expect(m.root).toBe(m.visible + 100)
+  const composer = await box.boundingBox()
+  expect(composer.y + composer.height).toBeLessThanOrEqual(m.visible)
+  expect(m.shell).toBe(m.visible)
+})
+
 test('no composer while web mutations are off', async ({ page }) => {
   await page.route('**/api/settings', async route => {
     const response = await route.fetch()

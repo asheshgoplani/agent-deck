@@ -192,9 +192,23 @@ Waiting sessions appear right in your tmux status bar. Press `Ctrl+b`, release, 
 
 By default the session that started waiting most recently is `[1]`. To order the bar by the session you used most recently instead, like Alt+Tab, set `sort = "last_accessed"` under `[notifications]` in `config.toml` (default: `"waiting"`). Only visits through the agent-deck TUI count: attaching from its session list and jumping with the bar's `Ctrl+b` number keys. Attaching with the `agent-deck` CLI or the web UI does not change the order. `minimal = true` ignores `sort`.
 
+### Show a session in the terminal you are reading
+
+An agent in session A can bring session B up where you read A, and move no other terminal:
+
+```bash
+agent-deck switch B --viewer            # the terminal viewing the calling session
+agent-deck switch B --viewer-of A       # the terminal viewing A
+agent-deck session focus B --attach     # the same; with no viewer the TUI opens B
+```
+
+The most recently active terminal viewing A moves; with none, nothing moves (`switch` exits 4, status `no_viewer`; `session focus --attach` leaves B for the TUI to open on its next refresh). On the same tmux server the client switches like a `Ctrl+b` jump. On another server the agent-deck TUI reattaches to B itself, and a plain terminal is replaced by an attach of B. Only terminals of your own user move, and only to sessions of your profile. `session focus --attach --all-clients` keeps the old behaviour (every terminal on B's tmux server switches). Details: [docs/switch.md](../switch.md).
+
 ## Forking sessions
 
 Press `f` to **quick-fork** the selected session, or `Shift+F` for the fork **dialog** (customize title, group, branch, and toggles). A fork inherits the parent's conversation context through each tool's native fork — supported for **Claude, OpenCode, Pi, Codex, Oh My Pi, and Antigravity** (and Codex-compatible custom tools) across the TUI, CLI (`agent-deck session fork <id>`), and Web UI.
+
+A fork remembers the session it came from. It stays where forks go (no extra nesting level), and its row carries a small `⑂`. Its preview header reads `⑂ fork of <origin title>`, with the title looked up live, so renaming the origin updates it and a removed origin shows as `fork of (deleted)`. On a remote, the active view loads active sessions only, so an origin it has not loaded (an archived one, for example) shows by its short id; it reads `(deleted)` only when the full list, archived sessions included, lacks it. If the origin is switched to another harness, the fork follows the session that replaced it. Select a fork and its origin's row shows a highlighted `⑂`; select the origin and its forks' `⑂` lights up. Sorting, filtering and groups are unchanged. `list --json`, `session show --json` and `session fork --json` report the origin's id as `forked_from`. Sessions forked before this existed have no recorded origin.
 
 Quick fork (`f`) is **comprehensive by default**: it creates a new git worktree + branch, carries the parent's uncommitted working-tree state, matches the parent's Docker isolation, and inherits the parent's Claude launch options. The `Shift+F` dialog opens pre-seeded from the same defaults ("comprehensive, tweak down"). Jujutsu (jj) repos are supported too — the fork materializes the parent's working state into a new jj workspace.
 

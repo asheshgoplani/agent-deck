@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -304,5 +305,18 @@ func TestSpawnPromptReaperOwnsOnlyThisLaunch(t *testing.T) {
 	}
 	if _, err := os.Stat(b); err != nil {
 		t.Fatalf("cleanup affected the next launch: %v", err)
+	}
+}
+
+// systemd-run expands braced variables in the tmux command before the pane
+// shell has read the staged file. Model that pass even on hosts without systemd.
+func TestCodexStagedPromptSurvivesSystemdExpansion(t *testing.T) {
+	withTempHome(t)
+	inst := &Instance{ID: "codex-scope", Tool: "codex"}
+	braced := regexp.MustCompile(`\$\{[^}]*\}`)
+	for _, prompt := range []string{strings.Repeat("x", 14<<10), largeSpawnPrompt() + "\n\n", "x" + strings.Repeat("\n", (64<<10)-1)} {
+		cmd, _ := inst.buildCodexCommandWithPrompt("codex", prompt)
+		cmd = braced.ReplaceAllString(cmd, "")
+		assertLaunchCommandFitsAndDelivers(t, cmd, " -- ", prompt)
 	}
 }

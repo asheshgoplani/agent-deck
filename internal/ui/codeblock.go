@@ -388,10 +388,10 @@ func (h *Home) startCodeBlockCopy(inst *session.Instance) tea.Cmd {
 		h.setError(fmt.Errorf("no code blocks found in this session's output"))
 		return nil
 	case 1:
-		return h.copyCodeBlock(blocks[0], inst.Title)
+		return h.copyCodeBlock(blocks[0], h.sessionTitle(inst))
 	default:
 		h.codeBlockDialog.SetSize(h.width, h.height)
-		h.codeBlockDialog.Show(inst.Title, blocks)
+		h.codeBlockDialog.Show(h.sessionTitle(inst), blocks)
 		return nil
 	}
 }

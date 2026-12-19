@@ -200,7 +200,7 @@ func TestSessionRemove_NoOpExitsNonZero_RegressionFor961(t *testing.T) {
 // cliEnvForIssue961 mirrors runAgentDeck's env scrubbing without
 // requiring a *testing.T — needed inside the parallel goroutines above.
 // We deliberately re-use the same fixed profile name as runAgentDeck
-// ("ch_support_test") so all parallel CLIs hit the same state.db —
+// (cliTestProfile) so all parallel CLIs hit the same state.db —
 // that is the entire point of the race reproducer.
 func cliEnvForIssue961(home string) []string {
 	var env []string
@@ -215,7 +215,7 @@ func cliEnvForIssue961(home string) []string {
 	}
 	env = append(env,
 		"HOME="+home,
-		"AGENTDECK_PROFILE=ch_support_test",
+		"AGENTDECK_PROFILE="+cliTestProfile,
 		"TERM=dumb",
 	)
 	return env

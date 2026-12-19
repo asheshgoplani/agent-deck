@@ -277,10 +277,13 @@ func attentionPriority(s Status) int {
 //	                — see group_sort config)
 //	2  pin-bottom   fixed at the bottom, exempt from status/recency
 func pinZone(inst *Instance) int {
-	if inst.IsMaestro() {
+	// Title and Pin as sortKeysThreadSafe reads them: SetField writes both
+	// under the session's lock from the web and CLI goroutines (#3639).
+	k := inst.sortKeysThreadSafe()
+	if k.title == MaestroSessionTitle {
 		return -1
 	}
-	switch inst.Pin {
+	switch k.pin {
 	case PinTop:
 		return 0
 	case PinBottom:
@@ -363,7 +366,7 @@ func SortInstancesByActionable(insts []*Instance) {
 	if mode == GroupSortAlphabetical {
 		foldedTitle = make(map[*Instance]string, len(insts))
 		for _, inst := range insts {
-			foldedTitle[inst] = strings.ToLower(inst.Title)
+			foldedTitle[inst] = strings.ToLower(inst.sortKeysThreadSafe().title)
 		}
 	}
 	// Read each attention stamp once too: DisplayLastActivityTime touches the
@@ -548,7 +551,8 @@ func displaySignature(group *Group, mode string) string {
 	for _, s := range group.Sessions {
 		// Title is folded the way the alphabetical mode compares it, so a
 		// case-only rename does not force a re-sort.
-		fmt.Fprintf(&b, "|%q:%d:%q:%q:%d", s.ID, s.Order, s.Pin, strings.ToLower(s.Title), s.CreatedAt.UnixNano())
+		k := s.sortKeysThreadSafe() // #3639: never the live fields
+		fmt.Fprintf(&b, "|%q:%d:%q:%q:%d", s.ID, s.Order, k.pin, strings.ToLower(k.title), s.CreatedAt.UnixNano())
 	}
 	return b.String()
 }
@@ -2354,31 +2358,43 @@ func (t *GroupTree) ShallowCopyForSave() *GroupTree {
 }
 
 // mostRecentPathForSessions returns the project path from the most recently accessed session
-// in the given list. Returns empty string if no sessions have paths.
+// in the given list. Returns empty string if no sessions have paths. Each
+// session's path and worktree root are read under its lock: a web or CLI
+// edit writes ProjectPath under it (#3639). Its callers are dialog opens
+// and quick-create, action paths that may wait for that lock, never draws.
 func mostRecentPathForSessions(sessions []*Instance) string {
 	if len(sessions) == 0 {
 		return ""
 	}
 
-	var mostRecent *Instance
+	var mostRecent time.Time
+	found := false
+	path := ""
 	for _, s := range sessions {
-		if s.ProjectPath == "" {
+		p, root := s.projectPathAndWorktreeRoot()
+		if p == "" {
 			continue
 		}
-		if mostRecent == nil || s.GetLastAccessedAtThreadSafe().After(mostRecent.GetLastAccessedAtThreadSafe()) {
-			mostRecent = s
+		accessed := s.GetLastAccessedAtThreadSafe()
+		if !found || accessed.After(mostRecent) {
+			found, mostRecent = true, accessed
+			// Prefer the original repo root over a worktree path so the new-session
+			// dialog doesn't pre-populate with a path that may not exist.
+			path = p
+			if root != "" {
+				path = root
+			}
 		}
 	}
+	return path
+}
 
-	if mostRecent != nil {
-		// Prefer the original repo root over a worktree path so the new-session
-		// dialog doesn't pre-populate with a path that may not exist.
-		if mostRecent.WorktreeRepoRoot != "" {
-			return mostRecent.WorktreeRepoRoot
-		}
-		return mostRecent.ProjectPath
-	}
-	return ""
+// projectPathAndWorktreeRoot reads ProjectPath and WorktreeRepoRoot under
+// the read lock, as one copy.
+func (inst *Instance) projectPathAndWorktreeRoot() (path, worktreeRoot string) {
+	inst.mu.RLock()
+	defer inst.mu.RUnlock()
+	return inst.ProjectPath, inst.WorktreeRepoRoot
 }
 
 // resolveGroupDefaultPath normalizes a default path and maps linked git
