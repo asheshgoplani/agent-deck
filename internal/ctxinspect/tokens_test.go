@@ -422,3 +422,47 @@ func TestTokenProvOrderingPutsResidualBelowEstimate(t *testing.T) {
 		t.Fatal("unknown must be the weakest provenance")
 	}
 }
+
+func TestTokenCountAndEstimatorGuardNonFiniteFloats(t *testing.T) {
+	t.Run("EstimatedWithin ignores +Inf relErr", func(t *testing.T) {
+		tc := EstimatedWithin(100, math.Inf(1), "heuristic")
+		if tc.RelErr() != 0 {
+			t.Fatalf("RelErr = %v, want 0 for +Inf input", tc.RelErr())
+		}
+		if _, _, ok := tc.Range(); ok {
+			t.Fatal("Range must be false when relErr was +Inf")
+		}
+		if _, err := json.Marshal(tc); err != nil {
+			t.Fatalf("MarshalJSON failed for +Inf relErr: %v", err)
+		}
+	})
+
+	t.Run("Estimator ignores +Inf CharsPerToken and non-finite RelErr", func(t *testing.T) {
+		est := Estimator{
+			Name:    "custom",
+			Default: KindDivisor{CharsPerToken: math.Inf(1), RelErr: math.NaN(), Basis: "bad"},
+			Divisors: map[ContentKind]KindDivisor{
+				KindMarkdown: {CharsPerToken: math.Inf(1), RelErr: math.Inf(1), Basis: "bad"},
+			},
+		}
+		tc := est.EstimateChars(KindMarkdown, 1000)
+		v, ok := tc.Value()
+		if !ok || v <= 0 {
+			t.Fatalf("EstimateChars with +Inf divisor = (%d, %v), want positive fallback estimate", v, ok)
+		}
+		if strings.Contains(tc.Method(), "NaN") || strings.Contains(tc.Method(), "Inf") {
+			t.Fatalf("Method leaked non-finite band: %q", tc.Method())
+		}
+	})
+
+	t.Run("CheckTolerance fails on NaN or Inf values", func(t *testing.T) {
+		nanCal := &Calibration{AnchorTokens: 100, EstimatedSum: 100, ErrorPct: math.NaN(), Method: "m"}
+		if err := nanCal.CheckTolerance(10); !errors.Is(err, ErrEstimatorTolerance) {
+			t.Fatalf("CheckTolerance(10) on NaN ErrorPct = %v, want ErrEstimatorTolerance", err)
+		}
+		goodCal := Calibrate(100, 105, "m")
+		if err := goodCal.CheckTolerance(math.NaN()); !errors.Is(err, ErrEstimatorTolerance) {
+			t.Fatalf("CheckTolerance(NaN) = %v, want ErrEstimatorTolerance", err)
+		}
+	})
+}
