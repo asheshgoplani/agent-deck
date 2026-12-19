@@ -98,8 +98,8 @@ the setup wizard. It shows once; `Esc` skips it and it does not come back.
 | `<` / `>` | Shrink / grow preview pane by 5% (or drag the divider with the mouse) |
 | `u` | Mark unread, idle -> waiting (**rebindable**) |
 | `a` | Quick approve — sends `1` to Claude (**rebindable**) |
-| `o` | Prompt session — send a one-line prompt without attaching (**rebindable**) |
-| `Q` | Queue a message for after the current turn (`queue_message`, **rebindable**) |
+| `o` | Prompt session — send a message without attaching, on a local or remote session row (**rebindable**) |
+| `Q` | Queue a message for after the current turn, on a local or remote session row (`queue_message`, **rebindable**) |
 | `C` | Inspect full context — everything the agent is being sent, ranked by cost (`context_inspector`, **rebindable**) |
 | `I` | Insert mode: keystrokes go straight to the selected session's pane until `Esc`; `Enter` submits. Insert mode is raw by design: it can submit unsent composer text, whatever is in the composer, including an operator's unsent draft |
 | `y` | Toggle YOLO mode (**rebindable**) |
@@ -109,7 +109,7 @@ the setup wizard. It shows once; `Esc` skips it and it does not come back.
 | `Shift+→` / `Shift+←` | Indent / outdent within current group (single-level nesting) |
 | `,` | Pin (cycles off -> top -> bottom -> off) |
 | `f` / `F` | Quick fork / fork with options (Claude/OpenCode/Pi/Codex/Oh My Pi/Antigravity) (**rebindable**) |
-| `x` | Send output to another session (**rebindable**) |
+| `x` | Send the selected session's output to another session, local or remote — prefilled in the target's composer, not submitted (**rebindable**) |
 | `alt+l` | Hand a reference to another session: pick this one, move to the target, `Enter` (or `alt+l`) drops, `Esc` cancels. Types a one-line pointer to the picked session (title, id, path, status, `agent-deck session output <id> -q`) into the target's composer and never presses Enter. Group rows, the same session and remote sessions are refused in place; nothing moves (**rebindable**: `[hotkeys].session_ref`) |
 | `alt+c` | Chat with the selected remote session: its conversation, a status line (pending, held, uncertain, last sync, Offline) and a composer; `Enter` on the row still opens Terminal (**rebindable**: `[hotkeys].remote_chat`). See [Chat mode](#chat-mode-for-remote-sessions) |
 | `E` | Exec shell in sandbox container (**rebindable**) |
@@ -121,7 +121,7 @@ the setup wizard. It shows once; `Esc` skips it and it does not come back.
 | `W` | Finish worktree — merge + cleanup (**rebindable**) |
 | `w` | Watcher panel (**rebindable**) |
 
-On a running remote session, `H` opens the shell on that host and attaches using the configured SSH or mosh transport. The controller's `[ui].shell_split` setting still applies: `tmux` and `window` attach inline, while `iterm` opens the attach in a local iTerm2 split. The remote must also run an agent-deck version that supports `session attach --shell`.
+On a running remote session, `o` and `Q` open the same message composer as on a local row and run that remote's own `agent-deck session send` over SSH with the message on stdin (`o` uses `--no-wait`; `Q` uses the remote's durable `--queue`, returning at once). Both pass `--message-sha256` and a two-minute local timeout. Offline, stopped and queued remote rows refuse the composer locally, as local rows without a running pane do. `x` on either a local or remote row opens the send-output picker with active, unarchived local sessions first and then active, unarchived sessions from each remote, windowed around the cursor when it is taller than the terminal; the source content comes from the local transcript/tmux or the remote's `session output --json` (pane fallback), and a remote target is prefilled with the remote's `session send --draft` over SSH with the same digest and timeout, without submitting. `H` opens the shell on that host and attaches using the configured SSH or mosh transport. The controller's `[ui].shell_split` setting still applies: `tmux` and `window` attach inline, while `iterm` opens the attach in a local iTerm2 split. The remote must also run an agent-deck version that supports `session attach --shell`.
 
 For remote group headers, `Enter`/`Tab` toggles collapse and `h`/Left collapses or moves to the parent. A remote host header shows `v1.15.0 ↑` after its count when the remote runs an older agent-deck than this controller (the version is asked once per hour per remote on the session poll); `u` on that header opens "Update remote <name> from v<old> to v<new>?" and runs the same verified deploy as `agent-deck remote update <name>`. A remote session whose parent (for example its conductor) is in the same remote group is shown one level under it, as local sub-sessions are; with the parent absent it is shown flat. Remote-session reorder keys require manual sort and move only within the current remote group (a child only among its parent's children); the session order is saved on the viewing machine. Remote group headers follow the order returned by the remote; siblings missing from its group list follow in name order, and a remote too old to report the list shows name order throughout. In "Active on top", this order applies separately above and below the divider. `K`/`J` (or `Shift+Up`/`Shift+Down`) on a remote group header moves it among sibling groups on that remote, where the order is persisted; other viewers see the updated order on their next refresh of that remote. The outer remote host headers are sorted by name and cannot be moved with these keys.
 

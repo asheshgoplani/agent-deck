@@ -1900,21 +1900,23 @@ func (h *Home) copySessionOutput(inst *session.Instance) tea.Cmd {
 	}
 }
 
-// sendOutputToSession returns a tea.Cmd that sends the source session's output to the target.
-func (h *Home) sendOutputToSession(source, target *session.Instance) tea.Cmd {
+// sendOutputToEndpoint returns a tea.Cmd that sends a local or remote source
+// session's output to a local or remote target.
+func (h *Home) sendOutputToEndpoint(source, target sendOutputEndpoint) tea.Cmd {
 	peers := h.snapshotInstances()
 	return func() tea.Msg {
-		// Off the update loop, so these reads may wait for the locks. The
-		// target was picked from a list read without waiting
-		// (getOtherActiveSessions), so its state is checked again here.
-		sourceTitle, targetTitle := source.GetTitleThreadSafe(), target.GetTitleThreadSafe()
-		if st := target.GetStatusThreadSafe(); sendTargetInactive(st) {
-			return sendOutputResultMsg{
-				targetTitle: targetTitle,
-				err:         fmt.Errorf("target session is %s", st),
+		// The picker keeps busy local targets. Recheck their live state
+		// here, where waiting for a lock won't block the update loop.
+		sourceTitle, targetTitle := source.title(), target.title()
+		if target.local != nil {
+			if st := target.local.GetStatusThreadSafe(); sendTargetInactive(st) {
+				return sendOutputResultMsg{
+					targetTitle: targetTitle,
+					err:         fmt.Errorf("target session is %s", st),
+				}
 			}
 		}
-		content, err := getSessionContent(source, peers)
+		content, err := getSendOutputContent(source, peers)
 		if err != nil {
 			return sendOutputResultMsg{
 				targetTitle: targetTitle,
@@ -1931,18 +1933,11 @@ func (h *Home) sendOutputToSession(source, target *session.Instance) tea.Cmd {
 		wrapped := fmt.Sprintf("--- Output from [%s] ---\n%s\n--- End output from [%s] ---\n",
 			sourceTitle, content, sourceTitle)
 
-		tmuxSession := target.GetTmuxSession()
-		if tmuxSession == nil {
+		if err := sendWrappedOutputToEndpoint(target, wrapped); err != nil {
 			return sendOutputResultMsg{
+				sourceTitle: sourceTitle,
 				targetTitle: targetTitle,
-				err:         fmt.Errorf("target session has no tmux pane"),
-			}
-		}
-
-		if err := tmuxSession.SendKeysChunked(wrapped); err != nil {
-			return sendOutputResultMsg{
-				targetTitle: targetTitle,
-				err:         fmt.Errorf("send failed: %w", err),
+				err:         err,
 			}
 		}
 
@@ -1959,11 +1954,11 @@ func (h *Home) sendOutputToSession(source, target *session.Instance) tea.Cmd {
 func (h *Home) handleSessionPickerDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
-		selected := h.sessionPickerDialog.GetSelected()
-		source := h.sessionPickerDialog.GetSource()
+		selected, selectedOK := h.sessionPickerDialog.GetSelectedEndpoint()
+		source, sourceOK := h.sessionPickerDialog.GetSourceEndpoint()
 		h.sessionPickerDialog.Hide()
-		if selected != nil && source != nil {
-			return h, h.sendOutputToSession(source, selected)
+		if selectedOK && sourceOK {
+			return h, h.sendOutputToEndpoint(source, selected)
 		}
 		return h, nil
 	case "esc":
@@ -2014,27 +2009,6 @@ func (h *Home) handleWorktreeFinishDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd
 	}
 
 	return h, nil
-}
-
-// getOtherActiveSessions is the `x` picker's targets: every session but
-// excludeID whose current status is not error or stopped. It runs on the
-// update loop, so it reads each status only if the session's lock is free
-// right now (#1753). A session whose lock is busy (a status sweep is updating
-// it) is offered, since its current state cannot be read without waiting;
-// sendOutputToSession checks it again, off the loop, before sending. The
-// render snapshot is never used here: it can be older than the session's
-// state, and it only gives the picker its display text.
-func (h *Home) getOtherActiveSessions(excludeID string) []*session.Instance {
-	var result []*session.Instance
-	for _, inst := range h.instances {
-		if inst == nil || inst.ID == excludeID {
-			continue
-		}
-		if s, ok := inst.TryStatusThreadSafe(); !ok || !sendTargetInactive(s) {
-			result = append(result, inst)
-		}
-	}
-	return result
 }
 
 // sendTargetInactive reports a status that cannot take sent output.

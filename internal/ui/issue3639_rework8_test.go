@@ -182,7 +182,7 @@ func TestIssue3639_PickerRechecksAfterContention(t *testing.T) {
 	if h.sessionPickerDialog.GetSelected() != other {
 		t.Fatal("expected the picker to retain the target while its live state was unavailable")
 	}
-	got, ok := h.sendOutputToSession(origin, other)().(sendOutputResultMsg)
+	got, ok := h.sendOutputToEndpoint(localOutputEndpoint(origin), localOutputEndpoint(other))().(sendOutputResultMsg)
 	if !ok || got.err == nil || got.err.Error() != "target session is stopped" {
 		t.Fatalf("send should reject the now-readable stopped target, got %+v", got)
 	}
