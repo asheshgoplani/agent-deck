@@ -1,85 +1,142 @@
 package session
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 )
 
-// claudeSwitchResume binds a same-account restart to the running conversation.
-// Store resolved roots because the old scratch symlink disappears at stop.
-type claudeSwitchResume struct {
+// A refresh has one owner and two resolved stores. The old scratch directory
+// may disappear during stop, so never re-resolve the source through it.
+type claudeRefresh struct {
+	account, accountDir        string
 	id, sourceRoot, targetRoot string
-	sha256                     string // final transcript after the old process has stopped
-	built                      atomic.Bool
 }
 
-func (p *claudeSwitchResume) verifiedDigest(inst *Instance) (string, error) {
-	if inst.recordedClaudeSessionID() != p.id || inst.IsForkAwaitingStart {
-		return "", fmt.Errorf("the session no longer owns the requested conversation")
+// Measure length and content from the same read. A writer may have appended
+// between a file stat and a read. Neither the old bytes nor the final flush
+// need to be kept in memory while stopping or starting a worker.
+type transcriptSnapshot struct {
+	size   int
+	digest [sha256.Size]byte
+}
+
+func snapshotTranscript(data []byte) transcriptSnapshot {
+	return transcriptSnapshot{size: len(data), digest: sha256.Sum256(data)}
+}
+
+func (s transcriptSnapshot) preservedBy(data []byte) bool {
+	return len(data) >= s.size && snapshotTranscript(data[:s.size]) == s
+}
+
+// Only the transition across stop can accept an append. A launch always
+// requires exact equality with the final snapshot.
+type claudeSwitchResume struct {
+	claudeRefresh
+	final transcriptSnapshot
+	built atomic.Bool
+}
+
+func (r claudeRefresh) afterStop(inst *Instance, before transcriptSnapshot) (*claudeSwitchResume, error) {
+	data, err := r.transcript(inst)
+	if err != nil {
+		return nil, err
 	}
-	if explicit, ok := inst.explicitClaudeSessionID(); ok && explicit != p.id {
-		return "", fmt.Errorf("the launch command selects another Claude session ID")
+	if !before.preservedBy(data) {
+		return nil, fmt.Errorf("shutdown truncated or replaced the original transcript for %s", r.id)
+	}
+	return &claudeSwitchResume{claudeRefresh: r, final: snapshotTranscript(data)}, nil
+}
+
+// transcript is read-only. The ordinary resume path can import missing
+// data from another profile. Here every spelling of the project key in
+// either store must identify the same, locally resumable conversation.
+func (r claudeRefresh) transcript(inst *Instance) ([]byte, error) {
+	if inst.Account != r.account || inst.ClaudeSessionID != r.id || !inst.resumeIdentityAllowed(r.id).Allow || inst.IsForkAwaitingStart {
+		return nil, fmt.Errorf("the session no longer owns the requested conversation")
+	}
+	if explicit, ok := inst.explicitClaudeSessionID(); ok && explicit != r.id {
+		return nil, fmt.Errorf("the launch command selects another Claude session ID")
 	}
 	if !inst.resumeRunsCustomCommand() && GetClaudeCommandForInstance(inst) != "claude" {
-		return "", fmt.Errorf("the configured command controls its own Claude config directory")
+		return nil, fmt.Errorf("the configured command controls its own Claude config directory")
 	}
-	if p.sourceRoot == "" || p.targetRoot == "" || claudeProjectsRoot(GetClaudeConfigDirForInstance(inst)) != p.targetRoot {
-		return "", fmt.Errorf("cannot verify both transcript stores for %s", p.id)
+	dir := GetClaudeConfigDirForInstance(inst)
+	if r.sourceRoot == "" || r.targetRoot == "" || !sameConfigDir(dir, r.accountDir) || claudeProjectsRoot(dir) != r.targetRoot {
+		return nil, fmt.Errorf("cannot verify both transcript stores for %s", r.id)
 	}
-	if scratch := inst.WorkerScratchConfigDir; scratch != "" {
-		if real, err := filepath.EvalSymlinks(scratch); err == nil && isPathWithin(real, p.sourceRoot) {
-			return "", fmt.Errorf("the transcript store is inside the temporary scratch directory")
-		}
-	}
-	// The ordinary resume check can import missing data from another
-	// profile. Preflight must be read-only and use only these two stores.
 	keys := claudeProjectKeyCandidates(inst.EffectiveWorkingDir())
-	dest, err := claudeTranscriptCopiesFromProjects(p.targetRoot, keys, p.id, "destination")
+	files, err := claudeTranscriptFilesFromProjects(r.targetRoot, keys, r.id, "destination")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if len(dest) == 0 || !sessionHasConversationData(inst, p.id) {
-		return "", fmt.Errorf("destination has no resumable transcript for %s", p.id)
+	if len(files) == 0 || !sessionHasConversationData(inst, r.id) {
+		return nil, fmt.Errorf("destination has no resumable transcript for %s", r.id)
 	}
-	if err := validateClaudeHandoffTranscript(dest[0].Path, p.id); err != nil {
-		return "", err
-	}
-	if continuedInSuccessor(p.targetRoot, dest[0].Path) != "" {
-		return "", fmt.Errorf("the conversation continued under a different ID")
-	}
-	copies := dest
-	if p.sourceRoot != p.targetRoot {
-		src, err := claudeTranscriptCopiesFromProjects(p.sourceRoot, keys, p.id, "source")
+	if r.sourceRoot != r.targetRoot {
+		src, err := claudeTranscriptFilesFromProjects(r.sourceRoot, keys, r.id, "source")
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if len(src) == 0 {
-			return "", fmt.Errorf("cannot verify the running transcript for %s", p.id)
+			return nil, fmt.Errorf("cannot verify the running transcript for %s", r.id)
 		}
-		copies = append(copies, src...)
+		files = append(files, src...)
 	}
-	// Even a second project-key spelling can be the one Claude opens.
-	for _, copy := range copies {
-		if copy.SHA256 != dest[0].SHA256 {
-			return "", fmt.Errorf("transcript copies differ for %s", p.id)
+	data, err := os.ReadFile(files[0].Path)
+	if err != nil {
+		return nil, err
+	}
+	// The file may have been truncated since the reachability check.
+	if !bytes.Contains(data, []byte(`"sessionId"`)) {
+		return nil, fmt.Errorf("destination lost conversation data for %s", r.id)
+	}
+	if err := validateJSONLIdentity(data, r.id); err != nil {
+		return nil, fmt.Errorf("validate Claude transcript: %w", err)
+	}
+	if continuedInSuccessor(r.targetRoot, files[0].Path) != "" {
+		return nil, fmt.Errorf("the conversation continued under a different ID")
+	}
+	for _, file := range files[1:] {
+		other, err := os.ReadFile(file.Path)
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(data, other) {
+			return nil, fmt.Errorf("transcript copies differ for %s", r.id)
 		}
 	}
-	return dest[0].SHA256, nil
+	return data, nil
 }
 
-// verifyLaunch also checks the scratch generation the command will use.
-// Comparing the stores to each other alone misses a rollback of a shared store.
-func (p *claudeSwitchResume) verifyLaunch(inst *Instance) error {
-	dir := inst.applyWorkerScratchOverride(GetClaudeConfigDirForInstance(inst))
-	if inst.ClaudeSessionID != p.id || inst.configDirLeftToCommand || claudeProjectsRoot(dir) != p.targetRoot {
-		return fmt.Errorf("the launch no longer selects the verified conversation and store")
+func (r claudeRefresh) beforeStop(inst *Instance) (transcriptSnapshot, error) {
+	if scratch := inst.WorkerScratchConfigDir; scratch != "" {
+		if real, err := filepath.EvalSymlinks(scratch); err == nil && isPathWithin(real, r.sourceRoot) {
+			return transcriptSnapshot{}, fmt.Errorf("the transcript store is inside the temporary scratch directory")
+		}
 	}
-	digest, err := p.verifiedDigest(inst)
+	data, err := r.transcript(inst)
+	if err != nil {
+		return transcriptSnapshot{}, err
+	}
+	return snapshotTranscript(data), nil
+}
+
+func (p *claudeSwitchResume) verifyLaunch(inst *Instance) error {
+	// Two accounts can share projects but have different settings. The
+	// effective generation must also belong to the configured account.
+	dir := inst.applyWorkerScratchOverride(GetClaudeConfigDirForInstance(inst))
+	if inst.configDirLeftToCommand || !settleRunsOnAccount(dir, p.accountDir) || claudeProjectsRoot(dir) != p.targetRoot {
+		return fmt.Errorf("the launch no longer selects the verified account and store")
+	}
+	data, err := p.transcript(inst)
 	if err != nil {
 		return err
 	}
-	if digest != p.sha256 {
+	if snapshotTranscript(data) != p.final {
 		return fmt.Errorf("the transcript changed during account refresh")
 	}
 	return nil

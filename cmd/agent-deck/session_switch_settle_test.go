@@ -416,7 +416,7 @@ func TestSessionSwitchSameAccountSettle(t *testing.T) {
 		if os.Getenv("AGENT_DECK_SKIP_SETTLE") != "" {
 			args = append(args, "--no-settle")
 		}
-		handleSessionSwitch("ch_support_test", args)
+		handleSessionSwitch(cliTestProfile, args)
 		return
 	}
 	home := intendedSwitchHome(t)

@@ -18,6 +18,7 @@ import (
 func TestSwitchSameAccount_StaleLiveConfigDir(t *testing.T) {
 	const sid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	const turn = `{"type":"user","sessionId":"` + sid + `","message":{"role":"user","content":"hello"}}` + "\n"
+	other := strings.Replace(turn, "hello", "other", 1)
 	cases := []struct {
 		name         string
 		running      bool
@@ -27,7 +28,9 @@ func TestSwitchSameAccount_StaleLiveConfigDir(t *testing.T) {
 		explicitID   string
 		diskOnly     bool
 		changedID    bool
-		finalFlush   bool
+		afterStop    string
+		syncCopies   bool
+		staleScratch bool
 		lostAtStart  bool
 		olderAtStart bool
 		thirdProfile bool
@@ -41,7 +44,14 @@ func TestSwitchSameAccount_StaleLiveConfigDir(t *testing.T) {
 		{name: "stale target", running: true, seededFrom: "old", store: "stale", wantError: true},
 		{name: "disk scan is not ownership", running: true, seededFrom: "old", store: "copy", diskOnly: true, wantError: true},
 		{name: "command selects another id", running: true, seededFrom: "old", store: "copy", explicitID: "11111111-2222-3333-4444-555555555555", wantError: true},
-		{name: "source advances on stop", running: true, seededFrom: "old", store: "copy", finalFlush: true, wantError: true},
+		{name: "source advances on stop", running: true, seededFrom: "old", store: "copy", afterStop: turn + turn + turn, wantError: true},
+		{name: "shared final append", running: true, seededFrom: "old", store: "shared", afterStop: turn + turn + other, wantRestart: true, wantText: "restarted onto"},
+		{name: "shared rollback at stop", running: true, seededFrom: "old", store: "shared", afterStop: turn, wantError: true},
+		{name: "shared same size rewrite at stop", running: true, seededFrom: "old", store: "shared", afterStop: other + turn, wantError: true},
+		{name: "longer replacement at stop", running: true, seededFrom: "old", store: "shared", afterStop: other + turn + turn, wantError: true},
+		{name: "both copies rolled back", running: true, seededFrom: "old", store: "copy", afterStop: turn, syncCopies: true, wantError: true},
+		{name: "both copies appended", running: true, seededFrom: "old", store: "copy", afterStop: turn + turn + other, syncCopies: true, wantRestart: true, wantText: "restarted onto"},
+		{name: "launch keeps old scratch with shared projects", running: true, seededFrom: "old", store: "shared", staleScratch: true, wantError: true},
 		{name: "launch changes identity", running: true, seededFrom: "old", store: "copy", changedID: true, wantError: true},
 		{name: "launch finds an older copy", running: true, seededFrom: "old", store: "copy", olderAtStart: true, wantError: true},
 		{name: "shared store rolls back at launch", running: true, seededFrom: "old", store: "shared", olderAtStart: true, wantError: true},
@@ -117,8 +127,11 @@ config_dir = "~/acct-previous"
 			stops, starts := 0, 0
 			nativeSwitchStop = func(*Instance) error {
 				stops++
-				if tc.finalFlush {
-					write(oldDir, turn+turn+turn)
+				if tc.afterStop != "" {
+					write(oldDir, tc.afterStop)
+					if tc.syncCopies {
+						write(accountDir, tc.afterStop)
+					}
 				}
 				return nil
 			}
@@ -130,7 +143,9 @@ config_dir = "~/acct-previous"
 				} else if tc.olderAtStart {
 					write(accountDir, turn)
 				}
-				i.prepareWorkerScratchConfigDirForSpawn()
+				if !tc.staleScratch {
+					i.prepareWorkerScratchConfigDirForSpawn()
+				}
 				i.ensureClaudeSessionIDFromDisk()
 				command = i.buildClaudeResumeCommand()
 				if tc.changedID {
@@ -154,7 +169,7 @@ config_dir = "~/acct-previous"
 			if tc.wantError {
 				require.Errorf(t, err, "stops=%d starts=%d fresh=%t", stops, starts, strings.Contains(command, "--session-id "))
 				require.Nil(t, result)
-				if tc.lostAtStart || tc.olderAtStart {
+				if tc.staleScratch || tc.lostAtStart || tc.olderAtStart {
 					require.Empty(t, command, "no command may launch against changed bytes")
 					if tc.lostAtStart {
 						data, err := os.ReadFile(filepath.Join(accountDir, "projects", key, sid+".jsonl"))
@@ -162,11 +177,11 @@ config_dir = "~/acct-previous"
 						require.Empty(t, data, "another profile must not fill the empty destination")
 					}
 				}
-				if tc.lostAtStart || tc.olderAtStart || tc.changedID {
+				if tc.staleScratch || tc.lostAtStart || tc.olderAtStart || tc.changedID {
 					require.Equal(t, 1, starts)
 				} else {
 					require.Zero(t, starts)
-					if tc.finalFlush {
+					if tc.afterStop != "" {
 						require.Equal(t, 1, stops)
 					} else {
 						require.Zero(t, stops)

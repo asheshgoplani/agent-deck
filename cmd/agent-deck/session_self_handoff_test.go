@@ -277,9 +277,9 @@ func TestSessionSwitchAccount_SelfTargetStaleDir(t *testing.T) {
 			return selfHandoff{PID: 4242}, nil
 		}
 		if os.Getenv("AGENT_DECK_SWITCH_VERB") == "switch" {
-			handleSessionSwitch("ch_support_test", []string{id, "--to-account", "work", "--no-settle"})
+			handleSessionSwitch(cliTestProfile, []string{id, "--to-account", "work", "--no-settle", "--json"})
 		} else {
-			handleSessionSwitchAccount("ch_support_test", []string{id, "work", "--no-settle"})
+			handleSessionSwitchAccount(cliTestProfile, []string{id, "work", "--no-settle", "--json"})
 		}
 		return
 	}
@@ -316,7 +316,11 @@ func TestSessionSwitchAccount_SelfTargetStaleDir(t *testing.T) {
 				})
 				out, err := cmd.CombinedOutput()
 				handedOff := strings.Contains(string(out), "HANDOFF")
-				if refusal == "" {
+				if refusal == "no-op" {
+					if err != nil || handedOff || !strings.Contains(strings.ReplaceAll(string(out), " ", ""), `"restarted":false`) {
+						t.Fatalf("want synchronous no-op, got %v: %s", err, out)
+					}
+				} else if refusal == "" {
 					if err != nil || !handedOff {
 						t.Fatalf("want handoff, got %v: %s", err, out)
 					}
@@ -359,4 +363,19 @@ esac
 		t.Fatal(err)
 	}
 	check("first pane lookup failed", "")
+
+	// The CLI reloads an instance without WorkerScratchConfigDir. A local
+	// wrapper can mention Claude without exposing its actual config dir.
+	wrapper := exec.Command("sleep", "60")
+	wrapper.Args[0] = "claude-wrapper"
+	wrapper.Env = []string{"AGENTDECK_INSTANCE_ID=" + id}
+	if err := wrapper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wrapper.Process.Kill(); _ = wrapper.Wait() }()
+	fake = fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *has-session*) exit 0;; *list-panes*) echo %d;; *) exit 1;; esac\n", wrapper.Process.Pid)
+	if err := os.WriteFile(filepath.Join(home, "tmux"), []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check("wrapper without config evidence", "no-op")
 }

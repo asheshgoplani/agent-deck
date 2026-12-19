@@ -74,16 +74,12 @@ func handleSessionSwitch(profile string, args []string) {
 	target := session.SwitchPreviewTarget{Harness: strings.TrimSpace(*toHarness), Account: strings.TrimSpace(*toAccount)}
 	sourceSnapshot := switchSourceSnapshot(inst, instances)
 	preview := session.PreviewSwitchWithMaxBytesAndSnapshot(cfg, inst, target, *maxBytes, &sourceSnapshot)
-	// #2897: preserve the detached handoff for switches that can stop
-	// the caller. A named same-account Claude refresh shares switch-account's
-	// preflight, so predictable refusals are reported here.
+	// Same-account Claude refreshes request handoff from the locked
+	// executor. Other switches retain their existing early handoff.
 	self := !awaitSelfHandoffParent() && callerRunsInsideTarget(inst)
-	handOff := self
-	if self && preview.TargetAccount != "" && preview.TargetAccount == inst.Account &&
-		session.IsClaudeCompatible(inst.Tool) && session.IsClaudeCompatible(preview.TargetHarness) {
-		handOff = preview.Refusal == nil && !*noStart && session.SameAccountSwitchRestarts(cfg, inst, preview.TargetAccount)
-	}
-	if handOff {
+	sameClaude := preview.TargetAccount != "" && preview.TargetAccount == inst.Account &&
+		session.IsClaudeCompatible(inst.Tool) && session.IsClaudeCompatible(preview.TargetHarness)
+	if self && !sameClaude {
 		handOffSelfCommand(out, profile, "switch", append([]string{"session", "switch"}, args...), inst)
 		return
 	}

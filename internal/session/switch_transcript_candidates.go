@@ -157,6 +157,27 @@ func claudeTranscriptCopies(configDir string, keys []string, sessionID, side str
 }
 
 func claudeTranscriptCopiesFromProjects(projectsRoot string, keys []string, sessionID, side string) ([]TranscriptCandidate, error) {
+	files, err := claudeTranscriptFilesFromProjects(projectsRoot, keys, sessionID, side)
+	if err != nil {
+		return nil, err
+	}
+	for i, file := range files {
+		newest, lines, err := scanTranscriptEvents(file.Path)
+		if err != nil {
+			return nil, fmt.Errorf("read %s transcript %s: %w", side, file.Path, err)
+		}
+		hash, err := sha256File(file.Path)
+		if err != nil {
+			return nil, err
+		}
+		files[i].NewestEvent, files[i].Lines, files[i].SHA256 = newest, lines, hash
+	}
+	return files, nil
+}
+
+// Enumerate safe paths separately from migration metadata. A same-account
+// refresh validates and fingerprints the very same bytes in one read.
+func claudeTranscriptFilesFromProjects(projectsRoot string, keys []string, sessionID, side string) ([]TranscriptCandidate, error) {
 	var found []TranscriptCandidate
 	for _, key := range keys {
 		if !claudeProjectDirNameRegex.MatchString(key) {
@@ -177,15 +198,7 @@ func claudeTranscriptCopiesFromProjects(projectsRoot string, keys []string, sess
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("%s transcript is not a regular file: %s", side, path)
 		}
-		newest, lines, err := scanTranscriptEvents(path)
-		if err != nil {
-			return nil, fmt.Errorf("read %s transcript %s: %w", side, path, err)
-		}
-		hash, err := sha256File(path)
-		if err != nil {
-			return nil, err
-		}
-		found = append(found, TranscriptCandidate{Path: path, Side: side, ProjectKey: key, NewestEvent: newest, Size: info.Size(), Lines: lines, SHA256: hash})
+		found = append(found, TranscriptCandidate{Path: path, Side: side, ProjectKey: key, Size: info.Size()})
 	}
 	return found, nil
 }

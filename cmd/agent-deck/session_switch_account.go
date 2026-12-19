@@ -115,7 +115,8 @@ func handleSessionSwitchAccount(profile string, args []string) {
 	handOff := self
 	if self {
 		preview := session.PreviewSwitch(userConfig, inst, session.SwitchPreviewTarget{Harness: inst.Tool, Account: account})
-		handOff = preview.Refusal == nil && (preview.TargetAccount != inst.Account || (!*noRestart && session.SameAccountSwitchRestarts(userConfig, inst, account)))
+		// The locked executor handles same-account handoff after preflight.
+		handOff = preview.Refusal == nil && preview.TargetAccount != inst.Account
 	}
 	if handOff {
 		handOffSelfCommand(out, profile, "switch-account", append([]string{"session", "switch-account"}, args...), inst)
