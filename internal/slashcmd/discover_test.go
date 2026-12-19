@@ -72,3 +72,44 @@ func TestDiscover(t *testing.T) {
 		t.Errorf("verified flag wrong: model=%v catchup=%v", byName["/model"].Verified, byName["/catchup"].Verified)
 	}
 }
+
+func TestDiscoverSkipsEmptyPluginInstallPath(t *testing.T) {
+	cwd := t.TempDir()
+	write(t, filepath.Join(cwd, "commands", "cwd-leak.md"), "---\ndescription: from cwd\n---\n")
+	write(t, filepath.Join(cwd, "skills", "cwd-skill", "SKILL.md"), "---\nname: cwd-skill\ndescription: from cwd\n---\n")
+	t.Chdir(cwd)
+
+	cfg := t.TempDir()
+	write(t, filepath.Join(cfg, "plugins", "installed_plugins.json"), `{"version":2,"plugins":{
+		"broken@mkt":[{"scope":"user","installPath":""}],
+		"blank@mkt":[{"scope":"user","installPath":"   "}]}}`)
+	write(t, filepath.Join(cfg, "settings.json"), `{"enabledPlugins":{"broken@mkt":true,"blank@mkt":true}}`)
+
+	for _, e := range Discover(cfg, "") {
+		if e.Source == "plugin:broken" || e.Source == "plugin:blank" {
+			t.Errorf("plugin with empty installPath leaked CWD entry: %+v", e)
+		}
+	}
+}
+
+func TestFrontmatterMatchingQuotesAndIndentation(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "cmd.md")
+	write(t, p, "---\ndescription: Run \"git status\"\n\tdescription: nested\nname: \"'quoted'\"\nuser-invocable: False\n---\n")
+
+	fm := frontmatter(p)
+	if got := fm["description"]; got != `Run "git status"` {
+		t.Errorf("description = %q, want %q", got, `Run "git status"`)
+	}
+	if got := fm["name"]; got != `'quoted'` {
+		t.Errorf("name = %q, want %q", got, `'quoted'`)
+	}
+
+	cfg := t.TempDir()
+	write(t, filepath.Join(cfg, "skills", "hidden-case", "SKILL.md"), "---\nname: hidden-case\nuser-invocable: False\ndescription: hidden\n---\n")
+	for _, e := range Discover(cfg, "") {
+		if e.Name == "/hidden-case" {
+			t.Errorf("skill with user-invocable: False must not be listed: %+v", e)
+		}
+	}
+}
