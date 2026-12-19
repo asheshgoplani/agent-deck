@@ -783,8 +783,10 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 		exitCLI(1)
 	}
 
+	// A Codex kickoff also registers the session before tmux accepts the
+	// command. A rejected spawn must not leave that row looking idle.
 	var creationRollback *startupCreationRollback
-	if *startupQuery != "" {
+	if *startupQuery != "" || (initialMessage != "" && session.IsCodexCompatible(newInstance.Tool)) {
 		creationRollback = &startupCreationRollback{
 			id:        newInstance.ID,
 			removeRow: func() error { return storage.RemoveSessionAndVerify(newInstance.ID, nil, nil) },
@@ -873,7 +875,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	tree := session.NewGroupTreeWithGroups(instances, groups)
 	maxC := session.GroupMaxConcurrent(tree, newInstance.GroupPath)
 	if session.ShouldQueue(instances, newInstance.GroupPath, maxC) {
-		if creationRollback != nil {
+		if *startupQuery != "" {
 			err := creationRollback.run("queue startup query", func() error {
 				return fmt.Errorf("startup query cannot be queued; retry when group capacity is available")
 			})
@@ -888,7 +890,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 		// initial insert above — saveSessionData → SaveWithGroups is
 		// the load-modify-write rewrite that loses sibling launches'
 		// rows under concurrency.
-		if err := storage.InsertSessionAndVerify(newInstance, tree); err != nil {
+		if err := creationRollback.run("save queued state", func() error { return storage.InsertSessionAndVerify(newInstance, tree) }); err != nil {
 			out.Error(fmt.Sprintf("failed to save queued state: %v", err), ErrCodeInvalidOperation)
 			exitCLI(1)
 		}

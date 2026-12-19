@@ -1530,12 +1530,26 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 		return command + inline
 	}
 	i.spawnPromptPath.Store(&file)
-	// Read before any part of the launch, so a service replay after consumption
-	// fails closed. A sentinel protects trailing newlines from command
-	// substitution. Expand the result as one argument without re-parsing it.
+	// Read and consume before launch so replay fails closed. systemd-run
+	// expands ${...} before the pane shell starts, even inside quotes. An
+	// unbraced variable within the quoted operand reaches the shell intact.
 	q := shellescape.Quote(file)
-	return `_ad_prompt=$(command -p cat < ` + q + ` && command -p rm -f -- ` + q +
-		` && printf .) || exit 1; ` + command + `"${_ad_prompt%.}"`
+	read := `_ad_prompt=$(command -p cat < ` + q + ` && command -p rm -f -- ` + q + `)`
+	// Command substitution strips trailing newlines. --message-file trims
+	// them already, but other callers can supply them. Double a newline
+	// block so even a long suffix takes only logarithmic command space.
+	if n := len(prompt) - len(strings.TrimRight(prompt, "\n")); n > 0 {
+		read += " && _ad_nl='\n'"
+		for ; n > 0; n >>= 1 {
+			if n&1 != 0 {
+				read += ` && _ad_prompt="$_ad_prompt$_ad_nl"`
+			}
+			if n > 1 {
+				read += ` && _ad_nl="$_ad_nl$_ad_nl"`
+			}
+		}
+	}
+	return read + ` || exit 1; ` + command + `"$_ad_prompt"`
 }
 
 // Each launch owns a new file, so a retry cannot read an earlier launch's
