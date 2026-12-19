@@ -342,4 +342,21 @@ func TestSessionSwitchAccount_SelfTargetStaleDir(t *testing.T) {
 		}
 	}
 	check("verified copy", "")
+
+	// If the first pane lookup fails, only the locked check sees the
+	// restart. Neither verb may stop the caller in place.
+	fake = fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *has-session*) exit 0;;
+  *list-panes*)
+    once="$HOME/first-$AGENT_DECK_SWITCH_VERB"
+    if [ ! -e "$once" ]; then : > "$once"; exit 1; fi
+    echo %d;;
+  *) exit 1;;
+esac
+`, pane.Process.Pid)
+	if err := os.WriteFile(filepath.Join(home, "tmux"), []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check("first pane lookup failed", "")
 }

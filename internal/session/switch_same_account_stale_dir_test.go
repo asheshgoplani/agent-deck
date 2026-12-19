@@ -19,19 +19,21 @@ func TestSwitchSameAccount_StaleLiveConfigDir(t *testing.T) {
 	const sid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	const turn = `{"type":"user","sessionId":"` + sid + `","message":{"role":"user","content":"hello"}}` + "\n"
 	cases := []struct {
-		name        string
-		running     bool
-		seededFrom  string // "old", "account" or "" (no scratch generation)
-		noStart     bool
-		store       string
-		explicitID  string
-		diskOnly    bool
-		changedID   bool
-		finalFlush  bool
-		lostAtStart bool
-		wantError   bool
-		wantRestart bool
-		wantText    string
+		name         string
+		running      bool
+		seededFrom   string // "old", "account" or "" (no scratch generation)
+		noStart      bool
+		store        string
+		explicitID   string
+		diskOnly     bool
+		changedID    bool
+		finalFlush   bool
+		lostAtStart  bool
+		olderAtStart bool
+		thirdProfile bool
+		wantError    bool
+		wantRestart  bool
+		wantText     string
 	}{
 		{name: "scratch seeded from old dir restarts", store: "shared", running: true, seededFrom: "old", wantRestart: true, wantText: "restarted onto"},
 		{name: "identical separate stores resume", running: true, seededFrom: "old", store: "copy", wantRestart: true, wantText: "restarted onto"},
@@ -41,7 +43,10 @@ func TestSwitchSameAccount_StaleLiveConfigDir(t *testing.T) {
 		{name: "command selects another id", running: true, seededFrom: "old", store: "copy", explicitID: "11111111-2222-3333-4444-555555555555", wantError: true},
 		{name: "source advances on stop", running: true, seededFrom: "old", store: "copy", finalFlush: true, wantError: true},
 		{name: "launch changes identity", running: true, seededFrom: "old", store: "copy", changedID: true, wantError: true},
+		{name: "launch finds an older copy", running: true, seededFrom: "old", store: "copy", olderAtStart: true, wantError: true},
+		{name: "shared store rolls back at launch", running: true, seededFrom: "old", store: "shared", olderAtStart: true, wantError: true},
 		{name: "launch falls back to fresh with same id", running: true, seededFrom: "old", store: "copy", lostAtStart: true, wantError: true},
+		{name: "launch must not import another profile", thirdProfile: true, running: true, seededFrom: "old", store: "copy", lostAtStart: true, wantError: true},
 		{name: "scratch seeded from account dir stays a no-op", running: true, seededFrom: "account", wantText: "no-op"},
 		{name: "no scratch and no live evidence stays a no-op", running: true, seededFrom: "", wantText: "no-op"},
 		{name: "stopped session stays a no-op", running: false, seededFrom: "old", wantText: "no-op"},
@@ -52,6 +57,8 @@ func TestSwitchSameAccount_StaleLiveConfigDir(t *testing.T) {
 			home := withTempAgentDeckHome(t, `
 [profiles.work.claude]
 config_dir = "~/acct-work"
+[profiles.previous.claude]
+config_dir = "~/acct-previous"
 `)
 			t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 			cfg, err := LoadUserConfig()
@@ -73,6 +80,11 @@ config_dir = "~/acct-work"
 				require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
 			}
 			write(oldDir, turn+turn)
+			if tc.thirdProfile {
+				previous := cfg.GetProfileClaudeConfigDir("previous")
+				write(previous, turn)
+				require.NoError(t, os.WriteFile(filepath.Join(previous, "settings.json"), []byte(`{"cleanupPeriodDays":36500}`), 0o600))
+			}
 			switch tc.store {
 			case "shared":
 				require.NoError(t, os.Symlink(filepath.Join(oldDir, "projects"), filepath.Join(accountDir, "projects")))
@@ -115,6 +127,8 @@ config_dir = "~/acct-work"
 				starts++
 				if tc.lostAtStart {
 					write(accountDir, "")
+				} else if tc.olderAtStart {
+					write(accountDir, turn)
 				}
 				i.prepareWorkerScratchConfigDirForSpawn()
 				i.ensureClaudeSessionIDFromDisk()
@@ -140,7 +154,15 @@ config_dir = "~/acct-work"
 			if tc.wantError {
 				require.Errorf(t, err, "stops=%d starts=%d fresh=%t", stops, starts, strings.Contains(command, "--session-id "))
 				require.Nil(t, result)
-				if tc.lostAtStart || tc.changedID {
+				if tc.lostAtStart || tc.olderAtStart {
+					require.Empty(t, command, "no command may launch against changed bytes")
+					if tc.lostAtStart {
+						data, err := os.ReadFile(filepath.Join(accountDir, "projects", key, sid+".jsonl"))
+						require.NoError(t, err)
+						require.Empty(t, data, "another profile must not fill the empty destination")
+					}
+				}
+				if tc.lostAtStart || tc.olderAtStart || tc.changedID {
 					require.Equal(t, 1, starts)
 				} else {
 					require.Zero(t, starts)

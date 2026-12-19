@@ -20,6 +20,9 @@ type HarnessSwitchOptions struct {
 	Target   SwitchPreviewTarget
 	MaxBytes int
 	NoStart  bool
+	// CallerInTarget requires a detached handoff if the locked same-account
+	// check finds a restart, even when the earlier preview saw a no-op.
+	CallerInTarget bool
 	// Storage, when set, makes ExecuteHarnessSwitch persist the account/native-ID
 	// mutation to the registry itself, in the same operation as the transcript
 	// install, instead of leaving that write to a second caller-side step that
@@ -903,11 +906,15 @@ func planSameAccountRestart(cfg *UserConfig, inst *Instance, account string, noS
 		return "", nil, fmt.Errorf("refusing to restart %q without an exact Claude session ID verified for this session; set the correct claude-session-id and retry", inst.Title)
 	}
 	plan := &claudeSwitchResume{id: sid, sourceRoot: claudeProjectsRoot(source), targetRoot: claudeProjectsRoot(dir)}
-	if err := plan.verify(inst); err != nil {
+	if _, err := plan.verifiedDigest(inst); err != nil {
 		return "", nil, fmt.Errorf("refusing to restart %q on %s: %w; restore the original config_dir or synchronize the exact transcript and retry", inst.Title, dir, err)
 	}
 	return dir, plan, nil
 }
+
+// ErrSwitchNeedsHandoff asks the CLI to retry in a detached process.
+// The caller still owns the live pane and no lifecycle action has run.
+var ErrSwitchNeedsHandoff = errors.New("account refresh would stop the calling pane")
 
 // sameAccountClaudeSwitch refreshes a stale config directory without copying
 // transcripts or changing the recorded account.
@@ -926,12 +933,16 @@ func sameAccountClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchPre
 		result.Warnings = append(result.Warnings, "the running session is on a stale config dir; it was left running because of --no-restart")
 		return nativeHarnessSwitchResult(result, identity, identity), nil
 	}
+	if opts.CallerInTarget {
+		return nil, ErrSwitchNeedsHandoff
+	}
 	if err := nativeSwitchStop(inst); err != nil {
 		return nil, fmt.Errorf("stopping %q before moving it onto %s: %w", inst.Title, accountDir, err)
 	}
 	// KillAndWait can flush a last turn and removes the scratch generation.
 	// Recheck the resolved store, which survives that cleanup.
-	if err := plan.verify(inst); err != nil {
+	plan.sha256, err = plan.verifiedDigest(inst)
+	if err != nil {
 		return nil, fmt.Errorf("session %q stopped, but its conversation changed: %w; restore the original config_dir before starting it", inst.Title, err)
 	}
 	inst.switchResume.Store(plan)

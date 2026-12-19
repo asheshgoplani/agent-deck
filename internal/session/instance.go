@@ -1979,6 +1979,16 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	if antigravityTmuxFork {
 		i.captureAntigravityForkKnownConversations()
 	}
+	// Command preparation can take time. Recheck the pinned bytes at the
+	// spawn boundary, after scratch setup and any launch wrappers.
+	if plan := i.switchResume.Load(); plan != nil {
+		if !plan.built.Load() {
+			return fmt.Errorf("refusing an unverified launch during account refresh")
+		}
+		if err := plan.verifyLaunch(i); err != nil {
+			return fmt.Errorf("refusing to resume during account refresh: %w", err)
+		}
+	}
 	noteFreshStart(i, time.Now()) // #2954: before the spawn, so the daemon judges its boot
 	i.armTmuxDiagnosticRedaction()
 	if err := i.tmuxSession.Start(command); err != nil {

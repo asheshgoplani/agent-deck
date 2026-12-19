@@ -137,6 +137,11 @@ func (i *Instance) adoptExplicitClaudeSessionID(reason string) bool {
 // two grep-stable lines for a Phase 5 discovery start, distinguishable
 // by the `reason=` attr.
 func (i *Instance) ensureClaudeSessionIDFromDisk() {
+	// An account refresh must use the exact verified file. Even restoring
+	// an orphaned backup here would replace the evidence before launch.
+	if i.switchResume.Load() != nil {
+		return
+	}
 	// Issue #1465: an explicit `--session-id <uuid>` baked into i.Command is
 	// the authoritative conversation id. Adopt it before the #608 gate and
 	// disk discovery so a Start-path session sharing a cwd with newer sibling
