@@ -1,7 +1,10 @@
 package ingest
 
 import (
+	"github.com/asheshgoplani/agent-deck/internal/recall/store"
 	"math/rand"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -196,5 +199,56 @@ func BenchmarkCardPreview8KiB(b *testing.B) {
 	b.SetBytes(int64(len(prompt)))
 	for i := 0; i < b.N; i++ {
 		_ = cardPreview(prompt)
+	}
+}
+
+// Sol 3694-1: an old stored preview must not stay readable after the version
+// bump when the transcript is gone, so no sweep can recompute it. Opening the
+// store replaces it with the placeholder (fail closed).
+func TestOpen_OldPreviewWithoutTranscriptIsPlaceholder(t *testing.T) {
+	f := newFixture(t, testcorpus.Options{Files: 2, Seed: 3})
+	f.sweep(Options{})
+	frag := "Zq8Lw3Rt5Yp7Hn2Kd9Fb4Gc6Xv1Mj0"
+	for _, q := range []string{
+		`UPDATE card SET preview='old text ` + frag + `'`,
+		`UPDATE source SET reader_ver=` + strconv.Itoa(recall.ReaderVersion-1),
+		`DELETE FROM meta WHERE k='preview_scrub_ver'`,
+	} {
+		if _, err := f.st.W.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A card with no source row (imported) holds an old preview too.
+	if _, err := f.st.W.Exec(`DELETE FROM source WHERE sess_id=2`); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(f.root); err != nil { // transcripts unavailable
+		t.Fatal(err)
+	}
+	path := f.st.Path
+	f.st.Close()
+	st, err := store.OpenCurrent(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rows, err := st.R.Query(`SELECT preview FROM card`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		n++
+		if p != "[preview unavailable]" {
+			t.Fatalf("old preview still readable: %q", p)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no cards")
 	}
 }
