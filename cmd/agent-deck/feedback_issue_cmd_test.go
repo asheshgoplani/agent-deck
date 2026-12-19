@@ -47,18 +47,18 @@ func useRealDebugLog(t *testing.T, first string) (appendLine func(string)) {
 // when debug.log changed between the preview and the send.
 func TestFeedbackReport_IssueFilesExactlyThePreview(t *testing.T) {
 	env := setupReportTest(t, true, "ok", "ok")
-	appendLog := useRealDebugLog(t, "first log line seen in the preview")
+	appendLog := useRealDebugLog(t, `level=WARN msg="private first message" component=session`)
 
 	dry, code := runReport(t, issuereport.KindBug, "", append([]string{"--json", "--dry-run"}, bugArgs...)...)
 	if code != 0 {
 		t.Fatalf("dry run exit %d\n%s", code, dry)
 	}
 	preview := decodeReportJSON(t, dry)
-	if !strings.Contains(preview["body"].(string), "first log line seen in the preview") {
-		t.Fatalf("preview lacks the log line:\n%s", preview["body"])
+	if body := preview["body"].(string); !strings.Contains(body, "level=WARN component=session") || strings.Contains(body, "private first message") {
+		t.Fatalf("expected only log metadata in the preview:\n%s", preview["body"])
 	}
 
-	appendLog("second log line written after the preview")
+	appendLog(`level=ERROR msg="second message after the preview" component=ui`)
 	feedbackCollectDiagnostics = func(string, int) issuereport.Diagnostics {
 		t.Error("--issue rebuilt the issue (read diagnostics again)")
 		return issuereport.Diagnostics{}
