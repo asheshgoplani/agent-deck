@@ -158,14 +158,33 @@ func frameFile(f sentry.Frame) string {
 	if name == "" {
 		name = f.AbsPath
 	}
+	if name == "" {
+		return ""
+	}
 	name = strings.ReplaceAll(name, "\\", "/")
 	if i := strings.LastIndex(name, modulePrefix); i >= 0 {
 		return name[i+len(modulePrefix):]
 	}
-	if strings.HasPrefix(f.Module, strings.TrimSuffix(modulePrefix, "/")) && !path.IsAbs(name) && !strings.Contains(name, "..") {
+	hasDrive := hasWindowsDrivePrefix(name)
+	if isRepoModule(f.Module) && !path.IsAbs(name) && !hasDrive && !strings.Contains(name, "..") {
 		return name
 	}
+	if hasDrive {
+		name = name[2:]
+	}
+	if name == "" {
+		return ""
+	}
 	return path.Base(name)
+}
+
+func isRepoModule(mod string) bool {
+	root := strings.TrimSuffix(modulePrefix, "/")
+	return mod == root || strings.HasPrefix(mod, modulePrefix)
+}
+
+func hasWindowsDrivePrefix(p string) bool {
+	return len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':'
 }
 
 func safeCategory(s string) string {
