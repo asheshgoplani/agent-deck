@@ -93,7 +93,7 @@ done
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sess.Kill() })
-	storage, err := session.NewStorageWithProfile("ch_support_test")
+	storage, err := session.NewStorageWithProfile(cliTestProfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,10 +122,10 @@ done
 	if mode == "overlap" || mode == "unrouted" {
 		send += " && " + send
 	}
-	cmd := fmt.Sprintf(`export HOME=%q XDG_DATA_HOME=%q XDG_CONFIG_HOME=%q CODEX_HOME=%q AGENTDECK_PROFILE=ch_support_test AGENTDECK_INSTANCE_ID=%q
+	cmd := fmt.Sprintf(`export HOME=%q XDG_DATA_HOME=%q XDG_CONFIG_HOME=%q CODEX_HOME=%q AGENTDECK_PROFILE=%q AGENTDECK_INSTANCE_ID=%q
 ( %s ) >%q 2>&1
 echo $? >%q
-sleep 60`, home, filepath.Join(home, ".local", "share"), filepath.Join(home, ".config"), filepath.Join(home, ".codex"), sender.ID, send, result, result+".exit")
+sleep 60`, home, filepath.Join(home, ".local", "share"), filepath.Join(home, ".config"), filepath.Join(home, ".codex"), cliTestProfile, sender.ID, send, result, result+".exit")
 	pane := sender.GetTmuxSession()
 	if err := pane.Start(cmd); err != nil {
 		t.Fatal(err)
