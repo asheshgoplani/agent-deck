@@ -157,8 +157,10 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`remote destroy`](#agent-deck-remote-destroy)
   - [`remote drain`](#agent-deck-remote-drain)
   - [`remote list`](#agent-deck-remote-list)
+  - [`remote pause`](#agent-deck-remote-pause)
   - [`remote remove`](#agent-deck-remote-remove)
   - [`remote rename`](#agent-deck-remote-rename)
+  - [`remote resume`](#agent-deck-remote-resume)
   - [`remote sessions`](#agent-deck-remote-sessions)
   - [`remote update`](#agent-deck-remote-update)
 - [`remote-agent`](#agent-deck-remote-agent)
@@ -456,6 +458,8 @@ Remote Commands:
     --profile <name>                        Remote profile to use (default: default)
   remote add --provider <name> [--name x]   Create a provider sandbox and register it
   remote remove, rm <name>                  Remove a remote
+  remote pause <name>                       Pause remote polling and automatic updates
+  remote resume <name>                      Resume remote polling and automatic updates
   remote destroy <name> [--yes] [--force]   Stop a sandbox remote's sessions and destroy it
   remote list, ls [--json]                  List configured remotes
   remote sessions [name] [--json]           Show sessions on remote(s)
@@ -3538,6 +3542,8 @@ Commands:
   add --provider <name> [--name x]
                             Create a provider sandbox and register it as a remote
   remove <name>             Remove a remote
+  pause <name>              Skip polling, automatic updates and scheduled talkback
+  resume <name>             Resume polling, automatic updates and scheduled talkback
   destroy <name> [--yes]    Stop a sandbox remote's sessions, destroy it, remove it
   list                      List configured remotes
   sessions [name] [--json] [--with-errors|--json-envelope]
@@ -3663,6 +3669,12 @@ Options:
         Output as JSON
 ```
 
+## agent-deck remote pause
+
+```text
+Usage: agent-deck remote pause <name>
+```
+
 ## agent-deck remote remove
 
 ```text
@@ -3673,6 +3685,12 @@ Usage: agent-deck remote remove <name>
 
 ```text
 Usage: agent-deck remote rename <remote-name> <session-title-or-id> <new-title>
+```
+
+## agent-deck remote resume
+
+```text
+Usage: agent-deck remote resume <name>
 ```
 
 ## agent-deck remote sessions

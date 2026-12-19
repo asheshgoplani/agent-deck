@@ -344,47 +344,20 @@ func DisplayKind(rc session.RemoteConfig) string {
 }
 
 func registerRemote(name string, rc session.RemoteConfig) error {
-	cfg, err := session.ReloadUserConfig()
-	if err != nil {
-		return fmt.Errorf("loading config to register remote %q: %w", name, err)
-	}
-	if _, exists := cfg.Remotes[name]; exists {
-		return fmt.Errorf("remote %q already exists", name)
-	}
-	remotes := make(map[string]session.RemoteConfig, len(cfg.Remotes)+1)
-	for k, v := range cfg.Remotes {
-		remotes[k] = v
-	}
-	remotes[name] = rc
-	cfg.Remotes = remotes
-	if err := session.SaveUserConfig(cfg); err != nil {
-		return fmt.Errorf("saving config to register remote %q: %w", name, err)
-	}
-	return nil
+	return session.EditRemoteConfigs(func(remotes map[string]session.RemoteConfig) error {
+		if _, exists := remotes[name]; exists {
+			return fmt.Errorf("remote %q already exists", name)
+		}
+		remotes[name] = rc
+		return nil
+	})
 }
 
 func unregisterRemote(name string) error {
-	cfg, err := session.ReloadUserConfig()
-	if err != nil {
-		return fmt.Errorf("loading config to unregister remote %q: %w", name, err)
-	}
-	if _, exists := cfg.Remotes[name]; !exists {
+	return session.EditRemoteConfigs(func(remotes map[string]session.RemoteConfig) error {
+		delete(remotes, name)
 		return nil
-	}
-	remotes := make(map[string]session.RemoteConfig, len(cfg.Remotes))
-	for k, v := range cfg.Remotes {
-		if k != name {
-			remotes[k] = v
-		}
-	}
-	if len(remotes) == 0 {
-		remotes = nil
-	}
-	cfg.Remotes = remotes
-	if err := session.SaveUserConfig(cfg); err != nil {
-		return fmt.Errorf("saving config to unregister remote %q: %w", name, err)
-	}
-	return nil
+	})
 }
 
 // defaultRemoteName is "<provider>-<6 hex>", sanitized to the remote-name

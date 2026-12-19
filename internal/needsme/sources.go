@@ -50,14 +50,16 @@ func localSource(selfPath, profile string) Source {
 	}}
 }
 
-// remoteSources is one source per configured remote, in name order.
+// remoteSources is one source per active remote, in name order.
 func remoteSources() []Source {
 	var srcs []Source
 	cfg, err := session.LoadUserConfig()
 	if err == nil && cfg != nil {
 		names := make([]string, 0, len(cfg.Remotes))
-		for n := range cfg.Remotes {
-			names = append(names, n)
+		for n, rc := range cfg.Remotes {
+			if !rc.Paused {
+				names = append(names, n)
+			}
 		}
 		sort.Strings(names)
 		for _, n := range names {
