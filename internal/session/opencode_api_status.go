@@ -19,15 +19,7 @@ const openCodeAPIPollTimeout = 800 * time.Millisecond
 // that pass on two local GETs per OpenCode 2 session.
 const openCodeAPIStatusTTL = 5 * time.Second
 
-var openCodeAPIPollClient = &http.Client{
-	Timeout: openCodeAPIPollTimeout,
-	// The password is only for the local URL resolveOpenCodeService returned.
-	// Neither an HTTP_PROXY nor a redirect may carry it anywhere else.
-	Transport: &http.Transport{IdleConnTimeout: 90 * time.Second},
-	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-		return http.ErrUseLastResponse
-	},
-}
+var openCodeAPIPollClient = newOpenCodeServiceClient(openCodeAPIPollTimeout)
 
 // A pass shares immutable service-wide lists. Each instance only retains
 // the two answers for its bound id between sweeps.

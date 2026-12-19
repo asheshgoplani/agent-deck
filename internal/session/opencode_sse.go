@@ -38,7 +38,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -137,12 +136,7 @@ func NewOpenCodeSSEWatcher(onChange func()) *OpenCodeSSEWatcher {
 		statuses: make(map[string]*OpenCodeSSEStatus),
 		parents:  make(map[string]*openCodeParentLookup),
 		onChange: onChange,
-		client: &http.Client{
-			// Streaming reads must not time out; bound only the dial.
-			Transport: &http.Transport{
-				DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
-			},
-		},
+		client:   newOpenCodeServiceClient(0), // streaming reads must not time out
 	}
 }
 

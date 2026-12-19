@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // OpenCodeSSETarget returns the event stream that feeds this instance's
@@ -90,6 +93,10 @@ func parseOpenCodeServiceURL(out string) (reported, dialURL string, err error) {
 	}
 	if port := u.Port(); port != "" {
 		u.Host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		u.Host = "[" + host + "]"
+	} else {
+		u.Host = host
 	}
 	return reported, u.String(), nil
 }
@@ -125,17 +132,51 @@ func localDialHost(host string) (string, bool) {
 		return "127.0.0.1", true
 	case ip.Equal(net.IPv6unspecified):
 		return "::1", true
-	case ip.IsLoopback():
-		return host, true
+	}
+	return host, isLocalOpenCodeIP(ip)
+}
+
+func isLocalOpenCodeIP(ip net.IP) bool {
+	if ip.IsLoopback() {
+		return true
 	}
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
-		return "", false
+		return false
 	}
-	return host, slices.ContainsFunc(addrs, func(addr net.Addr) bool {
+	return slices.ContainsFunc(addrs, func(addr net.Addr) bool {
 		ipNet, ok := addr.(*net.IPNet)
 		return ok && ipNet.IP.Equal(ip)
 	})
+}
+
+// Check the resolved IP just before each connect. A service URL can outlive
+// the interface it was discovered on, especially during SSE reconciliation.
+func openCodeDialControl(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	if ip := net.ParseIP(host); ip == nil || !isLocalOpenCodeIP(ip) {
+		return fmt.Errorf("refusing non-local OpenCode address %q", host)
+	}
+	return nil
+}
+
+// Polls, streams and snapshots must never send service credentials through
+// an environment proxy or follow a redirect, even to another local port.
+func newOpenCodeServiceClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: 2 * time.Second, Control: openCodeDialControl}
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DialContext:     dialer.DialContext,
+			IdleConnTimeout: 90 * time.Second,
+		},
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // openCodeServicePassword reads $XDG_STATE_HOME/opencode/service.json

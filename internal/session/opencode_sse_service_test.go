@@ -450,6 +450,8 @@ func TestResolveOpenCodeService(t *testing.T) {
 	// The service reports the address it is bound to. That address is what
 	// the registration holds too, but a wildcard is dialed over loopback.
 	local := map[string]string{
+		"http://0.0.0.0":        "http://127.0.0.1",
+		"https://[::]":          "https://[::1]",
 		"http://0.0.0.0:4096":   "http://127.0.0.1:4096",
 		"http://:::4096":        "http://[::1]:4096", // OpenCode prints IPv6 unbracketed
 		"http://[::]:4096":      "http://[::1]:4096",
@@ -509,4 +511,69 @@ func TestOpenCodeSSEWatcher_V1StreamIgnoresSharedEventTypes(t *testing.T) {
 	}
 	events <- `{"type":"session.status","properties":{"sessionID":"ses_A","status":{"type":"busy"}}}`
 	waitForStatus(t, w, "inst-1", "running")
+}
+
+func TestOpenCodeServiceRefusesRedirects(t *testing.T) {
+	for _, path := range []string{"event", "snapshot", "reconcile", "poll"} {
+		t.Run(path, func(t *testing.T) {
+			var requests, redirects atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/redirected" {
+					redirects.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				requests.Add(1)
+				if _, password, ok := r.BasicAuth(); !ok || password != sharedTestPassword {
+					t.Error("expected authenticated service request")
+				}
+				http.Redirect(w, r, "/redirected", http.StatusFound)
+			}))
+			defer srv.Close()
+			svc := openCodeService{URL: srv.URL, Password: sharedTestPassword}
+			src := openCodeSharedServiceSource(svc, sesBound)
+			w := NewOpenCodeSSEWatcher(nil)
+			defer w.Stop()
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			switch path {
+			case "event":
+				w.stream(ctx, "inst", src)
+			case "snapshot":
+				w.seedSnapshot(ctx, src, w.newSessionTree(ctx, src), make(map[string]bool))
+			case "reconcile":
+				w.reconcileShared(ctx, "inst", src, map[string]bool{sesBound: true})
+			case "poll":
+				openCodeAPIActive(ctx, svc)
+			}
+			if requests.Load() != 1 || redirects.Load() != 0 {
+				t.Fatalf("got %d requests and %d redirects, want one request and no redirects", requests.Load(), redirects.Load())
+			}
+		})
+	}
+}
+
+func TestOpenCodeServiceRechecksAddressAtDial(t *testing.T) {
+	// Model the cached URL of a service whose VPN interface has since
+	// disappeared. A network error alone would not prove the dial was refused.
+	const address = "192.0.2.1:4096"
+	w := NewOpenCodeSSEWatcher(nil)
+	defer w.Stop()
+	for name, client := range map[string]*http.Client{"stream": w.client, "poll": openCodeAPIPollClient} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			transport, ok := client.Transport.(*http.Transport)
+			if !ok || transport.DialContext == nil {
+				t.Fatal("missing local-only service dialer")
+			}
+			conn, err := transport.DialContext(ctx, "tcp", address)
+			if conn != nil {
+				conn.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), "refusing non-local OpenCode address") {
+				t.Fatalf("want dial refused by local address check, got %v", err)
+			}
+		})
+	}
 }
