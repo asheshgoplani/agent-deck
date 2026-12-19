@@ -1,6 +1,7 @@
 package atomicfile_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -405,5 +406,61 @@ func TestWriteFileWithin_RefusesDanglingDirLink(t *testing.T) {
 		if _, err := os.Lstat(dest); !os.IsNotExist(err) {
 			t.Errorf("%s: created %s (err %v)", name, dest, err)
 		}
+	}
+}
+
+func TestWriteFileDanglingRelativeSymlinkThroughSymlinkedDir(t *testing.T) {
+	tmp := t.TempDir()
+	realSub := filepath.Join(tmp, "real", "sub")
+	realShared := filepath.Join(tmp, "real", "shared")
+	if err := os.MkdirAll(realSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(realShared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realSub, filepath.Join(tmp, "dirlink")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "shared", "settings.json"), filepath.Join(realSub, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	viaLink := filepath.Join(tmp, "dirlink", "settings.json")
+	if err := atomicfile.WriteFile(viaLink, []byte("ok"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	got, err := os.ReadFile(viaLink)
+	if err != nil {
+		t.Fatalf("read back via symlinked dir failed: %v", err)
+	}
+	if string(got) != "ok" {
+		t.Fatalf("content = %q, want ok", got)
+	}
+	if _, err := os.Lstat(filepath.Join(tmp, "shared", "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("wrote to lexically collapsed sibling path instead of resolved symlink target")
+	}
+
+	// WriteFileWithin containment must not be bypassed by lexical collapse of dirlink/..
+	proj := filepath.Join(tmp, "proj")
+	outsideDeep := filepath.Join(tmp, "outside", "deep")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDeep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDeep, filepath.Join(proj, "dirlink")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "escaped.json"), filepath.Join(outsideDeep, "dangling.json")); err != nil {
+		t.Fatal(err)
+	}
+	err = atomicfile.WriteFileWithin(proj, filepath.Join(proj, "dirlink", "dangling.json"), []byte("x"), 0o600)
+	if !errors.Is(err, atomicfile.ErrOutsideRoot) {
+		t.Fatalf("WriteFileWithin err = %v, want ErrOutsideRoot", err)
+	}
+	if _, err := os.Lstat(filepath.Join(proj, "escaped.json")); !os.IsNotExist(err) {
+		t.Fatalf("escaped.json was created inside proj via lexical collapse")
 	}
 }

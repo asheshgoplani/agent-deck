@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"bytes"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -44,4 +45,37 @@ func TestLOC4_RespawnPaneLogRedactsEnvValues(t *testing.T) {
 	if !strings.Contains(out, "LOC4_API_KEY=***") {
 		t.Errorf("respawn log should keep the env name as LOC4_API_KEY=***:\n%s", out)
 	}
+}
+
+// A diagnostic override bypasses command redaction. Its final value must
+// still be safe to display after a JSON reader decodes the argv array.
+func TestRespawnLogSanitizesDiagnosticCommand(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	buf := &bytes.Buffer{}
+	orig := mcpLog
+	mcpLog = slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	t.Cleanup(func() { mcpLog = orig })
+	s := NewSession("respawn-diagnostic", dir)
+	s.DiagnosticCommand = "one\r\ntwo"
+	if err := s.RespawnPane("echo original"); err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(buf.String(), "\n") {
+		if !strings.Contains(line, "respawn_pane_executing") {
+			continue
+		}
+		var rec struct{ Args []string }
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatal(err)
+		}
+		if len(rec.Args) == 0 || rec.Args[len(rec.Args)-1] != `one\r\ntwo` {
+			t.Errorf("diagnostic argv = %q, want escaped line breaks", rec.Args)
+		}
+		return
+	}
+	t.Fatal("missing respawn_pane_executing record")
 }

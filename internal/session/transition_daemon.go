@@ -721,8 +721,13 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 		// own has-session / list-panes: ~5 tmux processes per session per
 		// pass. Exists() still trusts only a positive hit and confirms a miss
 		// (or a session on another socket) with a direct probe.
-		tmux.RefreshExistingSessions()
-		tmux.RefreshPaneInfoCache()
+		//
+		// Issue #3657: one batched tmux client fills the session, window and
+		// pane caches together (the TUI's #3419 path), not a list-windows -a
+		// and a list-panes -a client of their own on every pass. Max age 0:
+		// every pass lists tmux afresh, as before, so a session killed since
+		// the previous pass is never answered from its listing.
+		tmux.RefreshPollCaches(0)
 		if d.passStatus != nil {
 			d.passTmuxRefreshedAt = time.Now()
 		}

@@ -3,6 +3,7 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -279,7 +280,7 @@ func (r *AuthHoldRecord) FormatForDisplay() string {
 	}
 	if strings.TrimSpace(r.Evidence) != "" {
 		b.WriteString("\nlast output before the failure:\n")
-		b.WriteString(strings.TrimRight(r.Evidence, "\n"))
+		b.WriteString(strings.TrimRight(termtext.CleanKeepSGR(r.Evidence), "\n"))
 		b.WriteString("\n")
 	}
 	b.WriteString("\nFix: run /login in a working session (or repair the credentials file),\n")

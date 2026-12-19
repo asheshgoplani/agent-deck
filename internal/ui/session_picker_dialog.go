@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // sendOutputEndpoint identifies a local session or one session on a
@@ -45,29 +46,20 @@ func (e sendOutputEndpoint) title() string {
 		return e.remote.Title
 	}
 	if e.local != nil {
-		return e.local.Title
+		return e.local.GetTitleThreadSafe()
 	}
 	return ""
 }
 
-func (e sendOutputEndpoint) tool() string {
-	if e.isRemote() {
-		return e.remote.Tool
+func (d *SessionPickerDialog) endpointLabel(e sendOutputEndpoint) overlayLabel {
+	if !e.isRemote() {
+		return d.labels.label(e.local)
 	}
-	if e.local != nil {
-		return e.local.Tool
+	return overlayLabel{
+		title:  termtext.CleanField(e.remote.Title),
+		tool:   termtext.CleanField(e.remote.Tool),
+		status: session.Status(strings.ToLower(strings.TrimSpace(e.remote.Status))),
 	}
-	return ""
-}
-
-func (e sendOutputEndpoint) status() session.Status {
-	if e.isRemote() {
-		return session.Status(strings.ToLower(strings.TrimSpace(e.remote.Status)))
-	}
-	if e.local != nil {
-		return e.local.GetStatusThreadSafe()
-	}
-	return ""
 }
 
 // sameSession reports whether both endpoints name the same session. A local
@@ -92,6 +84,7 @@ type SessionPickerDialog struct {
 	cursor        int
 	sourceSession *session.Instance
 	source        sendOutputEndpoint
+	labels        overlayLabels
 }
 
 // sessionPickerBaseWidth is the picker's width when its rows are short on a
@@ -108,31 +101,9 @@ func NewSessionPickerDialog() *SessionPickerDialog {
 	return &SessionPickerDialog{}
 }
 
-// Show opens the picker with the source session and all available instances.
-// Filters out the source session and sessions in error status.
-func (d *SessionPickerDialog) Show(source *session.Instance, allInstances []*session.Instance) {
-	d.visible = true
-	d.sourceSession = source
-	d.source = localOutputEndpoint(source)
-	d.cursor = 0
-
-	// Filter: exclude source session and error-status sessions
-	d.sessions = nil
-	d.targets = nil
-	for _, inst := range allInstances {
-		if inst == nil {
-			continue
-		}
-		if source != nil && inst.ID == source.ID {
-			continue
-		}
-		status := inst.GetStatusThreadSafe()
-		if status == session.StatusError || status == session.StatusStopped {
-			continue
-		}
-		d.sessions = append(d.sessions, inst)
-		d.targets = append(d.targets, localOutputEndpoint(inst))
-	}
+// Show opens the picker for local sessions only.
+func (d *SessionPickerDialog) Show(source *session.Instance, targets []*session.Instance) {
+	d.ShowOutput(localOutputEndpoint(source), targets, nil)
 }
 
 // ShowOutput opens the picker for a local or remote source, offering every
@@ -142,11 +113,10 @@ func (d *SessionPickerDialog) Show(source *session.Instance, allInstances []*ses
 func (d *SessionPickerDialog) ShowOutput(source sendOutputEndpoint, localInstances []*session.Instance, remoteSessions map[string][]session.RemoteSessionInfo) {
 	d.visible = true
 	d.source = source
-	if source.isRemote() {
-		d.sourceSession = nil
-	} else {
-		d.sourceSession = source.local
-	}
+	d.sourceSession = source.local
+	// Labels are for display only. Filter by current status without
+	// waiting for a busy session, then recheck off the update loop.
+	d.labels.hold(append([]*session.Instance{source.local}, localInstances...))
 	d.cursor = 0
 	d.sessions = nil
 	d.targets = nil
@@ -158,8 +128,7 @@ func (d *SessionPickerDialog) ShowOutput(source sendOutputEndpoint, localInstanc
 		if source.sameSession(ep) {
 			continue
 		}
-		status := inst.GetStatusThreadSafe()
-		if status == session.StatusError || status == session.StatusStopped {
+		if st, ok := inst.TryStatusThreadSafe(); ok && sendTargetInactive(st) {
 			continue
 		}
 		d.sessions = append(d.sessions, inst)
@@ -297,12 +266,10 @@ func (d *SessionPickerDialog) View() string {
 
 	sourceName := "unknown"
 	if d.source.valid() {
-		sourceName = d.source.title()
+		sourceName = d.endpointLabel(d.source).title
 		if d.source.isRemote() {
 			sourceName += " @" + d.source.remoteName
 		}
-	} else if d.sourceSession != nil {
-		sourceName = d.sourceSession.Title
 	}
 	lines = append(lines, sourceStyle.Render(fmt.Sprintf("Source: \"%s\"", sourceName)))
 	lines = append(lines, "")
@@ -316,13 +283,14 @@ func (d *SessionPickerDialog) View() string {
 		}
 		for i := start; i < end; i++ {
 			ep := d.targets[i]
-			indicator := statusIndicator(ep.status())
+			lbl := d.endpointLabel(ep)
+			indicator := statusIndicator(lbl.status)
 			tool := ""
-			if ep.tool() != "" {
-				tool = fmt.Sprintf(" (%s)", ep.tool())
+			if lbl.tool != "" {
+				tool = fmt.Sprintf(" (%s)", lbl.tool)
 			}
 
-			label := fmt.Sprintf("%s %s%s", indicator, ep.title(), tool)
+			label := fmt.Sprintf("%s %s%s", indicator, lbl.title, tool)
 			if ep.isRemote() {
 				label += " @" + ep.remoteName
 			}

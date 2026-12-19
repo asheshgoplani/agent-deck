@@ -33,21 +33,22 @@ func TestSanitizeValue(t *testing.T) {
 	}
 }
 
-// TestSanitizeValue_CleanInputRoundTrips pins that removing the old
-// pass-through fast paths did not change results for input needing no
-// escaping: the value must still come back byte-identical, only now rebuilt
-// rather than returned as-is.
-//
-// The rebuild is what makes the function a sanitizer barrier — dataflow
-// analysis follows a `return s` and sees the tainted value reaching the log
-// sink untouched, which is why go/log-injection kept firing at every call site
-// while the fast paths existed. That property is enforced by CodeQL in CI
-// rather than asserted here: probing string backing storage would be testing
-// an allocation detail the language does not promise.
 func TestSanitizeValue_CleanInputRoundTrips(t *testing.T) {
 	for _, in := range []string{"", "my-session-42", "col1\tcol2", "sess-\u00e9\u00e8", "/path/to/thing:42"} {
 		if got := SanitizeValue(in); got != in {
 			t.Fatalf("SanitizeValue(%q) = %q, want the value unchanged", in, got)
 		}
+	}
+}
+
+func TestSanitizeValueUnicodeControls(t *testing.T) {
+	if got := SanitizeValue("a\u0085b\u009bc\u2028d\u2029e"); got != "a�b�c�d�e" {
+		t.Errorf("record separators and C1 controls survived: %q", got)
+	}
+}
+
+func BenchmarkSanitizeValueSessionField(b *testing.B) {
+	for b.Loop() {
+		SanitizeValue("/work/projects/my-repository")
 	}
 }

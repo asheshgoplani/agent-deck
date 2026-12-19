@@ -11,6 +11,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/terminal"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // defaultInsertBatchDuration is the production debounce window for coalescing
@@ -110,6 +111,7 @@ func (h *Home) enterInsertMode() bool {
 	h.insertMode = true
 	if target.isRemote() {
 		h.insertModeSessionID = ""
+		h.insertModeHasWindow, h.insertModeWindowIndex = false, 0
 		h.insertModeRemoteName = target.remoteName
 		h.insertModeRemoteID = target.remoteID
 		h.insertTool = target.remoteTool
@@ -118,9 +120,10 @@ func (h *Home) enterInsertMode() bool {
 		h.pauseRemoteChatForAttach(target.remoteName, target.remoteID)
 	} else {
 		h.insertModeSessionID = target.local.ID
+		h.insertModeHasWindow, h.insertModeWindowIndex = target.hasWindow, target.windowIndex
 		h.insertModeRemoteName = ""
 		h.insertModeRemoteID = ""
-		h.insertTool = target.local.GetToolThreadSafe()
+		h.insertTool = h.actionTool(target.local) // #3639: decides the keys sent: the stored tool
 	}
 	return true
 }
@@ -154,10 +157,12 @@ func (h *Home) enterEmbeddedMode() bool {
 		h.previewScrollOffset = 0
 		if target.isRemote() {
 			h.insertModeSessionID = ""
+			h.insertModeHasWindow, h.insertModeWindowIndex = false, 0
 			h.insertModeRemoteName = target.remoteName
 			h.insertModeRemoteID = target.remoteID
 		} else {
 			h.insertModeSessionID = target.local.ID
+			h.insertModeHasWindow, h.insertModeWindowIndex = target.hasWindow, target.windowIndex
 			h.insertModeRemoteName = ""
 			h.insertModeRemoteID = ""
 		}
@@ -217,7 +222,7 @@ func (h *Home) selectedInsertTarget() (insertTargetRef, bool) {
 			return insertTargetRef{}, false
 		}
 		if item.Session.GetTmuxSession() == nil {
-			h.setError(fmt.Errorf("insert mode: session %q has no tmux pane", item.Session.Title))
+			h.setError(fmt.Errorf("insert mode: session %q has no tmux pane", h.sessionTitle(item.Session)))
 			return insertTargetRef{}, false
 		}
 		return insertTargetRef{local: item.Session}, true
@@ -294,6 +299,7 @@ func (h *Home) exitInsertMode() {
 	h.embeddedMode = false
 	h.previewScrollOffset = 0
 	h.insertModeSessionID = ""
+	h.insertModeHasWindow, h.insertModeWindowIndex = false, 0
 	h.insertModeRemoteName = ""
 	h.insertModeRemoteID = ""
 	h.insertBuf.Reset()
@@ -798,13 +804,14 @@ func (h *Home) insertTargetDisplayName() string {
 		defer h.remoteSessionsMu.RUnlock()
 		for _, s := range h.remoteSessions[h.insertModeRemoteName] {
 			if s.ID == h.insertModeRemoteID {
-				return h.insertModeRemoteName + "/" + s.Title
+				return h.insertModeRemoteName + "/" + termtext.CleanField(s.Title)
 			}
 		}
 		return h.insertModeRemoteName + "/" + h.insertModeRemoteID
 	}
 	if inst := h.getInstanceByID(h.insertModeSessionID); inst != nil {
-		return inst.Title
+		// #3639: the title as a non-blocking copy, cleaned where drawn.
+		return termtext.CleanField(h.sessionTitle(inst))
 	}
 	return ""
 }

@@ -244,15 +244,19 @@ func (h *Home) renderEmbeddedTerminalContent(width, height int) string {
 	return ensureExactWidth(ensureExactHeight(h.embeddedTerminal.Render(), height), width)
 }
 
-func (h *Home) renderDetachedTerminalContent(preview string, width, height int) string {
+// renderDetachedTerminalContent draws a cached preview in the emulator layout.
+// fromPane is true only for a live pane capture; stored fallback records draw
+// with link tagging off.
+func (h *Home) renderDetachedTerminalContent(preview string, fromPane bool, width, height int) string {
 	if preview == "" {
 		waiting := "Waiting for terminal output…"
 		return ensureExactWidth(ensureExactHeight(waiting, height), width)
 	}
-	rendered, scrollOffset := renderTerminalSnapshot(
+	rendered, scrollOffset := renderTerminalSnapshotSource(
 		preview,
 		embeddedTerminalSize{Cols: width, Rows: height},
 		h.previewScrollOffset,
+		fromPane,
 	)
 	h.previewScrollOffset = scrollOffset
 	return rendered

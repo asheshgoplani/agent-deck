@@ -320,8 +320,8 @@ func crossHarnessSupersededBy(inst *session.Instance, result *session.CrossHarne
 	if inst == nil || result == nil || !result.TargetReady {
 		return ""
 	}
-	if inst.SupersededBy != "" {
-		return inst.SupersededBy
+	if inst.SupersededByThreadSafe() != "" {
+		return inst.SupersededByThreadSafe()
 	}
 	return crossHarnessTargetID(result)
 }

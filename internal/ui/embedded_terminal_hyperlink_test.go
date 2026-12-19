@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 func TestEmbeddedHyperlinksPreserveURLAndParameters(t *testing.T) {
@@ -30,8 +32,13 @@ func TestEmbeddedHyperlinksPreserveURLAndParameters(t *testing.T) {
 			terminal := &embeddedTerminal{emulator: emu}
 			snapshot, _ := renderTerminalSnapshot(content, size, 0)
 			for name, rendered := range map[string]string{"live": terminal.Render(), "snapshot": snapshot} {
-				if !strings.Contains(rendered, open) {
+				// Both renderers tag the link as the pane's own, so the
+				// frame filter keeps it, URL and params intact.
+				if !strings.Contains(termtext.CleanFrame(rendered), open) {
 					t.Errorf("%s lost or reversed hyperlink: %q", name, rendered)
+				}
+				if strings.Contains(termtext.CleanFrame(strings.ReplaceAll(rendered, "deckp=", "x=")), "\x1b]8;") {
+					t.Errorf("%s link kept without the tag: %q", name, rendered)
 				}
 				if !strings.Contains(ansi.Strip(rendered), "report") {
 					t.Errorf("%s lost label", name)

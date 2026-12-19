@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/charmbracelet/lipgloss"
@@ -310,6 +311,10 @@ func init() {
 	initStyles()
 }
 
+// styleGen counts initStyles runs: a cache of rendered styled strings keys
+// on it so a theme change rebuilds the cache.
+var styleGen atomic.Uint64
+
 // Base Styles
 var (
 	BaseStyle      lipgloss.Style
@@ -468,6 +473,9 @@ var (
 // initStyles initializes all style variables with current theme colors
 // Called by InitTheme after color variables are set
 func initStyles() {
+	// Rendered strings cached per theme (the fork cue, #3639) are rebuilt
+	// when this moves.
+	styleGen.Add(1)
 	// Base Styles
 	BaseStyle = lipgloss.NewStyle().
 		Foreground(ColorText).

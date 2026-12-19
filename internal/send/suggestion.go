@@ -244,6 +244,14 @@ func isComposerSpace(r rune) bool {
 // submitted history.
 func ComposerBodyIsSuggestion(raw string) bool {
 	lines := strings.Split(raw, "\n")
+	// With a validated frame the composer is its prompt row, not a marker
+	// line printed under it; with a rejected frame there is none.
+	switch body, st := framedRawLines(raw); st {
+	case frameFound:
+		lines = body
+	case frameRejected:
+		return false
+	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		body, ok := composerMarkerBody(lines[i])
 		if !ok {
