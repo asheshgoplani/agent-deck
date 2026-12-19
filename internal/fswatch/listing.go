@@ -16,6 +16,15 @@ type Listing struct {
 	entries []os.DirEntry
 }
 
+// Invalidate forces the next ReadDir to reload even if directory timestamps
+// did not change between two watcher notifications.
+func (l *Listing) Invalidate() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.info = nil
+	l.entries = nil
+}
+
 // ReadDir returns a shared, read-only listing. Only membership is cached.
 // Read file contents separately to see in-place writes.
 func (l *Listing) ReadDir(path string) ([]os.DirEntry, error) {

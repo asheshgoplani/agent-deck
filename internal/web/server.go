@@ -608,6 +608,11 @@ func (s *Server) HasMutator() bool {
 }
 
 func (s *Server) notifyMenuChanged() {
+	// A restore may preserve timestamps. Honor the watcher before waking
+	// subscribers, even if the next stat would reuse the old names.
+	hookListing.Invalidate()
+	conductorListing.Invalidate()
+
 	// Clear the fallback cache before a subscriber loads the changed menu.
 	// Headless mode has no TUI publisher, so the next load reads storage.
 	if mmd, ok := s.menuData.(*MemoryMenuData); ok {

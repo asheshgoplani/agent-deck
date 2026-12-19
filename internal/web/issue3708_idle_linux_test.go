@@ -151,3 +151,69 @@ func TestIdleWebDirectoryListings(t *testing.T) {
 	}
 	publish() // an append after the idle window must still reach the browser
 }
+
+// A restore can add entries in place and then reset the directory mtime to
+// the same value as the previous archive. No watcher runs in this test.
+func TestWebListingsAfterRestore(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	hooks, conductors := session.GetHooksDir(), t.TempDir()
+	if err := os.MkdirAll(hooks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().Add(-time.Minute).Truncate(time.Second)
+	restore := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(hooks, name+".json"), []byte(`{"status":"waiting","event":"Stop"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		project := filepath.Join(conductors, name)
+		if err := os.Mkdir(project, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(project, "status.json"), []byte(`{"headline":"ready"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range []string{hooks, conductors} {
+			if err := os.Chtimes(dir, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	restore("first")
+	if defaultLoadHookStatuses()["first"] == nil || loadConductorStatusFeeds(conductors)["first"] != "ready" {
+		t.Fatal("first snapshot missing")
+	}
+	restore("second")
+	time.Sleep(menuEventsPollInterval)
+	if got := defaultLoadHookStatuses()["second"]; got == nil || got.Status != "waiting" {
+		t.Errorf("restored hook missing on next poll: %+v", got)
+	}
+	if got := loadConductorStatusFeeds(conductors)["second"]; got != "ready" {
+		t.Errorf("restored headline = %q, want ready", got)
+	}
+}
+
+// Even when stat sees no change, a watcher notification must force both
+// listings to be read again before subscribers see the next menu.
+func TestMenuChangeInvalidatesDirectoryListings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	hooks, conductors := session.GetHooksDir(), t.TempDir()
+	if err := os.MkdirAll(hooks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Minute)
+	for _, dir := range []string{hooks, conductors} {
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defaultLoadHookStatuses()
+	loadConductorStatusFeeds(conductors)
+	countHooks, countConductors := countDirectoryOpens(t, hooks), countDirectoryOpens(t, conductors)
+	new(Server).notifyMenuChanged()
+	defaultLoadHookStatuses()
+	loadConductorStatusFeeds(conductors)
+	if h, c := countHooks(), countConductors(); h == 0 || c == 0 {
+		t.Fatalf("directory opens after notification: hooks=%d conductors=%d", h, c)
+	}
+}
