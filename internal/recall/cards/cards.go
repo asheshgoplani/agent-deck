@@ -141,7 +141,7 @@ func Export(w io.Writer, st *store.Store, since time.Time, now time.Time) (Trail
 	tr := Trailer{Kind: KindTrailer}
 	rows, err := st.R.Query(`SELECT s.sess_id, s.harness, s.profile, s.native_id, s.deck_id, COALESCE(s.repo,''), COALESCE(s.branch,''), COALESCE(s.title,''), COALESCE(s.title_src,''),
 		COALESCE(s.started_at,0), COALESCE(s.ended_at,0), s.turns, s.tool_calls, s.errors, s.interrupts, s.compacts, COALESCE(s.model,''), s.is_sidechain, s.derived_rev,
-		c.title, c.hints, c.tags, c.summary, c.sess_id IS NOT NULL
+		c.title, c.hints, c.tags, c.summary, c.preview IS NOT NULL
 		FROM session s LEFT JOIN card c ON c.sess_id=s.sess_id
 		WHERE s.host_uid=? AND s.digest_only=0 AND (COALESCE(s.ended_at, s.started_at, 0) >= ?
 			OR EXISTS (SELECT 1 FROM artifact a WHERE a.sess_id=s.sess_id AND a.created_at >= ?))
@@ -156,10 +156,10 @@ func Export(w io.Writer, st *store.Store, since time.Time, now time.Time) (Trail
 		var id int64
 		var sidechain int
 		var cTitle, cHints, cTags, cSummary *string
-		var hasCard bool
+		var hasPreview bool
 		if err := rows.Scan(&id, &s.Harness, &s.Profile, &s.NativeID, &s.DeckID, &s.Repo, &s.Branch, &s.Title, &s.TitleSrc,
 			&s.StartedAt, &s.EndedAt, &s.Turns, &s.ToolCalls, &s.Errors, &s.Interrupts, &s.Compacts, &s.Model, &sidechain, &s.DerivedRev,
-			&cTitle, &cHints, &cTags, &cSummary, &hasCard); err != nil {
+			&cTitle, &cHints, &cTags, &cSummary, &hasPreview); err != nil {
 			return tr, err
 		}
 		s.Kind, s.Sidechain = KindSession, sidechain == 1
@@ -167,7 +167,8 @@ func Export(w io.Writer, st *store.Store, since time.Time, now time.Time) (Trail
 			return tr, err
 		}
 		tr.Sessions++
-		if hasCard {
+		// Count preview-only cards without reading the preview text.
+		if cTitle != nil || cHints != nil || cTags != nil || cSummary != nil || hasPreview {
 			c := Card{Kind: KindCard, NativeID: s.NativeID, Harness: s.Harness, Profile: s.Profile,
 				Title: deref(cTitle), Hints: deref(cHints), Tags: deref(cTags), Summary: deref(cSummary)}
 			if err := enc.Encode(c); err != nil {

@@ -104,6 +104,50 @@ func TestExport_NeverEmitsOffsetsSpansBodiesOrPaths(t *testing.T) {
 	}
 }
 
+func TestExport_CardPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		insert    string
+		wantCards int
+	}{
+		{"absent", "", 0},
+		{"all NULL", `INSERT INTO card(sess_id) VALUES(1)`, 0},
+		{"empty title", `INSERT INTO card(sess_id,title) VALUES(1,'')`, 1},
+		{"preview only", `INSERT INTO card(sess_id,preview) VALUES(1,'local prompt')`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := store.Open(filepath.Join(t.TempDir(), "recall.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(st.Close)
+			if _, err := st.W.Exec(`INSERT INTO session(sess_id,host_uid,harness,native_id) VALUES(1,'local','codex','blank')`); err != nil {
+				t.Fatal(err)
+			}
+			if tc.insert != "" {
+				if _, err := st.W.Exec(tc.insert); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var buf bytes.Buffer
+			tr, err := Export(&buf, st, time.Time{}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tr.Sessions != 1 || tr.Cards != tc.wantCards {
+				t.Fatalf("trailer: %+v, want 1 session and %d cards", tr, tc.wantCards)
+			}
+			if n := strings.Count(buf.String(), `"kind":"card"`); n != tc.wantCards {
+				t.Errorf("exported %d card records, want %d", n, tc.wantCards)
+			}
+			if strings.Contains(buf.String(), `"preview":`) || strings.Contains(buf.String(), "local prompt") {
+				t.Error("export included a first-prompt preview")
+			}
+		})
+	}
+}
+
 func TestImport_RefusalsAndDigestOnlyRows(t *testing.T) {
 	src, _ := indexed(t)
 	// Remote search uses the card metadata even without the local preview.
