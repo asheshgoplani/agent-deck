@@ -5,135 +5,74 @@ import (
 	"strings"
 )
 
-// Issue #3624: an Antigravity (agy) session had no substate. Its pane says
-// two things the coarse status cannot:
-//
-//   - interactive-menu: a sign-in, workspace-trust or first-run menu is on
-//     screen (antigravityMenuRow). The session is blocked on the operator,
-//     and Enter there picks a row (it can grant workspace trust), so it is
-//     never idle.
-//   - idle-at-empty-prompt: the ready composer is drawn (HasPrompt: the
-//     "? for shortcuts" footer under the ruled composer, no busy or queued
-//     cue, no menu below it) and the composer holds no draft.
-//
-// Anything else, including a running turn and a typed draft, is
-// SubstateNone. The checks read only the live frame at the bottom of the
-// pane: rows above the composer are transcript text and may quote any of
-// these strings.
-
-// antigravityRuleLine matches one of the horizontal rules that frame the
-// composer.
-var antigravityRuleLine = regexp.MustCompile(`^[ \t]*─{5,}[ \t]*$`)
-
-// antigravityMenuTailRows bounds how far up from the bottom of the pane a
-// menu row is looked for. agy's menus are a question and a few options.
-const antigravityMenuTailRows = 12
-
-// ClassifyAntigravitySubstate is the antigravity arm of ClassifySubstate.
-// The session layer also calls it for an Antigravity-compatible session
-// whose launch command does not name agy (a wrapper), where the pane's tool
-// cannot be inferred from the command.
+// ClassifyAntigravitySubstate also serves compatible wrappers whose launch
+// command cannot be recognized as agy. A draft can accept more keystrokes
+// but only an empty, ready input is idle.
 func ClassifyAntigravitySubstate(content string) Substate {
-	content = StripANSI(content)
-	if AntigravityMenuOpen(content) {
+	f := readAntigravityFrame(content)
+	if f.menu {
 		return SubstateInteractiveMenu
 	}
-	if antigravityComposerEmpty(content) && NewPromptDetector("antigravity").HasPrompt(content) {
+	if f.empty {
 		return SubstateIdleAtEmptyPrompt
 	}
 	return SubstateNone
 }
 
-// AntigravityMenuOpen reports whether an agy pane shows a sign-in,
-// workspace-trust or first-run menu: a menu row near the bottom with no
-// composer frame drawn after it and a menu's option rows under it
-// (antigravityMenuShaped), or a menu row below a stale composer's footer
-// (antigravityMenuAfterFooter). A menu row followed by a composer
-// rule or footer is transcript text or a menu already answered.
+// AntigravityMenuOpen reports a live selection menu blocking the operator.
 func AntigravityMenuOpen(content string) bool {
-	content = StripANSI(content)
-	if antigravityMenuAfterFooter(content) {
-		return true
-	}
-	tail := recentTailLines(content, antigravityMenuTailRows)
-	menuAt := -1
-	for i, line := range tail {
-		if antigravityMenuRow.MatchString(line) {
-			menuAt = i
-		}
-	}
-	if menuAt < 0 {
-		return false
-	}
-	for _, line := range tail[menuAt+1:] {
-		if antigravityRuleLine.MatchString(line) || strings.Contains(line, "? for shortcuts") {
-			return false
-		}
-	}
-	return antigravityMenuShaped(tail, menuAt)
+	return readAntigravityFrame(content).menu
 }
 
-// antigravityMenuCursor is a menu's selected option: a selection cursor
-// before the option text ("> 1. Yes", "❯ Dark").
-var antigravityMenuCursor = regexp.MustCompile(`^[ \t]*[>❯›▸][ \t\x{00a0}]*\S`)
+const (
+	agyMenuHeading = `Trust this folder\?|Do you trust the contents of this project\?|Select login method:|(?:(?:Choose|Select) (?:your |a )?(?:colou?r scheme|rendering mode)|Rendering mode\b)[:?]?`
+	agyOAuth       = `\d+\. Google OAuth\b`
+	agyCursors     = ">❯›▸▶"
+)
 
-// antigravityMenuShaped reports whether the rows from the cue at menuAt on
-// have a menu's structure: a selected option row (the cue row itself, as in
-// "> 1. Google OAuth", or a later one) and at least one more option row. A
-// reply that only mentions a cue ("the rendering mode is inline") is prose,
-// not a menu (#3629 review S5).
-func antigravityMenuShaped(tail []string, menuAt int) bool {
-	cursor, options := false, 0
-	for i, line := range tail[menuAt:] {
-		if strings.TrimSpace(line) == "" {
+var (
+	agyMenuCue     = regexp.MustCompile(`(?i)(?:` + agyMenuHeading + "|" + agyOAuth + ")")
+	agyMenuTitle   = regexp.MustCompile(`(?i)^(?:` + agyMenuHeading + ")$")
+	agyMenuCursor  = regexp.MustCompile(`^[` + agyCursors + `][ \t\x{00a0}]*\S`)
+	agyMenuNumber  = regexp.MustCompile(`^\d+\.\s+\S`)
+	agyLoginOption = regexp.MustCompile(`(?i)^` + agyOAuth)
+)
+
+// agyMenu distinguishes an actionable menu from a possible menu still
+// drawing. Either blocks sending. Only a selected row and a sibling option
+// under the same title warrant interactive-menu. In a clipped login menu
+// the OAuth option can identify the menu, but it is still an option.
+func agyMenu(tail []string) (open, pending bool) {
+	const menuRows = 12
+	tail = tail[max(0, len(tail)-menuRows):]
+	inMenu := false
+	options, cursors := 0, 0
+	for _, line := range tail {
+		text := strings.TrimSpace(line)
+		if text == "" {
 			continue
 		}
-		if antigravityMenuCursor.MatchString(line) {
-			cursor = true
-			options++
-		} else if i > 0 {
-			options++
+		selected := agyMenuCursor.MatchString(text)
+		if agyMenuCue.MatchString(text) || selected {
+			pending = true
 		}
-	}
-	return cursor && options >= 2
-}
-
-// antigravityComposerEmpty reports whether the composer above the last
-// "? for shortcuts" footer holds nothing but its ">" marker. The footer must
-// sit right under the composer's bottom rule, as antigravityReadyFooter
-// requires; a multi-line or typed draft is not empty.
-func antigravityComposerEmpty(content string) bool {
-	lines := strings.Split(content, "\n")
-	foot := -1
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.Contains(lines[i], "? for shortcuts") {
-			foot = i
-			break
-		}
-	}
-	if foot < 2 || !antigravityRuleLine.MatchString(lines[foot-1]) {
-		return false
-	}
-	top := -1
-	for i := foot - 2; i >= 0 && i >= foot-2-antigravityMenuTailRows; i-- {
-		if antigravityRuleLine.MatchString(lines[i]) {
-			top = i
-			break
-		}
-	}
-	if top < 0 {
-		return false
-	}
-	marker := ""
-	for _, line := range lines[top+1 : foot-1] {
-		if strings.TrimSpace(line) == "" {
+		if agyMenuTitle.MatchString(text) {
+			inMenu = true
+			options, cursors = 0, 0
 			continue
 		}
-		if marker != "" {
-			return false // a second composer row: a multi-line draft
+		if !inMenu && agyLoginOption.MatchString(strings.TrimLeft(text, agyCursors+" \t\u00a0")) {
+			inMenu = true
 		}
-		marker = line
+		if !inMenu {
+			continue
+		}
+		if selected {
+			cursors++
+		}
+		if selected || agyMenuNumber.MatchString(text) || strings.HasPrefix(line, "  ") {
+			options++
+		}
 	}
-	// TrimSpace also drops the NBSP agy can draw after the marker.
-	return strings.TrimSpace(marker) == ">"
+	return cursors == 1 && options >= 2, pending
 }
