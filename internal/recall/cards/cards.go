@@ -79,16 +79,16 @@ func exportPreview(full, stored string) string {
 	if full == "" || recall.ClipBytes(full, PreviewChars) != stored {
 		return syncPreview(stored)
 	}
-	scrubbed := trace.Scrub(full)
+	scrubbed, strict := cleanScrub(full)
 	out := recall.ClipBytes(scrubbed, PreviewChars)
 	if len(out) == len(scrubbed) {
 		if bodyClipped {
-			return dropFragment(out)
+			return dropFragment(out, strict)
 		}
 		return out
 	}
 	if len(out) > 0 && isFragmentByte(out[len(out)-1]) && isFragmentByte(scrubbed[len(out)]) {
-		out = out[:len(out)-fragmentRun(out)]
+		out = out[:len(out)-fragmentRun(out, strict)]
 	}
 	// A clip inside a marker leaves a piece such as "[redac": drop it.
 	return trimMarker(out)
@@ -103,10 +103,11 @@ func exportPreview(full, stored string) string {
 // longer. The run is measured per secret alphabet (fragmentRun), so a path
 // or a dotted name keeps everything before its last word-like piece.
 func syncPreview(text string) string {
+	scrubbed, strict := cleanScrub(text)
 	if len(text) <= PreviewChars-utf8.UTFMax {
-		return recall.ClipBytes(trace.Scrub(text), PreviewChars)
+		return recall.ClipBytes(scrubbed, PreviewChars)
 	}
-	return dropFragment(recall.ClipBytes(trace.Scrub(text), PreviewChars))
+	return dropFragment(recall.ClipBytes(scrubbed, PreviewChars), strict)
 }
 
 // importPreview is the stored preview of an imported card, after
@@ -117,12 +118,12 @@ func importPreview(text string, safe bool) string {
 	if !safe {
 		return legacyImportPreview(text)
 	}
-	scrubbed := trace.Scrub(text)
+	scrubbed, strict := cleanScrub(text)
 	out := recall.ClipBytes(scrubbed, PreviewChars)
 	if len(out) == len(scrubbed) {
 		return out
 	}
-	return trimMarker(dropFragment(out))
+	return trimMarker(dropFragment(out, strict))
 }
 
 // legacyImportPreview is the stored preview of a card from an older
@@ -130,13 +131,32 @@ func importPreview(text string, safe bool) string {
 // bytes or more always dropped, whatever its length. A complete preview
 // that ends in a long word loses that word; a cut secret never lands.
 func legacyImportPreview(text string) string {
-	return dropFragment(recall.ClipBytes(trace.Scrub(text), PreviewChars))
+	scrubbed, strict := cleanScrub(text)
+	return dropFragment(recall.ClipBytes(scrubbed, PreviewChars), strict)
+}
+
+// cleanScrub is the one canonical text step of every preview path (export,
+// fallback, marked and unmarked import): scrub the raw text, strip terminal
+// escapes and invisible bytes with termtext.CleanText so a secret they split
+// is joined and visible, then scrub again. The first scrub keeps a stray
+// ESC [ from eating the first letter of a credential before it is matched.
+// Clipping and fragment dropping always follow on this cleaned text, so no
+// later cleaning can join the pieces of a cut secret.
+//
+// strict reports that the cleaning changed the text: an escape or invisible
+// byte was removed, and a CSI sequence may have eaten the first letter of a
+// token such as the "e" of "eyJ". A cut run is then dropped by the wider
+// strict fragment rule (see fragmentRun).
+func cleanScrub(s string) (out string, strict bool) {
+	pre := trace.Scrub(s)
+	clean := termtext.CleanText(pre)
+	return trace.Scrub(clean), clean != pre
 }
 
 // dropFragment drops the trailing fragment run of s when it is fragmentMin
-// bytes or longer.
-func dropFragment(s string) string {
-	if n := fragmentRun(s); n >= fragmentMin {
+// bytes or longer; strict widens the run (fragmentRun).
+func dropFragment(s string, strict bool) string {
+	if n := fragmentRun(s, strict); n >= fragmentMin {
 		return s[:len(s)-n]
 	}
 	return s
@@ -167,8 +187,13 @@ func trimMarker(s string) string {
 // So a dotted name or a path such as docs/guide.md only yields its last
 // word-like piece. A Bearer/Basic value and a name=value pair need no drop:
 // their rules match a cut value of 6 bytes or more (or of any length).
-func fragmentRun(s string) int {
+func fragmentRun(s string, strict bool) int {
 	n := max(suffixRun(s, isBase64Byte), suffixRun(s, isTokenByte))
+	if strict {
+		// Cleaning may have removed the head of a dotted token: the whole
+		// trailing dotted run goes, an unrecognisable JWT piece included.
+		n = max(n, suffixRun(s, isJWTByte))
+	}
 	if m := urlPasswordTail.FindStringSubmatchIndex(s); m != nil {
 		n = max(n, len(s)-m[2])
 	}
@@ -567,12 +592,7 @@ func Import(r io.Reader, st *store.Store, alias string, now time.Time) (ImportRe
 			// would otherwise eat the first letter of a credential. An
 			// unmarked preview also loses its trailing fragment run while
 			// its prefixes are still intact.
-			if c.PreviewSafe {
-				c.Preview = trace.Scrub(c.Preview)
-			} else {
-				c.Preview, c.PreviewSafe = legacyImportPreview(c.Preview), true
-			}
-			c.Summary, c.Preview = termtext.CleanText(c.Summary), termtext.CleanText(c.Preview)
+			c.Summary, c.Preview = termtext.CleanText(c.Summary), importPreview(c.Preview, c.PreviewSafe)
 			id, err := sessID(c.Harness, c.Profile, c.NativeID)
 			if err != nil {
 				res.Skipped++
@@ -580,7 +600,7 @@ func Import(r io.Reader, st *store.Store, alias string, now time.Time) (ImportRe
 			}
 			if _, err := tx.Exec(`INSERT INTO card(sess_id, title, hints, tags, summary, preview) VALUES (?, ?, ?, ?, ?, ?)
 				ON CONFLICT(sess_id) DO UPDATE SET title=excluded.title, hints=excluded.hints, tags=excluded.tags, summary=excluded.summary, preview=excluded.preview`,
-				id, c.Title, c.Hints, c.Tags, c.Summary, importPreview(c.Preview, c.PreviewSafe)); err != nil {
+				id, c.Title, c.Hints, c.Tags, c.Summary, c.Preview); err != nil {
 				return res, err
 			}
 			res.Cards++
