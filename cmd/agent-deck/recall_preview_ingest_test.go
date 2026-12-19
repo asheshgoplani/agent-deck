@@ -105,7 +105,7 @@ func TestRecall_PreviewIsScrubbedAtIngest(t *testing.T) {
 			seen := 0
 			for what, out := range map[string]string{"search": search, "show": show, "sessions": sess} {
 				for _, p := range previews(t, out) {
-					if strings.HasPrefix(p, "zebraquartz") || strings.Contains(p, "withheld") {
+					if strings.HasPrefix(p, "zebraquartz") || p == "[preview unavailable]" {
 						seen++
 					}
 					if hasPiece(p, previewSecret, 8) {

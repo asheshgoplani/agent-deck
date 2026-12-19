@@ -284,8 +284,8 @@ func TestCards_SecretCrossingLimitExportAndImport(t *testing.T) {
 // TestCards_ExportPreviewFromFullPrompt: export scrubs the whole first
 // prompt, then clips it. A complete prompt of up to 200 bytes leaves
 // exactly as it is; a longer one loses a token-like run only when the
-// clip cut inside it, plus a cut "[redacted]" marker. The local preview is
-// never changed.
+// clip cut inside it, plus a cut "[redacted]" marker. The stored preview is
+// the same derivation (scrubbed at ingest).
 func TestCards_ExportPreviewFromFullPrompt(t *testing.T) {
 	read37 := read38[:185]
 	// The msg body is clipped at recall.TextClipBytes; a scrub that shrinks
@@ -298,7 +298,7 @@ func TestCards_ExportPreviewFromFullPrompt(t *testing.T) {
 		{"secretEndsAtLimit", read38 + awsKeyID + " rest of the prompt", read38 + "[redacted]"},
 		{"markerCut", read37 + "token=" + strings.Repeat("Pw7x", 10), read37 + "token="},
 		{"secretCrossing", read38[:180] + "use " + crossingSecrets[0].value + " for the upload", read38[:180] + "use [redacted] for "},
-		{"bodyClipCutsSecret", longBody, "[redacted] "},
+		{"bodyClipCutsSecret", longBody, "[redacted]"},
 	}
 	for _, c := range benignPreviews {
 		cases = append(cases, struct{ name, prompt, want string }{c.name, c.in, c.in})
@@ -319,8 +319,10 @@ func TestCards_ExportPreviewFromFullPrompt(t *testing.T) {
 		if err := st.R.QueryRow("SELECT c.preview FROM card c JOIN session s ON s.sess_id=c.sess_id WHERE s.native_id=?", ids[i]).Scan(&stored); err != nil {
 			t.Fatal(err)
 		}
-		if want := recall.ClipBytes(c.prompt, PreviewChars); stored != want {
-			t.Errorf("%s: local preview changed to %q", c.name, stored)
+		// Ingest now scrubs at store time (previewtext.IngestPreview), so the
+		// stored preview is the safe derivation, not the raw clip.
+		if stored != c.want {
+			t.Errorf("%s: local preview is %q, want %q", c.name, stored, c.want)
 		}
 	}
 	// The sender marks its previews safe, so every one imports exactly as

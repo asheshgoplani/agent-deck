@@ -4,10 +4,21 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/recall"
+	"github.com/asheshgoplani/agent-deck/internal/recall/previewtext"
 	"github.com/asheshgoplani/agent-deck/internal/recall/testcorpus"
 )
+
+// storedPreview mirrors projectCard: the stored msg body is the prompt clipped
+// at the body limit, and the preview is derived from that body.
+func storedPreview(prompt string) string {
+	body := recall.ClipBytes(prompt, recall.TextClipBytes)
+	return previewtext.IngestPreview(body, previewtext.BodyClipped(len(body)))
+}
+
+func cardPreview(prompt string) string { return storedPreview(prompt) }
 
 func hasPiece(out, secret string, n int) bool {
 	for i := 0; i+n <= len(secret); i++ {
@@ -107,5 +118,72 @@ func TestSweep_OldRawPreviewIsRewrittenAfterBump(t *testing.T) {
 	}
 	if strings.Contains(p, "Zq8L") || p == "" {
 		t.Fatalf("old row not recomputed: %q", p)
+	}
+}
+
+// A large blob then a secret cut at the 8 KiB body limit: the cut tail of the
+// body must not reach the preview as a secret fragment.
+func TestCardPreview_BodyClipTailDropped(t *testing.T) {
+	key := "AKIAIOSFODNN7EXAMPLE"
+	for _, tail := range []string{" and more", ""} {
+		// place the key so the body clip cuts it at every offset
+		for cut := 4; cut < len(key); cut++ {
+			head := strings.Repeat("Qx7v", 2043)
+			pad := strings.Repeat("a", recall.TextClipBytes-len(head)-1-cut)
+			prompt := head + " " + pad + key + tail
+			got := cardPreview(prompt)
+			if hasPiece(got, key, 8) {
+				t.Fatalf("cut %d: key fragment in %q", cut, got)
+			}
+		}
+	}
+	got := cardPreview(strings.Repeat("Qx7v", 2043) + "z " + key + " and more")
+	if hasPiece(got, key, 8) || strings.Contains(got, "AKIA") && !strings.Contains(got, "[redacted]") {
+		t.Fatalf("leak: %q", got)
+	}
+}
+
+// One placeholder string, shared with card sync.
+func TestCardPreview_SinglePlaceholder(t *testing.T) {
+	got := previewtext.IngestPreview("\x1b[ Zq8Lw3Rt5Yp7Hn2Kd9Fb4Gc6Xv1Mj0SaPeUoIiT", false)
+	if strings.Contains(got, "Zq8L") {
+		t.Fatalf("leak: %q", got)
+	}
+	if got != "[preview unavailable]" {
+		t.Fatalf("placeholder differs from #3684's: %q", got)
+	}
+}
+
+// Ingest must not scrub a huge text over and over: a 8 MiB prompt (text_tier
+// full) has to cost no more than a window.
+func TestCardPreview_HugeTextIsBounded(t *testing.T) {
+	huge := strings.Repeat("lorem ipsum dolor sit amet ", 8<<20/27) + " AKIAIOSFODNN7EXAMPLE"
+	start := time.Now()
+	for i := 0; i < 50; i++ {
+		_ = previewtext.IngestPreview(huge, false)
+	}
+	if d := time.Since(start) / 50; d > 5*time.Millisecond {
+		t.Fatalf("%v per preview of an 8 MiB prompt", d)
+	}
+}
+
+// CRLF text and a BOM-prefixed prompt with a path are benign and unchanged.
+func TestCardPreview_CRLFBOMBenign(t *testing.T) {
+	for _, in := range []string{
+		"fix the build\r\nsee https://example.com/docs/guide/page.html\r\nthanks",
+		"\ufeffopen internal/recall/some_long_name.go please",
+	} {
+		want := strings.ReplaceAll(strings.TrimPrefix(in, "\ufeff"), "\r\n", "\n")
+		if got := cardPreview(in); got != in && got != want {
+			t.Fatalf("benign withheld or changed: %q -> %q", in, got)
+		}
+	}
+}
+
+func BenchmarkCardPreview8KiB(b *testing.B) {
+	prompt := recall.ClipBytes(strings.Repeat("investigate the flaky auth test in internal/recall/ingest and token handling ", 200), recall.TextClipBytes)
+	b.SetBytes(int64(len(prompt)))
+	for i := 0; i < b.N; i++ {
+		_ = cardPreview(prompt)
 	}
 }
