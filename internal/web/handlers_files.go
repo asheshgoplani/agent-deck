@@ -37,12 +37,16 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, filelinks.ErrNotFound.Error())
 		return
 	}
+	// A browser gets the stricter allowlist (issue #3647): PDF, a few raster
+	// images and plain text inline, typed by the allowlist; everything else
+	// an application/octet-stream download. The sandbox CSP stays for every
+	// type: Chrome's PDF viewer renders under it.
 	disposition := "attachment"
-	if f.Inline {
+	if f.BrowserInline {
 		disposition = "inline"
 	}
 	h := w.Header()
-	h.Set("Content-Type", f.ContentType)
+	h.Set("Content-Type", f.BrowserType)
 	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": filepath.Base(f.Path)}))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", fileLinkCSP)
