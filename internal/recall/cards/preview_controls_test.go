@@ -85,7 +85,6 @@ var pcLeads = []pclead{
 	{"earlierAKIA", "AKIA" + "ZZZZYYYYXXXXWWWW" + " then "},
 }
 
-
 func pcfill(unit string, n int) string {
 	var b strings.Builder
 	for b.Len() < n {
