@@ -10,7 +10,8 @@ func TestIssue3629LiveFrame(t *testing.T) {
 	const ready = box + "  ? for shortcuts\n"
 	const busy = box + "  esc to cancel            accept-edits · Gemini Pro\n"
 	const answer = "  > how does it draw?\n\n  The rendering mode is inline.\n"
-	const trust = "  Trust this folder?\n  > Yes\n    No\n"
+	const partial = "  Trust this folder?\n  > Yes\n"
+	const trust = partial + "    No\n"
 	const login = "  Select login method:\n"
 	d := NewPromptDetector("antigravity")
 	for _, tc := range []struct {
@@ -27,6 +28,10 @@ func TestIssue3629LiveFrame(t *testing.T) {
 		{"prose", answer, SubstateNone, false},
 		{"cue only", "Trust this folder?\n", SubstateNone, false},
 		{"one option and hint", "Trust this folder?\n> Yes\nEnter to select\n", SubstateNone, false},
+		{"indented hint", partial + "  Enter to select\n", SubstateNone, false},
+		{"combined hints", partial + "    ↑/↓ to navigate · Enter to confirm · Esc to cancel\n", SubstateNone, false},
+		{"cancel hint", partial + "  Esc to cancel\n", SubstateNone, false},
+		{"trust and hint", trust + "  Enter to select\n", SubstateInteractiveMenu, false},
 		{"trust", trust, SubstateInteractiveMenu, false},
 		{"login first", login + "  > 1. Google OAuth\n    2. Use a Google Cloud project\n", SubstateInteractiveMenu, false},
 		{"login second", login + "    1. Google OAuth\n  > 2. Use a Google Cloud project\n", SubstateInteractiveMenu, false},

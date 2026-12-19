@@ -15,11 +15,20 @@ type antigravityFrame struct {
 	menu, ready, empty bool
 }
 
+// As in antigravityFooterEnd, the first footer row can have up to three
+// additional status rows below it.
+const agyExtraFooterRows = 3
+
 var (
 	antigravityRuleLine = regexp.MustCompile(`^[ \t]*─{5,}[ \t]*$`)
 	agyShortcuts        = regexp.MustCompile(`\? for shortcuts\b`)
 	agyRunning          = regexp.MustCompile(`(?i)\besc to (?:cancel|interrupt)\b`)
 	agyQueued           = regexp.MustCompile(`(?i)\bPress up to edit queued messages\b`)
+	// A continuation must itself be a hint. Preserve a new prompt or prose
+	// that merely mentions a footer phrase.
+	agyFooterContinuation = regexp.MustCompile(`^(?:[·•]\s*)?\(?(?:` +
+		agyShortcuts.String() + "|" + agyRunning.String() + "|" + agyQueued.String() +
+		`)\)?(?:$|\s*[·•]|\s{2,})`)
 )
 
 func agyRule(line string) bool {
@@ -35,6 +44,24 @@ func agyComposer(lines []string, top, bottom int) bool {
 	}
 	footer := lines[bottom+1]
 	return agyShortcuts.MatchString(footer) || agyRunning.MatchString(footer) || agyQueued.MatchString(footer)
+}
+
+// agyFooterEnd returns the first transcript index after a stale footer.
+// Keep blank rows unless a continuation follows them inside the footer.
+func agyFooterEnd(lines []string, first int) int {
+	end := first + 1
+	limit := min(end+agyExtraFooterRows, len(lines))
+	for i := end; i < limit; i++ {
+		text := strings.TrimSpace(lines[i])
+		if text == "" {
+			continue
+		}
+		if !agyFooterContinuation.MatchString(text) {
+			break
+		}
+		end = i + 1
+	}
+	return end
 }
 
 func readAntigravityFrame(content string) antigravityFrame {
@@ -62,7 +89,7 @@ func readAntigravityFrame(content string) antigravityFrame {
 	}
 	var pending bool
 	f.menu, pending = agyMenu(tail)
-	if f.top < 0 || pending || len(tail) > 3 {
+	if f.top < 0 || pending || len(tail) > agyExtraFooterRows {
 		f.top = -1
 		return f
 	}
@@ -103,8 +130,8 @@ func AntigravityTranscript(content string) (rows []string, width int, ok bool) {
 		}
 		if agyComposer(lines, prev, i) {
 			rows = append(rows, lines[start:prev]...)
+			start, prev = agyFooterEnd(lines, i+1), -1
 			rows = append(rows, "")
-			start, prev = i+2, -1
 		} else {
 			prev = i
 		}

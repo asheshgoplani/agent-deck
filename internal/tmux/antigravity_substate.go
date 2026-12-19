@@ -36,6 +36,7 @@ var (
 	agyMenuCursor  = regexp.MustCompile(`^[` + agyCursors + `][ \t\x{00a0}]*\S`)
 	agyMenuNumber  = regexp.MustCompile(`^\d+\.\s+\S`)
 	agyLoginOption = regexp.MustCompile(`(?i)^` + agyOAuth)
+	agyMenuHelp    = regexp.MustCompile(`(?i)(?:\b(?:enter|esc(?:ape)?|space|tab|arrows?|arrow keys)|↑/?↓)\s+to\s+\w+`)
 )
 
 // agyMenu distinguishes an actionable menu from a possible menu still
@@ -64,7 +65,9 @@ func agyMenu(tail []string) (open, pending bool) {
 		if !inMenu && agyLoginOption.MatchString(strings.TrimLeft(text, agyCursors+" \t\u00a0")) {
 			inMenu = true
 		}
-		if !inMenu {
+		// Keyboard instructions can be indented just like unnumbered
+		// options. Keep the pending flag while the menu is still drawing.
+		if !inMenu || agyMenuHelp.MatchString(text) || agyShortcuts.MatchString(text) {
 			continue
 		}
 		if selected {
