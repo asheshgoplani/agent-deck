@@ -4550,8 +4550,8 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// on the existing Instances without reconstructing the registry or
 		// resetting transient probe throttles.
 		if h.storageWatcher != nil {
-			fullReload, obs, obsAcks, obsVer, obsEpoch := h.storageWatcher.peekPending()
-			if !fullReload && obs != nil && h.applyObservedSnapshotInPlace(obs, obsAcks) {
+			fullReload, obs, obsAcks, obsAckAt, obsVer, obsEpoch := h.storageWatcher.peekPendingWithVisits()
+			if !fullReload && obs != nil && h.applyObservedSnapshotInPlace(obs, obsAcks, obsAckAt) {
 				h.storageWatcher.acknowledgeObservation(obs, obsVer, obsEpoch)
 				return h, listenForReloads(h.storageWatcher)
 			}

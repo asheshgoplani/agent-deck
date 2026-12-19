@@ -54,11 +54,18 @@ func applyHookStatusToMenuSession(sess *MenuSession, hs *session.HookStatus, now
 	if sess == nil {
 		return
 	}
+	// A failing Hermes gateway probe is newer than any hook: its error wins
+	// until a good probe clears it. A stored error without one is lifted.
+	if sess.GatewayDown && sess.Status == session.StatusError {
+		return
+	}
 	// The published seen mark covers only turns that ended before the visit,
 	// as on the cold read: if the TUI missed a running edge, a Stop newer
-	// than the visit is still unseen.
-	acked := sess.Acknowledged && hs != nil &&
-		session.HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, sess.AcknowledgedAt)
+	// than the visit is still unseen. A restart is not a turn, only the turn
+	// it replaced counts (session.HookTurnUnseen, #2950). An open menu still
+	// needs an answer, so the seen mark never hides it.
+	acked := sess.Acknowledged && hs != nil && !session.HookTurnUnseen(hs, sess.AcknowledgedAt, sess.VisitExact) &&
+		sess.Substate != string(session.SubstateInteractiveMenu)
 	out := sessionstatus.Derive(sessionstatus.Input{
 		Tool:              sess.Tool,
 		PriorStatus:       sess.Status,

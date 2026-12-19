@@ -11,21 +11,28 @@ import (
 // mark and visit time, and the acknowledged row in state.db so other
 // processes (another TUI, a web server) see it. Every surface that shows a
 // session to its owner (attach, embedded focus, notification switch, a web
-// visit) writes the mark through here, so they cannot drift apart.
-func acknowledgeVisit(inst *session.Instance) {
-	acknowledgeVisitAt(inst, time.Now())
+// visit) writes the mark through here, so they cannot drift apart. It
+// reports whether the visit was accepted.
+func acknowledgeVisit(inst *session.Instance) bool {
+	return acknowledgeVisitAt(inst, time.Now())
 }
 
 // acknowledgeVisitAt is acknowledgeVisit for a visit observed at at. A web
 // visit (#3472) passes the time the route read the status, a little before
-// this write, so a turn that ends in between stays unseen.
-func acknowledgeVisitAt(inst *session.Instance, at time.Time) {
-	inst.AcknowledgeVisitAt(at)
+// this write, so a turn that ends in between stays unseen. The row is
+// stored only when the in-memory visit was accepted: a visit an input beat
+// to its mark write (a new pane, a busy sample) must not reach state.db,
+// where the shared-ack sweep would replay it onto that newer pane.
+func acknowledgeVisitAt(inst *session.Instance, at time.Time) bool {
+	if !inst.AcknowledgeVisitAt(at) {
+		return false
+	}
 	if db := statedb.GetGlobal(); db != nil {
 		if marked, err := db.SetAcknowledgedAt(inst.ID, at); err == nil && !marked {
 			storeShownWaitingAndAck(db, inst, at)
 		}
 	}
+	return true
 }
 
 // storeShownWaitingAndAck handles a visit whose ack matched no row because
@@ -58,7 +65,8 @@ func storeShownWaitingAndAck(db *statedb.StateDB, inst *session.Instance, at tim
 
 // acknowledgeWaitingVisit is acknowledgeVisit under the attach rule: only a
 // waiting (yellow) session turns seen. A running session stays running and an
-// idle or stopped one has nothing to acknowledge. It reports whether it acked.
+// idle or stopped one has nothing to acknowledge. It reports whether it
+// acked: false too when the in-memory visit was rejected.
 func acknowledgeWaitingVisit(inst *session.Instance) bool {
 	return acknowledgeWaitingVisitAt(inst, time.Now())
 }
@@ -69,6 +77,5 @@ func acknowledgeWaitingVisitAt(inst *session.Instance, at time.Time) bool {
 	if inst.GetStatusThreadSafe() != session.StatusWaiting {
 		return false
 	}
-	acknowledgeVisitAt(inst, at)
-	return true
+	return acknowledgeVisitAt(inst, at)
 }

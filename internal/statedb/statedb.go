@@ -2330,9 +2330,10 @@ func (s *StateDB) SetAcknowledgedStamped(id string, ack bool) (WriteStamps, erro
 
 // SetAcknowledgedAt marks id seen as of at: the moment its owner was shown
 // it, which can be a little before this write (a web visit, #3472). A Stop
-// received after at stays unseen (session.HookPredatesVisit), so a turn that
-// ends between the check and this write is not swallowed. It writes the same
-// columns as SetAcknowledged, but only on a row that is not running or
+// received after at's millisecond (the column's unit) stays unseen
+// (session.HookPredatesVisit), so a turn that ends between the check and
+// this write is not swallowed. It writes the same columns as
+// SetAcknowledged, but only on a row that is not running or
 // starting: a session a writer has put back to work since it was shown is
 // not marked (the loader would ignore the mark there anyway). It reports
 // whether it marked the row; false for a missing or active one.
