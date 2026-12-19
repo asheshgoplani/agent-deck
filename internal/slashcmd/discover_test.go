@@ -1,6 +1,7 @@
 package slashcmd
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -88,6 +89,44 @@ func TestDiscoverSkipsEmptyPluginInstallPath(t *testing.T) {
 	for _, e := range Discover(cfg, "") {
 		if e.Source == "plugin:broken" || e.Source == "plugin:blank" {
 			t.Errorf("plugin with empty installPath leaked CWD entry: %+v", e)
+		}
+	}
+}
+
+func TestReview3714AbsolutePathWithTrailingSpace(t *testing.T) {
+	cfg := t.TempDir()
+	plugin := filepath.Join(t.TempDir(), "example plugin ")
+	write(t, filepath.Join(plugin, "commands", "status.md"), "---\ndescription: Example status\n---\n")
+	encoded, err := json.Marshal(plugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(cfg, "plugins", "installed_plugins.json"), `{"plugins":{"example@mkt":[{"installPath":`+string(encoded)+`}]}}`)
+	write(t, filepath.Join(cfg, "settings.json"), `{"cleanupPeriodDays":36500,"enabledPlugins":{"example@mkt":true}}`)
+	for _, e := range Discover(cfg, "") {
+		if e.Name == "/example:status" && e.Description == "Example status" {
+			return
+		}
+	}
+	t.Error("existing absolute plugin directory with trailing space was not discovered")
+}
+
+func TestDiscoverSkipsRelativePluginInstallPaths(t *testing.T) {
+	cwd := filepath.Join(t.TempDir(), "project")
+	for _, root := range []string{cwd, filepath.Join(cwd, "sub"), filepath.Join(cwd, "..", "x")} {
+		write(t, filepath.Join(root, "commands", "local.md"), "---\ndescription: local command\n---\n")
+		write(t, filepath.Join(root, "skills", "local-skill", "SKILL.md"), "---\nname: local-skill\n---\n")
+	}
+	t.Chdir(cwd)
+
+	cfg := t.TempDir()
+	write(t, filepath.Join(cfg, "settings.json"), `{"cleanupPeriodDays":36500,"enabledPlugins":{"example@mkt":true}}`)
+	for _, path := range []string{".", "./", "sub", "../x"} {
+		write(t, filepath.Join(cfg, "plugins", "installed_plugins.json"), `{"plugins":{"example@mkt":[{"installPath":"`+path+`"}]}}`)
+		for _, e := range Discover(cfg, "") {
+			if e.Source == "plugin:example" {
+				t.Errorf("relative installPath %q leaked local entry: %+v", path, e)
+			}
 		}
 	}
 }

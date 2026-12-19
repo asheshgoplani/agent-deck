@@ -135,8 +135,8 @@ func pluginEntries(configDir string) []Entry {
 			continue
 		}
 		plugin, _, _ := strings.Cut(key, "@")
-		root := strings.TrimSpace(installed.Plugins[key][0].InstallPath)
-		if root == "" {
+		root := installed.Plugins[key][0].InstallPath
+		if !filepath.IsAbs(root) {
 			continue
 		}
 		source := "plugin:" + plugin
