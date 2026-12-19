@@ -155,7 +155,11 @@ func (i *Instance) buildOMPForkCommandForTarget(target *Instance, baseCommand st
 
 // CanForkOMP returns true if this omp session can be forked by Agent Deck.
 func (i *Instance) CanForkOMP() bool {
-	if i.Tool != "omp" || i.ID == "" {
+	return i.canForkOMP(i.GetToolThreadSafe())
+}
+
+func (i *Instance) canForkOMP(tool string) bool {
+	if tool != "omp" || i.ID == "" {
 		return false
 	}
 	// For local non-sandboxed omp sessions, require an actual source JSONL so

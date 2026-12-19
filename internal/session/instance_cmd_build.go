@@ -54,7 +54,63 @@ func (i *Instance) buildClaudeLaunchCommand(baseCommand, message string, fresh b
 // takes its custom-command branch for baseCommand, which prepends
 // buildEnvSourceCommand itself. Mirrors that function's branch choice.
 func claudeCommandHasOwnEnvPrelude(i *Instance, baseCommand string) bool {
-	return IsClaudeCompatible(i.Tool) && baseCommand != "" && baseCommand != "claude"
+	return IsClaudeCompatible(i.Tool) && baseCommand != "" && baseCommand != "claude" &&
+		i.claudeLaunchWrapper(baseCommand) == ""
+}
+
+// claudeWrapperBinary reports whether command is a one-word Claude wrapper:
+// one absolute executable path (or one under ~/, $HOME/ or ${HOME}/), with no
+// spaces, no arguments, no other shell syntax and no trailing "/", whose file
+// name contains "claude". Such a wrapper is managed like claude (session id,
+// model, identity, launch options). A relative path, a bare name or any
+// other command runs as written, exactly as before (docs/guide/tools.md).
+func claudeWrapperBinary(tool, command string) bool {
+	if command == "claude" || !IsClaudeCompatible(tool) {
+		return false
+	}
+	rest := command
+	for _, home := range []string{"~/", "$HOME/", "${HOME}/"} {
+		if strings.HasPrefix(rest, home) {
+			rest = "/" + rest[len(home):]
+			break
+		}
+	}
+	if !strings.HasPrefix(rest, "/") || strings.HasSuffix(rest, "/") {
+		return false
+	}
+	for _, r := range rest {
+		plain := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._/+-@%:,", r)
+		if !plain {
+			return false
+		}
+	}
+	return strings.Contains(strings.ToLower(filepath.Base(rest)), "claude")
+}
+
+// claudeLaunchWrapper returns the shell word that runs command when it is a
+// one-word Claude wrapper (claudeWrapperBinary) and the session has no
+// {command} wrapper of its own; otherwise "". A home-relative path is
+// expanded locally; in an SSH or sandbox pane only the target knows its home.
+// The session's Command is never rewritten.
+func (i *Instance) claudeLaunchWrapper(command string) string {
+	if i.Wrapper != "" || !claudeWrapperBinary(i.Tool, command) {
+		return ""
+	}
+	if toolDef := GetToolDef(i.Tool); toolDef != nil && toolDef.Wrapper != "" {
+		return ""
+	}
+	head, rest, _ := strings.Cut(command, "/")
+	if head == "" {
+		return shellescape.Quote(command)
+	}
+	if i.identityRunsElsewhere() {
+		return `"$HOME"/` + shellescape.Quote(rest)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return shellescape.Quote(strings.TrimRight(home, "/") + "/" + rest)
 }
 
 // buildClaudeCommandWithMessage builds the command with optional initial message
@@ -84,7 +140,12 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 
 	// Get the configured Claude command (e.g., "claude", "cdw", "cdp"),
 	// resolved per instance: conductor > group (ancestor-walk) > global.
+	// A one-word Claude wrapper given per session takes its place.
 	claudeCmd := GetClaudeCommandForInstance(i)
+	wrapper := i.claudeLaunchWrapper(baseCommand)
+	if wrapper != "" {
+		claudeCmd = wrapper
+	}
 
 	// #1791/#1822 F5: every branch below (continue/-c, resume/--resume,
 	// resume-picker/-r, and fresh --session-id) shares a single `export ...;`
@@ -105,7 +166,7 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 	// "claude" binary — #1822 F3: when claudeCmd is a custom alias like
 	// "cdw"/"cdp", the deck must not also export CLAUDE_CONFIG_DIR here, or
 	// it overrides the alias's own resolution of which account to use).
-	bashExportPrefix := i.buildBashExportPrefix(claudeCmd != "claude")
+	bashExportPrefix := i.buildBashExportPrefix(wrapper == "" && claudeCmd != "claude")
 
 	// Get options - either from instance or create defaults from config
 	opts := i.GetClaudeOptions()
@@ -128,8 +189,8 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 		execEnvPrefix = "env " + flags + " "
 	}
 
-	// If baseCommand is just "claude", build the appropriate command
-	if baseCommand == "claude" {
+	// If baseCommand is just "claude" (or a one-word wrapper), build the appropriate command
+	if baseCommand == "claude" || wrapper != "" {
 		// Build extra flags string from options (includes --add-dir if ParentProjectPath set).
 		// A fresh restart has no conversation id yet, so the ordinary selector
 		// filter would keep a persisted --resume/--fork-session pair. Drop those
@@ -1379,7 +1440,12 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 // In each of those cases the caller keeps the existing behaviour unchanged.
 
 func (i *Instance) antigravityCommand() string {
-	command := strings.TrimSpace(i.Command)
+	return antigravityCommandFor(i.Command)
+}
+
+// antigravityCommandFor is antigravityCommand for a stored command value.
+func antigravityCommandFor(stored string) string {
+	command := strings.TrimSpace(stored)
 	if command == "" {
 		return GetToolCommand("antigravity")
 	}
@@ -1387,7 +1453,7 @@ func (i *Instance) antigravityCommand() string {
 	if strings.EqualFold(first, "antigravity") {
 		return GetToolCommand("antigravity") + command[len(first):]
 	}
-	return i.Command
+	return stored
 }
 
 func (i *Instance) buildAntigravityCommandWithPrompt(prompt string) (string, bool) {
@@ -1525,12 +1591,26 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 		return command + inline
 	}
 	i.spawnPromptPath.Store(&file)
-	// Read before any part of the launch, so a service replay after consumption
-	// fails closed. A sentinel protects trailing newlines from command
-	// substitution. Expand the result as one argument without re-parsing it.
+	// Read and consume before launch so replay fails closed. systemd-run
+	// expands ${...} before the pane shell starts, even inside quotes. An
+	// unbraced variable within the quoted operand reaches the shell intact.
 	q := shellescape.Quote(file)
-	return `_ad_prompt=$(command -p cat < ` + q + ` && command -p rm -f -- ` + q +
-		` && printf .) || exit 1; ` + command + `"${_ad_prompt%.}"`
+	read := `_ad_prompt=$(command -p cat < ` + q + ` && command -p rm -f -- ` + q + `)`
+	// Command substitution strips trailing newlines. --message-file trims
+	// them already, but other callers can supply them. Double a newline
+	// block so even a long suffix takes only logarithmic command space.
+	if n := len(prompt) - len(strings.TrimRight(prompt, "\n")); n > 0 {
+		read += " && _ad_nl='\n'"
+		for ; n > 0; n >>= 1 {
+			if n&1 != 0 {
+				read += ` && _ad_prompt="$_ad_prompt$_ad_nl"`
+			}
+			if n > 1 {
+				read += ` && _ad_nl="$_ad_nl$_ad_nl"`
+			}
+		}
+	}
+	return read + ` || exit 1; ` + command + `"$_ad_prompt"`
 }
 
 // Each launch owns a new file, so a retry cannot read an earlier launch's
@@ -1783,6 +1863,9 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	customCommand := i.resumeRunsCustomCommand()
 	if customCommand {
 		claudeCmd = i.Command
+		if wrapper := i.claudeLaunchWrapper(i.Command); wrapper != "" {
+			claudeCmd = wrapper
+		}
 	}
 
 	// #1791/#1822 F5: use the shared `export ...;` prefix, not a bare

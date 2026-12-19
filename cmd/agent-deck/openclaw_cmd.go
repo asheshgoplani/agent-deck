@@ -92,7 +92,7 @@ func handleOpenClawSync(profile string, args []string) {
 	}
 
 	// Load existing sessions
-	storage, instances, groupsData, err := loadSessionData(profile)
+	storage, instances, groupsData, err := loadSessionDataFor(profile, session.MayCreateProfile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to load sessions: %v\n", err)
 		exitCLI(1)

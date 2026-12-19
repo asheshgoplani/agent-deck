@@ -316,6 +316,21 @@ func (i *Instance) persistHookLag() {
 // instance's current status and hook-lag evidence. Takes i.mu briefly.
 func (i *Instance) reconcileSubstate(sub Substate) Substate {
 	i.mu.Lock()
+	return i.reconcileSubstateUnlock(sub)
+}
+
+// tryReconcileSubstate is reconcileSubstate for TUI draws: ok is false, and
+// nothing is read, when mu is busy (#1753, #3639).
+func (i *Instance) tryReconcileSubstate(sub Substate) (Substate, bool) {
+	if !i.mu.TryLock() {
+		return SubstateNone, false
+	}
+	return i.reconcileSubstateUnlock(sub), true
+}
+
+// reconcileSubstateUnlock is reconcileSubstate's body: the caller holds mu as
+// a writer, and it is released here once the evidence is read.
+func (i *Instance) reconcileSubstateUnlock(sub Substate) Substate {
 	status, lagged := i.Status, i.hookLag.observed(i.hookLastUpdate)
 	bgActive := i.bgWorkActive
 	watching := i.bgWork.Watching()

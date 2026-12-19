@@ -199,7 +199,7 @@ _agent_deck_completion() {
             ;;
         remote)
             if ((cword == start + 1)); then
-                COMPREPLY=($(compgen -W 'add remove destroy list sessions drain attach rename update clear-chat-cache' -- "$cur"))
+                COMPREPLY=($(compgen -W 'add remove pause resume destroy list sessions drain attach rename update clear-chat-cache' -- "$cur"))
                 return 0
             fi
             sub=${words[start+1]}
@@ -362,9 +362,11 @@ _agent_deck_completion() {
         remote:clear-chat-cache:0) kind=remotes ;;
         remote:clear-chat-cache:1) kind=remote-sessions ;;
         remote:destroy:0) kind=remotes ;;
+        remote:pause:0) kind=remotes ;;
         remote:remove:0) kind=remotes ;;
         remote:rename:0) kind=remotes ;;
         remote:rename:1) kind=remote-sessions ;;
+        remote:resume:0) kind=remotes ;;
         remote:sessions:0) kind=remotes ;;
         remote:update:0) kind=remotes ;;
         remove::0) kind=sessions ;;

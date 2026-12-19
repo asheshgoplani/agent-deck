@@ -23,10 +23,15 @@ func buildSessionInfoForCopy(inst *session.Instance) string {
 	}
 
 	var b strings.Builder
+	// Runs in a tea.Cmd, off the update loop: the path, tool and session ids
+	// as one copy under the session's lock, which a web or CLI edit takes to
+	// write them (#3639).
+	f := inst.DisplayFieldsThreadSafe()
+	projectPath := f.ProjectPath
 
 	if inst.IsMultiRepo() {
 		b.WriteString("Paths:\n")
-		for i, p := range inst.AllProjectPaths() {
+		for i, p := range append([]string{projectPath}, inst.AdditionalPaths...) {
 			fmt.Fprintf(&b, "  %d. %s\n", i+1, p)
 		}
 	} else if inst.IsWorktree() {
@@ -35,7 +40,7 @@ func buildSessionInfoForCopy(inst *session.Instance) string {
 		}
 		path := inst.WorktreePath
 		if path == "" {
-			path = inst.ProjectPath
+			path = projectPath
 		}
 		if path != "" {
 			fmt.Fprintf(&b, "Path: %s\n", path)
@@ -43,14 +48,14 @@ func buildSessionInfoForCopy(inst *session.Instance) string {
 		if inst.WorktreeBranch != "" {
 			fmt.Fprintf(&b, "Branch: %s\n", inst.WorktreeBranch)
 		}
-	} else if inst.ProjectPath != "" {
-		fmt.Fprintf(&b, "Path: %s\n", inst.ProjectPath)
+	} else if projectPath != "" {
+		fmt.Fprintf(&b, "Path: %s\n", projectPath)
 	}
 
 	// Session ID line (matches the "Session:" value shown in the preview pane),
 	// emitted only when the tool has a detected session so empty sessions don't
 	// produce a dangling label.
-	if id := inst.DisplaySessionID(); id != "" {
+	if id := inst.DisplaySessionIDWith(f); id != "" {
 		fmt.Fprintf(&b, "Session: %s\n", id)
 	}
 
@@ -73,7 +78,7 @@ func (h *Home) copySessionInfo(inst *session.Instance) tea.Cmd {
 			return copyResultMsg{err: fmt.Errorf("clipboard: %w", err)}
 		}
 		return copyResultMsg{
-			sessionTitle: inst.Title,
+			sessionTitle: inst.GetTitleThreadSafe(),
 			lineCount:    result.LineCount,
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 type editFieldKind int
@@ -70,8 +71,8 @@ func (d *EditSessionDialog) Show(inst *session.Instance) {
 	d.visible = true
 	d.remoteName, d.remoteAccounts, d.remoteAccountsLoaded = "", nil, false
 	d.sessionID = inst.ID
-	d.sessionTitle = inst.Title
-	d.groupName = displayGroupName(inst.GroupPath)
+	d.sessionTitle = termtext.CleanField(inst.Title)
+	d.groupName = termtext.CleanField(displayGroupName(inst.GroupPath))
 	d.sourceTool = inst.Tool
 	d.sourceAccount = inst.Account
 	d.validationErr = ""
@@ -263,7 +264,7 @@ func (d *EditSessionDialog) ShowRemote(info session.RemoteSessionInfo, remoteNam
 	d.visible = true
 	d.remoteName, d.remoteAccounts, d.remoteAccountsLoaded = remoteName, nil, false
 	d.sessionID = info.ID
-	d.sessionTitle = info.Title
+	d.sessionTitle = termtext.CleanField(info.Title)
 	d.groupName = displayGroupName(info.Group)
 	d.sourceTool = info.Tool
 	d.sourceAccount = info.Account
@@ -653,8 +654,8 @@ func (d *EditSessionDialog) switchSummary() string {
 	if !d.hasField(session.FieldAccount) && session.CanonicalSwitchHarnessForUI(targetHarness) == session.CanonicalSwitchHarnessForUI(d.sourceTool) {
 		targetAccount = d.sourceAccount
 	}
-	source := fmt.Sprintf("%s/%s", d.sourceTool, displayEditAccount(d.sourceAccount))
-	target := fmt.Sprintf("%s/%s", targetHarness, displayEditAccount(targetAccount))
+	source := termtext.CleanField(fmt.Sprintf("%s/%s", d.sourceTool, displayEditAccount(d.sourceAccount)))
+	target := termtext.CleanField(fmt.Sprintf("%s/%s", targetHarness, displayEditAccount(targetAccount)))
 	if session.CanonicalSwitchHarnessForUI(targetHarness) == session.CanonicalSwitchHarnessForUI(d.sourceTool) {
 		return "Current: " + source + " → " + target + "\nsame-harness resume"
 	}
@@ -729,7 +730,7 @@ func (d *EditSessionDialog) View() string {
 		content.WriteString(titleStyle.Render("Edit Session"))
 	}
 	content.WriteString("\n")
-	content.WriteString(groupInfoStyle.Render("  in group: " + d.groupName))
+	content.WriteString(groupInfoStyle.Render("  in group: " + termtext.CleanField(d.groupName)))
 	content.WriteString("\n")
 	content.WriteString(dimStyle.Render("  session: " + clipEditDialogText(d.sessionTitle, lineWidth-11)))
 	content.WriteString("\n")

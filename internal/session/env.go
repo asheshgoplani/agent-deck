@@ -698,8 +698,8 @@ func (i *Instance) conductorEnvExports(ignoreMissing bool, res *secretResolver) 
 	meta, err := LoadConductorMeta(name)
 	if err != nil {
 		sessionLog.Warn("conductor_env_load_failed",
-			slog.String("conductor", name),
-			slog.String("error", err.Error()))
+			slog.String("conductor", logging.SanitizeValue(name)),
+			slog.String("error", logging.SanitizeValue(err.Error())))
 		return envExports{}
 	}
 

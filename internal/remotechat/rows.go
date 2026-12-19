@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 )
@@ -370,9 +371,10 @@ func (c *rowSet) update(raw json.RawMessage) error {
 	}
 	c.rows[i] = merged
 	if move {
-		rest := append(c.rows[:i:i], c.rows[i+1:]...)
+		// Moving a row never grows the set. Reuse its original slot.
+		rest := slices.Delete(c.rows, i, i+1)
 		at := insertAt(rest, rowTime(merged))
-		c.rows = append(append(append(make([]row, 0, len(rest)+1), rest[:at]...), merged), rest[at:]...)
+		c.rows = slices.Insert(rest, at, merged)
 		c.reindex()
 	}
 	return nil
@@ -433,7 +435,9 @@ func (c *rowSet) remove(id string) {
 // mergeRow applies update u to r: fields present in u replace r's, meta
 // keys are merged. move reports a queued message absorbed with a new ts.
 func mergeRow(r, u row) (row, bool) {
-	out := make(row, len(r)+len(u))
+	// Updates often replace existing fields. Reserve only a small initial
+	// map and let it grow for additional fields.
+	out := make(row, min(len(r), 32))
 	for k, v := range r {
 		out[k] = v
 	}
@@ -514,7 +518,11 @@ func Merge(rows []json.RawMessage, intents []Intent, updated time.Time) []Messag
 			byRow[id] = &intents[i]
 		}
 	}
-	out := make([]Message, 0, len(rows)+len(intents))
+	// Rows can be skipped and landed intents share a slot with their row.
+	// Size for the larger input, up to one default cache. Let append
+	// grow the result when there are more distinct messages.
+	hint := min(max(len(rows), len(intents)), DefaultMaxRows)
+	out := make([]Message, 0, hint)
 	shown := map[string]bool{}
 	for _, raw := range rows {
 		var r row

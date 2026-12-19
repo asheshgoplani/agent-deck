@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/docker"
 )
 
 // errRestartFreshStop aborts RestartFresh at the seam, before it kills or
@@ -238,6 +240,53 @@ func TestHermesSandboxCwdMapping(t *testing.T) {
 	}
 	if !plain.hermesHookCwdIsForeign(t.TempDir()) {
 		t.Error("a host cwd outside the entry is not foreign")
+	}
+}
+
+func TestHermesSandboxCwdMappingCollisionMatchesDocker(t *testing.T) {
+	root := t.TempDir()
+	cases := []struct {
+		name  string
+		paths []string
+	}{
+		{
+			name: "generated suffix collides with later basename",
+			paths: []string{
+				filepath.Join(root, "a", "src"),
+				filepath.Join(root, "b", "src"),
+				filepath.Join(root, "c", "src-1"),
+			},
+		},
+		{
+			name: "earlier basename collides with generated suffix",
+			paths: []string{
+				filepath.Join(root, "a", "src-1"),
+				filepath.Join(root, "b", "src"),
+				filepath.Join(root, "c", "src"),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inst := NewInstanceWithTool("hermes-collision", tc.paths[0], "hermes")
+			inst.MultiRepoEnabled = true
+			inst.AdditionalPaths = tc.paths[1:]
+			inst.Sandbox = &SandboxConfig{Enabled: true}
+
+			mounts := docker.MultiRepoMounts(inst.AllProjectPaths())
+			if len(mounts) != len(tc.paths) {
+				t.Fatalf("got %d mounts, want %d", len(mounts), len(tc.paths))
+			}
+			for _, m := range mounts {
+				cwd := filepath.Join(m.ContainerPath, "sub")
+				want := filepath.Join(m.HostPath, "sub")
+				got, ok := inst.sandboxCwdToHost(cwd)
+				if !ok || got != want {
+					t.Errorf("sandboxCwdToHost(%q) = (%q, %v), want (%q, true)", cwd, got, ok, want)
+				}
+			}
+		})
 	}
 }
 

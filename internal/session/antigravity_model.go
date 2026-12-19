@@ -49,7 +49,12 @@ func (i *Instance) AntigravityLaunchModel() string {
 	if i == nil || i.Tool != "antigravity" {
 		return ""
 	}
-	tokens, ok := shellwords.Split(strings.TrimSpace(i.antigravityCommand()))
+	return antigravityLaunchModelFrom(i.antigravityCommand())
+}
+
+// antigravityLaunchModelFrom is the --model value of command, "" when none.
+func antigravityLaunchModelFrom(command string) string {
+	tokens, ok := shellwords.Split(strings.TrimSpace(command))
 	if !ok {
 		return ""
 	}

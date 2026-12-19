@@ -11,6 +11,7 @@ Agent Deck is a TUI (Terminal User Interface) that manages multiple AI coding ag
 - **MCP Manager**: Toggle MCP servers per session without editing config files
 - **MCP Socket Pool**: Share MCP processes across sessions, reducing memory by 85-90%
 - **Global search**: Full-text search across past agent conversations (the Recall index)
+- **Show a session where you read**: `agent-deck switch X --viewer` brings session X up in the one terminal where you are reading the calling session (`--viewer-of S` for another; your own terminals only, nothing moves when none)
 - **Git worktrees**: Isolate agent work on separate branches automatically
 - **Multi-tool support**: Claude Code, Gemini CLI, Antigravity CLI (`agy`), Codex, OpenCode, OpenCode 2 (`opencode2`), Copilot, Crush, Muse Code, Cursor (terminal), Hermes Agent, pi, Oh My Pi, DeepSeek Harness, Kimi Code, Devin CLI, and custom tools via `[tools.*]` in config.toml (see the Multi-Tool Support table in docs/guide/tools.md for what each one gets)
 

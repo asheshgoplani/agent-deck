@@ -382,15 +382,9 @@ func (i *Instance) sandboxCwdToHost(cwd string) (string, bool) {
 		return i.EffectiveWorkingDir(), i.EffectiveWorkingDir() != ""
 	}
 	first, rest, _ := strings.Cut(rel, "/")
-	seen := map[string]int{}
-	for _, p := range i.AllProjectPaths() {
-		name := filepath.Base(p)
-		if n := seen[name]; n > 0 {
-			name = fmt.Sprintf("%s-%d", name, n)
-		}
-		seen[filepath.Base(p)]++
-		if name == first {
-			return filepath.Join(p, rest), true
+	for _, m := range docker.MultiRepoMounts(i.AllProjectPaths()) {
+		if m.DirName == first {
+			return filepath.Join(m.HostPath, rest), true
 		}
 	}
 	return "", false

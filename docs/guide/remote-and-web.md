@@ -18,7 +18,7 @@ agent-deck remote add prod user@prod-server --agent-deck-path /usr/local/bin/age
 # List configured remotes
 agent-deck remote list
 
-# Browse sessions across all remotes (or one specific remote)
+# Browse sessions across active remotes (or one specific remote)
 agent-deck remote sessions
 agent-deck remote sessions dev
 
@@ -29,14 +29,18 @@ agent-deck remote attach dev my-session
 agent-deck remote drain dev
 
 # Keep remote binaries up to date
-agent-deck remote update --all    # every remote older than this controller
+agent-deck remote update --all    # every active remote older than this controller
 agent-deck remote update dev      # specific remote
 agent-deck remote list            # includes each remote's version, ↑ when behind
 ```
 
+Before shutting down a dev box, run `agent-deck remote pause dev`. This keeps its settings and skips new status polls, update nudges, automatic deployments and scheduled talkback. `agent-deck remote list` shows `paused` and `--json` includes `"paused": true`. Neither `--retry` nor `--check` clears the pause. Run `agent-deck remote resume dev` when the box is back. Both commands work offline.
+
+A pause applies to this controller. One-off requests already in progress can finish. The web server checks the pause setting once a second during an active status stream. It disconnects that mirror on pause and resyncs it on resume. You can still contact the host explicitly with a command such as `agent-deck remote sessions dev`. The fleet-wide forms of `remote sessions` and `remote update` skip it.
+
 By default the controller pushes its version to older remotes on its own: after `agent-deck update`, and in the background on startup (`[updates] auto_update_remotes = false` in `config.toml` opts out). The TUI shows `v1.15.0 ↑` on a remote header that is behind; `u` on that header updates it after a confirmation. A remote whose binary lives in a directory its user cannot write (a root-owned `/usr/local/bin`) is updated through passwordless `sudo -n` when the remote grants it; otherwise the update reports `install path <path> is not writable by <user>` and the fix: move the binary to `~/.local/bin` behind a symlink at the old path, or run the update with sudo. That symlink layout is supported by the deploy itself: the install path is resolved through symlinks on the remote first, the file behind the link is what gets replaced (owner and mode kept, sudo only if *that* directory is unwritable), a symlink is never overwritten by a regular file, and afterwards `command -v agent-deck` must resolve to the deployed file. If the remote's `$PATH` binary and `agent_deck_path` are different files, both are updated and the report says so.
 
-Unattended installs (the daily timer, and any long-running agent-deck's `check_interval` poll — default 90s) work the other way around: the controller *nudges* each remote to check for the release right now instead of pushing bytes to it, so remotes pull and verify themselves, same as `agent-deck update` on that host would (`[updates] sweep_remotes = true` restores the old push behavior). A remote too old to understand the nudge gets a blocking fallback update instead, so it still ends up current either way.
+Unattended installs (the daily timer, and any long-running agent-deck's `check_interval` poll — default 90s) work the other way around: the controller *nudges* each active remote to check for the release right now instead of pushing bytes to it, so remotes pull and verify themselves, same as `agent-deck update` on that host would (`[updates] sweep_remotes = true` restores the old push behavior). A remote too old to understand the nudge gets a blocking fallback update instead, so it still ends up current either way.
 
 A conductor that launches workers on another host does not get their completions for free: transition notifications are parent-linked, and a `parent_session_id` cannot point across machines. Run `agent-deck remote drain <name> --into <conductor-session-id>` to pull the remote's records over SSH into that conductor's local inbox. The remote records are not consumed, and repeated drains are deduplicated locally. A new inbox record wakes the heartbeat; the heartbeat does not pull remote records automatically.
 
@@ -260,6 +264,18 @@ server's VAPID key, and keeps the subscription across reloads; notifications
 only fire while the tab is unfocused. The switch is hidden when the server runs
 without `--push` or the browser has no Push API. Push needs a secure context:
 `http://127.0.0.1` or `localhost`, or HTTPS (for example Tailscale Serve).
+
+The server sends each notification to the endpoint the browser subscribed
+with, so it refuses endpoints it should never reach: anything but `https`,
+credentials in the URL, `localhost` names, and loopback, private, link-local,
+CGNAT and IANA special-purpose addresses, including addresses that wrap an
+IPv4 address (NAT64 `64:ff9b::/96`, 6to4, Teredo, ISATAP). It checks when the
+browser subscribes, when it loads saved subscriptions, and again at every
+connect, so a name that resolves to a private address is refused too. Any port
+is allowed, because self-hosted push servers (ntfy, UnifiedPush) often run on
+one other than 443. If the host sits behind a NAT64 gateway with its own
+prefix, add that prefix to `[web] push_deny_prefixes` in `config.toml`: no
+built-in list can know it.
 
 On a touch-only device (a phone, or a tablet without a mouse) the session
 terminal is a cropped view of the shared tmux window: it does not resize the

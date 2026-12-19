@@ -841,6 +841,21 @@ func (i *Instance) shellHoldsTurn() (tmux.BackgroundWork, bool) {
 func (i *Instance) BackgroundWork() tmux.BackgroundWork {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
+	return i.backgroundWorkLocked()
+}
+
+// TryBackgroundWork is BackgroundWork for TUI draw paths: ok is false when mu
+// is busy (#1753, #3639).
+func (i *Instance) TryBackgroundWork() (tmux.BackgroundWork, bool) {
+	if !i.mu.TryRLock() {
+		return tmux.BackgroundWork{}, false
+	}
+	defer i.mu.RUnlock()
+	return i.backgroundWorkLocked(), true
+}
+
+// backgroundWorkLocked is BackgroundWork; the caller holds mu.
+func (i *Instance) backgroundWorkLocked() tmux.BackgroundWork {
 	if (i.bgWorkActive && i.Status == StatusRunning) || (i.bgWork.Watching() && (i.Status == StatusWaiting || i.Status == StatusIdle)) {
 		return i.bgWork
 	}

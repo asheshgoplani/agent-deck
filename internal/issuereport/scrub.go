@@ -258,10 +258,9 @@ type configuredNames struct {
 	// name (no HostName, or HostName equal to the alias). They are
 	// replaced as bare words when distinctive.
 	hosts []string
-	// aliases are ssh Host aliases that point at another HostName. One
-	// with a digit, '-' or '.' is replaced like a host; a letters-only one
-	// ("Host backup office") is often an ordinary word and is replaced
-	// only where a host goes.
+	// aliases are ssh Host aliases that point at another HostName. Distinctive
+	// aliases (not in commonIdentityWords) are replaced as bare words; short or
+	// common ones are replaced only where a host goes.
 	aliases []string
 	// users are agent-deck remote logins and ssh-config User values.
 	users []string
@@ -325,15 +324,13 @@ func sshConfigNames(path string) (c configuredNames) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		key, val, ok := strings.Cut(line, " ")
-		if k2, v2, ok2 := strings.Cut(line, "="); ok2 && (!ok || len(k2) < len(key)) {
-			key, val, ok = k2, v2, true
+		var key, val string
+		if sep := strings.IndexAny(line, " \t="); sep < 0 {
+			key = strings.ToLower(line)
+		} else {
+			key = strings.ToLower(strings.TrimSpace(line[:sep]))
+			val = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line[sep+1:]), "="))
 		}
-		if !ok {
-			continue
-		}
-		key = strings.ToLower(strings.TrimSpace(key))
-		val = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(val), "="))
 		switch key {
 		case "host":
 			cur = &block{}
@@ -346,7 +343,7 @@ func sshConfigNames(path string) (c configuredNames) {
 		case "match":
 			cur = nil
 		case "hostname":
-			if !strings.ContainsAny(val, "*?%") {
+			if val != "" && !strings.ContainsAny(val, "*?%") {
 				hn := strings.Trim(val, `"`)
 				c.hosts = append(c.hosts, hn)
 				if cur != nil && cur.hostName == "" {
@@ -431,7 +428,7 @@ func loadIdentityLocked() {
 	}
 	for _, h := range aliases {
 		identitySlotHosts[strings.ToLower(h)] = true
-		if distinctiveName(h) && strings.ContainsAny(h, "-.0123456789") {
+		if distinctiveName(h) {
 			bare = append(bare, h)
 		}
 	}
@@ -601,6 +598,7 @@ func scrubOnce(s, home string) string {
 		return PlaceholderHost
 	})
 
+	s = scrubHostSlots(s)
 	hosts, users := identity()
 	for _, h := range slotHosts() {
 		s = replaceTmuxName(s, h, PlaceholderHost)

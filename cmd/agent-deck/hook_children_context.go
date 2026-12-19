@@ -144,7 +144,8 @@ func renderChildrenContextSummary(instanceID string) string {
 	// name, which its internal ResolveProfileForStorage guard cannot then
 	// distinguish from an explicit -p selection — reopening the same
 	// second-hop bypass fixed at the other call sites (F1/F2/F3).
-	storage, instances, _, err := loadSessionData("")
+	// A hook never creates the profile it runs under (#3579).
+	storage, instances, _, err := loadSessionDataFor("", session.ExistingProfileOnly)
 	if err != nil {
 		return ""
 	}

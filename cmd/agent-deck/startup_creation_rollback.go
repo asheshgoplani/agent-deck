@@ -2,8 +2,8 @@ package main
 
 import "fmt"
 
-// startupCreationRollback compensates the single-call startup-query creation
-// route. Call failures explicitly: os.Exit in CLI handlers skips deferred work.
+// startupCreationRollback undoes failed startup queries and Codex kickoffs.
+// Call failures explicitly: os.Exit in CLI handlers skips deferred work.
 // Keeping operations injectable exercises the same failure boundary as the CLI.
 type startupCreationRollback struct {
 	id             string

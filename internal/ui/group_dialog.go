@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
@@ -88,7 +89,7 @@ func (g *GroupDialog) preferredWidth() int {
 		}
 	case GroupDialogCreate:
 		if g.parentName != "" {
-			widest = max(widest, cellWidth("Parent: "+g.parentName))
+			widest = max(widest, cellWidth("Parent: "+termtext.CleanField(g.parentName)))
 		}
 		if g.remoteName != "" {
 			widest = max(widest, cellWidth("Remote: "+g.remoteName))
@@ -666,7 +667,7 @@ func (g *GroupDialog) View() string {
 			title = "Create Subgroup"
 			parentInfo := lipgloss.NewStyle().
 				Foreground(ColorCyan).
-				Render("Parent: " + g.parentName)
+				Render("Parent: " + termtext.CleanField(g.parentName))
 			content = parentInfo + "\n\n" + fields
 		} else {
 			title = "Create New Group"
@@ -710,7 +711,7 @@ func (g *GroupDialog) View() string {
 		pathWidth := max(titleWidth-groupDialogItemPadding, 1)
 		var items []string
 		for i, groupPath := range g.groupPaths {
-			groupPath = truncateDisplayLeft(groupPath, pathWidth, "…")
+			groupPath = truncateDisplayLeft(termtext.CleanField(groupPath), pathWidth, "…")
 			if i == g.selected {
 				items = append(items, lipgloss.NewStyle().
 					Foreground(ColorBg).

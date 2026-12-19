@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // EditPathsDialog allows editing the repo paths of an existing multi-repo session.
@@ -47,13 +48,14 @@ func NewEditPathsDialog() *EditPathsDialog {
 func (d *EditPathsDialog) Show(inst *session.Instance, pathSuggestions []string) {
 	d.visible = true
 	d.sessionID = inst.ID
-	d.sessionTitle = inst.Title
+	d.sessionTitle = inst.GetTitleThreadSafe() // a web rename writes it under the lock (#3639)
 	d.validationErr = ""
 
 	// Resolve symlinks back to original paths for display.
 	// MultiRepoTempDir contains symlinks; resolve them for the user.
 	var realPaths []string
-	for _, p := range inst.AllProjectPaths() {
+	// The first path under the session's lock: a web edit writes it (#3639).
+	for _, p := range append([]string{inst.GetProjectPathThreadSafe()}, inst.AdditionalPaths...) {
 		if target, err := filepath.EvalSymlinks(p); err == nil {
 			realPaths = append(realPaths, target)
 		} else {
@@ -367,7 +369,7 @@ func (d *EditPathsDialog) View() string {
 
 	content.WriteString(titleStyle.Render("Edit Multi-Repo Paths"))
 	content.WriteString("\n")
-	sessionLabel := fmt.Sprintf("  session: %s", d.sessionTitle)
+	sessionLabel := fmt.Sprintf("  session: %s", termtext.CleanField(d.sessionTitle))
 	sessionLabel = truncateDisplay(sessionLabel, innerWidth, "…")
 	content.WriteString(dimStyle.Render(sessionLabel))
 	content.WriteString("\n\n")
@@ -396,7 +398,7 @@ func (d *EditPathsDialog) View() string {
 			content.WriteString(d.pathInput.View())
 			content.WriteString("\n")
 		} else {
-			display := p
+			display := termtext.CleanField(p)
 			if display == "" {
 				display = "(empty)"
 			}
