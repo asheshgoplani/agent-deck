@@ -2137,6 +2137,8 @@ Options:
     	Claude: --chrome for this session (persisted; requires -c claude)
   -cmd string
     	Tool/command to run (e.g., 'claude' or 'codex --dangerously-bypass-approvals-and-sandbox')
+  -color string
+    	Session tint saved before first start ('#RRGGBB' or ANSI 0..255)
   -continue
     	Claude session mode 'continue' (claude -c: resume the most recent conversation in the directory); requires -c claude
   -create-dir
