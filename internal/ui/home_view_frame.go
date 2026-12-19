@@ -2005,7 +2005,9 @@ func (h *Home) renderHelpBarMinimal() string {
 		contextKeys = renderKeys(newKey, quickKey, importKey, groupKey)
 	} else if h.cursor >= 0 && h.cursor < len(h.flatItems) {
 		item := h.flatItems[h.cursor]
-		if item.Type == session.ItemTypeGroup {
+		if item.Type == session.ItemTypeRemoteGroup && item.Level == 0 {
+			contextKeys = renderKeys("⏎", restartKey, newKey, quickKey, groupKey)
+		} else if item.Type == session.ItemTypeGroup || item.Type == session.ItemTypeRemoteGroup {
 			contextKeys = renderKeys("⏎", newKey, quickKey, groupKey)
 		} else {
 			contextKeys = renderKeys("⏎", newKey, quickKey, restartKey)
@@ -2100,8 +2102,13 @@ func (h *Home) renderHelpBarCompact() string {
 		}
 	} else if h.cursor >= 0 && h.cursor < len(h.flatItems) {
 		item := h.flatItems[h.cursor]
-		if item.Type == session.ItemTypeGroup {
+		if item.Type == session.ItemTypeGroup || item.Type == session.ItemTypeRemoteGroup {
 			contextHints = append(contextHints, h.helpKeyShort("⏎", "Toggle"))
+			if item.Type == session.ItemTypeRemoteGroup && item.Level == 0 {
+				if key := h.actionKey(hotkeyRestart); key != "" {
+					contextHints = append(contextHints, h.helpKeyShort(key, "Retry"))
+				}
+			}
 			if newQuickKey != "" {
 				contextHints = append(contextHints, h.helpKeyShort(newQuickKey, "New"))
 			}
@@ -2297,7 +2304,19 @@ func (h *Home) renderHelpBarFull() string {
 		}
 	} else if h.cursor >= 0 && h.cursor < len(h.flatItems) {
 		item := h.flatItems[h.cursor]
-		if item.Type == session.ItemTypeGroup {
+		if item.Type == session.ItemTypeRemoteGroup {
+			contextTitle = "Remote"
+			primaryHints = append(primaryHints, h.helpKey("Enter", "Toggle"))
+			if item.Level == 0 && restartKey != "" {
+				primaryHints = append(primaryHints, h.helpKey(restartKey, "Retry"))
+			}
+			if newQuickKey != "" {
+				primaryHints = append(primaryHints, h.helpKey(newQuickKey, "New/Quick"))
+			}
+			if groupKey != "" {
+				primaryHints = append(primaryHints, h.helpKey(groupKey, "Group"))
+			}
+		} else if item.Type == session.ItemTypeGroup {
 			contextTitle = "Group"
 			primaryHints = append(primaryHints, h.helpKey("Tab", "Toggle"))
 			if newQuickKey != "" {

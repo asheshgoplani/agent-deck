@@ -328,3 +328,29 @@ func TestSendOutputLocalSourceToRemoteTarget(t *testing.T) {
 		t.Fatalf("wrapped content = %q", gotText)
 	}
 }
+
+func TestRemoteOutputFooterDistinguishesHeaderAndSession(t *testing.T) {
+	InitTheme("dark")
+	for _, width := range []int{80, 120, 200} {
+		h := newTestHomeWithItems(width, 24, []session.Item{
+			{Type: session.ItemTypeRemoteGroup, RemoteName: "lab"},
+			{Type: session.ItemTypeRemoteSession, RemoteName: "lab", RemoteSession: &session.RemoteSessionInfo{ID: "r1", Status: "running"}},
+		})
+		t.Cleanup(h.cancel)
+		header := stripAnsi(h.renderHelpBar())
+		if !strings.Contains(header, "Toggle") || !strings.Contains(header, "Retry") {
+			t.Errorf("%d: remote header should offer Toggle and Retry: %s", width, header)
+		}
+		for _, action := range []string{"Attach", "Restart", "Msg", "Queue", "Send"} {
+			if strings.Contains(header, action) {
+				t.Errorf("%d: remote header offers session action %s: %s", width, action, header)
+				break
+			}
+		}
+		h.cursor = 1
+		row := stripAnsi(h.renderHelpBar())
+		if !strings.Contains(row, "Msg") || (width == 200 && !strings.Contains(row, "Send")) {
+			t.Errorf("%d: missing remote session shortcuts: %s", width, row)
+		}
+	}
+}
