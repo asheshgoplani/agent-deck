@@ -161,7 +161,7 @@ func TestHelpOverlayWrappedKeyColumnKeepsAlignmentAndSeparator(t *testing.T) {
 	found := false
 	lines := strings.Split(view, "\n")
 	for i, line := range lines {
-		if !strings.Contains(line, "+ / K /") || !strings.Contains(line, "Reorder up") || i+1 >= len(lines) {
+		if !strings.Contains(line, "+ / K /") || !strings.Contains(line, "Move session up") || i+1 >= len(lines) {
 			continue
 		}
 		found = true
@@ -172,7 +172,7 @@ func TestHelpOverlayWrappedKeyColumnKeepsAlignmentAndSeparator(t *testing.T) {
 		if !strings.Contains(cont, "Shift+↑") {
 			t.Fatalf("expected 'Shift+↑' continuation on the row after %q, got %q", line, cont)
 		}
-		if strings.Contains(cont, "Reorder") {
+		if strings.Contains(cont, "Move session up") {
 			t.Errorf("continuation row %q should not repeat the description", cont)
 		}
 		if keyIdx, contIdx := strings.Index(line, "+ / K /"), strings.Index(cont, "Shift+↑"); keyIdx != contIdx {

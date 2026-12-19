@@ -2,6 +2,7 @@ package ui
 
 import (
 	"strings"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -78,6 +79,14 @@ type HelpOverlay struct {
 	// allKeys selects the full key list. '?' opens on the short "5 keys to
 	// start" view (onboarding, ASK-211); Tab switches between the two.
 	allKeys bool
+	search  *helpSearch
+}
+
+type helpSearch struct {
+	query           []rune
+	editing         bool
+	previousAllKeys bool
+	previousOffset  int
 }
 
 // SetHasAgents records whether anything has been adopted.
@@ -100,6 +109,7 @@ func NewHelpOverlay() *HelpOverlay {
 
 // Show makes the help overlay visible on the short "5 keys to start" view.
 func (h *HelpOverlay) Show() {
+	h.search = nil
 	h.visible = true
 	h.scrollOffset = 0
 	h.allKeys = false
@@ -171,8 +181,28 @@ func (h *HelpOverlay) Update(msg tea.Msg) (*HelpOverlay, tea.Cmd) {
 	}
 
 	if key, ok := msg.(tea.KeyMsg); ok {
+		if s := h.search; s != nil {
+			if key.Type == tea.KeyEsc {
+				h.allKeys, h.scrollOffset = s.previousAllKeys, s.previousOffset
+				h.search = nil
+				return h, nil
+			}
+			if s.editing && h.editHelpSearch(key) {
+				return h, nil
+			}
+		}
+		if key.String() == "/" {
+			if h.search == nil {
+				h.search = &helpSearch{previousAllKeys: h.allKeys, previousOffset: h.scrollOffset}
+			}
+			h.search.editing = true
+			h.allKeys = true
+			h.scrollOffset = 0
+			return h, nil
+		}
 		// Tab switches between "5 keys to start" and all keys.
 		if key.String() == "tab" {
+			h.search = nil
 			h.allKeys = !h.allKeys
 			h.scrollOffset = 0
 			return h, nil
@@ -221,6 +251,30 @@ func (h *HelpOverlay) Update(msg tea.Msg) (*HelpOverlay, tea.Cmd) {
 	return h, nil
 }
 
+// editHelpSearch leaves arrow and page keys to the normal scroll handler.
+func (h *HelpOverlay) editHelpSearch(key tea.KeyMsg) bool {
+	s := h.search
+	switch key.Type {
+	case tea.KeyDown, tea.KeyUp, tea.KeyPgDown, tea.KeyPgUp:
+		return false
+	case tea.KeyEnter:
+		s.editing = false
+	case tea.KeyBackspace, tea.KeyCtrlH:
+		if len(s.query) > 0 {
+			s.query = s.query[:len(s.query)-1]
+			h.scrollOffset = 0
+		}
+	case tea.KeyRunes, tea.KeySpace:
+		for _, r := range key.Runes {
+			if unicode.IsPrint(r) {
+				s.query = append(s.query, r)
+			}
+		}
+		h.scrollOffset = 0
+	}
+	return true
+}
+
 // View renders the help overlay
 func (h *HelpOverlay) View() string {
 	if !h.visible {
@@ -229,7 +283,42 @@ func (h *HelpOverlay) View() string {
 	if !h.allKeys {
 		return h.viewShort()
 	}
-	return h.renderAllKeys(h.allKeySections())
+	sections := h.allKeySections()
+	if h.search != nil {
+		terms := strings.Fields(strings.ToLower(string(h.search.query)))
+		var matches []helpSection
+		for _, section := range sections {
+			match := helpSection{title: section.title}
+			for _, item := range section.items {
+				if matchesHelpTerms(item, terms) {
+					match.items = append(match.items, item)
+				}
+			}
+			if len(match.items) > 0 {
+				matches = append(matches, match)
+			}
+		}
+		sections = matches
+	}
+	return h.renderAllKeys(sections)
+}
+
+// Match description word prefixes so "move up" finds "Move session up"
+// without also suggesting "Remove". Match anywhere in a key like Ctrl+X.
+func matchesHelpTerms(item [2]string, terms []string) bool {
+	key := strings.ToLower(item[0])
+	description := " " + strings.Map(func(r rune) rune {
+		if unicode.IsPunct(r) {
+			return ' '
+		}
+		return unicode.ToLower(r)
+	}, item[1])
+	for _, term := range terms {
+		if !strings.Contains(key, term) && !strings.Contains(description, " "+term) {
+			return false
+		}
+	}
+	return true
 }
 
 // helpSection is one titled block of [key, description] rows in the full list.
@@ -401,8 +490,8 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 				{quickApproveKey, "Quick approve (send '1' to Claude)"},
 				{promptSessionKey, "Send a message (a busy Claude session queues it; Ctrl+X E opens editor)"},
 				{queueMessageKey, "Queue message for after the current turn"},
-				{reorderUpKeys, "Reorder up (auto-promote at edge)"},
-				{reorderDownKeys, "Reorder down (auto-promote at edge)"},
+				{reorderUpKeys, "Move session up (reorder, promote at edge)"},
+				{reorderDownKeys, "Move session down (reorder, promote at edge)"},
 				{indentKeys, "Indent / outdent (in group)"},
 				{pinKeys, "Pin (cycle off→top→bottom→off)"},
 				{forkKeys, "Fork session (Claude/Pi)"},
@@ -588,6 +677,9 @@ func (h *HelpOverlay) renderAllKeys(sections []helpSection) string {
 
 	lines = append(lines, titleStyle.Render("KEYBOARD SHORTCUTS"))
 	lines = append(lines, "")
+	if len(sections) == 0 {
+		lines = append(lines, descStyle.Render("No matches"))
+	}
 
 	for i, section := range sections {
 		lines = append(lines, sectionStyle.Render(section.title))
@@ -668,11 +760,21 @@ func (h *HelpOverlay) renderAllKeys(sections []helpSection) string {
 
 	// Footer with appropriate hint
 	content.WriteString("\n\n")
+	footer := "Tab 5 keys • / search • Esc close"
 	if needsScroll {
-		content.WriteString(footerStyle.Render("j/k scroll • Tab 5 keys • any other key to close"))
-	} else {
-		content.WriteString(footerStyle.Render("Tab 5 keys • any other key to close"))
+		footer = "j/k scroll • " + footer
 	}
+	if s := h.search; s != nil {
+		hint := "  j/k scroll • / edit • Esc back"
+		if s.editing {
+			hint = "▏ Enter browse • Esc back"
+		}
+		if dialogWidth < 50 {
+			hint = "  Esc back"
+		}
+		footer = "/" + truncateDisplayLeft(string(s.query), dialogWidth-7-lipgloss.Width(hint), "…") + hint
+	}
+	content.WriteString(footerStyle.Render(footer))
 
 	// Wrap in dialog box
 	box := renderSurfaceBox(DialogBoxStyle.Width(dialogWidth), content.String())
@@ -720,7 +822,7 @@ func (h *HelpOverlay) viewShort() string {
 		lines = append(lines, " "+keyStyle.Render(r[0])+" "+descStyle.Render(r[1]))
 	}
 	lines = append(lines, "", noteStyle.Render("That is all you need today."), "",
-		tabStyle.Render("Tab all keys")+dimStyle.Render(" │ Esc close"))
+		tabStyle.Render("Tab all keys │ / search")+dimStyle.Render(" │ Esc close"))
 
 	box := renderSurfaceBox(DialogBoxStyle.Width(fitDialogWidth(56, 35, h.width)), strings.Join(lines, "\n"))
 	return centerInScreen(box, h.width, h.height)
