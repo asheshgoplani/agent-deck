@@ -40,7 +40,7 @@ func TestPR5_TagSendMessage(t *testing.T) {
 		{name: "indented slash command", msg: "  /clear", want: "  /clear"},
 		{name: "send to self", msg: "hi", mod: func(in *sendTagInputs) { in.targetID = "sender-1" }, want: "hi"},
 		{name: "non-Claude target", msg: "ls", mod: func(in *sendTagInputs) { in.targetTool = "shell" }, want: "ls"},
-		{name: "codex target", msg: "hi", mod: func(in *sendTagInputs) { in.targetTool = "codex" }, want: "hi"},
+		{name: "codex target", msg: "hi", mod: func(in *sendTagInputs) { in.targetTool = "codex" }, want: "[agent-deck from:sender-1]\nhi"},
 		{name: "shell sender (split pane / shell session)", msg: "hi", mod: func(in *sendTagInputs) { in.senderTool = "shell" }, want: "hi"},
 		{name: "codex sender", msg: "hi", mod: func(in *sendTagInputs) { in.senderTool = "codex" }, want: "hi"},
 		{name: "sender not in the target's registry", msg: "hi", mod: func(in *sendTagInputs) { in.senderTool = "" }, want: "hi"},

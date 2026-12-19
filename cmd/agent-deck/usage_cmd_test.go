@@ -46,8 +46,8 @@ func runUsageCLIEnv(t *testing.T, home string, stdin string, env []string, args 
 	// The package's prebuilt agent-deck (channelsCLIBinary), not a re-exec of
 	// this test binary into main(): under -race every re-exec cost about a
 	// second at exit, several seconds per usage test. The env keeps what the
-	// re-exec'd helper had: telemetry and the update check off, and the
-	// _test profile its TestMain forced (usageHelperProfile).
+	// re-exec'd helper had: telemetry and the update check off, and a
+	// profile that works even in an empty sandbox.
 	cmd := exec.CommandContext(ctx, channelsCLIBinary(t), args...)
 	cmd.Env = append(os.Environ(),
 		"AGENTDECK_TELEMETRY=0",
@@ -90,11 +90,7 @@ func asExitError(err error, target **exec.ExitError) bool {
 	return ok
 }
 
-// usageHelperProfile is the profile the usage subprocess resolves to. This
-// package's TestMain forces AGENTDECK_PROFILE=_test (2025-12-11 incident: tests
-// overwrote production sessions), and runUsageCLIEnv passes the same to the
-// CLI, so the cache lands under _test rather than default.
-const usageHelperProfile = "_test"
+const usageHelperProfile = cliTestProfile
 
 // seedSnapshot writes a provider file straight into the profile's quota cache,
 // standing in for an earlier ingest or fetch.

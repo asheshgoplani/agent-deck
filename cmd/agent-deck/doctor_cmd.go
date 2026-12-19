@@ -40,6 +40,9 @@ func handleDoctor(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: load config: %q\n", err.Error())
 		exitCLI(1)
 	}
+	// Count first so profile lookups in this doctor process reuse the
+	// diagnostic split-store decision without creating a WAL.
+	storeRoots, storeRootsErr := session.StoreRootReport()
 	runtimeHealth, err := readRuntimeHealth("", time.Hour)
 	if err != nil {
 		// Report returns its schema and budgets even when history cannot be read.
@@ -47,6 +50,7 @@ func handleDoctor(args []string) {
 	}
 	runtimeHealth.UntrackedTmuxSessions = untrackedTmuxSessionsForHealth("")
 	slots := session.DiagnoseClaudeAccountDirectories(config)
+
 	// Codex notify hook for this host's default CODEX_HOME: without it every
 	// codex session made here is content detection only.
 	codexConfig := getCodexConfigPath()
@@ -54,9 +58,7 @@ func handleDoctor(args []string) {
 	// pi extension for this host's pi agent dir: without it every pi session
 	// made here is pane detection only, startup included (#3098).
 	piHooks := piHooksStateForAgentDir(session.PiAgentDir())
-	// Profile store roots: which data root is active and whether a second
-	// one holds profiles too (stray XDG store incidents, 2026-09-19/20).
-	storeRoots, storeRootsErr := session.StoreRootReport()
+	configWarnings := append(doctorConductorWarnings(config), doctorGroupWarnings(config, storeRoots, storeRootsErr)...)
 	// #2334: only users who opted into [tmux] indic_zero_width_marks get a
 	// note on whether their tmux can apply it.
 	var indicMarks *tmux.IndicZeroWidthMarksInfo
@@ -69,9 +71,10 @@ func handleDoctor(args []string) {
 	shadowed := shadowedBy(onDiskVersion())
 	if *jsonOutput {
 		report := struct {
-			AccountSlots []session.AccountDirectoryDiagnostic `json:"account_slots"`
-			Health       health.Summary                       `json:"health"`
-			CodexHooks   struct {
+			ConfigWarnings []configWarning                      `json:"config_warnings,omitempty"`
+			AccountSlots   []session.AccountDirectoryDiagnostic `json:"account_slots"`
+			Health         health.Summary                       `json:"health"`
+			CodexHooks     struct {
 				State  string `json:"state"`
 				Config string `json:"config"`
 			} `json:"codex_hooks"`
@@ -81,7 +84,7 @@ func handleDoctor(args []string) {
 			IndicMarks *tmux.IndicZeroWidthMarksInfo `json:"tmux_indic_zero_width_marks,omitempty"`
 			Telemetry  string                        `json:"telemetry"`
 			ShadowedBy []update.ShadowCopy           `json:"shadowed_by"`
-		}{AccountSlots: slots, Health: runtimeHealth, IndicMarks: indicMarks, Telemetry: telemetryDoctorLine(), ShadowedBy: shadowed, PiHooks: piHooks}
+		}{ConfigWarnings: configWarnings, AccountSlots: slots, Health: runtimeHealth, IndicMarks: indicMarks, Telemetry: telemetryDoctorLine(), ShadowedBy: shadowed, PiHooks: piHooks}
 		report.CodexHooks.State = codexHooks
 		report.CodexHooks.Config = codexConfig
 		if storeRootsErr != nil {
@@ -107,6 +110,9 @@ func handleDoctor(args []string) {
 	}
 	if indicMarks != nil {
 		fmt.Printf("tmux indic_zero_width_marks INFO: %s\n", indicMarks.Detail)
+	}
+	for _, warning := range configWarnings {
+		fmt.Printf("%s %s\n", strings.ToUpper(warning.State), warning.Message)
 	}
 	fmt.Println("Named Claude account directories:")
 	if len(slots) == 0 {

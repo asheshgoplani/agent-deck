@@ -348,7 +348,7 @@ func displaySessionTitle(inst *session.Instance, _ string) string {
 // background UpdateStatus writer (#1753; see the field comments on
 // sessionRenderState). The overview row renderer must use this form.
 func displaySessionTitleFromState(state sessionRenderState) string {
-	return state.title
+	return termtext.CleanField(state.title)
 }
 
 // sessionDisplayLabelsFromState keeps the session name first, with a useful

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"al.essio.dev/pkg/shellescape"
 	"errors"
 	"fmt"
 	"os"
@@ -507,7 +508,7 @@ func requireProfileExists(profile string) error {
 	dbPath := filepath.Join(dir, "state.db")
 	if _, err := os.Stat(dbPath); err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("%w: profile %q has no state.db (run any agent-deck command with --profile %s first to create it)", ErrProfileMissing, profile, profile)
+			return fmt.Errorf("%w: profile %q has no state.db (create it with: agent-deck profile create %s)", ErrProfileMissing, profile, shellescape.Quote(profile))
 		}
 		return err
 	}

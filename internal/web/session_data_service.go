@@ -253,6 +253,12 @@ type rawHookStatus struct {
 	// must be recognised there or it rebinds the entry (#2582).
 	Cwd      string `json:"cwd"`
 	Platform string `json:"platform"`
+	// ExitDisposition qualifies a SessionEnd's legacy status (issue #3603,
+	// session.HookRecordStatus).
+	ExitDisposition string `json:"exit_disposition"`
+	// ReceivedAtNS dates the record to the nanosecond, so a clean exit can
+	// be told apart from a restart begun in the same second.
+	ReceivedAtNS int64 `json:"received_at_ns"`
 }
 
 func defaultLoadHookStatuses() map[string]*session.HookStatus {
@@ -314,7 +320,7 @@ func defaultLoadHookStatuses() map[string]*session.HookStatus {
 		}
 
 		hooksByInstance[instanceID] = &session.HookStatus{
-			Status:                   parsed.Status,
+			Status:                   session.HookRecordStatus(parsed.Status, parsed.ExitDisposition),
 			SessionID:                parsed.SessionID,
 			Event:                    parsed.Event,
 			UpdatedAt:                updatedAt,
@@ -324,6 +330,19 @@ func defaultLoadHookStatuses() map[string]*session.HookStatus {
 			CodexCompletedSessionID:  parsed.CodexCompletedSessionID,
 			Cwd:                      parsed.Cwd,
 			Platform:                 parsed.Platform,
+		}
+		if parsed.ReceivedAtNS > 0 {
+			hooksByInstance[instanceID].ReceivedAt = time.Unix(0, parsed.ReceivedAtNS)
+		}
+		// A clean exit decides through the shared terminal verdict, which
+		// needs the record's launch: take it from the canonical reader, with
+		// its generation checks (issue #3603). A refused record is none.
+		if hooksByInstance[instanceID].Status == session.HookStatusExited {
+			if canonical := session.ReadHookStatusFile(instanceID); canonical != nil {
+				hooksByInstance[instanceID] = canonical
+			} else {
+				delete(hooksByInstance, instanceID)
+			}
 		}
 	}
 

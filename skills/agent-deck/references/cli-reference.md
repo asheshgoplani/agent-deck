@@ -101,6 +101,7 @@ agent-deck launch -g book-keeper -c claude   # no path: lands on the group's def
 
 Notes:
 - `[path]` omitted: resolves the target group's `default_path`, then the global `default_path` config key, then the group's most recent session path, then cwd — the same chain as `add` (#1303). An explicit `.` always means the current directory.
+- `--color '#2f86d6'` saves the session tint before the first start so SessionStart hooks can read it. As with `session set <id> color`, use a quoted `#RRGGBB` value or an ANSI palette index from 0 to 255.
 - `--account <name>` selects a named slot from `[profiles.<name>.claude].config_dir` for this session, matching `add --account`. Without `--account` (or `AGENTDECK_ACCOUNT`), `add` and `launch` put a Claude session on `[claude].default_account` when it is set, unless the target group or parent conductor has its own `config_dir` or `CLAUDE_CONFIG_DIR` is set in the environment (a child created from an agent-deck Claude session keeps that session's account); the same default the TUI's New Session dialog preselects.
 - `--model <id>` and `--effort <level>` are the per-session overrides behind the TUI's Model ID and Reasoning effort rows (also on `add`). Effort levels: claude `low|medium|high|xhigh|max`, codex `minimal|low|medium|high|xhigh|max|ultra` plus any level the installed Codex advertises; other tools refuse the flag. When the installed Codex describes the chosen `--model`, only that model's levels are accepted. Both are echoed in `--json` output (`model`, `effort`) and by `session show --json`.
 - `--model` accepts any ID: the model lists are suggestions, not an allowlist, and an ID the list lacks is passed to the tool as is.
@@ -251,7 +252,7 @@ For commands that name a specific resource, the argument after that completes to
 | Kind | Used by |
 |------|---------|
 | session titles | `remove`/`rename`, most `session <verb>` subcommands (including both positions of `set-parent`), `mcp`/`plugin`/`skill attached\|attach\|detach`, `worktree info\|finish`, `group move`, `conductor move`, `remote attach\|rename` (2nd arg) |
-| remote names | `remote remove\|sessions\|attach\|rename\|update` |
+| remote names | `remote remove\|pause\|resume\|sessions\|attach\|rename\|update` |
 | profile names | `profile delete\|default`, `session switch-account` (2nd arg), and right after a leading `-p`/`--profile` |
 | group paths | `group show\|update\|delete\|move (2nd arg)\|change\|reorder` |
 | adopted agent names | `agent show` |
@@ -418,11 +419,13 @@ Auto-detects current session if no ID provided.
 
 **JSON output includes:**
 - Session details (id, title, status, path, group, tool)
+- `color` matches `list --json`. It is a hex string such as `"#2f86d6"` or an ANSI palette index such as `"203"`. Both commands omit it when unset.
 - `account`: the exact stored slot, always present including an empty string. Human output shows a quoted, control-escaped `Account:` field; neither form resolves login identity.
 - Claude/Gemini session ID
 - `opencode_session_id`: the native OpenCode conversation id, present for OpenCode sessions only (an empty string until one is known or set with `session set <id> opencode-session-id <ses_...>`)
 - Attached MCPs (local, global, project)
 - tmux session name
+- `hook_status` / `hook_status_fresh`: the last status the agent's hooks reported and whether it is still fresh (`""` and `false` when no hook fired). Besides `running` and `waiting` it can be `dead` (the session ended; the closed pane reads error) or `exited` (the user quit with `/exit` or `logout`; the closed pane reads stopped). A Claude `/clear` or `/resume` reads `waiting` only while the pane is alive. See docs/claude-status-hooks.md for the hook file's `exit_disposition` field.
 - `archived` (always present, as in `list --json`) and `archived_at` (only when archived). `list --json` differs here: it always carries `archived_at`, set to the zero time `0001-01-01T00:00:00Z` for a session that is not archived, so read `archived` rather than the presence of `archived_at`. Archiving records `stopped`, including for a session whose pane was already gone, and like `session stop` it releases a 401 auth hold, so restarting the session after `session unarchive` does not need `--force`.
 - `substate` / `substate_detail` (omitted when none). Substate `background-work` (Claude) means the foreground turn ended but a Workflow, background agents, shells or a Monitor are still in flight: status is `running`, `substate_detail` reads e.g. `workflow comms-followon-round3 3/5 · 18m32s`, and a `background_work` object carries the structure:
 
@@ -574,11 +577,11 @@ agent-deck session send <id|title> --message-file <file|-> [--wait|--stream|--no
 
 Use `--message-file` for long or multiline messages, or `--message-file -` for stdin. Do not combine it with an inline message.
 
-Send envelope: a Claude-to-Claude send (`AGENTDECK_INSTANCE_ID` set) starts with `[agent-deck from:<your session id>]`. The receiver's reply is classified as a `send`; when you are not its parent, the reply also reaches your inbox as an urgent `reply` record and wakes an idle Claude sender, including when the receiver has no parent. This does not wait on the receiver's parent's backlog; the parent retains its own copy, and retries do not duplicate the reply. When the parent itself asked, its existing copy is the reply. The existing Claude `launch` kickoff and long-turn attribution behavior remain unchanged.
+Send envelope: a Claude-to-Claude or Claude-to-Codex send (`AGENTDECK_INSTANCE_ID` set) starts with `[agent-deck from:<your session id>]`. The receiver's reply is classified as a `send`; when you are not its parent, the reply also reaches your inbox as an urgent `reply` record and wakes an idle Claude sender, including when the receiver has no parent. This does not wait on the receiver's parent's backlog; the parent retains its own copy, and retries do not duplicate the reply. When the parent itself asked, its existing copy is the reply. For Codex, Agent Deck adds the tag only when the sending process runs under the registered Claude tmux pane. Queued sends retain that check from enqueue time. Automatic routing requires a local rollout and a Codex notify hook that echoes the delivered text, thread and accepted turn ID. A tagged send can wait up to two seconds for the turn ID even with `--no-wait`. A quoted envelope stays in the body below the actual sender. The existing Claude `launch` kickoff and long-turn attribution behavior remain unchanged.
 
 Pi-to-Pi and Pi-to-Claude sends include the same envelope as source attribution. A receiver that does not know the sender runs `agent-deck session show <sender-id> --json` and reads `tool`; when it is `pi`, results come back explicitly with `agent-deck session send <sender-id> "answer"`, never as an assumed automatic inbox reply. This does not opt Pi into Claude-compatible transport or transcript handling, and does not change Pi launch kickoff behavior.
 
-`--no-tag` or `[send] tag_sends = false` disables attribution. Human shells, unsupported sender/target pairs, drafts, bare slash commands, Pi `!`/`!!` commands, heartbeats, self-sends and already-enveloped messages stay unchanged. Every JSON receipt reports `tagged`; the prefix counts toward all delivery and length guards. A receiver whose turns are not reported must answer explicitly with `session send`.
+`--no-tag` or `[send] tag_sends = false` disables attribution. Human shells, unsupported sender/target pairs, drafts, bare slash commands, Pi `!`/`!!` commands, heartbeats, self-sends and already-enveloped messages to Claude or Pi stay unchanged. Every JSON receipt reports `tagged`; the prefix counts toward all delivery and length guards. A receiver whose turns are not reported must answer explicitly with `session send`.
 
 `--json` on its own (no `--wait`, `--stream`, `--no-wait`, `--draft` or `--defer-if-busy`) returns at once with the queued record (`send_id`, `state`, `verdict`) plus the sync keys `success`, `delivery:"queued"`, `submitted:false`, `confirmation:"unknown"`; `session send-status <send_id> --json` follows it to `delivered`/`unknown`. Claude accepts the message while busy; Codex, Pi, shell and unknown harnesses are typed when idle.
 
@@ -787,8 +790,10 @@ Exit codes: `0` done (with `--verify`, every graded group agreed within toleranc
 ### session children
 
 ```bash
-agent-deck session children [id|title] [--json] [-q] [--follow] [--until-done] [--interval <dur>] [--heartbeat <dur>]
+agent-deck session children [id|title] [--json] [-q] [--all | --follow] [--until-done] [--interval <dur>] [--heartbeat <dur>]
 ```
+
+Archived children are hidden by default. Use `--all` to include them in a one-time listing. Each `--json` child has an `archived` boolean. The `--follow` stream excludes archived children and emits `removed` when a child is archived.
 
 List a session's sub-sessions, plus the sessions that report to it (launched from inside a sub-session), with live status and last completion history. A row's `reports_to` (in `--json`) names the session that launched it and receives its records; a nested worker shows under both its tree parent and its launcher. Completion fields (`done_status`, `done_summary`, `done_at`) describe the last asserted completion; live `status` (running/waiting/idle/error/queued) determines the current turn — a session can show completion history and still be `running` again. Defaults to the current session. Read-only: never clears the inbox, so poll it as often as you like.
 
@@ -1272,6 +1277,31 @@ Use `""` or `root` to move to default group. `session move` moves a session to a
 
 ## Profile Commands
 
+Select a profile with `-p <name>` before the command or set `AGENTDECK_PROFILE`.
+The flag takes precedence. The rule is applied where the profile's session
+store is opened. If the name is unknown, a command that opens the store (such
+as `list`, `status`, `session send`, `inbox` or `group list`) exits nonzero,
+lists the existing profiles on stderr (also those found only under the other
+data root) and creates nothing. Reads of other per-profile data refuse an
+unknown profile the same way: `trace`, `trace stats`, `trace ingest`,
+`events stats`, `events follow`, `list --cached --json`, `inbox export`,
+`session start`/`stop`, `ask list` and `stats`. `todo` is host-wide, and
+`secret` keeps its own per-profile store that `secret set` may start
+before the session store exists, so both are unaffected. A profile name is one
+literal directory name: `%`, `#` and `?` in it are ordinary characters.
+Commands that never open the store, such as
+`doctor`, `remote list` or `system stats`, are unaffected. The TUI, `web`,
+`add`, `launch`, `try`, `conductor setup`, `group create`, `watcher create`
+and `openclaw sync` create a missing profile on first use and, like
+`profile create`, report it once on stderr. Hook callbacks (`hook-handler`,
+`codex-notify`, `trace hook`, the statusline and usage feeds) skip an unknown
+profile quietly and never create it. Conductor `status` and `list` report a
+conductor whose profile is gone as `profile missing`. On a remote host,
+`[remotes.*] profile` must name a profile that exists there; create it with
+`agent-deck profile create <name>` on that host. The default profile still
+works on a fresh install. A missing profile inferred from `CLAUDE_CONFIG_DIR`
+still warns and falls back to the default.
+
 ```bash
 agent-deck profile list
 agent-deck profile create <name>
@@ -1409,6 +1439,15 @@ agent-deck remote rm <name>
 
 Removes a remote from configuration.
 
+### remote pause / resume
+
+```bash
+agent-deck remote pause dev
+agent-deck remote resume dev
+```
+
+Pause sets `paused = true` under `[remotes.dev]` without contacting the host. This controller skips new status polls, version checks, automatic updates and scheduled talkback until you resume. `remote list` still shows the remote as `paused` (`"paused": true` in JSON). The pause survives `remote list --retry`. Fleet-wide `remote sessions` and `remote update` skip paused hosts. Explicit commands such as `remote sessions dev` can still connect.
+
 ### remote list / ls
 
 ```bash
@@ -1416,7 +1455,7 @@ agent-deck remote list [--json] [--check]
 agent-deck remote ls [--json] [--check]
 ```
 
-Lists all configured remotes. The VERSION column shows the agent-deck version each remote last reported (learned by the TUI poll, `remote update`, or `--check`), with `↑` when it is older than this controller; `-` means never checked. `--check` asks every remote now (its version, then its `update --timer-status --json`) and refreshes that cache. Use `--json` for scripting (`version`, `version_checked_at`, `outdated`, and `timer: {installed, kind, active, last_run, next_run, legacy_unit, note}` plus `timer_checked_at` once a check has read it). Once a `--check` has read it, the last text column ends with the remote's timer (`timer active (systemd)`, `timer none (nudge only)`, `timer unknown`). A remote whose binary is too old for `--timer-status --json`, or that is unreachable, reports `"kind": "unknown"` and the command still succeeds; `kind: none` means the remote updates only when this controller nudges it, which `remote update --install-timer <name>` fixes.
+Lists all configured remotes. The VERSION column shows the agent-deck version each remote last reported (learned by the TUI poll, `remote update`, or `--check`), with `↑` when it is older than this controller; `-` means never checked. `--check` asks every unpaused remote now (its version, then its `update --timer-status --json`) and refreshes that cache. Use `--json` for scripting (`version`, `version_checked_at`, `outdated`, and `timer: {installed, kind, active, last_run, next_run, legacy_unit, note}` plus `timer_checked_at` once a check has read it). Once a `--check` has read it, the last text column ends with the remote's timer (`timer active (systemd)`, `timer none (nudge only)`, `timer unknown`). A remote whose binary is too old for `--timer-status --json`, or that is unreachable, reports `"kind": "unknown"` and the command still succeeds; `kind: none` means the remote updates only when this controller nudges it, which `remote update --install-timer <name>` fixes.
 
 ### remote sessions
 
@@ -1424,7 +1463,7 @@ Lists all configured remotes. The VERSION column shows the agent-deck version ea
 agent-deck remote sessions [name] [--json] [--with-errors|--json-envelope]
 ```
 
-Fetches active sessions from all remotes, or from a specific remote if `name` is provided. Displays title, tool, live status, and session ID. Use `--json` for scripting: it emits a bare array of sessions, so consumers piping through `jq '.[]'` keep working. If any remote cannot be reached the command exits `1` in every mode: text mode prints the error, and bare `--json` writes `[name] Error: ...` to stderr while stdout stays a bare array of the sessions from the reachable remotes.
+Fetches active sessions from all unpaused remotes, or from a specific remote if `name` is provided. Displays title, tool, live status, and session ID. Use `--json` for scripting: it emits a bare array of sessions, so consumers piping through `jq '.[]'` keep working. If any remote cannot be reached the command exits `1` in every mode: text mode prints the error, and bare `--json` writes `[name] Error: ...` to stderr while stdout stays a bare array of the sessions from the reachable remotes.
 
 To also get the failures in the JSON output, add `--with-errors` (or the equivalent `--json-envelope`, which implies `--json`): the output becomes `{"sessions": [...], "errors": [{"name", "host", "error"}]}`, and the exit code is `1` if any remote failed, as in the other modes. This envelope is always opt-in, so the plain `--json` shape stays stable for existing scripts.
 

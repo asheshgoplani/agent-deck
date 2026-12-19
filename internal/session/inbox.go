@@ -410,10 +410,17 @@ func SweepInboxByTTL(maxAge time.Duration) (int, error) {
 	}
 
 	cutoff := time.Now().Add(-maxAge)
+	// Issue #3617: an instance whose last Claude turn edge was deferred
+	// (its hooks could not be proven its own Claude's) has had no automatic
+	// delivery; its records wait for the cure, never for the sweep.
+	deferred := deferredInboxFiles()
 
 	totalDropped := 0
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		if deferred[e.Name()] {
 			continue
 		}
 		// Messaging audit P3-1: _unowned has no consumer and no ack path, so

@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/atomicfile"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
@@ -263,8 +266,23 @@ func handleCodexNotify() {
 		}
 	}
 
-	writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID, codexNotifyDoneSignal(event, data))
-	spoolCommsFromCodexNotify(instanceID, sessionID, turnID, event, data)
+	var turn codexNotifyText
+	var completedTurn *codexNotifyText
+	if _, completed := codexTurnEdge(event); completed && json.Unmarshal(data, &turn) == nil {
+		completedTurn = &turn
+		if n := len(turn.InputMessages); n > 0 {
+			turn.prompt = turn.InputMessages[n-1]
+		}
+	}
+	writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID, completedTurn)
+	if completedTurn != nil && !turn.skipSpool {
+		// The ledger classifies prompts too. Only the published reply can
+		// authorize routing from an envelope in the input.
+		if turn.sender == "" && session.PromptSender(turn.prompt) != "" {
+			turn.prompt = "> " + turn.prompt
+		}
+		spoolCommsFromCodexNotify(instanceID, sessionID, turnID, event, turn)
+	}
 	spoolTraceFromCodexNotify(instanceID, event, sessionID, turnID)
 }
 
@@ -290,34 +308,16 @@ type codexNotifyText struct {
 	LastAssistantMessage string   `json:"last-assistant-message"`
 	InputMessages        []string `json:"input-messages"`
 	Cwd                  string   `json:"cwd"`
-}
-
-// codexNotifyDoneSignal is the completion sentinel (issue #1186) a Codex turn
-// ended with, read from the notify payload's last-assistant-message: Codex's
-// counterpart of the Claude Stop hook's transcript scan, with the same
-// ScanDoneSentinel rules (a valid sentinel line, last one wins). Only a
-// turn-completion edge carries one; issue #2899.
-func codexNotifyDoneSignal(event string, data []byte) *session.DoneSignal {
-	if _, completed := codexTurnEdge(event); !completed || len(data) == 0 {
-		return nil
-	}
-	var t codexNotifyText
-	if json.Unmarshal(data, &t) != nil {
-		return nil
-	}
-	sig, ok := session.ScanDoneSentinel(t.LastAssistantMessage)
-	if !ok {
-		return nil
-	}
-	return &sig
+	prompt, sender       string   // derived locally, never decoded from notify fields
+	skipSpool            bool
 }
 
 // spoolCommsFromCodexNotify forwards a completed turn's text to the daemon's
 // spool when the ledger is on. Codex has one producer line (notify) and it
 // is enough: the text is in the payload. The last input message is the
 // prompt that started the turn, which gives the daemon the trigger.
-func spoolCommsFromCodexNotify(instanceID, sessionID, turnID, event string, data []byte) {
-	if _, completed := codexTurnEdge(event); !completed || len(data) == 0 || !session.CommsLedgerEnabled() {
+func spoolCommsFromCodexNotify(instanceID, sessionID, turnID, event string, t codexNotifyText) {
+	if !session.CommsLedgerEnabled() || strings.TrimSpace(t.LastAssistantMessage) == "" {
 		return
 	}
 	// Same guard as hook-handler: the id names a directory under the spool.
@@ -325,17 +325,9 @@ func spoolCommsFromCodexNotify(instanceID, sessionID, turnID, event string, data
 	if !validInstanceID.MatchString(instanceID) || strings.Contains(instanceID, "..") {
 		return
 	}
-	var t codexNotifyText
-	if json.Unmarshal(data, &t) != nil || strings.TrimSpace(t.LastAssistantMessage) == "" {
-		return
-	}
-	prompt := ""
-	if n := len(t.InputMessages); n > 0 {
-		prompt = t.InputMessages[n-1]
-	}
 	if err := session.WriteCommsSpool(session.CommsSpoolEntry{
 		Harness: "codex", Event: event, Edge: session.CommsEdgeTurnEnd, Instance: instanceID,
-		SessionID: sessionID, TurnID: turnID, Text: t.LastAssistantMessage, Prompt: prompt,
+		SessionID: sessionID, TurnID: turnID, Text: t.LastAssistantMessage, Prompt: t.prompt,
 		Cwd: strings.TrimSpace(t.Cwd), TSignal: time.Now().UnixMilli(),
 	}); err != nil {
 		slog.Warn("comms_spool_write_failed", slog.String("instance", instanceID), slog.String("event", event), slog.String("error", err.Error()))
@@ -364,17 +356,24 @@ func codexTurnEdge(event string) (started, completed bool) {
 		strings.Contains(canon, "fail") || strings.Contains(canon, "abort") || strings.Contains(canon, "cancel")
 }
 
-// writeCodexHookStatusDone writes the Codex hook status plus the turn's
-// completion sentinel. done is persisted as done_status/done_summary in the same locked
-// write, so the daemon emits a finished record exactly as for a Claude Stop;
-// nil (no sentinel, or not a completion edge) clears them as before.
-func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID string, done *session.DoneSignal) {
+// Persist the sentinel (#2899) and verified reply (#3569) atomically
+// with their completion. A new turn must never inherit either.
+func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID string, turn *codexNotifyText) {
 	if instanceID == "" || status == "" {
 		return
 	}
 	hooksDir := getHooksDir()
 	if err := os.MkdirAll(hooksDir, 0700); err != nil {
 		return
+	}
+	// A fast completion can arrive while the sender is still verifying
+	// submission. Wait for publication before inspecting any receipt.
+	var acceptance *session.CodexAcceptanceLock
+	// Only a sender-tagged prompt can carry a receipt.
+	tagged := turn != nil && session.PromptSender(turn.prompt) != ""
+	if tagged && sessionID != "" && turnID != "" {
+		acceptance, _ = session.AcquireCodexAcceptanceLock(sessionID, codexAcceptanceLockTimeout)
+		defer acceptance.Release()
 	}
 	base := filepath.Base(instanceID)
 	// This lock serializes notify writers only. It is intentionally distinct
@@ -435,6 +434,7 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	}
 	started, completed := codexTurnEdge(event)
 	turnID = strings.TrimSpace(turnID)
+	held := prior // the snapshot as published, before this event edits it
 	if started {
 		prior.CodexCompletedGeneration = ""
 		prior.CodexCompletedSessionID = ""
@@ -452,6 +452,22 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	completionGeneration := ""
 	if evidenceSessionID != "" && turnID != "" {
 		completionGeneration = fmt.Sprintf("%s:%s", evidenceSessionID, turnID)
+	}
+	// The first verified answer is authoritative. Replayed notifications can
+	// lack text or carry a different answer. Leave the entire snapshot intact.
+	// A late completion of an earlier turn is the same replay: a turn
+	// completes once, so a generation with a completion record is older than
+	// the snapshot's and must never replace its verified reply. The record
+	// is written before the snapshot and has no cap or expiry; the
+	// published marker is only a fast path.
+	if completed && completionGeneration != "" &&
+		((prior.CodexCompletedGeneration == completionGeneration && prior.CodexReplyFrom != "") ||
+			(prior.CodexReplyFrom != "" && codexGenerationCompleted(instanceID, completionGeneration)) ||
+			codexGenerationPublished(instanceID, evidenceSessionID, completionGeneration)) {
+		if turn != nil {
+			turn.skipSpool = true
+		}
+		return
 	}
 	// Codex's legacy notify contract emits only agent-turn-complete. A complete
 	// thread/turn identity therefore supplies both sides of the generation
@@ -475,10 +491,167 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	prior.Status, prior.SessionID, prior.Event = status, sessionID, event
 	prior.Timestamp = time.Now().Unix()
 	prior.DoneStatus, prior.DoneSummary, prior.TranscriptPath, prior.Cwd = "", "", "", ""
-	if done != nil && completed {
-		prior.DoneStatus, prior.DoneSummary = done.Status, done.Summary
+	prior.CodexReplyFrom, prior.CodexReplyText = "", ""
+	var consume func()
+	if turn != nil && completed {
+		if done, ok := session.ScanDoneSentinel(turn.LastAssistantMessage); ok {
+			prior.DoneStatus, prior.DoneSummary = done.Status, done.Summary
+		}
+		if acceptance != nil && prior.CodexCompletedGeneration == completionGeneration && strings.TrimSpace(turn.LastAssistantMessage) != "" {
+			prior.CodexReplyFrom, consume = matchCodexSend(instanceID, sessionID, completionGeneration, turn.prompt)
+			if consume != nil {
+				prior.CodexReplyText = session.CapTurnText(strings.TrimSpace(turn.LastAssistantMessage), session.MaxTurnTextBytes)
+				// The daemon reads a bounded prefix of the snapshot. When
+				// not even a clipped reply fits, any snapshot written now
+				// would be unreadable: keep the current one, and the
+				// receipt for a retry.
+				if !fitCodexReplySnapshot(&prior) {
+					turn.skipSpool = true
+					logCodexNotifyDropped("reply_snapshot_too_large", instanceID, sessionID, turnID, event, codexNotifyHome())
+					return
+				}
+			}
+		}
 	}
-	writeHookStatusFile(instanceID, prior, false)
+	// A completion the snapshot cannot place keeps a verified reply it holds.
+	// Turn order is decided from the snapshot alone; a completion of another
+	// thread:turn publishes, as every completion did before replies existed.
+	if completed && heldCodexReplyIsNewer(held, completionGeneration) {
+		if turn != nil {
+			turn.skipSpool = true
+		}
+		logCodexNotifyDropped("older_than_held_reply", instanceID, sessionID, turnID, event, codexNotifyHome())
+		return
+	}
+	// Record the completion before publishing it, but only when a verified
+	// reply is involved: this one carries a receipt, or the snapshot holds
+	// one. A replay of a recorded turn cannot erase a newer verified reply,
+	// so a failed record leaves the snapshot untouched and the receipt in
+	// place for a retry. A verified reply also records the turn it
+	// replaces, the one completion the snapshot proves is older. Ordinary
+	// completions publish as on main.
+	var records []string
+	if completed && completionGeneration != "" && (consume != nil || held.CodexReplyFrom != "") {
+		records = append(records, completionGeneration)
+		if consume != nil && held.CodexCompletedGeneration != "" && held.CodexCompletedGeneration != completionGeneration {
+			records = append(records, held.CodexCompletedGeneration)
+		}
+	}
+	var recorded []string
+	for _, generation := range records {
+		created, ok := rememberCodexCompletion(instanceID, generation)
+		if !ok {
+			for _, made := range recorded {
+				forgetCodexCompletion(instanceID, made)
+			}
+			if turn != nil {
+				turn.skipSpool = true
+			}
+			logCodexNotifyDropped("completion_record_failed", instanceID, sessionID, turnID, event, codexNotifyHome())
+			return
+		}
+		if created {
+			recorded = append(recorded, generation)
+		}
+	}
+	published := writeHookStatusFile(instanceID, prior, false)
+	if !published {
+		for _, made := range recorded {
+			forgetCodexCompletion(instanceID, made)
+		}
+	}
+	if consume != nil {
+		if !published {
+			// Leave the receipt for retry. An unverified ledger entry here
+			// would occupy the verified answer's turn key.
+			turn.skipSpool = true
+			return
+		}
+		turn.sender = prior.CodexReplyFrom
+		consume()
+	}
+}
+
+// codexStatusReadLimit is the most the daemon reads of a status snapshot
+// (maxHookStatusFileSize in internal/session). A longer snapshot does not
+// decode there.
+const codexStatusReadLimit = 64 << 10
+
+// codexSnapshotSize is the encoded size of s once writeHookStatusFile has
+// added its counters, taking each at its widest.
+func codexSnapshotSize(s hookStatusFile) int {
+	s.TurnSeq, s.PromptTurnSeq = math.MaxUint64, math.MaxUint64
+	if generation := strings.TrimSpace(os.Getenv("AGENTDECK_HOOK_GENERATION")); generation != "" {
+		s.HookGeneration, s.Sequence, s.InitialMessagePending = generation, math.MaxUint64, true
+	}
+	data, err := json.Marshal(s)
+	if err != nil {
+		return math.MaxInt
+	}
+	return len(data)
+}
+
+// fitCodexReplySnapshot bounds a snapshot carrying a verified reply to the
+// daemon's read limit. The reply text keeps priority over the done summary;
+// whichever is clipped ends in a marker. It reports false when not even a
+// clipped reply fits.
+func fitCodexReplySnapshot(s *hookStatusFile) bool {
+	if codexSnapshotSize(*s) <= codexStatusReadLimit {
+		return true
+	}
+	summary := s.DoneSummary
+	s.DoneSummary = ""
+	s.CodexReplyText = clipCodexSnapshotText(s.CodexReplyText, func(v string) bool {
+		t := *s
+		t.CodexReplyText = v
+		return codexSnapshotSize(t) <= codexStatusReadLimit
+	})
+	if s.CodexReplyText == "" {
+		return false
+	}
+	s.DoneSummary = clipCodexSnapshotText(summary, func(v string) bool {
+		t := *s
+		t.DoneSummary = v
+		return codexSnapshotSize(t) <= codexStatusReadLimit
+	})
+	return true
+}
+
+// clipCodexSnapshotText returns text whole if it fits, else its longest
+// rune-aligned prefix that fits with a truncation marker, else "".
+func clipCodexSnapshotText(text string, fits func(string) bool) string {
+	const marker = "…"
+	if fits(text) {
+		return text
+	}
+	clip := func(n int) string {
+		for n > 0 && !utf8.RuneStart(text[n]) {
+			n--
+		}
+		return text[:n] + marker
+	}
+	// Longest n in [0, len(text)) whose clip fits; clip(n) grows with n.
+	n := sort.Search(len(text), func(n int) bool { return !fits(clip(n)) }) - 1
+	if n < 0 {
+		return ""
+	}
+	return clip(n)
+}
+
+// heldCodexReplyIsNewer reports whether prior holds a verified reply that a
+// completion of generation (thread:turn) cannot be placed after: the reply
+// or the completion lacks a thread:turn identity. The snapshot records no
+// order between two identified turns, so that completion publishes.
+func heldCodexReplyIsNewer(prior hookStatusFile, generation string) bool {
+	if prior.CodexReplyFrom == "" || prior.CodexCompletedGeneration == "" {
+		return false
+	}
+	if generation != "" && generation == prior.CodexCompletedGeneration {
+		return false
+	}
+	heldThread := prior.CodexCompletedSessionID
+	_, ok := strings.CutPrefix(prior.CodexCompletedGeneration, heldThread+":")
+	return heldThread == "" || !ok || generation == ""
 }
 
 func handleCodexHooks(args []string) {

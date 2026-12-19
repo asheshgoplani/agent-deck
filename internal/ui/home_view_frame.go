@@ -555,7 +555,7 @@ func (h *Home) View() string {
 		return h.lastRenderedFrame
 	}
 
-	frame := resetScrollRegion + h.renderFrame()
+	frame := resetScrollRegion + h.composeFrame()
 	h.lastRenderedFrame = frame
 	if h.pendingFrameOp != "" && h.width > 0 && !h.initialLoading {
 		optiming.Since(h.pendingFrameOp, h.pendingFrameStart)
@@ -564,13 +564,49 @@ func (h *Home) View() string {
 	return frame
 }
 
-// renderFrame is the real frame builder behind View. Split out so View can
+// composeFrame is the single choke point every frame passes through before it
+// reaches the terminal. renderFrame draws text from many sources, some of it
+// set over the web (titles, tool names, notes, group and project paths); a
+// draw site that forgets to clean one of them must not let an escape
+// sequence through. So the drawn frame goes through termtext.CleanFrame,
+// which keeps printable text, newlines, tabs and SGR (colours) and drops
+// every other sequence and control whole. The escapes the deck itself needs
+// are added only AFTER that filter, so data can never smuggle one in:
+//
+//   - resetScrollRegion (ESC [ r), prefixed by View;
+//   - per-row DECAWM off/on (ESC [ ? 7 l / ESC [ ? 7 h), an SGR reset and,
+//     on rows the width conventions disagree on, erase-to-end-of-line
+//     (ESC [ K), plus an OSC 8 closer on a row whose fitting cut its link's
+//     closer: all from clampViewToViewport, run on the filtered rows.
+//
+// The only OSC the filter keeps is an OSC 8 link the deck's own pane
+// renderer made: the embedded terminal and the attached-pane preview tag the
+// links the vt emulator renders with a per-process secret
+// (termtext.TagLinks), and the filter re-emits only tagged links, checked and
+// without the tag, closing each at the end of its row. Stored, web, remote
+// and agent text cannot know the tag, so no draw site can make a link, cleaned
+// or not (draw sites still clean as a second line). OSC 22 pointer shapes and
+// synchronized-output marks are written straight to the terminal outside
+// View. A clean frame (the normal case) is returned as is, without
+// allocating.
+func (h *Home) composeFrame() string {
+	content, clamp := h.renderFrame()
+	content = termtext.CleanFrame(content)
+	if clamp {
+		content = clampViewToViewport(content, h.width, h.height)
+	}
+	return content
+}
+
+// renderFrame is the real frame builder behind View. It returns the frame
+// unfiltered and, for the main screen, unclamped (clamp true): composeFrame
+// filters it and then clamps it to the viewport. Split out so View can
 // cache the last rendered frame for the isAttaching fallback above without
 // threading a save through every return site. Runs only on the Bubble Tea
 // event-loop goroutine, as View always has.
-func (h *Home) renderFrame() string {
+func (h *Home) renderFrame() (string, bool) {
 	if h.width == 0 {
-		return "Loading..."
+		return "Loading...", false
 	}
 
 	var renderStart time.Time
@@ -590,142 +626,142 @@ func (h *Home) renderFrame() string {
 					h.width, h.height,
 					minTerminalWidth, minTerminalHeight,
 				)),
-		)
+		), false
 	}
 
 	// The ask modal holds the keyboard while open, so it is drawn above
 	// everything (it can only open when no other modal is up).
 	if h.askDialog.IsVisible() {
-		return h.askDialog.View()
+		return h.askDialog.View(), false
 	}
 
 	// A pending worktree hook approval is shown above everything else.
 	if h.hookTrustDialog.IsVisible() {
-		return h.hookTrustDialog.View()
+		return h.hookTrustDialog.View(), false
 	}
 
 	// Show loading splash during initial session load
 	if h.initialLoading {
-		return renderLoadingSplash(h.width, h.height, h.animationFrame)
+		return renderLoadingSplash(h.width, h.height, h.animationFrame), false
 	}
 
 	// Show quitting splash during shutdown
 	if h.isQuitting {
 		if h.restartRequested {
-			return renderShutdownSplash(h.width, h.height, h.animationFrame, "Restarting...")
+			return renderShutdownSplash(h.width, h.height, h.animationFrame, "Restarting..."), false
 		}
-		return renderQuittingSplash(h.width, h.height, h.animationFrame)
+		return renderQuittingSplash(h.width, h.height, h.animationFrame), false
 	}
 
 	// Setup wizard takes over entire screen
 	if h.setupWizard.IsVisible() {
-		return h.setupWizard.View()
+		return h.setupWizard.View(), false
 	}
 	if h.onboarding.IsVisible() {
-		return h.onboarding.View()
+		return h.onboarding.View(), false
 	}
 
 	// Delivery and watcher panels are modal (before settings panel)
 	if h.triggersPanel.IsVisible() {
-		return h.triggersPanel.View()
+		return h.triggersPanel.View(), false
 	}
 	if h.deadLetterPanel != nil && h.deadLetterPanel.IsVisible() {
-		return h.deadLetterPanel.View()
+		return h.deadLetterPanel.View(), false
 	}
 	if h.todosPanel.IsVisible() {
-		return h.todosPanel.View()
+		return h.todosPanel.View(), false
 	}
 	if h.remoteChatView.IsVisible() {
-		return h.remoteChatView.View()
+		return h.remoteChatView.View(), false
 	}
 	if h.agentsPanel.IsVisible() {
-		return h.agentsPanel.View()
+		return h.agentsPanel.View(), false
 	}
 	if h.watcherPanel.IsVisible() {
-		return h.watcherPanel.View()
+		return h.watcherPanel.View(), false
 	}
 
 	if h.toolVisibilityPanel != nil && h.toolVisibilityPanel.IsVisible() {
-		return h.toolVisibilityPanel.View()
+		return h.toolVisibilityPanel.View(), false
 	}
 
 	// Settings panel is modal
 	if h.settingsPanel.IsVisible() {
-		return h.settingsPanel.View()
+		return h.settingsPanel.View(), false
 	}
 
 	// Overlays take full screen
 	if h.helpOverlay.IsVisible() {
-		return h.helpOverlay.View()
+		return h.helpOverlay.View(), false
 	}
 	if h.search.IsVisible() {
-		return h.search.View()
+		return h.search.View(), false
 	}
 	if h.globalSearch.IsVisible() {
-		return h.globalSearch.View()
+		return h.globalSearch.View(), false
 	}
 	if h.newDialog.IsVisible() {
-		return h.newDialog.View()
+		return h.newDialog.View(), false
 	}
 	if h.groupDialog.IsVisible() {
-		return h.groupDialog.View()
+		return h.groupDialog.View(), false
 	}
 	if h.forkDialog.IsVisible() {
-		return h.forkDialog.View()
+		return h.forkDialog.View(), false
 	}
 	if h.confirmDialog.IsVisible() {
-		return h.confirmDialog.View()
+		return h.confirmDialog.View(), false
 	}
 	if h.mcpDialog.IsVisible() {
-		return h.mcpDialog.View()
+		return h.mcpDialog.View(), false
 	}
 	if h.pluginDialog.IsVisible() {
-		return h.pluginDialog.View()
+		return h.pluginDialog.View(), false
 	}
 	if h.editSessionDialog.IsVisible() {
-		return h.editSessionDialog.View()
+		return h.editSessionDialog.View(), false
 	}
 	if h.editPathsDialog.IsVisible() {
-		return h.editPathsDialog.View()
+		return h.editPathsDialog.View(), false
 	}
 	if h.skillDialog.IsVisible() {
-		return h.skillDialog.View()
+		return h.skillDialog.View(), false
 	}
 	if h.geminiModelDialog.IsVisible() {
-		return h.geminiModelDialog.View()
+		return h.geminiModelDialog.View(), false
 	}
 	if h.scrollbackPager.IsVisible() {
-		return h.scrollbackPager.View()
+		return h.scrollbackPager.View(), false
 	}
 	if h.contextPager.IsVisible() {
-		return h.contextPager.View()
+		return h.contextPager.View(), false
 	}
 	if h.sessionPickerDialog.IsVisible() {
-		return h.sessionPickerDialog.View()
+		return h.sessionPickerDialog.View(), false
 	}
 	if h.codeBlockDialog.IsVisible() {
-		return h.codeBlockDialog.View()
+		return h.codeBlockDialog.View(), false
 	}
 	if h.worktreeFinishDialog.IsVisible() {
-		return h.worktreeFinishDialog.View()
+		return h.worktreeFinishDialog.View(), false
 	}
 	if h.reportDialog.IsVisible() {
-		return h.reportDialog.View()
+		return h.reportDialog.View(), false
 	}
 	if h.whatsNewDialog.IsVisible() {
-		return h.whatsNewDialog.View()
+		return h.whatsNewDialog.View(), false
 	}
 	if h.feedbackDialog.IsVisible() {
-		return h.feedbackDialog.View()
+		return h.feedbackDialog.View(), false
 	}
 	if h.telemetryDialog != nil && h.telemetryDialog.IsVisible() {
-		return h.telemetryDialog.View()
+		return h.telemetryDialog.View(), false
 	}
 	if h.zoxidePicker.IsVisible() {
-		return h.zoxidePicker.View()
+		return h.zoxidePicker.View(), false
 	}
 	if h.showCostDashboard {
-		return h.costDashboard.View()
+		return h.costDashboard.View(), false
 	}
 
 	// Reuse viewBuilder to reduce allocations (reset and pre-allocate)
@@ -1167,7 +1203,7 @@ func (h *Home) renderFrame() string {
 			content = h.renderSessionSwitcherOverlay(content)
 		}
 	}
-	return clampViewToViewport(content, h.width, h.height)
+	return content, true
 }
 
 // renderPanelTitle creates a styled section title with underline
@@ -1578,7 +1614,19 @@ func clampRows(content string, width, height int, autoWrapOff bool) string {
 		if autoWrapOff {
 			rendered.WriteString(ansi.ResetModeAutoWrap)
 		}
-		rendered.WriteString(fitTerminalRow(expandTabs(line), width))
+		row := fitTerminalRow(expandTabs(line), width)
+		if !autoWrapOff {
+			// fitViewportRows runs before the frame filter, which keeps no
+			// erase from the drawn content; the final clamp adds its own
+			// erase to every row that still needs one.
+			row = strings.TrimSuffix(row, sgrReset+ansi.EraseLineRight)
+		}
+		rendered.WriteString(row)
+		if autoWrapOff && rowLeavesLinkOpen(row) {
+			// Fitting may cut a row's OSC 8 closer off with its tail; the
+			// link must not reach into the next row.
+			rendered.WriteString(oscLinkClose)
+		}
 		if autoWrapOff {
 			rendered.WriteString(ansi.SetModeAutoWrap)
 		}
@@ -1586,6 +1634,15 @@ func clampRows(content string, width, height int, autoWrapOff bool) string {
 	}
 
 	return rendered.String()
+}
+
+// oscLinkClose ends an OSC 8 link, in the form termtext.CleanFrame emits.
+const oscLinkClose = "\x1b]8;;\x07"
+
+// rowLeavesLinkOpen reports a row whose last OSC 8 is not a closer.
+func rowLeavesLinkOpen(row string) bool {
+	i := strings.LastIndex(row, "\x1b]8;")
+	return i >= 0 && !strings.HasPrefix(row[i:], oscLinkClose)
 }
 
 // ensureExactWidth ensures each line in content has exactly the specified visual width.
@@ -1660,7 +1717,7 @@ func (h *Home) renderDualColumnLayout(contentHeight int) string {
 		sessionsTitle = fmt.Sprintf("SESSIONS %d%%", 100-pct)
 		previewTitle = fmt.Sprintf("PREVIEW %d%%", pct)
 	}
-	leftTitle := h.renderPanelTitle(sessionsTitle, leftWidth)
+	leftTitle := h.renderSidebarTitle(sessionsTitle, leftWidth)
 	leftContent := h.renderSessionList(leftWidth, panelContentHeight)
 	// CRITICAL: Ensure left content has exactly panelContentHeight lines
 	leftContent = ensureExactHeight(leftContent, panelContentHeight)
@@ -1767,7 +1824,7 @@ func (h *Home) renderStackedLayout(totalHeight int) string {
 	}
 
 	// Session list (full width)
-	listTitle := h.renderPanelTitle(h.sidebarTitle(), h.width)
+	listTitle := h.renderSidebarTitle(h.sidebarTitle(), h.width)
 	listContent := h.renderSessionList(h.width, listHeight-2) // -2 for title
 	listContent = ensureExactHeight(listContent, listHeight-2)
 	b.WriteString(listTitle)
@@ -1798,7 +1855,7 @@ func (h *Home) renderSingleColumnLayout(totalHeight int) string {
 	// Full height for list
 	listHeight := totalHeight - 2 // -2 for title
 
-	listTitle := h.renderPanelTitle(h.sidebarTitle(), h.width)
+	listTitle := h.renderSidebarTitle(h.sidebarTitle(), h.width)
 	listContent := h.renderSessionList(h.width, listHeight)
 	listContent = ensureExactHeight(listContent, listHeight)
 

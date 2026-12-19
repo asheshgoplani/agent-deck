@@ -497,7 +497,17 @@ var (
 // therefore checked against the tree a browser builds (hidesLoader): a page
 // whose tree would hold a loader the rewrite never saw as a tag is shown as
 // its source text instead, never live.
+//
+// NUL bytes are removed first. x/net/html reads a NUL before the body as
+// text that starts the body, while Chromium ignores it and stays in the
+// head: the trees differ (an element the browser keeps in the head is, in
+// Go's tree, in a body a later <frameset> throws away), and the check above
+// would read the wrong one. A browser never shows a NUL (it drops it, or
+// shows U+FFFD in its place), so pages read the same without them.
 func (in *inliner) inlineHTML(from string, src []byte) []byte {
+	if bytes.IndexByte(src, 0) >= 0 {
+		src = bytes.ReplaceAll(src, []byte{0}, nil)
+	}
 	doc := in.rewriteHTML(from, src)
 	if hidesLoader(doc) {
 		in.skipped++
@@ -628,19 +638,114 @@ func hidesLoader(doc []byte) bool {
 			seen[sig(t.Data, t.Attr)]++
 		}
 	}
+	// x/net/html stops building the tree at a <template> opened while an
+	// SVG/MathML element is open (in <desc>, <mi>, <foreignObject>, …): from
+	// there it drops every start tag and text that is not foreign content,
+	// where a browser keeps reading. The tree would then miss whatever
+	// follows, so the parse must reach a marker put at the very end, as
+	// text: the document's own hash, which the document cannot contain.
+	// Before it, "]]>" ends a CDATA section, "-->" a comment and "<p>" leaves
+	// SVG/MathML, so in a parser that did not stop the marker is a text node
+	// wherever the document ends, and in one that stopped it is never added
+	// (text outside foreign content is dropped). A document that ends inside
+	// a tag swallows the marker and falls back to source. A frameset page
+	// drops all text after its frameset; it cannot have stopped before it
+	// (the stopped parser drops <frameset>), so its frameset stands for the
+	// marker.
+	sum := sha256.Sum256(doc)
+	end := fmt.Sprintf("openpages-end-%x", sum)
+	marked := append(append(bytes.Clone(doc), "]]>--><p>"...), end...)
 	// Scripting on (the page) and off: a sandboxed srcdoc frame (the page
 	// sets "sandbox" itself) runs with scripting off, where a browser reads
 	// <noscript> content as markup, not raw text.
 	for _, scripting := range []bool{true, false} {
-		root, err := xhtml.ParseWithOptions(bytes.NewReader(doc), xhtml.ParseOptionEnableScripting(scripting))
+		root, err := xhtml.ParseWithOptions(bytes.NewReader(marked), xhtml.ParseOptionEnableScripting(scripting))
 		if err != nil {
 			return true
 		}
-		if treeHides(root, maps.Clone(seen), sig) {
+		if !treeHolds(root, end) || treeHides(root, maps.Clone(seen), sig) {
+			return true
+		}
+	}
+	return readsCDATAAtIntegrationPoint(doc, sum)
+}
+
+var cdataOpen = []byte("<![CDATA[")
+
+// readsCDATAAtIntegrationPoint reports whether x/net/html reads a CDATA
+// section where Chromium does not. Go reads "<![CDATA[" as CDATA whenever the
+// current node is an SVG/MathML element; Chromium not at an HTML or MathML
+// text integration point (svg desc, title, foreignObject; math mi, mo, mn,
+// ms, mtext, annotation-xml), where it is a bogus comment that ends at the
+// first ">" and what follows is markup. There Go's tree holds text where the
+// browser's holds elements, so the check above cannot be trusted. The rewrite
+// ends each CDATA it reads as a comment at that same ">", but not one inside
+// what it reads as raw text (<noscript>, markup in a sandboxed srcdoc frame;
+// an SVG <style>).
+//
+// A copy of doc is parsed with a mark after each "<![CDATA[": the mark is in
+// a text node only where Go read a CDATA section (or raw text). Any such
+// text node at an integration point, or in an HTML element that is not raw
+// text (an element the parser reopened there), counts as one. The mark is
+// letters and digits only: it moves no token boundary in either reading.
+func readsCDATAAtIntegrationPoint(doc []byte, sum [sha256.Size]byte) bool {
+	if !bytes.Contains(doc, cdataOpen) {
+		return false
+	}
+	mark := fmt.Sprintf("openpagescdata%x", sum)
+	marked := bytes.ReplaceAll(doc, cdataOpen, append(bytes.Clone(cdataOpen), mark...))
+	for _, scripting := range []bool{true, false} {
+		root, err := xhtml.ParseWithOptions(bytes.NewReader(marked), xhtml.ParseOptionEnableScripting(scripting))
+		if err != nil || cdataTextAtIntegrationPoint(root, mark) {
 			return true
 		}
 	}
 	return false
+}
+
+func cdataTextAtIntegrationPoint(n *xhtml.Node, mark string) bool {
+	if n.Type == xhtml.TextNode && strings.Contains(n.Data, mark) {
+		p := n.Parent
+		if p == nil || p.Type != xhtml.ElementNode {
+			return true
+		}
+		if p.Namespace == "" {
+			return !rawTextTags[p.Data]
+		}
+		switch p.Data {
+		case "desc", "title", "foreignObject", "mi", "mo", "mn", "ms", "mtext", "annotation-xml":
+			return true
+		}
+		return false
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if cdataTextAtIntegrationPoint(c, mark) {
+			return true
+		}
+	}
+	return false
+}
+
+// treeHolds reports whether a text node of the tree holds s, or the tree
+// has an HTML frameset (see hidesLoader).
+func treeHolds(root *xhtml.Node, s string) bool {
+	found := false
+	var walk func(*xhtml.Node)
+	walk = func(n *xhtml.Node) {
+		if found {
+			return
+		}
+		if n.Type == xhtml.ElementNode && n.Namespace == "" && n.Data == "frameset" ||
+			n.Type == xhtml.TextNode && strings.Contains(n.Data, s) {
+			found = true
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	return found
 }
 
 // treeHides reports whether the tree holds an HTML loader element not in

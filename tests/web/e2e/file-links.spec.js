@@ -8,7 +8,10 @@
 //   1. GET /api/settings serves the roots and the drawer shows them.
 //   2. Cmd-click on a file link under a root (in a mouse-capturing pane)
 //      opens a tab on /api/files that shows the file.
-//   3. An HTML file in a root is shown as source text: its script never runs.
+//   3. An HTML file in a root downloads: its script never runs.
+//   3a. PDF, images and .txt/.md/.log open in the tab (#3647); a PDF in
+//       Chrome's viewer under the same sandbox CSP as everything else; a
+//       file named .png that holds HTML downloads instead.
 //   4. Escape attempts (.., a symlink out, a directory) are refused.
 //   5. A file link outside the roots still copies the path.
 //
@@ -16,7 +19,7 @@
 // trusted-domains.spec.js. Desktop project only: the policy is
 // viewport-independent.
 
-import { test, expect } from '@playwright/test'
+import { test, expect, chromium } from '@playwright/test'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -92,9 +95,43 @@ function makeTree() {
   mkdirSync(join(root, 'sub'), { recursive: true })
   writeFileSync(join(root, 'notes.txt'), 'hello from the deck\n')
   writeFileSync(join(root, 'report.html'), '<title>x</title><script>window.opener && (window.opener.__pwned = true); document.title = "PWNED"</script>report body')
+  writeFileSync(join(root, 'report.pdf'), minimalPDF())
+  // A 1x1 PNG.
+  writeFileSync(join(root, 'shot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
+  writeFileSync(join(root, 'readme.md'), '# Title\n\n<b id="rendered">bold</b>\n')
+  // HTML wearing an allowlisted name.
+  writeFileSync(join(root, 'evil.png'), '<title>x</title><script>window.opener && (window.opener.__pwned = true); document.title = "PWNED"</script>')
   writeFileSync(join(tmp, 'secret.txt'), 'TOP SECRET')
   symlinkSync('../secret.txt', join(root, 'link-out'))
   return { tmp, root, cleanup: () => rmSync(tmp, { recursive: true, force: true }) }
+}
+
+// minimalPDF is a valid one-page PDF with a correct xref table.
+function minimalPDF() {
+  const objs = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>',
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offsets = []
+  objs.forEach((o, i) => {
+    offsets.push(pdf.length)
+    pdf += `${i + 1} 0 obj\n${o}\nendobj\n`
+  })
+  const xref = pdf.length
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` +
+    offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('') +
+    `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return pdf
+}
+
+// watchDownloads collects every download in pages the context opens from
+// now on (the link's popup is created blank, then navigated).
+function watchDownloads(context) {
+  const downloads = []
+  context.on('page', (p) => p.on('download', (d) => downloads.push(d)))
+  return downloads
 }
 
 // A fake pane like terminal-links.spec.js: prints OSC 8 file links and turns
@@ -194,15 +231,89 @@ test.describe('file_link_roots set', () => {
     await expect(tab.locator('body')).toHaveText('hello from the deck')
   })
 
-  test('an HTML file is shown as source and its script never runs', async ({ page, context }) => {
+  test('an HTML file downloads and its script never runs', async ({ page, context }) => {
     const box = await bootPane(page, fixture.base, [`file://${tree.root}/report.html`])
+    const downloads = watchDownloads(context)
     const popup = context.waitForEvent('page')
     await cmdClickRow(page, box, 0)
     const tab = await popup
-    await tab.waitForLoadState()
-    await expect(tab.locator('body')).toContainText('<script>')
+    await expect.poll(() => downloads.length, { timeout: 5000 }).toBe(1)
+    const dl = downloads[0]
+    expect(dl.suggestedFilename()).toBe('report.html')
     expect(await tab.title()).not.toBe('PWNED')
     expect(await page.evaluate(() => window.__pwned)).toBeUndefined()
+  })
+
+  // Issue #3647: the allowlist, by response headers.
+  test('PDF, images and plain text are served inline; everything else downloads', async ({ request }) => {
+    const want = {
+      'report.pdf': ['application/pdf', 'inline'],
+      'shot.png': ['image/png', 'inline'],
+      'notes.txt': ['text/plain; charset=utf-8', 'inline'],
+      'readme.md': ['text/plain; charset=utf-8', 'inline'],
+      'report.html': ['application/octet-stream', 'attachment'],
+      'evil.png': ['application/octet-stream', 'attachment'],
+    }
+    for (const [name, [type, disposition]] of Object.entries(want)) {
+      const res = await request.get(`${fixture.base}/api/files?path=${encodeURIComponent(`${tree.root}/${name}`)}`)
+      expect(res.status(), name).toBe(200)
+      const h = res.headers()
+      expect(h['content-type'], name).toBe(type)
+      expect(h['content-disposition'], name).toMatch(new RegExp(`^${disposition};`))
+      expect(h['x-content-type-options'], name).toBe('nosniff')
+      expect(h['content-security-policy'], name).toContain('sandbox')
+      expect(h['content-security-policy'], name).toContain("default-src 'none'")
+    }
+  })
+
+  test('an image opens in the tab', async ({ page }) => {
+    await page.goto(`${fixture.base}/api/files?path=${encodeURIComponent(`${tree.root}/shot.png`)}`)
+    const size = await page.locator('img').evaluate((img) => [img.naturalWidth, img.naturalHeight])
+    expect(size).toEqual([1, 1])
+  })
+
+  test('Markdown shows as plain text, not rendered', async ({ page }) => {
+    await page.goto(`${fixture.base}/api/files?path=${encodeURIComponent(`${tree.root}/readme.md`)}`)
+    await expect(page.locator('body')).toContainText('<b id="rendered">bold</b>')
+    await expect(page.locator('#rendered')).toHaveCount(0)
+  })
+
+  test('HTML named .png downloads and never runs', async ({ page, context }) => {
+    const box = await bootPane(page, fixture.base, [`file://${tree.root}/evil.png`])
+    const downloads = watchDownloads(context)
+    const popup = context.waitForEvent('page')
+    await cmdClickRow(page, box, 0)
+    const tab = await popup
+    await expect.poll(() => downloads.length, { timeout: 5000 }).toBe(1)
+    const dl = downloads[0]
+    expect(dl.suggestedFilename()).toBe('evil.png')
+    expect(await tab.title()).not.toBe('PWNED')
+    expect(await page.evaluate(() => window.__pwned)).toBeUndefined()
+  })
+
+  // The headless shell has no PDF viewer and downloads every PDF, so this
+  // one runs in full Chromium (`playwright install chromium` ships both).
+  // It pins that the viewer renders under the sandbox CSP every file gets.
+  test('a PDF opens in Chrome\'s viewer under the sandbox CSP', async () => {
+    const browser = await chromium.launch({ channel: 'chromium' })
+    try {
+      const page = await browser.newPage()
+      let downloaded = false
+      page.on('download', () => { downloaded = true })
+      const res = await page.goto(`${fixture.base}/api/files?path=${encodeURIComponent(`${tree.root}/report.pdf`)}`)
+      const csp = (await res.headersArray()).filter((h) => h.name.toLowerCase() === 'content-security-policy').map((h) => h.value).join(', ')
+      expect(csp).toContain('sandbox')
+      await expect.poll(() => page.frames().some((f) => f.url().startsWith('chrome-extension://'))).toBe(true)
+      const ext = page.frames().find((f) => f.url().startsWith('chrome-extension://'))
+      // The viewer's page selector reads "/ 1" once the document loaded.
+      await expect.poll(() => ext.evaluate(() => {
+        const tb = document.querySelector('pdf-viewer')?.shadowRoot?.querySelector('viewer-toolbar')
+        return tb?.shadowRoot?.querySelector('viewer-page-selector')?.shadowRoot?.textContent?.replace(/\s+/g, '') || ''
+      }), { timeout: 10_000 }).toBe('/1')
+      expect(downloaded).toBe(false)
+    } finally {
+      await browser.close()
+    }
   })
 
   test('escape attempts are refused', async ({ request }) => {

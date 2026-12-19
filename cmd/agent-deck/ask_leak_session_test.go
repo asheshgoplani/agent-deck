@@ -100,7 +100,9 @@ func TestAskSecretNeverLeaksThroughAgentSession(t *testing.T) {
 		t.Helper()
 		b, _ := json.Marshal(payload)
 		env := append([]string{"AGENTDECK_INSTANCE_ID=" + f.id, "AGENTDECK_PROFILE=" + deliveryE2EProfile}, extraEnv...)
-		out, errOut, code := e.run(string(b), env, "hook-handler")
+		// Fired by the pane's own Claude, as Claude fires its hooks: only
+		// such a hook drains the inbox (issue #3617).
+		out, errOut, code := e.paneHook(f, string(b), env...)
 		if code != 0 {
 			t.Fatalf("hook-handler %v: exit %d %s", payload["hook_event_name"], code, askRedact(errOut, sentinel))
 		}

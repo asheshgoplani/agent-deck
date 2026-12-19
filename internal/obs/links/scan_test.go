@@ -14,6 +14,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 )
 
 // fixtureSecret is in every fixture's prompt, tool input, tool output and
@@ -22,7 +24,7 @@ const fixtureSecret = "PROMPT-SECRET-7f3a"
 
 func openTestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "trace.db")+"?_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", sqliteuri.File(filepath.Join(t.TempDir(), "trace.db"))+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}

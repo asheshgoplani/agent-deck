@@ -97,6 +97,9 @@ func listCachedOptions(fs *flag.FlagSet, cached, jsonOutput, allProfiles, syncMo
 // handleListCached prints the status feed of one profile. No tmux, no
 // storage initialisation: a missing state.db is an empty feed.
 func handleListCached(profile string, includeSuperseded, noArchived bool) {
+	// The default profile's missing state.db is still an empty feed; an
+	// unknown named profile is refused (#3579).
+	requireExistingProfile(profile)
 	output, err := buildStatusFeed(profile, includeSuperseded, noArchived, time.Now())
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)

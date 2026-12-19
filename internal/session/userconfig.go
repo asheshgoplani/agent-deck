@@ -1417,9 +1417,20 @@ type VoicePerson struct {
 	Names []string `toml:"names,omitempty"`
 }
 
+// ActiveRemotes selects targets for polling and fleet-wide operations.
+// The full config remains available for listing and explicit named commands.
+func ActiveRemotes(remotes map[string]RemoteConfig) map[string]RemoteConfig {
+	active := maps.Clone(remotes)
+	maps.DeleteFunc(active, func(_ string, rc RemoteConfig) bool { return rc.Paused })
+	return active
+}
+
 type RemoteConfig struct {
 	// Host is the SSH destination (e.g., "user@host" or "user@host:port")
 	Host string `toml:"host,omitempty"`
+
+	// Paused skips polling, automatic updates and scheduled talkback when true (default false).
+	Paused bool `toml:"paused,omitempty"`
 
 	// AgentDeckPath is the path to agent-deck binary on the remote (default: "agent-deck")
 	AgentDeckPath string `toml:"agent_deck_path,omitempty"`
@@ -2239,6 +2250,51 @@ type NotificationsConfig struct {
 	// no parent, which the transition path cannot reach at all.
 	Desktop bool `toml:"desktop,omitempty"`
 
+	// AppName is sent as the notification's application name
+	// (notify-send --app-name) so a notification daemon can filter, mute or
+	// style agent-deck alerts, e.g. "agent-deck". Empty (default) sends none.
+	// Linux notify-send only; ignored by cmux and macOS (#3628).
+	AppName string `toml:"app_name,omitempty"`
+
+	// Category is the freedesktop notification category, e.g. "im.received"
+	// (notify-send --category). Empty (default) sends none. Linux only.
+	Category string `toml:"category,omitempty"`
+
+	// Sound is played with every desktop alert: a freedesktop sound-theme
+	// name such as "complete" (sent as a sound-name hint), or a file path
+	// (sent as a sound-file hint, or given to sound_command). Empty (default)
+	// means no sound. On macOS only a system sound name (e.g. "Glass") maps.
+	Sound string `toml:"sound,omitempty"`
+
+	// SoundWaiting overrides Sound for the waiting status. Unset uses Sound;
+	// "" turns sound off for waiting alerts only.
+	SoundWaiting *string `toml:"sound_waiting,omitempty"`
+
+	// SoundError overrides Sound for the error status. Unset uses Sound;
+	// "" turns sound off for error alerts only.
+	SoundError *string `toml:"sound_error,omitempty"`
+
+	// SoundCommand is a player argv, e.g. ["pw-play"] or
+	// ["canberra-gtk-play", "-f"]. When set, the resolved sound is appended
+	// as its last argument and played by it (no shell, bounded run), and the
+	// notifier gets no sound hint. Empty (default) uses the notifier's hint.
+	SoundCommand []string `toml:"sound_command,omitempty"`
+
+	// SkipAttached skips the whole alert (banner, sound and command) for a
+	// session that a non-control-mode tmux client is attached to, i.e. one
+	// you are looking at. Asked of the session's own tmux socket with
+	// list-clients. Default: false. If tmux cannot answer, the alert fires.
+	SkipAttached bool `toml:"skip_attached,omitempty"`
+
+	// Command is an argv run on every desktop alert with a JSON event on
+	// stdin (id, title, profile, from, to, parent_session_id, tmux_session,
+	// tool, timestamp, message). Executed directly, never through a shell;
+	// no session text is put in argv; bounded by a 10s timeout; runs off the
+	// daemon's poll loop; output and errors go to the debug log only.
+	// title and message are agent-influenced text: the receiver must treat
+	// them as untrusted. Empty (default) runs nothing. Requires desktop = true.
+	Command []string `toml:"command,omitempty"`
+
 	// Sort picks the order of the notification bar (and so which session each
 	// Ctrl+b 1-9 key jumps to). "waiting" (default) lists the session that
 	// started waiting most recently first. "last_accessed" lists the session
@@ -2271,6 +2327,23 @@ func normalizeNotificationSort(mode string) string {
 // operator outside the TUI, so it must be asked for.
 func (n NotificationsConfig) GetDesktopEnabled() bool {
 	return n.Desktop
+}
+
+// SoundFor returns the sound to play for an alert entering status: the
+// per-status override when set (even to "", which means off), else Sound.
+// Empty means no sound.
+func (n NotificationsConfig) SoundFor(status string) string {
+	var override *string
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "waiting":
+		override = n.SoundWaiting
+	case "error":
+		override = n.SoundError
+	}
+	if override != nil {
+		return strings.TrimSpace(*override)
+	}
+	return strings.TrimSpace(n.Sound)
 }
 
 // GetTransitionEventsEnabled returns whether transition event dispatch is enabled.
@@ -2619,9 +2692,9 @@ func (c *UserConfig) GetSendTransport() string {
 
 // SendSettings is the [send] section.
 type SendSettings struct {
-	// TagSends prefixes Claude-to-Claude, Pi-to-Pi and Pi-to-Claude sends
-	// with one "[agent-deck from:<sender-id>]" line. Claude reply routing
-	// is automatic; Pi attribution requires an explicit reply. Default true (nil).
+	// TagSends prefixes Claude-to-Claude, Claude-to-Codex, Pi-to-Pi and Pi-to-Claude sends
+	// with one "[agent-deck from:<sender-id>]" line. Claude senders get automatic
+	// replies (Codex needs a verified sender pane, accepted local turn and notify). Pi requires an explicit reply. Default true (nil).
 	TagSends *bool `toml:"tag_sends,omitempty"`
 }
 
@@ -5051,6 +5124,46 @@ func ReloadUserConfig() (*UserConfig, error) {
 	userConfigCache = nil
 	userConfigCacheMu.Unlock()
 	return LoadUserConfig()
+}
+
+// EditRemoteConfigs serializes remote edits across processes. Reload after
+// acquiring the lock: even the CLI may have cached config during dispatch.
+// The callback edits a private copy and must not do SSH or prompt the user.
+func EditRemoteConfigs(edit func(map[string]RemoteConfig) error) error {
+	path, err := GetUserConfigPath()
+	if err != nil {
+		return fmt.Errorf("resolving config path: %w", err)
+	}
+	// Keep the first write's config directory private before creating the lock.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("creating config directory: %w", err)
+	}
+	lock, err := AcquireConfigFileLock(path)
+	if err != nil {
+		return fmt.Errorf("locking config: %w", err)
+	}
+	defer lock.Release()
+
+	cfg, err := ReloadUserConfig()
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w", err)
+	}
+	updated := *cfg
+	updated.Remotes = make(map[string]RemoteConfig, len(cfg.Remotes))
+	maps.Copy(updated.Remotes, cfg.Remotes)
+	if err := edit(updated.Remotes); err != nil {
+		return err
+	}
+	if maps.Equal(updated.Remotes, cfg.Remotes) {
+		return nil
+	}
+	if len(updated.Remotes) == 0 {
+		updated.Remotes = nil
+	}
+	if err := SaveUserConfig(&updated); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+	return nil
 }
 
 // SaveUserConfig writes the config to config.toml using atomic write pattern.

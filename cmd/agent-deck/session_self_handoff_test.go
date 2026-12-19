@@ -181,13 +181,13 @@ func TestSessionSwitchAccount_SelfTargetHandsOffBeforeTheSwitch(t *testing.T) {
 				rest := os.Args[i+1:]
 				switch os.Getenv("AGENT_DECK_SELF_HANDOFF_HELPER") {
 				case "switch-account":
-					handleSessionSwitchAccount("ch_support_test", rest)
+					handleSessionSwitchAccount(cliTestProfile, rest)
 				case "restart":
-					handleSessionRestart("ch_support_test", rest)
+					handleSessionRestart(cliTestProfile, rest)
 				case "core-restart":
-					cliSessionRestart("ch_support_test", rest)
+					cliSessionRestart(cliTestProfile, rest)
 				case "switch":
-					handleSessionSwitch("ch_support_test", rest)
+					handleSessionSwitch(cliTestProfile, rest)
 				}
 				os.Exit(0)
 			}
