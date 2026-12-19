@@ -2193,10 +2193,8 @@ func (h *Home) renderNotesSection(inst *session.Instance, width, maxLines int) s
 				displayLines = rawLines[:notesBodyLines]
 			}
 			for _, line := range displayLines {
-				// Notes are web-editable free text: draw-time clean, keeping
-				// only SGR colours (stored value is never rewritten).
-				safe := termtext.CleanKeepSGR(line)
-				safe = strings.ReplaceAll(safe, "\n", "")
+				// Only the theme supplies styling for stored notes.
+				safe := termtext.CleanField(line)
 				// #937 v2: cellTruncate (not ansi.Truncate) is the truncation
 				// gate for pane content. ansi/uniseg miss keycap clusters
 				// (#️⃣ 0️⃣–9️⃣ *️⃣) — exactly the emoji @jennings reported

@@ -372,6 +372,7 @@ type Home struct {
 
 	// Inline preview notes editing
 	notesEditor           textarea.Model
+	notesEditorInitial    string
 	notesEditing          bool
 	notesEditingSessionID string
 
