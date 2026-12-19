@@ -18,6 +18,13 @@ var scrubRules = []struct {
 	re   *regexp.Regexp
 	repl string
 }{
+	// Credentials in a URL: the password of scheme://user:password@host,
+	// up to the last "@" of the authority (a password may hold "@", ":",
+	// "&" and other punctuation). The scheme, user and host are kept.
+	{regexp.MustCompile(`\b([A-Za-z][A-Za-z0-9+.-]*://[^\s:/?#@\[\]]*):[^\s/?#]+@`), "${1}:" + redacted + "@"},
+	// Signing and key query parameters (?key=, &sig=, X-Amz-Signature=...).
+	// token=, access_token=, secret= and the like are namedValueRe's.
+	{regexp.MustCompile(`(?i)([?&](?:key|sig|signature|x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential)=)[^\s&#"'<>]+`), "${1}" + redacted},
 	// PEM private key blocks (whole block, or an unterminated head).
 	{regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`), redacted},
 	// Authorization: Bearer/Basic <value>, and a bare "Bearer <value>".
@@ -38,7 +45,9 @@ var scrubRules = []struct {
 
 // namedValueRe matches name=value / name: value for secret-shaped names.
 // A Bearer/Basic value is left to the Authorization rule, which keeps the
-// scheme word; every other value is replaced.
+// scheme word. A value already redacted is kept, and so is the host after
+// a URL password the URL rule redacted ("x-access-token:[redacted]@host");
+// every other value is replaced.
 var namedValueRe = regexp.MustCompile(`(?i)\b([A-Za-z0-9_-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|auth)[A-Za-z0-9_-]*)(["']?\s*[:=]\s*["']?)([^\s"'&;|,}]+)`)
 
 // Scrub removes secret-shaped substrings from s. It is applied to every
@@ -53,7 +62,7 @@ func Scrub(s string) string {
 	return namedValueRe.ReplaceAllStringFunc(s, func(m string) string {
 		parts := namedValueRe.FindStringSubmatch(m)
 		v := strings.ToLower(parts[3])
-		if v == "bearer" || v == "basic" || v == redacted {
+		if v == "bearer" || v == "basic" || v == redacted || strings.HasPrefix(v, redacted+"@") {
 			return m
 		}
 		return parts[1] + parts[2] + redacted
