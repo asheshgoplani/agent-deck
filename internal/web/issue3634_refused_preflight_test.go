@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -8,8 +9,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
-	"github.com/asheshgoplani/agent-deck/internal/testutil"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -19,8 +20,9 @@ import (
 // session alive; the right answer is an error the client can retry, not
 // TMUX_SESSION_NOT_FOUND.
 //
-// A bound socket refuses every connect. Record a private server's PID
-// to model the earlier capture needed on hosts without /proc/net/unix.
+// Learn the owner from a real capture before substituting a refusing
+// socket. Using the public capture path also lets this test run on the
+// merge base, which lacks the PID registry.
 func TestIssue3634_WebPreflightRefusalIsNotMissing(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not installed")
@@ -36,16 +38,40 @@ func TestIssue3634_WebPreflightRefusalIsNotMissing(t *testing.T) {
 	}
 	t.Setenv("TMUX_TMPDIR", tmp)
 	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_PANE", "")
 	const socket = "i3634w"
+	path := filepath.Join(dir, socket)
+	live := path
+	run := func(args ...string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "tmux", append([]string{"-S", live, "-f", "/dev/null"}, args...)...)
+		return cmd.Run()
+	}
+	var sessions []*tmux.Session
+	for _, name := range []string{"work", "other"} {
+		if err := run("new-session", "-d", "-x", "100", "-y", "30", "-s", name, "sleep 120"); err != nil {
+			t.Fatalf("start private session %s: %v", name, err)
+		}
+		t.Cleanup(func() { _ = run("kill-session", "-t", "="+name) })
+		sessions = append(sessions, &tmux.Session{Name: name, SocketName: socket})
+	}
+	if got := tmux.PrimePaneCaptures(sessions); got != len(sessions) {
+		t.Fatalf("primed %d of %d private sessions", got, len(sessions))
+	}
+	if err := os.Rename(path, path+".live"); err != nil {
+		t.Fatal(err)
+	}
+	live = path + ".live"
+
 	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = syscall.Close(fd) })
-	if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: filepath.Join(dir, socket)}); err != nil {
+	if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: path}); err != nil {
 		t.Fatal(err)
 	}
-	tmux.RecordServerPID(socket, testutil.PrivateTmuxServerPID(t))
 
 	exists, err := tmuxSessionExists("work", socket)
 	if err == nil {
