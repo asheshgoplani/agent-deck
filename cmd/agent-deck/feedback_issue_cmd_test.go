@@ -335,3 +335,51 @@ func TestFeedbackReport_HugePreviewSends(t *testing.T) {
 		t.Fatalf("gh body differs from the preview (sent %d bytes, shown %d)", len(sent), len(body))
 	}
 }
+
+func TestIssue3695SSHDryRunAndMacReplay(t *testing.T) {
+	env := setupReportTest(t, false, "", "")
+	dir := filepath.Join(os.Getenv("HOME"), ".ssh")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const marker = "solar9private"
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte("Host * !"+marker), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []issuereport.Kind{issuereport.KindBug, issuereport.KindIdea} {
+		args := []string{"--dry-run", "--title", marker, "--what", marker, "--surface", "mac app"}
+		plain, code := runReport(t, kind, "", args...)
+		if code != 0 || strings.Contains(plain, marker) {
+			t.Errorf("%s plain preview failed privacy check (exit %d)", kind, code)
+		}
+		out, code := runReport(t, kind, "", append(args, "--json")...)
+		if code != 0 || strings.Contains(out, marker) {
+			t.Errorf("%s JSON preview failed privacy check (exit %d)", kind, code)
+		}
+		replay, code := runReport(t, kind, out, "--dry-run", "--json", "--issue", "-")
+		if code != 0 || strings.Contains(replay, marker) || replay != out {
+			t.Errorf("%s Mac replay failed privacy or equality check (exit %d)", kind, code)
+		}
+	}
+	if len(env.fileOpts) != 0 {
+		t.Fatal("dry run tried to file")
+	}
+}
+
+func TestIssue3695SSHFollowUp(t *testing.T) {
+	setupReportTest(t, false, "", "")
+	le := setupLoopTest(t)
+	recordFixable(t, le)
+	dir := filepath.Join(le.home, ".ssh")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const marker = "solar9private"
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte("Host * !"+marker), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, code := runFixed(t, "", "9002", "--not-fixed", "--comment", marker, "--dry-run", "--json")
+	if code != 0 || strings.Contains(out, marker) {
+		t.Errorf("follow-up failed privacy check (exit %d)", code)
+	}
+}

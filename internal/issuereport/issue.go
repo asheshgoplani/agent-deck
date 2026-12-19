@@ -110,12 +110,14 @@ func (r Report) Validate() error {
 	return nil
 }
 
-// Build turns a report plus diagnostics into the issue to file. All user
-// text and diagnostics are passed through Scrub.
+// Build turns a report plus diagnostics into the issue to file. Only a
+// fixed summary is safe when SSH settings could occur in free text.
+// Otherwise all user text and diagnostics pass through Scrub.
 func Build(r Report, d Diagnostics) Issue {
-	if !refreshReportIdentity() {
-		return redactedIssue(r.Kind)
+	if ssh := readSSHSummary(); ssh.restricted() {
+		return summaryIssue(r.Kind, ssh)
 	}
+	refreshReportIdentity()
 	home, _ := os.UserHomeDir()
 	sc := func(s string) string { return strings.TrimSpace(Scrub(strings.TrimSpace(StripControl(s, true)), home)) }
 
@@ -172,7 +174,7 @@ func Build(r Report, d Diagnostics) Issue {
 		}
 	}
 	// As in SanitizeIssue, scrub the title text separately from the fixed
-	// prefix (an SSH alias may be "feature"). A preview is exactly what --issue
+	// prefix (a remote name may be "feature"). A preview is exactly what --issue
 	// accepts, byte for byte (the Mac app's send path). Every preview must
 	// also be sendable, so each field is capped (cut text marked
 	// "(trimmed)", the log keeping its newest lines) and the cap is
@@ -187,19 +189,29 @@ func Build(r Report, d Diagnostics) Issue {
 	return is
 }
 
-// Report fields have no provenance markers. When the SSH identity list is
-// incomplete, even an ordinary-looking word may be an included name. Keep
-// only the fixed form structure and replace every free-text field.
-func redactedIssue(k Kind) Issue {
+// A report can repeat configuration values anywhere, including in its
+// title or diagnostics. Counts cannot identify those words. Rebuild the
+// form from fixed text on both preview and replay, ignoring free text.
+func summaryIssue(k Kind, ssh sshSummary) Issue {
 	var sections []section
 	for _, heading := range Headings(k) {
-		sections = append(sections, section{heading, PlaceholderPath})
+		sections = append(sections, section{heading, noResponse})
 	}
 	return Issue{
-		Title:  TitlePrefix(k) + PlaceholderPath,
+		Title:  TitlePrefix(k) + "Report text omitted for SSH privacy",
 		Labels: LabelsFor(k),
-		Body:   renderBody(sections, PlaceholderPath),
+		Body:   renderBody(sections, ssh.String()),
 	}
+}
+
+// ScrubComment applies the same privacy policy to follow-up comments,
+// which do not pass through Build or SanitizeIssue.
+func ScrubComment(s string) string {
+	if readSSHSummary().restricted() {
+		return ""
+	}
+	home, _ := os.UserHomeDir()
+	return strings.TrimSpace(Scrub(strings.TrimSpace(StripControl(s, true)), home))
 }
 
 // fieldCap is the first cap, in bytes, on each field of a built body;
@@ -341,8 +353,9 @@ func SanitizeIssue(k Kind, is Issue) (Issue, error) {
 		return bad(fmt.Sprintf("issue title must start with %q and say something after it", prefix))
 	}
 	out := Issue{Labels: append([]string(nil), is.Labels...), Body: StripControl(is.Body, true)}
-	complete := refreshReportIdentity()
-	if complete {
+	ssh := readSSHSummary()
+	if !ssh.restricted() {
+		refreshReportIdentity()
 		home, _ := os.UserHomeDir()
 		out.Title = prefix + Scrub(title, home)
 		out.Body = scrubBody(k, out.Body, home)
@@ -363,8 +376,8 @@ func SanitizeIssue(k Kind, is Issue) (Issue, error) {
 			return bad(fmt.Sprintf("issue body lacks the %q section of the %s form", h, k))
 		}
 	}
-	if !complete {
-		return redactedIssue(k), nil
+	if ssh.restricted() {
+		return summaryIssue(k, ssh), nil
 	}
 	return out, nil
 }

@@ -4,7 +4,6 @@ import (
 	"net"
 	"os"
 	"os/user"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -208,7 +207,7 @@ func hostish(w string) bool {
 }
 
 // commonIdentityWords are names that are too common to scrub as bare
-// words even when an ssh config or the machine uses them: replacing "git"
+// words even when a remote or the machine uses them: replacing "git"
 // or "dev" everywhere makes a report unreadable and hides nothing. They
 // are still scrubbed where only a host or login goes (ssh dev, git@dev).
 var commonIdentityWords = map[string]bool{
@@ -251,15 +250,13 @@ var localIdentity = func() (hosts []string, users []string) {
 	return hosts, users
 }
 
-// configuredNames are the hosts and logins this user has told agent-deck
-// or ssh about.
+// Keep the generic scrubber independent of SSH configuration. It is also
+// used on crash messages before hashing them.
 type configuredNames struct {
-	hosts, users, paths []string
-	sshIncomplete       bool
+	hosts, users []string
 }
 
-// Configured identities are shared across report prose and diagnostics.
-var configuredIdentity = func() (c configuredNames) {
+func configuredIdentity() (c configuredNames) {
 	if cfg, err := session.LoadUserConfig(); err == nil && cfg != nil {
 		for name, rc := range cfg.Remotes {
 			c.hosts = append(c.hosts, name)
@@ -281,11 +278,6 @@ var configuredIdentity = func() (c configuredNames) {
 			c.hosts = append(c.hosts, h)
 		}
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		c.sshIncomplete = !c.readSSH(filepath.Join(home, ".ssh"))
-	} else {
-		c.sshIncomplete = true
-	}
 	return c
 }
 
@@ -299,31 +291,26 @@ var (
 	// identityHosts are replaced as bare words: this machine's names and
 	// the distinctive configured ones. identitySlotHosts are every known
 	// host name, replaced only where a host goes. identityUsers are
-	// this machine's login, the logins of agent-deck [remotes] and the
-	// ssh-config User values, minus common shared logins.
-	identityHosts      []string
-	identitySlotHosts  map[string]bool
-	identitySlotList   []string
-	identityUsers      []string
-	identityPaths      []string
-	identityIncomplete bool
+	// this machine's login and remote logins, minus shared accounts.
+	identityHosts     []string
+	identitySlotHosts map[string]bool
+	identitySlotList  []string
+	identityUsers     []string
 )
 
-func identity() ([]string, []string, []string, bool) {
+func identity() ([]string, []string) {
 	identityMu.Lock()
 	defer identityMu.Unlock()
 	loadIdentityLocked()
-	return identityHosts, identityUsers, identityPaths, identityIncomplete
+	return identityHosts, identityUsers
 }
 
-// Recheck includes at each preview and replay boundary. An earlier diagnostic
-// or a long-running TUI may have cached identities before a config changed.
-func refreshReportIdentity() bool {
+// Refresh remote names for each preview and replay in a long-running TUI.
+func refreshReportIdentity() {
 	identityMu.Lock()
 	defer identityMu.Unlock()
 	identityAt = time.Time{}
 	loadIdentityLocked()
-	return !identityIncomplete
 }
 
 func loadIdentityLocked() {
@@ -350,9 +337,6 @@ func loadIdentityLocked() {
 	}
 	identityHosts = cleanIdentity(bare, true)
 	identitySlotList = cleanIdentity(append(local, configured...), true)
-	sort.SliceStable(c.paths, func(i, j int) bool { return len(c.paths[i]) > len(c.paths[j]) })
-	identityPaths = c.paths
-	identityIncomplete = c.sshIncomplete
 	var users []string
 	for _, u := range cleanIdentity(append(lu, c.users...), false) {
 		if !commonIdentityWords[strings.ToLower(u)] {
@@ -364,7 +348,7 @@ func loadIdentityLocked() {
 }
 
 // isConfiguredHost reports whether w is this machine's name or a host
-// name or alias from agent-deck's [remotes] or the ssh config.
+// name or alias from agent-deck's [remotes].
 func isConfiguredHost(w string) bool {
 	identityMu.Lock()
 	defer identityMu.Unlock()
@@ -395,7 +379,6 @@ func cleanIdentity(in []string, hosts bool) []string {
 
 // Scrub returns s with private data replaced by placeholders:
 //
-//   - all text if SSH identity collection is incomplete -> <path>
 //   - paths under home (and any other /home/<name> or /Users/<name>) -> ~
 //   - private key blocks -> <private-key>
 //   - tokens (gh*_, github_pat_, sk-, xox*, AKIA, AIza, bot tokens, JWTs,
@@ -428,21 +411,7 @@ func scrubOnce(s, home string) string {
 	if s == "" {
 		return s
 	}
-	hosts, users, paths, incomplete := identity()
-	// Free text also reaches Scrub directly, e.g. a follow-up comment.
-	if incomplete {
-		return PlaceholderPath
-	}
-	for _, path := range paths {
-		if !strings.Contains(path, "/") {
-			s = replaceWord(s, path, PlaceholderPath, false)
-			continue
-		}
-		s = strings.ReplaceAll(s, path, PlaceholderPath)
-		if home != "" && strings.HasPrefix(path, "~/") {
-			s = strings.ReplaceAll(s, home+path[1:], PlaceholderPath)
-		}
-	}
+	hosts, users := identity()
 	home = strings.TrimRight(home, "/")
 	if home != "" && home != "/" {
 		s = replaceHome(s, home)
