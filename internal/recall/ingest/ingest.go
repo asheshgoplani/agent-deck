@@ -1386,7 +1386,7 @@ func (in *Ingester) projectCard(tx *sql.Tx, sessID int64) error {
 	err := tx.QueryRow(`SELECT body FROM msg WHERE sess_id=? AND class=? ORDER BY seq LIMIT 1`, sessID, int(classify.Prompt)).Scan(&body)
 	if err == nil {
 		if text, err := recall.DecompressBody(body); err == nil {
-			preview = recall.ClipBytes(strings.TrimSpace(string(text)), previewChars)
+			preview = cardPreview(strings.TrimSpace(string(text)))
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
