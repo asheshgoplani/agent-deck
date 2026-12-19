@@ -17,7 +17,7 @@ on:
   # previous version while the API may already advertise the new tag, so the
   # version-match check below failed on a race rather than on a real break —
   # and it was verifying the previous release, not the one being cut.
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers] read-only token, no secrets; checks out the default branch, never the triggering run's code or artifacts
     workflows: ['Release']
     types:
       - completed
@@ -55,5 +55,7 @@ jobs:
       && (github.event_name != 'release' || !github.event.release.prerelease)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Verify homebrew tap publishes a working formula
         run: bash scripts/verify-homebrew-install.sh
