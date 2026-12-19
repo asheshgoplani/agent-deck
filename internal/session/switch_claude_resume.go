@@ -3,9 +3,11 @@ package session
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 )
 
@@ -90,12 +92,11 @@ func (r claudeRefresh) transcript(inst *Instance) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The file may have been truncated since the reachability check.
-	if !bytes.Contains(data, []byte(`"sessionId"`)) {
-		return nil, fmt.Errorf("destination lost conversation data for %s", r.id)
-	}
 	if err := validateJSONLIdentity(data, r.id); err != nil {
 		return nil, fmt.Errorf("validate Claude transcript: %w", err)
+	}
+	if !hasClaudeResumeTurn(data, r.id) {
+		return nil, fmt.Errorf("no complete conversation record for %s", r.id)
 	}
 	if continuedInSuccessor(r.targetRoot, files[0].Path) != "" {
 		return nil, fmt.Errorf("the conversation continued under a different ID")
@@ -110,6 +111,33 @@ func (r claudeRefresh) transcript(inst *Instance) ([]byte, error) {
 		}
 	}
 	return data, nil
+}
+
+// Identity validation tolerates an interrupted final append. Require a
+// complete main-conversation turn in the very bytes we are about to pin.
+func hasClaudeResumeTurn(data []byte, id string) bool {
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		var record struct {
+			SessionID   string          `json:"sessionId"`
+			Type        string          `json:"type"`
+			IsSidechain bool            `json:"isSidechain"`
+			Message     json.RawMessage `json:"message"`
+		}
+		if json.Unmarshal(line, &record) != nil || record.SessionID != id || record.IsSidechain {
+			continue
+		}
+		if record.Type != "user" && record.Type != "assistant" {
+			continue
+		}
+		// Native switches also support a plain string in the message field.
+		if strings.TrimSpace(portableString(record.Message)) != "" {
+			return true
+		}
+		if msg, ok := parseClaudeTranscriptLine(line); ok && msg.Role == record.Type {
+			return true
+		}
+	}
+	return false
 }
 
 func (r claudeRefresh) beforeStop(inst *Instance) (transcriptSnapshot, error) {

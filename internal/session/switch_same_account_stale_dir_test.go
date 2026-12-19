@@ -217,3 +217,72 @@ config_dir = "~/acct-previous"
 		})
 	}
 }
+
+// Both stores can contain identical bytes while the first turn is still
+// being written. Only an interrupted append after a complete turn is safe.
+func TestSwitchSameAccount_RefreshNeedsARecord(t *testing.T) {
+	const sid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	const part = `{"type":"user","sessionId":"` + sid + `","message":`
+	const turn = part + `{"role":"user","content":"hello"}}`
+	const metadata = `{"type":"progress","sessionId":"` + sid + `"}` + "\n"
+	for _, tc := range []struct {
+		name, body string
+		resumable  bool
+	}{
+		{"complete", turn + "\n", true},
+		{"no-terminator", turn, true},
+		{"complete-plus-torn", turn + "\n" + part, true},
+		{"torn-only", part, false},
+		{"torn-terminated", part + "\n", false},
+		{"empty", "", false},
+		{"metadata-plus-torn", metadata + part, false},
+		{"unbound-turn", metadata + `{"type":"user","message":{"content":"hello"}}`, false},
+		{"missing-message", `{"type":"user","sessionId":"` + sid + `"}`, false},
+		{"null-message", part + `null}`, false},
+		{"sidechain-only", part + `{"content":"hello"},"isSidechain":true}`, false},
+		{"string-message", part + `"hello"}`, true},
+		{"assistant", metadata + `{"type":"assistant","sessionId":"` + sid + `","message":{"content":[{"type":"text","text":"hello"}]}}`, true},
+		{"foreign-after-turn", turn + "\n" + strings.Replace(turn, sid, "other", 1), false},
+		{"malformed-prefix", part + "\n" + turn, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, home, project, restore := setupSwitchStaleDestinationFixture(t)
+			defer restore()
+			require.NoError(t, os.MkdirAll(project, 0o700))
+			for _, account := range []string{"personal", "seminno"} {
+				writeAccountTranscript(t, home, account, project, sid, tc.body)
+				require.NoError(t, os.WriteFile(filepath.Join(home, ".claude-"+account, "settings.json"), []byte(`{"cleanupPeriodDays":36500}`), 0o600))
+			}
+			source := cfg.GetProfileClaudeConfigDir("personal")
+			scratch := filepath.Join(home, "scratch")
+			require.NoError(t, os.MkdirAll(scratch, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(scratch, "settings.json"), []byte(`{"cleanupPeriodDays":36500}`), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(scratch, scratchSourceMarker), []byte(source), 0o600))
+			require.NoError(t, os.Symlink(filepath.Join(source, "projects"), filepath.Join(scratch, "projects")))
+
+			nativeSwitchRunning = func(*Instance) bool { return true }
+			stops, starts := 0, 0
+			nativeSwitchStop = func(*Instance) error { stops++; return nil }
+			nativeSwitchStart = func(i *Instance) error {
+				starts++
+				i.prepareWorkerScratchConfigDirForSpawn()
+				i.ensureClaudeSessionIDFromDisk()
+				require.Contains(t, i.buildClaudeResumeCommand(), "--resume "+sid)
+				return nil
+			}
+			inst := &Instance{ID: "refresh-" + tc.name, Title: "worker", ProjectPath: project, GroupPath: "test", Tool: "claude", Command: "claude", Account: "seminno", ClaudeSessionID: sid, Status: StatusWaiting, WorkerScratchConfigDir: scratch}
+			result, err := ExecuteHarnessSwitch(cfg, inst, HarnessSwitchOptions{Target: SwitchPreviewTarget{Harness: "claude", Account: "seminno"}})
+			if !tc.resumable {
+				require.Zero(t, stops, "must refuse before stopping the worker")
+				require.Zero(t, starts)
+				require.Error(t, err)
+				require.Nil(t, result)
+				return
+			}
+			require.NoError(t, err)
+			require.True(t, result.Restarted)
+			require.Equal(t, 1, stops)
+			require.Equal(t, 1, starts)
+		})
+	}
+}
