@@ -239,6 +239,9 @@ func Save(dir string, r *Record) error {
 	if !validID(r.SendID) {
 		return fmt.Errorf("sendqueue: invalid send id %q", r.SendID)
 	}
+	if dir == "" {
+		return errors.New("sendqueue: empty queue directory")
+	}
 	b, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err

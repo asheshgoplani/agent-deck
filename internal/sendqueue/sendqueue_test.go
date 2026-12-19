@@ -233,6 +233,17 @@ func TestSaveRejectsNilAndInvalidID(t *testing.T) {
 	}
 }
 
+func TestIntakeSaveRejectsMissingDirectory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	rec := &Record{SendID: NewID(time.Now()), State: StateQueued}
+	if err := Save("", rec); err == nil {
+		t.Error("Save with an unspecified queue directory succeeded")
+	}
+	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
+		t.Fatalf("want empty working directory, got %v, err %v", entries, err)
+	}
+}
+
 func TestSaveConcurrentSameID(t *testing.T) {
 	dir := t.TempDir()
 	id := NewID(time.Now())
