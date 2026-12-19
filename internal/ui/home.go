@@ -40,6 +40,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/sysinfo"
 	"github.com/asheshgoplani/agent-deck/internal/telemetry"
 	"github.com/asheshgoplani/agent-deck/internal/terminal"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 	"github.com/asheshgoplani/agent-deck/internal/triggers"
 	"github.com/asheshgoplani/agent-deck/internal/update"
@@ -445,6 +446,7 @@ type Home struct {
 	// Preview cache (async fetching - View() must be pure, no blocking I/O)
 	previewCache      map[string]string    // previewKey -> cached preview content
 	previewCacheTime  map[string]time.Time // previewKey -> when cached (for expiration)
+	previewStored     map[string]bool      // previewKey -> cached text is a stored fallback record, not pane output
 	previewCacheMu    sync.RWMutex         // Protects previewCache for thread-safety
 	previewFetchingID string               // ID currently being fetched (prevents duplicate fetches)
 
@@ -1143,6 +1145,13 @@ type Home struct {
 	insertMode          bool
 	embeddedMode        bool
 	insertModeSessionID string
+	// Window the embedded client is attached to (the ":N" attach target),
+	// so sibling windows of one session are told apart.
+	insertModeHasWindow   bool
+	insertModeWindowIndex int
+	// Per-frame scratch for dimming sidebar rows (embedded_sidebar.go).
+	dimScratch        strings.Builder
+	dimOpen, dimClose string
 	// Full-fidelity embedded session state. Production wires sessionInput and
 	// sessionOutput from main; package tests that omit them keep exercising the
 	// legacy capture/send-keys path until their focused seam is migrated.
@@ -1751,9 +1760,14 @@ type attachReturnSyncedMsg struct{}
 
 // getAttachedSessionID returns the instance ID of the currently attached agentdeck session.
 // This detects which session the user is viewing, even if they switched via tmux directly.
+//
+// It runs once per status sweep, right after the sweep's tmux refresh. The
+// attached list comes through a live control pipe, or from the batched
+// listing that refresh took (no older than PollCacheReuseAge), and only
+// otherwise from a list-clients client of its own (#3657).
 func (h *Home) getAttachedSessionID() string {
-	attachedSessions, err := tmux.GetAttachedSessions()
-	if err != nil || len(attachedSessions) == 0 {
+	attachedSessions := tmux.GetAttachedSessionsOnSocketsWithin(tmux.PollCacheReuseAge)
+	if len(attachedSessions) == 0 {
 		return ""
 	}
 
@@ -3056,6 +3070,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 					h.previewCacheTime[msg.initialPreviewKey] = time.Now()
 					if msg.initialPreviewErr == nil {
 						h.previewCache[msg.initialPreviewKey] = expandTabs(msg.initialPreviewContent)
+						h.setPreviewSourceLocked(msg.initialPreviewKey, msg.initialPreviewPane)
 					}
 					h.previewCacheMu.Unlock()
 				}
@@ -3677,7 +3692,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.target != nil && msg.targetReady {
 			h.confirmDialog.ShowNotice("Harness transfer verified",
-				fmt.Sprintf("New %s target %q is verified and ready. %s", h.sessionTool(msg.target), h.sessionTitle(msg.target), msg.summary))
+				fmt.Sprintf("New %s target %q is verified and ready. %s", termtext.CleanField(h.sessionTool(msg.target)), h.sessionTitle(msg.target), msg.summary))
 			return h, settleCmd
 		}
 		if msg.nativeResult != nil && msg.nativeResult.DestinationReady {
@@ -4909,6 +4924,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// ingest — one chokepoint for local and remote previews alike — so
 			// the cached content is already what the terminal will render.
 			h.previewCache[msg.previewKey] = expandTabs(msg.content)
+			h.setPreviewSourceLocked(msg.previewKey, msg.fromPane)
 		}
 		h.previewCacheMu.Unlock()
 		return h, nil
@@ -8991,7 +9007,7 @@ func (h *Home) renderSessionItem(
 	}
 	instStatus := instState.status
 	instSubstate := instState.substate
-	instTool := instState.tool
+	instTool := termtext.CleanField(instState.tool)
 	// #3639: Color, Pin, the Maestro title and the activity times as one
 	// copy taken only if the session's lock is free right now (a web PATCH
 	// writes Color and the title under it), else the snapshot's copy. No
@@ -9145,7 +9161,7 @@ func (h *Home) renderSessionItem(
 	// Worktree branch badge for sessions running in git worktrees.
 	worktreeBadge := ""
 	if inst.IsWorktree() && inst.WorktreeBranch != "" {
-		branch := inst.WorktreeBranch
+		branch := termtext.CleanField(inst.WorktreeBranch)
 		branch = truncateDisplay(branch, 15, "...")
 		wtStyle := lipgloss.NewStyle().Foreground(ColorCyan)
 		if selected {
@@ -9179,7 +9195,7 @@ func (h *Home) renderSessionItem(
 	// SSH badge for remote sessions.
 	sshBadge := ""
 	if inst.IsSSH() {
-		host := inst.SSHHost
+		host := termtext.CleanField(inst.SSHHost)
 		host = truncateDisplay(host, 20, "...")
 		sshStyle := lipgloss.NewStyle().Foreground(ColorYellow)
 		if selected {

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -1404,5 +1405,27 @@ func TestSessionsCollectionPOSTForwardsGroupPath(t *testing.T) {
 	}
 	if gotGroup != "work/innotrade" {
 		t.Fatalf("groupPath = %q, want %q", gotGroup, "work/innotrade")
+	}
+}
+
+func TestSessionPatchRejectsUnsafeToolName(t *testing.T) {
+	for _, tool := range []string{"x\u001b]52;c;ZXZpbA==\u0007y", "a b", "claude\n", "\u009d52;c;x", "../x", strings.Repeat("a", 65)} {
+		srv := NewServer(Config{ListenAddr: "127.0.0.1:0", WebMutations: true})
+		srv.menuData = &fakeMenuDataLoader{snapshot: &MenuSnapshot{}}
+		called := false
+		srv.mutator = &fakeMutator{
+			updateSessionFn: func(id string, updates map[string]string) ([]string, bool, error) {
+				called = true
+				return nil, false, nil
+			},
+		}
+		b, _ := json.Marshal(map[string]string{"tool": tool})
+		req := newLocalRequest(http.MethodPatch, "/api/sessions/sess-1", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest || called {
+			t.Fatalf("tool %q: status %d called=%v: %s", tool, rr.Code, called, rr.Body.String())
+		}
 	}
 }

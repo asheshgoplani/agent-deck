@@ -6,6 +6,8 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // WorktreeFinishDialog handles the two-step worktree finish flow:
@@ -209,7 +211,7 @@ func (d *WorktreeFinishDialog) HandleKey(key string) (action string) {
 				target = d.targetInput.Placeholder
 			}
 			if target == d.branchName {
-				d.errorMsg = fmt.Sprintf("Cannot merge '%s' into itself", d.branchName)
+				d.errorMsg = fmt.Sprintf("Cannot merge '%s' into itself", termtext.CleanField(d.branchName))
 				return ""
 			}
 		}
@@ -295,12 +297,12 @@ func (d *WorktreeFinishDialog) viewOptions(titleStyle, labelStyle, valueStyle, c
 
 	// Session info
 	b.WriteString(labelStyle.Render("  Session:  "))
-	b.WriteString(valueStyle.Render(d.sessionTitle))
+	b.WriteString(valueStyle.Render(termtext.CleanField(d.sessionTitle)))
 	b.WriteString("\n")
 
 	b.WriteString(labelStyle.Render("  Branch:   "))
 	branchStyle := lipgloss.NewStyle().Foreground(ColorCyan).Bold(true)
-	b.WriteString(branchStyle.Render(d.branchName))
+	b.WriteString(branchStyle.Render(termtext.CleanField(d.branchName)))
 	b.WriteString("\n")
 
 	// Dirty status
@@ -400,13 +402,13 @@ func (d *WorktreeFinishDialog) viewConfirm(titleStyle, labelStyle, errStyle, foo
 
 	actionStyle := lipgloss.NewStyle().Foreground(ColorText)
 	if d.mergeEnabled {
-		b.WriteString(actionStyle.Render(fmt.Sprintf("  • Merge %s → %s", d.branchName, target)))
+		b.WriteString(actionStyle.Render(fmt.Sprintf("  • Merge %s → %s", termtext.CleanField(d.branchName), termtext.CleanField(target))))
 		b.WriteString("\n")
 	}
 	b.WriteString(actionStyle.Render("  • Remove worktree directory"))
 	b.WriteString("\n")
 	if !d.keepBranch {
-		b.WriteString(actionStyle.Render(fmt.Sprintf("  • Delete branch %s", d.branchName)))
+		b.WriteString(actionStyle.Render(fmt.Sprintf("  • Delete branch %s", termtext.CleanField(d.branchName))))
 		b.WriteString("\n")
 	}
 	b.WriteString(actionStyle.Render("  • Remove session from agent-deck"))

@@ -32,6 +32,13 @@ import (
 func seedIssue2539Records(t *testing.T) {
 	t.Helper()
 	at := time.Now().Add(-time.Minute)
+	// Records come from sessions of existing profiles; inbox export
+	// refuses a profile that does not exist (#3579).
+	for _, name := range []string{"A", "B"} {
+		if err := session.CreateProfile(name); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, p := range []struct{ profile, tag string }{{"A", "a"}, {"B", "b"}, {"", "blank"}} {
 		if err := session.CommitToInbox(session.UnownedInboxID, session.TransitionNotificationEvent{
 			ChildSessionID: p.tag + "-unowned", ChildTitle: p.tag + " unowned title", Profile: p.profile,

@@ -3444,7 +3444,7 @@ func (d *NewDialog) View() string {
 	content.WriteString(titleStyle.Render(title))
 	content.WriteString("\n")
 	groupInfoStyle := lipgloss.NewStyle().Foreground(ColorPurple) // Purple for group context
-	content.WriteString(groupInfoStyle.Render("  in group: " + d.parentGroupName))
+	content.WriteString(groupInfoStyle.Render("  in group: " + termtext.CleanField(d.parentGroupName)))
 	content.WriteString("\n")
 
 	if d.remoteCatalog != nil && d.remoteCatalog.Legacy {
@@ -3500,7 +3500,7 @@ func (d *NewDialog) View() string {
 			if toolLabel == "" {
 				toolLabel = "shell"
 			}
-			entry := fmt.Sprintf("%s  (%s @ %s)", rs.Title, toolLabel, shortPath)
+			entry := termtext.CleanField(fmt.Sprintf("%s  (%s @ %s)", rs.Title, toolLabel, shortPath))
 
 			if i == d.recentSessionCursor {
 				content.WriteString(pickerSelectedStyle.Render("  ▶ " + entry))

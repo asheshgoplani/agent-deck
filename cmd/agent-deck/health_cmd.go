@@ -56,7 +56,8 @@ func untrackedTmuxSessionsForHealth(profile string) []health.UntrackedTmuxSessio
 	if _, err := os.Stat(profileDir); err != nil {
 		return nil
 	}
-	storage, err := session.NewStorageWithProfile(profile)
+	// A profile directory with only health logs has no sessions to list.
+	storage, err := session.OpenStorage(profile, session.ExistingProfileOnly)
 	if err != nil {
 		return nil
 	}

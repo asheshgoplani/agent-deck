@@ -567,18 +567,22 @@ func remoteFollowUpUnattended(latest string, log *slog.Logger) {
 		log.Info("unattended_remote_followup_skipped", slog.String("reason", "config unreadable: "+err.Error()))
 		return
 	}
-	if config == nil || len(config.Remotes) == 0 {
+	if config == nil {
+		return
+	}
+	remotes := session.ActiveRemotes(config.Remotes)
+	if len(remotes) == 0 {
 		return
 	}
 
-	fmt.Printf("nudging %d remote(s) to check for v%s now\n", len(config.Remotes), latest)
-	log.Info("unattended_remote_nudge_start", slog.Int("remotes", len(config.Remotes)), slog.String("latest", latest))
-	nudgeRemotesAndRecord(context.Background(), config.Remotes, latest, log, session.NudgeRemoteOptions{}, os.Stdout)
+	fmt.Printf("nudging %d remote(s) to check for v%s now\n", len(remotes), latest)
+	log.Info("unattended_remote_nudge_start", slog.Int("remotes", len(remotes)), slog.String("latest", latest))
+	nudgeRemotesAndRecord(context.Background(), remotes, latest, log, session.NudgeRemoteOptions{}, os.Stdout)
 
 	if !session.GetUpdateSettings().GetSweepRemotes() {
 		return
 	}
-	sweepRemotesUnattended(latest, log, config)
+	sweepRemotesUnattended(latest, log, &session.UserConfig{Remotes: remotes})
 }
 
 // nudgeRemotesAndRecord runs one nudge pass, prints a line per remote and

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"os"
-
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
@@ -14,17 +12,8 @@ func applyClaudeCwdSync(instanceID, newCwd string) {
 		return
 	}
 
-	profiles, err := session.ListProfiles()
-	if err != nil || len(profiles) == 0 {
-		p := os.Getenv("AGENTDECK_PROFILE")
-		if p == "" {
-			p = session.DefaultProfile
-		}
-		profiles = []string{p}
-	}
-
-	for _, profile := range profiles {
-		storage, err := session.NewStorageWithProfile(profile)
+	for _, profile := range hookSyncProfiles() {
+		storage, err := session.OpenStorage(profile, session.ExistingProfileOnly)
 		if err != nil {
 			continue
 		}
