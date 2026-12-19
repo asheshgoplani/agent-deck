@@ -2463,6 +2463,14 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err, message))
 	}
 	i.persistLaunchDecision() // before any message wait (sister path to Start())
+	// A prompt agy took on its command line never passes the send path, which
+	// records what it submits: record it here, so the pane reader can tell
+	// the echoed prompt from the reply (#3621 review B1).
+	if message != "" && promptEmbeddedInCommand && IsAntigravityCompatible(i.Tool) {
+		if err := i.tmuxSession.RecordLaunchPrompt(message); err != nil {
+			sessionLog.Warn("record_submitted_prompt_failed", slog.String("error", err.Error()))
+		}
+	}
 
 	// One generation for this spawn, shared by the ownership claim and the
 	// fast-death watcher (sister path to Start()).
@@ -2933,7 +2941,20 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 						return nil
 					}
 				}
+				// An Antigravity menu (sign-in, workspace trust) blocks on
+				// the operator: waiting even once seen (#3624). Captured only
+				// when the session would otherwise read idle.
+				agyMenu := false
+				if i.tmuxSession != nil && i.tmuxSession.IsAcknowledged() && pass.IsAntigravityCompatible(i.Tool) {
+					open, stopped := i.antigravityMenuOnScreenLocked(pass)
+					if stopped {
+						return nil
+					}
+					agyMenu = open
+				}
 				switch {
+				case agyMenu:
+					i.Status = StatusWaiting
 				case foregroundBusy:
 					// Stop can arrive before Claude removes its live spinner.
 					// A fresh waiting hook cannot override that frame (#2502).
@@ -3143,6 +3164,12 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 		// even after the user has attached; keep surfacing that as running.
 		if i.Tool == "shell" && i.shellForegroundRunning(pass) {
 			i.Status = StatusRunning
+		} else if open, stopped := i.antigravityMenuOnScreenLocked(pass); stopped {
+			return nil
+		} else if open {
+			// An Antigravity menu (sign-in, workspace trust) blocks on
+			// the operator: waiting even once seen (#3624).
+			i.Status = StatusWaiting
 		} else {
 			i.Status = StatusIdle
 		}

@@ -7,13 +7,16 @@ import (
 
 // PromptDetectorTool maps a session tool to the prompt detector arm that
 // reads its pane: Claude-compatible tools read as "claude", Codex-compatible
-// ones as "codex", anything else as itself.
+// ones as "codex", Antigravity-compatible ones as "antigravity", anything
+// else as itself.
 func PromptDetectorTool(tool string) string {
 	switch {
 	case IsClaudeCompatible(tool):
 		return "claude"
 	case IsCodexCompatible(tool):
 		return "codex"
+	case IsAntigravityCompatible(tool):
+		return "antigravity"
 	}
 	return tool
 }

@@ -171,6 +171,8 @@ func (d *PromptDetector) ClassifySubstate(content string) Substate {
 		return d.classifyClaudeSubstate(content)
 	case "codex":
 		return classifyCodexSubstate(content)
+	case "antigravity":
+		return ClassifyAntigravitySubstate(content)
 	default:
 		return SubstateNone
 	}

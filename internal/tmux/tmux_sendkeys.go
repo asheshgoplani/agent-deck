@@ -324,6 +324,13 @@ func (s *Session) sendKeysAndEnterCheckedToTarget(target, keys string, capture f
 			return fmt.Errorf("prompt delivery check withheld the submit")
 		}
 	}
+	// Record what is about to be submitted before the Enter, so a reader
+	// that sees the turn end already has it (#3621 review B1). Best effort:
+	// a failed write leaves the record stale, and a reader then cannot match
+	// the echo and reads nothing.
+	if s.recordsSubmits() {
+		_ = s.RecordSubmittedPrompt(keys)
+	}
 	// sendEnterRaw (not SendEnter): we already guaranteed insert mode above and
 	// the paste keeps us in insert; re-escaping here would drop back to normal
 	// mode and swallow the submit.
