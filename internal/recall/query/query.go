@@ -602,6 +602,9 @@ func scanSession(sc interface{ Scan(...any) error }) (SessionRow, error) {
 	r.Sidechain, r.Missing, r.DigestOnly = sidechain == 1, missing == 1, digest == 1
 	if r.HostUID == store.LocalHostUID {
 		r.HostUID = ""
+	} else {
+		// Older imports may still have a peer's preview until the next sync.
+		r.Preview = ""
 	}
 	return r, err
 }

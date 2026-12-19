@@ -261,9 +261,8 @@ agent-deck recall pull lab                                        # card sync, o
 - `--into`, `--remote` and every write verb are refused before SSH on
   the forwarded form.
 - Pulled cards are labelled `card from <host_uid> (no messages here)`
-  in every listing. They carry titles, hints, tags, a 200-byte
-  preview and the derived lines, never bodies or paths. Export and
-  import redact recognized secrets in previews.
+  in every listing. They carry titles, hints, tags and derived lines.
+  Previews stay local. Import ignores previews sent by older peers.
 
 ### MCP: `agent-deck recall mcp`
 

@@ -771,9 +771,8 @@ Three modes, in the order the design ranks them:
    characters minted once and kept in `recall.db`'s `meta`), then
    `session`, `card`, `artifact` and `edge` rows, then a trailer. It
    never emits a message body, a byte offset, a span or a filesystem
-   path. Both export and import redact recognized secrets in the card's
-   200-byte preview. This filter can miss secrets, especially truncated
-   ones. Local message and preview text stays unchanged.
+   path. First-prompt previews stay local. Export omits them and import
+   ignores previews from older peers. Local search still uses previews.
    `recall pull <host>` runs that export on the remote from the last
    pull's cursor and imports it here; `recall import --host <alias>
    [file|-]` imports a saved stream. An import is refused when no

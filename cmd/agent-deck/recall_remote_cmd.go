@@ -316,7 +316,7 @@ func handleRecallExport(profile string, args []string) {
 
 Write this machine's session cards as NDJSON on stdout: one header line with
 this machine's host_uid, then session, card, artifact and edge rows (titles,
-hints, tags, 200-character previews, derived summaries), then a trailer. No
+hints, tags, derived summaries), then a trailer. Previews stay local. No
 message body, byte offset, span or filesystem path is ever written. Needs
 [recall] remote_cards = true; 'recall pull <host>' runs this on the remote.`)
 		fs.PrintDefaults()

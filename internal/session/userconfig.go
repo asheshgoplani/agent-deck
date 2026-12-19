@@ -3837,7 +3837,7 @@ type RecallSettings struct {
 	// Stop hook never sweeps: it appends one queue line and returns.
 	HookSweep *bool `toml:"hook_sweep,omitempty"`
 	// RemoteCards allows conversation-derived cards (titles, hints, tags,
-	// 200-character previews, derived summaries; never bodies or paths) to
+	// derived summaries; never previews, bodies or paths) to
 	// cross the SSH boundary: `recall export` on this machine and `recall
 	// pull`/`recall import` into it (default false). The federated query
 	// (`recall search --remote`) never depends on it: it stores nothing.

@@ -18,23 +18,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/asheshgoplani/agent-deck/internal/recall"
 	"github.com/asheshgoplani/agent-deck/internal/recall/store"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
-	"github.com/asheshgoplani/agent-deck/internal/trace"
 )
 
 // FormatVersion is the export format; an import refuses a newer one.
 const FormatVersion = 1
-
-// PreviewChars is the card preview clip on export.
-const PreviewChars = 200
-
-// syncPreview covers both directions, including imports from older senders.
-// Scrub before the wire limit can split a token. Local search stays unchanged.
-func syncPreview(text string) string {
-	return recall.ClipBytes(trace.Scrub(text), PreviewChars)
-}
 
 // Line kinds.
 const (
@@ -48,7 +37,7 @@ const (
 
 // ForbiddenKeys never appear in an export line: the boundary the
 // TestExport_NeverEmitsOffsetsSpansBodiesOrPaths test asserts.
-var ForbiddenKeys = []string{"path", "cwd", "project_key", "rec_off", "rec_len", "spanv", "body_zstd", "msg_id", "src_id"}
+var ForbiddenKeys = []string{"path", "cwd", "project_key", "rec_off", "rec_len", "spanv", "body_zstd", "msg_id", "src_id", "preview"}
 
 // Header opens a stream.
 type Header struct {
@@ -82,7 +71,8 @@ type Session struct {
 	DerivedRev int64  `json:"derived_rev"`
 }
 
-// Card is the ranked surface of one session.
+// Card is the synced metadata of one session. Keep first-prompt previews
+// local by omitting the field here. JSON decoding ignores it from older peers.
 type Card struct {
 	Kind     string `json:"kind"`
 	NativeID string `json:"native_id"`
@@ -92,7 +82,6 @@ type Card struct {
 	Hints    string `json:"hints,omitempty"`
 	Tags     string `json:"tags,omitempty"`
 	Summary  string `json:"summary,omitempty"`
-	Preview  string `json:"preview,omitempty"`
 }
 
 // Artifact is one derived row.
@@ -152,7 +141,7 @@ func Export(w io.Writer, st *store.Store, since time.Time, now time.Time) (Trail
 	tr := Trailer{Kind: KindTrailer}
 	rows, err := st.R.Query(`SELECT s.sess_id, s.harness, s.profile, s.native_id, s.deck_id, COALESCE(s.repo,''), COALESCE(s.branch,''), COALESCE(s.title,''), COALESCE(s.title_src,''),
 		COALESCE(s.started_at,0), COALESCE(s.ended_at,0), s.turns, s.tool_calls, s.errors, s.interrupts, s.compacts, COALESCE(s.model,''), s.is_sidechain, s.derived_rev,
-		c.title, c.hints, c.tags, c.summary, c.preview
+		c.title, c.hints, c.tags, c.summary, c.sess_id IS NOT NULL
 		FROM session s LEFT JOIN card c ON c.sess_id=s.sess_id
 		WHERE s.host_uid=? AND s.digest_only=0 AND (COALESCE(s.ended_at, s.started_at, 0) >= ?
 			OR EXISTS (SELECT 1 FROM artifact a WHERE a.sess_id=s.sess_id AND a.created_at >= ?))
@@ -166,10 +155,11 @@ func Export(w io.Writer, st *store.Store, since time.Time, now time.Time) (Trail
 		var s Session
 		var id int64
 		var sidechain int
-		var cTitle, cHints, cTags, cSummary, cPreview *string
+		var cTitle, cHints, cTags, cSummary *string
+		var hasCard bool
 		if err := rows.Scan(&id, &s.Harness, &s.Profile, &s.NativeID, &s.DeckID, &s.Repo, &s.Branch, &s.Title, &s.TitleSrc,
 			&s.StartedAt, &s.EndedAt, &s.Turns, &s.ToolCalls, &s.Errors, &s.Interrupts, &s.Compacts, &s.Model, &sidechain, &s.DerivedRev,
-			&cTitle, &cHints, &cTags, &cSummary, &cPreview); err != nil {
+			&cTitle, &cHints, &cTags, &cSummary, &hasCard); err != nil {
 			return tr, err
 		}
 		s.Kind, s.Sidechain = KindSession, sidechain == 1
@@ -177,9 +167,9 @@ func Export(w io.Writer, st *store.Store, since time.Time, now time.Time) (Trail
 			return tr, err
 		}
 		tr.Sessions++
-		if cTitle != nil || cHints != nil || cTags != nil || cSummary != nil || cPreview != nil {
+		if hasCard {
 			c := Card{Kind: KindCard, NativeID: s.NativeID, Harness: s.Harness, Profile: s.Profile,
-				Title: deref(cTitle), Hints: deref(cHints), Tags: deref(cTags), Summary: deref(cSummary), Preview: syncPreview(deref(cPreview))}
+				Title: deref(cTitle), Hints: deref(cHints), Tags: deref(cTags), Summary: deref(cSummary)}
 			if err := enc.Encode(c); err != nil {
 				return tr, err
 			}
@@ -376,15 +366,16 @@ func Import(r io.Reader, st *store.Store, alias string, now time.Time) (ImportRe
 				continue
 			}
 			cleanFields(&c.Title, &c.Hints, &c.Tags)
-			c.Summary, c.Preview = termtext.CleanText(c.Summary), termtext.CleanText(c.Preview)
+			c.Summary = termtext.CleanText(c.Summary)
 			id, err := sessID(c.Harness, c.Profile, c.NativeID)
 			if err != nil {
 				res.Skipped++
 				continue
 			}
-			if _, err := tx.Exec(`INSERT INTO card(sess_id, title, hints, tags, summary, preview) VALUES (?, ?, ?, ?, ?, ?)
+			// An upsert also clears any preview stored by an older importer.
+			if _, err := tx.Exec(`INSERT INTO card(sess_id, title, hints, tags, summary, preview) VALUES (?, ?, ?, ?, ?, '')
 				ON CONFLICT(sess_id) DO UPDATE SET title=excluded.title, hints=excluded.hints, tags=excluded.tags, summary=excluded.summary, preview=excluded.preview`,
-				id, c.Title, c.Hints, c.Tags, c.Summary, syncPreview(c.Preview)); err != nil {
+				id, c.Title, c.Hints, c.Tags, c.Summary); err != nil {
 				return res, err
 			}
 			res.Cards++

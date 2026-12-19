@@ -452,7 +452,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `recall.keep_missing_days` | `*int` | is how long the ledger row and tombstone of a vanished transcript survive before `recall gc` drops them (default 30). |
 | `recall.max_loadavg` | `*float64` | refuses a backfill or sweep while the one-minute load average is above it (default 4.0; 0 disables the check). |
 | `recall.per_source_mb` | `*int` | caps how much of one transcript a single sweep parses; the rest continues next sweep (default 64; 0 = unlimited). |
-| `recall.remote_cards` | `*bool` | allows conversation-derived cards (titles, hints, tags, 200-character previews, derived summaries; never bodies or paths) to cross the SSH boundary: `recall export` on this machine and `recall pull`/`recall import` into it (default false). The federated query (`recall search --remote`) never depends… |
+| `recall.remote_cards` | `*bool` | allows conversation-derived cards (titles, hints, tags, derived summaries; never previews, bodies or paths) to cross the SSH boundary: `recall export` on this machine and `recall pull`/`recall import` into it (default false). The federated query (`recall search --remote`) never depends on it: it sto… |
 | `recall.text_tier` | `string` | is the stored body per message: "clipped" (default, 8 KiB) or "full". |
 | `remote` | `RemoteAttachSettings` | holds settings for every remote attach ([remote]). |
 | `remote.chat_cache_rows` | `int` | is how many transcript rows Chat mode keeps per remote chat in its local cache (oldest dropped first). Default 2000; values are kept within 100 to 20000, and 0 or less means the default. |

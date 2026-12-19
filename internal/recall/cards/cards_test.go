@@ -58,8 +58,7 @@ func indexed(t *testing.T) (*store.Store, string) {
 
 // TestExport_NeverEmitsOffsetsSpansBodiesOrPaths is the boundary
 // assertion of design 10: no line of the stream carries an offset, a span,
-// a body, a path, or the text of a message beyond the 200-character
-// preview of the first prompt.
+// a body, a path, or a first-prompt preview.
 func TestExport_NeverEmitsOffsetsSpansBodiesOrPaths(t *testing.T) {
 	st, path := indexed(t)
 	var buf bytes.Buffer
@@ -88,12 +87,15 @@ func TestExport_NeverEmitsOffsetsSpansBodiesOrPaths(t *testing.T) {
 			t.Errorf("line %d carries an assistant body: %s", i, line)
 		}
 	}
-	// The one place conversation text appears is the preview, clipped.
-	if !strings.Contains(buf.String(), `"preview":"the migration secret`) {
-		t.Fatalf("the card preview is the documented 200-char exception; got:\n%s", buf.String())
+	if strings.Contains(buf.String(), `"preview":`) || strings.Contains(buf.String(), "the migration secret") {
+		t.Error("export included a first-prompt preview")
+	}
+	var n int
+	if err := st.R.QueryRow("SELECT count(*) FROM card WHERE preview=?", secret).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("local preview changed: count=%d, err=%v", n, err)
 	}
 	var hdr Header
-	if err := json.Unmarshal([]byte(strings.SplitN(buf.String(), "\n", 2)[0]), &hdr); err != nil || hdr.Kind != KindHeader || len(hdr.HostUID) != 32 {
+	if err := json.Unmarshal([]byte(strings.SplitN(buf.String(), "\n", 2)[0]), &hdr); err != nil || hdr.Kind != KindHeader || hdr.Version != 1 || len(hdr.HostUID) != 32 {
 		t.Fatalf("header: %+v %v", hdr, err)
 	}
 	uid, _ := st.HostUID()
@@ -104,6 +106,10 @@ func TestExport_NeverEmitsOffsetsSpansBodiesOrPaths(t *testing.T) {
 
 func TestImport_RefusalsAndDigestOnlyRows(t *testing.T) {
 	src, _ := indexed(t)
+	// Remote search uses the card metadata even without the local preview.
+	if _, err := src.W.Exec("UPDATE card SET tags='migration plan' WHERE preview=?", secret); err != nil {
+		t.Fatal(err)
+	}
 	var stream bytes.Buffer
 	if _, err := Export(&stream, src, time.Time{}, time.Now()); err != nil {
 		t.Fatal(err)
@@ -174,7 +180,7 @@ func TestImport_RefusalsAndDigestOnlyRows(t *testing.T) {
 			t.Fatalf("pulled row not labelled: %+v", r)
 		}
 	}
-	hits, err := q.Search(context.Background(), query.SearchOptions{Query: "migration secret"})
+	hits, err := q.Search(context.Background(), query.SearchOptions{Query: "migration plan"})
 	if err != nil || len(hits.Hits) != 1 || !hits.Hits[0].CardHit || hits.Hits[0].BodyHits != 0 {
 		t.Fatalf("card search over pulled rows: %+v %v", hits, err)
 	}
@@ -246,35 +252,44 @@ func TestExport_SinceFollowsArtifactChangesOnOldSessions(t *testing.T) {
 	}
 }
 
-func TestCards_ScrubPreviewOnExportAndImport(t *testing.T) {
-	src, _ := indexed(t)
-	var stream bytes.Buffer
-	if _, err := Export(&stream, src, time.Time{}, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	const safe = "the migration secret token=[redacted]"
-	if strings.Contains(stream.String(), "exampleOnlyForRecallTests") || !strings.Contains(stream.String(), safe) {
-		t.Error("export did not redact the first prompt while preserving its context")
-	}
-	var n int
-	if err := src.R.QueryRow("SELECT count(*) FROM card WHERE preview=?", secret).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("local preview changed: count=%d, err=%v", n, err)
-	}
-
-	// An older sender can still send raw preview text.
-	legacy := strings.ReplaceAll(stream.String(), safe, secret)
+func TestImport_IgnoresV1Previews(t *testing.T) {
 	dst, err := store.Open(filepath.Join(t.TempDir(), "recall.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dst.Close()
-	if _, err := Import(strings.NewReader(legacy), dst, "lab", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := dst.R.QueryRow("SELECT count(*) FROM card WHERE preview=?", safe).Scan(&n); err != nil || n != 1 {
-		t.Errorf("import did not scrub the remote preview: count=%d, err=%v", n, err)
-	}
-	if err := dst.R.QueryRow("SELECT count(*) FROM card_fts WHERE card_fts MATCH 'exampleOnlyForRecallTests'").Scan(&n); err != nil || n != 0 {
-		t.Errorf("remote preview token indexed: count=%d, err=%v", n, err)
+
+	// v1.16.45 sends the optional preview. A newer peer may also mark it.
+	const stream = `{"kind":"header","version":1,"host_uid":"peer"}
+{"kind":"session","harness":"codex","native_id":"abc"}
+{"kind":"card","harness":"codex","native_id":"abc","title":"plan","hints":"refactor","tags":"db","summary":"ready","preview":"peertext AKIA` + `IOSFODNN7EXAMPLE"}
+{"kind":"session","harness":"codex","native_id":"def"}
+{"kind":"card","harness":"codex","native_id":"def","title":"notes","preview":"ordinary text","preview_safe":true}
+`
+	for i := 0; i < 2; i++ {
+		res, err := Import(strings.NewReader(stream), dst, "lab", time.Now())
+		if err != nil || res.Cards != 2 || res.Skipped != 0 {
+			t.Fatalf("import: %+v, err=%v", res, err)
+		}
+		var n int
+		if err := dst.R.QueryRow("SELECT count(*) FROM card WHERE preview=''").Scan(&n); err != nil || n != 2 {
+			t.Errorf("cards with empty preview: count=%d, err=%v", n, err)
+		}
+		if err := dst.R.QueryRow("SELECT count(*) FROM card WHERE title='plan' AND hints='refactor' AND tags='db' AND summary='ready'").Scan(&n); err != nil || n != 1 {
+			t.Errorf("card metadata lost: count=%d, err=%v", n, err)
+		}
+		if err := dst.R.QueryRow("SELECT count(*) FROM card_fts WHERE card_fts MATCH 'peertext OR stale'").Scan(&n); err != nil || n != 0 {
+			t.Errorf("remote preview indexed: count=%d, err=%v", n, err)
+		}
+		if i == 0 {
+			// Old imports must stay hidden even before a reimport clears them.
+			if _, err := dst.W.Exec("UPDATE card SET preview='stale'"); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := query.New(dst, "").Sessions(context.Background(), query.Filters{}, 10)
+			if err != nil || len(rows) != 2 || rows[0].Preview != "" || rows[1].Preview != "" {
+				t.Errorf("legacy remote previews must be hidden: rows=%d, err=%v", len(rows), err)
+			}
+		}
 	}
 }
