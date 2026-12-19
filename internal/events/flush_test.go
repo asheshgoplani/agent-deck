@@ -1,6 +1,8 @@
 package events
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -88,6 +90,59 @@ func TestFlushConcurrentWithPublishAndClose(t *testing.T) {
 	wg.Wait()
 	if b.Flush(time.Second) {
 		t.Fatal("flush on a closed bus reported success")
+	}
+}
+
+func TestReadOnlyBusCloseDoesNotWriteDropsFile(t *testing.T) {
+	dir := t.TempDir()
+	w, err := OpenAt(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Commit("probe", "s", map[string]any{"n": 1}); err != nil {
+		_ = w.Close()
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dropsPath := filepath.Join(dir, dropsFileName)
+	if _, err := os.Stat(dropsPath); !os.IsNotExist(err) {
+		t.Fatalf("setup: expected no %s, got err=%v", dropsFileName, err)
+	}
+
+	ro, err := OpenAt(dir, Options{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ro.Publish("probe", "s", map[string]any{"n": 2})
+	if id := ro.PublishWithID("probe", "s", map[string]any{"n": 3}); id != "" {
+		t.Fatalf("PublishWithID on read-only bus returned %q, want empty", id)
+	}
+	if err := ro.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dropsPath); !os.IsNotExist(err) {
+		t.Fatalf("read-only Close created %s (err=%v)", dropsFileName, err)
+	}
+}
+
+func TestFlushReturnsImmediatelyOnFailedBus(t *testing.T) {
+	b, err := OpenAt(t.TempDir(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	b.enqueued.Store(1)
+	b.fail(errors.New("injected disk failure"))
+
+	start := time.Now()
+	if b.Flush(2 * time.Second) {
+		t.Fatal("Flush on a failed bus reported success")
+	}
+	if d := time.Since(start); d > 250*time.Millisecond {
+		t.Fatalf("Flush on a failed bus waited %v, want fast return", d)
 	}
 }
 
