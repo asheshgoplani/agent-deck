@@ -39,7 +39,7 @@ func TestCardPreview_PropertyNoSecretPiece(t *testing.T) {
 			secret = "sk-ant-api03-" + randSecret(r, 40)
 		}
 		in := inject[r.Intn(len(inject))]
-		body := secret
+		var body string
 		if r.Intn(2) == 0 && in != "" {
 			k := 1 + r.Intn(len(secret)-1)
 			body = secret[:k] + in + secret[k:]
