@@ -36,6 +36,174 @@ blocks in a row, then pending records remain queued for another delivery path.
 Any Stop with `stop_hook_active=false` resets the budget. A queue holding only
 info-tier records never blocks; those records wait for the parent's next turn.
 
+## Only the session's own Claude drains its inbox
+
+A headless `claude -p` run inside a session's pane (from a Bash tool call, a
+plugin or a hook) inherits `AGENTDECK_INSTANCE_ID` and fires the same hooks
+([#3617](https://github.com/asheshgoplani/agent-deck/issues/3617)). The hook
+handler decides once, early, who fired each hook, by one structural rule. It
+counts the **agent processes** on the path from the hook up to the pane's root
+process. It never uses process names, and never uses the hook payload alone.
+
+What marks a process:
+
+- **The instance's own agent** is what Agent Deck launched for it. At spawn,
+  Agent Deck writes an ownership receipt. The receipt names the pane's initial
+  process by pid and start time, plus the processes attributed to it while the
+  session started. A pid reused by another process never matches. Nothing is
+  added to the receipt after the session started: a Claude restarted by hand
+  in the pane's shell (or in the shell an exit-to-shell session leaves) is
+  not the launched agent, so its hooks are unknown (see below).
+- **An agent process** is marked by what Claude itself exposes:
+  - Claude sets `CLAUDE_PID` to its own pid in the environment of every command
+    it starts. So a process started with `CLAUDE_PID=<pid>` runs inside that
+    Claude, and the hook's own `CLAUDE_PID` names the Claude that ran it.
+  - An older Claude that sets no `CLAUDE_PID` is marked by its live session
+    record (`<config dir>/sessions/<pid>.json`, tied to the process by pid and
+    `procStart`). Each process's record is looked up in the config dir its own
+    environment names, as well as `~/.claude*` and the profile's dir.
+- **A hook command** is started by Claude with both `CLAUDE_PID` and
+  `CLAUDE_PROJECT_DIR`. A Bash tool call gets only `CLAUDE_PID`, and an MCP
+  server gets only `CLAUDE_PROJECT_DIR`. An older Claude gives a hook command
+  `CLAUDE_PROJECT_DIR` and no `CLAUDE_PID`.
+
+The decision:
+
+- **Another agent's hook (dropped whole).** Two or more agent processes are on
+  the path: for example a `claude -p` or an interactive Claude started inside
+  the session's Claude. A Codex or Cursor payload fired with an agent process
+  on its path counts too. The hook writes no status, no comms spool line, no
+  inbox or ledger drain and no turn-origin change.
+- **The session's own Claude (owner).** All of these hold:
+  - exactly one agent process is on the path, and it is the one the hook's
+    `CLAUDE_PID` names. For a Claude too old to set `CLAUDE_PID` (none on the
+    hook or below that Claude), it is the one agent on the path, marked by
+    its own live record;
+  - it ran the hook command as a hook;
+  - it is the launch receipt's process, verified live by pid and start time,
+    with the pane's root process on the path.
+
+  It does not matter how the hook command is launched: any shell, `env -S`, or
+  an npx, bun or node shim. Only an owner hook drains the inbox and the comms
+  ledger.
+- **Unknown.** Any evidence is missing or unreadable. Examples: a Claude that
+  sets no `CLAUDE_PID` and has no live record; no live launch receipt (a
+  platform without process start times, or a spawn whose receipt could not be
+  verified); a receipt whose process is gone; a Claude more than one process
+  below the pane's root that was started after the spawn; a record without
+  `procStart` on the path; a process environment that cannot be read; no
+  `/proc`. An unknown hook still writes its status. It drains nothing, but the
+  wait is visible and nothing is lost:
+  - the session's records are kept: the 7-day inbox sweep skips a session
+    whose last prompt or Stop hook was deferred;
+  - a wake line typed into that session's own pane says the records are
+    waiting and names `agent-deck inbox drain --json <id>`, instead of saying
+    the details are in the turn's context;
+  - `agent-deck session show` and `agent-deck status -v --json` report
+    `inbox_deferred_<reason>` with the cure: restart this session through
+    Agent Deck (a restart does not cure every reason, for example an older
+    Claude with no usable session record, or the `CLAUDE_PROJECT_DIR` case
+    below);
+  - the deferral ends only when the session's own Claude, proven again, has
+    delivered everything that waited. One prompt delivers what fits its
+    budget, and a Stop hook installed async delivers nothing, so until the
+    inbox is empty the state reads `inbox_deferred_owner_draining` and the
+    records stay kept;
+  - it may set an unattended turn origin (heartbeat or order) only when none
+    is set, never overwrites one, and clears only one it set itself, so the
+    unattended guards fail safe;
+  - it never gets Agent Deck's permission `allow`, so Claude's own prompt
+    decides.
+
+  An unknown hook below the Claude last proven to be the session's own, in
+  the session's current launch receipt, while that Claude still runs, is a
+  child of a healthy session (for example an older `claude -p` from a Bash
+  tool). So is one whose process path has left the pane's process tree (a
+  child detached and re-parented to init). It drains nothing, as above, but
+  it does not mark the session deferred. Any other unknown hook defers
+  visibly: once the proven Claude is gone, and also for a Claude started by
+  hand in the pane's shell beside it (the proven one suspended or running in
+  the background). The proven Claude stays the session's own.
+
+  The first wake line of a session is typed before any hook of it was
+  deferred, so it can still say the details are in the turn's context; the
+  wake lines after a deferred prompt or Stop name the drain.
+
+A `CLAUDE_PID` that the pane's root process itself was started with came from
+outside the pane: for example, a tmux server started from a Claude's shell
+passes its environment to every pane. It names no agent and is ignored. A
+`CLAUDE_PROJECT_DIR` the pane's root process was started with is inherited the
+same way and is not evidence either way: only a different value, which Claude
+set itself, marks a hook command.
+
+`/clear`, `/resume`, a Claude update or a restart can change the session id.
+They do not change who fired the hook, so the session's own Claude drains on its
+first prompt after any of them. A restart through Agent Deck writes a new
+receipt. A Claude restarted by hand directly in the pane's shell is never
+added to the receipt: it stays unknown, deferred and visible
+(`inbox_deferred_not_the_launched_agent`), and the cure is to restart this
+session through Agent Deck. Earlier revisions of this change adopted such a
+Claude once the Claude proven before it was gone. That was removed, because a
+child of the proven Claude could meet the same condition: a child started in
+the first seconds under a pane root that marks nothing, or an orphan the
+kernel re-parents to a pane root that is a child subreaper.
+
+The turn origin (standing orders, heartbeats) decides whether a permission
+prompt is denied as unattended. It keeps the session id of the prompt that set
+it. The owner sets and clears it at will. Any other Claude hook sets it only
+when none is set, with a fresh token it also records as its claim, and clears
+it only when the origin carries its own session id and its own claim's token:
+it can never take over, then clear, an origin the owner or another hook set.
+Every set and clear runs under one lock per session (a bounded wait), so that
+check and the delete are one step: an origin the owner sets at the same moment
+is never the one removed. If the wait runs out, the owner goes on, and another
+hook's clear does nothing. A SessionStart, which runs asynchronously, clears
+only an origin left by another session, and only for the owner. It never clears
+the origin of the turn it raced. One consequence: when the session's own Claude
+cannot be proven either (its hooks are unknown too), its unattended prompt does
+not replace an origin a child set first, and that child's Stop then clears it.
+The permission `allow` is still withheld for unknown hooks, so only the
+`orders add` guard is affected.
+
+Known limits of the rule (residuals):
+
+- **A child that marks nothing, started from the session's hook command.** A
+  hook script that runs an agent which sets no `CLAUDE_PID` and writes no live
+  record (an older bundled `claude -p`, another agent with a Claude-shaped
+  payload, or a child that sets its hook's `CLAUDE_PID` to the parent's pid)
+  inherits the pair Claude gave the hook command. Nothing the rule can read
+  tells it from the session's own hook through a launcher, so it is taken for
+  the session's Claude, as on main: it drains, can clear the turn origin and
+  gets the DSP `allow`. Started from a Bash tool call, the same child is
+  refused.
+- **`CLAUDE_PROJECT_DIR` in the pane's environment equal to the project
+  dir.** Then a hook command and a Bash tool call look the same, so the
+  session's own Claude is unknown (visible, as above) until the tmux server is
+  started without it.
+- **The session's own MCP server, at any Claude version.** Claude gives its
+  MCP servers `CLAUDE_PROJECT_DIR` and no `CLAUDE_PID`, which is what an older
+  Claude gives its hook commands. So a hook handler run under the session's
+  MCP server is credited to the session's Claude, as on main: one the server
+  runs itself, and one of an agent below it that marks nothing (an older
+  `claude -p`: no `CLAUDE_PID`, no live record). It drains, can clear the turn
+  origin and gets the DSP `allow`. A child agent below the server that marks
+  itself (a modern Claude) is still another agent's hook.
+- **Ledger segments.** A deferral keeps inbox records from the 7-day sweep;
+  the comms ledger's sealed segments still expire on their own 90-day
+  retention.
+- **If a future Claude sets `CLAUDE_PROJECT_DIR` for Bash tool calls**, the
+  Bash-tool refusal above no longer holds.
+
+Closing the first and third (both: a child that marks nothing inherits the
+hook pair) needs evidence a child cannot inherit (a per-spawn token), which is
+a separate change; the second needs the tmux server started without the leaked
+value.
+
+On macOS the walk reads parents and environments through `sysctl`
+(`kern.proc.pid`, `kern.procargs2`; same user only). The start-time checks still run `ps`:
+`ps -o lstart=` once for each process on the path that has a session record,
+and the receipt prober's `ps` for the launch check.
+
 ## Upgrade each host and Claude configuration
 
 1. Upgrade the installed Agent Deck binary on the local or remote host. A local

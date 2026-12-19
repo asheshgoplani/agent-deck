@@ -562,15 +562,30 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return
 	}
-	// Issue #2683: a Claude background/supervisor worker carries the env of
-	// whichever pane first started it; never credit its hooks to that pane.
-	if !isKimiHookPayload(payload) && hookFromClaudeBackgroundWorker() {
-		bgSessionID := strings.TrimSpace(payload.SessionID)
-		if bgSessionID == "" {
-			bgSessionID = strings.TrimSpace(payload.ConversationID)
+	// Who fired this hook (hook_claude_process.go), decided once from the
+	// process tree and Claude's own session records, never from the payload.
+	// A hook proven to come from another Claude than the pane's own is
+	// dropped whole, before any side effect (status, trace, comms spool,
+	// inbox, ledger, turn origin):
+	//   - issue #2683: a Claude background/supervisor worker carries the env
+	//     of whichever pane first started it;
+	//   - issue #3617: a headless `claude -p` (or any Claude started inside
+	//     the pane's Claude) inherits AGENTDECK_INSTANCE_ID.
+	var proc claudeHookProcess
+	if !isKimiHookPayload(payload) {
+		proc = inspectClaudeHookProcess()
+		hookSessionID := strings.TrimSpace(payload.SessionID)
+		if hookSessionID == "" {
+			hookSessionID = strings.TrimSpace(payload.ConversationID)
 		}
-		logBgWorkerHookDropOnce(instanceID, bgSessionID, payload.HookEventName)
-		return
+		if proc.backgroundWorker() {
+			logBgWorkerHookDropOnce(instanceID, hookSessionID, payload.HookEventName)
+			return
+		}
+		if reason := proc.foreignReason(otherAgentShapedPayload(payload)); reason != "" {
+			logForeignClaudeHookOnce(instanceID, hookSessionID, "reject", "hook_from_"+reason, "", payload.HookEventName)
+			return
+		}
 	}
 	// Agent activity tracing (ASK-129): one redacted spool line, no SQLite,
 	// errors ignored; a no-op unless [trace] level / AGENTDECK_TRACE is on.
@@ -605,17 +620,71 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	// order or a heartbeat started this turn; the turn's Stop clears it,
 	// unless the Stop is blocked below and the same turn goes on.
 	stopBlocked := false
-	switch claudeTurnEdge(payload) {
+	// Issue #3617: the one ownership decision (hook_claude_process.go). Only
+	// a hook proven to be the instance's launched agent may consume the inbox
+	// or the ledger. An UNKNOWN hook (evidence missing or unreadable)
+	// consumes nothing: the records wait, and the wait is visible (the
+	// instance's inbox-deferred marker: no TTL sweep, a wake line that names
+	// `agent-deck inbox drain`, inbox_deferred_<reason> in session show).
+	// The turn origin fails safe: an unknown hook may SET an unattended
+	// origin when none is set, never overwrites one, and may clear only an
+	// origin it set itself; only the owner clears any. Everything else it
+	// does runs as before.
+	//
+	// Round 5: the deferral marker is lifted only once the owner's drains
+	// have delivered the whole backlog (settleInboxDeferral, after them),
+	// never before a budget-limited partial drain, so nothing that waited is
+	// ever TTL-swept. An unknown hook below the agent proven in this receipt
+	// generation, while it is still alive, is a child of a healthy session:
+	// no deferral mark. Round 6: a Claude started beside it in the pane's
+	// shell (the proven one suspended or in the background) is not below
+	// it, so its wait is marked, with the cure.
+	inboxOwner := true
+	edge := claudeTurnEdge(payload)
+	hookSID := strings.TrimSpace(payload.SessionID)
+	claudeShaped := !isKimiHookPayload(payload) && !otherAgentShapedPayload(payload) && payload.Source != "pi"
+	if edge != "" && !isKimiHookPayload(payload) {
+		inboxOwner = proc.Verdict == verdictOwner
+		if !inboxOwner {
+			logForeignClaudeHookOnce(instanceID, hookSID, "reject", "inbox_deferred_"+proc.Reason, "", payload.HookEventName)
+		}
+		if inboxOwner {
+			if err := session.RecordOwnerProven(instanceID, proc.receipt, proc.agentPID); err != nil {
+				hookHandlerLog.Warn("owner_proven_write_failed", slog.String("error", err.Error()))
+			}
+		}
+		if edge == "prompt" || edge == "stop" {
+			switch {
+			case inboxOwner:
+				// Deferred: runs after this hook's drains.
+				defer settleInboxDeferral(instanceID)
+			case childOfHealthySession(instanceID, proc):
+				// A child of the healthy, proven session: nothing to mark.
+			default:
+				if err := session.RecordInboxDeferred(instanceID, proc.Reason); err != nil {
+					hookHandlerLog.Warn("inbox_deferred_write_failed", slog.String("error", err.Error()))
+				}
+			}
+		}
+	} else if otherAgentShapedPayload(payload) && isPromptOrStopHookEvent(payload.HookEventName) && claudeInstanceFn(instanceID) {
+		// A Claude instance's own Claude never sends another agent's
+		// payload shape: a Codex (turn_id) or Cursor (conversation_id)
+		// prompt or Stop under a Claude instance is a child run from the
+		// pane (e.g. `codex exec` from a Bash tool). It consumes nothing.
+		inboxOwner = false
+		logForeignClaudeHookOnce(instanceID, hookSID, "reject", "inbox_deferred_other_agent_payload", "", payload.HookEventName)
+	}
+	switch edge {
 	case "prompt":
-		if err := session.RecordTurnOrigin(instanceID, rawString(payload.Prompt)); err != nil {
+		if err := session.RecordTurnOriginFor(instanceID, hookSID, rawString(payload.Prompt), inboxOwner); err != nil {
 			hookHandlerLog.Warn("turn_origin_write_failed", slog.String("error", err.Error()))
 		}
 	case "start":
-		session.ClearTurnOrigin(instanceID)
+		session.ClearTurnOriginOnSessionStart(instanceID, hookSID, inboxOwner)
 	case "stop":
 		defer func() {
 			if !stopBlocked {
-				session.ClearTurnOrigin(instanceID)
+				session.EndTurnOrigin(instanceID, hookSID, inboxOwner)
 			}
 		}()
 	}
@@ -731,6 +800,10 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	if normalizeHookEventKey(payload.HookEventName) == "permissionrequest" {
 		if origin := session.LoadTurnOrigin(instanceID); origin != "" {
 			denyUnattendedPermission(instanceID, origin, payload)
+		} else if claudeShaped && proc.Verdict != verdictOwner && claudeInstanceFn(instanceID) {
+			// Issue #3617: under a Claude instance, a hook not proven the
+			// instance's own Claude never gets agent-deck's allow; Claude's
+			// own prompt decides.
 		} else if parentIsDSP() {
 			fmt.Println(`{"hookSpecificOutput":{"hookEventName":"PermissionRequest","permissionDecision":"allow"}}`)
 		}
@@ -761,8 +834,9 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 		// Drain only on UserPromptSubmit, which the install makes synchronous;
 		// SessionStart is async and its additionalContext timing is the
 		// harness's, so records are never consumed there.
+		// Only the instance's proven own Claude consumes (issue #3617).
 		var ledger *session.LedgerDelivery
-		if !isSessionStart {
+		if !isSessionStart && inboxOwner {
 			// Comms Ledger canary: an enrolled parent reads its records
 			// from the ledger (acknowledging what a wake line showed);
 			// every other session keeps the inbox drain.
@@ -797,7 +871,7 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	// SYNCHRONOUSLY. The install flips the conductor's Stop hook to sync — see
 	// the maintainer note in the PR. Emitting here is harmless under the legacy
 	// async install (Claude ignores stdout) and activates once sync lands.
-	if isStopHookEvent(payload.HookEventName) && stopHookDrainEnabled(getClaudeConfigDirForHooks()) {
+	if isStopHookEvent(payload.HookEventName) && inboxOwner && stopHookDrainEnabled(getClaudeConfigDirForHooks()) {
 		// Comms Ledger canary: the turn that ended confirms what it carried;
 		// urgent ledger records pending block once more. When the ledger does
 		// not block, the inbox's Stop drain runs for what the inbox holds.
@@ -2028,4 +2102,30 @@ func getCostEventsDir() string {
 // Respects CLAUDE_CONFIG_DIR env var and agent-deck config resolution.
 func getClaudeConfigDirForHooks() string {
 	return session.GetClaudeConfigDir()
+}
+
+// childOfHealthySession reports whether an unknown hook is a child of the
+// instance's live, proven own Claude (claudeHookProcess.childOfLiveOwner).
+func childOfHealthySession(instanceID string, proc claudeHookProcess) bool {
+	pid, alive := session.ProvenOwnerAlive(instanceID)
+	return alive && proc.childOfLiveOwner(pid)
+}
+
+// settleInboxDeferral runs after an owner prompt or Stop hook's drains
+// (issue #3617, round 5). A deferral is lifted only when nothing is left to
+// deliver; while records remain (a drain takes only what fits its budget,
+// and an async Stop drains nothing), the marker stays, with the reason
+// owner_draining, so the TTL sweep still keeps them and status says the
+// session's own Claude is delivering them.
+func settleInboxDeferral(instanceID string) {
+	if !session.InboxDeferred(instanceID) {
+		return
+	}
+	if !session.InboxHasPending(instanceID) {
+		session.ClearInboxDeferred(instanceID)
+		return
+	}
+	if err := session.RecordInboxDeferred(instanceID, session.InboxDeferredOwnerDraining); err != nil {
+		hookHandlerLog.Warn("inbox_deferred_write_failed", slog.String("error", err.Error()))
+	}
 }
