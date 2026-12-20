@@ -328,9 +328,16 @@ func (d *PromptDetector) hasClaudePrompt(content string) bool {
 		return false
 	}
 	// Get last 15 lines for analysis (increased from 10 for better context)
-	lastLines := claudeFallbackLines(content)
+	lastLines := recentTailLines(content, 15)
 	recentContent := strings.Join(lastLines, "\n")
 	recentLower := strings.ToLower(recentContent)
+	// Preserve wrapped draft rows for prompt detection. Only busy evidence
+	// should ignore rows that look like stale ASCII spinners.
+	busyLines, busyLower := lastLines, recentLower
+	if strings.Contains(recentContent, "* ") && strings.Contains(recentContent, "…") {
+		busyLines = claudeFallbackLines(recentContent)
+		busyLower = strings.ToLower(strings.Join(busyLines, "\n"))
+	}
 
 	// ═══════════════════════════════════════════════════════════════════════
 	// BUSY indicators (if these are present, Claude is NOT waiting)
@@ -341,7 +348,7 @@ func (d *PromptDetector) hasClaudePrompt(content string) bool {
 		"esc to interrupt",    // FALLBACK - older versions
 	}
 	for _, indicator := range busyIndicators {
-		if strings.Contains(recentLower, indicator) {
+		if strings.Contains(busyLower, indicator) {
 			return false // Claude is BUSY, not waiting
 		}
 	}
@@ -353,7 +360,7 @@ func (d *PromptDetector) hasClaudePrompt(content string) bool {
 		"✳", "✽", "✶", "✢", // Claude 2.1.25+ asterisk spinner chars
 	}
 	// Check last 10 lines (spinner can be further up due to tip lines, borders, status bar)
-	last10Lines := lastLines
+	last10Lines := busyLines
 	if len(last10Lines) > 10 {
 		last10Lines = last10Lines[len(last10Lines)-10:]
 	}
@@ -380,14 +387,14 @@ func (d *PromptDetector) hasClaudePrompt(content string) bool {
 	// The ellipsis and "tokens" must share a LINE: the idle footer carries both
 	// on separate lines ("… +24 lines (ctrl+o to expand)" + "new task? /clear
 	// to save 380k tokens"), which is not work (status-light audit, defect F).
-	if hasSameLineTimingCue(recentLower) {
+	if hasSameLineTimingCue(busyLower) {
 		return false // Actively processing (any whimsical word with timing info)
 	}
 	// Legacy patterns (pre-2.1.25)
-	if strings.Contains(recentLower, "thinking") && strings.Contains(recentLower, "tokens") {
+	if strings.Contains(busyLower, "thinking") && strings.Contains(busyLower, "tokens") {
 		return false // Actively thinking
 	}
-	if strings.Contains(recentLower, "connecting") && strings.Contains(recentLower, "tokens") {
+	if strings.Contains(busyLower, "connecting") && strings.Contains(busyLower, "tokens") {
 		return false // Connecting state
 	}
 

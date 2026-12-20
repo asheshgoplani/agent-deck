@@ -902,6 +902,16 @@ func TestClaudeASCIISpinner(t *testing.T) {
 	}
 }
 
+func TestClaudeWrappedDraftWithASCIISpinnerText(t *testing.T) {
+	const pane = "──────────────────\n❯ Please review\n  * Planning… (5s)\n──────────────────"
+	if !NewPromptDetector("claude").HasPrompt(pane) {
+		t.Error("wrapped draft lost its prompt")
+	}
+	if got := ClassifyPaneFrame("claude", pane); got != FrameWaiting {
+		t.Errorf("wrapped draft: got %v, want waiting", got)
+	}
+}
+
 func TestClaudeStaleASCIITokens(t *testing.T) {
 	for _, label := range []string{"Scurrying", "Thinking", "Connecting"} {
 		pane := "* " + label + "… (5m 54s · ↓ 10.1k tokens)\n✻ Worked for 54s\n────\n❯\n────"
