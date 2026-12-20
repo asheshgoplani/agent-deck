@@ -1195,6 +1195,31 @@ func (r *SSHRunner) FallbackUpdate(ctx context.Context) ([]byte, error) {
 	return r.run(timeoutCtx, "update", "--unattended", "--trigger", "nudge-fallback")
 }
 
+// remoteUpdateLogTailCmd reads at most the last 64 KiB of the remote's
+// unattended update audit log (<cache>/update.log). Fixed literal command
+// with zero interpolated input; exits 0 with empty stdout when absent.
+const remoteUpdateLogTailCmd = `f="${XDG_CACHE_HOME:-$HOME/.cache}/agent-deck/update.log"; [ -r "$f" ] && tail -c 65536 "$f" || true`
+
+// FetchUpdateLogTail reads a bounded tail of the remote host's update.log so
+// the controller's next poll can surface the remote's own nudge outcome
+// instead of reporting fire-and-forget "nudged" blindly (#3729).
+func (r *SSHRunner) FetchUpdateLogTail(ctx context.Context) ([]byte, error) {
+	timeout := r.commandTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	out, err := r.remoteExec(timeoutCtx, remoteUpdateLogTailCmd, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > maxRemoteUpdateLogBytes {
+		out = out[len(out)-maxRemoteUpdateLogBytes:]
+	}
+	return out, nil
+}
+
 // buildRemoteCommand safely quotes each argument for execution through the remote shell.
 func (r *SSHRunner) buildRemoteCommand(args ...string) string {
 	parts := []string{shellQuote(r.AgentDeckPath)}

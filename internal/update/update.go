@@ -607,7 +607,16 @@ func GetAssetURLForPlatform(release *Release, goos, goarch string) string {
 }
 
 // FetchLatestRelease fetches the latest release from GitHub (exported for remote update).
+// When non-API web discovery is available, resolves via releases/latest redirect
+// and checksums.txt first so anonymous REST API rate limits do not block updates.
 func FetchLatestRelease() (*Release, error) {
+	if webBase := effectiveWebBaseURL(); webBase != "" {
+		if tag, err := fetchLatestTagViaRedirect(webBase); err == nil {
+			if rel, err := fetchReleaseFromWebChecksums(webBase, tag); err == nil && HasPlatformAsset(rel, runtime.GOOS, runtime.GOARCH) {
+				return rel, nil
+			}
+		}
+	}
 	return fetchLatestRelease()
 }
 
@@ -623,10 +632,18 @@ func NormalizeReleaseTag(version string) string {
 
 // FetchReleaseByTag fetches a specific release from GitHub by its tag.
 // The tag may be supplied with or without the leading "v".
+// When non-API web discovery is available, resolves via checksums.txt first
+// so installs still succeed when the GitHub REST API is rate-limited (403).
 func FetchReleaseByTag(tag string) (*Release, error) {
 	normalized := NormalizeReleaseTag(tag)
 	if normalized == "" {
 		return nil, fmt.Errorf("empty release tag")
+	}
+
+	if webBase := effectiveWebBaseURL(); webBase != "" && isValidReleaseTag(normalized) {
+		if rel, err := fetchReleaseFromWebChecksums(webBase, normalized); err == nil {
+			return rel, nil
+		}
 	}
 
 	url := fmt.Sprintf("%s/repos/%s/releases/tags/%s", apiBaseURL, GitHubRepo, normalized)
@@ -910,10 +927,15 @@ func CheckForUpdate(currentVersion string, forceCheck bool) (*UpdateInfo, error)
 
 	cache, cacheErr := loadCache()
 	haveCache := cacheErr == nil
+	webBase := effectiveWebBaseURL()
+	// When a previous REST API rate limit wrote an empty hold cache (no
+	// LatestVersion) and non-API web discovery is available, do not block
+	// the free web check.
+	allowEmptyHold := webBase == "" || (haveCache && cache.LatestVersion != "")
 
 	// Try to use cache first (unless force check). A cache written by another
 	// version (the user upgraded) is polled again so ReleasesBehind is recounted.
-	if !forceCheck && haveCache && cacheIsFresh(cache, timeNow()) && cacheWrittenBy(cache, currentVersion) {
+	if !forceCheck && haveCache && cacheIsFresh(cache, timeNow()) && cacheWrittenBy(cache, currentVersion) && allowEmptyHold {
 		applyCacheToInfo(info, cache, currentVersion)
 		return info, nil
 	}
@@ -921,9 +943,20 @@ func CheckForUpdate(currentVersion string, forceCheck bool) (*UpdateInfo, error)
 	// that would poll to recount after an upgrade: the poll would only be
 	// refused again, and a per-minute poller would spend the reset waiting
 	// on refusals.
-	if !forceCheck && haveCache && rateLimitPending(cache, timeNow()) {
+	if !forceCheck && haveCache && rateLimitPending(cache, timeNow()) && allowEmptyHold {
 		applyCacheToInfo(info, cache, currentVersion)
 		return info, nil
+	}
+
+	// Resolve the latest version without the REST API first (#3729): GitHub's
+	// releases/latest redirect and checksums.txt download do not consume the
+	// anonymous 60/hour REST API budget.
+	var webRes webDiscoveryResult
+	if webBase != "" {
+		webRes = checkForUpdateViaWeb(webBase, currentVersion, cache, haveCache)
+		if webRes.handled {
+			return webRes.info, nil
+		}
 	}
 
 	// Poll GitHub, conditionally: an unchanged release (304) does not spend
@@ -941,6 +974,23 @@ func CheckForUpdate(currentVersion string, forceCheck bool) (*UpdateInfo, error)
 	if err != nil {
 		if rl, ok := AsRateLimit(err); ok {
 			recordRateLimitReset(rl, currentVersion, pollStarted)
+		}
+		// If non-API redirect discovery already identified the latest tag
+		// (e.g. checksums.txt was missing or mid-publish) and the REST API
+		// fallback failed (403), degrade cleanly to the discovered version
+		// rather than failing version discovery outright (#3729).
+		if webRes.tag != "" {
+			latestVersion := strings.TrimPrefix(webRes.tag, "v")
+			info.ReleaseURL = webReleaseURL(webBase, webRes.tag)
+			if webRes.checksumsNoPlatform && ReleaseSupersedes(latestVersion, currentVersion) {
+				info.LatestVersion = currentVersion
+				info.PublishingVersion = latestVersion
+				info.Available = false
+			} else {
+				info.LatestVersion = latestVersion
+				info.Available = ReleaseSupersedes(latestVersion, currentVersion)
+			}
+			return info, nil
 		}
 		return info, err
 	}
@@ -1170,8 +1220,12 @@ func installSelfUpdateBinary(execPath string, binaryData []byte, rec *FlipRecord
 
 // InvalidateCache removes the update cache file so the next check
 // fetches fresh data from GitHub. This should be called after a
-// successful update to prevent stale "update available" banners.
+// successful update to prevent stale "update available" banners, and when
+// a release nudge arrives so the daemon's next tick does not keep serving
+// a stale cached version.
 func InvalidateCache() {
+	unlock := lockCacheWrites()
+	defer unlock()
 	cacheDir, err := getCacheDir()
 	if err != nil {
 		return
