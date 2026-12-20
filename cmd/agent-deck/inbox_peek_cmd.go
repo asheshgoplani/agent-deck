@@ -15,8 +15,9 @@ import (
 func runInboxPeek(stdout io.Writer, args []string, explicitProfile string) error {
 	fs := flag.NewFlagSet("inbox peek", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "emit the pending records as a JSON array")
+	pending := fs.Bool("pending", false, "include interrupted drains and filter previously handled turns")
 	fs.Usage = func() {
-		fmt.Fprintln(stdout, "Usage: agent-deck inbox peek [--json] [<session-id>|self]")
+		fmt.Fprintln(stdout, "Usage: agent-deck inbox peek [--json] [--pending] [<session-id>|self]")
 		fmt.Fprintln(stdout, "Show pending records without consuming them.")
 	}
 	if err := fs.Parse(normalizeArgs(fs, args)); err != nil {
@@ -31,7 +32,11 @@ func runInboxPeek(stdout io.Writer, args []string, explicitProfile string) error
 	if err != nil {
 		return err
 	}
-	events, err := session.ReadInboxEventsForDisplay(sessionID)
+	read := session.ReadInboxEventsForDisplay
+	if *pending {
+		read = session.PendingInboxTurns
+	}
+	events, err := read(sessionID)
 	if err != nil {
 		return fmt.Errorf("peek inbox: %w", err)
 	}

@@ -686,6 +686,9 @@ func main() {
 		case "update":
 			handleUpdate(args[1:])
 			return
+		case "channel":
+			handleChannel(profile, args[1:])
+			return
 		case "session":
 			handleSession(profile, args[1:])
 			return

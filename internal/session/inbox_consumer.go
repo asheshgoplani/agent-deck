@@ -672,3 +672,59 @@ func turnFingerprintOf(ev TransitionNotificationEvent) string {
 	}
 	return TurnFingerprint(ev)
 }
+
+// PendingInboxTurns takes a locked snapshot for a single external consumer.
+// Include interrupted drains and hide retries, consumed turns and results
+// already read by the parent. Leave the inbox and in-flight file untouched.
+func PendingInboxTurns(parentID string) ([]TransitionNotificationEvent, error) {
+	if strings.TrimSpace(parentID) == "" {
+		return nil, errors.New("pending inbox: empty parent session id")
+	}
+	lock, err := acquireInboxLock(parentID)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Release()
+	recovered, current, err := snapshotInboxLocked(parentID)
+	if err != nil {
+		return nil, err
+	}
+	consumedTurnsMu.Lock()
+	defer consumedTurnsMu.Unlock()
+	raw, err := os.ReadFile(consumedTurnsPathFor(parentID))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	consumed := map[string]int64{}
+	if err == nil && (json.Unmarshal(raw, &consumed) != nil || consumed == nil) {
+		return nil, errors.New("invalid consumed-turn ledger")
+	}
+	marker, err := loadInboxConsumeMarker(parentID)
+	if err != nil {
+		return nil, err
+	}
+	if consumedLedgerGeneration(consumed) < marker.Generation {
+		return nil, errors.New("consumed-turn ledger predates the inbox marker")
+	}
+	reads := loadResultReads(parentID)
+	var pending []TransitionNotificationEvent
+	for _, event := range collapseTurnRetries(append(recovered, current...)) {
+		event.TurnFingerprint = turnFingerprintOf(event)
+		if _, seen := consumed[event.TurnFingerprint]; !seen && !reads.covers(event) {
+			pending = append(pending, event)
+		}
+	}
+	return pending, nil
+}
+
+// Caller holds the parent flock. Release inboxWriteMu before consulting the ledger.
+func snapshotInboxLocked(parentID string) (recovered, current []TransitionNotificationEvent, err error) {
+	inboxWriteMu.Lock()
+	defer inboxWriteMu.Unlock()
+	recovered, err = loadInflightLocked(parentID)
+	if err != nil {
+		return nil, nil, err
+	}
+	current, err = readInboxEventsLocked(InboxPathFor(parentID))
+	return recovered, current, err
+}

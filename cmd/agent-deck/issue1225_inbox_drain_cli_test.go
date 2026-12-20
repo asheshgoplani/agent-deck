@@ -126,3 +126,77 @@ func TestIssue1225_InboxCLI_LegacyFormStillWorks(t *testing.T) {
 		t.Fatalf("legacy form should still drain, got: %s", buf.String())
 	}
 }
+
+// A hookless worker confirms one turn while a newer completion is pending.
+func TestInboxDrainAck(t *testing.T) {
+	cliInboxTestHome(t)
+	parent := "conductor-cli-1777000280"
+	registerInboxDrainTarget(t, parent)
+	event := session.TransitionNotificationEvent{
+		ChildSessionID: "child-1", Profile: "_test", Kind: "finished", DoneStatus: "ok",
+		Timestamp: time.Now(), LastOutputHash: "turn:one",
+	}
+	if err := session.CommitToInbox(parent, event); err != nil {
+		t.Fatal(err)
+	}
+	first := session.TurnFingerprint(event)
+	event.LastOutputHash = "turn:two"
+	if err := session.CommitToInbox(parent, event); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]string{{"--ack="}, {"--ack", first, "--ack", first}} {
+		if err := runInbox(&bytes.Buffer{}, append([]string{"drain", parent}, bad...)); err == nil {
+			t.Fatal("invalid acknowledgement accepted")
+		}
+	}
+	for _, tc := range []struct{ ack, want string }{
+		{"missing", ""}, {first, first}, {first, ""}, {"", session.TurnFingerprint(event)},
+	} {
+		args := []string{"drain", parent, "--json", "--strict"}
+		if tc.ack != "" {
+			args = append(args, "--ack", tc.ack)
+		}
+		var buf bytes.Buffer
+		if err := runInbox(&buf, args); err != nil {
+			t.Fatal(err)
+		}
+		var got []session.TransitionNotificationEvent
+		if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if tc.want == "" && len(got) != 0 || tc.want != "" && (len(got) != 1 || got[0].TurnFingerprint != tc.want) {
+			t.Fatalf("ack %q: want %q, got %s", tc.ack, tc.want, buf.String())
+		}
+	}
+}
+
+func TestInboxPendingPeek(t *testing.T) {
+	cliInboxTestHome(t)
+	parent := "conductor-cli-1777000281"
+	registerInboxDrainTarget(t, parent)
+	event := session.TransitionNotificationEvent{
+		ChildSessionID: "child-1", Profile: "_test", Kind: "finished", DoneStatus: "ok",
+		Timestamp: time.Now(), LastOutputHash: "turn:one",
+	}
+	if err := session.CommitToInbox(parent, event); err != nil {
+		t.Fatal(err)
+	}
+	fp := session.TurnFingerprint(event)
+	for i := 0; i < 3; i++ {
+		var buf bytes.Buffer
+		if err := runInbox(&buf, []string{"peek", "--pending", "--json", parent}); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(buf.String(), fp) != (i < 2) {
+			t.Fatalf("peek %d: unexpected pending records %s", i, buf.String())
+		}
+		if i == 1 {
+			if err := runInbox(&bytes.Buffer{}, []string{"drain", "--ack", fp, parent}); err != nil {
+				t.Fatal(err)
+			}
+			if err := session.CommitToInbox(parent, event); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

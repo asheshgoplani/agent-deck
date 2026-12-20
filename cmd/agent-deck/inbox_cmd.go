@@ -55,18 +55,18 @@ func handleInbox(profile string, args []string) {
 
 func printInboxUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: agent-deck inbox <session-id> (a title or self also works; reads and clears)")
-	fmt.Fprintln(w, "       agent-deck inbox drain [--json] [--strict] [<session-id>|self]")
+	fmt.Fprintln(w, "       agent-deck inbox drain [--json] [--strict] [--ack FINGERPRINT] [<session-id>|self]")
 	fmt.Fprintln(w, "       agent-deck inbox export [--json] [--profile <name>] [--after '<cursor-json>' [--with-writer]]")
 	fmt.Fprintln(w, "       agent-deck inbox cursor [--json] [<remote>]")
 	fmt.Fprintln(w, "       agent-deck inbox writer-status [--json]")
-	fmt.Fprintln(w, "       agent-deck inbox peek [--json] [<session-id>|self]")
+	fmt.Fprintln(w, "       agent-deck inbox peek [--json] [--pending] [<session-id>|self]")
 	fmt.Fprintln(w, "       agent-deck inbox stats [--json] [--all] [<session-id>|self]")
 	fmt.Fprintln(w, "       agent-deck inbox dead-letter <list|show|retry|purge>")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Drain pending completion events from the parent's durable outbox.")
 	fmt.Fprintln(w, "The `drain` form (issue #1225) preserves distinct turns per child and")
 	fmt.Fprintln(w, "dedups re-delivery via turn_fingerprint; run it first on every")
-	fmt.Fprintln(w, "heartbeat. Reading clears the inbox.")
+	fmt.Fprintln(w, "heartbeat. With --ack, consume only the specified turn_fingerprint from inbox peek --pending --json.")
 	fmt.Fprintln(w, "The `export` form (issue #1948) READS this host's completion and")
 	fmt.Fprintln(w, "transition records without consuming anything; it is what a")
 	fmt.Fprintln(w, "conductor on another machine runs over ssh via `remote drain`.")
@@ -303,14 +303,22 @@ func runInboxDeadLetterPurge(stdout io.Writer, args []string) error {
 	return nil
 }
 
-// runInboxDrain is the issue #1225 consumer path: exactly-once-per-turn,
-// exactly-once-per-turn. Used by the conductor heartbeat and any machine consumer.
+// runInboxDrain consumes all pending turns or one explicitly acknowledged turn.
 func runInboxDrain(stdout io.Writer, args []string, explicitProfile string) error {
 	fs := flag.NewFlagSet("inbox drain", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "emit the drained events as a JSON array")
 	strict := fs.Bool("strict", false, "exit 4 when any dead-lettered or _unowned record exists")
+	var ack string
+	fs.Func("ack", "consume only this turn fingerprint from inbox peek --pending --json", func(value string) error {
+		if ack != "" || strings.TrimSpace(value) == "" {
+			return fmt.Errorf("expected a single nonempty fingerprint")
+		}
+		ack = value
+		return nil
+	})
 	fs.Usage = func() {
-		fmt.Fprintln(stdout, "Usage: agent-deck inbox drain [--json] [--strict] [<session-id>|self]")
+		fmt.Fprintln(stdout, "Usage: agent-deck inbox drain [--json] [--strict] [--ack FINGERPRINT] [<session-id>|self]")
+		fmt.Fprintln(stdout, "--ack consumes only the matching turn from inbox peek --pending --json. A missing turn returns no events.")
 		fmt.Fprintln(stdout, "With no id (or 'self'), drains the caller's own session.")
 		fmt.Fprintln(stdout, "Full session IDs resolve across all profiles; titles and shortened IDs")
 		fmt.Fprintln(stdout, "resolve only within the effective profile.")
@@ -332,7 +340,23 @@ func runInboxDrain(stdout io.Writer, args []string, explicitProfile string) erro
 		session.SpoolCommsCall(caller, comms.CallInboxDrain, sessionID)
 	}
 
-	events, withdrawn, err := session.DrainInboxForParentReport(sessionID)
+	var events, withdrawn []session.TransitionNotificationEvent
+	if ack == "" {
+		events, withdrawn, err = session.DrainInboxForParentReport(sessionID)
+	} else {
+		events, err = session.DrainInboxForParentWhere(sessionID, func(pending []session.TransitionNotificationEvent) []session.TransitionNotificationEvent {
+			for _, event := range pending {
+				fp := event.TurnFingerprint
+				if fp == "" {
+					fp = session.TurnFingerprint(event)
+				}
+				if fp == ack {
+					return []session.TransitionNotificationEvent{event}
+				}
+			}
+			return nil
+		})
+	}
 	if err != nil {
 		return fmt.Errorf("drain inbox: %w", err)
 	}

@@ -68,3 +68,81 @@ backpressure.
 - A nonzero exit means no successful result was returned. Empty queues and
   conflicting duplicate events both produce a no-rows error in this small
   example. Check state before retrying an ambiguous operation.
+
+## Supervised Discord and inbox pilot
+
+The bridge script also has an opt-in pilot for **one** bot, one allowlisted
+sender and one DM. Its normal startup path is unchanged. The pilot has no
+automatic launcher, timer integration or permission to replace managed rows.
+A trusted supervisor must authorize every worker, verify a checkpoint response,
+enforce unattended restrictions and provide a turn-bound reply. Keep the
+queue and plugin state outside worker access. Never put bot credentials or
+claim tickets in a prompt, shell argument or log.
+
+- `--discord-pilot shadow` records IDs and blocks HTTP writes.
+- `--discord-pilot lab` accepts only messages starting with the word `#lab`.
+  Coordinate with the existing receiver so it leaves the test messages alone.
+- `--discord-pilot owner` accepts all text in the bound owner DM only under
+  an exclusive grant. This is a supervised migration experiment. It requires a
+  plugin that re-reads access.json per message, exactly one approved sender,
+  no groups or pending pairings and an operator-verified recovery plan.
+  Static plugin policies are incompatible. Attachments, durable gateway
+  resume, history reconciliation and unattended operation remain unsupported.
+
+The script takes `--db` (absolute file in a private directory), `--profile`
+(effective profile), `--owner`, `--worker` (full IDs), `--user`, `--room`
+and `--seconds` (default 600). Only the gateway needs DISCORD_STATE_DIR.
+It reads the plugin's private .env in place. Use a fresh database for
+each route identity. Each connection to DiscordInbox belongs to one thread.
+
+1. With one local supervisor, use `switch("begin", candidate, epoch)`,
+   verify the candidate while dispatch is paused, then call `settle` or
+   `abort` with that worker and the returned epoch. An abort retains the
+   higher generation. Refresh the recovery plan after every transition.
+2. For a DM, `claim()` returns the event, body, worker, generation and
+   single-use ticket. Verify the response, then pass the ticket and absolute
+   database path to the reply subprocess alone as AGENT_DECK_CHANNEL_TICKET
+   and AGENT_DECK_CHANNEL_DB. Pipe the response to
+   `agent-deck -p PROFILE channel reply --event EVENT --message-file -`.
+   A queued reply still needs a provider receipt. Reconcile any uncertain
+   delivery against provider history before proceeding.
+3. For an order, heartbeat, checker or inbox record, call
+   `begin_turn(source, event, worker, epoch)` with a stable event ID. A false
+   result means the response was already acknowledged. A busy or stale route
+   raises an error. On a verified reply call `finish_turn` with the same
+   arguments before committing the producer's cursor. A missing receipt
+   leaves a fence for manual reconciliation. Never automatically resend it.
+4. Appoint a single inbox consumer. At activation and turn boundaries use
+   `agent-deck -p PROFILE inbox peek --pending --json OWNER`. This includes
+   interrupted drains and filters consumed turns. Use each turn_fingerprint
+   as the event ID. After acknowledgement use
+   `agent-deck -p PROFILE inbox drain --strict --json --ack FINGERPRINT OWNER`.
+   Require the same fingerprint. An empty array on retry is expected.
+   Preserve the ledger and inspect writer health and dead letters separately.
+
+### Rollback exercise
+
+A Linux supervisor can use [rollback.py](rollback.py) to return from a
+different active worker to a parked Claude worker. Verify the plugin's
+dynamic access behavior offline. The supervisor must serialize policy
+changes and pause all other writers, dispatch and service restarts.
+Keep a private plan directory containing the exact original access.json
+bytes as `access.before`, `owner.db`, the gateway PID in `owner.pid` and
+`plan.json`. The latter contains identity (profile, owner, user and room
+as strings), bot (integer), plugin (absolute state directory), claude
+(parked session ID), pane (parked pane ID), active (current worker ID),
+epoch (integer) and summary (reviewed, bounded checkpoint text).
+
+The bridge module's `change_dm_owner(directory, identity, original, "bridge")`
+requires the operator to have approved the migration. It parks the plugin
+with an empty allowlist and an exact bridgeOwner grant. The gateway must
+be launched with Python and the absolute bridge script path followed by
+`--discord-pilot owner --db ABSOLUTE_DB` and the remaining flags above.
+Keep the original Claude pane selected in its own session for rollback.
+Run `python3 examples/portable-conductor/rollback.py PRIVATE_PLAN_DIRECTORY`
+using the same profile environment and tmux socket. The command checks
+the idle route, verifies a fresh Claude reply, stops only the matching
+receiver, checks for late arrivals and restores the original policy.
+Verify both directions and reconcile the reconnect interval. An interrupted
+rollback can leave a pending candidate. Keep producers fenced until the
+queue, plugin policy and active worker have been reconciled.

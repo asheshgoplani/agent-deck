@@ -5823,5 +5823,376 @@ async def main():
             await mattermost_bot.close()
 
 
+class DiscordInbox:
+    """One private SQLite file per pilot route. Only the supervisor claims work."""
+
+    def __init__(self, path, mode, profile, owner, bot, user, room, worker):
+        import sqlite3
+
+        if mode not in ("lab", "shadow", "owner") or not all((profile, owner, bot, user, room, worker)):
+            raise ValueError("incomplete DM route")
+        if path.parent.stat().st_mode & 0o077:
+            raise ValueError("private queue directory required")
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            if os.fstat(fd).st_mode & 0o077:
+                raise ValueError("private queue file required")
+        finally:
+            os.close(fd)
+        self.mode, self.bot, self.user, self.room = mode, bot, user, room
+        self.db = db = sqlite3.connect(path, isolation_level="IMMEDIATE")
+        try:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS route(
+                    id INTEGER PRIMARY KEY CHECK(id=1), mode, profile, owner, bot, user, room,
+                    worker, epoch INTEGER DEFAULT 1, candidate DEFAULT '');
+                CREATE TABLE IF NOT EXISTS mail(
+                    seq INTEGER PRIMARY KEY, event TEXT UNIQUE, received REAL, body, state,
+                    worker, epoch, ticket, reply, receipt TEXT UNIQUE);
+                CREATE TABLE IF NOT EXISTS turns(
+                    source TEXT, event TEXT, worker TEXT, epoch INTEGER, acknowledged INTEGER,
+                    PRIMARY KEY(source,event));
+            """)
+            identity = (mode, profile, owner, bot, user, room)
+            with db:
+                db.execute("INSERT OR IGNORE INTO route(id,mode,profile,owner,bot,user,room,worker) "
+                           "VALUES(1,?,?,?,?,?,?,?)", (*identity, worker))
+                if db.execute("SELECT mode,profile,owner,bot,user,room FROM route").fetchone() != identity:
+                    raise ValueError("DM route mismatch")
+        except Exception:
+            db.close()
+            raise
+
+    def receive(self, message):
+        if message.guild is not None or message.channel.id != self.room:
+            return
+        if message.author.id == self.bot and self.mode == "shadow":
+            state, body = "bot", None
+        elif message.author.id != self.user or message.author.bot:
+            return
+        elif self.mode == "shadow":
+            state, body = "observed", None
+        elif self.mode == "owner" or re.match(r"^#lab(?:\s|$)", message.content):
+            state, body = "queued", message.content
+        else:
+            return
+        with self.db:
+            self.db.execute("INSERT INTO mail(event,received,body,state) VALUES(?,?,?,?) "
+                            "ON CONFLICT(event) DO NOTHING",
+                            (str(message.id), time.time(), body, state))
+        return state
+
+    def switch(self, op, worker, epoch):
+        if self.mode == "shadow" or not worker:
+            raise ValueError("invalid switch")
+        with self.db as db:
+            if op == "begin":
+                result = db.execute(
+                    "UPDATE route SET candidate=?,epoch=epoch+1 WHERE candidate='' AND epoch=? "
+                    "AND NOT EXISTS(SELECT 1 FROM turns WHERE acknowledged=0) "
+                    "AND worker<>? AND NOT EXISTS(SELECT 1 FROM mail WHERE state IN "
+                    "('claimed','outbox','sending'))", (worker, epoch, worker))
+            elif op in ("settle", "abort"):
+                result = db.execute(
+                    "UPDATE route SET worker=CASE WHEN ?='settle' THEN candidate ELSE worker END,"
+                    "candidate='' WHERE candidate=? AND epoch=?", (op, worker, epoch))
+            else:
+                raise ValueError("invalid operation")
+            if result.rowcount != 1:
+                raise ValueError("busy or stale switch")
+            return db.execute("SELECT epoch FROM route").fetchone()[0]
+
+    def return_to_plugin(self, worker, epoch, ready, stop, restore):
+        """Under the owner lock, fence dispatch and return to a warm worker.
+
+        Each callback must raise on failure. After shutdown has begun, leave
+        the fence in place on error so the operator can reconcile late DMs.
+        """
+        def require_empty():
+            if self.db.execute("SELECT 1 FROM mail WHERE state!='sent'").fetchone():
+                raise ValueError("unreconciled DM")
+
+        if self.mode != "owner":
+            raise ValueError("expected an exclusive DM route")
+        require_empty()
+        generation = self.switch("begin", worker, epoch)
+        try:
+            ready()
+            require_empty()
+        except Exception:
+            self.switch("abort", worker, generation)
+            raise
+        stop()
+        require_empty()
+        restore()
+        return self.switch("settle", worker, generation)
+
+    def begin_turn(self, source, event, worker, epoch):
+        """Reserve the active worker before an internal send. False means already acknowledged."""
+        if self.mode == "shadow" or not event or source not in ("inbox", "heartbeat", "order", "checker"):
+            raise ValueError("invalid internal turn")
+        with self.db as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM route WHERE candidate='' AND worker=? AND epoch=?",
+                              (worker, epoch)).fetchone():
+                raise ValueError("stale worker")
+            if db.execute("SELECT 1 FROM turns WHERE source=? AND event=? AND acknowledged=1",
+                          (source, event)).fetchone():
+                return False
+            if (db.execute("SELECT 1 FROM turns WHERE acknowledged=0").fetchone()
+                    or db.execute("SELECT 1 FROM mail WHERE state IN ('claimed','outbox','sending')").fetchone()):
+                raise ValueError("busy worker")
+            db.execute("INSERT INTO turns(source,event,worker,epoch,acknowledged) VALUES(?,?,?,?,0)",
+                       (source, event, worker, epoch))
+            return True
+
+    def finish_turn(self, source, event, worker, epoch):
+        """Record a verified response before consuming its source record."""
+        with self.db as db:
+            if db.execute("""
+                UPDATE turns SET acknowledged=1
+                WHERE source=? AND event=? AND worker=? AND epoch=? AND acknowledged=0
+                AND EXISTS(SELECT 1 FROM route WHERE candidate='' AND route.worker=turns.worker
+                           AND route.epoch=turns.epoch)
+            """, (source, event, worker, epoch)).rowcount != 1:
+                raise ValueError("no matching internal turn")
+
+    def claim(self):
+        import secrets
+
+        if self.mode in ("lab", "owner"):
+            with self.db as db:
+                return db.execute("""
+                    UPDATE mail SET state='claimed',worker=(SELECT worker FROM route),
+                        epoch=(SELECT epoch FROM route),ticket=?
+                    WHERE seq=(SELECT min(seq) FROM mail WHERE state='queued')
+                    AND (SELECT candidate FROM route)=''
+                    AND NOT EXISTS(SELECT 1 FROM turns WHERE acknowledged=0)
+                    AND NOT EXISTS(SELECT 1 FROM mail WHERE state IN ('claimed','outbox','sending'))
+                    RETURNING event,body,worker,epoch,ticket
+                """, (secrets.token_hex(32),)).fetchone()
+
+    def outgoing(self):
+        # A lost response leaves 'sending' for operator reconciliation, never automatic replay.
+        if self.mode in ("lab", "owner"):
+            with self.db as db:
+                return db.execute("UPDATE mail SET state='sending' WHERE state='outbox' "
+                                  "RETURNING event,reply").fetchone()
+
+    def ack(self, event, receipt):
+        with self.db as db:
+            if db.execute("UPDATE mail SET state='sent',receipt=?,body=NULL,reply=NULL "
+                          "WHERE event=? AND state='sending'", (str(receipt), event)).rowcount != 1:
+                raise ValueError("no matching delivery")
+
+
+def change_dm_owner(directory, identity, original, target):
+    """Transition one dynamic plugin under an external supervisor lock.
+
+    The caller must fence writers, verify the plugin re-reads its policy and
+    retain the exact approved access.json bytes privately for rollback.
+    Nothing in the gateway changes plugin settings automatically.
+    """
+    import tempfile
+
+    path = directory / "access.json"
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_mode & 0o077 or directory.stat().st_mode & 0o077):
+        raise PermissionError("private Discord access file required")
+    plugin = json.loads(original)
+    if (set(identity) != {"profile", "owner", "user", "room"} or not all(identity.values())
+            or target not in ("plugin", "bridge")
+            or plugin.get("dmPolicy") not in ("pairing", "allowlist")
+            or plugin.get("allowFrom") != [identity["user"]] or plugin.get("groups") != {}
+            or plugin.get("pending") != {} or "bridgeOwner" in plugin):
+        raise ValueError("expected one approved owner and no other routes")
+    parked = json.dumps(dict(plugin, dmPolicy="allowlist", allowFrom=[], bridgeOwner=identity),
+                        sort_keys=True).encode()
+    current = path.read_bytes()
+    if current not in (original, parked):
+        raise ValueError("Discord access changed during migration")
+    wanted = original if target == "plugin" else parked
+    if current == wanted:
+        return
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as tmp:
+        tmp.write(wanted)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, path)
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _discord_pilot_access(directory, user, exclusive=None):
+    access = json.loads((directory / "access.json").read_text())
+    if exclusive is not None:
+        # A separate, explicit grant for one route. The plugin's dynamic
+        # allowlist must be empty. Never reinterpret a disabled DM policy.
+        if (access.get("dmPolicy") != "allowlist" or access.get("allowFrom") != []
+                or access.get("groups") != {} or access.get("pending") != {}
+                or exclusive.get("user") != str(user) or access.get("bridgeOwner") != exclusive):
+            raise PermissionError("exclusive DM route is not active")
+        return
+    senders = access.get("allowFrom")
+    if (access.get("dmPolicy") not in ("pairing", "allowlist")
+            or not isinstance(senders, list) or str(user) not in senders):
+        raise PermissionError("DM sender is not approved")
+
+
+def _discord_pilot_token(directory):
+    # Match the plugin's DISCORD_STATE_DIR/.env format. Never source the file,
+    # export credentials to workers, or include input in diagnostics.
+    path = directory / ".env"
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW)) as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise PermissionError("private Discord configuration required")
+        for line in source:
+            key, _, value = line.rstrip("\r\n").partition("=")
+            if key == "DISCORD_BOT_TOKEN" and value:
+                return value
+    raise ValueError("missing Discord configuration")
+
+
+async def discord_pilot():
+    """Opt-in, single owner DM. Never starts the normal bridge or its other tasks."""
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--discord-pilot", choices=("shadow", "lab", "owner"), required=True)
+    parser.add_argument("--db", type=Path, required=True)
+    parser.add_argument("--profile", required=True)
+    parser.add_argument("--owner", required=True)
+    parser.add_argument("--worker", required=True)
+    parser.add_argument("--user", type=int, required=True)
+    parser.add_argument("--room", type=int, required=True)
+    parser.add_argument("--seconds", type=int, default=600)
+    args = parser.parse_args()
+    state = Path(os.environ["DISCORD_STATE_DIR"])
+    exclusive = None
+    if args.discord_pilot == "owner":
+        exclusive = dict(profile=args.profile, owner=args.owner, user=str(args.user), room=str(args.room))
+    _discord_pilot_access(state, args.user, exclusive)
+    shadow = args.discord_pilot == "shadow"
+    intents = discord.Intents.none()
+    intents.dm_messages = True
+    client = discord.Client(intents=intents, max_messages=None)
+    request = client.http.request
+    writes = 0
+
+    def audit(action, **fields):
+        print(json.dumps(dict(action=action, ts=time.time(), **fields)), flush=True)
+
+    async def guarded_request(route, **kwargs):
+        nonlocal writes
+        if route.method != "GET":
+            if (shadow or route.method != "POST" or route.path != "/channels/{channel_id}/messages"
+                    or int(route.channel_id) != args.room):
+                raise PermissionError("forbidden Discord operation")
+            _discord_pilot_access(state, args.user, exclusive)
+            writes += 1
+        return await request(route, **kwargs)
+
+    client.http.request = guarded_request
+    ready = asyncio.Event()
+    failed = asyncio.Event()
+    stopping = asyncio.Event()
+    seen = set()
+
+    @client.event
+    async def on_ready():
+        ready.set()
+
+    @client.event
+    async def on_disconnect():
+        if not stopping.is_set():
+            failed.set()
+
+    @client.event
+    async def on_error(event, *unused, **kwargs):
+        failed.set()
+
+    @client.event
+    async def on_message(message):
+        if message.channel.id != args.room or message.guild is not None:
+            return
+        _discord_pilot_access(state, args.user, exclusive)
+        kind = box.receive(message)
+        if kind:
+            repeated = False
+            if kind == "bot" and message.content:
+                digest = hashlib.sha256(message.content.encode()).digest()
+                repeated = digest in seen
+                seen.add(digest)
+            audit("gateway", kind=kind, event=str(message.id), repeated=repeated)
+
+    async def serve():
+        await asyncio.wait_for(ready.wait(), timeout=45)
+        if failed.is_set():
+            raise ConnectionError
+        start = time.monotonic()
+        audit("ready", mode=args.discord_pilot, bot=client.user.id)
+        room = client.get_partial_messageable(args.room, type=discord.ChannelType.private)
+        if shadow:
+            # Keep recent ID comparisons separate from evidence of live gateway traffic.
+            async for message in room.history(limit=20):
+                if message.author.id == args.user:
+                    audit("history", event=str(message.id))
+        tick = 60
+        while not stopping.is_set() and time.monotonic() - start < args.seconds:
+            if failed.is_set() or not client.is_ready():
+                raise ConnectionError
+            if time.monotonic() - start >= tick:
+                audit("connected", elapsed=tick)
+                tick += 60
+            if not shadow:
+                pending = box.outgoing()
+                if pending:
+                    event, body = pending
+                    _discord_pilot_access(state, args.user, exclusive)
+                    sent = await room.send(body, reference=room.get_partial_message(int(event)),
+                                           allowed_mentions=discord.AllowedMentions.none(),
+                                           nonce=int(event), mention_author=False)
+                    box.ack(event, sent.id)
+                    audit("sent", event=event, receipt=str(sent.id))
+            await asyncio.sleep(0.25)
+        if failed.is_set():
+            raise ConnectionError
+        audit("stopped", elapsed=round(time.monotonic() - start, 3), writes=writes)
+
+    loop = asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGTERM, stopping.set)
+    async with client:
+        await client.login(_discord_pilot_token(state))
+        box = DiscordInbox(args.db, args.discord_pilot, args.profile, args.owner,
+                           client.user.id, args.user, args.room, args.worker)
+        gateway = asyncio.create_task(client.connect(reconnect=False))
+        runner = asyncio.create_task(serve())
+        try:
+            done, _ = await asyncio.wait((gateway, runner), return_when=asyncio.FIRST_COMPLETED)
+            if gateway in done:
+                gateway.result()
+                raise ConnectionError
+            runner.result()
+        finally:
+            stopping.set()
+            runner.cancel()
+            await client.close()
+            await asyncio.gather(gateway, runner, return_exceptions=True)
+            box.db.close()
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    if sys.argv[1:2] == ["--discord-pilot"]:
+        logging.disable(logging.CRITICAL)
+        try:
+            asyncio.run(discord_pilot())
+        except Exception as error:
+            print(json.dumps({"action": "failed", "error": type(error).__name__}), flush=True)
+            sys.exit(1)
+    else:
+        asyncio.run(main())
