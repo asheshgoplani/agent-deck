@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -245,13 +246,15 @@ func TestAntigravityDraftFooter(t *testing.T) {
 		t.Fatal("control: the idle pane is not ready")
 	}
 	for name, composer := range map[string]string{
-		"one row":      "Harmless test, no tools please.",
-		"wrapped":      "Harmless test, no tools\n  please.\n  line 2 of it",
+		"wrapped":      "Harmless test, no tools\n  please.\n  line 2 of it\n  > a quoted last line",
 		"quote":        "Harmless test, no tools please.\n  line 2 of it\n  > a quoted last line",
 		"folded paste": "[Pasted text #1 +26 lines]",
 		"folded row":   "[Pasted text #1 6674 chars]",
 	} {
 		for _, under := range []string{status + "\n", timers + status + " · 2 task(s) · /tasks\n"} {
+			// The footer before typing: the same one, with the hint.
+			before := strings.Replace(under, status, "? for shortcuts"+status, 1)
+			own := newOwnText(GateAntigravity, trimmedLines(inputSurface(GateAntigravity, pane("", before))), nil, message)
 			if !composerAtInput(GateAntigravity, pane(composer, under), nil, own) {
 				t.Errorf("%s, under %q: the Enter of our own text is withheld", name, under)
 			}
@@ -260,7 +263,14 @@ func TestAntigravityDraftFooter(t *testing.T) {
 			}
 		}
 	}
+	whole := strings.ReplaceAll(message, "\n", "\n  ")
 	for name, p := range map[string]string{
+		"still drawing":           pane("Harmless test, no tools please.", status+"\n"),
+		"choice bar for a status": pane(whole, "                    ● Allow once · ○ Deny\n"),
+		"other status":            pane(whole, "                    auto · Other Model · high\n"),
+		"whole, menu for status":  pane(whole, "> Yes\n  No\n"),
+		"whole, menu under it":    pane(whole, status+"\n> Yes\n  No\n"),
+		"whole, no footer":        pane(whole, ""),
 		"someone else's text":     pane("rm -rf build", status+"\n"),
 		"one option":              pane("Auto", status+"\n"),
 		"menu in the frame":       pane("\nChoose:\n> Yes\n  No", status+"\n"),
@@ -274,6 +284,56 @@ func TestAntigravityDraftFooter(t *testing.T) {
 	} {
 		if composerAtInput(GateAntigravity, p, nil, own) {
 			t.Errorf("%s: gets the Enter", name)
+		}
+	}
+	// CODE-R6-1: a one-option picker whose label starts the message.
+	auto := newOwnText(GateAntigravity, trimmedLines(idle), nil, "Automate the build")
+	if composerAtInput(GateAntigravity, pane("Auto", status+"\n"), nil, auto) {
+		t.Error("an option that starts our message gets the Enter")
+	}
+	if !composerAtInput(GateAntigravity, pane("Automate the build", status+"\n"), nil, auto) {
+		t.Error("the whole one-row message: the Enter is withheld")
+	}
+}
+
+// drawingPane shows the next of frames at every capture, then the last one.
+type drawingPane struct {
+	frames []string
+	reads  int
+}
+
+func (p *drawingPane) CapturePaneFresh() (string, error) {
+	f := p.frames[minInt(p.reads, len(p.frames)-1)]
+	p.reads++
+	return f, nil
+}
+
+// A message still being drawn is read again, never submitted half drawn; a
+// menu that replaced the composer is never submitted.
+func TestAntigravityDrawingIsReadAgain(t *testing.T) {
+	const message = "Yes, I trust this folder\nNo, exit\nWhich option is safer?"
+	const status = "                    auto · Gemini Neon · high\n"
+	frame := func(above, composer, footer string) string {
+		return "banner\n> essay\n" + above + "\n" + tallRule + composer + tallRule + footer
+	}
+	const some, all = "> Yes, I trust this folder\n  No, exit\n", "> Yes, I trust this folder\n  No, exit\n  Which option is safer?\n"
+	for name, c := range map[string]struct{ above, ticked, before, after string }{
+		"idle": {"Done.", "Done.", "? for shortcuts" + status, status},
+		"busy": {"⣷  Generating...", "⣯  Generating...", "esc to cancel" + status, "esc to cancel" + status},
+	} {
+		for _, done := range []bool{true, false} {
+			frames := []string{frame(c.ticked, some, c.after)}
+			if done {
+				frames = append(frames, frame(c.ticked, all, c.after))
+			}
+			p := &drawingPane{frames: frames}
+			g := &GatedPane{tool: GateAntigravity, message: message, typed: 1,
+				own: newOwnText(GateAntigravity, trimmedLines(frame(c.above, ">\n", c.before)), nil, message)}
+			g.SetEchoWait(300 * time.Millisecond)
+			err := g.judge(rawTransport{raw: p}, stageEnter)
+			if (err == nil) != done {
+				t.Errorf("%s, drawn to the end %v: err = %v after %d reads", name, done, err, p.reads)
+			}
 		}
 	}
 }
@@ -310,5 +370,10 @@ func TestAntigravitySpinnerTicks(t *testing.T) {
 	quoted := newOwnText(GateAntigravity, trimmedLines(pane("⣷  Generating...", ">\n")), nil, "It asks me this:\n"+strings.TrimPrefix(picker, "> "))
 	if composerAtInput(GateAntigravity, pane("⣯  Generating...", picker), nil, quoted) {
 		t.Error("a quoted picker under a tick gets the Enter")
+	}
+	// CODE-R6-2: a menu whose labels are the first 24 runes of the message.
+	labels := newOwnText(GateAntigravity, trimmedLines(pane("⣷  Generating...", ">\n")), nil, "Yes, I trust this folder\nNo, exit\nWhich option is safer?")
+	if composerAtInput(GateAntigravity, pane("⣯  Generating...", menu), nil, labels) {
+		t.Error("a menu that starts our message gets the Enter under a tick")
 	}
 }

@@ -207,19 +207,26 @@ func antigravityComposerOurs(lines []string, own *ownText) bool {
 // antigravityDraftFooter reports the footer an idle Antigravity draws while its
 // composer holds text: "? for shortcuts" is gone and only the right-aligned
 // status is left (captured from agy 1.6.1). That is little to go by, so it
-// counts only once this operation has typed, and only over a composer whose
-// first row starts with that text or is the marker a long paste folds into.
+// counts only when that status ended the footer before we typed, and only over
+// our whole message or the marker a long paste folds into.
 func antigravityDraftFooter(lines []string, own *ownText) bool {
-	input, first, _, below := antigravityComposer(lines)
-	if own == nil || input < 0 || first == "" || !antigravityStatusOnly.MatchString(below) {
-		return false
+	_, first, _, below := antigravityComposer(lines)
+	status := strings.TrimSpace(below)
+	return own != nil && status != "" && strings.HasSuffix(own.footer, " "+status) &&
+		(antigravityPasteMarker.MatchString(first) || antigravityTyped(lines, own) == own.want)
+}
+
+// antigravityTyped is the text in Antigravity's composer, squashed, if it is
+// the start of this operation's text; else "".
+func antigravityTyped(lines []string, own *ownText) string {
+	_, first, rest, _ := antigravityComposer(lines)
+	if shown := squash(first + strings.Join(rest, "")); own != nil && strings.HasPrefix(own.want, shown) {
+		return shown
 	}
-	return antigravityPasteMarker.MatchString(first) || strings.HasPrefix(own.want, squash(first))
+	return ""
 }
 
 var (
-	// antigravityStatusOnly is a footer of one right-aligned status row.
-	antigravityStatusOnly = regexp.MustCompile(`^[ \t]{8,}[^ \t\n][^\n]* · [^\n]*$`)
 	// antigravityPasteMarker is a composer row holding only a folded paste.
 	antigravityPasteMarker = regexp.MustCompile(`^\[Pasted text #\d+ (?:\+\d+ lines|\d+ chars)\]$`)
 	// antigravityCursorRow is a row, boxed or not, with a cursor glyph and text.
@@ -247,15 +254,6 @@ func antigravityComposer(lines []string) (input int, first string, rest []string
 		break
 	}
 	return -1, "", nil, ""
-}
-
-// antigravityDraft is the one row tool's composer holds before typing.
-func antigravityDraft(tool string, lines []string) string {
-	if tool != GateAntigravity {
-		return ""
-	}
-	_, first, _, _ := antigravityComposer(lines)
-	return squash(first)
 }
 
 // devinComposerAtBottom: Devin's ruled composer, a "❭" row with a border
@@ -794,13 +792,16 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	content := inputSurface(g.tool, tmux.StripANSI(raw))
 	ok, pending := g.allows(raw, content, stage)
 	if !ok {
+		// Antigravity draws a paste row by row, and its first rows can read as
+		// a menu: while they start our text, read the pane again.
+		drawing := g.tool == GateAntigravity && antigravityTyped(trimmedLines(content), g.ownText()) != ""
 		if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {
 			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", why)
-			return false, refuse(true, fmt.Sprintf("interactive menu open before %s (%s at the input surface)", stageName(stage), why))
+			return drawing, refuse(true, fmt.Sprintf("interactive menu open before %s (%s at the input surface)", stageName(stage), why))
 		}
 		if menuShownAtInput(g.tool, content) {
 			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "menu")
-			return false, refuse(true, fmt.Sprintf("interactive menu open before %s", stageName(stage)))
+			return drawing, refuse(true, fmt.Sprintf("interactive menu open before %s", stageName(stage)))
 		}
 		if pending {
 			return true, refuse(false, fmt.Sprintf("no ready input prompt before %s: the typed text did not finish echoing", stageName(stage)))
@@ -808,7 +809,7 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		if !first {
 			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "input surface not recognised")
 		}
-		return first, refuse(false, fmt.Sprintf("no ready input prompt before %s", stageName(stage)))
+		return first || drawing, refuse(false, fmt.Sprintf("no ready input prompt before %s", stageName(stage)))
 	}
 	if first && g.message != "" {
 		// Where the text goes: from now on, rows hold our text only at this

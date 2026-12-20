@@ -406,9 +406,10 @@ type ownText struct {
 	// in place of the composer changes them.
 	above []string
 	row   int
-	lines int    // the message's line breaks: how far a paste can scroll it
-	draft string // what Antigravity's composer already held, squashed
-	spins bool   // Antigravity: a spinner row above the composer may tick
+	lines int // the message's line breaks: how far a paste can scroll it
+	// Antigravity only: what its composer already held, squashed, and the last
+	// row of its footer.
+	draft, footer string
 }
 
 // ownAbove is how many rows above the input row must stay unchanged.
@@ -418,9 +419,10 @@ const ownAbove = 2
 // (lines: the frame the first batch was judged on).
 func newOwnText(tool string, lines []string, patterns *tmux.ResolvedPatterns, message string) *ownText {
 	reg := inputRegion(tool, lines, patterns, nil)
-	row := reg.input
+	row, draft, footer := reg.input, "", ""
 	if tool == GateAntigravity {
-		row, _, _, _ = antigravityComposer(lines)
+		row, draft, _, footer = antigravityComposer(lines)
+		footer = footer[strings.LastIndex(footer, "\n")+1:]
 	}
 	if row < 0 {
 		// No delimiter: the row the cursor is on, the bottom row.
@@ -437,7 +439,7 @@ func newOwnText(tool string, lines []string, patterns *tmux.ResolvedPatterns, me
 	for _, l := range lines[from:minInt(row, len(lines))] {
 		above = append(above, strings.TrimRight(l, " \t\u00a0"))
 	}
-	return &ownText{want: squash(tmux.MessageText(message)), above: above, row: row, lines: strings.Count(tmux.MessageText(message), "\n"), draft: antigravityDraft(tool, lines), spins: tool == GateAntigravity}
+	return &ownText{want: squash(tmux.MessageText(message)), above: above, row: row, lines: strings.Count(tmux.MessageText(message), "\n"), draft: squash(draft), footer: footer}
 }
 
 func minInt(a, b int) int {
@@ -502,7 +504,9 @@ func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 		return ours
 	}
 	still := sameAbove(lines, input, own.above)
-	if !still && !(own.spins && sameAboveSpinner(lines, input, own.above)) {
+	if !still && !(own.footer != "" && antigravityTyped(lines, own) == own.want && sameAboveSpinner(lines, input, own.above)) {
+		// Under a spinner that ticked, only the whole message is ours: a menu
+		// may read like the start of it.
 		return ours
 	}
 	if len(own.above) < ownAbove && input != own.row {
