@@ -116,6 +116,9 @@ type InstanceData struct {
 	IsConductor        bool   `json:"is_conductor,omitempty"`         // True if this session is a conductor orchestrator
 	NoTransitionNotify bool   `json:"no_transition_notify,omitempty"` // Suppress transition event dispatch
 	TitleLocked        bool   `json:"title_locked,omitempty"`         // #697: block Claude session-name sync into Title
+
+	TransferFingerprint string `json:"-"`
+
 	// Acknowledged and AcknowledgedAt carry the user's "seen" mark from the
 	// acknowledged columns into a rebuilt session, so a reload does not undo it.
 	Acknowledged   bool      `json:"-"`
@@ -1519,6 +1522,7 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		applyDevinSessionID(m, devinSID)
 		applyDevinDetectedAt(m, devinDetectedAt)
 		applyToolDataString(m, "transfer_id", inst.TransferID)
+		applyToolDataString(m, "transfer_fingerprint", inst.TransferFingerprint)
 		// The TUI saves the live pointers the switch worker updates, so read
 		// the successor under its lock (#3639).
 		applyCrossHarnessLineage(m, inst.SupersededByThreadSafe(), inst.Supersedes)
@@ -1946,6 +1950,7 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 			storageProfile:               s.profile,
 			ID:                           instData.ID,
 			TransferID:                   instData.TransferID,
+			TransferFingerprint:          instData.TransferFingerprint,
 			Title:                        termtext.Clean(instData.Title),
 			ProjectPath:                  projectPath,
 			GroupPath:                    groupPath,

@@ -936,11 +936,15 @@ func (i *Instance) buildGeminiCommand(baseCommand string) string {
 		yoloFlag = " --yolo"
 	}
 
+	resumeID := i.GeminiSessionID
+	if strings.HasPrefix(resumeID, "-") {
+		resumeID = ""
+	}
 	// Determine model flag
 	modelFlag := ""
 	if i.GeminiModel != "" {
 		modelFlag = " --model " + shellescape.Quote(i.GeminiModel)
-	} else if i.GeminiSessionID == "" {
+	} else if resumeID == "" {
 		// Only apply default model for NEW sessions (not resumes)
 		userConfig, _ := LoadUserConfig()
 		if userConfig != nil && userConfig.Gemini.DefaultModel != "" {
@@ -962,13 +966,13 @@ func (i *Instance) buildGeminiCommand(baseCommand string) string {
 			envPrefix += paneWarning(identityHint) + " && "
 		}
 		// If we already have a session ID, use simple resume
-		if i.GeminiSessionID != "" {
+		if resumeID != "" {
 			// GEMINI_YOLO_MODE and GEMINI_SESSION_ID are propagated via host-side
 			// SetEnvironment after tmux start. No inline tmux set-environment.
 			return envPrefix + fmt.Sprintf(
 				"%s --resume %s%s%s%s",
 				cmd,
-				shellescape.Quote(i.GeminiSessionID),
+				shellescape.Quote(resumeID),
 				yoloFlag,
 				modelFlag,
 				identityFlag,
@@ -1024,7 +1028,7 @@ func (i *Instance) buildOpenCodeCommand(baseCommand string) string {
 
 		// If we already have a session ID, use resume with -s flag.
 		// OPENCODE_SESSION_ID is propagated via host-side SetEnvironment after tmux start.
-		if sessionID, sessionDir := i.openCodeSessionLocation(); sessionID != "" {
+		if sessionID, sessionDir := i.openCodeSessionLocation(); sessionID != "" && !strings.HasPrefix(sessionID, "-") {
 			return envPrefix + fmt.Sprintf("%s -s %s%s%s",
 				cmd, shellescape.Quote(sessionID), extraFlags, i.openCodeResumeDirArg(sessionDir))
 		}
@@ -1359,7 +1363,7 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 	// flipping the session back to error in an infinite loop. Drop the
 	// stale ID, clear the .sid sidecar so the next hook tick rebinds
 	// cleanly, and spawn fresh.
-	if i.CodexSessionID != "" && !codexRolloutExistsInHome(i.CodexSessionID, codexHome) {
+	if i.CodexSessionID != "" && (strings.HasPrefix(i.CodexSessionID, "-") || !codexRolloutExistsInHome(i.CodexSessionID, codexHome)) {
 		sessionLog.Warn("codex_resume_stale_sid_dropped",
 			slog.String("instance_id", i.ID),
 			slog.String("title", i.Title),

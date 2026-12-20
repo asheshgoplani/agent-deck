@@ -228,6 +228,10 @@ func TestSessionTransferCleanupCLI(t *testing.T) {
 	home := t.TempDir()
 	bootstrapProfile(t, home, "src")
 	id := addInProfile(t, home, "src", "cleanup-cli", filepath.Join(home, "proj"))
+	if out, stderr, code := runAgentDeck(t, home,
+		"-p", "src", "session", "transfer-export", id, "--stop", "--json", "--transfer-id", "transfer-cli-cleanup-1"); code != 0 {
+		t.Fatalf("transfer-export failed: code=%d stdout=%s stderr=%s", code, out, stderr)
+	}
 	out, stderr, code := runAgentDeck(t, home,
 		"-p", "src", "session", "transfer-cleanup", id, "transfer-cli-cleanup-1", "0", "--json")
 	if code != 0 {

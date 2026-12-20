@@ -213,7 +213,12 @@ func handleSessionTransferExport(profile string, args []string) {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
-	bundle.SourceGeneration = session.SessionTransferSourceGeneration(inst.ID)
+	if *stop {
+		if err := session.RecordSessionTransferExport(storage, bundle); err != nil {
+			out.Error(err.Error(), ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
+	}
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(bundle); err != nil {

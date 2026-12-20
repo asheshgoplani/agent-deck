@@ -112,7 +112,7 @@ func (i *Instance) buildOpenCodeV2Command(command string) string {
 	if sessionID == "" && opts.SessionMode == "resume" {
 		sessionID = opts.ResumeSessionID
 	}
-	if sessionID != "" {
+	if sessionID != "" && !strings.HasPrefix(sessionID, "-") {
 		quotedID := shellescape.Quote(sessionID)
 		steps := openCodeV2OptionCommands(bin, quotedID, opts)
 		steps = append(steps, fmt.Sprintf("%s -s %s%s", bin, quotedID, i.openCodeResumeDirArg(sessionDir)))

@@ -93,7 +93,10 @@ func TestSessionTransferRoundTripOpenCodeExport(t *testing.T) {
 	shim := `#!/bin/sh
 set -eu
 case "$*" in
-  "session "*) test -z "$(ls -A .)" && test "$PWD" != "$TRANSFER_PROJECT" || exit 2 ;;
+  "session "*)
+    test "$OPENCODE_DISABLE_PROJECT_CONFIG" = 1 && test -z "$(ls -A .)" || exit 2
+    case "$PWD" in "$XDG_DATA_HOME"/agent-deck/*) ;; *) exit 2 ;; esac
+    ;;
 esac
 case "$*" in
   --version) echo "2.5.1" ;;

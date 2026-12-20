@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 )
 
 const openCodeExportArtifact = "opencode-export"
@@ -32,13 +34,28 @@ func supportsOpenCodeTransfer(inst *Instance) bool {
 	return ok && major >= 2
 }
 
+func openCodeTransferTempRoot() (string, error) {
+	dir, err := agentpaths.DataDir()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
 func runOpenCodeTransferCommand(inst *Instance, limit int64, args ...string) ([]byte, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("OpenCode command output limit must be positive")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sessionTransferTimeout)
 	defer cancel()
-	dir, err := os.MkdirTemp("", "agent-deck-opencode-transfer-")
+	root, err := openCodeTransferTempRoot()
+	if err != nil {
+		return nil, fmt.Errorf("locate OpenCode transfer data directory: %w", err)
+	}
+	dir, err := os.MkdirTemp(root, "opencode-transfer-")
 	if err != nil {
 		return nil, fmt.Errorf("create OpenCode transfer working directory: %w", err)
 	}
@@ -47,6 +64,7 @@ func runOpenCodeTransferCommand(inst *Instance, limit int64, args ...string) ([]
 	if err != nil {
 		return nil, err
 	}
+	cmd.Env = append(cmd.Env, "OPENCODE_DISABLE_PROJECT_CONFIG=1")
 	stdout := &limitedBuffer{limit: limit, cancel: cancel}
 	cmd.Stdout = stdout
 	runErr := cmd.Run()
@@ -141,7 +159,11 @@ func importOpenCodeTransfer(inst *Instance, data []byte) error {
 	delete(chat.Info, "permissions")
 	delete(chat.Info, "parentID")
 	delete(chat.Info, "fork")
-	file, err := os.CreateTemp("", "agent-deck-opencode-transfer-*.json")
+	root, err := openCodeTransferTempRoot()
+	if err != nil {
+		return fmt.Errorf("locate OpenCode transfer data directory: %w", err)
+	}
+	file, err := os.CreateTemp(root, "opencode-transfer-*.json")
 	if err != nil {
 		return fmt.Errorf("stage OpenCode chat: %w", err)
 	}

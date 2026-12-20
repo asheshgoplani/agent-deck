@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
@@ -48,21 +49,33 @@ func validateTransferDestinationProject(path string) error {
 			roots = append(roots, root)
 		}
 	}
+	foldCase := runtime.GOOS == "darwin"
 	for _, root := range roots {
-		if folderWithin(path, root) {
+		if folderWithinWithCase(path, root, foldCase) {
 			return fmt.Errorf("project path %q is inside a destination data directory", path)
 		}
 	}
 	// Also cover alternate Claude homes under HOME even if their account is
 	// not currently configured. Check both spellings for symlink aliases.
 	for _, pair := range [][2]string{{home, filepath.Clean(path)}, {resolveProbeTarget(home), resolveProbeTarget(path)}} {
-		rel, err := filepath.Rel(pair[0], pair[1])
+		rel, err := folderRelativePath(pair[0], pair[1], foldCase)
 		if err != nil {
 			continue
 		}
 		first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
 		if first == ".claude" || strings.HasPrefix(first, ".claude-") {
 			return fmt.Errorf("project path %q is inside a destination data directory", path)
+		}
+		if strings.HasPrefix(first, ".claude") {
+			dir := pair[1]
+			for range strings.Count(rel, string(filepath.Separator)) {
+				dir = filepath.Dir(dir)
+			}
+			for _, entry := range []string{"settings.json", "projects", ".credentials.json"} {
+				if _, err := os.Lstat(filepath.Join(dir, entry)); !os.IsNotExist(err) {
+					return fmt.Errorf("project path %q is inside a destination data directory", path)
+				}
+			}
 		}
 	}
 	return nil

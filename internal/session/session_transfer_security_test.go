@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -296,12 +297,16 @@ func TestTransferRejectsProjectsInsideDestinationDataRoots(t *testing.T) {
 	ClearUserConfigCache()
 	codex := filepath.Join(home, "custom-codex")
 	t.Setenv("CODEX_HOME", codex)
+	alternateClaude := filepath.Join(home, ".claude_work")
+	if err := os.MkdirAll(filepath.Join(alternateClaude, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	dataDir, err := GetAgentDeckDir()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, root := range []string{
-		claude, codex, geminiUserDir(), filepath.Join(home, ".pi"),
+		claude, alternateClaude, codex, geminiUserDir(), filepath.Join(home, ".pi"),
 		filepath.Join(home, ".omp"), openCodeStorageDir(home), dataDir,
 	} {
 		dir := filepath.Join(root, "workspace")
@@ -325,6 +330,15 @@ func TestTransferRejectsProjectsInsideDestinationDataRoots(t *testing.T) {
 		if err := os.Remove(link); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestTransferDataRootCaseInsensitiveContainment(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".Claude")
+	if !folderWithinWithCase(filepath.Join(home, ".CLAUDE", "project"), root, true) ||
+		folderWithinWithCase(filepath.Join(home, ".CLAUDETTE", "project"), root, true) {
+		t.Fatal("case-insensitive containment should match directory components")
 	}
 }
 
@@ -459,6 +473,7 @@ func TestMoveLocalAmbiguousImportQueriesDestinationBeforeRemovingSource(t *testi
 	}
 	seedTransferSession(t, storage, inst)
 	var transferID string
+	var fingerprint string
 	var calls []string
 	runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
 	runner.runStdinFn = func(_ context.Context, stdin []byte, args ...string) ([]byte, error) {
@@ -472,6 +487,11 @@ func TestMoveLocalAmbiguousImportQueriesDestinationBeforeRemovingSource(t *testi
 				return nil, err
 			}
 			transferID = bundle.TransferID
+			var err error
+			fingerprint, err = transferFingerprint(&bundle)
+			if err != nil {
+				return nil, err
+			}
 			return nil, errors.New("connection reset after upload")
 		}
 		return nil, fmt.Errorf("unexpected stdin command %v", args)
@@ -480,7 +500,7 @@ func TestMoveLocalAmbiguousImportQueriesDestinationBeforeRemovingSource(t *testi
 		calls = append(calls, strings.Join(args, " "))
 		if len(args) >= 5 && args[0] == "session" && args[1] == "transfer-status" && args[2] == transferID && args[3] == inst.ID {
 			payload, _ := json.Marshal(SessionTransferStatusResult{
-				Found: true, ID: inst.ID, Title: inst.Title, TransferID: transferID,
+				Found: true, ID: inst.ID, Title: inst.Title, TransferID: transferID, Fingerprint: fingerprint,
 			})
 			return payload, nil
 		}
@@ -809,6 +829,35 @@ func TestProbeTransferInfoDetectsHooklessCodexBusyPane(t *testing.T) {
 	})
 }
 
+func TestProbeTransferInfoRejectsCaptureTimeoutAfterIdle(t *testing.T) {
+	inst, cleanup := startCodexPaneInstance(t, "xfer-timeout", codexIdleFrame)
+	defer cleanup()
+	inst.Status = StatusWaiting
+	inst.tmuxSession.SetStartupAtForTest(time.Time{})
+	if status, err := inst.tmuxSession.GetStatus(); err != nil || status != "waiting" {
+		t.Fatalf("priming pane status: %q, %v", status, err)
+	}
+	realTmux, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	shim := `#!/bin/sh
+for arg do
+    if [ "$arg" = capture-pane ]; then exec sleep 30; fi
+done
+exec "$TRANSFER_TEST_TMUX" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(shim), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRANSFER_TEST_TMUX", realTmux)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if info, err := ProbeTransferInfo(inst, nil); !errors.Is(err, tmux.ErrCaptureTimeout) {
+		t.Fatalf("probe = %+v, %v; want capture timeout", info, err)
+	}
+}
+
 func TestImportTransferBindsOnlyOwnedClaudeTranscript(t *testing.T) {
 	storage, home, project := transferSecurityStorage(t, "security_ownership")
 	victimID := "77777777-7777-7777-7777-777777777777"
@@ -877,6 +926,10 @@ func TestImportTransferBindsOnlyOwnedClaudeTranscript(t *testing.T) {
 	if _, err := ImportSessionTransferBundle(storage, conflict); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
 		t.Fatalf("conflicting owned artifact error = %v, want refusal", err)
 	}
+	conflict.Artifacts[0].Path = victimID + "/tool-results/toolu_example.txt"
+	if _, err := ImportSessionTransferBundle(storage, conflict); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
+		t.Fatalf("side-file-only import for existing conversation error = %v, want refusal", err)
+	}
 	if got, _ := os.ReadFile(filepath.Join(root, victimID+".jsonl")); !strings.Contains(string(got), victimID) {
 		t.Fatalf("existing local transcript changed: %q", got)
 	}
@@ -944,6 +997,15 @@ func TestCleanupTransferredSourceRespectsGeneration(t *testing.T) {
 	}
 	seedTransferSession(t, storage, inst)
 	gen := spawnGenerationSnapshot(inst.ID)
+	if result, err := CleanupTransferredSource(storage, inst.ID, "transfer-cleanup-1", gen); err != nil || result.Removed {
+		t.Fatalf("cleanup without recorded export = %+v, %v; want retained", result, err)
+	}
+	if err := RecordSessionTransferExport(storage, transferTestBundle("transfer-cleanup-1", inst.ID, inst.Tool, project)); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := CleanupTransferredSource(storage, inst.ID, "transfer-cleanup-other", gen); err != nil || result.Removed {
+		t.Fatalf("cleanup with mismatched transfer id = %+v, %v; want retained", result, err)
+	}
 	result, err := CleanupTransferredSource(storage, inst.ID, "transfer-cleanup-1", gen)
 	if err != nil {
 		t.Fatalf("CleanupTransferredSource: %v", err)
@@ -961,6 +1023,11 @@ func TestCleanupTransferredSourceRespectsGeneration(t *testing.T) {
 	}
 	seedTransferSession(t, storage, stale)
 	staleGen := spawnGenerationSnapshot(stale.ID)
+	bundle := transferTestBundle("transfer-cleanup-2", stale.ID, stale.Tool, project)
+	bundle.SourceGeneration = staleGen
+	if err := RecordSessionTransferExport(storage, bundle); err != nil {
+		t.Fatal(err)
+	}
 	recordInstanceSpawn(stale.ID)
 	result, err = CleanupTransferredSource(storage, stale.ID, "transfer-cleanup-2", staleGen)
 	if err != nil {
@@ -1104,6 +1171,93 @@ func TestMoveLocalSessionToRemoteReusesTransferID(t *testing.T) {
 	}
 	if _, err := MoveLocalSessionToRemote(context.Background(), storage.Profile(), "lab", inst.ID, SessionTransferOptions{TransferID: "bad"}); err == nil || !strings.Contains(err.Error(), "invalid transfer id") {
 		t.Fatalf("invalid reused id error = %v", err)
+	}
+}
+
+func TestMoveLocalSessionToRemoteRetryRetainsChangedHistory(t *testing.T) {
+	destination, destHome, _ := transferSecurityStorage(t, "retry_destination")
+	source, sourceHome, project := transferSecurityStorage(t, "retry_source")
+	saveTransferRemoteConfig(t, "lab")
+	inst := NewInstanceWithTool("retry history", project, "claude")
+	inst.Status = StatusStopped
+	inst.ClaudeSessionID = "77777777-7777-7777-7777-777777777777"
+	seedTransferSession(t, source, inst)
+	historyPath := filepath.Join(".claude", "projects", ConvertToClaudeDirName(project), inst.ClaudeSessionID+".jsonl")
+	transcript := filepath.Join(sourceHome, historyPath)
+	if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const original = "{\"message\":\"old\"}\n"
+	const changed = "{\"message\":\"new\"}\n" // Same byte length; metadata alone is insufficient.
+	if err := os.WriteFile(transcript, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const transferID = "transfer-retry-history"
+	ambiguous := true
+	runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
+	runner.runStdinFn = func(_ context.Context, stdin []byte, args ...string) ([]byte, error) {
+		switch args[1] {
+		case "transfer-preflight":
+			return json.Marshal(TransferArtifactLimits())
+		case "transfer-import":
+			var bundle SessionTransferBundle
+			if err := json.Unmarshal(stdin, &bundle); err != nil {
+				return nil, err
+			}
+			t.Setenv("HOME", destHome)
+			defer t.Setenv("HOME", sourceHome)
+			result, err := ImportSessionTransferBundle(destination, &bundle)
+			if err != nil {
+				return nil, err
+			}
+			if ambiguous {
+				return nil, errors.New("lost import acknowledgment")
+			}
+			return json.Marshal(result)
+		default:
+			return nil, fmt.Errorf("unexpected command %v", args)
+		}
+	}
+	runner.runFn = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[1] != "transfer-status" || ambiguous {
+			return nil, errors.New("destination status unavailable")
+		}
+		status, err := SessionTransferStatus(destination, transferID, inst.ID)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(status)
+	}
+	oldRunner := newSessionTransferRunner
+	newSessionTransferRunner = func(string, RemoteConfig) *SSHRunner { return runner }
+	t.Cleanup(func() { newSessionTransferRunner = oldRunner })
+
+	move := func() (*SessionTransferResult, error) {
+		return MoveLocalSessionToRemote(context.Background(), source.Profile(), "lab", inst.ID, SessionTransferOptions{TransferID: transferID})
+	}
+	if _, err := move(); err == nil || !strings.Contains(err.Error(), "unknown result") {
+		t.Fatalf("first move error = %v, want unknown result", err)
+	}
+	ambiguous = false
+	if err := os.WriteFile(transcript, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := move(); err == nil || !strings.Contains(err.Error(), "local source retained") {
+		t.Fatalf("changed retry = %+v, %v; want a source mismatch error", result, err)
+	}
+	if got := findTransferInstance(instancesFromStorage(t, source), inst.ID); got == nil {
+		t.Fatal("changed source was removed")
+	}
+	if data, err := os.ReadFile(filepath.Join(destHome, historyPath)); err != nil || string(data) != original {
+		t.Fatalf("destination transcript = %q, %v; want original history", data, err)
+	}
+	// The same transfer can still reconcile when the source matches.
+	if err := os.WriteFile(transcript, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := move(); err != nil || !result.SourceRemoved {
+		t.Fatalf("unchanged retry = %+v, %v; want source removed", result, err)
 	}
 }
 
@@ -1299,12 +1453,14 @@ func TestMoveRemoteCleanupRefusalWarnsAndKeepsSourceMarked(t *testing.T) {
 		},
 	}
 	runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
+	cleanupCalls := 0
 	runner.runFn = func(_ context.Context, args ...string) ([]byte, error) {
 		switch {
 		case len(args) >= 2 && args[0] == "session" && args[1] == "transfer-info":
 			return []byte(`{"id":"remote-cleanup-refused-1","title":"remote cleanup refused","tool":"shell","status":"stopped","project_path":"` + project + `","group_path":"work","running":false,"busy":false}`), nil
 		case len(args) >= 2 && args[0] == "session" && args[1] == "transfer-cleanup":
-			return []byte(`{"success":true,"removed":false,"reason":"source session changed after export; not removed"}`), nil
+			cleanupCalls++
+			return []byte(`{"success":true,"removed":false,"reason":"\u001b[31msource session changed\u001b[0m after export; not removed"}`), nil
 		default:
 			return nil, fmt.Errorf("unexpected command %v", args)
 		}
@@ -1335,11 +1491,17 @@ func TestMoveRemoteCleanupRefusalWarnsAndKeepsSourceMarked(t *testing.T) {
 	if result.SourceRemoved {
 		t.Fatal("source marked removed though cleanup refused")
 	}
-	if !strings.Contains(strings.Join(result.Warnings, " "), "not removed") {
-		t.Fatalf("warnings = %v, want cleanup refusal warning", result.Warnings)
+	warning := strings.Join(result.Warnings, " ")
+	if !strings.Contains(warning, "source session changed after export") || strings.Contains(warning, "\x1b") {
+		t.Fatalf("warnings = %q, want plain-text cleanup refusal", warning)
 	}
 	if findTransferInstance(instancesFromStorage(t, storage), remoteID) == nil {
 		t.Fatal("imported local row missing after cleanup refusal")
+	}
+	bundle.SourceGeneration++
+	_, err = MoveRemoteSessionToLocal(context.Background(), storage.Profile(), "lab", remoteID, SessionTransferOptions{TransferID: bundle.TransferID})
+	if err == nil || !strings.Contains(err.Error(), "source no longer matches") || cleanupCalls != 1 {
+		t.Fatalf("retry after remote generation changed: cleanup called %d times, error = %v", cleanupCalls, err)
 	}
 }
 
@@ -1373,6 +1535,11 @@ func TestCleanupTransferredSourceRetainsRunningSource(t *testing.T) {
 	}
 	seedTransferSession(t, storage, inst)
 	gen := spawnGenerationSnapshot(inst.ID)
+	bundle := transferTestBundle("transfer-cleanup-running-1", inst.ID, inst.Tool, project)
+	bundle.SourceGeneration = gen
+	if err := RecordSessionTransferExport(storage, bundle); err != nil {
+		t.Fatal(err)
+	}
 	result, err := CleanupTransferredSource(storage, inst.ID, "transfer-cleanup-running-1", gen)
 	if err != nil {
 		t.Fatalf("CleanupTransferredSource: %v", err)

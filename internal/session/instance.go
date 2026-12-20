@@ -161,6 +161,8 @@ type Instance struct {
 	// TransferID is the idempotency key recorded when this row arrived through
 	// a cross-host move. Empty for ordinary local sessions.
 	TransferID string `json:"-"`
+	// TransferFingerprint binds the receipt to the source snapshot that was imported.
+	TransferFingerprint string `json:"-"`
 	// ConductorName is the stable conductor key ([conductors.<name>],
 	// meta.json), stamped by `conductor setup` and persisted in the tool_data
 	// extras zone. The title is display-only and may be decorated or renamed.
