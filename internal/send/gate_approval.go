@@ -95,11 +95,9 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 		mode = modeBottom
 	case !reg.delimited:
 		mode = modeLastRows
-	case tool == GateAntigravity:
-		mode = modeCursorLast
 	}
 	ours := ownMarks(lines, reg, own)
-	return panelInRows(lines[reg.start:], ours[reg.start:], mode)
+	return panelInRows(lines[reg.start:], ours[reg.start:], mode, tool == GateAntigravity)
 }
 
 // region is a tool's live input surface in a pane's rows.
@@ -142,6 +140,12 @@ func inputRegion(tool string, lines []string, patterns *tmux.ResolvedPatterns, o
 			}
 		}
 		return open(last)
+	case tool == GateAntigravity:
+		// Its detector already requires the composer's two rules, so the frame
+		// is the surface however tall the menu or draft inside it is.
+		if top, bottom := bottomFrameWithin(lines, len(lines)); top >= 0 {
+			return region{start: top, input: top + 1, end: bottom - 1, delimited: true, framed: true}
+		}
 	case tool == "omp":
 		if i := ompEditorTop(lines); i >= 0 {
 			return region{start: i, input: i + 1, end: last, delimited: true}
@@ -195,7 +199,12 @@ func lastRowWithPrefix(lines []string, prefix string, indented bool, within int)
 // bottomFrame is the bottom-most frame (two border rules, or a box) among
 // the last 16 rows: its top and bottom row indices, or -1, -1.
 func bottomFrame(lines []string) (top, bottom int) {
-	floor := len(lines) - 16
+	return bottomFrameWithin(lines, 16)
+}
+
+// bottomFrameWithin is bottomFrame among the last within rows.
+func bottomFrameWithin(lines []string, within int) (top, bottom int) {
+	floor := len(lines) - within
 	if floor < 0 {
 		floor = 0
 	}
@@ -230,9 +239,6 @@ const (
 	// its rows reach the bottom row of the pane, where the cursor is. A list
 	// or a quote in the transcript above the input row never refuses.
 	modeBottom
-	// modeCursorLast: modeDelimited, where a highlighted row right under a
-	// sibling option is a panel too: the cursor on a menu's last option.
-	modeCursorLast
 )
 
 // panelInRows judges the rows of an input surface. ours marks the rows that
@@ -240,7 +246,9 @@ const (
 // our text; a shape that uses any other row is the tool's, even when some
 // of its rows read like our text (round 4: a row that could be our text or
 // an option is not ours).
-func panelInRows(rows []string, ours []bool, mode panelMode) (string, bool) {
+// cursorLast makes a highlighted row right under a sibling option a panel
+// too: the cursor on a menu's last option.
+func panelInRows(rows []string, ours []bool, mode panelMode, cursorLast bool) (string, bool) {
 	var all, cand []int // non-blank rows; those that are not ours
 	for i, r := range rows {
 		if strings.TrimSpace(r) == "" {
@@ -322,7 +330,7 @@ func panelInRows(rows []string, ours []bool, mode panelMode) (string, bool) {
 	for idx, i := range all {
 		r := stripBox(rows[i])
 		m := highlightedRow.FindStringSubmatch(r)
-		if m != nil && mode == modeCursorLast && i > 0 && theirs(i-1, i) && optionLabel(stripBox(rows[i-1])) &&
+		if m != nil && cursorLast && i > 0 && theirs(i-1, i) && optionLabel(stripBox(rows[i-1])) &&
 			leadingWidth(stripBox(rows[i-1])) > utf8.RuneCountInString(m[1]) {
 			return "a highlighted option under a sibling option", true
 		}
@@ -551,7 +559,7 @@ func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 		first := squash(stripBox(lines[input]))
 		for _, head := range []string{first, strings.TrimLeft(first, promptGlyphs)} {
 			if j := head + rest.String(); utf8.RuneCountInString(j) >= minTypedBlock && strings.HasSuffix(want, j) {
-				if _, panel := panelInRows(lines[input:end+1], make([]bool, end+1-input), modeCursorLast); panel {
+				if _, panel := panelInRows(lines[input:end+1], make([]bool, end+1-input), modeDelimited, true); panel {
 					// Round 5 (conductor decision 1): a tail that reads as
 					// a panel is not taken as ours; a select drawn in the
 					// frame looks the same. The draft is left typed.
