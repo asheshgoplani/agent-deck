@@ -422,7 +422,7 @@ func newOwnText(tool string, lines []string, patterns *tmux.ResolvedPatterns, me
 	row, draft, footer := reg.input, "", ""
 	if tool == GateAntigravity {
 		row, draft, _, footer = antigravityComposer(lines)
-		footer = footer[strings.LastIndex(footer, "\n")+1:]
+		footer = strings.TrimRight(footer[strings.LastIndex(footer, "\n")+1:], " \t\u00a0")
 	}
 	if row < 0 {
 		// No delimiter: the row the cursor is on, the bottom row.
@@ -504,9 +504,11 @@ func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 		return ours
 	}
 	still := sameAbove(lines, input, own.above)
-	if !still && !(own.footer != "" && antigravityTyped(lines, own) == own.want && sameAboveSpinner(lines, input, own.above)) {
-		// Under a spinner that ticked, only the whole message is ours: a menu
-		// may read like the start of it.
+	agy, whole := own.footer != "", false
+	if agy {
+		_, whole = antigravityHolds(lines, own)
+	}
+	if !still && !(whole && sameAboveSpinner(lines, input, own.above)) {
 		return ours
 	}
 	if len(own.above) < ownAbove && input != own.row {
@@ -542,7 +544,9 @@ func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 		pos += len(piece)
 		last = i
 	}
-	if last >= 0 && utf8.RuneCountInString(want[:pos]) >= need {
+	// Antigravity's menus are drawn in its composer frame and may read like the
+	// start of the message, so there only the whole of it is ours.
+	if last >= 0 && utf8.RuneCountInString(want[:pos]) >= need && (whole || !agy) {
 		return mark(last)
 	}
 	// A framed composer scrolled to its end: the frame's rows are the tail

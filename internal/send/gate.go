@@ -188,9 +188,9 @@ func antigravityComposerOurs(lines []string, own *ownText) bool {
 	cursor := antigravityCursorRow.MatchString(strings.Join(rest, "\n"))
 	shown := squash(first + strings.Join(rest, ""))
 	for _, want := range []string{own.want, own.draft + own.want} {
-		// The start of the text: all of it, or a paste still being drawn. A
-		// menu our message quotes sits under an empty first row.
-		if strings.HasPrefix(want, shown) && !(cursor && first == "") {
+		// All of the text. A menu our message quotes sits under an empty first
+		// row.
+		if shown == want && !(cursor && first == "") {
 			return true
 		}
 		// The end of a text too tall for the composer. A menu our message
@@ -212,18 +212,24 @@ func antigravityComposerOurs(lines []string, own *ownText) bool {
 func antigravityDraftFooter(lines []string, own *ownText) bool {
 	_, first, _, below := antigravityComposer(lines)
 	status := strings.TrimSpace(below)
+	_, whole := antigravityHolds(lines, own)
 	return own != nil && status != "" && strings.HasSuffix(own.footer, " "+status) &&
-		(antigravityPasteMarker.MatchString(first) || antigravityTyped(lines, own) == own.want)
+		(whole || antigravityPasteMarker.MatchString(first))
 }
 
-// antigravityTyped is the text in Antigravity's composer, squashed, if it is
-// the start of this operation's text; else "".
-func antigravityTyped(lines []string, own *ownText) string {
+// antigravityHolds reports whether Antigravity's composer shows the start of
+// this operation's text, and whether it shows the whole of it.
+func antigravityHolds(lines []string, own *ownText) (start, whole bool) {
 	_, first, rest, _ := antigravityComposer(lines)
-	if shown := squash(first + strings.Join(rest, "")); own != nil && strings.HasPrefix(own.want, shown) {
-		return shown
+	shown := squash(first + strings.Join(rest, ""))
+	if own == nil || own.want == "" || shown == "" {
+		return false, false
 	}
-	return ""
+	for _, want := range []string{own.want, own.draft + own.want} {
+		start = start || strings.HasPrefix(want, shown)
+		whole = whole || want == shown
+	}
+	return start, whole
 }
 
 var (
@@ -794,7 +800,10 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	if !ok {
 		// Antigravity draws a paste row by row, and its first rows can read as
 		// a menu: while they start our text, read the pane again.
-		drawing := g.tool == GateAntigravity && antigravityTyped(trimmedLines(content), g.ownText()) != ""
+		drawing := false
+		if g.tool == GateAntigravity {
+			drawing, _ = antigravityHolds(trimmedLines(content), g.ownText())
+		}
 		if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {
 			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", why)
 			return drawing, refuse(true, fmt.Sprintf("interactive menu open before %s (%s at the input surface)", stageName(stage), why))

@@ -137,7 +137,6 @@ func TestAntigravityOwnTextSubmitted(t *testing.T) {
 		"a file tree":       {"", "Files:\n├── a.go\n└── b.go\ndone", "Files:\n  ├── a.go\n  └── b.go\n  done"},
 		"a heavy rule":      {"", "Summary of the work:\n━━━━━━━━━━\nAll green", "Summary of the work:\n  ━━━━━━━━━━\n  All green"},
 		"a quote":           {"", "> what I said\nand my answer to it", "> what I said\n  and my answer to it"},
-		"still drawing":     {"", strings.Join(tall, "\n"), strings.Join(tall[:3], "\n  ")},
 		"25 rows":           {"", strings.Join(tall, "\n"), strings.Join(tall, "\n  ")},
 		"scrolled":          {"", strings.Join(tall, "\n"), strings.Join(tall[15:], "\n  ")},
 		"after a draft":     {"one moment", "Review this\n" + path, "one momentReview this\n  " + path},
@@ -253,7 +252,9 @@ func TestAntigravityDraftFooter(t *testing.T) {
 	} {
 		for _, under := range []string{status + "\n", timers + status + " · 2 task(s) · /tasks\n"} {
 			// The footer before typing: the same one, with the hint.
+			// Its trailing blanks do not count (OPS-R7-1).
 			before := strings.Replace(under, status, "? for shortcuts"+status, 1)
+			before = strings.TrimSuffix(before, "\n") + "  \n"
 			own := newOwnText(GateAntigravity, trimmedLines(inputSurface(GateAntigravity, pane("", before))), nil, message)
 			if !composerAtInput(GateAntigravity, pane(composer, under), nil, own) {
 				t.Errorf("%s, under %q: the Enter of our own text is withheld", name, under)
@@ -285,6 +286,10 @@ func TestAntigravityDraftFooter(t *testing.T) {
 		if composerAtInput(GateAntigravity, p, nil, own) {
 			t.Errorf("%s: gets the Enter", name)
 		}
+	}
+	// CODE-R7-2: a message of control characters only leaves nothing to compare.
+	if composerAtInput(GateAntigravity, pane("Auto", status+"\n"), nil, newOwnText(GateAntigravity, trimmedLines(idle), nil, "\x1b[0m ")) {
+		t.Error("an option gets the Enter of a message without text")
 	}
 	// CODE-R6-1: a one-option picker whose label starts the message.
 	auto := newOwnText(GateAntigravity, trimmedLines(idle), nil, "Automate the build")
@@ -322,7 +327,7 @@ func TestAntigravityDrawingIsReadAgain(t *testing.T) {
 		"busy": {"⣷  Generating...", "⣯  Generating...", "esc to cancel" + status, "esc to cancel" + status},
 	} {
 		for _, done := range []bool{true, false} {
-			frames := []string{frame(c.ticked, some, c.after)}
+			frames := []string{frame(c.ticked, some, c.after), frame(c.above, some, c.after)}
 			if done {
 				frames = append(frames, frame(c.ticked, all, c.after))
 			}
@@ -331,6 +336,11 @@ func TestAntigravityDrawingIsReadAgain(t *testing.T) {
 				own: newOwnText(GateAntigravity, trimmedLines(frame(c.above, ">\n", c.before)), nil, message)}
 			g.SetEchoWait(300 * time.Millisecond)
 			err := g.judge(rawTransport{raw: p}, stageEnter)
+			// CODE-R7-1: the spinner is back at its first glyph, so the rows
+			// above are the ones from before typing.
+			if !done && composerAtInput(GateAntigravity, frame(c.above, some, c.after), nil, g.own) {
+				t.Errorf("%s: a menu that starts our message gets the Enter", name)
+			}
 			if (err == nil) != done {
 				t.Errorf("%s, drawn to the end %v: err = %v after %d reads", name, done, err, p.reads)
 			}
