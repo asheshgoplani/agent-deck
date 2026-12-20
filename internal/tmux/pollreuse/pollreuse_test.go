@@ -156,3 +156,82 @@ func TestInvalidatePollCaches_ForcesReprobe(t *testing.T) {
 		t.Fatalf("after invalidate started %d probes, want 2 (cache dropped)", got)
 	}
 }
+
+// fakeBatchTmux answers a prefetch inventory and the ordinary list-windows
+// warm-up. Prefetched lines carry the part's nonce prefix so
+// PrefetchInventory can split them; ordinary lines are the "kept" baseline.
+const fakeBatchTmux = `#!/bin/sh
+run() {
+	p=""
+	prev=""
+	for a in "$@"; do
+		if [ "$prev" = -F ]; then p=${a%%#*}; fi
+		prev=$a
+	done
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+		list-windows)
+			if [ -n "$p" ]; then
+				printf '%s%s\n' "$p" "stale|1700000000|0|@1|zsh"
+			else
+				printf 'kept|1700000000|0|@1|zsh\n'
+			fi
+			return 0
+			;;
+		list-panes|list-clients)
+			return 0
+			;;
+		esac
+		shift
+	done
+	return 0
+}
+first=1
+for a in "$@"; do
+	if [ "$first" = 1 ]; then set --; first=0; fi
+	if [ "$a" = ";" ]; then
+		run "$@" || exit 1
+		set --
+	else
+		set -- "$@" "$a"
+	fi
+done
+run "$@" || exit 1
+`
+
+// TestPrefetchedListingAcquiredBeforeStateChangeIsNotPublished pins the
+// acquisition epoch on prefetched inventory: a local state change after the
+// prefetch must prevent the old names from replacing the published cache.
+func TestPrefetchedListingAcquiredBeforeStateChangeIsNotPublished(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(fakeBatchTmux), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TMUX_TMPDIR", t.TempDir())
+
+	const socket = "prefetch-epoch-sock"
+	prior := tmux.DefaultSocketName()
+	tmux.SetDefaultSocketName(socket)
+	t.Cleanup(func() { tmux.SetDefaultSocketName(prior) })
+	prevPM := tmux.GetPipeManager()
+	tmux.SetPipeManager(nil)
+	t.Cleanup(func() { tmux.SetPipeManager(prevPM) })
+	tmux.InvalidatePollCaches()
+	t.Cleanup(tmux.InvalidatePollCaches)
+
+	// Baseline listing, then a prefetch acquired under the same generation.
+	tmux.RefreshSessionCache()
+	tmux.PrefetchInventory([]string{socket}, nil)
+	// A local start/kill after the prefetch moves the poll generation.
+	tmux.InvalidatePollCaches()
+
+	tmux.RefreshSessionCache()
+
+	if !(&tmux.Session{Name: "kept", SocketName: socket}).ExistsCached() {
+		t.Fatal("baseline listing was replaced by the stale prefetched listing")
+	}
+	if (&tmux.Session{Name: "stale", SocketName: socket}).ExistsCached() {
+		t.Fatal("prefetched listing from before the state change was published")
+	}
+}

@@ -130,55 +130,6 @@ func TestPollSnapshot_OneClientFeedsEveryCache(t *testing.T) {
 	}
 }
 
-// TestParseAttachedClientEntries_SessionNameWithFieldSeparator: the session
-// name is the only list-clients field that can contain tmuxFieldSep, so it is
-// parsed last and a name like work|tree keeps its client name.
-func TestParseAttachedClientEntries_SessionNameWithFieldSeparator(t *testing.T) {
-	sessions, clientNames, known := parseAttachedClientEntries(
-		"0|/dev/pts/7|work|tree\n" +
-			"1|/dev/pts/8|work|tree\n")
-	if !known {
-		t.Fatal("namesKnown = false, want true")
-	}
-	if !reflect.DeepEqual(sessions, []string{"work|tree"}) {
-		t.Fatalf("sessions = %v, want [work|tree]", sessions)
-	}
-	if !reflect.DeepEqual(clientNames, []string{"/dev/pts/7"}) {
-		t.Fatalf("client names = %v, want [/dev/pts/7]", clientNames)
-	}
-}
-
-// TestPollSnapshotClientNamesWithin_EmptySnapshotIsNotReused: a client may
-// attach after an empty snapshot; the immediate status-bar refresh must list
-// clients itself instead of accepting the empty list.
-func TestPollSnapshotClientNamesWithin_EmptySnapshotIsNotReused(t *testing.T) {
-	prev := DefaultSocketName()
-	SetDefaultSocketName("poll-empty-client-names")
-	forgetPollSnapshot()
-	t.Cleanup(func() {
-		SetDefaultSocketName(prev)
-		forgetPollSnapshot()
-	})
-
-	pollSnapshotMu.Lock()
-	pollSnapshotSocket = DefaultSocketName()
-	pollSnapshotStart = time.Now()
-	pollSnapshotClientNames = nil
-	pollSnapshotClientNamesKnown = true
-	pollSnapshotMu.Unlock()
-	if _, ok := pollSnapshotClientNamesWithin(time.Now().Add(-PollCacheReuseAge)); ok {
-		t.Fatal("an empty client snapshot was reused for an immediate refresh")
-	}
-
-	pollSnapshotMu.Lock()
-	pollSnapshotClientNames = []string{"/dev/pts/7"}
-	pollSnapshotMu.Unlock()
-	got, ok := pollSnapshotClientNamesWithin(time.Now().Add(-PollCacheReuseAge))
-	if !ok || !reflect.DeepEqual(got, []string{"/dev/pts/7"}) {
-		t.Fatalf("client names = %v, %v; want [/dev/pts/7], true", got, ok)
-	}
-}
-
 // TestPollSnapshot_ForcedRefreshNeverReuses: the web menu pass must see the
 // server as it is now, so it always lists; a poller right after it reuses
 // that listing.

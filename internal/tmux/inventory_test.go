@@ -159,63 +159,6 @@ func TestTakeInventoryKeepsPublishedCachesFresh(t *testing.T) {
 	}
 }
 
-// TestPrefetchedListingAcquiredBeforeStateChangeIsNotPublished: a prefetched
-// listing is valid only under the poll generation it was acquired in. A local
-// start/kill between the prefetch and RefreshSessionCache must not let the old
-// names be stamped with the new generation.
-func TestPrefetchedListingAcquiredBeforeStateChangeIsNotPublished(t *testing.T) {
-	resetInventoryForTest()
-	t.Cleanup(resetInventoryForTest)
-	prevPM := GetPipeManager()
-	SetPipeManager(nil)
-	t.Cleanup(func() { SetPipeManager(prevPM) })
-
-	sessionCacheMu.Lock()
-	prevData, prevTime, prevLists, prevEpoch := sessionCacheData, sessionCacheTime, sessionCacheListsDefault, sessionCacheEpoch
-	sessionCacheMu.Unlock()
-	windowCacheMu.Lock()
-	prevWindows, prevWindowTime := windowCacheData, windowCacheTime
-	windowCacheMu.Unlock()
-	t.Cleanup(func() {
-		sessionCacheMu.Lock()
-		sessionCacheData, sessionCacheTime, sessionCacheListsDefault, sessionCacheEpoch = prevData, prevTime, prevLists, prevEpoch
-		sessionCacheMu.Unlock()
-		windowCacheMu.Lock()
-		windowCacheData, windowCacheTime = prevWindows, prevWindowTime
-		windowCacheMu.Unlock()
-	})
-
-	prevGen := pollStateEpoch.Load()
-	t.Cleanup(func() { pollStateEpoch.Store(prevGen) })
-	stamp := time.Now()
-	sessionCacheMu.Lock()
-	sessionCacheData = map[string]int64{"kept": 1}
-	sessionCacheTime = stamp
-	sessionCacheListsDefault = true
-	sessionCacheEpoch = prevGen
-	sessionCacheMu.Unlock()
-
-	inventoryMu.Lock()
-	inventory[strings.TrimSpace(DefaultSocketName())] = map[inventoryPart]tmuxListing{
-		inventoryWindows: {out: []byte("stale|1700000000|0|@1|zsh\n"), at: time.Now(), epoch: prevGen, epochSet: true},
-	}
-	inventoryMu.Unlock()
-
-	// Local state change after the prefetch acquired the listing.
-	pollStateEpoch.Add(1)
-
-	RefreshSessionCache()
-
-	sessionCacheMu.RLock()
-	_, kept := sessionCacheData["kept"]
-	_, stale := sessionCacheData["stale"]
-	gotStamp := sessionCacheTime
-	sessionCacheMu.RUnlock()
-	if !kept || stale || !gotStamp.Equal(stamp) {
-		t.Fatalf("session cache = %v at %s, want the pre-change listing kept", sessionCacheData, gotStamp)
-	}
-}
-
 // TestPrefetchedListingNeverReplacesNewerCache: a refresh that runs between
 // the prefetch and its reader publishes a newer listing; the older part must
 // not overwrite it.
