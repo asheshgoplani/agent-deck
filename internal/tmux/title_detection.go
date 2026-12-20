@@ -274,6 +274,18 @@ func invalidateSessionAndPaneCaches() {
 // When requirePanes is true and the merged pane map is empty, nothing is
 // published and false is returned so the caller can fall back.
 func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult, keepOthers, requirePanes bool) bool {
+	return mergeAndPublishSocketPaneCachesWith(updated, keepOthers, requirePanes, nil)
+}
+
+// mergeAndPublishSocketPaneCachesWith is mergeAndPublishSocketPaneCaches plus
+// an optional publish callback that runs after the session and pane caches are
+// published, while socketPaneCacheMu is still held. The batched poll snapshot
+// publishes the window list, the server-alive state and the attached-client
+// metadata through it, so an invalidation cannot bump pollStateEpoch between
+// the parts of one batch (and a batch acquired before a bump publishes none of
+// itself). The callback must not take pollSnapshotMu: the caller already holds
+// it, and an invalidation takes socketPaneCacheMu before that lock.
+func mergeAndPublishSocketPaneCachesWith(updated map[string]SocketPaneRefreshResult, keepOthers, requirePanes bool, publish func()) bool {
 	socketPaneCacheMu.Lock()
 	defer socketPaneCacheMu.Unlock()
 	// The data was acquired under the AcquiredEpoch carried on the results. If
@@ -308,6 +320,9 @@ func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult,
 	_, listsDefault := updated[DefaultSocketName()]
 	if !publishSessionAndPaneCaches(sessions, panes, tools, listsDefault, acquiredEpoch) {
 		return false
+	}
+	if publish != nil {
+		publish()
 	}
 	return true
 }

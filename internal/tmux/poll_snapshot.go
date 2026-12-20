@@ -205,7 +205,7 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 	sessions, panes, tools := parseListPanesWithActivityOutput(panesOut)
 	attached, clientNames, namesKnown := parseAttachedClientEntries(clientsOut)
 
-	if !mergeAndPublishSocketPaneCaches(map[string]SocketPaneRefreshResult{
+	if !mergeAndPublishSocketPaneCachesWith(map[string]SocketPaneRefreshResult{
 		socket: {
 			Sessions:         sessions,
 			Panes:            panes,
@@ -214,7 +214,27 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 			AcquiredEpochSet: true,
 			AcquiredAt:       acquiredAt,
 		},
-	}, keepOtherSockets, false) {
+	}, keepOtherSockets, false, func() {
+		now := time.Now()
+		windowCacheMu.Lock()
+		windowCacheData = windows
+		windowCacheTime = now
+		windowCacheMu.Unlock()
+
+		// The listing answered, so the server is up; IsServerAlive need not
+		// start a client of its own to find that out.
+		serverAliveMu.Lock()
+		serverAliveVal = true
+		serverAliveTime = now
+		serverAliveMu.Unlock()
+
+		pollSnapshotSocket = socket
+		pollSnapshotStart = start
+		pollSnapshotAttached = attached
+		pollSnapshotClientNames = clientNames
+		pollSnapshotClientNamesKnown = namesKnown
+		pollSnapshotFailErr = nil
+	}) {
 		// The publication was rejected (the generation changed while the
 		// listing was acquired). Do not mark this snapshot fresh: the data is
 		// stale and a later poller must take a new listing.
@@ -222,25 +242,6 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 		return errPollSnapshotRejected
 	}
 
-	now := time.Now()
-	windowCacheMu.Lock()
-	windowCacheData = windows
-	windowCacheTime = now
-	windowCacheMu.Unlock()
-
-	// The listing answered, so the server is up; IsServerAlive need not
-	// start a client of its own to find that out.
-	serverAliveMu.Lock()
-	serverAliveVal = true
-	serverAliveTime = now
-	serverAliveMu.Unlock()
-
-	pollSnapshotSocket = socket
-	pollSnapshotStart = start
-	pollSnapshotAttached = attached
-	pollSnapshotClientNames = clientNames
-	pollSnapshotClientNamesKnown = namesKnown
-	pollSnapshotFailErr = nil
 	return nil
 }
 
