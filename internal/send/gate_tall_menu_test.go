@@ -249,6 +249,7 @@ func TestAntigravityDraftFooter(t *testing.T) {
 		"wrapped":      "Harmless test, no tools\n  please.\n  line 2 of it",
 		"quote":        "Harmless test, no tools please.\n  line 2 of it\n  > a quoted last line",
 		"folded paste": "[Pasted text #1 +26 lines]",
+		"folded row":   "[Pasted text #1 6674 chars]",
 	} {
 		for _, under := range []string{status + "\n", timers + status + " · 2 task(s) · /tasks\n"} {
 			if !composerAtInput(GateAntigravity, pane(composer, under), nil, own) {

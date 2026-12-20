@@ -221,7 +221,7 @@ var (
 	// antigravityStatusOnly is a footer of one right-aligned status row.
 	antigravityStatusOnly = regexp.MustCompile(`^[ \t]{8,}[^ \t\n][^\n]* · [^\n]*$`)
 	// antigravityPasteMarker is a composer row holding only a folded paste.
-	antigravityPasteMarker = regexp.MustCompile(`^\[Pasted text #\d+ \+\d+ lines\]$`)
+	antigravityPasteMarker = regexp.MustCompile(`^\[Pasted text #\d+ (?:\+\d+ lines|\d+ chars)\]$`)
 	// antigravityCursorRow is a row, boxed or not, with a cursor glyph and text.
 	antigravityCursorRow = regexp.MustCompile(`(?m)^[ \t]*[│┃]?[ \t]*[>❯›][ \t]*[^ \t\n]`)
 	// antigravityRule is the composer's border. Box corners are message text.
