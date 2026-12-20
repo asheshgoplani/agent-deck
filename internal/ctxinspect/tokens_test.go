@@ -465,4 +465,46 @@ func TestTokenCountAndEstimatorGuardNonFiniteFloats(t *testing.T) {
 			t.Fatalf("CheckTolerance(NaN) = %v, want ErrEstimatorTolerance", err)
 		}
 	})
+
+	t.Run("EstimateChars formats non-positive and non-finite bands as error unbounded", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			relErr float64
+		}{
+			{"zero", 0},
+			{"negative", -0.1},
+			{"NaN", math.NaN()},
+			{"+Inf", math.Inf(1)},
+			{"-Inf", math.Inf(-1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				est := Estimator{
+					Name: "custom",
+					Divisors: map[ContentKind]KindDivisor{
+						KindMarkdown: {CharsPerToken: 2.5, RelErr: tc.relErr, Basis: "measured"},
+					},
+				}
+				got := est.EstimateChars(KindMarkdown, 100)
+				if got.RelErr() != 0 {
+					t.Fatalf("RelErr = %v, want 0", got.RelErr())
+				}
+				if strings.Contains(got.Method(), "±0%") || strings.Contains(got.Method(), "NaN") || strings.Contains(got.Method(), "Inf") {
+					t.Fatalf("Method = %q must not present an unbounded band as ±0%% or non-finite", got.Method())
+				}
+				if !strings.Contains(got.Method(), "error unbounded") {
+					t.Fatalf("Method = %q, want \"error unbounded\"", got.Method())
+				}
+			})
+		}
+
+		bounded := Estimator{
+			Name: "custom",
+			Divisors: map[ContentKind]KindDivisor{
+				KindMarkdown: {CharsPerToken: 2.5, RelErr: 0.08, Basis: "measured"},
+			},
+		}.EstimateChars(KindMarkdown, 100)
+		if !strings.Contains(bounded.Method(), "±8%") || strings.Contains(bounded.Method(), "error unbounded") {
+			t.Fatalf("positive band Method = %q, want ±8%%", bounded.Method())
+		}
+	})
 }

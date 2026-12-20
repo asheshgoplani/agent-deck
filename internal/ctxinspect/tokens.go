@@ -484,15 +484,17 @@ func (e Estimator) EstimateChars(kind ContentKind, chars int) TokenCount {
 	}
 	d := e.divisor(kind)
 	v := int(math.Round(float64(chars) / d.CharsPerToken))
-	relErr := d.RelErr
-	if !isFinitePositive(relErr) {
-		relErr = 0
+	relErr := 0.0
+	band := "error unbounded"
+	if isFinitePositive(d.RelErr) {
+		relErr = d.RelErr
+		band = fmt.Sprintf("±%s%%", trimFloat(relErr*100))
 	}
 	// The band goes into the method string as well as into the field: every
 	// text surface already prints the method, so an estimate cannot reach a
 	// screen wearing a precision it does not have, whatever the renderer does.
-	note := fmt.Sprintf("%s: %d chars / %.2f (%s, ±%s%%",
-		e.estimatorName(), chars, d.CharsPerToken, kind, trimFloat(relErr*100))
+	note := fmt.Sprintf("%s: %d chars / %.2f (%s, %s",
+		e.estimatorName(), chars, d.CharsPerToken, kind, band)
 	if basis := strings.TrimSpace(d.Basis); basis != "" {
 		note += ", " + basis
 	}
