@@ -97,7 +97,7 @@ func skillsIn(dir, prefix, source string) []Entry {
 			continue
 		}
 		fm := frontmatter(path)
-		if fm["user-invocable"] == "false" {
+		if strings.EqualFold(fm["user-invocable"], "false") {
 			continue
 		}
 		name := fm["name"]
@@ -136,6 +136,9 @@ func pluginEntries(configDir string) []Entry {
 		}
 		plugin, _, _ := strings.Cut(key, "@")
 		root := installed.Plugins[key][0].InstallPath
+		if !filepath.IsAbs(root) {
+			continue
+		}
 		source := "plugin:" + plugin
 		out = append(out, commandsIn(filepath.Join(root, "commands"), plugin+":", source)...)
 		out = append(out, skillsIn(filepath.Join(root, "skills"), plugin+":", source)...)
@@ -165,10 +168,18 @@ func frontmatter(path string) map[string]string {
 			break
 		}
 		k, v, ok := strings.Cut(line, ":")
-		if !ok || strings.HasPrefix(line, " ") {
+		if !ok || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
 			continue
 		}
-		out[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+		out[strings.TrimSpace(k)] = unquoteYAMLValue(v)
 	}
 	return out
+}
+
+func unquoteYAMLValue(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+		return s[1 : len(s)-1]
+	}
+	return s
 }
