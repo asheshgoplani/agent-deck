@@ -281,3 +281,134 @@ func TestScanLaunchdProgramArgumentsWithSpaces(t *testing.T) {
 		t.Fatalf("sh-c = %+v, want verb=restart target=ops", shCmd)
 	}
 }
+
+func TestScanReviewFindingsR1ToR5(t *testing.T) {
+	t.Run("R1_launchd_apostrophe_script_with_following_arg", func(t *testing.T) {
+		dir := t.TempDir()
+		script := filepath.Join(dir, "alice's-wake.sh")
+		writeFile(t, script, "#!/bin/bash\nagent-deck session send ops \"tick\"\n")
+		launchDir := filepath.Join(dir, "LaunchAgents")
+		plist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.apostrophe</string>
+<key>ProgramArguments</key><array>
+  <string>/bin/bash</string>
+  <string>` + script + `</string>
+  <string>--flag</string>
+</array>
+</dict></plist>`
+		writeFile(t, filepath.Join(launchDir, "com.example.apostrophe.plist"), plist)
+
+		found := Scan(ScanDirs{LaunchAgents: launchDir})
+		if len(found) != 1 || found[0].Verb != "send" || found[0].Target != "ops" {
+			t.Fatalf("found %+v, want com.example.apostrophe sending to ops", found)
+		}
+	})
+
+	t.Run("R2_systemd_oneshot_prep_then_wake_wrapper", func(t *testing.T) {
+		dir := t.TempDir()
+		stale := filepath.Join(dir, "stale.sh")
+		prep := filepath.Join(dir, "prep.sh")
+		wake := filepath.Join(dir, "wake.sh")
+		writeFile(t, stale, "#!/bin/sh\nagent-deck session send old-target \"stale\"\n")
+		writeFile(t, prep, "#!/bin/sh\necho preparing environment\n")
+		writeFile(t, wake, "#!/bin/sh\nagent-deck session send ops \"ready\"\n")
+		sys := filepath.Join(dir, "systemd")
+		unit := "[Service]\nType=oneshot\nExecStart=/bin/sh " + stale + "\nExecStart=\nExecStart=/bin/sh " + prep + "\nExecStart=/bin/sh " + wake + "\n"
+		writeFile(t, filepath.Join(sys, "oneshot-wake.service"), unit)
+
+		found := Scan(ScanDirs{SystemdUser: sys})
+		if len(found) != 1 || found[0].Verb != "send" || found[0].Target != "ops" {
+			t.Fatalf("found %+v, want oneshot-wake targeting ops", found)
+		}
+	})
+
+	t.Run("R3_systemd_at_prefix_strips_explicit_argv0", func(t *testing.T) {
+		dir := t.TempDir()
+		sys := filepath.Join(dir, "systemd")
+		writeFile(t, filepath.Join(sys, "at-direct.service"),
+			"[Service]\nExecStart=@/usr/local/bin/agent-deck custom-argv0 session send ops hi\n")
+		writeFile(t, filepath.Join(sys, "at-quoted-argv0.service"),
+			"[Service]\nExecStart=-@/usr/local/bin/agent-deck \"custom argv0\" -p work session send \"my target\" hi\n")
+
+		found := Scan(ScanDirs{SystemdUser: sys})
+		byUnit := map[string]Found{}
+		for _, f := range found {
+			byUnit[f.Unit] = f
+		}
+		if f, ok := byUnit["at-direct"]; !ok || f.Verb != "send" || f.Target != "ops" {
+			t.Fatalf("at-direct = %+v (found=%+v), want send ops", f, found)
+		}
+		if f, ok := byUnit["at-quoted-argv0"]; !ok || f.Verb != "send" || f.TargetProfile != "work" || f.Target != "my target" {
+			t.Fatalf("at-quoted-argv0 = %+v (found=%+v), want work/my target", f, found)
+		}
+	})
+
+	t.Run("R4_launchd_title_with_spaces_and_both_quote_types", func(t *testing.T) {
+		dir := t.TempDir()
+		launchDir := filepath.Join(dir, "LaunchAgents")
+		wantTarget := `ops "team" 'alpha'`
+		wantProfile := `work "a" 'b'`
+		plist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.both-quotes</string>
+<key>ProgramArguments</key><array>
+  <string>/usr/local/bin/agent-deck</string>
+  <string>-p</string>
+  <string>work &quot;a&quot; &apos;b&apos;</string>
+  <string>session</string>
+  <string>send</string>
+  <string>ops &quot;team&quot; &apos;alpha&apos;</string>
+  <string>ping</string>
+</array>
+</dict></plist>`
+		writeFile(t, filepath.Join(launchDir, "com.example.both-quotes.plist"), plist)
+
+		found := Scan(ScanDirs{LaunchAgents: launchDir})
+		if len(found) != 1 || found[0].Target != wantTarget || found[0].TargetProfile != wantProfile {
+			t.Fatalf("found %+v, want target=%q profile=%q", found, wantTarget, wantProfile)
+		}
+	})
+
+	t.Run("R5_launchd_preserves_leading_trailing_spaces_in_program_arguments", func(t *testing.T) {
+		dir := t.TempDir()
+		launchDir := filepath.Join(dir, "LaunchAgents")
+		wantTarget := "  spaced target  "
+		directPlist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.padded-target</string>
+<key>ProgramArguments</key><array>
+  <string>/usr/local/bin/agent-deck</string>
+  <string>session</string>
+  <string>send</string>
+  <string>  spaced target  </string>
+  <string>ping</string>
+</array>
+</dict></plist>`
+		writeFile(t, filepath.Join(launchDir, "com.example.padded-target.plist"), directPlist)
+
+		paddedScript := filepath.Join(dir, " wake.sh ")
+		writeFile(t, paddedScript, "#!/bin/bash\nagent-deck session start ops\n")
+		scriptPlist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.padded-script</string>
+<key>ProgramArguments</key><array>
+  <string>/bin/bash</string>
+  <string>` + paddedScript + `</string>
+</array>
+</dict></plist>`
+		writeFile(t, filepath.Join(launchDir, "com.example.padded-script.plist"), scriptPlist)
+
+		found := Scan(ScanDirs{LaunchAgents: launchDir})
+		byUnit := map[string]Found{}
+		for _, f := range found {
+			byUnit[f.Unit] = f
+		}
+		if f, ok := byUnit["com.example.padded-target"]; !ok || f.Target != wantTarget {
+			t.Fatalf("padded-target = %+v, want target=%q", f, wantTarget)
+		}
+		if f, ok := byUnit["com.example.padded-script"]; !ok || f.Verb != "start" || f.Target != "ops" {
+			t.Fatalf("padded-script = %+v, want start ops", f)
+		}
+	})
+}
