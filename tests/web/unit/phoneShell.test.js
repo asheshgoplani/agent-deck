@@ -319,9 +319,9 @@ it('applies search and status filters to remote sessions too', async () => {
   await waitFor(() => expect(shownIds()).toEqual(['r1']))
 })
 
-it('opens a remote session in Chat only, with its remote name, and Back returns to the list', async () => {
+it('opens a remote session with Chat and Terminal tabs, and Back returns to the list', async () => {
   const back = vi.spyOn(window.history, 'back').mockImplementation(() => selectSession(null))
-  remotes.body = { remotes: [{ name: 'gpu box', online: true, sessions: [{ id: 'r:1', title: 'train', tool: 'shell', status: 'running' }] }] }
+  remotes.body = { remotes: [{ name: 'gpu box', online: true, sessions: [{ id: 'r:1', title: 'train', tool: 'claude', status: 'running' }] }] }
   mount()
   fireEvent.click(await screen.findByRole('button', { name: /^train/ }))
   expect(selectedIdSignal.value).toBe('remote:gpu%20box:r%3A1')
@@ -330,13 +330,24 @@ it('opens a remote session in Chat only, with its remote name, and Back returns 
   expect(view).toHaveTextContent('chat r:1')
   expect(screen.getByRole('heading', { name: 'train' })).toBeInTheDocument()
   expect(screen.getByText('Remote gpu box')).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Terminal' })).toBeNull()
-  expect(screen.queryByRole('group', { name: 'Session view' })).toBeNull()
+  expect(screen.getByRole('group', { name: 'Session view' })).toBeInTheDocument()
   expect(terminal.mounts).toBe(0)
+  fireEvent.click(screen.getByRole('button', { name: 'Terminal' }))
+  expect(await screen.findByTestId('terminal')).toBeInTheDocument()
+  await waitFor(() => expect(terminal.mounts).toBe(1))
   fireEvent.click(screen.getByRole('button', { name: 'Back to sessions' }))
   expect(back).toHaveBeenCalledTimes(1)
   await waitFor(() => expect(screen.getByRole('button', { name: /^train/ })).toBeVisible())
   expect(screen.queryByTestId('chat')).toBeNull()
+})
+
+it('opens a remote shell session directly in Terminal', async () => {
+  remotes.body = { remotes: [{ name: 'gpu', online: true, sessions: [{ id: 's1', title: 'sh', tool: 'shell', status: 'running' }] }] }
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: /^sh/ }))
+  expect(await screen.findByTestId('terminal')).toBeInTheDocument()
+  expect(chat.mounts).toBe(0)
+  expect(screen.queryByRole('group', { name: 'Session view' })).toBeNull()
 })
 
 it('opens a remote session from a cold /s/ URL', async () => {
@@ -344,7 +355,7 @@ it('opens a remote session from a cold /s/ URL', async () => {
   selectSession('remote:gpu:r1')
   mount()
   expect(await screen.findByTestId('chat')).toHaveAttribute('data-remote', 'gpu')
-  expect(screen.queryByRole('button', { name: 'Terminal' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Terminal' })).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Back to sessions' }))
   expect(window.location.pathname).toBe('/')
 })

@@ -13,6 +13,7 @@ import { fitPreservingScroll } from './terminalFit.js'
 import { registerOsc52Handler, trackTerminalGestures } from './terminalClipboard.js'
 import { createTerminalLinkHandler, createPlainUrlLinkProvider, installModifierClickLinks } from './terminalLinks.js'
 import { observeSession, shouldReattach, sessionStartedSignal, noteSessionStarted } from './terminalReconnect.js'
+import { parseRemoteSessionKey } from './phoneList.js'
 
 // xterm and its addons are ~145 KB gzipped and only needed once a session is
 // selected, so they load on demand instead of in the first-paint payload (the
@@ -36,12 +37,14 @@ function isMobileDevice() {
     window.matchMedia('(pointer: coarse)').matches
 }
 
-// Build WebSocket URL for a session (same pattern as app.js wsURLForSession)
+// Build WebSocket URL for a local or remote session (same pattern as app.js wsURLForSession)
 function wsURLForSession(sessionId, token, ignoreSize) {
   const wsProto = window.location.protocol === 'https:' ? 'wss' : 'ws'
-  const url = new URL(
-    wsProto + '://' + window.location.host + '/ws/session/' + encodeURIComponent(sessionId)
-  )
+  const remote = parseRemoteSessionKey(sessionId)
+  const wsPath = remote
+    ? '/ws/remotes/' + encodeURIComponent(remote.remoteName) + '/sessions/' + encodeURIComponent(remote.sessionId)
+    : '/ws/session/' + encodeURIComponent(sessionId)
+  const url = new URL(wsProto + '://' + window.location.host + wsPath)
   // A phone attaches with ignore-size so it never shrinks the shared window.
   if (ignoreSize) url.searchParams.set('ignore-size', '1')
   if (token) url.searchParams.set('token', token)
@@ -469,7 +472,7 @@ export function TerminalPanel() {
   // (the SSE status turning live). Same rebuild as the banner's Restart:
   // clear the banner and bump reconnectKey.
   useEffect(() => {
-    if (!sessionId) return
+    if (!sessionId || parseRemoteSessionKey(sessionId)) return
     let prev = null
     return effect(() => {
       const next = observeSession(sessionsSignal.value, sessionStartedSignal.value, sessionId, prev)
@@ -487,6 +490,8 @@ export function TerminalPanel() {
   if (!sessionId) {
     return html`<${EmptyStateDashboard} />`
   }
+
+  const remoteTarget = parseRemoteSessionKey(sessionId)
 
   // #782: actionable banner for terminal-fatal errors (currently only
   // TMUX_SESSION_NOT_FOUND). The xterm canvas stays mounted underneath so
@@ -513,7 +518,7 @@ export function TerminalPanel() {
     <div class="term-frame" style="position: relative;">
       <div class="term-strip">
         <span class="tdots"><i/><i/><i/></span>
-        <span class="tpath">session · ${sessionId}</span>
+        <span class="tpath">${remoteTarget ? `remote · ${remoteTarget.remoteName} · ${remoteTarget.sessionId}` : `session · ${sessionId}`}</span>
         <span style="flex: 1;"/>
       </div>
       <div style="flex: 1; min-height: 0; min-width: 0; overflow: hidden; padding: 14px 16px;">
@@ -539,8 +544,8 @@ export function TerminalPanel() {
               <div style="font-size: 12.5px; color: var(--text); margin-top: 4px;">${fatalError.message}</div>
               ${fatalError.hint && html`<div style="font-size: 11.5px; color: var(--muted); margin-top: 6px;">${fatalError.hint}</div>`}
               <div style="display: flex; gap: 8px; margin-top: 10px;">
-                ${fatalError.loadFailed
-                  ? html`<button type="button" class="btn primary" onClick=${() => setReconnectKey((k) => k + 1)}>Retry</button>`
+                ${fatalError.loadFailed || remoteTarget
+                  ? html`<button type="button" class="btn primary" onClick=${() => setReconnectKey((k) => k + 1)}>${fatalError.loadFailed ? 'Retry' : 'Reconnect'}</button>`
                   : html`<button type="button" class="btn primary" onClick=${handleFatalRestart}>Restart session</button>`}
                 <button type="button" class="btn ghost" onClick=${() => setFatalError(null)}>Dismiss</button>
               </div>

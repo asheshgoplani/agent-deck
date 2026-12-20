@@ -122,6 +122,68 @@ func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var attach func(*wsConnWriter) (*tmuxPTYBridge, *wsServerMessage)
+	if menuSession.TmuxSession != "" {
+		ignoreSize := r.URL.Query().Get("ignore-size") == "1"
+		attach = func(writer *wsConnWriter) (*tmuxPTYBridge, *wsServerMessage) {
+			attachFn := attachTmuxPTYBridge
+			if ignoreSize {
+				attachFn = attachSizeIgnoringTmuxPTYBridge
+			}
+			bridge, err := attachFn(menuSession.TmuxSession, menuSession.TmuxSocketName, sessionID, writer)
+			if err != nil && fromCache && errors.Is(err, ErrTmuxSessionNotFound) {
+				// The cached snapshot can name a tmux session that was replaced
+				// since it was published (restart/start recreate the tmux session
+				// under a new name, possibly from the CLI or TUI). Re-resolve
+				// from storage and retry once if the target changed.
+				freshSession, _, loadErr := menudata.ResolveMenuSession(s.menuData, sessionID)
+				if loadErr == nil && freshSession != nil && freshSession.TmuxSession != "" &&
+					(freshSession.TmuxSession != menuSession.TmuxSession ||
+						freshSession.TmuxSocketName != menuSession.TmuxSocketName) {
+					menuSession = freshSession
+					bridge, err = attachFn(menuSession.TmuxSession, menuSession.TmuxSocketName, sessionID, writer)
+				}
+			}
+			if err != nil {
+				logging.ForComponent(logging.CompWeb).Error("terminal_attach_failed",
+					slog.String("session_id", logSessionID),
+					slog.String("tmux_session", menuSession.TmuxSession),
+					slog.String("error", err.Error()))
+				code := "TERMINAL_ATTACH_FAILED"
+				message := "failed to attach terminal bridge"
+				// #782: terminal-fatal errors get an actionable hint so the
+				// WebUI can render guidance instead of repeating an opaque
+				// `[error:CODE]` line on every reconnect attempt.
+				hint := "Check the server logs for details."
+				if errors.Is(err, ErrTmuxSessionNotFound) {
+					code = "TMUX_SESSION_NOT_FOUND"
+					message = "tmux session is not available"
+					hint = tmuxSessionNotFoundHint
+				}
+				return nil, &wsServerMessage{
+					Type:      "error",
+					Code:      code,
+					Message:   message,
+					Hint:      hint,
+					SessionID: sessionID,
+					Time:      time.Now().UTC(),
+				}
+			}
+			return bridge, nil
+		}
+	}
+
+	s.serveTerminalWS(w, r, sessionID, profile, logSessionID, attach)
+}
+
+func (s *Server) serveTerminalWS(
+	w http.ResponseWriter,
+	r *http.Request,
+	sessionID string,
+	profile string,
+	logSessionID string,
+	attach func(writer *wsConnWriter) (*tmuxPTYBridge, *wsServerMessage),
+) {
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -182,50 +244,12 @@ func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 	})
 
 	var bridge *tmuxPTYBridge
-	if menuSession.TmuxSession != "" {
-		attach := attachTmuxPTYBridge
-		if r.URL.Query().Get("ignore-size") == "1" {
-			attach = attachSizeIgnoringTmuxPTYBridge
-		}
-		bridge, err = attach(menuSession.TmuxSession, menuSession.TmuxSocketName, sessionID, writer)
-		if err != nil && fromCache && errors.Is(err, ErrTmuxSessionNotFound) {
-			// The cached snapshot can name a tmux session that was replaced
-			// since it was published (restart/start recreate the tmux session
-			// under a new name, possibly from the CLI or TUI). Re-resolve
-			// from storage and retry once if the target changed.
-			freshSession, _, loadErr := menudata.ResolveMenuSession(s.menuData, sessionID)
-			if loadErr == nil && freshSession != nil && freshSession.TmuxSession != "" &&
-				(freshSession.TmuxSession != menuSession.TmuxSession ||
-					freshSession.TmuxSocketName != menuSession.TmuxSocketName) {
-				menuSession = freshSession
-				bridge, err = attach(menuSession.TmuxSession, menuSession.TmuxSocketName, sessionID, writer)
-			}
-		}
-		if err != nil {
-			logging.ForComponent(logging.CompWeb).Error("terminal_attach_failed",
-				slog.String("session_id", logSessionID),
-				slog.String("tmux_session", menuSession.TmuxSession),
-				slog.String("error", err.Error()))
-			code := "TERMINAL_ATTACH_FAILED"
-			message := "failed to attach terminal bridge"
-			// #782: terminal-fatal errors get an actionable hint so the
-			// WebUI can render guidance instead of repeating an opaque
-			// `[error:CODE]` line on every reconnect attempt.
-			hint := "Check the server logs for details."
-			if errors.Is(err, ErrTmuxSessionNotFound) {
-				code = "TMUX_SESSION_NOT_FOUND"
-				message = "tmux session is not available"
-				hint = tmuxSessionNotFoundHint
-			}
-			_ = writer.WriteJSON(wsServerMessage{
-				Type:      "error",
-				Code:      code,
-				Message:   message,
-				Hint:      hint,
-				SessionID: sessionID,
-				Time:      time.Now().UTC(),
-			})
-		} else {
+	if attach != nil {
+		var errMsg *wsServerMessage
+		bridge, errMsg = attach(writer)
+		if errMsg != nil {
+			_ = writer.WriteJSON(*errMsg)
+		} else if bridge != nil {
 			defer bridge.Close()
 			_ = writer.WriteJSON(wsServerMessage{
 				Type:      "status",

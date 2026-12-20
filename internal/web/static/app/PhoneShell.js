@@ -186,15 +186,15 @@ function SessionScreen({ id, remotes, onBack }) {
   // On a cold /s/{id} load the tool is unknown until the first session list
   // arrives, so wait for it instead of opening Chat for what may be a shell.
   const pending = !remote && !session && !sessionsLoadedSignal.value
-  // A shell has no chat, so it opens straight in Terminal. A remote session
-  // has Chat only.
-  const shell = !remote && session?.tool === 'shell'
-  const tabs = !pending && !shell && !remote
+  // A shell has no chat, so it opens straight in Terminal. Remote sessions
+  // offer both Chat (timeline) and interactive Terminal (SSH PTY) tabs.
+  const shell = session?.tool === 'shell'
+  const tabs = !pending && !shell
   const [tab, setTab] = useState('chat')
   const [terminalUsed, setTerminalUsed] = useState(false)
-  const terminalShown = shell || (!remote && tab === 'terminal')
+  const terminalShown = shell || tab === 'terminal'
   // Mounted on first use, then kept: unmounting would close the WebSocket.
-  const Terminal = useLazyComponent(!pending && !remote && (shell || terminalUsed), () => import('./TerminalPanel.js'), 'phoneTerminal', m => m.TerminalPanel)
+  const Terminal = useLazyComponent(!pending && (shell || terminalUsed), () => import('./TerminalPanel.js'), 'phoneTerminal', m => m.TerminalPanel)
   const Chat = useLazyComponent(!pending && !shell, () => import('./SessionChat.js'), 'sessionChat', m => m.SessionChat)
   const choose = next => {
     setTab(next)
@@ -239,7 +239,11 @@ export function PhoneShell() {
     selectSession(sessionId)
   }
   // Open a session made here and unfold its group, so Back lands next to it.
-  const openCreated = (sessionId, group) => {
+  const openCreated = (sessionId, group, remoteName) => {
+    if (remoteName) {
+      open(remoteSessionKey(remoteName, sessionId))
+      return
+    }
     for (let path = group; path; path = parentGroupPath(path)) {
       if (!isGroupOpen(groupExpandedSignal.value, path)) toggleGroupOpen(path)
     }
@@ -261,7 +265,7 @@ export function PhoneShell() {
   return html`<div class="phone-shell" data-testid="phone-shell">
     <div hidden=${!!id} class="phone-screen"><${SessionList} onOpen=${open} remotes=${remotes} remoteError=${remoteError}/></div>
     ${id && html`<div class="phone-screen"><${SessionScreen} key=${id} id=${id} remotes=${remotes} onBack=${back}/></div>`}
-    ${createSessionDialogSignal.value && Create && html`<${Create} groupPicker=${true} onCreated=${openCreated}/>`}
+    ${createSessionDialogSignal.value && Create && html`<${Create} groupPicker=${true} remotes=${remotes} onCreated=${openCreated}/>`}
     <${ToastContainer}/>
   </div>`
 }

@@ -6,12 +6,13 @@
 import { html } from 'htm/preact'
 import { useEffect, useMemo, useState } from 'preact/hooks'
 import { apiFetch } from '../api.js'
-import { menuModelSignal } from '../dataModel.js'
-import { selectSession, settingsSignal } from '../state.js'
+import { menuModelSignal, openCreateSessionForRemote } from '../dataModel.js'
+import { mutationsEnabledSignal, remoteFleetSignal, selectSession, settingsSignal } from '../state.js'
 import { newestKnownVersion, remoteVersionMark, displayVersion } from '../version.js'
 import { activeTabSignal, fleetViewSignal } from '../uiState.js'
 import { AnnotationLine } from '../annotations.js'
 import { useLazyComponent } from '../lazyModule.js'
+import { remoteSessionKey } from '../phoneList.js'
 
 const EMPTY_REMOTE_COUNTS = {
   remotesOnline: 0, remotesOffline: 0, sessions: 0,
@@ -42,11 +43,12 @@ function remoteAge(remote) {
   return `${Math.floor(seconds / 3600)}h ago`
 }
 
-function RemoteCard({ remote, newest }) {
+function RemoteCard({ remote, newest, onSelectRemote, canMutate }) {
   const version = displayVersion(remote.version)
   const mark = remoteVersionMark(remote, newest)
   const sessions = remoteSessions(remote)
   const health = remoteHealth(remote)
+  const interactive = !!remote.online && !remote.stale
   const running = sessions.filter(s => s.status === 'running' || s.status === 'starting').length
   const waiting = sessions.filter(s => s.status === 'waiting').length
   const errors = sessions.filter(s => s.status === 'error').length
@@ -63,21 +65,36 @@ function RemoteCard({ remote, newest }) {
         <span class=${`fleet-remote-state ${remote.online ? 'online' : 'offline'}`}>
           ${remote.stale ? 'stale' : remote.online ? (remote.latencyMs ? `${remote.latencyMs}ms` : 'online') : 'offline'}
         </span>
+        ${interactive && canMutate && html`
+          <button type="button" class="btn ghost fleet-remote-new"
+            data-testid="fleet-remote-new-btn"
+            aria-label=${`New session on ${remote.name}`}
+            onClick=${() => openCreateSessionForRemote(remote.name)}>+ New</button>
+        `}
       </div>
       ${!remote.online && sessions.length === 0
         ? html`<div class="fleet-remote-empty">Remote unavailable</div>`
         : sessions.length === 0
           ? html`<div class="fleet-remote-empty">Online · no sessions</div>`
           : html`<div class="gc-tiles">
-              ${sessions.map(s => html`
-                <div key=${s.id} class="tile fleet-remote-session-tile"
-                  data-testid="fleet-remote-session-tile" data-session-id=${s.id}
-                  title=${s.path || s.id}>
-                  <span class=${`tdot ${s.status}`}/>
-                  <span class="tn">${s.title || s.id}</span>
-                  ${s.tool && html`<span class="ttool">${s.tool}</span>`}
-                </div>
-              `)}
+              ${sessions.map(s => interactive
+                ? html`
+                  <button type="button" key=${s.id} class="tile fleet-remote-session-tile"
+                    data-testid="fleet-remote-session-tile" data-session-id=${s.id}
+                    title=${s.path || s.id}
+                    onClick=${() => onSelectRemote(remote.name, s.id)}>
+                    <span class=${`tdot ${s.status}`}/>
+                    <span class="tn">${s.title || s.id}</span>
+                    ${s.tool && html`<span class="ttool">${s.tool}</span>`}
+                  </button>`
+                : html`
+                  <div key=${s.id} class="tile fleet-remote-session-tile is-offline"
+                    data-testid="fleet-remote-session-tile" data-session-id=${s.id}
+                    title=${s.path || s.id}>
+                    <span class=${`tdot ${s.status}`}/>
+                    <span class="tn">${s.title || s.id}</span>
+                    ${s.tool && html`<span class="ttool">${s.tool}</span>`}
+                  </div>`)}
             </div>`}
       <div class="gc-foot">
         <span class="cn"><span class="d running"/>${running}</span>
@@ -163,6 +180,7 @@ export function FleetPane() {
         const value = await apiFetch('GET', '/api/remotes')
         if (!cancelled) {
           setRemoteFleet(value)
+          remoteFleetSignal.value = value
           setRemoteError('')
         }
       } catch (err) {
@@ -202,6 +220,11 @@ export function FleetPane() {
     selectSession(id)
     activeTabSignal.value = 'terminal'
   }
+  const onSelectRemote = (remoteName, sessionId) => {
+    selectSession(remoteSessionKey(remoteName, sessionId))
+    activeTabSignal.value = 'terminal'
+  }
+  const canMutate = mutationsEnabledSignal.value
   // Groups is the default; the status kanban is opt-in (agentdeck.fleetView).
   // With no sessions the toggle is hidden, so a persisted Status choice falls
   // back to the plain Groups empty state rather than strand the viewer there.
@@ -245,7 +268,8 @@ export function FleetPane() {
           ${remoteError
             ? html`<div class="fleet-remote-error">${remoteError}</div>`
             : html`<div class="fleet-grid">
-                ${remotes.map(remote => html`<${RemoteCard} key=${remote.name} remote=${remote} newest=${newestVersion}/>`)}
+                ${remotes.map(remote => html`<${RemoteCard} key=${remote.name} remote=${remote} newest=${newestVersion}
+                  onSelectRemote=${onSelectRemote} canMutate=${canMutate}/>`)}
               </div>`}
         </div>
       `}

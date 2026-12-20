@@ -76,6 +76,11 @@ var attachSizeIgnoringTmuxPTYBridge = func(tmuxSession, tmuxSocketName, sessionI
 	return newTmuxPTYBridgeWithSizePolicy(tmuxSession, tmuxSocketName, sessionID, writer, true)
 }
 
+// attachRemotePTYBridge is the bridge constructor the remote websocket
+// handler uses. Tests replace it to observe the remote attach command without
+// spawning a real ssh process.
+var attachRemotePTYBridge = newRemotePTYBridge
+
 // socketSupportsAttachIgnoreSize is tmux.SupportsAttachIgnoreSize. Tests
 // replace it to stand in for a tmux older than 3.2.
 var socketSupportsAttachIgnoreSize = tmux.SupportsAttachIgnoreSize
@@ -118,6 +123,21 @@ func newTmuxPTYBridgeWithSizePolicy(tmuxSession, tmuxSocketName, sessionID strin
 	// the user's [tmux.options] honoured as on every other attach path.
 	tmux.ApplySharedViewSize(tmuxSocketName, tmuxSession, session.SharedViewOverrides())
 
+	return startPTYBridge(cmd, tmuxSession, tmuxSocketName, sessionID, writer)
+}
+
+func newRemotePTYBridge(cmd *exec.Cmd, sessionID string, writer *wsConnWriter) (*tmuxPTYBridge, error) {
+	if cmd == nil {
+		return nil, fmt.Errorf("remote attach command is required")
+	}
+	if writer == nil {
+		return nil, fmt.Errorf("writer is required")
+	}
+	cmd.Env = ensureTERM(cmd.Env)
+	return startPTYBridge(cmd, "", "", sessionID, writer)
+}
+
+func startPTYBridge(cmd *exec.Cmd, tmuxSession, tmuxSocketName, sessionID string, writer *wsConnWriter) (*tmuxPTYBridge, error) {
 	ptmx, err := pty.Start(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("start tmux pty: %w", err)

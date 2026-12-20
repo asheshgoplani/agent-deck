@@ -2764,6 +2764,28 @@ func (r *SSHRunner) sshAttachArgs(args ...string) []string {
 	return append(sshArgs, "--", r.Host, remoteCmd)
 }
 
+// WebAttachCommand returns an ssh command that attaches an interactive remote
+// PTY to sessionID for the web terminal bridge. It uses a dedicated SSH
+// connection (-o ControlMaster=no -o ControlPath=none) with ServerAlive
+// keepalives so long-lived browser terminals cannot exhaust the shared
+// ControlMaster's MaxSessions slots and dead links tear down cleanly.
+func (r *SSHRunner) WebAttachCommand(sessionID string) (*exec.Cmd, error) {
+	if err := ValidateSSHHost(r.Host); err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(sessionID, "-") {
+		return nil, fmt.Errorf("session id %q must not start with '-'", sessionID)
+	}
+	if err := checkRemoteID("session id", sessionID); err != nil {
+		return nil, err
+	}
+	remoteCmd := "env TERM=xterm-256color COLORTERM=truecolor " + r.buildRemoteCommand("session", "attach", sessionID)
+	args := append([]string{"-tt", "-o", "ControlMaster=no"}, r.dedicatedSSHArgs(remoteCmd)...)
+	// #nosec G204 -- fixed binary; host and sessionID are validated above and
+	// the remote command is built from shellQuote'd operands.
+	return exec.Command("ssh", args...), nil
+}
+
 // moshAttachArgs is the mosh argv that runs an agent-deck command on the
 // remote. TERM is left to mosh-server, which names the terminal mosh emulates
 // rather than whatever the local one is.
@@ -3183,6 +3205,12 @@ func (r *SSHRunner) DeleteSession(ctx context.Context, sessionID string) error {
 // silently killed: the caller sees the refusal and can steer the user to 'd'.
 func (r *SSHRunner) RemoveSession(ctx context.Context, sessionID string) error {
 	_, err := r.Run(ctx, "session", "remove", sessionID)
+	return err
+}
+
+// StartSession starts a stopped session on the remote host.
+func (r *SSHRunner) StartSession(ctx context.Context, sessionID string) error {
+	_, err := r.Run(ctx, "session", "start", sessionID)
 	return err
 }
 

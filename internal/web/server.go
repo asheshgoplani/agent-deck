@@ -125,6 +125,10 @@ type Server struct {
 	// remoteTimelineRunner opens a remote's runner for the remote timeline
 	// route; nil means the configured SSH runner. Tests inject a fake.
 	remoteTimelineRunner func(name string) (remoteTimelineRunner, error)
+	// remoteSessionRunner opens a remote's SSH runner for remote catalog,
+	// session creation, lookup, and web terminal attach; nil means the
+	// configured SSH runner. Tests inject a fake.
+	remoteSessionRunner func(name string) (remoteSessionRunner, error)
 	// statusWorkerStarts is when GET send-status last started each
 	// session's delivery worker (handlers_session_send.go).
 	statusWorkerMu     sync.Mutex
@@ -132,6 +136,11 @@ type Server struct {
 	// remoteTimelineSlots caps in-flight remote timeline reads per remote.
 	remoteTimelineMu    sync.Mutex
 	remoteTimelineSlots map[string]chan struct{}
+	// remoteCreateSlots and remoteTerminalSlots cap concurrent remote creates
+	// and live SSH-PTY web terminals per remote.
+	remoteOpMu          sync.Mutex
+	remoteCreateSlots   map[string]chan struct{}
+	remoteTerminalSlots map[string]chan struct{}
 	mutationLimiter     *rate.Limiter
 	systemStats         *systemStatsCache
 	// accountUsage feeds the "accounts" block of /api/system/stats (the web
@@ -286,6 +295,7 @@ func NewServer(cfg Config) *Server {
 	mux.HandleFunc("/events/menu", s.handleMenuEvents)
 	mux.HandleFunc("/events/state", s.handleStateEvents)
 	mux.HandleFunc("/ws/session/", s.handleSessionWS)
+	mux.HandleFunc("/ws/remotes/", s.handleRemoteSessionWS)
 
 	// Feature routes (command center, costs, system, skills, MCPs) register
 	// themselves from their handlers_<feature>.go files; see routes.go.

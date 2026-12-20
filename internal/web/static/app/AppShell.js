@@ -19,12 +19,13 @@ import { PANES, resolvePane } from './paneRegistry.js'
 import { Icon, ICONS } from './icons.js'
 import {
   menuModelSignal, sidebarRowsSignal, isGroupOpen, toggleGroupOpen,
-  openCreateSessionForGroup, openRenameGroupDialog, currentGroupPath,
+  openCreateSessionForGroup, openCreateSessionForRemote, openRenameGroupDialog, currentGroupPath,
 } from './dataModel.js'
+import { parseRemoteSessionKey, remoteSessionKey } from './phoneList.js'
 import {
   selectedIdSignal, selectedGroupSignal, selectSession, selectGroup, createSessionDialogSignal, confirmDialogSignal,
   groupNameDialogSignal, mutationsEnabledSignal, infoDrawerOpenSignal, editSessionDialogSignal, toastHistoryOpenSignal,
-  profilesSignal, systemStatsSignal, sessionsLoadedSignal, settingsSignal,
+  profilesSignal, systemStatsSignal, sessionsLoadedSignal, settingsSignal, remoteFleetSignal,
   applySettings,
 } from './state.js'
 import {
@@ -72,6 +73,72 @@ function WorkHead() {
   // borrow sessions[0]: its Start/Stop/Restart would act on a session the
   // user never chose.
   const session = selected ? sessions.find(s => s.id === selected) : null
+  const remote = !session && selected ? parseRemoteSessionKey(selected) : null
+  if (remote) {
+    const showBack = activeTabSignal.value !== 'fleet'
+    const remoteHost = (remoteFleetSignal.value?.remotes || []).find(r => r.name === remote.remoteName)
+    const remoteSess = remoteHost?.sessions?.find(s => s.id === remote.sessionId)
+    const remoteAction = (verb) => {
+      if (!canMutate) return
+      const base = `/api/remotes/${encodeURIComponent(remote.remoteName)}/sessions/${encodeURIComponent(remote.sessionId)}`
+      if (verb === 'delete') {
+        confirmDialogSignal.value = {
+          tone: 'danger',
+          confirmLabel: 'Delete',
+          title: 'Delete remote session?',
+          message: `Delete "${remoteSess?.title || remote.sessionId}" on ${remote.remoteName}? This stops the remote tmux session and removes its metadata.`,
+          onConfirm: () => apiFetch('DELETE', base)
+            .then(() => {
+              const cur = remoteFleetSignal.peek()
+              if (cur && Array.isArray(cur.remotes)) {
+                remoteFleetSignal.value = {
+                  ...cur,
+                  remotes: cur.remotes.map(r => r.name === remote.remoteName
+                    ? { ...r, sessions: (r.sessions || []).filter(s => s.id !== remote.sessionId) }
+                    : r),
+                }
+              }
+              selectSession(null)
+              if (window.location.pathname.startsWith('/s/')) history.replaceState(null, '', '/')
+            })
+            .catch(() => {}),
+        }
+        return
+      }
+      return apiFetch('POST', `${base}/${verb}`).catch(() => {})
+    }
+    return html`
+      <div class="work-head" data-testid="work-head-remote">
+        ${showBack && html`
+          <button type="button" class="mob-back" data-testid="mobile-back-to-list"
+                  aria-label="Back to session list" title="Back to session list"
+                  onClick=${() => { activeTabSignal.value = 'fleet' }}>
+            <${Icon} d=${ICONS.chevL} size=${14}/><span>Sessions</span>
+          </button>
+        `}
+        <div class="path">
+          <span class="kind">REMOTE</span>
+          <span class="seg">${remote.remoteName} /</span>
+          ${remoteSess?.group && html`<span class="seg">${remoteSess.group} /</span>`}
+          <span class="cur">${remoteSess?.title || remote.sessionId}</span>
+        </div>
+        ${remoteSess?.status && html`<span class=${`status-chip ${remoteSess.status}`}><span class="d"/>${remoteSess.status}</span>`}
+        <span class="spacer"/>
+        ${canMutate && html`
+          <div class="actions">
+            ${(remoteSess?.status === 'running' || remoteSess?.status === 'waiting')
+              ? html`<button class="btn ghost" onClick=${() => remoteAction('stop')}><${Icon} d=${ICONS.stop} size=${12}/>Stop</button>`
+              : html`<button class="btn ghost" onClick=${() => remoteAction('start')}><${Icon} d=${ICONS.play} size=${12}/>Start</button>`}
+            <button class="btn ghost" onClick=${() => remoteAction('restart')}><${Icon} d=${ICONS.restart} size=${12}/>Restart</button>
+            <button class="btn ghost" onClick=${() => remoteAction('delete')}><${Icon} d=${ICONS.trash} size=${12}/>Delete</button>
+            <button class="btn primary" onClick=${() => openCreateSessionForRemote(remote.remoteName)}>
+              <${Icon} d=${ICONS.plus} size=${12}/>New <span class="kbd">n</span>
+            </button>
+          </div>
+        `}
+      </div>
+    `
+  }
   if (!session) {
     return html`
       <div class="work-head" data-testid="work-head-empty">
@@ -266,6 +333,22 @@ export function AppShell() {
     }
     fetchStats()
     const id = setInterval(fetchStats, 5000)
+    return () => { cancelled = true; clearInterval(id) }
+  }, [])
+
+  // Poll /api/remotes every 10s so the Sidebar, WorkHead, EmptyStateDashboard,
+  // and CreateSessionDialog stay in sync with configured remote hosts.
+  useEffect(() => {
+    let cancelled = false
+    const fetchRemotes = () => {
+      if (document.hidden) return
+      fetch('/api/remotes', { headers: authHeaders(), cache: 'no-store' })
+        .then(r => r.ok ? r.json() : null)
+        .then(data => { if (!cancelled && data) remoteFleetSignal.value = data })
+        .catch(() => {})
+    }
+    fetchRemotes()
+    const id = setInterval(fetchRemotes, 10000)
     return () => { cancelled = true; clearInterval(id) }
   }, [])
 
@@ -505,7 +588,13 @@ export function AppShell() {
       <${Footer}/>
       <${MobileTabs}/>
 
-      ${showCreateSession && CreateSessionDialogLazy && html`<${CreateSessionDialogLazy}/>`}
+      ${showCreateSession && CreateSessionDialogLazy && html`<${CreateSessionDialogLazy}
+        onCreated=${(sessionId, _group, remoteName) => {
+          if (remoteName) {
+            selectSession(remoteSessionKey(remoteName, sessionId))
+            activeTabSignal.value = 'terminal'
+          }
+        }}/>`}
       ${EditSessionDialogLazy && html`<${EditSessionDialogLazy}/>`}
       ${confirmData && html`<${ConfirmDialog} ...${confirmData}/>`}
       ${groupNameData && html`<${GroupNameDialog} ...${groupNameData}/>`}

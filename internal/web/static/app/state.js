@@ -185,6 +185,10 @@ export const systemStatsSignal = signal(null)
 // SSE snapshot lands; the pane handles the null case with a skeleton.
 export const commandCenterSignal = signal(null)
 
+// Remote fleet snapshot from GET /api/remotes, shared across Sidebar, WorkHead,
+// EmptyStateDashboard, and CreateSessionDialog. Defaults to null until hydrated.
+export const remoteFleetSignal = signal(null)
+
 // Monotonic request token. Six call sites now reach this, one of them driven
 // by the menu SSE stream, so overlapping requests are routine -- and without a
 // guard an older response completing last would overwrite a newer archived

@@ -740,7 +740,7 @@ body[data-rail="hidden"] .rightrail { display: none; }
   background: rgba(255,255,255,0.02);
 }
 
-.seg-row { display: flex; gap: 2px; padding: 2px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); width: fit-content; }
+.seg-row { display: flex; flex-wrap: wrap; max-width: 100%; gap: 2px; padding: 2px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); width: fit-content; }
 .seg-btn { padding: 5px 12px; border-radius: 4px; background: transparent; border: 0; color: var(--text-dim); font-family: var(--mono); font-size: 11.5px; cursor: pointer; }
 .seg-btn:hover { color: var(--text); }
 .seg-btn.on { background: var(--card); color: var(--text-hi); }
@@ -895,8 +895,9 @@ body[data-rail="hidden"] .rightrail { display: none; }
   font-family: var(--mono); font-size: 10.5px; color: var(--muted);
 }
 .fleet-remote-error { color: var(--tn-red); }
-.fleet-remote-session-tile { cursor: default; }
-.fleet-remote-session-tile:hover { border-color: var(--border); background: var(--card); }
+.fleet-remote-session-tile.is-offline { cursor: default; }
+.fleet-remote-session-tile.is-offline:hover { border-color: var(--border); background: var(--card); }
+.fleet-remote-new { padding: 2px 7px; font-size: 10.5px; line-height: 1.4; }
 .gc-head { display: flex; align-items: center; gap: 10px; }
 .gc-head .t { font-family: var(--sans); font-weight: 600; color: var(--text-hi); font-size: 13px; letter-spacing: 0.02em; }
 .gc-head .health .d { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
