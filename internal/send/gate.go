@@ -178,25 +178,14 @@ func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own 
 // the same frame, and no list of what a menu looks like is complete, so any
 // other rows refuse. So does a cursor row under the footer.
 func antigravityComposerOurs(lines []string, own *ownText) bool {
-	first, rest, below, ok := antigravityComposer(lines)
-	if !ok {
+	input, first, rest, below := antigravityComposer(lines)
+	if input < 0 || antigravityCursorRow.MatchString(below) {
 		return false
 	}
-	for _, l := range below {
-		if antigravityCursorRow.MatchString(l) {
-			return false
-		}
+	if len(rest) == 0 || own == nil {
+		return len(rest) == 0
 	}
-	if len(rest) == 0 {
-		return true
-	}
-	if own == nil {
-		return false
-	}
-	cursor := false
-	for _, l := range rest {
-		cursor = cursor || antigravityCursorRow.MatchString(l)
-	}
+	cursor := antigravityCursorRow.MatchString(strings.Join(rest, "\n"))
 	shown := squash(first + strings.Join(rest, ""))
 	for _, want := range []string{own.want, own.draft + own.want} {
 		// The start of the text: all of it, or a paste still being drawn. A
@@ -204,37 +193,42 @@ func antigravityComposerOurs(lines []string, own *ownText) bool {
 		if strings.HasPrefix(want, shown) && !(cursor && first == "") {
 			return true
 		}
-		// The end of a text too tall for the composer. A menu quoted at the
-		// end of our message reads the same, except for its cursor; a frame
-		// of two or three rows is not taken for a scrolled text.
-		if head, ok := strings.CutSuffix(want, shown); ok && len(rest) >= 3 && !cursor && !strings.HasSuffix(head, ">") {
+		// The end of a text too tall for the composer. A menu our message
+		// quotes reads the same, so the rows above must not have changed, and
+		// two or three rows or a cursor row are not taken for a scrolled text.
+		if head, ok := strings.CutSuffix(want, shown); ok && len(rest) >= 3 && !cursor && !strings.HasSuffix(head, ">") && sameAbove(lines, input, own.above) {
 			return true
 		}
 	}
 	return false
 }
 
-// antigravityCursorRow is a row with a cursor glyph and text.
-var antigravityCursorRow = regexp.MustCompile(`^\s*[>❯›]\s*\S`)
+var (
+	// antigravityCursorRow is a row with a cursor glyph and text.
+	antigravityCursorRow = regexp.MustCompile(`(?m)^[ \t]*[>❯›][ \t]*[^ \t\n]`)
+	// antigravityRule is the composer's border. Box corners are message text.
+	antigravityRule = regexp.MustCompile(`^[ \t]*─{5,}[ \t]*$`)
+)
 
-// antigravityComposer splits a pane at its bottom two rules: the composer's
-// first row without its ">", the non-blank rows under it and those under the
-// frame. ok is false when the first row has no ">": the rules are not the
-// composer's.
-func antigravityComposer(lines []string) (first string, rest, below []string, ok bool) {
-	bottom := len(lines) - 1
-	for bottom >= 0 && !composerFrameLine(lines[bottom]) {
-		bottom--
+// antigravityComposer splits a pane at its bottom two rules: the index and text
+// (without ">") of the composer's first row, the non-blank rows under it and
+// those under the frame. input is -1 when that row has no ">".
+func antigravityComposer(lines []string) (input int, first string, rest []string, below string) {
+	bottom := len(lines)
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !antigravityRule.MatchString(lines[i]) {
+			continue
+		}
+		if bottom == len(lines) {
+			bottom = i
+			continue
+		}
+		if first, ok := strings.CutPrefix(strings.TrimSpace(lines[i+1]), ">"); ok {
+			return i + 1, strings.TrimSpace(first), nonBlank(lines[i+2 : bottom]), strings.Join(lines[bottom+1:], "\n")
+		}
+		break
 	}
-	top := bottom - 1
-	for top >= 0 && !composerFrameLine(lines[top]) {
-		top--
-	}
-	if top < 0 || top+1 >= bottom {
-		return "", nil, nil, false
-	}
-	first, ok = strings.CutPrefix(strings.TrimSpace(lines[top+1]), ">")
-	return strings.TrimSpace(first), nonBlank(lines[top+2 : bottom]), nonBlank(lines[bottom+1:]), ok
+	return -1, "", nil, ""
 }
 
 // antigravityDraft is the one row tool's composer holds before typing.
@@ -242,7 +236,7 @@ func antigravityDraft(tool string, lines []string) string {
 	if tool != GateAntigravity {
 		return ""
 	}
-	first, _, _, _ := antigravityComposer(lines)
+	_, first, _, _ := antigravityComposer(lines)
 	return squash(first)
 }
 

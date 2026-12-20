@@ -105,6 +105,21 @@ func TestAntigravityFrameNotOurs(t *testing.T) {
 	}
 }
 
+// A picker that replaced the composer, its rows the end of our message and its
+// cursor on the first, is not our scrolled text.
+func TestAntigravityQuotedPickerGetsNoEnter(t *testing.T) {
+	message := "Review these worktrees:"
+	for i := 0; i < 4; i++ {
+		message += "\n" + fmt.Sprintf(strings.TrimSpace(tallLabels[1]), i)
+	}
+	for _, tasks := range []string{"", tallTasks} {
+		pane := "Choose a workspace:\n" + tallMenu(tallLabels[1], 4, 0, "", tasks, tallPlain)
+		if composerAtInput(GateAntigravity, pane, nil, tallOwn("", message)) {
+			t.Errorf("tasks %q: gets the Enter", tasks)
+		}
+	}
+}
+
 // Our own text still gets its Enter, whatever it says and however it wraps,
 // also when the row above the composer changes (a spinner).
 func TestAntigravityOwnTextSubmitted(t *testing.T) {
@@ -117,6 +132,9 @@ func TestAntigravityOwnTextSubmitted(t *testing.T) {
 		"two rows":          {"", "Review this\n" + path, "Review this\n  " + path},
 		"wrapped":           {"", "Review " + path + " and report", "Review /home/trader/tandr-work\n  trees/fix-agent-deck-ag-readiness and\n  report"},
 		"a box table":       {"", "Please check this table:\n│ col1 │ col2 │", "Please check this table:\n  │ col1 │ col2 │"},
+		"a whole box":       {"", "Check this table:\n┌───────┐\n│ a     │\n└───────┘", "Check this table:\n  ┌───────┐\n  │ a     │\n  └───────┘"},
+		"a file tree":       {"", "Files:\n├── a.go\n└── b.go\ndone", "Files:\n  ├── a.go\n  └── b.go\n  done"},
+		"a heavy rule":      {"", "Summary of the work:\n━━━━━━━━━━\nAll green", "Summary of the work:\n  ━━━━━━━━━━\n  All green"},
 		"a quote":           {"", "> what I said\nand my answer to it", "> what I said\n  and my answer to it"},
 		"still drawing":     {"", strings.Join(tall, "\n"), strings.Join(tall[:3], "\n  ")},
 		"25 rows":           {"", strings.Join(tall, "\n"), strings.Join(tall, "\n  ")},
@@ -128,6 +146,10 @@ func TestAntigravityOwnTextSubmitted(t *testing.T) {
 			if above == "Working 2\n" && (name == "wrapped" || name == "a quote") {
 				// Not new: a short second row reads as an option
 				// (approvalPanel) once the row above has changed.
+				continue
+			}
+			if above == "Working 2\n" && name == "scrolled" {
+				// On purpose: TestAntigravityQuotedPickerGetsNoEnter.
 				continue
 			}
 			pane := above + tallRule + "> " + c.shown + "\n" + tallRule + tallPlain
