@@ -59,8 +59,8 @@ var (
 	claudeAwaitedAgentRe = regexp.MustCompile(`(?i)waiting\s+for\s+(\d+)\s+((?:background\s+|dynamic\s+)?(?:agents?|workflows?|tasks?))\s+to\s+finish`)
 
 	// Linux turn lines also start with ●. Only skip a named roster row
-	// with column spacing and a trailing token count above the composer.
-	claudeRosterAgentRowRe = regexp.MustCompile(`^● \S+\s{2,}.*\d[kKmM]? tokens$`)
+	// with column spacing and a token count or a final elapsed-time column.
+	claudeRosterAgentRowRe = regexp.MustCompile(`^● \S+\s{2,}(?:.*\d[kKmM]? tokens|(?:.*\s{2,})?\d+[hms](?:\s?\d+[hms])*)$`)
 
 	// claudeWorkflowRowRe is the workflow progress row. The bar and the
 	// tokens segment are optional (narrow panes drop the bar; an idle
