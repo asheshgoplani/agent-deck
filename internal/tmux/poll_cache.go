@@ -58,12 +58,17 @@ func newPollCache(ttl time.Duration, maxEntries int) *pollCache {
 	}
 }
 
-// get returns a copy of key's payload only when the entry is unexpired and
-// was recorded under fingerprint. An expired or mismatched entry is dropped
-// so stale state cannot resurface after the caller records a new value.
-func (c *pollCache) get(key, fingerprint string) ([]byte, bool) {
+// get returns a copy of key's payload only when the entry is no older than
+// maxAge (capped at the cache TTL) and was recorded under fingerprint. An
+// expired or mismatched entry is dropped so stale state cannot resurface after
+// the caller records a new value.
+func (c *pollCache) get(key, fingerprint string, maxAge time.Duration) ([]byte, bool) {
 	if c == nil || c.ttl <= 0 {
 		return nil, false
+	}
+	limit := c.ttl
+	if maxAge > 0 && maxAge < limit {
+		limit = maxAge
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -71,7 +76,7 @@ func (c *pollCache) get(key, fingerprint string) ([]byte, bool) {
 	if !ok {
 		return nil, false
 	}
-	if pollCacheNow().Sub(e.at) >= c.ttl || e.fingerprint != fingerprint {
+	if pollCacheNow().Sub(e.at) >= limit || e.fingerprint != fingerprint {
 		delete(c.entries, key)
 		return nil, false
 	}

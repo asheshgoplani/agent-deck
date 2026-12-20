@@ -112,7 +112,7 @@ func RefreshSessionCache() {
 				sessionCacheData = activities
 				sessionCacheTime = time.Now()
 				sessionCacheListsDefault = listed[DefaultSocketName()]
-				sessionCacheEpoch = pollStateEpoch.Load()
+				sessionCacheEpoch = acquiredEpoch
 				sessionCacheMu.Unlock()
 
 				windowCacheMu.Lock()
@@ -180,7 +180,7 @@ func RefreshSessionCache() {
 		sessionCacheData = newSessionCache
 		sessionCacheTime = listing.at
 		sessionCacheListsDefault = true
-		sessionCacheEpoch = pollStateEpoch.Load()
+		sessionCacheEpoch = acquiredEpoch
 		sessionCacheMu.Unlock()
 
 		windowCacheMu.Lock()
@@ -329,7 +329,7 @@ func ListSessionNamesOnSocketReused(socketName string, maxAge time.Duration) (ma
 	}
 	key := sessionNamesCacheKey(socket)
 	fp := pollStateFingerprint()
-	if payload, ok := sessionNamesCache.get(key, fp); ok {
+	if payload, ok := sessionNamesCache.get(key, fp, maxAge); ok {
 		return decodeSessionNames(payload), nil
 	}
 	names, err := listSessionsOnSocket(socket)
@@ -340,11 +340,19 @@ func ListSessionNamesOnSocketReused(socketName string, maxAge time.Duration) (ma
 	return names, nil
 }
 
-// sessionNamesFromPublishedCache returns the default socket's session-name
-// set from the fresh published session cache, or ok=false when the cache is
-// cold, stale, from another server, predates a local state change, or is
-// older than maxAge.
+// sessionNamesFromPublishedCache returns the default socket's own session-
+// name set from the fresh published snapshot, or ok=false when the cache is
+// cold, stale, from another server, predates a local state change, is older
+// than maxAge, or the default socket has no published per-socket listing. It
+// reads the default socket's per-socket entry (not the merged sessionCacheData)
+// so a session on another socket cannot count as alive on the default socket.
 func sessionNamesFromPublishedCache(maxAge time.Duration) (map[string]struct{}, bool) {
+	socketPaneCacheMu.Lock()
+	entry, ok := socketPaneCacheData[DefaultSocketName()]
+	socketPaneCacheMu.Unlock()
+	if !ok || entry.sessions == nil {
+		return nil, false
+	}
 	sessionCacheMu.RLock()
 	defer sessionCacheMu.RUnlock()
 	if sessionCacheStale() || !sessionCacheListsDefault || sessionCacheEpoch != pollStateEpoch.Load() {
@@ -353,8 +361,8 @@ func sessionNamesFromPublishedCache(maxAge time.Duration) (map[string]struct{}, 
 	if maxAge > 0 && time.Since(sessionCacheTime) > maxAge {
 		return nil, false
 	}
-	names := make(map[string]struct{}, len(sessionCacheData))
-	for name := range sessionCacheData {
+	names := make(map[string]struct{}, len(entry.sessions))
+	for name := range entry.sessions {
 		names[name] = struct{}{}
 	}
 	return names, true
@@ -518,6 +526,10 @@ func defaultSocketListingFromCache(name string) (exists, fresh bool) {
 // This prevents the race condition where a new session isn't found
 // because the cache was refreshed before the session was created
 func registerSessionInCache(name string) {
+	// Capture the generation at the start of the local mutation so a
+	// concurrent state change cannot make this stamp newer than the
+	// operation it describes.
+	ep := pollStateEpoch.Load()
 	sessionCacheMu.Lock()
 	defer sessionCacheMu.Unlock()
 
@@ -528,7 +540,7 @@ func registerSessionInCache(name string) {
 
 	// Add session with current time as activity
 	sessionCacheData[name] = time.Now().Unix()
-	sessionCacheEpoch = pollStateEpoch.Load()
+	sessionCacheEpoch = ep
 }
 
 // sessionActivityFromCache gets session activity timestamp from cache

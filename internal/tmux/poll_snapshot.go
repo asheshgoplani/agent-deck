@@ -98,6 +98,12 @@ var (
 // sections; the caller falls back to the separate listings.
 var errPollSnapshotShape = fmt.Errorf("batched tmux listing returned an unexpected shape")
 
+// errPollSnapshotRejected reports that a batched listing answered but its
+// publication was dropped because the poll generation changed while it was
+// being acquired. The snapshot is not marked fresh, so the next poller lists
+// tmux again instead of reusing stale data.
+var errPollSnapshotRejected = fmt.Errorf("batched tmux listing was rejected as obsolete")
+
 // forgetPollSnapshot drops the reuse record so the next poller lists tmux
 // again. Called when the caches the snapshot filled are invalidated.
 func forgetPollSnapshot() {
@@ -196,9 +202,15 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 	sessions, panes, tools := parseListPanesWithActivityOutput(panesOut)
 	attached, clientNames, namesKnown := parseAttachedClientEntries(clientsOut)
 
-	mergeAndPublishSocketPaneCaches(map[string]SocketPaneRefreshResult{
+	if !mergeAndPublishSocketPaneCaches(map[string]SocketPaneRefreshResult{
 		socket: {Sessions: sessions, Panes: panes, WindowTools: tools, AcquiredEpoch: acquiredEpoch},
-	}, keepOtherSockets, false)
+	}, keepOtherSockets, false) {
+		// The publication was rejected (the generation changed while the
+		// listing was acquired). Do not mark this snapshot fresh: the data is
+		// stale and a later poller must take a new listing.
+		forgetPollSnapshotLocked()
+		return errPollSnapshotRejected
+	}
 
 	now := time.Now()
 	windowCacheMu.Lock()

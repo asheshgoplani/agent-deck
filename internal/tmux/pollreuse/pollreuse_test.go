@@ -78,6 +78,37 @@ func TestListSessionNamesOnSocketReused_ReusesWithinMaxAge(t *testing.T) {
 	}
 }
 
+// TestListSessionNamesOnSocketReused_ShorterMaxAgeBypasses pins that a caller's
+// maxAge caps the reuse window: a shorter maxAge than the cache TTL forces a
+// fresh probe instead of reusing the entry.
+func TestListSessionNamesOnSocketReused_ShorterMaxAgeBypasses(t *testing.T) {
+	_, probes := setupFakeTmux(t)
+	prior := tmux.DefaultSocketName()
+	tmux.SetDefaultSocketName("default-sock")
+	t.Cleanup(func() { tmux.SetDefaultSocketName(prior) })
+	tmux.InvalidatePollCaches()
+	t.Cleanup(tmux.InvalidatePollCaches)
+
+	socket := "cap-sock"
+	// Prime the cache with a long maxAge so the entry is stored.
+	if _, err := tmux.ListSessionNamesOnSocketReused(socket, time.Second); err != nil {
+		t.Fatalf("prime: %v", err)
+	}
+	if got := probes(); got != 1 {
+		t.Fatalf("prime started %d probes, want 1", got)
+	}
+
+	// Age the entry past a much shorter maxAge, then ask with that maxAge:
+	// the lookup must bypass the entry and probe again.
+	time.Sleep(5 * time.Millisecond)
+	if _, err := tmux.ListSessionNamesOnSocketReused(socket, time.Millisecond); err != nil {
+		t.Fatalf("short maxAge: %v", err)
+	}
+	if got := probes(); got != 2 {
+		t.Fatalf("short maxAge started %d probes, want 2 (bypass)", got)
+	}
+}
+
 // TestListSessionNamesOnSocketReused_BypassesWhenMaxAgeZero pins the explicit
 // bypass: maxAge <= 0 always takes a fresh listing.
 func TestListSessionNamesOnSocketReused_BypassesWhenMaxAgeZero(t *testing.T) {

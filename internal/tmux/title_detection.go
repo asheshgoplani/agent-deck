@@ -294,7 +294,7 @@ func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult,
 		return false
 	}
 	_, listsDefault := updated[DefaultSocketName()]
-	publishSessionAndPaneCaches(sessions, panes, tools, listsDefault)
+	publishSessionAndPaneCaches(sessions, panes, tools, listsDefault, acquiredEpoch)
 	return true
 }
 
@@ -343,13 +343,17 @@ func mergeSocketPaneCachesLocked(updated map[string]SocketPaneRefreshResult, kee
 	return mergedSessions, mergedPanes, mergedTools
 }
 
-func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]PaneInfo, windowTools map[string]map[int]string, listsDefault bool) {
+func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]PaneInfo, windowTools map[string]map[int]string, listsDefault bool, acquiredEpoch uint64) {
 	now := time.Now()
 	sessionCacheMu.Lock()
 	sessionCacheData = sessions
 	sessionCacheTime = now
 	sessionCacheListsDefault = listsDefault
-	sessionCacheEpoch = pollStateEpoch.Load()
+	// Stamp the generation the data was acquired under, not the current one:
+	// the epoch can change between the acquisition-epoch check and this
+	// publication, and stamping the current epoch would let stale data look
+	// fresh under a new generation.
+	sessionCacheEpoch = acquiredEpoch
 	sessionCacheMu.Unlock()
 
 	paneCacheMu.Lock()
