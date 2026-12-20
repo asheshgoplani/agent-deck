@@ -45,6 +45,7 @@ func init() {
 }
 
 func runVoiceRelay(profile string, args []string, stdout, stderr io.Writer) int {
+	stderr = voicestream.SafeLogWriter(stderr)
 	fs := flag.NewFlagSet("voice relay", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	to := fs.String("to", "", "comma-separated remote names to forward to (required: session titles and ids go there)")
@@ -242,9 +243,12 @@ func (l *relayLink) session(ctx context.Context) error {
 		// The remote's stderr is its text: escape sequences go whole
 		// before it reaches ours, whatever ours is (termtext.Writer).
 		remoteErr := termtext.NewWriter(l.stderr)
-		done <- l.runner.RunStdinStreamIO(sctx, pr, io.Discard, remoteErr, "voice", "mirror-in")
+		err := l.runner.RunStdinStreamIO(sctx, pr, io.Discard, remoteErr, "voice", "mirror-in")
+		// Close can flush a partial character to stderr. Finish that write
+		// before the link reports completion and releases the caller's log.
 		_ = remoteErr.Close()
 		_ = pr.Close()
+		done <- err
 	}()
 	// write sends one mirror and records it as written; the offer number is
 	// read with the mirror, so a newer offer is never counted as sent.
