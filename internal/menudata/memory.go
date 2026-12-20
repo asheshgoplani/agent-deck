@@ -131,11 +131,25 @@ func (m *MemoryMenuData) LoadMenuSnapshot() (snapshot *MenuSnapshot, err error) 
 	}
 
 	revisionLoader, ok := m.fallback.(MenuDataRevisionLoader)
-	if !ok || time.Since(m.lastRevisionCheck) < memoryMenuRevisionCheckInterval {
+	if !ok {
 		return cloneMenuSnapshot(m.snapshot), nil
 	}
-	if liveState, ok := m.fallback.(LiveStateMenuDataLoader); ok && liveState.RefreshesLiveState() {
-		if fpLoader, ok := m.fallback.(LiveStateFingerprintLoader); ok {
+	liveState, refreshesLive := m.fallback.(LiveStateMenuDataLoader)
+	liveStateEnabled := refreshesLive && liveState.RefreshesLiveState()
+	fpLoader, hasFingerprint := m.fallback.(LiveStateFingerprintLoader)
+	if time.Since(m.lastRevisionCheck) < memoryMenuRevisionCheckInterval {
+		// The revision throttle must not outlive the live-state deadline: a
+		// fingerprint hit just before the deadline advances lastRevisionCheck,
+		// and a request after the deadline still has to reach the refresh
+		// decision instead of stopping at this fast path.
+		liveFresh := liveStateEnabled && hasFingerprint && !m.lastLiveRefresh.IsZero() &&
+			time.Since(m.lastLiveRefresh) < memoryMenuLiveRefreshInterval
+		if !liveStateEnabled || !hasFingerprint || liveFresh {
+			return cloneMenuSnapshot(m.snapshot), nil
+		}
+	}
+	if liveStateEnabled {
+		if hasFingerprint {
 			fp, err := fpLoader.LiveStateFingerprint()
 			if err != nil {
 				return nil, fmt.Errorf("load live state fingerprint: %w", err)

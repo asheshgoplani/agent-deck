@@ -163,6 +163,40 @@ func TestMemoryMenuData_LiveFingerprintCacheHitAndInvalidation(t *testing.T) {
 	}
 }
 
+func TestMemoryMenuData_RevisionThrottleDoesNotExtendLiveDeadline(t *testing.T) {
+	loader := &fingerprintMenuLoader{
+		revision:    1,
+		fingerprint: "hooks:waiting",
+		snapshot:    menuStatusSnapshot("sess-1", session.StatusWaiting),
+	}
+	store := NewMemoryMenuData(loader)
+	if _, err := store.LoadMenuSnapshot(); err != nil {
+		t.Fatalf("initial LoadMenuSnapshot: %v", err)
+	}
+
+	// A pane-only change has no fingerprint edge. Simulate a fingerprint hit
+	// 100ms before the live deadline: it advances lastRevisionCheck, so a
+	// request after the 2s live deadline would hit the old outer fast path.
+	loader.mu.Lock()
+	loader.snapshot = menuStatusSnapshot("sess-1", session.StatusIdle)
+	loader.mu.Unlock()
+	store.mu.Lock()
+	store.lastRevisionCheck = time.Now()
+	store.lastLiveRefresh = time.Now().Add(-memoryMenuLiveRefreshInterval - 100*time.Millisecond)
+	store.mu.Unlock()
+
+	snapshot, err := store.LoadMenuSnapshot()
+	if err != nil {
+		t.Fatalf("LoadMenuSnapshot after live deadline: %v", err)
+	}
+	if got := snapshot.Items[0].Session.Status; got != session.StatusIdle {
+		t.Fatalf("status after live deadline = %q, want idle (snapshot reload)", got)
+	}
+	if _, loads, _ := loader.calls(); loads != 2 {
+		t.Fatalf("loads after live deadline = %d, want 2", loads)
+	}
+}
+
 func TestMemoryMenuData_LiveFingerprintErrorIsCoalesced(t *testing.T) {
 	loader := &fingerprintMenuLoader{
 		revision:    1,
