@@ -159,7 +159,9 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 	marker := pollSnapshotMarker()
 	windowsFmt := tmuxFmt("#{session_name}", "#{window_activity}", "#{window_index}", "#{window_id}", "#{window_name}")
 	panesFmt := tmuxFmt("#{session_name}", "#{window_activity}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}")
-	clientsFmt := tmuxFmt("#{session_name}", "#{client_control_mode}", "#{client_name}")
+	// The session name goes last: it is the field that can contain a
+	// tmuxFieldSep on a shared server; client_name is a tty path.
+	clientsFmt := tmuxFmt("#{client_control_mode}", "#{client_name}", "#{session_name}")
 	args := []string{
 		"list-windows", "-a", "-F", windowsFmt, ";",
 		"display-message", "-p", marker + "0", ";",
@@ -260,8 +262,10 @@ func parseAttachedClients(output string) []string {
 }
 
 // parseAttachedClientEntries parses list-clients output carrying
-// tmuxFmt("#{session_name}", "#{client_control_mode}", "#{client_name}") (or
-// the older two-field form). It reports whether every non-empty line carried
+// tmuxFmt("#{client_control_mode}", "#{client_name}", "#{session_name}") (or
+// the older two-field session|control form). The session name goes last
+// because it is the field that may contain tmuxFieldSep; client_name is a tty
+// path and sits in the middle. It reports whether every non-empty line carried
 // the client-name field; an empty listing counts as known (nobody attached).
 func parseAttachedClientEntries(output string) (sessions, clientNames []string, namesKnown bool) {
 	namesKnown = true
@@ -271,19 +275,39 @@ func parseAttachedClientEntries(output string) (sessions, clientNames []string, 
 	}
 	for _, line := range strings.Split(trimmed, "\n") {
 		parts := strings.SplitN(line, tmuxFieldSep, 3)
-		if len(parts) < 2 || parts[0] == "" {
+		if len(parts) == 2 {
+			// Older two-field listing: session|control_mode. It carries no
+			// client name, so the status-bar refresh must list clients itself.
+			namesKnown = false
+			if parts[0] == "" {
+				continue
+			}
+			if parts[1] == "1" {
+				continue
+			}
+			sessions = append(sessions, parts[0])
 			continue
 		}
-		if len(parts) < 3 {
+		if len(parts) < 3 || parts[2] == "" {
+			namesKnown = false
+			continue
+		}
+		// Reject entries that do not start with the control-mode field rather
+		// than guessing where a separator inside an old-order session name is.
+		if parts[0] != "0" && parts[0] != "1" {
+			namesKnown = false
+			continue
+		}
+		if parts[1] == "" {
 			namesKnown = false
 		}
-		// Skip control mode clients
-		if parts[1] == "1" {
+		// Skip control mode clients.
+		if parts[0] == "1" {
 			continue
 		}
-		sessions = append(sessions, parts[0])
-		if len(parts) >= 3 && parts[2] != "" {
-			clientNames = append(clientNames, parts[2])
+		sessions = append(sessions, parts[2])
+		if parts[1] != "" {
+			clientNames = append(clientNames, parts[1])
 		}
 	}
 	return sessions, clientNames, namesKnown
@@ -332,6 +356,12 @@ func pollSnapshotClientNamesWithin(notBefore time.Time) ([]string, bool) {
 	pollSnapshotMu.Lock()
 	defer pollSnapshotMu.Unlock()
 	if !pollSnapshotFreshLocked(socket, notBefore) || !pollSnapshotClientNamesKnown {
+		return nil, false
+	}
+	// An empty list may predate a client that attached after the snapshot;
+	// the immediate refresh must list clients itself rather than return
+	// without sending the new client its refresh command.
+	if len(pollSnapshotClientNames) == 0 {
 		return nil, false
 	}
 	return append([]string(nil), pollSnapshotClientNames...), true

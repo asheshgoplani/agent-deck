@@ -649,6 +649,10 @@ func (pm *PipeManager) watchClientEvents(sessionName string, pipe *ControlPipe) 
 		default:
 		}
 		HandLatestToViewer(pipe.socketName, sessionName)
+		// The batched poll snapshot's client list predates this attach,
+		// detach, or session switch. Drop it so the status-bar refresh lists
+		// clients instead of reusing a membership that has already changed.
+		forgetPollSnapshot()
 	}
 }
 

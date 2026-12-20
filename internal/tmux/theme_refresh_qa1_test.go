@@ -176,7 +176,7 @@ exit 0
 				case 1:
 					b.WriteString("agentdeck_a|1700000100|claude|0|0|0|Claude\n")
 				case 2:
-					b.WriteString("agentdeck_a|0|/dev/pts/7\n")
+					b.WriteString("0|/dev/pts/7|agentdeck_a\n")
 				}
 				b.WriteString(args[i+2] + "\n")
 				section++
@@ -197,6 +197,11 @@ exit 0
 	if err := takePollSnapshot(time.Now(), false); err != nil {
 		t.Fatalf("takePollSnapshot: %v", err)
 	}
+	// Pin the snapshot at the test's clock so a slow CI runner cannot age it
+	// past PollCacheReuseAge between here and RefreshStatusBarImmediate.
+	pollSnapshotMu.Lock()
+	pollSnapshotStart = time.Now().Add(time.Minute)
+	pollSnapshotMu.Unlock()
 	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}

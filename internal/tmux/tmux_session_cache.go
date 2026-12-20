@@ -129,6 +129,13 @@ func RefreshSessionCache() {
 	// Subprocess fallback: list-windows -a (3s timeout to prevent freeze when
 	// server is dead), unless PrefetchInventory already listed it.
 	listing, prefetched := takeInventory(DefaultSocketName(), inventoryWindows)
+	if prefetched && listing.epochSet {
+		// The prefetched listing was acquired before this call. Validate its
+		// publication against that acquisition generation, not a later one: a
+		// local start/kill between the prefetch and this read must make it
+		// obsolete.
+		acquiredEpoch = listing.epoch
+	}
 	if !prefetched {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
