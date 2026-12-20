@@ -97,7 +97,40 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 		mode = modeLastRows
 	}
 	ours := ownMarks(lines, reg, own)
-	return panelInRows(lines[reg.start:], ours[reg.start:], mode, tool == GateAntigravity)
+	if tool == GateAntigravity && reg.framed && menuFromComposer(lines[reg.input:], ours[reg.input:]) {
+		return "a highlighted row among other rows", true
+	}
+	return panelInRows(lines[reg.start:], ours[reg.start:], mode, false)
+}
+
+// menuFromComposer reports a highlighted row with another row above or below
+// it, indented past the cursor glyph, unless both hold our text. The rows run
+// from inside a composer frame to the bottom of the pane, so what an option
+// says (a long path, columns) does not matter: an idle composer and its footer
+// have no such rows. A draft of several rows that we did not type has them
+// too, and is refused.
+func menuFromComposer(rows []string, ours []bool) bool {
+	for i := range rows {
+		m := highlightedRow.FindStringSubmatch(stripBox(rows[i]))
+		if m == nil {
+			continue
+		}
+		for _, step := range []int{-1, 1} {
+			for j := i + step; j >= 0 && j < len(rows); j += step {
+				r := stripBox(rows[j])
+				if strings.TrimSpace(r) == "" {
+					continue
+				}
+				if leadingWidth(r) <= utf8.RuneCountInString(m[1]) || composerFrameLine(r) {
+					break
+				}
+				if !ours[i] || !ours[j] {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // region is a tool's live input surface in a pane's rows.
