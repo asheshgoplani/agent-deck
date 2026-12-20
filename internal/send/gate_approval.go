@@ -418,6 +418,9 @@ const ownAbove = 2
 func newOwnText(tool string, lines []string, patterns *tmux.ResolvedPatterns, message string) *ownText {
 	reg := inputRegion(tool, lines, patterns, nil)
 	row := reg.input
+	if tool == GateAntigravity {
+		row, _, _, _ = antigravityComposer(lines)
+	}
 	if row < 0 {
 		// No delimiter: the row the cursor is on, the bottom row.
 		row = len(lines) - 1

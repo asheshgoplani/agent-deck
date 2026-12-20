@@ -196,7 +196,8 @@ func antigravityComposerOurs(lines []string, own *ownText) bool {
 		// The end of a text too tall for the composer. A menu our message
 		// quotes reads the same, so the rows above must not have changed, and
 		// two or three rows or a cursor row are not taken for a scrolled text.
-		if head, ok := strings.CutSuffix(want, shown); ok && len(rest) >= 3 && !cursor && !strings.HasSuffix(head, ">") && sameAbove(lines, input, own.above) {
+		if head, ok := strings.CutSuffix(want, shown); ok && len(rest) >= 3 && !cursor && !strings.HasSuffix(head, ">") &&
+			(len(own.above) >= ownAbove || input == own.row) && sameAbove(lines, input, own.above) {
 			return true
 		}
 	}
@@ -204,8 +205,8 @@ func antigravityComposerOurs(lines []string, own *ownText) bool {
 }
 
 var (
-	// antigravityCursorRow is a row with a cursor glyph and text.
-	antigravityCursorRow = regexp.MustCompile(`(?m)^[ \t]*[>❯›][ \t]*[^ \t\n]`)
+	// antigravityCursorRow is a row, boxed or not, with a cursor glyph and text.
+	antigravityCursorRow = regexp.MustCompile(`(?m)^[ \t]*[│┃]?[ \t]*[>❯›][ \t]*[^ \t\n]`)
 	// antigravityRule is the composer's border. Box corners are message text.
 	antigravityRule = regexp.MustCompile(`^[ \t]*─{5,}[ \t]*$`)
 )

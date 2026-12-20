@@ -193,3 +193,39 @@ func TestAntigravityTallMenuAfterPaste(t *testing.T) {
 		}
 	}
 }
+
+// Final check of round 3 (CODE-15 rest, CODE-18, CODE-19 / NEON-R4-1).
+func TestAntigravityScrolledTextAnchor(t *testing.T) {
+	message := "Review these worktrees:"
+	for i := 0; i < 4; i++ {
+		message += "\n" + fmt.Sprintf(strings.TrimSpace(tallLabels[1]), i)
+	}
+	var tall []string
+	for i := 0; i < 25; i++ {
+		tall = append(tall, fmt.Sprintf("line %d of an ordinary report that is longer than a menu option", i))
+	}
+	toast := "╭── Update ──╮\n│ restart me │\n╰────────────╯\n"
+	picker := "╭── Choose model ──╮\n│ > Auto    Manual │\n╰──────────────────╯\n"
+	own := func(before, message string) *ownText {
+		return newOwnText(GateAntigravity, trimmedLines(before), nil, message)
+	}
+	idle := tallRule + ">\n" + tallRule
+	for _, tasks := range []string{"", tallTasks} {
+		pane := "Choose a workspace:\n" + tallMenu(tallLabels[1], 4, 0, "", tasks, tallPlain)
+		if composerAtInput(GateAntigravity, pane, nil, own(idle+tallPlain, message)) {
+			t.Errorf("CODE-15, composer at the top of the pane, tasks %q: gets the Enter", tasks)
+		}
+	}
+	if ComposerAtInput(GateAntigravity, "Working 1\n"+idle+tallPlain+picker) {
+		t.Error("CODE-18: a boxed picker under the footer reads as an input prompt")
+	}
+	if !ComposerAtInput(GateAntigravity, "Working 1\n"+idle+tallPlain+toast) {
+		t.Error("control: a boxed toast under the footer is refused")
+	}
+	for name, footer := range map[string]string{"plain": tallPlain, "queued": tallQueued, "toast": tallPlain + toast} {
+		pane := "Working 1\n" + tallRule + "> " + strings.Join(tall[15:], "\n  ") + "\n" + tallRule + footer
+		if !composerAtInput(GateAntigravity, pane, nil, own("Working 1\n"+idle+footer, strings.Join(tall, "\n"))) {
+			t.Errorf("CODE-19, %s footer: the Enter of a scrolled text is withheld", name)
+		}
+	}
+}
