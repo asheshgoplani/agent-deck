@@ -140,7 +140,7 @@ func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own 
 	case GateGemini:
 		return geminiInputBoxAtBottom(content)
 	case GateAntigravity:
-		return tmux.AntigravityComposerAtBottom(content)
+		return tmux.AntigravityComposerAtBottom(content) && antigravityComposerOurs(lines, own)
 	case GateOpenCode, "opencode2":
 		return tmux.AgentComposerVisible("opencode", content)
 	case "devin":
@@ -170,6 +170,80 @@ func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own 
 	}
 	_, ok := shellPromptRow(content)
 	return ok
+}
+
+// antigravityComposerOurs reports that Antigravity's composer, the rows between
+// the bottom two rules, holds one row at most (empty, a hint or a short
+// draft) or only the text this operation typed. Antigravity draws its menus in
+// the same frame, and no list of what a menu looks like is complete, so any
+// other rows refuse. So does a cursor row under the footer.
+func antigravityComposerOurs(lines []string, own *ownText) bool {
+	first, rest, below, ok := antigravityComposer(lines)
+	if !ok {
+		return false
+	}
+	for _, l := range below {
+		if antigravityCursorRow.MatchString(l) {
+			return false
+		}
+	}
+	if len(rest) == 0 {
+		return true
+	}
+	if own == nil {
+		return false
+	}
+	cursor := false
+	for _, l := range rest {
+		cursor = cursor || antigravityCursorRow.MatchString(l)
+	}
+	shown := squash(first + strings.Join(rest, ""))
+	for _, want := range []string{own.want, own.draft + own.want} {
+		// The start of the text: all of it, or a paste still being drawn. A
+		// menu our message quotes sits under an empty first row.
+		if strings.HasPrefix(want, shown) && !(cursor && first == "") {
+			return true
+		}
+		// The end of a text too tall for the composer. A menu quoted at the
+		// end of our message reads the same, except for its cursor; a frame
+		// of two or three rows is not taken for a scrolled text.
+		if head, ok := strings.CutSuffix(want, shown); ok && len(rest) >= 3 && !cursor && !strings.HasSuffix(head, ">") {
+			return true
+		}
+	}
+	return false
+}
+
+// antigravityCursorRow is a row with a cursor glyph and text.
+var antigravityCursorRow = regexp.MustCompile(`^\s*[>❯›]\s*\S`)
+
+// antigravityComposer splits a pane at its bottom two rules: the composer's
+// first row without its ">", the non-blank rows under it and those under the
+// frame. ok is false when the first row has no ">": the rules are not the
+// composer's.
+func antigravityComposer(lines []string) (first string, rest, below []string, ok bool) {
+	bottom := len(lines) - 1
+	for bottom >= 0 && !composerFrameLine(lines[bottom]) {
+		bottom--
+	}
+	top := bottom - 1
+	for top >= 0 && !composerFrameLine(lines[top]) {
+		top--
+	}
+	if top < 0 || top+1 >= bottom {
+		return "", nil, nil, false
+	}
+	first, ok = strings.CutPrefix(strings.TrimSpace(lines[top+1]), ">")
+	return strings.TrimSpace(first), nonBlank(lines[top+2 : bottom]), nonBlank(lines[bottom+1:]), ok
+}
+
+// antigravityDraft is the one row tool's composer holds before typing.
+func antigravityDraft(tool string, lines []string) string {
+	if tool != GateAntigravity {
+		return ""
+	}
+	first, _, _, _ := antigravityComposer(lines)
+	return squash(first)
 }
 
 // devinComposerAtBottom: Devin's ruled composer, a "❭" row with a border

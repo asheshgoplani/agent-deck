@@ -16,7 +16,8 @@ const (
 )
 
 // tallLabels are the ways an option may read: short, longer than optionLabel
-// takes, with separators or columns, and with a blank row between options.
+// takes, with separators or columns, with a blank row between options, wrapped
+// to column 0 at the pane edge, and as a radio list.
 var tallLabels = []string{
 	"Project %d",
 	"/home/trader/worktrees/fix-agent-deck-antigravity-readiness-%d",
@@ -24,6 +25,8 @@ var tallLabels = []string{
 	"Model %d · fast",
 	"project-%d      main      2 days ago",
 	"Project %d\n",
+	"/home/trader/long-directory-name/long-directory-name/\nwrapped-at-the-pane-edge-%d",
+	"( ) Project %d",
 }
 
 // tallMenu is an Antigravity pane with a menu of n options in the composer
@@ -70,6 +73,66 @@ func TestAntigravityTallMenuRefused(t *testing.T) {
 						}
 					}
 				}
+			}
+		}
+	}
+}
+
+// tallOwn is the own text after message was typed into an empty composer.
+func tallOwn(draft, message string) *ownText {
+	return newOwnText(GateAntigravity, trimmedLines("Working 1\n"+tallRule+"> "+draft+"\n"+tallRule+tallPlain), nil, message)
+}
+
+// Panes no menu shape covers: every one must refuse before and after typing.
+func TestAntigravityFrameNotOurs(t *testing.T) {
+	const long = "/home/trader/worktrees/fix-agent-deck-antigravity-readiness-"
+	trust := "Trust this folder?\n> Yes, trust this folder\n  No, exit\n"
+	for name, c := range map[string]struct{ message, pane string }{
+		"trailing rule under the footer": {"run the tests", tallRule + ">\n" + trust + tallRule + tallTasks + tallPlain + tallRule},
+		"quoted, blank row between":      {"Can you explain this prompt?\nYes, trust this folder\n> No, exit", tallRule + ">\n  Yes, trust this folder\n\n> No, exit\n" + tallRule + tallPlain},
+		"quoted, long, cursor last":      {"pick one:\n" + long + "1\n> " + long + "2", tallRule + ">\n  " + long + "1\n> " + long + "2\n" + tallRule + tallPlain},
+		"quoted, long, cursor first":     {"pick one:\n> " + long + "1\n" + long + "2", tallRule + "> " + long + "1\n  " + long + "2\n" + tallRule + tallPlain},
+		"the whole message is the menu":  {"pick:\n  " + long + "1\n> " + long + "2", tallRule + ">\npick:\n  " + long + "1\n> " + long + "2\n" + tallRule + tallPlain},
+		"a draft of two rows":            {"run the tests", tallRule + "> fix this first please\n  and then that\n" + tallRule + tallPlain},
+		"wrapped option under footer":    {"run the tests", tallRule + ">\n" + tallRule + tallPlain + "> " + long + "\nwrapped\n  No\n"},
+	} {
+		if ComposerAtInput(GateAntigravity, c.pane) {
+			t.Errorf("%s: reads as an input prompt", name)
+		}
+		if composerAtInput(GateAntigravity, "Working 1\n"+c.pane, nil, tallOwn("", c.message)) {
+			t.Errorf("%s: gets the Enter", name)
+		}
+	}
+}
+
+// Our own text still gets its Enter, whatever it says and however it wraps,
+// also when the row above the composer changes (a spinner).
+func TestAntigravityOwnTextSubmitted(t *testing.T) {
+	path := "/home/trader/tandr-worktrees/fix-agent-deck-ag-readiness"
+	var tall []string
+	for i := 0; i < 25; i++ {
+		tall = append(tall, fmt.Sprintf("line %d of an ordinary report that is longer than a menu option", i))
+	}
+	for name, c := range map[string]struct{ draft, message, shown string }{
+		"two rows":          {"", "Review this\n" + path, "Review this\n  " + path},
+		"wrapped":           {"", "Review " + path + " and report", "Review /home/trader/tandr-work\n  trees/fix-agent-deck-ag-readiness and\n  report"},
+		"a box table":       {"", "Please check this table:\n│ col1 │ col2 │", "Please check this table:\n  │ col1 │ col2 │"},
+		"a quote":           {"", "> what I said\nand my answer to it", "> what I said\n  and my answer to it"},
+		"still drawing":     {"", strings.Join(tall, "\n"), strings.Join(tall[:3], "\n  ")},
+		"25 rows":           {"", strings.Join(tall, "\n"), strings.Join(tall, "\n  ")},
+		"scrolled":          {"", strings.Join(tall, "\n"), strings.Join(tall[15:], "\n  ")},
+		"after a draft":     {"one moment", "Review this\n" + path, "one momentReview this\n  " + path},
+		"paste placeholder": {"", strings.Join(tall, "\n"), "[Pasted text #1 +25 lines]"},
+	} {
+		for _, above := range []string{"Working 1\n", "Working 2\n"} {
+			if above == "Working 2\n" && (name == "wrapped" || name == "a quote") {
+				// Not new: a short second row reads as an option
+				// (approvalPanel) once the row above has changed.
+				continue
+			}
+			pane := above + tallRule + "> " + c.shown + "\n" + tallRule + tallPlain
+			if !composerAtInput(GateAntigravity, pane, nil, tallOwn(c.draft, c.message)) {
+				t.Errorf("%s, %q above: the Enter is withheld", name, above)
 			}
 		}
 	}
