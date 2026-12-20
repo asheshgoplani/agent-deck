@@ -56,12 +56,13 @@ describe('installTerminalTouch', () => {
   it('scrolls and does not focus on a drag past the slop', async () => {
     const { xtermEl, focus, wheel } = await setup()
     touch('touchstart', xtermEl, [[100, 200]])
-    touch('touchmove', xtermEl, [[100, 170]])
-    touch('touchmove', xtermEl, [[100, 120]])
+    touch('touchmove', xtermEl, [[102, 170]])
+    touch('touchmove', xtermEl, [[101, 190]])
     touch('touchend', xtermEl, [])
     expect(focus).not.toHaveBeenCalled()
     expect(wheel).toHaveBeenCalledTimes(2)
-    expect(wheel.mock.calls[0][0].deltaY).toBe(30)
+    expect(wheel.mock.calls[0][0]).toMatchObject({ clientX: 102, clientY: 170, deltaY: 30 })
+    expect(wheel.mock.calls[1][0]).toMatchObject({ clientX: 101, clientY: 190, deltaY: -20 })
   })
 
   it('a drag that returns to its start is still a drag', async () => {
