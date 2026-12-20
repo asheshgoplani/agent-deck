@@ -88,15 +88,9 @@ func (c *pollCache) get(key, fingerprint string, maxAge time.Duration) ([]byte, 
 	return out, true
 }
 
-// put stores a copy of payload under key and fingerprint, evicting the oldest
-// entry when the cache is full. The entry is timestamped now; listings that
-// take time to acquire should use putAt with their acquisition start time so
-// a slow call cannot renew its own freshness.
-func (c *pollCache) put(key, fingerprint string, payload []byte) {
-	c.putAt(key, fingerprint, payload, pollCacheNow())
-}
-
-// putAt stores payload recorded at the given acquisition time.
+// putAt stores payload recorded at the given acquisition time. Listings that
+// take time to acquire pass their acquisition start so a slow call cannot
+// renew its own freshness.
 func (c *pollCache) putAt(key, fingerprint string, payload []byte, at time.Time) {
 	if c == nil {
 		return
