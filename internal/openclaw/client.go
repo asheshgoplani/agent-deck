@@ -3,6 +3,7 @@ package openclaw
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -167,13 +168,40 @@ func (c *Client) Connect(ctx context.Context) error {
 	return c.connect(ctx, false)
 }
 
+// afterFuncJoined returns a repeatable stop function that waits for a started callback.
+func afterFuncJoined(ctx context.Context, f func()) func() bool {
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(done)
+		f()
+	})
+	var once sync.Once
+	var stopped bool
+	return func() bool {
+		once.Do(func() {
+			stopped = stop()
+			if !stopped {
+				<-done
+			}
+		})
+		return stopped
+	}
+}
+
 func (c *Client) connect(ctx context.Context, fromReconnect bool) error {
 	c.connMu.Lock()
 	if c.isClosed {
 		c.connMu.Unlock()
 		return fmt.Errorf("client closed")
 	}
+	if fromReconnect && c.active != nil {
+		c.reconnecting = false
+		c.connMu.Unlock()
+		return nil
+	}
+	c.wg.Add(1)
 	c.connMu.Unlock()
+	defer c.wg.Done()
 
 	if err := CheckGatewayURL(c.url, c.allowInsecure); err != nil {
 		return err
@@ -181,7 +209,7 @@ func (c *Client) connect(ctx context.Context, fromReconnect bool) error {
 
 	dialCtx, cancelDial := context.WithCancel(ctx)
 	defer cancelDial()
-	stopLifeCancel := context.AfterFunc(c.lifeCtx, cancelDial)
+	stopLifeCancel := afterFuncJoined(c.lifeCtx, cancelDial)
 	defer stopLifeCancel()
 
 	// gorilla/websocket's DialContext only honors ctx cancellation during TCP
@@ -190,7 +218,7 @@ func (c *Client) connect(ctx context.Context, fromReconnect bool) error {
 	// unblocks the HTTP/TLS handshake immediately.
 	var dialConnsMu sync.Mutex
 	var rawConns []net.Conn
-	stopRawDialCancel := context.AfterFunc(dialCtx, func() {
+	stopRawDialCancel := afterFuncJoined(dialCtx, func() {
 		dialConnsMu.Lock()
 		conns := append([]net.Conn(nil), rawConns...)
 		dialConnsMu.Unlock()
@@ -255,7 +283,7 @@ func (c *Client) connect(ctx context.Context, fromReconnect bool) error {
 		}
 	}()
 
-	stopHandshakeCancel := context.AfterFunc(dialCtx, func() {
+	stopHandshakeCancel := afterFuncJoined(dialCtx, func() {
 		_ = conn.Close()
 	})
 	defer stopHandshakeCancel()
@@ -294,6 +322,11 @@ func (c *Client) connect(ctx context.Context, fromReconnect bool) error {
 	if c.isClosed {
 		c.connMu.Unlock()
 		return fmt.Errorf("client closed")
+	}
+	if fromReconnect && c.active != nil {
+		c.reconnecting = false
+		c.connMu.Unlock()
+		return nil
 	}
 	prev := c.active
 	c.active = cc
@@ -416,7 +449,7 @@ func (c *Client) Close() error {
 
 	var closeErr error
 	for _, ws := range toClose {
-		if err := ws.Close(); err != nil && closeErr == nil {
+		if err := ws.Close(); err != nil && !errors.Is(err, net.ErrClosed) && closeErr == nil {
 			closeErr = err
 		}
 	}
@@ -664,7 +697,7 @@ func (c *Client) readLoop(cc *clientConn) {
 
 func (c *Client) startReconnect() {
 	c.connMu.Lock()
-	if c.isClosed || c.reconnecting || !c.autoReconnect.Load() {
+	if c.isClosed || c.reconnecting || c.active != nil || !c.autoReconnect.Load() {
 		c.connMu.Unlock()
 		return
 	}
@@ -728,6 +761,12 @@ func (c *Client) reconnect() {
 		}
 
 		c.connMu.Lock()
+		if c.active != nil {
+			c.reconnecting = false
+			connected = true
+			c.connMu.Unlock()
+			return
+		}
 		backoff := c.backoff
 		c.connMu.Unlock()
 

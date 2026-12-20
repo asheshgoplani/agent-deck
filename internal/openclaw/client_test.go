@@ -3,6 +3,7 @@ package openclaw
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -756,4 +757,278 @@ func TestClientConcurrentConnectAndCloseNoRace(t *testing.T) {
 		require.Error(t, err)
 		cancel()
 	}
+}
+
+func TestClientCloseWaitsForInFlightConnect(t *testing.T) {
+	origDial := websocket.DefaultDialer.NetDialContext
+	t.Cleanup(func() {
+		websocket.DefaultDialer.NetDialContext = origDial
+	})
+
+	dialStarted := make(chan struct{})
+	dialCanceled := make(chan struct{})
+	releaseDial := make(chan struct{})
+
+	websocket.DefaultDialer.NetDialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		close(dialStarted)
+		select {
+		case <-ctx.Done():
+			close(dialCanceled)
+		case <-time.After(2 * time.Second):
+		}
+		<-releaseDial
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, context.Canceled
+	}
+
+	client := NewClient("ws://127.0.0.1:1", "test-password")
+	connectErr := make(chan error, 1)
+	go func() {
+		connectErr <- client.Connect(context.Background())
+	}()
+
+	select {
+	case <-dialStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Connect never entered NetDialContext")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- client.Close()
+	}()
+
+	select {
+	case err := <-closeDone:
+		close(releaseDial)
+		<-connectErr
+		t.Fatalf("Close returned (%v) before in-flight Connect finished", err)
+	case <-dialCanceled:
+	case <-time.After(2 * time.Second):
+		close(releaseDial)
+		t.Fatal("Close did not cancel in-flight dial context")
+	}
+
+	// Close must not return while Connect's setup is still running.
+	select {
+	case err := <-closeDone:
+		close(releaseDial)
+		<-connectErr
+		t.Fatalf("Close returned (%v) before in-flight Connect finished", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(releaseDial)
+
+	select {
+	case err := <-closeDone:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return after in-flight Connect finished")
+	}
+
+	select {
+	case err := <-connectErr:
+		require.Error(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Connect did not return after release")
+	}
+}
+
+func TestClientStaleReconnectDoesNotReplaceHealthyExplicitConnect(t *testing.T) {
+	serveConn := func(conn *websocket.Conn, connID string, onConnected func(), holdBeforeChallenge <-chan struct{}) {
+		defer conn.Close()
+		if holdBeforeChallenge != nil {
+			<-holdBeforeChallenge
+		}
+		if err := conn.WriteJSON(EventFrame{
+			Type:    FrameTypeEvent,
+			Event:   "connect.challenge",
+			Payload: mustMarshal(ChallengePayload{Nonce: "nonce-" + connID}),
+		}); err != nil {
+			return
+		}
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var connectReq RequestFrame
+		if err := json.Unmarshal(msg, &connectReq); err != nil {
+			return
+		}
+		if err := conn.WriteJSON(ResponseFrame{
+			Type: FrameTypeResponse,
+			ID:   connectReq.ID,
+			OK:   true,
+			Payload: mustMarshal(HelloOk{
+				Type:     "hello-ok",
+				Protocol: ProtocolVersion,
+				Server:   ServerInfo{Version: "2026.3.1", ConnID: connID},
+			}),
+		}); err != nil {
+			return
+		}
+		if onConnected != nil {
+			onConnected()
+		}
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var frame RequestFrame
+			if err := json.Unmarshal(msg, &frame); err != nil {
+				continue
+			}
+			if err := conn.WriteJSON(ResponseFrame{
+				Type:    FrameTypeResponse,
+				ID:      frame.ID,
+				OK:      true,
+				Payload: mustMarshal(map[string]string{"conn_id": connID}),
+			}); err != nil {
+				return
+			}
+		}
+	}
+
+	t.Run("skips_retry_when_explicit_connect_succeeds_during_backoff", func(t *testing.T) {
+		dropFirst := make(chan struct{})
+		var connCount atomic.Int32
+		var secondClosed atomic.Bool
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := connCount.Add(1)
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			switch n {
+			case 1:
+				serveConn(conn, "conn-1", func() {
+					<-dropFirst
+					_ = conn.Close()
+				}, nil)
+			case 2:
+				defer secondClosed.Store(true)
+				serveConn(conn, "conn-2", nil, nil)
+			default:
+				serveConn(conn, "conn-extra", nil, nil)
+			}
+		}))
+		defer server.Close()
+
+		wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+		client := NewClient(wsURL, "test-password")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		require.NoError(t, client.ConnectWithReconnect(ctx))
+		defer client.Close()
+
+		client.connMu.Lock()
+		client.backoff = 80 * time.Millisecond
+		client.connMu.Unlock()
+
+		// Drop the initial connection so automatic reconnect starts sleeping on backoff.
+		close(dropFirst)
+
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case evt := <-client.Events():
+				if evt.Name == "_reconnecting" {
+					goto reconnecting
+				}
+			case <-deadline:
+				t.Fatal("timed out waiting for _reconnecting event")
+			}
+		}
+
+	reconnecting:
+		// Establish a healthy explicit connection while reconnect is sleeping.
+		require.NoError(t, client.Connect(ctx))
+		require.Equal(t, "conn-2", client.Hello().Server.ConnID)
+
+		// Wait past the reconnect backoff window; no third connection should be dialed.
+		time.Sleep(180 * time.Millisecond)
+
+		assert.Equal(t, int32(2), connCount.Load(), "stale automatic reconnect must not dial a third connection")
+		assert.False(t, secondClosed.Load(), "healthy explicit connection must remain open")
+		require.NoError(t, client.Health(ctx))
+		assert.Equal(t, "conn-2", client.Hello().Server.ConnID)
+	})
+
+	t.Run("does_not_publish_in_flight_retry_over_explicit_connect", func(t *testing.T) {
+		dropFirst := make(chan struct{})
+		reconnectStarted := make(chan struct{})
+		releaseReconnect := make(chan struct{})
+		var connCount atomic.Int32
+		var explicitClosed atomic.Bool
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := connCount.Add(1)
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			switch n {
+			case 1:
+				serveConn(conn, "conn-1", func() {
+					<-dropFirst
+					_ = conn.Close()
+				}, nil)
+			case 2:
+				// Automatic reconnect attempt: pause before challenge until explicit Connect finishes.
+				close(reconnectStarted)
+				serveConn(conn, "conn-stale-retry", nil, releaseReconnect)
+			case 3:
+				defer explicitClosed.Store(true)
+				serveConn(conn, "conn-explicit", nil, nil)
+			default:
+				serveConn(conn, "conn-extra", nil, nil)
+			}
+		}))
+		defer func() {
+			select {
+			case <-releaseReconnect:
+			default:
+				close(releaseReconnect)
+			}
+			server.Close()
+		}()
+
+		wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+		client := NewClient(wsURL, "test-password")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		require.NoError(t, client.ConnectWithReconnect(ctx))
+		defer client.Close()
+
+		client.connMu.Lock()
+		client.backoff = 10 * time.Millisecond
+		client.connMu.Unlock()
+
+		close(dropFirst)
+
+		select {
+		case <-reconnectStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("automatic reconnect never started dialing")
+		}
+
+		// Explicit Connect completes while the automatic reconnect handshake is still in flight.
+		require.NoError(t, client.Connect(ctx))
+		require.Equal(t, "conn-explicit", client.Hello().Server.ConnID)
+
+		// Let the stale automatic reconnect finish its handshake.
+		close(releaseReconnect)
+		time.Sleep(100 * time.Millisecond)
+
+		assert.False(t, explicitClosed.Load(), "stale reconnect must not close the active explicit connection")
+		assert.Equal(t, "conn-explicit", client.Hello().Server.ConnID)
+		require.NoError(t, client.Health(ctx))
+	})
 }
