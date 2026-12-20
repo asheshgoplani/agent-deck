@@ -74,3 +74,33 @@ func testCreationWorktreeFailure(t *testing.T, postCreate bool) {
 		}
 	}
 }
+
+func TestOutsideSourceWarningStrictCreation(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	repo := creationRepo(t)
+	target := filepath.Join(t.TempDir(), "outside")
+	for path, content := range map[string]string{
+		target:                                  "fixture",
+		filepath.Join(repo, ".gitignore"):       ".env\n",
+		filepath.Join(repo, ".worktreeinclude"): ".env\n",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(target, filepath.Join(repo, ".env")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	inst := &session.Instance{ID: "outside-warning", Tool: "shell", ProjectPath: repo}
+	additional := []string{creationRepo(t)}
+	var err error
+	stderr := captureStderr(t, func() {
+		err = applyCreationExtras(inst, "", additional, "feature", false, "")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(stderr, `worktreeinclude: warning: ".env" resolves outside the repository`) != 1 {
+		t.Fatalf("missing or duplicate outside-source warning on stderr: %q", stderr)
+	}
+}

@@ -27,10 +27,12 @@ import (
 //
 // Implements issue #1029 (--with-state / --with-state-and-gitignored).
 func MaterializeWipFromParent(parentDir, childDir string, includeIgnored bool) error {
-	return materializeWipFromParent(parentDir, childDir, includeIgnored, os.Stderr)
+	return MaterializeWipFromParentWithWarnings(parentDir, childDir, includeIgnored, os.Stderr)
 }
 
-func materializeWipFromParent(parentDir, childDir string, includeIgnored bool, stderr io.Writer) error {
+// MaterializeWipFromParentWithWarnings routes copy advisories to stderr
+// instead of the process terminal, so a TUI can collect them in WorktreeOutput.
+func MaterializeWipFromParentWithWarnings(parentDir, childDir string, includeIgnored bool, stderr io.Writer) error {
 	parentRoot, err := GetRepoRoot(parentDir)
 	if err != nil {
 		return fmt.Errorf("resolve parent worktree root: %w", err)

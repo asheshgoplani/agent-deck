@@ -8182,7 +8182,7 @@ func (h *Home) forkSessionCmdWithOptions(
 	sourceID := source.ID // Capture for closure
 
 	return func() tea.Msg {
-		var setupWarning string // non-fatal worktree setup-script failure, if any
+		var setupWarning string // non-fatal worktree warnings, if any
 		// The source's path under its lock: this runs off the update loop
 		// while a web or CLI edit may rewrite it (#3639).
 		sourcePath := source.GetProjectPathThreadSafe()
@@ -8249,7 +8249,7 @@ func (h *Home) forkSessionCmdWithOptions(
 					// The jj path has no setup result to carry it, so report a
 					// skipped untrusted dir-local config here.
 					if _, notice, err := session.GetWorktreeSettingsForDirWithNotice(sourcePath); err == nil && notice != "" {
-						setupWarning = formatSetupWarning(&dirLocalNoticeError{notice: notice})
+						setupWarning = formatSetupWarning(withDirLocalNotice(nil, notice))
 					}
 					// gitignored files are copied via git's exclude machinery; a jj
 					// repo with no git worktree root (pure jj, or a linked workspace)

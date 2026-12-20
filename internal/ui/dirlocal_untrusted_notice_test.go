@@ -67,7 +67,7 @@ func TestCreateWorktree_UntrustedDirLocalConfigShownInFooter(t *testing.T) {
 }
 
 func TestFormatSetupWarning_DirLocalNoticeAfterSetupFailure(t *testing.T) {
-	err := &dirLocalNoticeError{notice: "ignoring directory-local config /x: world-writable", setup: os.ErrPermission}
+	err := withDirLocalNotice(os.ErrPermission, "ignoring directory-local config /x: world-writable")
 	got := formatSetupWarning(err)
 	if !strings.HasPrefix(got, "worktree setup script failed: ") || !strings.Contains(got, "ignoring directory-local config /x") {
 		t.Fatalf("formatSetupWarning = %q, want the setup failure and the notice", got)

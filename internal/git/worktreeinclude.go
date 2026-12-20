@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
+	"github.com/charmbracelet/x/ansi"
 	ignore "github.com/sabhiram/go-gitignore"
 )
 
@@ -358,6 +360,14 @@ func (e *destLinkError) Error() string {
 	return e.path + " is a symlink in the worktree"
 }
 
+// WorktreeOutput collects copy advisories separately from ordinary diagnostics
+// and hook output. Pass the same pointer for stdout and stderr when both write
+// to one buffer, so os/exec serializes the hook's writes.
+type WorktreeOutput struct {
+	io.Writer
+	Warnings []string
+}
+
 // warnOutsideSource is advisory. Unresolvable links keep their usual copy
 // behavior. Quote the entry so a newline in its name cannot split the warning.
 func warnOutsideSource(stderr io.Writer, operation, repoDir, rel string) {
@@ -374,7 +384,13 @@ func warnOutsideSource(stderr io.Writer, operation, repoDir, rel string) {
 	}
 	relative, err := filepath.Rel(root, target)
 	if err != nil || !filepath.IsLocal(relative) {
-		fmt.Fprintf(stderr, "%s: warning: %q resolves outside the repository\n", operation, rel)
+		entry := ansi.Truncate(strconv.Quote(rel), 80, `…"`)
+		warning := fmt.Sprintf("%s: warning: %s resolves outside the repository", operation, entry)
+		if out, ok := stderr.(*WorktreeOutput); ok {
+			out.Warnings = append(out.Warnings, warning)
+			return
+		}
+		fmt.Fprintln(stderr, warning)
 	}
 }
 

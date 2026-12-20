@@ -245,3 +245,27 @@ func TestCreateWorktreeWithStateAndSetup_SourceWarnings(t *testing.T) {
 		t.Errorf("stderr = %q, want %q", got, want)
 	}
 }
+
+func TestOutsideSourceWarningDisplayWidth(t *testing.T) {
+	entry := strings.Repeat("界", 60)
+	repo := includeRepo(t, entry, nil)
+	target := filepath.Join(t.TempDir(), "shared")
+	writeFile(t, target, "data")
+	if err := os.Symlink(target, filepath.Join(repo, entry)); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+
+	var stderr bytes.Buffer
+	worktree := t.TempDir()
+	if err := ProcessWorktreeInclude(repo, worktree, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	// The quoted entry has 80 display cells, including the ellipsis.
+	want := "worktreeinclude: warning: \"" + strings.Repeat("界", 38) + "…\" resolves outside the repository\n"
+	if got := stderr.String(); got != want {
+		t.Errorf("stderr = %q, want %q", got, want)
+	}
+	if data, err := os.ReadFile(filepath.Join(worktree, entry)); err != nil || string(data) != "data" {
+		t.Fatalf("copy under original name = %q, %v", data, err)
+	}
+}
