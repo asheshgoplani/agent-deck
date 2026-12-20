@@ -1,16 +1,16 @@
 Usage: agent-deck inbox <session-id> (a title or self also works; reads and clears)
-       agent-deck inbox drain [--json] [--strict] [<session-id>|self]
+       agent-deck inbox drain [--json] [--strict] [--ack FINGERPRINT] [<session-id>|self]
        agent-deck inbox export [--json] [--profile <name>] [--after '<cursor-json>' [--with-writer]]
        agent-deck inbox cursor [--json] [<remote>]
        agent-deck inbox writer-status [--json]
-       agent-deck inbox peek [--json] [<session-id>|self]
+       agent-deck inbox peek [--json] [--pending] [<session-id>|self]
        agent-deck inbox stats [--json] [--all] [<session-id>|self]
        agent-deck inbox dead-letter <list|show|retry|purge>
 
 Drain pending completion events from the parent's durable outbox.
 The `drain` form (issue #1225) preserves distinct turns per child and
 dedups re-delivery via turn_fingerprint; run it first on every
-heartbeat. Reading clears the inbox.
+heartbeat. With --ack, consume only the specified turn_fingerprint from inbox peek --pending --json.
 The `export` form (issue #1948) READS this host's completion and
 transition records without consuming anything; it is what a
 conductor on another machine runs over ssh via `remote drain`.

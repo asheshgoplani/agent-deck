@@ -16,6 +16,7 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
 - [`agents`](#agent-deck-agents)
 - [`ask`](#agent-deck-ask)
 - [`browser`](#agent-deck-browser)
+- [`channel`](#agent-deck-channel)
 - [`codex-hooks`](#agent-deck-codex-hooks)
 - [`completion`](#agent-deck-completion)
 - [`conductor`](#agent-deck-conductor)
@@ -373,6 +374,7 @@ Commands:
   telegram-doctor  Audit channel-owning sessions for telegram drops (#1138)
   profile          Manage profiles
   update           Check for and install updates
+  channel          Queue a reply for a claimed Discord pilot event
   inbox            Read completion records: inbox [drain|peek|stats|export] [<id>|self] [--json]
   msg              Read the comms ledger: msg read|peek|ack|export|stats [--json]
   events           Follow, publish and count events: events follow|stats|publish [--jsonl]
@@ -843,6 +845,12 @@ Off until two opt-ins are on (neither is a security boundary):
 Exit codes: 0 ok, 1 error, 2 browser.enabled off (JSON code BROWSER_DISABLED),
 3 not_connected (no answer in time), 4 owner_driving.
 Details: docs/macapp-browser.md
+```
+
+## agent-deck channel
+
+```text
+Usage: agent-deck channel reply --event ID --message-file -
 ```
 
 ## agent-deck codex-hooks

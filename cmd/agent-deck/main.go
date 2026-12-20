@@ -2012,7 +2012,7 @@ var commandRegistry = map[string]bool{
 	"uninstall": true, "migrate-paths": true, "hook-handler": true,
 	"codex-notify": true, "hooks": true, "codex-hooks": true, "gemini-hooks": true,
 	"hermes-hooks": true, "kimi-hooks": true, "cursor-hooks": true, "tmux-hooks": true, "pi-hooks": true, "deepseek": true, "notify-daemon": true,
-	"run-task": true, "inbox": true, "msg": true, "feedback": true, "whats-new": true, "telemetry": true,
+	"run-task": true, "channel": true, "inbox": true, "msg": true, "feedback": true, "whats-new": true, "telemetry": true,
 	"debug-dump": true, "version": true, "--version": true, "-v": true,
 	"help": true, "--help": true, "-h": true, "completion": true,
 	"__complete": true,
@@ -5384,6 +5384,7 @@ func printHelp() {
 	fmt.Println("  telegram-doctor  Audit channel-owning sessions for telegram drops (#1138)")
 	fmt.Println("  profile          Manage profiles")
 	fmt.Println("  update           Check for and install updates")
+	fmt.Println("  channel          Queue a reply for a claimed Discord pilot event")
 	fmt.Println("  inbox            Read completion records: inbox [drain|peek|stats|export] [<id>|self] [--json]")
 	fmt.Println("  msg              Read the comms ledger: msg read|peek|ack|export|stats [--json]")
 	fmt.Println("  events           Follow, publish and count events: events follow|stats|publish [--jsonl]")

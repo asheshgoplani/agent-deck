@@ -23,22 +23,22 @@ func handleChannel(profile string, args []string) {
 		fmt.Println(usage)
 		return
 	}
-	fs := flag.NewFlagSet("channel reply", flag.ExitOnError)
+	fs := flag.NewFlagSet("channel reply", flag.ContinueOnError)
 	event := fs.String("event", "", "claimed event ID")
 	file := fs.String("message-file", "", "read the reply from stdin (-)")
 	if args[0] != "reply" || fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *file != "-" || *event == "" {
 		fmt.Fprintln(os.Stderr, usage)
-		os.Exit(2)
+		exitCLI(2)
 	}
 	body, err := io.ReadAll(io.LimitReader(os.Stdin, 8001))
 	if err != nil || len(body) > 8000 || !utf8.Valid(body) {
 		fmt.Fprintln(os.Stderr, "invalid reply input")
-		os.Exit(1)
+		exitCLI(1)
 	}
 	err = queueChannelReply(os.Getenv("AGENT_DECK_CHANNEL_DB"), session.GetEffectiveProfile(profile), *event, os.Getenv("AGENT_DECK_CHANNEL_TICKET"), strings.TrimSpace(string(body)))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		exitCLI(1)
 	}
 	fmt.Println("queued")
 }
