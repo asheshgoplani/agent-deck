@@ -3,9 +3,10 @@ name: Fix PR regression gate
 # A fix PR (title starts with fix/bugfix/hotfix, or it closes an issue labelled
 # bug) must ship a regression test that FAILS on the base and PASSES on the head:
 #   1. it changes a test file, and when it changes Go code, a Go test function;
-#   2. at least one changed Go test fails by assertion on the merge base with the
-#      PR's test files copied onto it, and every changed Go test passes on the
-#      head. A build or setup error on the base is not red evidence.
+#   2. at least one changed Go test fails by assertion or data race on the merge
+#      base with the PR's test files copied onto it. The checker retries passing
+#      base tests with -race. Every changed Go test must pass on the head.
+#      A build or setup error on the base is not red evidence.
 #   3. Advisory: the PR body has a "## Siblings" section whose `grep: <regexp>`
 #      lines match the fixed code and name every other file they match
 #      (AGENTS.md review rule 1). Promote with --siblings-required.
@@ -123,6 +124,7 @@ jobs:
         working-directory: head
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+          CGO_ENABLED: "1" # Required for the checker's -race retry on Linux.
         run: |
           set -euo pipefail
           if [ "$(cat "$RUNNER_TEMP/fix.txt")" != yes ]; then
