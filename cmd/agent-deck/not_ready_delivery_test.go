@@ -20,6 +20,7 @@ import (
 const (
 	notReadyHelperEnv = "AGENT_DECK_NOT_READY_HELPER_PROCESS"
 	notReadyMessage   = "NOT READY MESSAGE"
+	notReadyProbe     = "~"
 
 	notReadyRule = "──────────────────────────────\n"
 	// An idle Antigravity pane with two timers, and the folder-trust menu that
@@ -42,7 +43,7 @@ func TestNotReadyHelperProcess(t *testing.T) {
 	inst.Status = session.StatusRunning
 	inst.GroupPath = session.DefaultGroupPath
 	sess := inst.GetTmuxSession()
-	if err := sess.Start("sh -c 'cat " + dir + "/pane; exec cat > " + dir + "/typed'"); err != nil {
+	if err := sess.Start("sh -c 'stty raw opost -echo; cat " + dir + "/pane; exec cat > " + dir + "/typed'"); err != nil {
 		t.Fatalf("start pane: %v", err)
 	}
 	cliExitHook = func(int) { _ = sess.Kill() }
@@ -61,6 +62,19 @@ func TestNotReadyHelperProcess(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("pane never started")
+		}
+	}
+	// One key with no Enter: the recorder must show text that was typed but
+	// never submitted, or an empty recording proves nothing.
+	if err := sess.SendKeys(notReadyProbe); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if got, _ := os.ReadFile(filepath.Join(dir, "typed")); string(got) == notReadyProbe {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the pane does not record a key without Enter")
 		}
 	}
 	handleSessionSend(profile, []string{"--json", "--queue-worker", "--timeout", "8s", inst.ID, os.Getenv("AGENT_DECK_NOT_READY_MESSAGE")})
@@ -109,7 +123,7 @@ func TestNotReady_SendTypesNothing(t *testing.T) {
 			if err == nil {
 				t.Fatalf("send to a pane that was never ready exited 0: %s", stdout)
 			}
-			if len(typed) != 0 {
+			if string(typed) != notReadyProbe {
 				t.Fatalf("typed %q into a pane that was never ready", typed)
 			}
 			var result map[string]interface{}

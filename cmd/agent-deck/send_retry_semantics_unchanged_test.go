@@ -14,9 +14,9 @@ import (
 // PR 3123 must not change what the send queue retries or what the Codex
 // acceptance marker treats as a definitive non-delivery. The second review
 // proved that adding a "typed_withdrawn" verdict to the queue's not-sent set
-// made a submitted message retryable (delivered twice). These tests pin the
-// base (f7017710) behaviour with string literals, so they compile on any
-// tree and fail if a new verdict is ever added to either set.
+// made a submitted message retryable (delivered twice). These tests pin both
+// sets with string literals, so they compile on any tree and fail if a verdict
+// is added to either without changing the list here.
 
 // baseNotSentDeliveries is notSentDeliveries at f7017710
 // (`git show f7017710:cmd/agent-deck/session_send_queue_cmd.go`) plus

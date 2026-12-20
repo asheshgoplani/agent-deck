@@ -173,6 +173,18 @@ func gateFamilies() []gateFamily {
 			menu: "Do you trust the contents of this project?\n> Yes, trust this folder\n  No, exit\n",
 		},
 		{
+			// The same composer while timers run; the cron row is wrapped with a
+			// hanging indent, which on its own looks like an option and its sibling.
+			tool: "antigravity", family: GateAntigravity, gates: PromptGates{AntigravityComposer: true},
+			frame: func(in string) string {
+				if in != "" {
+					in = " " + in
+				}
+				return "────────────────\n>" + in + "\n────────────────\n" + antigravityTaskPane + "? for shortcuts\n"
+			},
+			menu: "Do you trust the contents of this project?\n> Yes, trust this folder\n  No, exit\n",
+		},
+		{
 			tool: "shell", family: GateShell,
 			frame: func(in string) string { return "build ok\nuser@box:~/work$ " + in },
 			menu:  "$ ./deploy.sh\n? Overwrite the production config?\n❯ 1. Yes\n  2. No\n",
@@ -495,5 +507,48 @@ func TestComposerAtInput_PatternTools(t *testing.T) {
 	}
 	if ComposerAtInput("kimi", "Trust this folder?\n") {
 		t.Fatal("kimi's trust dialog read as a ready composer")
+	}
+}
+
+// antigravityTaskPane is what Antigravity draws under its composer while a
+// timer and a cron run, with the cron row wrapped.
+const antigravityTaskPane = "  ● [16:57:58] 25m timer running\n" +
+	"  ● [19:15:46] cron (7 10\n    26 12 *) running\n────────────────\n"
+
+// A menu in the composer frame or among the task rows must refuse the send:
+// with task rows the bottom two rules are not the composer's.
+func TestAntigravityTaskRowsHideNoMenu(t *testing.T) {
+	const (
+		rule   = "────────────────\n"
+		footer = "? for shortcuts\n"
+	)
+	if !ComposerAtInput(GateAntigravity, rule+">\n"+rule+antigravityTaskPane+footer) {
+		t.Fatal("the idle pane with task rows is refused")
+	}
+	for name, menu := range map[string]string{
+		"ascii cursor":    "Trust this folder?\n> Yes\n  No\n",
+		"glyph cursor":    "Trust this folder?\n❯ Yes\n  No\n",
+		"numbered":        "Select login method:\n  1. Google OAuth\n  2. Use a Google Cloud project\n",
+		"unknown wording": "Allow this command?\n❯ Yes\n  No\n",
+		"ends in running": "Stop the timer?\n  Stop it\n❯ Keep it running\n",
+	} {
+		for where, pane := range map[string]string{
+			"among the rows":  rule + ">\n" + rule + "  ● [16:57:58] 25m timer running\n" + menu + rule + footer,
+			"under the rows":  rule + ">\n" + rule + antigravityTaskPane + menu,
+			"over the footer": rule + ">\n" + rule + antigravityTaskPane + footer + menu,
+		} {
+			if name == "ends in running" && where == "over the footer" {
+				continue // reads as input without task rows too; not theirs to fix
+			}
+			if ComposerAtInput(GateAntigravity, pane) {
+				t.Errorf("%s %s: the pane reads as an input prompt:\n%s", name, where, pane)
+			}
+		}
+	}
+	for _, cursor := range []string{">", "❯"} {
+		pane := rule + ">\nTrust this folder?\n" + cursor + " Yes\n  No\n" + rule + antigravityTaskPane + footer
+		if ComposerAtInput(GateAntigravity, pane) {
+			t.Errorf("a menu in the composer frame reads as an input prompt:\n%s", pane)
+		}
 	}
 }

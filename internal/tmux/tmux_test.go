@@ -836,6 +836,7 @@ func TestAntigravityTaskRows(t *testing.T) {
 		{"three task rows, live layout", "reply text\n" + frame + tasks + rule + ready + "\n\n", false, true},
 		{"eight task rows", frame + strings.Repeat(timer, 8) + rule + ready, false, true},
 		{"wrapped task row", frame + timer + wrapped + rule + ready, false, true},
+		{"wrapped with a hanging indent", frame + "  ● [19:15:46] cron (7 10\n    26 12 *) running\n" + rule + ready, false, true},
 		{"wrapped rows only", frame + strings.Repeat(wrapped, 3) + rule + ready, false, true},
 		{"draft above task rows", rule + "> first line\n  second line\n" + rule + tasks + rule + ready, false, true},
 
@@ -851,6 +852,8 @@ func TestAntigravityTaskRows(t *testing.T) {
 		{"trust menu over the footer", frame + tasks + trust, false, false},
 		{"trust menu inside the task block", frame + tasks + trust + rule + ready, false, false},
 		{"login menu inside the task block", frame + tasks + login + rule + ready, false, false},
+		{"menu with a glyph cursor inside the block", frame + timer + "Trust this folder?\n❯ Yes\n  No\n" + rule + ready, false, false},
+		{"numbered menu inside the block", frame + timer + "Select login method:\n  1. Google OAuth\n  2. Use a Google Cloud project\n" + rule + ready, false, false},
 		{"newer output below a stale frame", frame + tasks + rule + ready + "one\ntwo\nthree\nfour\n", false, false},
 		{"unclosed task block", frame + tasks + ready, false, false},
 		{"rows that are not tasks", frame + "  some other output\n" + rule + ready, false, false},
