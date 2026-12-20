@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -535,14 +536,19 @@ func hasClaudeASCIIFrame(content string) bool {
 
 // Both callers have already ruled out a live spinner at the composer. Don't
 // let an older ASCII frame supply either half of a legacy token check.
-func claudeFallbackLines(content string) []string {
-	lines := recentTailLines(content, 15)
+// Copy only on the first match so prompt checks still see the original rows.
+func claudeFallbackLines(lines []string) ([]string, bool) {
+	filtered := false
 	for i, line := range lines {
 		if strings.Contains(line, "* ") && claudeASCIISpinnerRe.MatchString(strings.TrimSpace(StripANSI(line))) {
+			if !filtered {
+				lines = slices.Clone(lines)
+				filtered = true
+			}
 			lines[i] = ""
 		}
 	}
-	return lines
+	return lines, filtered
 }
 
 func claudeComposerStatusLine(content string) string {
@@ -584,7 +590,8 @@ func (d *PromptDetector) hasClaudeBusyIndicator(content string) bool {
 	// must not permanently classify the session as running and mask a later
 	// auth/model failure. Lowercasing does not affect the
 	// (already non-alphabetic) spinner glyphs.
-	recent := strings.ToLower(strings.Join(claudeFallbackLines(content), "\n"))
+	lines, _ := claudeFallbackLines(recentTailLines(content, 15))
+	recent := strings.ToLower(strings.Join(lines, "\n"))
 	// An explicit interrupt hint or the whimsical-word + timing pattern
 	// ("… (53s · ↓ 749 tokens)") is an unambiguous active-work signal. The
 	// timing pattern only counts when "…" and "tokens" share a LINE: an idle

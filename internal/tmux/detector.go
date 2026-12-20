@@ -333,9 +333,9 @@ func (d *PromptDetector) hasClaudePrompt(content string) bool {
 	recentLower := strings.ToLower(recentContent)
 	// Preserve wrapped draft rows for prompt detection. Only busy evidence
 	// should ignore rows that look like stale ASCII spinners.
-	busyLines, busyLower := lastLines, recentLower
-	if strings.Contains(recentContent, "* ") && strings.Contains(recentContent, "…") {
-		busyLines = claudeFallbackLines(recentContent)
+	busyLines, filtered := claudeFallbackLines(lastLines)
+	busyLower := recentLower
+	if filtered {
 		busyLower = strings.ToLower(strings.Join(busyLines, "\n"))
 	}
 
