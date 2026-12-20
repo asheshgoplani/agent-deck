@@ -55,14 +55,38 @@ func TestNotesFromWebPatchDoNotReachTerminal(t *testing.T) {
 	}
 }
 
-func TestNotesKeepSGRColours(t *testing.T) {
-	inst := &session.Instance{ID: "n2", Title: "t", Tool: "claude", Notes: "\x1b[31mred\x1b[0m"}
-	out := NewHome().renderNotesSection(inst, 80, 8)
-	if !strings.Contains(out, "red") {
-		t.Fatalf("text lost: %q", out)
+func TestNotesPreviewDrawsStoredSGRAsPlainText(t *testing.T) {
+	const stored = "before \x1b[31mred\x1b[0m after\nsecond"
+	inst := &session.Instance{ID: "n2", Title: "t", Tool: "claude"}
+	if _, _, err := session.SetField(inst, session.FieldNotes, stored, nil); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(out, "\x1b[31m") {
-		t.Fatalf("SGR colour not kept: %q", out)
+	h := NewHome()
+	got := h.renderNotesSection(inst, 80, 8)
+	// Compare raw renders so the theme's own styling is allowed.
+	plain := &session.Instance{ID: "plain", Notes: "before red after\nsecond"}
+	if want := h.renderNotesSection(plain, 80, 8); got != want {
+		t.Fatalf("preview = %q, want plain note %q", got, want)
+	}
+	if inst.Notes != stored {
+		t.Fatalf("preview changed stored notes to %q", inst.Notes)
+	}
+}
+
+func TestNotesPreviewExpandsTabsBeforeTruncation(t *testing.T) {
+	inst := &session.Instance{ID: "tabs", Notes: "one\ttwo\n\tstep by step"}
+	expanded := &session.Instance{ID: "spaces", Notes: "one    two\n    step by step"}
+	h := NewHome()
+	// At width 14 the body has ten cells, so the indentation forces a cut.
+	for _, width := range []int{80, 14} {
+		got := h.renderNotesSection(inst, width, 8)
+		if want := h.renderNotesSection(expanded, width, 8); got != want {
+			t.Errorf("width %d: preview = %q, want %q", width, got, want)
+		}
+	}
+	h.beginNotesEditing(inst)
+	if got := h.notesEditor.Value(); got != expanded.Notes {
+		t.Errorf("editor = %q, want %q", got, expanded.Notes)
 	}
 }
 
