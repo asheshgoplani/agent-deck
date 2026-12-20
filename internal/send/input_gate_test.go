@@ -566,12 +566,14 @@ func TestAntigravityTaskRowsMenuAfterPaste(t *testing.T) {
 			continue
 		}
 		rule := "────────────────\n"
+		quoted := "Do you trust the contents of this project?\n  Yes, trust this folder\n> No, exit"
 		for name, menu := range map[string]string{
-			"cursor on the last option": rule + ">\nTrust this folder?\n  Yes\n> No\n" + rule + antigravityTaskPane + "? for shortcuts\n",
-			"numbered in the task rows": rule + ">\n" + rule + "  ● [16:57:58] 25m timer running\nStop the timer?\n  1. Stop it\n  2. Keep it running\n" + rule + "? for shortcuts\n",
+			"quoted at the end of the message": rule + ">\n" + quoted + "\n" + rule + antigravityTaskPane + "? for shortcuts\n",
+			"cursor on the last option":        rule + ">\nTrust this folder?\n  Yes\n> No\n" + rule + antigravityTaskPane + "? for shortcuts\n",
+			"numbered in the task rows":        rule + ">\n" + rule + "  ● [16:57:58] 25m timer running\nStop the timer?\n  1. Stop it\n  2. Keep it running\n" + rule + "? for shortcuts\n",
 		} {
 			p := &flipPane{status: []string{"active", "waiting"}, frame: f.frame, menu: menu, flipOnPaste: true}
-			err := launchSend(t, f, p, nil, "run the tests")
+			err := launchSend(t, f, p, nil, "Can you explain this prompt?\n"+quoted)
 			if _, enters, _ := p.counts(); enters != 0 || !errors.Is(err, ErrInputBoundary) {
 				t.Errorf("%s: enters=%d err=%v, want the Enter withheld", name, enters, err)
 			}

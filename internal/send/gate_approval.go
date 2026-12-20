@@ -95,20 +95,11 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 		mode = modeBottom
 	case !reg.delimited:
 		mode = modeLastRows
+	case tool == GateAntigravity:
+		mode = modeCursorLast
 	}
 	ours := ownMarks(lines, reg, own)
-	if why, panel := panelInRows(lines[reg.start:], ours[reg.start:], mode); panel || tool != GateAntigravity {
-		return why, panel
-	}
-	// Antigravity's menus carry no key hints, so one with the cursor on its
-	// last option shows only as a highlighted row under its sibling.
-	for i := reg.start + 1; i < len(lines); i++ {
-		m, above := highlightedRow.FindStringSubmatch(stripBox(lines[i])), stripBox(lines[i-1])
-		if m != nil && !(ours[i-1] && ours[i]) && optionLabel(above) && leadingWidth(above) > utf8.RuneCountInString(m[1]) {
-			return "a highlighted option under a sibling option", true
-		}
-	}
-	return "", false
+	return panelInRows(lines[reg.start:], ours[reg.start:], mode)
 }
 
 // region is a tool's live input surface in a pane's rows.
@@ -239,6 +230,9 @@ const (
 	// its rows reach the bottom row of the pane, where the cursor is. A list
 	// or a quote in the transcript above the input row never refuses.
 	modeBottom
+	// modeCursorLast: modeDelimited, where a highlighted row right under a
+	// sibling option is a panel too: the cursor on a menu's last option.
+	modeCursorLast
 )
 
 // panelInRows judges the rows of an input surface. ours marks the rows that
@@ -328,6 +322,10 @@ func panelInRows(rows []string, ours []bool, mode panelMode) (string, bool) {
 	for idx, i := range all {
 		r := stripBox(rows[i])
 		m := highlightedRow.FindStringSubmatch(r)
+		if m != nil && mode == modeCursorLast && i > 0 && theirs(i-1, i) && optionLabel(stripBox(rows[i-1])) &&
+			leadingWidth(stripBox(rows[i-1])) > utf8.RuneCountInString(m[1]) {
+			return "a highlighted option under a sibling option", true
+		}
 		if m == nil || utf8.RuneCountInString(m[3]) > 80 || idx+1 >= len(all) || all[idx+1] != i+1 {
 			continue
 		}
@@ -553,7 +551,7 @@ func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 		first := squash(stripBox(lines[input]))
 		for _, head := range []string{first, strings.TrimLeft(first, promptGlyphs)} {
 			if j := head + rest.String(); utf8.RuneCountInString(j) >= minTypedBlock && strings.HasSuffix(want, j) {
-				if _, panel := panelInRows(lines[input:end+1], make([]bool, end+1-input), modeDelimited); panel {
+				if _, panel := panelInRows(lines[input:end+1], make([]bool, end+1-input), modeCursorLast); panel {
 					// Round 5 (conductor decision 1): a tail that reads as
 					// a panel is not taken as ours; a select drawn in the
 					// frame looks the same. The draft is left typed.
