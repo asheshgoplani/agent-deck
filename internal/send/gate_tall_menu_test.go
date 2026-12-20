@@ -229,3 +229,50 @@ func TestAntigravityScrolledTextAnchor(t *testing.T) {
 		}
 	}
 }
+
+// An idle Antigravity (agy 1.6.1, captured live) hides "? for shortcuts" while
+// its composer holds text, so the Enter of every message was withheld.
+func TestAntigravityDraftFooter(t *testing.T) {
+	const status = "                    auto · Gemini Neon · high"
+	const timers = "  ● [14:23:13] 26m timer running\n  ● [14:23:13] 25m timer running\n" + tallRule
+	idle := "banner\n esc to dismiss\n" + tallRule + "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n" + tallRule + "? for shortcuts" + status + "\n"
+	pane := func(composer, under string) string {
+		return "banner\n esc to dismiss\n" + tallRule + "> " + composer + "\n" + tallRule + under
+	}
+	message := "Harmless test, no tools please.\nline 2 of it\n> a quoted last line"
+	own := newOwnText(GateAntigravity, trimmedLines(idle), nil, message)
+	if !ComposerAtInput(GateAntigravity, idle) {
+		t.Fatal("control: the idle pane is not ready")
+	}
+	for name, composer := range map[string]string{
+		"one row":      "Harmless test, no tools please.",
+		"wrapped":      "Harmless test, no tools\n  please.\n  line 2 of it",
+		"quote":        "Harmless test, no tools please.\n  line 2 of it\n  > a quoted last line",
+		"folded paste": "[Pasted text #1 +26 lines]",
+	} {
+		for _, under := range []string{status + "\n", timers + status + " · 2 task(s) · /tasks\n"} {
+			if !composerAtInput(GateAntigravity, pane(composer, under), nil, own) {
+				t.Errorf("%s, under %q: the Enter of our own text is withheld", name, under)
+			}
+			if ComposerAtInput(GateAntigravity, pane(composer, under)) {
+				t.Errorf("%s, under %q: a draft that is not ours reads as ready", name, under)
+			}
+		}
+	}
+	for name, p := range map[string]string{
+		"someone else's text":     pane("rm -rf build", status+"\n"),
+		"one option":              pane("Auto", status+"\n"),
+		"menu in the frame":       pane("\nChoose:\n> Yes\n  No", status+"\n"),
+		"text, then menu":         pane("Harmless test, no tools please.\nTrust this folder?\n> Yes\n  No", status+"\n"),
+		"menu under the status":   pane("Harmless test, no tools please.", status+"\n> Yes\n  No\n"),
+		"menu for the status":     pane("Harmless test, no tools please.", "> Yes\n  No\n"),
+		"option row for a status": pane("Harmless test, no tools please.", "  Model 1 · fast\n"),
+		"trust menu":              pane("Harmless test, no tools please.", "Trust this folder?\n"+status+"\n"),
+		"no footer":               pane("Harmless test, no tools please.", ""),
+		"empty composer":          pane("", status+"\n"),
+	} {
+		if composerAtInput(GateAntigravity, p, nil, own) {
+			t.Errorf("%s: gets the Enter", name)
+		}
+	}
+}

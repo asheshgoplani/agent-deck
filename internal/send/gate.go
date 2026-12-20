@@ -140,7 +140,7 @@ func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own 
 	case GateGemini:
 		return geminiInputBoxAtBottom(content)
 	case GateAntigravity:
-		return tmux.AntigravityComposerAtBottom(content) && antigravityComposerOurs(lines, own)
+		return (tmux.AntigravityComposerAtBottom(content) || antigravityDraftFooter(lines, own)) && antigravityComposerOurs(lines, own)
 	case GateOpenCode, "opencode2":
 		return tmux.AgentComposerVisible("opencode", content)
 	case "devin":
@@ -204,7 +204,24 @@ func antigravityComposerOurs(lines []string, own *ownText) bool {
 	return false
 }
 
+// antigravityDraftFooter reports the footer an idle Antigravity draws while its
+// composer holds text: "? for shortcuts" is gone and only the right-aligned
+// status is left (captured from agy 1.6.1). That is little to go by, so it
+// counts only once this operation has typed, and only over a composer whose
+// first row starts with that text or is the marker a long paste folds into.
+func antigravityDraftFooter(lines []string, own *ownText) bool {
+	input, first, _, below := antigravityComposer(lines)
+	if own == nil || input < 0 || first == "" || !antigravityStatusOnly.MatchString(below) {
+		return false
+	}
+	return antigravityPasteMarker.MatchString(first) || strings.HasPrefix(own.want, squash(first))
+}
+
 var (
+	// antigravityStatusOnly is a footer of one right-aligned status row.
+	antigravityStatusOnly = regexp.MustCompile(`^[ \t]{8,}[^ \t\n][^\n]* · [^\n]*$`)
+	// antigravityPasteMarker is a composer row holding only a folded paste.
+	antigravityPasteMarker = regexp.MustCompile(`^\[Pasted text #\d+ \+\d+ lines\]$`)
 	// antigravityCursorRow is a row, boxed or not, with a cursor glyph and text.
 	antigravityCursorRow = regexp.MustCompile(`(?m)^[ \t]*[│┃]?[ \t]*[>❯›][ \t]*[^ \t\n]`)
 	// antigravityRule is the composer's border. Box corners are message text.
