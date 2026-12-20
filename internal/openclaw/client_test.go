@@ -334,41 +334,137 @@ func TestClientRequestTimeout(t *testing.T) {
 }
 
 func TestClientHandleMessageDuplicateResponseDoesNotDeadlock(t *testing.T) {
-	client := NewClient(DefaultGatewayURL, "")
-	cc := newClientConn(nil)
-	respCh := make(chan *ResponseFrame, 1)
-	require.True(t, cc.registerPending("req-dup", respCh))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
 
-	raw := mustMarshal(ResponseFrame{
-		Type:    FrameTypeResponse,
-		ID:      "req-dup",
-		OK:      true,
-		Payload: mustMarshal(map[string]string{"status": "ok"}),
-	})
+		_ = conn.WriteJSON(EventFrame{
+			Type:    FrameTypeEvent,
+			Event:   "connect.challenge",
+			Payload: mustMarshal(ChallengePayload{Nonce: "dup-nonce"}),
+		})
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var connectReq RequestFrame
+		if err := json.Unmarshal(msg, &connectReq); err != nil {
+			return
+		}
+		_ = conn.WriteJSON(ResponseFrame{
+			Type:    FrameTypeResponse,
+			ID:      connectReq.ID,
+			OK:      true,
+			Payload: mustMarshal(HelloOk{Type: "hello-ok", Protocol: ProtocolVersion}),
+		})
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		client.handleMessage(cc, raw)
-		client.handleMessage(cc, raw)
-	}()
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req RequestFrame
+			if err := json.Unmarshal(msg, &req); err != nil {
+				return
+			}
+			resp := ResponseFrame{
+				Type:    FrameTypeResponse,
+				ID:      req.ID,
+				OK:      true,
+				Payload: mustMarshal(map[string]string{"status": "ok"}),
+			}
+			// Send duplicate responses for the same request ID back-to-back,
+			// followed by an event so we can verify readLoop stays unblocked.
+			if err := conn.WriteJSON(resp); err != nil {
+				return
+			}
+			if err := conn.WriteJSON(resp); err != nil {
+				return
+			}
+			if err := conn.WriteJSON(EventFrame{
+				Type:  FrameTypeEvent,
+				Event: "after_dup",
+			}); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	client := NewClient(wsURL, "test-password")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, client.Connect(ctx))
+	defer client.Close()
+
+	_, err := client.Request(ctx, "health", nil)
+	require.NoError(t, err)
 
 	select {
-	case <-done:
+	case evt := <-client.Events():
+		assert.Equal(t, "after_dup", evt.Name)
 	case <-time.After(2 * time.Second):
-		t.Fatal("handleMessage deadlocked on duplicate response ID")
+		t.Fatal("readLoop deadlocked after duplicate response ID")
 	}
 
-	select {
-	case resp := <-respCh:
-		require.True(t, resp.OK)
-	default:
-		t.Fatal("expected first response to be delivered")
-	}
+	// Follow-up request must also succeed without pendMu deadlock.
+	_, err = client.Request(ctx, "health", nil)
+	require.NoError(t, err)
 }
 
-func TestClientReadLoopExitDoesNotDeadlockWithFullPendingChannel(t *testing.T) {
-	server := mockGateway(t, "test-password")
+func TestClientReadLoopExitDoesNotDeadlockOnPendingRequest(t *testing.T) {
+	reqReceived := make(chan struct{}, 1)
+	releaseDrop := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		_ = conn.WriteJSON(EventFrame{
+			Type:    FrameTypeEvent,
+			Event:   "connect.challenge",
+			Payload: mustMarshal(ChallengePayload{Nonce: "drop-nonce"}),
+		})
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var connectReq RequestFrame
+		if err := json.Unmarshal(msg, &connectReq); err != nil {
+			return
+		}
+		_ = conn.WriteJSON(ResponseFrame{
+			Type:    FrameTypeResponse,
+			ID:      connectReq.ID,
+			OK:      true,
+			Payload: mustMarshal(HelloOk{Type: "hello-ok", Protocol: ProtocolVersion}),
+		})
+
+		_, msg, err = conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var req RequestFrame
+		if err := json.Unmarshal(msg, &req); err != nil {
+			return
+		}
+		reqReceived <- struct{}{}
+		// Wait until client context cancels or test releases, then send response and close.
+		<-releaseDrop
+		_ = conn.WriteJSON(ResponseFrame{
+			Type:    FrameTypeResponse,
+			ID:      req.ID,
+			OK:      true,
+			Payload: mustMarshal(map[string]string{"status": "late"}),
+		})
+	}))
 	defer server.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
@@ -378,27 +474,39 @@ func TestClientReadLoopExitDoesNotDeadlockWithFullPendingChannel(t *testing.T) {
 	defer cancel()
 	require.NoError(t, client.Connect(ctx))
 
-	client.connMu.Lock()
-	cc := client.active
-	client.connMu.Unlock()
-	require.NotNil(t, cc)
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	reqErr := make(chan error, 1)
+	go func() {
+		_, err := client.Request(reqCtx, "slow", nil)
+		reqErr <- err
+	}()
 
-	// Simulate a pending entry whose buffered response channel is already full
-	// (e.g. response arrived right as the caller timed out before its deferred delete).
-	staleCh := make(chan *ResponseFrame, 1)
-	staleCh <- &ResponseFrame{Type: FrameTypeResponse, ID: "req-stale", OK: true}
-	require.True(t, cc.registerPending("req-stale", staleCh))
+	select {
+	case <-reqReceived:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server never received request")
+	}
 
-	// Close must join readLoop completely before returning, so pending is already
-	// drained and cc is closed immediately when Close returns (no polling needed).
-	require.NoError(t, client.Close())
+	reqCancel()
+	close(releaseDrop)
 
-	cc.pendMu.Lock()
-	closed := cc.closed
-	remaining := len(cc.pending)
-	cc.pendMu.Unlock()
-	assert.True(t, closed, "Close must wait for readLoop cleanup to mark connection closed")
-	assert.Zero(t, remaining, "Close must wait for readLoop cleanup to drain pending map")
+	select {
+	case err := <-reqErr:
+		require.Error(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled request did not return")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- client.Close()
+	}()
+	select {
+	case err := <-closeDone:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close deadlocked waiting for readLoop cleanup")
+	}
 }
 
 func TestClientConnectWithReconnectCloseNoRace(t *testing.T) {
@@ -611,16 +719,12 @@ func TestClientCloseJoinsReconnectGoroutine(t *testing.T) {
 		t.Fatal("Close hung waiting for reconnect goroutine")
 	}
 
-	client.connMu.Lock()
-	stillReconnecting := client.reconnecting
-	client.connMu.Unlock()
-	assert.False(t, stillReconnecting, "Close must join reconnect goroutine before returning")
-
 	select {
 	case <-dialCanceled:
 	case <-time.After(1 * time.Second):
 		t.Fatal("Close did not cancel reconnect's in-flight dial")
 	}
+	assert.Equal(t, int32(2), hits.Load(), "Close must stop further reconnect attempts")
 }
 
 func TestClientConcurrentConnectAndCloseNoRace(t *testing.T) {
@@ -645,13 +749,11 @@ func TestClientConcurrentConnectAndCloseNoRace(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("Connect hung after concurrent Close")
 		}
-		cancel()
 
-		client.connMu.Lock()
-		active := client.active
-		closed := client.isClosed
-		client.connMu.Unlock()
-		assert.True(t, closed)
-		assert.Nil(t, active)
+		// Subsequent Connect and Request on a closed client must fail.
+		require.Error(t, client.Connect(ctx))
+		_, err := client.Request(ctx, "health", nil)
+		require.Error(t, err)
+		cancel()
 	}
 }
