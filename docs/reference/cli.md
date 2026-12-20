@@ -1522,8 +1522,10 @@ Flags:
 Usage: agent-deck feedback bug [flags]
 
 Report a bug as a GitHub issue on asheshgoplani/agent-deck (bug form), with
-version, OS, terminal and the last lines of the agent-deck log attached.
-Home paths become ~; tokens, emails, hostnames and IPs are replaced by placeholders.
+version, OS, terminal and recent log metadata (time, level and component).
+Home paths become ~. Tokens, emails, hostnames and IPs are replaced by placeholders.
+If SSH config has directives or cannot be read safely, the report omits all
+free text and shows only SSH status and available directive counts.
 
 Nothing is sent until you have seen the full issue and answered y.
 With gh installed and logged in it files via `gh issue create`; otherwise
