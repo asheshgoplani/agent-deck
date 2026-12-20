@@ -41,7 +41,7 @@ const (
 const DefaultRetryBudget = 30 * time.Minute
 
 // DefaultRetryBackoffMax caps the wait between two attempts of a send
-// refused before typing (composer_blocked, target_busy). The wait doubles
+// refused before typing (composer_blocked, target_busy, not_ready). The wait doubles
 // from the worker poll up to this cap, so a composer held by a human typing
 // is retried a few times a minute at first and then once a minute until the
 // retry budget ends, not every second (issue #2481: 19 and 15 attempts

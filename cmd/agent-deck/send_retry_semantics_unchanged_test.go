@@ -19,15 +19,17 @@ import (
 // tree and fail if a new verdict is ever added to either set.
 
 // baseNotSentDeliveries is notSentDeliveries at f7017710
-// (`git show f7017710:cmd/agent-deck/session_send_queue_cmd.go`).
-var baseNotSentDeliveries = []string{"acceptance_refused", "composer_blocked", "target_busy"}
+// (`git show f7017710:cmd/agent-deck/session_send_queue_cmd.go`) plus
+// "not_ready", which did not exist then: a readiness wait that timed out ends
+// before the first keystroke (TestNotReady_SendTypesNothing).
+var baseNotSentDeliveries = []string{"acceptance_refused", "composer_blocked", "not_ready", "target_busy"}
 
 // allDeliveryVerdicts is every delivery a `session send` can report, plus the
 // removed "typed_withdrawn", which must never be retryable again.
 var allDeliveryVerdicts = []string{
 	"submitted", "unverified", "delivered", "line_too_long", "menu_open", "pane_gone",
 	"typed_not_submitted", "no_evidence", "send_failed", "composer_blocked", "target_busy",
-	"acceptance_refused", "queued", "queued_socket", "socket_write_failed", "typed_withdrawn",
+	"acceptance_refused", "queued", "queued_socket", "socket_write_failed", "not_ready", "typed_withdrawn",
 }
 
 func TestRetrySemantics_NotSentDeliveriesEqualBase(t *testing.T) {

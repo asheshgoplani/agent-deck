@@ -4951,7 +4951,7 @@ Examples:
   for idle. send-status and delivery events upgrade the verdict when evidence arrives.
   The send is watched until its text lands in
   the transcript (state landed, landed_row_id). A refusal before typing (composer_blocked,
-  target_busy) is retried with a doubling wait capped at 1m; after the 30m budget the send
+  target_busy, not_ready) is retried with a doubling wait capped at 1m; after the 30m budget the send
   fails with a reason, and a sender session gets the failure in its inbox.
   Exit 0 queued, 1 failed at once (e.g. target not running).
 --idempotency-key KEY (queued sends only): a repeat with the same key, target and text returns

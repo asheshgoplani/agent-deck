@@ -152,7 +152,7 @@ func handleSessionSend(profile string, args []string) {
 		fmt.Println("  for idle. send-status and delivery events upgrade the verdict when evidence arrives.")
 		fmt.Println("  The send is watched until its text lands in")
 		fmt.Println("  the transcript (state landed, landed_row_id). A refusal before typing (composer_blocked,")
-		fmt.Println("  target_busy) is retried with a doubling wait capped at 1m; after the 30m budget the send")
+		fmt.Println("  target_busy, not_ready) is retried with a doubling wait capped at 1m; after the 30m budget the send")
 		fmt.Println("  fails with a reason, and a sender session gets the failure in its inbox.")
 		fmt.Println("  Exit 0 queued, 1 failed at once (e.g. target not running).")
 		fmt.Println("--idempotency-key KEY (queued sends only): a repeat with the same key, target and text returns")
@@ -453,19 +453,24 @@ func handleSessionSend(profile string, args []string) {
 		return send.WaitForAgentReady(tmuxSess, inst.Tool, d, sendReadyGates(inst.Tool, *requireInputPrompt))
 	}
 	var acceptanceGuard *codexAcceptanceGuard
-	failReady := func(err error) {
+	// failUntyped ends a send that failed before its first keystroke.
+	failUntyped := func(msg, code, delivery string) {
 		if acceptanceGuard != nil {
 			acceptanceGuard.Release()
 		}
-		msg, code, data := readyFailure(inst.Title, inst.ID, err)
-		if data == nil {
+		out.ErrorWithData(msg, code, map[string]interface{}{
+			"delivery":      delivery,
+			"session_id":    inst.ID,
+			"session_title": inst.Title,
+		})
+		exitCLI(sendFailureExitCode(sendDeliveryResult{delivery: delivery, untyped: true}))
+	}
+	failReady := func(err error) {
+		msg, code, delivery := readyFailure(inst.Title, err)
+		if delivery == deliveryNotReady {
 			telemetry.ErrorOccurred(telemetry.AreaSend, telemetry.KindTimeout, inst.Tool)
-			out.Error(msg, code)
-			exitCLI(1)
 		}
-		out.ErrorWithData(msg, code, data)
-		// A menu refusal while waiting for readiness typed nothing.
-		exitCLI(sendFailureExitCode(sendDeliveryResult{delivery: deliveryMenuOpen, untyped: true}))
+		failUntyped(msg, code, delivery)
 	}
 	readyWaited := false
 
@@ -542,11 +547,7 @@ func handleSessionSend(profile string, args []string) {
 				slashTimeout = 10 * time.Second
 			}
 			if err := waitForSlashCommandReady(tmuxSess, inst.Tool, slashTimeout); err != nil {
-				if acceptanceGuard != nil {
-					acceptanceGuard.Release()
-				}
-				out.Error(fmt.Sprintf("timeout waiting for slash-command registration: %v", err), ErrCodeInvalidOperation)
-				exitCLI(1)
+				failUntyped(fmt.Sprintf("timeout waiting for slash-command registration: %v", err), ErrCodeInvalidOperation, deliveryNotReady)
 			}
 		}
 	}
@@ -2210,18 +2211,12 @@ func sendReadyGates(tool string, requireInputPrompt bool) send.PromptGates {
 	}
 }
 
-// readyFailure is how `session send` reports a failed readiness wait. A menu
-// refusal (send.ErrMenuOpen) is a definitive non-delivery: delivery
-// menu_open and "no keys typed", which the send queue retries. Anything else
-// is a plain timeout with no delivery data (nil data).
-func readyFailure(title, id string, err error) (msg, code string, data map[string]interface{}) {
+// readyFailure is how `session send` reports a failed readiness wait. Both
+// verdicts mean no keys were typed: menu_open for a refused menu
+// (send.ErrMenuOpen), not_ready for a timeout, which the send queue retries.
+func readyFailure(title string, err error) (msg, code, delivery string) {
 	if errors.Is(err, send.ErrMenuOpen) {
-		return fmt.Sprintf("message not submitted to '%s': %v", title, err), ErrCodeDeliveryFailed,
-			map[string]interface{}{
-				"delivery":      deliveryMenuOpen,
-				"session_id":    id,
-				"session_title": title,
-			}
+		return fmt.Sprintf("message not submitted to '%s': %v", title, err), ErrCodeDeliveryFailed, deliveryMenuOpen
 	}
-	return fmt.Sprintf("timeout waiting for agent: %v", err), ErrCodeInvalidOperation, nil
+	return fmt.Sprintf("timeout waiting for agent: %v", err), ErrCodeInvalidOperation, deliveryNotReady
 }

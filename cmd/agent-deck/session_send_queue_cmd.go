@@ -625,6 +625,7 @@ var notSentDeliveries = map[string]bool{
 	deliveryTargetBusy:        true,
 	deliveryComposerBlocked:   true,
 	deliveryAcceptanceRefused: true,
+	deliveryNotReady:          true,
 }
 
 // codexUnavailableRefusalLimit is how many consecutive "Codex identity
@@ -638,9 +639,9 @@ const codexUnavailableRefusalLimit = 5
 
 // classifyChild reads a `session send --json` result. Only a refusal that
 // guarantees nothing was typed may be retried. Every other failure — an open
-// menu, a readiness timeout, no_evidence, a crash — may have typed the text,
-// so it is never reported failed (a client that resends on failed would
-// double the message): it settles as typed and the transcript decides.
+// menu, no_evidence, a crash — may have typed the text, so it is never
+// reported failed (a client that resends on failed would double the message):
+// it settles as typed and the transcript decides.
 func classifyChild(result map[string]interface{}, code int) (childOutcome, string) {
 	delivery, _ := result["delivery"].(string)
 	success, _ := result["success"].(bool)

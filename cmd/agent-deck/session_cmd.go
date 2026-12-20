@@ -891,6 +891,10 @@ const (
 	// submission, another session owning the identity, the acceptance lock
 	// held by another send). Nothing was typed, so a retry is safe.
 	deliveryAcceptanceRefused = "acceptance_refused"
+	// deliveryNotReady: no input sent because the target never became ready
+	// within the readiness budget. The wait only reads the pane and ends
+	// before the first keystroke, so a retry is safe.
+	deliveryNotReady = "not_ready"
 	// deliveryQueued: the message was typed and Entered once, and the
 	// target's hook-driven status reports it mid-turn (issue #2033). Claude
 	// holds such input as a queued message and takes it up when the turn

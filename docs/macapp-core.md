@@ -57,9 +57,10 @@ file) takes it from there:
    `<send_id>.result`, so it finishes even if the worker dies.
 3. The child's result decides the next state: `submitted` when the harness
    confirmed it, `typed` otherwise. Only refusals that guarantee nothing was
-   typed (`target_busy`, `composer_blocked`, Codex `acceptance_refused`)
-   go back to `queued` and are retried. Anything else the child reports
-   (`menu_open`, a readiness timeout, `no_evidence`, a failure it printed)
+   typed (`target_busy`, `composer_blocked`, Codex `acceptance_refused`,
+   and `not_ready`, a readiness timeout) go back to `queued` and are
+   retried. Anything else the child reports (`menu_open` without "no keys
+   typed", `no_evidence`, a failure it printed)
    may have typed the text: the record stays `typed` with
    `reason: "outcome unknown (…)"` and the transcript decides. It is never
    `failed`, because a client that resends on `failed` would double the
@@ -80,7 +81,7 @@ file) takes it from there:
    restarted after a process exit without retyping.
 5. The retry budget is 30 minutes (`deadline`), then `failed` with a reason
    (only ever when nothing was typed). A refusal before typing
-   (`composer_blocked`, `target_busy`) is retried after a wait that doubles
+   (`composer_blocked`, `target_busy`, `not_ready`) is retried after a wait that doubles
    from the worker poll up to 1 minute (`AGENTDECK_SEND_RETRY_BACKOFF_MAX`).
    A failed send is reported to the sender: `sender` is on every
    `session.send` frame, and a sender session gets a `send_failed` record
