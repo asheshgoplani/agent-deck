@@ -277,3 +277,38 @@ func TestAntigravityDraftFooter(t *testing.T) {
 		}
 	}
 }
+
+// A working Antigravity animates a spinner right above its composer (agy 1.6.1,
+// captured live). Every tick made a message with short lines read as a menu.
+func TestAntigravitySpinnerTicks(t *testing.T) {
+	const message = "line 1 of a report\nline 2 of a report\nline 3 of a report\n> a quoted last line"
+	const typed = "> line 1 of a report\n  line 2 of a report\n  line 3 of a report\n  > a quoted last line\n"
+	const footer = "esc to cancel                    auto · Gemini Neon · high\n"
+	pane := func(above, composer string) string {
+		return "banner\n> essay\n" + above + "\n" + tallRule + composer + tallRule + footer
+	}
+	own := newOwnText(GateAntigravity, trimmedLines(pane("⣷  Generating...", ">\n")), nil, message)
+	for _, above := range []string{"⣷  Generating...", "⣯  Generating...", "⡿  Drafting the fourth paragraph"} {
+		if !composerAtInput(GateAntigravity, pane(above, typed), nil, own) {
+			t.Errorf("under %q: the Enter of our own text is withheld", above)
+		}
+	}
+	const menu = "> Yes, I trust this folder\n  No, exit\n"
+	for name, p := range map[string]string{
+		"menu under a tick":            pane("⣯  Generating...", menu),
+		"our text, then a menu":        pane("⣯  Generating...", "> line 1 of a report\n  line 2 of a report\n  Trust it?\n  > Yes\n    No\n"),
+		"another row above":            pane("Choose a line:", typed),
+		"spinner words without a tick": pane("Generating...", typed),
+	} {
+		if composerAtInput(GateAntigravity, p, nil, own) {
+			t.Errorf("%s: gets the Enter", name)
+		}
+	}
+	// A quoted picker of four rows equals the end of the message: not ours
+	// once anything above it has changed, a spinner included.
+	const picker = "> /srv/worktrees/project-one\n  /srv/worktrees/project-two\n  /srv/worktrees/project-three\n  /srv/worktrees/project-four\n"
+	quoted := newOwnText(GateAntigravity, trimmedLines(pane("⣷  Generating...", ">\n")), nil, "It asks me this:\n"+strings.TrimPrefix(picker, "> "))
+	if composerAtInput(GateAntigravity, pane("⣯  Generating...", picker), nil, quoted) {
+		t.Error("a quoted picker under a tick gets the Enter")
+	}
+}

@@ -408,6 +408,7 @@ type ownText struct {
 	row   int
 	lines int    // the message's line breaks: how far a paste can scroll it
 	draft string // what Antigravity's composer already held, squashed
+	spins bool   // Antigravity: a spinner row above the composer may tick
 }
 
 // ownAbove is how many rows above the input row must stay unchanged.
@@ -436,7 +437,7 @@ func newOwnText(tool string, lines []string, patterns *tmux.ResolvedPatterns, me
 	for _, l := range lines[from:minInt(row, len(lines))] {
 		above = append(above, strings.TrimRight(l, " \t\u00a0"))
 	}
-	return &ownText{want: squash(tmux.MessageText(message)), above: above, row: row, lines: strings.Count(tmux.MessageText(message), "\n"), draft: antigravityDraft(tool, lines)}
+	return &ownText{want: squash(tmux.MessageText(message)), above: above, row: row, lines: strings.Count(tmux.MessageText(message), "\n"), draft: antigravityDraft(tool, lines), spins: tool == GateAntigravity}
 }
 
 func minInt(a, b int) int {
@@ -497,7 +498,11 @@ func anyTrue(b []bool) bool {
 // ownBlock is ownMarks for a block that starts on row input.
 func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 	ours := make([]bool, len(lines))
-	if input < 0 || input >= len(lines) || !sameAbove(lines, input, own.above) {
+	if input < 0 || input >= len(lines) {
+		return ours
+	}
+	still := sameAbove(lines, input, own.above)
+	if !still && !(own.spins && sameAboveSpinner(lines, input, own.above)) {
 		return ours
 	}
 	if len(own.above) < ownAbove && input != own.row {
@@ -537,8 +542,9 @@ func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 		return mark(last)
 	}
 	// A framed composer scrolled to its end: the frame's rows are the tail
-	// of the message.
-	if reg.framed {
+	// of the message. A menu our message quotes reads the same, so here not
+	// even a spinner may have ticked.
+	if reg.framed && still {
 		var rest strings.Builder
 		for i := input + 1; i <= end; i++ {
 			rest.WriteString(squash(stripBox(lines[i])))
@@ -575,6 +581,18 @@ func sameAbove(lines []string, row int, above []string) bool {
 		}
 	}
 	return true
+}
+
+// antigravitySpinner is the row a working Antigravity animates right above its
+// composer: "⣷  Generating...". Its glyph and its words change all the time.
+var antigravitySpinner = regexp.MustCompile(`^[\x{2801}-\x{28FF}]  \S`)
+
+// sameAboveSpinner is sameAbove for a spinner row over the composer's border,
+// which was one before too.
+func sameAboveSpinner(lines []string, row int, above []string) bool {
+	return len(above) == ownAbove && row >= ownAbove && row <= len(lines) &&
+		antigravitySpinner.MatchString(above[0]) && antigravitySpinner.MatchString(lines[row-ownAbove]) &&
+		sameAbove(lines, row, above[1:])
 }
 
 // minTypedBlock is how much of a long message a block of rows must show to
