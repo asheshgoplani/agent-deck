@@ -27,6 +27,12 @@ import (
 //
 // Implements issue #1029 (--with-state / --with-state-and-gitignored).
 func MaterializeWipFromParent(parentDir, childDir string, includeIgnored bool) error {
+	return MaterializeWipFromParentWithWarnings(parentDir, childDir, includeIgnored, os.Stderr)
+}
+
+// MaterializeWipFromParentWithWarnings routes copy advisories to stderr
+// instead of the process terminal, so a TUI can collect them in WorktreeOutput.
+func MaterializeWipFromParentWithWarnings(parentDir, childDir string, includeIgnored bool, stderr io.Writer) error {
 	parentRoot, err := GetRepoRoot(parentDir)
 	if err != nil {
 		return fmt.Errorf("resolve parent worktree root: %w", err)
@@ -48,7 +54,7 @@ func MaterializeWipFromParent(parentDir, childDir string, includeIgnored bool) e
 	}
 
 	// 3. Copy untracked files (and gitignored on opt-in).
-	if err := copyUntrackedFromParent(parentRoot, childDir, includeIgnored); err != nil {
+	if err := copyUntrackedFromParent(parentRoot, childDir, includeIgnored, stderr); err != nil {
 		return fmt.Errorf("materialize untracked: %w", err)
 	}
 
@@ -136,7 +142,7 @@ func applyDiffFromParent(parentDir, childDir string, cached bool) error {
 // copyUntrackedFromParent enumerates parent's untracked (and optionally
 // gitignored) files and copies them to childDir, preserving file mode and
 // symlink target.
-func copyUntrackedFromParent(parentDir, childDir string, includeIgnored bool) error {
+func copyUntrackedFromParent(parentDir, childDir string, includeIgnored bool, stderr io.Writer) error {
 	lsArgs := []string{"-C", parentDir, "ls-files", "--others", "-z", "--exclude-standard"}
 	if includeIgnored {
 		// --ignored alone with --exclude-standard lists only ignored entries;
@@ -152,13 +158,13 @@ func copyUntrackedFromParent(parentDir, childDir string, includeIgnored bool) er
 		if err != nil {
 			return err
 		}
-		return copyEachFile(parentDir, childDir, append(nonIgnored, ignored...))
+		return copyEachFile(parentDir, childDir, append(nonIgnored, ignored...), stderr)
 	}
 	files, err := runListZ(lsArgs...)
 	if err != nil {
 		return err
 	}
-	return copyEachFile(parentDir, childDir, files)
+	return copyEachFile(parentDir, childDir, files, stderr)
 }
 
 func runListZ(args ...string) ([]string, error) {
@@ -178,21 +184,21 @@ func runListZ(args ...string) ([]string, error) {
 	return strings.Split(raw, "\x00"), nil
 }
 
-func copyEachFile(srcDir, dstDir string, rels []string) error {
+func copyEachFile(srcDir, dstDir string, rels []string, stderr io.Writer) error {
 	for _, rel := range rels {
 		if rel == "" {
 			continue
 		}
-		src := filepath.Join(srcDir, rel)
-		dst := filepath.Join(dstDir, rel)
-		if err := copyOneFile(src, dst); err != nil {
+		if err := copyOneFile(srcDir, dstDir, rel, stderr); err != nil {
 			return fmt.Errorf("copy %s: %w", rel, err)
 		}
 	}
 	return nil
 }
 
-func copyOneFile(src, dst string) error {
+func copyOneFile(srcDir, dstDir, rel string, stderr io.Writer) error {
+	src := filepath.Join(srcDir, rel)
+	dst := filepath.Join(dstDir, rel)
 	info, err := os.Lstat(src)
 	if err != nil {
 		return err
@@ -207,7 +213,11 @@ func copyOneFile(src, dst string) error {
 		}
 		// Replace any existing entry — child is fresh, but be defensive.
 		_ = os.Remove(dst)
-		return os.Symlink(target, dst)
+		if err := os.Symlink(target, dst); err != nil {
+			return err
+		}
+		warnOutsideSource(stderr, "worktree state", srcDir, rel)
+		return nil
 	}
 	if info.IsDir() {
 		// `git ls-files --others` doesn't emit directories directly, but

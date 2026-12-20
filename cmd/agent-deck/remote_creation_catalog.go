@@ -242,6 +242,9 @@ func applyCreationExtras(inst *session.Instance, query string, additional []stri
 		if createErr != nil {
 			return createErr
 		}
+		for _, warning := range result.Warnings {
+			fmt.Fprintln(os.Stderr, warning)
+		}
 		inst.ProjectPath = result.MappedPaths[0]
 		inst.AdditionalPaths = result.MappedPaths[1:]
 	} else {

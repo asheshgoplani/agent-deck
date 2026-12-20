@@ -136,6 +136,8 @@ Multiple agents can work on the same repo without conflicts. Each worktree is an
 - `agent-deck add . --worktree feature/b -b --location subdirectory` places the worktree under `.worktrees/` inside the repo
 - `agent-deck worktree cleanup` finds and removes orphaned worktrees
 
+For gitignored files matched by `.worktreeinclude`, a symlink to a regular file becomes a plain copy. Agent Deck warns once per link that resolves outside the repository and still copies the file.
+
 Configure the default worktree location in `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/agent-deck/config.toml`):
 
 ```toml

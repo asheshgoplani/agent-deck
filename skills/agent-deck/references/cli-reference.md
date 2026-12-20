@@ -386,6 +386,8 @@ agent-deck session fork <id|title> [-t "title"] [-g "group"] [-w <branch> [-b] [
 
 Creates a new session with the same conversation context for supported tools. The fork records the session it was forked from: `forked_from` (that session's id) appears in the fork's `--json` output, in `session show --json` (always present, `""` when the session is not a fork) and in `list --json` (only on forks). Look the title up by id: the origin may have been renamed or removed since. Sessions forked before this field existed have no `forked_from`. `-w` forks into a new worktree for the branch (`-b` creates the branch); `--with-state` carries the parent's uncommitted changes (`--with-state-and-gitignored` also copies gitignored files such as `.env`). `-g` resolves like `add -g` (see [Group Commands](#group-commands)); without `-g` the fork goes into the parent's group.
 
+Git forks with `--with-state` preserve untracked symlinks and warn once per link that resolves outside the parent repository. This also applies to ignored links with `--with-state-and-gitignored`. The subsequent [`.worktreeinclude`](../../../docs/guide/worktrees.md#copying-gitignored-files-worktreeinclude) step skips existing destinations. When it copies a link to a regular file, it copies the contents and warns once if the target is outside the repository.
+
 In the TUI, quick fork (`f`) is comprehensive by default: it creates a new git worktree + branch, carries the parent's uncommitted state, matches Docker isolation, and inherits the Claude launch options. Defaults are configured in the `[fork]` section — see [config-reference.md](config-reference.md#fork-section). The Web/API fork is a plain tool-native fork and does not apply the `[fork]` defaults.
 
 **Requirements:**

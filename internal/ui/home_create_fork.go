@@ -10,11 +10,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/git"
 	"github.com/asheshgoplani/agent-deck/internal/jujutsu"
@@ -63,7 +65,7 @@ func (h *Home) createSessionInGroupWithWorktreeAndOptions(
 	// resolver the same parent conductor the dialog validated with.
 	accountParent := h.getInstanceByID(parentSessionID)
 	return func() tea.Msg {
-		var setupWarning string // non-fatal worktree setup-script failure, if any
+		var setupWarning string // non-fatal worktree warnings, if any
 
 		uiLog.Info("create_session_start",
 			slog.String("name", name),
@@ -245,12 +247,12 @@ func (h *Home) createSessionInGroupWithWorktreeAndOptions(
 				if wtSettingsErr != nil {
 					return sessionCreatedMsg{err: fmt.Errorf("invalid directory-local config: %w", wtSettingsErr), tempID: tempID}
 				}
-				if dirLocalNotice != "" {
-					setupWarning = formatSetupWarning(&dirLocalNoticeError{notice: dirLocalNotice})
-				}
 				wtResult := session.CreateMultiRepoWorktreesWithOptions(allPaths, parentDir, worktreeBranch, wtSettings)
 				for _, w := range wtResult.Warnings {
 					uiLog.Warn("multi_repo_worktree", slog.String("detail", w))
+				}
+				if notice := withWorktreeWarnings(nil, dirLocalNotice, wtResult.Warnings); notice != nil {
+					setupWarning = formatSetupWarning(notice)
 				}
 				inst.MultiRepoWorktrees = wtResult.Worktrees
 				inst.ProjectPath = wtResult.MappedPaths[0]
@@ -338,10 +340,8 @@ func (h *Home) createSessionInGroupWithWorktreeAndOptions(
 // jujutsu backends only the workspace is created (setup-script behavior is
 // git-only per the vcsbackend convention).
 //
-// setupErr is the non-fatal setup-script failure (nil on success): the worktree
-// is created regardless, but the caller surfaces setupErr to the user. err is
-// the fatal worktree-creation error. The setup output's tail is logged here; only
-// the concise setupErr is returned for display (see formatSetupWarning).
+// setupErr carries non-fatal copy and config notices and any setup-script
+// failure for the footer. err is the fatal worktree-creation error.
 // sourceDir is the directory the session was created/forked from; when
 // `[worktree] sparse_checkout = "inherit"` is set, the new worktree inherits
 // ITS sparse-checkout state (#1708). backend.RepoDir() must not be used for
@@ -355,12 +355,16 @@ func createWorktreeWithSetupAndLog(backend vcs.Backend, wtPath, branch, sourceDi
 	if settingsErr != nil {
 		return nil, fmt.Errorf("invalid directory-local config: %w", settingsErr)
 	}
+	output := &git.WorktreeOutput{Writer: &buf}
 	setupErr, err = vcsbackend.CreateWorktreeWithSetup(backend, wtPath, branch,
 		wtSettings.CreateOptions(sourceDir),
-		&buf, &buf, wtSettings.SetupTimeout())
+		output, output, wtSettings.SetupTimeout())
 	if err != nil {
 		telemetry.ErrorOccurred(telemetry.AreaWorktree, telemetry.ErrKindOf(err), "")
 		return nil, err
+	}
+	for _, w := range output.Warnings {
+		uiLog.Warn("worktree_outside_source", slog.String("path", wtPath), slog.String("warning", w))
 	}
 	if setupErr != nil {
 		uiLog.Warn("worktree_setup_script_failed", slog.String("error", setupErr.Error()), slog.String("output", setupOutputForLog(buf.String())))
@@ -368,7 +372,7 @@ func createWorktreeWithSetupAndLog(backend vcs.Backend, wtPath, branch, sourceDi
 	}
 	// A skipped untrusted dir-local config changes which settings applied;
 	// the footer is the only place the TUI user sees that.
-	return withDirLocalNotice(setupErr, dirLocalNotice), nil
+	return withWorktreeWarnings(setupErr, dirLocalNotice, output.Warnings), nil
 }
 
 // dirLocalNoticeError carries the notice that a directory-local config was
@@ -388,6 +392,24 @@ func (e *dirLocalNoticeError) Error() string {
 
 func (e *dirLocalNoticeError) Unwrap() error { return e.setup }
 
+// worktreeWarningsError carries non-fatal worktree advisories (such as outside
+// symlink copies or multi-repo warnings) alongside any setup failure or
+// dir-local notice. Unwrap keeps errors.Is/As working on the wrapped error.
+type worktreeWarningsError struct {
+	warnings []string
+	setup    error
+}
+
+func (e *worktreeWarningsError) Error() string {
+	joined := strings.Join(e.warnings, "; ")
+	if e.setup == nil {
+		return joined
+	}
+	return e.setup.Error() + "; " + joined
+}
+
+func (e *worktreeWarningsError) Unwrap() error { return e.setup }
+
 // setupWarningMaxLen bounds the setup-script failure text shown in the footer,
 // which is height-constrained and auto-dismisses. More of the output (its last
 // setupLogMaxLines lines, setupLogMaxBytes at most) is in uiLog.
@@ -397,13 +419,22 @@ const setupWarningMaxLen = 300
 // sanitized footer line: ANSI stripped, whitespace collapsed, capped. The
 // verbose output stays in the log (see createWorktreeWithSetupAndLog).
 func formatSetupWarning(setupErr error) string {
-	var notice *dirLocalNoticeError
-	if errors.As(setupErr, &notice) {
-		msg := truncateSetupWarning(strings.Join(strings.Fields(tmux.StripANSI(notice.notice)), " "))
-		if notice.setup == nil {
+	switch e := setupErr.(type) {
+	case *worktreeWarningsError:
+		msg := formatWorktreeWarnings(e.warnings)
+		if e.setup == nil {
 			return msg
 		}
-		return formatSetupWarning(notice.setup) + " · " + msg
+		if msg == "" {
+			return formatSetupWarning(e.setup)
+		}
+		return formatSetupWarning(e.setup) + " · " + msg
+	case *dirLocalNoticeError:
+		msg := truncateDisplay(strings.Join(strings.Fields(tmux.StripANSI(e.notice)), " "), setupWarningMaxLen, "…")
+		if e.setup == nil {
+			return msg
+		}
+		return formatSetupWarning(e.setup) + " · " + msg
 	}
 	msg := strings.Join(strings.Fields(tmux.StripANSI(setupErr.Error())), " ")
 	// Append the last lines of the script's output (#2637) so the footer says
@@ -426,6 +457,30 @@ func formatSetupWarning(setupErr error) string {
 		return msg
 	}
 	return "worktree setup script failed: " + msg
+}
+
+// formatWorktreeWarnings renders worktree advisories for the footer. When
+// multiple advisories exceed setupWarningMaxLen, it reports the count and
+// directs the user to the log (where every advisory was logged individually)
+// instead of truncating and dropping entries.
+func formatWorktreeWarnings(warnings []string) string {
+	cleaned := make([]string, 0, len(warnings))
+	for _, w := range warnings {
+		if s := strings.Join(strings.Fields(tmux.StripANSI(w)), " "); s != "" {
+			cleaned = append(cleaned, s)
+		}
+	}
+	if len(cleaned) == 0 {
+		return ""
+	}
+	joined := strings.Join(cleaned, " · ")
+	if lipgloss.Width(joined) <= setupWarningMaxLen {
+		return joined
+	}
+	if len(cleaned) == 1 {
+		return truncateDisplay(cleaned[0], setupWarningMaxLen, "… (see log)")
+	}
+	return fmt.Sprintf("%d worktree warnings (see log)", len(cleaned))
 }
 
 // truncateSetupWarning caps msg at setupWarningMaxLen runes. Truncate by
@@ -1069,6 +1124,7 @@ type forkWithStateWorktreeDeps struct {
 	hasSubmodules             func(string) bool
 	headCommit                func(string) (string, error)
 	createAtStartPoint        func(string, string, string, string) (bool, error)
+	copyOutput                *git.WorktreeOutput
 	materialize               func(string, string, bool) error
 	processInclude            func(string, string, io.Writer) error
 	runSetup                  func(string, string, io.Writer, io.Writer, time.Duration) error
@@ -1104,6 +1160,7 @@ func defaultForkWithStateWorktreeDeps(sparseSourceDir string) forkWithStateWorkt
 		}
 	}
 	createOpts := wtSettings.CreateOptions(sparseSourceDir)
+	copyOutput := &git.WorktreeOutput{Writer: io.Discard}
 	return forkWithStateWorktreeDeps{
 		dirLocalNotice:            dirLocalNotice,
 		statPath:                  os.Stat,
@@ -1115,7 +1172,10 @@ func defaultForkWithStateWorktreeDeps(sparseSourceDir string) forkWithStateWorkt
 		createAtStartPoint: func(repoDir, worktreePath, branch, startPoint string) (bool, error) {
 			return git.CreateWorktreeAtStartPointWithOptions(repoDir, worktreePath, branch, startPoint, createOpts)
 		},
-		materialize:    git.MaterializeWipFromParent,
+		copyOutput: copyOutput,
+		materialize: func(parent, child string, ignored bool) error {
+			return git.MaterializeWipFromParentWithWarnings(parent, child, ignored, copyOutput)
+		},
 		processInclude: git.ProcessWorktreeInclude,
 		runSetup:       git.RunWorktreeSetupAfterCreate,
 		removeWorktree: git.RemoveWorktree,
@@ -1377,8 +1437,8 @@ func rollbackForkWithStateWorktree(repoRoot, worktreePath, branch string) error 
 // the CLI safeguards from #1263. Defined after forkSessionCmdWithOptions so the
 // call site (not this definition) is the structurally-first reference.
 //
-// setupErr is the non-fatal setup-script failure (nil on success); the fork is
-// complete regardless, but the caller surfaces it. err is the fatal error.
+// setupErr carries non-fatal notices and setup failures to the footer.
+// err is the fatal error.
 func forkWithStateWorktree(parentPath, repoRoot, worktreePath, branch string, state git.WorktreeStateOptions, deps forkWithStateWorktreeDeps) (setupErr error, err error) {
 	if state.WithIgnored {
 		state.WithState = true
@@ -1452,7 +1512,11 @@ func forkWithStateWorktree(parentPath, repoRoot, worktreePath, branch string, st
 		}
 		return nil, fmt.Errorf("failed to materialize parent state: %w; cleanup also failed (%s); manual cleanup required: rm -rf %q%s", err, strings.Join(cleanupErrs, "; "), worktreePath, branchHint)
 	}
-	if err := deps.processInclude(repoRoot, worktreePath, io.Discard); err != nil {
+	var copyOut io.Writer = io.Discard
+	if deps.copyOutput != nil {
+		copyOut = deps.copyOutput
+	}
+	if err := deps.processInclude(repoRoot, worktreePath, copyOut); err != nil {
 		uiLog.Warn("fork_with_state_worktreeinclude_failed", slog.String("path", worktreePath), slog.String("err", err.Error()))
 	}
 	var setupBuf bytes.Buffer
@@ -1462,9 +1526,27 @@ func forkWithStateWorktree(parentPath, repoRoot, worktreePath, branch string, st
 		// the whole fork. The output's tail is logged (setupOutputForLog); the
 		// concise error is returned so the caller can surface it in the UI.
 		uiLog.Warn("fork_with_state_setup_failed", slog.String("path", worktreePath), slog.String("err", scriptErr.Error()), slog.String("output", setupOutputForLog(setupBuf.String())))
-		return withDirLocalNotice(withSetupOutputTail(scriptErr, setupBuf.String()), deps.dirLocalNotice), nil
+		setupErr = withSetupOutputTail(scriptErr, setupBuf.String())
 	}
-	return withDirLocalNotice(nil, deps.dirLocalNotice), nil
+	var copyWarnings []string
+	if deps.copyOutput != nil {
+		copyWarnings = deps.copyOutput.Warnings
+	}
+	for _, w := range copyWarnings {
+		uiLog.Warn("worktree_outside_source", slog.String("path", worktreePath), slog.String("warning", w))
+	}
+	return withWorktreeWarnings(setupErr, deps.dirLocalNotice, copyWarnings), nil
+}
+
+// withWorktreeWarnings attaches a skipped-dir-local-config notice and any
+// worktree advisories to the setup result, keeping dirLocalNotice visible even
+// when multiple advisories are summarized with a count in the footer.
+func withWorktreeWarnings(setupErr error, dirLocalNotice string, warnings []string) error {
+	setupErr = withDirLocalNotice(setupErr, dirLocalNotice)
+	if len(warnings) == 0 {
+		return setupErr
+	}
+	return &worktreeWarningsError{warnings: slices.Clone(warnings), setup: setupErr}
 }
 
 // withDirLocalNotice attaches a skipped-dir-local-config notice to the

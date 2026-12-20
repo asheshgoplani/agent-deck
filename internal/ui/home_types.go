@@ -57,7 +57,7 @@ type sessionCreatedMsg struct {
 	instance     *session.Instance
 	err          error
 	tempID       string // matches creatingSessions key for placeholder removal
-	setupWarning string // non-fatal worktree setup-script failure, shown after a successful create
+	setupWarning string // non-fatal worktree warnings, shown after a successful create
 	// reservedTitle is the title the New Session dialog held for this create
 	// so a second quick create derives a different name (#2913); released
 	// when this message arrives, on success or error.
@@ -69,7 +69,7 @@ type sessionForkedMsg struct {
 	sourceID     string // ID of the source session that was forked (for cleanup)
 	notice       string // non-fatal degradation notice shown after a successful fork
 	err          error
-	setupWarning string // non-fatal worktree setup-script failure, shown after a successful fork
+	setupWarning string // non-fatal worktree warnings, shown after a successful fork
 }
 
 type refreshMsg struct{}
