@@ -436,7 +436,7 @@ run_repo_scripts = "never"
 
 ### `.worktreeinclude`
 
-`.worktreeinclude` copies ignored files, often `.env` and other secrets, from your main checkout into each new worktree. Only let it copy secrets into worktrees of branches you trust. Before you make a worktree for someone else's branch, review the branch, or take the secret patterns out of `.worktreeinclude` first. See [Copying gitignored files](worktrees.md#copying-gitignored-files-worktreeinclude).
+`.worktreeinclude` copies ignored files, often `.env` and other secrets, from your main checkout into each new worktree. A source symlink can bring in a file from outside the repository. Agent Deck warns once per such link and still copies the file contents into the worktree. Only let it copy secrets into worktrees of branches you trust. Before you make a worktree for someone else's branch, review the branch, or take the secret patterns out of `.worktreeinclude` first. See [Copying gitignored files](worktrees.md#copying-gitignored-files-worktreeinclude).
 
 ## Reporting a problem
 

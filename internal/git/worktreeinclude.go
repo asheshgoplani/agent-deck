@@ -70,14 +70,7 @@ func ProcessWorktreeInclude(repoDir, worktreePath string, stderr io.Writer) erro
 	defer root.Close()
 
 	for _, rel := range gitignored {
-		src := filepath.Join(repoDir, rel)
-
-		srcInfo, err := os.Stat(src)
-		if err != nil {
-			continue
-		}
-
-		if err := copyEntry(root, src, rel, srcInfo, stderr); err != nil {
+		if err := copyEntry(root, repoDir, rel, stderr); err != nil {
 			var linkErr *destLinkError
 			if errors.As(err, &linkErr) {
 				warnSymlinkDest(stderr, rel, linkErr.path)
@@ -365,6 +358,26 @@ func (e *destLinkError) Error() string {
 	return e.path + " is a symlink in the worktree"
 }
 
+// warnOutsideSource is advisory. Unresolvable links keep their usual copy
+// behavior. Quote the entry so a newline in its name cannot split the warning.
+func warnOutsideSource(stderr io.Writer, operation, repoDir, rel string) {
+	if stderr == nil {
+		return
+	}
+	root, err := canonicalRepoRoot(repoDir)
+	if err != nil {
+		return
+	}
+	target, err := filepath.EvalSymlinks(filepath.Join(root, rel))
+	if err != nil {
+		return
+	}
+	relative, err := filepath.Rel(root, target)
+	if err != nil || !filepath.IsLocal(relative) {
+		fmt.Fprintf(stderr, "%s: warning: %q resolves outside the repository\n", operation, rel)
+	}
+}
+
 func warnSymlinkDest(stderr io.Writer, rel, link string) {
 	fmt.Fprintf(stderr, "worktreeinclude: skipped %s: %s is a symlink in the worktree\n", rel, link)
 }
@@ -449,12 +462,25 @@ func openDestDirs(root *os.Root, rel string, lastPerm fs.FileMode) (*os.Root, er
 	return dir, nil
 }
 
-// copyEntry copies src to rel inside root. No component of rel that is a
+// copyEntry copies rel from repoDir into root. No component of rel that is a
 // symbolic link in the worktree is followed; that case returns a
 // *destLinkError. An existing file at rel is kept.
-func copyEntry(root *os.Root, src, rel string, info os.FileInfo, stderr io.Writer) error {
+func copyEntry(root *os.Root, repoDir, rel string, stderr io.Writer) error {
+	src := filepath.Join(repoDir, rel)
+	info, err := os.Lstat(src)
+	if err != nil {
+		return nil
+	}
 	if info.IsDir() {
-		return copyDir(root, src, rel, stderr)
+		return copyDir(root, repoDir, rel, stderr)
+	}
+	isLink := info.Mode()&fs.ModeSymlink != 0
+	if isLink {
+		resolved, err := os.Stat(src)
+		if err != nil {
+			return nil
+		}
+		info = resolved
 	}
 	if !info.Mode().IsRegular() {
 		return nil
@@ -473,6 +499,9 @@ func copyEntry(root *os.Root, src, rel string, info os.FileInfo, stderr io.Write
 			return &destLinkError{path: path.Clean(filepath.ToSlash(rel))}
 		}
 		return nil
+	}
+	if isLink {
+		warnOutsideSource(stderr, "worktreeinclude", repoDir, rel)
 	}
 	return copyFile(parent, src, name, info.Mode())
 }
@@ -504,10 +533,11 @@ func copyFile(root *os.Root, src, rel string, mode os.FileMode) (err error) {
 	return err
 }
 
-// copyDir copies the tree at src to rel inside root. Existing files are kept,
+// copyDir copies the tree at rel from repoDir into root. Existing files are kept,
 // and an entry whose destination is a symbolic link is skipped with a warning.
 // A source that is itself a link to a directory copies nothing, as before.
-func copyDir(root *os.Root, src, rel string, stderr io.Writer) error {
+func copyDir(root *os.Root, repoDir, rel string, stderr io.Writer) error {
+	src := filepath.Join(repoDir, rel)
 	srcInfo, err := os.Lstat(src)
 	if err != nil {
 		return err
@@ -520,13 +550,14 @@ func copyDir(root *os.Root, src, rel string, stderr io.Writer) error {
 		return err
 	}
 	defer dir.Close()
-	return copyDirInto(dir, src, path.Clean(filepath.ToSlash(rel)), stderr)
+	return copyDirInto(dir, repoDir, path.Clean(filepath.ToSlash(rel)), stderr)
 }
 
-// copyDirInto copies the entries of src into dir, which is rel inside the
+// copyDirInto copies entries from repoDir at rel into dir inside the
 // worktree. Subdirectories are opened through openDestDir, so a link at any
 // level is skipped, not followed.
-func copyDirInto(dir *os.Root, src, rel string, stderr io.Writer) error {
+func copyDirInto(dir *os.Root, repoDir, rel string, stderr io.Writer) error {
+	src := filepath.Join(repoDir, rel)
 	entries, err := os.ReadDir(src)
 	if err != nil {
 		return err
@@ -556,7 +587,7 @@ func copyDirInto(dir *os.Root, src, rel string, stderr io.Writer) error {
 			if err != nil {
 				return err
 			}
-			err = copyDirInto(child, p, target, stderr)
+			err = copyDirInto(child, repoDir, target, stderr)
 			child.Close()
 			if err != nil {
 				return err
@@ -574,6 +605,7 @@ func copyDirInto(dir *os.Root, src, rel string, stderr io.Writer) error {
 			if serr != nil || !resolved.Mode().IsRegular() {
 				continue
 			}
+			warnOutsideSource(stderr, "worktreeinclude", repoDir, target)
 			mode = resolved.Mode()
 		} else if !mode.IsRegular() {
 			continue

@@ -112,7 +112,7 @@ func CreateWorktreeWithSetupOptions(repoDir, worktreePath, branchName string, st
 	}
 
 	if state.WithState {
-		if matErr := MaterializeWipFromParent(repoDir, worktreePath, state.WithIgnored); matErr != nil {
+		if matErr := materializeWipFromParent(repoDir, worktreePath, state.WithIgnored, stderr); matErr != nil {
 			var cleanupErrs []string
 			if rmErr := RemoveWorktree(repoDir, worktreePath, true); rmErr != nil {
 				cleanupErrs = append(cleanupErrs, fmt.Sprintf("worktree remove failed: %v", rmErr))

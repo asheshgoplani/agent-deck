@@ -227,6 +227,7 @@ branch_prefix       = "fork/" # auto branch name = <branch_prefix><sanitized-tit
 - Unset keys default to the values shown above. The `[fork]` section is **independent** of `[worktree].default_enabled` / `[docker].default_enabled` (those govern non-fork session creation).
 - `docker = "auto"` forks into a fresh container only when the parent is already sandboxed.
 - `branch_prefix` applies to both quick fork and the dialog's suggested branch name.
+- When a Git fork carries untracked or ignored symlinks, it preserves each link and warns once if it resolves outside the parent repository. [`.worktreeinclude`](worktrees.md#copying-gitignored-files-worktreeinclude) runs afterwards and skips existing destinations.
 - `with_ignored` is **off by default** (since v1.9.54): the gitignored tree is unbounded (`node_modules`, datasets, virtual envs) and can carry secrets (`.env`), and copying it silently can block the fork on heavy repos. Opt in globally here, or per fork in the `Shift+F` dialog.
 
 > **Web/API fork** (`POST /api/sessions/{id}/fork`) is plain tool-native fork — it does **not** apply `[fork]` worktree/state/Docker defaults (those are TUI quick-fork/dialog scope).
