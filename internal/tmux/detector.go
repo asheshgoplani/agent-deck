@@ -104,9 +104,18 @@ func (d *PromptDetector) HasPrompt(content string) bool {
 // footer at the end of the pane: inline mode can leave old frames in view.
 // A bare '>' also appears in transcripts and onboarding menus.
 const (
-	antigravityComposerTop   = `(?m)^[ \t]*─{5,}[ \t]*\n`
-	antigravityComposerBody  = `[ \t]*>[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\n`
-	antigravityComposerBot   = `[ \t]*─{5,}[ \t]*\n`
+	antigravityComposerTop  = `(?m)^[ \t]*─{5,}[ \t]*\n`
+	antigravityComposerBody = `[ \t]*>[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\n`
+	// While timers or crons run, Antigravity lists them between the composer
+	// and the footer, closed by a second rule:
+	//   ● [16:57:58] 25m timer running
+	// A long row may wrap. A wrapped line is never blank, a rule, another row
+	// or a ">" line, so the block cannot span a menu selection or a composer.
+	antigravityTaskRow   = `[ \t]*●[ \t]+\[\d{2}:\d{2}:\d{2}\][^\n]*\n(?:[ \t]*[^─●> \t\n][^\n]*\n){0,3}`
+	antigravityTaskBlock = `(?:(?:` + antigravityTaskRow + `)+[ \t]*─{5,}[ \t]*\n)?`
+	// Every footer pattern below shares this border, so ready, busy and queued
+	// agree on where the footer starts.
+	antigravityComposerBot   = `[ \t]*─{5,}[ \t]*\n` + antigravityTaskBlock
 	antigravityComposerFrame = antigravityComposerTop + antigravityComposerBody + antigravityComposerBot + `[^\n]*`
 	// Allow a toast or extra status rows, but not enough lines for a newer
 	// composer to have replaced the matched one.

@@ -808,6 +808,70 @@ func TestAntigravityReadyRejectsMenuUnderStaleComposer(t *testing.T) {
 	}
 }
 
+// Running timers and crons are listed between the composer and the footer,
+// closed by a second rule. The pane is as idle (or busy) as it is without them:
+// a queued send to a session with a timer used to wait out its whole readiness
+// budget because the idle composer never matched.
+func TestAntigravityTaskRows(t *testing.T) {
+	const (
+		rule   = "──────────────────────────────\n"
+		frame  = rule + ">\n" + rule
+		ready  = "? for shortcuts          auto · Gemini Neon · high · 3 task(s) · /tasks\n"
+		busy   = "esc to cancel            auto · Gemini Neon · high · 3 task(s) · /tasks\n"
+		queued = "? for shortcuts · Press up to edit queued messages\n"
+		timer  = "  ● [16:57:58] 25m timer running\n"
+		cron   = "  ● [19:15:46] cron (7 10 26 12 *) running\n"
+		// The same cron row in a narrow pane.
+		wrapped = "  ● [19:15:46] cron (7 10\n  26 12 *)\nrunning\n"
+		trust   = "Trust this folder?\n> Yes\n  No\n"
+		login   = "Select login method:\n> 1. Google OAuth\n  2. Use a Google Cloud project\n"
+	)
+	tasks := timer + timer + cron
+	for _, tt := range []struct {
+		name, pane  string
+		busy, ready bool
+	}{
+		{"no task rows", "reply text\n" + frame + ready, false, true},
+		{"one task row", frame + timer + rule + ready, false, true},
+		{"three task rows, live layout", "reply text\n" + frame + tasks + rule + ready + "\n\n", false, true},
+		{"eight task rows", frame + strings.Repeat(timer, 8) + rule + ready, false, true},
+		{"wrapped task row", frame + timer + wrapped + rule + ready, false, true},
+		{"wrapped rows only", frame + strings.Repeat(wrapped, 3) + rule + ready, false, true},
+		{"draft above task rows", rule + "> first line\n  second line\n" + rule + tasks + rule + ready, false, true},
+
+		{"busy with task rows", frame + tasks + rule + busy, true, false},
+		{"busy with wrapped task rows", frame + wrapped + rule + busy, true, false},
+		{"queued input in the footer", frame + tasks + rule + queued, true, false},
+		{"queued input in the composer", rule + "> Press up to edit queued messages\n" + rule + tasks + rule + ready, true, false},
+		{"old busy frame above an idle one", frame + tasks + rule + busy + frame + tasks + rule + ready, false, true},
+		{"old idle frame above a busy one", frame + tasks + rule + ready + frame + tasks + rule + busy, true, false},
+
+		{"trust menu under a stale frame", frame + tasks + rule + ready + trust, false, false},
+		{"login menu under a stale frame", frame + tasks + rule + ready + login, false, false},
+		{"trust menu over the footer", frame + tasks + trust, false, false},
+		{"trust menu inside the task block", frame + tasks + trust + rule + ready, false, false},
+		{"login menu inside the task block", frame + tasks + login + rule + ready, false, false},
+		{"newer output below a stale frame", frame + tasks + rule + ready + "one\ntwo\nthree\nfour\n", false, false},
+		{"unclosed task block", frame + tasks + ready, false, false},
+		{"rows that are not tasks", frame + "  some other output\n" + rule + ready, false, false},
+		{"blank line in the block", frame + timer + "\n" + cron + rule + ready, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := NewPromptDetector("antigravity").HasPrompt(tt.pane); got != tt.ready {
+				t.Errorf("HasPrompt = %v, want %v", got, tt.ready)
+			}
+			if got := AntigravityComposerAtBottom(tt.pane); got != (tt.ready || tt.busy) {
+				t.Errorf("AntigravityComposerAtBottom = %v, want %v", got, tt.ready || tt.busy)
+			}
+			s := NewSession("antigravity-task-rows", t.TempDir())
+			s.Command = "agy"
+			if got := s.hasBusyIndicator(tt.pane); got != tt.busy {
+				t.Errorf("busy = %v, want %v", got, tt.busy)
+			}
+		})
+	}
+}
+
 func TestDetectToolFromCommand(t *testing.T) {
 	tests := []struct {
 		name    string
