@@ -19,9 +19,10 @@ import (
 // value means the target default only where the preview says that is valid).
 func handleSessionSwitch(profile string, args []string) {
 	fs := flag.NewFlagSet("session switch", flag.ContinueOnError)
-	toHarness := fs.String("to-harness", "", "Target harness (claude, codex, pi, …); empty keeps the source harness")
+	toHarness := fs.String("to-harness", "", "Target harness (claude, codex, pi, agy) or empty to keep the source harness")
 	toAccount := fs.String("to-account", "", "Target configured account slot; empty means the target default")
 	maxBytes := fs.Int("max-bytes", session.DefaultHandoffMaxChars, "Maximum transferred context bytes for cross-harness handoff")
+	handoffOut := fs.String("handoff-out", "", "Write a private prompt file for agy (Antigravity). Requires a new file and --confirm-context-loss")
 	noStart := fs.Bool("no-start", false, "Create the distinct target without starting it")
 	confirmContextLoss := fs.Bool("confirm-context-loss", false, "Required for lossy cross-harness transfer after reviewing switch-preview")
 	archiveDestination := fs.Bool("archive-destination", false, "Install the source conversation even when the destination holds a newer or undated copy; the destination copy is archived next to it, never deleted")
@@ -33,10 +34,11 @@ func handleSessionSwitch(profile string, args []string) {
 		fmt.Println("Usage: agent-deck session switch <id|title> --to-harness <harness> [--to-account <account>]")
 		fmt.Println()
 		fmt.Println("Switch a session through the common source-preserving backend.")
-		fmt.Println("Same-harness native switches are supported where verified; cross-harness directions create fresh targets and wait for native readiness evidence.")
+		fmt.Println("Cross-harness switches among Claude, Codex and Pi create fresh targets and wait for readiness evidence.")
+		fmt.Println("For agy or antigravity, use --handoff-out FILE --confirm-context-loss. Only a file is created. The source stays unchanged.")
 		fmt.Println("Configured account presence is reported; OAuth authentication is never verified here.")
 		fmt.Println("Pi cross-harness plans use the default account only; named Pi accounts fail explicitly.")
-		fmt.Println("Run from inside the session it targets, the switch is handed to a detached")
+		fmt.Println("A switch that restarts the calling session runs in a detached")
 		fmt.Println("agent-deck (the restart ends the calling pane): the command prints that")
 		fmt.Println("process's pid and log file and exits 0; the switch's own result is in the log.")
 		fmt.Println()
@@ -60,9 +62,13 @@ func handleSessionSwitch(profile string, args []string) {
 		out.Error(errMsg, errCode)
 		exitCLI(1)
 	}
+	target := session.SwitchPreviewTarget{Harness: strings.TrimSpace(*toHarness), Account: strings.TrimSpace(*toAccount)}
+	// File-only exports never stop the calling pane, so the caller can
+	// wait for the real result even when exporting its own conversation.
+	fileHandoff := session.IsAntigravityHandoff(target.Harness) || cliFlagWasSet(fs, "handoff-out")
 	// #2897: a native switch stops the pane this process runs in when it
 	// targets the calling session; hand it to a detached child.
-	if handOffIfSelfTarget(out, profile, "switch", args, inst) {
+	if !fileHandoff && handOffIfSelfTarget(out, profile, "switch", args, inst) {
 		return
 	}
 	cfg, cfgErr := session.LoadUserConfig()
@@ -70,7 +76,34 @@ func handleSessionSwitch(profile string, args []string) {
 		out.Error(fmt.Sprintf("load config: %v", cfgErr), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
-	target := session.SwitchPreviewTarget{Harness: strings.TrimSpace(*toHarness), Account: strings.TrimSpace(*toAccount)}
+	if fileHandoff {
+		switch {
+		case !session.IsAntigravityHandoff(target.Harness):
+			err = errors.New("--handoff-out requires --to-harness agy or antigravity")
+		case fs.NArg() != 1 || strings.TrimSpace(*handoffOut) == "" || *handoffOut == "-" || !*confirmContextLoss:
+			err = errors.New("Antigravity requires one session and --handoff-out FILE --confirm-context-loss")
+		case cliFlagWasSet(fs, "no-start", "archive-destination", "no-settle", "settle-strict"):
+			err = errors.New("--handoff-out cannot be combined with launch, archive or settle flags")
+		case *maxBytes <= 0:
+			err = errors.New("--max-bytes must be positive for a file handoff")
+		}
+		if err != nil {
+			out.Error(err.Error(), ErrCodeInvalidOperation)
+			exitCLI(1)
+			return
+		}
+		artifact, err := session.WriteAntigravityHandoff(cfg, inst, target, *maxBytes, *handoffOut, switchSourceOwnershipValidator(storage))
+		if err != nil {
+			out.Error(err.Error(), ErrCodeInvalidOperation)
+			exitCLI(1)
+			return
+		}
+		out.Success(fmt.Sprintf("Wrote Antigravity handoff to %q (truncated=%t). Source unchanged. No target started.", *handoffOut, artifact.Truncated), map[string]any{
+			"status": "handoff-written", "handoff_out": *handoffOut, "source_id": inst.ID, "source_sha256": artifact.SourceSHA256,
+			"payload_bytes": artifact.PayloadBytes, "truncated": artifact.Truncated, "target_created": false, "target_ready": false, "source_archived": false,
+		})
+		return
+	}
 	sourceSnapshot := switchSourceSnapshot(inst, instances)
 	preview := session.PreviewSwitchWithMaxBytesAndSnapshot(cfg, inst, target, *maxBytes, &sourceSnapshot)
 	var result *session.HarnessSwitchResult
