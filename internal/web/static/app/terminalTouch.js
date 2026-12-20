@@ -77,6 +77,8 @@ export function installTerminalTouch(container, xtermEl, { focus, isReadOnly = (
     lastY = y
     if (delta !== 0) {
       xtermEl.dispatchEvent(new WheelEvent('wheel', {
+        clientX: x,
+        clientY: y,
         deltaY: delta,
         deltaMode: 0,
         bubbles: true,
