@@ -306,7 +306,9 @@ func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult,
 		return false
 	}
 	_, listsDefault := updated[DefaultSocketName()]
-	publishSessionAndPaneCaches(sessions, panes, tools, listsDefault, acquiredEpoch)
+	if !publishSessionAndPaneCaches(sessions, panes, tools, listsDefault, acquiredEpoch) {
+		return false
+	}
 	return true
 }
 
@@ -364,7 +366,14 @@ func mergeSocketPaneCachesLocked(updated map[string]SocketPaneRefreshResult, kee
 	return mergedSessions, mergedPanes, mergedTools
 }
 
-func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]PaneInfo, windowTools map[string]map[int]string, listsDefault bool, acquiredEpoch uint64) {
+func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]PaneInfo, windowTools map[string]map[int]string, listsDefault bool, acquiredEpoch uint64) bool {
+	// Re-check the generation at publication. The caller holds
+	// socketPaneCacheMu; noteSessionStateChanged/InvalidatePollCaches bump the
+	// generation while holding the same lock, so this check and the writes
+	// below are one atomic publication step.
+	if pollStateEpoch.Load() != acquiredEpoch {
+		return false
+	}
 	now := time.Now()
 	sessionCacheMu.Lock()
 	sessionCacheData = sessions
@@ -383,6 +392,7 @@ func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]Pan
 	paneCacheMu.Unlock()
 
 	updateWindowToolCache(windowTools)
+	return true
 }
 
 // RefreshSessionAndPaneCaches updates session existence/activity, pane

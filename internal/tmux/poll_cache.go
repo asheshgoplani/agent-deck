@@ -197,7 +197,9 @@ func decodeSessionNames(payload []byte) map[string]struct{} {
 // next poll take a fresh tmux snapshot. Exported for callers that mutate the
 // tmux server outside the Session methods (sandbox create/kill, direct Exec).
 func InvalidatePollCaches() {
+	socketPaneCacheMu.Lock()
 	pollStateEpoch.Add(1)
+	socketPaneCacheMu.Unlock()
 	forgetPollSnapshot()
 	sessionNamesCache.clear()
 }
@@ -205,7 +207,11 @@ func InvalidatePollCaches() {
 // noteSessionStateChanged invalidates the polling caches after this process
 // changed tmux session state on socket.
 func noteSessionStateChanged(socket string) {
+	// Bump the generation under the cache publication lock so a refresh that
+	// already checked the old generation cannot publish after this point.
+	socketPaneCacheMu.Lock()
 	pollStateEpoch.Add(1)
+	socketPaneCacheMu.Unlock()
 	forgetPollSnapshot()
 	sessionNamesCache.invalidate(sessionNamesCacheKey(socket))
 }

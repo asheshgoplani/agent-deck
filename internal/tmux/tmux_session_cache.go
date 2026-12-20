@@ -107,6 +107,9 @@ func RefreshSessionCache() {
 	// Try control mode pipe first (zero subprocess)
 	if pm := GetPipeManager(); pm != nil {
 		if activities, windows, listed, err := pm.refreshAllActivitiesBySocket(); err == nil && len(activities) > 0 {
+			// Publish under the cache lock so a generation bump cannot land
+			// between the check and the writes.
+			socketPaneCacheMu.Lock()
 			if pollStateEpoch.Load() == acquiredEpoch {
 				sessionCacheMu.Lock()
 				sessionCacheData = activities
@@ -120,6 +123,7 @@ func RefreshSessionCache() {
 				windowCacheTime = time.Now()
 				windowCacheMu.Unlock()
 			}
+			socketPaneCacheMu.Unlock()
 			return
 		}
 		// Pipe failed: log it so we can verify zero subprocess usage
@@ -182,6 +186,7 @@ func RefreshSessionCache() {
 	// Stamped with the time tmux answered, so a prefetched listing expires
 	// when its own command's would have. Drop the publication if the
 	// generation changed while the listing was acquired.
+	socketPaneCacheMu.Lock()
 	if pollStateEpoch.Load() == acquiredEpoch {
 		sessionCacheMu.Lock()
 		sessionCacheData = newSessionCache
@@ -195,6 +200,7 @@ func RefreshSessionCache() {
 		windowCacheTime = listing.at
 		windowCacheMu.Unlock()
 	}
+	socketPaneCacheMu.Unlock()
 }
 
 // listWindowsFormat is the `list-windows -a` format parseListWindowsOutput
