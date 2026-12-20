@@ -37,6 +37,7 @@ const (
 	maxReleaseAssetLen   = 128
 	maxWebChecksumsBytes = 1 << 20
 	webDiscoveryTimeout  = 10 * time.Second
+	releaseTagAlphabet   = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-_"
 )
 
 var errWebChecksumsNotFound = errors.New("release checksums.txt not found")
@@ -95,6 +96,23 @@ func isValidReleaseTag(tag string) bool {
 		return false
 	}
 	return true
+}
+
+// canonicalizeReleaseTag validates tag with isValidReleaseTag and returns an
+// untainted copy reconstructed solely from releaseTagAlphabet.
+func canonicalizeReleaseTag(tag string) (string, bool) {
+	if !isValidReleaseTag(tag) {
+		return "", false
+	}
+	out := make([]byte, len(tag))
+	for i := 0; i < len(tag); i++ {
+		idx := strings.IndexByte(releaseTagAlphabet, tag[i])
+		if idx < 0 {
+			return "", false
+		}
+		out[i] = releaseTagAlphabet[idx]
+	}
+	return string(out), true
 }
 
 // isValidReleaseAssetName validates an archive filename parsed from
@@ -163,10 +181,11 @@ func parseReleaseTagFromRedirect(reqURL *url.URL, loc string, expectedBase *url.
 		return "", fmt.Errorf("unexpected redirect path %q", target.Path)
 	}
 	tag := strings.TrimPrefix(target.Path, prefix)
-	if !isValidReleaseTag(tag) {
+	cleanTag, ok := canonicalizeReleaseTag(tag)
+	if !ok {
 		return "", fmt.Errorf("invalid release tag %q in redirect Location", tag)
 	}
-	return tag, nil
+	return cleanTag, nil
 }
 
 // fetchLatestTagViaRedirect resolves the latest release tag via GitHub's

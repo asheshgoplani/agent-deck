@@ -54,6 +54,8 @@ func TestCheckForTrigger_NudgeFallbackRetriesRateLimitAndSucceeds(t *testing.T) 
 // invalidate the cached "latest" so the headless daemon's next 1-minute tick
 // sees the release and installs even if the nudge's own check was rate-limited.
 func TestNudgeInvalidatesCacheSoNextDaemonTickInstalls(t *testing.T) {
+	t.Setenv("AGENTDECK_SKIP_UPDATE_CHECK", "")
+	t.Setenv("CI", "")
 	for _, trigger := range []string{"nudge", "nudge-fallback"} {
 		t.Run(trigger, func(t *testing.T) {
 			writeUpdatesConfig(t, "[updates]\ncheck_enabled = true\nauto_install = true\n")
