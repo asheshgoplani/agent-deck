@@ -412,3 +412,122 @@ func TestScanReviewFindingsR1ToR5(t *testing.T) {
 		}
 	})
 }
+
+func TestScanReviewFindingsR6ToR8(t *testing.T) {
+	t.Run("R6_launchd_single_dash_target", func(t *testing.T) {
+		dir := t.TempDir()
+		launchDir := filepath.Join(dir, "LaunchAgents")
+		plist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.single-dash</string>
+<key>ProgramArguments</key><array>
+  <string>/usr/local/bin/agent-deck</string>
+  <string>session</string>
+  <string>send</string>
+  <string>--no-wait</string>
+  <string>-</string>
+  <string>hello message</string>
+</array>
+</dict></plist>`
+		writeFile(t, filepath.Join(launchDir, "com.example.single-dash.plist"), plist)
+
+		found := Scan(ScanDirs{LaunchAgents: launchDir})
+		if len(found) != 1 || found[0].Verb != "send" || found[0].Target != "-" || found[0].TargetBy != "title" {
+			t.Fatalf("found %+v, want verb=send target=\"-\" by=title", found)
+		}
+	})
+
+	t.Run("R7_launchd_and_systemd_value_options_before_target", func(t *testing.T) {
+		dir := t.TempDir()
+		launchDir := filepath.Join(dir, "LaunchAgents")
+		sysDir := filepath.Join(dir, "systemd")
+
+		sendPlist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.send-timeout</string>
+<key>ProgramArguments</key><array>
+  <string>/usr/local/bin/agent-deck</string>
+  <string>session</string>
+  <string>send</string>
+  <string>--timeout</string>
+  <string>30s</string>
+  <string>--message-file</string>
+  <string>-</string>
+  <string>ops</string>
+  <string>ping</string>
+</array>
+</dict></plist>`
+		writeFile(t, filepath.Join(launchDir, "com.example.send-timeout.plist"), sendPlist)
+
+		startPlist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.start-msg</string>
+<key>ProgramArguments</key><array>
+  <string>/usr/local/bin/agent-deck</string>
+  <string>session</string>
+  <string>start</string>
+  <string>-m</string>
+  <string>boot prompt</string>
+  <string>ops-start</string>
+</array>
+</dict></plist>`
+		writeFile(t, filepath.Join(launchDir, "com.example.start-msg.plist"), startPlist)
+
+		restartPlist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.restart-env</string>
+<key>ProgramArguments</key><array>
+  <string>/usr/local/bin/agent-deck</string>
+  <string>session</string>
+  <string>restart</string>
+  <string>--env</string>
+  <string>FOO=bar</string>
+  <string>ops-restart</string>
+</array>
+</dict></plist>`
+		writeFile(t, filepath.Join(launchDir, "com.example.restart-env.plist"), restartPlist)
+
+		writeFile(t, filepath.Join(sysDir, "send-timeout.service"),
+			"[Service]\nExecStart=/usr/local/bin/agent-deck session send --timeout 30s ops-sys \"ping\"\n")
+
+		found := Scan(ScanDirs{LaunchAgents: launchDir, SystemdUser: sysDir})
+		byUnit := map[string]Found{}
+		for _, f := range found {
+			byUnit[f.Unit] = f
+		}
+		if f, ok := byUnit["com.example.send-timeout"]; !ok || f.Verb != "send" || f.Target != "ops" {
+			t.Fatalf("send-timeout = %+v, want send ops", f)
+		}
+		if f, ok := byUnit["com.example.start-msg"]; !ok || f.Verb != "start" || f.Target != "ops-start" {
+			t.Fatalf("start-msg = %+v, want start ops-start", f)
+		}
+		if f, ok := byUnit["com.example.restart-env"]; !ok || f.Verb != "restart" || f.Target != "ops-restart" {
+			t.Fatalf("restart-env = %+v, want restart ops-restart", f)
+		}
+		if f, ok := byUnit["send-timeout"]; !ok || f.Verb != "send" || f.Target != "ops-sys" {
+			t.Fatalf("systemd send-timeout = %+v, want send ops-sys", f)
+		}
+	})
+
+	t.Run("R8_systemd_backslash_continuation_lines", func(t *testing.T) {
+		dir := t.TempDir()
+		sysDir := filepath.Join(dir, "systemd")
+
+		writeFile(t, filepath.Join(sysDir, "continued.service"),
+			"[Service]\nExecStart=/usr/local/bin/agent-deck \\\n  session send \\\n  ops \"hello\"\n")
+		writeFile(t, filepath.Join(sysDir, "continued-comment.service"),
+			"[Service]\n# comment ending in backslash \\\nExecStart=\\\n# inline comment inside continuation\n  /usr/local/bin/agent-deck -p work \\\n  session restart ops-comment\n")
+
+		found := Scan(ScanDirs{SystemdUser: sysDir})
+		byUnit := map[string]Found{}
+		for _, f := range found {
+			byUnit[f.Unit] = f
+		}
+		if f, ok := byUnit["continued"]; !ok || f.Verb != "send" || f.Target != "ops" {
+			t.Fatalf("continued = %+v (found=%+v), want send ops", f, found)
+		}
+		if f, ok := byUnit["continued-comment"]; !ok || f.Verb != "restart" || f.TargetProfile != "work" || f.Target != "ops-comment" {
+			t.Fatalf("continued-comment = %+v (found=%+v), want work restart ops-comment", f, found)
+		}
+	})
+}

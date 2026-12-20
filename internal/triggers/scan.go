@@ -145,10 +145,10 @@ var (
 	// agent-deck as a command word (bare or at the end of a path), not as
 	// part of a path (~/.agent-deck/...) or a name (agent-deck-autoupdate).
 	agentDeckCall = regexp.MustCompile(`(?m)(?:^|[\s;&|("'/=])agent-deck(?:$|[\s"';|&)])`)
-	// agent-deck [-p P] session send|start|restart <target> / launch
-	verbPattern = regexp.MustCompile(`agent-deck(?:"|')?((?:\s+(?:-p|--profile)(?:\s+|=)(?:"[^"]*"|'[^']*'|\S+))*)\s+(?:session\s+(send|start|restart)|(launch))\b((?:\s+-{1,2}[A-Za-z-]+(?:=\S+)?)*)\s+("[^"]*"|'[^']*'|\S+)`)
-	profileArg  = regexp.MustCompile(`(?:-p|--profile)(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
-	sourceArg   = regexp.MustCompile(`--source(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
+	// agent-deck [-p P] session send|start|restart ... / launch ...
+	verbPattern = regexp.MustCompile(`agent-deck(?:"|')?((?:\s+(?:-p|--profile|-profile)(?:\s+|=)(?:"[^"]*"|'[^']*'|\S+))*)\s+(?:session\s+(send|start|restart)|(launch))\b`)
+	profileArg  = regexp.MustCompile(`(?:-p|--profile|-profile)(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
+	sourceArg   = regexp.MustCompile(`(?:-source|--source)(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
 	assignment  = regexp.MustCompile(`(?m)^\s*(?:export\s+|readonly\s+|local\s+)?([A-Za-z_][A-Za-z0-9_]*)=("[^"\n]*"|'[^'\n]*'|[^\s;#]+)`)
 	varRef      = regexp.MustCompile(`^\$\{?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}?$`)
 	sessionIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9]{6,}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -180,8 +180,8 @@ func describeText(f *Found, text string) bool {
 	if !agentDeckCall.MatchString(text) {
 		return false
 	}
-	m := verbPattern.FindStringSubmatch(text)
-	if m == nil {
+	idx := verbPattern.FindStringSubmatchIndex(text)
+	if idx == nil {
 		// agent-deck runs, but not a send/start/restart/launch: a trigger only
 		// when it names itself with --source (update or notes jobs never wake
 		// a session).
@@ -191,20 +191,61 @@ func describeText(f *Found, text string) bool {
 		}
 		return false
 	}
-	f.Verb = m[2]
-	if f.Verb == "" {
-		f.Verb = m[3]
+	submatch := func(group int) string {
+		start, end := idx[group*2], idx[group*2+1]
+		if start < 0 || end < 0 {
+			return ""
+		}
+		return text[start:end]
 	}
-	if p := profileArg.FindStringSubmatch(m[1]); p != nil {
-		f.TargetProfile = resolveWord(text, p[1])
+	verb := submatch(2)
+	if verb == "" {
+		verb = submatch(3)
 	}
-	if s := sourceArg.FindStringSubmatch(text[strings.Index(text, m[0]):]); s != nil {
-		f.Source = resolveWord(text, s[1])
-	}
-	if f.Verb == "launch" {
+	tailTokens := splitShellCommandTail(text[idx[1]:])
+	if verb == "launch" {
+		if len(tailTokens) == 0 {
+			if s := sourceArg.FindStringSubmatch(text); s != nil {
+				f.Source = resolveWord(text, s[1])
+				return f.Source != ""
+			}
+			return false
+		}
+		f.Verb = verb
+		if p := profileArg.FindStringSubmatch(submatch(1)); p != nil {
+			f.TargetProfile = resolveWord(text, p[1])
+		}
+		if s := sourceArg.FindStringSubmatch(text[idx[0]:]); s != nil {
+			f.Source = resolveWord(text, s[1])
+		}
 		return true // launch creates a session; its argument is a path, not a target
 	}
-	target := resolveWord(text, m[5])
+
+	profile := ""
+	if p := profileArg.FindStringSubmatch(submatch(1)); p != nil {
+		profile = resolveWord(text, p[1])
+	}
+	source := ""
+	rawTarget, haveTarget, tailProfile, tailSource := parseSessionTailArgs(verb, tailTokens)
+	if tailProfile != "" {
+		profile = resolveWord(text, tailProfile)
+	}
+	if tailSource != "" {
+		source = resolveWord(text, tailSource)
+	} else if s := sourceArg.FindStringSubmatch(text[idx[0]:]); s != nil {
+		source = resolveWord(text, s[1])
+	}
+	if !haveTarget {
+		if source != "" {
+			f.Source = source
+			return true
+		}
+		return false
+	}
+	f.Verb = verb
+	f.TargetProfile = profile
+	f.Source = source
+	target := resolveWord(text, rawTarget)
 	f.Target = target
 	if target != "" {
 		f.TargetBy = "title"
@@ -213,6 +254,139 @@ func describeText(f *Found, text string) bool {
 		}
 	}
 	return true
+}
+
+// sessionFlagTakesValue reports whether flag name (without leading dashes)
+// consumes the next argv token for `agent-deck session <verb>`. Matches the
+// flag sets in cmd/agent-deck/session_send_cmd.go and session_lifecycle_cmd.go.
+func sessionFlagTakesValue(verb, name string) bool {
+	switch name {
+	case "p", "profile":
+		return true
+	}
+	switch verb {
+	case "send":
+		switch name {
+		case "message-file", "defer-timeout", "timeout", "stream-idle",
+			"stream-char-budget", "stream-tool-budget", "source",
+			"idempotency-key", "message-sha256", "image":
+			return true
+		}
+	case "start":
+		switch name {
+		case "message", "m", "message-file":
+			return true
+		}
+	case "restart":
+		switch name {
+		case "env":
+			return true
+		}
+	}
+	return false
+}
+
+// parseSessionTailArgs scans arguments after `session <verb>`, respecting `--`,
+// treating a lone `-` as a positional target (matching normalizeArgs in
+// cmd/agent-deck/cli_utils.go), and consuming values of value-taking options.
+func parseSessionTailArgs(verb string, tokens []string) (target string, haveTarget bool, profile, source string) {
+	afterDoubleDash := false
+	for j := 0; j < len(tokens); j++ {
+		tok := tokens[j]
+		if !afterDoubleDash {
+			switch {
+			case tok == "--":
+				afterDoubleDash = true
+				continue
+			case tok == "--source" || tok == "-source":
+				if j+1 < len(tokens) {
+					source = tokens[j+1]
+					j++
+				}
+				continue
+			case strings.HasPrefix(tok, "--source="):
+				source = tok[len("--source="):]
+				continue
+			case strings.HasPrefix(tok, "-source="):
+				source = tok[len("-source="):]
+				continue
+			case tok == "-p" || tok == "--profile" || tok == "-profile":
+				if j+1 < len(tokens) {
+					profile = tokens[j+1]
+					j++
+				}
+				continue
+			case strings.HasPrefix(tok, "-p="):
+				profile = tok[len("-p="):]
+				continue
+			case strings.HasPrefix(tok, "--profile="):
+				profile = tok[len("--profile="):]
+				continue
+			case strings.HasPrefix(tok, "-profile="):
+				profile = tok[len("-profile="):]
+				continue
+			case strings.HasPrefix(tok, "-") && tok != "-":
+				name := strings.TrimLeft(tok, "-")
+				if !strings.Contains(name, "=") && sessionFlagTakesValue(verb, name) && j+1 < len(tokens) {
+					j++
+				}
+				continue
+			}
+		}
+		if !haveTarget {
+			target = tok
+			haveTarget = true
+		}
+	}
+	return target, haveTarget, profile, source
+}
+
+// splitShellCommandTail splits tokens from the remainder of a shell command
+// line after `session <verb>`, stopping at unquoted command terminators.
+func splitShellCommandTail(s string) []string {
+	var out []string
+	var quote byte
+	inTok := false
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\n' || c == '\r' || c == ';' || c == '|' || c == ')' || (c == '&' && (i == 0 || s[i-1] != '>')) {
+			if inTok {
+				out = append(out, s[start:i])
+			}
+			return out
+		}
+		switch c {
+		case '"', '\'':
+			if !inTok {
+				quote = c
+				inTok = true
+				start = i
+			} else if s[i-1] == '=' {
+				quote = c
+			}
+		case ' ', '\t':
+			if inTok {
+				out = append(out, s[start:i])
+				inTok = false
+			}
+		default:
+			if !inTok {
+				inTok = true
+				start = i
+			}
+		}
+	}
+	if inTok {
+		out = append(out, s[start:])
+	}
+	return out
 }
 
 // describeArgs inspects structured execve arguments (such as launchd
@@ -286,7 +460,7 @@ func describeAgentDeckArgs(f *Found, rest []string) bool {
 	for i := 0; i < len(rest); i++ {
 		a := rest[i]
 		switch {
-		case a == "-p" || a == "--profile":
+		case a == "-p" || a == "--profile" || a == "-profile":
 			if i+1 < len(rest) {
 				profile = rest[i+1]
 				i++
@@ -295,62 +469,36 @@ func describeAgentDeckArgs(f *Found, rest []string) bool {
 			profile = a[len("-p="):]
 		case strings.HasPrefix(a, "--profile="):
 			profile = a[len("--profile="):]
-		case a == "--source":
+		case strings.HasPrefix(a, "-profile="):
+			profile = a[len("-profile="):]
+		case a == "--source" || a == "-source":
 			if i+1 < len(rest) {
 				source = rest[i+1]
 				i++
 			}
 		case strings.HasPrefix(a, "--source="):
 			source = a[len("--source="):]
+		case strings.HasPrefix(a, "-source="):
+			source = a[len("-source="):]
 		case !seenSubcmd && a == "session" && i+1 < len(rest):
 			seenSubcmd = true
 			sub := rest[i+1]
 			if sub == "send" || sub == "start" || sub == "restart" {
 				verb = sub
-				afterDoubleDash := false
-				for j := i + 2; j < len(rest); j++ {
-					tok := rest[j]
-					if !afterDoubleDash {
-						switch {
-						case tok == "--":
-							afterDoubleDash = true
-							continue
-						case tok == "--source":
-							if j+1 < len(rest) {
-								source = rest[j+1]
-								j++
-							}
-							continue
-						case strings.HasPrefix(tok, "--source="):
-							source = tok[len("--source="):]
-							continue
-						case tok == "-p" || tok == "--profile":
-							if j+1 < len(rest) {
-								profile = rest[j+1]
-								j++
-							}
-							continue
-						case strings.HasPrefix(tok, "-p="):
-							profile = tok[len("-p="):]
-							continue
-						case strings.HasPrefix(tok, "--profile="):
-							profile = tok[len("--profile="):]
-							continue
-						case strings.HasPrefix(tok, "-"):
-							continue
-						}
-					}
-					if !haveTarget {
-						target = tok
-						haveTarget = true
-					}
+				var tailProfile, tailSource string
+				target, haveTarget, tailProfile, tailSource = parseSessionTailArgs(verb, rest[i+2:])
+				if tailProfile != "" {
+					profile = tailProfile
+				}
+				if tailSource != "" {
+					source = tailSource
 				}
 				i = len(rest)
 			}
 		case !seenSubcmd && a == "launch":
 			seenSubcmd = true
 			verb = "launch"
-		case !seenSubcmd && !strings.HasPrefix(a, "-"):
+		case !seenSubcmd && (!strings.HasPrefix(a, "-") || a == "-"):
 			seenSubcmd = true
 		}
 	}
@@ -540,9 +688,42 @@ func isShellCommandFlag(arg string) bool {
 
 // --- systemd ---
 
+// joinSystemdLines joins backslash-continued lines per systemd.syntax(7):
+// comment lines (# or ;) are ignored (including inside continuations), and a
+// trailing backslash plus newline is replaced with a single space.
+func joinSystemdLines(body string) []string {
+	var out []string
+	var buf strings.Builder
+	continuing := false
+
+	for _, raw := range strings.Split(body, "\n") {
+		line := strings.TrimSuffix(raw, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && (trimmed[0] == '#' || trimmed[0] == ';') {
+			continue
+		}
+		if continuing {
+			buf.WriteByte(' ')
+		}
+		if strings.HasSuffix(line, `\`) {
+			buf.WriteString(line[:len(line)-1])
+			continuing = true
+			continue
+		}
+		buf.WriteString(line)
+		out = append(out, buf.String())
+		buf.Reset()
+		continuing = false
+	}
+	if continuing {
+		out = append(out, buf.String())
+	}
+	return out
+}
+
 func unitKeys(body string) map[string][]string {
 	keys := map[string][]string{}
-	for _, line := range strings.Split(body, "\n") {
+	for _, line := range joinSystemdLines(body) {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] == '#' || line[0] == ';' || line[0] == '[' {
 			continue
