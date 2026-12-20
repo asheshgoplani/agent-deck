@@ -109,12 +109,10 @@ const (
 	// While timers or crons run, Antigravity lists them between the composer
 	// and the footer, closed by a second rule:
 	//   ● [16:57:58] 25m timer running
-	// A long row may wrap over up to three more lines, and then has to end in
-	// "running": that keeps the rows of a menu drawn under a task row, whatever
-	// its cursor looks like, from reading as the rest of that row.
-	antigravityTaskWrap = `[ \t]*[^─●>❯›▶▸►→◉❭➜ \t\n][^\n]*`
-	antigravityTaskRow  = `[ \t]*●[ \t]+\[\d{2}:\d{2}:\d{2}\][^\n]*` +
-		`(?:(?:\n` + antigravityTaskWrap + `){0,2}\n(?:` + antigravityTaskWrap + `[ \t]|[ \t]*)running[ \t]*)?\n`
+	// Only the words of a timer or cron row are accepted, however the row
+	// wraps, so nothing else drawn there can read as part of one.
+	antigravityTaskRow = `[ \t]*●\s+\[\d{2}:\d{2}:\d{2}\]\s+` +
+		`(?:(?:\d+[dhms]\s*)+timer|cron\s+\([0-9A-Z*,/?#\s-]+\))\s+running[ \t]*\n`
 	antigravityTaskRows  = `(?:` + antigravityTaskRow + `)+[ \t]*─{5,}[ \t]*\n`
 	antigravityTaskBlock = `(?:` + antigravityTaskRows + `)?`
 	// Every footer pattern below shares this border, so ready, busy and queued
@@ -148,9 +146,8 @@ var (
 	antigravityPrompt = regexp.MustCompile(antigravityReadyFooter)
 	antigravityBusy   = regexp.MustCompile(antigravityBusyFooter)
 	antigravityQueued = regexp.MustCompile(antigravityQueuedBusy)
-	// antigravityTasks is the live task block, from the composer's bottom rule
-	// ($1) to the footer and its bounded tail ($2).
-	antigravityTasks = regexp.MustCompile(`(?m)(^[ \t]*─{5,}[ \t]*\n)` + antigravityTaskRows + `(` + antigravityFooterEnd + `)`)
+	// antigravityTasks is a task block under a composer's bottom rule ($1).
+	antigravityTasks = regexp.MustCompile(`(?m)(^[ \t]*─{5,}[ \t]*\n)` + antigravityTaskRows)
 	// antigravityMenuRow matches a sign-in, workspace-trust or first-run row.
 	antigravityMenuRow = regexp.MustCompile(`(?i)(?:Trust this folder\?|Do you trust the contents of this project\?|Select login method:|\d+\. Google OAuth\b|(?:Choose|Select) (?:your |a )?(?:colou?r scheme|rendering mode)|Rendering mode\b)`)
 )
@@ -194,7 +191,7 @@ func antigravityMenuAfterFooter(content string) bool {
 // draws it when nothing is scheduled. The input gate reads the bottom two
 // rules as the composer, and with task rows those enclose the rows instead.
 func WithoutAntigravityTasks(content string) string {
-	return antigravityTasks.ReplaceAllString(content, "$1$2")
+	return antigravityTasks.ReplaceAllString(content, "$1")
 }
 
 // AntigravityMenuOpen reports a sign-in, workspace-trust or first-run menu

@@ -329,7 +329,7 @@ func menuShownAtInput(tool, content string) bool {
 // MenuOpenOnPane reports, for a raw capture, a selection menu at the bottom
 // of the pane for gate family tool. It only labels; it never authorises.
 func MenuOpenOnPane(tool, raw string) bool {
-	content := inputSurface(tool, tmux.StripANSI(raw))
+	content := tmux.StripANSI(raw)
 	return !ComposerAtInput(tool, content) && menuShownAtInput(tool, content)
 }
 

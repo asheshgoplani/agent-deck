@@ -854,6 +854,8 @@ func TestAntigravityTaskRows(t *testing.T) {
 		{"login menu inside the task block", frame + tasks + login + rule + ready, false, false},
 		{"menu with a glyph cursor inside the block", frame + timer + "Trust this folder?\n❯ Yes\n  No\n" + rule + ready, false, false},
 		{"numbered menu inside the block", frame + timer + "Select login method:\n  1. Google OAuth\n  2. Use a Google Cloud project\n" + rule + ready, false, false},
+		{"numbered menu ending in running inside the block", frame + timer + "Stop the timer?\n  1. Stop it\n  2. Keep it running\n" + rule + ready, false, false},
+		{"hours and minutes", frame + "  ● [16:57:58] 1h30m timer running\n" + rule + ready, false, true},
 		{"newer output below a stale frame", frame + tasks + rule + ready + "one\ntwo\nthree\nfour\n", false, false},
 		{"unclosed task block", frame + tasks + ready, false, false},
 		{"rows that are not tasks", frame + "  some other output\n" + rule + ready, false, false},

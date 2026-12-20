@@ -97,7 +97,18 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 		mode = modeLastRows
 	}
 	ours := ownMarks(lines, reg, own)
-	return panelInRows(lines[reg.start:], ours[reg.start:], mode)
+	if why, panel := panelInRows(lines[reg.start:], ours[reg.start:], mode); panel || tool != GateAntigravity {
+		return why, panel
+	}
+	// Antigravity's menus carry no key hints, so one with the cursor on its
+	// last option shows only as a highlighted row under its sibling.
+	for i := reg.start + 1; i < len(lines); i++ {
+		m, above := highlightedRow.FindStringSubmatch(stripBox(lines[i])), stripBox(lines[i-1])
+		if m != nil && !(ours[i-1] && ours[i]) && optionLabel(above) && leadingWidth(above) > utf8.RuneCountInString(m[1]) {
+			return "a highlighted option under a sibling option", true
+		}
+	}
+	return "", false
 }
 
 // region is a tool's live input surface in a pane's rows.

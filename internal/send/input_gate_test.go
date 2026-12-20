@@ -526,29 +526,63 @@ func TestAntigravityTaskRowsHideNoMenu(t *testing.T) {
 		t.Fatal("the idle pane with task rows is refused")
 	}
 	for name, menu := range map[string]string{
-		"ascii cursor":    "Trust this folder?\n> Yes\n  No\n",
-		"glyph cursor":    "Trust this folder?\n❯ Yes\n  No\n",
-		"numbered":        "Select login method:\n  1. Google OAuth\n  2. Use a Google Cloud project\n",
-		"unknown wording": "Allow this command?\n❯ Yes\n  No\n",
-		"ends in running": "Stop the timer?\n  Stop it\n❯ Keep it running\n",
+		"ascii cursor":              "Trust this folder?\n> Yes\n  No\n",
+		"glyph cursor":              "Trust this folder?\n❯ Yes\n  No\n",
+		"numbered":                  "Select login method:\n  1. Google OAuth\n  2. Use a Google Cloud project\n",
+		"unknown wording":           "Allow this command?\n❯ Yes\n  No\n",
+		"ends in running":           "Stop the timer?\n  Stop it\n❯ Keep it running\n",
+		"numbered, ends in running": "Stop the timer?\n  1. Stop it\n  2. Keep it running\n",
 	} {
 		for where, pane := range map[string]string{
 			"among the rows":  rule + ">\n" + rule + "  ● [16:57:58] 25m timer running\n" + menu + rule + footer,
 			"under the rows":  rule + ">\n" + rule + antigravityTaskPane + menu,
 			"over the footer": rule + ">\n" + rule + antigravityTaskPane + footer + menu,
 		} {
-			if name == "ends in running" && where == "over the footer" {
-				continue // reads as input without task rows too; not theirs to fix
-			}
 			if ComposerAtInput(GateAntigravity, pane) {
 				t.Errorf("%s %s: the pane reads as an input prompt:\n%s", name, where, pane)
 			}
 		}
 	}
-	for _, cursor := range []string{">", "❯"} {
-		pane := rule + ">\nTrust this folder?\n" + cursor + " Yes\n  No\n" + rule + antigravityTaskPane + footer
-		if ComposerAtInput(GateAntigravity, pane) {
-			t.Errorf("a menu in the composer frame reads as an input prompt:\n%s", pane)
+	for _, menu := range []string{"> Yes\n  No\n", "❯ Yes\n  No\n", "  Yes\n> No\n", "  Yes\n❯ No\n"} {
+		for _, tasks := range []string{"", antigravityTaskPane} {
+			pane := rule + ">\nTrust this folder?\n" + menu + rule + tasks + footer
+			if ComposerAtInput(GateAntigravity, pane) {
+				t.Errorf("a menu in the composer frame reads as an input prompt:\n%s", pane)
+			}
+		}
+	}
+	// A queued-input footer is taller than a plain one.
+	queued := "esc to cancel\nworking\nPress up to edit queued messages\n? for shortcuts\ntip\n"
+	if ComposerAtInput(GateAntigravity, rule+">\nTrust this folder?\n❯ Yes\n  No\n"+rule+"  ● [16:57:58] 25m timer running\n"+rule+queued) {
+		t.Error("a menu in the composer frame over a queued footer reads as an input prompt")
+	}
+}
+
+// The same menus opening after the paste get no Enter, while a message that
+// is itself shaped like one is still submitted.
+func TestAntigravityTaskRowsMenuAfterPaste(t *testing.T) {
+	for _, f := range gateFamilies() {
+		if f.tool != "antigravity" {
+			continue
+		}
+		rule := "────────────────\n"
+		for name, menu := range map[string]string{
+			"cursor on the last option": rule + ">\nTrust this folder?\n  Yes\n> No\n" + rule + antigravityTaskPane + "? for shortcuts\n",
+			"numbered in the task rows": rule + ">\n" + rule + "  ● [16:57:58] 25m timer running\nStop the timer?\n  1. Stop it\n  2. Keep it running\n" + rule + "? for shortcuts\n",
+		} {
+			p := &flipPane{status: []string{"active", "waiting"}, frame: f.frame, menu: menu, flipOnPaste: true}
+			err := launchSend(t, f, p, nil, "run the tests")
+			if _, enters, _ := p.counts(); enters != 0 || !errors.Is(err, ErrInputBoundary) {
+				t.Errorf("%s: enters=%d err=%v, want the Enter withheld", name, enters, err)
+			}
+		}
+		msg := "the menu said:\n  Trust this folder?\n    Yes\n  > No"
+		p := &flipPane{status: []string{"active", "waiting"}, frame: func(in string) string { return f.frame(indentRest(in, "  ")) }}
+		if err := launchSend(t, f, p, nil, msg); err != nil {
+			t.Errorf("a message shaped like a menu is refused: %v", err)
+		}
+		if typed, enters, _ := p.counts(); typed != 1 || enters == 0 {
+			t.Errorf("a message shaped like a menu: typed=%d enters=%d", typed, enters)
 		}
 	}
 }
