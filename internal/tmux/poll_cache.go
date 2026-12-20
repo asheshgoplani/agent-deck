@@ -89,8 +89,15 @@ func (c *pollCache) get(key, fingerprint string, maxAge time.Duration) ([]byte, 
 }
 
 // put stores a copy of payload under key and fingerprint, evicting the oldest
-// entry when the cache is full.
+// entry when the cache is full. The entry is timestamped now; listings that
+// take time to acquire should use putAt with their acquisition start time so
+// a slow call cannot renew its own freshness.
 func (c *pollCache) put(key, fingerprint string, payload []byte) {
+	c.putAt(key, fingerprint, payload, pollCacheNow())
+}
+
+// putAt stores payload recorded at the given acquisition time.
+func (c *pollCache) putAt(key, fingerprint string, payload []byte, at time.Time) {
 	if c == nil {
 		return
 	}
@@ -116,7 +123,7 @@ func (c *pollCache) put(key, fingerprint string, payload []byte) {
 			delete(c.entries, oldestKey)
 		}
 	}
-	c.entries[key] = pollCacheEntry{fingerprint: fingerprint, payload: cp, at: pollCacheNow()}
+	c.entries[key] = pollCacheEntry{fingerprint: fingerprint, payload: cp, at: at}
 }
 
 func (c *pollCache) invalidate(key string) {
@@ -142,6 +149,14 @@ func (c *pollCache) clear() {
 // they were captured under, so a change invalidates every entry even inside
 // its TTL.
 var pollStateEpoch atomic.Uint64
+
+func init() {
+	// Zero is reserved as "unset" for test helpers that construct refresh
+	// results without a generation. Real acquisitions must never be zero,
+	// otherwise the very first refresh would skip the generation check in
+	// mergeAndPublishSocketPaneCaches.
+	pollStateEpoch.Store(1)
+}
 
 func pollStateFingerprint() string {
 	return strconv.FormatUint(pollStateEpoch.Load(), 10)

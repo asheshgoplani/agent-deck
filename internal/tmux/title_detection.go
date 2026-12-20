@@ -67,7 +67,13 @@ var (
 // and expiring failed sockets consistently across session, pane, and tool
 // caches once they age past sessionCacheTTL.
 type socketPaneCacheEntry struct {
-	updatedAt   time.Time
+	// updatedAt is when the socket's listing was acquired. Per-socket cache
+	// readers validate freshness against this entry's own time.
+	updatedAt time.Time
+	// epoch is the poll generation this socket's listing was acquired under.
+	// Per-socket readers compare it with pollStateEpoch directly instead of
+	// borrowing another refresh's global metadata.
+	epoch       uint64
 	sessions    map[string]int64
 	panes       map[string]PaneInfo
 	windowTools map[string]map[int]string
@@ -275,16 +281,22 @@ func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult,
 	// start/kill/respawn bumped pollStateEpoch), the listing is obsolete:
 	// publishing it would stamp a new epoch over stale data and let a pre-kill
 	// listing be trusted after the kill. Drop the publication entirely rather
-	// than publish stale state. An unset (zero) epoch skips the check.
+	// than publish stale state. An unset epoch (neither nonzero nor explicitly
+	// recorded) skips the check for test helpers.
 	var acquiredEpoch uint64
+	epochRecorded := false
 	for _, res := range updated {
-		if res.AcquiredEpoch != 0 {
+		if res.AcquiredEpoch != 0 || res.AcquiredEpochSet {
 			acquiredEpoch = res.AcquiredEpoch
+			epochRecorded = true
 			break
 		}
 	}
-	if acquiredEpoch != 0 && pollStateEpoch.Load() != acquiredEpoch {
+	if epochRecorded && pollStateEpoch.Load() != acquiredEpoch {
 		return false
+	}
+	if !epochRecorded {
+		acquiredEpoch = pollStateEpoch.Load()
 	}
 	sessions, panes, tools := mergeSocketPaneCachesLocked(updated, keepOthers)
 	if socketPaneMergedHook != nil {
@@ -310,8 +322,17 @@ func mergeSocketPaneCachesLocked(updated map[string]SocketPaneRefreshResult, kee
 		socketPaneCacheData = make(map[string]socketPaneCacheEntry, len(updated))
 	}
 	for sock, res := range updated {
+		updatedAt := res.AcquiredAt
+		if updatedAt.IsZero() {
+			updatedAt = now
+		}
+		epoch := res.AcquiredEpoch
+		if epoch == 0 && !res.AcquiredEpochSet {
+			epoch = pollStateEpoch.Load()
+		}
 		socketPaneCacheData[sock] = socketPaneCacheEntry{
-			updatedAt:   now,
+			updatedAt:   updatedAt,
+			epoch:       epoch,
 			sessions:    res.Sessions,
 			panes:       res.Panes,
 			windowTools: res.WindowTools,
@@ -376,6 +397,7 @@ func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]Pan
 // past sessionCacheTTL) instead of dropping them. A complete refresh failure
 // invalidates session, pane, and window-tool caches consistently.
 func RefreshSessionAndPaneCaches() {
+	acquiredAt := paneRefreshNow()
 	acquiredEpoch := pollStateEpoch.Load()
 	var pipeFailedOtherSocket bool
 	if pm := GetPipeManager(); pm != nil {
@@ -395,6 +417,8 @@ func RefreshSessionAndPaneCaches() {
 		for sock := range bySocket {
 			res := bySocket[sock]
 			res.AcquiredEpoch = acquiredEpoch
+			res.AcquiredEpochSet = true
+			res.AcquiredAt = acquiredAt
 			bySocket[sock] = res
 		}
 		if len(bySocket) > 0 && mergeAndPublishSocketPaneCaches(bySocket, true, true) {
@@ -411,6 +435,10 @@ func RefreshSessionAndPaneCaches() {
 		return
 	}
 
+	// The fallback listing starts its own acquisition now, after the failed
+	// snapshot attempt and the state it observed.
+	acquiredAt = paneRefreshNow()
+	acquiredEpoch = pollStateEpoch.Load()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	// pane_title is free-text (apps set it via OSC) so it goes LAST; every
@@ -437,10 +465,12 @@ func RefreshSessionAndPaneCaches() {
 	mergeAndPublishSocketPaneCaches(
 		map[string]SocketPaneRefreshResult{
 			DefaultSocketName(): {
-				Sessions:      newSessions,
-				Panes:         newPanes,
-				WindowTools:   windowTools,
-				AcquiredEpoch: acquiredEpoch,
+				Sessions:         newSessions,
+				Panes:            newPanes,
+				WindowTools:      windowTools,
+				AcquiredEpoch:    acquiredEpoch,
+				AcquiredEpochSet: true,
+				AcquiredAt:       acquiredAt,
 			},
 		},
 		pipeFailedOtherSocket,

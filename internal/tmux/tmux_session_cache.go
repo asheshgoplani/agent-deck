@@ -332,11 +332,14 @@ func ListSessionNamesOnSocketReused(socketName string, maxAge time.Duration) (ma
 	if payload, ok := sessionNamesCache.get(key, fp, maxAge); ok {
 		return decodeSessionNames(payload), nil
 	}
+	// Timestamp the entry with the acquisition start, not the store time, so
+	// a slow list-sessions cannot renew its own freshness past maxAge.
+	acquiredAt := pollCacheNow()
 	names, err := listSessionsOnSocket(socket)
 	if err != nil {
 		return nil, err
 	}
-	sessionNamesCache.put(key, fp, encodeSessionNames(names))
+	sessionNamesCache.putAt(key, fp, encodeSessionNames(names), acquiredAt)
 	return names, nil
 }
 
@@ -349,21 +352,44 @@ func ListSessionNamesOnSocketReused(socketName string, maxAge time.Duration) (ma
 func sessionNamesFromPublishedCache(maxAge time.Duration) (map[string]struct{}, bool) {
 	socketPaneCacheMu.Lock()
 	entry, ok := socketPaneCacheData[DefaultSocketName()]
-	socketPaneCacheMu.Unlock()
 	if !ok || entry.sessions == nil {
-		return nil, false
-	}
-	sessionCacheMu.RLock()
-	defer sessionCacheMu.RUnlock()
-	if sessionCacheStale() || !sessionCacheListsDefault || sessionCacheEpoch != pollStateEpoch.Load() {
-		return nil, false
-	}
-	if maxAge > 0 && time.Since(sessionCacheTime) > maxAge {
+		socketPaneCacheMu.Unlock()
 		return nil, false
 	}
 	names := make(map[string]struct{}, len(entry.sessions))
 	for name := range entry.sessions {
 		names[name] = struct{}{}
+	}
+	updatedAt, epoch := entry.updatedAt, entry.epoch
+	socketPaneCacheMu.Unlock()
+
+	// Validate against this socket entry's own metadata. A separate
+	// RefreshSessionCache can refresh the global session cache without
+	// touching this socket's rows; that must not make stale rows look fresh.
+	if epoch != 0 {
+		if epoch != pollStateEpoch.Load() {
+			return nil, false
+		}
+	} else if updatedAt.IsZero() {
+		// Legacy entry with no per-socket metadata at all: fall back to the
+		// global publication proof.
+		sessionCacheMu.RLock()
+		fresh := !sessionCacheStale() && sessionCacheListsDefault && sessionCacheEpoch == pollStateEpoch.Load()
+		updatedAt = sessionCacheTime
+		sessionCacheMu.RUnlock()
+		if !fresh {
+			return nil, false
+		}
+	}
+	if updatedAt.IsZero() {
+		return nil, false
+	}
+	age := paneRefreshNow().Sub(updatedAt)
+	if age > sessionCacheTTL {
+		return nil, false
+	}
+	if maxAge > 0 && age > maxAge {
+		return nil, false
 	}
 	return names, true
 }

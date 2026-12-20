@@ -154,6 +154,7 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 	}
 
 	start := time.Now()
+	acquiredAt := paneRefreshNow()
 	acquiredEpoch := pollStateEpoch.Load()
 	marker := pollSnapshotMarker()
 	windowsFmt := tmuxFmt("#{session_name}", "#{window_activity}", "#{window_index}", "#{window_id}", "#{window_name}")
@@ -203,7 +204,14 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 	attached, clientNames, namesKnown := parseAttachedClientEntries(clientsOut)
 
 	if !mergeAndPublishSocketPaneCaches(map[string]SocketPaneRefreshResult{
-		socket: {Sessions: sessions, Panes: panes, WindowTools: tools, AcquiredEpoch: acquiredEpoch},
+		socket: {
+			Sessions:         sessions,
+			Panes:            panes,
+			WindowTools:      tools,
+			AcquiredEpoch:    acquiredEpoch,
+			AcquiredEpochSet: true,
+			AcquiredAt:       acquiredAt,
+		},
 	}, keepOtherSockets, false) {
 		// The publication was rejected (the generation changed while the
 		// listing was acquired). Do not mark this snapshot fresh: the data is
