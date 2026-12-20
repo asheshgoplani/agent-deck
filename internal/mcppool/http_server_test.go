@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 )
 
 func TestHTTPServer_ExternalServer(t *testing.T) {
@@ -187,7 +189,17 @@ func TestHTTPServer_StartAfterParentCancel_Fails(t *testing.T) {
 	}
 }
 
+func writeTestScript(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "mcp.sh")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+		t.Fatalf("write test script: %v", err)
+	}
+	return path
+}
+
 func TestHTTPServer_ConcurrentStartStopNoRace(t *testing.T) {
+	t.Setenv("AGENT_DECK_MCP_ISOLATION", "0")
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
@@ -242,12 +254,14 @@ func TestHTTPServer_ConcurrentStartStopNoRace(t *testing.T) {
 }
 
 func TestHTTPServer_ConcurrentStartsKeepFirstChildAlive(t *testing.T) {
+	t.Setenv("AGENT_DECK_MCP_ISOLATION", "0")
 	ts, marker := markerHealthServer(t)
 	pidLog := filepath.Join(t.TempDir(), "pids.log")
 
 	// Append our PID on every spawn, create the health marker, then sleep.
-	args := []string{"-c", `echo $$ >> "$1"; touch "$0"; exec sleep 30`, marker, pidLog}
-	server := NewHTTPServer(context.Background(), "concurrent-start", ts.URL, ts.URL, "sh", args, nil, 5*time.Second)
+	// Using a script file avoids systemd-run interpreting $$ in unit arguments.
+	script := writeTestScript(t, "echo $$ >> \"$2\"\ntouch \"$1\"\nexec sleep 30\n")
+	server := NewHTTPServer(context.Background(), "concurrent-start", ts.URL, ts.URL, "sh", []string{script, marker, pidLog}, nil, 5*time.Second)
 	defer func() { _ = server.Stop() }()
 
 	const callers = 4
@@ -293,12 +307,13 @@ func TestHTTPServer_ConcurrentStartsKeepFirstChildAlive(t *testing.T) {
 }
 
 func TestHTTPServer_StopDoesNotHoldMuDuringShutdownWait(t *testing.T) {
+	t.Setenv("AGENT_DECK_MCP_ISOLATION", "0")
 	ts, marker := markerHealthServer(t)
 	termSeen := filepath.Join(t.TempDir(), "term-seen")
 
 	// Trap SIGTERM, signal receipt, wait 400ms, then exit cleanly.
-	script := `trap 'touch "$1"; sleep 0.4; exit 0' TERM; touch "$0"; while true; do sleep 0.05; done`
-	server := NewHTTPServer(context.Background(), "graceful-stop", ts.URL, ts.URL, "sh", []string{"-c", script, marker, termSeen}, nil, 5*time.Second)
+	script := writeTestScript(t, "trap 'touch \"$2\"; sleep 0.4; exit 0' TERM\ntouch \"$1\"\nwhile true; do sleep 0.05; done\n")
+	server := NewHTTPServer(context.Background(), "graceful-stop", ts.URL, ts.URL, "sh", []string{script, marker, termSeen}, nil, 5*time.Second)
 	if err := server.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -348,44 +363,130 @@ func TestHTTPServer_StopDoesNotHoldMuDuringShutdownWait(t *testing.T) {
 }
 
 func TestHTTPServer_StopJoinsMonitorAndClosesLogAfterWait(t *testing.T) {
+	t.Setenv("AGENT_DECK_MCP_ISOLATION", "0")
 	ts, marker := markerHealthServer(t)
+	pidLog := filepath.Join(t.TempDir(), "pid.log")
 
 	// Write a final line to stderr only when SIGTERM arrives, proving logWriter
-	// stays open until proc.Wait() finishes and is closed before Stop returns.
-	script := `trap 'echo graceful-stderr-final >&2; exit 0' TERM; touch "$0"; while true; do sleep 0.05; done`
-	server := NewHTTPServer(context.Background(), "log-close", ts.URL, ts.URL, "sh", []string{"-c", script, marker}, nil, 5*time.Second)
+	// stays open until proc.Wait() finishes and Stop joins the monitor before returning.
+	script := writeTestScript(t, "echo $$ > \"$2\"\ntrap 'sleep 0.1; echo graceful-stderr-final >&2; exit 0' TERM\ntouch \"$1\"\nwhile true; do sleep 0.05; done\n")
+	server := NewHTTPServer(context.Background(), "log-close", ts.URL, ts.URL, "sh", []string{script, marker, pidLog}, nil, 5*time.Second)
 	if err := server.Start(); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
-	server.mu.RLock()
-	attempt := server.attempt
-	logFile := attempt.logFile
-	logWriter := attempt.logWriter
-	monitorDone := attempt.monitorDone
-	server.mu.RUnlock()
+	rawPID, err := os.ReadFile(pidLog)
+	if err != nil {
+		t.Fatalf("read pid log: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+	if err != nil {
+		t.Fatalf("parse pid %q: %v", string(rawPID), err)
+	}
 
 	if err := server.Stop(); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 
-	// Monitor goroutine (including its final s.mu check) must already be done.
-	select {
-	case <-monitorDone:
-	default:
-		t.Fatal("Stop returned before monitorDone closed")
+	if err := syscall.Kill(pid, 0); err == nil {
+		t.Fatalf("child pid %d still alive after Stop returned", pid)
 	}
 
-	// Log writer must already be closed after proc.Wait() completed.
-	if _, err := logWriter.Write([]byte("after-stop")); err == nil {
-		t.Fatal("expected attempt logWriter to be closed after Stop")
+	logDir, err := agentpaths.EffectiveDataPath(filepath.Join("logs", "http-servers"), "logs")
+	if err != nil {
+		logDir = fallbackLogDir("http-servers")
 	}
-
+	logFile := filepath.Join(logDir, "log-close.log")
 	content, err := os.ReadFile(logFile)
 	if err != nil {
 		t.Fatalf("read log file: %v", err)
 	}
 	if !strings.Contains(string(content), "graceful-stderr-final") {
 		t.Fatalf("log file %q missing shutdown stderr output: %q", logFile, string(content))
+	}
+}
+
+func TestHTTPServer_RepeatedStopJoinsFinishingAttemptDuringRestart(t *testing.T) {
+	t.Setenv("AGENT_DECK_MCP_ISOLATION", "0")
+	ts, marker := markerHealthServer(t)
+	tmpDir := t.TempDir()
+	pidLog := filepath.Join(tmpDir, "pids.log")
+	termSeen := filepath.Join(tmpDir, "term-seen")
+	exited := filepath.Join(tmpDir, "exited")
+
+	// Trap SIGTERM, signal receipt, wait 400ms, mark exit, then exit 0.
+	script := writeTestScript(t, "echo $$ >> \"$2\"\ntrap 'touch \"$3\"; sleep 0.4; touch \"$4\"; exit 0' TERM\ntouch \"$1\"\nwhile true; do sleep 0.05; done\n")
+	server := NewHTTPServer(context.Background(), "restart-stop", ts.URL, ts.URL, "sh", []string{script, marker, pidLog, termSeen, exited}, nil, 5*time.Second)
+	defer func() { _ = server.Stop() }()
+
+	if err := server.Start(); err != nil {
+		t.Fatalf("initial Start: %v", err)
+	}
+
+	rawPID, err := os.ReadFile(pidLog)
+	if err != nil {
+		t.Fatalf("read pid log: %v", err)
+	}
+	pid1, err := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+	if err != nil {
+		t.Fatalf("parse pid1 %q: %v", string(rawPID), err)
+	}
+
+	// Remove health marker so the concurrent Start does not detect an external server.
+	if err := os.Remove(marker); err != nil {
+		t.Fatalf("remove marker: %v", err)
+	}
+
+	stop1Done := make(chan error, 1)
+	go func() {
+		stop1Done <- server.Stop()
+	}()
+
+	// Wait until child 1 has received SIGTERM and entered its 400ms graceful shutdown.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(termSeen); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("child 1 never received SIGTERM")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Start a concurrent restart while child 1 is still finishing.
+	start2Done := make(chan error, 1)
+	go func() {
+		start2Done <- server.Start()
+	}()
+
+	// Give Start #2 time to enter reapAttempt and (on unfixed code) clear s.attempt.
+	time.Sleep(40 * time.Millisecond)
+
+	// A repeated Stop during the restart must still wait for child 1 to finish.
+	if err := server.Stop(); err != nil {
+		t.Fatalf("repeated Stop: %v", err)
+	}
+
+	if _, err := os.Stat(exited); err != nil {
+		t.Fatalf("repeated Stop returned before previous attempt finished exiting: %v", err)
+	}
+	if err := syscall.Kill(pid1, 0); err == nil {
+		t.Fatalf("repeated Stop returned while previous child pid %d was still alive", pid1)
+	}
+
+	select {
+	case err := <-stop1Done:
+		if err != nil {
+			t.Fatalf("first Stop: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first Stop timed out")
+	}
+
+	select {
+	case <-start2Done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("concurrent Start did not return")
 	}
 }

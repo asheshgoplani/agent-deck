@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -48,6 +49,27 @@ func (a *httpAttempt) closeLog() {
 	})
 }
 
+func isClosed(ch <-chan struct{}) bool {
+	if ch == nil {
+		return true
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// finishedLocked reports whether the attempt's Start and monitor goroutine (if
+// launched) have both exited. Caller must hold HTTPServer.mu.
+func (a *httpAttempt) finishedLocked() bool {
+	if !isClosed(a.startDone) {
+		return false
+	}
+	return isClosed(a.monitorDone)
+}
+
 // HTTPServer manages an HTTP MCP server process
 type HTTPServer struct {
 	name           string
@@ -62,6 +84,8 @@ type HTTPServer struct {
 
 	mu          sync.RWMutex
 	attempt     *httpAttempt
+	retiring    []*httpAttempt // finishing attempts kept visible to Stop until their monitor exits
+	stopGen     uint64         // incremented on every Stop so a racing Start aborts after reaping
 	status      ServerStatus
 	startedByUs bool  // True if we started the server vs. discovered external
 	lastError   error // Last error encountered
@@ -71,6 +95,33 @@ type HTTPServer struct {
 	// process. Distinct from `mu` because Stop and state readers never take
 	// startMu, and Start does not hold `mu` while waiting.
 	startMu sync.Mutex
+}
+
+func (s *HTTPServer) retireAttemptLocked(a *httpAttempt) {
+	if a == nil {
+		return
+	}
+	if s.attempt == a {
+		s.attempt = nil
+	}
+	if slices.Contains(s.retiring, a) {
+		return
+	}
+	s.retiring = append(s.retiring, a)
+}
+
+func (s *HTTPServer) pruneFinishedRetiringLocked() {
+	if len(s.retiring) == 0 {
+		return
+	}
+	kept := s.retiring[:0]
+	for _, a := range s.retiring {
+		if !a.finishedLocked() {
+			kept = append(kept, a)
+		}
+	}
+	clear(s.retiring[len(kept):])
+	s.retiring = kept
 }
 
 // NewHTTPServer creates a new HTTP server manager
@@ -126,10 +177,12 @@ func (s *HTTPServer) StartedByUs() bool {
 
 // reapAttempt ensures any leftover child from a previous non-running Start
 // attempt has been reaped and its monitor goroutine has exited before a new
-// attempt spawns. Called under startMu, outside s.mu.
-func (s *HTTPServer) reapAttempt(attempt *httpAttempt) {
+// attempt spawns. Called under startMu, outside s.mu. Returns an error if the
+// previous child cannot be reaped within the timeout so Start never spawns an
+// overlapping child.
+func (s *HTTPServer) reapAttempt(attempt *httpAttempt) error {
 	if attempt == nil {
-		return
+		return nil
 	}
 	attempt.cancel()
 	<-attempt.startDone
@@ -140,40 +193,47 @@ func (s *HTTPServer) reapAttempt(attempt *httpAttempt) {
 	stopping := attempt.stopping
 	s.mu.RUnlock()
 
-	if proc == nil || proc.Process == nil || done == nil {
-		return
+	if done == nil {
+		return nil
 	}
 	select {
 	case <-done:
-		return
+		return nil
 	default:
 	}
 
-	if !stopping {
+	pid := 0
+	if proc != nil && proc.Process != nil {
+		pid = proc.Process.Pid
+	}
+
+	if !stopping && proc != nil && proc.Process != nil {
 		httpLog.Info("kill_leftover_process",
 			slog.String("mcp", s.name),
-			slog.Int("pid", proc.Process.Pid))
-		if err := syscall.Kill(-proc.Process.Pid, syscall.SIGKILL); err != nil {
+			slog.Int("pid", pid))
+		if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
 			_ = proc.Process.Kill()
 		}
 	}
 
 	select {
 	case <-done:
+		return nil
 	case <-time.After(2 * time.Second):
-		if stopping {
-			if err := syscall.Kill(-proc.Process.Pid, syscall.SIGKILL); err != nil {
+		if stopping && proc != nil && proc.Process != nil {
+			if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
 				_ = proc.Process.Kill()
 			}
 			select {
 			case <-done:
-				return
+				return nil
 			case <-time.After(2 * time.Second):
 			}
 		}
 		httpLog.Warn("leftover_process_reap_timeout",
 			slog.String("mcp", s.name),
-			slog.Int("pid", proc.Process.Pid))
+			slog.Int("pid", pid))
+		return fmt.Errorf("previous HTTP server %s process (pid %d) did not exit before restart", s.name, pid)
 	}
 }
 
@@ -190,14 +250,24 @@ func (s *HTTPServer) Start() error {
 		s.mu.Unlock()
 		return nil
 	}
-	leftover := s.attempt
-	if leftover != nil {
-		s.attempt = nil
+	stopGen := s.stopGen
+	s.pruneFinishedRetiringLocked()
+	if s.attempt != nil {
+		s.retireAttemptLocked(s.attempt)
 	}
+	toReap := append([]*httpAttempt(nil), s.retiring...)
 	s.mu.Unlock()
 
-	if leftover != nil {
-		s.reapAttempt(leftover)
+	for _, old := range toReap {
+		if err := s.reapAttempt(old); err != nil {
+			s.mu.Lock()
+			s.lastError = err
+			if s.status != StatusStopped {
+				s.status = StatusFailed
+			}
+			s.mu.Unlock()
+			return err
+		}
 	}
 
 	attemptCtx, attemptCancel := context.WithCancel(s.parentCtx)
@@ -208,10 +278,16 @@ func (s *HTTPServer) Start() error {
 	}
 
 	s.mu.Lock()
+	s.pruneFinishedRetiringLocked()
 	if s.status == StatusRunning {
 		s.mu.Unlock()
 		attemptCancel()
 		return nil
+	}
+	if s.stopGen != stopGen {
+		s.mu.Unlock()
+		attemptCancel()
+		return fmt.Errorf("HTTP server %s stopped during startup", s.name)
 	}
 	s.attempt = attempt
 	s.status = StatusStarting
@@ -428,9 +504,14 @@ func (s *HTTPServer) Start() error {
 				slog.String("mcp", s.name))
 		}
 		s.mu.Lock()
-		if reaped && s.attempt == attempt {
-			s.attempt = nil
+		if reaped {
+			if s.attempt == attempt {
+				s.attempt = nil
+			}
+		} else {
+			s.retireAttemptLocked(attempt)
 		}
+		s.pruneFinishedRetiringLocked()
 		s.lastError = err
 		if !attempt.stopping && s.status == StatusStarting {
 			s.status = StatusFailed
@@ -457,9 +538,14 @@ func (s *HTTPServer) Start() error {
 				slog.String("mcp", s.name))
 		}
 		s.mu.Lock()
-		if reaped && s.attempt == attempt {
-			s.attempt = nil
+		if reaped {
+			if s.attempt == attempt {
+				s.attempt = nil
+			}
+		} else {
+			s.retireAttemptLocked(attempt)
 		}
+		s.pruneFinishedRetiringLocked()
 		s.mu.Unlock()
 		return fmt.Errorf("HTTP server %s stopped during startup", s.name)
 	}
@@ -471,51 +557,66 @@ func (s *HTTPServer) Start() error {
 	return nil
 }
 
-// Stop stops the HTTP server process, joining any in-flight Start and the
-// process monitor goroutine outside s.mu so state readers never block during
-// graceful shutdown.
+func (s *HTTPServer) waitForAttempt(attempt *httpAttempt) {
+	if attempt == nil {
+		return
+	}
+	// Join any in-flight Start for this attempt before inspecting its
+	// published monitor handle.
+	<-attempt.startDone
+
+	s.mu.RLock()
+	proc := attempt.proc
+	done := attempt.monitorDone
+	s.mu.RUnlock()
+
+	if done == nil {
+		return
+	}
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		httpLog.Warn("process_wait_timeout", slog.String("mcp", s.name))
+		// #1163: SIGKILL the entire process group (negative pid), not just
+		// the leader, so grandchildren cannot be orphaned under PID 1.
+		if proc != nil && proc.Process != nil {
+			_ = syscall.Kill(-proc.Process.Pid, syscall.SIGKILL)
+		}
+		<-done
+	}
+	httpLog.Info("process_stopped", slog.String("mcp", s.name))
+}
+
+// Stop stops the HTTP server process, joining any in-flight Start and every
+// unfinished process monitor goroutine outside s.mu so state readers never
+// block during graceful shutdown.
 func (s *HTTPServer) Stop() error {
 	s.mu.Lock()
-	attempt := s.attempt
+	s.stopGen++
+	s.pruneFinishedRetiringLocked()
 	startedByUs := s.startedByUs
-	if attempt != nil {
-		attempt.stopping = true
-		attempt.cancel()
+	if s.attempt != nil {
+		s.retireAttemptLocked(s.attempt)
+	}
+	attempts := make([]*httpAttempt, 0, len(s.retiring))
+	for _, a := range s.retiring {
+		a.stopping = true
+		a.cancel()
+		attempts = append(attempts, a)
 	}
 	s.status = StatusStopped
 	s.mu.Unlock()
 
-	if attempt != nil {
-		// Join any in-flight Start for this attempt before inspecting its
-		// published monitor handle.
-		<-attempt.startDone
+	for _, a := range attempts {
+		s.waitForAttempt(a)
+	}
 
-		s.mu.RLock()
-		proc := attempt.proc
-		done := attempt.monitorDone
-		s.mu.RUnlock()
+	s.mu.Lock()
+	s.pruneFinishedRetiringLocked()
+	s.mu.Unlock()
 
-		if proc != nil && done != nil {
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				httpLog.Warn("process_wait_timeout", slog.String("mcp", s.name))
-				// #1163: SIGKILL the entire process group (negative pid), not just
-				// the leader, so grandchildren cannot be orphaned under PID 1.
-				if proc.Process != nil {
-					_ = syscall.Kill(-proc.Process.Pid, syscall.SIGKILL)
-				}
-				<-done
-			}
-			httpLog.Info("process_stopped", slog.String("mcp", s.name))
-		}
-
-		s.mu.Lock()
-		if s.attempt == attempt {
-			s.attempt = nil
-		}
-		s.mu.Unlock()
-	} else if !startedByUs {
+	if len(attempts) == 0 && !startedByUs {
 		httpLog.Info("external_server_disconnected", slog.String("mcp", s.name))
 	}
 
