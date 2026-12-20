@@ -902,6 +902,38 @@ func TestClaudeASCIISpinner(t *testing.T) {
 	}
 }
 
+func TestClaudeStaleASCIITokens(t *testing.T) {
+	for _, label := range []string{"Scurrying", "Thinking", "Connecting"} {
+		pane := "* " + label + "… (5m 54s · ↓ 10.1k tokens)\n✻ Worked for 54s\n────\n❯\n────"
+		if got := ClassifyPaneFrame("claude", pane); got != FrameWaiting {
+			t.Errorf("%s: frame=%v, want waiting", label, got)
+		}
+		if NewPromptDetector("claude").hasClaudeBusyIndicator(pane) {
+			t.Errorf("%s: stale token count still signals busy", label)
+		}
+	}
+}
+
+func TestClaudeStarPaneAllocations(t *testing.T) {
+	s := &Session{Command: "claude"}
+	measure := func(prefix string) float64 {
+		pane := prefix + " Read more…\n" + realisticClaudeDoneContent
+		return testing.AllocsPerRun(100, func() { s.hasBusyIndicator(pane) })
+	}
+	plain, star := measure("-"), measure("*")
+	if star > plain+2 {
+		t.Errorf("Markdown bullet: %.0f allocs vs %.0f for plain text", star, plain)
+	}
+}
+
+func BenchmarkClaudeStarPane(b *testing.B) {
+	s := &Session{Command: "claude"}
+	pane := "* Read more…\n" + realisticClaudeDoneContent
+	for b.Loop() {
+		s.hasBusyIndicator(pane)
+	}
+}
+
 func BenchmarkHasBusyIndicator(b *testing.B) {
 	sess := NewSession("bench-busy", "/tmp")
 	sess.Command = "claude"

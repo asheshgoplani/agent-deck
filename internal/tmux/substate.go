@@ -523,6 +523,28 @@ func hasClaudeLiveSpinner(content string) bool {
 	return claudeLiveSpinnerRe.MatchString(candidate) || claudeASCIISpinnerRe.MatchString(candidate)
 }
 
+// Avoid splitting the pane and scanning for menus for ordinary Markdown bullets.
+func hasClaudeASCIIFrame(content string) bool {
+	for line := range strings.Lines(content) {
+		if strings.Contains(line, "* ") && claudeASCIISpinnerRe.MatchString(strings.TrimSpace(StripANSI(line))) {
+			return claudeASCIISpinnerRe.MatchString(claudeComposerStatusLine(content))
+		}
+	}
+	return false
+}
+
+// Both callers have already ruled out a live spinner at the composer. Don't
+// let an older ASCII frame supply either half of a legacy token check.
+func claudeFallbackLines(content string) []string {
+	lines := recentTailLines(content, 15)
+	for i, line := range lines {
+		if strings.Contains(line, "* ") && claudeASCIISpinnerRe.MatchString(strings.TrimSpace(StripANSI(line))) {
+			lines[i] = ""
+		}
+	}
+	return lines
+}
+
 func claudeComposerStatusLine(content string) string {
 	if hasOpenInteractiveMenu(content) {
 		return ""
@@ -560,9 +582,9 @@ func (d *PromptDetector) hasClaudeBusyIndicator(content string) bool {
 	}
 	// Scope ALL checks to the recent tail: a spinner char left in scrollback
 	// must not permanently classify the session as running and mask a later
-	// auth/model failure. recentTailLower lowercases, which does not affect the
+	// auth/model failure. Lowercasing does not affect the
 	// (already non-alphabetic) spinner glyphs.
-	recent := recentTailLower(content, 15)
+	recent := strings.ToLower(strings.Join(claudeFallbackLines(content), "\n"))
 	// An explicit interrupt hint or the whimsical-word + timing pattern
 	// ("… (53s · ↓ 749 tokens)") is an unambiguous active-work signal. The
 	// timing pattern only counts when "…" and "tokens" share a LINE: an idle

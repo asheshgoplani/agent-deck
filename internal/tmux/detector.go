@@ -328,7 +328,7 @@ func (d *PromptDetector) hasClaudePrompt(content string) bool {
 		return false
 	}
 	// Get last 15 lines for analysis (increased from 10 for better context)
-	lastLines := recentTailLines(content, 15)
+	lastLines := claudeFallbackLines(content)
 	recentContent := strings.Join(lastLines, "\n")
 	recentLower := strings.ToLower(recentContent)
 
