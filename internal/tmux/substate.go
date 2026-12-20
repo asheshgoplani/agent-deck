@@ -510,13 +510,13 @@ func mayShowInteractiveMenu(recent string) bool {
 	return false
 }
 
-// hasClaudeBusyIndicator reports whether the recent pane tail shows Claude
-// actively working (spinner char or an "esc|ctrl+c to interrupt" hint). It is
-// the substate-classification counterpart of the busy checks inside
-// hasClaudePrompt, scoped to the same recent-tail window.
+// Claude on Linux also cycles through ASCII '*'. Require elapsed time to
+// distinguish that frame from a Markdown bullet ending in an ellipsis.
+const claudeASCIISpinner = `\* +[\p{L}\p{M} -]+… +\(\d+[hms]\b[^)\r\n]*\)`
+
 // claudeLiveSpinnerRe excludes completed summaries and quoted prose. A bare
 // spinner is live only immediately above the current framed composer (#2502).
-var claudeLiveSpinnerRe = regexp.MustCompile(`^[✳✽✶✻✢·]\s+[\p{L}\p{M}]+(?:[ -][\p{L}\p{M}]+)*…(?: \([^\r\n]*\))?$`)
+var claudeLiveSpinnerRe = regexp.MustCompile(`^(?:[✳✽✶✻✢·]\s+[\p{L}\p{M}]+(?:[ -][\p{L}\p{M}]+)*…(?: \([^\r\n]*\))?|` + claudeASCIISpinner + `)$`)
 
 func hasClaudeLiveSpinner(content string) bool {
 	if hasOpenInteractiveMenu(content) {
@@ -545,6 +545,10 @@ func hasClaudeLiveSpinner(content string) bool {
 	return false
 }
 
+// hasClaudeBusyIndicator reports whether the recent pane tail shows Claude
+// actively working (spinner char or an "esc|ctrl+c to interrupt" hint). It is
+// the substate-classification counterpart of the busy checks inside
+// hasClaudePrompt, scoped to the same recent-tail window.
 func (d *PromptDetector) hasClaudeBusyIndicator(content string) bool {
 	if hasClaudeLiveSpinner(content) {
 		return true

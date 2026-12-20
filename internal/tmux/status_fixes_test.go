@@ -874,6 +874,33 @@ func BenchmarkNormalizeContent(b *testing.B) {
 	}
 }
 
+func TestClaudeASCIISpinner(t *testing.T) {
+	patterns, err := CompilePatterns(DefaultRawPatterns("claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		line string
+		busy bool
+	}{
+		{"✢ Scurrying… (5m 54s · ↓ 10.1k tokens)", true},
+		{"* Scurrying… (5m 54s · ↓ 10.1k tokens)", true},
+		{"* Thinking… (2s)", true},
+		{"* Read more…", false},
+		{"* Read more… (optional)", false},
+		{"* Worked for 54s", false},
+	} {
+		s := &Session{Command: "claude", resolvedPatterns: patterns}
+		pane := tc.line + "\n──────────────────\n❯\n──────────────────"
+		busy, live := s.hasBusyIndicator(pane), hasClaudeLiveSpinner(pane)
+		tail := claudeTailBusyRe.MatchString(tc.line)
+		t.Logf("%s: busy=%v live=%v tail=%v", tc.line, busy, live, tail)
+		if busy != tc.busy || live != tc.busy || tail != tc.busy {
+			t.Errorf("%q: want all three indicators to be %v", tc.line, tc.busy)
+		}
+	}
+}
+
 func BenchmarkHasBusyIndicator(b *testing.B) {
 	sess := NewSession("bench-busy", "/tmp")
 	sess.Command = "claude"
