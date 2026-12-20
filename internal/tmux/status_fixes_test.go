@@ -886,6 +886,9 @@ func TestClaudeASCIISpinner(t *testing.T) {
 		{"✢ Scurrying… (5m 54s · ↓ 10.1k tokens)", true},
 		{"* Scurrying… (5m 54s · ↓ 10.1k tokens)", true},
 		{"* Thinking… (2s)", true},
+		{"* Thinking… (2s)   ", true},
+		{"* Thinking… (2s)\n✻ Worked for 54s", false},
+		{"* Thinking… (2s)\n" + pickerEvidenceMenu, false},
 		{"* Read more…", false},
 		{"* Read more… (optional)", false},
 		{"* Worked for 54s", false},
@@ -893,10 +896,8 @@ func TestClaudeASCIISpinner(t *testing.T) {
 		s := &Session{Command: "claude", resolvedPatterns: patterns}
 		pane := tc.line + "\n──────────────────\n❯\n──────────────────"
 		busy, live := s.hasBusyIndicator(pane), hasClaudeLiveSpinner(pane)
-		tail := claudeTailBusyRe.MatchString(tc.line)
-		t.Logf("%s: busy=%v live=%v tail=%v", tc.line, busy, live, tail)
-		if busy != tc.busy || live != tc.busy || tail != tc.busy {
-			t.Errorf("%q: want all three indicators to be %v", tc.line, tc.busy)
+		if busy != tc.busy || live != tc.busy {
+			t.Errorf("%q: busy=%v live=%v, want both %v", tc.line, busy, live, tc.busy)
 		}
 	}
 }

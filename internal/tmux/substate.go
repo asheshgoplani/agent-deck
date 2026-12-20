@@ -512,15 +512,20 @@ func mayShowInteractiveMenu(recent string) bool {
 
 // Claude on Linux also cycles through ASCII '*'. Require elapsed time to
 // distinguish that frame from a Markdown bullet ending in an ellipsis.
-const claudeASCIISpinner = `\* +[\p{L}\p{M} -]+… +\(\d+[hms]\b[^)\r\n]*\)`
+var claudeASCIISpinnerRe = regexp.MustCompile(`^\* +[\p{L}\p{M} -]+… +\(\d+[hms]\b[^)\r\n]*\)$`)
 
 // claudeLiveSpinnerRe excludes completed summaries and quoted prose. A bare
 // spinner is live only immediately above the current framed composer (#2502).
-var claudeLiveSpinnerRe = regexp.MustCompile(`^(?:[✳✽✶✻✢·]\s+[\p{L}\p{M}]+(?:[ -][\p{L}\p{M}]+)*…(?: \([^\r\n]*\))?|` + claudeASCIISpinner + `)$`)
+var claudeLiveSpinnerRe = regexp.MustCompile(`^[✳✽✶✻✢·]\s+[\p{L}\p{M}]+(?:[ -][\p{L}\p{M}]+)*…(?: \([^\r\n]*\))?$`)
 
 func hasClaudeLiveSpinner(content string) bool {
+	candidate := claudeComposerStatusLine(content)
+	return claudeLiveSpinnerRe.MatchString(candidate) || claudeASCIISpinnerRe.MatchString(candidate)
+}
+
+func claudeComposerStatusLine(content string) string {
 	if hasOpenInteractiveMenu(content) {
-		return false
+		return ""
 	}
 	lines := lastNLines(StripANSI(content), 25)
 	for i := len(lines) - 1; i >= 2; i-- {
@@ -531,18 +536,18 @@ func hasClaudeLiveSpinner(content string) bool {
 		// Only the bottom-most prompt is the composer. Require its top
 		// border so an echoed user message cannot make old output live.
 		if !strings.HasPrefix(strings.TrimSpace(lines[i-1]), "────") {
-			return false
+			return ""
 		}
 		for j := i - 2; j >= 0; j-- {
 			candidate := strings.TrimSpace(lines[j])
 			if candidate == "" || strings.HasPrefix(candidate, "⎿") && strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(candidate, "⎿")), "Tip:") {
 				continue
 			}
-			return claudeLiveSpinnerRe.MatchString(candidate)
+			return candidate
 		}
-		return false
+		return ""
 	}
-	return false
+	return ""
 }
 
 // hasClaudeBusyIndicator reports whether the recent pane tail shows Claude

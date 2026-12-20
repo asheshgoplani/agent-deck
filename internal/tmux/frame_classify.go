@@ -161,7 +161,7 @@ func trimClaudeTrailingRoster(content string) string {
 
 // claudeTailBusyRe is the unambiguous live-work cue inside the recent tail:
 // an interrupt hint or a spinner line with the "(Ns · …)" timing group.
-var claudeTailBusyRe = regexp.MustCompile(`(?i)esc to interrupt|ctrl\+c to interrupt|^[✳✽✶✻✢·⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s*\S.*…\s*\(|^` + claudeASCIISpinner + `$`)
+var claudeTailBusyRe = regexp.MustCompile(`(?i)esc to interrupt|ctrl\+c to interrupt|^[✳✽✶✻✢·⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s*\S.*…\s*\(`)
 
 // claudeMenuOutranksBusy reports whether a Claude frame ends in an OPEN
 // selection menu (AskUserQuestion, permission, trust, feedback picker) with
