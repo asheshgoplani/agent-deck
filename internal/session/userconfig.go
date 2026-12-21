@@ -1199,6 +1199,13 @@ type WebSettings struct {
 	// separate switch from mutations_enabled, which must also be on.
 	ChatSend *bool `toml:"chat_send,omitempty"`
 
+	// RemoteControl lets the web UI query remote creation catalogs, create and
+	// manage remote sessions (start/stop/restart/delete), and attach interactive
+	// SSH PTY terminals (/ws/remotes/{name}/sessions/{id}). nil (omitted)
+	// defaults to false so configured remotes remain read-only in the browser
+	// unless explicitly opted in.
+	RemoteControl *bool `toml:"remote_control,omitempty"`
+
 	// QuietRecheckSeconds sets the initial forced-recheck interval in seconds
 	// for quiet sessions in `agent-deck web` (issue #3419). Values <= 0 use the
 	// default 10 s, which backs off exponentially up to 60 s while unchanged.
@@ -5888,6 +5895,14 @@ func GetWebPhoneView() bool {
 func GetWebChatSend() bool {
 	config, err := LoadUserConfig()
 	return err == nil && config != nil && config.Web.ChatSend != nil && *config.Web.ChatSend
+}
+
+// GetWebRemoteControl reports whether `[web].remote_control` enables remote
+// session catalogs, lifecycle controls, and interactive remote SSH terminals
+// in `agent-deck web`. Defaults to false when omitted.
+func GetWebRemoteControl() bool {
+	config, err := LoadUserConfig()
+	return err == nil && config != nil && config.Web.RemoteControl != nil && *config.Web.RemoteControl
 }
 
 // GetWebConfirmLinkOpen reports whether the web terminal confirms before
