@@ -3947,6 +3947,12 @@ async def _fetch_discord_media(attachment) -> bytes:
         raise ValueError("Discord attachment download failed") from None
 
 
+# Decode outside the gateway process, even for an authenticated sender.
+_MEDIA_DECODER = """
+import io, resource, sys
+resource.setrlimit(resource.RLIMIT_CPU, (15, 15))
+if sys.platform == "linux":
+    resource.setrlimit(resource.RLIMIT_AS, (1024**3, 1024**3))
 def _validate_discord_media(data: bytes, fmt: str) -> None:
     try:
         if fmt == "ogg":
@@ -3978,6 +3984,20 @@ def _validate_discord_media(data: bytes, fmt: str) -> None:
         raise RuntimeError("Discord media requires Pillow for images and av for voice") from None
     except Exception:
         raise ValueError("invalid or excessive Discord media") from None
+
+
+
+_validate_discord_media(sys.stdin.buffer.read(), sys.argv[1])
+"""
+
+
+def _validate_discord_media(data: bytes, fmt: str) -> None:
+    try:
+        subprocess.run([sys.executable, "-I", "-c", _MEDIA_DECODER, fmt],
+                       input=data, timeout=30, check=True, env={"PATH": os.defpath},
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except subprocess.SubprocessError:
+        raise ValueError("invalid media, decode limit or missing Pillow/av") from None
 
 
 def transcribe_local_voice(path: Path, *, model_dir: Path) -> str:
@@ -4148,6 +4168,11 @@ class ChannelLedger:
         if not profile or not owner:
             raise ValueError("missing session address")
         self.directory = directory
+        self.media_dir = directory / "media"
+        self.media_dir.mkdir(mode=0o700, exist_ok=True)
+        info = self.media_dir.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise PermissionError("unsafe media root")
         filename = directory / "channels.sqlite3"
         fd = os.open(filename, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
@@ -4164,6 +4189,10 @@ class ChannelLedger:
             self.db.executescript("""
                 CREATE TABLE IF NOT EXISTS address (
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1), profile TEXT, owner TEXT
+                );
+                CREATE TABLE IF NOT EXISTS filtered (
+                    account TEXT, room TEXT, message TEXT, reason TEXT,
+                    PRIMARY KEY(account,room,message)
                 );
                 CREATE TABLE IF NOT EXISTS events (
                     seq INTEGER PRIMARY KEY, provider TEXT NOT NULL, account TEXT NOT NULL,
@@ -4203,6 +4232,8 @@ class ChannelLedger:
             return row["seq"], row["state"]
 
     def verify_media(self, row, media):
+        if row is None:
+            raise ValueError("missing media event")
         files = json.loads(row["payload"])["files"]
         expected = [item["id"] for item in files]
         if expected != [item["id"] for item in media] or len(set(expected)) != len(expected):
@@ -4214,10 +4245,10 @@ class ChannelLedger:
                 raise ValueError("unexpected staged media format")
             path = Path(item["path"])
             info = path.lstat()
-            if (path.resolve() != path or path.parent != self.directory / str(row["seq"])
+            if (path.resolve() != path or path.parent != self.media_dir / str(row["seq"])
                     or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                     or info.st_uid != os.getuid() or info.st_mode & 0o077
-                    or info.st_size != source["size"]
+                    or not 0 < info.st_size <= 10 * 1024 * 1024 or info.st_size != source["size"]
                     or hashlib.sha256(path.read_bytes()).hexdigest() != item["sha256"]
                     or item["kind"] not in ("image", "voice")
                     or (item["kind"] == "voice" and not item["transcript"].strip())):
@@ -4246,20 +4277,44 @@ async def admit_discord_dm(ledger, binding, bot_id, message, stage):
             or str(message.author.id) != binding["sender"]):
         return False
     files = [{"id": str(a.id), "size": a.size, "type": a.content_type} for a in message.attachments]
+    if not all(re.fullmatch(r"[1-9][0-9]*", str(x)) for x in
+               (bot_id, message.id, message.author.id, message.channel.id)):
+        raise ValueError("invalid Discord identity")
+    reason = None
+    if not (message.content or "").strip() and not files:
+        reason = "empty"
+    elif (len(files) > 10 or any(
+            (item["type"] or "").partition(";")[0].strip().lower() not in _DISCORD_MEDIA_TYPES
+            or not isinstance(item["size"], int) or not 0 < item["size"] <= 10 * 1024 * 1024
+            for item in files) or sum(item["size"] for item in files) > 25 * 1024 * 1024):
+        reason = "unsupported media"
+    key = (str(bot_id), str(message.channel.id), str(message.id))
+    if reason:
+        with ledger.db:
+            ledger.db.execute("INSERT OR IGNORE INTO filtered VALUES(?,?,?,?)", (*key, reason))
+        return True
+    if ledger.db.execute("SELECT 1 FROM filtered WHERE account=? AND room=? AND message=?", key).fetchone():
+        raise ValueError("changed filtered message")
+    for item in message.attachments:
+        if hasattr(item, "url") and not urllib.parse.urlsplit(item.url).path.startswith(
+                f"/attachments/{message.channel.id}/"):
+            raise ValueError("unexpected Discord attachment room")
     seq, state = ledger.reserve(dict(provider="discord", account=str(bot_id),
                                      room=str(message.channel.id), message=str(message.id),
                                      sender=str(message.author.id), text=message.content or "", files=files))
     if state == "staging":
-        directory = ledger.directory / str(seq)
+        directory = ledger.media_dir / str(seq)
         directory.mkdir(mode=0o700, exist_ok=True)
-        if directory.is_symlink() or directory.stat().st_mode & 0o077:
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise PermissionError("unsafe attachment directory")
         # Also persist the sequence directory name, including after a retry.
-        fd = os.open(ledger.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        for parent in (ledger.directory, ledger.media_dir):
+            fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         media = await stage(message.attachments, directory)
         ledger.staged(seq, media)
     return True

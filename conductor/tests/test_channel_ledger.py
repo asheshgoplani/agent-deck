@@ -111,3 +111,48 @@ def test_media_sync_and_manifest_before_ack(tmp_path, monkeypatch):
     assert tmp_path.stat().st_ino in synced
     assert q.head()["state"] == "staging"
     q.close()
+
+
+def test_real_staging_replay_and_media_isolation(tmp_path):
+    import base64
+    import json
+    from pathlib import Path
+    pytest.importorskip("PIL")
+    raw = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+    q = open_queue(tmp_path)
+    photo = SimpleNamespace(id=51, size=len(raw), content_type="image/png",
+                            url="https://cdn.discordapp.com/attachments/5/51/a.png")
+    message = SimpleNamespace(id=12, guild=None, author=SimpleNamespace(bot=False, id=43),
+                              channel=SimpleNamespace(id=5), content="", attachments=[photo])
+    binding = dict(account="9", room="5", sender="43")
+    downloads = []
+    async def fetch(item):
+        downloads.append(item.id)
+        return raw
+    async def stage(items, directory):
+        return await bridge.stage_discord_media(items, directory, str, fetch=fetch)
+    assert asyncio.run(bridge.admit_discord_dm(q, binding, 9, message, stage))
+    q.close()
+    q = open_queue(tmp_path)
+    assert asyncio.run(bridge.admit_discord_dm(q, binding, 9, message, stage))
+    assert downloads == [51]
+    path = Path(json.loads(q.head()["media"])[0]["path"])
+    assert path.parent == tmp_path / "media" / "1"
+    assert path.read_bytes() == raw
+    assert not list(q.media_dir.rglob("*.sqlite3"))
+    q.close()
+
+
+def test_filtered_dm_does_not_block_next_message(tmp_path):
+    q = open_queue(tmp_path)
+    message = SimpleNamespace(id=12, guild=None, author=SimpleNamespace(bot=False, id=43),
+                              channel=SimpleNamespace(id=5), content="", attachments=[])
+    binding = dict(account="9", room="5", sender="43")
+    for _ in range(2):
+        assert asyncio.run(bridge.admit_discord_dm(q, binding, 9, message, None))
+    assert q.count() == 0
+    assert q.db.execute("SELECT COUNT(*) FROM filtered").fetchone()[0] == 1
+    message.id, message.content = 13, "hello"
+    assert asyncio.run(bridge.admit_discord_dm(q, binding, 9, message, None))
+    assert q.head()["message"] == "13"
+    q.close()

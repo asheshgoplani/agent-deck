@@ -145,3 +145,11 @@ class DiscordMedia(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(command[-2:], [str(self.directory), str(path)])
         self.assertEqual(run.call_args.kwargs["env"], {"PATH": os.defpath, "HF_HUB_OFFLINE": "1"})
         self.assertLessEqual(run.call_args.kwargs["timeout"], 120)
+
+class DecodeBoundary(unittest.TestCase):
+    def test_decode_receives_no_gateway_environment(self):
+        with patch.object(bridge.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+            bridge._validate_discord_media(PNG, "png")
+        self.assertEqual(run.call_args.kwargs["env"], {"PATH": os.defpath})
+        self.assertEqual(run.call_args.kwargs["input"], PNG)
+        self.assertLessEqual(run.call_args.kwargs["timeout"], 30)
