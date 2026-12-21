@@ -64,6 +64,7 @@ type tmuxPTYBridge struct {
 
 	closeOnce         sync.Once
 	sessionClosedSent atomic.Bool
+	streamStarted     bool
 	done              chan struct{}
 }
 
@@ -152,6 +153,7 @@ func startPTYBridge(cmd *exec.Cmd, tmuxSession, tmuxSocketName, sessionID string
 		writer:         writer,
 		cmd:            cmd,
 		ptmx:           ptmx,
+		streamStarted:  true,
 		done:           make(chan struct{}),
 	}
 
@@ -186,7 +188,7 @@ func (b *tmuxPTYBridge) streamOutput() {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
 			if writeErr := b.writer.WriteBinary(chunk); writeErr != nil {
-				b.Close()
+				b.shutdown()
 				return
 			}
 		}
@@ -200,7 +202,7 @@ func (b *tmuxPTYBridge) streamOutput() {
 					Time:      time.Now().UTC(),
 				})
 			}
-			b.Close()
+			b.shutdown()
 			return
 		}
 	}
@@ -221,6 +223,14 @@ func (b *tmuxPTYBridge) WriteInput(data string) error {
 	return err
 }
 
+const (
+	// maxTerminalCols and maxTerminalRows cap terminal resize dimensions well
+	// below uint16's 65535 limit so oversized client payloads never wrap
+	// silently into tiny PTY sizes.
+	maxTerminalCols = 1000
+	maxTerminalRows = 500
+)
+
 func (b *tmuxPTYBridge) Resize(cols, rows int) error {
 	if b == nil {
 		return fmt.Errorf("bridge not initialized")
@@ -230,6 +240,9 @@ func (b *tmuxPTYBridge) Resize(cols, rows int) error {
 	}
 	if cols < 10 || rows < 3 {
 		return fmt.Errorf("dimensions too small for a usable terminal: cols=%d rows=%d", cols, rows)
+	}
+	if cols > maxTerminalCols || rows > maxTerminalRows {
+		return fmt.Errorf("dimensions too large for terminal: cols=%d rows=%d (max %dx%d)", cols, rows, maxTerminalCols, maxTerminalRows)
 	}
 
 	b.ptmxMu.RLock()
@@ -260,7 +273,9 @@ func (b *tmuxPTYBridge) Resize(cols, rows int) error {
 	return nil
 }
 
-func (b *tmuxPTYBridge) Close() {
+// shutdown closes the PTY master and stops/reaps the child process without
+// waiting on b.done, so streamOutput itself can call it without deadlocking.
+func (b *tmuxPTYBridge) shutdown() {
 	if b == nil {
 		return
 	}
@@ -283,6 +298,18 @@ func (b *tmuxPTYBridge) Close() {
 			_ = b.cmd.Wait()
 		}
 	})
+}
+
+// Close shuts down the PTY/child process and waits for the streamOutput
+// goroutine to exit before returning (AGENTS.md rule 4).
+func (b *tmuxPTYBridge) Close() {
+	if b == nil {
+		return
+	}
+	b.shutdown()
+	if b.streamStarted && b.done != nil {
+		<-b.done
+	}
 }
 
 // tmuxHasSessionProbeTimeout bounds the has-session existence probe. The web
