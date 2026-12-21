@@ -421,14 +421,11 @@ const setupWarningMaxLen = 300
 func formatSetupWarning(setupErr error) string {
 	switch e := setupErr.(type) {
 	case *worktreeWarningsError:
-		msg := formatWorktreeWarnings(e.warnings)
-		if e.setup == nil {
-			return msg
+		var setup string
+		if e.setup != nil {
+			setup = formatSetupWarning(e.setup)
 		}
-		if msg == "" {
-			return formatSetupWarning(e.setup)
-		}
-		return formatSetupWarning(e.setup) + " · " + msg
+		return formatWorktreeWarnings(e.warnings, setup)
 	case *dirLocalNoticeError:
 		msg := truncateDisplay(strings.Join(strings.Fields(tmux.StripANSI(e.notice)), " "), setupWarningMaxLen, "…")
 		if e.setup == nil {
@@ -475,8 +472,9 @@ func worktreeWarningCount(n int) string {
 	return fmt.Sprintf("%d worktree warnings (see log)", n)
 }
 
-// Always show the count. Include local details when they fit in the footer.
-func formatWorktreeWarnings(warnings []string) string {
+// The viewport clips the right edge. Put the count first, then the setup or
+// directory-local message, then individual warnings if space permits.
+func formatWorktreeWarnings(warnings []string, setup string) string {
 	cleaned := make([]string, 0, len(warnings))
 	for _, w := range warnings {
 		if s := strings.Join(strings.Fields(tmux.StripANSI(w)), " "); s != "" {
@@ -484,9 +482,12 @@ func formatWorktreeWarnings(warnings []string) string {
 		}
 	}
 	if len(cleaned) == 0 {
-		return ""
+		return setup
 	}
 	summary := worktreeWarningCount(len(cleaned))
+	if setup != "" {
+		summary += " · " + setup
+	}
 	joined := summary + " · " + strings.Join(cleaned, " · ")
 	if lipgloss.Width(joined) <= setupWarningMaxLen {
 		return joined

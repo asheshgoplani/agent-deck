@@ -337,6 +337,67 @@ esac
 	}
 }
 
+func TestRemoteWorktreeWarningOnRetainedStartFailure(t *testing.T) {
+	home := remoteCreateOutcomeHome(t)
+	logs := captureWorktreeErrorLog(t)
+	bin := t.TempDir()
+	const ssh = `#!/bin/sh
+case "$*" in
+  *--capabilities*) echo '{"version":1,"commands":{"add":[{"name":"json"},{"name":"quick"}]}}' ;;
+  *start*--json*) echo '{"success":false,"id":"parity-1","reason":"fixture start failure"}'; exit 1 ;;
+  *add*) echo '{"id":"parity-1","title":"fixture","worktree_warnings":["fixture advisory"]}' ;;
+  *) exit 42 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(ssh), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_, _, result := runExecReturn(t, nil, home.createRemoteSessionWithOptions("lab", session.RemoteAddOptions{}))
+	msg, ok := result.(remoteSessionCreatedMsg)
+	var failed *session.RemoteSessionSpawnFailedError
+	if !ok || !errors.As(msg.err, &failed) || failed.ID != "parity-1" || msg.created == nil || msg.created.Status != "error" {
+		t.Fatalf("expected a retained error row and typed start failure, got %#v (%v)", result, msg.err)
+	}
+	home.Update(msg)
+	if got := parseLoggedWarnings(t, logs, "worktree_outside_source"); len(got) != 1 || got[0] != "fixture advisory" {
+		t.Errorf("retained session advisories = %q", got)
+	}
+	frame := home.View()
+	if !strings.Contains(frame, "1 worktree warning (see log)") || !strings.Contains(frame, "fixture start failure") {
+		t.Errorf("expected both the warning count and start failure in the footer, got %v", home.err)
+	}
+}
+
+func TestWorktreeWarningVisibleWithLongNotice(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		setup  error
+		notice string
+		want   string
+	}{
+		{"setup", errors.New(strings.Repeat("setup detail ", 20)), "", "worktree setup script failed"},
+		{"directory-local", nil, "ignoring directory-local config " + strings.Repeat("界", 100), "ignoring directory-local config"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, _ := outsideSourceRepo(t)
+			deps := defaultForkWithStateWorktreeDeps(repo)
+			deps.dirLocalNotice = tc.notice
+			deps.runSetup = func(_, _ string, _, _ io.Writer, _ time.Duration) error { return tc.setup }
+			notice, err := forkWithStateWorktree(repo, repo, filepath.Join(t.TempDir(), "fork"), "feature", git.WorktreeStateOptions{WithState: true}, deps)
+			if err != nil || notice == nil {
+				t.Fatalf("expected non-fatal notice, got (%v, %v)", notice, err)
+			}
+			home := newTestHomeWithItems(100, 30, nil)
+			home.setError(errors.New(formatSetupWarning(notice)))
+			frame := home.View()
+			if !strings.Contains(frame, "1 worktree warning (see log)") || !strings.Contains(frame, tc.want) {
+				t.Errorf("expected count and %q in 100-column frame, footer was %q", tc.want, home.err)
+			}
+		})
+	}
+}
+
 func TestForkWorktreeIgnoredSymlinkWarningJJ(t *testing.T) {
 	logs := captureWorktreeErrorLog(t)
 	parent, _ := outsideSourceRepo(t)

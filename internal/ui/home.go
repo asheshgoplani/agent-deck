@@ -4143,6 +4143,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case remoteSessionCreatedMsg:
 		if msg.err != nil {
+			if msg.notice != "" {
+				msg.err = fmt.Errorf("%s · %w", msg.notice, msg.err)
+			}
 			h.setError(msg.err)
 		} else if msg.notice != "" {
 			h.setNotice("%s", msg.notice)

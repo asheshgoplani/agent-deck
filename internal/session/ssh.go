@@ -2992,7 +2992,8 @@ type RemoteCreationResult struct {
 	WorktreeWarnings []string `json:"worktree_warnings"`
 }
 
-// CreateSessionWithResult retains advisories even if the session is queued.
+// CreateSessionWithResult retains advisories for queued sessions and sessions
+// the remote kept after a failed start.
 func (r *SSHRunner) CreateSessionWithResult(ctx context.Context, opts RemoteAddOptions) (RemoteCreationResult, error) {
 	var result RemoteCreationResult
 	addArgs, err := remoteAddArgs(opts)
@@ -3055,7 +3056,7 @@ func (r *SSHRunner) CreateSessionWithResult(ctx context.Context, opts RemoteAddO
 		// the remote said, so the row is drawn with the error light and
 		// the explainer instead of flashing and vanishing (g14 parity walk).
 		if spawnFailed := parseRemoteStartSpawnFailure(startOutput, result.ID, result.Title); spawnFailed != nil {
-			return RemoteCreationResult{}, spawnFailed
+			return result, spawnFailed
 		}
 		// Any other shape (an older remote, a failure before the spawn was
 		// attempted) says nothing about what the remote kept. Compensate as
