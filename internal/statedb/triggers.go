@@ -159,6 +159,54 @@ func (s *StateDB) UpsertPushedTrigger(row TriggerRow) error {
 	})
 }
 
+type scanTarget struct {
+	unitKind, unit, target, profile string
+}
+
+// Snapshot active mutes before any upsert can replace the old unit metadata.
+// A scanner upgrade can change the source ID of an otherwise unchanged job.
+func scannedMutes(tx *sql.Tx, now int64) (map[scanTarget]int64, error) {
+	rows, err := tx.Query(`
+		SELECT COALESCE(NULLIF(unit_kind, ''), kind), unit, target, target_profile, muted_until
+		FROM triggers WHERE scanned = 2 AND unit != '' AND muted_until > ?`, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	mutes := make(map[scanTarget]int64)
+	for rows.Next() {
+		var k scanTarget
+		var until int64
+		if err := rows.Scan(&k.unitKind, &k.unit, &k.target, &k.profile, &until); err != nil {
+			return nil, err
+		}
+		mutes[k] = max(mutes[k], until)
+	}
+	return mutes, rows.Err()
+}
+
+// A shared source has no unique runnable unit. Keep its identity and the
+// longest applicable mute, but never let scan order choose a job to run.
+func scannedByID(rows []TriggerRow, mutes map[scanTarget]int64) map[string]TriggerRow {
+	byID := make(map[string]TriggerRow, len(rows))
+	for _, r := range rows {
+		kind := r.UnitKind
+		if kind == "" {
+			kind = r.Kind // legacy rows without unit_kind
+		}
+		until := mutes[scanTarget{kind, r.Unit, r.Target, r.TargetProfile}]
+		if prev, ok := byID[r.ID]; ok {
+			until = max(until, unixOrZero(prev.MutedUntil))
+			if prev.UnitKind != r.UnitKind || prev.Unit != r.Unit {
+				r = TriggerRow{ID: r.ID, Kind: r.Kind, Source: r.Source, Host: r.Host}
+			}
+		}
+		r.MutedUntil = timeOrZero(until)
+		byID[r.ID] = r
+	}
+	return byID
+}
+
 // ReplaceScannedTriggers stores the result of one unit scan: every row is
 // upserted with scanned=1, and rows the previous scan found but this one did
 // not lose their scan flag (and are deleted when they never fired by push).
@@ -173,17 +221,22 @@ func (s *StateDB) ReplaceScannedTriggers(rows []TriggerRow) error {
 		if _, err := tx.Exec(`UPDATE triggers SET scanned = 2 WHERE scanned = 1`); err != nil {
 			return err
 		}
-		for _, r := range rows {
+		mutes, err := scannedMutes(tx, now)
+		if err != nil {
+			return err
+		}
+		for _, r := range scannedByID(rows, mutes) {
 			if _, err := tx.Exec(`
-				INSERT INTO triggers (id, kind, source, host, config_path, verb, target, target_by, target_profile, schedule, unit, unit_kind, scanned, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+				INSERT INTO triggers (id, kind, source, host, config_path, verb, target, target_by, target_profile, schedule, unit, unit_kind, scanned, muted_until, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
 				ON CONFLICT(id) DO UPDATE SET
 					kind = excluded.kind, host = excluded.host, config_path = excluded.config_path,
 					verb = excluded.verb, target = excluded.target, target_by = excluded.target_by,
 					target_profile = excluded.target_profile, schedule = excluded.schedule,
+					muted_until = MAX(triggers.muted_until, excluded.muted_until),
 					unit = excluded.unit, unit_kind = excluded.unit_kind, scanned = 1, updated_at = excluded.updated_at
 			`, r.ID, r.Kind, r.Source, r.Host, r.ConfigPath, r.Verb, r.Target, r.TargetBy, r.TargetProfile,
-				r.Schedule, r.Unit, r.UnitKind, now, now); err != nil {
+				r.Schedule, r.Unit, r.UnitKind, unixOrZero(r.MutedUntil), now, now); err != nil {
 				return err
 			}
 		}

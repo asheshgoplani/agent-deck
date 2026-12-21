@@ -36,8 +36,8 @@ type Found struct {
 	Source string
 }
 
-// ID is the trigger key: the unit's --source when it names a kind,
-// otherwise "<kind>:<unit>" (which a bare --source name also maps to).
+// ID uses a named source unless it names a scheduler. Scheduler keys
+// always identify the actual unit, even if --source names another unit.
 func (f Found) ID() string {
 	if src := f.namedSource(); src != nil {
 		return src.ID()
@@ -66,7 +66,7 @@ func (f Found) namedSource() *Source {
 		return nil
 	}
 	src := ParseExplicit(f.Source)
-	if src.Kind == "job" || src.Name == "" {
+	if src.Kind == "job" || src.Name == "" || src.Kind == KindLaunchd || src.Kind == KindSystemd {
 		return nil
 	}
 	return &src
@@ -193,10 +193,7 @@ func systemdSessionArgs(args []string) []string {
 	for i := 1; i < len(args); i++ {
 		name, _, inline := strings.Cut(args[i], "=")
 		switch name {
-		case "-p", "--profile", "-profile":
-			if name == "-profile" {
-				args[i] = "-" + args[i] // normalize only the global ExecStart option
-			}
+		case "-p", "--profile":
 			if !inline {
 				i++
 			}

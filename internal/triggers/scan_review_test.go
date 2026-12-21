@@ -533,20 +533,110 @@ func TestScanReviewFindingsR6ToR8(t *testing.T) {
 }
 
 func TestScanReviewR9SystemdSessionOptions(t *testing.T) {
-	for _, tc := range []struct {
-		name, args, target, profile string
-	}{
-		{"timeout", "session send --timeout 30s ops-sys", "ops-sys", ""},
-		{"profile", "-profile work session send ops-b", "ops-b", "work"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			writeFile(t, filepath.Join(dir, "send.service"),
-				"[Service]\nExecStart=/usr/local/bin/agent-deck "+tc.args+"\n")
-			found := Scan(ScanDirs{SystemdUser: dir})
-			if len(found) != 1 || found[0].Verb != "send" || found[0].Target != tc.target || found[0].TargetProfile != tc.profile {
-				t.Fatalf("found %+v, want send target=%q profile=%q", found, tc.target, tc.profile)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "send.service"),
+		"[Service]\nExecStart=/usr/local/bin/agent-deck session send --timeout 30s ops-sys\n")
+	found := Scan(ScanDirs{SystemdUser: dir})
+	if len(found) != 1 || found[0].Verb != "send" || found[0].Target != "ops-sys" || found[0].TargetProfile != "" {
+		t.Fatalf("found %+v, want send ops-sys", found)
+	}
+}
+
+func TestScanRejectsSingleDashProfile(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "send.service"),
+		"[Service]\nExecStart=/usr/local/bin/agent-deck -profile work session send ops-b\n")
+	if found := Scan(ScanDirs{SystemdUser: dir}); len(found) != 0 {
+		t.Fatalf("global -profile does not dispatch session send: %+v", found)
+	}
+}
+
+func TestScanUpgradePreservesMute(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nightly.plist")
+	writeFile(t, path, `<plist><dict>
+<key>Label</key><string>nightly</string>
+<key>ProgramArguments</key><array>
+<string>agent-deck</string><string>session</string><string>send</string>
+<string>ops</string><string>ping</string>
+<string>--source</string><string>heartbeat: night shift</string>
+</array></dict></plist>`)
+
+	// The old scanner joined the argument vector and read only "heartbeat:"
+	// as the source, so the mute was stored under the launchd label.
+	db := openDB(t)
+	old := Found{Kind: KindLaunchd, Unit: "nightly", ConfigPath: path, Verb: "send", Target: "ops", TargetBy: "title"}
+	if err := ApplyScan(db, "", "box", []Found{old}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	until := now.Add(time.Hour)
+	if err := SetMute(db, "", old.ID(), until); err != nil {
+		t.Fatal(err)
+	}
+
+	found := Scan(ScanDirs{LaunchAgents: dir})
+	if len(found) != 1 || found[0].ID() != "heartbeat:night shift" {
+		t.Fatalf("expected the complete source after upgrade, got %+v", found)
+	}
+	if err := ApplyScan(db, "", "box", found); err != nil {
+		t.Fatal(err)
+	}
+	if got := MutedUntil(db, found[0].ID(), now); !got.Equal(until) {
+		t.Fatalf("mute after upgrade = %v, want %v", got, until)
+	}
+	if row, err := db.GetTrigger(old.ID()); err != nil || row != nil {
+		t.Fatalf("stale scan-only row = %+v, %v", row, err)
+	}
+}
+
+func TestScanAmbiguousSourceIsNotRunnable(t *testing.T) {
+	db := openDB(t)
+	a := Found{Kind: KindLaunchd, Unit: "a", Source: "heartbeat:ops"}
+	b := Found{Kind: KindLaunchd, Unit: "b", Source: a.Source}
+	scan := func(found ...Found) View {
+		t.Helper()
+		if err := ApplyScan(db, "", "box", found); err != nil {
+			t.Fatal(err)
+		}
+		views, err := Load(db, nil, "box", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return viewByID(t, views, found[0].ID())
+	}
+	scan(a)
+	for _, found := range [][]Found{{a, b}, {b, a}, {a, b, a}} {
+		v := scan(found...)
+		if cmd, err := RunCommand(v, 501); err == nil || v.Runnable {
+			t.Errorf("shared source %s is runnable as %v", v.ID, cmd)
+		}
+	}
+	if cmd, err := RunCommand(scan(a), 501); err != nil || strings.Join(cmd, " ") != "launchctl kickstart gui/501/a" {
+		t.Fatalf("unique binding after rescan = %v, %v", cmd, err)
+	}
+}
+
+func TestScanUnitIDCannotRunAnotherJob(t *testing.T) {
+	db := openDB(t)
+	b := Found{Kind: KindLaunchd, Unit: "B"}
+	a := Found{Kind: KindLaunchd, Unit: "A", Source: "launchd: B"}
+	for _, found := range [][]Found{{b}, {b, a}, {a}} {
+		if err := ApplyScan(db, "", "box", found); err != nil {
+			t.Fatal(err)
+		}
+		views, err := Load(db, nil, "box", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(views) != len(found) {
+			t.Errorf("want one row per job, got %+v", views)
+		}
+		for _, job := range found {
+			v := viewByID(t, views, "launchd:"+job.Unit)
+			if cmd, err := RunCommand(v, 501); err != nil || strings.Join(cmd, " ") != "launchctl kickstart gui/501/"+job.Unit {
+				t.Errorf("run %s = %v, %v", v.ID, cmd, err)
 			}
-		})
+		}
 	}
 }
