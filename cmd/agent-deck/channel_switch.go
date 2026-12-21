@@ -15,13 +15,15 @@ import (
 // The disposable harness lab has no access to the profile store. It uses
 // the bridge's single routing authority. Never fall through to a real switch.
 type channelLabState struct {
-	Lab       bool   `json:"lab"`
-	Profile   string `json:"profile"`
-	Owner     string `json:"owner"`
-	Worker    string `json:"worker"`
-	Epoch     int64  `json:"epoch"`
-	Pending   int    `json:"pending"`
-	Switching bool   `json:"switching"`
+	Operation   string `json:"operation,omitempty"`
+	DrainFailed bool   `json:"drain_failed,omitempty"`
+	Lab         bool   `json:"lab"`
+	Profile     string `json:"profile"`
+	Owner       string `json:"owner"`
+	Worker      string `json:"worker"`
+	Epoch       int64  `json:"epoch"`
+	Pending     int    `json:"pending"`
+	Switching   bool   `json:"switching"`
 }
 
 func switchLab(profile, owner, target string) (channelLabState, error) {

@@ -4410,7 +4410,7 @@ class SessionChannels:
 
     def status(self):
         row = self.queue.db.execute(
-            "SELECT profile,owner,worker,epoch,operation IS NOT NULL AS switching FROM address,route"
+            "SELECT profile,owner,worker,epoch,operation,operation IS NOT NULL AS switching FROM address,route"
         ).fetchone()
         return dict(dict(row), switching=bool(row["switching"]), pending=self.queue.count())
 
@@ -4437,11 +4437,13 @@ class SessionChannels:
         async with self._active:
             # Even a restarted supervisor must not overtake an unfinished effect.
             if db.execute("SELECT 1 FROM events WHERE state IN ('claimed','posting','held')").fetchone():
+                self.abort_switch(operation)
                 raise ValueError("unreconciled channel delivery")
             row = db.execute("SELECT * FROM route").fetchone()
             proof = dict(operation=operation, worker=row["candidate"], epoch=row["epoch"]+1)
-            # A definite negative canary has no effects. An ambiguous timeout,
-            # cancellation or mismatched proof requires explicit reconciliation.
+            # Contract for this read-only canary adapter: RuntimeError reports a
+            # definite, fenced refusal. An ambiguous timeout, cancellation or
+            # mismatched proof requires explicit supervisor reconciliation.
             try:
                 verified = await verify(proof.copy())
             except RuntimeError:
@@ -4591,10 +4593,20 @@ async def serve_channel_lab(route, socket, verify):
             if (request["profile"] != state["profile"] or request["owner"] != state["owner"]
                     or request["target"] not in ("claude", "codex", "agy", "status")):
                 raise ValueError("invalid lab command")
-            if request["target"] != "status" and state["worker"] != request["target"]:
+            changed = request["target"] != "status" and state["worker"] != request["target"]
+            if changed:
                 await route.switch(request["target"], verify)
-                await route.drain()
-            reply = dict(route.status(), lab=True)
+            # Once published, a held delivery is a queue issue. Report the new
+            # epoch and remaining obligations even if the drain fails.
+            if changed:
+                try:
+                    await route.drain()
+                except Exception:
+                    reply = dict(route.status(), lab=True, drain_failed=True)
+                else:
+                    reply = dict(route.status(), lab=True)
+            else:
+                reply = dict(route.status(), lab=True)
         except (ValueError, KeyError, TypeError, RuntimeError, OSError):
             reply = dict(lab=False)
         finally:
@@ -4665,7 +4677,15 @@ def _disposable_dm_client(ledger, worker, turn, authorize, binding, after, trans
             async with ingress:
                 channel = await self.destination()
                 cursor = db.execute("SELECT watermark FROM dm_cursor").fetchone()[0]
+                if required is not None and required <= cursor:
+                    if not db.execute("""SELECT 1 FROM events WHERE provider='discord'
+                                      AND account=? AND room=? AND message=?""",
+                                      (binding["account"], binding["room"], str(required))).fetchone():
+                        raise ValueError("unseen DM below watermark")
+                    required = None
                 async for msg in channel.history(after=discord.Object(id=cursor), limit=None, oldest_first=True):
+                    if required is not None and msg.id > required:
+                        raise ValueError("DM missing from history")
                     if msg.id <= cursor or msg.channel.id != room:
                         raise ValueError("invalid DM history order")
                     if not msg.author.bot and str(msg.author.id) == binding["sender"]:
@@ -4673,11 +4693,15 @@ def _disposable_dm_client(ledger, worker, turn, authorize, binding, after, trans
                             raise PermissionError("revoked DM binding")
                         if not await admit_discord_dm(ledger, binding, account, msg, stage):
                             raise ValueError("unverified DM source")
+                        if required == msg.id:
+                            required = None
+                    elif required == msg.id:
+                        raise ValueError("DM identity mismatch")
                     # Replay before watermark commit is safe by the original message key.
                     with db:
                         db.execute("UPDATE dm_cursor SET watermark=?", (msg.id,))
                     cursor = msg.id
-                if required is not None and required > cursor:
+                if required is not None:
                     raise ValueError("DM missing from history")
             await self.channels_route.reconcile_sending(self.lookup)
             await self.channels_route.drain()

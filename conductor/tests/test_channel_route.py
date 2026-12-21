@@ -255,3 +255,30 @@ def test_control_rejects_foreign_owner(tmp_path):
             assert route.status()["worker"] == "agy"
     asyncio.run(run())
     q.close()
+
+
+def test_prior_unresolved_post_does_not_deadlock_switch_recovery(tmp_path):
+    route = make_route(tmp_path, [], [])
+    async def run():
+        async def post(*args):
+            raise TimeoutError
+        route.post = post
+        route.queue.reserve(event(1))
+        with pytest.raises(TimeoutError):
+            await route.drain()
+        with pytest.raises(ValueError):
+            await route.switch("agy", None)
+        assert not route.status()["switching"]
+    asyncio.run(run())
+    route.queue.close()
+
+
+def test_status_exposes_unpublished_operation_for_verified_abort(tmp_path):
+    route = make_route(tmp_path, [], [])
+    async def verify(challenge):
+        raise TimeoutError
+    with pytest.raises(TimeoutError):
+        asyncio.run(route.switch("agy", verify))
+    route.abort_switch(route.status()["operation"])
+    assert not route.status()["switching"]
+    route.queue.close()

@@ -76,3 +76,32 @@ def test_dm_history_gap_closed_before_switch_and_no_second_post(tmp_path):
         await bot.close()
     asyncio.run(run())
     q.close()
+
+
+def test_dm_missing_from_history_cannot_be_passed(tmp_path):
+    pytest.importorskip("discord")
+    q = bridge.ChannelLedger(tmp_path, "channel-test", "owner")
+    async def turn(ticket, envelope, media):
+        return dict(ticket, reply="answer", native=str(ticket["seq"]))
+
+    async def run():
+        dm = DM()
+        bot, _ = bridge.create_discord_bot({}, channels=dict(
+            ledger=q, worker="claude", turn=turn, authorize=lambda e: True,
+            binding=dict(account="9", room="5", sender="2"), after=100,
+            transcribe=str))
+        bot._connection.user = NS(id=9)
+        bot.get_channel = lambda _: dm
+        delayed = dm.receive(101, "delayed")
+        dm.incoming.clear()
+        later = dm.receive(102, "later")
+        with pytest.raises(ValueError):
+            await bot.on_message(delayed)
+        assert not dm.sent and q.count() == 0
+        assert q.db.execute("SELECT watermark FROM dm_cursor").fetchone()[0] == 100
+        dm.incoming.append(delayed)
+        await bot.on_message(later)
+        assert [p.reference.message_id for p in dm.sent] == [101, 102]
+        await bot.close()
+    asyncio.run(run())
+    q.close()
