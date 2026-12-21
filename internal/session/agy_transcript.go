@@ -40,14 +40,20 @@ func (s *Storage) MatchesAgyConversation(id, conversation string, until time.Tim
 	}
 }
 
-// getAgyLastResponse is for output display, never a submission receipt.
+// GetAgyDisplayResponse is for output display, never a submission receipt.
 // Inspect only the terminal step. Falling back to an older model step when
 // the latest turn is unfinished would return somebody else's answer.
-func (i *Instance) getAgyLastResponse() (*ResponseOutput, error) {
+func (i *Instance) GetAgyDisplayResponse() (*ResponseOutput, error) {
+	i.conductorNameMu.Lock()
+	named := i.ConductorName != ""
+	i.conductorNameMu.Unlock()
 	i.mu.RLock()
 	id, tool := i.AntigravitySessionID, i.Tool
-	local := !i.IsSSH() && !i.IsSandboxed() && !i.IsConductor && i.ArchivedAt.IsZero() && i.SupersededBy == ""
+	local := !named && !i.IsSSH() && !i.IsSandboxed() && !i.IsConductor && i.ArchivedAt.IsZero() && i.SupersededBy == ""
 	i.mu.RUnlock()
+	if !IsAntigravityCompatible(tool) {
+		return nil, fmt.Errorf("session is not an Antigravity session")
+	}
 	dir := i.antigravityDataDir()
 	if !local || dir == "" || id == "" || antigravityValidConversationID(id) != id {
 		return nil, fmt.Errorf("no bound Antigravity conversation")
@@ -72,7 +78,7 @@ func (i *Instance) getAgyLastResponse() (*ResponseOutput, error) {
 	}
 	if row.contentClipped {
 		full, err := agyFinalStep(root, filepath.Join(path, "transcript_full.jsonl"))
-		if err != nil || full.contentClipped || *full.StepIndex != *row.StepIndex || full.CreatedAt != row.CreatedAt {
+		if err != nil || row.CreatedAt == "" || full.contentClipped || *full.StepIndex != *row.StepIndex || full.CreatedAt != row.CreatedAt {
 			return nil, fmt.Errorf("missing matching full Antigravity step")
 		}
 		// A new step may have landed while opening the second file.

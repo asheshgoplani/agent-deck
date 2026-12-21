@@ -2424,7 +2424,7 @@ func lastMessageForHook(inst *Instance) string {
 	if inst == nil {
 		return ""
 	}
-	resp, err := inst.getLastResponseForAutomation()
+	resp, err := inst.GetLastResponse()
 	if err != nil || resp == nil {
 		return ""
 	}

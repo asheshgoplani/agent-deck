@@ -41,18 +41,8 @@ type ResponseOutput struct {
 // GetLastResponse returns the last assistant response from the session
 // For Claude: Parses the JSONL file for the last assistant message
 // For Gemini: Parses the JSON session file for the last assistant message
-// For Antigravity: Reads the bound native transcript only for opt-in display
 // For Codex/Others: Attempts to parse terminal output
 func (i *Instance) GetLastResponse() (*ResponseOutput, error) {
-	if os.Getenv("AGENTDECK_AGY_TRANSCRIPT") == "1" && IsAntigravityCompatible(i.Tool) {
-		return i.getAgyLastResponse()
-	}
-	return i.getLastResponseForAutomation()
-}
-
-// Last visible text cannot correlate a new send with an Antigravity step.
-// Keep send --wait and transition hooks on their existing behavior.
-func (i *Instance) getLastResponseForAutomation() (*ResponseOutput, error) {
 	if IsClaudeCompatible(i.Tool) {
 		return i.getClaudeLastResponse()
 	}
@@ -534,10 +524,6 @@ func transcriptContentVersion(path string) string {
 // taken before the read, so a write racing the read can only make the next
 // comparison miss (one extra read), never hide a change.
 func (i *Instance) GetLastResponseAtVersion(peers []*Instance, version string) (*ResponseOutput, bool, error) {
-	if os.Getenv("AGENTDECK_AGY_TRANSCRIPT") == "1" && IsAntigravityCompatible(i.Tool) {
-		response, err := i.GetLastResponse()
-		return response, false, err
-	}
 	if version != "" {
 		read := i.getClaudeLastResponse
 		if IsCodexCompatible(i.Tool) {
@@ -587,7 +573,7 @@ func (i *Instance) getLastResponseBestEffort(foreignIDs map[string]struct{}) (*R
 			return exact, nil
 		}
 	}
-	resp, err := i.getLastResponseForAutomation()
+	resp, err := i.GetLastResponse()
 	if err == nil {
 		return resp, nil
 	}

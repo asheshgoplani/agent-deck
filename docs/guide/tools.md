@@ -54,7 +54,7 @@ installation outside any managed worker home. Managed delivery requires a
 separate verified per-launch connection.
 
 For display, try
-`AGENTDECK_AGY_TRANSCRIPT=1 agent-deck session output <id>`.
+`agent-deck session output <id> --agy-transcript`.
 The default remains terminal output. The opt-in reader requires a completed
 model step without tool calls in the bound local `transcript.jsonl`. When text
 was shortened it requires the matching final step in `transcript_full.jsonl`.

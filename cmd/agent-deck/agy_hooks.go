@@ -46,10 +46,12 @@ func matchesAgyHook(id, conversation string, until time.Time) bool {
 
 func handleAgyHook(id string, p agyHookPayload, receivedAt time.Time) {
 	var until time.Time
+	status := "waiting"
 	switch p.AgyEvent {
 	case "SessionStart":
 		until = receivedAt.Add(6 * time.Second)
 	case "PreInvocation":
+		status = "running"
 		if p.Invocation == nil || *p.Invocation != 0 {
 			return
 		}
@@ -70,7 +72,7 @@ func handleAgyHook(id string, p agyHookPayload, receivedAt time.Time) {
 		p.Termination == "NO_TOOL_CALL" && p.Error != nil && *p.Error == ""
 	pending := (canContinue || p.AgyEvent == "PreInvocation") && session.InboxHasPending(id)
 	continuing := canContinue && pending
-	event, status := p.AgyEvent, mapEventToStatus(p.AgyEvent)
+	event := p.AgyEvent
 	if continuing {
 		event, status = "AgyContinuation", "running"
 	}

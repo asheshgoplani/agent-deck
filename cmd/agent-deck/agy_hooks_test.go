@@ -166,3 +166,25 @@ func TestAgyNativeManagedHookRefused(t *testing.T) {
 		t.Errorf("managed hook accepted: %v", err)
 	}
 }
+
+func TestAgyNativeExplicitDisplay(t *testing.T) {
+	home := setupHooksHelpTest(t)
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
+	for name, dir := range map[string]string{"XDG_CONFIG_HOME": ".config", "XDG_DATA_HOME": ".local/share", "XDG_STATE_HOME": ".local/state"} {
+		t.Setenv(name, filepath.Join(home, dir))
+	}
+	inst := session.NewInstanceWithTool("display", home, "antigravity")
+	inst.AntigravitySessionID = "conv-id"
+	seedCwdSyncInstance(t, cliTestProfile, inst)
+	path := filepath.Join(home, "brain", "conv-id", ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"source":"MODEL","step_index":7,"type":"PLANNER_RESPONSE","status":"DONE","content":"explicit reply"}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, code := runAgentDeckEnv(t, home, "", []string{"ANTIGRAVITY_DATA_DIR=" + home}, "session", "output", inst.ID, "--agy-transcript", "--json")
+	if code != 0 || !strings.Contains(out, "explicit reply") {
+		t.Fatalf("display CLI: %s (%d %s)", out, code, stderr)
+	}
+}

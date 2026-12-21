@@ -4578,6 +4578,8 @@ Usage: agent-deck session output [id|title] [options]
 Get the last response from a session. If no ID is provided, auto-detects current session.
 
 Options:
+  -agy-transcript
+    	Display the final native step of a local Antigravity session (experimental)
   -copy
     	Copy output to system clipboard
   -if-version string

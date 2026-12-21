@@ -10,7 +10,6 @@ import (
 func TestAgyNativeTranscript(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("ANTIGRAVITY_DATA_DIR", dir)
-	t.Setenv("AGENTDECK_AGY_TRANSCRIPT", "1")
 	inst := &Instance{Tool: "antigravity", AntigravitySessionID: "conv-id"}
 	path := filepath.Join(dir, "brain", "conv-id", ".system_generated", "logs", "transcript.jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -22,7 +21,7 @@ func TestAgyNativeTranscript(t *testing.T) {
 	if err := os.WriteFile(path, []byte(good), 0600); err != nil {
 		t.Fatal(err)
 	}
-	got, err := inst.GetLastResponse()
+	got, err := inst.GetAgyDisplayResponse()
 	if err != nil || got.Content != "answer" || got.SessionID != "conv-id" || got.Role != "assistant" {
 		t.Fatalf("got %+v (%v)", got, err)
 	}
@@ -30,7 +29,7 @@ func TestAgyNativeTranscript(t *testing.T) {
 		if err := os.WriteFile(path, []byte(good+tail+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := inst.GetLastResponse(); err == nil || got != nil {
+		if got, err := inst.GetAgyDisplayResponse(); err == nil || got != nil {
 			t.Fatalf("stale answer: %+v", got)
 		}
 	}
@@ -39,7 +38,6 @@ func TestAgyNativeTranscript(t *testing.T) {
 func TestAgyNativeTranscriptRejectsWrongConversation(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("ANTIGRAVITY_DATA_DIR", dir)
-	t.Setenv("AGENTDECK_AGY_TRANSCRIPT", "1")
 	path := filepath.Join(dir, "brain", "sibling", ".system_generated", "logs", "transcript.jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
@@ -55,7 +53,7 @@ func TestAgyNativeTranscriptRejectsWrongConversation(t *testing.T) {
 		if id == "sibling" {
 			inst.SSHHost = "remote"
 		}
-		if got, err := inst.GetLastResponse(); err == nil || got != nil {
+		if got, err := inst.GetAgyDisplayResponse(); err == nil || got != nil {
 			t.Errorf("bad binding %s read %+v", id, got)
 		}
 	}
@@ -76,7 +74,7 @@ func TestAgyNativeTranscriptDisplay(t *testing.T) {
 		}
 	}
 	const short, full = "transcript.jsonl", "transcript_full.jsonl"
-	const step = `{"source":"MODEL","step_index":7,"type":"PLANNER_RESPONSE","status":"DONE","content":"answer"`
+	const step = `{"source":"MODEL","step_index":7,"created_at":"2026-12-20T00:00:00Z","type":"PLANNER_RESPONSE","status":"DONE","content":"answer"`
 	write(short, step+"}")
 	t.Setenv("AGENTDECK_AGY_TRANSCRIPT", "")
 	if got, err := inst.GetLastResponse(); err == nil || got != nil {
@@ -88,10 +86,10 @@ func TestAgyNativeTranscriptDisplay(t *testing.T) {
 	}
 	check := func(want string) {
 		t.Helper()
-		got, err := inst.GetLastResponse()
+		got, err := inst.GetAgyDisplayResponse()
 		if want == "" {
 			if err == nil || got != nil {
-				t.Errorf("unexpected answer: %v", got)
+				t.Error("unexpected answer")
 			}
 		} else if err != nil || got == nil || got.Content != want {
 			t.Errorf("wrong answer or read error: %v", err)
@@ -109,9 +107,15 @@ func TestAgyNativeTranscriptDisplay(t *testing.T) {
 	fullText := strings.Replace(step, "answer", reply, 1) + "}"
 	write(full, fullText)
 	check(reply)
-	if got, versioned, err := inst.GetLastResponseAtVersion(nil, ""); err != nil || versioned || got == nil || got.Content != reply {
-		t.Errorf("session output did not use opted-in display: %v", err)
+	if got, _, _ := inst.GetLastResponseAtVersion(nil, ""); got != nil && got.Content == reply {
+		t.Error("shared versioned reader exposed opt-in transcript")
 	}
+	if got, _ := inst.GetLastResponse(); got != nil && got.Content == reply {
+		t.Error("shared reader exposed opt-in transcript")
+	}
+	inst.ConductorName = "managed"
+	check("")
+	inst.ConductorName = ""
 	inst.IsConductor = true
 	check("")
 	inst.IsConductor = false
