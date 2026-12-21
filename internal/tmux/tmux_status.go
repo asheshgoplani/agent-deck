@@ -1298,6 +1298,13 @@ func (s *Session) hasBusyIndicatorResolved(content string) bool {
 	s.ensureStateTrackerLocked()
 	tracker := s.stateTracker.spinnerTracker
 
+	// An ASCII spinner in scrollback must not revive a completed Claude turn.
+	if strings.EqualFold(tool, "claude") && strings.Contains(content, "* ") && strings.Contains(content, "…") &&
+		hasClaudeASCIIFrame(content) {
+		tracker.MarkBusy()
+		return true
+	}
+
 	if strings.EqualFold(tool, "codex") && codexLiveStatusLine(content) {
 		tracker.MarkBusy()
 		logging.Aggregate(logging.CompStatus, "busy_codex_status_line")
