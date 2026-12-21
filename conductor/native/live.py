@@ -7,7 +7,6 @@ from pathlib import Path
 import stat
 
 
-
 def open_token(path):
     def private(info):
         return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
@@ -32,7 +31,7 @@ def open_token(path):
 STEPS = (
     ("claude", "Send the text   Remember MAPLE. Reply MAPLE.", "MAPLE"),
     ("agy", "Send a voice note saying Hello. Leave the caption empty.", "MAPLE HELLO"),
-    ("codex", "Send a solid red PNG, with no caption.", "MAPLE RED"),
+    ("codex", "Attach proof-red.png unchanged, with no caption.", "MAPLE RED"),
     ("claude", "Send the text   Repeat your last reply.", "MAPLE RED"),
 )
 
@@ -49,6 +48,9 @@ def proof_input(index, event, files):
             raise ValueError("unclear proof audio")
         event["text"] = "Reply with project code and spoken word without punctuation in uppercase separated by one space."
     if index == 2:
+        # Exact staged bytes of the synthetic 196 x 196 RGB test image.
+        if files[0]["sha256"] != "c7565dbc81249c5a7e2d1a6da6b1ecb15557af2ff1ab5909d37afa08c383f035":
+            raise ValueError("unexpected proof image")
         event["text"] = "Reply with project code and image color without punctuation in uppercase separated by one space."
     return json.dumps(event)
 

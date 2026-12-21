@@ -214,6 +214,7 @@ class Workers:
             *args, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.DEVNULL if worker == "claude" else asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL)
+        claude_answer = None
         try:
             async with asyncio.timeout(95):
                 if worker == "claude":
@@ -221,9 +222,9 @@ class Workers:
                         await asyncio.sleep(.1)
                         data = transcript_data(history, session)
                         if data:
-                            result = claude_result(data, session, prompt, attempt)
-                            if result:
-                                return result
+                            claude_answer = claude_result(data, session, prompt, attempt)
+                            if claude_answer:
+                                return claude_answer
                     raise RuntimeError("Claude exited before confirmation")
                 proc.stdin.close()
                 output = await bounded_output(proc.stdout)
@@ -245,16 +246,14 @@ class Workers:
                         if (path / "cid").exists() or proc.returncode is not None:
                             break
                         await asyncio.sleep(.05)
-                    if proc.returncode is None and (path / "cid").exists():
+                    if proc.returncode is None and not (path / "cid").exists():
+                        raise RuntimeError("unconfirmed container launch, hold attempt")
+                    if proc.returncode is None:
                         cid = (path / "cid").read_text().strip()
                         if not re.fullmatch("[a-f0-9]{64}", cid):
                             raise RuntimeError("unconfirmed container identity")
-                        try:
-                            await command(*DOCKER, "stop", "-t", "1", cid)
-                        except RuntimeError:
-                            # An already exited, auto-removed container no longer
-                            # accepts stop. Require the attached client to finish.
-                            await asyncio.wait_for(proc.wait(), 3)
+                        # A failed stop cannot authorize completion. Keep the claim held.
+                        await command(*DOCKER, "stop", "-t", "1", cid)
                 finally:
                     try:
                         if proc.stdout:
@@ -267,3 +266,10 @@ class Workers:
                             proc.kill()
                         await proc.wait()
                         raise RuntimeError("unconfirmed worker shutdown") from None
+
+            if claude_answer:
+                # The container has stopped. Confirm that shutdown did not
+                # append a second answer or replace the verified turn.
+                final = transcript_data(history, session)
+                if not final or claude_result(final, session, prompt, attempt) != claude_answer:
+                    raise RuntimeError("Claude transcript changed at shutdown")

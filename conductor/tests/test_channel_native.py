@@ -323,3 +323,9 @@ def test_peer_pid_must_be_the_registered_operator(tmp_path):
                 await child.communicate()
                 q.close()
     asyncio.run(run())
+
+
+def test_wrong_image_held_before_worker():
+    from live import proof_input
+    with pytest.raises(ValueError):
+        proof_input(2, dict(text=""), [dict(kind="image", sha256="wrong")])

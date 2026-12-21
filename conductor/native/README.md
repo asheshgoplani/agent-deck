@@ -20,7 +20,7 @@ python -I -B -u conductor/native/proof.py "$BASE" --full
 
 Omit `--full` for the four-DM check. Use `--interactive` for local `dm TEXT`, `switch agy`, `switch codex`, `switch claude`, `child`, `status` and `quit`. The provider is simulated in all three modes. The full test uses a real 45-second clock and checks latency separately from receipt identity. A slow model can overrun a test slot.
 
-The optional `--live /absolute/path/to/file` uses only a dedicated personal Discord application named **Deck Switch Lab**. Supply an owner-only 0600 token file and follow the four terminal cues in the application owner's DM. This path sends real replies. Never reuse production applications. An uncertain post is held for reconciliation. The test does not certify provider replay windows, migrate existing owners, supervise unattended work or install host services.
+The optional `--live /absolute/path/to/file` uses only a dedicated personal Discord application named **Deck Switch Lab**. Supply an owner-only 0600 token file and follow the four terminal cues in the application owner's DM. For its image step attach the original file produced by `from PIL import Image; Image.new("RGB", (196, 196), "red").save("proof-red.png")`. This path sends real replies. Never reuse production applications. An uncertain post is held for reconciliation. The test does not certify provider replay windows, migrate existing owners, supervise unattended work or install host services.
 
 ## Recovery and evidence
 
