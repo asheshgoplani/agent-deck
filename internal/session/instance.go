@@ -3881,7 +3881,9 @@ func IsRestartHook(event string) bool {
 // a restart writes one between the turn and the restart record.
 func RestartPriorWaitingNS(prevStatus, prevEvent string, prevTS, prevReceivedNS, prevPriorNS int64) int64 {
 	switch {
-	case IsRestartHook(prevEvent) || prevStatus == "dead":
+	case IsRestartHook(prevEvent) || prevStatus == "dead" || HookConversationSwitch(prevStatus, prevEvent):
+		// A conversation switch (decoded "waiting" SessionEnd) is no turn:
+		// it passes the turn it replaced on, as "dead" does.
 		return prevPriorNS
 	case prevStatus != "waiting":
 		return 0
@@ -3903,7 +3905,7 @@ func RestartPriorWaitingNS(prevStatus, prevEvent string, prevTS, prevReceivedNS,
 // replaced turn is unseen, as a Stop would be. exact is the visit's
 // precision (hookPredatesVisitAt).
 func HookTurnUnseen(hs *HookStatus, visit time.Time, exact bool) bool {
-	if IsRestartHook(hs.Event) || hs.Status == "dead" {
+	if IsRestartHook(hs.Event) || hs.Status == "dead" || HookConversationSwitch(hs.Status, hs.Event) {
 		return !hs.PriorWaitingAt.IsZero() && !hookPredatesVisitAt(time.Time{}, hs.PriorWaitingAt, visit, exact)
 	}
 	return !hookPredatesVisitAt(hs.UpdatedAt, hs.ReceivedAt, visit, exact)
