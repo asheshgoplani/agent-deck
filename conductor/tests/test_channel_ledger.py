@@ -81,3 +81,33 @@ def test_discord_admission_authorizes_before_download(tmp_path):
         assert q.head()["state"] == "staging"
     asyncio.run(run())
     q.close()
+
+
+def test_media_sync_and_manifest_before_ack(tmp_path, monkeypatch):
+    import hashlib
+    import os
+    q = open_queue(tmp_path)
+    message = SimpleNamespace(id=12, guild=None, author=SimpleNamespace(bot=False, id=43),
+                              channel=SimpleNamespace(id=5), content="",
+                              attachments=[SimpleNamespace(id=51, size=1, content_type="audio/ogg")])
+    synced = []
+    original = os.fsync
+
+    def sync(fd):
+        synced.append(os.fstat(fd).st_ino)
+        original(fd)
+
+    monkeypatch.setattr(os, "fsync", sync)
+    async def stage(items, directory):
+        path = directory / "voice.ogg"
+        path.write_bytes(b"a")
+        path.chmod(0o600)
+        return [dict(id="51", path=str(path), sha256=hashlib.sha256(b"a").hexdigest(),
+                     kind="image", transcript="")]
+
+    with pytest.raises(ValueError):
+        asyncio.run(bridge.admit_discord_dm(q, dict(account="9", room="5", sender="43"),
+                                           9, message, stage))
+    assert tmp_path.stat().st_ino in synced
+    assert q.head()["state"] == "staging"
+    q.close()

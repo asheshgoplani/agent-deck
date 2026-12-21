@@ -4017,7 +4017,7 @@ async def stage_discord_media(
     if len(attachments) > 10 or directory.resolve(strict=True) != directory:
         raise ValueError("invalid Discord media batch or path")
     info = directory.stat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise ValueError("private media directory required")
     manifest = {}
     total = 0
@@ -4203,15 +4203,21 @@ class ChannelLedger:
             return row["seq"], row["state"]
 
     def verify_media(self, row, media):
-        expected = [item["id"] for item in json.loads(row["payload"])["files"]]
+        files = json.loads(row["payload"])["files"]
+        expected = [item["id"] for item in files]
         if expected != [item["id"] for item in media] or len(set(expected)) != len(expected):
             raise ValueError("incomplete media batch")
-        for item in media:
+        for source, item in zip(files, media):
+            mime = (source["type"] or "").partition(";")[0].strip().lower()
+            fmt = _DISCORD_MEDIA_TYPES.get(mime)
+            if not fmt or item["kind"] != ("voice" if fmt == "ogg" else "image"):
+                raise ValueError("unexpected staged media format")
             path = Path(item["path"])
             info = path.lstat()
             if (path.resolve() != path or path.parent != self.directory / str(row["seq"])
                     or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                     or info.st_uid != os.getuid() or info.st_mode & 0o077
+                    or info.st_size != source["size"]
                     or hashlib.sha256(path.read_bytes()).hexdigest() != item["sha256"]
                     or item["kind"] not in ("image", "voice")
                     or (item["kind"] == "voice" and not item["transcript"].strip())):
@@ -4248,6 +4254,12 @@ async def admit_discord_dm(ledger, binding, bot_id, message, stage):
         directory.mkdir(mode=0o700, exist_ok=True)
         if directory.is_symlink() or directory.stat().st_mode & 0o077:
             raise PermissionError("unsafe attachment directory")
+        # Also persist the sequence directory name, including after a retry.
+        fd = os.open(ledger.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         media = await stage(message.attachments, directory)
         ledger.staged(seq, media)
     return True
