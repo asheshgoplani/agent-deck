@@ -2071,7 +2071,14 @@ func (r *SSHRunner) remoteExec(ctx context.Context, remoteCmd string, stdin []by
 		if err != nil {
 			level = slog.LevelWarn
 		}
-		sessionLog.Log(ctx, level, "ssh_remote_stderr", slog.String("remote", r.name), slog.Int("stderr_bytes", stderr.Len()))
+		// Keep the standard SSH authentication diagnostic without logging
+		// any peer-supplied prefix, account, endpoint or other free text.
+		const publicKeyDenied = "Permission denied (publickey)"
+		diagnostic := "redacted"
+		if bytes.Equal(bytes.TrimSpace(stderr.Bytes()), []byte(publicKeyDenied)) {
+			diagnostic = publicKeyDenied
+		}
+		sessionLog.Log(ctx, level, "ssh_remote_stderr", slog.String("remote", r.name), slog.Int("stderr_bytes", stderr.Len()), slog.String("diagnostic", diagnostic))
 	}
 	if err != nil {
 		if ctx.Err() != nil {
