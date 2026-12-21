@@ -108,6 +108,10 @@ type Record struct {
 	// Codex identity is provably unavailable; the worker fails the send once
 	// they persist instead of retrying for the whole budget (#2549).
 	UnavailableRefusals int `json:"unavailable_refusals,omitempty"`
+	// NotReadyRefusals counts live-target not_ready refusals; the worker
+	// fails the send once they persist instead of retrying forever when the
+	// record has no deadline.
+	NotReadyRefusals int `json:"not_ready_refusals,omitempty"`
 	// DeliveryEvidence is the delivering child's own `session send --json`
 	// result, kept so `session queue release/cancel` can report what the
 	// harness confirmed instead of a bare state.

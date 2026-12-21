@@ -530,7 +530,7 @@ var loadSessions = loadSessionInstances
 // handOff readdresses a queued routed event to the session that replaced
 // its target.
 func handOff(r *sendqueue.Record, next *session.Instance) {
-	r.SessionID, r.SessionTitle, r.Tool, r.TargetStatus = next.ID, next.Title, next.Tool, ""
+	r.SessionID, r.SessionTitle, r.Tool, r.TargetStatus, r.NotReadyRefusals = next.ID, next.Title, next.Tool, "", 0
 }
 
 func nextPending(dir, target string) *sendqueue.Record {
@@ -636,6 +636,15 @@ var notSentDeliveries = map[string]bool{
 // refusals still retry, so a fresh composer that has not taken its thread yet
 // gets about fifteen seconds at the default poll.
 const codexUnavailableRefusalLimit = 5
+
+// notReadyRefusalLimit is how many live-target not_ready refusals end a
+// queued send. Each refusal already waited out the child's readiness timeout,
+// so a live target that keeps returning not_ready will not recover by
+// retrying forever when a record has no deadline (such as a watcher outbox
+// event), and would otherwise starve later queued sends. A record with a
+// shorter deadline still fails when that deadline passes; a stopped target
+// waiting under WaitWhileStopped never runs a child and is not capped here.
+const notReadyRefusalLimit = 5
 
 // classifyChild reads a `session send --json` result. Only a refusal that
 // guarantees nothing was typed may be retried. Every other failure — an open
@@ -1003,6 +1012,17 @@ func applyChildResult(rec *sendqueue.Record, result map[string]interface{}, code
 					r.State, r.Verdict = sendqueue.StateFailed, "unknown"
 					r.Reason = fmt.Sprintf("not delivered: the Codex session identity stayed unavailable for %d attempts (%s); "+
 						"nothing was typed. Restart the session, or resend with --codex-composer-fallback", r.UnavailableRefusals, detail)
+				}
+			} else if reason == deliveryNotReady {
+				r.NotReadyRefusals++
+				if r.NotReadyRefusals >= notReadyRefusalLimit {
+					detail, _ := result["error"].(string)
+					r.State, r.Verdict = sendqueue.StateFailed, "unknown"
+					if detail != "" {
+						r.Reason = fmt.Sprintf("not delivered: target stayed not_ready for %d attempts (%s); nothing was typed", r.NotReadyRefusals, detail)
+					} else {
+						r.Reason = fmt.Sprintf("not delivered: target stayed not_ready for %d attempts; nothing was typed", r.NotReadyRefusals)
+					}
 				}
 			}
 		default:

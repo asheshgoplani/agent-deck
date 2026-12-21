@@ -83,6 +83,8 @@ file) takes it from there:
    (only ever when nothing was typed). A refusal before typing
    (`composer_blocked`, `target_busy`, `not_ready`) is retried after a wait that doubles
    from the worker poll up to 1 minute (`AGENTDECK_SEND_RETRY_BACKOFF_MAX`).
+   Repeated `not_ready` refusals from a live target also fail after a finite
+   attempt cap even when the record has no deadline (e.g. a watcher event).
    A failed send is reported to the sender: `sender` is on every
    `session.send` frame, and a sender session gets a `send_failed` record
    in its inbox. The health journal gets one record per attempt and one

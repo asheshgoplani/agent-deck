@@ -458,12 +458,12 @@ func handleSessionSend(profile string, args []string) {
 		if acceptanceGuard != nil {
 			acceptanceGuard.Release()
 		}
-		out.ErrorWithData(msg, code, map[string]interface{}{
-			"delivery":      delivery,
-			"session_id":    inst.ID,
-			"session_title": inst.Title,
-		})
-		exitCLI(sendFailureExitCode(sendDeliveryResult{delivery: delivery, untyped: true}))
+		res := sendDeliveryResult{delivery: delivery, untyped: true}
+		extra := res.jsonFields()
+		extra["session_id"] = inst.ID
+		extra["session_title"] = inst.Title
+		out.ErrorWithData(msg, code, extra)
+		exitCLI(sendFailureExitCode(res))
 	}
 	failReady := func(err error) {
 		msg, code, delivery := readyFailure(inst.Title, err)

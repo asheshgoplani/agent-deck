@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/sendqueue"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -131,7 +132,13 @@ func TestNotReady_SendTypesNothing(t *testing.T) {
 				t.Fatalf("no JSON verdict\nstdout: %s\nstderr: %s", stdout, stderr.String())
 			}
 			if result["delivery"] != "not_ready" || result["code"] != ErrCodeInvalidOperation {
-				t.Fatalf("verdict = %v, want delivery not_ready", result)
+				t.Fatalf("verdict = %v, want delivery not_ready and code %s", result, ErrCodeInvalidOperation)
+			}
+			if result["confirmation"] != send.ConfirmationFailed {
+				t.Fatalf("confirmation = %v, want %q (verdict = %v)", result["confirmation"], send.ConfirmationFailed, result)
+			}
+			if submitted, ok := result["submitted"].(bool); !ok || submitted {
+				t.Fatalf("submitted = %v (present=%v), want false (verdict = %v)", result["submitted"], ok, result)
 			}
 			if outcome, _ := classifyChild(result, 1); outcome != childNotSent {
 				t.Fatalf("queue outcome = %v, want not sent", outcome)
@@ -194,5 +201,226 @@ func TestNotReady_QueueRetriesThenFails(t *testing.T) {
 				t.Errorf("reason = %q, want %q in it", got.Reason, tc.wantReason)
 			}
 		})
+	}
+}
+
+// TestNotReady_DeadlineFreeQueueCapsRetriesAndUnblocksNext: a deadline-free
+// queued record (such as a watcher outbox event with no delivery_deadline)
+// hitting repeated not_ready refusals on a live target reaches a terminal
+// failed state instead of retrying forever and starving subsequent queued
+// records for the same target.
+func TestNotReady_DeadlineFreeQueueCapsRetriesAndUnblocksNext(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "off")
+	t.Setenv("AGENTDECK_SEND_WORKER_POLL", "20ms")
+	t.Setenv("AGENTDECK_SEND_RETRY_BACKOFF_MAX", "40ms")
+	t.Setenv("AGENTDECK_SEND_LAND_WINDOW", "300ms")
+	f := newRetryFixture(t, "_test_not_ready_deadline_free")
+
+	first, err := sendqueue.Enqueue(f.profile, f.dir, sendqueue.Send{
+		SessionID: f.target.ID, SessionTitle: f.target.Title, Tool: f.target.Tool,
+		Running: true, Message: "stuck-first", Sender: "watcher:hook",
+		Key: "watcher:w-hook:not-ready-1", WaitWhileStopped: true,
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := sendqueue.Enqueue(f.profile, f.dir, sendqueue.Send{
+		SessionID: f.target.ID, SessionTitle: f.target.Title, Tool: f.target.Tool,
+		Running: true, Message: "ready-second", Sender: "watcher:hook",
+		Key: "watcher:w-hook:not-ready-2", WaitWhileStopped: true,
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const notReady = `{"success":false,"delivery":"not_ready","confirmation":"failed","submitted":false,"error":"timeout waiting for agent: stuck"}`
+	const submitted = `{"success":true,"submitted":true,"confirmation":"confirmed","delivery":"submitted"}`
+	prev := sendChild
+	t.Cleanup(func() { sendChild = prev })
+	sendChild = func(_, _, message, resultPath string) (int, func() int, error) {
+		if message == "ready-second" {
+			_ = os.WriteFile(resultPath, []byte(submitted), 0o600)
+			return 4242, func() int { return 0 }, nil
+		}
+		_ = os.WriteFile(resultPath, []byte(notReady), 0o600)
+		return 4242, func() int { return 1 }, nil
+	}
+
+	done := make(chan struct{})
+	go func() { runSendWorker(f.profile, f.dir, f.target.ID); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker retried deadline-free not_ready record past timeout and starved later queued records")
+	}
+
+	gotFirst, err := sendqueue.Load(f.dir, first.SendID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotFirst.State != sendqueue.StateFailed || !gotFirst.Final() {
+		t.Fatalf("first record = state %q final=%v attempts=%d reason=%q; want terminal failed", gotFirst.State, gotFirst.Final(), gotFirst.Attempts, gotFirst.Reason)
+	}
+	if gotFirst.Attempts < 2 || gotFirst.Attempts > 10 {
+		t.Fatalf("first record attempts = %d; want finite retry budget in [2, 10]", gotFirst.Attempts)
+	}
+	if !strings.Contains(gotFirst.Reason, "not_ready") || !strings.Contains(gotFirst.Reason, "nothing was typed") {
+		t.Fatalf("first record reason = %q; want not_ready and nothing was typed", gotFirst.Reason)
+	}
+
+	gotSecond, err := sendqueue.Load(f.dir, second.SendID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSecond.State != sendqueue.StateSubmitted || gotSecond.Attempts != 1 {
+		t.Fatalf("second record = state %q attempts=%d reason=%q; want submitted on attempt 1 (not starved)", gotSecond.State, gotSecond.Attempts, gotSecond.Reason)
+	}
+}
+
+// TestNotReady_StoppedConductorWaitRemainsUncapped: the live-target not_ready
+// refusal cap must not disturb the deliberate wait for a stopped conductor
+// with WaitWhileStopped and no deadline.
+func TestNotReady_StoppedConductorWaitRemainsUncapped(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "off")
+	t.Setenv("AGENTDECK_SEND_WORKER_POLL", "20ms")
+	t.Setenv("AGENTDECK_SEND_RETRY_BACKOFF_MAX", "30ms")
+	t.Setenv("AGENTDECK_SEND_LAND_WINDOW", "300ms")
+	f := newStoppedTargetFixture(t, "_test_not_ready_stopped_conductor")
+	starts := stubChild(t, 0)
+	rec := f.queueWatcherEvent(t, 0)
+
+	done := make(chan struct{})
+	go func() { deliverQueued(f.profile, f.dir, rec); close(done) }()
+	// Longer than many stopped polls (well past any live-target not_ready cap).
+	time.Sleep(400 * time.Millisecond)
+
+	waiting, err := sendqueue.Load(f.dir, rec.SendID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(starts()); n != 0 || waiting.State != sendqueue.StateQueued || waiting.TargetStatus != targetStatusStopped || waiting.Attempts != 0 {
+		t.Fatalf("while conductor is stopped: %d child starts, record %+v; want still queued with 0 attempts", n, waiting)
+	}
+
+	if err := f.target.GetTmuxSession().Start("bash"); err != nil {
+		t.Fatalf("start conductor pane: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("worker did not deliver once stopped conductor started")
+	}
+	got, err := sendqueue.Load(f.dir, rec.SendID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != sendqueue.StateSubmitted || got.Attempts != 1 {
+		t.Fatalf("after conductor started: state=%q attempts=%d reason=%q; want submitted on attempt 1", got.State, got.Attempts, got.Reason)
+	}
+}
+
+// TestNotReady_ShorterDeadlineStillFailsBeforeAttemptCap: a record with a
+// deadline shorter than the live-target not_ready attempt cap still fails
+// when its deadline passes.
+func TestNotReady_ShorterDeadlineStillFailsBeforeAttemptCap(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "off")
+	t.Setenv("AGENTDECK_SEND_WORKER_POLL", "40ms")
+	t.Setenv("AGENTDECK_SEND_LAND_WINDOW", "300ms")
+	f := newRetryFixture(t, "_test_not_ready_short_deadline")
+
+	const notReady = `{"success":false,"delivery":"not_ready","confirmation":"failed","submitted":false,"error":"timeout waiting for agent: x"}`
+	prev := sendChild
+	t.Cleanup(func() { sendChild = prev })
+	sendChild = func(_, _, _, resultPath string) (int, func() int, error) {
+		time.Sleep(60 * time.Millisecond)
+		_ = os.WriteFile(resultPath, []byte(notReady), 0o600)
+		return 4242, func() int { return 1 }, nil
+	}
+
+	rec := f.queue(t, 150*time.Millisecond, "cli")
+	deliverQueued(f.profile, f.dir, rec)
+	got, err := sendqueue.Load(f.dir, rec.SendID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != sendqueue.StateFailed || got.Attempts >= 5 {
+		t.Fatalf("record = state %q attempts=%d reason=%q; want failed by deadline before 5 attempts", got.State, got.Attempts, got.Reason)
+	}
+	if !strings.Contains(got.Reason, "retry budget ran out") || !strings.Contains(got.Reason, "not_ready") {
+		t.Fatalf("reason = %q; want deadline retry budget reason mentioning not_ready", got.Reason)
+	}
+}
+
+// TestNotReady_RefusalCountPersistsAcrossRestartAndInterleavedRefusal: a
+// deadline-free record keeps its not_ready count on disk across worker
+// restarts and cannot livelock by interleaving another refusal such as
+// target_busy between not_ready attempts.
+func TestNotReady_RefusalCountPersistsAcrossRestartAndInterleavedRefusal(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "off")
+	t.Setenv("AGENTDECK_SEND_WORKER_POLL", "20ms")
+	t.Setenv("AGENTDECK_SEND_RETRY_BACKOFF_MAX", "40ms")
+	t.Setenv("AGENTDECK_SEND_LAND_WINDOW", "300ms")
+	f := newRetryFixture(t, "_test_not_ready_persist")
+
+	rec, err := sendqueue.Enqueue(f.profile, f.dir, sendqueue.Send{
+		SessionID: f.target.ID, SessionTitle: f.target.Title, Tool: f.target.Tool,
+		Running: true, Message: "interleaved", Sender: "watcher:hook",
+		Key: "watcher:w-hook:not-ready-persist", WaitWhileStopped: true,
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const notReady = `{"success":false,"delivery":"not_ready","confirmation":"failed","submitted":false,"error":"timeout waiting for agent: stuck"}`
+	const busy = `{"success":false,"delivery":"target_busy","confirmation":"failed","submitted":false,"error":"target busy"}`
+	seq := []string{notReady, busy, notReady, notReady}
+	calls := 0
+	prev := sendChild
+	t.Cleanup(func() { sendChild = prev })
+	sendChild = func(_, _, _, resultPath string) (int, func() int, error) {
+		res := notReady
+		if calls < len(seq) {
+			res = seq[calls]
+		}
+		calls++
+		_ = os.WriteFile(resultPath, []byte(res), 0o600)
+		return 4242, func() int { return 1 }, nil
+	}
+
+	set := func(fn func(*sendqueue.Record)) error {
+		r, err := sendqueue.Update(f.dir, rec.SendID, time.Now(), fn)
+		if err == nil {
+			*rec = *r
+		}
+		return err
+	}
+	for i := 0; i < len(seq); i++ {
+		if !typeQueued(f.profile, f.dir, rec, f.target, []*session.Instance{f.target}, "waiting", "", 0, set) {
+			t.Fatal("typeQueued failed")
+		}
+		if rec.State != sendqueue.StateQueued {
+			t.Fatalf("attempt %d unexpectedly ended send: %+v", i+1, rec)
+		}
+	}
+
+	// Reload from disk to simulate a restarted worker resuming the record.
+	reloaded, err := sendqueue.Load(f.dir, rec.SendID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { deliverQueued(f.profile, f.dir, reloaded); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("restarted worker did not fail after reaching not_ready cap")
+	}
+
+	got, err := sendqueue.Load(f.dir, rec.SendID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != sendqueue.StateFailed || got.Attempts != 6 {
+		t.Fatalf("record = state %q attempts=%d reason=%q; want failed at attempt 6 (5 not_ready + 1 target_busy)", got.State, got.Attempts, got.Reason)
 	}
 }
