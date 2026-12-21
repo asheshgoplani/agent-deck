@@ -33,6 +33,7 @@ var validInstanceID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 // hookPayload represents the JSON payload Claude Code sends to hooks via stdin.
 // Only the fields we need are decoded; unknown fields are ignored.
 type hookPayload struct {
+	AgyEvent       string          `json:"hookEventName"`
 	HookEventName  string          `json:"hook_event_name"`
 	SessionID      string          `json:"session_id"`
 	ConversationID string          `json:"conversation_id"`
@@ -564,6 +565,17 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return
 	}
+	if payload.AgyEvent != "" {
+		// Native Antigravity hooks are never Claude hooks. In particular
+		// do not accept their transcriptPath as a Claude transcript.
+		if payload.HookEventName == "" && payload.SessionID == "" && payload.ConversationID == "" {
+			var native agyHookPayload
+			if json.Unmarshal(data, &native) == nil {
+				handleAgyHook(instanceID, native, receivedAt)
+			}
+		}
+		return
+	}
 	// Who fired this hook (hook_claude_process.go), decided once from the
 	// process tree and Claude's own session records, never from the payload.
 	// A hook proven to come from another Claude than the pane's own is
@@ -960,9 +972,9 @@ func rawBool(raw json.RawMessage) bool {
 
 // promptFrom is the sender of a tagged Claude prompt (UserPromptSubmit
 // only; "" otherwise).
-func writeHookStatusFull(instanceID, status, sessionID, event, cwd, platform, clientType string, scan doneScanResult, receivedAt time.Time, pi piRunInfo, promptFrom string) {
+func writeHookStatusFull(instanceID, status, sessionID, event, cwd, platform, clientType string, scan doneScanResult, receivedAt time.Time, pi piRunInfo, promptFrom string) bool {
 	if instanceID == "" || status == "" {
-		return
+		return false
 	}
 
 	hooksDir := getHooksDir()
@@ -972,7 +984,7 @@ func writeHookStatusFull(instanceID, status, sessionID, event, cwd, platform, cl
 			slog.String("instance", instanceID),
 			slog.String("error", err.Error()),
 		)
-		return
+		return false
 	}
 
 	sessionID = strings.TrimSpace(sessionID)
@@ -1008,7 +1020,7 @@ func writeHookStatusFull(instanceID, status, sessionID, event, cwd, platform, cl
 	if !receivedAt.IsZero() {
 		statusFile.ReceivedAt = receivedAt.UnixNano()
 	}
-	writeHookStatusFile(instanceID, statusFile, true)
+	return writeHookStatusFile(instanceID, statusFile, true)
 }
 
 // mergePiSettle records a pi run's identity in the status file its turn_end
@@ -1541,6 +1553,18 @@ func handleHooks(args []string) {
 	switch args[0] {
 	case "help":
 		printClaudeHooksUsage(os.Stdout)
+	case "install-agy", "uninstall-agy":
+		if len(args) != 1 {
+			printClaudeHooksUsage(os.Stderr)
+			exitCLI(1)
+			return
+		}
+		if err := configureAgyHooks(args[0] == "install-agy"); err != nil {
+			fmt.Fprintf(os.Stderr, "Antigravity hooks: %v\n", err)
+			exitCLI(1)
+			return
+		}
+		fmt.Println("Antigravity hook configuration is up to date.")
 	case "install":
 		handleHooksInstall()
 	case "uninstall":
@@ -1564,6 +1588,8 @@ func printClaudeHooksUsage(w io.Writer) {
 	fmt.Fprintln(w, "  install      Install or upgrade agent-deck Claude Code hooks")
 	fmt.Fprintln(w, "  uninstall    Remove agent-deck Claude Code hooks")
 	fmt.Fprintln(w, "  status       Show current hook install status (--json for machine output)")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Antigravity: agent-deck hooks <install-agy|uninstall-agy>")
 }
 
 func handleHooksInstall() {

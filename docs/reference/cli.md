@@ -2050,6 +2050,8 @@ Commands:
   install      Install or upgrade agent-deck Claude Code hooks
   uninstall    Remove agent-deck Claude Code hooks
   status       Show current hook install status (--json for machine output)
+
+Antigravity: agent-deck hooks <install-agy|uninstall-agy>
 ```
 
 ## agent-deck inbox

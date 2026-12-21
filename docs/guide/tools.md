@@ -10,7 +10,7 @@ Agent Deck works with any terminal-based AI tool:
 |------|-----------|-------------------|
 | **Claude Code** | `claude` | Full (status, MCP, fork, resume) |
 | **Gemini CLI** | `gemini` | Full (status, MCP, resume) |
-| **Antigravity CLI** (`agy`) | `antigravity` | Launch, terminal status detection, organization, resume, fork |
+| **Antigravity CLI** (`agy`) | `antigravity` | Launch, optional status hooks, structured output, organization, resume, fork |
 | **OpenCode** | `opencode` | Status detection, MCP, organization, fork |
 | **OpenCode 2** (`opencode2`) | `opencode2` | Status detection, MCP, model/agent selection, launch, resume, fork |
 | **Codex** | `codex` | Status detection, MCP, organization, conductor, fork |
@@ -36,8 +36,21 @@ the ready composer. The fork waits for the child conversation before sending an
 initial message, and SSH or sandboxed Antigravity sessions cannot fork because
 the child would run on the wrong host. A custom wrapper that carries `{command}`
 resumes the bound conversation; an opaque wrapper (no `{command}`) cannot
-receive the resume flag. Hooks and MCP management for Antigravity remain out of
-scope.
+receive the resume flag. Antigravity MCP management remains out of scope.
+
+For local Antigravity sessions, `agent-deck hooks install-agy` adds a named
+group to `~/.gemini/config/hooks.json`. Use the same binary to run
+`agent-deck hooks uninstall-agy` to remove that group. Both operations preserve
+other groups and refuse a conflicting definition. Start a new session to pick
+up hook changes. The hooks use a registered conversation ID to report activity.
+The first model call can receive a pending inbox reminder, and Stop can request
+one continuation. The records stay pending until consumed. These hooks do not
+authorize channel replies or transfer credentials.
+
+For a bound local conversation, `agent-deck session output` prefers the final
+completed model step in the native `transcript.jsonl`. A partial or missing
+step cannot prove completion. Best-effort terminal output remains available
+for display only.
 
 If you previously used `[tools.antigravity]` as a custom tool, the built-in
 preset keeps its `command` and detection patterns. To keep custom fields such

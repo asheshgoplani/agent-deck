@@ -41,6 +41,7 @@ type ResponseOutput struct {
 // GetLastResponse returns the last assistant response from the session
 // For Claude: Parses the JSONL file for the last assistant message
 // For Gemini: Parses the JSON session file for the last assistant message
+// For Antigravity: Reads the bound native transcript
 // For Codex/Others: Attempts to parse terminal output
 func (i *Instance) GetLastResponse() (*ResponseOutput, error) {
 	if IsClaudeCompatible(i.Tool) {
@@ -51,6 +52,9 @@ func (i *Instance) GetLastResponse() (*ResponseOutput, error) {
 	}
 	if i.Tool == "pi" {
 		return i.getPiLastResponse()
+	}
+	if IsAntigravityCompatible(i.Tool) {
+		return i.getAgyLastResponse()
 	}
 	return i.getTerminalLastResponse()
 }
