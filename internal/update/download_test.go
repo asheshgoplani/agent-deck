@@ -316,11 +316,12 @@ func TestDownloadVerifiedBinary_AssetChangedBetweenAttemptsRefused(t *testing.T)
 	defer func() { archiveTuning = old }()
 
 	v1 := makeTarGz(t, []byte("binary-one-"+strings.Repeat("a", 4000)))
-	v2 := makeTarGz(t, []byte("binary-two-"+strings.Repeat("b", 4000)))
+	// Change a byte in the resumed half without depending on gzip
+	// producing equal lengths for two different inputs. Verification
+	// must reject this before extraction even starts.
+	v2 := bytes.Clone(v1)
 	cut := len(v1) / 2
-	if len(v2) != len(v1) {
-		t.Skip("fixture archives differ in length")
-	}
+	v2[cut] ^= 1
 	var calls atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/agent-deck_1.2.3_linux_amd64.tar.gz", func(w http.ResponseWriter, r *http.Request) {
