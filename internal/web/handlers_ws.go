@@ -173,7 +173,7 @@ func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.serveTerminalWS(w, r, sessionID, profile, logSessionID, attach)
+	s.serveTerminalWS(w, r, sessionID, profile, logSessionID, attach, false)
 }
 
 func (s *Server) serveTerminalWS(
@@ -183,6 +183,7 @@ func (s *Server) serveTerminalWS(
 	profile string,
 	logSessionID string,
 	attach func(writer *wsConnWriter) (*tmuxPTYBridge, *wsServerMessage),
+	closeOnBridgeExit bool,
 ) {
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -249,6 +250,14 @@ func (s *Server) serveTerminalWS(
 		bridge, errMsg = attach(writer)
 		if errMsg != nil {
 			_ = writer.WriteJSON(*errMsg)
+			if closeOnBridgeExit {
+				_ = conn.WriteControl(
+					websocket.CloseMessage,
+					websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "terminal attach failed"),
+					time.Now().Add(2*time.Second),
+				)
+				return
+			}
 		} else if bridge != nil {
 			defer bridge.Close()
 			_ = writer.WriteJSON(wsServerMessage{
@@ -257,6 +266,35 @@ func (s *Server) serveTerminalWS(
 				SessionID: sessionID,
 				Time:      time.Now().UTC(),
 			})
+			if closeOnBridgeExit {
+				stopWatch := make(chan struct{})
+				watchDone := make(chan struct{})
+				defer func() {
+					close(stopWatch)
+					<-watchDone
+				}()
+				go func() {
+					defer close(watchDone)
+					select {
+					case <-bridge.done:
+						if !bridge.sessionClosedSent.Swap(true) {
+							_ = writer.WriteJSON(wsServerMessage{
+								Type:      "status",
+								Event:     "session_closed",
+								SessionID: sessionID,
+								Time:      time.Now().UTC(),
+							})
+						}
+						_ = conn.WriteControl(
+							websocket.CloseMessage,
+							websocket.FormatCloseMessage(websocket.CloseNormalClosure, "remote session ended"),
+							time.Now().Add(2*time.Second),
+						)
+						_ = conn.Close()
+					case <-stopWatch:
+					}
+				}()
+			}
 		}
 	}
 

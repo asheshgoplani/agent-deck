@@ -82,6 +82,7 @@ function WorkHead() {
       if (!canMutate) return
       const base = `/api/remotes/${encodeURIComponent(remote.remoteName)}/sessions/${encodeURIComponent(remote.sessionId)}`
       if (verb === 'delete') {
+        const deletedKey = selected
         confirmDialogSignal.value = {
           tone: 'danger',
           confirmLabel: 'Delete',
@@ -98,8 +99,10 @@ function WorkHead() {
                     : r),
                 }
               }
-              selectSession(null)
-              if (window.location.pathname.startsWith('/s/')) history.replaceState(null, '', '/')
+              if (selectedIdSignal.peek() === deletedKey) {
+                selectSession(null)
+                if (window.location.pathname.startsWith('/s/')) history.replaceState(null, '', '/')
+              }
             })
             .catch(() => {}),
         }
@@ -505,7 +508,9 @@ export function AppShell() {
         }
       } else if (e.key === 'n' && mutationsEnabledSignal.value) {
         e.preventDefault()
-        openCreateSessionForGroup(currentGroupPath())
+        const remote = parseRemoteSessionKey(selectedIdSignal.value)
+        if (remote) openCreateSessionForRemote(remote.remoteName)
+        else openCreateSessionForGroup(currentGroupPath())
       } else if (e.key === 'r') {
         // On a selected group, `r` renames it, like the TUI (issue #2555).
         // preventDefault keeps the keystroke out of the dialog's autofocused

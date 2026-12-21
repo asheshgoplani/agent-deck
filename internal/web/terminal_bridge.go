@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -61,8 +62,9 @@ type tmuxPTYBridge struct {
 	ptmxMu sync.RWMutex
 	ptmx   *os.File
 
-	closeOnce sync.Once
-	done      chan struct{}
+	closeOnce         sync.Once
+	sessionClosedSent atomic.Bool
+	done              chan struct{}
 }
 
 // attachTmuxPTYBridge is the bridge constructor the websocket handler uses.
@@ -190,7 +192,7 @@ func (b *tmuxPTYBridge) streamOutput() {
 		}
 
 		if err != nil {
-			if !errors.Is(err, io.EOF) {
+			if !errors.Is(err, io.EOF) && !b.sessionClosedSent.Swap(true) {
 				_ = b.writer.WriteJSON(wsServerMessage{
 					Type:      "status",
 					Event:     "session_closed",

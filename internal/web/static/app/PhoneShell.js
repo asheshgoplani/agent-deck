@@ -179,16 +179,48 @@ function SessionList({ onOpen, remotes, remoteError }) {
   </main>`
 }
 
-function SessionScreen({ id, remotes, onBack }) {
+function SessionScreen({ id, remotes, knownTool, onBack }) {
   const local = menuModelSignal.value.sessions.find(s => s.id === id)
   const remote = local ? null : parseRemoteSessionKey(id)
-  const session = local || (remote && remotes.find(r => r.name === remote.remoteName)?.sessions?.find(s => s.id === remote.sessionId))
-  // On a cold /s/{id} load the tool is unknown until the first session list
-  // arrives, so wait for it instead of opening Chat for what may be a shell.
-  const pending = !remote && !session && !sessionsLoadedSignal.value
+  const listRemoteSession = remote && remotes.find(r => r.name === remote.remoteName)?.sessions?.find(s => s.id === remote.sessionId)
+  const [fetchedSession, setFetchedSession] = useState(null)
+  const [remoteLookupDone, setRemoteLookupDone] = useState(false)
+
+  // On a cold /s/remote:... URL the list poller is paused, so fetch /api/remotes
+  // once to learn whether the remote session is a shell before picking Chat vs Terminal.
+  useEffect(() => {
+    if (!remote || listRemoteSession || knownTool) {
+      setRemoteLookupDone(true)
+      return
+    }
+    setFetchedSession(null)
+    setRemoteLookupDone(false)
+    const controller = new AbortController()
+    fetch('/api/remotes', { headers: authHeaders(), signal: controller.signal, cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (controller.signal.aborted) return
+        const match = Array.isArray(data?.remotes)
+          ? data.remotes.find(r => r.name === remote.remoteName)?.sessions?.find(s => s.id === remote.sessionId)
+          : null
+        if (match) setFetchedSession(match)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) setRemoteLookupDone(true)
+      })
+    return () => controller.abort()
+  }, [id, remote?.remoteName, remote?.sessionId, !!listRemoteSession, knownTool])
+
+  const session = local || listRemoteSession || fetchedSession
+  const effectiveTool = session?.tool || knownTool
+  // On a cold /s/{id} load the tool is unknown until session metadata arrives,
+  // so wait for it instead of opening Chat for what may be a shell.
+  const pending = (!remote && !session && !sessionsLoadedSignal.value) ||
+    (!!remote && !effectiveTool && !remoteLookupDone)
   // A shell has no chat, so it opens straight in Terminal. Remote sessions
   // offer both Chat (timeline) and interactive Terminal (SSH PTY) tabs.
-  const shell = session?.tool === 'shell'
+  const shell = effectiveTool === 'shell'
   const tabs = !pending && !shell
   const [tab, setTab] = useState('chat')
   const [terminalUsed, setTerminalUsed] = useState(false)
@@ -225,6 +257,7 @@ function SessionScreen({ id, remotes, onBack }) {
 export function PhoneShell() {
   const id = selectedIdSignal.value
   const openedHere = useRef(false)
+  const createdTools = useRef({})
   // Remotes refresh only while the list is on screen.
   const { remotes, error: remoteError } = useRemotes(!id)
 
@@ -239,9 +272,11 @@ export function PhoneShell() {
     selectSession(sessionId)
   }
   // Open a session made here and unfold its group, so Back lands next to it.
-  const openCreated = (sessionId, group, remoteName) => {
+  const openCreated = (sessionId, group, remoteName, tool) => {
     if (remoteName) {
-      open(remoteSessionKey(remoteName, sessionId))
+      const key = remoteSessionKey(remoteName, sessionId)
+      if (tool) createdTools.current[key] = tool
+      open(key)
       return
     }
     for (let path = group; path; path = parentGroupPath(path)) {
@@ -264,7 +299,7 @@ export function PhoneShell() {
 
   return html`<div class="phone-shell" data-testid="phone-shell">
     <div hidden=${!!id} class="phone-screen"><${SessionList} onOpen=${open} remotes=${remotes} remoteError=${remoteError}/></div>
-    ${id && html`<div class="phone-screen"><${SessionScreen} key=${id} id=${id} remotes=${remotes} onBack=${back}/></div>`}
+    ${id && html`<div class="phone-screen"><${SessionScreen} key=${id} id=${id} remotes=${remotes} knownTool=${createdTools.current[id] || ''} onBack=${back}/></div>`}
     ${createSessionDialogSignal.value && Create && html`<${Create} groupPicker=${true} remotes=${remotes} onCreated=${openCreated}/>`}
     <${ToastContainer}/>
   </div>`

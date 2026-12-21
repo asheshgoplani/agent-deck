@@ -58,7 +58,7 @@ function buildRemoteModelCatalog(catalog, fallbackCatalog) {
 }
 
 // groupPicker lets the user choose the group in the dialog (the phone layout,
-// where no group is selected first). onCreated gets (sessionId, groupPath, remoteName).
+// where no group is selected first). onCreated gets (sessionId, groupPath, remoteName, tool).
 export function CreateSessionDialog({ groupPicker = false, remotes: providedRemotes, onCreated } = {}) {
   const open = createSessionDialogSignal.value
   const ctx = open || { groupPath: '', groupName: '', defaultPath: '', tool: '', modelId: '', remoteName: '' }
@@ -81,6 +81,8 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
   const [submitting, setSubmitting] = useState(false)
   const [seededFor, setSeededFor] = useState(null)
   const [groupPath, setGroupPath] = useState('')
+  const [localGroupPath, setLocalGroupPath] = useState('')
+  const [remoteGroupPath, setRemoteGroupPath] = useState('')
   // The folder last filled in from a group's default, so a group change only
   // replaces a folder the user did not type.
   const [autoPath, setAutoPath] = useState('')
@@ -133,9 +135,10 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
   // the seed can be checked against it — see next comment.
   const localShownTools = resolveCreateSessionPickerTools(pickerToolsSignal.value)
   const shownTools = isRemote ? remoteCatalogTools(activeRemoteCatalog, localShownTools) : localShownTools
+  const localModelCatalog = modelCatalogSignal.value
   const effectiveModelCatalog = useMemo(
-    () => (isRemote ? buildRemoteModelCatalog(activeRemoteCatalog, modelCatalogSignal.value) : modelCatalogSignal.value),
-    [isRemote, activeRemoteCatalog],
+    () => (isRemote ? buildRemoteModelCatalog(activeRemoteCatalog, localModelCatalog) : localModelCatalog),
+    [isRemote, activeRemoteCatalog, localModelCatalog],
   )
   const remoteAccounts = isRemote && Array.isArray(activeRemoteCatalog?.accounts) ? activeRemoteCatalog.accounts : []
   const pickerGroups = groupPicker ? menuModelSignal.value.groups.filter(g => !g.derived).map(g => g.path) : []
@@ -148,9 +151,19 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
     if (!userPickedTool) {
       const def = activeRemoteCatalog.defaultTool || ''
       const preferred = (def && shownTools.includes(def) ? def : shownTools.find(t => t !== 'shell')) || shownTools[0]
-      if (preferred && preferred !== tool) setTool(preferred)
+      if (preferred && preferred !== tool) {
+        setTool(preferred)
+        setModelId('')
+        setCustomModel('')
+        setReasoningEffort('')
+        setKimiPermissionMode('')
+      }
     } else if (!shownTools.includes(tool) && shownTools[0]) {
       setTool(shownTools[0])
+      setModelId('')
+      setCustomModel('')
+      setReasoningEffort('')
+      setKimiPermissionMode('')
     }
   }, [open, isRemote, activeRemoteCatalog, userPickedTool, shownTools, tool])
 
@@ -164,6 +177,7 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
     // no button reflects, which used to submit an invisible/wrong tool on
     // create (review finding #2). Fall back to the first shown tool.
     const seedTool = localShownTools.includes(ctx.tool) ? ctx.tool : localShownTools[0]
+    const initialLocalGroup = !groupPicker || pickerGroups.includes(ctx.groupPath) ? ctx.groupPath || '' : ''
     setTargetHost(ctx.remoteName || '')
     setAccount('')
     setUserPickedTool(false)
@@ -174,14 +188,16 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
     setDirectoryCreation(null)
     // A known id selects its option; an unknown one (newer than this build's
     // list) is carried as a custom id instead of silently dropped (#2388).
-    const seeded = seedModelSelection(seedTool, ctx.modelId, modelCatalogSignal.value)
+    const seeded = seedModelSelection(seedTool, ctx.modelId, localModelCatalog)
     setModelId(seeded.modelId)
     setCustomModel(seeded.customModel)
     setReasoningEffort('')
     setKimiPermissionMode('')
     setTitle('')
     // The picker offers no derived groups, so one of those starts on "(from folder)".
-    setGroupPath(!groupPicker || pickerGroups.includes(ctx.groupPath) ? ctx.groupPath || '' : '')
+    setLocalGroupPath(initialLocalGroup)
+    setRemoteGroupPath('')
+    setGroupPath(ctx.remoteName ? '' : initialLocalGroup)
     setError(null)
     setSeededFor(seedKey)
   }
@@ -208,7 +224,7 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
         const created = await apiFetch('POST', '/api/remotes/' + encodeURIComponent(targetHost) + '/sessions', payload)
         if (createSessionDialogSignal.value !== open) return
         createSessionDialogSignal.value = null
-        if (created?.sessionId) onCreated?.(created.sessionId, groupPath, created.remoteName || targetHost)
+        if (created?.sessionId) onCreated?.(created.sessionId, groupPath, created.remoteName || targetHost, tool)
       } else {
         const payload = { title, tool, projectPath: path }
         if (directoryCreation?.inputPath === path) {
@@ -224,7 +240,7 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
         // user has moved on, so do not navigate to it.
         if (createSessionDialogSignal.value !== open) return
         createSessionDialogSignal.value = null
-        if (created?.sessionId) onCreated?.(created.sessionId, groupPath, '')
+        if (created?.sessionId) onCreated?.(created.sessionId, groupPath, '', tool)
       }
     } catch (err) {
       setDirectoryCreation(null)
@@ -244,15 +260,32 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
   }
 
   function selectHost(nextHost) {
+    if (isRemote) setRemoteGroupPath(groupPath)
+    else setLocalGroupPath(groupPath)
     setTargetHost(nextHost)
+    setGroupPath(nextHost ? remoteGroupPath : localGroupPath)
     setAccount('')
     setUserPickedTool(false)
+    setModelId('')
+    setCustomModel('')
+    setReasoningEffort('')
+    setKimiPermissionMode('')
     setDirectoryCreation(null)
     setRemoteCreateDir(false)
     setError(null)
-    if (nextHost && path === autoPath) {
-      setPath('')
-      setAutoPath('')
+    if (nextHost) {
+      if (path === autoPath) {
+        setPath('')
+        setAutoPath('')
+      }
+    } else {
+      if (!localShownTools.includes(tool) && localShownTools[0]) {
+        setTool(localShownTools[0])
+      }
+      if (!path && ctx.defaultPath) {
+        setPath(ctx.defaultPath)
+        setAutoPath(ctx.defaultPath)
+      }
     }
   }
 
@@ -302,7 +335,7 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
               <div class="field">
                 <label for="create-session-remote-group">GROUP</label>
                 <input id="create-session-remote-group" data-testid="create-session-remote-group"
-                  value=${groupPath} onInput=${e => setGroupPath(e.target.value)} placeholder="optional (e.g. project/feature)"/>
+                  value=${groupPath} onInput=${e => { setGroupPath(e.target.value); setRemoteGroupPath(e.target.value) }} placeholder="optional (e.g. project/feature)"/>
               </div>
             `
             : groupPicker
@@ -319,6 +352,7 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
                         setAutoPath(nextPath)
                       }
                       setGroupPath(next)
+                      setLocalGroupPath(next)
                     }}>
                     <option value="">(from folder)</option>
                     ${pickerGroups.map(path => html`<option key=${path} value=${path}>${path}</option>`)}

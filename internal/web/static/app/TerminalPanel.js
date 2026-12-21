@@ -393,6 +393,7 @@ export function TerminalPanel() {
         if (typeof event.data === 'string') {
           try {
             const payload = JSON.parse(event.data)
+            const isRemoteSession = !!parseRemoteSessionKey(sessionId)
             if (payload.type === 'status') {
               if (payload.event === 'connected') {
                 readOnlySignal.value = !!payload.readOnly
@@ -403,21 +404,32 @@ export function TerminalPanel() {
                 scheduleFitAndResize(0)
               } else if (payload.event === 'session_closed') {
                 ctx.terminalAttached = false
+                // For remote sessions, SSH exits cleanly when the remote tmux
+                // session is stopped, queued, or exits. Stop auto-reconnecting
+                // so the browser does not hammer the remote with dedicated SSH
+                // handshakes every 350ms; surface the Reconnect banner instead.
+                if (isRemoteSession) {
+                  ctx.wsReconnectEnabled = false
+                  setFatalError({
+                    code: 'REMOTE_SESSION_CLOSED',
+                    message: 'Remote terminal session disconnected.',
+                    hint: 'Use Reconnect below (or Start / Restart above) to attach again.',
+                  })
+                  wsStateSignal.value = 'disconnected'
+                }
               }
             } else if (payload.type === 'error') {
               if (payload.code === 'TERMINAL_ATTACH_FAILED' || payload.code === 'TMUX_SESSION_NOT_FOUND') {
                 ctx.terminalAttached = false
               }
-              // #782: TMUX_SESSION_NOT_FOUND is terminal-fatal — the
-              // session is gone, so reconnecting will just emit the same
-              // error in a tight loop and spam the terminal. Stop the
-              // reconnect cycle and surface a banner with the actionable
-              // hint from the server.
-              if (payload.code === 'TMUX_SESSION_NOT_FOUND') {
+              // #782: TMUX_SESSION_NOT_FOUND (and remote TERMINAL_ATTACH_FAILED)
+              // is terminal-fatal — stop the reconnect cycle and surface a
+              // banner with the actionable hint from the server.
+              if (payload.code === 'TMUX_SESSION_NOT_FOUND' || (isRemoteSession && payload.code === 'TERMINAL_ATTACH_FAILED')) {
                 ctx.wsReconnectEnabled = false
                 setFatalError({
                   code: payload.code,
-                  message: payload.message || 'tmux session is not available',
+                  message: payload.message || (isRemoteSession ? 'failed to attach remote terminal' : 'tmux session is not available'),
                   hint: payload.hint || '',
                 })
                 wsStateSignal.value = 'disconnected'

@@ -31,6 +31,7 @@ type fakeRemoteSessionRunner struct {
 	actions      []string
 	actionErr    error
 	attachCmd    *exec.Cmd
+	attachCmdFn  func(string) (*exec.Cmd, error)
 	attachErr    error
 }
 
@@ -115,6 +116,9 @@ func (f *fakeRemoteSessionRunner) DeleteSession(ctx context.Context, sessionID s
 func (f *fakeRemoteSessionRunner) WebAttachCommand(sessionID string) (*exec.Cmd, error) {
 	if f.attachErr != nil {
 		return nil, f.attachErr
+	}
+	if f.attachCmdFn != nil {
+		return f.attachCmdFn(sessionID)
 	}
 	if f.attachCmd != nil {
 		return f.attachCmd, nil
@@ -455,5 +459,138 @@ func TestRemoteSessionLifecycleActionsAndDelete(t *testing.T) {
 	roSrv.Handler().ServeHTTP(recRO, newLocalRequest(http.MethodDelete, "/api/remotes/mac/sessions/sess-1", nil))
 	if recRO.Code != http.StatusForbidden {
 		t.Fatalf("read-only delete: status = %d, want 403", recRO.Code)
+	}
+}
+
+func TestRemoteCreateSession_CustomToolWithSpaceAndControlCharReject(t *testing.T) {
+	runner := &fakeRemoteSessionRunner{
+		createID: "custom-tool-1",
+		catalog: &session.RemoteCreationCatalog{
+			Version: 1,
+			Tools: []session.RemoteCreationTool{
+				{Name: "my custom tool", Kind: "agent"},
+				{Name: "claude", Kind: "agent"},
+			},
+		},
+	}
+	fleet := &fakeRemoteFleetLoader{snapshot: onlineRemoteSnapshot("mac")}
+	srv := NewServer(Config{WebMutations: true, RemoteFleet: fleet})
+	srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
+
+	// Remote-only custom tools declared in the remote's own catalog (including spaces)
+	// are accepted without requiring a local registry entry.
+	req := newLocalRequest(http.MethodPost, "/api/remotes/mac/sessions", strings.NewReader(
+		`{"title":"custom","tool":"my custom tool","projectPath":"/srv/app"}`,
+	))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("remote custom tool with space: status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if len(runner.createdOpts) != 1 || runner.createdOpts[0].Tool != "my custom tool" {
+		t.Fatalf("createdOpts = %+v, want Tool=%q", runner.createdOpts, "my custom tool")
+	}
+
+	// Arbitrary multi-word commands not present in the remote catalog and
+	// control characters in any create field are rejected with 400.
+	badPayloads := []string{
+		`{"title":"cmd","tool":"python3 -m http.server","projectPath":"/srv/app"}`,
+		`{"title":"bad\nline","tool":"claude","projectPath":"/srv/app"}`,
+		`{"title":"ok","tool":"bad\ntool","projectPath":"/srv/app"}`,
+		`{"title":"ok","tool":"claude","projectPath":"/srv/\u0000app"}`,
+		`{"title":"ok","tool":"claude","projectPath":"/srv/app","modelId":"m\r1"}`,
+	}
+	for _, body := range badPayloads {
+		badRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(badRec, newLocalRequest(http.MethodPost, "/api/remotes/mac/sessions", strings.NewReader(body)))
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("payload %s: status = %d, want 400", body, badRec.Code)
+		}
+	}
+}
+
+func TestRemoteSessionWS_SnapshotMissRespectsReadSemaphore(t *testing.T) {
+	runner := &fakeRemoteSessionRunner{
+		lookupResult: []session.RemoteSessionInfo{{ID: "brand-new", Title: "fresh"}},
+	}
+	fleet := &fakeRemoteFleetLoader{snapshot: onlineRemoteSnapshot("mac")}
+	srv := NewServer(Config{WebMutations: true, RemoteFleet: fleet})
+	srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
+
+	// Saturate all read slots for "mac" before dialing a snapshot-miss session.
+	readSlots := srv.remoteTimelineSlot("mac")
+	for i := 0; i < cap(readSlots); i++ {
+		readSlots <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < cap(readSlots); i++ {
+			<-readSlots
+		}
+	}()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	_, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/remotes/mac/sessions/brand-new", nil)
+	if err == nil || resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("saturated lookup: err=%v resp=%v, want 429", err, resp)
+	}
+	if runner.lookupCalls != 0 {
+		t.Fatalf("LookupSessions called %d times while read semaphore was full, want 0", runner.lookupCalls)
+	}
+}
+
+func TestRemoteSessionWS_ClosesAndReleasesSlotWhenBridgeExits(t *testing.T) {
+	prevCap := remoteTerminalPerHost
+	remoteTerminalPerHost = 1
+	defer func() { remoteTerminalPerHost = prevCap }()
+
+	runner := &fakeRemoteSessionRunner{
+		attachCmdFn: func(string) (*exec.Cmd, error) {
+			return exec.Command("sh", "-c", "printf 'bye\\n'"), nil
+		},
+	}
+	fleet := &fakeRemoteFleetLoader{
+		snapshot: onlineRemoteSnapshot("mac", session.RemoteSessionInfo{ID: "sess-exit", Title: "short"}),
+	}
+	srv := NewServer(Config{WebMutations: true, RemoteFleet: fleet})
+	srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/remotes/mac/sessions/sess-exit"
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("first dial: %v", err)
+	}
+	defer conn.Close()
+
+	// Drain until the server sends a CloseNormalClosure frame after the PTY exits.
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var closeErr error
+	for {
+		if _, _, readErr := conn.ReadMessage(); readErr != nil {
+			closeErr = readErr
+			break
+		}
+	}
+	if !websocket.IsCloseError(closeErr, websocket.CloseNormalClosure) {
+		t.Fatalf("expected CloseNormalClosure when remote bridge exits, got: %v", closeErr)
+	}
+
+	// With remoteTerminalPerHost == 1, a subsequent dial must succeed once the
+	// server handler returns and releases its per-remote terminal slot.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		conn2, resp, dialErr := websocket.DefaultDialer.Dial(wsURL, nil)
+		if dialErr == nil {
+			_ = conn2.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("second dial after bridge exit failed (slot leaked): err=%v resp=%v", dialErr, resp)
+		}
+		time.Sleep(30 * time.Millisecond)
 	}
 }

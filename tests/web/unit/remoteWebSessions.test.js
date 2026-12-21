@@ -11,6 +11,31 @@ vi.mock('../../../internal/web/static/app/api.js', () => ({
   authHeaders: () => ({}),
 }))
 
+vi.mock('@xterm/xterm', () => {
+  class Terminal {
+    constructor() {
+      this.cols = 80
+      this.rows = 24
+      this.element = document.createElement('div')
+      return new Proxy(this, { get: (t, k) => (k in t ? t[k] : () => ({ dispose() {} })) })
+    }
+    loadAddon() {}
+    open() {}
+    focus() {}
+    write() {}
+    writeln() {}
+    dispose() {}
+    get parser() { return { registerOscHandler: () => ({ dispose() {} }) } }
+    get options() { return {} }
+    set options(_) {}
+  }
+  return {
+    Terminal,
+    FitAddon: class { fit() {} },
+    WebglAddon: class { onContextLoss() {} dispose() {} },
+  }
+})
+
 describe('Remote web sessions (FleetPane + CreateSessionDialog)', () => {
   let originalFetch
 
@@ -134,7 +159,66 @@ describe('Remote web sessions (FleetPane + CreateSessionDialog)', () => {
       account: 'work',
       createDir: true,
     }))
-    expect(onCreated).toHaveBeenCalledWith('mac-99', 'ml/lift', 'macbook')
+    expect(onCreated).toHaveBeenCalledWith('mac-99', 'ml/lift', 'macbook', 'claude')
+  })
+
+  it('hydrates modelCatalogSignal and resets model, tool, and local group across host switches', async () => {
+    const { apiFetch } = await import(apiPath)
+    apiFetch.mockResolvedValue({ sessionId: 'loc-1' })
+
+    globalThis.fetch = vi.fn(async (url) => {
+      if (url === '/api/remotes/gpu/catalog') {
+        return {
+          ok: true,
+          json: async () => ({
+            remoteName: 'gpu',
+            defaultTool: 'codex',
+            tools: [
+              { name: 'codex', kind: 'agent', models: ['o3'] },
+              { name: 'remote-only-tool', kind: 'agent', models: [] },
+            ],
+            accounts: [],
+          }),
+        }
+      }
+      return { ok: true, json: async () => ({}) }
+    })
+
+    const state = await import(statePath)
+    state.pickerToolsSignal.value = ['claude', 'shell']
+    state.remoteFleetSignal.value = { remotes: [{ name: 'gpu', online: true, latencyMs: 5 }] }
+    state.createSessionDialogSignal.value = {
+      groupPath: 'work', groupName: 'work', defaultPath: '/srv/work', tool: 'claude', modelId: 'claude-opus-4-6', remoteName: '',
+    }
+
+    const { CreateSessionDialog } = await import('../../../internal/web/static/app/CreateSessionDialog.js')
+    const { container } = render(html`<${CreateSessionDialog}/>`)
+
+    // Settings hydration after dialog opens updates the model dropdown.
+    state.modelCatalogSignal.value = {
+      claude: { models: ['claude-opus-4-6', 'claude-sonnet-4-6'], reasoningEfforts: ['high'] },
+    }
+    await waitFor(() => expect(container.textContent).toContain('claude-sonnet-4-6'))
+
+    // Switch to remote 'gpu': catalog auto-picks 'codex' and clears the Claude model.
+    fireEvent.change(container.querySelector('[data-testid="create-session-host-picker"]'), { target: { value: 'gpu' } })
+    await waitFor(() => expect(container.textContent).toContain('remote-only-tool'))
+    fireEvent.input(container.querySelector('[data-testid="create-session-remote-group"]'), { target: { value: 'ml' } })
+    const remoteOnlyBtn = [...container.querySelectorAll('.seg-btn')].find(b => b.textContent === 'remote-only-tool')
+    fireEvent.click(remoteOnlyBtn)
+
+    // Switch back to Local: reconciles tool to local picker, restores local group 'work' and path.
+    fireEvent.change(container.querySelector('[data-testid="create-session-host-picker"]'), { target: { value: '' } })
+    await waitFor(() => expect(container.querySelector('[data-testid="create-session-group"]')?.textContent).toBe('work'))
+    fireEvent.input(container.querySelector('input[placeholder="session-name"]'), { target: { value: 'back-local' } })
+    fireEvent.submit(container.querySelector('form'))
+
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('POST', '/api/sessions', {
+      title: 'back-local',
+      tool: 'claude',
+      projectPath: '/srv/work',
+      groupPath: 'work',
+    }))
   })
 
   it('lists online remote sessions in the Sidebar and opens them in Terminal on click', async () => {
@@ -162,5 +246,53 @@ describe('Remote web sessions (FleetPane + CreateSessionDialog)', () => {
     expect(delBtn).not.toBeNull()
     fireEvent.click(delBtn)
     expect(state.confirmDialogSignal.value?.title).toBe('Delete remote session?')
+  })
+
+  it('halts auto-reconnect on remote session_closed and shows the Reconnect banner', async () => {
+    const sockets = []
+    class FakeWS {
+      static OPEN = 1
+      constructor(url) {
+        this.url = url
+        this.readyState = FakeWS.OPEN
+        this.listeners = {}
+        sockets.push(this)
+      }
+      addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) }
+      send() {}
+      close() { this.readyState = 3 }
+      emit(type, ev = {}) { for (const fn of this.listeners[type] || []) fn(ev) }
+    }
+    const origWS = globalThis.WebSocket
+    globalThis.WebSocket = FakeWS
+    try {
+      const state = await import(statePath)
+      state.selectedIdSignal.value = 'remote:macbook:s-stopped'
+      const { TerminalPanel } = await import('../../../internal/web/static/app/TerminalPanel.js')
+      const { container, unmount } = render(html`<${TerminalPanel}/>`)
+      try {
+        await waitFor(() => expect(sockets.length).toBe(1))
+        expect(sockets[0].url).toContain('/ws/remotes/macbook/sessions/s-stopped')
+        sockets[0].emit('open')
+        sockets[0].emit('message', { data: JSON.stringify({ type: 'status', event: 'session_closed' }) })
+        sockets[0].emit('close')
+
+        await waitFor(() => expect(container.querySelector('[role="alert"]')).not.toBeNull())
+        const reconnectBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Reconnect')
+        expect(reconnectBtn).toBeDefined()
+
+        // Wait past the 350ms reconnect backoff and confirm no reconnect loop started.
+        await new Promise(r => setTimeout(r, 450))
+        expect(sockets.length).toBe(1)
+
+        // Explicit Reconnect click opens a fresh WebSocket.
+        fireEvent.click(reconnectBtn)
+        await waitFor(() => expect(sockets.length).toBe(2))
+      } finally {
+        unmount()
+      }
+    } finally {
+      globalThis.WebSocket = origWS
+    }
   })
 })

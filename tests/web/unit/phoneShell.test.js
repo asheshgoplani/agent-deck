@@ -360,6 +360,16 @@ it('opens a remote session from a cold /s/ URL', async () => {
   expect(window.location.pathname).toBe('/')
 })
 
+it('opens a remote shell session directly in Terminal from a cold /s/ URL', async () => {
+  remotes.body = { remotes: [{ name: 'gpu', online: true, sessions: [{ id: 'sh1', title: 'sh', tool: 'shell', status: 'running' }] }] }
+  window.history.replaceState(null, '', '/s/' + encodeURIComponent('remote:gpu:sh1'))
+  selectSession('remote:gpu:sh1')
+  mount()
+  expect(await screen.findByTestId('terminal')).toBeInTheDocument()
+  expect(chat.mounts).toBe(0)
+  expect(screen.queryByRole('group', { name: 'Session view' })).toBeNull()
+})
+
 it('polls remotes only while the list shows and stops on unmount', async () => {
   vi.useFakeTimers()
   mount()

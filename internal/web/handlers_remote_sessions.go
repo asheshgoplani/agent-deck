@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
@@ -40,6 +41,17 @@ func configuredRemoteSessionRunner(name string) (remoteSessionRunner, error) {
 	}
 	return session.NewSSHRunner(name, remote), nil
 }
+
+// remoteSafeFieldRE matches single-line printable text without ASCII control
+// characters (including NUL, CR, LF). Combined with termtext.Safe (for bidi
+// and invisible Unicode) and SSHRunner's shellQuote, it validates user-supplied
+// remote creation fields before they reach remote CLI arguments.
+var remoteSafeFieldRE = regexp.MustCompile("^[^\x00-\x1f\x7f]+$")
+
+// remoteToolNameRE allows built-in and remote-only custom tool names (including
+// spaces or symbols such as "my tool" or "c++") while rejecting leading dashes,
+// ASCII control characters, and shell metacharacters.
+var remoteToolNameRE = regexp.MustCompile("^[^\x00-\x1f\x7f\\s;&|$`<>\\\\'\"-][^\x00-\x1f\x7f;&|$`<>\\\\'\"]{0,63}$")
 
 // Tunable timeouts and per-remote concurrency limits (vars so tests can override).
 var (
@@ -97,10 +109,11 @@ func (s *Server) handleRemoteCatalog(w http.ResponseWriter, r *http.Request, nam
 		writeAPIError(w, http.StatusMethodNotAllowed, ErrCodeMethodNotAllowed, "method not allowed")
 		return
 	}
-	if _, ok := s.lookupOnlineRemote(w, name); !ok {
+	remote, ok := s.lookupOnlineRemote(w, name)
+	if !ok {
 		return
 	}
-	runner, err := s.openRemoteSessionRunner(name)
+	runner, err := s.openRemoteSessionRunner(remote.Name)
 	if errors.Is(err, errRemoteNotConfigured) {
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "remote not found")
 		return
@@ -110,7 +123,7 @@ func (s *Server) handleRemoteCatalog(w http.ResponseWriter, r *http.Request, nam
 		return
 	}
 
-	slots := s.remoteTimelineSlot(name)
+	slots := s.remoteTimelineSlot(remote.Name)
 	select {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
@@ -142,7 +155,7 @@ func (s *Server) handleRemoteCatalog(w http.ResponseWriter, r *http.Request, nam
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, remoteCatalogResponse{
-		RemoteName:         name,
+		RemoteName:         remote.Name,
 		Legacy:             catalog.Legacy,
 		DefaultTool:        catalog.DefaultTool,
 		Tools:              tools,
@@ -178,49 +191,103 @@ func (s *Server) handleRemoteCreateSession(w http.ResponseWriter, r *http.Reques
 	req.ReasoningEffort = strings.TrimSpace(req.ReasoningEffort)
 	req.KimiPermissionMode = strings.TrimSpace(req.KimiPermissionMode)
 
+	var title, projectPath, groupPath, tool, account, modelID, reasoningEffort, kimiPermissionMode string
+
 	if req.Title == "" {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "title is required")
 		return
 	}
+	if !remoteSafeFieldRE.MatchString(req.Title) || !termtext.Safe(req.Title) {
+		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid title")
+		return
+	}
+	title = req.Title
+
 	if req.ProjectPath == "" {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "projectPath is required")
 		return
 	}
-	if !termtext.Safe(req.Title) {
-		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid title")
-		return
-	}
-	if !termtext.Safe(req.ProjectPath) {
+	if !remoteSafeFieldRE.MatchString(req.ProjectPath) || !termtext.Safe(req.ProjectPath) {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid projectPath")
 		return
 	}
-	if !termtext.Safe(req.GroupPath) {
-		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid groupPath")
-		return
+	projectPath = req.ProjectPath
+
+	if req.GroupPath != "" {
+		if !remoteSafeFieldRE.MatchString(req.GroupPath) || !termtext.Safe(req.GroupPath) {
+			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid groupPath")
+			return
+		}
+		groupPath = req.GroupPath
 	}
-	if !validToolName(req.Tool) {
-		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid tool name")
-		return
-	}
-	if !termtext.Safe(req.Account) || !termtext.Safe(req.ModelID) || !termtext.Safe(req.ReasoningEffort) || !termtext.Safe(req.KimiPermissionMode) {
-		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid session option")
-		return
-	}
-	if req.Account != "" && (strings.ContainsAny(req.Account, `/\`) || strings.HasPrefix(req.Account, "~") || strings.HasPrefix(req.Account, ".")) {
-		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "account must be a named slot on the remote, not a directory path")
-		return
-	}
-	if req.Tool == "kimi" && req.KimiPermissionMode != "" {
-		if err := session.ValidateKimiPermissionMode(req.KimiPermissionMode); err != nil {
-			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+
+	// Single-token tool names match toolNameRE (same rule as local create).
+	// Remote-only custom tool names containing spaces/symbols (e.g. "my tool"
+	// or "c++") are permitted only after exact-match verification against the
+	// remote's own creation catalog below, so arbitrary command strings cannot
+	// be passed through -c.
+	needCatalogToolCheck := false
+	if req.Tool != "" {
+		if toolNameRE.MatchString(req.Tool) {
+			if !strings.EqualFold(req.Tool, "shell") {
+				tool = req.Tool
+			}
+		} else if remoteToolNameRE.MatchString(req.Tool) && termtext.Safe(req.Tool) {
+			tool = req.Tool
+			needCatalogToolCheck = true
+		} else {
+			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid tool name")
 			return
 		}
 	}
 
-	if _, ok := s.lookupOnlineRemote(w, name); !ok {
+	if req.Account != "" {
+		if !remoteSafeFieldRE.MatchString(req.Account) || !termtext.Safe(req.Account) {
+			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid session option")
+			return
+		}
+		if strings.ContainsAny(req.Account, `/\`) || strings.HasPrefix(req.Account, "~") || strings.HasPrefix(req.Account, ".") {
+			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "account must be a named slot on the remote, not a directory path")
+			return
+		}
+		account = req.Account
+	}
+
+	if req.ModelID != "" {
+		if !remoteSafeFieldRE.MatchString(req.ModelID) || !termtext.Safe(req.ModelID) {
+			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid session option")
+			return
+		}
+		modelID = req.ModelID
+	}
+
+	if req.ReasoningEffort != "" {
+		if !remoteSafeFieldRE.MatchString(req.ReasoningEffort) || !termtext.Safe(req.ReasoningEffort) {
+			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid session option")
+			return
+		}
+		reasoningEffort = req.ReasoningEffort
+	}
+
+	if req.KimiPermissionMode != "" {
+		if !remoteSafeFieldRE.MatchString(req.KimiPermissionMode) || !termtext.Safe(req.KimiPermissionMode) {
+			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid session option")
+			return
+		}
+		if tool == "kimi" {
+			if err := session.ValidateKimiPermissionMode(req.KimiPermissionMode); err != nil {
+				writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+				return
+			}
+		}
+		kimiPermissionMode = req.KimiPermissionMode
+	}
+
+	remote, ok := s.lookupOnlineRemote(w, name)
+	if !ok {
 		return
 	}
-	runner, err := s.openRemoteSessionRunner(name)
+	runner, err := s.openRemoteSessionRunner(remote.Name)
 	if errors.Is(err, errRemoteNotConfigured) {
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "remote not found")
 		return
@@ -230,7 +297,7 @@ func (s *Server) handleRemoteCreateSession(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	slots := s.remoteCreateSlot(name)
+	slots := s.remoteCreateSlot(remote.Name)
 	select {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
@@ -240,31 +307,51 @@ func (s *Server) handleRemoteCreateSession(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	tool := req.Tool
-	if strings.EqualFold(tool, "shell") {
-		tool = ""
-	}
 	opts := session.RemoteAddOptions{
-		Title:              req.Title,
+		Title:              title,
 		Tool:               tool,
-		Path:               req.ProjectPath,
-		Group:              req.GroupPath,
-		Account:            req.Account,
-		Model:              req.ModelID,
-		ReasoningEffort:    req.ReasoningEffort,
-		KimiPermissionMode: req.KimiPermissionMode,
+		Path:               projectPath,
+		Group:              groupPath,
+		Account:            account,
+		Model:              modelID,
+		ReasoningEffort:    reasoningEffort,
+		KimiPermissionMode: kimiPermissionMode,
 		CreateDir:          req.CreateDir,
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), remoteCreateTimeout)
 	defer cancel()
+	if needCatalogToolCheck {
+		catalog, catErr := runner.FetchCreationCatalog(ctx)
+		if catErr != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
+				writeAPIError(w, http.StatusGatewayTimeout, ErrCodeInternalError, "remote catalog request timed out")
+				return
+			}
+			writeAPIError(w, http.StatusBadGateway, ErrCodeInternalError, termtext.CleanField(catErr.Error()))
+			return
+		}
+		matched := false
+		if !catalog.Legacy {
+			for _, t := range catalog.Tools {
+				if t.Name == tool {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid tool name")
+			return
+		}
+	}
 	sessionID, err := runner.CreateSessionWithOptions(ctx, opts)
 	if err != nil {
 		var queuedErr *session.RemoteSessionQueuedError
 		if errors.As(err, &queuedErr) && queuedErr.ID != "" {
 			writeJSON(w, http.StatusCreated, RemoteSessionActionResponse{
 				SessionID:  queuedErr.ID,
-				RemoteName: name,
+				RemoteName: remote.Name,
 			})
 			return
 		}
@@ -287,7 +374,7 @@ func (s *Server) handleRemoteCreateSession(w http.ResponseWriter, r *http.Reques
 
 	writeJSON(w, http.StatusCreated, RemoteSessionActionResponse{
 		SessionID:  sessionID,
-		RemoteName: name,
+		RemoteName: remote.Name,
 	})
 }
 
@@ -307,10 +394,11 @@ func (s *Server) handleRemoteDeleteSession(w http.ResponseWriter, r *http.Reques
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "remote session not found")
 		return
 	}
-	if _, ok := s.lookupOnlineRemote(w, name); !ok {
+	remote, ok := s.lookupOnlineRemote(w, name)
+	if !ok {
 		return
 	}
-	runner, err := s.openRemoteSessionRunner(name)
+	runner, err := s.openRemoteSessionRunner(remote.Name)
 	if errors.Is(err, errRemoteNotConfigured) {
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "remote not found")
 		return
@@ -320,7 +408,7 @@ func (s *Server) handleRemoteDeleteSession(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	slots := s.remoteCreateSlot(name)
+	slots := s.remoteCreateSlot(remote.Name)
 	select {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
@@ -336,7 +424,7 @@ func (s *Server) handleRemoteDeleteSession(w http.ResponseWriter, r *http.Reques
 		writeRemoteMutationFailure(w, ctx, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"deleted": id, "remoteName": name})
+	writeJSON(w, http.StatusOK, map[string]string{"deleted": id, "remoteName": remote.Name})
 }
 
 // handleRemoteSessionAction serves POST /api/remotes/{name}/sessions/{id}/{start|stop|restart}.
@@ -359,10 +447,11 @@ func (s *Server) handleRemoteSessionAction(w http.ResponseWriter, r *http.Reques
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "remote session not found")
 		return
 	}
-	if _, ok := s.lookupOnlineRemote(w, name); !ok {
+	remote, ok := s.lookupOnlineRemote(w, name)
+	if !ok {
 		return
 	}
-	runner, err := s.openRemoteSessionRunner(name)
+	runner, err := s.openRemoteSessionRunner(remote.Name)
 	if errors.Is(err, errRemoteNotConfigured) {
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "remote not found")
 		return
@@ -372,7 +461,7 @@ func (s *Server) handleRemoteSessionAction(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	slots := s.remoteCreateSlot(name)
+	slots := s.remoteCreateSlot(remote.Name)
 	select {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
@@ -396,7 +485,7 @@ func (s *Server) handleRemoteSessionAction(w http.ResponseWriter, r *http.Reques
 		writeRemoteMutationFailure(w, ctx, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, RemoteSessionActionResponse{SessionID: id, RemoteName: name})
+	writeJSON(w, http.StatusOK, RemoteSessionActionResponse{SessionID: id, RemoteName: remote.Name})
 }
 
 func writeRemoteMutationFailure(w http.ResponseWriter, ctx context.Context, r *http.Request, err error) {
@@ -441,7 +530,7 @@ func (s *Server) handleRemoteSessionWS(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	runner, err := s.openRemoteSessionRunner(remoteName)
+	runner, err := s.openRemoteSessionRunner(remote.Name)
 	if errors.Is(err, errRemoteNotConfigured) {
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "remote not found")
 		return
@@ -460,12 +549,29 @@ func (s *Server) handleRemoteSessionWS(w http.ResponseWriter, r *http.Request) {
 	}
 	if !inSnapshot {
 		// Freshly created sessions may be opened before the background fleet
-		// scanner ticks. Confirm existence directly on the remote once.
-		lookupCtx, cancel := context.WithTimeout(r.Context(), remoteLookupTimeout)
-		found, lookupErr := runner.LookupSessions(lookupCtx, []string{sessionID})
-		cancel()
+		// scanner ticks. Confirm existence directly on the remote once,
+		// bounded by the remote read semaphore so unknown-ID floods cannot
+		// launch unbounded SSH lookups.
+		found, lookupErr, rateLimited, timedOut := func() ([]session.RemoteSessionInfo, error, bool, bool) {
+			lookupSlots := s.remoteTimelineSlot(remote.Name)
+			select {
+			case lookupSlots <- struct{}{}:
+				defer func() { <-lookupSlots }()
+			default:
+				return nil, nil, true, false
+			}
+			lookupCtx, cancel := context.WithTimeout(r.Context(), remoteLookupTimeout)
+			defer cancel()
+			rows, err := runner.LookupSessions(lookupCtx, []string{sessionID})
+			return rows, err, false, err != nil && errors.Is(lookupCtx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil
+		}()
+		if rateLimited {
+			w.Header().Set("Retry-After", "1")
+			writeAPIError(w, http.StatusTooManyRequests, ErrCodeRateLimited, "too many reads in flight for this remote")
+			return
+		}
 		if lookupErr != nil {
-			if errors.Is(lookupCtx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
+			if timedOut {
 				writeAPIError(w, http.StatusGatewayTimeout, ErrCodeInternalError, "remote session lookup timed out")
 				return
 			}
@@ -491,7 +597,7 @@ func (s *Server) handleRemoteSessionWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	slots := s.remoteTerminalSlot(remoteName)
+	slots := s.remoteTerminalSlot(remote.Name)
 	select {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
@@ -501,7 +607,7 @@ func (s *Server) handleRemoteSessionWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	logTarget := logging.SanitizeValue(remoteName) + "/" + logging.SanitizeValue(sessionID)
+	logTarget := logging.SanitizeValue(remote.Name) + "/" + logging.SanitizeValue(sessionID)
 	attach := func(writer *wsConnWriter) (*tmuxPTYBridge, *wsServerMessage) {
 		bridge, attachErr := attachRemotePTYBridge(cmd, sessionID, writer)
 		if attachErr != nil {
@@ -520,7 +626,7 @@ func (s *Server) handleRemoteSessionWS(w http.ResponseWriter, r *http.Request) {
 		return bridge, nil
 	}
 
-	s.serveTerminalWS(w, r, sessionID, remoteName, logTarget, attach)
+	s.serveTerminalWS(w, r, sessionID, remote.Name, logTarget, attach, true)
 }
 
 func (s *Server) remoteCreateSlot(name string) chan struct{} {

@@ -158,12 +158,12 @@ func (s *Server) handleRemoteSessionTimeline(w http.ResponseWriter, r *http.Requ
 		writeAPIError(w, http.StatusServiceUnavailable, ErrCodeRemoteOffline, "remotes not scanned yet")
 		return
 	}
-	listed, known, online, tool := false, false, false, ""
+	listed, known, online, tool, canonicalName := false, false, false, "", ""
 	for _, remote := range fleet.Remotes {
 		if remote.Name != name {
 			continue
 		}
-		listed, online = true, remote.Online
+		listed, online, canonicalName = true, remote.Online, remote.Name
 		for _, inst := range remote.Sessions {
 			if inst.ID == id {
 				known, tool = true, inst.Tool
@@ -188,7 +188,7 @@ func (s *Server) handleRemoteSessionTimeline(w http.ResponseWriter, r *http.Requ
 	if newRunner == nil {
 		newRunner = configuredRemoteTimelineRunner
 	}
-	runner, err := newRunner(name)
+	runner, err := newRunner(canonicalName)
 	if errors.Is(err, errRemoteNotConfigured) {
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "remote not found")
 		return
@@ -198,7 +198,7 @@ func (s *Server) handleRemoteSessionTimeline(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	slots := s.remoteTimelineSlot(name)
+	slots := s.remoteTimelineSlot(canonicalName)
 	select {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
