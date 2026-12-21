@@ -99,6 +99,11 @@ def test_dm_missing_from_history_cannot_be_passed(tmp_path):
             await bot.on_message(delayed)
         assert not dm.sent and q.count() == 0
         assert q.db.execute("SELECT watermark FROM dm_cursor").fetchone()[0] == 100
+        with pytest.raises(ValueError):
+            await bot.on_message(later)
+        with pytest.raises(ValueError):
+            await bot.on_ready()
+        assert not dm.sent and q.count() == 0
         dm.incoming.append(delayed)
         await bot.on_message(later)
         assert [p.reference.message_id for p in dm.sent] == [101, 102]

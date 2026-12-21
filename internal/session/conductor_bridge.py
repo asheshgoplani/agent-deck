@@ -4638,6 +4638,7 @@ def _disposable_dm_client(ledger, worker, turn, authorize, binding, after, trans
     with db:
         db.execute("""CREATE TABLE IF NOT EXISTS dm_cursor (
                       id INTEGER PRIMARY KEY CHECK(id=1), binding TEXT, watermark INTEGER)""")
+        db.execute("CREATE TABLE IF NOT EXISTS observed_dm (message INTEGER PRIMARY KEY)")
         frozen = json.dumps(binding, sort_keys=True)
         db.execute("INSERT OR IGNORE INTO dm_cursor VALUES(1,?,?)", (frozen, after))
         if db.execute("SELECT binding FROM dm_cursor").fetchone()[0] != frozen:
@@ -4674,16 +4675,36 @@ def _disposable_dm_client(ledger, worker, turn, authorize, binding, after, trans
             await self.catch_up()
 
         async def catch_up(self, required=None):
+            # Register gateway observations before any await. The pending set
+            # outlives callbacks, failed fetches and gateway restarts.
+            if required is not None:
+                if not self.user or self.user.id != account:
+                    raise PermissionError("wrong bot account")
+                with db:
+                    db.execute("INSERT OR IGNORE INTO observed_dm VALUES(?)", (required,))
+
+            def next_required():
+                return db.execute("SELECT MIN(message) FROM observed_dm").fetchone()[0]
+
             async with ingress:
                 channel = await self.destination()
                 cursor = db.execute("SELECT watermark FROM dm_cursor").fetchone()[0]
-                if required is not None and required <= cursor:
-                    if not db.execute("""SELECT 1 FROM events WHERE provider='discord'
-                                      AND account=? AND room=? AND message=?""",
-                                      (binding["account"], binding["room"], str(required))).fetchone():
+
+                def reconcile_observed():
+                    with db:
+                        db.execute("""DELETE FROM observed_dm WHERE message<=?
+                                      AND EXISTS(SELECT 1 FROM events e WHERE e.provider='discord'
+                                      AND e.account=? AND e.room=? AND e.message=CAST(observed_dm.message AS TEXT)
+                                      AND e.state!='staging')""",
+                                   (cursor, binding["account"], binding["room"]))
+                    pending = next_required()
+                    if pending is not None and pending <= cursor:
                         raise ValueError("unseen DM below watermark")
-                    required = None
+                    return pending
+
+                reconcile_observed()
                 async for msg in channel.history(after=discord.Object(id=cursor), limit=None, oldest_first=True):
+                    required = reconcile_observed()
                     if required is not None and msg.id > required:
                         raise ValueError("DM missing from history")
                     if msg.id <= cursor or msg.channel.id != room:
@@ -4693,15 +4714,17 @@ def _disposable_dm_client(ledger, worker, turn, authorize, binding, after, trans
                             raise PermissionError("revoked DM binding")
                         if not await admit_discord_dm(ledger, binding, account, msg, stage):
                             raise ValueError("unverified DM source")
-                        if required == msg.id:
-                            required = None
                     elif required == msg.id:
                         raise ValueError("DM identity mismatch")
                     # Replay before watermark commit is safe by the original message key.
                     with db:
+                        pending = next_required()
+                        if pending is not None and pending < msg.id:
+                            raise ValueError("late DM observation")
                         db.execute("UPDATE dm_cursor SET watermark=?", (msg.id,))
+                        db.execute("DELETE FROM observed_dm WHERE message=?", (msg.id,))
                     cursor = msg.id
-                if required is not None:
+                if reconcile_observed() is not None:
                     raise ValueError("DM missing from history")
             await self.channels_route.reconcile_sending(self.lookup)
             await self.channels_route.drain()
