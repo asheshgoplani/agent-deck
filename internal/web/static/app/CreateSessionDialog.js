@@ -41,6 +41,7 @@ function remoteCatalogTools(catalog, fallbackTools) {
 }
 
 function buildRemoteModelCatalog(catalog, fallbackCatalog) {
+  if (catalog?.legacy) return {}
   if (!catalog || !Array.isArray(catalog.tools) || catalog.tools.length === 0) {
     return fallbackCatalog
   }
@@ -110,7 +111,7 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
 
   // Load the selected remote's creation catalog (tools, models, accounts).
   useEffect(() => {
-    if (!open || !remoteControlEnabled || !targetHost || remoteCatalogs[targetHost]) return
+    if (!open || !remoteControlEnabled || !targetHost || Object.hasOwn(remoteCatalogs, targetHost)) return
     const controller = new AbortController()
     fetch('/api/remotes/' + encodeURIComponent(targetHost) + '/catalog', {
       headers: authHeaders(),
@@ -134,7 +135,8 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
     [remoteControlEnabled, effectiveRemotes],
   )
   const isRemote = remoteControlEnabled && !!targetHost
-  const activeRemoteCatalog = isRemote ? remoteCatalogs[targetHost] || null : null
+  const activeRemoteCatalog = isRemote && Object.hasOwn(remoteCatalogs, targetHost) ? remoteCatalogs[targetHost] : null
+  const isLegacyRemote = isRemote && !!activeRemoteCatalog?.legacy
 
   // Tools actually offered by the picker (operator-filtered via hidden_tools /
   // show_only_installed_tools). Computed before the seeding effect below so
@@ -229,9 +231,11 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
         if (remoteCreateDir) payload.createDir = true
         if (groupPath) payload.groupPath = groupPath
         if (account) payload.account = account
-        if (selectedModel) payload.modelId = selectedModel
-        if (effectiveEffort) payload.reasoningEffort = effectiveEffort
-        if (tool === 'kimi' && kimiPermissionMode) payload.kimiPermissionMode = kimiPermissionMode
+        if (!isLegacyRemote) {
+          if (selectedModel) payload.modelId = selectedModel
+          if (effectiveEffort) payload.reasoningEffort = effectiveEffort
+          if (tool === 'kimi' && kimiPermissionMode) payload.kimiPermissionMode = kimiPermissionMode
+        }
         const created = await apiFetch('POST', '/api/remotes/' + encodeURIComponent(targetHost) + '/sessions', payload)
         if (createSessionDialogSignal.value !== open) return
         createSessionDialogSignal.value = null
@@ -300,7 +304,7 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
       if (!localShownTools.includes(tool) && localShownTools[0]) {
         setTool(localShownTools[0])
       }
-      setPath(localPath || ctx.defaultPath || '')
+      setPath(localPath)
       setAutoPath(localAutoPath)
     }
   }
@@ -311,12 +315,12 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
   }
 
   const close = () => (createSessionDialogSignal.value = null)
-  const modelIDs = modelOptionsForTool(tool, effectiveModelCatalog)
-  const reasoningEfforts = effortOptionsForTool(tool, selectedModelId(), effectiveModelCatalog)
+  const modelIDs = isLegacyRemote ? [] : modelOptionsForTool(tool, effectiveModelCatalog)
+  const reasoningEfforts = isLegacyRemote ? [] : effortOptionsForTool(tool, selectedModelId(), effectiveModelCatalog)
   // The options change with the model (select or custom id) and with the
   // settings hydration; an effort they no longer offer is never submitted.
   const effectiveEffort = reasoningEfforts.some(e => e.value === reasoningEffort) ? reasoningEffort : ''
-  const needsCustomModel = modelId === CUSTOM_MODEL
+  const needsCustomModel = !isLegacyRemote && modelId === CUSTOM_MODEL
   const submitDisabled = submitting || !title || !path || (needsCustomModel && !customModel.trim())
   const showHostPicker = onlineRemotes.length > 0 || isRemote
 
@@ -457,7 +461,7 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
               </select>
             </div>
           `}
-          ${tool === 'kimi' && html`
+          ${tool === 'kimi' && !isLegacyRemote && html`
             <div class="field">
               <label for="create-session-kimi-permission">KIMI PERMISSIONS</label>
               <select id="create-session-kimi-permission" aria-label="Kimi permission mode"

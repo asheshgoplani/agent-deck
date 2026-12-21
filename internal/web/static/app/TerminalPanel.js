@@ -312,18 +312,21 @@ export function TerminalPanel() {
 
     // Keyboard input forwarding (desktop + mobile; server gates on ReadOnly).
     // sendInput is the single guarded path to the pane -- every producer
-    // (onData, the key remapper, paste) funnels through it. Large pastes are
-    // chunked at 8192 UTF-16 code units (≤48 KiB even if every character is
-    // 6-byte JSON-escaped) so each frame stays under the 64 KiB remote WS cap.
-    const MAX_INPUT_CHUNK = 8192
+    // (onData, the key remapper, paste) funnels through it. For remote sockets
+    // only (which enforce a 64 KiB read limit), large pastes are chunked at
+    // 8192 UTF-16 code units (<=48 KiB even if every character is 6-byte
+    // JSON-escaped) without splitting surrogate pairs; local terminals send
+    // input in a single frame unchanged.
+    const isRemote = !!parseRemoteSessionKey(sessionId)
+    const MAX_REMOTE_INPUT_CHUNK = 8192
     const sendInput = (data) => {
       if (!ctx.ws || ctx.ws.readyState !== WebSocket.OPEN || !ctx.terminalAttached || readOnlySignal.value) return
-      if (data.length <= MAX_INPUT_CHUNK) {
+      if (!isRemote || data.length <= MAX_REMOTE_INPUT_CHUNK) {
         ctx.ws.send(JSON.stringify({ type: 'input', data }))
         return
       }
       for (let i = 0; i < data.length; ) {
-        let end = Math.min(i + MAX_INPUT_CHUNK, data.length)
+        let end = Math.min(i + MAX_REMOTE_INPUT_CHUNK, data.length)
         if (end < data.length) {
           const code = data.charCodeAt(end - 1)
           if (code >= 0xd800 && code <= 0xdbff) end -= 1
@@ -434,6 +437,14 @@ export function TerminalPanel() {
                 // so the browser does not hammer the remote with dedicated SSH
                 // handshakes every 350ms; surface the Reconnect banner instead.
                 if (isRemoteSession) {
+                  if (ctx.pendingRestartUntil && Date.now() <= ctx.pendingRestartUntil && !ctx.reattachQueued) {
+                    ctx.pendingRestartUntil = 0
+                    ctx.reattachQueued = true
+                    setFatalError(null)
+                    setReconnectKey((k) => k + 1)
+                    return
+                  }
+                  ctx.pendingRestartUntil = 0
                   ctx.wsReconnectEnabled = false
                   setFatalError({
                     code: 'REMOTE_SESSION_CLOSED',
@@ -478,6 +489,14 @@ export function TerminalPanel() {
         if (ctx.ws !== ws) return
         ctx.ws = null
         ctx.terminalAttached = false
+        if (ctx.pendingRestartUntil && Date.now() <= ctx.pendingRestartUntil && !ctx.reattachQueued) {
+          ctx.pendingRestartUntil = 0
+          ctx.reattachQueued = true
+          setFatalError(null)
+          setReconnectKey((k) => k + 1)
+          return
+        }
+        ctx.pendingRestartUntil = 0
         if (ctx.wsReconnectEnabled) {
           scheduleReconnect()
           return
@@ -517,11 +536,13 @@ export function TerminalPanel() {
         seenSeq = started.seq
         if (started.id !== sessionId) return
         const ctx = ctxRef.current
-        const halted = !!ctx && ctx.sessionId === sessionId && !ctx.wsReconnectEnabled && !ctx.reattachQueued
-        if (halted) {
+        if (!ctx || ctx.sessionId !== sessionId || ctx.reattachQueued) return
+        if (!ctx.wsReconnectEnabled) {
           ctx.reattachQueued = true
           setFatalError(null)
           setReconnectKey((k) => k + 1)
+        } else {
+          ctx.pendingRestartUntil = Date.now() + 15000
         }
       })
     }

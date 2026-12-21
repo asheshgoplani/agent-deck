@@ -205,16 +205,40 @@ export function remoteFleetVersion() {
   return remoteFleetMutationVersion
 }
 
+function recomputeRemoteCounts(remotes) {
+  const counts = {
+    remotesOnline: 0, remotesOffline: 0, sessions: 0,
+    running: 0, waiting: 0, idle: 0, error: 0, stopped: 0,
+  }
+  for (const r of remotes || []) {
+    if (!r) continue
+    if (r.online) counts.remotesOnline += 1
+    else counts.remotesOffline += 1
+    for (const s of r.sessions || []) {
+      if (!s || s.archived) continue
+      counts.sessions += 1
+      if (s.status === 'running' || s.status === 'starting') counts.running += 1
+      else if (s.status === 'waiting') counts.waiting += 1
+      else if (s.status === 'idle') counts.idle += 1
+      else if (s.status === 'error') counts.error += 1
+      else if (s.status === 'stopped') counts.stopped += 1
+    }
+  }
+  return counts
+}
+
 export function noteRemoteSessionDeleted(remoteName, sessionId) {
   remoteFleetMutationVersion += 1
   deletedRemoteSessions.set(`${remoteName}\0${sessionId}`, Date.now() + REMOTE_DELETE_TOMBSTONE_MS)
   const cur = remoteFleetSignal.peek()
   if (!cur || !Array.isArray(cur.remotes)) return
+  const remotes = cur.remotes.map(r => r.name === remoteName
+    ? { ...r, sessions: (r.sessions || []).filter(s => s.id !== sessionId) }
+    : r)
   remoteFleetSignal.value = {
     ...cur,
-    remotes: cur.remotes.map(r => r.name === remoteName
-      ? { ...r, sessions: (r.sessions || []).filter(s => s.id !== sessionId) }
-      : r),
+    remotes,
+    counts: recomputeRemoteCounts(remotes),
   }
 }
 
@@ -231,12 +255,15 @@ export function applyRemoteFleetSnapshot(data, requestVersion = null) {
     remoteFleetSignal.value = data
     return data
   }
+  let changed = false
   const remotes = data.remotes.map(r => {
     if (!r || !Array.isArray(r.sessions)) return r
     const kept = r.sessions.filter(s => !deletedRemoteSessions.has(`${r.name}\0${s?.id}`))
-    return kept.length === r.sessions.length ? r : { ...r, sessions: kept }
+    if (kept.length === r.sessions.length) return r
+    changed = true
+    return { ...r, sessions: kept }
   })
-  const filtered = { ...data, remotes }
+  const filtered = changed ? { ...data, remotes, counts: recomputeRemoteCounts(remotes) } : data
   remoteFleetSignal.value = filtered
   return filtered
 }
