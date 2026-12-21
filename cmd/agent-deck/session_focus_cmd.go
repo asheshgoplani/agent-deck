@@ -17,22 +17,56 @@ import (
 )
 
 // acknowledgeAttachVisit records that the user is about to look at inst in
-// this terminal, under the TUI's attach rule (ui.AcknowledgeWaitingVisitIn):
-// only a waiting session turns seen, in memory and in state.db. A CLI load
-// gives the status cached in state.db, which can lag the hooks and the pane
-// either way, so inst's status is refreshed first, as `list --json` does for
-// every row. CLI commands run before main registers statedb's global, so it
-// writes through the caller's own store. A failed write is a warning: the
-// attach still goes ahead.
+// this terminal, under the TUI's attach rule (acknowledgeWaitingVisitAt in
+// internal/ui/visit_ack.go): only a waiting session turns seen, in memory and
+// in state.db. A CLI load gives the status cached in state.db, which can lag
+// the hooks and the pane either way, so inst's live status is taken first,
+// with the same status pass `list --json` runs for every row. CLI commands
+// run before main registers statedb's global, so it writes through the
+// caller's own store. A failed write is a warning: the attach still goes
+// ahead.
 func acknowledgeAttachVisit(storage *session.Storage, inst *session.Instance) {
+	// The visit time comes first: a turn that ends after it stays unseen.
+	visitedAt := time.Now()
+	loaded := inst.GetStatusThreadSafe()
 	session.RefreshInstancesForCLIStatus([]*session.Instance{inst})
 	var pass session.StatusUpdatePass
 	_ = pass.UpdateStatusOnly(inst)
 	// The substate read can settle the status (hook lag), as in the listing.
 	_ = inst.Substate()
-	if _, err := ui.AcknowledgeWaitingVisitIn(storage.GetDB(), inst, time.Now()); err != nil {
+	if inst.GetStatusThreadSafe() != session.StatusWaiting {
+		return
+	}
+	inst.AcknowledgeVisitAt(visitedAt)
+	if err := storeAttachVisit(storage.GetDB(), inst, loaded, visitedAt); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not mark '%s' seen: %v\n", inst.Title, err)
 	}
+}
+
+// storeAttachVisit writes the visit to state.db. SetAcknowledgedAt refuses a
+// row stored as running or starting, and with no TUI on the host the stored
+// status can still say running after the turn ended while the live status
+// (what `list --json` reports) is waiting. Then the waiting the user saw is
+// stored first, guarded on the row still holding the status this command
+// loaded: a session that really resumed since is left alone. The TUI does
+// the same in storeShownWaitingAndAck (internal/ui/visit_ack.go).
+func storeAttachVisit(db *statedb.StateDB, inst *session.Instance, loaded session.Status, at time.Time) error {
+	if db == nil {
+		return nil
+	}
+	marked, err := db.SetAcknowledgedAt(inst.ID, at)
+	if err != nil || marked {
+		return err
+	}
+	if loaded != session.StatusRunning && loaded != session.StatusStarting {
+		return nil
+	}
+	applied, err := db.WriteStatusIfCurrent(inst.ID, string(loaded), string(session.StatusWaiting), inst.Tool)
+	if err != nil || !applied {
+		return err
+	}
+	_, err = db.SetAcknowledgedAt(inst.ID, at)
+	return err
 }
 
 // handleSessionAttach attaches to a session interactively

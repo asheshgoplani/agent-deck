@@ -92,3 +92,31 @@ func TestSessionAttach_DoesNotAcknowledgeRunningSessionStoredAsWaiting(t *testin
 		t.Fatal("after attach: state.db has the running session marked seen: the attach trusted the stale waiting row")
 	}
 }
+
+// A session that really resumed running (stored running, and a newer hook
+// says running) is left alone: the guarded write that stores a stale
+// running row as waiting must not fire for it.
+func TestSessionAttach_LeavesResumedRunningSessionAlone(t *testing.T) {
+	home, id := seedWaitingClaudeSession(t, noVisit, 30*time.Second)
+	setStoredStatus(t, home, id, session.StatusRunning)
+	hook, _ := json.Marshal(map[string]any{"status": "running", "event": "UserPromptSubmit", "cwd": filepath.Join(home, "project"), "ts": time.Now().Unix()})
+	if err := os.WriteFile(filepath.Join(session.GetHooksDir(), id+".json"), hook, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := listJSONStatus(t, home, id); got != "running" {
+		t.Fatalf("before attach: list --json status = %q, want running", got)
+	}
+
+	runAgentDeck(t, home, "session", "attach", id)
+
+	if got := storedStatus(t, home, id); got != string(session.StatusRunning) {
+		t.Fatalf("after attach: stored status = %q, want running: the attach overwrote a session that resumed", got)
+	}
+	rows, err := openSubprocessDB(t, home).ReadAllStatuses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[id].Acknowledged {
+		t.Fatal("after attach: state.db has the resumed session marked seen")
+	}
+}
