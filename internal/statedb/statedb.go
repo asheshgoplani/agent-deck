@@ -2393,7 +2393,9 @@ func (s *StateDB) SetAcknowledgedStamped(id string, ack bool) (WriteStamps, erro
 // ends between the check and this write is not swallowed. It writes the same
 // columns as SetAcknowledged, but only on a row that is not running or
 // starting: a session a writer has put back to work since it was shown is
-// not marked (the loader would ignore the mark there anyway). It reports
+// not marked (the loader would ignore the mark there anyway). A visit
+// time never moves back: a write delayed past a newer visit keeps the newer
+// time, or a turn the newer visit saw would show as unseen again. It reports
 // whether it marked the row; false for a missing or active one.
 func (s *StateDB) SetAcknowledgedAt(id string, at time.Time) (bool, error) {
 	if at.IsZero() {
@@ -2401,7 +2403,7 @@ func (s *StateDB) SetAcknowledgedAt(id string, at time.Time) (bool, error) {
 	}
 	var n int64
 	if err := withBusyRetry(func() error {
-		res, err := s.db.Exec(`UPDATE instances SET acknowledged = 1, acknowledged_at = ?
+		res, err := s.db.Exec(`UPDATE instances SET acknowledged = 1, acknowledged_at = MAX(acknowledged_at, ?)
 			WHERE id = ? AND status NOT IN ('running', 'starting')`, at.UnixMilli(), id)
 		if err != nil {
 			return err
