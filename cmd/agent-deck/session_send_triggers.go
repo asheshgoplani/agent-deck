@@ -82,14 +82,18 @@ func (f *sendTriggerFire) onExit(code int) {
 // --source to get past a mute on its unit).
 // It returns the id whose mute holds, for the message.
 func (f *sendTriggerFire) mutedUntil() (time.Time, string) {
-	if f == nil {
+	if f == nil || f.db == nil {
 		return time.Time{}, ""
 	}
 	now := time.Now()
 	id := f.source.ID()
-	until := triggers.MutedUntil(f.db, id, now)
+	deadline := func(sourceID string) time.Time {
+		until, _ := f.db.TriggerMuteForSend(sourceID, f.source.UnitKind, f.source.Unit, f.target, f.targetProfile, now)
+		return until
+	}
+	until := deadline(id)
 	if unit := f.source.UnitID(); unit != "" && unit != id {
-		if u := triggers.MutedUntil(f.db, unit, now); u.After(until) {
+		if u := deadline(unit); u.After(until) {
 			until, id = u, unit
 		}
 	}

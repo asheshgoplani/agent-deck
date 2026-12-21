@@ -44,7 +44,8 @@ type Target struct {
 
 // View is one trigger in `triggers --json` (docs: CONTRACT in #2702).
 // Every key is always present (empty when unknown) except last_fire and
-// muted_until, which are omitted, and noop_share_24h, which is null.
+// muted_until and mute_targets, which are omitted, and noop_share_24h,
+// which is null. Only --all includes individual shared or absent policies.
 type View struct {
 	ID           string     `json:"id"`
 	Host         string     `json:"host"`
@@ -66,6 +67,8 @@ type View struct {
 	MutedUntil   *time.Time `json:"muted_until,omitempty"`
 	Paused       bool       `json:"paused"`
 	Runnable     bool       `json:"runnable"`
+
+	MuteTargets []statedb.TriggerMuteTarget `json:"mute_targets,omitempty"`
 
 	// firesBySession is the 24 h fire count per receiving session id; it
 	// feeds the reverse view and the row badge.
@@ -95,8 +98,9 @@ func Build(rows []statedb.TriggerRow, stats map[string]*statedb.TriggerStats, re
 		v := View{
 			ID: r.ID, Host: r.Host, Kind: r.Kind, Source: r.Source, ConfigPath: r.ConfigPath,
 			Verb: r.Verb, Schedule: r.Schedule, Inferred: r.Inferred, unit: r.Unit, unitKind: r.UnitKind,
-			Target:   Target{AsWritten: r.Target, By: r.TargetBy, Profile: r.TargetProfile},
-			Runnable: r.Scanned && r.Unit != "" && (r.UnitKind == KindLaunchd || r.UnitKind == KindSystemd),
+			Target:      Target{AsWritten: r.Target, By: r.TargetBy, Profile: r.TargetProfile},
+			MuteTargets: r.MuteTargets,
+			Runnable:    r.Scanned && r.Unit != "" && (r.UnitKind == KindLaunchd || r.UnitKind == KindSystemd),
 		}
 		if v.Host == "" {
 			v.Host = host
@@ -204,6 +208,9 @@ type Filter struct {
 func (f Filter) Apply(in []View) []View {
 	var out []View
 	for _, v := range in {
+		if !f.All {
+			v.MuteTargets = nil
+		}
 		if !f.All && !v.IsTriggerKind() && (v.Origin == "absent" || f.Kind != v.Kind) {
 			continue
 		}
@@ -347,6 +354,15 @@ func (v *View) CleanRemote() bool {
 	}
 	if v.Target.SessionID != "" && !remoteid.ValidSessionID(v.Target.SessionID) {
 		return false
+	}
+	for i := range v.MuteTargets {
+		m := &v.MuteTargets[i]
+		if !termtext.Safe(m.MuteID) {
+			return false
+		}
+		for _, f := range []*string{&m.UnitKind, &m.Unit, &m.Target, &m.Profile} {
+			*f = termtext.CleanField(*f)
+		}
 	}
 	for _, f := range []*string{&v.Host, &v.Kind, &v.Source, &v.ConfigPath, &v.Verb, &v.Schedule, &v.Origin,
 		&v.LastLine, &v.LastOutcome, &v.Health,

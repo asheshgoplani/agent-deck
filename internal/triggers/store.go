@@ -154,7 +154,7 @@ func SetMute(db *statedb.StateDB, profile, id string, until time.Time) error {
 	if !until.IsZero() {
 		state = "muted"
 	}
-	Publish(profile, "", map[string]string{"trigger_id": id, "mute": state})
+	Publish(profile, "", map[string]string{"trigger_id": statedb.TriggerMuteSource(id), "mute": state})
 	return nil
 }
 

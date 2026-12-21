@@ -443,7 +443,7 @@ func handleTriggersMute(profile string, args []string, mute bool) {
 		}
 		until = time.Now().Add(*forFlag).UTC().Truncate(time.Second)
 	}
-	db, _ := openTriggerDB(profile, id, out)
+	db, _ := openTriggerDB(profile, statedb.TriggerMuteSource(id), out)
 	if err := triggers.SetMute(db, events.CurrentProfile(), id, until); err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
@@ -657,6 +657,16 @@ func renderTriggersTable(doc triggersListJSON, header string, now time.Time) str
 			}
 			fmt.Fprintf(&b, "%s%s%s%s%s%s%s%s\n", padCells(v.Host, 9), padCells(v.Kind, 10), padCells(v.Source, 20), padCells(wakes, 26),
 				padCells(every, 14), padCells(triggerAgo(v.LastFire, now), 11), padCells(health, 13), noise)
+			for _, m := range v.MuteTargets {
+				state := "unmuted"
+				if m.MutedUntil != nil {
+					state = "muted until " + m.MutedUntil.Local().Format("Jan 2 15:04")
+				}
+				if !m.Present {
+					state = "absent, " + state
+				}
+				fmt.Fprintf(&b, "  mute_id %s  (%s)\n", agents.SanitizeForDisplay(m.MuteID), state)
+			}
 		}
 	}
 	s := triggers.Summarize(doc.Triggers)
