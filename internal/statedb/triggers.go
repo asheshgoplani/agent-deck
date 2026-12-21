@@ -159,14 +159,58 @@ func (s *StateDB) UpsertPushedTrigger(row TriggerRow) error {
 	})
 }
 
-// ReplaceScannedTriggers replaces a complete scan of both schedulers.
-func (s *StateDB) ReplaceScannedTriggers(rows []TriggerRow) error {
-	return s.ApplyTriggerScan(rows, []string{"launchd", "systemd"})
+type scanTarget struct {
+	unitKind, unit, target, profile string
 }
 
-// ApplyTriggerScan upserts all discoveries. Only a complete directory
-// listing and read can establish that a previously scanned unit is gone.
-func (s *StateDB) ApplyTriggerScan(rows []TriggerRow, completeKinds []string) error {
+// Snapshot active mutes before any upsert can replace the old unit metadata.
+// A scanner upgrade can change the source ID of an otherwise unchanged job.
+func scannedMutes(tx *sql.Tx, now int64) (map[scanTarget]int64, error) {
+	rows, err := tx.Query(`
+		SELECT COALESCE(NULLIF(unit_kind, ''), kind), unit, target, target_profile, muted_until
+		FROM triggers WHERE scanned = 2 AND unit != '' AND muted_until > ?`, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	mutes := make(map[scanTarget]int64)
+	for rows.Next() {
+		var k scanTarget
+		var until int64
+		if err := rows.Scan(&k.unitKind, &k.unit, &k.target, &k.profile, &until); err != nil {
+			return nil, err
+		}
+		mutes[k] = max(mutes[k], until)
+	}
+	return mutes, rows.Err()
+}
+
+// A shared source has no unique runnable unit. Keep its identity and the
+// longest applicable mute, but never let scan order choose a job to run.
+func scannedByID(rows []TriggerRow, mutes map[scanTarget]int64) map[string]TriggerRow {
+	byID := make(map[string]TriggerRow, len(rows))
+	for _, r := range rows {
+		kind := r.UnitKind
+		if kind == "" {
+			kind = r.Kind // legacy rows without unit_kind
+		}
+		until := mutes[scanTarget{kind, r.Unit, r.Target, r.TargetProfile}]
+		if prev, ok := byID[r.ID]; ok {
+			until = max(until, unixOrZero(prev.MutedUntil))
+			if prev.UnitKind != r.UnitKind || prev.Unit != r.Unit {
+				r = TriggerRow{ID: r.ID, Kind: r.Kind, Source: r.Source, Host: r.Host}
+			}
+		}
+		r.MutedUntil = timeOrZero(until)
+		byID[r.ID] = r
+	}
+	return byID
+}
+
+// ReplaceScannedTriggers stores the result of one unit scan: every row is
+// upserted with scanned=1, and rows the previous scan found but this one did
+// not lose their scan flag (and are deleted when they never fired by push).
+func (s *StateDB) ReplaceScannedTriggers(rows []TriggerRow) error {
 	now := time.Now().Unix()
 	return withBusyRetry(func() error {
 		tx, err := s.db.Begin()
@@ -174,45 +218,33 @@ func (s *StateDB) ApplyTriggerScan(rows []TriggerRow, completeKinds []string) er
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
-		// Drop expired and explicitly cleared tombstones before reusing IDs.
-		if _, err := tx.Exec(`DELETE FROM triggers WHERE scanned = 0 AND pushed = 0 AND muted_until <= ?`, now); err != nil {
-			return fmt.Errorf("pruning inactive trigger mutes: %w", err)
+		if _, err := tx.Exec(`UPDATE triggers SET scanned = 2 WHERE scanned = 1`); err != nil {
+			return err
 		}
-		// A named source can have a different kind from its scheduler.
-		// Older rows without unit_kind used the scheduler as their kind.
-		for _, kind := range completeKinds {
-			if _, err := tx.Exec(`UPDATE triggers SET scanned = 2
-				WHERE scanned = 1 AND COALESCE(NULLIF(unit_kind, ''), kind) = ?`, kind); err != nil {
-				return fmt.Errorf("marking scanned %s triggers: %w", kind, err)
-			}
+		mutes, err := scannedMutes(tx, now)
+		if err != nil {
+			return err
 		}
-		for _, r := range rows {
+		for _, r := range scannedByID(rows, mutes) {
 			if _, err := tx.Exec(`
-				INSERT INTO triggers (id, kind, source, host, config_path, verb, target, target_by, target_profile, schedule, unit, unit_kind, scanned, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+				INSERT INTO triggers (id, kind, source, host, config_path, verb, target, target_by, target_profile, schedule, unit, unit_kind, scanned, muted_until, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
 				ON CONFLICT(id) DO UPDATE SET
 					kind = excluded.kind, host = excluded.host, config_path = excluded.config_path,
 					verb = excluded.verb, target = excluded.target, target_by = excluded.target_by,
 					target_profile = excluded.target_profile, schedule = excluded.schedule,
+					muted_until = MAX(triggers.muted_until, excluded.muted_until),
 					unit = excluded.unit, unit_kind = excluded.unit_kind, scanned = 1, updated_at = excluded.updated_at
 			`, r.ID, r.Kind, r.Source, r.Host, r.ConfigPath, r.Verb, r.Target, r.TargetBy, r.TargetProfile,
-				r.Schedule, r.Unit, r.UnitKind, now, now); err != nil {
+				r.Schedule, r.Unit, r.UnitKind, unixOrZero(r.MutedUntil), now, now); err != nil {
 				return err
 			}
 		}
-		// A vanished scan-only row with an active mute becomes a tombstone
-		// (neither scanned nor pushed). Keep its ID for receiver lookups and
-		// explicit unmute, but clear the runnable binding.
-		if _, err := tx.Exec(`DELETE FROM triggers WHERE scanned = 2 AND pushed = 0 AND muted_until <= ?`, now); err != nil {
-			return fmt.Errorf("pruning absent triggers: %w", err)
+		if _, err := tx.Exec(`DELETE FROM triggers WHERE scanned = 2 AND pushed = 0`); err != nil {
+			return err
 		}
-		if _, err := tx.Exec(`UPDATE triggers SET scanned = 0, config_path = '', schedule = '', unit = '', unit_kind = '',
-			verb = CASE WHEN pushed = 1 THEN verb ELSE '' END,
-			target = CASE WHEN pushed = 1 THEN target ELSE '' END,
-			target_by = CASE WHEN pushed = 1 THEN target_by ELSE '' END,
-			target_profile = CASE WHEN pushed = 1 THEN target_profile ELSE '' END
-			WHERE scanned = 2`); err != nil {
-			return fmt.Errorf("clearing obsolete trigger bindings: %w", err)
+		if _, err := tx.Exec(`UPDATE triggers SET scanned = 0, config_path = '', schedule = '', unit = '', unit_kind = '' WHERE scanned = 2`); err != nil {
+			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM trigger_fires WHERE trigger_id NOT IN (SELECT id FROM triggers)`); err != nil {
 			return err
@@ -270,9 +302,8 @@ func (s *StateDB) pruneTriggerFires(triggerID string, now time.Time) error {
 // SetTriggerMute mutes a trigger until the given time (zero unmutes). It
 // reports whether the trigger exists.
 func (s *StateDB) SetTriggerMute(id string, until time.Time) (bool, error) {
-	now := time.Now().Unix()
-	ok, err := s.execAffected(`UPDATE triggers SET muted_until = ?, updated_at = ?
-		WHERE id = ? AND (scanned = 1 OR pushed = 1 OR muted_until > ?)`, unixOrZero(until), now, id, now)
+	ok, err := s.execAffected(`UPDATE triggers SET muted_until = ?, updated_at = ? WHERE id = ?`,
+		unixOrZero(until), time.Now().Unix(), id)
 	if err != nil || !ok {
 		return ok, err
 	}
@@ -305,9 +336,9 @@ func scanTriggerRow(sc interface{ Scan(...any) error }) (TriggerRow, error) {
 	return r, err
 }
 
-// ListTriggers returns discovered and pushed triggers, excluding mute tombstones.
+// ListTriggers returns every stored trigger, ordered by id.
 func (s *StateDB) ListTriggers() ([]TriggerRow, error) {
-	rows, err := s.db.Query(`SELECT ` + triggerColumns + ` FROM triggers WHERE scanned = 1 OR pushed = 1 ORDER BY id`)
+	rows, err := s.db.Query(`SELECT ` + triggerColumns + ` FROM triggers ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -323,11 +354,9 @@ func (s *StateDB) ListTriggers() ([]TriggerRow, error) {
 	return out, rows.Err()
 }
 
-// GetTrigger also finds active mute tombstones by ID, so a receiver can
-// enforce the mute and the user can clear it while the unit is absent.
+// GetTrigger returns one trigger, or (nil, nil) when it does not exist.
 func (s *StateDB) GetTrigger(id string) (*TriggerRow, error) {
-	r, err := scanTriggerRow(s.db.QueryRow(`SELECT `+triggerColumns+` FROM triggers
-		WHERE id = ? AND (scanned = 1 OR pushed = 1 OR muted_until > ?)`, id, time.Now().Unix()))
+	r, err := scanTriggerRow(s.db.QueryRow(`SELECT `+triggerColumns+` FROM triggers WHERE id = ?`, id))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

@@ -326,8 +326,8 @@ func runTriggerScan(db *statedb.StateDB, profile string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	found, complete := triggers.ScanWithStatus(triggers.DefaultScanDirs(home))
-	return len(found), triggers.ApplyScan(db, events.CurrentProfile(), triggers.Hostname(), found, complete...)
+	found := triggers.Scan(triggers.DefaultScanDirs(home))
+	return len(found), triggers.ApplyScan(db, events.CurrentProfile(), triggers.Hostname(), found)
 }
 
 func handleTriggersScan(profile string, args []string) {
