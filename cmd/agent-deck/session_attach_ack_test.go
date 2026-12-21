@@ -1,8 +1,13 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
 // A remote attach runs `agent-deck session attach <id>` over SSH on the
@@ -43,5 +48,47 @@ func TestSwitchTerminalAttach_AcknowledgesWaitingSession(t *testing.T) {
 
 	if got := listJSONStatus(t, home, id); got != "idle" {
 		t.Fatalf("after switch: list --json status = %q, want idle: the terminal attach of switch did not record the visit", got)
+	}
+}
+
+// The status cached in state.db can lag the hooks: here it still says
+// running while the Stop hook, and so `list --json`, says waiting. The
+// attach must go by the live status, store the waiting the user saw and mark
+// it seen; a seen mark on a row stored as running would be ignored.
+func TestSessionAttach_AcknowledgesWaitingSessionStoredAsRunning(t *testing.T) {
+	home, id := seedWaitingClaudeSession(t, noVisit, 30*time.Second)
+	setStoredStatus(t, home, id, session.StatusRunning)
+	if got := listJSONStatus(t, home, id); got != "waiting" {
+		t.Fatalf("before attach: list --json status = %q, want waiting", got)
+	}
+
+	runAgentDeck(t, home, "session", "attach", id)
+
+	if got := listJSONStatus(t, home, id); got != "idle" {
+		t.Fatalf("after attach: list --json status = %q, want idle: a stale running row kept the visit from being recorded", got)
+	}
+}
+
+// The other way round: state.db still says waiting, but a newer hook says the
+// session is running again. Attaching to a running session does not mark it
+// seen, so the stale row must not be acknowledged either.
+func TestSessionAttach_DoesNotAcknowledgeRunningSessionStoredAsWaiting(t *testing.T) {
+	home, id := seedWaitingClaudeSession(t, noVisit, 30*time.Second)
+	hook, _ := json.Marshal(map[string]any{"status": "running", "event": "UserPromptSubmit", "cwd": filepath.Join(home, "project"), "ts": time.Now().Unix()})
+	if err := os.WriteFile(filepath.Join(session.GetHooksDir(), id+".json"), hook, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := listJSONStatus(t, home, id); got != "running" {
+		t.Fatalf("before attach: list --json status = %q, want running", got)
+	}
+
+	runAgentDeck(t, home, "session", "attach", id)
+
+	rows, err := openSubprocessDB(t, home).ReadAllStatuses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[id].Acknowledged {
+		t.Fatal("after attach: state.db has the running session marked seen: the attach trusted the stale waiting row")
 	}
 }

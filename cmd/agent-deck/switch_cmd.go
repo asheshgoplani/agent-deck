@@ -401,13 +401,17 @@ func attachSwitchTarget(profile, id string) error {
 	if ts == nil {
 		return fmt.Errorf("no tmux session for %q", inst.Title)
 	}
-	acknowledgeAttachVisit(storage, inst)
 	if os.Getenv("TMUX") != "" {
 		if _, err := tmux.OutputBounded(inst.TmuxSocketName, "switch-client", "-t", ts.Name); err != nil {
 			return fmt.Errorf("switching this tmux client to %q: %w", inst.Title, err)
 		}
+		// switch-client returns once the client shows the session.
+		acknowledgeAttachVisit(storage, inst)
 		return nil
 	}
+	// The interactive attach blocks until the user detaches, so the visit is
+	// recorded before it starts, as the TUI's attach does.
+	acknowledgeAttachVisit(storage, inst)
 	return attachInstanceInteractive(inst)
 }
 

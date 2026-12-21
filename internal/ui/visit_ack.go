@@ -20,12 +20,24 @@ func acknowledgeVisit(inst *session.Instance) {
 // visit (#3472) passes the time the route read the status, a little before
 // this write, so a turn that ends in between stays unseen.
 func acknowledgeVisitAt(inst *session.Instance, at time.Time) {
+	_ = acknowledgeVisitIn(statedb.GetGlobal(), inst, at)
+}
+
+// acknowledgeVisitIn is acknowledgeVisitAt writing through db, which may be
+// nil (memory only). It returns the write's error.
+func acknowledgeVisitIn(db *statedb.StateDB, inst *session.Instance, at time.Time) error {
 	inst.AcknowledgeVisitAt(at)
-	if db := statedb.GetGlobal(); db != nil {
-		if marked, err := db.SetAcknowledgedAt(inst.ID, at); err == nil && !marked {
-			storeShownWaitingAndAck(db, inst, at)
-		}
+	if db == nil {
+		return nil
 	}
+	marked, err := db.SetAcknowledgedAt(inst.ID, at)
+	if err != nil {
+		return err
+	}
+	if !marked {
+		storeShownWaitingAndAck(db, inst, at)
+	}
+	return nil
 }
 
 // storeShownWaitingAndAck handles a visit whose ack matched no row because
@@ -71,4 +83,17 @@ func acknowledgeWaitingVisitAt(inst *session.Instance, at time.Time) bool {
 	}
 	acknowledgeVisitAt(inst, at)
 	return true
+}
+
+// AcknowledgeWaitingVisitIn is the attach rule for a process that has not
+// registered statedb's global, such as a CLI command (`session attach`, which
+// a remote attach runs over SSH, and the terminal fallback of `switch`): only
+// a waiting session turns seen, written through db. inst's status must be
+// live, not the cached one a CLI load gives (refresh it first). It reports
+// whether the session was waiting, and the write's error.
+func AcknowledgeWaitingVisitIn(db *statedb.StateDB, inst *session.Instance, at time.Time) (bool, error) {
+	if inst.GetStatusThreadSafe() != session.StatusWaiting {
+		return false, nil
+	}
+	return true, acknowledgeVisitIn(db, inst, at)
 }

@@ -17,24 +17,20 @@ import (
 )
 
 // acknowledgeAttachVisit records that the user is about to look at inst in
-// this terminal, under the same rule as the TUI's attach
-// (acknowledgeWaitingVisitAt in internal/ui/visit_ack.go): only a waiting
-// session turns seen, in memory and in state.db. CLI commands run before main
-// registers statedb's global, so it writes through the caller's own store.
-// SetAcknowledgedAt leaves a row that went back to running alone, and a turn
-// that ends after the visit stays unseen. A failed write is a warning: the
+// this terminal, under the TUI's attach rule (ui.AcknowledgeWaitingVisitIn):
+// only a waiting session turns seen, in memory and in state.db. A CLI load
+// gives the status cached in state.db, which can lag the hooks and the pane
+// either way, so inst's status is refreshed first, as `list --json` does for
+// every row. CLI commands run before main registers statedb's global, so it
+// writes through the caller's own store. A failed write is a warning: the
 // attach still goes ahead.
 func acknowledgeAttachVisit(storage *session.Storage, inst *session.Instance) {
-	if inst.GetStatusThreadSafe() != session.StatusWaiting {
-		return
-	}
-	visitedAt := time.Now()
-	inst.AcknowledgeVisitAt(visitedAt)
-	db := storage.GetDB()
-	if db == nil {
-		return
-	}
-	if _, err := db.SetAcknowledgedAt(inst.ID, visitedAt); err != nil {
+	session.RefreshInstancesForCLIStatus([]*session.Instance{inst})
+	var pass session.StatusUpdatePass
+	_ = pass.UpdateStatusOnly(inst)
+	// The substate read can settle the status (hook lag), as in the listing.
+	_ = inst.Substate()
+	if _, err := ui.AcknowledgeWaitingVisitIn(storage.GetDB(), inst, time.Now()); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not mark '%s' seen: %v\n", inst.Title, err)
 	}
 }
