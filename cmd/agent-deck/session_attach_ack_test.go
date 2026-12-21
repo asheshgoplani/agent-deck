@@ -24,3 +24,24 @@ func TestSessionAttach_AcknowledgesWaitingSession(t *testing.T) {
 		t.Fatalf("after attach: list --json status = %q, want idle: session attach did not record the visit", got)
 	}
 }
+
+// `agent-deck switch` falls back to showing the session in this terminal
+// (switch-client inside tmux, else the interactive attach) when the app is
+// not reached. That is the user looking at the session too, so it marks a
+// waiting one seen like `session attach` does.
+//
+// There is no terminal here, so the attach itself is refused; the visit is
+// recorded before it starts.
+func TestSwitchTerminalAttach_AcknowledgesWaitingSession(t *testing.T) {
+	home, id := seedWaitingClaudeSession(t, noVisit, 30*time.Second)
+	t.Setenv("TMUX", "")
+	if got := listJSONStatus(t, home, id); got != "waiting" {
+		t.Fatalf("before switch: list --json status = %q, want waiting", got)
+	}
+
+	_ = attachSwitchTarget(cliTestProfile, id)
+
+	if got := listJSONStatus(t, home, id); got != "idle" {
+		t.Fatalf("after switch: list --json status = %q, want idle: the terminal attach of switch did not record the visit", got)
+	}
+}

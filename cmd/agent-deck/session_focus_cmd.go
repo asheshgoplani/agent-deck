@@ -16,6 +16,29 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/ui"
 )
 
+// acknowledgeAttachVisit records that the user is about to look at inst in
+// this terminal, under the same rule as the TUI's attach
+// (acknowledgeWaitingVisitAt in internal/ui/visit_ack.go): only a waiting
+// session turns seen, in memory and in state.db. CLI commands run before main
+// registers statedb's global, so it writes through the caller's own store.
+// SetAcknowledgedAt leaves a row that went back to running alone, and a turn
+// that ends after the visit stays unseen. A failed write is a warning: the
+// attach still goes ahead.
+func acknowledgeAttachVisit(storage *session.Storage, inst *session.Instance) {
+	if inst.GetStatusThreadSafe() != session.StatusWaiting {
+		return
+	}
+	visitedAt := time.Now()
+	inst.AcknowledgeVisitAt(visitedAt)
+	db := storage.GetDB()
+	if db == nil {
+		return
+	}
+	if _, err := db.SetAcknowledgedAt(inst.ID, visitedAt); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: could not mark '%s' seen: %v\n", inst.Title, err)
+	}
+}
+
 // handleSessionAttach attaches to a session interactively
 func handleSessionAttach(profile string, args []string) {
 	fs := flag.NewFlagSet("session attach", flag.ContinueOnError)
@@ -80,24 +103,9 @@ func handleSessionAttach(profile string, args []string) {
 		}
 	}
 
-	// Attaching is the user looking at the session: acknowledge a waiting one
-	// and persist it, under the same rule as the TUI's attach
-	// (acknowledgeWaitingVisitAt in internal/ui/visit_ack.go). A remote attach
-	// runs this command over SSH, so without it the remote's state DB keeps
-	// the session waiting no matter how often the user enters and leaves it.
-	// CLI commands run before main registers statedb's global, so write
-	// through this command's own store. SetAcknowledgedAt leaves a row that
-	// went back to running alone, and a turn that ends after the visit stays
-	// unseen.
-	if inst.GetStatusThreadSafe() == session.StatusWaiting {
-		visitedAt := time.Now()
-		inst.AcknowledgeVisitAt(visitedAt)
-		if db := storage.GetDB(); db != nil {
-			if _, err := db.SetAcknowledgedAt(inst.ID, visitedAt); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: could not mark '%s' seen: %v\n", inst.Title, err)
-			}
-		}
-	}
+	// A remote attach runs this command over SSH, so this is the only place
+	// the remote learns the user looked at the session.
+	acknowledgeAttachVisit(storage, inst)
 
 	// Create context for attach
 	ctx := context.Background()

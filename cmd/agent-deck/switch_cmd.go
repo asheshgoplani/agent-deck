@@ -401,6 +401,7 @@ func attachSwitchTarget(profile, id string) error {
 	if ts == nil {
 		return fmt.Errorf("no tmux session for %q", inst.Title)
 	}
+	acknowledgeAttachVisit(storage, inst)
 	if os.Getenv("TMUX") != "" {
 		if _, err := tmux.OutputBounded(inst.TmuxSocketName, "switch-client", "-t", ts.Name); err != nil {
 			return fmt.Errorf("switching this tmux client to %q: %w", inst.Title, err)
