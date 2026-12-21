@@ -705,6 +705,9 @@ func TestMoveRemoteSessionToLocalImportsAndDeletesRemoteSource(t *testing.T) {
 	runner.runStdinFn = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
 		calls = append(calls, strings.Join(args, " "))
 		if len(args) >= 2 && args[0] == "session" && args[1] == "transfer-export" {
+			if !strings.Contains(strings.Join(args, " "), "--expected-id "+remoteID) {
+				t.Fatalf("export did not require the selected remote ID: %v", args)
+			}
 			// The orchestration asks export to carry the transfer id it
 			// preflighted; answer with that same id.
 			for i := 0; i+1 < len(args); i++ {
@@ -756,8 +759,8 @@ func TestMoveRemoteSessionToLocalImportsAndDeletesRemoteSource(t *testing.T) {
 	if !result.SourceRemoved {
 		t.Fatal("successful cleanup did not mark the remote source removed")
 	}
-	if !strings.Contains(cleanupCall, "transfer-cleanup remote-move-1000 "+bundle.TransferID+" 7") {
-		t.Fatalf("cleanup call = %q, want transfer id and source generation", cleanupCall)
+	if !strings.Contains(cleanupCall, "transfer-cleanup remote-move-1000 "+bundle.TransferID+" 7 --fingerprint "+transferTestReceipt(t, &bundle).Fingerprint) {
+		t.Fatalf("cleanup call = %q, want transfer id, source generation and fingerprint", cleanupCall)
 	}
 }
 

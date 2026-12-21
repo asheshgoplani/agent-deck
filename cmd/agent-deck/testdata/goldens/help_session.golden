@@ -33,7 +33,8 @@ Commands:
   transfer-export <id>    Export a session bundle for moving between hosts (--json required)
   transfer-import         Import a session bundle from stdin
   transfer-status <tid> <id>  Report whether a transfer committed its destination row
-  transfer-cleanup <id> <tid> <gen>  Remove a transferred remote source only if unchanged
+  transfer-cleanup <id> <tid> <gen> --fingerprint <hash>  Remove an unchanged transfer source
+  transfer-cleanup <id> <tid> --restore  Restart the source stopped by a failed transfer
   send <id> <message>     Send a message to a running session (--queue: never silently lost, see send-status; --image <path>)
   ref <source> <target>   Type a short reference to <source> into <target>'s composer, not sent (--print: only print it)
   image-upload <id>       Stage an attachment from stdin (--name <uuid>.png --json; max 20 MiB)

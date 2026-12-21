@@ -91,6 +91,7 @@ func handleSessionTransferExport(profile string, args []string) {
 	quiet := fs.Bool("quiet", false, "Minimal output")
 	quietShort := fs.Bool("q", false, "Minimal output (short)")
 	stop := fs.Bool("stop", false, "Stop the source session before exporting it")
+	expectedID := fs.String("expected-id", "", "Require this exact session ID before stopping or exporting")
 	cancelBusy := fs.Bool("cancel-busy", false, "Confirm cancelling an active turn or shell command before stopping")
 	transferIDFlag := fs.String("transfer-id", "", "Use this transfer id for import idempotency (generated when empty)")
 	maxArtifacts := fs.Int("max-artifacts", 0, "Destination-approved artifact count limit (0 = source limits)")
@@ -137,6 +138,10 @@ func handleSessionTransferExport(profile string, args []string) {
 		}
 		exitCLI(1)
 		return
+	}
+	if *expectedID != "" && inst.ID != *expectedID {
+		out.Error(fmt.Sprintf("expected session %q is no longer available", *expectedID), ErrCodeNotFound)
+		exitCLI(2)
 	}
 	if inst.IsSSH() {
 		out.Error(fmt.Sprintf("session %q is an SSH-wrapper session and cannot be exported across hosts", inst.Title), ErrCodeInvalidOperation)
@@ -324,11 +329,13 @@ func findTransferSessionByID(instances []*session.Instance, id string) *session.
 func handleSessionTransferCleanup(profile string, args []string) {
 	fs := flag.NewFlagSet("session transfer-cleanup", flag.ContinueOnError)
 	restore := fs.Bool("restore", false, "Restart the source stopped by this failed transfer instead of deleting it (omit generation)")
+	fingerprint := fs.String("fingerprint", "", "Destination-confirmed transfer fingerprint (required for removal)")
 	jsonOutput := fs.Bool("json", false, "Output as JSON")
 	quiet := fs.Bool("quiet", false, "Minimal output")
 	quietShort := fs.Bool("q", false, "Minimal output (short)")
 	fs.Usage = func() {
-		fmt.Println("Usage: agent-deck session transfer-cleanup <session-id> <transfer-id> <source-generation|--restore> [options]")
+		fmt.Println("Usage: agent-deck session transfer-cleanup <session-id> <transfer-id> <source-generation> --fingerprint <hash> [options]")
+		fmt.Println("       agent-deck session transfer-cleanup <session-id> <transfer-id> --restore [options]")
 		fmt.Println()
 		fmt.Println("Remove a transferred source row if it is still the same stopped source generation.")
 		fmt.Println()
@@ -338,7 +345,7 @@ func handleSessionTransferCleanup(profile string, args []string) {
 	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
 		exitCLI(1)
 	}
-	if (*restore && fs.NArg() != 2) || (!*restore && fs.NArg() != 3) {
+	if (*restore && (fs.NArg() != 2 || *fingerprint != "")) || (!*restore && (fs.NArg() != 3 || *fingerprint == "")) {
 		fs.Usage()
 		exitCLI(1)
 	}
@@ -362,7 +369,7 @@ func handleSessionTransferCleanup(profile string, args []string) {
 		out.Error("invalid source generation", ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
-	result, err := session.CleanupTransferredSource(storage, fs.Arg(0), fs.Arg(1), generation)
+	result, err := session.CleanupTransferredSource(storage, fs.Arg(0), fs.Arg(1), generation, *fingerprint)
 	if err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)

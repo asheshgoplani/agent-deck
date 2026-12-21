@@ -12,6 +12,13 @@ import (
 // The destination records what it verified, in the same commit as the row.
 // A lost reply or a retry must not authorize deletion from a stale receipt
 // after the chat was removed or changed on the destination.
+type transferManifest struct {
+	Tool           string              `json:"tool"`
+	ProjectPath    string              `json:"project_path"`
+	ConversationID string              `json:"conversation_id,omitempty"`
+	Files          []transferFileProof `json:"files"`
+}
+
 type transferFileProof struct {
 	Kind   string `json:"kind"`
 	Path   string `json:"path"`
@@ -61,7 +68,7 @@ func (p transferFileProof) verify(inst *Instance, home string) error {
 		return fmt.Errorf("destination transcript %q differs from the imported history", p.Path)
 	}
 	if p.Kind == "pi" {
-		id, err := readValidatedPiSessionHeader(path, inst.EffectiveWorkingDir(), false)
+		id, err := readValidatedPiSessionHeader(path, inst.EffectiveWorkingDir(), rel == "session.jsonl")
 		if err != nil || id != inst.PiSessionID {
 			return fmt.Errorf("Pi transcript identity mismatch")
 		}
@@ -71,7 +78,7 @@ func (p transferFileProof) verify(inst *Instance, home string) error {
 
 func verifyTransferManifest(storage *Storage, id string, data json.RawMessage) (int, error) {
 	var recorded struct {
-		Manifest []transferFileProof `json:"transfer_manifest"`
+		Manifest transferManifest `json:"transfer_manifest"`
 	}
 	if err := json.Unmarshal(data, &recorded); err != nil {
 		return 0, err
@@ -84,19 +91,38 @@ func verifyTransferManifest(storage *Storage, id string, data json.RawMessage) (
 	if inst == nil {
 		return 0, fmt.Errorf("destination session %q disappeared", id)
 	}
-	if err := requireTransferHistory(inst.Tool, len(recorded.Manifest)); err != nil {
+	if receipt := readTransferReceipt(data); inst.TransferID != receipt.ID || inst.TransferFingerprint != receipt.Fingerprint {
+		return 0, fmt.Errorf("destination transfer receipt changed")
+	}
+	manifest := recorded.Manifest
+	if inst.Tool != manifest.Tool || inst.ProjectPath != manifest.ProjectPath {
+		return 0, fmt.Errorf("destination tool or project changed")
+	}
+	// Pi resolves its native identity from the instance directory on reload.
+	// Use the same exact-file check as resume, including ambiguity refusal.
+	if inst.Tool == "pi" {
+		artifact, err := resolveExactPiSessionArtifact(inst)
+		if err != nil {
+			return 0, err
+		}
+		inst.PiSessionID, inst.PiSessionPath = artifact.SessionID, artifact.Path
+	}
+	if nativeConversationID(inst) != manifest.ConversationID {
+		return 0, fmt.Errorf("destination conversation binding changed")
+	}
+	if err := requireTransferHistory(inst.Tool, len(manifest.Files)); err != nil {
 		return 0, err
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return 0, err
 	}
-	for _, p := range recorded.Manifest {
+	for _, p := range manifest.Files {
 		if err := p.verify(inst, home); err != nil {
 			return 0, fmt.Errorf("verify destination history: %w", err)
 		}
 	}
-	return len(recorded.Manifest), nil
+	return len(manifest.Files), nil
 }
 
 func verifyTransferReceipt(bundle *SessionTransferBundle, fingerprint string, result *SessionTransferResult) error {

@@ -82,6 +82,20 @@ func TestSessionMoveToRemoteRefusesMissingRemote(t *testing.T) {
 	}
 }
 
+func TestSessionTransferExportRequiresExactSourceBeforeStopping(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess CLI test skipped in short mode")
+	}
+	home := t.TempDir()
+	bootstrapProfile(t, home, "src")
+	const missingID = "vanished-session-12345"
+	id := addInProfile(t, home, "src", missingID, filepath.Join(home, "project"))
+	out, stderr, code := runAgentDeck(t, home, "-p", "src", "session", "transfer-export", missingID, "--stop", "--json", "--expected-id", missingID)
+	if code == 0 || !strings.Contains(out, "expected session") || strings.Contains(out, `"id": "`+id+`"`) {
+		t.Fatalf("export of missing id resolved a title or did not check the expected id: %d %s %s", code, out, stderr)
+	}
+}
+
 func TestSessionTransferExportRequiresJSONBeforeStopping(t *testing.T) {
 	if testing.Short() {
 		t.Skip("subprocess CLI test skipped in short mode")
@@ -228,12 +242,19 @@ func TestSessionTransferCleanupCLI(t *testing.T) {
 	home := t.TempDir()
 	bootstrapProfile(t, home, "src")
 	id := addInProfile(t, home, "src", "cleanup-cli", filepath.Join(home, "proj"))
-	if out, stderr, code := runAgentDeck(t, home,
-		"-p", "src", "session", "transfer-export", id, "--stop", "--json", "--transfer-id", "transfer-cli-cleanup-1"); code != 0 {
-		t.Fatalf("transfer-export failed: code=%d stdout=%s stderr=%s", code, out, stderr)
+	bootstrapProfile(t, home, "dst")
+	bundle, stderr, code := runAgentDeck(t, home,
+		"-p", "src", "session", "transfer-export", id, "--stop", "--json", "--transfer-id", "transfer-cli-cleanup-1")
+	if code != 0 {
+		t.Fatalf("transfer-export failed: code=%d stdout=%s stderr=%s", code, bundle, stderr)
 	}
-	out, stderr, code := runAgentDeck(t, home,
-		"-p", "src", "session", "transfer-cleanup", id, "transfer-cli-cleanup-1", "0", "--json")
+	out, stderr, code := runAgentDeckStdin(t, home, bundle, "-p", "dst", "session", "transfer-import", "--json")
+	var receipt session.SessionTransferResult
+	if code != 0 || json.Unmarshal([]byte(out), &receipt) != nil || receipt.Fingerprint == "" {
+		t.Fatalf("transfer-import failed: code=%d stdout=%s stderr=%s", code, out, stderr)
+	}
+	out, stderr, code = runAgentDeck(t, home,
+		"-p", "src", "session", "transfer-cleanup", id, "transfer-cli-cleanup-1", "0", "--fingerprint", receipt.Fingerprint, "--json")
 	if code != 0 {
 		t.Fatalf("transfer-cleanup failed: code=%d stdout=%s stderr=%s", code, out, stderr)
 	}

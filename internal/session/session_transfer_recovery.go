@@ -46,7 +46,7 @@ func ExportSessionTransferLocked(storage *Storage, inst *Instance, instances []*
 		return err
 	}
 	if stop {
-		if err := RecordSessionTransferExport(storage, bundle); err != nil {
+		if err := RecordSessionTransferExport(storage, bundle, inst.Status); err != nil {
 			return err
 		}
 	}
@@ -69,8 +69,8 @@ func restartTransferSourceLocked(storage *Storage, inst *Instance, generation ui
 	if spawnGenerationSnapshot(inst.ID) != generation {
 		return fmt.Errorf("source generation changed")
 	}
-	if ts := inst.GetTmuxSession(); ts != nil && ts.Exists() && !ts.AllPanesDead() {
-		return nil
+	if running, err := transferSourceRunning(inst); err != nil || running {
+		return err
 	}
 	row, err := storage.GetDB().LoadInstanceByID(inst.ID)
 	if err != nil {

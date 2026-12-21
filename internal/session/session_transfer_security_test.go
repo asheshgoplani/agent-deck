@@ -848,6 +848,42 @@ func TestTransferStatusAndRetryVerifyInstalledFiles(t *testing.T) {
 	}
 }
 
+func TestTransferReceiptRequiresOriginalResumeBinding(t *testing.T) {
+	storage, _, project := transferSecurityStorage(t, "transfer_rebound")
+	b := transferTestBundle(testTransferID, "verify-binding", "claude", project)
+	b.Session.ClaudeSessionID = "88888888-8888-8888-8888-888888888888"
+	b.Artifacts = []SessionTransferArtifact{{Kind: "claude", Path: b.Session.ClaudeSessionID + ".jsonl", Gzip: gzipTransferTestData(t, []byte("original\n"))}}
+	if _, err := ImportSessionTransferBundle(storage, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.GetDB().WriteClaudeSessionBinding(b.Session.ID, "99999999-9999-9999-9999-999999999999", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SessionTransferStatus(storage, testTransferID, b.Session.ID); err == nil {
+		t.Fatal("status acknowledged a row bound to a different conversation")
+	}
+	if _, err := ImportSessionTransferBundle(storage, b); err == nil {
+		t.Fatal("retry acknowledged a row bound to a different conversation")
+	}
+}
+
+func TestTransferPiReceiptAfterReload(t *testing.T) {
+	storage, _, project := transferSecurityStorage(t, "transfer_pi")
+	b := transferTestBundle(testTransferID, "verify-pi", "pi", project)
+	b.PiSessionID = "pi-exact"
+	data := []byte(`{"type":"session","version":3,"id":"pi-exact","cwd":"` + project + `"}` + "\n")
+	b.Artifacts = []SessionTransferArtifact{{Kind: "pi", Path: "fixture.jsonl", Gzip: gzipTransferTestData(t, data)}}
+	if _, err := ImportSessionTransferBundle(storage, b); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := SessionTransferStatus(storage, testTransferID, b.Session.ID); err != nil || status.Artifacts != 1 {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	if result, err := ImportSessionTransferBundle(storage, b); err != nil || !result.AlreadyImported {
+		t.Fatalf("retry = %+v, %v", result, err)
+	}
+}
+
 func TestProbeTransferInfoShellBusyOnNonDefaultSocket(t *testing.T) {
 	skipIfNoTmuxBinary(t)
 	home := t.TempDir()
@@ -1138,16 +1174,28 @@ func TestCleanupTransferredSourceRespectsGeneration(t *testing.T) {
 	}
 	seedTransferSession(t, storage, inst)
 	gen := spawnGenerationSnapshot(inst.ID)
-	if result, err := CleanupTransferredSource(storage, inst.ID, "transfer-cleanup-1", gen); err != nil || result.Removed {
+	if result, err := CleanupTransferredSource(storage, inst.ID, "transfer-cleanup-1", gen, "unknown"); err != nil || result.Removed {
 		t.Fatalf("cleanup without recorded export = %+v, %v; want retained", result, err)
 	}
-	if err := RecordSessionTransferExport(storage, transferTestBundle("transfer-cleanup-1", inst.ID, inst.Tool, project)); err != nil {
+	instances, groups, err := storage.LoadWithGroups()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if result, err := CleanupTransferredSource(storage, inst.ID, "transfer-cleanup-other", gen); err != nil || result.Removed {
+	exported, err := BuildSessionTransferBundle(storage, findTransferInstance(instances, inst.ID), instances, groups, false, "transfer-cleanup-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordSessionTransferExport(storage, exported, inst.Status); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := transferTestReceipt(t, exported).Fingerprint
+	if result, err := CleanupTransferredSource(storage, inst.ID, "transfer-cleanup-1", gen, "wrong"); err != nil || result.Removed {
+		t.Fatalf("cleanup with mismatched fingerprint = %+v, %v; want retained", result, err)
+	}
+	if result, err := CleanupTransferredSource(storage, inst.ID, "transfer-cleanup-other", gen, fingerprint); err != nil || result.Removed {
 		t.Fatalf("cleanup with mismatched transfer id = %+v, %v; want retained", result, err)
 	}
-	result, err := CleanupTransferredSource(storage, inst.ID, "transfer-cleanup-1", gen)
+	result, err := CleanupTransferredSource(storage, inst.ID, "transfer-cleanup-1", gen, fingerprint)
 	if err != nil {
 		t.Fatalf("CleanupTransferredSource: %v", err)
 	}
@@ -1166,11 +1214,11 @@ func TestCleanupTransferredSourceRespectsGeneration(t *testing.T) {
 	staleGen := spawnGenerationSnapshot(stale.ID)
 	bundle := transferTestBundle("transfer-cleanup-2", stale.ID, stale.Tool, project)
 	bundle.SourceGeneration = staleGen
-	if err := RecordSessionTransferExport(storage, bundle); err != nil {
+	if err := RecordSessionTransferExport(storage, bundle, stale.Status); err != nil {
 		t.Fatal(err)
 	}
 	recordInstanceSpawn(stale.ID)
-	result, err = CleanupTransferredSource(storage, stale.ID, "transfer-cleanup-2", staleGen)
+	result, err = CleanupTransferredSource(storage, stale.ID, "transfer-cleanup-2", staleGen, transferTestReceipt(t, bundle).Fingerprint)
 	if err != nil {
 		t.Fatalf("CleanupTransferredSource stale: %v", err)
 	}
@@ -1179,6 +1227,82 @@ func TestCleanupTransferredSourceRespectsGeneration(t *testing.T) {
 	}
 	if findTransferInstance(instancesFromStorage(t, storage), stale.ID) == nil {
 		t.Fatal("cleanup removed a source whose generation changed")
+	}
+}
+
+func TestTransferCleanupRetainsSourceChangedAfterExport(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		t.Run(fmt.Sprintf("remoteSource=%t", remote), func(t *testing.T) {
+			storage, home, project := transferSecurityStorage(t, "changed_after_export")
+			saveTransferRemoteConfig(t, "lab")
+			inst := NewInstanceWithTool("late write", project, "claude")
+			inst.Status = StatusStopped
+			inst.ClaudeSessionID = "88888888-8888-8888-8888-888888888888"
+			seedTransferSession(t, storage, inst)
+			path := filepath.Join(home, ".claude", "projects", ConvertToClaudeDirName(project), inst.ClaudeSessionID+".jsonl")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			write := func(text string) {
+				if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("first\n")
+			if remote {
+				instances, groups, err := storage.LoadWithGroups()
+				if err != nil {
+					t.Fatal(err)
+				}
+				bundle, err := BuildSessionTransferBundle(storage, findTransferInstance(instances, inst.ID), instances, groups, false, testTransferID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := RecordSessionTransferExport(storage, bundle, inst.Status); err != nil {
+					t.Fatal(err)
+				}
+				write("later\n")
+				result, err := CleanupTransferredSource(storage, inst.ID, testTransferID, bundle.SourceGeneration, transferTestReceipt(t, bundle).Fingerprint)
+				if err != nil || result.Removed || !strings.Contains(result.Reason, "changed") {
+					t.Fatalf("cleanup = %+v, %v", result, err)
+				}
+			} else {
+				runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
+				runner.runStdinFn = func(_ context.Context, stdin []byte, args ...string) ([]byte, error) {
+					if args[1] == "transfer-preflight" {
+						return json.Marshal(TransferArtifactLimits())
+					}
+					var bundle SessionTransferBundle
+					if err := json.Unmarshal(stdin, &bundle); err != nil {
+						t.Fatal(err)
+					}
+					write("later\n")
+					return json.Marshal(transferTestReceipt(t, &bundle))
+				}
+				old := newSessionTransferRunner
+				newSessionTransferRunner = func(string, RemoteConfig) *SSHRunner { return runner }
+				t.Cleanup(func() { newSessionTransferRunner = old })
+				result, err := MoveLocalSessionToRemote(context.Background(), storage.Profile(), "lab", inst.ID, SessionTransferOptions{})
+				if err != nil || result.SourceRemoved || !strings.Contains(strings.Join(result.Warnings, " "), "changed") {
+					t.Fatalf("move = %+v, %v", result, err)
+				}
+			}
+			if findTransferInstance(instancesFromStorage(t, storage), inst.ID) == nil {
+				t.Fatal("removed changed source")
+			}
+		})
+	}
+}
+
+func TestTransferProbeRejectsInconclusiveTmuxLookup(t *testing.T) {
+	inst := NewInstanceWithTool("inconclusive", t.TempDir(), "shell")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\necho 'permission denied' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := ProbeTransferInfo(inst, nil); err == nil {
+		t.Fatal("treated failed tmux lookup as a stopped source")
 	}
 }
 
@@ -1678,10 +1802,10 @@ func TestCleanupTransferredSourceRetainsRunningSource(t *testing.T) {
 	gen := spawnGenerationSnapshot(inst.ID)
 	bundle := transferTestBundle("transfer-cleanup-running-1", inst.ID, inst.Tool, project)
 	bundle.SourceGeneration = gen
-	if err := RecordSessionTransferExport(storage, bundle); err != nil {
+	if err := RecordSessionTransferExport(storage, bundle, inst.Status); err != nil {
 		t.Fatal(err)
 	}
-	result, err := CleanupTransferredSource(storage, inst.ID, "transfer-cleanup-running-1", gen)
+	result, err := CleanupTransferredSource(storage, inst.ID, "transfer-cleanup-running-1", gen, transferTestReceipt(t, bundle).Fingerprint)
 	if err != nil {
 		t.Fatalf("CleanupTransferredSource: %v", err)
 	}

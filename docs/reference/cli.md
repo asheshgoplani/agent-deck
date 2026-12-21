@@ -4017,7 +4017,8 @@ Commands:
   transfer-export <id>    Export a session bundle for moving between hosts (--json required)
   transfer-import         Import a session bundle from stdin
   transfer-status <tid> <id>  Report whether a transfer committed its destination row
-  transfer-cleanup <id> <tid> <gen>  Remove a transferred remote source only if unchanged
+  transfer-cleanup <id> <tid> <gen> --fingerprint <hash>  Remove an unchanged transfer source
+  transfer-cleanup <id> <tid> --restore  Restart the source stopped by a failed transfer
   send <id> <message>     Send a message to a running session (--queue: never silently lost, see send-status; --image <path>)
   ref <source> <target>   Type a short reference to <source> into <target>'s composer, not sent (--print: only print it)
   image-upload <id>       Stage an attachment from stdin (--name <uuid>.png --json; max 20 MiB)
@@ -5401,11 +5402,14 @@ Options:
 ## agent-deck session transfer-cleanup
 
 ```text
-Usage: agent-deck session transfer-cleanup <session-id> <transfer-id> <source-generation|--restore> [options]
+Usage: agent-deck session transfer-cleanup <session-id> <transfer-id> <source-generation> --fingerprint <hash> [options]
+       agent-deck session transfer-cleanup <session-id> <transfer-id> --restore [options]
 
 Remove a transferred source row if it is still the same stopped source generation.
 
 Options:
+  -fingerprint string
+    	Destination-confirmed transfer fingerprint (required for removal)
   -json
     	Output as JSON
   -q	Minimal output (short)
@@ -5425,6 +5429,8 @@ Export a session as a portable JSON bundle for moving it to another host.
 Options:
   -cancel-busy
     	Confirm cancelling an active turn or shell command before stopping
+  -expected-id string
+    	Require this exact session ID before stopping or exporting
   -json
     	Output as JSON
   -max-artifact-bytes int
