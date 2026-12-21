@@ -19,23 +19,24 @@ import (
 )
 
 type fakeRemoteSessionRunner struct {
-	mu           sync.Mutex
-	catalog      *session.RemoteCreationCatalog
-	catalogErr   error
-	catalogCalls int
-	createID     string
-	createErr    error
-	createBlock  chan struct{}
-	createdOpts  []session.RemoteAddOptions
-	lookupResult []session.RemoteSessionInfo
-	lookupErr    error
-	lookupCalls  int
-	actions      []string
-	actionErr    error
-	attachCmd    *exec.Cmd
-	attachCmdFn  func(string) (*exec.Cmd, error)
-	attachErr    error
-	attachCalls  int
+	mu                sync.Mutex
+	catalog           *session.RemoteCreationCatalog
+	catalogErr        error
+	catalogCalls      int
+	createID          string
+	createErr         error
+	createBlock       chan struct{}
+	createdOpts       []session.RemoteAddOptions
+	lookupResult      []session.RemoteSessionInfo
+	lookupErr         error
+	lookupCalls       int
+	actions           []string
+	actionErr         error
+	attachCmd         *exec.Cmd
+	attachCmdFn       func(string) (*exec.Cmd, error)
+	attachErr         error
+	attachCalls       int
+	attachIgnoreSizes []bool
 }
 
 func (f *fakeRemoteSessionRunner) FetchCreationCatalog(ctx context.Context) (*session.RemoteCreationCatalog, error) {
@@ -119,9 +120,10 @@ func (f *fakeRemoteSessionRunner) DeleteSession(ctx context.Context, sessionID s
 	return f.actionErr
 }
 
-func (f *fakeRemoteSessionRunner) WebAttachCommand(sessionID string) (*exec.Cmd, error) {
+func (f *fakeRemoteSessionRunner) WebAttachCommand(sessionID string, ignoreSize bool) (*exec.Cmd, error) {
 	f.mu.Lock()
 	f.attachCalls++
+	f.attachIgnoreSizes = append(f.attachIgnoreSizes, ignoreSize)
 	f.mu.Unlock()
 	if f.attachErr != nil {
 		return nil, f.attachErr
@@ -1071,5 +1073,52 @@ func TestRemoteSessionWS_LimitsResizeInputRateAndShutdown(t *testing.T) {
 	}
 	if !websocket.IsCloseError(closeErr, websocket.CloseGoingAway) {
 		t.Fatalf("expected CloseGoingAway on Shutdown, got: %v", closeErr)
+	}
+}
+
+func TestRemoteSessionWS_PhoneIgnoreSizeAndDesktopAttach(t *testing.T) {
+	runner := &fakeRemoteSessionRunner{}
+	fleet := &fakeRemoteFleetLoader{
+		snapshot: onlineRemoteSnapshot("mac", session.RemoteSessionInfo{ID: "sess-1", Title: "dev"}),
+	}
+	srv := NewServer(Config{RemoteControl: true, WebMutations: true, RemoteFleet: fleet})
+	srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	baseURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/remotes/mac/sessions/sess-1"
+
+	// Phone terminal sends ?ignore-size=1; desktop omits it.
+	phoneConn, resp, err := websocket.DefaultDialer.Dial(baseURL+"?ignore-size=1", nil)
+	if err != nil {
+		t.Fatalf("phone dial: %v (resp=%v)", err, resp)
+	}
+	_ = phoneConn.Close()
+
+	desktopConn, resp, err := websocket.DefaultDialer.Dial(baseURL, nil)
+	if err != nil {
+		t.Fatalf("desktop dial: %v (resp=%v)", err, resp)
+	}
+	_ = desktopConn.Close()
+
+	runner.mu.Lock()
+	got := append([]bool(nil), runner.attachIgnoreSizes...)
+	runner.mu.Unlock()
+	if len(got) != 2 || !got[0] || got[1] {
+		t.Fatalf("attachIgnoreSizes = %v, want [true false] (phone then desktop)", got)
+	}
+}
+
+func TestServerShutdown_ReturnsContextErrWhenTerminalJoinTimesOut(t *testing.T) {
+	srv := NewServer(Config{RemoteControl: true, WebMutations: true})
+
+	// Simulate an active terminal handler whose teardown exceeds Shutdown's deadline.
+	srv.terminalWSWG.Add(1)
+	defer srv.terminalWSWG.Done()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	err := srv.Shutdown(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Shutdown err = %v, want context.DeadlineExceeded", err)
 	}
 }

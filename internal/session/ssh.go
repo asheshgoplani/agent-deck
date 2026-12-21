@@ -2769,7 +2769,11 @@ func (r *SSHRunner) sshAttachArgs(args ...string) []string {
 // connection (-o ControlMaster=no -o ControlPath=none) with ServerAlive
 // keepalives so long-lived browser terminals cannot exhaust the shared
 // ControlMaster's MaxSessions slots and dead links tear down cleanly.
-func (r *SSHRunner) WebAttachCommand(sessionID string) (*exec.Cmd, error) {
+// When ignoreSize is true (phone web terminals), it sets
+// AGENTDECK_ATTACH_IGNORE_SIZE=1 so upgraded remotes attach with
+// `tmux attach-session -f ignore-size` on tmux 3.2+ while older remotes still
+// attach cleanly without rejecting an unknown CLI flag.
+func (r *SSHRunner) WebAttachCommand(sessionID string, ignoreSize bool) (*exec.Cmd, error) {
 	if err := ValidateSSHHost(r.Host); err != nil {
 		return nil, err
 	}
@@ -2779,7 +2783,11 @@ func (r *SSHRunner) WebAttachCommand(sessionID string) (*exec.Cmd, error) {
 	if err := checkRemoteID("session id", sessionID); err != nil {
 		return nil, err
 	}
-	remoteCmd := "env TERM=xterm-256color COLORTERM=truecolor " + r.buildRemoteCommand("session", "attach", sessionID)
+	envPrefix := "env TERM=xterm-256color COLORTERM=truecolor "
+	if ignoreSize {
+		envPrefix += "AGENTDECK_ATTACH_IGNORE_SIZE=1 "
+	}
+	remoteCmd := envPrefix + r.buildRemoteCommand("session", "attach", sessionID)
 	args := append([]string{"-tt", "-o", "ControlMaster=no"}, r.dedicatedSSHArgs(remoteCmd)...)
 	// #nosec G204 -- fixed binary; host and sessionID are validated above and
 	// the remote command is built from shellQuote'd operands.

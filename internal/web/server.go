@@ -538,6 +538,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	select {
 	case <-wsDone:
 	case <-ctx.Done():
+		if err == nil {
+			err = ctx.Err()
+		}
 	}
 
 	return err

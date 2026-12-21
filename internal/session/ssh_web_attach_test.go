@@ -14,7 +14,7 @@ func TestSSHRunnerWebAttachCommand(t *testing.T) {
 		SSHConfig:     "/tmp/custom_ssh_config",
 	})
 
-	cmd, err := r.WebAttachCommand("sess-123")
+	cmd, err := r.WebAttachCommand("sess-123", false)
 	if err != nil {
 		t.Fatalf("WebAttachCommand: %v", err)
 	}
@@ -50,17 +50,33 @@ func TestSSHRunnerWebAttachCommand(t *testing.T) {
 			t.Fatalf("remoteCmd %q missing %q", remoteCmd, want)
 		}
 	}
+	if strings.Contains(remoteCmd, "AGENTDECK_ATTACH_IGNORE_SIZE=1") {
+		t.Fatalf("desktop attach unexpectedly set AGENTDECK_ATTACH_IGNORE_SIZE: %q", remoteCmd)
+	}
+
+	phoneCmd, err := r.WebAttachCommand("sess-123", true)
+	if err != nil {
+		t.Fatalf("WebAttachCommand(ignoreSize=true): %v", err)
+	}
+	phoneSep := slices.Index(phoneCmd.Args, "--")
+	if phoneSep < 0 || phoneSep+2 >= len(phoneCmd.Args) {
+		t.Fatalf("expected '-- <host> <remoteCmd>' in %q", phoneCmd.Args)
+	}
+	phoneRemoteCmd := phoneCmd.Args[phoneSep+2]
+	if !strings.Contains(phoneRemoteCmd, "env TERM=xterm-256color COLORTERM=truecolor AGENTDECK_ATTACH_IGNORE_SIZE=1 ") {
+		t.Fatalf("phone remoteCmd %q missing AGENTDECK_ATTACH_IGNORE_SIZE=1", phoneRemoteCmd)
+	}
 }
 
 func TestSSHRunnerWebAttachCommandRejectsUnsafeInputs(t *testing.T) {
 	badHost := NewSSHRunner("bad", RemoteConfig{Host: "-oProxyCommand=evil"})
-	if _, err := badHost.WebAttachCommand("sess-123"); err == nil {
+	if _, err := badHost.WebAttachCommand("sess-123", false); err == nil {
 		t.Fatal("expected option-shaped host to be rejected")
 	}
 
 	goodHost := NewSSHRunner("ok", RemoteConfig{Host: "alice@box.ts.net"})
 	for _, badID := range []string{"", "-flag", "a;whoami", "../escape", "has space"} {
-		if _, err := goodHost.WebAttachCommand(badID); err == nil {
+		if _, err := goodHost.WebAttachCommand(badID, true); err == nil {
 			t.Fatalf("expected sessionID %q to be rejected", badID)
 		}
 	}

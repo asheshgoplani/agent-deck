@@ -28,7 +28,7 @@ type remoteSessionRunner interface {
 	StopSession(ctx context.Context, sessionID string) error
 	RestartSession(ctx context.Context, sessionID string) error
 	DeleteSession(ctx context.Context, sessionID string) error
-	WebAttachCommand(sessionID string) (*exec.Cmd, error)
+	WebAttachCommand(sessionID string, ignoreSize bool) (*exec.Cmd, error)
 }
 
 func configuredRemoteSessionRunner(name string) (remoteSessionRunner, error) {
@@ -636,7 +636,8 @@ func (s *Server) handleRemoteSessionWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	cmd, err := runner.WebAttachCommand(sessionID)
+	ignoreSize := r.URL.Query().Get("ignore-size") == "1"
+	cmd, err := runner.WebAttachCommand(sessionID, ignoreSize)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid remote attach target")
 		return
