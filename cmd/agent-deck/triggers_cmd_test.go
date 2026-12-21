@@ -664,3 +664,49 @@ func TestTriggerScanPerFileRetention(t *testing.T) {
 		})
 	}
 }
+
+func TestTriggerScanLegacyAndAgeBound(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "0")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	db := openRunTestDB(t)
+	dir := triggers.DefaultScanDirs(home).SystemdUser
+	path := filepath.Join(dir, "old.service")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := statedb.TriggerRow{ID: "heartbeat:old", Kind: "heartbeat", Source: "old", Unit: "old", ConfigPath: path, Target: "ops"}
+	gone := statedb.TriggerRow{ID: "heartbeat:gone", Kind: "heartbeat", Source: "gone", Unit: "gone", ConfigPath: filepath.Join(dir, "gone.service")}
+	if err := db.ReplaceScannedTriggers([]statedb.TriggerRow{old, gone}); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(time.Hour).Truncate(time.Second)
+	if err := triggers.SetMute(db, "", old.ID, until); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DB().Exec("UPDATE triggers SET updated_at = ?", time.Now().Add(-8*24*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTriggerScan(db, ""); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.DB().QueryRow("SELECT COUNT(*) FROM triggers").Scan(&count); err != nil || count != 0 {
+		t.Errorf("retained %d stale scan rows: %v", count, err)
+	}
+	if got := triggers.MutedUntil(db, old.ID, time.Now()); !got.Equal(until) {
+		t.Errorf("mute after age bound = %v, want %v", got, until)
+	}
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("[Service]\nExecStart=agent-deck session start ops\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTriggerScan(db, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := triggers.MutedUntil(db, "systemd:old", time.Now()); !got.Equal(until) {
+		t.Errorf("rekeyed legacy mute = %v, want %v", got, until)
+	}
+}

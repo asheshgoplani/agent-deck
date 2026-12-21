@@ -120,3 +120,35 @@ func TestScanOnlyMuteIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestScanOnlyMuteDuringAbsence(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "0")
+	db := openDB(t)
+	unit := Found{Kind: KindSystemd, Unit: "check", Target: "ops"}
+	until := time.Now().Add(time.Hour).Truncate(time.Second)
+	if err := ApplyScan(db, "", "box", []Found{unit}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMute(db, "", unit.ID(), until); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyScan(db, "", "box", nil); err != nil {
+		t.Fatal(err)
+	}
+	fire := Fire{Source: Source{Kind: unit.Kind, Name: unit.Unit}, Target: unit.Target, Outcome: OutcomeMuted}
+	if err := Record(db, "", "box", fire); err != nil {
+		t.Fatal(err)
+	}
+	if got := MutedUntil(db, unit.ID(), time.Now()); !got.Equal(until) {
+		t.Errorf("recording a muted fire hid the mute: got %v, want %v", got, until)
+	}
+	if err := SetMute(db, "", unit.ID(), time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyScan(db, "", "box", []Found{unit}); err != nil {
+		t.Fatal(err)
+	}
+	if got := MutedUntil(db, unit.ID(), time.Now()); !got.IsZero() {
+		t.Errorf("unmute lost: %v", got)
+	}
+}
