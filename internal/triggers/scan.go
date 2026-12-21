@@ -166,13 +166,51 @@ func unquote(s string) string {
 // assignment in the same script (VAR=x, VAR=${VAR:-x}); otherwise it stays
 // unknown rather than guessed.
 func describe(f *Found, command string) bool {
+	args := splitCommandTokens(command)
+	if f.Kind == KindSystemd {
+		if rest := systemdSessionArgs(args); rest != nil {
+			return describeAgentDeckArgs(f, rest)
+		}
+	}
+	for i := range args {
+		args[i] = unquote(args[i])
+	}
 	text := command
-	if script := scriptPath(command); script != "" {
+	if script := scriptPathFromArgs(args); script != "" {
 		if body, ok := readCapped(script); ok {
 			text = command + "\n" + body
 		}
 	}
 	return describeText(f, text)
+}
+
+// systemdSessionArgs lets direct ExecStart session commands share launchd's
+// option handling. Leave launch and shell wrappers on the text path.
+func systemdSessionArgs(args []string) []string {
+	if len(args) == 0 || filepath.Base(unquote(args[0])) != "agent-deck" {
+		return nil
+	}
+	for i := 1; i < len(args); i++ {
+		name, _, inline := strings.Cut(args[i], "=")
+		switch name {
+		case "-p", "--profile", "-profile":
+			if name == "-profile" {
+				args[i] = "-" + args[i] // normalize only the global ExecStart option
+			}
+			if !inline {
+				i++
+			}
+		default:
+			if args[i] == "session" && i+1 < len(args) {
+				switch args[i+1] {
+				case "send", "start", "restart":
+					return args[1:]
+				}
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 func describeText(f *Found, text string) bool {
@@ -358,6 +396,13 @@ func describeAgentDeckArgs(f *Found, rest []string) bool {
 			seenSubcmd = true
 		}
 	}
+	if f.Kind == KindSystemd {
+		// ExecStart contains text, so unquote values and keep dynamic
+		// references unknown. There are no script assignments to resolve.
+		profile = resolveWord("", profile)
+		source = resolveWord("", source)
+		target = resolveWord("", target)
+	}
 	if verb == "" || (verb != "launch" && !haveTarget) {
 		if source != "" {
 			f.Source = source
@@ -448,17 +493,6 @@ func lookupVar(text, name, fallback string) string {
 		val = fallback
 	}
 	return val
-}
-
-// scriptPath returns the script a command runs: the first absolute path
-// argument (after an interpreter such as /bin/bash) that is a regular file.
-func scriptPath(command string) string {
-	tokens := splitCommandTokens(command)
-	args := make([]string, len(tokens))
-	for i, tok := range tokens {
-		args[i] = unquote(tok)
-	}
-	return scriptPathFromArgs(args)
 }
 
 func scriptPathFromArgs(args []string) string {

@@ -437,9 +437,10 @@ func TestScanReviewFindingsR6ToR8(t *testing.T) {
 		}
 	})
 
-	t.Run("R7_launchd_value_options_before_target", func(t *testing.T) {
+	t.Run("R7_launchd_and_systemd_value_options_before_target", func(t *testing.T) {
 		dir := t.TempDir()
 		launchDir := filepath.Join(dir, "LaunchAgents")
+		sysDir := filepath.Join(dir, "systemd")
 
 		sendPlist := `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -486,7 +487,10 @@ func TestScanReviewFindingsR6ToR8(t *testing.T) {
 </dict></plist>`
 		writeFile(t, filepath.Join(launchDir, "com.example.restart-env.plist"), restartPlist)
 
-		found := Scan(ScanDirs{LaunchAgents: launchDir})
+		writeFile(t, filepath.Join(sysDir, "send-timeout.service"),
+			"[Service]\nExecStart=/usr/local/bin/agent-deck session send --timeout 30s ops-sys \"ping\"\n")
+
+		found := Scan(ScanDirs{LaunchAgents: launchDir, SystemdUser: sysDir})
 		byUnit := map[string]Found{}
 		for _, f := range found {
 			byUnit[f.Unit] = f
@@ -499,6 +503,9 @@ func TestScanReviewFindingsR6ToR8(t *testing.T) {
 		}
 		if f, ok := byUnit["com.example.restart-env"]; !ok || f.Verb != "restart" || f.Target != "ops-restart" {
 			t.Fatalf("restart-env = %+v, want restart ops-restart", f)
+		}
+		if f, ok := byUnit["send-timeout"]; !ok || f.Verb != "send" || f.Target != "ops-sys" {
+			t.Fatalf("systemd send-timeout = %+v, want send ops-sys", f)
 		}
 	})
 
@@ -523,4 +530,23 @@ func TestScanReviewFindingsR6ToR8(t *testing.T) {
 			t.Fatalf("continued-comment = %+v (found=%+v), want work restart ops-comment", f, found)
 		}
 	})
+}
+
+func TestScanReviewR9SystemdSessionOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name, args, target, profile string
+	}{
+		{"timeout", "session send --timeout 30s ops-sys", "ops-sys", ""},
+		{"profile", "-profile work session send ops-b", "ops-b", "work"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "send.service"),
+				"[Service]\nExecStart=/usr/local/bin/agent-deck "+tc.args+"\n")
+			found := Scan(ScanDirs{SystemdUser: dir})
+			if len(found) != 1 || found[0].Verb != "send" || found[0].Target != tc.target || found[0].TargetProfile != tc.profile {
+				t.Fatalf("found %+v, want send target=%q profile=%q", found, tc.target, tc.profile)
+			}
+		})
+	}
 }
