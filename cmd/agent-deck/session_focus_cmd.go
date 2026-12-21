@@ -37,13 +37,13 @@ func handleSessionAttach(profile string, args []string) {
 
 	identifier := fs.Arg(0)
 
-	// Load sessions
-	instances, releaseStore, err := openSessionInstances(profile)
-	defer releaseStore()
+	// Load sessions. The store stays open: the visit below is written through it.
+	storage, instances, _, err := loadSessionData(profile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
 	}
+	defer func() { _ = storage.Close() }()
 
 	// Resolve session (allow current session detection)
 	inst, errMsg, errCode := ResolveSessionOrCurrent(identifier, instances)
@@ -77,6 +77,25 @@ func handleSessionAttach(profile string, args []string) {
 		if err := inst.OpenShellHere(*shellMode); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: open shell here: %v\n", err)
 			exitCLI(1)
+		}
+	}
+
+	// Attaching is the user looking at the session: acknowledge a waiting one
+	// and persist it, under the same rule as the TUI's attach
+	// (acknowledgeWaitingVisitAt in internal/ui/visit_ack.go). A remote attach
+	// runs this command over SSH, so without it the remote's state DB keeps
+	// the session waiting no matter how often the user enters and leaves it.
+	// CLI commands run before main registers statedb's global, so write
+	// through this command's own store. SetAcknowledgedAt leaves a row that
+	// went back to running alone, and a turn that ends after the visit stays
+	// unseen.
+	if inst.GetStatusThreadSafe() == session.StatusWaiting {
+		visitedAt := time.Now()
+		inst.AcknowledgeVisitAt(visitedAt)
+		if db := storage.GetDB(); db != nil {
+			if _, err := db.SetAcknowledgedAt(inst.ID, visitedAt); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: could not mark '%s' seen: %v\n", inst.Title, err)
+			}
 		}
 	}
 
