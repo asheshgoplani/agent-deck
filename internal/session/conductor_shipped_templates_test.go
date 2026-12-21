@@ -160,7 +160,7 @@ func TestShippedV11624PerNameTemplatesAreCurrent(t *testing.T) {
 // TestShippedV11628SharedTemplateMigratesToHarnessControl pins that the shared
 // instructions file v1.16.25 through v1.16.29 wrote (hash rendered from the
 // v1.16.28 and v1.16.29 tags' source, identical for every agent) is among the
-// four newest reconstructed generations, so adding the `/cmd` quick command migrates those
+// six newest reconstructed generations, so adding the `/cmd` quick command migrates those
 // conductors in place instead of treating them as user-edited.
 func TestShippedV11628SharedTemplateMigratesToHarnessControl(t *testing.T) {
 	const v11628Shared = "ca0ef2c586139fc84ce2fffdd3e82dfd023657ec41a60422f4bc2ac508caf377"
@@ -176,14 +176,14 @@ func TestShippedV11628SharedTemplateMigratesToHarnessControl(t *testing.T) {
 			}
 			oldGenerations := renderConductorInstructionsGenerations(conductorSharedClaudeMDTemplate, "", DefaultProfile, spec)
 			shipped := -1
-			// Five: the Standing Orders section added one generation on top.
-			for i, g := range oldGenerations[:5] {
+			// Six including the Antigravity and Standing Orders changes.
+			for i, g := range oldGenerations[:6] {
 				if fmtHash(g) == v11628Shared {
 					shipped = i
 				}
 			}
 			if shipped < 0 {
-				t.Fatalf("none of the four newest reconstructed generations is what v1.16.28 shipped %s", v11628Shared)
+				t.Fatalf("none of the six newest reconstructed generations is what v1.16.28 shipped %s", v11628Shared)
 			}
 			path := filepath.Join(t.TempDir(), spec.InstructionsFileName)
 			if err := os.WriteFile(path, []byte(oldGenerations[shipped]), 0o644); err != nil {
@@ -220,8 +220,8 @@ func TestNoOpRuleOnlySharedTemplateMigratesToHarnessControl(t *testing.T) {
 				t.Fatal("the rule-only generation must carry the no-op rule and no /cmd row")
 			}
 			oldGenerations := renderConductorInstructionsGenerations(conductorSharedClaudeMDTemplate, "", DefaultProfile, spec)
-			// [0] is pre-Standing-Orders, [1] pre-#2972, [2] the rule-only release.
-			if len(oldGenerations) < 3 || oldGenerations[2] != ruleOnly {
+			// [0] is pre-Antigravity, [1] pre-Standing-Orders, [2] pre-#2972, [3] the rule-only release.
+			if len(oldGenerations) < 4 || oldGenerations[3] != ruleOnly {
 				t.Fatal("the rule-only release is not the generation after the pre-#2972 one")
 			}
 			path := filepath.Join(t.TempDir(), spec.InstructionsFileName)

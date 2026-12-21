@@ -43,8 +43,8 @@ func TestConductorSharedTemplate_SessionsSkipsArchivedRows(t *testing.T) {
 			noOrders := renderConductorInstructionsTemplate(preStandingOrdersConductorInstructionsTemplate(conductorSharedClaudeMDTemplate), "", DefaultProfile, spec)
 			before := strings.Replace(noOrders, row, conductorSessionsRowBefore2972, 1)
 			gens := renderConductorInstructionsGenerations(conductorSharedClaudeMDTemplate, "", DefaultProfile, spec)
-			if len(gens) < 2 || gens[1] != before {
-				t.Fatal("the pre-#2972 shared file is not the newest reconstructed generation")
+			if len(gens) < 3 || gens[2] != before {
+				t.Fatal("the pre-#2972 shared file was not reconstructed after the pre-Standing-Orders generation")
 			}
 			path := filepath.Join(t.TempDir(), spec.InstructionsFileName)
 			if err := os.WriteFile(path, []byte(before), 0o644); err != nil {

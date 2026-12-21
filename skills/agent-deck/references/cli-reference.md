@@ -1198,11 +1198,11 @@ agent-deck skill attach <session> <skill> [--source <name>] [--restart] [--json]
 ```
 
 - `--source`: Force source when name is ambiguous
-- `--restart`: Restart session immediately after attach for Claude, Gemini, and Codex sessions
+- `--restart`: Restart session immediately after attach for Claude, Gemini, Codex, Hermes, and Antigravity sessions
 
 Attach target root is runtime-specific:
 - Claude-compatible sessions -> `<project>/.claude/skills`
-- Gemini, Codex, and Pi sessions -> `<project>/.agents/skills`
+- Gemini, Codex, Pi, and Antigravity sessions -> `<project>/.agents/skills`
 
 ### skill detach
 
@@ -1211,7 +1211,7 @@ agent-deck skill detach <session> <skill> [--source <name>] [--restart] [--json]
 ```
 
 - `--source`: Filter by source when detaching
-- `--restart`: Restart session immediately after detach for Claude, Gemini, and Codex sessions
+- `--restart`: Restart session immediately after detach for Claude, Gemini, Codex, Hermes, and Antigravity sessions
 
 ### skill source list
 
@@ -1321,7 +1321,8 @@ agent-deck conductor list [--profile <name>]
 
 - `setup` creates `<conductor dir>/<name>/` plus `meta.json` (conductor dir: `[conductor].dir`, else `~/.local/share/agent-deck/conductor`, with legacy `~/.agent-deck/conductor` as a fallback) and registers `conductor-<name>` session in the selected profile.
 - Re-running `setup <name>` without `--agent` keeps the conductor's existing agent (new conductors default to `claude`); pass `--agent` explicitly to switch. On a switch, the previous agent's instructions file (`CLAUDE.md` / `AGENTS.md` / `HERMES.md`) is deleted only if it still matches the generated template; an edited file is renamed to `<file>.bak-<timestamp>`.
-- `setup` also installs shared `<conductor dir>/CLAUDE.md` (or symlink via `--shared-claude-md`).
+- `--agent agy` and `--agent antigravity` both select Antigravity CLI in the disposable `channel-test` lab only. Use `--json --no-heartbeat --no-orders` in the isolated lab with `AGENTDECK_CHANNEL_LAB` set to its socket path. The legacy bridge ignores these sessions. Setup stores `antigravity` and uses the `agy` launcher. Changes to or from Antigravity require a stopped conductor with no native channels or existing `env` or `env_file`.
+- `setup` also installs shared instructions in the conductor directory (`CLAUDE.md`, `AGENTS.md` or `HERMES.md`). Use `--shared-instructions-md` to link your own file.
 - Heartbeat timers run per conductor (default every 15 minutes) and can be disabled with `--no-heartbeat`.
 - Heartbeat sends use non-blocking `session send --json --no-wait` to avoid timeout churn when sessions are busy. A send the idle gate skipped or a muted trigger dropped (`"skipped": true` / `"muted": true`) is not saved as delivered, so the same tick is offered again next time.
 - `heartbeat.sh` takes `<conductor dir>/<name>/heartbeat.lock` with `flock -n` (a second run exits 0; without `flock`, as on macOS, it runs unlocked). When the conductor is `error`, `stopped` or missing it appends `heartbeat: conductor <name> is <status>; heartbeat not sent` to `heartbeat.log` and queues one `conductor notify --tier urgent` item, once per outage (cleared when it is `idle` or `waiting` again).

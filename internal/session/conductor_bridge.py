@@ -91,7 +91,8 @@ except ImportError:
 # byte-identical with the embedded copy in conductor_templates.go.
 APP_DIR_NAME = "agent-deck"
 
-# Keep aligned with conductorAgentSpecs; setup persists these canonical names.
+# Only runtimes supported by the legacy bridge. The disposable Antigravity
+# setup must stay out of discovery until exact turn receipts are available.
 CONDUCTOR_AGENTS = frozenset({"claude", "codex", "hermes", "pi"})
 
 

@@ -175,12 +175,17 @@ const conductorStandingOrdersSection = "\n\n## Standing Orders\n\n" +
 	"```\n\n" +
 	"A timer runs each due check every minute with no AI. You are woken only when its output changes, by a message starting `[ORDER <name>]` with the old and new output, the `do:` text and the ask-first list. In that turn: if the change needs nothing, reply exactly `NO_REPLY`; ask the user (a `NEED:` line or `agent-deck ask`) before anything on the ask-first list, since nobody is watching and a permission prompt is denied; never add, change or remove orders (the CLI refuses from an order-started turn)."
 
+// Only the shared template lists the conductor runtimes.
+func preAntigravityConductorInstructionsTemplate(template string) string {
+	return strings.Replace(template, "is claude, codex, hermes, pi or agy", "is claude, codex, hermes or pi", 1)
+}
+
 // preStandingOrdersConductorInstructionsTemplate reconstructs the template
 // from before the Standing Orders section, so a conductor written then is
 // recognised as generated and migrated. Per-name templates never carried
 // it, so this is a no-op there.
 func preStandingOrdersConductorInstructionsTemplate(template string) string {
-	return strings.Replace(template, conductorStandingOrdersSection, "", 1)
+	return strings.Replace(preAntigravityConductorInstructionsTemplate(template), conductorStandingOrdersSection, "", 1)
 }
 
 // conductorHeartbeatReplyDoc is the tail of the heartbeat reply-format
@@ -210,7 +215,11 @@ const (
 // those releases is treated as user-edited and left alone.
 func conductorInstructionsGenerations(template string) []string {
 	var gens []string
-	// Newest first: the release before the Standing Orders section.
+	if noAgy := preAntigravityConductorInstructionsTemplate(template); noAgy != template {
+		gens = append(gens, noAgy)
+		template = noAgy
+	}
+	// The release before the Standing Orders section.
 	if noOrders := preStandingOrdersConductorInstructionsTemplate(template); noOrders != template {
 		gens = append(gens, noOrders)
 		template = noOrders
@@ -300,7 +309,7 @@ Each conductor has its own identity in its subdirectory and its own policy in PO
 | ` + "`" + `agent-deck -p <PROFILE> session start <id_or_title>` + "`" + ` | Start a stopped session |
 | ` + "`" + `agent-deck -p <PROFILE> session stop <id_or_title>` + "`" + ` | Stop a running session |
 | ` + "`" + `agent-deck -p <PROFILE> session restart <id_or_title>` + "`" + ` | Restart a managed session |
-| ` + "`" + `agent-deck -p <PROFILE> add <path> -t "Title" -c <tool> -g "group"` + "`" + ` | Create a new session. ` + "`" + `<tool>` + "`" + ` is claude, codex, hermes or pi; default to this conductor's own tool. |
+| ` + "`" + `agent-deck -p <PROFILE> add <path> -t "Title" -c <tool> -g "group"` + "`" + ` | Create a new session. ` + "`" + `<tool>` + "`" + ` is claude, codex, hermes, pi or agy; default to this conductor's own tool. |
 | ` + "`" + `agent-deck -p <PROFILE> launch <path> -t "Title" -c <tool> -g "group" -m "prompt"` + "`" + ` | Create + start + send initial prompt in one command (preferred for new task sessions) |
 | ` + "`" + `agent-deck -p <PROFILE> add <path> -t "Title" -c <tool> --worktree feature/branch -b` + "`" + ` | Create a new session with a worktree |
 

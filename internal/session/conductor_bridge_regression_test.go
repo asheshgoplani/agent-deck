@@ -567,3 +567,14 @@ func pyQuote(s string) string {
 	b.WriteByte('"')
 	return b.String()
 }
+
+func TestConductorBridgeAntigravityDiscovery(t *testing.T) {
+	runBridgeRegressionScenario(t, `
+base = bridge.CONDUCTOR_DIR / "ops"
+base.mkdir()
+for name in ("antigravity", " AGY "):
+    (base / "meta.json").write_text(json.dumps({"name": "ops", "agent": name}))
+    assert bridge.discover_conductors() == []
+    assert bridge._load_conductor_agent("ops") is None
+`)
+}
