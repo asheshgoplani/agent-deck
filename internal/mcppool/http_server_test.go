@@ -490,3 +490,126 @@ func TestHTTPServer_RepeatedStopJoinsFinishingAttemptDuringRestart(t *testing.T)
 		t.Fatal("concurrent Start did not return")
 	}
 }
+
+// TestLaneStartupExitPublishesTerminalState verifies that if a newly spawned
+// child exits right as waitReady succeeds, Start's canceled-success cleanup
+// publishes StatusFailed (never leaving StatusStarting stuck with no process),
+// so HTTPPool's health monitor can recover the server.
+func TestLaneStartupExitPublishesTerminalState(t *testing.T) {
+	t.Setenv("AGENT_DECK_MCP_ISOLATION", "0")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	script := writeTestScript(t, "echo $$ > \"$1\"\nexec sleep 30\n")
+
+	var (
+		probeCount int
+		mu         sync.Mutex
+		probe2Hit  = make(chan struct{})
+		release    = make(chan struct{})
+	)
+
+	var server *HTTPServer
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		probeCount++
+		n := probeCount
+		mu.Unlock()
+
+		// First probe is Start's external-server check: report unavailable so Start spawns the child.
+		if n == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+
+		// Wait until the child has written its PID so we can kill it right as readiness succeeds.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if raw, err := os.ReadFile(pidFile); err == nil && strings.TrimSpace(string(raw)) != "" {
+				break
+			}
+			if time.Now().After(deadline) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		// Hold server.mu across the 200 response so Start reaches its post-waitReady
+		// s.mu.Lock() only after the child has exited and attempt.cancel() has run.
+		if n == 2 {
+			server.mu.Lock()
+			close(probe2Hit)
+			w.WriteHeader(http.StatusOK)
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			<-release
+			server.mu.Unlock()
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	server = NewHTTPServer(context.Background(), "startup-exit", ts.URL, ts.URL, "sh", []string{script, pidFile}, nil, 5*time.Second)
+
+	startDone := make(chan error, 1)
+	go func() {
+		startDone <- server.Start()
+	}()
+
+	select {
+	case <-probe2Hit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for waitReady probe")
+	}
+
+	rawPID, err := os.ReadFile(pidFile)
+	if err != nil {
+		close(release)
+		t.Fatalf("read child pid: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+	if err != nil {
+		close(release)
+		t.Fatalf("parse child pid %q: %v", string(rawPID), err)
+	}
+
+	// Read the live attempt while the handler holds server.mu, kill the child,
+	// and wait until the monitor goroutine cancels attempt.ctx (before monitor
+	// blocks on server.mu.Lock()).
+	attempt := server.attempt
+	if attempt == nil {
+		close(release)
+		t.Fatal("expected active attempt during waitReady")
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		close(release)
+		t.Fatalf("kill child pid %d: %v", pid, err)
+	}
+	select {
+	case <-attempt.ctx.Done():
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("timed out waiting for monitor goroutine to cancel attempt after child exit")
+	}
+	close(release)
+
+	select {
+	case err := <-startDone:
+		if err == nil {
+			t.Fatal("Start succeeded after child exited during readiness, want error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start did not return after child exit")
+	}
+
+	if got := server.GetStatus(); got != StatusFailed {
+		t.Fatalf("status after startup child exit = %v, want %v", got, StatusFailed)
+	}
+	if !server.StartedByUs() {
+		t.Fatal("expected StartedByUs() to be true so health monitor can restart the server")
+	}
+}

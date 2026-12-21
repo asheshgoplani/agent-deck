@@ -537,6 +537,7 @@ func (s *HTTPServer) Start() error {
 			httpLog.Warn("waitready_reap_timeout",
 				slog.String("mcp", s.name))
 		}
+		startErr := fmt.Errorf("HTTP server %s stopped during startup", s.name)
 		s.mu.Lock()
 		if reaped {
 			if s.attempt == attempt {
@@ -546,8 +547,12 @@ func (s *HTTPServer) Start() error {
 			s.retireAttemptLocked(attempt)
 		}
 		s.pruneFinishedRetiringLocked()
+		if !attempt.stopping && s.status == StatusStarting {
+			s.status = StatusFailed
+			s.lastError = startErr
+		}
 		s.mu.Unlock()
-		return fmt.Errorf("HTTP server %s stopped during startup", s.name)
+		return startErr
 	}
 	s.status = StatusRunning
 	s.startedByUs = true
