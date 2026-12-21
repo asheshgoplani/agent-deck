@@ -4213,17 +4213,30 @@ class ChannelLedger:
     def close(self):
         self.db.close()
 
-    def reserve(self, event):
+    def reserve(self, event, *, discord_filter=None):
         """Freeze authorized source data before media I/O. Never store signed URLs."""
         key = tuple(event[x] for x in ("provider", "account", "room", "message"))
-        if not all(key) or not event["sender"] or not (event["text"].strip() or event["files"]):
+        if discord_filter and key[0] != "discord":
+            raise ValueError("unexpected Discord disposition")
+        if not all(key) or not event["sender"] or not (discord_filter or event["text"].strip() or event["files"]):
             raise ValueError("incomplete channel event")
         payload = json.dumps(event, sort_keys=True)
+        # All outcomes compete for one source key. The filter reason is an
+        # audit record, never another way to accept the same provider ID.
+        state = "done" if discord_filter else ("staging" if event["files"] else "ready")
         with self.db:
-            self.db.execute(
+            inserted = self.db.execute(
                 """INSERT INTO events(provider,account,room,message,payload,state)
                    VALUES (?,?,?,?,?,?) ON CONFLICT(provider,account,room,message) DO NOTHING""",
-                (*key, payload, "staging" if event["files"] else "ready"))
+                (*key, payload, state)).rowcount
+            if inserted and key[0] == "discord":
+                if self.db.execute(
+                        "SELECT 1 FROM filtered WHERE account=? AND room=? AND message=?", key[1:]).fetchone():
+                    # Pre-unification filters lack the original payload. Roll back
+                    # this insert instead of guessing that a retry is identical.
+                    raise ValueError("unverifiable prior Discord filter")
+                if discord_filter:
+                    self.db.execute("INSERT INTO filtered VALUES(?,?,?,?)", (*key[1:], discord_filter))
             row = self.db.execute(
                 "SELECT seq,state,payload FROM events WHERE provider=? AND account=? AND room=? AND message=?",
                 key).fetchone()
@@ -4288,20 +4301,14 @@ async def admit_discord_dm(ledger, binding, bot_id, message, stage):
             or not isinstance(item["size"], int) or not 0 < item["size"] <= 10 * 1024 * 1024
             for item in files) or sum(item["size"] for item in files) > 25 * 1024 * 1024):
         reason = "unsupported media"
-    key = (str(bot_id), str(message.channel.id), str(message.id))
-    if reason:
-        with ledger.db:
-            ledger.db.execute("INSERT OR IGNORE INTO filtered VALUES(?,?,?,?)", (*key, reason))
-        return True
-    if ledger.db.execute("SELECT 1 FROM filtered WHERE account=? AND room=? AND message=?", key).fetchone():
-        raise ValueError("changed filtered message")
-    for item in message.attachments:
-        if hasattr(item, "url") and not urllib.parse.urlsplit(item.url).path.startswith(
-                f"/attachments/{message.channel.id}/"):
-            raise ValueError("unexpected Discord attachment room")
-    seq, state = ledger.reserve(dict(provider="discord", account=str(bot_id),
-                                     room=str(message.channel.id), message=str(message.id),
-                                     sender=str(message.author.id), text=message.content or "", files=files))
+    if not reason:
+        for item in message.attachments:
+            if hasattr(item, "url") and not urllib.parse.urlsplit(item.url).path.startswith(
+                    f"/attachments/{message.channel.id}/"):
+                raise ValueError("unexpected Discord attachment room")
+    event = dict(provider="discord", account=str(bot_id), room=str(message.channel.id),
+                 message=str(message.id), sender=str(message.author.id), text=message.content or "", files=files)
+    seq, state = ledger.reserve(event, discord_filter=reason)
     if state == "staging":
         directory = ledger.media_dir / str(seq)
         directory.mkdir(mode=0o700, exist_ok=True)

@@ -156,3 +156,54 @@ def test_filtered_dm_does_not_block_next_message(tmp_path):
     assert asyncio.run(bridge.admit_discord_dm(q, binding, 9, message, None))
     assert q.head()["message"] == "13"
     q.close()
+
+
+@pytest.mark.parametrize("original,changed,has_pdf,pending", [
+    ("hello", "", False, 1),
+    ("", "hello", False, 0),
+    ("", "  ", False, 0),
+    ("first", "second", True, 0),
+])
+def test_filtered_dm_shares_event_identity_after_restart(tmp_path, original, changed, has_pdf, pending):
+    binding = dict(account="9", room="5", sender="43")
+    files = [SimpleNamespace(id=100, size=1, content_type="application/pdf")] if has_pdf else []
+    message = SimpleNamespace(id=12, guild=None, author=SimpleNamespace(bot=False, id=43),
+                              channel=SimpleNamespace(id=5), content=original, attachments=files)
+    q = open_queue(tmp_path)
+    assert asyncio.run(bridge.admit_discord_dm(q, binding, 9, message, None))
+    q.close()
+    q = open_queue(tmp_path)
+    message.content = changed
+    with pytest.raises(ValueError):
+        asyncio.run(bridge.admit_discord_dm(q, binding, 9, message, None))
+    message.content = original
+    assert asyncio.run(bridge.admit_discord_dm(q, binding, 9, message, None))
+    assert q.db.execute("SELECT COUNT(*) FROM filtered").fetchone()[0] == 1 - pending
+    assert q.count() == pending
+    q.close()
+
+
+def test_filtered_dm_conflict_with_changed_metadata(tmp_path):
+    q = open_queue(tmp_path)
+    binding = dict(account="9", room="5", sender="43")
+    file = SimpleNamespace(id=100, size=1, content_type="application/pdf")
+    message = SimpleNamespace(id=12, guild=None, author=SimpleNamespace(bot=False, id=43),
+                              channel=SimpleNamespace(id=5), content="", attachments=[file])
+    assert asyncio.run(bridge.admit_discord_dm(q, binding, 9, message, None))
+    file.size = 2
+    with pytest.raises(ValueError):
+        asyncio.run(bridge.admit_discord_dm(q, binding, 9, message, None))
+    assert q.count() == 0
+    q.close()
+
+
+def test_unverifiable_legacy_filter_stays_closed(tmp_path):
+    q = open_queue(tmp_path)
+    with q.db:
+        q.db.execute("INSERT INTO filtered VALUES('9','5','12','empty')")
+    message = SimpleNamespace(id=12, guild=None, author=SimpleNamespace(bot=False, id=43),
+                              channel=SimpleNamespace(id=5), content="", attachments=[])
+    with pytest.raises(ValueError):
+        asyncio.run(bridge.admit_discord_dm(q, dict(account="9", room="5", sender="43"), 9, message, None))
+    assert q.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
+    q.close()
