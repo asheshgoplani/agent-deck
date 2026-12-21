@@ -108,7 +108,13 @@ def test_claude_thinking_is_not_a_final_answer():
     partial = line("user", None, "A", "prompt") + line("assistant", "A", "B", [{"type": "thinking"}])
     assert claude_result(partial, "session", "prompt", "trial") is None
     data = partial + line("assistant", "B", "C", [{"type":"text", "text":"trial ACK"}])
-    assert claude_result(data, "session", "prompt", "trial") == ("session", "ACK")
+    assert claude_result(data, "session", "prompt", "trial") is None
+    final = (json.dumps(dict(type="system", subtype="turn_duration", parentUuid="C",
+                             sessionId="session"))+"\n").encode()
+    assert claude_result(data + final, "session", "prompt", "trial") == ("session", "ACK")
+    with pytest.raises(ValueError):
+        claude_result(data + line("assistant", "C", "D", [{"type":"text", "text":"extra"}]),
+                      "session", "prompt", "trial")
     with pytest.raises(ValueError):
         claude_result(data, "session", "prompt", "old")
 
@@ -241,3 +247,79 @@ def test_disposable_dm_steps_are_constrained():
         proof_input(1, dict(text=""), [dict(kind="voice", transcript="unrelated")])
     with pytest.raises(ValueError):
         proof_input(3, dict(text="unexpected"), [])
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_supervisor_restart_never_reinvokes_claim(tmp_path, saved):
+    from supervisor import Supervisor
+    owner = "owner"
+    calls = []
+    async def lost(ticket, *args):
+        calls.append(ticket)
+        raise TimeoutError
+    async def exercise():
+        import tempfile
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            q = bridge.ChannelLedger(root, "channel-test", owner)
+            route = bridge.SessionChannels(q, "agy", lost, None, lambda _: True)
+            route.child_report("child", "turn", "result")
+            with pytest.raises(TimeoutError):
+                await route.drain()
+            q.db.executescript("""
+                CREATE TABLE reports(child TEXT, native TEXT, text TEXT);
+                CREATE TABLE responses(attempt TEXT,native TEXT,reply TEXT);
+            """)
+            if saved:
+                with q.db:
+                    q.db.execute("INSERT INTO responses VALUES(?, 'native', 'ACK')", (calls[0]["attempt"],))
+            q.close()
+            sup = Supervisor(root, None, None)
+            sup.owner = owner
+            sup.queue = bridge.ChannelLedger(root, "channel-test", owner)
+            sup.db = sup.queue.db
+            sup.route = bridge.SessionChannels(sup.queue, "agy", lost, None, lambda _: True)
+            async def verify(*args):
+                return []
+            sup.verify = verify
+            sup.registry = verify
+            try:
+                if saved:
+                    await sup.recover()
+                    assert sup.queue.count() == 0
+                else:
+                    with pytest.raises(RuntimeError, match="claim held"):
+                        await sup.recover()
+                    assert sup.queue.head()["state"] == "claimed"
+                await sup.route.drain()
+                assert len(calls) == 1
+            finally:
+                await sup.close()
+    asyncio.run(exercise())
+
+
+def test_peer_pid_must_be_the_registered_operator(tmp_path):
+    import os
+    import tempfile
+    async def run():
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / "control"
+            q = bridge.ChannelLedger(tmp_path, "channel-test", "owner")
+            route = bridge.SessionChannels(q, "claude", None, None, None)
+            child = await asyncio.create_subprocess_exec("/bin/cat", stdin=asyncio.subprocess.PIPE)
+            try:
+                assert child.pid != os.getpid()
+                grants = {child.pid: ("status", 1)}
+                async with await bridge.serve_channel_lab(route, path, None, grants):
+                    reader, writer = await asyncio.open_unix_connection(str(path))
+                    request = dict(profile="channel-test", owner="owner", target="status", pid=child.pid)
+                    writer.write(json.dumps(request).encode() + b"\n")
+                    await writer.drain()
+                    assert not json.loads(await reader.readline())["lab"]
+                    assert child.pid in grants
+                    writer.close()
+                    await writer.wait_closed()
+            finally:
+                await child.communicate()
+                q.close()
+    asyncio.run(run())

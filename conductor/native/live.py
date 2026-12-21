@@ -12,6 +12,8 @@ def open_token(path):
     def private(info):
         return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
                 and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 512)
+    if not path.is_absolute():
+        raise PermissionError("absolute token path required")
     before = path.lstat()
     if not private(before) or path.resolve(strict=True) != path.absolute():
         raise PermissionError("expected private token file")
@@ -82,7 +84,7 @@ async def live(manager, base, path):
             data = proof_input(index, json.loads(envelope), files)
             return await original(ticket, data, files, expected=STEPS[index][2])
         route.turn = guarded
-        await manager.recover()
+        await manager.recover(deferred=True)
         await bot.login(token)
         del token
         if str(bot.user.id) != binding["account"]:
@@ -140,5 +142,6 @@ async def live(manager, base, path):
                 raise RuntimeError("history mismatch")
             print("PASS 4 live DMs, 4 history-confirmed replies, 3 mid-switch arrivals.")
         finally:
+            gateway.cancel()
+            await asyncio.gather(gateway, return_exceptions=True)
             await bot.close()
-            await gateway

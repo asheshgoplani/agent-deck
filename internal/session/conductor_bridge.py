@@ -4601,7 +4601,7 @@ class SessionChannels:
             return True
 
 
-async def serve_channel_lab(route, socket, verify, operator_pids):
+async def serve_channel_lab(route, socket, verify, operator_pids, *, defer_dispatch=False):
     """Linux lab only. Supervisor registers each CLI child for one request.
 
     The supervisor owns the private directory, server and live child processes.
@@ -4641,9 +4641,9 @@ async def serve_channel_lab(route, socket, verify, operator_pids):
                 await route.switch(request["target"], verify)
             # Once published, a held delivery is a queue issue. Report the new
             # epoch and remaining obligations even if the drain fails.
-            # A scoped supervisor has a continuously running dispatcher. Its
-            # switch acknowledgement measures activation independently of turns.
-            if changed and not scoped:
+            # Defer only if the caller owns a background dispatcher or
+            # explicitly drains immediately after measuring activation.
+            if changed and not defer_dispatch:
                 try:
                     await route.drain()
                 except Exception:

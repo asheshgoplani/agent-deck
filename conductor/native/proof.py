@@ -1,4 +1,5 @@
 """Real harnesses with a disposable in-memory Discord transport."""
+import argparse
 import asyncio
 import io
 import json
@@ -53,7 +54,7 @@ async def interactive(manager, dm):
             print("Unknown operator command. Use dm TEXT to send a message.")
 
 
-async def offline(manager, base):
+async def offline(manager, base, full, manual):
     sys.modules["bridge"] = bridge
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
     from test_channel_discord import DM
@@ -74,9 +75,9 @@ async def offline(manager, base):
     dm = DM()
     bot._connection.user = NS(id=9)
     bot.get_channel = lambda _: dm
-    await manager.recover()
+    await manager.recover(deferred=not manual)
     print("Enrolled private Claude conductor. Real workers, simulated Discord transport.")
-    if "--interactive" in sys.argv:
+    if manual:
         return await interactive(manager, dm)
     code = "LIME" + str(secrets.randbelow(900) + 100)
     prompts = [
@@ -102,7 +103,6 @@ async def offline(manager, base):
         check(len(dm.sent) == index and route.status()["switching"], "switch barrier breached")
 
     manager.overlap = overlap
-    full = "--full" in sys.argv
     stop = asyncio.Event()
     first, period = int(time.time()) + 1, 45
     if full:
@@ -188,9 +188,9 @@ async def cycle(manager, full, first, period, deliver, dm, expected, ids):
         print(f"{worker}  reference {ids[i]}  {expected[i]}  verified")
 
 
-async def main():
+async def main(args):
     logging.disable(logging.CRITICAL)
-    base = Path(sys.argv[1])
+    base = args.base
     root = Path.home()
     fleet = Workers(root, root / "keys", {k:Path(os.environ[k.upper()+"_BIN"]) for k in AUTH},
                     base / "channel-lab")
@@ -198,21 +198,28 @@ async def main():
     try:
         print(time.strftime("%Y-%m-%d %H:%M:%S CEST"), "Real workers claude -> agy -> codex -> claude")
         await manager.enroll()
-        if "--live" in sys.argv:
+        if args.live:
             from live import live
-            await live(manager, base, Path(sys.argv[-1]))
+            await live(manager, base, args.live)
         else:
-            await offline(manager, base)
+            await offline(manager, base, args.full, args.interactive)
     finally:
         await manager.close()
 
 
 if __name__ == "__main__":
-    if "--live" in sys.argv:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("base", type=Path)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--full", action="store_true")
+    modes.add_argument("--interactive", action="store_true")
+    modes.add_argument("--live", type=Path)
+    args = parser.parse_args()
+    if args.live:
         try:
-            asyncio.run(main())
+            asyncio.run(main(args))
         except Exception as exc:
             print(f"Live proof stopped ({type(exc).__name__}). Check bot setup and the last confirmed step. No automatic resend.", file=sys.stderr)
             sys.exit(1)
     else:
-        asyncio.run(main())
+        asyncio.run(main(args))

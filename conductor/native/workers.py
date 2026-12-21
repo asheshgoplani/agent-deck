@@ -66,12 +66,21 @@ def claude_result(data, session, prompt, attempt):
     parent = None
     answer = None
     assistant_id = None
+    finished = False
     for line in data.splitlines(keepends=True):
         if not line.endswith(b"\n"):
             return None
         row = json.loads(line)
+        if row.get("type") == "system" and row.get("subtype") == "turn_duration":
+            if (not answer or finished or row.get("sessionId") != session or row.get("isSidechain")
+                    or row.get("parentUuid") != parent):
+                raise ValueError("unmatched Claude turn boundary")
+            finished = True
+            continue
         if row.get("type") not in {"user", "attachment", "assistant"}:
             continue
+        if finished:
+            raise ValueError("additional Claude turn")
         if row.get("sessionId") != session or row.get("isSidechain"):
             raise ValueError("wrong Claude session")
         if row["type"] == "user":
@@ -94,7 +103,7 @@ def claude_result(data, session, prompt, attempt):
             if text:
                 answer = (session, checked_reply(text, attempt))
         parent = row["uuid"]
-    return answer
+    return answer if finished else None
 
 
 def bind(source, target, writable=False):
@@ -194,6 +203,8 @@ class Workers:
         if images and worker != "codex":
             raise ValueError("native image input requires Codex")
         for i, image in enumerate(images):
+            if image.suffix not in (".png", ".jpeg", ".jpg", ".webp"):
+                raise ValueError("unexpected image suffix")
             name = f"/image{i}{image.suffix}"
             args += bind(image, name)
             image_args.extend(["--image", name])
@@ -234,17 +245,23 @@ class Workers:
                         if (path / "cid").exists() or proc.returncode is not None:
                             break
                         await asyncio.sleep(.05)
-                    cid = (path / "cid").read_text().strip()
-                    if not re.fullmatch("[a-f0-9]{64}", cid):
-                        raise RuntimeError("unconfirmed container identity")
-                    await command(*DOCKER, "stop", "-t", "1", cid)
+                    if proc.returncode is None and (path / "cid").exists():
+                        cid = (path / "cid").read_text().strip()
+                        if not re.fullmatch("[a-f0-9]{64}", cid):
+                            raise RuntimeError("unconfirmed container identity")
+                        try:
+                            await command(*DOCKER, "stop", "-t", "1", cid)
+                        except RuntimeError:
+                            # An already exited, auto-removed container no longer
+                            # accepts stop. Require the attached client to finish.
+                            await asyncio.wait_for(proc.wait(), 3)
                 finally:
                     try:
                         if proc.stdout:
                             async with asyncio.timeout(5):
                                 while await proc.stdout.read(65536):
                                     pass
-                        await asyncio.wait_for(proc.wait(), 110)
+                        await asyncio.wait_for(proc.wait(), 8)
                     except TimeoutError:
                         if proc.returncode is None:
                             proc.kill()
