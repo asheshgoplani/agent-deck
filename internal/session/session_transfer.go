@@ -1518,12 +1518,13 @@ func MoveLocalSessionToRemote(ctx context.Context, profile, remoteName, sessionI
 		return nil, err
 	}
 	sourceWasRunning := info.Running
+	restoreOnFailure := sourceWasRunning
 	if sourceWasRunning && preflightResult.AlreadyImported {
 		return nil, fmt.Errorf("transfer %q already imported and its local source is running; local source retained", transferID)
 	}
 	if info.Running {
 		defer func() {
-			if moveErr != nil {
+			if moveErr != nil && restoreOnFailure {
 				moveErr = restoreFailedTransferLocked(storage, inst, preGen, moveErr)
 			}
 		}()
@@ -1545,28 +1546,31 @@ func MoveLocalSessionToRemote(ctx context.Context, profile, remoteName, sessionI
 	remoteResult, importErr := runner.ImportSessionTransfer(ctx, bundle)
 	if importErr != nil {
 		status, statusErr := runner.TransferStatus(ctx, transferID, inst.ID)
-		switch {
-		case statusErr != nil:
-			return nil, fmt.Errorf("moving %q to remote %q has an unknown result (local source retained; transfer id %s): import failed: %w; destination status query failed: %v", inst.Title, remoteName, transferID, importErr, statusErr)
-		case status != nil && status.Found && status.ID == inst.ID && status.TransferID == transferID:
-			remoteResult = &SessionTransferResult{
-				Success:         true,
-				ID:              status.ID,
-				Title:           status.Title,
-				TransferID:      transferID,
-				Fingerprint:     status.Fingerprint,
-				AlreadyImported: true,
-				Started:         false,
-				WasRunning:      bundle.WasRunning,
-				Artifacts:       status.Artifacts,
-				Warnings:        sanitizeTransferWarnings(bundle.Warnings),
+		if statusErr != nil || status == nil || (status.Found && (status.ID != inst.ID || status.TransferID != transferID)) {
+			// The destination may have committed. A restart would change the
+			// source generation and prevent reconciliation with this transfer.
+			restoreOnFailure = false
+			if statusErr == nil {
+				statusErr = errors.New("remote reported a mismatched destination session")
 			}
-			remoteResult.Warnings = append(remoteResult.Warnings, transferNotStartedWarning(bundle.WasRunning)...)
-		case status == nil || !status.Found:
-			return nil, fmt.Errorf("moving %q to remote %q failed (local source retained): %w", inst.Title, remoteName, importErr)
-		default:
-			return nil, fmt.Errorf("moving %q to remote %q has an unknown result (local source retained; transfer id %s): remote reported a mismatched destination session", inst.Title, remoteName, transferID)
+			return nil, fmt.Errorf("moving %q to remote %q has an unknown result (local source retained and stopped; retry with --transfer-id %s): import failed: %w; cannot verify destination: %v", inst.Title, remoteName, transferID, importErr, statusErr)
 		}
+		if !status.Found {
+			return nil, fmt.Errorf("moving %q to remote %q failed (local source retained): %w", inst.Title, remoteName, importErr)
+		}
+		remoteResult = &SessionTransferResult{
+			Success:         true,
+			ID:              status.ID,
+			Title:           status.Title,
+			TransferID:      transferID,
+			Fingerprint:     status.Fingerprint,
+			AlreadyImported: true,
+			Started:         false,
+			WasRunning:      bundle.WasRunning,
+			Artifacts:       status.Artifacts,
+			Warnings:        sanitizeTransferWarnings(bundle.Warnings),
+		}
+		remoteResult.Warnings = append(remoteResult.Warnings, transferNotStartedWarning(bundle.WasRunning)...)
 	}
 	if err := verifyTransferReceipt(bundle, fingerprint, remoteResult); err != nil {
 		return nil, fmt.Errorf("cannot verify move to remote %q; local source retained: %w", remoteName, err)
@@ -2691,10 +2695,20 @@ func (r *SSHRunner) TransferStatus(ctx context.Context, transferID, sessionID st
 	if err != nil {
 		return nil, r.transferCommandError(output, err)
 	}
-	result := SessionTransferStatusResult{Artifacts: -1} // distinguish an omitted count from a verified empty shell
-	if err := decodeTransferJSON(output, &result); err != nil {
+	// Only an explicit false proves absence. Missing/null is not a verdict.
+	var reply struct {
+		SessionTransferStatusResult
+		Found *bool `json:"found"`
+	}
+	reply.Artifacts = -1 // distinguish an omitted count from a verified empty shell
+	if err := decodeTransferJSON(output, &reply); err != nil {
 		return nil, r.transferCommandError(output, fmt.Errorf("remote transfer-status: %w", err))
 	}
+	if reply.Found == nil {
+		return nil, fmt.Errorf("remote transfer-status omitted the import outcome")
+	}
+	result := reply.SessionTransferStatusResult
+	result.Found = *reply.Found
 	if result.Found {
 		if err := checkRemoteID("session id", result.ID); err != nil {
 			return nil, fmt.Errorf("remote transfer-status: %w", err)

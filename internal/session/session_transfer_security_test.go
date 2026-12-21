@@ -704,6 +704,90 @@ func TestTransferRefusesMissingHistory(t *testing.T) {
 	}
 }
 
+func TestMoveLocalLostImportReplyRecovery(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	for _, tc := range []struct {
+		name, status string
+		absent       bool
+	}{
+		{"unreachable", "", false},
+		{"missing verdict", `{}`, false},
+		{"mismatched session", `{"found":true,"id":"different","transfer_id":"transfer-other"}`, false},
+		{"confirmed absent", `{"found":false}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			destination, _, _ := transferSecurityStorage(t, "lost_reply_dst")
+			source, _, project := transferSecurityStorage(t, "lost_reply_src")
+			saveTransferRemoteConfig(t, "lab")
+			inst := NewInstanceWithTool("lost reply", project, "shell")
+			seedTransferSession(t, source, inst)
+			if err := inst.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = inst.KillAndWait() })
+			runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
+			var transferID string
+			runner.runStdinFn = func(_ context.Context, input []byte, args ...string) ([]byte, error) {
+				switch args[1] {
+				case "transfer-preflight":
+					limits := TransferArtifactLimits()
+					limits.AlreadyImported = transferID != ""
+					return json.Marshal(limits)
+				case "transfer-import":
+					var bundle SessionTransferBundle
+					if err := json.Unmarshal(input, &bundle); err != nil {
+						t.Fatal(err)
+					}
+					if tc.absent {
+						return nil, errors.New("upload failed")
+					}
+					result, err := ImportSessionTransferBundle(destination, &bundle)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if transferID == "" {
+						transferID = bundle.TransferID
+						return nil, errors.New("lost reply after commit")
+					}
+					return json.Marshal(result)
+				case "transfer-status":
+					if tc.status == "" {
+						return nil, errors.New("status unavailable")
+					}
+					return []byte(tc.status), nil
+				}
+				t.Fatalf("unexpected command %v", args)
+				return nil, nil
+			}
+			old := newSessionTransferRunner
+			newSessionTransferRunner = func(string, RemoteConfig) *SSHRunner { return runner }
+			t.Cleanup(func() { newSessionTransferRunner = old })
+			move := func(id string) (*SessionTransferResult, error) {
+				return MoveLocalSessionToRemote(context.Background(), source.Profile(), "lab", inst.ID, SessionTransferOptions{CancelBusy: true, TransferID: id})
+			}
+			_, err := move("")
+			got := findTransferInstance(instancesFromStorage(t, source), inst.ID)
+			if err == nil || got == nil {
+				t.Fatalf("expected failure with source retained, got %v, %v", err, got)
+			}
+			running, probeErr := got.GetTmuxSession().ProbeExists()
+			if probeErr != nil || running != tc.absent || (got.Status == StatusStopped) == tc.absent {
+				t.Fatalf("source status=%s running=%t probe=%v, move error: %v", got.Status, running, probeErr, err)
+			}
+			if tc.absent {
+				return
+			}
+			if transferID == "" || !strings.Contains(err.Error(), "--transfer-id "+transferID) {
+				t.Fatalf("missing retry instructions: %v", err)
+			}
+			result, err := move(transferID)
+			if err != nil || !result.AlreadyImported || !result.SourceRemoved {
+				t.Fatalf("retry failed to reconcile: %+v, %v", result, err)
+			}
+		})
+	}
+}
+
 func TestMoveLocalRejectsUnverifiedReceiptsAndRestartsSource(t *testing.T) {
 	skipIfNoTmuxBinary(t)
 	for _, tc := range []struct {
