@@ -6,7 +6,7 @@
 // Terminal tab is only reached after the user selects a session.
 // This component is the fallback when they haven't.
 import { html } from 'htm/preact'
-import { sessionsSignal, mutationsEnabledSignal, remoteFleetSignal } from './state.js'
+import { sessionsSignal, mutationsEnabledSignal, remoteFleetSignal, remoteControlEnabledSignal } from './state.js'
 import { openCreateSessionForGroup, currentGroupPath } from './dataModel.js'
 import { activeTabSignal } from './uiState.js'
 import { Logo, Icon, ICONS } from './icons.js'
@@ -14,7 +14,7 @@ import { Logo, Icon, ICONS } from './icons.js'
 export function EmptyStateDashboard() {
   const items = sessionsSignal.value
   const sessions = items.filter(i => i.type === 'session' && i.session)
-  const remoteRemotes = Array.isArray(remoteFleetSignal.value?.remotes) ? remoteFleetSignal.value.remotes : []
+  const remoteRemotes = remoteControlEnabledSignal.value && Array.isArray(remoteFleetSignal.value?.remotes) ? remoteFleetSignal.value.remotes : []
   const remoteCount = remoteRemotes.reduce(
     (n, r) => n + ((r?.online && !r?.stale && Array.isArray(r.sessions)) ? r.sessions.filter(s => !s?.archived).length : 0),
     0,

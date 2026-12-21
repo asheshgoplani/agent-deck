@@ -5,7 +5,8 @@ import { html } from 'htm/preact'
 import { useEffect, useMemo, useState } from 'preact/hooks'
 import {
   createSessionDialogSignal, mutationsEnabledSignal,
-  toolFilterFallbackSignal, pickerToolsSignal, modelCatalogSignal, remoteFleetSignal,
+  toolFilterFallbackSignal, pickerToolsSignal, modelCatalogSignal,
+  remoteFleetSignal, remoteControlEnabledSignal,
 } from './state.js'
 import { Icon, ICONS } from './icons.js'
 import { apiFetch, authHeaders } from './api.js'
@@ -83,13 +84,18 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
   const [groupPath, setGroupPath] = useState('')
   const [localGroupPath, setLocalGroupPath] = useState('')
   const [remoteGroupPath, setRemoteGroupPath] = useState('')
+  const [localPath, setLocalPath] = useState('')
+  const [localAutoPath, setLocalAutoPath] = useState('')
+  const [remotePath, setRemotePath] = useState('')
   // The folder last filled in from a group's default, so a group change only
   // replaces a folder the user did not type.
   const [autoPath, setAutoPath] = useState('')
 
+  const remoteControlEnabled = remoteControlEnabledSignal.value
+
   // Load configured remotes when opened without a caller-supplied list.
   useEffect(() => {
-    if (!open || providedRemotes !== undefined) return
+    if (!open || !remoteControlEnabled || providedRemotes !== undefined) return
     const controller = new AbortController()
     fetch('/api/remotes', { headers: authHeaders(), signal: controller.signal, cache: 'no-store' })
       .then(r => (r.ok ? r.json() : null))
@@ -100,11 +106,11 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
       })
       .catch(() => {})
     return () => controller.abort()
-  }, [open, providedRemotes])
+  }, [open, remoteControlEnabled, providedRemotes])
 
   // Load the selected remote's creation catalog (tools, models, accounts).
   useEffect(() => {
-    if (!open || !targetHost || remoteCatalogs[targetHost]) return
+    if (!open || !remoteControlEnabled || !targetHost || remoteCatalogs[targetHost]) return
     const controller = new AbortController()
     fetch('/api/remotes/' + encodeURIComponent(targetHost) + '/catalog', {
       headers: authHeaders(),
@@ -124,10 +130,10 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
   const sharedRemotes = Array.isArray(remoteFleetSignal.value?.remotes) ? remoteFleetSignal.value.remotes : null
   const effectiveRemotes = providedRemotes !== undefined ? providedRemotes : (sharedRemotes || fetchedRemotes)
   const onlineRemotes = useMemo(
-    () => (Array.isArray(effectiveRemotes) ? effectiveRemotes.filter(r => r && r.online && !r.stale) : []),
-    [effectiveRemotes],
+    () => (remoteControlEnabled && Array.isArray(effectiveRemotes) ? effectiveRemotes.filter(r => r && r.online && !r.stale) : []),
+    [remoteControlEnabled, effectiveRemotes],
   )
-  const isRemote = !!targetHost
+  const isRemote = remoteControlEnabled && !!targetHost
   const activeRemoteCatalog = isRemote ? remoteCatalogs[targetHost] || null : null
 
   // Tools actually offered by the picker (operator-filtered via hidden_tools /
@@ -178,13 +184,18 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
     // create (review finding #2). Fall back to the first shown tool.
     const seedTool = localShownTools.includes(ctx.tool) ? ctx.tool : localShownTools[0]
     const initialLocalGroup = !groupPicker || pickerGroups.includes(ctx.groupPath) ? ctx.groupPath || '' : ''
-    setTargetHost(ctx.remoteName || '')
+    const initialRemote = remoteControlEnabled ? (ctx.remoteName || '') : ''
+    setTargetHost(initialRemote)
     setAccount('')
     setUserPickedTool(false)
     setRemoteCreateDir(false)
     setTool(seedTool)
-    setPath(ctx.defaultPath || '')
-    setAutoPath(ctx.defaultPath || '')
+    const initialPath = ctx.defaultPath || ''
+    setPath(initialPath)
+    setAutoPath(initialPath)
+    setLocalPath(initialPath)
+    setLocalAutoPath(initialPath)
+    setRemotePath('')
     setDirectoryCreation(null)
     // A known id selects its option; an unknown one (newer than this build's
     // list) is carried as a custom id instead of silently dropped (#2388).
@@ -197,7 +208,7 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
     // The picker offers no derived groups, so one of those starts on "(from folder)".
     setLocalGroupPath(initialLocalGroup)
     setRemoteGroupPath('')
-    setGroupPath(ctx.remoteName ? '' : initialLocalGroup)
+    setGroupPath(initialRemote ? '' : initialLocalGroup)
     setError(null)
     setSeededFor(seedKey)
   }
@@ -260,8 +271,15 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
   }
 
   function selectHost(nextHost) {
-    if (isRemote) setRemoteGroupPath(groupPath)
-    else setLocalGroupPath(groupPath)
+    if (nextHost === targetHost) return
+    if (isRemote) {
+      setRemoteGroupPath(groupPath)
+      setRemotePath(path)
+    } else {
+      setLocalGroupPath(groupPath)
+      setLocalPath(path)
+      setLocalAutoPath(autoPath)
+    }
     setTargetHost(nextHost)
     setGroupPath(nextHost ? remoteGroupPath : localGroupPath)
     setAccount('')
@@ -274,18 +292,16 @@ export function CreateSessionDialog({ groupPicker = false, remotes: providedRemo
     setRemoteCreateDir(false)
     setError(null)
     if (nextHost) {
-      if (path === autoPath) {
-        setPath('')
+      if (!isRemote) {
+        setPath(remotePath)
         setAutoPath('')
       }
     } else {
       if (!localShownTools.includes(tool) && localShownTools[0]) {
         setTool(localShownTools[0])
       }
-      if (!path && ctx.defaultPath) {
-        setPath(ctx.defaultPath)
-        setAutoPath(ctx.defaultPath)
-      }
+      setPath(localPath || ctx.defaultPath || '')
+      setAutoPath(localAutoPath)
     }
   }
 

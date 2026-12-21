@@ -7,7 +7,7 @@ import { html } from 'htm/preact'
 import { useEffect, useMemo, useState } from 'preact/hooks'
 import { apiFetch } from '../api.js'
 import { menuModelSignal, openCreateSessionForRemote } from '../dataModel.js'
-import { mutationsEnabledSignal, remoteFleetSignal, selectSession, settingsSignal } from '../state.js'
+import { mutationsEnabledSignal, remoteControlEnabledSignal, remoteFleetSignal, remoteFleetVersion, applyRemoteFleetSnapshot, selectSession, settingsSignal } from '../state.js'
 import { newestKnownVersion, remoteVersionMark, displayVersion } from '../version.js'
 import { activeTabSignal, fleetViewSignal } from '../uiState.js'
 import { AnnotationLine } from '../annotations.js'
@@ -43,12 +43,12 @@ function remoteAge(remote) {
   return `${Math.floor(seconds / 3600)}h ago`
 }
 
-function RemoteCard({ remote, newest, onSelectRemote, canMutate }) {
+function RemoteCard({ remote, newest, onSelectRemote, canMutate, canControlRemote }) {
   const version = displayVersion(remote.version)
   const mark = remoteVersionMark(remote, newest)
   const sessions = remoteSessions(remote)
   const health = remoteHealth(remote)
-  const interactive = !!remote.online && !remote.stale
+  const interactive = canControlRemote && !!remote.online && !remote.stale
   const running = sessions.filter(s => s.status === 'running' || s.status === 'starting').length
   const waiting = sessions.filter(s => s.status === 'waiting').length
   const errors = sessions.filter(s => s.status === 'error').length
@@ -167,7 +167,7 @@ function useStatusBoard(needed) {
 
 export function FleetPane() {
   const { groups, byGroup, sessions } = menuModelSignal.value
-  const [remoteFleet, setRemoteFleet] = useState(null)
+  const remoteFleet = remoteFleetSignal.value
   const [remoteError, setRemoteError] = useState('')
 
   useEffect(() => {
@@ -177,10 +177,10 @@ export function FleetPane() {
       if (requestRunning) return
       requestRunning = true
       try {
+        const reqVer = remoteFleetVersion()
         const value = await apiFetch('GET', '/api/remotes')
         if (!cancelled) {
-          setRemoteFleet(value)
-          remoteFleetSignal.value = value
+          applyRemoteFleetSnapshot(value, reqVer)
           setRemoteError('')
         }
       } catch (err) {
@@ -225,6 +225,7 @@ export function FleetPane() {
     activeTabSignal.value = 'terminal'
   }
   const canMutate = mutationsEnabledSignal.value
+  const canControlRemote = remoteControlEnabledSignal.value
   // Groups is the default; the status kanban is opt-in (agentdeck.fleetView).
   // With no sessions the toggle is hidden, so a persisted Status choice falls
   // back to the plain Groups empty state rather than strand the viewer there.
@@ -269,7 +270,7 @@ export function FleetPane() {
             ? html`<div class="fleet-remote-error">${remoteError}</div>`
             : html`<div class="fleet-grid">
                 ${remotes.map(remote => html`<${RemoteCard} key=${remote.name} remote=${remote} newest=${newestVersion}
-                  onSelectRemote=${onSelectRemote} canMutate=${canMutate}/>`)}
+                  onSelectRemote=${onSelectRemote} canMutate=${canMutate} canControlRemote=${canControlRemote}/>`)}
               </div>`}
         </div>
       `}

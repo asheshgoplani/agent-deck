@@ -26,7 +26,7 @@ import {
   selectedIdSignal, selectedGroupSignal, selectSession, selectGroup, createSessionDialogSignal, confirmDialogSignal,
   groupNameDialogSignal, mutationsEnabledSignal, infoDrawerOpenSignal, editSessionDialogSignal, toastHistoryOpenSignal,
   profilesSignal, systemStatsSignal, sessionsLoadedSignal, settingsSignal, remoteFleetSignal,
-  applySettings,
+  remoteControlEnabledSignal, applySettings, remoteFleetVersion, applyRemoteFleetSnapshot, noteRemoteSessionDeleted,
 } from './state.js'
 import {
   activeTabSignal, paletteOpenSignal, tweaksOpenSignal,
@@ -75,11 +75,12 @@ function WorkHead() {
   const session = selected ? sessions.find(s => s.id === selected) : null
   const remote = !session && selected ? parseRemoteSessionKey(selected) : null
   if (remote) {
+    const canControlRemote = remoteControlEnabledSignal.value
     const showBack = activeTabSignal.value !== 'fleet'
     const remoteHost = (remoteFleetSignal.value?.remotes || []).find(r => r.name === remote.remoteName)
     const remoteSess = remoteHost?.sessions?.find(s => s.id === remote.sessionId)
     const remoteAction = (verb) => {
-      if (!canMutate) return
+      if (!canMutate || !canControlRemote) return
       const base = `/api/remotes/${encodeURIComponent(remote.remoteName)}/sessions/${encodeURIComponent(remote.sessionId)}`
       if (verb === 'delete') {
         const deletedKey = selected
@@ -90,15 +91,7 @@ function WorkHead() {
           message: `Delete "${remoteSess?.title || remote.sessionId}" on ${remote.remoteName}? This stops the remote tmux session and removes its metadata.`,
           onConfirm: () => apiFetch('DELETE', base)
             .then(() => {
-              const cur = remoteFleetSignal.peek()
-              if (cur && Array.isArray(cur.remotes)) {
-                remoteFleetSignal.value = {
-                  ...cur,
-                  remotes: cur.remotes.map(r => r.name === remote.remoteName
-                    ? { ...r, sessions: (r.sessions || []).filter(s => s.id !== remote.sessionId) }
-                    : r),
-                }
-              }
+              noteRemoteSessionDeleted(remote.remoteName, remote.sessionId)
               if (selectedIdSignal.peek() === deletedKey) {
                 selectSession(null)
                 if (window.location.pathname.startsWith('/s/')) history.replaceState(null, '', '/')
@@ -108,7 +101,12 @@ function WorkHead() {
         }
         return
       }
-      return apiFetch('POST', `${base}/${verb}`).catch(() => {})
+      const targetKey = selected
+      return apiFetch('POST', `${base}/${verb}`)
+        .then(() => {
+          if (verb === 'start' || verb === 'restart') noteSessionStarted(targetKey)
+        })
+        .catch(() => {})
     }
     return html`
       <div class="work-head" data-testid="work-head-remote">
@@ -127,7 +125,7 @@ function WorkHead() {
         </div>
         ${remoteSess?.status && html`<span class=${`status-chip ${remoteSess.status}`}><span class="d"/>${remoteSess.status}</span>`}
         <span class="spacer"/>
-        ${canMutate && html`
+        ${canMutate && canControlRemote && html`
           <div class="actions">
             ${(remoteSess?.status === 'running' || remoteSess?.status === 'waiting')
               ? html`<button class="btn ghost" onClick=${() => remoteAction('stop')}><${Icon} d=${ICONS.stop} size=${12}/>Stop</button>`
@@ -339,21 +337,25 @@ export function AppShell() {
     return () => { cancelled = true; clearInterval(id) }
   }, [])
 
-  // Poll /api/remotes every 10s so the Sidebar, WorkHead, EmptyStateDashboard,
-  // and CreateSessionDialog stay in sync with configured remote hosts.
+  // Poll /api/remotes every 10s when [web] remote_control is enabled so the
+  // Sidebar, WorkHead, EmptyStateDashboard, and CreateSessionDialog stay in
+  // sync with configured remote hosts. Off by default, matching main.
+  const remoteControlEnabled = remoteControlEnabledSignal.value
   useEffect(() => {
+    if (!remoteControlEnabled) return
     let cancelled = false
     const fetchRemotes = () => {
       if (document.hidden) return
+      const reqVer = remoteFleetVersion()
       fetch('/api/remotes', { headers: authHeaders(), cache: 'no-store' })
         .then(r => r.ok ? r.json() : null)
-        .then(data => { if (!cancelled && data) remoteFleetSignal.value = data })
+        .then(data => { if (!cancelled && data) applyRemoteFleetSnapshot(data, reqVer) })
         .catch(() => {})
     }
     fetchRemotes()
     const id = setInterval(fetchRemotes, 10000)
     return () => { cancelled = true; clearInterval(id) }
-  }, [])
+  }, [remoteControlEnabled])
 
   // Global keyboard shortcuts — TUI parity, issue #780.
   // Top-10 bindings combined with the existing Web-only ones (Ctrl+K, ]).
@@ -508,7 +510,7 @@ export function AppShell() {
         }
       } else if (e.key === 'n' && mutationsEnabledSignal.value) {
         e.preventDefault()
-        const remote = parseRemoteSessionKey(selectedIdSignal.value)
+        const remote = remoteControlEnabledSignal.value ? parseRemoteSessionKey(selectedIdSignal.value) : null
         if (remote) openCreateSessionForRemote(remote.remoteName)
         else openCreateSessionForGroup(currentGroupPath())
       } else if (e.key === 'r') {

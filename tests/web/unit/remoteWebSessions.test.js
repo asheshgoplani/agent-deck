@@ -17,8 +17,11 @@ vi.mock('@xterm/xterm', () => {
       this.cols = 80
       this.rows = 24
       this.element = document.createElement('div')
+      this._onData = null
+      globalThis.__lastMockTerminal = this
       return new Proxy(this, { get: (t, k) => (k in t ? t[k] : () => ({ dispose() {} })) })
     }
+    onData(fn) { this._onData = fn; return { dispose: () => { this._onData = null } } }
     loadAddon() {}
     open() {}
     focus() {}
@@ -49,6 +52,7 @@ describe('Remote web sessions (FleetPane + CreateSessionDialog)', () => {
     state.selectedGroupSignal.value = null
     state.createSessionDialogSignal.value = null
     state.mutationsEnabledSignal.value = true
+    state.remoteControlEnabledSignal.value = true
     state.pickerToolsSignal.value = []
     state.modelCatalogSignal.value = {}
     state.remoteFleetSignal.value = null
@@ -285,14 +289,176 @@ describe('Remote web sessions (FleetPane + CreateSessionDialog)', () => {
         await new Promise(r => setTimeout(r, 450))
         expect(sockets.length).toBe(1)
 
-        // Explicit Reconnect click opens a fresh WebSocket.
-        fireEvent.click(reconnectBtn)
+        // Start/Restart action (noteSessionStarted) automatically reattaches a halted remote terminal.
+        const { noteSessionStarted } = await import('../../../internal/web/static/app/terminalReconnect.js')
+        noteSessionStarted('remote:macbook:s-stopped')
         await waitFor(() => expect(sockets.length).toBe(2))
+        sockets[1].emit('open')
+        sockets[1].emit('message', { data: JSON.stringify({ type: 'status', event: 'session_closed' }) })
+        sockets[1].emit('close')
+        await waitFor(() => expect(container.querySelector('[role="alert"]')).not.toBeNull())
+
+        // Explicit Reconnect click also opens a fresh WebSocket.
+        const reconnectBtn2 = [...container.querySelectorAll('button')].find(b => b.textContent === 'Reconnect')
+        fireEvent.click(reconnectBtn2)
+        await waitFor(() => expect(sockets.length).toBe(3))
       } finally {
         unmount()
       }
     } finally {
       globalThis.WebSocket = origWS
     }
+  })
+
+  it('prevents stale /api/remotes polls from resurrecting a deleted remote session', async () => {
+    const state = await import(statePath)
+    const beforeVer = state.remoteFleetVersion()
+    const stalePayload = {
+      remotes: [{ name: 'macbook', online: true, sessions: [{ id: 's-del-1', title: 'gone' }, { id: 's-keep-2', title: 'keep' }] }],
+    }
+    state.applyRemoteFleetSnapshot(stalePayload, beforeVer)
+    expect(state.remoteFleetSignal.value.remotes[0].sessions.map(s => s.id)).toEqual(['s-del-1', 's-keep-2'])
+
+    // Delete completes while an earlier GET (with beforeVer) is still in flight.
+    state.noteRemoteSessionDeleted('macbook', 's-del-1')
+    expect(state.remoteFleetSignal.value.remotes[0].sessions.map(s => s.id)).toEqual(['s-keep-2'])
+
+    // Older in-flight response is dropped.
+    expect(state.applyRemoteFleetSnapshot(stalePayload, beforeVer)).toBeNull()
+    expect(state.remoteFleetSignal.value.remotes[0].sessions.map(s => s.id)).toEqual(['s-keep-2'])
+
+    // Even a newer poll that still reflects a briefly stale server cache omits s-del-1.
+    const nextVer = state.remoteFleetVersion()
+    const applied = state.applyRemoteFleetSnapshot(stalePayload, nextVer)
+    expect(applied.remotes[0].sessions.map(s => s.id)).toEqual(['s-keep-2'])
+
+    // An out-of-order response from a second poller after one clean response still cannot resurrect s-del-1.
+    const freshPayload = {
+      remotes: [{ name: 'macbook', online: true, sessions: [{ id: 's-keep-2', title: 'keep' }] }],
+    }
+    expect(state.applyRemoteFleetSnapshot(freshPayload, nextVer).remotes[0].sessions.map(s => s.id)).toEqual(['s-keep-2'])
+    expect(state.applyRemoteFleetSnapshot(stalePayload, nextVer).remotes[0].sessions.map(s => s.id)).toEqual(['s-keep-2'])
+  })
+
+  it('chunks large pastes below 64 KiB and does not dial /ws/remotes/ when remote_control is off', async () => {
+    const sockets = []
+    class FakeWS {
+      static OPEN = 1
+      constructor(url) {
+        this.url = url
+        this.readyState = FakeWS.OPEN
+        this.listeners = {}
+        this.sent = []
+        sockets.push(this)
+      }
+      addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) }
+      send(frame) { this.sent.push(JSON.parse(frame)) }
+      close() { this.readyState = 3 }
+      emit(type, ev = {}) { for (const fn of this.listeners[type] || []) fn(ev) }
+    }
+    const origWS = globalThis.WebSocket
+    globalThis.WebSocket = FakeWS
+    try {
+      const state = await import(statePath)
+      state.remoteControlEnabledSignal.value = false
+      state.selectedIdSignal.value = 'remote:macbook:s-paste'
+      const { TerminalPanel } = await import('../../../internal/web/static/app/TerminalPanel.js')
+      const { container, unmount } = render(html`<${TerminalPanel}/>`)
+      try {
+        await waitFor(() => expect(container.textContent).toContain('Remote terminal control is off'))
+        expect(sockets.length).toBe(0)
+
+        // Enabling remoteControl hydrates and opens the socket.
+        state.remoteControlEnabledSignal.value = true
+        await waitFor(() => expect(sockets.length).toBe(1))
+        sockets[0].emit('open')
+        sockets[0].emit('message', { data: JSON.stringify({ type: 'status', event: 'connected', readOnly: false }) })
+        sockets[0].emit('message', { data: JSON.stringify({ type: 'status', event: 'terminal_attached' }) })
+
+        const bigPaste = 'x'.repeat(25000)
+        globalThis.__lastMockTerminal._onData(bigPaste)
+        const inputFrames = sockets[0].sent.filter(m => m.type === 'input')
+        expect(inputFrames.length).toBeGreaterThanOrEqual(4)
+        expect(inputFrames.map(m => m.data).join('')).toBe(bigPaste)
+        for (const f of inputFrames) {
+          expect(JSON.stringify(f).length).toBeLessThan(64 * 1024)
+        }
+      } finally {
+        unmount()
+      }
+    } finally {
+      globalThis.WebSocket = origWS
+    }
+  })
+
+  it('preserves selected local group path across remote host switches', async () => {
+    const { apiFetch } = await import(apiPath)
+    apiFetch.mockResolvedValue({ sessionId: 'loc-ops' })
+    globalThis.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ tools: [{ name: 'claude', kind: 'agent' }], accounts: [] }) }))
+
+    const state = await import(statePath)
+    state.sessionsSignal.value = [
+      { type: 'group', level: 0, group: { name: 'work', path: 'work', expanded: true, sessionCount: 1 } },
+      { type: 'session', level: 1, session: { id: 'b1', title: 'b1', groupPath: 'work', projectPath: '/srv/work', status: 'idle', tool: 'claude' } },
+      { type: 'group', level: 0, group: { name: 'ops', path: 'ops', expanded: true, sessionCount: 1 } },
+      { type: 'session', level: 1, session: { id: 'o1', title: 'o1', groupPath: 'ops', projectPath: '/srv/ops', status: 'idle', tool: 'claude' } },
+    ]
+    state.pickerToolsSignal.value = ['claude']
+    state.remoteFleetSignal.value = { remotes: [{ name: 'gpu', online: true, latencyMs: 5 }] }
+    state.createSessionDialogSignal.value = {
+      groupPath: 'work', groupName: 'work', defaultPath: '/srv/work', tool: 'claude', modelId: '', remoteName: '',
+    }
+
+    const { CreateSessionDialog } = await import('../../../internal/web/static/app/CreateSessionDialog.js')
+    const { container } = render(html`<${CreateSessionDialog} groupPicker=${true}/>`)
+
+    // Switch local group to ops -> path updates to /srv/ops.
+    fireEvent.change(container.querySelector('[data-testid="create-session-group-picker"]'), { target: { value: 'ops' } })
+    await waitFor(() => expect(container.querySelector('#create-session-path').value).toBe('/srv/ops'))
+
+    // Switch to remote, then back to Local -> must restore ops AND /srv/ops (not /srv/work).
+    fireEvent.change(container.querySelector('[data-testid="create-session-host-picker"]'), { target: { value: 'gpu' } })
+    await waitFor(() => expect(container.querySelector('#create-session-path').value).toBe(''))
+    fireEvent.change(container.querySelector('[data-testid="create-session-host-picker"]'), { target: { value: '' } })
+    await waitFor(() => expect(container.querySelector('#create-session-path').value).toBe('/srv/ops'))
+    expect(container.querySelector('[data-testid="create-session-group-picker"]').value).toBe('ops')
+  })
+
+  it('keeps remote UI read-only and hidden when remoteControlEnabledSignal is false', async () => {
+    const { apiFetch } = await import(apiPath)
+    const state = await import(statePath)
+    state.remoteControlEnabledSignal.value = false
+    const fleetBody = {
+      counts: { remotesOnline: 1, remotesOffline: 0, sessions: 1, running: 1, waiting: 0, idle: 0, error: 0, stopped: 0 },
+      remotes: [{ name: 'macbook', online: true, latencyMs: 12, sessions: [{ id: 's-1', title: 'dev', status: 'running', tool: 'claude' }] }],
+    }
+    state.remoteFleetSignal.value = fleetBody
+    apiFetch.mockImplementation(async (_m, path) => (path === '/api/remotes' ? fleetBody : {}))
+    globalThis.fetch = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
+
+    const { FleetPane } = await import('../../../internal/web/static/app/panes/FleetPane.js')
+    const fleet = render(html`<${FleetPane}/>`)
+    await waitFor(() => expect(fleet.container.querySelector('[data-remote-name="macbook"]')).not.toBeNull())
+    const tile = fleet.container.querySelector('[data-remote-name="macbook"] [data-testid="fleet-remote-session-tile"]')
+    expect(tile.tagName).toBe('DIV')
+    expect(fleet.container.querySelector('[data-testid="fleet-remote-new-btn"]')).toBeNull()
+    fleet.unmount()
+
+    const { Sidebar } = await import('../../../internal/web/static/app/Sidebar.js')
+    const sidebar = render(html`<${Sidebar}/>`)
+    expect(sidebar.container.querySelector('[data-testid="sidebar-remote-session"]')).toBeNull()
+    sidebar.unmount()
+
+    const { EmptyStateDashboard } = await import('../../../internal/web/static/app/EmptyStateDashboard.js')
+    const empty = render(html`<${EmptyStateDashboard}/>`)
+    expect(empty.container.textContent).toContain('Your deck is empty')
+    empty.unmount()
+
+    state.createSessionDialogSignal.value = { groupPath: '', groupName: '', defaultPath: '', tool: 'claude', modelId: '' }
+    const { CreateSessionDialog } = await import('../../../internal/web/static/app/CreateSessionDialog.js')
+    const dlg = render(html`<${CreateSessionDialog}/>`)
+    expect(dlg.container.querySelector('[data-testid="create-session-host-picker"]')).toBeNull()
+    expect(globalThis.fetch).not.toHaveBeenCalledWith('/api/remotes', expect.anything())
+    dlg.unmount()
   })
 })

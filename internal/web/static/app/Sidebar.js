@@ -12,7 +12,7 @@ import { menuModelSignal, sidebarRowsSignal, isGroupOpen, toggleGroupOpen, openC
 import {
   selectedIdSignal, selectedGroupSignal, selectSession, selectGroup,
   mutationsEnabledSignal, confirmDialogSignal,
-  editSessionDialogSignal, remoteFleetSignal,
+  editSessionDialogSignal, remoteFleetSignal, remoteControlEnabledSignal, noteRemoteSessionDeleted,
 } from './state.js'
 import { remoteSessionKey } from './phoneList.js'
 import {
@@ -106,17 +106,6 @@ function doAction(action, s) {
   }
 }
 
-function removeRemoteFromSignal(remoteName, sessionId) {
-  const cur = remoteFleetSignal.peek()
-  if (!cur || !Array.isArray(cur.remotes)) return
-  remoteFleetSignal.value = {
-    ...cur,
-    remotes: cur.remotes.map(r => r.name === remoteName
-      ? { ...r, sessions: (r.sessions || []).filter(s => s.id !== sessionId) }
-      : r),
-  }
-}
-
 function doRemoteAction(action, remoteName, s) {
   if (!mutationsEnabledSignal.value) {
     addToast('mutations disabled')
@@ -125,7 +114,11 @@ function doRemoteAction(action, remoteName, s) {
   const base = `/api/remotes/${encodeURIComponent(remoteName)}/sessions/${encodeURIComponent(s.id)}`
   const key = remoteSessionKey(remoteName, s.id)
   if (action === 'start' || action === 'stop' || action === 'restart') {
-    return apiFetch('POST', `${base}/${action}`).catch(() => {})
+    return apiFetch('POST', `${base}/${action}`)
+      .then(() => {
+        if (action === 'start' || action === 'restart') noteSessionStarted(key)
+      })
+      .catch(() => {})
   }
   if (action === 'delete') {
     confirmDialogSignal.value = {
@@ -135,7 +128,7 @@ function doRemoteAction(action, remoteName, s) {
       message: `Delete "${s.title || s.id}" on ${remoteName}? This stops the remote tmux session and removes its metadata.`,
       onConfirm: () => apiFetch('DELETE', base)
         .then(() => {
-          removeRemoteFromSignal(remoteName, s.id)
+          noteRemoteSessionDeleted(remoteName, s.id)
           if (selectedIdSignal.value === key) {
             selectSession(null)
             if (window.location.pathname.startsWith('/s/')) {
@@ -235,7 +228,8 @@ export function Sidebar() {
   const showCols = showColsSignal.value
   const filter = sidebarFilterSignal.value
   const expandedMap = groupExpandedSignal.value
-  const remotes = Array.isArray(remoteFleetSignal.value?.remotes) ? remoteFleetSignal.value.remotes : []
+  const remoteControl = remoteControlEnabledSignal.value
+  const remotes = remoteControl && Array.isArray(remoteFleetSignal.value?.remotes) ? remoteFleetSignal.value.remotes : []
   const [showMenu, setShowMenu] = useState(false)
   const [remoteClosed, setRemoteClosed] = useState({})
 

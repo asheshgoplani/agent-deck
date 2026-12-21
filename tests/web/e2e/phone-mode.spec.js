@@ -128,7 +128,7 @@ test.describe('phone mode', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })
 
-  test('opens a remote session with Chat and Terminal tabs and returns to the list', async ({ page }) => {
+  test('opens a remote session in Chat only by default and returns to the list', async ({ page }) => {
     await setPhoneView(page, true)
     await page.route('**/api/remotes', route => route.fulfill({ json: { remotes: [
       { name: 'gpu', online: true, sessions: [{ id: 'r-1', title: 'train', tool: 'claude', status: 'waiting', group: 'ml' }] },
@@ -149,8 +149,7 @@ test.describe('phone mode', () => {
     await expect(page).toHaveURL(/\/s\/remote%3Agpu%3Ar-1$/)
     await expect(shell.getByRole('heading', { name: 'train' })).toBeVisible()
     await expect(shell.getByRole('region', { name: 'Chat history' }).getByText('Remote chat reply')).toBeVisible()
-    await expect(shell.getByRole('button', { name: 'Chat' })).toHaveAttribute('aria-pressed', 'true')
-    await expect(shell.getByRole('button', { name: 'Terminal' })).toHaveAttribute('aria-pressed', 'false')
+    await expect(shell.getByRole('button', { name: 'Terminal' })).toHaveCount(0)
 
     await shell.getByRole('button', { name: 'Back to sessions' }).click()
     await expect(page).toHaveURL(/\/$/)

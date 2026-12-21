@@ -3,7 +3,7 @@
 import { html } from 'htm/preact'
 import { useEffect, useRef, useCallback, useState } from 'preact/hooks'
 import { effect } from '@preact/signals'
-import { selectedIdSignal, sessionsSignal, authTokenSignal, wsStateSignal, readOnlySignal, osc52ClipboardSignal } from './state.js'
+import { selectedIdSignal, sessionsSignal, authTokenSignal, wsStateSignal, readOnlySignal, osc52ClipboardSignal, remoteControlEnabledSignal } from './state.js'
 import { apiFetch } from './api.js'
 import { EmptyStateDashboard } from './EmptyStateDashboard.js'
 import { terminalKeymap } from './terminalKeys.js'
@@ -55,6 +55,7 @@ export function TerminalPanel() {
   const containerRef = useRef(null)
   const ctxRef = useRef(null)  // { terminal, fitAddon, ws, resizeObserver, controller, decoder, reconnectTimer, reconnectAttempt, wsReconnectEnabled, terminalAttached }
   const sessionId = selectedIdSignal.value
+  const remoteBlocked = !!parseRemoteSessionKey(sessionId) && !remoteControlEnabledSignal.value
   // #782: terminal-fatal errors (e.g. TMUX_SESSION_NOT_FOUND) render as a
   // banner overlay rather than a `[error:CODE]` line on every WS reconnect.
   // null when there's no fatal error; an object { code, message, hint }
@@ -92,6 +93,15 @@ export function TerminalPanel() {
   useEffect(() => {
     if (!containerRef.current || !sessionId) {
       cleanup()
+      return
+    }
+    if (remoteBlocked) {
+      cleanup()
+      setFatalError({
+        code: 'REMOTE_CONTROL_DISABLED',
+        message: 'Remote terminal control is off.',
+        hint: 'Set [web] remote_control = true in config.toml to open remote terminals.',
+      })
       return
     }
 
@@ -302,10 +312,25 @@ export function TerminalPanel() {
 
     // Keyboard input forwarding (desktop + mobile; server gates on ReadOnly).
     // sendInput is the single guarded path to the pane -- every producer
-    // (onData, the key remapper, paste) funnels through it.
+    // (onData, the key remapper, paste) funnels through it. Large pastes are
+    // chunked at 8192 UTF-16 code units (≤48 KiB even if every character is
+    // 6-byte JSON-escaped) so each frame stays under the 64 KiB remote WS cap.
+    const MAX_INPUT_CHUNK = 8192
     const sendInput = (data) => {
       if (!ctx.ws || ctx.ws.readyState !== WebSocket.OPEN || !ctx.terminalAttached || readOnlySignal.value) return
-      ctx.ws.send(JSON.stringify({ type: 'input', data }))
+      if (data.length <= MAX_INPUT_CHUNK) {
+        ctx.ws.send(JSON.stringify({ type: 'input', data }))
+        return
+      }
+      for (let i = 0; i < data.length; ) {
+        let end = Math.min(i + MAX_INPUT_CHUNK, data.length)
+        if (end < data.length) {
+          const code = data.charCodeAt(end - 1)
+          if (code >= 0xd800 && code <= 0xdbff) end -= 1
+        }
+        ctx.ws.send(JSON.stringify({ type: 'input', data: data.slice(i, end) }))
+        i = end
+      }
     }
     const inputDisposable = terminal.onData(sendInput)
 
@@ -476,15 +501,30 @@ export function TerminalPanel() {
       cleanup()
     }
     }
-  }, [sessionId, reconnectKey, cleanup])
+  }, [sessionId, reconnectKey, cleanup, remoteBlocked])
 
-  // #2432: a terminal halted by TMUX_SESSION_NOT_FOUND reattaches by itself
-  // once its session runs again, however it was started: the banner, the
-  // header or sidebar Start/Restart (noteSessionStarted), or the CLI/TUI
-  // (the SSE status turning live). Same rebuild as the banner's Restart:
-  // clear the banner and bump reconnectKey.
+  // #2432: a terminal halted by TMUX_SESSION_NOT_FOUND (or remote
+  // session_closed / TERMINAL_ATTACH_FAILED) reattaches by itself once its
+  // session runs again, however it was started: the banner, the header or
+  // sidebar Start/Restart (noteSessionStarted), or the CLI/TUI (local SSE).
   useEffect(() => {
-    if (!sessionId || parseRemoteSessionKey(sessionId)) return
+    if (!sessionId) return
+    if (parseRemoteSessionKey(sessionId)) {
+      let seenSeq = sessionStartedSignal.peek()?.seq ?? 0
+      return effect(() => {
+        const started = sessionStartedSignal.value
+        if (!started || started.seq <= seenSeq) return
+        seenSeq = started.seq
+        if (started.id !== sessionId) return
+        const ctx = ctxRef.current
+        const halted = !!ctx && ctx.sessionId === sessionId && !ctx.wsReconnectEnabled && !ctx.reattachQueued
+        if (halted) {
+          ctx.reattachQueued = true
+          setFatalError(null)
+          setReconnectKey((k) => k + 1)
+        }
+      })
+    }
     let prev = null
     return effect(() => {
       const next = observeSession(sessionsSignal.value, sessionStartedSignal.value, sessionId, prev)

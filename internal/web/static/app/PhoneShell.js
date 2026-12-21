@@ -3,7 +3,7 @@
 import { html } from 'htm/preact'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { sessionsLoadedSignal, selectedIdSignal, selectedGroupSignal, selectSession,
-  mutationsEnabledSignal, createSessionDialogSignal } from './state.js'
+  mutationsEnabledSignal, createSessionDialogSignal, remoteControlEnabledSignal } from './state.js'
 import { menuModelSignal, toggleGroupOpen, isGroupOpen, isGroupVisible, parentGroupPath,
   openCreateSessionForGroup } from './dataModel.js'
 import { groupExpandedSignal } from './uiState.js'
@@ -182,14 +182,16 @@ function SessionList({ onOpen, remotes, remoteError }) {
 function SessionScreen({ id, remotes, knownTool, onBack }) {
   const local = menuModelSignal.value.sessions.find(s => s.id === id)
   const remote = local ? null : parseRemoteSessionKey(id)
+  const canControlRemote = remoteControlEnabledSignal.value
   const listRemoteSession = remote && remotes.find(r => r.name === remote.remoteName)?.sessions?.find(s => s.id === remote.sessionId)
   const [fetchedSession, setFetchedSession] = useState(null)
   const [remoteLookupDone, setRemoteLookupDone] = useState(false)
 
-  // On a cold /s/remote:... URL the list poller is paused, so fetch /api/remotes
-  // once to learn whether the remote session is a shell before picking Chat vs Terminal.
+  // On a cold /s/remote:... URL (when remote_control is enabled) the list
+  // poller is paused, so fetch /api/remotes once to learn whether the remote
+  // session is a shell before picking Chat vs Terminal.
   useEffect(() => {
-    if (!remote || listRemoteSession || knownTool) {
+    if (!remote || !canControlRemote || listRemoteSession || knownTool) {
       setRemoteLookupDone(true)
       return
     }
@@ -210,18 +212,18 @@ function SessionScreen({ id, remotes, knownTool, onBack }) {
         if (!controller.signal.aborted) setRemoteLookupDone(true)
       })
     return () => controller.abort()
-  }, [id, remote?.remoteName, remote?.sessionId, !!listRemoteSession, knownTool])
+  }, [id, remote?.remoteName, remote?.sessionId, canControlRemote, !!listRemoteSession, knownTool])
 
   const session = local || listRemoteSession || fetchedSession
   const effectiveTool = session?.tool || knownTool
   // On a cold /s/{id} load the tool is unknown until session metadata arrives,
   // so wait for it instead of opening Chat for what may be a shell.
   const pending = (!remote && !session && !sessionsLoadedSignal.value) ||
-    (!!remote && !effectiveTool && !remoteLookupDone)
+    (!!remote && canControlRemote && !effectiveTool && !remoteLookupDone)
   // A shell has no chat, so it opens straight in Terminal. Remote sessions
-  // offer both Chat (timeline) and interactive Terminal (SSH PTY) tabs.
-  const shell = effectiveTool === 'shell'
-  const tabs = !pending && !shell
+  // stay Chat-only unless [web] remote_control is enabled.
+  const shell = (!remote || canControlRemote) && effectiveTool === 'shell'
+  const tabs = !pending && !shell && (!remote || canControlRemote)
   const [tab, setTab] = useState('chat')
   const [terminalUsed, setTerminalUsed] = useState(false)
   const terminalShown = shell || tab === 'terminal'
