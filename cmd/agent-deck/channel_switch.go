@@ -55,7 +55,13 @@ func switchLab(profile, owner, target string) (channelLabState, error) {
 		return result, err
 	}
 	defer conn.Close()
-	if err = conn.SetDeadline(time.Now().Add(20 * time.Second)); err != nil {
+	// An operator can wait for an in-flight turn, a staged DM and a cold
+	// native challenge. Keep status reads short even during verification.
+	deadline := 20 * time.Second
+	if target != "status" {
+		deadline = 6 * time.Minute
+	}
+	if err = conn.SetDeadline(time.Now().Add(deadline)); err != nil {
 		return result, err
 	}
 	if err = json.NewEncoder(conn).Encode(map[string]string{"profile": profile, "owner": owner, "target": target}); err != nil {
