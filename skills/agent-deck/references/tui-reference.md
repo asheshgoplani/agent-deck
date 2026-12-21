@@ -135,6 +135,8 @@ Local parent rows with sub-sessions (for example a conductor and the sessions it
 
 `M` on a local session offers the local groups followed by `Move to remote: <name>` for every attached remote; `M` on a remote session offers that remote's groups followed by `Move to this machine (local)`. The move uses the session captured when the menu opened. A cross-host move preflights the destination, stops the source, and transfers session metadata and chat history for supported tools (Claude Code, Codex, Gemini CLI, Pi, Oh My Pi and OpenCode). OpenCode 2 uses its chat export/import and requires OpenCode 2 on both hosts and the project or a parent directory in the destination's `[security] trusted_folders`. Oh My Pi chats that reference external image data are refused. The project must be outside the destination's Agent Deck and harness data directories. Agent Deck removes the source row after the destination confirms. The moved session is left stopped for you to review and start using the destination's local tool configuration. If the source is mid-turn or a foreground command is still running in its shell, a confirmation first asks before cancelling that turn or command; declining leaves the session untouched. Both hosts need an agent-deck version that supports the move.
 
+Only shell sessions can move without history. New transcript files use `0600` rather than the source permissions. A failed export or import attempts to restart a previously running source. Cancelled turns and commands cannot be restored.
+
 ### Copy & Text Selection
 
 Dragging with the mouse does **not** select text: the TUI puts the terminal in

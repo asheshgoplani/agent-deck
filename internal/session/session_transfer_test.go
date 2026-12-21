@@ -16,6 +16,15 @@ import (
 
 const testTransferID = "transfer-session-test-1"
 
+func transferTestReceipt(t *testing.T, bundle *SessionTransferBundle) SessionTransferResult {
+	t.Helper()
+	hash, err := transferFingerprint(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return SessionTransferResult{Success: true, ID: bundle.Session.ID, Title: bundle.Session.Title, TransferID: bundle.TransferID, Fingerprint: hash, Artifacts: len(bundle.Artifacts)}
+}
+
 func gzipTransferTestData(t *testing.T, data []byte) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -102,6 +111,11 @@ case "$*" in
   --version) echo "2.5.1" ;;
   "session export ses_transfer")
     cat "$HOME/native-chat.json" ;;
+  "api session.list --param parentID=ses_transfer --param limit=1")
+    echo '{"data":[]}' ;;
+  "api session.remove --param sessionID=ses_transfer")
+    rm "$HOME/native-chat.json"
+    echo '{"data":true}' ;;
   "session import "*)
     test "$4" = --directory
     test "$5" = "$TRANSFER_PROJECT"
@@ -186,6 +200,31 @@ esac
 		t.Fatalf("failed import published a deck row: %v, %v", row, err)
 	}
 	if err := os.Remove(dstChat); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := dst.GetDB().DB().Exec(`CREATE TRIGGER refuse_move BEFORE INSERT ON instances BEGIN SELECT RAISE(ABORT, 'no space'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportSessionTransferBundle(dst, bundle); err == nil {
+		t.Fatal("row insertion unexpectedly succeeded")
+	}
+	if _, err := os.Stat(dstChat); !os.IsNotExist(err) {
+		t.Fatalf("failed row publication left native chat: %v", err)
+	}
+	if err := os.WriteFile(dstChat, []byte(chat), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportSessionTransferBundle(dst, bundle); err == nil {
+		t.Fatal("expected failed publication for existing chat")
+	}
+	if got, err := os.ReadFile(dstChat); err != nil || string(got) != chat {
+		t.Fatal("rollback removed a pre-existing chat")
+	}
+	if err := os.Remove(dstChat); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dst.GetDB().DB().Exec(`DROP TRIGGER refuse_move`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -500,7 +539,7 @@ func TestSessionTransferBundleValidationRejectsUnsafeInput(t *testing.T) {
 			ID:          "abcdef01-1700000000",
 			Title:       "safe",
 			ProjectPath: "/tmp/project",
-			Tool:        "claude",
+			Tool:        "shell",
 		},
 	}
 	if err := validateSessionTransferBundle(valid); err != nil {
@@ -583,7 +622,7 @@ func TestMoveLocalSessionToRemoteImportsAndDeletesSource(t *testing.T) {
 		if err != nil || row == nil {
 			return nil, errors.New("source row was removed before import")
 		}
-		return []byte(`{"success":true,"id":"local-move-1000","title":"move to lab","transfer_id":"` + gotBundle.TransferID + `","started":false,"artifacts":0}`), nil
+		return json.Marshal(transferTestReceipt(t, &gotBundle))
 	}
 	oldRunner := newSessionTransferRunner
 	newSessionTransferRunner = func(string, RemoteConfig) *SSHRunner { return runner }

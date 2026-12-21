@@ -1523,6 +1523,9 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		applyDevinDetectedAt(m, devinDetectedAt)
 		applyToolDataString(m, "transfer_id", inst.TransferID)
 		applyToolDataString(m, "transfer_fingerprint", inst.TransferFingerprint)
+		if len(inst.transferManifest) != 0 {
+			m["transfer_manifest"] = inst.transferManifest
+		}
 		// The TUI saves the live pointers the switch worker updates, so read
 		// the successor under its lock (#3639).
 		applyCrossHarnessLineage(m, inst.SupersededByThreadSafe(), inst.Supersedes)

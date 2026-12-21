@@ -163,6 +163,8 @@ type Instance struct {
 	TransferID string `json:"-"`
 	// TransferFingerprint binds the receipt to the source snapshot that was imported.
 	TransferFingerprint string `json:"-"`
+	// Written only at import. Later saves preserve this tool_data extra.
+	transferManifest json.RawMessage
 	// ConductorName is the stable conductor key ([conductors.<name>],
 	// meta.json), stamped by `conductor setup` and persisted in the tool_data
 	// extras zone. The title is display-only and may be decorated or renamed.
@@ -1791,6 +1793,12 @@ func (i *Instance) start(fresh bool) (startErr error) {
 		}
 		return nil
 	}
+	return i.startLocked(fresh)
+}
+
+// startLocked requires a validated account and the instance spawn lock.
+// Transfer recovery holds that lock from the original stop through restart.
+func (i *Instance) startLocked(fresh bool) (startErr error) {
 	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
 		return err
 	}

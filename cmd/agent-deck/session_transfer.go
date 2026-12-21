@@ -201,28 +201,8 @@ func handleSessionTransferExport(profile string, args []string) {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
-	sourceWasRunning := info.Running
-	if *stop && info.Running {
-		if err := session.StopSessionForTransfer(storage, inst, info); err != nil {
-			out.Error(err.Error(), ErrCodeInvalidOperation)
-			exitCLI(1)
-		}
-	}
-	bundle, err := session.BuildSessionTransferBundle(storage, inst, instances, groups, sourceWasRunning, transferID)
-	if err != nil {
+	if err := session.ExportSessionTransferLocked(storage, inst, instances, groups, info, transferID, *stop, os.Stdout); err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
-		exitCLI(1)
-	}
-	if *stop {
-		if err := session.RecordSessionTransferExport(storage, bundle); err != nil {
-			out.Error(err.Error(), ErrCodeInvalidOperation)
-			exitCLI(1)
-		}
-	}
-	encoder := json.NewEncoder(os.Stdout)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(bundle); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: failed to encode session transfer bundle: %v\n", err)
 		exitCLI(1)
 	}
 }
@@ -343,11 +323,12 @@ func findTransferSessionByID(instances []*session.Instance, id string) *session.
 // still the same stopped generation that was exported.
 func handleSessionTransferCleanup(profile string, args []string) {
 	fs := flag.NewFlagSet("session transfer-cleanup", flag.ContinueOnError)
+	restore := fs.Bool("restore", false, "Restart the source stopped by this failed transfer instead of deleting it (omit generation)")
 	jsonOutput := fs.Bool("json", false, "Output as JSON")
 	quiet := fs.Bool("quiet", false, "Minimal output")
 	quietShort := fs.Bool("q", false, "Minimal output (short)")
 	fs.Usage = func() {
-		fmt.Println("Usage: agent-deck session transfer-cleanup <session-id> <transfer-id> <source-generation> [options]")
+		fmt.Println("Usage: agent-deck session transfer-cleanup <session-id> <transfer-id> <source-generation|--restore> [options]")
 		fmt.Println()
 		fmt.Println("Remove a transferred source row if it is still the same stopped source generation.")
 		fmt.Println()
@@ -357,22 +338,30 @@ func handleSessionTransferCleanup(profile string, args []string) {
 	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
 		exitCLI(1)
 	}
-	if fs.NArg() != 3 {
+	if (*restore && fs.NArg() != 2) || (!*restore && fs.NArg() != 3) {
 		fs.Usage()
 		exitCLI(1)
 	}
 	out := NewCLIOutput(*jsonOutput, *quiet || *quietShort)
-	generation, err := strconv.ParseUint(fs.Arg(2), 10, 64)
-	if err != nil {
-		out.Error("invalid source generation", ErrCodeInvalidOperation)
-		exitCLI(1)
-	}
 	storage, err := session.NewStorageWithProfile(profile)
 	if err != nil {
 		out.Error(fmt.Sprintf("open session storage: %v", err), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
 	defer storage.Close()
+	if *restore {
+		if err := session.RestoreTransferredSource(storage, fs.Arg(0), fs.Arg(1)); err != nil {
+			out.Error(err.Error(), ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
+		out.Success("Restored transferred source session", map[string]bool{"restored": true})
+		return
+	}
+	generation, err := strconv.ParseUint(fs.Arg(2), 10, 64)
+	if err != nil {
+		out.Error("invalid source generation", ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
 	result, err := session.CleanupTransferredSource(storage, fs.Arg(0), fs.Arg(1), generation)
 	if err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)

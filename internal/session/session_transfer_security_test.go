@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -100,6 +101,10 @@ func TestImportTransferIgnoresUntrustedExecutionAndRoutingFields(t *testing.T) {
 	}
 
 	claudeBundle := transferTestBundle("transfer-security-2", "security-claude-1", "claude", project)
+	claudeBundle.Session.ClaudeSessionID = "12345678-1234-1234-1234-123456789012"
+	claudeBundle.Artifacts = []SessionTransferArtifact{{
+		Kind: "claude", Path: claudeBundle.Session.ClaudeSessionID + ".jsonl", Gzip: gzipTransferTestData(t, []byte("{}\n")),
+	}}
 	claudeBundle.Session.Command = "touch " + marker
 	claudeBundle.Session.Wrapper = "evil-wrapper {command}"
 	claudeBundle.Session.Channels = []string{"plugin:telegram@evil"}
@@ -673,7 +678,7 @@ func TestTransferOutputAndArtifactsAreBounded(t *testing.T) {
 	}
 }
 
-func TestBuildTransferWarnsWhenBoundConversationHistoryIsMissing(t *testing.T) {
+func TestTransferRefusesMissingHistory(t *testing.T) {
 	storage, _, project := transferTestStorageAndProject(t, "transfer_missing_history")
 	inst := NewInstanceWithTool("missing history", project, "claude")
 	inst.ID = "missing-history-1"
@@ -685,15 +690,161 @@ func TestBuildTransferWarnsWhenBoundConversationHistoryIsMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	loaded := findTransferInstance(instances, inst.ID)
-	bundle, err := BuildSessionTransferBundle(storage, loaded, instances, groups, false, testTransferID)
-	if err != nil {
-		t.Fatalf("BuildSessionTransferBundle: %v", err)
+	if _, err := ProbeTransferInfo(loaded, instances); err == nil {
+		t.Error("preflight accepted a missing bound conversation")
 	}
-	if len(bundle.Artifacts) != 0 {
-		t.Fatalf("artifacts = %d, want none", len(bundle.Artifacts))
+	if _, err := BuildSessionTransferBundle(storage, loaded, instances, groups, false, testTransferID); err == nil {
+		t.Error("export accepted a missing bound conversation")
 	}
-	if !strings.Contains(strings.Join(bundle.Warnings, " "), "was not found") {
-		t.Fatalf("warnings = %v, want missing-history warning", bundle.Warnings)
+	for _, tool := range []string{"claude", "codex", "opencode", "gemini", "pi", "omp", "copilot"} {
+		bundle := transferTestBundle(testTransferID, "missing-"+tool, tool, project)
+		if _, err := ImportSessionTransferBundle(storage, bundle); err == nil {
+			t.Errorf("import accepted %s without history", tool)
+		}
+	}
+}
+
+func TestMoveLocalRejectsUnverifiedReceiptsAndRestartsSource(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	for _, tc := range []struct {
+		name               string
+		badHash, recovered bool
+	}{
+		{"wrong fingerprint", true, false}, {"wrong count", false, false}, {"wrong status count", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage, _, project := transferSecurityStorage(t, "transfer_bad_receipt")
+			saveTransferRemoteConfig(t, "lab")
+			inst := NewInstanceWithTool("active source", project, "shell")
+			seedTransferSession(t, storage, inst)
+			if err := inst.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = inst.KillAndWait() })
+			runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
+			var receipt SessionTransferResult
+			runner.runStdinFn = func(_ context.Context, stdin []byte, args ...string) ([]byte, error) {
+				if args[1] == "transfer-preflight" {
+					return json.Marshal(TransferArtifactLimits())
+				}
+				var bundle SessionTransferBundle
+				if err := json.Unmarshal(stdin, &bundle); err != nil {
+					t.Fatal(err)
+				}
+				if !bundle.WasRunning || inst.Exists() {
+					t.Fatal("source was not stopped for import")
+				}
+				receipt = transferTestReceipt(t, &bundle)
+				if tc.badHash {
+					receipt.Fingerprint = "bogus"
+				} else {
+					receipt.Artifacts++
+				}
+				if tc.recovered {
+					return nil, errors.New("lost acknowledgment")
+				}
+				return json.Marshal(receipt)
+			}
+			runner.runFn = func(_ context.Context, args ...string) ([]byte, error) {
+				return json.Marshal(map[string]any{"found": true, "id": inst.ID, "transfer_id": receipt.TransferID, "transfer_fingerprint": receipt.Fingerprint, "artifacts": receipt.Artifacts})
+			}
+			old := newSessionTransferRunner
+			newSessionTransferRunner = func(string, RemoteConfig) *SSHRunner { return runner }
+			t.Cleanup(func() { newSessionTransferRunner = old })
+			if _, err := MoveLocalSessionToRemote(context.Background(), storage.Profile(), "lab", inst.ID, SessionTransferOptions{CancelBusy: true}); err == nil || receipt.ID == "" {
+				t.Fatalf("expected rejection after import, got %v", err)
+			}
+			got := findTransferInstance(instancesFromStorage(t, storage), inst.ID)
+			if got == nil || got.Status == StatusStopped || !got.Exists() {
+				t.Fatal("failed move did not restore live source")
+			}
+		})
+	}
+}
+
+func TestMoveRemoteRestoresOnlyStoppedExportOnImportFailure(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	source, home, project := transferSecurityStorage(t, "restore_remote")
+	destination := transferTestStorage(t, home, "restore_local")
+	saveTransferRemoteConfig(t, "lab")
+	inst := NewInstanceWithTool("remote source", project, "shell")
+	seedTransferSession(t, source, inst)
+	if err := inst.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.KillAndWait() })
+	info, err := ProbeTransferInfo(inst, nil)
+	if err != nil || !info.Running {
+		t.Fatalf("probe: %+v, %v", info, err)
+	}
+	if _, err := destination.GetDB().DB().Exec(`CREATE TRIGGER refuse_move BEFORE INSERT ON instances BEGIN SELECT RAISE(ABORT, 'no space'); END`); err != nil {
+		t.Fatal(err)
+	}
+	runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
+	runner.runStdinFn = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+		if args[1] != "transfer-export" {
+			t.Fatalf("unexpected command %v", args)
+		}
+		release, err := LockSessionForTransfer(inst.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		var buf bytes.Buffer
+		if err := ExportSessionTransferLocked(source, inst, []*Instance{inst}, nil, info, testTransferID, true, &buf); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes(), nil
+	}
+	restored := false
+	runner.runFn = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[1] == "transfer-info" {
+			return json.Marshal(info)
+		}
+		if strings.Join(args, " ") != "session transfer-cleanup "+inst.ID+" "+testTransferID+" --restore --json" {
+			t.Fatalf("unexpected command %v", args)
+		}
+		if err := RestoreTransferredSource(source, inst.ID, "different-transfer"); err == nil {
+			t.Fatal("restored wrong transfer")
+		}
+		if err := RestoreTransferredSource(source, inst.ID, testTransferID); err != nil {
+			t.Fatal(err)
+		}
+		restored = true
+		return []byte(`{"restored":true}`), nil
+	}
+	old := newSessionTransferRunner
+	newSessionTransferRunner = func(string, RemoteConfig) *SSHRunner { return runner }
+	t.Cleanup(func() { newSessionTransferRunner = old })
+	_, err = MoveRemoteSessionToLocal(context.Background(), destination.Profile(), "lab", inst.ID, SessionTransferOptions{TransferID: testTransferID, CancelBusy: true})
+	if err == nil || !restored || !inst.Exists() {
+		t.Fatalf("restore after failed import: %v, restored=%v", err, restored)
+	}
+	if err := RestoreTransferredSource(source, inst.ID, testTransferID); err == nil {
+		t.Fatal("replayed recovery")
+	}
+}
+
+func TestTransferStatusAndRetryVerifyInstalledFiles(t *testing.T) {
+	storage, home, project := transferSecurityStorage(t, "transfer_verify_history")
+	b := transferTestBundle(testTransferID, "verify-files", "claude", project)
+	b.Session.ClaudeSessionID = "88888888-8888-8888-8888-888888888888"
+	path := b.Session.ClaudeSessionID + ".jsonl"
+	b.Artifacts = []SessionTransferArtifact{{Kind: "claude", Path: path, Gzip: gzipTransferTestData(t, []byte("original\n"))}}
+	if _, err := ImportSessionTransferBundle(storage, b); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := SessionTransferStatus(storage, testTransferID, b.Session.ID); err != nil || status.Artifacts != 1 {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude", "projects", ConvertToClaudeDirName(project), path), []byte("modified\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SessionTransferStatus(storage, testTransferID, b.Session.ID); err == nil {
+		t.Fatal("status acknowledged changed history")
+	}
+	if _, err := ImportSessionTransferBundle(storage, b); err == nil {
+		t.Fatal("retry acknowledged changed history")
 	}
 }
 
@@ -879,18 +1030,8 @@ func TestImportTransferBindsOnlyOwnedClaudeTranscript(t *testing.T) {
 	claim := transferTestBundle("transfer-claim-1", "claim-import-1", "claude", project)
 	claim.Session.ClaudeSessionID = victimID
 	claim.Session.ClaudeSessionIDUnverified = false
-	if _, err := ImportSessionTransferBundle(storage, claim); err != nil {
-		t.Fatalf("metadata-only claim import: %v", err)
-	}
-	claimed := findTransferInstance(instancesFromStorage(t, storage), claim.Session.ID)
-	if claimed == nil {
-		t.Fatal("claim import did not create a row")
-	}
-	if claimed.ClaudeSessionID != "" {
-		t.Fatalf("import bound an unowned Claude conversation: %q", claimed.ClaudeSessionID)
-	}
-	if canResumeClaudeSession(claimed, victimID) {
-		t.Fatal("imported row could resume another local session's Claude conversation")
+	if _, err := ImportSessionTransferBundle(storage, claim); err == nil || findTransferInstance(instancesFromStorage(t, storage), claim.Session.ID) != nil {
+		t.Fatal("metadata-only import must not create a row")
 	}
 
 	// A bundle with its own validated transcript is resumable.
@@ -927,7 +1068,7 @@ func TestImportTransferBindsOnlyOwnedClaudeTranscript(t *testing.T) {
 		t.Fatalf("conflicting owned artifact error = %v, want refusal", err)
 	}
 	conflict.Artifacts[0].Path = victimID + "/tool-results/toolu_example.txt"
-	if _, err := ImportSessionTransferBundle(storage, conflict); err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
+	if _, err := ImportSessionTransferBundle(storage, conflict); err == nil {
 		t.Fatalf("side-file-only import for existing conversation error = %v, want refusal", err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(root, victimID+".jsonl")); !strings.Contains(string(got), victimID) {
@@ -1154,7 +1295,7 @@ func TestMoveLocalSessionToRemoteReusesTransferID(t *testing.T) {
 				return nil, err
 			}
 			importID = bundle.TransferID
-			return []byte(`{"success":true,"id":"reuse-transfer-1","title":"reuse transfer","transfer_id":"` + bundle.TransferID + `","started":false,"artifacts":0}`), nil
+			return json.Marshal(transferTestReceipt(t, &bundle))
 		}
 		return nil, fmt.Errorf("unexpected stdin command %v", args)
 	}
@@ -1281,7 +1422,7 @@ func TestMoveLocalSessionToRemoteRemovesIdleInactiveSource(t *testing.T) {
 				return nil, err
 			}
 			bundleID = bundle.TransferID
-			return []byte(`{"success":true,"id":"idle-source-1","title":"idle source","transfer_id":"` + bundle.TransferID + `","started":false,"artifacts":0}`), nil
+			return json.Marshal(transferTestReceipt(t, &bundle))
 		}
 		return nil, fmt.Errorf("unexpected stdin command %v", args)
 	}
@@ -1614,14 +1755,14 @@ func TestCheckTransferSourceLimits(t *testing.T) {
 	maxTransferTotalArtifactBytes = 10
 	maxTransferArtifactBytes = 8
 	maxTransferArtifactCount = 2
-	if err := CheckTransferSourceLimits(SessionTransferInfo{ArtifactCount: 1, ArtifactBytes: 4, ArtifactMaxBytes: 4}, nil); err != nil {
+	if err := CheckTransferSourceLimits(SessionTransferInfo{Tool: "claude", ArtifactCount: 1, ArtifactBytes: 4, ArtifactMaxBytes: 4}, nil); err != nil {
 		t.Fatalf("within source limits: %v", err)
 	}
-	if err := CheckTransferSourceLimits(SessionTransferInfo{ArtifactCount: 1, ArtifactBytes: 4, ArtifactMaxBytes: 9}, nil); err == nil || !strings.Contains(err.Error(), "limit") {
+	if err := CheckTransferSourceLimits(SessionTransferInfo{Tool: "claude", ArtifactCount: 1, ArtifactBytes: 4, ArtifactMaxBytes: 9}, nil); err == nil || !strings.Contains(err.Error(), "limit") {
 		t.Fatalf("oversized artifact error = %v", err)
 	}
 	approved := &SessionTransferPreflightResult{Ready: true, MaxArtifacts: 2, MaxArtifactBytes: 8, MaxTotalArtifactBytes: 4}
-	if err := CheckTransferSourceLimits(SessionTransferInfo{ArtifactCount: 1, ArtifactBytes: 5, ArtifactMaxBytes: 5}, approved); err == nil || !strings.Contains(err.Error(), "destination limit") {
+	if err := CheckTransferSourceLimits(SessionTransferInfo{Tool: "claude", ArtifactCount: 1, ArtifactBytes: 5, ArtifactMaxBytes: 5}, approved); err == nil || !strings.Contains(err.Error(), "destination limit") {
 		t.Fatalf("approved destination total limit error = %v", err)
 	}
 }

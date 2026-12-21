@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
@@ -140,7 +139,7 @@ func trustedOpenCodeTransferProject(path string) (string, error) {
 	return "", fmt.Errorf("OpenCode chat import requires project %q in the destination's [security] trusted_folders", path)
 }
 
-func importOpenCodeTransfer(inst *Instance, data []byte) error {
+func (w *transferArtifactInstaller) importOpenCodeTransfer(inst *Instance, data []byte) error {
 	project, err := trustedOpenCodeTransferProject(inst.ProjectPath)
 	if err != nil {
 		return err
@@ -179,42 +178,81 @@ func importOpenCodeTransfer(inst *Instance, data []byte) error {
 		return fmt.Errorf("close staged OpenCode chat: %w", closeErr)
 	}
 	output, err := runOpenCodeTransferCommand(inst, 4096, "session", "import", file.Name(), "--directory", project)
-	if err == nil && strings.TrimSpace(string(output)) == "Imported session: "+id {
-		return nil
-	}
+	created := err == nil && strings.TrimSpace(string(output)) == "Imported session: "+id
 	// OpenCode never overwrites an existing chat, but reports a collision on
 	// stderr with exit status zero. The previous import may also have committed
 	// the chat before Agent Deck recorded the row. Accept a retry only when
 	// the chat already at the destination is the same one at the intended path.
-	existing, exportErr := openCodeTransferExport(inst, maxTransferArtifactBytes)
-	if exportErr == nil && matchesOpenCodeTransfer(existing, id, project, chat.Messages) {
-		return nil
+	digest, digestErr := openCodeMessagesDigest(chat.Messages)
+	if digestErr != nil {
+		return digestErr
 	}
+	// Only the explicit creation acknowledgment grants rollback ownership.
+	// A collision, including an identical chat from a previous attempt, does not.
+	if created {
+		w.undoChat = func() error { return rollbackOpenCodeTransfer(inst, project, digest) }
+	}
+	exportErr := verifyOpenCodeTransfer(inst, project, digest)
 	if exportErr == nil {
-		return fmt.Errorf("refusing to replace existing OpenCode chat %q on the destination", id)
+		w.manifest = append(w.manifest, transferFileProof{Kind: openCodeExportArtifact, Path: id + ".json", Digest: digest})
+		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("import OpenCode chat %q: %w", id, err)
 	}
-	return fmt.Errorf("OpenCode did not confirm import of chat %q", id)
+	return fmt.Errorf("verify imported OpenCode chat %q: %w", id, exportErr)
 }
 
-func matchesOpenCodeTransfer(existing []byte, id, projectPath string, messages json.RawMessage) bool {
-	chat, err := decodeOpenCodeChatExport(existing, id)
+func openCodeMessagesDigest(messages json.RawMessage) (string, error) {
+	var decoded any
+	decoder := json.NewDecoder(bytes.NewReader(messages))
+	decoder.UseNumber()
+	if err := decoder.Decode(&decoded); err != nil {
+		return "", err
+	}
+	canonical, err := json.Marshal(decoded)
 	if err != nil {
-		return false
+		return "", err
+	}
+	return transferDigest(canonical), nil
+}
+
+func verifyOpenCodeTransfer(inst *Instance, projectPath, digest string) error {
+	existing, err := openCodeTransferExport(inst, maxTransferArtifactBytes)
+	if err != nil {
+		return err
+	}
+	chat, err := decodeOpenCodeChatExport(existing, inst.OpenCodeSessionID)
+	if err != nil {
+		return err
 	}
 	var location struct {
 		Directory string `json:"directory"`
 	}
-	if json.Unmarshal(chat.Info["location"], &location) != nil ||
+	got, err := openCodeMessagesDigest(chat.Messages)
+	if err != nil || got != digest || json.Unmarshal(chat.Info["location"], &location) != nil ||
 		resolvedPathKey(location.Directory) != resolvedPathKey(projectPath) {
-		return false
+		return fmt.Errorf("existing OpenCode chat differs from the transferred conversation")
 	}
-	var want, got any
-	wantDecoder := json.NewDecoder(bytes.NewReader(messages))
-	wantDecoder.UseNumber()
-	gotDecoder := json.NewDecoder(bytes.NewReader(chat.Messages))
-	gotDecoder.UseNumber()
-	return wantDecoder.Decode(&want) == nil && gotDecoder.Decode(&got) == nil && reflect.DeepEqual(want, got)
+	return nil
+}
+
+func rollbackOpenCodeTransfer(inst *Instance, project, digest string) error {
+	// session.remove cascades to children. Never remove a changed chat or a
+	// chat another client has already used as a parent.
+	if err := verifyOpenCodeTransfer(inst, project, digest); err != nil {
+		return fmt.Errorf("retained unverifiable OpenCode chat: %w", err)
+	}
+	id := inst.OpenCodeSessionID
+	out, err := runOpenCodeTransferCommand(inst, transferControlOutputLimit, "api", "session.list", "--param", "parentID="+id, "--param", "limit=1")
+	var children struct {
+		Data []json.RawMessage `json:"data"`
+	}
+	if err != nil || json.Unmarshal(out, &children) != nil || children.Data == nil || len(children.Data) != 0 {
+		return fmt.Errorf("cannot confirm OpenCode chat %q has no children; retained", id)
+	}
+	if _, err := runOpenCodeTransferCommand(inst, 4096, "api", "session.remove", "--param", "sessionID="+id); err != nil {
+		return fmt.Errorf("roll back OpenCode chat %q: %w", id, err)
+	}
+	return nil
 }

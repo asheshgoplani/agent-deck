@@ -126,6 +126,7 @@ type SessionTransferStatusResult struct {
 	Title       string `json:"title,omitempty"`
 	TransferID  string `json:"transfer_id,omitempty"`
 	Fingerprint string `json:"transfer_fingerprint,omitempty"`
+	Artifacts   int    `json:"artifacts"`
 }
 
 // SessionTransferInfo is the preflight answer for a move: whether the source
@@ -333,7 +334,13 @@ func ProbeTransferInfo(inst *Instance, peers []*Instance) (SessionTransferInfo, 
 	info.ArtifactCount, info.ArtifactBytes = transferCandidateStats(candidates)
 	info.ArtifactMaxBytes = transferCandidateMaxSize(candidates)
 	if info.OpenCodeExport {
-		info.ArtifactCount++
+		data, err := openCodeTransferExport(inst, min(maxTransferArtifactBytes, maxTransferTotalArtifactBytes))
+		if err != nil {
+			return info, err
+		}
+		info.ArtifactCount = 1
+		info.ArtifactBytes = int64(len(data))
+		info.ArtifactMaxBytes = info.ArtifactBytes
 	}
 	if !info.Running {
 		return info, nil
@@ -447,14 +454,11 @@ func StopSessionForTransfer(storage *Storage, inst *Instance, info SessionTransf
 	}
 	if info.Busy {
 		if ts := inst.GetTmuxSession(); ts != nil {
-			key := "Escape"
-			if info.Activity == "shell" {
-				key = "C-c"
+			// Never type into a dialog or an unrecognized pane. A refused
+			// interrupt falls through to the user-confirmed session stop.
+			if err := GatedPane(ts, inst.Tool).SendCtrlC(); err == nil && transferInterruptSettle > 0 {
+				time.Sleep(transferInterruptSettle)
 			}
-			_ = ts.SendNamedKeyToPrimaryWindow(key)
-		}
-		if transferInterruptSettle > 0 {
-			time.Sleep(transferInterruptSettle)
 		}
 	}
 	inst.SyncSessionIDsFromTmux()
@@ -534,9 +538,11 @@ func BuildSessionTransferBundle(storage *Storage, inst *Instance, instances []*I
 		PiSessionID:      inst.PiSessionID,
 	}
 	if inst.Tool == "pi" && bundle.PiSessionID == "" {
-		if artifact, piErr := resolveExactPiSessionArtifact(inst); piErr == nil {
-			bundle.PiSessionID = artifact.SessionID
+		artifact, err := resolveExactPiSessionArtifact(inst)
+		if err != nil {
+			return nil, err
 		}
+		bundle.PiSessionID = artifact.SessionID
 	}
 	if err := validateSessionTransferBundle(bundle); err != nil {
 		return nil, fmt.Errorf("build transfer bundle: %w", err)
@@ -587,6 +593,20 @@ func transferArtifactKindForTool(tool string) string {
 	default:
 		return ""
 	}
+}
+
+func requireTransferHistory(tool string, count int) error {
+	tool = CanonicalToolName(tool)
+	if tool == "shell" {
+		return nil
+	}
+	if transferArtifactKindForTool(tool) == "" {
+		return fmt.Errorf("cannot move %q: conversation history transfer is not supported", tool)
+	}
+	if count == 0 {
+		return fmt.Errorf("cannot move %s: conversation history was not found", tool)
+	}
+	return nil
 }
 
 func transferPinMode(pin PinMode) PinMode {
@@ -811,8 +831,14 @@ func transferNativeConversationConflict(inst *Instance, existing []*Instance, to
 			return "destination already has this Gemini chat"
 		}
 	case "opencode":
-		if storageDir := openCodeStorageDir(home); storageDir != "" && findOpenCodeTransferSession(storageDir, id) != "" {
-			return "destination already has this OpenCode session"
+		if storageDir := openCodeStorageDir(home); storageDir != "" {
+			path, err := findOpenCodeTransferSession(storageDir, id)
+			if err != nil {
+				return fmt.Sprintf("checking OpenCode history: %v", err)
+			}
+			if path != "" {
+				return "destination already has this OpenCode session"
+			}
 		}
 	}
 	return ""
@@ -870,6 +896,9 @@ func PreflightSessionTransferImport(storage *Storage, preflight *SessionTransfer
 		return nil, err
 	}
 	if err := validateTransferDestinationProject(preflight.ProjectPath); err != nil {
+		return nil, err
+	}
+	if err := requireTransferHistory(tool, preflight.ArtifactCount); err != nil {
 		return nil, err
 	}
 
@@ -959,6 +988,9 @@ func TransferArtifactLimits() SessionTransferPreflightResult {
 // source limits and, when non-nil, the destination-approved limits before a
 // source is stopped. A later growth is still checked during export/import.
 func CheckTransferSourceLimits(info SessionTransferInfo, approved *SessionTransferPreflightResult) error {
+	if err := requireTransferHistory(info.Tool, info.ArtifactCount); err != nil {
+		return err
+	}
 	limits := currentTransferArtifactLimits()
 	if info.ArtifactCount > limits.MaxArtifacts {
 		return fmt.Errorf("transfer has %d conversation files; source limit is %d", info.ArtifactCount, limits.MaxArtifacts)
@@ -1008,12 +1040,17 @@ func SessionTransferStatus(storage *Storage, transferID, sessionID string) (*Ses
 	if receipt.ID != transferID {
 		return nil, fmt.Errorf("destination session %q belongs to transfer %q, not %q", sessionID, receipt.ID, transferID)
 	}
+	count, err := verifyTransferManifest(storage, row.ID, row.ToolData)
+	if err != nil {
+		return nil, err
+	}
 	return &SessionTransferStatusResult{
 		Found:       true,
 		ID:          row.ID,
 		Title:       termtext.CleanField(row.Title),
 		TransferID:  receipt.ID,
 		Fingerprint: receipt.Fingerprint,
+		Artifacts:   count,
 	}, nil
 }
 
@@ -1052,6 +1089,13 @@ func ImportSessionTransferBundle(storage *Storage, bundle *SessionTransferBundle
 			if err := checkTransferFingerprint(receipt.ID, receipt.Fingerprint, recorded.Fingerprint); err != nil {
 				return nil, err
 			}
+			count, err := verifyTransferManifest(storage, existing.ID, existing.ToolData)
+			if err != nil {
+				return nil, err
+			}
+			if count != len(bundle.Artifacts) {
+				return nil, fmt.Errorf("destination history count differs from transfer %q", receipt.ID)
+			}
 			warnings := sanitizeTransferWarnings(bundle.Warnings)
 			warnings = append(warnings, transferNotStartedWarning(bundle.WasRunning)...)
 			return &SessionTransferResult{
@@ -1061,6 +1105,7 @@ func ImportSessionTransferBundle(storage *Storage, bundle *SessionTransferBundle
 				TransferID:      bundle.TransferID,
 				Fingerprint:     fingerprint,
 				AlreadyImported: true,
+				Artifacts:       count,
 				WasRunning:      bundle.WasRunning,
 				Warnings:        warnings,
 			}, nil
@@ -1088,20 +1133,14 @@ func ImportSessionTransferBundle(storage *Storage, bundle *SessionTransferBundle
 
 	warnings := sanitizeTransferWarnings(bundle.Warnings)
 	claimedID := claimedTransferConversationID(bundle)
-	ownArtifact := hasOwnMainTransferArtifact(bundle, data.Tool, claimedID)
-	if data.Tool != "" && data.Tool != "shell" && claimedID != "" && !ownArtifact {
-		warnings = append(warnings, fmt.Sprintf("conversation history for %s was not included in the transfer; the session moves without it", data.Tool))
-	}
 	existingInstances, existingGroups, err := storage.LoadWithGroups()
 	if err != nil {
 		return nil, fmt.Errorf("load destination sessions: %w", err)
 	}
-	if claimedID != "" && len(bundle.Artifacts) != 0 {
+	if claimedID != "" {
 		if conflict := transferNativeConversationConflict(inst, existingInstances, data.Tool, claimedID); conflict != "" {
 			return nil, fmt.Errorf("refusing to overwrite existing local %s conversation %q: %s", data.Tool, claimedID, conflict)
 		}
-	}
-	if ownArtifact {
 		// Bind the native id before installing so tool installers can validate
 		// the transcript and native importers (OpenCode 2) receive their id.
 		bindImportedConversationID(inst, bundle, data.Tool, claimedID)
@@ -1123,40 +1162,22 @@ func ImportSessionTransferBundle(storage *Storage, bundle *SessionTransferBundle
 	if piPath != "" {
 		inst.PiSessionPath = piPath
 	}
-	if insertErr := storage.InsertSessionAndVerify(inst, tree); insertErr != nil {
-		row, loadErr := storage.GetDB().LoadInstanceByID(inst.ID)
-		if loadErr != nil {
-			// The commit may have landed; keep the imported files until a later
-			// read or idempotent retry confirms it instead of orphaning the row.
-			return nil, fmt.Errorf("insert moved session %q: commit state unresolved; imported files retained: %w", inst.Title, insertErr)
-		}
-		if row == nil || readTransferReceipt(row.ToolData) != receipt {
-			rollbackErr := installer.rollback()
-			if rollbackErr != nil {
-				return nil, fmt.Errorf("insert moved session %q: %w (rollback also failed: %v)", inst.Title, insertErr, rollbackErr)
-			}
-			return nil, fmt.Errorf("insert moved session %q: %w", inst.Title, insertErr)
-		}
-		// A post-commit verification read failed but the committed row is
-		// present with our receipt: keep the imported files and proceed.
+	inst.transferManifest, err = json.Marshal(installer.manifest)
+	if err != nil {
+		return nil, errors.Join(err, installer.rollback())
 	}
-	// Final verification must not remove artifacts for a row that a transient
-	// read error hid; distinguish an absent row from an unresolved read.
-	if exists, verifyErr := storage.InstanceExists(inst.ID); verifyErr != nil || !exists {
-		row, loadErr := storage.GetDB().LoadInstanceByID(inst.ID)
-		if loadErr != nil {
-			if verifyErr == nil {
-				verifyErr = fmt.Errorf("destination row %q is not readable", inst.ID)
-			}
-			return nil, fmt.Errorf("verify moved session %q: commit state unresolved; imported files retained: %w", inst.Title, verifyErr)
+	// An insert error can be a failed post-commit read. Only undo the
+	// installation when we can prove the row did not commit.
+	insertErr := storage.InsertSessionAndVerify(inst, tree)
+	row, loadErr := storage.GetDB().LoadInstanceByID(inst.ID)
+	if loadErr != nil {
+		return nil, fmt.Errorf("verify moved session %q: commit state unresolved; history retained: %w", inst.Title, errors.Join(insertErr, loadErr))
+	}
+	if row == nil || readTransferReceipt(row.ToolData) != receipt {
+		if insertErr == nil {
+			insertErr = fmt.Errorf("destination row does not have the expected receipt")
 		}
-		if row == nil || readTransferReceipt(row.ToolData) != receipt {
-			rollbackErr := installer.rollback()
-			if rollbackErr != nil {
-				return nil, fmt.Errorf("verify moved session %q: destination row is missing (rollback also failed: %v)", inst.Title, rollbackErr)
-			}
-			return nil, fmt.Errorf("verify moved session %q: destination row is missing", inst.Title)
-		}
+		return nil, fmt.Errorf("insert moved session %q: %w", inst.Title, errors.Join(insertErr, installer.rollback()))
 	}
 	warnings = append(warnings, transferNotStartedWarning(bundle.WasRunning)...)
 	return &SessionTransferResult{
@@ -1237,12 +1258,13 @@ const transferExportKey = "transfer_export"
 type transferExportRecord struct {
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
+	WasRunning bool   `json:"was_running,omitempty"`
 }
 
 // RecordSessionTransferExport binds cleanup to an export for a move. The
 // caller holds the spawn lock through the record write and the bundle export.
 func RecordSessionTransferExport(storage *Storage, bundle *SessionTransferBundle) error {
-	record := transferExportRecord{ID: bundle.TransferID, Generation: bundle.SourceGeneration}
+	record := transferExportRecord{ID: bundle.TransferID, Generation: bundle.SourceGeneration, WasRunning: bundle.WasRunning}
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return err
@@ -1284,7 +1306,7 @@ func CleanupTransferredSource(storage *Storage, sessionID, transferID string, so
 	var exported transferExportRecord
 	if json.Unmarshal(row.ToolData, &extras) != nil ||
 		json.Unmarshal(extras[transferExportKey], &exported) != nil ||
-		exported != (transferExportRecord{ID: transferID, Generation: sourceGeneration}) {
+		exported.ID != transferID || exported.Generation != sourceGeneration {
 		return &SessionTransferCleanupResult{Success: true, Reason: "source has no matching transfer export; not removed"}, nil
 	}
 	if got := spawnGenerationSnapshot(sessionID); got != sourceGeneration {
@@ -1342,7 +1364,7 @@ func (s transferSourceSnapshot) same(other transferSourceSnapshot) bool {
 // MoveLocalSessionToRemote preflights the remote destination, then stops a
 // local session, exports it, imports it on the configured remote, and removes
 // the local row only after the remote confirms the import.
-func MoveLocalSessionToRemote(ctx context.Context, profile, remoteName, sessionID string, opts SessionTransferOptions) (*SessionTransferResult, error) {
+func MoveLocalSessionToRemote(ctx context.Context, profile, remoteName, sessionID string, opts SessionTransferOptions) (_ *SessionTransferResult, moveErr error) {
 	config, err := LoadUserConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load configuration: %w", err)
@@ -1444,12 +1466,20 @@ func MoveLocalSessionToRemote(ctx context.Context, profile, remoteName, sessionI
 		return nil, fmt.Errorf("transfer %q already imported and its local source is running; local source retained", transferID)
 	}
 	if info.Running {
+		defer func() {
+			if moveErr != nil {
+				moveErr = restoreFailedTransferLocked(storage, inst, preGen, moveErr)
+			}
+		}()
 		if err := StopSessionForTransfer(storage, inst, info); err != nil {
 			return nil, err
 		}
 	}
 	bundle, err := BuildSessionTransferBundle(storage, inst, instances, groups, sourceWasRunning, transferID)
 	if err != nil {
+		return nil, err
+	}
+	if err := CheckTransferSnapshot(info, bundle); err != nil {
 		return nil, err
 	}
 	fingerprint, err := transferFingerprint(bundle)
@@ -1461,11 +1491,7 @@ func MoveLocalSessionToRemote(ctx context.Context, profile, remoteName, sessionI
 		status, statusErr := runner.TransferStatus(ctx, transferID, inst.ID)
 		switch {
 		case statusErr != nil:
-			state := "left intact"
-			if info.Running {
-				state = "left stopped"
-			}
-			return nil, fmt.Errorf("moving %q to remote %q has an unknown result (local session %s; transfer id %s): import failed: %w; destination status query failed: %v", inst.Title, remoteName, state, transferID, importErr, statusErr)
+			return nil, fmt.Errorf("moving %q to remote %q has an unknown result (local source retained; transfer id %s): import failed: %w; destination status query failed: %v", inst.Title, remoteName, transferID, importErr, statusErr)
 		case status != nil && status.Found && status.ID == inst.ID && status.TransferID == transferID:
 			remoteResult = &SessionTransferResult{
 				Success:         true,
@@ -1476,30 +1502,18 @@ func MoveLocalSessionToRemote(ctx context.Context, profile, remoteName, sessionI
 				AlreadyImported: true,
 				Started:         false,
 				WasRunning:      bundle.WasRunning,
-				Artifacts:       len(bundle.Artifacts),
+				Artifacts:       status.Artifacts,
 				Warnings:        sanitizeTransferWarnings(bundle.Warnings),
 			}
 			remoteResult.Warnings = append(remoteResult.Warnings, transferNotStartedWarning(bundle.WasRunning)...)
 		case status == nil || !status.Found:
-			state := "left intact"
-			if info.Running {
-				state = "left stopped"
-			}
-			return nil, fmt.Errorf("moving %q to remote %q failed (local session %s): %w", inst.Title, remoteName, state, importErr)
+			return nil, fmt.Errorf("moving %q to remote %q failed (local source retained): %w", inst.Title, remoteName, importErr)
 		default:
-			return nil, fmt.Errorf("moving %q to remote %q has an unknown result (local session %s; transfer id %s): remote reported a mismatched destination session", inst.Title, remoteName, "left stopped", transferID)
+			return nil, fmt.Errorf("moving %q to remote %q has an unknown result (local source retained; transfer id %s): remote reported a mismatched destination session", inst.Title, remoteName, transferID)
 		}
 	}
-	if remoteResult == nil || remoteResult.ID != inst.ID {
-		return nil, fmt.Errorf("moving %q to remote %q failed: remote acknowledged a different session; local source retained", inst.Title, remoteName)
-	}
-	if remoteResult.TransferID != transferID {
-		return nil, fmt.Errorf("moving %q to remote %q failed: remote acknowledged a different transfer; local source retained", inst.Title, remoteName)
-	}
-	if remoteResult.AlreadyImported || preflightResult.AlreadyImported {
-		if err := checkTransferFingerprint(transferID, fingerprint, remoteResult.Fingerprint); err != nil {
-			return nil, fmt.Errorf("cannot reconcile move to remote %q; local source retained: %w", remoteName, err)
-		}
+	if err := verifyTransferReceipt(bundle, fingerprint, remoteResult); err != nil {
+		return nil, fmt.Errorf("cannot verify move to remote %q; local source retained: %w", remoteName, err)
 	}
 	remaining := make([]*Instance, 0, len(instances))
 	for _, other := range instances {
@@ -1509,16 +1523,18 @@ func MoveLocalSessionToRemote(ctx context.Context, profile, remoteName, sessionI
 	}
 	groupTree := NewGroupTreeWithGroups(remaining, groups)
 	result := &SessionTransferResult{
-		Success:    true,
-		ID:         remoteResult.ID,
-		Title:      remoteResult.Title,
-		TransferID: transferID,
-		From:       "local",
-		To:         "remote:" + remoteName,
-		Started:    false,
-		WasRunning: remoteResult.WasRunning || info.Running,
-		Artifacts:  remoteResult.Artifacts,
-		Warnings:   sanitizeTransferWarnings(remoteResult.Warnings),
+		Success:         true,
+		ID:              remoteResult.ID,
+		Title:           remoteResult.Title,
+		TransferID:      transferID,
+		Fingerprint:     fingerprint,
+		AlreadyImported: remoteResult.AlreadyImported,
+		From:            "local",
+		To:              "remote:" + remoteName,
+		Started:         false,
+		WasRunning:      remoteResult.WasRunning || info.Running,
+		Artifacts:       remoteResult.Artifacts,
+		Warnings:        sanitizeTransferWarnings(remoteResult.Warnings),
 	}
 	row, err := storage.GetDB().LoadInstanceByID(inst.ID)
 	if err != nil {
@@ -1552,7 +1568,7 @@ func MoveLocalSessionToRemote(ctx context.Context, profile, remoteName, sessionI
 // MoveRemoteSessionToLocal preflights the local destination and the remote
 // source, stops and exports the remote session, imports it locally, and removes
 // the remote source row non-force only after the local import succeeds.
-func MoveRemoteSessionToLocal(ctx context.Context, profile, remoteName, sessionID string, opts SessionTransferOptions) (*SessionTransferResult, error) {
+func MoveRemoteSessionToLocal(ctx context.Context, profile, remoteName, sessionID string, opts SessionTransferOptions) (_ *SessionTransferResult, moveErr error) {
 	config, err := LoadUserConfig()
 	if err != nil {
 		return nil, fmt.Errorf("load configuration: %w", err)
@@ -1601,6 +1617,12 @@ func MoveRemoteSessionToLocal(ctx context.Context, profile, remoteName, sessionI
 	if err := checkTransferPreflightStats(preflight, preflightResult); err != nil {
 		return nil, fmt.Errorf("this host cannot receive %q from remote %q: %w", info.Title, remoteName, err)
 	}
+	restore := info.Running && !preflightResult.AlreadyImported
+	defer func() {
+		if moveErr != nil && restore && !errors.Is(moveErr, ErrTransferBusy) {
+			moveErr = runner.restoreFailedTransfer(ctx, sessionID, transferID, moveErr)
+		}
+	}()
 	bundle, err := runner.ExportSessionTransfer(ctx, sessionID, TransferExportOptions{
 		TransferID: transferID,
 		ExpectedID: sessionID,
@@ -1628,8 +1650,13 @@ func MoveRemoteSessionToLocal(ctx context.Context, profile, remoteName, sessionI
 	if bundle.TransferID != transferID {
 		return nil, fmt.Errorf("remote %q returned a bundle for transfer %q, expected %q; nothing imported or removed", remoteName, bundle.TransferID, transferID)
 	}
-	if preflight.OpenCodeExport && (len(bundle.Artifacts) != 1 || bundle.Artifacts[0].Kind != openCodeExportArtifact) {
-		return nil, fmt.Errorf("remote %q did not include the expected OpenCode chat export; nothing imported or removed", remoteName)
+	restore = bundle.WasRunning && !preflightResult.AlreadyImported
+	if err := CheckTransferSnapshot(*info, bundle); err != nil {
+		return nil, err
+	}
+	fingerprint, err := transferFingerprint(bundle)
+	if err != nil {
+		return nil, err
 	}
 	storage, err := NewStorageWithProfile(profile)
 	if err != nil {
@@ -1642,11 +1669,10 @@ func MoveRemoteSessionToLocal(ctx context.Context, profile, remoteName, sessionI
 	}
 	result, err := ImportSessionTransferBundle(storage, bundle)
 	if err != nil {
-		state := "left intact"
-		if bundle.WasRunning {
-			state = "left stopped"
-		}
-		return nil, fmt.Errorf("moving %q from remote %q failed (source on %s %s; transfer id %s): %w", title, remoteName, remoteName, state, transferID, err)
+		return nil, fmt.Errorf("moving %q from remote %q failed (source retained; transfer id %s): %w", title, remoteName, transferID, err)
+	}
+	if err := verifyTransferReceipt(bundle, fingerprint, result); err != nil {
+		return nil, fmt.Errorf("cannot verify local import; remote source retained: %w", err)
 	}
 	result.From = "remote:" + remoteName
 	result.To = "local"
@@ -1717,9 +1743,6 @@ func collectSessionTransferArtifactCandidates(inst *Instance, peers []*Instance)
 	addFile := func(kind, relPath, path string) error {
 		info, err := os.Lstat(path)
 		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
 			return fmt.Errorf("inspect %s: %w", path, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
@@ -1779,7 +1802,6 @@ func collectSessionTransferArtifactCandidates(inst *Instance, peers []*Instance)
 		})
 	}
 
-	supported := transferArtifactKindForTool(CanonicalToolName(inst.Tool)) != ""
 	if IsClaudeCompatible(inst.Tool) && inst.ClaudeSessionID != "" {
 		path := transferClaudeTranscriptPath(inst)
 		if path != "" {
@@ -1797,9 +1819,11 @@ func collectSessionTransferArtifactCandidates(inst *Instance, peers []*Instance)
 		home := ExpandPath(CodexHomeDirForInstance(inst))
 		seen := map[string]bool{}
 		var paths []string
-		if matches, globErr := exactCodexRolloutMatches(inst.CodexSessionID, home); globErr == nil {
-			paths = append(paths, matches...)
+		matches, err := exactCodexRolloutMatches(inst.CodexSessionID, home)
+		if err != nil {
+			return nil, nil, err
 		}
+		paths = append(paths, matches...)
 		if live := CodexLiveRolloutPath(inst, peers); live != "" {
 			paths = append(paths, live)
 		}
@@ -1810,7 +1834,7 @@ func collectSessionTransferArtifactCandidates(inst *Instance, peers []*Instance)
 			seen[path] = true
 			rel, relErr := filepath.Rel(home, path)
 			if relErr != nil || strings.HasPrefix(rel, "..") {
-				continue
+				return nil, nil, fmt.Errorf("Codex rollout outside the session home")
 			}
 			if err := addFile("codex", rel, path); err != nil {
 				return nil, nil, err
@@ -1829,10 +1853,12 @@ func collectSessionTransferArtifactCandidates(inst *Instance, peers []*Instance)
 		}
 	}
 	if inst.Tool == "pi" {
-		if artifact, err := resolveExactPiSessionArtifact(inst); err == nil && artifact.Path != "" {
-			if err := addFile("pi", filepath.Base(artifact.Path), artifact.Path); err != nil {
-				return nil, nil, err
-			}
+		artifact, err := resolveExactPiSessionArtifact(inst)
+		if err != nil {
+			return nil, nil, fmt.Errorf("discover Pi conversation history: %w", err)
+		}
+		if err := addFile("pi", filepath.Base(artifact.Path), artifact.Path); err != nil {
+			return nil, nil, err
 		}
 	}
 	if inst.Tool == "omp" {
@@ -1863,15 +1889,25 @@ func collectSessionTransferArtifactCandidates(inst *Instance, peers []*Instance)
 		home, _ := os.UserHomeDir()
 		storageDir := openCodeStorageDir(home)
 		if storageDir != "" {
-			sessionPath := findOpenCodeTransferSession(storageDir, inst.OpenCodeSessionID)
-			if sessionPath != "" {
-				rel, _ := filepath.Rel(storageDir, sessionPath)
-				if err := addFile("opencode", rel, sessionPath); err != nil {
-					return nil, nil, err
-				}
+			sessionPath, err := findOpenCodeTransferSession(storageDir, inst.OpenCodeSessionID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if sessionPath == "" {
+				return nil, nil, fmt.Errorf("OpenCode session history was not found")
+			}
+			rel, _ := filepath.Rel(storageDir, sessionPath)
+			if err := addFile("opencode", rel, sessionPath); err != nil {
+				return nil, nil, err
 			}
 			messageDir := filepath.Join(storageDir, "message", inst.OpenCodeSessionID)
-			entries, _ := os.ReadDir(messageDir)
+			if err := ensureNoSymlinkPath(messageDir); err != nil {
+				return nil, nil, err
+			}
+			entries, err := os.ReadDir(messageDir)
+			if err != nil {
+				return nil, nil, fmt.Errorf("discover OpenCode messages: %w", err)
+			}
 			for _, entry := range entries {
 				if entry.IsDir() || !legacyOpenCodeJSONName(entry.Name(), "msg_") {
 					continue
@@ -1890,15 +1926,12 @@ func collectSessionTransferArtifactCandidates(inst *Instance, peers []*Instance)
 		}
 	}
 
-	var warnings []string
-	if inst.Tool != "" && inst.Tool != "shell" {
-		if !supported {
-			warnings = append(warnings, fmt.Sprintf("conversation history for %s is not transferred; the session moves without it", inst.Tool))
-		} else if len(candidates) == 0 && nativeConversationID(inst) != "" {
-			warnings = append(warnings, fmt.Sprintf("conversation history for %s was not found; the session moves without it", inst.Tool))
+	if nativeConversationID(inst) != "" || inst.Tool == "omp" {
+		if err := requireTransferHistory(inst.Tool, len(candidates)); err != nil {
+			return nil, nil, err
 		}
 	}
-	return candidates, warnings, nil
+	return candidates, nil, nil
 }
 
 func collectSessionTransferArtifacts(inst *Instance, peers []*Instance) ([]SessionTransferArtifact, []string, error) {
@@ -1995,18 +2028,28 @@ func transferClaudeTranscriptPath(inst *Instance) string {
 	return ""
 }
 
-func findOpenCodeTransferSession(storageDir, sessionID string) string {
+func findOpenCodeTransferSession(storageDir, sessionID string) (string, error) {
 	sessionRoot := filepath.Join(storageDir, "session")
-	projects, _ := os.ReadDir(sessionRoot)
+	projects, err := os.ReadDir(sessionRoot)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	var found string
 	for _, dir := range projects {
 		if dir.IsDir() && validLegacyOpenCodeProjectID(dir.Name()) {
 			path := filepath.Join(sessionRoot, dir.Name(), sessionID+".json")
-			if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
-				return path
+			if _, err := os.Lstat(path); os.IsNotExist(err) {
+				continue
+			} else if err != nil {
+				return "", err
 			}
+			if found != "" {
+				return "", fmt.Errorf("ambiguous OpenCode session %q", sessionID)
+			}
+			found = path
 		}
 	}
-	return ""
+	return found, nil
 }
 
 func gzipTransferFile(path string, limit int64) ([]byte, int64, error) {
@@ -2041,9 +2084,14 @@ func gzipTransferReader(r io.Reader, limit int64) ([]byte, int64, error) {
 type transferArtifactInstaller struct {
 	installed   []string
 	createdDirs []string
+	manifest    []transferFileProof
+	undoChat    func() error
 }
 
 func (w *transferArtifactInstaller) rollback() error {
+	if w.undoChat != nil {
+		return w.undoChat()
+	}
 	var firstErr error
 	for i := len(w.installed) - 1; i >= 0; i-- {
 		if err := os.Remove(w.installed[i]); err != nil && !os.IsNotExist(err) && firstErr == nil {
@@ -2068,8 +2116,8 @@ func installTransferArtifacts(inst *Instance, artifacts []SessionTransferArtifac
 		if err != nil {
 			return 0, "", installer, fmt.Errorf("read OpenCode chat export: %w", err)
 		}
-		if err := importOpenCodeTransfer(inst, data); err != nil {
-			return 0, "", installer, err
+		if err := installer.importOpenCodeTransfer(inst, data); err != nil {
+			return 0, "", installer, errors.Join(err, installer.rollback())
 		}
 		return 1, "", installer, nil
 	}
@@ -2143,6 +2191,11 @@ func installTransferArtifacts(inst *Instance, artifacts []SessionTransferArtifac
 			return written, piPath, installer, fmt.Errorf("install %s artifact %q: %w", artifact.Kind, artifact.Path, err)
 		}
 		installer.installed = append(installer.installed, target)
+		proof := transferFileProof{Kind: artifact.Kind, Path: artifact.Path, Digest: transferDigest(data)}
+		if err := proof.verify(inst, home); err != nil {
+			return written, piPath, installer, errors.Join(err, installer.rollback())
+		}
+		installer.manifest = append(installer.manifest, proof)
 		written++
 		if artifact.Kind == "pi" {
 			piPath = target
@@ -2403,6 +2456,12 @@ func validateSessionTransferBundle(bundle *SessionTransferBundle) error {
 			return fmt.Errorf("invalid %s transfer artifact path %q: %w", artifact.Kind, artifact.Path, err)
 		}
 	}
+	if err := requireTransferHistory(canonical, len(bundle.Artifacts)); err != nil {
+		return err
+	}
+	if canonical != "shell" && canonical != "omp" && !hasOwnMainTransferArtifact(bundle, canonical, claimedTransferConversationID(bundle)) {
+		return fmt.Errorf("missing main %s conversation history", canonical)
+	}
 	return nil
 }
 
@@ -2595,7 +2654,7 @@ func (r *SSHRunner) TransferStatus(ctx context.Context, transferID, sessionID st
 	if err != nil {
 		return nil, r.transferCommandError(output, err)
 	}
-	var result SessionTransferStatusResult
+	result := SessionTransferStatusResult{Artifacts: -1} // distinguish an omitted count from a verified empty shell
 	if err := decodeTransferJSON(output, &result); err != nil {
 		return nil, r.transferCommandError(output, fmt.Errorf("remote transfer-status: %w", err))
 	}
@@ -2689,7 +2748,7 @@ func (r *SSHRunner) ImportSessionTransfer(ctx context.Context, bundle *SessionTr
 	if err != nil {
 		return nil, r.transferCommandError(output, err)
 	}
-	var result SessionTransferResult
+	result := SessionTransferResult{Artifacts: -1}
 	if err := decodeTransferJSON(output, &result); err != nil {
 		return nil, r.transferCommandError(output, fmt.Errorf("remote transfer-import: %w", err))
 	}
