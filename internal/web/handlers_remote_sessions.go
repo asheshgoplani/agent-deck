@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
@@ -103,10 +104,32 @@ func (s *Server) lookupOnlineRemote(w http.ResponseWriter, name string) (session
 	return session.RemoteFleetRemote{}, false
 }
 
+func (s *Server) checkRemoteControlAllowed(w http.ResponseWriter) bool {
+	if s.cfg.RemoteControl {
+		return true
+	}
+	writeAPIError(w, http.StatusForbidden, ErrCodeForbidden, "remote control is off; set [web] remote_control = true")
+	return false
+}
+
+// allowRemoteWSOrigin enforces same-origin on remote terminal WebSocket
+// upgrades, and fails closed when Origin is missing while an auth token is
+// configured (matching csrfProtect's fail-closed rule for exposed servers).
+func (s *Server) allowRemoteWSOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		return originMatchesHost(origin, r.Host)
+	}
+	return s.cfg.Token == ""
+}
+
 // handleRemoteCatalog serves GET /api/remotes/{name}/catalog.
 func (s *Server) handleRemoteCatalog(w http.ResponseWriter, r *http.Request, name string) {
 	if r.Method != http.MethodGet {
 		writeAPIError(w, http.StatusMethodNotAllowed, ErrCodeMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !s.checkRemoteControlAllowed(w) {
 		return
 	}
 	remote, ok := s.lookupOnlineRemote(w, name)
@@ -170,6 +193,9 @@ func (s *Server) handleRemoteCreateSession(w http.ResponseWriter, r *http.Reques
 		writeAPIError(w, http.StatusMethodNotAllowed, ErrCodeMethodNotAllowed, "method not allowed")
 		return
 	}
+	if !s.checkRemoteControlAllowed(w) {
+		return
+	}
 	if !s.checkMutationsAllowed(w) {
 		return
 	}
@@ -177,8 +203,14 @@ func (s *Server) handleRemoteCreateSession(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var req CreateRemoteSessionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, ErrCodeBadRequest, "request body too large")
+			return
+		}
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid request body")
 		return
 	}
@@ -384,6 +416,9 @@ func (s *Server) handleRemoteDeleteSession(w http.ResponseWriter, r *http.Reques
 		writeAPIError(w, http.StatusMethodNotAllowed, ErrCodeMethodNotAllowed, "method not allowed")
 		return
 	}
+	if !s.checkRemoteControlAllowed(w) {
+		return
+	}
 	if !s.checkMutationsAllowed(w) {
 		return
 	}
@@ -435,6 +470,9 @@ func (s *Server) handleRemoteSessionAction(w http.ResponseWriter, r *http.Reques
 	}
 	if r.Method != http.MethodPost {
 		writeAPIError(w, http.StatusMethodNotAllowed, ErrCodeMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !s.checkRemoteControlAllowed(w) {
 		return
 	}
 	if !s.checkMutationsAllowed(w) {
@@ -511,6 +549,13 @@ func (s *Server) handleRemoteSessionWS(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.authorizeWSRequest(r) {
 		writeAPIError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "unauthorized")
+		return
+	}
+	if !s.allowRemoteWSOrigin(r) {
+		writeAPIError(w, http.StatusForbidden, ErrCodeCSRF, "cross-origin request blocked")
+		return
+	}
+	if !s.checkRemoteControlAllowed(w) {
 		return
 	}
 
@@ -598,9 +643,11 @@ func (s *Server) handleRemoteSessionWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	slots := s.remoteTerminalSlot(remote.Name)
+	var releaseOnce sync.Once
+	releaseSlot := func() { releaseOnce.Do(func() { <-slots }) }
 	select {
 	case slots <- struct{}{}:
-		defer func() { <-slots }()
+		defer releaseSlot()
 	default:
 		w.Header().Set("Retry-After", "1")
 		writeAPIError(w, http.StatusTooManyRequests, ErrCodeRateLimited, "too many open terminals for this remote")
@@ -626,7 +673,12 @@ func (s *Server) handleRemoteSessionWS(w http.ResponseWriter, r *http.Request) {
 		return bridge, nil
 	}
 
-	s.serveTerminalWS(w, r, sessionID, remote.Name, logTarget, attach, true)
+	s.serveTerminalWS(w, r, sessionID, remote.Name, logTarget, attach, terminalWSOpts{
+		closeOnBridgeExit: true,
+		blockInput:        s.cfg.ReadOnly || !s.cfg.WebMutations,
+		enforceLimits:     true,
+		onDone:            releaseSlot,
+	})
 }
 
 func (s *Server) remoteCreateSlot(name string) chan struct{} {

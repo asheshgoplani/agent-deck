@@ -52,7 +52,11 @@ type Config struct {
 	PhoneView bool
 	// ChatSend is [web] chat_send: the Chat tab may send messages
 	// (POST /api/sessions/{id}/send). It needs WebMutations as well.
-	ChatSend            bool
+	ChatSend bool
+	// RemoteControl is [web] remote_control: enables remote session creation
+	// catalogs, lifecycle mutations, and interactive remote SSH-PTY WebSockets.
+	// Default false so configured remotes remain read-only unless opted in.
+	RemoteControl       bool
 	MenuData            MenuDataLoader
 	PushVAPIDPublicKey  string
 	PushVAPIDPrivateKey string
@@ -141,8 +145,14 @@ type Server struct {
 	remoteOpMu          sync.Mutex
 	remoteCreateSlots   map[string]chan struct{}
 	remoteTerminalSlots map[string]chan struct{}
-	mutationLimiter     *rate.Limiter
-	systemStats         *systemStatsCache
+	// terminalWSWG tracks active hijacked terminal WebSocket handlers so
+	// Shutdown can wait for bridge teardown and worker joins before returning.
+	terminalWSWG sync.WaitGroup
+	// wsLimits holds per-server remote terminal WebSocket caps (overridable
+	// per Server instance in tests without mutating package globals).
+	wsLimits        remoteWSLimits
+	mutationLimiter *rate.Limiter
+	systemStats     *systemStatsCache
 	// accountUsage feeds the "accounts" block of /api/system/stats (the web
 	// footer's usage meter). nil leaves the block out; tests inject a fake.
 	accountUsage accountUsageLoader
@@ -219,6 +229,7 @@ func NewServer(cfg Config) *Server {
 
 		updateInfoLoader:    update.CachedUpdateInfo,
 		remoteVersionLoader: session.LoadRemoteVersions,
+		wsLimits:            defaultRemoteWSLimits(),
 	}
 	s.annotationLoader = s.annotationReader.load
 	s.authThrottle.onSharedLock = s.noteSharedLock
@@ -504,18 +515,29 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 
 	err := s.httpServer.Shutdown(ctx)
-	if err == nil {
-		return nil
+	if err != nil {
+		// Long-lived connections may still block graceful shutdown. Force close
+		// as a fallback so Ctrl+C exits promptly.
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			if closeErr := s.httpServer.Close(); closeErr != nil {
+				return fmt.Errorf("graceful shutdown timed out and force close failed: %w", closeErr)
+			}
+			err = nil
+		}
 	}
 
-	// Long-lived connections may still block graceful shutdown. Force close
-	// as a fallback so Ctrl+C exits promptly.
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		if closeErr := s.httpServer.Close(); closeErr == nil {
-			return nil
-		} else {
-			return fmt.Errorf("graceful shutdown timed out and force close failed: %w", closeErr)
-		}
+	// http.Server.Shutdown does not track hijacked WebSocket connections.
+	// cancelBase above signaled active terminal handlers to close; join them
+	// here (bounded by ctx) so bridge cleanup and worker goroutines finish
+	// before Shutdown returns (AGENTS.md rule 4).
+	wsDone := make(chan struct{})
+	go func() {
+		s.terminalWSWG.Wait()
+		close(wsDone)
+	}()
+	select {
+	case <-wsDone:
+	case <-ctx.Done():
 	}
 
 	return err
@@ -634,9 +656,10 @@ func (s *Server) notifyMenuChanged() {
 	s.menuSubscribersMu.Unlock()
 }
 
-// checkMutationsAllowed writes a 403 response and returns false when web mutations are disabled.
+// checkMutationsAllowed writes a 403 response and returns false when the
+// server is read-only or web mutations are disabled.
 func (s *Server) checkMutationsAllowed(w http.ResponseWriter) bool {
-	if !s.cfg.WebMutations {
+	if s.cfg.ReadOnly || !s.cfg.WebMutations {
 		writeAPIError(w, http.StatusForbidden, ErrCodeForbidden, "web mutations are disabled")
 		return false
 	}

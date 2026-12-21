@@ -209,6 +209,9 @@ type SettingsResponse struct {
 	// ChatSend is whether the Chat tab may send: [web] chat_send on a
 	// server that accepts writes.
 	ChatSend bool `json:"chatSend"`
+	// RemoteControl is whether [web] remote_control is enabled for remote
+	// session catalogs, lifecycle controls, and interactive SSH terminals.
+	RemoteControl bool `json:"remoteControl"`
 
 	// ModelCatalog carries the same model and effort lists the TUI dialog
 	// uses, keyed by picker tool name, so the web dialog shows models the

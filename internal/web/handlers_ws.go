@@ -8,11 +8,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/menudata"
 	"github.com/gorilla/websocket"
+	"golang.org/x/time/rate"
 )
 
 // tmuxSessionNotFoundHint is the banner text the web terminal shows when the
@@ -50,12 +53,75 @@ var wsUpgrader = websocket.Upgrader{
 
 // WebSocket keepalive tunables. The terminal socket sends protocol-level pings
 // every wsPingPeriod and tears the connection down if no pong (or any message)
-// arrives within wsPongWait, so a vanished peer can't leave the read loop — and
-// its tmux attach bridge — blocked forever. Overridable in tests.
+// arrives within wsPongWait, so a vanished peer can't leave the read loop —
+// and its tmux/SSH attach bridge — blocked forever. Overridable in tests.
 var (
 	wsPongWait   = 60 * time.Second
 	wsPingPeriod = (wsPongWait * 9) / 10
 )
+
+// remoteWSLimits bounds inbound message size and input throughput on remote
+// SSH-PTY terminal WebSockets. Stored per Server so tests can tighten limits
+// without racing on package globals.
+type remoteWSLimits struct {
+	maxMessageBytes  int64
+	inputRatePerSec  rate.Limit
+	inputRateBurst   int
+	inputBytesPerSec rate.Limit
+	inputBytesBurst  int
+	inputMaxWait     time.Duration
+}
+
+func defaultRemoteWSLimits() remoteWSLimits {
+	return remoteWSLimits{
+		maxMessageBytes:  64 << 10,
+		inputRatePerSec:  rate.Limit(120),
+		inputRateBurst:   240,
+		inputBytesPerSec: rate.Limit(64 << 10),
+		inputBytesBurst:  128 << 10,
+		inputMaxWait:     2 * time.Second,
+	}
+}
+
+type terminalWSOpts struct {
+	closeOnBridgeExit bool
+	blockInput        bool
+	enforceLimits     bool
+	onDone            func()
+}
+
+// waitWSLimit applies bounded backpressure for bursts up to maxWait so large
+// chunked pastes are paced rather than silently truncated, while immediately
+// rejecting payloads exceeding burst or sustained floods exceeding maxWait.
+func waitWSLimit(lim *rate.Limiter, n int, maxWait time.Duration, cancel <-chan struct{}) (allowed, canceled bool) {
+	if n <= 0 {
+		return true, false
+	}
+	if n > lim.Burst() {
+		return false, false
+	}
+	res := lim.ReserveN(time.Now(), n)
+	if !res.OK() {
+		return false, false
+	}
+	delay := res.Delay()
+	if delay <= 0 {
+		return true, false
+	}
+	if delay > maxWait {
+		res.Cancel()
+		return false, false
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true, false
+	case <-cancel:
+		res.Cancel()
+		return false, true
+	}
+}
 
 func allowWSOrigin(r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
@@ -173,7 +239,9 @@ func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.serveTerminalWS(w, r, sessionID, profile, logSessionID, attach, false)
+	s.serveTerminalWS(w, r, sessionID, profile, logSessionID, attach, terminalWSOpts{
+		blockInput: s.cfg.ReadOnly,
+	})
 }
 
 func (s *Server) serveTerminalWS(
@@ -183,13 +251,35 @@ func (s *Server) serveTerminalWS(
 	profile string,
 	logSessionID string,
 	attach func(writer *wsConnWriter) (*tmuxPTYBridge, *wsServerMessage),
-	closeOnBridgeExit bool,
+	opts terminalWSOpts,
 ) {
+	if s.baseCtx != nil && s.baseCtx.Err() != nil {
+		writeAPIError(w, http.StatusServiceUnavailable, ErrCodeInternalError, "server is shutting down")
+		return
+	}
+	// Register with terminalWSWG BEFORE Upgrade hijacks the connection so
+	// http.Server.Shutdown guarantees Add happens-before terminalWSWG.Wait.
+	s.terminalWSWG.Add(1)
+	defer func() {
+		if opts.onDone != nil {
+			opts.onDone()
+		}
+		s.terminalWSWG.Done()
+	}()
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	defer conn.Close()
+	limits := s.wsLimits
+	if opts.enforceLimits && limits.maxMessageBytes > 0 {
+		conn.SetReadLimit(limits.maxMessageBytes)
+	}
+	var closeConnOnce sync.Once
+	closeConn := func() {
+		closeConnOnce.Do(func() { _ = conn.Close() })
+	}
+	defer closeConn()
+	var activeBridge atomic.Pointer[tmuxPTYBridge]
 
 	// Keepalive so dead peers are detected and the deferred bridge teardown
 	// actually runs. Without this, an idle session whose client vanished
@@ -206,13 +296,34 @@ func (s *Server) serveTerminalWS(
 		return conn.SetReadDeadline(time.Now().Add(pongWait))
 	})
 	stopPing := make(chan struct{})
-	defer close(stopPing)
+	pingDone := make(chan struct{})
+	var baseDone <-chan struct{}
+	if s.baseCtx != nil {
+		baseDone = s.baseCtx.Done()
+	}
+	defer func() {
+		closeConn()
+		close(stopPing)
+		<-pingDone
+	}()
 	go func() {
+		defer close(pingDone)
 		ticker := time.NewTicker(pingPeriod)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-stopPing:
+				return
+			case <-baseDone:
+				_ = conn.WriteControl(
+					websocket.CloseMessage,
+					websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutting down"),
+					time.Now().Add(time.Second),
+				)
+				closeConn()
+				if b := activeBridge.Load(); b != nil {
+					b.shutdown()
+				}
 				return
 			case <-ticker.C:
 				// WriteControl may be called concurrently with the writer. A
@@ -234,7 +345,7 @@ func (s *Server) serveTerminalWS(
 		Event:     "connected",
 		SessionID: sessionID,
 		Profile:   profile,
-		ReadOnly:  s.cfg.ReadOnly,
+		ReadOnly:  opts.blockInput,
 		Time:      time.Now().UTC(),
 	})
 	_ = writer.WriteJSON(wsServerMessage{
@@ -250,7 +361,7 @@ func (s *Server) serveTerminalWS(
 		bridge, errMsg = attach(writer)
 		if errMsg != nil {
 			_ = writer.WriteJSON(*errMsg)
-			if closeOnBridgeExit {
+			if opts.closeOnBridgeExit {
 				_ = conn.WriteControl(
 					websocket.CloseMessage,
 					websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "terminal attach failed"),
@@ -259,17 +370,22 @@ func (s *Server) serveTerminalWS(
 				return
 			}
 		} else if bridge != nil {
-			defer bridge.Close()
+			activeBridge.Store(bridge)
+			defer func() {
+				closeConn()
+				bridge.Close()
+			}()
 			_ = writer.WriteJSON(wsServerMessage{
 				Type:      "status",
 				Event:     "terminal_attached",
 				SessionID: sessionID,
 				Time:      time.Now().UTC(),
 			})
-			if closeOnBridgeExit {
+			if opts.closeOnBridgeExit {
 				stopWatch := make(chan struct{})
 				watchDone := make(chan struct{})
 				defer func() {
+					closeConn()
 					close(stopWatch)
 					<-watchDone
 				}()
@@ -290,12 +406,18 @@ func (s *Server) serveTerminalWS(
 							websocket.FormatCloseMessage(websocket.CloseNormalClosure, "remote session ended"),
 							time.Now().Add(2*time.Second),
 						)
-						_ = conn.Close()
+						closeConn()
 					case <-stopWatch:
 					}
 				}()
 			}
 		}
+	}
+
+	var frameLimiter, byteLimiter *rate.Limiter
+	if opts.enforceLimits {
+		frameLimiter = rate.NewLimiter(limits.inputRatePerSec, limits.inputRateBurst)
+		byteLimiter = rate.NewLimiter(limits.inputBytesPerSec, limits.inputBytesBurst)
 	}
 
 	for {
@@ -328,6 +450,23 @@ func (s *Server) serveTerminalWS(
 		// A real message is also liveness — extend the deadline alongside pongs.
 		_ = conn.SetReadDeadline(time.Now().Add(pongWait))
 
+		if opts.enforceLimits {
+			ok, canceled := waitWSLimit(frameLimiter, 1, limits.inputMaxWait, baseDone)
+			if canceled {
+				return
+			}
+			if !ok {
+				_ = writer.WriteJSON(wsServerMessage{
+					Type:      "error",
+					Code:      ErrCodeRateLimited,
+					Message:   "terminal message rate limit exceeded",
+					SessionID: sessionID,
+					Time:      time.Now().UTC(),
+				})
+				continue
+			}
+		}
+
 		var msg wsClientMessage
 		if err := json.Unmarshal(payload, &msg); err != nil {
 			_ = writer.WriteJSON(wsServerMessage{
@@ -349,7 +488,7 @@ func (s *Server) serveTerminalWS(
 				Time:      time.Now().UTC(),
 			})
 		case "input":
-			if s.cfg.ReadOnly {
+			if opts.blockInput {
 				_ = writer.WriteJSON(wsServerMessage{
 					Type:      "error",
 					Code:      "READ_ONLY",
@@ -358,6 +497,22 @@ func (s *Server) serveTerminalWS(
 					Time:      time.Now().UTC(),
 				})
 				continue
+			}
+			if opts.enforceLimits {
+				ok, canceled := waitWSLimit(byteLimiter, len(msg.Data), limits.inputMaxWait, baseDone)
+				if canceled {
+					return
+				}
+				if !ok {
+					_ = writer.WriteJSON(wsServerMessage{
+						Type:      "error",
+						Code:      ErrCodeRateLimited,
+						Message:   "terminal input rate limit exceeded",
+						SessionID: sessionID,
+						Time:      time.Now().UTC(),
+					})
+					continue
+				}
 			}
 			if bridge == nil {
 				_ = writer.WriteJSON(wsServerMessage{

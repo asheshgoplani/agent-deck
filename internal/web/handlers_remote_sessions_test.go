@@ -15,12 +15,14 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/gorilla/websocket"
+	"golang.org/x/time/rate"
 )
 
 type fakeRemoteSessionRunner struct {
 	mu           sync.Mutex
 	catalog      *session.RemoteCreationCatalog
 	catalogErr   error
+	catalogCalls int
 	createID     string
 	createErr    error
 	createBlock  chan struct{}
@@ -33,9 +35,13 @@ type fakeRemoteSessionRunner struct {
 	attachCmd    *exec.Cmd
 	attachCmdFn  func(string) (*exec.Cmd, error)
 	attachErr    error
+	attachCalls  int
 }
 
 func (f *fakeRemoteSessionRunner) FetchCreationCatalog(ctx context.Context) (*session.RemoteCreationCatalog, error) {
+	f.mu.Lock()
+	f.catalogCalls++
+	f.mu.Unlock()
 	if f.catalogErr != nil {
 		return nil, f.catalogErr
 	}
@@ -114,6 +120,9 @@ func (f *fakeRemoteSessionRunner) DeleteSession(ctx context.Context, sessionID s
 }
 
 func (f *fakeRemoteSessionRunner) WebAttachCommand(sessionID string) (*exec.Cmd, error) {
+	f.mu.Lock()
+	f.attachCalls++
+	f.mu.Unlock()
 	if f.attachErr != nil {
 		return nil, f.attachErr
 	}
@@ -139,7 +148,8 @@ func onlineRemoteSnapshot(name string, sessions ...session.RemoteSessionInfo) se
 func TestRemoteCatalogReturnsToolsAndAccounts(t *testing.T) {
 	runner := &fakeRemoteSessionRunner{}
 	srv := NewServer(Config{
-		RemoteFleet: &fakeRemoteFleetLoader{snapshot: onlineRemoteSnapshot("mac")},
+		RemoteControl: true,
+		RemoteFleet:   &fakeRemoteFleetLoader{snapshot: onlineRemoteSnapshot("mac")},
 	})
 	srv.remoteSessionRunner = func(name string) (remoteSessionRunner, error) {
 		if name != "mac" {
@@ -168,7 +178,7 @@ func TestRemoteCreateSessionSecurityAndValidation(t *testing.T) {
 	fleet := &fakeRemoteFleetLoader{snapshot: onlineRemoteSnapshot("mac")}
 
 	t.Run("requires auth when token configured", func(t *testing.T) {
-		srv := NewServer(Config{Token: "0123456789abcdef0123456789abcdef", WebMutations: true, RemoteFleet: fleet})
+		srv := NewServer(Config{Token: "0123456789abcdef0123456789abcdef", WebMutations: true, RemoteControl: true, RemoteFleet: fleet})
 		srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
 		req := newLocalRequest(http.MethodPost, "/api/remotes/mac/sessions", strings.NewReader(`{"title":"a","tool":"claude","projectPath":"/tmp"}`))
 		req.Header.Set("Origin", "http://"+req.Host)
@@ -180,7 +190,7 @@ func TestRemoteCreateSessionSecurityAndValidation(t *testing.T) {
 	})
 
 	t.Run("rejects cross-origin POST", func(t *testing.T) {
-		srv := NewServer(Config{Token: "0123456789abcdef0123456789abcdef", WebMutations: true, RemoteFleet: fleet})
+		srv := NewServer(Config{Token: "0123456789abcdef0123456789abcdef", WebMutations: true, RemoteControl: true, RemoteFleet: fleet})
 		srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
 		req := newLocalRequest(http.MethodPost, "/api/remotes/mac/sessions", strings.NewReader(`{"title":"a","tool":"claude","projectPath":"/tmp"}`))
 		req.Header.Set("Authorization", "Bearer 0123456789abcdef0123456789abcdef")
@@ -193,7 +203,7 @@ func TestRemoteCreateSessionSecurityAndValidation(t *testing.T) {
 	})
 
 	t.Run("rejects when mutations disabled or read-only", func(t *testing.T) {
-		srv := NewServer(Config{WebMutations: false, RemoteFleet: fleet})
+		srv := NewServer(Config{WebMutations: false, RemoteControl: true, RemoteFleet: fleet})
 		srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
 		req := newLocalRequest(http.MethodPost, "/api/remotes/mac/sessions", strings.NewReader(`{"title":"a","tool":"claude","projectPath":"/tmp"}`))
 		rec := httptest.NewRecorder()
@@ -204,7 +214,7 @@ func TestRemoteCreateSessionSecurityAndValidation(t *testing.T) {
 	})
 
 	t.Run("rejects path-like account and unsafe control chars", func(t *testing.T) {
-		srv := NewServer(Config{WebMutations: true, RemoteFleet: fleet})
+		srv := NewServer(Config{WebMutations: true, RemoteControl: true, RemoteFleet: fleet})
 		srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
 		cases := []string{
 			`{"title":"","tool":"claude","projectPath":"/tmp"}`,
@@ -228,7 +238,7 @@ func TestRemoteCreateSessionSecurityAndValidation(t *testing.T) {
 			ObservedAt: time.Now().UTC(),
 			Remotes:    []session.RemoteFleetRemote{{Name: "mac", Online: false}},
 		}}
-		srv := NewServer(Config{WebMutations: true, RemoteFleet: offline})
+		srv := NewServer(Config{WebMutations: true, RemoteControl: true, RemoteFleet: offline})
 		srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
 		req := newLocalRequest(http.MethodPost, "/api/remotes/mac/sessions", strings.NewReader(`{"title":"a","tool":"antigravity","projectPath":"/tmp"}`))
 		rec := httptest.NewRecorder()
@@ -242,8 +252,9 @@ func TestRemoteCreateSessionSecurityAndValidation(t *testing.T) {
 func TestRemoteCreateSessionForwardsOptionsAndHandlesQueuedAndMissingPath(t *testing.T) {
 	runner := &fakeRemoteSessionRunner{createID: "mac-sess-42"}
 	srv := NewServer(Config{
-		WebMutations: true,
-		RemoteFleet:  &fakeRemoteFleetLoader{snapshot: onlineRemoteSnapshot("mac")},
+		WebMutations:  true,
+		RemoteControl: true,
+		RemoteFleet:   &fakeRemoteFleetLoader{snapshot: onlineRemoteSnapshot("mac")},
 	})
 	srv.remoteSessionRunner = func(name string) (remoteSessionRunner, error) { return runner, nil }
 
@@ -305,7 +316,7 @@ func TestRemoteSessionWSBridgesPTYAndEnforcesReadOnly(t *testing.T) {
 	}
 
 	t.Run("interactive echo and resize", func(t *testing.T) {
-		srv := NewServer(Config{RemoteFleet: fleet})
+		srv := NewServer(Config{RemoteControl: true, WebMutations: true, RemoteFleet: fleet})
 		srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
 		ts := httptest.NewServer(srv.Handler())
 		defer ts.Close()
@@ -358,7 +369,7 @@ func TestRemoteSessionWSBridgesPTYAndEnforcesReadOnly(t *testing.T) {
 	})
 
 	t.Run("read-only mode blocks terminal input", func(t *testing.T) {
-		srv := NewServer(Config{ReadOnly: true, RemoteFleet: fleet})
+		srv := NewServer(Config{ReadOnly: true, WebMutations: true, RemoteControl: true, RemoteFleet: fleet})
 		srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
 		ts := httptest.NewServer(srv.Handler())
 		defer ts.Close()
@@ -393,7 +404,7 @@ func TestRemoteSessionWSBridgesPTYAndEnforcesReadOnly(t *testing.T) {
 		freshRunner := &fakeRemoteSessionRunner{
 			lookupResult: []session.RemoteSessionInfo{{ID: "brand-new", Title: "fresh"}},
 		}
-		srv := NewServer(Config{RemoteFleet: fleet})
+		srv := NewServer(Config{RemoteControl: true, WebMutations: true, RemoteFleet: fleet})
 		srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return freshRunner, nil }
 		ts := httptest.NewServer(srv.Handler())
 		defer ts.Close()
@@ -421,7 +432,7 @@ func TestRemoteSessionLifecycleActionsAndDelete(t *testing.T) {
 	fleet := &fakeRemoteFleetLoader{
 		snapshot: onlineRemoteSnapshot("mac", session.RemoteSessionInfo{ID: "sess-1", Title: "dev"}),
 	}
-	srv := NewServer(Config{WebMutations: true, RemoteFleet: fleet})
+	srv := NewServer(Config{WebMutations: true, RemoteControl: true, RemoteFleet: fleet})
 	srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
 
 	for _, action := range []string{"start", "stop", "restart"} {
@@ -453,7 +464,7 @@ func TestRemoteSessionLifecycleActionsAndDelete(t *testing.T) {
 		t.Fatalf("unknown action: status = %d, want 404", recBad.Code)
 	}
 
-	roSrv := NewServer(Config{WebMutations: false, RemoteFleet: fleet})
+	roSrv := NewServer(Config{WebMutations: false, RemoteControl: true, RemoteFleet: fleet})
 	roSrv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
 	recRO := httptest.NewRecorder()
 	roSrv.Handler().ServeHTTP(recRO, newLocalRequest(http.MethodDelete, "/api/remotes/mac/sessions/sess-1", nil))
@@ -474,7 +485,7 @@ func TestRemoteCreateSession_CustomToolWithSpaceAndControlCharReject(t *testing.
 		},
 	}
 	fleet := &fakeRemoteFleetLoader{snapshot: onlineRemoteSnapshot("mac")}
-	srv := NewServer(Config{WebMutations: true, RemoteFleet: fleet})
+	srv := NewServer(Config{WebMutations: true, RemoteControl: true, RemoteFleet: fleet})
 	srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
 
 	// Remote-only custom tools declared in the remote's own catalog (including spaces)
@@ -514,7 +525,7 @@ func TestRemoteSessionWS_SnapshotMissRespectsReadSemaphore(t *testing.T) {
 		lookupResult: []session.RemoteSessionInfo{{ID: "brand-new", Title: "fresh"}},
 	}
 	fleet := &fakeRemoteFleetLoader{snapshot: onlineRemoteSnapshot("mac")}
-	srv := NewServer(Config{WebMutations: true, RemoteFleet: fleet})
+	srv := NewServer(Config{WebMutations: true, RemoteControl: true, RemoteFleet: fleet})
 	srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
 
 	// Saturate all read slots for "mac" before dialing a snapshot-miss session.
@@ -553,7 +564,7 @@ func TestRemoteSessionWS_ClosesAndReleasesSlotWhenBridgeExits(t *testing.T) {
 	fleet := &fakeRemoteFleetLoader{
 		snapshot: onlineRemoteSnapshot("mac", session.RemoteSessionInfo{ID: "sess-exit", Title: "short"}),
 	}
-	srv := NewServer(Config{WebMutations: true, RemoteFleet: fleet})
+	srv := NewServer(Config{WebMutations: true, RemoteControl: true, RemoteFleet: fleet})
 	srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
 
 	ts := httptest.NewServer(srv.Handler())
@@ -592,5 +603,473 @@ func TestRemoteSessionWS_ClosesAndReleasesSlotWhenBridgeExits(t *testing.T) {
 			t.Fatalf("second dial after bridge exit failed (slot leaked): err=%v resp=%v", dialErr, resp)
 		}
 		time.Sleep(30 * time.Millisecond)
+	}
+}
+
+func TestRemoteControlDisabledByDefault(t *testing.T) {
+	runner := &fakeRemoteSessionRunner{}
+	fleet := &fakeRemoteFleetLoader{
+		snapshot: onlineRemoteSnapshot("mac", session.RemoteSessionInfo{ID: "sess-1", Title: "dev"}),
+	}
+	// RemoteControl omitted (defaults to false) even when WebMutations is true.
+	srv := NewServer(Config{WebMutations: true, RemoteFleet: fleet})
+	srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
+
+	// Existing read-only fleet listing stays unchanged.
+	recFleet := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recFleet, newLocalRequest(http.MethodGet, "/api/remotes", nil))
+	if recFleet.Code != http.StatusOK {
+		t.Fatalf("GET /api/remotes = %d, want 200", recFleet.Code)
+	}
+
+	routes := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/remotes/mac/catalog", ""},
+		{http.MethodPost, "/api/remotes/mac/sessions", `{"title":"a","tool":"claude","projectPath":"/tmp"}`},
+		{http.MethodDelete, "/api/remotes/mac/sessions/sess-1", ""},
+		{http.MethodPost, "/api/remotes/mac/sessions/sess-1/start", ""},
+		{http.MethodPost, "/api/remotes/mac/sessions/sess-1/stop", ""},
+		{http.MethodPost, "/api/remotes/mac/sessions/sess-1/restart", ""},
+	}
+	for _, rt := range routes {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, newLocalRequest(rt.method, rt.path, strings.NewReader(rt.body)))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s %s with remote_control off: status = %d, want 403 (body=%s)", rt.method, rt.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	_, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/remotes/mac/sessions/sess-1", nil)
+	if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("WS with remote_control off: err=%v resp=%v, want 403", err, resp)
+	}
+
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if runner.catalogCalls != 0 || len(runner.createdOpts) != 0 || len(runner.actions) != 0 || runner.lookupCalls != 0 || runner.attachCalls != 0 {
+		t.Fatalf("runner invoked while remote_control=false: catalog=%d create=%d actions=%d lookup=%d attach=%d",
+			runner.catalogCalls, len(runner.createdOpts), len(runner.actions), runner.lookupCalls, runner.attachCalls)
+	}
+}
+
+func TestRemoteRoutes_AuthOriginReadOnlyAndMutationsMatrix(t *testing.T) {
+	const token = "0123456789abcdef0123456789abcdef"
+	fleet := &fakeRemoteFleetLoader{
+		snapshot: onlineRemoteSnapshot("mac", session.RemoteSessionInfo{ID: "sess-1", Title: "dev"}),
+	}
+	type httpRoute struct {
+		name     string
+		method   string
+		path     string
+		body     string
+		mutating bool
+		wantOK   int
+	}
+	httpRoutes := []httpRoute{
+		{"catalog", http.MethodGet, "/api/remotes/mac/catalog", "", false, http.StatusOK},
+		{"create", http.MethodPost, "/api/remotes/mac/sessions", `{"title":"a","tool":"claude","projectPath":"/tmp"}`, true, http.StatusCreated},
+		{"delete", http.MethodDelete, "/api/remotes/mac/sessions/sess-1", "", true, http.StatusOK},
+		{"start", http.MethodPost, "/api/remotes/mac/sessions/sess-1/start", "", true, http.StatusOK},
+		{"stop", http.MethodPost, "/api/remotes/mac/sessions/sess-1/stop", "", true, http.StatusOK},
+		{"restart", http.MethodPost, "/api/remotes/mac/sessions/sess-1/restart", "", true, http.StatusOK},
+	}
+
+	makeServer := func(cfg Config) (*Server, *fakeRemoteSessionRunner) {
+		runner := &fakeRemoteSessionRunner{}
+		cfg.RemoteFleet = fleet
+		srv := NewServer(cfg)
+		srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
+		return srv, runner
+	}
+
+	t.Run("unauthenticated returns 401 on every route", func(t *testing.T) {
+		srv, _ := makeServer(Config{Token: token, WebMutations: true, RemoteControl: true})
+		for _, rt := range httpRoutes {
+			req := newLocalRequest(rt.method, rt.path, strings.NewReader(rt.body))
+			req.Header.Set("Origin", "http://"+req.Host)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("%s unauth: status = %d, want 401", rt.name, rec.Code)
+			}
+		}
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+		headers := http.Header{"Origin": {ts.URL}}
+		_, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/remotes/mac/sessions/sess-1", headers)
+		if err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("ws unauth: err=%v resp=%v, want 401", err, resp)
+		}
+	})
+
+	t.Run("cross-origin blocked on mutations and WS; catalog emits no ACAO", func(t *testing.T) {
+		srv, _ := makeServer(Config{Token: token, WebMutations: true, RemoteControl: true})
+		for _, rt := range httpRoutes {
+			req := newLocalRequest(rt.method, rt.path, strings.NewReader(rt.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Origin", "https://evil.example")
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rt.mutating {
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("%s cross-origin: status = %d, want 403", rt.name, rec.Code)
+				}
+			} else if acao := rec.Header().Get("Access-Control-Allow-Origin"); acao != "" {
+				t.Fatalf("%s unexpectedly set Access-Control-Allow-Origin=%q", rt.name, acao)
+			}
+		}
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+		headers := http.Header{
+			"Authorization": {"Bearer " + token},
+			"Origin":        {"https://evil.example"},
+		}
+		_, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/remotes/mac/sessions/sess-1", headers)
+		if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("ws cross-origin: err=%v resp=%v, want 403", err, resp)
+		}
+	})
+
+	t.Run("missing origin fails closed when token configured and allows loopback without token", func(t *testing.T) {
+		srv, _ := makeServer(Config{Token: token, WebMutations: true, RemoteControl: true})
+		for _, rt := range httpRoutes {
+			if !rt.mutating {
+				continue
+			}
+			req := newLocalRequest(rt.method, rt.path, strings.NewReader(rt.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s missing origin with token: status = %d, want 403", rt.name, rec.Code)
+			}
+		}
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+		headers := http.Header{"Authorization": {"Bearer " + token}}
+		_, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/remotes/mac/sessions/sess-1", headers)
+		if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("ws missing origin with token: err=%v resp=%v, want 403", err, resp)
+		}
+
+		// Loopback no-token mode still admits WS without Origin.
+		openSrv, _ := makeServer(Config{WebMutations: true, RemoteControl: true})
+		openTS := httptest.NewServer(openSrv.Handler())
+		defer openTS.Close()
+		conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(openTS.URL, "http")+"/ws/remotes/mac/sessions/sess-1", nil)
+		if err != nil {
+			t.Fatalf("loopback no-token ws missing origin: err=%v resp=%v", err, resp)
+		}
+		_ = conn.Close()
+	})
+
+	t.Run("owner with token and matching origin succeeds on every route", func(t *testing.T) {
+		srv, _ := makeServer(Config{Token: token, WebMutations: true, RemoteControl: true})
+		for _, rt := range httpRoutes {
+			req := newLocalRequest(rt.method, rt.path, strings.NewReader(rt.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Origin", "http://"+req.Host)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != rt.wantOK {
+				t.Fatalf("%s owner: status = %d, want %d (body=%s)", rt.name, rec.Code, rt.wantOK, rec.Body.String())
+			}
+		}
+		ts := httptest.NewServer(srv.Handler())
+		defer ts.Close()
+		headers := http.Header{
+			"Authorization": {"Bearer " + token},
+			"Origin":        {ts.URL},
+		}
+		conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/remotes/mac/sessions/sess-1", headers)
+		if err != nil {
+			t.Fatalf("ws owner: err=%v resp=%v", err, resp)
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			mt, data, err := conn.ReadMessage()
+			if err != nil {
+				t.Fatalf("read connected: %v", err)
+			}
+			if mt != websocket.TextMessage {
+				continue
+			}
+			var msg wsServerMessage
+			if json.Unmarshal(data, &msg) == nil && msg.Event == "connected" {
+				if msg.ReadOnly {
+					t.Fatalf("owner connected frame unexpectedly marked readOnly=true")
+				}
+				return
+			}
+		}
+	})
+
+	for _, mode := range []struct {
+		name string
+		cfg  Config
+	}{
+		{"ReadOnly blocks mutations and WS input", Config{RemoteControl: true, WebMutations: true, ReadOnly: true}},
+		{"WebMutations=false blocks mutations and WS input", Config{RemoteControl: true, WebMutations: false, ReadOnly: false}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			srv, _ := makeServer(mode.cfg)
+			for _, rt := range httpRoutes {
+				req := newLocalRequest(rt.method, rt.path, strings.NewReader(rt.body))
+				rec := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(rec, req)
+				if rt.mutating {
+					if rec.Code != http.StatusForbidden {
+						t.Fatalf("%s: status = %d, want 403", rt.name, rec.Code)
+					}
+				} else if rec.Code != http.StatusOK {
+					t.Fatalf("%s: status = %d, want 200", rt.name, rec.Code)
+				}
+			}
+
+			ts := httptest.NewServer(srv.Handler())
+			defer ts.Close()
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/remotes/mac/sessions/sess-1", nil)
+			if err != nil {
+				t.Fatalf("ws dial: %v", err)
+			}
+			defer conn.Close()
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+			sawReadOnlyConnected := false
+			for !sawReadOnlyConnected {
+				mt, data, err := conn.ReadMessage()
+				if err != nil {
+					t.Fatalf("read connected: %v", err)
+				}
+				if mt != websocket.TextMessage {
+					continue
+				}
+				var msg wsServerMessage
+				if json.Unmarshal(data, &msg) == nil && msg.Event == "connected" {
+					if !msg.ReadOnly {
+						t.Fatalf("expected connected.readOnly=true")
+					}
+					sawReadOnlyConnected = true
+				}
+			}
+			if err := conn.WriteJSON(wsClientMessage{Type: "input", Data: "echo pwned\n"}); err != nil {
+				t.Fatalf("write input: %v", err)
+			}
+			for {
+				mt, data, err := conn.ReadMessage()
+				if err != nil {
+					t.Fatalf("read READ_ONLY error: %v", err)
+				}
+				if mt != websocket.TextMessage {
+					continue
+				}
+				var msg wsServerMessage
+				if json.Unmarshal(data, &msg) == nil && msg.Type == "error" && msg.Code == "READ_ONLY" {
+					return
+				}
+			}
+		})
+	}
+}
+
+func TestRemoteCreateSession_HostileInputs(t *testing.T) {
+	runner := &fakeRemoteSessionRunner{}
+	fleet := &fakeRemoteFleetLoader{snapshot: onlineRemoteSnapshot("mac")}
+	srv := NewServer(Config{WebMutations: true, RemoteControl: true, RemoteFleet: fleet})
+	srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
+
+	cases := []struct {
+		name    string
+		payload string
+	}{
+		{"bidi title", `{"title":"safe\u202eevil","tool":"claude","projectPath":"/tmp"}`},
+		{"bidi path", `{"title":"ok","tool":"claude","projectPath":"/tmp/\u202eevil"}`},
+		{"bidi group", `{"title":"ok","tool":"claude","projectPath":"/tmp","groupPath":"ml/\u202e"}`},
+		{"ansi title", `{"title":"ok\u001b[31m","tool":"claude","projectPath":"/tmp"}`},
+		{"ansi path", `{"title":"ok","tool":"claude","projectPath":"/tmp/\u001b[2J"}`},
+		{"nul byte in path", `{"title":"ok","tool":"claude","projectPath":"/tmp/\u0000x"}`},
+		{"newline in title", `{"title":"a\nb","tool":"claude","projectPath":"/tmp"}`},
+		{"shell semicolon in tool", `{"title":"ok","tool":"claude;id","projectPath":"/tmp"}`},
+		{"shell pipe in tool", `{"title":"ok","tool":"claude|cat","projectPath":"/tmp"}`},
+		{"command subst in tool", `{"title":"ok","tool":"$(whoami)","projectPath":"/tmp"}`},
+		{"backtick in tool", "{\"title\":\"ok\",\"tool\":\"`id`\",\"projectPath\":\"/tmp\"}"},
+		{"leading dash tool", `{"title":"ok","tool":"-c","projectPath":"/tmp"}`},
+		{"tilde account", `{"title":"ok","tool":"claude","projectPath":"/tmp","account":"~/.claude"}`},
+		{"dotdot account", `{"title":"ok","tool":"claude","projectPath":"/tmp","account":"../work"}`},
+		{"slash account", `{"title":"ok","tool":"claude","projectPath":"/tmp","account":"a/b"}`},
+		{"backslash account", `{"title":"ok","tool":"claude","projectPath":"/tmp","account":"a\\b"}`},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, newLocalRequest(http.MethodPost, "/api/remotes/mac/sessions", strings.NewReader(tc.payload)))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	t.Run("oversized body rejected with 413", func(t *testing.T) {
+		huge := `{"title":"` + strings.Repeat("a", 70<<10) + `","tool":"claude","projectPath":"/tmp"}`
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, newLocalRequest(http.MethodPost, "/api/remotes/mac/sessions", strings.NewReader(huge)))
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized body status = %d, want 413 (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if len(runner.createdOpts) != 0 {
+		t.Fatalf("hostile inputs reached CreateSessionWithOptions: %+v", runner.createdOpts)
+	}
+}
+
+func TestRemoteSessionWS_LimitsResizeInputRateAndShutdown(t *testing.T) {
+	origCap := remoteTerminalPerHost
+	t.Cleanup(func() { remoteTerminalPerHost = origCap })
+	remoteTerminalPerHost = 1
+
+	runner := &fakeRemoteSessionRunner{}
+	fleet := &fakeRemoteFleetLoader{
+		snapshot: onlineRemoteSnapshot("mac", session.RemoteSessionInfo{ID: "sess-1", Title: "dev"}),
+	}
+	srv := NewServer(Config{RemoteControl: true, WebMutations: true, RemoteFleet: fleet})
+	srv.wsLimits = remoteWSLimits{
+		maxMessageBytes:  512,
+		inputRatePerSec:  rate.Limit(1),
+		inputRateBurst:   3,
+		inputBytesPerSec: rate.Limit(64),
+		inputBytesBurst:  64,
+		inputMaxWait:     50 * time.Millisecond,
+	}
+	srv.remoteSessionRunner = func(string) (remoteSessionRunner, error) { return runner, nil }
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/remotes/mac/sessions/sess-1"
+
+	waitAttached := func(t *testing.T, conn *websocket.Conn) {
+		t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			mt, data, err := conn.ReadMessage()
+			if err != nil {
+				t.Fatalf("waiting for terminal_attached: %v", err)
+			}
+			if mt != websocket.TextMessage {
+				continue
+			}
+			var msg wsServerMessage
+			if json.Unmarshal(data, &msg) == nil && msg.Event == "terminal_attached" {
+				return
+			}
+		}
+	}
+
+	waitErrorCode := func(t *testing.T, conn *websocket.Conn, wantCode string) {
+		t.Helper()
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			mt, data, err := conn.ReadMessage()
+			if err != nil {
+				t.Fatalf("waiting for error %s: %v", wantCode, err)
+			}
+			if mt != websocket.TextMessage {
+				continue
+			}
+			var msg wsServerMessage
+			if json.Unmarshal(data, &msg) == nil && msg.Type == "error" && msg.Code == wantCode {
+				return
+			}
+		}
+	}
+
+	dialWhenSlotFree := func(t *testing.T) *websocket.Conn {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+			if err == nil {
+				return conn
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("dial failed (slot not released?): err=%v resp=%v", err, resp)
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+
+	// 1. Oversized resize, byte-rate limit, and frame-rate limit.
+	conn := dialWhenSlotFree(t)
+	waitAttached(t, conn)
+	if err := conn.WriteJSON(wsClientMessage{Type: "resize", Cols: 65536, Rows: 24}); err != nil {
+		t.Fatalf("write oversized resize: %v", err)
+	}
+	waitErrorCode(t, conn, "RESIZE_FAILED")
+
+	// Single input exceeding inputBytesBurst (64) hits byte rate limiter.
+	if err := conn.WriteJSON(wsClientMessage{Type: "input", Data: strings.Repeat("b", 80)}); err != nil {
+		t.Fatalf("write over-burst bytes: %v", err)
+	}
+	waitErrorCode(t, conn, ErrCodeRateLimited)
+
+	// Rapid burst of small frames hits frame rate limiter (burst 3, maxWait 50ms).
+	for i := 0; i < 4; i++ {
+		if err := conn.WriteJSON(wsClientMessage{Type: "input", Data: "x"}); err != nil {
+			t.Fatalf("write input %d: %v", i, err)
+		}
+	}
+	waitErrorCode(t, conn, ErrCodeRateLimited)
+
+	// 2. Oversized inbound message (> 512 bytes) triggers CloseMessageTooBig (1009).
+	oversized := wsClientMessage{Type: "input", Data: strings.Repeat("A", 1024)}
+	if err := conn.WriteJSON(oversized); err != nil {
+		t.Fatalf("write oversized msg: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var tooBigErr error
+	for {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			tooBigErr = err
+			break
+		}
+	}
+	if !websocket.IsCloseError(tooBigErr, websocket.CloseMessageTooBig) {
+		t.Fatalf("expected CloseMessageTooBig (1009) for oversized inbound message, got: %v", tooBigErr)
+	}
+	_ = conn.Close()
+
+	// 3. Server Shutdown promptly closes an active remote WS and joins its workers.
+	conn2 := dialWhenSlotFree(t)
+	defer conn2.Close()
+	waitAttached(t, conn2)
+
+	shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutCtx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	// Shutdown must join active terminal handlers (including bridge cleanup)
+	// before returning, so the per-remote terminal slot is released promptly.
+	if got := len(srv.remoteTerminalSlot("mac")); got != 0 {
+		t.Fatalf("remote terminal slots still held after Shutdown returned: %d", got)
+	}
+	_ = conn2.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var closeErr error
+	for {
+		if _, _, err := conn2.ReadMessage(); err != nil {
+			closeErr = err
+			break
+		}
+	}
+	if !websocket.IsCloseError(closeErr, websocket.CloseGoingAway) {
+		t.Fatalf("expected CloseGoingAway on Shutdown, got: %v", closeErr)
 	}
 }
