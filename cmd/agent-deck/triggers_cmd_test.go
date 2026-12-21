@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -483,5 +484,92 @@ func TestRemoteTriggersAllowlist(t *testing.T) {
 		if _, err := remoteCommandArgs(args); err == nil {
 			t.Errorf("%v accepted", args)
 		}
+	}
+}
+
+func TestTriggerScanIncompleteSource(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "0")
+	for _, failure := range []string{"unit", "directory", "script", "script directory", "budget", "oversize", "plist"} {
+		t.Run(failure, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			db := openRunTestDB(t)
+			dirs := triggers.DefaultScanDirs(home)
+			write := func(path, body string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			scan := func() {
+				t.Helper()
+				if _, err := runTriggerScan(db, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := filepath.Join(home, "poll.sh")
+			unit := filepath.Join(dirs.SystemdUser, "poll.service")
+			plist := filepath.Join(dirs.LaunchAgents, "night.plist")
+			write(script, "agent-deck session send ops hi --source heartbeat:poll\n")
+			write(unit, "[Service]\nExecStart=/bin/sh "+script+"\n")
+			write(plist, "<plist><dict><key>Program</key><string>agent-deck session start ops</string></dict></plist>")
+			scan()
+			id, other := "heartbeat:poll", "launchd:night"
+			if failure == "plist" {
+				id, other = other, id
+			}
+			until := time.Now().Add(time.Hour).Truncate(time.Second)
+			if err := triggers.SetMute(db, "", id, until); err != nil {
+				t.Fatal(err)
+			}
+
+			// Remove the other scheduler's unit normally. Its complete scan
+			// should still prune that row.
+			move := func(path string) {
+				t.Helper()
+				if err := os.Rename(path, path+".saved"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if failure == "plist" {
+				move(unit)
+				write(plist, "<plist><dict>")
+			} else {
+				move(plist)
+				switch failure {
+				case "unit":
+					move(unit)
+					// A directory in place of the file also fails as root.
+					if err := os.Mkdir(unit, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				case "directory":
+					move(dirs.SystemdUser)
+				case "script":
+					move(script)
+				case "script directory":
+					move(script)
+					if err := os.Mkdir(script, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				case "oversize":
+					write(unit, strings.Repeat("#", triggers.MaxScriptSize+1))
+				case "budget":
+					for i := 0; i < triggers.MaxScanFiles; i++ {
+						write(filepath.Join(dirs.SystemdUser, fmt.Sprintf("a%d.timer", i)), "")
+					}
+				}
+			}
+			scan()
+			if row, err := db.GetTrigger(id); err != nil || row == nil || !row.Scanned || !row.MutedUntil.Equal(until) {
+				t.Fatalf("partial scan lost %s or its mute: %+v, %v", id, row, err)
+			}
+			if row, err := db.GetTrigger(other); err != nil || row != nil {
+				t.Fatalf("complete scan kept %s: %+v, %v", other, row, err)
+			}
+		})
 	}
 }

@@ -91,8 +91,9 @@ func MutedUntil(db *statedb.StateDB, id string, now time.Time) time.Time {
 	return row.MutedUntil
 }
 
-// ApplyScan stores a scan result for this host.
-func ApplyScan(db *statedb.StateDB, profile, host string, found []Found) error {
+// ApplyScan stores discoveries for this host. Without completeness information
+// it only adds or refreshes rows, since omitted units may still exist.
+func ApplyScan(db *statedb.StateDB, profile, host string, found []Found, completeKinds ...string) error {
 	rows := make([]statedb.TriggerRow, 0, len(found))
 	for _, f := range found {
 		rows = append(rows, statedb.TriggerRow{
@@ -101,7 +102,7 @@ func ApplyScan(db *statedb.StateDB, profile, host string, found []Found) error {
 			Unit: f.Unit, UnitKind: f.Kind,
 		})
 	}
-	if err := db.ReplaceScannedTriggers(rows); err != nil {
+	if err := db.ApplyTriggerScan(rows, completeKinds); err != nil {
 		return err
 	}
 	if err := db.SetMeta(scanStampKey, strconv.FormatInt(time.Now().Unix(), 10)); err != nil {
