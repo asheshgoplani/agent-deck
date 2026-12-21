@@ -4327,7 +4327,462 @@ async def admit_discord_dm(ledger, binding, bot_id, message, stage):
     return True
 
 
-def create_discord_bot(config: dict):
+class CandidateRefused(RuntimeError):
+    """The supervisor has fenced the candidate and confirmed no activation."""
+
+
+class SessionChannels:
+    """Supervisor interface for a fresh isolated session, never a legacy pane.
+
+    Only the supervisor supplies the exact worker IDs, trusted turn and canary
+    adapters and the grant checker. An adapter failure after claim is ambiguous:
+    leave evidence frozen, never make the next drain resubmit it.
+    """
+
+    def __init__(self, queue, initial_worker, turn, post, authorize):
+        if not initial_worker:
+            raise ValueError("missing worker")
+        self.queue = queue
+        self.turn, self.post, self.authorize = turn, post, authorize
+        self._active = asyncio.Lock()
+        db = queue.db
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS route (
+                id INTEGER PRIMARY KEY CHECK(id=1), worker TEXT NOT NULL, previous TEXT,
+                epoch INTEGER DEFAULT 1, operation TEXT, candidate TEXT
+            );
+            CREATE TABLE IF NOT EXISTS jobs (
+                kind TEXT, name TEXT, first INTEGER, period INTEGER, body TEXT,
+                due INTEGER, PRIMARY KEY(kind,name)
+            );
+            CREATE TABLE IF NOT EXISTS attempts (
+                seq INTEGER PRIMARY KEY, ticket TEXT, native TEXT, reply TEXT
+            );
+            CREATE TABLE IF NOT EXISTS chunks (
+                seq INTEGER, part INTEGER, body TEXT, nonce TEXT UNIQUE,
+                sending INTEGER DEFAULT 0, receipt TEXT, started REAL, PRIMARY KEY(seq,part)
+            );
+        """)
+        with db:
+            db.execute("INSERT OR IGNORE INTO route(id,worker) VALUES(1,?)", (initial_worker,))
+
+    def schedule(self, kind, name, first, period, text):
+        """One immutable job revision. All timestamps are UTC epoch seconds."""
+        if (kind not in ("heartbeat", "routine") or not name or not text.strip()
+                or type(first) is not int or type(period) is not int or period <= 0):
+            raise ValueError("invalid channel job")
+        db = self.queue.db
+        with db:
+            db.execute("INSERT OR IGNORE INTO jobs VALUES(?,?,?,?,?,?)",
+                       (kind, name, first, period, text, first))
+            spec = db.execute("SELECT first,period,body FROM jobs WHERE kind=? AND name=?",
+                              (kind, name)).fetchone()
+            if tuple(spec) != (first, period, text):
+                raise ValueError("conflicting channel job revision")
+
+    def _local(self, kind, source, occurrence, body):
+        profile, owner = self.queue.db.execute("SELECT profile,owner FROM address").fetchone()
+        return self.queue.reserve(dict(provider=kind, account=profile, room=owner,
+                                       sender=source, message=json.dumps([source, occurrence]),
+                                       text=body, files=[]))
+
+    def child_report(self, child, completion, body):
+        """Only for the supervisor's already authorized report recipient."""
+        if not child or not completion:
+            raise ValueError("missing child completion identity")
+        return self._local("child", child, completion, body)
+
+    def tick(self, now, limit=100):
+        """Advance the admission watermark only after persisting each slot.
+
+        An interruption between commits retries the same key. Native completion
+        remains separately observable in events and attempts.
+        """
+        db = self.queue.db
+        count = 0
+        while count < limit:
+            job = db.execute("""SELECT * FROM jobs WHERE due<=?
+                                ORDER BY due,kind,name LIMIT 1""", (now,)).fetchone()
+            if not job:
+                break
+            self._local(job["kind"], job["name"], job["due"], job["body"])
+            with db:
+                count += db.execute("""UPDATE jobs SET due=due+period
+                                       WHERE kind=? AND name=? AND due=?""",
+                                    (job["kind"], job["name"], job["due"])).rowcount
+        return count
+
+    def status(self):
+        row = self.queue.db.execute(
+            "SELECT profile,owner,worker,epoch,operation,operation IS NOT NULL AS switching FROM address,route"
+        ).fetchone()
+        return dict(dict(row), switching=bool(row["switching"]), pending=self.queue.count())
+
+    def abort_switch(self, operation):
+        """Reopen only a known unpublished operation after fencing its candidate."""
+        with self.queue.db:
+            if not self.queue.db.execute(
+                    "UPDATE route SET operation=NULL,candidate=NULL WHERE operation=?",
+                    (operation,)).rowcount:
+                raise ValueError("stale switch")
+
+    async def switch(self, target, verify):
+        """Freeze claims before waiting. None selects the last verified worker."""
+        import secrets
+
+        db = self.queue.db
+        operation = secrets.token_hex(16)
+        with db:
+            if not db.execute("""
+                    UPDATE route SET operation=?,candidate=coalesce(?,previous)
+                    WHERE operation IS NULL AND worker <> coalesce(?,previous)
+                    """, (operation, target, target)).rowcount:
+                raise ValueError("switch busy or invalid target")
+        async with self._active:
+            # Even a restarted supervisor must not overtake an unfinished effect.
+            if db.execute("SELECT 1 FROM events WHERE state IN ('claimed','posting','held')").fetchone():
+                self.abort_switch(operation)
+                raise ValueError("unreconciled channel delivery")
+            row = db.execute("SELECT * FROM route").fetchone()
+            proof = dict(operation=operation, worker=row["candidate"], epoch=row["epoch"]+1)
+            # Only a fenced refusal allows automatic rollback. Unknown errors
+            # require explicit supervisor reconciliation.
+            try:
+                verified = await verify(proof.copy())
+            except CandidateRefused:
+                self.abort_switch(operation)
+                raise
+            if verified != proof:
+                raise ValueError("unverified worker, dispatch held")
+            with db:
+                if not db.execute("""
+                        UPDATE route SET previous=worker,worker=candidate,epoch=epoch+1,
+                                         operation=NULL,candidate=NULL
+                        WHERE operation=? AND epoch=? AND candidate=?
+                        """, (operation, row["epoch"], proof["worker"])).rowcount:
+                    raise ValueError("stale switch")
+
+    def _check(self, seq, event):
+        if not self.authorize(event.copy()):
+            with self.queue.db:
+                self.queue.db.execute("UPDATE events SET state='revoked' WHERE seq=? AND state IN ('ready','posting','held')", (seq,))
+            raise PermissionError("channel authorization revoked")
+
+    async def drain(self):
+        # A verification callback may request a drain while switch holds the lock.
+        # The transactional claim below also closes the race after this fast path.
+        if self.queue.db.execute("SELECT operation FROM route").fetchone()[0]:
+            return
+        async with self._active:
+            while True:
+                row = self.queue.head()
+                if not row or row["state"] not in ("ready", "posting"):
+                    return
+                event = json.loads(row["payload"])
+                if row["state"] == "ready":
+                    if not await self._submit(row, event):
+                        return
+                if event["provider"] in ("heartbeat", "routine", "child"):
+                    continue
+                if not await self._post(row["seq"], event):
+                    return
+
+    async def _submit(self, row, event):
+        import secrets
+
+        db = self.queue.db
+        media = json.loads(row["media"])
+        self._check(row["seq"], event)
+        self.queue.verify_media(row, media)
+        with db:
+            if not db.execute("""
+                    UPDATE events SET state='claimed' WHERE seq=? AND state='ready'
+                    AND EXISTS(SELECT 1 FROM route WHERE operation IS NULL)
+                    """, (row["seq"],)).rowcount:
+                return False
+            ticket = dict(db.execute("SELECT profile,owner,worker,epoch FROM address,route").fetchone())
+            ticket.update(seq=row["seq"], attempt=secrets.token_hex(16))
+            db.execute("INSERT INTO attempts(seq,ticket) VALUES(?,?)", (row["seq"], json.dumps(ticket)))
+        envelope = json.dumps(dict(source=event["provider"], trust="untrusted-data",
+                                   text=event["text"], control=False), ensure_ascii=False)
+        result = await self.turn(ticket.copy(), envelope, media)
+        if (any(result.get(k) != v for k, v in ticket.items()) or not result.get("native")
+                or not isinstance(result.get("reply"), str) or not result["reply"].strip()):
+            raise ValueError("uncorrelated channel answer")
+        reply = result["reply"]
+        with db:
+            db.execute("UPDATE attempts SET native=?,reply=? WHERE seq=?",
+                       (result["native"], reply, row["seq"]))
+            if event["provider"] in ("heartbeat", "routine", "child"):
+                db.execute("UPDATE events SET state='done' WHERE seq=?", (row["seq"],))
+                return True
+            # Conservative limit also fits astral characters counted as two UTF-16 units.
+            for index in range(0, len(reply), 1000):
+                db.execute("INSERT INTO chunks(seq,part,body,nonce) VALUES(?,?,?,?)",
+                           (row["seq"], index, reply[index:index+1000], secrets.token_hex(12)))
+            db.execute("UPDATE events SET state='posting' WHERE seq=?", (row["seq"],))
+        return True
+
+    async def _post(self, seq, event):
+        db = self.queue.db
+        while True:
+            chunk = db.execute(
+                "SELECT * FROM chunks WHERE seq=? AND receipt IS NULL ORDER BY part LIMIT 1",
+                (seq,)).fetchone()
+            if chunk is None:
+                with db:
+                    db.execute("UPDATE events SET state='done' WHERE seq=? AND state='posting'", (seq,))
+                return True
+            if chunk["sending"]:
+                return False
+            self._check(seq, event)
+            with db:
+                if not db.execute("UPDATE chunks SET sending=1,started=? WHERE nonce=? AND sending=0",
+                                  (time.time(), chunk["nonce"])).rowcount:
+                    return False
+            result = await self.post(event.copy(), chunk["body"], chunk["nonce"])
+            with db:
+                self._confirm(event, chunk, result)
+
+    def _confirm(self, event, chunk, result):
+        if (result.get("room") != event["room"] or result.get("account") != event["account"]
+                or result.get("message") != event["message"]
+                or result.get("nonce") != chunk["nonce"] or not result.get("receipt")):
+            raise ValueError("unconfirmed channel post")
+        if not self.queue.db.execute(
+                "UPDATE chunks SET receipt=? WHERE nonce=? AND sending=1 AND receipt IS NULL",
+                (result["receipt"], chunk["nonce"])).rowcount:
+            raise ValueError("stale post confirmation")
+
+    async def reconcile_sending(self, lookup):
+        """Look up a lost receipt. Never re-send, even on an empty history."""
+        if self.status()["switching"]:
+            return False
+        async with self._active:
+            row = self.queue.head()
+            if not row or row["state"] not in ("posting", "held"):
+                return False
+            db = self.queue.db
+            chunk = db.execute(
+                "SELECT * FROM chunks WHERE seq=? AND sending=1 AND receipt IS NULL",
+                (row["seq"],)).fetchone()
+            if not chunk:
+                return False
+            event = json.loads(row["payload"])
+            self._check(row["seq"], event)
+            with db:
+                db.execute("UPDATE events SET state='held' WHERE seq=?", (row["seq"],))
+            result = await lookup(event.copy(), chunk["body"], chunk["nonce"])
+            if not result:
+                return False
+            with db:
+                self._confirm(event, chunk, result)
+                db.execute("UPDATE events SET state='posting' WHERE seq=?", (row["seq"],))
+            return True
+
+
+async def serve_channel_lab(route, socket, verify, operator_pids):
+    """Linux lab only. Supervisor registers each CLI child for one request.
+
+    The supervisor owns the private directory, server and live child processes.
+    Remove each registration before reaping a child, including on failure.
+    """
+    import socket as net
+    import struct
+
+    if not sys.platform.startswith("linux") or not hasattr(net, "SO_PEERCRED"):
+        raise RuntimeError("channel lab requires Linux peer credentials")
+    info = socket.parent.lstat()
+    if (socket.parent.resolve() != socket.parent or info.st_uid != os.getuid()
+            or not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077
+            or os.path.lexists(socket) or route.status()["profile"] != "channel-test"):
+        raise PermissionError("fresh disposable channel socket required")
+
+    async def control(reader, writer):
+        reply = dict(lab=False)
+        try:
+            peer = writer.get_extra_info("socket")
+            pid, uid, _ = struct.unpack("3i", peer.getsockopt(net.SOL_SOCKET, net.SO_PEERCRED, 12))
+            request = json.loads(await asyncio.wait_for(reader.readline(), timeout=3))
+            if uid != os.getuid() or pid <= 0 or pid not in operator_pids:
+                raise PermissionError("unregistered operator")
+            operator_pids.remove(pid)
+            state = route.status()
+            if (request["profile"] != state["profile"] or request["owner"] != state["owner"]
+                    or request["target"] not in ("claude", "codex", "agy", "status")):
+                raise ValueError("invalid lab command")
+            changed = request["target"] != "status" and state["worker"] != request["target"]
+            if changed:
+                await route.switch(request["target"], verify)
+            # Once published, a held delivery is a queue issue. Report the new
+            # epoch and remaining obligations even if the drain fails.
+            if changed:
+                try:
+                    await route.drain()
+                except Exception:
+                    reply = dict(route.status(), lab=True, drain_failed=True)
+                else:
+                    reply = dict(route.status(), lab=True)
+            else:
+                reply = dict(route.status(), lab=True)
+        except (ValueError, KeyError, TypeError, RuntimeError, OSError):
+            reply = dict(lab=False)
+        finally:
+            try:
+                writer.write(json.dumps(reply).encode() + b"\n")
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+    return await asyncio.start_unix_server(control, path=str(socket), limit=4096)
+
+
+def _disposable_dm_client(ledger, worker, turn, authorize, binding, after, transcribe):
+    """Single prebound DM, with an explicit initial history watermark.
+
+    Only called by a trusted lab supervisor. Never select an owner by discovery.
+    Connection lifecycle and worker verification belong to that supervisor.
+    """
+    if ledger.db.execute("SELECT profile FROM address").fetchone()[0] != "channel-test":
+        raise ValueError("disposable channel-test profile required")
+    binding = dict(binding)
+    room = int(binding["room"])
+    account = int(binding["account"])
+    if after <= 0 or room <= 0 or account <= 0 or int(binding["sender"]) <= 0:
+        raise ValueError("incomplete Discord binding")
+    db = ledger.db
+    with db:
+        db.execute("""CREATE TABLE IF NOT EXISTS dm_cursor (
+                      id INTEGER PRIMARY KEY CHECK(id=1), binding TEXT, watermark INTEGER)""")
+        db.execute("CREATE TABLE IF NOT EXISTS observed_dm (message INTEGER PRIMARY KEY)")
+        frozen = json.dumps(binding, sort_keys=True)
+        db.execute("INSERT OR IGNORE INTO dm_cursor VALUES(1,?,?)", (frozen, after))
+        if db.execute("SELECT binding FROM dm_cursor").fetchone()[0] != frozen:
+            raise ValueError("conflicting DM binding")
+    ingress = asyncio.Lock()
+
+    def permitted(event):
+        if event["provider"] == "discord":
+            if not all(event[key] == binding[key] for key in ("account", "room", "sender")):
+                return False
+        return authorize(event)
+
+    async def stage(items, directory):
+        return await stage_discord_media(items, directory, transcribe)
+
+    class Attachment(discord.Client):
+        async def destination(self):
+            if not self.user or self.user.id != account:
+                raise PermissionError("wrong bot account")
+            channel = self.get_channel(room) or await self.fetch_channel(room)
+            if channel.id != room or getattr(channel, "guild", None) is not None:
+                raise PermissionError("wrong DM room")
+            return channel
+
+        async def on_message(self, message):
+            if (message.guild is None and not message.author.bot and message.channel.id == room
+                    and str(message.author.id) == binding["sender"]):
+                await self.catch_up(message.id)
+
+        async def on_ready(self):
+            await self.catch_up()
+
+        async def on_resumed(self):
+            await self.catch_up()
+
+        async def catch_up(self, required=None):
+            # Register gateway observations before any await. The pending set
+            # outlives callbacks, failed fetches and gateway restarts.
+            if required is not None:
+                if not self.user or self.user.id != account:
+                    raise PermissionError("wrong bot account")
+                with db:
+                    db.execute("INSERT OR IGNORE INTO observed_dm VALUES(?)", (required,))
+
+            def next_required():
+                return db.execute("SELECT MIN(message) FROM observed_dm").fetchone()[0]
+
+            async with ingress:
+                channel = await self.destination()
+                cursor = db.execute("SELECT watermark FROM dm_cursor").fetchone()[0]
+
+                def reconcile_observed():
+                    with db:
+                        db.execute("""DELETE FROM observed_dm WHERE message<=?
+                                      AND EXISTS(SELECT 1 FROM events e WHERE e.provider='discord'
+                                      AND e.account=? AND e.room=? AND e.message=CAST(observed_dm.message AS TEXT)
+                                      AND e.state!='staging')""",
+                                   (cursor, binding["account"], binding["room"]))
+                    pending = next_required()
+                    if pending is not None and pending <= cursor:
+                        raise ValueError("unseen DM below watermark")
+                    return pending
+
+                reconcile_observed()
+                async for msg in channel.history(after=discord.Object(id=cursor), limit=None, oldest_first=True):
+                    required = reconcile_observed()
+                    if required is not None and msg.id > required:
+                        raise ValueError("DM missing from history")
+                    if msg.id <= cursor or msg.channel.id != room:
+                        raise ValueError("invalid DM history order")
+                    if not msg.author.bot and str(msg.author.id) == binding["sender"]:
+                        if not authorize(dict(provider="discord", **binding)):
+                            raise PermissionError("revoked DM binding")
+                        if not await admit_discord_dm(ledger, binding, account, msg, stage):
+                            raise ValueError("unverified DM source")
+                    elif required == msg.id:
+                        raise ValueError("DM identity mismatch")
+                    # Replay before watermark commit is safe by the original message key.
+                    with db:
+                        pending = next_required()
+                        if pending is not None and pending < msg.id:
+                            raise ValueError("late DM observation")
+                        db.execute("UPDATE dm_cursor SET watermark=?", (msg.id,))
+                        db.execute("DELETE FROM observed_dm WHERE message=?", (msg.id,))
+                    cursor = msg.id
+                if reconcile_observed() is not None:
+                    raise ValueError("DM missing from history")
+            await self.channels_route.reconcile_sending(self.lookup)
+            await self.channels_route.drain()
+
+        def receipt(self, msg, body):
+            if msg.content != body or not msg.reference or not msg.id:
+                raise ValueError("unconfirmed DM representation")
+            return dict(room=str(msg.channel.id), account=str(msg.author.id),
+                        message=str(msg.reference.message_id), nonce=str(msg.nonce),
+                        receipt=str(msg.id))
+
+        async def post(self, event, body, nonce):
+            channel = await self.destination()
+            if not permitted(event):
+                raise PermissionError("revoked DM binding")
+            ref = discord.MessageReference(message_id=int(event["message"]), channel_id=room,
+                                           fail_if_not_exists=True)
+            sent = await channel.send(body, reference=ref, nonce=nonce, mention_author=False,
+                                      allowed_mentions=discord.AllowedMentions.none())
+            return self.receipt(sent, body)
+
+        async def lookup(self, event, body, nonce):
+            channel = await self.destination()
+            matches = []
+            async for msg in channel.history(after=discord.Object(id=int(event["message"])),
+                                             limit=500, oldest_first=True):
+                if msg.author.id == account and str(getattr(msg, "nonce", None)) == nonce:
+                    matches.append(msg)
+            # Missing history, hidden nonce or competing receipts cannot authorize retry.
+            if len(matches) == 1:
+                return self.receipt(matches[0], body)
+            return None
+
+    intents = discord.Intents.none()
+    intents.dm_messages = True
+    bot = Attachment(intents=intents)
+    bot.channels_route = SessionChannels(ledger, worker, turn, bot.post, permitted)
+    return bot, room
+
+
+def create_discord_bot(config: dict, *, channels=None):
     """Create and configure the Discord bot.
 
     Returns (client, channel_id) or None if Discord is not configured or discord.py unavailable.
@@ -4335,6 +4790,10 @@ def create_discord_bot(config: dict):
     if not HAS_DISCORD:
         log.warning("discord.py not installed, skipping Discord bot")
         return None
+    if channels is not None:
+        if config or not isinstance(channels.get("ledger"), ChannelLedger):
+            raise ValueError("cannot combine managed and legacy Discord")
+        return _disposable_dm_client(**channels)
     if not config["discord"]["configured"]:
         return None
 

@@ -18,6 +18,10 @@ import (
 // the TUI. It never infers an account or harness: both are explicit (an empty
 // value means the target default only where the preview says that is valid).
 func handleSessionSwitch(profile string, args []string) {
+	if os.Getenv("AGENTDECK_CHANNEL_LAB") != "" {
+		handleChannelLab(profile, args)
+		return
+	}
 	fs := flag.NewFlagSet("session switch", flag.ContinueOnError)
 	toHarness := fs.String("to-harness", "", "Target harness (claude, codex, pi, …); empty keeps the source harness")
 	toAccount := fs.String("to-account", "", "Target configured account slot; empty means the target default")
