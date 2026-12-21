@@ -125,3 +125,44 @@ func TestAgyNativeInstallRefusesConflict(t *testing.T) {
 		}
 	}
 }
+
+func TestAgyNativeInstallMove(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".gemini", "config", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"install-agy", "uninstall-agy"} {
+		group := map[string][]map[string]any{}
+		for _, event := range []string{"SessionStart", "PreInvocation", "Stop"} {
+			group[event] = []map[string]any{{"type": "command", "command": "'/old bin/agent-deck' hook-handler", "timeout": 10}}
+		}
+		raw, err := json.Marshal(map[string]any{"agent-deck": group, "other": map[string]any{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, stderr, code := runAgentDeckEnv(t, home, "", nil, "hooks", action); code != 0 {
+			t.Errorf("failed %s after a move: %s", action, stderr)
+		}
+		if data, err := os.ReadFile(path); err != nil || strings.Contains(string(data), "old bin") || !strings.Contains(string(data), "other") {
+			t.Errorf("failed move: %s", data)
+		}
+	}
+}
+
+func TestAgyNativeManagedHookRefused(t *testing.T) {
+	home := setupHooksHelpTest(t)
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
+	inst := session.NewInstanceWithTool("managed", home, "antigravity")
+	inst.AntigravitySessionID = "conv-id"
+	inst.IsConductor = true
+	seedCwdSyncInstance(t, cliTestProfile, inst)
+	t.Setenv("AGENTDECK_INSTANCE_ID", inst.ID)
+	runHookHandlerWith(t, `{"hookEventName":"SessionStart","conversationId":"conv-id","rootConversationId":"conv-id"}`)
+	if _, err := os.Stat(filepath.Join(getHooksDir(), inst.ID+".json")); !os.IsNotExist(err) {
+		t.Errorf("managed hook accepted: %v", err)
+	}
+}

@@ -38,19 +38,29 @@ the child would run on the wrong host. A custom wrapper that carries `{command}`
 resumes the bound conversation; an opaque wrapper (no `{command}`) cannot
 receive the resume flag. Antigravity MCP management remains out of scope.
 
-For local Antigravity sessions, `agent-deck hooks install-agy` adds a named
-group to `~/.gemini/config/hooks.json`. Use the same binary to run
-`agent-deck hooks uninstall-agy` to remove that group. Both operations preserve
-other groups and refuse a conflicting definition. Start a new session to pick
-up hook changes. The hooks use a registered conversation ID to report activity.
-The first model call can receive a pending inbox reminder, and Stop can request
-one continuation. The records stay pending until consumed. These hooks do not
-authorize channel replies or transfer credentials.
+For ordinary local sessions, `agent-deck hooks install-agy` adds a named
+group to the current user's global `~/.gemini/config/hooks.json`. Run the same
+command after moving the binary, or `agent-deck hooks uninstall-agy` to remove
+the group. Both operations preserve other groups and refuse custom commands.
+Start a new session to pick up hook changes.
 
-For a bound local conversation, `agent-deck session output` prefers the final
-completed model step in the native `transcript.jsonl`. A partial or missing
-step cannot prove completion. Best-effort terminal output remains available
-for display only.
+SessionStart waits up to six seconds for normal conversation discovery.
+Hooks ignore unbound conversations, nested calls, conductors, sandboxed
+sessions and remote sessions. The first model call can receive a static inbox
+reminder. An idle Stop can request one continuation. The records stay pending
+until consumed. Status is advisory. If the worker ignores a continuation the
+running indication can persist until the next status refresh. Keep this global
+installation outside any managed worker home. Managed delivery requires a
+separate verified per-launch connection.
+
+For display, try
+`AGENTDECK_AGY_TRANSCRIPT=1 agent-deck session output <id>`.
+The default remains terminal output. The opt-in reader requires a completed
+model step without tool calls in the bound local `transcript.jsonl`. When text
+was shortened it requires the matching final step in `transcript_full.jsonl`.
+An incomplete or unavailable step returns an error. Use `--pane` to inspect
+the terminal. A displayed answer may predate a new request. This setting
+does not change `send --wait`, authorize replies, or acknowledge messages.
 
 If you previously used `[tools.antigravity]` as a custom tool, the built-in
 preset keeps its `command` and detection patterns. To keep custom fields such
