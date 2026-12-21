@@ -432,6 +432,10 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 			return copied, nil
 		}
 		partial := !r.inPaste && isIncompleteKeySequence(r.rawBuf)
+		partialWait := 50 * time.Millisecond
+		if len(r.rawBuf) == 1 && r.rawBuf[0] == 0x1b {
+			partialWait = embeddedLoneEscapeWait
+		}
 		r.mu.Unlock()
 		if routeErr != nil {
 			return 0, routeErr
@@ -439,7 +443,7 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if partial && !pollFdReady(int(r.File.Fd()), 50*time.Millisecond) {
+		if partial && !pollFdReady(int(r.File.Fd()), partialWait) {
 			r.mu.Lock()
 			toDashboard, routeErr = r.routeToQueueLocked(true)
 			if routeErr != nil && r.queue != nil {
@@ -739,6 +743,14 @@ func couldBeSidebarTogglePrefix(data []byte) bool {
 	}
 	return false
 }
+
+// embeddedLoneEscapeWait is how long a lone ESC bound for the pane waits for
+// the rest of a key sequence. A terminal writes a whole sequence at once, so
+// its next byte is already readable; a byte that comes later is the next
+// keystroke, which tmux (escape-time 10) would split from the Escape itself.
+// Holding longer sends both in one write, and tmux reads Esc then b as Alt+B,
+// so vim-style editors lose the Escape (#3752).
+const embeddedLoneEscapeWait = 10 * time.Millisecond
 
 // maxHeldCSIBytes bounds how long an unterminated CSI may wait for its final
 // byte; anything longer is not a key and is forwarded as-is.
