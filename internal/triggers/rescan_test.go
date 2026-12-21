@@ -35,10 +35,20 @@ func TestScanOnlyMuteContinuity(t *testing.T) {
 			if err := SetMute(db, "", unit.ID, tc.deadline); err != nil {
 				t.Fatal(err)
 			}
-			scan()
-			scan()
-			if rows, err := db.ListTriggers(); err != nil || len(rows) != 0 {
-				t.Fatalf("absent unit still listed: %+v, %v", rows, err)
+			for range 4 {
+				scan()
+			}
+			views, err := Load(db, nil, "box", now)
+			if err != nil || len((Filter{}).Apply(views)) != 0 {
+				t.Fatalf("absent unit still in default list: %+v, %v", views, err)
+			}
+			all := (Filter{All: true}).Apply(views)
+			if tc.deadline.After(now) {
+				if len(all) != 1 || all[0].ID != unit.ID || !all[0].Muted || all[0].Runnable {
+					t.Errorf("expected only the preserved mute in --all: %+v", all)
+				}
+			} else if len(all) != 0 {
+				t.Errorf("expired mute visible: %+v", all)
 			}
 			if tc.deadline.After(now) {
 				if row, err := db.GetTrigger(unit.ID); err != nil || row == nil || row.Scanned || row.Unit != "" || row.ConfigPath != "" || !row.MutedUntil.Equal(until) {
@@ -59,6 +69,53 @@ func TestScanOnlyMuteContinuity(t *testing.T) {
 			}
 			if got := MutedUntil(db, unit.ID, until); !got.IsZero() {
 				t.Fatalf("mute still active at deadline: %v", got)
+			}
+		})
+	}
+}
+
+func TestScanOnlyMuteIdentity(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "0")
+	a := Found{Kind: KindSystemd, Unit: "check", Target: "ops", TargetProfile: "work", Source: "heartbeat:check"}
+	until := time.Now().Add(time.Hour).Truncate(time.Second)
+	for _, change := range []string{"unit", "scheduler", "target", "profile", "source"} {
+		t.Run(change, func(t *testing.T) {
+			db := openDB(t)
+			scan := func(found ...Found) {
+				t.Helper()
+				if err := ApplyScan(db, "", "box", found); err != nil {
+					t.Fatal(err)
+				}
+			}
+			scan(a)
+			if err := SetMute(db, "", a.ID(), until); err != nil {
+				t.Fatal(err)
+			}
+			scan()
+			b := a
+			switch change {
+			case "unit":
+				b.Unit = "other"
+			case "scheduler":
+				b.Kind = KindLaunchd
+			case "target":
+				b.Target = "other"
+			case "profile":
+				b.TargetProfile = "other"
+			case "source":
+				b.Source = "heartbeat:new"
+			}
+			scan(b)
+			want := time.Time{}
+			if change == "source" {
+				want = until
+			}
+			if got := MutedUntil(db, b.ID(), time.Now()); !got.Equal(want) {
+				t.Errorf("replacement mute = %v, want %v", got, want)
+			}
+			scan(a)
+			if got := MutedUntil(db, a.ID(), time.Now()); !got.Equal(until) {
+				t.Errorf("original mute = %v, want %v", got, until)
 			}
 		})
 	}

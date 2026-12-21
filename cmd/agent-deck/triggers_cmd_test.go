@@ -489,7 +489,7 @@ func TestRemoteTriggersAllowlist(t *testing.T) {
 
 func TestTriggerScanIncompleteSource(t *testing.T) {
 	t.Setenv("AGENTDECK_EVENTS_BUS", "0")
-	for _, failure := range []string{"unit", "directory", "script", "script directory", "budget", "oversize", "plist"} {
+	for _, failure := range []string{"unit", "directory", "script", "script directory", "budget", "oversize", "timer", "plist"} {
 		t.Run(failure, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
@@ -515,7 +515,7 @@ func TestTriggerScanIncompleteSource(t *testing.T) {
 			plist := filepath.Join(dirs.LaunchAgents, "night.plist")
 			write(script, "agent-deck session send ops hi --source heartbeat:poll\n")
 			write(unit, "[Service]\nExecStart=/bin/sh "+script+"\n")
-			write(plist, "<plist><dict><key>Program</key><string>agent-deck session start ops</string></dict></plist>")
+			write(plist, "<plist><dict><key>ProgramArguments</key><array><string>agent-deck</string><string>session</string><string>start</string><string>ops</string></array></dict></plist>")
 			scan()
 			id, other := "heartbeat:poll", "launchd:night"
 			if failure == "plist" {
@@ -555,20 +555,111 @@ func TestTriggerScanIncompleteSource(t *testing.T) {
 					if err := os.Mkdir(script, 0o755); err != nil {
 						t.Fatal(err)
 					}
+				case "timer":
+					if err := os.Mkdir(filepath.Join(dirs.SystemdUser, "poll.timer"), 0o755); err != nil {
+						t.Fatal(err)
+					}
 				case "oversize":
-					write(unit, strings.Repeat("#", triggers.MaxScriptSize+1))
+					write(unit, "[Service]\nExecStart=agent-deck session start ops --source heartbeat:poll\n"+strings.Repeat("#", triggers.MaxScriptSize+1))
 				case "budget":
 					for i := 0; i < triggers.MaxScanFiles; i++ {
 						write(filepath.Join(dirs.SystemdUser, fmt.Sprintf("a%d.timer", i)), "")
 					}
 				}
 			}
+			if err := db.SetMeta("triggers_scanned_at", "1"); err != nil {
+				t.Fatal(err)
+			}
 			scan()
-			if row, err := db.GetTrigger(id); err != nil || row == nil || !row.Scanned || !row.MutedUntil.Equal(until) {
-				t.Fatalf("partial scan lost %s or its mute: %+v, %v", id, row, err)
+			stale := triggers.ScanStale(db, time.Hour, time.Now())
+			if stale != (failure != "directory") {
+				t.Errorf("stale after %s = %v", failure, stale)
+			}
+			if row, err := db.GetTrigger(id); err != nil || row == nil || row.Scanned || row.Unit != "" || row.ConfigPath != "" || !row.MutedUntil.Equal(until) {
+				t.Errorf("want %s muted without binding: %+v, %v", id, row, err)
 			}
 			if row, err := db.GetTrigger(other); err != nil || row != nil {
 				t.Fatalf("complete scan kept %s: %+v, %v", other, row, err)
+			}
+		})
+	}
+}
+
+func TestTriggerScanPerFileRetention(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "0")
+	for _, cause := range []string{"missing binary", "shell directory", "missing directory", "unreadable unit"} {
+		t.Run(cause, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			db := openRunTestDB(t)
+			dir := triggers.DefaultScanDirs(home).SystemdUser
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write := func(name, command string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name+".service"), []byte("[Service]\nExecStart="+command+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			move := func(path string) {
+				t.Helper()
+				if err := os.Rename(path, path+".saved"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			scan := func() {
+				t.Helper()
+				if _, err := runTriggerScan(db, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, name := range []string{"gone", "flaky", "good"} {
+				write(name, "agent-deck session start ops")
+			}
+			scan()
+			move(filepath.Join(dir, "gone.service"))
+			if err := db.SetMeta("triggers_scanned_at", "1"); err != nil {
+				t.Fatal(err)
+			}
+			switch cause {
+			case "missing binary":
+				write("other", "/opt/removed-app/bin/app --serve")
+			case "shell directory":
+				write("other", "/bin/sh -c 'cd /var/log && rotate'")
+			case "missing directory":
+				move(dir)
+			case "unreadable unit":
+				path := filepath.Join(dir, "flaky.service")
+				move(path)
+				if err := os.Mkdir(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			scan()
+			if row, err := db.GetTrigger("systemd:gone"); err != nil || row != nil {
+				t.Errorf("removed job still present: %+v, %v", row, err)
+			}
+			if stale := triggers.ScanStale(db, time.Hour, time.Now()); stale != (cause == "unreadable unit") {
+				t.Errorf("stale = %v", stale)
+			}
+			if cause == "missing directory" {
+				return
+			}
+			if row, err := db.GetTrigger("systemd:good"); err != nil || row == nil || !row.Scanned || row.Unit != "good" {
+				t.Errorf("healthy job = %+v, %v", row, err)
+			}
+			if cause != "unreadable unit" {
+				return
+			}
+			for miss := 1; miss <= 3; miss++ {
+				if miss > 1 {
+					scan()
+				}
+				row, err := db.GetTrigger("systemd:flaky")
+				if err != nil || (row != nil) != (miss < 3) || row != nil && (row.Scanned || row.Unit != "" || row.UnitKind != "" || row.ConfigPath != "") {
+					t.Errorf("miss %d: want unbound until third miss, got %+v, %v", miss, row, err)
+				}
 			}
 		})
 	}
