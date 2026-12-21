@@ -106,6 +106,8 @@ func Build(rows []statedb.TriggerRow, stats map[string]*statedb.TriggerStats, re
 			v.Origin = "push+scan"
 		case r.Scanned:
 			v.Origin = "scan"
+		case !r.Pushed:
+			v.Origin = "absent"
 		default:
 			v.Origin = "push"
 		}
@@ -185,7 +187,9 @@ func (v View) FiresAt(sessionID string) int { return v.firesBySession[sessionID]
 
 // IsTriggerKind reports whether the row is a trigger by default (not a
 // session-to-session message and not a person at a shell).
-func (v View) IsTriggerKind() bool { return v.Kind != KindSession && v.Kind != KindCLI }
+func (v View) IsTriggerKind() bool {
+	return v.Origin != "absent" && v.Kind != KindSession && v.Kind != KindCLI
+}
 
 // Filter narrows a list. Empty fields do not filter.
 type Filter struct {
@@ -200,7 +204,7 @@ type Filter struct {
 func (f Filter) Apply(in []View) []View {
 	var out []View
 	for _, v := range in {
-		if !f.All && !v.IsTriggerKind() && f.Kind != v.Kind {
+		if !f.All && !v.IsTriggerKind() && (v.Origin == "absent" || f.Kind != v.Kind) {
 			continue
 		}
 		if f.Kind != "" && v.Kind != f.Kind {

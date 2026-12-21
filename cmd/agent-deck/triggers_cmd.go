@@ -313,7 +313,7 @@ func fetchRemoteTriggers(ctx context.Context, runner triggersRemoteRunner, name 
 }
 
 // maybeRescanTriggers runs the bounded unit scan when the last one is older
-// than a day. Best-effort: a failed scan leaves the previous rows.
+// than a day. Best-effort: partial scans leave the stamp unchanged.
 func maybeRescanTriggers(db *statedb.StateDB, profile string) {
 	if db == nil || !triggers.ScanStale(db, triggerScanMaxAge, time.Now()) {
 		return
@@ -326,8 +326,8 @@ func runTriggerScan(db *statedb.StateDB, profile string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	found := triggers.Scan(triggers.DefaultScanDirs(home))
-	return len(found), triggers.ApplyScan(db, events.CurrentProfile(), triggers.Hostname(), found)
+	found, status := triggers.ScanWithStatus(triggers.DefaultScanDirs(home))
+	return len(found), triggers.ApplyScan(db, events.CurrentProfile(), triggers.Hostname(), found, status)
 }
 
 func handleTriggersScan(profile string, args []string) {
