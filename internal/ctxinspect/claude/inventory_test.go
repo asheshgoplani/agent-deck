@@ -256,6 +256,7 @@ func TestPluginNameFromSkillPath(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{"/h/.claude/plugins/cache/marketplace/firecrawl/abc123/skills/scrape/SKILL.md", "firecrawl"},
 		{"/h/.claude/plugins/cache/anthropic/document-skills/9d2/skills/xlsx/SKILL.md", "document-skills"},
+		{"/h/.claude/plugins/cache/agent-deck/agent-deck/1.0.0/agent-deck/SKILL.md", "agent-deck"},
 		{"/h/.claude/skills/dataviz/SKILL.md", ""},
 	}
 	for _, tc := range tests {
@@ -272,6 +273,7 @@ func TestDiscoverSkills(t *testing.T) {
 
 	writeFile(t, filepath.Join(config, "skills", "dataviz", "SKILL.md"), "body")
 	writeFile(t, filepath.Join(config, "plugins", "cache", "mk", "firecrawl", "v1", "skills", "scrape", "SKILL.md"), "body")
+	writeFile(t, filepath.Join(config, "plugins", "cache", "agent-deck", "agent-deck", "1.0.0", "agent-deck", "SKILL.md"), "body")
 	writeFile(t, filepath.Join(project, ".claude", "skills", "local", "SKILL.md"), "body")
 	// A directory with no SKILL.md is not a skill.
 	writeFile(t, filepath.Join(config, "skills", "notaskill", "README.md"), "x")
@@ -284,6 +286,7 @@ func TestDiscoverSkills(t *testing.T) {
 	for _, want := range []struct{ name, source string }{
 		{"dataviz", "user"},
 		{"firecrawl:scrape", "plugin"},
+		{"agent-deck:agent-deck", "plugin"},
 		{"local", "project"},
 	} {
 		s, ok := byName[want.name]
