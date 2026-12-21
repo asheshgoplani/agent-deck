@@ -14,6 +14,8 @@ Dependencies: pip3 install toml aiogram slack-bolt slack-sdk discord.py aiohttp
   - aiogram is only needed if Telegram is configured
   - slack-bolt/slack-sdk are only needed if Slack is configured
   - discord.py is only needed if Discord is configured
+  - Private Discord media needs Pillow (images), av (voice) and a local speech
+    adapter such as faster-whisper with a preinstalled model
   - aiohttp is only needed if Mattermost is configured
 """
 
@@ -3914,6 +3916,163 @@ def create_slack_app(config: dict):
 # ---------------------------------------------------------------------------
 # Discord bot setup
 # ---------------------------------------------------------------------------
+
+
+# Private, pre-authorized DM media. Keep these imports optional for other providers.
+_DISCORD_MEDIA_TYPES = {
+    "image/png": "png", "image/jpeg": "jpeg", "image/webp": "webp", "audio/ogg": "ogg",
+}
+
+
+async def _fetch_discord_media(attachment) -> bytes:
+    # Never use the bot's authenticated API session for a signed CDN link.
+    try:
+        import aiohttp
+
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=30), auto_decompress=False,
+            cookie_jar=aiohttp.DummyCookieJar(), trust_env=False,
+        ) as client:
+            async with client.get(attachment.url, allow_redirects=False) as response:
+                if response.status != 200 or response.content_length not in (None, attachment.size):
+                    raise ValueError("unexpected CDN response")
+                data = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    if len(data) + len(chunk) > attachment.size:
+                        raise ValueError("oversized CDN response")
+                    data.extend(chunk)
+                return bytes(data)
+    except Exception:
+        # HTTP exceptions can include a signed URL.
+        raise ValueError("Discord attachment download failed") from None
+
+
+def _validate_discord_media(data: bytes, fmt: str) -> None:
+    try:
+        if fmt == "ogg":
+            import av
+
+            with av.open(io.BytesIO(data), format="ogg") as audio:
+                if len(audio.streams) != 1 or len(audio.streams.audio) != 1:
+                    raise ValueError("expected one audio stream")
+                stream = audio.streams.audio[0]
+                if stream.codec_context.name not in ("opus", "libopus"):
+                    raise ValueError("expected Opus")
+                samples = 0
+                for frame in audio.decode(stream):
+                    samples += frame.samples
+                    if frame.sample_rate != 48000 or len(frame.layout.channels) > 2 or samples > 300 * 48000:
+                        raise ValueError("voice note exceeds decoded limit")
+                if not samples:
+                    raise ValueError("empty voice note")
+        else:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(data), formats=[fmt.upper()]) as image:
+                if image.width * image.height > 16_000_000 or getattr(image, "n_frames", 1) != 1:
+                    raise ValueError("image exceeds decoded limit")
+                image.verify()
+            with Image.open(io.BytesIO(data), formats=[fmt.upper()]) as image:
+                image.load()
+    except ImportError:
+        raise RuntimeError("Discord media requires Pillow for images and av for voice") from None
+    except Exception:
+        raise ValueError("invalid or excessive Discord media") from None
+
+
+def transcribe_local_voice(path: Path, *, model_dir: Path) -> str:
+    """Optional CPU adapter. Supply a provisioned, trusted faster-whisper model."""
+    if not model_dir.is_absolute() or not model_dir.is_dir():
+        raise ValueError("missing local speech model")
+    # Keep model loading and decode in a time-limited child with no bot environment.
+    script = """
+import sys
+from faster_whisper import WhisperModel
+model = WhisperModel(sys.argv[1], device="cpu", compute_type="int8", local_files_only=True)
+segments, _ = model.transcribe(sys.argv[2])
+for segment in segments:
+    print(segment.text.strip())
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(model_dir), str(path)],
+        env={"PATH": os.defpath, "HF_HUB_OFFLINE": "1"}, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120, check=True,
+    )
+    return result.stdout.decode("utf-8").strip()
+
+
+async def stage_discord_media(
+    attachments, directory: Path, transcribe: Callable[[Path], str], *, fetch=None,
+) -> list[dict]:
+    """Stage an authorized event in its gateway-owned private directory.
+
+    Only the entire returned manifest may be committed. A failed or interrupted
+    stage leaves the event pending for authenticated refetch, never text-only.
+    The caller owns event retention, including abandoned files after a crash.
+    """
+    import tempfile
+
+    if not attachments:
+        return []
+    if len(attachments) > 10 or directory.resolve(strict=True) != directory:
+        raise ValueError("invalid Discord media batch or path")
+    info = directory.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError("private media directory required")
+    manifest = {}
+    total = 0
+    for item in attachments:
+        key = str(item.id)
+        url = urllib.parse.urlsplit(item.url)
+        fmt = _DISCORD_MEDIA_TYPES.get((item.content_type or "").partition(";")[0].strip().lower())
+        if (not fmt or key in manifest or not re.fullmatch(r"[0-9]+", key)
+                or url.scheme != "https" or url.netloc != "cdn.discordapp.com"
+                or urllib.parse.unquote(url.path.rsplit("/", 1)[-1]) in (".", "..")
+                or not re.fullmatch(rf"/attachments/[0-9]+/{key}/[^/]+", url.path)
+                or not isinstance(item.size, int) or not 0 < item.size <= 10 * 1024 * 1024):
+            raise ValueError("unsupported Discord attachment")
+        total += item.size
+        if total > 25 * 1024 * 1024:
+            raise ValueError("Discord media batch exceeds size limit")
+        manifest[key] = (item, fmt)
+
+    files = []
+    results = []
+    loop = asyncio.get_running_loop()
+    try:
+        for key, (item, fmt) in manifest.items():
+            raw = await (fetch or _fetch_discord_media)(item)
+            if len(raw) != item.size:
+                raise ValueError("Discord attachment length mismatch")
+            await loop.run_in_executor(None, _validate_discord_media, raw, fmt)
+            with tempfile.NamedTemporaryFile(dir=directory, suffix="." + fmt, delete=False) as handle:
+                path = Path(handle.name)
+                files.append(path)
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+            transcript = ""
+            if fmt == "ogg":
+                try:
+                    transcript = (await loop.run_in_executor(None, transcribe, path)).strip()
+                except Exception:
+                    raise ValueError("voice transcription failed") from None
+                if not transcript or len(transcript) > 32000:
+                    raise ValueError("missing or excessive speech transcript")
+            results.append({
+                "id": key, "path": str(path), "sha256": hashlib.sha256(raw).hexdigest(),
+                "kind": "voice" if fmt == "ogg" else "image", "transcript": transcript,
+            })
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return results
+    except BaseException:
+        for path in files:
+            path.unlink(missing_ok=True)
+        raise
 
 
 def extract_discord_forwarded_text(message) -> str:
