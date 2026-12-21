@@ -1029,6 +1029,10 @@ func CheckTransferSourceLimits(info SessionTransferInfo, approved *SessionTransf
 	return nil
 }
 
+func lockTransferImport(storage *Storage, wait time.Duration) (*ConfigFileLock, error) {
+	return AcquireConfigFileLockTimeout(filepath.Join(filepath.Dir(storage.dbPath), "transfer-import"), wait)
+}
+
 // SessionTransferStatus looks up whether a specific transfer id produced the
 // destination row. It is used after an ambiguous import response.
 func SessionTransferStatus(storage *Storage, transferID, sessionID string) (*SessionTransferStatusResult, error) {
@@ -1041,6 +1045,13 @@ func SessionTransferStatus(storage *Storage, transferID, sessionID string) (*Ses
 	if !validTransferSessionID(sessionID) {
 		return nil, fmt.Errorf("invalid session id %q", sessionID)
 	}
+	// An SSH disconnect can leave the importer installing files before the
+	// row is published. Do not interpret that window as a negative receipt.
+	lock, err := lockTransferImport(storage, 0)
+	if err != nil {
+		return nil, fmt.Errorf("cannot confirm transfer status during import: %w", err)
+	}
+	defer lock.Release()
 	row, err := storage.GetDB().LoadInstanceByID(sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("load destination session %q: %w", sessionID, err)
@@ -1050,7 +1061,7 @@ func SessionTransferStatus(storage *Storage, transferID, sessionID string) (*Ses
 	}
 	receipt := readTransferReceipt(row.ToolData)
 	if receipt.ID == "" {
-		return &SessionTransferStatusResult{Found: false}, nil
+		return nil, fmt.Errorf("destination session %q has no transfer receipt", sessionID)
 	}
 	if receipt.ID != transferID {
 		return nil, fmt.Errorf("destination session %q belongs to transfer %q, not %q", sessionID, receipt.ID, transferID)
@@ -1092,7 +1103,7 @@ func ImportSessionTransferBundle(storage *Storage, bundle *SessionTransferBundle
 	receipt := transferReceipt{ID: bundle.TransferID, Fingerprint: fingerprint}
 	// Keep the row collision check, chat installation and row publication
 	// together for concurrent imports into the resolved destination profile.
-	lock, err := AcquireConfigFileLockTimeout(filepath.Join(filepath.Dir(storage.dbPath), "transfer-import"), 30*time.Second)
+	lock, err := lockTransferImport(storage, 30*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("locking destination profile for transfer: %w", err)
 	}
@@ -1518,13 +1529,13 @@ func MoveLocalSessionToRemote(ctx context.Context, profile, remoteName, sessionI
 		return nil, err
 	}
 	sourceWasRunning := info.Running
-	restoreOnFailure := sourceWasRunning
 	if sourceWasRunning && preflightResult.AlreadyImported {
 		return nil, fmt.Errorf("transfer %q already imported and its local source is running; local source retained", transferID)
 	}
 	if info.Running {
 		defer func() {
-			if moveErr != nil && restoreOnFailure {
+			var unresolved *TransferUnresolvedError
+			if moveErr != nil && !errors.As(moveErr, &unresolved) {
 				moveErr = restoreFailedTransferLocked(storage, inst, preGen, moveErr)
 			}
 		}()
@@ -1544,36 +1555,11 @@ func MoveLocalSessionToRemote(ctx context.Context, profile, remoteName, sessionI
 		return nil, err
 	}
 	remoteResult, importErr := runner.ImportSessionTransfer(ctx, bundle)
-	if importErr != nil {
-		status, statusErr := runner.TransferStatus(ctx, transferID, inst.ID)
-		if statusErr != nil || status == nil || (status.Found && (status.ID != inst.ID || status.TransferID != transferID)) {
-			// The destination may have committed. A restart would change the
-			// source generation and prevent reconciliation with this transfer.
-			restoreOnFailure = false
-			if statusErr == nil {
-				statusErr = errors.New("remote reported a mismatched destination session")
-			}
-			return nil, fmt.Errorf("moving %q to remote %q has an unknown result (local source retained and stopped; retry with --transfer-id %s): import failed: %w; cannot verify destination: %v", inst.Title, remoteName, transferID, importErr, statusErr)
-		}
-		if !status.Found {
-			return nil, fmt.Errorf("moving %q to remote %q failed (local source retained): %w", inst.Title, remoteName, importErr)
-		}
-		remoteResult = &SessionTransferResult{
-			Success:         true,
-			ID:              status.ID,
-			Title:           status.Title,
-			TransferID:      transferID,
-			Fingerprint:     status.Fingerprint,
-			AlreadyImported: true,
-			Started:         false,
-			WasRunning:      bundle.WasRunning,
-			Artifacts:       status.Artifacts,
-			Warnings:        sanitizeTransferWarnings(bundle.Warnings),
-		}
-		remoteResult.Warnings = append(remoteResult.Warnings, transferNotStartedWarning(bundle.WasRunning)...)
-	}
-	if err := verifyTransferReceipt(bundle, fingerprint, remoteResult); err != nil {
-		return nil, fmt.Errorf("cannot verify move to remote %q; local source retained: %w", remoteName, err)
+	remoteResult, err = resolveTransferImport(bundle, fingerprint, remoteResult, importErr, func() (*SessionTransferStatusResult, error) {
+		return runner.TransferStatus(ctx, transferID, inst.ID)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("moving %q to remote %q failed (local source retained): %w", inst.Title, remoteName, err)
 	}
 	result := &SessionTransferResult{
 		Success:         true,
@@ -1657,7 +1643,8 @@ func MoveRemoteSessionToLocal(ctx context.Context, profile, remoteName, sessionI
 	}
 	restore := info.Running && !preflightResult.AlreadyImported
 	defer func() {
-		if moveErr != nil && restore && !errors.Is(moveErr, ErrTransferBusy) {
+		var unresolved *TransferUnresolvedError
+		if moveErr != nil && restore && !errors.Is(moveErr, ErrTransferBusy) && !errors.As(moveErr, &unresolved) {
 			moveErr = runner.restoreFailedTransfer(ctx, sessionID, transferID, moveErr)
 		}
 	}()
@@ -1705,12 +1692,12 @@ func MoveRemoteSessionToLocal(ctx context.Context, profile, remoteName, sessionI
 	if bundle.Session.Title != "" {
 		title = termtext.CleanField(bundle.Session.Title)
 	}
-	result, err := ImportSessionTransferBundle(storage, bundle)
+	result, importErr := ImportSessionTransferBundle(storage, bundle)
+	result, err = resolveTransferImport(bundle, fingerprint, result, importErr, func() (*SessionTransferStatusResult, error) {
+		return SessionTransferStatus(storage, transferID, sessionID)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("moving %q from remote %q failed (source retained; transfer id %s): %w", title, remoteName, transferID, err)
-	}
-	if err := verifyTransferReceipt(bundle, fingerprint, result); err != nil {
-		return nil, fmt.Errorf("cannot verify local import; remote source retained: %w", err)
 	}
 	result.From = "remote:" + remoteName
 	result.To = "local"

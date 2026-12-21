@@ -366,6 +366,19 @@ func TestSessionMoveDefersBusyPromptUntilOpenConfirmationCloses(t *testing.T) {
 	}
 }
 
+func TestSessionMoveUnresolvedShowsRetryIDUntilDismissed(t *testing.T) {
+	withTempAgentDeckHome(t, "")
+	home := NewHome()
+	home.width, home.height = 90, 30
+	intent := sessionMoveIntent{direction: moveSessionToRemote, remoteName: "lab", localSessionID: "moving-1", title: "work"}
+	unresolved := &session.TransferUnresolvedError{TransferID: "transfer-123456789", Cause: errors.New("status unavailable")}
+	_, _ = home.handleSessionMoveResult(sessionMoveResultMsg{intent: intent, err: unresolved})
+	if !home.confirmDialog.IsVisible() || home.confirmDialog.GetConfirmType() != ConfirmNotice ||
+		!strings.Contains(home.confirmDialog.noticeBody, "--transfer-id "+unresolved.TransferID) {
+		t.Fatalf("missing persistent retry notice: %q", home.confirmDialog.noticeBody)
+	}
+}
+
 func TestSessionMoveKeepsRemoteRowOnCleanupRefusalAndDefersWarnings(t *testing.T) {
 	withTempAgentDeckHome(t, "")
 	home := NewHome()

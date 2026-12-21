@@ -3,6 +3,7 @@ package session
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -136,4 +137,49 @@ func verifyTransferReceipt(bundle *SessionTransferBundle, fingerprint string, re
 		return fmt.Errorf("destination acknowledged %d conversation files, expected %d", result.Artifacts, len(bundle.Artifacts))
 	}
 	return nil
+}
+
+// TransferUnresolvedError means the destination may have committed. Keep the
+// stopped source generation intact so a retry can verify the same snapshot.
+type TransferUnresolvedError struct {
+	TransferID string
+	Cause      error
+}
+
+func (e *TransferUnresolvedError) Error() string {
+	return fmt.Sprintf("unknown result; leave the source stopped and retry with --transfer-id %s: %v", e.TransferID, e.Cause)
+}
+
+func (e *TransferUnresolvedError) Unwrap() error { return e.Cause }
+
+// resolveTransferImport handles a lost reply and a failed post-commit read
+// alike. Only confirmed absence permits automatic recovery of a live source.
+func resolveTransferImport(bundle *SessionTransferBundle, fingerprint string, result *SessionTransferResult, importErr error, lookup func() (*SessionTransferStatusResult, error)) (*SessionTransferResult, error) {
+	if importErr != nil {
+		status, err := lookup()
+		if err != nil {
+			return nil, &TransferUnresolvedError{bundle.TransferID, fmt.Errorf("import failed: %w; cannot verify destination: %v", importErr, err)}
+		}
+		if status == nil {
+			return nil, &TransferUnresolvedError{bundle.TransferID, errors.New("missing destination status")}
+		}
+		if !status.Found {
+			return nil, importErr
+		}
+		result = &SessionTransferResult{
+			Success:         true,
+			ID:              status.ID,
+			Title:           status.Title,
+			TransferID:      status.TransferID,
+			Fingerprint:     status.Fingerprint,
+			AlreadyImported: true,
+			WasRunning:      bundle.WasRunning,
+			Artifacts:       status.Artifacts,
+			Warnings:        append(sanitizeTransferWarnings(bundle.Warnings), transferNotStartedWarning(bundle.WasRunning)...),
+		}
+	}
+	if err := verifyTransferReceipt(bundle, fingerprint, result); err != nil {
+		return nil, &TransferUnresolvedError{bundle.TransferID, err}
+	}
+	return result, nil
 }

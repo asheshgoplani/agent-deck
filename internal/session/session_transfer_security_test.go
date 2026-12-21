@@ -788,7 +788,19 @@ func TestMoveLocalLostImportReplyRecovery(t *testing.T) {
 	}
 }
 
-func TestMoveLocalRejectsUnverifiedReceiptsAndRestartsSource(t *testing.T) {
+func TestTransferStatusDoesNotReportAbsenceDuringImport(t *testing.T) {
+	storage, _, _ := transferSecurityStorage(t, "status_during_import")
+	lock, err := AcquireConfigFileLock(filepath.Join(filepath.Dir(storage.dbPath), "transfer-import"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	if status, err := SessionTransferStatus(storage, testTransferID, "pending-source"); err == nil {
+		t.Fatalf("reported a definitive status during publication: %+v", status)
+	}
+}
+
+func TestMoveLocalRejectsUnverifiedReceiptsAndKeepsSourceStopped(t *testing.T) {
 	skipIfNoTmuxBinary(t)
 	for _, tc := range []struct {
 		name               string
@@ -835,14 +847,51 @@ func TestMoveLocalRejectsUnverifiedReceiptsAndRestartsSource(t *testing.T) {
 			old := newSessionTransferRunner
 			newSessionTransferRunner = func(string, RemoteConfig) *SSHRunner { return runner }
 			t.Cleanup(func() { newSessionTransferRunner = old })
-			if _, err := MoveLocalSessionToRemote(context.Background(), storage.Profile(), "lab", inst.ID, SessionTransferOptions{CancelBusy: true}); err == nil || receipt.ID == "" {
+			if _, err := MoveLocalSessionToRemote(context.Background(), storage.Profile(), "lab", inst.ID, SessionTransferOptions{CancelBusy: true}); err == nil || receipt.ID == "" || !strings.Contains(err.Error(), "--transfer-id "+receipt.TransferID) {
 				t.Fatalf("expected rejection after import, got %v", err)
 			}
 			got := findTransferInstance(instancesFromStorage(t, storage), inst.ID)
-			if got == nil || got.Status == StatusStopped || !got.Exists() {
-				t.Fatal("failed move did not restore live source")
+			if got == nil || got.Status != StatusStopped || got.Exists() {
+				t.Fatal("unverified import must retain a stopped source")
 			}
 		})
+	}
+}
+
+func TestMoveRemoteDoesNotRestartAfterUnverifiedCommit(t *testing.T) {
+	destination, _, project := transferSecurityStorage(t, "unverified_commit")
+	saveTransferRemoteConfig(t, "lab")
+	b := transferTestBundle(testTransferID, "remote-unverified", "shell", project)
+	b.WasRunning = true
+	// The row commits, but the readback cannot confirm its original manifest.
+	if _, err := destination.GetDB().DB().Exec(`CREATE TRIGGER lose_manifest AFTER INSERT ON instances
+		BEGIN UPDATE instances SET tool_data=json_remove(tool_data,'$.transfer_manifest') WHERE id=NEW.id; END`); err != nil {
+		t.Fatal(err)
+	}
+	runner := &SSHRunner{name: "lab", lastStderr: &lastStderrBox{}}
+	var cleanup bool
+	runner.runStdinFn = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+		switch args[1] {
+		case "transfer-info":
+			return json.Marshal(SessionTransferInfo{ID: b.Session.ID, Title: b.Session.Title, Tool: "shell", ProjectPath: project, Running: true})
+		case "transfer-export":
+			return json.Marshal(b)
+		case "transfer-cleanup":
+			cleanup = true
+			return []byte(`{"restored":true}`), nil
+		}
+		t.Fatalf("unexpected command: %v", args)
+		return nil, nil
+	}
+	old := newSessionTransferRunner
+	newSessionTransferRunner = func(string, RemoteConfig) *SSHRunner { return runner }
+	t.Cleanup(func() { newSessionTransferRunner = old })
+	_, err := MoveRemoteSessionToLocal(context.Background(), destination.Profile(), "lab", b.Session.ID, SessionTransferOptions{TransferID: testTransferID})
+	if row, readErr := destination.GetDB().LoadInstanceByID(b.Session.ID); readErr != nil || row == nil {
+		t.Fatalf("expected a committed destination row: %v, %v", row, readErr)
+	}
+	if err == nil || cleanup || !strings.Contains(err.Error(), "--transfer-id "+testTransferID) {
+		t.Fatalf("unverified commit: cleanup or restore called=%v, error=%v", cleanup, err)
 	}
 }
 

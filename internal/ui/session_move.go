@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // remoteMoveTargets lists every configured remote as a cross-host move
@@ -179,8 +180,9 @@ func (h *Home) handleSessionMoveResult(msg sessionMoveResultMsg) (tea.Model, tea
 		}
 		return h, nil
 	}
+	var unresolved *session.TransferUnresolvedError
 	var busy *session.TransferBusyError
-	if errors.As(msg.err, &busy) {
+	if !errors.As(msg.err, &unresolved) && errors.As(msg.err, &busy) {
 		h.unregisterSessionMove(msg.intent)
 		if msg.intent.direction == moveSessionFromRemote {
 			h.setRemotePending(msg.intent.remoteSessionID, "")
@@ -198,6 +200,13 @@ func (h *Home) handleSessionMoveResult(msg sessionMoveResultMsg) (tea.Model, tea
 	}
 	if msg.err != nil {
 		h.setError(fmt.Errorf("failed to move %q: %w", msg.intent.title, msg.err))
+		if unresolved != nil {
+			// The footer clears after five seconds. Keep the retry ID available
+			// until the user dismisses it, even if another dialog is open.
+			h.showMoveWarnings("Move outcome unknown", fmt.Sprintf(
+				"Leave %q stopped. Retry the same move from %s to %s in the CLI with:\n\n--transfer-id %s",
+				termtext.CleanField(msg.intent.title), termtext.CleanField(msg.intent.fromLabel()), termtext.CleanField(msg.intent.toLabel()), unresolved.TransferID))
+		}
 		if msg.intent.direction == moveSessionFromRemote {
 			return h, h.fetchRemoteSessions
 		}

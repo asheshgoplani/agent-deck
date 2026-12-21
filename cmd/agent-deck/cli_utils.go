@@ -788,6 +788,8 @@ const (
 	// ErrCodeSessionBusy: a cross-host session move needs the caller's
 	// confirmation before cancelling an active turn or shell command.
 	ErrCodeSessionBusy = "SESSION_BUSY"
+	// ErrCodeTransferUnresolved: retry the move using the returned transfer ID.
+	ErrCodeTransferUnresolved = "TRANSFER_UNRESOLVED"
 )
 
 // ResolveSession finds the session an <id|title> argument names: by id, title

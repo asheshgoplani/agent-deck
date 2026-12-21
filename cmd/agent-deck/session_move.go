@@ -293,6 +293,12 @@ func handleSessionMove(profile string, args []string) {
 }
 
 func transferMoveError(out *CLIOutput, err error) {
+	var unresolved *session.TransferUnresolvedError
+	if errors.As(err, &unresolved) {
+		out.ErrorWithData(err.Error(), ErrCodeTransferUnresolved, map[string]interface{}{"transfer_id": unresolved.TransferID})
+		exitCLI(1)
+		return
+	}
 	var busy *session.TransferBusyError
 	if errors.As(err, &busy) {
 		out.ErrorWithData(

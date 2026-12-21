@@ -70,7 +70,11 @@ The destination rebuilds the command from its own tool allow-list and local conf
 
 The project path must already exist as a directory on the destination host, outside Agent Deck and harness data directories. Both hosts need an agent-deck that supports the move; update an older remote with `agent-deck remote update <name>`.
 
-If export fails or the destination confirms the import failed, Agent Deck tries to restart a previously running source. This cannot resume a cancelled turn or shell command. If SSH drops and Agent Deck cannot tell whether the remote import committed, **the local source stays stopped**. Retry the same move with `--transfer-id <id>` from the error before starting either copy. A restart changes the source generation and prevents reconciliation. Before deletion Agent Deck rereads the source. If the transcript or exported metadata changed, the source restarted, or tmux cannot confirm its state, Agent Deck keeps the source and reports a warning.
+If export fails or the destination confirms the import failed, Agent Deck tries to restart a previously running source. This cannot resume a cancelled turn or shell command.
+
+If Agent Deck cannot verify the import in either direction, **the source stays stopped**. Retry the same move with `--transfer-id <id>` before starting either copy. The TUI keeps the ID visible until you dismiss the notice. CLI `--json` returns `TRANSFER_UNRESOLVED` and `transfer_id`. A restart changes the source generation and prevents reconciliation.
+
+Before deletion Agent Deck rereads the source. If the transcript or exported metadata changed, the source restarted, or tmux cannot confirm its state, Agent Deck keeps the source and reports a warning.
 
 The same operations are available from the CLI:
 
