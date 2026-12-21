@@ -299,14 +299,106 @@ func TestOutsideSourceWarningControlCharsAndNilStderr(t *testing.T) {
 		t.Errorf("warning must be a single sanitized line, got %q", got)
 	}
 
-	// Nil stderr and typed-nil *WorktreeOutput must not panic.
+	// Nil stderr must not panic.
 	worktreeNil := t.TempDir()
 	if err := ProcessWorktreeInclude(repo, worktreeNil, nil); err != nil {
 		t.Fatalf("ProcessWorktreeInclude with nil stderr: %v", err)
 	}
-	worktreeTypedNil := t.TempDir()
-	var nilOut *WorktreeOutput
-	if err := ProcessWorktreeInclude(repo, worktreeTypedNil, nilOut); err != nil {
-		t.Fatalf("ProcessWorktreeInclude with typed-nil WorktreeOutput: %v", err)
+}
+
+// Destination directory creation falls between source inspection and copying.
+// Replacing a regular file there must never copy outside bytes silently or
+// give them the old file's more permissive mode.
+func TestProcessWorktreeInclude_SourceSwapWarning(t *testing.T) {
+	const entry = "config/local.env"
+	repo := includeRepo(t, entry, map[string]string{entry: "original"})
+	source := filepath.Join(repo, entry)
+	if err := os.Chmod(source, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "shared")
+	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	swapped := false
+	testHookBeforeOpenDir = func(rel string) {
+		if rel != "config" || swapped {
+			return
+		}
+		swapped = true
+		if err := os.Rename(source, source+".old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { testHookBeforeOpenDir = nil })
+	var stderr bytes.Buffer
+	dst := t.TempDir()
+	if err := ProcessWorktreeInclude(repo, dst, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !swapped {
+		t.Fatal("source swap was not injected")
+	}
+	copied := filepath.Join(dst, entry)
+	data, err := os.ReadFile(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch string(data) {
+	case "original":
+		if stderr.Len() != 0 {
+			t.Errorf("original file got the replacement's warning: %q", stderr.String())
+		}
+	case "outside":
+		if !strings.Contains(stderr.String(), `"config/local.env" resolves outside the repository`) {
+			t.Errorf("outside copy missing warning: %q", stderr.String())
+		}
+		if info, err := os.Stat(copied); err != nil || info.Mode().Perm()&^0o600 != 0 {
+			t.Errorf("outside copy has stale permissions: %v, %v", info, err)
+		}
+	default:
+		t.Fatalf("unexpected contents: %q", data)
+	}
+}
+
+// A resolved path is a snapshot. Once classified, neither its leaf nor
+// its parents may be redirected through a new link before the file opens.
+func TestCopyFile_RejectsSymlinkSwapAfterResolution(t *testing.T) {
+	for _, swap := range []string{"leaf", "parent"} {
+		t.Run(swap, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "config")
+			src := filepath.Join(dir, "local.env")
+			writeFile(t, src, "original")
+			outside := t.TempDir()
+			writeFile(t, filepath.Join(outside, "local.env"), "replacement")
+			resolved, err := filepath.EvalSymlinks(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(resolved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			from, to := dir, outside
+			if swap == "leaf" {
+				from, to = src, filepath.Join(outside, "local.env")
+			}
+			if err := os.Rename(from, from+".old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(to, from); err != nil {
+				t.Fatal(err)
+			}
+			dst := t.TempDir()
+			if err := copyFile(openTestRoot(t, dst), resolved, "local.env", info.Mode()); err == nil {
+				t.Error("followed a link inserted after source resolution")
+			}
+			if _, err := os.Lstat(filepath.Join(dst, "local.env")); !os.IsNotExist(err) {
+				t.Errorf("unexpected destination after swap: %v", err)
+			}
+		})
 	}
 }

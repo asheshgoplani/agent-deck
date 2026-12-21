@@ -84,10 +84,14 @@ If a source symlink points to a regular file, the worktree gets a plain copy of 
 This also applies to links inside an included directory. If the link resolves outside the
 repository, agent-deck still copies the file and prints one warning naming the entry.
 For example, if `.env` points to `../shared.env`, you'll see `worktreeinclude: warning: ".env" resolves outside the repository`.
-Links that resolve inside the repository are copied silently.
+Links that resolve inside the repository are copied silently. Broken links, loops and links to directories are skipped.
 
 This works for both single-repo and multi-repo worktree sessions.
 Matches [Claude Code Desktop semantics](https://code.claude.com/docs/en/worktrees#copy-gitignored-files-into-worktrees).
+
+[Forks with state](sessions.md) preserve untracked Git symlinks. With `--with-state-and-gitignored`, Git and colocated Jujutsu workspaces also preserve ignored symlinks. Each preserved link that resolves outside the parent repository produces one warning. Unresolved links are preserved silently. Git runs `.worktreeinclude` after this step and skips entries already present.
+
+The CLI prints each warning to stderr. The `add` and `launch` JSON results also include a `worktree_warnings` array when there are advisories. The TUI shows the count in the footer and logs each entry in `debug.log`, even at `logs.debug_level = "error"`. When a remote returns these warnings, the TUI leaves the new session visible for you to attach manually.
 
 ### Worktree Setup Script
 

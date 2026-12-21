@@ -411,6 +411,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 
 	// Handle worktree creation
 	var worktreePath, worktreeRepoRoot, worktreeType string
+	wtStdout, wtOutput := creationWorktreeWriters(*jsonOutput)
 	cleanupSingleWorktree := func() error { return nil }
 	if wtBranch != "" && len(validatedAdditionalPaths) == 0 {
 		backend, err := detectAndCreateBackend(path)
@@ -470,7 +471,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 			// launched from), never from backend.RepoDir() — see #1708.
 			setupErr, err := createWorktreeWithSetup(backend, worktreePath, wtBranch,
 				wtSettings.CreateOptions(path),
-				os.Stdout, os.Stderr, session.GetWorktreeSettings().SetupTimeout())
+				wtStdout, wtOutput, session.GetWorktreeSettings().SetupTimeout())
 			if err != nil {
 				out.Error(fmt.Sprintf("failed to create worktree: %v", err), ErrCodeInvalidOperation)
 				exitCLI(1)
@@ -778,7 +779,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 			exitCLI(1)
 		}
 	}
-	if err := applyCreationExtras(newInstance, *startupQuery, validatedAdditionalPaths, wtBranch, createNewBranch, *worktreeLocation); err != nil {
+	if err := applyCreationExtras(newInstance, *startupQuery, validatedAdditionalPaths, wtBranch, createNewBranch, *worktreeLocation, wtOutput); err != nil {
 		NewCLIOutput(*jsonOutput, false).Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
@@ -902,6 +903,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 			"group":          newInstance.GroupPath,
 			"max_concurrent": maxC,
 		}
+		addWorktreeWarningsJSON(queuedJSON, wtOutput.Warnings)
 		addModelInfoJSON(queuedJSON, newInstance.LaunchModelInfo())
 		addEffortJSON(queuedJSON, newInstance)
 		addClaudeOptionsJSON(queuedJSON, newInstance)
@@ -1101,6 +1103,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	if trustWarning != nil {
 		jsonData["warnings"] = []*session.LaunchWarning{trustWarning}
 	}
+	addWorktreeWarningsJSON(jsonData, wtOutput.Warnings)
 	addModelInfoJSON(jsonData, newInstance.LaunchModelInfo())
 	addEffortJSON(jsonData, newInstance)
 	addClaudeOptionsJSON(jsonData, newInstance)

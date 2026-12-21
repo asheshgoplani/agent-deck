@@ -249,7 +249,7 @@ func (h *Home) createSessionInGroupWithWorktreeAndOptions(
 				}
 				wtResult := session.CreateMultiRepoWorktreesWithOptions(allPaths, parentDir, worktreeBranch, wtSettings)
 				for _, w := range wtResult.Warnings {
-					uiLog.Warn("multi_repo_worktree", slog.String("detail", w))
+					logWorktreeAdvisory("multi_repo_worktree", slog.String("detail", w))
 				}
 				if notice := withWorktreeWarnings(nil, dirLocalNotice, wtResult.Warnings); notice != nil {
 					setupWarning = formatSetupWarning(notice)
@@ -364,7 +364,7 @@ func createWorktreeWithSetupAndLog(backend vcs.Backend, wtPath, branch, sourceDi
 		return nil, err
 	}
 	for _, w := range output.Warnings {
-		uiLog.Warn("worktree_outside_source", slog.String("path", wtPath), slog.String("warning", w))
+		logWorktreeAdvisory("worktree_outside_source", slog.String("path", wtPath), slog.String("warning", w))
 	}
 	if setupErr != nil {
 		uiLog.Warn("worktree_setup_script_failed", slog.String("error", setupErr.Error()), slog.String("output", setupOutputForLog(buf.String())))
@@ -459,10 +459,23 @@ func formatSetupWarning(setupErr error) string {
 	return "worktree setup script failed: " + msg
 }
 
-// formatWorktreeWarnings renders worktree advisories for the footer. When
-// multiple advisories exceed setupWarningMaxLen, it reports the count and
-// directs the user to the log (where every advisory was logged individually)
-// instead of truncating and dropping entries.
+// The footer refers to these records even with logs.debug_level = "error".
+// Deliver them directly to the configured handler, retaining WARN severity,
+// component attributes, redaction and rotation without the level filter.
+func logWorktreeAdvisory(event string, attrs ...slog.Attr) {
+	record := slog.NewRecord(time.Now(), slog.LevelWarn, event, 0)
+	record.AddAttrs(attrs...)
+	_ = uiLog.Handler().Handle(context.Background(), record)
+}
+
+func worktreeWarningCount(n int) string {
+	if n == 1 {
+		return "1 worktree warning (see log)"
+	}
+	return fmt.Sprintf("%d worktree warnings (see log)", n)
+}
+
+// Always show the count. Include local details when they fit in the footer.
 func formatWorktreeWarnings(warnings []string) string {
 	cleaned := make([]string, 0, len(warnings))
 	for _, w := range warnings {
@@ -473,14 +486,12 @@ func formatWorktreeWarnings(warnings []string) string {
 	if len(cleaned) == 0 {
 		return ""
 	}
-	joined := strings.Join(cleaned, " · ")
+	summary := worktreeWarningCount(len(cleaned))
+	joined := summary + " · " + strings.Join(cleaned, " · ")
 	if lipgloss.Width(joined) <= setupWarningMaxLen {
 		return joined
 	}
-	if len(cleaned) == 1 {
-		return truncateDisplay(cleaned[0], setupWarningMaxLen, "… (see log)")
-	}
-	return fmt.Sprintf("%d worktree warnings (see log)", len(cleaned))
+	return summary
 }
 
 // truncateSetupWarning caps msg at setupWarningMaxLen runes. Truncate by
@@ -1533,7 +1544,7 @@ func forkWithStateWorktree(parentPath, repoRoot, worktreePath, branch string, st
 		copyWarnings = deps.copyOutput.Warnings
 	}
 	for _, w := range copyWarnings {
-		uiLog.Warn("worktree_outside_source", slog.String("path", worktreePath), slog.String("warning", w))
+		logWorktreeAdvisory("worktree_outside_source", slog.String("path", worktreePath), slog.String("warning", w))
 	}
 	return withWorktreeWarnings(setupErr, deps.dirLocalNotice, copyWarnings), nil
 }
@@ -1568,7 +1579,7 @@ func withDirLocalNotice(setupErr error, notice string) error {
 // untracked state; only gitignored files need a filesystem copy. There is also
 // no staging area or in-progress rebase/merge/cherry-pick state to guard
 // against, so the git path's index/operation safeguards do not apply.
-func forkWithStateWorkspaceJJ(parentPath, repoRoot, workspacePath, branch string, state git.WorktreeStateOptions) error {
+func forkWithStateWorkspaceJJ(parentPath, repoRoot, workspacePath, branch string, state git.WorktreeStateOptions, outputs ...*git.WorktreeOutput) error {
 	if state.WithIgnored {
 		state.WithState = true
 	}
@@ -1604,7 +1615,8 @@ func forkWithStateWorkspaceJJ(parentPath, repoRoot, workspacePath, branch string
 	if err := jujutsu.CreateWorkspaceAtRevision(repoRoot, workspacePath, branch, parentBase); err != nil {
 		return fmt.Errorf("workspace creation failed: %w", err)
 	}
-	if err := jujutsu.MaterializeWipFromParent(parentPath, workspacePath, state.WithIgnored); err != nil {
+	var output git.WorktreeOutput
+	if err := jujutsu.MaterializeWipFromParentWithWarnings(parentPath, workspacePath, state.WithIgnored, &output); err != nil {
 		// Roll back the workspace we just created so a materialize failure does
 		// not leave an orphaned workspace behind — and report accurately whether
 		// that cleanup actually succeeded.
@@ -1612,6 +1624,12 @@ func forkWithStateWorkspaceJJ(parentPath, repoRoot, workspacePath, branch string
 			return fmt.Errorf("failed to materialize parent state: %w; cleanup also failed (%s); manual cleanup may be required: rm -rf %q", err, cleanupErr, workspacePath)
 		}
 		return fmt.Errorf("failed to materialize parent state: %w; new workspace cleaned up", err)
+	}
+	for _, w := range output.Warnings {
+		logWorktreeAdvisory("worktree_outside_source", slog.String("path", workspacePath), slog.String("warning", w))
+	}
+	for _, out := range outputs {
+		out.Warnings = append(out.Warnings, output.Warnings...)
 	}
 	return nil
 }

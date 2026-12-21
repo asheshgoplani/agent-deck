@@ -2823,6 +2823,7 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 
 	// Handle worktree creation
 	var worktreePath, worktreeRepoRoot, worktreeType string
+	wtStdout, wtOutput := creationWorktreeWriters(*jsonOutput)
 	if wtBranch != "" && len(validatedAdditionalPaths) == 0 {
 		// -w/-b worktree creation is a 100% local filesystem operation
 		// (detectAndCreateBackend + git/jj worktree add below all run against
@@ -2908,7 +2909,7 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 			// pointed at), never from backend.RepoDir() — see #1708.
 			setupErr, err := createWorktreeWithSetup(backend, worktreePath, wtBranch,
 				wtSettings.CreateOptions(path),
-				os.Stdout, os.Stderr, session.GetWorktreeSettings().SetupTimeout())
+				wtStdout, wtOutput, session.GetWorktreeSettings().SetupTimeout())
 			if err != nil {
 				if isWorktreeAlreadyExistsError(err) {
 					fmt.Fprintf(os.Stderr, "Error: worktree already exists at %s\n", worktreePath)
@@ -3191,7 +3192,7 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 		exitCLI(1)
 	}
 
-	if err := applyCreationExtras(newInstance, *startupQuery, validatedAdditionalPaths, wtBranch, createNewBranch, *worktreeLocation); err != nil {
+	if err := applyCreationExtras(newInstance, *startupQuery, validatedAdditionalPaths, wtBranch, createNewBranch, *worktreeLocation, wtOutput); err != nil {
 		NewCLIOutput(*jsonOutput, false).Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
@@ -3408,6 +3409,7 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 	if *resumeSession != "" {
 		jsonData["resume_session"] = *resumeSession
 	}
+	addWorktreeWarningsJSON(jsonData, wtOutput.Warnings)
 	addModelInfoJSON(jsonData, modelInfo)
 	addEffortJSON(jsonData, newInstance)
 	addClaudeOptionsJSON(jsonData, newInstance)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/git"
+	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/vcsbackend"
 )
 
@@ -64,7 +66,7 @@ func TestOutsideSourceWarningCreateFooter(t *testing.T) {
 	for _, mode := range []string{"single", "multi"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("XDG_DATA_HOME", t.TempDir())
-			logBuf := captureUILog(t)
+			logBuf := captureWorktreeErrorLog(t)
 			repo, target := outsideSourceRepo(t)
 			var additional []string
 			if mode == "multi" {
@@ -84,7 +86,7 @@ func TestOutsideSourceWarningCreateFooter(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			if !strings.Contains(msg.setupWarning, `worktreeinclude: warning: ".env" resolves outside the repository`) || strings.Contains(msg.setupWarning, "setup script failed") {
+			if !strings.Contains(msg.setupWarning, "1 worktree warning (see log)") || !strings.Contains(msg.setupWarning, `worktreeinclude: warning: ".env" resolves outside the repository`) || strings.Contains(msg.setupWarning, "setup script failed") {
 				t.Fatalf("unexpected create footer: %q", msg.setupWarning)
 			}
 			if strings.Contains(msg.setupWarning, target) {
@@ -103,7 +105,7 @@ func TestOutsideSourceWarningCreateFooter(t *testing.T) {
 }
 
 func TestOutsideSourceWarningForkWithStateFooter(t *testing.T) {
-	logBuf := captureUILog(t)
+	logBuf := captureWorktreeErrorLog(t)
 	repo, target := outsideSourceRepo(t)
 	if err := os.Symlink(target, filepath.Join(repo, "untracked")); err != nil {
 		t.Fatal(err)
@@ -161,7 +163,7 @@ func TestOutsideSourceWarningManyIncludesLoggedAndCountedInFooter(t *testing.T) 
 	patterns := strings.Join(entries, "\n") + "\n"
 
 	t.Run("create logs all warnings individually and summarizes footer", func(t *testing.T) {
-		logBuf := captureUILog(t)
+		logBuf := captureWorktreeErrorLog(t)
 		repo := t.TempDir()
 		makeGitRepo(t, repo)
 		target := filepath.Join(t.TempDir(), "secret-outside")
@@ -223,7 +225,7 @@ func TestOutsideSourceWarningManyIncludesLoggedAndCountedInFooter(t *testing.T) 
 	})
 
 	t.Run("fork with state logs all warnings individually and preserves dir-local notice and setup failure", func(t *testing.T) {
-		logBuf := captureUILog(t)
+		logBuf := captureWorktreeErrorLog(t)
 		repo := t.TempDir()
 		makeGitRepo(t, repo)
 		target := filepath.Join(t.TempDir(), "secret-outside")
@@ -279,4 +281,76 @@ func TestOutsideSourceWarningManyIncludesLoggedAndCountedInFooter(t *testing.T) 
 			t.Fatalf("got (%v, %v), want (nil, nil)", setupErr, err)
 		}
 	})
+}
+
+// Match logs.debug_level = "error", the most restrictive supported setting.
+func captureWorktreeErrorLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	buf := captureUILog(t)
+	uiLog = slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelError}))
+	return buf
+}
+
+func TestRemoteWorktreeWarningBeforeAttach(t *testing.T) {
+	for _, verb := range []string{"add", "launch", "queued"} {
+		t.Run(verb, func(t *testing.T) {
+			withTempAgentDeckHome(t, "[remotes.lab]\nhost = \"lab.example\"\n")
+			bin := t.TempDir()
+			const ssh = `#!/bin/sh
+case "$*" in
+  *--capabilities*) echo '{"version":1,"commands":{"add":[{"name":"json"},{"name":"quick"}],"launch":[{"name":"json"},{"name":"startup-query","takes_value":true},{"name":"no-parent"},{"name":"no-wait"}]}}' ;;
+  *attach*) exit 42 ;;
+  *start*--json*) echo '{"status":"STATUS"}' ;;
+  *) echo '{"id":"new-id","status":"running","worktree_warnings":["first.env","second.env\u001b[2J"]}' ;;
+esac
+`
+			status := "running"
+			if verb == "queued" {
+				status = "queued"
+			}
+			if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(strings.ReplaceAll(ssh, "STATUS", status)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			logs := captureWorktreeErrorLog(t)
+			home := newTestHomeWithItems(100, 30, nil)
+			opts := session.RemoteAddOptions{}
+			if verb == "launch" {
+				opts.StartQuery = "hello"
+			}
+			_, _, result := runExecReturn(t, nil, home.createRemoteSessionWithOptions("lab", opts))
+			msg, ok := result.(remoteSessionCreatedMsg)
+			if !ok || msg.err != nil || msg.created == nil || msg.created.ID != "new-id" {
+				t.Fatalf("expected a created row without auto-attach, got %#v (%v)", result, msg.err)
+			}
+			home.Update(msg)
+			if !isFooterNotice(home.err) || !strings.HasPrefix(home.err.Error(), "2 worktree warnings (see log)") {
+				t.Fatalf("missing warning count: %v", home.err)
+			}
+			if verb == "queued" && !strings.Contains(home.err.Error(), "queued until") {
+				t.Errorf("lost queue notice: %v", home.err)
+			}
+			if got := parseLoggedWarnings(t, logs, "worktree_outside_source"); len(got) != 2 || got[0] != "first.env" || got[1] != "second.env" {
+				t.Fatalf("remote advisory records = %q", got)
+			}
+		})
+	}
+}
+
+func TestForkWorktreeIgnoredSymlinkWarningJJ(t *testing.T) {
+	logs := captureWorktreeErrorLog(t)
+	parent, _ := outsideSourceRepo(t)
+	dest := filepath.Join(t.TempDir(), "workspace")
+	bin := t.TempDir()
+	// The copy uses real Git ignore rules and needs only a revision from jj.
+	if err := os.WriteFile(filepath.Join(bin, "jj"), []byte("#!/bin/sh\necho revision\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := forkWithStateWorkspaceJJ(parent, parent, dest, "", git.WorktreeStateOptions{WithIgnored: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseLoggedWarnings(t, logs, "worktree_outside_source"); len(got) != 1 || !strings.Contains(got[0], `".env" resolves outside`) {
+		t.Fatalf("Jujutsu advisories = %q", got)
+	}
 }

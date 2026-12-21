@@ -17,6 +17,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	ignore "github.com/sabhiram/go-gitignore"
+	"golang.org/x/sys/unix"
 )
 
 // ProcessWorktreeInclude copies gitignored files matching patterns in
@@ -49,6 +50,11 @@ func ProcessWorktreeInclude(repoDir, worktreePath string, stderr io.Writer) erro
 		return nil
 	}
 
+	// Pin the repository boundary once, even when called through an alias.
+	repoDir, err = canonicalRepoRoot(repoDir)
+	if err != nil {
+		return err
+	}
 	patterns = anchorPatterns(patterns)
 	matcher := ignore.CompileIgnoreLines(patterns...)
 
@@ -368,7 +374,8 @@ func (e *destLinkError) Error() string {
 // to one buffer, so os/exec serializes the hook's writes.
 type WorktreeOutput struct {
 	io.Writer
-	Warnings []string
+	Warnings       []string
+	StreamWarnings bool // Also print advisories immediately on the CLI.
 }
 
 // Write forwards to the underlying writer, or discards when nil.
@@ -379,34 +386,29 @@ func (w *WorktreeOutput) Write(p []byte) (int, error) {
 	return w.Writer.Write(p)
 }
 
-// warnOutsideSource is advisory. Unresolvable links keep their usual copy
-// behavior. Quote the entry so a newline or control sequence in its name
-// cannot split or corrupt the warning.
-func warnOutsideSource(stderr io.Writer, operation, repoDir, rel string) {
-	if stderr == nil {
-		return
-	}
-	root, err := canonicalRepoRoot(repoDir)
-	if err != nil {
-		return
-	}
-	target, err := filepath.EvalSymlinks(filepath.Join(root, rel))
-	if err != nil {
+// warnOutsideSource takes the resolved path used for the copy. Never look the
+// source name up again after copying it.
+func warnOutsideSource(stderr io.Writer, operation, root, rel, target string) {
+	if stderr == nil || target == "" {
 		return
 	}
 	relative, err := filepath.Rel(root, target)
-	if err != nil || !filepath.IsLocal(relative) {
-		entry := ansi.Truncate(strconv.Quote(rel), 80, `…"`)
-		warning := fmt.Sprintf("%s: warning: %s resolves outside the repository", operation, entry)
-		if out, ok := stderr.(*WorktreeOutput); ok {
-			if out == nil {
-				return
-			}
-			out.Warnings = append(out.Warnings, warning)
+	if err == nil && filepath.IsLocal(relative) {
+		return
+	}
+	// Quote the entry so a newline or control sequence cannot split a record.
+	entry := ansi.Truncate(strconv.Quote(rel), 80, `…"`)
+	warning := fmt.Sprintf("%s: warning: %s resolves outside the repository", operation, entry)
+	if out, ok := stderr.(*WorktreeOutput); ok {
+		if out == nil {
 			return
 		}
-		fmt.Fprintln(stderr, warning)
+		out.Warnings = append(out.Warnings, warning)
+		if !out.StreamWarnings {
+			return
+		}
 	}
+	fmt.Fprintln(stderr, warning)
 }
 
 func warnSymlinkDest(stderr io.Writer, rel, link string) {
@@ -505,15 +507,7 @@ func copyEntry(root *os.Root, repoDir, rel string, stderr io.Writer) error {
 	if info.IsDir() {
 		return copyDir(root, repoDir, rel, stderr)
 	}
-	isLink := info.Mode()&fs.ModeSymlink != 0
-	if isLink {
-		resolved, err := os.Stat(src)
-		if err != nil {
-			return nil
-		}
-		info = resolved
-	}
-	if !info.Mode().IsRegular() {
+	if !info.Mode().IsRegular() && info.Mode()&fs.ModeSymlink == 0 {
 		return nil
 	}
 
@@ -531,27 +525,78 @@ func copyEntry(root *os.Root, repoDir, rel string, stderr io.Writer) error {
 		}
 		return nil
 	}
-	if err := copyFile(parent, src, name, info.Mode()); err != nil {
+	return copyIncludeFile(parent, repoDir, rel, name, stderr)
+}
+
+// copyIncludeFile uses the same canonical source for direct and nested entries.
+// Resolve even a previously regular entry: it or a parent may now be a link.
+func copyIncludeFile(dir *os.Root, repoDir, rel, name string, stderr io.Writer) error {
+	target, err := filepath.EvalSymlinks(filepath.Join(repoDir, rel))
+	if err != nil {
+		return nil // Broken links and loops are skipped.
+	}
+	info, err := os.Lstat(target)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	if err := copyFile(dir, target, name, info.Mode()); err != nil {
 		return err
 	}
-	if isLink {
-		warnOutsideSource(stderr, "worktreeinclude", repoDir, rel)
-	}
+	warnOutsideSource(stderr, "worktreeinclude", repoDir, rel, target)
 	return nil
 }
 
-// copyFile creates rel inside root with the contents of src. The file must not
-// exist yet: O_EXCL also refuses a symbolic link at rel. The mode is the
-// source's permission bits, so the copy is never wider than the source. A copy
-// that fails part way is removed, so a later run does not keep a truncated file
-// as if it were already present.
+// openCopySource walks an absolute, resolved path from / without following
+// any new symlinks. Each open pins the parent for the next component. A FIFO
+// swapped in at the leaf cannot block the open. Inspect the handle that will
+// supply the bytes, including its current permissions.
+func openCopySource(resolved string) (*os.File, os.FileInfo, error) {
+	if !filepath.IsAbs(resolved) {
+		return nil, nil, errors.New("expected absolute copy source")
+	}
+	const flags = unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	dir, err := unix.Open("/", flags|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	parent, name := filepath.Split(resolved)
+	for part := range strings.SplitSeq(parent, "/") {
+		if part == "" {
+			continue
+		}
+		next, err := unix.Openat(dir, part, flags|unix.O_DIRECTORY, 0)
+		_ = unix.Close(dir)
+		if err != nil {
+			return nil, nil, err
+		}
+		dir = next
+	}
+	fd, err := unix.Openat(dir, name, flags|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+	_ = unix.Close(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	in := os.NewFile(uintptr(fd), resolved)
+	info, err := in.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		in.Close()
+		if err == nil {
+			err = errors.New("copy source is no longer a regular file")
+		}
+		return nil, nil, err
+	}
+	return in, info, nil
+}
+
+// copyFile creates rel exclusively, limiting its mode to the permissions
+// common to the inspected and opened source. Remove failed partial copies.
 func copyFile(root *os.Root, src, rel string, mode os.FileMode) (err error) {
-	in, err := os.Open(src)
+	in, opened, err := openCopySource(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-
+	mode &= opened.Mode()
 	name := filepath.FromSlash(rel)
 	out, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm())
 	if err != nil {
@@ -631,24 +676,11 @@ func copyDirInto(dir *os.Root, repoDir, rel string, stderr io.Writer) error {
 		if lerr == nil {
 			continue
 		}
-		mode := info.Mode()
-		isLink := mode&fs.ModeSymlink != 0
-		if isLink {
-			// A link in the source tree is copied as the file it names, with
-			// that file's mode; anything else it names is left out.
-			resolved, serr := os.Stat(p)
-			if serr != nil || !resolved.Mode().IsRegular() {
-				continue
-			}
-			mode = resolved.Mode()
-		} else if !mode.IsRegular() {
+		if !info.Mode().IsRegular() && info.Mode()&fs.ModeSymlink == 0 {
 			continue
 		}
-		if err := copyFile(dir, p, name, mode); err != nil {
+		if err := copyIncludeFile(dir, repoDir, target, name, stderr); err != nil {
 			return err
-		}
-		if isLink {
-			warnOutsideSource(stderr, "worktreeinclude", repoDir, target)
 		}
 	}
 	return nil

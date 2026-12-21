@@ -8237,19 +8237,19 @@ func (h *Home) forkSessionCmdWithOptions(
 						setupWarning = formatSetupWarning(setupErr)
 					}
 				case vcs.TypeJujutsu:
+					var output git.WorktreeOutput
 					if err := forkWithStateWorkspaceJJ(
 						sourcePath,
 						opts.WorktreeRepoRoot,
 						opts.WorktreePath,
 						opts.WorktreeBranch,
-						forkState,
+						forkState, &output,
 					); err != nil {
 						return sessionForkedMsg{err: err, sourceID: sourceID}
 					}
-					// The jj path has no setup result to carry it, so report a
-					// skipped untrusted dir-local config here.
-					if _, notice, err := session.GetWorktreeSettingsForDirWithNotice(sourcePath); err == nil && notice != "" {
-						setupWarning = formatSetupWarning(&dirLocalNoticeError{notice: notice})
+					_, dirNotice, _ := session.GetWorktreeSettingsForDirWithNotice(sourcePath)
+					if notice := withWorktreeWarnings(nil, dirNotice, output.Warnings); notice != nil {
+						setupWarning = formatSetupWarning(notice)
 					}
 					// gitignored files are copied via git's exclude machinery; a jj
 					// repo with no git worktree root (pure jj, or a linked workspace)
@@ -8608,10 +8608,8 @@ type remoteCreateAndAttachCmd struct {
 	runner    *session.SSHRunner
 	opts      session.RemoteAddOptions
 	createCtx context.Context
-	// created receives the remote's session id once `add` succeeded, so
-	// the row can be drawn the moment the attach returns, before any
-	// fetch confirms it.
-	created *string
+	// created carries the confirmed row and any advisories back to the UI.
+	created *session.RemoteCreationResult
 	// onExit: same contract as attachCmd.onExit (#1753) — clear the attach flag
 	// while Bubble Tea's loop is still parked, so the first View() after resume
 	// never races the ExecCallback goroutine and renders blank.
@@ -8644,14 +8642,18 @@ func (r remoteCreateAndAttachCmd) Run() error {
 	}
 	ctx, cancel := context.WithTimeout(baseCtx, 20*time.Second)
 	defer cancel()
-	sessionID, err := r.runner.CreateSessionWithOptions(ctx, r.opts)
+	result, err := r.runner.CreateSessionWithResult(ctx, r.opts)
+	if r.created != nil {
+		*r.created = result
+	}
 	if err != nil {
 		return err
 	}
-	if r.created != nil {
-		*r.created = sessionID
+	// Leave the new row visible so the user sees the notice before attaching.
+	if len(result.WorktreeWarnings) > 0 {
+		return nil
 	}
-	if err := r.runner.Attach(sessionID); err != nil {
+	if err := r.runner.Attach(result.ID); err != nil {
 		return remoteAttachFailedError{err: err}
 	}
 	return nil
@@ -8685,16 +8687,25 @@ func (h *Home) createRemoteSessionWithOptions(remoteName string, opts session.Re
 	}
 	runner := session.NewSSHRunner(remoteName, rc)
 	h.isAttaching.Store(true)
-	var createdID string
+	var created session.RemoteCreationResult
 	return execHoldingInput(remoteCreateAndAttachCmd{
-		runner: runner, opts: opts, createCtx: h.ctx, created: &createdID,
+		runner: runner, opts: opts, createCtx: h.ctx, created: &created,
 		// Clear the flag inside Run(), before Bubble Tea restores the terminal
 		// and resumes the loop (#1753); the callback below is only the belt for
 		// the path where Run() never executes.
 		onExit: func() { h.isAttaching.Store(false) },
 	}, func(err error) tea.Msg {
 		h.isAttaching.Store(false)
-		return remoteCreateOutcomeMsg(remoteName, opts, createdID, err)
+		outcome := remoteCreateOutcomeMsg(remoteName, opts, created.ID, err)
+		msg, ok := outcome.(remoteSessionCreatedMsg)
+		if !ok || msg.created == nil || len(created.WorktreeWarnings) == 0 {
+			return outcome
+		}
+		for _, w := range created.WorktreeWarnings {
+			logWorktreeAdvisory("worktree_outside_source", slog.String("remote", remoteName), slog.String("warning", w))
+		}
+		msg.notice = joinForkNotices(worktreeWarningCount(len(created.WorktreeWarnings)), msg.notice)
+		return msg
 	})
 }
 
