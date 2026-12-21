@@ -29,15 +29,15 @@ func TestConductorReadsArePlainAndQuietGenerationMigrates(t *testing.T) {
 				t.Fatal("the read row and /check must still run session output")
 			}
 			gens := renderConductorInstructionsGenerations(conductorSharedClaudeMDTemplate, "", DefaultProfile, spec)
-			// gens[0] is the release before the Standing Orders section,
-			// gens[1] the one before the #2972 archived-skip clause,
-			// gens[2] main before the /cmd quick command; the -q template
+			// gens[0] predates Antigravity, gens[1] predates Standing Orders,
+			// gens[2] the one before the #2972 archived-skip clause,
+			// gens[3] main before the /cmd quick command; the -q template
 			// written before the plain reads is the one after it.
-			if len(gens) < 4 || fmtHash(gens[3]) != noOpRuleQuietReadShared {
-				t.Fatalf("second newest reconstructed generation is not the -q template that was written before")
+			if len(gens) < 5 || fmtHash(gens[4]) != noOpRuleQuietReadShared {
+				t.Fatalf("fifth newest reconstructed generation is not the -q template that was written before")
 			}
 			path := filepath.Join(t.TempDir(), spec.InstructionsFileName)
-			if err := os.WriteFile(path, []byte(gens[3]), 0o644); err != nil {
+			if err := os.WriteFile(path, []byte(gens[4]), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			if err := writeGeneratedFileOrMigrate(path, gens, current, 0o644); err != nil {

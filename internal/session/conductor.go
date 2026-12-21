@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -20,10 +21,11 @@ import (
 )
 
 const (
-	ConductorAgentClaude = "claude"
-	ConductorAgentCodex  = "codex"
-	ConductorAgentHermes = "hermes"
-	ConductorAgentPi     = "pi"
+	ConductorAgentAntigravity = "antigravity"
+	ConductorAgentClaude      = "claude"
+	ConductorAgentCodex       = "codex"
+	ConductorAgentHermes      = "hermes"
+	ConductorAgentPi          = "pi"
 
 	ConductorSessionTitlePrefix     = "conductor-"
 	ConductorHeartbeatMessagePrefix = "Heartbeat:"
@@ -45,6 +47,13 @@ type ConductorAgentSpec struct {
 }
 
 var conductorAgentSpecs = map[string]ConductorAgentSpec{
+	ConductorAgentAntigravity: {
+		Agent:                  ConductorAgentAntigravity,
+		DisplayName:            "Antigravity CLI",
+		DefaultCommand:         "agy",
+		InstructionsFileName:   "AGENTS.md",
+		SupportsClearOnCompact: false,
+	},
 	ConductorAgentClaude: {
 		Agent:                  ConductorAgentClaude,
 		DisplayName:            "Claude Code",
@@ -522,6 +531,9 @@ func (i *Instance) ConductorClearOnCompact() bool {
 
 func normalizeConductorAgent(agent string) string {
 	agent = strings.ToLower(strings.TrimSpace(agent))
+	if agent == "agy" {
+		return ConductorAgentAntigravity
+	}
 	if agent == "" {
 		return ConductorAgentClaude
 	}
@@ -1124,6 +1136,153 @@ func uniqueBackupPath(path string, now time.Time) (string, error) {
 	}
 }
 
+// Setup configures a stopped conductor. It cannot transfer a native channel
+// or hand a running process over to a different harness.
+func checkAntigravitySetup(profile, name string, spec ConductorAgentSpec, existing *ConductorMeta) error {
+	socket := os.Getenv("AGENTDECK_CHANNEL_LAB")
+	root := filepath.Dir(socket)
+	home, err := os.UserHomeDir()
+	if profile != "channel-test" || !filepath.IsAbs(socket) || os.Getenv("AGENTDECK_INSTANCE_ID") != "" || err != nil {
+		return fmt.Errorf("Antigravity setup requires an external operator and disposable channel-test profile")
+	}
+	info, err := os.Lstat(root)
+	resolved, resolveErr := filepath.EvalSymlinks(root)
+	if err != nil || resolveErr != nil || resolved != root || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return fmt.Errorf("private channel lab directory required")
+	}
+	dir, err := ConductorNameDir(name)
+	if err != nil {
+		return err
+	}
+	for _, path := range []string{home, dir, os.Getenv("XDG_DATA_HOME"), os.Getenv("XDG_CONFIG_HOME")} {
+		if path == "" {
+			continue
+		}
+		if rel, err := filepath.Rel(root, path); err != nil || !filepath.IsLocal(rel) {
+			return fmt.Errorf("disposable channel-test home and data must be inside the lab")
+		}
+	}
+	if existing != nil && existing.Profile != profile {
+		return fmt.Errorf("conductor belongs to another profile")
+	}
+	storage, err := OpenStorage(profile, MayCreateProfile)
+	if err != nil {
+		return fmt.Errorf("opening profile for conductor setup: %w", err)
+	}
+	defer storage.Close()
+	instances, err := storage.Load()
+	if err != nil {
+		return fmt.Errorf("checking existing conductor sessions: %w", err)
+	}
+	if len(ConductorSessionIDs(instances, name)) > 1 {
+		return fmt.Errorf("multiple sessions claim conductor %q", name)
+	}
+	inst := FindConductorInstance(instances, name)
+	if inst == nil {
+		return nil
+	}
+	if !inst.IsConductor {
+		return fmt.Errorf("session with conductor title %q is not a conductor", inst.Title)
+	}
+	if len(inst.Channels) != 0 {
+		return fmt.Errorf("conductor %q has native channels that setup cannot migrate", name)
+	}
+	if inst.Tool != spec.Agent && inst.Exists() {
+		return fmt.Errorf("conductor %q is running, setup cannot perform a live handoff", name)
+	}
+	return nil
+}
+
+func isConductorMarkdown(path string) bool {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil || !strings.EqualFold(filepath.Ext(target), ".md") {
+		return false
+	}
+	info, err := os.Lstat(target)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// checkAntigravityWorkspace screens known credential locations by name only.
+// Never read their contents or descend through a plugin anchor or symlink.
+// This setup guard cannot replace isolation for a managed worker.
+func checkAntigravityWorkspace(name string) error {
+	dir, err := ConductorNameDir(name)
+	if err != nil {
+		return err
+	}
+	unsafe := fmt.Errorf("conductor %q workspace contains channel state, credentials or an unverified link", name)
+	return filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			if path == dir && errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("checking conductor workspace: %w", err)
+		}
+		if path == dir {
+			if !entry.IsDir() {
+				return unsafe
+			}
+			return nil
+		}
+		base := strings.ToLower(entry.Name())
+		switch base {
+		case "channels", "discord", "telegram", "slack", "mattermost",
+			"access.json", "credentials.json", "token", "token.json", "tokens.json", "bot_token":
+			return unsafe
+		}
+		if strings.HasPrefix(base, ".env.") || strings.HasSuffix(base, ".env") || strings.HasSuffix(base, ".token") {
+			return unsafe
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			// Setup itself can link custom Markdown documents. Preserve them
+			// on a bare re-run, but never accept a link to a state directory.
+			if filepath.Dir(path) == dir {
+				switch base {
+				case "agents.md", "claude.md", "hermes.md", "policy.md", "heartbeat_rules.md":
+					if isConductorMarkdown(path) {
+						return nil
+					}
+				}
+			}
+			return unsafe
+		}
+		return nil
+	})
+}
+
+// ConductorMetaForSetup checks the runtime change before the CLI installs
+// shared files. SetupConductorWithAgent repeats the check under the base lock.
+// Setup normally preserves the existing environment. Do not silently give it
+// to another runtime when adding or replacing an Antigravity conductor.
+func ConductorMetaForSetup(name, profile string, spec ConductorAgentSpec, customDocuments ...string) (*ConductorMeta, error) {
+	existing, err := LoadConductorMeta(name)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("checking prior conductor environment: %w", err)
+		}
+		existing = nil
+	}
+	if spec.Agent != ConductorAgentAntigravity && (existing == nil || existing.GetAgent() != ConductorAgentAntigravity) {
+		return existing, nil
+	}
+	if err := checkAntigravitySetup(profile, name, spec, existing); err != nil {
+		return nil, err
+	}
+	if err := checkAntigravityWorkspace(name); err != nil {
+		return nil, err
+	}
+	for _, path := range customDocuments {
+		if path != "" && !isConductorMarkdown(ExpandPath(path)) {
+			return nil, fmt.Errorf("custom conductor links must point to regular Markdown files")
+		}
+	}
+	if existing != nil && existing.GetAgent() != spec.Agent &&
+		(len(existing.Env) != 0 || existing.EnvFile != "") {
+		return nil, fmt.Errorf("conductor %q has an existing environment that cannot be transferred between runtimes by setup", name)
+	}
+	return existing, nil
+}
+
 // SetupConductorWithAgent creates the conductor directory, agent-specific instructions file, and meta.json.
 // If customInstructionsMD is provided, creates a symlink instead of writing the template.
 // If customPolicyMD is provided, creates a per-conductor POLICY.md symlink (overrides the shared POLICY.md).
@@ -1153,7 +1312,10 @@ func SetupConductorWithAgent(name, profile, agent string, heartbeatEnabled bool,
 	// Load any existing meta up front: it gates the profile-mismatch guard AND
 	// lets a re-run preserve user-state fields that aren't re-passed as flags
 	// (merge, don't clobber).
-	existing, _ := LoadConductorMeta(name)
+	existing, err := ConductorMetaForSetup(name, profile, spec, customInstructionsMD, customPolicyMD, customHeartbeatRulesMD)
+	if err != nil {
+		return err
+	}
 	if existing != nil && existing.Profile != profile {
 		return fmt.Errorf("conductor %q already exists for profile %q (requested profile: %q)", name, existing.Profile, profile)
 	}

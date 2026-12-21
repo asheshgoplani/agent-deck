@@ -15,7 +15,7 @@ import (
 )
 
 func projectSkillsUnsupportedMessage() string {
-	return "project skills are supported for Claude, Gemini, Codex, and Pi sessions"
+	return "project skills are supported for Claude, Gemini, Codex, Pi, Hermes, OMP, and Antigravity sessions"
 }
 
 // restartProjectSkillsSession restarts inst so it picks up a skills change and

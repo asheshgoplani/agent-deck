@@ -230,3 +230,227 @@ func TestConductorSetupCLI_BareRerunKeepsAgent_Issue2434(t *testing.T) {
 		t.Errorf("CLAUDE.md missing after explicit switch to claude: %v", err)
 	}
 }
+
+func runLabCLI(t *testing.T, home string, args ...string) (string, string, int) {
+	t.Helper()
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return runAgentDeckEnv(t, home, "", []string{"AGENTDECK_CHANNEL_LAB=" + filepath.Join(home, "gateway.sock")}, append([]string{"-p", "channel-test"}, args...)...)
+}
+
+func runLabSetup(t *testing.T, home string, args ...string) {
+	t.Helper()
+	full := append([]string{"conductor", "setup"}, args...)
+	_, stderr, code := runLabCLI(t, home, append(full, "--json", "--no-heartbeat", "--no-orders")...)
+	if code != 0 {
+		t.Fatalf("setup failed, exit %d: %s", code, stderr)
+	}
+}
+
+func TestConductorSetupAntigravityLabOnly(t *testing.T) {
+	home := t.TempDir()
+	for _, profile := range []string{"default", "channel-test"} {
+		_, stderr, code := runAgentDeck(t, home, "-p", profile, "conductor", "setup", "ops", "--agent", "agy", "--json", "--no-heartbeat", "--no-orders")
+		if code == 0 || !strings.Contains(stderr, "channel-test") {
+			t.Fatalf("setup outside lab, exit %d: %s", code, stderr)
+		}
+	}
+	sandboxConductorHome(t)
+	if err := session.SetupConductorWithAgent("ops", "default", "agy", false, false, "", "", "", "", nil, ""); err == nil {
+		t.Fatal("library setup outside lab succeeded")
+	}
+}
+
+func TestConductorSetupAntigravityRejectsMalformedMeta(t *testing.T) {
+	home := t.TempDir()
+	runLabSetup(t, home, "ops", "--agent", "agy")
+	dir := cliConductorDir(t, home, "ops")
+	if err := os.WriteFile(filepath.Join(dir, "meta.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := runLabCLI(t, home, "conductor", "setup", "ops", "--agent", "pi", "--json", "--no-heartbeat", "--no-orders")
+	if code == 0 || !strings.Contains(stderr, "meta.json") {
+		t.Fatalf("malformed metadata should fail closed, exit %d: %s", code, stderr)
+	}
+}
+
+func TestConductorSetupCLIAntigravity(t *testing.T) {
+	for _, agent := range []string{"agy", "antigravity"} {
+		t.Run(agent, func(t *testing.T) {
+			home := t.TempDir()
+			const name = "test-ops"
+			writeGlobalTelegramSettings(t, home, true)
+			_, stderr, code := runLabCLI(t, home, "conductor", "setup", name, "--agent", agent, "--json", "--no-heartbeat", "--no-orders")
+			if code != 0 || !strings.Contains(stderr, "GLOBAL_ANTIPATTERN") {
+				t.Fatalf("missing Telegram warning, exit %d: %s", code, stderr)
+			}
+			runLabSetup(t, home, name)
+			dir := cliConductorDir(t, home, name)
+			if got := cliConductorMetaAgent(t, dir); got != "antigravity" {
+				t.Fatalf("stored runtime = %q, want antigravity", got)
+			}
+			if enabled, err := readTelegramGloballyEnabled(filepath.Join(home, ".claude")); err != nil || !enabled {
+				t.Fatalf("setup changed an unrelated Claude plugin setting (err=%v)", err)
+			}
+			shared, err := os.ReadFile(filepath.Join(filepath.Dir(dir), "AGENTS.md"))
+			if err != nil || !strings.Contains(string(shared), "agy") {
+				t.Fatalf("shared instructions omit the agy command (err=%v)", err)
+			}
+			body, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
+			if err != nil || !strings.Contains(string(body), "Antigravity") {
+				t.Fatalf("missing Antigravity instructions: %v", err)
+			}
+			for _, file := range []string{"CLAUDE.md", ".claude"} {
+				if _, err := os.Lstat(filepath.Join(dir, file)); !os.IsNotExist(err) {
+					t.Errorf("unexpected Claude configuration %s (err=%v)", file, err)
+				}
+			}
+		})
+	}
+}
+
+func TestConductorSetupAntigravityCommand(t *testing.T) {
+	sandboxConductorHome(t)
+	spec, err := session.GetConductorAgentSpec(" AGY ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	instances, inst, _ := registerConductorSession(nil, "ops", spec)
+	instances, again, existed := registerConductorSession(instances, "ops", spec)
+	if !existed || len(instances) != 1 || inst != again {
+		t.Fatal("setup must reuse the same session")
+	}
+	if inst.Tool != "antigravity" || inst.Command != "agy" || spec.SupportsClearOnCompact || len(inst.Channels) != 0 {
+		t.Fatalf("unexpected runtime %q, command %q, clear-on-compact %t, %d native channels", inst.Tool, inst.Command, spec.SupportsClearOnCompact, len(inst.Channels))
+	}
+}
+
+func TestConductorSetupAntigravityRefusesInheritedEnvironment(t *testing.T) {
+	home := t.TempDir()
+	const name = "env-ops"
+	runLabSetup(t, home, name, "--agent", "pi", "--env", "EXAMPLE=fixture")
+	dir := cliConductorDir(t, home, name)
+	_, stderr, code := runLabCLI(t, home, "conductor", "setup", name, "--agent", "agy", "--json", "--no-heartbeat", "--no-orders")
+	if code == 0 || !strings.Contains(stderr, "environment") {
+		t.Fatalf("expected refusal before carrying prior environment across runtimes, exit %d: %s", code, stderr)
+	}
+	if got := cliConductorMetaAgent(t, dir); got != "pi" {
+		t.Fatalf("stored runtime changed to %q after refusal", got)
+	}
+}
+
+func TestConductorSetupAntigravityRefusesNativeChannels(t *testing.T) {
+	home := t.TempDir()
+	const name = "channel-ops"
+	runLabSetup(t, home, name, "--agent", "claude")
+	dir := cliConductorDir(t, home, name)
+	if _, stderr, code := runLabCLI(t, home, "session", "set", session.ConductorSessionTitle(name), "channels", "plugin:discord@claude-plugins-official", "--json"); code != 0 {
+		t.Fatalf("set channels: exit %d: %s", code, stderr)
+	}
+	_, stderr, code := runLabCLI(t, home, "conductor", "setup", name, "--agent", "agy", "--json", "--no-heartbeat", "--no-orders")
+	if code == 0 || !strings.Contains(stderr, "native channels") {
+		t.Fatalf("expected refusal before stranding native channels, exit %d: %s", code, stderr)
+	}
+	if got := cliConductorMetaAgent(t, dir); got != "claude" {
+		t.Fatalf("stored runtime changed to %q after refusal", got)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "AGENTS.md")); !os.IsNotExist(err) {
+		t.Fatalf("shared instructions changed before refusal: %v", err)
+	}
+}
+
+func TestConductorSetupStoppedAntigravityRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	const name = "round-trip"
+	var id string
+	for _, agent := range []string{"claude", "antigravity", "codex", "antigravity", "claude"} {
+		stdout, stderr, code := runLabCLI(t, home, "conductor", "setup", name, "--agent", agent, "--json", "--no-heartbeat", "--no-orders")
+		if code != 0 {
+			t.Fatalf("setup for %s: exit %d: %s", agent, code, stderr)
+		}
+		var response struct {
+			Session string `json:"session"`
+			Agent   string `json:"agent"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Session == "" || (id != "" && response.Session != id) || response.Agent != agent {
+			t.Fatalf("setup for %s returned %+v, previous ID %q", agent, response, id)
+		}
+		id = response.Session
+		spec, err := session.GetConductorAgentSpec(agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := os.ReadFile(filepath.Join(cliConductorDir(t, home, name), spec.InstructionsFileName))
+		if err != nil || !strings.Contains(string(body), spec.DisplayName) {
+			t.Fatalf("missing instructions for %s: %v", agent, err)
+		}
+	}
+}
+
+func TestConductorSetupAntigravityRefusesWorkspaceState(t *testing.T) {
+	for _, entry := range []string{".env", "nested/.env.local", "discord/access.json", "telegram", "nested/token.json", "linked"} {
+		t.Run(entry, func(t *testing.T) {
+			home := t.TempDir()
+			const name = "state-ops"
+			runLabSetup(t, home, name, "--agent", "agy")
+			dir := cliConductorDir(t, home, name)
+			path := filepath.Join(dir, entry)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// All fixtures are empty. No secret file contents are needed.
+			var err error
+			if entry == "linked" || entry == "telegram" {
+				err = os.Symlink(filepath.Join(home, "missing"), path)
+			} else {
+				err = os.WriteFile(path, nil, 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range []string{"agy", "codex"} {
+				_, stderr, code := runLabCLI(t, home, "conductor", "setup", name, "--agent", target, "--json", "--no-heartbeat", "--no-orders")
+				if code == 0 || !strings.Contains(stderr, "workspace") {
+					t.Fatalf("expected workspace preflight refusal, exit %d: %s", code, stderr)
+				}
+			}
+			if got := cliConductorMetaAgent(t, dir); got != "antigravity" {
+				t.Fatalf("stored runtime changed to %q after refusal", got)
+			}
+			if _, err := os.Lstat(path); err != nil {
+				t.Fatalf("workspace entry changed after refusal: %v", err)
+			}
+		})
+	}
+}
+
+func TestConductorSetupAntigravityKeepsCustomInstructions(t *testing.T) {
+	home := t.TempDir()
+	const name = "custom-ops"
+	custom := filepath.Join(home, "custom.md")
+	if err := os.WriteFile(custom, []byte("Custom instructions"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runLabSetup(t, home, name, "--agent", "agy", "--instructions-md", custom)
+	runLabSetup(t, home, name)
+	path := filepath.Join(cliConductorDir(t, home, name), "AGENTS.md")
+	if got, err := os.Readlink(path); err != nil || got != custom {
+		t.Fatalf("custom link changed to %q: %v", got, err)
+	}
+}
+
+func TestConductorSetupAntigravityRejectsNonDocumentLink(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "token.json")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := runLabCLI(t, home, "conductor", "setup", "link-ops", "--agent", "agy", "--instructions-md", path, "--json", "--no-heartbeat", "--no-orders")
+	if code == 0 || !strings.Contains(stderr, "Markdown") {
+		t.Fatalf("expected refusal before installing a non-document link, exit %d: %s", code, stderr)
+	}
+}

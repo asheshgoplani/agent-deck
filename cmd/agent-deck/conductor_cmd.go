@@ -210,7 +210,7 @@ func resolveConductorSetupAgent(fs *flag.FlagSet, name string) (string, error) {
 // handleConductorSetup sets up a named conductor with directories, sessions, and optionally the Telegram bridge
 func handleConductorSetup(profile string, args []string) {
 	fs := flag.NewFlagSet("conductor setup", flag.ContinueOnError)
-	fs.String("agent", session.ConductorAgentClaude, "Conductor agent runtime (claude, codex, hermes, or pi); a re-run without it keeps the conductor's current agent")
+	fs.String("agent", session.ConductorAgentClaude, "Conductor agent runtime (claude, codex, hermes, pi, or agy (antigravity, disposable channel-test lab only)); a re-run without it keeps the conductor's current agent")
 	noClearOnCompact := fs.Bool("no-clear-on-compact", false, "Claude-only: allow normal compaction instead of /clear when context fills up (the /clear only arms on an established context window: AGENTDECK_CONTEXT_WINDOW or a harness-reported size)")
 	description := fs.String("description", "", "Description for this conductor")
 	heartbeat := fs.Bool("heartbeat", false, "Enable heartbeat for this conductor (default)")
@@ -240,7 +240,7 @@ func handleConductorSetup(profile string, args []string) {
 		fmt.Println()
 		fmt.Println("Options:")
 		fmt.Println("  -agent string")
-		fmt.Println("        Conductor agent runtime: claude, codex, hermes, or pi (default \"claude\")")
+		fmt.Println("        Conductor agent runtime: claude, codex, hermes, pi, or agy (antigravity, disposable channel-test lab only) (default \"claude\")")
 		fmt.Println("        A re-run without -agent keeps the conductor's current agent")
 		fmt.Println("  -description string")
 		fmt.Println("        Description for this conductor")
@@ -347,8 +347,20 @@ func handleConductorSetup(profile string, args []string) {
 		exitCLI(1)
 	}
 
-	// Auto-migrate legacy conductors
-	runAutoMigration(*jsonOutput)
+	existing, err := session.ConductorMetaForSetup(name, resolvedProfile, spec, resolvedInstructionsMD, resolvedSharedInstructionsMD, *policyMD, *sharedPolicyMD, *heartbeatRulesMD)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		exitCLI(1)
+	}
+	labSetup := spec.Agent == session.ConductorAgentAntigravity || (existing != nil && existing.GetAgent() == session.ConductorAgentAntigravity)
+	if labSetup {
+		if !*jsonOutput || !*noHeartbeat || *heartbeat || !*noOrders {
+			fmt.Fprintln(os.Stderr, "Error: disposable setup requires --json --no-heartbeat --no-orders")
+			exitCLI(1)
+		}
+	} else {
+		runAutoMigration(*jsonOutput)
+	}
 
 	// Determine heartbeat setting (on by default; --no-heartbeat disables, --heartbeat re-confirms)
 	heartbeatEnabled := !*noHeartbeat || *heartbeat
@@ -368,9 +380,11 @@ func handleConductorSetup(profile string, args []string) {
 	discordConfigured := settings.Discord.BotToken != ""
 	mattermostConfigured := settings.Mattermost.BotToken != ""
 
-	// v1.7.22: warn on the "global telegram enabled in profile settings.json"
-	// anti-pattern that silently leaks pollers to every claude session under
-	// this profile. We detect but do not auto-mutate settings.json (#658).
+	if labSetup && (telegramConfigured || slackConfigured || discordConfigured || mattermostConfigured) {
+		fmt.Fprintln(os.Stderr, "Error: disposable setup requires an unconfigured legacy bridge")
+		exitCLI(1)
+	}
+
 	cfgDir := config.GetProfileClaudeConfigDir(resolvedProfile)
 	if cfgDir == "" {
 		cfgDir = session.GetClaudeConfigDirForGroup("")
@@ -379,14 +393,14 @@ func handleConductorSetup(profile string, args []string) {
 		emitTelegramWarnings(os.Stderr, session.TelegramValidatorInput{
 			GlobalEnabled: true,
 		})
-		// Issue #666: the v1.7.22 warn-only path was insufficient. Users
-		// missed the warning and kept losing generic child sessions to 409
-		// crashes. Auto-remediate so every profile that setup touches is
-		// left safe.
-		if changed, err := disableTelegramGlobally(cfgDir); err != nil {
-			fmt.Fprintf(os.Stderr, "⚠  could not auto-disable enabledPlugins.telegram in %s/settings.json: %v\n", cfgDir, err)
-		} else if changed {
-			fmt.Fprintf(os.Stdout, "✓ Auto-disabled enabledPlugins.\"%s\" in %s/settings.json (issue #666 remediation)\n", "telegram@claude-plugins-official", cfgDir)
+		// Keep the #666 warning for Claude children in the disposable lab,
+		// but never change its unrelated Claude settings.
+		if !labSetup {
+			if changed, err := disableTelegramGlobally(cfgDir); err != nil {
+				fmt.Fprintf(os.Stderr, "⚠  could not auto-disable enabledPlugins.telegram in %s/settings.json: %v\n", cfgDir, err)
+			} else if changed {
+				fmt.Fprintf(os.Stdout, "✓ Auto-disabled enabledPlugins.\"%s\" in %s/settings.json (issue #666 remediation)\n", "telegram@claude-plugins-official", cfgDir)
+			}
 		}
 	}
 
@@ -776,14 +790,17 @@ func handleConductorSetup(profile string, args []string) {
 
 	// Step 8: Install transition notifier daemon (always-on status-driven notifications)
 	var notifierDaemonPath string
-	if daemonPath, err := session.InstallTransitionNotifierDaemon(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: failed to install transition notifier daemon: %v\n", err)
-		fmt.Fprintf(os.Stderr, "Tip: %s\n", session.TransitionNotifierDaemonHint())
-	} else {
-		notifierDaemonPath = daemonPath
-		if !*jsonOutput {
-			fmt.Println("[ok] Transition notifier daemon installed")
+	if !labSetup {
+		if daemonPath, err := session.InstallTransitionNotifierDaemon(); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: failed to install transition notifier daemon: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Tip: %s\n", session.TransitionNotifierDaemonHint())
+		} else {
+			notifierDaemonPath = daemonPath
+			if !*jsonOutput {
+				fmt.Println("[ok] Transition notifier daemon installed")
+			}
 		}
+
 	}
 
 	// Output summary
@@ -800,7 +817,7 @@ func handleConductorSetup(profile string, args []string) {
 			"slack":                   slackConfigured,
 			"discord":                 discordConfigured,
 			"mattermost":              mattermostConfigured,
-			"notifier_daemon_running": session.IsTransitionNotifierDaemonRunning(),
+			"notifier_daemon_running": !labSetup && session.IsTransitionNotifierDaemonRunning(),
 		}
 		if plistPath != "" {
 			data["daemon"] = plistPath

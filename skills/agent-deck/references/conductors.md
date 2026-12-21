@@ -17,6 +17,8 @@ agent-deck -p work conductor setup infra --description "Infra watcher"
 
 # Use a non-Claude agent for the conductor itself
 agent-deck conductor setup review --agent codex --description "Codex reviewer"
+# Only inside the isolated disposable lab with AGENTDECK_CHANNEL_LAB set
+agent-deck -p channel-test conductor setup triage --agent agy --json --no-heartbeat --no-orders
 
 # Provide custom env (e.g., third-party Anthropic-compatible endpoint)
 agent-deck conductor setup glm-bot \
