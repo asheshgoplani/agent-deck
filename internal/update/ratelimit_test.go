@@ -113,6 +113,8 @@ func TestRateLimit_ShortWaitIsRetriedInPlace(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			isolateUpdatePaths(t)
+			useVirtualClock(t, time.Now())
 			t.Setenv("GITHUB_TOKEN", "")
 			t.Setenv("GH_TOKEN", "")
 			t.Setenv("PATH", t.TempDir())

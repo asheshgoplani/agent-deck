@@ -266,7 +266,7 @@ func init() {
  }
  tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
   u, err := url.Parse(os.Getenv("AGENTDECK_GITHUB_API_BASE_URL"))
-  if err != nil || addr != "github.com:443" || !net.ParseIP(u.Hostname()).IsLoopback() {
+  if err != nil || (addr != "github.com:443" && addr != u.Host) || !net.ParseIP(u.Hostname()).IsLoopback() {
    return nil, fmt.Errorf("unexpected release fixture address")
   }
   return (&net.Dialer{}).DialContext(ctx, network, u.Host)
@@ -491,7 +491,7 @@ next:
 		"TMPDIR="+filepath.Join(box, "tmp"),
 		"TMUX_TMPDIR="+filepath.Join(box, "tmux"),
 		"XDG_RUNTIME_DIR="+filepath.Join(box, "run"),
-		"AGENTDECK_GITHUB_API_BASE_URL="+apiURL,
+		"AGENTDECK_GITHUB_API_BASE_URL="+strings.Replace(apiURL, "http://", "https://", 1),
 		"AGENTDECK_TEST_RELEASE_READINESS=1",
 		"GITHUB_TOKEN=release-readiness-fake-token",
 		"HTTP_PROXY="+proxyURL, "HTTPS_PROXY="+proxyURL,
@@ -713,5 +713,71 @@ func TestReleaseReadiness_PackageRunsInIsolatedHome(t *testing.T) {
 	}
 	if u, err := user.Current(); err == nil && u.HomeDir != "" && filepath.Clean(os.Getenv("HOME")) == filepath.Clean(u.HomeDir) {
 		t.Fatalf("HOME is the passwd home %s", u.HomeDir)
+	}
+}
+
+// Both processes reach the archive download before either may install.
+// Their separate homes give them distinct update.lock files but the same
+// executable and directory lock.
+func TestConcurrentUnattendedInstallOneTarget(t *testing.T) {
+	root := repoRoot(t)
+	bin := filepath.Join(t.TempDir(), "agent-deck")
+	buildAgentDeck(t, root, bin, "1.2.2", true)
+	rel := newFakeRelease(t, "1.2.3", []byte("#!/bin/sh\necho 'Agent Deck v1.2.3'\n"))
+	proxy := newRefusingProxy(t)
+	both := make(chan struct{})
+	var arrived sync.WaitGroup
+	arrived.Add(2)
+	var count int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, rel.archive) {
+			mu.Lock()
+			count++
+			if count == 2 {
+				close(both)
+			}
+			mu.Unlock()
+			select {
+			case <-both:
+			case <-time.After(30 * time.Second):
+				t.Error("second updater never reached download")
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+		}
+		rel.srv.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	var cmds [2]*exec.Cmd
+	for i := range cmds {
+		box := t.TempDir()
+		home := filepath.Join(box, "home")
+		for _, sub := range []string{"tmp", "run", "tmux"} {
+			if err := os.Mkdir(filepath.Join(box, sub), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeUpdateConfig(t, home)
+		cmds[i] = exec.CommandContext(ctx, bin, "update", "--unattended", "--trigger", "tui")
+		cmds[i].Env = readinessEnv(box, home, srv.URL, proxy.url())
+	}
+	var outputs [2]string
+	for i, cmd := range cmds {
+		go func() {
+			defer arrived.Done()
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Errorf("updater failed: %v\n%s", err, out)
+			}
+			outputs[i] = string(out)
+		}()
+	}
+	arrived.Wait()
+	all := strings.Join(outputs[:], "\n")
+	if strings.Count(all, "Update complete!") != 1 || strings.Count(all, "already installed") != 1 {
+		t.Fatalf("want one replacement and one skip, got:\n%s", all)
 	}
 }

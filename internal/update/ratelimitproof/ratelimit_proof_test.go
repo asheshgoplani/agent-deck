@@ -12,10 +12,13 @@
 package ratelimitproof
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +38,15 @@ const childScenarioEnv = "AGENTDECK_RATELIMITPROOF_SCENARIO"
 // one JSON line. Scenarios: "latest" (FetchLatestRelease) and
 // "check:<version>:<force>" (CheckForUpdate).
 func runChildScenario(scenario string) int {
+	// This transport exists only in the proof binary. Production always
+	// uses TLS for an HTTPS API base.
+	u, _ := url.Parse(os.Getenv("AGENTDECK_GITHUB_API_BASE_URL"))
+	http.DefaultTransport = &http.Transport{DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if u == nil || !net.ParseIP(u.Hostname()).IsLoopback() || addr != u.Host {
+			return nil, fmt.Errorf("unexpected fixture address")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}}
 	type result struct {
 		OK        bool   `json:"ok"`
 		Err       string `json:"err,omitempty"`
@@ -118,6 +130,11 @@ func (p *proofEnv) seedCache(c update.UpdateCache) {
 
 func (p *proofEnv) run(scenario string) childResult {
 	p.t.Helper()
+	return p.runWithBase(scenario, strings.Replace(p.srv.URL, "http://", "https://", 1))
+}
+
+func (p *proofEnv) runWithBase(scenario, base string) childResult {
+	p.t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		p.t.Fatal(err)
@@ -132,7 +149,7 @@ func (p *proofEnv) run(scenario string) childResult {
 		"XDG_DATA_HOME=" + filepath.Join(p.root, "data"),
 		"XDG_STATE_HOME=" + filepath.Join(p.root, "state"),
 		"PATH=" + filepath.Join(p.root, "no-gh"),
-		"AGENTDECK_GITHUB_API_BASE_URL=" + p.srv.URL,
+		"AGENTDECK_GITHUB_API_BASE_URL=" + base,
 		"AGENTDECK_PROFILE=_test",
 	}
 	if p.token != "" {
@@ -300,5 +317,28 @@ func TestUpdateCheck_RateLimitedNudge_NextCheckAfterResetPolls(t *testing.T) {
 	res := env.run("check:1.0.0:cached")
 	if !res.OK || !res.Available || res.Latest != "1.1.0" {
 		t.Fatalf("first check after the rate-limit reset served the stale hourly cache: ok=%v available=%v latest=%q err=%q", res.OK, res.Available, res.Latest, res.Err)
+	}
+}
+
+func TestAPIBaseRequiresHTTPS(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		fmt.Fprint(w, `{"tag_name":"v1.2.3"}`)
+	}))
+	defer srv.Close()
+	env := newProofEnv(t, srv)
+	base := strings.Replace(srv.URL, "http://", "https://", 1)
+	for _, invalid := range []string{srv.URL, "://bad", "https:///empty", "https://:443", "https://bad host", "https://example.invalid:99999", "https://user@" + strings.TrimPrefix(base, "https://"), base + "?x=1", base + "#fragment"} {
+		res := env.runWithBase("latest", invalid)
+		if res.OK || !strings.Contains(res.Err, "AGENTDECK_GITHUB_API_BASE_URL") {
+			t.Errorf("base %q was not rejected as invalid: %+v", invalid, res)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Errorf("invalid bases sent %d requests", hits.Load())
+	}
+	if res := env.runWithBase("latest", base+"/api/"); !res.OK || res.Tag != "v1.2.3" {
+		t.Fatalf("valid HTTPS fixture failed: %+v", res)
 	}
 }

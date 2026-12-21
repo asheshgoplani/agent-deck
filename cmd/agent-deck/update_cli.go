@@ -62,6 +62,9 @@ func updateTrigger(flagValue string) string {
 func recordUpdateAttempt(from, to string, kind telemetry.UpdateKind, source string, install func(rec *update.FlipRecorder) error) error {
 	rec := &update.FlipRecorder{}
 	err := install(rec)
+	if errors.Is(err, update.ErrAlreadyInstalled) {
+		return err // No install attempt to log or report as a failure.
+	}
 	flip, flipped := rec.Flip()
 	now, binPath := time.Now(), ""
 	if flipped {
@@ -387,7 +390,8 @@ func runUnattendedUpdate(d unattendedDeps) int {
 	defer release()
 
 	// A nudge and the daemon can both have observed the old executable.
-	// Check the install target again while exclusively holding the lock.
+	// Avoid a redundant download for callers sharing this cache. The
+	// installer rechecks under the executable lock before replacement.
 	installed, probeErr := update.ProbeBinaryVersion(execPath)
 	if probeErr != nil {
 		fmt.Fprintln(d.out, "Cannot verify the installed version under the update lock")
@@ -409,7 +413,11 @@ func runUnattendedUpdate(d unattendedDeps) int {
 	log.Info("unattended_install_start", slog.String("latest", info.LatestVersion))
 	if err := recordUpdateAttempt(d.version, info.LatestVersion, updateKindForTrigger(d.trigger), d.trigger, func(rec *update.FlipRecorder) error {
 		return d.install(info.LatestVersion, rec)
-	}); err != nil {
+	}); errors.Is(err, update.ErrAlreadyInstalled) {
+		fmt.Fprintf(d.out, "v%s or newer is already installed; nothing to do\n", info.LatestVersion)
+		log.Info("unattended_skipped", slog.String("reason", "already_installed"))
+		return exitUpdateOK
+	} else if err != nil {
 		fmt.Fprintf(d.out, "Error installing v%s: %v\n", info.LatestVersion, err)
 		log.Error("unattended_install_failed", slog.String("err", err.Error()))
 		return exitUpdateFailed
@@ -527,7 +535,7 @@ func realUnattendedDeps(trigger string) (unattendedDeps, func()) {
 			if err != nil {
 				return fmt.Errorf("failed to fetch release info: %w", err)
 			}
-			return update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH, rec)
+			return update.PerformVerifiedUnattendedUpdate(release, runtime.GOOS, runtime.GOARCH, rec)
 		},
 		updateBridge: update.UpdateBridgePy,
 		hygiene:      func() error { return rebootstrapLaunchAgentsAfterInstall(log) },

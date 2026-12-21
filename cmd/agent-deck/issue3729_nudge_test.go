@@ -147,7 +147,7 @@ func (s stubNudgeLogProber) CheckBinary(context.Context) (string, bool) { return
 func (s stubNudgeLogProber) FetchTimerStatus(context.Context) update.TimerStatus {
 	return update.TimerStatus{Kind: "systemd", Installed: true, Active: true}
 }
-func (s stubNudgeLogProber) FetchUpdateLogTail(context.Context) ([]byte, error) {
+func (s stubNudgeLogProber) FetchNudgeOutcome(context.Context, string) ([]byte, error) {
 	return s.logData, nil
 }
 
@@ -305,7 +305,7 @@ type nestedNudgeProbe struct {
 	beforeReturn func()
 }
 
-func (n nestedNudgeProbe) FetchUpdateLogTail(context.Context) ([]byte, error) {
+func (n nestedNudgeProbe) FetchNudgeOutcome(context.Context, string) ([]byte, error) {
 	if n.beforeReturn != nil {
 		n.beforeReturn()
 	}
@@ -379,4 +379,43 @@ func TestNudgePollReportsSafeProgressAndTerminalStatus(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Capture both streams where the remote command hands them to SSH, before
+// the controller can parse or discard any bytes.
+func TestNudgeFiltersAuditBeforeSSH(t *testing.T) {
+	setupRemoteListJSONTest(t)
+	at := time.Now().Add(-time.Minute).UTC()
+	seedNudgeRun(t, at, "nudged")
+	dir, err := ensureEffectiveCacheDir()
+	require.NoError(t, err)
+	const other = "11111111222222223333333344444444"
+	log := fmt.Sprintf(`{"time":%q,"msg":"unattended_update_done","trigger":"nudge","run_id":%q,"installed":"9.8.7"}
+{"time":%q,"msg":"unattended_check_failed","trigger":"nudge","run_id":%q,"err":"GitHub API rate limit exceeded /home/alex alex@lab99 token=sample99","pid":98765}
+`, at.Format(time.RFC3339), other, at.Format(time.RFC3339), fixtureNudgeID)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, update.AuditLogFileName), []byte(log), 0600))
+
+	bin := t.TempDir()
+	wire := filepath.Join(bin, "wire")
+	t.Setenv("NUDGE_WIRE", wire)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "ssh"), []byte(`#!/bin/sh
+for last; do :; done
+case "$last" in
+  *version*) echo 'Agent Deck v1.16.43'; exit 0 ;;
+  *timer-status*) exit 0 ;;
+esac
+sh -c "$last" 2>&1 | tee -a "$NUDGE_WIRE"
+`), 0755))
+	_ = probeRemoteVersions(context.Background(), map[string]session.RemoteConfig{
+		"deckbox": {Host: "lab", AgentDeckPath: channelsCLIBinary(t)},
+	})
+	data, err := os.ReadFile(wire)
+	require.NoError(t, err)
+	for _, s := range []string{"/home/", "alex", "lab99", "sample99", "98765", other, "9.8.7", `"err"`} {
+		assert.NotContains(t, string(data), s)
+	}
+	rec := session.LoadRemoteNudges()[0]
+	assert.Equal(t, "failed", rec.Outcome)
+	assert.Contains(t, rec.Error, "rate limit")
 }

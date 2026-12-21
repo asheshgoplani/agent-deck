@@ -21,7 +21,7 @@ type nudgeLogFetchRunner struct {
 	calls   *int
 }
 
-func (r nudgeLogFetchRunner) FetchUpdateLogTail(context.Context) ([]byte, error) {
+func (r nudgeLogFetchRunner) FetchNudgeOutcome(context.Context, string) ([]byte, error) {
 	if r.calls != nil {
 		*r.calls++
 	}

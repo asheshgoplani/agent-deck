@@ -269,3 +269,49 @@ func TestReleaseDiscoveryNudgeReservesResetAttempt(t *testing.T) {
 	require.LessOrEqual(t, attempts, 8)
 	require.Less(t, clock.Now().Sub(reset), time.Minute)
 }
+
+func TestInlineWaitHoldsConcurrentChecker(t *testing.T) {
+	for _, retryAfter := range []string{"1", ""} {
+		t.Run("retry-after="+retryAfter, func(t *testing.T) {
+			isolateUpdatePaths(t)
+			clock := useVirtualClock(t, time.Now())
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if hits.Add(1) == 1 {
+					if retryAfter != "" {
+						w.Header().Set("Retry-After", retryAfter)
+					}
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				fmt.Fprint(w, `{"tag_name":"v1.2.3"}`)
+			}))
+			defer srv.Close()
+			pointAPIAt(t, srv)
+			waiting, resume := make(chan time.Duration), make(chan struct{})
+			rateLimitSleep = func(ctx context.Context, d time.Duration) error {
+				waiting <- d
+				<-resume
+				return clock.Sleep(ctx, d)
+			}
+			done := make(chan error, 1)
+			go func() { _, err := fetchLatestRelease(); done <- err }()
+			select {
+			case wait := <-waiting:
+				cache, err := loadCache()
+				if err != nil || cache.RecheckAt.Before(clock.Now().Add(wait)) {
+					t.Errorf("no shared hold for %s wait: cache=%+v err=%v", wait, cache, err)
+				}
+				_, err = fetchLatestRelease()
+				if _, held := AsRateLimit(err); !held || hits.Load() != 1 {
+					t.Errorf("second checker during wait: hits=%d error=%v", hits.Load(), err)
+				}
+				close(resume)
+				require.NoError(t, <-done)
+				require.Equal(t, int32(2), hits.Load())
+			case err := <-done:
+				t.Fatalf("no inline retry: %v", err)
+			}
+		})
+	}
+}

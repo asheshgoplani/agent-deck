@@ -88,10 +88,10 @@ func TestRemoteNudgeSSHReceiveLimit(t *testing.T) {
 			fakeNudgeSSH(t, `head -c 8388608 /dev/zero`+redirect+` && echo done > "$NUDGE_MARKER"`)
 			r := NewSSHRunner("lab", RemoteConfig{Host: "u@lab"})
 			fetcher, ok := any(r).(interface {
-				FetchUpdateLogTail(context.Context) ([]byte, error)
+				FetchNudgeOutcome(context.Context, string) ([]byte, error)
 			})
 			require.True(t, ok)
-			out, err := fetcher.FetchUpdateLogTail(context.Background())
+			out, err := fetcher.FetchNudgeOutcome(context.Background(), "aaaaaaaabbbbbbbbccccccccdddddddd")
 			require.NoFileExists(t, marker, "oversized response was fully buffered")
 			require.Error(t, err)
 			require.Empty(t, out)
@@ -104,15 +104,15 @@ func TestRemoteNudgeSSHErrorPrivate(t *testing.T) {
 	fakeNudgeSSH(t, "echo '/home/user99 user99@host99 token=sample99' >&2; exit 1")
 	r := NewSSHRunner("lab", RemoteConfig{Host: "u@lab"})
 	fetcher, ok := any(r).(interface {
-		FetchUpdateLogTail(context.Context) ([]byte, error)
+		FetchNudgeOutcome(context.Context, string) ([]byte, error)
 	})
 	require.True(t, ok)
-	_, err := fetcher.FetchUpdateLogTail(context.Background())
+	_, err := fetcher.FetchNudgeOutcome(context.Background(), "aaaaaaaabbbbbbbbccccccccdddddddd")
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "user99")
 	bad := NewSSHRunner("lab", RemoteConfig{Host: "-bad"})
 	_, err = any(bad).(interface {
-		FetchUpdateLogTail(context.Context) ([]byte, error)
-	}).FetchUpdateLogTail(context.Background())
+		FetchNudgeOutcome(context.Context, string) ([]byte, error)
+	}).FetchNudgeOutcome(context.Background(), "aaaaaaaabbbbbbbbccccccccdddddddd")
 	require.Error(t, err)
 }

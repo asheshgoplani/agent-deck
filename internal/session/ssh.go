@@ -1220,22 +1220,20 @@ func (r *SSHRunner) nudgeExec(ctx context.Context, command string) ([]byte, erro
 	return out.Bytes(), nil
 }
 
-// remoteUpdateLogTailCmd reads at most the last 64 KiB of the remote's
-// unattended update audit log (<cache>/update.log). Fixed literal command
-// with zero interpolated input; exits 0 with empty stdout when absent.
-const remoteUpdateLogTailCmd = `f="${XDG_CACHE_HOME:-$HOME/.cache}/agent-deck/update.log"; [ -r "$f" ] && tail -c 65536 "$f" || true`
-
-// FetchUpdateLogTail reads a bounded tail of the remote host's update.log so
-// the controller's next poll can surface the remote's own nudge outcome
-// instead of reporting fire-and-forget "nudged" blindly (#3729).
-func (r *SSHRunner) FetchUpdateLogTail(ctx context.Context) ([]byte, error) {
+// FetchNudgeOutcome asks the remote to filter its own audit log. Older
+// binaries reject the private flag and keep their launch status. Never
+// fall back to transferring raw log lines.
+func (r *SSHRunner) FetchNudgeOutcome(ctx context.Context, runID string) ([]byte, error) {
+	if !ValidNudgeRunID(runID) {
+		return nil, errors.New("invalid nudge run ID")
+	}
 	timeout := r.commandTimeout
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
 	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	return r.nudgeExec(timeoutCtx, remoteUpdateLogTailCmd)
+	return r.nudgeExec(timeoutCtx, r.buildRemoteCommand("update", "--nudge-outcome", runID)+" 2>/dev/null")
 }
 
 // buildRemoteCommand safely quotes each argument for execution through the remote shell.

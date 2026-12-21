@@ -18,6 +18,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,19 +43,26 @@ const (
 // SetCheckIntervalDuration)
 var checkInterval = DefaultCheckInterval
 
-// apiBaseURL is the base URL for GitHub API calls. Overridable in tests, and
-// at runtime via AGENTDECK_GITHUB_API_BASE_URL for driving a real binary
-// against a fake release server (sandboxed end-to-end proofs of the update
-// flow) without ever pointing it at the real GitHub API.
-var apiBaseURL = envOr("AGENTDECK_GITHUB_API_BASE_URL", "https://api.github.com")
+// Tests in this package may set apiBaseURL directly for loopback fixtures.
+// An invalid sandbox override must never fall back to live web or REST calls.
+var apiBaseURL = configuredAPIBase(os.Getenv("AGENTDECK_GITHUB_API_BASE_URL"))
 
-// envOr returns the trimmed value of the named env var, or fallback when
-// unset or blank.
-func envOr(name, fallback string) string {
-	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
-		return v
+func configuredAPIBase(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return defaultAPIBaseURL
 	}
-	return fallback
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		strings.ContainsAny(raw, "?# \\") || strings.HasSuffix(u.Host, ":") {
+		return ""
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return ""
+		}
+	}
+	return strings.TrimRight(u.String(), "/")
 }
 
 // detectHomebrewManagedInstall is a test seam for self-update install paths.
@@ -362,6 +370,9 @@ func SetGitHubTokenFallback(f func() string) {
 // same host name (any port) or a subdomain of it, which is wider than
 // "only https://api.github.com".
 func dropTokenOffGitHub(req *http.Request, via []*http.Request) error {
+	if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+		return errors.New("refusing non-HTTPS GitHub API redirect")
+	}
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
 	}
@@ -399,13 +410,12 @@ func githubAPIGet(url string) (*http.Response, bool, error) {
 // short is retried in place (inlineRateLimitWait); otherwise it comes back
 // as a *RateLimitError with the reset time, and resp is nil.
 func githubAPIGetConditional(rawURL, etag string) (*http.Response, bool, error) {
+	if apiBaseURL == "" {
+		return nil, false, errors.New("AGENTDECK_GITHUB_API_BASE_URL must be a valid HTTPS base URL")
+	}
 	token := ""
 	authed := false
 	for attempt := 0; ; attempt++ {
-		// Also guard direct tag fetches, optional listings and inline retries.
-		if c, err := loadCache(); err == nil && rateLimitPending(c, timeNow()) {
-			return nil, false, &RateLimitError{Status: http.StatusForbidden, ResetAt: c.RecheckAt, held: true}
-		}
 		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 		if err != nil {
 			return nil, false, err
@@ -422,6 +432,11 @@ func githubAPIGetConditional(rawURL, etag string) (*http.Response, bool, error) 
 			req.Header.Set("If-None-Match", etag)
 		}
 
+		// Check after any slow token lookup, immediately before sending.
+		// This guards direct tag fetches, optional listings and inline retries.
+		if c, err := loadCache(); err == nil && rateLimitPending(c, timeNow()) {
+			return nil, false, &RateLimitError{Status: http.StatusForbidden, ResetAt: c.RecheckAt, held: true}
+		}
 		client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: dropTokenOffGitHub}
 		resp, err := client.Do(req)
 		if err != nil {
@@ -432,11 +447,20 @@ func githubAPIGetConditional(rawURL, etag string) (*http.Response, bool, error) 
 			return resp, authed, nil
 		}
 		resp.Body.Close()
-		wait, retry := inlineRateLimitWait(rl, attempt, timeNow())
-		if !retry || rateLimitSleep(context.Background(), wait) != nil {
-			recordRateLimitReset(rl)
-			return nil, authed, rl
+		now := timeNow()
+		wait, retry := inlineRateLimitWait(rl, attempt, now)
+		if retry {
+			// Share the actual inline deadline, including its slack or the
+			// backoff for a missing reset. The next iteration rechecks for
+			// any longer hold published while this request slept.
+			deadline := now.Add(wait)
+			recordRateLimitReset(deadline)
+			if rateLimitSleep(context.Background(), deadline.Sub(timeNow())) == nil {
+				continue
+			}
 		}
+		recordRateLimitReset(recheckAtFor(rl))
+		return nil, authed, rl
 	}
 }
 
@@ -894,8 +918,7 @@ func rateLimitPending(cache *UpdateCache, now time.Time) bool {
 
 // Merge every REST refusal into the latest cache under the write lock.
 // Even a web answer saved during this request must retain the API hold.
-func recordRateLimitReset(rl *RateLimitError) {
-	at := recheckAtFor(rl)
+func recordRateLimitReset(at time.Time) {
 	unlock := lockCacheWrites()
 	defer unlock()
 	cache, err := loadCache()
@@ -1110,9 +1133,25 @@ func CheckForUpdate(currentVersion string, forceCheck bool) (*UpdateInfo, error)
 // missing-entry, or hash mismatch errors occur before the installed binary is
 // touched. When it replaces the binary it records the path and time on rec
 // (nil records nothing), so the caller can log the flip it made.
-func PerformVerifiedUpdate(release *Release, goos, goarch string, rec *FlipRecorder) (err error) {
+func PerformVerifiedUpdate(release *Release, goos, goarch string, rec *FlipRecorder) error {
+	return performVerifiedUpdate(release, goos, goarch, rec, installSelfUpdateBinary)
+}
+
+// ErrAlreadyInstalled means another installer has already installed this
+// release or a newer one. No replacement or post-install work is needed.
+var ErrAlreadyInstalled = errors.New("release already installed")
+
+// PerformVerifiedUnattendedUpdate revalidates the target after download.
+// Manual requests through PerformVerifiedUpdate may explicitly downgrade.
+func PerformVerifiedUnattendedUpdate(release *Release, goos, goarch string, rec *FlipRecorder) error {
+	return performVerifiedUpdate(release, goos, goarch, rec, func(path string, data []byte, rec *FlipRecorder) error {
+		return installBinaryUnderLock(path, data, rec, release.TagName)
+	})
+}
+
+func performVerifiedUpdate(release *Release, goos, goarch string, rec *FlipRecorder, install func(string, []byte, *FlipRecorder) error) (err error) {
 	done := optiming.StartResult("update.install")
-	defer func() { done(err != nil) }()
+	defer func() { done(err != nil && !errors.Is(err, ErrAlreadyInstalled)) }()
 	execPath, upgradeCmd, managed, err := detectHomebrewManagedInstall()
 	if err != nil {
 		return fmt.Errorf("failed to detect install type: %w", err)
@@ -1127,7 +1166,7 @@ func PerformVerifiedUpdate(release *Release, goos, goarch string, rec *FlipRecor
 		return fmt.Errorf("download/verify failed: %w", err)
 	}
 
-	return installSelfUpdateBinary(execPath, binaryData, rec)
+	return install(execPath, binaryData, rec)
 }
 
 // InstallPathNotWritableError says the running user cannot replace the
@@ -1155,9 +1194,11 @@ func currentUserName() string {
 	return fmt.Sprintf("uid %d", os.Getuid())
 }
 
-func installSelfUpdateBinary(execPath string, binaryData []byte, rec *FlipRecorder) (err error) {
-	// Serialize installers: a second caller waits for the first, then
-	// installs on top of it (or reports "update already in progress").
+func installSelfUpdateBinary(execPath string, binaryData []byte, rec *FlipRecorder) error {
+	return installBinaryUnderLock(execPath, binaryData, rec, "")
+}
+
+func installBinaryUnderLock(execPath string, binaryData []byte, rec *FlipRecorder, unattendedTag string) (err error) {
 	unlock, err := acquireInstallLock(execPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) {
@@ -1170,6 +1211,18 @@ func installSelfUpdateBinary(execPath string, binaryData []byte, rec *FlipRecord
 			err = errors.Join(err, fmt.Errorf("failed to close install lock: %w", cerr))
 		}
 	}()
+
+	// Different cache directories can point to the same executable.
+	// Keep the final probe and rename under the same directory lock.
+	if unattendedTag != "" {
+		installed, err := ProbeBinaryVersion(execPath)
+		if err != nil {
+			return fmt.Errorf("checking installed version under install lock: %w", err)
+		}
+		if !ReleaseSupersedes(unattendedTag, installed) {
+			return ErrAlreadyInstalled
+		}
+	}
 
 	// Stage the new binary under a name unique to this process, then rename
 	// it over the target. rename(2) replaces atomically, so the binary is
