@@ -3976,6 +3976,124 @@ def extract_discord_forwarded_text(message) -> str:
     return "[Forwarded] " + "\n---\n".join(parts)
 
 
+class ChannelLedger:
+    """One private, supervisor-owned disposable session. Never auto-enrol legacy users."""
+
+    def __init__(self, directory: Path, profile: str, owner: str):
+        import sqlite3
+
+        info = directory.lstat()
+        if (directory.resolve() != directory or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.getuid() or info.st_mode & 0o077):
+            raise PermissionError("channel directory must be private")
+        if not profile or not owner:
+            raise ValueError("missing session address")
+        self.directory = directory
+        filename = directory / "channels.sqlite3"
+        fd = os.open(filename, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_nlink != 1):
+                raise PermissionError("unsafe channel ledger")
+        finally:
+            os.close(fd)
+        self.db = sqlite3.connect(filename, isolation_level="IMMEDIATE")
+        self.db.row_factory = sqlite3.Row
+        try:
+            self.db.execute("PRAGMA synchronous=FULL")
+            self.db.executescript("""
+                CREATE TABLE IF NOT EXISTS address (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), profile TEXT, owner TEXT
+                );
+                CREATE TABLE IF NOT EXISTS events (
+                    seq INTEGER PRIMARY KEY, provider TEXT NOT NULL, account TEXT NOT NULL,
+                    room TEXT NOT NULL, message TEXT NOT NULL, payload TEXT NOT NULL,
+                    state TEXT NOT NULL, media TEXT NOT NULL DEFAULT '[]',
+                    UNIQUE(provider,account,room,message)
+                );
+                CREATE INDEX IF NOT EXISTS outstanding ON events(seq) WHERE state <> 'done';
+            """)
+            with self.db:
+                self.db.execute("INSERT OR IGNORE INTO address VALUES(1,?,?)", (profile, owner))
+                if tuple(self.db.execute("SELECT profile,owner FROM address").fetchone()) != (profile, owner):
+                    raise ValueError("different channel address")
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        self.db.close()
+
+    def reserve(self, event):
+        """Freeze authorized source data before media I/O. Never store signed URLs."""
+        key = tuple(event[x] for x in ("provider", "account", "room", "message"))
+        if not all(key) or not event["sender"] or not (event["text"].strip() or event["files"]):
+            raise ValueError("incomplete channel event")
+        payload = json.dumps(event, sort_keys=True)
+        with self.db:
+            self.db.execute(
+                """INSERT INTO events(provider,account,room,message,payload,state)
+                   VALUES (?,?,?,?,?,?) ON CONFLICT(provider,account,room,message) DO NOTHING""",
+                (*key, payload, "staging" if event["files"] else "ready"))
+            row = self.db.execute(
+                "SELECT seq,state,payload FROM events WHERE provider=? AND account=? AND room=? AND message=?",
+                key).fetchone()
+            if payload != row["payload"]:
+                raise ValueError("conflicting channel event")
+            return row["seq"], row["state"]
+
+    def verify_media(self, row, media):
+        expected = [item["id"] for item in json.loads(row["payload"])["files"]]
+        if expected != [item["id"] for item in media] or len(set(expected)) != len(expected):
+            raise ValueError("incomplete media batch")
+        for item in media:
+            path = Path(item["path"])
+            info = path.lstat()
+            if (path.resolve() != path or path.parent != self.directory / str(row["seq"])
+                    or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or info.st_uid != os.getuid() or info.st_mode & 0o077
+                    or hashlib.sha256(path.read_bytes()).hexdigest() != item["sha256"]
+                    or item["kind"] not in ("image", "voice")
+                    or (item["kind"] == "voice" and not item["transcript"].strip())):
+                raise ValueError("invalid staged media")
+
+    def staged(self, seq, media):
+        row = self.db.execute("SELECT * FROM events WHERE seq=?", (seq,)).fetchone()
+        self.verify_media(row, media)
+        with self.db:
+            if not self.db.execute(
+                    "UPDATE events SET media=?, state='ready' WHERE seq=? AND state='staging'",
+                    (json.dumps(media), seq)).rowcount:
+                raise ValueError("stale media reservation")
+
+    def head(self):
+        return self.db.execute("SELECT * FROM events WHERE state <> 'done' ORDER BY seq LIMIT 1").fetchone()
+
+    def count(self):
+        return self.db.execute("SELECT count(*) FROM events WHERE state <> 'done'").fetchone()[0]
+
+
+async def admit_discord_dm(ledger, binding, bot_id, message, stage):
+    """Call serially in provider order, including replay. True means durably admitted."""
+    if (message.guild is not None or message.author.bot or getattr(message, "webhook_id", None)
+            or str(bot_id) != binding["account"] or str(message.channel.id) != binding["room"]
+            or str(message.author.id) != binding["sender"]):
+        return False
+    files = [{"id": str(a.id), "size": a.size, "type": a.content_type} for a in message.attachments]
+    seq, state = ledger.reserve(dict(provider="discord", account=str(bot_id),
+                                     room=str(message.channel.id), message=str(message.id),
+                                     sender=str(message.author.id), text=message.content or "", files=files))
+    if state == "staging":
+        directory = ledger.directory / str(seq)
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink() or directory.stat().st_mode & 0o077:
+            raise PermissionError("unsafe attachment directory")
+        media = await stage(message.attachments, directory)
+        ledger.staged(seq, media)
+    return True
+
+
 def create_discord_bot(config: dict):
     """Create and configure the Discord bot.
 

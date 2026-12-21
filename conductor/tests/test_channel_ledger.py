@@ -1,0 +1,83 @@
+"""Recovery and exactly-once obligations for an isolated channel attachment."""
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+import bridge
+
+
+def event(number, text="equal", **kwargs):
+    return dict(provider="discord", account="bot", room="dm", sender="person",
+                message=str(number), text=text, files=[], **kwargs)
+
+
+def open_queue(tmp_path):
+    return bridge.ChannelLedger(tmp_path, "profile", "owner")
+
+
+def test_durable_duplicates_and_fifo(tmp_path):
+    q = open_queue(tmp_path)
+    for i in range(100):
+        assert q.reserve(event(i)) == (i+1, "ready")
+    q.close()
+    assert (tmp_path / "channels.sqlite3").stat().st_mode & 0o777 == 0o600
+    q = open_queue(tmp_path)
+    for _ in range(2):
+        for i in range(100):
+            assert q.reserve(event(i)) == (i+1, "ready")
+    with pytest.raises(ValueError):
+        q.reserve(event(3, "changed"))
+    assert q.reserve(dict(event(1), room="other"))[0] == 101
+    assert q.reserve(dict(event(1), provider="telegram"))[0] == 102
+    assert q.reserve(dict(event(1), account="other"))[0] == 103
+    assert q.head()["seq"] == 1
+    assert q.count() == 103
+    q.close()
+    with pytest.raises(ValueError):
+        bridge.ChannelLedger(tmp_path, "other", "owner")
+
+
+def test_media_blocks_later_input_and_requires_full_batch(tmp_path):
+    q = open_queue(tmp_path)
+    payload = dict(event(1, ""), files=[{"id": "1"}, {"id": "2"}])
+    assert q.reserve(payload) == (1, "staging")
+    q.reserve(event(2))
+    q.close()
+    q = open_queue(tmp_path)
+    assert q.head()["state"] == "staging"
+    with pytest.raises(ValueError):
+        q.staged(1, [{"id": "1"}])
+    assert q.head()["state"] == "staging"
+    q.close()
+
+
+def test_refuse_shared_directory(tmp_path):
+    tmp_path.chmod(0o755)
+    with pytest.raises(PermissionError):
+        open_queue(tmp_path)
+
+
+def test_discord_admission_authorizes_before_download(tmp_path):
+    q = open_queue(tmp_path)
+    calls = []
+    async def stage(*args):
+        calls.append(args)
+        raise OSError("media unavailable")
+
+    message = SimpleNamespace(id=12, guild=None, author=SimpleNamespace(bot=False, id=43),
+                              channel=SimpleNamespace(id=5), content="",
+                              attachments=[SimpleNamespace(id=51, size=1, content_type="audio/ogg")])
+    async def run():
+        for key in ["room", "sender", "account"]:
+            binding = dict(account="9", room="5", sender="43")
+            binding[key] = "666"
+            assert not await bridge.admit_discord_dm(q, binding, 9, message, stage)
+        assert not calls and q.count() == 0
+        with pytest.raises(OSError):
+            await bridge.admit_discord_dm(q, dict(account="9", room="5", sender="43"),
+                                          9, message, stage)
+        assert len(calls) == 1
+        assert q.head()["state"] == "staging"
+    asyncio.run(run())
+    q.close()
