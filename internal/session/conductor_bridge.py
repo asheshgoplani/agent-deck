@@ -14,6 +14,8 @@ Dependencies: pip3 install toml aiogram slack-bolt slack-sdk discord.py aiohttp
   - aiogram is only needed if Telegram is configured
   - slack-bolt/slack-sdk are only needed if Slack is configured
   - discord.py is only needed if Discord is configured
+  - Private Discord media needs Pillow (images), av (voice) and a local speech
+    adapter such as faster-whisper with a preinstalled model
   - aiohttp is only needed if Mattermost is configured
 """
 
@@ -3916,6 +3918,183 @@ def create_slack_app(config: dict):
 # ---------------------------------------------------------------------------
 
 
+# Private, pre-authorized DM media. Keep these imports optional for other providers.
+_DISCORD_MEDIA_TYPES = {
+    "image/png": "png", "image/jpeg": "jpeg", "image/webp": "webp", "audio/ogg": "ogg",
+}
+
+
+async def _fetch_discord_media(attachment) -> bytes:
+    # Never use the bot's authenticated API session for a signed CDN link.
+    try:
+        import aiohttp
+
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=30), auto_decompress=False,
+            cookie_jar=aiohttp.DummyCookieJar(), trust_env=False,
+        ) as client:
+            async with client.get(attachment.url, allow_redirects=False) as response:
+                if response.status != 200 or response.content_length not in (None, attachment.size):
+                    raise ValueError("unexpected CDN response")
+                data = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    if len(data) + len(chunk) > attachment.size:
+                        raise ValueError("oversized CDN response")
+                    data.extend(chunk)
+                return bytes(data)
+    except Exception:
+        # HTTP exceptions can include a signed URL.
+        raise ValueError("Discord attachment download failed") from None
+
+
+# Decode outside the gateway process, even for an authenticated sender.
+_MEDIA_DECODER = """
+import io, resource, sys
+resource.setrlimit(resource.RLIMIT_CPU, (15, 15))
+if sys.platform == "linux":
+    resource.setrlimit(resource.RLIMIT_AS, (1024**3, 1024**3))
+def _validate_discord_media(data: bytes, fmt: str) -> None:
+    try:
+        if fmt == "ogg":
+            import av
+
+            with av.open(io.BytesIO(data), format="ogg") as audio:
+                if len(audio.streams) != 1 or len(audio.streams.audio) != 1:
+                    raise ValueError("expected one audio stream")
+                stream = audio.streams.audio[0]
+                if stream.codec_context.name not in ("opus", "libopus"):
+                    raise ValueError("expected Opus")
+                samples = 0
+                for frame in audio.decode(stream):
+                    samples += frame.samples
+                    if frame.sample_rate != 48000 or len(frame.layout.channels) > 2 or samples > 300 * 48000:
+                        raise ValueError("voice note exceeds decoded limit")
+                if not samples:
+                    raise ValueError("empty voice note")
+        else:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(data), formats=[fmt.upper()]) as image:
+                if image.width * image.height > 16_000_000 or getattr(image, "n_frames", 1) != 1:
+                    raise ValueError("image exceeds decoded limit")
+                image.verify()
+            with Image.open(io.BytesIO(data), formats=[fmt.upper()]) as image:
+                image.load()
+    except ImportError:
+        raise RuntimeError("Discord media requires Pillow for images and av for voice") from None
+    except Exception:
+        raise ValueError("invalid or excessive Discord media") from None
+
+
+
+_validate_discord_media(sys.stdin.buffer.read(), sys.argv[1])
+"""
+
+
+def _validate_discord_media(data: bytes, fmt: str) -> None:
+    try:
+        subprocess.run([sys.executable, "-I", "-c", _MEDIA_DECODER, fmt],
+                       input=data, timeout=30, check=True, env={"PATH": os.defpath},
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except subprocess.SubprocessError:
+        raise ValueError("invalid media, decode limit or missing Pillow/av") from None
+
+
+def transcribe_local_voice(path: Path, *, model_dir: Path) -> str:
+    """Optional CPU adapter. Supply a provisioned, trusted faster-whisper model."""
+    if not model_dir.is_absolute() or not model_dir.is_dir():
+        raise ValueError("missing local speech model")
+    # Keep model loading and decode in a time-limited child with no bot environment.
+    script = """
+import sys
+from faster_whisper import WhisperModel
+model = WhisperModel(sys.argv[1], device="cpu", compute_type="int8", local_files_only=True)
+segments, _ = model.transcribe(sys.argv[2])
+for segment in segments:
+    print(segment.text.strip())
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", script, str(model_dir), str(path)],
+        env={"PATH": os.defpath, "HF_HUB_OFFLINE": "1"}, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120, check=True,
+    )
+    return result.stdout.decode("utf-8").strip()
+
+
+async def stage_discord_media(
+    attachments, directory: Path, transcribe: Callable[[Path], str], *, fetch=None,
+) -> list[dict]:
+    """Stage an authorized event in its gateway-owned private directory.
+
+    Only the entire returned manifest may be committed. A failed or interrupted
+    stage leaves the event pending for authenticated refetch, never text-only.
+    The caller owns event retention, including abandoned files after a crash.
+    """
+    import tempfile
+
+    if not attachments:
+        return []
+    if len(attachments) > 10 or directory.resolve(strict=True) != directory:
+        raise ValueError("invalid Discord media batch or path")
+    info = directory.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError("private media directory required")
+    manifest = {}
+    total = 0
+    for item in attachments:
+        key = str(item.id)
+        url = urllib.parse.urlsplit(item.url)
+        fmt = _DISCORD_MEDIA_TYPES.get((item.content_type or "").partition(";")[0].strip().lower())
+        if (not fmt or key in manifest or not re.fullmatch(r"[0-9]+", key)
+                or url.scheme != "https" or url.netloc != "cdn.discordapp.com"
+                or urllib.parse.unquote(url.path.rsplit("/", 1)[-1]) in (".", "..")
+                or not re.fullmatch(rf"/attachments/[0-9]+/{key}/[^/]+", url.path)
+                or not isinstance(item.size, int) or not 0 < item.size <= 10 * 1024 * 1024):
+            raise ValueError("unsupported Discord attachment")
+        total += item.size
+        if total > 25 * 1024 * 1024:
+            raise ValueError("Discord media batch exceeds size limit")
+        manifest[key] = (item, fmt)
+
+    files = []
+    results = []
+    loop = asyncio.get_running_loop()
+    try:
+        for key, (item, fmt) in manifest.items():
+            raw = await (fetch or _fetch_discord_media)(item)
+            if len(raw) != item.size:
+                raise ValueError("Discord attachment length mismatch")
+            await loop.run_in_executor(None, _validate_discord_media, raw, fmt)
+            with tempfile.NamedTemporaryFile(dir=directory, suffix="." + fmt, delete=False) as handle:
+                path = Path(handle.name)
+                files.append(path)
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+            transcript = ""
+            if fmt == "ogg":
+                try:
+                    transcript = (await loop.run_in_executor(None, transcribe, path)).strip()
+                except Exception:
+                    raise ValueError("voice transcription failed") from None
+                if not transcript or len(transcript) > 32000:
+                    raise ValueError("missing or excessive speech transcript")
+            results.append({
+                "id": key, "path": str(path), "sha256": hashlib.sha256(raw).hexdigest(),
+                "kind": "voice" if fmt == "ogg" else "image", "transcript": transcript,
+            })
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return results
+    except BaseException:
+        for path in files:
+            path.unlink(missing_ok=True)
+        raise
+
+
 def extract_discord_forwarded_text(message) -> str:
     """Extract forwarded message text and attachment names from Discord message_snapshots.
 
@@ -3974,6 +4153,178 @@ def extract_discord_forwarded_text(message) -> str:
     if not parts:
         return ""
     return "[Forwarded] " + "\n---\n".join(parts)
+
+
+class ChannelLedger:
+    """One private, supervisor-owned disposable session. Never auto-enrol legacy users."""
+
+    def __init__(self, directory: Path, profile: str, owner: str):
+        import sqlite3
+
+        info = directory.lstat()
+        if (directory.resolve() != directory or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.getuid() or info.st_mode & 0o077):
+            raise PermissionError("channel directory must be private")
+        if not profile or not owner:
+            raise ValueError("missing session address")
+        self.directory = directory
+        self.media_dir = directory / "media"
+        self.media_dir.mkdir(mode=0o700, exist_ok=True)
+        info = self.media_dir.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise PermissionError("unsafe media root")
+        filename = directory / "channels.sqlite3"
+        fd = os.open(filename, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_nlink != 1):
+                raise PermissionError("unsafe channel ledger")
+        finally:
+            os.close(fd)
+        self.db = sqlite3.connect(filename, isolation_level="IMMEDIATE")
+        self.db.row_factory = sqlite3.Row
+        try:
+            self.db.execute("PRAGMA synchronous=FULL")
+            self.db.executescript("""
+                CREATE TABLE IF NOT EXISTS address (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), profile TEXT, owner TEXT
+                );
+                CREATE TABLE IF NOT EXISTS filtered (
+                    account TEXT, room TEXT, message TEXT, reason TEXT,
+                    PRIMARY KEY(account,room,message)
+                );
+                CREATE TABLE IF NOT EXISTS events (
+                    seq INTEGER PRIMARY KEY, provider TEXT NOT NULL, account TEXT NOT NULL,
+                    room TEXT NOT NULL, message TEXT NOT NULL, payload TEXT NOT NULL,
+                    state TEXT NOT NULL, media TEXT NOT NULL DEFAULT '[]',
+                    UNIQUE(provider,account,room,message)
+                );
+                CREATE INDEX IF NOT EXISTS outstanding ON events(seq) WHERE state <> 'done';
+            """)
+            with self.db:
+                self.db.execute("INSERT OR IGNORE INTO address VALUES(1,?,?)", (profile, owner))
+                if tuple(self.db.execute("SELECT profile,owner FROM address").fetchone()) != (profile, owner):
+                    raise ValueError("different channel address")
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        self.db.close()
+
+    def reserve(self, event, *, discord_filter=None):
+        """Freeze authorized source data before media I/O. Never store signed URLs."""
+        key = tuple(event[x] for x in ("provider", "account", "room", "message"))
+        if discord_filter and key[0] != "discord":
+            raise ValueError("unexpected Discord disposition")
+        if not all(key) or not event["sender"] or not (discord_filter or event["text"].strip() or event["files"]):
+            raise ValueError("incomplete channel event")
+        payload = json.dumps(event, sort_keys=True)
+        # All outcomes compete for one source key. The filter reason is an
+        # audit record, never another way to accept the same provider ID.
+        state = "done" if discord_filter else ("staging" if event["files"] else "ready")
+        with self.db:
+            inserted = self.db.execute(
+                """INSERT INTO events(provider,account,room,message,payload,state)
+                   VALUES (?,?,?,?,?,?) ON CONFLICT(provider,account,room,message) DO NOTHING""",
+                (*key, payload, state)).rowcount
+            if inserted and key[0] == "discord":
+                if self.db.execute(
+                        "SELECT 1 FROM filtered WHERE account=? AND room=? AND message=?", key[1:]).fetchone():
+                    # Pre-unification filters lack the original payload. Roll back
+                    # this insert instead of guessing that a retry is identical.
+                    raise ValueError("unverifiable prior Discord filter")
+                if discord_filter:
+                    self.db.execute("INSERT INTO filtered VALUES(?,?,?,?)", (*key[1:], discord_filter))
+            row = self.db.execute(
+                "SELECT seq,state,payload FROM events WHERE provider=? AND account=? AND room=? AND message=?",
+                key).fetchone()
+            if payload != row["payload"]:
+                raise ValueError("conflicting channel event")
+            return row["seq"], row["state"]
+
+    def verify_media(self, row, media):
+        if row is None:
+            raise ValueError("missing media event")
+        files = json.loads(row["payload"])["files"]
+        expected = [item["id"] for item in files]
+        if expected != [item["id"] for item in media] or len(set(expected)) != len(expected):
+            raise ValueError("incomplete media batch")
+        for source, item in zip(files, media):
+            mime = (source["type"] or "").partition(";")[0].strip().lower()
+            fmt = _DISCORD_MEDIA_TYPES.get(mime)
+            if not fmt or item["kind"] != ("voice" if fmt == "ogg" else "image"):
+                raise ValueError("unexpected staged media format")
+            path = Path(item["path"])
+            info = path.lstat()
+            if (path.resolve() != path or path.parent != self.media_dir / str(row["seq"])
+                    or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or info.st_uid != os.getuid() or info.st_mode & 0o077
+                    or not 0 < info.st_size <= 10 * 1024 * 1024 or info.st_size != source["size"]
+                    or hashlib.sha256(path.read_bytes()).hexdigest() != item["sha256"]
+                    or item["kind"] not in ("image", "voice")
+                    or (item["kind"] == "voice" and not item["transcript"].strip())):
+                raise ValueError("invalid staged media")
+
+    def staged(self, seq, media):
+        row = self.db.execute("SELECT * FROM events WHERE seq=?", (seq,)).fetchone()
+        self.verify_media(row, media)
+        with self.db:
+            if not self.db.execute(
+                    "UPDATE events SET media=?, state='ready' WHERE seq=? AND state='staging'",
+                    (json.dumps(media), seq)).rowcount:
+                raise ValueError("stale media reservation")
+
+    def head(self):
+        return self.db.execute("SELECT * FROM events WHERE state <> 'done' ORDER BY seq LIMIT 1").fetchone()
+
+    def count(self):
+        return self.db.execute("SELECT count(*) FROM events WHERE state <> 'done'").fetchone()[0]
+
+
+async def admit_discord_dm(ledger, binding, bot_id, message, stage):
+    """Call serially in provider order, including replay. True means durably admitted."""
+    if (message.guild is not None or message.author.bot or getattr(message, "webhook_id", None)
+            or str(bot_id) != binding["account"] or str(message.channel.id) != binding["room"]
+            or str(message.author.id) != binding["sender"]):
+        return False
+    files = [{"id": str(a.id), "size": a.size, "type": a.content_type} for a in message.attachments]
+    if not all(re.fullmatch(r"[1-9][0-9]*", str(x)) for x in
+               (bot_id, message.id, message.author.id, message.channel.id)):
+        raise ValueError("invalid Discord identity")
+    reason = None
+    if not (message.content or "").strip() and not files:
+        reason = "empty"
+    elif (len(files) > 10 or any(
+            (item["type"] or "").partition(";")[0].strip().lower() not in _DISCORD_MEDIA_TYPES
+            or not isinstance(item["size"], int) or not 0 < item["size"] <= 10 * 1024 * 1024
+            for item in files) or sum(item["size"] for item in files) > 25 * 1024 * 1024):
+        reason = "unsupported media"
+    if not reason:
+        for item in message.attachments:
+            if hasattr(item, "url") and not urllib.parse.urlsplit(item.url).path.startswith(
+                    f"/attachments/{message.channel.id}/"):
+                raise ValueError("unexpected Discord attachment room")
+    event = dict(provider="discord", account=str(bot_id), room=str(message.channel.id),
+                 message=str(message.id), sender=str(message.author.id), text=message.content or "", files=files)
+    seq, state = ledger.reserve(event, discord_filter=reason)
+    if state == "staging":
+        directory = ledger.media_dir / str(seq)
+        directory.mkdir(mode=0o700, exist_ok=True)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise PermissionError("unsafe attachment directory")
+        # Also persist the sequence directory name, including after a retry.
+        for parent in (ledger.directory, ledger.media_dir):
+            fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        media = await stage(message.attachments, directory)
+        ledger.staged(seq, media)
+    return True
 
 
 def create_discord_bot(config: dict):
