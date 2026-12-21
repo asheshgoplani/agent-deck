@@ -710,3 +710,150 @@ func TestTriggerScanLegacyAndAgeBound(t *testing.T) {
 		t.Errorf("rekeyed legacy mute = %v, want %v", got, until)
 	}
 }
+
+func TestTriggerSharedMuteReceiver(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "0")
+	db := openRunTestDB(t)
+	a := triggers.Found{Kind: "systemd", Unit: "a", Target: "ops", TargetProfile: "work", Source: "heartbeat:poll"}
+	b := a
+	b.Unit = "b"
+	if err := triggers.ApplyScan(db, "", "box", []triggers.Found{a}); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(time.Hour).Truncate(time.Second)
+	if err := triggers.SetMute(db, "", a.ID(), until); err != nil {
+		t.Fatal(err)
+	}
+	if err := triggers.ApplyScan(db, "", "box", []triggers.Found{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	fire := sendTriggerFire{db: db, source: triggers.Source{Kind: "heartbeat", Name: "poll", UnitKind: "systemd", Unit: "a"}, target: "ops", targetProfile: "work"}
+	if got, _ := fire.mutedUntil(); !got.Equal(until) {
+		t.Errorf("a mute = %v, want %v", got, until)
+	}
+	fire.source.Unit = "b"
+	if got, _ := fire.mutedUntil(); !got.IsZero() {
+		t.Errorf("b incorrectly muted until %v", got)
+	}
+}
+
+func TestTriggerSharedMuteCLI(t *testing.T) {
+	home := t.TempDir()
+	dir := triggers.DefaultScanDirs(home).SystemdUser
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, unit := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(dir, unit+".service"), []byte("[Service]\nExecStart=agent-deck session send ops hi --source heartbeat:poll\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		out, stderr, code := runAgentDeck(t, home, append([]string{"triggers"}, args...)...)
+		if code != 0 {
+			t.Fatalf("%v: exit %d: %s %s", args, code, out, stderr)
+		}
+		return out
+	}
+	type member struct {
+		ID    string     `json:"mute_id"`
+		Unit  string     `json:"unit"`
+		Until *time.Time `json:"muted_until"`
+	}
+	list := func() []member {
+		t.Helper()
+		var doc struct {
+			Triggers []struct {
+				Members []member `json:"mute_targets"`
+			} `json:"triggers"`
+		}
+		out := run("--all", "--json")
+		if err := json.Unmarshal([]byte(out), &doc); err != nil || len(doc.Triggers) != 1 || len(doc.Triggers[0].Members) != 2 {
+			t.Fatalf("want two individual mute targets: %s (%v)", out, err)
+		}
+		return doc.Triggers[0].Members
+	}
+	run("scan")
+	m := list()
+	if m[0].Unit != "a" || m[1].Unit != "b" || m[0].ID == "" || m[0].ID == m[1].ID {
+		t.Fatalf("indistinguishable targets: %+v", m)
+	}
+	run("mute", m[0].ID, "--for", "2h")
+	if got := list(); got[0].Until == nil || got[1].Until != nil {
+		t.Fatalf("mute leaked: %+v", got)
+	}
+	run("mute", m[1].ID, "--for", "1h")
+	both := list()
+	if both[1].Until == nil || !both[0].Until.After(*both[1].Until) {
+		t.Fatalf("independent deadlines: %+v", both)
+	}
+	if err := os.Rename(dir, dir+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	run("scan")
+	got := list()
+	table := run("--all")
+	for i, target := range got {
+		if target.Until == nil || !target.Until.Equal(*both[i].Until) || !strings.Contains(table, target.ID) {
+			t.Errorf("missing retained target %v in %s", target, table)
+		}
+	}
+	run("unmute", m[0].ID)
+	run("scan")
+	if rows := listTriggers(t, home, "--all").Triggers; len(rows) != 1 || rows[0].MutedUntil == nil || *rows[0].MutedUntil != both[1].Until.Format(time.RFC3339) {
+		t.Errorf("unmuting a changed b: %+v", rows)
+	}
+}
+
+func TestTriggerProbeStampThroughPruning(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "0")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	db := openRunTestDB(t)
+	dir := triggers.DefaultScanDirs(home).SystemdUser
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(home, "poll.sh")
+	if err := os.WriteFile(script, []byte("agent-deck session send ops hi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "poll.service"), []byte("[Service]\nExecStart=/bin/sh "+script+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scan := func() int {
+		t.Helper()
+		n, err := runTriggerScan(db, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if scan() != 1 {
+		t.Fatal("script not discovered")
+	}
+	if err := db.SetMeta("triggers_scanned_at", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(script, script+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	for miss := 1; miss <= 6; miss++ {
+		if scan() != 0 {
+			t.Fatal("unreadable script discovered")
+		}
+		if stamp, err := db.GetMeta("triggers_scanned_at"); err != nil || stamp != "1" {
+			t.Errorf("miss %d advanced stamp to %q: %v", miss, stamp, err)
+		}
+		if row, err := db.GetTrigger("systemd:poll"); err != nil || miss >= 3 && row != nil {
+			t.Errorf("miss %d retained row %+v: %v", miss, row, err)
+		}
+	}
+	if err := os.Rename(script+".saved", script); err != nil {
+		t.Fatal(err)
+	}
+	if scan() != 1 || triggers.ScanStale(db, time.Hour, time.Now()) {
+		t.Fatal("successful probe did not restore complete stamp")
+	}
+}

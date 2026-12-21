@@ -152,3 +152,101 @@ func TestScanOnlyMuteDuringAbsence(t *testing.T) {
 		t.Errorf("unmute lost: %v", got)
 	}
 }
+
+// A shared source has one receiver deadline but no runnable binding. Once
+// the collision resolves, only the original four-field key keeps its mute.
+func TestProbeCollideThenSingle(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "0")
+	a := Found{Kind: KindLaunchd, Unit: "a", Source: "heartbeat:ops", Verb: "send", Target: "x", TargetProfile: "work"}
+	until := time.Now().Add(time.Hour).Truncate(time.Second)
+	for _, change := range []string{"unit", "scheduler", "target", "profile"} {
+		t.Run(change, func(t *testing.T) {
+			db := openDB(t)
+			scan := func(found ...Found) {
+				t.Helper()
+				if err := ApplyScan(db, "", "box", found); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b := a
+			switch change {
+			case "unit":
+				b.Unit = "b"
+			case "scheduler":
+				b.Kind = KindSystemd
+			case "target":
+				b.Target = "y"
+			case "profile":
+				b.TargetProfile = "home"
+			}
+			scan(a)
+			if err := SetMute(db, "", a.ID(), until); err != nil {
+				t.Fatal(err)
+			}
+			scan(a, b)
+			if row, err := db.GetTrigger(a.ID()); err != nil || row == nil || row.Unit != "" || row.Target != "" || !row.MutedUntil.Equal(until) {
+				t.Errorf("shared source = %+v, %v", row, err)
+			}
+			scan(b, a)
+			scan(b)
+			if got := MutedUntil(db, b.ID(), time.Now()); !got.IsZero() {
+				t.Errorf("different identity inherited %v", got)
+			}
+			scan(a, b)
+			scan(a)
+			if got := MutedUntil(db, a.ID(), time.Now()); !got.Equal(until) {
+				t.Errorf("original identity lost deadline: %v", got)
+			}
+		})
+	}
+}
+
+func TestSharedSourceMuteDeadlines(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "0")
+	db := openDB(t)
+	a := Found{Kind: KindSystemd, Unit: "a", Source: "heartbeat:ops", Target: "ops"}
+	b := a
+	b.Unit, b.Source = "b", "heartbeat:other"
+	scan := func(found ...Found) {
+		t.Helper()
+		if err := ApplyScan(db, "", "box", found); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().Truncate(time.Second)
+	short, long := now.Add(time.Hour), now.Add(2*time.Hour)
+	scan(a, b)
+	for id, deadline := range map[string]time.Time{a.ID(): long, b.ID(): short} {
+		if err := SetMute(db, "", id, deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared := b
+	shared.Source = a.Source
+	scan(a, shared)
+	if err := SetMute(db, "", a.ID(), time.Time{}); err == nil {
+		t.Errorf("ambiguous unmute accepted")
+	}
+	if got := MutedUntil(db, a.ID(), now); !got.Equal(long) {
+		t.Errorf("shared deadline = %v, want %v", got, long)
+	}
+	scan(a, b)
+	if got := MutedUntil(db, b.ID(), now); !got.Equal(short) {
+		t.Errorf("short deadline = %v, want %v", got, short)
+	}
+	scan(a, shared)
+	scan()
+	if err := SetMute(db, "", a.ID(), long.Add(time.Hour)); err == nil {
+		t.Errorf("ambiguous detached mute accepted")
+	}
+	if err := SetMute(db, "", "@mute/heartbeat%3Aops/systemd/a/ops/", time.Time{}); err != nil {
+		t.Errorf("unmute detached a: %v", err)
+	}
+	scan(a, b)
+	if got := MutedUntil(db, a.ID(), now); !got.IsZero() {
+		t.Errorf("unmuted a still muted until %v", got)
+	}
+	if got := MutedUntil(db, b.ID(), now); !got.Equal(short) {
+		t.Errorf("unmuting a changed b to %v, want %v", got, short)
+	}
+}
