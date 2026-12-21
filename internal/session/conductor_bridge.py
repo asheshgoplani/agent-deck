@@ -4327,6 +4327,10 @@ async def admit_discord_dm(ledger, binding, bot_id, message, stage):
     return True
 
 
+class CandidateRefused(RuntimeError):
+    """The supervisor has fenced the candidate and confirmed no activation."""
+
+
 class SessionChannels:
     """Supervisor interface for a fresh isolated session, never a legacy pane.
 
@@ -4441,12 +4445,11 @@ class SessionChannels:
                 raise ValueError("unreconciled channel delivery")
             row = db.execute("SELECT * FROM route").fetchone()
             proof = dict(operation=operation, worker=row["candidate"], epoch=row["epoch"]+1)
-            # Contract for this read-only canary adapter: RuntimeError reports a
-            # definite, fenced refusal. An ambiguous timeout, cancellation or
-            # mismatched proof requires explicit supervisor reconciliation.
+            # Only a fenced refusal allows automatic rollback. Unknown errors
+            # require explicit supervisor reconciliation.
             try:
                 verified = await verify(proof.copy())
-            except RuntimeError:
+            except CandidateRefused:
                 self.abort_switch(operation)
                 raise
             if verified != proof:
@@ -4578,8 +4581,17 @@ class SessionChannels:
             return True
 
 
-async def serve_channel_lab(route, socket, verify):
-    """Serve the disposable CLI. Caller owns the private directory and server."""
+async def serve_channel_lab(route, socket, verify, operator_pids):
+    """Linux lab only. Supervisor registers each CLI child for one request.
+
+    The supervisor owns the private directory, server and live child processes.
+    Remove each registration before reaping a child, including on failure.
+    """
+    import socket as net
+    import struct
+
+    if not sys.platform.startswith("linux") or not hasattr(net, "SO_PEERCRED"):
+        raise RuntimeError("channel lab requires Linux peer credentials")
     info = socket.parent.lstat()
     if (socket.parent.resolve() != socket.parent or info.st_uid != os.getuid()
             or not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077
@@ -4587,8 +4599,14 @@ async def serve_channel_lab(route, socket, verify):
         raise PermissionError("fresh disposable channel socket required")
 
     async def control(reader, writer):
+        reply = dict(lab=False)
         try:
+            peer = writer.get_extra_info("socket")
+            pid, uid, _ = struct.unpack("3i", peer.getsockopt(net.SOL_SOCKET, net.SO_PEERCRED, 12))
             request = json.loads(await asyncio.wait_for(reader.readline(), timeout=3))
+            if uid != os.getuid() or pid <= 0 or pid not in operator_pids:
+                raise PermissionError("unregistered operator")
+            operator_pids.remove(pid)
             state = route.status()
             if (request["profile"] != state["profile"] or request["owner"] != state["owner"]
                     or request["target"] not in ("claude", "codex", "agy", "status")):
@@ -4611,9 +4629,8 @@ async def serve_channel_lab(route, socket, verify):
             reply = dict(lab=False)
         finally:
             try:
-                if "reply" in locals():
-                    writer.write(json.dumps(reply).encode() + b"\n")
-                    await writer.drain()
+                writer.write(json.dumps(reply).encode() + b"\n")
+                await writer.drain()
             finally:
                 writer.close()
                 await writer.wait_closed()

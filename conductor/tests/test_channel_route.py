@@ -241,15 +241,19 @@ def test_control_rejects_foreign_owner(tmp_path):
             async def verify(challenge):
                 return challenge
             path = Path(root) / "control"
-            server = await bridge.serve_channel_lab(route, path, verify)
+            import os
+            allowed = set()
+            server = await bridge.serve_channel_lab(route, path, verify, allowed)
             async with server:
-                for owner in ("foreign", "owner"):
+                for owner, authorized in [("owner", False), ("foreign", True), ("owner", True)]:
+                    if authorized:
+                        allowed.add(os.getpid())
                     r, w = await asyncio.open_unix_connection(str(path))
                     request = dict(profile="channel-test", owner=owner, target="agy")
                     w.write(json.dumps(request).encode() + b"\n")
                     await w.drain()
                     reply = json.loads(await r.readline())
-                    assert bool(reply.get("lab")) == (owner == "owner")
+                    assert bool(reply.get("lab")) == (owner == "owner" and authorized)
                     w.close()
                     await w.wait_closed()
             assert route.status()["worker"] == "agy"
@@ -280,5 +284,21 @@ def test_status_exposes_unpublished_operation_for_verified_abort(tmp_path):
     with pytest.raises(TimeoutError):
         asyncio.run(route.switch("agy", verify))
     route.abort_switch(route.status()["operation"])
+    assert not route.status()["switching"]
+    route.queue.close()
+
+
+def test_only_definite_refusal_reopens_route(tmp_path):
+    route = make_route(tmp_path, [], [])
+    async def verify(challenge):
+        raise RuntimeError("unexpected verifier failure")
+    with pytest.raises(RuntimeError):
+        asyncio.run(route.switch("agy", verify))
+    assert route.status()["switching"]
+    route.abort_switch(route.status()["operation"])
+    async def refused(challenge):
+        raise bridge.CandidateRefused()
+    with pytest.raises(bridge.CandidateRefused):
+        asyncio.run(route.switch("agy", refused))
     assert not route.status()["switching"]
     route.queue.close()

@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -42,11 +43,11 @@ func switchLab(profile, owner, target string) (channelLabState, error) {
 		return result, fmt.Errorf("invalid channel lab directory")
 	}
 	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+	if err != nil || !ownedLabPath(info) || !info.IsDir() || info.Mode().Perm() != 0700 {
 		return result, fmt.Errorf("private channel lab directory required")
 	}
 	info, err = os.Lstat(socket)
-	if err != nil || info.Mode()&os.ModeSocket == 0 {
+	if err != nil || !ownedLabPath(info) || info.Mode()&os.ModeSocket == 0 {
 		return result, fmt.Errorf("missing channel lab socket")
 	}
 	conn, err := net.DialTimeout("unix", socket, 2*time.Second)
@@ -93,4 +94,9 @@ func handleChannelLab(profile string, args []string) {
 		return
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(result)
+}
+
+func ownedLabPath(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(stat.Uid) == os.Getuid()
 }
