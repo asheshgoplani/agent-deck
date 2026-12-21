@@ -574,13 +574,13 @@ func selfUpdateReleaseServer(t *testing.T, archive, checksums []byte, checksumsS
 		w.WriteHeader(checksumsStatus)
 		_, _ = w.Write(checksums)
 	})
-	srv := httptest.NewServer(mux)
+	srv := releaseFixtureServer(t, mux)
 
 	rel := &Release{
 		TagName: "v1.2.3",
 		Assets: []Asset{
-			{Name: "agent-deck_1.2.3_linux_amd64.tar.gz", BrowserDownloadURL: srv.URL + "/agent-deck_1.2.3_linux_amd64.tar.gz"},
-			{Name: ChecksumsAssetName, BrowserDownloadURL: srv.URL + "/checksums.txt"},
+			{Name: "agent-deck_1.2.3_linux_amd64.tar.gz", BrowserDownloadURL: fixtureRelease + "agent-deck_1.2.3_linux_amd64.tar.gz"},
+			{Name: ChecksumsAssetName, BrowserDownloadURL: fixtureRelease + "checksums.txt"},
 		},
 	}
 	return rel, srv.Close

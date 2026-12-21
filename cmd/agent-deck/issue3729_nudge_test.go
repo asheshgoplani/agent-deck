@@ -22,7 +22,7 @@ import (
 // rate-limited first check retries after reset and succeeds instead of giving up.
 func TestCheckForTrigger_NudgeFallbackRetriesRateLimitAndSucceeds(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	reset := now.Add(4 * time.Minute)
+	reset := now.Add(45 * time.Minute)
 	var slept []time.Duration
 	opts := update.RetryOptions{
 		Now: func() time.Time { return now },
@@ -157,12 +157,10 @@ func (s stubNudgeLogProber) FetchUpdateLogTail(context.Context) ([]byte, error) 
 func TestCheckJSON_SurfacesPolledRemoteUpdateLogOutcome(t *testing.T) {
 	setupRemoteListJSONTest(t)
 	nudgedAt := time.Now().UTC().Add(-15 * time.Second).Truncate(time.Second)
-	require.NoError(t, session.RecordRemoteNudges("1.16.44", []session.NudgeResult{
-		{Name: "deckbox", Outcome: session.NudgeOutcomeSent},
-	}, nudgedAt))
+	seedNudgeRun(t, nudgedAt, "nudged")
 
 	failedLog := fmt.Sprintf(
-		`{"time":%q,"level":"ERROR","msg":"unattended_check_failed","component":"update","trigger":"nudge","pid":4242,"err":"GitHub API rate limit exceeded"}`+"\n",
+		`{"time":%q,"level":"ERROR","msg":"unattended_check_failed","component":"update","trigger":"nudge","run_id":"aaaaaaaabbbbbbbbccccccccdddddddd","pid":4242,"err":"GitHub API rate limit exceeded /home/user99 user99@host99 token=sample99"}`+"\n",
 		nudgedAt.Add(3*time.Second).Format(time.RFC3339),
 	)
 	prev := remoteProbeRunner
@@ -195,4 +193,190 @@ func TestCheckJSON_SurfacesPolledRemoteUpdateLogOutcome(t *testing.T) {
 	printFailedRemoteNudges(&text, nudges)
 	assert.Contains(t, text.String(), "deckbox: asked for v1.16.44")
 	assert.Contains(t, text.String(), "rate limit exceeded")
+	raw, err := os.ReadFile(session.RemoteNudgesPath())
+	require.NoError(t, err)
+	for _, s := range []string{"user99", "host99", "sample99", "/home/"} {
+		assert.NotContains(t, string(raw)+buf.String()+text.String(), s)
+	}
+	assert.NotContains(t, buf.String(), fixtureNudgeID)
+}
+
+func TestNudgeInstallRechecksUnderLock(t *testing.T) {
+	h := newUnattendedHarness(t, availableInfo())
+	exe := filepath.Join(h.deps.lockDir, "agent-deck")
+	writeVersion := func(v string) {
+		// The fake binary refuses a version probe outside the lock.
+		script := fmt.Sprintf("#!/bin/sh\ntest -f '%s' || exit 1\necho 'Agent Deck v%s'\n", filepath.Join(h.deps.lockDir, update.UpdateLockFileName), v)
+		require.NoError(t, os.WriteFile(exe, []byte(script), 0755))
+	}
+	writeVersion(h.deps.version)
+	h.deps.detectHomebrew = func() (string, string, bool, error) { return exe, "", false, nil }
+	installs := 0
+	h.deps.install = func(v string, _ *update.FlipRecorder) error { installs++; writeVersion(v); return nil }
+	// Pause the nudge after its decision. A daemon with the same decision
+	// wins and releases the lock before the nudge resumes.
+	nudge := h.deps
+	nudge.trigger = "nudge"
+	nudge.check = func() (*update.UpdateInfo, error) {
+		info := availableInfo()
+		require.Equal(t, exitUpdateOK, runUnattendedUpdate(h.deps))
+		return info, nil
+	}
+	require.Equal(t, exitUpdateOK, runUnattendedUpdate(nudge))
+	require.Equal(t, 1, installs)
+}
+
+const fixtureNudgeID = "aaaaaaaabbbbbbbbccccccccdddddddd"
+
+func seedNudgeRun(t *testing.T, at time.Time, launch string) {
+	t.Helper()
+	path := session.RemoteNudgesPath()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	record := fmt.Sprintf(`{"remotes":{"deckbox":{"remote":"deckbox","ok":true,"asked_version":"1.16.44","outcome":%q,"at":%q,"run_id":%q}}}`, launch, at.Format(time.RFC3339Nano), fixtureNudgeID)
+	require.NoError(t, os.WriteFile(path, []byte(record), 0600))
+}
+
+func TestNudgePollRunIdentityAndExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name, launch, id, want string
+		age                    time.Duration
+	}{
+		{"earlier run", "nudged", "11111111222222223333333344444444", "nudged", time.Minute},
+		{"no identity", "nudged", "", "nudged", time.Minute},
+		{"expired", "nudged", fixtureNudgeID, "nudged", 3 * time.Hour},
+		{"detached fallback", "fallback", fixtureNudgeID, "installed", 45 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupRemoteListJSONTest(t)
+			at := time.Now().Add(-tc.age)
+			seedNudgeRun(t, at, tc.launch)
+			trigger := "nudge"
+			if tc.launch == "fallback" {
+				trigger = "nudge-fallback"
+			}
+			data := fmt.Sprintf(`{"time":%q,"msg":"unattended_update_done","trigger":%q,"run_id":%q,"installed":"1.16.44"}`, at.Add(time.Second).Format(time.RFC3339), trigger, tc.id)
+			prev := remoteProbeRunner
+			remoteProbeRunner = func(string, session.RemoteConfig) remoteProber {
+				return stubNudgeLogProber{version: "1.16.43", logData: []byte(data)}
+			}
+			t.Cleanup(func() { remoteProbeRunner = prev })
+			_ = probeRemoteVersions(context.Background(), map[string]session.RemoteConfig{"deckbox": {Host: "u@deckbox"}})
+			require.Equal(t, tc.want, session.LoadRemoteNudges()[0].Outcome)
+		})
+	}
+}
+
+func TestNudgeRetriesPublishingTag(t *testing.T) {
+	calls := 0
+	check := checkForTrigger("nudge-fallback", func() (*update.UpdateInfo, error) {
+		calls++
+		if calls == 1 {
+			return &update.UpdateInfo{LatestVersion: "1.17.0", PublishingVersion: "1.17.0"}, nil
+		}
+		return availableInfo(), nil
+	}, update.RetryOptions{Sleep: func(context.Context, time.Duration) error { return nil }})
+	got, err := check()
+	require.NoError(t, err)
+	require.True(t, got.Available)
+	require.Equal(t, 2, calls)
+}
+
+func TestNudgeRunAuditCorrelation(t *testing.T) {
+	for _, trigger := range []string{"nudge", "nudge-fallback"} {
+		t.Run(trigger, func(t *testing.T) {
+			writeUpdatesConfig(t, "[updates]\ncheck_enabled=true\nauto_install=true\n")
+			t.Setenv("AGENTDECK_NUDGE_RUN_ID", fixtureNudgeID)
+			d, closeLog := realUnattendedDeps(trigger)
+			d.ensureTimer = nil
+			d.drainPending = nil
+			d.check = func() (*update.UpdateInfo, error) { return &update.UpdateInfo{}, nil }
+			code := runUnattendedUpdate(d)
+			closeLog()
+			require.Equal(t, exitUpdateOK, code)
+			raw, err := os.ReadFile(filepath.Join(d.lockDir, update.AuditLogFileName))
+			require.NoError(t, err)
+			require.Contains(t, string(raw), `"run_id":"`+fixtureNudgeID+`"`)
+		})
+	}
+}
+
+type nestedNudgeProbe struct {
+	stubNudgeLogProber
+	beforeReturn func()
+}
+
+func (n nestedNudgeProbe) FetchUpdateLogTail(context.Context) ([]byte, error) {
+	if n.beforeReturn != nil {
+		n.beforeReturn()
+	}
+	return n.logData, nil
+}
+
+func TestNudgePollCannotUndoTerminal(t *testing.T) {
+	setupRemoteListJSONTest(t)
+	at := time.Now().Add(-time.Minute)
+	seedNudgeRun(t, at, "nudged")
+	remotes := map[string]session.RemoteConfig{"deckbox": {Host: "u@deckbox"}}
+	ctx := context.Background()
+	prev := remoteProbeRunner
+	t.Cleanup(func() { remoteProbeRunner = prev })
+	entry := func(msg string, offset time.Duration) stubNudgeLogProber {
+		data := fmt.Sprintf(`{"time":%q,"msg":%q,"trigger":"nudge","run_id":%q,"installed":"1.16.44"}`, at.Add(offset).Format(time.RFC3339), msg, fixtureNudgeID)
+		return stubNudgeLogProber{version: "1.16.43", logData: []byte(data)}
+	}
+	remoteProbeRunner = func(string, session.RemoteConfig) remoteProber {
+		return nestedNudgeProbe{entry("unattended_check_retry_scheduled", time.Second), func() {
+			remoteProbeRunner = func(string, session.RemoteConfig) remoteProber { return entry("unattended_update_done", 2*time.Second) }
+			_ = probeRemoteVersions(ctx, remotes)
+		}}
+	}
+	_ = probeRemoteVersions(ctx, remotes)
+	require.Equal(t, "installed", session.LoadRemoteNudges()[0].Outcome)
+}
+
+func TestNudgeOutputRedactsOldRecords(t *testing.T) {
+	raw := []session.RemoteNudgeRecord{{Remote: "deckbox", AskedVersion: "1.16.44", Outcome: "failed", Error: "/home/user99 user99@host99 token=sample99"}}
+	doc := buildUpdateCheckJSON(&update.UpdateInfo{}, session.UpdateSettings{}, update.TimerStatus{}, "", nil, nil, raw...)
+	var buf bytes.Buffer
+	require.NoError(t, printUpdateCheckJSON(&buf, doc))
+	printFailedRemoteNudges(&buf, raw)
+	for _, s := range []string{"user99", "host99", "sample99", "/home/"} {
+		assert.NotContains(t, buf.String(), s)
+	}
+}
+
+func TestNudgePollReportsSafeProgressAndTerminalStatus(t *testing.T) {
+	setupRemoteListJSONTest(t)
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	prev := remoteProbeRunner
+	t.Cleanup(func() { remoteProbeRunner = prev })
+	for _, tc := range []struct{ msg, fields, want, detail string }{
+		{"unattended_update_start", "", "running", ""},
+		{"unattended_check_retry_scheduled", `,"err":"user99@host99","reason":"rate_limit"`, "retrying", "rate_limit"},
+		{"unattended_check_retry_scheduled", `,"reason":"/home/user99"`, "retrying", ""},
+		{"unattended_skipped", `,"reason":"current"`, "current", "current"},
+		{"unattended_skipped", `,"reason":"auto_install_off"`, "skipped", "auto_install_off"},
+		{"unattended_skipped", `,"reason":"token=sample99"`, "skipped", ""},
+		{"unattended_update_done", `,"installed":"1.16.44-user99@host99"`, "nudged", ""},
+		{"unattended_hygiene_failed", `,"err":"token=sample99"`, "failed", ""},
+	} {
+		t.Run(tc.msg+"/"+tc.want, func(t *testing.T) {
+			seedNudgeRun(t, at, "nudged")
+			data := fmt.Sprintf("partial line\n"+`{"time":%q,"msg":%q,"trigger":"nudge","run_id":%q%s}`+"\n"+`{"time":%q,"msg":"unattended_update_done","trigger":"timer","installed":"1.17.0"}`, at.Format(time.RFC3339), tc.msg, fixtureNudgeID, tc.fields, at.Format(time.RFC3339))
+			remoteProbeRunner = func(string, session.RemoteConfig) remoteProber {
+				return stubNudgeLogProber{version: "1.16.43", logData: []byte(data)}
+			}
+			_ = probeRemoteVersions(context.Background(), map[string]session.RemoteConfig{"deckbox": {Host: "u@deckbox"}})
+			rec := session.LoadRemoteNudges()[0]
+			require.Equal(t, tc.want, rec.Outcome)
+			raw, err := os.ReadFile(session.RemoteNudgesPath())
+			require.NoError(t, err)
+			for _, s := range []string{"user99", "host99", "sample99"} {
+				require.NotContains(t, string(raw), s)
+			}
+			if tc.detail != "" {
+				require.Contains(t, string(raw), `"remote_detail": "`+tc.detail+`"`)
+			}
+		})
+	}
 }

@@ -191,6 +191,10 @@ func buildUpdateCheckJSON(info *update.UpdateInfo, settings session.UpdateSettin
 	if pending == nil {
 		pending = []update.PendingAgent{}
 	}
+	public := make([]session.RemoteNudgeRecord, 0, len(nudges))
+	for _, r := range nudges {
+		public = append(public, r.Public())
+	}
 	return updateCheckJSON{
 		Current:             info.CurrentVersion,
 		Latest:              info.LatestVersion,
@@ -203,7 +207,7 @@ func buildUpdateCheckJSON(info *update.UpdateInfo, settings session.UpdateSettin
 		OnDisk:              onDisk,
 		RunningTUIs:         tuis,
 		PendingLaunchAgents: pending,
-		RemoteNudges:        nudges,
+		RemoteNudges:        public,
 		ShadowedBy:          []update.ShadowCopy{},
 	}
 }
@@ -382,6 +386,20 @@ func runUnattendedUpdate(d unattendedDeps) int {
 	}
 	defer release()
 
+	// A nudge and the daemon can both have observed the old executable.
+	// Check the install target again while exclusively holding the lock.
+	installed, probeErr := update.ProbeBinaryVersion(execPath)
+	if probeErr != nil {
+		fmt.Fprintln(d.out, "Cannot verify the installed version under the update lock")
+		log.Error("unattended_preflight_failed", slog.String("reason", "version_probe"))
+		return exitUpdateFailed
+	}
+	if !update.ReleaseSupersedes(info.LatestVersion, installed) {
+		fmt.Fprintf(d.out, "v%s is already installed; nothing to do\n", installed)
+		log.Info("unattended_skipped", slog.String("reason", "already_installed"))
+		return exitUpdateOK
+	}
+
 	if err := d.preflight(); err != nil {
 		fmt.Fprintf(d.out, "Refusing to install v%s: post-install launchd hygiene cannot run (%v)\n", info.LatestVersion, err)
 		log.Error("unattended_preflight_failed", slog.String("err", err.Error()))
@@ -485,6 +503,9 @@ func realUnattendedDeps(trigger string) (unattendedDeps, func()) {
 	var invalidate func()
 	if isNudgeTrigger(trigger) {
 		invalidate = update.InvalidateCache
+		if id := os.Getenv(session.NudgeRunIDEnv); session.ValidNudgeRunID(id) {
+			log = log.With(slog.String("run_id", id))
+		}
 	}
 	return unattendedDeps{
 		version:     Version,
@@ -950,6 +971,7 @@ func printPendingLaunchAgents() {
 func printFailedRemoteNudges(out io.Writer, nudges []session.RemoteNudgeRecord) {
 	var lines []string
 	for _, n := range nudges {
+		n = n.Public()
 		if !n.OK {
 			lines = append(lines, fmt.Sprintf("  %s: asked for v%s at %s: %s", n.Remote, n.AskedVersion, n.At.Local().Format("2006-01-02 15:04"), n.Error))
 		}

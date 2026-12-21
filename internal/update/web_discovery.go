@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"runtime"
 	"sort"
 	"strings"
@@ -32,7 +31,7 @@ import (
 const (
 	defaultAPIBaseURL    = "https://api.github.com"
 	defaultWebBaseURL    = "https://github.com"
-	webBaseURLEnv        = "AGENTDECK_GITHUB_WEB_BASE_URL"
+	releaseRoot          = defaultWebBaseURL + "/" + GitHubRepo + "/releases/"
 	maxReleaseTagLen     = 64
 	maxReleaseAssetLen   = 128
 	maxWebChecksumsBytes = 1 << 20
@@ -42,18 +41,9 @@ const (
 
 var errWebChecksumsNotFound = errors.New("release checksums.txt not found")
 
-// effectiveWebBaseURL returns the base URL for non-API GitHub web discovery.
-// In production (default apiBaseURL) it returns https://github.com. When a
-// test or sandbox overrides apiBaseURL without setting AGENTDECK_GITHUB_WEB_BASE_URL,
-// it returns "" so fake-API tests stay isolated from live github.com.
-func effectiveWebBaseURL() string {
-	if v := strings.TrimSpace(os.Getenv(webBaseURLEnv)); v != "" {
-		return strings.TrimRight(v, "/")
-	}
-	if strings.TrimRight(apiBaseURL, "/") == defaultAPIBaseURL {
-		return defaultWebBaseURL
-	}
-	return ""
+// A sandbox using the existing API fixture must stay off the live web.
+func webDiscoveryEnabled() bool {
+	return strings.TrimRight(apiBaseURL, "/") == defaultAPIBaseURL
 }
 
 // isValidReleaseTag strictly validates a release tag extracted from a redirect
@@ -135,30 +125,14 @@ func isValidReleaseAssetName(name string) bool {
 	return true
 }
 
-func webReleaseURL(webBase, tag string) string {
-	return fmt.Sprintf("%s/%s/releases/tag/%s", strings.TrimRight(webBase, "/"), GitHubRepo, tag)
-}
-
-func webDownloadURL(webBase, tag, assetName string) string {
-	return fmt.Sprintf("%s/%s/releases/download/%s/%s", strings.TrimRight(webBase, "/"), GitHubRepo, tag, assetName)
-}
-
-func parseWebBaseURL(webBase string) (*url.URL, error) {
-	u, err := url.Parse(strings.TrimRight(webBase, "/"))
-	if err != nil {
-		return nil, fmt.Errorf("invalid web base URL: %w", err)
-	}
-	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return nil, fmt.Errorf("invalid web base URL %q", webBase)
-	}
-	return u, nil
-}
+func webReleaseURL(tag string) string        { return releaseRoot + "tag/" + tag }
+func webDownloadURL(tag, name string) string { return releaseRoot + "download/" + tag + "/" + name }
 
 // parseReleaseTagFromRedirect strictly validates the Location header from
-// <webBase>/<repo>/releases/latest and extracts the release tag.
+// github.com/<repo>/releases/latest and extracts the release tag.
 // It refuses cross-host redirects, scheme downgrades, query/fragment injection,
 // encoded path tricks, and malformed tags.
-func parseReleaseTagFromRedirect(reqURL *url.URL, loc string, expectedBase *url.URL) (string, error) {
+func parseReleaseTagFromRedirect(reqURL *url.URL, loc string) (string, error) {
 	loc = strings.TrimSpace(loc)
 	if loc == "" {
 		return "", errors.New("empty redirect Location")
@@ -167,16 +141,10 @@ func parseReleaseTagFromRedirect(reqURL *url.URL, loc string, expectedBase *url.
 	if err != nil {
 		return "", fmt.Errorf("invalid redirect Location: %w", err)
 	}
-	if target.Scheme != expectedBase.Scheme {
-		return "", fmt.Errorf("redirect scheme mismatch: got %q, want %q", target.Scheme, expectedBase.Scheme)
+	if target.Scheme != "https" || target.Host != "github.com" || target.User != nil || target.RawQuery != "" || target.ForceQuery || target.Fragment != "" || target.RawPath != "" {
+		return "", errors.New("untrusted release redirect")
 	}
-	if !strings.EqualFold(target.Host, expectedBase.Host) {
-		return "", fmt.Errorf("refusing redirect to untrusted host %q", target.Host)
-	}
-	if target.RawQuery != "" || target.Fragment != "" || target.RawPath != "" {
-		return "", fmt.Errorf("unexpected query, fragment, or encoded path in redirect Location")
-	}
-	prefix := strings.TrimRight(expectedBase.Path, "/") + "/" + GitHubRepo + "/releases/tag/"
+	prefix := "/" + GitHubRepo + "/releases/tag/"
 	if !strings.HasPrefix(target.Path, prefix) {
 		return "", fmt.Errorf("unexpected redirect path %q", target.Path)
 	}
@@ -191,12 +159,8 @@ func parseReleaseTagFromRedirect(reqURL *url.URL, loc string, expectedBase *url.
 // fetchLatestTagViaRedirect resolves the latest release tag via GitHub's
 // non-API releases/latest redirect without following redirects or sending any
 // credentials.
-func fetchLatestTagViaRedirect(webBase string) (string, error) {
-	expectedBase, err := parseWebBaseURL(webBase)
-	if err != nil {
-		return "", err
-	}
-	latestURL := fmt.Sprintf("%s/%s/releases/latest", strings.TrimRight(webBase, "/"), GitHubRepo)
+func fetchLatestTagViaRedirect() (string, error) {
+	latestURL := releaseRoot + "latest"
 	req, err := http.NewRequest(http.MethodGet, latestURL, nil)
 	if err != nil {
 		return "", err
@@ -207,7 +171,7 @@ func fetchLatestTagViaRedirect(webBase string) (string, error) {
 			return http.ErrUseLastResponse
 		},
 	}
-	// #nosec G704 -- URL is built from fixed GitHubRepo and validated webBase.
+	// #nosec G704 -- URL is built from the fixed GitHub release origin.
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -218,80 +182,28 @@ func fetchLatestTagViaRedirect(webBase string) (string, error) {
 	}()
 	switch resp.StatusCode {
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
-		return parseReleaseTagFromRedirect(req.URL, resp.Header.Get("Location"), expectedBase)
+		return parseReleaseTagFromRedirect(req.URL, resp.Header.Get("Location"))
 	default:
 		return "", fmt.Errorf("releases/latest returned status %d (expected redirect)", resp.StatusCode)
 	}
-}
-
-// webDownloadRedirectAllowed reports whether a redirect target for a release
-// asset download (e.g., checksums.txt) is trusted. Never allows scheme
-// downgrade from https to http; in production allows only github.com and
-// *.githubusercontent.com over HTTPS; in tests allows the configured test host.
-func webDownloadRedirectAllowed(expectedBase, target *url.URL) bool {
-	if target == nil || target.Host == "" {
-		return false
-	}
-	if target.Scheme != "https" && target.Scheme != "http" {
-		return false
-	}
-	if expectedBase.Scheme == "https" && target.Scheme != "https" {
-		return false
-	}
-	if strings.EqualFold(target.Host, expectedBase.Host) {
-		return true
-	}
-	if expectedBase.Scheme == "https" && strings.EqualFold(expectedBase.Hostname(), "github.com") {
-		if target.Scheme != "https" {
-			return false
-		}
-		if port := target.Port(); port != "" && port != "443" {
-			return false
-		}
-		host := strings.ToLower(target.Hostname())
-		if host == "github.com" {
-			return true
-		}
-		if strings.HasSuffix(host, ".githubusercontent.com") && len(host) > len(".githubusercontent.com") {
-			return true
-		}
-	}
-	return false
 }
 
 // fetchReleaseFromWebChecksums constructs a Release for tag by downloading its
 // checksums.txt from the non-API releases/download endpoint. Every asset listed
 // in checksums.txt plus checksums.txt itself is populated with deterministic
 // GitHub download URLs.
-func fetchReleaseFromWebChecksums(webBase, tag string) (*Release, error) {
+func fetchReleaseFromWebChecksums(tag string) (*Release, error) {
 	normalized := NormalizeReleaseTag(tag)
 	if !isValidReleaseTag(normalized) {
 		return nil, fmt.Errorf("invalid release tag %q", tag)
 	}
-	expectedBase, err := parseWebBaseURL(webBase)
-	if err != nil {
-		return nil, err
-	}
-	checksumsURL := webDownloadURL(webBase, normalized, ChecksumsAssetName)
+	checksumsURL := webDownloadURL(normalized, ChecksumsAssetName)
 	req, err := http.NewRequest(http.MethodGet, checksumsURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{
-		Timeout: webDiscoveryTimeout,
-		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			r.Header.Del("Authorization")
-			r.Header.Del("Cookie")
-			if !webDownloadRedirectAllowed(expectedBase, r.URL) {
-				return fmt.Errorf("refusing redirect to untrusted host %q", r.URL.Host)
-			}
-			return nil
-		},
-	}
-	// #nosec G704 -- URL is built from validated webBase, GitHubRepo, and validated semver tag.
+	client := &http.Client{Timeout: webDiscoveryTimeout, CheckRedirect: releaseRedirect}
+	// #nosec G704 -- fixed origin, validated tag and asset name.
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -329,54 +241,53 @@ func fetchReleaseFromWebChecksums(webBase, tag string) (*Release, error) {
 	for _, name := range names {
 		assets = append(assets, Asset{
 			Name:               name,
-			BrowserDownloadURL: webDownloadURL(webBase, normalized, name),
+			BrowserDownloadURL: webDownloadURL(normalized, name),
 		})
 	}
 	return &Release{
 		TagName: normalized,
-		HTMLURL: webReleaseURL(webBase, normalized),
+		HTMLURL: webReleaseURL(normalized),
 		Assets:  assets,
 	}, nil
 }
 
 // webDiscoveryResult holds the outcome of attempting non-API version discovery.
 type webDiscoveryResult struct {
-	// info is populated when discovery produced a complete answer (handled=true).
-	info    *UpdateInfo
-	handled bool
+	// info is populated when discovery produced a complete answer.
+	info *UpdateInfo
 	// tag is non-empty when the releases/latest redirect succeeded even if
 	// checksums.txt was missing or lacked this platform's asset (e.g.
 	// mid-publish window). If the REST API fallback then fails (403), the
 	// caller can still report this tag.
-	tag                 string
-	checksumsNoPlatform bool
+	tag string
 }
 
-func checkForUpdateViaWeb(webBase, currentVersion string, cache *UpdateCache, haveCache bool) webDiscoveryResult {
-	tag, err := fetchLatestTagViaRedirect(webBase)
+func checkForUpdateViaWeb(currentVersion string, cache *UpdateCache, haveCache bool) webDiscoveryResult {
+	tag, err := fetchLatestTagViaRedirect()
 	if err != nil {
 		return webDiscoveryResult{}
 	}
 	latestVersion := strings.TrimPrefix(tag, "v")
-	releaseURL := webReleaseURL(webBase, tag)
+	releaseURL := webReleaseURL(tag)
 
 	// Fast path: the redirect tag matches our valid cache for this version.
 	// Zero REST API calls needed between releases.
-	if haveCache && cache.LatestVersion == latestVersion && cache.DownloadURL != "" && cacheWrittenBy(cache, currentVersion) && cache.RecheckAt.IsZero() {
+	var hold time.Time
+	if haveCache && rateLimitPending(cache, timeNow()) {
+		hold = cache.RecheckAt
+	}
+	if haveCache && cache.LatestVersion == latestVersion && cache.DownloadURL != "" && cacheWrittenBy(cache, currentVersion) && (cache.RecheckAt.IsZero() || !hold.IsZero()) {
 		info := &UpdateInfo{CurrentVersion: currentVersion}
 		applyCacheToInfo(info, cache, currentVersion)
 		refreshed := *cache
 		refreshed.CheckedAt = timeNow()
 		_ = saveCache(&refreshed)
-		return webDiscoveryResult{info: info, handled: true, tag: tag}
+		return webDiscoveryResult{info: info, tag: tag}
 	}
 
-	rel, checksumsErr := fetchReleaseFromWebChecksums(webBase, tag)
-	if checksumsErr != nil {
+	rel, checksumsErr := fetchReleaseFromWebChecksums(tag)
+	if checksumsErr != nil || !HasPlatformAsset(rel, runtime.GOOS, runtime.GOARCH) {
 		return webDiscoveryResult{tag: tag}
-	}
-	if !HasPlatformAsset(rel, runtime.GOOS, runtime.GOARCH) {
-		return webDiscoveryResult{tag: tag, checksumsNoPlatform: true}
 	}
 
 	// Best-effort ReleasesBehind count via REST API only when an update is
@@ -385,7 +296,7 @@ func checkForUpdateViaWeb(webBase, currentVersion string, cache *UpdateCache, ha
 	var listETag string
 	var recentTags []string
 	available := ReleaseSupersedes(latestVersion, currentVersion)
-	if available {
+	if available && hold.IsZero() {
 		prevListETag := ""
 		if haveCache && len(cache.RecentTags) > 0 {
 			prevListETag = cache.ReleasesETag
@@ -393,6 +304,7 @@ func checkForUpdateViaWeb(webBase, currentVersion string, cache *UpdateCache, ha
 		recent, newListETag, listNotModified, recentErr := fetchRecentReleasesConditional(recentReleasesLimit, prevListETag)
 		switch {
 		case recentErr != nil:
+			hold = listRecheckAt(recentErr)
 		case listNotModified && haveCache:
 			releasesBehind = countTagsBehind(currentVersion, cache.RecentTags)
 			recentTags = cache.RecentTags
@@ -417,6 +329,7 @@ func checkForUpdateViaWeb(webBase, currentVersion string, cache *UpdateCache, ha
 		ReleasesBehind: releasesBehind,
 	}
 	newCache := &UpdateCache{
+		RecheckAt:      hold,
 		CheckedAt:      timeNow(),
 		LatestVersion:  latestVersion,
 		CurrentVersion: currentVersion,
@@ -427,5 +340,5 @@ func checkForUpdateViaWeb(webBase, currentVersion string, cache *UpdateCache, ha
 		RecentTags:     recentTags,
 	}
 	_ = saveCache(newCache)
-	return webDiscoveryResult{info: info, handled: true, tag: tag}
+	return webDiscoveryResult{info: info, tag: tag}
 }

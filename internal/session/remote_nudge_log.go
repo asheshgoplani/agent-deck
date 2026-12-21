@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/asheshgoplani/agent-deck/internal/termtext"
+	"github.com/asheshgoplani/agent-deck/internal/update"
 )
 
 // The last nudge outcome per remote (#2472, #3729). The controller's
@@ -25,6 +26,7 @@ import (
 
 // RemoteNudgeRecord is one remote's latest nudge outcome.
 type RemoteNudgeRecord struct {
+	RunID        string `json:"run_id,omitempty"`
 	Remote       string `json:"remote"`
 	AskedVersion string `json:"asked_version"`
 	OK           bool   `json:"ok"`
@@ -42,24 +44,6 @@ type RemoteNudgeRecord struct {
 	RemoteVersion string    `json:"remote_version,omitempty"`
 	RemoteDetail  string    `json:"remote_detail,omitempty"`
 	RemoteAt      time.Time `json:"remote_at,omitempty"`
-}
-
-// RemoteNudgeOutcome is the parsed result of a remote's nudge run from its
-// update.log audit trail.
-type RemoteNudgeOutcome struct {
-	// Status is installed | current | skipped | retrying | running | failed.
-	Status           string    `json:"status"`
-	OK               bool      `json:"ok"`
-	InstalledVersion string    `json:"installed_version,omitempty"`
-	Detail           string    `json:"detail,omitempty"`
-	Error            string    `json:"error,omitempty"`
-	At               time.Time `json:"at"`
-}
-
-// IsTerminal reports whether Status represents a finished remote nudge run
-// (so subsequent controller polls need not re-read update.log).
-func (o RemoteNudgeOutcome) IsTerminal() bool {
-	return isTerminalRemoteOutcome(o.Status)
 }
 
 func isTerminalRemoteOutcome(status string) bool {
@@ -86,12 +70,8 @@ const (
 	// maxRemoteUpdateLogBytes caps how much of a remote's update.log the
 	// controller reads and parses (64 KiB).
 	maxRemoteUpdateLogBytes = 64 * 1024
-	// remoteUpdateLogClockSkew tolerates modest clock drift between the
-	// controller and the remote when matching update.log entries to a nudge.
-	remoteUpdateLogClockSkew = 2 * time.Minute
-	// remoteNudgePollWindow bounds how long after a nudge the controller
-	// keeps polling update.log for an unsettled remote outcome.
-	remoteNudgePollWindow = 24 * time.Hour
+	// Allow time for the bounded archive and checksum downloads after a retry.
+	remoteNudgePollWindow = update.NudgeRetryBudget + 40*time.Minute
 )
 
 // RemoteNudgesPath is runtime/remote-nudges.json.
@@ -128,10 +108,17 @@ func RecordRemoteNudges(asked string, results []NudgeResult, at time.Time) error
 	defer lock.Release()
 	f := readRemoteNudgeFile(path)
 	for _, r := range results {
-		rec := RemoteNudgeRecord{Remote: r.Name, AskedVersion: asked, Outcome: nudgeOutcomeName(r.Outcome), At: at.UTC()}
+		sent := r.sentAt
+		if sent.IsZero() {
+			sent = at.UTC()
+		}
+		if prior, ok := f.Remotes[r.Name]; ok && (prior.At.After(sent) || r.runID != "" && prior.RunID == r.runID) {
+			continue
+		}
+		rec := RemoteNudgeRecord{Remote: r.Name, AskedVersion: asked, Outcome: nudgeOutcomeName(r.Outcome), At: sent, RunID: r.runID}
 		rec.OK = r.Outcome != NudgeOutcomeFailed && r.Err == nil
 		if r.Err != nil {
-			rec.Error = r.Err.Error()
+			rec.Error = nudgeError(r.Err.Error())
 		}
 		f.Remotes[r.Name] = rec
 	}
@@ -147,253 +134,138 @@ func PendingRemoteNudge(name string, now time.Time) (RemoteNudgeRecord, bool) {
 	if !ok {
 		return RemoteNudgeRecord{}, false
 	}
-	if isTerminalRemoteOutcome(rec.RemoteOutcome) {
+	if !rec.OK || !ValidNudgeRunID(rec.RunID) || rec.At.IsZero() || now.Before(rec.At) || now.Sub(rec.At) > remoteNudgePollWindow {
 		return RemoteNudgeRecord{}, false
 	}
 	switch rec.Outcome {
-	case "nudged", "retrying", "running":
-	default:
-		return RemoteNudgeRecord{}, false
+	case "nudged", "fallback", "retrying", "running":
+		return rec, true
 	}
-	if !rec.At.IsZero() && now.Sub(rec.At) > remoteNudgePollWindow {
-		return RemoteNudgeRecord{}, false
-	}
-	return rec, true
+	return RemoteNudgeRecord{}, false
 }
 
-// RecordRemoteNudgeOutcome updates a remote's latest nudge record with the
-// outcome observed from its update.log. Only applies if the stored record is
-// still the same nudge pass (matching nudgeAt), so a slow poll never
-// overwrites a newer nudge.
-func RecordRemoteNudgeOutcome(name string, nudgeAt time.Time, outcome RemoteNudgeOutcome) (RemoteNudgeRecord, bool, error) {
-	if outcome.Status == "" {
-		return RemoteNudgeRecord{}, false, nil
-	}
-	path := RemoteNudgesPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return RemoteNudgeRecord{}, false, err
-	}
-	lock, err := AcquireConfigFileLockTimeout(path, remoteNudgeLockWait)
-	if err != nil {
-		return RemoteNudgeRecord{}, false, fmt.Errorf("lock %s: %w", filepath.Base(path), err)
-	}
-	defer lock.Release()
-	f := readRemoteNudgeFile(path)
-	rec, ok := f.Remotes[name]
-	if !ok || !rec.At.Equal(nudgeAt.UTC()) {
-		return RemoteNudgeRecord{}, false, nil
-	}
-	status := cleanRemoteLogField(outcome.Status, 32)
-	if status == "" {
-		return RemoteNudgeRecord{}, false, nil
-	}
-	rec.Outcome = status
-	rec.RemoteOutcome = status
-	rec.OK = outcome.OK
-	rec.RemoteVersion = cleanRemoteLogField(outcome.InstalledVersion, 64)
-	rec.RemoteDetail = cleanRemoteLogField(outcome.Detail, 256)
-	if !outcome.At.IsZero() {
-		rec.RemoteAt = outcome.At.UTC()
-	}
-	if !outcome.OK {
-		rec.Error = cleanRemoteLogField(outcome.Error, 256)
-		if rec.Error == "" {
-			rec.Error = "remote update failed"
-		}
-	} else {
-		rec.Error = ""
-	}
-	f.Remotes[name] = rec
-	if err := writeRemoteNudgeFile(path, f); err != nil {
-		return RemoteNudgeRecord{}, false, err
-	}
-	return rec, true, nil
-}
-
-// PollRemoteNudgeOutcome checks whether remote name has an unsettled nudge
-// and, if so, reads the remote's update.log via fetcher and records the
-// remote's own outcome in runtime/remote-nudges.json. Best-effort: returns
-// (zero, false) if nothing is pending, the remote cannot be read, or no
-// matching nudge log entry has landed yet.
+// PollRemoteNudgeOutcome performs no SSH while holding the record lock.
+// A slow poll may only advance the same run and never undo a terminal state.
 func PollRemoteNudgeOutcome(ctx context.Context, name string, fetcher RemoteUpdateLogFetcher, now time.Time) (RemoteNudgeRecord, bool) {
-	if fetcher == nil {
-		return RemoteNudgeRecord{}, false
-	}
 	pending, ok := PendingRemoteNudge(name, now)
-	if !ok {
+	if !ok || fetcher == nil {
 		return RemoteNudgeRecord{}, false
 	}
 	data, err := fetcher.FetchUpdateLogTail(ctx)
-	if err != nil || len(data) == 0 {
+	if err != nil || len(data) > maxRemoteUpdateLogBytes {
 		return pending, false
 	}
-	outcome, found := ParseRemoteUpdateLogOutcome(data, pending.At)
+	next, found := parseNudgeLog(data, pending)
 	if !found {
 		return pending, false
 	}
-	updated, saved, err := RecordRemoteNudgeOutcome(name, pending.At, outcome)
-	if err != nil || !saved {
+	path := RemoteNudgesPath()
+	lock, err := AcquireConfigFileLockTimeout(path, remoteNudgeLockWait)
+	if err != nil {
 		return pending, false
 	}
-	return updated, true
+	defer lock.Release()
+	f := readRemoteNudgeFile(path)
+	cur := f.Remotes[name]
+	if cur.RunID != pending.RunID || !cur.At.Equal(pending.At) || isTerminalRemoteOutcome(cur.Outcome) ||
+		next.RemoteAt.Before(cur.RemoteAt) || (cur.Outcome == "retrying" && next.Outcome == "running") || cur == next {
+		return cur, false
+	}
+	f.Remotes[name] = next
+	if writeRemoteNudgeFile(path, f) != nil {
+		return pending, false
+	}
+	return next, true
 }
 
-// ParseRemoteUpdateLogOutcome inspects a bounded slice of JSON lines from a
-// remote's update.log and returns the outcome of the latest nudge run at or
-// after since (minus clock-skew tolerance). Malformed, truncated, or
-// non-nudge lines are safely ignored.
-func ParseRemoteUpdateLogOutcome(data []byte, since time.Time) (RemoteNudgeOutcome, bool) {
-	if len(data) == 0 {
-		return RemoteNudgeOutcome{}, false
+// Only fixed controller-owned labels cross the logging, storage and CLI
+// boundaries. Older records are filtered by the same rules on read.
+func nudgeError(raw string) string {
+	switch {
+	case raw == "":
+		return ""
+	case strings.Contains(raw, "rate limit"):
+		return "GitHub API rate limit exceeded"
+	case strings.Contains(raw, "Operation timed out") || raw == "context deadline exceeded":
+		return "Operation timed out"
+	case raw == "exit status 1":
+		return "exit status 1"
+	default:
+		return "remote update failed"
 	}
-	if len(data) > maxRemoteUpdateLogBytes {
-		data = data[len(data)-maxRemoteUpdateLogBytes:]
-	}
-	type auditLine struct {
-		Time      string `json:"time"`
-		Msg       string `json:"msg"`
-		Trigger   string `json:"trigger"`
-		PID       int    `json:"pid"`
-		Err       string `json:"err"`
-		Reason    string `json:"reason"`
-		Installed string `json:"installed"`
-		Latest    string `json:"latest"`
-	}
-	type parsedLine struct {
-		at   time.Time
-		line auditLine
-	}
-
-	var cutoff time.Time
-	if !since.IsZero() {
-		cutoff = since.Add(-remoteUpdateLogClockSkew)
-	}
-
-	var matched []parsedLine
-	for _, raw := range bytes.Split(data, []byte{'\n'}) {
-		raw = bytes.TrimSpace(raw)
-		if len(raw) == 0 || raw[0] != '{' {
-			continue
-		}
-		var entry auditLine
-		if err := json.Unmarshal(raw, &entry); err != nil {
-			continue
-		}
-		if entry.Trigger != "nudge" && entry.Trigger != "nudge-fallback" {
-			continue
-		}
-		var ts time.Time
-		if entry.Time != "" {
-			if t, err := time.Parse(time.RFC3339Nano, entry.Time); err == nil {
-				ts = t
-			}
-		}
-		if !cutoff.IsZero() {
-			if ts.IsZero() || ts.Before(cutoff) {
-				continue
-			}
-		}
-		matched = append(matched, parsedLine{at: ts, line: entry})
-	}
-	if len(matched) == 0 {
-		return RemoteNudgeOutcome{}, false
-	}
-
-	targetPID := matched[len(matched)-1].line.PID
-	var out RemoteNudgeOutcome
-	have := false
-	for _, m := range matched {
-		if m.line.PID != targetPID {
-			continue
-		}
-		e := m.line
-		switch e.Msg {
-		case "unattended_update_done":
-			out = RemoteNudgeOutcome{
-				Status:           "installed",
-				OK:               true,
-				InstalledVersion: cleanRemoteLogField(e.Installed, 64),
-				At:               m.at,
-			}
-			have = true
-		case "unattended_skipped":
-			reason := cleanRemoteLogField(e.Reason, 256)
-			status := "skipped"
-			if reason == "current" {
-				status = "current"
-			}
-			out = RemoteNudgeOutcome{
-				Status: status,
-				OK:     true,
-				Detail: reason,
-				At:     m.at,
-			}
-			have = true
-		case "unattended_check_failed",
-			"unattended_lock_failed",
-			"unattended_preflight_failed",
-			"unattended_install_failed",
-			"unattended_hygiene_failed",
-			"unattended_pending_drain_failed":
-			errMsg := cleanRemoteLogField(e.Err, 256)
-			if errMsg == "" {
-				errMsg = cleanRemoteLogField(e.Msg, 64)
-			}
-			out = RemoteNudgeOutcome{
-				Status: "failed",
-				OK:     false,
-				Error:  errMsg,
-				At:     m.at,
-			}
-			have = true
-		case "unattended_check_retry_gave_up":
-			errMsg := "retry gave up"
-			if r := cleanRemoteLogField(e.Reason, 64); r != "" {
-				errMsg += " (" + r + ")"
-			}
-			out = RemoteNudgeOutcome{
-				Status: "failed",
-				OK:     false,
-				Error:  errMsg,
-				At:     m.at,
-			}
-			have = true
-		case "unattended_check_retry_scheduled":
-			detail := cleanRemoteLogField(e.Err, 256)
-			if detail == "" {
-				detail = cleanRemoteLogField(e.Reason, 64)
-			}
-			out = RemoteNudgeOutcome{
-				Status: "retrying",
-				OK:     true,
-				Detail: detail,
-				At:     m.at,
-			}
-			have = true
-		case "unattended_update_start":
-			if !have {
-				out = RemoteNudgeOutcome{
-					Status: "running",
-					OK:     true,
-					At:     m.at,
-				}
-				have = true
-			}
-		}
-	}
-	return out, have
 }
 
-func cleanRemoteLogField(s string, maxRunes int) string {
-	s = strings.TrimSpace(termtext.CleanField(s))
-	if maxRunes <= 0 || len(s) <= maxRunes {
+func nudgeDetail(s string) string {
+	switch s {
+	case "current", "auto_install_off", "homebrew", "lock_busy", "publishing", "rate_limit", "error", "already_installed":
 		return s
 	}
-	runes := []rune(s)
-	if len(runes) > maxRunes {
-		return string(runes[:maxRunes])
+	return ""
+}
+
+var installedReleaseVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+$`)
+
+func nudgeVersion(v string) string {
+	if len(v) <= 64 && installedReleaseVersion.MatchString(v) {
+		return v
 	}
-	return s
+	return ""
+}
+
+// Parse only events bearing the random identity of this SSH launch.
+// Old hosts that don't echo it keep their launch status. PID reuse, clock
+// drift and interleaved timer or nudge runs cannot select another run.
+func parseNudgeLog(data []byte, rec RemoteNudgeRecord) (RemoteNudgeRecord, bool) {
+	found := false
+	for raw := range bytes.SplitSeq(data, []byte{'\n'}) {
+		var e struct {
+			At                                   time.Time `json:"time"`
+			RunID                                string    `json:"run_id"`
+			Msg, Trigger, Installed, Reason, Err string
+		}
+		if json.Unmarshal(raw, &e) != nil || e.RunID != rec.RunID || e.At.IsZero() || e.At.Before(rec.RemoteAt) || (e.Trigger != "nudge" && e.Trigger != "nudge-fallback") {
+			continue
+		}
+		var status, version, detail, failure string
+		switch e.Msg {
+		case "unattended_update_done":
+			version = nudgeVersion(e.Installed)
+			if version == "" {
+				continue
+			}
+			status = "installed"
+		case "unattended_skipped":
+			status = "skipped"
+			detail = nudgeDetail(e.Reason)
+			if detail == "current" {
+				status = "current"
+			}
+		case "unattended_check_failed", "unattended_lock_failed", "unattended_preflight_failed", "unattended_install_failed", "unattended_hygiene_failed", "unattended_pending_drain_failed", "unattended_check_retry_gave_up":
+			status = "failed"
+			failure = nudgeError(e.Err)
+			if failure == "" {
+				failure = "remote update failed"
+			}
+		case "unattended_check_retry_scheduled":
+			status = "retrying"
+			detail = nudgeDetail(e.Reason)
+		case "unattended_update_start":
+			if rec.Outcome == "retrying" {
+				continue
+			}
+			status = "running"
+		default:
+			continue
+		}
+		rec.Outcome, rec.RemoteOutcome, rec.OK = status, status, status != "failed"
+		rec.RemoteVersion, rec.RemoteDetail, rec.Error = version, detail, failure
+		rec.RemoteAt = e.At.UTC()
+		found = true
+		if isTerminalRemoteOutcome(status) {
+			break
+		}
+	}
+	return rec, found
 }
 
 // LoadRemoteNudges returns every remote's latest nudge outcome, sorted by
@@ -402,12 +274,7 @@ func LoadRemoteNudges() []RemoteNudgeRecord {
 	f := readRemoteNudgeFile(RemoteNudgesPath())
 	out := make([]RemoteNudgeRecord, 0, len(f.Remotes))
 	for _, rec := range f.Remotes {
-		// Error and remote-reported fields may quote a remote's own output;
-		// sanitize before printing.
-		rec.Error = termtext.CleanLines(rec.Error)
-		rec.RemoteOutcome = cleanRemoteLogField(rec.RemoteOutcome, 32)
-		rec.RemoteVersion = cleanRemoteLogField(rec.RemoteVersion, 64)
-		rec.RemoteDetail = cleanRemoteLogField(rec.RemoteDetail, 256)
+		rec.RunID = "" // Private correlation data is not part of --check --json.
 		out = append(out, rec)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Remote < out[j].Remote })
@@ -419,7 +286,7 @@ func writeRemoteNudgeFile(path string, f remoteNudgeFile) error {
 	if err != nil {
 		return err
 	}
-	return writeFileDurable(path, append(data, '\n'), 0o644)
+	return writeFileDurable(path, append(data, '\n'), 0o600)
 }
 
 func readRemoteNudgeFile(path string) remoteNudgeFile {
@@ -430,5 +297,30 @@ func readRemoteNudgeFile(path string) remoteNudgeFile {
 	if f.Remotes == nil {
 		f.Remotes = map[string]RemoteNudgeRecord{}
 	}
+	for name, rec := range f.Remotes {
+		f.Remotes[name] = rec.sanitized()
+	}
 	return f
+}
+
+// Public returns a display-safe copy without the private launch identity.
+func (rec RemoteNudgeRecord) Public() RemoteNudgeRecord {
+	rec.RunID = ""
+	return rec.sanitized()
+}
+
+func (rec RemoteNudgeRecord) sanitized() RemoteNudgeRecord {
+	rec.Error = nudgeError(rec.Error)
+	rec.RemoteVersion = nudgeVersion(rec.RemoteVersion)
+	rec.RemoteDetail = nudgeDetail(rec.RemoteDetail)
+	switch rec.Outcome {
+	case "nudged", "fallback", "installed", "current", "skipped", "failed", "retrying", "running":
+	default:
+		rec.Outcome = "failed"
+		rec.OK = false
+	}
+	if rec.RemoteOutcome != rec.Outcome {
+		rec.RemoteOutcome = ""
+	}
+	return rec
 }

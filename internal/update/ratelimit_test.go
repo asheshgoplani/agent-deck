@@ -145,6 +145,7 @@ func TestRateLimit_InPlaceWaitHonorsHeadersAndIsBounded(t *testing.T) {
 	clock := useVirtualClock(t, time.Now())
 
 	t.Run("Retry-After 2 waits about 2s", func(t *testing.T) {
+		isolateUpdatePaths(t)
 		var hits int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if atomic.AddInt32(&hits, 1) == 1 {
@@ -166,6 +167,7 @@ func TestRateLimit_InPlaceWaitHonorsHeadersAndIsBounded(t *testing.T) {
 	})
 
 	t.Run("reset 40 minutes away is returned, not waited", func(t *testing.T) {
+		isolateUpdatePaths(t)
 		reset := clock.Now().Add(40 * time.Minute).Truncate(time.Second)
 		var hits int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -190,6 +192,7 @@ func TestRateLimit_InPlaceWaitHonorsHeadersAndIsBounded(t *testing.T) {
 	})
 
 	t.Run("unknown reset retries with bounded backoff", func(t *testing.T) {
+		isolateUpdatePaths(t)
 		var hits int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			atomic.AddInt32(&hits, 1)
@@ -206,6 +209,7 @@ func TestRateLimit_InPlaceWaitHonorsHeadersAndIsBounded(t *testing.T) {
 	})
 
 	t.Run("a plain authenticated 403 is not a rate limit", func(t *testing.T) {
+		isolateUpdatePaths(t)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"message":"Resource not accessible by integration"}`))
@@ -326,6 +330,8 @@ func TestGitHubToken_NeverSentToAnotherHost(t *testing.T) {
 // uses a token the user already stored (the CLI wires the agent-deck
 // secret store in as the fallback); with none it stays anonymous.
 func TestGitHubToken_FallbackSourceIsUsedLast(t *testing.T) {
+	isolateUpdatePaths(t)
+	clock := useVirtualClock(t, time.Now())
 	t.Setenv("GITHUB_TOKEN", "")
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("PATH", t.TempDir()) // no gh
@@ -345,6 +351,7 @@ func TestGitHubToken_FallbackSourceIsUsedLast(t *testing.T) {
 
 	_, err := fetchLatestRelease()
 	require.Error(t, err, "no token source: anonymous and refused")
+	_ = clock.Sleep(context.Background(), time.Hour+time.Minute)
 
 	calls := 0
 	SetGitHubTokenFallback(func() string { calls++; return token })
@@ -663,7 +670,7 @@ func TestCheckForUpdate_RateLimitMarkKeepsNewerCache(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "1.1.0", cache.LatestVersion, "the other process's newer answer must survive")
 	assert.Equal(t, `"other"`, cache.ETag)
-	assert.True(t, cache.RecheckAt.IsZero(), "an answer newer than the refusal needs no mark")
+	assert.True(t, cache.RecheckAt.After(time.Now()), "a new web answer cannot clear an API refusal")
 }
 
 // Review round 1 (security): Go keeps Authorization on a redirect to the
@@ -810,7 +817,7 @@ func TestCheckForUpdate_RateLimitMarkWaitsForCacheLock(t *testing.T) {
 	cache, err := loadCache()
 	require.NoError(t, err)
 	assert.Equal(t, "1.1.0", cache.LatestVersion, "the newer answer saved under the lock must survive the mark")
-	assert.True(t, cache.RecheckAt.IsZero())
+	assert.True(t, cache.RecheckAt.After(time.Now()), "the newer answer and the hold must both survive")
 }
 
 // Review round 3 (Codex): readers take no lock, so a cache write must be

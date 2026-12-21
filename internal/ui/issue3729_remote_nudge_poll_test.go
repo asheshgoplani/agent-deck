@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -48,9 +49,7 @@ func TestFetchOneRemote_SurfacesRemoteUpdateLogOutcome(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(homeDir, ".local", "state"))
 
 	nudgedAt := time.Now().UTC().Add(-15 * time.Second).Truncate(time.Second)
-	require.NoError(t, session.RecordRemoteNudges("1.16.44", []session.NudgeResult{
-		{Name: "deckbox", Outcome: session.NudgeOutcomeSent},
-	}, nudgedAt))
+	seedUINudge(t, "1.16.44", nudgedAt, "11111111111111111111111111111111")
 
 	// Initially the record only reflects fire-and-forget launch.
 	before := session.LoadRemoteNudges()
@@ -61,8 +60,8 @@ func TestFetchOneRemote_SurfacesRemoteUpdateLogOutcome(t *testing.T) {
 	// Remote's update.log reports that the nudge's update check failed with 403 rate limit.
 	logTime := nudgedAt.Add(3 * time.Second).Format(time.RFC3339)
 	failedLog := fmt.Sprintf(
-		`{"time":%q,"level":"INFO","msg":"unattended_update_start","component":"update","trigger":"nudge","mode":"unattended","pid":4242,"version":"1.16.43","current":"1.16.43"}`+"\n"+
-			`{"time":%q,"level":"ERROR","msg":"unattended_check_failed","component":"update","trigger":"nudge","mode":"unattended","pid":4242,"version":"1.16.43","err":"GitHub API rate limit exceeded (anonymous limit is 60/hour)"}`+"\n",
+		`{"time":%q,"level":"INFO","msg":"unattended_update_start","component":"update","trigger":"nudge","mode":"unattended","run_id":"11111111111111111111111111111111","version":"1.16.43","current":"1.16.43"}`+"\n"+
+			`{"time":%q,"level":"ERROR","msg":"unattended_check_failed","component":"update","trigger":"nudge","mode":"unattended","run_id":"11111111111111111111111111111111","version":"1.16.43","err":"GitHub API rate limit exceeded (anonymous limit is 60/hour)"}`+"\n",
 		nudgedAt.Add(1*time.Second).Format(time.RFC3339),
 		logTime,
 	)
@@ -95,11 +94,9 @@ func TestFetchOneRemote_SurfacesRemoteUpdateLogOutcome(t *testing.T) {
 
 	// A new nudge that succeeds on the remote surfaces as "installed" with version.
 	nudgedAt2 := time.Now().UTC().Add(-5 * time.Second).Truncate(time.Second)
-	require.NoError(t, session.RecordRemoteNudges("1.16.45", []session.NudgeResult{
-		{Name: "deckbox", Outcome: session.NudgeOutcomeSent},
-	}, nudgedAt2))
+	seedUINudge(t, "1.16.45", nudgedAt2, "22222222222222222222222222222222")
 	installedLog := fmt.Sprintf(
-		`{"time":%q,"level":"INFO","msg":"unattended_update_done","component":"update","trigger":"nudge","mode":"unattended","pid":5000,"version":"1.16.44","installed":"1.16.45"}`+"\n",
+		`{"time":%q,"level":"INFO","msg":"unattended_update_done","component":"update","trigger":"nudge","mode":"unattended","run_id":"22222222222222222222222222222222","version":"1.16.44","installed":"1.16.45"}`+"\n",
 		nudgedAt2.Add(2*time.Second).Format(time.RFC3339),
 	)
 	h.newRemoteFetchRunner = func(name string, _ session.RemoteConfig) remoteFetchRunner {
@@ -118,4 +115,12 @@ func TestFetchOneRemote_SurfacesRemoteUpdateLogOutcome(t *testing.T) {
 	m2 := remoteNudgeRecordMap(t, after2[0])
 	assert.Equal(t, "installed", m2["remote_outcome"])
 	assert.Equal(t, "1.16.45", m2["remote_version"])
+}
+
+func seedUINudge(t *testing.T, version string, at time.Time, id string) {
+	t.Helper()
+	path := session.RemoteNudgesPath()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	record := fmt.Sprintf(`{"remotes":{"deckbox":{"remote":"deckbox","ok":true,"asked_version":%q,"outcome":"nudged","at":%q,"run_id":%q}}}`, version, at.Format(time.RFC3339Nano), id)
+	require.NoError(t, os.WriteFile(path, []byte(record), 0600))
 }

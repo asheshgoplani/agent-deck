@@ -93,8 +93,8 @@ const cacheFreshMarginMax = 10 * time.Second
 // it, and only every second tick reaches GitHub: a new release was noticed
 // up to twice check_interval (default 90s, so 3 min) after publishing. The
 // margin absorbs the lag so every tick polls, as check_interval documents.
-// Polls stay conditional (If-None-Match with the cached ETag), and a cache
-// another process saved moments ago is still shared.
+// REST fallbacks use conditional requests, and a cache another process
+// saved moments ago is still shared.
 func cacheFreshFor(interval time.Duration) time.Duration {
 	margin := interval / 10
 	if margin > cacheFreshMarginMax {
@@ -156,10 +156,9 @@ type UpdateCache struct {
 	ReleasesETag string   `json:"releases_etag,omitempty"`
 	RecentTags   []string `json:"recent_tags,omitempty"`
 	// RecheckAt is set when a poll was refused for the rate limit: when
-	// GitHub said the budget comes back. Until then the cache answers
-	// (polling again would only be refused); from then on it is stale,
-	// whatever CheckedAt says, so the next check polls right after the
-	// reset instead of up to a check interval later.
+	// GitHub said the budget comes back. Until then only web discovery
+	// and cached answers are available. At reset we refresh the API
+	// details even if a web check just refreshed CheckedAt.
 	RecheckAt time.Time `json:"recheck_at,omitempty"`
 }
 
@@ -176,8 +175,9 @@ type UpdateInfo struct {
 	ReleasesBehind int
 	// PublishingVersion is set when the newest release on GitHub has no
 	// installable binary for this platform yet — i.e. the release is mid-publish
-	// (#1759). LatestVersion/DownloadURL then point at the newest release that
-	// IS installable, so an update still works; callers should mention
+	// (#1759). When the API has an installable fallback, LatestVersion and
+	// DownloadURL identify it. With only a web tag, Available is false and
+	// DownloadURL is empty. Callers should mention
 	// StillPublishingHint so the user knows a newer version is imminent.
 	// Empty in the normal case.
 	PublishingVersion string
@@ -238,6 +238,12 @@ func loadCache() (*UpdateCache, error) {
 func saveCache(cache *UpdateCache) error {
 	unlock := lockCacheWrites()
 	defer unlock()
+	// Another process may have recorded a refusal during web discovery.
+	if disk, err := loadCache(); err == nil && rateLimitPending(disk, timeNow()) && disk.RecheckAt.After(cache.RecheckAt) {
+		merged := *cache
+		merged.RecheckAt = disk.RecheckAt
+		return saveCacheLocked(&merged)
+	}
 	return saveCacheLocked(cache)
 }
 
@@ -396,6 +402,10 @@ func githubAPIGetConditional(rawURL, etag string) (*http.Response, bool, error) 
 	token := ""
 	authed := false
 	for attempt := 0; ; attempt++ {
+		// Also guard direct tag fetches, optional listings and inline retries.
+		if c, err := loadCache(); err == nil && rateLimitPending(c, timeNow()) {
+			return nil, false, &RateLimitError{Status: http.StatusForbidden, ResetAt: c.RecheckAt, held: true}
+		}
 		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 		if err != nil {
 			return nil, false, err
@@ -423,10 +433,8 @@ func githubAPIGetConditional(rawURL, etag string) (*http.Response, bool, error) 
 		}
 		resp.Body.Close()
 		wait, retry := inlineRateLimitWait(rl, attempt, timeNow())
-		if !retry {
-			return nil, authed, rl
-		}
-		if err := rateLimitSleep(context.Background(), wait); err != nil {
+		if !retry || rateLimitSleep(context.Background(), wait) != nil {
+			recordRateLimitReset(rl)
 			return nil, authed, rl
 		}
 	}
@@ -467,7 +475,7 @@ func fetchRecentReleasesConditional(limit int, etag string) (releases []Release,
 		return nil, newETag, false, statusError(resp.StatusCode, authed)
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&releases); err != nil {
 		return nil, newETag, false, fmt.Errorf("failed to parse release list: %w", err)
 	}
 	return releases, newETag, false, nil
@@ -579,7 +587,7 @@ func fetchLatestReleaseConditional(etag string) (release *Release, newETag strin
 	}
 
 	var r Release
-	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&r); err != nil {
 		return nil, newETag, false, fmt.Errorf("failed to parse release: %w", err)
 	}
 
@@ -610,9 +618,9 @@ func GetAssetURLForPlatform(release *Release, goos, goarch string) string {
 // When non-API web discovery is available, resolves via releases/latest redirect
 // and checksums.txt first so anonymous REST API rate limits do not block updates.
 func FetchLatestRelease() (*Release, error) {
-	if webBase := effectiveWebBaseURL(); webBase != "" {
-		if tag, err := fetchLatestTagViaRedirect(webBase); err == nil {
-			if rel, err := fetchReleaseFromWebChecksums(webBase, tag); err == nil && HasPlatformAsset(rel, runtime.GOOS, runtime.GOARCH) {
+	if webDiscoveryEnabled() {
+		if tag, err := fetchLatestTagViaRedirect(); err == nil {
+			if rel, err := fetchReleaseFromWebChecksums(tag); err == nil && HasPlatformAsset(rel, runtime.GOOS, runtime.GOARCH) {
 				return rel, nil
 			}
 		}
@@ -639,9 +647,12 @@ func FetchReleaseByTag(tag string) (*Release, error) {
 	if normalized == "" {
 		return nil, fmt.Errorf("empty release tag")
 	}
+	if !isValidReleaseTag(normalized) {
+		return nil, errors.New("invalid release tag")
+	}
 
-	if webBase := effectiveWebBaseURL(); webBase != "" && isValidReleaseTag(normalized) {
-		if rel, err := fetchReleaseFromWebChecksums(webBase, normalized); err == nil {
+	if webDiscoveryEnabled() {
+		if rel, err := fetchReleaseFromWebChecksums(normalized); err == nil {
 			return rel, nil
 		}
 	}
@@ -666,10 +677,13 @@ func FetchReleaseByTag(tag string) (*Release, error) {
 	}
 
 	var release Release
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&release); err != nil {
 		return nil, fmt.Errorf("failed to parse release %s: %w", normalized, err)
 	}
 
+	if NormalizeReleaseTag(release.TagName) != normalized {
+		return nil, errors.New("unexpected release tag")
+	}
 	return &release, nil
 }
 
@@ -832,16 +846,10 @@ func applyCacheToInfo(info *UpdateInfo, cache *UpdateCache, currentVersion strin
 	info.Available = ReleaseSupersedes(cache.LatestVersion, currentVersion)
 }
 
-// cacheIsFresh reports whether cache may answer a non-forced check at now
-// without a poll. A cache marked with a rate-limit reset (RecheckAt) stays
-// fresh until that reset, since a poll before it would only be refused
-// again, and is stale from then on, so the first check after the reset
-// polls. Otherwise it is fresh for cacheFreshFor(checkInterval).
+// A reset never suppresses web discovery. Once it expires, the first
+// check must also refresh any missing API details, even for a recent tag.
 func cacheIsFresh(cache *UpdateCache, now time.Time) bool {
-	if !cache.RecheckAt.IsZero() {
-		return now.Before(cache.RecheckAt)
-	}
-	return now.Sub(cache.CheckedAt) < cacheFreshFor(checkInterval)
+	return cache.RecheckAt.IsZero() && now.Sub(cache.CheckedAt) < cacheFreshFor(checkInterval)
 }
 
 // maxRecheckHold caps how far ahead RecheckAt is set.
@@ -852,6 +860,9 @@ const maxRecheckHold = time.Hour
 // maxRecheckHold ahead (the primary limit resets within the hour; a later
 // time comes from a clock behind GitHub's or a bogus header).
 func recheckAtFor(rl *RateLimitError) time.Time {
+	if rl.held {
+		return rl.ResetAt
+	}
 	now := timeNow()
 	at := rl.ResetAt
 	if at.IsZero() || !at.After(now) {
@@ -881,35 +892,35 @@ func rateLimitPending(cache *UpdateCache, now time.Time) bool {
 	return !cache.RecheckAt.IsZero() && now.Before(cache.RecheckAt)
 }
 
-// recordRateLimitReset marks the update cache with the time a rate-limited
-// poll may be retried (see UpdateCache.RecheckAt). Without a reset time
-// from GitHub it backs off a minute. It re-reads the cache first, so a
-// newer answer another process saved while this poll was out
-// (CheckedAt at or after pollStarted) is kept, not overwritten with this
-// process's older copy; that answer is newer than the refusal, so nothing
-// is marked. With no cache at all it writes one holding only the mark, so
-// a fresh host is held too. Save errors are ignored like every other
-// cache write.
-func recordRateLimitReset(rl *RateLimitError, currentVersion string, pollStarted time.Time) {
+// Merge every REST refusal into the latest cache under the write lock.
+// Even a web answer saved during this request must retain the API hold.
+func recordRateLimitReset(rl *RateLimitError) {
 	at := recheckAtFor(rl)
-	// Re-read and write under the cache lock, so no other writer's answer
-	// can land between the two.
 	unlock := lockCacheWrites()
 	defer unlock()
-	marked := UpdateCache{CurrentVersion: currentVersion}
-	if cache, err := loadCache(); err == nil && cache != nil {
-		if !cache.CheckedAt.Before(pollStarted) {
-			return
-		}
-		marked = *cache
+	cache, err := loadCache()
+	if err != nil {
+		cache = &UpdateCache{}
 	}
-	marked.RecheckAt = at
-	_ = saveCacheLocked(&marked)
+	if at.After(cache.RecheckAt) {
+		cache.RecheckAt = at
+		_ = saveCacheLocked(cache)
+	}
 }
 
 // cacheWrittenBy reports whether cache was last written by currentVersion.
 func cacheWrittenBy(cache *UpdateCache, currentVersion string) bool {
 	return strings.TrimPrefix(cache.CurrentVersion, "v") == strings.TrimPrefix(currentVersion, "v")
+}
+
+// A tag is enough to report the version, but cannot authorize an install.
+func webTagOnly(current, tag string) *UpdateInfo {
+	latest := strings.TrimPrefix(tag, "v")
+	info := &UpdateInfo{CurrentVersion: current, LatestVersion: latest, ReleaseURL: webReleaseURL(tag)}
+	if ReleaseSupersedes(latest, current) {
+		info.PublishingVersion = latest
+	}
+	return info
 }
 
 // CheckForUpdate checks if a new version is available
@@ -927,36 +938,28 @@ func CheckForUpdate(currentVersion string, forceCheck bool) (*UpdateInfo, error)
 
 	cache, cacheErr := loadCache()
 	haveCache := cacheErr == nil
-	webBase := effectiveWebBaseURL()
-	// When a previous REST API rate limit wrote an empty hold cache (no
-	// LatestVersion) and non-API web discovery is available, do not block
-	// the free web check.
-	allowEmptyHold := webBase == "" || (haveCache && cache.LatestVersion != "")
-
-	// Try to use cache first (unless force check). A cache written by another
-	// version (the user upgraded) is polled again so ReleasesBehind is recounted.
-	if !forceCheck && haveCache && cacheIsFresh(cache, timeNow()) && cacheWrittenBy(cache, currentVersion) && allowEmptyHold {
+	// REST reset time and web freshness are independent. Even a forced
+	// check may only use the web while the API is on hold.
+	if !forceCheck && haveCache && cacheIsFresh(cache, timeNow()) && cacheWrittenBy(cache, currentVersion) {
 		applyCacheToInfo(info, cache, currentVersion)
 		return info, nil
 	}
-	// A rate-limit reset still ahead holds every ordinary check, even one
-	// that would poll to recount after an upgrade: the poll would only be
-	// refused again, and a per-minute poller would spend the reset waiting
-	// on refusals.
-	if !forceCheck && haveCache && rateLimitPending(cache, timeNow()) && allowEmptyHold {
-		applyCacheToInfo(info, cache, currentVersion)
-		return info, nil
-	}
-
-	// Resolve the latest version without the REST API first (#3729): GitHub's
-	// releases/latest redirect and checksums.txt download do not consume the
-	// anonymous 60/hour REST API budget.
 	var webRes webDiscoveryResult
-	if webBase != "" {
-		webRes = checkForUpdateViaWeb(webBase, currentVersion, cache, haveCache)
-		if webRes.handled {
+	if webDiscoveryEnabled() {
+		webRes = checkForUpdateViaWeb(currentVersion, cache, haveCache)
+		if webRes.info != nil {
 			return webRes.info, nil
 		}
+	}
+	if haveCache && rateLimitPending(cache, timeNow()) {
+		if webRes.tag != "" {
+			return webTagOnly(currentVersion, webRes.tag), nil
+		}
+		applyCacheToInfo(info, cache, currentVersion)
+		if forceCheck && cache.LatestVersion == "" {
+			return info, &RateLimitError{Status: http.StatusForbidden, ResetAt: cache.RecheckAt, held: true}
+		}
+		return info, nil
 	}
 
 	// Poll GitHub, conditionally: an unchanged release (304) does not spend
@@ -969,28 +972,14 @@ func CheckForUpdate(currentVersion string, forceCheck bool) (*UpdateInfo, error)
 	if haveCache && cache.RecheckAt.IsZero() {
 		etag = cache.ETag
 	}
-	pollStarted := time.Now()
 	release, newETag, notModified, err := fetchLatestReleaseConditional(etag)
 	if err != nil {
-		if rl, ok := AsRateLimit(err); ok {
-			recordRateLimitReset(rl, currentVersion, pollStarted)
-		}
 		// If non-API redirect discovery already identified the latest tag
 		// (e.g. checksums.txt was missing or mid-publish) and the REST API
 		// fallback failed (403), degrade cleanly to the discovered version
 		// rather than failing version discovery outright (#3729).
 		if webRes.tag != "" {
-			latestVersion := strings.TrimPrefix(webRes.tag, "v")
-			info.ReleaseURL = webReleaseURL(webBase, webRes.tag)
-			if webRes.checksumsNoPlatform && ReleaseSupersedes(latestVersion, currentVersion) {
-				info.LatestVersion = currentVersion
-				info.PublishingVersion = latestVersion
-				info.Available = false
-			} else {
-				info.LatestVersion = latestVersion
-				info.Available = ReleaseSupersedes(latestVersion, currentVersion)
-			}
-			return info, nil
+			return webTagOnly(currentVersion, webRes.tag), nil
 		}
 		return info, err
 	}
@@ -1075,6 +1064,9 @@ func CheckForUpdate(currentVersion string, forceCheck bool) (*UpdateInfo, error)
 		}
 	}
 
+	if webRes.tag != "" && !HasPlatformAsset(release, runtime.GOOS, runtime.GOARCH) {
+		return webTagOnly(currentVersion, webRes.tag), nil
+	}
 	latestVersion := strings.TrimPrefix(release.TagName, "v")
 	downloadURL := getAssetURL(release)
 
@@ -1218,7 +1210,7 @@ func installSelfUpdateBinary(execPath string, binaryData []byte, rec *FlipRecord
 	return nil
 }
 
-// InvalidateCache removes the update cache file so the next check
+// InvalidateCache clears the cached version so the next check
 // fetches fresh data from GitHub. This should be called after a
 // successful update to prevent stale "update available" banners, and when
 // a release nudge arrives so the daemon's next tick does not keep serving
@@ -1228,6 +1220,10 @@ func InvalidateCache() {
 	defer unlock()
 	cacheDir, err := getCacheDir()
 	if err != nil {
+		return
+	}
+	if cache, err := loadCache(); err == nil && rateLimitPending(cache, timeNow()) {
+		_ = saveCacheLocked(&UpdateCache{RecheckAt: cache.RecheckAt})
 		return
 	}
 	cachePath := filepath.Join(cacheDir, CacheFileName)
@@ -1464,6 +1460,9 @@ func extractBinaryFromTarGzReader(r io.Reader) ([]byte, error) {
 
 		// Look for the agent-deck binary (may be at root or nested in a directory)
 		if header.Typeflag == tar.TypeReg && filepath.Base(header.Name) == "agent-deck" {
+			if header.Size > archiveTuning.MaxBytes {
+				return nil, &SizeLimitError{Limit: archiveTuning.MaxBytes, Declared: header.Size}
+			}
 			data, err := io.ReadAll(tr)
 			if err != nil {
 				return nil, err

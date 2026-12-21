@@ -46,7 +46,7 @@ func TestCheckForUpdate_VersionDiscoverySucceedsWhenRESTAPIReturns403(t *testing
 	var checksumsHits int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/"+GitHubRepo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, webSrv.URL+"/"+GitHubRepo+"/releases/tag/v1.17.0", http.StatusFound)
+		http.Redirect(w, r, "https://github.com/"+GitHubRepo+"/releases/tag/v1.17.0", http.StatusFound)
 	})
 	mux.HandleFunc("/"+GitHubRepo+"/releases/download/v1.17.0/checksums.txt", func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&checksumsHits, 1)
@@ -55,14 +55,14 @@ func TestCheckForUpdate_VersionDiscoverySucceedsWhenRESTAPIReturns403(t *testing
 	})
 	webSrv = httptest.NewServer(mux)
 	defer webSrv.Close()
-	t.Setenv("AGENTDECK_GITHUB_WEB_BASE_URL", webSrv.URL)
+	routeReleaseFixtures(t, webSrv, apiSrv)
 
 	info, err := CheckForUpdate("1.16.43", true)
 	require.NoError(t, err, "version discovery must succeed when REST API returns 403")
 	assert.True(t, info.Available)
 	assert.Equal(t, "1.17.0", info.LatestVersion)
-	assert.Equal(t, webSrv.URL+"/"+GitHubRepo+"/releases/download/v1.17.0/"+assetName, info.DownloadURL)
-	assert.Equal(t, webSrv.URL+"/"+GitHubRepo+"/releases/tag/v1.17.0", info.ReleaseURL)
+	assert.Equal(t, "https://github.com/"+GitHubRepo+"/releases/download/v1.17.0/"+assetName, info.DownloadURL)
+	assert.Equal(t, "https://github.com/"+GitHubRepo+"/releases/tag/v1.17.0", info.ReleaseURL)
 
 	// A forced re-check when the redirect tag still matches the cached version
 	// hits neither checksums.txt nor the REST API.
@@ -77,8 +77,8 @@ func TestCheckForUpdate_VersionDiscoverySucceedsWhenRESTAPIReturns403(t *testing
 	rel, err := FetchReleaseByTag("1.17.0")
 	require.NoError(t, err, "FetchReleaseByTag must also succeed via web checksums.txt when REST API returns 403")
 	assert.Equal(t, "v1.17.0", rel.TagName)
-	assert.Equal(t, webSrv.URL+"/"+GitHubRepo+"/releases/download/v1.17.0/"+assetName, GetAssetURLForPlatform(rel, runtime.GOOS, runtime.GOARCH))
-	assert.Equal(t, webSrv.URL+"/"+GitHubRepo+"/releases/download/v1.17.0/checksums.txt", GetChecksumsURL(rel))
+	assert.Equal(t, "https://github.com/"+GitHubRepo+"/releases/download/v1.17.0/"+assetName, GetAssetURLForPlatform(rel, runtime.GOOS, runtime.GOARCH))
+	assert.Equal(t, "https://github.com/"+GitHubRepo+"/releases/download/v1.17.0/checksums.txt", GetChecksumsURL(rel))
 
 	latestRel, err := FetchLatestRelease()
 	require.NoError(t, err, "FetchLatestRelease must also succeed via web discovery when REST API returns 403")
@@ -110,13 +110,14 @@ func TestCheckForUpdate_WebRedirectOnlySucceedsWhenChecksumsAndAPIFail(t *testin
 	})
 	webSrv = httptest.NewServer(mux)
 	defer webSrv.Close()
-	t.Setenv("AGENTDECK_GITHUB_WEB_BASE_URL", webSrv.URL)
+	routeReleaseFixtures(t, webSrv, apiSrv)
 
 	info, err := CheckForUpdate("1.17.0", true)
 	require.NoError(t, err)
-	assert.True(t, info.Available)
+	assert.False(t, info.Available)
+	assert.Equal(t, "1.18.0", info.PublishingVersion)
 	assert.Equal(t, "1.18.0", info.LatestVersion)
-	assert.Equal(t, webSrv.URL+"/"+GitHubRepo+"/releases/tag/v1.18.0", info.ReleaseURL)
+	assert.Equal(t, "https://github.com/"+GitHubRepo+"/releases/tag/v1.18.0", info.ReleaseURL)
 }
 
 // #3729 security: web discovery strictly validates redirect host/scheme/path
@@ -124,6 +125,7 @@ func TestCheckForUpdate_WebRedirectOnlySucceedsWhenChecksumsAndAPIFail(t *testin
 // tokens to web endpoints. Exercised through exported CheckForUpdate and
 // FetchReleaseByTag so this file also compiles cleanly on unmodified main.
 func TestWebDiscovery_SecurityRedirectAndTagValidation(t *testing.T) {
+	isolateUpdatePaths(t)
 	withUpdateChecksEnabled(t)
 	t.Setenv("GITHUB_TOKEN", "tok-must-never-reach-web")
 	t.Setenv("GH_TOKEN", "")
@@ -165,7 +167,7 @@ func TestWebDiscovery_SecurityRedirectAndTagValidation(t *testing.T) {
 	})
 	webSrv = httptest.NewServer(webMux)
 	defer webSrv.Close()
-	t.Setenv("AGENTDECK_GITHUB_WEB_BASE_URL", webSrv.URL)
+	routeReleaseFixtures(t, webSrv, apiSrv)
 
 	unsafeLocations := []struct {
 		name string
@@ -176,13 +178,13 @@ func TestWebDiscovery_SecurityRedirectAndTagValidation(t *testing.T) {
 		{"evil domain", "https://evil.example/" + GitHubRepo + "/releases/tag/v9.9.9"},
 		{"scheme mismatch", "https://127.0.0.1/" + GitHubRepo + "/releases/tag/v9.9.9"},
 		{"wrong port", "http://127.0.0.1:1/" + GitHubRepo + "/releases/tag/v9.9.9"},
-		{"query injection", webSrv.URL + "/" + GitHubRepo + "/releases/tag/v9.9.9?foo=bar"},
-		{"fragment injection", webSrv.URL + "/" + GitHubRepo + "/releases/tag/v9.9.9#frag"},
-		{"extra path segment", webSrv.URL + "/" + GitHubRepo + "/releases/tag/v9.9.9/extra"},
-		{"path traversal", webSrv.URL + "/" + GitHubRepo + "/releases/tag/v9.9.9/../../evil"},
-		{"invalid semver", webSrv.URL + "/" + GitHubRepo + "/releases/tag/not-a-semver"},
-		{"double dot tag", webSrv.URL + "/" + GitHubRepo + "/releases/tag/v1..2"},
-		{"wrong repository", webSrv.URL + "/other/repo/releases/tag/v9.9.9"},
+		{"query injection", "https://github.com/" + GitHubRepo + "/releases/tag/v9.9.9?foo=bar"},
+		{"fragment injection", "https://github.com/" + GitHubRepo + "/releases/tag/v9.9.9#frag"},
+		{"extra path segment", "https://github.com/" + GitHubRepo + "/releases/tag/v9.9.9/extra"},
+		{"path traversal", "https://github.com/" + GitHubRepo + "/releases/tag/v9.9.9/../../evil"},
+		{"invalid semver", "https://github.com/" + GitHubRepo + "/releases/tag/not-a-semver"},
+		{"double dot tag", "https://github.com/" + GitHubRepo + "/releases/tag/v1..2"},
+		{"wrong repository", "https://github.com/other/repo/releases/tag/v9.9.9"},
 	}
 	for _, tc := range unsafeLocations {
 		t.Run(tc.name, func(t *testing.T) {

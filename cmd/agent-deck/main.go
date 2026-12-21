@@ -4980,7 +4980,9 @@ func handleUpdate(args []string) {
 	}
 
 	if !info.Available {
-		fmt.Println("✓ You're running the latest version!")
+		if info.PublishingVersion == "" {
+			fmt.Println("✓ You're running the latest version!")
+		}
 		if *checkOnly {
 			onDisk := onDiskVersion()
 			printOutdatedTUIs(onDisk)
