@@ -270,8 +270,38 @@ func contextLivePane(inst *session.Instance) contextLiveSession {
 	if ts == nil || !ts.Exists() {
 		return nil
 	}
-	return ts
+	return gatedContextPane{sess: ts, gate: session.GatedPane(ts, inst.Tool)}
 }
+
+// gatedContextPane reads through the session and writes through the input
+// gate (send.Gated): the slash command, the draft-clearing Ctrl+C and the
+// restored draft all go to one pinned pane, judged immediately before each
+// batch.
+//
+// The session is a named field, not embedded (round 4): an embedded
+// *tmux.Session would promote its raw writers (SendEnter, SendKeys, ...)
+// next to the InputGate marker, and a value that reached a shared submit
+// path would run them ungated. Only reads are forwarded to it.
+type gatedContextPane struct {
+	sess *tmux.Session
+	gate *send.GatedPane
+}
+
+// InputGate marks the pane as gated, so the shared submit does not gate it
+// a second time with the shell rule.
+func (p gatedContextPane) InputGate() *send.GatedPane { return p.gate }
+
+func (p gatedContextPane) GetStatus() (string, error) { return p.sess.GetStatus() }
+
+// CaptureHistoryLines reads the pane's history (verify.ScrollbackCapturer).
+func (p gatedContextPane) CaptureHistoryLines(lines int) (string, error) {
+	return p.sess.CaptureHistoryLines(lines)
+}
+
+func (p gatedContextPane) CapturePaneFresh() (string, error)  { return p.gate.CapturePaneFresh() }
+func (p gatedContextPane) SendKeysAndEnter(keys string) error { return p.gate.SendKeysAndEnter(keys) }
+func (p gatedContextPane) SendCtrlC() error                   { return p.gate.SendCtrlC() }
+func (p gatedContextPane) SendKeysChunked(text string) error  { return p.gate.SendKeysChunked(text) }
 
 // emitContextVerifyFailure reports a comparison that could not be performed.
 // It never degrades into an empty parity table: "we could not check" and "we

@@ -22,6 +22,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	runHookHelper()
 	os.Exit(m.Run())
 }
 

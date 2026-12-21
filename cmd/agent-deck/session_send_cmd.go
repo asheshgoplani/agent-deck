@@ -159,8 +159,9 @@ func handleSessionSend(profile string, args []string) {
 		fmt.Println("  the first send_id with idempotent_replay=true and queues nothing, for 7 days after that send")
 		fmt.Println("  ends, even past a budget spent since. Retry a send whose reply was lost without typing it")
 		fmt.Println("  twice. The same key with another target, text or delivery option is refused.")
-		fmt.Println("Claude-to-Claude sends start with [agent-deck from:<your session id>];")
-		fmt.Println("  the receiver's reply is routed back to your inbox. Pi-to-Pi and Pi-to-Claude")
+		fmt.Println("Claude sends to Claude or Codex start with [agent-deck from:<your session id>]")
+		fmt.Println("  and route replies to your inbox. Codex requires a verified sender pane,")
+		fmt.Println("  an accepted local turn and notify. Pi-to-Pi and Pi-to-Claude")
 		fmt.Println("  sends include the same source id, but require an explicit session send reply.")
 		fmt.Println("  --no-tag or [send] tag_sends = false turns it off. Slash commands, --draft,")
 		fmt.Println("  heartbeats and Pi !/!! shell commands are never tagged. --json reports tagged.")
@@ -319,6 +320,12 @@ func handleSessionSend(profile string, args []string) {
 	// PR5 of the comms redesign: tag an agent-originated send with the
 	// sender's id. The queue worker delivers a message tagged when queued.
 	senderID := sendSenderID()
+	// A registry lookup identifies the claimed Claude row. For a Codex
+	// reply also require the same host pane proof used by "ask".
+	if session.IsCodexCompatible(inst.Tool) && senderID != "" && !*queueWorker && !*noTag &&
+		callerPaneSession(storage.Profile()) != senderID {
+		senderID = ""
+	}
 	message, tagged := tagSendMessage(message, sendTagInputs{
 		senderID:   senderID,
 		senderTool: sendSenderTool(senderID, instances),
@@ -592,7 +599,6 @@ func handleSessionSend(profile string, args []string) {
 	// user review and submit manually.
 	if *draft {
 		fire.skip() // a pre-fill is not a fire
-		var draftTarget draftSender = tmuxSess
 		if *requireInputPrompt {
 			lock, err := session.AcquireSendLock(inst.ID, sendTargetLockWait)
 			if err != nil {
@@ -600,12 +606,22 @@ func handleSessionSend(profile string, args []string) {
 				exitCLI(1)
 			}
 			defer lock.Release()
-			draftTarget = &promptGuardTarget{sendRetryTarget: tmuxSess, tool: inst.Tool}
 		}
+		draftTarget := newDraftTarget(tmuxSess, inst.Tool, *requireInputPrompt)
 		if err := executeDraft(draftTarget, message); err != nil {
 			if guard, ok := draftTarget.(*promptGuardTarget); ok && guard.refused {
 				out.ErrorWithData(fmt.Sprintf("message not submitted to '%s': %v", inst.Title, err), ErrCodeDeliveryFailed,
 					map[string]interface{}{"delivery": deliveryMenuOpen})
+				exitCLI(1)
+			}
+			var refused *send.InputBoundaryError
+			if errors.As(err, &refused) {
+				delivery := deliveryComposerBlocked
+				if refused.Menu {
+					delivery = deliveryMenuOpen
+				}
+				out.ErrorWithData(fmt.Sprintf("draft not typed into '%s': %v", inst.Title, err), ErrCodeDeliveryFailed,
+					map[string]interface{}{"delivery": delivery, "untyped": !refused.Typed})
 				exitCLI(1)
 			}
 			out.Error(fmt.Sprintf("failed to pre-fill prompt: %v", err), ErrCodeInvalidOperation)
@@ -789,8 +805,14 @@ func handleSessionSend(profile string, args []string) {
 		sendData["accepted_turn_kind"] = "codex_rollout"
 	}
 	acceptedAt := time.Now()
-	acceptedTurn := observeAcceptedCodexTurn(*wait, inst, sendRes.delivery, acceptedAt, acceptanceFence)
+	// A tagged local send also consumes the exact generation. Publish only
+	// after acceptance, while the thread lock still excludes a fast notify.
+	routeReply := acceptanceGuard != nil && (tagged || (*queueWorker && queuedCodexTag(storage, inst, instances, message)))
+	acceptedTurn := observeAcceptedCodexTurn(*wait || routeReply, inst, sendRes.delivery, acceptedAt, acceptanceFence)
 	if acceptedTurn != nil && acceptanceGuard != nil {
+		if routeReply {
+			rememberCodexSend(acceptedTurn, message)
+		}
 		if err := acceptanceGuard.ResolveAccepted(); err != nil {
 			acceptanceGuard.Release()
 			sendData["accepted_turn"] = acceptedTurn
@@ -981,6 +1003,9 @@ func handleSessionSend(profile string, args []string) {
 			sendData["accepted_turn"] = acceptedTurn
 		}
 		if acceptedTurn != nil && acceptanceGuard != nil {
+			if routeReply {
+				rememberCodexSend(acceptedTurn, message)
+			}
 			if markerErr := acceptanceGuard.ResolveAccepted(); markerErr != nil {
 				acceptanceGuard.Release()
 				out.ErrorWithData(
@@ -1592,6 +1617,11 @@ func noWaitSendTuning() sendExecTuning {
 // Codex-compatible tools since issue #2536 (composerDraftReaderFor).
 func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun sendExecTuning) (sendDeliveryResult, error) {
 	res := sendDeliveryResult{}
+	// Every key this send types, the paste, the Enter, each verify nudge and
+	// retry, goes through the input gate: one pinned pane, captured and
+	// judged immediately before each batch (send.Gated, PR #3619). The
+	// readiness wait that ran before this function can be 300 ms old.
+	target = session.GatedPane(target, tool)
 	if tun.requireInputPrompt {
 		guard := &promptGuardTarget{sendRetryTarget: target, tool: tool}
 		target = guard
@@ -1676,6 +1706,9 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 	if guard := tun.retry.promptGuard; guard != nil && guard.refused && guard.typedBatches == 0 {
 		res.untyped = true
 	}
+	if refused := (*send.InputBoundaryError)(nil); errors.As(err, &refused) && !refused.Typed {
+		res.untyped = true
+	}
 	if delivery == deliveryDelivered {
 		res.note = send.UnconfirmedMessage(tool, verificationWindow(tun.retry.verificationChecks(claudeLike), tun.retry.checkDelay))
 	}
@@ -1725,6 +1758,17 @@ func skipClaudeDeliveryVerify(tool string) bool {
 // draftSender is implemented by *tmux.Session for the --draft path.
 type draftSender interface {
 	SendKeysChunked(string) error
+}
+
+// newDraftTarget is what a --draft types through: the input gate
+// (send.Gated), so a menu or an unknown frame gets none of its keys, plus
+// the --require-input-prompt guard when guarded.
+func newDraftTarget(tmuxSess sendRetryTarget, tool string, guarded bool) draftSender {
+	gated := session.GatedPane(tmuxSess, tool)
+	if guarded {
+		return &promptGuardTarget{sendRetryTarget: gated, tool: tool}
+	}
+	return gated
 }
 
 // executeDraft pre-fills the prompt without pressing Enter.

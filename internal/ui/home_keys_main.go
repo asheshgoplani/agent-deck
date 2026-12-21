@@ -12,6 +12,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/recall/query"
 	"github.com/asheshgoplani/agent-deck/internal/recall/reader"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // collapseOrNavUp implements the "h"/"left" collapse-or-parent navigation:
@@ -354,13 +355,16 @@ func (h *Home) beginNotesEditing(inst *session.Instance) {
 	// Under the session's lock, waiting if a writer holds it: a web PATCH
 	// edits Notes (#3639), and a stand-in here would be saved back over them.
 	// A key action, not a draw.
-	h.notesEditor.SetValue(inst.GetNotesThreadSafe())
+	// Strip whole sequences before the textarea drops just the ESC byte.
+	h.notesEditor.SetValue(termtext.CleanText(inst.GetNotesThreadSafe()))
+	h.notesEditorInitial = h.notesEditor.Value()
 	h.notesEditor.Focus()
 }
 
 func (h *Home) stopNotesEditing() {
 	h.notesEditing = false
 	h.notesEditingSessionID = ""
+	h.notesEditorInitial = ""
 	h.notesEditor.Blur()
 }
 
@@ -376,12 +380,17 @@ func (h *Home) handleNotesEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		h.stopNotesEditing()
 		return h, nil
 	case "ctrl+s":
-		notes := strings.TrimRight(h.notesEditor.Value(), "\n")
+		// An unchanged editor must not replace the raw note with its display copy.
+		notes := h.notesEditor.Value()
+		if notes == h.notesEditorInitial {
+			h.stopNotesEditing()
+			return h, nil
+		}
 		h.instancesMu.RLock()
 		inst := h.instanceByID[h.notesEditingSessionID]
 		h.instancesMu.RUnlock()
 		if inst != nil {
-			inst.SetNotesThreadSafe(notes)
+			inst.SetNotesThreadSafe(strings.TrimRight(notes, "\n"))
 			h.forceSaveInstances()
 		}
 		h.stopNotesEditing()

@@ -157,8 +157,10 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`remote destroy`](#agent-deck-remote-destroy)
   - [`remote drain`](#agent-deck-remote-drain)
   - [`remote list`](#agent-deck-remote-list)
+  - [`remote pause`](#agent-deck-remote-pause)
   - [`remote remove`](#agent-deck-remote-remove)
   - [`remote rename`](#agent-deck-remote-rename)
+  - [`remote resume`](#agent-deck-remote-resume)
   - [`remote sessions`](#agent-deck-remote-sessions)
   - [`remote update`](#agent-deck-remote-update)
 - [`remote-agent`](#agent-deck-remote-agent)
@@ -306,7 +308,11 @@ Terminal session manager for AI coding agents
 Usage: agent-deck [-p profile] [-g group] [--select id|title] [command]
 
 Global Options:
-  -p, --profile <name>   Use specific profile (default: 'default')
+  -p, --profile <name>   Select a profile (overrides AGENTDECK_PROFILE)
+    Commands that open the profile's sessions reject an unknown profile.
+    The TUI, web, add, launch, try, conductor setup, group create and
+    watcher create make a missing profile and report it on stderr.
+    To create one explicitly, run agent-deck profile create <name>.
     When -p differs from a nonempty AGENTDECK_PROFILE, inherited
     AGENTDECK_ACCOUNT, CLAUDE_CONFIG_DIR and CLAUDE_SECURESTORAGE_CONFIG_DIR
     are ignored. Explicit --account still overrides the selected profile.
@@ -456,6 +462,8 @@ Remote Commands:
     --profile <name>                        Remote profile to use (default: default)
   remote add --provider <name> [--name x]   Create a provider sandbox and register it
   remote remove, rm <name>                  Remove a remote
+  remote pause <name>                       Pause remote polling and automatic updates
+  remote resume <name>                      Resume remote polling and automatic updates
   remote destroy <name> [--yes] [--force]   Stop a sandbox remote's sessions and destroy it
   remote list, ls [--json]                  List configured remotes
   remote sessions [name] [--json]           Show sessions on remote(s)
@@ -1514,8 +1522,10 @@ Flags:
 Usage: agent-deck feedback bug [flags]
 
 Report a bug as a GitHub issue on asheshgoplani/agent-deck (bug form), with
-version, OS, terminal and the last lines of the agent-deck log attached.
-Home paths become ~; tokens, emails, hostnames and IPs are replaced by placeholders.
+version, OS, terminal and recent log metadata (time, level and component).
+Home paths become ~. Tokens, emails, hostnames and IPs are replaced by placeholders.
+If SSH config has directives or cannot be read safely, the report omits all
+free text and shows only SSH status and available directive counts.
 
 Nothing is sent until you have seen the full issue and answered y.
 With gh installed and logged in it files via `gh issue create`; otherwise
@@ -2137,6 +2147,8 @@ Options:
     	Claude: --chrome for this session (persisted; requires -c claude)
   -cmd string
     	Tool/command to run (e.g., 'claude' or 'codex --dangerously-bypass-approvals-and-sandbox')
+  -color string
+    	Session tint saved before first start ('#RRGGBB' or ANSI 0..255)
   -continue
     	Claude session mode 'continue' (claude -c: resume the most recent conversation in the directory); requires -c claude
   -create-dir
@@ -2194,7 +2206,7 @@ Options:
   -no-transition-notify
     	Suppress transition event notifications to parent session
   -no-wait
-    	Don't wait for agent to be ready before sending message (Antigravity embeds it when the launcher is agy; a wrapper or custom tool waits for the composer)
+    	Don't wait for agent to be ready before sending message (Antigravity embeds it when the launcher is agy; a wrapper or custom tool waits for the composer). The message is still typed only into the agent's input prompt: the send waits up to 30s for it to appear, and is refused if it does not
   -p string
     	Parent session (short)
   -parent string
@@ -3536,6 +3548,8 @@ Commands:
   add --provider <name> [--name x]
                             Create a provider sandbox and register it as a remote
   remove <name>             Remove a remote
+  pause <name>              Skip polling, automatic updates and scheduled talkback
+  resume <name>             Resume polling, automatic updates and scheduled talkback
   destroy <name> [--yes]    Stop a sandbox remote's sessions, destroy it, remove it
   list                      List configured remotes
   sessions [name] [--json] [--with-errors|--json-envelope]
@@ -3661,6 +3675,12 @@ Options:
         Output as JSON
 ```
 
+## agent-deck remote pause
+
+```text
+Usage: agent-deck remote pause <name>
+```
+
 ## agent-deck remote remove
 
 ```text
@@ -3671,6 +3691,12 @@ Usage: agent-deck remote remove <name>
 
 ```text
 Usage: agent-deck remote rename <remote-name> <session-title-or-id> <new-title>
+```
+
+## agent-deck remote resume
+
+```text
+Usage: agent-deck remote resume <name>
 ```
 
 ## agent-deck remote sessions
@@ -4172,10 +4198,13 @@ Press Ctrl+Q to detach.
 Usage: agent-deck session children [id|title] [options]
 
 List a session's sub-sessions with live status and last completion history.
+Archived children are hidden by default. Each JSON row includes an archived boolean.
 Completion fields describe the last assertion; live status determines the current turn.
 Defaults to the current session. Read-only; does not clear the inbox.
 
 Options:
+  -all
+    	Include archived children in a one-time listing (incompatible with --follow)
   -follow
     	Stream child state changes as JSONL (one event per line) until interrupted
   -heartbeat duration
@@ -4196,6 +4225,7 @@ plus periodic heartbeat and a final complete line with --until-done.
 
 Examples:
   agent-deck session children --json
+  agent-deck session children --all --json               # include archived children
   agent-deck session children --follow                    # live fleet event stream
   agent-deck session children --follow --until-done      # exits when every child needs input or finishes
 ```
@@ -4928,8 +4958,9 @@ Examples:
   the first send_id with idempotent_replay=true and queues nothing, for 7 days after that send
   ends, even past a budget spent since. Retry a send whose reply was lost without typing it
   twice. The same key with another target, text or delivery option is refused.
-Claude-to-Claude sends start with [agent-deck from:<your session id>];
-  the receiver's reply is routed back to your inbox. Pi-to-Pi and Pi-to-Claude
+Claude sends to Claude or Codex start with [agent-deck from:<your session id>]
+  and route replies to your inbox. Codex requires a verified sender pane,
+  an accepted local turn and notify. Pi-to-Pi and Pi-to-Claude
   sends include the same source id, but require an explicit session send reply.
   --no-tag or [send] tag_sends = false turns it off. Slash commands, --draft,
   heartbeats and Pi !/!! shell commands are never tagged. --json reports tagged.

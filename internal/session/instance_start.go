@@ -231,7 +231,13 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 	// (probe.ComposerEmpty): if a pre-Enter check then refuses the submit,
 	// the error says this send's text is still typed in the input box
 	// (send.TypeAndSubmitReport only reports; it never deletes).
-	probe := send.ProbeComposer(i.tmuxSession.CapturePaneFresh, UsesClaudeDeliveryVerify(i.Tool))
+	//
+	// The readiness above can be 300 ms old by now. Every key below, the
+	// paste, the Enter and every verify nudge, goes through the input gate:
+	// one pinned pane, captured and judged immediately before each batch, so
+	// a trust or approval menu drawn since then gets no keys (PR #3619).
+	pane := GatedPane(i.tmuxSession, i.Tool)
+	probe := send.ProbeComposer(pane.CapturePaneFresh, UsesClaudeDeliveryVerify(i.Tool))
 	composerPasteFreeBeforeSend, suggestionShownBeforeSend := probe.PasteMarkerFree, probe.SuggestionShown
 
 	// Issue #2079: a large or slow-mounting composer can swallow the leading
@@ -258,7 +264,7 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 	if UsesClaudeDeliveryVerify(i.Tool) {
 		expectedBreaks = send.ExpectedPasteMarkerLineBreaks(message)
 	}
-	_, sendErr := send.TypeAndSubmitReport(i.tmuxSession, message, expectedBreaks, suggestionShownBeforeSend, probe.ComposerEmpty, probe.FullBody)
+	_, sendErr := send.TypeAndSubmitReport(pane, message, expectedBreaks, suggestionShownBeforeSend, probe.ComposerEmpty, probe.FullBody)
 	if sendErr != nil {
 		var notSubmitted *send.NotSubmittedError
 		if errors.As(sendErr, &notSubmitted) {
@@ -300,7 +306,7 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 		unsentPromptDetected := false
 		// paneNow is this iteration's observation (raw ANSI + whether the
 		// capture succeeded at all), and is what the attribution gate reads.
-		captured, captureErr := i.tmuxSession.CapturePaneFresh()
+		captured, captureErr := pane.CapturePaneFresh()
 		paneNow := send.CaptureOutcome(captured, captureErr)
 		if paneNow.OK {
 			unsentPromptDetected = send.ComposerHoldsPasteMarker(captured, tmux.StripANSI) || send.ComposerHoldsUnsentMessage(captured, message, tmux.StripANSI)
@@ -310,7 +316,7 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 		if unsentPromptDetected {
 			waitingNoMarkerChecks = 0
 			activeChecks = 0
-			attrib.NudgeEnter(i.tmuxSession, paneNow, tmux.StripANSI)
+			attrib.NudgeEnter(pane, paneNow, tmux.StripANSI)
 			continue
 		}
 
@@ -334,7 +340,7 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 			} else {
 				waitingNoMarkerChecks = 0
 				if retry < 5 || retry%2 == 0 {
-					attrib.NudgeEnter(i.tmuxSession, paneNow, tmux.StripANSI)
+					attrib.NudgeEnter(pane, paneNow, tmux.StripANSI)
 				}
 			}
 			continue
@@ -342,7 +348,7 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 
 		waitingNoMarkerChecks = 0
 		if retry < 4 {
-			attrib.NudgeEnter(i.tmuxSession, paneNow, tmux.StripANSI)
+			attrib.NudgeEnter(pane, paneNow, tmux.StripANSI)
 		}
 	}
 

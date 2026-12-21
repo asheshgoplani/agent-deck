@@ -110,7 +110,7 @@ func pruneHookArtifacts(deletedID string) error {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.Name() == "sandbox" || entry.Name() == ".codex-consumed" {
+		if entry.Name() == "sandbox" || entry.Name() == ".codex-consumed" || entry.Name() == ".codex-send" {
 			if !entry.IsDir() {
 				continue
 			}
@@ -177,7 +177,13 @@ func hookArtifactID(name string) string {
 		name = name[1:index]
 	}
 	name = strings.TrimSuffix(name, ".tmp")
-	for _, suffix := range []string{".generation.json", ".codex-writer.lock", ".projectdir-missing", ".events.jsonl", hermesOwnedSessionSuffix, kimiOwnedSessionSuffix, ".json", ".sid", ".lock", HookTurnSeqSuffix, turnOriginSuffix} {
+	// Match compound suffixes before the generic .json and .lock suffixes.
+	for _, suffix := range []string{
+		".generation.json", ".codex-writer.lock", ".projectdir-missing", turnOriginSuffix + ".lock",
+		".events.jsonl", hermesOwnedSessionSuffix, kimiOwnedSessionSuffix, ".json", ".sid", ".lock",
+		HookTurnSeqSuffix, HookLaunchTokenSuffix, HookExitCodeSuffix, turnOriginSuffix,
+		BgWorkerDroppedSuffix, ForeignClaudeHookSuffix, InboxDeferredSuffix, turnOriginClaimSuffix, OwnerProvenSuffix,
+	} {
 		if strings.HasSuffix(name, suffix) {
 			id := strings.TrimSuffix(name, suffix)
 			if validHookArtifactID(id) {

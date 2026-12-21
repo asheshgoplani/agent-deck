@@ -372,6 +372,7 @@ type Home struct {
 
 	// Inline preview notes editing
 	notesEditor           textarea.Model
+	notesEditorInitial    string
 	notesEditing          bool
 	notesEditingSessionID string
 
@@ -2401,9 +2402,12 @@ func (h *Home) refreshAttachedSessionStatus(sessionID string) {
 	// hermes) map their exit event to a "dead" hook, and they emit sparsely
 	// (pi only at turn boundaries), so wiping their hook here dropped them to
 	// pane heuristics on every attach/detach until the next hook event.
+	// A clean /exit typed in the attached pane (#3603) is the exception: its
+	// record is what tells the closed pane apart from a crash. Its background
+	// SessionEnd can land at any moment, so the keep-or-remove decision is
+	// made under the hook handler's lock (ClearHookStatusUnlessCleanExit).
 	if tool := inst.GetToolThreadSafe(); session.IsClaudeCompatible(tool) || session.IsCodexCompatible(tool) {
-		inst.ClearHookStatus()
-		if h.hookWatcher != nil {
+		if !inst.ClearHookStatusUnlessCleanExit() && h.hookWatcher != nil {
 			h.hookWatcher.ClearHookStatus(inst.ID)
 		}
 	}
@@ -7947,7 +7951,7 @@ func (h *Home) performFinalShutdown(shutdownPool bool) tea.Cmd {
 // every `session send`, so it never types next to a routed event the send
 // queue is delivering (#2537); nothing is typed if the lock stays busy.
 func (h *Home) sendToConductor(d conductorDelivery) {
-	id, ts := h.conductorPane(d.Conductor)
+	id, tool, ts := h.conductorTarget(d.Conductor)
 	if ts == nil {
 		uiLog.Warn("watcher_delivery_conductor_not_loaded", slog.String("conductor", d.Conductor))
 		return
@@ -7966,7 +7970,7 @@ func (h *Home) sendToConductor(d conductorDelivery) {
 		return
 	}
 	defer lock.Release()
-	if err := deliverToConductorPane(h.conductorToolPane(id, ts), d.Text); err != nil {
+	if err := deliverToConductorPane(h.conductorToolPane(id, ts), tool, d.Text); err != nil {
 		uiLog.Warn("dispatch_health_alert_send_failed",
 			slog.String("tmux_session", ts.Name),
 			slog.String("error", err.Error()))
@@ -7985,11 +7989,12 @@ func (h *Home) scheduleClearAndHeartbeat(inst *session.Instance, instances []*se
 	}
 	h.clearOnCompactSent[inst.ID] = time.Now()
 	conductorName := conductorDisplayName(inst)
+	tool := inst.Tool
 	safego.Go(uiLog, "conductor_clear_and_heartbeat", func() {
 		time.Sleep(500 * time.Millisecond)
 		msg := fmt.Sprintf("Heartbeat: Check sessions in your group (%s). List any that are waiting, auto-respond where safe, and report what needs my attention.", conductorName)
 		if err := clearConductorAndHeartbeat(func(body string) error {
-			return conductorHeartbeatDeliver(tmuxSess, body)
+			return conductorHeartbeatDeliver(tmuxSess, tool, body)
 		}, msg, 3*time.Second); err != nil {
 			uiLog.Warn("conductor_clear_heartbeat_refused", slog.String("error", err.Error()))
 		}

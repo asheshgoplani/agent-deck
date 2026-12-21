@@ -77,12 +77,14 @@ var forkEnvPerSession = map[string]bool{
 	"AGENTDECK_IDENTITY_FILE": true,
 	"AGENTDECK_TITLE":         true,
 	"CLAUDE_SESSION_ID":       true,
-	"TMUX":                    true,
-	"TMUX_PANE":               true,
-	"PWD":                     true,
-	"OLDPWD":                  true,
-	"SHLVL":                   true,
-	"_":                       true,
+	// Issue #3603: every launch gets its own token; both carry one.
+	"AGENTDECK_LAUNCH_TOKEN": true,
+	"TMUX":                   true,
+	"TMUX_PANE":              true,
+	"PWD":                    true,
+	"OLDPWD":                 true,
+	"SHLVL":                  true,
+	"_":                      true,
 }
 
 func TestFork_EnvMatchesNormalLaunch(t *testing.T) {

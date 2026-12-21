@@ -7,6 +7,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 )
 
 // walWriteMeter holds a read snapshot open on a separate connection so SQLite
@@ -28,7 +30,7 @@ func newWALWriteMeter(t *testing.T, db *StateDB) *walWriteMeter {
 	if _, err := db.DB().Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
 		t.Fatalf("checkpoint: %v", err)
 	}
-	pinDB, err := sql.Open("sqlite", db.Path()+"?_pragma=busy_timeout(5000)")
+	pinDB, err := sql.Open("sqlite", sqliteuri.File(db.Path())+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatalf("open pinDB: %v", err)
 	}
@@ -41,7 +43,7 @@ func newWALWriteMeter(t *testing.T, db *StateDB) *walWriteMeter {
 	var dummy int
 	_ = pinTx.QueryRow("SELECT count(*) FROM instances").Scan(&dummy)
 
-	obsDB, err := sql.Open("sqlite", db.Path()+"?_pragma=busy_timeout(5000)")
+	obsDB, err := sql.Open("sqlite", sqliteuri.File(db.Path())+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		_ = pinTx.Rollback()
 		_ = pinDB.Close()

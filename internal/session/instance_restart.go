@@ -786,6 +786,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			mcpLog.Debug("respawn_pane_claude_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart Claude session: %w", i.spawnPromptError(err))
 		}
+		i.commitLaunchToken() // the pane is this launch's now (#3603)
 
 		mcpLog.Debug("respawn_pane_claude_succeeded")
 
@@ -840,6 +841,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			sessionLog.Info("restart_gemini_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart Gemini session: %w", i.spawnPromptError(err))
 		}
+		i.commitLaunchToken() // the pane is this launch's now (#3603)
 
 		sessionLog.Info("restart_gemini_respawn_succeeded")
 
@@ -899,6 +901,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			sessionLog.Info("restart_opencode_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart OpenCode session: %w", i.spawnPromptError(err))
 		}
+		i.commitLaunchToken() // the pane is this launch's now (#3603)
 
 		// If no session ID, start async detection
 		if i.OpenCodeSessionID == "" {
@@ -975,6 +978,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			sessionLog.Info("restart_codex_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart Codex session: %w", i.spawnPromptError(err))
 		}
+		i.commitLaunchToken() // the pane is this launch's now (#3603)
 
 		// If no session ID, start async detection
 		if i.CodexSessionID == "" {
@@ -1018,6 +1022,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			sessionLog.Info("restart_cursor_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart Cursor session: %w", i.spawnPromptError(err))
 		}
+		i.commitLaunchToken() // the pane is this launch's now (#3603)
 
 		sessionLog.Info("restart_cursor_respawn_succeeded")
 		i.sweepDuplicateToolSessions()
@@ -1071,6 +1076,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 				)
 				return fmt.Errorf("failed to restart %s session: %w", i.Tool, i.spawnPromptError(err))
 			}
+			i.commitLaunchToken() // the pane is this launch's now (#3603)
 
 			sessionLog.Info("restart_generic_respawn_succeeded", slog.String("tool", i.Tool))
 
@@ -1267,6 +1273,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.Status = StatusError
 		return fmt.Errorf("failed to restart tmux session: %w", i.spawnPromptError(err))
 	}
+	i.commitLaunchToken() // the pane is this launch's now (#3603)
 
 	mcpLog.Debug("restart_start_succeeded")
 

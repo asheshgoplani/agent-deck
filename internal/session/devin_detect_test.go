@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
 
@@ -93,7 +94,7 @@ func TestPostStartSyncDevin_WaitsForRow(t *testing.T) {
 		// Devin writes the row a moment after the prompt lands.
 		time.Sleep(100 * time.Millisecond)
 		// Not writeDevinFixtureSession: t.Fatal must not run off the test goroutine.
-		db, err := sql.Open("sqlite", "file:"+dbPath)
+		db, err := sql.Open("sqlite", sqliteuri.File(dbPath))
 		if err != nil {
 			t.Errorf("open fixture db: %v", err)
 			return

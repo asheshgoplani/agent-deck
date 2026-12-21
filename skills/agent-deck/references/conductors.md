@@ -32,6 +32,8 @@ agent-deck conductor list
 
 Each conductor lives at `~/.agent-deck/conductor/<name>/` (new installs: `$XDG_DATA_HOME/agent-deck/conductor/<name>/`, default `~/.local/share/agent-deck/conductor/<name>/`) with its own `CLAUDE.md` (or `AGENTS.md` for Codex), `meta.json`, `state.json`, and `task-log.md`. Multiple conductors per profile are supported and each can pair with its own bot.
 
+The bridge (`bridge.py`) keeps the conductor session itself alive on purpose: it runs `session start` on a `stopped` or `error` conductor when the bridge starts, when a chat message arrives, and on a heartbeat tick with something to deliver. So a conductor `/exit` is undone; stop the bridge to keep it down. The bridge never starts workers, and worker recovery (heartbeat rules, watchdog, `fleet recover`) leaves `stopped` sessions alone, so a worker quit with `/exit` (now `stopped`) stays down. Details: [docs/guide/conductor.md](https://github.com/asheshgoplani/agent-deck/blob/main/docs/guide/conductor.md).
+
 ### Channels (Telegram / Slack)
 
 Channels are how a conductor talks to you remotely. Each conductor pairs **one-to-one** with its own bot — bots are not shared. `agent-deck conductor setup` interactively walks you through Telegram or Slack pairing during creation.

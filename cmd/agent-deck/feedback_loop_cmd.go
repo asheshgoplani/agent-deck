@@ -242,12 +242,6 @@ func labelMissing(err error) bool {
 	return strings.Contains(m, "label") && strings.Contains(m, "not found")
 }
 
-// scrubText is the scrubber pass Build applies to every user field.
-func scrubText(s string) string {
-	home, _ := os.UserHomeDir()
-	return strings.TrimSpace(issuereport.Scrub(strings.TrimSpace(issuereport.StripControl(s, true)), home))
-}
-
 // issueNumberFromURL returns N from https://github.com/o/r/issues/N.
 func issueNumberFromURL(u string) int {
 	i := strings.LastIndex(u, "/issues/")
@@ -306,7 +300,7 @@ func fileAgentReport(ctx context.Context, kind issuereport.Kind, is issuereport.
 			continue
 		}
 		body := fmt.Sprintf("Seen again on v%s (%s/%s) by an agent session.", strings.TrimPrefix(version, "v"), runtime.GOOS, runtime.GOARCH)
-		if s := capSeenAgain(scrubText(what)); s != "" {
+		if s := capSeenAgain(issuereport.ScrubComment(what)); s != "" {
 			body += "\n\n" + s
 		}
 		curl, err := feedbackGhComment(ctx, ref.Number, body)
@@ -554,7 +548,7 @@ func runFeedbackFixed(ctx context.Context, args []string, version string, in io.
 	if *notFixed {
 		answer = "no"
 	}
-	body := fixedCommentBody(*fixed, version, scrubText(*comment))
+	body := fixedCommentBody(*fixed, version, issuereport.ScrubComment(*comment))
 
 	if !*dryRun && !*fromAgent {
 		asAgent, refuse := agentPostInSession(in)

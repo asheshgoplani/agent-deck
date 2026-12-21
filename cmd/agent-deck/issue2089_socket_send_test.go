@@ -134,11 +134,11 @@ func TestPerformSend_SocketWriteFailure_NoTmuxCall(t *testing.T) {
 // --- performSend: send_transport=tmux pin, otherwise-good record ----------
 
 func TestPerformSend_TmuxPin_TakesTheTmuxPath(t *testing.T) {
-	// Empty pane: the composer-draft guard (issue #1409) sees nothing to
-	// hold for. Status "active": the verification loop (issue #876) treats
+	// Empty composer: the composer-draft guard (issue #1409) sees nothing to
+	// hold for, and the input gate sees a ready input box. Status "active": the verification loop (issue #876) treats
 	// an active transition as immediate positive delivery evidence — same
 	// shape as TestSendWithRetryTarget_StopsWhenActive in session_send_test.go.
-	mock := &mockSendRetryTarget{statuses: []string{"active"}, panes: []string{""}}
+	mock := &mockSendRetryTarget{statuses: []string{"active"}, panes: []string{claudeComposer("")}}
 
 	res, err := performSend(claudeInst("sid"), mock, "hello", false, defaultSendTuning(), "tmux", false, nil, instResolveOK, nil)
 	if err != nil {
@@ -177,7 +177,7 @@ func TestPerformSend_SocketDialFailedAtSendTime_FallsBackToTmux(t *testing.T) {
 	dialFailed := func(send.ClaudeSocketTarget, string) (string, error) {
 		return "", &send.Unavailable{Reason: send.ReasonDialFailed, Err: errors.New("connect: connection refused")}
 	}
-	mock := &mockSendRetryTarget{statuses: []string{"active"}, panes: []string{""}}
+	mock := &mockSendRetryTarget{statuses: []string{"active"}, panes: []string{claudeComposer("")}}
 
 	res, err := performSend(claudeInst("sid"), mock, "hello", false, defaultSendTuning(), "auto", false, nil, instResolveOK, dialFailed)
 	if err != nil {
@@ -213,7 +213,7 @@ func TestPerformSend_SocketMessageTooLargeAtSendTime_FallsBackToTmux_TmuxOwnVerd
 	// of this test: the fallback must look exactly like an ordinary tmux
 	// send that happened to be too long, not like a socket concept leaking
 	// through.
-	mock := &mockSendRetryTarget{statuses: []string{"active"}, panes: []string{""}, sendKeysErr: tmux.ErrCanonicalLineOverflow}
+	mock := &mockSendRetryTarget{statuses: []string{"active"}, panes: []string{claudeComposer("")}, sendKeysErr: tmux.ErrCanonicalLineOverflow}
 
 	res, err := performSend(claudeInst("sid"), mock, "hello", false, defaultSendTuning(), "auto", false, nil, instResolveOK, tooLarge)
 	if err == nil {

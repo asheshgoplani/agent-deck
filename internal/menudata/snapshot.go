@@ -86,6 +86,10 @@ type MenuSession struct {
 	// (Instance.HermesGatewayDown): the overlay keeps its error. Not part of
 	// the API.
 	GatewayDown bool `json:"-"`
+	// ErrorFromExitCode says the published error was judged from the dead
+	// pane's known exit code (Instance.ErrorFromExitCode). The overlay keeps
+	// such an error final (issue #3603). Not part of the API.
+	ErrorFromExitCode bool `json:"-"`
 	// Substate is the additive Honest-Status-v2 refinement of Status
 	// (e.g. "model-unavailable", "auth-401", "idle-at-empty-prompt"). It
 	// explains WHY a session is in its coarse status so consumers like the
@@ -245,6 +249,7 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		AcknowledgedAt:     visitAt,
 		VisitExact:         visitExact,
 		GatewayDown:        inst.HermesGatewayDown(),
+		ErrorFromExitCode:  inst.ErrorFromExitCode(),
 		Substate:           string(inst.CachedSubstate()),
 		SubstateDetail:     inst.SubstateDetail(),
 		GroupPath:          inst.GroupPath,

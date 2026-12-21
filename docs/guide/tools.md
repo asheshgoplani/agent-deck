@@ -52,7 +52,9 @@ forks use the session API rather than unsupported V1 TUI flags; MCP writes use
 V2's `mcp.servers` structure. The global OpenCode config is read from and written to
 `$XDG_CONFIG_HOME/opencode/opencode.json` when `XDG_CONFIG_HOME` is set (as OpenCode
 itself does), otherwise `~/.config/opencode/opencode.json`. V2 status uses the shared service rather than
-V1's per-session SSE port, with terminal fallback when service status is unavailable.
+V1's per-session SSE port, with terminal fallback when service status is unavailable. Agent Deck connects to the URL
+`opencode service status` reports; a service listening on all interfaces (`0.0.0.0`, `::`)
+is reached over loopback, and a URL on another machine is refused.
 Service-based forks must run on the target host; this local fork path does not
 call a local service on behalf of SSH or sandbox sessions.
 
@@ -101,6 +103,27 @@ to see exactly what agent-deck resolved. dsh has no fork command, and neither sh
 profile takes a resume flag — see [docs/tools/deepseek.md](../../docs/tools/deepseek.md).
 
 Hide tools you don't use from the new-session picker with `[ui].hidden_tools` (applies to TUI and web; `shell` is always available).
+
+### Claude launch wrappers
+
+A one-word absolute Claude wrapper is managed like claude; anything else is run as written.
+
+- **One word:** `-c` names a single executable by absolute path, or by a path
+  starting with `~/` or `$HOME/`, with no spaces, no arguments, no trailing
+  `/` and no other shell syntax (quotes, `$`, backticks, `|`, `;`, `&`, `<`,
+  `>`, globs, braces), and its file name contains `claude`. For example:
+  `agent-deck launch . -c ~/bin/wrap-claude`. Agent Deck runs it in place of
+  `claude` with the normal session id, model, effort, name, identity and
+  launch options, on the first start, every restart, restart fresh and local
+  fork, so the wrapper must forward its arguments to Claude. The session keeps
+  the path exactly as you wrote it. Sandboxed forks do not inherit a host
+  executable. A session with its own `-wrapper` is not managed this way.
+- **Anything else** (a relative path such as `./bin/wrap-claude`, a bare name
+  on `PATH`, a wrapper with arguments such as `-c 'wrap-claude --gateway A'`,
+  an `env`, `timeout` or other launcher prefix, `sh -c '...'`, pipes,
+  variables) runs as written, exactly as in earlier
+  releases. To get the managed launch, put the gateway settings in the wrapper
+  script and pass only its absolute path to `-c`.
 
 ### Vendor terms and logins
 

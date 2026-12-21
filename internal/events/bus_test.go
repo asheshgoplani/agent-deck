@@ -224,6 +224,13 @@ func TestCLIStatsReadsProducerDropsAcrossProcesses(t *testing.T) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build CLI: %v\n%s", err, output)
 	}
+	// The event bus alone does not establish a session profile. Create both
+	// profiles before reading their separate counters through the CLI.
+	for _, profile := range []string{"alpha", "beta"} {
+		if output, err := exec.Command(binary, "profile", "create", profile).CombinedOutput(); err != nil {
+			t.Fatalf("create profile %s: %v\n%s", profile, err, output)
+		}
+	}
 	cmd := exec.Command(binary, "-p", "alpha", "events", "stats", "--json")
 	output, err := cmd.Output()
 	if err != nil {

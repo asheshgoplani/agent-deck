@@ -97,7 +97,7 @@ func (o NudgeRemoteOptions) withDefaults() NudgeRemoteOptions {
 	return o
 }
 
-// NudgeRemotes tells every remote in remotes to check for an update now,
+// NudgeRemotes tells every unpaused remote to check for an update now,
 // one at a time in name order. It never transfers release bytes itself: a
 // remote that understands the nudge pulls and verifies on its own; an older
 // remote gets the blocking compatibility fallback. Every outcome is
@@ -107,8 +107,10 @@ func NudgeRemotes(ctx context.Context, remotes map[string]RemoteConfig, log *slo
 	opts = opts.withDefaults()
 
 	names := make([]string, 0, len(remotes))
-	for name := range remotes {
-		names = append(names, name)
+	for name, rc := range remotes {
+		if !rc.Paused {
+			names = append(names, name)
+		}
 	}
 	sort.Strings(names)
 

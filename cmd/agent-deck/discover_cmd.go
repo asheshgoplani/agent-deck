@@ -569,7 +569,7 @@ func discoverFilePath(ref reader.SourceRef) string {
 		if ref.Aux != "" {
 			return ref.Aux
 		}
-		p, _, _ := strings.Cut(ref.Path, "#")
+		p, _ := recall.SplitHermesSource(ref.Path, ref.NativeID)
 		return p
 	}
 	return ref.Path

@@ -479,3 +479,21 @@ func TestNewStorageWithProfile_RefusesSecondStoreForProfileUnderOtherRoot(t *tes
 		t.Fatalf("fresh profile created at %q", storage.dbPath)
 	}
 }
+
+func TestSelectStoreRoot_LiveReader(t *testing.T) {
+	xdg, legacy := setupStoreRootEnv(t)
+	seedProfileStore(t, xdg, "work", 1)
+	path := seedProfileStore(t, legacy, "work", 2)
+	// The last writer closed. A live SQLite reader coordinates through
+	// the WAL even now, while an immutable read leaves it absent.
+	if _, err := os.Stat(path + "-wal"); !os.IsNotExist(err) {
+		t.Fatalf("expected a checkpointed store, stat WAL: %v", err)
+	}
+	sel, err := SelectStoreRoot()
+	if err != nil || sel.Active != legacy || sel.Legacy.Sessions != 2 || sel.XDG.Sessions != 1 {
+		t.Fatalf("split store selection = %+v, err = %v", sel, err)
+	}
+	if _, err := os.Stat(path + "-wal"); err != nil {
+		t.Errorf("selection bypassed live WAL coordination: %v", err)
+	}
+}

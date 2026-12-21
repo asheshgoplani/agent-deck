@@ -775,6 +775,15 @@ type Instance struct {
 	// from the same exit-code/hook-file evidence, no disk state needed).
 	terminatedPaneSubstate Substate
 	terminatedPaneExitCode *int
+	// terminatedPaneHadExitCode records that the last terminated-pane verdict
+	// came from a known exit code, which a late hook record cannot reopen
+	// (lateCleanExitOnDiskLocked).
+	terminatedPaneHadExitCode bool
+	// pendingLaunchToken is the launch token prepareCommand minted for the
+	// spawn under way (launchTokenPending set), stored by commitLaunchToken
+	// once tmux replaced the pane (issue #3603).
+	pendingLaunchToken string
+	launchTokenPending bool
 
 	// Hook-based status detection (set by StatusFileWatcher from Claude Code hooks)
 	hookStatus    string // running, idle, waiting, dead (empty = no hook data)
@@ -2024,6 +2033,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 		i.recordTmuxStartFailure(diagnosticCommand, err)
 		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err))
 	}
+	i.commitLaunchToken()     // the pane is this launch's now (#3603)
 	i.persistLaunchDecision() // the pane spawned: the launch decision is now a fact
 
 	// gen AND the wake channel are both produced here, in the caller, so no
@@ -2466,6 +2476,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		i.recordTmuxStartFailure(diagnosticCommand, err, message)
 		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err, message))
 	}
+	i.commitLaunchToken()     // the pane is this launch's now (#3603)
 	i.persistLaunchDecision() // before any message wait (sister path to Start())
 
 	// One generation for this spawn, shared by the ownership claim and the
@@ -2676,8 +2687,10 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// two forks per row per 30s pushed whole status passes past the 250 ms
 	// health budget. A recheck of a confirmed ghost stays dead as is; a first
 	// sighting still runs the terminated-pane classification below.
+	// A clean-exit hook record that landed after the error verdict (Claude's
+	// SessionEnd runs in the background, issue #3603) is judged again.
 	if (i.Status == StatusError || i.Status == StatusStopped) && i.tmuxSession.AbsentFromCache() {
-		if !i.lastErrorCheck.IsZero() {
+		if !i.lastErrorCheck.IsZero() && !i.lateCleanExitOnDiskLocked(pass) {
 			i.lastErrorCheck = time.Now()
 			return nil
 		}
@@ -2833,11 +2846,36 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 		i.keepCarriedTurnUnseenLocked()
 	}
 
+	// Issue #3603: a /clear or /resume SessionEnd says the process meant to
+	// go on, not that it did. A pane kept by remain-on-exit (sandbox
+	// sessions) still exists after the process died, so the waiting fast
+	// path below would hide the crash: a dead pane is judged first, by its
+	// exit code. The probe runs only while such a record is the newest.
+	if pass.HookStatusTool(i.Tool) && HookConversationSwitch(i.hookStatus, i.hookEvent) && i.tmuxSession != nil {
+		sess, stopRevision := i.tmuxSession, i.stopRevision
+		hookStatus, hookEvent, hookAt := i.hookStatus, i.hookEvent, i.hookLastUpdate
+		i.mu.Unlock()
+		dead := sess.IsPaneDead()
+		i.mu.Lock()
+		// A stop, a restart or a newer hook record while the lock was
+		// dropped: this sample is not about the current process.
+		if i.Status == StatusStopped || i.tmuxSession != sess || i.stopRevision != stopRevision ||
+			i.hookStatus != hookStatus || i.hookEvent != hookEvent || !i.hookLastUpdate.Equal(hookAt) {
+			return nil
+		}
+		if dead {
+			i.applyTerminatedPaneStatusOf(pass, sess)
+			i.refreshAuthHoldOnDeathLocked()
+			return nil
+		}
+	}
+
 	// HOOK FAST PATH: hook-based status for tools that emit lifecycle events.
 	// Freshness is tool- and state-specific (e.g. Codex running vs waiting).
 	// When this path is stale/missing, control naturally falls through to tmux
 	// polling and tool-specific session sync (tmux env/process-files/disk).
-	if pass.HookStatusTool(i.Tool) && i.hookStatus != "" && !deadFromRestartedAway &&
+	// An "exited" record (#3603) never decides a live pane: the pane path does.
+	if pass.HookStatusTool(i.Tool) && i.hookStatus != "" && i.hookStatus != HookStatusExited && !deadFromRestartedAway &&
 		(time.Since(i.hookLastUpdate) < hookFastPathFreshness(pass.IsCodexCompatible(i.Tool), i.hookStatus) ||
 			i.hookHeldByTerminalEventLocked()) {
 		i.hookLagFlipped = false
@@ -3143,6 +3181,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	if status != "inactive" {
 		i.terminatedPaneSubstate = SubstateNone
 		i.terminatedPaneExitCode = nil
+		i.terminatedPaneHadExitCode = false
 	}
 	switch status {
 	case "active":

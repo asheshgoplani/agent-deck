@@ -136,7 +136,7 @@ func newIssue2531Env(t *testing.T, watcherName, columnConductor string) *issue25
 	ts := tmux.NewSession(session.ConductorSessionTitle(issue2531Conductor), t.TempDir())
 	ts.SocketName = socket
 	start := exec.Command("tmux", "-u", "-L", socket, "new-session", "-d", "-x", "220", "-y", "40",
-		"-s", ts.Name, "cat >/dev/null")
+		"-s", ts.Name, issue2524PromptPane)
 	if out, err := start.CombinedOutput(); err != nil {
 		t.Fatalf("start conductor pane: %v: %s", err, out)
 	}

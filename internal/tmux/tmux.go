@@ -1178,6 +1178,9 @@ func (s *Session) Start(command string) error {
 	// Defense in depth against the 2026-04-17 three-cascade bug.
 	// See assertTestTmuxIsolation for the full rationale.
 	assertTestTmuxIsolation()
+	// A new session changes the session listing and snapshot this process
+	// may have cached a moment ago; make the next poll read tmux again.
+	defer noteSessionStateChanged(s.SocketName)
 
 	// #1713: resolve and validate the working directory BEFORE mutating session
 	// state or spawning anything. tmux does NOT fail when -c points at a missing
@@ -2040,6 +2043,9 @@ func (s *Session) enableMouseMode() (complete bool, err error) {
 // processes actually die. tmux kill-session sends SIGHUP which some CLI
 // tools (e.g. Claude Code 2.1.27+) ignore, leaving orphan processes.
 func (s *Session) Kill() error {
+	// The next status pass must not reuse a snapshot that still lists this
+	// session or its pane (#3657).
+	defer noteSessionStateChanged(s.SocketName)
 	// Disconnect control mode pipe
 	if pm := GetPipeManager(); pm != nil {
 		pm.Disconnect(s.Name)
@@ -2469,6 +2475,7 @@ func (s *Session) escalateAfterRespawn(oldPIDs []int, newPIDs []int, probeErr er
 // tmux respawn-pane, leaving orphan processes that consume CPU indefinitely.
 // If old processes survive, we escalate through SIGTERM → SIGKILL.
 func (s *Session) RespawnPane(command string) error {
+	defer noteSessionStateChanged(s.SocketName)
 	if !s.Exists() {
 		return fmt.Errorf("session does not exist: %s", s.Name)
 	}
