@@ -51,15 +51,18 @@ func TestRepoShipsOneAgentDeckSkill(t *testing.T) {
 	}
 	var manifest struct {
 		Plugins []struct {
+			Source string   `json:"source"`
 			Skills []string `json:"skills"`
 		} `json:"plugins"`
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		t.Fatalf("parse marketplace.json: %v", err)
 	}
+	// The plugin root is what Claude Code copies on install, and the desktop
+	// app uploads it to every SSH host, so it must be skills/, not the repo.
 	for _, p := range manifest.Plugins {
-		if len(p.Skills) != 1 || p.Skills[0] != "./skills/agent-deck" {
-			t.Errorf("marketplace.json plugin skills = %v, want [./skills/agent-deck]", p.Skills)
+		if p.Source != "./skills" || len(p.Skills) != 1 || p.Skills[0] != "./agent-deck" {
+			t.Errorf("marketplace.json plugin source = %q, skills = %v, want ./skills and [./agent-deck]", p.Source, p.Skills)
 		}
 	}
 }
@@ -67,7 +70,9 @@ func TestRepoShipsOneAgentDeckSkill(t *testing.T) {
 var markdownLink = regexp.MustCompile(`\]\(([^)\s]+)\)`)
 
 // Every relative link in the skill must resolve, so a folded or renamed
-// reference cannot leave the SKILL.md table pointing at a missing file.
+// reference cannot leave the SKILL.md table pointing at a missing file. It
+// must also stay inside skills/agent-deck, the only part of the repo the
+// plugin installs; repo docs are linked by GitHub URL.
 func TestAgentDeckSkillRelativeLinksResolve(t *testing.T) {
 	t.Parallel()
 
@@ -89,8 +94,12 @@ func TestAgentDeckSkillRelativeLinksResolve(t *testing.T) {
 				if target == "" || strings.Contains(target, "://") || strings.HasPrefix(target, "mailto:") {
 					continue
 				}
-				if _, err := os.Stat(filepath.Join(filepath.Dir(path), target)); err != nil {
+				resolved := filepath.Join(filepath.Dir(path), target)
+				if _, err := os.Stat(resolved); err != nil {
 					t.Errorf("%s:%d links %q, which does not exist", path, i+1, m[1])
+				}
+				if rel, err := filepath.Rel(root, resolved); err != nil || strings.HasPrefix(rel, "..") {
+					t.Errorf("%s:%d links %q, outside the installed skill; use a GitHub URL", path, i+1, m[1])
 				}
 			}
 		}
