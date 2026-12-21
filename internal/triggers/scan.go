@@ -320,16 +320,16 @@ func describeAgentDeckArgs(f *Found, rest []string) bool {
 	seenSubcmd := false
 	for i := 0; i < len(rest); i++ {
 		a := rest[i]
+		name, value, inline := strings.Cut(a, "=")
 		switch {
-		case a == "-p" || a == "--profile":
-			if i+1 < len(rest) {
+		case !seenSubcmd && (name == "-p" || name == "--profile"):
+			// Global flags stop at dispatch. For launch, -p names the parent.
+			if inline {
+				profile = value
+			} else if i+1 < len(rest) {
 				profile = rest[i+1]
 				i++
 			}
-		case strings.HasPrefix(a, "-p="):
-			profile = a[len("-p="):]
-		case strings.HasPrefix(a, "--profile="):
-			profile = a[len("--profile="):]
 		case a == "--source":
 			if i+1 < len(rest) {
 				source = rest[i+1]
@@ -359,21 +359,12 @@ func describeAgentDeckArgs(f *Found, rest []string) bool {
 						case strings.HasPrefix(tok, "--source="):
 							source = tok[len("--source="):]
 							continue
-						case tok == "-p" || tok == "--profile":
-							if j+1 < len(rest) {
-								profile = rest[j+1]
-								j++
-							}
-							continue
-						case strings.HasPrefix(tok, "-p="):
-							profile = tok[len("-p="):]
-							continue
-						case strings.HasPrefix(tok, "--profile="):
-							profile = tok[len("--profile="):]
-							continue
 						case strings.HasPrefix(tok, "-") && tok != "-":
-							name := strings.TrimLeft(tok, "-")
-							if !strings.Contains(name, "=") && sessionFlagTakesValue(verb, name) && j+1 < len(rest) {
+							name, _, inline := strings.Cut(tok, "=")
+							if name == "-p" || name == "--profile" {
+								return false // These session verbs reject profile flags even after the target.
+							}
+							if !inline && sessionFlagTakesValue(verb, strings.TrimLeft(name, "-")) && j+1 < len(rest) {
 								j++
 							}
 							continue

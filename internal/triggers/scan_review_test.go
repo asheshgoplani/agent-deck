@@ -551,6 +551,42 @@ func TestScanRejectsSingleDashProfile(t *testing.T) {
 	}
 }
 
+func TestScanRejectsSessionProfileFlags(t *testing.T) {
+	// The CLI normalizes flags even after the target, then rejects them
+	// because these session verbs have no profile flag.
+	for _, args := range []string{
+		"send -p work ops-b",
+		"send ops-b -p work",
+		"send --profile work ops-b ping",
+		"send ops-b ping --profile=work",
+		"start -p=work ops-b",
+		"restart ops-b --profile work",
+	} {
+		t.Run(args, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "job.service"),
+				"[Service]\nExecStart=/usr/bin/agent-deck session "+args+"\n")
+			if found := Scan(ScanDirs{SystemdUser: dir}); len(found) != 0 {
+				t.Fatalf("invalid session command produced a trigger: %+v", found)
+			}
+		})
+	}
+}
+
+func TestScanLaunchParentDoesNotOverrideProfile(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "child.plist"), `<plist><dict>
+<key>Label</key><string>child</string>
+<key>ProgramArguments</key><array>
+<string>agent-deck</string><string>--profile=work</string><string>launch</string>
+<string>.</string><string>-p</string><string>parent</string>
+</array></dict></plist>`)
+	found := Scan(ScanDirs{LaunchAgents: dir})
+	if len(found) != 1 || found[0].Verb != "launch" || found[0].TargetProfile != "work" {
+		t.Fatalf("found %+v, want launch in work", found)
+	}
+}
+
 func TestScanUpgradePreservesMute(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nightly.plist")
