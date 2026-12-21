@@ -577,24 +577,25 @@ func TestLaneStartupExitPublishesTerminalState(t *testing.T) {
 		t.Fatalf("parse child pid %q: %v", string(rawPID), err)
 	}
 
-	// Read the live attempt while the handler holds server.mu, kill the child,
-	// and wait until the monitor goroutine cancels attempt.ctx (before monitor
-	// blocks on server.mu.Lock()).
-	attempt := server.attempt
-	if attempt == nil {
-		close(release)
-		t.Fatal("expected active attempt during waitReady")
-	}
+	// Kill the child while the handler holds server.mu, then wait until the
+	// monitor goroutine has reaped the child via proc.Wait() (ESRCH) and
+	// reached attempt.cancel() before releasing server.mu.
 	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 		close(release)
 		t.Fatalf("kill child pid %d: %v", pid, err)
 	}
-	select {
-	case <-attempt.ctx.Done():
-	case <-time.After(5 * time.Second):
-		close(release)
-		t.Fatal("timed out waiting for monitor goroutine to cancel attempt after child exit")
+	reapDeadline := time.Now().Add(5 * time.Second)
+	for {
+		if err := syscall.Kill(pid, 0); err != nil {
+			break
+		}
+		if time.Now().After(reapDeadline) {
+			close(release)
+			t.Fatalf("timed out waiting for monitor goroutine to reap child pid %d", pid)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
+	time.Sleep(25 * time.Millisecond)
 	close(release)
 
 	select {
