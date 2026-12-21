@@ -1,12 +1,16 @@
 package web
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -158,6 +162,81 @@ func (s *SessionDataService) LoadMenuSnapshot() (*MenuSnapshot, error) {
 
 	active := session.FilterInstancesByArchive(instances, false)
 	return BuildMenuSnapshot(profile, active, groupsData, s.now()), nil
+}
+
+// LiveStateFingerprint returns a cheap digest of live state that changes
+// without a persisted menu revision: the storage revision plus the hook
+// status records that the web overlay applies. It never polls tmux, so
+// MemoryMenuData can check it on every request and skip a full LoadMenuSnapshot
+// while nothing changed (#3657).
+func (s *SessionDataService) LiveStateFingerprint() (string, error) {
+	if s == nil {
+		return "", fmt.Errorf("session data service is nil")
+	}
+	revision, err := s.MenuDataRevision()
+	if err != nil {
+		return "", err
+	}
+	loader := s.loadHookStatuses
+	if loader == nil {
+		loader = defaultLoadHookStatuses
+	}
+	return liveStateFingerprint(revision, loader()), nil
+}
+
+// liveStateFingerprint hashes the storage revision and the hook fields that
+// feed the opaque hook overlay / status derivation. Field values are
+// length-prefixed so distinct hook records cannot hash to the same stream.
+func liveStateFingerprint(revision int64, hooks map[string]*session.HookStatus) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "revision=%d\n", revision)
+	ids := make([]string, 0, len(hooks))
+	for id := range hooks {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		hs := hooks[id]
+		if hs == nil {
+			continue
+		}
+		hashValue(h, id)
+		hashValue(h, hs.Status)
+		hashValue(h, hs.SessionID)
+		hashValue(h, hs.Event)
+		fmt.Fprintf(h, "%d|%d|", hs.UpdatedAt.UnixNano(), hs.ReceivedAt.UnixNano())
+		hashValue(h, hs.CodexStartedGeneration)
+		hashValue(h, hs.CodexCompletedGeneration)
+		hashValue(h, hs.CodexReplyFrom)
+		hashValue(h, hs.CodexReplyText)
+		hashValue(h, hs.CodexStartedSessionID)
+		hashValue(h, hs.CodexCompletedSessionID)
+		fmt.Fprintf(h, "%d|%d|", hs.CodexStartedSequence, hs.CodexCompletedSequence)
+		hashValue(h, hs.HookGeneration)
+		fmt.Fprintf(h, "%d|", hs.Sequence)
+		hashValue(h, hs.LaunchToken)
+		hashValue(h, hs.PiSettleTurnID)
+		hashValue(h, hs.PiSettleSessionID)
+		fmt.Fprintf(h, "%d|%d|", hs.PiSettledAt, hs.PiOrphanCount)
+		hashValue(h, hs.PiRunID)
+		if hs.Settles {
+			_, _ = h.Write([]byte("1;"))
+		} else {
+			_, _ = h.Write([]byte("0;"))
+		}
+		hashValue(h, hs.DoneStatus)
+		hashValue(h, hs.DoneSummary)
+		hashValue(h, hs.TranscriptPath)
+		hashValue(h, hs.Cwd)
+		hashValue(h, hs.Platform)
+		fmt.Fprintf(h, "%d|", hs.TurnSeq)
+		hashValue(h, hs.ClientType)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func hashValue(h hash.Hash, value string) {
+	fmt.Fprintf(h, "%d:%s", len(value), value)
 }
 
 // ResolveMenuSession reads the active session from storage without refreshing live status.
