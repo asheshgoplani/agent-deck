@@ -905,6 +905,7 @@ Claude Code may key one working directory under several project directories (the
 agent-deck session switch-account "My Project" work
 ```
 
+Accounts are the profiles named in `config.toml` (`[profiles.<name>.claude].config_dir`).
 
 ### session switch - Move a session's account or harness
 

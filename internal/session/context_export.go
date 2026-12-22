@@ -70,6 +70,9 @@ type ContextManifest struct {
 	Continuity     string                  `json:"continuity"` // native or transferred
 	Handoff        *PortableHandoffSummary `json:"handoff,omitempty"`
 	LossDisclosure []string                `json:"loss_disclosure,omitempty"`
+	// Cautions are losses specific to this export that a user must see before
+	// confirming, such as a source identity inferred from the workspace.
+	Cautions []string `json:"cautions,omitempty"`
 }
 
 // ContextExport contains no destination and performs no writes. Payload is a

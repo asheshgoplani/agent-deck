@@ -128,6 +128,8 @@ func (it *handoffItem) normalize() bool {
 		it.Output = redactHandoffSecrets(it.Output)
 		return it.Name != "" || it.Text != ""
 	case handoffFile:
+		// With no recognizable path, Text is the raw tool input.
+		it.Text = redactHandoffSecrets(it.Text)
 		it.Output = redactHandoffSecrets(it.Output)
 		cleaned := it.Files[:0]
 		for _, file := range it.Files {

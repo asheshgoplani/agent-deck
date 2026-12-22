@@ -64,6 +64,9 @@ type FreshTargetLaunchPlan struct {
 	SessionDir     string                  `json:"session_dir,omitempty"`
 	NativeCommand  string                  `json:"native_command"`
 	NativeArgs     []string                `json:"native_args"`
+	// TargetCommand is the launcher name stored on the target row ("claude",
+	// "opencode2"); restarts resolve it through config like any session's.
+	TargetCommand string `json:"target_command,omitempty"`
 	// PromptDelivery selects how the bounded prompt reaches the target CLI.
 	// Empty means it is appended as the final positional argument. "pane"
 	// launches the fresh target and types the prompt once its pane is ready
@@ -75,13 +78,16 @@ type FreshTargetLaunchPlan struct {
 	Truncated      bool              `json:"truncated"`
 	// Prompt is only used while an executor creates the private handoff file;
 	// it is never serialized into a journal or command line.
-	Prompt               []byte         `json:"-"`
-	PayloadPath          string         `json:"-"`
-	PayloadSHA256        string         `json:"-"`
-	Fidelity             SwitchFidelity `json:"fidelity"`
-	Executable           bool           `json:"executable"`
-	Ready                bool           `json:"ready"`
-	RemainingIntegration []string       `json:"remaining_integration"`
+	Prompt        []byte         `json:"-"`
+	PayloadPath   string         `json:"-"`
+	PayloadSHA256 string         `json:"-"`
+	Fidelity      SwitchFidelity `json:"fidelity"`
+	// Cautions are the plan-specific part of Fidelity.Exclusions; previews show
+	// them next to the generic disclosure.
+	Cautions             []string `json:"cautions,omitempty"`
+	Executable           bool     `json:"executable"`
+	Ready                bool     `json:"ready"`
+	RemainingIntegration []string `json:"remaining_integration"`
 
 	// CurrentPrompt and IncludeToolOutput are request inputs kept off JSON.
 	CurrentPrompt     string `json:"-"`
@@ -138,8 +144,7 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 	if CanonicalToolName(requestedTarget) == "opencode" && requestedTarget == "opencode2" {
 		commandKey = "opencode2"
 	}
-	commandRaw := targetHarnessCommand(commandKey)
-	nativeCommand, commandArgs, err := splitTargetCommand(commandRaw)
+	launcher, err := resolveTargetHarnessLauncher(commandKey)
 	if err != nil {
 		return nil, fmt.Errorf("resolve target harness %q command: %w", opts.TargetHarness, err)
 	}
@@ -193,15 +198,17 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		Continuity:    "transferred",
 		Handoff:       export.Manifest.Handoff,
 		TargetHome:    strings.TrimSpace(opts.TargetAccountHome),
-		NativeCommand: nativeCommand,
-		NativeArgs:    append([]string(nil), commandArgs...),
-		Environment:   make(map[string]string),
+		NativeCommand: launcher.command,
+		NativeArgs:    append([]string(nil), launcher.args...),
+		TargetCommand: commandKey,
+		Environment:   launcher.env,
 		SourceBytes:   export.Manifest.Artifact.SourceBytes,
 		PayloadBytes:  export.Manifest.Artifact.PayloadBytes,
 		Truncated:     export.Manifest.Artifact.Truncated,
 		CurrentPrompt: opts.CurrentPrompt, IncludeToolOutput: opts.IncludeToolOutput, MaxBytes: opts.MaxBytes,
 		RequestHash: handoffRequestFingerprint(opts.CurrentPrompt, opts.IncludeToolOutput, opts.MaxBytes),
 		Fidelity:    transferredFidelity(export),
+		Cautions:    append([]string(nil), export.Manifest.Cautions...),
 		Executable:  false,
 		Ready:       false,
 		RemainingIntegration: []string{
@@ -252,10 +259,19 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		// Gemini CLI accepts the query as its final positional argument and
 		// starts interactive when run on a TTY.
 	case "deepseek":
-		// The shipped headless profile takes the task as its final positional
-		// argument. The default web profile has no terminal prompt to receive
-		// a handoff; a custom interactive profile can be selected on its own.
-		plan.NativeArgs = append(plan.NativeArgs, "--profile", "headless")
+		// An installed interactive profile gets the handoff typed into its
+		// pane. The default web profile has no prompt to receive it, so web and
+		// headless both use the shipped headless profile, which takes the task
+		// as its final positional argument, answers once, and exits.
+		profile := (&Instance{Tool: "deepseek", GroupPath: group}).resolveDeepSeekProfile()
+		if DeepSeekProfileMode(profile) == deepSeekModeCustom {
+			plan.PromptDelivery = handoffPromptPane
+		} else {
+			profile = "headless"
+			plan.Cautions = append(plan.Cautions,
+				"DeepSeek's headless profile answers the handoff once and exits; configure an interactive [deepseek].profile to keep a session open")
+		}
+		plan.NativeArgs = append(plan.NativeArgs, "--profile", profile)
 		if plan.TargetHome != "" {
 			plan.Environment["DSH_HOME"] = plan.TargetHome
 		}
@@ -279,28 +295,30 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		plan.PromptDelivery = handoffPromptPane
 	case "hermes", "kimi", "copilot", "crush", "muse", "cursor", "devin":
 		plan.PromptDelivery = handoffPromptPane
+		if targetHarness == "kimi" {
+			if cfg, _ := LoadUserConfig(); cfg != nil && strings.TrimSpace(cfg.Kimi.ConfigDir) != "" {
+				plan.Environment["KIMI_CODE_HOME"] = ExpandPath(strings.TrimSpace(cfg.Kimi.ConfigDir))
+			}
+		}
 	default:
 		return nil, fmt.Errorf("unsupported target harness %q", targetHarness)
 	}
+	plan.Fidelity.Exclusions = append(append([]string(nil), plan.Cautions...), plan.Fidelity.Exclusions...)
 	plan.Prompt = transferredPromptWithBoundary(export, sourceHarness, targetHarness, project, title, group, opts.CurrentPrompt, newHandoffBoundary())
 	return plan, nil
 }
 
-// BuildFreshTargetLaunchPlanForInstance performs the exact-ID export and then
-// builds a plan. It is the shared read-only adapter used by CLI/TUI previews;
-// it never starts or mutates either instance.
 // FreshTargetHandoffOptions carries per-request handoff inputs.
 type FreshTargetHandoffOptions struct {
 	CurrentPrompt     string
 	IncludeToolOutput bool
 }
 
+// BuildFreshTargetLaunchPlanForInstance performs the exact-ID export and then
+// builds a plan. It is the shared read-only adapter used by CLI/TUI previews;
+// it never starts or mutates either instance.
 func BuildFreshTargetLaunchPlanForInstance(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget, maxBytes int) (*FreshTargetLaunchPlan, error) {
 	return BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, inst, target, maxBytes, FreshTargetHandoffOptions{})
-}
-
-func BuildFreshTargetLaunchPlanForInstanceWithPrompt(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget, maxBytes int, currentPrompt string) (*FreshTargetLaunchPlan, error) {
-	return BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, inst, target, maxBytes, FreshTargetHandoffOptions{CurrentPrompt: currentPrompt})
 }
 
 // BuildFreshTargetLaunchPlanForInstanceWithOptions performs the exact-ID export
@@ -435,28 +453,87 @@ func targetHarnessCommand(tool string) string {
 	}
 }
 
-func splitTargetCommand(raw string) (string, []string, error) {
+// targetHarnessLauncher is a configured harness command taken apart for a
+// launch that runs it through exec, where neither VAR=value prefixes nor shell
+// aliases work.
+type targetHarnessLauncher struct {
+	env     map[string]string
+	command string
+	args    []string
+}
+
+func splitTargetCommand(raw string) (targetHarnessLauncher, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", nil, fmt.Errorf("empty command")
+		return targetHarnessLauncher{}, fmt.Errorf("empty command")
 	}
 	words, ok := shellwords.Split(raw)
-	if !ok || len(words) == 0 {
-		return "", nil, fmt.Errorf("cannot parse command %q", raw)
+	if !ok {
+		return targetHarnessLauncher{}, fmt.Errorf("cannot parse command %q", raw)
 	}
-	return words[0], words[1:], nil
+	env := make(map[string]string)
+	for len(words) > 0 && isShellEnvAssignment(words[0]) {
+		key, value, _ := strings.Cut(words[0], "=")
+		env[key] = ExpandPath(value)
+		words = words[1:]
+	}
+	if len(words) == 0 {
+		return targetHarnessLauncher{}, fmt.Errorf("command %q names no executable", raw)
+	}
+	return targetHarnessLauncher{env: env, command: ExpandPath(words[0]), args: words[1:]}, nil
+}
+
+// resolveTargetHarnessLauncher returns the launcher for a target harness. A
+// configured command that is not an executable here (a shell alias such as
+// "cdw") falls back to the stock binary when that one is installed, as
+// forkClaudeCommand does for forks.
+func resolveTargetHarnessLauncher(tool string) (targetHarnessLauncher, error) {
+	launcher, err := splitTargetCommand(targetHarnessCommand(tool))
+	if err != nil {
+		return targetHarnessLauncher{}, err
+	}
+	if _, lookErr := lookPathHarness(launcher.command); lookErr == nil {
+		return launcher, nil
+	}
+	stock, err := splitTargetCommand(stockHarnessCommand(tool))
+	if err != nil || stock.command == launcher.command {
+		return launcher, nil
+	}
+	if _, lookErr := lookPathHarness(stock.command); lookErr != nil {
+		return launcher, nil
+	}
+	stock.env = launcher.env
+	return stock, nil
+}
+
+func stockHarnessCommand(tool string) string {
+	switch tool {
+	case "antigravity":
+		return "agy"
+	case "deepseek":
+		return deepSeekBinary
+	case "muse":
+		return defaultMuseCommand
+	case "cursor":
+		return DefaultCursorCommand()
+	default:
+		return tool
+	}
 }
 
 // targetHarnessExecutable returns the executable PreviewSwitch checks on PATH
-// for a target harness (the configured command's first word, not necessarily
+// for a target harness (the configured command's program, not necessarily
 // the canonical tool id: antigravity is `agy`, cursor may be `agent`).
 func targetHarnessExecutable(tool string) string {
-	raw := targetHarnessCommand(tool)
-	executable, _, err := splitTargetCommand(raw)
+	key := strings.ToLower(strings.TrimSpace(tool))
+	if key != "opencode2" {
+		key = canonicalSwitchHarness(tool)
+	}
+	launcher, err := resolveTargetHarnessLauncher(key)
 	if err != nil {
 		return ""
 	}
-	return executable
+	return launcher.command
 }
 
 func stableTransferInstanceID(source ContextSourceIdentity, target, account string) string {

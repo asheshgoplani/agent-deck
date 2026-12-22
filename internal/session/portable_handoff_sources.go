@@ -526,23 +526,14 @@ func firstNonEmptyString(values ...string) string {
 	return ""
 }
 
-// exportOpenCodeAnyContext reads legacy JSON storage first and falls back to
-// the SQLite store used by newer OpenCode releases. Both paths validate the
-// exact session identity and refuse symlinked artifacts.
+// exportOpenCodeAnyContext reads the SQLite store used by newer OpenCode
+// releases first: a migrated session leaves its legacy JSON copy behind, frozen
+// at the migration. Both paths validate the exact session identity and refuse
+// symlinked artifacts.
 func exportOpenCodeAnyContext(inst *Instance, maxBytes int, currentPrompt string, includeToolOutput bool) (*ContextExport, error) {
-	export, err := exportOpenCodeContext(inst, maxBytes, currentPrompt, includeToolOutput)
-	if err == nil {
-		return export, nil
+	export, err := exportOpenCodeSQLiteContext(inst, maxBytes, currentPrompt, includeToolOutput)
+	if err == nil || !errors.Is(err, errNoExactContextArtifact) {
+		return export, err
 	}
-	if !errors.Is(err, errNoExactContextArtifact) {
-		return nil, err
-	}
-	sqliteExport, sqliteErr := exportOpenCodeSQLiteContext(inst, maxBytes, currentPrompt, includeToolOutput)
-	if sqliteErr == nil {
-		return sqliteExport, nil
-	}
-	if !errors.Is(sqliteErr, errNoExactContextArtifact) {
-		return nil, sqliteErr
-	}
-	return nil, err
+	return exportOpenCodeContext(inst, maxBytes, currentPrompt, includeToolOutput)
 }

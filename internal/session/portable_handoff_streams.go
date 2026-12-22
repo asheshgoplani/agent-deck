@@ -15,10 +15,10 @@ type handoffStreamParser struct {
 	items   []handoffItem
 	pending map[string]int
 	nextID  int
-	// dedupeUser suppresses repeated copies of the same user prompt, which
-	// several event-sourced harnesses write in more than one record shape.
+	// dedupeUser suppresses back-to-back copies of the same user prompt, which
+	// several event-sourced harnesses write in more than one record shape. The
+	// same words sent again later ("continue") are a new turn and are kept.
 	dedupeUser bool
-	users      map[string]bool
 }
 
 func newHandoffStreamParser() *handoffStreamParser {
@@ -40,14 +40,10 @@ func (p *handoffStreamParser) addTurn(id, role, text string) {
 		return
 	}
 	if role == "user" && p.dedupeUser {
-		if p.users == nil {
-			p.users = make(map[string]bool)
-		}
-		key := strings.Join(strings.Fields(text), " ")
-		if p.users[key] {
+		if last := len(p.items) - 1; last >= 0 && p.items[last].Kind == handoffUser &&
+			strings.Join(strings.Fields(p.items[last].Text), " ") == strings.Join(strings.Fields(text), " ") {
 			return
 		}
-		p.users[key] = true
 	}
 	kind := handoffUser
 	if role == "assistant" {

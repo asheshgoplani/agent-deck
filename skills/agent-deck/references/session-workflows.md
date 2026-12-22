@@ -190,6 +190,9 @@ agent-deck session switch-account <session> <account> --settle-strict
 # Skip the restart (e.g. switch several sessions, restart later)
 agent-deck session switch-account <session> <account> --no-restart
 
+# Equivalent low-level form — also migrates the conversation; restart required
+agent-deck session set <session> account <account>
+
 # Cross-harness: portable handoff between any built-in harnesses (Claude, Codex, Pi,
 # Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor,
 # Antigravity, Devin, DeepSeek) to a fresh target, optionally continuing on your next

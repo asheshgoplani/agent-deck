@@ -652,7 +652,7 @@ func (d *EditSessionDialog) switchSummary() string {
 	}
 	source := termtext.CleanField(fmt.Sprintf("%s/%s", d.sourceTool, displayEditAccount(d.sourceAccount)))
 	target := termtext.CleanField(fmt.Sprintf("%s/%s", targetHarness, displayEditAccount(targetAccount)))
-	if session.CanonicalSwitchHarnessForUI(targetHarness) == session.CanonicalSwitchHarnessForUI(d.sourceTool) {
+	if session.SwitchCarriesConversation(d.sourceTool, targetHarness) || (targetAccount == d.sourceAccount && session.CanonicalSwitchHarnessForUI(targetHarness) == session.CanonicalSwitchHarnessForUI(d.sourceTool)) {
 		return "Current: " + source + " → " + target + "\nsame-harness resume"
 	}
 	return "Current: " + source + " → NEW " + target + "\nsource kept"

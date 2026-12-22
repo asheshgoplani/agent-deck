@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 
@@ -64,6 +65,19 @@ func exportParsedPortable(inst *Instance, sessionID, path, format string, source
 		Title: inst.Title, GroupPath: inst.GroupPath,
 	}
 	return newStructuredPortableExport(sourceData, []byte(payloadText), source, path, format, &summary)
+}
+
+// discloseWorkspaceIdentity marks an export whose tool records no conversation
+// ID per Agent Deck session: the workspace's newest conversation was used, and
+// a second session in the same directory could own it.
+func discloseWorkspaceIdentity(export *ContextExport, err error) (*ContextExport, error) {
+	if err != nil {
+		return nil, err
+	}
+	export.Manifest.Cautions = append(export.Manifest.Cautions, fmt.Sprintf(
+		"%s records no conversation ID per session; the newest conversation in the working directory (%s) was used, so check it when several sessions share the directory",
+		export.Manifest.Source.Tool, export.Manifest.Source.SessionID))
+	return export, nil
 }
 
 // --- OMP (Oh My Pi) ---------------------------------------------------------
@@ -307,7 +321,11 @@ func exportHermesContext(inst *Instance, expectedID string, maxBytes int, curren
 		}
 		defer db.Close()
 		var exists int
-		if err := db.QueryRow(`SELECT 1 FROM sessions WHERE id = ?`, id).Scan(&exists); err == nil {
+		err = db.QueryRow(`SELECT 1 FROM sessions WHERE id = ?`, id).Scan(&exists)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("read Hermes session: %w", err)
+		}
+		if err == nil {
 			parser := newHandoffStreamParser()
 			rows, err := db.Query(`SELECT role, COALESCE(content,''), COALESCE(tool_calls,''), COALESCE(tool_call_id,''), COALESCE(tool_name,'')
 				FROM messages WHERE session_id = ? ORDER BY id`, id)
@@ -444,6 +462,10 @@ func exportDevinContext(inst *Instance, expectedID string, maxBytes int, current
 				return nil, fmt.Errorf("scan Devin conversation node: %w", err)
 			}
 			nodes[idNode] = node{parent: parent, raw: raw}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("walk Devin conversation: %w", err)
 		}
 		if err := rows.Close(); err != nil {
 			return nil, err
@@ -594,7 +616,11 @@ func exportCopilotContext(inst *Instance, expectedID string, maxBytes int, curre
 		case "tool.execution_complete", "tool.result", "tool.execution_result":
 			callID := firstNonEmptyString(handoffJSONString(dataObj["toolCallId"]), handoffJSONString(dataObj["callId"]), handoffJSONString(dataObj["id"]))
 			raw := firstNonEmptyRaw(dataObj["result"], dataObj["output"], dataObj["content"])
-			isErr := handoffJSONBool(dataObj["isError"]) || handoffJSONBool(dataObj["error"]) || strings.EqualFold(handoffJSONString(dataObj["status"]), "error")
+			if len(raw) == 0 {
+				raw = firstNonEmptyRaw(dataObj["error"])
+			}
+			failed := string(bytes.TrimSpace(dataObj["success"])) == "false"
+			isErr := failed || handoffJSONBool(dataObj["isError"]) || handoffJSONBool(dataObj["error"]) || strings.EqualFold(handoffJSONString(dataObj["status"]), "error")
 			parser.attachGenericResult(callID, raw, isErr)
 		default:
 			if parseGenericMessageRecord(parser, dataObj, fallbackID) {
@@ -838,7 +864,7 @@ func exportDeepSeekContext(inst *Instance, expectedID string, maxBytes int, curr
 	}
 	parser := newHandoffStreamParser()
 	parseGenericJSONL(data, parser)
-	return exportParsedPortable(inst, id, path, format, data, parser.items, maxBytes, currentPrompt, includeToolOutput)
+	return discloseWorkspaceIdentity(exportParsedPortable(inst, id, path, format, data, parser.items, maxBytes, currentPrompt, includeToolOutput))
 }
 
 func bestDeepSeekSessionFile(sessionDir string) (path string, version int, compressed bool, err error) {
@@ -934,7 +960,7 @@ func exportMuseContext(inst *Instance, expectedID string, maxBytes int, currentP
 	parser := newHandoffStreamParser()
 	parser.dedupeUser = true
 	parseMuseSessionJSONL(data, parser)
-	return exportParsedPortable(inst, id, path, "muse-session-jsonl", data, parser.items, maxBytes, currentPrompt, includeToolOutput)
+	return discloseWorkspaceIdentity(exportParsedPortable(inst, id, path, "muse-session-jsonl", data, parser.items, maxBytes, currentPrompt, includeToolOutput))
 }
 
 func parseMuseSessionJSONL(data []byte, parser *handoffStreamParser) {
@@ -1027,6 +1053,39 @@ func parseMuseRecord(parser *handoffStreamParser, rec map[string]json.RawMessage
 			}
 		}
 	}
+}
+
+// soleCrushSessionID returns the one top-level Crush conversation active in the
+// project since this session was created. Crush reports no ID to Agent Deck, so
+// with several candidates the owner is unknown and none is returned.
+func soleCrushSessionID(inst *Instance) string {
+	if !inst.TranscriptIsResolvableLocally() || inst.CreatedAt.IsZero() {
+		return ""
+	}
+	db, err := openHandoffSQLite(filepath.Join(inst.EffectiveWorkingDir(), ".crush", "crush.db"))
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	// Crush has stored both seconds and milliseconds in updated_at.
+	rows, err := db.Query(`SELECT id FROM sessions WHERE COALESCE(parent_session_id, '') = ''
+		AND (CASE WHEN updated_at > 100000000000 THEN updated_at / 1000 ELSE updated_at END) >= ? LIMIT 2`, inst.CreatedAt.Unix())
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) != nil {
+			return ""
+		}
+		ids = append(ids, strings.TrimSpace(id))
+	}
+	if rows.Err() != nil || len(ids) != 1 {
+		return ""
+	}
+	return ids[0]
 }
 
 // --- Crush ------------------------------------------------------------------
@@ -1230,42 +1289,73 @@ func exportCursorContext(inst *Instance, expectedID string, maxBytes int, curren
 	return exportParsedPortable(inst, id, path, "cursor-agent-transcript-jsonl", data, parser.items, maxBytes, currentPrompt, includeToolOutput)
 }
 
-// --- OpenCode SQLite --------------------------------------------------------
-
-func exactOpenCodeSQLiteFile(inst *Instance) (dbPath, id string, err error) {
-	if inst == nil || CanonicalToolName(inst.Tool) != "opencode" {
-		return "", "", fmt.Errorf("OpenCode context export requires an OpenCode session")
+// openCodeSQLiteFiles returns the session ID and every OpenCode database in the
+// data dir, last written first. Release channels keep their own file
+// (opencode-stable.db), so the session may be in any of them.
+func openCodeSQLiteFiles(inst *Instance) (paths []string, id string, err error) {
+	if inst == nil || inst.Tool != "opencode" {
+		return nil, "", fmt.Errorf("OpenCode context export requires an OpenCode session")
 	}
 	id = strings.TrimSpace(inst.OpenCodeSessionID)
 	if err := validateOpenCodePathID("session ID", id); err != nil {
-		return "", "", err
+		return nil, "", err
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", "", err
+		return nil, "", err
 	}
 	storage := openCodeStorageDir(strings.TrimSpace(home))
 	if storage == "" {
-		return "", "", fmt.Errorf("OpenCode storage path is unavailable")
+		return nil, "", fmt.Errorf("OpenCode storage path is unavailable")
 	}
-	dir := filepath.Dir(storage)
-	for _, name := range []string{"opencode.db", "storage.db"} {
-		candidate := filepath.Join(dir, name)
-		if info, statErr := os.Lstat(candidate); statErr == nil && info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
-			return candidate, id, nil
+	entries, err := os.ReadDir(filepath.Dir(storage))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, "", fmt.Errorf("list OpenCode session stores: %w", err)
+	}
+	written := make(map[string]time.Time)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() || !strings.HasSuffix(name, ".db") || (name != "storage.db" && !strings.HasPrefix(name, "opencode")) {
+			continue
 		}
+		path := filepath.Join(filepath.Dir(storage), name)
+		// Recent writes may sit in the write-ahead log only.
+		for _, file := range []string{path, path + "-wal"} {
+			if info, statErr := os.Lstat(file); statErr == nil && info.ModTime().After(written[path]) {
+				written[path] = info.ModTime()
+			}
+		}
+		paths = append(paths, path)
 	}
-	return "", "", fmt.Errorf("%w for OpenCode session %s", errNoExactContextArtifact, id)
+	sort.SliceStable(paths, func(a, b int) bool { return written[paths[a]].After(written[paths[b]]) })
+	return paths, id, nil
 }
 
 func exportOpenCodeSQLiteContext(inst *Instance, maxBytes int, currentPrompt string, includeToolOutput bool) (*ContextExport, error) {
-	path, id, err := exactOpenCodeSQLiteFile(inst)
+	paths, id, err := openCodeSQLiteFiles(inst)
 	if err != nil {
 		return nil, err
 	}
 	if !inst.TranscriptIsResolvableLocally() {
 		return nil, fmt.Errorf("session %q is remote; transcript is not locally readable", inst.Title)
 	}
+	var firstErr error
+	for _, path := range paths {
+		export, err := exportOpenCodeSQLiteFile(inst, path, id, maxBytes, currentPrompt, includeToolOutput)
+		if err == nil {
+			return export, nil
+		}
+		if firstErr == nil && !errors.Is(err, errNoExactContextArtifact) {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return nil, fmt.Errorf("%w for OpenCode session %s", errNoExactContextArtifact, id)
+}
+
+func exportOpenCodeSQLiteFile(inst *Instance, path, id string, maxBytes int, currentPrompt string, includeToolOutput bool) (*ContextExport, error) {
 	db, err := openHandoffSQLite(path)
 	if err != nil {
 		return nil, err
@@ -1359,7 +1449,7 @@ func exportOpenCodeSQLiteContext(inst *Instance, maxBytes int, currentPrompt str
 	}
 	// Legacy v1 tables (session/message/part).
 	if err := db.QueryRow(`SELECT 1 FROM session WHERE id = ?`, id).Scan(&exists); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "no such table") {
 			return nil, fmt.Errorf("%w for OpenCode session %s", errNoExactContextArtifact, id)
 		}
 		return nil, fmt.Errorf("read OpenCode session: %w", err)
@@ -1380,6 +1470,10 @@ func exportOpenCodeSQLiteContext(inst *Instance, maxBytes int, currentPrompt str
 			return nil, fmt.Errorf("scan OpenCode message: %w", err)
 		}
 		messages = append(messages, msgRow{id: id, data: raw})
+	}
+	if err := messageRows.Err(); err != nil {
+		messageRows.Close()
+		return nil, fmt.Errorf("read OpenCode messages: %w", err)
 	}
 	if err := messageRows.Close(); err != nil {
 		return nil, err
@@ -1442,6 +1536,10 @@ func exportOpenCodeSQLiteContext(inst *Instance, maxBytes int, currentPrompt str
 				}
 				toolItems = append(toolItems, *item)
 			}
+		}
+		if err := partRows.Err(); err != nil {
+			partRows.Close()
+			return nil, fmt.Errorf("read OpenCode parts: %w", err)
 		}
 		if err := partRows.Close(); err != nil {
 			return nil, err

@@ -45,13 +45,20 @@ func extractClaudeHandoffItems(data []byte) []handoffItem {
 		var rec struct {
 			Type        string `json:"type"`
 			IsSidechain bool   `json:"isSidechain"`
-			UUID        string `json:"uuid"`
-			Message     struct {
+			IsMeta      bool   `json:"isMeta"`
+			IsCompact   bool   `json:"isCompactSummary"`
+			TurnOrigin  string `json:"turnOrigin"`
+			Origin      struct {
+				Kind string `json:"kind"`
+			} `json:"origin"`
+			UUID    string `json:"uuid"`
+			Message struct {
 				Role    string          `json:"role"`
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
-		if json.Unmarshal(line, &rec) != nil || rec.IsSidechain {
+		if json.Unmarshal(line, &rec) != nil || rec.IsSidechain || rec.IsMeta ||
+			rec.TurnOrigin == "task_notification" || rec.Origin.Kind == "task-notification" {
 			continue
 		}
 		role := strings.ToLower(strings.TrimSpace(rec.Message.Role))
@@ -61,6 +68,20 @@ func extractClaudeHandoffItems(data []byte) []handoffItem {
 		if role != "user" && role != "assistant" {
 			continue
 		}
+		turnKind := handoffUser
+		switch {
+		case rec.IsCompact:
+			// Claude Code writes its compaction summary as a user record.
+			turnKind = handoffSummary
+		case role == "assistant":
+			turnKind = handoffAssistant
+		}
+		// Reminders and command output that Claude Code writes into a user
+		// record are not the user's words.
+		turnText := strings.TrimSpace
+		if turnKind == handoffUser {
+			turnText = claudeStripInjected
+		}
 		content := bytes.TrimSpace(rec.Message.Content)
 		if len(content) == 0 || string(content) == "null" {
 			continue
@@ -68,12 +89,8 @@ func extractClaudeHandoffItems(data []byte) []handoffItem {
 		if content[0] == '"' {
 			var text string
 			if json.Unmarshal(content, &text) == nil {
-				if text = strings.TrimSpace(text); text != "" {
-					kind := handoffUser
-					if role == "assistant" {
-						kind = handoffAssistant
-					}
-					items = append(items, handoffItem{ID: rec.UUID, Kind: kind, Text: text})
+				if text = turnText(text); text != "" {
+					items = append(items, handoffItem{ID: rec.UUID, Kind: turnKind, Text: text})
 				}
 			}
 			continue
@@ -88,7 +105,7 @@ func extractClaudeHandoffItems(data []byte) []handoffItem {
 			typ := strings.ToLower(handoffJSONString(block["type"]))
 			switch typ {
 			case "text":
-				if text := strings.TrimSpace(handoffJSONString(block["text"])); text != "" {
+				if text := turnText(handoffJSONString(block["text"])); text != "" {
 					textParts = append(textParts, text)
 				}
 			case "tool_use":
@@ -109,11 +126,7 @@ func extractClaudeHandoffItems(data []byte) []handoffItem {
 			}
 		}
 		if len(textParts) != 0 {
-			kind := handoffUser
-			if role == "assistant" {
-				kind = handoffAssistant
-			}
-			items = append(items, handoffItem{ID: rec.UUID, Kind: kind, Text: strings.Join(textParts, "\n")})
+			items = append(items, handoffItem{ID: rec.UUID, Kind: turnKind, Text: strings.Join(textParts, "\n")})
 		}
 		for _, block := range toolBlocks {
 			item, id := handoffToolItemFromRaw(handoffJSONString(block["name"]), block["input"], handoffJSONString(block["id"]))
@@ -584,7 +597,8 @@ func handoffToolItemFromRaw(name string, rawInput json.RawMessage, id string) (*
 		item.Kind = handoffFile
 		item.Files = handoffFilePaths(lower, input, rawInput)
 		if len(item.Files) == 0 {
-			item.Text = compactHandoffInput(handoffRawJSONText(rawInput), 1000)
+			// Never fall back to the raw input: it holds file contents.
+			item.Text = "(file path not recorded)"
 		}
 	} else {
 		item.Text = compactHandoffInput(handoffRawJSONText(rawInput), 1000)
@@ -692,6 +706,10 @@ func handoffFilePaths(lower string, input map[string]json.RawMessage, raw json.R
 	}
 	if lower == "apply_patch" || lower == "patch" {
 		text := handoffRawJSONText(raw)
+		// JSON arguments escape the patch's newlines; read the decoded field.
+		for _, key := range []string{"input", "patch", "patchText", "patch_text"} {
+			text += "\n" + handoffJSONString(input[key])
+		}
 		for _, line := range strings.Split(text, "\n") {
 			line = strings.TrimSpace(line)
 			for _, prefix := range []string{"*** Update File:", "*** Add File:", "*** Delete File:", "*** Move to:"} {

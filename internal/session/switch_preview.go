@@ -22,16 +22,13 @@ const (
 	CapabilityNativeResume SwitchCapability = "native-resume"
 
 	// CapabilityTranscriptTail applies to every supported cross-harness
-	// direction from Claude, Codex, Pi, Gemini, or OpenCode to a different
-	// Claude, Codex, or Pi target. A bounded exact-ID export is delivered as
+	// direction between built-in agent harnesses. A bounded exact-ID export is delivered as
 	// context to a fresh target; it is never native continuity.
 	CapabilityTranscriptTail SwitchCapability = "transcript-tail"
 
-	// CapabilityUnsupported applies to Hermes, custom tools, remote sessions,
-	// and any combination where no exact export path exists. Pi is supported as
-	// a cross-harness source or target with its default account only. Gemini and
-	// OpenCode are supported sources; their targets use the same default-account
-	// semantics but are not yet accepted as fresh switch targets.
+	// CapabilityUnsupported applies to shells, custom tools without a
+	// compatible_with alias, remote sessions, and any combination where no
+	// exact export path exists.
 	CapabilityUnsupported SwitchCapability = "unsupported"
 )
 
@@ -399,6 +396,7 @@ func PreviewSwitchWithOptions(cfg *UserConfig, inst *Instance, target SwitchPrev
 			preview.Warnings = append(preview.Warnings, "cross-harness launch plan unavailable: "+planErr.Error())
 		} else {
 			preview.LaunchPlan = plan
+			preview.Fidelity.Exclusions = append(append([]string(nil), plan.Cautions...), preview.Fidelity.Exclusions...)
 		}
 	}
 
@@ -469,7 +467,7 @@ func resolveSourceSessionID(inst *Instance) string {
 	case IsCodexCompatible(inst.Tool):
 		return strings.TrimSpace(inst.CodexSessionID)
 	case IsAntigravityCompatible(inst.Tool):
-		return strings.TrimSpace(inst.AntigravitySessionID)
+		return inst.effectiveAntigravitySessionID()
 	case IsDevinCompatible(inst.Tool):
 		return strings.TrimSpace(inst.DevinSessionID)
 	case inst.Tool == "gemini":
@@ -495,9 +493,11 @@ func resolveSourceSessionID(inst *Instance) string {
 		return strings.TrimSpace(DiscoverDeepSeekSessionID(inst.DeepSeekHomeDirForInstance(), inst.EffectiveWorkingDir()))
 	case inst.Tool == "crush":
 		if opts, err := UnmarshalCrushOptions(inst.ToolOptionsJSON); err == nil && opts != nil {
-			return strings.TrimSpace(opts.ResumeSessionID)
+			if id := strings.TrimSpace(opts.ResumeSessionID); id != "" {
+				return id
+			}
 		}
-		return ""
+		return soleCrushSessionID(inst)
 	case inst.Tool == "cursor":
 		return hookNativeSessionID(inst.ID)
 	default:
@@ -631,7 +631,7 @@ func resolveTargetAccountInfo(cfg *UserConfig, harness, account string) (dir str
 //
 //	Claude → Claude:  native-resume  (exact copy + --resume)
 //	Codex → Codex:    native-resume  (exact rollout copy + codex resume)
-//	Claude/Codex/Pi/Gemini/OpenCode → a different Claude/Codex/Pi: transcript-tail
+//	any other pair of built-in agent harnesses: transcript-tail
 //	*      → *:       unsupported    (no migration path)
 func determineCapability(sourceTool, targetHarness string) SwitchCapability {
 	sourceClaude, sourceCodex := IsClaudeCompatible(sourceTool), IsCodexCompatible(sourceTool)
@@ -646,6 +646,13 @@ func determineCapability(sourceTool, targetHarness string) SwitchCapability {
 	default:
 		return CapabilityUnsupported
 	}
+}
+
+// SwitchCarriesConversation reports whether a switch between these harnesses
+// resumes the native conversation. Any other switch is a lossy handoff to a
+// fresh session, including an account change within one harness.
+func SwitchCarriesConversation(sourceTool, targetHarness string) bool {
+	return determineCapability(sourceTool, targetHarness) == CapabilityNativeResume
 }
 
 // fidelityFor returns the SwitchFidelity for a given capability level.

@@ -222,7 +222,7 @@ func observeCrossHarnessEvidence(now time.Time, target *Instance, expected Fresh
 		if err != nil || status == nil || !freshCrossHarnessHook(status, modifiedAt, startedAt, now) {
 			return CrossHarnessTargetEvidence{}, false
 		}
-		if status.Cwd != "" && filepath.Clean(status.Cwd) != filepath.Clean(target.EffectiveWorkingDir()) {
+		if status.Cwd != "" && resolvedPathKey(status.Cwd) != resolvedPathKey(target.EffectiveWorkingDir()) {
 			return CrossHarnessTargetEvidence{}, false
 		}
 		sessionID := strings.TrimSpace(status.SessionID)
@@ -258,7 +258,7 @@ func observeCrossHarnessEvidence(now time.Time, target *Instance, expected Fresh
 		if hookStatusTool(expected.Tool, GetToolDef) {
 			status, modifiedAt, err := reader.ReadHookStatus(target.ID)
 			if err == nil && status != nil && freshCrossHarnessHook(status, modifiedAt, startedAt, now) {
-				if status.Cwd != "" && filepath.Clean(status.Cwd) != filepath.Clean(target.EffectiveWorkingDir()) {
+				if status.Cwd != "" && resolvedPathKey(status.Cwd) != resolvedPathKey(target.EffectiveWorkingDir()) {
 					return CrossHarnessTargetEvidence{}, false
 				}
 				if sessionID := strings.TrimSpace(status.SessionID); sessionID != "" {
