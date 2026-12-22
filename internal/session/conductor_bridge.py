@@ -4507,13 +4507,32 @@ class SessionChannels:
         envelope = json.dumps(dict(source=event["provider"], trust="untrusted-data",
                                    text=event["text"], control=False), ensure_ascii=False)
         result = await self.turn(ticket.copy(), envelope, media)
+        return self.complete(row["seq"], result)
+
+    def complete(self, seq, result):
+        """Settle a normal or recovered receipt against the original durable claim."""
+        import secrets
+
+        db = self.queue.db
+        row = db.execute("""SELECT e.*,a.ticket FROM events e JOIN attempts a USING(seq)
+                            WHERE e.seq=? AND e.state='claimed' AND a.native IS NULL""", (seq,)).fetchone()
+        if not row:
+            raise ValueError("no open attempt")
+        ticket = json.loads(row["ticket"])
+        event = json.loads(row["payload"])
+        self._check(seq, event)
         if (any(result.get(k) != v for k, v in ticket.items()) or not result.get("native")
                 or not isinstance(result.get("reply"), str) or not result["reply"].strip()):
             raise ValueError("uncorrelated channel answer")
         reply = result["reply"]
         with db:
-            db.execute("UPDATE attempts SET native=?,reply=? WHERE seq=?",
-                       (result["native"], reply, row["seq"]))
+            if not db.execute("""UPDATE attempts SET native=?,reply=?
+                              WHERE seq=? AND ticket=? AND native IS NULL
+                              AND NOT EXISTS(SELECT 1 FROM attempts WHERE native=?)
+                              AND EXISTS(SELECT 1 FROM route WHERE worker=? AND epoch=?)""",
+                              (result["native"], reply, seq, row["ticket"], result["native"],
+                               ticket["worker"], ticket["epoch"])).rowcount:
+                raise ValueError("stale or reused native turn")
             if event["provider"] in ("heartbeat", "routine", "child"):
                 db.execute("UPDATE events SET state='done' WHERE seq=?", (row["seq"],))
                 return True
@@ -4582,7 +4601,7 @@ class SessionChannels:
             return True
 
 
-async def serve_channel_lab(route, socket, verify, operator_pids):
+async def serve_channel_lab(route, socket, verify, operator_pids, *, defer_dispatch=False):
     """Linux lab only. Supervisor registers each CLI child for one request.
 
     The supervisor owns the private directory, server and live child processes.
@@ -4607,8 +4626,13 @@ async def serve_channel_lab(route, socket, verify, operator_pids):
             request = json.loads(await asyncio.wait_for(reader.readline(), timeout=3))
             if uid != os.getuid() or pid <= 0 or pid not in operator_pids:
                 raise PermissionError("unregistered operator")
-            operator_pids.remove(pid)
             state = route.status()
+            scoped = isinstance(operator_pids, dict)
+            if scoped:
+                if operator_pids.pop(pid) != (request["target"], state["epoch"]):
+                    raise PermissionError("wrong operation or activation")
+            else:
+                operator_pids.remove(pid)
             if (request["profile"] != state["profile"] or request["owner"] != state["owner"]
                     or request["target"] not in ("claude", "codex", "agy", "status")):
                 raise ValueError("invalid lab command")
@@ -4617,7 +4641,9 @@ async def serve_channel_lab(route, socket, verify, operator_pids):
                 await route.switch(request["target"], verify)
             # Once published, a held delivery is a queue issue. Report the new
             # epoch and remaining obligations even if the drain fails.
-            if changed:
+            # Defer only if the caller owns a background dispatcher or
+            # explicitly drains immediately after measuring activation.
+            if changed and not defer_dispatch:
                 try:
                     await route.drain()
                 except Exception:
