@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/sandboxguard"
+	"github.com/asheshgoplani/agent-deck/internal/shellwords"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
@@ -164,6 +166,10 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 	if targetHarness == "claude" {
 		targetSessionID = stableTransferSessionID(source, targetHarness, account)
 	}
+	launcher, err := resolveTargetHarnessLauncher(targetHarness)
+	if err != nil {
+		return nil, err
+	}
 	plan := &FreshTargetLaunchPlan{
 		Version:        1,
 		Source:         source,
@@ -180,7 +186,8 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		Continuity:    "transferred",
 		Handoff:       export.Manifest.Handoff,
 		TargetHome:    strings.TrimSpace(opts.TargetAccountHome),
-		NativeCommand: targetHarness,
+		NativeCommand: launcher.command,
+		NativeArgs:    launcher.args,
 		Environment:   make(map[string]string),
 		SourceBytes:   export.Manifest.Artifact.SourceBytes,
 		PayloadBytes:  export.Manifest.Artifact.PayloadBytes,
@@ -201,7 +208,7 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 	case "claude":
 		// The caller appends Prompt as the native positional message. Keeping
 		// it out of NativeArgs prevents preview JSON from serializing context.
-		plan.NativeArgs = []string{"--session-id", targetSessionID}
+		plan.NativeArgs = append(plan.NativeArgs, "--session-id", targetSessionID)
 		if plan.TargetHome != "" {
 			plan.Environment["CLAUDE_CONFIG_DIR"] = plan.TargetHome
 		}
@@ -210,7 +217,7 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		// stable target identity is therefore the Agent Deck target instance;
 		// the native prompt and cwd flags still create a fresh Codex thread.
 		// The caller appends Prompt as Codex's native positional message.
-		plan.NativeArgs = []string{"-C", project}
+		plan.NativeArgs = append(plan.NativeArgs, "-C", project)
 		if plan.TargetHome != "" {
 			plan.Environment["CODEX_HOME"] = plan.TargetHome
 		}
@@ -233,7 +240,7 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		// Pi's supported fresh-session binding is its instance-scoped session
 		// directory. Pi mints the native session header ID; the observer reads
 		// that exact fresh header rather than inventing a --session-id flag.
-		plan.NativeArgs = []string{"--session-dir", plan.SessionDir, "--name", title}
+		plan.NativeArgs = append(plan.NativeArgs, "--session-dir", plan.SessionDir, "--name", title)
 	default:
 		return nil, fmt.Errorf("unsupported target harness %q", targetHarness)
 	}
@@ -334,6 +341,38 @@ func canonicalPortableSourceHarness(tool string) string {
 	default:
 		return ""
 	}
+}
+
+// targetHarnessLauncher is a configured harness command taken apart for a
+// launch that runs it through exec.
+type targetHarnessLauncher struct {
+	command string
+	args    []string
+}
+
+// errTargetCommand refuses a configured harness command that a handoff could
+// not start exactly as a later restart would.
+var errTargetCommand = errors.New("configured target command cannot be used for a handoff")
+
+// resolveTargetHarnessLauncher returns the launcher for a target harness. A
+// handoff runs it through exec, where shell aliases and functions do not
+// exist and a VAR=value prefix is no command. Starting the stock binary
+// instead would drop what the configured command adds, such as isolation, so
+// both are refused.
+func resolveTargetHarnessLauncher(tool string) (targetHarnessLauncher, error) {
+	raw := strings.TrimSpace(GetToolCommand(tool))
+	words, ok := shellwords.Split(raw)
+	if !ok || len(words) == 0 {
+		return targetHarnessLauncher{}, fmt.Errorf("%w: cannot parse the %s command %q", errTargetCommand, tool, raw)
+	}
+	if isShellEnvAssignment(words[0]) {
+		return targetHarnessLauncher{}, fmt.Errorf("%w: the %s command sets environment variables before the program; put them in a wrapper script on PATH", errTargetCommand, tool)
+	}
+	launcher := targetHarnessLauncher{command: ExpandPath(words[0]), args: words[1:]}
+	if _, err := lookPathHarness(launcher.command); err != nil && launcher.command != tool {
+		return targetHarnessLauncher{}, fmt.Errorf("%w: the %s command %q is not an executable on PATH (a shell alias or function?); use a wrapper script on PATH", errTargetCommand, tool, launcher.command)
+	}
+	return launcher, nil
 }
 
 func stableTransferInstanceID(source ContextSourceIdentity, target, account string) string {

@@ -168,6 +168,11 @@ Codex, and Pi. Remote sessions still refuse this locally and switch on their
 own host; `--message` and `--include-tool-output` are host-local and are not
 forwarded by `agent-deck remote <name> session switch`.
 
+The switch is refused when the configured command of the target harness is not
+an executable on `PATH` (a shell alias, for example) or starts with `VAR=value`,
+because the handoff could not start it the way a later restart does. Put such a
+command in a wrapper script on `PATH`.
+
 ### Session naming
 
 Titles and groups answer different questions — "what is this, at a glance?" versus "why do these sessions belong together?" — and each has its own controls.

@@ -237,13 +237,16 @@ func (j *crossHarnessJournal) unlaunched() bool {
 		(j.State == crossHarnessFailed && !j.Launched && j.Observation.StartedAt.IsZero())
 }
 
-// crossHarnessTargetAbandoned reports whether the user stopped a launched
-// target that never took over. That is the explicit request to start over: an
+// crossHarnessTargetAbandoned reports whether the user stopped or removed a
+// launched target that never took over. That is the explicit request to start over: an
 // uncertain launch is otherwise never repeated, because its target may already
 // be acting on the handoff.
 func crossHarnessTargetAbandoned(journal *crossHarnessJournal, target *Instance, expected FreshTargetIdentity) bool {
-	if target == nil || journal.Superseded || journal.unlaunched() || target.GetStatusThreadSafe() != StatusStopped {
+	if journal.Superseded || journal.unlaunched() || (target != nil && target.GetStatusThreadSafe() != StatusStopped) {
 		return false
+	}
+	if target == nil {
+		target = newCrossHarnessTarget(&FreshTargetLaunchPlan{Target: expected})
 	}
 	if expected.Tool == "claude" {
 		// Claude refuses to start a second conversation under the same ID.
@@ -964,7 +967,9 @@ func newCrossHarnessTarget(plan *FreshTargetLaunchPlan) *Instance {
 	target := NewInstanceWithGroupAndTool(plan.Target.Title, plan.Target.ProjectPath, plan.Target.GroupPath, plan.Target.Tool)
 	target.ID = plan.Target.InstanceID
 	target.Account = plan.Target.Account
-	target.Command = plan.NativeCommand
+	// The harness's own name, as for any other session, so that a restart
+	// resolves the configured command again, with its arguments.
+	target.Command = plan.Target.Tool
 	if target.tmuxSession != nil {
 		target.tmuxSession.InstanceID = target.ID
 	}

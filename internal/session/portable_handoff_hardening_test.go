@@ -120,6 +120,20 @@ func TestHandoffRedaction(t *testing.T) {
 		"DB_PASSWORD=hunter2":                          "hunter2",
 		"password := \"hunter2\"":                      "hunter2",
 		"Authorization: Bearer abcdef0123456789abcdef": "abcdef0123456789",
+		"token: sk-abcdefghijklmnop1234:TAIL":          "TAIL",
+		"api_key: " + "AKIA" + "ABCDEFGHIJKLMNOP:TAIL": "TAIL",
+		`{"token": "sk-abcdefghijklmnop1234:TAIL"}`:    "TAIL",
+		"password=it's-TAIL":                           "TAIL",
+		`password=ab"TAIL`:                             "TAIL",
+		`{'password': 'it's-TAIL'}`:                    "TAIL",
+		"postgres://user:it's-TAIL@db":                 "TAIL",
+		`redis://user:a"TAIL@db`:                       "TAIL",
+		"url_https://user:hunter2@host/x":              "hunter2",
+		"api_key: SomeLettersOnly":                     "SomeLettersOnly",
+		"password: abc12":                              "abc12",
+		"Authorization: Bearer word":                   "word",
+		"curl --token lettersonly https://x":           "lettersonly",
+		"gpg --batch --passphrase hunter2 -d f":        "hunter2",
 	}
 	for text, secret := range secrets {
 		for name, redact := range map[string]func(string) string{"activity": redactHandoffSecrets, "conversation": redactHandoffConversation} {
@@ -129,10 +143,10 @@ func TestHandoffRedaction(t *testing.T) {
 		}
 	}
 	for _, prose := range []string{
-		"token = lexer.next()", "max_tokens: 4096", "a basic understanding of it", "the token: it expires",
-		"https://example.com/a:b@c", "password=$DB_PASSWORD is read from the environment? no: password = os.Getenv(\"X\")",
+		"token = lexer.next()", "max_tokens: 4096", "a basic understanding of it", "https://example.com/a:b@c",
+		"password=$DB_PASSWORD", "export TOKEN=${CI_TOKEN}", "run --token --verbose", `log("password=[redacted]")`,
 	} {
-		if got := redactHandoffConversation(prose); got != prose && !strings.Contains(prose, "$DB_PASSWORD") {
+		if got := redactHandoffConversation(prose); got != prose {
 			t.Errorf("conversation redaction changed %q to %q", prose, got)
 		}
 	}
@@ -281,5 +295,69 @@ func TestHandoffItems_PatchArgumentsAndTaskNotifications(t *testing.T) {
 	}, "\n")))
 	if len(items) != 1 || items[0].Text != "real request" {
 		t.Fatalf("Claude items = %+v", items)
+	}
+}
+
+func TestTargetLauncherRunsOrRefusesTheConfiguredCommand(t *testing.T) {
+	for _, tc := range []struct{ name, command, refusal string }{
+		{"wrapper with args", "/opt/claude-wrapper --fast", ""},
+		{"alias", "cdw", "not an executable on PATH"},
+		{"missing wrapper", "my-sandbox-wrapper --readonly --model sonnet", "not an executable on PATH"},
+		{"env prefix", "PATH=/tmp/x LD_PRELOAD=y claude", "environment variables"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, source := seededCrossHarnessExecutorSource(t)
+			source.Tool, source.CodexSessionID = "codex", source.ClaudeSessionID
+			if err := SaveUserConfig(&UserConfig{Claude: ClaudeSettings{Command: tc.command}}); err != nil {
+				t.Fatal(err)
+			}
+			ClearUserConfigCache()
+			previous := lookPathHarness
+			lookPathHarness = func(name string) (string, error) {
+				if name == "claude" || name == "/opt/claude-wrapper" {
+					return "/bin/true", nil
+				}
+				return "", os.ErrNotExist
+			}
+			t.Cleanup(func() { lookPathHarness = previous; ClearUserConfigCache() })
+			plan, err := BuildFreshTargetLaunchPlan(syntheticTransferExport("codex"), FreshTargetLaunchOptions{TargetHarness: "claude"})
+			preview := PreviewSwitch(cfg, source, SwitchPreviewTarget{Harness: "claude"})
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("plan error = %v, want %q", err, tc.refusal)
+				}
+				if preview.Refusal == nil || preview.Refusal.Code != "target-command-unsupported" {
+					t.Fatalf("preview refusal = %+v", preview.Refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if plan.NativeCommand != "/opt/claude-wrapper" || plan.NativeArgs[0] != "--fast" {
+				t.Fatalf("launcher = %q %q", plan.NativeCommand, plan.NativeArgs)
+			}
+			if row := newCrossHarnessTarget(plan); row.Command != "claude" {
+				t.Fatalf("row command = %q, want the harness name so restarts resolve the configured command", row.Command)
+			}
+		})
+	}
+}
+
+// Removing a pending target starts over with whatever request is given then.
+func TestExecuteCrossHarnessSwitch_RemovedTargetStartsOver(t *testing.T) {
+	cfg, source := seededCrossHarnessExecutorSource(t)
+	store := &executorFakeStore{targets: map[string]*Instance{}}
+	lifecycle := &executorFakeLifecycle{err: errors.New("launch interrupted")}
+	deps := CrossHarnessSwitchDependencies{Store: store, Lifecycle: lifecycle, Observer: &executorFakeObserver{err: errors.New("no evidence")}, SourceOwnership: executorSourceOwnership()}
+	opts := CrossHarnessSwitchOptions{Target: SwitchPreviewTarget{Harness: "codex", Account: "work"}, Message: "first"}
+	result, err := ExecuteCrossHarnessSwitch(context.Background(), cfg, source, opts, deps)
+	if !errors.Is(err, ErrCrossHarnessPending) {
+		t.Fatalf("first switch = %v, want pending", err)
+	}
+	delete(store.targets, result.Target.ID)
+	opts.Message = "second"
+	if _, err := ExecuteCrossHarnessSwitch(context.Background(), cfg, source, opts, deps); !errors.Is(err, ErrCrossHarnessPending) || lifecycle.calls != 2 {
+		t.Fatalf("switch after removing the target = %v with %d launches, want a second launch", err, lifecycle.calls)
 	}
 }
