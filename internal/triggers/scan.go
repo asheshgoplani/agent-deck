@@ -180,13 +180,13 @@ var (
 	// part of a path (~/.agent-deck/...) or a name (agent-deck-autoupdate).
 	agentDeckCall = regexp.MustCompile(`(?m)(?:^|[\s;&|("'/=])agent-deck(?:$|[\s"';|&)])`)
 	// agent-deck [-p P] session send|start|restart <target> / launch
-	verbPattern    = regexp.MustCompile(`agent-deck(?:"|')?((?:\s+(?:-p|--profile)(?:\s+|=)(?:"[^"]*"|'[^']*'|\S+))*)\s+(?:session\s+(send|start|restart)|(launch))\b((?:\s+-{1,2}[A-Za-z-]+(?:=\S+)?)*)\s+("[^"]*"|'[^']*'|\S+)`)
-	profileArg     = regexp.MustCompile(`(?:-p|--profile)(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
-	inlineEnvProf  = regexp.MustCompile(`(?:^|[\s;&|(])AGENTDECK_PROFILE=("[^"\n]*"|'[^'\n]*'|[^\s;&|()]+)`)
-	sourceArg      = regexp.MustCompile(`--source(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
-	assignment  = regexp.MustCompile(`(?m)^\s*(?:export\s+|readonly\s+|local\s+)?([A-Za-z_][A-Za-z0-9_]*)=("[^"\n]*"|'[^'\n]*'|[^\s;#]+)`)
-	varRef      = regexp.MustCompile(`^\$\{?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}?$`)
-	sessionIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9]{6,}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	verbPattern   = regexp.MustCompile(`agent-deck(?:"|')?((?:\s+(?:-p|--profile)(?:\s+|=)(?:"[^"]*"|'[^']*'|\S+))*)\s+(?:session\s+(send|start|restart)|(launch))\b((?:\s+-{1,2}[A-Za-z-]+(?:=\S+)?)*)\s+("[^"]*"|'[^']*'|\S+)`)
+	profileArg    = regexp.MustCompile(`(?:-p|--profile)(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
+	inlineEnvProf = regexp.MustCompile(`(?:^|[\s;&|(])AGENTDECK_PROFILE=("[^"\n]*"|'[^'\n]*'|[^\s;&|()]+)`)
+	sourceArg     = regexp.MustCompile(`--source(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
+	assignment    = regexp.MustCompile(`(?m)^\s*(?:export\s+|readonly\s+|local\s+)?([A-Za-z_][A-Za-z0-9_]*)=("[^"\n]*"|'[^'\n]*'|[^\s;#]+)`)
+	varRef        = regexp.MustCompile(`^\$\{?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}?$`)
+	sessionIDRe   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9]{6,}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
 func unquote(s string) string {
@@ -203,14 +203,19 @@ func unquote(s string) string {
 func (s *sourceScan) describe(f *Found, command string) bool {
 	s.explicitProfile = false
 	s.envCleared = false
-	args := splitCommandTokens(command)
 	if f.Kind == KindSystemd {
-		if rest := systemdSessionArgs(args); rest != nil {
+		env := unwrapEnvArgs(splitQuotedWords(command))
+		if len(env.args) == 0 || strings.HasPrefix(env.args[0], "-") {
+			return false // env runs nothing, or something unknown
+		}
+		if rest := systemdSessionArgs(env.args); rest != nil {
+			s.envCleared = env.cleared
 			matched, explicit := describeAgentDeckArgs(f, rest)
 			s.explicitProfile = explicit
-			return matched
+			return env.applyProfile(f, matched, explicit)
 		}
 	}
+	args := splitCommandTokens(command)
 	for i := range args {
 		args[i] = unquote(args[i])
 	}
@@ -227,13 +232,7 @@ func (s *sourceScan) describe(f *Found, command string) bool {
 
 // systemdSessionArgs lets direct ExecStart session commands share launchd's
 // option handling. Leave launch and shell wrappers on the text path.
-// systemd drops quotes before exec, so unquote first: a quoted option is
-// still an option.
-func systemdSessionArgs(tokens []string) []string {
-	args := make([]string, len(tokens))
-	for i, tok := range tokens {
-		args[i] = unquote(tok)
-	}
+func systemdSessionArgs(args []string) []string {
 	if len(args) == 0 || filepath.Base(args[0]) != "agent-deck" {
 		return nil
 	}
@@ -312,22 +311,17 @@ func describeText(f *Found, text string) (bool, bool) {
 func (s *sourceScan) describeArgs(f *Found, args []string) bool {
 	s.explicitProfile = false
 	s.envCleared = false
-	cmdArgs, envProfile, envCleared := unwrapEnvArgs(args)
-	s.envCleared = envCleared
+	env := unwrapEnvArgs(args)
+	cmdArgs := env.args
+	s.envCleared = env.cleared
 	if len(cmdArgs) == 0 {
 		return false
-	}
-	applyEnvProfile := func(matched bool) bool {
-		if matched && !s.explicitProfile && f.TargetProfile == "" && envProfile != "" {
-			f.TargetProfile = envProfile
-		}
-		return matched
 	}
 	base := filepath.Base(cmdArgs[0])
 	if base == "agent-deck" {
 		matched, explicit := describeAgentDeckArgs(f, cmdArgs[1:])
 		s.explicitProfile = explicit
-		return applyEnvProfile(matched)
+		return env.applyProfile(f, matched, s.explicitProfile)
 	}
 	if isShellBinary(base) {
 		for i := 1; i < len(cmdArgs); i++ {
@@ -342,8 +336,8 @@ func (s *sourceScan) describeArgs(f *Found, args []string) bool {
 			if isShellCommandFlag(a) {
 				if i+1 < len(cmdArgs) {
 					matched := s.describe(f, cmdArgs[i+1])
-					s.envCleared = envCleared
-					return applyEnvProfile(matched)
+					s.envCleared = env.cleared
+					return env.applyProfile(f, matched, s.explicitProfile)
 				}
 				return false
 			}
@@ -353,77 +347,175 @@ func (s *sourceScan) describeArgs(f *Found, args []string) bool {
 		if body, ok := s.readScript(script); ok {
 			matched, explicit := describeText(f, body)
 			s.explicitProfile = explicit
-			return applyEnvProfile(matched)
+			return env.applyProfile(f, matched, s.explicitProfile)
 		}
 	}
 	return false
 }
 
-func unwrapEnvArgs(args []string) ([]string, string, bool) {
+// envCommand is what a leading env runs, and what it does to AGENTDECK_PROFILE.
+type envCommand struct {
+	args    []string // nil when the command cannot be known
+	profile string
+	cleared bool // the inherited profile does not reach the command
+}
+
+func (e envCommand) applyProfile(f *Found, matched, explicit bool) bool {
+	if matched && !explicit && f.TargetProfile == "" && e.profile != "" {
+		f.TargetProfile = e.profile
+	}
+	return matched
+}
+
+func (e *envCommand) unset(name string) {
+	if name == "AGENTDECK_PROFILE" {
+		e.profile, e.cleared = "", true
+	}
+}
+
+func (e *envCommand) assign(word string) {
+	name, value, _ := strings.Cut(word, "=")
+	if name != "AGENTDECK_PROFILE" {
+		return
+	}
+	e.profile = strings.TrimSpace(value)
+	if strings.ContainsAny(e.profile, "$`") {
+		e.profile = "" // not known, never guessed
+	}
+	e.cleared = e.profile == ""
+}
+
+// unwrapEnvArgs unwraps a leading env. env reads options, then assignments,
+// then the command.
+func unwrapEnvArgs(args []string) envCommand {
 	if len(args) == 0 || filepath.Base(args[0]) != "env" {
-		return args, "", false
+		return envCommand{args: args}
 	}
-	var envProfile string
-	var envCleared bool
-	recordAssign := func(a string) {
-		if k, v, ok := strings.Cut(a, "="); ok && k == "AGENTDECK_PROFILE" {
-			envProfile = strings.TrimSpace(v)
-			envCleared = envProfile == ""
-		}
-	}
-	i := 1
-	for i < len(args) {
-		a := args[i]
-		if a == "--" {
-			// "--" ends env's options; assignments may still follow.
-			i++
-			for i < len(args) && strings.Contains(args[i], "=") {
-				recordAssign(args[i])
-				i++
+	var env envCommand
+	args = args[1:]
+	splits := 0
+options:
+	for len(args) > 0 {
+		a := args[0]
+		switch {
+		case a == "--":
+			args = args[1:]
+			break options
+		case a == "--unset" || a == "--chdir" || a == "--argv0":
+			if a == "--unset" && len(args) > 1 {
+				env.unset(args[1])
 			}
-			break
-		}
-		if a == "-i" || a == "--ignore-environment" {
-			envProfile = ""
-			envCleared = true
-			i++
-			continue
-		}
-		if a == "-u" || a == "--unset" {
-			if i+1 < len(args) && args[i+1] == "AGENTDECK_PROFILE" {
-				envProfile = ""
-				envCleared = true
+			args = args[min(2, len(args)):]
+		case a == "--split-string" || strings.HasPrefix(a, "--split-string="):
+			_, text, inline := strings.Cut(a, "=")
+			args = args[1:]
+			if !inline {
+				if len(args) == 0 {
+					return env
+				}
+				text, args = args[0], args[1:]
 			}
-			i += 2
-			continue
-		}
-		if strings.HasPrefix(a, "--unset=") {
-			if a[len("--unset="):] == "AGENTDECK_PROFILE" {
-				envProfile = ""
-				envCleared = true
+			if args = splitEnvString(text, args, &splits); args == nil {
+				return env
 			}
-			i++
-			continue
+		case strings.HasPrefix(a, "--") || a == "-":
+			if name, ok := strings.CutPrefix(a, "--unset="); ok {
+				env.unset(name)
+			} else if a == "-" || a == "--ignore-environment" {
+				env.unset("AGENTDECK_PROFILE")
+			}
+			args = args[1:]
+		case strings.HasPrefix(a, "-"):
+			args = args[1:]
+			// Short options may be joined; u, C, a, P and S take the rest
+			// of the word or the next word.
+			at := strings.IndexAny(a, "uCaPS")
+			if i := strings.IndexByte(a, 'i'); i > 0 && (at < 0 || i < at) {
+				env.unset("AGENTDECK_PROFILE")
+			}
+			if at > 0 {
+				value := a[at+1:]
+				if value == "" {
+					if len(args) == 0 {
+						return env
+					}
+					value, args = args[0], args[1:]
+				}
+				if a[at] == 'u' {
+					env.unset(value)
+				}
+				if a[at] == 'S' {
+					if args = splitEnvString(value, args, &splits); args == nil {
+						return env
+					}
+				}
+			}
+		default:
+			break options
 		}
-		if a == "-C" || a == "--chdir" {
-			i += 2
-			continue
-		}
-		if strings.HasPrefix(a, "-") {
-			i++
-			continue
-		}
-		if strings.Contains(a, "=") {
-			recordAssign(a)
-			i++
-			continue
-		}
-		break
 	}
-	if i >= len(args) {
-		return nil, envProfile, envCleared
+	for len(args) > 0 && strings.Contains(args[0], "=") {
+		env.assign(args[0])
+		args = args[1:]
 	}
-	return args[i:], envProfile, envCleared
+	if len(args) > 0 {
+		env.args = args
+	}
+	return env
+}
+
+// splitEnvString puts the words of an env -S string before rest. A string
+// with variables outside its assignments is unknown, never guessed.
+func splitEnvString(text string, rest []string, splits *int) []string {
+	*splits++
+	if *splits > 8 {
+		return nil
+	}
+	words := splitQuotedWords(text)
+	for _, w := range words {
+		name, _, assigned := strings.Cut(w, "=")
+		if strings.Contains(name, "$") || strings.Contains(w, "$") && (!assigned || strings.HasPrefix(w, "-")) {
+			return nil
+		}
+	}
+	return append(words, rest...)
+}
+
+// splitQuotedWords splits text into words and removes one layer of quotes, also
+// inside a word. A backslash takes the next character literally, except in
+// single quotes, where it only escapes a quote or a backslash.
+func splitQuotedWords(text string) []string {
+	var out []string
+	var word strings.Builder
+	var quote byte
+	inWord := false
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case c == '\\' && i+1 < len(text) && (quote != '\'' || text[i+1] == '\'' || text[i+1] == '\\'):
+			i++
+			word.WriteByte(text[i])
+			inWord = true
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+			inWord = true
+		case quote == 0 && strings.IndexByte(" \t\r\n", c) >= 0:
+			if inWord {
+				out = append(out, word.String())
+				word.Reset()
+				inWord = false
+			}
+		default:
+			word.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inWord {
+		out = append(out, word.String())
+	}
+	return out
 }
 
 func describeAgentDeckArgs(f *Found, rest []string) (bool, bool) {
@@ -473,6 +565,10 @@ func describeAgentDeckArgs(f *Found, rest []string) (bool, bool) {
 						case strings.HasPrefix(tok, "--source="):
 							source = tok[len("--source="):]
 							continue
+						case f.Kind == KindSystemd && strings.HasPrefix(tok, "-") && strings.Contains(tok, "$") && !strings.Contains(tok, "="):
+							// An option that is not known yet may take the next word.
+							haveTarget = true
+							continue
 						case strings.HasPrefix(tok, "-") && tok != "-":
 							name, _, inline := strings.Cut(tok, "=")
 							if name == "-p" || name == "--profile" {
@@ -494,16 +590,18 @@ func describeAgentDeckArgs(f *Found, rest []string) (bool, bool) {
 		case !seenSubcmd && a == "launch":
 			seenSubcmd = true
 			verb = "launch"
-		case !seenSubcmd && !strings.HasPrefix(a, "-"):
+		case !seenSubcmd && (a == "--" || !strings.HasPrefix(a, "-")):
 			seenSubcmd = true
 		}
 	}
 	if f.Kind == KindSystemd {
-		// ExecStart contains text, so unquote values and keep dynamic
-		// references unknown. There are no script assignments to resolve.
-		profile = resolveWord("", profile)
-		source = resolveWord("", source)
-		target = resolveWord("", target)
+		// splitQuotedWords already removed the quotes. Dynamic references
+		// stay unknown: there are no script assignments to resolve.
+		for _, v := range []*string{&profile, &source, &target} {
+			if strings.ContainsAny(*v, "$`") {
+				*v = ""
+			}
+		}
 	}
 	if verb == "" || (verb != "launch" && !haveTarget) {
 		if source != "" {

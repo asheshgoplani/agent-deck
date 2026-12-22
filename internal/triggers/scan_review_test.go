@@ -706,6 +706,19 @@ func TestScanSystemdQuotedOptions(t *testing.T) {
 		{`"-p" "my work" session send ops-sys ping`, "ops-sys", "my work", ""},
 		{`"session" "send" "--source" "heartbeat:ops" ops-sys ping`, "ops-sys", "", "heartbeat:ops"},
 		{`session send --source="heartbeat:my ops" ops-sys ping`, "ops-sys", "", "heartbeat:my ops"},
+		// systemd removes one layer of quotes; the inner ones belong to the value.
+		{`-p '"work"' session send --source '"heartbeat:x"' '"ops"' ping`, `"ops"`, `"work"`, `"heartbeat:x"`},
+		{`session send "$TARGET" ping`, "", "", ""},
+		{`session send "'ops'" ping`, `'ops'`, "", ""},
+		{`session send "${VAR:-guessed}" ping`, "", "", ""},
+		{`session send "--$FLAG" ops ping`, "", "", ""},
+		{`session send --timeout=${T} ops-sys ping`, "ops-sys", "", ""},
+		{`session send --message-file="$FILE" ops-sys`, "ops-sys", "", ""},
+		{`session send "--source"="heartbeat:my ops" ops-sys ping`, "ops-sys", "", "heartbeat:my ops"},
+		{`"-p"="my work" session send ops-sys ping`, "ops-sys", "my work", ""},
+		{`session send --source=heartbeat:"my ops" ops-sys ping`, "ops-sys", "", "heartbeat:my ops"},
+		{`session send --"timeout" 30s ops" sys" ping`, "ops sys", "", ""},
+		{`session send "a \"b\" c" ping`, `a "b" c`, "", ""},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			dir := t.TempDir()
@@ -817,4 +830,98 @@ func TestScanExtractsAgentDeckProfileEnv(t *testing.T) {
 			t.Errorf("s2 profile = %q, want home", f.TargetProfile)
 		}
 	})
+}
+
+func TestUnwrapEnvArgs(t *testing.T) {
+	deck := []string{"agent-deck", "session", "send", "ops"}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"split string", []string{"-S", "MODE=prod agent-deck session send ops"}, "agent-deck session send ops"},
+		{"split string inline", []string{"--split-string=-i MODE=prod", "agent-deck", "session", "send", "ops"}, "agent-deck session send ops"},
+		{"joined short options", []string{"-iS", "agent-deck session send ops"}, "agent-deck session send ops"},
+		{"split string runs another program", append([]string{"-S", "MODE=prod /bin/echo"}, deck...), "/bin/echo agent-deck session send ops"},
+		{"variable is unknown", append([]string{"-S", "${PROGRAM}"}, deck...), ""},
+		{"variable in an assignment", append([]string{"-S", "DIR=${HOME}"}, deck...), "agent-deck session send ops"},
+		{"variable in an argument is unknown", []string{"-S", "agent-deck session send ${TARGET}"}, ""},
+		{"value options", append([]string{"-u", "A=B", "-C", "/tmp", "-P/bin"}, deck...), "agent-deck session send ops"},
+		{"options end at an assignment", []string{"MODE=1", "-u", "agent-deck"}, "-u agent-deck"},
+		{"missing value", []string{"-u"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := strings.Join(unwrapEnvArgs(append([]string{"/usr/bin/env"}, tc.args...)).args, " "); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestScanSystemdEnvWrapperQuotedOption(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "send.service"),
+		"[Service]\nExecStart=/usr/bin/env MODE=prod agent-deck session send \"--timeout\" 30s ops ping\n")
+	found := Scan(ScanDirs{SystemdUser: dir})
+	if len(found) != 1 || found[0].Target != "ops" {
+		t.Fatalf("found %+v, want ops", found)
+	}
+}
+
+func TestDescribeArgsRejectsDoubleDashBeforeSubcommand(t *testing.T) {
+	f := Found{Kind: KindLaunchd}
+	if (&sourceScan{}).describeArgs(&f, []string{"agent-deck", "--", "session", "send", "ops"}) {
+		t.Fatalf("the CLI does not dispatch after --: %+v", f)
+	}
+}
+
+func TestScanSystemdEnvWithoutKnownCommand(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		want int
+	}{
+		{`-S "${PROGRAM}" agent-deck session send ops ping`, 0},
+		{`MODE=prod -- agent-deck session send ops ping`, 0},
+		{`MODE=prod /bin/sh -c "agent-deck session send ops ping"`, 1},
+		{`nice agent-deck session send ops ping`, 1},
+	} {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "send.service"), "[Service]\nExecStart=/usr/bin/env "+tc.args+"\n")
+		if found := Scan(ScanDirs{SystemdUser: dir}); len(found) != tc.want {
+			t.Errorf("env %s: found %+v, want %d", tc.args, found, tc.want)
+		}
+	}
+}
+
+func TestUnwrapEnvArgsProfile(t *testing.T) {
+	for _, tc := range []struct {
+		env     string
+		profile string
+		cleared bool
+	}{
+		{"env AGENTDECK_PROFILE=work agent-deck", "work", false},
+		{"env -i AGENTDECK_PROFILE=work agent-deck", "work", false},
+		{"env -S 'AGENTDECK_PROFILE=work agent-deck'", "work", false},
+		{"env -S 'AGENTDECK_PROFILE=${P} agent-deck'", "", true},
+		{"env - agent-deck", "", true},
+		{"env -vi agent-deck", "", true},
+		{"env -uAGENTDECK_PROFILE agent-deck", "", true},
+		{"env -u OTHER agent-deck", "", false},
+		{"env --unset=AGENTDECK_PROFILE agent-deck", "", true},
+	} {
+		got := unwrapEnvArgs(splitQuotedWords(tc.env))
+		if len(got.args) != 1 || got.profile != tc.profile || got.cleared != tc.cleared {
+			t.Errorf("%s: got %+v, want profile=%q cleared=%v", tc.env, got, tc.profile, tc.cleared)
+		}
+	}
+}
+
+func TestScanSystemdEnvWrapperProfile(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "send.service"),
+		"[Service]\nExecStart=/usr/bin/env AGENTDECK_PROFILE=work agent-deck session send ops ping\n")
+	found := Scan(ScanDirs{SystemdUser: dir})
+	if len(found) != 1 || found[0].TargetProfile != "work" {
+		t.Fatalf("found %+v, want profile work", found)
+	}
 }
