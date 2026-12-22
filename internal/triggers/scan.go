@@ -442,7 +442,7 @@ func describeAgentDeckArgs(f *Found, rest []string) bool {
 						case strings.HasPrefix(tok, "--source="):
 							source = tok[len("--source="):]
 							continue
-						case f.Kind == KindSystemd && strings.HasPrefix(tok, "-") && strings.Contains(tok, "$"):
+						case f.Kind == KindSystemd && strings.HasPrefix(tok, "-") && strings.Contains(tok, "$") && !strings.Contains(tok, "="):
 							// An option that is not known yet may take the next word.
 							haveTarget = true
 							continue

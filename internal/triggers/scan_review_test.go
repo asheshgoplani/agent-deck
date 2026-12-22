@@ -712,6 +712,7 @@ func TestScanSystemdQuotedOptions(t *testing.T) {
 		{`session send "'ops'" ping`, `'ops'`, "", ""},
 		{`session send "${VAR:-guessed}" ping`, "", "", ""},
 		{`session send "--$FLAG" ops ping`, "", "", ""},
+		{`session send --timeout=${T} ops-sys ping`, "ops-sys", "", ""},
 		{`session send "--source"="heartbeat:my ops" ops-sys ping`, "ops-sys", "", "heartbeat:my ops"},
 		{`"-p"="my work" session send ops-sys ping`, "ops-sys", "my work", ""},
 		{`session send --source=heartbeat:"my ops" ops-sys ping`, "ops-sys", "", "heartbeat:my ops"},
