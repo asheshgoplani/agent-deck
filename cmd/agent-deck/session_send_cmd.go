@@ -255,7 +255,7 @@ func handleSessionSend(profile string, args []string) {
 		if *noTag {
 			fireSender = "" // --no-tag: never attributed to an inherited session
 		}
-		fire = newSendTriggerFire(storage.GetDB(), *sourceFlag, fireSender, sessionRef, profile, message)
+		fire = newSendTriggerFire(storage.GetDB(), *sourceFlag, fireSender, sessionRef, storage.Profile(), message)
 		cliExitHook = fire.onExit
 	}
 

@@ -732,3 +732,89 @@ func TestScanLaunchdKeepsLiteralQuotes(t *testing.T) {
 		t.Fatalf("found %+v, want the literal quoted target", found)
 	}
 }
+
+func TestScanExtractsAgentDeckProfileEnv(t *testing.T) {
+	t.Run("systemd Environment sets profile unless -p overrides", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "env-only.service"),
+			"[Service]\nEnvironment=\"FOO=1\" \"AGENTDECK_PROFILE=work\"\nExecStart=/usr/local/bin/agent-deck session send ops hi\n")
+		writeFile(t, filepath.Join(dir, "flag-wins.service"),
+			"[Service]\nEnvironment=AGENTDECK_PROFILE=work\nExecStart=/usr/local/bin/agent-deck -p home session send ops hi\n")
+		writeFile(t, filepath.Join(dir, "dynamic-flag-wins.service"),
+			"[Service]\nEnvironment=AGENTDECK_PROFILE=work\nExecStart=/usr/local/bin/agent-deck -p \"$(cat /etc/p)\" session send ops hi\n")
+
+		found := Scan(ScanDirs{SystemdUser: dir})
+		byUnit := map[string]Found{}
+		for _, f := range found {
+			byUnit[f.Unit] = f
+		}
+		if f := byUnit["env-only"]; f.TargetProfile != "work" {
+			t.Errorf("env-only profile = %q, want work", f.TargetProfile)
+		}
+		if f := byUnit["flag-wins"]; f.TargetProfile != "home" {
+			t.Errorf("flag-wins profile = %q, want home", f.TargetProfile)
+		}
+		if f := byUnit["dynamic-flag-wins"]; f.TargetProfile != "" {
+			t.Errorf("dynamic-flag-wins profile = %q, want empty", f.TargetProfile)
+		}
+	})
+
+	t.Run("launchd EnvironmentVariables and env wrapper", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "envvars.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.envvars</string>
+<key>EnvironmentVariables</key><dict><key>AGENTDECK_PROFILE</key><string>work</string></dict>
+<key>ProgramArguments</key><array><string>/usr/local/bin/agent-deck</string><string>session</string><string>send</string><string>ops</string><string>hi</string></array>
+</dict></plist>`)
+		writeFile(t, filepath.Join(dir, "envwrap.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.envwrap</string>
+<key>ProgramArguments</key><array><string>/usr/bin/env</string><string>AGENTDECK_PROFILE=work</string><string>agent-deck</string><string>session</string><string>send</string><string>ops</string><string>hi</string></array>
+</dict></plist>`)
+		writeFile(t, filepath.Join(dir, "envunset.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.envunset</string>
+<key>EnvironmentVariables</key><dict><key>AGENTDECK_PROFILE</key><string>work</string></dict>
+<key>ProgramArguments</key><array><string>/usr/bin/env</string><string>-u</string><string>AGENTDECK_PROFILE</string><string>agent-deck</string><string>session</string><string>send</string><string>ops</string><string>hi</string></array>
+</dict></plist>`)
+
+		found := Scan(ScanDirs{LaunchAgents: dir})
+		byUnit := map[string]Found{}
+		for _, f := range found {
+			byUnit[f.Unit] = f
+		}
+		if f := byUnit["com.example.envvars"]; f.TargetProfile != "work" {
+			t.Errorf("envvars profile = %q, want work", f.TargetProfile)
+		}
+		if f := byUnit["com.example.envwrap"]; f.TargetProfile != "work" {
+			t.Errorf("envwrap profile = %q, want work", f.TargetProfile)
+		}
+		if f := byUnit["com.example.envunset"]; f.TargetProfile != "" {
+			t.Errorf("envunset profile = %q, want empty", f.TargetProfile)
+		}
+	})
+
+	t.Run("script export and inline AGENTDECK_PROFILE", func(t *testing.T) {
+		dir := t.TempDir()
+		s1 := filepath.Join(dir, "export.sh")
+		writeFile(t, s1, "#!/bin/sh\nexport AGENTDECK_PROFILE=work\nagent-deck session send ops hi\n")
+		s2 := filepath.Join(dir, "inline.sh")
+		writeFile(t, s2, "#!/bin/sh\nAGENTDECK_PROFILE=home agent-deck session send ops hi\n")
+		sys := filepath.Join(dir, "systemd")
+		writeFile(t, filepath.Join(sys, "s1.service"), "[Service]\nExecStart=/bin/sh "+s1+"\n")
+		writeFile(t, filepath.Join(sys, "s2.service"), "[Service]\nExecStart=/bin/sh "+s2+"\n")
+
+		found := Scan(ScanDirs{SystemdUser: sys})
+		byUnit := map[string]Found{}
+		for _, f := range found {
+			byUnit[f.Unit] = f
+		}
+		if f := byUnit["s1"]; f.TargetProfile != "work" {
+			t.Errorf("s1 profile = %q, want work", f.TargetProfile)
+		}
+		if f := byUnit["s2"]; f.TargetProfile != "home" {
+			t.Errorf("s2 profile = %q, want home", f.TargetProfile)
+		}
+	})
+}

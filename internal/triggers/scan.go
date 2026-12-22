@@ -110,9 +110,11 @@ func ScanWithStatus(dirs ScanDirs) ([]Found, statedb.TriggerScanStatus) {
 }
 
 type sourceScan struct {
-	status      statedb.TriggerScanStatus
-	complete    bool // reset for each unit, including its script and schedule
-	probeFailed bool
+	status          statedb.TriggerScanStatus
+	complete        bool // reset for each unit, including its script and schedule
+	probeFailed     bool
+	explicitProfile bool // -p/--profile was present (even if dynamic/unresolvable)
+	envCleared      bool // env -i or -u AGENTDECK_PROFILE cleared inherited unit env
 }
 
 func (s *sourceScan) listDir(dir string, budget *int, suffixes ...string) []string {
@@ -178,9 +180,10 @@ var (
 	// part of a path (~/.agent-deck/...) or a name (agent-deck-autoupdate).
 	agentDeckCall = regexp.MustCompile(`(?m)(?:^|[\s;&|("'/=])agent-deck(?:$|[\s"';|&)])`)
 	// agent-deck [-p P] session send|start|restart <target> / launch
-	verbPattern = regexp.MustCompile(`agent-deck(?:"|')?((?:\s+(?:-p|--profile)(?:\s+|=)(?:"[^"]*"|'[^']*'|\S+))*)\s+(?:session\s+(send|start|restart)|(launch))\b((?:\s+-{1,2}[A-Za-z-]+(?:=\S+)?)*)\s+("[^"]*"|'[^']*'|\S+)`)
-	profileArg  = regexp.MustCompile(`(?:-p|--profile)(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
-	sourceArg   = regexp.MustCompile(`--source(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
+	verbPattern    = regexp.MustCompile(`agent-deck(?:"|')?((?:\s+(?:-p|--profile)(?:\s+|=)(?:"[^"]*"|'[^']*'|\S+))*)\s+(?:session\s+(send|start|restart)|(launch))\b((?:\s+-{1,2}[A-Za-z-]+(?:=\S+)?)*)\s+("[^"]*"|'[^']*'|\S+)`)
+	profileArg     = regexp.MustCompile(`(?:-p|--profile)(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
+	inlineEnvProf  = regexp.MustCompile(`(?:^|[\s;&|(])AGENTDECK_PROFILE=("[^"\n]*"|'[^'\n]*'|[^\s;&|()]+)`)
+	sourceArg      = regexp.MustCompile(`--source(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
 	assignment  = regexp.MustCompile(`(?m)^\s*(?:export\s+|readonly\s+|local\s+)?([A-Za-z_][A-Za-z0-9_]*)=("[^"\n]*"|'[^'\n]*'|[^\s;#]+)`)
 	varRef      = regexp.MustCompile(`^\$\{?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}?$`)
 	sessionIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9]{6,}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -198,10 +201,14 @@ func unquote(s string) string {
 // assignment in the same script (VAR=x, VAR=${VAR:-x}); otherwise it stays
 // unknown rather than guessed.
 func (s *sourceScan) describe(f *Found, command string) bool {
+	s.explicitProfile = false
+	s.envCleared = false
 	args := splitCommandTokens(command)
 	if f.Kind == KindSystemd {
 		if rest := systemdSessionArgs(args); rest != nil {
-			return describeAgentDeckArgs(f, rest)
+			matched, explicit := describeAgentDeckArgs(f, rest)
+			s.explicitProfile = explicit
+			return matched
 		}
 	}
 	for i := range args {
@@ -213,7 +220,9 @@ func (s *sourceScan) describe(f *Found, command string) bool {
 			text = command + "\n" + body
 		}
 	}
-	return describeText(f, text)
+	matched, explicit := describeText(f, text)
+	s.explicitProfile = explicit
+	return matched
 }
 
 // systemdSessionArgs lets direct ExecStart session commands share launchd's
@@ -248,10 +257,10 @@ func systemdSessionArgs(tokens []string) []string {
 	return nil
 }
 
-func describeText(f *Found, text string) bool {
+func describeText(f *Found, text string) (bool, bool) {
 	text = stripComments(text)
 	if !agentDeckCall.MatchString(text) {
-		return false
+		return false, false
 	}
 	m := verbPattern.FindStringSubmatch(text)
 	if m == nil {
@@ -260,22 +269,32 @@ func describeText(f *Found, text string) bool {
 		// a session).
 		if s := sourceArg.FindStringSubmatch(text); s != nil {
 			f.Source = resolveWord(text, s[1])
-			return f.Source != ""
+			return f.Source != "", false
 		}
-		return false
+		return false, false
 	}
 	f.Verb = m[2]
 	if f.Verb == "" {
 		f.Verb = m[3]
 	}
+	explicitProfile := false
 	if p := profileArg.FindStringSubmatch(m[1]); p != nil {
+		explicitProfile = true
 		f.TargetProfile = resolveWord(text, p[1])
+	} else if idx := strings.Index(text, m[0]); idx >= 0 {
+		prefix := text[:idx]
+		lineStart := strings.LastIndexByte(prefix, '\n') + 1
+		if em := inlineEnvProf.FindAllStringSubmatch(prefix[lineStart:], -1); len(em) > 0 {
+			f.TargetProfile = resolveWord(text, em[len(em)-1][1])
+		} else if ev := lookupVar(text, "AGENTDECK_PROFILE", ""); ev != "" {
+			f.TargetProfile = resolveWord(text, ev)
+		}
 	}
 	if s := sourceArg.FindStringSubmatch(text[strings.Index(text, m[0]):]); s != nil {
 		f.Source = resolveWord(text, s[1])
 	}
 	if f.Verb == "launch" {
-		return true // launch creates a session; its argument is a path, not a target
+		return true, explicitProfile // launch creates a session; its argument is a path, not a target
 	}
 	target := resolveWord(text, m[5])
 	f.Target = target
@@ -285,19 +304,30 @@ func describeText(f *Found, text string) bool {
 			f.TargetBy = "id"
 		}
 	}
-	return true
+	return true, explicitProfile
 }
 
 // describeArgs inspects structured execve arguments (such as launchd
 // ProgramArguments) directly without re-quoting or shell re-tokenizing.
 func (s *sourceScan) describeArgs(f *Found, args []string) bool {
-	cmdArgs := unwrapEnvArgs(args)
+	s.explicitProfile = false
+	s.envCleared = false
+	cmdArgs, envProfile, envCleared := unwrapEnvArgs(args)
+	s.envCleared = envCleared
 	if len(cmdArgs) == 0 {
 		return false
 	}
+	applyEnvProfile := func(matched bool) bool {
+		if matched && !s.explicitProfile && f.TargetProfile == "" && envProfile != "" {
+			f.TargetProfile = envProfile
+		}
+		return matched
+	}
 	base := filepath.Base(cmdArgs[0])
 	if base == "agent-deck" {
-		return describeAgentDeckArgs(f, cmdArgs[1:])
+		matched, explicit := describeAgentDeckArgs(f, cmdArgs[1:])
+		s.explicitProfile = explicit
+		return applyEnvProfile(matched)
 	}
 	if isShellBinary(base) {
 		for i := 1; i < len(cmdArgs); i++ {
@@ -311,7 +341,9 @@ func (s *sourceScan) describeArgs(f *Found, args []string) bool {
 			}
 			if isShellCommandFlag(a) {
 				if i+1 < len(cmdArgs) {
-					return s.describe(f, cmdArgs[i+1])
+					matched := s.describe(f, cmdArgs[i+1])
+					s.envCleared = envCleared
+					return applyEnvProfile(matched)
 				}
 				return false
 			}
@@ -319,15 +351,25 @@ func (s *sourceScan) describeArgs(f *Found, args []string) bool {
 	}
 	if script := s.scriptPathFromArgs(cmdArgs); script != "" {
 		if body, ok := s.readScript(script); ok {
-			return describeText(f, body)
+			matched, explicit := describeText(f, body)
+			s.explicitProfile = explicit
+			return applyEnvProfile(matched)
 		}
 	}
 	return false
 }
 
-func unwrapEnvArgs(args []string) []string {
+func unwrapEnvArgs(args []string) ([]string, string, bool) {
 	if len(args) == 0 || filepath.Base(args[0]) != "env" {
-		return args
+		return args, "", false
+	}
+	var envProfile string
+	var envCleared bool
+	recordAssign := func(a string) {
+		if k, v, ok := strings.Cut(a, "="); ok && k == "AGENTDECK_PROFILE" {
+			envProfile = strings.TrimSpace(v)
+			envCleared = envProfile == ""
+		}
 	}
 	i := 1
 	for i < len(args) {
@@ -336,28 +378,57 @@ func unwrapEnvArgs(args []string) []string {
 			// "--" ends env's options; assignments may still follow.
 			i++
 			for i < len(args) && strings.Contains(args[i], "=") {
+				recordAssign(args[i])
 				i++
 			}
 			break
 		}
-		if a == "-u" || a == "--unset" || a == "-C" || a == "--chdir" {
+		if a == "-i" || a == "--ignore-environment" {
+			envProfile = ""
+			envCleared = true
+			i++
+			continue
+		}
+		if a == "-u" || a == "--unset" {
+			if i+1 < len(args) && args[i+1] == "AGENTDECK_PROFILE" {
+				envProfile = ""
+				envCleared = true
+			}
 			i += 2
 			continue
 		}
-		if strings.HasPrefix(a, "-") || strings.Contains(a, "=") {
+		if strings.HasPrefix(a, "--unset=") {
+			if a[len("--unset="):] == "AGENTDECK_PROFILE" {
+				envProfile = ""
+				envCleared = true
+			}
+			i++
+			continue
+		}
+		if a == "-C" || a == "--chdir" {
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			i++
+			continue
+		}
+		if strings.Contains(a, "=") {
+			recordAssign(a)
 			i++
 			continue
 		}
 		break
 	}
 	if i >= len(args) {
-		return nil
+		return nil, envProfile, envCleared
 	}
-	return args[i:]
+	return args[i:], envProfile, envCleared
 }
 
-func describeAgentDeckArgs(f *Found, rest []string) bool {
+func describeAgentDeckArgs(f *Found, rest []string) (bool, bool) {
 	var verb, profile, source, target string
+	haveProfile := false
 	haveTarget := false
 	seenSubcmd := false
 	for i := 0; i < len(rest); i++ {
@@ -366,6 +437,7 @@ func describeAgentDeckArgs(f *Found, rest []string) bool {
 		switch {
 		case !seenSubcmd && (name == "-p" || name == "--profile"):
 			// Global flags stop at dispatch. For launch, -p names the parent.
+			haveProfile = true
 			if inline {
 				profile = value
 			} else if i+1 < len(rest) {
@@ -404,7 +476,7 @@ func describeAgentDeckArgs(f *Found, rest []string) bool {
 						case strings.HasPrefix(tok, "-") && tok != "-":
 							name, _, inline := strings.Cut(tok, "=")
 							if name == "-p" || name == "--profile" {
-								return false // These session verbs reject profile flags even after the target.
+								return false, haveProfile // These session verbs reject profile flags even after the target.
 							}
 							if !inline && sessionFlagTakesValue(verb, strings.TrimLeft(name, "-")) && j+1 < len(rest) {
 								j++
@@ -436,15 +508,15 @@ func describeAgentDeckArgs(f *Found, rest []string) bool {
 	if verb == "" || (verb != "launch" && !haveTarget) {
 		if source != "" {
 			f.Source = source
-			return true
+			return true, haveProfile
 		}
-		return false
+		return false, haveProfile
 	}
 	f.Verb = verb
 	f.TargetProfile = profile
 	f.Source = source
 	if verb == "launch" {
-		return true
+		return true, haveProfile
 	}
 	f.Target = target
 	if target != "" {
@@ -453,7 +525,7 @@ func describeAgentDeckArgs(f *Found, rest []string) bool {
 			f.TargetBy = "id"
 		}
 	}
-	return true
+	return true, haveProfile
 }
 
 // sessionFlagTakesValue reports whether flag name (without leading dashes)
@@ -770,16 +842,19 @@ func (s *sourceScan) systemdUnit(dir, path string, present map[string]bool) (Fou
 	}
 	var matched Found
 	haveMatch := false
+	matchedExplicitProfile := false
 	for _, cmd := range execLines {
 		cand := f
 		if s.describe(&cand, cmd) {
 			if cand.Verb != "" {
 				matched = cand
+				matchedExplicitProfile = s.explicitProfile
 				haveMatch = true
 				break
 			}
 			if !haveMatch {
 				matched = cand
+				matchedExplicitProfile = s.explicitProfile
 				haveMatch = true
 			}
 		}
@@ -788,8 +863,29 @@ func (s *sourceScan) systemdUnit(dir, path string, present map[string]bool) (Fou
 		return Found{}, false
 	}
 	f = matched
+	if !matchedExplicitProfile && f.TargetProfile == "" {
+		f.TargetProfile = systemdEnvValue(keys["Environment"], "AGENTDECK_PROFILE")
+	}
 	f.Schedule = s.systemdSchedule(dir, unit, present)
 	return f, true
+}
+
+func systemdEnvValue(lines []string, name string) string {
+	val := ""
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			val = ""
+			continue
+		}
+		for _, tok := range splitCommandTokens(trimmed) {
+			k, v, ok := strings.Cut(unquote(tok), "=")
+			if ok && k == name {
+				val = resolveWord("", v)
+			}
+		}
+	}
+	return val
 }
 
 func (s *sourceScan) systemdSchedule(dir, unit string, present map[string]bool) string {
@@ -961,6 +1057,11 @@ func (s *sourceScan) launchdJob(path string) (Found, bool) {
 	f := Found{Kind: KindLaunchd, Unit: label, ConfigPath: path}
 	if !s.describeArgs(&f, args) {
 		return Found{}, false
+	}
+	if !s.explicitProfile && !s.envCleared && f.TargetProfile == "" {
+		if v := strings.TrimSpace(pl["EnvironmentVariables"].dict["AGENTDECK_PROFILE"].str); v != "" {
+			f.TargetProfile = v
+		}
 	}
 	f.Schedule = launchdSchedule(pl)
 	return f, true

@@ -684,7 +684,8 @@ func TestTriggerScanLegacyAndAgeBound(t *testing.T) {
 	if err := triggers.SetMute(db, "", old.ID, until); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.DB().Exec("UPDATE triggers SET updated_at = ?", time.Now().Add(-8*24*time.Hour).Unix()); err != nil {
+	eightDaysAgo := time.Now().Add(-8 * 24 * time.Hour).Unix()
+	if _, err := db.DB().Exec("UPDATE triggers SET verified_at = ?, updated_at = ?", eightDaysAgo, eightDaysAgo); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := runTriggerScan(db, ""); err != nil {
@@ -856,4 +857,188 @@ func TestTriggerProbeStampThroughPruning(t *testing.T) {
 	if scan() != 1 || triggers.ScanStale(db, time.Hour, time.Now()) {
 		t.Fatal("successful probe did not restore complete stamp")
 	}
+}
+
+// Finding 1 CLI regression: a push-only mute stays effective after the first
+// scan discovers multiple units sharing that source, survives a second scan,
+// and clears when the source-level mute_id is unmuted.
+func TestTriggerPushOnlyMuteToSharedCLI(t *testing.T) {
+	home := t.TempDir()
+	addSessionJSON(t, home, "ops", "claude")
+
+	// Push-only send creates the trigger row; mute it before any scan discovers units.
+	if _, _, code := runAgentDeck(t, home, "session", "send", "ops", "ping", "--source", "heartbeat:poll"); code != 1 {
+		t.Fatalf("initial send to stopped session: exit %d, want 1", code)
+	}
+	if out, stderr, code := runAgentDeck(t, home, "triggers", "mute", "heartbeat:poll", "--for", "2h", "--json"); code != 0 {
+		t.Fatalf("mute push-only: exit %d %s %s", code, out, stderr)
+	}
+
+	// First scan discovers two units sharing heartbeat:poll.
+	dir := triggers.DefaultScanDirs(home).SystemdUser
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, unit := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(dir, unit+".service"),
+			[]byte("[Service]\nExecStart=agent-deck session send ops hi --source heartbeat:poll\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, stderr, code := runAgentDeck(t, home, "triggers", "scan"); code != 0 {
+		t.Fatalf("first scan: exit %d %s %s", code, out, stderr)
+	}
+
+	assertMutedSend := func(stage string) {
+		t.Helper()
+		out, stderr, code := runAgentDeck(t, home, "session", "send", "ops", "ping", "--source", "heartbeat:poll", "--json")
+		if code != 0 || !strings.Contains(out, `"muted": true`) {
+			t.Fatalf("%s: expected muted send (exit 0), got exit %d\n%s\n%s", stage, code, out, stderr)
+		}
+	}
+	assertMutedSend("after first shared scan")
+
+	// Second scan must preserve the source-level mute.
+	if out, stderr, code := runAgentDeck(t, home, "triggers", "scan"); code != 0 {
+		t.Fatalf("second scan: exit %d %s %s", code, out, stderr)
+	}
+	assertMutedSend("after second shared scan")
+
+	// Locate the source-level mute_id from triggers --all --json (Unit == "").
+	out, stderr, code := runAgentDeck(t, home, "triggers", "--all", "--json")
+	if code != 0 {
+		t.Fatalf("triggers --all: exit %d %s %s", code, out, stderr)
+	}
+	var doc struct {
+		Triggers []struct {
+			ID      string `json:"id"`
+			Muted   bool   `json:"muted"`
+			Members []struct {
+				ID    string     `json:"mute_id"`
+				Unit  string     `json:"unit"`
+				Until *time.Time `json:"muted_until"`
+			} `json:"mute_targets"`
+		} `json:"triggers"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil || len(doc.Triggers) != 1 || !doc.Triggers[0].Muted {
+		t.Fatalf("triggers --all doc: %v\n%s", err, out)
+	}
+	var srcMuteID string
+	for _, m := range doc.Triggers[0].Members {
+		if m.Unit == "" {
+			if m.Until == nil {
+				t.Fatalf("source-level mute target missing deadline: %+v", m)
+			}
+			srcMuteID = m.ID
+		} else if m.Until != nil {
+			t.Fatalf("unit %q unexpectedly inherited source mute: %+v", m.Unit, m)
+		}
+	}
+	if srcMuteID == "" {
+		t.Fatalf("missing source-level mute_id in %+v", doc.Triggers[0].Members)
+	}
+
+	// Unmute the source-level policy and verify delivery resumes (exit 1 on stopped session).
+	if out, stderr, code := runAgentDeck(t, home, "triggers", "unmute", srcMuteID, "--json"); code != 0 {
+		t.Fatalf("unmute source policy: exit %d %s %s", code, out, stderr)
+	}
+	if out, stderr, code := runAgentDeck(t, home, "session", "send", "ops", "after-unmute", "--source", "heartbeat:poll"); code != 1 {
+		t.Fatalf("send after unmute: exit %d, want 1 (stopped session)\n%s\n%s", code, out, stderr)
+	}
+}
+
+// Finding 2 CLI regression: implicit and explicit effective profiles match in
+// both directions (including a custom config default_profile), while two
+// genuinely different profiles do not share a mute.
+func TestTriggerMuteEffectiveProfileCLI(t *testing.T) {
+	t.Run("default profile implicit vs explicit both directions", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			unitLine string
+			sendArgs []string
+			sendEnv  []string
+		}{
+			{
+				name:     "scan without -p muted on explicit -p default send",
+				unitLine: "ExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll",
+				sendArgs: []string{"-p", "default", "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json"},
+				sendEnv:  []string{"AGENTDECK_PROFILE=", "XPC_SERVICE_NAME="},
+			},
+			{
+				name:     "scan with -p default muted on implicit send",
+				unitLine: "ExecStart=/usr/bin/agent-deck -p default session send ops hi --source heartbeat:poll",
+				sendArgs: []string{"session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json"},
+				sendEnv:  []string{"AGENTDECK_PROFILE="},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				addSessionJSON(t, home, "ops", "claude")
+				dir := triggers.DefaultScanDirs(home).SystemdUser
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "poll.service"),
+					[]byte("[Service]\n"+tc.unitLine+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if out, stderr, code := runAgentDeckEnv(t, home, "", []string{"AGENTDECK_PROFILE="}, "triggers", "scan"); code != 0 {
+					t.Fatalf("scan: exit %d %s %s", code, out, stderr)
+				}
+				if out, stderr, code := runAgentDeckEnv(t, home, "", []string{"AGENTDECK_PROFILE="}, "triggers", "mute", "heartbeat:poll", "--for", "2h"); code != 0 {
+					t.Fatalf("mute: exit %d %s %s", code, out, stderr)
+				}
+				out, stderr, code := runAgentDeckEnv(t, home, "", tc.sendEnv, tc.sendArgs...)
+				if code != 0 || !strings.Contains(out, `"muted": true`) {
+					t.Fatalf("expected muted send, got exit %d\n%s\n%s", code, out, stderr)
+				}
+			})
+		}
+	})
+
+	t.Run("custom config default_profile work", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+		t.Setenv("AGENTDECK_PROFILE", "")
+		if err := session.SaveConfig(&session.Config{DefaultProfile: "work"}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Create session "ops" in profile "work" (configured default) and in "default" (a different profile).
+		if out, stderr, code := runAgentDeckEnv(t, home, "", []string{"AGENTDECK_PROFILE="}, "-p", "work", "add", "-t", "ops", "-c", "claude", "--json", home); code != 0 {
+			t.Fatalf("add work session: exit %d %s %s", code, out, stderr)
+		}
+		if out, stderr, code := runAgentDeckEnv(t, home, "", []string{"AGENTDECK_PROFILE="}, "-p", "default", "add", "-t", "ops", "-c", "claude", "--json", home); code != 0 {
+			t.Fatalf("add default session: exit %d %s %s", code, out, stderr)
+		}
+
+		dir := triggers.DefaultScanDirs(home).SystemdUser
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Unit without -p: targets configured default "work".
+		if err := os.WriteFile(filepath.Join(dir, "poll.service"),
+			[]byte("[Service]\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Scan and mute in the configured default profile ("work").
+		if out, stderr, code := runAgentDeckEnv(t, home, "", []string{"AGENTDECK_PROFILE="}, "triggers", "scan"); code != 0 {
+			t.Fatalf("scan work: exit %d %s %s", code, out, stderr)
+		}
+		if out, stderr, code := runAgentDeckEnv(t, home, "", []string{"AGENTDECK_PROFILE="}, "triggers", "mute", "heartbeat:poll", "--for", "2h"); code != 0 {
+			t.Fatalf("mute work: exit %d %s %s", code, out, stderr)
+		}
+
+		// Explicit -p work send must be muted.
+		if out, stderr, code := runAgentDeckEnv(t, home, "", []string{"AGENTDECK_PROFILE="}, "-p", "work", "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json"); code != 0 || !strings.Contains(out, `"muted": true`) {
+			t.Fatalf("explicit -p work send not muted: exit %d\n%s\n%s", code, out, stderr)
+		}
+		// Explicit -p default send is a different profile and must NOT be muted (exit 1 on stopped session).
+		if out, stderr, code := runAgentDeckEnv(t, home, "", []string{"AGENTDECK_PROFILE="}, "-p", "default", "session", "send", "ops", "hi", "--source", "heartbeat:poll"); code != 1 {
+			t.Fatalf("different profile -p default was muted or errored unexpectedly: exit %d\n%s\n%s", code, out, stderr)
+		}
+	})
 }

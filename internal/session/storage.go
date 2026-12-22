@@ -478,6 +478,9 @@ func openStorage(profile string, create ProfileCreation) (*Storage, error) {
 		db.Close()
 		return nil, fmt.Errorf("profile %q: %w", effectiveProfile, err)
 	}
+	if defaultProfile, err := configuredDefaultProfile(); err == nil && defaultProfile != "" {
+		db.SetDefaultProfile(defaultProfile)
+	}
 
 	// Auto-migrate from sessions.json if state.db is empty
 	jsonPath := filepath.Join(profileDir, "sessions.json")
@@ -603,6 +606,9 @@ func newReadOnlyStorageWithProfile(profile string, open func(string) (*statedb.S
 		storageLog.Warn("profile_stamp_unconfirmed_read_only",
 			slog.String("profile", effectiveProfile),
 			slog.String("error", err.Error()))
+	}
+	if defaultProfile, err := configuredDefaultProfile(); err == nil && defaultProfile != "" {
+		db.SetDefaultProfile(defaultProfile)
 	}
 	return &Storage{db: db, dbPath: dbPath, profile: effectiveProfile}, nil
 }
