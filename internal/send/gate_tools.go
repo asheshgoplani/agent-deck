@@ -52,6 +52,34 @@ func ompEditorTop(lines []string) int {
 	return -1
 }
 
+// --- Crush ------------------------------------------------------------------
+
+// crushInputRow is the first row of Crush's editor, or -1. The editor
+// (captured live from crush 1.1.0) is a ">" row ("!" in yolo mode) and
+// ":::" continuation rows right above the key-help footer, which names the
+// command palette. The model picker and Crush's dialogs replace or cover
+// these rows. A long draft scrolls the ">" row away; ":::" rows remain.
+func crushInputRow(lines []string) int {
+	last := len(lines) - 1
+	if last < 1 || !strings.Contains(lines[last], "ctrl+p commands") {
+		return -1
+	}
+	row := -1
+	for i := last - 1; i >= 0; i-- {
+		l := strings.TrimSpace(lines[i])
+		if l == ">" || l == "!" || strings.HasPrefix(l, "> ") || strings.HasPrefix(l, "! ") {
+			return i
+		}
+		if l != "" && !strings.HasPrefix(l, ":::") {
+			break
+		}
+		if l != "" {
+			row = i
+		}
+	}
+	return row
+}
+
 // --- DeepSeek ---------------------------------------------------------------
 
 // dshWebReady is the one line `dsh web` prints once it serves (captured from

@@ -1349,7 +1349,8 @@ func openCodeComposerFooterLine(line string) bool {
 }
 
 var (
-	openCodeVersionLine = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$`)
+	// OpenCode 1.19 puts the project path on the version's row.
+	openCodeVersionLine = regexp.MustCompile(`^(?:\S.*? {2,})?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$`)
 	// A dialog title or footer row: the close label sits a few columns right
 	// of some text, followed by padding or the end of the line. Shell mode
 	// reads "esc exit shell mode", which the optional label does not match.

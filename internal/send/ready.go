@@ -290,7 +290,14 @@ func paneShowsReadyPrompt(target AgentReadyChecker, tool string, gates PromptGat
 	if gates.ClaudeComposer {
 		return HasCurrentComposerPrompt(content)
 	}
-	return tmux.NewPromptDetector(tool).HasPrompt(content)
+	if tmux.NewPromptDetector(tool).HasPrompt(content) {
+		return true
+	}
+	// The status detector has no prompt shape for every built-in tool (omp,
+	// crush, copilot, muse). A pane that stops redrawing stays "starting", so
+	// without the input gate's own reader the wait would never end.
+	tool = strings.ToLower(tool)
+	return tool != GateCustom && tool != GateShell && knownComposerFamily(tool) && ComposerAtInput(tool, content)
 }
 
 // codexComposerReady reports whether a codex pane (ANSI stripped) shows its
