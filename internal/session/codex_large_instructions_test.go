@@ -281,6 +281,7 @@ func TestCodexStaleOverridePruned(t *testing.T) {
 // suppress the bash handoff for a staged Codex launch on fish/csh/tcsh, and
 // arbitrary text in init_script, title or short prompt must never trigger it.
 func TestCodexStagedInitScriptDoesNotBypassLaunchShellWrap(t *testing.T) {
+	const overrideRead = "if ! IFS= read -r _ad_codex_override < "
 	initCases := []struct {
 		name       string
 		initScript string
@@ -319,7 +320,8 @@ func TestCodexStagedInitScriptDoesNotBypassLaunchShellWrap(t *testing.T) {
 					LaunchShell: boolPtr(true),
 				}
 				raw := inst.buildCodexCommand("codex")
-				require.Contains(t, raw, codexOverrideRead)
+				require.Len(t, launchEnvFileNames(t), 1)
+				require.Contains(t, raw, overrideRead)
 
 				prepared, _, err := inst.prepareCommand(raw)
 				require.NoError(t, err)
@@ -363,7 +365,8 @@ func TestCodexStagedInitScriptDoesNotBypassLaunchShellWrap(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(project, ".codex"), 0o700))
 		require.NoError(t, PreAcceptCodexTrust(GetCodexConfigPath(codexHome), project))
 
-		decoy := codexOverrideRead + "/tmp/fake; " + spawnPromptRead + "/tmp/p); " + codexWriteFailure
+		const decoy = overrideRead + "/tmp/fake; _ad_prompt=$(command -p cat < /tmp/p); " +
+			"{ echo 'agent-deck: cannot write Codex instructions file' >&2; exit 1; }"
 		writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), "short "+decoy)
 		withConfig(t, &UserConfig{Shell: ShellSettings{InitScript: "export NOTE=" + shellescape.Quote(decoy)}})
 		inst := &Instance{
@@ -712,6 +715,7 @@ func TestCodexStagedCshAndTcshLoginAndNewlinePrompt(t *testing.T) {
 // fails with "command too long" at, under, or over the budget.
 func TestCodexLaunchBudgetIncludesTmuxNameRemainOnExitAndLaunchEnv(t *testing.T) {
 	skipIfNoTmuxBinary(t)
+	const inlineBudget = tmuxCommandLimitBytes - (3 << 10) // Reserve 3 KiB for tmux framing and fixed options.
 
 	newPrivateTmux := func(t *testing.T, name, workDir string) *tmux.Session {
 		t.Helper()
@@ -731,8 +735,7 @@ func TestCodexLaunchBudgetIncludesTmuxNameRemainOnExitAndLaunchEnv(t *testing.T)
 		t.Helper()
 		dir := inst.EffectiveWorkingDir()
 		cwdBytes := len(tmux.FormatLiteral(dir)) + len(shellescape.Quote(dir))
-		c := buildSpawnPathExport(inst.spawnPathDirs()) + inst.wrapExitToShell(inline)
-		wrapped, err := inst.wrapLocalCommand(c)
+		wrapped, _, err := inst.prepareCommand(inline)
 		require.NoError(t, err)
 		return len(wrapped) + cwdBytes
 	}
@@ -780,7 +783,7 @@ func TestCodexLaunchBudgetIncludesTmuxNameRemainOnExitAndLaunchEnv(t *testing.T)
 		longTitle := strings.Repeat("t", 3200)
 		ts := newPrivateTmux(t, longTitle, project)
 		inst := &Instance{ID: "f3-title", Tool: "codex", Title: longTitle, ProjectPath: project, tmuxSession: ts}
-		tuneInstructions(t, inst, codexHome, project, maxInlineLaunchBytes)
+		tuneInstructions(t, inst, codexHome, project, inlineBudget)
 
 		raw := inst.buildCodexCommand("codex")
 		require.Len(t, launchEnvFileNames(t), 1, "3200B tmux session name must trigger staging")
@@ -803,7 +806,7 @@ func TestCodexLaunchBudgetIncludesTmuxNameRemainOnExitAndLaunchEnv(t *testing.T)
 		ts := newPrivateTmux(t, longTitle, project)
 		ts.OptionOverrides = map[string]string{"remain-on-exit": "on"}
 		inst := &Instance{ID: "f3-roe", Tool: "codex", Title: longTitle, ProjectPath: project, tmuxSession: ts}
-		tuneInstructions(t, inst, codexHome, project, maxInlineLaunchBytes)
+		tuneInstructions(t, inst, codexHome, project, inlineBudget)
 
 		raw := inst.buildCodexCommand("codex")
 		require.Len(t, launchEnvFileNames(t), 1, "doubled tmux session name with remain-on-exit must trigger staging")
@@ -829,7 +832,7 @@ func TestCodexLaunchBudgetIncludesTmuxNameRemainOnExitAndLaunchEnv(t *testing.T)
 		}
 		ts.LaunchEnv = launchEnv
 		inst := &Instance{ID: "f3-env", Tool: "codex", Title: "short", ProjectPath: project, tmuxSession: ts}
-		tuneInstructions(t, inst, codexHome, project, maxInlineLaunchBytes)
+		tuneInstructions(t, inst, codexHome, project, inlineBudget)
 
 		raw := inst.buildCodexCommand("codex")
 		require.Len(t, launchEnvFileNames(t), 1, "3200B of -e LaunchEnv vars must trigger staging")
@@ -858,7 +861,7 @@ func TestCodexLaunchBudgetIncludesTmuxNameRemainOnExitAndLaunchEnv(t *testing.T)
 				}
 				inst := &Instance{ID: fmt.Sprintf("f3-b-%d", delta), Tool: "codex", Title: title, ProjectPath: project, tmuxSession: ts}
 
-				lo, hi := 100, maxInlineLaunchBytes
+				lo, hi := 100, inlineBudget
 				prelude := inst.buildEnvSourceCommand()
 				envPrefix := inst.agentDeckEnvAssignments(inst.Tool)
 				if ch := inst.codexHomeToExport(); ch != "" {
@@ -870,16 +873,18 @@ func TestCodexLaunchBudgetIncludesTmuxNameRemainOnExitAndLaunchEnv(t *testing.T)
 					writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), strings.Repeat("a", mid))
 					args := inst.identityNativeArgs("codex", codexHome)
 					inline := prelude + baseCmd + " " + shellescape.Quote(args[0]) + " " + shellescape.Quote(args[1])
-					if inst.codexLaunchFits(inline) {
+					if inst.buildCodexCommand("codex") == inline {
 						lo = mid
 					} else {
 						hi = mid - 1
 					}
 				}
+				// Discard files staged by the search before checking the actual launch.
+				removeLaunchEnvFiles(inst.ID)
 				writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), strings.Repeat("a", lo))
 				argsAt := inst.identityNativeArgs("codex", codexHome)
 				wrappedAt := measureWrappedAndCwd(t, inst, prelude+baseCmd+" "+shellescape.Quote(argsAt[0])+" "+shellescape.Quote(argsAt[1]))
-				require.Less(t, wrappedAt, maxInlineLaunchBytes-3000,
+				require.Less(t, wrappedAt, inlineBudget-3000,
 					"effective budget must subtract 2*len(ts.Name) + LaunchEnv overhead (wrappedAt=%d)", wrappedAt)
 
 				writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), strings.Repeat("a", lo+delta))
