@@ -167,7 +167,11 @@ func unquote(s string) string {
 // unknown rather than guessed.
 func describe(f *Found, command string) bool {
 	if f.Kind == KindSystemd {
-		if rest := systemdSessionArgs(command); rest != nil {
+		words := unwrapEnvArgs(splitQuotedWords(command))
+		if len(words) == 0 || strings.HasPrefix(words[0], "-") {
+			return false // env runs nothing, or something unknown
+		}
+		if rest := systemdSessionArgs(words); rest != nil {
 			return describeAgentDeckArgs(f, rest)
 		}
 	}
@@ -186,8 +190,7 @@ func describe(f *Found, command string) bool {
 
 // systemdSessionArgs lets direct ExecStart session commands share launchd's
 // option handling. Leave launch and shell wrappers on the text path.
-func systemdSessionArgs(command string) []string {
-	args := unwrapEnvArgs(splitQuotedWords(command))
+func systemdSessionArgs(args []string) []string {
 	if len(args) == 0 || filepath.Base(args[0]) != "agent-deck" {
 		return nil
 	}
@@ -351,13 +354,20 @@ options:
 }
 
 // splitEnvString puts the words of an env -S string before rest. A string
-// with variables is unknown, never guessed.
+// with variables outside its assignments is unknown, never guessed.
 func splitEnvString(text string, rest []string, splits *int) []string {
 	*splits++
-	if *splits > 8 || strings.Contains(text, "$") {
+	if *splits > 8 {
 		return nil
 	}
-	return append(splitQuotedWords(text), rest...)
+	words := splitQuotedWords(text)
+	for _, w := range words {
+		name, _, assigned := strings.Cut(w, "=")
+		if strings.Contains(name, "$") || strings.Contains(w, "$") && (!assigned || strings.HasPrefix(w, "-")) {
+			return nil
+		}
+	}
+	return append(words, rest...)
 }
 
 // splitQuotedWords splits text into words and removes one layer of quotes, also

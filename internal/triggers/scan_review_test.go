@@ -713,6 +713,7 @@ func TestScanSystemdQuotedOptions(t *testing.T) {
 		{`session send "${VAR:-guessed}" ping`, "", "", ""},
 		{`session send "--$FLAG" ops ping`, "", "", ""},
 		{`session send --timeout=${T} ops-sys ping`, "ops-sys", "", ""},
+		{`session send --message-file="$FILE" ops-sys`, "ops-sys", "", ""},
 		{`session send "--source"="heartbeat:my ops" ops-sys ping`, "ops-sys", "", "heartbeat:my ops"},
 		{`"-p"="my work" session send ops-sys ping`, "ops-sys", "my work", ""},
 		{`session send --source=heartbeat:"my ops" ops-sys ping`, "ops-sys", "", "heartbeat:my ops"},
@@ -757,6 +758,8 @@ func TestUnwrapEnvArgs(t *testing.T) {
 		{"joined short options", []string{"-iS", "agent-deck session send ops"}, "agent-deck session send ops"},
 		{"split string runs another program", append([]string{"-S", "MODE=prod /bin/echo"}, deck...), "/bin/echo agent-deck session send ops"},
 		{"variable is unknown", append([]string{"-S", "${PROGRAM}"}, deck...), ""},
+		{"variable in an assignment", append([]string{"-S", "DIR=${HOME}"}, deck...), "agent-deck session send ops"},
+		{"variable in an argument is unknown", []string{"-S", "agent-deck session send ${TARGET}"}, ""},
 		{"value options", append([]string{"-u", "A=B", "-C", "/tmp", "-P/bin"}, deck...), "agent-deck session send ops"},
 		{"options end at an assignment", []string{"MODE=1", "-u", "agent-deck"}, "-u agent-deck"},
 		{"missing value", []string{"-u"}, ""},
@@ -783,5 +786,23 @@ func TestDescribeArgsRejectsDoubleDashBeforeSubcommand(t *testing.T) {
 	f := Found{Kind: KindLaunchd}
 	if describeArgs(&f, []string{"agent-deck", "--", "session", "send", "ops"}) {
 		t.Fatalf("the CLI does not dispatch after --: %+v", f)
+	}
+}
+
+func TestScanSystemdEnvWithoutKnownCommand(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		want int
+	}{
+		{`-S "${PROGRAM}" agent-deck session send ops ping`, 0},
+		{`MODE=prod -- agent-deck session send ops ping`, 0},
+		{`MODE=prod /bin/sh -c "agent-deck session send ops ping"`, 1},
+		{`nice agent-deck session send ops ping`, 1},
+	} {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "send.service"), "[Service]\nExecStart=/usr/bin/env "+tc.args+"\n")
+		if found := Scan(ScanDirs{SystemdUser: dir}); len(found) != tc.want {
+			t.Errorf("env %s: found %+v, want %d", tc.args, found, tc.want)
+		}
 	}
 }
