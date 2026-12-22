@@ -556,7 +556,7 @@ func TestExportPortableContext_OpenCodeStructuredSourceAndSafety(t *testing.T) {
 	}
 }
 
-func TestExportPortableContext_OpenCodeDirectoryErrorsAndSQLiteRefusal(t *testing.T) {
+func TestExportPortableContext_OpenCodeDirectoryErrors(t *testing.T) {
 	project := t.TempDir()
 	storage, sid := writeOpenCodeSessionFixture(t)
 	inst := &Instance{ID: "oc-src", Title: "oc-src", ProjectPath: project, Tool: "opencode", OpenCodeSessionID: sid}
@@ -572,21 +572,6 @@ func TestExportPortableContext_OpenCodeDirectoryErrorsAndSQLiteRefusal(t *testin
 	}
 	if _, err := ExportPortableContext(inst, ContextExportOptions{MaxBytes: 4096}); err == nil {
 		t.Fatal("OpenCode part directory read failure was treated as an empty message")
-	}
-
-	// Missing JSON storage with a SQLite database gets a specific refusal.
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
-	dbDir := filepath.Join(home, ".local", "share", "opencode")
-	if err := os.MkdirAll(dbDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dbDir, "opencode.db"), []byte("sqlite"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ExportPortableContext(inst, ContextExportOptions{MaxBytes: 4096}); err == nil || !strings.Contains(err.Error(), "SQLite-backed") {
-		t.Fatalf("SQLite-backed OpenCode refusal = %v", err)
 	}
 }
 
@@ -630,12 +615,12 @@ func TestPreviewSwitch_GeminiAndOpenCodeSourcesAreTranscriptTail(t *testing.T) {
 			t.Errorf("%s preview did not expose its exact source session ID", source.Tool)
 		}
 		same := PreviewSwitch(nil, source, SwitchPreviewTarget{Harness: source.Tool})
-		if same.Refusal == nil || same.Capability != CapabilityUnsupported {
-			t.Errorf("%s → %s should be refused: %+v", source.Tool, source.Tool, same)
+		if same.Capability != CapabilityTranscriptTail {
+			t.Errorf("%s → %s same-harness portable path capability = %q, want transcript-tail", source.Tool, source.Tool, same.Capability)
 		}
 		unsupported := PreviewSwitch(nil, source, SwitchPreviewTarget{Harness: "hermes"})
-		if unsupported.Refusal == nil || unsupported.Capability != CapabilityUnsupported {
-			t.Errorf("%s → hermes should be refused: %+v", source.Tool, unsupported)
+		if unsupported.Capability != CapabilityTranscriptTail {
+			t.Errorf("%s → hermes capability = %q, want transcript-tail (hermes is now supported)", source.Tool, unsupported.Capability)
 		}
 	}
 }

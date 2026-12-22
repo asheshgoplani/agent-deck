@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 )
@@ -163,5 +164,46 @@ func TestNativeCrossHarnessTargetObserver_TimeoutAndCancellationRemainUnready(t 
 	got, err = observer.ObserveTarget(cancelled, target, expected)
 	if got.Ready || !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel result = %#v, err=%v", got, err)
+	}
+}
+
+func TestNativeCrossHarnessObserver_ProcessAliveAfterSettleForNonHookTargets(t *testing.T) {
+	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
+	target := &Instance{ID: "target-copilot", Tool: "copilot", LastStartedAt: now}
+	expected := FreshTargetIdentity{InstanceID: target.ID, Tool: "copilot"}
+	alive := true
+	reader := CrossHarnessTargetEvidenceReader{
+		ProcessAlive: func(*Instance) (bool, error) { return alive, nil },
+		ReadHookStatus: func(string) (*HookStatus, time.Time, error) {
+			return nil, time.Time{}, os.ErrNotExist
+		},
+	}
+	if _, ready := observeCrossHarnessEvidence(now.Add(100*time.Millisecond), target, expected, now, reader); ready {
+		t.Fatal("process liveness before the 300ms settle window was accepted")
+	}
+	got, ready := observeCrossHarnessEvidence(now.Add(350*time.Millisecond), target, expected, now, reader)
+	if !ready || !got.Ready || got.Evidence != "process-alive" || got.SessionID != target.ID || got.Tool != "copilot" {
+		t.Fatalf("settled process evidence = %#v, ready=%v", got, ready)
+	}
+	alive = false
+	if _, ready := observeCrossHarnessEvidence(now.Add(500*time.Millisecond), target, expected, now, reader); ready {
+		t.Fatal("dead target process was accepted as ready")
+	}
+}
+
+func TestNativeCrossHarnessObserver_FreshHookEvidenceForHookTarget(t *testing.T) {
+	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
+	target := &Instance{ID: "target-gemini", Tool: "gemini", LastStartedAt: now}
+	expected := FreshTargetIdentity{InstanceID: target.ID, Tool: "gemini"}
+	reader := CrossHarnessTargetEvidenceReader{
+		ProcessAlive: func(*Instance) (bool, error) { return true, nil },
+		ReadHookStatus: func(string) (*HookStatus, time.Time, error) {
+			fresh := now.Add(time.Second)
+			return &HookStatus{Status: "waiting", SessionID: "gemini-native-id", UpdatedAt: fresh}, fresh, nil
+		},
+	}
+	got, ready := observeCrossHarnessEvidence(now.Add(2*time.Second), target, expected, now, reader)
+	if !ready || got.Evidence != "hook-launch" || got.SessionID != "gemini-native-id" {
+		t.Fatalf("fresh hook evidence = %#v, ready=%v", got, ready)
 	}
 }

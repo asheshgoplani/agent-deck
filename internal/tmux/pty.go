@@ -128,6 +128,10 @@ const (
 	// deck's Enter-attach owns the viewport, so tmux's own copy-mode is
 	// unreachable there (#1491); this intent is the escape hatch.
 	ScrollbackRequested
+	// HandoffRequested means the user pressed the configured in-session
+	// harness/context handoff shortcut while attached and the caller should
+	// open the Edit Session harness switcher for the focused session.
+	HandoffRequested
 )
 
 // pageUpSeq is the exact CSI sequence a bare PageUp emits. Modified variants
@@ -157,6 +161,10 @@ type AttachOptions struct {
 	// that is not reliably available during attach, so a control byte is the
 	// only portable trigger (the cycling/commit UX then lives in the TUI).
 	SwitchKeyByte byte
+	// HandoffKeyByte is the control byte (e.g. Ctrl+H, 0x08) that hands
+	// control back to the caller to open the harness/context handoff dialog
+	// for the attached session. 0 disables it; it is opt-in and has no default.
+	HandoffKeyByte byte
 	// ScrollbackKeyByte is a control byte (e.g. Ctrl+G, 0x07) that hands control
 	// back to the caller to open the in-view scrollback pager (#1491). 0
 	// disables the control-byte trigger; the PageUp trigger below is
@@ -199,6 +207,19 @@ func indexSwitchKey(data []byte, opts AttachOptions) (int, SwitchIntent) {
 	}
 	if idx := IndexDetachKey(data, opts.SwitchKeyByte); idx >= 0 {
 		return idx, SwitchRequested
+	}
+	return -1, SwitchNone
+}
+
+// indexHandoffKey returns the index of the configured in-session harness
+// handoff key in data and HandoffRequested, or (-1, SwitchNone) when absent or
+// disabled. The caller resolves precedence with detach/switch/scrollback.
+func indexHandoffKey(data []byte, opts AttachOptions) (int, SwitchIntent) {
+	if opts.HandoffKeyByte == 0 {
+		return -1, SwitchNone
+	}
+	if idx := IndexDetachKey(data, opts.HandoffKeyByte); idx >= 0 {
+		return idx, HandoffRequested
 	}
 	return -1, SwitchNone
 }
@@ -257,6 +278,7 @@ func scrollbackPageUpAllowed(opts AttachOptions) bool {
 func resolveAttachInterrupt(chunk []byte, detach byte, opts AttachOptions) (int, SwitchIntent) {
 	detachIdx := IndexDetachKey(chunk, detach)
 	switchIdx, switchIn := indexSwitchKey(chunk, opts)
+	handoffIdx, handoffIn := indexHandoffKey(chunk, opts)
 	scrollIdx := indexScrollbackTrigger(chunk, opts)
 
 	interruptIdx := -1
@@ -268,6 +290,10 @@ func resolveAttachInterrupt(chunk []byte, detach byte, opts AttachOptions) (int,
 	if switchIdx >= 0 && (interruptIdx == -1 || switchIdx < interruptIdx) {
 		interruptIdx = switchIdx
 		outcome = switchIn
+	}
+	if handoffIdx >= 0 && (interruptIdx == -1 || handoffIdx < interruptIdx) {
+		interruptIdx = handoffIdx
+		outcome = handoffIn
 	}
 	if scrollIdx >= 0 && (interruptIdx == -1 || scrollIdx < interruptIdx) {
 		interruptIdx = scrollIdx

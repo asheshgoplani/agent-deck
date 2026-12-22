@@ -65,13 +65,51 @@ func TestEditSessionDialog_GeminiAndOpenCodeSourcesUsePortableHandoffConfirmatio
 				t.Fatalf("confirm type = %v, want ConfirmCrossHarnessTransfer", home.confirmDialog.GetConfirmType())
 			}
 			view := stripAnsi(home.confirmDialog.View())
-			for _, want := range []string{"tool output is omitted by default", "OpenCode legacy JSON storage only", "native session state"} {
+			for _, want := range []string{"tool output is omitted by default", "only exact-ID local transcript formats", "native session state"} {
 				if !strings.Contains(view, want) {
 					t.Fatalf("%s source confirmation missing %q:\n%s", sourceTool, want, view)
 				}
 			}
 			if inst.Tool != sourceTool {
 				t.Fatalf("confirmation mutated source tool to %q", inst.Tool)
+			}
+		})
+	}
+}
+
+func TestMainMenuShiftPOpensHarnessSwitcherForEveryBuiltinSource(t *testing.T) {
+	withTempAgentDeckHome(t, "")
+	for _, sourceTool := range []string{
+		"antigravity", "claude", "codex", "gemini", "opencode", "opencode2",
+		"pi", "omp", "copilot", "crush", "muse", "cursor",
+		"hermes", "deepseek", "devin", "kimi",
+	} {
+		t.Run(sourceTool, func(t *testing.T) {
+			home := NewHome()
+			home.width, home.height = 120, 40
+			home.initialLoading = false
+			inst := session.NewInstanceWithTool("shift-p-"+sourceTool, t.TempDir(), sourceTool)
+			home.instancesMu.Lock()
+			home.instances = []*session.Instance{inst}
+			home.instanceByID = map[string]*session.Instance{inst.ID: inst}
+			home.instancesMu.Unlock()
+			home.groupTree = session.NewGroupTree(home.instances)
+			home.rebuildFlatItems()
+			home.moveCursorToSession(inst.ID)
+			if home.cursor < 0 || home.cursor >= len(home.flatItems) || home.flatItems[home.cursor].Session == nil || home.flatItems[home.cursor].Session.ID != inst.ID {
+				t.Fatalf("cursor not on source row: cursor=%d items=%#v", home.cursor, home.flatItems)
+			}
+			_, _ = home.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'P'}})
+			if !home.editSessionDialog.IsVisible() || home.editSessionDialog.SessionID() != inst.ID {
+				t.Fatalf("Shift+P did not open Edit Session for %s (visible=%v session=%q)", sourceTool, home.editSessionDialog.IsVisible(), home.editSessionDialog.SessionID())
+			}
+			view := stripAnsi(home.editSessionDialog.View())
+			if !strings.Contains(view, "Harness (choose destination first)") {
+				t.Fatalf("Shift+P dialog for %s has no destination harness picker:\n%s", sourceTool, view)
+			}
+			_, _ = home.Update(tea.KeyMsg{Type: tea.KeyEsc})
+			if home.editSessionDialog.IsVisible() {
+				t.Fatalf("Esc did not close Edit Session for %s", sourceTool)
 			}
 		})
 	}

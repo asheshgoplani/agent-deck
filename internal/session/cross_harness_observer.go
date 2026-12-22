@@ -250,7 +250,32 @@ func observeCrossHarnessEvidence(now time.Time, target *Instance, expected Fresh
 		}
 		return CrossHarnessTargetEvidence{InstanceID: target.ID, Tool: canonicalSwitchHarness(expected.Tool), SessionID: sessionID, Ready: true, Evidence: map[bool]string{true: "claude-native-hook", false: "codex-native-notify"}[canonicalSwitchHarness(expected.Tool) == "claude"]}, true
 	default:
-		return CrossHarnessTargetEvidence{}, false
+		// Harnesses with native hook events can prove launch readiness from a
+		// fresh hook sample scoped to this exact target instance. When no fresh
+		// hook sample arrives (hooks not installed yet), fall through to the
+		// process-liveness evidence below so every supported target remains
+		// switchable.
+		if hookStatusTool(expected.Tool, GetToolDef) {
+			status, modifiedAt, err := reader.ReadHookStatus(target.ID)
+			if err == nil && status != nil && freshCrossHarnessHook(status, modifiedAt, startedAt, now) {
+				if status.Cwd != "" && filepath.Clean(status.Cwd) != filepath.Clean(target.EffectiveWorkingDir()) {
+					return CrossHarnessTargetEvidence{}, false
+				}
+				if sessionID := strings.TrimSpace(status.SessionID); sessionID != "" {
+					return CrossHarnessTargetEvidence{InstanceID: target.ID, Tool: canonicalSwitchHarness(expected.Tool), SessionID: sessionID, Ready: true, Evidence: "hook-launch"}, true
+				}
+			}
+		}
+		// Without fresh hook evidence (and for TUIs without a hook/notify
+		// readiness contract: Copilot, Crush, Muse, OMP, OpenCode, DeepSeek,
+		// Devin), process liveness of the fresh target instance is the
+		// available launch-readiness evidence. Require a short settle window so
+		// an immediately exiting command is not called ready. Native semantic
+		// acceptance remains explicitly pending.
+		if now.Sub(startedAt) < 300*time.Millisecond {
+			return CrossHarnessTargetEvidence{}, false
+		}
+		return CrossHarnessTargetEvidence{InstanceID: target.ID, Tool: canonicalSwitchHarness(expected.Tool), SessionID: target.ID, Ready: true, Evidence: "process-alive"}, true
 	}
 }
 

@@ -383,11 +383,11 @@ func PreviewSwitchWithOptions(cfg *UserConfig, inst *Instance, target SwitchPrev
 		// a remote deck, the host the target runs on). Refuse before anything
 		// is staged, journaled, persisted or archived when it is absent; the
 		// executor repeats this preview before its first mutation.
-		if command := canonicalSwitchHarness(targetHarness); command != "" {
+		if command := targetHarnessExecutable(targetHarness); command != "" {
 			if _, lookErr := lookPathHarness(command); lookErr != nil {
 				preview.Refusal = &SwitchRefusal{
 					Code:    "target-harness-missing",
-					Message: fmt.Sprintf("target harness %q is not on this host's PATH; nothing was staged, copied or archived. Install %q on this host (or fix PATH for agent-deck) and retry.", command, command),
+					Message: fmt.Sprintf("target harness %q is not on this host's PATH; nothing was staged, copied or archived. Install %q on this host (or fix PATH for agent-deck) and retry.", targetHarness, command),
 				}
 				return preview
 			}
@@ -468,15 +468,54 @@ func resolveSourceSessionID(inst *Instance) string {
 		return strings.TrimSpace(inst.ClaudeSessionID)
 	case IsCodexCompatible(inst.Tool):
 		return strings.TrimSpace(inst.CodexSessionID)
+	case IsAntigravityCompatible(inst.Tool):
+		return strings.TrimSpace(inst.AntigravitySessionID)
+	case IsDevinCompatible(inst.Tool):
+		return strings.TrimSpace(inst.DevinSessionID)
 	case inst.Tool == "gemini":
 		return strings.TrimSpace(inst.GeminiSessionID)
 	case CanonicalToolName(inst.Tool) == "opencode":
 		return strings.TrimSpace(inst.OpenCodeSessionID)
 	case inst.Tool == "pi":
 		return strings.TrimSpace(inst.PiSessionID)
+	case inst.Tool == "omp":
+		if id, err := exactOMPSessionID(inst); err == nil {
+			return id
+		}
+		return ""
+	case inst.Tool == "hermes":
+		return strings.TrimSpace(inst.HermesSessionID)
+	case inst.Tool == "kimi":
+		return strings.TrimSpace(inst.KimiSessionID)
+	case inst.Tool == "copilot":
+		return strings.TrimSpace(inst.CopilotSessionID)
+	case inst.Tool == "muse":
+		return strings.TrimSpace(FindLatestMuseSession(inst.EffectiveWorkingDir(), inst.LastStartedAt))
+	case inst.Tool == "deepseek":
+		return strings.TrimSpace(DiscoverDeepSeekSessionID(inst.DeepSeekHomeDirForInstance(), inst.EffectiveWorkingDir()))
+	case inst.Tool == "crush":
+		if opts, err := UnmarshalCrushOptions(inst.ToolOptionsJSON); err == nil && opts != nil {
+			return strings.TrimSpace(opts.ResumeSessionID)
+		}
+		return ""
+	case inst.Tool == "cursor":
+		return hookNativeSessionID(inst.ID)
 	default:
 		return ""
 	}
+}
+
+// hookNativeSessionID returns the native conversation ID the tool's own hook
+// payload last reported for this instance. Cursor has no persisted ID field;
+// its hook anchor/status file is the exact identity source.
+func hookNativeSessionID(instanceID string) string {
+	if id := strings.TrimSpace(ReadHookSessionAnchor(instanceID)); id != "" {
+		return id
+	}
+	if hs := readHookStatusFile(instanceID); hs != nil {
+		return strings.TrimSpace(hs.SessionID)
+	}
+	return ""
 }
 
 // resolveTargetAccountInfo returns the config dir and AccountStatus for the
@@ -491,7 +530,8 @@ func ConfiguredAccountNamesForSwitch(cfg *UserConfig) []string {
 	}
 	seen := make(map[string]bool)
 	for name := range cfg.Profiles {
-		if cfg.GetProfileClaudeConfigDir(name) != "" || cfg.GetProfileCodexConfigDir(name) != "" {
+		if cfg.GetProfileClaudeConfigDir(name) != "" || cfg.GetProfileCodexConfigDir(name) != "" ||
+			cfg.GetProfileAntigravityDataDir(name) != "" || cfg.GetProfileDeepSeekConfigDir(name) != "" {
 			seen[name] = true
 		}
 	}
@@ -515,6 +555,14 @@ func ConfiguredAccountNamesForHarness(cfg *UserConfig, harness string) []string 
 			}
 		} else if IsCodexCompatible(harness) {
 			if cfg.GetProfileCodexConfigDir(name) != "" {
+				names = append(names, name)
+			}
+		} else if IsAntigravityCompatible(harness) {
+			if cfg.GetProfileAntigravityDataDir(name) != "" {
+				names = append(names, name)
+			}
+		} else if CanonicalToolName(harness) == "deepseek" {
+			if cfg.GetProfileDeepSeekConfigDir(name) != "" {
 				names = append(names, name)
 			}
 		}
@@ -552,6 +600,24 @@ func resolveTargetAccountInfo(cfg *UserConfig, harness, account string) (dir str
 			return "", AccountStatusUnknown
 		}
 		return d, AccountStatusConfigured
+	case IsAntigravityCompatible(harness):
+		if cfg == nil {
+			return "", AccountStatusUnknown
+		}
+		d := cfg.GetProfileAntigravityDataDir(account)
+		if d == "" {
+			return "", AccountStatusUnknown
+		}
+		return d, AccountStatusConfigured
+	case CanonicalToolName(harness) == "deepseek":
+		if cfg == nil {
+			return "", AccountStatusUnknown
+		}
+		d := cfg.GetProfileDeepSeekConfigDir(account)
+		if d == "" {
+			return "", AccountStatusUnknown
+		}
+		return d, AccountStatusConfigured
 	default:
 		// All other tools have no named-account concept in the current schema.
 		return "", AccountStatusUnknown
@@ -575,7 +641,7 @@ func determineCapability(sourceTool, targetHarness string) SwitchCapability {
 	switch {
 	case (sourceClaude && targetClaude) || (sourceCodex && targetCodex):
 		return CapabilityNativeResume
-	case sourceCanonical != "" && targetCanonical != "" && sourceCanonical != targetCanonical:
+	case sourceCanonical != "" && targetCanonical != "":
 		return CapabilityTranscriptTail
 	default:
 		return CapabilityUnsupported
@@ -632,7 +698,7 @@ func fidelityForTranscriptTail() SwitchFidelity {
 			"source process, credentials, and permission settings",
 			"attachments, reasoning traces, and raw harness-specific tool state",
 			"command/tool output is omitted by default; --include-tool-output opts into a redacted 2000-byte tail (common secret shapes redacted, not a guarantee)",
-			"OpenCode legacy JSON storage only; SQLite-backed OpenCode sessions are refused",
+			"only exact-ID local transcript formats with a supported reader are projected; unsupported store formats are refused rather than guessed",
 			"context beyond the export character/byte budget",
 			"target readiness or authentication verification",
 		},
@@ -651,39 +717,24 @@ func fidelityForUnsupported() SwitchFidelity {
 // refusalForUnsupported builds a SwitchRefusal for CapabilityUnsupported with
 // an informative message naming the specific unsupported combination.
 func refusalForUnsupported(sourceTool, targetHarness string) *SwitchRefusal {
+	sourceCanonical := canonicalPortableSourceHarness(sourceTool)
+	targetCanonical := canonicalSwitchHarness(targetHarness)
 	switch {
-	case sourceTool == "hermes":
+	case sourceCanonical == "":
 		return &SwitchRefusal{
 			Code:    "unsupported-tool",
-			Message: "Hermes sessions are not yet a supported switch source: no exact portable handoff exporter exists for them.",
+			Message: fmt.Sprintf("%q is not a supported switch source: no exact portable handoff reader exists for it. Supported agent harnesses: Claude, Codex, Pi, Gemini, OpenCode, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, Devin, and DeepSeek.", sourceTool),
 		}
-	case sourceTool == "gemini" || CanonicalToolName(sourceTool) == "opencode":
-		if targetHarness == sourceTool || targetHarness == "opencode" || targetHarness == "opencode2" {
-			return &SwitchRefusal{
-				Code:    "unsupported-combination",
-				Message: fmt.Sprintf("no same-harness switch path exists from %q to %q; %s has no native conversation copy/resume switch. Switch to a different supported target (Claude, Codex, or Pi) with a portable handoff instead.", sourceTool, targetHarness, sourceTool),
-			}
-		}
+	case targetCanonical == "":
 		return &SwitchRefusal{
 			Code:    "unsupported-target",
-			Message: fmt.Sprintf("%q is not a supported switch target: fresh targets are supported for Claude, Codex, and Pi. Switch %s to one of those with a portable handoff instead.", targetHarness, sourceTool),
-		}
-	case targetHarness == "hermes":
-		return &SwitchRefusal{
-			Code:    "unsupported-target",
-			Message: "Hermes is not a supported switch target: no context import path exists.",
-		}
-	case targetHarness == "gemini" || CanonicalToolName(targetHarness) == "opencode":
-		return &SwitchRefusal{
-			Code:    "unsupported-target",
-			Message: fmt.Sprintf("%q is not a supported switch target yet: fresh targets are supported for Claude, Codex, and Pi.", targetHarness),
+			Message: fmt.Sprintf("%q is not a supported switch target: fresh targets are supported for every built-in agent harness (Claude, Codex, Pi, Gemini, OpenCode, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, Devin, and DeepSeek).", targetHarness),
 		}
 	default:
 		return &SwitchRefusal{
 			Code: "unsupported-combination",
 			Message: fmt.Sprintf(
-				"no switch path exists from %q to %q. Supported: same-harness account resume for Claude/Codex, or cross-harness portable handoffs from Claude, Codex, Pi, Gemini, or OpenCode to a different Claude, Codex, or Pi target.",
-				sourceTool, targetHarness),
+				"no switch path exists from %q to %q.", sourceTool, targetHarness),
 		}
 	}
 }

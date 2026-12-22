@@ -2254,7 +2254,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		}
 	}
 	var validatedDeepSeekCommand string
-	if i.Tool == "deepseek" && message == "" {
+	if i.Tool == "deepseek" && message == "" && i.crossHarnessLaunch == nil {
 		var err error
 		validatedDeepSeekCommand, err = i.deepSeekStartCommand()
 		if err != nil {

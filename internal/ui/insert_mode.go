@@ -167,7 +167,7 @@ func (h *Home) enterEmbeddedMode() bool {
 			h.insertModeRemoteID = ""
 		}
 		// Reserve raw input before returning the asynchronous PTY command.
-		h.embeddedInput = h.sessionInput.BeginConnecting(h.ctx, h.embeddedGeneration, h.embeddedPaneRect(), h.embeddedSwitchByte())
+		h.embeddedInput = h.sessionInput.BeginConnectingWithHotkeys(h.ctx, h.embeddedGeneration, h.embeddedPaneRect(), h.embeddedSwitchByte(), h.embeddedHandoffByte())
 	} else {
 		if !h.enterInsertMode() {
 			return false
@@ -197,6 +197,16 @@ func (h *Home) embeddedSwitchByte() byte {
 		return 0
 	}
 	return h.attachOptions(nil).SwitchKeyByte
+}
+
+// embeddedHandoffByte is the configured opt-in Ctrl+<key> chord that opens the
+// harness/context handoff dialog while an embedded session (local or remote)
+// is focused. Disabled when no target is focused.
+func (h *Home) embeddedHandoffByte() byte {
+	if h.insertModeSessionID == "" && (h.insertModeRemoteName == "" || h.insertModeRemoteID == "") {
+		return 0
+	}
+	return h.attachOptions(nil).HandoffKeyByte
 }
 
 func (h *Home) sessionExistsForUI(inst *session.Instance) bool {
@@ -331,6 +341,16 @@ func (h *Home) handleInsertModeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			h.openEmbeddedSessionSwitcher(fromID)
 			return h, nil
 		}
+		if h.isEmbeddedHandoffKey(msg) {
+			fromID, remoteName, remoteID := h.insertModeSessionID, h.insertModeRemoteName, h.insertModeRemoteID
+			h.exitInsertMode()
+			if fromID != "" {
+				h.openHarnessSwitchForSessionID(fromID)
+			} else if remoteName != "" && remoteID != "" {
+				return h, h.openRemoteHarnessSwitchForSessionID(remoteName, remoteID)
+			}
+			return h, nil
+		}
 		// SessionInputRouter maps only the dedicated Ctrl+Alt+B chord to
 		// Ctrl+G. A literal Ctrl+G remains full-fidelity pane input.
 		if msg.Type == tea.KeyCtrlG && h.sessionInput != nil {
@@ -373,6 +393,15 @@ func (h *Home) handleInsertModeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if key, ok := embeddedNamedKey(msg.Type); ok {
 			h.flushInsertBuf()
 			h.dispatchInsertNamedKey(key)
+			return h, nil
+		}
+	}
+	if h.isInsertModeHandoffKey(msg) {
+		fromID := h.insertModeSessionID
+		if fromID != "" {
+			h.flushInsertBuf()
+			h.exitInsertMode()
+			h.openHarnessSwitchForSessionID(fromID)
 			return h, nil
 		}
 	}
@@ -450,6 +479,35 @@ func (h *Home) isEmbeddedSessionSwitchKey(msg tea.KeyMsg) bool {
 	}
 	switchByte := h.attachOptions(nil).SwitchKeyByte
 	return switchByte != 0 && ctrlByteFromBinding(msg.String()) == switchByte
+}
+
+func (h *Home) isEmbeddedHandoffKey(msg tea.KeyMsg) bool {
+	if h.insertModeSessionID == "" && (h.insertModeRemoteName == "" || h.insertModeRemoteID == "") {
+		return false
+	}
+	handoffByte := h.attachOptions(nil).HandoffKeyByte
+	return handoffByte != 0 && ctrlByteFromBinding(msg.String()) == handoffByte
+}
+
+// isInsertModeHandoffKey matches the opt-in in-session handoff shortcut in
+// legacy send-keys insert mode (non-embedded terminals).
+func (h *Home) isInsertModeHandoffKey(msg tea.KeyMsg) bool {
+	handoffByte := ResolvedSwitchHarnessByte(session.GetHotkeyOverrides())
+	return handoffByte != 0 && ctrlByteFromBinding(msg.String()) == handoffByte
+}
+
+// openHarnessSwitchForSessionID opens the same Edit Session dialog used by
+// Shift+P for the session that was focused when the in-session shortcut fired.
+func (h *Home) openHarnessSwitchForSessionID(sessionID string) {
+	if strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	inst := h.getInstanceByID(sessionID)
+	if inst == nil {
+		return
+	}
+	h.editSessionDialog.SetSize(h.width, h.height)
+	h.editSessionDialog.Show(inst)
 }
 
 func embeddedNamedKey(key tea.KeyType) (string, bool) {

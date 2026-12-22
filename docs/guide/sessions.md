@@ -118,11 +118,16 @@ credentials never leave the remote. See
 
 #### Switch a session's harness with a portable handoff
 
-`agent-deck session switch <session> --to-harness <claude|codex|pi> --confirm-context-loss`
-moves a session from Claude, Codex, Pi, Gemini, or OpenCode to a fresh Claude,
-Codex, or Pi target. The target receives a bounded portable handoff built from
-the exact source transcript, then supersedes the source row (archived and
-reversible). It never resumes the old provider's native session.
+`agent-deck session switch <session> --to-harness <harness> --confirm-context-loss`
+moves a session between any built-in agent harnesses handled by agent-deck:
+Claude, Codex, Pi, Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot,
+Crush, Muse, Cursor, Antigravity, Devin, and DeepSeek. Every source projects
+its exact-ID local transcript into the portable handoff and every target starts
+a fresh session from it (same-harness portable moves are supported where native
+resume is not used; Claude→Claude and Codex→Codex keep their native resume
+paths). The target receives a bounded portable handoff built from the exact
+source transcript, then supersedes the source row (archived and reversible). It
+never resumes the old provider's native session.
 
 The handoff follows the t3code portable-handoff algorithm: the newest user and
 assistant turns, the original request, the latest command/file activity, and
@@ -155,12 +160,28 @@ agent-deck session switch my-project --to-harness codex --confirm-context-loss \
 
 The TUI exposes the same move in the Edit Session dialog (`Shift+P`): choose a
 different target harness and confirm the loss disclosure (tool output is not
-included from the TUI). Gemini and OpenCode are supported handoff sources;
-OpenCode support covers the legacy JSON storage tree only (SQLite-backed
-OpenCode sessions are refused explicitly). Fresh switch targets are Claude,
-Codex, and Pi. Remote sessions still refuse this locally and switch on their
-own host; `--message` and `--include-tool-output` are host-local and are not
-forwarded by `agent-deck remote <name> session switch`.
+included from the TUI). Every built-in harness is available as a source or
+target; OpenCode sources read both the legacy JSON storage and SQLite-backed
+stores (including OpenCode 2's `session_v2`/`session_message` tables). Sources
+use exact session IDs only; storage formats without a supported reader are
+refused explicitly rather than guessed.
+
+While attached to a session (full-screen attach or the focused embedded pane),
+an opt-in shortcut can open the same Edit Session harness switcher without
+detaching first. It is unbound by default; bind a portable `ctrl+<letter>`
+chord under `[hotkeys]`:
+
+```toml
+[hotkeys]
+switch_harness = "ctrl+h"   # aliases: handoff, context_handoff, switch_context
+```
+
+The chord is intercepted before the attached program sees it, so pick one your
+inner tools leave free. It never overrides the detach or switch-session keys.
+
+Remote sessions still refuse cross-harness switching locally and switch on
+their own host; `--message` and `--include-tool-output` are host-local and are
+not forwarded by `agent-deck remote <name> session switch`.
 
 ### Session naming
 

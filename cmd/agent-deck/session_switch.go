@@ -37,7 +37,7 @@ func handleSessionSwitch(profile string, args []string) {
 		fmt.Println("Switch a session through the common source-preserving backend.")
 		fmt.Println("Same-harness native switches are supported where verified; cross-harness directions create fresh targets and wait for native readiness evidence.")
 		fmt.Println("Configured account presence is reported; OAuth authentication is never verified here.")
-		fmt.Println("Portable handoff sources: Claude, Codex, Pi, Gemini, OpenCode (legacy JSON storage). Fresh targets: Claude, Codex, Pi.")
+		fmt.Println("Portable handoff sources and fresh targets: every built-in agent harness (Claude, Codex, Pi, Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, Devin, DeepSeek).")
 		fmt.Println("Tool output is omitted by default; --include-tool-output opts into a redacted 2000-byte tail.")
 		fmt.Println("--message and --include-tool-output are host-local options; remote session switch does not forward them.")
 		fmt.Println("Pi cross-harness plans use the default account only; named Pi accounts fail explicitly.")

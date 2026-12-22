@@ -230,8 +230,8 @@ type crossHarnessJournal struct {
 
 func expectedCrossHarnessSourceIdentity(inst *Instance) ContextSourceIdentity {
 	tool := inst.Tool
-	if canonicalPortableSourceHarness(tool) == "opencode" {
-		tool = "opencode"
+	if canonical := canonicalPortableSourceHarness(tool); canonical != "" {
+		tool = canonical
 	}
 	sessionID := resolveSourceSessionID(inst)
 	if inst.Tool == "pi" {
@@ -812,7 +812,7 @@ func crossHarnessPlanMatchesConfig(cfg *UserConfig, plan *FreshTargetLaunchPlan)
 	if plan == nil || plan.Target.InstanceID == "" || plan.Target.ProjectPath == "" || canonicalSwitchHarness(plan.Target.Tool) != plan.Target.Tool {
 		return fmt.Errorf("cross-harness launch plan has an invalid target binding")
 	}
-	if plan.NativeCommand != plan.Target.Tool || len(plan.NativeArgs) == 0 {
+	if strings.TrimSpace(plan.NativeCommand) == "" {
 		return fmt.Errorf("cross-harness launch plan has no exact native command binding")
 	}
 	if plan.Target.Account != "" {
@@ -839,7 +839,7 @@ func crossHarnessPlanCommand(target *Instance, plan *FreshTargetLaunchPlan, _ st
 	if target == nil || plan == nil || !crossHarnessTargetMatches(target, plan.Target) || filepath.Clean(target.EffectiveWorkingDir()) != filepath.Clean(plan.Target.ProjectPath) {
 		return "", false, fmt.Errorf("cross-harness lifecycle target no longer matches its immutable launch plan")
 	}
-	if plan.NativeCommand != plan.Target.Tool || len(plan.NativeArgs) == 0 {
+	if strings.TrimSpace(plan.NativeCommand) == "" || canonicalSwitchHarness(plan.Target.Tool) == "" {
 		return "", false, fmt.Errorf("cross-harness lifecycle plan has no exact native command")
 	}
 	if err := validateStagedCrossHarnessPayload(plan); err != nil {
@@ -878,9 +878,12 @@ func crossHarnessPlanCommand(target *Instance, plan *FreshTargetLaunchPlan, _ st
 	for _, arg := range target.identityNativeArgs(plan.Target.Tool, plan.Environment["CODEX_HOME"]) {
 		args = append(args, shellescape.Quote(arg))
 	}
-	readPayload := shellescape.Quote(`payload=$(cat "$1") || exit 1; shift; command=$1; shift; exec "$command" "$@" "$payload"`)
-	command := prefix + "sh -c " + readPayload + " agent-deck-handoff " + strings.Join(args, " ")
-	return command, true, nil
+	script := `payload=$(cat "$1") || exit 1; shift; command=$1; shift; exec "$command" "$@"`
+	if plan.PromptDelivery != handoffPromptPane {
+		script += ` "$payload"`
+	}
+	command := prefix + "sh -c " + shellescape.Quote(script) + " agent-deck-handoff " + strings.Join(args, " ")
+	return command, plan.PromptDelivery != handoffPromptPane, nil
 }
 
 // preSeedCrossHarnessClaudeTrust marks a Claude target's working directory as
@@ -1075,7 +1078,24 @@ func (InstanceCrossHarnessLifecycle) StartTarget(ctx context.Context, target *In
 	// validated plan instead; it is never persisted or reused on recovery.
 	target.crossHarnessLaunch = cloneCrossHarnessLaunchPlan(plan)
 	defer func() { target.crossHarnessLaunch = nil }()
+	if plan.SessionDir != "" {
+		if err := ensureNoSymlinkPath(plan.SessionDir); err != nil {
+			return fmt.Errorf("unsafe target session directory: %w", err)
+		}
+		if err := os.MkdirAll(plan.SessionDir, 0o700); err != nil {
+			return fmt.Errorf("create target session directory: %w", err)
+		}
+		if err := os.Chmod(plan.SessionDir, 0o700); err != nil {
+			return fmt.Errorf("secure target session directory: %w", err)
+		}
+	}
 	// crossHarnessPlanCommand reads the already staged payload at exec time;
 	// passing it here would recreate the oversized tmux command failure.
-	return target.StartWithMessage("")
+	// TUIs without a verified initial-prompt argument receive the payload as a
+	// pane message once their fresh target is ready.
+	message := ""
+	if plan.PromptDelivery == handoffPromptPane {
+		message = string(plan.Prompt)
+	}
+	return target.StartWithMessage(message)
 }

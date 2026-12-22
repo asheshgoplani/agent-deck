@@ -366,6 +366,8 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 	sortKey := h.key(hotkeySortOrder, "alt+s")
 	// Opt-in: empty when switch_session is unbound, so the filter drops the row.
 	switchKey := h.key(hotkeySwitchSession, "")
+	// Opt-in in-session harness/context handoff shortcut; empty when unbound.
+	switchHarnessKey := h.key(hotkeySwitchHarness, "")
 	// In-attach scrollback pager (#1491). Its trigger is resolved directly (it is
 	// not a home-screen key); empty label when disabled drops the row.
 	scrollbackKey := ResolvedScrollbackTrigger(session.GetHotkeyOverrides()).Label()
@@ -583,6 +585,7 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 				{restartDeckKey, "Restart agent-deck in place (picks up an installed update)"},
 				{importKey, "Import tmux sessions"},
 				{switchKey, "Switch session (here or attached)"},
+				{switchHarnessKey, "Switch harness / context handoff (while attached)"},
 				{scrollbackKey, "Scrollback pager (while attached)"},
 				{reportKey, "Report a problem or idea (GitHub issue; you see it in full and confirm first)"},
 				{whatsNewKey, "What's new in this version (and whether your reports are fixed)"},

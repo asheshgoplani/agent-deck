@@ -190,8 +190,10 @@ agent-deck session switch-account <session> <account> --settle-strict
 # Skip the restart (e.g. switch several sessions, restart later)
 agent-deck session switch-account <session> <account> --no-restart
 
-# Cross-harness: portable handoff from Claude/Codex/Pi/Gemini/OpenCode (legacy JSON) to a fresh
-# Claude/Codex/Pi target, optionally continuing on your next request; tool output is omitted by default
+# Cross-harness: portable handoff between any built-in harnesses (Claude, Codex, Pi,
+# Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor,
+# Antigravity, Devin, DeepSeek) to a fresh target, optionally continuing on your next
+# request; tool output is omitted by default
 agent-deck session switch <session> --to-harness codex --confirm-context-loss \
     --message "Add the regression test and run it"
 agent-deck session switch <session> --to-harness codex --confirm-context-loss \

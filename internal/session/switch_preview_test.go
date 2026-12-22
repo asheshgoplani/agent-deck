@@ -280,9 +280,9 @@ func TestPreviewSwitch_UnknownTargetAccount(t *testing.T) {
 
 // ─── Unsupported tool combinations ───────────────────────────────────────────
 
-// TestPreviewSwitch_HermesSourceUnsupported: Hermes sessions have no account
-// abstraction or export path — any switch target must be unsupported.
-func TestPreviewSwitch_HermesSourceUnsupported(t *testing.T) {
+// TestPreviewSwitch_HermesSourceSupported: Hermes is now a portable handoff
+// source; a row without its exact session ID still refuses with no-session-id.
+func TestPreviewSwitch_HermesSourceSupported(t *testing.T) {
 	cfg := switchPreviewConfig(t)
 	inst := &Instance{
 		ID:          "hermes-session",
@@ -297,17 +297,20 @@ func TestPreviewSwitch_HermesSourceUnsupported(t *testing.T) {
 		{Harness: "hermes"},
 	} {
 		preview := PreviewSwitch(cfg, inst, target)
-		if preview.Capability != CapabilityUnsupported {
+		if preview.Capability != CapabilityTranscriptTail {
 			t.Errorf("hermes source → %q: capability = %q, want %q",
-				target.Harness, preview.Capability, CapabilityUnsupported)
+				target.Harness, preview.Capability, CapabilityTranscriptTail)
 		}
-		if preview.Refusal == nil {
-			t.Errorf("hermes source → %q: must have a refusal", target.Harness)
+		if preview.Refusal == nil || preview.Refusal.Code != "no-session-id" {
+			t.Errorf("hermes source without identity → %q: refusal = %+v, want no-session-id", target.Harness, preview.Refusal)
 		}
-		if preview.Refusal != nil && preview.Refusal.Code != "unsupported-tool" {
-			t.Errorf("hermes source → %q: refusal code = %q, want \"unsupported-tool\"",
-				target.Harness, preview.Refusal.Code)
-		}
+	}
+
+	// With its recorded exact identity the preview proceeds to planning.
+	inst.HermesSessionID = "20260814_101329_7730e5"
+	preview := PreviewSwitch(cfg, inst, SwitchPreviewTarget{Harness: "claude", Account: "work"})
+	if preview.Refusal != nil || preview.Capability != CapabilityTranscriptTail {
+		t.Fatalf("identified Hermes source preview = %+v, want transcript-tail without refusal", preview)
 	}
 }
 
@@ -384,23 +387,21 @@ func TestPreviewSwitch_CodexToCodexNativeResume(t *testing.T) {
 	}
 }
 
-// TestPreviewSwitch_ClaudeToHermesUnsupported: Hermes is not a valid target.
-func TestPreviewSwitch_ClaudeToHermesUnsupported(t *testing.T) {
+// TestPreviewSwitch_ClaudeToHermesSupported: Hermes is a supported fresh
+// target (a missing host binary is the only expected refusal here).
+func TestPreviewSwitch_ClaudeToHermesSupported(t *testing.T) {
 	cfg := switchPreviewConfig(t)
 	inst := switchPreviewClaude(t, "personal", "11111111-2222-3333-4444-555555555555")
+	prev := lookPathHarness
+	lookPathHarness = func(string) (string, error) { return "/bin/true", nil }
+	t.Cleanup(func() { lookPathHarness = prev })
 
-	preview := PreviewSwitch(cfg, inst, SwitchPreviewTarget{
-		Harness: "hermes",
-	})
-
-	if preview.Capability != CapabilityUnsupported {
-		t.Errorf("claude→hermes capability = %q, want %q", preview.Capability, CapabilityUnsupported)
+	preview := PreviewSwitch(cfg, inst, SwitchPreviewTarget{Harness: "hermes"})
+	if preview.Capability != CapabilityTranscriptTail {
+		t.Errorf("claude→hermes capability = %q, want %q", preview.Capability, CapabilityTranscriptTail)
 	}
-	if preview.Refusal == nil {
-		t.Fatal("claude→hermes must be refused")
-	}
-	if preview.Refusal.Code != "unsupported-target" {
-		t.Errorf("claude→hermes refusal code = %q, want \"unsupported-target\"", preview.Refusal.Code)
+	if preview.Refusal != nil {
+		t.Fatalf("claude→hermes unexpectedly refused: %+v", preview.Refusal)
 	}
 }
 

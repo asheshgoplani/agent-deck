@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -262,13 +263,7 @@ func exactOpenCodeSessionFile(inst *Instance) (string, string, error) {
 		}
 	}
 	if len(matches) == 0 {
-		openCodeDir := filepath.Dir(storage)
-		for _, dbName := range []string{"opencode.db", "storage.db"} {
-			if _, statErr := os.Lstat(filepath.Join(openCodeDir, dbName)); statErr == nil {
-				return "", "", fmt.Errorf("%w for OpenCode session %s: SQLite-backed OpenCode sessions are not supported by portable handoff yet (legacy JSON storage only)", errNoExactContextArtifact, id)
-			}
-		}
-		return "", "", fmt.Errorf("%w for OpenCode session %s (legacy JSON storage only)", errNoExactContextArtifact, id)
+		return "", "", fmt.Errorf("%w for OpenCode session %s in legacy JSON storage", errNoExactContextArtifact, id)
 	}
 	if len(matches) > 1 {
 		return "", "", fmt.Errorf("ambiguous exact context artifact for OpenCode session %s (%d matches)", id, len(matches))
@@ -529,4 +524,25 @@ func firstNonEmptyString(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// exportOpenCodeAnyContext reads legacy JSON storage first and falls back to
+// the SQLite store used by newer OpenCode releases. Both paths validate the
+// exact session identity and refuse symlinked artifacts.
+func exportOpenCodeAnyContext(inst *Instance, maxBytes int, currentPrompt string, includeToolOutput bool) (*ContextExport, error) {
+	export, err := exportOpenCodeContext(inst, maxBytes, currentPrompt, includeToolOutput)
+	if err == nil {
+		return export, nil
+	}
+	if !errors.Is(err, errNoExactContextArtifact) {
+		return nil, err
+	}
+	sqliteExport, sqliteErr := exportOpenCodeSQLiteContext(inst, maxBytes, currentPrompt, includeToolOutput)
+	if sqliteErr == nil {
+		return sqliteExport, nil
+	}
+	if !errors.Is(sqliteErr, errNoExactContextArtifact) {
+		return nil, sqliteErr
+	}
+	return nil, err
 }
