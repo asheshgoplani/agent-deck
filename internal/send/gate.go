@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -136,7 +137,7 @@ func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own 
 	case "devin":
 		return ruledComposerAtBottom(content, "❭")
 	case "hermes":
-		return ruledComposerAtBottom(content, "❯")
+		return plainRuledComposerAtBottom(content, ours)
 	case GateCustom:
 		if patterns != nil && len(patterns.PromptStrings)+len(patterns.PromptRegexps) > 0 {
 			return patternsAtBottom(patterns, content, own)
@@ -158,7 +159,7 @@ func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own 
 	case "copilot":
 		// Copilot 1.0.129's ruled composer. Older builds are read by their
 		// prompt patterns below.
-		if ruledComposerAtBottom(content, "❯") {
+		if plainRuledComposerAtBottom(content, ours) {
 			return true
 		}
 	}
@@ -208,6 +209,27 @@ func ruledComposerAtBottom(content, glyph string) bool {
 		}
 	}
 	return true
+}
+
+// plainRuledComposerAtBottom: Copilot's and Hermes' "❯" composer. Its glyph
+// is also the cursor of their selections, which can be drawn between the same
+// two rules, so any further row in the frame must be text this operation typed
+// (ours), and no yes/no question may stand right above or below the frame.
+func plainRuledComposerAtBottom(content string, ours []bool) bool {
+	if !ruledComposerAtBottom(content, "❯") {
+		return false
+	}
+	lines := trimmedLines(content)
+	cell := lastRowWithPrefix(lines, "❯", false, 12)
+	i := cell + 1
+	for ; !IsComposerBorderLine(lines[i]); i++ {
+		if strings.TrimSpace(lines[i]) != "" && !ours[i] {
+			return false
+		}
+	}
+	above := nonBlank(lines[:cell-1])
+	around := append(nonBlank(lines[i+1:]), above[max(0, len(above)-1):]...)
+	return !slices.ContainsFunc(around, yesNoCue.MatchString)
 }
 
 // customSurfaceClear is the rule for a custom tool that configures no
@@ -455,6 +477,9 @@ func geminiHalfBlockInputAtBottom(lines []string) bool {
 		}
 	}
 	for i := bottom - 1; i > 0; i-- {
+		if filledRow(lines[i], "▀") {
+			return false // the bottom row closes something else than the input
+		}
 		if filledRow(lines[i-1], "▄") {
 			first := strings.TrimSpace(lines[i])
 			return first == ">" || strings.HasPrefix(first, "> ") || first == "!" || strings.HasPrefix(first, "! ")

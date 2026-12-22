@@ -1,6 +1,7 @@
 package send
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
@@ -84,6 +85,50 @@ func TestPlaceholderPromptStillSubmits(t *testing.T) {
 		}, "run the tests")
 		if err == nil || enters != 0 {
 			t.Errorf("%s: enters=%d err=%v, want the Enter withheld", name, enters, err)
+		}
+	}
+}
+
+const testRule = "──────────────────────────────"
+
+// Dialogs that share the composer's glyphs or leave the composer visible.
+func TestDialogsNearLiveComposersRefuse(t *testing.T) {
+	bar := strings.Repeat("▀", 30)
+	top := strings.Repeat("▄", 30)
+	frames := []struct{ name, tool, content string }{
+		{"crush permission", "crush", gateCapture(t, "crush-1.1.0-permission.txt")},
+		{"crush permission, idle footer", "crush", strings.Replace(tmux.StripANSI(gateCapture(t, "crush-1.1.0-permission.txt")), "esc cancel • ", "", 1)},
+		{"copilot permission", "copilot", gateCapture(t, "copilot-1.0.129-permission.txt")},
+		{"copilot trust", "copilot", gateCapture(t, "copilot-1.0.129-trust.txt")},
+		{"hermes approval", "hermes", gateCapture(t, "hermes-0.19.0-approval.txt")},
+		{"gemini later bar", GateGemini, top + "\n > old prompt\n" + bar + "\n Run rm -rf build?\n Allow once\n" + bar + "\n"},
+	}
+	for _, tool := range []string{"copilot", "hermes"} {
+		for name, body := range map[string]string{
+			"blank between options": testRule + "\n❯ Yes, run it\n\n  No\n" + testRule + "\n",
+			"long description":      testRule + "\n❯ Yes\n  " + strings.Repeat("this option also remembers the choice ", 3) + "\n  No\n" + testRule + "\n",
+			"question below":        testRule + "\n❯\n" + testRule + "\n Run this command? (y/n)\n ctrl+c quit\n",
+			"question above":        "Run this command? [y/N]\n" + testRule + "\n❯\n" + testRule + "\n",
+		} {
+			frames = append(frames, struct{ name, tool, content string }{tool + " " + name, tool, body})
+		}
+	}
+	for _, f := range frames {
+		if ComposerAtInput(f.tool, tmux.StripANSI(f.content)) {
+			t.Errorf("%s read as a composer", f.name)
+		}
+	}
+}
+
+// A message that wraps or has several lines still gets its Enter.
+func TestRuledComposerSubmitsMultilineText(t *testing.T) {
+	message := "first line\nsecond line\n\nlast line"
+	for _, tool := range []string{"copilot", "hermes"} {
+		typed, enters, err := r3Submit(t, r3Family{family: tool}, func(in string) string {
+			return "ready\n" + testRule + "\n❯ " + strings.ReplaceAll(in, "\n", "\n  ") + "\n" + testRule + "\n / commands\n"
+		}, message)
+		if err != nil || typed != 1 || enters != 1 {
+			t.Errorf("%s: typed=%d enters=%d err=%v, want one paste and one Enter", tool, typed, enters, err)
 		}
 	}
 }

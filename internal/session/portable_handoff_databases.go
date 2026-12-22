@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -35,9 +36,11 @@ func validateHandoffArtifactFile(path string) error {
 }
 
 // openHandoffSQLite opens a session store below root for a short read. It must
-// not disturb a harness that has the store open, so it never writes: a WAL
-// store nobody has open is read as immutable, because an ordinary read-only
-// open would create side files next to it (and fail in a read-only directory).
+// not disturb a harness that has the store open, so it never writes and never
+// takes a lock that a writer waits for: a WAL store nobody has open is read as
+// immutable, because an ordinary read-only open would create side files next
+// to it (and fail in a read-only directory), and a rollback-journal store,
+// whose readers block its writer, is read from a copy in memory.
 func openHandoffSQLite(root, path string) (*sql.DB, error) {
 	if err := validateHandoffArtifactFile(path); err != nil {
 		return nil, err
@@ -47,9 +50,18 @@ func openHandoffSQLite(root, path string) (*sql.DB, error) {
 		return nil, err
 	}
 	query := "?mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)"
-	if idle, err := idleWALStore(confined); err != nil {
+	wal, idle, err := walStore(confined)
+	if err != nil {
 		return nil, fmt.Errorf("inspect SQLite session store %s: %w", path, err)
-	} else if idle {
+	}
+	if !wal {
+		data, err := readRollbackStore(confined)
+		if err != nil {
+			return nil, fmt.Errorf("read SQLite session store %s: %w", path, err)
+		}
+		return openHandoffSQLiteCopy(data)
+	}
+	if idle {
 		query += "&immutable=1"
 	}
 	uri := url.URL{Scheme: "file", Path: confined}
@@ -61,32 +73,123 @@ func openHandoffSQLite(root, path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// idleWALStore reports whether path is a WAL-mode store with no side files.
-// An open connection keeps them, so without them the main file is complete.
-func idleWALStore(path string) (bool, error) {
+// walStore reports whether path is a WAL-mode store, and whether it has no
+// side files. An open connection keeps them, so without them the main file is
+// complete.
+func walStore(path string) (wal, idle bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer f.Close()
 	header := make([]byte, 20)
 	if _, err := io.ReadFull(f, header); err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return false, nil // empty or not SQLite: the first query reports it
+			return false, false, nil // empty or not SQLite: the first query reports it
 		}
-		return false, err
+		return false, false, err
 	}
 	if header[18] != 2 && header[19] != 2 { // file format versions: 2 is WAL
-		return false, nil
+		return false, false, nil
 	}
 	for _, suffix := range []string{"-wal", "-shm"} {
 		if _, err := os.Lstat(path + suffix); err == nil {
-			return false, nil
+			return true, false, nil
 		} else if !os.IsNotExist(err) {
-			return false, err
+			return true, false, err
 		}
 	}
-	return true, nil
+	return true, true, nil
+}
+
+// maxHandoffStoreCopyBytes bounds the copy of a rollback-journal store.
+const maxHandoffStoreCopyBytes int64 = 512 << 20
+
+// readRollbackStore copies a rollback-journal store without locking it. The
+// copy counts only when no transaction was open or finished meanwhile: a
+// writer keeps a journal file while it changes the store, and every change
+// moves the file's modification time or its header's change counter.
+func readRollbackStore(path string) ([]byte, error) {
+	for attempt := 0; attempt < 20; attempt++ {
+		if attempt > 0 {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if busy, err := rollbackJournalActive(path); err != nil {
+			return nil, err
+		} else if busy {
+			continue
+		}
+		before, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		data, err := readHandoffArtifactBounded(path, maxHandoffStoreCopyBytes)
+		if err != nil {
+			return nil, err
+		}
+		header, err := readFileHead(path, 100)
+		if err != nil {
+			return nil, err
+		}
+		after, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		busy, err := rollbackJournalActive(path)
+		if err != nil {
+			return nil, err
+		}
+		if !busy && after.ModTime().Equal(before.ModTime()) && after.Size() == int64(len(data)) && bytes.HasPrefix(data, header) {
+			return data, nil
+		}
+	}
+	return nil, fmt.Errorf("the store is being written; try again when the session is idle")
+}
+
+// rollbackJournalActive reports a journal that belongs to an open or crashed
+// transaction. Finished ones are deleted, emptied, or have a zeroed header.
+func rollbackJournalActive(path string) (bool, error) {
+	head, err := readFileHead(path+"-journal", 8)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return len(bytes.Trim(head, "\x00")) > 0, err
+}
+
+func readFileHead(path string, n int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, n))
+}
+
+// openHandoffSQLiteCopy opens a store's bytes as an in-memory database.
+func openHandoffSQLiteCopy(data []byte) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		return nil, fmt.Errorf("open SQLite session store copy: %w", err)
+	}
+	db.SetMaxOpenConns(1) // the copy lives in one connection
+	if len(data) == 0 {
+		return db, nil
+	}
+	conn, err := db.Conn(context.Background())
+	if err == nil {
+		err = conn.Raw(func(driver any) error {
+			store, ok := driver.(interface{ Deserialize([]byte) error })
+			if !ok {
+				return fmt.Errorf("SQLite driver cannot load a store from memory")
+			}
+			return store.Deserialize(data)
+		})
+		err = errors.Join(err, conn.Close())
+	}
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("load SQLite session store copy: %w", err), db.Close())
+	}
+	return db, nil
 }
 
 const maxHandoffStoreRows = 200_000

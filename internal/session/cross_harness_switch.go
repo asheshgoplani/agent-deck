@@ -202,9 +202,10 @@ type crossHarnessLaunchBinding struct {
 	SessionDir    string   `json:"session_dir,omitempty"`
 	NativeCommand string   `json:"native_command"`
 	NativeArgs    []string `json:"native_args"`
-	// PromptDelivery and TargetCommand must survive recovery: without the
-	// first a pane-delivery target would get its payload as an argv word.
+	// PromptDelivery, PromptFlag and TargetCommand must survive recovery:
+	// without the first two a target would get its payload as a plain argv word.
 	PromptDelivery string            `json:"prompt_delivery,omitempty"`
+	PromptFlag     string            `json:"prompt_flag,omitempty"`
 	TargetCommand  string            `json:"target_command,omitempty"`
 	Environment    map[string]string `json:"environment,omitempty"`
 	PayloadPath    string            `json:"payload_path"`
@@ -241,13 +242,16 @@ func (j *crossHarnessJournal) unlaunched() bool {
 		(j.State == crossHarnessFailed && !j.Launched && j.Observation.StartedAt.IsZero())
 }
 
-// crossHarnessTargetAbandoned reports whether the user stopped a launched
-// target that never took over. That is the explicit request to start over: an
+// crossHarnessTargetAbandoned reports whether the user stopped or removed a
+// launched target that never took over. That is the explicit request to start over: an
 // uncertain launch is otherwise never repeated, because its target may already
 // be acting on the handoff.
 func crossHarnessTargetAbandoned(journal *crossHarnessJournal, target *Instance, expected FreshTargetIdentity) bool {
-	if target == nil || journal.Superseded || journal.unlaunched() || target.GetStatusThreadSafe() != StatusStopped {
+	if journal.Superseded || journal.unlaunched() || (target != nil && target.GetStatusThreadSafe() != StatusStopped) {
 		return false
+	}
+	if target == nil {
+		target = newCrossHarnessTarget(&FreshTargetLaunchPlan{Target: expected, TargetCommand: expected.Tool})
 	}
 	if expected.Tool == "claude" {
 		// Claude refuses to start a second conversation under the same ID.
@@ -342,6 +346,7 @@ func crossHarnessPlanFromJournal(journal *crossHarnessJournal, preview *SwitchPr
 		NativeCommand:        journal.Launch.NativeCommand,
 		NativeArgs:           append([]string(nil), journal.Launch.NativeArgs...),
 		PromptDelivery:       journal.Launch.PromptDelivery,
+		PromptFlag:           journal.Launch.PromptFlag,
 		TargetCommand:        journal.Launch.TargetCommand,
 		Environment:          cloneCrossHarnessStringMap(journal.Launch.Environment),
 		PayloadPath:          journal.Launch.PayloadPath,
@@ -868,7 +873,7 @@ func launchBindingForPlan(plan *FreshTargetLaunchPlan) crossHarnessLaunchBinding
 	if plan == nil {
 		return crossHarnessLaunchBinding{}
 	}
-	binding := crossHarnessLaunchBinding{TargetHome: plan.TargetHome, SessionDir: plan.SessionDir, NativeCommand: plan.NativeCommand, PromptDelivery: plan.PromptDelivery, TargetCommand: plan.TargetCommand, PayloadPath: plan.PayloadPath, PayloadSHA256: plan.PayloadSHA256}
+	binding := crossHarnessLaunchBinding{TargetHome: plan.TargetHome, SessionDir: plan.SessionDir, NativeCommand: plan.NativeCommand, PromptDelivery: plan.PromptDelivery, PromptFlag: plan.PromptFlag, TargetCommand: plan.TargetCommand, PayloadPath: plan.PayloadPath, PayloadSHA256: plan.PayloadSHA256}
 	binding.NativeArgs = append([]string(nil), plan.NativeArgs...)
 	if len(plan.Environment) > 0 {
 		binding.Environment = make(map[string]string, len(plan.Environment))

@@ -190,9 +190,10 @@ source again. Use its session ID: both sessions have the same title until then.
 A typed-into target that shows a login or setup screen is waited for up to 10
 minutes; interrupting the command leaves the source active.
 
-If the configured command of the target harness is not an executable on `PATH`
-(a shell alias, for example), the stock binary starts instead and the loss
-disclosure says so.
+The switch is refused when the configured command of the target harness is not
+an executable on `PATH` (a shell alias, for example) or starts with `VAR=value`,
+because the handoff could not start it the way a later restart does. Put such a
+command in a wrapper script on `PATH`.
 
 Remote sessions still refuse cross-harness switching locally and switch on
 their own host; `--message` and `--include-tool-output` are host-local and are

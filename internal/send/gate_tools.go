@@ -2,7 +2,10 @@ package send
 
 import (
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 )
@@ -57,8 +60,8 @@ func ompEditorTop(lines []string) int {
 // crushInputRow is the first row of Crush's editor, or -1. The editor
 // (captured live from crush 1.1.0) is a ">" row ("!" in yolo mode) and
 // ":::" continuation rows right above the key-help footer, which names the
-// command palette. The model picker and Crush's dialogs replace or cover
-// these rows. A long draft scrolls the ">" row away; ":::" rows remain.
+// command palette. The model picker replaces these rows; a permission dialog
+// is a box drawn over the chat above them and takes the keys. A long draft scrolls the ">" row away; ":::" rows remain.
 func crushInputRow(lines []string) int {
 	last := len(lines) - 1
 	if last < 1 || !strings.Contains(lines[last], "ctrl+p commands") {
@@ -68,7 +71,8 @@ func crushInputRow(lines []string) int {
 	for i := last - 1; i >= 0; i-- {
 		l := strings.TrimSpace(lines[i])
 		if l == ">" || l == "!" || strings.HasPrefix(l, "> ") || strings.HasPrefix(l, "! ") {
-			return i
+			row = i
+			break
 		}
 		if l != "" && !strings.HasPrefix(l, ":::") {
 			break
@@ -77,7 +81,28 @@ func crushInputRow(lines []string) int {
 			row = i
 		}
 	}
+	if row < 0 || boxAbove(lines[:row]) {
+		return -1
+	}
 	return row
+}
+
+// boxAbove: rows hold a "╭" with a "╰" in the same column further down.
+func boxAbove(rows []string) bool {
+	column := func(row, corner string) int {
+		before, _, found := strings.Cut(row, corner)
+		if !found {
+			return -1
+		}
+		return ansi.StringWidth(before)
+	}
+	for i, row := range rows {
+		top := column(row, "╭")
+		if top >= 0 && slices.ContainsFunc(rows[i+1:], func(r string) bool { return column(r, "╰") == top }) {
+			return true
+		}
+	}
+	return false
 }
 
 // --- DeepSeek ---------------------------------------------------------------

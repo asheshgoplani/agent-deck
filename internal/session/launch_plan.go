@@ -206,7 +206,7 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		NativeCommand: launcher.command,
 		NativeArgs:    append([]string(nil), launcher.args...),
 		TargetCommand: commandKey,
-		Environment:   launcher.env,
+		Environment:   map[string]string{},
 		SourceBytes:   export.Manifest.Artifact.SourceBytes,
 		PayloadBytes:  export.Manifest.Artifact.PayloadBytes,
 		Truncated:     export.Manifest.Artifact.Truncated,
@@ -221,12 +221,6 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 			"target-native evidence is required before readiness can be reported",
 			"context delivery is recorded separately; semantic context acceptance remains pending",
 		},
-	}
-
-	if launcher.replaced != "" {
-		plan.Cautions = append(plan.Cautions, fmt.Sprintf(
-			"the configured %s command %q is not an executable on PATH (a shell alias or function?), so the stock %q starts instead; anything the configured command adds, such as isolation, does not apply",
-			targetHarness, launcher.replaced, launcher.command))
 	}
 
 	switch targetHarness {
@@ -296,7 +290,11 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		plan.PromptDelivery = handoffPromptPane
 		if targetHarness == "kimi" {
 			if cfg, _ := LoadUserConfig(); cfg != nil && strings.TrimSpace(cfg.Kimi.ConfigDir) != "" {
-				plan.Environment["KIMI_CODE_HOME"] = ExpandPath(strings.TrimSpace(cfg.Kimi.ConfigDir))
+				dir := ExpandPath(strings.TrimSpace(cfg.Kimi.ConfigDir))
+				if !filepath.IsAbs(dir) {
+					return nil, fmt.Errorf("Kimi config_dir %q is not an absolute path", cfg.Kimi.ConfigDir)
+				}
+				plan.Environment["KIMI_CODE_HOME"] = dir
 			}
 		}
 	default:
@@ -459,60 +457,35 @@ func targetHarnessCommand(tool string) string {
 }
 
 // targetHarnessLauncher is a configured harness command taken apart for a
-// launch that runs it through exec, where neither VAR=value prefixes nor shell
-// aliases work.
+// launch that runs it through exec.
 type targetHarnessLauncher struct {
-	env     map[string]string
 	command string
 	args    []string
-	// replaced is the configured command that is not an executable here, when
-	// the stock binary runs in its place.
-	replaced string
 }
 
-func splitTargetCommand(raw string) (targetHarnessLauncher, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return targetHarnessLauncher{}, fmt.Errorf("empty command")
-	}
-	words, ok := shellwords.Split(raw)
-	if !ok {
-		return targetHarnessLauncher{}, fmt.Errorf("cannot parse command %q", raw)
-	}
-	env := make(map[string]string)
-	for len(words) > 0 && isShellEnvAssignment(words[0]) {
-		key, value, _ := strings.Cut(words[0], "=")
-		env[key] = ExpandPath(value)
-		words = words[1:]
-	}
-	if len(words) == 0 {
-		return targetHarnessLauncher{}, fmt.Errorf("command %q names no executable", raw)
-	}
-	return targetHarnessLauncher{env: env, command: ExpandPath(words[0]), args: words[1:]}, nil
-}
+// errTargetCommand refuses a configured harness command that a handoff could
+// not start exactly as a later restart would.
+var errTargetCommand = errors.New("configured target command cannot be used for a handoff")
 
 // resolveTargetHarnessLauncher returns the launcher for a target harness. A
-// configured command that is not an executable here (a shell alias such as
-// "cdw") falls back to the stock binary when that one is installed, as
-// forkClaudeCommand does for forks.
+// handoff runs it through exec, where shell aliases and functions do not
+// exist and a VAR=value prefix is no command. Starting the stock binary
+// instead would drop what the configured command adds, such as isolation, so
+// both are refused.
 func resolveTargetHarnessLauncher(tool string) (targetHarnessLauncher, error) {
-	launcher, err := splitTargetCommand(targetHarnessCommand(tool))
-	if err != nil {
-		return targetHarnessLauncher{}, err
+	raw := strings.TrimSpace(targetHarnessCommand(tool))
+	words, ok := shellwords.Split(raw)
+	if !ok || len(words) == 0 {
+		return targetHarnessLauncher{}, fmt.Errorf("%w: cannot parse the %s command %q", errTargetCommand, tool, raw)
 	}
-	if _, lookErr := lookPathHarness(launcher.command); lookErr == nil {
-		return launcher, nil
+	if isShellEnvAssignment(words[0]) {
+		return targetHarnessLauncher{}, fmt.Errorf("%w: the %s command sets environment variables before the program; put them in a wrapper script on PATH", errTargetCommand, tool)
 	}
-	stock, err := splitTargetCommand(stockHarnessCommand(tool))
-	if err != nil || stock.command == launcher.command {
-		return launcher, nil
+	launcher := targetHarnessLauncher{command: ExpandPath(words[0]), args: words[1:]}
+	if _, err := lookPathHarness(launcher.command); err != nil && launcher.command != stockHarnessCommand(tool) {
+		return targetHarnessLauncher{}, fmt.Errorf("%w: the %s command %q is not an executable on PATH (a shell alias or function?); use a wrapper script on PATH", errTargetCommand, tool, launcher.command)
 	}
-	if _, lookErr := lookPathHarness(stock.command); lookErr != nil {
-		return launcher, nil
-	}
-	stock.env = launcher.env
-	stock.replaced = launcher.command
-	return stock, nil
+	return launcher, nil
 }
 
 func stockHarnessCommand(tool string) string {
@@ -533,16 +506,13 @@ func stockHarnessCommand(tool string) string {
 // targetHarnessExecutable returns the executable PreviewSwitch checks on PATH
 // for a target harness (the configured command's program, not necessarily
 // the canonical tool id: antigravity is `agy`, cursor may be `agent`).
-func targetHarnessExecutable(tool string) string {
+func targetHarnessExecutable(tool string) (string, error) {
 	key := strings.ToLower(strings.TrimSpace(tool))
 	if key != "opencode2" {
 		key = canonicalSwitchHarness(tool)
 	}
 	launcher, err := resolveTargetHarnessLauncher(key)
-	if err != nil {
-		return ""
-	}
-	return launcher.command
+	return launcher.command, err
 }
 
 func stableTransferInstanceID(source ContextSourceIdentity, target, account string) string {

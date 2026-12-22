@@ -139,6 +139,20 @@ func TestHandoffRedaction(t *testing.T) {
 		"DB_PASSWORD=hunter2":                          "hunter2",
 		"password := \"hunter2\"":                      "hunter2",
 		"Authorization: Bearer abcdef0123456789abcdef": "abcdef0123456789",
+		"token: sk-abcdefghijklmnop1234:TAIL":          "TAIL",
+		"api_key: " + "AKIA" + "ABCDEFGHIJKLMNOP:TAIL": "TAIL",
+		`{"token": "sk-abcdefghijklmnop1234:TAIL"}`:    "TAIL",
+		"password=it's-TAIL":                           "TAIL",
+		`password=ab"TAIL`:                             "TAIL",
+		`{'password': 'it's-TAIL'}`:                    "TAIL",
+		"postgres://user:it's-TAIL@db":                 "TAIL",
+		`redis://user:a"TAIL@db`:                       "TAIL",
+		"url_https://user:hunter2@host/x":              "hunter2",
+		"api_key: SomeLettersOnly":                     "SomeLettersOnly",
+		"password: abc12":                              "abc12",
+		"Authorization: Bearer word":                   "word",
+		"curl --token lettersonly https://x":           "lettersonly",
+		"gpg --batch --passphrase hunter2 -d f":        "hunter2",
 	}
 	for text, secret := range secrets {
 		for name, redact := range map[string]func(string) string{"activity": redactHandoffSecrets, "conversation": redactHandoffConversation} {
@@ -148,10 +162,10 @@ func TestHandoffRedaction(t *testing.T) {
 		}
 	}
 	for _, prose := range []string{
-		"token = lexer.next()", "max_tokens: 4096", "a basic understanding of it", "the token: it expires",
-		"https://example.com/a:b@c", "password=$DB_PASSWORD is read from the environment? no: password = os.Getenv(\"X\")",
+		"token = lexer.next()", "max_tokens: 4096", "a basic understanding of it", "https://example.com/a:b@c",
+		"password=$DB_PASSWORD", "export TOKEN=${CI_TOKEN}", "run --token --verbose", `log("password=[redacted]")`,
 	} {
-		if got := redactHandoffConversation(prose); got != prose && !strings.Contains(prose, "$DB_PASSWORD") {
+		if got := redactHandoffConversation(prose); got != prose {
 			t.Errorf("conversation redaction changed %q to %q", prose, got)
 		}
 	}
@@ -287,25 +301,6 @@ func TestPreviewSwitchRefusesUnusableBudget(t *testing.T) {
 	preview := PreviewSwitchWithOptions(cfg, source, SwitchPreviewTarget{Harness: "codex", Account: "work"}, SwitchPreviewOptions{MaxBytes: 5}, &SwitchSourceSnapshot{})
 	if preview.Refusal == nil || preview.Refusal.Code != "handoff-unavailable" {
 		t.Fatalf("refusal = %+v warnings=%v, want handoff-unavailable", preview.Refusal, preview.Warnings)
-	}
-}
-
-func TestReplacedLauncherIsDisclosed(t *testing.T) {
-	withTempAgentDeckHome(t, "[claude]\ncommand = \"cdw\"\n")
-	previous := lookPathHarness
-	lookPathHarness = func(name string) (string, error) {
-		if name == "claude" {
-			return "/bin/true", nil
-		}
-		return "", os.ErrNotExist
-	}
-	t.Cleanup(func() { lookPathHarness = previous })
-	plan, err := BuildFreshTargetLaunchPlan(syntheticTransferExport("codex"), FreshTargetLaunchOptions{TargetHarness: "claude"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Join(plan.Fidelity.Exclusions, "\n"); !strings.Contains(got, `"cdw" is not an executable`) {
-		t.Fatalf("disclosure = %q, want the replaced command named", got)
 	}
 }
 

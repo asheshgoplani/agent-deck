@@ -388,7 +388,12 @@ func PreviewSwitchWithOptions(cfg *UserConfig, inst *Instance, target SwitchPrev
 		// a remote deck, the host the target runs on). Refuse before anything
 		// is staged, journaled, persisted or archived when it is absent; the
 		// executor repeats this preview before its first mutation.
-		if command := targetHarnessExecutable(targetHarness); command != "" {
+		command, commandErr := targetHarnessExecutable(targetHarness)
+		if commandErr != nil {
+			preview.Refusal = &SwitchRefusal{Code: "target-command-unsupported", Message: commandErr.Error() + "; nothing was staged, copied or archived"}
+			return preview
+		}
+		if command != "" {
 			if _, lookErr := lookPathHarness(command); lookErr != nil {
 				preview.Refusal = &SwitchRefusal{
 					Code:    "target-harness-missing",
