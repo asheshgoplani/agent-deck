@@ -10,6 +10,16 @@
  * :root[data-theme="light"] or :root.light. Per-accent and per-density
  * overrides mirror the bundle's `[data-accent]` / `[data-density]` hooks. */
 
+/* Self-hosted MesloLGS NF webfont so Powerline and Nerd Font glyphs render
+ * cleanly in the web terminal across desktop and mobile browsers, offline. */
+@font-face {
+  font-family: 'MesloLGS NF';
+  src: url('/static/fonts/MesloLGS-NF-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   /* === Color palette: Tokyo Night (verbatim from bundle) === */
   --tn-bg:        #1a1b26;
@@ -73,7 +83,7 @@
 
   /* === Typography: families === */
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
+  --font-mono: 'JetBrains Mono', 'MesloLGS NF', ui-monospace, Menlo, Consolas, monospace;
   --sans: var(--font-sans);
   --mono: var(--font-mono);
 

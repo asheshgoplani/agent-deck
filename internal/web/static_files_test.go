@@ -577,3 +577,49 @@ func TestIndexReportsPhoneView(t *testing.T) {
 		}
 	}
 }
+
+func TestTerminalNerdFontServedAndWired(t *testing.T) {
+	s := NewServer(Config{})
+	mux := http.NewServeMux()
+	mux.Handle("/static/", http.StripPrefix("/static/", s.staticFileServer()))
+
+	req := newLocalRequest(http.MethodGet, "/static/fonts/MesloLGS-NF-Regular.woff2", nil)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /static/fonts/MesloLGS-NF-Regular.woff2: expected 200, got %d", w.Code)
+	}
+	if w.Body.Len() < 4 || string(w.Body.Bytes()[:4]) != "wOF2" {
+		t.Fatalf("expected WOFF2 magic header wOF2, got %q", w.Body.Bytes()[:min(4, w.Body.Len())])
+	}
+
+	tokens, err := embeddedStaticFiles.ReadFile("static/app/design-tokens.css")
+	if err != nil {
+		t.Fatalf("read design-tokens.css: %v", err)
+	}
+	for _, want := range []string{
+		`font-family: 'MesloLGS NF'`,
+		`/static/fonts/MesloLGS-NF-Regular.woff2`,
+	} {
+		if !strings.Contains(string(tokens), want) {
+			t.Errorf("design-tokens.css missing %q", want)
+		}
+	}
+
+	tp, err := embeddedStaticFiles.ReadFile("static/app/TerminalPanel.js")
+	if err != nil {
+		t.Fatalf("read TerminalPanel.js: %v", err)
+	}
+	for _, want := range []string{
+		`'MesloLGS NF', 'IBM Plex Mono', Menlo, Consolas, monospace`,
+		`document.fonts.load('13px "MesloLGS NF"', '\ue0b0')`,
+		`document.fonts.load('bold 13px "MesloLGS NF"', '\ue0b0')`,
+		`Promise.allSettled`,
+		`clearTextureAtlas`,
+		`terminal.refresh`,
+	} {
+		if !strings.Contains(string(tp), want) {
+			t.Errorf("TerminalPanel.js missing %q", want)
+		}
+	}
+}

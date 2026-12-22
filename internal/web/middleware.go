@@ -10,7 +10,7 @@ import (
 
 // Content types we want to gzip. Excludes text/event-stream (Pitfall 1:
 // buffered compression stalls SSE clients) and pre-compressed formats
-// (png, jpg, webp, woff2 — already compressed, re-encoding wastes CPU).
+// (png, jpg, webp, woff, woff2: already compressed, re-encoding wastes CPU).
 var gzipContentTypes = []string{
 	"text/html",
 	"text/css",
@@ -19,8 +19,6 @@ var gzipContentTypes = []string{
 	"application/json",
 	"image/svg+xml",
 	"application/manifest+json",
-	"font/woff",
-	"font/woff2",
 	"application/wasm",
 }
 

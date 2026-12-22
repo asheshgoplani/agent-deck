@@ -94,6 +94,41 @@ func TestMiddleware_DoesNotGzipEventStream(t *testing.T) {
 	}
 }
 
+func TestMiddleware_DoesNotGzipWebFonts(t *testing.T) {
+	cases := []struct {
+		name string
+		ct   string
+		path string
+		sig  string
+	}{
+		{name: "woff2", ct: "font/woff2", path: "/static/fonts/MesloLGS-NF-Regular.woff2", sig: "wOF2"},
+		{name: "woff", ct: "font/woff", path: "/static/fonts/test.woff", sig: "wOFF"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := bytes.Repeat([]byte(tc.sig), 1024) // 4 KB (> 1 KB threshold)
+			stub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.ct)
+				_, _ = w.Write(body)
+			})
+			srv := httptest.NewServer(gzipAndCacheStatic(stub))
+			defer srv.Close()
+
+			req, _ := http.NewRequest("GET", srv.URL+tc.path, nil)
+			req.Header.Set("Accept-Encoding", "gzip")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("request failed: %v", err)
+			}
+			defer resp.Body.Close()
+
+			if ce := resp.Header.Get("Content-Encoding"); ce == "gzip" {
+				t.Errorf("%s is already compressed and must NOT be gzipped", tc.ct)
+			}
+		})
+	}
+}
+
 func TestMiddleware_SkipsGzipBelowMinSize(t *testing.T) {
 	body := "small" // < 1 KB
 	stub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
