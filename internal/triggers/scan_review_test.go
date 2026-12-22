@@ -676,3 +676,59 @@ func TestScanUnitIDCannotRunAnotherJob(t *testing.T) {
 		}
 	}
 }
+
+func TestScanLaunchdEnvDoubleDashKeepsAssignments(t *testing.T) {
+	for _, tc := range []struct{ name, args string }{
+		{"assignment after --", "<string>--</string><string>MODE=prod</string>"},
+		{"two assignments after --", "<string>-i</string><string>--</string><string>MODE=prod</string><string>LEVEL=2</string>"},
+		{"no assignment", "<string>--</string>"},
+		{"assignment without --", "<string>MODE=prod</string>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "com.example.env.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.env</string>
+<key>ProgramArguments</key><array><string>/usr/bin/env</string>`+tc.args+`<string>agent-deck</string><string>session</string><string>send</string><string>ops</string><string>ping</string></array>
+</dict></plist>`)
+			found := Scan(ScanDirs{LaunchAgents: dir})
+			if len(found) != 1 || found[0].Verb != "send" || found[0].Target != "ops" {
+				t.Fatalf("found %+v, want send ops", found)
+			}
+		})
+	}
+}
+
+func TestScanSystemdQuotedOptions(t *testing.T) {
+	for _, tc := range []struct{ args, target, profile, source string }{
+		{`session send "--timeout" 30s ops-sys ping`, "ops-sys", "", ""},
+		{`session send '--timeout' "30s" 'ops sys' ping`, "ops sys", "", ""},
+		{`"-p" "my work" session send ops-sys ping`, "ops-sys", "my work", ""},
+		{`"session" "send" "--source" "heartbeat:ops" ops-sys ping`, "ops-sys", "", "heartbeat:ops"},
+		{`session send --source="heartbeat:my ops" ops-sys ping`, "ops-sys", "", "heartbeat:my ops"},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "send.service"), "[Service]\nExecStart=/usr/local/bin/agent-deck "+tc.args+"\n")
+			found := Scan(ScanDirs{SystemdUser: dir})
+			if len(found) != 1 || found[0].Verb != "send" || found[0].Target != tc.target ||
+				found[0].TargetProfile != tc.profile || found[0].Source != tc.source {
+				t.Fatalf("found %+v, want target=%q profile=%q source=%q", found, tc.target, tc.profile, tc.source)
+			}
+		})
+	}
+}
+
+// launchd passes ProgramArguments literally: quote characters are part of the value.
+func TestScanLaunchdKeepsLiteralQuotes(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "com.example.literal.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.literal</string>
+<key>ProgramArguments</key><array><string>/usr/local/bin/agent-deck</string><string>session</string><string>send</string><string>"--timeout"</string><string>30s</string></array>
+</dict></plist>`)
+	found := Scan(ScanDirs{LaunchAgents: dir})
+	if len(found) != 1 || found[0].Target != `"--timeout"` {
+		t.Fatalf("found %+v, want the literal quoted target", found)
+	}
+}
