@@ -44,8 +44,7 @@ type Target struct {
 
 // View is one trigger in `triggers --json` (docs: CONTRACT in #2702).
 // Every key is always present (empty when unknown) except last_fire and
-// muted_until and mute_targets, which are omitted, and noop_share_24h,
-// which is null. Only --all includes individual shared or absent policies.
+// muted_until, which are omitted, and noop_share_24h, which is null.
 type View struct {
 	ID           string     `json:"id"`
 	Host         string     `json:"host"`
@@ -67,8 +66,6 @@ type View struct {
 	MutedUntil   *time.Time `json:"muted_until,omitempty"`
 	Paused       bool       `json:"paused"`
 	Runnable     bool       `json:"runnable"`
-
-	MuteTargets []statedb.TriggerMuteTarget `json:"mute_targets,omitempty"`
 
 	// firesBySession is the 24 h fire count per receiving session id; it
 	// feeds the reverse view and the row badge.
@@ -98,9 +95,8 @@ func Build(rows []statedb.TriggerRow, stats map[string]*statedb.TriggerStats, re
 		v := View{
 			ID: r.ID, Host: r.Host, Kind: r.Kind, Source: r.Source, ConfigPath: r.ConfigPath,
 			Verb: r.Verb, Schedule: r.Schedule, Inferred: r.Inferred, unit: r.Unit, unitKind: r.UnitKind,
-			Target:      Target{AsWritten: r.Target, By: r.TargetBy, Profile: r.TargetProfile},
-			MuteTargets: r.MuteTargets,
-			Runnable:    r.Scanned && r.Unit != "" && (r.UnitKind == KindLaunchd || r.UnitKind == KindSystemd),
+			Target:   Target{AsWritten: r.Target, By: r.TargetBy, Profile: r.TargetProfile},
+			Runnable: r.Scanned && r.Unit != "" && (r.UnitKind == KindLaunchd || r.UnitKind == KindSystemd),
 		}
 		if v.Host == "" {
 			v.Host = host
@@ -172,8 +168,12 @@ func health(v View, last, active *statedb.TriggerFireRow) string {
 	return HealthOK
 }
 
-// IsProblem reports a row the "only problems" filter keeps.
+// IsProblem reports a row the "only problems" filter keeps. Absent muted
+// triggers are retained policies, not health problems.
 func (v View) IsProblem() bool {
+	if v.Origin == "absent" {
+		return false
+	}
 	return v.Health != HealthOK || (v.NoopShare24h != nil && *v.NoopShare24h >= NoisyShare)
 }
 
@@ -190,7 +190,7 @@ func (v View) Wakes(sessionID string) bool {
 func (v View) FiresAt(sessionID string) int { return v.firesBySession[sessionID] }
 
 // IsTriggerKind reports whether the row is a trigger by default (not a
-// session-to-session message and not a person at a shell).
+// session-to-session message, not a person at a shell, and not an absent mute).
 func (v View) IsTriggerKind() bool {
 	return v.Origin != "absent" && v.Kind != KindSession && v.Kind != KindCLI
 }
@@ -208,9 +208,6 @@ type Filter struct {
 func (f Filter) Apply(in []View) []View {
 	var out []View
 	for _, v := range in {
-		if !f.All {
-			v.MuteTargets = nil
-		}
 		if !f.All && !v.IsTriggerKind() && (v.Origin == "absent" || f.Kind != v.Kind) {
 			continue
 		}
@@ -354,15 +351,6 @@ func (v *View) CleanRemote() bool {
 	}
 	if v.Target.SessionID != "" && !remoteid.ValidSessionID(v.Target.SessionID) {
 		return false
-	}
-	for i := range v.MuteTargets {
-		m := &v.MuteTargets[i]
-		if !termtext.Safe(m.MuteID) {
-			return false
-		}
-		for _, f := range []*string{&m.UnitKind, &m.Unit, &m.Target, &m.Profile} {
-			*f = termtext.CleanField(*f)
-		}
 	}
 	for _, f := range []*string{&v.Host, &v.Kind, &v.Source, &v.ConfigPath, &v.Verb, &v.Schedule, &v.Origin,
 		&v.LastLine, &v.LastOutcome, &v.Health,

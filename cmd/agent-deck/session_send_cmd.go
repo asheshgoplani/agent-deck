@@ -255,7 +255,7 @@ func handleSessionSend(profile string, args []string) {
 		if *noTag {
 			fireSender = "" // --no-tag: never attributed to an inherited session
 		}
-		fire = newSendTriggerFire(storage.GetDB(), *sourceFlag, fireSender, sessionRef, storage.Profile(), message)
+		fire = newSendTriggerFire(storage.GetDB(), *sourceFlag, fireSender, sessionRef, profile, message)
 		cliExitHook = fire.onExit
 	}
 
@@ -275,8 +275,14 @@ func handleSessionSend(profile string, args []string) {
 	if fire != nil {
 		fire.sessionID = inst.ID
 		// A muted trigger's send is accepted and logged, never typed. The
-		// host job that sent it keeps running.
-		if until, mutedID := fire.mutedUntil(); !until.IsZero() {
+		// host job that sent it keeps running. Fail closed if the mute lookup
+		// still errors after retries so a muted job cannot slip through.
+		until, mutedID, muteErr := fire.mutedUntil()
+		if muteErr != nil {
+			out.Error(fmt.Sprintf("check trigger mute: %v", muteErr), ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
+		if !until.IsZero() {
 			fire.record(triggers.OutcomeMuted)
 			summary := fmt.Sprintf("Not delivered to '%s': %s is muted until %s (logged as muted)", inst.Title, mutedID, until.Local().Format("2006-01-02 15:04"))
 			mutedData := map[string]interface{}{

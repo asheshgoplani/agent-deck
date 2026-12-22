@@ -1,6 +1,7 @@
 package statedb
 
 import (
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -290,15 +291,15 @@ func TestReplaceScannedTriggersRekeyedMutes(t *testing.T) {
 		{"systemd", "poll", "ops", "work", later, later},
 		{"systemd", "other", "ops", "work", time.Time{}, time.Time{}},
 		{"launchd", "poll", "ops", "work", time.Time{}, time.Time{}},
-		{"systemd", "poll", "inbox", "work", time.Time{}, time.Time{}},
-		{"systemd", "poll", "ops", "home", time.Time{}, time.Time{}},
+		{"systemd", "poll", "inbox", "work", time.Time{}, until},
+		{"systemd", "poll", "ops", "home", time.Time{}, until},
 	} {
 		db := openTestDB(t)
-		old := TriggerRow{ID: "systemd:poll", Kind: "systemd", UnitKind: "systemd", Unit: "poll", Target: "ops", TargetProfile: "work"}
+		old := TriggerRow{ID: "heartbeat:old", Kind: "heartbeat", Source: "old", UnitKind: "systemd", Unit: "poll", Target: "ops", TargetProfile: "work"}
 		if err := db.ReplaceScannedTriggers([]TriggerRow{old}); err != nil {
 			t.Fatal(err)
 		}
-		// A send may already have created the destination row before the upgrade.
+		// A send may already have created the destination row before the rename.
 		next := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: tc.kind, Unit: tc.unit, Target: tc.target, TargetProfile: tc.profile}
 		if err := db.UpsertPushedTrigger(next); err != nil {
 			t.Fatal(err)
@@ -312,368 +313,78 @@ func TestReplaceScannedTriggersRekeyedMutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		if row, err := db.GetTrigger(next.ID); err != nil || row == nil || !row.Pushed || !row.MutedUntil.Equal(tc.want) {
-			t.Errorf("row = %+v, %v, want pushed with mute %v", row, err, tc.want)
+			t.Errorf("case %+v: row = %+v, %v, want pushed with mute %v", tc, row, err, tc.want)
+		}
+		// Original source mute is never deleted by a scan.
+		if got, err := db.TriggerMuteUntil(old.ID, time.Now()); err != nil || !got.Equal(until) {
+			t.Errorf("case %+v: old source mute = %v (%v), want %v", tc, got, err, until)
 		}
 	}
 }
 
-// Finding 1 (review comments 1 & 5): a push-only mute must survive when the
-// first scan discovers multiple units sharing that source, stay separate from
-// unit deadlines across rescans, never spread to individual units, and clear
-// on unmute.
-func TestPushOnlyMuteSurvivesSharedScan(t *testing.T) {
-	t.Run("shared transition, later deadline, second scan, no spread, unmute", func(t *testing.T) {
-		db := openTestDB(t)
-		now := time.Now().Truncate(time.Second)
-		srcUntil := now.Add(2 * time.Hour)
-		unitALater := now.Add(3 * time.Hour)
-		unitBEarlier := now.Add(1 * time.Hour)
-
-		if err := db.UpsertPushedTrigger(TriggerRow{
-			ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", Target: "ops", TargetProfile: "work", Verb: "send",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if ok, err := db.SetTriggerMute("heartbeat:ops", srcUntil); err != nil || !ok {
-			t.Fatalf("mute push-only: ok=%v err=%v", ok, err)
-		}
-
-		a := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "a", Target: "ops", TargetProfile: "work"}
-		b := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "b", Target: "ops", TargetProfile: "work"}
-		if err := db.ReplaceScannedTriggers([]TriggerRow{a, b}); err != nil {
-			t.Fatal(err)
-		}
-
-		// Immediately after first scan into shared units, both units, push sends, and listing must see srcUntil.
-		for _, unit := range []string{"a", "b", ""} {
-			got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", unit, "ops", "work", now)
-			if err != nil || !got.Equal(srcUntil) {
-				t.Fatalf("after first shared scan, unit %q TriggerMuteForSend = %v (%v), want %v", unit, got, err, srcUntil)
-			}
-		}
-		if row, err := db.GetTrigger("heartbeat:ops"); err != nil || row == nil || !row.MutedUntil.Equal(srcUntil) {
-			t.Fatalf("after first shared scan, GetTrigger = %+v (%v), want MutedUntil=%v", row, err, srcUntil)
-		}
-
-		// ListTriggers must expose the source-level policy separately without copying it into units a or b.
-		findTargets := func() map[string]TriggerMuteTarget {
-			t.Helper()
-			rows, err := db.ListTriggers()
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, r := range rows {
-				if r.ID == "heartbeat:ops" {
-					out := make(map[string]TriggerMuteTarget, len(r.MuteTargets))
-					for _, m := range r.MuteTargets {
-						out[m.Unit] = m
-					}
-					return out
-				}
-			}
-			t.Fatalf("heartbeat:ops missing from ListTriggers: %+v", rows)
-			return nil
-		}
-		targets := findTargets()
-		if len(targets) != 3 {
-			t.Fatalf("want 3 MuteTargets (source + a + b), got %+v", targets)
-		}
-		srcTarget, ok := targets[""]
-		if !ok || srcTarget.MutedUntil == nil || !srcTarget.MutedUntil.Equal(srcUntil) {
-			t.Fatalf("source-level MuteTarget = %+v, want MutedUntil=%v", srcTarget, srcUntil)
-		}
-		if targets["a"].MutedUntil != nil || targets["b"].MutedUntil != nil {
-			t.Fatalf("source-level mute copied into units: a=%+v b=%+v", targets["a"], targets["b"])
-		}
-
-		// Mute unit a later than source, unit b earlier than source: later deadline must win per unit and in listing.
-		if ok, err := db.SetTriggerMute(targets["a"].MuteID, unitALater); err != nil || !ok {
-			t.Fatalf("mute unit a: ok=%v err=%v", ok, err)
-		}
-		if ok, err := db.SetTriggerMute(targets["b"].MuteID, unitBEarlier); err != nil || !ok {
-			t.Fatalf("mute unit b: ok=%v err=%v", ok, err)
-		}
-		if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "a", "ops", "work", now); err != nil || !got.Equal(unitALater) {
-			t.Fatalf("unit a send = %v (%v), want %v", got, err, unitALater)
-		}
-		if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "b", "ops", "work", now); err != nil || !got.Equal(srcUntil) {
-			t.Fatalf("unit b send = %v (%v), want later source deadline %v", got, err, srcUntil)
-		}
-		if row, err := db.GetTrigger("heartbeat:ops"); err != nil || row == nil || !row.MutedUntil.Equal(unitALater) {
-			t.Fatalf("listing with later unit a = %+v (%v), want %v", row, err, unitALater)
-		}
-
-		// Second scan must preserve all three policies independently.
-		if err := db.ReplaceScannedTriggers([]TriggerRow{a, b}); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "a", "ops", "work", now); err != nil || !got.Equal(unitALater) {
-			t.Fatalf("after second scan, unit a send = %v (%v), want %v", got, err, unitALater)
-		}
-		if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "b", "ops", "work", now); err != nil || !got.Equal(srcUntil) {
-			t.Fatalf("after second scan, unit b send = %v (%v), want %v", got, err, srcUntil)
-		}
-		targets = findTargets()
-		if targets[""].MutedUntil == nil || !targets[""].MutedUntil.Equal(srcUntil) ||
-			targets["a"].MutedUntil == nil || !targets["a"].MutedUntil.Equal(unitALater) ||
-			targets["b"].MutedUntil == nil || !targets["b"].MutedUntil.Equal(unitBEarlier) {
-			t.Fatalf("after second scan, targets drifted: %+v", targets)
-		}
-
-		// Unmute unit b, then move b to a different source: b must NOT carry srcUntil or unitALater.
-		if ok, err := db.SetTriggerMute(targets["b"].MuteID, time.Time{}); err != nil || !ok {
-			t.Fatalf("unmute unit b: ok=%v err=%v", ok, err)
-		}
-		bOther := b
-		bOther.ID, bOther.Source = "heartbeat:other", "other"
-		if err := db.ReplaceScannedTriggers([]TriggerRow{a, bOther}); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := db.TriggerMuteForSend("heartbeat:other", "systemd", "b", "ops", "work", now); err != nil || !got.IsZero() {
-			t.Fatalf("moved unit b inherited mute %v (%v), want zero", got, err)
-		}
-
-		// Restore shared scan, then unmute the source-level policy via its mute_id.
-		if err := db.ReplaceScannedTriggers([]TriggerRow{a, b}); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "b", "ops", "work", now); err != nil || !got.Equal(srcUntil) {
-			t.Fatalf("rejoined unit b = %v (%v), want %v", got, err, srcUntil)
-		}
-		if ok, err := db.SetTriggerMute(srcTarget.MuteID, time.Time{}); err != nil || !ok {
-			t.Fatalf("unmute source-level policy: ok=%v err=%v", ok, err)
-		}
-		if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "b", "ops", "work", now); err != nil || !got.IsZero() {
-			t.Fatalf("unit b after source unmute = %v (%v), want zero", got, err)
-		}
-		if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "a", "ops", "work", now); err != nil || !got.Equal(unitALater) {
-			t.Fatalf("unit a after source unmute = %v (%v), want %v", got, err, unitALater)
-		}
-		if targetsAfter := findTargets(); len(targetsAfter) != 2 {
-			t.Fatalf("source policy remained in MuteTargets after unmute: %+v", targetsAfter)
-		}
-
-		// Rescan after unmute keeps source policy cleared; unmuting unit a clears the rest.
-		if err := db.ReplaceScannedTriggers([]TriggerRow{a, b}); err != nil {
-			t.Fatal(err)
-		}
-		if ok, err := db.SetTriggerMute(targets["a"].MuteID, time.Time{}); err != nil || !ok {
-			t.Fatalf("unmute unit a: ok=%v err=%v", ok, err)
-		}
-		if row, err := db.GetTrigger("heartbeat:ops"); err != nil || row == nil || !row.MutedUntil.IsZero() {
-			t.Fatalf("after full unmute, GetTrigger = %+v (%v), want zero", row, err)
-		}
-		for _, unit := range []string{"a", "b", ""} {
-			if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", unit, "ops", "work", now); err != nil || !got.IsZero() {
-				t.Fatalf("after full unmute, unit %q send = %v (%v), want zero", unit, got, err)
-			}
-		}
-	})
-
-	t.Run("bare unmute clears source mute when single unit or all units absent", func(t *testing.T) {
-		db := openTestDB(t)
-		now := time.Now().Truncate(time.Second)
-		srcUntil := now.Add(2 * time.Hour)
-		if err := db.UpsertPushedTrigger(TriggerRow{
-			ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", Target: "ops", TargetProfile: "work", Verb: "send",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if ok, err := db.SetTriggerMute("heartbeat:ops", srcUntil); err != nil || !ok {
-			t.Fatalf("mute push-only: ok=%v err=%v", ok, err)
-		}
-		a := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "a", Target: "ops", TargetProfile: "work"}
-		b := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "b", Target: "ops", TargetProfile: "work"}
-		if err := db.ReplaceScannedTriggers([]TriggerRow{a, b}); err != nil {
-			t.Fatal(err)
-		}
-		// Ambiguous bare unmute must still be rejected while shared.
-		if ok, err := db.SetTriggerMute("heartbeat:ops", time.Time{}); err == nil || ok {
-			t.Fatalf("bare unmute on shared source succeeded: ok=%v err=%v", ok, err)
-		}
-		// Remove both units: pushed row retains source mute, and bare unmute clears it.
-		if err := db.ReplaceScannedTriggers(nil); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := db.TriggerMuteForSend("heartbeat:ops", "", "", "ops", "work", now); err != nil || !got.Equal(srcUntil) {
-			t.Fatalf("absent shared pushed row = %v (%v), want %v", got, err, srcUntil)
-		}
-		if ok, err := db.SetTriggerMute("heartbeat:ops", time.Time{}); err != nil || !ok {
-			t.Fatalf("bare unmute after units vanished: ok=%v err=%v", ok, err)
-		}
-		if err := db.ReplaceScannedTriggers([]TriggerRow{a, b}); err != nil {
-			t.Fatal(err)
-		}
-		for _, unit := range []string{"a", "b"} {
-			if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", unit, "ops", "work", now); err != nil || !got.IsZero() {
-				t.Fatalf("rescan after bare unmute revived mute for %s: %v (%v)", unit, got, err)
-			}
-		}
-	})
-}
-
-// An empty (unknown) scanned profile matches any send profile in the same DB,
-// while two known different profiles never share a mute.
-func TestTriggerMuteUnknownProfileMatching(t *testing.T) {
+func TestTriggerMutesLifecycleAndCleanup(t *testing.T) {
+	db := openTestDB(t)
 	now := time.Now().Truncate(time.Second)
 	until := now.Add(time.Hour)
 
-	cases := []struct {
-		name        string
-		scanProfile string
-		sendProfile string
-		wantMuted   bool
-	}{
-		{"unknown scan matches default send", "", "default", true},
-		{"unknown scan matches work send", "", "work", true},
-		{"unknown scan matches unknown send", "", "", true},
-		{"default scan matches unknown send", "default", "", true},
-		{"work scan matches unknown send", "work", "", true},
-		{"work scan matches work send", "work", "work", true},
-		{"work scan does not match default send", "work", "default", false},
-		{"default scan does not match work send", "default", "work", false},
-		{"two distinct known profiles never share mute", "work", "home", false},
+	unit := TriggerRow{
+		ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops",
+		UnitKind: "systemd", Unit: "poll", ConfigPath: "/u/poll.service", Target: "ops",
+	}
+	if err := db.ReplaceScannedTriggers([]TriggerRow{unit}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.SetTriggerMute(unit.ID, until); err != nil || !ok {
+		t.Fatalf("mute: ok=%v err=%v", ok, err)
+	}
+	// Remove unit: trigger row vanishes, mute survives in trigger_mutes.
+	if err := db.ReplaceScannedTriggers(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.TriggerMuteUntil(unit.ID, now); err != nil || !got.Equal(until) {
+		t.Fatalf("absent TriggerMuteUntil = %v (%v), want %v", got, err, until)
+	}
+	if row, err := db.GetTrigger(unit.ID); err != nil || row == nil || row.Scanned || row.Pushed || !row.MutedUntil.Equal(until) || row.Kind != "heartbeat" || row.Source != "ops" {
+		t.Fatalf("absent GetTrigger = %+v (%v)", row, err)
+	}
+	// Unmute absent trigger by plain ID really removes it.
+	if ok, err := db.SetTriggerMute(unit.ID, time.Time{}); err != nil || !ok {
+		t.Fatalf("unmute absent: ok=%v err=%v", ok, err)
+	}
+	if row, err := db.GetTrigger(unit.ID); err != nil || row != nil {
+		t.Fatalf("after unmute absent, GetTrigger = %+v (%v), want nil", row, err)
+	}
+	if got, err := db.TriggerMuteUntil(unit.ID, now); err != nil || !got.IsZero() {
+		t.Fatalf("after unmute absent, TriggerMuteUntil = %v (%v), want zero", got, err)
 	}
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			db := openTestDB(t)
-			u := TriggerRow{
-				ID: "systemd:poll", Kind: "systemd", Source: "poll",
-				UnitKind: "systemd", Unit: "poll", Target: "ops", TargetProfile: tc.scanProfile,
-			}
-			if err := db.ReplaceScannedTriggers([]TriggerRow{u}); err != nil {
-				t.Fatal(err)
-			}
-			if ok, err := db.SetTriggerMute(u.ID, until); err != nil || !ok {
-				t.Fatalf("mute: ok=%v err=%v", ok, err)
-			}
-			for _, unit := range []string{"poll", ""} {
-				got, err := db.TriggerMuteForSend(u.ID, "systemd", unit, "ops", tc.sendProfile, now)
-				if err != nil {
-					t.Fatalf("unit=%q TriggerMuteForSend error: %v", unit, err)
-				}
-				if tc.wantMuted && !got.Equal(until) {
-					t.Fatalf("unit=%q TriggerMuteForSend = %v, want %v", unit, got, until)
-				}
-				if !tc.wantMuted && !got.IsZero() {
-					t.Fatalf("unit=%q TriggerMuteForSend = %v, want zero", unit, got)
-				}
-			}
-		})
+	// Expired mutes are hidden immediately and cleaned up on the next scan.
+	if _, err := db.db.Exec(`INSERT INTO trigger_mutes (id, muted_until, kind, source) VALUES ('heartbeat:expired', ?, 'heartbeat', 'expired')`, now.Add(-time.Minute).Unix()); err != nil {
+		t.Fatal(err)
 	}
-
-	t.Run("shared unknown-profile row lists empty profile and matches any send profile", func(t *testing.T) {
-		db := openTestDB(t)
-		a := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "a", Target: "ops"}
-		b := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "b", Target: "ops"}
-		if err := db.ReplaceScannedTriggers([]TriggerRow{a, b}); err != nil {
-			t.Fatal(err)
-		}
-		rows, err := db.ListTriggers()
-		if err != nil || len(rows) != 1 || len(rows[0].MuteTargets) != 2 {
-			t.Fatalf("ListTriggers = %+v (%v)", rows, err)
-		}
-		for _, m := range rows[0].MuteTargets {
-			if m.Profile != "" {
-				t.Fatalf("unknown profile guessed as %q in %+v", m.Profile, m)
-			}
-			if m.Unit == "a" {
-				if ok, err := db.SetTriggerMute(m.MuteID, until); err != nil || !ok {
-					t.Fatalf("mute a: ok=%v err=%v", ok, err)
-				}
-			}
-		}
-		for _, prof := range []string{"default", "work", ""} {
-			if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "a", "ops", prof, now); err != nil || !got.Equal(until) {
-				t.Fatalf("profile %q TriggerMuteForSend = %v (%v), want %v", prof, got, err, until)
-			}
-		}
-	})
+	if row, err := db.GetTrigger("heartbeat:expired"); err != nil || row != nil {
+		t.Fatalf("expired mute returned by GetTrigger: %+v (%v)", row, err)
+	}
+	if err := db.ReplaceScannedTriggers(nil); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM trigger_mutes WHERE id = 'heartbeat:expired'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("expired mute not pruned: count=%d err=%v", count, err)
+	}
 }
 
-// Finding 3 (review comment 3): mute/unmute must not reset the 7-day
-// verification age of an unverifiable scan-only row, and existing DBs migrate
-// safely without losing mutes.
-func TestTriggerMuteDoesNotResetVerificationAge(t *testing.T) {
-	t.Run("8 days old with mute and unmute removed on first failed scan", func(t *testing.T) {
-		db := openTestDB(t)
-		now := time.Now().Truncate(time.Second)
-		path := "/units/old.service"
-		row := TriggerRow{ID: "systemd:old", Kind: "systemd", Source: "old", UnitKind: "systemd", Unit: "old", ConfigPath: path, Target: "ops"}
-		if err := db.ReplaceScannedTriggers([]TriggerRow{row}); err != nil {
-			t.Fatal(err)
-		}
-		eightDaysAgo := now.Add(-8 * 24 * time.Hour).Unix()
-		if _, err := db.db.Exec(`UPDATE triggers SET verified_at = ?, updated_at = ? WHERE id = ?`, eightDaysAgo, eightDaysAgo, row.ID); err != nil {
-			t.Fatal(err)
-		}
-		if ok, err := db.SetTriggerMute(row.ID, now.Add(time.Hour)); err != nil || !ok {
-			t.Fatalf("mute: ok=%v err=%v", ok, err)
-		}
-		if ok, err := db.SetTriggerMute(row.ID, time.Time{}); err != nil || !ok {
-			t.Fatalf("unmute: ok=%v err=%v", ok, err)
-		}
-		status := &TriggerScanStatus{Failed: map[string]bool{path: true}}
-		if err := db.ApplyTriggerScan(nil, status); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := db.GetTrigger(row.ID); err != nil || got != nil {
-			t.Fatalf("8-day-old unverifiable row survived after mute+unmute: %+v (%v)", got, err)
-		}
-	})
-
-	t.Run("seven-day boundary ages after mute and unmute", func(t *testing.T) {
-		baseNow := time.Now().Truncate(time.Second)
-		sevenDays := int64(maxScanAge / time.Second)
-		for _, tc := range []struct {
-			name     string
-			ageSec   int64
-			wantKept bool
-		}{
-			{"just under 7 days", sevenDays - 1, true},
-			{"exactly at 7 days", sevenDays, false},
-			{"just over 7 days", sevenDays + 1, false},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				db := openTestDB(t)
-				path := "/units/boundary.service"
-				row := TriggerRow{ID: "systemd:boundary", Kind: "systemd", Source: "boundary", UnitKind: "systemd", Unit: "boundary", ConfigPath: path, Target: "ops"}
-				if err := db.applyTriggerScanAt([]TriggerRow{row}, nil, baseNow.Unix()-tc.ageSec); err != nil {
-					t.Fatal(err)
-				}
-				if ok, err := db.SetTriggerMute(row.ID, baseNow.Add(time.Hour)); err != nil || !ok {
-					t.Fatalf("mute: ok=%v err=%v", ok, err)
-				}
-				if ok, err := db.SetTriggerMute(row.ID, time.Time{}); err != nil || !ok {
-					t.Fatalf("unmute: ok=%v err=%v", ok, err)
-				}
-				status := &TriggerScanStatus{Failed: map[string]bool{path: true}}
-				if err := db.applyTriggerScanAt(nil, status, baseNow.Unix()); err != nil {
-					t.Fatal(err)
-				}
-				got, err := db.GetTrigger(row.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if tc.wantKept {
-					if got == nil || got.Scanned || got.Unit != "" {
-						t.Fatalf("age %ds: want retained unbound row, got %+v", tc.ageSec, got)
-					}
-				} else if got != nil {
-					t.Fatalf("age %ds: want immediate removal, got %+v", tc.ageSec, got)
-				}
-			})
-		}
-	})
-
-	t.Run("existing database migrates verified_at and source_muted_until safely", func(t *testing.T) {
+func TestTriggerMutesMigrationAndCompatibility(t *testing.T) {
+	t.Run("migrates main DB once and older binary queries keep working", func(t *testing.T) {
 		db, err := Open(filepath.Join(t.TempDir(), "state.db"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = db.Close() })
-		// Create a pre-migration triggers table (no verified_at, no source_muted_until).
+		// Pre-change main schema: triggers + metadata, no trigger_mutes table.
+		if _, err := db.db.Exec(`CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT)`); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := db.db.Exec(`CREATE TABLE triggers (
 			id TEXT PRIMARY KEY, kind TEXT NOT NULL, source TEXT NOT NULL,
 			host TEXT NOT NULL DEFAULT '', config_path TEXT NOT NULL DEFAULT '', verb TEXT NOT NULL DEFAULT '',
@@ -684,126 +395,393 @@ func TestTriggerMuteDoesNotResetVerificationAge(t *testing.T) {
 			t.Fatal(err)
 		}
 		now := time.Now().Truncate(time.Second)
-		eightDaysAgo := now.Add(-8 * 24 * time.Hour).Unix()
-		pushUntil := now.Add(2 * time.Hour)
-		if _, err := db.db.Exec(`INSERT INTO triggers (id, kind, source, config_path, unit, unit_kind, scanned, created_at, updated_at)
-			VALUES ('systemd:legacy', 'systemd', 'legacy', '/units/legacy.service', 'legacy', 'systemd', 1, ?, ?)`,
-			eightDaysAgo, eightDaysAgo); err != nil {
+		until := now.Add(2 * time.Hour)
+		if _, err := db.db.Exec(`INSERT INTO triggers (id, kind, source, unit, unit_kind, scanned, muted_until, created_at, updated_at)
+			VALUES ('heartbeat:old', 'heartbeat', 'old', 'poll', 'systemd', 1, ?, ?, ?)`,
+			until.Unix(), now.Unix(), now.Unix()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.db.Exec(`INSERT INTO triggers (id, kind, source, target, target_profile, pushed, scanned, muted_until, created_at, updated_at)
-			VALUES ('heartbeat:legacy', 'heartbeat', 'legacy', 'ops', 'work', 1, 0, ?, ?, ?)`,
-			pushUntil.Unix(), now.Unix(), now.Unix()); err != nil {
+		if _, err := db.db.Exec(`INSERT INTO triggers (id, kind, source, unit, unit_kind, scanned, muted_until, created_at, updated_at)
+			VALUES ('heartbeat:past', 'heartbeat', 'past', 'past', 'systemd', 1, ?, ?, ?)`,
+			now.Add(-time.Hour).Unix(), now.Unix(), now.Unix()); err != nil {
 			t.Fatal(err)
 		}
-		// Migrate twice to verify idempotency.
 		if err := db.Migrate(); err != nil {
 			t.Fatalf("Migrate 1: %v", err)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:old", now); err != nil || !got.Equal(until) {
+			t.Fatalf("migrated mute = %v (%v), want %v", got, err, until)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:past", now); err != nil || !got.IsZero() {
+			t.Fatalf("expired mute migrated = %v (%v), want zero", got, err)
+		}
+		// Unmute, then simulate an older binary writing triggers.muted_until and re-run Migrate:
+		// one-time migration must NOT re-insert into trigger_mutes, while lookup still honors the older binary mute.
+		if ok, err := db.SetTriggerMute("heartbeat:old", time.Time{}); err != nil || !ok {
+			t.Fatalf("unmute: ok=%v err=%v", ok, err)
+		}
+		if _, err := db.db.Exec(`UPDATE triggers SET muted_until = ? WHERE id = 'heartbeat:old'`, until.Unix()); err != nil {
+			t.Fatal(err)
 		}
 		if err := db.Migrate(); err != nil {
 			t.Fatalf("Migrate 2: %v", err)
 		}
-		// Mute + unmute the migrated 8-day-old scanned row, then one failed scan must drop it.
-		if ok, err := db.SetTriggerMute("systemd:legacy", now.Add(time.Hour)); err != nil || !ok {
-			t.Fatalf("mute legacy: ok=%v err=%v", ok, err)
+		var tmCount int
+		if err := db.db.QueryRow(`SELECT COUNT(*) FROM trigger_mutes WHERE id = 'heartbeat:old'`).Scan(&tmCount); err != nil || tmCount != 0 {
+			t.Fatalf("second Migrate re-imported into trigger_mutes: count=%d err=%v", tmCount, err)
 		}
-		if ok, err := db.SetTriggerMute("systemd:legacy", time.Time{}); err != nil || !ok {
-			t.Fatalf("unmute legacy: ok=%v err=%v", ok, err)
+		if got, err := db.TriggerMuteUntil("heartbeat:old", now); err != nil || !got.Equal(until) {
+			t.Fatalf("older binary mute not honored by TriggerMuteUntil: %v (%v), want %v", got, err, until)
 		}
-		if err := db.ApplyTriggerScan(nil, &TriggerScanStatus{Failed: map[string]bool{"/units/legacy.service": true}}); err != nil {
+		// Re-mute and verify older main binary SELECT/INSERT still work against triggers.
+		if ok, err := db.SetTriggerMute("heartbeat:old", until); err != nil || !ok {
+			t.Fatalf("remute: ok=%v err=%v", ok, err)
+		}
+		var legacyMuted int64
+		if err := db.db.QueryRow(`SELECT muted_until FROM triggers WHERE id = 'heartbeat:old'`).Scan(&legacyMuted); err != nil || legacyMuted != until.Unix() {
+			t.Fatalf("legacy triggers.muted_until = %d (%v), want %d", legacyMuted, err, until.Unix())
+		}
+		// Survives unit removal on rescan.
+		if err := db.ReplaceScannedTriggers(nil); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := db.GetTrigger("systemd:legacy"); err != nil || got != nil {
-			t.Fatalf("migrated 8-day-old row survived mute+unmute: %+v (%v)", got, err)
+		if got, err := db.TriggerMuteUntil("heartbeat:old", now); err != nil || !got.Equal(until) {
+			t.Fatalf("migrated mute lost after removal: %v (%v)", got, err)
 		}
-		// Pre-existing push-only mute must survive migration and a first shared scan.
-		a := TriggerRow{ID: "heartbeat:legacy", Kind: "heartbeat", Source: "legacy", UnitKind: "systemd", Unit: "a", Target: "ops", TargetProfile: "work"}
-		b := TriggerRow{ID: "heartbeat:legacy", Kind: "heartbeat", Source: "legacy", UnitKind: "systemd", Unit: "b", Target: "ops", TargetProfile: "work"}
-		if err := db.ReplaceScannedTriggers([]TriggerRow{a, b}); err != nil {
+	})
+
+	t.Run("unreleased 3751 database opens and runs without crashing", func(t *testing.T) {
+		db, err := Open(filepath.Join(t.TempDir(), "state.db"))
+		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := db.TriggerMuteForSend("heartbeat:legacy", "systemd", "a", "ops", "work", now); err != nil || !got.Equal(pushUntil) {
-			t.Fatalf("migrated push-only mute lost after shared scan: %v (%v), want %v", got, err, pushUntil)
+		t.Cleanup(func() { _ = db.Close() })
+		if _, err := db.db.Exec(`CREATE TABLE triggers (
+			id TEXT PRIMARY KEY, kind TEXT NOT NULL, source TEXT NOT NULL,
+			host TEXT NOT NULL DEFAULT '', config_path TEXT NOT NULL DEFAULT '', verb TEXT NOT NULL DEFAULT '',
+			target TEXT NOT NULL DEFAULT '', target_by TEXT NOT NULL DEFAULT '', target_profile TEXT NOT NULL DEFAULT '',
+			schedule TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL DEFAULT '', unit_kind TEXT NOT NULL DEFAULT '',
+			pushed INTEGER NOT NULL DEFAULT 0, scanned INTEGER NOT NULL DEFAULT 0, inferred INTEGER NOT NULL DEFAULT 0,
+			muted_until INTEGER NOT NULL DEFAULT 0, source_muted_until INTEGER NOT NULL DEFAULT 0,
+			verified_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.db.Exec(`CREATE TABLE trigger_scan_targets (
+			unit_kind TEXT NOT NULL, unit TEXT NOT NULL, target TEXT NOT NULL, target_profile TEXT NOT NULL,
+			id TEXT NOT NULL, config_path TEXT NOT NULL, last_seen INTEGER NOT NULL,
+			misses INTEGER NOT NULL, muted_until INTEGER NOT NULL,
+			PRIMARY KEY (unit_kind, unit, target, target_profile))`); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Migrate(); err != nil {
+			t.Fatalf("Migrate on 3751 DB: %v", err)
+		}
+		row := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "a", Target: "ops"}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{row}); err != nil {
+			t.Fatalf("scan on 3751 DB: %v", err)
+		}
+		until := time.Now().Add(time.Hour).Truncate(time.Second)
+		if ok, err := db.SetTriggerMute("heartbeat:ops", until); err != nil || !ok {
+			t.Fatalf("mute on 3751 DB: ok=%v err=%v", ok, err)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:ops", time.Now()); err != nil || !got.Equal(until) {
+			t.Fatalf("lookup on 3751 DB: %v (%v)", got, err)
 		}
 	})
 }
 
-// Finding 4 (review comment 4): a concurrent scan committing between the
-// scanned-identity lookup and source-level mute read must observe one
-// consistent snapshot and never miss an active mute.
-func TestTriggerMuteForSendSnapshotIsolation(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		scan []TriggerRow
-	}{
-		{
-			name: "push-only to single unit",
-			scan: []TriggerRow{{
-				ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops",
-				UnitKind: "systemd", Unit: "a", Target: "ops", TargetProfile: "work",
-			}},
-		},
-		{
-			name: "push-only to shared units",
-			scan: []TriggerRow{
-				{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "a", Target: "ops", TargetProfile: "work"},
-				{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "b", Target: "ops", TargetProfile: "work"},
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "state.db")
-			db, err := Open(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = db.Close() })
-			if err := db.Migrate(); err != nil {
-				t.Fatal(err)
-			}
-			writer, err := Open(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = writer.Close() })
+func TestTriggerMuteConcurrentScanAndLookup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
 
-			now := time.Now().Truncate(time.Second)
-			until := now.Add(time.Hour)
-			if err := db.UpsertPushedTrigger(TriggerRow{
-				ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", Target: "ops", TargetProfile: "work", Verb: "send",
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if ok, err := db.SetTriggerMute("heartbeat:ops", until); err != nil || !ok {
-				t.Fatalf("mute: ok=%v err=%v", ok, err)
-			}
-
-			var scanErr error
-			restore := db.setTriggerMuteReadHookForTest(func() {
-				done := make(chan struct{})
-				go func() {
-					defer close(done)
-					scanErr = writer.ReplaceScannedTriggers(tc.scan)
-				}()
-				<-done
-			})
-			defer restore()
-
-			got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "a", "ops", "work", now)
-			if err != nil {
-				t.Fatalf("TriggerMuteForSend error: %v", err)
-			}
-			if scanErr != nil {
-				t.Fatalf("concurrent scan error: %v", scanErr)
-			}
-			if !got.Equal(until) {
-				t.Fatalf("TriggerMuteForSend during concurrent scan = %v, want %v", got, until)
-			}
-		})
+	now := time.Now().Truncate(time.Second)
+	until := now.Add(time.Hour)
+	a := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "a", Target: "ops", TargetProfile: "work"}
+	b := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "b", Target: "ops", TargetProfile: "work"}
+	if err := db.ReplaceScannedTriggers([]TriggerRow{a}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.SetTriggerMute("heartbeat:ops", until); err != nil || !ok {
+		t.Fatalf("mute: ok=%v err=%v", ok, err)
 	}
 
-	t.Run("concurrent scan and mute lookup under race detector", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "state.db")
+	done := make(chan error, 3)
+	// Writer 1: scans cycling single, shared, source-rename copy, and absent.
+	bCopy := TriggerRow{ID: "heartbeat:copied", Kind: "heartbeat", Source: "copied", UnitKind: "systemd", Unit: "a", Target: "ops", TargetProfile: "work"}
+	go func() {
+		for i := 0; i < 30; i++ {
+			var rows []TriggerRow
+			switch i % 4 {
+			case 0:
+				rows = []TriggerRow{a}
+			case 1:
+				rows = []TriggerRow{a, b}
+			case 2:
+				rows = []TriggerRow{bCopy}
+			case 3:
+				rows = nil
+			}
+			if err := writer.ReplaceScannedTriggers(rows); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	// Writer 2: concurrent mute writes on an unrelated trigger to generate real SQLite lock contention.
+	if err := db.UpsertPushedTrigger(TriggerRow{ID: "heartbeat:churn", Kind: "heartbeat", Source: "churn"}); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for i := 0; i < 30; i++ {
+			deadline := until
+			if i%2 == 1 {
+				deadline = time.Time{}
+			}
+			if ok, err := writer.SetTriggerMute("heartbeat:churn", deadline); err != nil || !ok {
+				done <- fmt.Errorf("churn %d: ok=%v err=%v", i, ok, err)
+				return
+			}
+		}
+		done <- nil
+	}()
+	// Reader: continuous mute lookups while scans, renames, and mute writes contend.
+	go func() {
+		for i := 0; i < 60; i++ {
+			got, err := db.TriggerMuteUntil("heartbeat:ops", now)
+			if err != nil {
+				done <- err
+				return
+			}
+			if !got.Equal(until) {
+				done <- fmt.Errorf("iteration %d: TriggerMuteUntil = %v, want %v", i, got, until)
+				return
+			}
+		}
+		done <- nil
+	}()
+	for range 3 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTriggerMuteRuling3UnitBackstopAndSourceCopy(t *testing.T) {
+	t.Run("unit id to source id keeps unit backstop, shows in list, replaces on shorter mute, clears both on unmute", func(t *testing.T) {
+		db := openTestDB(t)
+		now := time.Now().Truncate(time.Second)
+		longUntil := now.Add(24 * time.Hour)
+		shortUntil := now.Add(10 * time.Minute)
+
+		u := TriggerRow{ID: "systemd:poll", Kind: "systemd", Source: "poll", UnitKind: "systemd", Unit: "poll", Target: "ops"}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{u}); err != nil {
+			t.Fatal(err)
+		}
+		// Mark pushed=1 (Neon MF1 reproduction).
+		if err := db.UpsertPushedTrigger(u); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := db.SetTriggerMute("systemd:poll", longUntil); err != nil || !ok {
+			t.Fatalf("mute unit id: ok=%v err=%v", ok, err)
+		}
+		// Unit gains --source heartbeat:poll: no carry to heartbeat:poll in trigger_mutes; unit-id backstop remains.
+		named := TriggerRow{ID: "heartbeat:poll", Kind: "heartbeat", Source: "poll", UnitKind: "systemd", Unit: "poll", Target: "ops"}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{named}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := db.TriggerMuteUntil("systemd:poll", now); err != nil || !got.Equal(longUntil) {
+			t.Fatalf("unit-id backstop lost: got %v (%v), want %v", got, err, longUntil)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:poll", now); err != nil || !got.IsZero() {
+			t.Fatalf("unit id should not carry onto source id: got %v (%v), want zero", got, err)
+		}
+		if row, err := db.GetTrigger("heartbeat:poll"); err != nil || row == nil || !row.MutedUntil.Equal(longUntil) {
+			t.Fatalf("GetTrigger(heartbeat:poll) should show later of source and unit mute: %+v (%v)", row, err)
+		}
+		// Shorter re-mute on heartbeat:poll replaces the older unit-id mute so it really counts.
+		if ok, err := db.SetTriggerMute("heartbeat:poll", shortUntil); err != nil || !ok {
+			t.Fatalf("shorter re-mute: ok=%v err=%v", ok, err)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:poll", now); err != nil || !got.Equal(shortUntil) {
+			t.Fatalf("source mute after shorter re-mute = %v (%v), want %v", got, err, shortUntil)
+		}
+		if got, err := db.TriggerMuteUntil("systemd:poll", now); err != nil || !got.Equal(shortUntil) {
+			t.Fatalf("unit-id backstop after shorter re-mute = %v (%v), want %v", got, err, shortUntil)
+		}
+		// Unmute heartbeat:poll clears both so the job really sends.
+		if ok, err := db.SetTriggerMute("heartbeat:poll", time.Time{}); err != nil || !ok {
+			t.Fatalf("unmute: ok=%v err=%v", ok, err)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:poll", now); err != nil || !got.IsZero() {
+			t.Fatalf("source still muted after unmute: %v (%v)", got, err)
+		}
+		if got, err := db.TriggerMuteUntil("systemd:poll", now); err != nil || !got.IsZero() {
+			t.Fatalf("unit-id backstop still muted after unmute (Neon MF1): %v (%v)", got, err)
+		}
+	})
+
+	t.Run("unit id works in GetTrigger, mute and unmute while live row runs under named source", func(t *testing.T) {
+		db := openTestDB(t)
+		now := time.Now().Truncate(time.Second)
+		longUntil := now.Add(24 * time.Hour)
+		shortUntil := now.Add(10 * time.Minute)
+
+		// 1. Scan-only unit muted under unit ID, then gains named --source.
+		u := TriggerRow{ID: "systemd:poll", Kind: "systemd", Source: "poll", UnitKind: "systemd", Unit: "poll", Target: "ops"}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{u}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := db.SetTriggerMute("systemd:poll", longUntil); err != nil || !ok {
+			t.Fatalf("mute unit id: ok=%v err=%v", ok, err)
+		}
+		named := TriggerRow{ID: "heartbeat:poll", Kind: "heartbeat", Source: "poll", UnitKind: "systemd", Unit: "poll", Target: "ops"}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{named}); err != nil {
+			t.Fatal(err)
+		}
+		if row, err := db.GetTrigger("systemd:poll"); err != nil || row == nil || !row.MutedUntil.Equal(longUntil) {
+			t.Fatalf("GetTrigger(systemd:poll) while live under heartbeat:poll = %+v (%v), want muted until %v", row, err, longUntil)
+		}
+		if ok, err := db.SetTriggerMute("systemd:poll", shortUntil); err != nil || !ok {
+			t.Fatalf("shorten mute by unit id: ok=%v err=%v", ok, err)
+		}
+		if got, err := db.TriggerMuteUntil("systemd:poll", now); err != nil || !got.Equal(shortUntil) {
+			t.Fatalf("unit mute after shorten = %v (%v), want %v", got, err, shortUntil)
+		}
+		if ok, err := db.SetTriggerMute("systemd:poll", time.Time{}); err != nil || !ok {
+			t.Fatalf("unmute by unit id: ok=%v err=%v", ok, err)
+		}
+		if got, err := db.TriggerMuteUntil("systemd:poll", now); err != nil || !got.IsZero() {
+			t.Fatalf("unit mute after unmute = %v (%v), want zero", got, err)
+		}
+
+		// 2. Unmuted live unit running under named source can be fetched and muted by its unit ID alone.
+		if row, err := db.GetTrigger("systemd:poll"); err != nil || row == nil || !row.MutedUntil.IsZero() {
+			t.Fatalf("GetTrigger(systemd:poll) unmuted = %+v (%v), want live unmuted row", row, err)
+		}
+		if ok, err := db.SetTriggerMute("systemd:poll", longUntil); err != nil || !ok {
+			t.Fatalf("fresh mute by unit id while live under named source: ok=%v err=%v", ok, err)
+		}
+		if got, err := db.TriggerMuteUntil("systemd:poll", now); err != nil || !got.Equal(longUntil) {
+			t.Fatalf("unit mute = %v (%v), want %v", got, err, longUntil)
+		}
+		// Muting unit ID alone must NOT mute the shared source ID for other senders.
+		if got, err := db.TriggerMuteUntil("heartbeat:poll", now); err != nil || !got.IsZero() {
+			t.Fatalf("source id unexpectedly muted by unit-id mute: %v (%v)", got, err)
+		}
+		if row, err := db.GetTrigger("heartbeat:poll"); err != nil || row == nil || !row.MutedUntil.Equal(longUntil) {
+			t.Fatalf("GetTrigger(heartbeat:poll) = %+v (%v), want %v", row, err, longUntil)
+		}
+		if rows, err := db.ListTriggers(); err != nil || len(rows) != 1 || rows[0].ID != "heartbeat:poll" {
+			t.Fatalf("ListTriggers() = %+v (%v), want single heartbeat:poll row", rows, err)
+		}
+		if ok, err := db.SetTriggerMute("systemd:poll", time.Time{}); err != nil || !ok {
+			t.Fatalf("unmute fresh unit-id mute: ok=%v err=%v", ok, err)
+		}
+	})
+
+	t.Run("source a to source b copies once and keeps a", func(t *testing.T) {
+		db := openTestDB(t)
+		now := time.Now().Truncate(time.Second)
+		until := now.Add(time.Hour)
+
+		a := TriggerRow{ID: "heartbeat:a", Kind: "heartbeat", Source: "a", UnitKind: "systemd", Unit: "x", Target: "ops"}
+		b := TriggerRow{ID: "heartbeat:b", Kind: "heartbeat", Source: "b", UnitKind: "systemd", Unit: "x", Target: "ops"}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{a}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := db.SetTriggerMute("heartbeat:a", until); err != nil || !ok {
+			t.Fatalf("mute a: ok=%v err=%v", ok, err)
+		}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{b}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:a", now); err != nil || !got.Equal(until) {
+			t.Fatalf("source a lost mute on rename to b: got %v (%v), want %v", got, err, until)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:b", now); err != nil || !got.Equal(until) {
+			t.Fatalf("source b did not get copied mute: got %v (%v), want %v", got, err, until)
+		}
+		// Unmute b and rescan b: copy happened once, so b stays unmuted while a stays muted.
+		if ok, err := db.SetTriggerMute("heartbeat:b", time.Time{}); err != nil || !ok {
+			t.Fatalf("unmute b: ok=%v err=%v", ok, err)
+		}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{b}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:b", now); err != nil || !got.IsZero() {
+			t.Fatalf("b re-muted on rescan: %v (%v)", got, err)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:a", now); err != nil || !got.Equal(until) {
+			t.Fatalf("a mute affected by b unmute: %v (%v)", got, err)
+		}
+	})
+}
+
+func TestTriggerMuteOldBinaryInteropAndBusyRetry(t *testing.T) {
+	t.Run("old binary mute in triggers.muted_until counts and recreated pushed row mirrors mute", func(t *testing.T) {
+		db := openTestDB(t)
+		now := time.Now().Truncate(time.Second)
+		until := now.Add(time.Hour)
+
+		a := TriggerRow{ID: "heartbeat:a", Kind: "heartbeat", Source: "a", UnitKind: "systemd", Unit: "x", Target: "ops"}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{a}); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate older main binary writing triggers.muted_until directly after migration.
+		if _, err := db.db.Exec(`UPDATE triggers SET muted_until = ? WHERE id = 'heartbeat:a'`, until.Unix()); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:a", now); err != nil || !got.Equal(until) {
+			t.Fatalf("old binary mute ignored by TriggerMuteUntil: %v (%v), want %v", got, err, until)
+		}
+		if row, err := db.GetTrigger("heartbeat:a"); err != nil || row == nil || !row.MutedUntil.Equal(until) {
+			t.Fatalf("old binary mute ignored by GetTrigger: %+v (%v)", row, err)
+		}
+		// New mute, unit removed, then recreated pushed row must mirror mute for older binaries.
+		if ok, err := db.SetTriggerMute("heartbeat:a", until); err != nil || !ok {
+			t.Fatalf("new mute: ok=%v err=%v", ok, err)
+		}
+		if err := db.ReplaceScannedTriggers(nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpsertPushedTrigger(TriggerRow{ID: "heartbeat:a", Kind: "heartbeat", Source: "a", Target: "ops"}); err != nil {
+			t.Fatal(err)
+		}
+		var legacyMuted int64
+		if err := db.db.QueryRow(`SELECT muted_until FROM triggers WHERE id = 'heartbeat:a'`).Scan(&legacyMuted); err != nil || legacyMuted != until.Unix() {
+			t.Fatalf("recreated pushed row triggers.muted_until = %d (%v), want %d", legacyMuted, err, until.Unix())
+		}
+		// Older binary unmute does not end new mute (fail closed).
+		if _, err := db.db.Exec(`UPDATE triggers SET muted_until = 0 WHERE id = 'heartbeat:a'`); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:a", now); err != nil || !got.Equal(until) {
+			t.Fatalf("old binary unmute ended new mute: %v (%v), want %v", got, err, until)
+		}
+		// New unmute clears both.
+		if ok, err := db.SetTriggerMute("heartbeat:a", time.Time{}); err != nil || !ok {
+			t.Fatalf("new unmute: ok=%v err=%v", ok, err)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:a", now); err != nil || !got.IsZero() {
+			t.Fatalf("new unmute left mute: %v (%v)", got, err)
+		}
+	})
+
+	t.Run("TriggerMuteUntil retries on SQLITE_BUSY", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "busy.db")
 		db, err := Open(path)
 		if err != nil {
 			t.Fatal(err)
@@ -812,198 +790,32 @@ func TestTriggerMuteForSendSnapshotIsolation(t *testing.T) {
 		if err := db.Migrate(); err != nil {
 			t.Fatal(err)
 		}
-		writer, err := Open(path)
+		now := time.Now().Truncate(time.Second)
+		until := now.Add(time.Hour)
+		if err := db.UpsertPushedTrigger(TriggerRow{ID: "heartbeat:busy", Kind: "heartbeat", Source: "busy"}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := db.SetTriggerMute("heartbeat:busy", until); err != nil || !ok {
+			t.Fatalf("mute: ok=%v err=%v", ok, err)
+		}
+		if _, err := db.db.Exec(`PRAGMA journal_mode=DELETE; PRAGMA busy_timeout=0`); err != nil {
+			t.Fatal(err)
+		}
+		locker, err := sql.Open("sqlite", path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = writer.Close() })
-
-		now := time.Now().Truncate(time.Second)
-		until := now.Add(time.Hour)
-		if err := db.UpsertPushedTrigger(TriggerRow{
-			ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", Target: "ops", TargetProfile: "work", Verb: "send",
-		}); err != nil {
+		t.Cleanup(func() { _ = locker.Close() })
+		if _, err := locker.Exec(`BEGIN EXCLUSIVE`); err != nil {
 			t.Fatal(err)
 		}
-		if ok, err := db.SetTriggerMute("heartbeat:ops", until); err != nil || !ok {
-			t.Fatalf("mute: ok=%v err=%v", ok, err)
-		}
-
-		a := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "a", Target: "ops", TargetProfile: "work"}
-		b := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "b", Target: "ops", TargetProfile: "work"}
-
-		done := make(chan error, 2)
 		go func() {
-			for i := 0; i < 20; i++ {
-				var rows []TriggerRow
-				switch i % 3 {
-				case 0:
-					rows = []TriggerRow{a}
-				case 1:
-					rows = []TriggerRow{a, b}
-				case 2:
-					rows = nil
-				}
-				if err := writer.ReplaceScannedTriggers(rows); err != nil {
-					done <- err
-					return
-				}
-			}
-			done <- nil
+			time.Sleep(25 * time.Millisecond)
+			_, _ = locker.Exec(`ROLLBACK`)
 		}()
-		go func() {
-			for i := 0; i < 40; i++ {
-				got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "a", "ops", "work", now)
-				if err != nil {
-					done <- err
-					return
-				}
-				if !got.Equal(until) {
-					done <- fmt.Errorf("iteration %d: TriggerMuteForSend = %v, want %v", i, got, until)
-					return
-				}
-			}
-			done <- nil
-		}()
-		for range 2 {
-			if err := <-done; err != nil {
-				t.Fatal(err)
-			}
-		}
-	})
-}
-
-// Neon MF2 & Sonnet note 1: muting by bare ID after a previously muted unit
-// was removed must also cover a live pushed sender (same or different target),
-// and must never report success while leaving a live sender unmuted.
-func TestBareIDMuteAfterRemovedUnitCoversLiveSender(t *testing.T) {
-	t.Run("same target new unit after old removed", func(t *testing.T) {
-		db := openTestDB(t)
-		now := time.Now().Truncate(time.Second)
-		oldUntil := now.Add(24 * time.Hour)
-		newUntil := now.Add(2 * time.Hour)
-
-		old := TriggerRow{
-			ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops",
-			UnitKind: "systemd", Unit: "old", ConfigPath: "/u/old.service",
-			Verb: "send", Target: "ops", TargetBy: "title", TargetProfile: "default",
-		}
-		if err := db.ApplyTriggerScan([]TriggerRow{old}, nil); err != nil {
-			t.Fatal(err)
-		}
-		if ok, err := db.SetTriggerMute("heartbeat:ops", oldUntil); err != nil || !ok {
-			t.Fatalf("mute old: ok=%v err=%v", ok, err)
-		}
-		if err := db.ApplyTriggerScan(nil, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.UpsertPushedTrigger(TriggerRow{
-			ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops",
-			Verb: "send", Target: "ops", TargetBy: "title", TargetProfile: "default",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if ok, err := db.SetTriggerMute("heartbeat:ops", newUntil); err != nil || !ok {
-			t.Fatalf("bare-ID mute: ok=%v err=%v", ok, err)
-		}
-		if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "new", "ops", "default", now); err != nil || !got.Equal(newUntil) {
-			t.Fatalf("live sender (unit=new) TriggerMuteForSend = %v (%v), want %v", got, err, newUntil)
-		}
-		if ok, err := db.SetTriggerMute("heartbeat:ops", time.Time{}); err != nil || !ok {
-			t.Fatalf("bare-ID unmute: ok=%v err=%v", ok, err)
-		}
-		if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "new", "ops", "default", now); err != nil || !got.IsZero() {
-			t.Fatalf("after bare-ID unmute, TriggerMuteForSend = %v (%v), want zero", got, err)
-		}
-	})
-
-	t.Run("different target cron push after old removed", func(t *testing.T) {
-		db := openTestDB(t)
-		now := time.Now().Truncate(time.Second)
-		oldUntil := now.Add(24 * time.Hour)
-		newUntil := now.Add(2 * time.Hour)
-
-		old := TriggerRow{
-			ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops",
-			UnitKind: "systemd", Unit: "a", ConfigPath: "/u/a.service",
-			Verb: "send", Target: "ops", TargetBy: "title",
-		}
-		if err := db.ApplyTriggerScan([]TriggerRow{old}, nil); err != nil {
-			t.Fatal(err)
-		}
-		if ok, err := db.SetTriggerMute("heartbeat:ops", oldUntil); err != nil || !ok {
-			t.Fatalf("mute old: ok=%v err=%v", ok, err)
-		}
-		if err := db.ApplyTriggerScan(nil, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.UpsertPushedTrigger(TriggerRow{
-			ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops",
-			Verb: "send", Target: "other", TargetBy: "title", TargetProfile: "default",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if ok, err := db.SetTriggerMute("heartbeat:ops", newUntil); err != nil || !ok {
-			t.Fatalf("bare-ID mute: ok=%v err=%v", ok, err)
-		}
-		if got, err := db.TriggerMuteForSend("heartbeat:ops", "", "", "other", "default", now); err != nil || !got.Equal(newUntil) {
-			t.Fatalf("live cron sender (target=other) TriggerMuteForSend = %v (%v), want %v", got, err, newUntil)
-		}
-		if row, err := db.GetTrigger("heartbeat:ops"); err != nil || row == nil || !row.MutedUntil.Equal(newUntil) {
-			t.Fatalf("GetTrigger = %+v (%v), want MutedUntil=%v", row, err, newUntil)
-		}
-	})
-
-	t.Run("two removed muted units plus live pushed sender refuses bare ID and exposes source selector", func(t *testing.T) {
-		db := openTestDB(t)
-		now := time.Now().Truncate(time.Second)
-		oldUntil := now.Add(24 * time.Hour)
-		newUntil := now.Add(2 * time.Hour)
-
-		a := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "a", Target: "ops"}
-		b := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "b", Target: "ops"}
-		if err := db.ApplyTriggerScan([]TriggerRow{a, b}, nil); err != nil {
-			t.Fatal(err)
-		}
-		rows, err := db.ListTriggers()
-		if err != nil || len(rows) != 1 || len(rows[0].MuteTargets) != 2 {
-			t.Fatalf("initial shared targets: %+v (%v)", rows, err)
-		}
-		for _, m := range rows[0].MuteTargets {
-			if ok, err := db.SetTriggerMute(m.MuteID, oldUntil); err != nil || !ok {
-				t.Fatalf("mute %s: ok=%v err=%v", m.MuteID, ok, err)
-			}
-		}
-		if err := db.ApplyTriggerScan(nil, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.UpsertPushedTrigger(TriggerRow{
-			ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops",
-			Verb: "send", Target: "other", TargetBy: "title", TargetProfile: "default",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if ok, err := db.SetTriggerMute("heartbeat:ops", newUntil); err == nil || ok {
-			t.Fatalf("bare-ID mute with 2 detached units succeeded: ok=%v err=%v", ok, err)
-		}
-		rows, err = db.ListTriggers()
-		if err != nil || len(rows) != 1 {
-			t.Fatalf("ListTriggers: %+v (%v)", rows, err)
-		}
-		var srcID string
-		for _, m := range rows[0].MuteTargets {
-			if m.Unit == "" && m.Present {
-				srcID = m.MuteID
-			}
-		}
-		if srcID == "" {
-			t.Fatalf("live pushed source selector missing from MuteTargets: %+v", rows[0].MuteTargets)
-		}
-		if ok, err := db.SetTriggerMute(srcID, newUntil); err != nil || !ok {
-			t.Fatalf("mute live source selector %s: ok=%v err=%v", srcID, ok, err)
-		}
-		if got, err := db.TriggerMuteForSend("heartbeat:ops", "", "", "other", "default", now); err != nil || !got.Equal(newUntil) {
-			t.Fatalf("live cron sender after source selector mute = %v (%v), want %v", got, err, newUntil)
+		got, err := db.TriggerMuteUntil("heartbeat:busy", now)
+		if err != nil || !got.Equal(until) {
+			t.Fatalf("TriggerMuteUntil under transient lock = %v (%v), want %v", got, err, until)
 		}
 	})
 }

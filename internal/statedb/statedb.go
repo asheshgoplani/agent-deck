@@ -133,10 +133,6 @@ type StateDB struct {
 	// the status/acknowledged columns, so a test can commit a concurrent write
 	// between the two reads. Nil outside tests.
 	registryStatusReadHook atomic.Pointer[func()]
-	// triggerMuteReadHook is a test seam for TriggerMuteForSend: it runs
-	// between the scanned-identity read and the source-level mute read so a
-	// test can commit a concurrent scan without sleeps. Nil outside tests.
-	triggerMuteReadHook atomic.Pointer[func()]
 }
 
 // SetRegistryStatusReadHookForTest installs f as the registry status-read
@@ -151,20 +147,6 @@ func (s *StateDB) runRegistryStatusReadHook() {
 		return
 	}
 	if f := s.registryStatusReadHook.Load(); f != nil && *f != nil {
-		(*f)()
-	}
-}
-
-func (s *StateDB) setTriggerMuteReadHookForTest(f func()) (restore func()) {
-	s.triggerMuteReadHook.Store(&f)
-	return func() { s.triggerMuteReadHook.Store(nil) }
-}
-
-func (s *StateDB) runTriggerMuteReadHook() {
-	if s == nil {
-		return
-	}
-	if f := s.triggerMuteReadHook.Load(); f != nil && *f != nil {
 		(*f)()
 	}
 }
@@ -899,10 +881,6 @@ func (s *StateDB) Migrate() error {
 		// Triggers view (#2702): unit_kind arrived after the first build of the
 		// triggers table; a DB made by that build lacks it.
 		"ALTER TABLE triggers ADD COLUMN unit_kind TEXT NOT NULL DEFAULT ''",
-		// Triggers mute continuity (#3751): keep push-only source mutes separate
-		// from per-unit deadlines and keep verification time separate from mute edits.
-		"ALTER TABLE triggers ADD COLUMN source_muted_until INTEGER NOT NULL DEFAULT 0",
-		"ALTER TABLE triggers ADD COLUMN verified_at INTEGER NOT NULL DEFAULT 0",
 		// Token tracking for every transcript, not only deck sessions: the
 		// API message id (one row per message, across sessions and accounts),
 		// the harness's own session id, the project (record cwd), the
@@ -921,13 +899,6 @@ func (s *StateDB) Migrate() error {
 				return fmt.Errorf("statedb: alter migration: %w", err)
 			}
 		}
-	}
-
-	// Backfill verified_at for scanned rows created before verified_at existed
-	// (or written by an older binary) so the 7-day retention window starts from
-	// their last scan rather than epoch 0.
-	if _, err := tx.Exec(`UPDATE triggers SET verified_at = updated_at WHERE scanned = 1 AND verified_at = 0 AND updated_at > 0`); err != nil {
-		return fmt.Errorf("statedb: backfill triggers verified_at: %w", err)
 	}
 
 	// One row per API message: a forked or resumed transcript repeats the

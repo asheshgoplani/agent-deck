@@ -313,7 +313,7 @@ func fetchRemoteTriggers(ctx context.Context, runner triggersRemoteRunner, name 
 }
 
 // maybeRescanTriggers runs the bounded unit scan when the last one is older
-// than a day. Best-effort: partial scans leave the stamp unchanged.
+// than a day. Best-effort: a failed scan leaves the previous rows.
 func maybeRescanTriggers(db *statedb.StateDB, profile string) {
 	if db == nil || !triggers.ScanStale(db, triggerScanMaxAge, time.Now()) {
 		return
@@ -374,7 +374,7 @@ func handleTriggersScan(profile string, args []string) {
 
 // openTriggerDB loads the profile's state DB for a single-trigger command
 // and checks the trigger exists (NOT_FOUND, exit 2, otherwise).
-func openTriggerDB(profile, id string, out *CLIOutput) (*statedb.StateDB, []*session.Instance) {
+func openTriggerDB(profile, id string, out *CLIOutput) (*statedb.StateDB, []*session.Instance, *statedb.TriggerRow) {
 	storage, instances, _, err := loadSessionData(profile)
 	if err != nil {
 		out.Error(err.Error(), ErrCodeNotFound)
@@ -390,7 +390,7 @@ func openTriggerDB(profile, id string, out *CLIOutput) (*statedb.StateDB, []*ses
 		out.Error(fmt.Sprintf("no trigger %q (see agent-deck triggers --all)", id), ErrCodeNotFound)
 		exitCLI(2)
 	}
-	return db, instances
+	return db, instances, row
 }
 
 func triggerIDArg(fs *flag.FlagSet, out *CLIOutput) string {
@@ -418,13 +418,14 @@ func handleTriggersMute(profile string, args []string, mute bool) {
 		if mute {
 			fmt.Println("Usage: agent-deck triggers mute <id> [--for 24h] [--json]")
 			fmt.Println()
-			fmt.Println("Mute a trigger at the receiving end: its sends are accepted, logged with")
-			fmt.Println("outcome muted and never typed into the pane. The host job keeps running;")
-			fmt.Println("agent-deck never pauses, stops or disables it. The mute expires on its own.")
+			fmt.Println("Mute a trigger source id at the receiving end: every send with this source")
+			fmt.Println("(including multiple units sharing the same --source) is accepted, logged")
+			fmt.Println("with outcome muted and never typed into the pane. Host jobs keep running;")
+			fmt.Println("agent-deck never pauses, stops or disables them. The mute expires on its own.")
 		} else {
 			fmt.Println("Usage: agent-deck triggers unmute <id> [--json]")
 			fmt.Println()
-			fmt.Println("End a mute: the trigger's next send is delivered again.")
+			fmt.Println("End a mute: sends from this source id are delivered again.")
 		}
 		fmt.Println()
 		fmt.Println("Options:")
@@ -443,7 +444,7 @@ func handleTriggersMute(profile string, args []string, mute bool) {
 		}
 		until = time.Now().Add(*forFlag).UTC().Truncate(time.Second)
 	}
-	db, _ := openTriggerDB(profile, statedb.TriggerMuteSource(id), out)
+	db, _, row := openTriggerDB(profile, id, out)
 	if err := triggers.SetMute(db, events.CurrentProfile(), id, until); err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
@@ -451,7 +452,12 @@ func handleTriggersMute(profile string, args []string, mute bool) {
 	data := map[string]interface{}{"success": true, "trigger_id": id, "muted": mute}
 	if mute {
 		data["muted_until"] = until
-		out.Success(fmt.Sprintf("Muted %s until %s (its sends are logged, not typed; the host job keeps running)", id, until.Local().Format("2006-01-02 15:04")), data)
+		if row.Scanned && row.Unit == "" {
+			data["shared"] = true
+			out.Success(fmt.Sprintf("Muted %s until %s (shared by multiple units: all sends with this source are muted; logged, not typed; host jobs keep running)", id, until.Local().Format("2006-01-02 15:04")), data)
+			return
+		}
+		out.Success(fmt.Sprintf("Muted %s until %s (all sends with this source are muted; logged, not typed; the host job keeps running)", id, until.Local().Format("2006-01-02 15:04")), data)
 		return
 	}
 	out.Success(fmt.Sprintf("Unmuted %s", id), data)
@@ -501,7 +507,7 @@ func handleTriggersRun(profile string, args []string) {
 	}
 	out := NewCLIOutput(*jsonOutput, false)
 	id := triggerIDArg(fs, out)
-	db, instances := openTriggerDB(profile, id, out)
+	db, instances, _ := openTriggerDB(profile, id, out)
 	data, err := runTrigger(db, session.TriggerResolver(session.GetEffectiveProfile(profile), instances), id, os.Getuid(), triggersRunExec)
 	if err != nil {
 		out.ErrorWithData(err.Error(), ErrCodeInvalidOperation, data)
@@ -544,7 +550,7 @@ func handleTriggersFires(profile string, args []string) {
 		out.Error("--limit must be positive", ErrCodeInvalidOperation)
 		exitCLI(2)
 	}
-	db, _ := openTriggerDB(profile, id, out)
+	db, _, _ := openTriggerDB(profile, id, out)
 	rows, err := db.ListTriggerFires(id, *limit)
 	if err != nil {
 		out.Error(fmt.Sprintf("read fires: %v", err), ErrCodeInvalidOperation)
@@ -657,19 +663,6 @@ func renderTriggersTable(doc triggersListJSON, header string, now time.Time) str
 			}
 			fmt.Fprintf(&b, "%s%s%s%s%s%s%s%s\n", padCells(v.Host, 9), padCells(v.Kind, 10), padCells(v.Source, 20), padCells(wakes, 26),
 				padCells(every, 14), padCells(triggerAgo(v.LastFire, now), 11), padCells(health, 13), noise)
-			for _, m := range v.MuteTargets {
-				state := "unmuted"
-				if m.MutedUntil != nil {
-					state = "muted until " + m.MutedUntil.Local().Format("Jan 2 15:04")
-				}
-				if !m.Present {
-					state = "absent, " + state
-				}
-				if m.Unit != "" && m.Profile == "" {
-					state = "profile unknown, " + state
-				}
-				fmt.Fprintf(&b, "  mute_id %s  (%s)\n", agents.SanitizeForDisplay(m.MuteID), state)
-			}
 		}
 	}
 	s := triggers.Summarize(doc.Triggers)

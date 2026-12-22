@@ -84,11 +84,11 @@ func MutedUntil(db *statedb.StateDB, id string, now time.Time) time.Time {
 	if db == nil {
 		return time.Time{}
 	}
-	row, err := db.GetTrigger(id)
-	if err != nil || row == nil || !row.MutedUntil.After(now) {
+	until, err := db.TriggerMuteUntil(id, now)
+	if err != nil {
 		return time.Time{}
 	}
-	return row.MutedUntil
+	return until
 }
 
 // ApplyScan stores discoveries and their read status. Callers supplying a
@@ -154,7 +154,7 @@ func SetMute(db *statedb.StateDB, profile, id string, until time.Time) error {
 	if !until.IsZero() {
 		state = "muted"
 	}
-	Publish(profile, "", map[string]string{"trigger_id": statedb.TriggerMuteSource(id), "mute": state})
+	Publish(profile, "", map[string]string{"trigger_id": id, "mute": state})
 	return nil
 }
 
