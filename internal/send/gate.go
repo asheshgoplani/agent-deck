@@ -496,6 +496,7 @@ type gatedTransport interface {
 	SendKeysAndEnterCheckedGuarded(keys string, capture func() (string, error), check tmux.PostPasteCheck, before func() error) error
 	SendEnterChecked(before func() error) error
 	SendKeysChunkedChecked(content string, before func() error) error
+	SendDraftChecked(content string, before func() error) error
 	SendCtrlCChecked(before func() error) error
 }
 
@@ -997,6 +998,29 @@ func (g *GatedPane) SendKeysChunkedChecked(content string, before func() error) 
 	})
 }
 
+// SendDraft pastes content as an unsent draft without pressing Enter, gated
+// immediately before paste-buffer and never degrading to unframed send-keys.
+func (g *GatedPane) SendDraft(content string) error {
+	return g.SendDraftChecked(content, nil)
+}
+
+// SendDraftChecked is SendDraft behind the caller's before hook too.
+func (g *GatedPane) SendDraftChecked(content string, before func() error) error {
+	t, err := g.transport()
+	if err != nil {
+		return err
+	}
+	g.begin(content)
+	return t.SendDraftChecked(content, func() error {
+		if before != nil {
+			if err := before(); err != nil {
+				return err
+			}
+		}
+		return g.judge(t, stageType)
+	})
+}
+
 // SendCtrlC sends Ctrl+C, gated like a keystroke into the composer.
 func (g *GatedPane) SendCtrlC() error {
 	t, err := g.transport()
@@ -1074,6 +1098,15 @@ func (r rawTransport) SendKeysChunkedChecked(content string, before func() error
 		return err
 	}
 	return s.SendKeysChunked(content)
+}
+
+func (r rawTransport) SendDraftChecked(content string, before func() error) error {
+	if s, ok := r.raw.(interface {
+		SendDraftChecked(string, func() error) error
+	}); ok {
+		return s.SendDraftChecked(content, before)
+	}
+	return r.SendKeysChunkedChecked(content, before)
 }
 
 func (r rawTransport) SendCtrlCChecked(before func() error) error {

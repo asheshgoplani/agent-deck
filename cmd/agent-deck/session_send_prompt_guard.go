@@ -227,6 +227,15 @@ func (g *promptGuardTarget) SendKeysChunked(keys string) error {
 	return g.sendRetryTarget.SendKeysChunked(keys)
 }
 
+func (g *promptGuardTarget) SendDraft(keys string) error {
+	if sender, ok := g.sendRetryTarget.(interface {
+		SendDraftChecked(string, func() error) error
+	}); ok {
+		return sender.SendDraftChecked(keys, g.authorizeBatch)
+	}
+	return g.SendKeysChunked(keys)
+}
+
 func (g *promptGuardTarget) refusal() (string, error) {
 	if g.typedBatches > 0 {
 		pane := []rune(g.refusalPane)

@@ -405,6 +405,19 @@ func handleSessionSend(profile string, args []string) {
 		exitCLI(1)
 	}
 
+	// Guarded --draft (cross-host forwarded output): refuse targets without a
+	// verified multiline agent composer before waiting or touching the pane so
+	// untrusted text can never execute newlines as commands.
+	if *draft && *requireInputPrompt && !session.SupportsDraftComposer(inst.Tool) {
+		fire.skip()
+		out.ErrorWithData(
+			fmt.Sprintf("target session '%s' (%s) has no verified draft composer; refusing guarded --draft", inst.Title, inst.Tool),
+			ErrCodeDeliveryFailed,
+			map[string]interface{}{"delivery": deliveryComposerBlocked, "untyped": true},
+		)
+		exitCLI(2)
+	}
+
 	if shouldSkipConductorHeartbeatSend(inst, message) {
 		fire.skip()
 		out.Success(fmt.Sprintf("Skipped heartbeat for '%s'", inst.Title), map[string]interface{}{
@@ -1771,8 +1784,13 @@ func newDraftTarget(tmuxSess sendRetryTarget, tool string, guarded bool) draftSe
 	return gated
 }
 
-// executeDraft pre-fills the prompt without pressing Enter.
+// executeDraft pre-fills the prompt without pressing Enter. Real gated
+// targets paste through SendDraft (framed paste-buffer only, never degrading
+// to unframed send-keys -l).
 func executeDraft(target draftSender, message string) error {
+	if strict, ok := target.(interface{ SendDraft(string) error }); ok {
+		return strict.SendDraft(message)
+	}
 	return target.SendKeysChunked(message)
 }
 

@@ -75,6 +75,22 @@ func GatedPane(target any, tool string) *send.GatedPane {
 	return g
 }
 
+// SupportsDraftComposer reports whether tool has a verified multiline agent
+// composer that holds pasted text as an unsent draft until the user explicitly
+// submits it. Plain shells, unknown custom tools, and tools without a terminal
+// composer (such as deepseek) return false so forwarded output can never
+// execute newlines as commands.
+func SupportsDraftComposer(tool string) bool {
+	switch InputGateTool(tool) {
+	case send.GateClaude, send.GateCodex, send.GateGemini,
+		send.GateAntigravity, send.GateOpenCode, "opencode2",
+		"devin", "cursor", "omp", "pi":
+		return true
+	default:
+		return false
+	}
+}
+
 // composerReaderFamily: families judged by a composer reader of their own,
 // not by prompt patterns.
 func composerReaderFamily(family string) bool {
