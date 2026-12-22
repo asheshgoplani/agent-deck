@@ -162,10 +162,13 @@ When a uniquely bound unit changes from one named `--source` (`a`) to another
 (`b`), its active mute is copied to `b` once (keeping `a` muted; the later
 deadline wins), and `b` then covers every sender of `b`. A mute set on a
 unit's own scheduler id (`systemd:<unit>`, `launchd:<label>`) remains active
-as a backstop; muting that unit under a named source replaces the older
-unit-id mute, and unmuting clears both. Mutes set by an older agent-deck
-binary are still respected; an unmute by an older binary does not end a mute
-set by a newer binary.
+as a backstop and can be muted or unmuted directly by that unit id even while
+the unit runs under a named `--source`; muting that unit under its named
+source replaces the older unit-id mute, and unmuting the source clears both.
+When two senders use the same `--source` and only one is muted by its unit id,
+the other sender still sends; mute the source id to stop both. Mutes set by an
+older agent-deck binary are still respected; an unmute by an older binary does
+not end a mute set by a newer binary.
 
 ## Storage and retention
 

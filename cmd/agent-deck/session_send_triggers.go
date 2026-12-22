@@ -79,19 +79,27 @@ func (f *sendTriggerFire) onExit(code int) {
 
 // mutedUntil reports whether this sender is muted now: its own row, or the
 // launchd job / systemd unit it runs under (so a job cannot pass a fresh
-// --source to get past a mute on its unit). Returns an error if the database
-// lookup still fails after retries so the caller can refuse delivery.
+// --source to get past a mute on its unit). If the database lookup still fails
+// after retries, only a send with an identified trigger or unit returns an
+// error so the caller refuses delivery; a normal send (person or session, no
+// source, no unit) logs a warning and continues as on main.
 func (f *sendTriggerFire) mutedUntil() (time.Time, string, error) {
 	if f == nil || f.db == nil {
 		return time.Time{}, "", nil
 	}
 	now := time.Now()
 	id := f.source.ID()
+	unit := f.source.UnitID()
 	until, err := f.db.TriggerMuteUntil(id, now)
 	if err != nil {
-		return time.Time{}, "", err
+		if f.source.IsTrigger() || unit != "" {
+			return time.Time{}, "", err
+		}
+		logging.ForComponent(logging.CompSession).Warn("trigger_mute_check_failed",
+			slog.String("trigger_id", id), slog.String("error", err.Error()))
+		return time.Time{}, "", nil
 	}
-	if unit := f.source.UnitID(); unit != "" && unit != id {
+	if unit != "" && unit != id {
 		u, err := f.db.TriggerMuteUntil(unit, now)
 		if err != nil {
 			return time.Time{}, "", err

@@ -625,8 +625,11 @@ func TestScanUpgradePreservesMute(t *testing.T) {
 	if row, err := db.GetTrigger(found[0].ID()); err != nil || row == nil || !row.MutedUntil.Equal(until) {
 		t.Fatalf("upgraded row = %+v (%v), want muted until %v", row, err, until)
 	}
-	if row, err := db.GetTrigger(old.ID()); err != nil || row != nil {
-		t.Fatalf("stale scan-only row = %+v, %v", row, err)
+	if row, err := db.GetTrigger(old.ID()); err != nil || row == nil || row.ID != found[0].ID() || !row.MutedUntil.Equal(until) {
+		t.Fatalf("unit-id lookup = %+v (%v), want live row %s muted until %v", row, err, found[0].ID(), until)
+	}
+	if rows, err := db.ListTriggers(); err != nil || len(rows) != 1 || rows[0].ID != found[0].ID() {
+		t.Fatalf("ListTriggers() = %+v (%v), want only %s (no stale scan-only row)", rows, err, found[0].ID())
 	}
 	if err := SetMute(db, "", found[0].ID(), time.Time{}); err != nil {
 		t.Fatal(err)

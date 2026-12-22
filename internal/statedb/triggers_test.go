@@ -633,6 +633,65 @@ func TestTriggerMuteRuling3UnitBackstopAndSourceCopy(t *testing.T) {
 		}
 	})
 
+	t.Run("unit id works in GetTrigger, mute and unmute while live row runs under named source", func(t *testing.T) {
+		db := openTestDB(t)
+		now := time.Now().Truncate(time.Second)
+		longUntil := now.Add(24 * time.Hour)
+		shortUntil := now.Add(10 * time.Minute)
+
+		// 1. Scan-only unit muted under unit ID, then gains named --source.
+		u := TriggerRow{ID: "systemd:poll", Kind: "systemd", Source: "poll", UnitKind: "systemd", Unit: "poll", Target: "ops"}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{u}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := db.SetTriggerMute("systemd:poll", longUntil); err != nil || !ok {
+			t.Fatalf("mute unit id: ok=%v err=%v", ok, err)
+		}
+		named := TriggerRow{ID: "heartbeat:poll", Kind: "heartbeat", Source: "poll", UnitKind: "systemd", Unit: "poll", Target: "ops"}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{named}); err != nil {
+			t.Fatal(err)
+		}
+		if row, err := db.GetTrigger("systemd:poll"); err != nil || row == nil || !row.MutedUntil.Equal(longUntil) {
+			t.Fatalf("GetTrigger(systemd:poll) while live under heartbeat:poll = %+v (%v), want muted until %v", row, err, longUntil)
+		}
+		if ok, err := db.SetTriggerMute("systemd:poll", shortUntil); err != nil || !ok {
+			t.Fatalf("shorten mute by unit id: ok=%v err=%v", ok, err)
+		}
+		if got, err := db.TriggerMuteUntil("systemd:poll", now); err != nil || !got.Equal(shortUntil) {
+			t.Fatalf("unit mute after shorten = %v (%v), want %v", got, err, shortUntil)
+		}
+		if ok, err := db.SetTriggerMute("systemd:poll", time.Time{}); err != nil || !ok {
+			t.Fatalf("unmute by unit id: ok=%v err=%v", ok, err)
+		}
+		if got, err := db.TriggerMuteUntil("systemd:poll", now); err != nil || !got.IsZero() {
+			t.Fatalf("unit mute after unmute = %v (%v), want zero", got, err)
+		}
+
+		// 2. Unmuted live unit running under named source can be fetched and muted by its unit ID alone.
+		if row, err := db.GetTrigger("systemd:poll"); err != nil || row == nil || !row.MutedUntil.IsZero() {
+			t.Fatalf("GetTrigger(systemd:poll) unmuted = %+v (%v), want live unmuted row", row, err)
+		}
+		if ok, err := db.SetTriggerMute("systemd:poll", longUntil); err != nil || !ok {
+			t.Fatalf("fresh mute by unit id while live under named source: ok=%v err=%v", ok, err)
+		}
+		if got, err := db.TriggerMuteUntil("systemd:poll", now); err != nil || !got.Equal(longUntil) {
+			t.Fatalf("unit mute = %v (%v), want %v", got, err, longUntil)
+		}
+		// Muting unit ID alone must NOT mute the shared source ID for other senders.
+		if got, err := db.TriggerMuteUntil("heartbeat:poll", now); err != nil || !got.IsZero() {
+			t.Fatalf("source id unexpectedly muted by unit-id mute: %v (%v)", got, err)
+		}
+		if row, err := db.GetTrigger("heartbeat:poll"); err != nil || row == nil || !row.MutedUntil.Equal(longUntil) {
+			t.Fatalf("GetTrigger(heartbeat:poll) = %+v (%v), want %v", row, err, longUntil)
+		}
+		if rows, err := db.ListTriggers(); err != nil || len(rows) != 1 || rows[0].ID != "heartbeat:poll" {
+			t.Fatalf("ListTriggers() = %+v (%v), want single heartbeat:poll row", rows, err)
+		}
+		if ok, err := db.SetTriggerMute("systemd:poll", time.Time{}); err != nil || !ok {
+			t.Fatalf("unmute fresh unit-id mute: ok=%v err=%v", ok, err)
+		}
+	})
+
 	t.Run("source a to source b copies once and keeps a", func(t *testing.T) {
 		db := openTestDB(t)
 		now := time.Now().Truncate(time.Second)

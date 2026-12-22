@@ -444,6 +444,13 @@ func (s *StateDB) SetTriggerMute(id string, until time.Time) (bool, error) {
 				Scan(&kind, &source)
 		}
 		if err == sql.ErrNoRows {
+			err = tx.QueryRow(`
+				SELECT COALESCE(NULLIF(unit_kind, ''), kind), unit FROM triggers
+				WHERE scanned = 1 AND unit != ''
+					AND COALESCE(NULLIF(unit_kind, ''), kind) || ':' || unit = ?
+				LIMIT 1`, id).Scan(&kind, &source)
+		}
+		if err == sql.ErrNoRows {
 			return tx.Commit()
 		}
 		if err != nil {
@@ -576,10 +583,19 @@ func (s *StateDB) ListTriggers() ([]TriggerRow, error) {
 	return out, rows.Err()
 }
 
-// GetTrigger returns one trigger (or active absent mute), or (nil, nil) when it does not exist.
+// GetTrigger returns one trigger (or active absent mute), also matching a live
+// scanned unit by its own unit id when it runs under a named source, or
+// (nil, nil) when it does not exist.
 func (s *StateDB) GetTrigger(id string) (*TriggerRow, error) {
 	now := time.Now().Unix()
 	r, err := scanTriggerRow(s.db.QueryRow(`SELECT * FROM (`+visibleTriggers+`) WHERE id = ?`, now, now, now, now, now, id))
+	if err == sql.ErrNoRows {
+		r, err = scanTriggerRow(s.db.QueryRow(`
+			SELECT * FROM (`+visibleTriggers+`)
+			WHERE scanned = 1 AND unit != ''
+				AND COALESCE(NULLIF(unit_kind, ''), kind) || ':' || unit = ?
+			ORDER BY id LIMIT 1`, now, now, now, now, now, id))
+	}
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

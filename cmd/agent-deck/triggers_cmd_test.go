@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 	"github.com/asheshgoplani/agent-deck/internal/triggers"
@@ -876,16 +878,164 @@ func TestSimpleTriggerMuteCLI(t *testing.T) {
 		}
 	})
 
-	t.Run("mutedUntil_fails_closed_on_db_error", func(t *testing.T) {
+	t.Run("mutedUntil_fails_closed_only_for_trigger_or_unit", func(t *testing.T) {
+		logDir := t.TempDir()
+		logging.Shutdown()
+		logging.Init(logging.Config{LogDir: logDir, Debug: true, Level: "debug", Format: "json"})
+		t.Cleanup(logging.Shutdown)
+
 		db := openRunTestDB(t)
 		_ = db.Close()
-		fire := sendTriggerFire{
-			db:     db,
-			source: triggers.Source{Kind: "heartbeat", Name: "ops", UnitKind: "systemd", Unit: "poll"},
+
+		// Trigger and unit sends fail closed.
+		for _, tc := range []struct {
+			name string
+			src  triggers.Source
+		}{
+			{"named_trigger", triggers.Source{Kind: triggers.KindHeartbeat, Name: "ops"}},
+			{"inferred_unit", triggers.Source{Kind: triggers.KindLaunchd, Name: "com.example.poll", Inferred: true}},
+			{"explicit_cli_inside_unit", triggers.Source{Kind: triggers.KindCLI, Name: "cli", UnitKind: triggers.KindSystemd, Unit: "poll"}},
+		} {
+			fire := sendTriggerFire{db: db, source: tc.src}
+			if _, _, err := fire.mutedUntil(); err == nil {
+				t.Fatalf("%s: expected error on closed DB so session send refuses delivery, got nil", tc.name)
+			}
 		}
-		if _, _, err := fire.mutedUntil(); err == nil {
-			t.Fatalf("expected error on closed DB so session send refuses delivery, got nil")
+
+		// Normal sends (person at shell or session-to-session, no source, no unit) go on with a warning.
+		for _, tc := range []struct {
+			name string
+			src  triggers.Source
+		}{
+			{"person_cli", triggers.Source{Kind: triggers.KindCLI, Name: "cli", Inferred: true}},
+			{"session_send", triggers.Source{Kind: triggers.KindSession, Name: "sess-12345678"}},
+		} {
+			fire := sendTriggerFire{db: db, source: tc.src}
+			until, id, err := fire.mutedUntil()
+			if err != nil || !until.IsZero() || id != "" {
+				t.Fatalf("%s: mutedUntil() = (%v, %q, %v), want (zero, \"\", nil)", tc.name, until, id, err)
+			}
 		}
+
+		logging.Shutdown()
+		data, err := os.ReadFile(filepath.Join(logDir, "debug.log"))
+		if err != nil {
+			t.Fatalf("read debug.log: %v", err)
+		}
+		if !strings.Contains(string(data), "trigger_mute_check_failed") {
+			t.Fatalf("expected trigger_mute_check_failed warning in debug.log, got:\n%s", data)
+		}
+	})
+
+	t.Run("damaged_mute_table_allows_normal_send_but_refuses_trigger_and_unit", func(t *testing.T) {
+		home, _ := setupHome(t, "default")
+		var dbPath string
+		_ = filepath.WalkDir(home, func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && d.Name() == "state.db" {
+				dbPath = p
+			}
+			return nil
+		})
+		if dbPath == "" {
+			t.Fatalf("no state.db found under %s", home)
+		}
+		rawDB, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = rawDB.Close() })
+		if _, err := rawDB.Exec(`ALTER TABLE trigger_mutes RENAME COLUMN muted_until TO broken_until`); err != nil {
+			t.Fatal(err)
+		}
+		_ = rawDB.Close()
+
+		// Person at shell (no --source, no unit) must NOT be refused by check trigger mute.
+		out, code := runClean(t, home, nil, "session", "send", "ops", "hi", "--json")
+		if code == 0 || strings.Contains(out, "check trigger mute") {
+			t.Fatalf("person send should proceed to delivery attempt, not fail mute check: exit %d\n%s", code, out)
+		}
+		// Session-to-session send (no --source, no unit) must NOT be refused by check trigger mute.
+		out, code = runClean(t, home, []string{"AGENTDECK_INSTANCE_ID=sender-12345678"}, "session", "send", "ops", "hi", "--json")
+		if code == 0 || strings.Contains(out, "check trigger mute") {
+			t.Fatalf("session send should proceed to delivery attempt, not fail mute check: exit %d\n%s", code, out)
+		}
+		// Named trigger send MUST fail closed with check trigger mute.
+		out, code = runClean(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:ops", "--json")
+		if code != 1 || !strings.Contains(out, "check trigger mute") {
+			t.Fatalf("trigger send should fail closed on damaged mute table: exit %d\n%s", code, out)
+		}
+		// Inferred launchd unit send MUST fail closed with check trigger mute.
+		out, code = runClean(t, home, []string{"XPC_SERVICE_NAME=com.example.poll"}, "session", "send", "ops", "hi", "--json")
+		if code != 1 || !strings.Contains(out, "check trigger mute") {
+			t.Fatalf("unit send should fail closed on damaged mute table: exit %d\n%s", code, out)
+		}
+	})
+
+	t.Run("unit_id_accepted_in_mute_and_unmute_when_live_under_named_source", func(t *testing.T) {
+		home, _ := setupHome(t, "default")
+		launchDir := filepath.Join(home, "Library", "LaunchAgents")
+		if err := os.MkdirAll(launchDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		plistPath := filepath.Join(launchDir, "com.example.poll.plist")
+		plistNoSrc := `<plist><dict><key>Label</key><string>com.example.poll</string><key>ProgramArguments</key><array><string>/usr/bin/agent-deck</string><string>session</string><string>send</string><string>ops</string><string>hi</string></array></dict></plist>`
+		plistNamed := `<plist><dict><key>Label</key><string>com.example.poll</string><key>ProgramArguments</key><array><string>/usr/bin/agent-deck</string><string>session</string><string>send</string><string>ops</string><string>hi</string><string>--source</string><string>heartbeat:poll</string></array></dict></plist>`
+		if err := os.WriteFile(plistPath, []byte(plistNoSrc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
+			t.Fatalf("initial scan: %d %s", code, out)
+		}
+		if out, code := runClean(t, home, nil, "triggers", "mute", "launchd:com.example.poll", "--for", "24h"); code != 0 {
+			t.Fatalf("mute unit id: %d %s", code, out)
+		}
+		// Unit gains --source heartbeat:poll (still pushed=0).
+		if err := os.WriteFile(plistPath, []byte(plistNamed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
+			t.Fatalf("second scan: %d %s", code, out)
+		}
+		// Unit send is muted and reports trigger_id = launchd:com.example.poll.
+		sendOut, code := runClean(t, home, []string{"XPC_SERVICE_NAME=com.example.poll"}, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+		if code != 0 {
+			t.Fatalf("muted send: exit %d\n%s", code, sendOut)
+		}
+		var mutedResp struct {
+			Muted     bool   `json:"muted"`
+			TriggerID string `json:"trigger_id"`
+		}
+		if err := json.Unmarshal([]byte(sendOut), &mutedResp); err != nil || !mutedResp.Muted || mutedResp.TriggerID != "launchd:com.example.poll" {
+			t.Fatalf("unexpected muted send response: %s (%v)", sendOut, err)
+		}
+		// Another sender with the same --source is NOT muted when only the unit id is muted.
+		assertDeliveredAttempt(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+
+		// Whatever trigger_id session send reported must work in mute and unmute.
+		if out, code := runClean(t, home, nil, "triggers", "mute", mutedResp.TriggerID, "--for", "1h"); code != 0 {
+			t.Fatalf("mute by reported unit trigger_id %q failed: exit %d\n%s", mutedResp.TriggerID, code, out)
+		}
+		if out, code := runClean(t, home, nil, "triggers", "unmute", mutedResp.TriggerID); code != 0 {
+			t.Fatalf("unmute by reported unit trigger_id %q failed: exit %d\n%s", mutedResp.TriggerID, code, out)
+		}
+		assertDeliveredAttempt(t, home, []string{"XPC_SERVICE_NAME=com.example.poll"}, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+
+		// Muting the unit id directly while the live row is heartbeat:poll mutes only that unit; muting the source stops both.
+		if out, code := runClean(t, home, nil, "triggers", "mute", "launchd:com.example.poll", "--for", "2h"); code != 0 {
+			t.Fatalf("direct unit-id mute failed: exit %d\n%s", code, out)
+		}
+		assertMuted(t, home, []string{"XPC_SERVICE_NAME=com.example.poll"}, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+		assertDeliveredAttempt(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+		if out, code := runClean(t, home, nil, "triggers", "mute", "heartbeat:poll", "--for", "2h"); code != 0 {
+			t.Fatalf("source mute failed: exit %d\n%s", code, out)
+		}
+		assertMuted(t, home, []string{"XPC_SERVICE_NAME=com.example.poll"}, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+		assertMuted(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+		if out, code := runClean(t, home, nil, "triggers", "unmute", "heartbeat:poll"); code != 0 {
+			t.Fatalf("source unmute failed: exit %d\n%s", code, out)
+		}
+		assertDeliveredAttempt(t, home, []string{"XPC_SERVICE_NAME=com.example.poll"}, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+		assertDeliveredAttempt(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
 	})
 }
 
