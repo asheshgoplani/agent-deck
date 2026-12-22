@@ -165,7 +165,10 @@ func extractCodexHandoffItems(data []byte) []handoffItem {
 				continue
 			}
 			switch p.Type {
-			case "message":
+			case "message", "":
+				if p.Type == "" && strings.TrimSpace(p.Role) == "" {
+					continue
+				}
 				role := strings.ToLower(strings.TrimSpace(p.Role))
 				if role != "user" && role != "assistant" {
 					continue
@@ -247,11 +250,6 @@ func isInjectedCodexHandoffText(text string) bool {
 		"<user_instructions>",
 	} {
 		if strings.HasPrefix(t, prefix) {
-			return true
-		}
-	}
-	if strings.HasPrefix(t, "<") {
-		if end := strings.IndexByte(t, '>'); end > 1 && !strings.ContainsAny(t[1:end], " \n\t") {
 			return true
 		}
 	}
@@ -392,18 +390,18 @@ func extractGeminiHandoffItems(data []byte, expectedID string) ([]handoffItem, e
 					continue
 				}
 				output := handoffGeminiResultText(call.Result)
-				status := strings.TrimSpace(call.Status)
+				status := strings.ToLower(strings.TrimSpace(call.Status))
 				if status == "success" {
 					status = "completed"
 				}
-				if status == "" && output != "" {
-					status = "completed"
+				if status == "failed" {
+					status = "error"
+				}
+				if status != "" {
+					item.Status = status
 				}
 				if output != "" || status != "" {
-					attachHandoffToolResult(item, output, status == "error" || strings.EqualFold(status, "failed"))
-					if status != "" && item.Status == "" {
-						item.Status = status
-					}
+					attachHandoffToolResult(item, output, status == "error")
 				}
 				items = append(items, *item)
 			}
@@ -661,14 +659,11 @@ func handoffStringList(raw json.RawMessage) string {
 
 func handoffFilePaths(lower string, input map[string]json.RawMessage, raw json.RawMessage) []string {
 	var paths []string
+	seen := make(map[string]bool)
 	add := func(path string) {
 		path = strings.TrimSpace(path)
-		if path != "" {
-			for _, existing := range paths {
-				if existing == path {
-					return
-				}
-			}
+		if path != "" && !seen[path] {
+			seen[path] = true
 			paths = append(paths, path)
 		}
 	}

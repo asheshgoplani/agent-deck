@@ -212,7 +212,16 @@ type SwitchPreview struct {
 // This function never stops sessions, copies files, reads Claude credentials,
 // or modifies registry state.
 func PreviewSwitch(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget) *SwitchPreview {
-	return PreviewSwitchWithMaxBytesAndSnapshot(cfg, inst, target, DefaultHandoffMaxChars, nil)
+	return PreviewSwitchWithOptions(cfg, inst, target, SwitchPreviewOptions{MaxBytes: DefaultHandoffMaxChars}, nil)
+}
+
+// SwitchPreviewOptions carries request-specific preview inputs. The request
+// text is used only for budget/selection accounting and is never serialized
+// into preview output.
+type SwitchPreviewOptions struct {
+	MaxBytes          int
+	CurrentPrompt     string
+	IncludeToolOutput bool
 }
 
 // PreviewSwitchWithMaxBytesAndSnapshot is PreviewSwitch with a caller-chosen
@@ -220,6 +229,17 @@ func PreviewSwitch(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget) 
 // snapshot. It never writes registry, transcript, credential, watcher, or
 // lifecycle state.
 func PreviewSwitchWithMaxBytesAndSnapshot(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget, maxBytes int, snapshot *SwitchSourceSnapshot) *SwitchPreview {
+	return PreviewSwitchWithOptions(cfg, inst, target, SwitchPreviewOptions{MaxBytes: maxBytes}, snapshot)
+}
+
+// PreviewSwitchWithOptions is PreviewSwitch with a handoff byte budget,
+// optional continuation request, and optional command/tool-output opt-in.
+// The request text influences selection but is not included in preview output.
+func PreviewSwitchWithOptions(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget, opts SwitchPreviewOptions, snapshot *SwitchSourceSnapshot) *SwitchPreview {
+	maxBytes := opts.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultHandoffMaxChars
+	}
 	if inst == nil {
 		return &SwitchPreview{
 			Capability: CapabilityUnsupported,
@@ -372,10 +392,9 @@ func PreviewSwitchWithMaxBytesAndSnapshot(cfg *UserConfig, inst *Instance, targe
 				return preview
 			}
 		}
-		if maxBytes <= 0 {
-			maxBytes = DefaultHandoffMaxChars
-		}
-		plan, planErr := BuildFreshTargetLaunchPlanForInstance(cfg, inst, SwitchPreviewTarget{Harness: targetHarness, Account: targetAccount}, maxBytes)
+		plan, planErr := BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, inst, SwitchPreviewTarget{Harness: targetHarness, Account: targetAccount}, maxBytes, FreshTargetHandoffOptions{
+			CurrentPrompt: opts.CurrentPrompt, IncludeToolOutput: opts.IncludeToolOutput,
+		})
 		if planErr != nil {
 			preview.Warnings = append(preview.Warnings, "cross-harness launch plan unavailable: "+planErr.Error())
 		} else {
@@ -437,28 +456,27 @@ func refusalForCrossHarnessSource(inst *Instance, supplied *SwitchSourceSnapshot
 	}
 }
 
-// resolveSourceSessionID returns the best available exact session identifier
-// for the source instance across every portable-handoff source harness.
+// resolveSourceSessionID returns the exact native conversation identifier for
+// the source tool only. A stale ID left on the row for a different tool must
+// never be displayed or accepted as this tool's identity.
 func resolveSourceSessionID(inst *Instance) string {
 	if inst == nil {
 		return ""
 	}
-	if inst.ClaudeSessionID != "" {
-		return inst.ClaudeSessionID
+	switch {
+	case IsClaudeCompatible(inst.Tool):
+		return strings.TrimSpace(inst.ClaudeSessionID)
+	case IsCodexCompatible(inst.Tool):
+		return strings.TrimSpace(inst.CodexSessionID)
+	case inst.Tool == "gemini":
+		return strings.TrimSpace(inst.GeminiSessionID)
+	case CanonicalToolName(inst.Tool) == "opencode":
+		return strings.TrimSpace(inst.OpenCodeSessionID)
+	case inst.Tool == "pi":
+		return strings.TrimSpace(inst.PiSessionID)
+	default:
+		return ""
 	}
-	if inst.CodexSessionID != "" {
-		return inst.CodexSessionID
-	}
-	if inst.GeminiSessionID != "" {
-		return inst.GeminiSessionID
-	}
-	if inst.OpenCodeSessionID != "" {
-		return inst.OpenCodeSessionID
-	}
-	if inst.PiSessionID != "" {
-		return inst.PiSessionID
-	}
-	return ""
 }
 
 // resolveTargetAccountInfo returns the config dir and AccountStatus for the
@@ -604,7 +622,7 @@ func fidelityForTranscriptTail() SwitchFidelity {
 	return SwitchFidelity{
 		Inclusions: []string{
 			fmt.Sprintf("exact exported context payload bounded to %d bytes", DefaultHandoffMaxChars),
-			"prioritized selection: recent turns, original request, command outcomes, file changes and tool calls",
+			"prioritized selection: recent turns, original request, command/file activity, and tool calls",
 			"omitted items referenced by ID so the selection is not mistaken for the whole history",
 			"source harness, cwd, title, and group metadata",
 			"explicitly distinct target identity",
@@ -613,6 +631,8 @@ func fidelityForTranscriptTail() SwitchFidelity {
 			"native session state (target is fresh; no native resume)",
 			"source process, credentials, and permission settings",
 			"attachments, reasoning traces, and raw harness-specific tool state",
+			"command/tool output is omitted by default; --include-tool-output opts into a redacted 2000-byte tail (common secret shapes redacted, not a guarantee)",
+			"OpenCode legacy JSON storage only; SQLite-backed OpenCode sessions are refused",
 			"context beyond the export character/byte budget",
 			"target readiness or authentication verification",
 		},

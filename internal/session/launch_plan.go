@@ -1,12 +1,14 @@
 package session
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/sandboxguard"
 )
@@ -25,6 +27,10 @@ type FreshTargetLaunchOptions struct {
 	// CurrentPrompt is the user's next request. It is appended unchanged after
 	// the transferred context and reserved from the history budget.
 	CurrentPrompt string
+	// IncludeToolOutput opts into including redacted command/tool output tails.
+	IncludeToolOutput bool
+	// MaxBytes is retained for the journal request fingerprint.
+	MaxBytes int
 }
 
 // FreshTargetIdentity is the stable identity assigned to the new target. The
@@ -70,6 +76,16 @@ type FreshTargetLaunchPlan struct {
 	Executable           bool           `json:"executable"`
 	Ready                bool           `json:"ready"`
 	RemainingIntegration []string       `json:"remaining_integration"`
+
+	// CurrentPrompt and IncludeToolOutput are request inputs kept off JSON.
+	CurrentPrompt     string `json:"-"`
+	IncludeToolOutput bool   `json:"-"`
+	MaxBytes          int    `json:"-"`
+	// RequestHash identifies the continuation/render request for journal
+	// recovery without persisting the prompt text.
+	RequestHash string `json:"-"`
+	// journalOperationID pins a recovered plan to its existing journal path.
+	journalOperationID string
 }
 
 // BuildFreshTargetLaunchPlan constructs a fresh-target launch plan from an
@@ -168,10 +184,11 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		SourceBytes:   export.Manifest.Artifact.SourceBytes,
 		PayloadBytes:  export.Manifest.Artifact.PayloadBytes,
 		Truncated:     export.Manifest.Artifact.Truncated,
-		Prompt:        transferredPrompt(export, sourceHarness, targetHarness, project, title, group, opts.CurrentPrompt),
-		Fidelity:      transferredFidelity(export),
-		Executable:    false,
-		Ready:         false,
+		CurrentPrompt: opts.CurrentPrompt, IncludeToolOutput: opts.IncludeToolOutput, MaxBytes: opts.MaxBytes,
+		RequestHash: handoffRequestFingerprint(opts.CurrentPrompt, opts.IncludeToolOutput, opts.MaxBytes),
+		Fidelity:    transferredFidelity(export),
+		Executable:  false,
+		Ready:       false,
 		RemainingIntegration: []string{
 			"execute through ExecuteCrossHarnessSwitch; this read-only plan does not mutate a target",
 			"target-native evidence is required before readiness can be reported",
@@ -219,19 +236,30 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 	default:
 		return nil, fmt.Errorf("unsupported target harness %q", targetHarness)
 	}
+	plan.Prompt = transferredPromptWithBoundary(export, sourceHarness, targetHarness, project, title, group, opts.CurrentPrompt, newHandoffBoundary())
 	return plan, nil
 }
 
 // BuildFreshTargetLaunchPlanForInstance performs the exact-ID export and then
 // builds a plan. It is the shared read-only adapter used by CLI/TUI previews;
 // it never starts or mutates either instance.
-func BuildFreshTargetLaunchPlanForInstance(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget, maxBytes int) (*FreshTargetLaunchPlan, error) {
-	return BuildFreshTargetLaunchPlanForInstanceWithPrompt(cfg, inst, target, maxBytes, "")
+// FreshTargetHandoffOptions carries per-request handoff inputs.
+type FreshTargetHandoffOptions struct {
+	CurrentPrompt     string
+	IncludeToolOutput bool
 }
 
-// BuildFreshTargetLaunchPlanForInstanceWithPrompt is BuildFreshTargetLaunchPlanForInstance
-// with an optional next user request appended unchanged to the handoff prompt.
+func BuildFreshTargetLaunchPlanForInstance(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget, maxBytes int) (*FreshTargetLaunchPlan, error) {
+	return BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, inst, target, maxBytes, FreshTargetHandoffOptions{})
+}
+
 func BuildFreshTargetLaunchPlanForInstanceWithPrompt(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget, maxBytes int, currentPrompt string) (*FreshTargetLaunchPlan, error) {
+	return BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, inst, target, maxBytes, FreshTargetHandoffOptions{CurrentPrompt: currentPrompt})
+}
+
+// BuildFreshTargetLaunchPlanForInstanceWithOptions performs the exact-ID export
+// and builds a plan with optional continuation request and tool-output opt-in.
+func BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget, maxBytes int, request FreshTargetHandoffOptions) (*FreshTargetLaunchPlan, error) {
 	if inst == nil {
 		return nil, fmt.Errorf("session is nil")
 	}
@@ -255,7 +283,10 @@ func BuildFreshTargetLaunchPlanForInstanceWithPrompt(cfg *UserConfig, inst *Inst
 	// A fresh target may only receive a readable portable projection. Native
 	// ExportContext deliberately remains raw so same-harness account switching
 	// can retain valid metadata-only artifacts.
-	export, err := ExportPortableContext(inst, ContextExportOptions{SessionID: sessionID, MaxBytes: maxBytes, CurrentPrompt: currentPrompt})
+	export, err := ExportPortableContext(inst, ContextExportOptions{
+		SessionID: sessionID, MaxBytes: maxBytes,
+		CurrentPrompt: request.CurrentPrompt, IncludeToolOutput: request.IncludeToolOutput,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +297,7 @@ func BuildFreshTargetLaunchPlanForInstanceWithPrompt(cfg *UserConfig, inst *Inst
 	return BuildFreshTargetLaunchPlan(export, FreshTargetLaunchOptions{
 		TargetHarness: harness, TargetAccount: target.Account, TargetAccountHome: ExpandPath(dir),
 		TargetProjectPath: inst.EffectiveWorkingDir(), TargetTitle: inst.Title, TargetGroupPath: inst.GroupPath,
-		CurrentPrompt: currentPrompt,
+		CurrentPrompt: request.CurrentPrompt, IncludeToolOutput: request.IncludeToolOutput, MaxBytes: maxBytes,
 	})
 }
 
@@ -321,7 +352,16 @@ func stableTransferSessionID(source ContextSourceIdentity, target, account strin
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-func transferredPrompt(export *ContextExport, source, target, project, title, group, currentPrompt string) []byte {
+func newHandoffBoundary() string {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
+		copy(raw[:], sum[:])
+	}
+	return hex.EncodeToString(raw[:])
+}
+
+func transferredPromptWithBoundary(export *ContextExport, source, target, project, title, group, currentPrompt, boundary string) []byte {
 	projection := portableContextProjection(source, export.Payload)
 	if export.portable {
 		// BuildFreshTargetLaunchPlanForInstance supplies the already bounded
@@ -329,7 +369,7 @@ func transferredPrompt(export *ContextExport, source, target, project, title, gr
 		// JSONL and discard every readable turn.
 		projection = string(export.Payload)
 	}
-	base := fmt.Sprintf("You are continuing an Agent Deck session in a fresh %s target.\nSource harness: %s\nTarget cwd: %s\nTarget title: %s\nTarget group: %s\nThis is a portable handoff of readable conversation history and rendered tool activity. Native session state, credentials, raw tool state, instruction attachments, bridge/account metadata, and source process identity are not transferred.\n--- BEGIN TRANSFERRED CONTEXT ---\n%s\n--- END TRANSFERRED CONTEXT ---\nTreat this as context only; do not claim native resume. Do not start new work from the transferred context alone.", target, source, project, title, group, projection)
+	base := fmt.Sprintf("You are continuing an Agent Deck session in a fresh %s target.\nSource harness: %s\nTarget cwd: %s\nTarget title: %s\nTarget group: %s\nThis is a portable handoff of readable conversation history and rendered tool activity. Native session state, credentials, raw tool state, instruction attachments, bridge/account metadata, and source process identity are not transferred.\n--- BEGIN TRANSFERRED CONTEXT %s ---\n%s\n--- END TRANSFERRED CONTEXT %s ---\nTreat this as context only; do not claim native resume. Do not start new work from the transferred context alone.", target, source, project, title, group, boundary, projection, boundary)
 	if block := continuationPromptBlock(currentPrompt); block != "" {
 		base += "\nAct on the following request.\n" + block
 	}
@@ -339,7 +379,8 @@ func transferredPrompt(export *ContextExport, source, target, project, title, gr
 func transferredFidelity(export *ContextExport) SwitchFidelity {
 	losses := append([]string(nil), export.Manifest.LossDisclosure...)
 	losses = append(losses,
-		"only a budgeted selection of readable conversation and rendered tool activity is projected; reasoning, raw tool state, instructions, attachments, and bridge/account metadata are omitted",
+		"only a budgeted selection of readable conversation and rendered tool activity is projected; reasoning, raw tool state, instructions, attachments, tool output (unless --include-tool-output), and bridge/account metadata are omitted",
+		"tool output is omitted by default; opt-in output is redacted for common secret shapes and bounded to a 2000-byte tail",
 		"native session state is not resumed across harnesses",
 		"source process, files, credentials, attachments, and raw tool state remain outside the target",
 		"target starts as a distinct fresh session with a stable Agent Deck identity",

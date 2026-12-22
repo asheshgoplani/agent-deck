@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -25,79 +26,73 @@ func exactGeminiSessionPath(inst *Instance) (string, error) {
 	if !inst.TranscriptIsResolvableLocally() {
 		return "", fmt.Errorf("session %q is remote; transcript is not locally readable", inst.Title)
 	}
-	seen := make(map[string]bool)
-	var candidates []string
-	addGlob := func(pattern string) {
-		matches, _ := filepath.Glob(pattern)
-		for _, match := range matches {
-			if !seen[match] {
-				seen[match] = true
-				candidates = append(candidates, match)
-			}
-		}
-	}
+	geminiTmp := filepath.Join(GetGeminiConfigDir(), "tmp")
+	realGeminiTmp, _ := filepath.EvalSymlinks(geminiTmp)
 	short := id
 	if len(short) > 8 {
 		short = short[:8]
 	}
-	if dir := GetGeminiSessionsDir(inst.EffectiveWorkingDir()); dir != "" {
-		addGlob(filepath.Join(dir, "session-*-"+short+".json"))
-	}
-	if len(candidates) == 0 {
-		addGlob(filepath.Join(GetGeminiConfigDir(), "tmp", "*", "chats", "session-*-"+short+".json"))
-	}
-	geminiTmp := filepath.Join(GetGeminiConfigDir(), "tmp")
-	realGeminiTmp, _ := filepath.EvalSymlinks(geminiTmp)
 	type exactMatch struct {
-		path    string
-		modTime int64
+		path string
 	}
-	var matches []exactMatch
-	for _, candidate := range candidates {
-		info, err := os.Lstat(candidate)
+	scan := func(pattern string) ([]exactMatch, error) {
+		matches, globErr := filepath.Glob(pattern)
+		if globErr != nil {
+			return nil, globErr
+		}
+		sort.Strings(matches)
+		var exact []exactMatch
+		for _, candidate := range matches {
+			info, err := os.Lstat(candidate)
+			if err != nil {
+				continue
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return nil, fmt.Errorf("refusing symlink Gemini session artifact: %s", candidate)
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			if geminiChatSessionID(realGeminiTmp, candidate) == id {
+				exact = append(exact, exactMatch{path: candidate})
+			}
+		}
+		return exact, nil
+	}
+	if dir := GetGeminiSessionsDir(inst.EffectiveWorkingDir()); dir != "" {
+		local, err := scan(filepath.Join(dir, "session-*-"+short+".json"))
 		if err != nil {
-			continue
+			return "", err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("refusing symlink Gemini session artifact: %s", candidate)
+		if len(local) == 1 {
+			return local[0].path, nil
 		}
-		if !info.Mode().IsRegular() {
-			continue
+		if len(local) > 1 {
+			return "", fmt.Errorf("ambiguous exact context artifact for Gemini session %s (%d matches)", id, len(local))
 		}
-		headerID := geminiChatSessionID(realGeminiTmp, candidate)
-		if headerID != id {
-			continue
-		}
-		matches = append(matches, exactMatch{path: candidate, modTime: info.ModTime().UnixNano()})
 	}
-	if len(matches) == 0 {
-		return "", fmt.Errorf("%w for Gemini session %s", errNoExactContextArtifact, id)
+	// A same-project filename with the right prefix may be a different
+	// session; fall back to every Gemini project when no local file has the
+	// full requested ID.
+	global, err := scan(filepath.Join(geminiTmp, "*", "chats", "session-*-"+short+".json"))
+	if err != nil {
+		return "", err
 	}
-	sort.SliceStable(matches, func(i, j int) bool {
-		if matches[i].modTime != matches[j].modTime {
-			return matches[i].modTime > matches[j].modTime
-		}
-		return matches[i].path < matches[j].path
-	})
-	return matches[0].path, nil
+	if len(global) == 1 {
+		return global[0].path, nil
+	}
+	if len(global) > 1 {
+		return "", fmt.Errorf("ambiguous exact context artifact for Gemini session %s (%d matches)", id, len(global))
+	}
+	return "", fmt.Errorf("%w for Gemini session %s", errNoExactContextArtifact, id)
 }
 
-func exportGeminiContext(inst *Instance, maxBytes int, currentPrompt string) (*ContextExport, error) {
+func exportGeminiContext(inst *Instance, maxBytes int, currentPrompt string, includeToolOutput bool) (*ContextExport, error) {
 	path, err := exactGeminiSessionPath(inst)
 	if err != nil {
 		return nil, err
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, fmt.Errorf("inspect Gemini session artifact: %w", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("refusing unsafe Gemini session artifact: %s", path)
-	}
-	if info.Size() > maxReadableContextArtifactBytes {
-		return nil, fmt.Errorf("Gemini session artifact is %d bytes, exceeding the %d-byte readable projection safety limit", info.Size(), maxReadableContextArtifactBytes)
-	}
-	data, err := os.ReadFile(path)
+	data, err := readHandoffArtifactBounded(path, maxReadableContextArtifactBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read Gemini session artifact: %w", err)
 	}
@@ -105,22 +100,22 @@ func exportGeminiContext(inst *Instance, maxBytes int, currentPrompt string) (*C
 	if err != nil {
 		return nil, err
 	}
-	payloadText, summary, readable := renderPortableHandoff(items, maxBytes, currentPrompt)
-	if !readable {
-		return nil, fmt.Errorf("exact context artifact has no readable user or assistant text; refusing to create a target from non-conversation or unknown records")
+	payloadText, summary, err := renderPortableHandoffWithOptions(items, PortableHandoffOptions{
+		MaxBytes: maxBytes, CurrentPrompt: currentPrompt, IncludeToolOutput: includeToolOutput,
+	})
+	if err != nil {
+		return nil, err
 	}
 	source := ContextSourceIdentity{
 		InstanceID: inst.ID, Tool: inst.Tool, SessionID: inst.GeminiSessionID, Account: inst.Account,
 		ProjectPath: inst.ProjectPath, WorkingDir: inst.EffectiveWorkingDir(), Title: inst.Title, GroupPath: inst.GroupPath,
 	}
-	export, err := newStructuredPortableExport(data, []byte(payloadText), source, path, "gemini-session-json", &summary)
-	if err != nil {
-		return nil, err
-	}
-	return export, nil
+	return newStructuredPortableExport(data, []byte(payloadText), source, path, "gemini-session-json", &summary)
 }
 
 // --- OpenCode source --------------------------------------------------------
+
+var openCodePathIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$`)
 
 type openCodeStorageMessage struct {
 	ID   string `json:"id"`
@@ -147,29 +142,141 @@ type openCodePartState struct {
 	Error  json.RawMessage `json:"error"`
 }
 
+func validateOpenCodePathID(kind, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" || id == "." || id == ".." || strings.Contains(id, "..") || !openCodePathIDRE.MatchString(id) {
+		return fmt.Errorf("invalid OpenCode %s %q", kind, id)
+	}
+	return nil
+}
+
+func openCodeConfinedPath(root, target string) (string, error) {
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	targetAbs, err := filepath.Abs(target)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(rootAbs, targetAbs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("OpenCode artifact path escapes storage root: %s", target)
+	}
+	rootReal, err := filepath.EvalSymlinks(rootAbs)
+	if err != nil {
+		return "", fmt.Errorf("resolve OpenCode storage root: %w", err)
+	}
+	cur := rootAbs
+	for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+		if part == "" || part == "." || part == ".." {
+			return "", fmt.Errorf("invalid OpenCode artifact path component: %q", part)
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("refusing symlink OpenCode artifact: %s", cur)
+		}
+	}
+	realTarget, err := filepath.EvalSymlinks(targetAbs)
+	if err != nil {
+		return "", err
+	}
+	relReal, err := filepath.Rel(rootReal, realTarget)
+	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(os.PathSeparator)) || filepath.IsAbs(relReal) {
+		return "", fmt.Errorf("OpenCode artifact resolves outside storage root: %s", target)
+	}
+	return targetAbs, nil
+}
+
+func openCodeReadDir(root, dir string) ([]os.DirEntry, error) {
+	if _, err := openCodeConfinedPath(root, dir); err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return entries, nil
+}
+
+func openCodeStoragePathFor(id string) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	storage := openCodeStorageDir(strings.TrimSpace(home))
+	if storage == "" {
+		return "", fmt.Errorf("OpenCode storage path is unavailable")
+	}
+	return storage, nil
+}
+
 func exactOpenCodeSessionFile(inst *Instance) (string, string, error) {
 	if inst == nil || CanonicalToolName(inst.Tool) != "opencode" {
 		return "", "", fmt.Errorf("OpenCode context export requires an OpenCode session")
 	}
 	id := strings.TrimSpace(inst.OpenCodeSessionID)
-	if err := validateExactSessionID(id); err != nil {
-		return "", "", fmt.Errorf("invalid OpenCode session ID: %w", err)
+	if err := validateOpenCodePathID("session ID", id); err != nil {
+		return "", "", err
 	}
 	if !inst.TranscriptIsResolvableLocally() {
 		return "", "", fmt.Errorf("session %q is remote; transcript is not locally readable", inst.Title)
 	}
-	path := openCodeSessionFile(id)
-	if path == "" {
-		return "", "", fmt.Errorf("%w for OpenCode session %s", errNoExactContextArtifact, id)
+	storage, err := openCodeStoragePathFor(id)
+	if err != nil {
+		return "", "", err
 	}
-	storage := filepath.Dir(filepath.Dir(filepath.Dir(path)))
-	if storage == "" || storage == "." {
-		return "", "", fmt.Errorf("OpenCode storage path is unavailable for %s", id)
+	if info, statErr := os.Lstat(storage); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return "", "", fmt.Errorf("refusing symlink OpenCode storage root: %s", storage)
 	}
-	return path, storage, nil
+	candidates, err := filepath.Glob(filepath.Join(storage, "session", "*", id+".json"))
+	if err != nil {
+		return "", "", fmt.Errorf("locate OpenCode session artifact: %w", err)
+	}
+	sort.Strings(candidates)
+	var matches []string
+	for _, candidate := range candidates {
+		confined, confErr := openCodeConfinedPath(storage, candidate)
+		if confErr != nil {
+			return "", "", confErr
+		}
+		info, statErr := os.Lstat(confined)
+		if statErr != nil {
+			return "", "", statErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", "", fmt.Errorf("refusing symlink OpenCode artifact: %s", confined)
+		}
+		if info.Mode().IsRegular() {
+			matches = append(matches, confined)
+		}
+	}
+	if len(matches) == 0 {
+		openCodeDir := filepath.Dir(storage)
+		for _, dbName := range []string{"opencode.db", "storage.db"} {
+			if _, statErr := os.Lstat(filepath.Join(openCodeDir, dbName)); statErr == nil {
+				return "", "", fmt.Errorf("%w for OpenCode session %s: SQLite-backed OpenCode sessions are not supported by portable handoff yet (legacy JSON storage only)", errNoExactContextArtifact, id)
+			}
+		}
+		return "", "", fmt.Errorf("%w for OpenCode session %s (legacy JSON storage only)", errNoExactContextArtifact, id)
+	}
+	if len(matches) > 1 {
+		return "", "", fmt.Errorf("ambiguous exact context artifact for OpenCode session %s (%d matches)", id, len(matches))
+	}
+	return matches[0], storage, nil
 }
 
-func exportOpenCodeContext(inst *Instance, maxBytes int, currentPrompt string) (*ContextExport, error) {
+func exportOpenCodeContext(inst *Instance, maxBytes int, currentPrompt string, includeToolOutput bool) (*ContextExport, error) {
 	path, storage, err := exactOpenCodeSessionFile(inst)
 	if err != nil {
 		return nil, err
@@ -177,24 +284,16 @@ func exportOpenCodeContext(inst *Instance, maxBytes int, currentPrompt string) (
 	hasher := sha256.New()
 	var totalBytes int64
 	readSafe := func(filePath string) ([]byte, error) {
-		info, err := os.Lstat(filePath)
-		if err != nil {
-			return nil, err
+		confined, confErr := openCodeConfinedPath(storage, filePath)
+		if confErr != nil {
+			return nil, confErr
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("refusing symlink OpenCode artifact: %s", filePath)
+		remaining := maxReadableContextArtifactBytes - totalBytes
+		data, readErr := readHandoffArtifactBounded(confined, remaining)
+		if readErr != nil {
+			return nil, readErr
 		}
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("OpenCode artifact is not a regular file: %s", filePath)
-		}
-		if info.Size() > maxReadableContextArtifactBytes || totalBytes+info.Size() > maxReadableContextArtifactBytes {
-			return nil, fmt.Errorf("OpenCode session tree exceeds the %d-byte readable projection safety limit", maxReadableContextArtifactBytes)
-		}
-		data, err := os.ReadFile(filePath)
-		if err != nil {
-			return nil, err
-		}
-		rel, _ := filepath.Rel(storage, filePath)
+		rel, _ := filepath.Rel(storage, confined)
 		_, _ = hasher.Write([]byte(filepath.ToSlash(rel) + "\x00"))
 		_, _ = hasher.Write(data)
 		totalBytes += int64(len(data))
@@ -219,7 +318,10 @@ func exportOpenCodeContext(inst *Instance, maxBytes int, currentPrompt string) (
 	}
 
 	messageDir := filepath.Join(storage, "message", id)
-	messageEntries, _ := os.ReadDir(messageDir)
+	messageEntries, err := openCodeReadDir(storage, messageDir)
+	if err != nil {
+		return nil, fmt.Errorf("read OpenCode message directory: %w", err)
+	}
 	var messageNames []string
 	for _, entry := range messageEntries {
 		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".json") {
@@ -233,6 +335,10 @@ func exportOpenCodeContext(inst *Instance, maxBytes int, currentPrompt string) (
 	}
 	var messages []messageWithPath
 	for _, name := range messageNames {
+		stem := strings.TrimSuffix(name, ".json")
+		if err := validateOpenCodePathID("message ID", stem); err != nil {
+			return nil, err
+		}
 		filePath := filepath.Join(messageDir, name)
 		data, err := readSafe(filePath)
 		if err != nil {
@@ -243,7 +349,10 @@ func exportOpenCodeContext(inst *Instance, maxBytes int, currentPrompt string) (
 			return nil, fmt.Errorf("parse OpenCode message %s: %w", name, err)
 		}
 		if msg.ID == "" {
-			msg.ID = strings.TrimSuffix(name, ".json")
+			msg.ID = stem
+		}
+		if msg.ID != stem {
+			return nil, fmt.Errorf("OpenCode message identity mismatch: file %q contains %q", name, msg.ID)
 		}
 		messages = append(messages, messageWithPath{path: filePath, msg: msg})
 	}
@@ -261,8 +370,14 @@ func exportOpenCodeContext(inst *Instance, maxBytes int, currentPrompt string) (
 		if role != "user" && role != "assistant" {
 			continue
 		}
+		if err := validateOpenCodePathID("message ID", msg.ID); err != nil {
+			return nil, err
+		}
 		partDir := filepath.Join(storage, "part", msg.ID)
-		partEntries, _ := os.ReadDir(partDir)
+		partEntries, err := openCodeReadDir(storage, partDir)
+		if err != nil {
+			return nil, fmt.Errorf("read OpenCode part directory for %s: %w", msg.ID, err)
+		}
 		var partNames []string
 		for _, entry := range partEntries {
 			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".json") {
@@ -273,6 +388,10 @@ func exportOpenCodeContext(inst *Instance, maxBytes int, currentPrompt string) (
 		var textParts []string
 		var toolItems []handoffItem
 		for _, name := range partNames {
+			partStem := strings.TrimSuffix(name, ".json")
+			if err := validateOpenCodePathID("part ID", partStem); err != nil {
+				return nil, err
+			}
 			data, err := readSafe(filepath.Join(partDir, name))
 			if err != nil {
 				return nil, fmt.Errorf("read OpenCode part %s/%s: %w", msg.ID, name, err)
@@ -301,14 +420,14 @@ func exportOpenCodeContext(inst *Instance, maxBytes int, currentPrompt string) (
 				if status == "completed" || status == "success" {
 					status = "completed"
 				}
-				if status == "" && output != "" {
-					status = "completed"
+				if status == "failed" {
+					status = "error"
+				}
+				if status != "" {
+					item.Status = status
 				}
 				if output != "" || status != "" {
 					attachHandoffToolResult(item, output, status == "error")
-					if item.Status == "" && status != "" {
-						item.Status = status
-					}
 				}
 				if callID != "" {
 					item.ID = callID
@@ -328,9 +447,11 @@ func exportOpenCodeContext(inst *Instance, maxBytes int, currentPrompt string) (
 		}
 	}
 
-	payloadText, summary, readable := renderPortableHandoff(items, maxBytes, currentPrompt)
-	if !readable {
-		return nil, fmt.Errorf("exact context artifact has no readable user or assistant text; refusing to create a target from non-conversation or unknown records")
+	payloadText, summary, err := renderPortableHandoffWithOptions(items, PortableHandoffOptions{
+		MaxBytes: maxBytes, CurrentPrompt: currentPrompt, IncludeToolOutput: includeToolOutput,
+	})
+	if err != nil {
+		return nil, err
 	}
 	source := ContextSourceIdentity{
 		InstanceID: inst.ID, Tool: canonicalPortableSourceHarness(inst.Tool), SessionID: id, Account: inst.Account,
@@ -339,17 +460,14 @@ func exportOpenCodeContext(inst *Instance, maxBytes int, currentPrompt string) (
 	digest := hasher.Sum(nil)
 	payload := []byte(payloadText)
 	payloadHash := sha256.Sum256(payload)
-	losses := []string{"portable payload contains a prioritized, budgeted selection of readable conversation and rendered tool activity; raw native metadata, reasoning, attachments, and tool state are not transferred"}
-	if summary.Omitted > 0 {
-		losses = append(losses, fmt.Sprintf("handoff selected %d of %d items; %d omitted items remain referenced by ID in the source transcript", summary.Selected, summary.Total, summary.Omitted))
-	}
+	losses := portableHandoffLossDisclosure(&summary)
 	return &ContextExport{
 		Manifest: ContextManifest{
 			Version: 1, Source: source,
 			Artifact: ContextArtifact{
 				Path: path, Format: "opencode-storage-json", SourceBytes: totalBytes,
 				SourceSHA256: hex.EncodeToString(digest), PayloadBytes: len(payload),
-				PayloadSHA256: hex.EncodeToString(payloadHash[:]), Truncated: summary.Omitted > 0,
+				PayloadSHA256: hex.EncodeToString(payloadHash[:]), Truncated: summary.Truncated,
 			},
 			Continuity: "native", Handoff: &summary, LossDisclosure: losses,
 		},
@@ -375,22 +493,29 @@ func handoffOpenCodePartOutput(output, errRaw json.RawMessage) string {
 	return ""
 }
 
-func newStructuredPortableExport(data, payload []byte, source ContextSourceIdentity, path, format string, summary *PortableHandoffSummary) (*ContextExport, error) {
-	sourceHash := sha256.Sum256(data)
-	payloadHash := sha256.Sum256(payload)
-	losses := []string{"portable payload contains a prioritized, budgeted selection of readable conversation and rendered tool activity; raw native metadata, reasoning, attachments, and tool state are not transferred"}
+func portableHandoffLossDisclosure(summary *PortableHandoffSummary) []string {
+	losses := []string{"portable payload contains a prioritized, budgeted selection of readable conversation and rendered tool activity (commands, file changes, tool calls); raw native metadata, reasoning, attachments, raw tool state, and tool output are not transferred by default"}
+	if summary != nil && summary.ToolOutputIncluded {
+		losses = append(losses, "command/tool output was included by explicit opt-in as a redacted 2000-byte tail; common secret shapes were redacted but operators should still review output before opting in")
+	}
 	if summary != nil && summary.Omitted > 0 {
 		losses = append(losses, fmt.Sprintf("handoff selected %d of %d items; %d omitted items remain referenced by ID in the source transcript", summary.Selected, summary.Total, summary.Omitted))
 	}
+	return losses
+}
+
+func newStructuredPortableExport(data, payload []byte, source ContextSourceIdentity, path, format string, summary *PortableHandoffSummary) (*ContextExport, error) {
+	sourceHash := sha256.Sum256(data)
+	payloadHash := sha256.Sum256(payload)
 	return &ContextExport{
 		Manifest: ContextManifest{
 			Version: 1, Source: source,
 			Artifact: ContextArtifact{
 				Path: path, Format: format, SourceBytes: int64(len(data)),
 				SourceSHA256: hex.EncodeToString(sourceHash[:]), PayloadBytes: len(payload),
-				PayloadSHA256: hex.EncodeToString(payloadHash[:]), Truncated: summary != nil && summary.Omitted > 0,
+				PayloadSHA256: hex.EncodeToString(payloadHash[:]), Truncated: summary != nil && summary.Truncated,
 			},
-			Continuity: "native", Handoff: summary, LossDisclosure: losses,
+			Continuity: "native", Handoff: summary, LossDisclosure: portableHandoffLossDisclosure(summary),
 		},
 		Payload:  payload,
 		portable: true,

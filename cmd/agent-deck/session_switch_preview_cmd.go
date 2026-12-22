@@ -26,6 +26,8 @@ func handleSessionSwitchPreview(profile string, args []string) {
 	toAccount := fs.String("to-account", "", "Target named account slot (must have a config_dir in config.toml)")
 	maxChars := fs.Int("max-chars", session.DefaultHandoffMaxChars,
 		"Character budget for transcript-tail capability display (bytes for multi-byte Unicode)")
+	message := fs.String("message", "", "Optional next request used for preview selection; the request text is not printed (host-local)")
+	includeToolOutput := fs.Bool("include-tool-output", false, "Preview with redacted command/tool output tails included (omitted by default)")
 	jsonOutput := fs.Bool("json", false, "Output as JSON")
 
 	fs.Usage = func() {
@@ -37,7 +39,8 @@ func handleSessionSwitchPreview(profile string, args []string) {
 		fmt.Println()
 		fmt.Println("Capability levels:")
 		fmt.Println("  native-resume    Same-harness Claude→Claude: exact copy + claude --resume")
-		fmt.Println("  transcript-tail  Cross-harness Claude/Codex/Pi/Gemini/OpenCode → fresh Claude/Codex/Pi: budgeted structured handoff (lossy)")
+		fmt.Println("  transcript-tail  Cross-harness Claude/Codex/Pi/Gemini/OpenCode (legacy JSON storage) → fresh Claude/Codex/Pi: budgeted structured handoff (lossy)")
+		fmt.Println("                  Tool output is omitted unless --include-tool-output; --message/--include-tool-output are host-local and not forwarded by remote switch-preview.")
 		fmt.Println("  unsupported      No switch path (Hermes, bare --ssh shell sessions, …)")
 		fmt.Println()
 		fmt.Println("Execution labels:")
@@ -92,7 +95,9 @@ func handleSessionSwitchPreview(profile string, args []string) {
 	}
 
 	sourceSnapshot := switchSourceSnapshot(inst, instances)
-	preview := session.PreviewSwitchWithMaxBytesAndSnapshot(cfg, inst, target, *maxChars, &sourceSnapshot)
+	preview := session.PreviewSwitchWithOptions(cfg, inst, target, session.SwitchPreviewOptions{
+		MaxBytes: *maxChars, CurrentPrompt: *message, IncludeToolOutput: *includeToolOutput,
+	}, &sourceSnapshot)
 
 	if *jsonOutput {
 		printSwitchPreviewJSON(preview, *maxChars)

@@ -127,24 +127,40 @@ reversible). It never resumes the old provider's native session.
 The handoff follows the t3code portable-handoff algorithm: the newest user and
 assistant turns, the original request, the latest command/file activity, and
 other conversation turns are selected under the `--max-bytes` budget (default
-32000). Rendered command outcomes include exit codes and a bounded output tail;
-file edits and tool calls are listed as structured activity. Thinking traces,
-attachments, raw tool state, and credentials are excluded. Selected items are
-not cut, omitted items stay referenced by ID in the source transcript, and
+32000). Commands, file edits, and tool calls are listed with exit codes and
+status; an oversized newest user/assistant turn is truncated and marked
+`[truncated]` rather than dropped, and a transcript with no readable
+conversation is refused. Thinking traces, attachments, raw tool state, and
+credentials are excluded. **Tool output is omitted by default** because it can
+contain secrets; `--include-tool-output` opts into a bounded 2000-byte output
+tail, with common secret shapes (tokens, bearer headers, key assignments,
+private keys, URL credentials) redacted before sending — redaction is a
+best-effort filter, not a guarantee, so review tool output before opting in.
+Omitted items stay referenced by ID in the source transcript, and
 `--message "<next request>"` reserves room for your next prompt and appends it
-unchanged so the target continues immediately. Omitted history can be recovered
-from the source transcript or with `agent-deck recall` when the index is enabled.
+unchanged so the target continues immediately (leading/trailing whitespace is
+preserved). Preview and execution apply the same `--max-bytes`, `--message`,
+and `--include-tool-output` selection, while preview output never prints the
+request text. Omitted history can be recovered from the source transcript or
+with `agent-deck recall` when the index is enabled.
 
 ```bash
-agent-deck session switch-preview my-project --to-harness codex --json
+agent-deck session switch-preview my-project --to-harness codex \
+    --message "Add the regression test and run it" --json
 agent-deck session switch my-project --to-harness codex --confirm-context-loss \
     --message "Add the regression test and run it"
+agent-deck session switch my-project --to-harness codex --confirm-context-loss \
+    --include-tool-output
 ```
 
 The TUI exposes the same move in the Edit Session dialog (`Shift+P`): choose a
-different target harness and confirm the loss disclosure. Gemini and OpenCode
-are supported handoff sources; fresh switch targets are Claude, Codex, and Pi.
-Remote sessions still refuse this locally and switch on their own host.
+different target harness and confirm the loss disclosure (tool output is not
+included from the TUI). Gemini and OpenCode are supported handoff sources;
+OpenCode support covers the legacy JSON storage tree only (SQLite-backed
+OpenCode sessions are refused explicitly). Fresh switch targets are Claude,
+Codex, and Pi. Remote sessions still refuse this locally and switch on their
+own host; `--message` and `--include-tool-output` are host-local and are not
+forwarded by `agent-deck remote <name> session switch`.
 
 ### Session naming
 

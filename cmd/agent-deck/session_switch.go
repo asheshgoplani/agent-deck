@@ -22,7 +22,8 @@ func handleSessionSwitch(profile string, args []string) {
 	toHarness := fs.String("to-harness", "", "Target harness (claude, codex, pi, …); empty keeps the source harness")
 	toAccount := fs.String("to-account", "", "Target configured account slot; empty means the target default")
 	maxBytes := fs.Int("max-bytes", session.DefaultHandoffMaxChars, "Maximum transferred context bytes for cross-harness handoff")
-	message := fs.String("message", "", "Optional next request appended unchanged to a cross-harness handoff so the target continues immediately")
+	message := fs.String("message", "", "Optional next request appended unchanged to a cross-harness handoff so the target continues immediately (host-local; remote switch does not forward it)")
+	includeToolOutput := fs.Bool("include-tool-output", false, "Include redacted command/tool output tails in the cross-harness handoff (omitted by default)")
 	noStart := fs.Bool("no-start", false, "Create the distinct target without starting it")
 	confirmContextLoss := fs.Bool("confirm-context-loss", false, "Required for lossy cross-harness transfer after reviewing switch-preview")
 	archiveDestination := fs.Bool("archive-destination", false, "Install the source conversation even when the destination holds a newer or undated copy; the destination copy is archived next to it, never deleted")
@@ -36,7 +37,9 @@ func handleSessionSwitch(profile string, args []string) {
 		fmt.Println("Switch a session through the common source-preserving backend.")
 		fmt.Println("Same-harness native switches are supported where verified; cross-harness directions create fresh targets and wait for native readiness evidence.")
 		fmt.Println("Configured account presence is reported; OAuth authentication is never verified here.")
-		fmt.Println("Portable handoff sources: Claude, Codex, Pi, Gemini, OpenCode. Fresh targets: Claude, Codex, Pi.")
+		fmt.Println("Portable handoff sources: Claude, Codex, Pi, Gemini, OpenCode (legacy JSON storage). Fresh targets: Claude, Codex, Pi.")
+		fmt.Println("Tool output is omitted by default; --include-tool-output opts into a redacted 2000-byte tail.")
+		fmt.Println("--message and --include-tool-output are host-local options; remote session switch does not forward them.")
 		fmt.Println("Pi cross-harness plans use the default account only; named Pi accounts fail explicitly.")
 		fmt.Println("Run from inside the session it targets, the switch is handed to a detached")
 		fmt.Println("agent-deck (the restart ends the calling pane): the command prints that")
@@ -74,22 +77,24 @@ func handleSessionSwitch(profile string, args []string) {
 	}
 	target := session.SwitchPreviewTarget{Harness: strings.TrimSpace(*toHarness), Account: strings.TrimSpace(*toAccount)}
 	sourceSnapshot := switchSourceSnapshot(inst, instances)
-	preview := session.PreviewSwitchWithMaxBytesAndSnapshot(cfg, inst, target, *maxBytes, &sourceSnapshot)
+	preview := session.PreviewSwitchWithOptions(cfg, inst, target, session.SwitchPreviewOptions{
+		MaxBytes: *maxBytes, CurrentPrompt: *message, IncludeToolOutput: *includeToolOutput,
+	}, &sourceSnapshot)
 	var result *session.HarnessSwitchResult
 	var crossResult *session.CrossHarnessSwitchResult
 	var oldPIDs []int
 	var switchErr error
-	if strings.TrimSpace(*message) != "" && preview.Execution != session.ExecutionPlanned {
-		out.Error("--message is only supported for cross-harness transfers with a portable handoff", ErrCodeInvalidOperation)
+	if (strings.TrimSpace(*message) != "" || *includeToolOutput) && preview.Execution != session.ExecutionPlanned {
+		out.Error("--message and --include-tool-output are only supported for cross-harness transfers with a portable handoff", ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
-	if preview.Execution == session.ExecutionPlanned && preview.Refusal == nil {
+	if preview.Refusal == nil && preview.Execution == session.ExecutionPlanned {
 		if !*confirmContextLoss {
 			out.Error("cross-harness transfer is lossy; review `session switch-preview` and repeat with --confirm-context-loss", ErrCodeInvalidOperation)
 			exitCLI(1)
 		}
 		crossResult, switchErr = session.ExecuteCrossHarnessSwitch(context.Background(), cfg, inst, session.CrossHarnessSwitchOptions{
-			Target: target, MaxBytes: *maxBytes, NoStart: *noStart, Message: strings.TrimSpace(*message), SourceSnapshot: &sourceSnapshot,
+			Target: target, MaxBytes: *maxBytes, NoStart: *noStart, Message: *message, IncludeToolOutput: *includeToolOutput, SourceSnapshot: &sourceSnapshot,
 		}, session.CrossHarnessSwitchDependencies{
 			Store:           session.StorageCrossHarnessTargetStore{Storage: storage},
 			Lifecycle:       session.InstanceCrossHarnessLifecycle{},

@@ -76,10 +76,14 @@ type CrossHarnessSwitchOptions struct {
 	Target   SwitchPreviewTarget
 	MaxBytes int
 	NoStart  bool
-	Timeout  time.Duration
+	// Timeout bounds the wait for target-native readiness after launch.
+	// Planning, staging, and launch use the caller's context.
+	Timeout time.Duration
 	// Message is an optional continuation request appended unchanged after
 	// the portable handoff so the target starts on the user's next task.
 	Message string
+	// IncludeToolOutput opts into including redacted command/tool output tails.
+	IncludeToolOutput bool
 	// SourceSnapshot is retained for preview compatibility only. Execution
 	// ignores it and requires SourceOwnership to re-read current state.
 	SourceSnapshot *SwitchSourceSnapshot
@@ -218,8 +222,110 @@ type crossHarnessJournal struct {
 	NativeSessionID string                          `json:"native_session_id,omitempty"`
 	NoStart         bool                            `json:"no_start"`
 	Observation     crossHarnessObservationBaseline `json:"observation,omitempty"`
+	RequestHash     string                          `json:"request_hash,omitempty"`
+	Handoff         *PortableHandoffSummary         `json:"handoff,omitempty"`
 	UpdatedAt       time.Time                       `json:"updated_at"`
 	Failure         string                          `json:"failure,omitempty"`
+}
+
+func expectedCrossHarnessSourceIdentity(inst *Instance) ContextSourceIdentity {
+	tool := inst.Tool
+	if canonicalPortableSourceHarness(tool) == "opencode" {
+		tool = "opencode"
+	}
+	sessionID := resolveSourceSessionID(inst)
+	if inst.Tool == "pi" {
+		if exactID, err := exactPiSessionID(inst); err == nil {
+			sessionID = exactID
+		}
+	}
+	return ContextSourceIdentity{
+		InstanceID: inst.ID, Tool: tool, SessionID: sessionID, Account: inst.Account,
+		ProjectPath: inst.ProjectPath, WorkingDir: inst.EffectiveWorkingDir(), Title: inst.Title, GroupPath: inst.GroupPath,
+	}
+}
+
+func validateCrossHarnessJournalSource(journal *crossHarnessJournal, source *Instance, target SwitchPreviewTarget, noStart bool) error {
+	if journal == nil {
+		return fmt.Errorf("cross-harness journal is nil")
+	}
+	if journal.Version != 4 {
+		return fmt.Errorf("unsupported cross-harness journal version %d", journal.Version)
+	}
+	expectedSource := expectedCrossHarnessSourceIdentity(source)
+	if journal.Source != expectedSource {
+		return fmt.Errorf("refusing recovery: cross-harness journal source identity does not match the current source")
+	}
+	rawHarness := strings.TrimSpace(target.Harness)
+	if rawHarness == "" {
+		rawHarness = source.Tool
+	}
+	targetHarness := canonicalSwitchHarness(rawHarness)
+	account := strings.TrimSpace(target.Account)
+	if targetHarness == "" {
+		return fmt.Errorf("refusing recovery: target harness %q is unsupported", rawHarness)
+	}
+	if journal.Target.Tool != targetHarness || journal.Target.Account != account {
+		return fmt.Errorf("refusing recovery: cross-harness journal target does not match the requested target")
+	}
+	if journal.Target.InstanceID != stableTransferInstanceID(expectedSource, targetHarness, account) || journal.Target.InstanceID == source.ID {
+		return fmt.Errorf("refusing recovery: cross-harness journal target identity does not match the source")
+	}
+	if journal.Target.ProjectPath != strings.TrimSpace(source.EffectiveWorkingDir()) ||
+		journal.Target.Title != strings.TrimSpace(source.Title) ||
+		journal.Target.GroupPath != strings.TrimSpace(source.GroupPath) {
+		return fmt.Errorf("refusing recovery: cross-harness journal target metadata drifted from the source")
+	}
+	if journal.NoStart != noStart {
+		return fmt.Errorf("refusing recovery: cross-harness journal launch mode does not match")
+	}
+	expectedOperationID := crossHarnessOperationID(&FreshTargetLaunchPlan{Source: journal.Source, Target: journal.Target})
+	if journal.OperationID != expectedOperationID {
+		return fmt.Errorf("refusing recovery: cross-harness journal operation identity does not match")
+	}
+	return nil
+}
+
+func cloneCrossHarnessStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return map[string]string{}
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func crossHarnessPlanFromJournal(journal *crossHarnessJournal, preview *SwitchPreview) (*FreshTargetLaunchPlan, error) {
+	if journal == nil {
+		return nil, fmt.Errorf("cross-harness journal is nil")
+	}
+	plan := &FreshTargetLaunchPlan{
+		Version:              1,
+		Source:               journal.Source,
+		SourceArtifact:       ContextArtifact{SourceSHA256: journal.SourceSHA256},
+		Target:               journal.Target,
+		Continuity:           "transferred",
+		Handoff:              journal.Handoff,
+		TargetHome:           journal.Launch.TargetHome,
+		SessionDir:           journal.Launch.SessionDir,
+		NativeCommand:        journal.Launch.NativeCommand,
+		NativeArgs:           append([]string(nil), journal.Launch.NativeArgs...),
+		Environment:          cloneCrossHarnessStringMap(journal.Launch.Environment),
+		PayloadPath:          journal.Launch.PayloadPath,
+		PayloadSHA256:        journal.Launch.PayloadSHA256,
+		RequestHash:          journal.RequestHash,
+		journalOperationID:   journal.OperationID,
+		RemainingIntegration: []string{"recovered from journaled launch binding; observation continues without re-rendering or replaying launch"},
+	}
+	if journal.Handoff != nil {
+		plan.Truncated = journal.Handoff.Truncated
+	}
+	if preview != nil {
+		plan.Fidelity = preview.Fidelity
+	}
+	return plan, nil
 }
 
 // ExecuteCrossHarnessSwitch creates and starts a fresh target while preserving
@@ -250,11 +356,6 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 	if deps.Lifecycle == nil && !opts.NoStart {
 		return nil, fmt.Errorf("cross-harness target lifecycle is required")
 	}
-	if opts.Timeout <= 0 {
-		opts.Timeout = 30 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
-	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -277,36 +378,34 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 	if err != nil {
 		return nil, err
 	}
-	preview := PreviewSwitchWithMaxBytesAndSnapshot(cfg, source, opts.Target, opts.MaxBytes, &snapshot)
+	preview := PreviewSwitchWithOptions(cfg, source, opts.Target, SwitchPreviewOptions{
+		MaxBytes: opts.MaxBytes, CurrentPrompt: opts.Message, IncludeToolOutput: opts.IncludeToolOutput,
+	}, &snapshot)
 	if preview.Refusal != nil {
 		return nil, fmt.Errorf("switch refused [%s]: %s", preview.Refusal.Code, preview.Refusal.Message)
 	}
-	if preview.Execution != ExecutionPlanned || preview.LaunchPlan == nil {
+	if preview.Execution != ExecutionPlanned {
 		return nil, fmt.Errorf("cross-harness switch requires an executable fresh-target plan for %s -> %s", preview.SourceTool, preview.TargetHarness)
 	}
-	// Re-export at execution time. A preview's in-memory prompt is not an
-	// authority to mutate later and must never be persisted in the journal.
-	plan, err := BuildFreshTargetLaunchPlanForInstanceWithPrompt(cfg, source, opts.Target, opts.MaxBytes, opts.Message)
-	if err != nil {
-		return nil, fmt.Errorf("exact source export for target failed: %w", err)
-	}
-	if plan.Target.InstanceID == source.ID {
-		return nil, fmt.Errorf("target instance identity unexpectedly equals source")
-	}
 
-	// The export may be slow enough for a new dependent or watcher route to be
-	// added. Revalidate immediately before the first staging side effect.
-	if _, err := validateSourceOwnership(); err != nil {
-		return nil, err
+	// Locate the journal before exporting: a pending operation from an older
+	// version must resume from its journaled payload even when the exporter's
+	// rendering has changed since the payload was staged.
+	lookupSource := expectedCrossHarnessSourceIdentity(source)
+	rawHarness := strings.TrimSpace(opts.Target.Harness)
+	if rawHarness == "" {
+		rawHarness = source.Tool
 	}
-
-	// The target receives an immutable, operation-bound file rather than the
-	// raw JSONL or an enormous shell-quoted command. Stage it before recording
-	// the launch binding so the journal and lifecycle share its exact path/hash.
-	if err := stageCrossHarnessPayload(plan); err != nil {
-		return nil, err
+	lookupTarget := canonicalSwitchHarness(rawHarness)
+	lookupAccount := strings.TrimSpace(opts.Target.Account)
+	lookupPlan := &FreshTargetLaunchPlan{
+		Source: lookupSource,
+		Target: FreshTargetIdentity{
+			InstanceID: stableTransferInstanceID(lookupSource, lookupTarget, lookupAccount),
+			Tool:       lookupTarget, Account: lookupAccount,
+		},
 	}
-	journalPath, err := crossHarnessJournalPath(plan)
+	journalPath, err := crossHarnessJournalPath(lookupPlan)
 	if err != nil {
 		return nil, err
 	}
@@ -315,20 +414,105 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		return nil, fmt.Errorf("%w: %v", ErrSwitchBusy, err)
 	}
 	defer lock.Release()
-
 	journal, err := loadCrossHarnessJournal(journalPath)
 	if err != nil {
 		return nil, err
 	}
-	if journal == nil {
+
+	var plan *FreshTargetLaunchPlan
+	if journal != nil {
+		if err := validateCrossHarnessJournalSource(journal, source, opts.Target, opts.NoStart); err != nil {
+			return nil, err
+		}
+		plan, err = crossHarnessPlanFromJournal(journal, preview)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateStagedCrossHarnessPayload(plan); err != nil {
+			return nil, fmt.Errorf("validate journaled cross-harness handoff payload: %w", err)
+		}
+		requestedHash := handoffRequestFingerprint(opts.Message, opts.IncludeToolOutput, opts.MaxBytes)
+		sameRequest := true
+		if journal.RequestHash != "" {
+			sameRequest = journal.RequestHash == requestedHash
+		} else if strings.TrimSpace(opts.Message) != "" {
+			// Legacy journals predate continuation requests and had no prompt
+			// hash; a new continuation request is a different operation.
+			sameRequest = false
+		}
+		if !sameRequest {
+			if journal.State != crossHarnessPrepared && journal.State != crossHarnessCreated {
+				return nil, fmt.Errorf("refusing recovery: continuation request differs from the launched cross-harness switch")
+			}
+			freshPlan, buildErr := BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, source, opts.Target, opts.MaxBytes, FreshTargetHandoffOptions{
+				CurrentPrompt: opts.Message, IncludeToolOutput: opts.IncludeToolOutput,
+			})
+			if buildErr != nil {
+				return nil, fmt.Errorf("exact source export for target failed: %w", buildErr)
+			}
+			if freshPlan.Target.InstanceID == source.ID {
+				return nil, fmt.Errorf("target instance identity unexpectedly equals source")
+			}
+			if _, err := validateSourceOwnership(); err != nil {
+				return nil, err
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if err := stageCrossHarnessPayload(freshPlan); err != nil {
+				return nil, err
+			}
+			journal.Source = freshPlan.Source
+			journal.Target = freshPlan.Target
+			journal.Launch = launchBindingForPlan(freshPlan)
+			journal.SourceSHA256 = freshPlan.SourceArtifact.SourceSHA256
+			journal.TargetID = freshPlan.Target.InstanceID
+			journal.RequestHash = freshPlan.RequestHash
+			journal.Handoff = freshPlan.Handoff
+			journal.NoStart = opts.NoStart
+			journal.Failure = ""
+			if err := writeCrossHarnessJournal(journalPath, journal); err != nil {
+				return nil, err
+			}
+			plan = freshPlan
+		}
+		if err := crossHarnessPlanMatchesConfig(cfg, plan); err != nil {
+			return nil, err
+		}
+	} else {
+		// Re-export at execution time. A preview's in-memory prompt is not an
+		// authority to mutate later and must never be persisted in the journal.
+		plan, err = BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, source, opts.Target, opts.MaxBytes, FreshTargetHandoffOptions{
+			CurrentPrompt: opts.Message, IncludeToolOutput: opts.IncludeToolOutput,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("exact source export for target failed: %w", err)
+		}
+		if plan.Target.InstanceID == source.ID {
+			return nil, fmt.Errorf("target instance identity unexpectedly equals source")
+		}
+		// The export may be slow enough for a new dependent or watcher route to
+		// be added. Revalidate immediately before the first staging side effect.
+		if _, err := validateSourceOwnership(); err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := crossHarnessPlanMatchesConfig(cfg, plan); err != nil {
+			return nil, err
+		}
+		// The target receives an immutable, operation-bound file rather than
+		// the raw JSONL or an enormous shell-quoted command.
+		if err := stageCrossHarnessPayload(plan); err != nil {
+			return nil, err
+		}
 		journal = &crossHarnessJournal{Version: 4, OperationID: crossHarnessOperationID(plan), State: crossHarnessPrepared,
 			Source: plan.Source, Target: plan.Target, Launch: launchBindingForPlan(plan), SourceSHA256: plan.SourceArtifact.SourceSHA256,
-			TargetID: plan.Target.InstanceID, NoStart: opts.NoStart}
+			TargetID: plan.Target.InstanceID, NoStart: opts.NoStart, RequestHash: plan.RequestHash, Handoff: plan.Handoff}
 		if err := writeCrossHarnessJournal(journalPath, journal); err != nil {
 			return nil, err
 		}
-	} else if !crossHarnessJournalMatches(journal, plan, opts.NoStart) {
-		return nil, fmt.Errorf("refusing recovery: cross-harness journal identity or launch binding does not match exact source and target")
 	}
 
 	result := &CrossHarnessSwitchResult{
@@ -337,6 +521,9 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		ConfiguredAccount: configuredCrossHarnessAccount(plan.Target), Authentication: "unverified",
 		ContextDelivery: "not-delivered", SemanticAcceptance: "pending",
 		Handoff: plan.Handoff,
+	}
+	if result.Handoff == nil {
+		result.Handoff = journal.Handoff
 	}
 	target, err := deps.Store.LoadTarget(plan.Target.InstanceID)
 	if err != nil {
@@ -432,10 +619,19 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 	if restorer, ok := deps.Observer.(CrossHarnessTargetObservationJournaler); ok && !journal.Observation.StartedAt.IsZero() {
 		restorer.RestoreTargetObservation(target, journal.Observation)
 	}
-	evidence, observeErr := deps.Observer.ObserveTarget(ctx, target, plan.Target)
+	// Timeout bounds the wait for target-native readiness, not export or
+	// staging: a caller-canceled switch is refused above, before any side
+	// effect, while an expired readiness budget is recovery-only.
+	readinessTimeout := opts.Timeout
+	if readinessTimeout <= 0 {
+		readinessTimeout = 30 * time.Second
+	}
+	observeCtx, cancelObserve := context.WithTimeout(ctx, readinessTimeout)
+	defer cancelObserve()
+	evidence, observeErr := deps.Observer.ObserveTarget(observeCtx, target, plan.Target)
 	if observeErr != nil {
 		contract := missingTargetContract(plan.Target.Tool) + ": " + observeErr.Error()
-		if uncertainLaunch || ctx.Err() != nil {
+		if uncertainLaunch || observeCtx.Err() != nil {
 			return pendingCrossHarness(journalPath, journal, result, "recovery required after uncertain launch; "+contract)
 		}
 		return failCrossHarness(journalPath, journal, result, fmt.Errorf("observe target-native readiness: %w", observeErr))
@@ -531,29 +727,36 @@ func stageCrossHarnessPayload(plan *FreshTargetLaunchPlan) error {
 	path := filepath.Join(stageDir, "portable-context.txt")
 	sum := sha256.Sum256(plan.Prompt)
 	hash := hex.EncodeToString(sum[:])
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err == nil {
-		if chmodErr := file.Chmod(0o600); chmodErr != nil {
-			_ = file.Close()
-			_ = os.Remove(path)
-			return fmt.Errorf("secure cross-harness handoff payload: %w", chmodErr)
+	if info, statErr := os.Lstat(path); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("cross-harness handoff payload is not a private regular file")
 		}
-		if _, writeErr := file.Write(plan.Prompt); writeErr != nil {
-			_ = file.Close()
-			_ = os.Remove(path)
-			return fmt.Errorf("write cross-harness handoff payload: %w", writeErr)
-		}
-		if syncErr := file.Sync(); syncErr != nil {
-			_ = file.Close()
-			_ = os.Remove(path)
-			return fmt.Errorf("sync cross-harness handoff payload: %w", syncErr)
-		}
-		if closeErr := file.Close(); closeErr != nil {
-			_ = os.Remove(path)
-			return fmt.Errorf("close cross-harness handoff payload: %w", closeErr)
-		}
-	} else if !os.IsExist(err) {
+	} else if !os.IsNotExist(statErr) {
+		return fmt.Errorf("inspect cross-harness handoff payload: %w", statErr)
+	}
+	tmp, err := os.CreateTemp(stageDir, ".portable-context-*")
+	if err != nil {
 		return fmt.Errorf("create cross-harness handoff payload: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if chmodErr := tmp.Chmod(0o600); chmodErr != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("secure cross-harness handoff payload: %w", chmodErr)
+	}
+	if _, writeErr := tmp.Write(plan.Prompt); writeErr != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write cross-harness handoff payload: %w", writeErr)
+	}
+	if syncErr := tmp.Sync(); syncErr != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync cross-harness handoff payload: %w", syncErr)
+	}
+	if closeErr := tmp.Close(); closeErr != nil {
+		return fmt.Errorf("close cross-harness handoff payload: %w", closeErr)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("install cross-harness handoff payload: %w", err)
 	}
 	plan.PayloadPath, plan.PayloadSHA256 = path, hash
 	if err := validateStagedCrossHarnessPayload(plan); err != nil {
@@ -628,12 +831,7 @@ func cloneCrossHarnessLaunchPlan(plan *FreshTargetLaunchPlan) *FreshTargetLaunch
 	clone := *plan
 	clone.NativeArgs = append([]string(nil), plan.NativeArgs...)
 	clone.Prompt = append([]byte(nil), plan.Prompt...)
-	if len(plan.Environment) > 0 {
-		clone.Environment = make(map[string]string, len(plan.Environment))
-		for key, value := range plan.Environment {
-			clone.Environment[key] = value
-		}
-	}
+	clone.Environment = cloneCrossHarnessStringMap(plan.Environment)
 	return &clone
 }
 
