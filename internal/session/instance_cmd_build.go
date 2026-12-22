@@ -1349,7 +1349,8 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 	// any developer_instructions the operator configured in this launch's
 	// CODEX_HOME so the override never replaces their guidance. Carried on
 	// fresh, resume and fork spawns alike since a -c override never persists.
-	identityFlag := i.codexIdentityFlag(codexHome, i.EffectiveWorkingDir())
+	setup, identityFlag := i.identityLaunchFlags("codex", codexHome)
+	envPrefix = setup + envPrefix
 
 	// Issue #756: Gate `codex resume <sid>` on rollout-file existence.
 	// If Codex died before flushing its rollout JSONL (tmux crash, kill -9
@@ -1561,11 +1562,15 @@ func optionSafeOperand(s string) string {
 // The env prefix and flags around the prompt need room in the same budget.
 const maxInlineSpawnPromptBytes = 4 << 10
 
+// Leave 3 KiB of tmux's 16 KiB message for launch metadata, wrappers and
+// tmux arguments. A short prompt can still overflow a large Codex command.
+const maxInlineLaunchBytes = 13 << 10
+
 // appendSpawnPrompt keeps short prompts inline and stages long ones only on
 // the host that will read them. Count shell quoting in the tmux budget.
 func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 	inline := shellescape.Quote(prompt)
-	if len(inline) <= maxInlineSpawnPromptBytes || i.identityRunsElsewhere() {
+	if i.identityRunsElsewhere() || (len(inline) <= maxInlineSpawnPromptBytes && len(command)+len(inline) <= maxInlineLaunchBytes) {
 		return command + inline
 	}
 	if i.launchShellEnabled() {

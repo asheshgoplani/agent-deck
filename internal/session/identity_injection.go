@@ -972,18 +972,31 @@ func (i *Instance) claudeIdentityFlag() string {
 	return "--append-system-prompt-file " + shellescape.Quote(file)
 }
 
-// codexIdentityFlag returns the codex `-c developer_instructions=...`
-// override (leading space) or "". codexIdentityOverride documents the value.
-func (i *Instance) codexIdentityFlag(codexHome, projectPath string) string {
-	value, ok := i.codexIdentityOverride(codexHome, projectPath)
-	if !ok {
-		return ""
+// identityLaunchFlags renders native identity arguments for a pane command.
+// Put setup before the command's NAME=value assignments and flags after the tool.
+func (i *Instance) identityLaunchFlags(tool, codexHome string) (setup, flags string) {
+	args := i.identityNativeArgs(tool, codexHome)
+	// A trusted project's developer_instructions can push even a plain
+	// new-session past tmux's 16 KiB limit. Measure the encoded override,
+	// including the identity and TOML escapes. appendSpawnPrompt accounts
+	// for any initial prompt added later.
+	if len(args) == 2 && args[0] == "-c" && len(args[1]) > maxInlineLaunchBytes && !i.identityRunsElsewhere() {
+		path, err := writeLaunchEnvFile(i.ID, launchEnvKindCodex, args[1])
+		if err == nil {
+			// The TOML override is one line. Read it as data, never source
+			// it. A failed read must stop the launch before invoking Codex.
+			return "IFS= read -r _ad_codex_override < " + shellescape.Quote(path) + " && ", ` -c "$_ad_codex_override"`
+		}
+		sessionLog.Warn("codex_override_stage_failed", slog.Int("bytes", len(args[1])), slog.Any("error", err))
 	}
-	return " -c " + shellescape.Quote(value)
+	for _, arg := range args {
+		flags += " " + shellescape.Quote(arg)
+	}
+	return "", flags
 }
 
 // codexIdentityOverride builds the `developer_instructions=<toml string>`
-// config override for codex. The block is inlined as a TOML basic string
+// config override for codex. The block is encoded as a TOML basic string
 // (every byte escaped losslessly; see tomlBasicString), never read through a
 // shell pipeline, so titles or paths containing quotes, backticks or newlines
 // cannot terminate the literal or reach the shell unquoted.

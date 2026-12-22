@@ -102,6 +102,14 @@ Nothing is ever written into the project directory: no `AGENTS.md`,
 | custom `--cmd`, cursor, crush, hermes, deepseek | `AGENTDECK_IDENTITY_FILE` in the environment | yes | no prompt injection; the command decides whether to read the file. hermes' only knob (`HERMES_EPHEMERAL_SYSTEM_PROMPT`) replaces your `agent.system_prompt`, cursor-agent only takes a local plugin dir (`--plugin-dir`) that team policy can block, and crush has no additive option, so none is used |
 | plain shell session (`shell`, no command) | `AGENTDECK_IDENTITY_FILE` exported into the pane shell by one line typed at start, together with `AGENTDECK_INSTANCE_ID`, `AGENTDECK_PROFILE`, `AGENTDECK_TOOL` and `AGENTDECK_TITLE` (the pane shell was already running when tmux's session environment was set, so an export is the only way to reach it) | yes | the line is visible in the pane; it is space-prefixed so a history that ignores such lines skips it |
 
+For local Codex sessions, Agent Deck merges the effective
+`developer_instructions` (including a trusted project's `.codex/config.toml`)
+with the identity block. If the encoded override exceeds 13 KiB, Agent Deck
+writes it to an owner-only file under `runtime/launch-env` to fit tmux's
+command limit. The pane reads it as data and passes the full value to Codex
+as one `-c` argument. The file stays available for restarts and is removed
+when the session is deleted.
+
 SSH (`--ssh`) and Docker-sandboxed sessions get the block too. Their
 harness runs where the controller's file is not visible, so the launch
 command carries the block itself:

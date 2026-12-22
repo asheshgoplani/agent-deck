@@ -671,7 +671,9 @@ func (i *Instance) buildCodexForkCommandForTarget(target *Instance, baseCommand 
 	// command is unchanged.
 	identityFlag := ""
 	if len(target.InstructionsFiles) > 0 {
-		identityFlag = target.codexIdentityFlag(target.codexHomeForCommand(command), target.EffectiveWorkingDir())
+		var setup string
+		setup, identityFlag = target.identityLaunchFlags("codex", target.codexHomeForCommand(command))
+		envPrefix = setup + envPrefix
 	}
 	return envPrefix + fmt.Sprintf("%s%s%s%s%s fork %s", command, yoloFlag, modelFlag, reasoningFlag, identityFlag, shellescape.Quote(i.CodexSessionID)), nil
 }

@@ -56,6 +56,7 @@ const (
 	launchEnvKindTool      = "tool"
 	launchEnvKindConductor = "conductor"
 	launchEnvKindRestart   = "restart"
+	launchEnvKindCodex     = "codex" // single-line -c value, read as data
 )
 
 var launchEnvNoticeOnce sync.Once
@@ -119,7 +120,7 @@ const launchEnvPruneGrace = 10 * time.Minute
 const launchEnvSecretGrace = 2 * time.Minute
 
 // launchEnvKinds lists every kind, for whole-instance removal.
-var launchEnvKinds = []string{launchEnvKindClaude, launchEnvKindTool, launchEnvKindConductor, launchEnvKindRestart}
+var launchEnvKinds = []string{launchEnvKindClaude, launchEnvKindTool, launchEnvKindConductor, launchEnvKindRestart, launchEnvKindCodex}
 
 // writeLaunchEnvFile writes exports to <runtime>/launch-env/<id>-<kind>-<random>.sh
 // with mode 0600 and returns its path. An existing file of the same instance
