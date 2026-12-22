@@ -218,14 +218,39 @@ type crossHarnessJournal struct {
 	TargetID     string                    `json:"target_id"`
 	// Superseded is written only after the scoped source+target storage CAS
 	// succeeds. It makes recovery idempotent without replaying the launch.
-	Superseded      bool                            `json:"superseded"`
-	NativeSessionID string                          `json:"native_session_id,omitempty"`
-	NoStart         bool                            `json:"no_start"`
-	Observation     crossHarnessObservationBaseline `json:"observation,omitempty"`
-	RequestHash     string                          `json:"request_hash,omitempty"`
-	Handoff         *PortableHandoffSummary         `json:"handoff,omitempty"`
-	UpdatedAt       time.Time                       `json:"updated_at"`
-	Failure         string                          `json:"failure,omitempty"`
+	Superseded      bool   `json:"superseded"`
+	NativeSessionID string `json:"native_session_id,omitempty"`
+	NoStart         bool   `json:"no_start"`
+	// Launched records that the target was started at least once.
+	Launched    bool                            `json:"launched,omitempty"`
+	Observation crossHarnessObservationBaseline `json:"observation,omitempty"`
+	RequestHash string                          `json:"request_hash,omitempty"`
+	Handoff     *PortableHandoffSummary         `json:"handoff,omitempty"`
+	UpdatedAt   time.Time                       `json:"updated_at"`
+	Failure     string                          `json:"failure,omitempty"`
+}
+
+// unlaunched reports whether the target was never started. Older versions also
+// marked pre-launch failures failed; those have no observation baseline.
+func (j *crossHarnessJournal) unlaunched() bool {
+	return j.State == crossHarnessPrepared || j.State == crossHarnessCreated ||
+		(j.State == crossHarnessFailed && !j.Launched && j.Observation.StartedAt.IsZero())
+}
+
+// crossHarnessTargetAbandoned reports whether the user stopped a launched
+// target that never took over. That is the explicit request to start over: an
+// uncertain launch is otherwise never repeated, because its target may already
+// be acting on the handoff.
+func crossHarnessTargetAbandoned(journal *crossHarnessJournal, target *Instance, expected FreshTargetIdentity) bool {
+	if target == nil || journal.Superseded || journal.unlaunched() || target.GetStatusThreadSafe() != StatusStopped {
+		return false
+	}
+	if expected.Tool == "claude" {
+		// Claude refuses to start a second conversation under the same ID.
+		_, err := readCrossHarnessNativeArtifact(target, expected)
+		return err != nil
+	}
+	return true
 }
 
 func expectedCrossHarnessSourceIdentity(inst *Instance) ContextSourceIdentity {
@@ -388,9 +413,9 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		return nil, fmt.Errorf("cross-harness switch requires an executable fresh-target plan for %s -> %s", preview.SourceTool, preview.TargetHarness)
 	}
 
-	// Locate the journal before exporting: a pending operation from an older
-	// version must resume from its journaled payload even when the exporter's
-	// rendering has changed since the payload was staged.
+	// Locate the journal before exporting: a launched operation must resume
+	// from its journaled payload even when the source transcript or the
+	// exporter's rendering has changed since the payload was staged.
 	lookupSource := expectedCrossHarnessSourceIdentity(source)
 	rawHarness := strings.TrimSpace(opts.Target.Harness)
 	if rawHarness == "" {
@@ -424,12 +449,14 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		if err := validateCrossHarnessJournalSource(journal, source, opts.Target, opts.NoStart); err != nil {
 			return nil, err
 		}
-		plan, err = crossHarnessPlanFromJournal(journal, preview)
-		if err != nil {
-			return nil, err
+		launchedTarget, loadErr := deps.Store.LoadTarget(journal.Target.InstanceID)
+		if loadErr != nil {
+			return nil, fmt.Errorf("load target %q: %w", journal.Target.InstanceID, loadErr)
 		}
-		if err := validateStagedCrossHarnessPayload(plan); err != nil {
-			return nil, fmt.Errorf("validate journaled cross-harness handoff payload: %w", err)
+		unlaunched := journal.unlaunched()
+		if unlaunched || crossHarnessTargetAbandoned(journal, launchedTarget, journal.Target) {
+			unlaunched = true
+			journal.State = crossHarnessPrepared
 		}
 		requestedHash := handoffRequestFingerprint(opts.Message, opts.IncludeToolOutput, opts.MaxBytes)
 		sameRequest := true
@@ -440,10 +467,22 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 			// hash; a new continuation request is a different operation.
 			sameRequest = false
 		}
-		if !sameRequest {
-			if journal.State != crossHarnessPrepared && journal.State != crossHarnessCreated {
-				return nil, fmt.Errorf("refusing recovery: continuation request differs from the launched cross-harness switch")
+		if !sameRequest && !unlaunched {
+			return nil, fmt.Errorf("refusing recovery: continuation request differs from the launched cross-harness switch")
+		}
+		if !unlaunched {
+			plan, err = crossHarnessPlanFromJournal(journal, preview)
+			if err != nil {
+				return nil, err
 			}
+			if err := validateStagedCrossHarnessPayload(plan); err != nil {
+				return nil, fmt.Errorf("validate journaled cross-harness handoff payload: %w", err)
+			}
+		} else {
+			// Nothing was launched, so nothing consumed the staged payload:
+			// export again. The source may have gained turns since a --no-start
+			// switch, and a crash between staging and journaling leaves a file
+			// whose hash the journal does not know.
 			freshPlan, buildErr := BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, source, opts.Target, opts.MaxBytes, FreshTargetHandoffOptions{
 				CurrentPrompt: opts.Message, IncludeToolOutput: opts.IncludeToolOutput,
 			})
@@ -525,6 +564,11 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 	if result.Handoff == nil {
 		result.Handoff = journal.Handoff
 	}
+	// A launched target keeps the payload it was started with. Say so when the
+	// source has moved on, before a late confirmation supersedes it.
+	if preview.LaunchPlan != nil && preview.LaunchPlan.SourceArtifact.SourceSHA256 != journal.SourceSHA256 {
+		result.LossDisclosure = append(result.LossDisclosure, crossHarnessStaleHandoffDisclosure)
+	}
 	target, err := deps.Store.LoadTarget(plan.Target.InstanceID)
 	if err != nil {
 		return failCrossHarness(journalPath, journal, result, fmt.Errorf("load target %q: %w", plan.Target.InstanceID, err))
@@ -578,7 +622,7 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		// This receipt is intentionally durable before the lifecycle call. A
 		// crash or ambiguous lifecycle error after this point is recovery-only:
 		// observe this exact target, never start or deliver the prompt again.
-		journal.State, journal.Failure = crossHarnessLaunchAttempted, ""
+		journal.State, journal.Failure, journal.Launched = crossHarnessLaunchAttempted, "", true
 		if err := writeCrossHarnessJournal(journalPath, journal); err != nil {
 			return nil, err
 		}
@@ -793,6 +837,8 @@ func validateStagedCrossHarnessPayload(plan *FreshTargetLaunchPlan) error {
 	return nil
 }
 
+const crossHarnessStaleHandoffDisclosure = "the source transcript changed after this handoff was launched; turns added since then are not in the target"
+
 func launchBindingForPlan(plan *FreshTargetLaunchPlan) crossHarnessLaunchBinding {
 	if plan == nil {
 		return crossHarnessLaunchBinding{}
@@ -878,7 +924,9 @@ func crossHarnessPlanCommand(target *Instance, plan *FreshTargetLaunchPlan, _ st
 	for _, arg := range target.identityNativeArgs(plan.Target.Tool, plan.Environment["CODEX_HOME"]) {
 		args = append(args, shellescape.Quote(arg))
 	}
-	readPayload := shellescape.Quote(`payload=$(cat "$1") || exit 1; shift; command=$1; shift; exec "$command" "$@" "$payload"`)
+	// Command substitution drops trailing newlines; the added "x" keeps the
+	// request's own.
+	readPayload := shellescape.Quote(`payload=$(cat "$1" && printf x) || exit 1; payload=${payload%x}; shift; command=$1; shift; exec "$command" "$@" "$payload"`)
 	command := prefix + "sh -c " + readPayload + " agent-deck-handoff " + strings.Join(args, " ")
 	return command, true, nil
 }
@@ -972,7 +1020,12 @@ func crossHarnessRecoveryRequired(result *CrossHarnessSwitchResult, contract str
 }
 
 func failCrossHarness(path string, journal *crossHarnessJournal, result *CrossHarnessSwitchResult, cause error) (*CrossHarnessSwitchResult, error) {
-	journal.State, journal.Failure = crossHarnessFailed, cause.Error()
+	journal.Failure = cause.Error()
+	// A failure before the launch leaves nothing to observe: keep the state, so
+	// the next attempt starts the target instead of waiting for one.
+	if !journal.unlaunched() {
+		journal.State = crossHarnessFailed
+	}
 	if err := writeCrossHarnessJournal(path, journal); err != nil {
 		return result, fmt.Errorf("%w; persist failure journal: %v", cause, err)
 	}
@@ -987,7 +1040,7 @@ func configuredCrossHarnessAccount(target FreshTargetIdentity) string {
 }
 
 func missingTargetContract(tool string) string {
-	return fmt.Sprintf("missing target-native readiness contract for %s: observer must report the distinct target instance ID, fresh native session identity, and ready event", tool)
+	return fmt.Sprintf("missing target-native readiness contract for %s: observer must report the distinct target instance ID, fresh native session identity, and ready event (if the target shows a sign-in or trust screen, finish it there and repeat the switch)", tool)
 }
 
 func crossHarnessOperationID(plan *FreshTargetLaunchPlan) string {

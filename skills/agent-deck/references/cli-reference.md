@@ -920,8 +920,8 @@ resume natively. Cross-harness moves from Claude, Codex, Pi, Gemini, or OpenCode
 Codex, or Pi target stage a t3code-style portable handoff: a budgeted selection
 prioritizing the latest user/assistant turns, the original request, and
 rendered command/file/tool activity (inputs, status, exit code). Tool output is
-omitted by default; `--include-tool-output` opts into a 2000-byte tail with
-common secret shapes redacted (best-effort). An oversized newest turn is
+omitted by default; `--include-tool-output` opts into a 2000-byte tail. Common
+secret shapes are redacted everywhere (best-effort). An oversized newest turn is
 truncated with `[truncated]`; a transcript with no readable conversation is
 refused. Reasoning, attachments and raw tool state are excluded; omitted items
 are referenced by ID and remain in the source transcript. `--max-bytes` bounds

@@ -128,7 +128,8 @@ func handleSessionSwitch(profile string, args []string) {
 				enc.SetEscapeHTML(false)
 				_ = enc.Encode(payload)
 			} else {
-				fmt.Printf("Created distinct %s target %s; status=pending; readiness=%s (%s)\\n", crossHarnessTargetTool(crossResult, preview.TargetHarness), crossHarnessTargetID(crossResult), readinessPresentation(crossResult.TargetReady), crossResult.MissingContract)
+				fmt.Printf("Created distinct %s target %s; status=pending; readiness=%s (%s)\n", crossHarnessTargetTool(crossResult, preview.TargetHarness), crossHarnessTargetID(crossResult), readinessPresentation(crossResult.TargetReady), crossResult.MissingContract)
+				printCrossHarnessLosses(crossResult)
 			}
 			return
 		}
@@ -171,6 +172,7 @@ func handleSessionSwitch(profile string, args []string) {
 		if crossResult.Handoff != nil {
 			fmt.Printf("Handoff: selected %d of %d items; omitted %d (budget %d bytes)\n", crossResult.Handoff.Selected, crossResult.Handoff.Total, crossResult.Handoff.Omitted, crossResult.Handoff.BudgetBytes)
 		}
+		printCrossHarnessLosses(crossResult)
 		return
 	}
 	if err := storage.CommitNativeHarnessSwitch(inst, result); err != nil {
@@ -213,6 +215,12 @@ func handleSessionSwitch(profile string, args []string) {
 	}
 	if settle != nil {
 		fmt.Println(settle.Receipt())
+	}
+}
+
+func printCrossHarnessLosses(result *session.CrossHarnessSwitchResult) {
+	if len(result.LossDisclosure) > 0 {
+		fmt.Printf("Not preserved: %s\n", strings.Join(result.LossDisclosure, "; "))
 	}
 }
 
@@ -354,7 +362,8 @@ func crossHarnessPresentationStatus(result *session.CrossHarnessSwitchResult) st
 	if result.Pending {
 		return "pending"
 	}
-	return switchPresentationStatus(result.TargetCreated, result.TargetReady)
+	// A repeated switch that completes a pending one created its target earlier.
+	return switchPresentationStatus(result.TargetCreated || result.TargetReady, result.TargetReady)
 }
 
 func readinessPresentation(ready bool) string {

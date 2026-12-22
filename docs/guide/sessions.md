@@ -130,12 +130,18 @@ other conversation turns are selected under the `--max-bytes` budget (default
 32000). Commands, file edits, and tool calls are listed with exit codes and
 status; an oversized newest user/assistant turn is truncated and marked
 `[truncated]` rather than dropped, and a transcript with no readable
-conversation is refused. Thinking traces, attachments, raw tool state, and
-credentials are excluded. **Tool output is omitted by default** because it can
-contain secrets; `--include-tool-output` opts into a bounded 2000-byte output
-tail, with common secret shapes (tokens, bearer headers, key assignments,
-private keys, URL credentials) redacted before sending — redaction is a
-best-effort filter, not a guarantee, so review tool output before opting in.
+conversation is refused. A fixed preamble of about 1 KB comes on top of the
+budget.
+
+**What reaches the target's provider:** your and the assistant's messages, the
+text of commands, the inputs of other tool calls (up to 1000 bytes each), the
+names of changed files, and the session's title, group and working directory.
+Thinking traces, attachments, file contents from edits, raw tool state, and the
+harness's own login files are not sent. **Tool output is omitted by default**;
+`--include-tool-output` opts into a bounded 2000-byte tail. Common secret shapes
+(tokens, bearer headers, key and password assignments, private keys, URL
+credentials) are redacted everywhere, but that is a pattern filter, not a
+guarantee: a secret in another form, in a message or a command, is sent as is.
 Omitted items stay referenced by ID in the source transcript, and
 `--message "<next request>"` reserves room for your next prompt and appends it
 unchanged so the target continues immediately (leading/trailing whitespace is

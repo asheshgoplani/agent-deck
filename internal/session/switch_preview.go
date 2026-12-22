@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"sort"
@@ -395,6 +396,11 @@ func PreviewSwitchWithOptions(cfg *UserConfig, inst *Instance, target SwitchPrev
 		plan, planErr := BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, inst, SwitchPreviewTarget{Harness: targetHarness, Account: targetAccount}, maxBytes, FreshTargetHandoffOptions{
 			CurrentPrompt: opts.CurrentPrompt, IncludeToolOutput: opts.IncludeToolOutput,
 		})
+		if errors.Is(planErr, ErrHandoffBudgetTooSmall) || errors.Is(planErr, ErrNoReadableHandoffConversation) {
+			// Execution fails on both, so the preview must not look switchable.
+			preview.Refusal = &SwitchRefusal{Code: "handoff-unavailable", Message: planErr.Error() + "; nothing was staged, copied or archived"}
+			return preview
+		}
 		if planErr != nil {
 			preview.Warnings = append(preview.Warnings, "cross-harness launch plan unavailable: "+planErr.Error())
 		} else {

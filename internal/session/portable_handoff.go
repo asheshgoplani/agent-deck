@@ -25,6 +25,7 @@ const (
 	handoffCommandOutputChars     = 2000
 	maxListedOmittedHandoffIDs    = 20
 	maxHandoffItemIDBytes         = 64
+	minSharedHandoffTurnBytes     = 256
 	handoffItemSeparator          = "\n\n"
 	handoffSelectedCoverageFormat = "Portable context: selected %d of %d items; omitted %d."
 	handoffTruncatedMarker        = "\n[truncated]"
@@ -115,6 +116,7 @@ func (it *handoffItem) normalize() bool {
 	}
 	switch it.Kind {
 	case handoffUser, handoffAssistant, handoffSummary:
+		it.Text = redactHandoffConversation(it.Text)
 		return it.Text != ""
 	case handoffError:
 		it.Text = redactHandoffSecrets(it.Text)
@@ -128,6 +130,8 @@ func (it *handoffItem) normalize() bool {
 		it.Output = redactHandoffSecrets(it.Output)
 		return it.Name != "" || it.Text != ""
 	case handoffFile:
+		// With no recognizable path, Text is the raw tool input.
+		it.Text = redactHandoffSecrets(it.Text)
 		it.Output = redactHandoffSecrets(it.Output)
 		cleaned := it.Files[:0]
 		for _, file := range it.Files {
@@ -324,6 +328,7 @@ func prepareHandoffItems(items []handoffItem) ([]handoffItem, bool) {
 		}
 	}
 	used := make(map[string]bool, len(normalized))
+	nextSuffix := make(map[string]int)
 	for i := range normalized {
 		explicit := normalized[i].ID != ""
 		base := normalized[i].ID
@@ -332,10 +337,12 @@ func prepareHandoffItems(items []handoffItem) ([]handoffItem, bool) {
 		}
 		candidate := base
 		if used[candidate] || (!explicit && reserved[candidate]) {
-			for n := 2; ; n++ {
-				next := fmt.Sprintf("%s~%d", base, n)
+			for n := max(2, nextSuffix[base]); ; n++ {
+				suffix := fmt.Sprintf("~%d", n)
+				next := base[:min(len(base), maxHandoffItemIDBytes-len(suffix))] + suffix
 				if !used[next] && !reserved[next] {
 					candidate = next
+					nextSuffix[base] = n + 1
 					break
 				}
 			}
@@ -383,30 +390,29 @@ func itemRenderCost(item handoffItem, includeToolOutput bool) int {
 	return len(item.render(includeToolOutput))
 }
 
+// truncatedHandoffTurn shortens a turn until it renders within available bytes.
+// Rendering can grow the text (neutralizeHandoffLines prefixes some lines), so
+// the cut is scaled down by the measured growth until the result fits.
 func truncatedHandoffTurn(item handoffItem, available int, includeToolOutput bool) (handoffItem, bool) {
 	if !item.isTurn() || available <= 0 {
 		return handoffItem{}, false
 	}
 	item.Truncated = true
-	if item.Kind == handoffUser {
-		header := "[USER]\n"
-		maxText := available - len(header) - len(handoffTruncatedMarker)
-		if maxText < 1 {
-			return handoffItem{}, false
+	full := item.Text
+	item.Text = ""
+	room := available - itemRenderCost(item, includeToolOutput)
+	for keep := min(room, len(full)); keep > 0; {
+		item.Text = strings.TrimSpace(truncateValidUTF8(full, keep))
+		if item.Text == "" {
+			break
 		}
-		item.Text = truncateValidUTF8(item.Text, maxText)
-	} else {
-		header := "[ASSISTANT]\n"
-		maxText := available - len(header) - len(handoffTruncatedMarker)
-		if maxText < 1 {
-			return handoffItem{}, false
+		cost := itemRenderCost(item, includeToolOutput)
+		if cost <= available {
+			return item, true
 		}
-		item.Text = truncateValidUTF8(item.Text, maxText)
+		keep = min(keep-1, keep*room/(cost-(available-room)))
 	}
-	if item.Text == "" || itemRenderCost(item, includeToolOutput) > available {
-		return handoffItem{}, false
-	}
-	return item, true
+	return handoffItem{}, false
 }
 
 func truncateValidUTF8(text string, maxBytes int) string {
@@ -486,7 +492,7 @@ func selectHandoffItemsWithOptions(items []handoffItem, budget int, includeToolO
 		used += cost
 		return true
 	}
-	tryAddTruncated := func(index int) bool {
+	tryAddTruncated := func(index, limit int) bool {
 		if index < 0 || index >= total || selected[index] || !normalized[index].isTurn() {
 			return false
 		}
@@ -494,7 +500,7 @@ func selectHandoffItemsWithOptions(items []handoffItem, budget int, includeToolO
 		if len(selected) > 0 {
 			separator = len(handoffItemSeparator)
 		}
-		available := remaining - used - separator
+		available := min(remaining-used-separator, limit)
 		truncated, ok := truncatedHandoffTurn(normalized[index], available, includeToolOutput)
 		if !ok {
 			return false
@@ -525,23 +531,35 @@ func selectHandoffItemsWithOptions(items []handoffItem, budget int, includeToolO
 		return -1
 	}
 	newestTurn := findLast(func(it handoffItem) bool { return it.isTurn() })
-	tryTurn := func(index int) {
-		if index < 0 || selected[index] {
-			return
-		}
-		if tryAdd(index) {
-			return
-		}
-		if index == newestTurn {
-			tryAddTruncated(index)
+	// The newest exchange comes first. When both of its turns do not fit whole,
+	// each is entitled to half the room and what one leaves goes to the other,
+	// so a long answer cannot push out the request it answers or the reverse.
+	lastUser := findLast(func(it handoffItem) bool { return it.Kind == handoffUser })
+	lastAssistant := findLast(func(it handoffItem) bool { return it.Kind == handoffAssistant })
+	exchange := []int{lastUser, lastAssistant}
+	if lastUser >= 0 && lastAssistant >= 0 {
+		userCost := itemRenderCost(normalized[lastUser], includeToolOutput)
+		if itemRenderCost(normalized[lastAssistant], includeToolOutput) < userCost {
+			exchange = []int{lastAssistant, lastUser}
 		}
 	}
-	tryTurn(findLast(func(it handoffItem) bool { return it.Kind == handoffUser }))
-	tryTurn(findLast(func(it handoffItem) bool { return it.Kind == handoffAssistant }))
-	tryTurn(findFirst(func(it handoffItem) bool { return it.Kind == handoffUser }))
-	if !anySelectedTurn(selected, normalized) && newestTurn >= 0 {
-		tryAddTruncated(newestTurn)
+	for position, index := range exchange {
+		limit := remaining
+		if position == 0 && exchange[0] >= 0 && exchange[1] >= 0 {
+			limit = (remaining - len(handoffItemSeparator)) / 2
+			if limit < minSharedHandoffTurnBytes { // too small to share
+				if index != newestTurn {
+					continue
+				}
+				limit = remaining
+			}
+		}
+		if index >= 0 && itemRenderCost(normalized[index], includeToolOutput) <= limit && tryAdd(index) {
+			continue
+		}
+		tryAddTruncated(index, limit)
 	}
+	tryAdd(findFirst(func(it handoffItem) bool { return it.Kind == handoffUser }))
 	tryAdd(findLast(func(it handoffItem) bool { return !it.isConversation() }))
 	tryAdd(findLast(func(it handoffItem) bool { return it.Kind == handoffFile }))
 	for i := total - 1; i >= 0; i-- {
@@ -602,15 +620,6 @@ func selectHandoffItemsWithOptions(items []handoffItem, budget int, includeToolO
 		return nil, summary, "", fmt.Errorf("%w: no payload fits within %d bytes", ErrHandoffBudgetTooSmall, budget)
 	}
 	return chosen, summary, coverage, nil
-}
-
-func anySelectedTurn(selected map[int]bool, items []handoffItem) bool {
-	for i, item := range items {
-		if selected[i] && item.isTurn() && strings.TrimSpace(item.Text) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 func renderHandoffChosen(chosen []handoffItem, coverage string, includeToolOutput bool) string {
