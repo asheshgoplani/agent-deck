@@ -197,29 +197,3 @@ func antigravityHandoffDelivery(target *Instance) error {
 func antigravityRetryHint(target *Instance) string {
 	return fmt.Sprintf("the old session is unchanged; look at the new session %s, or remove it and switch again", target.ID)
 }
-
-// dropAbandonedAntigravityJournal makes a new attempt possible once the user
-// has removed the unfinished target. While the target exists its handoff may
-// have been taken, so it is never sent a second time.
-func dropAbandonedAntigravityJournal(journal *crossHarnessJournal, plan *FreshTargetLaunchPlan, store CrossHarnessTargetStore) (*crossHarnessJournal, error) {
-	if journal == nil || !usesAntigravityHandoff(plan) || journal.Superseded || journal.State == crossHarnessPrepared ||
-		journal.OperationID != crossHarnessOperationID(plan) {
-		return journal, nil
-	}
-	target, err := store.LoadTarget(plan.Target.InstanceID)
-	if err != nil {
-		return nil, fmt.Errorf("load target %q: %w", plan.Target.InstanceID, err)
-	}
-	if target != nil {
-		return journal, nil
-	}
-	// The source may have new turns by now, so its handoff text is new too.
-	path, err := crossHarnessPayloadPath(plan)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("drop the abandoned handoff: %w", err)
-	}
-	return nil, nil
-}

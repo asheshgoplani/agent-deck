@@ -405,11 +405,18 @@ func PreviewSwitchWithOptions(cfg *UserConfig, inst *Instance, target SwitchPrev
 					preview.Refusal = &SwitchRefusal{Code: "invalid-target-command", Message: err.Error()}
 					return preview
 				}
+			} else {
+				launcher, err := resolveTargetHarnessLauncher(command)
+				if err != nil {
+					preview.Refusal = &SwitchRefusal{Code: "target-command-unsupported", Message: err.Error() + "; nothing was staged, copied or archived"}
+					return preview
+				}
+				command = launcher.command
 			}
 			if _, lookErr := lookPathHarness(command); lookErr != nil {
 				preview.Refusal = &SwitchRefusal{
 					Code:    "target-harness-missing",
-					Message: fmt.Sprintf("target harness %q is not on this host's PATH; nothing was staged, copied or archived. Install %q on this host (or fix PATH for agent-deck) and retry.", command, command),
+					Message: fmt.Sprintf("target harness %q is not on this host's PATH; nothing was staged, copied or archived. Install %q on this host (or fix PATH for agent-deck) and retry.", targetHarness, command),
 				}
 				return preview
 			}
