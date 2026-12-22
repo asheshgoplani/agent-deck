@@ -34,7 +34,9 @@ func TestIssue1793_ShellEchoWithOutput_IsSubmitted(t *testing.T) {
 	mock := &mockSendRetryTarget{
 		statuses: []string{"waiting"},
 		panes: []string{
-			"bash-5.2$ \n",
+			"bash-5.2$ \n",                // baseline
+			"bash-5.2$ \n",                // input gate: before the paste
+			"bash-5.2$ echo hello-walk\n", // input gate: the line before its Enter
 			"bash-5.2$ echo hello-walk\nhello-walk\nbash-5.2$ \n",
 		},
 	}
@@ -59,7 +61,8 @@ func TestIssue1793_ShellLineStillAtPrompt_IsDeliveredUnconfirmed(t *testing.T) {
 	const msg = "sleep 30 && echo finished-walk"
 	mock := &mockSendRetryTarget{
 		statuses: []string{"waiting"},
-		panes:    []string{"$ \n", "$ sleep 30 && echo finished-walk\n"},
+		// baseline, input gate before the paste, then the typed line.
+		panes: []string{"$ \n", "$ \n", "$ sleep 30 && echo finished-walk\n"},
 	}
 	res, err := executeSend(mock, "shell", msg, false, sendExecTuning{
 		retry: sendRetryOptions{maxRetries: 10, checkDelay: 0, verifyDelivery: true},

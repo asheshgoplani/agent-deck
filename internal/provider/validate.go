@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/crypto/ssh"
 )
 
 var (
@@ -199,8 +201,12 @@ func validateHostKey(k string) error {
 	if err != nil {
 		return fmt.Errorf("key is not base64: %w", err)
 	}
-	if len(decoded) == 0 {
-		return errors.New("want one line of the form \"<type> <base64>\"")
+	key, err := ssh.ParsePublicKey(decoded)
+	if err != nil {
+		return errors.New("malformed or unsupported SSH public key")
+	}
+	if key.Type() != fields[0] {
+		return errors.New("declared key type does not match SSH public key")
 	}
 	return nil
 }

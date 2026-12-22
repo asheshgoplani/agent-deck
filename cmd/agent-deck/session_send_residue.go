@@ -119,7 +119,9 @@ func reportTyped(cause error, o send.ComposerObservation, leftDelivery, absentDe
 // type is a transport failure: typed_not_submitted while text is there,
 // send_failed (its old retry semantics) when the box reads empty.
 func notSubmittedOutcome(ns *send.NotSubmittedError) (string, error) {
-	if errors.Is(ns.Cause, send.ErrComposerNotOurMessage) || errors.Is(ns.Cause, send.ErrPasteTruncated) {
+	// The input gate withholding the Enter (send.ErrInputBoundary) is the
+	// same explicit refusal: the Enter was never pressed.
+	if errors.Is(ns.Cause, send.ErrComposerNotOurMessage) || errors.Is(ns.Cause, send.ErrPasteTruncated) || errors.Is(ns.Cause, send.ErrInputBoundary) {
 		return reportTyped(ns.Cause, ns.Observed, deliveryTypedNotSubmitted, deliveryTypedNotSubmitted)
 	}
 	return reportTyped(fmt.Errorf("failed to send message: %w", ns.Cause), ns.Observed, deliveryTypedNotSubmitted, deliverySendFailed)

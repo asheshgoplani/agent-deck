@@ -618,11 +618,24 @@ func TestScanUpgradePreservesMute(t *testing.T) {
 	if err := ApplyScan(db, "", "box", found); err != nil {
 		t.Fatal(err)
 	}
-	if got := MutedUntil(db, found[0].ID(), now); !got.Equal(until) {
-		t.Fatalf("mute after upgrade = %v, want %v", got, until)
+	// Unit-id backstop stays active and the upgraded trigger shows its mute in lists.
+	if got := MutedUntil(db, old.ID(), now); !got.Equal(until) {
+		t.Fatalf("unit-id backstop after upgrade = %v, want %v", got, until)
 	}
-	if row, err := db.GetTrigger(old.ID()); err != nil || row != nil {
-		t.Fatalf("stale scan-only row = %+v, %v", row, err)
+	if row, err := db.GetTrigger(found[0].ID()); err != nil || row == nil || !row.MutedUntil.Equal(until) {
+		t.Fatalf("upgraded row = %+v (%v), want muted until %v", row, err, until)
+	}
+	if row, err := db.GetTrigger(old.ID()); err != nil || row == nil || row.ID != found[0].ID() || !row.MutedUntil.Equal(until) {
+		t.Fatalf("unit-id lookup = %+v (%v), want live row %s muted until %v", row, err, found[0].ID(), until)
+	}
+	if rows, err := db.ListTriggers(); err != nil || len(rows) != 1 || rows[0].ID != found[0].ID() {
+		t.Fatalf("ListTriggers() = %+v (%v), want only %s (no stale scan-only row)", rows, err, found[0].ID())
+	}
+	if err := SetMute(db, "", found[0].ID(), time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := MutedUntil(db, old.ID(), now); !got.IsZero() {
+		t.Fatalf("unit-id backstop not cleared on unmute: %v", got)
 	}
 }
 
@@ -784,7 +797,7 @@ func TestScanSystemdEnvWrapperQuotedOption(t *testing.T) {
 
 func TestDescribeArgsRejectsDoubleDashBeforeSubcommand(t *testing.T) {
 	f := Found{Kind: KindLaunchd}
-	if describeArgs(&f, []string{"agent-deck", "--", "session", "send", "ops"}) {
+	if (&sourceScan{}).describeArgs(&f, []string{"agent-deck", "--", "session", "send", "ops"}) {
 		t.Fatalf("the CLI does not dispatch after --: %+v", f)
 	}
 }
@@ -805,4 +818,189 @@ func TestScanSystemdEnvWithoutKnownCommand(t *testing.T) {
 			t.Errorf("env %s: found %+v, want %d", tc.args, found, tc.want)
 		}
 	}
+}
+
+// Regression guards for Neon R2-M2 (7 missed jobs) and Sonnet MF1: common
+// process wrappers, versioned script interpreters, semicolon-separated
+// oneshot commands, and launchd caffeinate must keep being discovered.
+func TestScanWrapperAndInterpreterRegressionGuards(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "wake.py")
+	writeFile(t, script, "#!/usr/bin/env python3\nimport os\nos.system('agent-deck session send ops hi')\n")
+	shScript := filepath.Join(dir, "wake.sh")
+	writeFile(t, shScript, "#!/bin/sh\nagent-deck session send ops hi\n")
+
+	systemdCases := []struct {
+		name string
+		body string
+	}{
+		// Neon's 7 missed-job cases:
+		{"flock", "ExecStart=/usr/bin/flock -n /tmp/ops.lock /usr/local/bin/agent-deck session send ops ping\n"},
+		{"systemd-inhibit", "ExecStart=/usr/bin/systemd-inhibit --why=wake /usr/local/bin/agent-deck session send ops ping\n"},
+		{"stdbuf", "ExecStart=/usr/bin/stdbuf -oL /usr/local/bin/agent-deck session send ops ping\n"},
+		{"setsid", "ExecStart=/usr/bin/setsid /usr/local/bin/agent-deck session send ops ping\n"},
+		{"semicolon_oneshot", "Type=oneshot\nExecStart=/usr/bin/true ; /usr/local/bin/agent-deck session send ops ping\n"},
+		{"timeout_joined_short", "ExecStart=/usr/bin/timeout -vk 5s 30s /usr/local/bin/agent-deck session send ops ping\n"},
+		{"nice_negative", "ExecStart=/usr/bin/nice --10 /usr/local/bin/agent-deck session send ops ping\n"},
+		// Sonnet MF1 extras:
+		{"sudo", "ExecStart=/usr/bin/sudo -u me /usr/local/bin/agent-deck session send ops hi\n"},
+		{"chrt", "ExecStart=/usr/bin/chrt -i 0 /usr/local/bin/agent-deck session send ops hi\n"},
+		{"ionice_joined", "ExecStart=/usr/bin/ionice -tc3 /usr/local/bin/agent-deck session send ops hi\n"},
+		{"python3.12_script", "ExecStart=/usr/bin/python3.12 " + script + "\n"},
+		{"env_python3.11_script", "ExecStart=/usr/bin/env python3.11 " + script + "\n"},
+		{"nodejs_script", "ExecStart=/usr/bin/nodejs " + shScript + "\n"},
+		{"uv_run_script", "ExecStart=/usr/local/bin/uv run " + script + "\n"},
+	}
+	for _, tc := range systemdCases {
+		t.Run("systemd_"+tc.name, func(t *testing.T) {
+			sys := t.TempDir()
+			writeFile(t, filepath.Join(sys, "job.service"), "[Service]\n"+tc.body)
+			found := Scan(ScanDirs{SystemdUser: sys})
+			if len(found) != 1 || found[0].Verb != "send" || found[0].Target != "ops" {
+				t.Fatalf("missed real unit %s: got %+v", tc.name, found)
+			}
+		})
+	}
+
+	t.Run("launchd_caffeinate_script", func(t *testing.T) {
+		launchDir := t.TempDir()
+		plist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.caffeinate</string>
+<key>ProgramArguments</key><array>
+  <string>/usr/bin/caffeinate</string>
+  <string>-s</string>
+  <string>` + shScript + `</string>
+</array></dict></plist>`
+		writeFile(t, filepath.Join(launchDir, "com.example.caffeinate.plist"), plist)
+		found := Scan(ScanDirs{LaunchAgents: launchDir})
+		if len(found) != 1 || found[0].Verb != "send" || found[0].Target != "ops" {
+			t.Fatalf("missed launchd caffeinate unit: got %+v", found)
+		}
+	})
+}
+
+func TestScanParityWith45fc169aAndNormalFiles(t *testing.T) {
+	t.Run("reads script even when command names agent-deck", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, exec, script, wantID, wantTarget string
+		}{
+			{
+				name:   "script_with_agentdeck_arg",
+				exec:   `/bin/sh H/wake.sh /usr/local/bin/agent-deck`,
+				script: "#!/bin/sh\nagent-deck session send ops hi --source heartbeat:poll\n",
+				wantID: "heartbeat:poll", wantTarget: "ops",
+			},
+			{
+				name:   "script_direct_agentdeck_arg",
+				exec:   `H/wake.sh --bin=/usr/local/bin/agent-deck`,
+				script: "#!/bin/sh\nagent-deck session send ops hi --source heartbeat:poll\n",
+				wantID: "heartbeat:poll", wantTarget: "ops",
+			},
+			{
+				name:   "script_agentdeck_word",
+				exec:   `H/wake.sh agent-deck`,
+				script: "#!/bin/sh\nagent-deck session send ops hi --source heartbeat:poll\n",
+				wantID: "heartbeat:poll", wantTarget: "ops",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				writeFile(t, filepath.Join(home, "wake.sh"), tc.script)
+				sys := filepath.Join(home, "u")
+				writeFile(t, filepath.Join(sys, "poll.service"), "[Service]\nExecStart="+strings.ReplaceAll(tc.exec, "H/", home+"/")+"\n")
+				found, status := ScanWithStatus(ScanDirs{SystemdUser: sys})
+				if len(found) != 1 || found[0].ID() != tc.wantID || found[0].Target != tc.wantTarget {
+					t.Fatalf("got %+v, want id=%q target=%q", found, tc.wantID, tc.wantTarget)
+				}
+				if len(status.Failed) != 0 {
+					t.Fatalf("unexpected failures: %+v", status)
+				}
+			})
+		}
+
+		t.Run("launchd_sh_c_script_with_agentdeck_echo", func(t *testing.T) {
+			home := t.TempDir()
+			wake := filepath.Join(home, "wake.sh")
+			writeFile(t, wake, "#!/bin/sh\nagent-deck session send ops hi --source heartbeat:poll\n")
+			la := filepath.Join(home, "la")
+			plist := `<plist version="1.0"><dict>
+<key>Label</key><string>com.example.wake</string>
+<key>ProgramArguments</key><array>
+  <string>/bin/sh</string><string>-c</string><string>` + wake + ` &amp;&amp; echo done agent-deck</string>
+</array></dict></plist>`
+			writeFile(t, filepath.Join(la, "com.example.wake.plist"), plist)
+			found, status := ScanWithStatus(ScanDirs{LaunchAgents: la})
+			if len(found) != 1 || found[0].ID() != "heartbeat:poll" || found[0].Target != "ops" {
+				t.Fatalf("got %+v, want heartbeat:poll ops", found)
+			}
+			if len(status.Failed) != 0 {
+				t.Fatalf("unexpected failures: %+v", status)
+			}
+		})
+	})
+
+	t.Run("large script uses truncated read like 45fc169a", func(t *testing.T) {
+		home := t.TempDir()
+		writeFile(t, filepath.Join(home, "big.sh"), "#!/bin/sh\nagent-deck session send ops hi\n"+strings.Repeat("# x\n", 100000))
+		sys := filepath.Join(home, "u")
+		writeFile(t, filepath.Join(sys, "poll.service"), "[Service]\nExecStart=/bin/sh "+filepath.Join(home, "big.sh")+"\n")
+		found, status := ScanWithStatus(ScanDirs{SystemdUser: sys})
+		if len(found) != 1 || found[0].Target != "ops" {
+			t.Fatalf("large script missed: %+v", found)
+		}
+		if len(status.Failed) != 0 {
+			t.Fatalf("large script marked failed: %+v", status)
+		}
+	})
+
+	t.Run("masked timer keeps service with empty schedule", func(t *testing.T) {
+		sys := t.TempDir()
+		writeFile(t, filepath.Join(sys, "poll.service"), "[Service]\nExecStart=/usr/bin/agent-deck session send ops hi\n")
+		if err := syscall.Symlink("/dev/null", filepath.Join(sys, "poll.timer")); err != nil {
+			t.Fatal(err)
+		}
+		found, status := ScanWithStatus(ScanDirs{SystemdUser: sys})
+		if len(found) != 1 || found[0].Target != "ops" || found[0].Schedule != "" {
+			t.Fatalf("masked timer dropped service: %+v", found)
+		}
+		if len(status.Failed) != 0 {
+			t.Fatalf("masked timer marked failed: %+v", status)
+		}
+	})
+
+	t.Run("normal files do not mark scan incomplete", func(t *testing.T) {
+		home := t.TempDir()
+		sys := filepath.Join(home, "u")
+		la := filepath.Join(home, "la")
+		writeFile(t, filepath.Join(sys, "poll.service"), "[Service]\nExecStart=/usr/bin/agent-deck session send ops hi\n")
+		if err := syscall.Symlink("/dev/null", filepath.Join(sys, "masked.service")); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Symlink("/nonexistent/missing.service", filepath.Join(sys, "dangling.service")); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(home, "bin", "tool"), "\x00"+strings.Repeat("x", 400000))
+		writeFile(t, filepath.Join(sys, "tool.service"), "[Service]\nExecStart="+filepath.Join(home, "bin", "tool")+" --serve\n")
+		writeFile(t, filepath.Join(sys, "deleted-script.service"), "[Service]\nExecStart=/bin/sh "+filepath.Join(home, "gone.sh")+"\n")
+		writeFile(t, filepath.Join(la, "com.other.app.plist"), "bplist00\xd1\x01\x02_\x10\x05Label")
+
+		found, status := ScanWithStatus(ScanDirs{SystemdUser: sys, LaunchAgents: la})
+		if len(found) != 1 || found[0].ID() != "systemd:poll" {
+			t.Fatalf("found = %+v, want only systemd:poll", found)
+		}
+		if len(status.Failed) != 0 {
+			t.Fatalf("normal files marked Failed: %+v", status.Failed)
+		}
+		db := openDB(t)
+		if err := db.SetMeta(statedb.TriggerScanStampKey, "1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := ApplyScan(db, "", "box", found, status); err != nil {
+			t.Fatal(err)
+		}
+		if ScanStale(db, time.Hour, time.Now()) {
+			t.Fatalf("normal files kept scan incomplete (stamp did not advance)")
+		}
+	})
 }

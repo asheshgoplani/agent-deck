@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
 
 // Scan caps: the scan runs on demand and from `triggers` at most once a day,
@@ -89,27 +91,51 @@ func DefaultScanDirs(home string) ScanDirs {
 // Scan reads both unit directories and returns every unit whose command, or
 // the script it runs (followed one level, size-capped), mentions agent-deck.
 func Scan(dirs ScanDirs) []Found {
-	budget := MaxScanFiles
-	var out []Found
-	out = append(out, scanLaunchd(dirs.LaunchAgents, &budget)...)
-	out = append(out, scanSystemd(dirs.SystemdUser, &budget)...)
-	sort.Slice(out, func(i, j int) bool { return out[i].ID() < out[j].ID() })
-	return out
+	found, _ := ScanWithStatus(dirs)
+	return found
 }
 
-func listDir(dir string, budget *int, suffixes ...string) []string {
+// ScanWithStatus reports real read errors (Failed) and unparseable/unreadable
+// probes (Probes) separately from verified discoveries. Normal files such as
+// masked units (/dev/null), dangling links, deleted scripts, and binary plists
+// of unrelated apps never keep a scan incomplete.
+func ScanWithStatus(dirs ScanDirs) ([]Found, statedb.TriggerScanStatus) {
+	budget := MaxScanFiles
+	s := sourceScan{status: statedb.TriggerScanStatus{
+		Failed: make(map[string]bool), Probes: make(map[string]bool),
+	}}
+	out := s.scanLaunchd(dirs.LaunchAgents, &budget)
+	out = append(out, s.scanSystemd(dirs.SystemdUser, &budget)...)
+	sort.Slice(out, func(i, j int) bool { return out[i].ID() < out[j].ID() })
+	return out, s.status
+}
+
+type sourceScan struct {
+	status      statedb.TriggerScanStatus
+	complete    bool
+	probeFailed bool
+}
+
+func (s *sourceScan) listDir(dir string, budget *int, suffixes ...string) []string {
 	entries, err := os.ReadDir(dir)
-	if err != nil {
+	s.complete = err == nil || os.IsNotExist(err)
+	if !s.complete {
+		s.status.Failed[dir] = true
 		return nil
 	}
 	var out []string
 	for _, e := range entries {
-		if *budget <= 0 {
-			break
-		}
 		name := e.Name()
 		for _, suf := range suffixes {
 			if strings.HasSuffix(name, suf) {
+				if *budget <= 0 {
+					path := filepath.Join(dir, name)
+					if suf == ".timer" || suf == ".path" {
+						path = strings.TrimSuffix(path, suf) + ".service"
+					}
+					s.status.Failed[path] = true
+					break
+				}
 				*budget--
 				out = append(out, filepath.Join(dir, name))
 				break
@@ -119,24 +145,77 @@ func listDir(dir string, budget *int, suffixes ...string) []string {
 	return out
 }
 
-func readCapped(path string) (string, bool) {
-	// Stat before opening: opening a FIFO named like a unit would block.
-	if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
+// readUnitFile reads a unit or plist file. Missing files (dangling links),
+// masked units (/dev/null), and FIFOs are skipped cleanly without marking the
+// scan incomplete; real I/O or permission errors, directories in place of a
+// unit file, and files over MaxScriptSize mark the unit incomplete.
+func (s *sourceScan) readUnitFile(path string) (string, bool) {
+	st, err := os.Stat(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			s.complete = false
+		}
+		return "", false
+	}
+	if !st.Mode().IsRegular() {
+		if st.IsDir() {
+			s.complete = false
+		}
+		return "", false
+	}
+	if st.Size() > MaxScriptSize {
+		s.complete = false
 		return "", false
 	}
 	f, err := os.Open(path)
 	if err != nil {
+		if !os.IsNotExist(err) {
+			s.complete = false
+		}
 		return "", false
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() || st.Size() > MaxScriptSize {
+		s.complete = false
 		return "", false
 	}
-	b, err := io.ReadAll(io.LimitReader(f, MaxScriptSize))
-	if err != nil {
+	b, err := io.ReadAll(io.LimitReader(f, MaxScriptSize+1))
+	if err != nil || len(b) > MaxScriptSize {
+		s.complete = false
 		return "", false
 	}
 	return string(b), true
+}
+
+// readTruncated reads up to MaxScriptSize bytes of a regular file (matching
+// 45fc169a's truncated read for large scripts and schedule files).
+func readTruncated(path string) (string, bool, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if !st.Mode().IsRegular() {
+		return "", false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return "", false, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, MaxScriptSize))
+	if err != nil {
+		return "", false, err
+	}
+	return string(b), true, nil
 }
 
 // --- what the command does ---
@@ -165,7 +244,7 @@ func unquote(s string) string {
 // script it runs. A target held in a shell variable is resolved from a plain
 // assignment in the same script (VAR=x, VAR=${VAR:-x}); otherwise it stays
 // unknown rather than guessed.
-func describe(f *Found, command string) bool {
+func (s *sourceScan) describe(f *Found, command string) bool {
 	if f.Kind == KindSystemd {
 		words := unwrapEnvArgs(splitQuotedWords(command))
 		if len(words) == 0 || strings.HasPrefix(words[0], "-") {
@@ -180,8 +259,8 @@ func describe(f *Found, command string) bool {
 		args[i] = unquote(args[i])
 	}
 	text := command
-	if script := scriptPathFromArgs(args); script != "" {
-		if body, ok := readCapped(script); ok {
+	if script := s.scriptPathFromArgs(args); script != "" {
+		if body, ok := s.readScript(script); ok {
 			text = command + "\n" + body
 		}
 	}
@@ -256,7 +335,7 @@ func describeText(f *Found, text string) bool {
 
 // describeArgs inspects structured execve arguments (such as launchd
 // ProgramArguments) directly without re-quoting or shell re-tokenizing.
-func describeArgs(f *Found, args []string) bool {
+func (s *sourceScan) describeArgs(f *Found, args []string) bool {
 	cmdArgs := unwrapEnvArgs(args)
 	if len(cmdArgs) == 0 {
 		return false
@@ -277,14 +356,14 @@ func describeArgs(f *Found, args []string) bool {
 			}
 			if isShellCommandFlag(a) {
 				if i+1 < len(cmdArgs) {
-					return describe(f, cmdArgs[i+1])
+					return s.describe(f, cmdArgs[i+1])
 				}
 				return false
 			}
 		}
 	}
-	if script := scriptPathFromArgs(cmdArgs); script != "" {
-		if body, ok := readCapped(script); ok {
+	if script := s.scriptPathFromArgs(cmdArgs); script != "" {
+		if body, ok := s.readScript(script); ok {
 			return describeText(f, body)
 		}
 	}
@@ -582,7 +661,15 @@ func lookupVar(text, name, fallback string) string {
 	return val
 }
 
-func scriptPathFromArgs(args []string) string {
+func (s *sourceScan) readScript(path string) (string, bool) {
+	body, ok, err := readTruncated(path)
+	if err != nil {
+		s.probeFailed = true
+	}
+	return body, ok
+}
+
+func (s *sourceScan) scriptPathFromArgs(args []string) string {
 	for _, tok := range args {
 		if !strings.HasPrefix(tok, "/") && !strings.HasPrefix(tok, "~/") {
 			continue
@@ -596,7 +683,14 @@ func scriptPathFromArgs(args []string) string {
 		case "sh", "bash", "zsh", "dash", "env", "python", "python3", "agent-deck":
 			continue
 		}
-		if st, err := os.Stat(tok); err == nil && st.Mode().IsRegular() {
+		st, err := os.Stat(tok)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				s.probeFailed = true
+			}
+			continue
+		}
+		if st.Mode().IsRegular() {
 			return tok
 		}
 	}
@@ -740,11 +834,11 @@ func unitKeys(body string) map[string][]string {
 	return keys
 }
 
-func scanSystemd(dir string, budget *int) []Found {
+func (s *sourceScan) scanSystemd(dir string, budget *int) []Found {
 	if dir == "" {
 		return nil
 	}
-	files := listDir(dir, budget, ".service", ".timer", ".path")
+	files := s.listDir(dir, budget, ".service", ".timer", ".path")
 	present := map[string]bool{}
 	for _, f := range files {
 		present[filepath.Base(f)] = true
@@ -754,7 +848,7 @@ func scanSystemd(dir string, budget *int) []Found {
 		if !strings.HasSuffix(path, ".service") {
 			continue
 		}
-		if f, ok := scanOne(path, func() (Found, bool) { return systemdUnit(dir, path, present) }); ok {
+		if f, ok := s.scanOne(path, func() (Found, bool) { return s.systemdUnit(dir, path, present) }); ok {
 			out = append(out, f)
 		}
 	}
@@ -763,17 +857,27 @@ func scanSystemd(dir string, budget *int) []Found {
 
 // scanOne reads one unit file; a file that makes the parser panic is
 // skipped, so one bad file written by another app never breaks the scan.
-func scanOne(path string, read func() (Found, bool)) (f Found, ok bool) {
+func (s *sourceScan) scanOne(path string, read func() (Found, bool)) (f Found, ok bool) {
+	if s.status.Failed[path] {
+		return Found{}, false
+	}
+	s.complete, s.probeFailed = true, false
 	defer func() {
-		if r := recover(); r != nil {
+		if recover() != nil {
+			s.complete = false
+		}
+		if !s.complete {
+			s.status.Failed[path] = true
 			f, ok = Found{}, false
+		} else if !ok && s.probeFailed {
+			s.status.Probes[path] = true
 		}
 	}()
 	return read()
 }
 
-func systemdUnit(dir, path string, present map[string]bool) (Found, bool) {
-	body, ok := readCapped(path)
+func (s *sourceScan) systemdUnit(dir, path string, present map[string]bool) (Found, bool) {
+	body, ok := s.readUnitFile(path)
 	if !ok {
 		return Found{}, false
 	}
@@ -807,7 +911,7 @@ func systemdUnit(dir, path string, present map[string]bool) (Found, bool) {
 	haveMatch := false
 	for _, cmd := range execLines {
 		cand := f
-		if describe(&cand, cmd) {
+		if s.describe(&cand, cmd) {
 			if cand.Verb != "" {
 				matched = cand
 				haveMatch = true
@@ -823,14 +927,14 @@ func systemdUnit(dir, path string, present map[string]bool) (Found, bool) {
 		return Found{}, false
 	}
 	f = matched
-	f.Schedule = systemdSchedule(dir, unit, present)
+	f.Schedule = s.systemdSchedule(dir, unit, present)
 	return f, true
 }
 
-func systemdSchedule(dir, unit string, present map[string]bool) string {
+func (s *sourceScan) systemdSchedule(dir, unit string, present map[string]bool) string {
 	var parts []string
 	if present[unit+".timer"] {
-		if body, ok := readCapped(filepath.Join(dir, unit+".timer")); ok {
+		if body, ok, _ := readTruncated(filepath.Join(dir, unit+".timer")); ok {
 			k := unitKeys(body)
 			for _, key := range []string{"OnCalendar", "OnUnitActiveSec", "OnUnitInactiveSec", "OnBootSec", "OnStartupSec", "OnActiveSec"} {
 				for _, v := range k[key] {
@@ -840,7 +944,7 @@ func systemdSchedule(dir, unit string, present map[string]bool) string {
 		}
 	}
 	if present[unit+".path"] {
-		if body, ok := readCapped(filepath.Join(dir, unit+".path")); ok {
+		if body, ok, _ := readTruncated(filepath.Join(dir, unit+".path")); ok {
 			k := unitKeys(body)
 			for _, key := range []string{"PathChanged", "PathModified", "PathExists", "DirectoryNotEmpty"} {
 				for _, v := range k[key] {
@@ -955,26 +1059,29 @@ func plistElem(dec *xml.Decoder, t xml.StartElement) (plistValue, error) {
 	}
 }
 
-func scanLaunchd(dir string, budget *int) []Found {
+func (s *sourceScan) scanLaunchd(dir string, budget *int) []Found {
 	if dir == "" {
 		return nil
 	}
 	var out []Found
-	for _, path := range listDir(dir, budget, ".plist") {
-		if f, ok := scanOne(path, func() (Found, bool) { return launchdJob(path) }); ok {
+	for _, path := range s.listDir(dir, budget, ".plist") {
+		if f, ok := s.scanOne(path, func() (Found, bool) { return s.launchdJob(path) }); ok {
 			out = append(out, f)
 		}
 	}
 	return out
 }
 
-func launchdJob(path string) (Found, bool) {
-	body, ok := readCapped(path)
+func (s *sourceScan) launchdJob(path string) (Found, bool) {
+	body, ok := s.readUnitFile(path)
 	if !ok {
 		return Found{}, false
 	}
 	pl, err := parsePlist([]byte(body))
 	if err != nil {
+		// Binary plists from unrelated apps are normal; only fail the scan
+		// stamp if this path was previously listed as an agent-deck job.
+		s.probeFailed = true
 		return Found{}, false
 	}
 	label := strings.TrimSpace(pl["Label"].str)
@@ -993,7 +1100,7 @@ func launchdJob(path string) (Found, bool) {
 		}
 	}
 	f := Found{Kind: KindLaunchd, Unit: label, ConfigPath: path}
-	if !describeArgs(&f, args) {
+	if !s.describeArgs(&f, args) {
 		return Found{}, false
 	}
 	f.Schedule = launchdSchedule(pl)

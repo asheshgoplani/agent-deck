@@ -519,6 +519,13 @@ func (b *Bus) Publish(kind, sessionID string, data any) {
 // correlation. An empty ID means the frame was not accepted. Call Flush to
 // confirm durability before reporting the request as queued.
 func (b *Bus) PublishWithID(kind, sessionID string, data any) string {
+	if b == nil || !b.enabled || b.closed.Load() || b.failed.Load() {
+		return ""
+	}
+	if b.readOnly {
+		b.dropped.Add(1)
+		return ""
+	}
 	raw, err := marshalData(data)
 	if err != nil {
 		return ""
@@ -560,7 +567,7 @@ func (b *Bus) enqueue(qf queuedFrame) bool {
 // common case to be durable before the process exits; it is itself bounded,
 // so a stuck disk degrades to "returns false", never an indefinite block.
 func (b *Bus) Flush(timeout time.Duration) bool {
-	if b == nil || !b.enabled || b.closed.Load() {
+	if b == nil || !b.enabled || b.closed.Load() || b.failed.Load() {
 		return false
 	}
 	target := b.enqueued.Load()
@@ -575,7 +582,7 @@ func (b *Bus) Flush(timeout time.Duration) bool {
 	}
 	deadline := time.Now().Add(timeout)
 	for b.synced.Load() < target {
-		if time.Now().After(deadline) {
+		if b.failed.Load() || b.closed.Load() || time.Now().After(deadline) {
 			return false
 		}
 		time.Sleep(time.Millisecond)
@@ -650,11 +657,17 @@ func (b *Bus) Close() error {
 		// appended, including a batch interrupted by the exit deadline.
 		b.dropped.Add(b.enqueued.Load() - b.written.Load() - b.discardedAccepted.Load())
 	}
-	if err := b.lockDisk(); err == nil {
-		if err := b.persistDropsLocked(); err != nil {
-			b.fail(err)
+	if b.readOnly {
+		// Wait for in-flight readers before closing the lock descriptor.
+		b.ioMu.Lock()
+		defer b.ioMu.Unlock()
+	} else {
+		if err := b.lockDisk(); err == nil {
+			if err := b.persistDropsLocked(); err != nil {
+				b.fail(err)
+			}
+			b.unlockDisk()
 		}
-		b.unlockDisk()
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()

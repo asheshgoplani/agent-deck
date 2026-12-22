@@ -84,15 +84,16 @@ func MutedUntil(db *statedb.StateDB, id string, now time.Time) time.Time {
 	if db == nil {
 		return time.Time{}
 	}
-	row, err := db.GetTrigger(id)
-	if err != nil || row == nil || !row.MutedUntil.After(now) {
+	until, err := db.TriggerMuteUntil(id, now)
+	if err != nil {
 		return time.Time{}
 	}
-	return row.MutedUntil
+	return until
 }
 
-// ApplyScan stores a scan result for this host.
-func ApplyScan(db *statedb.StateDB, profile, host string, found []Found) error {
+// ApplyScan stores discoveries and their read status. Callers supplying a
+// complete set of units can omit the status.
+func ApplyScan(db *statedb.StateDB, profile, host string, found []Found, status ...statedb.TriggerScanStatus) error {
 	rows := make([]statedb.TriggerRow, 0, len(found))
 	for _, f := range found {
 		rows = append(rows, statedb.TriggerRow{
@@ -101,10 +102,11 @@ func ApplyScan(db *statedb.StateDB, profile, host string, found []Found) error {
 			Unit: f.Unit, UnitKind: f.Kind,
 		})
 	}
-	if err := db.ReplaceScannedTriggers(rows); err != nil {
-		return err
+	var result statedb.TriggerScanStatus
+	if len(status) > 0 {
+		result = status[0]
 	}
-	if err := db.SetMeta(scanStampKey, strconv.FormatInt(time.Now().Unix(), 10)); err != nil {
+	if err := db.ApplyTriggerScan(rows, &result); err != nil {
 		return err
 	}
 	if err := db.BumpTriggersRev(); err != nil {
@@ -114,7 +116,7 @@ func ApplyScan(db *statedb.StateDB, profile, host string, found []Found) error {
 	return nil
 }
 
-const scanStampKey = "triggers_scanned_at"
+const scanStampKey = statedb.TriggerScanStampKey
 
 // ScanStale reports whether the last scan is older than maxAge (or never ran).
 func ScanStale(db *statedb.StateDB, maxAge time.Duration, now time.Time) bool {

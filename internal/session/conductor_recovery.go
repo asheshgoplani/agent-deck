@@ -18,13 +18,21 @@ const conductorRecoveryMessage = "[CONDUCTOR RECOVERY] Run one bounded recovery 
 
 const conductorRecoveryReadyTimeout = 60 * time.Second
 
-// Trim terminal padding, not meaningful rows: small fresh prompts can be
-// followed by more blank rows than the shared composer scan window.
-type conductorRecoveryTarget struct{ *tmux.Session }
+// conductorRecoveryTarget is the conductor's pane behind the input gate
+// (send.Gated): every key the recovery types goes to one pinned pane, judged
+// immediately before each batch.
+type conductorRecoveryTarget struct{ pane *send.GatedPane }
 
+// CapturePaneFresh trims terminal padding, not meaningful rows: small fresh
+// prompts can be followed by more blank rows than the shared composer scan
+// window.
 func (t conductorRecoveryTarget) CapturePaneFresh() (string, error) {
-	raw, err := t.Session.CapturePaneFresh()
+	raw, err := t.pane.CapturePaneFresh()
 	return strings.TrimRight(raw, " \t\r\n"), err
+}
+
+func (t conductorRecoveryTarget) SendEnterChecked(before func() error) error {
+	return t.pane.SendEnterChecked(before)
 }
 
 // ConductorRecoveryWarning reports a recovery failure separately from a
@@ -74,7 +82,7 @@ func (i *Instance) wakeConductorAfterSpawn() error {
 		return fmt.Errorf("conductor process started but recovery send lock failed: %w", err)
 	}
 	defer lock.Release()
-	target := conductorRecoveryTarget{i.tmuxSession}
+	target := conductorRecoveryTarget{GatedPane(i.tmuxSession, i.Tool)}
 	if err := waitForConductorRecoveryPrompt(target, i.Tool, conductorRecoveryReadyTimeout); err != nil {
 		return fmt.Errorf("conductor process started but recovery was not sent: %w", err)
 	}
@@ -91,18 +99,31 @@ func (i *Instance) wakeConductorAfterSpawn() error {
 	// Verify the complete bounded body BEFORE Enter. If a remount swallows
 	// bytes, leave the draft untouched and report uncertainty, never retype it.
 	message := conductorRecoveryMessage + " Recovery token: " + GenerateID() + "."
-	err = i.tmuxSession.SendKeysAndEnterChecked(message, target.CapturePaneFresh,
-		func(raw string, captureErr error) (bool, error) {
-			if captureErr != nil {
-				return false, captureErr
-			}
-			compact := func(s string) string { return strings.Join(strings.Fields(tmux.StripANSI(s)), "") }
-			return strings.Contains(compact(raw), compact(message)), nil
-		})
+	//
+	// The first Enter needs the composer itself to hold exactly the body
+	// (classifyConductorRecoveryComposer), not the body anywhere on the
+	// screen: a menu that echoes it is not the composer.
+	err = target.pane.SendKeysAndEnterChecked(message, target.CapturePaneFresh, conductorRecoveryFirstEnterCheck(message))
 	if err != nil {
 		return fmt.Errorf("conductor process started but recovery submission is uncertain (not retried): %w", err)
 	}
 	return confirmConductorRecoverySubmitted(target, message)
+}
+
+// conductorRecoveryFirstEnterCheck is the check before the recovery's first
+// Enter: the composer itself must hold exactly the body
+// (classifyConductorRecoveryComposer), not the body somewhere on the screen.
+// Text echoed in a menu or the transcript is not the composer.
+func conductorRecoveryFirstEnterCheck(message string) tmux.PostPasteCheck {
+	return func(raw string, captureErr error) (bool, error) {
+		if captureErr != nil {
+			return false, captureErr
+		}
+		if classifyConductorRecoveryComposer(raw, nil, message) != recoveryComposerHoldsBody {
+			return false, fmt.Errorf("composer does not hold the recovery body; Enter withheld")
+		}
+		return true, nil
+	}
 }
 
 // Bounds for confirming the recovery turn left the composer. Variables so

@@ -5,21 +5,18 @@ import (
 	"testing"
 )
 
-// A common ssh config: shared logins (git, root) and short or common host
-// aliases next to the distinctive ones.
-const commonSSHConfig = `
-Host github.com
-    User git
-Host dev
-    HostName dev
-    User root
-Host claude mac
-    User ubuntu
-Host buildmac-direct
-    HostName mac-mini-7
-    User builder9
-Host deckbox
-Host dbx
+// Exercise generic host and login scrubbing with ordinary remote names.
+const commonRemotes = `
+[remotes.dev]
+host = "root@dev"
+[remotes.claude]
+host = "ubuntu@mac"
+[remotes.buildmac-direct]
+host = "builder9@mac-mini-7"
+[remotes.deckbox]
+host = "git@github.com"
+[remotes.dbx]
+host = "local"
 `
 
 func checkScrub(t *testing.T, cases []struct{ name, in, want string }) {
@@ -37,19 +34,16 @@ func checkScrub(t *testing.T, cases []struct{ name, in, want string }) {
 	}
 }
 
-// MINOR-N1: ssh-config User values are not identity words, and common or
-// short host aliases are not replaced as bare words or inside dotted
-// names; distinctive configured names still are, and every configured
-// name is still replaced where only a host goes.
-func TestScrub_CommonSSHConfigWordsStayReadable(t *testing.T) {
-	withConfiguredIdentity(t, "", commonSSHConfig)
+// Short or common aliases stay readable in prose, but are replaced in host slots.
+func TestScrub_CommonRemoteWordsStayReadable(t *testing.T) {
+	withConfiguredIdentity(t, commonRemotes, "")
 	checkScrub(t, []struct{ name, in, want string }{
 		// readable
 		{"git words", "git push failed: run git status in the dev worktree as root", "git push failed: run git status in the dev worktree as root"},
 		{"dot git", "fatal: not a git repository (or any parent): .git", "fatal: not a git repository (or any parent): .git"},
 		{"pkg.go.dev", "see https://pkg.go.dev/net/http", "see https://pkg.go.dev/net/http"},
 		{"tool and app names", "claude crashed in the Mac app; mac build ok", "claude crashed in the Mac app; mac build ok"},
-		// MINOR-N13 (round 4): a personal ssh-config login is a word to
+		// MINOR-N13 (round 4): a personal remote login is a word to
 		// scrub; a shared one (ubuntu) is not.
 		{"ssh users", "ubuntu image, builder9 job", "ubuntu image, <user> job"},
 		{"remote add origin", "git remote add origin https://github.com/a/b", "git remote add origin https://github.com/a/b"},

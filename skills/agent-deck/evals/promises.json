@@ -258,8 +258,8 @@
    "area": "core",
    "file": "references/session-communication.md",
    "heading": "Pitfalls and workarounds",
-   "anchor": "**#876 Enter fallback after `--no-wait`.**",
-   "summary": "After --no-wait to a fresh session, send an idempotent Enter via tmux send-keys.",
+   "anchor": "**After `--no-wait` (#876).**",
+   "summary": "--no-wait waits for the composer and gates the Enter; on typed_not_submitted check the pane and resend with session send; never a raw tmux Enter.",
    "kind": "behaviour"
   },
   {
@@ -712,8 +712,8 @@
    "area": "core",
    "file": "references/gotchas.md",
    "heading": "`session send --no-wait` can leave prompts typed-but-not-submitted",
-   "anchor": "The Enter is idempotent",
-   "summary": "--no-wait race: sleep 3 then tmux send-keys Enter.",
+   "anchor": "Never press a raw Enter to finish a send",
+   "summary": "--no-wait waits for the composer and gates the Enter; look at the pane, resend with session send, never a raw tmux Enter.",
    "kind": "behaviour"
   },
   {
