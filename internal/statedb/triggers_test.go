@@ -290,8 +290,8 @@ func TestReplaceScannedTriggersRekeyedMutes(t *testing.T) {
 		{"systemd", "poll", "ops", "work", later, later},
 		{"systemd", "other", "ops", "work", time.Time{}, time.Time{}},
 		{"launchd", "poll", "ops", "work", time.Time{}, time.Time{}},
-		{"systemd", "poll", "inbox", "work", time.Time{}, time.Time{}},
-		{"systemd", "poll", "ops", "home", time.Time{}, time.Time{}},
+		{"systemd", "poll", "inbox", "work", time.Time{}, until},
+		{"systemd", "poll", "ops", "home", time.Time{}, until},
 	} {
 		db := openTestDB(t)
 		old := TriggerRow{ID: "systemd:poll", Kind: "systemd", UnitKind: "systemd", Unit: "poll", Target: "ops", TargetProfile: "work"}
@@ -312,7 +312,238 @@ func TestReplaceScannedTriggersRekeyedMutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		if row, err := db.GetTrigger(next.ID); err != nil || row == nil || !row.Pushed || !row.MutedUntil.Equal(tc.want) {
-			t.Errorf("row = %+v, %v, want pushed with mute %v", row, err, tc.want)
+			t.Errorf("case %+v: row = %+v, %v, want pushed with mute %v", tc, row, err, tc.want)
+		}
+	}
+}
+
+func TestTriggerMutesLifecycleAndCleanup(t *testing.T) {
+	db := openTestDB(t)
+	now := time.Now().Truncate(time.Second)
+	until := now.Add(time.Hour)
+
+	unit := TriggerRow{
+		ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops",
+		UnitKind: "systemd", Unit: "poll", ConfigPath: "/u/poll.service", Target: "ops",
+	}
+	if err := db.ReplaceScannedTriggers([]TriggerRow{unit}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.SetTriggerMute(unit.ID, until); err != nil || !ok {
+		t.Fatalf("mute: ok=%v err=%v", ok, err)
+	}
+	// Remove unit: trigger row vanishes, mute survives in trigger_mutes.
+	if err := db.ReplaceScannedTriggers(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.TriggerMuteUntil(unit.ID, now); err != nil || !got.Equal(until) {
+		t.Fatalf("absent TriggerMuteUntil = %v (%v), want %v", got, err, until)
+	}
+	if row, err := db.GetTrigger(unit.ID); err != nil || row == nil || row.Scanned || row.Pushed || !row.MutedUntil.Equal(until) || row.Kind != "heartbeat" || row.Source != "ops" {
+		t.Fatalf("absent GetTrigger = %+v (%v)", row, err)
+	}
+	// Unmute absent trigger by plain ID really removes it.
+	if ok, err := db.SetTriggerMute(unit.ID, time.Time{}); err != nil || !ok {
+		t.Fatalf("unmute absent: ok=%v err=%v", ok, err)
+	}
+	if row, err := db.GetTrigger(unit.ID); err != nil || row != nil {
+		t.Fatalf("after unmute absent, GetTrigger = %+v (%v), want nil", row, err)
+	}
+	if got, err := db.TriggerMuteUntil(unit.ID, now); err != nil || !got.IsZero() {
+		t.Fatalf("after unmute absent, TriggerMuteUntil = %v (%v), want zero", got, err)
+	}
+
+	// Expired mutes are hidden immediately and cleaned up on the next scan.
+	if _, err := db.db.Exec(`INSERT INTO trigger_mutes (id, muted_until, kind, source) VALUES ('heartbeat:expired', ?, 'heartbeat', 'expired')`, now.Add(-time.Minute).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if row, err := db.GetTrigger("heartbeat:expired"); err != nil || row != nil {
+		t.Fatalf("expired mute returned by GetTrigger: %+v (%v)", row, err)
+	}
+	if err := db.ReplaceScannedTriggers(nil); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM trigger_mutes WHERE id = 'heartbeat:expired'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("expired mute not pruned: count=%d err=%v", count, err)
+	}
+}
+
+func TestTriggerMutesMigrationAndCompatibility(t *testing.T) {
+	t.Run("migrates main DB once and older binary queries keep working", func(t *testing.T) {
+		db, err := Open(filepath.Join(t.TempDir(), "state.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		// Pre-change main schema: triggers + metadata, no trigger_mutes table.
+		if _, err := db.db.Exec(`CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.db.Exec(`CREATE TABLE triggers (
+			id TEXT PRIMARY KEY, kind TEXT NOT NULL, source TEXT NOT NULL,
+			host TEXT NOT NULL DEFAULT '', config_path TEXT NOT NULL DEFAULT '', verb TEXT NOT NULL DEFAULT '',
+			target TEXT NOT NULL DEFAULT '', target_by TEXT NOT NULL DEFAULT '', target_profile TEXT NOT NULL DEFAULT '',
+			schedule TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL DEFAULT '', unit_kind TEXT NOT NULL DEFAULT '',
+			pushed INTEGER NOT NULL DEFAULT 0, scanned INTEGER NOT NULL DEFAULT 0, inferred INTEGER NOT NULL DEFAULT 0,
+			muted_until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().Truncate(time.Second)
+		until := now.Add(2 * time.Hour)
+		if _, err := db.db.Exec(`INSERT INTO triggers (id, kind, source, unit, unit_kind, scanned, muted_until, created_at, updated_at)
+			VALUES ('heartbeat:old', 'heartbeat', 'old', 'poll', 'systemd', 1, ?, ?, ?)`,
+			until.Unix(), now.Unix(), now.Unix()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.db.Exec(`INSERT INTO triggers (id, kind, source, unit, unit_kind, scanned, muted_until, created_at, updated_at)
+			VALUES ('heartbeat:past', 'heartbeat', 'past', 'past', 'systemd', 1, ?, ?, ?)`,
+			now.Add(-time.Hour).Unix(), now.Unix(), now.Unix()); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Migrate(); err != nil {
+			t.Fatalf("Migrate 1: %v", err)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:old", now); err != nil || !got.Equal(until) {
+			t.Fatalf("migrated mute = %v (%v), want %v", got, err, until)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:past", now); err != nil || !got.IsZero() {
+			t.Fatalf("expired mute migrated = %v (%v), want zero", got, err)
+		}
+		// Unmute, then simulate stale triggers.muted_until and re-run Migrate:
+		// one-time migration must NOT re-import it.
+		if ok, err := db.SetTriggerMute("heartbeat:old", time.Time{}); err != nil || !ok {
+			t.Fatalf("unmute: ok=%v err=%v", ok, err)
+		}
+		if _, err := db.db.Exec(`UPDATE triggers SET muted_until = ? WHERE id = 'heartbeat:old'`, until.Unix()); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Migrate(); err != nil {
+			t.Fatalf("Migrate 2: %v", err)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:old", now); err != nil || !got.IsZero() {
+			t.Fatalf("second Migrate revived unmuted trigger: %v (%v)", got, err)
+		}
+		// Re-mute and verify older main binary SELECT/INSERT still work against triggers.
+		if ok, err := db.SetTriggerMute("heartbeat:old", until); err != nil || !ok {
+			t.Fatalf("remute: ok=%v err=%v", ok, err)
+		}
+		var legacyMuted int64
+		if err := db.db.QueryRow(`SELECT muted_until FROM triggers WHERE id = 'heartbeat:old'`).Scan(&legacyMuted); err != nil || legacyMuted != until.Unix() {
+			t.Fatalf("legacy triggers.muted_until = %d (%v), want %d", legacyMuted, err, until.Unix())
+		}
+		// Survives unit removal on rescan.
+		if err := db.ReplaceScannedTriggers(nil); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:old", now); err != nil || !got.Equal(until) {
+			t.Fatalf("migrated mute lost after removal: %v (%v)", got, err)
+		}
+	})
+
+	t.Run("unreleased 3751 database opens and runs without crashing", func(t *testing.T) {
+		db, err := Open(filepath.Join(t.TempDir(), "state.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		if _, err := db.db.Exec(`CREATE TABLE triggers (
+			id TEXT PRIMARY KEY, kind TEXT NOT NULL, source TEXT NOT NULL,
+			host TEXT NOT NULL DEFAULT '', config_path TEXT NOT NULL DEFAULT '', verb TEXT NOT NULL DEFAULT '',
+			target TEXT NOT NULL DEFAULT '', target_by TEXT NOT NULL DEFAULT '', target_profile TEXT NOT NULL DEFAULT '',
+			schedule TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL DEFAULT '', unit_kind TEXT NOT NULL DEFAULT '',
+			pushed INTEGER NOT NULL DEFAULT 0, scanned INTEGER NOT NULL DEFAULT 0, inferred INTEGER NOT NULL DEFAULT 0,
+			muted_until INTEGER NOT NULL DEFAULT 0, source_muted_until INTEGER NOT NULL DEFAULT 0,
+			verified_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.db.Exec(`CREATE TABLE trigger_scan_targets (
+			unit_kind TEXT NOT NULL, unit TEXT NOT NULL, target TEXT NOT NULL, target_profile TEXT NOT NULL,
+			id TEXT NOT NULL, config_path TEXT NOT NULL, last_seen INTEGER NOT NULL,
+			misses INTEGER NOT NULL, muted_until INTEGER NOT NULL,
+			PRIMARY KEY (unit_kind, unit, target, target_profile))`); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Migrate(); err != nil {
+			t.Fatalf("Migrate on 3751 DB: %v", err)
+		}
+		row := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "a", Target: "ops"}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{row}); err != nil {
+			t.Fatalf("scan on 3751 DB: %v", err)
+		}
+		until := time.Now().Add(time.Hour).Truncate(time.Second)
+		if ok, err := db.SetTriggerMute("heartbeat:ops", until); err != nil || !ok {
+			t.Fatalf("mute on 3751 DB: ok=%v err=%v", ok, err)
+		}
+		if got, err := db.TriggerMuteUntil("heartbeat:ops", time.Now()); err != nil || !got.Equal(until) {
+			t.Fatalf("lookup on 3751 DB: %v (%v)", got, err)
+		}
+	})
+}
+
+func TestTriggerMuteConcurrentScanAndLookup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+
+	now := time.Now().Truncate(time.Second)
+	until := now.Add(time.Hour)
+	a := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "a", Target: "ops", TargetProfile: "work"}
+	b := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "b", Target: "ops", TargetProfile: "work"}
+	if err := db.ReplaceScannedTriggers([]TriggerRow{a}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.SetTriggerMute("heartbeat:ops", until); err != nil || !ok {
+		t.Fatalf("mute: ok=%v err=%v", ok, err)
+	}
+
+	done := make(chan error, 2)
+	go func() {
+		for i := 0; i < 30; i++ {
+			var rows []TriggerRow
+			switch i % 3 {
+			case 0:
+				rows = []TriggerRow{a}
+			case 1:
+				rows = []TriggerRow{a, b}
+			case 2:
+				rows = nil
+			}
+			if err := writer.ReplaceScannedTriggers(rows); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	go func() {
+		for i := 0; i < 60; i++ {
+			got, err := db.TriggerMuteUntil("heartbeat:ops", now)
+			if err != nil {
+				done <- err
+				return
+			}
+			if !got.Equal(until) {
+				done <- fmt.Errorf("iteration %d: TriggerMuteUntil = %v, want %v", i, got, until)
+				return
+			}
+		}
+		done <- nil
+	}()
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
 		}
 	}
 }

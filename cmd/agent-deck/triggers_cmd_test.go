@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -483,5 +484,492 @@ func TestRemoteTriggersAllowlist(t *testing.T) {
 		if _, err := remoteCommandArgs(args); err == nil {
 			t.Errorf("%v accepted", args)
 		}
+	}
+}
+
+// Command-level verification of simple source-ID trigger mutes: covers every
+// "sent" reproduction from both rechecks (misread profile, variable target,
+// second sender with another target, profile change between scans, removed and
+// returned unit, default profile changed), shared-source mute messaging,
+// unmute really unmuting, and concurrent two-process scan + send.
+func TestSimpleTriggerMuteCLI(t *testing.T) {
+	runClean := func(t *testing.T, home string, extraEnv []string, args ...string) (string, int) {
+		t.Helper()
+		base := []string{"AGENTDECK_PROFILE=", "XPC_SERVICE_NAME=", "INVOCATION_ID=", "CLAUDE_CONFIG_DIR="}
+		out, stderr, code := runAgentDeckEnv(t, home, "", append(base, extraEnv...), args...)
+		return out + stderr, code
+	}
+
+	setupHome := func(t *testing.T, profiles ...string) (string, string) {
+		t.Helper()
+		home := t.TempDir()
+		for _, p := range profiles {
+			if out, code := runClean(t, home, nil, "-p", p, "add", "-t", "ops", "-c", "claude", "--no-parent", "--json", home); code != 0 {
+				t.Fatalf("add %s/ops: %d %s", p, code, out)
+			}
+		}
+		dir := triggers.DefaultScanDirs(home).SystemdUser
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return home, dir
+	}
+
+	assertMuted := func(t *testing.T, home string, env []string, sendArgs ...string) {
+		t.Helper()
+		out, code := runClean(t, home, env, sendArgs...)
+		if code != 0 || !strings.Contains(out, `"muted": true`) {
+			t.Fatalf("MUTED JOB SENT: exit %d\n%s", code, out)
+		}
+	}
+
+	assertDeliveredAttempt := func(t *testing.T, home string, env []string, sendArgs ...string) {
+		t.Helper()
+		out, code := runClean(t, home, env, sendArgs...)
+		if code != 1 || strings.Contains(out, `"muted": true`) {
+			t.Fatalf("expected unmuted delivery attempt (exit 1 on stopped session), got exit %d\n%s", code, out)
+		}
+	}
+
+	t.Run("misread_profile_cases", func(t *testing.T) {
+		cases := []struct {
+			name, unit, script, dropIn, profile string
+			sendEnv                             []string
+		}{
+			{
+				name:    "drop_in_overrides_Environment",
+				unit:    "Environment=AGENTDECK_PROFILE=other\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n",
+				dropIn:  "[Service]\nEnvironment=AGENTDECK_PROFILE=work\n",
+				profile: "work",
+				sendEnv: []string{"AGENTDECK_PROFILE=work"},
+			},
+			{
+				name:    "EnvironmentFile_overrides_Environment",
+				unit:    "Environment=AGENTDECK_PROFILE=other\nEnvironmentFile=%h/deck.env\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n",
+				profile: "work",
+				sendEnv: []string{"AGENTDECK_PROFILE=work"},
+			},
+			{
+				name:    "script_defaulted_export",
+				unit:    "Environment=AGENTDECK_PROFILE=work\nExecStart=/bin/sh %h/wake.sh\n",
+				script:  "#!/bin/sh\nexport AGENTDECK_PROFILE=${AGENTDECK_PROFILE:-other}\nagent-deck session send ops hi --source heartbeat:poll\n",
+				profile: "work",
+				sendEnv: []string{"AGENTDECK_PROFILE=work"},
+			},
+			{
+				name:    "script_conditional_export",
+				unit:    "ExecStart=/bin/sh %h/wake.sh\n",
+				script:  "#!/bin/sh\nif false; then export AGENTDECK_PROFILE=other; fi\nagent-deck session send ops hi --source heartbeat:poll\n",
+				profile: "work",
+				sendEnv: []string{"AGENTDECK_PROFILE=work"},
+			},
+			{
+				name:    "sh_c_inner_env_u",
+				unit:    "Environment=AGENTDECK_PROFILE=work\nExecStart=/bin/sh -c \"env -u AGENTDECK_PROFILE agent-deck session send ops --source heartbeat:poll hi\"\n",
+				profile: "default",
+			},
+			{
+				name:    "env_u_with_Environment",
+				unit:    "Environment=AGENTDECK_PROFILE=work\nExecStart=/usr/bin/env -u AGENTDECK_PROFILE agent-deck session send ops hi --source heartbeat:poll\n",
+				profile: "default",
+			},
+			{
+				name:    "manager_env_only",
+				unit:    "ExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n",
+				profile: "work",
+				sendEnv: []string{"AGENTDECK_PROFILE=work"},
+			},
+			{
+				name:    "dynamic_p_flag",
+				unit:    "Environment=P=work\nExecStart=/usr/bin/agent-deck -p ${P} session send ops hi --source heartbeat:poll\n",
+				profile: "work",
+				sendEnv: []string{"AGENTDECK_PROFILE=work"},
+			},
+			{
+				name:    "CLAUDE_CONFIG_DIR_inferred",
+				unit:    "Environment=CLAUDE_CONFIG_DIR=%h/.claude-work\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n",
+				profile: "work",
+				sendEnv: []string{"CLAUDE_CONFIG_DIR=/nonexist/.claude-work"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				home, dir := setupHome(t, "default", "work")
+				if tc.script != "" {
+					if err := os.WriteFile(filepath.Join(home, "wake.sh"), []byte(tc.script), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(dir, "poll.service"), []byte("[Service]\n"+tc.unit), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if tc.dropIn != "" {
+					dropDir := filepath.Join(dir, "poll.service.d")
+					if err := os.MkdirAll(dropDir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dropDir, "override.conf"), []byte(tc.dropIn), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if out, code := runClean(t, home, nil, "-p", tc.profile, "triggers", "scan"); code != 0 {
+					t.Fatalf("scan: %d %s", code, out)
+				}
+				if out, code := runClean(t, home, nil, "-p", tc.profile, "triggers", "mute", "heartbeat:poll", "--for", "2h"); code != 0 {
+					t.Fatalf("mute: %d %s", code, out)
+				}
+				assertMuted(t, home, tc.sendEnv, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+				if out, code := runClean(t, home, nil, "-p", tc.profile, "triggers", "unmute", "heartbeat:poll"); code != 0 {
+					t.Fatalf("unmute: %d %s", code, out)
+				}
+				assertDeliveredAttempt(t, home, tc.sendEnv, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+			})
+		}
+	})
+
+	t.Run("variable_target_cases", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, unit, script string
+		}{
+			{"direct_var", "ExecStart=/usr/bin/agent-deck session send ${T} --source heartbeat:poll hi\n", ""},
+			{"script_var", "ExecStart=/bin/sh %h/wake.sh\n", "#!/bin/sh\nagent-deck session send \"$T\" --source heartbeat:poll hi\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home, dir := setupHome(t, "default")
+				if tc.script != "" {
+					if err := os.WriteFile(filepath.Join(home, "wake.sh"), []byte(tc.script), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(dir, "poll.service"), []byte("[Service]\n"+tc.unit), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
+					t.Fatalf("scan: %d %s", code, out)
+				}
+				if out, code := runClean(t, home, nil, "triggers", "mute", "heartbeat:poll", "--for", "2h"); code != 0 {
+					t.Fatalf("mute: %d %s", code, out)
+				}
+				assertMuted(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+			})
+		}
+	})
+
+	t.Run("second_sender_with_another_target", func(t *testing.T) {
+		home, dir := setupHome(t, "default")
+		if out, code := runClean(t, home, nil, "-p", "default", "add", "-t", "other", "-c", "claude", "--no-parent", "--json", home); code != 0 {
+			t.Fatalf("add other: %d %s", code, out)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "poll.service"),
+			[]byte("[Service]\nExecStart=/usr/bin/agent-deck session send other hi --source heartbeat:poll\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
+			t.Fatalf("scan: %d %s", code, out)
+		}
+		// Cron-like sender pushes to ops before mute.
+		assertDeliveredAttempt(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+		if out, code := runClean(t, home, nil, "triggers", "mute", "heartbeat:poll", "--for", "2h"); code != 0 {
+			t.Fatalf("mute: %d %s", code, out)
+		}
+		assertMuted(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+		assertMuted(t, home, nil, "session", "send", "other", "hi", "--source", "heartbeat:poll", "--json")
+		if out, code := runClean(t, home, nil, "triggers", "unmute", "heartbeat:poll"); code != 0 {
+			t.Fatalf("unmute: %d %s", code, out)
+		}
+		assertDeliveredAttempt(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+	})
+
+	t.Run("profile_change_between_scans", func(t *testing.T) {
+		home, dir := setupHome(t, "default", "work")
+		unitPath := filepath.Join(dir, "poll.service")
+		if err := os.WriteFile(unitPath,
+			[]byte("[Service]\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runClean(t, home, nil, "-p", "work", "triggers", "scan"); code != 0 {
+			t.Fatalf("scan 1: %d %s", code, out)
+		}
+		if out, code := runClean(t, home, nil, "-p", "work", "triggers", "mute", "heartbeat:poll", "--for", "2h"); code != 0 {
+			t.Fatalf("mute: %d %s", code, out)
+		}
+		// Edit unit to explicit -p work and rescan.
+		if err := os.WriteFile(unitPath,
+			[]byte("[Service]\nExecStart=/usr/bin/agent-deck -p work session send ops hi --source heartbeat:poll\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runClean(t, home, nil, "-p", "work", "triggers", "scan"); code != 0 {
+			t.Fatalf("scan 2: %d %s", code, out)
+		}
+		listOut, code := runClean(t, home, nil, "-p", "work", "triggers", "--json")
+		if code != 0 || !strings.Contains(listOut, `"muted": true`) {
+			t.Fatalf("list after profile change should show muted: exit %d\n%s", code, listOut)
+		}
+		assertMuted(t, home, nil, "-p", "work", "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+		if out, code := runClean(t, home, nil, "-p", "work", "triggers", "unmute", "heartbeat:poll"); code != 0 {
+			t.Fatalf("unmute after profile change: %d %s", code, out)
+		}
+		assertDeliveredAttempt(t, home, nil, "-p", "work", "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+	})
+
+	t.Run("removed_and_returned_unit", func(t *testing.T) {
+		home, dir := setupHome(t, "default")
+		unitPath := filepath.Join(dir, "poll.service")
+		body := "[Service]\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n"
+		if err := os.WriteFile(unitPath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
+			t.Fatalf("scan 1: %d %s", code, out)
+		}
+		if out, code := runClean(t, home, nil, "triggers", "mute", "heartbeat:poll", "--for", "2h"); code != 0 {
+			t.Fatalf("mute: %d %s", code, out)
+		}
+		// Remove unit file (never pushed!) and rescan.
+		if err := os.Rename(unitPath, unitPath+".removed"); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
+			t.Fatalf("scan while removed: %d %s", code, out)
+		}
+		// Default list hides absent muted trigger; --all shows it as muted & not runnable.
+		if doc := listTriggers(t, home); len(doc.Triggers) != 0 {
+			t.Fatalf("default list should hide absent trigger: %+v", doc.Triggers)
+		}
+		all := listTriggers(t, home, "--all")
+		if len(all.Triggers) != 1 || all.Triggers[0].ID != "heartbeat:poll" || !all.Triggers[0].Muted || all.Triggers[0].Runnable || all.Triggers[0].Origin != "absent" {
+			t.Fatalf("--all while removed = %+v", all.Triggers)
+		}
+		// Re-add unit and rescan: mute must still hold!
+		if err := os.Rename(unitPath+".removed", unitPath); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
+			t.Fatalf("scan after return: %d %s", code, out)
+		}
+		assertMuted(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+
+		// Remove again and unmute by ID while gone.
+		if err := os.Rename(unitPath, unitPath+".removed"); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
+			t.Fatalf("scan before unmute: %d %s", code, out)
+		}
+		if out, code := runClean(t, home, nil, "triggers", "unmute", "heartbeat:poll"); code != 0 {
+			t.Fatalf("unmute absent trigger by id: %d %s", code, out)
+		}
+		if err := os.Rename(unitPath+".removed", unitPath); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
+			t.Fatalf("scan after unmute: %d %s", code, out)
+		}
+		assertDeliveredAttempt(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+	})
+
+	t.Run("default_profile_changed_later", func(t *testing.T) {
+		home, dir := setupHome(t, "default", "work")
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+		t.Setenv("AGENTDECK_PROFILE", "")
+
+		if err := os.WriteFile(filepath.Join(dir, "poll.service"),
+			[]byte("[Service]\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runClean(t, home, nil, "-p", "default", "triggers", "scan"); code != 0 {
+			t.Fatalf("scan: %d %s", code, out)
+		}
+		if out, code := runClean(t, home, nil, "-p", "default", "triggers", "mute", "heartbeat:poll", "--for", "2h"); code != 0 {
+			t.Fatalf("mute: %d %s", code, out)
+		}
+		if err := session.SaveConfig(&session.Config{DefaultProfile: "work"}); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runClean(t, home, nil, "-p", "default", "triggers", "scan"); code != 0 {
+			t.Fatalf("rescan after default change: %d %s", code, out)
+		}
+		assertMuted(t, home, nil, "-p", "default", "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+		// Different profile's DB is isolated and not muted.
+		assertDeliveredAttempt(t, home, nil, "-p", "work", "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+	})
+
+	t.Run("shared_source_plain_message_and_one_mute", func(t *testing.T) {
+		home, dir := setupHome(t, "default")
+		for _, unit := range []string{"a", "b"} {
+			if err := os.WriteFile(filepath.Join(dir, unit+".service"),
+				[]byte("[Service]\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
+			t.Fatalf("scan: %d %s", code, out)
+		}
+		muteOut, code := runClean(t, home, nil, "triggers", "mute", "heartbeat:poll", "--for", "2h")
+		if code != 0 || !strings.Contains(strings.ToLower(muteOut), "shared") {
+			t.Fatalf("shared mute output should plainly mention shared units: exit %d\n%s", code, muteOut)
+		}
+		assertMuted(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+		if out, code := runClean(t, home, nil, "triggers", "unmute", "heartbeat:poll"); code != 0 {
+			t.Fatalf("unmute: %d %s", code, out)
+		}
+		assertDeliveredAttempt(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+	})
+
+	t.Run("two_processes_concurrent_scan_and_send", func(t *testing.T) {
+		home, dir := setupHome(t, "default")
+		unitPath := filepath.Join(dir, "poll.service")
+		if err := os.WriteFile(unitPath,
+			[]byte("[Service]\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
+			t.Fatalf("scan: %d %s", code, out)
+		}
+		if out, code := runClean(t, home, nil, "triggers", "mute", "heartbeat:poll", "--for", "2h"); code != 0 {
+			t.Fatalf("mute: %d %s", code, out)
+		}
+		// Remove unit right before concurrent scan + send processes run.
+		if err := os.Rename(unitPath, unitPath+".removed"); err != nil {
+			t.Fatal(err)
+		}
+		errCh := make(chan error, 2)
+		go func() {
+			for i := 0; i < 4; i++ {
+				if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
+					errCh <- fmt.Errorf("scan %d failed: %d %s", i, code, out)
+					return
+				}
+			}
+			errCh <- nil
+		}()
+		go func() {
+			for i := 0; i < 4; i++ {
+				out, code := runClean(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+				if code != 0 || !strings.Contains(out, `"muted": true`) {
+					errCh <- fmt.Errorf("send %d escaped mute during concurrent scan: %d %s", i, code, out)
+					return
+				}
+			}
+			errCh <- nil
+		}()
+		for range 2 {
+			if err := <-errCh; err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+// Partial scans: an unreadable file unbinds that unit (not runnable), preserves
+// its mute in trigger_mutes, still cleans up other removed units, keeps healthy
+// units runnable, and leaves triggers_scanned_at unchanged until the scan completes.
+func TestTriggerPartialScanCLI(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "0")
+	for _, failure := range []string{"unit", "script", "oversize", "plist", "budget"} {
+		t.Run(failure, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			db := openRunTestDB(t)
+			dirs := triggers.DefaultScanDirs(home)
+			write := func(path, body string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			scan := func() {
+				t.Helper()
+				if _, err := runTriggerScan(db, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := filepath.Join(home, "poll.sh")
+			unit := filepath.Join(dirs.SystemdUser, "poll.service")
+			gone := filepath.Join(dirs.SystemdUser, "gone.service")
+			good := filepath.Join(dirs.SystemdUser, "good.service")
+			plist := filepath.Join(dirs.LaunchAgents, "night.plist")
+			write(script, "agent-deck session send ops hi --source heartbeat:poll\n")
+			write(unit, "[Service]\nExecStart=/bin/sh "+script+"\n")
+			write(gone, "[Service]\nExecStart=agent-deck session start ops\n")
+			write(good, "[Service]\nExecStart=agent-deck session start ops\n")
+			write(plist, "<plist><dict><key>ProgramArguments</key><array><string>agent-deck</string><string>session</string><string>start</string><string>ops</string></array></dict></plist>")
+			scan()
+
+			id := "heartbeat:poll"
+			if failure == "plist" {
+				id = "launchd:night"
+			}
+			until := time.Now().Add(time.Hour).Truncate(time.Second)
+			if err := triggers.SetMute(db, "", id, until); err != nil {
+				t.Fatal(err)
+			}
+			// Remove gone.service normally: one unreadable file must not block its cleanup.
+			if err := os.Rename(gone, gone+".removed"); err != nil {
+				t.Fatal(err)
+			}
+			switch failure {
+			case "unit":
+				if err := os.Rename(unit, unit+".saved"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(unit, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "script":
+				if err := os.Rename(script, script+".saved"); err != nil {
+					t.Fatal(err)
+				}
+			case "oversize":
+				write(unit, "[Service]\nExecStart=agent-deck session start ops --source heartbeat:poll\n"+strings.Repeat("#", triggers.MaxScriptSize+1))
+			case "plist":
+				write(plist, "<plist><dict>")
+			case "budget":
+				for i := 0; i < triggers.MaxScanFiles; i++ {
+					write(filepath.Join(dirs.SystemdUser, fmt.Sprintf("a%d.timer", i)), "")
+				}
+			}
+			if err := db.SetMeta(statedb.TriggerScanStampKey, "1"); err != nil {
+				t.Fatal(err)
+			}
+			scan()
+
+			if !triggers.ScanStale(db, time.Hour, time.Now()) {
+				t.Errorf("%s: incomplete scan advanced triggers_scanned_at", failure)
+			}
+			if row, err := db.GetTrigger(id); err != nil || row == nil || row.Scanned || row.Unit != "" || !row.MutedUntil.Equal(until) {
+				t.Errorf("%s: want %s unbound and muted until %v, got %+v (%v)", failure, id, until, row, err)
+			}
+			if row, err := db.GetTrigger("systemd:gone"); err != nil || row != nil {
+				t.Errorf("%s: removed gone.service was not cleaned up: %+v (%v)", failure, row, err)
+			}
+			if failure != "budget" {
+				if row, err := db.GetTrigger("systemd:good"); err != nil || row == nil || !row.Scanned || row.Unit != "good" {
+					t.Errorf("%s: healthy good.service lost binding: %+v (%v)", failure, row, err)
+				}
+			}
+			// Repeat scan on script probe failure: stamp must still stay stale until script recovers.
+			if failure == "script" {
+				scan()
+				if !triggers.ScanStale(db, time.Hour, time.Now()) {
+					t.Errorf("script: second failed probe advanced triggers_scanned_at")
+				}
+				if err := os.Rename(script+".saved", script); err != nil {
+					t.Fatal(err)
+				}
+				scan()
+				if triggers.ScanStale(db, time.Hour, time.Now()) {
+					t.Errorf("script: recovery did not advance triggers_scanned_at")
+				}
+				if row, err := db.GetTrigger(id); err != nil || row == nil || !row.Scanned || row.Unit != "poll" || !row.MutedUntil.Equal(until) {
+					t.Errorf("script recovery = %+v (%v)", row, err)
+				}
+			}
+		})
 	}
 }

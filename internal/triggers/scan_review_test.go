@@ -784,7 +784,7 @@ func TestScanSystemdEnvWrapperQuotedOption(t *testing.T) {
 
 func TestDescribeArgsRejectsDoubleDashBeforeSubcommand(t *testing.T) {
 	f := Found{Kind: KindLaunchd}
-	if describeArgs(&f, []string{"agent-deck", "--", "session", "send", "ops"}) {
+	if (&sourceScan{}).describeArgs(&f, []string{"agent-deck", "--", "session", "send", "ops"}) {
 		t.Fatalf("the CLI does not dispatch after --: %+v", f)
 	}
 }
@@ -805,4 +805,64 @@ func TestScanSystemdEnvWithoutKnownCommand(t *testing.T) {
 			t.Errorf("env %s: found %+v, want %d", tc.args, found, tc.want)
 		}
 	}
+}
+
+// Regression guards for Neon R2-M2 (7 missed jobs) and Sonnet MF1: common
+// process wrappers, versioned script interpreters, semicolon-separated
+// oneshot commands, and launchd caffeinate must keep being discovered.
+func TestScanWrapperAndInterpreterRegressionGuards(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "wake.py")
+	writeFile(t, script, "#!/usr/bin/env python3\nimport os\nos.system('agent-deck session send ops hi')\n")
+	shScript := filepath.Join(dir, "wake.sh")
+	writeFile(t, shScript, "#!/bin/sh\nagent-deck session send ops hi\n")
+
+	systemdCases := []struct {
+		name string
+		body string
+	}{
+		// Neon's 7 missed-job cases:
+		{"flock", "ExecStart=/usr/bin/flock -n /tmp/ops.lock /usr/local/bin/agent-deck session send ops ping\n"},
+		{"systemd-inhibit", "ExecStart=/usr/bin/systemd-inhibit --why=wake /usr/local/bin/agent-deck session send ops ping\n"},
+		{"stdbuf", "ExecStart=/usr/bin/stdbuf -oL /usr/local/bin/agent-deck session send ops ping\n"},
+		{"setsid", "ExecStart=/usr/bin/setsid /usr/local/bin/agent-deck session send ops ping\n"},
+		{"semicolon_oneshot", "Type=oneshot\nExecStart=/usr/bin/true ; /usr/local/bin/agent-deck session send ops ping\n"},
+		{"timeout_joined_short", "ExecStart=/usr/bin/timeout -vk 5s 30s /usr/local/bin/agent-deck session send ops ping\n"},
+		{"nice_negative", "ExecStart=/usr/bin/nice --10 /usr/local/bin/agent-deck session send ops ping\n"},
+		// Sonnet MF1 extras:
+		{"sudo", "ExecStart=/usr/bin/sudo -u me /usr/local/bin/agent-deck session send ops hi\n"},
+		{"chrt", "ExecStart=/usr/bin/chrt -i 0 /usr/local/bin/agent-deck session send ops hi\n"},
+		{"ionice_joined", "ExecStart=/usr/bin/ionice -tc3 /usr/local/bin/agent-deck session send ops hi\n"},
+		{"python3.12_script", "ExecStart=/usr/bin/python3.12 " + script + "\n"},
+		{"env_python3.11_script", "ExecStart=/usr/bin/env python3.11 " + script + "\n"},
+		{"nodejs_script", "ExecStart=/usr/bin/nodejs " + shScript + "\n"},
+		{"uv_run_script", "ExecStart=/usr/local/bin/uv run " + script + "\n"},
+	}
+	for _, tc := range systemdCases {
+		t.Run("systemd_"+tc.name, func(t *testing.T) {
+			sys := t.TempDir()
+			writeFile(t, filepath.Join(sys, "job.service"), "[Service]\n"+tc.body)
+			found := Scan(ScanDirs{SystemdUser: sys})
+			if len(found) != 1 || found[0].Verb != "send" || found[0].Target != "ops" {
+				t.Fatalf("missed real unit %s: got %+v", tc.name, found)
+			}
+		})
+	}
+
+	t.Run("launchd_caffeinate_script", func(t *testing.T) {
+		launchDir := t.TempDir()
+		plist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>com.example.caffeinate</string>
+<key>ProgramArguments</key><array>
+  <string>/usr/bin/caffeinate</string>
+  <string>-s</string>
+  <string>` + shScript + `</string>
+</array></dict></plist>`
+		writeFile(t, filepath.Join(launchDir, "com.example.caffeinate.plist"), plist)
+		found := Scan(ScanDirs{LaunchAgents: launchDir})
+		if len(found) != 1 || found[0].Verb != "send" || found[0].Target != "ops" {
+			t.Fatalf("missed launchd caffeinate unit: got %+v", found)
+		}
+	})
 }

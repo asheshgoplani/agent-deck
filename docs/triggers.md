@@ -142,14 +142,20 @@ counts as very noisy and shows under `--health problems`.
 
 ## Mute
 
-A mute works at the receiver. While a trigger is muted, its sends are
-accepted: `session send` exits 0 and prints success
-(`{"success": true, "muted": true, "muted_until": …, "trigger_id": …}` with
-`--json`), the fire is logged with outcome `muted`, and nothing is typed into
-the pane. The host job keeps running on its schedule; agent-deck never
-pauses, stops or disables a launchd job, systemd unit or cron entry. A mute
-expires on its own (default 24 h, `--for` to change it), survives a rescan,
-and ends early with `triggers unmute`.
+A mute works at the receiver and belongs to the **source id** only (stored
+apart from scan data in that profile's database). While a source is muted,
+every send with that source id — regardless of unit, target or profile — is
+accepted (`session send` exits 0 and prints
+`{"success": true, "muted": true, "muted_until": …, "trigger_id": …}` with
+`--json`), logged with outcome `muted`, and never typed into the pane. If two
+or more units share the same `--source`, they share one mute: muting that
+source silences all of them and unmuting restores all of them. The host jobs
+keep running on their schedule; agent-deck never pauses, stops or disables a
+launchd job, systemd unit or cron entry. A mute expires on its own (default
+24 h, `--for` to change it), survives rescans, partial scans and unit
+removal/return, stays visible under `triggers --all` while its unit is absent
+so it can be unmuted by id, and ends early with `triggers unmute`. Expired
+mutes are cleaned up automatically.
 
 ## Storage and retention
 
