@@ -709,6 +709,14 @@ func TestScanSystemdQuotedOptions(t *testing.T) {
 		// systemd removes one layer of quotes; the inner ones belong to the value.
 		{`-p '"work"' session send --source '"heartbeat:x"' '"ops"' ping`, `"ops"`, `"work"`, `"heartbeat:x"`},
 		{`session send "$TARGET" ping`, "", "", ""},
+		{`session send "'ops'" ping`, `'ops'`, "", ""},
+		{`session send "${VAR:-guessed}" ping`, "", "", ""},
+		{`session send "--$FLAG" ops ping`, "", "", ""},
+		{`session send "--source"="heartbeat:my ops" ops-sys ping`, "ops-sys", "", "heartbeat:my ops"},
+		{`"-p"="my work" session send ops-sys ping`, "ops-sys", "my work", ""},
+		{`session send --source=heartbeat:"my ops" ops-sys ping`, "ops-sys", "", "heartbeat:my ops"},
+		{`session send --"timeout" 30s ops" sys" ping`, "ops sys", "", ""},
+		{`session send "a \"b\" c" ping`, `a "b" c`, "", ""},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			dir := t.TempDir()
@@ -733,5 +741,46 @@ func TestScanLaunchdKeepsLiteralQuotes(t *testing.T) {
 	found := Scan(ScanDirs{LaunchAgents: dir})
 	if len(found) != 1 || found[0].Target != `"--timeout"` {
 		t.Fatalf("found %+v, want the literal quoted target", found)
+	}
+}
+
+func TestUnwrapEnvArgs(t *testing.T) {
+	deck := []string{"agent-deck", "session", "send", "ops"}
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"split string", []string{"-S", "MODE=prod agent-deck session send ops"}, "agent-deck session send ops"},
+		{"split string inline", []string{"--split-string=-i MODE=prod", "agent-deck", "session", "send", "ops"}, "agent-deck session send ops"},
+		{"joined short options", []string{"-iS", "agent-deck session send ops"}, "agent-deck session send ops"},
+		{"split string runs another program", append([]string{"-S", "MODE=prod /bin/echo"}, deck...), "/bin/echo agent-deck session send ops"},
+		{"variable is unknown", append([]string{"-S", "${PROGRAM}"}, deck...), ""},
+		{"value options", append([]string{"-u", "A=B", "-C", "/tmp", "-P/bin"}, deck...), "agent-deck session send ops"},
+		{"options end at an assignment", []string{"MODE=1", "-u", "agent-deck"}, "-u agent-deck"},
+		{"missing value", []string{"-u"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := strings.Join(unwrapEnvArgs(append([]string{"/usr/bin/env"}, tc.args...)), " "); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestScanSystemdEnvWrapperQuotedOption(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "send.service"),
+		"[Service]\nExecStart=/usr/bin/env MODE=prod agent-deck session send \"--timeout\" 30s ops ping\n")
+	found := Scan(ScanDirs{SystemdUser: dir})
+	if len(found) != 1 || found[0].Target != "ops" {
+		t.Fatalf("found %+v, want ops", found)
+	}
+}
+
+func TestDescribeArgsRejectsDoubleDashBeforeSubcommand(t *testing.T) {
+	f := Found{Kind: KindLaunchd}
+	if describeArgs(&f, []string{"agent-deck", "--", "session", "send", "ops"}) {
+		t.Fatalf("the CLI does not dispatch after --: %+v", f)
 	}
 }

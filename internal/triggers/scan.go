@@ -166,12 +166,12 @@ func unquote(s string) string {
 // assignment in the same script (VAR=x, VAR=${VAR:-x}); otherwise it stays
 // unknown rather than guessed.
 func describe(f *Found, command string) bool {
-	args := splitCommandTokens(command)
 	if f.Kind == KindSystemd {
-		if rest := systemdSessionArgs(args); rest != nil {
+		if rest := systemdSessionArgs(command); rest != nil {
 			return describeAgentDeckArgs(f, rest)
 		}
 	}
+	args := splitCommandTokens(command)
 	for i := range args {
 		args[i] = unquote(args[i])
 	}
@@ -186,16 +186,8 @@ func describe(f *Found, command string) bool {
 
 // systemdSessionArgs lets direct ExecStart session commands share launchd's
 // option handling. Leave launch and shell wrappers on the text path.
-// systemd drops quotes before exec, so unquote first: a quoted option is
-// still an option.
-func systemdSessionArgs(tokens []string) []string {
-	args := make([]string, len(tokens))
-	for i, tok := range tokens {
-		args[i] = unquote(tok)
-		if name, value, ok := strings.Cut(args[i], "="); ok && strings.HasPrefix(name, "-") {
-			args[i] = name + "=" + unquote(value)
-		}
-	}
+func systemdSessionArgs(command string) []string {
+	args := unwrapEnvArgs(splitQuotedWords(command))
 	if len(args) == 0 || filepath.Base(args[0]) != "agent-deck" {
 		return nil
 	}
@@ -296,35 +288,113 @@ func describeArgs(f *Found, args []string) bool {
 	return false
 }
 
+// unwrapEnvArgs returns the command that a leading env runs, or nil when that
+// cannot be known. env reads options, then assignments, then the command.
 func unwrapEnvArgs(args []string) []string {
 	if len(args) == 0 || filepath.Base(args[0]) != "env" {
 		return args
 	}
-	i := 1
-	for i < len(args) {
-		a := args[i]
-		if a == "--" {
-			// "--" ends env's options; assignments may still follow.
-			i++
-			for i < len(args) && strings.Contains(args[i], "=") {
-				i++
+	args = args[1:]
+	splits := 0
+options:
+	for len(args) > 0 {
+		a := args[0]
+		switch {
+		case a == "--":
+			args = args[1:]
+			break options
+		case a == "--unset" || a == "--chdir" || a == "--argv0":
+			args = args[min(2, len(args)):]
+		case a == "--split-string" || strings.HasPrefix(a, "--split-string="):
+			_, text, inline := strings.Cut(a, "=")
+			args = args[1:]
+			if !inline {
+				if len(args) == 0 {
+					return nil
+				}
+				text, args = args[0], args[1:]
 			}
-			break
+			if args = splitEnvString(text, args, &splits); args == nil {
+				return nil
+			}
+		case strings.HasPrefix(a, "--") || a == "-":
+			args = args[1:]
+		case strings.HasPrefix(a, "-"):
+			args = args[1:]
+			// Short options may be joined; u, C, a, P and S take the rest
+			// of the word or the next word.
+			if at := strings.IndexAny(a, "uCaPS"); at > 0 {
+				value := a[at+1:]
+				if value == "" {
+					if len(args) == 0 {
+						return nil
+					}
+					value, args = args[0], args[1:]
+				}
+				if a[at] == 'S' {
+					if args = splitEnvString(value, args, &splits); args == nil {
+						return nil
+					}
+				}
+			}
+		default:
+			break options
 		}
-		if a == "-u" || a == "--unset" || a == "-C" || a == "--chdir" {
-			i += 2
-			continue
-		}
-		if strings.HasPrefix(a, "-") || strings.Contains(a, "=") {
-			i++
-			continue
-		}
-		break
 	}
-	if i >= len(args) {
+	for len(args) > 0 && strings.Contains(args[0], "=") {
+		args = args[1:]
+	}
+	if len(args) == 0 {
 		return nil
 	}
-	return args[i:]
+	return args
+}
+
+// splitEnvString puts the words of an env -S string before rest. A string
+// with variables is unknown, never guessed.
+func splitEnvString(text string, rest []string, splits *int) []string {
+	*splits++
+	if *splits > 8 || strings.Contains(text, "$") {
+		return nil
+	}
+	return append(splitQuotedWords(text), rest...)
+}
+
+// splitQuotedWords splits text into words and removes one layer of quotes, also
+// inside a word. A backslash takes the next character literally, except in
+// single quotes, where it only escapes a quote or a backslash.
+func splitQuotedWords(text string) []string {
+	var out []string
+	var word strings.Builder
+	var quote byte
+	inWord := false
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case c == '\\' && i+1 < len(text) && (quote != '\'' || text[i+1] == '\'' || text[i+1] == '\\'):
+			i++
+			word.WriteByte(text[i])
+			inWord = true
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+			inWord = true
+		case quote == 0 && strings.IndexByte(" \t\r\n", c) >= 0:
+			if inWord {
+				out = append(out, word.String())
+				word.Reset()
+				inWord = false
+			}
+		default:
+			word.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inWord {
+		out = append(out, word.String())
+	}
+	return out
 }
 
 func describeAgentDeckArgs(f *Found, rest []string) bool {
@@ -372,6 +442,10 @@ func describeAgentDeckArgs(f *Found, rest []string) bool {
 						case strings.HasPrefix(tok, "--source="):
 							source = tok[len("--source="):]
 							continue
+						case f.Kind == KindSystemd && strings.HasPrefix(tok, "-") && strings.Contains(tok, "$"):
+							// An option that is not known yet may take the next word.
+							haveTarget = true
+							continue
 						case strings.HasPrefix(tok, "-") && tok != "-":
 							name, _, inline := strings.Cut(tok, "=")
 							if name == "-p" || name == "--profile" {
@@ -393,12 +467,12 @@ func describeAgentDeckArgs(f *Found, rest []string) bool {
 		case !seenSubcmd && a == "launch":
 			seenSubcmd = true
 			verb = "launch"
-		case !seenSubcmd && !strings.HasPrefix(a, "-"):
+		case !seenSubcmd && (a == "--" || !strings.HasPrefix(a, "-")):
 			seenSubcmd = true
 		}
 	}
 	if f.Kind == KindSystemd {
-		// systemdSessionArgs already removed the quotes. Dynamic references
+		// splitQuotedWords already removed the quotes. Dynamic references
 		// stay unknown: there are no script assignments to resolve.
 		for _, v := range []*string{&profile, &source, &target} {
 			if strings.ContainsAny(*v, "$`") {
