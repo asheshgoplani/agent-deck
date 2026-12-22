@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,6 +68,11 @@ type testServer struct {
 
 func startServer(t *testing.T, opts Options) *testServer {
 	t.Helper()
+	return startServerWithIdleTimer(t, opts, nil)
+}
+
+func startServerWithIdleTimer(t *testing.T, opts Options, newTimer func(net.Conn, func()) idleTimer) *testServer {
+	t.Helper()
 	if opts.Registry == nil {
 		opts.Registry = testRegistry(t)
 	}
@@ -83,6 +89,7 @@ func startServer(t *testing.T, opts Options) *testServer {
 	}
 	opts.Socket = paths.Socket
 	srv := New(opts)
+	srv.newIdleTimer = newTimer
 	ctx, cancel := context.WithCancel(context.Background())
 	ts := &testServer{paths: paths, srv: srv, done: make(chan error, 1)}
 	go func() { ts.done <- srv.Serve(ctx, owner.Listener()) }()
@@ -829,13 +836,90 @@ func TestEventsStreamResumesThroughSocket(t *testing.T) {
 	}
 }
 
+// fakeIdleClock drives Server's subscription idle timer without wall-clock
+// sleeps so tests cannot flake under CPU or disk contention.
+type fakeIdleClock struct {
+	mu      sync.Mutex
+	now     time.Duration
+	armedCh chan struct{}
+	timers  []*fakeIdleTimer
+}
+
+type fakeIdleTimer struct {
+	clk      *fakeIdleClock
+	onExpire func()
+	deadline time.Duration
+	armed    bool
+	expired  bool
+}
+
+func newFakeIdleClock() *fakeIdleClock {
+	return &fakeIdleClock{armedCh: make(chan struct{}, 1)}
+}
+
+func (c *fakeIdleClock) newTimer(_ net.Conn, onExpire func()) idleTimer {
+	t := &fakeIdleTimer{clk: c, onExpire: onExpire}
+	c.mu.Lock()
+	c.timers = append(c.timers, t)
+	c.mu.Unlock()
+	return t
+}
+
+func (t *fakeIdleTimer) Reset(d time.Duration) {
+	c := t.clk
+	c.mu.Lock()
+	if !t.expired {
+		t.deadline = c.now + d
+		t.armed = true
+		select {
+		case c.armedCh <- struct{}{}:
+		default:
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (t *fakeIdleTimer) Stop() {
+	c := t.clk
+	c.mu.Lock()
+	t.armed = false
+	c.mu.Unlock()
+}
+
+func (c *fakeIdleClock) waitArmed(tb testing.TB) {
+	tb.Helper()
+	select {
+	case <-c.armedCh:
+	case <-time.After(5 * time.Second):
+		tb.Fatal("server never armed subscription idle timer")
+	}
+}
+
+func (c *fakeIdleClock) Advance(d time.Duration) {
+	var fire []func()
+	c.mu.Lock()
+	c.now += d
+	for _, t := range c.timers {
+		if t.armed && !t.expired && t.deadline <= c.now {
+			t.armed = false
+			t.expired = true
+			fire = append(fire, t.onExpire)
+		}
+	}
+	c.mu.Unlock()
+	for _, fn := range fire {
+		fn()
+	}
+}
+
 func TestEventsKeepSubscriptionAlivePastIdleDeadline(t *testing.T) {
 	bus, err := events.Open(filepath.Join(t.TempDir(), "bus"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer bus.Close()
-	ts := startServer(t, Options{Bus: bus, StreamIdleTimeout: 500 * time.Millisecond})
+	clk := newFakeIdleClock()
+	ts := startServerWithIdleTimer(t, Options{Bus: bus, StreamIdleTimeout: 500 * time.Millisecond}, clk.newTimer)
 	client, err := Dial(context.Background(), ts.paths.Socket)
 	if err != nil {
 		t.Fatal(err)
@@ -844,12 +928,28 @@ func TestEventsKeepSubscriptionAlivePastIdleDeadline(t *testing.T) {
 	if err := client.Subscribe(0); err != nil {
 		t.Fatal(err)
 	}
+	// Wait until handle() has entered the subscribed read loop and armed the
+	// idle deadline before advancing the fake clock.
+	clk.waitArmed(t)
+
+	// Advance past the 500ms idle timeout in 200ms steps (800ms total); each
+	// delivered event resets the deadline before writing so the stream stays
+	// alive regardless of wall-clock latency.
 	for i := 0; i < 4; i++ {
-		time.Sleep(200 * time.Millisecond)
+		clk.Advance(200 * time.Millisecond)
 		bus.Publish("test.tick", "s1", map[string]int{"i": i})
 		if _, err := client.Next(); err != nil {
 			t.Fatalf("event %d after active stream: %v", i, err)
 		}
+	}
+
+	// Going a full idle timeout with no event or client frame must expire the
+	// subscription and surface READ_TIMEOUT rather than an opaque EOF.
+	clk.Advance(500 * time.Millisecond)
+	_, err = client.Next()
+	var fe *FrameError
+	if !errors.As(err, &fe) || fe.Code != CodeReadTimeout {
+		t.Fatalf("idle subscription Next() = %v, want *FrameError with code %s", err, CodeReadTimeout)
 	}
 }
 

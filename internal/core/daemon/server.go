@@ -51,8 +51,35 @@ type Server struct {
 	conns       atomic.Int64
 	slots       chan struct{}
 
+	// newIdleTimer overrides the subscription idle watchdog in tests so they
+	// can advance an injected clock instead of sleeping on wall-clock time.
+	// Nil in production, where realIdleTimer uses net.Conn.SetReadDeadline.
+	newIdleTimer func(c net.Conn, onExpire func()) idleTimer
+
 	stopOnce sync.Once
 	stop     chan struct{}
+}
+
+// idleTimer is a resettable idle watchdog for a subscribed connection.
+type idleTimer interface {
+	Reset(d time.Duration)
+	Stop()
+}
+
+type realIdleTimer struct{ c net.Conn }
+
+func (t realIdleTimer) Reset(d time.Duration) { _ = t.c.SetReadDeadline(time.Now().Add(d)) }
+func (t realIdleTimer) Stop()                 { _ = t.c.SetReadDeadline(time.Time{}) }
+
+func (s *Server) makeIdleTimer(c net.Conn) idleTimer {
+	if s.newIdleTimer != nil {
+		return s.newIdleTimer(c, func() {
+			// Expire the socket read deadline so handle() leaves readStrict
+			// with os.IsTimeout(err) through the real production timeout path.
+			_ = c.SetReadDeadline(time.Unix(1, 0))
+		})
+	}
+	return realIdleTimer{c: c}
 }
 
 const frameReadTimeout = 2 * time.Second
@@ -166,14 +193,24 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 	}
 
 	subscribed := false
-	for {
-		readTimeout := frameReadTimeout
-		if subscribed {
-			readTimeout = s.idleTimeout
+	var idle idleTimer
+	defer func() {
+		if idle != nil {
+			idle.Stop()
 		}
-		_ = c.SetReadDeadline(time.Now().Add(readTimeout))
+	}()
+	for {
+		if idle != nil {
+			idle.Reset(s.idleTimeout)
+		} else {
+			_ = c.SetReadDeadline(time.Now().Add(frameReadTimeout))
+		}
 		f, err := fc.readStrict()
-		_ = c.SetReadDeadline(time.Time{})
+		if idle != nil {
+			idle.Stop()
+		} else {
+			_ = c.SetReadDeadline(time.Time{})
+		}
 		switch {
 		case errors.Is(err, errFrameTooLarge):
 			s.fatal(c, fc, errorFrame("", CodeFrameTooLarge, "frame exceeds %d bytes", MaxFrameBytes))
@@ -237,6 +274,7 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 				break
 			}
 			subscribed = true
+			idle = s.makeIdleTimer(c)
 			if fc.write(Frame{Type: TypeSubscribed, ID: f.ID, After: f.After}) != nil {
 				return
 			}
@@ -246,7 +284,7 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 				// A subscription has no kind filter, so it demands every
 				// on-demand kind (tmux.output) while it streams.
 				defer s.opts.Bus.Want(events.DemandKinds...)()
-				s.stream(fc, f.ID, sub)
+				s.stream(fc, f.ID, sub, idle)
 			}()
 			continue
 		default:
@@ -337,18 +375,20 @@ func (s *Server) subscribe(ctx context.Context, f Frame) (*events.Subscription, 
 
 // stream forwards bus frames, byte-identical to `events follow --json` lines,
 // until the subscription ends.
-func (s *Server) stream(fc *frameConn, id string, sub *events.Subscription) {
+func (s *Server) stream(fc *frameConn, id string, sub *events.Subscription, idle idleTimer) {
 	for ev := range sub.Frames() {
 		line, err := ev.CanonicalJSON()
 		if err != nil {
 			continue
 		}
+		// Extend the idle deadline before writing so an event arriving near
+		// the boundary cannot be killed mid-write and the deadline is already
+		// extended before the client observes the frame, then refresh after.
+		idle.Reset(s.idleTimeout)
 		if fc.write(Frame{Type: TypeEvent, ID: id, Event: line}) != nil {
 			return
 		}
-		if conn, ok := fc.w.(net.Conn); ok {
-			_ = conn.SetReadDeadline(time.Now().Add(s.idleTimeout))
-		}
+		idle.Reset(s.idleTimeout)
 	}
 	if err := sub.Err(); err != nil {
 		code := CodeEventsUnavailable
