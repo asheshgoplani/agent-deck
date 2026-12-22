@@ -16,6 +16,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/clipboard"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -1907,6 +1908,13 @@ func pasteOutputInto(pane any, tool, text string) error {
 	return session.GatedPane(pane, tool).SendKeysChunked(text)
 }
 
+// pasteDraftInto pastes untrusted cross-host output as a strict draft through
+// the input gate (send.Gated), using only tmux's framed paste transport with
+// no unframed send-keys fallback and no Enter.
+func pasteDraftInto(pane any, tool, text string) error {
+	return session.GatedPane(pane, tool).SendDraft(text)
+}
+
 // sendOutputToEndpoint returns a tea.Cmd that sends a local or remote source
 // session's output to a local or remote target.
 func (h *Home) sendOutputToEndpoint(source, target sendOutputEndpoint) tea.Cmd {
@@ -1914,18 +1922,46 @@ func (h *Home) sendOutputToEndpoint(source, target sendOutputEndpoint) tea.Cmd {
 	return func() tea.Msg {
 		// The picker keeps busy local targets. Recheck their live state
 		// here, where waiting for a lock won't block the update loop.
-		sourceTitle, targetTitle := source.title(), target.title()
+		sourceTitle := termtext.CleanField(source.title())
+		targetTitle := termtext.CleanField(target.title())
+		crossHost := source.isRemote() || target.isRemote()
 		if target.local != nil {
 			if st := target.local.GetStatusThreadSafe(); sendTargetInactive(st) {
 				return sendOutputResultMsg{
+					sourceTitle: sourceTitle,
 					targetTitle: targetTitle,
 					err:         fmt.Errorf("target session is %s", st),
 				}
 			}
+			if crossHost {
+				tool := target.local.GetToolThreadSafe()
+				if !session.SupportsDraftComposer(tool) {
+					return sendOutputResultMsg{
+						sourceTitle: sourceTitle,
+						targetTitle: targetTitle,
+						err:         fmt.Errorf("target session %q (%s) has no verified draft composer; cross-host output must stay a draft", targetTitle, termtext.CleanField(tool)),
+					}
+				}
+				if err := target.local.PromptDeliveryError(); err != nil {
+					return sendOutputResultMsg{
+						sourceTitle: sourceTitle,
+						targetTitle: targetTitle,
+						err:         err,
+					}
+				}
+			}
+		} else if target.isRemote() && !session.SupportsDraftComposer(target.remote.Tool) {
+			return sendOutputResultMsg{
+				sourceTitle: sourceTitle,
+				targetTitle: targetTitle,
+				err:         fmt.Errorf("target session %q on %s (%s) has no verified draft composer; cross-host output must stay a draft", targetTitle, termtext.CleanField(target.remoteName), termtext.CleanField(target.remote.Tool)),
+			}
 		}
+
 		content, err := getSendOutputContent(source, peers)
 		if err != nil {
 			return sendOutputResultMsg{
+				sourceTitle: sourceTitle,
 				targetTitle: targetTitle,
 				err:         err,
 			}
@@ -1936,11 +1972,23 @@ func (h *Home) sendOutputToEndpoint(source, target sendOutputEndpoint) tea.Cmd {
 			content = content[:maxTransferSize] + "\n[Truncated at 500KB]"
 		}
 
-		// Wrap with header/footer
-		wrapped := fmt.Sprintf("--- Output from [%s] ---\n%s\n--- End output from [%s] ---\n",
+		if crossHost {
+			content = tmux.MessageText(content)
+			if strings.TrimSpace(content) == "" {
+				return sendOutputResultMsg{
+					sourceTitle: sourceTitle,
+					targetTitle: targetTitle,
+					err:         fmt.Errorf("no printable output available for this session"),
+				}
+			}
+		}
+
+		// Wrap with header/footer without a trailing newline so forwarded
+		// text stays a draft until the operator explicitly submits it.
+		wrapped := fmt.Sprintf("--- Output from [%s] ---\n%s\n--- End output from [%s] ---",
 			sourceTitle, content, sourceTitle)
 
-		if err := sendWrappedOutputToEndpoint(target, wrapped); err != nil {
+		if err := sendWrappedOutputToEndpoint(target, wrapped, crossHost); err != nil {
 			return sendOutputResultMsg{
 				sourceTitle: sourceTitle,
 				targetTitle: targetTitle,

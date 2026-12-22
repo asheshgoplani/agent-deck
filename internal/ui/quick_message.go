@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,11 +14,15 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/asheshgoplani/agent-deck/internal/remotechat"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
-type promptDeliveryMsg struct{ err error }
+type promptDeliveryMsg struct {
+	notice string
+	err    error
+}
 
 // quickMessageCmd uses the session-bound API for OpenCode 2 queueing, and
 // session send's readiness, draft protection, and reporting for terminal delivery.
@@ -49,46 +54,116 @@ func quickMessageCmd(profile string, inst *session.Instance, msg promptSubmitMsg
 }
 
 // quickRemoteMessageCmd sends a message to a session on a configured remote
-// through that remote's own `agent-deck session send` over SSH. Send delivers
-// with --no-wait; Queue uses the remote's durable --queue so the SSH call
-// returns at once and the queued send lives on the remote host.
+// through the shared remotechat SSH delivery path (`o` -> SendNow,
+// `Q` -> SendQueued with an idempotency key). It reuses remotechat's status
+// classification (sent, pending, refused, unknown after timeout) and never
+// retries automatically.
 func quickRemoteMessageCmd(remoteName string, rs *session.RemoteSessionInfo, msg promptSubmitMsg) tea.Cmd {
-	if rs == nil || !session.ValidRemoteSessionID(msg.remoteSessionID) {
+	if rs == nil || !validRemoteTargetID(msg.remoteSessionID) {
 		return func() tea.Msg {
 			return promptDeliveryMsg{err: fmt.Errorf("message delivery failed: invalid remote session id %q", msg.remoteSessionID)}
 		}
 	}
-	args := quickRemoteMessageArgs(msg.remoteSessionID, msg.queue, msg.text)
+	title := rs.Title
 	return func() tea.Msg {
-		if err := runRemoteSessionSend(remoteName, args, msg.text); err != nil {
-			return promptDeliveryMsg{err: err}
-		}
-		return promptDeliveryMsg{}
+		notice, err := runRemoteQuickMessage(remoteName, title, msg.remoteSessionID, msg.queue, msg.text)
+		return promptDeliveryMsg{notice: notice, err: err}
 	}
 }
 
-// quickRemoteMessageArgs builds the remote `session send` argv. The message
-// digest guards against a cut stdin upload; flags stay before `--` so a
-// session id can never be read as an option on the remote.
-func quickRemoteMessageArgs(sessionID string, queue bool, text string) []string {
-	args := []string{"session", "send"}
-	if queue {
-		args = append(args, "--queue")
-	} else {
-		args = append(args, "--no-wait")
-	}
-	args = append(args, "--message-sha256="+remoteMessageSHA256(text))
-	return append(args, "--message-file", "-", "--", sessionID)
+// validRemoteTargetID enforces both session.ValidRemoteSessionID and no
+// leading '-' so an id can never be mistaken for a CLI flag or rejected by
+// remotechat.
+func validRemoteTargetID(sessionID string) bool {
+	return session.ValidRemoteSessionID(sessionID) && !strings.HasPrefix(sessionID, "-")
 }
+
+// remoteSendTimeout bounds one remote send/draft SSH invocation so a stuck
+// link cannot hold a goroutine and ssh child forever. Variable for tests.
+var remoteSendTimeout = 2 * time.Minute
 
 const (
-	// remoteSendTimeout bounds one remote send/draft SSH invocation so a stuck
-	// link cannot hold a goroutine and ssh child forever.
-	remoteSendTimeout = 2 * time.Minute
-	// remoteSendCaptureLimit caps the stdout/stderr kept for error reporting.
+	// remoteSendCaptureLimit caps the stderr kept for error reporting.
 	remoteSendCaptureLimit = 64 << 10
 	remoteSendErrorWidth   = 240
 )
+
+// runRemoteQuickMessage executes one non-retrying remote `o` or `Q` delivery
+// through remotechat.SSHRemote. Variable so unit tests can intercept without SSH.
+var runRemoteQuickMessage = func(remoteName, targetTitle, sessionID string, queue bool, text string) (string, error) {
+	runner, err := remoteRunnerFor(remoteName)
+	if err != nil {
+		return "", fmt.Errorf("message delivery failed: %w", err)
+	}
+	client := &remotechat.SSHRemote{Runner: runner}
+	ctx, cancel := context.WithTimeout(context.Background(), remoteSendTimeout)
+	defer cancel()
+
+	var res remotechat.DeliveryResult
+	if queue {
+		key, keyErr := remotechat.NewIntentID(time.Now())
+		if keyErr != nil {
+			return "", fmt.Errorf("message delivery failed: %w", keyErr)
+		}
+		res = client.SendQueued(ctx, sessionID, text, key)
+	} else {
+		res = client.SendNow(ctx, sessionID, text)
+	}
+	return formatRemoteDeliveryOutcome(remoteName, targetTitle, false, res)
+}
+
+// formatRemoteDeliveryOutcome turns remotechat's four delivery states (sent,
+// pending, refused, unknown) into one consistent footer notice or error.
+func formatRemoteDeliveryOutcome(remoteName, targetTitle string, isDraft bool, res remotechat.DeliveryResult) (string, error) {
+	cleanRemote := termtext.CleanField(remoteName)
+	cleanTitle := termtext.CleanField(targetTitle)
+	noun := "message"
+	if isDraft {
+		noun = "draft"
+	}
+	switch res.State {
+	case remotechat.DeliverySent:
+		if isDraft {
+			return "", nil
+		}
+		if cleanTitle != "" {
+			return fmt.Sprintf("Sent message to '%s' on %s", cleanTitle, cleanRemote), nil
+		}
+		return fmt.Sprintf("Sent message on %s", cleanRemote), nil
+	case remotechat.DeliveryPending:
+		if res.SendID != "" {
+			if cleanTitle != "" {
+				return fmt.Sprintf("Queued message for '%s' on %s (pending, id %s)", cleanTitle, cleanRemote, res.SendID), nil
+			}
+			return fmt.Sprintf("Queued message on %s (pending, id %s)", cleanRemote, res.SendID), nil
+		}
+		if cleanTitle != "" {
+			return fmt.Sprintf("Queued message for '%s' on %s (pending)", cleanTitle, cleanRemote), nil
+		}
+		return fmt.Sprintf("Queued message on %s (pending)", cleanRemote), nil
+	case remotechat.DeliveryRefused:
+		if errors.Is(res.Err, remotechat.ErrUnsupported) {
+			if isDraft {
+				return "", fmt.Errorf("remote %q runs an older agent-deck that cannot guarantee draft-only delivery; run 'agent-deck remote update %s'", cleanRemote, cleanRemote)
+			}
+			return "", fmt.Errorf("remote %q runs an older agent-deck that lacks required send flags; run 'agent-deck remote update %s'", cleanRemote, cleanRemote)
+		}
+		detail := firstRemoteErrorLine(res.Detail)
+		if detail != "" {
+			return "", fmt.Errorf("%s refused on %s: %s", noun, cleanRemote, detail)
+		}
+		return "", fmt.Errorf("%s refused on %s", noun, cleanRemote)
+	default: // remotechat.DeliveryUnknown
+		if errors.Is(res.Err, context.DeadlineExceeded) {
+			return "", fmt.Errorf("no answer from %s within %s; the %s may or may not have arrived", cleanRemote, remoteSendTimeout, noun)
+		}
+		detail := firstRemoteErrorLine(res.Detail)
+		if detail != "" {
+			return "", fmt.Errorf("%s delivery to %s unknown (%s); the %s may or may not have arrived", noun, cleanRemote, detail, noun)
+		}
+		return "", fmt.Errorf("%s delivery to %s unknown; the %s may or may not have arrived", noun, cleanRemote, noun)
+	}
+}
 
 // remoteMessageSHA256 is the digest --message-sha256 expects: the remote
 // trims trailing newlines when it reads --message-file.
@@ -119,28 +194,6 @@ func (b *remoteCappedBuffer) Write(p []byte) (int, error) {
 }
 
 func (b *remoteCappedBuffer) String() string { return b.buf.String() }
-
-// runRemoteSessionSend runs a remote agent-deck command with a message on
-// stdin. It is a variable so tests can observe delivery without SSH.
-var runRemoteSessionSend = func(remoteName string, args []string, text string) error {
-	runner, err := remoteRunnerFor(remoteName)
-	if err != nil {
-		return fmt.Errorf("message delivery failed: %w", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), remoteSendTimeout)
-	defer cancel()
-	stdout := &remoteCappedBuffer{max: remoteSendCaptureLimit}
-	stderr := &remoteCappedBuffer{max: remoteSendCaptureLimit}
-	runErr := runner.RunIO(ctx, strings.NewReader(text), stdout, stderr, args...)
-	if runErr == nil {
-		return nil
-	}
-	detail := remoteSendErrorDetail(stderr.String(), stdout.String())
-	if detail != "" {
-		return fmt.Errorf("message delivery failed on %s: %w: %s", remoteName, runErr, detail)
-	}
-	return fmt.Errorf("message delivery failed on %s: %w", remoteName, runErr)
-}
 
 // remoteSendErrorDetail picks the first non-empty line the remote printed,
 // cleaned of terminal controls and bounded for the footer.

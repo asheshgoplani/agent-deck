@@ -42,8 +42,10 @@ const (
 type SSHRemote struct {
 	Runner Runner
 
-	mu        sync.Mutex
-	keyProbed bool // the remote's `session send --help` lists --idempotency-key
+	mu          sync.Mutex
+	keyProbed   bool // the remote's `session send --help` lists --idempotency-key and --message-sha256
+	nowProbed   bool // the remote's `session send --help` lists --no-wait and --message-sha256
+	draftProbed bool // the remote's `session send --help` lists --draft, --require-input-prompt and --message-sha256
 }
 
 // cappedBuffer fails a write past max instead of growing without bound,
@@ -263,8 +265,12 @@ func (r *SSHRemote) Follow(ctx context.Context, session, after string, fn func(j
 // that failed on the link is retried with the next send, and is reported
 // as the link failure, not as an old remote.
 func (r *SSHRemote) supportsKey(ctx context.Context) error {
+	return r.probeSendFlags(ctx, &r.keyProbed, "-idempotency-key", "-message-sha256")
+}
+
+func (r *SSHRemote) probeSendFlags(ctx context.Context, cached *bool, required ...string) error {
 	r.mu.Lock()
-	probed := r.keyProbed
+	probed := *cached
 	r.mu.Unlock()
 	if probed {
 		return nil
@@ -273,9 +279,16 @@ func (r *SSHRemote) supportsKey(ctx context.Context) error {
 	errOut := &headWriter{max: 1 << 20}
 	err := r.Runner.RunIO(ctx, nil, out, errOut, "session", "send", "--help")
 	help := out.String() + errOut.String()
-	if strings.Contains(help, "-idempotency-key") && strings.Contains(help, "-message-sha256") {
+	hasAll := true
+	for _, flag := range required {
+		if !strings.Contains(help, flag) {
+			hasAll = false
+			break
+		}
+	}
+	if hasAll {
 		r.mu.Lock()
-		r.keyProbed = true
+		*cached = true
 		r.mu.Unlock()
 		return nil
 	}

@@ -212,10 +212,10 @@ func TestSendOutputRemoteSourceToRemoteTarget(t *testing.T) {
 	target := remoteOutputEndpoint("lab", &session.RemoteSessionInfo{ID: "r2", Title: "lab target", Tool: "codex", Status: "waiting"})
 
 	origFetch := fetchRemoteOutputContent
-	origSend := runRemoteSessionSend
+	origDraft := sendRemoteDraft
 	t.Cleanup(func() {
 		fetchRemoteOutputContent = origFetch
-		runRemoteSessionSend = origSend
+		sendRemoteDraft = origDraft
 	})
 	fetchCalls := 0
 	fetchRemoteOutputContent = func(remoteName, sessionID string) (string, error) {
@@ -225,10 +225,9 @@ func TestSendOutputRemoteSourceToRemoteTarget(t *testing.T) {
 		}
 		return "first line\nsecond line", nil
 	}
-	var gotRemote, gotText string
-	var gotArgs []string
-	runRemoteSessionSend = func(remoteName string, args []string, text string) error {
-		gotRemote, gotArgs, gotText = remoteName, args, text
+	var gotRemote, gotID, gotTitle, gotText string
+	sendRemoteDraft = func(remoteName, sessionID, targetTitle, text string) error {
+		gotRemote, gotID, gotTitle, gotText = remoteName, sessionID, targetTitle, text
 		return nil
 	}
 
@@ -240,15 +239,13 @@ func TestSendOutputRemoteSourceToRemoteTarget(t *testing.T) {
 	if fetchCalls != 1 {
 		t.Fatalf("fetch calls = %d", fetchCalls)
 	}
-	if gotRemote != "lab" {
-		t.Fatalf("remote = %q", gotRemote)
-	}
-	if got := strings.Join(gotArgs, " "); got != "session send --draft --message-sha256="+remoteMessageSHA256(gotText)+" --message-file - -- r2" {
-		t.Fatalf("args = %q", got)
+	if gotRemote != "lab" || gotID != "r2" || gotTitle != "lab target" {
+		t.Fatalf("draft target = %q/%q/%q", gotRemote, gotID, gotTitle)
 	}
 	if !strings.Contains(gotText, "--- Output from [remote source] ---") ||
 		!strings.Contains(gotText, "first line\nsecond line") ||
-		!strings.Contains(gotText, "--- End output from [remote source] ---") {
+		!strings.Contains(gotText, "--- End output from [remote source] ---") ||
+		strings.HasSuffix(gotText, "\n") {
 		t.Fatalf("wrapped content = %q", gotText)
 	}
 	if out.sourceTitle != "remote source" || out.targetTitle != "lab target" || out.lineCount != 1 {
@@ -259,12 +256,20 @@ func TestSendOutputRemoteSourceToRemoteTarget(t *testing.T) {
 func TestSendOutputRemoteSourceToLocalTarget(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "tmux-calls")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TMUX_MARKER\"\nexit 0\n"
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$TMUX_MARKER"
+case "$*" in
+  *"display-message"*) printf '%%1\n'; exit 0 ;;
+  *"capture-pane"*) printf '› \n  gpt-5 · /work · Context 100%% left\n'; exit 0 ;;
+esac
+exit 0
+`
 	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("TMUX_MARKER", marker)
+	t.Setenv("HOME", t.TempDir())
 
 	targetInst := session.NewInstanceWithTool("local target", dir, "codex")
 	targetInst.SetTmuxSessionForTest(tmux.ReconnectSessionLazy("agentdeck_send_output_target", targetInst.ID, dir, "codex", "waiting"))
@@ -286,8 +291,11 @@ func TestSendOutputRemoteSourceToLocalTarget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fake tmux was not called: %v", err)
 	}
-	if !strings.Contains(string(data), "load-buffer") && !strings.Contains(string(data), "send-keys") {
-		t.Fatalf("no tmux send command observed:\n%s", data)
+	if !strings.Contains(string(data), "load-buffer") || !strings.Contains(string(data), "paste-buffer -p -r -d") {
+		t.Fatalf("expected framed paste-buffer -p -r -d, got:\n%s", data)
+	}
+	if strings.Contains(string(data), "Enter") {
+		t.Fatalf("draft delivery pressed Enter:\n%s", data)
 	}
 }
 
@@ -304,12 +312,11 @@ func TestSendOutputLocalSourceToRemoteTarget(t *testing.T) {
 	source := localOutputEndpoint(sourceInst)
 	target := remoteOutputEndpoint("box", &session.RemoteSessionInfo{ID: "r2", Title: "remote target", Tool: "claude", Status: "waiting"})
 
-	origSend := runRemoteSessionSend
-	t.Cleanup(func() { runRemoteSessionSend = origSend })
-	var gotRemote, gotText string
-	var gotArgs []string
-	runRemoteSessionSend = func(remoteName string, args []string, text string) error {
-		gotRemote, gotArgs, gotText = remoteName, args, text
+	origDraft := sendRemoteDraft
+	t.Cleanup(func() { sendRemoteDraft = origDraft })
+	var gotRemote, gotID, gotText string
+	sendRemoteDraft = func(remoteName, sessionID, _ string, text string) error {
+		gotRemote, gotID, gotText = remoteName, sessionID, text
 		return nil
 	}
 
@@ -318,13 +325,10 @@ func TestSendOutputLocalSourceToRemoteTarget(t *testing.T) {
 	if out.err != nil {
 		t.Fatalf("send output error: %v", out.err)
 	}
-	if gotRemote != "box" {
-		t.Fatalf("remote = %q", gotRemote)
+	if gotRemote != "box" || gotID != "r2" {
+		t.Fatalf("remote = %q/%q", gotRemote, gotID)
 	}
-	if got := strings.Join(gotArgs, " "); got != "session send --draft --message-sha256="+remoteMessageSHA256(gotText)+" --message-file - -- r2" {
-		t.Fatalf("args = %q", got)
-	}
-	if !strings.Contains(gotText, "LOCAL CONTENT") || !strings.Contains(gotText, "--- Output from [local source] ---") {
+	if !strings.Contains(gotText, "LOCAL CONTENT") || !strings.Contains(gotText, "--- Output from [local source] ---") || strings.HasSuffix(gotText, "\n") {
 		t.Fatalf("wrapped content = %q", gotText)
 	}
 }

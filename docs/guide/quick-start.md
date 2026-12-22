@@ -31,9 +31,10 @@ the current turn to finish on other commands.
 OpenCode 2 queueing uses its session API and requires a detected session ID;
 unconfirmed delivery is reported without retrying or falling back to terminal keys.
 The main-menu composer works on both local and remote session rows: a remote
-row sends through that remote's own `agent-deck session send` over SSH (`o`
-with `--no-wait`, `Shift+Q` with durable `--queue` on the remote), carries a
-message sha256 and a local timeout, and copies no local config or account data.
+row reuses the remote chat SSH delivery and status path (`o` with `--no-wait`,
+`Shift+Q` with durable `--queue` and `--idempotency-key`), passes
+`--message-sha256` with a two-minute local timeout (reporting unknown delivery
+on timeout without retrying), and copies no local config or account data.
 
 | Key | Action |
 |-----|--------|

@@ -9,6 +9,8 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // promptSubmitMsg sends a message to the selected session without attaching.
@@ -60,7 +62,7 @@ func (d *PromptInputDialog) Show(instanceID, title string) {
 
 // ShowRemote opens the input targeting one session on a configured remote.
 func (d *PromptInputDialog) ShowRemote(remoteName, sessionID, title string) {
-	d.show("", remoteName, sessionID, title)
+	d.show("", remoteName, sessionID, termtext.CleanField(title))
 }
 
 func (d *PromptInputDialog) show(instanceID, remoteName, remoteSessionID, title string) {

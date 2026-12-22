@@ -131,6 +131,9 @@ func (d *SessionPickerDialog) ShowOutput(source sendOutputEndpoint, localInstanc
 		if st, ok := inst.TryStatusThreadSafe(); ok && sendTargetInactive(st) {
 			continue
 		}
+		if source.isRemote() && !session.SupportsDraftComposer(d.labels.label(inst).tool) {
+			continue
+		}
 		d.sessions = append(d.sessions, inst)
 		d.targets = append(d.targets, ep)
 	}
@@ -141,11 +144,11 @@ func (d *SessionPickerDialog) ShowOutput(source sendOutputEndpoint, localInstanc
 	sort.Strings(names)
 	for _, name := range names {
 		for _, rs := range remoteSessions[name] {
-			if rs.Archived {
+			if rs.Archived || !session.SupportsDraftComposer(rs.Tool) {
 				continue
 			}
 			ep := remoteOutputEndpoint(name, &rs)
-			if !ep.valid() || source.sameSession(ep) || remoteOutputTargetUnavailable(rs.Status) {
+			if !ep.valid() || !validRemoteTargetID(rs.ID) || source.sameSession(ep) || remoteOutputTargetUnavailable(rs.Status) {
 				continue
 			}
 			d.targets = append(d.targets, ep)
@@ -240,14 +243,18 @@ func (d *SessionPickerDialog) View() string {
 		return ""
 	}
 
+	compact := d.height > 0 && d.height <= sessionPickerCompactThreshold
+
 	// Styles
 	titleStyle := lipgloss.NewStyle().
 		Bold(true).
 		Foreground(ColorAccent)
 
 	sourceStyle := lipgloss.NewStyle().
-		Foreground(ColorTextDim).
-		MarginBottom(1)
+		Foreground(ColorTextDim)
+	if !compact {
+		sourceStyle = sourceStyle.MarginBottom(1)
+	}
 
 	selectedStyle := lipgloss.NewStyle().
 		Foreground(ColorAccent).
@@ -268,11 +275,13 @@ func (d *SessionPickerDialog) View() string {
 	if d.source.valid() {
 		sourceName = d.endpointLabel(d.source).title
 		if d.source.isRemote() {
-			sourceName += " @" + d.source.remoteName
+			sourceName += " @" + termtext.CleanField(d.source.remoteName)
 		}
 	}
 	lines = append(lines, sourceStyle.Render(fmt.Sprintf("Source: \"%s\"", sourceName)))
-	lines = append(lines, "")
+	if !compact {
+		lines = append(lines, "")
+	}
 
 	if len(d.targets) == 0 {
 		lines = append(lines, normalStyle.Render("No sessions available"))
@@ -292,7 +301,7 @@ func (d *SessionPickerDialog) View() string {
 
 			label := fmt.Sprintf("%s %s%s", indicator, lbl.title, tool)
 			if ep.isRemote() {
-				label += " @" + ep.remoteName
+				label += " @" + termtext.CleanField(ep.remoteName)
 			}
 			if i == d.cursor {
 				lines = append(lines, "> "+selectedStyle.Render(label))
@@ -305,7 +314,9 @@ func (d *SessionPickerDialog) View() string {
 		}
 	}
 
-	lines = append(lines, "")
+	if !compact {
+		lines = append(lines, "")
+	}
 	lines = append(lines, footerStyle.Render("Enter send | Esc cancel | j/k navigate"))
 
 	content := strings.Join(lines, "\n")
@@ -325,16 +336,27 @@ func (d *SessionPickerDialog) View() string {
 
 // sessionPickerDialogChrome is the non-target vertical chrome of the picker:
 // DialogBoxStyle border (2) + padding (2), title (1), source + margin/blank
-// (2), worst-case ↑/↓ overflow markers (2), blank before footer (1), footer
-// (1). Conservative so the rendered dialog stays within the terminal height.
-const sessionPickerDialogChrome = 13
+// (3), worst-case ↑/↓ overflow markers (2), blank before footer (1), footer
+// (1), plus centerInScreen's trailing newline (1) = 13. At compact heights
+// (<= 15 rows, down to the 12-row terminal minimum) blank spacers are omitted
+// so chrome is 10, keeping lipgloss.Height(View()) <= d.height with at least
+// 2 target rows at height 12.
+const (
+	sessionPickerDialogChrome     = 13
+	sessionPickerCompactChrome    = 10
+	sessionPickerCompactThreshold = 15
+)
 
 func (d *SessionPickerDialog) visibleRows() int {
 	const def = 12
 	if d.height <= 0 {
 		return def
 	}
-	rows := d.height - sessionPickerDialogChrome
+	chrome := sessionPickerDialogChrome
+	if d.height <= sessionPickerCompactThreshold {
+		chrome = sessionPickerCompactChrome
+	}
+	rows := d.height - chrome
 	if rows < 1 {
 		return 1
 	}
