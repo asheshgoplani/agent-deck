@@ -85,7 +85,7 @@ func TestCrossHarnessPayloadStage_BoundsCommandForLargeLiteralPayloads(t *testin
 				if len(command) > 4096 || strings.Contains(command, literal) || strings.Contains(command, "not-executed") {
 					t.Fatalf("tmux command was not bounded/redacted: length=%d", len(command))
 				}
-				if !strings.Contains(command, plan.PayloadPath) || !strings.Contains(command, `payload=$(cat "$1")`) {
+				if !strings.Contains(command, plan.PayloadPath) || !strings.Contains(command, `payload=$(cat "$1" && printf x)`) {
 					t.Fatalf("command does not read the staged payload literally: %s", command)
 				}
 			}

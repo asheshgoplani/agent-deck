@@ -33,9 +33,9 @@ payload is staged as a private file the target reads inside its pane; the
 current prompt is reserved from the budget and appended after the transferred
 context. The header/body boundary carries a random per-handoff delimiter, and
 content lines that resemble frame or role markers are neutralized. Existing
-journaled switches reuse their staged payload after upgrade; a changed
-continuation request replaces the staged file only before launch and is refused
-once launch was attempted. Gemini and OpenCode are sources only; fresh targets
+switches that were launched reuse their staged payload after upgrade and refuse
+a changed continuation request; before launch, a retry exports the source again
+and replaces the staged file. Gemini and OpenCode are sources only; fresh targets
 remain Claude, Codex, and Pi.
 
 Target IDs are deterministic for the source instance/session, target harness and
