@@ -305,7 +305,7 @@ func extractPiHandoffItems(data []byte) []handoffItem {
 		case "message":
 			switch rec.Message.Role {
 			case "user":
-				if text := handoffRawText(rec.Message.Content); text != "" {
+				if text := handoffTurnText(rec.Message.Content); text != "" {
 					items = append(items, handoffItem{ID: rec.ID, Kind: handoffUser, Text: text})
 				}
 			case "assistant":
@@ -329,7 +329,7 @@ func extractPiHandoffItems(data []byte) []handoffItem {
 							}
 						}
 					}
-				} else if text := handoffRawText(rec.Message.Content); text != "" {
+				} else if text := handoffTurnText(rec.Message.Content); text != "" {
 					textParts = append(textParts, text)
 				}
 				if len(textParts) != 0 {
@@ -390,11 +390,11 @@ func extractGeminiHandoffItems(data []byte, expectedID string) ([]handoffItem, e
 	for _, msg := range doc.Messages {
 		switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 		case "user":
-			if text := handoffRawText(msg.Content); text != "" {
+			if text := handoffTurnText(msg.Content); text != "" {
 				items = append(items, handoffItem{ID: msg.ID, Kind: handoffUser, Text: text})
 			}
 		case "gemini":
-			if text := handoffRawText(msg.Content); text != "" {
+			if text := handoffTurnText(msg.Content); text != "" {
 				items = append(items, handoffItem{ID: msg.ID, Kind: handoffAssistant, Text: text})
 			}
 			for _, call := range msg.ToolCalls {
@@ -483,7 +483,14 @@ func handoffJSONBool(raw json.RawMessage) bool {
 // handoffRawText decodes the common readable content shapes across harnesses:
 // a string, or a list of text/input_text/output_text blocks. Non-text blocks
 // (images, reasoning, private metadata) are dropped.
-func handoffRawText(raw json.RawMessage) string {
+func handoffRawText(raw json.RawMessage) string { return handoffReadableText(raw, true) }
+
+// handoffTurnText is handoffRawText for a user or assistant turn. Tool results
+// nested in the turn are left out: they are tool output, which a handoff
+// carries only on request and always redacted.
+func handoffTurnText(raw json.RawMessage) string { return handoffReadableText(raw, false) }
+
+func handoffReadableText(raw json.RawMessage, toolResults bool) string {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || string(raw) == "null" {
 		return ""
@@ -498,14 +505,19 @@ func handoffRawText(raw json.RawMessage) string {
 	if raw[0] == '{' {
 		var obj map[string]json.RawMessage
 		if json.Unmarshal(raw, &obj) == nil {
-			if text := handoffRawText(obj["text"]); text != "" {
-				return text
+			keys := []string{"text", "content", "output"}
+			if !toolResults {
+				switch strings.ToLower(strings.TrimSpace(handoffJSONString(obj["type"]))) {
+				case "", "text", "input_text", "output_text":
+				default:
+					return ""
+				}
+				keys = keys[:2]
 			}
-			if text := handoffRawText(obj["content"]); text != "" {
-				return text
-			}
-			if text := handoffRawText(obj["output"]); text != "" {
-				return text
+			for _, key := range keys {
+				if text := handoffReadableText(obj[key], toolResults); text != "" {
+					return text
+				}
 			}
 		}
 		return ""
@@ -528,12 +540,12 @@ func handoffRawText(raw json.RawMessage) string {
 					parts = append(parts, text)
 				}
 			case "tool_result":
-				if text := handoffRawText(block["content"]); text != "" {
+				if text := handoffRawText(block["content"]); toolResults && text != "" {
 					parts = append(parts, text)
 				}
 			default:
 				if typ == "" {
-					if text := handoffRawText(block["text"]); text != "" {
+					if text := handoffReadableText(block["text"], toolResults); text != "" {
 						parts = append(parts, text)
 					}
 				}

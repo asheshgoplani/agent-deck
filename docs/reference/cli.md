@@ -541,17 +541,17 @@ Keyboard shortcuts (in TUI):
 ## agent-deck accounts
 
 ```text
-Usage: agent-deck accounts [--harness claude|codex] [--json]
+Usage: agent-deck accounts [--harness claude|codex|antigravity|deepseek] [--json]
 
 List named account slots configured as [profiles.<name>.claude].config_dir
-(or [profiles.<name>.codex].config_dir with --harness codex).
+(or the slots of the harness given with --harness).
 
 These names are the valid values for `launch --account`, `session set <id>
 account` and `session switch-account`, and for the account row in the TUI's
 New Session and Edit Session dialogs.
 
   -harness string
-    	Harness family whose slots to list: claude ([profiles.<name>.claude].config_dir) or codex ([profiles.<name>.codex].config_dir) (default "claude")
+    	Harness family whose slots to list: claude ([profiles.<name>.claude].config_dir) codex ([profiles.<name>.codex].config_dir), antigravity ([profiles.<name>.antigravity].data_dir) or deepseek ([profiles.<name>.deepseek].config_dir) (default "claude")
   -json
     	Output as JSON
 ```
@@ -5208,7 +5208,7 @@ Usage: agent-deck session switch <id|title> --to-harness <harness> [--to-account
 Switch a session through the common source-preserving backend.
 Same-harness native switches are supported where verified; cross-harness directions create fresh targets and wait for native readiness evidence.
 Configured account presence is reported; OAuth authentication is never verified here.
-Portable handoff sources and fresh targets: every built-in agent harness (Claude, Codex, Pi, Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, Devin, DeepSeek).
+Portable handoff sources and fresh targets: every built-in agent harness (Claude, Codex, Pi, Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, Devin, DeepSeek). DeepSeek is a source only.
 Tool output is omitted by default; --include-tool-output opts into a redacted 2000-byte tail.
 --message and --include-tool-output are host-local options; remote session switch does not forward them.
 Pi cross-harness plans use the default account only; named Pi accounts fail explicitly.
@@ -5311,7 +5311,7 @@ Nothing is mutated. Native execution is separate; cross-harness output is plan-o
 
 Capability levels:
   native-resume    Same-harness Claude→Claude: exact copy + claude --resume
-  transcript-tail  Cross-harness between any built-in harnesses (Claude, Codex, Pi, Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, Devin, DeepSeek): budgeted structured handoff (lossy)
+  transcript-tail  Cross-harness between any built-in harnesses (Claude, Codex, Pi, Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, Devin; DeepSeek as a source only): budgeted structured handoff (lossy)
                   Tool output is omitted unless --include-tool-output; --message/--include-tool-output are host-local and not forwarded by remote switch-preview.
   unsupported      No switch path (shell, unsupported custom tools, unreadable storage formats)
 

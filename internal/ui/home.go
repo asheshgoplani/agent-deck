@@ -7843,13 +7843,18 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 		}, func(err error) tea.Msg {
 			h.isAttaching.Store(false)
 			parentInst.MarkAccessed()
+			if res.intent == tmux.SwitchNone {
+				return statusUpdateMsg{}
+			}
+			fromID := parentInst.ID
+			if switched := h.takeNotifSwitchTarget(fromID); switched != nil {
+				fromID = switched.ID
+			}
 			switch res.intent {
-			case tmux.ScrollbackRequested:
-				return openScrollbackMsg{fromSessionID: parentInst.ID}
 			case tmux.HandoffRequested:
-				return openHarnessSwitchMsg{fromSessionID: parentInst.ID}
+				return openHarnessSwitchMsg{fromSessionID: fromID}
 			case tmux.SwitchRequested:
-				return openSwitcherMsg{fromSessionID: parentInst.ID}
+				return openSwitcherMsg{fromSessionID: fromID}
 			}
 			return statusUpdateMsg{}
 		})
@@ -8513,19 +8518,10 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 			// statusUpdateMsg path (e.g. Ctrl+Q out of the switcher) can't leave
 			// a stale ID to pre-highlight the wrong session on a later attach.
 			// The commit/Esc-reattach paths re-set it via attachToSwitchTarget.
-			h.lastNotifSwitchMu.Lock()
-			switchedID := h.lastNotifSwitchID
-			h.lastNotifSwitchID = ""
-			h.lastNotifSwitchMu.Unlock()
-			if switchedID != "" && switchedID != inst.ID {
-				h.instancesMu.RLock()
-				switched := h.instanceByID[switchedID]
-				h.instancesMu.RUnlock()
-				if switched != nil {
-					fromID = switched.ID
-					if wd := workDirIfFollowing(switched.GetTmuxSession()); wd != "" {
-						fromWorkDir = wd
-					}
+			if switched := h.takeNotifSwitchTarget(inst.ID); switched != nil {
+				fromID = switched.ID
+				if wd := workDirIfFollowing(switched.GetTmuxSession()); wd != "" {
+					fromWorkDir = wd
 				}
 			}
 			if res.intent == tmux.ScrollbackRequested {
@@ -8548,6 +8544,19 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 
 		return statusUpdateMsg{attachedSessionID: inst.ID, attachedWorkDir: currentWorkDir, detachedAt: detachedAt}
 	})
+}
+
+// takeNotifSwitchTarget consumes the session the notification bar switched the
+// attached client to, or returns nil when it still shows attachedID.
+func (h *Home) takeNotifSwitchTarget(attachedID string) *session.Instance {
+	h.lastNotifSwitchMu.Lock()
+	switchedID := h.lastNotifSwitchID
+	h.lastNotifSwitchID = ""
+	h.lastNotifSwitchMu.Unlock()
+	if switchedID == "" || switchedID == attachedID {
+		return nil
+	}
+	return h.getInstanceByID(switchedID)
 }
 
 // markDetachAccessed stamps the detach time on the session that was on screen
@@ -8840,6 +8849,9 @@ func remoteCreateOutcomeMsg(remoteName string, opts session.RemoteAddOptions, cr
 // attaches match attachSession.
 func (h *Home) windowAttachOptions(tmuxSess *tmux.Session, tool string) (tmux.AttachOptions, func()) {
 	opts := h.attachOptions(tmuxSess)
+	// The scrollback pager shows the session's main pane, not this window, so
+	// its triggers stay with the program running here.
+	opts.ScrollbackKeyByte, opts.ScrollbackOnPageUp, opts.ScrollbackGate = 0, false, nil
 	var clientPID atomic.Int64
 	opts.OnClientStarted = func(pid int) {
 		clientPID.Store(int64(pid))

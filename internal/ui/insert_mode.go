@@ -341,15 +341,8 @@ func (h *Home) handleInsertModeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			h.openEmbeddedSessionSwitcher(fromID)
 			return h, nil
 		}
-		if h.isEmbeddedHandoffKey(msg) {
-			fromID, remoteName, remoteID := h.insertModeSessionID, h.insertModeRemoteName, h.insertModeRemoteID
-			h.exitInsertMode()
-			if fromID != "" {
-				h.openHarnessSwitchForSessionID(fromID)
-			} else if remoteName != "" && remoteID != "" {
-				return h, h.openRemoteHarnessSwitchForSessionID(remoteName, remoteID)
-			}
-			return h, nil
+		if h.isHandoffKey(msg) {
+			return h, h.leaveInsertModeForHarnessSwitch()
 		}
 		// SessionInputRouter maps only the dedicated Ctrl+Alt+B chord to
 		// Ctrl+G. A literal Ctrl+G remains full-fidelity pane input.
@@ -396,14 +389,9 @@ func (h *Home) handleInsertModeKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return h, nil
 		}
 	}
-	if h.isInsertModeHandoffKey(msg) {
-		fromID := h.insertModeSessionID
-		if fromID != "" {
-			h.flushInsertBuf()
-			h.exitInsertMode()
-			h.openHarnessSwitchForSessionID(fromID)
-			return h, nil
-		}
+	if h.isHandoffKey(msg) {
+		h.flushInsertBuf()
+		return h, h.leaveInsertModeForHarnessSwitch()
 	}
 	switch msg.Type {
 	case tea.KeyEsc:
@@ -481,19 +469,24 @@ func (h *Home) isEmbeddedSessionSwitchKey(msg tea.KeyMsg) bool {
 	return switchByte != 0 && ctrlByteFromBinding(msg.String()) == switchByte
 }
 
-func (h *Home) isEmbeddedHandoffKey(msg tea.KeyMsg) bool {
-	if h.insertModeSessionID == "" && (h.insertModeRemoteName == "" || h.insertModeRemoteID == "") {
-		return false
-	}
-	handoffByte := h.attachOptions(nil).HandoffKeyByte
+// isHandoffKey matches the opt-in harness switch shortcut for the session
+// insert mode is focused on. attachOptions drops a chord that collides with the
+// detach or session-switch key.
+func (h *Home) isHandoffKey(msg tea.KeyMsg) bool {
+	handoffByte := h.embeddedHandoffByte()
 	return handoffByte != 0 && ctrlByteFromBinding(msg.String()) == handoffByte
 }
 
-// isInsertModeHandoffKey matches the opt-in in-session handoff shortcut in
-// legacy send-keys insert mode (non-embedded terminals).
-func (h *Home) isInsertModeHandoffKey(msg tea.KeyMsg) bool {
-	handoffByte := ResolvedSwitchHarnessByte(session.GetHotkeyOverrides())
-	return handoffByte != 0 && ctrlByteFromBinding(msg.String()) == handoffByte
+// leaveInsertModeForHarnessSwitch opens the harness switcher for the session
+// insert mode was focused on, local or remote.
+func (h *Home) leaveInsertModeForHarnessSwitch() tea.Cmd {
+	fromID, remoteName, remoteID := h.insertModeSessionID, h.insertModeRemoteName, h.insertModeRemoteID
+	h.exitInsertMode()
+	if fromID != "" {
+		h.openHarnessSwitchForSessionID(fromID)
+		return nil
+	}
+	return h.openRemoteHarnessSwitchForSessionID(remoteName, remoteID)
 }
 
 // openHarnessSwitchForSessionID opens the same Edit Session dialog used by

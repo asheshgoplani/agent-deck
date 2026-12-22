@@ -83,10 +83,11 @@ func PollFdReady(fd int, timeout time.Duration) bool {
 //   - Raw byte
 //   - xterm modifyOtherKeys: ESC[27;5;{keyCode}~
 //   - CSI u (kitty keyboard protocol): ESC[{keyCode};5u
+//
+// When data holds several, the earliest wins: a caller compares this index with
+// other keys to find which was pressed first.
 func IndexDetachKey(data []byte, detachByte byte) int {
-	if idx := bytes.IndexByte(data, detachByte); idx >= 0 {
-		return idx
-	}
+	first := bytes.IndexByte(data, detachByte)
 	// Derive the printable key code for escape sequence matching.
 	var keyCode byte
 	if detachByte >= 1 && detachByte <= 26 {
@@ -94,17 +95,15 @@ func IndexDetachKey(data []byte, detachByte byte) int {
 	} else if detachByte >= 28 && detachByte <= 31 {
 		keyCode = detachByte + 64 // ctrl+special: 28-31 -> '\',']','^','_'
 	}
-	if keyCode > 0 {
-		modSeq := fmt.Sprintf("\x1b[27;5;%d~", keyCode)
-		if idx := bytes.Index(data, []byte(modSeq)); idx >= 0 {
-			return idx
-		}
-		csiSeq := fmt.Sprintf("\x1b[%d;5u", keyCode)
-		if idx := bytes.Index(data, []byte(csiSeq)); idx >= 0 {
-			return idx
+	if keyCode == 0 {
+		return first
+	}
+	for _, format := range []string{"\x1b[27;5;%d~", "\x1b[%d;5u"} {
+		if idx := bytes.Index(data, []byte(fmt.Sprintf(format, keyCode))); idx >= 0 && (first < 0 || idx < first) {
+			first = idx
 		}
 	}
-	return -1
+	return first
 }
 
 // IndexCtrlQ returns the index of a Ctrl+Q sequence in data, or -1 if not found.

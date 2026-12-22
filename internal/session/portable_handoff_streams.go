@@ -196,7 +196,7 @@ func parseHandoffContentObject(block map[string]json.RawMessage, raw json.RawMes
 		}
 		id := firstNonEmptyString(handoffJSONString(block["id"]), handoffJSONString(block["toolCallId"]), handoffJSONString(block["tool_call_id"]), handoffJSONString(block["callID"]), handoffJSONString(block["call_id"]))
 		return "", []handoffContentCall{{ID: id, Name: name, Input: input}}, nil
-	case "tool_result", "tool-result", "tool-result-part":
+	case "tool_result", "tool-result", "tool-result-part", "tool_output", "function_call_output":
 		callID := firstNonEmptyString(handoffJSONString(block["tool_use_id"]), handoffJSONString(block["tool_call_id"]), handoffJSONString(block["toolCallId"]), handoffJSONString(block["call_id"]))
 		outputRaw := firstNonEmptyRaw(block["content"], block["result"], block["output"], block["text"])
 		isErr := handoffJSONBool(block["is_error"]) || handoffJSONBool(block["isError"]) || strings.EqualFold(handoffJSONString(block["status"]), "error")
@@ -220,9 +220,7 @@ func parseHandoffContentObject(block map[string]json.RawMessage, raw json.RawMes
 		}
 		return "", nil, nil
 	default:
-		if text := strings.TrimSpace(handoffJSONString(block["text"])); text != "" {
-			return text, nil, nil
-		}
+		// An unknown block may hold tool output, so its text is not a turn.
 		return "", nil, nil
 	}
 }

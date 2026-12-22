@@ -24,23 +24,28 @@ type accountListEntry struct {
 // that have named account slots (a config_dir / codex_home binding).
 func accountsHarnessOK(harness string) (string, error) {
 	switch canonical := session.CanonicalSwitchHarnessForUI(harness); canonical {
-	case "claude", "codex":
+	case "claude", "codex", "antigravity", "deepseek":
 		return canonical, nil
 	default:
-		return "", fmt.Errorf("harness %q has no named account slots (supported: claude, codex)", harness)
+		return "", fmt.Errorf("harness %q has no named account slots (supported: claude, codex, antigravity, deepseek)", harness)
 	}
 }
 
 // configuredAccountSlotsForHarness lists the slots bound for one harness
-// family: [profiles.<name>.claude].config_dir or [profiles.<name>.codex].config_dir.
+// family, e.g. [profiles.<name>.claude].config_dir.
 func configuredAccountSlotsForHarness(config *session.UserConfig, harness string) []accountListEntry {
 	accounts := make([]accountListEntry, 0)
 	if config == nil {
 		return accounts
 	}
 	dirFor := config.GetProfileClaudeConfigDir
-	if harness == "codex" {
+	switch harness {
+	case "codex":
 		dirFor = config.GetProfileCodexConfigDir
+	case "antigravity":
+		dirFor = config.GetProfileAntigravityDataDir
+	case "deepseek":
+		dirFor = config.GetProfileDeepSeekConfigDir
 	}
 	for name := range config.Profiles {
 		if dir := dirFor(name); dir != "" {
@@ -60,12 +65,12 @@ func handleAccounts(args []string) {
 	fs := flag.NewFlagSet("accounts", flag.ContinueOnError)
 	fs.SetOutput(helpOutput(args, os.Stdout, os.Stderr))
 	jsonOutput := fs.Bool("json", false, "Output as JSON")
-	harness := fs.String("harness", "claude", "Harness family whose slots to list: claude ([profiles.<name>.claude].config_dir) or codex ([profiles.<name>.codex].config_dir)")
+	harness := fs.String("harness", "claude", "Harness family whose slots to list: claude ([profiles.<name>.claude].config_dir) codex ([profiles.<name>.codex].config_dir), antigravity ([profiles.<name>.antigravity].data_dir) or deepseek ([profiles.<name>.deepseek].config_dir)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "Usage: agent-deck accounts [--harness claude|codex] [--json]")
+		fmt.Fprintln(fs.Output(), "Usage: agent-deck accounts [--harness claude|codex|antigravity|deepseek] [--json]")
 		fmt.Fprintln(fs.Output())
 		fmt.Fprintln(fs.Output(), "List named account slots configured as [profiles.<name>.claude].config_dir")
-		fmt.Fprintln(fs.Output(), "(or [profiles.<name>.codex].config_dir with --harness codex).")
+		fmt.Fprintln(fs.Output(), "(or the slots of the harness given with --harness).")
 		fmt.Fprintln(fs.Output())
 		fmt.Fprintln(fs.Output(), "These names are the valid values for `launch --account`, `session set <id>")
 		fmt.Fprintln(fs.Output(), "account` and `session switch-account`, and for the account row in the TUI's")
@@ -104,15 +109,22 @@ func handleAccounts(args []string) {
 	}
 	if len(accounts) == 0 {
 		fmt.Println("No named account slots configured.")
-		fmt.Printf("Add one as [profiles.<name>.%s].config_dir in %s.\n", harnessFamily, effectiveUserConfigPathForHelp())
+		key := "config_dir"
+		if harnessFamily == "antigravity" {
+			key = "data_dir"
+		}
+		fmt.Printf("Add one as [profiles.<name>.%s].%s in %s.\n", harnessFamily, key, effectiveUserConfigPathForHelp())
 		return
 	}
 	for _, account := range accounts {
 		status := "ok"
 		if !account.Exists {
 			status = "not created — log in with: CLAUDE_CONFIG_DIR=" + account.ConfigDir + " claude"
-			if harnessFamily == "codex" {
+			switch harnessFamily {
+			case "codex":
 				status = "not created — log in with: CODEX_HOME=" + account.ConfigDir + " codex"
+			case "antigravity", "deepseek":
+				status = "not created"
 			}
 		}
 		fmt.Printf("%-20s %-40s %s\n", account.Name, account.ConfigDir, status)

@@ -129,7 +129,7 @@ func (h *Home) fetchRemoteEditAccounts(remoteName, sessionID string) tea.Cmd {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		for _, harness := range []string{"claude", "codex"} {
+		for _, harness := range []string{"claude", "codex", "antigravity", "deepseek"} {
 			names, err := runner.FetchAccountsForHarness(ctx, harness)
 			if err != nil {
 				if harness == "claude" {

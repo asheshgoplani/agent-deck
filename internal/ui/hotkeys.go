@@ -714,9 +714,16 @@ func ResolvedSwitchByte(overrides map[string]string) byte {
 // byte that opens the harness/context handoff dialog for the focused session.
 // It is unbound by default (opt-in like switch_session), because stealing a
 // control byte from the attached program needs explicit operator consent.
+// Ctrl+I and Ctrl+M are refused because terminals send the same byte for Tab
+// and Enter, and Ctrl+G because it is the embedded pane's sidebar signal.
 func ResolvedSwitchHarnessByte(overrides map[string]string) byte {
 	bindings := resolveHotkeys(overrides)
-	return ctrlByteFromBinding(actionHotkey(bindings, hotkeySwitchHarness))
+	switch key := ctrlByteFromBinding(actionHotkey(bindings, hotkeySwitchHarness)); key {
+	case '\t', '\r', embeddedSidebarToggleSignal:
+		return 0
+	default:
+		return key
+	}
 }
 
 // ScrollbackTrigger describes how the in-attach scrollback pager is opened.

@@ -13,13 +13,13 @@ readiness.
 | Codex → Pi | `ExportPortableContext` (Codex source) | Pi instance-scoped `--session-dir` | Pi default only |
 | Pi → Claude | `ExportPortableContext` (Pi source) | `claude --session-id <target-uuid> <context>` | configured Claude config dir or default |
 | Pi → Codex | `ExportPortableContext` (Pi source) | `codex -C <cwd> <context>` | configured Codex home or default |
-| any other built-in harness → any built-in harness | `ExportPortableContext` (that source's exact-ID reader) | the target's configured command; see prompt delivery below | target default, or a configured Claude/Codex/Antigravity/DeepSeek account |
+| any other built-in harness → any built-in harness except DeepSeek | `ExportPortableContext` (that source's exact-ID reader) | the target's configured command; see prompt delivery below | target default, or a configured Claude/Codex/Antigravity account |
 
-Prompt delivery: Claude, Codex, Pi, and Gemini take the
-staged payload as their final argument, read from the file inside the pane.
-OpenCode, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, Devin,
-and DeepSeek get it typed into their pane once ready. A DeepSeek target needs an
-interactive profile; web and headless are refused. An unconfirmed pane delivery
+Prompt delivery: Claude, Codex, Pi, Gemini, OMP, OpenCode (`--prompt`), and
+Copilot (`--interactive`) take the staged payload as their final argument, read
+from the file inside the pane. Hermes, Kimi, Crush, Muse, Cursor, Antigravity,
+and Devin get it typed into their pane once ready. DeepSeek is refused as a
+target. An unconfirmed pane delivery
 stays pending and never supersedes the source.
 
 All cross-harness exports use the portable handoff selector: readable

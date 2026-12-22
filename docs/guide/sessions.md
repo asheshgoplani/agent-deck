@@ -121,8 +121,8 @@ credentials never leave the remote. See
 `agent-deck session switch <session> --to-harness <harness> --confirm-context-loss`
 moves a session between any built-in agent harnesses handled by agent-deck:
 Claude, Codex, Pi, Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot,
-Crush, Muse, Cursor, Antigravity, Devin, and DeepSeek. Every source projects
-its exact-ID local transcript into the portable handoff and every target starts
+Crush, Muse, Cursor, Antigravity, Devin, and DeepSeek (as a source only). Every
+source projects its exact-ID local transcript into the portable handoff and every target starts
 a fresh session from it (same-harness portable moves are supported where native
 resume is not used; Claude→Claude and Codex→Codex keep their native resume
 paths). The target receives a bounded portable handoff built from the exact
@@ -135,12 +135,18 @@ other conversation turns are selected under the `--max-bytes` budget (default
 32000). Commands, file edits, and tool calls are listed with exit codes and
 status; an oversized newest user/assistant turn is truncated and marked
 `[truncated]` rather than dropped, and a transcript with no readable
-conversation is refused. Thinking traces, attachments, raw tool state, and
-credentials are excluded. **Tool output is omitted by default** because it can
-contain secrets; `--include-tool-output` opts into a bounded 2000-byte output
-tail, with common secret shapes (tokens, bearer headers, key assignments,
-private keys, URL credentials) redacted before sending — redaction is a
-best-effort filter, not a guarantee, so review tool output before opting in.
+conversation is refused. A fixed preamble of about 1 KB comes on top of the
+budget.
+
+**What reaches the target's provider:** your and the assistant's messages, the
+text of commands, the inputs of other tool calls (up to 1000 bytes each), the
+names of changed files, and the session's title, group and working directory.
+Thinking traces, attachments, file contents from edits, raw tool state, and the
+harness's own login files are not sent. **Tool output is omitted by default**;
+`--include-tool-output` opts into a bounded 2000-byte tail. Common secret shapes
+(tokens, bearer headers, key and password assignments, private keys, URL
+credentials) are redacted everywhere, but that is a pattern filter, not a
+guarantee: a secret in another form, in a message or a command, is sent as is.
 Omitted items stay referenced by ID in the source transcript, and
 `--message "<next request>"` reserves room for your next prompt and appends it
 unchanged so the target continues immediately (leading/trailing whitespace is
@@ -168,13 +174,25 @@ reader are refused rather than guessed. Muse and DeepSeek record no
 conversation ID per session, so the newest conversation in the working
 directory is used and the loss disclosure says so. Crush is refused when more
 than one of its conversations was active in the project since the session was
-created. A DeepSeek target needs an interactive `[deepseek].profile`; the default web
-profile and headless are refused because neither can continue a conversation.
+created. DeepSeek is a source only: its web and headless profiles cannot continue a
+conversation, and Agent Deck cannot recognize the input prompt of a custom profile.
 
-Targets that take no prompt on their command line (OpenCode, OMP, Hermes, Kimi,
-Copilot, Crush, Muse, Cursor, Antigravity, Devin, and DeepSeek) get the handoff typed into
-their pane once it is ready. If that delivery is not confirmed, the switch stays
+Claude, Codex, Pi, Gemini, OpenCode, OMP, and Copilot targets get the handoff as
+their start-up prompt. If one shows a sign-in or folder-trust screen, the switch
+stays pending with the source active; finish that screen in the target and repeat
+the switch. The other targets (Hermes, Kimi, Crush, Muse, Cursor, Antigravity, and
+Devin) get it typed into their pane once it is ready. If that delivery is not confirmed, the switch stays
 pending: the source remains active and the message names the staged handoff file.
+Repeating the switch never delivers the handoff twice. To start over, stop the
+unfinished target with `agent-deck session stop <target-id>` (or
+`agent-deck session remove <target-id>` if it has already exited) and switch the
+source again. Use its session ID: both sessions have the same title until then.
+A typed-into target that shows a login or setup screen is waited for up to 10
+minutes; interrupting the command leaves the source active.
+
+If the configured command of the target harness is not an executable on `PATH`
+(a shell alias, for example), the stock binary starts instead and the loss
+disclosure says so.
 
 While attached to a session (full-screen attach or the focused embedded pane),
 an opt-in shortcut can open the same Edit Session harness switcher without
@@ -183,11 +201,14 @@ chord under `[hotkeys]`:
 
 ```toml
 [hotkeys]
-switch_harness = "ctrl+h"   # aliases: handoff, context_handoff, switch_context
+switch_harness = "ctrl+x"   # aliases: handoff, context_handoff, switch_context
 ```
 
 The chord is intercepted before the attached program sees it, so pick one your
 inner tools leave free. It never overrides the detach or switch-session keys.
+`ctrl+i`, `ctrl+m` and `ctrl+g` are ignored: terminals send the first two for Tab
+and Enter, and the embedded pane uses the third. `ctrl+h` is the byte many
+terminals send for (Ctrl+)Backspace.
 
 Remote sessions still refuse cross-harness switching locally and switch on
 their own host; `--message` and `--include-tool-output` are host-local and are

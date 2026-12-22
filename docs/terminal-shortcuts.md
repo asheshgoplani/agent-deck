@@ -179,7 +179,7 @@ before the attached program sees it:
 
 ```toml
 [hotkeys]
-switch_harness = "ctrl+h"   # aliases: handoff, context_handoff, switch_context
+switch_harness = "ctrl+x"   # aliases: handoff, context_handoff, switch_context
 ```
 
 The value must be a portable `ctrl+<letter>` chord. It never overrides the
@@ -187,7 +187,9 @@ detach key (`Ctrl-Q`) or the `switch_session` key; if the configured chord
 collides with either, it is ignored. It also takes precedence over the
 scrollback control-byte trigger if those collide. Pick a chord your inner
 tools leave free: the byte is intercepted by agent-deck's attach loop and is
-not forwarded to the session.
+not forwarded to the session. `ctrl+i`, `ctrl+m` and `ctrl+g` are ignored
+(Tab, Enter, and the embedded pane's sidebar signal), and `ctrl+h` is the byte
+many terminals send for (Ctrl+)Backspace.
 
 When triggered, agent-deck returns to the dashboard and opens Edit Session
 for the session that was focused, ready to pick the destination harness.

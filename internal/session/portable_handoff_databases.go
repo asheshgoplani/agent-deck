@@ -17,7 +17,6 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
-	"github.com/asheshgoplani/agent-deck/internal/devinstore"
 	_ "modernc.org/sqlite"
 )
 
@@ -35,17 +34,76 @@ func validateHandoffArtifactFile(path string) error {
 	return nil
 }
 
-func openHandoffSQLite(path string) (*sql.DB, error) {
+// openHandoffSQLite opens a session store below root for a short read. It must
+// not disturb a harness that has the store open, so it never writes: a WAL
+// store nobody has open is read as immutable, because an ordinary read-only
+// open would create side files next to it (and fail in a read-only directory).
+func openHandoffSQLite(root, path string) (*sql.DB, error) {
 	if err := validateHandoffArtifactFile(path); err != nil {
 		return nil, err
 	}
-	uri := url.URL{Scheme: "file", Path: path}
-	db, err := sql.Open("sqlite", uri.String()+"?mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)")
+	confined, err := confinedHandoffPath(root, path)
+	if err != nil {
+		return nil, err
+	}
+	query := "?mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)"
+	if idle, err := idleWALStore(confined); err != nil {
+		return nil, fmt.Errorf("inspect SQLite session store %s: %w", path, err)
+	} else if idle {
+		query += "&immutable=1"
+	}
+	uri := url.URL{Scheme: "file", Path: confined}
+	db, err := sql.Open("sqlite", uri.String()+query)
 	if err != nil {
 		return nil, fmt.Errorf("open SQLite session store %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
 	return db, nil
+}
+
+// idleWALStore reports whether path is a WAL-mode store with no side files.
+// An open connection keeps them, so without them the main file is complete.
+func idleWALStore(path string) (bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	header := make([]byte, 20)
+	if _, err := io.ReadFull(f, header); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return false, nil // empty or not SQLite: the first query reports it
+		}
+		return false, err
+	}
+	if header[18] != 2 && header[19] != 2 { // file format versions: 2 is WAL
+		return false, nil
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Lstat(path + suffix); err == nil {
+			return false, nil
+		} else if !os.IsNotExist(err) {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+const maxHandoffStoreRows = 200_000
+
+// checkHandoffStoreSize refuses a conversation above the transcript size limit
+// before any of it is loaded. sizes selects one byte count per row.
+func checkHandoffStoreSize(db *sql.DB, sizes string, args ...any) error {
+	var rows, size int64
+	// #nosec G202 -- sizes is a constant query at every call site.
+	if err := db.QueryRow("SELECT COUNT(*), COALESCE(SUM(n), 0) FROM ("+sizes+")", args...).Scan(&rows, &size); err != nil {
+		return fmt.Errorf("measure stored conversation: %w", err)
+	}
+	if size > maxReadableContextArtifactBytes || rows > maxHandoffStoreRows {
+		return fmt.Errorf("stored conversation has %d rows and %d bytes, exceeding the readable projection safety limit of %d rows and %d bytes",
+			rows, size, maxHandoffStoreRows, maxReadableContextArtifactBytes)
+	}
+	return nil
 }
 
 func exportParsedPortable(inst *Instance, sessionID, path, format string, sourceData []byte, items []handoffItem, maxBytes int, currentPrompt string, includeToolOutput bool) (*ContextExport, error) {
@@ -80,6 +138,18 @@ func discloseWorkspaceIdentity(export *ContextExport, err error) (*ContextExport
 	return export, nil
 }
 
+// readConfinedHandoffArtifact reads an artifact below root within the size limit.
+func readConfinedHandoffArtifact(root, path string) ([]byte, error) {
+	if _, err := os.Lstat(path); err != nil {
+		return nil, err
+	}
+	confined, err := confinedHandoffPath(root, path)
+	if err != nil {
+		return nil, err
+	}
+	return readHandoffArtifactBounded(confined, maxReadableContextArtifactBytes)
+}
+
 // --- OMP (Oh My Pi) ---------------------------------------------------------
 
 func exactOMPSessionFile(inst *Instance) (path, id string, data []byte, err error) {
@@ -93,10 +163,16 @@ func exactOMPSessionFile(inst *Instance) (path, id string, data []byte, err erro
 	if err != nil || strings.TrimSpace(home) == "" {
 		return "", "", nil, fmt.Errorf("resolve omp home: %w", err)
 	}
+	if err := validateExactSessionID(inst.ID); err != nil {
+		return "", "", nil, fmt.Errorf("invalid omp instance ID: %w", err)
+	}
 	dir := filepath.Join(home, ".omp", "agent-deck", inst.ID)
 	info, statErr := os.Lstat(dir)
 	if statErr != nil {
 		return "", "", nil, fmt.Errorf("%w for omp session in %s", errNoExactContextArtifact, dir)
+	}
+	if _, err := confinedHandoffPath(filepath.Join(home, ".omp"), dir); err != nil {
+		return "", "", nil, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return "", "", nil, fmt.Errorf("omp session directory is not a real directory: %s", dir)
@@ -181,7 +257,7 @@ func exportAntigravityContext(inst *Instance, expectedID string, maxBytes int, c
 		return nil, fmt.Errorf("session %q is remote; transcript is not locally readable", inst.Title)
 	}
 	path := filepath.Join(inst.antigravityDataDir(), "conversations", id+".db")
-	db, err := openHandoffSQLite(path)
+	db, err := openHandoffSQLite(inst.antigravityDataDir(), path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w for Antigravity session %s", errNoExactContextArtifact, id)
@@ -189,7 +265,10 @@ func exportAntigravityContext(inst *Instance, expectedID string, maxBytes int, c
 		return nil, fmt.Errorf("open Antigravity conversation: %w", err)
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT idx, step_type, step_payload FROM steps ORDER BY idx`)
+	if err := checkHandoffStoreSize(db, `SELECT octet_length(step_payload) AS n FROM steps WHERE step_type IN (14, 15)`); err != nil {
+		return nil, fmt.Errorf("read Antigravity conversation: %w", err)
+	}
+	rows, err := db.Query(`SELECT idx, step_type, step_payload FROM steps WHERE step_type IN (14, 15) ORDER BY idx`)
 	if err != nil {
 		return nil, fmt.Errorf("read Antigravity conversation: %w", err)
 	}
@@ -315,7 +394,7 @@ func exportHermesContext(inst *Instance, expectedID string, maxBytes int, curren
 	dir := GetHermesConfigDir()
 	dbPath := filepath.Join(dir, "state.db")
 	if _, statErr := os.Stat(dbPath); statErr == nil {
-		db, err := openHandoffSQLite(dbPath)
+		db, err := openHandoffSQLite(dir, dbPath)
 		if err != nil {
 			return nil, fmt.Errorf("open Hermes state store: %w", err)
 		}
@@ -327,6 +406,10 @@ func exportHermesContext(inst *Instance, expectedID string, maxBytes int, curren
 		}
 		if err == nil {
 			parser := newHandoffStreamParser()
+			if err := checkHandoffStoreSize(db, `SELECT octet_length(COALESCE(content,'')) + octet_length(COALESCE(tool_calls,'')) AS n
+				FROM messages WHERE session_id = ?`, id); err != nil {
+				return nil, fmt.Errorf("read Hermes messages: %w", err)
+			}
 			rows, err := db.Query(`SELECT role, COALESCE(content,''), COALESCE(tool_calls,''), COALESCE(tool_call_id,''), COALESCE(tool_name,'')
 				FROM messages WHERE session_id = ? ORDER BY id`, id)
 			if err != nil {
@@ -365,7 +448,7 @@ func exportHermesContext(inst *Instance, expectedID string, maxBytes int, curren
 	}
 	// Legacy per-session JSON (older Hermes releases).
 	legacyPath := filepath.Join(dir, "sessions", "session_"+id+".json")
-	data, err := readHandoffArtifactBounded(legacyPath, maxReadableContextArtifactBytes)
+	data, err := readConfinedHandoffArtifact(dir, legacyPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w for Hermes session %s", errNoExactContextArtifact, id)
@@ -418,7 +501,7 @@ func exportDevinContext(inst *Instance, expectedID string, maxBytes int, current
 	if path == "" {
 		return nil, fmt.Errorf("%w for Devin session %s", errNoExactContextArtifact, id)
 	}
-	db, err := devinstore.Open(path)
+	db, err := openHandoffSQLite(filepath.Dir(path), path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w for Devin session %s", errNoExactContextArtifact, id)
@@ -436,6 +519,9 @@ func exportDevinContext(inst *Instance, expectedID string, maxBytes int, current
 	parser := newHandoffStreamParser()
 	var sourceData bytes.Buffer
 	if head.Valid {
+		if err := checkHandoffStoreSize(db, `SELECT octet_length(chat_message) AS n FROM message_nodes WHERE session_id = ?`, id); err != nil {
+			return nil, fmt.Errorf("walk Devin conversation: %w", err)
+		}
 		rows, err := db.Query(`WITH RECURSIVE chain(node_id, parent_node_id) AS (
 			SELECT node_id, parent_node_id FROM message_nodes WHERE session_id = ?1 AND node_id = ?2
 			UNION
@@ -444,7 +530,7 @@ func exportDevinContext(inst *Instance, expectedID string, maxBytes int, current
 		)
 		SELECT c.node_id, c.parent_node_id, m.chat_message
 		  FROM chain c JOIN message_nodes m ON m.session_id = ?1 AND m.node_id = c.node_id
-		 LIMIT ?3`, id, head.Int64, 1<<20)
+		 LIMIT ?3`, id, head.Int64, maxHandoffStoreRows)
 		if err != nil {
 			return nil, fmt.Errorf("walk Devin conversation: %w", err)
 		}
@@ -505,7 +591,7 @@ func exportDevinContext(inst *Instance, expectedID string, maxBytes int, current
 			if json.Unmarshal(raw, &msg) != nil {
 				continue
 			}
-			text := handoffRawText(msg.Content)
+			text := handoffTurnText(msg.Content)
 			switch strings.ToLower(strings.TrimSpace(msg.Role)) {
 			case "user":
 				if msg.Metadata.IsUserInput != nil && !*msg.Metadata.IsUserInput {
@@ -530,7 +616,7 @@ func exportDevinContext(inst *Instance, expectedID string, maxBytes int, current
 					parser.addToolCall(name, input, handoffJSONString(callObj["id"]))
 				}
 			case "tool":
-				output := text
+				output := handoffRawText(msg.Content)
 				isErr := false
 				if code, ok := parseHandoffExitCode(output); ok && code != 0 {
 					isErr = true
@@ -558,8 +644,9 @@ func exportCopilotContext(inst *Instance, expectedID string, maxBytes int, curre
 	if !inst.TranscriptIsResolvableLocally() {
 		return nil, fmt.Errorf("session %q is remote; transcript is not locally readable", inst.Title)
 	}
-	path := filepath.Join(getCopilotSessionStateDir(), id, "events.jsonl")
-	data, err := readHandoffArtifactBounded(path, maxReadableContextArtifactBytes)
+	root := getCopilotSessionStateDir()
+	path := filepath.Join(root, id, "events.jsonl")
+	data, err := readConfinedHandoffArtifact(root, path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w for Copilot session %s", errNoExactContextArtifact, id)
@@ -585,14 +672,14 @@ func exportCopilotContext(inst *Instance, expectedID string, maxBytes int, curre
 				return nil, fmt.Errorf("Copilot session identity mismatch: requested %q, event contains %q", id, got)
 			}
 		case "user.message":
-			text := handoffRawText(dataObj["content"])
+			text := handoffTurnText(dataObj["content"])
 			if text == "" {
-				text = handoffRawText(dataObj["message"])
+				text = handoffTurnText(dataObj["message"])
 			}
 			parser.addTurn(firstNonEmptyString(handoffJSONString(dataObj["messageId"]), fallbackID), "user", text)
 		case "assistant.message":
 			id := firstNonEmptyString(handoffJSONString(dataObj["messageId"]), fallbackID)
-			parser.addTurn(id, "assistant", handoffRawText(dataObj["content"]))
+			parser.addTurn(id, "assistant", handoffTurnText(dataObj["content"]))
 			rawCalls := firstNonEmptyRaw(dataObj["toolRequests"], dataObj["toolCalls"], dataObj["tool_calls"])
 			for _, call := range parseOpenAIToolCalls(rawCalls) {
 				if call.ID != "" {
@@ -637,8 +724,8 @@ func candidateKimiRoots() []string {
 	var roots []string
 	add := func(root string) {
 		root = strings.TrimSpace(root)
-		if root == "" {
-			return
+		if !filepath.IsAbs(root) {
+			return // unset, or relative to a directory only the harness knows
 		}
 		for _, existing := range roots {
 			if filepath.Clean(existing) == filepath.Clean(root) {
@@ -658,12 +745,10 @@ func candidateKimiRoots() []string {
 }
 
 func findExactSessionDir(root, id string, markers []string) (string, error) {
-	pattern := filepath.Join(root, "sessions", "*", id)
-	matches, err := filepath.Glob(pattern)
+	matches, err := globHandoffArtifacts(root, "sessions/*/"+id)
 	if err != nil {
 		return "", err
 	}
-	sort.Strings(matches)
 	var found []string
 	for _, candidate := range matches {
 		info, statErr := os.Lstat(candidate)
@@ -672,6 +757,9 @@ func findExactSessionDir(root, id string, markers []string) (string, error) {
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return "", fmt.Errorf("refusing non-directory or symlinked session directory: %s", candidate)
+		}
+		if _, err := confinedHandoffPath(root, candidate); err != nil {
+			return "", err
 		}
 		for _, marker := range markers {
 			if _, err := os.Stat(filepath.Join(candidate, marker)); err == nil {
@@ -720,13 +808,13 @@ func exportKimiContext(inst *Instance, expectedID string, maxBytes int, currentP
 	contextPath := filepath.Join(sessionDir, "context.jsonl")
 	wirePath := filepath.Join(sessionDir, "agents", "main", "wire.jsonl")
 	path := contextPath
-	data, err := readHandoffArtifactBounded(contextPath, maxReadableContextArtifactBytes)
+	data, err := readConfinedHandoffArtifact(sessionDir, contextPath)
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return nil, fmt.Errorf("read Kimi context artifact: %w", err)
 		}
 		path = wirePath
-		data, err = readHandoffArtifactBounded(wirePath, maxReadableContextArtifactBytes)
+		data, err = readConfinedHandoffArtifact(sessionDir, wirePath)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil, fmt.Errorf("%w for Kimi session %s", errNoExactContextArtifact, id)
@@ -769,7 +857,7 @@ func parseKimiWireJSONL(data []byte, parser *handoffStreamParser) {
 			}
 			text := firstNonEmptyString(handoffJSONString(obj["prompt"]), handoffJSONString(payload["prompt"]), handoffJSONString(payload["text"]))
 			if text == "" {
-				text = handoffRawText(obj["prompt"])
+				text = handoffTurnText(obj["prompt"])
 			}
 			parser.addTurn(fallbackID, "user", text)
 		case "context.append_message":
@@ -818,7 +906,11 @@ func exportDeepSeekContext(inst *Instance, expectedID string, maxBytes int, curr
 		return nil, fmt.Errorf("session %q is remote; transcript is not locally readable", inst.Title)
 	}
 	sessionDir := ""
-	matches, _ := filepath.Glob(filepath.Join(inst.DeepSeekHomeDirForInstance(), "sessions", "*", id))
+	home := inst.DeepSeekHomeDirForInstance()
+	matches, err := globHandoffArtifacts(home, "sessions/*/"+id)
+	if err != nil {
+		return nil, fmt.Errorf("locate DeepSeek session: %w", err)
+	}
 	for _, candidate := range matches {
 		info, statErr := os.Lstat(candidate)
 		if statErr != nil {
@@ -826,6 +918,9 @@ func exportDeepSeekContext(inst *Instance, expectedID string, maxBytes int, curr
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return nil, fmt.Errorf("refusing non-directory or symlinked DeepSeek session directory: %s", candidate)
+		}
+		if _, err := confinedHandoffPath(home, candidate); err != nil {
+			return nil, err
 		}
 		if sessionDir != "" {
 			return nil, fmt.Errorf("ambiguous exact context artifact for DeepSeek session %s", id)
@@ -935,15 +1030,17 @@ func exportMuseContext(inst *Instance, expectedID string, maxBytes int, currentP
 		return nil, fmt.Errorf("session %q is remote; transcript is not locally readable", inst.Title)
 	}
 	root := GetMuseSessionsRoot()
-	matches, err := filepath.Glob(filepath.Join(root, "*", "*", "*", id, "session.jsonl"))
+	matches, err := globHandoffArtifacts(root, "*/*/*/"+id+"/session.jsonl")
 	if err != nil {
 		return nil, fmt.Errorf("locate Muse session artifact: %w", err)
 	}
-	sort.Strings(matches)
 	var path string
 	for _, candidate := range matches {
 		if validateHandoffArtifactFile(candidate) != nil {
 			continue
+		}
+		if _, err := confinedHandoffPath(root, candidate); err != nil {
+			return nil, err
 		}
 		if path != "" {
 			return nil, fmt.Errorf("ambiguous exact context artifact for Muse session %s", id)
@@ -1062,7 +1159,7 @@ func soleCrushSessionID(inst *Instance) string {
 	if !inst.TranscriptIsResolvableLocally() || inst.CreatedAt.IsZero() {
 		return ""
 	}
-	db, err := openHandoffSQLite(filepath.Join(inst.EffectiveWorkingDir(), ".crush", "crush.db"))
+	db, err := openHandoffSQLite(inst.EffectiveWorkingDir(), filepath.Join(inst.EffectiveWorkingDir(), ".crush", "crush.db"))
 	if err != nil {
 		return ""
 	}
@@ -1106,7 +1203,7 @@ func exportCrushContext(inst *Instance, expectedID string, maxBytes int, current
 	}
 	workDir := inst.EffectiveWorkingDir()
 	path := filepath.Join(workDir, ".crush", "crush.db")
-	db, err := openHandoffSQLite(path)
+	db, err := openHandoffSQLite(workDir, path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("%w for Crush session %s", errNoExactContextArtifact, id)
@@ -1114,6 +1211,9 @@ func exportCrushContext(inst *Instance, expectedID string, maxBytes int, current
 		return nil, fmt.Errorf("open Crush session store: %w", err)
 	}
 	defer db.Close()
+	if err := checkHandoffStoreSize(db, `SELECT octet_length(parts) AS n FROM messages WHERE session_id = ?`, id); err != nil {
+		return nil, fmt.Errorf("read Crush messages: %w", err)
+	}
 	rows, err := db.Query(`SELECT role, parts FROM messages WHERE session_id = ? ORDER BY rowid`, id)
 	if err != nil {
 		return nil, fmt.Errorf("read Crush messages: %w", err)
@@ -1187,8 +1287,8 @@ func cursorProjectDataRoots() []string {
 	var roots []string
 	add := func(root string) {
 		root = strings.TrimSpace(root)
-		if root == "" {
-			return
+		if !filepath.IsAbs(root) {
+			return // unset, or relative to a directory only the harness knows
 		}
 		for _, existing := range roots {
 			if filepath.Clean(existing) == filepath.Clean(root) {
@@ -1243,43 +1343,45 @@ func exportCursorContext(inst *Instance, expectedID string, maxBytes int, curren
 	}
 	var matches []string
 	seen := map[string]bool{}
+	add := func(root, candidate string) error {
+		if seen[candidate] || validateHandoffArtifactFile(candidate) != nil {
+			return nil
+		}
+		seen[candidate] = true
+		if _, err := confinedHandoffPath(root, candidate); err != nil {
+			return err
+		}
+		matches = append(matches, candidate)
+		return nil
+	}
 	for _, root := range cursorProjectDataRoots() {
 		if slug := cursorProjectSlug(inst.EffectiveWorkingDir()); slug != "" {
-			candidate := filepath.Join(root, slug, "agent-transcripts", id, id+".jsonl")
-			if !seen[candidate] {
-				seen[candidate] = true
-				if _, err := os.Lstat(candidate); err == nil {
-					matches = append(matches, candidate)
-				}
+			if err := add(root, filepath.Join(root, slug, "agent-transcripts", id, id+".jsonl")); err != nil {
+				return nil, err
 			}
 		}
 		for _, pattern := range []string{
-			filepath.Join(root, "*", "agent-transcripts", id, id+".jsonl"),
-			filepath.Join(root, "*", "agent-transcripts", id+".jsonl"),
+			"*/agent-transcripts/" + id + "/" + id + ".jsonl",
+			"*/agent-transcripts/" + id + ".jsonl",
 		} {
-			found, _ := filepath.Glob(pattern)
+			found, err := globHandoffArtifacts(root, pattern)
+			if err != nil {
+				return nil, fmt.Errorf("locate Cursor transcript: %w", err)
+			}
 			for _, candidate := range found {
-				if !seen[candidate] {
-					seen[candidate] = true
-					matches = append(matches, candidate)
+				if err := add(root, candidate); err != nil {
+					return nil, err
 				}
 			}
 		}
 	}
-	sort.Strings(matches)
-	var path string
-	for _, candidate := range matches {
-		if validateHandoffArtifactFile(candidate) != nil {
-			continue
-		}
-		if path != "" {
-			return nil, fmt.Errorf("ambiguous exact context artifact for Cursor session %s", id)
-		}
-		path = candidate
+	if len(matches) > 1 {
+		return nil, fmt.Errorf("ambiguous exact context artifact for Cursor session %s", id)
 	}
-	if path == "" {
+	if len(matches) == 0 {
 		return nil, fmt.Errorf("%w for Cursor session %s", errNoExactContextArtifact, id)
 	}
+	path := matches[0]
 	data, err := readHandoffArtifactBounded(path, maxReadableContextArtifactBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read Cursor transcript: %w", err)
@@ -1293,7 +1395,7 @@ func exportCursorContext(inst *Instance, expectedID string, maxBytes int, curren
 // data dir, last written first. Release channels keep their own file
 // (opencode-stable.db), so the session may be in any of them.
 func openCodeSQLiteFiles(inst *Instance) (paths []string, id string, err error) {
-	if inst == nil || inst.Tool != "opencode" {
+	if inst == nil || CanonicalToolName(inst.Tool) != "opencode" {
 		return nil, "", fmt.Errorf("OpenCode context export requires an OpenCode session")
 	}
 	id = strings.TrimSpace(inst.OpenCodeSessionID)
@@ -1356,7 +1458,7 @@ func exportOpenCodeSQLiteContext(inst *Instance, maxBytes int, currentPrompt str
 }
 
 func exportOpenCodeSQLiteFile(inst *Instance, path, id string, maxBytes int, currentPrompt string, includeToolOutput bool) (*ContextExport, error) {
-	db, err := openHandoffSQLite(path)
+	db, err := openHandoffSQLite(filepath.Dir(path), path)
 	if err != nil {
 		return nil, err
 	}
@@ -1366,6 +1468,9 @@ func exportOpenCodeSQLiteFile(inst *Instance, path, id string, maxBytes int, cur
 	// v2 schema: session_v2 + session_message (complete JSON message body).
 	var exists int
 	if err := db.QueryRow(`SELECT 1 FROM session_v2 WHERE id = ?`, id).Scan(&exists); err == nil {
+		if err := checkHandoffStoreSize(db, `SELECT octet_length(data) AS n FROM session_message WHERE session_id = ?`, id); err != nil {
+			return nil, fmt.Errorf("read OpenCode v2 messages: %w", err)
+		}
 		rows, err := db.Query(`SELECT id, type, data FROM session_message WHERE session_id = ? ORDER BY seq, time_created, id`, id)
 		if err != nil {
 			return nil, fmt.Errorf("read OpenCode v2 messages: %w", err)
@@ -1383,7 +1488,7 @@ func exportOpenCodeSQLiteFile(inst *Instance, path, id string, maxBytes int, cur
 			}
 			switch strings.ToLower(strings.TrimSpace(msgType)) {
 			case "user":
-				text := firstNonEmptyString(handoffJSONString(data["text"]), handoffRawText(data["content"]))
+				text := firstNonEmptyString(handoffJSONString(data["text"]), handoffTurnText(data["content"]))
 				if extra, _, _ := parseHandoffContentParts(data["content"]); extra != "" && text == "" {
 					text = extra
 				}
@@ -1453,6 +1558,10 @@ func exportOpenCodeSQLiteFile(inst *Instance, path, id string, maxBytes int, cur
 			return nil, fmt.Errorf("%w for OpenCode session %s", errNoExactContextArtifact, id)
 		}
 		return nil, fmt.Errorf("read OpenCode session: %w", err)
+	}
+	if err := checkHandoffStoreSize(db, `SELECT octet_length(data) AS n FROM message WHERE session_id = ?1
+		UNION ALL SELECT octet_length(p.data) FROM part p JOIN message m ON p.message_id = m.id WHERE m.session_id = ?1`, id); err != nil {
+		return nil, fmt.Errorf("read OpenCode messages: %w", err)
 	}
 	messageRows, err := db.Query(`SELECT id, data FROM message WHERE session_id = ? ORDER BY time_created, id`, id)
 	if err != nil {

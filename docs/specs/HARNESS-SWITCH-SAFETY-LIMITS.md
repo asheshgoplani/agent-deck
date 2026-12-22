@@ -7,9 +7,8 @@ referenced by ID. Command/tool output is omitted by default; `--include-tool-out
 opts into a bounded tail with common secret shapes redacted (best-effort, not a
 guarantee). Reasoning traces, attachments, raw tool state, credentials,
 conductor roles, watcher routing, and service ownership are not copied. Every
-built-in agent harness is a source and a fresh target; stores without a
-supported reader are refused, as is a DeepSeek target on the web or headless
-profile.
+built-in agent harness is a source and, except DeepSeek, a fresh target; stores
+without a supported reader are refused.
 
 A cross-harness request requires authoritative ownership validation and is refused
 when its source is a managed conductor, a known watcher bridge target, or has

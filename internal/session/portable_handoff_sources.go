@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -37,7 +39,7 @@ func exactGeminiSessionPath(inst *Instance) (string, error) {
 		path string
 	}
 	scan := func(pattern string) ([]exactMatch, error) {
-		matches, globErr := filepath.Glob(pattern)
+		matches, globErr := globHandoffArtifacts(geminiTmp, pattern)
 		if globErr != nil {
 			return nil, globErr
 		}
@@ -48,8 +50,8 @@ func exactGeminiSessionPath(inst *Instance) (string, error) {
 			if err != nil {
 				continue
 			}
-			if info.Mode()&os.ModeSymlink != 0 {
-				return nil, fmt.Errorf("refusing symlink Gemini session artifact: %s", candidate)
+			if _, err := confinedHandoffPath(geminiTmp, candidate); err != nil {
+				return nil, fmt.Errorf("refusing Gemini session artifact: %w", err)
 			}
 			if !info.Mode().IsRegular() {
 				continue
@@ -61,7 +63,11 @@ func exactGeminiSessionPath(inst *Instance) (string, error) {
 		return exact, nil
 	}
 	if dir := GetGeminiSessionsDir(inst.EffectiveWorkingDir()); dir != "" {
-		local, err := scan(filepath.Join(dir, "session-*-"+short+".json"))
+		rel, err := filepath.Rel(geminiTmp, dir)
+		if err != nil {
+			return "", fmt.Errorf("locate Gemini session artifact: %w", err)
+		}
+		local, err := scan(path.Join(filepath.ToSlash(rel), "session-*-"+short+".json"))
 		if err != nil {
 			return "", err
 		}
@@ -75,7 +81,7 @@ func exactGeminiSessionPath(inst *Instance) (string, error) {
 	// A same-project filename with the right prefix may be a different
 	// session; fall back to every Gemini project when no local file has the
 	// full requested ID.
-	global, err := scan(filepath.Join(geminiTmp, "*", "chats", "session-*-"+short+".json"))
+	global, err := scan("*/chats/session-*-" + short + ".json")
 	if err != nil {
 		return "", err
 	}
@@ -151,7 +157,10 @@ func validateOpenCodePathID(kind, id string) error {
 	return nil
 }
 
-func openCodeConfinedPath(root, target string) (string, error) {
+// confinedHandoffPath returns target as an absolute path below root, refusing a
+// symlink in any component below root. The root itself is the operator's
+// configured location and may be a link.
+func confinedHandoffPath(root, target string) (string, error) {
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
 		return "", err
@@ -162,16 +171,16 @@ func openCodeConfinedPath(root, target string) (string, error) {
 	}
 	rel, err := filepath.Rel(rootAbs, targetAbs)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
-		return "", fmt.Errorf("OpenCode artifact path escapes storage root: %s", target)
+		return "", fmt.Errorf("artifact path escapes its storage root: %s", target)
 	}
 	rootReal, err := filepath.EvalSymlinks(rootAbs)
 	if err != nil {
-		return "", fmt.Errorf("resolve OpenCode storage root: %w", err)
+		return "", fmt.Errorf("resolve storage root: %w", err)
 	}
 	cur := rootAbs
 	for _, part := range strings.Split(rel, string(os.PathSeparator)) {
 		if part == "" || part == "." || part == ".." {
-			return "", fmt.Errorf("invalid OpenCode artifact path component: %q", part)
+			return "", fmt.Errorf("invalid artifact path component: %q", part)
 		}
 		cur = filepath.Join(cur, part)
 		info, err := os.Lstat(cur)
@@ -179,7 +188,7 @@ func openCodeConfinedPath(root, target string) (string, error) {
 			return "", err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("refusing symlink OpenCode artifact: %s", cur)
+			return "", fmt.Errorf("refusing symlink artifact: %s", cur)
 		}
 	}
 	realTarget, err := filepath.EvalSymlinks(targetAbs)
@@ -188,13 +197,27 @@ func openCodeConfinedPath(root, target string) (string, error) {
 	}
 	relReal, err := filepath.Rel(rootReal, realTarget)
 	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(os.PathSeparator)) || filepath.IsAbs(relReal) {
-		return "", fmt.Errorf("OpenCode artifact resolves outside storage root: %s", target)
+		return "", fmt.Errorf("artifact resolves outside its storage root: %s", target)
 	}
 	return targetAbs, nil
 }
 
+// globHandoffArtifacts matches a slash-separated pattern below root. The root is
+// taken literally, so a configured directory may contain glob characters.
+func globHandoffArtifacts(root, pattern string) ([]string, error) {
+	matches, err := fs.Glob(os.DirFS(root), pattern)
+	if err != nil {
+		return nil, err
+	}
+	for i, match := range matches {
+		matches[i] = filepath.Join(root, filepath.FromSlash(match))
+	}
+	sort.Strings(matches)
+	return matches, nil
+}
+
 func openCodeReadDir(root, dir string) ([]os.DirEntry, error) {
-	if _, err := openCodeConfinedPath(root, dir); err != nil {
+	if _, err := confinedHandoffPath(root, dir); err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
@@ -240,14 +263,14 @@ func exactOpenCodeSessionFile(inst *Instance) (string, string, error) {
 	if info, statErr := os.Lstat(storage); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
 		return "", "", fmt.Errorf("refusing symlink OpenCode storage root: %s", storage)
 	}
-	candidates, err := filepath.Glob(filepath.Join(storage, "session", "*", id+".json"))
+	candidates, err := globHandoffArtifacts(storage, "session/*/"+id+".json")
 	if err != nil {
 		return "", "", fmt.Errorf("locate OpenCode session artifact: %w", err)
 	}
 	sort.Strings(candidates)
 	var matches []string
 	for _, candidate := range candidates {
-		confined, confErr := openCodeConfinedPath(storage, candidate)
+		confined, confErr := confinedHandoffPath(storage, candidate)
 		if confErr != nil {
 			return "", "", confErr
 		}
@@ -279,7 +302,7 @@ func exportOpenCodeContext(inst *Instance, maxBytes int, currentPrompt string, i
 	hasher := sha256.New()
 	var totalBytes int64
 	readSafe := func(filePath string) ([]byte, error) {
-		confined, confErr := openCodeConfinedPath(storage, filePath)
+		confined, confErr := confinedHandoffPath(storage, filePath)
 		if confErr != nil {
 			return nil, confErr
 		}

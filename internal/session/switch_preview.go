@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"sort"
@@ -377,13 +378,11 @@ func PreviewSwitchWithOptions(cfg *UserConfig, inst *Instance, target SwitchPrev
 			return preview
 		}
 		if targetHarness == "deepseek" {
-			if _, err := deepSeekTargetProfile(inst.GroupPath); err != nil {
-				preview.Refusal = &SwitchRefusal{
-					Code:    "target-profile-not-interactive",
-					Message: err.Error() + "; nothing was staged, copied or archived",
-				}
-				return preview
+			preview.Refusal = &SwitchRefusal{
+				Code:    "target-profile-not-interactive",
+				Message: errDeepSeekHandoffTarget.Error() + "; nothing was staged, copied or archived",
 			}
+			return preview
 		}
 		// A fresh cross-harness target starts the target CLI on this host (on
 		// a remote deck, the host the target runs on). Refuse before anything
@@ -401,6 +400,11 @@ func PreviewSwitchWithOptions(cfg *UserConfig, inst *Instance, target SwitchPrev
 		plan, planErr := BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, inst, SwitchPreviewTarget{Harness: targetHarness, Account: targetAccount}, maxBytes, FreshTargetHandoffOptions{
 			CurrentPrompt: opts.CurrentPrompt, IncludeToolOutput: opts.IncludeToolOutput,
 		})
+		if errors.Is(planErr, ErrHandoffBudgetTooSmall) || errors.Is(planErr, ErrNoReadableHandoffConversation) {
+			// Execution fails on both, so the preview must not look switchable.
+			preview.Refusal = &SwitchRefusal{Code: "handoff-unavailable", Message: planErr.Error() + "; nothing was staged, copied or archived"}
+			return preview
+		}
 		if planErr != nil {
 			preview.Warnings = append(preview.Warnings, "cross-harness launch plan unavailable: "+planErr.Error())
 		} else {
@@ -744,7 +748,7 @@ func refusalForUnsupported(sourceTool, targetHarness string) *SwitchRefusal {
 	case targetCanonical == "":
 		return &SwitchRefusal{
 			Code:    "unsupported-target",
-			Message: fmt.Sprintf("%q is not a supported switch target: fresh targets are supported for every built-in agent harness (Claude, Codex, Pi, Gemini, OpenCode, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, Devin, and DeepSeek).", targetHarness),
+			Message: fmt.Sprintf("%q is not a supported switch target: fresh targets are supported for every built-in agent harness (Claude, Codex, Pi, Gemini, OpenCode, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, and Devin).", targetHarness),
 		}
 	default:
 		return &SwitchRefusal{

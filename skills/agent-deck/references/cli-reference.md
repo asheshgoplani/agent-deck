@@ -117,10 +117,10 @@ Notes:
 ### accounts - List named account slots
 
 ```bash
-agent-deck accounts [--harness claude|codex] [--json]
+agent-deck accounts [--harness claude|codex|antigravity|deepseek] [--json]
 ```
 
-Lists profiles that configure a Claude `config_dir` (with `--harness codex`, the `[profiles.<name>.codex].config_dir` slots instead); these names are accepted by `add --account`, `launch --account`, `session set <id> account`, `session switch-account`, and the account rows in the TUI's New Session and Edit Session dialogs.
+Lists profiles that configure a Claude `config_dir` (with `--harness`, the slots of that harness instead, e.g. `[profiles.<name>.codex].config_dir`); these names are accepted by `add --account`, `launch --account`, `session set <id> account`, `session switch-account`, and the account rows in the TUI's New Session and Edit Session dialogs.
 
 Each row reports the slot name, its config dir, and whether that directory exists yet — a configured account with no directory has never been logged in (`CLAUDE_CONFIG_DIR=<dir> claude`, then `/login`). The `--json` form carries the same three fields (`name`, `config_dir`, `exists`).
 
@@ -918,14 +918,15 @@ agent-deck session switch <session> --to-harness codex --confirm-context-loss \
 Same-harness Claude/Codex account switches copy the exact conversation and
 resume natively. Cross-harness moves between any built-in harnesses (Claude,
 Codex, Pi, Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot, Crush,
-Muse, Cursor, Antigravity, Devin, DeepSeek) stage a t3code-style portable
+Muse, Cursor, Antigravity, Devin; DeepSeek as a source only) stage a portable
 handoff into a fresh target: a budgeted selection prioritizing the latest
 user/assistant turns, the original request, and rendered command/file/tool
 activity (inputs, status, exit code). OpenCode reads both legacy JSON storage
 and SQLite-backed stores (`opencode.db` v2 tables and the legacy tables).
 Sources use exact session IDs; unsupported stores are refused rather than
 guessed. Tool output is omitted by default; `--include-tool-output` opts into a
-2000-byte tail with common secret shapes redacted (best-effort). An oversized
+2000-byte tail. Messages, command text, other tool inputs and changed file names
+are always sent, with common secret shapes redacted (best-effort). An oversized
 newest turn is truncated with `[truncated]`; a transcript with no readable
 conversation is refused. Reasoning, attachments and raw tool state are
 excluded; omitted items are referenced by ID and remain in the source

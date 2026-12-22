@@ -23,7 +23,7 @@ func stubTargetLookPath(t *testing.T) {
 }
 
 func TestAllBuiltinHarnessesHaveSwitchPathsAndFreshTargetPlans(t *testing.T) {
-	withTempAgentDeckHome(t, "[deepseek]\nprofile = \"tui\"\n")
+	withTempAgentDeckHome(t, "")
 	harnesses := []string{
 		"antigravity", "claude", "codex", "gemini", "opencode",
 		"pi", "omp", "copilot", "crush", "muse", "cursor",
@@ -42,10 +42,12 @@ func TestAllBuiltinHarnessesHaveSwitchPathsAndFreshTargetPlans(t *testing.T) {
 		}
 	}
 	paneTargets := map[string]bool{
-		"antigravity": true, "opencode": true, "omp": true, "hermes": true, "kimi": true,
-		"copilot": true, "crush": true, "muse": true, "cursor": true, "devin": true, "deepseek": true,
+		"antigravity": true, "hermes": true, "kimi": true, "crush": true, "muse": true, "cursor": true, "devin": true,
 	}
 	for _, target := range harnesses {
+		if target == "deepseek" {
+			continue // a source only: TestDeepSeekTargetRefused
+		}
 		for _, source := range harnesses {
 			plan, err := BuildFreshTargetLaunchPlan(syntheticTransferExport(source), FreshTargetLaunchOptions{TargetHarness: target})
 			if err != nil {
@@ -63,9 +65,9 @@ func TestAllBuiltinHarnessesHaveSwitchPathsAndFreshTargetPlans(t *testing.T) {
 				t.Errorf("plan %q -> %q prompt delivery = %q, want positional argument", source, target, plan.PromptDelivery)
 			}
 			switch target {
-			case "deepseek":
-				if !strings.Contains(strings.Join(plan.NativeArgs, " "), "--profile tui") {
-					t.Errorf("deepseek plan native args = %v, want --profile tui", plan.NativeArgs)
+			case "opencode", "copilot":
+				if plan.PromptFlag == "" {
+					t.Errorf("%s plan has no prompt option", target)
 				}
 			case "omp", "pi":
 				if plan.SessionDir == "" {
@@ -537,15 +539,14 @@ func TestDeepSeekCrossHarnessStartSkipsWebOrHeadlessTaskValidation(t *testing.T)
 }
 
 func TestCrossHarnessPlanCommandSupportsEveryTarget(t *testing.T) {
-	home := withTempAgentDeckHome(t, "[deepseek]\nprofile = \"tui\"\n")
+	home := withTempAgentDeckHome(t, "")
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 	paneTargets := map[string]bool{
-		"antigravity": true, "opencode": true, "omp": true, "hermes": true, "kimi": true,
-		"copilot": true, "crush": true, "muse": true, "cursor": true, "devin": true, "deepseek": true,
+		"antigravity": true, "hermes": true, "kimi": true, "crush": true, "muse": true, "cursor": true, "devin": true,
 	}
 	for _, target := range []string{
 		"antigravity", "claude", "codex", "gemini", "opencode", "pi", "omp",
-		"hermes", "kimi", "copilot", "crush", "muse", "cursor", "devin", "deepseek",
+		"hermes", "kimi", "copilot", "crush", "muse", "cursor", "devin",
 	} {
 		t.Run(target, func(t *testing.T) {
 			plan, err := BuildFreshTargetLaunchPlan(syntheticTransferExport("claude"), FreshTargetLaunchOptions{TargetHarness: target})
@@ -573,6 +574,8 @@ func TestCrossHarnessPlanCommandSupportsEveryTarget(t *testing.T) {
 				}
 			} else if !embedded {
 				t.Fatalf("non-pane target %s did not embed the prompt argument", target)
+			} else if plan.PromptFlag != "" && !strings.HasSuffix(command, " "+plan.PromptFlag) {
+				t.Fatalf("target %s has arguments between its prompt option and the prompt:\n%s", target, command)
 			}
 			if strings.Contains(command, "handoff prompt payload") || !strings.Contains(command, plan.PayloadPath) {
 				t.Fatalf("target %s command did not reference the staged payload safely:\n%s", target, command)
@@ -821,15 +824,8 @@ func TestSoleCrushSessionIDRefusesAmbiguity(t *testing.T) {
 	}
 }
 
-func TestFreshTargetPlanUsesDeepSeekProfileAndKimiHome(t *testing.T) {
-	withTempAgentDeckHome(t, "[deepseek]\nprofile = \"tui\"\n[kimi]\nconfig_dir = \"/srv/kimi-work\"\n")
-	deepseek, err := BuildFreshTargetLaunchPlan(syntheticTransferExport("claude"), FreshTargetLaunchOptions{TargetHarness: "deepseek"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(deepseek.NativeArgs, " ") != "--profile tui" || deepseek.PromptDelivery != handoffPromptPane {
-		t.Fatalf("DeepSeek plan = %q via %q", deepseek.NativeArgs, deepseek.PromptDelivery)
-	}
+func TestFreshTargetPlanUsesKimiHome(t *testing.T) {
+	withTempAgentDeckHome(t, "[kimi]\nconfig_dir = \"/srv/kimi-work\"\n")
 	kimi, err := BuildFreshTargetLaunchPlan(syntheticTransferExport("claude"), FreshTargetLaunchOptions{TargetHarness: "kimi"})
 	if err != nil {
 		t.Fatal(err)
@@ -860,11 +856,12 @@ func TestObserveTarget_HookCwdThroughSymlink(t *testing.T) {
 	}
 }
 
-func TestDeepSeekTargetRefusedWithoutInteractiveProfile(t *testing.T) {
+func TestDeepSeekTargetRefused(t *testing.T) {
 	for name, config := range map[string]string{
 		"default web": "",
 		"web":         "[deepseek]\nprofile = \"web\"\n",
 		"headless":    "[deepseek]\nprofile = \"headless\"\n",
+		"custom":      "[deepseek]\nprofile = \"tui\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			withTempAgentDeckHome(t, config)
@@ -875,7 +872,7 @@ func TestDeepSeekTargetRefusedWithoutInteractiveProfile(t *testing.T) {
 				t.Fatalf("refusal = %+v, want target-profile-not-interactive", preview.Refusal)
 			}
 			if _, err := BuildFreshTargetLaunchPlan(syntheticTransferExport("claude"), FreshTargetLaunchOptions{TargetHarness: "deepseek"}); err == nil {
-				t.Fatal("launch plan built for a DeepSeek profile that cannot continue a conversation")
+				t.Fatal("launch plan built for a DeepSeek target")
 			}
 		})
 	}
