@@ -302,6 +302,7 @@ func TestR2Add_Point3_SnapshotRemoteSessionsNoDeadlock(t *testing.T) {
 	writerDone := make(chan struct{})
 	go func() {
 		h.remoteSessionsMu.Lock()
+		h.remotePolls["dev"] = session.RemotePollState{Unreachable: true, LastOKAt: now}
 		h.remoteSessionsMu.Unlock()
 		close(writerDone)
 	}()
