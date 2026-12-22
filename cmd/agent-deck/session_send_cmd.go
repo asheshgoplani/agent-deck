@@ -112,6 +112,7 @@ func handleSessionSend(profile string, args []string) {
 	ignoreBudget := fs.Bool("ignore-budget", false, ignoreBudgetFlagHelp)
 	noTag := fs.Bool("no-tag", false, "Do not prefix the [agent-deck from:<id>] envelope a send from inside a session gets by default ([send] tag_sends)")
 	requireInputPrompt := fs.Bool("require-input-prompt", false, "Refuse with menu_open unless an input prompt is visible immediately before each keystroke batch")
+	requireDraftComposer := fs.Bool("require-draft-composer", false, "With --draft: refuse unless the target has a verified draft-capable agent composer, its live foreground process is that agent, and paste framed only")
 	sourceFlag := fs.String("source", "", sendSourceFlagHelp)
 	idempotencyKey := fs.String("idempotency-key", "", idempotencyKeyFlagHelp)
 	messageSHA256 := fs.String("message-sha256", "", "Refuse the send unless the message (trailing newlines trimmed) has this lowercase hex sha256; guards a message read from stdin over a link that can drop mid-upload")
@@ -198,6 +199,11 @@ func handleSessionSend(profile string, args []string) {
 	if *draft && (*wait || *stream || *noWait) {
 		out.Error("--draft is incompatible with --wait, --stream, and --no-wait", ErrCodeInvalidOperation)
 		exitCLI(1)
+	}
+
+	if *requireDraftComposer && !*draft {
+		out.Error("--require-draft-composer requires --draft", ErrCodeInvalidOperation)
+		exitCLI(2)
 	}
 
 	// #1578: --defer-if-busy holds delivery until the target is turn-finished;
@@ -405,13 +411,13 @@ func handleSessionSend(profile string, args []string) {
 		exitCLI(1)
 	}
 
-	// Guarded --draft (cross-host forwarded output): refuse targets without a
-	// verified multiline agent composer before waiting or touching the pane so
-	// untrusted text can never execute newlines as commands.
-	if *draft && *requireInputPrompt && !session.SupportsDraftComposer(inst.Tool) {
+	// --require-draft-composer (cross-host forwarded output): refuse targets
+	// without a verified multiline agent composer before waiting or touching
+	// the pane so untrusted text can never execute newlines as commands.
+	if *requireDraftComposer && !session.SupportsDraftComposer(inst.Tool) {
 		fire.skip()
 		out.ErrorWithData(
-			fmt.Sprintf("target session '%s' (%s) has no verified draft composer; refusing guarded --draft", inst.Title, inst.Tool),
+			fmt.Sprintf("target session '%s' (%s) has no verified draft composer; refusing --require-draft-composer", inst.Title, inst.Tool),
 			ErrCodeDeliveryFailed,
 			map[string]interface{}{"delivery": deliveryComposerBlocked, "untyped": true},
 		)
@@ -612,19 +618,26 @@ func handleSessionSend(profile string, args []string) {
 	// user review and submit manually.
 	if *draft {
 		fire.skip() // a pre-fill is not a fire
-		if *requireInputPrompt {
+		if *requireInputPrompt || *requireDraftComposer {
 			lock, err := session.AcquireSendLock(inst.ID, sendTargetLockWait)
 			if err != nil {
-				out.ErrorWithData(fmt.Sprintf("cannot guard draft: %v", err), ErrCodeDeliveryFailed, map[string]interface{}{"delivery": deliveryTargetBusy})
+				out.ErrorWithData(fmt.Sprintf("cannot guard draft: %v", err), ErrCodeDeliveryFailed, map[string]interface{}{"delivery": deliveryTargetBusy, "untyped": true})
 				exitCLI(1)
 			}
 			defer lock.Release()
 		}
 		draftTarget := newDraftTarget(tmuxSess, inst.Tool, *requireInputPrompt)
-		if err := executeDraft(draftTarget, message); err != nil {
+		var draftErr error
+		if *requireDraftComposer {
+			draftErr = executeStrictDraft(draftTarget, message)
+		} else {
+			draftErr = executeDraft(draftTarget, message)
+		}
+		if draftErr != nil {
+			err := draftErr
 			if guard, ok := draftTarget.(*promptGuardTarget); ok && guard.refused {
 				out.ErrorWithData(fmt.Sprintf("message not submitted to '%s': %v", inst.Title, err), ErrCodeDeliveryFailed,
-					map[string]interface{}{"delivery": deliveryMenuOpen})
+					map[string]interface{}{"delivery": deliveryMenuOpen, "untyped": guard.typedBatches == 0})
 				exitCLI(1)
 			}
 			var refused *send.InputBoundaryError
@@ -1784,14 +1797,21 @@ func newDraftTarget(tmuxSess sendRetryTarget, tool string, guarded bool) draftSe
 	return gated
 }
 
-// executeDraft pre-fills the prompt without pressing Enter. Real gated
-// targets paste through SendDraft (framed paste-buffer only, never degrading
-// to unframed send-keys -l).
+// executeDraft pre-fills the prompt without pressing Enter for ordinary local
+// `--draft` sends, keeping SendKeysChunked behaviour unchanged.
 func executeDraft(target draftSender, message string) error {
-	if strict, ok := target.(interface{ SendDraft(string) error }); ok {
-		return strict.SendDraft(message)
-	}
 	return target.SendKeysChunked(message)
+}
+
+// executeStrictDraft pre-fills the prompt for `--draft --require-draft-composer`
+// through SendDraft (framed paste-buffer only, live foreground agent check
+// right before paste, never degrading to unframed send-keys -l).
+func executeStrictDraft(target draftSender, message string) error {
+	strict, ok := target.(interface{ SendDraft(string) error })
+	if !ok {
+		return &send.InputBoundaryError{Typed: false, Reason: "target does not support verified draft paste"}
+	}
+	return strict.SendDraft(message)
 }
 
 // noWaitSendOptions returns the verification-loop options used by the
