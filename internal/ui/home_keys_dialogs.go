@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -1967,9 +1968,14 @@ func (h *Home) sendOutputToEndpoint(source, target sendOutputEndpoint) tea.Cmd {
 			}
 		}
 
-		// Truncate if too large
+		// Truncate if too large, backing up to a UTF-8 rune boundary so a
+		// multi-byte character is never split.
 		if len(content) > maxTransferSize {
-			content = content[:maxTransferSize] + "\n[Truncated at 500KB]"
+			cut := maxTransferSize
+			for cut > 0 && !utf8.RuneStart(content[cut]) {
+				cut--
+			}
+			content = content[:cut] + "\n[Truncated at 500KB]"
 		}
 
 		if crossHost {

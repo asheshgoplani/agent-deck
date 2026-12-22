@@ -126,6 +126,12 @@ func formatRemoteDeliveryOutcome(remoteName, targetTitle string, isDraft bool, r
 		if isDraft {
 			return "", nil
 		}
+		if res.Unconfirmed {
+			if cleanTitle != "" {
+				return fmt.Sprintf("Sent message to '%s' on %s (not confirmed)", cleanTitle, cleanRemote), nil
+			}
+			return fmt.Sprintf("Sent message on %s (not confirmed)", cleanRemote), nil
+		}
 		if cleanTitle != "" {
 			return fmt.Sprintf("Sent message to '%s' on %s", cleanTitle, cleanRemote), nil
 		}
@@ -144,9 +150,9 @@ func formatRemoteDeliveryOutcome(remoteName, targetTitle string, isDraft bool, r
 	case remotechat.DeliveryRefused:
 		if errors.Is(res.Err, remotechat.ErrUnsupported) {
 			if isDraft {
-				return "", fmt.Errorf("remote %q runs an older agent-deck that cannot guarantee draft-only delivery; run 'agent-deck remote update %s'", cleanRemote, cleanRemote)
+				return "", fmt.Errorf("cannot guarantee a draft on %s; update agent-deck on %s (agent-deck remote update %s)", cleanRemote, cleanRemote, cleanRemote)
 			}
-			return "", fmt.Errorf("remote %q runs an older agent-deck that lacks required send flags; run 'agent-deck remote update %s'", cleanRemote, cleanRemote)
+			return "", fmt.Errorf("cannot send to %s; update agent-deck on %s (agent-deck remote update %s)", cleanRemote, cleanRemote, cleanRemote)
 		}
 		detail := firstRemoteErrorLine(res.Detail)
 		if detail != "" {
@@ -155,13 +161,13 @@ func formatRemoteDeliveryOutcome(remoteName, targetTitle string, isDraft bool, r
 		return "", fmt.Errorf("%s refused on %s", noun, cleanRemote)
 	default: // remotechat.DeliveryUnknown
 		if errors.Is(res.Err, context.DeadlineExceeded) {
-			return "", fmt.Errorf("no answer from %s within %s; the %s may or may not have arrived", cleanRemote, remoteSendTimeout, noun)
+			return "", fmt.Errorf("no answer from %s within %s; the %s may or may not have arrived — check the remote session before sending again", cleanRemote, remoteSendTimeout, noun)
 		}
 		detail := firstRemoteErrorLine(res.Detail)
 		if detail != "" {
-			return "", fmt.Errorf("%s delivery to %s unknown (%s); the %s may or may not have arrived", noun, cleanRemote, detail, noun)
+			return "", fmt.Errorf("%s delivery to %s unknown (%s); the %s may or may not have arrived — check the remote session before sending again", noun, cleanRemote, detail, noun)
 		}
-		return "", fmt.Errorf("%s delivery to %s unknown; the %s may or may not have arrived", noun, cleanRemote, noun)
+		return "", fmt.Errorf("%s delivery to %s unknown; the %s may or may not have arrived — check the remote session before sending again", noun, cleanRemote, noun)
 	}
 }
 

@@ -213,7 +213,21 @@ func sendWrappedOutputToEndpoint(target sendOutputEndpoint, wrapped string, cros
 // snapshotRemoteSessionsForOutput copies the cached remote session rows for
 // the send-output picker without holding the cache lock while the dialog runs.
 // Remotes currently in offline backoff are omitted as targets.
+// remoteLatencyMu is sampled and released before remoteSessionsMu is acquired
+// so the method never holds two locks at once or nests remoteSessionsMu.RLock().
 func (h *Home) snapshotRemoteSessionsForOutput() map[string][]session.RemoteSessionInfo {
+	h.remoteLatencyMu.RLock()
+	var linkDown map[string]bool
+	if len(h.remoteLatency) > 0 {
+		linkDown = make(map[string]bool, len(h.remoteLatency))
+		for name, lat := range h.remoteLatency {
+			if lat.Offline && !lat.MeasuredAt.IsZero() && time.Since(lat.MeasuredAt) <= remoteLinkUpFreshness {
+				linkDown[name] = true
+			}
+		}
+	}
+	h.remoteLatencyMu.RUnlock()
+
 	h.remoteSessionsMu.RLock()
 	defer h.remoteSessionsMu.RUnlock()
 	if len(h.remoteSessions) == 0 {
@@ -221,8 +235,10 @@ func (h *Home) snapshotRemoteSessionsForOutput() map[string][]session.RemoteSess
 	}
 	out := make(map[string][]session.RemoteSessionInfo, len(h.remoteSessions))
 	for name, rows := range h.remoteSessions {
-		if _, offline := h.remoteOffline(name); offline {
-			continue
+		if linkDown[name] {
+			if _, offline := h.remoteOfflineLocked(name); offline {
+				continue
+			}
 		}
 		out[name] = append([]session.RemoteSessionInfo(nil), rows...)
 	}

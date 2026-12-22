@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -254,25 +257,48 @@ func TestSendOutputRemoteSourceToRemoteTarget(t *testing.T) {
 }
 
 func TestSendOutputRemoteSourceToLocalTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix tmux test")
+	}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not available")
+	}
+
 	dir := t.TempDir()
-	marker := filepath.Join(dir, "tmux-calls")
-	script := `#!/bin/sh
-printf '%s\n' "$*" >> "$TMUX_MARKER"
-case "$*" in
-  *"display-message"*) printf '%%1\n'; exit 0 ;;
-  *"capture-pane"*) printf '› \n  gpt-5 · /work · Context 100%% left\n'; exit 0 ;;
-esac
-exit 0
-`
-	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o700); err != nil {
+	baseBin := buildFakeDraftAgent(t)
+	codexBin := filepath.Join(dir, "codex")
+	if err := os.Symlink(baseBin, codexBin); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("TMUX_MARKER", marker)
-	t.Setenv("HOME", t.TempDir())
+	frameFile := filepath.Join(dir, "frame.txt")
+	if err := os.WriteFile(frameFile, []byte("› \n  gpt-5 · /work · Context 100% left\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	capFile := filepath.Join(dir, "capture.bin")
+	socket := fmt.Sprintf("send-out-local-%d", os.Getpid())
+	sessName := "agentdeck_send_output_target"
+	if out, err := exec.Command("tmux", "-L", socket, "-f", "/dev/null",
+		"new-session", "-d", "-s", sessName, "-x", "120", "-y", "30",
+		"-e", "FAKE_AGENT_FRAME="+frameFile,
+		"-e", "FAKE_AGENT_CAPTURE="+capFile,
+		codexBin).CombinedOutput(); err != nil {
+		t.Fatalf("start tmux: %v: %s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("tmux", "-L", socket, "kill-server").Run() })
 
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		capOut, err := exec.Command("tmux", "-L", socket, "capture-pane", "-p", "-t", sessName).Output()
+		if err == nil && strings.Contains(string(capOut), "gpt-5") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+
+	t.Setenv("HOME", t.TempDir())
 	targetInst := session.NewInstanceWithTool("local target", dir, "codex")
-	targetInst.SetTmuxSessionForTest(tmux.ReconnectSessionLazy("agentdeck_send_output_target", targetInst.ID, dir, "codex", "waiting"))
+	targetInst.SetTmuxSessionForTest(&tmux.Session{Name: sessName, SocketName: socket})
 	target := localOutputEndpoint(targetInst)
 
 	origFetch := fetchRemoteOutputContent
@@ -287,15 +313,25 @@ exit 0
 	if out.err != nil {
 		t.Fatalf("send output error: %v", out.err)
 	}
-	data, err := os.ReadFile(marker)
-	if err != nil {
-		t.Fatalf("fake tmux was not called: %v", err)
+
+	var data []byte
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		data, _ = os.ReadFile(capFile)
+		if strings.Contains(string(data), "remote answer") {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
 	}
-	if !strings.Contains(string(data), "load-buffer") || !strings.Contains(string(data), "paste-buffer -p -r -d") {
-		t.Fatalf("expected framed paste-buffer -p -r -d, got:\n%s", data)
+	got := string(data)
+	if !strings.Contains(got, "\x1b[200~") || !strings.Contains(got, "\x1b[201~") {
+		t.Fatalf("expected bracketed-paste framing, got: %q", got)
 	}
-	if strings.Contains(string(data), "Enter") {
-		t.Fatalf("draft delivery pressed Enter:\n%s", data)
+	if !strings.Contains(got, "remote answer") {
+		t.Fatalf("missing remote answer in captured draft: %q", got)
+	}
+	if strings.HasSuffix(got, "\r") || strings.HasSuffix(got, "\n") {
+		t.Fatalf("draft delivery pressed Enter: %q", got)
 	}
 }
 

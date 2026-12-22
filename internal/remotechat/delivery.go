@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -36,14 +37,19 @@ const (
 // DeliveryResult summarizes one non-retrying remote send, queue, or draft
 // attempt.
 type DeliveryResult struct {
-	State  DeliveryState
-	SendID string
-	Detail string
-	Err    error
+	State       DeliveryState
+	Unconfirmed bool
+	SendID      string
+	Detail      string
+	Err         error
 }
 
 // ClassifySendOutcome maps a remotechat Send reply and error into the four
-// shared delivery states (sent, pending, refused, unknown).
+// shared delivery states (sent, pending, refused, unknown). Only answers that
+// prove nothing was queued (ErrUnsupported, ErrRefused, ErrNoSendID, or a
+// final failed/cancelled SendID) count as DeliveryRefused; everything else
+// (exit-0 cut JSON, transient non-exit-2 errors, transport errors, timeouts)
+// is DeliveryUnknown.
 func ClassifySendOutcome(reply SendReply, err error) DeliveryResult {
 	if reply.SendID != "" {
 		switch {
@@ -72,18 +78,12 @@ func ClassifySendOutcome(reply SendReply, err error) DeliveryResult {
 		return DeliveryResult{State: DeliveryUnknown, Err: ErrNoSendID}
 	}
 	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		return DeliveryResult{State: DeliveryUnknown, Detail: cleanDeliveryDetail(err.Error()), Err: err}
 	case errors.Is(err, ErrUnsupported):
 		return DeliveryResult{State: DeliveryRefused, Detail: cleanDeliveryDetail(err.Error()), Err: err}
 	case errors.Is(err, ErrRefused), errors.Is(err, ErrNoSendID):
 		return DeliveryResult{State: DeliveryRefused, Detail: cleanDeliveryDetail(err.Error()), Err: err}
-	case errors.Is(err, ErrKeyConflict):
-		return DeliveryResult{State: DeliveryUnknown, Detail: cleanDeliveryDetail(err.Error()), Err: err}
-	case isTransport(err):
-		return DeliveryResult{State: DeliveryUnknown, Detail: cleanDeliveryDetail(err.Error()), Err: err}
 	default:
-		return DeliveryResult{State: DeliveryRefused, Detail: cleanDeliveryDetail(err.Error()), Err: err}
+		return DeliveryResult{State: DeliveryUnknown, Detail: cleanDeliveryDetail(err.Error()), Err: err}
 	}
 }
 
@@ -135,9 +135,10 @@ func (r *SSHRemote) SendNow(ctx context.Context, session, text string) DeliveryR
 }
 
 // SendDraft pre-fills a remote agent composer (`x`) through
-// `session send --draft --require-input-prompt --json --no-tag --message-sha256=... --message-file=- -- <session>`
-// after probing that the remote supports all three flags. If the remote cannot
-// guarantee draft-only delivery, it refuses before sending anything. Never
+// `session send --draft --require-input-prompt --require-draft-composer --json --no-tag --message-sha256=... --message-file=- -- <session>`
+// after probing that the remote supports all four flags. Passing
+// --require-draft-composer also ensures an older binary rejects the command
+// during flag parsing before typing anything, even if a probe was wrong. Never
 // submits and never retries on its own.
 func (r *SSHRemote) SendDraft(ctx context.Context, session, text string) DeliveryResult {
 	if !componentRE.MatchString(session) {
@@ -152,13 +153,13 @@ func (r *SSHRemote) SendDraft(ctx context.Context, session, text string) Deliver
 		err := fmt.Errorf("%w: draft is larger than %d bytes", ErrRefused, MaxMessageBytes)
 		return DeliveryResult{State: DeliveryRefused, Detail: fmt.Sprintf("draft is larger than %d bytes", MaxMessageBytes), Err: err}
 	}
-	if err := r.probeSendFlags(ctx, &r.draftProbed, "-draft", "-require-input-prompt", "-message-sha256"); err != nil {
+	if err := r.probeSendFlags(ctx, &r.draftProbed, "-draft", "-require-input-prompt", "-require-draft-composer", "-message-sha256"); err != nil {
 		return classifyProbeError(ctx, err)
 	}
 	out := &cappedBuffer{max: maxAnswerBytes}
 	errOut := &headWriter{max: 64 << 10}
 	runErr := r.Runner.RunIO(ctx, strings.NewReader(text), out, errOut,
-		"session", "send", "--draft", "--require-input-prompt", "--json", "--no-tag",
+		"session", "send", "--draft", "--require-input-prompt", "--require-draft-composer", "--json", "--no-tag",
 		"--message-sha256="+messageSHA256(text), "--message-file=-", "--", session)
 	return classifyDraftReply(ctx, out, errOut, runErr)
 }
@@ -171,10 +172,7 @@ func classifyProbeError(ctx context.Context, err error) DeliveryResult {
 		wrapped := fmt.Errorf("%w: %v", ctx.Err(), err)
 		return DeliveryResult{State: DeliveryUnknown, Detail: cleanDeliveryDetail(wrapped.Error()), Err: wrapped}
 	}
-	if isTransport(err) {
-		return DeliveryResult{State: DeliveryUnknown, Detail: cleanDeliveryDetail(err.Error()), Err: err}
-	}
-	return DeliveryResult{State: DeliveryRefused, Detail: cleanDeliveryDetail(err.Error()), Err: err}
+	return DeliveryResult{State: DeliveryUnknown, Detail: cleanDeliveryDetail(err.Error()), Err: err}
 }
 
 func classifyImmediateReply(ctx context.Context, out *cappedBuffer, errOut *headWriter, runErr error) DeliveryResult {
@@ -186,13 +184,17 @@ func classifyImmediateReply(ctx context.Context, out *cappedBuffer, errOut *head
 		return DeliveryResult{State: DeliveryUnknown, Detail: cleanDeliveryDetail(err.Error()), Err: err}
 	}
 	var ans struct {
-		Success      bool   `json:"success"`
-		Muted        bool   `json:"muted"`
-		Delivery     string `json:"delivery"`
-		Confirmation string `json:"confirmation"`
-		Note         string `json:"note"`
-		Error        string `json:"error"`
-		Code         string `json:"code"`
+		Success         bool   `json:"success"`
+		Muted           bool   `json:"muted"`
+		MutedUntil      string `json:"muted_until"`
+		TriggerID       string `json:"trigger_id"`
+		Delivery        string `json:"delivery"`
+		Confirmation    string `json:"confirmation"`
+		Untyped         bool   `json:"untyped"`
+		ComposerResidue string `json:"composer_residue"`
+		Note            string `json:"note"`
+		Error           string `json:"error"`
+		Code            string `json:"code"`
 	}
 	parseErr := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &ans)
 	if runErr == nil {
@@ -201,16 +203,16 @@ func classifyImmediateReply(ctx context.Context, out *cappedBuffer, errOut *head
 			return DeliveryResult{State: DeliveryUnknown, Detail: cleanDeliveryDetail(err.Error()), Err: err}
 		}
 		if ans.Muted {
-			detail := cleanDeliveryDetail(ans.Note)
-			if detail == "" {
-				detail = "target is muted"
-			}
-			return DeliveryResult{State: DeliveryRefused, Detail: detail, Err: fmt.Errorf("%w: %s", ErrRefused, detail)}
+			reason := mutedReason(ans.TriggerID, ans.MutedUntil, ans.Note)
+			return DeliveryResult{State: DeliveryRefused, Detail: reason, Err: fmt.Errorf("%w: %s", ErrRefused, reason)}
 		}
 		switch {
 		case ans.Delivery == "queued":
 			return DeliveryResult{State: DeliveryPending, Detail: cleanDeliveryDetail(ans.Note)}
 		case ans.Confirmation == "unknown" || ans.Delivery == "delivered" || ans.Delivery == "unverified" || ans.Delivery == "queued_socket":
+			if ans.Success {
+				return DeliveryResult{State: DeliverySent, Unconfirmed: true, Detail: cleanDeliveryDetail(ans.Note)}
+			}
 			return DeliveryResult{State: DeliveryUnknown, Detail: cleanDeliveryDetail(ans.Note)}
 		case ans.Success:
 			return DeliveryResult{State: DeliverySent, Detail: cleanDeliveryDetail(ans.Note)}
@@ -219,20 +221,18 @@ func classifyImmediateReply(ctx context.Context, out *cappedBuffer, errOut *head
 			return DeliveryResult{State: DeliveryUnknown, Detail: detail}
 		}
 	}
-	if parseErr == nil && (ans.Delivery == "typed_not_submitted" || ans.Delivery == "socket_write_failed") {
-		detail := cleanDeliveryDetail(ans.Error)
-		err := fmt.Errorf("remote: %s: %w", detail, errRemoteAnswer)
-		return DeliveryResult{State: DeliveryUnknown, Detail: detail, Err: err}
+	if isUnknownFlagOutput(out, errOut) {
+		return DeliveryResult{State: DeliveryRefused, Detail: cleanDeliveryDetail(ErrUnsupported.Error()), Err: ErrUnsupported}
 	}
 	err := answerError(out, errOut, runErr)
-	if isTransport(err) {
-		return DeliveryResult{State: DeliveryUnknown, Detail: cleanDeliveryDetail(err.Error()), Err: err}
-	}
 	detail := cleanDeliveryDetail(ans.Error)
 	if detail == "" {
 		detail = cleanDeliveryDetail(err.Error())
 	}
-	return DeliveryResult{State: DeliveryRefused, Detail: detail, Err: fmt.Errorf("%w: %s", ErrRefused, detail)}
+	if provesNothingTyped(runErr, parseErr == nil, ans.Code, ans.Delivery, ans.Untyped, ans.ComposerResidue) {
+		return DeliveryResult{State: DeliveryRefused, Detail: detail, Err: fmt.Errorf("%w: %s", ErrRefused, detail)}
+	}
+	return DeliveryResult{State: DeliveryUnknown, Detail: detail, Err: err}
 }
 
 func classifyDraftReply(ctx context.Context, out *cappedBuffer, errOut *headWriter, runErr error) DeliveryResult {
@@ -244,11 +244,16 @@ func classifyDraftReply(ctx context.Context, out *cappedBuffer, errOut *headWrit
 		return DeliveryResult{State: DeliveryUnknown, Detail: cleanDeliveryDetail(err.Error()), Err: err}
 	}
 	var ans struct {
-		Success  bool   `json:"success"`
-		Delivery string `json:"delivery"`
-		Untyped  bool   `json:"untyped"`
-		Error    string `json:"error"`
-		Code     string `json:"code"`
+		Success         bool   `json:"success"`
+		Muted           bool   `json:"muted"`
+		MutedUntil      string `json:"muted_until"`
+		TriggerID       string `json:"trigger_id"`
+		Note            string `json:"note"`
+		Delivery        string `json:"delivery"`
+		Untyped         bool   `json:"untyped"`
+		ComposerResidue string `json:"composer_residue"`
+		Error           string `json:"error"`
+		Code            string `json:"code"`
 	}
 	parseErr := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &ans)
 	if runErr == nil {
@@ -256,21 +261,69 @@ func classifyDraftReply(ctx context.Context, out *cappedBuffer, errOut *headWrit
 			err := fmt.Errorf("remotechat: parse the remote draft answer: %w", errRemoteAnswer)
 			return DeliveryResult{State: DeliveryUnknown, Detail: cleanDeliveryDetail(err.Error()), Err: err}
 		}
+		if ans.Muted {
+			reason := mutedReason(ans.TriggerID, ans.MutedUntil, ans.Note)
+			return DeliveryResult{State: DeliveryRefused, Detail: reason, Err: fmt.Errorf("%w: %s", ErrRefused, reason)}
+		}
 		return DeliveryResult{State: DeliverySent}
 	}
-	if parseErr == nil && ans.Delivery == "typed_not_submitted" {
-		detail := cleanDeliveryDetail(ans.Error)
-		return DeliveryResult{State: DeliveryUnknown, Detail: detail, Err: fmt.Errorf("remote: %s: %w", detail, errRemoteAnswer)}
+	if isUnknownFlagOutput(out, errOut) {
+		return DeliveryResult{State: DeliveryRefused, Detail: cleanDeliveryDetail(ErrUnsupported.Error()), Err: ErrUnsupported}
 	}
 	err := answerError(out, errOut, runErr)
-	if isTransport(err) {
-		return DeliveryResult{State: DeliveryUnknown, Detail: cleanDeliveryDetail(err.Error()), Err: err}
-	}
 	detail := cleanDeliveryDetail(ans.Error)
 	if detail == "" {
 		detail = cleanDeliveryDetail(err.Error())
 	}
-	return DeliveryResult{State: DeliveryRefused, Detail: detail, Err: fmt.Errorf("%w: %s", ErrRefused, detail)}
+	if provesNothingTyped(runErr, parseErr == nil, ans.Code, ans.Delivery, ans.Untyped, ans.ComposerResidue) {
+		return DeliveryResult{State: DeliveryRefused, Detail: detail, Err: fmt.Errorf("%w: %s", ErrRefused, detail)}
+	}
+	return DeliveryResult{State: DeliveryUnknown, Detail: detail, Err: err}
+}
+
+// provesNothingTyped reports whether a failed remote `session send` response
+// proves zero keystrokes reached the target pane (exit 2 usage/validation/
+// unknown-session/digest-mismatch/composer refusal, budget refusal, explicit
+// untyped=true, composer_residue=none, or a pre-typing delivery refusal).
+// Everything else is treated as unknown so callers never blindly resend.
+func provesNothingTyped(runErr error, parsed bool, code, delivery string, untyped bool, composerResidue string) bool {
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 2 {
+		return true
+	}
+	if !parsed {
+		return false
+	}
+	if code == "BUDGET_EXCEEDED" || untyped || composerResidue == "none" {
+		return true
+	}
+	switch delivery {
+	case "menu_open", "composer_blocked", "target_busy", "line_too_long", "acceptance_refused":
+		return true
+	}
+	return false
+}
+
+func isUnknownFlagOutput(out *cappedBuffer, errOut *headWriter) bool {
+	return strings.Contains(out.String(), "flag provided but not defined") ||
+		strings.Contains(errOut.String(), "flag provided but not defined")
+}
+
+func mutedReason(triggerID, mutedUntil, note string) string {
+	tid := cleanDeliveryDetail(triggerID)
+	until := cleanDeliveryDetail(mutedUntil)
+	switch {
+	case tid != "" && until != "":
+		return fmt.Sprintf("muted by trigger %s until %s", tid, until)
+	case tid != "":
+		return fmt.Sprintf("muted by trigger %s", tid)
+	case until != "":
+		return fmt.Sprintf("muted until %s", until)
+	}
+	if clean := cleanDeliveryDetail(note); clean != "" {
+		return clean
+	}
+	return "target is muted"
 }
 
 func cleanDeliveryDetail(raw string) string {

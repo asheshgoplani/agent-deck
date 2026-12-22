@@ -11,7 +11,7 @@ import (
 
 const fullSendHelp = "Usage: agent-deck session send <id> <message> [options]\n" +
 	"  -draft\n  -idempotency-key string\n  -json\n  -message-sha256 string\n" +
-	"  -no-wait\n  -require-input-prompt\n"
+	"  -no-wait\n  -require-draft-composer\n  -require-input-prompt\n"
 
 func TestSSHRemote_SendNowStatuses(t *testing.T) {
 	t.Run("sent", func(t *testing.T) {
@@ -55,10 +55,10 @@ func TestSSHRemote_SendNowStatuses(t *testing.T) {
 			if args[len(args)-1] == "--help" {
 				return "", fullSendHelp, nil
 			}
-			return `{"success":false,"error":"session not running","delivery":"pane_gone"}`, "", exitErr(t)
+			return `{"success":false,"error":"interactive menu open","delivery":"menu_open","untyped":true}`, "", exitErr(t)
 		}}
 		res := (&SSHRemote{Runner: r}).SendNow(context.Background(), "s1", "hello")
-		if res.State != DeliveryRefused || !errors.Is(res.Err, ErrRefused) || !strings.Contains(res.Detail, "session not running") {
+		if res.State != DeliveryRefused || !errors.Is(res.Err, ErrRefused) || !strings.Contains(res.Detail, "interactive menu open") {
 			t.Fatalf("res = %+v, want DeliveryRefused", res)
 		}
 	})
@@ -160,7 +160,7 @@ func TestSSHRemote_SendDraftGuardedAndFailClosed(t *testing.T) {
 			t.Fatalf("calls = %d, want 1 probe + 1 draft send", len(sends))
 		}
 		joined := strings.Join(sends[1], " ")
-		for _, want := range []string{"--draft", "--require-input-prompt", "--json", "--no-tag", "--message-sha256=", "--message-file=-", "-- s1"} {
+		for _, want := range []string{"--draft", "--require-input-prompt", "--require-draft-composer", "--json", "--no-tag", "--message-sha256=", "--message-file=-", "-- s1"} {
 			if !strings.Contains(joined, want) {
 				t.Fatalf("draft argv %q missing %q", joined, want)
 			}

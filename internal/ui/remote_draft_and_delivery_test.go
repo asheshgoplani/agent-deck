@@ -183,7 +183,7 @@ func TestCrossHostDraftSanitizesUntrustedOutputAndUsesGuardedDraft(t *testing.T)
 printf '%s\n' "$*" >> "$FAKE_SSH_CALLS"
 case "$*" in
   *"--help"*)
-    printf 'Usage: agent-deck session send\n  -draft\n  -require-input-prompt\n  -message-sha256\n  -json\n'
+    printf 'Usage: agent-deck session send\n  -draft\n  -require-input-prompt\n  -require-draft-composer\n  -message-sha256\n  -json\n'
     exit 0
     ;;
 esac
@@ -211,8 +211,8 @@ exit 0
 	if err != nil {
 		t.Fatalf("read calls: %v", err)
 	}
-	if !strings.Contains(string(calls), "--draft") || !strings.Contains(string(calls), "--require-input-prompt") {
-		t.Fatalf("remote draft argv missing --draft or --require-input-prompt:\n%s", calls)
+	if !strings.Contains(string(calls), "--draft") || !strings.Contains(string(calls), "--require-input-prompt") || !strings.Contains(string(calls), "--require-draft-composer") {
+		t.Fatalf("remote draft argv missing --draft, --require-input-prompt, or --require-draft-composer:\n%s", calls)
 	}
 	stdinBytes, err := os.ReadFile(stdinFile)
 	if err != nil {
@@ -240,9 +240,10 @@ func TestCrossHostDraftRefusesOldRemoteWithoutDraftGuarantee(t *testing.T) {
 		name string
 		help string
 	}{
-		{"missing draft", "Usage: agent-deck session send\n  -json\n  -message-sha256\n  -require-input-prompt\n"},
-		{"missing require-input-prompt", "Usage: agent-deck session send\n  -draft\n  -json\n  -message-sha256\n"},
-		{"missing message-sha256", "Usage: agent-deck session send\n  -draft\n  -json\n  -require-input-prompt\n"},
+		{"missing draft", "Usage: agent-deck session send\n  -json\n  -message-sha256\n  -require-draft-composer\n  -require-input-prompt\n"},
+		{"missing require-input-prompt", "Usage: agent-deck session send\n  -draft\n  -json\n  -message-sha256\n  -require-draft-composer\n"},
+		{"missing require-draft-composer", "Usage: agent-deck session send\n  -draft\n  -json\n  -message-sha256\n  -require-input-prompt\n"},
+		{"missing message-sha256", "Usage: agent-deck session send\n  -draft\n  -json\n  -require-draft-composer\n  -require-input-prompt\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sshScript := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FAKE_SSH_CALLS\"\ncase \"$*\" in\n  *\"--help\"*) printf '" + strings.ReplaceAll(tc.help, "\n", "\\n") + "'; exit 0 ;;\nesac\nprintf 'SHOULD_NOT_RUN\\n' >&2\nexit 0\n"
@@ -422,13 +423,13 @@ case "$*" in
   *"--help"*) printf 'Usage: agent-deck session send\n  -no-wait\n  -message-sha256\n  -json\n'; exit 0 ;;
 esac
 cat > /dev/null
-printf '{"success":false,"error":"menu open\x1b[31m!","delivery":"menu_open"}\n'
+printf '{"success":false,"error":"menu open\\u001b[31m!","delivery":"menu_open","untyped":true}\n'
 exit 1
 `
 		installFakeSSHForRemoteSendTest(t, "box", sshScript)
 		rs := &session.RemoteSessionInfo{ID: "r1", Title: "worker", Tool: "claude", Status: "running"}
 		out := quickRemoteMessageCmd("box", rs, promptSubmitMsg{remoteName: "box", remoteSessionID: "r1", text: "hi"})().(promptDeliveryMsg)
-		if out.err == nil || !strings.Contains(out.err.Error(), "refused on box") || strings.Contains(out.err.Error(), "\x1b") {
+		if out.err == nil || !strings.Contains(out.err.Error(), "refused on box") || !strings.Contains(out.err.Error(), "menu open!") || strings.Contains(out.err.Error(), "\x1b") {
 			t.Fatalf("err = %v", out.err)
 		}
 	})
@@ -502,7 +503,7 @@ func TestCrossHostDraft_TimeoutReportsUnknownAndNeverRetries(t *testing.T) {
 	sshScript := `#!/bin/sh
 case "$*" in
   *"--help"*)
-    printf 'Usage: agent-deck session send\n  -draft\n  -require-input-prompt\n  -message-sha256\n  -json\n'
+    printf 'Usage: agent-deck session send\n  -draft\n  -require-input-prompt\n  -require-draft-composer\n  -message-sha256\n  -json\n'
     exit 0
     ;;
 esac
