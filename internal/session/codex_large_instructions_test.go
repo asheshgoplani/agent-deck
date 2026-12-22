@@ -639,6 +639,9 @@ func TestCodexStagedCshAndTcshLoginAndNewlinePrompt(t *testing.T) {
 				t.Setenv("CODEX_HOME", codexHome)
 				t.Setenv("SHELL", shPath)
 				t.Setenv("TERM", "xterm")
+				// An exported variable named like a hand-off temporary must pass
+				// through untouched and never receive the launch command.
+				t.Setenv("c", "user-value")
 				require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o700))
 				require.NoError(t, os.MkdirAll(filepath.Join(project, ".codex"), 0o700))
 				require.NoError(t, PreAcceptCodexTrust(GetCodexConfigPath(codexHome), project))
@@ -651,7 +654,7 @@ func TestCodexStagedCshAndTcshLoginAndNewlinePrompt(t *testing.T) {
 
 				envDump := filepath.Join(t.TempDir(), "env.txt")
 				argDump := filepath.Join(t.TempDir(), "argv.txt")
-				recorder := fmt.Sprintf("#!/bin/sh\nprintf 'LOGIN=%%s;CSHRC=%%s;LEAK=%%s' \"$FROM_LOGIN\" \"$FROM_CSHRC\" \"$_AD_CODEX_LAUNCH\" > %s\nprintf '%%s\\0' \"$@\" > %s\n",
+				recorder := fmt.Sprintf("#!/bin/sh\nprintf 'LOGIN=%%s;CSHRC=%%s;LEAK=%%s;C=%%s' \"$FROM_LOGIN\" \"$FROM_CSHRC\" \"$_AD_CODEX_LAUNCH\" \"$c\" > %s\nprintf '%%s\\0' \"$@\" > %s\n",
 					shellescape.Quote(envDump), shellescape.Quote(argDump))
 				require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(recorder), 0o700))
 
@@ -688,7 +691,8 @@ func TestCodexStagedCshAndTcshLoginAndNewlinePrompt(t *testing.T) {
 				if v.expectLogin {
 					wantLogin = "yes"
 				}
-				require.Equal(t, "LOGIN="+wantLogin+";CSHRC=yes;LEAK=", string(gotEnv))
+				require.Equal(t, "LOGIN="+wantLogin+";CSHRC=yes;LEAK=;C=user-value", string(gotEnv),
+					"the hand-off must neither leak the launch command nor clobber an exported variable")
 
 				gotArgv, err := os.ReadFile(argDump)
 				require.NoError(t, err)

@@ -297,10 +297,11 @@ func (i *Instance) wrapLaunchShell(command string) string {
 			// and fail on literal newlines in "$argv[1]". A leading dash in
 			// argv[0] requests login semantics for both, and carrying the
 			// command in an env var cleared before exec keeps newlines and
-			// quotes out of csh's parser.
+			// quotes out of csh's parser. The inner bash moves it into a
+			// positional parameter, which is never exported to Codex.
 			return `bash -c '_AD_CODEX_LAUNCH=$1; export _AD_CODEX_LAUNCH; shift; exec -a -` + base +
 				` "$@"' bash ` + shellescape.Quote(command) + ` ` + shellescape.Quote(shell) +
-				` -i -c 'exec bash -c '"'"'c=$_AD_CODEX_LAUNCH; unset _AD_CODEX_LAUNCH; exec bash -c "$c"'"'"''`
+				` -i -c 'exec bash -c '"'"'set -- "$_AD_CODEX_LAUNCH"; unset _AD_CODEX_LAUNCH; exec bash -c "$1"'"'"''`
 		}
 	}
 	// Escape single quotes in the command for safe shell quoting
