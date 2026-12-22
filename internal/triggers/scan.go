@@ -218,8 +218,14 @@ func (s *sourceScan) describe(f *Found, command string) bool {
 
 // systemdSessionArgs lets direct ExecStart session commands share launchd's
 // option handling. Leave launch and shell wrappers on the text path.
-func systemdSessionArgs(args []string) []string {
-	if len(args) == 0 || filepath.Base(unquote(args[0])) != "agent-deck" {
+// systemd drops quotes before exec, so unquote first: a quoted option is
+// still an option.
+func systemdSessionArgs(tokens []string) []string {
+	args := make([]string, len(tokens))
+	for i, tok := range tokens {
+		args[i] = unquote(tok)
+	}
+	if len(args) == 0 || filepath.Base(args[0]) != "agent-deck" {
 		return nil
 	}
 	for i := 1; i < len(args); i++ {
@@ -327,7 +333,11 @@ func unwrapEnvArgs(args []string) []string {
 	for i < len(args) {
 		a := args[i]
 		if a == "--" {
+			// "--" ends env's options; assignments may still follow.
 			i++
+			for i < len(args) && strings.Contains(args[i], "=") {
+				i++
+			}
 			break
 		}
 		if a == "-u" || a == "--unset" || a == "-C" || a == "--chdir" {
