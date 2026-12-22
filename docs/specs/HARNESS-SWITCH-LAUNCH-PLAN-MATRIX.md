@@ -15,10 +15,11 @@ readiness.
 | Pi → Codex | `ExportPortableContext` (Pi source) | `codex -C <cwd> <context>` | configured Codex home or default |
 | any other built-in harness → any built-in harness | `ExportPortableContext` (that source's exact-ID reader) | the target's configured command; see prompt delivery below | target default, or a configured Claude/Codex/Antigravity/DeepSeek account |
 
-Prompt delivery: Claude, Codex, Pi, Gemini, and DeepSeek (headless) take the
+Prompt delivery: Claude, Codex, Pi, and Gemini take the
 staged payload as their final argument, read from the file inside the pane.
-OpenCode, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, and
-Devin get it typed into their pane once ready. An unconfirmed pane delivery
+OpenCode, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, Devin,
+and DeepSeek get it typed into their pane once ready. A DeepSeek target needs an
+interactive profile; web and headless are refused. An unconfirmed pane delivery
 stays pending and never supersedes the source.
 
 All cross-harness exports use the portable handoff selector: readable

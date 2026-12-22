@@ -259,18 +259,11 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		// Gemini CLI accepts the query as its final positional argument and
 		// starts interactive when run on a TTY.
 	case "deepseek":
-		// An installed interactive profile gets the handoff typed into its
-		// pane. The default web profile has no prompt to receive it, so web and
-		// headless both use the shipped headless profile, which takes the task
-		// as its final positional argument, answers once, and exits.
-		profile := (&Instance{Tool: "deepseek", GroupPath: group}).resolveDeepSeekProfile()
-		if DeepSeekProfileMode(profile) == deepSeekModeCustom {
-			plan.PromptDelivery = handoffPromptPane
-		} else {
-			profile = "headless"
-			plan.Cautions = append(plan.Cautions,
-				"DeepSeek's headless profile answers the handoff once and exits; configure an interactive [deepseek].profile to keep a session open")
+		profile, err := deepSeekTargetProfile(group)
+		if err != nil {
+			return nil, err
 		}
+		plan.PromptDelivery = handoffPromptPane
 		plan.NativeArgs = append(plan.NativeArgs, "--profile", profile)
 		if plan.TargetHome != "" {
 			plan.Environment["DSH_HOME"] = plan.TargetHome
@@ -306,6 +299,17 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 	plan.Fidelity.Exclusions = append(append([]string(nil), plan.Cautions...), plan.Fidelity.Exclusions...)
 	plan.Prompt = transferredPromptWithBoundary(export, sourceHarness, targetHarness, project, title, group, opts.CurrentPrompt, newHandoffBoundary())
 	return plan, nil
+}
+
+// deepSeekTargetProfile returns the interactive profile a DeepSeek target in
+// group boots. Web has no terminal prompt to receive a handoff and headless
+// answers one task and exits, so neither can take over a conversation.
+func deepSeekTargetProfile(group string) (string, error) {
+	profile := (&Instance{Tool: "deepseek", GroupPath: group}).resolveDeepSeekProfile()
+	if DeepSeekProfileMode(profile) != deepSeekModeCustom {
+		return "", fmt.Errorf("the DeepSeek profile %q cannot continue a conversation; set [deepseek].profile to an installed interactive profile", profile)
+	}
+	return profile, nil
 }
 
 // FreshTargetHandoffOptions carries per-request handoff inputs.

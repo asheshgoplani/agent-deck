@@ -23,6 +23,7 @@ func stubTargetLookPath(t *testing.T) {
 }
 
 func TestAllBuiltinHarnessesHaveSwitchPathsAndFreshTargetPlans(t *testing.T) {
+	withTempAgentDeckHome(t, "[deepseek]\nprofile = \"tui\"\n")
 	harnesses := []string{
 		"antigravity", "claude", "codex", "gemini", "opencode",
 		"pi", "omp", "copilot", "crush", "muse", "cursor",
@@ -42,7 +43,7 @@ func TestAllBuiltinHarnessesHaveSwitchPathsAndFreshTargetPlans(t *testing.T) {
 	}
 	paneTargets := map[string]bool{
 		"antigravity": true, "opencode": true, "omp": true, "hermes": true, "kimi": true,
-		"copilot": true, "crush": true, "muse": true, "cursor": true, "devin": true,
+		"copilot": true, "crush": true, "muse": true, "cursor": true, "devin": true, "deepseek": true,
 	}
 	for _, target := range harnesses {
 		for _, source := range harnesses {
@@ -63,8 +64,8 @@ func TestAllBuiltinHarnessesHaveSwitchPathsAndFreshTargetPlans(t *testing.T) {
 			}
 			switch target {
 			case "deepseek":
-				if !strings.Contains(strings.Join(plan.NativeArgs, " "), "--profile headless") {
-					t.Errorf("deepseek plan native args = %v, want --profile headless", plan.NativeArgs)
+				if !strings.Contains(strings.Join(plan.NativeArgs, " "), "--profile tui") {
+					t.Errorf("deepseek plan native args = %v, want --profile tui", plan.NativeArgs)
 				}
 			case "omp", "pi":
 				if plan.SessionDir == "" {
@@ -536,12 +537,11 @@ func TestDeepSeekCrossHarnessStartSkipsWebOrHeadlessTaskValidation(t *testing.T)
 }
 
 func TestCrossHarnessPlanCommandSupportsEveryTarget(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := withTempAgentDeckHome(t, "[deepseek]\nprofile = \"tui\"\n")
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
 	paneTargets := map[string]bool{
 		"antigravity": true, "opencode": true, "omp": true, "hermes": true, "kimi": true,
-		"copilot": true, "crush": true, "muse": true, "cursor": true, "devin": true,
+		"copilot": true, "crush": true, "muse": true, "cursor": true, "devin": true, "deepseek": true,
 	}
 	for _, target := range []string{
 		"antigravity", "claude", "codex", "gemini", "opencode", "pi", "omp",
@@ -857,5 +857,26 @@ func TestObserveTarget_HookCwdThroughSymlink(t *testing.T) {
 	evidence, ready := observeCrossHarnessEvidence(now, target, expected, now.Add(-time.Second), reader)
 	if !ready || evidence.Evidence != "hook-launch" {
 		t.Fatalf("evidence = %+v ready=%v, want the hook accepted through the symlink", evidence, ready)
+	}
+}
+
+func TestDeepSeekTargetRefusedWithoutInteractiveProfile(t *testing.T) {
+	for name, config := range map[string]string{
+		"default web": "",
+		"web":         "[deepseek]\nprofile = \"web\"\n",
+		"headless":    "[deepseek]\nprofile = \"headless\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			withTempAgentDeckHome(t, config)
+			stubTargetLookPath(t)
+			source := &Instance{ID: "src", Title: "src", ProjectPath: t.TempDir(), Tool: "gemini", GeminiSessionID: "196a60d9-6cfb-4069-8443-a78a64cedff5"}
+			preview := PreviewSwitch(nil, source, SwitchPreviewTarget{Harness: "deepseek"})
+			if preview.Refusal == nil || preview.Refusal.Code != "target-profile-not-interactive" {
+				t.Fatalf("refusal = %+v, want target-profile-not-interactive", preview.Refusal)
+			}
+			if _, err := BuildFreshTargetLaunchPlan(syntheticTransferExport("claude"), FreshTargetLaunchOptions{TargetHarness: "deepseek"}); err == nil {
+				t.Fatal("launch plan built for a DeepSeek profile that cannot continue a conversation")
+			}
+		})
 	}
 }

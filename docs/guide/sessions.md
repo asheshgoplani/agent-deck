@@ -168,11 +168,11 @@ reader are refused rather than guessed. Muse and DeepSeek record no
 conversation ID per session, so the newest conversation in the working
 directory is used and the loss disclosure says so. Crush is refused when more
 than one of its conversations was active in the project since the session was
-created. A DeepSeek target uses your interactive `[deepseek].profile`; with the
-web or headless profile it answers the handoff once and exits.
+created. A DeepSeek target needs an interactive `[deepseek].profile`; the default web
+profile and headless are refused because neither can continue a conversation.
 
 Targets that take no prompt on their command line (OpenCode, OMP, Hermes, Kimi,
-Copilot, Crush, Muse, Cursor, Antigravity, and Devin) get the handoff typed into
+Copilot, Crush, Muse, Cursor, Antigravity, Devin, and DeepSeek) get the handoff typed into
 their pane once it is ready. If that delivery is not confirmed, the switch stays
 pending: the source remains active and the message names the staged handoff file.
 

@@ -376,6 +376,15 @@ func PreviewSwitchWithOptions(cfg *UserConfig, inst *Instance, target SwitchPrev
 			}
 			return preview
 		}
+		if targetHarness == "deepseek" {
+			if _, err := deepSeekTargetProfile(inst.GroupPath); err != nil {
+				preview.Refusal = &SwitchRefusal{
+					Code:    "target-profile-not-interactive",
+					Message: err.Error() + "; nothing was staged, copied or archived",
+				}
+				return preview
+			}
+		}
 		// A fresh cross-harness target starts the target CLI on this host (on
 		// a remote deck, the host the target runs on). Refuse before anything
 		// is staged, journaled, persisted or archived when it is absent; the
