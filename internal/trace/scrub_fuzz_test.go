@@ -71,12 +71,22 @@ func scrubFuzzSeeds() []string {
 		"-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----",
 		"-----BEGIN OPENSSH PRIVATE KEY-----\nabcdef",
 
-		// Authorization Bearer/Basic across whitespace kinds
+		// Authorization Bearer/Basic across every ASCII whitespace character
+		// (RE2 \s matches space, \t, \n, \r, \f; \v does not match \s today).
 		"basic 123456",
 		"BASIC 123456",
+		"Bearer abcdef",
 		"Bearer\t123456",
+		"Basic\t123456",
 		"Authorization: Bearer abc.def.ghi-123",
 		"Bearer\nabcdef",
+		"Basic\n123456",
+		"Bearer\rabcdef",
+		"Basic\r123456",
+		"Bearer\fabcdef",
+		"Basic\f123456",
+		"Bearer\vabcdef",
+		"Basic\v123456",
 		"basic\r\n123456",
 		"token=Bearer something_secret_val",
 		"token=basic something_secret_val",
