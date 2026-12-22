@@ -1616,17 +1616,19 @@ func (i *Instance) codexLaunchFits(command string) bool {
 	}
 	dir := i.EffectiveWorkingDir()
 	cwdBytes := len(tmux.FormatLiteral(dir)) + len(shellescape.Quote(dir))
+	// Match prepareCommand's handoff decision before exit-to-shell rewrites.
+	needsBash := i.codexLaunchNeedsBash(command)
 	command = buildSpawnPathExport(i.spawnPathDirs()) + i.wrapExitToShell(command)
-	wrapped, err := i.wrapLocalCommand(command)
+	wrapped, err := i.wrapLocalCommand(command, needsBash)
 	return err == nil && len(wrapped)+cwdBytes+overhead <= maxInlineLaunchBytes
 }
 
 const spawnPromptRead = "_ad_prompt=$(command -p cat < "
 
-// codexLaunchNeedsBash reports whether command carries the staged Codex launch
-// recorded by withLaunchIdentity or appendSpawnPrompt. Never parses command text.
+// codexLaunchNeedsBash checks the original launch against the staged command
+// recorded by the builder. Never infer staging from shell fragments in a prompt.
 func (i *Instance) codexLaunchNeedsBash(command string) bool {
-	return IsCodexCompatible(i.Tool) && i.codexLaunch.command != "" && strings.Contains(command, i.codexLaunch.command)
+	return i.codexLaunch.command != "" && IsCodexCompatible(i.Tool) && strings.Contains(command, i.codexLaunch.command)
 }
 
 // appendSpawnPrompt keeps short prompts inline and stages long ones only on

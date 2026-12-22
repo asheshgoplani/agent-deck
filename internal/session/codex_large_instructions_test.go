@@ -385,6 +385,58 @@ func TestCodexStagedInitScriptDoesNotBypassLaunchShellWrap(t *testing.T) {
 	})
 }
 
+// exit_to_shell can strip exec from an init script. A staged launch still
+// needs its Bash handoff even though the resulting command text has changed.
+func TestCodexStagedExitToShell(t *testing.T) {
+	for _, name := range []string{"fish", "csh", "tcsh", "bash", "zsh", "sh"} {
+		t.Run(name, func(t *testing.T) {
+			bin := remoteTestEnv(t)
+			shell, lookupErr := exec.LookPath(name)
+			if lookupErr != nil {
+				shell = "/bin/" + name
+			}
+			t.Setenv("SHELL", shell)
+			t.Setenv("TERM", "xterm")
+			home := t.TempDir()
+			t.Setenv("CODEX_HOME", home)
+			withConfig(t, &UserConfig{Shell: ShellSettings{InitScript: "exec 8</dev/null"}})
+			instructions := largeSpawnPrompt()
+			writeCodexDeveloperInstructions(t, home, instructions)
+			inst := &Instance{
+				ID: "exit-" + name, Tool: "codex", ProjectPath: t.TempDir(),
+				LaunchShell: boolPtr(true), ExitToShell: boolPtr(true),
+			}
+			const prompt = "review 'this' $HOME"
+			raw, embedded := inst.buildCodexCommandWithPrompt("codex", prompt)
+			require.True(t, embedded)
+			require.Contains(t, raw, "exec 8</dev/null")
+			prepared, _, err := inst.prepareCommand(raw)
+			require.NoError(t, err)
+			require.Less(t, len(prepared), tmuxCommandLimitBytes)
+
+			switch name {
+			case "bash", "zsh", "sh":
+				// These shells keep their original byte-for-byte launch shape.
+				cmd := inst.wrapSpawnPath(inst.wrapExitToShell(raw))
+				escaped := strings.ReplaceAll(cmd, "'", "'\"'\"'")
+				if name == "bash" {
+					escaped = "if [ -f ~/.bashrc ]; then source ~/.bashrc; fi; " + escaped
+				}
+				require.Equal(t, shell+" -il -c '"+escaped+"'", prepared)
+			default:
+				require.Contains(t, prepared, "exec bash -c")
+				if lookupErr == nil {
+					got := runLaunch(t, prepared, remoteHarnessRecorder(t, bin, "codex"), t.TempDir())
+					require.Len(t, got.args, 4)
+					require.Equal(t, "-c", got.args[0])
+					require.Equal(t, instructions+"\n\n"+inst.BuildIdentityPrompt(), tomlRoundTrip(t, got.args[1]))
+					require.Equal(t, []string{"--", prompt}, got.args[2:])
+				}
+			}
+		})
+	}
+}
+
 // F-2(a): Tracing turned on by init_script (e.g. fish-style `set -x FOO bar`)
 // must be turned off directly before the staged override read and staged prompt
 // read so instruction/prompt text never leaks onto stderr or the tmux pane.

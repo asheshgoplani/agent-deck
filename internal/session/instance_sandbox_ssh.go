@@ -272,6 +272,10 @@ func (i *Instance) launchShellEnabled() bool {
 // double-wrapping). SSH remote sessions are also excluded because the remote
 // SSH invocation should handle the login shell setup.
 func (i *Instance) wrapLaunchShell(command string) string {
+	return i.wrapLaunchShellWithHandoff(command, i.codexLaunchNeedsBash(command))
+}
+
+func (i *Instance) wrapLaunchShellWithHandoff(command string, needsBash bool) string {
 	if command == "" || i.IsSandboxed() || !i.launchShellEnabled() {
 		return command
 	}
@@ -289,7 +293,7 @@ func (i *Instance) wrapLaunchShell(command string) string {
 		// After shell startup, pass the whole command to one Bash so setup
 		// (init_script, env files), the staged read and Codex share one POSIX
 		// shell. In fish, read -r can print the override instead of assigning it.
-		if i.codexLaunchNeedsBash(command) {
+		if needsBash {
 			if base == "fish" {
 				return shellescape.Quote(shell) + ` -il -c 'exec bash -c "$argv[1]"' ` + shellescape.Quote(command)
 			}
@@ -317,6 +321,10 @@ func (i *Instance) wrapLaunchShell(command string) string {
 // All code paths that launch or respawn a tmux pane should use this instead of calling
 // applyWrapper/wrapForSandbox/wrapIgnoreSuspend individually.
 func (i *Instance) prepareCommand(cmd string) (string, string, error) {
+	// Decide on the original launch. Exit-to-shell can strip an exec from
+	// init_script, so the rewritten command may no longer match the builder's.
+	needsBash := i.codexLaunchNeedsBash(cmd)
+
 	// A launch token left pending by an earlier spawn that never replaced
 	// its pane is not this one's.
 	i.pendingLaunchToken, i.launchTokenPending = "", false
@@ -339,7 +347,7 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	// tmux replaced the pane (commitLaunchToken).
 	cmd, launchToken := i.withLaunchToken(cmd)
 
-	wrapped, err := i.wrapLocalCommand(cmd)
+	wrapped, err := i.wrapLocalCommand(cmd, needsBash)
 	if err != nil {
 		return "", "", err
 	}
@@ -366,13 +374,13 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 
 // wrapLocalCommand is also used to budget a Codex launch. Keep it free of
 // spawn side effects (launch tokens, tool probes, SSH and sandbox setup).
-func (i *Instance) wrapLocalCommand(cmd string) (string, error) {
+func (i *Instance) wrapLocalCommand(cmd string, needsBash bool) (string, error) {
 	// Launch-shell wrap SECOND, before user wrapper, so the interactive shell
 	// loads its startup files and then executes the complete command (with
 	// exit-to-shell suffix if enabled). This ensures env vars from ~/.zshrc,
 	// ~/.bashrc, etc. are available to the agent and any trailing shell
 	// (issue #1218). No-op unless opt-in.
-	cmd = i.wrapLaunchShell(cmd)
+	cmd = i.wrapLaunchShellWithHandoff(cmd, needsBash)
 
 	// Apply the user wrapper THIRD so that extra args folded into a
 	// "{command} --flag1 --flag2" wrapper template become part of the string
