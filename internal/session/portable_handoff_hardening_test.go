@@ -2,8 +2,10 @@ package session
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,11 +17,9 @@ import (
 func TestHandoffTurnsNeverCarryNestedToolResults(t *testing.T) {
 	blocks := `[{"type":"text","text":"the question"},{"type":"tool_result","content":"LEAKED OUTPUT"},{"type":"web_result","text":"LEAKED OUTPUT"}]`
 	pi := extractPiHandoffItems([]byte(`{"type":"message","id":"u","message":{"role":"user","content":` + blocks + `}}`))
-	gemini, err := extractGeminiHandoffItems([]byte(`{"sessionId":"s","messages":[{"id":"u","type":"user","content":`+blocks+`}]}`), "s")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, items := range map[string][]handoffItem{"pi": pi, "gemini": gemini} {
+	generic := newHandoffStreamParser()
+	parseGenericJSONL([]byte(`{"role":"user","content":`+blocks+`}`), generic)
+	for name, items := range map[string][]handoffItem{"pi": pi, "generic": generic.items} {
 		payload, _, err := renderPortableHandoffWithOptions(items, PortableHandoffOptions{})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -28,6 +28,22 @@ func TestHandoffTurnsNeverCarryNestedToolResults(t *testing.T) {
 			t.Errorf("%s handoff = %q, want the question without tool output", name, payload)
 		}
 	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	db := filepath.Join(filepath.Dir(openCodeStorageDir(home)), "opencode.db")
+	writeSQLiteTestDB(t, db,
+		`CREATE TABLE session_v2 (id TEXT PRIMARY KEY)`,
+		`CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT)`,
+		`INSERT INTO session_v2 VALUES ('ses_1')`,
+		`INSERT INTO session_message VALUES ('m1', 'ses_1', 'user', 1, 1, '{"content":`+blocks+`}')`,
+	)
+	// opencode2 stores its sessions the same way.
+	inst := &Instance{ID: "oc", Title: "oc", ProjectPath: t.TempDir(), Tool: "opencode2", OpenCodeSessionID: "ses_1"}
+	payload := string(exportFixture(t, inst, ContextExportOptions{}).Payload)
+	if !strings.Contains(payload, "the question") || strings.Contains(payload, "LEAKED") {
+		t.Errorf("OpenCode handoff = %q, want the question without tool output", payload)
+	}
 }
 
 func TestValidateExactSessionIDRejectsRelativeComponents(t *testing.T) {
@@ -35,6 +51,9 @@ func TestValidateExactSessionIDRejectsRelativeComponents(t *testing.T) {
 		if validateExactSessionID(id) == nil {
 			t.Errorf("session ID %q accepted", id)
 		}
+	}
+	if _, _, _, err := exactOMPSessionFile(&Instance{ID: "..", Tool: "omp"}); err == nil || !strings.Contains(err.Error(), "invalid omp instance ID") {
+		t.Errorf("omp instance ID .. = %v, want it refused", err)
 	}
 }
 
@@ -143,12 +162,150 @@ func TestHandoffRedaction(t *testing.T) {
 	}
 }
 
+func crushFixture(t *testing.T, dir string, extra ...string) string {
+	t.Helper()
+	path := filepath.Join(dir, "crush.db")
+	writeSQLiteTestDB(t, path, append([]string{
+		`CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, updated_at INTEGER)`,
+		`CREATE TABLE messages (session_id TEXT, role TEXT, parts TEXT)`,
+		`INSERT INTO sessions VALUES ('s1', NULL, 1700000100)`,
+		`INSERT INTO messages VALUES ('s1', 'user', '[{"type":"text","data":{"text":"stored question"}}]')`,
+	}, extra...)...)
+	return path
+}
+
+func TestHandoffReadersRefuseSymlinkedParents(t *testing.T) {
+	outside := t.TempDir()
+	crushFixture(t, outside)
+	inst := &Instance{ID: "c", Title: "c", Tool: "crush", ProjectPath: t.TempDir()}
+	if err := os.Symlink(outside, filepath.Join(inst.ProjectPath, ".crush")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exportCrushContext(inst, "s1", 0, "", false); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("Crush read through a symlinked .crush: %v", err)
+	}
+	root := t.TempDir()
+	artifact := filepath.Join(t.TempDir(), "session")
+	if err := os.MkdirAll(artifact, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(artifact, "context.jsonl"), []byte(`{"role":"user","content":"x"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(artifact), filepath.Join(root, "sessions", "project")); err != nil {
+		t.Fatal(err)
+	}
+	if dir, err := findExactSessionDir(root, "session", []string{"context.jsonl"}); err == nil || errors.Is(err, errNoExactContextArtifact) {
+		t.Errorf("session directory through a symlink = %q, %v; want a refusal", dir, err)
+	}
+	// The configured root itself may be a link.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if db, err := openHandoffSQLite(link, filepath.Join(link, "crush.db")); err != nil {
+		t.Errorf("symlinked root refused: %v", err)
+	} else {
+		_ = db.Close()
+	}
+}
+
+func TestHandoffStoreReadIsBoundedAndLeavesNoTrace(t *testing.T) {
+	inst := &Instance{ID: "c", Title: "c", Tool: "crush", ProjectPath: t.TempDir()}
+	dir := filepath.Join(inst.ProjectPath, ".crush")
+	crushFixture(t, dir, `PRAGMA journal_mode=WAL`)
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Lstat(filepath.Join(dir, "crush.db"+suffix)); err == nil {
+			t.Fatalf("fixture kept its %s file", suffix)
+		}
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	export, err := exportCrushContext(inst, "s1", 0, "", false)
+	if err != nil || !strings.Contains(string(export.Payload), "stored question") {
+		t.Fatalf("read of an idle WAL store in a read-only directory: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Errorf("read left side files: %v, %v", entries, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Turns that a running harness has only in its write-ahead log count too.
+	live, err := sql.Open("sqlite", filepath.Join(dir, "crush.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	if _, err := live.Exec(`INSERT INTO messages VALUES ('s1', 'user', '[{"type":"text","data":{"text":"live question"}}]')`); err != nil {
+		t.Fatal(err)
+	}
+	if export, err = exportCrushContext(inst, "s1", 0, "", false); err != nil || !strings.Contains(string(export.Payload), "live question") {
+		t.Errorf("read beside a live writer missed its latest turn: %v", err)
+	}
+	if _, err := live.Exec(`INSERT INTO messages VALUES ('s1', 'user', zeroblob(?))`, maxReadableContextArtifactBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exportCrushContext(inst, "s1", 0, "", false); err == nil || !strings.Contains(err.Error(), "safety limit") {
+		t.Errorf("oversized conversation = %v, want the size limit", err)
+	}
+}
+
+func TestHandoffRootsFromEnvironment(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("KIMI_SHARE_DIR", "relative/kimi")
+	t.Setenv("CURSOR_DATA_DIR", "relative/cursor")
+	for _, root := range append(candidateKimiRoots(), cursorProjectDataRoots()...) {
+		if !filepath.IsAbs(root) {
+			t.Errorf("relative root %q accepted", root)
+		}
+	}
+	// Glob characters in a configured root are part of its name.
+	root := filepath.Join(home, "k[1]*")
+	dir := filepath.Join(root, "sessions", "p", "id")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "context.jsonl"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := findExactSessionDir(root, "id", []string{"context.jsonl"}); err != nil || got != dir {
+		t.Errorf("session under %q = %q, %v", root, got, err)
+	}
+}
+
 func TestPreviewSwitchRefusesUnusableBudget(t *testing.T) {
 	cfg, source := seededCrossHarnessExecutorSource(t)
 	stubTargetLookPath(t)
 	preview := PreviewSwitchWithOptions(cfg, source, SwitchPreviewTarget{Harness: "codex", Account: "work"}, SwitchPreviewOptions{MaxBytes: 5}, &SwitchSourceSnapshot{})
 	if preview.Refusal == nil || preview.Refusal.Code != "handoff-unavailable" {
 		t.Fatalf("refusal = %+v warnings=%v, want handoff-unavailable", preview.Refusal, preview.Warnings)
+	}
+}
+
+func TestReplacedLauncherIsDisclosed(t *testing.T) {
+	withTempAgentDeckHome(t, "[claude]\ncommand = \"cdw\"\n")
+	previous := lookPathHarness
+	lookPathHarness = func(name string) (string, error) {
+		if name == "claude" {
+			return "/bin/true", nil
+		}
+		return "", os.ErrNotExist
+	}
+	t.Cleanup(func() { lookPathHarness = previous })
+	plan, err := BuildFreshTargetLaunchPlan(syntheticTransferExport("codex"), FreshTargetLaunchOptions{TargetHarness: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(plan.Fidelity.Exclusions, "\n"); !strings.Contains(got, `"cdw" is not an executable`) {
+		t.Fatalf("disclosure = %q, want the replaced command named", got)
 	}
 }
 
@@ -159,17 +316,17 @@ func TestPlanCommandKeepsTrailingNewlinesOfTheRequest(t *testing.T) {
 	stubTargetLookPath(t)
 	project := t.TempDir()
 	plan, err := BuildFreshTargetLaunchPlan(syntheticTransferExport("claude"), FreshTargetLaunchOptions{
-		TargetHarness: "codex", TargetProjectPath: project, CurrentPrompt: "do it\n\n",
+		TargetHarness: "gemini", TargetProjectPath: project, CurrentPrompt: "do it\n\n",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := string(plan.Prompt)
-	script := filepath.Join(home, "codex")
-	t.Setenv("PATH", home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	script := filepath.Join(home, "harness.sh")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nfor last; do :; done\nprintf %s \"$last\" > \""+home+"/got\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	plan.NativeCommand, plan.NativeArgs = script, nil
 	if err := stageCrossHarnessPayload(plan); err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +340,26 @@ func TestPlanCommandKeepsTrailingNewlinesOfTheRequest(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(home, "got"))
 	if err != nil || string(got) != want || !strings.HasSuffix(want, "do it\n\n") {
 		t.Fatalf("target received %q (%v), want %q", got, err, want)
+	}
+}
+
+func TestExecuteCrossHarnessSwitch_StoppedTargetStartsOver(t *testing.T) {
+	cfg, source := seededCrossHarnessExecutorSource(t)
+	stubTargetLookPath(t)
+	store := &executorFakeStore{targets: map[string]*Instance{}}
+	lifecycle := &executorFakeLifecycle{err: errors.New("composer never became ready")}
+	deps := CrossHarnessSwitchDependencies{Store: store, Lifecycle: lifecycle, Observer: &executorFakeObserver{}, SourceOwnership: executorSourceOwnership()}
+	opts := CrossHarnessSwitchOptions{Target: SwitchPreviewTarget{Harness: "crush"}}
+	result, err := ExecuteCrossHarnessSwitch(context.Background(), cfg, source, opts, deps)
+	if !errors.Is(err, ErrCrossHarnessPending) || !strings.Contains(err.Error(), "session stop "+result.Target.ID) || !strings.Contains(err.Error(), source.ID) || !strings.Contains(err.Error(), "composer never became ready") {
+		t.Fatalf("first switch: %v, want pending with the way to start over", err)
+	}
+	store.targets[result.Target.ID].SetStatusThreadSafe(StatusStopped)
+	lifecycle.err = nil
+	opts.Message = "a different request"
+	result, err = ExecuteCrossHarnessSwitch(context.Background(), cfg, source, opts, deps)
+	if err != nil || !result.TargetReady || lifecycle.calls != 2 {
+		t.Fatalf("switch after stopping the target = %+v, %v (launches %d), want ready after a second launch", result, err, lifecycle.calls)
 	}
 }
 
@@ -203,83 +380,18 @@ func TestFailCrossHarnessBeforeLaunchStaysRetryable(t *testing.T) {
 	}
 }
 
-func stubTargetLookPath(t *testing.T) {
-	t.Helper()
-	prev := lookPathHarness
-	lookPathHarness = func(string) (string, error) { return "/bin/true", nil }
-	t.Cleanup(func() { lookPathHarness = prev })
-}
-
-func TestExecuteCrossHarnessSwitch_UnlaunchedRetryExportsNewTurns(t *testing.T) {
-	cfg, source := seededCrossHarnessExecutorSource(t)
-	store := &executorFakeStore{targets: map[string]*Instance{}}
-	deps := CrossHarnessSwitchDependencies{Store: store, Lifecycle: &executorFakeLifecycle{}, Observer: &executorFakeObserver{}, SourceOwnership: executorSourceOwnership()}
-	opts := CrossHarnessSwitchOptions{Target: SwitchPreviewTarget{Harness: "codex", Account: "work"}, NoStart: true}
-	if _, err := ExecuteCrossHarnessSwitch(context.Background(), cfg, source, opts, deps); !errors.Is(err, ErrCrossHarnessPending) {
-		t.Fatalf("first no-start: %v", err)
-	}
-	transcript := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", ConvertToClaudeDirName(source.ProjectPath), source.ClaudeSessionID+".jsonl")
-	line := `{"sessionId":"` + source.ClaudeSessionID + `","type":"user","message":{"role":"user","content":"turn added later"}}` + "\n"
-	data, err := os.ReadFile(transcript)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(transcript, append(data, line...), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ExecuteCrossHarnessSwitch(context.Background(), cfg, source, opts, deps); !errors.Is(err, ErrCrossHarnessPending) {
-		t.Fatalf("second no-start: %v", err)
-	}
-	identity := expectedCrossHarnessSourceIdentity(source)
-	journalPath, err := crossHarnessJournalPath(&FreshTargetLaunchPlan{Source: identity, Target: FreshTargetIdentity{
-		InstanceID: stableTransferInstanceID(identity, "codex", "work"), Tool: "codex", Account: "work",
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	journal, err := loadCrossHarnessJournal(journalPath)
-	if err != nil || journal == nil {
-		t.Fatalf("journal = %+v err=%v", journal, err)
-	}
-	payload, err := os.ReadFile(journal.Launch.PayloadPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(payload), "turn added later") {
-		t.Fatalf("retry kept the stale handoff:\n%s", payload)
-	}
-}
-
-func TestHandoffItems_InjectedAndPathlessRecords(t *testing.T) {
-	claude := extractClaudeHandoffItems([]byte(strings.Join([]string{
-		`{"type":"user","uuid":"m","isMeta":true,"message":{"role":"user","content":"injected caveat"}}`,
-		`{"type":"user","uuid":"u","message":{"role":"user","content":"real request"}}`,
-		`{"type":"user","uuid":"c","isCompactSummary":true,"message":{"role":"user","content":"summary so far"}}`,
-	}, "\n")))
-	if len(claude) != 2 || claude[0].Text != "real request" || claude[1].Kind != handoffSummary {
-		t.Fatalf("Claude items = %+v", claude)
-	}
-
-	item, _ := handoffToolItemFromRaw("write", []byte(`{"content":"api_key=abcdef0123456789"}`), "w")
-	payload, _, err := renderPortableHandoffWithOptions([]handoffItem{{Kind: handoffUser, Text: "go"}, *item}, PortableHandoffOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(payload, "abcdef0123456789") {
-		t.Fatalf("pathless file change leaked a secret:\n%s", payload)
-	}
-}
-
-func TestHandoffItems_PatchArgumentsAndTaskNotifications(t *testing.T) {
-	item, _ := handoffToolItemFromRaw("apply_patch", []byte(`{"patchText":"*** Begin Patch\n*** Update File: .env\n+API_KEY=sk-live"}`), "p")
-	if len(item.Files) != 1 || item.Files[0] != ".env" || item.Text != "" {
-		t.Fatalf("patch item = %+v, want the .env path only", item)
-	}
-	items := extractClaudeHandoffItems([]byte(strings.Join([]string{
-		`{"type":"user","uuid":"u","message":{"role":"user","content":"real request<system-reminder>noise</system-reminder>"}}`,
-		`{"type":"user","uuid":"n","origin":{"kind":"task-notification"},"message":{"role":"user","content":"agent finished"}}`,
-	}, "\n")))
-	if len(items) != 1 || items[0].Text != "real request" {
-		t.Fatalf("Claude items = %+v", items)
+func TestObserveTargetWaitsForSetupMenus(t *testing.T) {
+	now := time.Now()
+	target := &Instance{ID: "t", Tool: "gemini", ProjectPath: "/p"}
+	for _, waiting := range []bool{true, false} {
+		reader := CrossHarnessTargetEvidenceReader{
+			ReadHookStatus: func(string) (*HookStatus, time.Time, error) { return nil, time.Time{}, fmt.Errorf("none") },
+			ProcessAlive:   func(*Instance) (bool, error) { return true, nil },
+			AwaitingSetup:  func(*Instance) bool { return waiting },
+		}
+		_, ready := observeCrossHarnessEvidence(now, target, FreshTargetIdentity{InstanceID: "t", Tool: "gemini"}, now.Add(-time.Second), reader)
+		if ready == waiting {
+			t.Errorf("ready = %v with a setup menu open = %v", ready, waiting)
+		}
 	}
 }

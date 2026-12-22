@@ -2254,7 +2254,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		}
 	}
 	var validatedDeepSeekCommand string
-	if i.Tool == "deepseek" && message == "" {
+	if i.Tool == "deepseek" && message == "" && i.crossHarnessLaunch == nil {
 		var err error
 		validatedDeepSeekCommand, err = i.deepSeekStartCommand()
 		if err != nil {
@@ -2292,6 +2292,9 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	switch {
 	case i.crossHarnessLaunch != nil:
 		var launchErr error
+		if launchErr = i.beginCrossHarnessSpawn(); launchErr != nil {
+			return launchErr
+		}
 		command, promptEmbeddedInCommand, launchErr = crossHarnessPlanCommand(i, i.crossHarnessLaunch, message)
 		if launchErr != nil {
 			return launchErr

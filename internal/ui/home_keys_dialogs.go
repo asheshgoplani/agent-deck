@@ -1293,10 +1293,11 @@ func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if switchHarness == "" {
 				switchHarness = instTool
 			}
-			// A different harness is necessarily a bounded, lossy export. Show
+			// Unless the native conversation moves along, this is a bounded,
+			// lossy export, even between accounts of one harness. Show
 			// the same fidelity disclosure as the CLI preview and require an
 			// explicit confirmation before any target lifecycle operation.
-			if session.CanonicalSwitchHarnessForUI(switchHarness) != session.CanonicalSwitchHarnessForUI(instTool) {
+			if !session.SwitchCarriesConversation(instTool, switchHarness) {
 				cfg, _ := session.LoadUserConfig()
 				sourceSnapshot := h.switchSourceSnapshot(inst)
 				preview := session.PreviewSwitchWithMaxBytesAndSnapshot(cfg, inst, session.SwitchPreviewTarget{Harness: switchHarness, Account: accountSwitch}, session.DefaultHandoffMaxChars, &sourceSnapshot)

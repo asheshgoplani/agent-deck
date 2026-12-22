@@ -70,6 +70,9 @@ type ContextManifest struct {
 	Continuity     string                  `json:"continuity"` // native or transferred
 	Handoff        *PortableHandoffSummary `json:"handoff,omitempty"`
 	LossDisclosure []string                `json:"loss_disclosure,omitempty"`
+	// Cautions are losses specific to this export that a user must see before
+	// confirming, such as a source identity inferred from the workspace.
+	Cautions []string `json:"cautions,omitempty"`
 }
 
 // ContextExport contains no destination and performs no writes. Payload is a
@@ -100,10 +103,30 @@ func exportContext(inst *Instance, opts ContextExportOptions, portable bool) (*C
 		return exportClaudeContext(inst, opts.MaxBytes, portable, opts.CurrentPrompt, opts.IncludeToolOutput)
 	case IsCodexCompatible(inst.Tool):
 		return exportCodexContext(inst, opts.MaxBytes, portable, opts.CurrentPrompt, opts.IncludeToolOutput)
+	case IsAntigravityCompatible(inst.Tool):
+		return exportAntigravityContext(inst, opts.SessionID, opts.MaxBytes, opts.CurrentPrompt, opts.IncludeToolOutput)
+	case IsDevinCompatible(inst.Tool):
+		return exportDevinContext(inst, opts.SessionID, opts.MaxBytes, opts.CurrentPrompt, opts.IncludeToolOutput)
 	case inst.Tool == "gemini":
 		return exportGeminiContext(inst, opts.MaxBytes, opts.CurrentPrompt, opts.IncludeToolOutput)
 	case CanonicalToolName(inst.Tool) == "opencode":
-		return exportOpenCodeContext(inst, opts.MaxBytes, opts.CurrentPrompt, opts.IncludeToolOutput)
+		return exportOpenCodeAnyContext(inst, opts.MaxBytes, opts.CurrentPrompt, opts.IncludeToolOutput)
+	case inst.Tool == "omp":
+		return exportOMPContext(inst, opts.MaxBytes, opts.CurrentPrompt, opts.IncludeToolOutput)
+	case inst.Tool == "hermes":
+		return exportHermesContext(inst, opts.SessionID, opts.MaxBytes, opts.CurrentPrompt, opts.IncludeToolOutput)
+	case inst.Tool == "kimi":
+		return exportKimiContext(inst, opts.SessionID, opts.MaxBytes, opts.CurrentPrompt, opts.IncludeToolOutput)
+	case inst.Tool == "copilot":
+		return exportCopilotContext(inst, opts.SessionID, opts.MaxBytes, opts.CurrentPrompt, opts.IncludeToolOutput)
+	case inst.Tool == "crush":
+		return exportCrushContext(inst, opts.SessionID, opts.MaxBytes, opts.CurrentPrompt, opts.IncludeToolOutput)
+	case inst.Tool == "muse":
+		return exportMuseContext(inst, opts.SessionID, opts.MaxBytes, opts.CurrentPrompt, opts.IncludeToolOutput)
+	case inst.Tool == "cursor":
+		return exportCursorContext(inst, opts.SessionID, opts.MaxBytes, opts.CurrentPrompt, opts.IncludeToolOutput)
+	case inst.Tool == "deepseek":
+		return exportDeepSeekContext(inst, opts.SessionID, opts.MaxBytes, opts.CurrentPrompt, opts.IncludeToolOutput)
 	case inst.Tool == "pi":
 		sessionID := strings.TrimSpace(opts.SessionID)
 		if sessionID == "" {
@@ -504,6 +527,9 @@ func exportPortableArtifact(path string, source ContextSourceIdentity, format, c
 }
 
 func exportPortableArtifactWithOptions(path string, source ContextSourceIdentity, format, continuity string, maxBytes int, expectedID string, currentPrompt string, includeToolOutput bool) (*ContextExport, error) {
+	if canonical := canonicalPortableSourceHarness(source.Tool); canonical != "" {
+		source.Tool = canonical
+	}
 	data, err := readHandoffArtifactBounded(path, maxReadableContextArtifactBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read context artifact: %w", err)

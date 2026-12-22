@@ -93,17 +93,13 @@ func (d *EditSessionDialog) Show(inst *session.Instance) {
 			pillLabels:  []string{"Off", "Top", "Bottom"},
 			pillCursor:  pinCursorFor(inst.Pin)},
 	}
-	// Account slots are shown when the source can participate in a supported
-	// Claude/Codex/Pi transfer. The picker is a configured slot picker, not an
-	// OAuth verifier: labels disclose that authentication is not checked until
-	// the destination harness starts.
-	if session.IsClaudeCompatible(inst.Tool) || session.IsCodexCompatible(inst.Tool) || inst.Tool == "pi" {
+	// Account slots are shown whenever any configured destination has named
+	// slots, regardless of the source harness: every built-in agent source can
+	// switch into Claude, Codex, Antigravity, or DeepSeek accounts. The picker
+	// is a configured slot picker, not an OAuth verifier: labels disclose that
+	// authentication is not checked until the destination harness starts.
+	{
 		cfg, _ := session.LoadUserConfig()
-		// Create the target account row whenever any supported destination has
-		// configured slots. Pi has no source-account abstraction, but changing
-		// its target tool to Claude or Codex must expose that target's slots.
-		// The initial target is still the current tool, and tool-pill changes
-		// refresh the options below.
 		if len(session.ConfiguredAccountNamesForSwitch(cfg)) > 0 {
 			accounts := session.ConfiguredAccountNamesForHarness(cfg, inst.Tool)
 			opts, labels, cursor := accountPillsForInstance(inst.Account, accounts)
@@ -559,10 +555,10 @@ func accountFieldLabel(harness string) string {
 	switch session.CanonicalSwitchHarnessForUI(harness) {
 	case "pi":
 		return "Account for Pi (default only)"
-	case "claude", "codex":
+	case "claude", "codex", "antigravity", "deepseek":
 		return "Account for selected harness (configured; auth unverified)"
 	default:
-		return "Account (select a supported harness first)"
+		return "Account (select a configured harness first)"
 	}
 }
 
@@ -656,7 +652,7 @@ func (d *EditSessionDialog) switchSummary() string {
 	}
 	source := termtext.CleanField(fmt.Sprintf("%s/%s", d.sourceTool, displayEditAccount(d.sourceAccount)))
 	target := termtext.CleanField(fmt.Sprintf("%s/%s", targetHarness, displayEditAccount(targetAccount)))
-	if session.CanonicalSwitchHarnessForUI(targetHarness) == session.CanonicalSwitchHarnessForUI(d.sourceTool) {
+	if session.SwitchCarriesConversation(d.sourceTool, targetHarness) || (targetAccount == d.sourceAccount && session.CanonicalSwitchHarnessForUI(targetHarness) == session.CanonicalSwitchHarnessForUI(d.sourceTool)) {
 		return "Current: " + source + " → " + target + "\nsame-harness resume"
 	}
 	return "Current: " + source + " → NEW " + target + "\nsource kept"

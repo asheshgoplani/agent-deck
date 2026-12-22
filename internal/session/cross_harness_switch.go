@@ -198,13 +198,17 @@ const (
 )
 
 type crossHarnessLaunchBinding struct {
-	TargetHome    string            `json:"target_home,omitempty"`
-	SessionDir    string            `json:"session_dir,omitempty"`
-	NativeCommand string            `json:"native_command"`
-	NativeArgs    []string          `json:"native_args"`
-	Environment   map[string]string `json:"environment,omitempty"`
-	PayloadPath   string            `json:"payload_path"`
-	PayloadSHA256 string            `json:"payload_sha256"`
+	TargetHome    string   `json:"target_home,omitempty"`
+	SessionDir    string   `json:"session_dir,omitempty"`
+	NativeCommand string   `json:"native_command"`
+	NativeArgs    []string `json:"native_args"`
+	// PromptDelivery and TargetCommand must survive recovery: without the
+	// first a pane-delivery target would get its payload as an argv word.
+	PromptDelivery string            `json:"prompt_delivery,omitempty"`
+	TargetCommand  string            `json:"target_command,omitempty"`
+	Environment    map[string]string `json:"environment,omitempty"`
+	PayloadPath    string            `json:"payload_path"`
+	PayloadSHA256  string            `json:"payload_sha256"`
 }
 
 type crossHarnessJournal struct {
@@ -255,8 +259,8 @@ func crossHarnessTargetAbandoned(journal *crossHarnessJournal, target *Instance,
 
 func expectedCrossHarnessSourceIdentity(inst *Instance) ContextSourceIdentity {
 	tool := inst.Tool
-	if canonicalPortableSourceHarness(tool) == "opencode" {
-		tool = "opencode"
+	if canonical := canonicalPortableSourceHarness(tool); canonical != "" {
+		tool = canonical
 	}
 	sessionID := resolveSourceSessionID(inst)
 	if inst.Tool == "pi" {
@@ -337,6 +341,8 @@ func crossHarnessPlanFromJournal(journal *crossHarnessJournal, preview *SwitchPr
 		SessionDir:           journal.Launch.SessionDir,
 		NativeCommand:        journal.Launch.NativeCommand,
 		NativeArgs:           append([]string(nil), journal.Launch.NativeArgs...),
+		PromptDelivery:       journal.Launch.PromptDelivery,
+		TargetCommand:        journal.Launch.TargetCommand,
 		Environment:          cloneCrossHarnessStringMap(journal.Launch.Environment),
 		PayloadPath:          journal.Launch.PayloadPath,
 		PayloadSHA256:        journal.Launch.PayloadSHA256,
@@ -672,6 +678,18 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 	}
 	observeCtx, cancelObserve := context.WithTimeout(ctx, readinessTimeout)
 	defer cancelObserve()
+	if uncertainLaunch && plan.PromptDelivery == handoffPromptPane {
+		cause := ""
+		if journal.Failure != "" && !strings.HasPrefix(journal.Failure, "context delivery to the ") {
+			cause = " (" + journal.Failure + ")"
+		}
+		// The payload is typed after the process starts, so a live pane says
+		// nothing about whether it arrived. Superseding the source here would
+		// archive the only copy of the conversation behind an empty target.
+		return pendingCrossHarness(journalPath, journal, result, fmt.Sprintf(
+			"context delivery to the %s pane was not confirmed%s; the source stays active. Target %s may be running without the handoff, which is staged at %s. To start over, stop it (agent-deck session stop %s), or remove it if it has already exited (agent-deck session remove %s), then switch the source again by its ID, %s",
+			plan.Target.Tool, cause, target.ID, plan.PayloadPath, target.ID, target.ID, source.ID))
+	}
 	evidence, observeErr := deps.Observer.ObserveTarget(observeCtx, target, plan.Target)
 	if observeErr != nil {
 		contract := missingTargetContract(plan.Target.Tool) + ": " + observeErr.Error()
@@ -813,28 +831,35 @@ func stageCrossHarnessPayload(plan *FreshTargetLaunchPlan) error {
 }
 
 func validateStagedCrossHarnessPayload(plan *FreshTargetLaunchPlan) error {
+	_, err := readStagedCrossHarnessPayload(plan)
+	return err
+}
+
+// readStagedCrossHarnessPayload returns the staged handoff after checking that
+// it is the private regular file the launch binding names.
+func readStagedCrossHarnessPayload(plan *FreshTargetLaunchPlan) ([]byte, error) {
 	if plan == nil || plan.PayloadPath == "" || plan.PayloadSHA256 == "" {
-		return fmt.Errorf("cross-harness lifecycle plan has no staged payload binding")
+		return nil, fmt.Errorf("cross-harness lifecycle plan has no staged payload binding")
 	}
 	if err := ensureNoSymlinkPath(plan.PayloadPath); err != nil {
-		return fmt.Errorf("unsafe cross-harness handoff payload: %w", err)
+		return nil, fmt.Errorf("unsafe cross-harness handoff payload: %w", err)
 	}
 	info, err := os.Lstat(plan.PayloadPath)
 	if err != nil {
-		return fmt.Errorf("inspect cross-harness handoff payload: %w", err)
+		return nil, fmt.Errorf("inspect cross-harness handoff payload: %w", err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
-		return fmt.Errorf("cross-harness handoff payload is not a private regular file")
+		return nil, fmt.Errorf("cross-harness handoff payload is not a private regular file")
 	}
 	data, err := os.ReadFile(plan.PayloadPath)
 	if err != nil {
-		return fmt.Errorf("read cross-harness handoff payload: %w", err)
+		return nil, fmt.Errorf("read cross-harness handoff payload: %w", err)
 	}
 	sum := sha256.Sum256(data)
 	if hex.EncodeToString(sum[:]) != plan.PayloadSHA256 {
-		return fmt.Errorf("cross-harness handoff payload hash does not match launch binding")
+		return nil, fmt.Errorf("cross-harness handoff payload hash does not match launch binding")
 	}
-	return nil
+	return data, nil
 }
 
 const crossHarnessStaleHandoffDisclosure = "the source transcript changed after this handoff was launched; turns added since then are not in the target"
@@ -843,7 +868,7 @@ func launchBindingForPlan(plan *FreshTargetLaunchPlan) crossHarnessLaunchBinding
 	if plan == nil {
 		return crossHarnessLaunchBinding{}
 	}
-	binding := crossHarnessLaunchBinding{TargetHome: plan.TargetHome, SessionDir: plan.SessionDir, NativeCommand: plan.NativeCommand, PayloadPath: plan.PayloadPath, PayloadSHA256: plan.PayloadSHA256}
+	binding := crossHarnessLaunchBinding{TargetHome: plan.TargetHome, SessionDir: plan.SessionDir, NativeCommand: plan.NativeCommand, PromptDelivery: plan.PromptDelivery, TargetCommand: plan.TargetCommand, PayloadPath: plan.PayloadPath, PayloadSHA256: plan.PayloadSHA256}
 	binding.NativeArgs = append([]string(nil), plan.NativeArgs...)
 	if len(plan.Environment) > 0 {
 		binding.Environment = make(map[string]string, len(plan.Environment))
@@ -858,7 +883,7 @@ func crossHarnessPlanMatchesConfig(cfg *UserConfig, plan *FreshTargetLaunchPlan)
 	if plan == nil || plan.Target.InstanceID == "" || plan.Target.ProjectPath == "" || canonicalSwitchHarness(plan.Target.Tool) != plan.Target.Tool {
 		return fmt.Errorf("cross-harness launch plan has an invalid target binding")
 	}
-	if plan.NativeCommand != plan.Target.Tool || len(plan.NativeArgs) == 0 {
+	if strings.TrimSpace(plan.NativeCommand) == "" {
 		return fmt.Errorf("cross-harness launch plan has no exact native command binding")
 	}
 	if plan.Target.Account != "" {
@@ -881,11 +906,31 @@ func cloneCrossHarnessLaunchPlan(plan *FreshTargetLaunchPlan) *FreshTargetLaunch
 	return &clone
 }
 
+// beginCrossHarnessSpawn does the per-tool spawn bookkeeping that a planned
+// launch skips by not using the tool's own command builder: the start time that
+// keeps session discovery off older conversations in the same directory, and
+// the hook generation that lets a hook record the native session ID.
+func (i *Instance) beginCrossHarnessSpawn() error {
+	switch {
+	case CanonicalToolName(i.Tool) == "opencode":
+		i.OpenCodeStartedAt = time.Now().UnixMilli()
+	case IsAntigravityCompatible(i.Tool):
+		i.AntigravityStartedAt = time.Now().UnixMilli()
+	case i.Tool == "devin":
+		i.beginDevinSpawn()
+	case i.Tool == "hermes" || i.Tool == "kimi":
+		if _, err := i.seedHermesHookGeneration("running", true); err != nil {
+			return fmt.Errorf("seed %s hook generation: %w", i.Tool, err)
+		}
+	}
+	return nil
+}
+
 func crossHarnessPlanCommand(target *Instance, plan *FreshTargetLaunchPlan, _ string) (string, bool, error) {
 	if target == nil || plan == nil || !crossHarnessTargetMatches(target, plan.Target) || filepath.Clean(target.EffectiveWorkingDir()) != filepath.Clean(plan.Target.ProjectPath) {
 		return "", false, fmt.Errorf("cross-harness lifecycle target no longer matches its immutable launch plan")
 	}
-	if plan.NativeCommand != plan.Target.Tool || len(plan.NativeArgs) == 0 {
+	if strings.TrimSpace(plan.NativeCommand) == "" || canonicalSwitchHarness(plan.Target.Tool) == "" {
 		return "", false, fmt.Errorf("cross-harness lifecycle plan has no exact native command")
 	}
 	if err := validateStagedCrossHarnessPayload(plan); err != nil {
@@ -899,7 +944,11 @@ func crossHarnessPlanCommand(target *Instance, plan *FreshTargetLaunchPlan, _ st
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	prefix := target.buildEnvSourceCommand() + target.agentDeckEnvAssignments(target.Tool)
+	prefix := target.buildEnvSourceCommand()
+	if target.HermesHookGeneration != "" {
+		prefix += "export AGENTDECK_HOOK_GENERATION=" + shellescape.Quote(target.HermesHookGeneration) + " && "
+	}
+	prefix += target.agentDeckEnvAssignments(target.Tool)
 	for _, key := range keys {
 		prefix += key + "=" + shellescape.Quote(plan.Environment[key]) + " "
 	}
@@ -924,11 +973,17 @@ func crossHarnessPlanCommand(target *Instance, plan *FreshTargetLaunchPlan, _ st
 	for _, arg := range target.identityNativeArgs(plan.Target.Tool, plan.Environment["CODEX_HOME"]) {
 		args = append(args, shellescape.Quote(arg))
 	}
+	if plan.PromptFlag != "" {
+		args = append(args, shellescape.Quote(plan.PromptFlag))
+	}
 	// Command substitution drops trailing newlines; the added "x" keeps the
 	// request's own.
-	readPayload := shellescape.Quote(`payload=$(cat "$1" && printf x) || exit 1; payload=${payload%x}; shift; command=$1; shift; exec "$command" "$@" "$payload"`)
-	command := prefix + "sh -c " + readPayload + " agent-deck-handoff " + strings.Join(args, " ")
-	return command, true, nil
+	script := `payload=$(cat "$1" && printf x) || exit 1; payload=${payload%x}; shift; command=$1; shift; exec "$command" "$@"`
+	if plan.PromptDelivery != handoffPromptPane {
+		script += ` "$payload"`
+	}
+	command := prefix + "sh -c " + shellescape.Quote(script) + " agent-deck-handoff " + strings.Join(args, " ")
+	return command, plan.PromptDelivery != handoffPromptPane, nil
 }
 
 // preSeedCrossHarnessClaudeTrust marks a Claude target's working directory as
@@ -964,7 +1019,13 @@ func newCrossHarnessTarget(plan *FreshTargetLaunchPlan) *Instance {
 	target := NewInstanceWithGroupAndTool(plan.Target.Title, plan.Target.ProjectPath, plan.Target.GroupPath, plan.Target.Tool)
 	target.ID = plan.Target.InstanceID
 	target.Account = plan.Target.Account
-	target.Command = plan.NativeCommand
+	// The row keeps the harness's launcher name, as for any other session, so a
+	// restart resolves the configured command again. The resolved executable
+	// would read as a custom command and lose its configured arguments.
+	target.Command = plan.TargetCommand
+	if target.Command == "" {
+		target.Command = plan.NativeCommand
+	}
 	if target.tmuxSession != nil {
 		target.tmuxSession.InstanceID = target.ID
 	}
@@ -1128,7 +1189,29 @@ func (InstanceCrossHarnessLifecycle) StartTarget(ctx context.Context, target *In
 	// validated plan instead; it is never persisted or reused on recovery.
 	target.crossHarnessLaunch = cloneCrossHarnessLaunchPlan(plan)
 	defer func() { target.crossHarnessLaunch = nil }()
+	if plan.SessionDir != "" {
+		if err := ensureNoSymlinkPath(plan.SessionDir); err != nil {
+			return fmt.Errorf("unsafe target session directory: %w", err)
+		}
+		if err := os.MkdirAll(plan.SessionDir, 0o700); err != nil {
+			return fmt.Errorf("create target session directory: %w", err)
+		}
+		if err := os.Chmod(plan.SessionDir, 0o700); err != nil {
+			return fmt.Errorf("secure target session directory: %w", err)
+		}
+	}
 	// crossHarnessPlanCommand reads the already staged payload at exec time;
 	// passing it here would recreate the oversized tmux command failure.
-	return target.StartWithMessage("")
+	// TUIs without a verified initial-prompt argument receive the payload as a
+	// pane message once their fresh target is ready. Staging dropped the
+	// in-memory prompt, so the message is the hash-checked staged file.
+	message := ""
+	if plan.PromptDelivery == handoffPromptPane {
+		payload, err := readStagedCrossHarnessPayload(plan)
+		if err != nil {
+			return err
+		}
+		message = string(payload)
+	}
+	return target.StartWithMessage(message)
 }

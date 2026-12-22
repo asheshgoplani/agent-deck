@@ -118,11 +118,16 @@ credentials never leave the remote. See
 
 #### Switch a session's harness with a portable handoff
 
-`agent-deck session switch <session> --to-harness <claude|codex|pi> --confirm-context-loss`
-moves a session from Claude, Codex, Pi, Gemini, or OpenCode to a fresh Claude,
-Codex, or Pi target. The target receives a bounded portable handoff built from
-the exact source transcript, then supersedes the source row (archived and
-reversible). It never resumes the old provider's native session.
+`agent-deck session switch <session> --to-harness <harness> --confirm-context-loss`
+moves a session between any built-in agent harnesses handled by agent-deck:
+Claude, Codex, Pi, Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot,
+Crush, Muse, Cursor, Antigravity, Devin, and DeepSeek (as a source only). Every
+source projects its exact-ID local transcript into the portable handoff and every target starts
+a fresh session from it (same-harness portable moves are supported where native
+resume is not used; Claude→Claude and Codex→Codex keep their native resume
+paths). The target receives a bounded portable handoff built from the exact
+source transcript, then supersedes the source row (archived and reversible). It
+never resumes the old provider's native session.
 
 The handoff follows the t3code portable-handoff algorithm: the newest user and
 assistant turns, the original request, the latest command/file activity, and
@@ -161,12 +166,37 @@ agent-deck session switch my-project --to-harness codex --confirm-context-loss \
 
 The TUI exposes the same move in the Edit Session dialog (`Shift+P`): choose a
 different target harness and confirm the loss disclosure (tool output is not
-included from the TUI). Gemini and OpenCode are supported handoff sources;
-OpenCode support covers the legacy JSON storage tree only (SQLite-backed
-OpenCode sessions are refused explicitly). Fresh switch targets are Claude,
-Codex, and Pi. Remote sessions still refuse this locally and switch on their
-own host; `--message` and `--include-tool-output` are host-local and are not
-forwarded by `agent-deck remote <name> session switch`.
+included from the TUI). Every built-in harness is available as a source or
+target; OpenCode sources read both the legacy JSON storage and SQLite-backed
+stores (including OpenCode 2's `session_v2`/`session_message` tables). Sources
+use the session's exact conversation ID; storage formats without a supported
+reader are refused rather than guessed. Muse and DeepSeek record no
+conversation ID per session, so the newest conversation in the working
+directory is used and the loss disclosure says so. Crush is refused when more
+than one of its conversations was active in the project since the session was
+created. DeepSeek is a source only: its web and headless profiles cannot continue a
+conversation, and Agent Deck cannot recognize the input prompt of a custom profile.
+
+Claude, Codex, Pi, Gemini, OpenCode, OMP, and Copilot targets get the handoff as
+their start-up prompt. If one shows a sign-in or folder-trust screen, the switch
+stays pending with the source active; finish that screen in the target and repeat
+the switch. The other targets (Hermes, Kimi, Crush, Muse, Cursor, Antigravity, and
+Devin) get it typed into their pane once it is ready. If that delivery is not confirmed, the switch stays
+pending: the source remains active and the message names the staged handoff file.
+Repeating the switch never delivers the handoff twice. To start over, stop the
+unfinished target with `agent-deck session stop <target-id>` (or
+`agent-deck session remove <target-id>` if it has already exited) and switch the
+source again. Use its session ID: both sessions have the same title until then.
+A typed-into target that shows a login or setup screen is waited for up to 10
+minutes; interrupting the command leaves the source active.
+
+If the configured command of the target harness is not an executable on `PATH`
+(a shell alias, for example), the stock binary starts instead and the loss
+disclosure says so.
+
+Remote sessions still refuse cross-harness switching locally and switch on
+their own host; `--message` and `--include-tool-output` are host-local and are
+not forwarded by `agent-deck remote <name> session switch`.
 
 ### Session naming
 

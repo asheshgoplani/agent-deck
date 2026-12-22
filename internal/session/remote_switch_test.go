@@ -209,6 +209,8 @@ func TestSSHRunnerFetchAccountsForHarness(t *testing.T) {
 	for _, tc := range []struct{ harness, want string }{
 		{"claude", "accounts --json"},
 		{"codex", "accounts --harness codex --json"},
+		{"antigravity", "accounts --harness antigravity --json"},
+		{"deepseek", "accounts --harness deepseek --json"},
 	} {
 		got = nil
 		names, err := runner.FetchAccountsForHarness(context.Background(), tc.harness)

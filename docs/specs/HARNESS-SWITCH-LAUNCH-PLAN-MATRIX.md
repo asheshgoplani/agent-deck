@@ -13,11 +13,14 @@ readiness.
 | Codex → Pi | `ExportPortableContext` (Codex source) | Pi instance-scoped `--session-dir` | Pi default only |
 | Pi → Claude | `ExportPortableContext` (Pi source) | `claude --session-id <target-uuid> <context>` | configured Claude config dir or default |
 | Pi → Codex | `ExportPortableContext` (Pi source) | `codex -C <cwd> <context>` | configured Codex home or default |
-| Gemini → Claude/Codex/Pi | `ExportPortableContext` (Gemini source) | same fresh target shapes | target default or configured account |
-| OpenCode → Claude/Codex/Pi | `ExportPortableContext` (OpenCode legacy JSON storage) | same fresh target shapes | target default or configured account |
+| any other built-in harness → any built-in harness except DeepSeek | `ExportPortableContext` (that source's exact-ID reader) | the target's configured command; see prompt delivery below | target default, or a configured Claude/Codex/Antigravity account |
 
-SQLite-backed OpenCode sessions (`opencode.db`) are refused with an explicit
-error instead of being advertised as supported.
+Prompt delivery: Claude, Codex, Pi, Gemini, OMP, OpenCode (`--prompt`), and
+Copilot (`--interactive`) take the staged payload as their final argument, read
+from the file inside the pane. Hermes, Kimi, Crush, Muse, Cursor, Antigravity,
+and Devin get it typed into their pane once ready. DeepSeek is refused as a
+target. An unconfirmed pane delivery
+stays pending and never supersedes the source.
 
 All cross-harness exports use the portable handoff selector: readable
 user/assistant/summary/error turns plus rendered command/file/tool activity
@@ -35,8 +38,7 @@ context. The header/body boundary carries a random per-handoff delimiter, and
 content lines that resemble frame or role markers are neutralized. Existing
 switches that were launched reuse their staged payload after upgrade and refuse
 a changed continuation request; before launch, a retry exports the source again
-and replaces the staged file. Gemini and OpenCode are sources only; fresh targets
-remain Claude, Codex, and Pi.
+and replaces the staged file.
 
 Target IDs are deterministic for the source instance/session, target harness and
 account, so repeated previews describe the same target without reusing the
@@ -62,7 +64,7 @@ returns the matching target instance ID, a fresh native ID, and a ready event.
 
 | Path | CLI/TUI action | Success claim | Current runtime evidence |
 |---|---|---|---|
-| Claude/Codex/Pi/Gemini/OpenCode → different Claude/Codex/Pi | explicit target picker + loss confirmation creates a distinct target | only on correlated observer evidence | Claude/Codex use fresh per-instance hook evidence; Pi uses a fresh exact native session document; structured handoff acceptance remains pending until the target acts |
+| any built-in harness → any other built-in harness | explicit target picker + loss confirmation creates a distinct target | only on correlated observer evidence | Claude/Codex use fresh per-instance hook evidence; Pi uses a fresh exact native session document; other targets use a fresh hook event or a live process after a settle window; structured handoff acceptance remains pending until the target acts |
 | Same-harness Claude account | existing native journal path | existing native verifier only | unresolved findings remain release-blocking |
 | Same-harness Codex account | existing native journal path | existing native verifier only | unresolved findings remain release-blocking |
 | Pi named account | refused | never | Pi has default-account semantics only |

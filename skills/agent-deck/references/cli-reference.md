@@ -117,10 +117,10 @@ Notes:
 ### accounts - List named account slots
 
 ```bash
-agent-deck accounts [--harness claude|codex] [--json]
+agent-deck accounts [--harness claude|codex|antigravity|deepseek] [--json]
 ```
 
-Lists profiles that configure a Claude `config_dir` (with `--harness codex`, the `[profiles.<name>.codex].config_dir` slots instead); these names are accepted by `add --account`, `launch --account`, `session set <id> account`, `session switch-account`, and the account rows in the TUI's New Session and Edit Session dialogs.
+Lists profiles that configure a Claude `config_dir` (with `--harness`, the slots of that harness instead, e.g. `[profiles.<name>.codex].config_dir`); these names are accepted by `add --account`, `launch --account`, `session set <id> account`, `session switch-account`, and the account rows in the TUI's New Session and Edit Session dialogs.
 
 Each row reports the slot name, its config dir, and whether that directory exists yet — a configured account with no directory has never been logged in (`CLAUDE_CONFIG_DIR=<dir> claude`, then `/login`). The `--json` form carries the same three fields (`name`, `config_dir`, `exists`).
 
@@ -905,6 +905,7 @@ Claude Code may key one working directory under several project directories (the
 agent-deck session switch-account "My Project" work
 ```
 
+Accounts are the profiles named in `config.toml` (`[profiles.<name>.claude].config_dir`).
 
 ### session switch - Move a session's account or harness
 
@@ -915,23 +916,27 @@ agent-deck session switch <session> --to-harness codex --confirm-context-loss \
 ```
 
 Same-harness Claude/Codex account switches copy the exact conversation and
-resume natively. Cross-harness moves from Claude, Codex, Pi, Gemini, or OpenCode
-(legacy JSON storage; SQLite-backed OpenCode is refused) to a fresh Claude,
-Codex, or Pi target stage a t3code-style portable handoff: a budgeted selection
-prioritizing the latest user/assistant turns, the original request, and
-rendered command/file/tool activity (inputs, status, exit code). Tool output is
-omitted by default; `--include-tool-output` opts into a 2000-byte tail. Common
-secret shapes are redacted everywhere (best-effort). An oversized newest turn is
-truncated with `[truncated]`; a transcript with no readable conversation is
-refused. Reasoning, attachments and raw tool state are excluded; omitted items
-are referenced by ID and remain in the source transcript. `--max-bytes` bounds
-the whole history payload (default 32000), and `--message` is reserved from that
-budget and appended unchanged (preview uses the same selection without printing
-the request). The source row is archived as superseded by the target
-(reversible). The TUI's Edit Session dialog (`Shift+P`) runs the same preview
-and confirmation (without tool output). Remote sessions refuse local switching
-and run the switch on their own host; `--message` and `--include-tool-output`
-are host-local and are not forwarded.
+resume natively. Cross-harness moves between any built-in harnesses (Claude,
+Codex, Pi, Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot, Crush,
+Muse, Cursor, Antigravity, Devin; DeepSeek as a source only) stage a portable
+handoff into a fresh target: a budgeted selection prioritizing the latest
+user/assistant turns, the original request, and rendered command/file/tool
+activity (inputs, status, exit code). OpenCode reads both legacy JSON storage
+and SQLite-backed stores (`opencode.db` v2 tables and the legacy tables).
+Sources use exact session IDs; unsupported stores are refused rather than
+guessed. Tool output is omitted by default; `--include-tool-output` opts into a
+2000-byte tail. Messages, command text, other tool inputs and changed file names
+are always sent, with common secret shapes redacted (best-effort). An oversized
+newest turn is truncated with `[truncated]`; a transcript with no readable
+conversation is refused. Reasoning, attachments and raw tool state are
+excluded; omitted items are referenced by ID and remain in the source
+transcript. `--max-bytes` bounds the whole history payload (default 32000), and
+`--message` is reserved from that budget and appended unchanged (preview uses
+the same selection without printing the request). The source row is archived as
+superseded by the target (reversible). The TUI's Edit Session dialog (`Shift+P`)
+runs the same preview and confirmation (without tool output). Remote sessions refuse local switching and run the switch on
+their own host; `--message` and `--include-tool-output` are host-local and are
+not forwarded.
 
 ### switch - Show any session in the Mac app
 

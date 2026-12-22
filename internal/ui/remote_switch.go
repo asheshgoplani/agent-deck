@@ -114,7 +114,7 @@ func (h *Home) fetchRemoteEditAccounts(remoteName, sessionID string) tea.Cmd {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		for _, harness := range []string{"claude", "codex"} {
+		for _, harness := range []string{"claude", "codex", "antigravity", "deepseek"} {
 			names, err := runner.FetchAccountsForHarness(ctx, harness)
 			if err != nil {
 				if harness == "claude" {
@@ -221,7 +221,10 @@ func (h *Home) handleRemoteSwitchPreview(msg remoteSwitchPreviewMsg) tea.Cmd {
 		h.confirmDialog.ShowNotice("Switch preview failed on "+msg.remoteName, msg.err.Error())
 		return nil
 	}
-	cross := session.CanonicalSwitchHarnessForUI(msg.harness) != session.CanonicalSwitchHarnessForUI(msg.source.Tool)
+	// The remote knows its own tools; an account change without native resume is
+	// a lossy transfer there too.
+	cross := session.CanonicalSwitchHarnessForUI(msg.harness) != session.CanonicalSwitchHarnessForUI(msg.source.Tool) ||
+		(msg.preview != nil && msg.preview.Capability == string(session.CapabilityTranscriptTail))
 	if msg.preview.Refusal != nil {
 		title := "Account switch refused on " + msg.remoteName
 		if cross {

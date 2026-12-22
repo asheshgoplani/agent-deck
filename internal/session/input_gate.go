@@ -29,7 +29,7 @@ func InputGateTool(tool string) string {
 	}
 	t := strings.ToLower(strings.TrimSpace(tool))
 	switch t {
-	case send.GateGemini, send.GateOpenCode, "opencode2", "cursor", "deepseek", "omp":
+	case send.GateGemini, send.GateOpenCode, "opencode2", "cursor", "deepseek", "omp", "crush", "hermes":
 		return t
 	case "", send.GateShell:
 		return send.GateShell
@@ -79,7 +79,7 @@ func GatedPane(target any, tool string) *send.GatedPane {
 // not by prompt patterns.
 func composerReaderFamily(family string) bool {
 	switch family {
-	case send.GateClaude, send.GateCodex, send.GateGemini, send.GateAntigravity, send.GateOpenCode, "opencode2", "cursor", "deepseek", "omp", "devin":
+	case send.GateClaude, send.GateCodex, send.GateGemini, send.GateAntigravity, send.GateOpenCode, "opencode2", "cursor", "deepseek", "omp", "devin", "crush", "hermes":
 		return true
 	}
 	return false
