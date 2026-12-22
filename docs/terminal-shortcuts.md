@@ -170,12 +170,12 @@ detach key.
 
 ## Switch harness from inside an attached session
 
-Switching a session's harness (`Shift+P` in the overview) uses a portable
-context handoff between any built-in agent harnesses. While you are attached
-to a session — full-screen attach or the focused embedded pane — an opt-in
-shortcut can open the same Edit Session / harness switcher without detaching
-first. It is **unbound by default**, because the chord has to be intercepted
-before the attached program sees it:
+Switching a session's harness (`Shift+P` in the overview) hands its
+conversation to a fresh session of another agent. While you are attached to a
+session, full-screen or in the focused embedded pane, an opt-in shortcut opens
+the same Edit Session dialog without detaching first. It is **unbound by
+default**, because the chord has to be intercepted before the attached program
+sees it:
 
 ```toml
 [hotkeys]
