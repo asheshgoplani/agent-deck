@@ -1,6 +1,6 @@
 Usage: agent-deck triggers unmute <id> [--json]
 
-End a mute: the trigger's next send is delivered again.
+End a mute: sends from this source id are delivered again.
 
 Options:
   -json

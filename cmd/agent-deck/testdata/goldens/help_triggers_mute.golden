@@ -1,8 +1,9 @@
 Usage: agent-deck triggers mute <id> [--for 24h] [--json]
 
-Mute a trigger at the receiving end: its sends are accepted, logged with
-outcome muted and never typed into the pane. The host job keeps running;
-agent-deck never pauses, stops or disables it. The mute expires on its own.
+Mute a trigger source id at the receiving end: every send with this source
+(including multiple units sharing the same --source) is accepted, logged
+with outcome muted and never typed into the pane. Host jobs keep running;
+agent-deck never pauses, stops or disables them. The mute expires on its own.
 
 Options:
   -for duration
