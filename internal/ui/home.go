@@ -1437,17 +1437,22 @@ func (h *Home) attachOptions(sess *tmux.Session) tmux.AttachOptions {
 	if switchByte == detach {
 		switchByte = 0
 	}
+	handoffByte := ResolvedSwitchHarnessByte(overrides)
+	if handoffByte == detach || (switchByte != 0 && handoffByte == switchByte) {
+		handoffByte = 0
+	}
 	// Resolve the in-attach scrollback trigger (#1491). A control-byte trigger
-	// that collides with the detach or switch key is dropped so it can never
-	// shadow them; the PageUp trigger is independent and always safe.
+	// that collides with the detach, switch, or handoff key is dropped so it
+	// can never shadow them; the PageUp trigger is independent and always safe.
 	scroll := ResolvedScrollbackTrigger(overrides)
 	scrollByte := scroll.KeyByte
-	if scrollByte == detach || (switchByte != 0 && scrollByte == switchByte) {
+	if scrollByte == detach || (switchByte != 0 && scrollByte == switchByte) || (handoffByte != 0 && scrollByte == handoffByte) {
 		scrollByte = 0
 	}
 	opts := tmux.AttachOptions{
 		DetachByte:         detach,
 		SwitchKeyByte:      switchByte,
+		HandoffKeyByte:     handoffByte,
 		ScrollbackKeyByte:  scrollByte,
 		ScrollbackOnPageUp: scroll.OnPageUp,
 	}
@@ -1461,6 +1466,17 @@ func (h *Home) attachOptions(sess *tmux.Session) tmux.AttachOptions {
 		opts.ScrollbackGate = func() bool { return openScrollbackOnPageUp(sess.IsAltScreen()) }
 	}
 	return opts
+}
+
+// switchHarnessMainKey returns the canonical dispatch key for the opt-in
+// switch_harness action only when the user actually bound it. Without this
+// guard, the disabled action's canonical default (Ctrl+H) would match the
+// home-screen dispatch case even though resolveHotkeys dropped its binding.
+func (h *Home) switchHarnessMainKey() string {
+	if h.actionKey(hotkeySwitchHarness) == "" {
+		return "\x00switch-harness-unbound"
+	}
+	return defaultHotkeyBindings[hotkeySwitchHarness]
 }
 
 // withSSHPasteHint arms the TUI attach's image-paste hint (ASK-92): over
@@ -1717,6 +1733,15 @@ func buildRemoteAttachRequest(remoteName, sessionID, openAs string) (terminal.At
 // statusUpdateMsg; the switcher always opens pre-highlighted on the session we
 // came from.
 type openSwitcherMsg struct {
+	fromSessionID   string // session we just detached from
+	attachedWorkDir string // pane_current_path captured after attach returns
+}
+
+// openHarnessSwitchMsg is emitted when the user pressed the configured
+// in-session harness/context handoff shortcut while attached. It reuses the
+// post-attach reconciliation path and opens the Edit Session dialog on the
+// session that was focused.
+type openHarnessSwitchMsg struct {
 	fromSessionID   string // session we just detached from
 	attachedWorkDir string // pane_current_path captured after attach returns
 }
@@ -4662,6 +4687,32 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			tea.Tick(attachReturnRefreshDelay, func(time.Time) tea.Msg { return attachReturnRefreshMsg{} }),
 		)
 
+	case openHarnessSwitchMsg:
+		// The user pressed the configured in-session harness/context handoff
+		// shortcut while attached. Run the same post-attach reconciliation as
+		// statusUpdateMsg, then open Edit Session (Shift+P) on the focused
+		// session so the user can pick the destination harness.
+		h.isAttaching.Store(false)
+		h.beginAttachReturnGrace(time.Now())
+		syncCmd := h.attachReturnSyncCmd(msg.fromSessionID)
+		if restartCmd := h.restartOnDetach(); restartCmd != nil {
+			return h, attachReturnTerminalCmds(syncCmd, restartCmd)
+		}
+		selectedBefore := h.captureSelectedItemIdentity()
+		h.rebuildFlatItemsPreservingSelection(selectedBefore)
+		h.followAttachReturnCwd(statusUpdateMsg{
+			attachedSessionID: msg.fromSessionID,
+			attachedWorkDir:   msg.attachedWorkDir,
+		})
+		if inst := h.getInstanceByID(msg.fromSessionID); inst != nil {
+			h.editSessionDialog.SetSize(h.width, h.height)
+			h.editSessionDialog.Show(inst)
+		}
+		return h, attachReturnTerminalCmds(
+			syncCmd,
+			tea.Tick(attachReturnRefreshDelay, func(time.Time) tea.Msg { return attachReturnRefreshMsg{} }),
+		)
+
 	case openSwitcherMsg:
 		// The user pressed a switch key while attached. Run the same post-attach
 		// reconciliation as statusUpdateMsg, then pop the in-attach switcher
@@ -6476,10 +6527,11 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return h, nil
 
-	case "P", "shift+p":
+	case "P", "shift+p", h.switchHarnessMainKey():
 		// Edit session settings. A remote row opens the same dialog bound to
 		// that remote: its slots come from the remote and the harness/account
-		// switch runs there (remote_switch.go).
+		// switch runs there (remote_switch.go). switch_harness is an opt-in
+		// alias for opening the same harness switcher from the overview.
 		if h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
 			if item.Type == session.ItemTypeSession && item.Session != nil {
@@ -7776,12 +7828,14 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 		acknowledgeWaitingVisit(parentInst)
 		h.isAttaching.Store(true)
 		opts, stopPasteHint := h.windowAttachOptions(tmuxSess, h.actionTool(parentInst))
+		res := &attachResult{}
 		return execHoldingInput(attachWindowCmd{
 			session:     tmuxSess,
 			windowIndex: item.WindowIndex,
 			detachByte:  opts.DetachByte,
 			opts:        opts,
 			hasOpts:     true,
+			result:      res,
 			onExit: func() {
 				stopPasteHint()
 				h.isAttaching.Store(false)
@@ -7789,6 +7843,19 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 		}, func(err error) tea.Msg {
 			h.isAttaching.Store(false)
 			parentInst.MarkAccessed()
+			if res.intent == tmux.SwitchNone {
+				return statusUpdateMsg{}
+			}
+			fromID := parentInst.ID
+			if switched := h.takeNotifSwitchTarget(fromID); switched != nil {
+				fromID = switched.ID
+			}
+			switch res.intent {
+			case tmux.HandoffRequested:
+				return openHarnessSwitchMsg{fromSessionID: fromID}
+			case tmux.SwitchRequested:
+				return openSwitcherMsg{fromSessionID: fromID}
+			}
 			return statusUpdateMsg{}
 		})
 	case session.ItemTypeRemoteSession:
@@ -8451,23 +8518,20 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 			// statusUpdateMsg path (e.g. Ctrl+Q out of the switcher) can't leave
 			// a stale ID to pre-highlight the wrong session on a later attach.
 			// The commit/Esc-reattach paths re-set it via attachToSwitchTarget.
-			h.lastNotifSwitchMu.Lock()
-			switchedID := h.lastNotifSwitchID
-			h.lastNotifSwitchID = ""
-			h.lastNotifSwitchMu.Unlock()
-			if switchedID != "" && switchedID != inst.ID {
-				h.instancesMu.RLock()
-				switched := h.instanceByID[switchedID]
-				h.instancesMu.RUnlock()
-				if switched != nil {
-					fromID = switched.ID
-					if wd := workDirIfFollowing(switched.GetTmuxSession()); wd != "" {
-						fromWorkDir = wd
-					}
+			if switched := h.takeNotifSwitchTarget(inst.ID); switched != nil {
+				fromID = switched.ID
+				if wd := workDirIfFollowing(switched.GetTmuxSession()); wd != "" {
+					fromWorkDir = wd
 				}
 			}
 			if res.intent == tmux.ScrollbackRequested {
 				return openScrollbackMsg{
+					fromSessionID:   fromID,
+					attachedWorkDir: fromWorkDir,
+				}
+			}
+			if res.intent == tmux.HandoffRequested {
+				return openHarnessSwitchMsg{
 					fromSessionID:   fromID,
 					attachedWorkDir: fromWorkDir,
 				}
@@ -8480,6 +8544,19 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 
 		return statusUpdateMsg{attachedSessionID: inst.ID, attachedWorkDir: currentWorkDir, detachedAt: detachedAt}
 	})
+}
+
+// takeNotifSwitchTarget consumes the session the notification bar switched the
+// attached client to, or returns nil when it still shows attachedID.
+func (h *Home) takeNotifSwitchTarget(attachedID string) *session.Instance {
+	h.lastNotifSwitchMu.Lock()
+	switchedID := h.lastNotifSwitchID
+	h.lastNotifSwitchID = ""
+	h.lastNotifSwitchMu.Unlock()
+	if switchedID == "" || switchedID == attachedID {
+		return nil
+	}
+	return h.getInstanceByID(switchedID)
 }
 
 // markDetachAccessed stamps the detach time on the session that was on screen
@@ -8771,7 +8848,10 @@ func remoteCreateOutcomeMsg(remoteName string, opts session.RemoteAddOptions, cr
 // tmux window, wiring the SSH paste hint and client-pid pane capture so window
 // attaches match attachSession.
 func (h *Home) windowAttachOptions(tmuxSess *tmux.Session, tool string) (tmux.AttachOptions, func()) {
-	opts := tmux.AttachOptions{DetachByte: h.detachByte()}
+	opts := h.attachOptions(tmuxSess)
+	// The scrollback pager shows the session's main pane, not this window, so
+	// its triggers stay with the program running here.
+	opts.ScrollbackKeyByte, opts.ScrollbackOnPageUp, opts.ScrollbackGate = 0, false, nil
 	var clientPID atomic.Int64
 	opts.OnClientStarted = func(pid int) {
 		clientPID.Store(int64(pid))
@@ -8791,6 +8871,7 @@ type attachWindowCmd struct {
 	detachByte  byte
 	opts        tmux.AttachOptions
 	hasOpts     bool
+	result      *attachResult
 	// onExit: same contract as attachCmd.onExit (#1753).
 	onExit func()
 }
@@ -8801,7 +8882,10 @@ func (a attachWindowCmd) Run() error {
 	}
 	ctx := context.Background()
 	if a.hasOpts {
-		_, err := a.session.AttachWindowWithOptions(ctx, a.windowIndex, a.opts)
+		intent, err := a.session.AttachWindowWithOptions(ctx, a.windowIndex, a.opts)
+		if a.result != nil {
+			a.result.intent = intent
+		}
 		return err
 	}
 	return a.session.AttachWindow(ctx, a.windowIndex, a.detachByte)

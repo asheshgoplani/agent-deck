@@ -203,6 +203,7 @@ Inside the search prompt, the words `waiting`, `running`, `idle`, `error` and `s
 | `Ctrl+R` | Manual refresh / reload from disk (**rebindable**) |
 | `Ctrl+Q` | Detach, keeps tmux running (**rebindable**) |
 | `Ctrl+S` | Switch session, here or attached — unbound by default (**rebindable**) |
+| `Ctrl+H` | Switch harness / open Edit Session for the focused session while attached or embedded — unbound by default (**rebindable** as `switch_harness`; aliases `handoff`, `context_handoff`, `switch_context`) |
 | `PageUp` | Scrollback pager, while attached |
 | `Alt+A` | Agents panel; appears once an agent is adopted (**rebindable**) |
 | `$` | Cost Dashboard |
@@ -283,6 +284,8 @@ Edits the fields a session iterates on at runtime: Title, Harness (tool), Pin po
 **Controls:** `Tab`/`↓` `Shift+Tab`/`↑` move rows | `←`/`→` choose (pills) | `Space` toggle (checkboxes) | `Enter` save | `Esc` cancel. The footer says what the keys do on the focused row; on a changed harness or account row it reads "Enter switch (asks first)".
 
 A harness or account change is saved on its own (not together with other edits) and always asks first: a same-harness account change shows "Switch Account?" (from → to, what happens), a different harness shows the transfer disclosure. `y`/Switch runs it, `n`/Esc returns to the row with nothing written; the outcome is reported in a notice. CLI equivalents: `agent-deck session switch-account <session> <account>` (same flow), `agent-deck session set <session> account <name>`, `agent-deck session switch <session> --to-harness <tool> [--to-account <account>]` (preview with `session switch-preview`); `agent-deck accounts` lists the slots.
+
+While attached or embedded, the opt-in `[hotkeys].switch_harness` chord (unbound by default) opens this same dialog for the focused session without detaching first.
 
 ### MCP Manager (`m`)
 

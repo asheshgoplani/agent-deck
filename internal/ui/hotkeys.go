@@ -56,19 +56,22 @@ const (
 	hotkeyEditNotes        = "edit_notes"
 	hotkeyEditPaths        = "edit_paths"
 	hotkeyEditSession      = "edit_session"
-	hotkeyWorktreeSetup    = "worktree_setup"
-	hotkeyWorktreeFinish   = "worktree_finish"
-	hotkeyCreateGroup      = "create_group"
-	hotkeySearch           = "search"
-	hotkeyHelp             = "help"
-	hotkeySettings         = "settings"
-	hotkeyImport           = "import"
-	hotkeyReload           = "reload"
-	hotkeyRestartDeck      = "restart_deck"   // in-place TUI restart after an update landed on disk (restart.go)
-	hotkeyInstallUpdate    = "install_update" // run `agent-deck update` from the TUI (update_install.go)
-	hotkeyDetach           = "detach"
-	hotkeyWatcherPanel     = "watcher_panel"
-	hotkeyDeadLetters      = "dead_letters"
+	// hotkeySwitchHarness opens the Edit Session harness switcher while
+	// attached/embedded. Opt-in only: no control byte is stolen by default.
+	hotkeySwitchHarness  = "switch_harness"
+	hotkeyWorktreeSetup  = "worktree_setup"
+	hotkeyWorktreeFinish = "worktree_finish"
+	hotkeyCreateGroup    = "create_group"
+	hotkeySearch         = "search"
+	hotkeyHelp           = "help"
+	hotkeySettings       = "settings"
+	hotkeyImport         = "import"
+	hotkeyReload         = "reload"
+	hotkeyRestartDeck    = "restart_deck"   // in-place TUI restart after an update landed on disk (restart.go)
+	hotkeyInstallUpdate  = "install_update" // run `agent-deck update` from the TUI (update_install.go)
+	hotkeyDetach         = "detach"
+	hotkeyWatcherPanel   = "watcher_panel"
+	hotkeyDeadLetters    = "dead_letters"
 	// hotkeyTodos opens the owner's to-do list (docs/todos.md). Every
 	// letter is taken (see hotkeyReportProblem); "alt+o" (to-dO) is a chord
 	// no main-screen action, dialog or attach-loop intercept uses.
@@ -187,6 +190,7 @@ var hotkeyActionOrder = []string{
 	hotkeyEditNotes,
 	hotkeyEditPaths,
 	hotkeyEditSession,
+	hotkeySwitchHarness,
 	hotkeyWorktreeSetup,
 	hotkeyWorktreeFinish,
 	hotkeyCreateGroup,
@@ -252,6 +256,7 @@ var defaultHotkeyBindings = map[string]string{
 	hotkeyEditNotes:        "e",
 	hotkeyEditPaths:        "p",
 	hotkeyEditSession:      "P",
+	hotkeySwitchHarness:    "ctrl+h",
 	hotkeyWorktreeSetup:    "b",
 	hotkeyWorktreeFinish:   "W",
 	hotkeyCreateGroup:      "g",
@@ -289,6 +294,9 @@ var hotkeyActionDefaultTriggers = map[string][]string{
 // renamedHotkeys maps old action names to new names for backward compatibility.
 var renamedHotkeys = map[string]string{
 	"toggle_gemini_yolo": hotkeyToggleYolo,
+	"handoff":            hotkeySwitchHarness,
+	"context_handoff":    hotkeySwitchHarness,
+	"switch_context":     hotkeySwitchHarness,
 }
 
 // defaultDisabledHotkeys are actions that keep a canonical key in
@@ -301,6 +309,7 @@ var renamedHotkeys = map[string]string{
 // attached tool.
 var defaultDisabledHotkeys = map[string]bool{
 	hotkeySwitchSession: true,
+	hotkeySwitchHarness: true,
 }
 
 func resolveHotkeys(overrides map[string]string) map[string]string {
@@ -699,6 +708,22 @@ func ctrlByteFromBinding(binding string) byte {
 func ResolvedSwitchByte(overrides map[string]string) byte {
 	bindings := resolveHotkeys(overrides)
 	return ctrlByteFromBinding(actionHotkey(bindings, hotkeySwitchSession))
+}
+
+// ResolvedSwitchHarnessByte returns the configured in-attach/embedded shortcut
+// byte that opens the harness/context handoff dialog for the focused session.
+// It is unbound by default (opt-in like switch_session), because stealing a
+// control byte from the attached program needs explicit operator consent.
+// Ctrl+I and Ctrl+M are refused because terminals send the same byte for Tab
+// and Enter, and Ctrl+G because it is the embedded pane's sidebar signal.
+func ResolvedSwitchHarnessByte(overrides map[string]string) byte {
+	bindings := resolveHotkeys(overrides)
+	switch key := ctrlByteFromBinding(actionHotkey(bindings, hotkeySwitchHarness)); key {
+	case '\t', '\r', embeddedSidebarToggleSignal:
+		return 0
+	default:
+		return key
+	}
 }
 
 // ScrollbackTrigger describes how the in-attach scrollback pager is opened.

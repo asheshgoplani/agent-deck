@@ -168,6 +168,37 @@ The trigger is configured under `[hotkeys]` as `switch_session` (must be a
 `ctrl+<letter>` chord); it is unbound by default and never overrides the
 detach key.
 
+## Switch harness from inside an attached session
+
+Switching a session's harness (`Shift+P` in the overview) hands its
+conversation to a fresh session of another agent. While you are attached to a
+session, full-screen or in the focused embedded pane, an opt-in shortcut opens
+the same Edit Session dialog without detaching first. It is **unbound by
+default**, because the chord has to be intercepted before the attached program
+sees it:
+
+```toml
+[hotkeys]
+switch_harness = "ctrl+x"   # aliases: handoff, context_handoff, switch_context
+```
+
+The value must be a portable `ctrl+<letter>` chord. It never overrides the
+detach key (`Ctrl-Q`) or the `switch_session` key; if the configured chord
+collides with either, it is ignored. It also takes precedence over the
+scrollback control-byte trigger if those collide. Pick a chord your inner
+tools leave free: the byte is intercepted by agent-deck's attach loop and is
+not forwarded to the session. `ctrl+i`, `ctrl+m` and `ctrl+g` are ignored
+(Tab, Enter, and the embedded pane's sidebar signal), and `ctrl+h` is the byte
+many terminals send for (Ctrl+)Backspace.
+
+When triggered, agent-deck returns to the dashboard and opens Edit Session
+for the session that was focused, ready to pick the destination harness.
+In an embedded remote pane the chord opens the remote Edit Session dialog and
+runs the switch on the remote host. Full-screen remote attaches do not
+intercept the chord locally: use `Shift+P` on the remote row in the overview
+(or run the TUI on the remote host) to switch a remote session's harness on
+its own host.
+
 ## Jump to a recently used session
 
 The switcher above is one way to hop across the tree without scrolling;
