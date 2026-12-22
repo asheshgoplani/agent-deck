@@ -2,10 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/creack/pty"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -65,6 +70,81 @@ func TestSwitchInsideTmux_FailedSwitchLeavesSessionWaiting(t *testing.T) {
 
 	if got := listJSONStatus(t, home, id); got != "waiting" {
 		t.Fatalf("after a failed switch: list --json status = %q, want waiting: the visit was recorded though the session was never shown", got)
+	}
+}
+
+// Inside tmux, a switch-client that succeeds shows the session on the
+// attached client, so the visit is recorded. A real client, attached through
+// a pty to another session on the same server, is the one switched.
+func TestSwitchInsideTmux_SuccessfulSwitchAcknowledgesWaitingSession(t *testing.T) {
+	home, id := seedWaitingClaudeSession(t, noVisit, 30*time.Second)
+	var socket, target string
+	if err := openSubprocessDB(t, home).DB().QueryRow(
+		`SELECT tmux_socket_name, tmux_session FROM instances WHERE id = ?`, id).Scan(&socket, &target); err != nil {
+		t.Fatal(err)
+	}
+	tmuxOut := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("tmux", append([]string{"-L", socket}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("tmux %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	tmuxOut("new-session", "-d", "-s", "viewer", "sleep", "300")
+
+	client := exec.Command("tmux", "-L", socket, "attach-session", "-t", "viewer")
+	client.Env = []string{"TERM=xterm", "HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMUX_TMPDIR=" + os.Getenv("TMUX_TMPDIR")}
+	ptmx, err := pty.Start(client)
+	if err != nil {
+		t.Fatalf("starting a tmux client on a pty: %v", err)
+	}
+	drained := make(chan struct{})
+	go func() { _, _ = io.Copy(io.Discard, ptmx); close(drained) }()
+	t.Cleanup(func() {
+		_ = client.Process.Kill()
+		_ = client.Wait()
+		_ = ptmx.Close()
+		<-drained
+	})
+	clientSession := func() string { return tmuxOut("list-clients", "-F", "#{client_session}") }
+	for deadline := time.Now().Add(10 * time.Second); clientSession() != "viewer"; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the pty client never attached; list-clients: %q", clientSession())
+		}
+	}
+	t.Setenv("TMUX", "/nonexistent/agentdeck-test-socket,1,0")
+
+	if err := attachSwitchTarget(cliTestProfile, id); err != nil {
+		t.Fatalf("switch inside tmux: %v", err)
+	}
+
+	if got := clientSession(); got != target {
+		t.Fatalf("after switch: the client shows %q, want %q", got, target)
+	}
+	if got := listJSONStatus(t, home, id); got != "idle" {
+		t.Fatalf("after a successful switch: list --json status = %q, want idle: the visit was not recorded", got)
+	}
+}
+
+// A Stop that lands after the visit time, while the attach runs, ends a turn
+// the user has not seen. The attach still records the visit, but the session
+// stays waiting. The hook here is stamped a few seconds ahead, so it is newer
+// than the visit time the attach takes.
+func TestSessionAttach_StopAfterVisitTimeStaysWaiting(t *testing.T) {
+	home, id := seedWaitingClaudeSession(t, noVisit, -5*time.Second)
+
+	runAgentDeck(t, home, "session", "attach", id)
+
+	rows, err := openSubprocessDB(t, home).ReadAllStatuses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rows[id].Acknowledged {
+		t.Fatal("after attach: state.db has no visit: session attach did not record it")
+	}
+	if got := listJSONStatus(t, home, id); got != "waiting" {
+		t.Fatalf("after attach: list --json status = %q, want waiting: a Stop newer than the visit was treated as seen", got)
 	}
 }
 
