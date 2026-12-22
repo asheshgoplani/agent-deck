@@ -158,7 +158,8 @@ func TestHermesGenerationSeedRefreshesInMemoryBaseline(t *testing.T) {
 	if event != "agentdeck_spawn_seed" {
 		t.Fatalf("hook event = %q, want spawn seed", event)
 	}
-	if updated.Before(started) || !updated.After(staleAt) {
+	// The seed's whole-second "ts", as the watcher reads it back.
+	if updated.Before(started.Truncate(time.Second)) || !updated.After(staleAt) {
 		t.Fatalf("hook timestamp was not refreshed: got %v, started %v, stale %v", updated, started, staleAt)
 	}
 }

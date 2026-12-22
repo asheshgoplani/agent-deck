@@ -332,11 +332,15 @@ type rawHookStatus struct {
 	// must be recognised there or it rebinds the entry (#2582).
 	Cwd      string `json:"cwd"`
 	Platform string `json:"platform"`
+	// PriorWaitingNS is the turn a restart or "dead" record replaced
+	// (session.RestartPriorWaitingNS), for the seen check.
+	PriorWaitingNS int64 `json:"prior_waiting_ns"`
 	// ExitDisposition qualifies a SessionEnd's legacy status (issue #3603,
 	// session.HookRecordStatus).
 	ExitDisposition string `json:"exit_disposition"`
-	// ReceivedAtNS dates the record to the nanosecond, so a clean exit can
-	// be told apart from a restart begun in the same second.
+	// ReceivedAtNS orders two records written in the same second and dates
+	// the record to the nanosecond, so a clean exit can be told apart from
+	// a restart begun in the same second.
 	ReceivedAtNS int64 `json:"received_at_ns"`
 }
 
@@ -422,6 +426,9 @@ func defaultLoadHookStatuses() map[string]*session.HookStatus {
 			} else {
 				delete(hooksByInstance, instanceID)
 			}
+		}
+		if parsed.PriorWaitingNS > 0 && hooksByInstance[instanceID] != nil {
+			hooksByInstance[instanceID].PriorWaitingAt = time.Unix(0, parsed.PriorWaitingNS)
 		}
 	}
 

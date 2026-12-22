@@ -581,6 +581,27 @@ type Session struct {
 	// phase 1 and Instance.TmuxSocketName. Never mutate after Start().
 	SocketName string
 
+	// ackGen is the revision of everything that decides the seen mark:
+	// mark writes (Acknowledge, ResetAcknowledged, ...), every busy sample,
+	// a new pane (Start, RespawnPane, the startup-timeout hold) and the
+	// hook records and lifecycle inputs the session layer feeds
+	// (BumpAckGeneration, BumpAckLifecycle). Always bumped under ackMu
+	// (and mu for pane-side inputs), read without either, so a caller can
+	// decide under its own lock and apply the mark later only if nothing
+	// landed meanwhile (ReconcileAcknowledgedRev, CommitAtRevision).
+	ackGen atomic.Uint64
+	// ackMu orders every revision bump against a mark write and against a
+	// caller's commit: the write checks the revision, writes and returns
+	// the new one under it, so an input lands wholly before (the write is
+	// rejected) or after (the revision moves past the one returned).
+	// hookBumps counts the hook bumps, so ackGen minus hookBumps moves only
+	// on pane-side and lifecycle inputs (AckRevision). Never held across
+	// tmux I/O, only short in-memory steps and the leaf Instance.visitMu:
+	// lock order is Instance.mu, then mu, then ackMu, then Instance.visitMu
+	// (Instance.mu may take ackMu without mu).
+	ackMu     sync.Mutex
+	hookBumps uint64 // guarded by ackMu
+
 	// mu protects all mutable fields below from concurrent access
 	mu sync.Mutex
 
@@ -1206,6 +1227,7 @@ func (s *Session) Start(command string) error {
 	s.startupTimedOut = false
 	s.lastStableStatus = "waiting"
 	s.stateTracker = nil
+	s.bumpAckPaneLocked()
 	s.cachedPromptDetector = nil
 	s.cachedPromptDetectorTool = ""
 	s.mu.Unlock()
@@ -2505,6 +2527,10 @@ func (s *Session) RespawnPane(command string) error {
 	// the generation claim: neither path may kill a pane and then publish state
 	// for a different process generation.
 	s.mu.Lock()
+	// A mark decided for the old pane must not land on the new one. Bumped
+	// on the claim, not after the respawn: a visit made while it runs is a
+	// visit to the new pane.
+	s.bumpAckPaneLocked()
 
 	// LOC-4: the respawn command carries the session's env prelude; log the
 	// variable names only, never their values.

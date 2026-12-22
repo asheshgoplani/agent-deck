@@ -292,6 +292,11 @@ type HookStatus struct {
 	// ReceivedAt is when the hook handler received the event that wrote the file
 	// (received_at_ns), zero when the file predates it.
 	ReceivedAt time.Time
+	// PriorWaitingAt is set on a restart (IsRestartHook) or "dead" record
+	// written over a "waiting" turn: when that turn was received
+	// (prior_waiting_ns, see RestartPriorWaitingNS). Only restart and "dead"
+	// records are read for it (HookTurnUnseen). Zero otherwise.
+	PriorWaitingAt time.Time
 	// DoneStatus/DoneSummary carry a worker-printed completion sentinel
 	// detected on the Stop edge (issue #1186). Empty for ordinary turns.
 	DoneStatus  string // "ok" or "fail" when a completion sentinel was seen
@@ -687,6 +692,7 @@ func (w *StatusFileWatcher) scanDirEntriesInto(out map[string]*HookStatus, dir s
 			PiRunID                  string        `json:"pi_run_id"`
 			PiOrphanRuns             []PiOrphanRun `json:"pi_orphan_runs"`
 			ReceivedAtNS             int64         `json:"received_at_ns"`
+			PriorWaitingNS           int64         `json:"prior_waiting_ns"`
 			ExitDisposition          string        `json:"exit_disposition"`
 			LaunchToken              string        `json:"launch_token"`
 		}
@@ -722,7 +728,8 @@ func (w *StatusFileWatcher) scanDirEntriesInto(out map[string]*HookStatus, dir s
 			Settles:                  raw.Settles,
 			PiRunID:                  raw.PiRunID,
 			PiOrphanRuns:             orphanArray(raw.PiOrphanRuns), PiOrphanCount: min(len(raw.PiOrphanRuns), PiOrphanRunsMax),
-			ReceivedAt: receivedAtFromNS(raw.ReceivedAtNS),
+			ReceivedAt:     receivedAtFromNS(raw.ReceivedAtNS),
+			PriorWaitingAt: receivedAtFromNS(raw.PriorWaitingNS),
 		}
 		maskConsumedCodexCompletion(instanceID, hookStatus)
 		out[instanceID] = hookStatus
@@ -891,6 +898,7 @@ func (w *StatusFileWatcher) processFile(filePath string) {
 		PiRunID                  string        `json:"pi_run_id"`
 		PiOrphanRuns             []PiOrphanRun `json:"pi_orphan_runs"`
 		ReceivedAtNS             int64         `json:"received_at_ns"`
+		PriorWaitingNS           int64         `json:"prior_waiting_ns"`
 		ExitDisposition          string        `json:"exit_disposition"`
 		LaunchToken              string        `json:"launch_token"`
 	}
@@ -933,7 +941,8 @@ func (w *StatusFileWatcher) processFile(filePath string) {
 		Settles:                  status.Settles,
 		PiRunID:                  status.PiRunID,
 		PiOrphanRuns:             orphanArray(status.PiOrphanRuns), PiOrphanCount: min(len(status.PiOrphanRuns), PiOrphanRunsMax),
-		ReceivedAt: receivedAtFromNS(status.ReceivedAtNS),
+		ReceivedAt:     receivedAtFromNS(status.ReceivedAtNS),
+		PriorWaitingAt: receivedAtFromNS(status.PriorWaitingNS),
 	}
 	maskConsumedCodexCompletion(instanceID, hookStatus)
 
