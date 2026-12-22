@@ -114,7 +114,7 @@ func (a EnterAttribution) NudgeEnter(p EnterPresser, c PaneCapture, strip func(s
 // our message already sits in Claude's queue, and an Enter there could act
 // on that queue instead.
 func (a EnterAttribution) BareEnterBlocked(c PaneCapture, strip func(string) string) bool {
-	return a.EnterWouldSubmitForeignDraft(c, strip) || ComposerBodyIsSuggestion(c.Raw) ||
+	return a.EnterWouldSubmitForeignDraft(c, strip) || composerMaySuggest(c.Raw) ||
 		(c.OK && ComposerShowsQueuedHint(c.Raw, strip))
 }
 

@@ -94,7 +94,7 @@ var errComposerHoldsOtherText = fmt.Errorf("%w (composer holds other text); with
 // is not the typed message, and nil when it holds the message (or is empty,
 // or not introspectable).
 func typedComposerProblem(raw, message string, strip func(string) string) error {
-	if ComposerBodyIsSuggestion(raw) {
+	if composerMaySuggest(raw) {
 		return ErrSubmitDeferred
 	}
 	stripped := strip(raw)
@@ -339,7 +339,7 @@ func ProbeComposer(capture func() (string, error), claude bool) ComposerProbe {
 	if claude {
 		p.SuggestionShown = ComposerBodyIsSuggestion(raw)
 		body, ok := ClaudeComposerFullBody(raw, tmux.StripANSI)
-		p.ComposerEmpty = ok && FullBodyEmpty(body)
+		p.ComposerEmpty = ok && FullBodyEmpty(body) && !composerRegionVetoesHint(raw)
 	}
 	return p
 }

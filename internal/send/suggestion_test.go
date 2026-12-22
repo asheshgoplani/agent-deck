@@ -264,3 +264,72 @@ func TestGuardComposerDraft_ReconfirmStillPreservesRealDraft(t *testing.T) {
 		t.Fatalf("real draft must remain untouched: %+v, interrupts=%d", res, target.ctrlCCalls)
 	}
 }
+
+// Issue #3643: Claude Code's light theme paints the prompt suggestion in
+// 256-colour grey 38;5;240 (capture-pane -e from Claude Code 2.1.348/2.1.351).
+// Grey is classified by colour band, not by one index.
+func TestComposerBodyIsSuggestion_Issue3643_GreyBands(t *testing.T) {
+	suggestion := []struct{ name, sgr string }{
+		{"light theme capture 240", "\x1b[38;5;240m"},
+		{"ramp low edge 238", "\x1b[38;5;238m"},
+		{"ramp 244", "\x1b[38;5;244m"},
+		{"ramp high edge 246", "\x1b[38;5;246m"},
+		{"truecolour grey 88", "\x1b[38;2;88;88;88m"},
+		{"truecolour slight tint", "\x1b[38;2;100;104;100m"},
+	}
+	for _, c := range suggestion {
+		t.Run("suggestion/"+c.name, func(t *testing.T) {
+			line := "\x1b[39m❯ " + c.sgr + "yes, mark it ready for review\x1b[39m"
+			if !ComposerBodyIsSuggestion(pane(line)) {
+				t.Fatalf("%q must read as a suggestion", c.sgr)
+			}
+		})
+	}
+	draft := []struct{ name, sgr string }{
+		{"default fg", "\x1b[39m"},
+		{"bright white 231", "\x1b[38;5;231m"},
+		{"ramp 232 near black", "\x1b[38;5;232m"},
+		{"ramp 237", "\x1b[38;5;237m"},
+		{"ramp 247", "\x1b[38;5;247m"},
+		{"ramp 250 light text", "\x1b[38;5;250m"},
+		{"ramp 255 near white", "\x1b[38;5;255m"},
+		{"cube red 196", "\x1b[38;5;196m"},
+		{"truecolour near black", "\x1b[38;2;10;20;30m"},
+		{"truecolour light 220", "\x1b[38;2;220;220;220m"},
+		{"truecolour saturated mid", "\x1b[38;2;99;168;248m"},
+		{"truecolour tinted mid", "\x1b[38;2;100;130;100m"},
+	}
+	for _, c := range draft {
+		t.Run("draft/"+c.name, func(t *testing.T) {
+			line := "\x1b[39m❯ " + c.sgr + "typed by a person\x1b[39m"
+			if ComposerBodyIsSuggestion(pane(line)) {
+				t.Fatalf("%q must stay an operator draft", c.sgr)
+			}
+		})
+	}
+}
+
+// A draft whose FIRST run is mid-grey (a paste/image chip, a styled token)
+// but which continues in normal colour is a draft: only a body where every
+// visible cell is suggestion-grey or dim is a suggestion.
+func TestComposerBodyIsSuggestion_Issue3643_GreyFirstRunThenPlainIsADraft(t *testing.T) {
+	const e = "\x1b"
+	bodies := []struct{ name, body string }{
+		{"grey240 first cell, rest plain", e + "[38;5;240mf" + e + "[39mix the login bug"},
+		{"grey240 paste chip then text", e + "[38;5;240m[Pasted text #1 +3 lines]" + e + "[39m please fix this"},
+		{"grey244 image chip then text", e + "[38;5;244m[Image #1]" + e + "[39m what is this"},
+		{"rgb grey chip then text", e + "[38;2;136;136;136m[Image #1]" + e + "[39m what is this"},
+		{"bright-black first cell, rest plain", e + "[38;5;8mf" + e + "[39mix the login bug"},
+		{"90 chip then text", e + "[90m[Image #1]" + e + "[39m what is this"},
+		{"dim first cell, rest plain", e + "[2mf" + e + "[22mix the login bug"},
+	}
+	for _, marker := range []string{"❯ ", "› "} {
+		for _, b := range bodies {
+			t.Run(marker+b.name, func(t *testing.T) {
+				if ComposerBodyIsSuggestion(pane(e + "[39m" + marker + b.body)) {
+					t.Fatalf("%q must stay an operator draft", b.body)
+				}
+			})
+		}
+	}
+}

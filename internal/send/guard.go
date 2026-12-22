@@ -26,7 +26,8 @@ func IsComposerPlaceholder(text string) bool {
 	if strings.EqualFold(t, ClaudeQueuedHint) {
 		return true
 	}
-	return strings.HasPrefix(t, `Try "`) && strings.HasSuffix(t, `"`)
+	// Exactly one quoted example: `Try "a" more "b"` is typed text.
+	return strings.HasPrefix(t, `Try "`) && strings.HasSuffix(t, `"`) && strings.Count(t, `"`) == 2
 }
 
 // ClaudeQueuedHint is the composer placeholder Claude Code renders while it
@@ -47,6 +48,17 @@ const ClaudeQueuedHint = "Press up to edit queued messages"
 //	❯ Try "write a test for <filepath>"     idle hint (plain text)
 //	❯ <ESC>[2mrun the tests again<ESC>[0m   autosuggestion (dim)
 func ComposerDraft(raw string, strip func(string) string) (draft string, composerVisible bool) {
+	d, v := newComposerDraft(raw, strip)
+	if composerFramed(raw) {
+		return d, v
+	}
+	// Outside a validated frame the composer reads empty only when the
+	// mainline reader agrees (see composer_mainline.go).
+	md, mv := mainlineComposerDraft(raw, strip)
+	return combineDrafts(d, v, md, mv)
+}
+
+func newComposerDraft(raw string, strip func(string) string) (draft string, composerVisible bool) {
 	if strip == nil {
 		strip = func(s string) string { return s }
 	}
@@ -57,16 +69,25 @@ func ComposerDraft(raw string, strip func(string) string) (draft string, compose
 	}
 	// Checked against the raw bytes: a suggestion is not content, so it is
 	// never saved, cleared or restored.
-	if ComposerBodyIsSuggestion(raw) {
+	if newComposerBodyIsSuggestion(raw) {
 		return "", true
 	}
+	// The prompt reader stops at the first blank row (and, without a
+	// frame, at the prompt row). The composer reads as empty only when
+	// the WHOLE input region is empty or a placeholder too: an empty or
+	// hint-shaped first paragraph must not hide text below it (issue
+	// #3649 review). When in doubt it is a draft.
+	region := composerRegionText(raw, strip)
 	body, ok := CurrentComposerPrompt(strip(raw))
-	if !ok {
+	if !ok && region == "" {
 		return "", false
 	}
 	body = NormalizePromptText(body)
-	if IsComposerPlaceholder(body) {
-		return "", true
+	if body == "" || IsComposerPlaceholder(body) {
+		if region == "" || (IsComposerPlaceholder(region) && !composerRegionVetoesHint(raw)) {
+			return "", true
+		}
+		return region, true
 	}
 	return body, true
 }
@@ -254,6 +275,9 @@ func clearComposerResult(start time.Time, raw string, strip func(string) string,
 		body, ok := full(raw, strip)
 		empty = ok && FullBodyEmpty(body)
 	}
+	// A chip or a displaced cursor in the box is never empty, whatever its
+	// text looks like.
+	empty = empty && !composerRegionVetoesHint(raw)
 	return ComposerGuardResult{
 		Held:                    time.Since(start),
 		ComposerPasteMarkerFree: true,

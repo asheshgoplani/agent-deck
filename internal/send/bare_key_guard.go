@@ -109,7 +109,7 @@ func bareKeyName(key string) string {
 // existed.
 func ClearSuggestionBeforeBareKey(capture func() (string, error), escape func() error, settle time.Duration) error {
 	raw, err := capture()
-	if err != nil || !ComposerBodyIsSuggestion(raw) {
+	if err != nil || !composerMaySuggest(raw) {
 		return nil
 	}
 	if ClaudeTurnRunning(raw) {
@@ -120,7 +120,7 @@ func ClearSuggestionBeforeBareKey(capture func() (string, error), escape func() 
 		return err
 	}
 	time.Sleep(settle)
-	if raw, err = capture(); err == nil && !ComposerBodyIsSuggestion(raw) {
+	if raw, err = capture(); err == nil && !composerMaySuggest(raw) {
 		return nil
 	}
 	return ErrSuggestionShown
