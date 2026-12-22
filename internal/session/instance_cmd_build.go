@@ -1305,7 +1305,7 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 		return baseCommand
 	}
 
-	envPrefix := i.buildEnvSourceCommand()
+	prelude := i.buildEnvSourceCommand()
 
 	// AGENTDECK_* env injection is required for the hook subprocesses spawned
 	// by tools in the codex family to find this session's state, so it is
@@ -1316,8 +1316,7 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 	// in double quotes, inside which the shell still runs backticks and
 	// $(...) (a title of `x` printed "bash: x: command not found" at every
 	// spawn and lost the backticks). Same quoting as the passthrough branch.
-	agentdeckEnvPrefix := i.agentDeckEnvAssignments(i.Tool)
-	envPrefix += agentdeckEnvPrefix
+	envPrefix := i.agentDeckEnvAssignments(i.Tool)
 
 	// Passthrough: if the tool is literally "codex" and user gave a custom command
 	// (not the bare "codex" name), return as-is without flag injection.
@@ -1325,7 +1324,8 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 	// get the full treatment regardless of their command name.
 	trimmed := strings.TrimSpace(baseCommand)
 	if i.Tool == "codex" && trimmed != "codex" && trimmed != "" {
-		return envPrefix + trimmed
+		pruneLaunchEnvKind(i.ID, launchEnvKindCodex)
+		return prelude + envPrefix + trimmed
 	}
 	if codexHome := i.codexHomeToExport(); codexHome != "" {
 		if err := os.MkdirAll(codexHome, 0o755); err != nil {
@@ -1349,8 +1349,9 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 	// any developer_instructions the operator configured in this launch's
 	// CODEX_HOME so the override never replaces their guidance. Carried on
 	// fresh, resume and fork spawns alike since a -c override never persists.
-	setup, identityFlag := i.identityLaunchFlags("codex", codexHome)
-	envPrefix = setup + envPrefix
+	launch := func(suffix string) string {
+		return i.withLaunchIdentity("codex", codexHome, prelude, envPrefix+command+yoloFlag+modelFlag+reasoningFlag, suffix)
+	}
 
 	// Issue #756: Gate `codex resume <sid>` on rollout-file existence.
 	// If Codex died before flushing its rollout JSONL (tmux crash, kill -9
@@ -1383,8 +1384,7 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 		if parentID := codexGuardianParentThreadID(i.CodexSessionID, codexHome); parentID != "" {
 			oldID := i.CodexSessionID
 			if err := i.bindCodexSessionFromHook(parentID, "guardian_parent_recovery"); err != nil {
-				return envPrefix + fmt.Sprintf("%s%s%s%s%s fork %s",
-					command, yoloFlag, modelFlag, reasoningFlag, identityFlag, shellescape.Quote(oldID))
+				return launch(" fork " + shellescape.Quote(oldID))
 			}
 			_ = WriteSessionIDLifecycleEvent(SessionIDLifecycleEvent{
 				InstanceID: i.ID, Tool: i.Tool, Action: "rebind",
@@ -1395,17 +1395,15 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 				slog.String("instance_id", i.ID),
 				slog.String("title", i.Title),
 				slog.String("sid", i.CodexSessionID))
-			return envPrefix + fmt.Sprintf("%s%s%s%s%s fork %s",
-				command, yoloFlag, modelFlag, reasoningFlag, identityFlag, shellescape.Quote(i.CodexSessionID))
+			return launch(" fork " + shellescape.Quote(i.CodexSessionID))
 		}
 	}
 
 	if i.CodexSessionID != "" {
-		return envPrefix + fmt.Sprintf("%s%s%s%s%s resume %s",
-			command, yoloFlag, modelFlag, reasoningFlag, identityFlag, shellescape.Quote(i.CodexSessionID))
+		return launch(" resume " + shellescape.Quote(i.CodexSessionID))
 	}
 
-	return envPrefix + command + yoloFlag + modelFlag + reasoningFlag + identityFlag
+	return launch("")
 }
 
 // buildCodexCommandWithPrompt builds the Codex launch command with an initial
@@ -1566,14 +1564,49 @@ const maxInlineSpawnPromptBytes = 4 << 10
 // tmux arguments. A short prompt can still overflow a large Codex command.
 const maxInlineLaunchBytes = 13 << 10
 
+// The working directory travels twice: tmux new-session -c and the pane's
+// cd assertion. Measure the actual quoted shell, wrapper and account layers.
+// Leave the remaining 3 KiB for tmux options, the PATH probe and framing.
+func (i *Instance) codexLaunchFits(command string) bool {
+	if len(command) > maxInlineLaunchBytes {
+		return false
+	}
+	dir := i.EffectiveWorkingDir()
+	cwdBytes := len(tmux.FormatLiteral(dir)) + len(shellescape.Quote(dir))
+	command = buildSpawnPathExport(i.spawnPathDirs()) + i.wrapExitToShell(command)
+	wrapped, err := i.wrapLocalCommand(command)
+	return err == nil && len(wrapped)+cwdBytes <= maxInlineLaunchBytes
+}
+
+const spawnPromptRead = "_ad_prompt=$(command -p cat < "
+
+// A PATH or env prelude can precede the read. A quoted copy in a prompt is data.
+func codexLaunchNeedsBash(command string) bool {
+	if strings.Contains(command, codexWriteFailure) {
+		return true
+	}
+	parts, _ := shellwords.Commands(command)
+	for _, part := range parts {
+		if strings.HasPrefix(part, codexOverrideRead) || strings.HasPrefix(part, spawnPromptRead) {
+			return true
+		}
+	}
+	return false
+}
+
 // appendSpawnPrompt keeps short prompts inline and stages long ones only on
 // the host that will read them. Count shell quoting in the tmux budget.
 func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 	inline := shellescape.Quote(prompt)
-	if i.identityRunsElsewhere() || (len(inline) <= maxInlineSpawnPromptBytes && len(command)+len(inline) <= maxInlineLaunchBytes) {
+	if i.identityRunsElsewhere() {
 		return command + inline
 	}
-	if i.launchShellEnabled() {
+	codex := IsCodexCompatible(i.Tool)
+	if len(inline) <= maxInlineSpawnPromptBytes && len(command)+len(inline) <= maxInlineLaunchBytes &&
+		(!codex || i.codexLaunchFits(command+inline)) {
+		return command + inline
+	}
+	if !codex && i.launchShellEnabled() {
 		switch filepath.Base(os.Getenv("SHELL")) {
 		case "fish", "csh", "tcsh":
 			// These launch shells do not support the POSIX read below.
@@ -1590,7 +1623,7 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 	// expands ${...} before the pane shell starts, even inside quotes. An
 	// unbraced variable within the quoted operand reaches the shell intact.
 	q := shellescape.Quote(file)
-	read := `_ad_prompt=$(command -p cat < ` + q + ` && command -p rm -f -- ` + q + `)`
+	read := spawnPromptRead + q + ` && command -p rm -f -- ` + q + `)`
 	// Command substitution strips trailing newlines. --message-file trims
 	// them already, but other callers can supply them. Double a newline
 	// block so even a long suffix takes only logarithmic command space.

@@ -647,11 +647,11 @@ func (i *Instance) buildCodexForkCommandForTarget(target *Instance, baseCommand 
 	if !i.CanForkCodex() {
 		return "", fmt.Errorf("cannot fork: no resumable Codex session")
 	}
-	envPrefix := target.buildEnvSourceCommand()
+	prelude := target.buildEnvSourceCommand()
 	// Shell-quote the injected env values: target.Title is user-editable and could
 	// contain shell metacharacters (e.g. $(...) or backticks), and custom Codex-tool
 	// identities are config-defined — keep the generated fork command injection-safe.
-	envPrefix += target.agentDeckEnvAssignments(target.Tool)
+	envPrefix := target.agentDeckEnvAssignments(target.Tool)
 	yoloFlag := target.resolveCodexYoloFlag()
 	modelFlag := target.resolveCodexModelFlag()
 	reasoningFlag := target.resolveCodexReasoningEffortFlag()
@@ -669,13 +669,13 @@ func (i *Instance) buildCodexForkCommandForTarget(target *Instance, baseCommand 
 	// instruction files (#3206) gets the override on this spawn too, so its
 	// standing instructions reach the model from the start; without them the
 	// command is unchanged.
-	identityFlag := ""
+	invocation := envPrefix + command + yoloFlag + modelFlag + reasoningFlag
+	suffix := " fork " + shellescape.Quote(i.CodexSessionID)
 	if len(target.InstructionsFiles) > 0 {
-		var setup string
-		setup, identityFlag = target.identityLaunchFlags("codex", target.codexHomeForCommand(command))
-		envPrefix = setup + envPrefix
+		return target.withLaunchIdentity("codex", target.codexHomeForCommand(command), prelude, invocation, suffix), nil
 	}
-	return envPrefix + fmt.Sprintf("%s%s%s%s%s fork %s", command, yoloFlag, modelFlag, reasoningFlag, identityFlag, shellescape.Quote(i.CodexSessionID)), nil
+	pruneLaunchEnvKind(target.ID, launchEnvKindCodex)
+	return prelude + invocation + suffix, nil
 }
 
 // CreateForkedCodexInstanceWithOptions creates a forked Codex instance. Mirrors

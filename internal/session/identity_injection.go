@@ -972,27 +972,38 @@ func (i *Instance) claudeIdentityFlag() string {
 	return "--append-system-prompt-file " + shellescape.Quote(file)
 }
 
-// identityLaunchFlags renders native identity arguments for a pane command.
-// Put setup before the command's NAME=value assignments and flags after the tool.
-func (i *Instance) identityLaunchFlags(tool, codexHome string) (setup, flags string) {
+const (
+	codexOverrideRead = "if ! IFS= read -r _ad_codex_override < "
+	codexWriteFailure = "{ echo 'agent-deck: cannot write Codex instructions file' >&2; exit 1; }"
+)
+
+// withLaunchIdentity keeps the read after all env layers (including one-shot
+// secret loads) and before the final NAME=value assignments. An init script
+// may contain semicolons, so a failed read must explicitly stop the shell.
+func (i *Instance) withLaunchIdentity(tool, codexHome, prelude, command, suffix string) string {
 	args := i.identityNativeArgs(tool, codexHome)
-	// A trusted project's developer_instructions can push even a plain
-	// new-session past tmux's 16 KiB limit. Measure the encoded override,
-	// including the identity and TOML escapes. appendSpawnPrompt accounts
-	// for any initial prompt added later.
-	if len(args) == 2 && args[0] == "-c" && len(args[1]) > maxInlineLaunchBytes && !i.identityRunsElsewhere() {
-		path, err := writeLaunchEnvFile(i.ID, launchEnvKindCodex, args[1])
-		if err == nil {
-			// The TOML override is one line. Read it as data, never source
-			// it. A failed read must stop the launch before invoking Codex.
-			return "IFS= read -r _ad_codex_override < " + shellescape.Quote(path) + " && ", ` -c "$_ad_codex_override"`
-		}
-		sessionLog.Warn("codex_override_stage_failed", slog.Int("bytes", len(args[1])), slog.Any("error", err))
-	}
+	inline := prelude + command
 	for _, arg := range args {
-		flags += " " + shellescape.Quote(arg)
+		inline += " " + shellescape.Quote(arg)
 	}
-	return "", flags
+	inline += suffix
+	if tool != "codex" || i.identityRunsElsewhere() {
+		return inline
+	}
+	if len(args) != 2 || args[0] != "-c" || i.codexLaunchFits(inline) {
+		pruneLaunchEnvKind(i.ID, launchEnvKindCodex)
+		return inline
+	}
+
+	path, err := writeLaunchEnvFile(i.ID, launchEnvKindCodex, args[1])
+	if err != nil {
+		sessionLog.Warn("codex_override_stage_failed", slog.Int("bytes", len(args[1])), slog.Any("error", err))
+		return prelude + codexWriteFailure + " && " + command + suffix
+	}
+	// The TOML override is one line. Read it as data, never source it.
+	read := codexOverrideRead + shellescape.Quote(path) +
+		` || [ -z "$_ad_codex_override" ]; then echo 'agent-deck: Codex instructions file missing, unreadable or empty' >&2; exit 1; fi && `
+	return prelude + read + command + ` -c "$_ad_codex_override"` + suffix
 }
 
 // codexIdentityOverride builds the `developer_instructions=<toml string>`

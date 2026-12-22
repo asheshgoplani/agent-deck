@@ -104,11 +104,16 @@ Nothing is ever written into the project directory: no `AGENTS.md`,
 
 For local Codex sessions, Agent Deck merges the effective
 `developer_instructions` (including a trusted project's `.codex/config.toml`)
-with the identity block. If the encoded override exceeds 13 KiB, Agent Deck
-writes it to an owner-only file under `runtime/launch-env` to fit tmux's
-command limit. The pane reads it as data and passes the full value to Codex
-as one `-c` argument. The file stays available for restarts and is removed
-when the session is deleted.
+with the identity block. Agent Deck budgets 13 KiB for the quoted launch
+command, wrappers and working directory, leaving room for tmux options.
+When the command exceeds that budget, it writes the override to a private
+0600 file under `runtime/launch-env`. After environment setup, the pane
+reads the file as data and passes the full value to Codex as one `-c`
+argument. With fish, csh or tcsh as the launch shell, Bash runs the read
+and the command together after shell startup. A failed write, a failed read
+or an empty file stops the launch with a diagnostic. The file is reusable
+for restarts. Superseded files are pruned after a grace period, and session
+deletion removes them immediately.
 
 SSH (`--ssh`) and Docker-sandboxed sessions get the block too. Their
 harness runs where the controller's file is not visible, so the launch

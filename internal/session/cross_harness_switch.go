@@ -650,7 +650,8 @@ func crossHarnessPlanCommand(target *Instance, plan *FreshTargetLaunchPlan, _ st
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	prefix := target.buildEnvSourceCommand() + target.agentDeckEnvAssignments(target.Tool)
+	prelude := target.buildEnvSourceCommand()
+	prefix := target.agentDeckEnvAssignments(target.Tool)
 	for _, key := range keys {
 		prefix += key + "=" + shellescape.Quote(plan.Environment[key]) + " "
 	}
@@ -672,10 +673,9 @@ func crossHarnessPlanCommand(target *Instance, plan *FreshTargetLaunchPlan, _ st
 	// from the target record, through the target harness's native flag. Added
 	// at command-build time only; the journaled plan stays immutable and never
 	// carries the block. Each argv element is quoted like the plan's own.
-	setup, identityFlags := target.identityLaunchFlags(plan.Target.Tool, plan.Environment["CODEX_HOME"])
 	readPayload := shellescape.Quote(`payload=$(cat "$1") || exit 1; shift; command=$1; shift; exec "$command" "$@" "$payload"`)
-	command := setup + prefix + "sh -c " + readPayload + " agent-deck-handoff " + strings.Join(args, " ") + identityFlags
-	return command, true, nil
+	command := prefix + "sh -c " + readPayload + " agent-deck-handoff " + strings.Join(args, " ")
+	return target.withLaunchIdentity(plan.Target.Tool, plan.Environment["CODEX_HOME"], prelude, command, ""), true, nil
 }
 
 // preSeedCrossHarnessClaudeTrust marks a Claude target's working directory as
