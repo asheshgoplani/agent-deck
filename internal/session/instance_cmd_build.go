@@ -1324,6 +1324,7 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 	// get the full treatment regardless of their command name.
 	trimmed := strings.TrimSpace(baseCommand)
 	if i.Tool == "codex" && trimmed != "codex" && trimmed != "" {
+		i.codexLaunch = codexLaunchState{}
 		pruneLaunchEnvKind(i.ID, launchEnvKindCodex)
 		return prelude + envPrefix + trimmed
 	}
@@ -1564,34 +1565,68 @@ const maxInlineSpawnPromptBytes = 4 << 10
 // tmux arguments. A short prompt can still overflow a large Codex command.
 const maxInlineLaunchBytes = 13 << 10
 
+// codexLaunchState carries staging provenance from withLaunchIdentity and
+// appendSpawnPrompt to wrapLaunchShell without re-parsing user init_script
+// or command text.
+type codexLaunchState struct {
+	command string // non-empty iff the built command requires a POSIX bash handoff
+	prelude string // exact buildEnvSourceCommand() prefix of raw
+	raw     string // full command returned by the last Codex builder
+}
+
+// codexTmuxOverheadBytes measures the variable tmux new-session arguments that
+// share tmux's 16 KiB client message with the wrapped command: the real session
+// name (doubled when remain-on-exit chains set-option -t <name>) and any -e
+// LaunchEnv pairs, taken from the same values Start uses.
+func (i *Instance) codexTmuxOverheadBytes() int {
+	nameLen := len(tmux.SessionPrefix) + len(i.Title) + 1 + 8
+	if i.tmuxSession != nil && i.tmuxSession.Name != "" {
+		nameLen = len(i.tmuxSession.Name)
+	}
+	overhead := nameLen
+	remainOnExit := (i.tmuxSession != nil && i.tmuxSession.OptionOverrides["remain-on-exit"] == "on") ||
+		i.buildTmuxOptionOverrides()["remain-on-exit"] == "on"
+	if remainOnExit {
+		overhead += nameLen + len("; set-option -t  remain-on-exit on")
+	}
+	var launchEnv []string
+	if i.tmuxSession != nil && len(i.tmuxSession.LaunchEnv) > 0 {
+		launchEnv = i.tmuxSession.LaunchEnv
+	} else if i.shellEnvAtLaunch() {
+		launchEnv = i.interactiveShellEnv()
+	}
+	for _, kv := range launchEnv {
+		// Each -e pair adds "-e" + NUL + token + NUL (plus '\' before trailing ';').
+		overhead += len(kv) + 5
+		if strings.HasSuffix(kv, ";") {
+			overhead++
+		}
+	}
+	return overhead
+}
+
 // The working directory travels twice: tmux new-session -c and the pane's
-// cd assertion. Measure the actual quoted shell, wrapper and account layers.
-// Leave the remaining 3 KiB for tmux options, the PATH probe and framing.
+// cd assertion. Measure the actual quoted shell, wrapper, account, tmux
+// session name, remain-on-exit and -e LaunchEnv layers. Leave the remaining
+// 3 KiB for fixed tmux options, the PATH probe and message framing.
 func (i *Instance) codexLaunchFits(command string) bool {
-	if len(command) > maxInlineLaunchBytes {
+	overhead := i.codexTmuxOverheadBytes()
+	if len(command)+overhead > maxInlineLaunchBytes {
 		return false
 	}
 	dir := i.EffectiveWorkingDir()
 	cwdBytes := len(tmux.FormatLiteral(dir)) + len(shellescape.Quote(dir))
 	command = buildSpawnPathExport(i.spawnPathDirs()) + i.wrapExitToShell(command)
 	wrapped, err := i.wrapLocalCommand(command)
-	return err == nil && len(wrapped)+cwdBytes <= maxInlineLaunchBytes
+	return err == nil && len(wrapped)+cwdBytes+overhead <= maxInlineLaunchBytes
 }
 
 const spawnPromptRead = "_ad_prompt=$(command -p cat < "
 
-// A PATH or env prelude can precede the read. A quoted copy in a prompt is data.
-func codexLaunchNeedsBash(command string) bool {
-	if strings.Contains(command, codexWriteFailure) {
-		return true
-	}
-	parts, _ := shellwords.Commands(command)
-	for _, part := range parts {
-		if strings.HasPrefix(part, codexOverrideRead) || strings.HasPrefix(part, spawnPromptRead) {
-			return true
-		}
-	}
-	return false
+// codexLaunchNeedsBash reports whether command carries the staged Codex launch
+// recorded by withLaunchIdentity or appendSpawnPrompt. Never parses command text.
+func (i *Instance) codexLaunchNeedsBash(command string) bool {
+	return IsCodexCompatible(i.Tool) && i.codexLaunch.command != "" && strings.Contains(command, i.codexLaunch.command)
 }
 
 // appendSpawnPrompt keeps short prompts inline and stages long ones only on
@@ -1602,8 +1637,7 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 		return command + inline
 	}
 	codex := IsCodexCompatible(i.Tool)
-	if len(inline) <= maxInlineSpawnPromptBytes && len(command)+len(inline) <= maxInlineLaunchBytes &&
-		(!codex || i.codexLaunchFits(command+inline)) {
+	if len(inline) <= maxInlineSpawnPromptBytes && (!codex || i.codexLaunchFits(command+inline)) {
 		return command + inline
 	}
 	if !codex && i.launchShellEnabled() {
@@ -1622,13 +1656,16 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 	// Read and consume before launch so replay fails closed. systemd-run
 	// expands ${...} before the pane shell starts, even inside quotes. An
 	// unbraced variable within the quoted operand reaches the shell intact.
+	// Switch tracing off directly before the read so prompt text is never
+	// echoed to stderr or the pane.
 	q := shellescape.Quote(file)
-	read := spawnPromptRead + q + ` && command -p rm -f -- ` + q + `)`
+	read := `{ set +x; } 2>/dev/null && ` + spawnPromptRead + q + ` && command -p rm -f -- ` + q + `)`
 	// Command substitution strips trailing newlines. --message-file trims
 	// them already, but other callers can supply them. Double a newline
-	// block so even a long suffix takes only logarithmic command space.
+	// block so even a long suffix takes only logarithmic command space,
+	// without embedding a literal newline or ${...} in the launch command.
 	if n := len(prompt) - len(strings.TrimRight(prompt, "\n")); n > 0 {
-		read += " && _ad_nl='\n'"
+		read += ` && eval "$(printf "_ad_nl='\n'")"`
 		for ; n > 0; n >>= 1 {
 			if n&1 != 0 {
 				read += ` && _ad_prompt="$_ad_prompt$_ad_nl"`
@@ -1637,6 +1674,19 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 				read += ` && _ad_nl="$_ad_nl$_ad_nl"`
 			}
 		}
+	}
+	if codex {
+		var staged string
+		if i.codexLaunch.raw != "" && strings.HasPrefix(command, i.codexLaunch.raw) {
+			prelude := i.codexLaunch.prelude
+			body := command[len(prelude):]
+			staged = prelude + read + ` || exit 1; ` + body + `"$_ad_prompt"`
+			i.codexLaunch = codexLaunchState{command: staged, prelude: prelude, raw: staged}
+		} else {
+			staged = read + ` || exit 1; ` + command + `"$_ad_prompt"`
+			i.codexLaunch = codexLaunchState{command: staged, raw: staged}
+		}
+		return staged
 	}
 	return read + ` || exit 1; ` + command + `"$_ad_prompt"`
 }

@@ -284,18 +284,23 @@ func (i *Instance) wrapLaunchShell(command string) string {
 	if shell == "" {
 		shell = "/bin/bash"
 	}
-	switch filepath.Base(shell) {
+	switch base := filepath.Base(shell); base {
 	case "fish", "csh", "tcsh":
-		// After shell startup, pass the whole command as a single argument.
-		// Bash handles source, the staged read and its consumer together.
-		// In fish, read -r can print the override instead of assigning it.
-		if IsCodexCompatible(i.Tool) && codexLaunchNeedsBash(command) {
-			launcher := shellescape.Quote(shell) + " -il"
-			if filepath.Base(shell) == "tcsh" {
-				// tcsh rejects -l with -c. A leading dash in argv[0] requests login.
-				launcher = `bash -c 'exec -a -tcsh "$@"' bash ` + shellescape.Quote(shell) + " -i"
+		// After shell startup, pass the whole command to one Bash so setup
+		// (init_script, env files), the staged read and Codex share one POSIX
+		// shell. In fish, read -r can print the override instead of assigning it.
+		if i.codexLaunchNeedsBash(command) {
+			if base == "fish" {
+				return shellescape.Quote(shell) + ` -il -c 'exec bash -c "$argv[1]"' ` + shellescape.Quote(command)
 			}
-			return launcher + ` -c 'exec bash -c "$argv[1]"' ` + shellescape.Quote(command)
+			// Both csh (often tcsh on macOS/Linux) and tcsh reject -l with -c
+			// and fail on literal newlines in "$argv[1]". A leading dash in
+			// argv[0] requests login semantics for both, and carrying the
+			// command in an env var cleared before exec keeps newlines and
+			// quotes out of csh's parser.
+			return `bash -c '_AD_CODEX_LAUNCH=$1; export _AD_CODEX_LAUNCH; shift; exec -a -` + base +
+				` "$@"' bash ` + shellescape.Quote(command) + ` ` + shellescape.Quote(shell) +
+				` -i -c 'exec bash -c '"'"'c=$_AD_CODEX_LAUNCH; unset _AD_CODEX_LAUNCH; exec bash -c "$c"'"'"''`
 		}
 	}
 	// Escape single quotes in the command for safe shell quoting

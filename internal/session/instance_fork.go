@@ -674,6 +674,7 @@ func (i *Instance) buildCodexForkCommandForTarget(target *Instance, baseCommand 
 	if len(target.InstructionsFiles) > 0 {
 		return target.withLaunchIdentity("codex", target.codexHomeForCommand(command), prelude, invocation, suffix), nil
 	}
+	target.codexLaunch = codexLaunchState{}
 	pruneLaunchEnvKind(target.ID, launchEnvKindCodex)
 	return prelude + invocation + suffix, nil
 }

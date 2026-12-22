@@ -105,15 +105,18 @@ Nothing is ever written into the project directory: no `AGENTS.md`,
 For local Codex sessions, Agent Deck merges the effective
 `developer_instructions` (including a trusted project's `.codex/config.toml`)
 with the identity block. Agent Deck budgets 13 KiB for the quoted launch
-command, wrappers and working directory, leaving room for tmux options.
-When the command exceeds that budget, it writes the override to a private
-0600 file under `runtime/launch-env`. After environment setup, the pane
-reads the file as data and passes the full value to Codex as one `-c`
-argument. With fish, csh or tcsh as the launch shell, Bash runs the read
-and the command together after shell startup. A failed write, a failed read
-or an empty file stops the launch with a diagnostic. The file is reusable
-for restarts. Superseded files are pruned after a grace period, and session
-deletion removes them immediately.
+command, wrappers, working directory, tmux session name (doubled when
+`remain-on-exit` is on) and `-e` launch environment, leaving room for fixed
+tmux options. When the command exceeds that budget, it writes the override to
+a private 0600 file under `runtime/launch-env`. After environment setup, the
+pane switches off shell tracing, reads the file as data and passes the full
+value to Codex as one `-c` argument. With fish, csh or tcsh as the launch
+shell, the login shell runs its startup files first and then hands off to
+Bash to run environment setup (`[shell].env_files` and `[shell].init_script`
+are bash syntax, as when `launch_shell` is off), the read and Codex together.
+A failed write, a failed read or an empty file stops the launch with a
+diagnostic. The file is reusable for restarts. Superseded files are pruned
+after a grace period, and session deletion removes them immediately.
 
 SSH (`--ssh`) and Docker-sandboxed sessions get the block too. Their
 harness runs where the controller's file is not visible, so the launch

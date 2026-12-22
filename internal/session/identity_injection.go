@@ -980,6 +980,8 @@ const (
 // withLaunchIdentity keeps the read after all env layers (including one-shot
 // secret loads) and before the final NAME=value assignments. An init script
 // may contain semicolons, so a failed read must explicitly stop the shell.
+// Tracing (set -x) is switched off directly before the read so instruction
+// text is never echoed to stderr or the pane.
 func (i *Instance) withLaunchIdentity(tool, codexHome, prelude, command, suffix string) string {
 	args := i.identityNativeArgs(tool, codexHome)
 	inline := prelude + command
@@ -987,23 +989,32 @@ func (i *Instance) withLaunchIdentity(tool, codexHome, prelude, command, suffix 
 		inline += " " + shellescape.Quote(arg)
 	}
 	inline += suffix
-	if tool != "codex" || i.identityRunsElsewhere() {
+	if tool != "codex" {
+		return inline
+	}
+	i.codexLaunch = codexLaunchState{}
+	if i.identityRunsElsewhere() {
 		return inline
 	}
 	if len(args) != 2 || args[0] != "-c" || i.codexLaunchFits(inline) {
 		pruneLaunchEnvKind(i.ID, launchEnvKindCodex)
+		i.codexLaunch = codexLaunchState{prelude: prelude, raw: inline}
 		return inline
 	}
 
 	path, err := writeLaunchEnvFile(i.ID, launchEnvKindCodex, args[1])
 	if err != nil {
 		sessionLog.Warn("codex_override_stage_failed", slog.Int("bytes", len(args[1])), slog.Any("error", err))
-		return prelude + codexWriteFailure + " && " + command + suffix
+		staged := prelude + codexWriteFailure + " && " + command + suffix
+		i.codexLaunch = codexLaunchState{command: staged, prelude: prelude, raw: staged}
+		return staged
 	}
 	// The TOML override is one line. Read it as data, never source it.
-	read := codexOverrideRead + shellescape.Quote(path) +
+	read := `{ set +x; } 2>/dev/null && ` + codexOverrideRead + shellescape.Quote(path) +
 		` || [ -z "$_ad_codex_override" ]; then echo 'agent-deck: Codex instructions file missing, unreadable or empty' >&2; exit 1; fi && `
-	return prelude + read + command + ` -c "$_ad_codex_override"` + suffix
+	staged := prelude + read + command + ` -c "$_ad_codex_override"` + suffix
+	i.codexLaunch = codexLaunchState{command: staged, prelude: prelude, raw: staged}
+	return staged
 }
 
 // codexIdentityOverride builds the `developer_instructions=<toml string>`

@@ -1,14 +1,19 @@
 package session
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"al.essio.dev/pkg/shellescape"
 	"github.com/stretchr/testify/require"
+
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // A trusted project's developer_instructions used to ride in the tmux
@@ -269,5 +274,667 @@ func TestCodexStaleOverridePruned(t *testing.T) {
 		inst.IdentityInjectionDisabled = disabled
 		_ = inst.buildCodexCommand("codex")
 		require.Empty(t, launchEnvFileNames(t))
+	}
+}
+
+// F-1: Valid bash init_script syntax that shellwords cannot parse must never
+// suppress the bash handoff for a staged Codex launch on fish/csh/tcsh, and
+// arbitrary text in init_script, title or short prompt must never trigger it.
+func TestCodexStagedInitScriptDoesNotBypassLaunchShellWrap(t *testing.T) {
+	initCases := []struct {
+		name       string
+		initScript string
+		wantA      string
+	}{
+		{"ansi_c_single_quote", `export A=$'it\'s'`, "it's"},
+		{"nested_cmdsub_apostrophe", `export A="$(printf "%s" "don't")"`, "don't"},
+	}
+
+	for _, tc := range initCases {
+		for _, shName := range []string{"fish", "csh", "tcsh"} {
+			t.Run(tc.name+"/"+shName, func(t *testing.T) {
+				require.NoError(t, exec.Command("bash", "-n", "-c", tc.initScript).Run())
+				bin := remoteTestEnv(t)
+				shPath, lookupErr := exec.LookPath(shName)
+				if lookupErr != nil {
+					shPath = "/bin/" + shName
+				}
+				codexHome := t.TempDir()
+				project := t.TempDir()
+				t.Setenv("CODEX_HOME", codexHome)
+				t.Setenv("SHELL", shPath)
+				t.Setenv("TERM", "xterm")
+				require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o700))
+				require.NoError(t, os.MkdirAll(filepath.Join(project, ".codex"), 0o700))
+				require.NoError(t, PreAcceptCodexTrust(GetCodexConfigPath(codexHome), project))
+				instructions := largeSpawnPrompt() + "\nF1_OK\n"
+				writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), instructions)
+
+				withConfig(t, &UserConfig{Shell: ShellSettings{InitScript: tc.initScript}})
+				inst := &Instance{
+					ID:          "f1-" + tc.name + "-" + shName,
+					Tool:        "codex",
+					Title:       "f1",
+					ProjectPath: project,
+					LaunchShell: boolPtr(true),
+				}
+				raw := inst.buildCodexCommand("codex")
+				require.Contains(t, raw, codexOverrideRead)
+
+				prepared, _, err := inst.prepareCommand(raw)
+				require.NoError(t, err)
+				require.Contains(t, prepared, "exec bash -c",
+					"staged Codex launch with init_script %q on %s must wrap in bash", tc.initScript, shName)
+
+				if lookupErr == nil {
+					envDump := filepath.Join(t.TempDir(), "a.txt")
+					argDump := filepath.Join(t.TempDir(), "argv.txt")
+					recorder := fmt.Sprintf("#!/bin/sh\nprintf '%%s' \"$A\" > %s\nprintf '%%s\\0' \"$@\" > %s\n",
+						shellescape.Quote(envDump), shellescape.Quote(argDump))
+					require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(recorder), 0o700))
+
+					cmd := exec.Command("bash", "-c", prepared)
+					cmd.Dir = project
+					out, runErr := cmd.CombinedOutput()
+					require.NoError(t, runErr, "real %s run failed: %s", shName, string(out))
+					gotA, err := os.ReadFile(envDump)
+					require.NoError(t, err)
+					require.Equal(t, tc.wantA, string(gotA))
+					gotArgv, err := os.ReadFile(argDump)
+					require.NoError(t, err)
+					parts := strings.Split(strings.TrimSuffix(string(gotArgv), "\x00"), "\x00")
+					require.Len(t, parts, 2)
+					require.Equal(t, "-c", parts[0])
+					require.Equal(t, instructions+"\n\n"+inst.BuildIdentityPrompt(), tomlRoundTrip(t, parts[1]))
+				}
+			})
+		}
+	}
+
+	// Negative check: short Codex launch with staged-looking text in title,
+	// init_script and prompt must NEVER trigger the staged wrapper.
+	t.Run("short_launch_text_never_triggers_wrap", func(t *testing.T) {
+		remoteTestEnv(t)
+		codexHome := t.TempDir()
+		project := t.TempDir()
+		t.Setenv("CODEX_HOME", codexHome)
+		t.Setenv("SHELL", "/usr/bin/fish")
+		require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o700))
+		require.NoError(t, os.MkdirAll(filepath.Join(project, ".codex"), 0o700))
+		require.NoError(t, PreAcceptCodexTrust(GetCodexConfigPath(codexHome), project))
+
+		decoy := codexOverrideRead + "/tmp/fake; " + spawnPromptRead + "/tmp/p); " + codexWriteFailure
+		writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), "short "+decoy)
+		withConfig(t, &UserConfig{Shell: ShellSettings{InitScript: "export NOTE=" + shellescape.Quote(decoy)}})
+		inst := &Instance{
+			ID:          "f1-decoy",
+			Tool:        "codex",
+			Title:       decoy,
+			ProjectPath: project,
+			LaunchShell: boolPtr(true),
+		}
+		raw, embedded := inst.buildCodexCommandWithPrompt("codex", decoy)
+		require.True(t, embedded)
+		require.Empty(t, launchEnvFileNames(t))
+		prepared, _, err := inst.prepareCommand(raw)
+		require.NoError(t, err)
+		require.NotContains(t, prepared, "exec bash -c")
+	})
+}
+
+// F-2(a): Tracing turned on by init_script (e.g. fish-style `set -x FOO bar`)
+// must be turned off directly before the staged override read and staged prompt
+// read so instruction/prompt text never leaks onto stderr or the tmux pane.
+func TestCodexStagedXtraceOffBeforeRead(t *testing.T) {
+	t.Run("override_read_suppresses_xtrace", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			shell       string
+			launchShell bool
+		}{
+			{"bash_direct", "bash", false},
+			{"bash_launch_shell", "bash", true},
+			{"fish_launch_shell", "fish", true},
+			{"tcsh_launch_shell", "tcsh", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				shPath, err := exec.LookPath(tc.shell)
+				if err != nil {
+					t.Skip(tc.shell + " not installed")
+				}
+				bin := remoteTestEnv(t)
+				codexHome := t.TempDir()
+				project := t.TempDir()
+				t.Setenv("CODEX_HOME", codexHome)
+				t.Setenv("SHELL", shPath)
+				t.Setenv("TERM", "xterm")
+				if tc.shell == "bash" && tc.launchShell {
+					t.Setenv("RECORDER_BIN", bin)
+					writeInstructions(t, os.Getenv("HOME"), ".bashrc", "export PATH=\"$RECORDER_BIN:$PATH\"\n")
+				}
+				require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o700))
+				require.NoError(t, os.MkdirAll(filepath.Join(project, ".codex"), 0o700))
+				require.NoError(t, PreAcceptCodexTrust(GetCodexConfigPath(codexHome), project))
+
+				sentinel := "XTRACE_INSTR_SENTINEL_918273"
+				instructions := largeSpawnPrompt() + "\n" + sentinel + "\n"
+				writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), instructions)
+
+				argDump := filepath.Join(t.TempDir(), "argv.txt")
+				recorder := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\0' \"$@\" > %s\n", shellescape.Quote(argDump))
+				require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(recorder), 0o700))
+
+				withConfig(t, &UserConfig{Shell: ShellSettings{InitScript: "set -x FOO bar"}})
+				inst := &Instance{
+					ID:          "f2a-" + tc.name,
+					Tool:        "codex",
+					Title:       "f2a",
+					ProjectPath: project,
+					LaunchShell: boolPtr(tc.launchShell),
+				}
+				raw := inst.buildCodexCommand("codex")
+				prepared, _, err := inst.prepareCommand(raw)
+				require.NoError(t, err)
+
+				cmd := exec.Command("bash", "-c", prepared)
+				cmd.Dir = project
+				out, runErr := cmd.CombinedOutput()
+				require.NoError(t, runErr, "launch failed: %s", string(out))
+				require.NotContains(t, string(out), sentinel,
+					"staged instructions must not appear on stderr/stdout when init_script runs set -x; got: %q", string(out))
+				require.NotContains(t, string(out), "developer_instructions=",
+					"developer_instructions must not be traced on stderr; got: %q", string(out))
+
+				gotArgv, err := os.ReadFile(argDump)
+				require.NoError(t, err)
+				parts := strings.Split(strings.TrimSuffix(string(gotArgv), "\x00"), "\x00")
+				require.Len(t, parts, 2)
+				require.Equal(t, "-c", parts[0])
+				require.Equal(t, instructions+"\n\n"+inst.BuildIdentityPrompt(), tomlRoundTrip(t, parts[1]))
+			})
+		}
+	})
+
+	t.Run("staged_prompt_read_suppresses_xtrace_in_tmux_pane", func(t *testing.T) {
+		skipIfNoTmuxBinary(t)
+		bin := remoteTestEnv(t)
+		codexHome := t.TempDir()
+		project := t.TempDir()
+		t.Setenv("CODEX_HOME", codexHome)
+		require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o700))
+		require.NoError(t, os.MkdirAll(filepath.Join(project, ".codex"), 0o700))
+		require.NoError(t, PreAcceptCodexTrust(GetCodexConfigPath(codexHome), project))
+
+		instrSentinel := "PANE_INSTR_SENTINEL_774411"
+		promptSentinel := "PANE_PROMPT_SENTINEL_885522"
+		instructions := largeSpawnPrompt() + "\n" + instrSentinel + "\n"
+		prompt := largeSpawnPrompt() + "\n" + promptSentinel + "\n"
+		writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), instructions)
+
+		argDump := filepath.Join(t.TempDir(), "argv.txt")
+		recorder := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\0' \"$@\" > %s\n", shellescape.Quote(argDump))
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(recorder), 0o700))
+
+		withConfig(t, &UserConfig{Shell: ShellSettings{InitScript: "set -x FOO bar"}})
+		inst := &Instance{
+			ID:          "f2a-pane",
+			Tool:        "codex",
+			Title:       "f2a-pane",
+			ProjectPath: project,
+		}
+		raw, embedded := inst.buildCodexCommandWithPrompt("codex", prompt)
+		require.True(t, embedded)
+		prepared, _, err := inst.prepareCommand(raw)
+		require.NoError(t, err)
+
+		sock := fmt.Sprintf("ad-f2a-%d-%d", os.Getpid(), time.Now().UnixNano()%1_000_000_000)
+		ts := tmux.NewSession("f2a-pane", project)
+		ts.SocketName = sock
+		ts.RunCommandAsInitialProcess = true
+		ts.LaunchEnv = []string{"PATH=" + os.Getenv("PATH")}
+		ts.OptionOverrides = map[string]string{"remain-on-exit": "on"}
+		t.Cleanup(func() {
+			_ = ts.Kill()
+			_ = exec.Command("tmux", "-L", sock, "kill-server").Run()
+		})
+		require.NoError(t, ts.Start(prepared))
+
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			out, err := exec.Command("tmux", "-L", sock, "list-panes", "-t", ts.Name, "-F", "#{pane_dead}").Output()
+			if err == nil && strings.TrimSpace(string(out)) == "1" {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		paneOut, err := exec.Command("tmux", "-L", sock, "capture-pane", "-t", ts.Name, "-S", "-200", "-p").Output()
+		require.NoError(t, err)
+		require.NotContains(t, string(paneOut), instrSentinel, "instruction text must not appear in tmux pane")
+		require.NotContains(t, string(paneOut), promptSentinel, "prompt text must not appear in tmux pane")
+
+		gotArgv, err := os.ReadFile(argDump)
+		require.NoError(t, err)
+		parts := strings.Split(strings.TrimSuffix(string(gotArgv), "\x00"), "\x00")
+		require.Len(t, parts, 4)
+		require.Equal(t, "-c", parts[0])
+		require.Equal(t, instructions+"\n\n"+inst.BuildIdentityPrompt(), tomlRoundTrip(t, parts[1]))
+		require.Equal(t, "--", parts[2])
+		require.Equal(t, prompt, parts[3])
+	})
+}
+
+// F-2(b): Foreign-shell init_script syntax (fish/csh) runs in bash on staged
+// launches; it may fail with a shell error, but must NEVER start Codex without
+// its instructions.
+func TestCodexStagedForeignInitScriptNeverStartsCodexWithoutInstructions(t *testing.T) {
+	scripts := []struct {
+		name       string
+		initScript string
+	}{
+		{"fish_set_gx", "set -gx FOO bar"},
+		{"csh_setenv", "setenv FOO bar"},
+		{"fish_cmdsub", "set -x FOO (echo bar)"},
+	}
+	for _, shName := range []string{"bash", "fish", "csh", "tcsh"} {
+		for _, sc := range scripts {
+			t.Run(shName+"/"+sc.name, func(t *testing.T) {
+				shPath, err := exec.LookPath(shName)
+				if err != nil {
+					t.Skip(shName + " not installed")
+				}
+				bin := remoteTestEnv(t)
+				codexHome := t.TempDir()
+				project := t.TempDir()
+				t.Setenv("CODEX_HOME", codexHome)
+				t.Setenv("SHELL", shPath)
+				t.Setenv("TERM", "xterm")
+				require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o700))
+				require.NoError(t, os.MkdirAll(filepath.Join(project, ".codex"), 0o700))
+				require.NoError(t, PreAcceptCodexTrust(GetCodexConfigPath(codexHome), project))
+				writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), largeSpawnPrompt())
+
+				record := remoteHarnessRecorder(t, bin, "codex")
+				t.Setenv("RECORD", record)
+
+				withConfig(t, &UserConfig{Shell: ShellSettings{InitScript: sc.initScript}})
+				inst := &Instance{
+					ID:          "f2b-" + shName + "-" + sc.name,
+					Tool:        "codex",
+					Title:       "f2b",
+					ProjectPath: project,
+					LaunchShell: boolPtr(shName != "bash"),
+				}
+				raw := inst.buildCodexCommand("codex")
+				prepared, _, err := inst.prepareCommand(raw)
+				require.NoError(t, err)
+
+				cmd := exec.Command("bash", "-c", prepared)
+				cmd.Dir = project
+				out, runErr := cmd.CombinedOutput()
+				require.Error(t, runErr, "expected foreign init_script %q to fail closed on %s; out=%q", sc.initScript, shName, string(out))
+				require.NoFileExists(t, record, "Codex must NEVER start when init_script %q fails on %s", sc.initScript, shName)
+			})
+		}
+	}
+}
+
+// F-2(c): csh (including tcsh-as-csh as on macOS and BSD csh) and tcsh must
+// both get login semantics, and staged prompts containing newlines must survive.
+func TestCodexStagedCshAndTcshLoginAndNewlinePrompt(t *testing.T) {
+	t.Run("csh_and_tcsh_shape_and_login_semantics", func(t *testing.T) {
+		for _, shName := range []string{"csh", "tcsh"} {
+			t.Run(shName, func(t *testing.T) {
+				remoteTestEnv(t)
+				codexHome := t.TempDir()
+				project := t.TempDir()
+				t.Setenv("CODEX_HOME", codexHome)
+				t.Setenv("SHELL", "/bin/"+shName)
+				writeCodexDeveloperInstructions(t, codexHome, largeSpawnPrompt())
+
+				inst := &Instance{
+					ID:          "f2c-shape-" + shName,
+					Tool:        "codex",
+					Title:       "f2c",
+					ProjectPath: project,
+					LaunchShell: boolPtr(true),
+				}
+				raw := inst.buildCodexCommand("codex")
+				wrapped := inst.wrapLaunchShell(raw)
+				require.Contains(t, wrapped, "exec -a -"+shName,
+					"%s must request login semantics via argv[0] -%s", shName, shName)
+				require.NotContains(t, wrapped, " -il -c",
+					"%s must not combine -l with -c", shName)
+			})
+		}
+	})
+
+	// Run real tcsh invoked as `csh` (macOS/Fedora/Arch layout), real `tcsh`,
+	// and real `bsd-csh` (when available) with both login startup files and
+	// a staged prompt containing embedded + trailing newlines.
+	t.Run("real_shells_login_and_newline_staged_prompt", func(t *testing.T) {
+		type shellVariant struct {
+			name        string
+			lookup      string
+			baseAs      string
+			expectLogin bool
+		}
+		variants := []shellVariant{
+			{"tcsh_as_csh", "tcsh", "csh", true},
+			{"tcsh", "tcsh", "tcsh", true},
+			{"bsd_csh_as_csh", "bsd-csh", "csh", false},
+		}
+		for _, v := range variants {
+			t.Run(v.name, func(t *testing.T) {
+				realBin, err := exec.LookPath(v.lookup)
+				if err != nil {
+					t.Skip(v.lookup + " not installed")
+				}
+				bin := remoteTestEnv(t)
+				shDir := t.TempDir()
+				shPath := filepath.Join(shDir, v.baseAs)
+				require.NoError(t, os.Symlink(realBin, shPath))
+
+				codexHome := t.TempDir()
+				project := t.TempDir()
+				t.Setenv("CODEX_HOME", codexHome)
+				t.Setenv("SHELL", shPath)
+				t.Setenv("TERM", "xterm")
+				require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o700))
+				require.NoError(t, os.MkdirAll(filepath.Join(project, ".codex"), 0o700))
+				require.NoError(t, PreAcceptCodexTrust(GetCodexConfigPath(codexHome), project))
+
+				writeInstructions(t, os.Getenv("HOME"), ".login", "setenv FROM_LOGIN yes\n")
+				writeInstructions(t, os.Getenv("HOME"), ".cshrc", "setenv FROM_CSHRC yes\n")
+
+				instructions := largeSpawnPrompt() + "\nCSH_NL_OK\n"
+				writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), instructions)
+
+				envDump := filepath.Join(t.TempDir(), "env.txt")
+				argDump := filepath.Join(t.TempDir(), "argv.txt")
+				recorder := fmt.Sprintf("#!/bin/sh\nprintf 'LOGIN=%%s;CSHRC=%%s;LEAK=%%s' \"$FROM_LOGIN\" \"$FROM_CSHRC\" \"$_AD_CODEX_LAUNCH\" > %s\nprintf '%%s\\0' \"$@\" > %s\n",
+					shellescape.Quote(envDump), shellescape.Quote(argDump))
+				require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(recorder), 0o700))
+
+				inst := &Instance{
+					ID:          "f2c-" + v.name,
+					Tool:        "codex",
+					Title:       "f2c-" + v.name,
+					ProjectPath: project,
+					LaunchShell: boolPtr(true),
+				}
+				prompt := strings.Repeat("line with 'quotes' and $VAR\n", 200) + "\n\n"
+				raw, embedded := inst.buildCodexCommandWithPrompt("codex", prompt)
+				require.True(t, embedded)
+				require.NotContains(t, raw, "\n", "staged prompt command must not contain a literal newline")
+
+				prepared, _, err := inst.prepareCommand(raw)
+				require.NoError(t, err)
+				require.Less(t, len(prepared), tmuxCommandLimitBytes)
+
+				// systemd-run strips ${...} before the pane starts; confirm none exist.
+				braced := regexp.MustCompile(`\$\{[^}]*\}`)
+				require.Equal(t, prepared, braced.ReplaceAllString(prepared, ""),
+					"prepared command must not contain ${...}")
+
+				cmd := exec.Command("bash", "-c", prepared)
+				cmd.Dir = project
+				out, runErr := cmd.CombinedOutput()
+				require.NoError(t, runErr, "staged newline prompt on %s failed: %s", v.name, string(out))
+				require.Empty(t, string(out), "unexpected output: %q", string(out))
+
+				gotEnv, err := os.ReadFile(envDump)
+				require.NoError(t, err)
+				wantLogin := ""
+				if v.expectLogin {
+					wantLogin = "yes"
+				}
+				require.Equal(t, "LOGIN="+wantLogin+";CSHRC=yes;LEAK=", string(gotEnv))
+
+				gotArgv, err := os.ReadFile(argDump)
+				require.NoError(t, err)
+				parts := strings.Split(strings.TrimSuffix(string(gotArgv), "\x00"), "\x00")
+				require.Len(t, parts, 4)
+				require.Equal(t, "-c", parts[0])
+				require.Equal(t, instructions+"\n\n"+inst.BuildIdentityPrompt(), tomlRoundTrip(t, parts[1]))
+				require.Equal(t, "--", parts[2])
+				require.Equal(t, prompt, parts[3])
+			})
+		}
+	})
+}
+
+// F-3: codexLaunchFits must account for the real tmux session name (doubled
+// when remain-on-exit is on) and -e LaunchEnv variables so real tmux never
+// fails with "command too long" at, under, or over the budget.
+func TestCodexLaunchBudgetIncludesTmuxNameRemainOnExitAndLaunchEnv(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+
+	newPrivateTmux := func(t *testing.T, name, workDir string) *tmux.Session {
+		t.Helper()
+		sock := fmt.Sprintf("ad-f3-%d-%d", os.Getpid(), time.Now().UnixNano()%1_000_000_000)
+		ts := tmux.NewSession(name, workDir)
+		ts.SocketName = sock
+		ts.RunCommandAsInitialProcess = true
+		ts.LaunchEnv = nil
+		t.Cleanup(func() {
+			_ = ts.Kill()
+			_ = exec.Command("tmux", "-L", sock, "kill-server").Run()
+		})
+		return ts
+	}
+
+	measureWrappedAndCwd := func(t *testing.T, inst *Instance, inline string) int {
+		t.Helper()
+		dir := inst.EffectiveWorkingDir()
+		cwdBytes := len(tmux.FormatLiteral(dir)) + len(shellescape.Quote(dir))
+		c := buildSpawnPathExport(inst.spawnPathDirs()) + inst.wrapExitToShell(inline)
+		wrapped, err := inst.wrapLocalCommand(c)
+		require.NoError(t, err)
+		return len(wrapped) + cwdBytes
+	}
+
+	tuneInstructions := func(t *testing.T, inst *Instance, codexHome, project string, wantWrappedAndCwd int) string {
+		t.Helper()
+		prelude := inst.buildEnvSourceCommand()
+		envPrefix := inst.agentDeckEnvAssignments(inst.Tool)
+		if ch := inst.codexHomeToExport(); ch != "" {
+			envPrefix += "CODEX_HOME=" + shellescape.Quote(ch) + " "
+		}
+		baseCmd := envPrefix + inst.resolveCodexCommand("codex") + inst.resolveCodexYoloFlag() + inst.resolveCodexModelFlag() + inst.resolveCodexReasoningEffortFlag()
+
+		writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), strings.Repeat("a", 100))
+		args0 := inst.identityNativeArgs("codex", codexHome)
+		require.Len(t, args0, 2)
+		b0 := measureWrappedAndCwd(t, inst, prelude+baseCmd+" "+shellescape.Quote(args0[0])+" "+shellescape.Quote(args0[1]))
+		n := 100 + (wantWrappedAndCwd - b0)
+		require.Greater(t, n, 10, "base command already exceeds target %d (b0=%d)", wantWrappedAndCwd, b0)
+		for try := n - 8; try <= n+8; try++ {
+			if try < 1 {
+				continue
+			}
+			instr := strings.Repeat("a", try)
+			writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), instr)
+			args := inst.identityNativeArgs("codex", codexHome)
+			if measureWrappedAndCwd(t, inst, prelude+baseCmd+" "+shellescape.Quote(args[0])+" "+shellescape.Quote(args[1])) == wantWrappedAndCwd {
+				return instr
+			}
+		}
+		t.Fatalf("could not tune instructions to exact wrapped+cwd=%d (b0=%d, n=%d)", wantWrappedAndCwd, b0, n)
+		return ""
+	}
+
+	t.Run("long_title_3200B_real_tmux", func(t *testing.T) {
+		bin := remoteTestEnv(t)
+		_ = remoteHarnessRecorder(t, bin, "codex")
+		codexHome := t.TempDir()
+		project := t.TempDir()
+		t.Setenv("CODEX_HOME", codexHome)
+		require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o700))
+		require.NoError(t, os.MkdirAll(filepath.Join(project, ".codex"), 0o700))
+		require.NoError(t, PreAcceptCodexTrust(GetCodexConfigPath(codexHome), project))
+
+		longTitle := strings.Repeat("t", 3200)
+		ts := newPrivateTmux(t, longTitle, project)
+		inst := &Instance{ID: "f3-title", Tool: "codex", Title: longTitle, ProjectPath: project, tmuxSession: ts}
+		tuneInstructions(t, inst, codexHome, project, maxInlineLaunchBytes)
+
+		raw := inst.buildCodexCommand("codex")
+		require.Len(t, launchEnvFileNames(t), 1, "3200B tmux session name must trigger staging")
+		prepared, _, err := inst.prepareCommand(raw)
+		require.NoError(t, err)
+		require.NoError(t, ts.Start(prepared), "real tmux must accept launch with 3200B session name")
+	})
+
+	t.Run("long_title_1500B_remain_on_exit_real_tmux", func(t *testing.T) {
+		bin := remoteTestEnv(t)
+		_ = remoteHarnessRecorder(t, bin, "codex")
+		codexHome := t.TempDir()
+		project := t.TempDir()
+		t.Setenv("CODEX_HOME", codexHome)
+		require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o700))
+		require.NoError(t, os.MkdirAll(filepath.Join(project, ".codex"), 0o700))
+		require.NoError(t, PreAcceptCodexTrust(GetCodexConfigPath(codexHome), project))
+
+		longTitle := strings.Repeat("r", 1500)
+		ts := newPrivateTmux(t, longTitle, project)
+		ts.OptionOverrides = map[string]string{"remain-on-exit": "on"}
+		inst := &Instance{ID: "f3-roe", Tool: "codex", Title: longTitle, ProjectPath: project, tmuxSession: ts}
+		tuneInstructions(t, inst, codexHome, project, maxInlineLaunchBytes)
+
+		raw := inst.buildCodexCommand("codex")
+		require.Len(t, launchEnvFileNames(t), 1, "doubled tmux session name with remain-on-exit must trigger staging")
+		prepared, _, err := inst.prepareCommand(raw)
+		require.NoError(t, err)
+		require.NoError(t, ts.Start(prepared), "real tmux must accept launch with 1500B name + remain-on-exit")
+	})
+
+	t.Run("many_launch_env_vars_3200B_real_tmux", func(t *testing.T) {
+		bin := remoteTestEnv(t)
+		_ = remoteHarnessRecorder(t, bin, "codex")
+		codexHome := t.TempDir()
+		project := t.TempDir()
+		t.Setenv("CODEX_HOME", codexHome)
+		require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o700))
+		require.NoError(t, os.MkdirAll(filepath.Join(project, ".codex"), 0o700))
+		require.NoError(t, PreAcceptCodexTrust(GetCodexConfigPath(codexHome), project))
+
+		ts := newPrivateTmux(t, "short", project)
+		var launchEnv []string
+		for k := 0; k < 40; k++ {
+			launchEnv = append(launchEnv, fmt.Sprintf("AD_EXTRA_VAR_%02d=%s", k, strings.Repeat("v", 65)))
+		}
+		ts.LaunchEnv = launchEnv
+		inst := &Instance{ID: "f3-env", Tool: "codex", Title: "short", ProjectPath: project, tmuxSession: ts}
+		tuneInstructions(t, inst, codexHome, project, maxInlineLaunchBytes)
+
+		raw := inst.buildCodexCommand("codex")
+		require.Len(t, launchEnvFileNames(t), 1, "3200B of -e LaunchEnv vars must trigger staging")
+		prepared, _, err := inst.prepareCommand(raw)
+		require.NoError(t, err)
+		require.NoError(t, ts.Start(prepared), "real tmux must accept launch with 3200B of -e LaunchEnv vars")
+	})
+
+	t.Run("boundary_under_at_over_effective_budget_real_tmux", func(t *testing.T) {
+		for _, delta := range []int{-1, 0, +1} {
+			t.Run(fmt.Sprintf("delta=%+d", delta), func(t *testing.T) {
+				bin := remoteTestEnv(t)
+				_ = remoteHarnessRecorder(t, bin, "codex")
+				codexHome := t.TempDir()
+				project := t.TempDir()
+				t.Setenv("CODEX_HOME", codexHome)
+				require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o700))
+				require.NoError(t, os.MkdirAll(filepath.Join(project, ".codex"), 0o700))
+				require.NoError(t, PreAcceptCodexTrust(GetCodexConfigPath(codexHome), project))
+
+				title := strings.Repeat("b", 1000)
+				ts := newPrivateTmux(t, title, project)
+				ts.OptionOverrides = map[string]string{"remain-on-exit": "on"}
+				for k := 0; k < 20; k++ {
+					ts.LaunchEnv = append(ts.LaunchEnv, fmt.Sprintf("AD_BOUND_%02d=%s", k, strings.Repeat("v", 60)))
+				}
+				inst := &Instance{ID: fmt.Sprintf("f3-b-%d", delta), Tool: "codex", Title: title, ProjectPath: project, tmuxSession: ts}
+
+				lo, hi := 100, maxInlineLaunchBytes
+				prelude := inst.buildEnvSourceCommand()
+				envPrefix := inst.agentDeckEnvAssignments(inst.Tool)
+				if ch := inst.codexHomeToExport(); ch != "" {
+					envPrefix += "CODEX_HOME=" + shellescape.Quote(ch) + " "
+				}
+				baseCmd := envPrefix + inst.resolveCodexCommand("codex")
+				for lo < hi {
+					mid := (lo + hi + 1) / 2
+					writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), strings.Repeat("a", mid))
+					args := inst.identityNativeArgs("codex", codexHome)
+					inline := prelude + baseCmd + " " + shellescape.Quote(args[0]) + " " + shellescape.Quote(args[1])
+					if inst.codexLaunchFits(inline) {
+						lo = mid
+					} else {
+						hi = mid - 1
+					}
+				}
+				writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), strings.Repeat("a", lo))
+				argsAt := inst.identityNativeArgs("codex", codexHome)
+				wrappedAt := measureWrappedAndCwd(t, inst, prelude+baseCmd+" "+shellescape.Quote(argsAt[0])+" "+shellescape.Quote(argsAt[1]))
+				require.Less(t, wrappedAt, maxInlineLaunchBytes-3000,
+					"effective budget must subtract 2*len(ts.Name) + LaunchEnv overhead (wrappedAt=%d)", wrappedAt)
+
+				writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), strings.Repeat("a", lo+delta))
+				raw := inst.buildCodexCommand("codex")
+				if delta <= 0 {
+					require.Empty(t, launchEnvFileNames(t), "delta=%+d must stay inline", delta)
+				} else {
+					require.Len(t, launchEnvFileNames(t), 1, "delta=%+d must stage override", delta)
+				}
+				prepared, _, err := inst.prepareCommand(raw)
+				require.NoError(t, err)
+				require.NoError(t, ts.Start(prepared), "real tmux must succeed at delta=%+d", delta)
+			})
+		}
+	})
+}
+
+// Parity: short Codex launches across all shells (including bash, zsh, sh, fish,
+// csh, tcsh) and other harnesses must stay byte-for-byte identical to main.
+func TestCodexShortAndOtherHarnessLaunchShellParity(t *testing.T) {
+	remoteTestEnv(t)
+	codexHome := t.TempDir()
+	project := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHome)
+	require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o700))
+	require.NoError(t, os.MkdirAll(filepath.Join(project, ".codex"), 0o700))
+	require.NoError(t, PreAcceptCodexTrust(GetCodexConfigPath(codexHome), project))
+	writeCodexDeveloperInstructions(t, filepath.Join(project, ".codex"), "short rule")
+
+	for _, tc := range []struct {
+		shell string
+		init  string
+	}{
+		{"/bin/bash", "export A=1; export B=2"},
+		{"/usr/bin/zsh", "export A=1; export B=2"},
+		{"/bin/sh", "export A=1; export B=2"},
+		{"/usr/bin/fish", "export A=1; export B=2"},
+		{"/bin/csh", "export A=1; export B=2"},
+		{"/bin/tcsh", "export A=1; export B=2"},
+	} {
+		t.Run(filepath.Base(tc.shell), func(t *testing.T) {
+			t.Setenv("SHELL", tc.shell)
+			withConfig(t, &UserConfig{Shell: ShellSettings{InitScript: tc.init}})
+			inst := &Instance{
+				ID:          "parity-" + filepath.Base(tc.shell),
+				Tool:        "codex",
+				Title:       "parity",
+				ProjectPath: project,
+				LaunchShell: boolPtr(true),
+			}
+			raw := inst.buildCodexCommand("codex")
+			require.Empty(t, launchEnvFileNames(t))
+			wrapped := inst.wrapLaunchShell(raw)
+			escaped := strings.ReplaceAll(raw, "'", "'\"'\"'")
+			want := fmt.Sprintf("%s -il -c '%s'", tc.shell, escaped)
+			if filepath.Base(tc.shell) == "bash" {
+				want = fmt.Sprintf("%s -il -c 'if [ -f ~/.bashrc ]; then source ~/.bashrc; fi; %s'", tc.shell, escaped)
+			}
+			require.Equal(t, want, wrapped)
+		})
 	}
 }
