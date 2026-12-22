@@ -229,7 +229,7 @@ func classifyImmediateReply(ctx context.Context, out *cappedBuffer, errOut *head
 	if detail == "" {
 		detail = cleanDeliveryDetail(err.Error())
 	}
-	if provesNothingTyped(runErr, parseErr == nil, ans.Code, ans.Delivery, ans.Untyped, ans.ComposerResidue) {
+	if provesNothingTyped(runErr, parseErr == nil, ans.Error, ans.Code, ans.Delivery, ans.Untyped, ans.ComposerResidue) {
 		return DeliveryResult{State: DeliveryRefused, Detail: detail, Err: fmt.Errorf("%w: %s", ErrRefused, detail)}
 	}
 	return DeliveryResult{State: DeliveryUnknown, Detail: detail, Err: err}
@@ -275,30 +275,32 @@ func classifyDraftReply(ctx context.Context, out *cappedBuffer, errOut *headWrit
 	if detail == "" {
 		detail = cleanDeliveryDetail(err.Error())
 	}
-	if provesNothingTyped(runErr, parseErr == nil, ans.Code, ans.Delivery, ans.Untyped, ans.ComposerResidue) {
+	if provesNothingTyped(runErr, parseErr == nil, ans.Error, ans.Code, ans.Delivery, ans.Untyped, ans.ComposerResidue) {
 		return DeliveryResult{State: DeliveryRefused, Detail: detail, Err: fmt.Errorf("%w: %s", ErrRefused, detail)}
 	}
 	return DeliveryResult{State: DeliveryUnknown, Detail: detail, Err: err}
 }
 
 // provesNothingTyped reports whether a failed remote `session send` response
-// proves zero keystrokes reached the target pane (exit 2 usage/validation/
-// unknown-session/digest-mismatch/composer refusal, budget refusal, explicit
-// untyped=true, composer_residue=none, or a pre-typing delivery refusal).
-// Everything else is treated as unknown so callers never blindly resend.
-func provesNothingTyped(runErr error, parsed bool, code, delivery string, untyped bool, composerResidue string) bool {
-	var exitErr *exec.ExitError
-	if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 2 {
-		return true
-	}
+// proves zero keystrokes reached the target pane: our own structured JSON
+// exit-2 refusal (not an unstructured crash or Go runtime panic), a budget
+// refusal, explicit untyped=true, composer_residue=none, or a strictly
+// pre-typing delivery refusal. `menu_open` is NOT included on its own because
+// post-typing verification can also emit `menu_open`; it counts as refused only
+// with `untyped=true` or `composer_residue="none"`.
+func provesNothingTyped(runErr error, parsed bool, errMsg, code, delivery string, untyped bool, composerResidue string) bool {
 	if !parsed {
 		return false
+	}
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 2 && (errMsg != "" || code != "") {
+		return true
 	}
 	if code == "BUDGET_EXCEEDED" || untyped || composerResidue == "none" {
 		return true
 	}
 	switch delivery {
-	case "menu_open", "composer_blocked", "target_busy", "line_too_long", "acceptance_refused":
+	case "composer_blocked", "target_busy", "line_too_long", "acceptance_refused":
 		return true
 	}
 	return false

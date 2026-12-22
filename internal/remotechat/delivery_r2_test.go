@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -319,6 +320,106 @@ func TestMF3_MutedIsRefusedWithReason(t *testing.T) {
 		}
 		if !strings.Contains(res.Detail, "ssh:ssh") || !strings.Contains(res.Detail, "2026-12-23T00:00:00Z") {
 			t.Fatalf("muted detail missing trigger/until: %q", res.Detail)
+		}
+	})
+}
+
+// TestR3_MustFix2_MenuOpenAfterTypingIsUnknown reproduces Claude R2 Must-Fix #2:
+// `delivery: "menu_open"` can be emitted AFTER typing and pressing Enter, so
+// without `untyped: true` or `composer_residue: "none"` it must be classified
+// as DeliveryUnknown rather than DeliveryRefused.
+func TestR3_MustFix2_MenuOpenAfterTypingIsUnknown(t *testing.T) {
+	menuAfterTyping := `{"delivery":"menu_open","confirmation":"failed","error":"interactive menu open; message not submitted"}`
+
+	t.Run("o menu_open without untyped is unknown", func(t *testing.T) {
+		r := &fakeRunner{answer: func(args []string, _ string, _ io.Writer) (string, string, error) {
+			if args[len(args)-1] == "--help" {
+				return "", fullSendHelp, nil
+			}
+			return menuAfterTyping, "", exitErr(t)
+		}}
+		res := (&SSHRemote{Runner: r}).SendNow(context.Background(), "s1", "hello")
+		if res.State != DeliveryUnknown {
+			t.Fatalf("State = %q (detail=%q), want %q", res.State, res.Detail, DeliveryUnknown)
+		}
+	})
+
+	t.Run("x menu_open without untyped is unknown", func(t *testing.T) {
+		r := &fakeRunner{answer: func(args []string, _ string, _ io.Writer) (string, string, error) {
+			if args[len(args)-1] == "--help" {
+				return "", fullSendHelp, nil
+			}
+			return menuAfterTyping, "", exitErr(t)
+		}}
+		res := (&SSHRemote{Runner: r}).SendDraft(context.Background(), "s1", "hello")
+		if res.State != DeliveryUnknown {
+			t.Fatalf("State = %q (detail=%q), want %q", res.State, res.Detail, DeliveryUnknown)
+		}
+	})
+
+	t.Run("menu_open with untyped true stays refused", func(t *testing.T) {
+		r := &fakeRunner{answer: func(args []string, _ string, _ io.Writer) (string, string, error) {
+			if args[len(args)-1] == "--help" {
+				return "", fullSendHelp, nil
+			}
+			return `{"delivery":"menu_open","untyped":true,"error":"interactive menu open"}`, "", exitErr(t)
+		}}
+		res := (&SSHRemote{Runner: r}).SendNow(context.Background(), "s1", "hello")
+		if res.State != DeliveryRefused || !errors.Is(res.Err, ErrRefused) {
+			t.Fatalf("res = %+v, want DeliveryRefused", res)
+		}
+	})
+
+	t.Run("menu_open with composer_residue none stays refused", func(t *testing.T) {
+		r := &fakeRunner{answer: func(args []string, _ string, _ io.Writer) (string, string, error) {
+			if args[len(args)-1] == "--help" {
+				return "", fullSendHelp, nil
+			}
+			return `{"delivery":"menu_open","composer_residue":"none","error":"interactive menu open"}`, "", exitErr(t)
+		}}
+		res := (&SSHRemote{Runner: r}).SendNow(context.Background(), "s1", "hello")
+		if res.State != DeliveryRefused || !errors.Is(res.Err, ErrRefused) {
+			t.Fatalf("res = %+v, want DeliveryRefused", res)
+		}
+	})
+}
+
+// TestR3_Exit2PanicIsUnknownNotRefused verifies that an exit-2 Go runtime panic
+// (non-JSON output) is classified as DeliveryUnknown rather than DeliveryRefused,
+// while a structured JSON exit-2 refusal from our CLI stays DeliveryRefused.
+func TestR3_Exit2PanicIsUnknownNotRefused(t *testing.T) {
+	cmdErr := exec.Command("sh", "-c", "exit 2").Run()
+	if cmdErr == nil {
+		t.Fatal("expected exit 2 error")
+	}
+
+	t.Run("go runtime panic exiting 2 is unknown for o and x", func(t *testing.T) {
+		r := &fakeRunner{answer: func(args []string, _ string, _ io.Writer) (string, string, error) {
+			if args[len(args)-1] == "--help" {
+				return "", fullSendHelp, nil
+			}
+			return "", "panic: runtime error: invalid memory address or nil pointer dereference\ngoroutine 1 [running]:\n", cmdErr
+		}}
+		if res := (&SSHRemote{Runner: r}).SendNow(context.Background(), "s1", "hello"); res.State != DeliveryUnknown {
+			t.Fatalf("SendNow panic State = %q, want DeliveryUnknown", res.State)
+		}
+		if res := (&SSHRemote{Runner: r}).SendDraft(context.Background(), "s1", "hello"); res.State != DeliveryUnknown {
+			t.Fatalf("SendDraft panic State = %q, want DeliveryUnknown", res.State)
+		}
+	})
+
+	t.Run("structured JSON exit 2 refusal stays refused", func(t *testing.T) {
+		r := &fakeRunner{answer: func(args []string, _ string, _ io.Writer) (string, string, error) {
+			if args[len(args)-1] == "--help" {
+				return "", fullSendHelp, nil
+			}
+			return `{"success":false,"error":"session not found","code":"NOT_FOUND"}`, "", cmdErr
+		}}
+		if res := (&SSHRemote{Runner: r}).SendNow(context.Background(), "s1", "hello"); res.State != DeliveryRefused {
+			t.Fatalf("SendNow structured exit 2 State = %q, want DeliveryRefused", res.State)
+		}
+		if res := (&SSHRemote{Runner: r}).SendDraft(context.Background(), "s1", "hello"); res.State != DeliveryRefused {
+			t.Fatalf("SendDraft structured exit 2 State = %q, want DeliveryRefused", res.State)
 		}
 	})
 }

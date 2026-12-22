@@ -121,20 +121,53 @@ func TestVerifyForegroundGroup(t *testing.T) {
 			wantErrSub: "interactive shell (sh)",
 		},
 		{
-			name:   "non-ancestor bash -c child in fg group refused",
+			name:   "sibling bash -c in fg group refused",
+			family: "claude",
+			fgProcs: []procowner.ProcInfo{
+				{PID: 100, PPID: 1, PGID: 100, State: "S"},
+				{PID: 200, PPID: 100, PGID: 100, State: "S"},
+				{PID: 201, PPID: 100, PGID: 100, State: "S"},
+			},
+			cmds: map[int]procowner.ProcCommand{
+				100: {PPID: 1, Args: []string{"bash", "-c", "claude & bash -c 'read x'"}},
+				200: {PPID: 100, Args: []string{"claude"}},
+				201: {PPID: 100, Args: []string{"bash", "-c", "read x"}},
+			},
+			wantErrSub: "unexpected shell (bash)",
+		},
+		{
+			name:   "non-exec shell launcher script ancestor refused with shell script wording",
 			family: "claude",
 			fgProcs: []procowner.ProcInfo{
 				{PID: 100, PPID: 1, PGID: 100, State: "S"},
 				{PID: 200, PPID: 100, PGID: 100, State: "S"},
 			},
 			cmds: map[int]procowner.ProcCommand{
-				100: {PPID: 1, Args: []string{"claude"}},
-				200: {PPID: 100, Args: []string{"bash", "-c", "read x"}},
+				100: {PPID: 1, Args: []string{"/bin/sh", "/usr/local/bin/claude-launcher.sh"}},
+				200: {PPID: 100, Args: []string{"claude"}},
 			},
-			wantErrSub: "unexpected shell (bash)",
+			wantErrSub: "shell script (sh)",
 		},
 		{
-			name:   "docker exec sandbox refused because container foreground is opaque",
+			name:   "live claude with sh -c, bash script, docker, ssh descendants passes",
+			family: "claude",
+			fgProcs: []procowner.ProcInfo{
+				{PID: 100, PPID: 1, PGID: 100, State: "S"},
+				{PID: 200, PPID: 100, PGID: 100, State: "S"},
+				{PID: 201, PPID: 100, PGID: 100, State: "S"},
+				{PID: 202, PPID: 100, PGID: 100, State: "S"},
+				{PID: 203, PPID: 100, PGID: 100, State: "S"},
+			},
+			cmds: map[int]procowner.ProcCommand{
+				100: {PPID: 1, Args: []string{"claude"}},
+				200: {PPID: 100, Args: []string{"/bin/sh", "-c", "sleep 30; true"}},
+				201: {PPID: 100, Args: []string{"bash", "/tmp/server.sh"}},
+				202: {PPID: 100, Args: []string{"docker", "run", "-i", "--rm", "mcp/github"}},
+				203: {PPID: 100, Args: []string{"ssh", "box", "mcp-server"}},
+			},
+		},
+		{
+			name:   "docker exec sandbox refused with manual copy hint",
 			family: "claude",
 			fgProcs: []procowner.ProcInfo{
 				{PID: 100, PPID: 1, PGID: 100, State: "S"},
@@ -144,10 +177,10 @@ func TestVerifyForegroundGroup(t *testing.T) {
 				100: {PPID: 1, Args: []string{"bash", "-c", "stty susp undef; docker exec -it ctr bash -c claude"}},
 				200: {PPID: 100, Args: []string{"docker", "exec", "-it", "ctr", "bash", "-c", "claude"}},
 			},
-			wantErrSub: "inside container",
+			wantErrSub: "copy and paste it yourself",
 		},
 		{
-			name:   "ssh session refused because remote foreground is opaque",
+			name:   "ssh session refused with manual copy hint",
 			family: "claude",
 			fgProcs: []procowner.ProcInfo{
 				{PID: 200, PPID: 100, PGID: 200, State: "S"},
@@ -155,7 +188,7 @@ func TestVerifyForegroundGroup(t *testing.T) {
 			cmds: map[int]procowner.ProcCommand{
 				200: {PPID: 100, Args: []string{"ssh", "-t", "box", "claude"}},
 			},
-			wantErrSub: "cannot verify remote",
+			wantErrSub: "copy and paste it yourself",
 		},
 		{
 			name:   "spoofed node -e with claude positional arg refused",
@@ -169,6 +202,38 @@ func TestVerifyForegroundGroup(t *testing.T) {
 			wantErrSub: "not claude",
 		},
 		{
+			name:   "spoofed node --eval=... attached form refused",
+			family: "claude",
+			fgProcs: []procowner.ProcInfo{
+				{PID: 200, PPID: 100, PGID: 200, State: "S"},
+			},
+			cmds: map[int]procowner.ProcCommand{
+				200: {PPID: 100, Args: []string{"node", "--eval=require('repl').start()", "claude"}},
+			},
+			wantErrSub: "not claude",
+		},
+		{
+			name:   "spoofed python3 -c<code> attached form refused",
+			family: "devin",
+			fgProcs: []procowner.ProcInfo{
+				{PID: 200, PPID: 100, PGID: 200, State: "S"},
+			},
+			cmds: map[int]procowner.ProcCommand{
+				200: {PPID: 100, Args: []string{"python3", "-cimport code; code.interact()", "devin"}},
+			},
+			wantErrSub: "not devin",
+		},
+		{
+			name:   "node with space-separated max-old-space-size option hosting claude-code passes",
+			family: "claude",
+			fgProcs: []procowner.ProcInfo{
+				{PID: 200, PPID: 100, PGID: 200, State: "S"},
+			},
+			cmds: map[int]procowner.ProcCommand{
+				200: {PPID: 100, Args: []string{"node", "--max-old-space-size", "4096", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"}},
+			},
+		},
+		{
 			name:   "wrong agent family refused",
 			family: "gemini",
 			fgProcs: []procowner.ProcInfo{
@@ -180,7 +245,7 @@ func TestVerifyForegroundGroup(t *testing.T) {
 			wantErrSub: "not gemini",
 		},
 		{
-			name:   "stopped agent (Ctrl-Z) refused",
+			name:   "stopped agent (Ctrl-Z) refused with suspended wording",
 			family: "claude",
 			fgProcs: []procowner.ProcInfo{
 				{PID: 200, PPID: 100, PGID: 200, State: "T"},
@@ -188,7 +253,7 @@ func TestVerifyForegroundGroup(t *testing.T) {
 			cmds: map[int]procowner.ProcCommand{
 				200: {PPID: 100, Args: []string{"claude"}},
 			},
-			wantErrSub: "not claude",
+			wantErrSub: "stopped (suspended)",
 		},
 		{
 			name:   "unreadable cmdline fails closed",
@@ -331,4 +396,167 @@ func main() {
 			t.Fatalf("expected interactive shell refusal after agent exited, got: %v", exitedErr)
 		}
 	})
+}
+
+// TestR3_MustFix1_LiveAgentWithHelperChildren_RealTmux reproduces Claude R2
+// Must-Fix #1 against real tmux: a live agent with MCP/hook/status-line helper
+// descendants in the same foreground process group (`sh -c`, `bash server.sh`,
+// `docker run`, `ssh`, and the `npm -> sh -c -> node` npx chain) must be
+// allowed, while an interactive shell child (`sh -i`) must still be refused.
+func TestR3_MustFix1_LiveAgentWithHelperChildren_RealTmux(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix tmux test")
+	}
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not available")
+	}
+
+	binDir := t.TempDir()
+	// Build a fake `claude` that spawns a configured child command in the same
+	// foreground process group (inheriting PGID) and stays alive until killed.
+	agentSrc := filepath.Join(binDir, "agent_with_child.go")
+	agentCode := `package main
+import (
+	"os"
+	"os/exec"
+	"time"
+)
+func main() {
+	if len(os.Args) > 1 {
+		cmd := exec.Command(os.Args[1], os.Args[2:]...)
+		cmd.Stdin = os.Stdin
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		_ = cmd.Start()
+		defer func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		}()
+	}
+	time.Sleep(30 * time.Second)
+}
+`
+	if err := os.WriteFile(agentSrc, []byte(agentCode), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claudeBin := filepath.Join(binDir, "claude")
+	if out, err := exec.Command("go", "build", "-o", claudeBin, agentSrc).CombinedOutput(); err != nil {
+		t.Fatalf("build fake claude: %v: %s", err, out)
+	}
+
+	// Build a tiny sleeper ELF binary and symlink it as fake docker, ssh, npm, node.
+	sleepSrc := filepath.Join(binDir, "sleeper.go")
+	sleepCode := `package main
+import (
+	"os"
+	"os/exec"
+	"time"
+)
+func main() {
+	if len(os.Args) >= 3 && os.Args[1] == "--spawn" {
+		cmd := exec.Command(os.Args[2], os.Args[3:]...)
+		_ = cmd.Start()
+		defer func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		}()
+	}
+	time.Sleep(30 * time.Second)
+}
+`
+	if err := os.WriteFile(sleepSrc, []byte(sleepCode), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sleeperBin := filepath.Join(binDir, "sleeper")
+	if out, err := exec.Command("go", "build", "-o", sleeperBin, sleepSrc).CombinedOutput(); err != nil {
+		t.Fatalf("build sleeper: %v: %s", err, out)
+	}
+	dockerBin := filepath.Join(binDir, "docker")
+	sshBin := filepath.Join(binDir, "ssh")
+	npmBin := filepath.Join(binDir, "npm")
+	nodeBin := filepath.Join(binDir, "node")
+	for _, dst := range []string{dockerBin, sshBin, npmBin, nodeBin} {
+		if err := os.Symlink(sleeperBin, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	serverScript := filepath.Join(binDir, "server.sh")
+	if err := os.WriteFile(serverScript, []byte("#!/usr/bin/env bash\nsleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	zzMCP := filepath.Join(binDir, "zz-mcp")
+	if err := os.WriteFile(zzMCP, []byte("#!/bin/sh\nexec "+nodeBin+" "+filepath.Join(binDir, "zz-mcp.js")+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name       string
+		childArgs  []string
+		wantRefuse string
+	}{
+		{
+			name:      "sh -c child allowed",
+			childArgs: []string{"/bin/sh", "-c", "sleep 30; true"},
+		},
+		{
+			name:      "bash server.sh script child allowed",
+			childArgs: []string{"bash", serverScript},
+		},
+		{
+			name:      "docker mcp child allowed",
+			childArgs: []string{dockerBin, "run", "-i", "--rm", "mcp/github"},
+		},
+		{
+			name:      "ssh mcp child allowed",
+			childArgs: []string{sshBin, "box", "mcp-server"},
+		},
+		{
+			name:      "npx chain npm -> sh -c -> node allowed",
+			childArgs: []string{npmBin, "--spawn", "/bin/sh", "-c", zzMCP},
+		},
+		{
+			name:       "interactive shell child without script or -c still refused",
+			childArgs:  []string{"/bin/sh", "-i"},
+			wantRefuse: "interactive shell",
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := fmt.Sprintf("fg-r3-child-%d-%d", os.Getpid(), i)
+			sessName := fmt.Sprintf("agentdeck_r3_child_%d", i)
+			tmuxArgs := append([]string{"-L", socket, "-f", "/dev/null",
+				"new-session", "-d", "-s", sessName, claudeBin}, tc.childArgs...)
+			if out, err := exec.Command("tmux", tmuxArgs...).CombinedOutput(); err != nil {
+				t.Fatalf("start tmux: %v: %s", err, out)
+			}
+			t.Cleanup(func() { _ = exec.Command("tmux", "-L", socket, "kill-server").Run() })
+
+			// Give child process tree a moment to spawn and settle in the same pgrp.
+			time.Sleep(250 * time.Millisecond)
+
+			s := &Session{Name: sessName, SocketName: socket}
+			pinned, err := s.PinPane()
+			if err != nil {
+				t.Fatalf("PinPane: %v", err)
+			}
+
+			gotErr := pinned.VerifyDraftForegroundAgent("claude")
+			if tc.wantRefuse == "" {
+				if gotErr != nil {
+					t.Fatalf("%s: expected live claude with helper child to be allowed, got: %v", tc.name, gotErr)
+				}
+				return
+			}
+			if gotErr == nil {
+				t.Fatalf("%s: expected refusal containing %q, got nil", tc.name, tc.wantRefuse)
+			}
+			if !strings.Contains(strings.ToLower(gotErr.Error()), strings.ToLower(tc.wantRefuse)) {
+				t.Fatalf("%s: err = %q, want substring %q", tc.name, gotErr.Error(), tc.wantRefuse)
+			}
+		})
+	}
 }

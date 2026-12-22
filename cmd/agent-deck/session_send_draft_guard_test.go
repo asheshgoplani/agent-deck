@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
@@ -314,5 +315,21 @@ func main() {
 	}
 	if strings.HasSuffix(string(got), "\r") || strings.HasSuffix(string(got), "\n") {
 		t.Fatalf("draft unexpectedly ended with Enter: %q", string(got))
+	}
+}
+
+// TestR3_MustFix2_ReadyFailureMenuCarriesUntypedTrue verifies that the
+// pre-typing menu refusal returned by readyFailure explicitly marks
+// untyped=true so remote callers can distinguish it from post-typing menu_open.
+func TestR3_MustFix2_ReadyFailureMenuCarriesUntypedTrue(t *testing.T) {
+	_, code, data := readyFailure("worker", "sess-1", send.ErrMenuOpen)
+	if code != ErrCodeDeliveryFailed {
+		t.Fatalf("code = %q, want %q", code, ErrCodeDeliveryFailed)
+	}
+	if data["delivery"] != deliveryMenuOpen {
+		t.Fatalf("delivery = %v, want %q", data["delivery"], deliveryMenuOpen)
+	}
+	if untyped, ok := data["untyped"].(bool); !ok || !untyped {
+		t.Fatalf("readyFailure menu_open data missing untyped=true: %+v", data)
 	}
 }

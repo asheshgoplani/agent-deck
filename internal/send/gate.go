@@ -1022,13 +1022,18 @@ func (g *GatedPane) SendDraftChecked(content string, before func() error) error 
 		if err := g.judge(t, stageType); err != nil {
 			return err
 		}
-		if fg, ok := t.(interface{ VerifyDraftForegroundAgent(string) error }); ok {
-			if err := fg.VerifyDraftForegroundAgent(g.tool); err != nil {
-				g.mu.Lock()
-				g.typed = 0
-				g.mu.Unlock()
-				return &InputBoundaryError{Typed: false, Reason: err.Error()}
-			}
+		fg, ok := t.(interface{ VerifyDraftForegroundAgent(string) error })
+		if !ok {
+			g.mu.Lock()
+			g.typed = 0
+			g.mu.Unlock()
+			return &InputBoundaryError{Typed: false, Reason: "transport cannot verify pane foreground process"}
+		}
+		if err := fg.VerifyDraftForegroundAgent(g.tool); err != nil {
+			g.mu.Lock()
+			g.typed = 0
+			g.mu.Unlock()
+			return &InputBoundaryError{Typed: false, Reason: err.Error()}
 		}
 		return nil
 	})

@@ -2257,6 +2257,7 @@ func readyFailure(title, id string, err error) (msg, code string, data map[strin
 		return fmt.Sprintf("message not submitted to '%s': %v", title, err), ErrCodeDeliveryFailed,
 			map[string]interface{}{
 				"delivery":      deliveryMenuOpen,
+				"untyped":       true,
 				"session_id":    id,
 				"session_title": title,
 			}

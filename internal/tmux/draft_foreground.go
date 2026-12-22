@@ -97,9 +97,10 @@ func (s *Session) verifyDraftForegroundAgent(target, expectedFamily string) erro
 
 // verifyForegroundGroup checks that fgProcs (all live descendants of pane_pid
 // currently in the pane tty's kernel foreground process group) proves a live
-// agent process for expectedFamily is in the foreground, with no interactive
-// shell, remote proxy (ssh/mosh/et), container proxy (docker/podman/kubectl),
-// unreadable command line, or unexpected foreground shell.
+// agent process for expectedFamily is in the foreground. Once a live agent is
+// identified, its own helper descendants (MCP servers, npx chains, hooks,
+// status lines) are ignored except for an interactive shell without a script
+// or -c. Ancestors and siblings keep the strict shell and proxy rules.
 func verifyForegroundGroup(expectedFamily string, fgProcs []procowner.ProcInfo, cmds map[int]procowner.ProcCommand) error {
 	family := strings.ToLower(strings.TrimSpace(expectedFamily))
 	if family == "" || family == "shell" || family == "custom" {
@@ -112,53 +113,82 @@ func verifyForegroundGroup(expectedFamily string, fgProcs []procowner.ProcInfo, 
 	ppidByPID := make(map[int]int, len(fgProcs))
 	for _, p := range fgProcs {
 		ppidByPID[p.PID] = p.PPID
+		if cmd, found := cmds[p.PID]; found && cmd.PPID > 0 {
+			ppidByPID[p.PID] = cmd.PPID
+		}
 	}
 
+	// Pass 1: find any live matching agent in the foreground group before
+	// classifying helper descendants.
 	var (
 		matchedAgents []int
+		stoppedAgent  bool
+	)
+	for _, p := range fgProcs {
+		cmd, found := cmds[p.PID]
+		if !found || cmd.ArgsUnknown || len(cmd.Args) == 0 {
+			continue
+		}
+		if matchesDraftAgentFamily(family, cmd.Args) {
+			if isStoppedState(p.State) {
+				stoppedAgent = true
+			} else if !p.IsZombie() {
+				matchedAgents = append(matchedAgents, p.PID)
+			}
+		}
+	}
+
+	// Pass 2: enforce shell/proxy/readability rules on non-descendants, and
+	// still refuse an interactive shell child spawned by the agent.
+	var (
 		wrapperShells []procowner.ProcInfo
 		observedNames []string
 	)
 	for _, p := range fgProcs {
 		cmd, found := cmds[p.PID]
+		if len(matchedAgents) > 0 && isDescendantOfAny(p.PID, matchedAgents, ppidByPID, cmds) {
+			if found && !cmd.ArgsUnknown && len(cmd.Args) > 0 {
+				if shellName, kind := classifyShellCommand(cmd.Args); kind == fgShellInteractive {
+					return fmt.Errorf("pane foreground process is interactive shell (%s), not %s", shellName, family)
+				}
+			}
+			continue
+		}
+
 		if !found || cmd.ArgsUnknown || len(cmd.Args) == 0 {
 			return fmt.Errorf("pane foreground process command line is unreadable; cannot verify %s", family)
-		}
-		if cmd.PPID > 0 {
-			ppidByPID[p.PID] = cmd.PPID
 		}
 		base := normalizedExeBase(cmd.Args[0])
 		if base != "" {
 			observedNames = append(observedNames, base)
 		}
 
-		// Refuse any interactive shell in the foreground process group.
-		if shellName, isShell, nonInteractiveWrapper := classifyShellCommand(cmd.Args); isShell {
-			if !nonInteractiveWrapper {
+		if shellName, kind := classifyShellCommand(cmd.Args); kind != fgShellNone {
+			switch kind {
+			case fgShellInteractive:
 				return fmt.Errorf("pane foreground process is interactive shell (%s), not %s", shellName, family)
+			case fgShellScript:
+				return fmt.Errorf("pane foreground process is shell script (%s), not %s", shellName, family)
+			case fgShellCommandWrapper:
+				wrapperShells = append(wrapperShells, p)
+				continue
 			}
-			wrapperShells = append(wrapperShells, p)
-			continue
 		}
 
 		// Refuse opaque remote or container proxies whose inner PTY foreground
 		// process cannot be verified from this host.
 		if proxyKind, proxyName := classifyOpaqueProxy(cmd.Args); proxyKind != "" {
 			if proxyKind == "remote" {
-				return fmt.Errorf("pane foreground process is %s; cannot verify remote %s", proxyName, family)
+				return fmt.Errorf("pane foreground process is %s; cannot verify remote %s (copy and paste it yourself)", proxyName, family)
 			}
-			return fmt.Errorf("pane foreground process is %s; cannot verify %s inside container", proxyName, family)
-		}
-
-		if isStoppedState(p.State) || p.IsZombie() {
-			continue
-		}
-		if matchesDraftAgentFamily(family, cmd.Args) {
-			matchedAgents = append(matchedAgents, p.PID)
+			return fmt.Errorf("pane foreground process is %s; cannot verify %s inside container (copy and paste it yourself)", proxyName, family)
 		}
 	}
 
 	if len(matchedAgents) == 0 {
+		if stoppedAgent {
+			return fmt.Errorf("pane foreground %s process is stopped (suspended); resume it before pasting", family)
+		}
 		actual := summarizeObservedNames(observedNames)
 		if actual != "" {
 			return fmt.Errorf("pane foreground process is %s, not %s", actual, family)
@@ -183,6 +213,35 @@ func verifyForegroundGroup(expectedFamily string, fgProcs []procowner.ProcInfo, 
 
 func isStoppedState(state string) bool {
 	return strings.HasPrefix(state, "T") || strings.HasPrefix(state, "t")
+}
+
+func isDescendantOfAny(pid int, ancestors []int, ppidByPID map[int]int, cmds map[int]procowner.ProcCommand) bool {
+	if len(ancestors) == 0 {
+		return false
+	}
+	ancestorSet := make(map[int]bool, len(ancestors))
+	for _, a := range ancestors {
+		ancestorSet[a] = true
+	}
+	cur := pid
+	for hops := 0; hops < 64 && cur > 1; hops++ {
+		ppid, ok := ppidByPID[cur]
+		if !ok {
+			if c, found := cmds[cur]; found {
+				ppid = c.PPID
+			} else {
+				break
+			}
+		}
+		if ancestorSet[ppid] {
+			return true
+		}
+		if ppid <= 1 || ppid == cur {
+			break
+		}
+		cur = ppid
+	}
+	return false
 }
 
 func isAncestorOfAny(ancestorPID int, targets []int, ppidByPID map[int]int, cmds map[int]procowner.ProcCommand) bool {
@@ -237,41 +296,84 @@ var knownShellNames = map[string]bool{
 	"nu": true, "nushell": true, "pwsh": true, "elvish": true, "xonsh": true,
 }
 
-// classifyShellCommand reports whether args invokes a shell and whether it is a
-// non-interactive `-c` wrapper (as opposed to an interactive shell).
-func classifyShellCommand(args []string) (name string, isShell bool, nonInteractiveWrapper bool) {
+type fgShellKind int
+
+const (
+	fgShellNone fgShellKind = iota
+	fgShellInteractive
+	fgShellScript
+	fgShellCommandWrapper
+)
+
+// classifyShellCommand reports whether args invokes a shell and distinguishes
+// interactive shells (no script and no -c, or explicit -i/--interactive),
+// non-interactive script execution (`bash server.sh`), and non-interactive
+// `-c` wrappers (`bash -c '...'`).
+func classifyShellCommand(args []string) (name string, kind fgShellKind) {
 	if len(args) == 0 {
-		return "", false, false
+		return "", fgShellNone
 	}
 	base := normalizedExeBase(args[0])
 	if !knownShellNames[base] {
-		return "", false, false
+		return "", fgShellNone
 	}
 	hasCommandFlag := false
 	hasInteractiveFlag := false
-	for _, arg := range args[1:] {
+	hasScriptArg := false
+	skipNext := false
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		if skipNext {
+			skipNext = false
+			continue
+		}
 		if arg == "--" {
+			if i+1 < len(args) && args[i+1] != "" && args[i+1] != "-" {
+				hasScriptArg = true
+			}
 			break
 		}
-		if !strings.HasPrefix(arg, "-") || arg == "-" {
+		if arg == "-" || arg == "+" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "+") {
+			hasScriptArg = true
 			break
 		}
 		if strings.HasPrefix(arg, "--") {
-			if arg == "--interactive" {
+			switch arg {
+			case "--interactive":
 				hasInteractiveFlag = true
+			case "--rcfile", "--init-file":
+				skipNext = true
 			}
 			continue
 		}
-		for _, ch := range arg[1:] {
-			switch ch {
-			case 'c':
-				hasCommandFlag = true
-			case 'i':
-				hasInteractiveFlag = true
+		if arg == "-o" || arg == "+o" {
+			skipNext = true
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			for _, ch := range arg[1:] {
+				switch ch {
+				case 'c':
+					hasCommandFlag = true
+				case 'i':
+					hasInteractiveFlag = true
+				}
 			}
 		}
 	}
-	return base, true, hasCommandFlag && !hasInteractiveFlag
+	switch {
+	case hasInteractiveFlag:
+		return base, fgShellInteractive
+	case hasCommandFlag:
+		return base, fgShellCommandWrapper
+	case hasScriptArg:
+		return base, fgShellScript
+	default:
+		return base, fgShellInteractive
+	}
 }
 
 func classifyOpaqueProxy(args []string) (kind, name string) {
@@ -357,8 +459,9 @@ func directBinaryMatchesFamily(family, arg0, base string) bool {
 }
 
 // runtimeScriptArg returns the script path passed to node/bun/deno/python, or
-// "" when the runtime is running inline code (-e/-p/-c/-m) or an interactive
-// REPL. This prevents spoofing with e.g. `node -e '...' claude`.
+// "" when the runtime is running inline code (-e/--eval/-p/-c/-m, including
+// attached forms like --eval=... or -c<code>) or an interactive REPL. This
+// prevents spoofing with e.g. `node -e '...' claude` or `python3 -c<code> claude`.
 func runtimeScriptArg(args []string, isPython bool) string {
 	skipNext := false
 	for _, arg := range args {
@@ -373,21 +476,41 @@ func runtimeScriptArg(args []string, isPython bool) string {
 			return ""
 		}
 		if !strings.HasPrefix(arg, "-") {
+			if !isPython && (arg == "repl" || arg == "eval") {
+				return ""
+			}
 			return arg
 		}
 		if isPython {
+			if !strings.HasPrefix(arg, "--") {
+				for _, ch := range arg[1:] {
+					if ch == 'c' || ch == 'm' || ch == 'i' {
+						return ""
+					}
+				}
+			}
 			switch arg {
-			case "-c", "-m", "-i":
-				return ""
 			case "-W", "-X", "--check-hash-based-pycs":
 				skipNext = true
 			}
 			continue
 		}
-		switch arg {
-		case "-e", "--eval", "-p", "--print", "-i", "--interactive", "repl", "eval":
+		if strings.HasPrefix(arg, "--eval=") || strings.HasPrefix(arg, "--print=") {
 			return ""
-		case "-r", "--require", "--import", "--loader", "--conditions", "-C", "--env-file":
+		}
+		if !strings.HasPrefix(arg, "--") && len(arg) > 1 && (arg[1] == 'e' || arg[1] == 'p' || arg[1] == 'i') {
+			return ""
+		}
+		switch arg {
+		case "-e", "--eval", "-p", "--print", "-i", "--interactive":
+			return ""
+		case "-r", "--require", "--import", "--loader", "--experimental-loader",
+			"--conditions", "-C", "--env-file", "--env-file-if-exists",
+			"--max-old-space-size", "--max-semi-space-size", "--v8-pool-size",
+			"--stack-size", "--inspect", "--inspect-brk", "--inspect-port",
+			"--title", "--redirect-warnings", "--diagnostic-dir",
+			"--heapsnapshot-signal", "--input-type", "--dns-result-order",
+			"--openssl-config", "--icu-data-dir", "--heapsnapshot-near-heap-limit":
 			skipNext = true
 		}
 	}
