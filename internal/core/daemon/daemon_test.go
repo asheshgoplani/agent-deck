@@ -68,10 +68,10 @@ type testServer struct {
 
 func startServer(t *testing.T, opts Options) *testServer {
 	t.Helper()
-	return startServerWithIdleTimer(t, opts, nil)
+	return startServerWithIdleDeadline(t, opts, nil)
 }
 
-func startServerWithIdleTimer(t *testing.T, opts Options, newTimer func(net.Conn, func()) idleTimer) *testServer {
+func startServerWithIdleDeadline(t *testing.T, opts Options, idleDeadline func(net.Conn, time.Duration)) *testServer {
 	t.Helper()
 	if opts.Registry == nil {
 		opts.Registry = testRegistry(t)
@@ -89,7 +89,7 @@ func startServerWithIdleTimer(t *testing.T, opts Options, newTimer func(net.Conn
 	}
 	opts.Socket = paths.Socket
 	srv := New(opts)
-	srv.newIdleTimer = newTimer
+	srv.idleDeadline = idleDeadline
 	ctx, cancel := context.WithCancel(context.Background())
 	ts := &testServer{paths: paths, srv: srv, done: make(chan error, 1)}
 	go func() { ts.done <- srv.Serve(ctx, owner.Listener()) }()
@@ -836,79 +836,83 @@ func TestEventsStreamResumesThroughSocket(t *testing.T) {
 	}
 }
 
-// fakeIdleClock drives Server's subscription idle timer without wall-clock
+// fakeIdleClock drives Server's subscription idle deadline without wall-clock
 // sleeps so tests cannot flake under CPU or disk contention.
 type fakeIdleClock struct {
-	mu      sync.Mutex
-	now     time.Duration
-	armedCh chan struct{}
-	timers  []*fakeIdleTimer
+	mu       sync.Mutex
+	now      time.Duration
+	resets   int
+	notifyCh chan struct{}
+	conns    map[net.Conn]*fakeIdleEntry
 }
 
-type fakeIdleTimer struct {
-	clk      *fakeIdleClock
-	onExpire func()
+type fakeIdleEntry struct {
 	deadline time.Duration
 	armed    bool
 	expired  bool
 }
 
 func newFakeIdleClock() *fakeIdleClock {
-	return &fakeIdleClock{armedCh: make(chan struct{}, 1)}
+	return &fakeIdleClock{
+		notifyCh: make(chan struct{}, 1),
+		conns:    make(map[net.Conn]*fakeIdleEntry),
+	}
 }
 
-func (c *fakeIdleClock) newTimer(_ net.Conn, onExpire func()) idleTimer {
-	t := &fakeIdleTimer{clk: c, onExpire: onExpire}
+func (c *fakeIdleClock) setDeadline(conn net.Conn, d time.Duration) {
 	c.mu.Lock()
-	c.timers = append(c.timers, t)
-	c.mu.Unlock()
-	return t
-}
-
-func (t *fakeIdleTimer) Reset(d time.Duration) {
-	c := t.clk
-	c.mu.Lock()
-	if !t.expired {
-		t.deadline = c.now + d
-		t.armed = true
+	e, ok := c.conns[conn]
+	if !ok {
+		e = &fakeIdleEntry{}
+		c.conns[conn] = e
+	}
+	if d <= 0 {
+		e.armed = false
+	} else if !e.expired {
+		e.deadline = c.now + d
+		e.armed = true
+		c.resets++
 		select {
-		case c.armedCh <- struct{}{}:
+		case c.notifyCh <- struct{}{}:
 		default:
 		}
 	}
 	c.mu.Unlock()
 }
 
-func (t *fakeIdleTimer) Stop() {
-	c := t.clk
-	c.mu.Lock()
-	t.armed = false
-	c.mu.Unlock()
-}
-
-func (c *fakeIdleClock) waitArmed(tb testing.TB) {
+func (c *fakeIdleClock) waitResets(tb testing.TB, want int) {
 	tb.Helper()
-	select {
-	case <-c.armedCh:
-	case <-time.After(5 * time.Second):
-		tb.Fatal("server never armed subscription idle timer")
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for {
+		c.mu.Lock()
+		got := c.resets
+		c.mu.Unlock()
+		if got >= want {
+			return
+		}
+		select {
+		case <-c.notifyCh:
+		case <-deadline.C:
+			tb.Fatalf("server recorded %d idle deadline resets, want at least %d", got, want)
+		}
 	}
 }
 
 func (c *fakeIdleClock) Advance(d time.Duration) {
-	var fire []func()
+	var expire []net.Conn
 	c.mu.Lock()
 	c.now += d
-	for _, t := range c.timers {
-		if t.armed && !t.expired && t.deadline <= c.now {
-			t.armed = false
-			t.expired = true
-			fire = append(fire, t.onExpire)
+	for conn, e := range c.conns {
+		if e.armed && !e.expired && e.deadline <= c.now {
+			e.armed = false
+			e.expired = true
+			expire = append(expire, conn)
 		}
 	}
 	c.mu.Unlock()
-	for _, fn := range fire {
-		fn()
+	for _, conn := range expire {
+		_ = conn.SetReadDeadline(time.Unix(1, 0))
 	}
 }
 
@@ -919,7 +923,7 @@ func TestEventsKeepSubscriptionAlivePastIdleDeadline(t *testing.T) {
 	}
 	defer bus.Close()
 	clk := newFakeIdleClock()
-	ts := startServerWithIdleTimer(t, Options{Bus: bus, StreamIdleTimeout: 500 * time.Millisecond}, clk.newTimer)
+	ts := startServerWithIdleDeadline(t, Options{Bus: bus, StreamIdleTimeout: 500 * time.Millisecond}, clk.setDeadline)
 	client, err := Dial(context.Background(), ts.paths.Socket)
 	if err != nil {
 		t.Fatal(err)
@@ -930,10 +934,10 @@ func TestEventsKeepSubscriptionAlivePastIdleDeadline(t *testing.T) {
 	}
 	// Wait until handle() has entered the subscribed read loop and armed the
 	// idle deadline before advancing the fake clock.
-	clk.waitArmed(t)
+	clk.waitResets(t, 1)
 
 	// Advance past the 500ms idle timeout in 200ms steps (800ms total); each
-	// delivered event resets the deadline before writing so the stream stays
+	// delivered event resets the deadline after writing so the stream stays
 	// alive regardless of wall-clock latency.
 	for i := 0; i < 4; i++ {
 		clk.Advance(200 * time.Millisecond)
@@ -941,6 +945,7 @@ func TestEventsKeepSubscriptionAlivePastIdleDeadline(t *testing.T) {
 		if _, err := client.Next(); err != nil {
 			t.Fatalf("event %d after active stream: %v", i, err)
 		}
+		clk.waitResets(t, i+2)
 	}
 
 	// Going a full idle timeout with no event or client frame must expire the
@@ -950,6 +955,92 @@ func TestEventsKeepSubscriptionAlivePastIdleDeadline(t *testing.T) {
 	var fe *FrameError
 	if !errors.As(err, &fe) || fe.Code != CodeReadTimeout {
 		t.Fatalf("idle subscription Next() = %v, want *FrameError with code %s", err, CodeReadTimeout)
+	}
+}
+
+// Exercises the real production net.Conn idle deadline (no injected clock) so a
+// broken/no-op real deadline turns the package red. Uses a generous 15s wait
+// guard so slow runners never flake.
+func TestRealIdleTimerExpiresIdleSubscription(t *testing.T) {
+	bus, err := events.Open(filepath.Join(t.TempDir(), "bus"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bus.Close()
+	ts := startServer(t, Options{Bus: bus, StreamIdleTimeout: 50 * time.Millisecond})
+	client, err := Dial(context.Background(), ts.paths.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.Subscribe(0); err != nil {
+		t.Fatal(err)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := client.Next()
+		errCh <- err
+	}()
+	select {
+	case err := <-errCh:
+		var fe *FrameError
+		if !errors.As(err, &fe) || fe.Code != CodeReadTimeout {
+			t.Fatalf("real idle close Next() = %v, want *FrameError with code %s", err, CodeReadTimeout)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("real idle subscription did not expire within 15s")
+	}
+}
+
+// A bad frame triggers fatal()'s 1s drain after CloseWrite. An event arriving
+// on the bus during that drain must not reset the read deadline to the full
+// idle timeout and hold the server slot longer than on main.
+func TestFatalDrainNotExtendedByEventDuringDrain(t *testing.T) {
+	bus, err := events.Open(filepath.Join(t.TempDir(), "bus"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bus.Close()
+	ts := startServer(t, Options{Bus: bus, StreamIdleTimeout: 8 * time.Second})
+	c, err := Dial(context.Background(), ts.paths.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Subscribe(0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Send an invalid frame and wait for the server's BAD_FRAME fatal error
+	// frame so we know fatal() has called CloseWrite and armed its 1s drain.
+	if _, err := c.c.Write([]byte("not-json\n")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Next()
+	var fe *FrameError
+	if !errors.As(err, &fe) || fe.Code != CodeBadFrame {
+		t.Fatalf("bad frame reply = %v, want *FrameError with code %s", err, CodeBadFrame)
+	}
+
+	// Keep the client write half open (do not close c) while publishing an
+	// event during fatal()'s 1s drain.
+	start := time.Now()
+	bus.Publish("test.tick", "s1", map[string]int{"i": 1})
+	if !bus.Flush(5 * time.Second) {
+		t.Fatal("bus flush timed out")
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	for ts.srv.conns.Load() != 0 && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+	}
+	elapsed := time.Since(start)
+	if ts.srv.conns.Load() != 0 {
+		t.Fatalf("server connection slot still held after %v", elapsed)
+	}
+	if elapsed >= 4*time.Second {
+		t.Fatalf("fatal drain held slot for %v (idle timeout 8s); event during drain extended the 1s drain deadline", elapsed)
 	}
 }
 
