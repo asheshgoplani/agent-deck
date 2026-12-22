@@ -244,15 +244,20 @@ func protoFirstBytes(data []byte, want uint64) []byte {
 			i += 8
 		case 2:
 			length, n, ok := protoVarint(data[i:])
-			if !ok || length > uint64(len(data)-i-n) {
+			if !ok {
 				return nil
 			}
+			remaining := len(data) - i - n
+			if remaining < 0 || length > uint64(remaining) {
+				return nil
+			}
+			size := int(length) // #nosec G115 -- length is bounded by remaining (an int) above
 			i += n
-			value := data[i : i+int(length)]
+			value := data[i : i+size]
 			if field == want {
 				return value
 			}
-			i += int(length)
+			i += size
 		case 5:
 			if i+4 > len(data) {
 				return nil
