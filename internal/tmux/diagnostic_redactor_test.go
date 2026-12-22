@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 )
@@ -103,9 +102,9 @@ func TestDiagnosticRedactor_RespawnPaneLogs(t *testing.T) {
 	if err := s.RespawnPane("sleep 30 # " + diagRedactorSecret); err != nil {
 		t.Fatalf("respawn: %v", err)
 	}
-	// RespawnPane hands escalation to a goroutine; let it settle before the
-	// log is swapped back.
-	time.Sleep(200 * time.Millisecond)
+	// Stop and drain RespawnPane's background escalation before reading and
+	// swapping back the process-wide debug logger.
+	s.stopEscalation()
 	got := readLog()
 	if !strings.Contains(got, "respawn_pane_executing") {
 		t.Fatalf("precondition: the respawn was not logged:\n%s", got)
@@ -134,7 +133,7 @@ func TestDiagnosticRedactor_RespawnPaneLogsWithheldCommand(t *testing.T) {
 	if err := s.RespawnPane("sleep 30 # login with PASSWORD='hunter2 SECRET'"); err != nil {
 		t.Fatalf("respawn: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	s.stopEscalation()
 	got := readLog()
 	var found bool
 	for _, line := range strings.Split(got, "\n") {

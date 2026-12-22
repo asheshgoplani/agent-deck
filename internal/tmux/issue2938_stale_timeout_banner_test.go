@@ -72,6 +72,7 @@ func TestIssue2938_GetStatusRestartedPaneWithStaleBannerIsNotError(t *testing.T)
 		t.Fatal(err)
 	}
 	s := NewSession("issue2938-getstatus", t.TempDir())
+	t.Cleanup(s.stopEscalation)
 	if err := s.Start("sleep 300"); err != nil {
 		t.Fatalf("start pane: %v", err)
 	}
