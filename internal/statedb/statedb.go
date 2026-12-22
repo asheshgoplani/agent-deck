@@ -128,10 +128,6 @@ type StateDB struct {
 	// profile is the profile BindProfile confirmed this database belongs to;
 	// empty when the handle was never bound.
 	profile string
-	// defaultProfile is the host's configured default profile used to
-	// canonicalize implicit (empty) trigger target profiles. Empty falls back
-	// to "default".
-	defaultProfile string
 	// registryStatusReadHook is a test seam (#3425 review N1): it runs inside
 	// a registry load's read transaction, after the registry rows and before
 	// the status/acknowledged columns, so a test can commit a concurrent write

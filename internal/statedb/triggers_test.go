@@ -512,37 +512,32 @@ func TestPushOnlyMuteSurvivesSharedScan(t *testing.T) {
 	})
 }
 
-// Finding 2 (review comment 2): implicit (empty) and explicit effective
-// default profiles must match in both directions without hard-coding "default"
-// and without conflating two distinct profiles.
-func TestTriggerMuteProfileCanonicalization(t *testing.T) {
+// An empty (unknown) scanned profile matches any send profile in the same DB,
+// while two known different profiles never share a mute.
+func TestTriggerMuteUnknownProfileMatching(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	until := now.Add(time.Hour)
 
 	cases := []struct {
-		name           string
-		defaultProfile string // "" means built-in fallback ("default")
-		scanProfile    string
-		sendProfile    string
-		wantMuted      bool
+		name        string
+		scanProfile string
+		sendProfile string
+		wantMuted   bool
 	}{
-		{"implicit scan matches explicit default send", "", "", "default", true},
-		{"explicit default scan matches implicit send", "", "default", "", true},
-		{"implicit scan does not match different profile work", "", "", "work", false},
-		{"work scan does not match implicit default send", "", "work", "", false},
-		{"custom default work: implicit scan matches explicit work send", "work", "", "work", true},
-		{"custom default work: explicit work scan matches implicit send", "work", "work", "", true},
-		{"custom default work: implicit scan does not match literal default", "work", "", "default", false},
-		{"custom default work: explicit default scan does not match implicit work", "work", "default", "", false},
-		{"two distinct profiles never share mute", "work", "work", "home", false},
+		{"unknown scan matches default send", "", "default", true},
+		{"unknown scan matches work send", "", "work", true},
+		{"unknown scan matches unknown send", "", "", true},
+		{"default scan matches unknown send", "default", "", true},
+		{"work scan matches unknown send", "work", "", true},
+		{"work scan matches work send", "work", "work", true},
+		{"work scan does not match default send", "work", "default", false},
+		{"default scan does not match work send", "default", "work", false},
+		{"two distinct known profiles never share mute", "work", "home", false},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openTestDB(t)
-			if tc.defaultProfile != "" {
-				db.SetDefaultProfile(tc.defaultProfile)
-			}
 			u := TriggerRow{
 				ID: "systemd:poll", Kind: "systemd", Source: "poll",
 				UnitKind: "systemd", Unit: "poll", Target: "ops", TargetProfile: tc.scanProfile,
@@ -553,33 +548,46 @@ func TestTriggerMuteProfileCanonicalization(t *testing.T) {
 			if ok, err := db.SetTriggerMute(u.ID, until); err != nil || !ok {
 				t.Fatalf("mute: ok=%v err=%v", ok, err)
 			}
-			got, err := db.TriggerMuteForSend(u.ID, "systemd", "poll", "ops", tc.sendProfile, now)
-			if err != nil {
-				t.Fatalf("TriggerMuteForSend error: %v", err)
-			}
-			if tc.wantMuted && !got.Equal(until) {
-				t.Fatalf("TriggerMuteForSend = %v, want %v", got, until)
-			}
-			if !tc.wantMuted && !got.IsZero() {
-				t.Fatalf("TriggerMuteForSend = %v, want zero", got)
+			for _, unit := range []string{"poll", ""} {
+				got, err := db.TriggerMuteForSend(u.ID, "systemd", unit, "ops", tc.sendProfile, now)
+				if err != nil {
+					t.Fatalf("unit=%q TriggerMuteForSend error: %v", unit, err)
+				}
+				if tc.wantMuted && !got.Equal(until) {
+					t.Fatalf("unit=%q TriggerMuteForSend = %v, want %v", unit, got, until)
+				}
+				if !tc.wantMuted && !got.IsZero() {
+					t.Fatalf("unit=%q TriggerMuteForSend = %v, want zero", unit, got)
+				}
 			}
 		})
 	}
 
-	t.Run("legacy empty target_profile row in trigger_scan_targets matches explicit default", func(t *testing.T) {
+	t.Run("shared unknown-profile row lists empty profile and matches any send profile", func(t *testing.T) {
 		db := openTestDB(t)
-		db.SetDefaultProfile("work")
-		if _, err := db.db.Exec(`INSERT INTO trigger_scan_targets
-			(unit_kind, unit, target, target_profile, id, config_path, last_seen, misses, muted_until)
-			VALUES ('systemd', 'poll', 'ops', '', 'heartbeat:ops', '/u/poll.service', ?, 0, ?)`,
-			now.Unix(), until.Unix()); err != nil {
+		a := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "a", Target: "ops"}
+		b := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "b", Target: "ops"}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{a, b}); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "poll", "ops", "work", now); err != nil || !got.Equal(until) {
-			t.Fatalf("legacy row with configured default work = %v (%v), want %v", got, err, until)
+		rows, err := db.ListTriggers()
+		if err != nil || len(rows) != 1 || len(rows[0].MuteTargets) != 2 {
+			t.Fatalf("ListTriggers = %+v (%v)", rows, err)
 		}
-		if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "poll", "ops", "default", now); err != nil || !got.IsZero() {
-			t.Fatalf("legacy row matched wrong profile default = %v (%v), want zero", got, err)
+		for _, m := range rows[0].MuteTargets {
+			if m.Profile != "" {
+				t.Fatalf("unknown profile guessed as %q in %+v", m.Profile, m)
+			}
+			if m.Unit == "a" {
+				if ok, err := db.SetTriggerMute(m.MuteID, until); err != nil || !ok {
+					t.Fatalf("mute a: ok=%v err=%v", ok, err)
+				}
+			}
+		}
+		for _, prof := range []string{"default", "work", ""} {
+			if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "a", "ops", prof, now); err != nil || !got.Equal(until) {
+				t.Fatalf("profile %q TriggerMuteForSend = %v (%v), want %v", prof, got, err, until)
+			}
 		}
 	})
 }
@@ -619,9 +627,9 @@ func TestTriggerMuteDoesNotResetVerificationAge(t *testing.T) {
 		baseNow := time.Now().Truncate(time.Second)
 		sevenDays := int64(maxScanAge / time.Second)
 		for _, tc := range []struct {
-			name       string
-			ageSec     int64
-			wantKept   bool
+			name     string
+			ageSec   int64
+			wantKept bool
 		}{
 			{"just under 7 days", sevenDays - 1, true},
 			{"exactly at 7 days", sevenDays, false},
@@ -861,6 +869,141 @@ func TestTriggerMuteForSendSnapshotIsolation(t *testing.T) {
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
+		}
+	})
+}
+
+// Neon MF2 & Sonnet note 1: muting by bare ID after a previously muted unit
+// was removed must also cover a live pushed sender (same or different target),
+// and must never report success while leaving a live sender unmuted.
+func TestBareIDMuteAfterRemovedUnitCoversLiveSender(t *testing.T) {
+	t.Run("same target new unit after old removed", func(t *testing.T) {
+		db := openTestDB(t)
+		now := time.Now().Truncate(time.Second)
+		oldUntil := now.Add(24 * time.Hour)
+		newUntil := now.Add(2 * time.Hour)
+
+		old := TriggerRow{
+			ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops",
+			UnitKind: "systemd", Unit: "old", ConfigPath: "/u/old.service",
+			Verb: "send", Target: "ops", TargetBy: "title", TargetProfile: "default",
+		}
+		if err := db.ApplyTriggerScan([]TriggerRow{old}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := db.SetTriggerMute("heartbeat:ops", oldUntil); err != nil || !ok {
+			t.Fatalf("mute old: ok=%v err=%v", ok, err)
+		}
+		if err := db.ApplyTriggerScan(nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpsertPushedTrigger(TriggerRow{
+			ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops",
+			Verb: "send", Target: "ops", TargetBy: "title", TargetProfile: "default",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := db.SetTriggerMute("heartbeat:ops", newUntil); err != nil || !ok {
+			t.Fatalf("bare-ID mute: ok=%v err=%v", ok, err)
+		}
+		if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "new", "ops", "default", now); err != nil || !got.Equal(newUntil) {
+			t.Fatalf("live sender (unit=new) TriggerMuteForSend = %v (%v), want %v", got, err, newUntil)
+		}
+		if ok, err := db.SetTriggerMute("heartbeat:ops", time.Time{}); err != nil || !ok {
+			t.Fatalf("bare-ID unmute: ok=%v err=%v", ok, err)
+		}
+		if got, err := db.TriggerMuteForSend("heartbeat:ops", "systemd", "new", "ops", "default", now); err != nil || !got.IsZero() {
+			t.Fatalf("after bare-ID unmute, TriggerMuteForSend = %v (%v), want zero", got, err)
+		}
+	})
+
+	t.Run("different target cron push after old removed", func(t *testing.T) {
+		db := openTestDB(t)
+		now := time.Now().Truncate(time.Second)
+		oldUntil := now.Add(24 * time.Hour)
+		newUntil := now.Add(2 * time.Hour)
+
+		old := TriggerRow{
+			ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops",
+			UnitKind: "systemd", Unit: "a", ConfigPath: "/u/a.service",
+			Verb: "send", Target: "ops", TargetBy: "title",
+		}
+		if err := db.ApplyTriggerScan([]TriggerRow{old}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := db.SetTriggerMute("heartbeat:ops", oldUntil); err != nil || !ok {
+			t.Fatalf("mute old: ok=%v err=%v", ok, err)
+		}
+		if err := db.ApplyTriggerScan(nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpsertPushedTrigger(TriggerRow{
+			ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops",
+			Verb: "send", Target: "other", TargetBy: "title", TargetProfile: "default",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := db.SetTriggerMute("heartbeat:ops", newUntil); err != nil || !ok {
+			t.Fatalf("bare-ID mute: ok=%v err=%v", ok, err)
+		}
+		if got, err := db.TriggerMuteForSend("heartbeat:ops", "", "", "other", "default", now); err != nil || !got.Equal(newUntil) {
+			t.Fatalf("live cron sender (target=other) TriggerMuteForSend = %v (%v), want %v", got, err, newUntil)
+		}
+		if row, err := db.GetTrigger("heartbeat:ops"); err != nil || row == nil || !row.MutedUntil.Equal(newUntil) {
+			t.Fatalf("GetTrigger = %+v (%v), want MutedUntil=%v", row, err, newUntil)
+		}
+	})
+
+	t.Run("two removed muted units plus live pushed sender refuses bare ID and exposes source selector", func(t *testing.T) {
+		db := openTestDB(t)
+		now := time.Now().Truncate(time.Second)
+		oldUntil := now.Add(24 * time.Hour)
+		newUntil := now.Add(2 * time.Hour)
+
+		a := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "a", Target: "ops"}
+		b := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "systemd", Unit: "b", Target: "ops"}
+		if err := db.ApplyTriggerScan([]TriggerRow{a, b}, nil); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := db.ListTriggers()
+		if err != nil || len(rows) != 1 || len(rows[0].MuteTargets) != 2 {
+			t.Fatalf("initial shared targets: %+v (%v)", rows, err)
+		}
+		for _, m := range rows[0].MuteTargets {
+			if ok, err := db.SetTriggerMute(m.MuteID, oldUntil); err != nil || !ok {
+				t.Fatalf("mute %s: ok=%v err=%v", m.MuteID, ok, err)
+			}
+		}
+		if err := db.ApplyTriggerScan(nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpsertPushedTrigger(TriggerRow{
+			ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops",
+			Verb: "send", Target: "other", TargetBy: "title", TargetProfile: "default",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := db.SetTriggerMute("heartbeat:ops", newUntil); err == nil || ok {
+			t.Fatalf("bare-ID mute with 2 detached units succeeded: ok=%v err=%v", ok, err)
+		}
+		rows, err = db.ListTriggers()
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("ListTriggers: %+v (%v)", rows, err)
+		}
+		var srcID string
+		for _, m := range rows[0].MuteTargets {
+			if m.Unit == "" && m.Present {
+				srcID = m.MuteID
+			}
+		}
+		if srcID == "" {
+			t.Fatalf("live pushed source selector missing from MuteTargets: %+v", rows[0].MuteTargets)
+		}
+		if ok, err := db.SetTriggerMute(srcID, newUntil); err != nil || !ok {
+			t.Fatalf("mute live source selector %s: ok=%v err=%v", srcID, ok, err)
+		}
+		if got, err := db.TriggerMuteForSend("heartbeat:ops", "", "", "other", "default", now); err != nil || !got.Equal(newUntil) {
+			t.Fatalf("live cron sender after source selector mute = %v (%v), want %v", got, err, newUntil)
 		}
 	})
 }

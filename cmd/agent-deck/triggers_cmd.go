@@ -665,6 +665,9 @@ func renderTriggersTable(doc triggersListJSON, header string, now time.Time) str
 				if !m.Present {
 					state = "absent, " + state
 				}
+				if m.Unit != "" && m.Profile == "" {
+					state = "profile unknown, " + state
+				}
 				fmt.Fprintf(&b, "  mute_id %s  (%s)\n", agents.SanitizeForDisplay(m.MuteID), state)
 			}
 		}

@@ -1042,3 +1042,143 @@ func TestTriggerMuteEffectiveProfileCLI(t *testing.T) {
 		}
 	})
 }
+
+// Sonnet M1 (all five inputs), M2, M3, and Neon MF3: an unreadable/dynamic
+// profile is unknown (matches any profile in the DB where it was muted),
+// env clearing/wrapper profiles work end-to-end, and changing config.json
+// default_profile later never drops or shifts an active mute.
+func TestTriggerMuteUnknownProfileAndDefaultChangeCLI(t *testing.T) {
+	runClean := func(t *testing.T, home string, extraEnv []string, args ...string) (string, int) {
+		t.Helper()
+		base := []string{"AGENTDECK_PROFILE=", "XPC_SERVICE_NAME=", "INVOCATION_ID=", "CLAUDE_CONFIG_DIR="}
+		out, stderr, code := runAgentDeckEnv(t, home, "", append(base, extraEnv...), args...)
+		return out + stderr, code
+	}
+
+	t.Run("muted job cannot send across unknown and env-wrapped profiles", func(t *testing.T) {
+		cases := []struct {
+			name, unit, profile string
+			sendEnv             []string
+		}{
+			{"control_implicit", "ExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n", "default", nil},
+			{"env_u_with_Environment", "Environment=AGENTDECK_PROFILE=work\nExecStart=/usr/bin/env -u AGENTDECK_PROFILE agent-deck session send ops hi --source heartbeat:poll\n", "default", nil},
+			{"env_i_with_Environment", "Environment=AGENTDECK_PROFILE=work\nExecStart=/usr/bin/env -i agent-deck session send ops hi --source heartbeat:poll\n", "default", nil},
+			{"env_empty_assign_with_Environment", "Environment=AGENTDECK_PROFILE=work\nExecStart=/usr/bin/env AGENTDECK_PROFILE= agent-deck session send ops hi --source heartbeat:poll\n", "default", nil},
+			{"profile_from_EnvironmentFile", "EnvironmentFile=%h/deck.env\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n", "work", []string{"AGENTDECK_PROFILE=work"}},
+			{"profile_from_manager_env", "ExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n", "work", []string{"AGENTDECK_PROFILE=work"}},
+			{"dynamic_env_profile", "Environment=P=work\nExecStart=/usr/bin/env AGENTDECK_PROFILE=${P} agent-deck session send ops hi --source heartbeat:poll\n", "work", []string{"AGENTDECK_PROFILE=work"}},
+			{"shell_quoted_env_assign", "ExecStart=/usr/bin/env \"AGENTDECK_PROFILE=work\" /bin/sh -c \"agent-deck session send ops --source heartbeat:poll hi\"\n", "work", []string{"AGENTDECK_PROFILE=work"}},
+			{"shell_env_S_assign", "ExecStart=/usr/bin/env -S \"AGENTDECK_PROFILE=work /bin/sh -c 'agent-deck session send ops --source heartbeat:poll hi'\"\n", "work", []string{"AGENTDECK_PROFILE=work"}},
+			{"dynamic_p_flag", "Environment=P=work\nExecStart=/usr/bin/agent-deck -p ${P} session send ops hi --source heartbeat:poll\n", "work", []string{"AGENTDECK_PROFILE=work"}},
+			{"CLAUDE_CONFIG_DIR_inferred", "Environment=CLAUDE_CONFIG_DIR=%h/.claude-work\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n", "work", []string{"CLAUDE_CONFIG_DIR=/nonexist/.claude-work"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				for _, p := range []string{"default", "work"} {
+					if out, code := runClean(t, home, nil, "-p", p, "add", "-t", "ops", "-c", "claude", "--no-parent", "--json", home); code != 0 {
+						t.Fatalf("add %s: %d %s", p, code, out)
+					}
+				}
+				dir := triggers.DefaultScanDirs(home).SystemdUser
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "poll.service"), []byte("[Service]\n"+tc.unit), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if out, code := runClean(t, home, nil, "-p", tc.profile, "triggers", "scan"); code != 0 {
+					t.Fatalf("scan: %d %s", code, out)
+				}
+				if out, code := runClean(t, home, nil, "-p", tc.profile, "triggers", "mute", "heartbeat:poll", "--for", "2h"); code != 0 {
+					t.Fatalf("mute: %d %s", code, out)
+				}
+				out, code := runClean(t, home, tc.sendEnv, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+				if code != 0 || !strings.Contains(out, `"muted": true`) {
+					t.Fatalf("muted job sent: exit %d\n%s", code, out)
+				}
+			})
+		}
+	})
+
+	t.Run("changing config default_profile later keeps active mutes and lists unknown profile", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+		t.Setenv("AGENTDECK_PROFILE", "")
+
+		for _, p := range []string{"default", "work"} {
+			if out, code := runClean(t, home, nil, "-p", p, "add", "-t", "ops", "-c", "claude", "--no-parent", "--json", home); code != 0 {
+				t.Fatalf("add %s: %d %s", p, code, out)
+			}
+		}
+		dir := triggers.DefaultScanDirs(home).SystemdUser
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "poll.service"),
+			[]byte("[Service]\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Scan and mute while default_profile is "default".
+		if out, code := runClean(t, home, nil, "-p", "default", "triggers", "scan"); code != 0 {
+			t.Fatalf("scan: %d %s", code, out)
+		}
+		if out, code := runClean(t, home, nil, "-p", "default", "triggers", "mute", "heartbeat:poll", "--for", "2h"); code != 0 {
+			t.Fatalf("mute: %d %s", code, out)
+		}
+		// Change config.json default_profile to "work".
+		if err := session.SaveConfig(&session.Config{DefaultProfile: "work"}); err != nil {
+			t.Fatal(err)
+		}
+		// Explicit -p default send must still be muted.
+		out, code := runClean(t, home, nil, "-p", "default", "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
+		if code != 0 || !strings.Contains(out, `"muted": true`) {
+			t.Fatalf("mute lost on -p default after default_profile changed: exit %d\n%s", code, out)
+		}
+
+		// Add a second unit sharing heartbeat:poll and rescan in default:
+		// list must show unknown profile (not "default" or "work") and keep poll muted.
+		if err := os.WriteFile(filepath.Join(dir, "poll2.service"),
+			[]byte("[Service]\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := runClean(t, home, nil, "-p", "default", "triggers", "scan"); code != 0 {
+			t.Fatalf("rescan: %d %s", code, out)
+		}
+		table, code := runClean(t, home, nil, "-p", "default", "triggers", "--all")
+		if code != 0 || !strings.Contains(table, "profile unknown") {
+			t.Fatalf("triggers --all should show unknown profile: exit %d\n%s", code, table)
+		}
+		jsonOut, code := runClean(t, home, nil, "-p", "default", "triggers", "--all", "--json")
+		if code != 0 {
+			t.Fatalf("triggers --all --json: %d %s", code, jsonOut)
+		}
+		var doc struct {
+			Triggers []struct {
+				ID      string `json:"id"`
+				Members []struct {
+					Unit    string     `json:"unit"`
+					Profile string     `json:"target_profile"`
+					Present bool       `json:"present"`
+					Until   *time.Time `json:"muted_until"`
+				} `json:"mute_targets"`
+			} `json:"triggers"`
+		}
+		if err := json.Unmarshal([]byte(jsonOut), &doc); err != nil || len(doc.Triggers) != 1 || len(doc.Triggers[0].Members) != 2 {
+			t.Fatalf("unexpected shared list after default_profile change: %v\n%s", err, jsonOut)
+		}
+		for _, m := range doc.Triggers[0].Members {
+			if m.Profile != "" {
+				t.Errorf("unit %s guessed target_profile=%q, want empty (unknown)", m.Unit, m.Profile)
+			}
+			if !m.Present {
+				t.Errorf("unit %s became absent after default_profile change: %+v", m.Unit, m)
+			}
+			if m.Unit == "poll" && m.Until == nil {
+				t.Errorf("unit poll lost its mute after default_profile change: %+v", m)
+			}
+		}
+	})
+}

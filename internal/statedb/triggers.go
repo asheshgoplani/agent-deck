@@ -185,33 +185,15 @@ const (
 	TriggerScanStampKey = "triggers_scanned_at"
 	// Allow two transient read failures. At the third miss or a week
 	// since verification, drop the scan data even if reads keep failing.
-	maxScanMisses         = 3
-	maxScanAge            = 7 * 24 * time.Hour
-	defaultTriggerProfile = "default"
+	maxScanMisses = 3
+	maxScanAge    = 7 * 24 * time.Hour
 )
 
-// SetDefaultProfile records the host's configured default profile so trigger
-// scan keys and receiver lookups canonicalize implicit (empty) profiles to the
-// same effective profile.
-func (s *StateDB) SetDefaultProfile(profile string) {
-	if s == nil {
-		return
-	}
-	s.defaultProfile = strings.TrimSpace(profile)
-}
-
-func (s *StateDB) effectiveDefaultProfile() string {
-	if s != nil && s.defaultProfile != "" {
-		return s.defaultProfile
-	}
-	return defaultTriggerProfile
-}
-
-func (s *StateDB) canonicalProfile(profile string) string {
-	if p := strings.TrimSpace(profile); p != "" {
-		return p
-	}
-	return s.effectiveDefaultProfile()
+// profileMatches treats an empty profile as unknown: unknown matches any
+// profile, while two known different profiles never share a mute.
+func profileMatches(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	return a == "" || b == "" || a == b
 }
 
 // TriggerScanStatus identifies units that discovery could not verify.
@@ -220,7 +202,7 @@ type TriggerScanStatus struct {
 	Failed, Probes map[string]bool
 }
 
-func (r TriggerRow) scanKey(defaultProfile string) scanTarget {
+func (r TriggerRow) scanKey() scanTarget {
 	kind := r.UnitKind
 	if kind == "" {
 		kind = r.Kind
@@ -231,11 +213,7 @@ func (r TriggerRow) scanKey(defaultProfile string) scanTarget {
 			kind = "launchd"
 		}
 	}
-	profile := strings.TrimSpace(r.TargetProfile)
-	if profile == "" {
-		profile = defaultProfile
-	}
-	return scanTarget{kind, r.Unit, r.Target, profile}
+	return scanTarget{kind, r.Unit, r.Target, strings.TrimSpace(r.TargetProfile)}
 }
 
 type scanRecord struct {
@@ -250,7 +228,7 @@ type scanRecord struct {
 // back as the policy of any member. An empty id selects all sources.
 func scannedMutes(q interface {
 	Query(string, ...any) (*sql.Rows, error)
-}, id string, now int64, defaultProfile string) (map[scanTarget]scanRecord, error) {
+}, id string, now int64) (map[scanTarget]scanRecord, error) {
 	const policies = `
 		SELECT unit_kind, '', unit, target, target_profile, id, config_path, last_seen, misses, muted_until, 0
 		FROM trigger_scan_targets WHERE misses<? OR muted_until>?
@@ -277,7 +255,7 @@ func scannedMutes(q interface {
 			&r.id, &row.ConfigPath, &r.seen, &r.misses, &r.until, &r.bound); err != nil {
 			return nil, err
 		}
-		k := row.scanKey(defaultProfile)
+		k := row.scanKey()
 		r.path = row.ConfigPath
 		if r.until <= now {
 			r.until = 0
@@ -290,11 +268,11 @@ func scannedMutes(q interface {
 
 // A shared source has no unique runnable binding. Its receiver deadline
 // is derived at read time, so changing one member takes effect immediately.
-func scannedByID(rows []TriggerRow, mutes map[scanTarget]scanRecord, defaultProfile string) map[string]TriggerRow {
+func scannedByID(rows []TriggerRow, mutes map[scanTarget]scanRecord) map[string]TriggerRow {
 	byID := make(map[string]TriggerRow, len(rows))
 	for _, r := range rows {
-		r.MutedUntil = timeOrZero(mutes[r.scanKey(defaultProfile)].until)
-		if prev, ok := byID[r.ID]; ok && prev.scanKey(defaultProfile) != r.scanKey(defaultProfile) {
+		r.MutedUntil = timeOrZero(mutes[r.scanKey()].until)
+		if prev, ok := byID[r.ID]; ok && prev.scanKey() != r.scanKey() {
 			r = TriggerRow{ID: r.ID, Kind: r.Kind, Source: r.Source, Host: r.Host}
 		}
 		byID[r.ID] = r
@@ -352,12 +330,12 @@ func reconcileProbes(tx *sql.Tx, status TriggerScanStatus, old map[scanTarget]sc
 
 // reconcileTargets consumes matching deadlines, including when a scanner
 // upgrade changes the source ID. Only the exact target can reclaim a mute.
-func reconcileTargets(tx *sql.Tx, rows []TriggerRow, status TriggerScanStatus, now int64, defaultProfile string) (map[string]TriggerRow, bool, error) {
-	old, err := scannedMutes(tx, "", now, defaultProfile)
+func reconcileTargets(tx *sql.Tx, rows []TriggerRow, status TriggerScanStatus, now int64) (map[string]TriggerRow, bool, error) {
+	old, err := scannedMutes(tx, "", now)
 	if err != nil {
 		return nil, false, err
 	}
-	byID := scannedByID(rows, old, defaultProfile)
+	byID := scannedByID(rows, old)
 	if _, err := tx.Exec(`DELETE FROM trigger_scan_targets`); err != nil {
 		return nil, false, err
 	}
@@ -368,7 +346,7 @@ func reconcileTargets(tx *sql.Tx, rows []TriggerRow, status TriggerScanStatus, n
 		return err
 	}
 	for _, r := range rows {
-		k := r.scanKey(defaultProfile)
+		k := r.scanKey()
 		if byID[r.ID].Unit == "" && r.Unit != "" {
 			if err := save(k, scanRecord{id: r.ID, path: r.ConfigPath, seen: now, until: old[k].until}); err != nil {
 				return nil, false, err
@@ -376,7 +354,7 @@ func reconcileTargets(tx *sql.Tx, rows []TriggerRow, status TriggerScanStatus, n
 		}
 	}
 	for _, r := range rows {
-		delete(old, r.scanKey(defaultProfile))
+		delete(old, r.scanKey())
 	}
 	complete, err := reconcileProbes(tx, status, old)
 	if err != nil {
@@ -415,14 +393,13 @@ func (s *StateDB) applyTriggerScanAt(rows []TriggerRow, status *TriggerScanStatu
 	if status != nil {
 		report = *status
 	}
-	defaultProfile := s.effectiveDefaultProfile()
 	return withBusyRetry(func() error {
 		tx, err := s.db.Begin()
 		if err != nil {
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
-		byID, complete, err := reconcileTargets(tx, rows, report, now, defaultProfile)
+		byID, complete, err := reconcileTargets(tx, rows, report, now)
 		if err != nil {
 			return fmt.Errorf("reconciling trigger targets: %w", err)
 		}
@@ -562,8 +539,7 @@ func TriggerMuteSource(selector string) string {
 // alongside unit-level deadlines, and the later deadline wins.
 func (s *StateDB) TriggerMuteForSend(id, kind, unit, target, profile string, now time.Time) (time.Time, error) {
 	nowUnix := now.Unix()
-	defaultProfile := s.effectiveDefaultProfile()
-	profile = s.canonicalProfile(profile)
+	profile = strings.TrimSpace(profile)
 
 	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -571,7 +547,7 @@ func (s *StateDB) TriggerMuteForSend(id, kind, unit, target, profile string, now
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	targets, err := scannedMutes(tx, id, nowUnix, defaultProfile)
+	targets, err := scannedMutes(tx, id, nowUnix)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -600,13 +576,19 @@ func (s *StateDB) TriggerMuteForSend(id, kind, unit, target, profile string, now
 		return timeOrZero(sourceUntil), nil
 	}
 	if unit != "" {
-		return timeOrZero(max(sourceUntil, targets[scanTarget{kind, unit, target, profile}].until)), nil
+		var matched int64
+		for k, r := range targets {
+			if k.unitKind == kind && k.unit == unit && k.target == target && profileMatches(k.profile, profile) {
+				matched = max(matched, r.until)
+			}
+		}
+		return timeOrZero(max(sourceUntil, matched)), nil
 	}
 	var current, retained int64
 	var present bool
 	for k, r := range targets {
 		present = present || r.misses == 0
-		if k.target != target || k.profile != profile {
+		if k.target != target || !profileMatches(k.profile, profile) {
 			continue
 		}
 		if r.misses == 0 {
@@ -628,7 +610,6 @@ func (s *StateDB) SetTriggerMute(selector string, until time.Time) (bool, error)
 	if id == "" {
 		return false, nil
 	}
-	defaultProfile := s.effectiveDefaultProfile()
 	sourceSelector := (scanTarget{}).muteID(id)
 	var ok bool
 	err := withBusyRetry(func() error {
@@ -644,8 +625,8 @@ func (s *StateDB) SetTriggerMute(selector string, until time.Time) (bool, error)
 				SET source_muted_until=?,
 					muted_until=CASE WHEN scanned=0 OR unit='' THEN ? ELSE muted_until END,
 					updated_at=?
-				WHERE id=? AND (source_muted_until>? OR (scanned=0 AND pushed=1 AND muted_until>?))`,
-				unixOrZero(until), unixOrZero(until), now, id, now, now)
+				WHERE id=? AND ((scanned=0 AND pushed=1) OR source_muted_until>?)`,
+				unixOrZero(until), unixOrZero(until), now, id, now)
 			if err != nil {
 				return err
 			}
@@ -656,7 +637,7 @@ func (s *StateDB) SetTriggerMute(selector string, until time.Time) (bool, error)
 			ok = n > 0
 			return tx.Commit()
 		}
-		targets, err := scannedMutes(tx, id, now, defaultProfile)
+		targets, err := scannedMutes(tx, id, now)
 		if err != nil {
 			return err
 		}
@@ -664,18 +645,15 @@ func (s *StateDB) SetTriggerMute(selector string, until time.Time) (bool, error)
 			return fmt.Errorf("multiple identities for %q, use a mute_id from agent-deck triggers --all", id)
 		}
 		for k, r := range targets {
-			matchesSelector := selector == id || selector == k.muteID(id) ||
-				(k.profile == defaultProfile && selector == (scanTarget{k.unitKind, k.unit, k.target, ""}).muteID(id))
-			if !matchesSelector {
+			if selector != id && selector != k.muteID(id) {
 				continue
 			}
 			ok = true
 			if r.bound {
 				break
 			}
-			// Match either canonical or legacy empty profile in trigger_scan_targets.
-			match := " WHERE id=? AND unit_kind=? AND unit=? AND target=? AND (target_profile=? OR (? AND target_profile=''))"
-			args := []any{id, k.unitKind, k.unit, k.target, k.profile, k.profile == defaultProfile}
+			match := " WHERE id=? AND unit_kind=? AND unit=? AND target=? AND target_profile=?"
+			args := []any{id, k.unitKind, k.unit, k.target, k.profile}
 			if until.IsZero() && r.misses >= maxScanMisses {
 				_, err = tx.Exec("DELETE FROM trigger_scan_targets"+match, args...)
 			} else {
@@ -684,12 +662,19 @@ func (s *StateDB) SetTriggerMute(selector string, until time.Time) (bool, error)
 			if err != nil {
 				return err
 			}
-			if selector == id && until.IsZero() {
-				if _, err := tx.Exec(`UPDATE triggers
-					SET source_muted_until=0,
-						muted_until=CASE WHEN scanned=0 OR unit='' THEN 0 ELSE muted_until END,
-						updated_at=?
-					WHERE id=?`, now, id); err != nil {
+			if selector == id {
+				if until.IsZero() {
+					_, err = tx.Exec(`UPDATE triggers
+						SET source_muted_until=0,
+							muted_until=CASE WHEN scanned=0 OR unit='' THEN 0 ELSE muted_until END,
+							updated_at=?
+						WHERE id=?`, now, id)
+				} else {
+					_, err = tx.Exec(`UPDATE triggers
+						SET muted_until=?, source_muted_until=?, updated_at=?
+						WHERE id=? AND scanned=0 AND pushed=1`, unixOrZero(until), unixOrZero(until), now, id)
+				}
+				if err != nil {
 					return err
 				}
 			}
@@ -754,7 +739,7 @@ const visibleTriggers = `SELECT id, kind, source, host, config_path, verb, targe
 			SELECT MAX(t.muted_until) FROM trigger_scan_targets t
 			WHERE t.id=triggers.id AND t.muted_until>unixepoch()
 				AND (triggers.pushed=0 OR (t.target=triggers.target
-					AND COALESCE(NULLIF(t.target_profile,''),?)=COALESCE(NULLIF(triggers.target_profile,''),?)))
+					AND (t.target_profile='' OR triggers.target_profile='' OR t.target_profile=triggers.target_profile)))
 		),0)) END AS muted_until, created_at, updated_at
 	FROM triggers
 	UNION ALL
@@ -772,8 +757,7 @@ func (s *StateDB) ListTriggers() ([]TriggerRow, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	now := time.Now().Unix()
-	defaultProfile := s.effectiveDefaultProfile()
-	targets, err := scannedMutes(tx, "", now, defaultProfile)
+	targets, err := scannedMutes(tx, "", now)
 	if err != nil {
 		return nil, err
 	}
@@ -790,7 +774,7 @@ func (s *StateDB) ListTriggers() ([]TriggerRow, error) {
 	sourceRows, err := tx.Query(`SELECT id,
 		CASE WHEN scanned=0 AND pushed=1 THEN muted_until ELSE source_muted_until END
 		FROM triggers
-		WHERE (scanned=0 AND pushed=1 AND muted_until>?) OR (scanned=1 AND source_muted_until>?)`, now, now)
+		WHERE (scanned=0 AND pushed=1) OR (scanned=1 AND source_muted_until>?)`, now)
 	if err != nil {
 		return nil, err
 	}
@@ -804,18 +788,21 @@ func (s *StateDB) ListTriggers() ([]TriggerRow, error) {
 		if len(byID[id]) == 0 {
 			continue
 		}
-		mu := timeOrZero(until)
-		byID[id] = append(byID[id], TriggerMuteTarget{
-			MuteID:     (scanTarget{}).muteID(id),
-			Present:    true,
-			MutedUntil: &mu,
-		})
+		m := TriggerMuteTarget{
+			MuteID:  (scanTarget{}).muteID(id),
+			Present: true,
+		}
+		if until > now {
+			mu := timeOrZero(until)
+			m.MutedUntil = &mu
+		}
+		byID[id] = append(byID[id], m)
 	}
 	sourceRows.Close()
 	if err := sourceRows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(visibleTriggers+` ORDER BY id`, defaultProfile, defaultProfile)
+	rows, err := tx.Query(visibleTriggers + ` ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -837,8 +824,7 @@ func (s *StateDB) ListTriggers() ([]TriggerRow, error) {
 
 // GetTrigger returns one trigger, or (nil, nil) when it does not exist.
 func (s *StateDB) GetTrigger(id string) (*TriggerRow, error) {
-	defaultProfile := s.effectiveDefaultProfile()
-	r, err := scanTriggerRow(s.db.QueryRow(`SELECT * FROM (`+visibleTriggers+`) WHERE id = ?`, defaultProfile, defaultProfile, id))
+	r, err := scanTriggerRow(s.db.QueryRow(`SELECT * FROM (`+visibleTriggers+`) WHERE id = ?`, id))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

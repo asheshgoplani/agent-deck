@@ -925,3 +925,86 @@ func TestScanSystemdEnvWrapperProfile(t *testing.T) {
 		t.Fatalf("found %+v, want profile work", found)
 	}
 }
+
+func TestScanSystemdEnvClearingAndWrapperProfile(t *testing.T) {
+	dir := t.TempDir()
+	wake := filepath.Join(dir, "wake.sh")
+	writeFile(t, wake, "#!/bin/sh\nagent-deck session send ops ping\n")
+
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"env -i clears Environment", "Environment=AGENTDECK_PROFILE=work\nExecStart=/usr/bin/env -i /usr/local/bin/agent-deck session send ops ping\n", ""},
+		{"env - clears Environment", "Environment=AGENTDECK_PROFILE=work\nExecStart=/usr/bin/env - /usr/local/bin/agent-deck session send ops ping\n", ""},
+		{"env -u clears Environment", "Environment=AGENTDECK_PROFILE=work\nExecStart=/usr/bin/env -u AGENTDECK_PROFILE agent-deck session send ops ping\n", ""},
+		{"env --unset= clears Environment", "Environment=AGENTDECK_PROFILE=work\nExecStart=/usr/bin/env --unset=AGENTDECK_PROFILE agent-deck session send ops ping\n", ""},
+		{"env --unset clears Environment", "Environment=AGENTDECK_PROFILE=work\nExecStart=/usr/bin/env --unset AGENTDECK_PROFILE agent-deck session send ops ping\n", ""},
+		{"env empty assign clears Environment", "Environment=AGENTDECK_PROFILE=work\nExecStart=/usr/bin/env AGENTDECK_PROFILE= agent-deck session send ops ping\n", ""},
+		{"env -S dynamic assign clears Environment", "Environment=AGENTDECK_PROFILE=work\nExecStart=/usr/bin/env -S 'AGENTDECK_PROFILE=${P} /usr/local/bin/agent-deck session send ops ping'\n", ""},
+		{"env -S -u clears Environment", "Environment=AGENTDECK_PROFILE=work\nExecStart=/usr/bin/env -S \"-u AGENTDECK_PROFILE agent-deck session send ops ping\"\n", ""},
+		{"env -i shell wrapper clears Environment", "Environment=AGENTDECK_PROFILE=work\nExecStart=/usr/bin/env -i /bin/sh -c '/usr/local/bin/agent-deck session send ops ping'\n", ""},
+		{"env -u shell wrapper clears Environment", "Environment=AGENTDECK_PROFILE=work\nExecStart=/usr/bin/env -u AGENTDECK_PROFILE /bin/sh -c \"agent-deck session send ops ping\"\n", ""},
+		{"env sets profile for direct script wrapper", "ExecStart=/usr/bin/env AGENTDECK_PROFILE=work " + wake + "\n", "work"},
+		{"env sets profile for shell script wrapper", "ExecStart=/usr/bin/env AGENTDECK_PROFILE=work /bin/sh " + wake + "\n", "work"},
+		{"env quoted assign sets profile for shell -c", "ExecStart=/usr/bin/env \"AGENTDECK_PROFILE=work\" /bin/sh -c \"agent-deck session send ops ping\"\n", "work"},
+		{"env -S sets profile for shell -c", "ExecStart=/usr/bin/env -S \"AGENTDECK_PROFILE=work /bin/sh -c 'agent-deck session send ops ping'\"\n", "work"},
+		{"inline dynamic profile in shell -c overrides outer env", "ExecStart=/usr/bin/env AGENTDECK_PROFILE=outer /bin/sh -c 'AGENTDECK_PROFILE=\"$DYN\" agent-deck session send ops ping'\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := t.TempDir()
+			writeFile(t, filepath.Join(sys, "job.service"), "[Service]\n"+tc.body)
+			found := Scan(ScanDirs{SystemdUser: sys})
+			if len(found) != 1 || found[0].Verb != "send" || found[0].Target != "ops" || found[0].TargetProfile != tc.want {
+				t.Fatalf("got %+v, want single send ops with profile %q", found, tc.want)
+			}
+		})
+	}
+
+	t.Run("launchd inline dynamic profile in shell -c overrides outer env", func(t *testing.T) {
+		launchDir := t.TempDir()
+		plist := `<plist version="1.0"><dict>
+<key>Label</key><string>com.example.dynsh</string>
+<key>ProgramArguments</key><array>
+  <string>/usr/bin/env</string><string>AGENTDECK_PROFILE=outer</string>
+  <string>/bin/sh</string><string>-c</string><string>AGENTDECK_PROFILE="$DYN" agent-deck session send ops ping</string>
+</array></dict></plist>`
+		writeFile(t, filepath.Join(launchDir, "com.example.dynsh.plist"), plist)
+		found := Scan(ScanDirs{LaunchAgents: launchDir})
+		if len(found) != 1 || found[0].TargetProfile != "" {
+			t.Fatalf("got %+v, want unknown profile", found)
+		}
+	})
+}
+
+func TestScanSystemdEnvNonWrapperProgramNotTrigger(t *testing.T) {
+	dir := t.TempDir()
+	wake := filepath.Join(dir, "wake.sh")
+	writeFile(t, wake, "#!/bin/sh\nagent-deck session send ops ping\n")
+
+	for _, tc := range []struct {
+		name        string
+		exec        string
+		wantCount   int
+		wantProfile string
+	}{
+		{"env -S /bin/echo not trigger", `/usr/bin/env -S "MODE=prod /bin/echo" agent-deck session send ops ping`, 0, ""},
+		{"env /bin/echo not trigger", `/usr/bin/env /bin/echo agent-deck session send ops ping`, 0, ""},
+		{"env bare echo with script path not trigger", `/usr/bin/env echo ` + wake, 0, ""},
+		{"env nice -n 10 is trigger", `/usr/bin/env nice -n 10 agent-deck session send ops ping`, 1, ""},
+		{"env profile + nice is trigger", `/usr/bin/env AGENTDECK_PROFILE=work nice agent-deck session send ops ping`, 1, "work"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sys := t.TempDir()
+			writeFile(t, filepath.Join(sys, "job.service"), "[Service]\nExecStart="+tc.exec+"\n")
+			found := Scan(ScanDirs{SystemdUser: sys})
+			if len(found) != tc.wantCount {
+				t.Fatalf("got %+v, want %d triggers", found, tc.wantCount)
+			}
+			if tc.wantCount == 1 && (found[0].Target != "ops" || found[0].TargetProfile != tc.wantProfile) {
+				t.Fatalf("got %+v, want target=ops profile=%q", found[0], tc.wantProfile)
+			}
+		})
+	}
+}
