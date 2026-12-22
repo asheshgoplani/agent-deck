@@ -706,6 +706,9 @@ func TestScanSystemdQuotedOptions(t *testing.T) {
 		{`"-p" "my work" session send ops-sys ping`, "ops-sys", "my work", ""},
 		{`"session" "send" "--source" "heartbeat:ops" ops-sys ping`, "ops-sys", "", "heartbeat:ops"},
 		{`session send --source="heartbeat:my ops" ops-sys ping`, "ops-sys", "", "heartbeat:my ops"},
+		// systemd removes one layer of quotes; the inner ones belong to the value.
+		{`-p '"work"' session send --source '"heartbeat:x"' '"ops"' ping`, `"ops"`, `"work"`, `"heartbeat:x"`},
+		{`session send "$TARGET" ping`, "", "", ""},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			dir := t.TempDir()

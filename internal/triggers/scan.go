@@ -192,6 +192,9 @@ func systemdSessionArgs(tokens []string) []string {
 	args := make([]string, len(tokens))
 	for i, tok := range tokens {
 		args[i] = unquote(tok)
+		if name, value, ok := strings.Cut(args[i], "="); ok && strings.HasPrefix(name, "-") {
+			args[i] = name + "=" + unquote(value)
+		}
 	}
 	if len(args) == 0 || filepath.Base(args[0]) != "agent-deck" {
 		return nil
@@ -395,11 +398,13 @@ func describeAgentDeckArgs(f *Found, rest []string) bool {
 		}
 	}
 	if f.Kind == KindSystemd {
-		// ExecStart contains text, so unquote values and keep dynamic
-		// references unknown. There are no script assignments to resolve.
-		profile = resolveWord("", profile)
-		source = resolveWord("", source)
-		target = resolveWord("", target)
+		// systemdSessionArgs already removed the quotes. Dynamic references
+		// stay unknown: there are no script assignments to resolve.
+		for _, v := range []*string{&profile, &source, &target} {
+			if strings.ContainsAny(*v, "$`") {
+				*v = ""
+			}
+		}
 	}
 	if verb == "" || (verb != "launch" && !haveTarget) {
 		if source != "" {
