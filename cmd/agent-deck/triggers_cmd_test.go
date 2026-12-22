@@ -818,11 +818,12 @@ func TestSimpleTriggerMuteCLI(t *testing.T) {
 		assertDeliveredAttempt(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
 	})
 
-	t.Run("two_processes_concurrent_scan_and_send", func(t *testing.T) {
+	t.Run("two_processes_concurrent_rename_mute_and_send", func(t *testing.T) {
 		home, dir := setupHome(t, "default")
 		unitPath := filepath.Join(dir, "poll.service")
-		if err := os.WriteFile(unitPath,
-			[]byte("[Service]\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n"), 0o600); err != nil {
+		bodyA := "[Service]\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll\n"
+		bodyB := "[Service]\nExecStart=/usr/bin/agent-deck session send ops hi --source heartbeat:poll2\n"
+		if err := os.WriteFile(unitPath, []byte(bodyA), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
@@ -831,13 +832,24 @@ func TestSimpleTriggerMuteCLI(t *testing.T) {
 		if out, code := runClean(t, home, nil, "triggers", "mute", "heartbeat:poll", "--for", "2h"); code != 0 {
 			t.Fatalf("mute: %d %s", code, out)
 		}
-		// Remove unit right before concurrent scan + send processes run.
-		if err := os.Rename(unitPath, unitPath+".removed"); err != nil {
+		// Rename source heartbeat:poll -> heartbeat:poll2 and run scan first (copying mute to poll2 while keeping poll).
+		if err := os.WriteFile(unitPath, []byte(bodyB), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
+			t.Fatalf("rename scan: %d %s", code, out)
+		}
+		// Two processes contend: one alternates removing/restoring unit and scanning,
+		// while the other sends on both heartbeat:poll and heartbeat:poll2.
+		// On 6faf9754, heartbeat:poll was deleted on rename and immediately escaped.
 		errCh := make(chan error, 2)
 		go func() {
 			for i := 0; i < 4; i++ {
+				if i%2 == 0 {
+					_ = os.Rename(unitPath, unitPath+".removed")
+				} else {
+					_ = os.Rename(unitPath+".removed", unitPath)
+				}
 				if out, code := runClean(t, home, nil, "triggers", "scan"); code != 0 {
 					errCh <- fmt.Errorf("scan %d failed: %d %s", i, code, out)
 					return
@@ -847,10 +859,12 @@ func TestSimpleTriggerMuteCLI(t *testing.T) {
 		}()
 		go func() {
 			for i := 0; i < 4; i++ {
-				out, code := runClean(t, home, nil, "session", "send", "ops", "hi", "--source", "heartbeat:poll", "--json")
-				if code != 0 || !strings.Contains(out, `"muted": true`) {
-					errCh <- fmt.Errorf("send %d escaped mute during concurrent scan: %d %s", i, code, out)
-					return
+				for _, src := range []string{"heartbeat:poll", "heartbeat:poll2"} {
+					out, code := runClean(t, home, nil, "session", "send", "ops", "hi", "--source", src, "--json")
+					if code != 0 || !strings.Contains(out, `"muted": true`) {
+						errCh <- fmt.Errorf("send %d (%s) escaped mute during concurrent scan: %d %s", i, src, code, out)
+						return
+					}
 				}
 			}
 			errCh <- nil
@@ -861,14 +875,26 @@ func TestSimpleTriggerMuteCLI(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("mutedUntil_fails_closed_on_db_error", func(t *testing.T) {
+		db := openRunTestDB(t)
+		_ = db.Close()
+		fire := sendTriggerFire{
+			db:     db,
+			source: triggers.Source{Kind: "heartbeat", Name: "ops", UnitKind: "systemd", Unit: "poll"},
+		}
+		if _, _, err := fire.mutedUntil(); err == nil {
+			t.Fatalf("expected error on closed DB so session send refuses delivery, got nil")
+		}
+	})
 }
 
-// Partial scans: an unreadable file unbinds that unit (not runnable), preserves
-// its mute in trigger_mutes, still cleans up other removed units, keeps healthy
-// units runnable, and leaves triggers_scanned_at unchanged until the scan completes.
+// Partial scans: real read errors (unit dir/oversize/corrupted previously-listed plist/budget)
+// unbind the unit, keep its mute, clean up other removed units, keep healthy units runnable,
+// and leave triggers_scanned_at unchanged; deleted scripts count as normal absence.
 func TestTriggerPartialScanCLI(t *testing.T) {
 	t.Setenv("AGENTDECK_EVENTS_BUS", "0")
-	for _, failure := range []string{"unit", "script", "oversize", "plist", "budget"} {
+	for _, failure := range []string{"unit", "deleted_script", "oversize", "plist", "budget"} {
 		t.Run(failure, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
@@ -921,7 +947,7 @@ func TestTriggerPartialScanCLI(t *testing.T) {
 				if err := os.Mkdir(unit, 0o755); err != nil {
 					t.Fatal(err)
 				}
-			case "script":
+			case "deleted_script":
 				if err := os.Rename(script, script+".saved"); err != nil {
 					t.Fatal(err)
 				}
@@ -939,8 +965,9 @@ func TestTriggerPartialScanCLI(t *testing.T) {
 			}
 			scan()
 
-			if !triggers.ScanStale(db, time.Hour, time.Now()) {
-				t.Errorf("%s: incomplete scan advanced triggers_scanned_at", failure)
+			wantStale := failure != "deleted_script"
+			if triggers.ScanStale(db, time.Hour, time.Now()) != wantStale {
+				t.Errorf("%s: ScanStale = %v, want %v", failure, !wantStale, wantStale)
 			}
 			if row, err := db.GetTrigger(id); err != nil || row == nil || row.Scanned || row.Unit != "" || !row.MutedUntil.Equal(until) {
 				t.Errorf("%s: want %s unbound and muted until %v, got %+v (%v)", failure, id, until, row, err)
@@ -951,23 +978,6 @@ func TestTriggerPartialScanCLI(t *testing.T) {
 			if failure != "budget" {
 				if row, err := db.GetTrigger("systemd:good"); err != nil || row == nil || !row.Scanned || row.Unit != "good" {
 					t.Errorf("%s: healthy good.service lost binding: %+v (%v)", failure, row, err)
-				}
-			}
-			// Repeat scan on script probe failure: stamp must still stay stale until script recovers.
-			if failure == "script" {
-				scan()
-				if !triggers.ScanStale(db, time.Hour, time.Now()) {
-					t.Errorf("script: second failed probe advanced triggers_scanned_at")
-				}
-				if err := os.Rename(script+".saved", script); err != nil {
-					t.Fatal(err)
-				}
-				scan()
-				if triggers.ScanStale(db, time.Hour, time.Now()) {
-					t.Errorf("script: recovery did not advance triggers_scanned_at")
-				}
-				if row, err := db.GetTrigger(id); err != nil || row == nil || !row.Scanned || row.Unit != "poll" || !row.MutedUntil.Equal(until) {
-					t.Errorf("script recovery = %+v (%v)", row, err)
 				}
 			}
 		})

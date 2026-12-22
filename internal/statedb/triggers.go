@@ -3,7 +3,6 @@ package statedb
 import (
 	"database/sql"
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"time"
 )
@@ -55,7 +54,6 @@ var triggerSchemaStatements = []string{
 		kind        TEXT NOT NULL DEFAULT '',
 		source      TEXT NOT NULL DEFAULT ''
 	)`,
-	`CREATE TABLE IF NOT EXISTS trigger_failed_probes (config_path TEXT PRIMARY KEY)`,
 }
 
 func migrateTriggerTables(tx *sql.Tx) error {
@@ -163,13 +161,14 @@ func boolInt(b bool) int {
 }
 
 // UpsertPushedTrigger records that a tagged send came from this trigger. It
-// keeps every scan-owned column (config path, schedule, unit) and the mute.
+// keeps every scan-owned column (config path, schedule, unit) and mirrors any
+// active mute from trigger_mutes so an older binary sees it too.
 func (s *StateDB) UpsertPushedTrigger(row TriggerRow) error {
 	now := time.Now().Unix()
 	return withBusyRetry(func() error {
 		_, err := s.db.Exec(`
-			INSERT INTO triggers (id, kind, source, host, verb, target, target_by, target_profile, pushed, inferred, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+			INSERT INTO triggers (id, kind, source, host, verb, target, target_by, target_profile, pushed, inferred, muted_until, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, COALESCE((SELECT muted_until FROM trigger_mutes WHERE id = ? AND muted_until > ?), 0), ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				host = excluded.host,
 				verb = CASE WHEN triggers.verb = '' THEN excluded.verb ELSE triggers.verb END,
@@ -178,9 +177,10 @@ func (s *StateDB) UpsertPushedTrigger(row TriggerRow) error {
 				target_profile = CASE WHEN triggers.target_profile = '' THEN excluded.target_profile ELSE triggers.target_profile END,
 				pushed = 1,
 				inferred = excluded.inferred,
+				muted_until = MAX(triggers.muted_until, excluded.muted_until),
 				updated_at = excluded.updated_at
 		`, row.ID, row.Kind, row.Source, row.Host, row.Verb, row.Target, row.TargetBy, row.TargetProfile,
-			boolInt(row.Inferred), now, now)
+			boolInt(row.Inferred), row.ID, now, now, now)
 		return err
 	})
 }
@@ -188,13 +188,17 @@ func (s *StateDB) UpsertPushedTrigger(row TriggerRow) error {
 const TriggerScanStampKey = "triggers_scanned_at"
 
 // TriggerScanStatus identifies paths that discovery could not verify.
-// Probes are failed script guesses, relevant only for previously scanned jobs.
+// Failed holds definite read errors; Probes holds non-XML plists or script
+// read errors that only mark the scan incomplete if the unit was previously listed.
 type TriggerScanStatus struct {
 	Failed, Probes map[string]bool
 }
 
-func (s TriggerScanStatus) unresolved(path string) bool {
-	return path != "" && (s.Failed[path] || s.Failed[filepath.Dir(path)] || s.Probes[path])
+func triggerUnitID(unitKind, unit string) string {
+	if (unitKind == "systemd" || unitKind == "launchd") && unit != "" {
+		return unitKind + ":" + unit
+	}
+	return ""
 }
 
 type unitKey struct {
@@ -202,9 +206,8 @@ type unitKey struct {
 }
 
 type unitMute struct {
-	id     string
-	until  int64
-	pushed bool
+	id    string
+	until int64
 }
 
 // A shared source has no unique runnable unit. Keep its identity, but never
@@ -220,58 +223,16 @@ func scannedByID(rows []TriggerRow) map[string]TriggerRow {
 	return byID
 }
 
-// Remember only unresolved paths of previously discovered jobs so an
-// unreadable script keeps the scan incomplete while unrelated missing
-// binaries never block the scan stamp.
-func reconcileProbes(tx *sql.Tx, status TriggerScanStatus, oldPaths []string) (bool, error) {
-	const maxFailedProbes = 500
-	pending := make(map[string]bool)
-	for _, path := range oldPaths {
-		if status.unresolved(path) {
-			pending[path] = true
-		}
-	}
-	rows, err := tx.Query(`SELECT config_path FROM trigger_failed_probes`)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var path string
-		if err := rows.Scan(&path); err != nil {
-			return false, err
-		}
-		if status.unresolved(path) || path == "" && (len(status.Failed) > 0 || len(status.Probes) > 0) {
-			pending[path] = true
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return false, err
-	}
-	if _, err := tx.Exec(`DELETE FROM trigger_failed_probes`); err != nil {
-		return false, err
-	}
-	if len(pending) > maxFailedProbes || pending[""] {
-		pending = map[string]bool{"": true}
-	}
-	for path := range pending {
-		if _, err := tx.Exec(`INSERT INTO trigger_failed_probes VALUES (?)`, path); err != nil {
-			return false, err
-		}
-	}
-	return len(status.Failed) == 0 && len(pending) == 0, nil
-}
-
 // ReplaceScannedTriggers reconciles a complete set of units.
 func (s *StateDB) ReplaceScannedTriggers(rows []TriggerRow) error {
 	return s.ApplyTriggerScan(rows, nil)
 }
 
 // ApplyTriggerScan replaces every scan binding from current evidence alone.
-// Unverified bindings are never runnable, expired mutes are pruned, and
-// active source mutes in trigger_mutes are preserved across rescans and
-// removals. When a certain unique unit changes its source ID, its active mute
-// carries over with the later deadline winning.
+// Unverified bindings are never runnable, expired mutes are pruned, and a scan
+// never deletes or moves an active mute. When a certain unique unit changes
+// from one named source id to another, its active mute is copied once to the
+// new source (later deadline wins) while keeping the old source muted.
 func (s *StateDB) ApplyTriggerScan(rows []TriggerRow, status *TriggerScanStatus) error {
 	var report TriggerScanStatus
 	if status != nil {
@@ -287,41 +248,45 @@ func (s *StateDB) ApplyTriggerScan(rows []TriggerRow, status *TriggerScanStatus)
 		if _, err := tx.Exec(`DELETE FROM trigger_mutes WHERE muted_until <= ?`, now); err != nil {
 			return err
 		}
-		oldPaths := []string{}
-		pathRows, err := tx.Query(`SELECT config_path FROM triggers WHERE scanned = 1 AND config_path != ''`)
-		if err != nil {
-			return err
-		}
-		for pathRows.Next() {
-			var p string
-			if err := pathRows.Scan(&p); err != nil {
-				pathRows.Close()
+		complete := len(report.Failed) == 0
+		if complete && len(report.Probes) > 0 {
+			pathRows, err := tx.Query(`SELECT config_path FROM triggers WHERE scanned = 1 AND config_path != ''`)
+			if err != nil {
 				return err
 			}
-			oldPaths = append(oldPaths, p)
-		}
-		pathRows.Close()
-		if err := pathRows.Err(); err != nil {
-			return err
+			for pathRows.Next() {
+				var p string
+				if err := pathRows.Scan(&p); err != nil {
+					pathRows.Close()
+					return err
+				}
+				if report.Probes[p] {
+					complete = false
+				}
+			}
+			pathRows.Close()
+			if err := pathRows.Err(); err != nil {
+				return err
+			}
 		}
 		oldByUnit := map[unitKey]unitMute{}
 		unitRows, err := tx.Query(`
-			SELECT COALESCE(NULLIF(t.unit_kind, ''), t.kind), t.unit, t.id, m.muted_until, t.pushed
+			SELECT COALESCE(NULLIF(t.unit_kind, ''), t.kind), t.unit, t.id,
+				MAX(COALESCE(m.muted_until, 0), CASE WHEN t.muted_until > ? THEN t.muted_until ELSE 0 END)
 			FROM triggers t
-			JOIN trigger_mutes m ON m.id = t.id
-			WHERE t.scanned = 1 AND t.unit != '' AND m.muted_until > ?`, now)
+			LEFT JOIN trigger_mutes m ON m.id = t.id AND m.muted_until > ?
+			WHERE t.scanned = 1 AND t.unit != ''
+				AND (m.muted_until > ? OR t.muted_until > ?)`, now, now, now, now)
 		if err != nil {
 			return err
 		}
 		for unitRows.Next() {
 			var k unitKey
 			var m unitMute
-			var pushed int
-			if err := unitRows.Scan(&k.kind, &k.unit, &m.id, &m.until, &pushed); err != nil {
+			if err := unitRows.Scan(&k.kind, &k.unit, &m.id, &m.until); err != nil {
 				unitRows.Close()
 				return err
 			}
-			m.pushed = pushed == 1
 			if prev, ok := oldByUnit[k]; !ok || m.until > prev.until {
 				oldByUnit[k] = m
 			}
@@ -340,7 +305,9 @@ func (s *StateDB) ApplyTriggerScan(rows []TriggerRow, status *TriggerScanStatus)
 				kind = r.Kind
 			}
 			old, ok := oldByUnit[unitKey{kind, r.Unit}]
-			if !ok || old.id == r.ID {
+			// Unit-id to source-id: no carry (send checks both, list shows max).
+			// Named source a to b: copy once (later deadline wins), keep a.
+			if !ok || old.id == r.ID || old.id == triggerUnitID(kind, r.Unit) {
 				continue
 			}
 			if _, err := tx.Exec(`
@@ -351,15 +318,6 @@ func (s *StateDB) ApplyTriggerScan(rows []TriggerRow, status *TriggerScanStatus)
 			`, r.ID, old.until, r.Kind, r.Source); err != nil {
 				return err
 			}
-			if _, ok := byID[old.id]; !ok && !old.pushed {
-				if _, err := tx.Exec(`DELETE FROM trigger_mutes WHERE id = ?`, old.id); err != nil {
-					return err
-				}
-			}
-		}
-		complete, err := reconcileProbes(tx, report, oldPaths)
-		if err != nil {
-			return fmt.Errorf("reconciling trigger probes: %w", err)
 		}
 		if _, err := tx.Exec(`UPDATE triggers SET scanned = 2 WHERE scanned = 1`); err != nil {
 			return err
@@ -372,10 +330,10 @@ func (s *StateDB) ApplyTriggerScan(rows []TriggerRow, status *TriggerScanStatus)
 					kind = excluded.kind, host = excluded.host, config_path = excluded.config_path,
 					verb = excluded.verb, target = excluded.target, target_by = excluded.target_by,
 					target_profile = excluded.target_profile, schedule = excluded.schedule,
-					muted_until = excluded.muted_until,
+					muted_until = MAX(CASE WHEN triggers.muted_until > ? THEN triggers.muted_until ELSE 0 END, excluded.muted_until),
 					unit = excluded.unit, unit_kind = excluded.unit_kind, scanned = 1, updated_at = excluded.updated_at
 			`, r.ID, r.Kind, r.Source, r.Host, r.ConfigPath, r.Verb, r.Target, r.TargetBy, r.TargetProfile,
-				r.Schedule, r.Unit, r.UnitKind, r.ID, now, now, now); err != nil {
+				r.Schedule, r.Unit, r.UnitKind, r.ID, now, now, now, now); err != nil {
 				return err
 			}
 		}
@@ -443,21 +401,27 @@ func (s *StateDB) pruneTriggerFires(triggerID string, now time.Time) error {
 	})
 }
 
-// TriggerMuteUntil returns the active mute deadline for id, or zero when not muted.
+// TriggerMuteUntil returns the active mute deadline for id (later of
+// trigger_mutes and triggers.muted_until so older-binary mutes count), or
+// zero when not muted. Retries on SQLITE_BUSY like other reads and writes.
 func (s *StateDB) TriggerMuteUntil(id string, now time.Time) (time.Time, error) {
 	var until int64
-	err := s.db.QueryRow(`SELECT muted_until FROM trigger_mutes WHERE id = ? AND muted_until > ?`, id, now.Unix()).Scan(&until)
-	if err == sql.ErrNoRows {
-		return time.Time{}, nil
-	}
+	nowUnix := now.Unix()
+	err := withBusyRetry(func() error {
+		return s.db.QueryRow(`SELECT MAX(
+			COALESCE((SELECT muted_until FROM trigger_mutes WHERE id = ? AND muted_until > ?), 0),
+			COALESCE((SELECT muted_until FROM triggers WHERE id = ? AND muted_until > ?), 0)
+		)`, id, nowUnix, id, nowUnix).Scan(&until)
+	})
 	if err != nil {
 		return time.Time{}, err
 	}
 	return timeOrZero(until), nil
 }
 
-// SetTriggerMute mutes a trigger source ID until the given time (zero unmutes).
-// It reports whether the trigger exists (live or actively muted while absent).
+// SetTriggerMute mutes a trigger source ID until the given time (zero unmutes),
+// writing both trigger_mutes and triggers.muted_until. For a uniquely bound
+// scanned unit, muting replaces any older unit-id mute and unmuting clears both.
 func (s *StateDB) SetTriggerMute(id string, until time.Time) (bool, error) {
 	var ok bool
 	err := withBusyRetry(func() error {
@@ -471,10 +435,13 @@ func (s *StateDB) SetTriggerMute(id string, until time.Time) (bool, error) {
 		if _, err := tx.Exec(`DELETE FROM trigger_mutes WHERE muted_until <= ?`, now); err != nil {
 			return err
 		}
-		var kind, source string
-		err = tx.QueryRow(`SELECT kind, source FROM triggers WHERE id = ?`, id).Scan(&kind, &source)
+		var kind, source, unit, unitKind string
+		var scanned int
+		err = tx.QueryRow(`SELECT kind, source, scanned, unit, unit_kind FROM triggers WHERE id = ?`, id).
+			Scan(&kind, &source, &scanned, &unit, &unitKind)
 		if err == sql.ErrNoRows {
-			err = tx.QueryRow(`SELECT kind, source FROM trigger_mutes WHERE id = ? AND muted_until > ?`, id, now).Scan(&kind, &source)
+			err = tx.QueryRow(`SELECT kind, source FROM trigger_mutes WHERE id = ? AND muted_until > ?`, id, now).
+				Scan(&kind, &source)
 		}
 		if err == sql.ErrNoRows {
 			return tx.Commit()
@@ -483,6 +450,16 @@ func (s *StateDB) SetTriggerMute(id string, until time.Time) (bool, error) {
 			return err
 		}
 		ok = true
+		var unitID, unitKindResolved string
+		if scanned == 1 && unit != "" {
+			unitKindResolved = unitKind
+			if unitKindResolved == "" {
+				unitKindResolved = kind
+			}
+			if uid := triggerUnitID(unitKindResolved, unit); uid != "" && uid != id {
+				unitID = uid
+			}
+		}
 		untilUnix := unixOrZero(until)
 		if until.IsZero() || untilUnix <= now {
 			if _, err := tx.Exec(`DELETE FROM trigger_mutes WHERE id = ?`, id); err != nil {
@@ -491,6 +468,14 @@ func (s *StateDB) SetTriggerMute(id string, until time.Time) (bool, error) {
 			if _, err := tx.Exec(`UPDATE triggers SET muted_until = 0, updated_at = ? WHERE id = ?`, now, id); err != nil {
 				return err
 			}
+			if unitID != "" {
+				if _, err := tx.Exec(`DELETE FROM trigger_mutes WHERE id = ?`, unitID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(`UPDATE triggers SET muted_until = 0, updated_at = ? WHERE id = ?`, now, unitID); err != nil {
+					return err
+				}
+			}
 		} else {
 			if _, err := tx.Exec(`INSERT OR REPLACE INTO trigger_mutes (id, muted_until, kind, source) VALUES (?, ?, ?, ?)`,
 				id, untilUnix, kind, source); err != nil {
@@ -498,6 +483,24 @@ func (s *StateDB) SetTriggerMute(id string, until time.Time) (bool, error) {
 			}
 			if _, err := tx.Exec(`UPDATE triggers SET muted_until = ?, updated_at = ? WHERE id = ?`, untilUnix, now, id); err != nil {
 				return err
+			}
+			if unitID != "" {
+				var oldUnitMute int64
+				if err := tx.QueryRow(`SELECT MAX(
+					COALESCE((SELECT muted_until FROM trigger_mutes WHERE id = ? AND muted_until > ?), 0),
+					COALESCE((SELECT muted_until FROM triggers WHERE id = ? AND muted_until > ?), 0)
+				)`, unitID, now, unitID, now).Scan(&oldUnitMute); err != nil {
+					return err
+				}
+				if oldUnitMute > now {
+					if _, err := tx.Exec(`INSERT OR REPLACE INTO trigger_mutes (id, muted_until, kind, source) VALUES (?, ?, ?, ?)`,
+						unitID, untilUnix, unitKindResolved, unit); err != nil {
+						return err
+					}
+					if _, err := tx.Exec(`UPDATE triggers SET muted_until = ?, updated_at = ? WHERE id = ?`, untilUnix, now, unitID); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		return tx.Commit()
@@ -523,16 +526,25 @@ func (s *StateDB) TriggersRev() (string, error) { return s.GetMeta(triggersRevKe
 const visibleTriggers = `
 	SELECT t.id, t.kind, t.source, t.host, t.config_path, t.verb, t.target, t.target_by, t.target_profile,
 		t.schedule, t.unit, t.unit_kind, t.pushed, t.scanned, t.inferred,
-		COALESCE(m.muted_until, 0) AS muted_until, t.created_at, t.updated_at
+		MAX(
+			COALESCE(m.muted_until, 0),
+			CASE WHEN t.muted_until > ? THEN t.muted_until ELSE 0 END,
+			CASE WHEN t.scanned = 1 AND t.unit != '' THEN COALESCE(um.muted_until, 0) ELSE 0 END,
+			CASE WHEN t.scanned = 1 AND t.unit != '' AND ut.muted_until > ? THEN ut.muted_until ELSE 0 END
+		) AS muted_until, t.created_at, t.updated_at
 	FROM triggers t
 	LEFT JOIN trigger_mutes m ON m.id = t.id AND m.muted_until > ?
+	LEFT JOIN trigger_mutes um ON t.scanned = 1 AND t.unit != '' AND um.id = COALESCE(NULLIF(t.unit_kind, ''), t.kind) || ':' || t.unit AND um.muted_until > ?
+	LEFT JOIN triggers ut ON t.scanned = 1 AND t.unit != '' AND ut.id = COALESCE(NULLIF(t.unit_kind, ''), t.kind) || ':' || t.unit
 	UNION ALL
 	SELECT m.id,
 		CASE WHEN m.kind != '' THEN m.kind ELSE substr(m.id, 1, instr(m.id, ':') - 1) END,
 		CASE WHEN m.source != '' THEN m.source ELSE substr(m.id, instr(m.id, ':') + 1) END,
 		'', '', '', '', '', '', '', '', '', 0, 0, 0, m.muted_until, 0, 0
 	FROM trigger_mutes m
-	WHERE m.muted_until > ? AND NOT EXISTS (SELECT 1 FROM triggers t WHERE t.id = m.id)`
+	WHERE m.muted_until > ?
+		AND NOT EXISTS (SELECT 1 FROM triggers t WHERE t.id = m.id)
+		AND NOT EXISTS (SELECT 1 FROM triggers t WHERE t.scanned = 1 AND t.unit != '' AND COALESCE(NULLIF(t.unit_kind, ''), t.kind) || ':' || t.unit = m.id)`
 
 func scanTriggerRow(sc interface{ Scan(...any) error }) (TriggerRow, error) {
 	var r TriggerRow
@@ -548,7 +560,7 @@ func scanTriggerRow(sc interface{ Scan(...any) error }) (TriggerRow, error) {
 // ListTriggers returns every stored trigger (and active absent mutes), ordered by id.
 func (s *StateDB) ListTriggers() ([]TriggerRow, error) {
 	now := time.Now().Unix()
-	rows, err := s.db.Query(`SELECT * FROM (`+visibleTriggers+`) ORDER BY id`, now, now)
+	rows, err := s.db.Query(`SELECT * FROM (`+visibleTriggers+`) ORDER BY id`, now, now, now, now, now)
 	if err != nil {
 		return nil, err
 	}
@@ -567,7 +579,7 @@ func (s *StateDB) ListTriggers() ([]TriggerRow, error) {
 // GetTrigger returns one trigger (or active absent mute), or (nil, nil) when it does not exist.
 func (s *StateDB) GetTrigger(id string) (*TriggerRow, error) {
 	now := time.Now().Unix()
-	r, err := scanTriggerRow(s.db.QueryRow(`SELECT * FROM (`+visibleTriggers+`) WHERE id = ?`, now, now, id))
+	r, err := scanTriggerRow(s.db.QueryRow(`SELECT * FROM (`+visibleTriggers+`) WHERE id = ?`, now, now, now, now, now, id))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

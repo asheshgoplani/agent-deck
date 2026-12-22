@@ -168,8 +168,12 @@ func health(v View, last, active *statedb.TriggerFireRow) string {
 	return HealthOK
 }
 
-// IsProblem reports a row the "only problems" filter keeps.
+// IsProblem reports a row the "only problems" filter keeps. Absent muted
+// triggers are retained policies, not health problems.
 func (v View) IsProblem() bool {
+	if v.Origin == "absent" {
+		return false
+	}
 	return v.Health != HealthOK || (v.NoopShare24h != nil && *v.NoopShare24h >= NoisyShare)
 }
 

@@ -95,9 +95,10 @@ func Scan(dirs ScanDirs) []Found {
 	return found
 }
 
-// ScanWithStatus reports failed paths separately from verified discoveries.
-// A failed script probe might just be an unrelated executable; the store
-// checks those paths against previously scanned jobs before marking a scan incomplete.
+// ScanWithStatus reports real read errors (Failed) and unparseable/unreadable
+// probes (Probes) separately from verified discoveries. Normal files such as
+// masked units (/dev/null), dangling links, deleted scripts, and binary plists
+// of unrelated apps never keep a scan incomplete.
 func ScanWithStatus(dirs ScanDirs) ([]Found, statedb.TriggerScanStatus) {
 	budget := MaxScanFiles
 	s := sourceScan{status: statedb.TriggerScanStatus{
@@ -144,29 +145,77 @@ func (s *sourceScan) listDir(dir string, budget *int, suffixes ...string) []stri
 	return out
 }
 
-func (s *sourceScan) readCapped(path string) (body string, ok bool) {
-	defer func() {
-		if !ok {
+// readUnitFile reads a unit or plist file. Missing files (dangling links),
+// masked units (/dev/null), and FIFOs are skipped cleanly without marking the
+// scan incomplete; real I/O or permission errors, directories in place of a
+// unit file, and files over MaxScriptSize mark the unit incomplete.
+func (s *sourceScan) readUnitFile(path string) (string, bool) {
+	st, err := os.Stat(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
 			s.complete = false
 		}
-	}()
-	// Stat before opening: opening a FIFO named like a unit would block.
-	if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
+		return "", false
+	}
+	if !st.Mode().IsRegular() {
+		if st.IsDir() {
+			s.complete = false
+		}
+		return "", false
+	}
+	if st.Size() > MaxScriptSize {
+		s.complete = false
 		return "", false
 	}
 	f, err := os.Open(path)
 	if err != nil {
+		if !os.IsNotExist(err) {
+			s.complete = false
+		}
 		return "", false
 	}
 	defer f.Close()
 	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() || st.Size() > MaxScriptSize {
+		s.complete = false
 		return "", false
 	}
 	b, err := io.ReadAll(io.LimitReader(f, MaxScriptSize+1))
 	if err != nil || len(b) > MaxScriptSize {
+		s.complete = false
 		return "", false
 	}
 	return string(b), true
+}
+
+// readTruncated reads up to MaxScriptSize bytes of a regular file (matching
+// 45fc169a's truncated read for large scripts and schedule files).
+func readTruncated(path string) (string, bool, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if !st.Mode().IsRegular() {
+		return "", false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return "", false, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, MaxScriptSize))
+	if err != nil {
+		return "", false, err
+	}
+	return string(b), true, nil
 }
 
 // --- what the command does ---
@@ -210,7 +259,7 @@ func (s *sourceScan) describe(f *Found, command string) bool {
 		args[i] = unquote(args[i])
 	}
 	text := command
-	if script := s.scriptPathFromArgs(args); script != "" && !agentDeckCall.MatchString(command) {
+	if script := s.scriptPathFromArgs(args); script != "" {
 		if body, ok := s.readScript(script); ok {
 			text = command + "\n" + body
 		}
@@ -613,10 +662,8 @@ func lookupVar(text, name, fallback string) string {
 }
 
 func (s *sourceScan) readScript(path string) (string, bool) {
-	complete := s.complete
-	body, ok := s.readCapped(path)
-	if !ok {
-		s.complete = complete
+	body, ok, err := readTruncated(path)
+	if err != nil {
 		s.probeFailed = true
 	}
 	return body, ok
@@ -636,10 +683,16 @@ func (s *sourceScan) scriptPathFromArgs(args []string) string {
 		case "sh", "bash", "zsh", "dash", "env", "python", "python3", "agent-deck":
 			continue
 		}
-		if st, err := os.Stat(tok); err == nil && st.Mode().IsRegular() {
+		st, err := os.Stat(tok)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				s.probeFailed = true
+			}
+			continue
+		}
+		if st.Mode().IsRegular() {
 			return tok
 		}
-		s.probeFailed = true
 	}
 	return ""
 }
@@ -824,7 +877,7 @@ func (s *sourceScan) scanOne(path string, read func() (Found, bool)) (f Found, o
 }
 
 func (s *sourceScan) systemdUnit(dir, path string, present map[string]bool) (Found, bool) {
-	body, ok := s.readCapped(path)
+	body, ok := s.readUnitFile(path)
 	if !ok {
 		return Found{}, false
 	}
@@ -881,7 +934,7 @@ func (s *sourceScan) systemdUnit(dir, path string, present map[string]bool) (Fou
 func (s *sourceScan) systemdSchedule(dir, unit string, present map[string]bool) string {
 	var parts []string
 	if present[unit+".timer"] {
-		if body, ok := s.readCapped(filepath.Join(dir, unit+".timer")); ok {
+		if body, ok, _ := readTruncated(filepath.Join(dir, unit+".timer")); ok {
 			k := unitKeys(body)
 			for _, key := range []string{"OnCalendar", "OnUnitActiveSec", "OnUnitInactiveSec", "OnBootSec", "OnStartupSec", "OnActiveSec"} {
 				for _, v := range k[key] {
@@ -891,7 +944,7 @@ func (s *sourceScan) systemdSchedule(dir, unit string, present map[string]bool) 
 		}
 	}
 	if present[unit+".path"] {
-		if body, ok := s.readCapped(filepath.Join(dir, unit+".path")); ok {
+		if body, ok, _ := readTruncated(filepath.Join(dir, unit+".path")); ok {
 			k := unitKeys(body)
 			for _, key := range []string{"PathChanged", "PathModified", "PathExists", "DirectoryNotEmpty"} {
 				for _, v := range k[key] {
@@ -1020,13 +1073,15 @@ func (s *sourceScan) scanLaunchd(dir string, budget *int) []Found {
 }
 
 func (s *sourceScan) launchdJob(path string) (Found, bool) {
-	body, ok := s.readCapped(path)
+	body, ok := s.readUnitFile(path)
 	if !ok {
 		return Found{}, false
 	}
 	pl, err := parsePlist([]byte(body))
 	if err != nil {
-		s.complete = false
+		// Binary plists from unrelated apps are normal; only fail the scan
+		// stamp if this path was previously listed as an agent-deck job.
+		s.probeFailed = true
 		return Found{}, false
 	}
 	label := strings.TrimSpace(pl["Label"].str)

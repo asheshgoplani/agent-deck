@@ -152,18 +152,28 @@ or more units share the same `--source`, they share one mute: muting that
 source silences all of them and unmuting restores all of them. The host jobs
 keep running on their schedule; agent-deck never pauses, stops or disables a
 launchd job, systemd unit or cron entry. A mute expires on its own (default
-24 h, `--for` to change it), survives rescans, partial scans and unit
-removal/return, stays visible under `triggers --all` while its unit is absent
-so it can be unmuted by id, and ends early with `triggers unmute`. Expired
-mutes are cleaned up automatically.
+24 h, `--for` to change it), is never deleted or moved by a scan, survives
+rescans, partial scans and unit removal/return, stays visible under
+`triggers --all` while its unit is absent (without counting as a health
+problem) so it can be unmuted by id, and ends early with `triggers unmute`.
+Expired mutes are cleaned up automatically.
+
+When a uniquely bound unit changes from one named `--source` (`a`) to another
+(`b`), its active mute is copied to `b` once (keeping `a` muted; the later
+deadline wins), and `b` then covers every sender of `b`. A mute set on a
+unit's own scheduler id (`systemd:<unit>`, `launchd:<label>`) remains active
+as a backstop; muting that unit under a named source replaces the older
+unit-id mute, and unmuting clears both. Mutes set by an older agent-deck
+binary are still respected; an unmute by an older binary does not end a mute
+set by a newer binary.
 
 ## Storage and retention
 
-Triggers live in the profile's `state.db`, in two tables: `triggers` (one row
-per sender: kind, source, target as written, schedule, config path, whether it
-was pushed and/or scanned, and the mute) and `trigger_fires` (the fire log:
-time, target, receiving session id, outcome, first line, text hash, no-op
-flag). Fires older than 7 days are dropped, and at most 2000 fires are kept
+Triggers live in the profile's `state.db`, in three tables: `triggers` (one
+row per sender: kind, source, target as written, schedule, config path,
+whether it was pushed and/or scanned), `trigger_mutes` (active mutes by source
+id, kept separate from scan rows), and `trigger_fires` (the fire log: time,
+target, receiving session id, outcome, first line, text hash, no-op flag). Fires older than 7 days are dropped, and at most 2000 fires are kept
 per trigger; both bounds apply on every insert, so no sweeper is needed. A
 rescan drops units that disappeared unless they also fired by push. Every
 change bumps the `triggers_rev` metadata key and publishes a
