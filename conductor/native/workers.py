@@ -220,11 +220,20 @@ class Workers:
                 if worker == "claude":
                     while proc.returncode is None:
                         await asyncio.sleep(.1)
+                        if proc.returncode is not None:
+                            break
                         data = transcript_data(history, session)
                         if data:
                             claude_answer = claude_result(data, session, prompt, attempt)
                             if claude_answer:
                                 return claude_answer
+                    if proc.returncode:
+                        raise RuntimeError(f"Claude failed before confirmation (exit {proc.returncode})")
+                    data = transcript_data(history, session)
+                    if data:
+                        claude_answer = claude_result(data, session, prompt, attempt)
+                        if claude_answer:
+                            return claude_answer
                     raise RuntimeError("Claude exited before confirmation")
                 proc.stdin.close()
                 output = await bounded_output(proc.stdout)

@@ -67,17 +67,23 @@ class Supervisor:
     def context(self):
         # Only bounded, confirmed user/assistant pairs. Keep local notices,
         # chain-of-thought, CLI diagnostics, paths and bot data out of DMs.
+        def serialize(items):
+            return json.dumps({"chronological": items,
+                               "latest_confirmed_reply": items[-1]["assistant"] if items else None},
+                              ensure_ascii=False)
+
         pairs = []
+        data = serialize(pairs)
         for row in self.db.execute("""SELECT payload,media,reply FROM events JOIN attempts USING(seq)
-                                     WHERE provider='discord' AND state='done' ORDER BY seq"""):
-            pairs.append(dict(user=json.loads(row["payload"])["text"],
-                              voice=[m["transcript"] for m in json.loads(row["media"]) if m["transcript"]],
-                              assistant=row["reply"]))
-        data = json.dumps({"chronological": pairs,
-                           "latest_confirmed_reply": pairs[-1]["assistant"] if pairs else None},
-                          ensure_ascii=False)
-        if len(data.encode()) > 48000:
-            raise RuntimeError("checkpoint exceeds lab budget")
+                                     WHERE provider='discord' AND state='done' ORDER BY seq DESC"""):
+            pair = dict(user=json.loads(row["payload"])["text"],
+                        voice=[m["transcript"] for m in json.loads(row["media"]) if m["transcript"]],
+                        assistant=row["reply"])
+            candidate = [pair, *pairs]
+            encoded = serialize(candidate)
+            if len(encoded.encode()) > 48000:
+                break
+            pairs, data = candidate, encoded
         return data
 
     async def verify(self, proof):

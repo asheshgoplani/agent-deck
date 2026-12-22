@@ -329,3 +329,278 @@ def test_wrong_image_held_before_worker():
     from live import proof_input
     with pytest.raises(ValueError):
         proof_input(2, dict(text=""), [dict(kind="image", sha256="wrong")])
+
+
+def test_interactive_prints_all_reply_chunks_and_advances_dm_id(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("discord")
+    import io
+    from types import SimpleNamespace as NS
+    from proof import interactive
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_channel_discord import DM
+
+    q = bridge.ChannelLedger(tmp_path, "channel-test", "owner")
+    dm = DM()
+    parts = ["A" * 1000, "B" * 1000, "C" * 500]
+    replies = {"long": "".join(parts), "follow": "SHORT"}
+
+    async def turn(ticket, envelope, media):
+        text = json.loads(envelope)["text"]
+        return dict(ticket, native=f"turn-{ticket['seq']}", reply=replies[text])
+
+    async def run():
+        bot, _ = bridge.create_discord_bot({}, channels=dict(
+            ledger=q, worker="claude", turn=turn, authorize=lambda e: True,
+            binding=dict(account="9", room="5", sender="2"), after=100, transcribe=str))
+        bot._connection.user = NS(id=9)
+        bot.get_channel = lambda _: dm
+        # Queue an unrelated earlier DM so its reply is posted during the first delivery too.
+        q.reserve(dict(provider="discord", account="9", room="5", sender="2",
+                       message="500", text="follow", files=[]))
+        manager = NS(bot=bot, route=bot.channels_route)
+        monkeypatch.setattr(sys, "stdin", io.StringIO("dm long\ndm follow\nquit\n"))
+        try:
+            await interactive(manager, dm)
+        finally:
+            await bot.close()
+
+    asyncio.run(run())
+    q.close()
+
+    out = [line for line in capsys.readouterr().out.splitlines() if " reply to " in line]
+    # First DM is 891; draining sends 1 chunk for queued DM 500 + 3 chunks for DM 891 (len(dm.sent)==4).
+    # Only the 3 chunks referencing 891 must be printed.
+    # Second DM must use 891 + 10 * 4 == 931 (> last sent id 930).
+    assert out == [
+        f"claude reply to 891 {json.dumps(parts[0], ensure_ascii=True)}",
+        f"claude reply to 891 {json.dumps(parts[1], ensure_ascii=True)}",
+        f"claude reply to 891 {json.dumps(parts[2], ensure_ascii=True)}",
+        f"claude reply to 931 {json.dumps('SHORT', ensure_ascii=True)}",
+    ]
+
+
+def test_supervisor_context_bounds_history_to_budget(tmp_path):
+    from supervisor import Supervisor
+
+    def make_sup(name):
+        root = tmp_path / name
+        root.mkdir(mode=0o700)
+        sup = Supervisor(root, None, None)
+        sup.queue = bridge.ChannelLedger(root, "channel-test", "owner")
+        sup.db = sup.queue.db
+        sup.route = bridge.SessionChannels(sup.queue, "claude", None, None, None)
+        return sup
+
+    def add_pair(sup, seq, user, assistant, voice=()):
+        payload = json.dumps(dict(provider="discord", account="9", room="5", sender="2",
+                                  message=str(seq), text=user, files=[]), ensure_ascii=False)
+        media = json.dumps([dict(id=str(i), path="", sha256="", kind="voice", transcript=t)
+                            for i, t in enumerate(voice)], ensure_ascii=False)
+        with sup.db:
+            sup.db.execute(
+                "INSERT INTO events(seq,provider,account,room,message,payload,media,state) VALUES(?,?,?,?,?,?,?,'done')",
+                (seq, "discord", "9", "5", str(seq), payload, media))
+            sup.db.execute(
+                "INSERT INTO attempts(seq,ticket,native,reply) VALUES(?,?,?,?)",
+                (seq, "{}", f"native-{seq}", assistant))
+
+    def encoded_len(pairs):
+        return len(json.dumps(
+            {"chronological": pairs,
+             "latest_confirmed_reply": pairs[-1]["assistant"] if pairs else None},
+            ensure_ascii=False).encode("utf-8"))
+
+    # 1. Exact 48000-byte limit keeps all pairs; 1 byte above drops only the oldest pair.
+    sup = make_sup("exact")
+    newest = dict(user="u2", voice=[], assistant="r2" * 5000)
+    oldest = dict(user="u1", voice=[], assistant="r1")
+    pad = 48000 - encoded_len([oldest, newest])
+    assert pad > 0
+    oldest_exact = dict(oldest, user="u1" + "x" * pad)
+    assert encoded_len([oldest_exact, newest]) == 48000
+    add_pair(sup, 1, oldest_exact["user"], oldest_exact["assistant"])
+    add_pair(sup, 2, newest["user"], newest["assistant"])
+    exact_json = sup.context()
+    assert len(exact_json.encode("utf-8")) == 48000
+    parsed = json.loads(exact_json)
+    assert parsed["chronological"] == [oldest_exact, newest]
+    assert parsed["latest_confirmed_reply"] == newest["assistant"]
+    asyncio.run(sup.close())
+
+    sup = make_sup("over-by-one")
+    oldest_over = dict(oldest, user=oldest_exact["user"] + "x")
+    assert encoded_len([oldest_over, newest]) == 48001
+    add_pair(sup, 1, oldest_over["user"], oldest_over["assistant"])
+    add_pair(sup, 2, newest["user"], newest["assistant"])
+    trimmed_json = sup.context()
+    assert len(trimmed_json.encode("utf-8")) <= 48000
+    parsed = json.loads(trimmed_json)
+    assert parsed["chronological"] == [newest]
+    assert parsed["latest_confirmed_reply"] == newest["assistant"]
+    asyncio.run(sup.close())
+
+    # 2. Non-ASCII UTF-8 bytes (not character length) govern the 48000-byte limit.
+    sup = make_sup("non-ascii")
+    # "🙂" is 1 char / 4 UTF-8 bytes; "é" is 1 char / 2 UTF-8 bytes.
+    non_ascii_newest = dict(user="café 🙂", voice=["über"], assistant="中" * 4000)
+    non_ascii_oldest = dict(user="旧", voice=[], assistant="答")
+    rem = 48000 - encoded_len([non_ascii_oldest, non_ascii_newest])
+    assert rem > 10
+    fill = "é" * (rem // 2) + ("a" if rem % 2 else "")
+    non_ascii_oldest_exact = dict(non_ascii_oldest, user=non_ascii_oldest["user"] + fill)
+    assert len(json.dumps({"chronological": [non_ascii_oldest_exact, non_ascii_newest],
+                           "latest_confirmed_reply": non_ascii_newest["assistant"]},
+                          ensure_ascii=False)) < 48000
+    assert encoded_len([non_ascii_oldest_exact, non_ascii_newest]) == 48000
+    add_pair(sup, 1, non_ascii_oldest_exact["user"], non_ascii_oldest_exact["assistant"])
+    add_pair(sup, 2, non_ascii_newest["user"], non_ascii_newest["assistant"], non_ascii_newest["voice"])
+    exact_utf8 = sup.context()
+    assert len(exact_utf8.encode("utf-8")) == 48000
+    assert len(json.loads(exact_utf8)["chronological"]) == 2
+    asyncio.run(sup.close())
+
+    sup = make_sup("non-ascii-over")
+    # Add 1 two-byte char ("é") -> 48002 UTF-8 bytes, still < 48000 Python chars.
+    add_pair(sup, 1, non_ascii_oldest_exact["user"] + "é", non_ascii_oldest_exact["assistant"])
+    add_pair(sup, 2, non_ascii_newest["user"], non_ascii_newest["assistant"], non_ascii_newest["voice"])
+    trimmed_utf8 = sup.context()
+    assert len(trimmed_utf8.encode("utf-8")) <= 48000
+    parsed = json.loads(trimmed_utf8)
+    assert parsed["chronological"] == [non_ascii_newest]
+    assert parsed["latest_confirmed_reply"] == non_ascii_newest["assistant"]
+    asyncio.run(sup.close())
+
+    # 3. Single pair too large on its own never blocks the channel and never sends half a pair.
+    for name, pairs, kept_after in [
+        ("huge-user-only", [(1, "u" * 48000, "short")],
+         [{"user": "after", "voice": [], "assistant": "recovered"}]),
+        # A 25000-byte reply appears twice while it is latest_confirmed_reply (> 50000 bytes),
+        # so it is omitted alone, then fits (~25 KB) once a short newer reply replaces latest_confirmed_reply.
+        ("huge-reply-as-latest", [(1, "short", "r" * 25000)],
+         [{"user": "short", "voice": [], "assistant": "r" * 25000},
+          {"user": "after", "voice": [], "assistant": "recovered"}]),
+        ("huge-reply-always", [(1, "short", "r" * 48000)],
+         [{"user": "after", "voice": [], "assistant": "recovered"}]),
+        ("small-then-huge", [(1, "older", "old-reply"), (2, "u" * 48000, "new-reply")],
+         [{"user": "after", "voice": [], "assistant": "recovered"}]),
+    ]:
+        sup = make_sup(name)
+        for seq, u, a in pairs:
+            add_pair(sup, seq, u, a)
+        empty = sup.context()
+        assert len(empty.encode("utf-8")) <= 48000
+        assert json.loads(empty) == {"chronological": [], "latest_confirmed_reply": None}
+        # A subsequent normal turn recovers context cleanly within budget.
+        add_pair(sup, 99, "after", "recovered")
+        recovered_raw = sup.context()
+        assert len(recovered_raw.encode("utf-8")) <= 48000
+        assert json.loads(recovered_raw) == {
+            "chronological": kept_after,
+            "latest_confirmed_reply": "recovered",
+        }
+        asyncio.run(sup.close())
+
+
+def test_claude_run_already_exited_and_exit_status_rule(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+    import workers
+
+    root = tmp_path.resolve()
+    base = root / "base"
+    keys = root / "keys"
+    base.mkdir(mode=0o700)
+    keys.mkdir(mode=0o700)
+    binary = root / "claude"
+    binary.write_text("#!/bin/sh\n")
+    (keys / "claude").write_text("cred")
+    (keys / "claude").chmod(0o400)
+    fleet = workers.Workers(base, keys, {"claude": binary}, root / "helper")
+
+    def make_transcript(session, prompt, attempt, text, complete=True):
+        lines = [
+            json.dumps(dict(type="user", parentUuid=None, uuid="u1", sessionId=session,
+                            message=dict(role="user", content=prompt))),
+            json.dumps(dict(type="assistant", parentUuid="u1", uuid="a1", sessionId=session,
+                            message=dict(id="m1", stop_reason="end_turn",
+                                         content=[{"type": "text", "text": f"{attempt} {text}"}]))),
+        ]
+        if complete:
+            lines.append(json.dumps(dict(type="system", subtype="turn_duration",
+                                         parentUuid="a1", sessionId=session)))
+        return ("\n".join(lines) + "\n").encode()
+
+    def run_case(attempt, *, returncode, write_mode, mutate_before_finally=False, exit_during_sleep=False):
+        real_transcript_data = workers.transcript_data
+        reads = []
+
+        def tracked_transcript_data(history, session):
+            reads.append(session)
+            if mutate_before_finally and len(reads) == 2:
+                return b""
+            return real_transcript_data(history, session)
+
+        monkeypatch.setattr(workers, "transcript_data", tracked_transcript_data)
+
+        class FakeProc:
+            def __init__(self, rc):
+                self.returncode = rc
+                self.stdin = NS(close=lambda: None)
+                self.stdout = None
+
+            async def wait(self):
+                return self.returncode
+
+            def kill(self):
+                self.returncode = -9
+
+        holder = {}
+
+        async def fake_exec(*args, **kwargs):
+            session = args[-1]
+            work_dir = base / attempt / "work"
+            prompt = (work_dir / "input").read_text()
+            history_work = base / attempt / "history" / "-work"
+            history_work.mkdir(parents=True, exist_ok=True)
+            tfile = history_work / f"{session}.jsonl"
+            if write_mode == "complete":
+                tfile.write_bytes(make_transcript(session, prompt, attempt, "CONFIRMED", complete=True))
+            elif write_mode == "incomplete":
+                tfile.write_bytes(make_transcript(session, prompt, attempt, "CONFIRMED", complete=False))
+            proc = FakeProc(None if exit_during_sleep else returncode)
+            holder["proc"] = proc
+            holder["session"] = session
+            return proc
+
+        async def fast_sleep(_delay):
+            if exit_during_sleep:
+                holder["proc"].returncode = returncode
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr(asyncio, "sleep", fast_sleep)
+        result = asyncio.run(fleet.run("claude", attempt, "Say CONFIRMED", "hello"))
+        return result, holder["session"], reads
+
+    # 1. Already exited cleanly (rc=0) with complete transcript -> confirmed AND checked in finally.
+    ans, session, reads = run_case("a" * 32, returncode=0, write_mode="complete")
+    assert ans == (session, "CONFIRMED")
+    assert len(reads) == 2
+
+    # 2. Already exited cleanly (rc=0), but transcript changes before finally check -> rejected.
+    with pytest.raises(RuntimeError, match="changed at shutdown"):
+        run_case("b" * 32, returncode=0, write_mode="complete", mutate_before_finally=True)
+
+    # 3. Already exited cleanly (rc=0) without transcript -> rejected.
+    with pytest.raises(RuntimeError, match="exited before confirmation"):
+        run_case("c" * 32, returncode=0, write_mode="missing")
+
+    # 4. Already exited cleanly (rc=0) with incomplete transcript -> rejected.
+    with pytest.raises(RuntimeError, match="exited before confirmation"):
+        run_case("d" * 32, returncode=0, write_mode="incomplete")
+
+    # 5. Already exited non-zero (rc=1) even with complete transcript -> NOT confirmed.
+    with pytest.raises(RuntimeError, match="exit 1"):
+        run_case("e" * 32, returncode=1, write_mode="complete")
+
+    # 6. Exited non-zero (rc=1) during poll sleep even with complete transcript -> NOT confirmed.
+    with pytest.raises(RuntimeError, match="exit 1"):
+        run_case("f" * 32, returncode=1, write_mode="complete", exit_during_sleep=True)

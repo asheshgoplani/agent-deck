@@ -36,11 +36,16 @@ async def interactive(manager, dm):
             result = await manager.cli(value)
             print(f"Active {result['worker']}  epoch {result['epoch']}  {time.monotonic()-started:.3f} s")
         elif op == "dm" and value.strip():
-            number = 891 + 10 * len(dm.sent)
+            before = len(dm.sent)
+            number = 891 + 10 * before
             await manager.bot.on_message(dm.receive(number, value))
-            check(dm.sent and dm.sent[-1].reference.message_id == number, "missing reference")
-            print(manager.route.status()["worker"], "reply to", number,
-                  json.dumps(dm.sent[-1].content, ensure_ascii=True))
+            replies = [msg for msg in dm.sent[before:]
+                       if msg.reference and msg.reference.message_id == number]
+            check(replies, "missing reference")
+            worker = manager.route.status()["worker"]
+            for msg in replies:
+                print(worker, "reply to", number,
+                      json.dumps(msg.content, ensure_ascii=True))
         elif op == "child" and not value:
             await manager.child()
             await manager.route.drain()
