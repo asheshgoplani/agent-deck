@@ -425,6 +425,7 @@ Auto-detects current session if no ID provided.
 - `opencode_session_id`: the native OpenCode conversation id, present for OpenCode sessions only (an empty string until one is known or set with `session set <id> opencode-session-id <ses_...>`)
 - Attached MCPs (local, global, project)
 - tmux session name
+- `hook_status` / `hook_status_fresh`: the last status the agent's hooks reported and whether it is still fresh (`""` and `false` when no hook fired). Besides `running` and `waiting` it can be `dead` (the session ended; the closed pane reads error) or `exited` (the user quit with `/exit` or `logout`; the closed pane reads stopped). A Claude `/clear` or `/resume` reads `waiting` only while the pane is alive. See docs/claude-status-hooks.md for the hook file's `exit_disposition` field.
 - `archived` (always present, as in `list --json`) and `archived_at` (only when archived). `list --json` differs here: it always carries `archived_at`, set to the zero time `0001-01-01T00:00:00Z` for a session that is not archived, so read `archived` rather than the presence of `archived_at`. Archiving records `stopped`, including for a session whose pane was already gone, and like `session stop` it releases a 401 auth hold, so restarting the session after `session unarchive` does not need `--force`.
 - `substate` / `substate_detail` (omitted when none). Substate `background-work` (Claude) means the foreground turn ended but a Workflow, background agents, shells or a Monitor are still in flight: status is `running`, `substate_detail` reads e.g. `workflow comms-followon-round3 3/5 · 18m32s`, and a `background_work` object carries the structure:
 
@@ -576,11 +577,11 @@ agent-deck session send <id|title> --message-file <file|-> [--wait|--stream|--no
 
 Use `--message-file` for long or multiline messages, or `--message-file -` for stdin. Do not combine it with an inline message.
 
-Send envelope: a Claude-to-Claude send (`AGENTDECK_INSTANCE_ID` set) starts with `[agent-deck from:<your session id>]`. The receiver's reply is classified as a `send`; when you are not its parent, the reply also reaches your inbox as an urgent `reply` record and wakes an idle Claude sender, including when the receiver has no parent. This does not wait on the receiver's parent's backlog; the parent retains its own copy, and retries do not duplicate the reply. When the parent itself asked, its existing copy is the reply. The existing Claude `launch` kickoff and long-turn attribution behavior remain unchanged.
+Send envelope: a Claude-to-Claude or Claude-to-Codex send (`AGENTDECK_INSTANCE_ID` set) starts with `[agent-deck from:<your session id>]`. The receiver's reply is classified as a `send`; when you are not its parent, the reply also reaches your inbox as an urgent `reply` record and wakes an idle Claude sender, including when the receiver has no parent. This does not wait on the receiver's parent's backlog; the parent retains its own copy, and retries do not duplicate the reply. When the parent itself asked, its existing copy is the reply. For Codex, Agent Deck adds the tag only when the sending process runs under the registered Claude tmux pane. Queued sends retain that check from enqueue time. Automatic routing requires a local rollout and a Codex notify hook that echoes the delivered text, thread and accepted turn ID. A tagged send can wait up to two seconds for the turn ID even with `--no-wait`. A quoted envelope stays in the body below the actual sender. The existing Claude `launch` kickoff and long-turn attribution behavior remain unchanged.
 
 Pi-to-Pi and Pi-to-Claude sends include the same envelope as source attribution. A receiver that does not know the sender runs `agent-deck session show <sender-id> --json` and reads `tool`; when it is `pi`, results come back explicitly with `agent-deck session send <sender-id> "answer"`, never as an assumed automatic inbox reply. This does not opt Pi into Claude-compatible transport or transcript handling, and does not change Pi launch kickoff behavior.
 
-`--no-tag` or `[send] tag_sends = false` disables attribution. Human shells, unsupported sender/target pairs, drafts, bare slash commands, Pi `!`/`!!` commands, heartbeats, self-sends and already-enveloped messages stay unchanged. Every JSON receipt reports `tagged`; the prefix counts toward all delivery and length guards. A receiver whose turns are not reported must answer explicitly with `session send`.
+`--no-tag` or `[send] tag_sends = false` disables attribution. Human shells, unsupported sender/target pairs, drafts, bare slash commands, Pi `!`/`!!` commands, heartbeats, self-sends and already-enveloped messages to Claude or Pi stay unchanged. Every JSON receipt reports `tagged`; the prefix counts toward all delivery and length guards. A receiver whose turns are not reported must answer explicitly with `session send`.
 
 `--json` on its own (no `--wait`, `--stream`, `--no-wait`, `--draft` or `--defer-if-busy`) returns at once with the queued record (`send_id`, `state`, `verdict`) plus the sync keys `success`, `delivery:"queued"`, `submitted:false`, `confirmation:"unknown"`; `session send-status <send_id> --json` follows it to `delivered`/`unknown`. Claude accepts the message while busy; Codex, Pi, shell and unknown harnesses are typed when idle.
 
@@ -1275,6 +1276,31 @@ agent-deck session move <id|title> <new-path> [--group <g>] [--copy] [--no-resta
 Use `""` or `root` to move to default group. `session move` moves a session to a new path and carries its Claude history along.
 
 ## Profile Commands
+
+Select a profile with `-p <name>` before the command or set `AGENTDECK_PROFILE`.
+The flag takes precedence. The rule is applied where the profile's session
+store is opened. If the name is unknown, a command that opens the store (such
+as `list`, `status`, `session send`, `inbox` or `group list`) exits nonzero,
+lists the existing profiles on stderr (also those found only under the other
+data root) and creates nothing. Reads of other per-profile data refuse an
+unknown profile the same way: `trace`, `trace stats`, `trace ingest`,
+`events stats`, `events follow`, `list --cached --json`, `inbox export`,
+`session start`/`stop`, `ask list` and `stats`. `todo` is host-wide, and
+`secret` keeps its own per-profile store that `secret set` may start
+before the session store exists, so both are unaffected. A profile name is one
+literal directory name: `%`, `#` and `?` in it are ordinary characters.
+Commands that never open the store, such as
+`doctor`, `remote list` or `system stats`, are unaffected. The TUI, `web`,
+`add`, `launch`, `try`, `conductor setup`, `group create`, `watcher create`
+and `openclaw sync` create a missing profile on first use and, like
+`profile create`, report it once on stderr. Hook callbacks (`hook-handler`,
+`codex-notify`, `trace hook`, the statusline and usage feeds) skip an unknown
+profile quietly and never create it. Conductor `status` and `list` report a
+conductor whose profile is gone as `profile missing`. On a remote host,
+`[remotes.*] profile` must name a profile that exists there; create it with
+`agent-deck profile create <name>` on that host. The default profile still
+works on a fresh install. A missing profile inferred from `CLAUDE_CONFIG_DIR`
+still warns and falls back to the default.
 
 ```bash
 agent-deck profile list

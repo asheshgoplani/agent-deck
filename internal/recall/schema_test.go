@@ -7,12 +7,14 @@ import (
 	"testing"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 )
 
 // openTestDB opens a fresh SQLite file with the pragmas recall.db will use.
 func openTestDB(t testing.TB) *sql.DB {
 	t.Helper()
-	dsn := filepath.Join(t.TempDir(), "recall.db") + "?_pragma=busy_timeout(5000)"
+	dsn := sqliteuri.File(filepath.Join(t.TempDir(), "recall.db")) + "?_pragma=busy_timeout(5000)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		t.Fatalf("open: %v", err)

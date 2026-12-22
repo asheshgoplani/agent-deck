@@ -62,7 +62,7 @@ message sha256 and a local timeout, and copies no local config or account data.
 | `Shift+drag` | Select text natively (`Option+drag` in iTerm2) — see below |
 | `Alt+W` | Show me around: what you can do, your agents and sign-in |
 | `Alt+N` | What's new: this version's highlights and your reports it fixed ("Is it fixed for you?"); opens by itself after an update |
-| `?` | Help (`Tab` for all keys) |
+| `?` | Help (`Tab` for all keys, `/` to search shortcuts) |
 
 > **Why can't I drag-select text?** The TUI holds the terminal in mouse
 > reporting mode so clicks, wheel scrolling and the divider drag work, which

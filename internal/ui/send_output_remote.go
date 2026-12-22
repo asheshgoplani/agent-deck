@@ -76,7 +76,7 @@ func sendWrappedOutputToEndpoint(target sendOutputEndpoint, wrapped string) erro
 		if tmuxSession == nil {
 			return fmt.Errorf("target session has no tmux pane")
 		}
-		if err := tmuxSession.SendKeysChunked(wrapped); err != nil {
+		if err := pasteOutputInto(tmuxSession, target.local.Tool, wrapped); err != nil {
 			return fmt.Errorf("send failed: %w", err)
 		}
 		return nil

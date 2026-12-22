@@ -82,6 +82,20 @@ type Input struct {
 	// newest spawn (issue #2853), or the one a restart killed after its spawn
 	// began (issue #3264). Empty: the dead hook is taken at face value.
 	InstanceID string
+
+	// PaneEnd, when set, reports whether the session's process has ended
+	// now: its tmux session is gone, or tmux keeps its dead pane
+	// (remain-on-exit), whose exit code it then gives. Only a clean-exit hook
+	// (issue #3603) asks it: the hook says the user quit, but only an ended
+	// pane proves the process did. nil: unknown, and the clean exit leaves
+	// the status as it is.
+	PaneEnd func() (ended bool, exitCode int, haveExitCode bool)
+
+	// PriorErrorFromExitCode says a published error was judged from a known
+	// exit code (Instance.ErrorFromExitCode). Such an error is final: a
+	// clean-exit hook does not turn a known crash into stopped once tmux no
+	// longer holds the pane.
+	PriorErrorFromExitCode bool
 }
 
 // Decision is the result of Derive. Status is the post-hook visible status;
@@ -150,16 +164,58 @@ func Derive(in Input) Decision {
 		if !fresh && !in.AllowStaleWaiting {
 			return keep
 		}
+		// A /clear or /resume SessionEnd (issue #3603) says the process
+		// meant to go on, not that it is alive: an error published from the
+		// pane's death wins over it.
+		if in.PriorStatus == session.StatusError && session.HookConversationSwitch(in.Hook.Status, in.Hook.Event) {
+			return keep
+		}
 		if in.Acknowledged && !session.IsCodexCompatible(in.Tool) {
 			return Decision{Status: session.StatusIdle, Applied: true}
 		}
 		return Decision{Status: session.StatusWaiting, Applied: true}
 
 	case "dead":
-		if !fresh || session.HookDeadNotOwnProcess(in.InstanceID, in.Hook.Status, in.Hook.UpdatedAt) {
+		if !fresh {
+			return keep
+		}
+		if session.HookDeadNotOwnProcess(in.InstanceID, in.Hook.Status, in.Hook.UpdatedAt) {
+			// Not this process's exit, but the turn it carried
+			// (PriorWaitingAt) is still evidence: unseen, a ready pane
+			// reads waiting, not idle.
+			if in.PriorStatus == session.StatusIdle && !in.Acknowledged &&
+				!in.Hook.PriorWaitingAt.IsZero() && !session.IsCodexCompatible(in.Tool) {
+				return Decision{Status: session.StatusWaiting, Applied: true}
+			}
 			return keep
 		}
 		return Decision{Status: session.StatusError, Applied: true}
+
+	case session.HookStatusExited:
+		// The user quit (issue #3603). Once the process has ended, the
+		// shared terminal verdict decides (session.TerminalExitVerdict): a
+		// retained pane's exit code first, then the record if it is this
+		// launch's. A published status from before the exit (running,
+		// waiting, or an error from a pass that ran before the background
+		// SessionEnd landed) is stale then. A live pane, or no liveness
+		// verdict, keeps it: the hook alone does not prove the process ended.
+		if in.PaneEnd == nil {
+			return keep
+		}
+		ended, code, haveCode := in.PaneEnd()
+		if !ended {
+			return keep
+		}
+		if !haveCode && in.PriorStatus == session.StatusError && in.PriorErrorFromExitCode {
+			return keep
+		}
+		switch session.TerminalExitVerdict(in.InstanceID, in.Hook, code, haveCode) {
+		case session.ExitClean:
+			return Decision{Status: session.StatusStopped, Applied: true}
+		case session.ExitCrash:
+			return Decision{Status: session.StatusError, Applied: true}
+		}
+		return keep
 	}
 	return keep
 }

@@ -237,7 +237,7 @@ agent-deck mcp attach my-proj exa # Attach MCP to session
 | `/` / `G` | Search / Global search |
 | `r` | Restart session |
 | `d` | Delete |
-| `?` | Help (`Tab` for all keys) |
+| `?` | Help (`Tab` for all keys, `/` to search shortcuts) |
 
 See [TUI Reference](skills/agent-deck/references/tui-reference.md) for all shortcuts and [CLI Reference](skills/agent-deck/references/cli-reference.md) for all commands.
 
@@ -851,6 +851,7 @@ Auto-detects current session if no ID provided.
 - Claude/Gemini session ID
 - Attached MCPs (local, global, project)
 - tmux session name
+- `hook_status` / `hook_status_fresh`: the last status the agent's hooks reported and whether it is still fresh (`""` and `false` when no hook fired). Besides `running` and `waiting` it can be `dead` (the session ended; the closed pane reads error) or `exited` (the user quit with `/exit` or `logout`; the closed pane reads stopped). A Claude `/clear` or `/resume` reads `waiting` only while the pane is alive. See docs/claude-status-hooks.md for the hook file's `exit_disposition` field.
 
 ### session current
 

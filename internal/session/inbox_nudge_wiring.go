@@ -209,9 +209,17 @@ func isWakeableCodexTool(tool string) bool {
 }
 
 // wakeNeedsDrainHint reports whether target has no prompt-time inbox drain
-// and is a harness that can run one when told: the codex tool.
+// and is a harness that can run one when told: the codex tool, or a Claude
+// session whose last turn edge was deferred (issue #3617: its hooks could not
+// be proven its own Claude's, so its prompt-time drain injects nothing).
 func wakeNeedsDrainHint(target *Instance) bool {
-	return target != nil && isWakeableCodexTool(target.Tool)
+	if target == nil {
+		return false
+	}
+	if isWakeableCodexTool(target.Tool) {
+		return true
+	}
+	return IsClaudeCompatible(target.Tool) && InboxDeferred(target.ID)
 }
 
 // wakeLineFor is the line typed into target's pane for message. A Codex
@@ -225,7 +233,11 @@ func wakeLineFor(target *Instance, message string) string {
 		return message
 	}
 	line := strings.TrimSuffix(strings.TrimSpace(message), nudgeContextSuffix)
-	return line + " · run `agent-deck inbox drain --json " + target.ID + "` for the details"
+	if !isWakeableCodexTool(target.Tool) {
+		// A deferred Claude session: the records are waiting, not in context.
+		return line + " · records are waiting: run `" + InboxDrainCommand(target.ID) + "` for the details"
+	}
+	return line + " · run `" + InboxDrainCommand(target.ID) + "` for the details"
 }
 
 // sendWakeNudge fires one best-effort wake into the parent conductor's pane and

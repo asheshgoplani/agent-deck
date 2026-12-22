@@ -82,6 +82,11 @@ type hookPayload struct {
 	// child's event (issue #2582). Raw so an unexpected shape never makes the
 	// payload undecodable.
 	Extra json.RawMessage `json:"extra,omitempty"`
+
+	// Reason is Claude Code's SessionEnd reason (clear, resume, logout,
+	// prompt_input_exit, other). Raw so an unexpected type never makes the
+	// payload undecodable; only the names in claudeSessionEndStatus count.
+	Reason json.RawMessage `json:"reason,omitempty"`
 }
 
 // maxHookPlatformLen caps the platform string persisted to the status file.
@@ -279,20 +284,34 @@ func resolveStopHookActive(p hookPayload) bool {
 
 // hookStatusFile is the JSON written to ~/.agent-deck/hooks/{instance_id}.json
 type hookStatusFile struct {
-	Status                   string `json:"status"`
-	SessionID                string `json:"session_id,omitempty"`
-	Event                    string `json:"event"`
-	Timestamp                int64  `json:"ts"`
-	ReceivedAt               int64  `json:"received_at_ns,omitempty"`
+	Status string `json:"status"`
+	// ExitDisposition qualifies a SessionEnd's legacy status (issue #3603;
+	// see hookRecordOnDisk and session.HookRecordStatus).
+	ExitDisposition string `json:"exit_disposition,omitempty"`
+	SessionID       string `json:"session_id,omitempty"`
+	Event           string `json:"event"`
+	Timestamp       int64  `json:"ts"`
+	ReceivedAt      int64  `json:"received_at_ns,omitempty"`
+	// PriorWaitingNS is set on a restart (session.IsRestartHook) or "dead"
+	// record written over a "waiting" turn: when that turn was received.
+	// Readers order it against the user's visit on restart and "dead"
+	// records (session.RestartPriorWaitingNS, session.HookTurnUnseen).
+	PriorWaitingNS           int64  `json:"prior_waiting_ns,omitempty"`
 	CodexStartedGeneration   string `json:"codex_started_generation,omitempty"`
 	CodexCompletedGeneration string `json:"codex_completed_generation,omitempty"`
 	CodexStartedSessionID    string `json:"codex_started_session_id,omitempty"`
 	CodexCompletedSessionID  string `json:"codex_completed_session_id,omitempty"`
+	CodexReplyFrom           string `json:"codex_reply_from,omitempty"`
+	CodexReplyText           string `json:"codex_reply_text,omitempty"`
 	CodexTurnSequence        uint64 `json:"codex_turn_sequence,omitempty"`
 	CodexStartedSequence     uint64 `json:"codex_started_sequence,omitempty"`
 	CodexCompletedSequence   uint64 `json:"codex_completed_sequence,omitempty"`
 	HookGeneration           string `json:"hook_generation,omitempty"`
-	Sequence                 uint64 `json:"sequence,omitempty"`
+	// LaunchToken is the AGENTDECK_LAUNCH_TOKEN of the process whose hook
+	// wrote the record (issue #3603, session.LaunchTokenEnv): it ties a
+	// clean exit to that launch.
+	LaunchToken string `json:"launch_token,omitempty"`
+	Sequence    uint64 `json:"sequence,omitempty"`
 	// TurnSeq counts the instance's turn edges (UserPromptSubmit and Stop),
 	// one per edge, for the life of the hook file (#3012). Every write carries
 	// it forward under the status lock, so a /clear, a compaction or a new
@@ -400,7 +419,47 @@ func mapHookEventToStatus(p hookPayload) string {
 			return "running"
 		}
 	}
+	if normalizeHookEventKey(p.HookEventName) == "sessionend" {
+		if status, ok := claudeSessionEndStatus(rawString(p.Reason)); ok {
+			return status
+		}
+	}
 	return mapEventToStatus(p.HookEventName)
+}
+
+// claudeSessionEndStatus maps the reason of a Claude Code SessionEnd (issue
+// #3603). The user quitting (/exit, Ctrl-D, logout) is a clean exit: "exited",
+// which the dead pane turns into stopped, not error. /clear and /resume end
+// the conversation but not the process, which is back at its prompt: waiting,
+// never an exit. Any other reason (other, none, an unknown or non-string
+// value) is not matched and keeps the plain SessionEnd mapping, "dead".
+func claudeSessionEndStatus(reason string) (string, bool) {
+	switch reason {
+	case "prompt_input_exit", "logout":
+		return session.HookStatusExited, true
+	case "clear", "resume":
+		return "waiting", true
+	}
+	return "", false
+}
+
+// hookRecordOnDisk is how a mapped status is written to the hook file. Two
+// SessionEnd outcomes of issue #3603 keep a status an older agent-deck
+// already understands, with the new meaning in the optional exit_disposition
+// field (session.HookRecordStatus reads both back):
+//   - the user quit ("exited") is written as "waiting": an older reader takes
+//     a dead pane after it as stopped, as a newer one does.
+//   - a /clear or /resume ("waiting" from a SessionEnd) is written as
+//     "dead", the status every SessionEnd had before: an older reader judges
+//     a crash after it as it always did.
+func hookRecordOnDisk(status, event string) (string, string) {
+	switch {
+	case status == session.HookStatusExited:
+		return "waiting", session.HookExitDispositionExited
+	case session.HookConversationSwitch(status, event):
+		return "dead", session.HookExitDispositionSwitch
+	}
+	return status, ""
 }
 
 // mapEventToStatus maps a hook event to an agent-deck status string.
@@ -510,15 +569,30 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return
 	}
-	// Issue #2683: a Claude background/supervisor worker carries the env of
-	// whichever pane first started it; never credit its hooks to that pane.
-	if !isKimiHookPayload(payload) && hookFromClaudeBackgroundWorker() {
-		bgSessionID := strings.TrimSpace(payload.SessionID)
-		if bgSessionID == "" {
-			bgSessionID = strings.TrimSpace(payload.ConversationID)
+	// Who fired this hook (hook_claude_process.go), decided once from the
+	// process tree and Claude's own session records, never from the payload.
+	// A hook proven to come from another Claude than the pane's own is
+	// dropped whole, before any side effect (status, trace, comms spool,
+	// inbox, ledger, turn origin):
+	//   - issue #2683: a Claude background/supervisor worker carries the env
+	//     of whichever pane first started it;
+	//   - issue #3617: a headless `claude -p` (or any Claude started inside
+	//     the pane's Claude) inherits AGENTDECK_INSTANCE_ID.
+	var proc claudeHookProcess
+	if !isKimiHookPayload(payload) {
+		proc = inspectClaudeHookProcess()
+		hookSessionID := strings.TrimSpace(payload.SessionID)
+		if hookSessionID == "" {
+			hookSessionID = strings.TrimSpace(payload.ConversationID)
 		}
-		logBgWorkerHookDropOnce(instanceID, bgSessionID, payload.HookEventName)
-		return
+		if proc.backgroundWorker() {
+			logBgWorkerHookDropOnce(instanceID, hookSessionID, payload.HookEventName)
+			return
+		}
+		if reason := proc.foreignReason(otherAgentShapedPayload(payload)); reason != "" {
+			logForeignClaudeHookOnce(instanceID, hookSessionID, "reject", "hook_from_"+reason, "", payload.HookEventName)
+			return
+		}
 	}
 	// Agent activity tracing (ASK-129): one redacted spool line, no SQLite,
 	// errors ignored; a no-op unless [trace] level / AGENTDECK_TRACE is on.
@@ -553,17 +627,71 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	// order or a heartbeat started this turn; the turn's Stop clears it,
 	// unless the Stop is blocked below and the same turn goes on.
 	stopBlocked := false
-	switch claudeTurnEdge(payload) {
+	// Issue #3617: the one ownership decision (hook_claude_process.go). Only
+	// a hook proven to be the instance's launched agent may consume the inbox
+	// or the ledger. An UNKNOWN hook (evidence missing or unreadable)
+	// consumes nothing: the records wait, and the wait is visible (the
+	// instance's inbox-deferred marker: no TTL sweep, a wake line that names
+	// `agent-deck inbox drain`, inbox_deferred_<reason> in session show).
+	// The turn origin fails safe: an unknown hook may SET an unattended
+	// origin when none is set, never overwrites one, and may clear only an
+	// origin it set itself; only the owner clears any. Everything else it
+	// does runs as before.
+	//
+	// Round 5: the deferral marker is lifted only once the owner's drains
+	// have delivered the whole backlog (settleInboxDeferral, after them),
+	// never before a budget-limited partial drain, so nothing that waited is
+	// ever TTL-swept. An unknown hook below the agent proven in this receipt
+	// generation, while it is still alive, is a child of a healthy session:
+	// no deferral mark. Round 6: a Claude started beside it in the pane's
+	// shell (the proven one suspended or in the background) is not below
+	// it, so its wait is marked, with the cure.
+	inboxOwner := true
+	edge := claudeTurnEdge(payload)
+	hookSID := strings.TrimSpace(payload.SessionID)
+	claudeShaped := !isKimiHookPayload(payload) && !otherAgentShapedPayload(payload) && payload.Source != "pi"
+	if edge != "" && !isKimiHookPayload(payload) {
+		inboxOwner = proc.Verdict == verdictOwner
+		if !inboxOwner {
+			logForeignClaudeHookOnce(instanceID, hookSID, "reject", "inbox_deferred_"+proc.Reason, "", payload.HookEventName)
+		}
+		if inboxOwner {
+			if err := session.RecordOwnerProven(instanceID, proc.receipt, proc.agentPID); err != nil {
+				hookHandlerLog.Warn("owner_proven_write_failed", slog.String("error", err.Error()))
+			}
+		}
+		if edge == "prompt" || edge == "stop" {
+			switch {
+			case inboxOwner:
+				// Deferred: runs after this hook's drains.
+				defer settleInboxDeferral(instanceID)
+			case childOfHealthySession(instanceID, proc):
+				// A child of the healthy, proven session: nothing to mark.
+			default:
+				if err := session.RecordInboxDeferred(instanceID, proc.Reason); err != nil {
+					hookHandlerLog.Warn("inbox_deferred_write_failed", slog.String("error", err.Error()))
+				}
+			}
+		}
+	} else if otherAgentShapedPayload(payload) && isPromptOrStopHookEvent(payload.HookEventName) && claudeInstanceFn(instanceID) {
+		// A Claude instance's own Claude never sends another agent's
+		// payload shape: a Codex (turn_id) or Cursor (conversation_id)
+		// prompt or Stop under a Claude instance is a child run from the
+		// pane (e.g. `codex exec` from a Bash tool). It consumes nothing.
+		inboxOwner = false
+		logForeignClaudeHookOnce(instanceID, hookSID, "reject", "inbox_deferred_other_agent_payload", "", payload.HookEventName)
+	}
+	switch edge {
 	case "prompt":
-		if err := session.RecordTurnOrigin(instanceID, rawString(payload.Prompt)); err != nil {
+		if err := session.RecordTurnOriginFor(instanceID, hookSID, rawString(payload.Prompt), inboxOwner); err != nil {
 			hookHandlerLog.Warn("turn_origin_write_failed", slog.String("error", err.Error()))
 		}
 	case "start":
-		session.ClearTurnOrigin(instanceID)
+		session.ClearTurnOriginOnSessionStart(instanceID, hookSID, inboxOwner)
 	case "stop":
 		defer func() {
 			if !stopBlocked {
-				session.ClearTurnOrigin(instanceID)
+				session.EndTurnOrigin(instanceID, hookSID, inboxOwner)
 			}
 		}()
 	}
@@ -679,6 +807,10 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	if normalizeHookEventKey(payload.HookEventName) == "permissionrequest" {
 		if origin := session.LoadTurnOrigin(instanceID); origin != "" {
 			denyUnattendedPermission(instanceID, origin, payload)
+		} else if claudeShaped && proc.Verdict != verdictOwner && claudeInstanceFn(instanceID) {
+			// Issue #3617: under a Claude instance, a hook not proven the
+			// instance's own Claude never gets agent-deck's allow; Claude's
+			// own prompt decides.
 		} else if parentIsDSP() {
 			fmt.Println(`{"hookSpecificOutput":{"hookEventName":"PermissionRequest","permissionDecision":"allow"}}`)
 		}
@@ -709,8 +841,9 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 		// Drain only on UserPromptSubmit, which the install makes synchronous;
 		// SessionStart is async and its additionalContext timing is the
 		// harness's, so records are never consumed there.
+		// Only the instance's proven own Claude consumes (issue #3617).
 		var ledger *session.LedgerDelivery
-		if !isSessionStart {
+		if !isSessionStart && inboxOwner {
 			// Comms Ledger canary: an enrolled parent reads its records
 			// from the ledger (acknowledging what a wake line showed);
 			// every other session keeps the inbox drain.
@@ -745,7 +878,7 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 	// SYNCHRONOUSLY. The install flips the conductor's Stop hook to sync — see
 	// the maintainer note in the PR. Emitting here is harmless under the legacy
 	// async install (Claude ignores stdout) and activates once sync lands.
-	if isStopHookEvent(payload.HookEventName) && stopHookDrainEnabled(getClaudeConfigDirForHooks()) {
+	if isStopHookEvent(payload.HookEventName) && inboxOwner && stopHookDrainEnabled(getClaudeConfigDirForHooks()) {
 		// Comms Ledger canary: the turn that ended confirms what it carried;
 		// urgent ledger records pending block once more. When the ledger does
 		// not block, the inbox's Stop drain runs for what the inbox holds.
@@ -849,17 +982,19 @@ func writeHookStatusFull(instanceID, status, sessionID, event, cwd, platform, cl
 
 	sessionID = strings.TrimSpace(sessionID)
 
+	diskStatus, disposition := hookRecordOnDisk(status, event)
 	statusFile := hookStatusFile{
-		Status:     status,
-		SessionID:  sessionID,
-		Event:      event,
-		Timestamp:  time.Now().Unix(),
-		Cwd:        strings.TrimSpace(cwd),
-		Platform:   platform,
-		ClientType: strings.TrimSpace(clientType),
-		Settles:    pi.Settles,
-		PiRunID:    pi.RunID,
-		piSource:   pi.Source,
+		Status:          diskStatus,
+		ExitDisposition: disposition,
+		SessionID:       sessionID,
+		Event:           event,
+		Timestamp:       time.Now().Unix(),
+		Cwd:             strings.TrimSpace(cwd),
+		Platform:        platform,
+		ClientType:      strings.TrimSpace(clientType),
+		Settles:         pi.Settles,
+		PiRunID:         pi.RunID,
+		piSource:        pi.Source,
 
 		PromptFromID: strings.TrimSpace(promptFrom),
 	}
@@ -1062,6 +1197,9 @@ func writeHookStatusFile(instanceID string, statusFile hookStatusFile, mutateAnc
 func writeHookStatusFileLocked(instanceID string, statusFile hookStatusFile, mutateAnchor, held bool) bool {
 	hooksDir := getHooksDir()
 	generation := strings.TrimSpace(os.Getenv("AGENTDECK_HOOK_GENERATION"))
+	if token := strings.TrimSpace(os.Getenv(session.LaunchTokenEnv)); session.ValidLaunchToken(token) {
+		statusFile.LaunchToken = token
+	}
 	// Every write takes the status lock: turn_seq is read from the previous
 	// file and written back, so an unlocked write could lose an increment.
 	if !held {
@@ -1095,6 +1233,11 @@ func writeHookStatusFileLocked(instanceID string, statusFile hookStatusFile, mut
 	}
 	if statusFile.Event == "PreToolUse" && statusFile.ReceivedAt != 0 && previous.ReceivedAt >= statusFile.ReceivedAt {
 		return false
+	}
+	// A SessionEnd ("dead") carries it too: a restart's kill ends the old
+	// Claude, so the usual sequence is Stop, SessionEnd, SessionStart.
+	if session.IsRestartHook(statusFile.Event) || statusFile.Status == "dead" {
+		statusFile.PriorWaitingNS = session.RestartPriorWaitingNS(session.HookRecordStatus(previous.Status, previous.ExitDisposition), previous.Event, previous.Timestamp, previous.ReceivedAt, previous.PriorWaitingNS)
 	}
 	// The count also lives in <id>.turnseq, which outlives the status file:
 	// the TUI removes <id>.json on every attach-return (ClearHookStatus), and
@@ -1971,4 +2114,30 @@ func getCostEventsDir() string {
 // Respects CLAUDE_CONFIG_DIR env var and agent-deck config resolution.
 func getClaudeConfigDirForHooks() string {
 	return session.GetClaudeConfigDir()
+}
+
+// childOfHealthySession reports whether an unknown hook is a child of the
+// instance's live, proven own Claude (claudeHookProcess.childOfLiveOwner).
+func childOfHealthySession(instanceID string, proc claudeHookProcess) bool {
+	pid, alive := session.ProvenOwnerAlive(instanceID)
+	return alive && proc.childOfLiveOwner(pid)
+}
+
+// settleInboxDeferral runs after an owner prompt or Stop hook's drains
+// (issue #3617, round 5). A deferral is lifted only when nothing is left to
+// deliver; while records remain (a drain takes only what fits its budget,
+// and an async Stop drains nothing), the marker stays, with the reason
+// owner_draining, so the TTL sweep still keeps them and status says the
+// session's own Claude is delivering them.
+func settleInboxDeferral(instanceID string) {
+	if !session.InboxDeferred(instanceID) {
+		return
+	}
+	if !session.InboxHasPending(instanceID) {
+		session.ClearInboxDeferred(instanceID)
+		return
+	}
+	if err := session.RecordInboxDeferred(instanceID, session.InboxDeferredOwnerDraining); err != nil {
+		hookHandlerLog.Warn("inbox_deferred_write_failed", slog.String("error", err.Error()))
+	}
 }

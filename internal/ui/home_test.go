@@ -1163,6 +1163,23 @@ func TestHandleMainKeyCyclesTimeFilter(t *testing.T) {
 	}
 }
 
+func TestNotesEditorShowsPlainTextAndPreservesUneditedNotes(t *testing.T) {
+	const stored = "before \x1b[31mred\x1b[0m after\nsecond"
+	inst := &session.Instance{ID: "notes", Notes: stored}
+	h := NewHome()
+	h.storage = nil
+	h.flatItems = []session.Item{{Type: session.ItemTypeSession, Session: inst}}
+	h.instanceByID[inst.ID] = inst
+	h.beginNotesEditing(inst)
+	if got := h.notesEditor.Value(); got != "before red after\nsecond" {
+		t.Errorf("notes editor shows %q", got)
+	}
+	h.handleNotesEditorKey(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if inst.Notes != stored {
+		t.Fatalf("saving without edits changed stored notes to %q", inst.Notes)
+	}
+}
+
 func TestHandleNotesEditorKeySave(t *testing.T) {
 	home := NewHome()
 	home.width = 100

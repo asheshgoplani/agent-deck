@@ -33,6 +33,27 @@ func traceLevel() trace.Level {
 	return trace.ParseLevel(session.TraceLevelSetting())
 }
 
+// hookTraceProfileDir is traceProfileDir for the hook spoolers: a hook
+// running under a profile that has no store records nothing rather than
+// creating that profile's directory (#3579).
+//
+// The profile is resolved once and that one name is both checked and used
+// for the spool directory, so the check and the write cannot disagree. The
+// default profile is always eligible, as for a store open.
+func hookTraceProfileDir() (string, string, error) {
+	profile, err := session.ResolveProfileForStorageQuiet("")
+	if err != nil {
+		return "", "", err
+	}
+	if profile != session.DefaultProfile {
+		if exists, err := session.ProfileExists(profile); err != nil || !exists {
+			return "", "", session.ErrUnknownProfile
+		}
+	}
+	dir, err := session.GetProfileDir(profile)
+	return profile, dir, err
+}
+
 // traceProfileDir is the data dir trace.db and the spool live under.
 func traceProfileDir(profile string) (string, string, error) {
 	p := session.GetEffectiveProfile(profile)
@@ -61,7 +82,7 @@ func spoolTraceFromHook(instanceID string, data []byte, at time.Time) {
 		return
 	}
 	ctx := traceHookContext(instanceID, level, at)
-	profile, dir, err := traceProfileDir("")
+	profile, dir, err := hookTraceProfileDir()
 	if err != nil {
 		return
 	}
@@ -81,7 +102,7 @@ func spoolTraceFromCodexNotify(instanceID, event, sessionID, turnID string) {
 	started, completed := codexTurnEdge(event)
 	ctx := traceHookContext(instanceID, level, time.Now())
 	ctx.Tool = "codex"
-	profile, dir, err := traceProfileDir("")
+	profile, dir, err := hookTraceProfileDir()
 	if err != nil {
 		return
 	}
@@ -109,6 +130,7 @@ func handleTrace(profile string, args []string) {
 				fmt.Fprintln(os.Stdout, traceUsage)
 				return
 			}
+			quietUnknownProfiles()
 			handleTraceHook()
 			return
 		}
@@ -133,8 +155,10 @@ func handleTraceHook() {
 }
 
 // openTraceStoreIngested opens trace.db and first ingests the spool so the
-// view is current.
+// view is current. It is a read: an unknown profile is refused before any
+// trace directory or database is created (#3579).
 func openTraceStoreIngested(profile string) (*trace.Store, error) {
+	requireExistingProfile(profile)
 	_, dir, err := traceProfileDir(profile)
 	if err != nil {
 		return nil, err
@@ -155,6 +179,7 @@ func handleTraceIngest(profile string, args []string) {
 	jsonOut := fs.Bool("json", false, "Output as JSON")
 	fs.Usage = func() { fmt.Fprintln(fs.Output(), traceUsage) }
 	_ = parseCLIFlags(fs, args)
+	requireExistingProfile(profile)
 	_, dir, err := traceProfileDir(profile)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Error:", err)

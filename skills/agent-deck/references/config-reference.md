@@ -101,7 +101,7 @@ green = "#85ff00"
 
 Claude Code 2.1.261 documents `-n, --name <name>` in its installed CLI help. The normal Claude command builder, including configured Claude command aliases that forward the same arguments, passes the name to the same startup process as its conversation ID and account environment. Forks receive the child's title. Existing account and worker-scratch selection remains in the startup builder; naming does not consult any account's session registry.
 
-Automatic names are omitted for other agents, arbitrary per-session custom commands, unbound continue/resume-picker modes, and extra arguments that override conversation selection. Custom commands and older Claude versions must support their own explicit naming arguments; agent-deck does not probe or emulate them through a running prompt. Configure `push_title = false` for a Claude version without `--name` support. Configured aliases must forward Claude's documented arguments and preserve their intended account selection.
+A one-word Claude wrapper selected by `-c` (a single absolute executable path whose file name contains `claude`) also receives the startup name. Automatic names are omitted for other agents, other per-session custom commands, unbound continue/resume-picker modes, and extra arguments that override conversation selection. Custom commands and older Claude versions must support their own explicit naming arguments; agent-deck does not probe or emulate them through a running prompt. Configure `push_title = false` for a Claude version without `--name` support. Configured aliases must forward Claude's documented arguments and preserve their intended account selection.
 
 Safe live rename remains a separate deliverable requiring an agent-side acknowledgement protocol. This startup behavior does not establish full naming parity or resolve every concern in #2088; that issue remains open. Existing inbound title reconciliation is unchanged.
 
@@ -221,6 +221,10 @@ agent-deck hooks status -p clientx
 ```
 
 ## Per-group / per-conductor Claude overrides
+
+Run `agent-deck doctor` after a rename. It checks `[conductors.<name>]` against metadata in the configured conductor directory, including linked homes. It checks `[groups."<path>"]` across profiles in both the legacy and XDG data roots, including linked profile directories and supported `sessions.json` layouts. Doctor reads committed changes while a daemon is running. If the scan times out or cannot read all stores, it reports an incomplete check and omits missing-group warnings.
+
+Use the exact conductor name and the full, case-sensitive group path. A parent such as `work` matches `work/api`. Every existing profile includes `my-sessions`. Only `create` and `default_path` normalize group paths. For example, if `create = true` declares `"Lab Team"`, use `[groups.Lab-Team.claude]` for overrides. The check never opens `env_file` targets. Use `agent-deck doctor --json` to read the optional `config_warnings` array.
 
 `[groups."<path>".claude]` and `[conductors.<name>.claude]` carry the same
 key surface (the two blocks are deliberate mirrors) and scope Claude
@@ -585,7 +589,7 @@ volume_ignores = []            # Directories to exclude from project mount
 | `auto_cleanup` | bool | `true` | Remove sandbox containers when sessions are killed. |
 | `seed_credentials_from_keychain` | bool | `false` | macOS only. Copy the Claude Code Keychain token into a sandbox that has no `.credentials.json` yet. Off, the sandbox logs in on its own (`/login` inside the sandbox). On, the one-time copy forks the host's OAuth refresh chain once; see the single-owner rule in the sandbox reference. |
 | `environment` | array | `[]` | Host environment variable names to forward into containers. |
-| `volume_ignores` | array | `[]` | Directories to exclude from the project bind mount (e.g. `["node_modules", ".git"]`). |
+| `volume_ignores` | array | `[]` | Use single directory names to exclude from the project bind mount (e.g. `["node_modules", ".git"]`). Their destinations must be distinct from repository mounts and extra volumes. |
 
 ## [worktree] Section
 
@@ -1215,7 +1219,7 @@ quiet_recheck_s = 10                          # First forced recheck of a quiet 
 | `trusted_domains` | []string | `[]` | Hosts whose links open straight from the web terminal, skipping the "this link could potentially be dangerous" confirm. Everything not listed still confirms. Matching is on **host** only: case-insensitive, port- and path-independent. An entry may be a bare host (`gitlab.corp.example`), a pasted URL (reduced to its host), or `*.base.example` to match **subdomains** of `base.example` (not the bare base itself). Only `http`/`https` links are ever auto-opened. A link is an OSC 8 hyperlink or a plain-text `http://`, `https://` or `file://` URL the pane prints; both follow these rules, and no other plain-text scheme becomes a link. Unusable entries (`*`, `*.example`, blanks) are dropped. |
 | `confirm_link_open` | bool | `true` | Confirm before opening a web-terminal link whose host is **not** in `trusted_domains`. Set `false` to accept the risk and open every link directly — prefer `trusted_domains`, which keeps the safety net for arbitrary links. |
 | `osc52_clipboard` | string | `"gesture"` | Whether a program in a web-terminal pane may write your browser clipboard with an OSC 52 escape sequence (tmux copy mode, Claude Code's selection copy). `"gesture"` allows a write only within 2 seconds of a keypress, click or mouse release in that same terminal panel (so a long drag-select copies when you let go); a keypress or click in another panel, a release outside the panel, output from the pane and events a script in the page fakes (not `isTrusted`) do not count. `"off"` drops every write. `"on"` allows every write, so anything running in a session can replace your clipboard at any time. An empty value means `"gesture"`; any other value prints a warning at `agent-deck web` start and acts as `"gesture"`. Clipboard reads (OSC 52 queries) are never answered in any mode. The browser learns the mode from `GET /api/settings` when the page loads; until that answers, and for the rest of the page's life if that request fails, the page behaves as `"gesture"` (never `"on"`), so with `"off"` a write right after a keypress can still land in that window. Selecting text in the web terminal copies it either way. |
-| `file_link_roots` | []string | `[]` (off) | Directories whose files a web-terminal `file://` link may open (a browser on the deck's http origin can't load `file://` itself). A link under a root opens in a new tab through `GET /api/files?path=<abs>` on the deck's own origin, with the usual token auth, so it also works from a phone. `~` and `$VARS` expand. Relative entries, entries naming an unset or empty `$VAR`, `/`, and any directory that contains your home directory, `~/.ssh` or agent-deck's config or data directory (such as `/home`, `/Users` or `$HOME/..`) are refused with a warning at `agent-deck web` start (and listed under `refused` by `agent-deck file roots --json`), so a root can never widen to the whole disk. Symlinks and `..` are resolved before the root check and the file is opened through the resolved root, so nothing outside a root can be read. Regular files only (no directory listings), up to 32 MiB. PNG, JPEG, GIF, WebP, AVIF, BMP and ICO are shown as images; other text (including HTML and SVG) is shown as plain text, and binary files download. A `file://<host>/path` link (what `ls --hyperlink` emits) opens only when the host is the deck machine's own hostname; a `file:///path` link with no host is taken as the deck machine's, even when the pane runs an ssh session to another machine. With no roots, or for a link outside them or on another host, a click copies the path instead. A hard link inside a root to a file elsewhere is served like any file in the root, so only list folders whose contents you control. Pick project or report folders, not your whole home directory. `agent-deck file read <path> [--json]` and `agent-deck file roots [--json]` apply the same rules from the CLI (and `file read` also refuses dotfiles and secret-like names below the root, such as `.env`, `.git/`, `id_rsa`, `*.pem`, with code `private`, the rule the phone's pages use), and `agent-deck remote <name> file read ...` reads under that remote's own roots. |
+| `file_link_roots` | []string | `[]` (off) | Directories whose files a web-terminal `file://` link may open (a browser on the deck's http origin can't load `file://` itself). A link under a root opens in a new tab through `GET /api/files?path=<abs>` on the deck's own origin, with the usual token auth, so it also works from a phone. `~` and `$VARS` expand. Relative entries, entries naming an unset or empty `$VAR`, `/`, and any directory that contains your home directory, `~/.ssh` or agent-deck's config or data directory (such as `/home`, `/Users` or `$HOME/..`) are refused with a warning at `agent-deck web` start (and listed under `refused` by `agent-deck file roots --json`), so a root can never widen to the whole disk. Symlinks and `..` are resolved before the root check and the file is opened through the resolved root, so nothing outside a root can be read. Regular files only (no directory listings), up to 32 MiB. In the browser, PDF, PNG, JPEG, GIF and WebP files open in the tab and `.txt`, `.md` and `.log` files show as plain text, only when the file's bytes match its extension; everything else (HTML, SVG and XML included) downloads. A `file://<host>/path` link (what `ls --hyperlink` emits) opens only when the host is the deck machine's own hostname; a `file:///path` link with no host is taken as the deck machine's, even when the pane runs an ssh session to another machine. With no roots, or for a link outside them or on another host, a click copies the path instead. A hard link inside a root to a file elsewhere is served like any file in the root, so only list folders whose contents you control. Pick project or report folders, not your whole home directory. `agent-deck file read <path> [--json]` and `agent-deck file roots [--json]` apply the same rules from the CLI (and `file read` also refuses dotfiles and secret-like names below the root, such as `.env`, `.git/`, `id_rsa`, `*.pem`, with code `private`, the rule the phone's pages use), and `agent-deck remote <name> file read ...` reads under that remote's own roots. |
 | `push_deny_prefixes` | []string | `[]` (off) | Extra IP ranges (CIDR, or one address) a web push endpoint may never reach, on top of the built-in loopback, private and IANA special-purpose ranges. It is checked when a browser subscribes and again on every connect. Use it on a host behind a NAT64 gateway with a network-specific prefix (RFC 6052): the guard knows only the well-known `64:ff9b::/96` and `64:ff9b:1::/48`, so `<your prefix>::<private IPv4>` looks public while the gateway maps it into your LAN. Find the prefix with `dig AAAA ipv4only.arpa` (RFC 7050). An IPv4-mapped entry (`::ffff:a.b.c.d/n`) is taken as its IPv4 form. An entry that does not parse is ignored with a warning at `agent-deck web` start. |
 | `phone_view` | bool | `false` | Use the phone layout of the web UI on a phone-sized screen (up to 720px wide, or a short touch screen in landscape): a session list, then one session with a Chat and a Terminal tab. A "Use desktop layout" button in the phone layout switches that browser back to the desktop layout. `--phone-view` or `--phone-view=false` overrides it for one run. Off, the web UI is unchanged. |
 | `chat_send` | bool | `false` | Show a message box in the web UI's Chat tab that sends to a local session through the send queue, as `session send --queue` does. It is its own switch: `mutations_enabled` must also be on, and `--read-only` turns it off. A web send counts against `[costs.budgets]` like any other send, and a session over an enforced limit refuses it with the CLI's message. Off, the Chat tab stays read-only. |
@@ -1329,6 +1333,15 @@ minimal = false
 sort = "waiting"       # or "last_accessed"
 transition_events = true
 desktop = false        # OS notification when a session needs input
+# Optional desktop-alert extras (#3628). All off by default; each needs desktop = true.
+app_name = ""          # e.g. "agent-deck": notify-send --app-name
+category = ""          # e.g. "im.received": notify-send --category
+sound = ""             # sound-theme name ("complete") or file path; "" = no sound
+# sound_waiting = "message-new-instant"  # per-status override; "" silences that status
+# sound_error = "dialog-error"
+sound_command = []     # player argv, e.g. ["pw-play"]; the sound is appended
+skip_attached = false  # no alert for a session a tmux client is attached to
+command = []           # hook argv, e.g. ["/home/me/bin/deck-alert"]; JSON event on stdin
 ```
 
 | Key | Type | Default | Description |
@@ -1340,6 +1353,14 @@ desktop = false        # OS notification when a session needs input
 | `sort` | string | `"waiting"` | Order of the bar, and so which session each `Ctrl+b` number key jumps to. `"waiting"` lists the session that started waiting most recently first (with `show_all`, sessions that are not waiting are placed by the same time, which falls back to when they were created). `"last_accessed"` lists the session you used most recently first, like Alt+Tab; sessions never used come last. Only visits through the agent-deck TUI count: attaching from its session list and jumping with the bar's `Ctrl+b` number keys. Attaching with the `agent-deck` CLI or the web UI does not change the order. Ignored when `minimal = true`, which shows no names. Any other value is treated as `"waiting"`. |
 | `transition_events` | bool | `true` | Send a tmux message to a session's **parent** when a child transitions (e.g. running → waiting). Per-session override: `agent-deck session set-transition-notify <id> off`. A muted child's completion is still recorded (`agent-deck session children`) and logged (`done_suppressed`), and is neither delivered nor exported. |
 | `desktop` | bool | `false` | Raise an **OS notification** when a session starts waiting for input or errors out. |
+| `app_name` | string | `""` | Application name sent with each desktop alert (`notify-send --app-name`), so your notification daemon can filter, mute or style agent-deck alerts. Empty sends none. Linux `notify-send` only. |
+| `category` | string | `""` | Freedesktop notification category, e.g. `"im.received"` (`notify-send --category`). Empty sends none. Linux `notify-send` only. |
+| `sound` | string | `""` | Sound for every desktop alert: a freedesktop sound-theme name such as `"complete"` (sent as a `sound-name` hint) or a file path (anything with a `/`, sent as a `sound-file` hint or given to `sound_command`). Empty means no sound. See [desktop extras](#desktop-extras). |
+| `sound_waiting` | string | unset | Overrides `sound` for alerts entering `waiting`. Unset uses `sound`; `""` turns sound off for waiting alerts only. |
+| `sound_error` | string | unset | Overrides `sound` for alerts entering `error`. Unset uses `sound`; `""` turns sound off for error alerts only. |
+| `sound_command` | string array | `[]` | Player argv, e.g. `["pw-play"]` or `["canberra-gtk-play", "-f"]`. When set, the sound is appended as the last argument and played by it (no shell, 10s limit), and the notifier gets no sound hint. Empty uses the notifier's hint. |
+| `skip_attached` | bool | `false` | Skip the whole alert (banner, sound and `command`) for a session that a person's tmux client is attached to. Asked of the session's own tmux socket with `list-clients`, ignoring control-mode clients. If tmux cannot answer, the alert fires. |
+| `command` | string array | `[]` | Hook argv run on every desktop alert with a JSON event on stdin. Executed directly (no shell), 10s limit, output only logged. See [command hook](#command-hook). |
 
 ### desktop
 
@@ -1352,6 +1373,50 @@ Notifications fire on the transition into `waiting` or `error`, once per transit
 Off by default because it is the only agent-deck signal that interrupts you outside the TUI.
 
 One thing to know before enabling it: the notification carries the session **title**. Titles can be generated by the agent itself (Claude's conversation-name sync), so a title derived from content the agent read is displayed in a banner, and on the cmux path it is also recorded in cmux's notification history. Nothing is executed: a title is escaped before it reaches the notifier, and is passed as a separate argument where the notifier supports one. But if you run sessions whose titles could echo sensitive strings, that text persists in the notification record. `agent-deck session set-title-lock <id> on` pins a title you chose and stops the sync from replacing it.
+
+### desktop extras
+
+All of these are off by default and only act when `desktop = true`. With none set, the alert is exactly the original one.
+
+- `app_name`, `category` and a `sound` become `notify-send --app-name=…`, `--category=…` and `--hint=string:sound-name:…` (or `sound-file:…` for a path). Whether a sound plays depends on your notification daemon: some ignore sound hints. If yours does, set `sound_command` (for example `["pw-play"]` with a file path in `sound`) and agent-deck plays it itself.
+- macOS (`osascript`): only a sound **name** maps, as Notification Center's `sound name` (system sounds such as `"Glass"`). `app_name`, `category` and file-path sounds are ignored there. `sound_command` works on any platform.
+- cmux: ignores `app_name`, `category` and the sound hint; `sound_command` and `command` still run.
+- `skip_attached = true` checks the session's own tmux server with `list-clients` and counts only clients that are not in control mode (agent-deck's own pipes use control mode). It does not know whether your terminal window has focus, only that a client is attached.
+
+```toml
+[notifications]
+desktop = true
+app_name = "agent-deck"
+category = "im.received"
+sound = "complete"
+sound_error = "dialog-error"
+skip_attached = true
+```
+
+### command hook
+
+`command = ["/path/to/script", "arg"]` runs that program on every desktop alert, so you can route alerts to a phone, a chat bot or your own sounds without agent-deck shipping each backend. It needs `desktop = true` and honours `skip_attached` and `set-transition-notify off`.
+
+- The argv is exactly what you configured. It is executed directly, never through a shell, and nothing from a session is added to it.
+- Session details arrive as one JSON object on stdin:
+
+  ```json
+  {"version":1,"event":"attention","id":"…","title":"flow","profile":"default",
+   "from":"running","to":"waiting","parent_session_id":"","tmux_session":"agentdeck_flow_…",
+   "tool":"claude","timestamp":"2026-12-16T09:30:00Z","message":"last reply, if readable"}
+  ```
+
+  `message` is the session's last assistant reply when it can be read, cut to 4000 characters.
+- Each run is limited to 10 seconds and runs off the status poll, so a slow or hung hook never delays session monitoring. Its stdout, stderr and exit errors go to the debug log (`desktop_notification_command_*` events) and are never shown in the TUI.
+- **Treat `title` and `message` as untrusted input.** An agent can influence both (titles can come from Claude's conversation-name sync, and `message` is the agent's own text, which may echo whatever it read). Never pass them to a shell, `eval` them, or use them to build a command line. Read them as data, e.g. with `jq -r`, and quote them.
+
+```sh
+#!/bin/sh
+# deck-alert: send the alert to a phone, safely.
+payload=$(cat)
+title=$(printf '%s' "$payload" | jq -r .title)
+curl -fsS --form-string "message=$title is waiting" https://example.invalid/push
+```
 
 ## [inbox] Section
 
@@ -1402,11 +1467,13 @@ Tunes `agent-deck session send` (comms redesign PR5).
 ```toml
 [send]
 tag_sends = true   # prefix agent-originated sends with [agent-deck from:<id>]
+echo_wait_ms = 2000   # how long a send to a shell waits for its text to echo before Enter
 ```
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `tag_sends` | bool | `true` | Claude-to-Claude `session send` messages (`AGENTDECK_INSTANCE_ID` set) start with `[agent-deck from:<sender-id>]`, so the receiver's reply is classified as a send and, when the sender is not its parent, committed to the sender's inbox as an urgent `reply` record that wakes it (also when the receiver has no parent). Pi-to-Pi and Pi-to-Claude messages include the same source ID; the receiver reads the sender's `tool` from `session show <sender-id> --json` and replies explicitly with `session send <sender-id> "answer"`, because attribution does not guarantee automatic Pi reply delivery. `false` disables tagging globally; `--no-tag` disables it per send. Claude `launch` initial messages retain the existing kickoff tag when the caller is the child's linked parent and its turns are reported (#3131). Human shells, unsupported sender/target pairs, drafts, bare slash commands, Pi `!`/`!!` commands, heartbeats, self-sends and already-enveloped messages remain unchanged. |
+| `tag_sends` | bool | `true` | Claude-to-Claude and Claude-to-Codex `session send` messages (`AGENTDECK_INSTANCE_ID` set) start with `[agent-deck from:<sender-id>]`, so the receiver's reply is classified as a send and, when the sender is not its parent, committed to the sender's inbox as an urgent `reply` record that wakes it (also when the receiver has no parent). Codex tagging requires a verified Claude pane. Replies require a matching local rollout turn and notify payload. Pi-to-Pi and Pi-to-Claude messages include the same source ID; the receiver reads the sender's `tool` from `session show <sender-id> --json` and replies explicitly with `session send <sender-id> "answer"`, because attribution does not guarantee automatic Pi reply delivery. `false` disables tagging globally; `--no-tag` disables it per send. Claude `launch` initial messages retain the existing kickoff tag when the caller is the child's linked parent and its turns are reported (#3131). Human shells, unsupported sender/target pairs, drafts, bare slash commands, Pi `!`/`!!` commands, heartbeats, self-sends and already-enveloped messages to Claude or Pi remain unchanged. |
+| `echo_wait_ms` | int | `2000` | An automated send to a shell session (and to a Claude that drew a bare `❯` prompt) presses Enter only once the prompt row shows exactly the typed text. While the row still shows only the start of it (a slow echo over ssh or on a loaded host), the send reads the pane again for up to this many milliseconds; if the echo never completes, the text is left typed and the send reports `typed_not_submitted` instead of pressing a blind Enter. `0` or unset means 2000; values above 30000 are capped at 30000. |
 
 ## [costs] token sync
 

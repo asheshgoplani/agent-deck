@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -510,17 +511,49 @@ func mayShowInteractiveMenu(recent string) bool {
 	return false
 }
 
-// hasClaudeBusyIndicator reports whether the recent pane tail shows Claude
-// actively working (spinner char or an "esc|ctrl+c to interrupt" hint). It is
-// the substate-classification counterpart of the busy checks inside
-// hasClaudePrompt, scoped to the same recent-tail window.
+// Claude on Linux also cycles through ASCII '*'. Require elapsed time to
+// distinguish that frame from a Markdown bullet ending in an ellipsis.
+var claudeASCIISpinnerRe = regexp.MustCompile(`^\* +[\p{L}\p{M} -]+… +\(\d+[hms]\b[^)\r\n]*\)$`)
+
 // claudeLiveSpinnerRe excludes completed summaries and quoted prose. A bare
 // spinner is live only immediately above the current framed composer (#2502).
 var claudeLiveSpinnerRe = regexp.MustCompile(`^[✳✽✶✻✢·]\s+[\p{L}\p{M}]+(?:[ -][\p{L}\p{M}]+)*…(?: \([^\r\n]*\))?$`)
 
 func hasClaudeLiveSpinner(content string) bool {
+	candidate := claudeComposerStatusLine(content)
+	return claudeLiveSpinnerRe.MatchString(candidate) || claudeASCIISpinnerRe.MatchString(candidate)
+}
+
+// Avoid splitting the pane and scanning for menus for ordinary Markdown bullets.
+func hasClaudeASCIIFrame(content string) bool {
+	for line := range strings.Lines(content) {
+		if strings.Contains(line, "* ") && claudeASCIISpinnerRe.MatchString(strings.TrimSpace(StripANSI(line))) {
+			return claudeASCIISpinnerRe.MatchString(claudeComposerStatusLine(content))
+		}
+	}
+	return false
+}
+
+// Both callers have already ruled out a live spinner at the composer. Don't
+// let an older ASCII frame supply either half of a legacy token check.
+// Copy only on the first match so prompt checks still see the original rows.
+func claudeFallbackLines(lines []string) ([]string, bool) {
+	filtered := false
+	for i, line := range lines {
+		if strings.Contains(line, "* ") && claudeASCIISpinnerRe.MatchString(strings.TrimSpace(StripANSI(line))) {
+			if !filtered {
+				lines = slices.Clone(lines)
+				filtered = true
+			}
+			lines[i] = ""
+		}
+	}
+	return lines, filtered
+}
+
+func claudeComposerStatusLine(content string) string {
 	if hasOpenInteractiveMenu(content) {
-		return false
+		return ""
 	}
 	lines := lastNLines(StripANSI(content), 25)
 	for i := len(lines) - 1; i >= 2; i-- {
@@ -531,29 +564,34 @@ func hasClaudeLiveSpinner(content string) bool {
 		// Only the bottom-most prompt is the composer. Require its top
 		// border so an echoed user message cannot make old output live.
 		if !strings.HasPrefix(strings.TrimSpace(lines[i-1]), "────") {
-			return false
+			return ""
 		}
 		for j := i - 2; j >= 0; j-- {
 			candidate := strings.TrimSpace(lines[j])
 			if candidate == "" || strings.HasPrefix(candidate, "⎿") && strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(candidate, "⎿")), "Tip:") {
 				continue
 			}
-			return claudeLiveSpinnerRe.MatchString(candidate)
+			return candidate
 		}
-		return false
+		return ""
 	}
-	return false
+	return ""
 }
 
+// hasClaudeBusyIndicator reports whether the recent pane tail shows Claude
+// actively working (spinner char or an "esc|ctrl+c to interrupt" hint). It is
+// the substate-classification counterpart of the busy checks inside
+// hasClaudePrompt, scoped to the same recent-tail window.
 func (d *PromptDetector) hasClaudeBusyIndicator(content string) bool {
 	if hasClaudeLiveSpinner(content) {
 		return true
 	}
 	// Scope ALL checks to the recent tail: a spinner char left in scrollback
 	// must not permanently classify the session as running and mask a later
-	// auth/model failure. recentTailLower lowercases, which does not affect the
+	// auth/model failure. Lowercasing does not affect the
 	// (already non-alphabetic) spinner glyphs.
-	recent := recentTailLower(content, 15)
+	lines, _ := claudeFallbackLines(recentTailLines(content, 15))
+	recent := strings.ToLower(strings.Join(lines, "\n"))
 	// An explicit interrupt hint or the whimsical-word + timing pattern
 	// ("… (53s · ↓ 749 tokens)") is an unambiguous active-work signal. The
 	// timing pattern only counts when "…" and "tokens" share a LINE: an idle

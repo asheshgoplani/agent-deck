@@ -105,7 +105,10 @@ func TestSend_PiComposerDistinguishesSubmittedFromTyped(t *testing.T) {
 			if tc.status != "" {
 				statuses = append(statuses, tc.status)
 			}
-			mock := &mockSendRetryTarget{statuses: statuses, panes: []string{"transcript", tc.pane}}
+			// The input gate reads two frames first: pi's ready composer before
+			// the paste and, after the typed-text check reads its own frame, the
+			// composer holding the message before the Enter.
+			mock := &mockSendRetryTarget{statuses: statuses, panes: []string{piFrame(""), piFrame(tc.message), piFrame(tc.message), tc.pane}}
 			res, err := executeSend(mock, "pi", tc.message, false, sendExecTuning{
 				retry: sendRetryOptions{maxRetries: 1, checkDelay: 0, verifyDelivery: true},
 			})
@@ -133,4 +136,10 @@ func TestSend_ClaudeTool_VerifyPreserved(t *testing.T) {
 	if !strings.Contains(err.Error(), "dropped silently") {
 		t.Fatalf("expected #876 silent-drop error, got: %v", err)
 	}
+}
+
+// piFrame is pi's input box holding draft, with its status line under it.
+func piFrame(draft string) string {
+	border := strings.Repeat("─", 40)
+	return "transcript\n" + border + "\n" + draft + "\n" + border + "\n~/src/project • work\n↑5.9k ↓77 R5.5k CH96.6% $0.017\n"
 }

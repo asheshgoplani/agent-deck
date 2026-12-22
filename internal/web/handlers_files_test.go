@@ -64,9 +64,9 @@ func TestFilesRoute_ServesUnderARootWithSafeHeaders(t *testing.T) {
 		name, wantType, wantDisposition, wantBody string
 	}{
 		{"notes.txt", "text/plain; charset=utf-8", "inline", "hello\n"},
-		// HTML and SVG come back as their source text, never rendered.
-		{"report.html", "text/plain; charset=utf-8", "inline", "<script>alert(1)</script>"},
-		{"logo.svg", "text/plain; charset=utf-8", "inline", ""},
+		// HTML and SVG are downloads, never rendered (issue #3647).
+		{"report.html", "application/octet-stream", "attachment", "<script>alert(1)</script>"},
+		{"logo.svg", "application/octet-stream", "attachment", ""},
 		{"shot.png", "image/png", "inline", ""},
 		{"blob.bin", "application/octet-stream", "attachment", "a\x00b"},
 	}

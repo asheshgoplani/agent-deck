@@ -57,6 +57,7 @@ func TestRemoteSuccessfulMutationParity(t *testing.T) {
 		write(filepath.Join(home, "receiver.py"), `import os, tty, hashlib
 tty.setraw(0)
 print("READY", flush=True)
+os.write(1, b"\r$ ")
 buf = b""
 while True:
     data = os.read(0, 8192)
@@ -65,8 +66,11 @@ while True:
         if byte in (10,13):
             cleaned = buf.replace(b"\x1b[200~",b"").replace(b"\x1b[201~",b"")
             print("\r\nRX:"+hashlib.sha256(cleaned).hexdigest()+":"+str(len(cleaned)),flush=True)
+            os.write(1, b"\r$ ")
             buf=b""
-        else: buf+=bytes([byte])
+        else:
+            buf+=bytes([byte])
+            if byte >= 32: os.write(1, bytes([byte]))
 `)
 	}
 	run := func(side int, stdin string, args ...string) (string, string, int) {

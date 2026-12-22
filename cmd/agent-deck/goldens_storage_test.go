@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 	"github.com/asheshgoplani/agent-deck/internal/testutil"
 )
@@ -275,7 +276,7 @@ func waitForStatus(t *testing.T, bin string, env []string, id string, want []str
 // SQLite's physical row order.
 func dumpStateDBRows(t *testing.T, dbPath string) string {
 	t.Helper()
-	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(2000)")
+	db, err := sql.Open("sqlite", sqliteuri.File(dbPath)+"?_pragma=busy_timeout(2000)")
 	if err != nil {
 		t.Fatalf("opening state.db for dump: %v", err)
 	}

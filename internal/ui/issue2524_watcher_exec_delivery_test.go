@@ -122,10 +122,15 @@ func (s *issue2524Spawns) started(sessionID string) bool {
 	return slices.Contains(s.targets, sessionID)
 }
 
+// issue2524PromptPane is a conductor pane that shows a "$ " prompt and
+// reads each line typed at it, so the send input gate sees a ready input
+// line before it types (a blank pane is refused).
+const issue2524PromptPane = `while :; do printf '$ '; IFS= read -r l || exit 0; done`
+
 // newIssue2524Env prepares an isolated profile with one webhook watcher whose
 // [source] settings are given, routes alice@example.com to the demo conductor,
-// and starts a tmux pane for that conductor running paneCmd (default: a pane
-// that echoes whatever is typed).
+// and starts a tmux pane for that conductor running paneCmd (default: a prompt
+// pane that echoes whatever is typed).
 func newIssue2524Env(t *testing.T, watcherName string, source map[string]string, configTOML, paneCmd string) *issue2524Env {
 	t.Helper()
 	if _, err := exec.LookPath("tmux"); err != nil {
@@ -197,7 +202,7 @@ func newIssue2524Env(t *testing.T, watcherName string, source map[string]string,
 	ts := tmux.NewSession(session.ConductorSessionTitle(issue2524Conductor), t.TempDir())
 	ts.SocketName = socket
 	if paneCmd == "" {
-		paneCmd = "cat >/dev/null"
+		paneCmd = issue2524PromptPane
 	}
 	start := exec.Command("tmux", "-u", "-L", socket, "new-session", "-d", "-x", "200", "-y", "30",
 		"-s", ts.Name, paneCmd)

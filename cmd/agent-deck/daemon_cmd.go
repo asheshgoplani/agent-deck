@@ -81,6 +81,8 @@ func parseDaemonFlags(name string, args []string, setup func(fs *flag.FlagSet)) 
 
 func daemonServe(profile string, args []string) {
 	parseDaemonFlags("serve", args, nil)
+	// A server reports a store error to the request, never exits on one.
+	quietUnknownProfiles()
 	resolved, paths, err := daemonPaths(profile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)

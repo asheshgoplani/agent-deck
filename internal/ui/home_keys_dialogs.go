@@ -1900,6 +1900,13 @@ func (h *Home) copySessionOutput(inst *session.Instance) tea.Cmd {
 	}
 }
 
+// pasteOutputInto pastes text into a target pane without pressing Enter,
+// through the input gate (send.Gated): a pane showing a menu or anything
+// but its composer gets no keys.
+func pasteOutputInto(pane any, tool, text string) error {
+	return session.GatedPane(pane, tool).SendKeysChunked(text)
+}
+
 // sendOutputToEndpoint returns a tea.Cmd that sends a local or remote source
 // session's output to a local or remote target.
 func (h *Home) sendOutputToEndpoint(source, target sendOutputEndpoint) tea.Cmd {
