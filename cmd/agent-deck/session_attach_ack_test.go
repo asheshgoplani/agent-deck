@@ -51,6 +51,23 @@ func TestSwitchTerminalAttach_AcknowledgesWaitingSession(t *testing.T) {
 	}
 }
 
+// Inside tmux, switch fails at once when switch-client does (a stale TMUX, a
+// target on another socket). The session was never shown, so it stays
+// waiting. Here no client is attached to the session's server, so
+// switch-client fails.
+func TestSwitchInsideTmux_FailedSwitchLeavesSessionWaiting(t *testing.T) {
+	home, id := seedWaitingClaudeSession(t, noVisit, 30*time.Second)
+	t.Setenv("TMUX", "/nonexistent/agentdeck-test-socket,1,0")
+
+	if err := attachSwitchTarget(cliTestProfile, id); err == nil {
+		t.Fatal("switch-client succeeded with no attached client; the test needs it to fail")
+	}
+
+	if got := listJSONStatus(t, home, id); got != "waiting" {
+		t.Fatalf("after a failed switch: list --json status = %q, want waiting: the visit was recorded though the session was never shown", got)
+	}
+}
+
 // The status cached in state.db can lag the hooks: here it still says
 // running while the Stop hook, and so `list --json`, says waiting. The
 // attach must go by the live status, store the waiting the user saw and mark

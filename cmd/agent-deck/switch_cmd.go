@@ -402,16 +402,19 @@ func attachSwitchTarget(profile, id string) error {
 		return fmt.Errorf("no tmux session for %q", inst.Title)
 	}
 	if os.Getenv("TMUX") != "" {
+		// switch-client returns at once and can fail (a stale TMUX, a target
+		// on another socket), so the visit is recorded only once it succeeded,
+		// with the time taken before the switch.
+		visitedAt := time.Now()
 		if _, err := tmux.OutputBounded(inst.TmuxSocketName, "switch-client", "-t", ts.Name); err != nil {
 			return fmt.Errorf("switching this tmux client to %q: %w", inst.Title, err)
 		}
-		// switch-client returns once the client shows the session.
-		acknowledgeAttachVisit(storage, inst)
+		acknowledgeAttachVisit(storage, inst, visitedAt)
 		return nil
 	}
 	// The interactive attach blocks until the user detaches, so the visit is
 	// recorded before it starts, as the TUI's attach does.
-	acknowledgeAttachVisit(storage, inst)
+	acknowledgeAttachVisit(storage, inst, time.Now())
 	return attachInstanceInteractive(inst)
 }
 

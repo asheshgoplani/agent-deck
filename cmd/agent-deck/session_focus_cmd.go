@@ -16,8 +16,8 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/ui"
 )
 
-// acknowledgeAttachVisit records that the user is about to look at inst in
-// this terminal, under the TUI's attach rule (acknowledgeWaitingVisitAt in
+// acknowledgeAttachVisit records that the user looked at inst in this
+// terminal at visitedAt, under the TUI's attach rule (acknowledgeWaitingVisitAt in
 // internal/ui/visit_ack.go): only a waiting session turns seen, in memory and
 // in state.db. A CLI load gives the status cached in state.db, which can lag
 // the hooks and the pane either way, so inst's live status is taken first,
@@ -25,9 +25,9 @@ import (
 // run before main registers statedb's global, so it writes through the
 // caller's own store. A failed write is a warning: the attach still goes
 // ahead.
-func acknowledgeAttachVisit(storage *session.Storage, inst *session.Instance) {
-	// The visit time comes first: a turn that ends after it stays unseen.
-	visitedAt := time.Now()
+// The caller takes visitedAt before it shows the session: a turn that ends
+// after it stays unseen.
+func acknowledgeAttachVisit(storage *session.Storage, inst *session.Instance, visitedAt time.Time) {
 	loaded := inst.GetStatusThreadSafe()
 	session.RefreshInstancesForCLIStatus([]*session.Instance{inst})
 	var pass session.StatusUpdatePass
@@ -135,7 +135,7 @@ func handleSessionAttach(profile string, args []string) {
 
 	// A remote attach runs this command over SSH, so this is the only place
 	// the remote learns the user looked at the session.
-	acknowledgeAttachVisit(storage, inst)
+	acknowledgeAttachVisit(storage, inst, time.Now())
 
 	// Create context for attach
 	ctx := context.Background()
