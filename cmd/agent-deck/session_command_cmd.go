@@ -432,7 +432,7 @@ func persistSwitchedModel(profile, id, arg string, res *slashcmd.Result) {
 	model := strings.TrimSpace(arg)
 	if slashcmd.IsDefaultModel(model) {
 		model = "" // clear: back to the configured default on restart
-	} else if model == "" || strings.ContainsAny(model, " \t") {
+	} else if !slashcmd.IsCLIFlagModel(model) {
 		res.Evidence = append(res.Evidence, "model not stored for restart: "+model+" is not a --model value")
 		return
 	}
