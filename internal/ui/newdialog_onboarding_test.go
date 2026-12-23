@@ -143,6 +143,34 @@ func TestNewDialogToolProbeKeepsCurrentOpeningAndSelection(t *testing.T) {
 	}
 }
 
+func TestNewDialogToolProbeDiscardsCancelledCustomCommand(t *testing.T) {
+	newOnboardingEnv(t)
+	stubToolInstalled(t)
+	h := NewHome()
+	h.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	keyN := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}}
+
+	h.Update(keyN)
+	h.Update(tea.KeyMsg{Type: tea.KeyTab})
+	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("echo cancelled")})
+	if got := h.newDialog.commandInput.Value(); got != "echo cancelled" {
+		t.Fatalf("custom command before cancelling = %q, want echo cancelled", got)
+	}
+	h.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	stubToolInstalled(t, "claude")
+	_, probe := h.Update(keyN)
+	if got := h.newDialog.commandInput.Value(); got != "" {
+		t.Errorf("custom command after reopening = %q, want empty", got)
+	}
+	if probe != nil {
+		h.Update(probe())
+	}
+	if got := h.newDialog.GetSelectedCommand(); got != "claude" {
+		t.Errorf("tool after discovery = %q, want claude", got)
+	}
+}
+
 func TestNewDialogToolProbeRefreshesCachedDefault(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -342,6 +370,35 @@ func TestNewDialogOnboarding_RemoteTargetNotProbed(t *testing.T) {
 	}
 	if calls != 0 || h.newDialog.toolInstalled != nil {
 		t.Fatal("a remote opening must not mark tools by this machine's PATH")
+	}
+}
+
+func TestNewDialogOnboarding_RemoteViewIgnoresLocalAvailability(t *testing.T) {
+	h, _ := newRemoteHome(t, remoteGroupItem("test-host"), "")
+	stubToolInstalled(t, "claude")
+	if probe := h.openLocalNewSessionDialog(); probe != nil {
+		h.Update(probe())
+	}
+	d := h.newDialog
+	d.SetSize(120, 45)
+	const missingLegend = "grey = not installed"
+	if !strings.Contains(stripAnsi(d.View()), missingLegend) {
+		t.Fatal("local dialog should show a legend for tools missing locally")
+	}
+	h.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	if fetch := h.openNewSessionDialog(); fetch != nil {
+		h.Update(fetch())
+	}
+	d.SetRemoteCreationCatalog(remoteDialogTestCatalog())
+	if strings.Contains(stripAnsi(d.View()), missingLegend) {
+		t.Error("remote dialog shows the local missing-tool legend")
+	}
+	h.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	h.openLocalNewSessionDialog()
+	if got := d.GetSelectedCommand(); got != "claude" {
+		t.Errorf("tool on local reopen before discovery = %q, want cached claude", got)
 	}
 }
 

@@ -606,6 +606,7 @@ func (d *NewDialog) showInGroup(groupPath, groupName, defaultPath string, conduc
 	d.focusIndex = 0
 	d.validationErr = ""
 	d.nameInput.SetValue("")
+	d.commandInput.SetValue("")
 	d.nameInput.Focus()
 	d.suggestionNavigated = false // reset on show
 	d.pathSuggestionCursor = 0    // reset cursor too
@@ -3218,10 +3219,12 @@ func (d *NewDialog) renderCommandSection(content *strings.Builder, cur focusTarg
 	innerWidth := dialogWidth - 8 // Padding(2,4) → 4 columns each side.
 	indent := strings.Repeat(" ", newDialogInlineIndent)
 	var missing []bool
-	if d.toolInstalled != nil {
+	anyMissing := false
+	if d.hasLocalToolAvailability() {
 		missing = make([]bool, len(d.presetCommands))
 		for i, cmd := range d.presetCommands {
 			missing[i] = !d.toolIsInstalled(cmd)
+			anyMissing = anyMissing || missing[i]
 		}
 	}
 	pills := renderToolPillsMarked(d.presetLabels, d.commandCursor, missing, indent, innerWidth)
@@ -3230,7 +3233,7 @@ func (d *NewDialog) renderCommandSection(content *strings.Builder, cur focusTarg
 	if d.awaitingFirstToolDefault() && d.validationErr != checkingInstalledAgents {
 		dim := lipgloss.NewStyle().Foreground(ColorComment)
 		content.WriteString(indent + "  " + dim.Render(checkingInstalledAgents) + "\n")
-	} else if d.anyToolMissing() {
+	} else if anyMissing {
 		dim := lipgloss.NewStyle().Foreground(ColorComment)
 		content.WriteString(indent + "  " + dim.Render("←→ change   grey = not installed"))
 		content.WriteString("\n")

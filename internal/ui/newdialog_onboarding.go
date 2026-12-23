@@ -182,21 +182,17 @@ func (d *NewDialog) toolIsInstalled(cmd string) bool {
 	return !known || ok
 }
 
-// anyToolMissing reports whether the tool row has a grey (missing) tool.
-func (d *NewDialog) anyToolMissing() bool {
-	for _, cmd := range d.presetCommands {
-		if !d.toolIsInstalled(cmd) {
-			return true
-		}
-	}
-	return false
+// hasLocalToolAvailability reports whether the cached local probe applies to
+// the launch target. A remote or a sandbox has its own tools.
+func (d *NewDialog) hasLocalToolAvailability() bool {
+	return d.toolInstalled != nil && !d.createsOffMachine() && !d.sandboxEnabled
 }
 
 // selectedToolMissing reports whether the picked tool is not installed and
 // the session would run on this machine. A Docker sandbox runs the tool in
 // its image, so the host's PATH does not decide it.
 func (d *NewDialog) selectedToolMissing() bool {
-	return !d.createsOffMachine() && !d.sandboxEnabled && !d.toolIsInstalled(d.GetSelectedCommand())
+	return d.hasLocalToolAvailability() && !d.toolIsInstalled(d.GetSelectedCommand())
 }
 
 // toolInstallInfo returns the display name and the official install command
