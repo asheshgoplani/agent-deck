@@ -458,6 +458,8 @@ type bootPaneSample struct {
 	paneAt time.Time
 	// hookAt is the time of the blocking hook event in hand.
 	hookAt time.Time
+	// last is the identity bootAttention gave last; a busy instance keeps it.
+	last string
 }
 
 // quietBootSince returns the start of the boot the daemon kept quiet for
@@ -503,6 +505,15 @@ func (d *TransitionDaemon) bootAttention(inst *Instance, to string, captured *Ho
 	if !s.since.Equal(since) {
 		s = bootPaneSample{since: since}
 	}
+	// A status refresh that ran past statusProbeBudget can still hold inst.mu
+	// (refreshInstanceStatusBounded), and a writer waiting for it fails
+	// TryRLock too. The pane reads below take that lock: waiting for it
+	// stalls the whole poll. A busy instance keeps the identity it had, so its
+	// poll key holds, and the next poll reads it again.
+	if !inst.mu.TryRLock() {
+		return s.last
+	}
+	inst.mu.RUnlock()
 	sub, seenAt := string(turnCachedSubstate(inst)), now
 	if sub == string(tmux.SubstateNone) {
 		// A capture older than the last clear the cache showed is stale: a
@@ -530,17 +541,18 @@ func (d *TransitionDaemon) bootAttention(inst *Instance, to string, captured *Ho
 	} else if !ok {
 		s.hookAt = time.Time{}
 	}
+	s.last = ""
+	switch {
+	case !s.hookAt.IsZero() && s.clearAt.Sub(s.hookAt) < blockingHookGrace:
+		s.last = bootAttentionID(since, "hook", s.hookAt)
+	case pane != "":
+		s.last = bootAttentionID(since, pane, s.paneAt)
+	}
 	if d.bootPanes == nil {
 		d.bootPanes = map[string]bootPaneSample{}
 	}
 	d.bootPanes[inst.ID] = s
-	if !s.hookAt.IsZero() && s.clearAt.Sub(s.hookAt) < blockingHookGrace {
-		return bootAttentionID(since, "hook", s.hookAt)
-	}
-	if pane != "" {
-		return bootAttentionID(since, pane, s.paneAt)
-	}
-	return ""
+	return s.last
 }
 
 func bootAttentionID(since time.Time, kind string, at time.Time) string {
@@ -582,6 +594,7 @@ func (d *TransitionDaemon) adoptToldAttention(id, current, told string) bool {
 	default:
 		s.paneAt = toldAt
 	}
+	s.last = told
 	d.bootPanes[id] = s
 	return true
 }
