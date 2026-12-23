@@ -314,6 +314,22 @@ func readUntokenedStart(id, suffix string) (time.Time, bool) {
 	return start.At, true
 }
 
+// untokenedSpawnKeyPart is the part of a poll key for inst's untokened spawn
+// record (a Claude child), "" when it has none: "|spawn@<UnixNano>". It goes
+// right after the empty transcript signal and before any attention part, so a
+// key without it, once the record is swept, is a prefix of the key with it
+// and reads as no news.
+func untokenedSpawnKeyPart(inst *Instance) string {
+	if !IsClaudeCompatible(inst.Tool) {
+		return ""
+	}
+	at, ok := readUntokenedStart(inst.ID, untokenedSpawnSuffix)
+	if !ok {
+		return ""
+	}
+	return "|spawn@" + strconv.FormatInt(at.UnixNano(), 10)
+}
+
 func clearUntokenedStart(id string) {
 	for _, suffix := range []string{untokenedSpawnSuffix, untokenedBootSuffix} {
 		if path, err := runtimeTokenPath(untokenedStartDir, id, suffix); err == nil {

@@ -1247,6 +1247,7 @@ func (d *TransitionDaemon) seedTurnBaseline(profile string, byID map[string]*Ins
 		}
 		key := to + "|" + signal
 		if signal == "" {
+			key += untokenedSpawnKeyPart(inst)
 			// A quiet boot's menu or permission prompt (bootAttention) is
 			// seeded as told only when the last wake carried it.
 			if attention := d.bootAttention(inst, to, nil, time.Now()); attention != "" && notified && d.adoptToldAttention(id, attention, told) {
@@ -1348,6 +1349,10 @@ func (d *TransitionDaemon) recordTerminalTurns(
 		}
 		key := to + "|" + signal
 		if signal == "" && pi == nil {
+			// A replacement spawn keeps the status and the empty signal of the
+			// boot before it: the spawn is part of the key, so the key that
+			// boot committed does not hide the replacement's first edge.
+			key += untokenedSpawnKeyPart(inst)
 			// A quiet boot keeps its status and its empty signal when a menu
 			// opens or a permission hook fires; what asks for an answer is
 			// part of the key, so the key the dropped boot committed does not
