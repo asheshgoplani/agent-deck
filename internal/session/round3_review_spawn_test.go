@@ -14,7 +14,7 @@ func TestRound3ReviewWrappedRestartRechecksFirstMenu(t *testing.T) {
 
 	// Restart keeps the persisted status waiting and replaces the spawn record.
 	// The replacement draws a startup menu without a terminal hook or transcript.
-	clearUntokenedStart(boot.child.ID)
+	clearUntokenedRecords(boot.child.ID)
 	spawned := now.Add(-2 * time.Second)
 	boot.untokenedSpawn(t, spawned)
 	boot.hookEvent("SessionStart", spawned.Add(time.Second))

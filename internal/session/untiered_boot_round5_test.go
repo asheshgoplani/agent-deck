@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -53,7 +54,7 @@ func TestUntieredBootEdge_ReplacementSpawnBootIsQuiet(t *testing.T) {
 	poll()
 	b.wantQuiet(t)
 
-	clearUntokenedStart(b.child.ID)
+	clearUntokenedRecords(b.child.ID)
 	spawned := now.Add(-2 * time.Second)
 	b.untokenedSpawn(t, spawned)
 	b.hookEvent("SessionStart", spawned.Add(time.Second))
@@ -61,11 +62,11 @@ func TestUntieredBootEdge_ReplacementSpawnBootIsQuiet(t *testing.T) {
 		poll()
 	}
 	b.wantQuiet(t)
-	if bootOf, ok := readUntokenedStart(b.child.ID, untokenedBootSuffix); !ok || !bootOf.Equal(spawned) {
+	if bootOf, ok := readUntokenedRecord(b.child.ID, ".boot"); !ok || !bootOf.Equal(spawned) {
 		t.Fatalf("the replacement's boot must be confirmed for its own spawn: %v %v", bootOf, ok)
 	}
 
-	clearUntokenedStart(b.child.ID)
+	clearUntokenedRecords(b.child.ID)
 	poll()
 	poll()
 	b.wantQuiet(t)
@@ -82,7 +83,7 @@ func TestUntieredBootEdge_SweptRecordWithMenuOpenIsQuiet(t *testing.T) {
 	b.pane = SubstateInteractiveMenu
 	poll()
 	b.wantWakes(t, 1, "the menu")
-	clearUntokenedStart(b.child.ID)
+	clearUntokenedRecords(b.child.ID)
 	poll()
 	poll()
 	b.wantWakes(t, 1, "the menu, its spawn record swept")
@@ -219,4 +220,33 @@ func TestUntieredBootEdge_SameKindBlockingHooksAreDistinct(t *testing.T) {
 	b.hookEvent("PermissionRequest", first.Add(500*time.Millisecond))
 	poll()
 	b.wantWakes(t, 2, "a second request 500 ms later")
+}
+
+// readUntokenedRecord and clearUntokenedRecords read and remove
+// runtime/untokened-start/<id><suffix> by its literal path, so the tests
+// build on main and fail there by assertion.
+func readUntokenedRecord(id, suffix string) (time.Time, bool) {
+	path, err := runtimeTokenPath("untokened-start", id, suffix)
+	if err != nil {
+		return time.Time{}, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	var rec struct {
+		At time.Time `json:"at"`
+	}
+	if json.Unmarshal(data, &rec) != nil || rec.At.IsZero() {
+		return time.Time{}, false
+	}
+	return rec.At, true
+}
+
+func clearUntokenedRecords(id string) {
+	for _, suffix := range []string{".json", ".boot"} {
+		if path, err := runtimeTokenPath("untokened-start", id, suffix); err == nil {
+			_ = os.Remove(path)
+		}
+	}
 }

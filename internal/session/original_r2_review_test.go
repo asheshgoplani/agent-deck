@@ -95,7 +95,7 @@ func TestOriginalR2ReviewUntokenedRestartRecordsAfterPreparation(t *testing.T) {
 	if preparedAt.IsZero() {
 		t.Fatal("plugin preparation did not run")
 	}
-	spawnedAt, ok := readUntokenedStart(inst.ID, untokenedSpawnSuffix)
+	spawnedAt, ok := readUntokenedRecord(inst.ID, ".json")
 	if !ok || spawnedAt.Before(preparedAt) {
 		t.Fatalf("spawn record = %v, plugin preparation reached at %v", spawnedAt, preparedAt)
 	}
