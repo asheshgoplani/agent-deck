@@ -25,16 +25,26 @@ func TestIssue3634_ObsoleteListingKeepsSurvivorEvidence(t *testing.T) {
 		list func(t *testing.T, socket string, during func())
 	}{
 		{"snapshot", func(t *testing.T, socket string, during func()) {
-			run := pollSnapshotRun
+			// The kill comes from another goroutine, as in the product: its
+			// note waits for the snapshot lock after the generation moved.
+			run, done := pollSnapshotRun, make(chan struct{})
 			pollSnapshotRun = func(ctx context.Context, sock string, args []string) ([]byte, error) {
 				out, err := run(ctx, sock, args)
-				during()
+				before := pollStateEpoch.Load()
+				go func() { defer close(done); during() }()
+				for end := time.Now().Add(10 * time.Second); pollStateEpoch.Load() == before; time.Sleep(time.Millisecond) {
+					if time.Now().After(end) {
+						t.Error("the kill did not move the poll generation")
+						break
+					}
+				}
 				return out, err
 			}
 			defer func() { pollSnapshotRun = run }()
 			if err := takePollSnapshot(time.Now(), false); !errors.Is(err, errPollSnapshotRejected) {
 				t.Errorf("takePollSnapshot = %v, want the display data rejected", err)
 			}
+			<-done
 		}},
 		{"prefetched-windows", func(t *testing.T, socket string, during func()) {
 			resetInventoryForTest()
