@@ -726,6 +726,13 @@ type Session struct {
 	// Sandbox sessions enable this so pane-dead detection can restart exited tools.
 	RunCommandAsInitialProcess bool
 
+	// DropInherited names variables Start and RespawnPane remove from what the
+	// pane inherits (the tmux server's environment), before any shell or
+	// profile runs, so a value set later still applies. InheritNotice is a
+	// line shown in the pane first. Both are set for each spawn.
+	DropInherited []string
+	InheritNotice string
+
 	// LaunchEnv is NAME=value pairs Start puts in the environment of the new
 	// session and its first pane process (new-session -e, tmux >= 3.2; see
 	// SupportsLaunchEnv). The pane's shell starts with them set, so nothing
@@ -2512,10 +2519,11 @@ func (s *Session) RespawnPane(command string) error {
 	args := []string{"respawn-pane", "-k", "-t", target}
 	fixedArgs := len(args)
 	if command != "" {
-		wrapped, wrapErr := wrapRespawnCommand(command)
+		wrapped, wrapErr := wrapRespawnCommand(s.withInheritNotice(command))
 		if wrapErr != nil {
 			return wrapErr
 		}
+		wrapped = append(s.dropInheritedArgs(), wrapped...)
 		// Deliver as separate argv tokens (bash, -lc, command) so tmux
 		// execvp()s bash directly as the new pane leader instead of routing
 		// the restart command through the server default-shell. Same #1567 /

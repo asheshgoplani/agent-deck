@@ -59,6 +59,9 @@ func handleDoctor(args []string) {
 	// made here is pane detection only, startup included (#3098).
 	piHooks := piHooksStateForAgentDir(session.PiAgentDir())
 	configWarnings := append(doctorConductorWarnings(config), doctorGroupWarnings(config, storeRoots, storeRootsErr)...)
+	for _, w := range append(session.ConductorInheritedChannelWarnings(), session.UserChannelExports()...) {
+		configWarnings = append(configWarnings, configWarning{State: "warning", Message: w})
+	}
 	// #2334: only users who opted into [tmux] indic_zero_width_marks get a
 	// note on whether their tmux can apply it.
 	var indicMarks *tmux.IndicZeroWidthMarksInfo

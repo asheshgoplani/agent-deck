@@ -29,9 +29,8 @@ func (i *Instance) buildGenericCommand(baseCommand string) string {
 	// tools: setting it on the tmux session after start never reaches the
 	// tool process (#3451). An export, because the capture-resume line below
 	// runs the tool more than once.
-	envPrefix := i.buildEnvSourceCommand() + i.agentDeckEnvExports()
-
 	toolDef := GetToolDef(i.Tool)
+	envPrefix := i.genericEnvPrefix(toolDef)
 	if toolDef == nil {
 		return envPrefix + baseCommand // No custom config, return with env prefix
 	}
@@ -64,7 +63,7 @@ func (i *Instance) buildGenericCommand(baseCommand string) string {
 
 	// No existing session ID - need to capture it on first run
 	// This requires output_format_flag and session_id_json_path
-	if toolDef.OutputFormatFlag == "" || toolDef.SessionIDJsonPath == "" {
+	if !toolDef.capturesSessionID() {
 		// Can't capture session ID, just start normally
 		if dangerousFlag != "" {
 			return envPrefix + baseCommand + " " + dangerousFlag
@@ -118,6 +117,23 @@ func (i *Instance) buildGenericCommand(baseCommand string) string {
 		publish, resumeInvoke, freshInvoke)
 }
 
+// capturesSessionID reports whether the tool's first launch asks it for a
+// session id, which later launches then resume.
+func (d *ToolDef) capturesSessionID() bool {
+	return d != nil && d.ResumeFlag != "" && d.OutputFormatFlag != "" && d.SessionIDJsonPath != ""
+}
+
+// genericEnvPrefix is the env prelude and AGENTDECK_* exports of a custom
+// tool. The capture line starts the tool even when a setup step failed, so
+// resuming the id it captured must too: otherwise the session starts once and
+// dies on every restart. Any other custom tool stops at a failed step.
+func (i *Instance) genericEnvPrefix(def *ToolDef) string {
+	if def.capturesSessionID() {
+		return i.buildUngatedEnvSourceCommand() + i.agentDeckEnvExports()
+	}
+	return i.buildEnvSourceCommand() + i.agentDeckEnvExports()
+}
+
 // buildGenericRespawnCommand is the command a live-pane restart of a resumable
 // [tools.*] tool respawns with: the same env prelude and AGENTDECK_* exports
 // as buildGenericCommand, then the resume invocation for sessionID. The
@@ -130,7 +146,7 @@ func (i *Instance) buildGenericRespawnCommand(toolDef *ToolDef, sessionID string
 	if toolDef.DangerousMode && toolDef.DangerousFlag != "" {
 		dangerous = toolDef.DangerousFlag
 	}
-	return i.buildEnvSourceCommand() + i.agentDeckEnvExports() +
+	return i.genericEnvPrefix(toolDef) +
 		formatGenericResumeCommand(i.Command, toolDef.ResumeFlag, sessionID, dangerous)
 }
 
@@ -270,10 +286,7 @@ func (i *Instance) buildShellPassthroughCommand(baseCommand string) string {
 		if !hasCustomClaudeCommand && i.Account != "" {
 			secureStoragePrefix = fmt.Sprintf("CLAUDE_SECURESTORAGE_CONFIG_DIR=%s ", i.configDirShellExpr(GetClaudeConfigDirForInstance(i)))
 		}
-		execEnvPrefix := ""
-		if flags := telegramExecEnvStripFlags(i); flags != "" {
-			execEnvPrefix = "env " + flags + " "
-		}
+		execEnvPrefix := claudeExecEnvPrefix(i)
 		// Codex bot review (PR #1821): the normal claude spawn path
 		// (buildClaudeCommandWithMessage) resolves the configured
 		// conductor/group/global claude command (e.g. an account-switcher

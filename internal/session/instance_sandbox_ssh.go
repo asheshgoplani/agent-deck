@@ -272,17 +272,9 @@ func (i *Instance) launchShellEnabled() bool {
 // double-wrapping). SSH remote sessions are also excluded because the remote
 // SSH invocation should handle the login shell setup.
 func (i *Instance) wrapLaunchShell(command string) string {
-	if command == "" || i.IsSandboxed() || !i.launchShellEnabled() {
+	shell := i.launchShellPath()
+	if command == "" || shell == "" {
 		return command
-	}
-	// Don't wrap shell sessions or SSH sessions
-	if i.Tool == "shell" || i.SSHHost != "" {
-		return command
-	}
-	// Get the shell from environment, default to bash
-	shell := os.Getenv("SHELL")
-	if shell == "" {
-		shell = "/bin/bash"
 	}
 	// Escape single quotes in the command for safe shell quoting
 	escaped := strings.ReplaceAll(command, "'", "'\"'\"'")
@@ -290,6 +282,20 @@ func (i *Instance) wrapLaunchShell(command string) string {
 		return fmt.Sprintf("%s -il -c 'if [ -f ~/.bashrc ]; then source ~/.bashrc; fi; %s'", shell, escaped)
 	}
 	return fmt.Sprintf("%s -il -c '%s'", shell, escaped)
+}
+
+// launchShellPath returns the shell wrapLaunchShell runs this session's
+// command in, or "" when it does not wrap it.
+func (i *Instance) launchShellPath() string {
+	// Don't wrap shell sessions or SSH sessions
+	if i.IsSandboxed() || !i.launchShellEnabled() || i.Tool == "shell" || i.SSHHost != "" {
+		return ""
+	}
+	// Get the shell from environment, default to bash
+	if shell := os.Getenv("SHELL"); shell != "" {
+		return shell
+	}
+	return "/bin/bash"
 }
 
 // prepareCommand applies the full command wrapping chain: user wrapper → sandbox → ignore-suspend.

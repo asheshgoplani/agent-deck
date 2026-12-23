@@ -1254,7 +1254,7 @@ func handleConductorStatus(_ string, args []string) {
 					cs.SessionDone = true
 					cs.SessionTitle = inst.Title
 					_, cs.TitleMismatch = inst.ConductorTitleDrift()
-					cs.ChannelWarnings = inst.ChannelStateWarnings()
+					cs.ChannelWarnings = append(inst.ChannelStateWarnings(), inst.InheritedChannelWarnings()...)
 					if ids := session.ConductorSessionIDs(instances, meta.Name); len(ids) > 1 {
 						cs.DuplicateSessionIDs = ids
 					}
