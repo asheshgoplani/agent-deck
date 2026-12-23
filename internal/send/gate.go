@@ -117,6 +117,9 @@ func ComposerAtInput(tool, content string) bool {
 // the input surface refuses for every family, before any family's own
 // reader is asked (approvalPanel).
 func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own *ownText) bool {
+	if tool == GateCodex {
+		content = tmux.CodexPlainComposer(content)
+	}
 	lines := trimmedLines(content)
 	if _, panel := approvalPanel(tool, lines, patterns, own); panel {
 		return false
@@ -696,6 +699,11 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		return false, refuse(false, fmt.Sprintf("pane unreadable before %s (%v)", stageName(stage), captureErr))
 	}
 	content := tmux.StripANSI(raw)
+	if g.tool == GateCodex {
+		// The rows above the input row are remembered with the first batch:
+		// both frames in the one layout composerAtInput reads.
+		content = tmux.CodexPlainComposer(content)
+	}
 	ok, pending := g.allows(raw, content, stage)
 	if !ok {
 		if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {
