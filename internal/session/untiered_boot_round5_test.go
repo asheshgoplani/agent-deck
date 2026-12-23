@@ -1,6 +1,8 @@
 package session
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -67,4 +69,31 @@ func TestUntieredBootEdge_ReplacementSpawnBootIsQuiet(t *testing.T) {
 	poll()
 	poll()
 	b.wantQuiet(t)
+}
+
+// Case 3: a blocking event of the previous process, before the fresh-start
+// token, is not this boot's attention: the boot still gets its info line.
+func TestFreshStartBoot_EarlierBlockingEventIsStillBoot(t *testing.T) {
+	f := newTurnTestFixture(t)
+	st := stubRestartPIDs(t)
+	st.substate = string(SubstateIdleAtEmptyPrompt)
+	f.freshStart(time.Now().Add(-10 * time.Second))
+	if err := os.MkdirAll(filepath.Dir(hookStatusFilePath(f.child.ID)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	appendHookHistoryLine(t, f.child.ID, "PermissionRequest", time.Now().Add(-time.Minute))
+	tok, ok := readFreshStartToken(f.child.ID)
+	if !ok {
+		t.Fatal("missing fresh-start token")
+	}
+	zero := uint64(0)
+	tok.TurnSeq = &zero
+	writeTokenFile(freshStartDir, f.child.ID, ".json", tok)
+	st.hook = sessionStartNow()
+	appendHookHistoryLine(t, f.child.ID, "SessionStart", time.Now())
+	f.turnSeqFile(t, 0)
+	f.d.recordTerminalTurns("default", f.byID, f.status("waiting"), nil)
+	if got := f.pending(t); len(got) != 1 || got[0] != freshStartLine || *f.sends != 0 {
+		t.Fatalf("the boot after an earlier process's request: records=%q wakes=%d", got, *f.sends)
+	}
 }

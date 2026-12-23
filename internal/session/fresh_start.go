@@ -221,8 +221,10 @@ const (
 // judgeFreshStart decides a flip of inst to `to` at ts against its token.
 // substate is what the pass cached for the pane; with nothing cached (the TUI
 // owns the statuses, or the pane read recognised nothing) the pane is read.
-// captured is the hook the daemon read for this pass: a blocking event there
-// is news even when an async SessionStart has since landed over it.
+// A blocking event of this process (latestBlockingHook: captured, the hook
+// file or the history) that no later event answered is news: captured is the
+// hook the daemon read for this pass, and an async SessionStart can land over
+// it in the file before the history line is the only record of it.
 // SessionStart reads as waiting before Claude draws its input box, so a pane
 // that still shows nothing is not yet the boot. Nor is the empty prompt until
 // a turn would be seen right now (freshStartHooksSeen): otherwise a kickoff
@@ -232,7 +234,10 @@ const (
 // the token and is news, so a later prompt adds no line after it.
 func judgeFreshStart(inst *Instance, to string, ts time.Time, substate string, captured *HookStatus) (freshStartToken, freshStartVerdict) {
 	tok, ok := readFreshStartToken(inst.ID)
-	if !ok || ts.Before(tok.At.Truncate(time.Second)) || blockingHookSince(captured, tok) {
+	if !ok || ts.Before(tok.At.Truncate(time.Second)) {
+		return tok, freshStartNews
+	}
+	if _, blocked := latestBlockingHook(inst.ID, captured, tok.At); blocked {
 		return tok, freshStartNews
 	}
 	st := normalizeStatusString(to)
