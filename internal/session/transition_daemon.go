@@ -56,8 +56,10 @@ const (
 )
 
 type hookTransitionCandidate struct {
-	ToStatus  string
-	Timestamp time.Time
+	// ReceivedAt is the hook record's exact time (zero when it has none).
+	ReceivedAt time.Time
+	ToStatus   string
+	Timestamp  time.Time
 	// Event is the hook event behind the candidate (Stop, PermissionRequest,
 	// Notification, ...). Empty for candidates built without one.
 	Event string
@@ -1250,7 +1252,9 @@ func (d *TransitionDaemon) seedTurnBaseline(profile string, byID map[string]*Ins
 			key += untokenedSpawnKeyPart(inst)
 			// A quiet boot's menu or permission prompt (bootAttention) is
 			// seeded as told only when the last wake carried it.
-			if attention := d.bootAttention(inst, to, nil, time.Now()); attention != "" && notified && d.adoptToldAttention(id, attention, told) {
+			attention := d.bootAttention(inst, to, nil, time.Now())
+			if notified && told != "" && ((attention != "" && d.adoptToldAttention(id, attention, told)) ||
+				(attention == "" && d.keepUnreadAttention(inst, told))) {
 				key += "|" + told
 			}
 		}
@@ -2158,7 +2162,7 @@ func (d *TransitionDaemon) emitHookTransitionCandidates(
 		// The candidate's event goes along: the hook file it came from can
 		// hold a later event by now (an async SessionStart over a
 		// PermissionRequest), and the boot judges must still see it.
-		captured := &HookStatus{Status: candidate.ToStatus, Event: candidate.Event, UpdatedAt: candidate.Timestamp}
+		captured := &HookStatus{Status: candidate.ToStatus, Event: candidate.Event, UpdatedAt: candidate.Timestamp, ReceivedAt: candidate.ReceivedAt}
 		_, _ = d.emitTurnWith(profile, inst, byID, string(StatusRunning), to, candidate.Timestamp, false, nil, captured)
 	}
 }
@@ -2205,7 +2209,7 @@ func terminalHookTransitionCandidate(tool string, hs *HookStatus) (hookTransitio
 	case "claude", "antigravity":
 		// SessionStart is intentionally excluded (initial prompt isn't task completion).
 		if event == "stop" || event == "permissionrequest" || event == "notification" {
-			return hookTransitionCandidate{ToStatus: to, Timestamp: hs.UpdatedAt, Event: hs.Event}, true
+			return hookTransitionCandidate{ToStatus: to, Timestamp: hs.UpdatedAt, ReceivedAt: hs.ReceivedAt, Event: hs.Event}, true
 		}
 	case "codex":
 		if isCodexTerminalHookEvent(event) {

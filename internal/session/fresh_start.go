@@ -620,12 +620,45 @@ func (d *TransitionDaemon) adoptToldAttention(id, current, told string) bool {
 		if diff := curAt.Sub(toldAt); diff > sameHookEventSlack || diff < -sameHookEventSlack {
 			return false
 		}
+		if !curAt.Equal(toldAt) {
+			// The told event has its own history line: current is another.
+			for _, ev := range restartHookHistory(id) {
+				if ev.At.Equal(toldAt) && hookEventBlocksTurn(ev.Event) {
+					return false
+				}
+			}
+		}
 		s.hookAt = toldAt
 	default:
 		s.paneAt = toldAt
 	}
 	s.last = told
 	d.bootPanes[id] = s
+	return true
+}
+
+// keepUnreadAttention seeds told, the last wake's identity, when the first
+// pass after a daemon restart could not read the child: its instance was busy
+// or its pane unrecognisable. That is no evidence that the attention is gone.
+func (d *TransitionDaemon) keepUnreadAttention(inst *Instance, told string) bool {
+	kind, at, ok := splitBootAttentionID(told)
+	since, quiet := quietBootSince(inst)
+	if !ok || !quiet {
+		return false
+	}
+	kind, ok = strings.CutPrefix(kind, fmt.Sprintf("%s%d:", bootAttentionPrefix, since.UnixNano()))
+	s, read := d.bootPanes[inst.ID]
+	if !ok || !s.clearAt.IsZero() || (read && !strings.HasPrefix(kind, "pane:")) {
+		return false
+	}
+	s.since, s.last = since, told
+	if strings.HasPrefix(kind, "pane:") {
+		s.pane, s.paneAt = kind, at
+	}
+	if d.bootPanes == nil {
+		d.bootPanes = map[string]bootPaneSample{}
+	}
+	d.bootPanes[inst.ID] = s
 	return true
 }
 
