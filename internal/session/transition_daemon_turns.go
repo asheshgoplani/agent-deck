@@ -4,6 +4,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/comms"
 )
 
 // emitTurn is the single producer chokepoint for a child's finished turn
@@ -21,7 +23,8 @@ import (
 //     carries the child's text. A completion sentinel makes that one record
 //     a finished record (no separate transition record).
 //
-// Tools without a readable Claude transcript take the legacy path: the size
+// Except for a verified Codex reply, tools without a readable Claude
+// transcript take the legacy path: the size
 // or Codex signal, no text, treated as urgent. That is today's behaviour,
 // except for a restart's boot (#2792) and a fresh start's boot (#2954), which
 // are not turns.
@@ -103,7 +106,11 @@ func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID ma
 		// the notifier's dedup is the bound.
 		classified = false
 	}
-	if strings.EqualFold(strings.TrimSpace(inst.Tool), "pi") {
+	var codexHook *HookStatus
+	if IsCodexCompatible(inst.Tool) {
+		codexHook = readHookStatusFile(inst.ID)
+		event.LastOutputHash = codexSignalForHook(inst, codexHook)
+	} else if strings.EqualFold(strings.TrimSpace(inst.Tool), "pi") {
 		event.LastOutputHash = piv.Signal // from the one snapshot; "" is the fallback
 	} else {
 		event.LastOutputHash = transitionEventOutputHash(inst)
@@ -159,6 +166,29 @@ func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID ma
 		return event, true
 	}
 
+	var commitCodex func(TransitionNotificationEvent)
+	if !classified && IsCodexCompatible(inst.Tool) {
+		hookSignal := event.LastOutputHash
+		facts, classified = codexReplyFacts(inst, codexHook, hookSignal)
+		if classified {
+			event.Trigger, event.FromID = facts.Trigger, facts.FromID
+		}
+		// Issue #2900: a Codex turn whose hook evidence is stale carries a
+		// signal minted from its observed run, and a late hook completion of
+		// a run already recorded that way is absorbed.
+		var absorb bool
+		absorb, commitCodex = d.codexTurnGate(profile, inst, &event, time.Now())
+		if absorb {
+			event.DeliveryResult = transitionDeliveryDropped
+			return event, true
+		}
+		// A stale hook replaced by a run signal belongs to a previous turn.
+		if event.LastOutputHash != hookSignal {
+			classified = false
+			event.Trigger, event.FromID = "", ""
+		}
+	}
+
 	if !classified {
 		// A readable Claude transcript with no reply and an empty prompt is
 		// a silent settle, not a finished turn. The flush window has already
@@ -180,16 +210,10 @@ func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID ma
 		}
 		// Legacy signal, no text: emit as before. The notifier's dedup is the
 		// only improvement available without a transcript.
-		// Issue #2900: a Codex turn whose hook evidence is stale carries a
-		// signal minted from its observed run, and a late hook completion of
-		// a run already recorded that way is absorbed.
-		absorb, commitCodex := d.codexTurnGate(profile, inst, &event, time.Now())
-		if absorb {
-			event.DeliveryResult = transitionDeliveryDropped
-			return event, true
-		}
 		result := d.notifier.NotifyTransition(event)
-		commitCodex(result)
+		if commitCodex != nil {
+			commitCodex(result)
+		}
 		if result.DeliveryResult == transitionDeliveryCommitted {
 			_ = BumpInboxStats(statsParent, func(s *InboxStats) { s.RecordsLegacy++ })
 		}
@@ -324,6 +348,9 @@ func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID ma
 	} else {
 		result = d.notifier.NotifyTransition(event)
 	}
+	if commitCodex != nil {
+		commitCodex(result)
+	}
 	if result.DeliveryResult == transitionDeliveryFailed {
 		return result, false
 	}
@@ -369,6 +396,26 @@ func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID ma
 		d.commsInboxOnlyEdge(inst, from, to, event.Timestamp)
 	}
 	return result, true
+}
+
+// codexReplyFacts binds the reply and the completed signal to one snapshot.
+// Keep the ledger's opaque turn key so an enrolled parent sees one answer
+// even when both its inbox and its ledger contain the turn.
+func codexReplyFacts(inst *Instance, hs *HookStatus, signal string) (TurnFacts, bool) {
+	if signal == "" || hs == nil || hs.CodexCompletedGeneration == "" ||
+		hs.CodexCompletedGeneration != hs.CodexStartedGeneration || hs.SessionID != inst.CodexSessionID ||
+		!ValidRemoteSessionID(hs.CodexReplyFrom) || hs.CodexReplyText == "" {
+		return TurnFacts{}, false
+	}
+	facts := TurnFacts{
+		Trigger: TurnTriggerSend, FromID: hs.CodexReplyFrom,
+		UUID: comms.Key(comms.KindTurn, inst.ID, "codex", hs.CodexCompletedGeneration),
+		Text: hs.CodexReplyText, TextHash: turnTextHash(hs.CodexReplyText), Question: textAsksParent(hs.CodexReplyText),
+	}
+	if hs.DoneStatus != "" {
+		facts.Done, facts.HasDone = DoneSignal{Status: hs.DoneStatus, Summary: hs.DoneSummary}, true
+	}
+	return facts, true
 }
 
 // journaledThisRun reports whether emitTurn journaled turn uuid for the

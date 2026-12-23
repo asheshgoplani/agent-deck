@@ -22,6 +22,12 @@ type envCacheEntry struct {
 	// larger half of a sustained 150-350% CPU subprocess storm.
 	found bool
 	time  time.Time
+	// young marks an entry stored in the first envYoungWindow after this
+	// Session first cached anything (a fresh Session after a storage reload).
+	// A value read that soon can predate another process's SetField, which
+	// commits the db first and writes the pane env after, so it keeps the
+	// short TTL instead of the 5 min host-owned one.
+	young bool
 }
 
 // ReconnectSession creates a Session object for an existing tmux session
@@ -284,6 +290,12 @@ func KillSessionsWithEnvValue(envKey, envValue, excludeName string) {
 		return
 	}
 
+	killed := false
+	defer func() {
+		if killed {
+			noteSessionStateChanged(socket)
+		}
+	}()
 	for _, name := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		if name == "" || name == excludeName {
 			continue
@@ -310,6 +322,7 @@ func KillSessionsWithEnvValue(envKey, envValue, excludeName string) {
 				// Bounded — see tmuxMutationTimeout. Best-effort already (error
 				// discarded), so a timeout changes nothing but the wait.
 				_ = runBoundedMutation(socket, "kill-session", "-t", name)
+				killed = true
 			}
 		}
 	}
@@ -415,7 +428,8 @@ func sessionEnvironmentValue(output, key string) string {
 }
 
 // GetEnvironment gets an environment variable from this tmux session.
-// Uses a cache (30s for hits, 5s for misses — issue #1728) to avoid spawning
+// Uses a cache (30s for hits, 5 min for hits of hostOwnedEnvKeys, 5s for
+// misses — issues #1728, #3657) to avoid spawning
 // tmux show-environment subprocesses on every poll cycle. Call
 // InvalidateEnvCache() after SetEnvironment to clear.
 func (s *Session) GetEnvironment(key string) (string, error) {
@@ -425,11 +439,7 @@ func (s *Session) GetEnvironment(key string) (string, error) {
 	s.envCacheMu.RLock()
 	if s.envCache != nil {
 		if entry, ok := s.envCache[key]; ok {
-			ttl := envCacheTTL
-			if !entry.found {
-				ttl = envNegativeCacheTTL
-			}
-			if time.Since(entry.time) < ttl {
+			if time.Since(entry.time) < envEntryTTL(key, entry) {
 				s.envCacheMu.RUnlock()
 				if !entry.found {
 					return "", fmt.Errorf("variable not found: %s", key)
@@ -465,6 +475,10 @@ func (s *Session) storeEnvCacheEntry(key string, entry envCacheEntry) {
 	if s.envCache == nil {
 		s.envCache = make(map[string]envCacheEntry)
 	}
+	if s.envCacheSince.IsZero() {
+		s.envCacheSince = entry.time
+	}
+	entry.young = entry.time.Sub(s.envCacheSince) < envYoungWindow
 	s.envCache[key] = entry
 	s.envCacheMu.Unlock()
 }
@@ -474,5 +488,6 @@ func (s *Session) storeEnvCacheEntry(key string, entry envCacheEntry) {
 func (s *Session) InvalidateEnvCache() {
 	s.envCacheMu.Lock()
 	s.envCache = nil
+	s.envCacheSince = time.Time{}
 	s.envCacheMu.Unlock()
 }

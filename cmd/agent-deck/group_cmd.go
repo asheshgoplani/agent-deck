@@ -683,7 +683,7 @@ func handleGroupCreate(profile string, args []string) {
 	}
 
 	// Load sessions and groups
-	storage, err := session.NewStorageWithProfile(profile)
+	storage, err := session.OpenStorage(profile, session.MayCreateProfile) // the first group creates the profile (#3579)
 	if err != nil {
 		out.Error(fmt.Sprintf("failed to initialize storage: %v", err), ErrCodeNotFound)
 		exitCLI(1)

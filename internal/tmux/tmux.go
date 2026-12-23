@@ -581,6 +581,27 @@ type Session struct {
 	// phase 1 and Instance.TmuxSocketName. Never mutate after Start().
 	SocketName string
 
+	// ackGen is the revision of everything that decides the seen mark:
+	// mark writes (Acknowledge, ResetAcknowledged, ...), every busy sample,
+	// a new pane (Start, RespawnPane, the startup-timeout hold) and the
+	// hook records and lifecycle inputs the session layer feeds
+	// (BumpAckGeneration, BumpAckLifecycle). Always bumped under ackMu
+	// (and mu for pane-side inputs), read without either, so a caller can
+	// decide under its own lock and apply the mark later only if nothing
+	// landed meanwhile (ReconcileAcknowledgedRev, CommitAtRevision).
+	ackGen atomic.Uint64
+	// ackMu orders every revision bump against a mark write and against a
+	// caller's commit: the write checks the revision, writes and returns
+	// the new one under it, so an input lands wholly before (the write is
+	// rejected) or after (the revision moves past the one returned).
+	// hookBumps counts the hook bumps, so ackGen minus hookBumps moves only
+	// on pane-side and lifecycle inputs (AckRevision). Never held across
+	// tmux I/O, only short in-memory steps and the leaf Instance.visitMu:
+	// lock order is Instance.mu, then mu, then ackMu, then Instance.visitMu
+	// (Instance.mu may take ackMu without mu).
+	ackMu     sync.Mutex
+	hookBumps uint64 // guarded by ackMu
+
 	// mu protects all mutable fields below from concurrent access
 	mu sync.Mutex
 
@@ -787,6 +808,8 @@ type Session struct {
 	// Environment variable cache (reduces tmux show-environment subprocess spawns)
 	envCache   map[string]envCacheEntry
 	envCacheMu sync.RWMutex
+	// envCacheSince is when the first entry was stored (see envCacheEntry.young).
+	envCacheSince time.Time
 
 	// injectStatusLine controls whether ConfigureStatusBar actually modifies tmux.
 	// When false, the status bar configuration is skipped entirely.
@@ -828,8 +851,45 @@ const (
 	// within seconds; in-process SetEnvironment invalidates the entry
 	// immediately, so the common bind path never waits this out.
 	envNegativeCacheTTL = 5 * time.Second
-	startupStateWindow  = 2 * time.Minute
+	// hostOwnedEnvCacheTTL is how long a found value of a variable in
+	// hostOwnedEnvKeys is trusted (#3657). Only agent-deck's own host-side
+	// SetEnvironment writes those: in this process that drops the entry at
+	// once, and another process that writes one also writes the state db,
+	// which makes a TUI or web reload rebuild the Session with an empty cache.
+	// Re-reading them every envCacheTTL was most of an idle TUI's tmux
+	// clients (one show-environment per Claude session every 30 s).
+	hostOwnedEnvCacheTTL = 5 * time.Minute
+	startupStateWindow   = 2 * time.Minute
+	// envYoungWindow bounds how long after its first env read a Session's
+	// entries stay on the short TTL (#3657 review: cross-process SetField gap).
+	envYoungWindow = 30 * time.Second
 )
+
+// hostOwnedEnvKeys are the session variables that only agent-deck itself
+// sets, from outside the pane (no tool or pane wrapper writes them).
+var hostOwnedEnvKeys = map[string]bool{"CLAUDE_SESSION_ID": true}
+
+// envCacheTTLFor is how long a cached GetEnvironment answer for key is
+// trusted.
+func envCacheTTLFor(key string, found bool) time.Duration {
+	switch {
+	case !found:
+		return envNegativeCacheTTL
+	case hostOwnedEnvKeys[key]:
+		return hostOwnedEnvCacheTTL
+	default:
+		return envCacheTTL
+	}
+}
+
+// envEntryTTL is envCacheTTLFor, except a young entry never gets the long
+// host-owned TTL.
+func envEntryTTL(key string, e envCacheEntry) time.Duration {
+	if e.young && e.found {
+		return envCacheTTL
+	}
+	return envCacheTTLFor(key, e.found)
+}
 
 // invalidateCache clears the CapturePane cache.
 // MUST be called after any action that might change terminal content.
@@ -1118,6 +1178,9 @@ func (s *Session) Start(command string) error {
 	// Defense in depth against the 2026-04-17 three-cascade bug.
 	// See assertTestTmuxIsolation for the full rationale.
 	assertTestTmuxIsolation()
+	// A new session changes the session listing and snapshot this process
+	// may have cached a moment ago; make the next poll read tmux again.
+	defer noteSessionStateChanged(s.SocketName)
 
 	// #1713: resolve and validate the working directory BEFORE mutating session
 	// state or spawning anything. tmux does NOT fail when -c points at a missing
@@ -1134,8 +1197,8 @@ func (s *Session) Start(command string) error {
 		if !s.WorkDirIsPlaceholder {
 			statusLog.Warn("tmux_start_refused_bad_workdir",
 				slog.String("session", logging.SanitizeValue(s.Name)),
-				slog.String("requested_workdir", logValue(s.diagnostic(s.WorkDir))),
-				slog.String("error", logValue(s.diagnostic(workDirErr.Error()))))
+				slog.String("requested_workdir", s.diagnostic(s.WorkDir)),
+				slog.String("error", s.diagnostic(workDirErr.Error())))
 			return workDirErr
 		}
 		// An SSH session's local path is a placeholder: the pane only runs an
@@ -1143,8 +1206,8 @@ func (s *Session) Start(command string) error {
 		// Keep tmux's historical $HOME landing, but say so instead of hiding it.
 		statusLog.Warn("tmux_start_placeholder_workdir_fallback",
 			slog.String("session", logging.SanitizeValue(s.Name)),
-			slog.String("requested_workdir", logValue(s.diagnostic(workDir))),
-			slog.String("error", logValue(s.diagnostic(workDirErr.Error()))))
+			slog.String("requested_workdir", s.diagnostic(workDir)),
+			slog.String("error", s.diagnostic(workDirErr.Error())))
 		home, homeErr := resolveStartWorkDir(os.Getenv("HOME"))
 		if homeErr != nil {
 			return workDirErr
@@ -1164,6 +1227,7 @@ func (s *Session) Start(command string) error {
 	s.startupTimedOut = false
 	s.lastStableStatus = "waiting"
 	s.stateTracker = nil
+	s.bumpAckPaneLocked()
 	s.cachedPromptDetector = nil
 	s.cachedPromptDetectorTool = ""
 	s.mu.Unlock()
@@ -1515,21 +1579,13 @@ func (s *Session) Start(command string) error {
 	return nil
 }
 
-// logValue keeps a user-provided value (a path, or an error text that
-// repeats one) on one log line: control characters are escaped by
-// logging.SanitizeValue, and no raw CR or LF is left either way.
-func logValue(v string) string {
-	v = logging.SanitizeValue(v)
-	v = strings.ReplaceAll(v, "\n", "")
-	return strings.ReplaceAll(v, "\r", "")
-}
-
-// diagnostic passes text through DiagnosticRedactor when one is set.
+// diagnostic sanitizes the final log value, including any text produced by
+// the optional prompt redactor.
 func (s *Session) diagnostic(text string) string {
-	if s == nil || s.DiagnosticRedactor == nil {
-		return text
+	if s != nil && s.DiagnosticRedactor != nil {
+		text = s.DiagnosticRedactor(text)
 	}
-	return s.DiagnosticRedactor(text)
+	return logging.SanitizeValue(text)
 }
 
 // killAfterPaneCwdFailure tears down a session whose pane provably landed in a
@@ -1987,6 +2043,9 @@ func (s *Session) enableMouseMode() (complete bool, err error) {
 // processes actually die. tmux kill-session sends SIGHUP which some CLI
 // tools (e.g. Claude Code 2.1.27+) ignore, leaving orphan processes.
 func (s *Session) Kill() error {
+	// The next status pass must not reuse a snapshot that still lists this
+	// session or its pane (#3657).
+	defer noteSessionStateChanged(s.SocketName)
 	// Disconnect control mode pipe
 	if pm := GetPipeManager(); pm != nil {
 		pm.Disconnect(s.Name)
@@ -2416,6 +2475,7 @@ func (s *Session) escalateAfterRespawn(oldPIDs []int, newPIDs []int, probeErr er
 // tmux respawn-pane, leaving orphan processes that consume CPU indefinitely.
 // If old processes survive, we escalate through SIGTERM → SIGKILL.
 func (s *Session) RespawnPane(command string) error {
+	defer noteSessionStateChanged(s.SocketName)
 	if !s.Exists() {
 		return fmt.Errorf("session does not exist: %s", s.Name)
 	}
@@ -2467,15 +2527,20 @@ func (s *Session) RespawnPane(command string) error {
 	// the generation claim: neither path may kill a pane and then publish state
 	// for a different process generation.
 	s.mu.Lock()
+	// A mark decided for the old pane must not land on the new one. Bumped
+	// on the claim, not after the respawn: a visit made while it runs is a
+	// visit to the new pane.
+	s.bumpAckPaneLocked()
 
 	// LOC-4: the respawn command carries the session's env prelude; log the
 	// variable names only, never their values.
-	loggedArgs := logging.RedactCommandEnvArgs(args)
-	if s.DiagnosticCommand != "" && len(loggedArgs) > fixedArgs {
-		loggedArgs = append(loggedArgs[:fixedArgs:fixedArgs], s.DiagnosticCommand)
-	}
-	for k := range loggedArgs {
-		loggedArgs[k] = s.diagnostic(loggedArgs[k])
+	loggedArgs := make([]string, 0, len(args))
+	for k, arg := range args {
+		if k == fixedArgs && s.DiagnosticCommand != "" {
+			loggedArgs = append(loggedArgs, s.diagnostic(s.DiagnosticCommand))
+			break
+		}
+		loggedArgs = append(loggedArgs, s.diagnostic(logging.RedactCommandEnv(arg)))
 	}
 	mcpLog.Debug("respawn_pane_executing", slog.Any("args", loggedArgs))
 	ctx, cancel := context.WithTimeout(context.Background(), tmuxMutationTimeout)

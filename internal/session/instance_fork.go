@@ -233,16 +233,20 @@ func (i *Instance) buildClaudeForkCommandForTarget(target *Instance, opts *Claud
 
 	workDir := target.ProjectPath
 
-	// IMPORTANT: For capture-resume commands (which contain $(...) syntax), we MUST NOT
-	// exec a custom command alias like "cdw".
-	// Reason: Commands with $(...) get wrapped in `bash -c` for fish compatibility (#47),
-	// and shell aliases are not available in non-interactive bash shells. A configured
-	// command that is a real executable (an absolute wrapper path, or a command line
-	// whose first word is on PATH) works under `bash -c`, so it is honoured like a fresh
-	// start; anything else falls back to the literal "claude" binary. The #1822 F3
-	// custom-command gate then applies exactly as in buildClaudeCommandWithMessage.
-	claudeCmd := forkClaudeCommand(target)
-	bashExportPrefix := target.buildBashExportPrefix(claudeCmd != "claude")
+	// A local fork needs the same gateway as its source. It keeps the
+	// source's command as written for restart, separate from the one-shot
+	// fork selectors.
+	var wrapper string
+	if !i.identityRunsElsewhere() && !target.identityRunsElsewhere() {
+		wrapper = i.claudeLaunchWrapper(i.Command)
+	}
+	claudeCmd := wrapper
+	if wrapper == "" {
+		claudeCmd = forkClaudeCommand(target)
+	} else {
+		target.Command = i.Command
+	}
+	bashExportPrefix := target.buildBashExportPrefix(wrapper == "" && claudeCmd != "claude")
 
 	// If no options provided, use defaults from config
 	if opts == nil {
@@ -268,8 +272,7 @@ func (i *Instance) buildClaudeForkCommandForTarget(target *Instance, opts *Claud
 	// #3359: no env prelude here. Start() puts the launch path's own prelude
 	// (buildEnvSourceCommand) in front of this command when it runs it
 	// (consumeClaudeForkStartCommand), built then, once, for the instance as
-	// it is at start (a `session fork --sandbox` sets the sandbox after this
-	// builder ran). That prelude carries the identity export an SSH/sandboxed
+	// it is at start. That prelude carries the identity export an SSH/sandboxed
 	// fork's inline identity flag expands.
 
 	// Pre-generate UUID for forked session to avoid shell uuidgen dependency.
@@ -407,6 +410,25 @@ func inheritForkModel(source *Instance, opts *ClaudeOptions) *ClaudeOptions {
 	return &out
 }
 
+// SandboxForkOptions returns the options for forking i into a sandbox. Only
+// the fork of a one-word Claude wrapper must know it runs in a sandbox before
+// its command is built, so it never inherits the host wrapper; every other
+// fork gets opts unchanged and its sandbox afterwards, as before.
+func (i *Instance) SandboxForkOptions(opts *ClaudeOptions, image string) *ClaudeOptions {
+	if i.claudeLaunchWrapper(i.Command) == "" {
+		return opts
+	}
+	var out ClaudeOptions
+	if opts != nil {
+		out = *opts
+	} else {
+		userConfig, _ := LoadUserConfig()
+		out = *NewClaudeOptions(userConfig)
+	}
+	out.ForkSandbox = NewSandboxConfig(image)
+	return &out
+}
+
 func (i *Instance) createForkedClaudeInstance(
 	newTitle, newGroupPath string,
 	opts *ClaudeOptions,
@@ -418,6 +440,9 @@ func (i *Instance) createForkedClaudeInstance(
 		projectPath = opts.WorkDir
 	}
 	forked := NewInstance(newTitle, projectPath)
+	if opts != nil {
+		forked.Sandbox = opts.ForkSandbox
+	}
 	forked.InstructionsFiles = append([]string(nil), i.InstructionsFiles...) // #3206: a fork keeps its source's instruction files
 	forked.Account = i.Account
 	if newGroupPath != "" {
@@ -456,7 +481,11 @@ func (i *Instance) createForkedClaudeInstance(
 	if err != nil {
 		return nil, "", err
 	}
-	forked.Command = cmd
+	if forked.Command != "" {
+		forked.ForkStartCommand = cmd
+	} else {
+		forked.Command = cmd
+	}
 	// #745: flag Start() to run cmd verbatim. Without this, Start() rebuilds
 	// the command through buildClaudeResumeCommand and silently drops
 	// --resume <parent-id> / --fork-session because the brand-new fork UUID

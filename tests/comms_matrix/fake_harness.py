@@ -96,6 +96,7 @@ def pane(capture, state, state_file=None, tool="claude"):
                     current = wanted
                     sys.stdout.write("\033[2J\033[H" + displays[current])
                     sys.stdout.flush()
+                run_hook_request(capture)
                 if not select.select([fd], [], [], 0.1)[0]:
                     continue
                 data = os.read(fd, 65536)
@@ -115,6 +116,33 @@ def pane(capture, state, state_file=None, tool="claude"):
             driver.kill()
         if old is not None:
             termios.tcsetattr(fd, termios.TCSANOW, old)
+
+
+def run_hook_request(capture):
+    """Run a hook command the way Claude runs its own hooks (issue #3617).
+
+    The rig asks the pane's own agent to fire a hook by writing
+    <capture>.hook.json ({"argv", "env", "stdin"}). The command runs as this
+    pane process's child, with CLAUDE_PID (this process) and
+    CLAUDE_PROJECT_DIR, the pair Claude gives every hook command, so the hook
+    handler can prove it the instance's launched agent. The result lands in
+    <capture>.hook-out.json.
+    """
+    request = Path(capture + ".hook.json")
+    try:
+        req = json.loads(request.read_text())
+    except (OSError, ValueError):
+        return
+    request.unlink()
+    env = dict(os.environ, **req.get("env", {}))
+    env["CLAUDE_PID"], env["CLAUDE_PROJECT_DIR"] = str(os.getpid()), os.getcwd()
+    result = subprocess.run(req["argv"], input=req.get("stdin", "").encode(),
+                            capture_output=True, env=env, timeout=15)
+    out = Path(capture + ".hook-out.json.tmp")
+    out.write_text(json.dumps({"stdout": result.stdout.decode(errors="replace"),
+                               "stderr": result.stderr.decode(errors="replace"),
+                               "code": result.returncode}))
+    out.replace(capture + ".hook-out.json")
 
 
 def start_pi_driver(capture):

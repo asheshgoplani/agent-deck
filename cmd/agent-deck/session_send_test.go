@@ -812,13 +812,14 @@ func TestSendNoWait_ReEntersWhenComposerRendersLate(t *testing.T) {
 		panes[i] = "" // no composer yet
 	}
 	// Index 5: composer renders empty (preflight returns; guard sees no
-	// draft). Index 6: guard capture. Indices 7-10: the sent message sits
-	// unsent at the prompt. Index 11+: Enter accepted, composer clear.
+	// draft). Index 6: guard capture. Index 7: the input gate before the
+	// paste. Indices 8-11: the sent message sits unsent at the prompt.
+	// Index 12+: Enter accepted, composer clear.
 	for i := lateRenderAt; i < n; i++ {
 		statuses[i] = "waiting"
 		panes[i] = "❯ "
 	}
-	for i := 7; i <= 10 && i < n; i++ {
+	for i := 8; i <= 11 && i < n; i++ {
 		panes[i] = "❯ TEST_MSG_616"
 	}
 	mock := &mockSendRetryTarget{statuses: statuses, panes: panes}
@@ -1706,6 +1707,7 @@ func TestExecuteSend_MultilineMessageRefusedOnTruncatedPasteMarker(t *testing.T)
 		statuses: []string{"waiting"},
 		panes: []string{
 			claudeComposer(""),              // guard: composer empty, not busy
+			claudeComposer(""),              // input gate: before the paste
 			"❯ [Pasted text #1 +1 lines]\n", // post-send: truncated marker (message has 2 breaks)
 		},
 	}

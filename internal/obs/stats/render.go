@@ -119,19 +119,11 @@ func pathCell(s string, max int) string {
 	}
 	headWidth := room / 4
 	head := runewidth.Truncate(s, headWidth, "")
-	// The tail: as many trailing runes as fit in the rest.
-	runes := []rune(s)
-	tailWidth := room - runewidth.StringWidth(head)
-	i, w := len(runes), 0
-	for i > 0 {
-		rw := runewidth.RuneWidth(runes[i-1])
-		if w+rw > tailWidth {
-			break
-		}
-		w += rw
-		i--
-	}
-	return head + ellipsis + string(runes[i:])
+	// The tail: as many trailing grapheme clusters as fit in the rest,
+	// measured the way StringWidth measures them, so an emoji with VS16
+	// counts its two cells and is never split from its selector.
+	tail := runewidth.TruncatePrefix(s, room-runewidth.StringWidth(head), "")
+	return head + ellipsis + tail
 }
 
 // heading prints a section title: a plain line in text, "## " in Markdown.

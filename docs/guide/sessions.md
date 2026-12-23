@@ -192,6 +192,18 @@ Waiting sessions appear right in your tmux status bar. Press `Ctrl+b`, release, 
 
 By default the session that started waiting most recently is `[1]`. To order the bar by the session you used most recently instead, like Alt+Tab, set `sort = "last_accessed"` under `[notifications]` in `config.toml` (default: `"waiting"`). Only visits through the agent-deck TUI count: attaching from its session list and jumping with the bar's `Ctrl+b` number keys. Attaching with the `agent-deck` CLI or the web UI does not change the order. `minimal = true` ignores `sort`.
 
+### Show a session in the terminal you are reading
+
+An agent in session A can bring session B up where you read A, and move no other terminal:
+
+```bash
+agent-deck switch B --viewer            # the terminal viewing the calling session
+agent-deck switch B --viewer-of A       # the terminal viewing A
+agent-deck session focus B --attach     # the same; with no viewer the TUI opens B
+```
+
+The most recently active terminal viewing A moves; with none, nothing moves (`switch` exits 4, status `no_viewer`; `session focus --attach` leaves B for the TUI to open on its next refresh). On the same tmux server the client switches like a `Ctrl+b` jump. On another server the agent-deck TUI reattaches to B itself, and a plain terminal is replaced by an attach of B. Only terminals of your own user move, and only to sessions of your profile. `session focus --attach --all-clients` keeps the old behaviour (every terminal on B's tmux server switches). Details: [docs/switch.md](../switch.md).
+
 ## Forking sessions
 
 Press `f` to **quick-fork** the selected session, or `Shift+F` for the fork **dialog** (customize title, group, branch, and toggles). A fork inherits the parent's conversation context through each tool's native fork — supported for **Claude, OpenCode, Pi, Codex, Oh My Pi, and Antigravity** (and Codex-compatible custom tools) across the TUI, CLI (`agent-deck session fork <id>`), and Web UI.
@@ -306,7 +318,9 @@ agent-deck feedback bug --dry-run \
 agent-deck feedback idea --title "Report a problem from the menu bar"
 ```
 
-- A bug report carries the agent-deck version, OS, arch, terminal and the last lines of the agent-deck debug log. Paths under your home become `~`; tokens (also bare vendor keys such as GitLab, Hugging Face, Stripe, Shopify and SendGrid ones), key=value secrets, emails, hostnames and IP addresses are replaced with `<token>`, `<email>`, `<host>`, `<ip>`. Host names from agent-deck's `[remotes]` and your ssh config are replaced wherever a host goes (`ssh x`, `x:/path`, `lookup x`), and as plain words (also next to a dot, as in `x.sock`) only when they are distinctive (a `-`, `.` or digit, or 6+ letters, and not a common word such as `dev` or `mac`); a letters-only ssh `Host` alias that points at another `HostName` (`Host backup office`) is replaced only where a host goes. Logins of `[remotes]` and ssh-config `User` values are replaced as plain words too, except shared ones such as `git` or `root`, which are replaced only in `user@host` and `ssh -l`. Commit shas, sha256 digests and test names stay readable. What you type is scrubbed the same way.
+- If your main SSH config contains any directives, bug and idea previews omit your title, description and other free text. The form shows only SSH status and counts of `Host`, `Include` and `IdentityFile` lines. The reporter never follows includes. If it cannot safely read the main file, it shows the status alone. Follow-up comments also omit free text in both cases. Check the preview with `--dry-run` before sending.
+- With a missing, empty or comment-only SSH config, bug reports include the agent-deck version, OS, arch, terminal and recent debug log metadata. Only the time, severity and recognized component are included. Messages, errors and other log attributes stay local.
+- The scrubber replaces SSH paths with `<path>` and your home directory with `~`. It also removes tokens, key=value secrets, emails, hostnames and IP addresses. It uses agent-deck's `[remotes]` to recognize distinctive host names and logins in prose. Commit hashes, SHA-256 digests and test names stay readable.
 - The issue body stays under 60000 bytes, so every preview can be sent: a very long field is cut and ends with `… (trimmed)`, and the log keeps its newest lines.
 - **You see the full issue text before anything is sent**, and it is filed only when you answer `y` (default N). `--dry-run` prints the exact issue and sends nothing.
 - With `gh` installed and logged in it files with `gh issue create` under your account. Otherwise your browser opens a prefilled new-issue page (the URL stays under 8000 characters; the log is trimmed first) and you press Submit there. `--no-open` prints that URL instead.

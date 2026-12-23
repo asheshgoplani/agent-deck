@@ -806,12 +806,12 @@ func (h *Home) fetchRemoteSessions() tea.Msg {
 		return remoteSessionsFetchedMsg{gen: gen, configErr: err}
 	}
 	// The config is the truth about which remotes exist: close the channel
-	// of any remote that was removed or re-pointed at another host, so it
+	// of any remote that was paused, removed or re-pointed, so it
 	// stops pushing rows into the tree, and remember the names so a push
 	// can be checked against them (#8).
 	var remotes map[string]session.RemoteConfig
 	if config != nil {
-		remotes = config.Remotes
+		remotes = session.ActiveRemotes(config.Remotes)
 	}
 	session.ReconcileRemoteChannels(remotes)
 	configured := make(map[string]struct{}, len(remotes))
@@ -833,7 +833,7 @@ func (h *Home) fetchRemoteSessions() tea.Msg {
 	// make every remote session vanish until the TUI restarts.
 	session.CleanStaleSSHSockets()
 
-	return remoteFetchRoundMsg{gen: gen, fetches: h.remoteFetchCmds(gen, config.Remotes)}
+	return remoteFetchRoundMsg{gen: gen, fetches: h.remoteFetchCmds(gen, remotes)}
 }
 
 // remoteFetchCmds builds one Cmd per configured remote for fetch round gen.
@@ -1163,7 +1163,7 @@ func (h *Home) measureRemoteLatencies() tea.Msg {
 	// (resumeRemotesBackOnline).
 	peers := h.loadTailscalePeers(ctx)
 	for name, rc := range config.Remotes {
-		if h.remoteAuthBlocked(name, rc) {
+		if rc.Paused || h.remoteAuthBlocked(name, rc) {
 			continue
 		}
 		// Only a host whose own poll already failed to dial is skipped, so

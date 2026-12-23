@@ -159,6 +159,11 @@ type ContainerConfig struct {
 	// Set it for non-root images.
 	containerHome string
 
+	// Multi-repo sessions reserve /workspace for the collection of repos.
+	multiRepo bool
+	// Options cannot return errors. Preserve invalid names until Create.
+	mountErr error
+
 	// volumes are bind mounts (host path → container path).
 	volumes []VolumeMount
 
@@ -298,7 +303,8 @@ func WithSSH(path string) ContainerConfigOption {
 func WithVolumeIgnores(dirs []string) ContainerConfigOption {
 	return func(cfg *ContainerConfig) {
 		for _, dir := range dirs {
-			if dir == "" || strings.Contains(dir, "..") || strings.ContainsAny(dir, "/\\") {
+			if !validMountDir(dir) || strings.Contains(dir, "..") {
+				cfg.mountErr = fmt.Errorf("invalid volume ignore directory %q", dir)
 				continue
 			}
 			cfg.anonymousVolumes = append(cfg.anonymousVolumes, filepath.Join(containerWorkDir, dir))
@@ -361,35 +367,96 @@ func WithExtraVolumes(volumes map[string]string) ContainerConfigOption {
 	}
 }
 
+// MultiRepoMount maps a host repo path to its unique directory name and mount
+// point under /workspace.
+type MultiRepoMount struct {
+	HostPath      string
+	DirName       string
+	ContainerPath string
+}
+
+// MultiRepoMounts assigns each host repo path a unique directory name under
+// /workspace, appending -1, -2, ... as needed so generated names never collide
+// with another repo's basename or an already-assigned suffix.
+func MultiRepoMounts(paths []string) []MultiRepoMount {
+	mounts := make([]MultiRepoMount, 0, len(paths))
+	used := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		base := filepath.Base(p)
+		dirname := base
+		for n := 1; used[dirname]; n++ {
+			dirname = fmt.Sprintf("%s-%d", base, n)
+		}
+		used[dirname] = true
+		mounts = append(mounts, MultiRepoMount{
+			HostPath:      p,
+			DirName:       dirname,
+			ContainerPath: filepath.Join(containerWorkDir, dirname),
+		})
+	}
+	return mounts
+}
+
 // WithMultiRepoPaths replaces the default single-project mount with one mount per
 // project path, each under /workspace/<dirname>. The container working directory
 // is set to /workspace so the agent can navigate between repos.
 func WithMultiRepoPaths(paths []string) ContainerConfigOption {
 	return func(cfg *ContainerConfig) {
-		// Remove the default project mount at containerWorkDir
-		newVols := make([]VolumeMount, 0, len(cfg.volumes)+len(paths))
-		for _, v := range cfg.volumes {
-			if v.containerPath == containerWorkDir {
-				continue
+		cfg.multiRepo = true
+		for _, m := range MultiRepoMounts(paths) {
+			if !validMountDir(filepath.Base(m.HostPath)) {
+				cfg.mountErr = fmt.Errorf("invalid repository mount directory %q", filepath.Base(m.HostPath))
+				return
 			}
-			newVols = append(newVols, v)
-		}
-		// Mount each path under /workspace/<dirname>, deduplicating names
-		seen := make(map[string]int)
-		for _, p := range paths {
-			dirname := filepath.Base(p)
-			if n := seen[dirname]; n > 0 {
-				dirname = fmt.Sprintf("%s-%d", dirname, n)
-			}
-			seen[filepath.Base(p)]++
-			newVols = append(newVols, VolumeMount{
-				hostPath:      p,
-				containerPath: filepath.Join(containerWorkDir, dirname),
+			cfg.volumes = append(cfg.volumes, VolumeMount{
+				hostPath:      m.HostPath,
+				containerPath: m.ContainerPath,
 			})
 		}
-		cfg.volumes = newVols
 		cfg.workingDir = containerWorkDir
 	}
+}
+
+// A name must represent one child of /workspace in Docker's -v syntax.
+func validMountDir(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\:")
+}
+
+// Check the final set, independent of option order. Nested mounts are valid
+// (for example an ignored directory under the project), equal targets are not.
+func (cfg *ContainerConfig) validateMounts() error {
+	if cfg.mountErr != nil {
+		return cfg.mountErr
+	}
+	// Create also mounts these four tmpfs destinations.
+	used := map[string]bool{"/tmp": true, "/var/tmp": true, "/root/.npm": true, "/root/.cache": true, containerWorkDir: cfg.multiRepo}
+	add := func(dest string) error {
+		dest = filepath.Clean(dest)
+		if strings.Contains(dest, ":") {
+			return fmt.Errorf("invalid mount destination %q", dest)
+		}
+		if used[dest] {
+			return fmt.Errorf("duplicate mount destination %q", dest)
+		}
+		used[dest] = true
+		return nil
+	}
+	for _, v := range cfg.volumes {
+		// Docker splits -v on colons. Check the entire source as emitted,
+		// including parent directories and any resolved symlink target.
+		if strings.Contains(v.hostPath, ":") {
+			return fmt.Errorf("invalid mount source %q: path contains a colon", v.hostPath)
+		}
+		if err := add(v.containerPath); err != nil {
+			return err
+		}
+	}
+	for _, dest := range cfg.anonymousVolumes {
+		if err := add(dest); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // isBlockedPrefix returns true if path equals or is a child of any blocked prefix.

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 	"github.com/asheshgoplani/agent-deck/internal/testutil"
 )
 
@@ -90,7 +91,7 @@ func TestPerf_Scan10MBTranscript(t *testing.T) {
 }
 
 func BenchmarkScan10MBTranscript(b *testing.B) {
-	db, err := sql.Open("sqlite", filepath.Join(b.TempDir(), "trace.db")+"?_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", sqliteuri.File(filepath.Join(b.TempDir(), "trace.db"))+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		b.Fatal(err)
 	}

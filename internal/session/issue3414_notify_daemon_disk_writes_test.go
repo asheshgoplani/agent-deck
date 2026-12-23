@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -110,7 +111,7 @@ func TestIssue3414_NotifyDaemon_SteadyStateDiskWriteRate(t *testing.T) {
 	if _, err := db.DB().Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
 		t.Fatalf("wal_checkpoint: %v", err)
 	}
-	pinDB, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)")
+	pinDB, err := sql.Open("sqlite", sqliteuri.File(dbPath)+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatalf("open pinDB: %v", err)
 	}

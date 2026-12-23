@@ -113,6 +113,16 @@ is on this host's command line either way and a pointer would not remove it.
 Without `identity_append_file` and instruction files, the setting changes
 nothing.
 
+Keep secrets (tokens, passwords, keys) out of this file. SSH and sandboxed
+launches carry the appended text in their launch command, and so does a local
+Codex session with `codex_identity_append = "inline"`. The text is then
+visible to other local users in `ps` and `/proc/<pid>/cmdline` for as long as
+the session runs, on a multi-user host whose `/proc` is not mounted with
+`hidepid`. The owner-only (0600) mode of the identity files does not cover
+that copy. The same applies to per-session instruction files (below), and to
+a `developer_instructions` value in your own Codex config: Agent Deck places
+it in front of the identity block in every local or sandboxed `-c` value.
+
 Nothing is ever written into the project directory: no `AGENTS.md`,
 `CLAUDE.md` or `GEMINI.md` is created or edited there.
 
@@ -363,7 +373,11 @@ Standing instructions for this session from your operator, read from these files
   `not_delivered` with the reason. A local codex session's identity file
   keeps every file in full. With instruction files the identity files are
   written owner-only (0600), so a private instruction file's text is never
-  more readable in its copy. Over SSH and in a
+  more readable in its copy. That does not cover the launch command: the
+  text inlined for a local codex session (and for any SSH or sandboxed
+  launch) is visible to other local users in `ps` and `/proc/<pid>/cmdline`
+  on a multi-user host without `hidepid`, so keep secrets out of instruction
+  files. Over SSH and in a
   sandbox the controller's path does not exist where the harness runs, so
   the content travels inline within that budget and the pointer says the
   file is on the agent-deck host.

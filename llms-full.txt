@@ -237,7 +237,7 @@ agent-deck mcp attach my-proj exa # Attach MCP to session
 | `/` / `G` | Search / Global search |
 | `r` | Restart session |
 | `d` | Delete |
-| `?` | Help (`Tab` for all keys) |
+| `?` | Help (`Tab` for all keys, `/` to search shortcuts) |
 
 See [TUI Reference](skills/agent-deck/references/tui-reference.md) for all shortcuts and [CLI Reference](skills/agent-deck/references/cli-reference.md) for all commands.
 
@@ -819,6 +819,24 @@ agent-deck session attach <id|title>
 
 Interactive PTY mode. Press `Ctrl+Q` to detach.
 
+### session focus
+
+```bash
+agent-deck session focus <id|title> [--attach [--viewer-of <id|title> | --all-clients]] [--json]
+```
+
+Asks the running TUI (same profile) to select the session. `--attach` opens it and moves ONE terminal: the one viewing `--viewer-of`, else the one viewing the calling session, else the most recently active one on the target's tmux server (your own user's terminals only). When none moves, the TUI opens it on its next refresh. `--all-clients` keeps the old behaviour (every terminal on the target's tmux server switches).
+
+### switch
+
+```bash
+agent-deck switch "api server" [--json]         # in the AgentDeck Mac app, else this terminal
+agent-deck switch "api server" --viewer         # in the terminal where the user reads the calling session
+agent-deck switch "api server" --viewer-of docs # in the terminal where the user reads "docs"
+```
+
+`--viewer` / `--viewer-of` move only the most recently active terminal (of your own user) viewing that session: same tmux server, its client switches; another server, the agent-deck TUI reattaches through its focus request and a plain terminal is replaced by an attach. Nobody viewing: nothing moves, exit 4, JSON `status` `no_viewer` with `viewer_of` `{id, title}`; a move adds `client` (the tty). Without the flags the Mac app path is unchanged. Details: docs/switch.md.
+
 ### session show
 
 ```bash
@@ -829,9 +847,11 @@ Auto-detects current session if no ID provided.
 
 **JSON output includes:**
 - Session details (id, title, status, path, group, tool)
+- `color` matches `list --json`. It is a hex string such as `"#2f86d6"` or an ANSI palette index such as `"203"`. Both commands omit it when unset.
 - Claude/Gemini session ID
 - Attached MCPs (local, global, project)
 - tmux session name
+- `hook_status` / `hook_status_fresh`: the last status the agent's hooks reported and whether it is still fresh (`""` and `false` when no hook fired). Besides `running` and `waiting` it can be `dead` (the session ended; the closed pane reads error) or `exited` (the user quit with `/exit` or `logout`; the closed pane reads stopped). A Claude `/clear` or `/resume` reads `waiting` only while the pane is alive. See docs/claude-status-hooks.md for the hook file's `exit_disposition` field.
 
 ### session current
 

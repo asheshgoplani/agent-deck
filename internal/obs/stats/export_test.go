@@ -6,3 +6,6 @@ func SetHistoryRowHook(fn func(id string)) func() {
 	historyRowHook = fn
 	return func() { historyRowHook = nil }
 }
+
+// PathCell exposes pathCell for width tests.
+func PathCell(s string, max int) string { return pathCell(s, max) }

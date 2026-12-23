@@ -203,7 +203,7 @@ func (d *TransitionDaemon) codexTurnGate(profile string, inst *Instance, event *
 		// (found by the fake-Codex e2e: a turn ending within 90 s of the
 		// child's first sighting was dropped). Either way the run's own
 		// signal is the only identity that cannot collide.
-		if _, last, ok := d.notifier.lastNotifiedTurn(inst.ID); ok && (last == hook || strings.TrimSpace(last) == "") {
+		if _, last, ok := d.notifier.lastNotifiedTurn(inst.ID); ok && (last == hook || (strings.TrimSpace(last) == "" && !eventAnswersSend(*event))) {
 			stale = true
 		}
 	}

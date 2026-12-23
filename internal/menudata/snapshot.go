@@ -79,6 +79,17 @@ type MenuSession struct {
 	Acknowledged bool `json:"-"`
 	// AcknowledgedAt is when the user last looked, for the same overlay.
 	AcknowledgedAt time.Time `json:"-"`
+	// VisitExact: AcknowledgedAt is a visit made in the serving process
+	// (nanoseconds), not one read from state.db (milliseconds).
+	VisitExact bool `json:"-"`
+	// GatewayDown is the live verdict of a Hermes session's gateway probe
+	// (Instance.HermesGatewayDown): the overlay keeps its error. Not part of
+	// the API.
+	GatewayDown bool `json:"-"`
+	// ErrorFromExitCode says the published error was judged from the dead
+	// pane's known exit code (Instance.ErrorFromExitCode). The overlay keeps
+	// such an error final (issue #3603). Not part of the API.
+	ErrorFromExitCode bool `json:"-"`
 	// Substate is the additive Honest-Status-v2 refinement of Status
 	// (e.g. "model-unavailable", "auth-401", "idle-at-empty-prompt"). It
 	// explains WHY a session is in its coarse status so consumers like the
@@ -218,6 +229,7 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 	// list rebuild while a web edit runs on its own goroutine (#3639).
 	f := inst.DisplayFieldsThreadSafe()
 	modelInfo := inst.LaunchModelInfoWith(f)
+	visitAt, visitExact := inst.AcknowledgedVisit()
 	acknowledged := false
 	if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
 		acknowledged = tmuxSess.IsAcknowledged()
@@ -234,7 +246,10 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		MCPSupported:       session.ToolSupportsMCPManager(f.Tool),
 		Status:             f.Status,
 		Acknowledged:       acknowledged,
-		AcknowledgedAt:     inst.AcknowledgedAt(),
+		AcknowledgedAt:     visitAt,
+		VisitExact:         visitExact,
+		GatewayDown:        inst.HermesGatewayDown(),
+		ErrorFromExitCode:  inst.ErrorFromExitCode(),
 		Substate:           string(inst.CachedSubstate()),
 		SubstateDetail:     inst.SubstateDetail(),
 		GroupPath:          inst.GroupPath,

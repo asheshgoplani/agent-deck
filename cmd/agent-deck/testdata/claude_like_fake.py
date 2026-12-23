@@ -13,7 +13,7 @@
 #  5. "stall_queue": true is Claude's stalled queue (ASK-200): the turn has ended, yet a submit is still queued
 #     behind the hint and never absorbed; an Enter on the empty composer submits the whole queue as one prompt
 #     ("stall_queue_deaf": true ignores that Enter too).
-import datetime, json, os, re, select, sys, termios, time, uuid
+import datetime, json, os, re, select, subprocess, sys, termios, time, uuid
 here = os.path.dirname(os.path.abspath(__file__))
 path = json.load(open(os.path.join(here, 'fake-running.json')))[os.path.realpath(os.getcwd())]
 mailbox = path + '.midturn.json'
@@ -125,11 +125,28 @@ def poll_phase():
     tmp = state_path + '.tmp'
     with open(tmp, 'w') as out: json.dump({'id': phase_id, 'phase': phase, 'busy_bytes': 0, 'submits': submits, 'draft': draft}, out)
     os.replace(tmp, state_path)
+def fire_hook():
+    # A test asks this Claude to run a hook command, as Claude runs its own
+    # hooks (issue #3617): with CLAUDE_PID (its own pid) and CLAUDE_PROJECT_DIR
+    # in the command's environment. .fake/fire-hook.json holds
+    # {"argv": [...], "env": {...}, "stdin": "..."}; the result lands in
+    # .fake/fire-hook.out.json as {"stdout", "stderr", "code"}.
+    req_path = os.path.join(here, 'fire-hook.json')
+    try: req = json.load(open(req_path))
+    except (OSError, ValueError): return
+    os.remove(req_path)
+    env = dict(os.environ, **req.get('env', {}))
+    env['CLAUDE_PID'], env['CLAUDE_PROJECT_DIR'] = str(os.getpid()), os.getcwd()
+    r = subprocess.run(req['argv'], input=req.get('stdin', '').encode(), capture_output=True, env=env)
+    tmp = os.path.join(here, 'fire-hook.out.json.tmp')
+    with open(tmp, 'w') as out:
+        json.dump({'stdout': r.stdout.decode('utf-8', 'replace'), 'stderr': r.stderr.decode('utf-8', 'replace'), 'code': r.returncode}, out)
+    os.replace(tmp, os.path.join(here, 'fire-hook.out.json'))
 ESC_RE = re.compile(rb'\x1b\[[0-9;?]*[A-Za-z~]')
 render()
 last_tick = 0
 while True:
-    poll_phase(); absorb()
+    poll_phase(); absorb(); fire_hook()
     if phase in ('busy', 'stream', 'booting') and time.monotonic() - last_tick > 1: render(); last_tick = time.monotonic()
     if not select.select([0], [], [], 0.05)[0]: continue
     chunk = ESC_RE.sub(b'', os.read(0, 65536))  # drops bracketed-paste 200~/201~ framing

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
@@ -120,6 +121,7 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	// it carried had already been written here and stuck, flipping this
 	// instance's status. See the candidate_has_no_conversation_data branch.
 	prevHookStatus, prevHookEvent, prevHookLastUpdate := i.hookStatus, i.hookEvent, i.hookLastUpdate
+	prevHookReceivedAt, prevHookPriorWaitingAt := i.hookReceivedAt, i.hookPriorWaitingAt
 	prevStartedGen, prevCompletedGen := i.codexStartedGeneration, i.codexCompletedGeneration
 	prevStartedSID, prevCompletedSID := i.codexStartedSessionID, i.codexCompletedSessionID
 	// rejected tracks whether this event was rolled back by restoreHook below.
@@ -130,20 +132,42 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	restoreHook := func() {
 		rejected = true
 		i.hookStatus, i.hookEvent, i.hookLastUpdate = prevHookStatus, prevHookEvent, prevHookLastUpdate
+		i.hookReceivedAt, i.hookPriorWaitingAt = prevHookReceivedAt, prevHookPriorWaitingAt
 		i.codexStartedGeneration, i.codexCompletedGeneration = prevStartedGen, prevCompletedGen
 		i.codexStartedSessionID, i.codexCompletedSessionID = prevStartedSID, prevCompletedSID
 		i.codexInvalidatingGeneration = prevInvalidatingGen
 	}
 
+	// A clean exit that lands after its dead pane was judged error (Claude
+	// runs SessionEnd in the background, issue #3603) reopens that verdict:
+	// the next status pass judges the pane again instead of keeping error
+	// for the confirmed-ghost interval. Runs before the unlock, and reads the
+	// file only for a record this instance had not taken yet.
+	newRecord := status.Status != prevHookStatus || status.UpdatedAt.After(prevHookLastUpdate)
+	defer func() {
+		if !rejected && newRecord && i.hookStatus == HookStatusExited && i.lateCleanExitOnDiskLocked(nil) {
+			i.lastErrorCheck = time.Time{}
+		}
+	}()
+
 	// Detect whether this is genuinely new data (newer timestamp than last seen).
 	// Only reset acknowledgment on new events — not on re-application of the same
 	// stale hook file, which would undo the user's intentional acknowledge.
-	isNewEvent := status.UpdatedAt.After(i.hookLastUpdate)
+	// "ts" is whole seconds: within one second the received time (the
+	// handler's, or the spawn seed's), where both records have one, orders
+	// them (a Stop right after a SessionStart).
+	isNewEvent := status.UpdatedAt.After(i.hookLastUpdate) ||
+		(status.UpdatedAt.Equal(i.hookLastUpdate) && !i.hookReceivedAt.IsZero() &&
+			status.ReceivedAt.After(i.hookReceivedAt))
 
 	i.hookStatus = status.Status
 	i.hookEvent = status.Event
 	i.hookLastUpdate = status.UpdatedAt
+	i.hookReceivedAt, i.hookPriorWaitingAt = status.ReceivedAt, status.PriorWaitingAt
 	i.setCodexGenerationEvidence(status)
+	// A hook record is an input to the seen mark: a visit or an observed row
+	// that decided before it decides again (ApplyObservedStatusAt, markSeen).
+	i.bumpAckRevisionLocked()
 
 	// Permission-type events are always attention-needed, even if the user
 	// previously acknowledged this session. A mid-task permission block is new
@@ -153,22 +177,37 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	if isNewEvent && status.Status == "waiting" && i.tmuxSession != nil {
 		if status.Event == "PermissionRequest" || status.Event == "Notification" {
 			i.tmuxSession.ResetAcknowledged()
+			i.lastIdleCheck = time.Time{} // the cached idle verdict is stale
 		}
 	}
 
 	// The first hook a rebuilt instance sees gets the same check as the COLD
 	// LOAD read in updateStatus, which this call pre-empts on the CLI and
 	// watcher paths: a "waiting" event the user has not seen since their last
-	// visit clears the acknowledgment restored from storage. Only an ack with
-	// a recorded visit time is checked; one implied by a stored "idle" status
-	// keeps the existing rule that a Stop does not clear it. Deferred so a
-	// rejected foreign event (restoreHook) cannot clear it.
-	if prevHookStatus == "" && status.Status == "waiting" && i.tmuxSession != nil &&
-		!i.acknowledgedAt.IsZero() &&
-		!HookPredatesVisit(status.UpdatedAt, status.ReceivedAt, i.acknowledgedAt) {
+	// visit clears the acknowledgment restored from storage. An ack with no
+	// visit time (one implied by a stored "idle" status) keeps the existing
+	// rule that a Stop does not clear it, but not over a turn a restart
+	// replaced (seenMarkHidesTurn). Deferred so a rejected foreign event
+	// (restoreHook) cannot clear it. A restart is not a turn: only the turn
+	// it replaced counts (HookTurnUnseen), or every storage reload would
+	// rebuild the instance and blink the dot (#2950). So the first event
+	// after a restart record gets the same check: with its running edge
+	// missed, a Stop newer than the visit is still unseen. So does every new
+	// restart record: the turn it replaced may be one this feed never saw.
+	// A record that ties with an older one lacking received_at_ns cannot be
+	// ordered, but a carried turn other than the one held here is still new
+	// evidence; the same carried turn fed again is not.
+	firstTurn := prevHookStatus == "" ||
+		(isNewEvent && (IsRestartHook(prevHookEvent) || IsRestartHook(status.Event))) ||
+		(!status.PriorWaitingAt.IsZero() && !status.PriorWaitingAt.Equal(prevHookPriorWaitingAt))
+	visit, exact := i.lastVisit()
+	if firstTurn && status.Status == "waiting" && i.tmuxSession != nil &&
+		seenMarkHidesTurn(status, visit, exact) {
 		defer func() {
 			if !rejected {
 				i.tmuxSession.ResetAcknowledged()
+				// The cached idle verdict is stale: show it on the next pass.
+				i.lastIdleCheck = time.Time{}
 			}
 		}()
 	}
@@ -535,18 +574,89 @@ func (i *Instance) LastHookActivityTime() (time.Time, bool) {
 	return i.hookLastUpdate, true
 }
 
+// HookRecordsCleanExit reports whether the hook file holds the user's clean
+// exit of the agent's current launch ("exited", issue #3603;
+// exitedRecordFromCurrentLaunch). The attach return keeps such a record
+// instead of clearing it: it never makes a live pane look alive, and without
+// it the pane that /exit closed reads as error. Fleet recovery reads it to
+// leave a session the user quit alone. A nonzero exit code kept for the
+// launch outranks the record (TerminalExitVerdict): a process that crashed
+// after the user's /exit is a crash, and fleet recovers it.
+func (i *Instance) HookRecordsCleanExit() bool {
+	return TerminalExitVerdict(i.ID, readHookStatusFile(i.ID), 0, false) == ExitClean
+}
+
 // ClearHookStatus resets the hook-based status and removes the persisted hook
 // record, forcing the next UpdateStatus() to fall through to polling. Used
 // when the user manually overrides status (e.g., pressing 'u' to unacknowledge
 // after an Escape interrupt where the Stop hook didn't fire).
 func (i *Instance) ClearHookStatus() {
+	i.clearHookStatus(false)
+}
+
+// ClearHookStatusUnlessCleanExit is ClearHookStatus for the attach return
+// (issue #3603). Claude runs SessionEnd in the background, so the /exit typed
+// in the attached pane can publish its record at any moment around the
+// return. Whether the file holds the current launch's clean exit is decided
+// under the hook handler's status lock, the one it writes under, and the file
+// is removed in the same hold only when it does not: a record cannot land
+// between the check and the unlink. One that lands after the unlink is a new
+// file and reopens the verdict as any late record does. It reports whether
+// the clean exit was kept. When the lock cannot be taken the file is left
+// as it is (never removed unchecked) and false is returned, as for any other
+// record: the in-memory copies are dropped.
+func (i *Instance) ClearHookStatusUnlessCleanExit() bool {
+	return i.clearHookStatus(true)
+}
+
+// clearHookStatusCheckedForTest, when set, runs under the status lock after
+// ClearHookStatusUnlessCleanExit checked the file and before it removes it.
+var clearHookStatusCheckedForTest func()
+
+// hookStatusLockAttempts and hookStatusLockDelay bound how long the attach
+// return waits for a hook handler that holds the status lock (~1s).
+const (
+	hookStatusLockAttempts = 50
+	hookStatusLockDelay    = 20 * time.Millisecond
+)
+
+// withHookStatusLock runs fn holding the hook handler's status lock for
+// instanceID in dir (hooks/<id>.lock, or the sandbox scope's), and reports
+// whether it ran.
+func withHookStatusLock(dir, instanceID string, fn func()) bool {
+	lock, err := os.OpenFile(filepath.Join(dir, filepath.Base(instanceID)+".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = lock.Close() }()
+	for attempt := 0; ; attempt++ {
+		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if (!errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN)) || attempt+1 >= hookStatusLockAttempts {
+			return false
+		}
+		time.Sleep(hookStatusLockDelay)
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
+	fn()
+	return true
+}
+
+func (i *Instance) clearHookStatus(keepCleanExit bool) (kept bool) {
+	// A clean exit already on disk is kept whole, the in-memory copy too.
+	// The check is repeated under the lock below for one that lands now.
+	if keepCleanExit && i.HookRecordsCleanExit() {
+		return true
+	}
 	i.mu.Lock()
 	// #1846: the file removed below is the only durable record of this
 	// session's last real activity, and the in-memory copy is zeroed right
 	// after. Fold it into the durable last-activity record first.
 	i.noteAgentActivityLocked(i.hookLastUpdate)
 	i.hookStatus = ""
-	i.hookLastUpdate = time.Time{}
+	i.hookLastUpdate, i.hookPriorWaitingAt = time.Time{}, time.Time{}
 	i.mu.Unlock()
 	// Flush BEFORE removing the file below, bypassing the write throttle —
 	// this evidence has no other way to survive. Outside i.mu: the SQLite
@@ -554,7 +664,7 @@ func (i *Instance) ClearHookStatus() {
 	i.persistLastActivity(true)
 	if i.Tool == "hermes" || i.Tool == "kimi" {
 		i.clearHermesHookStatuses()
-		return
+		return false
 	}
 
 	// Remove the persisted status file. Sandbox sessions bridge a PER-INSTANCE
@@ -570,13 +680,30 @@ func (i *Instance) ClearHookStatus() {
 	if i.IsSandboxed() {
 		hookPath = filepath.Join(GetHooksDir(), "sandbox", i.ID, i.ID+".json")
 	}
-	if err := os.Remove(hookPath); err != nil && !os.IsNotExist(err) {
-		sessionLog.Debug("clear_hook_status_file_failed",
-			slog.String("instance", i.ID),
-			slog.String("path", hookPath),
-			slog.String("error", err.Error()),
-		)
+	remove := func() {
+		if err := os.Remove(hookPath); err != nil && !os.IsNotExist(err) {
+			sessionLog.Debug("clear_hook_status_file_failed",
+				slog.String("instance", i.ID),
+				slog.String("path", hookPath),
+				slog.String("error", err.Error()),
+			)
+		}
 	}
+	if !keepCleanExit {
+		remove()
+		return false
+	}
+	withHookStatusLock(filepath.Dir(hookPath), i.ID, func() {
+		if HookCleanExitOfCurrentLaunch(i.ID, readHookStatusFile(i.ID)) {
+			kept = true
+			return
+		}
+		if clearHookStatusCheckedForTest != nil {
+			clearHookStatusCheckedForTest()
+		}
+		remove()
+	})
+	return kept
 }
 
 // SetGeminiYoloMode sets the YOLO mode for Gemini and syncs it to the tmux environment.

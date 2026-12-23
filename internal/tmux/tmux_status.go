@@ -34,6 +34,7 @@ func (s *Session) AcknowledgeWithSnapshot() {
 
 	// Set acknowledged state immediately without capturing
 	s.stateTracker.acknowledged = true
+	s.bumpAckPaneLocked()
 	s.stateTracker.acknowledgedAt = time.Now() // Set grace period start
 	s.lastStableStatus = "idle"
 
@@ -154,7 +155,7 @@ func (s *Session) GetStatus() (string, error) {
 			s.ensureStateTrackerLocked()
 			s.stateTracker.lastChangeTime = time.Now()
 			s.stateTracker.realActivityConfirmed = true
-			s.stateTracker.acknowledged = false
+			s.clearAcknowledgedLocked()
 			s.resetPromptNoBusyHoldLocked()
 			s.stateTracker.spinnerTracker.MarkBusy()
 			s.lastStableStatus = "active"
@@ -296,7 +297,7 @@ func (s *Session) GetStatus() (string, error) {
 			if isExplicitlyBusy {
 				s.stateTracker.lastChangeTime = time.Now()
 				s.stateTracker.realActivityConfirmed = true
-				s.stateTracker.acknowledged = false
+				s.clearAcknowledgedLocked()
 				s.resetPromptNoBusyHoldLocked()
 				s.stateTracker.lastActivityTimestamp = currentTS
 				s.lastStableStatus = "active"
@@ -460,7 +461,7 @@ func (s *Session) GetStatus() (string, error) {
 					if isExplicitlyBusy {
 						s.stateTracker.lastChangeTime = now
 						s.stateTracker.realActivityConfirmed = true
-						s.stateTracker.acknowledged = false
+						s.clearAcknowledgedLocked()
 						s.resetPromptNoBusyHoldLocked()
 						s.stateTracker.activityCheckStart = time.Time{} // Reset window
 						s.stateTracker.activityChangeCount = 0
@@ -712,7 +713,7 @@ func (s *Session) getStatusFallback(capture func() (string, error)) (string, err
 		s.ensureStateTrackerLocked()
 		s.stateTracker.lastChangeTime = time.Now()
 		s.stateTracker.realActivityConfirmed = true
-		s.stateTracker.acknowledged = false
+		s.clearAcknowledgedLocked()
 		s.resetPromptNoBusyHoldLocked()
 		s.lastStableStatus = "active"
 		s.startupAt = time.Time{}
@@ -761,7 +762,7 @@ func (s *Session) getStatusFallback(capture func() (string, error)) (string, err
 			return "active", nil
 		}
 		s.resetPromptNoBusyHoldLocked()
-		s.stateTracker.acknowledged = false
+		s.clearAcknowledgedLocked()
 		if s.lastStableStatus != "waiting" {
 			s.stateTracker.waitingSince = time.Now()
 		}
@@ -858,6 +859,7 @@ func (s *Session) Acknowledge() {
 
 	s.ensureStateTrackerLocked()
 	s.stateTracker.acknowledged = true
+	s.bumpAckPaneLocked()
 	s.resetPromptNoBusyHoldLocked()
 	s.lastStableStatus = "idle"
 }
@@ -871,6 +873,7 @@ func (s *Session) ResetAcknowledged() {
 
 	s.ensureStateTrackerLocked()
 	s.stateTracker.acknowledged = false
+	s.bumpAckPaneLocked()
 	s.resetPromptNoBusyHoldLocked()
 	s.stateTracker.waitingSince = time.Now() // Track when session became waiting for ordering
 	s.lastStableStatus = "waiting"
@@ -881,13 +884,157 @@ func (s *Session) ResetAcknowledged() {
 func (s *Session) ReconcileAcknowledged(ack, force bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ackMu.Lock()
+	defer s.ackMu.Unlock()
+	return s.reconcileAcknowledgedLocked(ack, force)
+}
 
+// clearAcknowledgedLocked clears the seen mark when a status pass sees the
+// pane busy or at an unseen prompt. Every such sample counts as a new
+// revision (ackGen), set bit or not: a mark decided before it must not land
+// over it (running and seen). Caller holds s.mu.
+func (s *Session) clearAcknowledgedLocked() {
+	s.ackMu.Lock()
+	defer s.ackMu.Unlock()
+	s.stateTracker.acknowledged = false
+	s.ackGen.Add(1)
+}
+
+// bumpAckPaneLocked records a pane-side input to the seen mark (a mark
+// write, a new pane, the startup-timeout hold). Every ackGen bump is made
+// under ackMu, so CommitAtRevision orders a commit wholly before or after
+// it. Caller holds s.mu, not ackMu.
+func (s *Session) bumpAckPaneLocked() {
+	s.ackMu.Lock()
+	defer s.ackMu.Unlock()
+	s.ackGen.Add(1)
+}
+
+// AckGeneration returns the seen-mark revision (ackGen) for
+// ReconcileAcknowledgedRev. It takes no lock, so it never waits on a pane
+// respawn.
+func (s *Session) AckGeneration() uint64 { return s.ackGen.Load() }
+
+// AckRevision returns AckGeneration and, read with it, the part of it that
+// moves only on pane-side inputs (a busy sample, a new pane, a mark write)
+// and lifecycle inputs (BumpAckLifecycle), not on the hook records the
+// session layer feeds (BumpAckGeneration). It never waits on a pane respawn.
+func (s *Session) AckRevision() (gen, pane uint64) {
+	s.ackMu.Lock()
+	defer s.ackMu.Unlock()
+	gen = s.ackGen.Load()
+	return gen, gen - s.hookBumps
+}
+
+// BumpAckGeneration records a hook record the caller holds outside this
+// session: a mark decided before it is decided again, and a local visit may
+// retry against it (AckRevision's pane part does not move). It takes ackMu,
+// not mu, so it never waits on a pane respawn.
+func (s *Session) BumpAckGeneration() {
+	s.ackMu.Lock()
+	defer s.ackMu.Unlock()
+	s.hookBumps++
+	s.ackGen.Add(1)
+}
+
+// BumpAckLifecycle records a lifecycle input the caller holds outside this
+// session (a confirmed stop or kill, the instance dropping this session
+// object for another): unlike a hook record it moves AckRevision's pane
+// part, so a visit decided before it is dropped, not retried. It takes
+// ackMu, not mu, so it never waits on a pane respawn.
+func (s *Session) BumpAckLifecycle() {
+	s.ackMu.Lock()
+	defer s.ackMu.Unlock()
+	s.ackGen.Add(1)
+}
+
+// CommitAtRevision runs commit only while the revision is still rev
+// (AckGeneration), holding ackMu across the check and commit: every input
+// that moves the revision (a busy sample, a mark write, a new pane, a hook
+// record, a lifecycle bump) lands wholly before (commit does not run) or
+// after it. It takes ackMu, not mu, so it never waits on a pane respawn; the
+// caller may hold Instance.mu. commit must be short, in-memory and take no
+// lock but a leaf one (Instance.visitMu). Reports whether commit ran.
+func (s *Session) CommitAtRevision(rev uint64, commit func()) bool {
+	s.ackMu.Lock()
+	defer s.ackMu.Unlock()
+	if s.ackGen.Load() != rev {
+		return false
+	}
+	commit()
+	return true
+}
+
+// testHookAckRevChecked, when set by a test, runs in
+// ReconcileAcknowledgedRev between the revision check and the write.
+var testHookAckRevChecked func()
+
+// ReconcileAcknowledgedIf is ReconcileAcknowledgedRev reporting only whether
+// the mark changed.
+func (s *Session) ReconcileAcknowledgedIf(gen uint64, ack, force bool) bool {
+	changed, _, _ := s.ReconcileAcknowledgedRev(gen, ack, force)
+	return changed
+}
+
+// ReconcileAcknowledgedRev is ReconcileAcknowledged applied only when the
+// revision is still gen (AckGeneration): a mark decided from older state must
+// not undo a newer input. ok reports whether it was applied, and next is the
+// revision after it, so the caller can commit what it decided with the mark
+// only if nothing landed after the write either.
+func (s *Session) ReconcileAcknowledgedRev(gen uint64, ack, force bool) (changed, ok bool, next uint64) {
+	return s.ReconcileAcknowledgedRevThen(gen, ack, force, nil)
+}
+
+// ReconcileAcknowledgedRevThen is ReconcileAcknowledgedRev that runs then,
+// when the mark is applied, in the same step (a visit time published with
+// its mark). then must be short and take no lock but a leaf one.
+func (s *Session) ReconcileAcknowledgedRevThen(gen uint64, ack, force bool, then func()) (changed, ok bool, next uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reconcileAcknowledgedRevThenLocked(gen, ack, force, then)
+}
+
+// TryReconcileAcknowledgedRevThen is ReconcileAcknowledgedRevThen that never
+// waits on tmux I/O: it gives up (ok false) when the revision has already
+// moved past gen, or when mu is held (a pane respawn, a status capture).
+func (s *Session) TryReconcileAcknowledgedRevThen(gen uint64, ack, force bool, then func()) (changed, ok bool, next uint64) {
+	if s.AckGeneration() != gen {
+		return false, false, 0
+	}
+	if !s.mu.TryLock() {
+		return false, false, 0
+	}
+	defer s.mu.Unlock()
+	return s.reconcileAcknowledgedRevThenLocked(gen, ack, force, then)
+}
+
+// reconcileAcknowledgedRevThenLocked is the step of
+// ReconcileAcknowledgedRevThen under mu. Caller holds s.mu.
+func (s *Session) reconcileAcknowledgedRevThenLocked(gen uint64, ack, force bool, then func()) (changed, ok bool, next uint64) {
+	s.ackMu.Lock() // check, write and next as one step against a hook bump
+	defer s.ackMu.Unlock()
+	if s.ackGen.Load() != gen {
+		return false, false, 0
+	}
+	if testHookAckRevChecked != nil {
+		testHookAckRevChecked()
+	}
+	changed = s.reconcileAcknowledgedLocked(ack, force)
+	if then != nil {
+		then()
+	}
+	return changed, true, s.ackGen.Load()
+}
+
+// reconcileAcknowledgedLocked applies ack. Caller holds s.mu and s.ackMu.
+func (s *Session) reconcileAcknowledgedLocked(ack, force bool) bool {
 	s.ensureStateTrackerLocked()
 	changed := s.stateTracker.acknowledged != ack
 	if !changed && !force {
 		return false
 	}
 	s.stateTracker.acknowledged = ack
+	s.ackGen.Add(1)
 	s.resetPromptNoBusyHoldLocked()
 	if ack {
 		s.lastStableStatus = "idle"
@@ -917,6 +1064,7 @@ func (s *Session) ApplySharedAcknowledged(ack bool) {
 	}
 
 	s.stateTracker.acknowledged = ack
+	s.bumpAckPaneLocked()
 	s.resetPromptNoBusyHoldLocked()
 	if ack {
 		s.stateTracker.acknowledgedAt = time.Now()
@@ -1130,7 +1278,7 @@ func (s *Session) markBackgroundWorkActiveLocked(content string, currentTS int64
 	s.ensureStateTrackerLocked()
 	s.stateTracker.lastChangeTime = time.Now()
 	s.stateTracker.realActivityConfirmed = true
-	s.stateTracker.acknowledged = false
+	s.clearAcknowledgedLocked()
 	s.resetPromptNoBusyHoldLocked()
 	if currentTS != 0 {
 		s.stateTracker.lastActivityTimestamp = currentTS
@@ -1297,6 +1445,13 @@ func (s *Session) hasBusyIndicatorResolved(content string) bool {
 	// Get or create spinner tracker
 	s.ensureStateTrackerLocked()
 	tracker := s.stateTracker.spinnerTracker
+
+	// An ASCII spinner in scrollback must not revive a completed Claude turn.
+	if strings.EqualFold(tool, "claude") && strings.Contains(content, "* ") && strings.Contains(content, "…") &&
+		hasClaudeASCIIFrame(content) {
+		tracker.MarkBusy()
+		return true
+	}
 
 	if strings.EqualFold(tool, "codex") && codexLiveStatusLine(content) {
 		tracker.MarkBusy()

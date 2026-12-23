@@ -143,6 +143,12 @@ var (
 	}
 )
 
+// ProcStart returns pid's process start identity in the exact form Claude
+// writes as "procStart" in its ~/.claude/sessions/<pid>.json record. A record
+// whose procStart differs belongs to an earlier process that held the same
+// pid (a stale record left by a crash), not to the live one (#3617).
+func ProcStart(pid int) (string, error) { return realProcStart(pid) }
+
 // realProcStart derives procStart the way Claude's own client does, so the
 // exact string comparison can match: /proc/<pid>/stat starttime where /proc
 // exists (Linux, #2438), otherwise `ps -o lstart=`.

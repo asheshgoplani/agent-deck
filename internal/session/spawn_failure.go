@@ -3,6 +3,7 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -212,6 +213,12 @@ func (r *SpawnFailureRecord) FormatForDisplay() string {
 	// Keep this presentation boundary safe without changing the caller's value.
 	rec := *r
 	redactSpawnFailureRecord(&rec)
+	// Stored fields are not pane output: no escape sequence of theirs may
+	// reach the preview emulator.
+	rec.Tool = termtext.CleanField(rec.Tool)
+	rec.Command = termtext.CleanField(rec.Command)
+	rec.Reason = termtext.CleanField(rec.Reason)
+	rec.DyingOutput = termtext.CleanKeepSGR(rec.DyingOutput)
 	var b strings.Builder
 	b.WriteString("⚠  session failed to start\n")
 	switch {

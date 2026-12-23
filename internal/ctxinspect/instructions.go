@@ -235,7 +235,7 @@ func DiscoverInstructionFiles(opts InstructionWalkOptions) ([]InstructionFile, e
 			return true
 		}
 		info, err := os.Stat(path)
-		if err != nil || info.IsDir() {
+		if err != nil || !info.Mode().IsRegular() {
 			return true
 		}
 		seen[path] = true

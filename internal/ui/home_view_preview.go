@@ -62,7 +62,7 @@ func renderToolStatusLine(b *strings.Builder, sessionID string, detectedAt time.
 		b.WriteString("\n")
 
 		b.WriteString(labelStyle.Render("Session: "))
-		b.WriteString(valueStyle.Render(sessionID))
+		b.WriteString(valueStyle.Render(termtext.CleanField(sessionID)))
 		b.WriteString("\n")
 	} else if threeState && detectedAt.IsZero() {
 		statusStyle := lipgloss.NewStyle().Foreground(ColorYellow)
@@ -121,17 +121,17 @@ func renderLaunchModelInfoLines(b *strings.Builder, inst *session.Instance, f se
 		model = info.ModelID
 	}
 	b.WriteString(labelStyle.Render("Model:   "))
-	b.WriteString(valueStyle.Render(model))
+	b.WriteString(valueStyle.Render(termtext.CleanField(model)))
 	b.WriteString("\n")
 
 	if info.Version != "" {
 		b.WriteString(labelStyle.Render("Version: "))
-		b.WriteString(valueStyle.Render(info.Version))
+		b.WriteString(valueStyle.Render(termtext.CleanField(info.Version)))
 		b.WriteString("\n")
 	}
 
 	b.WriteString(labelStyle.Render("Model ID:"))
-	b.WriteString(valueStyle.Render(" " + info.ModelID))
+	b.WriteString(valueStyle.Render(" " + termtext.CleanField(info.ModelID)))
 	b.WriteString("\n")
 }
 
@@ -868,15 +868,16 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			key := remotePreviewCacheKey(item.RemoteName, item.RemoteSession.ID)
 			h.previewCacheMu.RLock()
 			preview := h.previewCache[key]
+			fromPane := h.previewFromPaneLocked(key)
 			h.previewCacheMu.RUnlock()
 			// #3639: a remote fork names its origin above its live terminal,
 			// as a local fork does.
 			if line := h.remoteForkOriginLine(item.RemoteName, item.RemoteSession); line != "" && height > 1 {
 				header := lipgloss.NewStyle().Foreground(ColorTextDim).Render(
 					fitCellWidth(truncateDisplay(line, max(1, width), "…"), max(1, width)))
-				return header + "\n" + h.renderDetachedTerminalContent(preview, width, height-1)
+				return header + "\n" + h.renderDetachedTerminalContent(preview, fromPane, width, height-1)
 			}
-			return h.renderDetachedTerminalContent(preview, width, height)
+			return h.renderDetachedTerminalContent(preview, fromPane, width, height)
 		}
 		return h.renderRemotePreview(item, width, height)
 	}
@@ -956,14 +957,15 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	if h.embeddedLayout && selectedStatus != session.StatusStopped && selectedStatus != session.StatusError {
 		h.previewCacheMu.RLock()
 		preview := h.previewCache[pvKey]
+		fromPane := h.previewFromPaneLocked(pvKey)
 		h.previewCacheMu.RUnlock()
 		// #3639: a fork names its origin above its live terminal too.
 		if line := h.forkOriginLine(selected); line != "" && height > 1 {
 			header := lipgloss.NewStyle().Foreground(ColorTextDim).Render(
 				fitCellWidth(truncateDisplay(line, max(1, width), "…"), max(1, width)))
-			return header + "\n" + h.renderDetachedTerminalContent(preview, width, height-1)
+			return header + "\n" + h.renderDetachedTerminalContent(preview, fromPane, width, height-1)
 		}
-		return h.renderDetachedTerminalContent(preview, width, height)
+		return h.renderDetachedTerminalContent(preview, fromPane, width, height)
 	}
 
 	// Session info header box
@@ -1095,7 +1097,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		// Branch
 		if selected.WorktreeBranch != "" {
 			b.WriteString(wtLabelStyle.Render("Branch:  "))
-			b.WriteString(wtBranchStyle.Render(selected.WorktreeBranch))
+			b.WriteString(wtBranchStyle.Render(termtext.CleanField(selected.WorktreeBranch)))
 			b.WriteString("\n")
 		}
 
@@ -1197,7 +1199,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			// Full session ID on its own line (kept even when archived/stopped so
 			// the conversation can be resumed)
 			b.WriteString(labelStyle.Render("Session: "))
-			b.WriteString(valueStyle.Render(sf.ClaudeSessionID))
+			b.WriteString(valueStyle.Render(termtext.CleanField(sf.ClaudeSessionID)))
 			b.WriteString("\n")
 		} else {
 			statusStyle := lipgloss.NewStyle().Foreground(ColorText)
@@ -1243,7 +1245,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 
 			// Helper to add MCP with appropriate styling
 			addMCP := func(name, source string) {
-				label := name + " (" + source + ")"
+				label := termtext.CleanField(name) + " (" + termtext.CleanField(source) + ")"
 				if !hasLoadedMCPs {
 					// Old session without LoadedMCPNames - show all as normal (no sync info)
 					mcpParts = append(mcpParts, valueStyle.Render(label))
@@ -1280,7 +1282,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 				for _, name := range selected.LoadedMCPNames {
 					if !currentSet[name] {
 						// Still running but removed from config
-						mcpParts = append(mcpParts, staleStyle.Render(name+" ✕"))
+						mcpParts = append(mcpParts, staleStyle.Render(termtext.CleanField(name)+" ✕"))
 					}
 				}
 			}
@@ -1391,7 +1393,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			b.WriteString("\n")
 
 			b.WriteString(labelStyle.Render("Session: "))
-			b.WriteString(valueStyle.Render(sf.GeminiSessionID))
+			b.WriteString(valueStyle.Render(termtext.CleanField(sf.GeminiSessionID)))
 			b.WriteString("\n")
 			renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 
@@ -1447,7 +1449,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			b.WriteString("\n")
 
 			b.WriteString(labelStyle.Render("Session: "))
-			b.WriteString(valueStyle.Render(sf.OpenCodeSessionID))
+			b.WriteString(valueStyle.Render(termtext.CleanField(sf.OpenCodeSessionID)))
 			b.WriteString("\n")
 			renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 
@@ -2172,8 +2174,11 @@ func (h *Home) renderNotesSection(inst *session.Instance, width, maxLines int) s
 		}
 
 		// #3639: Notes as a non-blocking copy (a web PATCH edits them).
+		// Normalise line breaks first: a CR (alone or in CRLF) is a row break,
+		// never a stray control byte that could add rows after cleaning.
 		notesFields, _ := h.sessionFields(inst)
-		rawNotes := strings.TrimRight(notesFields.Notes, "\n")
+		rawNotes := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(notesFields.Notes)
+		rawNotes = strings.TrimRight(rawNotes, "\n")
 		rawLines := strings.Split(rawNotes, "\n")
 		if len(rawLines) == 1 && strings.TrimSpace(rawLines[0]) == "" {
 			rawLines = nil
@@ -2188,7 +2193,9 @@ func (h *Home) renderNotesSection(inst *session.Instance, width, maxLines int) s
 				displayLines = rawLines[:notesBodyLines]
 			}
 			for _, line := range displayLines {
-				safe := stripControlCharsPreserveANSI(line)
+				// Only the theme supplies styling for stored notes.
+				// Match the editor's tab width before measuring the line.
+				safe := strings.ReplaceAll(termtext.CleanText(line), "\t", "    ")
 				// #937 v2: cellTruncate (not ansi.Truncate) is the truncation
 				// gate for pane content. ansi/uniseg miss keycap clusters
 				// (#️⃣ 0️⃣–9️⃣ *️⃣) — exactly the emoji @jennings reported
@@ -2305,6 +2312,8 @@ func remapANSIBackground(s, replacement string) string {
 // See internal/ui/cellwidth.go for the upstream disagreement that
 // motivates this shim.
 func truncatePath(path string, maxLen int) string {
+	// Paths can be set from the web or CLI; clean at draw time only.
+	path = termtext.CleanField(path)
 	pathWidth := cellWidth(path)
 	if pathWidth <= maxLen {
 		return path
@@ -2388,7 +2397,7 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 	headerStyle := lipgloss.NewStyle().
 		Foreground(ColorCyan).
 		Bold(true)
-	b.WriteString(headerStyle.Render("📁 " + group.Name))
+	b.WriteString(headerStyle.Render("📁 " + termtext.CleanField(group.Name)))
 	b.WriteString("\n\n")
 
 	// Archived cross-harness sources superseded by a "Restart with new
@@ -2491,7 +2500,7 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 				}
 			}
 			b.WriteString("  ")
-			b.WriteString(repoBranchStyle.Render("• " + br.branch))
+			b.WriteString(repoBranchStyle.Render("• " + termtext.CleanField(br.branch)))
 			b.WriteString(dirtyMark)
 			b.WriteString("\n")
 		}

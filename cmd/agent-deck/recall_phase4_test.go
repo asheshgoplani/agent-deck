@@ -13,6 +13,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/recall/cards"
 	"github.com/asheshgoplani/agent-deck/internal/recall/enrich"
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 )
 
 // ---- the remote allowlist --------------------------------------------------
@@ -504,7 +505,7 @@ func TestRecallEnrich_SweepDrainsAndShowMarksStale(t *testing.T) {
 	// done). The marker shows in show and context, and the drain the
 	// marker names must pick the session up on its own.
 	dbPath := filepath.Join(home, ".local", "share", "agent-deck", "recall.db")
-	db, err := sql.Open("sqlite", "file:"+dbPath)
+	db, err := sql.Open("sqlite", sqliteuri.File(dbPath))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -28,7 +28,7 @@ func TestSessionImageUploadCLI(t *testing.T) {
 	id := addSessionJSON(t, home, "upload-by-title", "claude")
 	body := "\x89PNG\r\n\x1a\n\x00binary\xff"
 	result := uploadCLIImage(t, home, "upload-by-title", "attachment.png", body)
-	want := filepath.Join(home, ".local", "share", "agent-deck", "profiles", "ch_support_test", "macapp-uploads", id, "attachment.png")
+	want := filepath.Join(home, ".local", "share", "agent-deck", "profiles", cliTestProfile, "macapp-uploads", id, "attachment.png")
 	if result.Path != want || !filepath.IsAbs(result.Path) {
 		t.Fatalf("upload path=%q want=%q", result.Path, want)
 	}

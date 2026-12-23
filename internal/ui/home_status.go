@@ -101,11 +101,14 @@ func (h *Home) publishWebSessionStates(instances []*session.Instance) {
 			acknowledged = tmuxSess.IsAcknowledged()
 		}
 		prompt := inst.GetLatestPromptThreadSafe()
+		visitAt, visitExact := inst.AcknowledgedVisit()
 		states[inst.ID] = menudata.MenuSessionState{
 			Status:         inst.GetStatusThreadSafe(),
 			Tool:           inst.GetToolThreadSafe(),
 			Acknowledged:   acknowledged,
-			AcknowledgedAt: inst.AcknowledgedAt(),
+			AcknowledgedAt: visitAt,
+			VisitExact:     visitExact,
+			GatewayDown:    inst.HermesGatewayDown(),
 			LatestPrompt:   prompt,
 		}
 		h.webSentPrompts[inst.ID] = prompt
@@ -348,7 +351,7 @@ func displaySessionTitle(inst *session.Instance, _ string) string {
 // background UpdateStatus writer (#1753; see the field comments on
 // sessionRenderState). The overview row renderer must use this form.
 func displaySessionTitleFromState(state sessionRenderState) string {
-	return state.title
+	return termtext.CleanField(state.title)
 }
 
 // sessionDisplayLabelsFromState keeps the session name first, with a useful

@@ -46,11 +46,12 @@ type ClaudeOptions struct {
 	// UseTeammateMode adds --teammate-mode tmux flag
 	UseTeammateMode bool `json:"use_teammate_mode,omitempty"`
 
-	// Transient fields for worktree fork (not persisted)
-	WorkDir          string `json:"-"`
-	WorktreePath     string `json:"-"`
-	WorktreeRepoRoot string `json:"-"`
-	WorktreeBranch   string `json:"-"`
+	// Transient fields for a fork (not persisted)
+	ForkSandbox      *SandboxConfig `json:"-"`
+	WorkDir          string         `json:"-"`
+	WorktreePath     string         `json:"-"`
+	WorktreeRepoRoot string         `json:"-"`
+	WorktreeBranch   string         `json:"-"`
 }
 
 // ToolName returns "claude"

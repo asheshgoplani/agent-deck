@@ -49,8 +49,10 @@ func (h *Home) applySavedLayoutSettings(ui session.UISettings) {
 //
 // acks is the acknowledged column per instance ID, read with the snapshot; a
 // waiting row follows it exactly as in the full load. A missing entry reads
-// as not acknowledged, which is also what the full load does.
-func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult, acks map[string]bool) bool {
+// as not acknowledged, which is also what the full load does. ackAt is the
+// acknowledged_at column read with it: it orders the row against a turn held
+// here as unseen.
+func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult, acks map[string]bool, ackAt map[string]time.Time) bool {
 	if snap == nil {
 		return false
 	}
@@ -86,7 +88,7 @@ func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult
 	changed := false
 	for i, row := range snap.Instances {
 		inst := targets[i]
-		if inst.ApplyObservedStatus(statuses[i], acks[row.ID]) {
+		if inst.ApplyObservedStatusAt(statuses[i], acks[row.ID], ackAt[row.ID]) {
 			changed = true
 		}
 		if inst.ApplyObservedLastAccessed(row.LastAccessed) {
@@ -240,6 +242,7 @@ func warmStartupState(msg *loadSessionsMsg, p startupWarmupParams) {
 		costs          *initialCostTotals
 		previewKey     string
 		previewContent string
+		previewPane    bool
 		previewErr     error
 		previewFetched bool
 		triggers       *triggersPolledMsg
@@ -327,10 +330,11 @@ func warmStartupState(msg *loadSessionsMsg, p startupWarmupParams) {
 				twg.Add(1)
 				go func() {
 					defer twg.Done()
-					content, err := target.PreviewFull()
+					content, fromPane, err := target.PreviewFullSource()
 					res.mu.Lock()
 					res.previewKey = target.ID
 					res.previewContent = content
+					res.previewPane = fromPane
 					res.previewErr = err
 					res.previewFetched = true
 					res.mu.Unlock()
@@ -357,6 +361,7 @@ func warmStartupState(msg *loadSessionsMsg, p startupWarmupParams) {
 	msg.initialCosts = res.costs
 	msg.initialPreviewKey = res.previewKey
 	msg.initialPreviewContent = res.previewContent
+	msg.initialPreviewPane = res.previewPane
 	msg.initialPreviewErr = res.previewErr
 	msg.initialPreviewFetched = res.previewFetched
 	msg.initialTriggers = res.triggers

@@ -48,9 +48,9 @@ func TestHealthCLIEmptyAndValidation(t *testing.T) {
 
 func TestHealthJSONIncludesBinaryVersion(t *testing.T) {
 	home := t.TempDir()
-	// runAgentDeck sets AGENTDECK_PROFILE=ch_support_test; the fixture must land
+	// runAgentDeck sets AGENTDECK_PROFILE=default; the fixture must land
 	// under that profile's directory for the CLI to find it.
-	dir := filepath.Join(home, ".local", "share", "agent-deck", "profiles", "ch_support_test", "logs", "health")
+	dir := filepath.Join(home, ".local", "share", "agent-deck", "profiles", cliTestProfile, "logs", "health")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}

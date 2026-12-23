@@ -29,7 +29,7 @@ func runHookHandlerWith(t *testing.T, payload string) {
 }
 
 // notABackgroundWorker keeps an inherited CLAUDE_JOB_DIR from making
-// hookFromClaudeBackgroundWorker drop the hooks under test (it credits the
+// the background-worker check (claudeHookProcess.backgroundWorker) drop the hooks under test (it credits the
 // variable when no ancestor record names a kind). Tests that set it on
 // purpose do not call this.
 func notABackgroundWorker(t *testing.T) {

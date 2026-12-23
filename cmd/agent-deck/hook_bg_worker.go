@@ -1,14 +1,10 @@
 package main
 
 import (
-	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
-	"github.com/asheshgoplani/agent-deck/internal/sandboxguard"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
@@ -24,8 +20,8 @@ import (
 // Claude process that fired it (the hook may run under an intermediate shell).
 const maxBgWorkerAncestorHops = 3
 
-// hookFromClaudeBackgroundWorker reports whether this hook was fired by a
-// Claude background/supervisor worker.
+// backgroundWorker reports whether this hook was fired by a Claude
+// background/supervisor worker.
 //
 // The nearest ancestor with a ~/.claude/sessions/<pid>.json record that names
 // a kind is authoritative: kind "bg" drops the hook, any other kind (the
@@ -34,9 +30,9 @@ const maxBgWorkerAncestorHops = 3
 // environment, and treating it as proof would drop every hook on that server.
 // It is only consulted when no such record is found (e.g. /proc is missing,
 // or the worker wrote none).
-func hookFromClaudeBackgroundWorker() bool {
-	if kind, ok := nearestClaudeAncestorKind(os.Getppid()); ok {
-		return kind == "bg"
+func (p claudeHookProcess) backgroundWorker() bool {
+	if p.Found && p.Rec.Kind != "" {
+		return p.Rec.Kind == "bg"
 	}
 	return strings.TrimSpace(os.Getenv("CLAUDE_JOB_DIR")) != ""
 }
@@ -45,28 +41,11 @@ func hookFromClaudeBackgroundWorker() bool {
 // maxBgWorkerAncestorHops processes) and returns the kind recorded in the first
 // ~/.claude/sessions/<pid>.json that carries one.
 func nearestClaudeAncestorKind(pid int) (string, bool) {
-	claudeDir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
-	if claudeDir == "" {
-		dir, err := sandboxguard.HomeJoin("Claude config dir (~/.claude)", ".claude")
-		if err != nil {
-			return "", false
-		}
-		claudeDir = dir
+	p := inspectClaudeProcessFrom(pid)
+	if !p.Found || p.Rec.Kind == "" {
+		return "", false
 	}
-	for hop := 0; hop < maxBgWorkerAncestorHops && pid > 1; hop++ {
-		data, err := os.ReadFile(filepath.Join(claudeDir, "sessions", strconv.Itoa(pid)+".json"))
-		if err == nil {
-			var rec struct {
-				Kind string `json:"kind"`
-			}
-			if json.Unmarshal(data, &rec) == nil && strings.TrimSpace(rec.Kind) != "" {
-				return strings.TrimSpace(rec.Kind), true
-			}
-			return "", false
-		}
-		pid = parentPIDOf(pid)
-	}
-	return "", false
+	return p.Rec.Kind, true
 }
 
 // scrubClaudeJobDirForCommand removes CLAUDE_JOB_DIR from this process's
@@ -81,33 +60,46 @@ func scrubClaudeJobDirForCommand(args []string) {
 	_ = os.Unsetenv("CLAUDE_JOB_DIR")
 }
 
-// parentPIDOf returns pid's parent via /proc, or 0 where /proc is absent
-// (macOS: only the direct parent is checked there).
-func parentPIDOf(pid int) int {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return 0
+// maxHookMarkerBytes bounds a drop marker's read: it holds one validated
+// session id (or a fixed tag).
+const maxHookMarkerBytes = 512
+
+// markerSessionTag is what a drop marker stores for sessionID: the id itself
+// when it is a well-formed token, else a fixed tag, so raw untrusted bytes
+// never reach the file and the dedup compare stays bounded.
+func markerSessionTag(sessionID string) string {
+	if validHookSessionID(sessionID) {
+		return sessionID
 	}
-	// Format: pid (comm) state ppid ...; comm may contain spaces/parens.
-	s := string(data)
-	idx := strings.LastIndexByte(s, ')')
-	if idx < 0 {
-		return 0
+	if sessionID == "" {
+		return "-"
 	}
-	fields := strings.Fields(s[idx+1:])
-	if len(fields) < 2 {
-		return 0
+	return "invalid"
+}
+
+// writeDropMarkerOnce reports whether the marker at path already names tag;
+// when it does not, it records tag and returns false. The write never follows
+// a symlink and leaves the file 0600 at most (session.WriteHookMarker).
+func writeDropMarkerOnce(path, tag string) (seen bool) {
+	if existing, err := session.ReadHookMarker(path, maxHookMarkerBytes); err == nil && strings.TrimSpace(string(existing)) == tag {
+		return true
 	}
-	ppid, _ := strconv.Atoi(fields[1])
-	return ppid
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		hookHandlerLog.Warn("hook_marker_write_failed", "error", err.Error())
+		return false
+	}
+	if err := session.WriteHookMarker(path, []byte(tag)); err != nil {
+		hookHandlerLog.Warn("hook_marker_write_failed", "error", err.Error())
+	}
+	return false
 }
 
 // logBgWorkerHookDropOnce records one session-id lifecycle reject per
 // (instance, worker session), so a busy worker does not flood the log.
 func logBgWorkerHookDropOnce(instanceID, sessionID, event string) {
-	hooksDir := getHooksDir()
-	markerPath := filepath.Join(hooksDir, filepath.Base(instanceID)+".bg-worker-dropped")
-	if existing, err := os.ReadFile(markerPath); err == nil && strings.TrimSpace(string(existing)) == sessionID {
+	tag := markerSessionTag(sessionID)
+	markerPath := filepath.Join(getHooksDir(), filepath.Base(instanceID)+session.BgWorkerDroppedSuffix)
+	if writeDropMarkerOnce(markerPath, tag) {
 		return
 	}
 	_ = session.WriteSessionIDLifecycleEvent(session.SessionIDLifecycleEvent{
@@ -115,11 +107,30 @@ func logBgWorkerHookDropOnce(instanceID, sessionID, event string) {
 		Tool:       "claude",
 		Action:     "reject",
 		Source:     "hook_payload",
-		Candidate:  sessionID,
+		Candidate:  tag,
 		Reason:     "hook_from_background_worker",
 		HookEvent:  event,
 	})
-	if err := os.MkdirAll(hooksDir, 0o700); err == nil {
-		_ = os.WriteFile(markerPath, []byte(sessionID), 0o600)
+}
+
+// logForeignClaudeHookOnce records one session-id lifecycle line per
+// (instance, session, reason) when a hook is dropped as another Claude's, or
+// kept from the inbox because it is not proven the pane's own (#3617), so a
+// chatty `claude -p` child does not flood the log.
+func logForeignClaudeHookOnce(instanceID, sessionID, action, reason, bound, event string) {
+	tag := markerSessionTag(sessionID)
+	markerPath := filepath.Join(getHooksDir(), filepath.Base(instanceID)+session.ForeignClaudeHookSuffix)
+	if writeDropMarkerOnce(markerPath, reason+" "+tag) {
+		return
 	}
+	_ = session.WriteSessionIDLifecycleEvent(session.SessionIDLifecycleEvent{
+		InstanceID: instanceID,
+		Tool:       "claude",
+		Action:     action,
+		Source:     "hook_payload",
+		OldID:      bound,
+		Candidate:  tag,
+		Reason:     reason,
+		HookEvent:  event,
+	})
 }

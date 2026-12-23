@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -373,6 +374,14 @@ var BeforeCreate func(dbPath string)
 // level. journal_mode=WAL is persistent on the database file, so it can stay
 // as a one-shot Exec.
 func Open(dbPath string) (*StateDB, error) {
+	db, _, err := OpenCreating(dbPath)
+	return db, err
+}
+
+// OpenCreating is Open that also reports whether this call created the
+// database file. Of several processes opening a missing database at once,
+// exactly one sees created: the file is made with O_EXCL.
+func OpenCreating(dbPath string) (*StateDB, bool, error) {
 	if BeforeCreate != nil {
 		if _, err := os.Lstat(dbPath); errors.Is(err, os.ErrNotExist) {
 			BeforeCreate(dbPath)
@@ -380,14 +389,59 @@ func Open(dbPath string) (*StateDB, error) {
 	}
 	// Ensure parent directory exists
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0700); err != nil {
-		return nil, fmt.Errorf("statedb: mkdir: %w", err)
+		return nil, false, fmt.Errorf("statedb: mkdir: %w", err)
 	}
 
-	if err := createPrivateDB(dbPath); err != nil {
+	created, err := createPrivateDB(dbPath)
+	if err != nil {
+		return nil, false, err
+	}
+	dsn, err := FileDSN(dbPath, "mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)")
+	if err != nil {
+		return nil, created, err
+	}
+	db, err := openReadWrite(dbPath, dsn)
+	return db, created, err
+}
+
+// OpenExisting opens a database that must already exist, read-write like
+// Open. It never creates the file or its directory: a database removed
+// after the caller checked for it is an error here, not a new empty store.
+func OpenExisting(dbPath string) (*StateDB, error) {
+	fi, err := os.Stat(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("statedb: open existing: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("statedb: open existing: not a regular file")
+	}
+	tightenPrivate(dbPath)
+	// mode=rw: SQLite fails instead of creating a missing file.
+	dsn, err := FileDSN(dbPath, "mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)")
+	if err != nil {
 		return nil, err
 	}
+	return openReadWrite(dbPath, dsn)
+}
 
-	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)"
+// FileDSN is the SQLite URI for exactly the file at path, with query as its
+// parameters. The path is percent-encoded (net/url), so '%', '#' and '?' in
+// it stay part of the name: SQLite decodes the URI back to the same path the
+// caller checked, and the parameters (mode=rw in particular) cannot be cut
+// off or replaced by the path. Never build a file: name by concatenation.
+// A relative path is made absolute first: in file://<relative> SQLite would
+// read the first path element as the URI authority, failing the open or (for
+// "localhost/...") opening a different, absolute file.
+func FileDSN(path, query string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("statedb: absolute path: %w", err)
+	}
+	u := url.URL{Scheme: "file", Path: abs, RawQuery: query}
+	return u.String(), nil
+}
+
+func openReadWrite(dbPath, dsn string) (*StateDB, error) {
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("statedb: open: %w", err)
@@ -423,7 +477,7 @@ func Open(dbPath string) (*StateDB, error) {
 // SQLite touches the path, so no SQLite connection in this process can hold
 // a lock on the file when that descriptor is closed (closing any descriptor
 // of a file drops the process's POSIX locks on it).
-func createPrivateDB(path string) error {
+func createPrivateDB(path string) (bool, error) {
 	createMu.Lock()
 	defer createMu.Unlock()
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
@@ -431,18 +485,18 @@ func createPrivateDB(path string) error {
 		// The umask may have taken more than group/other bits.
 		chErr := f.Chmod(0o600)
 		if cErr := f.Close(); cErr != nil {
-			return fmt.Errorf("statedb: close new database file: %w", cErr)
+			return true, fmt.Errorf("statedb: close new database file: %w", cErr)
 		}
 		if chErr != nil {
-			return fmt.Errorf("statedb: chmod new database file: %w", chErr)
+			return true, fmt.Errorf("statedb: chmod new database file: %w", chErr)
 		}
-		return nil
+		return true, nil
 	}
 	if !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("statedb: create: %w", err)
+		return false, fmt.Errorf("statedb: create: %w", err)
 	}
 	tightenPrivate(path)
-	return nil
+	return false, nil
 }
 
 // createMu guards createPrivateDB; see there.
@@ -488,25 +542,30 @@ func OpenReadOnlyLive(dbPath string) (*StateDB, error) {
 	return openReadOnlyDatabase(dbPath, false)
 }
 
-// OpenReadOnlyNoCreate reads a database without creating any file: live
-// (OpenReadOnlyLive) when its -wal and -shm sidecars already exist, so
-// rows a running process has not checkpointed are seen; otherwise
-// immutable (OpenReadOnly), because a mode=ro open of a WAL database
-// would create the sidecars. Without a -wal file the main file holds
-// every committed row.
+// OpenReadOnlyNoCreate reads an existing WAL, even if its shared memory
+// index needs rebuilding. A mode=ro connection can otherwise create a
+// missing WAL just by reading a previously checkpointed database.
 func OpenReadOnlyNoCreate(dbPath string) (*StateDB, error) {
-	_, walErr := os.Lstat(dbPath + "-wal")
-	_, shmErr := os.Lstat(dbPath + "-shm")
-	if walErr == nil && shmErr == nil {
-		return OpenReadOnlyLive(dbPath)
+	path, err := filepath.EvalSymlinks(dbPath)
+	if err != nil {
+		return nil, err
 	}
-	return OpenReadOnly(dbPath)
+	if _, err := os.Stat(path + "-wal"); os.IsNotExist(err) {
+		return OpenReadOnly(path)
+	} else if err != nil {
+		return nil, err
+	}
+	return OpenReadOnlyLive(path)
 }
 
 func openReadOnlyDatabase(dbPath string, immutable bool) (*StateDB, error) {
-	dsn := "file:" + dbPath + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
+	query := "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
 	if immutable {
-		dsn += "&immutable=1"
+		query += "&immutable=1"
+	}
+	dsn, err := FileDSN(dbPath, query)
+	if err != nil {
+		return nil, err
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -2330,9 +2389,10 @@ func (s *StateDB) SetAcknowledgedStamped(id string, ack bool) (WriteStamps, erro
 
 // SetAcknowledgedAt marks id seen as of at: the moment its owner was shown
 // it, which can be a little before this write (a web visit, #3472). A Stop
-// received after at stays unseen (session.HookPredatesVisit), so a turn that
-// ends between the check and this write is not swallowed. It writes the same
-// columns as SetAcknowledged, but only on a row that is not running or
+// received after at's millisecond (the column's unit) stays unseen
+// (session.HookPredatesVisit), so a turn that ends between the check and
+// this write is not swallowed. It writes the same columns as
+// SetAcknowledged, but only on a row that is not running or
 // starting: a session a writer has put back to work since it was shown is
 // not marked (the loader would ignore the mark there anyway). It reports
 // whether it marked the row; false for a missing or active one.

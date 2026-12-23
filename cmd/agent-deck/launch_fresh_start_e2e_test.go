@@ -39,7 +39,7 @@ const quietWindow = 7 * time.Second
 func (e *deliveryEnv) stopHook(f *fakeTarget) string {
 	e.t.Helper()
 	payload, _ := json.Marshal(map[string]string{"hook_event_name": "Stop", "session_id": f.claudeSID, "cwd": f.project})
-	out, errOut, code := e.run(string(payload), []string{"AGENTDECK_INSTANCE_ID=" + f.id, "AGENTDECK_PROFILE=" + deliveryE2EProfile}, "hook-handler")
+	out, errOut, code := e.paneHook(f, string(payload), "AGENTDECK_INSTANCE_ID="+f.id, "AGENTDECK_PROFILE="+deliveryE2EProfile)
 	if code != 0 {
 		e.t.Fatalf("hook-handler Stop: exit %d %s", code, errOut)
 	}

@@ -151,6 +151,7 @@ func TestSessionShow_CrossProfileTmuxFallback_ReportsRealOrder(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
+	bootstrapProfile(t, home, "base")
 	// The session lives in profile "other", never in the CLI's own "base"
 	// profile that the invocation below will start from.
 	addOut, addErr, addCode := runAgentDeck(t, home, "-p", "other", "add", "-t", "brain", "-c", "claude", "--no-parent", "--json", workPath)

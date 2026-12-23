@@ -12,6 +12,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/recall"
 	"github.com/asheshgoplani/agent-deck/internal/recall/testcorpus"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 )
 
 // hookHome isolates HOME and the XDG dirs, writes a config with [recall]
@@ -216,7 +217,7 @@ func TestRecallHookTrigger_QueuesAndIndexesOnlyThatFile(t *testing.T) {
 	if n := recall.QueueLen(queue); n != 2 {
 		t.Fatalf("queue lines after SessionEnd = %d", n)
 	}
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro")
+	db, err := sql.Open("sqlite", sqliteuri.File(dbPath)+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
 	}

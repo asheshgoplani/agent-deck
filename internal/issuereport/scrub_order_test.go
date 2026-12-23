@@ -7,11 +7,11 @@ import (
 	"testing"
 )
 
-// NIT-9: a long log line is scrubbed before it is cut to logLineCells, so a
-// token that straddles the cut leaves no prefix behind.
-func TestCollectDiagnostics_ScrubBeforeTruncate(t *testing.T) {
+// Even on long lines the collector keeps only metadata. A token
+// crossing the previous display cutoff must leave no prefix behind.
+func TestCollectDiagnostics_LongMessageOmitted(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "debug.log")
-	line := strings.Repeat("x", logLineCells-10) + " " + fake("gh"+"p_", 36) + " tail"
+	line := strings.Repeat("x", 390) + " " + fake("gh"+"p_", 36) + " tail"
 	if err := os.WriteFile(logPath, []byte(line+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -20,19 +20,14 @@ func TestCollectDiagnostics_ScrubBeforeTruncate(t *testing.T) {
 	t.Cleanup(func() { debugLogPath = prev })
 
 	got := CollectDiagnostics("1", 5).LogExcerpt
-	if strings.Contains(got, "gh"+"p_") || strings.Contains(got, "aB3") {
-		t.Fatalf("a cut token left a prefix in the excerpt: %q", got[len(got)-30:])
+	if got != "" {
+		t.Fatalf("unstructured log text in report: %q", got)
 	}
-	if !strings.Contains(got, PlaceholderToken) {
-		t.Fatalf("token placeholder missing: %q", got[len(got)-30:])
-	}
-
-	long := strings.Repeat("ab ", logLineCells)
-	if err := os.WriteFile(logPath, []byte(long+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(logPath, []byte("level=INFO msg="+line), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := CollectDiagnostics("1", 5).LogExcerpt; len([]rune(got)) != logLineCells {
-		t.Fatalf("long line not cut to %d cells: %d", logLineCells, len([]rune(got)))
+	if got := CollectDiagnostics("1", 5).LogExcerpt; got != "level=INFO" {
+		t.Fatalf("expected only metadata from long record, got %q", got)
 	}
 }
 

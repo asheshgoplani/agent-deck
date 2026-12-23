@@ -1900,6 +1900,13 @@ func (h *Home) copySessionOutput(inst *session.Instance) tea.Cmd {
 	}
 }
 
+// pasteOutputInto pastes text into a target pane without pressing Enter,
+// through the input gate (send.Gated): a pane showing a menu or anything
+// but its composer gets no keys.
+func pasteOutputInto(pane any, tool, text string) error {
+	return session.GatedPane(pane, tool).SendKeysChunked(text)
+}
+
 // sendOutputToSession returns a tea.Cmd that sends the source session's output to the target.
 func (h *Home) sendOutputToSession(source, target *session.Instance) tea.Cmd {
 	peers := h.snapshotInstances()
@@ -1939,7 +1946,7 @@ func (h *Home) sendOutputToSession(source, target *session.Instance) tea.Cmd {
 			}
 		}
 
-		if err := tmuxSession.SendKeysChunked(wrapped); err != nil {
+		if err := pasteOutputInto(tmuxSession, target.Tool, wrapped); err != nil {
 			return sendOutputResultMsg{
 				targetTitle: targetTitle,
 				err:         fmt.Errorf("send failed: %w", err),
