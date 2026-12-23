@@ -509,10 +509,10 @@ func quietBootSince(inst *Instance) (time.Time, bool) {
 // key carries this identity, and the wake carries it as its LastOutputHash.
 //
 // A blocking hook event of this process (captured, in the hook file or in
-// its history) is the attention until it is answered: the pane shows the
-// empty prompt blockingHookGrace after it (the hook fires before its dialog
-// is drawn), or a later hook event that is not a SessionStart comes in. A
-// pane that shows nothing recognisable answers nothing. A menu or an error
+// its history) is the attention until it is answered: the pane is seen clear
+// blockingHookGrace after it (the hook fires before its dialog is drawn), or
+// a later hook event that is not a SessionStart comes in. A pane that shows
+// nothing recognisable answers nothing. A menu or an error
 // on the pane is the attention otherwise; each run of it is one occurrence,
 // so a later menu is news even after the parent heard of an earlier one.
 func (d *TransitionDaemon) bootAttention(inst *Instance, to string, captured *HookStatus, now time.Time) string {
@@ -547,15 +547,15 @@ func (d *TransitionDaemon) bootAttention(inst *Instance, to string, captured *Ho
 		}
 		sub, seenAt = s.sub, s.at
 	}
-	// Only the empty prompt shows that nothing asks for an answer. A pane
-	// that reads as nothing recognisable (unreadable, or a frame no detector
-	// knows) is no evidence either way: it keeps what was seen before.
+	// A pane that reads as nothing recognisable (SubstateNone: unreadable, or
+	// a frame no detector knows) is no evidence either way: it keeps what was
+	// seen before. Any other substate shows that the pane asks nothing.
 	switch {
 	case sub == string(tmux.SubstateInteractiveMenu) || paneErrorText(sub) != "":
 		if pane := "pane:" + sub; pane != s.pane {
 			s.pane, s.paneAt = pane, seenAt
 		}
-	case sub == string(tmux.SubstateIdleAtEmptyPrompt):
+	case sub != string(tmux.SubstateNone):
 		if seenAt.After(s.clearAt) {
 			s.clearAt = seenAt
 		}

@@ -71,6 +71,23 @@ func TestUntieredBootEdge_ReplacementSpawnBootIsQuiet(t *testing.T) {
 	b.wantQuiet(t)
 }
 
+// Case 2: a spawn record swept while its boot's menu is open is no news.
+func TestUntieredBootEdge_SweptRecordWithMenuOpenIsQuiet(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-10*time.Second))
+	statuses := map[string]string{b.child.ID: "waiting", b.parent.ID: "waiting"}
+	poll := func() { b.d.recordTerminalTurns("default", b.byID, statuses, nil) }
+	poll()
+	b.wantQuiet(t)
+	b.pane = SubstateInteractiveMenu
+	poll()
+	b.wantWakes(t, 1, "the menu")
+	clearUntokenedStart(b.child.ID)
+	poll()
+	poll()
+	b.wantWakes(t, 1, "the menu, its spawn record swept")
+}
+
 // Case 3: a blocking event of the previous process, before the fresh-start
 // token, is not this boot's attention: the boot still gets its info line.
 func TestFreshStartBoot_EarlierBlockingEventIsStillBoot(t *testing.T) {
@@ -139,6 +156,26 @@ func TestUntieredBootEdge_HeldMenuThroughUnknownPaneWakesOnce(t *testing.T) {
 	b.pane = SubstateInteractiveMenu
 	poll()
 	b.wantWakes(t, 1, "one held menu")
+}
+
+// Case 4: only an unknown pane keeps the attention. A running pane shows the
+// menu is gone, so a menu after it is a new one.
+func TestUntieredBootEdge_RunningPaneRetiresMenu(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-10*time.Second))
+	statuses := map[string]string{b.child.ID: "waiting", b.parent.ID: "waiting"}
+	poll := func() { b.d.recordTerminalTurns("default", b.byID, statuses, nil) }
+	poll()
+	b.wantQuiet(t)
+	b.pane = SubstateInteractiveMenu
+	poll()
+	b.wantWakes(t, 1, "the first menu")
+	b.pane = SubstateRunning
+	poll()
+	time.Sleep(10 * time.Millisecond)
+	b.pane = SubstateInteractiveMenu
+	poll()
+	b.wantWakes(t, 2, "a menu after the pane ran")
 }
 
 // Case 5: one event read first in the hook file and then also in the history,
