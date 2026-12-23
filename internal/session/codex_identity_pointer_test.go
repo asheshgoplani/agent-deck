@@ -234,7 +234,7 @@ func TestCodexIdentityAppend_SwitchAndResumeKeepTextOffArgv(t *testing.T) {
 	require.NoError(t, err)
 	plan.Prompt = []byte("carried context")
 	require.NoError(t, stageCrossHarnessPayload(plan))
-	target := &Instance{ID: plan.Target.InstanceID, Tool: "codex", ProjectPath: plan.Target.ProjectPath, Title: plan.Target.Title, InstructionsFiles: inst.InstructionsFiles}
+	target := &Instance{ID: plan.Target.InstanceID, Tool: "codex", Account: plan.Target.Account, ProjectPath: plan.Target.ProjectPath, Title: plan.Target.Title, GroupPath: plan.Target.GroupPath, InstructionsFiles: inst.InstructionsFiles}
 	switched, _, err := crossHarnessPlanCommand(target, plan, "")
 	require.NoError(t, err)
 
