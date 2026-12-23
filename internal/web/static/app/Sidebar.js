@@ -5,6 +5,7 @@
 // stack with side-head / side-filter / side-list / sess rows.
 //
 // Action handlers route through apiFetch; mutations gated by mutationsEnabledSignal.
+import { lifecycleActions } from './sessionLive.js'
 import { html } from 'htm/preact'
 import { useState, useMemo } from 'preact/hooks'
 import { Icon, ICONS, Dot, kindSigil } from './icons.js'
@@ -169,9 +170,8 @@ function SessionItem({ s, sel, rowKey, onSelect, showCols, depth, groupDepth }) 
         </div>
       `}
       <div class="actions" onClick=${e => e.stopPropagation()}>
-        ${(s.status === 'running' || s.status === 'waiting')
-          ? html`<button class="mini" title="Stop" data-testid="session-stop-btn" onClick=${() => doAction('stop', s)}><${Icon} d=${ICONS.stop} size=${12}/></button>`
-          : html`<button class="mini good" title="Start" data-testid="session-start-btn" onClick=${() => doAction('start', s)}><${Icon} d=${ICONS.play} size=${12}/></button>`}
+        ${lifecycleActions(s).stop && html`<button class="mini" title="Stop" data-testid="session-stop-btn" onClick=${() => doAction('stop', s)}><${Icon} d=${ICONS.stop} size=${12}/></button>`}
+        ${lifecycleActions(s).start && html`<button class="mini good" title="Start" data-testid="session-start-btn" onClick=${() => doAction('start', s)}><${Icon} d=${ICONS.play} size=${12}/></button>`}
         <button class="mini good" title="Restart" data-testid="session-restart-btn" onClick=${() => doAction('restart', s)}><${Icon} d=${ICONS.restart} size=${12}/></button>
         <button class="mini" title="Edit" data-testid="edit-session-btn" onClick=${() => doAction('edit', s)}><${Icon} d=${ICONS.edit} size=${12}/></button>
         ${s.canFork && html`<button class="mini fork" title="Fork" data-testid="session-fork-btn" onClick=${() => doAction('fork', s)}><${Icon} d=${ICONS.fork} size=${12}/></button>`}
