@@ -289,6 +289,20 @@ func mergeAndPublishSocketPaneCachesWith(updated map[string]SocketPaneRefreshRes
 	observed := time.Now()
 	socketPaneCacheMu.Lock()
 	defer socketPaneCacheMu.Unlock()
+	// The generation check below protects display data. Server evidence orders
+	// kills by name, so record it even from a listing that check drops: the
+	// survivors still prove the server (#3634). Retained snapshots have
+	// already been recorded at their original age.
+	for socket, result := range updated {
+		if requirePanes && len(result.Panes) == 0 {
+			continue // the caller falls back to another listing
+		}
+		at := result.observedAt
+		if at.IsZero() {
+			at = observed
+		}
+		recordServerListing(socket, result.Sessions, at, sessionCacheTTL)
+	}
 	// The data was acquired under the AcquiredEpoch carried on the results. If
 	// this process changed tmux session state while it was being acquired (a
 	// start/kill/respawn bumped pollStateEpoch), the listing is obsolete:
@@ -317,14 +331,6 @@ func mergeAndPublishSocketPaneCachesWith(updated map[string]SocketPaneRefreshRes
 	}
 	if requirePanes && len(panes) == 0 {
 		return false
-	}
-	// Retained snapshots have already been recorded at their original age.
-	for socket, result := range updated {
-		at := result.observedAt
-		if at.IsZero() {
-			at = observed
-		}
-		recordServerListing(socket, result.Sessions, at, sessionCacheTTL)
 	}
 	_, listsDefault := updated[DefaultSocketName()]
 	if !publishSessionAndPaneCaches(sessions, panes, tools, listsDefault, acquiredEpoch) {

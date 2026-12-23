@@ -322,7 +322,9 @@ func KillSessionsWithEnvValue(envKey, envValue, excludeName string) {
 					slog.String("kept", logging.SanitizeValue(excludeName)))
 				// Bounded — see tmuxMutationTimeout. Best-effort already (error
 				// discarded), so a timeout changes nothing but the wait.
-				_ = runBoundedMutation(socket, "kill-session", "-t", name)
+				if runBoundedMutation(socket, "kill-session", "-t", name) == nil {
+					forgetKilledSession(socket, name)
+				}
 				killed = true
 			}
 		}

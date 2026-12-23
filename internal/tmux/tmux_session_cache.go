@@ -194,11 +194,13 @@ func RefreshSessionCache() {
 	newSessionCache, newWindowCache := parseListWindowsOutput(string(output))
 
 	// Stamped with the time tmux answered, so a prefetched listing expires
-	// when its own command's would have. Drop the publication if the
-	// generation changed while the listing was acquired.
+	// when its own command's would have. Server evidence is kept even if the
+	// display publication is dropped (see mergeAndPublishSocketPaneCachesWith).
+	recordServerListing(socket, newSessionCache, started, listingTTL)
+	// Drop the publication if the generation changed while the listing was
+	// acquired.
 	socketPaneCacheMu.Lock()
 	if pollStateEpoch.Load() == acquiredEpoch {
-		recordServerListing(socket, newSessionCache, started, listingTTL)
 		sessionCacheMu.Lock()
 		sessionCacheData = newSessionCache
 		sessionCacheTime = listing.at
