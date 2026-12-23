@@ -203,3 +203,51 @@ func TestCodexIdentityAppend_RealSpawnArgvHasNoUserText(t *testing.T) {
 	require.Contains(t, string(full), codexPointerAppendMarker)
 	require.Contains(t, string(full), codexPointerRoleMarker)
 }
+
+// Next to a configured developer_instructions that nearly fills the inline
+// budget, the pointer must still be there: without it the session runs with
+// no hint that operator instructions exist, while the report says they were
+// delivered. Checked over the whole range around the budget.
+func TestCodexIdentityAppend_PointerKeptNextToLargeConfiguredInstructions(t *testing.T) {
+	home, inst := codexPointerSetup(t, "")
+	codexHome := filepath.Join(home, ".codex")
+	baseLen := len(identityTOMLString(inst.BuildIdentityPrompt()))
+	for size := identityInlineMaxBytes - baseLen - 700; size <= identityInlineMaxBytes-baseLen+100; size += 50 {
+		writeCodexDeveloperInstructions(t, codexHome, strings.Repeat("c", size))
+		value, ok := inst.codexIdentityOverride(codexHome, inst.ProjectPath)
+		require.True(t, ok)
+		got := tomlRoundTrip(t, value)
+		require.Contains(t, got, "Read "+codexPointerIdentityFile(t, inst)+" ", "configured developer_instructions of %d bytes", size)
+		require.NotContains(t, got, codexPointerAppendMarker)
+		require.NotContains(t, got, codexPointerRoleMarker)
+	}
+}
+
+// A session switched to codex, and a codex restart by resume, are built on
+// other paths than a first start: neither may carry the text.
+func TestCodexIdentityAppend_SwitchAndResumeKeepTextOffArgv(t *testing.T) {
+	_, inst := codexPointerSetup(t, "")
+
+	export := syntheticTransferExport("claude")
+	export.Manifest.Source.SessionID = "source-session"
+	plan, err := BuildFreshTargetLaunchPlan(export, FreshTargetLaunchOptions{TargetHarness: "codex", TargetTitle: "switched"})
+	require.NoError(t, err)
+	plan.Prompt = []byte("carried context")
+	require.NoError(t, stageCrossHarnessPayload(plan))
+	target := &Instance{ID: plan.Target.InstanceID, Tool: "codex", ProjectPath: plan.Target.ProjectPath, Title: plan.Target.Title, InstructionsFiles: inst.InstructionsFiles}
+	switched, _, err := crossHarnessPlanCommand(target, plan, "")
+	require.NoError(t, err)
+
+	inst.CodexSessionID = "0197aaaa-bbbb-7ccc-8ddd-eeeeffff0001"
+	for name, c := range map[string]struct {
+		cmd  string
+		inst *Instance
+	}{
+		"switch": {switched, target},
+		"resume": {inst.buildCodexCommand("codex"), inst},
+	} {
+		require.Contains(t, c.cmd, codexPointerIdentityFile(t, c.inst), name)
+		require.NotContains(t, c.cmd, codexPointerAppendMarker, name)
+		require.NotContains(t, c.cmd, codexPointerRoleMarker, name)
+	}
+}
