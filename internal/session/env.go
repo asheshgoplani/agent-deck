@@ -28,7 +28,15 @@ import (
 // Note: This does NOT handle [shell].launch_shell wrapping — that happens at the
 // prepareCommand layer (instance.go) after env sourcing, so the shell startup
 // files run first and THEN the env files/init_script are sourced inline.
+//
+// Every call records its result in i.envPrelude, so wrapExitToShell can tell
+// an exec in init_script from the agent's launcher (issue #3767).
 func (i *Instance) buildEnvSourceCommand() string {
+	i.envPrelude = i.envSourcePrelude()
+	return i.envPrelude
+}
+
+func (i *Instance) envSourcePrelude() string {
 	var sources []string
 
 	// 1. Theme environment (COLORFGBG) so tools like Codex detect light/dark theme.
