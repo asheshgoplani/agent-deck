@@ -72,7 +72,7 @@ func TestExitToShell_PreludeMismatchLeavesCommandUnchanged(t *testing.T) {
 
 	inst := NewInstanceWithTool("e2s-mismatch", t.TempDir(), "claude")
 	inst.ExitToShell = boolPtr(true)
-	inst.envPrelude = "exec 3>/tmp/other && "
+	_ = inst.buildClaudeCommand("claude")
 
 	raw := "exec 4>/tmp/x && exec env claude"
 	if got := inst.wrapExitToShell(raw); got != raw {
