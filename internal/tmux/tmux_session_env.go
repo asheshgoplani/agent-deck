@@ -291,6 +291,12 @@ func KillSessionsWithEnvValue(envKey, envValue, excludeName string) {
 		return
 	}
 
+	killed := false
+	defer func() {
+		if killed {
+			noteSessionStateChanged(socket)
+		}
+	}()
 	for _, name := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		if name == "" || name == excludeName {
 			continue
@@ -317,6 +323,7 @@ func KillSessionsWithEnvValue(envKey, envValue, excludeName string) {
 				// Bounded — see tmuxMutationTimeout. Best-effort already (error
 				// discarded), so a timeout changes nothing but the wait.
 				_ = runBoundedMutation(socket, "kill-session", "-t", name)
+				killed = true
 			}
 		}
 	}

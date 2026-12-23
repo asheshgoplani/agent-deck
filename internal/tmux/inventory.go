@@ -104,14 +104,18 @@ func inventoryNonce() (string, bool) {
 const inventoryMaxAge = 500 * time.Millisecond
 
 // tmuxListing is the outcome of one listing command: its stdout, its error,
-// whether its deadline expired, and when it finished. Prefetch also records
+// whether its deadline expired, when it finished, and the poll generation it
+// was acquired under. epochSet distinguishes a real zero generation from a
+// test-constructed listing that did not capture one. Prefetch also records
 // the start so a kill during the command can supersede an individual row.
 type tmuxListing struct {
-	out     []byte
-	err     error
-	expired bool
-	at      time.Time
-	started time.Time
+	out      []byte
+	err      error
+	expired  bool
+	at       time.Time
+	started  time.Time
+	epoch    uint64
+	epochSet bool
 }
 
 var (
@@ -192,6 +196,9 @@ func prefetchInventory(socket string, parts []inventoryPart) {
 	// time (#3089).
 	ctx, cancel := context.WithTimeout(context.Background(), tmuxPollTimeout)
 	defer cancel()
+	// Capture the generation before the listing is acquired: a local
+	// start/kill while it is in flight must make the result unpublishable.
+	acquiredEpoch := pollStateEpoch.Load()
 	started := time.Now()
 	out, err := commandOutput(tmuxExecContext(ctx, socket, args...))
 	expired := err != nil && ctx.Err() != nil
@@ -208,13 +215,18 @@ func prefetchInventory(socket string, parts []inventoryPart) {
 			statusLog.Debug("inventory_output_rejected", "socket", socket)
 			return
 		}
+		for part, l := range listings {
+			l.epoch = acquiredEpoch
+			l.epochSet = true
+			listings[part] = l
+		}
 	case expired || inventoryConnectFailed(err):
 		// No command ran or none finished: each part fails exactly as its
 		// own client would have, and its reader judges the error as before
 		// (a timeout is unknown, "no server running" an empty server).
 		listings = make(map[inventoryPart]tmuxListing, len(missing))
 		for _, part := range missing {
-			listings[part] = tmuxListing{err: err, expired: expired, at: at}
+			listings[part] = tmuxListing{err: err, expired: expired, at: at, epoch: acquiredEpoch, epochSet: true}
 		}
 	default:
 		// A command in the sequence failed and the rest never ran, and the

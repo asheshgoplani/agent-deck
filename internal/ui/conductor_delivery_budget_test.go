@@ -120,7 +120,7 @@ func TestScheduleClearAndHeartbeatBudgetResult(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			typed := make(chan string, 4)
 			prev := conductorHeartbeatDeliver
-			conductorHeartbeatDeliver = func(_ *tmux.Session, body string) error { typed <- body; return nil }
+			conductorHeartbeatDeliver = func(_ *tmux.Session, _, body string) error { typed <- body; return nil }
 			t.Cleanup(func() { conductorHeartbeatDeliver = prev })
 			h := &Home{clearOnCompactSent: map[string]time.Time{}}
 			h.costBudget = budgetTestChecker(t, tc.cfg, map[string]int64{"cond": 5})

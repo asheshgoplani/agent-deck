@@ -874,6 +874,76 @@ func BenchmarkNormalizeContent(b *testing.B) {
 	}
 }
 
+func TestClaudeASCIISpinner(t *testing.T) {
+	patterns, err := CompilePatterns(DefaultRawPatterns("claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		line string
+		busy bool
+	}{
+		{"✢ Scurrying… (5m 54s · ↓ 10.1k tokens)", true},
+		{"* Scurrying… (5m 54s · ↓ 10.1k tokens)", true},
+		{"* Thinking… (2s)", true},
+		{"* Thinking… (2s)   ", true},
+		{"* Thinking… (2s)\n✻ Worked for 54s", false},
+		{"* Thinking… (2s)\n" + pickerEvidenceMenu, false},
+		{"* Read more…", false},
+		{"* Read more… (optional)", false},
+		{"* Worked for 54s", false},
+	} {
+		s := &Session{Command: "claude", resolvedPatterns: patterns}
+		pane := tc.line + "\n──────────────────\n❯\n──────────────────"
+		busy, live := s.hasBusyIndicator(pane), hasClaudeLiveSpinner(pane)
+		if busy != tc.busy || live != tc.busy {
+			t.Errorf("%q: busy=%v live=%v, want both %v", tc.line, busy, live, tc.busy)
+		}
+	}
+}
+
+func TestClaudeWrappedDraftWithASCIISpinnerText(t *testing.T) {
+	const pane = "──────────────────\n❯ Please review\n  * Planning… (5s)\n──────────────────"
+	if !NewPromptDetector("claude").HasPrompt(pane) {
+		t.Error("wrapped draft lost its prompt")
+	}
+	if got := ClassifyPaneFrame("claude", pane); got != FrameWaiting {
+		t.Errorf("wrapped draft: got %v, want waiting", got)
+	}
+}
+
+func TestClaudeStaleASCIITokens(t *testing.T) {
+	for _, label := range []string{"Scurrying", "Thinking", "Connecting"} {
+		pane := "* " + label + "… (5m 54s · ↓ 10.1k tokens)\n✻ Worked for 54s\n────\n❯\n────"
+		if got := ClassifyPaneFrame("claude", pane); got != FrameWaiting {
+			t.Errorf("%s: frame=%v, want waiting", label, got)
+		}
+		if NewPromptDetector("claude").hasClaudeBusyIndicator(pane) {
+			t.Errorf("%s: stale token count still signals busy", label)
+		}
+	}
+}
+
+func TestClaudeStarPaneAllocations(t *testing.T) {
+	s := &Session{Command: "claude"}
+	measure := func(prefix string) float64 {
+		pane := prefix + " Read more…\n" + realisticClaudeDoneContent
+		return testing.AllocsPerRun(100, func() { s.hasBusyIndicator(pane) })
+	}
+	plain, star := measure("-"), measure("*")
+	if star > plain+2 {
+		t.Errorf("Markdown bullet: %.0f allocs vs %.0f for plain text", star, plain)
+	}
+}
+
+func BenchmarkClaudeStarPane(b *testing.B) {
+	s := &Session{Command: "claude"}
+	pane := "* Read more…\n" + realisticClaudeDoneContent
+	for b.Loop() {
+		s.hasBusyIndicator(pane)
+	}
+}
+
 func BenchmarkHasBusyIndicator(b *testing.B) {
 	sess := NewSession("bench-busy", "/tmp")
 	sess.Command = "claude"

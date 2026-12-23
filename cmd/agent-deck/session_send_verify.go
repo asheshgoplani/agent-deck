@@ -214,6 +214,15 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 		if opts.promptGuard != nil && opts.promptGuard.refused {
 			return guardRefusalOutcome(target, message, opts)
 		}
+		// The input gate (send.Gated) refused before the first key: nothing
+		// was typed.
+		var boundary *send.InputBoundaryError
+		if errors.As(err, &boundary) && !boundary.Typed {
+			if boundary.Menu {
+				return deliveryMenuOpen, nothingTyped(err)
+			}
+			return deliveryComposerBlocked, nothingTyped(err)
+		}
 		var notSubmitted *send.NotSubmittedError
 		if errors.As(err, &notSubmitted) {
 			return notSubmittedOutcome(notSubmitted)

@@ -25,7 +25,7 @@ func TestSanitizeIssue_RescrubsAndStripsControl(t *testing.T) {
 }
 
 func TestSanitizeIssue_RealPreviewRoundTrips(t *testing.T) {
-	withConfiguredIdentity(t, "", commonSSHConfig)
+	withConfiguredIdentity(t, commonRemotes, "")
 	for _, r := range []Report{
 		{Kind: KindBug, Title: "typing doubles letters on buildmac-direct", WhatHappened: "git status in .git on dev; see https://pkg.go.dev/x\n# heading\n--- rule",
 			Expected: "no doubles " + fake("gh"+"p_", 36), Steps: "1. ssh dev\n2. curl -u a:b x", Tool: "claude", Surface: "mac app"},

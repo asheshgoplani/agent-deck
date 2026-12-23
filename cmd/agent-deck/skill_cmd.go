@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -44,10 +45,28 @@ func restartProjectSkillsSession(inst *session.Instance, jsonOutput, quietMode b
 	if session.IsClaudeCompatible(inst.Tool) {
 		time.Sleep(2 * time.Second)
 		if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
-			_ = tmuxSess.SendKeysAndEnter("continue")
+			reportSkillContinue(sendSkillContinue(tmuxSess, inst.Tool), jsonOutput || quietMode, os.Stderr)
 		}
 	}
 	return outcome
+}
+
+// sendSkillContinue types "continue" into a restarted session the way an
+// MCP restart does (mcpContinueSend): it waits up to mcpContinueWait for the
+// agent's composer, then types through the input gate. A pane that is still
+// booting, or shows a startup dialog or an approval panel, gets no keys,
+// and the refusal is returned.
+func sendSkillContinue(target any, tool string) error {
+	return mcpContinueSend(session.GatedPane(target, tool))("continue")
+}
+
+// reportSkillContinue says when the restart's "continue" was not sent
+// (round 4: it used to be dropped silently), unless the output is JSON or
+// quiet.
+func reportSkillContinue(err error, quiet bool, w io.Writer) {
+	if err != nil && !quiet {
+		fmt.Fprintf(w, "Warning: restarted, but \"continue\" was not sent: %v\n", err)
+	}
 }
 
 // handleSkill handles all skill subcommands.

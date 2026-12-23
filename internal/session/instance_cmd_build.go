@@ -362,21 +362,11 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 			`%sexec %s%s --session-id "%s"%s%s`,
 			bashExportPrefix, execEnvPrefix, claudeCmd, sessionUUID, extraFlags, startupQuerySuffix)
 
-		// If message provided, append wait-and-send logic in background.
-		if message != "" {
-			// Escape single quotes in message for bash
-			escapedMsg := strings.ReplaceAll(message, "'", "'\"'\"'")
-
-			// The background subshell runs independently; exec replaces
-			// the current shell with claude for proper job control.
-			baseCmd = fmt.Sprintf(
-				`(sleep 2; SESSION_NAME=$(tmux display-message -p '#S'); `+
-					`while ! tmux capture-pane -p -t "$SESSION_NAME" | tail -5 | grep -qE "^>"; do sleep 0.2; done; `+
-					`tmux send-keys -l -t "$SESSION_NAME" -- '%s' \; send-keys -t "$SESSION_NAME" Enter) & `+
-					`%sexec %s%s --session-id "%s"%s`,
-				escapedMsg,
-				bashExportPrefix, execEnvPrefix, claudeCmd, sessionUUID, extraFlags)
-		}
+		// message is never typed by the launch command itself. A background
+		// `tmux send-keys` here would bypass the input gate (PR #3619): an
+		// initial message goes through Instance.sendMessageWhenReady, which
+		// sends through send.Gated.
+		_ = message
 
 		return baseCmd
 	}

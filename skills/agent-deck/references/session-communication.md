@@ -78,11 +78,11 @@ agent-deck -p <profile> session search "term" --json --limit 5           # subst
 - **Single-line only for positional messages.** Embedded newlines make `send` exit 1,
   and a backgrounded wrapper swallows the failure (silent loss). For multiline payloads
   use `--message-file <file>` or `--message-file -` (stdin) — that path is safe.
-- **#876 Enter fallback after `--no-wait`.** On a freshly launched session `--no-wait`
-  can leave the message typed but not submitted. Wait ~3s, then send an idempotent
-  Enter: `tmux send-keys -t "$(agent-deck -p <profile> session show --json <id> | jq -r .tmux_session)" Enter`.
-  Note `--no-wait` deliberately disables auto-resend (double-send protection), so this
-  manual fallback is on you.
+- **After `--no-wait` (#876).** `--no-wait` waits up to 30 s for the composer and presses
+  Enter only through the input gate. If it reports `typed_not_submitted`, check the pane
+  (`session output <id> --pane`) and send again with plain `session send` (no `--no-wait`).
+  Never finish a send with a raw Enter (`tmux send-keys ... Enter` or `session send-keys --enter`):
+  if a dialog is open, the Enter picks its highlighted option.
 - **Never spam a busy session.** A `running` target queues your keystrokes into its
   composer mid-turn. Use `--defer-if-busy`, or poll `session show --json` until
   `status` leaves `running`. Bound every repeated signal: 3 identical sends/nudges

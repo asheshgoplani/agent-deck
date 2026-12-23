@@ -188,6 +188,8 @@ func (l *Ledger) Store() StoreIdentity {
 	if l == nil {
 		return StoreIdentity{}
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	return l.store
 }
 
@@ -590,7 +592,10 @@ func (l *Ledger) Reader() *Reader {
 	if l == nil {
 		return nil
 	}
-	return &Reader{Dir: l.dir, Bus: l.bus, Store: l.store, Now: time.Now}
+	l.mu.Lock()
+	store := l.store
+	l.mu.Unlock()
+	return &Reader{Dir: l.dir, Bus: l.bus, Store: store, Now: time.Now}
 }
 
 // Cursor returns the ledger's last committed cursor.
@@ -749,6 +754,7 @@ func (l *Ledger) Import(origin string, exported []Exported) (events.Cursor, erro
 	if strings.TrimSpace(origin) == "" {
 		return 0, errors.New("comms: import needs an origin")
 	}
+	storeID := l.Store().ID
 	var done events.Cursor
 	for _, e := range exported {
 		r := e.Record
@@ -760,7 +766,7 @@ func (l *Ledger) Import(origin string, exported []Exported) (events.Cursor, erro
 			done = e.Cursor
 			continue
 		}
-		if r.Store == l.store.ID {
+		if r.Store == storeID {
 			// Our own record coming back through another host: an echo,
 			// not news. Treated as durable so the puller's cursor moves on.
 			done = e.Cursor

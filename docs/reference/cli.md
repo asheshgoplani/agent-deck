@@ -1522,8 +1522,10 @@ Flags:
 Usage: agent-deck feedback bug [flags]
 
 Report a bug as a GitHub issue on asheshgoplani/agent-deck (bug form), with
-version, OS, terminal and the last lines of the agent-deck log attached.
-Home paths become ~; tokens, emails, hostnames and IPs are replaced by placeholders.
+version, OS, terminal and recent log metadata (time, level and component).
+Home paths become ~. Tokens, emails, hostnames and IPs are replaced by placeholders.
+If SSH config has directives or cannot be read safely, the report omits all
+free text and shows only SSH status and available directive counts.
 
 Nothing is sent until you have seen the full issue and answered y.
 With gh installed and logged in it files via `gh issue create`; otherwise
@@ -2204,7 +2206,7 @@ Options:
   -no-transition-notify
     	Suppress transition event notifications to parent session
   -no-wait
-    	Don't wait for agent to be ready before sending message (Antigravity embeds it when the launcher is agy; a wrapper or custom tool waits for the composer)
+    	Don't wait for agent to be ready before sending message (Antigravity embeds it when the launcher is agy; a wrapper or custom tool waits for the composer). The message is still typed only into the agent's input prompt: the send waits up to 30s for it to appear, and is refused if it does not
   -p string
     	Parent session (short)
   -parent string

@@ -75,7 +75,10 @@ function render() {
   const div = "─".repeat(cols);
   const draftLines = draft.split("\n");
   const composer = draftLines.map((l, i) => (i === 0 ? "❯ " : "  ") + l);
-  const lines = ["⏺ pi is ready.", "", "✻ done", "", div, ...composer, div, "  pi-fake (shift+tab to cycle)"];
+  // The last row is pi 1.0's context-usage status line, which only renders
+  // with the composer: agent-deck's send input gate reads it as pi's ready
+  // input surface (internal/tmux/patterns.go).
+  const lines = ["⏺ pi is ready.", "", "✻ done", "", div, ...composer, div, "  0.0%/1.0M (auto) (fake) pi-fake • max"];
   let out = "";
   lines.forEach((l, i) => { out += `\x1b[${i + 1};1H\x1b[2K` + l; });
   const last = draftLines[draftLines.length - 1];

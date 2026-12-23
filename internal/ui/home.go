@@ -372,6 +372,7 @@ type Home struct {
 
 	// Inline preview notes editing
 	notesEditor           textarea.Model
+	notesEditorInitial    string
 	notesEditing          bool
 	notesEditingSessionID string
 
@@ -4553,8 +4554,8 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// on the existing Instances without reconstructing the registry or
 		// resetting transient probe throttles.
 		if h.storageWatcher != nil {
-			fullReload, obs, obsAcks, obsVer, obsEpoch := h.storageWatcher.peekPending()
-			if !fullReload && obs != nil && h.applyObservedSnapshotInPlace(obs, obsAcks) {
+			fullReload, obs, obsAcks, obsAckAt, obsVer, obsEpoch := h.storageWatcher.peekPendingWithVisits()
+			if !fullReload && obs != nil && h.applyObservedSnapshotInPlace(obs, obsAcks, obsAckAt) {
 				h.storageWatcher.acknowledgeObservation(obs, obsVer, obsEpoch)
 				return h, listenForReloads(h.storageWatcher)
 			}
@@ -7964,7 +7965,7 @@ func (h *Home) performFinalShutdown(shutdownPool bool) tea.Cmd {
 // every `session send`, so it never types next to a routed event the send
 // queue is delivering (#2537); nothing is typed if the lock stays busy.
 func (h *Home) sendToConductor(d conductorDelivery) {
-	id, ts := h.conductorPane(d.Conductor)
+	id, tool, ts := h.conductorTarget(d.Conductor)
 	if ts == nil {
 		uiLog.Warn("watcher_delivery_conductor_not_loaded", slog.String("conductor", d.Conductor))
 		return
@@ -7983,7 +7984,7 @@ func (h *Home) sendToConductor(d conductorDelivery) {
 		return
 	}
 	defer lock.Release()
-	if err := deliverToConductorPane(h.conductorToolPane(id, ts), d.Text); err != nil {
+	if err := deliverToConductorPane(h.conductorToolPane(id, ts), tool, d.Text); err != nil {
 		uiLog.Warn("dispatch_health_alert_send_failed",
 			slog.String("tmux_session", ts.Name),
 			slog.String("error", err.Error()))
@@ -8002,11 +8003,12 @@ func (h *Home) scheduleClearAndHeartbeat(inst *session.Instance, instances []*se
 	}
 	h.clearOnCompactSent[inst.ID] = time.Now()
 	conductorName := conductorDisplayName(inst)
+	tool := inst.Tool
 	safego.Go(uiLog, "conductor_clear_and_heartbeat", func() {
 		time.Sleep(500 * time.Millisecond)
 		msg := fmt.Sprintf("Heartbeat: Check sessions in your group (%s). List any that are waiting, auto-respond where safe, and report what needs my attention.", conductorName)
 		if err := clearConductorAndHeartbeat(func(body string) error {
-			return conductorHeartbeatDeliver(tmuxSess, body)
+			return conductorHeartbeatDeliver(tmuxSess, tool, body)
 		}, msg, 3*time.Second); err != nil {
 			uiLog.Warn("conductor_clear_heartbeat_refused", slog.String("error", err.Error()))
 		}
