@@ -6,13 +6,14 @@ package ui
 // and the Claude hooks line that replaced the hooks box.
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
 // stubToolInstalled makes exactly the named tools installed for this test.
@@ -27,19 +28,21 @@ func stubToolInstalled(t *testing.T, names ...string) {
 	t.Cleanup(func() { newDialogToolInstalled = prev })
 }
 
-// onboardingDialog is a local dialog opened the way Home opens it: probe,
-// pick the initial tool, show.
+// onboardingDialog opens the local form and processes any tool discovery result.
 func onboardingDialog(t *testing.T, configDefault string, w, h int) *NewDialog {
 	t.Helper()
-	d := NewNewDialog()
-	d.SetSize(w, h)
-	d.SetDefaultTool(configDefault)
-	d.ShowInGroup("", "", t.TempDir(), nil, "")
-	if probe := d.discoverTools(context.Background()); probe != nil {
-		d.pendingToolDefault = configDefault == ""
-		d.applyDiscoveredTools(probe().(newDialogToolsMsg))
+	home := setXDGTestHome(t)
+	if configDefault != "" {
+		writeXDGTestConfig(t, home, "default_tool = \""+configDefault+"\"\n")
 	}
-	return d
+	model := NewHome()
+	if probe := model.openLocalNewSessionDialog(); probe != nil {
+		model.Update(probe())
+	}
+	model.newDialog.SetSize(w, h)
+	model.newDialog.SetFirstSession(false)
+	model.newDialog.SetPath(home)
+	return model.newDialog
 }
 
 func TestInitialNewSessionTool(t *testing.T) {
@@ -113,9 +116,15 @@ func TestNewDialogToolProbeKeepsCurrentOpeningAndSelection(t *testing.T) {
 	keyN := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}}
 
 	_, probe := h.Update(keyN)
+	if probe == nil {
+		t.Fatal("opening New Session must schedule tool discovery")
+	}
 	oldResult := probe()
 	h.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	_, probe = h.Update(keyN)
+	if probe == nil {
+		t.Fatal("reopening New Session must schedule tool discovery")
+	}
 	h.Update(oldResult)
 	if h.newDialog.toolInstalled != nil {
 		t.Fatal("a closed dialog's tool probe changed the next opening")
@@ -195,10 +204,21 @@ func TestNewDialogOnboarding_MissingToolGreyWarningCreateAllowed(t *testing.T) {
 }
 
 func TestNewDialogOnboarding_RemoteTargetNotProbed(t *testing.T) {
-	stubToolInstalled(t)
-	d := NewNewDialog()
-	d.remoteTarget = true
-	if d.discoverTools(context.Background()) != nil {
+	h, _ := newRemoteHome(t, session.Item{Type: session.ItemTypeRemoteGroup, RemoteName: "test-host"}, "")
+	prev := newDialogToolInstalled
+	t.Cleanup(func() { newDialogToolInstalled = prev })
+	calls := 0
+	newDialogToolInstalled = func(string) bool {
+		calls++
+		return false
+	}
+	if fetch := h.openNewSessionDialog(); fetch != nil {
+		h.Update(fetch())
+	}
+	if !h.newDialog.IsVisible() || !h.newDialog.remoteTarget {
+		t.Fatal("expected the remote creation form to open")
+	}
+	if calls != 0 || h.newDialog.toolInstalled != nil {
 		t.Fatal("a remote opening must not mark tools by this machine's PATH")
 	}
 }
