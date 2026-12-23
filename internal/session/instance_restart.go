@@ -459,7 +459,10 @@ func (i *Instance) killInternal(sync bool) error {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			ctr := docker.FromName(i.SandboxContainer)
-			_ = ctr.Remove(ctx, true) // Force remove, ignore errors.
+			// Force remove, ignore errors.
+			if ctr.Remove(ctx, true) == nil {
+				removeSandboxSeedDir(i.SandboxContainer)
+			}
 			i.SandboxContainer = ""
 		} else {
 			sessionLog.Info("sandbox_container_kept", slog.String("container", i.SandboxContainer))

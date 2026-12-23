@@ -146,6 +146,8 @@ type VolumeMount struct {
 	hostPath      string
 	containerPath string
 	readOnly      bool
+	// content is what agent-deck wrote to a home seed file (see VerifyHomeSeeds).
+	content string
 }
 
 // ContainerConfig holds settings for container creation.

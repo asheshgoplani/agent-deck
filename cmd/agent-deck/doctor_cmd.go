@@ -69,6 +69,7 @@ func handleDoctor(args []string) {
 		info := tmux.CheckIndicZeroWidthMarks()
 		indicMarks = &info
 	}
+	configWarnings = append(configWarnings, doctorSandboxWarnings()...)
 	// Older agent-deck copies earlier on PATH than this binary (stale
 	// manual installs): shells run those instead. Reported, never touched.
 	shadowed := shadowedBy(onDiskVersion())
