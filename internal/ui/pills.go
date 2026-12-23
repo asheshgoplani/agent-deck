@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -41,13 +42,24 @@ func renderPills(labels []string, cursor int, indent string, width int) string {
 // toolPillLabels resolves tool names and custom icons when a dialog prepares
 // its options. Resolving Cursor can scan PATH, so keep this out of View.
 func toolPillLabels(presets []string) []string {
+	cursorLabel := ""
+	if slices.Contains(presets, "cursor") {
+		cursorLabel = displayCommandPreset("cursor")
+	}
+	return toolPillLabelsWithCursor(presets, cursorLabel)
+}
+
+func toolPillLabelsWithCursor(presets []string, cursorLabel string) []string {
 	labels := make([]string, len(presets))
 	for i, cmd := range presets {
 		if cmd == "" {
 			labels[i] = "shell"
 			continue
 		}
-		labels[i] = displayCommandPreset(cmd)
+		labels[i] = cmd
+		if cmd == "cursor" && cursorLabel != "" {
+			labels[i] = cursorLabel
+		}
 		if def := session.GetToolDef(cmd); def != nil && def.Icon != "" {
 			labels[i] = def.Icon + " " + labels[i]
 		}

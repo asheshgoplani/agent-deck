@@ -1283,6 +1283,7 @@ type Home struct {
 	welcomeSel         int
 	welcomeAgents      []onboardingAgent
 	welcomeAgentsKnown bool
+	welcomeFirstTool   string
 	welcomeAnyAgent    bool // any agent at all, picker and custom tools too
 	welcomeNotice      string
 	// welcomeImportable is how many tmux sessions the welcome's Import
@@ -4108,6 +4109,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return h, h.handleRemoteSwitchPreview(msg)
 	case remoteSwitchResultMsg:
 		return h, h.handleRemoteSwitchResult(msg)
+	case newDialogToolsMsg:
+		h.newDialog.applyDiscoveredTools(msg)
+		return h, nil
 	case remoteCreationCatalogFetchedMsg:
 		if h.newDialog.IsVisible() && h.pendingRemoteName == msg.remoteName && h.remoteAccountsGen == msg.gen {
 			if msg.err != nil {
@@ -9751,10 +9755,13 @@ func (h *Home) openNewSessionDialog() tea.Cmd {
 	return h.openLocalNewSessionDialog()
 }
 
-// openLocalNewSessionDialog opens the new-session dialog for this machine,
-// whatever the cursor is on. A remote cursor row falls back to the default
-// group. The Welcome uses it directly: it promises a local session.
 func (h *Home) openLocalNewSessionDialog() tea.Cmd {
+	return h.openLocalNewSessionDialogWithTool("")
+}
+
+// openLocalNewSessionDialogWithTool opens the form for this machine, whatever
+// the cursor is on. Welcome supplies the tool it already advertised.
+func (h *Home) openLocalNewSessionDialogWithTool(tool string) tea.Cmd {
 	h.pendingRemoteName = ""
 
 	// Collect unique project paths sorted by most recently accessed
@@ -9826,8 +9833,10 @@ func (h *Home) openLocalNewSessionDialog() tea.Cmd {
 	// the first installed agent, or the shell when none is installed
 	// (onboarding, ASK-211). The tool row lists installed tools first.
 	h.newDialog.restoreLocalPresets()
-	h.newDialog.RefreshInstalledTools()
-	h.newDialog.SetDefaultTool(initialNewSessionTool(session.GetDefaultTool(), rememberedTool(h.stateDB()), h.newDialog.FirstInstalledAgent()))
+	if tool == "" {
+		tool = initialNewSessionTool(session.GetDefaultTool(), rememberedTool(h.stateDB()), h.newDialog.FirstInstalledAgent())
+	}
+	h.newDialog.SetDefaultTool(tool)
 
 	// Auto-select parent group from current cursor position
 	groupPath := session.DefaultGroupPath
@@ -9856,7 +9865,8 @@ func (h *Home) openLocalNewSessionDialog() tea.Cmd {
 	defaultPath := h.getDefaultPathForGroup(groupPath)
 	conductors := h.activeConductorSessions()
 	suggestedParentID := h.suggestConductorParent()
-	h.newDialog.ShowInGroup(groupPath, groupName, defaultPath, conductors, suggestedParentID)
+	h.newDialog.showInGroup(groupPath, groupName, defaultPath, conductors, suggestedParentID)
+	h.newDialog.presetLabels = toolPillLabelsWithCursor(h.newDialog.presetCommands, h.newDialog.cursorLabel)
 	h.newDialog.SetWhereChoices(newDialogWhereChoicesFromConfig())
 	// The Claude hooks question rides in the form while it is undecided
 	// (ASK-211); the old startup box no longer appears.
@@ -9866,5 +9876,7 @@ func (h *Home) openLocalNewSessionDialog() tea.Cmd {
 	// form while the hint bar runs: its step 3 ("Press n to start another
 	// session") opens the same short form the user just learned (round 2).
 	h.newDialog.SetFirstSession(!h.hasAnySession() || h.hints.step != hintStepOff)
-	return nil
+	probe := h.newDialog.discoverTools(h.ctx)
+	h.newDialog.pendingToolDefault = probe != nil && tool == "" && h.newDialog.toolInstalled == nil
+	return probe
 }

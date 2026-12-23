@@ -90,6 +90,10 @@ func (h *Home) handleNewDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			h.newDialog, cmd = h.newDialog.Update(msg)
 			return h, cmd
 		}
+		if h.newDialog.pendingToolDefault && strings.TrimSpace(h.newDialog.commandInput.Value()) == "" {
+			h.newDialog.SetError(checkingInstalledAgents)
+			return h, nil
+		}
 
 		// Ctrl+S can fire mid-edit of a multi-repo path. The in-flight text
 		// lives only in pathInput (Enter is the sole committer), so flush it

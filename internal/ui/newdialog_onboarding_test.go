@@ -6,6 +6,7 @@ package ui
 // and the Claude hooks line that replaced the hooks box.
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,9 +33,12 @@ func onboardingDialog(t *testing.T, configDefault string, w, h int) *NewDialog {
 	t.Helper()
 	d := NewNewDialog()
 	d.SetSize(w, h)
-	d.RefreshInstalledTools()
-	d.SetDefaultTool(initialNewSessionTool(configDefault, "", d.FirstInstalledAgent()))
+	d.SetDefaultTool(configDefault)
 	d.ShowInGroup("", "", t.TempDir(), nil, "")
+	if probe := d.discoverTools(context.Background()); probe != nil {
+		d.pendingToolDefault = configDefault == ""
+		d.applyDiscoveredTools(probe().(newDialogToolsMsg))
+	}
 	return d
 }
 
@@ -69,6 +73,63 @@ func TestNewDialogOnboarding_DefaultIsFirstInstalledAgent(t *testing.T) {
 		if d.presetCommands[i] != w {
 			t.Fatalf("tool row = %q, want it to start %q", d.presetCommands, want)
 		}
+	}
+}
+
+func TestNewDialogOpensBeforeToolProbe(t *testing.T) {
+	newOnboardingEnv(t)
+	h := NewHome()
+	h.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	prev := newDialogToolInstalled
+	t.Cleanup(func() { newDialogToolInstalled = prev })
+	calls := 0
+	newDialogToolInstalled = func(tool string) bool {
+		calls++
+		return tool == "gemini"
+	}
+
+	_, probe := h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if calls != 0 {
+		t.Fatalf("opening New Session ran %d tool probes on the UI goroutine", calls)
+	}
+	if !h.newDialog.IsVisible() || probe == nil {
+		t.Fatal("New Session must open and schedule tool discovery")
+	}
+	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("typed while checking")})
+	h.Update(probe())
+	if got := h.newDialog.GetSelectedCommand(); got != "gemini" {
+		t.Fatalf("selected tool = %q, want first installed agent gemini", got)
+	}
+	if got := h.newDialog.nameInput.Value(); got != "typed while checking" {
+		t.Fatalf("name = %q after discovery, want the text typed before it finished", got)
+	}
+}
+
+func TestNewDialogToolProbeKeepsCurrentOpeningAndSelection(t *testing.T) {
+	newOnboardingEnv(t)
+	stubToolInstalled(t, "gemini")
+	h := NewHome()
+	h.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	keyN := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}}
+
+	_, probe := h.Update(keyN)
+	oldResult := probe()
+	h.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	_, probe = h.Update(keyN)
+	h.Update(oldResult)
+	if h.newDialog.toolInstalled != nil {
+		t.Fatal("a closed dialog's tool probe changed the next opening")
+	}
+
+	h.Update(tea.KeyMsg{Type: tea.KeyTab})
+	h.Update(tea.KeyMsg{Type: tea.KeyRight})
+	selected := h.newDialog.GetSelectedCommand()
+	if selected != "claude" {
+		t.Fatalf("manual selection = %q, want claude", selected)
+	}
+	h.Update(probe())
+	if got := h.newDialog.GetSelectedCommand(); got != selected {
+		t.Fatalf("discovery changed the manual choice from %q to %q", selected, got)
 	}
 }
 
@@ -137,8 +198,7 @@ func TestNewDialogOnboarding_RemoteTargetNotProbed(t *testing.T) {
 	stubToolInstalled(t)
 	d := NewNewDialog()
 	d.remoteTarget = true
-	d.RefreshInstalledTools()
-	if d.toolInstalled != nil {
+	if d.discoverTools(context.Background()) != nil {
 		t.Fatal("a remote opening must not mark tools by this machine's PATH")
 	}
 }

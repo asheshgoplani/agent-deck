@@ -14,10 +14,13 @@ package ui
 //   - "More options": worktree, Docker sandbox and multi-repo fold away.
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/harness"
@@ -33,28 +36,93 @@ var newDialogToolInstalled = session.ToolInstalled
 // hooksLineText is the one sentence that replaced the Claude Code Hooks box.
 const hooksLineText = "Show me when Claude is busy or needs me (adds a small hook to Claude's settings)"
 
-// RefreshInstalledTools probes every local tool and orders the tool row:
-// installed agents (in the usual order), then the plain shell, then the
-// missing tools. The current pick is kept. It does nothing for a remote
-// target (install state there is the remote's) or when the probe is off.
-func (d *NewDialog) RefreshInstalledTools() {
+type newDialogToolsMsg struct {
+	generation  uint64
+	installed   map[string]bool
+	cursorLabel string
+}
+
+// discoverTools runs PATH and executable checks in a Bubble Tea command.
+// The command owns its input, so it can finish after the form has closed.
+func (d *NewDialog) discoverTools(ctx context.Context) tea.Cmd {
 	if d.remoteTarget || newDialogToolInstalled == nil {
-		d.toolInstalled = nil
+		return nil
+	}
+	ctx, d.cancelToolProbe = context.WithCancel(ctx)
+	d.toolProbeGeneration++
+	generation := d.toolProbeGeneration
+	presets := slices.Clone(d.presetCommands)
+	probe := newDialogToolInstalled
+	return func() tea.Msg {
+		installed := make(map[string]bool, len(presets))
+		cursorLabel := ""
+		for _, cmd := range presets {
+			if ctx.Err() != nil {
+				return nil
+			}
+			installed[cmd] = cmd == "" || probe(cmd)
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		if slices.Contains(presets, "cursor") {
+			cursorLabel = displayCommandPreset("cursor")
+		}
+		return newDialogToolsMsg{generation: generation, installed: installed, cursorLabel: cursorLabel}
+	}
+}
+
+func (d *NewDialog) stopToolProbe() {
+	if d.cancelToolProbe != nil {
+		d.cancelToolProbe()
+		d.cancelToolProbe = nil
+	}
+	d.pendingToolDefault = false
+}
+
+const checkingInstalledAgents = "Checking installed agents…"
+
+func (d *NewDialog) applyDiscoveredTools(msg newDialogToolsMsg) {
+	if !d.visible || d.remoteTarget || d.cancelToolProbe == nil || msg.generation != d.toolProbeGeneration {
 		return
 	}
+	useFirstInstalled := d.pendingToolDefault && strings.TrimSpace(d.commandInput.Value()) == ""
+	d.stopToolProbe()
+	if d.validationErr == checkingInstalledAgents {
+		d.ClearError()
+	}
+	d.cursorLabel = msg.cursorLabel
+	d.orderInstalledTools(msg.installed)
+	d.presetLabels = toolPillLabelsWithCursor(d.presetCommands, d.cursorLabel)
+	if useFirstInstalled {
+		if first := d.FirstInstalledAgent(); first != "" {
+			target := d.currentTarget()
+			d.SetDefaultTool(first)
+			cfg, _ := session.LoadUserConfig()
+			d.setDefaultModel(cfg)
+			d.rebuildFocusTargets()
+			if idx := d.indexOf(target); idx >= 0 {
+				d.focusIndex = idx
+			}
+			if target == focusCommand {
+				d.updateFocus()
+			}
+		}
+	}
+}
+
+// orderInstalledTools keeps the current pick while moving installed agents
+// ahead of the plain shell and the missing tools.
+func (d *NewDialog) orderInstalledTools(installed map[string]bool) {
 	prev := d.GetSelectedCommand()
-	installed := make(map[string]bool, len(d.presetCommands))
 	var agents, missing []string
 	hasShell := false
 	for _, cmd := range d.presetCommands {
 		if cmd == "" {
 			hasShell = true
-			installed[""] = true
 			continue
 		}
-		ok := newDialogToolInstalled(cmd)
-		installed[cmd] = ok
-		if ok {
+		if installed[cmd] {
 			agents = append(agents, cmd)
 		} else {
 			missing = append(missing, cmd)
@@ -67,18 +135,8 @@ func (d *NewDialog) RefreshInstalledTools() {
 	}
 	order = append(order, missing...)
 	d.presetCommands = order
-	if d.visible {
-		d.presetLabels = toolPillLabels(order)
-	}
 	d.toolInstalled = installed
-	d.commandCursor = 0
-	for i, cmd := range d.presetCommands {
-		if cmd == prev {
-			d.commandCursor = i
-			break
-		}
-	}
-	d.updateToolOptions()
+	d.commandCursor = max(0, slices.Index(order, prev))
 }
 
 // FirstInstalledAgent is the first installed agent in the tool row, or ""
