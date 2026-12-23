@@ -477,8 +477,10 @@ type bootPaneSample struct {
 	// first time it was seen in its current run.
 	pane   string
 	paneAt time.Time
-	// hookAt is the time of the blocking hook event in hand.
+	// hookAt is the time of the blocking hook event in hand, its identity's
+	// time; hook is that event as last read (latestBlockingHook).
 	hookAt time.Time
+	hook   blockingHookEvent
 	// last is the identity bootAttention gave last; a busy instance keeps it.
 	last string
 }
@@ -560,15 +562,18 @@ func (d *TransitionDaemon) bootAttention(inst *Instance, to string, captured *Ho
 		s.pane, s.paneAt = "", time.Time{}
 	}
 	pane := s.pane
-	if at, ok := latestBlockingHook(inst.ID, captured, since); ok && (s.hookAt.IsZero() || at.Sub(s.hookAt) > sameHookEventSlack) {
-		s.hookAt = at
-	} else if !ok {
-		s.hookAt = time.Time{}
+	switch ev, ok := latestBlockingHook(inst.ID, captured, since); {
+	case !ok:
+		s.hookAt, s.hook = time.Time{}, blockingHookEvent{}
+	case !s.hookAt.IsZero() && s.hook.same(ev):
+		s.hook = s.hook.merge(ev)
+	default:
+		s.hookAt, s.hook = ev.at(), ev
 	}
 	s.last = ""
 	switch {
 	case !s.hookAt.IsZero() && s.clearAt.Sub(s.hookAt) < blockingHookGrace:
-		s.last = bootAttentionID(since, "hook", s.hookAt)
+		s.last = bootAttentionID(since, "hook:"+s.hook.event, s.hookAt)
 	case pane != "":
 		s.last = bootAttentionID(since, pane, s.paneAt)
 	}
@@ -600,8 +605,9 @@ func splitBootAttentionID(id string) (bootKind string, at time.Time, ok bool) {
 // the notifier recorded for inst, is the occurrence current names, and makes
 // bootAttention give told for it from now on. A daemon that was down cannot
 // see a pane close and open again: a pane attention of the same boot and kind
-// is the told one. A blocking hook is the told one when its event time is
-// the same.
+// is the told one. A blocking hook is the told one when it is the same event
+// (its name is part of the kind) at the same time, within the slack between
+// the hook file's time and its history line's.
 func (d *TransitionDaemon) adoptToldAttention(id, current, told string) bool {
 	curKind, curAt, ok := splitBootAttentionID(current)
 	toldKind, toldAt, ok2 := splitBootAttentionID(told)
@@ -610,7 +616,7 @@ func (d *TransitionDaemon) adoptToldAttention(id, current, told string) bool {
 	}
 	s := d.bootPanes[id]
 	switch {
-	case strings.HasSuffix(curKind, ":hook"):
+	case strings.Contains(curKind, ":hook:"):
 		if diff := curAt.Sub(toldAt); diff > sameHookEventSlack || diff < -sameHookEventSlack {
 			return false
 		}
@@ -623,13 +629,73 @@ func (d *TransitionDaemon) adoptToldAttention(id, current, told string) bool {
 	return true
 }
 
-// latestBlockingHook returns the time of the last PermissionRequest or
-// blocking Notification of the process started at since, from captured, the
-// hook file or the history, unless a later hook event that is not a
-// SessionStart (async, it can land at any time) answered it.
-func latestBlockingHook(id string, captured *HookStatus, since time.Time) (time.Time, bool) {
+// blockingHookEvent is one PermissionRequest or blocking Notification, as
+// latestBlockingHook read it: its time in captured or the hook file (fileAt),
+// in its history line (histAt), or both when they agree.
+type blockingHookEvent struct {
+	event  string
+	fileAt time.Time
+	histAt time.Time
+}
+
+func (e blockingHookEvent) at() time.Time {
+	if !e.histAt.IsZero() {
+		return e.histAt
+	}
+	return e.fileAt
+}
+
+// same reports whether e and o are one event. Two reads from one source are
+// one event only at the same time: the hook file keeps its event's
+// ReceivedAt, and each history line is its own event. Across the sources the
+// history line is up to sameHookEventSlack later (fileThenHistory).
+func (e blockingHookEvent) same(o blockingHookEvent) bool {
+	if !strings.EqualFold(e.event, o.event) {
+		return false
+	}
+	switch {
+	case !e.histAt.IsZero() && !o.histAt.IsZero():
+		return e.histAt.Equal(o.histAt)
+	case !e.fileAt.IsZero() && !o.fileAt.IsZero():
+		return e.fileAt.Equal(o.fileAt)
+	}
+	fileAt, histAt := e.fileAt, o.histAt
+	if fileAt.IsZero() {
+		fileAt, histAt = o.fileAt, e.histAt
+	}
+	return fileThenHistory(fileAt, histAt)
+}
+
+// merge is e with the times o adds to it, o being the same event.
+func (e blockingHookEvent) merge(o blockingHookEvent) blockingHookEvent {
+	if !o.fileAt.IsZero() {
+		e.fileAt = o.fileAt
+	}
+	if !o.histAt.IsZero() {
+		e.histAt = o.histAt
+	}
+	return e
+}
+
+// fileThenHistory reports whether a history line at histAt can be the event
+// the hook file holds at fileAt: the handler writes the file, then appends
+// the line with a later clock read (cmd/agent-deck appendHookEvent), and the
+// file's UpdatedAt is truncated to the second.
+func fileThenHistory(fileAt, histAt time.Time) bool {
+	d := histAt.Sub(fileAt)
+	return d >= 0 && d <= sameHookEventSlack
+}
+
+// latestBlockingHook returns the last PermissionRequest or blocking
+// Notification of the process started at since, from captured, the hook file
+// or the history, unless a later hook event that is not a SessionStart
+// (async, it can land at any time) answered it. The hook file's event and the
+// last history line are one event when they have the same name and the line
+// is the file's (fileThenHistory); otherwise the later one is returned.
+func latestBlockingHook(id string, captured *HookStatus, since time.Time) (blockingHookEvent, bool) {
 	tok := freshStartToken{At: since}
-	var latest, other time.Time
+	var file, hist blockingHookEvent
+	var other time.Time
 	for _, hs := range []*HookStatus{captured, restartHookStatus(id)} {
 		if !hookEventSince(hs, tok) {
 			continue
@@ -640,8 +706,8 @@ func latestBlockingHook(id string, captured *HookStatus, since time.Time) (time.
 		}
 		switch e := strings.TrimSpace(hs.Event); {
 		case hookEventBlocksTurn(e):
-			if at.After(latest) {
-				latest = at
+			if at.After(file.fileAt) {
+				file = blockingHookEvent{event: e, fileAt: at}
 			}
 		case !strings.EqualFold(e, "SessionStart") && at.After(other):
 			other = at
@@ -653,15 +719,25 @@ func latestBlockingHook(id string, captured *HookStatus, since time.Time) (time.
 		}
 		switch e := strings.TrimSpace(ev.Event); {
 		case hookEventBlocksTurn(e):
-			if ev.At.After(latest) {
-				latest = ev.At
+			if ev.At.After(hist.histAt) {
+				hist = blockingHookEvent{event: e, histAt: ev.At}
 			}
 		case !strings.EqualFold(e, "SessionStart") && ev.At.After(other):
 			other = ev.At
 		}
 	}
-	if latest.IsZero() || other.Sub(latest) > sameHookEventSlack {
-		return time.Time{}, false
+	latest := file
+	switch {
+	case file.fileAt.IsZero():
+		latest = hist
+	case hist.histAt.IsZero():
+	case strings.EqualFold(file.event, hist.event) && fileThenHistory(file.fileAt, hist.histAt):
+		latest = file.merge(hist)
+	case hist.histAt.After(file.fileAt):
+		latest = hist
+	}
+	if latest.event == "" || other.Sub(latest.at()) > sameHookEventSlack {
+		return blockingHookEvent{}, false
 	}
 	return latest, true
 }

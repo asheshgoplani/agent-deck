@@ -140,3 +140,46 @@ func TestUntieredBootEdge_HeldMenuThroughUnknownPaneWakesOnce(t *testing.T) {
 	poll()
 	b.wantWakes(t, 1, "one held menu")
 }
+
+// Case 5: one event read first in the hook file and then also in the history,
+// its line 400 ms later, is one occurrence; so is it once SessionStart has
+// written over the hook file.
+func TestUntieredBootEdge_BlockingHookThenItsHistoryLineWakesOnce(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-10*time.Second))
+	statuses := map[string]string{b.child.ID: "waiting", b.parent.ID: "waiting"}
+	poll := func() { b.d.recordTerminalTurns("default", b.byID, statuses, nil) }
+	poll()
+	b.wantQuiet(t)
+
+	b.pane = SubstateInteractiveMenu
+	at := now.Add(-2 * time.Second)
+	b.hook = &HookStatus{Status: "waiting", Event: "PermissionRequest", UpdatedAt: at.Truncate(time.Second), ReceivedAt: at}
+	poll()
+	b.wantWakes(t, 1, "the request in the hook file")
+	appendHookHistoryLine(t, b.child.ID, "PermissionRequest", at.Add(400*time.Millisecond))
+	poll()
+	b.hook = &HookStatus{Status: "waiting", Event: "SessionStart", UpdatedAt: now.Truncate(time.Second), ReceivedAt: now}
+	poll()
+	b.wantWakes(t, 1, "one request, in the hook file and then in the history")
+}
+
+// Case 5: two requests of the same kind 500 ms apart, each with its history
+// line, are two occurrences.
+func TestUntieredBootEdge_SameKindBlockingHooksAreDistinct(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-10*time.Second))
+	statuses := map[string]string{b.child.ID: "waiting", b.parent.ID: "waiting"}
+	poll := func() { b.d.recordTerminalTurns("default", b.byID, statuses, nil) }
+	poll()
+	b.wantQuiet(t)
+
+	b.pane = SubstateInteractiveMenu
+	first := now.Add(-2 * time.Second)
+	b.hookEvent("PermissionRequest", first)
+	poll()
+	b.wantWakes(t, 1, "the first request")
+	b.hookEvent("PermissionRequest", first.Add(500*time.Millisecond))
+	poll()
+	b.wantWakes(t, 2, "a second request 500 ms later")
+}
