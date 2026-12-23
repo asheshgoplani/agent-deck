@@ -1045,7 +1045,7 @@ func (i *Instance) codexIdentityOverride(codexHome, projectPath string) (string,
 			// ps and /proc/<pid>/cmdline would show it to every user of the
 			// host: the override is the base block plus a line pointing at
 			// the file.
-			merged = i.codexPointerBlock(level, file, merged, existing)
+			merged = i.codexPointerBlock(level, file, merged)
 		} else {
 			// The inline override fits them into codex's budget together
 			// with the configured developer_instructions it is merged with
@@ -1087,22 +1087,16 @@ func codexIdentityPointerLine(file string) string {
 // the base block at level plus codexIdentityPointerLine. fileText is what the
 // identity file holds; when it is only the base block (the append file is
 // unreadable and there are no instruction files) there is nothing to point
-// at and the base block is returned alone. When the pointer would push the
-// override, with the configured developer_instructions, past the inline
-// budget, the base block is returned alone too, and the drop is logged.
-func (i *Instance) codexPointerBlock(level, file, fileText, existing string) string {
+// at and the base block is returned alone. The pointer is never dropped to
+// save room next to a large configured developer_instructions: the session
+// would then run without knowing it has operator instructions, and the few
+// hundred bytes fit in what identityInlineMaxBytes leaves of tmux's limit.
+func (i *Instance) codexPointerBlock(level, file, fileText string) string {
 	base := i.buildBaseContextPromptForLevel(level)
 	if fileText == base {
 		return base
 	}
-	withPointer := base + codexIdentityPointerLine(file)
-	if !budgetCodexLocal.fits(withPointer, existing) && budgetCodexLocal.fits(base, existing) {
-		sessionLog.Warn("identity_codex_pointer_omitted",
-			slog.String("instance_id", i.ID),
-			slog.String("path", file))
-		return base
-	}
-	return withPointer
+	return base + codexIdentityPointerLine(file)
 }
 
 // codexRemoteOverrideWithinBudget returns the override for an SSH/sandboxed
