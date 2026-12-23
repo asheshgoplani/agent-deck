@@ -61,7 +61,7 @@ func GatedPane(target any, tool string) *send.GatedPane {
 		if resolved == nil || len(resolved.PromptStrings)+len(resolved.PromptRegexps) == 0 {
 			if _, seen := customGateWarned.LoadOrStore(tool, true); !seen {
 				logging.ForComponent(logging.CompSession).Warn("input_gate_custom_tool_without_prompt_patterns",
-					"tool", tool,
+					"tool", logging.SanitizeValue(tool),
 					"detail", "automated sends are refused only on a blank pane, a menu, a dialog or an approval panel; set prompt_patterns for this tool to gate them on its composer")
 			}
 		}

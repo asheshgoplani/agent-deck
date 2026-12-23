@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -716,18 +717,18 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	ok, pending := g.allows(raw, content, stage)
 	if !ok {
 		if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {
-			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", why)
+			g.logRefused(stage, why)
 			return false, refuse(true, fmt.Sprintf("interactive menu open before %s (%s at the input surface)", stageName(stage), why))
 		}
 		if menuShownAtInput(g.tool, content) {
-			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "menu")
+			g.logRefused(stage, "menu")
 			return false, refuse(true, fmt.Sprintf("interactive menu open before %s", stageName(stage)))
 		}
 		if pending {
 			return true, refuse(false, fmt.Sprintf("no ready input prompt before %s: the typed text did not finish echoing", stageName(stage)))
 		}
 		if !first {
-			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "input surface not recognised")
+			g.logRefused(stage, "input surface not recognised")
 		}
 		return first, refuse(false, fmt.Sprintf("no ready input prompt before %s", stageName(stage)))
 	}
@@ -738,6 +739,12 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	}
 	g.typed++
 	return false, nil
+}
+
+// logRefused records a refusal. Gated takes any tool name, so the name is kept
+// on one line like every other name in the log.
+func (g *GatedPane) logRefused(stage gateStage, reason string) {
+	gateLog.Info("input_gate_refused", "tool", logging.SanitizeValue(g.tool), "stage", stageName(stage), "reason", reason)
 }
 
 // ownText is the text this operation has typed so far and where, nil

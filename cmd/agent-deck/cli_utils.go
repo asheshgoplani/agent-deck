@@ -758,7 +758,7 @@ func (c *CLIOutput) printJSON(data interface{}) {
 		fmt.Fprintf(os.Stderr, "Error: failed to format JSON: %v\n", err)
 		exitCLI(1)
 	}
-	fmt.Println(string(output))
+	_, _ = os.Stdout.Write(append(output, '\n'))
 }
 
 // Symbols for human-readable output

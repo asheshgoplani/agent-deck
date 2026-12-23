@@ -38,7 +38,7 @@ func (g *GatedPane) refuseShellForeground(t gatedTransport, stage gateStage) err
 		g.prompt, g.anchor = nil, nil // nor did it start a typing row
 	}
 	g.mu.Unlock()
-	gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "agent not in the foreground")
+	g.logRefused(stage, "agent not in the foreground")
 	return &InputBoundaryError{Typed: typed || stage == stageEnter, Reason: reason + " (checked before " + stageName(stage) + ")"}
 }
 
