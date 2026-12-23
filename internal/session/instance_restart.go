@@ -125,6 +125,11 @@ func (i *Instance) clearSessionBindingForFreshStart() error {
 	}
 
 	if i.Tool == "antigravity" {
+		i.antigravitySyncMu.Lock()
+		defer i.antigravitySyncMu.Unlock()
+		if err := i.supersedeAntigravityConversation(); err != nil {
+			return err
+		}
 		// Drop the binding, its timestamp and the launch-recorded tmux env so
 		// a fresh restart opens a new conversation instead of resuming the old.
 		i.mu.Lock()
@@ -1409,7 +1414,7 @@ func (i *Instance) RestartFresh() error {
 	// on the next load and resumed: fail the fresh restart before anything
 	// is torn down instead of reporting success.
 	if err := i.clearSessionBindingForFreshStart(); err != nil {
-		return fmt.Errorf("clearing the discarded Devin session binding: %w", err)
+		return fmt.Errorf("clearing the discarded %s session binding: %w", i.Tool, err)
 	}
 	restartFreshBindingCleared(i)
 

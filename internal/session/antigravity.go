@@ -1454,6 +1454,28 @@ func (i *Instance) bindAntigravityConversation(candidate string) {
 	}
 }
 
+// Scope the override to the old tmux session. A later CLI process can see
+// it, and killing the session drops it before the next launch. The caller
+// holds antigravitySyncMu so a status tick cannot race the change.
+const antigravitySupersededEnv = "AGENTDECK_AGY_SUPERSEDED_ID"
+
+func (i *Instance) supersedeAntigravityConversation() error {
+	t := i.GetTmuxSession()
+	if t == nil || i.SSHHost != "" || i.IsSandboxed() || !t.Exists() {
+		return nil
+	}
+	id := i.liveAntigravityConversationID(nil)
+	if id == "" {
+		i.mu.RLock()
+		id = i.AntigravitySessionID
+		i.mu.RUnlock()
+	}
+	if id == "" {
+		return nil
+	}
+	return t.SetEnvironment(antigravitySupersededEnv, id)
+}
+
 // SyncAntigravitySessionID resolves and binds the Antigravity conversation ID
 // from the live agy process presence lock, explicit command flags, tmux
 // environment, or local disk metadata.
@@ -1493,11 +1515,22 @@ func (i *Instance) syncAntigravitySessionID(pass *StatusUpdatePass) string {
 	// catches in-pane /clear, /resume, and /fork transitions even after an
 	// earlier conversation ID was bound and persisted.
 	if sshHost == "" && !sandboxed && tmuxSession != nil {
-		if liveID := i.liveAntigravityConversationID(pass); liveID != "" && liveID != excludeID {
-			if liveID != currentID {
-				i.bindAntigravityConversation(liveID)
-				return liveID
+		liveID := i.liveAntigravityConversationID(pass)
+		// Bypass the env cache: session set may have run in another process.
+		old, err := tmuxSession.ReadEnvironment(antigravitySupersededEnv)
+		if err != nil && tmuxSession.Exists() {
+			return currentID
+		}
+		if old != "" {
+			if liveID == "" || liveID == old {
+				// Also suppress stale env and workspace fallback after a clear.
+				return currentID
 			}
+			_ = tmuxSession.UnsetEnvironment(antigravitySupersededEnv)
+		}
+		if liveID != "" && liveID != excludeID && liveID != currentID {
+			i.bindAntigravityConversation(liveID)
+			return liveID
 		}
 	}
 

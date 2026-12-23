@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -107,6 +108,7 @@ func (i *Instance) openAntigravityProcessPaths(pass *StatusUpdatePass) ([]string
 	}
 	pids, probeErr := i.collectAntigravityProcessCandidates(pass)
 	var paths []string
+	var owners []int
 	for _, pid := range pids {
 		var open []string
 		var err error
@@ -115,8 +117,23 @@ func (i *Instance) openAntigravityProcessPaths(pass *StatusUpdatePass) ([]string
 		} else {
 			open, err = procfdOpenVnodePaths(pid)
 		}
-		paths = append(paths, open...)
+		for _, path := range open {
+			if strings.HasSuffix(path, ".lock") {
+				owners = append(owners, pid)
+				paths = append(paths, path)
+			}
+		}
 		probeErr = errors.Join(probeErr, err)
+	}
+	// A PID can be recycled between the shared process snapshot and the
+	// descriptor read. Recheck both pane ancestry and argv on a fresh pass.
+	if len(owners) > 0 && probeErr == nil {
+		fresh, err := i.collectAntigravityProcessCandidates(&StatusUpdatePass{})
+		for _, pid := range owners {
+			if err != nil || !slices.Contains(fresh, pid) {
+				return nil, errors.New("antigravity lock owner changed during probe")
+			}
+		}
 	}
 	return paths, probeErr
 }

@@ -411,3 +411,37 @@ func BenchmarkExtractAntigravityPresenceLockID(b *testing.B) {
 		_ = extractAntigravityPresenceLockID(path, allowed)
 	}
 }
+
+// A cached process list may still identify a PID as agy after it was reused.
+func TestAntigravityRechecksLockOwner(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses /proc file descriptors")
+	}
+	requireTmux(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANTIGRAVITY_DATA_DIR", "")
+	dir := filepath.Join(home, ".gemini", "antigravity-cli", "presence")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	inst := NewInstanceWithTool("agy-reused-pid", home, "shell")
+	inst.Command = "exec 3>'" + filepath.Join(dir, "other.lock") + "'; echo lock-open; exec sleep 30"
+	if err := inst.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Kill() })
+	waitForPaneFull(t, inst, "lock-open", 5*time.Second)
+	inst.Tool = "antigravity"
+	pass := &StatusUpdatePass{}
+	pids, err := inst.collectTmuxPaneProcessTreePIDs(pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range pids {
+		pass.processes().args[pid] = "agy"
+	}
+	if _, err := inst.openAntigravityProcessPaths(pass); err == nil {
+		t.Fatal("accepted a lock from a PID that is no longer agy")
+	}
+}
