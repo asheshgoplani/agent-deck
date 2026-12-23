@@ -392,9 +392,10 @@ func (h *Home) showRemoteNewSessionDialog(item session.Item) tea.Cmd {
 		defaultPath = paths[0]
 	}
 
-	h.newDialog.ShowInGroup(groupPath, groupName, defaultPath, nil, "")
+	// The remote catalog supplies the tool list, so wait for it to resolve labels.
+	h.newDialog.showInGroup(groupPath, groupName, defaultPath, nil, "")
 	if remoteRoot {
-		// ShowInGroup coerces an empty group to the local "my-sessions"
+		// The dialog setup coerces an empty group to the local "my-sessions"
 		// default, so clear it afterwards: no group is forwarded (remote
 		// root) and the dialog names the remote itself.
 		h.newDialog.SetParentGroupOverride("", remoteName)
@@ -404,7 +405,7 @@ func (h *Home) showRemoteNewSessionDialog(item session.Item) tea.Cmd {
 		h.newDialog.pathSoftSelected = true
 	}
 	// Remote creation goes through the remote CLI, which applies the server's
-	// own defaults. Drop everything ShowInGroup inherited from this machine's
+	// own defaults. Drop everything the dialog inherited from this machine's
 	// config so only what the user sets in the dialog is forwarded.
 	h.newDialog.ResetRemoteDefaults()
 	h.newDialog.SetRemoteName(remoteName)

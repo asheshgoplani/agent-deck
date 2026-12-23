@@ -185,6 +185,7 @@ type NewDialog struct {
 	height                int
 	visible               bool
 	presetCommands        []string
+	presetLabels          []string // Resolved at dialog open and when the tool list changes.
 	commandCursor         int
 	parentGroupPath       string
 	parentGroupName       string
@@ -452,6 +453,9 @@ func (d *NewDialog) RefreshPresetCommands() {
 	}
 	prev := d.GetSelectedCommand()
 	d.presetCommands = buildPresetCommands()
+	if d.visible {
+		d.presetLabels = toolPillLabels(d.presetCommands)
+	}
 	d.commandCursor = 0
 	for i, cmd := range d.presetCommands {
 		if cmd == prev {
@@ -568,9 +572,14 @@ func NewNewDialog() *NewDialog {
 	return dlg
 }
 
-// ShowInGroup shows the dialog with a pre-selected parent group and optional default path.
+// ShowInGroup shows the local dialog with a pre-selected parent group and optional default path.
 // conductors is the list of active conductor sessions available as parent options.
 func (d *NewDialog) ShowInGroup(groupPath, groupName, defaultPath string, conductors []*session.Instance, suggestedParentID string) {
+	d.showInGroup(groupPath, groupName, defaultPath, conductors, suggestedParentID)
+	d.presetLabels = toolPillLabels(d.presetCommands)
+}
+
+func (d *NewDialog) showInGroup(groupPath, groupName, defaultPath string, conductors []*session.Instance, suggestedParentID string) {
 	d.restoreLocalPresets()
 	d.remoteTarget = false
 	d.moreOptions = false
@@ -1270,6 +1279,7 @@ func (d *NewDialog) Hide() {
 	if d.localPresetCommands != nil {
 		d.presetCommands = d.localPresetCommands
 		d.localPresetCommands = nil
+		d.presetLabels = nil
 		d.commandCursor = 0
 	}
 	d.remoteTarget = false
@@ -1696,6 +1706,7 @@ func (d *NewDialog) ResetRemoteDefaults() {
 	d.validationErr = "Loading remote creation options..."
 	d.localPresetCommands = append([]string(nil), d.presetCommands...)
 	d.presetCommands = nil
+	d.presetLabels = nil
 	d.commandCursor = 0
 	d.inheritedSettings = nil
 	d.inheritedExpanded = false
@@ -3182,7 +3193,7 @@ func (d *NewDialog) renderCommandSection(content *strings.Builder, cur focusTarg
 			missing[i] = !d.toolIsInstalled(cmd)
 		}
 	}
-	pills := renderToolPillsMarked(toolPillLabels(d.presetCommands), d.commandCursor, missing, indent, innerWidth)
+	pills := renderToolPillsMarked(d.presetLabels, d.commandCursor, missing, indent, innerWidth)
 	content.WriteString(label + strings.TrimPrefix(pills, indent))
 	content.WriteString("\n")
 	if d.anyToolMissing() {
@@ -4368,6 +4379,7 @@ func (d *NewDialog) SetRemoteCreationCatalog(catalog *session.RemoteCreationCata
 			d.presetCommands = append(d.presetCommands, tool.Name)
 		}
 	}
+	d.presetLabels = toolPillLabels(d.presetCommands)
 	d.commandCursor = 0
 	d.SetDefaultTool(catalog.DefaultTool)
 	// The model field is deliberately left as PrepareForRemoteTarget cleared

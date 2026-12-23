@@ -38,7 +38,8 @@ func renderPills(labels []string, cursor int, indent string, width int) string {
 	return indent + strings.Join(buttons, separator)
 }
 
-// toolPillLabels resolves tool names and custom icons once for both dialogs.
+// toolPillLabels resolves tool names and custom icons when a dialog prepares
+// its options. Resolving Cursor can scan PATH, so keep this out of View.
 func toolPillLabels(presets []string) []string {
 	labels := make([]string, len(presets))
 	for i, cmd := range presets {

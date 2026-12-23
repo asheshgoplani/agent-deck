@@ -143,6 +143,34 @@ func TestNewDialogOnboarding_RemoteTargetNotProbed(t *testing.T) {
 	}
 }
 
+func TestNewDialogCursorLabelsRefreshOnOpen(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	stubToolInstalled(t)
+	d := onboardingDialog(t, "cursor", 140, 50)
+	assertLabels := func(label string) {
+		t.Helper()
+		view := stripAnsi(d.View())
+		if !strings.Contains(view, "  "+label+"  ") || !strings.Contains(view, label+" not found here") {
+			t.Fatalf("expected the tool pill and install warning to use %q:\n%s", label, view)
+		}
+	}
+	assertLabels("cursor agent")
+
+	// An executable appearing on PATH must not change the preview on each
+	// keystroke. Reopening the dialog should pick up the new entrypoint.
+	if err := os.WriteFile(filepath.Join(bin, "agent"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	assertLabels("cursor agent")
+	d.Update(tea.KeyMsg{Type: tea.KeyTab})
+	assertLabels("cursor agent")
+	d.Hide()
+	d.Show()
+	assertLabels("agent")
+}
+
 func TestNewDialogOnboarding_PathShownWithTilde(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {

@@ -67,6 +67,9 @@ func (d *NewDialog) RefreshInstalledTools() {
 	}
 	order = append(order, missing...)
 	d.presetCommands = order
+	if d.visible {
+		d.presetLabels = toolPillLabels(order)
+	}
 	d.toolInstalled = installed
 	d.commandCursor = 0
 	for i, cmd := range d.presetCommands {
@@ -123,8 +126,7 @@ func (d *NewDialog) selectedToolMissing() bool {
 // toolInstallInfo returns the display name and the official install command
 // of a tool from the harness table (with [harnesses.<name>] overrides). The
 // install command is "" when the table has none.
-func toolInstallInfo(cmd string) (display, install string) {
-	display = displayCommandPreset(cmd)
+func toolInstallInfo(cmd, fallbackLabel string) (display, install string) {
 	var overrides map[string]harness.Override
 	if cfg, _ := session.LoadUserConfig(); cfg != nil {
 		overrides = cfg.Harnesses
@@ -134,7 +136,7 @@ func toolInstallInfo(cmd string) (display, install string) {
 			return e.DisplayName, e.InstallCommand
 		}
 	}
-	return display, ""
+	return fallbackLabel, ""
 }
 
 // missingToolLines are the warning lines under the tool row for a missing
@@ -144,7 +146,12 @@ func (d *NewDialog) missingToolLines() []string {
 	if !d.selectedToolMissing() {
 		return nil
 	}
-	display, install := toolInstallInfo(d.GetSelectedCommand())
+	cmd := d.GetSelectedCommand()
+	label := cmd
+	if cmd == "cursor" {
+		label = d.presetLabels[d.commandCursor]
+	}
+	display, install := toolInstallInfo(cmd, label)
 	lines := []string{display + " not found here; Create still tries it."}
 	if install != "" {
 		lines = append(lines, "Install: "+install)
