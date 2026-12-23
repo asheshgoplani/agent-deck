@@ -190,7 +190,7 @@ type NewDialog struct {
 	cursorLabel           string   // Last detected local Cursor entrypoint.
 	toolProbeGeneration   uint64
 	cancelToolProbe       context.CancelFunc
-	pendingToolDefault    bool // First installed agent is still unknown.
+	pendingToolDefault    bool // Discovery may update the automatic tool choice.
 	commandCursor         int
 	parentGroupPath       string
 	parentGroupName       string
@@ -408,6 +408,7 @@ type dialogSnapshot struct {
 	name               string
 	path               string
 	command            string
+	pendingToolDefault bool
 	commandInput       string
 	modelInput         string
 	reasoningEffort    string
@@ -618,6 +619,7 @@ func (d *NewDialog) showInGroup(groupPath, groupName, defaultPath string, conduc
 	d.pathCycler.Reset()       // clear stale autocomplete matches from previous show
 	d.showRecentPicker = false // reset recent picker
 	d.recentSessionCursor = 0
+	d.recentSnapshot = nil
 	d.conductorSessions = conductors
 	d.conductorLabels = captureConductorLabels(conductors, true)
 	d.conductorCursor = 0
@@ -707,7 +709,7 @@ func (d *NewDialog) showInGroup(groupPath, groupName, defaultPath string, conduc
 		// [claude].default_model aren't forced to switch off Sonnet on every
 		// new session. Overrides the empty value set above; left empty when
 		// no default is configured.
-		d.setDefaultModel(userConfig)
+		d.setDefaultModel(userConfig, d.GetSelectedCommand())
 	}
 	d.branchInput.Placeholder = d.branchPrefix + "branch-name"
 	// A worktree on by default with an empty name takes its branch from the
@@ -718,11 +720,8 @@ func (d *NewDialog) showInGroup(groupPath, groupName, defaultPath string, conduc
 	d.rebuildFocusTargets()
 }
 
-func (d *NewDialog) setDefaultModel(cfg *session.UserConfig) {
-	tool := d.GetSelectedCommand()
-	if dm := preselectDefaultModel(cfg, tool); dm != "" {
-		d.modelInput.SetValue(modelDisplayName(tool, dm))
-	}
+func (d *NewDialog) setDefaultModel(cfg *session.UserConfig, tool string) {
+	d.modelInput.SetValue(modelDisplayName(tool, preselectDefaultModel(cfg, tool)))
 }
 
 // restoreLocalPresets puts the local tool row back after a remote opening
@@ -741,7 +740,8 @@ func (d *NewDialog) restoreLocalPresets() {
 func (d *NewDialog) SetDefaultTool(tool string) {
 	d.pendingToolDefault = false
 	if tool == "" || tool == "shell" {
-		d.commandCursor = d.shellIndex() // Default to shell
+		d.commandCursor = d.shellIndex()
+		d.updateToolOptions()
 		return
 	}
 
@@ -999,6 +999,7 @@ func (d *NewDialog) ApplyHighlightedModelSuggestion() {
 	if d.modelSuggestionActive && d.modelSuggestionCursor > 0 {
 		suggestionIdx := d.modelSuggestionCursor - 1
 		if suggestionIdx < len(d.modelSuggestions) {
+			d.pendingToolDefault = false
 			d.modelInput.SetValue(modelDisplayName(d.GetSelectedCommand(), d.modelSuggestions[suggestionIdx]))
 			d.modelInput.SetCursor(len(d.modelInput.Value()))
 			d.dropUnsupportedReasoningEffort()
@@ -1043,6 +1044,7 @@ func (d *NewDialog) saveSnapshot() *dialogSnapshot {
 		name:               d.nameInput.Value(),
 		path:               d.pathInput.Value(),
 		command:            d.GetSelectedCommand(),
+		pendingToolDefault: d.pendingToolDefault,
 		commandInput:       d.commandInput.Value(),
 		modelInput:         d.modelInput.Value(),
 		reasoningEffort:    d.reasoningEffort,
@@ -1089,6 +1091,11 @@ func (d *NewDialog) restoreSnapshot(s *dialogSnapshot) {
 	d.conductorCursor = s.conductorCursor
 	d.updateToolOptions()
 	d.rebuildFocusTargets()
+	d.pendingToolDefault = s.pendingToolDefault
+	if d.cancelToolProbe == nil {
+		// Discovery may have finished while the recent session was previewed.
+		d.applyAutomaticToolDefault()
+	}
 }
 
 // previewRecentSession pre-fills the dialog from a recent session row (keeps picker open).
@@ -1606,6 +1613,7 @@ func (d *NewDialog) cycleReasoningEffort(delta int) {
 	}
 	idx = (idx + delta + len(choices)) % len(choices)
 	d.reasoningEffort = choices[idx]
+	d.pendingToolDefault = false
 }
 
 func (d *NewDialog) updateModelPlaceholder() {
@@ -2257,6 +2265,8 @@ func (d *NewDialog) updateFocus() {
 		d.branchInput.Focus()
 	case focusOptions:
 		if d.toolOptions != nil {
+			// Keep the current agent while its options panel is in use.
+			d.pendingToolDefault = false
 			d.toolOptions.Focus()
 		}
 	}
@@ -3009,6 +3019,7 @@ func (d *NewDialog) Update(msg tea.Msg) (*NewDialog, tea.Cmd) {
 			if !d.isTextInputFocused() {
 				selectedCmd := d.GetSelectedCommand()
 				if cur == focusCommand && (selectedCmd == "gemini" || selectedCmd == "codex" || selectedCmd == "hermes" || selectedCmd == "kimi") && d.toolOptions != nil {
+					d.pendingToolDefault = false
 					d.toolOptions.Update(msg)
 					return d, nil
 				}
@@ -3035,6 +3046,7 @@ func (d *NewDialog) Update(msg tea.Msg) (*NewDialog, tea.Cmd) {
 			}
 			if cur == focusHooks {
 				d.hooksTicked = !d.hooksTicked
+				d.pendingToolDefault = false
 				return d, nil
 			}
 			if cur == focusMore {
@@ -3110,6 +3122,7 @@ func (d *NewDialog) Update(msg tea.Msg) (*NewDialog, tea.Cmd) {
 		oldValue := d.modelInput.Value()
 		d.modelInput, cmd = d.modelInput.Update(msg)
 		if d.modelInput.Value() != oldValue {
+			d.pendingToolDefault = false
 			d.modelSuggestionActive = false
 			d.modelSuggestionHidden = false
 			d.modelSuggestionCursor = 0
@@ -3214,7 +3227,7 @@ func (d *NewDialog) renderCommandSection(content *strings.Builder, cur focusTarg
 	pills := renderToolPillsMarked(d.presetLabels, d.commandCursor, missing, indent, innerWidth)
 	content.WriteString(label + strings.TrimPrefix(pills, indent))
 	content.WriteString("\n")
-	if d.pendingToolDefault && d.validationErr != checkingInstalledAgents {
+	if d.awaitingFirstToolDefault() && d.validationErr != checkingInstalledAgents {
 		dim := lipgloss.NewStyle().Foreground(ColorComment)
 		content.WriteString(indent + "  " + dim.Render(checkingInstalledAgents) + "\n")
 	} else if d.anyToolMissing() {

@@ -82,32 +82,50 @@ func (d *NewDialog) stopToolProbe() {
 
 const checkingInstalledAgents = "Checking installed agents…"
 
+func (d *NewDialog) awaitingFirstToolDefault() bool {
+	return d.pendingToolDefault && d.toolInstalled == nil && strings.TrimSpace(d.commandInput.Value()) == ""
+}
+
 func (d *NewDialog) applyDiscoveredTools(msg newDialogToolsMsg) {
 	if !d.visible || d.remoteTarget || d.cancelToolProbe == nil || msg.generation != d.toolProbeGeneration {
 		return
 	}
-	useFirstInstalled := d.pendingToolDefault && strings.TrimSpace(d.commandInput.Value()) == ""
-	d.stopToolProbe()
 	if d.validationErr == checkingInstalledAgents {
 		d.ClearError()
 	}
 	d.cursorLabel = msg.cursorLabel
 	d.orderInstalledTools(msg.installed)
 	d.presetLabels = toolPillLabelsWithCursor(d.presetCommands, d.cursorLabel)
-	if useFirstInstalled {
-		if first := d.FirstInstalledAgent(); first != "" {
-			target := d.currentTarget()
-			d.SetDefaultTool(first)
-			cfg, _ := session.LoadUserConfig()
-			d.setDefaultModel(cfg)
-			d.rebuildFocusTargets()
-			if idx := d.indexOf(target); idx >= 0 {
-				d.focusIndex = idx
-			}
-			if target == focusCommand {
-				d.updateFocus()
-			}
-		}
+	d.applyAutomaticToolDefault()
+	d.stopToolProbe()
+}
+
+func (d *NewDialog) applyAutomaticToolDefault() {
+	followDefault := d.pendingToolDefault
+	d.pendingToolDefault = false
+	if !followDefault || d.toolInstalled == nil {
+		return
+	}
+	if d.customCommandSelected() && strings.TrimSpace(d.commandInput.Value()) != "" {
+		return
+	}
+	tool := d.FirstInstalledAgent()
+	if tool == d.GetSelectedCommand() {
+		return
+	}
+	target := d.currentTarget()
+	if tool == "" {
+		d.commandInput.SetValue("")
+	}
+	cfg, _ := session.LoadUserConfig()
+	d.setDefaultModel(cfg, tool)
+	d.SetDefaultTool(tool)
+	if d.indexOf(target) < 0 {
+		target = focusCommand
+	}
+	d.focusIndex = d.indexOf(target)
+	if target == focusCommand || target == focusModel {
+		d.updateFocus()
 	}
 }
 

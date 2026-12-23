@@ -90,7 +90,7 @@ func (h *Home) handleNewDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			h.newDialog, cmd = h.newDialog.Update(msg)
 			return h, cmd
 		}
-		if h.newDialog.pendingToolDefault && strings.TrimSpace(h.newDialog.commandInput.Value()) == "" {
+		if h.newDialog.awaitingFirstToolDefault() {
 			h.newDialog.SetError(checkingInstalledAgents)
 			return h, nil
 		}

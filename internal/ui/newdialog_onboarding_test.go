@@ -14,6 +14,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
 
 // stubToolInstalled makes exactly the named tools installed for this test.
@@ -139,6 +140,127 @@ func TestNewDialogToolProbeKeepsCurrentOpeningAndSelection(t *testing.T) {
 	h.Update(probe())
 	if got := h.newDialog.GetSelectedCommand(); got != selected {
 		t.Fatalf("discovery changed the manual choice from %q to %q", selected, got)
+	}
+}
+
+func TestNewDialogToolProbeRefreshesCachedDefault(t *testing.T) {
+	tests := []struct {
+		name       string
+		cachedTool string
+		freshTool  string
+	}{
+		{name: "agent appeared", freshTool: "claude"},
+		{name: "agent replaced", cachedTool: "claude", freshTool: "gemini"},
+		{name: "last agent removed", cachedTool: "claude"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newOnboardingEnv(t)
+			writeXDGTestConfig(t, env.home, "[claude]\ndefault_model = \"sonnet\"\n")
+			h := NewHome()
+			stubToolInstalled(t, tt.cachedTool)
+			if probe := h.openLocalNewSessionDialog(); probe != nil {
+				h.Update(probe())
+			}
+			h.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+			stubToolInstalled(t, tt.freshTool)
+			probe := h.openLocalNewSessionDialog()
+			if got := h.newDialog.GetSelectedCommand(); got != tt.cachedTool {
+				t.Fatalf("initial tool = %q, want cached %q", got, tt.cachedTool)
+			}
+			if probe != nil {
+				h.Update(probe())
+			}
+			if got := h.newDialog.GetSelectedCommand(); got != tt.freshTool {
+				t.Fatalf("tool after refresh = %q, want %q", got, tt.freshTool)
+			}
+			wantModel := ""
+			if tt.freshTool == "claude" {
+				wantModel = modelDisplayName("claude", "sonnet")
+			}
+			if got := h.newDialog.modelInput.Value(); got != wantModel {
+				t.Fatalf("model after refresh = %q, want %q", got, wantModel)
+			}
+		})
+	}
+}
+
+func TestNewDialogToolProbePreservesModelEdit(t *testing.T) {
+	env := newOnboardingEnv(t)
+	writeXDGTestConfig(t, env.home, "[claude]\ndefault_model = \"sonnet\"\n")
+	h := NewHome()
+	stubToolInstalled(t, "gemini")
+	if probe := h.openLocalNewSessionDialog(); probe != nil {
+		h.Update(probe())
+	}
+	h.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	stubToolInstalled(t, "claude")
+	probe := h.openLocalNewSessionDialog()
+	d := h.newDialog
+	d.SetFirstSession(false)
+	d.focusIndex = d.indexOf(focusModel)
+	if d.focusIndex < 0 {
+		t.Fatal("cached Gemini selection should have a Model field")
+	}
+	d.updateFocus()
+	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("gemini-custom")})
+	if probe != nil {
+		h.Update(probe())
+	}
+	if got := d.FirstInstalledAgent(); got != "claude" {
+		t.Fatalf("discovered agent = %q, want claude", got)
+	}
+	if got := d.GetSelectedCommand(); got != "gemini" {
+		t.Fatalf("tool after model edit and refresh = %q, want gemini", got)
+	}
+	if got := d.modelInput.Value(); got != "gemini-custom" {
+		t.Fatalf("model after refresh = %q, want gemini-custom", got)
+	}
+}
+
+func TestNewDialogToolProbeRestoresDefaultAfterRecentPicker(t *testing.T) {
+	tests := []struct {
+		name        string
+		finishEarly bool
+		closeKey    tea.KeyType
+		wantTool    string
+	}{
+		{name: "cancel then finish", closeKey: tea.KeyEsc, wantTool: "claude"},
+		{name: "finish then cancel", finishEarly: true, closeKey: tea.KeyEsc, wantTool: "claude"},
+		{name: "accept tool from recent session", closeKey: tea.KeyEnter, wantTool: "gemini"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newOnboardingEnv(t)
+			h := NewHome()
+			stubToolInstalled(t, "claude")
+			probe := h.openLocalNewSessionDialog()
+			h.newDialog.SetRecentSessions([]*statedb.RecentSessionRow{{
+				Title: "recent Gemini", ProjectPath: env.folder, Tool: "gemini",
+			}})
+			h.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
+			if !h.newDialog.IsRecentPickerOpen() || h.newDialog.GetSelectedCommand() != "gemini" {
+				t.Fatal("recent picker should preview Gemini")
+			}
+			if tt.finishEarly && probe != nil {
+				h.Update(probe())
+				if got := h.newDialog.GetSelectedCommand(); got != "gemini" {
+					t.Fatalf("tool in active preview = %q, want gemini", got)
+				}
+			}
+			h.Update(tea.KeyMsg{Type: tt.closeKey})
+			if !h.newDialog.IsVisible() || h.newDialog.IsRecentPickerOpen() {
+				t.Fatal("closing the recent picker should return to the New Session form")
+			}
+			if !tt.finishEarly && probe != nil {
+				h.Update(probe())
+			}
+			if got := h.newDialog.GetSelectedCommand(); got != tt.wantTool {
+				t.Fatalf("tool after picker and refresh = %q, want %q", got, tt.wantTool)
+			}
+		})
 	}
 }
 

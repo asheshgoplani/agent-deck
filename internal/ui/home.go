@@ -9834,7 +9834,11 @@ func (h *Home) openLocalNewSessionDialogWithTool(tool string) tea.Cmd {
 	// (onboarding, ASK-211). The tool row lists installed tools first.
 	h.newDialog.restoreLocalPresets()
 	if tool == "" {
-		tool = initialNewSessionTool(session.GetDefaultTool(), rememberedTool(h.stateDB()), h.newDialog.FirstInstalledAgent())
+		tool = resolveInitialTool(session.GetDefaultTool(), rememberedTool(h.stateDB()))
+	}
+	automaticTool := tool == ""
+	if automaticTool {
+		tool = h.newDialog.FirstInstalledAgent()
 	}
 	h.newDialog.SetDefaultTool(tool)
 
@@ -9877,6 +9881,6 @@ func (h *Home) openLocalNewSessionDialogWithTool(tool string) tea.Cmd {
 	// session") opens the same short form the user just learned (round 2).
 	h.newDialog.SetFirstSession(!h.hasAnySession() || h.hints.step != hintStepOff)
 	probe := h.newDialog.discoverTools(h.ctx)
-	h.newDialog.pendingToolDefault = probe != nil && tool == "" && h.newDialog.toolInstalled == nil
+	h.newDialog.pendingToolDefault = probe != nil && automaticTool
 	return probe
 }
