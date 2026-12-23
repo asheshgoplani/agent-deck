@@ -97,3 +97,46 @@ func TestFreshStartBoot_EarlierBlockingEventIsStillBoot(t *testing.T) {
 		t.Fatalf("the boot after an earlier process's request: records=%q wakes=%d", got, *f.sends)
 	}
 }
+
+// Case 4: an unknown pane retires nothing, and a clear prompt still does: a
+// request seen on an unreadable pane, then answered (the prompt is back past
+// the grace), wakes once and adds nothing after.
+func TestUntieredBootEdge_ClearPromptAfterUnknownPaneRetiresRequest(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-60*time.Second))
+	statuses := map[string]string{b.child.ID: "waiting", b.parent.ID: "waiting"}
+	poll := func() { b.d.recordTerminalTurns("default", b.byID, statuses, nil) }
+	poll()
+	b.wantQuiet(t)
+
+	b.pane = SubstateNone
+	appendHookHistoryLine(t, b.child.ID, "PermissionRequest", now.Add(-20*time.Second))
+	poll()
+	poll()
+	b.wantWakes(t, 1, "the request on an unknown pane")
+	b.pane = SubstateIdleAtEmptyPrompt
+	poll()
+	b.pane = SubstateNone
+	poll()
+	b.pane = SubstateIdleAtEmptyPrompt
+	poll()
+	b.wantWakes(t, 1, "the answered request")
+}
+
+// Case 4: a held menu that reads as an unknown pane for one poll is the same
+// menu when it reads again.
+func TestUntieredBootEdge_HeldMenuThroughUnknownPaneWakesOnce(t *testing.T) {
+	now := time.Now()
+	b := newUntokenedBoot(t, now.Add(-10*time.Second))
+	statuses := map[string]string{b.child.ID: "waiting", b.parent.ID: "waiting"}
+	poll := func() { b.d.recordTerminalTurns("default", b.byID, statuses, nil) }
+	poll()
+	b.wantQuiet(t)
+	b.pane = SubstateInteractiveMenu
+	poll()
+	b.pane = SubstateNone
+	poll()
+	b.pane = SubstateInteractiveMenu
+	poll()
+	b.wantWakes(t, 1, "one held menu")
+}
