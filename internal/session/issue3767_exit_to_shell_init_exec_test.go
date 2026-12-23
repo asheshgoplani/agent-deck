@@ -24,6 +24,12 @@ func TestExitToShell_InitScriptExecKeptForAgent(t *testing.T) {
 		{"antigravity", "agy", func(i *Instance) string {
 			return i.buildAntigravityLaunchCommand(i.buildAntigravityResumeCommand())
 		}},
+		// A prompt over the inline limit is staged: its read goes in front
+		// of the env prelude.
+		{"codex", "codex", func(i *Instance) string {
+			cmd, _ := i.buildCodexCommandWithPrompt("codex", largeSpawnPrompt())
+			return cmd
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.tool, func(t *testing.T) {

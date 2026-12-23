@@ -1600,7 +1600,11 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 			}
 		}
 	}
-	return read + ` || exit 1; ` + command + `"$_ad_prompt"`
+	read += ` || exit 1; `
+	// The read now comes before the env prelude, so wrapExitToShell must
+	// skip it too to find the launcher (#3767).
+	i.envPrelude = read + i.envPrelude
+	return read + command + `"$_ad_prompt"`
 }
 
 // Each launch owns a new file, so a retry cannot read an earlier launch's
