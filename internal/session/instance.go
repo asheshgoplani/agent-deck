@@ -337,6 +337,7 @@ type Instance struct {
 	AntigravityDetectedAt       time.Time       `json:"-"`
 	AntigravityStartedAt        int64           `json:"-"` // Unix millis when Antigravity started (for session matching, not persisted)
 	lastAntigravityScanAt       time.Time       // Rate-limits ~/.gemini/antigravity-cli metadata scans
+	lastAntigravityLiveProbeAt  time.Time       // Rate-limits steady-state live-process presence-lock checks for bound sessions
 	antigravitySessionCleared   bool            // Set on explicit SetField clear so sticky merge clears it
 	antigravityForkParentID     string          // Source conversation of a fork whose child has not bound its own ID
 	antigravityPendingID        string          // Workspace candidate awaiting a second observation
@@ -3382,7 +3383,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			// and tmux reads do not stall render-path RLocks.
 			if i.Tool == "antigravity" {
 				i.mu.Unlock()
-				i.UpdateAntigravitySession()
+				i.updateAntigravitySession(pass)
 				i.mu.Lock()
 			}
 
@@ -3456,7 +3457,7 @@ func (i *Instance) syncHookFastPathMetadataLocked(pass *StatusUpdatePass) (stopp
 	// Last, since it releases i.mu.
 	if antigravity {
 		i.mu.Unlock()
-		i.UpdateAntigravitySession()
+		i.updateAntigravitySession(pass)
 		i.mu.Lock()
 		return i.Status == StatusStopped
 	}
