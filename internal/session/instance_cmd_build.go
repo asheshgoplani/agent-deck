@@ -1565,11 +1565,9 @@ const maxInlineSpawnPromptBytes = 4 << 10
 // tmux arguments. A short prompt can still overflow a large Codex command.
 const maxInlineLaunchBytes = 13 << 10
 
-// codexLaunchState carries staging provenance from withLaunchIdentity and
-// appendSpawnPrompt to wrapLaunchShell without re-parsing user init_script
-// or command text.
+// codexLaunchState tells appendSpawnPrompt where the env prelude of the last
+// built Codex launch ends, without re-parsing init_script or command text.
 type codexLaunchState struct {
-	command string // non-empty iff the built command requires a POSIX bash handoff
 	prelude string // exact buildEnvSourceCommand() prefix of raw
 	raw     string // full command returned by the last Codex builder
 }
@@ -1616,20 +1614,12 @@ func (i *Instance) codexLaunchFits(command string) bool {
 	}
 	dir := i.EffectiveWorkingDir()
 	cwdBytes := len(tmux.FormatLiteral(dir)) + len(shellescape.Quote(dir))
-	// Match prepareCommand's handoff decision before exit-to-shell rewrites.
-	needsBash := i.codexLaunchNeedsBash(command)
 	command = buildSpawnPathExport(i.spawnPathDirs()) + i.wrapExitToShell(command)
-	wrapped, err := i.wrapLocalCommand(command, needsBash)
+	wrapped, err := i.wrapLocalCommand(command)
 	return err == nil && len(wrapped)+cwdBytes+overhead <= maxInlineLaunchBytes
 }
 
 const spawnPromptRead = "_ad_prompt=$(command -p cat < "
-
-// codexLaunchNeedsBash checks the original launch against the staged command
-// recorded by the builder. Never infer staging from shell fragments in a prompt.
-func (i *Instance) codexLaunchNeedsBash(command string) bool {
-	return i.codexLaunch.command != "" && IsCodexCompatible(i.Tool) && strings.Contains(command, i.codexLaunch.command)
-}
 
 // appendSpawnPrompt keeps short prompts inline and stages long ones only on
 // the host that will read them. Count shell quoting in the tmux budget.
@@ -1641,13 +1631,6 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 	codex := IsCodexCompatible(i.Tool)
 	if len(inline) <= maxInlineSpawnPromptBytes && (!codex || i.codexLaunchFits(command+inline)) {
 		return command + inline
-	}
-	if !codex && i.launchShellEnabled() {
-		switch filepath.Base(os.Getenv("SHELL")) {
-		case "fish", "csh", "tcsh":
-			// These launch shells do not support the POSIX read below.
-			return command + inline
-		}
 	}
 	file, err := writeSpawnPromptFile(i.ID, prompt)
 	if err != nil {
@@ -1683,10 +1666,10 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 			prelude := i.codexLaunch.prelude
 			body := command[len(prelude):]
 			staged = prelude + read + ` || exit 1; ` + body + `"$_ad_prompt"`
-			i.codexLaunch = codexLaunchState{command: staged, prelude: prelude, raw: staged}
+			i.codexLaunch = codexLaunchState{prelude: prelude, raw: staged}
 		} else {
 			staged = read + ` || exit 1; ` + command + `"$_ad_prompt"`
-			i.codexLaunch = codexLaunchState{command: staged, raw: staged}
+			i.codexLaunch = codexLaunchState{raw: staged}
 		}
 		return staged
 	}

@@ -1006,14 +1006,14 @@ func (i *Instance) withLaunchIdentity(tool, codexHome, prelude, command, suffix 
 	if err != nil {
 		sessionLog.Warn("codex_override_stage_failed", slog.Int("bytes", len(args[1])), slog.Any("error", err))
 		staged := prelude + codexWriteFailure + " && " + command + suffix
-		i.codexLaunch = codexLaunchState{command: staged, prelude: prelude, raw: staged}
+		i.codexLaunch = codexLaunchState{prelude: prelude, raw: staged}
 		return staged
 	}
 	// The TOML override is one line. Read it as data, never source it.
 	read := `{ set +x; } 2>/dev/null && ` + codexOverrideRead + shellescape.Quote(path) +
 		` || [ -z "$_ad_codex_override" ]; then echo 'agent-deck: Codex instructions file missing, unreadable or empty' >&2; exit 1; fi && `
 	staged := prelude + read + command + ` -c "$_ad_codex_override"` + suffix
-	i.codexLaunch = codexLaunchState{command: staged, prelude: prelude, raw: staged}
+	i.codexLaunch = codexLaunchState{prelude: prelude, raw: staged}
 	return staged
 }
 

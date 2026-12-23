@@ -90,7 +90,9 @@ func TestCodexStagedShellDispatch(t *testing.T) {
 	inst := &Instance{ID: "dispatch", Tool: "codex", ProjectPath: t.TempDir(), LaunchShell: boolPtr(true)}
 	raw := inst.buildCodexCommand("codex")
 	require.Contains(t, inst.wrapLaunchShell(`export PATH="/bin:$PATH" && `+raw), "exec bash")
+	t.Setenv("SHELL", "/bin/bash")
 	require.NotContains(t, inst.wrapLaunchShell("codex -- 'if ! IFS= read -r _ad_codex_override < file'"), "exec bash")
+	t.Setenv("SHELL", "/bin/fish")
 	// A smaller inline override can still overflow when the prompt is added.
 	writeCodexDeveloperInstructions(t, home, identityGoldenConfiguredDeveloperInstructions())
 	cmd, embedded := inst.buildCodexCommandWithPrompt("codex", strings.Repeat("x", maxInlineSpawnPromptBytes))
@@ -353,14 +355,14 @@ func TestCodexStagedInitScriptDoesNotBypassLaunchShellWrap(t *testing.T) {
 		}
 	}
 
-	// Negative check: short Codex launch with staged-looking text in title,
-	// init_script and prompt must NEVER trigger the staged wrapper.
+	// Negative check: staged-looking text in title, init_script and prompt
+	// must NEVER trigger the hand-off for a shell that does not need it.
 	t.Run("short_launch_text_never_triggers_wrap", func(t *testing.T) {
 		remoteTestEnv(t)
 		codexHome := t.TempDir()
 		project := t.TempDir()
 		t.Setenv("CODEX_HOME", codexHome)
-		t.Setenv("SHELL", "/usr/bin/fish")
+		t.Setenv("SHELL", "/bin/bash")
 		require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o700))
 		require.NoError(t, os.MkdirAll(filepath.Join(project, ".codex"), 0o700))
 		require.NoError(t, PreAcceptCodexTrust(GetCodexConfigPath(codexHome), project))
@@ -709,7 +711,7 @@ func TestCodexStagedCshAndTcshLoginAndNewlinePrompt(t *testing.T) {
 
 				envDump := filepath.Join(t.TempDir(), "env.txt")
 				argDump := filepath.Join(t.TempDir(), "argv.txt")
-				recorder := fmt.Sprintf("#!/bin/sh\nprintf 'LOGIN=%%s;CSHRC=%%s;LEAK=%%s;C=%%s' \"$FROM_LOGIN\" \"$FROM_CSHRC\" \"$_AD_CODEX_LAUNCH\" \"$c\" > %s\nprintf '%%s\\0' \"$@\" > %s\n",
+				recorder := fmt.Sprintf("#!/bin/sh\nprintf 'LOGIN=%%s;CSHRC=%%s;LEAK=%%s;C=%%s' \"$FROM_LOGIN\" \"$FROM_CSHRC\" \"$_AD_LAUNCH\" \"$c\" > %s\nprintf '%%s\\0' \"$@\" > %s\n",
 					shellescape.Quote(envDump), shellescape.Quote(argDump))
 				require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(recorder), 0o700))
 
@@ -954,8 +956,8 @@ func TestCodexLaunchBudgetIncludesTmuxNameRemainOnExitAndLaunchEnv(t *testing.T)
 	})
 }
 
-// Parity: short Codex launches across all shells (including bash, zsh, sh, fish,
-// csh, tcsh) and other harnesses must stay byte-for-byte identical to main.
+// Short Codex launches under bash, zsh and sh keep the plain wrapper byte for
+// byte. fish, csh and tcsh hand the same command to bash (#3765).
 func TestCodexShortAndOtherHarnessLaunchShellParity(t *testing.T) {
 	remoteTestEnv(t)
 	codexHome := t.TempDir()
@@ -995,7 +997,45 @@ func TestCodexShortAndOtherHarnessLaunchShellParity(t *testing.T) {
 			if filepath.Base(tc.shell) == "bash" {
 				want = fmt.Sprintf("%s -il -c 'if [ -f ~/.bashrc ]; then source ~/.bashrc; fi; %s'", tc.shell, escaped)
 			}
+			switch filepath.Base(tc.shell) {
+			case "fish":
+				want = tc.shell + ` -il -c 'exec bash -c "$argv[1]"' ` + shellescape.Quote(raw)
+			case "csh", "tcsh":
+				require.Contains(t, wrapped, "exec -a -"+filepath.Base(tc.shell))
+				require.Contains(t, wrapped, " bash "+shellescape.Quote(raw)+" "+tc.shell+" -i -c ")
+				require.NotContains(t, wrapped, " -il ")
+				return
+			}
 			require.Equal(t, want, wrapped)
+		})
+	}
+}
+
+// The inline budget must measure the wrapper that is really sent, which is
+// longer for fish, csh and tcsh than for bash.
+func TestCodexInlineBudgetCountsShellHandoff(t *testing.T) {
+	const inlineBudget = tmuxCommandLimitBytes - (3 << 10)
+	for _, shell := range []string{"/bin/bash", "/usr/bin/fish", "/bin/csh", "/bin/tcsh"} {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			remoteTestEnv(t)
+			home := t.TempDir()
+			t.Setenv("CODEX_HOME", home)
+			t.Setenv("SHELL", shell)
+			inst := &Instance{ID: "budget", Tool: "codex", Title: "b", ProjectPath: t.TempDir(), LaunchShell: boolPtr(true)}
+			largest, staged := 0, false
+			for n := 6000; n <= 13000 && !staged; n += 50 {
+				writeCodexDeveloperInstructions(t, home, strings.Repeat("a", n))
+				raw := inst.buildCodexCommand("codex")
+				if staged = strings.Contains(raw, "_ad_codex_override"); staged {
+					break
+				}
+				prepared, _, err := inst.prepareCommand(raw)
+				require.NoError(t, err)
+				largest = len(prepared) + 2*len(inst.ProjectPath)
+				require.LessOrEqual(t, largest, inlineBudget)
+			}
+			require.True(t, staged, "the sweep must cross the budget")
+			require.Greater(t, largest, inlineBudget-200, "staging must not start early")
 		})
 	}
 }
