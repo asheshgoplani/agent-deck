@@ -21,10 +21,11 @@ import (
 
 // File names under a profile's autostart state directory.
 const (
-	RegistryFileName = "enabled.json"
-	LedgerFileName   = "boot-state.json"
-	RegistryLockName = "registry.lock"
-	DaemonLockName   = "daemon.lock"
+	RegistryFileName  = "enabled.json"
+	LedgerFileName    = "boot-state.json"
+	RegistryLockName  = "registry.lock"
+	ReconcileLockName = "reconcile.lock"
+	DaemonLockName    = "daemon.lock"
 )
 
 // Sentinel errors returned by Store operations.
@@ -35,14 +36,15 @@ var (
 
 // SessionInfo is the minimal view of a session that autostart needs.
 type SessionInfo struct {
-	ID           string
-	Title        string
-	Status       string
-	StatusSource string
-	Exists       bool
-	Archived     bool
-	Queued       bool
-	Remote       bool
+	ID                  string
+	Title               string
+	Status              string
+	StatusSource        string
+	Exists              bool
+	Archived            bool
+	Queued              bool
+	Remote              bool
+	DeliberatelyStopped bool
 }
 
 // Entry records one opted-in session in enabled.json.
@@ -128,6 +130,9 @@ func (s *Store) LedgerPath() string { return filepath.Join(s.dir, LedgerFileName
 // RegistryLockPath returns the path to registry.lock.
 func (s *Store) RegistryLockPath() string { return filepath.Join(s.dir, RegistryLockName) }
 
+// ReconcileLockPath returns the path to reconcile.lock.
+func (s *Store) ReconcileLockPath() string { return filepath.Join(s.dir, ReconcileLockName) }
+
 // DaemonLockPath returns the path to daemon.lock.
 func (s *Store) DaemonLockPath() string { return filepath.Join(s.dir, DaemonLockName) }
 
@@ -149,8 +154,15 @@ func (s *Store) WithRegistryLock(fn func() error) error {
 	return withFileLock(s.RegistryLockPath(), false, fn)
 }
 
+// WithReconcileLock serializes reconciliation passes for this profile across
+// every entry point (boot pass, --once, --watch, --all-profiles) so concurrent
+// runs cannot race on ledger read/start/write.
+func (s *Store) WithReconcileLock(fn func() error) error {
+	return withFileLock(s.ReconcileLockPath(), false, fn)
+}
+
 // TryDaemonLock executes fn while holding a non-blocking exclusive flock on
-// daemon.lock. Returns ErrLockBusy if another daemon is already running.
+// daemon.lock. Returns ErrLockBusy if another watch loop is already running.
 func (s *Store) TryDaemonLock(fn func() error) error {
 	return withFileLock(s.DaemonLockPath(), true, fn)
 }
@@ -254,10 +266,11 @@ func (s *Store) WriteLedger(l Ledger) error {
 
 // ResolveRef resolves a user-supplied session reference to a session ID.
 // Only exact full IDs or exact unique titles are accepted so a typo or short
-// prefix can never alter the wrong session's boot policy.
+// prefix can never alter the wrong session's boot policy. Leading and trailing
+// whitespace in ref is preserved during matching because session titles can
+// contain ordinary spaces.
 func ResolveRef(ref string, sessions map[string]SessionInfo, enabled map[string]Entry) (string, error) {
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
+	if strings.TrimSpace(ref) == "" {
 		return "", fmt.Errorf("session reference is required: %w", ErrNotFound)
 	}
 	if _, ok := sessions[ref]; ok {
@@ -436,6 +449,8 @@ func BuildRows(sessions map[string]SessionInfo, enabled map[string]Entry, ledger
 				bootState = "archived"
 			case sameBoot && ledger.Handled[entry.Token]:
 				bootState = "handled"
+			case sess.DeliberatelyStopped && !sess.Exists:
+				bootState = "stopped (manual)"
 			case sameBoot:
 				if att, ok := ledger.Attempts[entry.Token]; ok && att.Count > 0 {
 					attempts = att.Count

@@ -10,6 +10,7 @@ Complete reference for all agent-deck CLI commands.
 - [Web Command](#web-command)
 - [Session Commands](#session-commands)
 - [Fleet Recovery Commands](#fleet-recovery-commands)
+- [Autostart Commands](#autostart-commands)
 - [Worktree Commands](#worktree-commands)
 - [MCP Commands](#mcp-commands)
 - [Skill Commands](#skill-commands)
@@ -1065,6 +1066,63 @@ Options:
 Recovery only ever writes the rows it restarted, one at a time, through a
 targeted write with no table sweep — a session added by another process during
 the (multi-minute) sweep can never be lost.
+
+## Autostart Commands
+
+Opt-in, once-per-boot session autostart. Only local, non-archived sessions you
+explicitly enable are started after a host reboot, at most once per boot per
+enable toggle. Sessions stopped deliberately (`session stop` or `/exit`) stay
+stopped across reboots until started again.
+
+### autostart list
+
+```bash
+agent-deck autostart [list] [id|title] [--json] [-q]
+```
+
+Lists local sessions in the resolved profile with their autostart policy (`on`/`off`),
+current session state, and current-boot outcome (`handled`, `pending`, `stopped (manual)`,
+`retrying (N/3)`, `retry-limit (3/3)`, or `missing` for deleted registrations).
+
+### autostart enable / disable
+
+```bash
+agent-deck autostart enable <id|title> [--json]
+agent-deck autostart disable <id|title> [--json]
+```
+
+Matches only an exact session ID or unique exact title (preserving whitespace).
+`enable` refuses missing, archived, and remote/SSH sessions. `disable` never
+stops a running session and can clear stale registrations for deleted sessions.
+Toggling `disable` then `enable` mints a fresh token so the session can retry
+during the current boot without resetting other sessions' boot ledger.
+
+### autostart install / uninstall / status
+
+```bash
+agent-deck autostart install [--dry-run] [--profile-only] [--enable-linger] [--json]
+agent-deck autostart uninstall [--dry-run] [--json]
+agent-deck autostart status [--json]
+```
+
+Installs, removes, or inspects the per-user once-per-boot service:
+- **Linux**: `systemd --user` oneshot unit (`agent-deck-autostart.service`,
+  `KillMode=process`, `RemainAfterExit=yes`). Carries `PATH`, `TERM`, `XDG_*`,
+  `TMUX_TMPDIR`, and `CLAUDE_CONFIG_DIR`. Does not modify `loginctl` lingering
+  unless `--enable-linger` is explicitly passed.
+- **macOS**: LaunchAgent (`com.agentdeck.autostart.plist`, `RunAtLoad`,
+  `/bin/sh -c 'exec "$0" ...'` wrapper for BTM upgrade resilience).
+
+### autostart run
+
+```bash
+agent-deck autostart run [--once] [--watch] [--all-profiles] [--poll 15s] [--retry 60s] [--max-attempts 3] [--json]
+```
+
+Runs the once-per-boot reconciler. By default runs a bounded boot pass (retrying
+only retryable failures up to `--max-attempts` with `--retry` backoff) and exits
+cleanly. Pass `--once` for a single immediate pass, or `--watch` for continuous
+polling.
 
 ## Worktree Commands
 

@@ -8,27 +8,19 @@ import (
 	"strings"
 )
 
-// CurrentBootID returns macOS's per-boot session UUID, falling back to
-// kern.boottime if kern.bootsessionuuid is unavailable.
+// CurrentBootID returns macOS's per-boot session UUID. It intentionally uses a
+// single stable identifier representation and fails closed on lookup error
+// rather than substituting a different format (such as kern.boottime), which
+// would look like a reboot to the once-per-boot ledger.
 func CurrentBootID() (string, error) {
-	if id, err := readSysctl("kern.bootsessionuuid"); err == nil && id != "" {
-		return id, nil
-	}
-	id, err := readSysctl("kern.boottime")
+	// #nosec G204 -- fixed sysctl binary and compile-time key name.
+	out, err := exec.Command("sysctl", "-n", "kern.bootsessionuuid").Output()
 	if err != nil {
-		return "", fmt.Errorf("read macOS boot id: %w", err)
+		return "", fmt.Errorf("read macOS boot id (kern.bootsessionuuid): %w", err)
 	}
+	id := strings.TrimSpace(string(out))
 	if id == "" {
-		return "", fmt.Errorf("macOS boot id is empty")
+		return "", fmt.Errorf("macOS boot id (kern.bootsessionuuid) is empty")
 	}
 	return id, nil
-}
-
-func readSysctl(key string) (string, error) {
-	// #nosec G204 -- fixed sysctl binary and compile-time key names.
-	out, err := exec.Command("sysctl", "-n", key).Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
 }

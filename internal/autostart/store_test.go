@@ -16,11 +16,13 @@ func TestStoreEnableDisableAndResolve(t *testing.T) {
 	store.now = func() time.Time { return fixedNow }
 
 	sessions := map[string]SessionInfo{
-		"sess-1": {ID: "sess-1", Title: "pm", Status: "stopped"},
+		"sess-1": {ID: "sess-1", Title: "pm", Status: "idle"},
 		"sess-2": {ID: "sess-2", Title: "worker", Status: "running", Exists: true},
-		"sess-3": {ID: "sess-3", Title: "worker", Status: "stopped"},
+		"sess-3": {ID: "sess-3", Title: "worker", Status: "idle"},
 		"sess-4": {ID: "sess-4", Title: "old-desk", Status: "stopped", Archived: true},
 		"sess-5": {ID: "sess-5", Title: "remote-desk", Status: "running", Remote: true},
+		"sess-6": {ID: "sess-6", Title: " padded ", Status: "idle"},
+		"sess-7": {ID: "sess-7", Title: "padded", Status: "idle"},
 	}
 
 	// Enable by unique title.
@@ -32,6 +34,25 @@ func TestStoreEnableDisableAndResolve(t *testing.T) {
 		t.Fatalf("unexpected enable result: %+v", res)
 	}
 	firstToken := res.Token
+
+	// Exact whitespace is preserved when matching titles: " padded " must select
+	// sess-6 rather than trimming and matching "padded" (sess-7).
+	padRes, err := store.Enable(" padded ", sessions)
+	if err != nil {
+		t.Fatalf("Enable(' padded ') failed: %v", err)
+	}
+	if padRes.ID != "sess-6" {
+		t.Fatalf("Enable(' padded ') selected %q, want sess-6", padRes.ID)
+	}
+	padDis, err := store.Disable(" padded ", sessions)
+	if err != nil || padDis.ID != "sess-6" || !padDis.WasEnabled {
+		t.Fatalf("Disable(' padded ') = %+v, err=%v; want sess-6", padDis, err)
+	}
+
+	// Whitespace-only input is still rejected.
+	if _, err := store.Enable("   ", sessions); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Enable('   ') err = %v, want ErrNotFound", err)
+	}
 
 	// Private permissions on enabled.json.
 	if runtime.GOOS != "windows" {
@@ -45,7 +66,7 @@ func TestStoreEnableDisableAndResolve(t *testing.T) {
 	}
 
 	// Re-enabling preserves token and refreshes renamed title.
-	sessions["sess-1"] = SessionInfo{ID: "sess-1", Title: "pm-renamed", Status: "stopped"}
+	sessions["sess-1"] = SessionInfo{ID: "sess-1", Title: "pm-renamed", Status: "idle"}
 	res2, err := store.Enable("sess-1", sessions)
 	if err != nil {
 		t.Fatalf("re-Enable(sess-1) failed: %v", err)
@@ -153,14 +174,16 @@ func TestStoreFailClosedOnCorruptJSON(t *testing.T) {
 
 func TestBuildRows(t *testing.T) {
 	sessions := map[string]SessionInfo{
-		"s1": {ID: "s1", Title: "Beta", Status: "running"},
-		"s2": {ID: "s2", Title: "alpha", Status: "stopped"},
-		"s3": {ID: "s3", Title: "Gamma", Status: "stopped"},
+		"s1": {ID: "s1", Title: "Beta", Status: "running", Exists: true},
+		"s2": {ID: "s2", Title: "alpha", Status: "error"},
+		"s3": {ID: "s3", Title: "Gamma", Status: "idle"},
 		"s4": {ID: "s4", Title: "Remote", Status: "running", Remote: true},
+		"s5": {ID: "s5", Title: "ManualStop", Status: "stopped", DeliberatelyStopped: true},
 	}
 	enabled := map[string]Entry{
 		"s1": {Title: "Beta", Token: "t1"},
 		"s2": {Title: "alpha", Token: "t2"},
+		"s5": {Title: "ManualStop", Token: "t5"},
 		"s9": {Title: "Deleted", Token: "t9"},
 	}
 	ledger := Ledger{
@@ -172,20 +195,21 @@ func TestBuildRows(t *testing.T) {
 	}
 
 	rows := BuildRows(sessions, enabled, ledger, "boot-a", 3)
-	if len(rows) != 4 {
-		t.Fatalf("len(rows) = %d, want 4 (remote excluded, deleted included)", len(rows))
+	if len(rows) != 5 {
+		t.Fatalf("len(rows) = %d, want 5 (remote excluded, deleted included)", len(rows))
 	}
-	// Sorted case-insensitively: alpha, Beta, Deleted, Gamma.
+	// Sorted case-insensitively: alpha, Beta, Deleted, Gamma, ManualStop.
 	want := []struct {
 		id        string
 		enabled   bool
 		session   string
 		bootState string
 	}{
-		{"s2", true, "stopped", "retry-limit (3/3)"},
+		{"s2", true, "error", "retry-limit (3/3)"},
 		{"s1", true, "running", "handled"},
 		{"s9", true, "missing", "missing"},
-		{"s3", false, "stopped", "-"},
+		{"s3", false, "idle", "-"},
+		{"s5", true, "stopped", "stopped (manual)"},
 	}
 	for i, w := range want {
 		got := rows[i]

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -77,16 +78,17 @@ func printAutostartHelp() {
 	fmt.Println()
 	fmt.Println("Manage opt-in, once-per-boot session autostart.")
 	fmt.Println("Only local, non-archived sessions you explicitly enable are started")
-	fmt.Println("after a reboot, at most once per boot per enable toggle.")
+	fmt.Println("after a reboot, at most once per boot per enable toggle. Sessions")
+	fmt.Println("stopped on purpose stay stopped across reboots until started again.")
 	fmt.Println()
 	fmt.Println("Commands:")
 	fmt.Println("  list                List sessions and their autostart policy (default)")
 	fmt.Println("  enable <id|title>   Opt a local session into once-per-boot autostart")
 	fmt.Println("  disable <id|title>  Remove a session from autostart (never stops a running session)")
 	fmt.Println("  status              Show boot service state and current-boot summary")
-	fmt.Println("  install             Install and enable the per-user boot service (systemd / launchd)")
+	fmt.Println("  install             Install and enable the per-user once-per-boot service (systemd / launchd)")
 	fmt.Println("  uninstall           Disable and remove the per-user boot service")
-	fmt.Println("  run                 Run the autostart reconciliation daemon (or --once)")
+	fmt.Println("  run                 Run the once-per-boot reconciler (or --once / --watch)")
 	fmt.Println()
 	fmt.Println("Examples:")
 	fmt.Println("  agent-deck autostart")
@@ -115,10 +117,15 @@ func autostartStoreForProfile(resolvedProfile string) (*autostart.Store, error) 
 }
 
 func loadAutostartLocalSessions(resolvedProfile string) (map[string]autostart.SessionInfo, error) {
-	_, instances, _, err := loadSessionData(resolvedProfile)
+	storage, instances, _, err := loadSessionData(resolvedProfile)
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if storage != nil {
+			_ = storage.Close()
+		}
+	}()
 	return instancesToAutostartInfo(instances), nil
 }
 
@@ -138,16 +145,23 @@ func instancesToAutostartInfo(instances []*session.Instance) map[string]autostar
 			}
 			continue
 		}
+		// Inspect the persisted status BEFORE UpdateStatus() so a deliberate
+		// `session stop` (StatusStopped) or clean /exit hook record is
+		// distinguished from a pane lost to a host reboot.
+		storedStatus := inst.Status
+		deliberatelyStopped := storedStatus == session.StatusStopped || inst.HookRecordsCleanExit()
+
 		_ = inst.UpdateStatus()
 		status := StatusString(inst.Status)
 		out[inst.ID] = autostart.SessionInfo{
-			ID:       inst.ID,
-			Title:    inst.Title,
-			Status:   status,
-			Exists:   inst.Exists(),
-			Archived: inst.IsArchived(),
-			Queued:   inst.Status == session.StatusQueued,
-			Remote:   false,
+			ID:                  inst.ID,
+			Title:               inst.Title,
+			Status:              status,
+			Exists:              inst.Exists(),
+			Archived:            inst.IsArchived(),
+			Queued:              inst.Status == session.StatusQueued,
+			Remote:              false,
+			DeliberatelyStopped: deliberatelyStopped,
 		}
 	}
 	return out
@@ -448,23 +462,39 @@ func handleAutostartStatus(profile string, args []string) {
 	}
 	svcStatus := autostart.QueryServiceStatus(cfg, autostartServiceRunner)
 
+	store, err := autostartStoreForProfile(resolvedProfile)
+	if err != nil {
+		out.Error(err.Error(), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+
 	bootID, _ := autostartBootIDFunc()
 	enabledCount, handledCount, pendingCount, retryExhaustedCount := 0, 0, 0, 0
-	if store, err := autostartStoreForProfile(resolvedProfile); err == nil && store.HasRegistry() {
-		if enabled, err := store.ReadRegistry(); err == nil {
-			enabledCount = len(enabled)
-			if ledger, err := store.ReadLedger(); err == nil {
-				sameBoot := bootID != "" && ledger.BootID == bootID
-				for _, entry := range enabled {
-					switch {
-					case sameBoot && ledger.Handled[entry.Token]:
-						handledCount++
-					case sameBoot && ledger.Attempts[entry.Token].Count >= autostart.DefaultMaxAttempts:
-						retryExhaustedCount++
-					default:
-						pendingCount++
-					}
-				}
+	if store.HasRegistry() {
+		var enabled map[string]autostart.Entry
+		if err := store.WithRegistryLock(func() error {
+			var readErr error
+			enabled, readErr = store.ReadRegistry()
+			return readErr
+		}); err != nil {
+			out.Error(err.Error(), ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
+		ledger, err := store.ReadLedger()
+		if err != nil {
+			out.Error(err.Error(), ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
+		enabledCount = len(enabled)
+		sameBoot := bootID != "" && ledger.BootID == bootID
+		for _, entry := range enabled {
+			switch {
+			case sameBoot && ledger.Handled[entry.Token]:
+				handledCount++
+			case sameBoot && ledger.Attempts[entry.Token].Count >= autostart.DefaultMaxAttempts:
+				retryExhaustedCount++
+			default:
+				pendingCount++
 			}
 		}
 	}
@@ -482,8 +512,8 @@ func handleAutostartStatus(profile string, args []string) {
 		return
 	}
 	if *quiet || *quietShort {
-		if svcStatus.Installed && svcStatus.Active {
-			fmt.Println("active")
+		if svcStatus.Installed && (svcStatus.Enabled || svcStatus.Active) {
+			fmt.Println("enabled")
 		} else if svcStatus.Installed {
 			fmt.Println("installed")
 		} else {
@@ -494,10 +524,13 @@ func handleAutostartStatus(profile string, args []string) {
 
 	state := "not installed"
 	if svcStatus.Installed {
-		if svcStatus.Active {
-			state = fmt.Sprintf("installed and active (%s)", svcStatus.Kind)
-		} else {
-			state = fmt.Sprintf("installed, inactive (%s)", svcStatus.Kind)
+		switch {
+		case svcStatus.Enabled && svcStatus.Active:
+			state = fmt.Sprintf("installed, enabled and active (%s)", svcStatus.Kind)
+		case svcStatus.Enabled:
+			state = fmt.Sprintf("installed and enabled (%s)", svcStatus.Kind)
+		default:
+			state = fmt.Sprintf("installed, disabled (%s)", svcStatus.Kind)
 		}
 	}
 	fmt.Printf("Service:  %s\n", state)
@@ -521,6 +554,7 @@ func handleAutostartInstall(profile string, args []string) {
 	fs := flag.NewFlagSet("autostart install", flag.ContinueOnError)
 	dryRun := fs.Bool("dry-run", false, "Print the service file and commands without executing them")
 	profileOnly := fs.Bool("profile-only", false, "Pin the service to only the selected profile instead of all profiles")
+	enableLinger := fs.Bool("enable-linger", false, "On Linux, include `loginctl enable-linger` in the install plan for headless boot before login")
 	jsonOutput := fs.Bool("json", false, "Output as JSON")
 	quiet := fs.Bool("quiet", false, "Minimal output")
 	quietShort := fs.Bool("q", false, "Minimal output (short)")
@@ -528,8 +562,8 @@ func handleAutostartInstall(profile string, args []string) {
 	fs.Usage = func() {
 		fmt.Println("Usage: agent-deck autostart install [options]")
 		fmt.Println()
-		fmt.Println("Install and enable the per-user autostart boot service")
-		fmt.Println("(systemd user service on Linux, launchd LaunchAgent on macOS).")
+		fmt.Println("Install and enable the per-user once-per-boot autostart service")
+		fmt.Println("(systemd user oneshot unit on Linux, launchd LaunchAgent on macOS).")
 		fmt.Println()
 		fmt.Println("Options:")
 		fs.PrintDefaults()
@@ -554,6 +588,7 @@ func handleAutostartInstall(profile string, args []string) {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
+	cfg.EnableLinger = *enableLinger
 	plan, err := autostart.InstallPlan(cfg)
 	if err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
@@ -574,15 +609,17 @@ func handleAutostartInstall(profile string, args []string) {
 		return
 	}
 
-	var lingerNote string
-	lingerEnabled := false
-	if cfg.GOOS == "linux" {
-		lingerEnabled, lingerNote = autostart.EnsureLinuxLinger(autostartServiceRunner, cfg.Username)
-	}
-
 	if err := plan.Execute(autostartServiceRunner, logging.ForComponent(logging.CompSession)); err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
+	}
+
+	var lingerState, lingerNote string
+	if cfg.GOOS == "linux" {
+		lingerState = autostart.QueryLinger(autostartServiceRunner, cfg.Username)
+		if lingerState == "no" && cfg.Username != "" {
+			lingerNote = fmt.Sprintf("user lingering is disabled; for headless boot before login run: loginctl enable-linger %s", cfg.Username)
+		}
 	}
 
 	unitPath := cfg.UnitPath()
@@ -594,12 +631,12 @@ func handleAutostartInstall(profile string, args []string) {
 		msg += "\nNote: " + lingerNote
 	}
 	out.Success(msg, map[string]interface{}{
-		"success":        true,
-		"path":           unitPath,
-		"profile":        pinnedProfile,
-		"all_profiles":   pinnedProfile == "",
-		"linger_enabled": lingerEnabled,
-		"linger_note":    lingerNote,
+		"success":      true,
+		"path":         unitPath,
+		"profile":      pinnedProfile,
+		"all_profiles": pinnedProfile == "",
+		"linger":       lingerState,
+		"linger_note":  lingerNote,
 	})
 }
 
@@ -669,9 +706,10 @@ func handleAutostartUninstall(profile string, args []string) {
 
 func handleAutostartRun(profile string, args []string) {
 	fs := flag.NewFlagSet("autostart run", flag.ContinueOnError)
-	once := fs.Bool("once", false, "Run a single reconciliation pass and exit")
+	once := fs.Bool("once", false, "Run a single reconciliation pass without waiting for retries and exit")
+	watch := fs.Bool("watch", false, "Keep polling continuously on --poll instead of exiting after the boot pass")
 	allProfiles := fs.Bool("all-profiles", false, "Reconcile every existing profile with autostart entries")
-	poll := fs.Duration("poll", autostart.DefaultPollInterval, "Interval between daemon scan passes")
+	poll := fs.Duration("poll", autostart.DefaultPollInterval, "Interval between scan passes when --watch is set")
 	retry := fs.Duration("retry", autostart.DefaultRetryInterval, "Minimum delay between failed start attempts for a session")
 	maxAttempts := fs.Int("max-attempts", autostart.DefaultMaxAttempts, "Maximum start attempts per session per boot")
 	jsonOutput := fs.Bool("json", false, "Output pass result as JSON (with --once)")
@@ -680,7 +718,8 @@ func handleAutostartRun(profile string, args []string) {
 		fmt.Println("Usage: agent-deck autostart run [options]")
 		fmt.Println()
 		fmt.Println("Run the opt-in, once-per-boot session autostart reconciler.")
-		fmt.Println("Invoked by the installed systemd/launchd service, or manually with --once.")
+		fmt.Println("By default runs a bounded boot pass (retrying failed starts up to")
+		fmt.Println("--max-attempts with --retry backoff) and exits cleanly.")
 		fmt.Println()
 		fmt.Println("Options:")
 		fs.PrintDefaults()
@@ -766,28 +805,53 @@ func handleAutostartRun(profile string, args []string) {
 			})
 			return
 		}
-		var started, already, failed int
+		var started, already, queued, failed int
 		for _, r := range results {
 			started += r.Started
 			already += r.AlreadyRunning
+			queued += r.Queued
 			failed += r.Failed
 		}
-		fmt.Printf("Autostart pass complete: started=%d already_running=%d failed=%d\n", started, already, failed)
+		if queued > 0 {
+			fmt.Printf("Autostart pass complete: started=%d already_running=%d queued=%d failed=%d\n", started, already, queued, failed)
+		} else {
+			fmt.Printf("Autostart pass complete: started=%d already_running=%d failed=%d\n", started, already, failed)
+		}
 		return
-	}
-
-	lockPath, err := autostartDaemonLockPath(profile, *allProfiles)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "autostart run error: %v\n", err)
-		exitCLI(1)
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	err = autostart.RunLoop(ctx, lockPath, *poll, log, func(loopCtx context.Context) error {
-		_, stepErr := reconcile(loopCtx)
-		return stepErr
+	if *watch {
+		lockPath, err := autostartDaemonLockPath(profile, *allProfiles)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "autostart run error: %v\n", err)
+			exitCLI(1)
+		}
+		err = autostart.RunLoop(ctx, lockPath, *poll, log, func(loopCtx context.Context) error {
+			_, stepErr := reconcile(loopCtx)
+			return stepErr
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "autostart run error: %v\n", err)
+			exitCLI(1)
+		}
+		return
+	}
+
+	// Default once-per-boot pass: runs immediately and retries only retryable
+	// failures up to --max-attempts, then exits cleanly.
+	err := autostart.RunBootPass(ctx, *retry, *maxAttempts, log, func(passCtx context.Context) (bool, error) {
+		results, stepErr := reconcile(passCtx)
+		retryable := false
+		for _, r := range results {
+			if r.Retryable > 0 {
+				retryable = true
+				break
+			}
+		}
+		return retryable, stepErr
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "autostart run error: %v\n", err)
@@ -826,32 +890,60 @@ type cliAutostartStarter struct {
 	profile string
 }
 
-// StartSession delegates to the canonical `agent-deck -p <profile> session start <id>`
-// command in a clean child environment (without inherited pane identity vars) so
-// autostart inherits spawn verification, post-start sync, hooks, and group caps.
-func (s cliAutostartStarter) StartSession(ctx context.Context, id string) (bool, error) {
+// StartSession delegates to canonical `agent-deck -p <profile> session start <id> --json`
+// in a clean child environment (without inherited pane identity vars) so
+// autostart inherits spawn verification, post-start sync, hooks, and group caps
+// while parsing structured JSON outcomes.
+func (s cliAutostartStarter) StartSession(ctx context.Context, id string) (autostart.StartOutcome, error) {
 	rawExe, err := os.Executable()
 	if err != nil {
-		return false, fmt.Errorf("resolve agent-deck binary: %w", err)
+		return autostart.StartOutcomeFailed, fmt.Errorf("resolve agent-deck binary: %w", err)
 	}
 	exe := installedExePath(rawExe)
 	// #nosec G204 -- exe is this binary's own executable path; args are fixed CLI subcommands.
-	cmd := exec.CommandContext(ctx, exe, "-p", s.profile, "session", "start", id)
+	cmd := exec.CommandContext(ctx, exe, "-p", s.profile, "session", "start", id, "--json")
 	cmd.Stdin = nil
 	cmd.Env = childenv.ForSelfReexec("AGENTDECK_INSTANCE_ID", "AGENT_DECK_SESSION_ID", "AGENTDECK_PROFILE")
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 	runErr := cmd.Run()
-	output := strings.TrimSpace(buf.String())
+	return parseSessionStartOutcome(stdout.Bytes(), stderr.Bytes(), runErr)
+}
+
+// parseSessionStartOutcome maps the JSON output and exit status of
+// `agent-deck session start <id> --json` to a structured StartOutcome.
+func parseSessionStartOutcome(stdout, stderr []byte, runErr error) (autostart.StartOutcome, error) {
+	var payload struct {
+		Success bool   `json:"success"`
+		Status  string `json:"status"`
+		Error   string `json:"error"`
+	}
+	parsed := json.Unmarshal(bytes.TrimSpace(stdout), &payload) == nil
+
 	if runErr == nil {
-		return false, nil
+		if parsed && strings.EqualFold(payload.Status, "queued") {
+			return autostart.StartOutcomeQueued, nil
+		}
+		return autostart.StartOutcomeStarted, nil
 	}
-	if strings.Contains(strings.ToLower(output), "already running") {
-		return true, nil
+
+	errDetail := strings.TrimSpace(payload.Error)
+	if errDetail == "" {
+		errDetail = strings.TrimSpace(string(stderr))
 	}
-	if output != "" {
-		return false, fmt.Errorf("session start failed: %w (%s)", runErr, truncateWidth(termtext.Clean(output), 200))
+	if errDetail == "" {
+		errDetail = strings.TrimSpace(string(stdout))
 	}
-	return false, fmt.Errorf("session start failed: %w", runErr)
+	low := strings.ToLower(errDetail)
+	if strings.Contains(low, "already running") {
+		return autostart.StartOutcomeAlreadyRunning, nil
+	}
+	if strings.Contains(low, "failed to save session state") {
+		return autostart.StartOutcomeSpawnedUnsaved, fmt.Errorf("session started but state save failed: %s", truncateWidth(termtext.Clean(errDetail), 200))
+	}
+	if errDetail != "" {
+		return autostart.StartOutcomeFailed, fmt.Errorf("session start failed: %w (%s)", runErr, truncateWidth(termtext.Clean(errDetail), 200))
+	}
+	return autostart.StartOutcomeFailed, fmt.Errorf("session start failed: %w", runErr)
 }

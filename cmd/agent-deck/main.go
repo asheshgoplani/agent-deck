@@ -28,6 +28,7 @@ import (
 	"github.com/muesli/termenv"
 	"golang.org/x/term"
 
+	"github.com/asheshgoplani/agent-deck/internal/autostart"
 	"github.com/asheshgoplani/agent-deck/internal/childenv"
 	"github.com/asheshgoplani/agent-deck/internal/core"
 	"github.com/asheshgoplani/agent-deck/internal/costs"
@@ -5727,6 +5728,17 @@ func handleUninstall(args []string) {
 
 	foundItems = append(foundItems, collectUninstallDataLocations()...)
 
+	// Check for installed autostart service (systemd user unit / macOS LaunchAgent).
+	var autostartSvcCfg *autostart.ServiceConfig
+	if svcCfg, err := autostartServiceCfgFn(""); err == nil {
+		svcStatus := autostart.QueryServiceStatus(svcCfg, nil)
+		if svcStatus.Installed {
+			autostartSvcCfg = &svcCfg
+			foundItems = append(foundItems, uninstallFoundItem{"autostart-service", svcStatus.Path, "Autostart boot service"})
+			fmt.Printf("Found: Autostart boot service at %s\n", svcStatus.Path)
+		}
+	}
+
 	// Check for tmux config
 	tmuxConf := filepath.Join(homeDir, ".tmux.conf")
 	if data, err := os.ReadFile(tmuxConf); err == nil {
@@ -5799,6 +5811,8 @@ func handleUninstall(args []string) {
 				fmt.Printf("  • Legacy directory: %s\n", item.path)
 				fmt.Println("    Including: pre-XDG sessions, config, logs, cache")
 			}
+		case "autostart-service":
+			fmt.Printf("  • Autostart boot service: %s\n", item.path)
 		case "tmux":
 			if *keepTmuxConfig {
 				fmt.Println("  ○ tmux config: ~/.tmux.conf (keeping)")
@@ -5841,6 +5855,21 @@ func handleUninstall(args []string) {
 	// Track the current binary path for self-deletion at the end
 	currentBinary, _ := os.Executable()
 	currentBinary, _ = filepath.EvalSymlinks(currentBinary)
+
+	// 0. Autostart boot service (remove before binaries/data so the service
+	// stops cleanly and never points at a deleted binary).
+	if autostartSvcCfg != nil {
+		if plan, err := autostart.UninstallPlan(*autostartSvcCfg); err != nil {
+			fmt.Printf("Warning: failed to plan autostart service removal: %v\n", err)
+		} else if len(plan.Steps) > 0 {
+			fmt.Println("Removing autostart boot service...")
+			if err := plan.Execute(autostartServiceRunner, logging.ForComponent(logging.CompSession)); err != nil {
+				fmt.Printf("Warning: failed to remove autostart service: %v\n", err)
+			} else {
+				fmt.Println("✓ Autostart boot service removed")
+			}
+		}
+	}
 
 	// 1. Homebrew
 	if homebrewInstalled {

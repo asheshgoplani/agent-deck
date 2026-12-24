@@ -21,16 +21,33 @@ const (
 
 var autostartLog = logging.ForComponent(logging.CompSession)
 
+// StartOutcome classifies the result of one SessionStarter.StartSession call.
+type StartOutcome int
+
+const (
+	// StartOutcomeFailed means the session was not confirmed started.
+	StartOutcomeFailed StartOutcome = iota
+	// StartOutcomeStarted means the session was freshly started and confirmed.
+	StartOutcomeStarted
+	// StartOutcomeAlreadyRunning means the session was already live.
+	StartOutcomeAlreadyRunning
+	// StartOutcomeQueued means the session was queued by its group's
+	// max_concurrent cap rather than started now.
+	StartOutcomeQueued
+	// StartOutcomeSpawnedUnsaved means tmux spawn + verification succeeded, but
+	// post-start state persistence returned an error. The boot ledger still
+	// marks the token handled so stopping the session manually won't re-spawn it.
+	StartOutcomeSpawnedUnsaved
+)
+
 // SessionProvider returns local sessions keyed by session ID for a profile.
 type SessionProvider interface {
 	ListLocalSessions(ctx context.Context) (map[string]SessionInfo, error)
 }
 
-// SessionStarter starts one session by ID. alreadyRunning reports that the
-// session was already live when start ran, which counts as handled for this
-// boot.
+// SessionStarter starts one session by ID and reports the structured outcome.
 type SessionStarter interface {
-	StartSession(ctx context.Context, id string) (alreadyRunning bool, err error)
+	StartSession(ctx context.Context, id string) (StartOutcome, error)
 }
 
 // PassResult summarizes one ReconcileOnce sweep for a single profile.
@@ -39,7 +56,9 @@ type PassResult struct {
 	Enabled        int    `json:"enabled"`
 	AlreadyRunning int    `json:"already_running"`
 	Started        int    `json:"started"`
+	Queued         int    `json:"queued,omitempty"`
 	Failed         int    `json:"failed"`
+	Retryable      int    `json:"retryable,omitempty"`
 	Skipped        int    `json:"skipped"`
 	RetryExhausted int    `json:"retry_exhausted"`
 }
@@ -100,9 +119,9 @@ func (r *Reconciler) logger() *slog.Logger {
 }
 
 // ReconcileOnce runs a single once-per-boot startup sweep for the store's
-// profile. It is safe to call repeatedly on a poll timer: once every enabled
-// token is handled for the current boot, subsequent passes return without
-// touching session storage or tmux.
+// profile under the profile's reconcile lock. Concurrent invocations (whether
+// from the boot service, --once, --watch, or --all-profiles) are serialized so
+// ledger updates cannot race or double-start a session.
 func (r *Reconciler) ReconcileOnce(ctx context.Context) (PassResult, error) {
 	if r.Store == nil {
 		return PassResult{}, fmt.Errorf("autostart store is nil")
@@ -114,6 +133,16 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) (PassResult, error) {
 		return PassResult{}, fmt.Errorf("autostart session starter is nil")
 	}
 
+	var res PassResult
+	err := r.Store.WithReconcileLock(func() error {
+		var passErr error
+		res, passErr = r.reconcileLocked(ctx)
+		return passErr
+	})
+	return res, err
+}
+
+func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 	bootID, err := r.bootID()
 	if err != nil {
 		return PassResult{}, fmt.Errorf("resolve boot id: %w", err)
@@ -197,18 +226,8 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) (PassResult, error) {
 			continue
 		}
 
-		prev := ledger.Attempts[token]
-		if prev.Count >= maxAttempts {
-			res.RetryExhausted++
-			continue
-		}
-		if prev.Count > 0 && r.now().Sub(prev.When) < retryInterval {
-			res.Skipped++
-			continue
-		}
-
-		// Re-check under registry.lock right before starting so a concurrent
-		// disable or off/on toggle takes effect immediately.
+		// Re-check under registry.lock before deciding so a concurrent disable
+		// or off/on toggle takes effect immediately.
 		stillEnabled := false
 		if err := r.Store.WithRegistryLock(func() error {
 			current, readErr := r.Store.ReadRegistry()
@@ -226,9 +245,10 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) (PassResult, error) {
 			continue
 		}
 
-		// A live session (tmux exists, or active non-stale status) is already
-		// handled for this boot; never restart it. Idle without a live tmux
-		// session is ambiguous, so we delegate to SessionStarter (session start).
+		// Observe live sessions BEFORE applying retry backoff/limits: if a user
+		// manually started a session after an earlier failed attempt, observing
+		// it live marks this boot's token handled so a subsequent manual stop
+		// will not trigger another automatic start.
 		if sess.Exists || (isActiveStatus(sess.Status) && !strings.EqualFold(sess.StatusSource, "stale")) {
 			ledger.Handled[token] = true
 			if err := r.Store.WriteLedger(ledger); err != nil {
@@ -240,6 +260,28 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) (PassResult, error) {
 				slog.String("title", sess.Title),
 				slog.String("status", sess.Status),
 			)
+			continue
+		}
+
+		// A deliberate stop (`session stop`, TUI/web stop, or clean /exit) wins
+		// across reboots until the user starts the session again.
+		if sess.DeliberatelyStopped {
+			res.Skipped++
+			log.Info("autostart_skipped_deliberately_stopped",
+				slog.String("session_id", id),
+				slog.String("title", sess.Title),
+			)
+			continue
+		}
+
+		prev := ledger.Attempts[token]
+		if prev.Count >= maxAttempts {
+			res.RetryExhausted++
+			continue
+		}
+		if prev.Count > 0 && r.now().Sub(prev.When) < retryInterval {
+			res.Skipped++
+			res.Retryable++
 			continue
 		}
 
@@ -256,54 +298,138 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) (PassResult, error) {
 		)
 
 		startCtx, cancel := context.WithTimeout(ctx, r.startTimeout())
-		alreadyRunning, startErr := r.Starter.StartSession(startCtx, id)
+		outcome, startErr := r.Starter.StartSession(startCtx, id)
 		cancel()
 
-		if startErr == nil || alreadyRunning {
+		switch outcome {
+		case StartOutcomeStarted:
 			ledger.Handled[token] = true
 			if err := r.Store.WriteLedger(ledger); err != nil {
 				return res, err
 			}
-			if alreadyRunning {
-				res.AlreadyRunning++
-				log.Info("autostart_already_running",
-					slog.String("session_id", id),
-					slog.String("title", sess.Title),
-				)
-			} else {
-				res.Started++
-				log.Info("autostart_started",
-					slog.String("session_id", id),
-					slog.String("title", sess.Title),
-					slog.Int("attempt", attemptNum),
-				)
-			}
-			continue
-		}
-
-		res.Failed++
-		log.Warn("autostart_start_failed",
-			slog.String("session_id", id),
-			slog.String("title", sess.Title),
-			slog.Int("attempt", attemptNum),
-			slog.String("error", startErr.Error()),
-		)
-		if attemptNum >= maxAttempts {
-			res.RetryExhausted++
-			log.Warn("autostart_retry_limit_reached",
+			res.Started++
+			log.Info("autostart_started",
 				slog.String("session_id", id),
 				slog.String("title", sess.Title),
-				slog.Int("attempts", attemptNum),
+				slog.Int("attempt", attemptNum),
 			)
+		case StartOutcomeAlreadyRunning:
+			ledger.Handled[token] = true
+			if err := r.Store.WriteLedger(ledger); err != nil {
+				return res, err
+			}
+			res.AlreadyRunning++
+			log.Info("autostart_already_running",
+				slog.String("session_id", id),
+				slog.String("title", sess.Title),
+			)
+		case StartOutcomeQueued:
+			// The session was queued by its group's concurrency cap rather than
+			// spawned now; leave it unhandled without consuming a retry attempt.
+			if prev.Count == 0 {
+				delete(ledger.Attempts, token)
+			} else {
+				ledger.Attempts[token] = prev
+			}
+			if err := r.Store.WriteLedger(ledger); err != nil {
+				return res, err
+			}
+			res.Queued++
+			res.Skipped++
+			log.Info("autostart_queued",
+				slog.String("session_id", id),
+				slog.String("title", sess.Title),
+			)
+		case StartOutcomeSpawnedUnsaved:
+			// Spawn succeeded in tmux, then post-start persistence failed.
+			// Record handled so a manual stop cannot trigger a second spawn.
+			ledger.Handled[token] = true
+			if err := r.Store.WriteLedger(ledger); err != nil {
+				return res, err
+			}
+			res.Failed++
+			errText := ""
+			if startErr != nil {
+				errText = startErr.Error()
+			}
+			log.Warn("autostart_started_save_failed",
+				slog.String("session_id", id),
+				slog.String("title", sess.Title),
+				slog.String("error", errText),
+			)
+		default:
+			res.Failed++
+			errText := "unknown error"
+			if startErr != nil {
+				errText = startErr.Error()
+			}
+			log.Warn("autostart_start_failed",
+				slog.String("session_id", id),
+				slog.String("title", sess.Title),
+				slog.Int("attempt", attemptNum),
+				slog.String("error", errText),
+			)
+			if attemptNum >= maxAttempts {
+				res.RetryExhausted++
+				log.Warn("autostart_retry_limit_reached",
+					slog.String("session_id", id),
+					slog.String("title", sess.Title),
+					slog.Int("attempts", attemptNum),
+				)
+			} else {
+				res.Retryable++
+			}
 		}
 	}
 
 	return res, nil
 }
 
+// RunBootPass executes a bounded once-per-boot reconciliation pass. When step
+// reports remaining retryable failures (hasRetryable == true), it waits
+// retryInterval between rounds up to maxAttempts total rounds, then exits
+// cleanly instead of polling indefinitely.
+func RunBootPass(ctx context.Context, retryInterval time.Duration, maxAttempts int, log *slog.Logger, step func(context.Context) (hasRetryable bool, err error)) error {
+	if retryInterval <= 0 {
+		retryInterval = DefaultRetryInterval
+	}
+	if maxAttempts <= 0 {
+		maxAttempts = DefaultMaxAttempts
+	}
+	if log == nil {
+		log = autostartLog
+	}
+
+	for round := 1; round <= maxAttempts; round++ {
+		if ctx.Err() != nil {
+			return nil
+		}
+		hasRetryable, err := step(ctx)
+		if err != nil && ctx.Err() == nil {
+			log.Warn("autostart_scan_failed", slog.Int("round", round), slog.String("error", err.Error()))
+		}
+		if !hasRetryable || round == maxAttempts {
+			return nil
+		}
+		timer := time.NewTimer(retryInterval)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return nil
+		case <-timer.C:
+		}
+	}
+	return nil
+}
+
 // RunLoop acquires an exclusive non-blocking lock at lockPath, runs step once
 // immediately, and then repeats every pollInterval until ctx is cancelled.
-// Returns ErrLockBusy if another autostart daemon holds lockPath.
+// Returns ErrLockBusy if another watch loop holds lockPath.
 func RunLoop(ctx context.Context, lockPath string, pollInterval time.Duration, log *slog.Logger, step func(context.Context) error) error {
 	if pollInterval <= 0 {
 		pollInterval = DefaultPollInterval

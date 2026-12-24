@@ -3,14 +3,31 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/autostart"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
+
+var autostartTestSeq atomic.Int64
+
+func uniqueAutostartTestProfile(t *testing.T) string {
+	t.Helper()
+	name := fmt.Sprintf("autostart-cli-%d-%d", time.Now().UnixNano(), autostartTestSeq.Add(1))
+	t.Cleanup(func() {
+		if dir, err := session.GetProfileDir(name); err == nil {
+			_ = os.RemoveAll(dir)
+		}
+	})
+	return name
+}
 
 func TestAutostartRegisteredInCommandAndCompletionTrees(t *testing.T) {
 	if !commandRegistry["autostart"] {
@@ -44,12 +61,69 @@ func TestWriteAutostartTableDisplayWidth(t *testing.T) {
 	}
 }
 
+func TestParseSessionStartOutcome(t *testing.T) {
+	cases := []struct {
+		name    string
+		stdout  string
+		stderr  string
+		runErr  error
+		want    autostart.StartOutcome
+		wantErr bool
+	}{
+		{
+			name:   "started",
+			stdout: `{"success":true,"id":"abc","title":"pm"}`,
+			want:   autostart.StartOutcomeStarted,
+		},
+		{
+			name:   "queued_at_group_cap",
+			stdout: `{"success":true,"id":"abc","status":"queued","max_concurrent":1}`,
+			want:   autostart.StartOutcomeQueued,
+		},
+		{
+			name:   "already_running",
+			stdout: `{"success":false,"error":"session 'pm' is already running"}`,
+			runErr: errors.New("exit status 1"),
+			want:   autostart.StartOutcomeAlreadyRunning,
+		},
+		{
+			name:    "spawned_then_save_failed",
+			stdout:  `{"success":false,"error":"failed to save session state: disk full"}`,
+			runErr:  errors.New("exit status 1"),
+			want:    autostart.StartOutcomeSpawnedUnsaved,
+			wantErr: true,
+		},
+		{
+			name:    "generic_start_failure",
+			stdout:  `{"success":false,"error":"tmux failed to launch"}`,
+			runErr:  errors.New("exit status 1"),
+			want:    autostart.StartOutcomeFailed,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseSessionStartOutcome([]byte(tc.stdout), []byte(tc.stderr), tc.runErr)
+			if got != tc.want {
+				t.Fatalf("outcome = %v, want %v (err=%v)", got, tc.want, err)
+			}
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 type stubServiceRunner struct {
 	calls [][]string
 }
 
 func (s *stubServiceRunner) Run(argv ...string) (string, error) {
 	s.calls = append(s.calls, append([]string(nil), argv...))
+	if len(argv) >= 4 && argv[0] == "systemctl" && argv[2] == "is-enabled" {
+		return "enabled\n", nil
+	}
 	if len(argv) >= 4 && argv[0] == "systemctl" && argv[2] == "is-active" {
 		return "active\n", nil
 	}
@@ -61,9 +135,9 @@ func (s *stubServiceRunner) Run(argv ...string) (string, error) {
 
 func TestHandleAutostartEnableDisableListAndServiceLifecycle(t *testing.T) {
 	tmp := t.TempDir()
-	profile := "autostart-cli-test"
+	profile := uniqueAutostartTestProfile(t)
 
-	// Create an isolated profile with two local sessions and one archived session.
+	// Create an isolated profile with two local sessions.
 	storage, err := session.OpenStorage(profile, session.MayCreateProfile)
 	if err != nil {
 		t.Fatalf("OpenStorage: %v", err)
@@ -138,18 +212,26 @@ func TestHandleAutostartEnableDisableListAndServiceLifecycle(t *testing.T) {
 		t.Fatalf("unexpected rows: %+v", listResp.Rows)
 	}
 
-	// Install dry-run writes nothing to disk.
+	// Install dry-run writes nothing to disk and does not include linger unless requested.
 	dryOut := captureStdout(t, func() {
 		handleAutostart(profile, []string{"install", "--dry-run"})
 	})
-	if !strings.Contains(dryOut, autostart.SystemdServiceName) {
-		t.Fatalf("dry-run missing service name:\n%s", dryOut)
+	if !strings.Contains(dryOut, autostart.SystemdServiceName) || strings.Contains(dryOut, "enable-linger") {
+		t.Fatalf("unexpected default dry-run output:\n%s", dryOut)
 	}
 	if _, err := os.Stat(filepath.Join(tmp, "systemd-user", autostart.SystemdServiceName)); !os.IsNotExist(err) {
 		t.Fatalf("dry-run should not write unit file, stat err=%v", err)
 	}
 
-	// Real install (against stub runner) writes unit file and status reports active.
+	// Install dry-run with --enable-linger shows loginctl enable-linger explicitly.
+	dryLingerOut := captureStdout(t, func() {
+		handleAutostart(profile, []string{"install", "--enable-linger", "--dry-run"})
+	})
+	if !strings.Contains(dryLingerOut, "loginctl enable-linger testuser") {
+		t.Fatalf("expected enable-linger in --enable-linger --dry-run output:\n%s", dryLingerOut)
+	}
+
+	// Real install (against stub runner) writes unit file and status reports enabled.
 	_ = captureStdout(t, func() {
 		handleAutostart(profile, []string{"install", "--json"})
 	})
@@ -164,7 +246,7 @@ func TestHandleAutostartEnableDisableListAndServiceLifecycle(t *testing.T) {
 	if err := json.Unmarshal([]byte(statusOut), &statusResp); err != nil {
 		t.Fatalf("unmarshal status json (%q): %v", statusOut, err)
 	}
-	if statusResp.Enabled != 1 || statusResp.Pending != 1 || !statusResp.Service.Installed || !statusResp.Service.Active {
+	if statusResp.Enabled != 1 || statusResp.Pending != 1 || !statusResp.Service.Installed || !statusResp.Service.Enabled {
 		t.Fatalf("unexpected status response: %+v", statusResp)
 	}
 

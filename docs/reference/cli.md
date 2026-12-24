@@ -830,16 +830,17 @@ Usage: agent-deck autostart [command] [options]
 
 Manage opt-in, once-per-boot session autostart.
 Only local, non-archived sessions you explicitly enable are started
-after a reboot, at most once per boot per enable toggle.
+after a reboot, at most once per boot per enable toggle. Sessions
+stopped on purpose stay stopped across reboots until started again.
 
 Commands:
   list                List sessions and their autostart policy (default)
   enable <id|title>   Opt a local session into once-per-boot autostart
   disable <id|title>  Remove a session from autostart (never stops a running session)
   status              Show boot service state and current-boot summary
-  install             Install and enable the per-user boot service (systemd / launchd)
+  install             Install and enable the per-user once-per-boot service (systemd / launchd)
   uninstall           Disable and remove the per-user boot service
-  run                 Run the autostart reconciliation daemon (or --once)
+  run                 Run the once-per-boot reconciler (or --once / --watch)
 
 Examples:
   agent-deck autostart
@@ -888,12 +889,14 @@ Options:
 ```text
 Usage: agent-deck autostart install [options]
 
-Install and enable the per-user autostart boot service
-(systemd user service on Linux, launchd LaunchAgent on macOS).
+Install and enable the per-user once-per-boot autostart service
+(systemd user oneshot unit on Linux, launchd LaunchAgent on macOS).
 
 Options:
   -dry-run
     	Print the service file and commands without executing them
+  -enable-linger loginctl enable-linger
+    	On Linux, include loginctl enable-linger in the install plan for headless boot before login
   -json
     	Output as JSON
   -profile-only
@@ -924,7 +927,8 @@ Options:
 Usage: agent-deck autostart run [options]
 
 Run the opt-in, once-per-boot session autostart reconciler.
-Invoked by the installed systemd/launchd service, or manually with --once.
+By default runs a bounded boot pass (retrying failed starts up to
+--max-attempts with --retry backoff) and exits cleanly.
 
 Options:
   -all-profiles
@@ -934,11 +938,13 @@ Options:
   -max-attempts int
     	Maximum start attempts per session per boot (default 3)
   -once
-    	Run a single reconciliation pass and exit
+    	Run a single reconciliation pass without waiting for retries and exit
   -poll duration
-    	Interval between daemon scan passes (default 15s)
+    	Interval between scan passes when --watch is set (default 15s)
   -retry duration
     	Minimum delay between failed start attempts for a session (default 1m0s)
+  -watch
+    	Keep polling continuously on --poll instead of exiting after the boot pass
 ```
 
 ## agent-deck autostart status

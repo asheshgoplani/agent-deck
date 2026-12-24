@@ -139,9 +139,18 @@ type ServiceConfig struct {
 	ConfigHome      string
 	DataHome        string
 	CacheHome       string
+	// TmuxTmpDir and ClaudeConfigDir are carried when set in the installing
+	// shell so sessions started at boot land on the same tmux server and read
+	// the same Claude config as the user's interactive shell.
+	TmuxTmpDir      string
+	ClaudeConfigDir string
 	// Profile pins the service to one profile when non-empty; empty runs
 	// --all-profiles so one per-user service covers every opted-in profile.
 	Profile string
+	// EnableLinger, when true on Linux, appends an explicit
+	// `loginctl enable-linger <user>` step to InstallPlan (shown in --dry-run).
+	// False by default so install never mutates lingering silently.
+	EnableLinger bool
 }
 
 // DefaultServiceConfig resolves ServiceConfig from the current host environment.
@@ -187,6 +196,8 @@ func DefaultServiceConfig(profile string) (ServiceConfig, error) {
 		ConfigHome:      unitenv.Normalize(os.Getenv(unitenv.ConfigHomeEnv)),
 		DataHome:        unitenv.Normalize(os.Getenv("XDG_DATA_HOME")),
 		CacheHome:       unitenv.Normalize(os.Getenv("XDG_CACHE_HOME")),
+		TmuxTmpDir:      unitenv.Normalize(os.Getenv("TMUX_TMPDIR")),
+		ClaudeConfigDir: unitenv.Normalize(os.Getenv("CLAUDE_CONFIG_DIR")),
 		Profile:         strings.TrimSpace(profile),
 	}, nil
 }
@@ -211,6 +222,8 @@ func (c ServiceConfig) validateEnv() error {
 		{unitenv.ConfigHomeEnv, c.ConfigHome},
 		{"XDG_DATA_HOME", c.DataHome},
 		{"XDG_CACHE_HOME", c.CacheHome},
+		{"TMUX_TMPDIR", c.TmuxTmpDir},
+		{"CLAUDE_CONFIG_DIR", c.ClaudeConfigDir},
 		{"profile", c.Profile},
 		{"executable", c.Exe},
 	}
@@ -232,7 +245,10 @@ func (c ServiceConfig) runArgs() []string {
 	return []string{"autostart", "run", "--all-profiles"}
 }
 
-// SystemdUnit renders the Linux systemd user unit for agent-deck autostart.
+// SystemdUnit renders the Linux systemd user oneshot service for once-per-boot
+// session autostart. KillMode=process ensures stopping or restarting the unit
+// never kills tmux servers spawned under launch_as="direct", and no UMask is
+// forced so files created by started agent sessions keep normal permissions.
 func (c ServiceConfig) SystemdUnit() ([]byte, error) {
 	if err := c.validateEnv(); err != nil {
 		return nil, err
@@ -253,6 +269,12 @@ func (c ServiceConfig) SystemdUnit() ([]byte, error) {
 	if c.CacheHome != "" {
 		envLines.WriteString(unitenv.SystemdLine("XDG_CACHE_HOME", c.CacheHome))
 	}
+	if c.TmuxTmpDir != "" {
+		envLines.WriteString(unitenv.SystemdLine("TMUX_TMPDIR", c.TmuxTmpDir))
+	}
+	if c.ClaudeConfigDir != "" {
+		envLines.WriteString(unitenv.SystemdLine("CLAUDE_CONFIG_DIR", c.ClaudeConfigDir))
+	}
 
 	execParts := make([]string, 0, 1+len(c.runArgs()))
 	execParts = append(execParts, systemdQuote(c.Exe))
@@ -265,11 +287,10 @@ Description=Agent Deck opt-in session autostart
 After=default.target
 
 [Service]
-Type=simple
+Type=oneshot
+RemainAfterExit=yes
+KillMode=process
 ` + envLines.String() + `ExecStart=` + strings.Join(execParts, " ") + `
-Restart=on-failure
-RestartSec=5
-UMask=0077
 TimeoutStopSec=100
 
 [Install]
@@ -281,6 +302,7 @@ WantedBy=default.target
 // LaunchdPlist renders ~/Library/LaunchAgents/com.agentdeck.autostart.plist.
 // ProgramArguments wraps execution through /bin/sh so macOS BTM binds the
 // agent identity to /bin/sh rather than the replaceable agent-deck binary.
+// RunAtLoad runs once per login session and exits cleanly (no KeepAlive loop).
 func (c ServiceConfig) LaunchdPlist() ([]byte, error) {
 	if err := c.validateEnv(); err != nil {
 		return nil, err
@@ -315,6 +337,12 @@ func (c ServiceConfig) LaunchdPlist() ([]byte, error) {
 	if c.CacheHome != "" {
 		envEntries.WriteString(unitenv.LaunchdEntry("XDG_CACHE_HOME", c.CacheHome))
 	}
+	if c.TmuxTmpDir != "" {
+		envEntries.WriteString(unitenv.LaunchdEntry("TMUX_TMPDIR", c.TmuxTmpDir))
+	}
+	if c.ClaudeConfigDir != "" {
+		envEntries.WriteString(unitenv.LaunchdEntry("CLAUDE_CONFIG_DIR", c.ClaudeConfigDir))
+	}
 
 	plist := `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -336,12 +364,6 @@ func (c ServiceConfig) LaunchdPlist() ([]byte, error) {
     <key>RunAtLoad</key>
     <true/>
 
-    <key>KeepAlive</key>
-    <dict>
-        <key>SuccessfulExit</key>
-        <false/>
-    </dict>
-
     <key>StandardOutPath</key>
     <string>` + unitenv.XMLText(logPath) + `</string>
     <key>StandardErrorPath</key>
@@ -356,8 +378,9 @@ func (c ServiceConfig) LaunchdPlist() ([]byte, error) {
 	return []byte(plist), nil
 }
 
-// InstallPlan returns the steps that install, enable, and start the per-user
-// autostart service.
+// InstallPlan returns the steps that install and enable the per-user once-per-
+// boot autostart service. On Linux, lingering is only modified when
+// c.EnableLinger is explicitly set (so --dry-run always shows every mutation).
 func InstallPlan(c ServiceConfig) (Plan, error) {
 	switch c.GOOS {
 	case "linux":
@@ -365,13 +388,19 @@ func InstallPlan(c ServiceConfig) (Plan, error) {
 		if err != nil {
 			return Plan{}, err
 		}
-		return Plan{Steps: []Step{
+		steps := []Step{
 			{Desc: "write systemd user service", WritePath: c.UnitPath(), Content: unit, Mode: 0o644},
 			{Desc: "reload systemd", Argv: []string{"systemctl", "--user", "daemon-reload"}},
 			{Desc: "enable autostart service", Argv: []string{"systemctl", "--user", "enable", SystemdServiceName}},
-			{Desc: "restart autostart service", Argv: []string{"systemctl", "--user", "restart", SystemdServiceName}},
-			{Desc: "verify autostart service", Argv: []string{"systemctl", "--user", "is-active", SystemdServiceName}},
-		}}, nil
+			{Desc: "verify autostart service enabled", Argv: []string{"systemctl", "--user", "is-enabled", SystemdServiceName}},
+		}
+		if c.EnableLinger && c.Username != "" {
+			steps = append(steps, Step{
+				Desc: "enable systemd user lingering",
+				Argv: []string{"loginctl", "enable-linger", c.Username},
+			})
+		}
+		return Plan{Steps: steps}, nil
 	case "darwin":
 		plist, err := c.LaunchdPlist()
 		if err != nil {
@@ -391,7 +420,9 @@ func InstallPlan(c ServiceConfig) (Plan, error) {
 }
 
 // UninstallPlan returns the steps that disable and remove the per-user
-// autostart service. An empty plan means nothing is installed.
+// autostart service. An empty plan means nothing is installed. On Linux, only
+// confirmed absent-unit errors are tolerated so unreachable user managers stop
+// the uninstall before removing the unit file.
 func UninstallPlan(c ServiceConfig) (Plan, error) {
 	switch c.GOOS {
 	case "linux":
@@ -399,9 +430,9 @@ func UninstallPlan(c ServiceConfig) (Plan, error) {
 			return Plan{}, nil
 		}
 		return Plan{Steps: []Step{
-			{Desc: "disable autostart service", Argv: []string{"systemctl", "--user", "disable", "--now", SystemdServiceName}, Tolerate: func(string, error) bool { return true }},
+			{Desc: "disable autostart service", Argv: []string{"systemctl", "--user", "disable", "--now", SystemdServiceName}, Tolerate: systemdUnitAbsent},
 			{Desc: "remove systemd user service", RemovePath: c.UnitPath()},
-			{Desc: "reload systemd", Argv: []string{"systemctl", "--user", "daemon-reload"}, Tolerate: func(string, error) bool { return true }},
+			{Desc: "reload systemd", Argv: []string{"systemctl", "--user", "daemon-reload"}},
 		}}, nil
 	case "darwin":
 		if !fileExists(c.PlistPath()) {
@@ -422,13 +453,14 @@ type ServiceStatus struct {
 	Installed bool   `json:"installed"`
 	Kind      string `json:"kind"`
 	Path      string `json:"path,omitempty"`
+	Enabled   bool   `json:"enabled"`
 	Active    bool   `json:"active"`
 	Linger    string `json:"linger,omitempty"`
 	Note      string `json:"note,omitempty"`
 }
 
 // QueryServiceStatus inspects whether the autostart service is installed,
-// active, and (on Linux) whether loginctl user lingering is enabled.
+// enabled/active, and (on Linux) whether loginctl user lingering is enabled.
 // r may be nil to skip querying the init system.
 func QueryServiceStatus(c ServiceConfig, r Runner) ServiceStatus {
 	switch c.GOOS {
@@ -439,16 +471,20 @@ func QueryServiceStatus(c ServiceConfig, r Runner) ServiceStatus {
 		} else {
 			st.Installed = true
 			if r != nil {
-				out, err := r.Run("systemctl", "--user", "is-active", SystemdServiceName)
-				if err == nil && strings.TrimSpace(out) == "active" {
+				enOut, enErr := r.Run("systemctl", "--user", "is-enabled", SystemdServiceName)
+				if enErr == nil && strings.TrimSpace(enOut) == "enabled" {
+					st.Enabled = true
+				}
+				actOut, actErr := r.Run("systemctl", "--user", "is-active", SystemdServiceName)
+				if actErr == nil && strings.TrimSpace(actOut) == "active" {
 					st.Active = true
-				} else if err != nil && strings.TrimSpace(out) == "" {
+				} else if enErr != nil && actErr != nil && strings.TrimSpace(enOut) == "" && strings.TrimSpace(actOut) == "" {
 					st.Note = "systemd user session unavailable"
 				}
 			}
 		}
 		if r != nil && c.Username != "" {
-			st.Linger = queryLinger(r, c.Username)
+			st.Linger = QueryLinger(r, c.Username)
 		}
 		return st
 	case "darwin":
@@ -461,6 +497,7 @@ func QueryServiceStatus(c ServiceConfig, r Runner) ServiceStatus {
 		if r != nil {
 			target := fmt.Sprintf("gui/%d/%s", c.UID, LaunchdLabel)
 			_, err := r.Run("launchctl", "print", target)
+			st.Enabled = err == nil
 			st.Active = err == nil
 		}
 		return st
@@ -469,24 +506,12 @@ func QueryServiceStatus(c ServiceConfig, r Runner) ServiceStatus {
 	}
 }
 
-// EnsureLinuxLinger checks whether systemd user lingering is enabled for
-// username so the user manager starts at boot without an interactive login.
-// If disabled, it attempts `loginctl enable-linger <username>` without sudo.
-// Returns (enabled, note).
-func EnsureLinuxLinger(r Runner, username string) (bool, string) {
+// QueryLinger reports whether systemd user lingering is enabled ("yes", "no",
+// or "" if loginctl is unavailable). It never mutates system state.
+func QueryLinger(r Runner, username string) string {
 	if r == nil || username == "" {
-		return false, ""
+		return ""
 	}
-	if queryLinger(r, username) == "yes" {
-		return true, ""
-	}
-	if _, err := r.Run("loginctl", "enable-linger", username); err == nil {
-		return true, ""
-	}
-	return false, fmt.Sprintf("user lingering is disabled; for headless boot before login run: sudo loginctl enable-linger %s", username)
-}
-
-func queryLinger(r Runner, username string) string {
 	out, err := r.Run("loginctl", "show-user", username, "-p", "Linger", "--value")
 	if err != nil {
 		return ""
@@ -496,6 +521,20 @@ func queryLinger(r Runner, username string) string {
 		return val
 	}
 	return ""
+}
+
+func systemdUnitAbsent(out string, err error) bool {
+	if err == nil {
+		return true
+	}
+	low := strings.ToLower(out)
+	if strings.Contains(low, "connect to bus") || strings.Contains(low, "scope bus") || strings.Contains(low, "system has not been booted with systemd") {
+		return false
+	}
+	return strings.Contains(low, "not loaded") ||
+		strings.Contains(low, "could not be found") ||
+		(strings.Contains(low, "unit") && strings.Contains(low, "does not exist")) ||
+		(strings.Contains(low, "unit") && strings.Contains(low, "not found"))
 }
 
 func launchctlNotLoaded(out string, err error) bool {
@@ -536,11 +575,16 @@ func buildServicePath(exe, currentPath string) string {
 	return strings.Join(parts, string(os.PathListSeparator))
 }
 
+// systemdQuote escapes an ExecStart= argument for systemd:
+// `%` is doubled to prevent specifier expansion, `$` is doubled to prevent
+// environment-variable substitution, and arguments containing spaces or quotes
+// are double-quoted with `\` and `"` escaped.
 func systemdQuote(p string) string {
+	escaped := strings.NewReplacer(`%`, `%%`, `$`, `$$`).Replace(p)
 	if strings.ContainsAny(p, " \t\"'\\") {
-		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(p) + `"`
+		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(escaped) + `"`
 	}
-	return p
+	return escaped
 }
 
 func writeFileAtomic(path string, content []byte, mode os.FileMode) error {
