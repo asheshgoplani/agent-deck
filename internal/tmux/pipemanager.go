@@ -94,6 +94,10 @@ func (pm *PipeManager) connect(sessionName, socketName string, tokenHeld bool) e
 		return nil
 	}
 
+	if err := pm.ctx.Err(); err != nil {
+		return fmt.Errorf("pipe manager closed: %w", err)
+	}
+
 	pm.mu.Lock()
 
 	// Already connected and alive?
@@ -145,6 +149,9 @@ func (pm *PipeManager) connect(sessionName, socketName string, tokenHeld bool) e
 
 	// Create new pipe (outside lock since it spawns a process)
 	pipe, err := NewControlPipe(sessionName, socketName)
+	if errors.Is(err, errControlClientsHeld) {
+		return err // the process is leaving; nothing is wrong with the session
+	}
 	if err != nil {
 		pm.budget.failed(sessionName, err)
 		return fmt.Errorf("connect pipe for %s: %w", sessionName, err)
@@ -157,6 +164,12 @@ func (pm *PipeManager) connect(sessionName, socketName string, tokenHeld bool) e
 		pm.mu.Unlock()
 		pipe.Close() // Discard the one we just created
 		return nil
+	}
+	if err := pm.ctx.Err(); err != nil {
+		// Close ran meanwhile and did not see this pipe.
+		pm.mu.Unlock()
+		pipe.Close()
+		return fmt.Errorf("pipe manager closed: %w", err)
 	}
 	pm.pipes[sessionName] = pipe
 	pm.mu.Unlock()
@@ -524,7 +537,8 @@ func (pm *PipeManager) ConnectedCount() int {
 	return count
 }
 
-// Close shuts down all pipes and cancels the context.
+// Close shuts down all pipes at the same time (controlCloseLimit) and cancels
+// the context, after which Connect starts nothing.
 func (pm *PipeManager) Close() {
 	pm.cancel()
 
@@ -534,10 +548,14 @@ func (pm *PipeManager) Close() {
 	pm.pipes = make(map[string]*ControlPipe)
 	pm.mu.Unlock()
 
+	closers := make([]func(), 0, len(pipes))
 	for name, pipe := range pipes {
-		pipe.Close()
-		pipeLog.Debug("pipe_shutdown", slog.String("session", name))
+		closers = append(closers, func() {
+			pipe.Close()
+			pipeLog.Debug("pipe_shutdown", slog.String("session", name))
+		})
 	}
+	closeTogether(closers)
 }
 
 // SetWindowChangeCallback sets the callback for window add/close events.
