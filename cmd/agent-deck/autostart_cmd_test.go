@@ -94,6 +94,13 @@ func TestParseSessionStartOutcome(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "title_echo_already_running_not_false_positive",
+			stdout:  `{"success":false,"error":"failed to start session: session \"already running X\" was archived while this start waits"}`,
+			runErr:  errors.New("exit status 1"),
+			want:    autostart.StartOutcomeFailed,
+			wantErr: true,
+		},
+		{
 			name:    "generic_start_failure",
 			stdout:  `{"success":false,"error":"tmux failed to launch"}`,
 			runErr:  errors.New("exit status 1"),

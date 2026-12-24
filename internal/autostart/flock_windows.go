@@ -3,6 +3,7 @@
 package autostart
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -19,4 +20,12 @@ func withFileLock(path string, _ bool, fn func() error) error {
 		return fmt.Errorf("create autostart lock dir: %w", err)
 	}
 	return fn()
+}
+
+// withFileLockContext checks ctx before running fn on Windows.
+func withFileLockContext(ctx context.Context, path string, fn func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return withFileLock(path, false, fn)
 }

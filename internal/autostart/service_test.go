@@ -167,7 +167,9 @@ func TestSystemdExecStartEscapesPercentAndDollar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SystemdUnit failed: %v", err)
 	}
-	want := `ExecStart="/opt/bin/100%%$$home/agent deck" -p team%%$$1 autostart run`
+	// systemd expands % on argv[0] but does NOT perform $ substitution on the
+	// executable path itself; argv[1:] expands both % and $.
+	want := `ExecStart="/opt/bin/100%%$home/agent deck" -p team%%$$1 autostart run`
 	if !strings.Contains(string(unit), want) {
 		t.Fatalf("expected escaped ExecStart %q in:\n%s", want, string(unit))
 	}

@@ -5,6 +5,7 @@ package autostart
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -155,10 +156,10 @@ func (s *Store) WithRegistryLock(fn func() error) error {
 }
 
 // WithReconcileLock serializes reconciliation passes for this profile across
-// every entry point (boot pass, --once, --watch, --all-profiles) so concurrent
-// runs cannot race on ledger read/start/write.
-func (s *Store) WithReconcileLock(fn func() error) error {
-	return withFileLock(s.ReconcileLockPath(), false, fn)
+// every entry point (boot pass, --once, --watch, --all-profiles) while honoring
+// ctx cancellation while waiting for the lock.
+func (s *Store) WithReconcileLock(ctx context.Context, fn func() error) error {
+	return withFileLockContext(ctx, s.ReconcileLockPath(), fn)
 }
 
 // TryDaemonLock executes fn while holding a non-blocking exclusive flock on

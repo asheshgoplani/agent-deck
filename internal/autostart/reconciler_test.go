@@ -404,6 +404,96 @@ func TestRunBootPassExitsWhenDoneOrExhausted(t *testing.T) {
 	}
 }
 
+func TestRunBootPassRetriesScanErrorsAndPropagatesFinalFailure(t *testing.T) {
+	var rounds atomic.Int32
+	boom := errors.New("storage busy")
+	err := RunBootPass(context.Background(), 5*time.Millisecond, 3, nil, func(context.Context) (bool, error) {
+		rounds.Add(1)
+		return false, boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("RunBootPass err = %v, want %v", err, boom)
+	}
+	if got := rounds.Load(); got != 3 {
+		t.Fatalf("rounds = %d, want 3 retries on scan errors", got)
+	}
+}
+
+func TestReconcilerLockWaitHonorsContextCancel(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "autostart"))
+	held := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = store.WithReconcileLock(context.Background(), func() error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	rec := &Reconciler{
+		Store:    store,
+		Provider: &fakeProvider{},
+		Starter:  &fakeStarter{},
+		BootID:   func() (string, error) { return "boot-1", nil },
+	}
+	_, err := rec.ReconcileOnce(ctx)
+	close(release)
+	<-done
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ReconcileOnce err = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+type refreshStopProvider struct {
+	initial map[string]SessionInfo
+	fresh   map[string]SessionInfo
+}
+
+func (p *refreshStopProvider) ListLocalSessions(_ context.Context) (map[string]SessionInfo, error) {
+	return p.initial, nil
+}
+
+func (p *refreshStopProvider) RefreshSession(_ context.Context, id string) (SessionInfo, bool, error) {
+	s, ok := p.fresh[id]
+	return s, ok, nil
+}
+
+func TestReconcilerRechecksDeliberateStopBeforeSpawn(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "autostart"))
+	initial := map[string]SessionInfo{
+		"s1": {ID: "s1", Title: "pm", Status: "idle"},
+	}
+	if _, err := store.Enable("pm", initial); err != nil {
+		t.Fatal(err)
+	}
+	provider := &refreshStopProvider{
+		initial: initial,
+		fresh: map[string]SessionInfo{
+			"s1": {ID: "s1", Title: "pm", Status: "stopped", DeliberatelyStopped: true},
+		},
+	}
+	starter := &fakeStarter{}
+	rec := &Reconciler{
+		Store:    store,
+		Provider: provider,
+		Starter:  starter,
+		BootID:   func() (string, error) { return "boot-1", nil },
+	}
+	res, err := rec.ReconcileOnce(context.Background())
+	if err != nil {
+		t.Fatalf("ReconcileOnce failed: %v", err)
+	}
+	if res.Started != 0 || res.Skipped != 1 || len(starter.calls) != 0 {
+		t.Fatalf("expected stop observed on pre-spawn refresh; res=%+v calls=%v", res, starter.calls)
+	}
+}
+
 type raceProvider struct {
 	sessions map[string]SessionInfo
 	onList   func()

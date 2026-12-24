@@ -45,6 +45,13 @@ type SessionProvider interface {
 	ListLocalSessions(ctx context.Context) (map[string]SessionInfo, error)
 }
 
+// SessionRefresher is optionally implemented by a SessionProvider to re-read
+// one session's fresh persisted/live state right before spawning it, narrowing
+// the window for a concurrent manual stop or archive after the initial scan.
+type SessionRefresher interface {
+	RefreshSession(ctx context.Context, id string) (SessionInfo, bool, error)
+}
+
 // SessionStarter starts one session by ID and reports the structured outcome.
 type SessionStarter interface {
 	StartSession(ctx context.Context, id string) (StartOutcome, error)
@@ -134,7 +141,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) (PassResult, error) {
 	}
 
 	var res PassResult
-	err := r.Store.WithReconcileLock(func() error {
+	err := r.Store.WithReconcileLock(ctx, func() error {
 		var passErr error
 		res, passErr = r.reconcileLocked(ctx)
 		return passErr
@@ -285,6 +292,42 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 			continue
 		}
 
+		// Re-read the session's live/persisted state right before spawning when
+		// supported so a deliberate stop, archive, or manual start after the
+		// initial ListLocalSessions snapshot is respected immediately.
+		if refresher, ok := r.Provider.(SessionRefresher); ok {
+			fresh, exists, refreshErr := refresher.RefreshSession(ctx, id)
+			if refreshErr != nil {
+				return res, fmt.Errorf("refresh session %q before start: %w", id, refreshErr)
+			}
+			if !exists || fresh.Remote || fresh.Archived || fresh.Queued {
+				res.Skipped++
+				continue
+			}
+			if fresh.Exists || (isActiveStatus(fresh.Status) && !strings.EqualFold(fresh.StatusSource, "stale")) {
+				ledger.Handled[token] = true
+				if err := r.Store.WriteLedger(ledger); err != nil {
+					return res, err
+				}
+				res.AlreadyRunning++
+				log.Info("autostart_already_running",
+					slog.String("session_id", id),
+					slog.String("title", fresh.Title),
+					slog.String("status", fresh.Status),
+				)
+				continue
+			}
+			if fresh.DeliberatelyStopped {
+				res.Skipped++
+				log.Info("autostart_skipped_deliberately_stopped",
+					slog.String("session_id", id),
+					slog.String("title", fresh.Title),
+				)
+				continue
+			}
+			sess = fresh
+		}
+
 		attemptNum := prev.Count + 1
 		ledger.Attempts[token] = Attempt{Count: attemptNum, When: r.now().UTC()}
 		if err := r.Store.WriteLedger(ledger); err != nil {
@@ -386,9 +429,10 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 }
 
 // RunBootPass executes a bounded once-per-boot reconciliation pass. When step
-// reports remaining retryable failures (hasRetryable == true), it waits
-// retryInterval between rounds up to maxAttempts total rounds, then exits
-// cleanly instead of polling indefinitely.
+// reports remaining retryable failures or returns a transient scan error, it
+// waits retryInterval between rounds up to maxAttempts total rounds. If the
+// final round still returns a scan error, that error is returned to the caller
+// rather than reporting successful completion.
 func RunBootPass(ctx context.Context, retryInterval time.Duration, maxAttempts int, log *slog.Logger, step func(context.Context) (hasRetryable bool, err error)) error {
 	if retryInterval <= 0 {
 		retryInterval = DefaultRetryInterval
@@ -400,16 +444,22 @@ func RunBootPass(ctx context.Context, retryInterval time.Duration, maxAttempts i
 		log = autostartLog
 	}
 
+	var lastErr error
 	for round := 1; round <= maxAttempts; round++ {
 		if ctx.Err() != nil {
 			return nil
 		}
 		hasRetryable, err := step(ctx)
+		lastErr = err
 		if err != nil && ctx.Err() == nil {
 			log.Warn("autostart_scan_failed", slog.Int("round", round), slog.String("error", err.Error()))
 		}
-		if !hasRetryable || round == maxAttempts {
-			return nil
+		shouldRetry := hasRetryable || (err != nil && ctx.Err() == nil)
+		if !shouldRetry || round == maxAttempts {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return lastErr
 		}
 		timer := time.NewTimer(retryInterval)
 		select {
@@ -424,7 +474,7 @@ func RunBootPass(ctx context.Context, retryInterval time.Duration, maxAttempts i
 		case <-timer.C:
 		}
 	}
-	return nil
+	return lastErr
 }
 
 // RunLoop acquires an exclusive non-blocking lock at lockPath, runs step once

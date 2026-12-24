@@ -277,9 +277,9 @@ func (c ServiceConfig) SystemdUnit() ([]byte, error) {
 	}
 
 	execParts := make([]string, 0, 1+len(c.runArgs()))
-	execParts = append(execParts, systemdQuote(c.Exe))
+	execParts = append(execParts, systemdQuoteExe(c.Exe))
 	for _, a := range c.runArgs() {
-		execParts = append(execParts, systemdQuote(a))
+		execParts = append(execParts, systemdQuoteArg(a))
 	}
 
 	unit := `[Unit]
@@ -575,11 +575,23 @@ func buildServicePath(exe, currentPath string) string {
 	return strings.Join(parts, string(os.PathListSeparator))
 }
 
-// systemdQuote escapes an ExecStart= argument for systemd:
-// `%` is doubled to prevent specifier expansion, `$` is doubled to prevent
-// environment-variable substitution, and arguments containing spaces or quotes
-// are double-quoted with `\` and `"` escaped.
-func systemdQuote(p string) string {
+// systemdQuoteExe escapes the executable path (argv[0]) of an ExecStart= line.
+// systemd expands `%` specifiers on the path before resolving it, but does NOT
+// perform `$` environment substitution on the executable path itself, so `$`
+// must stay literal while `%` is doubled.
+func systemdQuoteExe(p string) string {
+	escaped := strings.ReplaceAll(p, `%`, `%%`)
+	if strings.ContainsAny(p, " \t\"'\\") {
+		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(escaped) + `"`
+	}
+	return escaped
+}
+
+// systemdQuoteArg escapes a non-executable argument (argv[1:]) on an ExecStart=
+// line: `%` is doubled to prevent specifier expansion, `$` is doubled to
+// prevent environment-variable substitution, and arguments containing spaces or
+// quotes are double-quoted with `\` and `"` escaped.
+func systemdQuoteArg(p string) string {
 	escaped := strings.NewReplacer(`%`, `%%`, `$`, `$$`).Replace(p)
 	if strings.ContainsAny(p, " \t\"'\\") {
 		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(escaped) + `"`

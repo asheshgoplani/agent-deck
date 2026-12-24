@@ -886,6 +886,17 @@ func (p cliAutostartProvider) ListLocalSessions(_ context.Context) (map[string]a
 	return loadAutostartLocalSessions(p.profile)
 }
 
+// RefreshSession re-reads one session's persisted and live state right before
+// spawning it so a concurrent manual stop, archive, or start is observed.
+func (p cliAutostartProvider) RefreshSession(_ context.Context, id string) (autostart.SessionInfo, bool, error) {
+	sessions, err := loadAutostartLocalSessions(p.profile)
+	if err != nil {
+		return autostart.SessionInfo{}, false, err
+	}
+	info, ok := sessions[id]
+	return info, ok, nil
+}
+
 type cliAutostartStarter struct {
 	profile string
 }
@@ -936,10 +947,10 @@ func parseSessionStartOutcome(stdout, stderr []byte, runErr error) (autostart.St
 		errDetail = strings.TrimSpace(string(stdout))
 	}
 	low := strings.ToLower(errDetail)
-	if strings.Contains(low, "already running") {
+	if strings.HasSuffix(low, " is already running") {
 		return autostart.StartOutcomeAlreadyRunning, nil
 	}
-	if strings.Contains(low, "failed to save session state") {
+	if strings.HasPrefix(low, "failed to save session state:") {
 		return autostart.StartOutcomeSpawnedUnsaved, fmt.Errorf("session started but state save failed: %s", truncateWidth(termtext.Clean(errDetail), 200))
 	}
 	if errDetail != "" {
