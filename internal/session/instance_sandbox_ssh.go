@@ -186,7 +186,12 @@ func isBuiltinAgentTool(tool string) bool {
 // exitToShellEnabled resolves the exit-to-shell toggle for this instance.
 // Per-session override (Instance.ExitToShell) wins; otherwise the global
 // [shell] exit_to_shell config flag applies. Default is OFF (opt-in). #1161.
+// Neither applies to a conductor, including an old record that only its title
+// names: its pane ends with its agent.
 func (i *Instance) exitToShellEnabled() bool {
+	if i.IsConductor || i.ResolveConductorName() != "" {
+		return false
+	}
 	if i.ExitToShell != nil {
 		return *i.ExitToShell
 	}
@@ -211,11 +216,11 @@ func (i *Instance) exitToShellEnabled() bool {
 // (issue #2556). Agents that do not exec (gemini, codex, pi, …) are
 // unaffected by the strip and simply get the suffix appended.
 //
-// No-op when the flag is off, the command is empty, the session is sandboxed
-// (docker exec owns the in-container process), the session runs over ssh (from
-// this host a leftover shell there looks like the agent, so a later message
-// would run as a command; SpawnWarning says so), or the tool is not a built-in
-// agent. Resume is unaffected: i.ClaudeSessionID is captured in Go before the
+// No-op when the flag is off, the command is empty, the session is a conductor
+// or sandboxed (docker exec owns the in-container process), the session runs
+// over ssh (from this host a leftover shell there looks like the agent, so a
+// later message would run as a command; SpawnWarning says so), or the tool is
+// not a built-in agent. Resume is unaffected: i.ClaudeSessionID is captured in Go before the
 // command is built, so the `--session-id`/`--resume` id still targets the same
 // session after the shell detour.
 func (i *Instance) wrapExitToShell(command string) string {

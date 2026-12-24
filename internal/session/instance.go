@@ -728,6 +728,7 @@ type Instance struct {
 	// non-nil → force on/off for this session regardless of config. When on
 	// and the tool is a built-in agent, the spawn command is wrapped so that
 	// exiting the agent drops the pane to an interactive shell at the same cwd.
+	// Does not apply to conductor sessions.
 	ExitToShell *bool `json:"exit_to_shell,omitempty"`
 
 	// LaunchShell is the per-session override for the [shell] launch_shell
