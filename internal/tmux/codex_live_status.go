@@ -30,7 +30,7 @@ var codexStatusLineRe = regexp.MustCompile(`^(?:[•◦]\s+)?\p{Lu}.*\((?:\d+[hm
 // instead of an arrow entry. That block is skipped whole, and only when it
 // ends at its own header, so the status line above it still counts.
 func codexLiveStatusLine(content string) bool {
-	lines := lastNLines(content, 60)
+	lines := lastNLines(CodexPlainComposer(content), 60)
 	composer := -1
 	for i := len(lines) - 1; i >= 0; i-- {
 		if strings.HasPrefix(lines[i], "› ") {
