@@ -209,6 +209,50 @@ func antigravityComposerOurs(lines []string, own *ownText) bool {
 	return false
 }
 
+// antigravityChunkReady reports that an Antigravity pane is ready for the next
+// chunked-fallback typing batch (stageType with g.typed > 0): no approval panel
+// or menu is open, the composer frame and footer remain intact, and the
+// composer holds only a prefix (or scrolled contiguous slice) of our message.
+// Never used for stageEnter, which requires the complete message via
+// composerAtInput.
+func antigravityChunkReady(content string, patterns *tmux.ResolvedPatterns, own *ownText) bool {
+	if own == nil {
+		return false
+	}
+	content = inputSurface(GateAntigravity, content)
+	lines := trimmedLines(content)
+	if _, panel := approvalPanel(GateAntigravity, lines, patterns, own); panel || menuShownAtInput(GateAntigravity, content) {
+		return false
+	}
+	input, first, rest, below := antigravityComposer(lines)
+	if input < 0 || antigravityCursorRow.MatchString(below) {
+		return false
+	}
+	status := strings.TrimSpace(below)
+	draftFooter := status != "" && strings.HasSuffix(own.footer, " "+status)
+	if !tmux.AntigravityComposerAtBottom(content) && !draftFooter {
+		return false
+	}
+	cursor := antigravityCursorRow.MatchString(strings.Join(rest, "\n"))
+	shown := squash(first + strings.Join(rest, ""))
+	if shown == "" {
+		return false
+	}
+	for _, want := range []string{own.want, own.draft + own.want} {
+		if want == "" {
+			continue
+		}
+		if strings.HasPrefix(want, shown) && !(cursor && first == "") {
+			return true
+		}
+		if idx := strings.Index(want, shown); idx > 0 && len(rest) >= 3 && !cursor && !strings.HasSuffix(want[:idx], ">") &&
+			(len(own.above) >= ownAbove || input == own.row) && sameAbove(lines, input, own.above) {
+			return true
+		}
+	}
+	return false
+}
+
 // antigravityDraftFooter reports the footer an idle Antigravity draws while its
 // composer holds text: "? for shortcuts" is gone and only the right-aligned
 // status is left (captured from agy 1.6.1). That is little to go by, so it
@@ -888,6 +932,9 @@ func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bo
 		return !panel && customSurfaceClear(content, ownMarksFor(GateCustom, trimmedLines(content), g.patterns, typed)), false
 	}
 	if composerAtInput(g.tool, content, g.patterns, typed) {
+		return true, false
+	}
+	if g.tool == GateAntigravity && stage == stageType && typed != nil && antigravityChunkReady(content, g.patterns, typed) {
 		return true, false
 	}
 	if g.tool == GateClaude && first {

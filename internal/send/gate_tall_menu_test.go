@@ -387,3 +387,78 @@ func TestAntigravitySpinnerTicks(t *testing.T) {
 		t.Error("a menu that starts our message gets the Enter under a tick")
 	}
 }
+
+// Chunked fallback sends >4096-byte messages across multiple stageType batches.
+// A partial chunk already in the composer must allow the next stageType batch
+// (so the remaining chunks can be sent), while stageEnter still refuses until
+// the complete message is shown and menus remain refused at both stages.
+func TestAntigravityChunkedFallbackAllowsPartialTypeBlocksPartialEnter(t *testing.T) {
+	const status = "                    auto · Gemini Neon · high\n"
+	frame := func(above, composer, footer string) string {
+		return "banner\n> essay\n" + above + "\n" + tallRule + composer + tallRule + footer
+	}
+	chunkA := strings.Repeat("a", 80) + "\n" + strings.Repeat("a", 80) + "\n" + strings.Repeat("a", 80)
+	chunkB := strings.Repeat("b", 80) + "\n" + strings.Repeat("b", 80)
+	fullMsg := chunkA + "\n" + chunkB
+	partialWrapped := "> " + strings.ReplaceAll(chunkA, "\n", "\n  ") + "\n"
+	fullWrapped := "> " + strings.ReplaceAll(fullMsg, "\n", "\n  ") + "\n"
+
+	for name, c := range map[string]struct{ above, before, after string }{
+		"busy": {"⣷  Generating...", "esc to cancel" + status, "esc to cancel" + status},
+		"idle": {"Done.", "? for shortcuts" + status, status},
+	} {
+		t.Run(name, func(t *testing.T) {
+			initial := frame(c.above, ">\n", c.before)
+			newGate := func() *GatedPane {
+				g := &GatedPane{
+					tool:    GateAntigravity,
+					message: fullMsg,
+					typed:   1,
+					own:     newOwnText(GateAntigravity, trimmedLines(initial), nil, fullMsg),
+				}
+				g.SetEchoWait(150 * time.Millisecond)
+				return g
+			}
+			partialPane := frame(c.above, partialWrapped, c.after)
+			if err := newGate().judge(rawTransport{raw: &drawingPane{frames: []string{partialPane}}}, stageType); err != nil {
+				t.Fatalf("second chunk blocked before stageType: %v", err)
+			}
+			if err := newGate().judge(rawTransport{raw: &drawingPane{frames: []string{partialPane}}}, stageEnter); err == nil {
+				t.Fatal("partial chunk passed stageEnter; Enter must wait for complete message")
+			}
+			fullPane := frame(c.above, fullWrapped, c.after)
+			if err := newGate().judge(rawTransport{raw: &drawingPane{frames: []string{fullPane}}}, stageEnter); err != nil {
+				t.Fatalf("complete message blocked before stageEnter: %v", err)
+			}
+			menuPane := frame(c.above, "> Trust this folder?\n  > Yes\n    No\n", c.after)
+			if err := newGate().judge(rawTransport{raw: &drawingPane{frames: []string{menuPane}}}, stageType); err == nil {
+				t.Fatal("approval menu passed stageType between chunks")
+			}
+		})
+	}
+
+	// Scrolled chunk: the composer displays only the middle rows of chunk 0
+	// (neither prefix nor suffix of fullMsg), with unchanged rows above.
+	var lines []string
+	for i := 1; i <= 12; i++ {
+		lines = append(lines, "chunk "+string(rune('A'+i-1))+": "+strings.Repeat(string(rune('a'+i-1)), 75)+".")
+	}
+	scrolledFull := strings.Join(lines, "\n")
+	scrolledInitial := frame("Done.", ">\n", "? for shortcuts"+status)
+	scrolledVisible := "> " + lines[3] + "\n  " + lines[4] + "\n  " + lines[5] + "\n  " + lines[6] + "\n"
+	scrolledPane := frame("Done.", scrolledVisible, status)
+	g := &GatedPane{
+		tool:    GateAntigravity,
+		message: scrolledFull,
+		typed:   1,
+		own:     newOwnText(GateAntigravity, trimmedLines(scrolledInitial), nil, scrolledFull),
+	}
+	g.SetEchoWait(150 * time.Millisecond)
+	if err := g.judge(rawTransport{raw: &drawingPane{frames: []string{scrolledPane}}}, stageType); err != nil {
+		t.Fatalf("scrolled chunk blocked before stageType: %v", err)
+	}
+	g.typed = 1
+	if err := g.judge(rawTransport{raw: &drawingPane{frames: []string{scrolledPane}}}, stageEnter); err == nil {
+		t.Fatal("scrolled partial chunk passed stageEnter")
+	}
+}
