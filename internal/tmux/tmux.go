@@ -521,9 +521,13 @@ type Session struct {
 	// nameMu guards Name and Command against Start's rewrite. It is a leaf
 	// lock: held only for the field access, never across a tmux call or while
 	// taking mu, so it can be taken with or without mu held.
-	nameMu      sync.RWMutex
-	DisplayName string
-	WorkDir     string
+	nameMu sync.RWMutex
+	// shellFallbackAgent: see SetShellFallbackAgent.
+	shellFallbackAgent atomic.Pointer[string]
+	// agentPrograms: see SetAgentPrograms.
+	agentPrograms atomic.Pointer[[]string]
+	DisplayName   string
+	WorkDir       string
 	// GroupPath is the agent-deck group/tree path this session belongs to
 	// (e.g. "projects/devops"). It feeds the @agentdeck_group_path tmux user
 	// option so a custom [display] title_format can render the group hierarchy

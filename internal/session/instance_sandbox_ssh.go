@@ -212,12 +212,14 @@ func (i *Instance) exitToShellEnabled() bool {
 // unaffected by the strip and simply get the suffix appended.
 //
 // No-op when the flag is off, the command is empty, the session is sandboxed
-// (docker exec owns the in-container process), or the tool is not a built-in
+// (docker exec owns the in-container process), the session runs over ssh (from
+// this host a leftover shell there looks like the agent, so a later message
+// would run as a command; SpawnWarning says so), or the tool is not a built-in
 // agent. Resume is unaffected: i.ClaudeSessionID is captured in Go before the
 // command is built, so the `--session-id`/`--resume` id still targets the same
 // session after the shell detour.
 func (i *Instance) wrapExitToShell(command string) string {
-	if command == "" || i.IsSandboxed() || !i.exitToShellEnabled() || !isBuiltinAgentTool(i.Tool) {
+	if command == "" || i.IsSandboxed() || i.IsSSH() || !i.exitToShellEnabled() || !isBuiltinAgentTool(i.Tool) {
 		return command
 	}
 	spans, ok := shellwords.CommandSpans(command)

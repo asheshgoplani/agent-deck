@@ -779,6 +779,8 @@ func (i *Instance) loadCustomPatternsFromConfig() {
 	// A composer that ingests a typed burst character by character needs the
 	// body framed; see framePasteForTool.
 	i.tmuxSession.SetFramePastes(framePasteForTool(i.Tool))
+	i.tmuxSession.SetShellFallbackAgent(i.shellFallbackProgram())
+	i.tmuxSession.SetAgentPrograms(i.agentPrograms())
 
 	// Merge built-in defaults with any user config overrides/extras
 	raw := MergeToolPatterns(i.Tool)

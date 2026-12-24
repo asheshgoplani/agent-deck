@@ -62,6 +62,15 @@ func handleDoctor(args []string) {
 	for _, w := range append(session.ConductorInheritedChannelWarnings(), session.UserChannelExports()...) {
 		configWarnings = append(configWarnings, configWarning{State: "warning", Message: w})
 	}
+	for _, note := range session.SendGateNotes(config) {
+		configWarnings = append(configWarnings, configWarning{State: "info", Message: note})
+	}
+	// Sessions whose agent has ended and left a shell: a message would run
+	// there as a command, so sends are refused.
+	var refusedSends []session.RefusedSession
+	if instances, err := session.DoctorInstances(""); err == nil {
+		refusedSends = session.SendRefusals(instances)
+	}
 	// #2334: only users who opted into [tmux] indic_zero_width_marks get a
 	// note on whether their tmux can apply it.
 	var indicMarks *tmux.IndicZeroWidthMarksInfo
@@ -76,6 +85,7 @@ func handleDoctor(args []string) {
 	if *jsonOutput {
 		report := struct {
 			ConfigWarnings []configWarning                      `json:"config_warnings,omitempty"`
+			RefusedSends   []session.RefusedSession             `json:"refused_sends,omitempty"`
 			AccountSlots   []session.AccountDirectoryDiagnostic `json:"account_slots"`
 			Health         health.Summary                       `json:"health"`
 			CodexHooks     struct {
@@ -88,7 +98,7 @@ func handleDoctor(args []string) {
 			IndicMarks *tmux.IndicZeroWidthMarksInfo `json:"tmux_indic_zero_width_marks,omitempty"`
 			Telemetry  string                        `json:"telemetry"`
 			ShadowedBy []update.ShadowCopy           `json:"shadowed_by"`
-		}{ConfigWarnings: configWarnings, AccountSlots: slots, Health: runtimeHealth, IndicMarks: indicMarks, Telemetry: telemetryDoctorLine(), ShadowedBy: shadowed, PiHooks: piHooks}
+		}{ConfigWarnings: configWarnings, RefusedSends: refusedSends, AccountSlots: slots, Health: runtimeHealth, IndicMarks: indicMarks, Telemetry: telemetryDoctorLine(), ShadowedBy: shadowed, PiHooks: piHooks}
 		report.CodexHooks.State = codexHooks
 		report.CodexHooks.Config = codexConfig
 		if storeRootsErr != nil {
@@ -117,6 +127,9 @@ func handleDoctor(args []string) {
 	}
 	for _, warning := range configWarnings {
 		fmt.Printf("%s %s\n", strings.ToUpper(warning.State), warning.Message)
+	}
+	for _, r := range refusedSends {
+		fmt.Printf("WARNING session %q takes no messages now: %s\n", r.Title, r.Reason)
 	}
 	fmt.Println("Named Claude account directories:")
 	if len(slots) == 0 {
