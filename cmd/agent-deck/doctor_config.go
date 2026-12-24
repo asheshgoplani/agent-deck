@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/docker"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
@@ -30,6 +31,26 @@ func displayConfigKey(name string) string {
 		return name
 	}
 	return strconv.Quote(name)
+}
+
+// doctorSandboxWarnings names sandbox containers of older versions, whose Claude
+// start file still comes from the folder all sandboxes share. Silent without Docker.
+func doctorSandboxWarnings() []configWarning {
+	if !docker.IsDockerAvailable() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	names, err := docker.ListSharedHomeSeedContainers(ctx)
+	if err != nil {
+		return nil
+	}
+	var warnings []configWarning
+	for _, name := range names {
+		warnings = append(warnings, configWarning{State: "warning", Message: "sandbox: container " + displayConfigKey(name) +
+			" was made by an older version and still uses a start file from the shared folder; stop its session and start it again"})
+	}
+	return warnings
 }
 
 // Overrides use the metadata name, never the session title.

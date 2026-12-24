@@ -202,12 +202,12 @@ func TestSessionIDQuoting_OrdinaryIDUnchanged(t *testing.T) {
 	}{
 		{"restart session-id", func(t *testing.T) string {
 			return claudeInstanceWithID(t, sessionIDInjectionEnv(t), id).buildClaudeResumeCommand()
-		}, "exec claude --session-id " + id},
+		}, "exec env -u TELEGRAM_STATE_DIR -u TELEGRAM_BOT_TOKEN -u CLAUDE_JOB_DIR claude --session-id " + id},
 		{"restart resume", func(t *testing.T) string {
 			project := sessionIDInjectionEnv(t)
 			writeClaudeTranscriptFor(t, project, id)
 			return claudeInstanceWithID(t, project, id).buildClaudeResumeCommand()
-		}, "exec claude --resume " + id},
+		}, "exec env -u TELEGRAM_STATE_DIR -u TELEGRAM_BOT_TOKEN -u CLAUDE_JOB_DIR claude --resume " + id},
 		{"continue recorded", func(t *testing.T) string {
 			inst := claudeInstanceWithID(t, sessionIDInjectionEnv(t), id)
 			_ = inst.SetClaudeOptions(&ClaudeOptions{SessionMode: "continue"})

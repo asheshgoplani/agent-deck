@@ -3,13 +3,19 @@ package web
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // TestRefreshSnapshotHookStatuses_FreshHookOverridesStaleSnapshotError reproduces
@@ -501,5 +507,194 @@ func TestApplyHookStatusToMenuSession_ClaudeStopAfterVisitIsWaiting(t *testing.T
 	applyHookStatusToMenuSession(unread, hook, now)
 	if unread.Status != session.StatusWaiting {
 		t.Fatalf("Stop marked unread: status = %q, want %q", unread.Status, session.StatusWaiting)
+	}
+}
+
+// A restart writes a SessionStart ("waiting") newer than the visit. It is no
+// new turn, so a seen Claude session stays idle on the web, as in the TUI.
+func TestApplyHookStatusToMenuSession_ClaudeSessionStartAfterVisitStaysIdle(t *testing.T) {
+	now := time.Now()
+	hook := &session.HookStatus{Status: "waiting", Event: "SessionStart", UpdatedAt: now.Add(-2 * time.Second)}
+
+	seen := &MenuSession{ID: "claude-restarted", Tool: "claude", Status: session.StatusIdle, Acknowledged: true, AcknowledgedAt: now.Add(-5 * time.Second)}
+	applyHookStatusToMenuSession(seen, hook, now)
+	if seen.Status != session.StatusIdle {
+		t.Fatalf("SessionStart after the visit: status = %q, want %q", seen.Status, session.StatusIdle)
+	}
+
+	// Never seen: the restart still shows as waiting.
+	unread := &MenuSession{ID: "claude-restarted-unread", Tool: "claude", Status: session.StatusIdle, AcknowledgedAt: now.Add(-5 * time.Second)}
+	applyHookStatusToMenuSession(unread, hook, now)
+	if unread.Status != session.StatusWaiting {
+		t.Fatalf("SessionStart marked unread: status = %q, want %q", unread.Status, session.StatusWaiting)
+	}
+}
+
+// A restart record keeps the turn it replaced (prior_waiting_ns). The web
+// overlay orders that turn, not the restart, against the visit: a turn seen
+// before the restart stays idle (#2950), an unseen one stays waiting.
+func TestApplyHookStatusToMenuSession_RestartOrdersReplacedTurnAgainstVisit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	hooksDir := session.GetHooksDir()
+	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	visit := now.Add(-5 * time.Minute)
+	for id, turnAt := range map[string]time.Time{
+		"restart-over-seen":   visit.Add(-time.Minute),
+		"restart-over-unseen": visit.Add(time.Minute),
+	} {
+		body := fmt.Sprintf(`{"status":"waiting","event":"SessionStart","ts":%d,"prior_waiting_ns":%d}`, now.Add(-time.Minute).Unix(), turnAt.UnixNano())
+		if err := os.WriteFile(filepath.Join(hooksDir, id+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hooks := defaultLoadHookStatuses()
+	for id, want := range map[string]session.Status{
+		"restart-over-seen":   session.StatusIdle,
+		"restart-over-unseen": session.StatusWaiting,
+	} {
+		sess := &MenuSession{ID: id, Tool: "claude", Status: session.StatusIdle, Acknowledged: true, AcknowledgedAt: visit}
+		applyHookStatusToMenuSession(sess, hooks[id], now)
+		if sess.Status != want {
+			t.Errorf("%s: status = %q, want %q", id, sess.Status, want)
+		}
+	}
+
+	// A seen mark implied by a stored idle row has no visit time. The turn
+	// the restart replaced is then unseen, as a plain Stop would be.
+	implied := &MenuSession{ID: "restart-over-seen", Tool: "claude", Status: session.StatusIdle, Acknowledged: true}
+	applyHookStatusToMenuSession(implied, hooks["restart-over-seen"], now)
+	if implied.Status != session.StatusWaiting {
+		t.Errorf("no visit time: status = %q, want %q", implied.Status, session.StatusWaiting)
+	}
+}
+
+// An open menu needs an answer: the TUI publishes it as waiting with the
+// interactive-menu substate, and the seen mark must not turn it idle here.
+func TestApplyHookStatusToMenuSession_OpenMenuWinsOverSeenMark(t *testing.T) {
+	now := time.Now()
+	hook := &session.HookStatus{Status: "waiting", Event: "Stop", UpdatedAt: now.Add(-time.Minute)}
+	sess := &MenuSession{ID: "claude-menu", Tool: "claude", Status: session.StatusWaiting,
+		Substate: string(session.SubstateInteractiveMenu), Acknowledged: true, AcknowledgedAt: now}
+	applyHookStatusToMenuSession(sess, hook, now)
+	if sess.Status != session.StatusWaiting {
+		t.Fatalf("open menu on a seen session: status = %q, want %q", sess.Status, session.StatusWaiting)
+	}
+}
+
+// Both lifecycle hooks are async: the old process's SessionEnd can land after
+// the new SessionStart, so the "dead" record carries the turn the restart
+// replaced (prior_waiting_ns). The overlay ignores that exit while the
+// restarted process is alive (#3264), but not the turn: unseen, the session
+// reads waiting; seen before the visit, it stays idle.
+func TestApplyHookStatusToMenuSession_ObsoleteSessionEndKeepsCarriedTurn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	now := time.Now()
+	visit := now.Add(-5 * time.Minute)
+	began := now.Add(-time.Minute)
+	exited := exec.Command("true")
+	if err := exited.Run(); err != nil {
+		t.Fatal(err)
+	}
+	start, _ := tmux.ProcessStartTime(os.Getpid())
+	hooksDir := session.GetHooksDir()
+	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for id, c := range map[string]struct {
+		turnAt time.Time
+		want   session.Status
+	}{
+		"late-end-over-unseen": {visit.Add(time.Minute), session.StatusWaiting},
+		"late-end-over-seen":   {visit.Add(-time.Minute), session.StatusIdle},
+	} {
+		session.MarkInstanceSpawnedForTest(id, began)
+		path, err := agentpaths.EffectiveDataPath(filepath.Join("runtime", "restart-resume", id+".swap.json"), "runtime")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		swap, _ := json.Marshal(map[string]any{"old_pid": exited.Process.Pid, "new_pid": os.Getpid(), "new_start": start, "at": began})
+		if err := os.WriteFile(path, swap, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf(`{"status":"dead","event":"SessionEnd","ts":%d,"prior_waiting_ns":%d}`, now.Add(-10*time.Second).Unix(), c.turnAt.UnixNano())
+		if err := os.WriteFile(filepath.Join(hooksDir, id+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		hooks := defaultLoadHookStatuses()
+		sess := &MenuSession{ID: id, Tool: "claude", Status: session.StatusIdle, Acknowledged: true, AcknowledgedAt: visit}
+		applyHookStatusToMenuSession(sess, hooks[id], now)
+		if sess.Status != c.want {
+			t.Errorf("%s: status = %q, want %q", id, sess.Status, c.want)
+		}
+	}
+}
+
+// The session reader probes a Hermes session's gateway and reports error on a
+// 503. The overlay must not turn that back into idle (or waiting) from the
+// spawn seed: the live failure wins.
+func TestApplyHookStatusToMenuSession_HermesGatewayFailureWins(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	if err := os.MkdirAll(filepath.Join(home, ".agent-deck"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := fmt.Sprintf("[hermes]\ngateway_url = %q\n", srv.URL)
+	if err := os.WriteFile(filepath.Join(home, ".agent-deck", "config.toml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session.ClearUserConfigCache()
+	t.Cleanup(session.ClearUserConfigCache)
+
+	inst := session.NewInstanceWithTool("hermes-gateway-down", t.TempDir(), "hermes")
+	if err := inst.GetTmuxSession().Start("sleep 300"); err != nil {
+		t.Fatalf("tmux start: %v", err)
+	}
+	t.Cleanup(func() { _ = inst.GetTmuxSession().Kill() })
+	inst.AcknowledgeVisit()
+	if err := inst.UpdateStatus(); err != nil {
+		t.Fatalf("UpdateStatus: %v", err)
+	}
+	if got := inst.GetStatusThreadSafe(); got != session.StatusError {
+		t.Fatalf("session reader with a 503 gateway = %q, want %q", got, session.StatusError)
+	}
+
+	sess := toMenuSession(inst)
+	seed := &session.HookStatus{Status: "waiting", Event: "agentdeck_spawn_seed", UpdatedAt: time.Now().Add(-2 * time.Second)}
+	applyHookStatusToMenuSession(sess, seed, time.Now())
+	if sess.Status != session.StatusError {
+		t.Fatalf("overlay over a failing gateway = %q, want %q", sess.Status, session.StatusError)
+	}
+}
+
+// A visit made in the serving process keeps its nanoseconds, even one that
+// falls exactly on a millisecond: a Stop just after it in that millisecond
+// is unseen in the overlay too, as in the TUI.
+func TestApplyHookStatusToMenuSession_LocalVisitOnMillisecondIsExact(t *testing.T) {
+	inst := session.NewInstance("web-visit-ms", t.TempDir())
+	inst.Tool = "claude"
+	inst.SetTmuxSessionForTest(tmux.NewSession("web-visit-ms", t.TempDir()))
+	visit := time.Unix(time.Now().Add(-time.Minute).Unix(), 0).Add(500 * time.Millisecond)
+	inst.AcknowledgeVisitAt(visit)
+
+	sess := toMenuSession(inst)
+	sess.Status = session.StatusIdle
+	stop := &session.HookStatus{Status: "waiting", Event: "Stop", UpdatedAt: visit.Truncate(time.Second),
+		ReceivedAt: visit.Add(100 * time.Microsecond)}
+	applyHookStatusToMenuSession(sess, stop, time.Now())
+	if sess.Status != session.StatusWaiting {
+		t.Fatalf("a Stop after a local visit in its millisecond: status = %q, want %q", sess.Status, session.StatusWaiting)
 	}
 }

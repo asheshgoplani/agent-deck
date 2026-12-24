@@ -35,6 +35,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/remotechat"
 	"github.com/asheshgoplani/agent-deck/internal/reportloop"
 	"github.com/asheshgoplani/agent-deck/internal/safego"
+	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 	"github.com/asheshgoplani/agent-deck/internal/sysinfo"
@@ -1544,6 +1545,15 @@ func (h *Home) quickApprove(inst *session.Instance, windowIndex int) {
 	}
 	tmuxSess := inst.GetTmuxSession()
 	if tmuxSess == nil {
+		return
+	}
+	// The prompt may be the last screen of an agent that has exited.
+	pin := tmuxSess.PinPane
+	if windowIndex >= 0 {
+		pin = func() (*tmux.PinnedPane, error) { return tmuxSess.PinWindowPane(windowIndex) }
+	}
+	if err := send.AgentForeground(pin, session.InputGateTool(inst.Tool)); err != nil {
+		h.setError(fmt.Errorf("not approved: %w", err))
 		return
 	}
 	if windowIndex < 0 {
@@ -4554,8 +4564,8 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// on the existing Instances without reconstructing the registry or
 		// resetting transient probe throttles.
 		if h.storageWatcher != nil {
-			fullReload, obs, obsAcks, obsVer, obsEpoch := h.storageWatcher.peekPending()
-			if !fullReload && obs != nil && h.applyObservedSnapshotInPlace(obs, obsAcks) {
+			fullReload, obs, obsAcks, obsAckAt, obsVer, obsEpoch := h.storageWatcher.peekPendingWithVisits()
+			if !fullReload && obs != nil && h.applyObservedSnapshotInPlace(obs, obsAcks, obsAckAt) {
 				h.storageWatcher.acknowledgeObservation(obs, obsVer, obsEpoch)
 				return h, listenForReloads(h.storageWatcher)
 			}

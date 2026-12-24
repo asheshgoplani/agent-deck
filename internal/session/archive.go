@@ -63,6 +63,7 @@ func (i *Instance) MarkStopped() {
 	i.mu.Lock()
 	i.Status = StatusStopped
 	i.stopRevision++
+	i.bumpAckLifecycleLocked() // an observed row or visit decided before the stop must not publish over it
 	i.clearAuthHoldLocked()
 	i.mu.Unlock()
 }

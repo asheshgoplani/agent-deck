@@ -44,6 +44,8 @@ func TestNotReadyHelperProcess(t *testing.T) {
 	inst.Status = session.StatusRunning
 	inst.GroupPath = session.DefaultGroupPath
 	sess := inst.GetTmuxSession()
+	// An agent runs as the pane's program, not typed at a shell prompt.
+	sess.RunCommandAsInitialProcess = true
 	if err := sess.Start("sh -c 'stty raw opost -echo; cat " + dir + "/pane; exec cat > " + dir + "/typed'"); err != nil {
 		t.Fatalf("start pane: %v", err)
 	}

@@ -1,0 +1,50 @@
+
+  [38;2;99;168;248m>_ [1m[39mOpenAI Codex[0;2m (v0.177.1)[0m
+     [2m/work/proj[0m
+
+[48;2;54;54;54m
+[1;2m› [0m[48;2;54;54;54mhello
+
+[49m
+[2m• [0mDone, all good.
+
+[2m  Worked for <1s • 8:40 PM
+[0m
+[48;2;54;54;54m
+[1;2m› [0m[48;2;54;54;54mask for it
+
+[49m
+[2m    ▸ Running touch /etc/x
+[0m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[48;2;44;44;44m
+  [1mWould you like to run the following command?[0m[48;2;44;44;44m
+
+  Environment: [1mlocal[0m[48;2;44;44;44m
+
+  Reason: [3mMay I touch this file?[0m[48;2;44;44;44m
+
+  $ [38;2;137;180;250mtouch[38;2;205;214;244m /etc/x[39m
+
+
+[1m[38;2;0;0;46m[48;2;99;168;248m› 1. Yes, proceed ([38;2;59;59;59my[38;2;0;0;46m)
+[0m[48;2;44;44;44m  2. Yes, and don't ask again for commands that start with `touch /etc/x` ([1m[38;2;255;255;255mp[0m[48;2;44;44;44m)
+  3. No, and tell Codex what to do differently ([1m[38;2;255;255;255mesc[0m[48;2;44;44;44m)
+
+[49m  [2mPress [0;1m[38;2;255;255;255menter[0;2m to confirm or [0;1m[38;2;255;255;255mesc[0;2m to cancel

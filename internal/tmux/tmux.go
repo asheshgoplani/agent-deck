@@ -521,9 +521,13 @@ type Session struct {
 	// nameMu guards Name and Command against Start's rewrite. It is a leaf
 	// lock: held only for the field access, never across a tmux call or while
 	// taking mu, so it can be taken with or without mu held.
-	nameMu      sync.RWMutex
-	DisplayName string
-	WorkDir     string
+	nameMu sync.RWMutex
+	// shellFallbackAgent: see SetShellFallbackAgent.
+	shellFallbackAgent atomic.Pointer[string]
+	// agentPrograms: see SetAgentPrograms.
+	agentPrograms atomic.Pointer[[]string]
+	DisplayName   string
+	WorkDir       string
 	// GroupPath is the agent-deck group/tree path this session belongs to
 	// (e.g. "projects/devops"). It feeds the @agentdeck_group_path tmux user
 	// option so a custom [display] title_format can render the group hierarchy
@@ -580,6 +584,27 @@ type Session struct {
 	// installation-wide config later changes. See RFC socket-isolation
 	// phase 1 and Instance.TmuxSocketName. Never mutate after Start().
 	SocketName string
+
+	// ackGen is the revision of everything that decides the seen mark:
+	// mark writes (Acknowledge, ResetAcknowledged, ...), every busy sample,
+	// a new pane (Start, RespawnPane, the startup-timeout hold) and the
+	// hook records and lifecycle inputs the session layer feeds
+	// (BumpAckGeneration, BumpAckLifecycle). Always bumped under ackMu
+	// (and mu for pane-side inputs), read without either, so a caller can
+	// decide under its own lock and apply the mark later only if nothing
+	// landed meanwhile (ReconcileAcknowledgedRev, CommitAtRevision).
+	ackGen atomic.Uint64
+	// ackMu orders every revision bump against a mark write and against a
+	// caller's commit: the write checks the revision, writes and returns
+	// the new one under it, so an input lands wholly before (the write is
+	// rejected) or after (the revision moves past the one returned).
+	// hookBumps counts the hook bumps, so ackGen minus hookBumps moves only
+	// on pane-side and lifecycle inputs (AckRevision). Never held across
+	// tmux I/O, only short in-memory steps and the leaf Instance.visitMu:
+	// lock order is Instance.mu, then mu, then ackMu, then Instance.visitMu
+	// (Instance.mu may take ackMu without mu).
+	ackMu     sync.Mutex
+	hookBumps uint64 // guarded by ackMu
 
 	// mu protects all mutable fields below from concurrent access
 	mu sync.Mutex
@@ -704,6 +729,13 @@ type Session struct {
 	// process instead of sending it via SendKeysAndEnter after session creation.
 	// Sandbox sessions enable this so pane-dead detection can restart exited tools.
 	RunCommandAsInitialProcess bool
+
+	// DropInherited names variables Start and RespawnPane remove from what the
+	// pane inherits (the tmux server's environment), before any shell or
+	// profile runs, so a value set later still applies. InheritNotice is a
+	// line shown in the pane first. Both are set for each spawn.
+	DropInherited []string
+	InheritNotice string
 
 	// LaunchEnv is NAME=value pairs Start puts in the environment of the new
 	// session and its first pane process (new-session -e, tmux >= 3.2; see
@@ -1157,6 +1189,9 @@ func (s *Session) Start(command string) error {
 	// Defense in depth against the 2026-04-17 three-cascade bug.
 	// See assertTestTmuxIsolation for the full rationale.
 	assertTestTmuxIsolation()
+	// A new session changes the session listing and snapshot this process
+	// may have cached a moment ago; make the next poll read tmux again.
+	defer noteSessionStateChanged(s.SocketName)
 
 	// #1713: resolve and validate the working directory BEFORE mutating session
 	// state or spawning anything. tmux does NOT fail when -c points at a missing
@@ -1203,6 +1238,7 @@ func (s *Session) Start(command string) error {
 	s.startupTimedOut = false
 	s.lastStableStatus = "waiting"
 	s.stateTracker = nil
+	s.bumpAckPaneLocked()
 	s.cachedPromptDetector = nil
 	s.cachedPromptDetectorTool = ""
 	s.mu.Unlock()
@@ -2018,6 +2054,9 @@ func (s *Session) enableMouseMode() (complete bool, err error) {
 // processes actually die. tmux kill-session sends SIGHUP which some CLI
 // tools (e.g. Claude Code 2.1.27+) ignore, leaving orphan processes.
 func (s *Session) Kill() error {
+	// The next status pass must not reuse a snapshot that still lists this
+	// session or its pane (#3657).
+	defer noteSessionStateChanged(s.SocketName)
 	// Disconnect control mode pipe
 	if pm := GetPipeManager(); pm != nil {
 		pm.Disconnect(s.Name)
@@ -2447,6 +2486,7 @@ func (s *Session) escalateAfterRespawn(oldPIDs []int, newPIDs []int, probeErr er
 // tmux respawn-pane, leaving orphan processes that consume CPU indefinitely.
 // If old processes survive, we escalate through SIGTERM → SIGKILL.
 func (s *Session) RespawnPane(command string) error {
+	defer noteSessionStateChanged(s.SocketName)
 	if !s.Exists() {
 		return fmt.Errorf("session does not exist: %s", s.Name)
 	}
@@ -2483,10 +2523,11 @@ func (s *Session) RespawnPane(command string) error {
 	args := []string{"respawn-pane", "-k", "-t", target}
 	fixedArgs := len(args)
 	if command != "" {
-		wrapped, wrapErr := wrapRespawnCommand(command)
+		wrapped, wrapErr := wrapRespawnCommand(s.withInheritNotice(command))
 		if wrapErr != nil {
 			return wrapErr
 		}
+		wrapped = append(s.dropInheritedArgs(), wrapped...)
 		// Deliver as separate argv tokens (bash, -lc, command) so tmux
 		// execvp()s bash directly as the new pane leader instead of routing
 		// the restart command through the server default-shell. Same #1567 /
@@ -2498,6 +2539,10 @@ func (s *Session) RespawnPane(command string) error {
 	// the generation claim: neither path may kill a pane and then publish state
 	// for a different process generation.
 	s.mu.Lock()
+	// A mark decided for the old pane must not land on the new one. Bumped
+	// on the claim, not after the respawn: a visit made while it runs is a
+	// visit to the new pane.
+	s.bumpAckPaneLocked()
 
 	// LOC-4: the respawn command carries the session's env prelude; log the
 	// variable names only, never their values.

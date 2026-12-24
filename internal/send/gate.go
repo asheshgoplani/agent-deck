@@ -110,12 +110,17 @@ func ComposerAtInput(tool, content string) bool {
 }
 
 // inputSurface is content (ANSI stripped) as the gate judges it: without rows
-// the tool draws between its composer and its footer.
+// Antigravity draws between its composer and its footer, and with Codex's
+// unattached lined composer normalized to the layout composerAtInput reads.
 func inputSurface(tool, content string) string {
-	if tool == GateAntigravity {
+	switch tool {
+	case GateAntigravity:
 		return tmux.WithoutAntigravityTasks(content)
+	case GateCodex:
+		return tmux.CodexPlainComposer(content)
+	default:
+		return content
 	}
-	return content
 }
 
 // composerAtInput is ComposerAtInput with the tool's resolved prompt
@@ -735,9 +740,18 @@ var (
 	firstInputPoll = 50 * time.Millisecond
 )
 
-// judge captures the pinned pane and decides whether the next batch, of
-// stage, may go out. A pass counts the batch as sent.
+// judge decides whether the next batch, of stage, may go out: the pinned
+// pane shows the tool's input surface, and no shell has taken the agent's
+// place behind it. A pass counts the batch as sent.
 func (g *GatedPane) judge(t gatedTransport, stage gateStage) error {
+	if err := g.judgeSurface(t, stage); err != nil {
+		return err
+	}
+	return g.refuseShellForeground(t, stage)
+}
+
+// judgeSurface is judge's reading of the screen alone.
+func (g *GatedPane) judgeSurface(t gatedTransport, stage gateStage) error {
 	wait := firstInputWait
 	if stage != stageType || g.typedCount() > 0 {
 		wait = g.echoWait()
@@ -795,6 +809,8 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	if captureErr != nil {
 		return false, refuse(false, fmt.Sprintf("pane unreadable before %s (%v)", stageName(stage), captureErr))
 	}
+	// Normalize both Antigravity's task strip and Codex's lined composer
+	// before remembering rows above the input row with the first batch.
 	content := inputSurface(g.tool, tmux.StripANSI(raw))
 	ok, pending := g.allows(raw, content, stage)
 	if !ok {
