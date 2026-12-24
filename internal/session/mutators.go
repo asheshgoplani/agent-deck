@@ -434,7 +434,18 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 			}
 		})
 		inst.persistAntigravitySessionBinding(normalized, inst.AntigravityDetectedAt)
-		postCommit = makeSessionEnvPostCommit(inst, "ANTIGRAVITY_SESSION_ID", normalized)
+		if publish := makeSessionEnvPostCommit(inst, "ANTIGRAVITY_SESSION_ID", normalized); publish != nil {
+			postCommit = func() {
+				inst.antigravitySyncMu.Lock()
+				defer inst.antigravitySyncMu.Unlock()
+				inst.mu.RLock()
+				current := inst.AntigravitySessionID
+				inst.mu.RUnlock()
+				if current == normalized {
+					publish()
+				}
+			}
+		}
 
 	case FieldOpenCodeSessionID:
 		inst.withReadLock(func() { oldValue = inst.OpenCodeSessionID })

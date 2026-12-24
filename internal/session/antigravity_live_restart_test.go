@@ -1,7 +1,9 @@
 package session
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -129,4 +131,92 @@ func TestAntigravityFreshRestartRacingStatusTick(t *testing.T) {
 	require.NoError(t, i.RestartFresh())
 	requireAgyLaunch(t, i, "")
 	require.NotEqual(t, "conv-old", i.AntigravitySessionID)
+}
+
+// tmuxOnce makes the next tmux call whose arguments contain pattern run script
+// first. HOME is already first on PATH.
+func tmuxOnce(t *testing.T, pattern, script string) {
+	t.Helper()
+	real, err := exec.LookPath("tmux")
+	require.NoError(t, err)
+	wrapper := fmt.Sprintf(`#!/bin/bash
+if [[ "$*" == *%s* && ! -e "${0%%/*}/once" ]]; then
+  : > "${0%%/*}/once"
+  %s
+fi
+exec %s "$@"
+`, pattern, script, real)
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), "tmux"), []byte(wrapper), 0700))
+}
+
+// A set or clear made while the probe fails must still win.
+func TestAntigravityChoiceSurvivesFailedProbe(t *testing.T) {
+	for _, tc := range []struct{ name, value, want string }{
+		{"set", "conv-chosen", "--conversation conv-chosen"},
+		{"empty", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, i := startLiveAgy(t)
+			switchLiveAgy(t, i, "conv-live") // /clear, not picked up yet
+			tmuxOnce(t, "list-panes", "exit 1")
+			_, post, err := SetField(i, FieldAntigravitySessionID, tc.value, nil)
+			require.NoError(t, err)
+			require.NoError(t, s.SaveWithGroups([]*Instance{i}, nil))
+			if post != nil {
+				post()
+			}
+			in := reloadLiveAgy(t, s)
+			require.NoError(t, in.Restart())
+			requireAgyLaunch(t, in, tc.want)
+		})
+	}
+}
+
+// A tick that read the old pane must not bind it once the pane is replaced.
+func TestAntigravityTickAcrossFreshRestart(t *testing.T) {
+	_, i := startLiveAgy(t)
+	home := os.Getenv("HOME")
+	done := make(chan struct{})
+	orig := restartFreshBindingCleared
+	restartFreshBindingCleared = func(in *Instance) {
+		orig(in)
+		tmuxOnce(t, "show-environment", `: > "${0%/*}/at-gate"; until [[ -e "${0%/*}/release" ]]; do sleep 0.05; done`)
+		in.lastAntigravityScanAt = time.Time{}
+		go func() { defer close(done); in.UpdateAntigravitySession() }()
+		require.Eventually(t, func() bool {
+			_, err := os.Stat(filepath.Join(home, "at-gate"))
+			return err == nil
+		}, 5*time.Second, 10*time.Millisecond)
+	}
+	t.Cleanup(func() { restartFreshBindingCleared = orig })
+	require.NoError(t, i.RestartFresh())
+	require.NoError(t, os.WriteFile(filepath.Join(home, "release"), nil, 0600))
+	<-done
+	require.NotEqual(t, "conv-old", i.AntigravitySessionID)
+}
+
+func TestAntigravityRetryMarkerRemoval(t *testing.T) {
+	_, i := startLiveAgy(t)
+	_, post, err := SetField(i, FieldAntigravitySessionID, "chosen", nil)
+	require.NoError(t, err)
+	if post != nil {
+		post()
+	}
+	switchLiveAgy(t, i, "conv-later")
+	tmuxOnce(t, "'set-environment -u'", "exit 1")
+	require.Equal(t, "chosen", i.SyncAntigravitySessionID())
+	require.Equal(t, "conv-later", i.SyncAntigravitySessionID())
+}
+
+func TestAntigravityDelayedPublication(t *testing.T) {
+	_, i := startLiveAgy(t)
+	_, post, err := SetField(i, FieldAntigravitySessionID, "chosen", nil)
+	require.NoError(t, err)
+	require.NotNil(t, post)
+	switchLiveAgy(t, i, "conv-later")
+	require.Equal(t, "conv-later", i.SyncAntigravitySessionID())
+	post()
+	got, err := i.GetTmuxSession().ReadEnvironment("ANTIGRAVITY_SESSION_ID")
+	require.NoError(t, err)
+	require.Equal(t, "conv-later", got)
 }

@@ -1459,6 +1459,10 @@ func (i *Instance) bindAntigravityConversation(candidate string) {
 // holds antigravitySyncMu so a status tick cannot race the change.
 const antigravitySupersededEnv = "AGENTDECK_AGY_SUPERSEDED_ID"
 
+// antigravitySupersededUnknown marks a set or clear made while the probe could
+// not name the live conversation. It is not a valid conversation ID.
+const antigravitySupersededUnknown = "?"
+
 func (i *Instance) supersedeAntigravityConversation() error {
 	t := i.GetTmuxSession()
 	if t == nil || i.SSHHost != "" || i.IsSandboxed() || !t.Exists() {
@@ -1466,12 +1470,7 @@ func (i *Instance) supersedeAntigravityConversation() error {
 	}
 	id := i.liveAntigravityConversationID(nil)
 	if id == "" {
-		i.mu.RLock()
-		id = i.AntigravitySessionID
-		i.mu.RUnlock()
-	}
-	if id == "" {
-		return nil
+		id = antigravitySupersededUnknown
 	}
 	return t.SetEnvironment(antigravitySupersededEnv, id)
 }
@@ -1518,7 +1517,17 @@ func (i *Instance) syncAntigravitySessionID(pass *StatusUpdatePass) string {
 		liveID := i.liveAntigravityConversationID(pass)
 		// Bypass the env cache: session set may have run in another process.
 		old, err := tmuxSession.ReadEnvironment(antigravitySupersededEnv)
-		if err != nil && tmuxSession.Exists() {
+		if err != nil {
+			if tmuxSession.Exists() {
+				return currentID
+			}
+			liveID = "" // the pane was replaced mid-probe: its ID is stale
+		}
+		if old == antigravitySupersededUnknown {
+			// The first ID seen afterwards may predate the choice: supersede it.
+			if liveID != "" {
+				_ = tmuxSession.SetEnvironment(antigravitySupersededEnv, liveID)
+			}
 			return currentID
 		}
 		if old != "" {
@@ -1526,7 +1535,9 @@ func (i *Instance) syncAntigravitySessionID(pass *StatusUpdatePass) string {
 				// Also suppress stale env and workspace fallback after a clear.
 				return currentID
 			}
-			_ = tmuxSession.UnsetEnvironment(antigravitySupersededEnv)
+			if err := tmuxSession.UnsetEnvironment(antigravitySupersededEnv); err != nil {
+				return currentID
+			}
 		}
 		if liveID != "" && liveID != excludeID && liveID != currentID {
 			i.bindAntigravityConversation(liveID)
