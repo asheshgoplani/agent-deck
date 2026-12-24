@@ -14,11 +14,6 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/shellwords"
 )
 
-// antigravityPaneOpenPaths lists the filesystem paths held open by the pane's
-// live Antigravity (`agy`) processes. A non-nil error means the list may be
-// incomplete. Test seam (mirrors codexPaneOpenPaths).
-var antigravityPaneOpenPaths = (*Instance).openAntigravityProcessPaths
-
 // isAntigravityArgs reports whether a process command line (from `ps -o args=`)
 // belongs to the Antigravity CLI (`agy`). Matching the executable basename
 // avoids scanning arbitrary child commands (such as `git` or `bash`) spawned
@@ -224,7 +219,7 @@ func (i *Instance) liveAntigravityConversationID(pass *StatusUpdatePass) string 
 	if len(allowedDirs) == 0 {
 		return ""
 	}
-	paths, err := antigravityPaneOpenPaths(i, pass)
+	paths, err := i.openAntigravityProcessPaths(pass)
 	if err != nil {
 		return ""
 	}
