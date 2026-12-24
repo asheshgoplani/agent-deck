@@ -748,6 +748,13 @@ func conversationIsResumable(inst *Instance, sessionID string) bool {
 	if inst != nil && !inst.TranscriptIsResolvableLocally() {
 		return true
 	}
+	// A same-account refresh is read-only. Never fill a missing transcript
+	// from a profile the switch did not verify.
+	if inst != nil {
+		if plan := inst.switchResume.Load(); plan != nil {
+			return sessionID == plan.id && plan.verifyLaunch(inst) == nil
+		}
+	}
 	// #2269: this is the only path that turns the answer into a `--resume`,
 	// so it is the one place a cross-config-dir import belongs. The predicate
 	// below stays a pure read: the hook/tmux rebind gates call it on live

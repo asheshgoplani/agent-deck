@@ -312,3 +312,40 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// liveOffAccount returns the session's own off-account Claude config directory.
+// Without positive evidence of drift the switch is a no-op.
+func liveOffAccount(inst *Instance, accountDir string) string {
+	if inst == nil || accountDir == "" {
+		return ""
+	}
+	procs := NewHostSettleProcReader()
+	if procs == nil {
+		return ""
+	}
+	pids := SnapshotPaneProcesses(inst)
+	if len(pids) == 0 {
+		// A transient pane lookup failure leaves the directory unknown.
+		// Retry once here, under the switch lock, for either CLI verb.
+		pids = SnapshotPaneProcesses(inst)
+	}
+	if len(pids) == 0 {
+		return ""
+	}
+	cmds, err := procs.Commands()
+	if err != nil {
+		return ""
+	}
+	for _, pid := range pids {
+		if procs.Env(pid, "AGENTDECK_INSTANCE_ID") != inst.ID || !settleClaudeCommand(cmds[pid].Args) || settleUnderClaude(cmds, pid, pids[0]) {
+			continue
+		}
+		live := procs.Env(pid, "CLAUDE_CONFIG_DIR")
+		// An unset or unreadable variable on a wrapper does not identify
+		// the store used by the Claude process behind it.
+		if live != "" && !settleRunsOnAccount(live, accountDir) {
+			return live
+		}
+	}
+	return ""
+}
