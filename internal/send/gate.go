@@ -638,9 +638,18 @@ var (
 	firstInputPoll = 50 * time.Millisecond
 )
 
-// judge captures the pinned pane and decides whether the next batch, of
-// stage, may go out. A pass counts the batch as sent.
+// judge decides whether the next batch, of stage, may go out: the pinned
+// pane shows the tool's input surface, and no shell has taken the agent's
+// place behind it. A pass counts the batch as sent.
 func (g *GatedPane) judge(t gatedTransport, stage gateStage) error {
+	if err := g.judgeSurface(t, stage); err != nil {
+		return err
+	}
+	return g.refuseShellForeground(t, stage)
+}
+
+// judgeSurface is judge's reading of the screen alone.
+func (g *GatedPane) judgeSurface(t gatedTransport, stage gateStage) error {
 	wait := firstInputWait
 	if stage != stageType || g.typedCount() > 0 {
 		wait = g.echoWait()

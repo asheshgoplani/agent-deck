@@ -2,6 +2,8 @@ package session
 
 import (
 	"bytes"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -63,27 +65,42 @@ func PreAcceptCodexTrust(codexConfigPath, projectDir string) error {
 	}
 	defer lock.Release()
 
-	cfg := map[string]any{}
-	if data, err := os.ReadFile(codexConfigPath); err == nil {
-		if len(data) > 0 {
-			if err := toml.Unmarshal(data, &cfg); err != nil {
-				return fmt.Errorf("parse %s: %w", codexConfigPath, err)
-			}
-		}
-	} else if !os.IsNotExist(err) {
+	data, err := os.ReadFile(codexConfigPath)
+	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("read %s: %w", codexConfigPath, err)
 	}
+	out, err := codexConfigWithTrust(data, projectDir)
+	if err != nil {
+		return fmt.Errorf("update %s: %w", codexConfigPath, err)
+	}
+	if out == nil {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(codexConfigPath), 0o755); err != nil {
+		return fmt.Errorf("mkdir parent of %s: %w", codexConfigPath, err)
+	}
+	if err := atomicfile.WritePrivate(codexConfigPath, out); err != nil {
+		return fmt.Errorf("write %s: %w", codexConfigPath, err)
+	}
+	logFolderTrustGranted("codex", projectDir, "config", codexConfigPath)
+	return nil
+}
 
+// codexConfigWithTrust returns the Codex config data with projectDir trusted, or
+// nil when it is trusted already.
+func codexConfigWithTrust(data []byte, projectDir string) ([]byte, error) {
+	cfg := map[string]any{}
+	if err := toml.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("parse codex config: %w", err)
+	}
 	projects, _ := cfg["projects"].(map[string]any)
 	if projects == nil {
 		projects = map[string]any{}
 	}
-	if entry, ok := projects[projectDir].(map[string]any); ok {
-		if trust, _ := entry["trust_level"].(string); trust == codexTrustLevelTrusted {
-			return nil
-		}
-	}
 	entry, _ := projects[projectDir].(map[string]any)
+	if trust, _ := entry["trust_level"].(string); trust == codexTrustLevelTrusted {
+		return nil, nil
+	}
 	if entry == nil {
 		entry = map[string]any{}
 	}
@@ -91,20 +108,11 @@ func PreAcceptCodexTrust(codexConfigPath, projectDir string) error {
 	projects[projectDir] = entry
 	cfg["projects"] = projects
 
-	if err := os.MkdirAll(filepath.Dir(codexConfigPath), 0o755); err != nil {
-		return fmt.Errorf("mkdir parent of %s: %w", codexConfigPath, err)
-	}
-
 	var buf bytes.Buffer
-	enc := toml.NewEncoder(&buf)
-	if err := enc.Encode(cfg); err != nil {
-		return fmt.Errorf("marshal codex config: %w", err)
+	if err := toml.NewEncoder(&buf).Encode(cfg); err != nil {
+		return nil, fmt.Errorf("marshal codex config: %w", err)
 	}
-	if err := atomicfile.WritePrivate(codexConfigPath, buf.Bytes()); err != nil {
-		return fmt.Errorf("write %s: %w", codexConfigPath, err)
-	}
-	logFolderTrustGranted("codex", projectDir, "config", codexConfigPath)
-	return nil
+	return buf.Bytes(), nil
 }
 
 // ApplyMultiRepoCodexContext pre-accepts the Codex workspace-trust dialog for a
@@ -149,6 +157,64 @@ func PreAcceptCodexSandboxWorkspaceTrust(homeDir string) error {
 	if homeDir == "" {
 		return nil
 	}
-	configPath := filepath.Join(docker.SandboxDir(homeDir, ".codex"), "config.toml")
-	return PreAcceptCodexTrust(configPath, docker.ContainerWorkDir())
+	// Containers can write to the shared folder, so its lock is not kept there.
+	lockPath, err := dataPath(filepath.Join("locks", "codex-sandbox-config.toml"), "locks")
+	if err != nil {
+		return fmt.Errorf("locate codex sandbox lock: %w", err)
+	}
+	lock, err := acquireCodexConfigLock(lockPath)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
+	sandboxDir := docker.SandboxDir(homeDir, ".codex")
+	if err := os.MkdirAll(sandboxDir, 0o700); err != nil {
+		return fmt.Errorf("create %s: %w", sandboxDir, err)
+	}
+	sandbox, err := os.OpenRoot(sandboxDir)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", sandboxDir, err)
+	}
+	defer sandbox.Close()
+
+	const name = "config.toml"
+	configPath := filepath.Join(sandboxDir, name)
+	// Only a regular file is a config. A link is replaced below, not followed.
+	var data []byte
+	if fi, statErr := sandbox.Lstat(name); statErr == nil && fi.Mode().IsRegular() {
+		if data, err = sandbox.ReadFile(name); err != nil {
+			return fmt.Errorf("read %s: %w", configPath, err)
+		}
+	}
+	out, err := codexConfigWithTrust(data, docker.ContainerWorkDir())
+	if err != nil {
+		return fmt.Errorf("update %s: %w", configPath, err)
+	}
+	if out == nil {
+		return nil
+	}
+	if err := replaceInRoot(sandbox, name, out); err != nil {
+		return fmt.Errorf("write %s: %w", configPath, err)
+	}
+	logFolderTrustGranted("codex", docker.ContainerWorkDir(), "config", configPath)
+	return nil
+}
+
+// replaceInRoot replaces the entry name in root with a private file holding data.
+// Whatever is at name, a link included, is replaced and never written through.
+func replaceInRoot(root *os.Root, name string, data []byte) error {
+	tmp := "." + name + "." + rand.Text()
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = root.Rename(tmp, name)
+	}
+	if err != nil {
+		_ = root.Remove(tmp)
+	}
+	return err
 }

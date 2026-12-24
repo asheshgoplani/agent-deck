@@ -979,6 +979,9 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 		}
 	}
 	newInstance.RecordTelemetryCreate(telemetry.ViaCLILaunch)
+	if warning := newInstance.SpawnWarning(); warning != "" {
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
+	}
 
 	// Capture session ID from tmux
 	newInstance.PostStartSync(3 * time.Second)

@@ -74,6 +74,8 @@ func checkCodexSendNotify(t *testing.T, mode string) {
 	target := session.NewInstanceWithTool("worker", project, "codex")
 	target.CodexSessionID, target.Status = thread, session.StatusWaiting
 	sess := target.GetTmuxSession()
+	// Launched as real agent sessions are, not typed into a shell.
+	sess.RunCommandAsInitialProcess = true
 	rollout := filepath.Join(home, ".codex", "sessions", "2026", "09", "23", "rollout-2026-09-23T05-13-42-"+thread+".jsonl")
 	script := filepath.Join(project, "composer")
 	capture := filepath.Join(project, "input")

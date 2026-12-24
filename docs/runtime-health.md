@@ -49,7 +49,7 @@ Doctor uses the normal store selection rule. While a daemon is running, the sess
 
 Doctor opens existing databases read-only, without running migrations or requesting checkpoints. When a WAL exists, even an empty one, SQLite coordinates with other connections and may rebuild the shared-memory index (`-shm`). When the WAL is absent, the existing no-create reader reads the main file alone to avoid creating a WAL. A writer starting during that fallback can make the result stale or cause the read to fail. If the group scan cannot read all stores or times out, Doctor reports an incomplete check and omits missing-group warnings.
 
-Move unused settings to the intended section or remove them. Warnings leave the exit code unchanged. In `doctor --json`, each entry in `config_warnings` has `state` set to `"warning"` and a `message`. The field is absent when there are no such warnings.
+Move unused settings to the intended section or remove them. Warnings leave the exit code unchanged. In `doctor --json`, each entry in `config_warnings` has `state` set to `"warning"` and a `message`. The field is absent when there are no such warnings. It also names sandbox containers made by an older version that need one stop and start of their session.
 
 ## Descriptor budget
 

@@ -88,7 +88,11 @@ func (i *Instance) wakeConductorAfterSpawn() error {
 	}
 	// Recheck the pane immediately before input. Never clear a draft or send an
 	// interrupt.
-	guard := send.GuardComposerDraft(target, send.ComposerGuardOptions{Strip: tmux.StripANSI})
+	draft := send.ComposerDraftReader(send.ComposerDraft)
+	if IsCodexCompatible(i.Tool) {
+		draft = send.CodexComposerDraft // every row in the box is someone's text
+	}
+	guard := send.GuardComposerDraft(target, send.ComposerGuardOptions{Strip: tmux.StripANSI, Draft: draft})
 	if guard.Refused {
 		return fmt.Errorf("conductor process started but recovery was not sent: composer occupied or unreadable")
 	}
@@ -103,23 +107,23 @@ func (i *Instance) wakeConductorAfterSpawn() error {
 	// The first Enter needs the composer itself to hold exactly the body
 	// (classifyConductorRecoveryComposer), not the body anywhere on the
 	// screen: a menu that echoes it is not the composer.
-	err = target.pane.SendKeysAndEnterChecked(message, target.CapturePaneFresh, conductorRecoveryFirstEnterCheck(message))
+	err = target.pane.SendKeysAndEnterChecked(message, target.CapturePaneFresh, conductorRecoveryFirstEnterCheck(i.Tool, message))
 	if err != nil {
 		return fmt.Errorf("conductor process started but recovery submission is uncertain (not retried): %w", err)
 	}
-	return confirmConductorRecoverySubmitted(target, message)
+	return confirmConductorRecoverySubmitted(target, i.Tool, message)
 }
 
 // conductorRecoveryFirstEnterCheck is the check before the recovery's first
 // Enter: the composer itself must hold exactly the body
 // (classifyConductorRecoveryComposer), not the body somewhere on the screen.
 // Text echoed in a menu or the transcript is not the composer.
-func conductorRecoveryFirstEnterCheck(message string) tmux.PostPasteCheck {
+func conductorRecoveryFirstEnterCheck(tool, message string) tmux.PostPasteCheck {
 	return func(raw string, captureErr error) (bool, error) {
 		if captureErr != nil {
 			return false, captureErr
 		}
-		if classifyConductorRecoveryComposer(raw, nil, message) != recoveryComposerHoldsBody {
+		if classifyConductorRecoveryComposer(tool, raw, nil, message) != recoveryComposerHoldsBody {
 			return false, fmt.Errorf("composer does not hold the recovery body; Enter withheld")
 		}
 		return true, nil
@@ -159,18 +163,18 @@ const (
 // it twice. Enter is resent at most len(conductorRecoveryEnterBackoff)
 // times. An unreadable composer, or one holding anything else, stops at once
 // and is reported as uncertain.
-func confirmConductorRecoverySubmitted(target conductorRecoverySubmitTarget, message string) error {
+func confirmConductorRecoverySubmitted(target conductorRecoverySubmitTarget, tool, message string) error {
 	for attempt := 0; ; attempt++ {
 		deadline := time.Now().Add(conductorRecoveryClearWindow)
 		for time.Now().Before(deadline) {
 			time.Sleep(conductorRecoveryClearPoll)
 			raw, err := target.CapturePaneFresh()
-			if classifyConductorRecoveryComposer(raw, err, message) == recoveryComposerEmpty {
+			if classifyConductorRecoveryComposer(tool, raw, err, message) == recoveryComposerEmpty {
 				return nil
 			}
 		}
 		raw, err := target.CapturePaneFresh()
-		switch classifyConductorRecoveryComposer(raw, err, message) {
+		switch classifyConductorRecoveryComposer(tool, raw, err, message) {
 		case recoveryComposerEmpty:
 			return nil
 		case recoveryComposerUnreadable:
@@ -185,7 +189,7 @@ func confirmConductorRecoverySubmitted(target conductorRecoverySubmitTarget, mes
 		cleared := false
 		err = target.SendEnterChecked(func() error {
 			raw, err := target.CapturePaneFresh()
-			switch classifyConductorRecoveryComposer(raw, err, message) {
+			switch classifyConductorRecoveryComposer(tool, raw, err, message) {
 			case recoveryComposerHoldsBody:
 				return nil
 			case recoveryComposerEmpty:
@@ -210,16 +214,22 @@ var errConductorRecoveryCleared = errors.New("composer cleared")
 // classifyConductorRecoveryComposer reads one fresh frame. Only a composer
 // whose whole content is the verified recovery body is eligible for another
 // Enter.
-func classifyConductorRecoveryComposer(raw string, captureErr error, message string) conductorRecoveryComposerState {
+func classifyConductorRecoveryComposer(tool, raw string, captureErr error, message string) conductorRecoveryComposerState {
 	if captureErr != nil {
 		return recoveryComposerUnreadable
 	}
-	draft, visible := send.ComposerDraft(raw, tmux.StripANSI)
+	draft, visible := conductorRecoveryReader(tool)(raw, tmux.StripANSI)
 	if !visible {
 		return recoveryComposerUnreadable
 	}
 	if draft == "" {
 		return recoveryComposerEmpty
+	}
+	if IsCodexCompatible(tool) {
+		if codexComposerIsBody(raw, message) {
+			return recoveryComposerHoldsBody
+		}
+		return recoveryComposerOther
 	}
 	if conductorRecoveryComposerIsBody(tmux.StripANSI(raw), draft, message) {
 		return recoveryComposerHoldsBody
@@ -262,7 +272,7 @@ func conductorRecoveryTurnEnabled() bool {
 }
 
 func conductorRecoveryPromptSafe(tool, raw string) bool {
-	draft, visible := send.ComposerDraft(raw, tmux.StripANSI)
+	draft, visible := conductorRecoveryReader(tool)(raw, tmux.StripANSI)
 	if !visible || draft != "" {
 		return false
 	}
@@ -293,7 +303,7 @@ func waitForConductorRecoveryPrompt(target send.ComposerGuardTarget, tool string
 	for time.Now().Before(deadline) {
 		raw, err := target.CapturePaneFresh()
 		if err == nil {
-			if draft, visible := send.ComposerDraft(raw, tmux.StripANSI); visible && draft != "" {
+			if draft, visible := conductorRecoveryReader(tool)(raw, tmux.StripANSI); visible && draft != "" {
 				return fmt.Errorf("composer occupied")
 			}
 			detectorTool := tool
