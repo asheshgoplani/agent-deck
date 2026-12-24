@@ -1,0 +1,24 @@
+Disconnected. No turn is running.
+To reconnect, run:
+  [36mcodex resume 01a2a5b2-33b6-7932-a378-9cd02080dddb[39m
+› ^C
+› [CONDUCTOR RECOVERY] Run one bounded recovery turn: drain your durable inbox w
+ith agent-deck inbox drain self --json; read ./state.json and saved task/handoff
+ records; reconcile them with live child sessions and external completion receip
+ts. Continue only already-authorized unfinished work. Do not repeat completed ac
+tions, resend delivered messages, or relaunch work already running. Preserve com
+pletion/dedup records. Report blockers; if nothing actionable remains, wait. Rec
+overy token: 0a1b2c3d-1798070000.
+
+
+
+
+
+
+
+
+
+
+
+
+
