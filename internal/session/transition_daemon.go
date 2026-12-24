@@ -1238,7 +1238,7 @@ func (d *TransitionDaemon) seedTurnBaseline(profile string, byID map[string]*Ins
 		if signal == "" && strings.HasPrefix(lastHash, bootAttentionPrefix) {
 			// The last wake told a quiet boot's attention; its turn signal
 			// is still the empty one.
-			told, lastHash = lastHash, ""
+			told, lastHash = d.restoreAttentionClear(inst, lastHash), ""
 		}
 		if notified && (lastTo != to || lastHash != signal) &&
 			!(attentionClass(lastTo) == attentionClass(to) && d.codexRunRecordCovers(inst, to)) {
@@ -1363,6 +1363,8 @@ func (d *TransitionDaemon) recordTerminalTurns(
 			// hide it.
 			if attention := d.bootAttention(inst, to, hookStatuses[id], time.Now()); attention != "" {
 				key += "|" + attention
+			} else if s := d.bootPanes[id]; !s.clearAt.IsZero() {
+				d.notifier.markAttentionClear(id, s.since, s.clearAt)
 			}
 		}
 		previous, known := seen[id]

@@ -606,10 +606,9 @@ func splitBootAttentionID(id string) (bootKind string, at time.Time, ok bool) {
 // bootAttention give told for it from now on. A daemon that was down cannot
 // see a pane close and open again: a pane attention of the same boot and kind
 // is the told one. A blocking hook is the told one when it is the same event
-// (its name is part of the kind) at the same time, within the slack between
-// the hook file's time and its history line's.
+// (toldHookEvent).
 func (d *TransitionDaemon) adoptToldAttention(id, current, told string) bool {
-	curKind, curAt, ok := splitBootAttentionID(current)
+	curKind, _, ok := splitBootAttentionID(current)
 	toldKind, toldAt, ok2 := splitBootAttentionID(told)
 	if !ok || !ok2 || curKind != toldKind {
 		return false
@@ -617,16 +616,8 @@ func (d *TransitionDaemon) adoptToldAttention(id, current, told string) bool {
 	s := d.bootPanes[id]
 	switch {
 	case strings.Contains(curKind, ":hook:"):
-		if diff := curAt.Sub(toldAt); diff > sameHookEventSlack || diff < -sameHookEventSlack {
+		if !toldHookEvent(id, s.hook.event, toldAt).same(s.hook) {
 			return false
-		}
-		if !curAt.Equal(toldAt) {
-			// The told event has its own history line: current is another.
-			for _, ev := range restartHookHistory(id) {
-				if ev.At.Equal(toldAt) && hookEventBlocksTurn(ev.Event) {
-					return false
-				}
-			}
 		}
 		s.hookAt = toldAt
 	default:
@@ -654,12 +645,41 @@ func (d *TransitionDaemon) keepUnreadAttention(inst *Instance, told string) bool
 	s.since, s.last = since, told
 	if strings.HasPrefix(kind, "pane:") {
 		s.pane, s.paneAt = kind, at
+	} else if event, ok := strings.CutPrefix(kind, "hook:"); ok {
+		s.hookAt, s.hook = at, toldHookEvent(inst.ID, event, at)
 	}
 	if d.bootPanes == nil {
 		d.bootPanes = map[string]bootPaneSample{}
 	}
 	d.bootPanes[inst.ID] = s
 	return true
+}
+
+// toldHookEvent is the blocking hook event a wake named by at: the first
+// history line that fits (a later one is another event), else the hook file's.
+func toldHookEvent(id, event string, at time.Time) blockingHookEvent {
+	for _, ev := range restartHookHistory(id) {
+		if strings.EqualFold(strings.TrimSpace(ev.Event), event) && fileThenHistory(at, ev.At) {
+			return blockingHookEvent{event: event, histAt: ev.At}
+		}
+	}
+	return blockingHookEvent{event: event, fileAt: at}
+}
+
+// restoreAttentionClear returns told, the last wake's identity, or "" when the
+// old daemon saw it answered (markAttentionClear). The new one then starts from
+// that clear pane: told hides no later menu and is not told again.
+func (d *TransitionDaemon) restoreAttentionClear(inst *Instance, told string) string {
+	kind, at, ok := splitBootAttentionID(told)
+	if !ok || !strings.HasSuffix(kind, ":clear") {
+		return told
+	}
+	if d.bootPanes == nil {
+		d.bootPanes = map[string]bootPaneSample{}
+	}
+	since, _ := quietBootSince(inst) // a clear pane of an earlier boot answers nothing in this one
+	d.bootPanes[inst.ID] = bootPaneSample{since: since, clearAt: at}
+	return ""
 }
 
 // blockingHookEvent is one PermissionRequest or blocking Notification, as
