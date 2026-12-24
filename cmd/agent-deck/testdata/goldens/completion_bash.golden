@@ -28,7 +28,7 @@ _agent_deck_completion() {
         return 0
     fi
     if ((cword == start)); then
-        COMPREPLY=($(compgen -W 'add list ls remove rm rename mv status update launch try accounts web connect debug-dump perf migrate-paths uninstall run-task feedback telegram-doctor version help completion profile inbox msg session fleet mcp plugin skill secret group conductor agents agent watcher voice needs-me openclaw oc remote worktree wt provider open switch todo file costs discover stats hooks codex-hooks gemini-hooks hermes-hooks cursor-hooks tmux-hooks pi-hooks deepseek kimi-hooks' -- "$cur"))
+        COMPREPLY=($(compgen -W 'add list ls remove rm rename mv status update launch try accounts web connect debug-dump perf migrate-paths uninstall run-task feedback telegram-doctor version help completion profile inbox msg session fleet autostart mcp plugin skill secret group conductor agents agent watcher voice needs-me openclaw oc remote worktree wt provider open switch todo file costs discover stats hooks codex-hooks gemini-hooks hermes-hooks cursor-hooks tmux-hooks pi-hooks deepseek kimi-hooks' -- "$cur"))
         return 0
     fi
 
@@ -96,6 +96,14 @@ _agent_deck_completion() {
         fleet)
             if ((cword == start + 1)); then
                 COMPREPLY=($(compgen -W 'status recover' -- "$cur"))
+                return 0
+            fi
+            sub=${words[start+1]}
+            arg_index=$((cword - start - 2))
+            ;;
+        autostart)
+            if ((cword == start + 1)); then
+                COMPREPLY=($(compgen -W 'list enable disable status install uninstall run' -- "$cur"))
                 return 0
             fi
             sub=${words[start+1]}
@@ -339,6 +347,9 @@ _agent_deck_completion() {
     case "$cmd:$sub:$arg_index" in
         agent:show:0) kind=agents ;;
         agents:show:0) kind=agents ;;
+        autostart:disable:0) kind=sessions ;;
+        autostart:enable:0) kind=sessions ;;
+        autostart:list:0) kind=sessions ;;
         conductor:move:0) kind=sessions ;;
         group:change:0) kind=groups ;;
         group:change:1) kind=groups ;;

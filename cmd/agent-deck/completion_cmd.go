@@ -178,6 +178,15 @@ var completionTree = []completionNode{
 	},
 	{name: "fleet", subs: []string{"status", "recover"}},
 	{
+		name: "autostart",
+		subs: []string{"list", "enable", "disable", "status", "install", "uninstall", "run"},
+		args: map[string][]argKind{
+			"list":    {argSession},
+			"enable":  {argSession},
+			"disable": {argSession},
+		},
+	},
+	{
 		name: "mcp",
 		subs: []string{"list", "attached", "attach", "detach", "server"},
 		args: map[string][]argKind{

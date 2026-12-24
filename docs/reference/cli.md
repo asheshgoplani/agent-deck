@@ -15,6 +15,14 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`agent show`](#agent-deck-agent-show)
 - [`agents`](#agent-deck-agents)
 - [`ask`](#agent-deck-ask)
+- [`autostart`](#agent-deck-autostart)
+  - [`autostart disable`](#agent-deck-autostart-disable)
+  - [`autostart enable`](#agent-deck-autostart-enable)
+  - [`autostart install`](#agent-deck-autostart-install)
+  - [`autostart list`](#agent-deck-autostart-list)
+  - [`autostart run`](#agent-deck-autostart-run)
+  - [`autostart status`](#agent-deck-autostart-status)
+  - [`autostart uninstall`](#agent-deck-autostart-uninstall)
 - [`browser`](#agent-deck-browser)
 - [`codex-hooks`](#agent-deck-codex-hooks)
 - [`completion`](#agent-deck-completion)
@@ -344,6 +352,7 @@ Commands:
   file read        Print a file under [web] file_link_roots [--json]
   file roots       List [web] file_link_roots [--json]
   fleet            Detect and recover from a fleet-wide session death
+  autostart        Manage opt-in, once-per-boot session autostart
   mcp              Manage MCP servers
   skill            Manage project skills
   secret           Store API keys for sessions (env = { KEY = "secret:NAME" })
@@ -812,6 +821,157 @@ Dialog side (the app, the TUI, the owner):
 Output: secret "stored scope/NAME (replaced=no, by app)"; choice and text the
 answer only. Exit codes: 0 stored or answered, 2 refused, 3 cancelled,
 4 timed out, 5 nothing can show it (or no vault on this host), 1 other error.
+```
+
+## agent-deck autostart
+
+```text
+Usage: agent-deck autostart [command] [options]
+
+Manage opt-in, once-per-boot session autostart.
+Only local, non-archived sessions you explicitly enable are started
+after a reboot, at most once per boot per enable toggle.
+
+Commands:
+  list                List sessions and their autostart policy (default)
+  enable <id|title>   Opt a local session into once-per-boot autostart
+  disable <id|title>  Remove a session from autostart (never stops a running session)
+  status              Show boot service state and current-boot summary
+  install             Install and enable the per-user boot service (systemd / launchd)
+  uninstall           Disable and remove the per-user boot service
+  run                 Run the autostart reconciliation daemon (or --once)
+
+Examples:
+  agent-deck autostart
+  agent-deck autostart enable my-project
+  agent-deck autostart disable my-project
+  agent-deck autostart install --dry-run
+  agent-deck autostart install
+  agent-deck autostart status --json
+  agent-deck autostart run --once
+```
+
+## agent-deck autostart disable
+
+```text
+Usage: agent-deck autostart disable <id|title> [options]
+
+Remove a session from once-per-boot autostart.
+Does not stop a running session; also clears stale deleted entries.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
+## agent-deck autostart enable
+
+```text
+Usage: agent-deck autostart enable <id|title> [options]
+
+Opt a local, non-archived session into once-per-boot autostart.
+Matches only an exact session ID or unique exact title.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
+## agent-deck autostart install
+
+```text
+Usage: agent-deck autostart install [options]
+
+Install and enable the per-user autostart boot service
+(systemd user service on Linux, launchd LaunchAgent on macOS).
+
+Options:
+  -dry-run
+    	Print the service file and commands without executing them
+  -json
+    	Output as JSON
+  -profile-only
+    	Pin the service to only the selected profile instead of all profiles
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
+## agent-deck autostart list
+
+```text
+Usage: agent-deck autostart list [id|title] [options]
+
+List local sessions and their boot autostart policy.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
+## agent-deck autostart run
+
+```text
+Usage: agent-deck autostart run [options]
+
+Run the opt-in, once-per-boot session autostart reconciler.
+Invoked by the installed systemd/launchd service, or manually with --once.
+
+Options:
+  -all-profiles
+    	Reconcile every existing profile with autostart entries
+  -json
+    	Output pass result as JSON (with --once)
+  -max-attempts int
+    	Maximum start attempts per session per boot (default 3)
+  -once
+    	Run a single reconciliation pass and exit
+  -poll duration
+    	Interval between daemon scan passes (default 15s)
+  -retry duration
+    	Minimum delay between failed start attempts for a session (default 1m0s)
+```
+
+## agent-deck autostart status
+
+```text
+Usage: agent-deck autostart status [options]
+
+Report boot service installation state and current-boot summary.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
+## agent-deck autostart uninstall
+
+```text
+Usage: agent-deck autostart uninstall [options]
+
+Disable and remove the per-user autostart boot service.
+Per-session autostart selections are preserved.
+
+Options:
+  -dry-run
+    	Print removal steps without executing them
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
 ```
 
 ## agent-deck browser

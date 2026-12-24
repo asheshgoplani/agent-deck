@@ -692,6 +692,9 @@ func main() {
 		case "fleet":
 			handleFleet(profile, args[1:])
 			return
+		case "autostart":
+			handleAutostart(profile, args[1:])
+			return
 		case "mcp":
 			handleMCP(profile, args[1:])
 			return
@@ -2001,7 +2004,7 @@ var storeRootQuietCommands = map[string]bool{
 var commandRegistry = map[string]bool{
 	"add": true, "accounts": true, "harness": true, "limits": true, "doctor": true, "perf": true, "health": true, "list": true, "ls": true, "remove": true, "rm": true,
 	"rename": true, "mv": true, "status": true, "profile": true, "update": true,
-	"session": true, "fleet": true, "mcp": true, "plugin": true, "skill": true, "secret": true, "secrets": true, "mcp-proxy": true,
+	"session": true, "fleet": true, "autostart": true, "mcp": true, "plugin": true, "skill": true, "secret": true, "secrets": true, "mcp-proxy": true,
 	"group": true, "try": true, "launch": true, "conductor": true,
 	"agents": true, "agent": true,
 	"telegram-doctor": true, "watcher": true, "openclaw": true, "oc": true,
@@ -5352,6 +5355,7 @@ func printHelp() {
 	fmt.Println("  file read        Print a file under [web] file_link_roots [--json]")
 	fmt.Println("  file roots       List [web] file_link_roots [--json]")
 	fmt.Println("  fleet            Detect and recover from a fleet-wide session death")
+	fmt.Println("  autostart        Manage opt-in, once-per-boot session autostart")
 	fmt.Println("  mcp              Manage MCP servers")
 	fmt.Println("  skill            Manage project skills")
 	fmt.Println("  secret           Store API keys for sessions (env = { KEY = \"secret:NAME\" })")
