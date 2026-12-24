@@ -2005,7 +2005,9 @@ func (h *Home) renderHelpBarMinimal() string {
 		contextKeys = renderKeys(newKey, quickKey, importKey, groupKey)
 	} else if h.cursor >= 0 && h.cursor < len(h.flatItems) {
 		item := h.flatItems[h.cursor]
-		if item.Type == session.ItemTypeGroup {
+		if item.Type == session.ItemTypeRemoteGroup && item.Level == 0 {
+			contextKeys = renderKeys("⏎", restartKey, newKey, quickKey, groupKey)
+		} else if item.Type == session.ItemTypeGroup || item.Type == session.ItemTypeRemoteGroup {
 			contextKeys = renderKeys("⏎", newKey, quickKey, groupKey)
 		} else {
 			contextKeys = renderKeys("⏎", newKey, quickKey, restartKey)
@@ -2100,8 +2102,13 @@ func (h *Home) renderHelpBarCompact() string {
 		}
 	} else if h.cursor >= 0 && h.cursor < len(h.flatItems) {
 		item := h.flatItems[h.cursor]
-		if item.Type == session.ItemTypeGroup {
+		if item.Type == session.ItemTypeGroup || item.Type == session.ItemTypeRemoteGroup {
 			contextHints = append(contextHints, h.helpKeyShort("⏎", "Toggle"))
+			if item.Type == session.ItemTypeRemoteGroup && item.Level == 0 {
+				if key := h.actionKey(hotkeyRestart); key != "" {
+					contextHints = append(contextHints, h.helpKeyShort(key, "Retry"))
+				}
+			}
 			if newQuickKey != "" {
 				contextHints = append(contextHints, h.helpKeyShort(newQuickKey, "New"))
 			}
@@ -2114,7 +2121,7 @@ func (h *Home) renderHelpBarCompact() string {
 				contextHints = append(contextHints, h.helpKeyShort(key, "Restart"))
 			}
 			if key := h.actionKey(hotkeyPromptSession); key != "" {
-				contextHints = append(contextHints, h.helpKeyShort(key, "Send"))
+				contextHints = append(contextHints, h.helpKeyShort(key, "Msg"))
 			}
 			if item.Session != nil && h.sessionCanRestartFresh(item.Session) && restartFreshKey != "" {
 				contextHints = append(contextHints, h.helpKeyShort(restartFreshKey, "Fresh"))
@@ -2140,17 +2147,22 @@ func (h *Home) renderHelpBarCompact() string {
 					contextHints = append(contextHints, h.helpKeyShort(key, h.previewModeShort()))
 				}
 			}
-			if key := h.actionKey(hotkeyCopyOutput); key != "" {
-				contextHints = append(contextHints, h.helpKeyShort(key, "Copy"))
-			}
-			if key := h.actionKey(hotkeyCopyPane); key != "" {
-				contextHints = append(contextHints, h.helpKeyShort(key, "Copy pane"))
+			localSession := item.Type == session.ItemTypeSession && item.Session != nil
+			if localSession {
+				if key := h.actionKey(hotkeyCopyOutput); key != "" {
+					contextHints = append(contextHints, h.helpKeyShort(key, "Copy"))
+				}
+				if key := h.actionKey(hotkeyCopyPane); key != "" {
+					contextHints = append(contextHints, h.helpKeyShort(key, "Copy pane"))
+				}
 			}
 			if key := h.actionKey(hotkeySendOutput); key != "" {
 				contextHints = append(contextHints, h.helpKeyShort(key, "Send"))
 			}
-			if key := h.actionKey(hotkeyEditNotes); key != "" {
-				contextHints = append(contextHints, h.helpKeyShort(key, "Notes"))
+			if localSession {
+				if key := h.actionKey(hotkeyEditNotes); key != "" {
+					contextHints = append(contextHints, h.helpKeyShort(key, "Notes"))
+				}
 			}
 		}
 	}
@@ -2292,7 +2304,19 @@ func (h *Home) renderHelpBarFull() string {
 		}
 	} else if h.cursor >= 0 && h.cursor < len(h.flatItems) {
 		item := h.flatItems[h.cursor]
-		if item.Type == session.ItemTypeGroup {
+		if item.Type == session.ItemTypeRemoteGroup {
+			contextTitle = "Remote"
+			primaryHints = append(primaryHints, h.helpKey("Enter", "Toggle"))
+			if item.Level == 0 && restartKey != "" {
+				primaryHints = append(primaryHints, h.helpKey(restartKey, "Retry"))
+			}
+			if newQuickKey != "" {
+				primaryHints = append(primaryHints, h.helpKey(newQuickKey, "New/Quick"))
+			}
+			if groupKey != "" {
+				primaryHints = append(primaryHints, h.helpKey(groupKey, "Group"))
+			}
+		} else if item.Type == session.ItemTypeGroup {
 			contextTitle = "Group"
 			primaryHints = append(primaryHints, h.helpKey("Tab", "Toggle"))
 			if newQuickKey != "" {
@@ -2351,9 +2375,10 @@ func (h *Home) renderHelpBarFull() string {
 				item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil) {
 				primaryHints = append(primaryHints, h.helpKey(openShellHereKey, "Shell"))
 			}
-			if item.Type == session.ItemTypeSession && item.Session != nil {
+			if (item.Type == session.ItemTypeSession && item.Session != nil) ||
+				(item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil) {
 				if key := h.actionKey(hotkeyPromptSession); key != "" {
-					primaryHints = append(primaryHints, h.helpKey(key, "Send"))
+					primaryHints = append(primaryHints, h.helpKey(key, "Msg"))
 				}
 				if key := h.actionKey(hotkeyQueueMessage); key != "" {
 					primaryHints = append(primaryHints, h.helpKey(key, "Queue"))
@@ -2364,16 +2389,17 @@ func (h *Home) renderHelpBarFull() string {
 					primaryHints = append(primaryHints, h.helpKey(editPathsKey, "Paths"))
 				}
 			}
-			if copyKey != "" {
+			localSession := item.Type == session.ItemTypeSession && item.Session != nil
+			if localSession && copyKey != "" {
 				primaryHints = append(primaryHints, h.helpKey(copyKey, "Copy"))
 			}
-			if copyPaneKey != "" {
+			if localSession && copyPaneKey != "" {
 				primaryHints = append(primaryHints, h.helpKey(copyPaneKey, "Copy pane"))
 			}
 			if sendKey != "" {
 				primaryHints = append(primaryHints, h.helpKey(sendKey, "Send"))
 			}
-			if notesKey != "" {
+			if localSession && notesKey != "" {
 				primaryHints = append(primaryHints, h.helpKey(notesKey, "Notes"))
 			}
 			if renameKey != "" {

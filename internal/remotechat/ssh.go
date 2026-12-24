@@ -42,8 +42,10 @@ const (
 type SSHRemote struct {
 	Runner Runner
 
-	mu        sync.Mutex
-	keyProbed bool // the remote's `session send --help` lists --idempotency-key
+	mu          sync.Mutex
+	keyProbed   bool // the remote's `session send --help` lists --idempotency-key and --message-sha256
+	nowProbed   bool // the remote's `session send --help` lists --no-wait and --message-sha256
+	draftProbed bool // the remote's `session send --help` lists --draft, --require-input-prompt and --message-sha256
 }
 
 // cappedBuffer fails a write past max instead of growing without bound,
@@ -71,15 +73,21 @@ func (c *cappedBuffer) Len() int       { return c.buf.Len() }
 
 // headWriter keeps the first max bytes (diagnostics) and accepts the rest
 // without storing it, so a chatty stderr never fails the command. Like
-// cappedBuffer it has only Write.
+// cappedBuffer it has only Write. over reports whether any bytes were dropped.
 type headWriter struct {
-	buf bytes.Buffer
-	max int
+	buf  bytes.Buffer
+	max  int
+	over bool
 }
 
 func (h *headWriter) Write(p []byte) (int, error) {
 	if room := h.max - h.buf.Len(); room > 0 {
+		if len(p) > room {
+			h.over = true
+		}
 		h.buf.Write(p[:min(room, len(p))])
+	} else if len(p) > 0 {
+		h.over = true
 	}
 	return len(p), nil
 }
@@ -263,8 +271,12 @@ func (r *SSHRemote) Follow(ctx context.Context, session, after string, fn func(j
 // that failed on the link is retried with the next send, and is reported
 // as the link failure, not as an old remote.
 func (r *SSHRemote) supportsKey(ctx context.Context) error {
+	return r.probeSendFlags(ctx, &r.keyProbed, "-idempotency-key", "-message-sha256")
+}
+
+func (r *SSHRemote) probeSendFlags(ctx context.Context, cached *bool, required ...string) error {
 	r.mu.Lock()
-	probed := r.keyProbed
+	probed := *cached
 	r.mu.Unlock()
 	if probed {
 		return nil
@@ -273,20 +285,63 @@ func (r *SSHRemote) supportsKey(ctx context.Context) error {
 	errOut := &headWriter{max: 1 << 20}
 	err := r.Runner.RunIO(ctx, nil, out, errOut, "session", "send", "--help")
 	help := out.String() + errOut.String()
-	if strings.Contains(help, "-idempotency-key") && strings.Contains(help, "-message-sha256") {
-		r.mu.Lock()
-		r.keyProbed = true
-		r.mu.Unlock()
-		return nil
+	if err == nil && !out.over && !errOut.over && strings.Contains(help, "Usage:") {
+		hasAll := true
+		for _, flag := range required {
+			if !helpListsOption(help, flag) {
+				hasAll = false
+				break
+			}
+		}
+		if hasAll {
+			r.mu.Lock()
+			*cached = true
+			r.mu.Unlock()
+			return nil
+		}
+		return ErrUnsupported
+	}
+	if err == nil {
+		// Exit 0 with truncated output or missing Usage: cannot confirm flags.
+		return ErrUnsupported
 	}
 	var exitErr *exec.ExitError
-	if err != nil && !strings.Contains(help, "Usage:") && !(errors.As(err, &exitErr) && exitErr.ExitCode() > 0 && exitErr.ExitCode() != 255) {
+	if !strings.Contains(help, "Usage:") && !(errors.As(err, &exitErr) && exitErr.ExitCode() > 0 && exitErr.ExitCode() != 255) {
 		// The link failed (ssh's 255, a signal, a deadline): try again
-		// with the next send. A remote exit (127: no agent-deck there)
-		// is an answer.
+		// with the next send. A remote exit (1..254, e.g. 127: no agent-deck
+		// there) is an answer.
 		return fmt.Errorf("remote help probe failed: %w", err)
 	}
 	return ErrUnsupported
+}
+
+// helpListsOption reports whether help contains a real indented Go flag option
+// line (such as "  -draft" or "  --require-draft-composer") rather than a
+// substring in an arbitrary error or prose line.
+func helpListsOption(help, flagName string) bool {
+	opt := strings.TrimLeft(flagName, "-")
+	if opt == "" {
+		return false
+	}
+	for _, rawLine := range strings.Split(help, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if len(line) == 0 || (line[0] != ' ' && line[0] != '\t') {
+			continue
+		}
+		trimmed := strings.TrimLeft(line, " \t")
+		var rest string
+		var ok bool
+		if rest, ok = strings.CutPrefix(trimmed, "--"+opt); !ok {
+			rest, ok = strings.CutPrefix(trimmed, "-"+opt)
+		}
+		if !ok {
+			continue
+		}
+		if rest == "" || rest[0] == ' ' || rest[0] == '\t' || rest[0] == '=' || rest[0] == ',' {
+			return true
+		}
+	}
+	return false
 }
 
 // Send runs `session send <session> --queue --json --no-tag
@@ -317,6 +372,10 @@ func (r *SSHRemote) Send(ctx context.Context, session, text, key string) (SendRe
 		Reason      string `json:"reason"`
 		LandedRowID string `json:"landed_row_id"`
 		Settled     bool   `json:"settled"`
+		Muted       bool   `json:"muted"`
+		MutedUntil  string `json:"muted_until"`
+		TriggerID   string `json:"trigger_id"`
+		Note        string `json:"note"`
 		Error       string `json:"error"`
 	}
 	parseErr := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &ans)
@@ -338,6 +397,9 @@ func (r *SSHRemote) Send(ctx context.Context, session, text, key string) (SendRe
 	if runErr == nil {
 		// A JSON success without a send_id (a muted send): retrying would
 		// get the same answer.
+		if ans.Muted {
+			return SendReply{}, fmt.Errorf("%s: %w", mutedReason(ans.TriggerID, ans.MutedUntil, ans.Note), ErrNoSendID)
+		}
 		return SendReply{}, fmt.Errorf("remotechat: the remote send answered no send_id: %w", ErrNoSendID)
 	}
 	err := answerError(out, errOut, runErr)

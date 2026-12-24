@@ -86,6 +86,14 @@ func (p *PinnedPane) SendKeysChunkedChecked(content string, before func() error)
 	return p.s.sendKeysChunkedToTargetChecked(p.id, content, before)
 }
 
+// SendDraftChecked pastes content into the pinned pane as an unsent draft
+// through tmux's framed paste transport, never falling back to unframed
+// send-keys -l and never pressing Enter; before runs immediately before
+// paste-buffer.
+func (p *PinnedPane) SendDraftChecked(content string, before func() error) error {
+	return p.s.sendDraftToTargetChecked(p.id, content, before)
+}
+
 // SendCtrlCChecked sends Ctrl+C to the pinned pane after before passes.
 func (p *PinnedPane) SendCtrlCChecked(before func() error) error {
 	if err := beforeKeyBatch(before); err != nil {

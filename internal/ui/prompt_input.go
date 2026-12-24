@@ -9,14 +9,19 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // promptSubmitMsg sends a message to the selected session without attaching.
 // Delivery targets the session's managed agent pane, not a window sub-row.
+// A remote target carries remoteName and remoteSessionID instead of instanceID.
 type promptSubmitMsg struct {
-	instanceID string
-	text       string
-	queue      bool
+	instanceID      string
+	remoteName      string
+	remoteSessionID string
+	text            string
+	queue           bool
 }
 
 type promptEditorMsg struct {
@@ -26,14 +31,16 @@ type promptEditorMsg struct {
 
 // PromptInputDialog is a multiline composer anchored above the dashboard footer.
 type PromptInputDialog struct {
-	input       textarea.Model
-	visible     bool
-	width       int
-	height      int
-	instanceID  string
-	title       string
-	queue       bool
-	editorChord bool
+	input           textarea.Model
+	visible         bool
+	width           int
+	height          int
+	instanceID      string
+	remoteName      string
+	remoteSessionID string
+	title           string
+	queue           bool
+	editorChord     bool
 }
 
 // NewPromptInputDialog creates the inline prompt input (hidden).
@@ -48,10 +55,21 @@ func NewPromptInputDialog() *PromptInputDialog {
 	return &PromptInputDialog{input: ti}
 }
 
-// Show opens the input targeting the given session and focuses it.
+// Show opens the input targeting the given local session and focuses it.
 func (d *PromptInputDialog) Show(instanceID, title string) {
+	d.show(instanceID, "", "", title)
+}
+
+// ShowRemote opens the input targeting one session on a configured remote.
+func (d *PromptInputDialog) ShowRemote(remoteName, sessionID, title string) {
+	d.show("", remoteName, sessionID, termtext.CleanField(title))
+}
+
+func (d *PromptInputDialog) show(instanceID, remoteName, remoteSessionID, title string) {
 	d.visible = true
 	d.instanceID = instanceID
+	d.remoteName = remoteName
+	d.remoteSessionID = remoteSessionID
 	d.title = title
 	d.queue = false
 	d.editorChord = false
@@ -64,6 +82,8 @@ func (d *PromptInputDialog) Hide() {
 	d.visible = false
 	d.input.Blur()
 	d.instanceID = ""
+	d.remoteName = ""
+	d.remoteSessionID = ""
 	d.title = ""
 }
 
@@ -120,6 +140,8 @@ func (d *PromptInputDialog) Update(msg tea.KeyMsg) (*PromptInputDialog, tea.Cmd)
 	case "enter":
 		text := strings.TrimSpace(d.input.Value())
 		instanceID := d.instanceID
+		remoteName := d.remoteName
+		remoteSessionID := d.remoteSessionID
 		queue := d.queue
 		if text == "" {
 			d.Hide()
@@ -127,7 +149,13 @@ func (d *PromptInputDialog) Update(msg tea.KeyMsg) (*PromptInputDialog, tea.Cmd)
 		}
 		d.Hide()
 		return d, func() tea.Msg {
-			return promptSubmitMsg{instanceID: instanceID, text: text, queue: queue}
+			return promptSubmitMsg{
+				instanceID:      instanceID,
+				remoteName:      remoteName,
+				remoteSessionID: remoteSessionID,
+				text:            text,
+				queue:           queue,
+			}
 		}
 	default:
 		var cmd tea.Cmd

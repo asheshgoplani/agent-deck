@@ -348,6 +348,33 @@ func (s *Session) SendKeysChunkedChecked(content string, before func() error) er
 	return s.sendKeysChunkedToTargetChecked(s.Name, content, before)
 }
 
+// SendDraftChecked pastes content into the active window as an unsent draft.
+// Unlike SendKeysChunkedChecked, it always uses tmux's framed paste transport
+// (load-buffer + paste-buffer -p -r -d) and never degrades to unframed
+// send-keys -l or sends Enter, so untrusted text cannot submit itself.
+func (s *Session) SendDraftChecked(content string, before func() error) error {
+	return s.sendDraftToTargetChecked(s.Name, content, before)
+}
+
+func (s *Session) sendDraftToTargetChecked(target, content string, before func() error) error {
+	content = MessageText(content)
+	if strings.TrimSpace(content) == "" {
+		return errors.New("draft text is empty after stripping control sequences")
+	}
+	if len(content) > canonicalSafeBytes {
+		if ld, err := s.paneLineDiscipline(target); err == nil && ld.Canonical && ld.MaxLine > 0 {
+			if longest := longestLineBytes(content); longest > ld.MaxLine-1 {
+				return &CanonicalOverflowError{
+					LineBytes:  longest,
+					LimitBytes: ld.MaxLine,
+					TTY:        ld.TTY,
+				}
+			}
+		}
+	}
+	return s.pasteToTargetChecked(target, content, before)
+}
+
 // sendKeysChunkedToTarget is SendKeysChunked against an explicit tmux target.
 //
 // CR handling: CRLF and bare-CR line breaks are normalized to LF before the
