@@ -762,6 +762,9 @@ type Instance struct {
 
 	// One-shot prompt path claimed by cleanup at the end of this spawn.
 	spawnPromptPath atomic.Pointer[string]
+	// codexLaunch records the last Codex launch built on this instance, so
+	// appendSpawnPrompt never re-parses command text.
+	codexLaunch codexLaunchState
 
 	paneDeadExitStatusForTest func() (int, bool) // nil uses tmuxSession.PaneDeadExitStatus
 
