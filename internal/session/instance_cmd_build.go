@@ -45,7 +45,7 @@ func (i *Instance) buildClaudeLaunchCommand(baseCommand, message string, fresh b
 	if claudeCommandHasOwnEnvPrelude(i, baseCommand) {
 		return i.buildClaudeCommandBody(baseCommand, message, fresh)
 	}
-	envPrefix := i.buildEnvSourceCommand()
+	envPrefix := i.buildUngatedEnvSourceCommand()
 	cmd := i.buildClaudeCommandBody(baseCommand, message, fresh)
 	return envPrefix + cmd
 }
@@ -176,18 +176,9 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 		opts = NewClaudeOptions(userConfig)
 	}
 
-	// S8 (v1.7.40) defense-in-depth: non-channel-owning claude spawns
-	// wrap the final exec in `env -u TELEGRAM_*` so the child process
-	// is guaranteed to start without telegram env even if the shell
-	// unset in buildEnvSourceCommand is somehow bypassed. #1133
-	// broadens the flag list from TELEGRAM_STATE_DIR alone to every
-	// var in telegramEnvVarsToStrip. Empty string for conductors,
-	// explicit telegram channel owners, --inherit-telegram-env opt-in,
-	// and non-claude tools (see telegramStateDirStripExpr predicate).
-	execEnvPrefix := ""
-	if flags := telegramExecEnvStripFlags(i); flags != "" {
-		execEnvPrefix = "env " + flags + " "
-	}
+	// Defense in depth: the strips of the env prelude again, at the exec
+	// (claudeExecEnvPrefix).
+	execEnvPrefix := claudeExecEnvPrefix(i)
 
 	// If baseCommand is just "claude" (or a one-word wrapper), build the appropriate command
 	if baseCommand == "claude" || wrapper != "" {
@@ -378,7 +369,7 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 	// Command field itself (a distinct axis from GetClaudeCommandForInstance,
 	// which never sees an instance-level custom command — see its doc
 	// comment), so the F3 custom-command gate does not apply: pass false.
-	return i.buildEnvSourceCommand() + i.buildBashExportPrefix(false) + baseCommand
+	return i.buildUngatedEnvSourceCommand() + i.buildBashExportPrefix(false) + baseCommand
 }
 
 // buildBashExportPrefix builds the export prefix used in bash -c commands.
@@ -1790,7 +1781,7 @@ func (i *Instance) consumeForkStartCommand() string {
 // The prelude is built here, at start, like the fresh-start and resume
 // builders do, so it sees the instance as it is when it runs.
 func (i *Instance) consumeClaudeForkStartCommand() string {
-	return i.buildEnvSourceCommand() + i.consumeForkStartCommand()
+	return i.buildUngatedEnvSourceCommand() + i.consumeForkStartCommand()
 }
 
 // cursorTrustWorkspacePath returns the workspace path Cursor should trust for
@@ -1915,7 +1906,7 @@ func (i *Instance) buildClaudeResumeCommand() string {
 
 	// Source env files and init_script so resumed sessions have the same
 	// shell environment as freshly started ones (fixes #409).
-	envPrefix := i.buildEnvSourceCommand()
+	envPrefix := i.buildUngatedEnvSourceCommand()
 
 	// Get the configured Claude command (e.g., "claude", "cdw", "cdp"),
 	// resolved per instance: conductor > group (ancestor-walk) > global.
@@ -1959,6 +1950,13 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	// does not apply there (pass false), matching buildClaudeCommandWithMessage.
 	bashExportPrefix := i.buildBashExportPrefix(!customCommand && claudeCmd != "claude")
 
+	// A custom command may be an alias or a shell line, which `env` cannot
+	// run: like its first start it is covered by the prelude only.
+	execEnvPrefix := ""
+	if !customCommand {
+		execEnvPrefix = claudeExecEnvPrefix(i)
+	}
+
 	// Get per-session permission settings (falls back to config if not persisted)
 	opts := i.GetClaudeOptions()
 	if opts == nil {
@@ -1999,8 +1997,8 @@ func (i *Instance) buildClaudeResumeCommand() string {
 			slog.String("path", logging.SanitizeValue(i.ProjectPath)),
 			slog.String("reason", "identity_guard_fresh_session"))
 		i.launchesFresh.Store(freshStartObservable(claudeCmd))
-		return fmt.Sprintf("%s%s%s --session-id %s%s",
-			envPrefix, bashExportPrefix, claudeCmd, fresh, extraFlags)
+		return fmt.Sprintf("%s%s%s%s --session-id %s%s",
+			envPrefix, bashExportPrefix, execEnvPrefix, claudeCmd, fresh, extraFlags)
 	}
 
 	// #1815 / CodeQL go/log-injection: i.ClaudeSessionID, i.ID and
@@ -2104,13 +2102,13 @@ func (i *Instance) buildClaudeResumeCommand() string {
 					"agent-deck: resuming the copy of this conversation in the session folder; a Claude worktree may hold another copy: "+where))
 			}
 		}
-		return fmt.Sprintf("%s%s%sexec %s --resume %s%s",
-			envPrefix, bashExportPrefix, resumeNotice, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+		return fmt.Sprintf("%s%s%sexec %s%s --resume %s%s",
+			envPrefix, bashExportPrefix, resumeNotice, execEnvPrefix, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 	}
 	if moved.Dir != "" {
 		// `claude --resume` reads the project dir of its own cwd (#3326).
-		return fmt.Sprintf("%s%scd %s && exec %s --resume %s%s",
-			envPrefix, bashExportPrefix, shellescape.Quote(moved.Dir), claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+		return fmt.Sprintf("%s%scd %s && exec %s%s --resume %s%s",
+			envPrefix, bashExportPrefix, shellescape.Quote(moved.Dir), execEnvPrefix, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 	}
 	// Session was never interacted with - use --session-id to create fresh session.
 	i.launchesFresh.Store(freshStartObservable(claudeCmd))
@@ -2121,6 +2119,6 @@ func (i *Instance) buildClaudeResumeCommand() string {
 		notice = fmt.Sprintf("printf '%%s\\n' %s >&2; ",
 			shellescape.Quote("agent-deck: starting a new conversation: "+moved.Notice))
 	}
-	return fmt.Sprintf("%s%s%sexec %s --session-id %s%s",
-		envPrefix, bashExportPrefix, notice, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+	return fmt.Sprintf("%s%s%sexec %s%s --session-id %s%s",
+		envPrefix, bashExportPrefix, notice, execEnvPrefix, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 }

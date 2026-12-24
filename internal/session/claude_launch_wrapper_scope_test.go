@@ -41,7 +41,7 @@ func TestClaudeLaunchWrapperNeverRewritesCommand(t *testing.T) {
 			inst.ClaudeDetectedAt = time.Now()
 			restart := inst.buildClaudeResumeCommand()
 			require.Equal(t, tc.command, inst.Command, "restart rewrote Command")
-			require.NotContains(t, restart, "exec claude ", "restart dropped the wrapper")
+			require.NotContains(t, restart, " claude ", "restart dropped the wrapper")
 			require.Contains(t, restart, inst.ClaudeSessionID)
 
 			fresh := inst.buildClaudeLaunchCommand(inst.Command, "", true)
@@ -53,8 +53,8 @@ func TestClaudeLaunchWrapperNeverRewritesCommand(t *testing.T) {
 			require.Equal(t, tc.command, inst.Command, "fork rewrote the source's Command")
 			if tc.managed {
 				require.Equal(t, tc.command, child.Command, "a local fork keeps the source's wrapper as written")
-				require.NotContains(t, fork, "exec claude ")
-				require.NotContains(t, child.buildClaudeResumeCommand(), "exec claude ")
+				require.NotContains(t, fork, " claude ")
+				require.NotContains(t, child.buildClaudeResumeCommand(), " claude ")
 			} else {
 				require.Equal(t, fork, child.Command, "a non-managed fork is built as on main")
 			}

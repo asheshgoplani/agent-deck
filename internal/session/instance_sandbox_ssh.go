@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -185,7 +186,12 @@ func isBuiltinAgentTool(tool string) bool {
 // exitToShellEnabled resolves the exit-to-shell toggle for this instance.
 // Per-session override (Instance.ExitToShell) wins; otherwise the global
 // [shell] exit_to_shell config flag applies. Default is OFF (opt-in). #1161.
+// Neither applies to a conductor, including an old record that only its title
+// names: its pane ends with its agent.
 func (i *Instance) exitToShellEnabled() bool {
+	if i.IsConductor || i.ResolveConductorName() != "" {
+		return false
+	}
 	if i.ExitToShell != nil {
 		return *i.ExitToShell
 	}
@@ -210,13 +216,15 @@ func (i *Instance) exitToShellEnabled() bool {
 // (issue #2556). Agents that do not exec (gemini, codex, pi, …) are
 // unaffected by the strip and simply get the suffix appended.
 //
-// No-op when the flag is off, the command is empty, the session is sandboxed
-// (docker exec owns the in-container process), or the tool is not a built-in
-// agent. Resume is unaffected: i.ClaudeSessionID is captured in Go before the
+// No-op when the flag is off, the command is empty, the session is a conductor
+// or sandboxed (docker exec owns the in-container process), the session runs
+// over ssh (from this host a leftover shell there looks like the agent, so a
+// later message would run as a command; SpawnWarning says so), or the tool is
+// not a built-in agent. Resume is unaffected: i.ClaudeSessionID is captured in Go before the
 // command is built, so the `--session-id`/`--resume` id still targets the same
 // session after the shell detour.
 func (i *Instance) wrapExitToShell(command string) string {
-	if command == "" || i.IsSandboxed() || !i.exitToShellEnabled() || !isBuiltinAgentTool(i.Tool) {
+	if command == "" || i.IsSandboxed() || i.IsSSH() || !i.exitToShellEnabled() || !isBuiltinAgentTool(i.Tool) {
 		return command
 	}
 	spans, ok := shellwords.CommandSpans(command)
@@ -276,17 +284,9 @@ func (i *Instance) wrapLaunchShell(command string) string {
 }
 
 func (i *Instance) wrapLaunchShellWithHandoff(command string, needsBash bool) string {
-	if command == "" || i.IsSandboxed() || !i.launchShellEnabled() {
+	shell := i.launchShellPath()
+	if command == "" || shell == "" {
 		return command
-	}
-	// Don't wrap shell sessions or SSH sessions
-	if i.Tool == "shell" || i.SSHHost != "" {
-		return command
-	}
-	// Get the shell from environment, default to bash
-	shell := os.Getenv("SHELL")
-	if shell == "" {
-		shell = "/bin/bash"
 	}
 	switch base := filepath.Base(shell); base {
 	case "fish", "csh", "tcsh":
@@ -314,6 +314,20 @@ func (i *Instance) wrapLaunchShellWithHandoff(command string, needsBash bool) st
 		return fmt.Sprintf("%s -il -c 'if [ -f ~/.bashrc ]; then source ~/.bashrc; fi; %s'", shell, escaped)
 	}
 	return fmt.Sprintf("%s -il -c '%s'", shell, escaped)
+}
+
+// launchShellPath returns the shell wrapLaunchShell runs this session's
+// command in, or "" when it does not wrap it.
+func (i *Instance) launchShellPath() string {
+	// Don't wrap shell sessions or SSH sessions
+	if i.IsSandboxed() || !i.launchShellEnabled() || i.Tool == "shell" || i.SSHHost != "" {
+		return ""
+	}
+	// Get the shell from environment, default to bash
+	if shell := os.Getenv("SHELL"); shell != "" {
+		return shell
+	}
+	return "/bin/bash"
 }
 
 // prepareCommand applies the full command wrapping chain: user wrapper → sandbox → ignore-suspend.
@@ -491,7 +505,7 @@ func ensureSandboxContainer(inst *Instance, userCfg *UserConfig, toolCommand str
 		if userCfg != nil && userCfg.Docker.SeedCredentialsFromKeychain {
 			syncOpts = append(syncOpts, docker.WithKeychainSeed())
 		}
-		bindMounts, homeMounts = docker.RefreshAgentConfigs(homeDir, "", syncOpts...)
+		bindMounts, homeMounts = docker.RefreshAgentConfigs(homeDir, sandboxSeedDir(containerName), "", syncOpts...)
 		if IsCodexCompatible(inst.Tool) {
 			if err := PreAcceptCodexSandboxWorkspaceTrust(homeDir); err != nil {
 				sessionLog.Warn("codex_sandbox_preaccept_trust_failed",
@@ -506,6 +520,48 @@ func ensureSandboxContainer(inst *Instance, userCfg *UserConfig, toolCommand str
 	}
 
 	return buildExecCommand(ctr, userCfg, toolCommand), containerName, nil
+}
+
+// sandboxSeedDir is the folder with the home seed files of one container. It lives
+// in agent-deck's data folder, which agent-deck never mounts into a container.
+// Empty when the data folder is unknown.
+func sandboxSeedDir(containerName string) string {
+	dir, err := dataPath("sandbox-seeds", "sandbox-seeds")
+	if err != nil {
+		sessionLog.Warn("sandbox_seed_dir_unavailable", slog.String("error", err.Error()))
+		return ""
+	}
+	return filepath.Join(dir, containerName)
+}
+
+// removeSandboxSeedDir removes the seed files of a container that was removed.
+func removeSandboxSeedDir(containerName string) {
+	dir := sandboxSeedDir(containerName)
+	if dir == "" || !docker.IsManagedContainer(containerName) {
+		return
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		sessionLog.Debug("sandbox_seed_dir_cleanup_failed", slog.String("dir", dir), slog.String("error", err.Error()))
+	}
+}
+
+// startSandboxContainer starts a stopped container and checks that Docker mounted
+// the home seed files agent-deck wrote. If not, the container is removed before
+// any tool runs in it.
+func startSandboxContainer(ctx context.Context, ctr *docker.Container, homeMounts []docker.VolumeMount) error {
+	if err := ctr.Start(ctx); err != nil {
+		return err
+	}
+	err := ctr.VerifyHomeSeeds(ctx, homeMounts)
+	if err == nil {
+		return nil
+	}
+	rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if rmErr := ctr.Remove(rmCtx, true); rmErr != nil {
+		err = errors.Join(err, rmErr)
+	}
+	return fmt.Errorf("checking mounted seed files: %w", err)
 }
 
 // ensureContainerRunning creates and starts the container if it doesn't exist or is stopped.
@@ -523,6 +579,29 @@ func ensureContainerRunning(
 		return fmt.Errorf("checking sandbox container: %w", err)
 	}
 
+	running := false
+	if exists {
+		if running, err = ctr.IsRunning(ctx); err != nil {
+			return fmt.Errorf("checking sandbox container status: %w", err)
+		}
+	}
+	// A stopped container made by an older version still mounts its seed file from
+	// the shared folder, and Docker would look that path up again now. Recreate it.
+	// A running one keeps the file it has until it stops.
+	if exists && !running {
+		shared, sharedErr := ctr.HasSharedHomeSeed(ctx)
+		if sharedErr != nil {
+			return fmt.Errorf("checking sandbox container mounts: %w", sharedErr)
+		}
+		if shared {
+			sessionLog.Info("sandbox_recreating_for_seed_mount", slog.String("instance_id", inst.ID))
+			if rmErr := ctr.Remove(ctx, false); rmErr != nil {
+				return fmt.Errorf("removing sandbox container with old seed mount: %w", rmErr)
+			}
+			exists = false
+		}
+	}
+
 	if !exists {
 		cfg := buildSandboxConfig(inst, userCfg, homeDir, bindMounts, homeMounts)
 		if _, createErr := ctr.Create(ctx, cfg); createErr != nil {
@@ -530,12 +609,8 @@ func ensureContainerRunning(
 		}
 	}
 
-	running, err := ctr.IsRunning(ctx)
-	if err != nil {
-		return fmt.Errorf("checking sandbox container status: %w", err)
-	}
 	if !running {
-		if startErr := ctr.Start(ctx); startErr != nil {
+		if startErr := startSandboxContainer(ctx, ctr, homeMounts); startErr != nil {
 			return fmt.Errorf("starting sandbox container: %w", startErr)
 		}
 	}
@@ -559,7 +634,7 @@ func ensureContainerRunning(
 		if _, createErr := ctr.Create(ctx, cfg); createErr != nil {
 			return fmt.Errorf("recreating sandbox container: %w", createErr)
 		}
-		if startErr := ctr.Start(ctx); startErr != nil {
+		if startErr := startSandboxContainer(ctx, ctr, homeMounts); startErr != nil {
 			return fmt.Errorf("starting recreated sandbox container: %w", startErr)
 		}
 	}

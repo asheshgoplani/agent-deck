@@ -290,9 +290,9 @@ func (i *Instance) buildClaudeForkCommandForTarget(target *Instance, opts *Claud
 	// ordinary paths; shellescape leaves an ordinary id bare.
 	cmd := fmt.Sprintf(
 		`cd %s && `+
-			`%sexec %s --session-id "%s" --resume %s --fork-session%s`,
+			`%sexec %s%s --session-id "%s" --resume %s --fork-session%s`,
 		shellQuote(workDir),
-		bashExportPrefix, claudeCmd, forkUUID, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+		bashExportPrefix, claudeExecEnvPrefix(target), claudeCmd, forkUUID, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 	cmd, err := i.applyWrapper(cmd)
 	if err != nil {
 		return "", err

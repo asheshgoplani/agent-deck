@@ -125,7 +125,7 @@ func (deps Deps) sessionStart(ctx context.Context, in SessionStartIn) (SessionSt
 		return SessionStartOut{}, err
 	}
 
-	out.Warning = inst.ConductorRecoveryWarning()
+	out.Warning = inst.SpawnWarning()
 	if out.Warning != "" {
 		Warn(ctx, out.Warning)
 	}
