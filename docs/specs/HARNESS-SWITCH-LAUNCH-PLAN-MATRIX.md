@@ -7,12 +7,36 @@ readiness.
 
 | Source → target | Export | Native target shape | Target account |
 |---|---|---|---|
-| Claude → Codex | `ExportClaudeContext` | `codex -C <cwd> <context>` | configured Codex home or default |
-| Claude → Pi | `ExportClaudeContext` | `pi --session-dir ${HOME}/.pi/agent-deck/<target> ...` | Pi default only |
-| Codex → Claude | `ExportCodexContext` | `claude --session-id <target-uuid> <context>` | configured Claude config dir or default |
-| Codex → Pi | `ExportCodexContext` | Pi instance-scoped `--session-dir` | Pi default only |
-| Pi → Claude | `ExportPiContext` | `claude --session-id <target-uuid> <context>` | configured Claude config dir or default |
-| Pi → Codex | `ExportPiContext` | `codex -C <cwd> <context>` | configured Codex home or default |
+| Claude → Codex | `ExportPortableContext` (Claude source) | `codex -C <cwd> <context>` | configured Codex home or default |
+| Claude → Pi | `ExportPortableContext` (Claude source) | `pi --session-dir ${HOME}/.pi/agent-deck/<target> ...` | Pi default only |
+| Codex → Claude | `ExportPortableContext` (Codex source) | `claude --session-id <target-uuid> <context>` | configured Claude config dir or default |
+| Codex → Pi | `ExportPortableContext` (Codex source) | Pi instance-scoped `--session-dir` | Pi default only |
+| Pi → Claude | `ExportPortableContext` (Pi source) | `claude --session-id <target-uuid> <context>` | configured Claude config dir or default |
+| Pi → Codex | `ExportPortableContext` (Pi source) | `codex -C <cwd> <context>` | configured Codex home or default |
+| Gemini → Claude/Codex/Pi | `ExportPortableContext` (Gemini source) | same fresh target shapes | target default or configured account |
+| OpenCode → Claude/Codex/Pi | `ExportPortableContext` (OpenCode legacy JSON storage) | same fresh target shapes | target default or configured account |
+
+SQLite-backed OpenCode sessions (`opencode.db`) are refused with an explicit
+error instead of being advertised as supported.
+
+All cross-harness exports use the portable handoff selector: readable
+user/assistant/summary/error turns plus rendered command/file/tool activity
+(inputs, status, exit code); reasoning, attachments, raw tool state, and private
+metadata are omitted. Command/tool output is omitted by default and only
+included with `--include-tool-output` as a bounded 2000-byte tail with common
+secret shapes redacted. Selection prioritizes recent turns, the original
+request, and latest activity under the byte budget, truncates an oversized
+newest user/assistant turn with a `[truncated]` marker instead of dropping it,
+refuses a handoff with no readable conversation, keeps the optional `--message`
+continuation prompt unchanged, and references omitted items by ID. The history
+payload is staged as a private file the target reads inside its pane; the
+current prompt is reserved from the budget and appended after the transferred
+context. The header/body boundary carries a random per-handoff delimiter, and
+content lines that resemble frame or role markers are neutralized. Existing
+switches that were launched reuse their staged payload after upgrade and refuse
+a changed continuation request; before launch, a retry exports the source again
+and replaces the staged file. Gemini and OpenCode are sources only; fresh targets
+remain Claude, Codex, and Pi.
 
 Target IDs are deterministic for the source instance/session, target harness and
 account, so repeated previews describe the same target without reusing the
@@ -38,7 +62,7 @@ returns the matching target instance ID, a fresh native ID, and a ready event.
 
 | Path | CLI/TUI action | Success claim | Current runtime evidence |
 |---|---|---|---|
-| Claude/Codex/Pi → different Claude/Codex/Pi | explicit target picker + loss confirmation creates a distinct target | only on correlated observer evidence | Claude/Codex use fresh per-instance hook evidence; Pi uses a fresh exact native session document; semantic context acceptance remains pending |
+| Claude/Codex/Pi/Gemini/OpenCode → different Claude/Codex/Pi | explicit target picker + loss confirmation creates a distinct target | only on correlated observer evidence | Claude/Codex use fresh per-instance hook evidence; Pi uses a fresh exact native session document; structured handoff acceptance remains pending until the target acts |
 | Same-harness Claude account | existing native journal path | existing native verifier only | unresolved findings remain release-blocking |
 | Same-harness Codex account | existing native journal path | existing native verifier only | unresolved findings remain release-blocking |
 | Pi named account | refused | never | Pi has default-account semantics only |

@@ -905,7 +905,33 @@ Claude Code may key one working directory under several project directories (the
 agent-deck session switch-account "My Project" work
 ```
 
-Accounts are the profiles named in `config.toml` (`[profiles.<name>.claude].config_dir`).
+
+### session switch - Move a session's account or harness
+
+```bash
+agent-deck session switch-preview <session> --to-harness codex --json
+agent-deck session switch <session> --to-harness codex --confirm-context-loss \
+    --message "Add the regression test and run it"
+```
+
+Same-harness Claude/Codex account switches copy the exact conversation and
+resume natively. Cross-harness moves from Claude, Codex, Pi, Gemini, or OpenCode
+(legacy JSON storage; SQLite-backed OpenCode is refused) to a fresh Claude,
+Codex, or Pi target stage a t3code-style portable handoff: a budgeted selection
+prioritizing the latest user/assistant turns, the original request, and
+rendered command/file/tool activity (inputs, status, exit code). Tool output is
+omitted by default; `--include-tool-output` opts into a 2000-byte tail. Common
+secret shapes are redacted everywhere (best-effort). An oversized newest turn is
+truncated with `[truncated]`; a transcript with no readable conversation is
+refused. Reasoning, attachments and raw tool state are excluded; omitted items
+are referenced by ID and remain in the source transcript. `--max-bytes` bounds
+the whole history payload (default 32000), and `--message` is reserved from that
+budget and appended unchanged (preview uses the same selection without printing
+the request). The source row is archived as superseded by the target
+(reversible). The TUI's Edit Session dialog (`Shift+P`) runs the same preview
+and confirmation (without tool output). Remote sessions refuse local switching
+and run the switch on their own host; `--message` and `--include-tool-output`
+are host-local and are not forwarded.
 
 ### switch - Show any session in the Mac app
 
