@@ -572,5 +572,8 @@ func waitTimerSendKey(inst *Instance, key string) error {
 	if tm == nil {
 		return errors.New("no tmux session bound")
 	}
+	if err := send.AgentForeground(tm.PinPrimaryPane, InputGateTool(inst.Tool)); err != nil {
+		return err
+	}
 	return tm.SendNamedKeyToPrimaryWindow(key)
 }

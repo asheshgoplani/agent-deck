@@ -521,9 +521,13 @@ type Session struct {
 	// nameMu guards Name and Command against Start's rewrite. It is a leaf
 	// lock: held only for the field access, never across a tmux call or while
 	// taking mu, so it can be taken with or without mu held.
-	nameMu      sync.RWMutex
-	DisplayName string
-	WorkDir     string
+	nameMu sync.RWMutex
+	// shellFallbackAgent: see SetShellFallbackAgent.
+	shellFallbackAgent atomic.Pointer[string]
+	// agentPrograms: see SetAgentPrograms.
+	agentPrograms atomic.Pointer[[]string]
+	DisplayName   string
+	WorkDir       string
 	// GroupPath is the agent-deck group/tree path this session belongs to
 	// (e.g. "projects/devops"). It feeds the @agentdeck_group_path tmux user
 	// option so a custom [display] title_format can render the group hierarchy
@@ -730,6 +734,13 @@ type Session struct {
 	// process instead of sending it via SendKeysAndEnter after session creation.
 	// Sandbox sessions enable this so pane-dead detection can restart exited tools.
 	RunCommandAsInitialProcess bool
+
+	// DropInherited names variables Start and RespawnPane remove from what the
+	// pane inherits (the tmux server's environment), before any shell or
+	// profile runs, so a value set later still applies. InheritNotice is a
+	// line shown in the pane first. Both are set for each spawn.
+	DropInherited []string
+	InheritNotice string
 
 	// LaunchEnv is NAME=value pairs Start puts in the environment of the new
 	// session and its first pane process (new-session -e, tmux >= 3.2; see
@@ -2639,10 +2650,11 @@ func (s *Session) RespawnPane(command string) error {
 	args := []string{"respawn-pane", "-k", "-t", target}
 	fixedArgs := len(args)
 	if command != "" {
-		wrapped, wrapErr := wrapRespawnCommand(command)
+		wrapped, wrapErr := wrapRespawnCommand(s.withInheritNotice(command))
 		if wrapErr != nil {
 			return wrapErr
 		}
+		wrapped = append(s.dropInheritedArgs(), wrapped...)
 		// Deliver as separate argv tokens (bash, -lc, command) so tmux
 		// execvp()s bash directly as the new pane leader instead of routing
 		// the restart command through the server default-shell. Same #1567 /

@@ -122,6 +122,10 @@ type Options struct {
 	// command, after every preflight check passed (the CLI reads the saved
 	// default model there).
 	BeforeSubmit func()
+	// AgentForeground, when set, runs right before the command is typed and
+	// right before its Enter. An error means Claude no longer owns the pane:
+	// no further key is sent, also no cleanup key.
+	AgentForeground func() error
 }
 
 func (o *Options) defaults() {
@@ -245,6 +249,9 @@ func (r *runner) run() Result {
 		return r.res
 	}
 
+	if err := r.agentForeground(); err != nil {
+		return r.fail(CodePaneGone, err.Error())
+	}
 	if err := r.p.SendKeys(r.typed()); err != nil {
 		return r.fail(CodeKeys, "typing failed: "+err.Error())
 	}
@@ -270,11 +277,21 @@ func (r *runner) run() Result {
 	if r.opts.BeforeSubmit != nil {
 		r.opts.BeforeSubmit()
 	}
+	if err := r.agentForeground(); err != nil {
+		return r.fail(CodePaneGone, "nothing submitted, the typed text is left in place: "+err.Error())
+	}
 	if err := r.p.SendNamedKey("Enter"); err != nil {
 		return r.fail(CodeKeys, "Enter failed: "+err.Error())
 	}
 	r.step("submitted")
 	return r.verify(baseline)
+}
+
+func (r *runner) agentForeground() error {
+	if r.opts.AgentForeground == nil {
+		return nil
+	}
+	return r.opts.AgentForeground()
 }
 
 func (r *runner) waitReady() (string, send.ComposerReadiness) {
