@@ -146,13 +146,79 @@ func readPicker(content string) pickerState {
 }
 
 var (
-	setModel  = regexp.MustCompile(`^(Set model to|Kept model as) (.+?)(?: and saved.*| for this session.*)?$`)
-	bannerRow = regexp.MustCompile(`([A-Z][A-Za-z]*(?: [0-9][0-9.]*)+)(?: with [a-z]+ effort)? · Claude `)
+	setModel             = regexp.MustCompile(`^(Set model to|Kept model as) (.+?)(?: and saved.*| for this session.*)?$`)
+	setModelSessionOnly  = regexp.MustCompile(`^Set model to (.+) for this session only$`)
+	setModelSavedDefault = regexp.MustCompile(`^Set model to (.+?) and saved as your default(?: for new sessions)?$`)
+	keptModel            = regexp.MustCompile(`^Kept model as (.+)$`)
+	bannerRow            = regexp.MustCompile(`([A-Z][A-Za-z]*(?: [0-9][0-9.]*)+)(?: with [a-z]+ effort)? · Claude `)
 )
 
 // resultText strips the "⎿" result gutter from a transcript line.
 func resultText(line string) string {
 	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "⎿"))
+}
+
+// gutterResultBlocks returns only result blocks that begin with a "⎿" gutter,
+// joining indented continuation lines (matching Claude Ink's hanging indent)
+// while stopping once a finished model result sentence is complete.
+func gutterResultBlocks(lines []string) []string {
+	var out []string
+	for i := 0; i < len(lines); i++ {
+		if !strings.HasPrefix(strings.TrimSpace(lines[i]), "⎿") {
+			continue
+		}
+		parts := []string{resultText(lines[i])}
+		joined := parts[0]
+		for !isFinishedModelResult(joined) && i+1 < len(lines) && isGutterContinuation(lines[i+1]) {
+			i++
+			parts = append(parts, strings.TrimSpace(lines[i]))
+			joined = strings.Join(parts, " ")
+		}
+		out = append(out, joined)
+	}
+	return out
+}
+
+func isFinishedModelResult(s string) bool {
+	return strings.HasSuffix(s, " for this session only") ||
+		strings.HasSuffix(s, " for new sessions") ||
+		strings.HasSuffix(s, " and saved as your default")
+}
+
+func isGutterContinuation(line string) bool {
+	// Claude's "  ⎿ \u00a0" gutter puts wrapped continuation lines at column 5
+	// (five leading spaces); require at least four so loosely indented lines
+	// are never folded into the result.
+	if !strings.HasPrefix(line, "    ") {
+		return false
+	}
+	t := strings.TrimSpace(line)
+	if t == "" {
+		return false
+	}
+	for _, prefix := range []string{"⎿", "❯", ">", "⏺", "✻", "─", "▎"} {
+		if strings.HasPrefix(t, prefix) {
+			return false
+		}
+	}
+	return true
+}
+
+// directGutterResultBlocks returns "⎿" gutter result blocks that stand
+// directly under a /model echo, stopping before any subsequent prompt or
+// assistant turn line so a new turn appearing below the result in the same
+// frame does not hide the result, while a "⎿" belonging to a later turn is
+// never attributed to /model.
+func directGutterResultBlocks(lines []string) []string {
+	end := len(lines)
+	for i, l := range lines {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "❯ ") || strings.HasPrefix(t, "> ") || strings.HasPrefix(t, "⏺") {
+			end = i
+			break
+		}
+	}
+	return gutterResultBlocks(lines[:end])
 }
 
 // transcriptLines returns the stripped lines above the composer.
@@ -174,8 +240,9 @@ func (r *runner) observeBefore(content string) string {
 
 func currentModel(content string) string {
 	lines := transcriptLines(content)
-	for i := len(lines) - 1; i >= 0; i-- {
-		if m := setModel.FindStringSubmatch(resultText(lines[i])); m != nil {
+	blocks := gutterResultBlocks(lines)
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if m := setModel.FindStringSubmatch(blocks[i]); m != nil {
 			return m[2]
 		}
 	}
@@ -191,20 +258,25 @@ func currentModel(content string) string {
 // /model <args>: same family and 1M variant on token boundaries, and the
 // exact version when one was given (model.go).
 //
-// Once an entry was picked, display must name that entry (same family,
-// version and 1M variant): Claude echoes and confirms the entry, which for
-// an alias or "default" is more specific than the argument.
+// Once an entry was picked, display must also match that entry via
+// picked.matches(got): same family and 1M variant, and the exact version when
+// the picker label included one (e.g. "Opus 5.5"). Claude 2.1.355 shows
+// family-only picker labels ("Opus", "Fable", "Sonnet", "Haiku") while echoing
+// the resolved version ("Opus 5.6"), so an unversioned picker label accepts
+// the versioned echo of that same family and 1M variant.
 func (r *runner) isRequestedModel(display string) bool {
 	if r.pickedLabel != "" {
 		if isDefaultModel(r.cmd.Args) {
 			return strings.TrimSpace(display) != ""
 		}
+		if exactModelNameMatch(r.pickedLabel, display) && exactModelNameMatch(r.cmd.Args, display) {
+			return true
+		}
 		picked, ok := parseModelSpec(r.pickedLabel)
 		got, ok2 := parseModelSpec(display)
-		return ok && ok2 && picked.family == got.family && picked.oneM == got.oneM &&
-			strings.Join(picked.version, ".") == strings.Join(got.version, ".")
+		return ok && ok2 && picked.matches(got) && modelMatches(r.cmd.Args, display)
 	}
-	return modelMatches(r.cmd.Args, display)
+	return exactModelNameMatch(r.cmd.Args, display) || modelMatches(r.cmd.Args, display)
 }
 
 // modelPickerRow matches a /model picker entry such as
@@ -252,6 +324,9 @@ func (r *runner) pickerMatches(label string) bool {
 	if isDefaultModel(r.cmd.Args) {
 		spec, ok := parseModelSpec(label)
 		return ok && spec.family == "default"
+	}
+	if exactModelNameMatch(r.cmd.Args, label) {
+		return true
 	}
 	want, ok := parseModelSpec(r.cmd.Args)
 	got, ok2 := parseModelSpec(label)
@@ -358,7 +433,7 @@ func (r *runner) afterEcho(lines []string) ([]string, bool) {
 }
 
 func (r *runner) verify(baseline string) Result {
-	deadline := time.Now().Add(r.opts.Timeout)
+	deadline := r.opts.Now().Add(r.opts.Timeout)
 	goneStreak := 0
 	for {
 		r.opts.Sleep(r.opts.Poll)
@@ -382,7 +457,7 @@ func (r *runner) verify(baseline string) Result {
 		} else if res, done := r.check(raw, content, baseline); done {
 			return res
 		}
-		if !time.Now().Before(deadline) {
+		if !r.opts.Now().Before(deadline) {
 			if composerInput(raw) == send.NormalizePromptText(r.typed()) {
 				// Enter never took: do not leave our command for the next Enter.
 				return r.fail(CodeEnterIgnored, "Enter did not submit the command; "+removedPhrase(r.eraseOwnLine()))
@@ -453,19 +528,56 @@ func (r *runner) check(raw, content, baseline string) (Result, bool) {
 	}
 	switch r.cmd.Kind {
 	case KindModel:
-		for _, l := range after {
-			t := resultText(l)
-			m := setModel.FindStringSubmatch(t)
-			if m == nil {
-				continue
+		// Accept a /model outcome only after our picker choice in this run
+		// and only from a "⎿" gutter result block standing directly under the
+		// last /model echo (a turn line below the result in the same frame
+		// stops the scan without hiding the result).
+		if !r.picked {
+			return Result{}, false
+		}
+		curGutter := directGutterResultBlocks(after)
+		if len(curGutter) == 0 {
+			return Result{}, false
+		}
+		if !transcriptChanged(content, baseline) {
+			// The transcript looks identical to the pre-submit baseline (either
+			// a delayed frame before the new result draws, or a full viewport of
+			// identical /model pairs where the oldest scrolled off as the newest
+			// appeared). Wait for the settle window, then accept ONLY if it
+			// names the requested model for this session only; if it names
+			// another model, keep waiting until timeout.
+			if r.pickedClosedAt.IsZero() {
+				r.pickedClosedAt = r.opts.Now()
 			}
-			if strings.Contains(t, "saved as your default") {
-				return r.fail(CodeDefaultSaved, "Claude saved "+m[2]+" as the default for new sessions (settings.json \"model\"); restore it", t), true
+			if r.opts.Now().Sub(r.pickedClosedAt) < modelIdenticalSettle {
+				return Result{}, false
 			}
-			if !r.isRequestedModel(m[2]) || !strings.Contains(t, "for this session only") {
+			for _, t := range curGutter {
+				if m := setModelSessionOnly.FindStringSubmatch(t); m != nil && isCleanModelDisplay(m[1]) && r.isRequestedModel(m[1]) {
+					return r.ok(m[1], t), true
+				}
+			}
+			return Result{}, false
+		}
+		for _, t := range curGutter {
+			if m := setModelSavedDefault.FindStringSubmatch(t); m != nil {
+				return r.fail(CodeDefaultSaved, "Claude saved "+m[1]+" as the default for new sessions (settings.json \"model\"); restore it", t), true
+			}
+			if strings.HasPrefix(t, "Set model to ") && strings.Contains(t, "saved as your default") {
+				return r.fail(CodeDefaultSaved, "Claude saved the model as the default for new sessions (settings.json \"model\"); restore it", t), true
+			}
+			if keptModel.MatchString(t) {
 				return r.fail(CodeCommandError, "Claude reports "+t+", not a session-only switch to the requested model", t), true
 			}
-			return r.ok(m[2], t), true
+			if m := setModelSessionOnly.FindStringSubmatch(t); m != nil {
+				if isCleanModelDisplay(m[1]) && r.isRequestedModel(m[1]) {
+					return r.ok(m[1], t), true
+				}
+				return r.fail(CodeCommandError, "Claude reports "+t+", not a session-only switch to the requested model", t), true
+			}
+			if strings.HasPrefix(t, "Set model to ") {
+				return r.fail(CodeCommandError, "Claude reports "+t+", not a session-only switch to the requested model", t), true
+			}
 		}
 	case KindCompact:
 		for _, l := range after {
@@ -505,6 +617,7 @@ func (r *runner) check(raw, content, baseline string) (Result, bool) {
 // "Switch model?" confirmation, answered only with "Yes, switch to <the
 // requested model>" after our session-only pick. Anything else is cancelled.
 func (r *runner) modelDialog(content string) (Result, bool) {
+	r.pickedClosedAt = time.Time{}
 	if strings.Contains(content, "Select model") && !strings.Contains(content, "Switch model?") {
 		return r.navigatePicker(content)
 	}
