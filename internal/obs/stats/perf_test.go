@@ -26,9 +26,9 @@ const (
 	largeEventsPer = 20
 
 	// Machine-independent work gates for Build(1000 sessions, 20 events/session,
-	// 4 history rows/session). Current code allocates ~659k objects (~659/session);
-	// a follow-up scrub optimization lowers this ceiling.
-	maxAllocsPer1000Sessions = 800_000
+	// 4 history rows/session). With trace.Scrub's fast-path guards, a 1,000-
+	// session build allocates ~99k objects (~99/session), down from ~659k.
+	maxAllocsPer1000Sessions = 150_000
 	maxScaleAllocsRatio      = 5.0 // 4x sessions (250 -> 1000) must scale linearly
 )
 
