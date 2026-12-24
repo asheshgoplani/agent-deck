@@ -182,6 +182,15 @@ Smart polling detects what every agent is doing right now:
 
 Opening a waiting session marks it seen and turns it idle (gray) until the agent finishes its next turn. That counts in the TUI (attach, embedded focus, the notification bar) and in the web UI (keeping the session's terminal or chat open for a second; selecting it on another tab or moving past it does not count, and a `--read-only` server, or one with `[web] mutations_enabled = false`, never marks it).
 
+### When a message is refused because the agent has ended
+
+A pane can stay open after its agent has ended, for example with `[shell] exit_to_shell = true`. Agent Deck then refuses messages to that session instead of typing them into the shell. `agent-deck doctor` lists the sessions that take no messages now, and why.
+
+- **To send again:** restart the session (`agent-deck session restart <id>`), or start the agent in that shell by its own name.
+- **The agent runs, but under a name Agent Deck does not know:** restart the session, or add a `[tools.NAME]` entry with its `command` to config.toml, and `compatible_with = "claude"` (or `"codex"`) if it wraps one of them.
+- **The agent runs in a container or on another host, started by hand:** it is recognized when the command names it plainly, as in `docker exec -it web claude`. The name of a container, pod or host does not count.
+- **Your own startup file or launcher script:** end it with the agent, and start nothing after it. Agent Deck cannot always tell a program started there from the agent.
+
 ### Notification Bar
 
 Waiting sessions appear right in your tmux status bar. Press `Ctrl+b`, release, then press `1`–`6` to jump directly to them.

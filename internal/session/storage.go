@@ -452,13 +452,17 @@ func openStorage(profile string, create ProfileCreation) (*Storage, error) {
 
 		// Open SQLite database. A pre-SQLite sessions.json still migrates
 		// into a new state.db below; that profile already existed.
+		// Schedule the creation notice as soon as this open created the file:
+		// a concurrent opener racing the first WAL switch can return
+		// SQLITE_BUSY after the file is already on disk, and skipping the
+		// notice there would leave no caller announcing the new profile.
 		var created bool
 		db, created, err = statedb.OpenCreating(dbPath)
-		if err != nil {
-			return nil, fmt.Errorf("failed to open state database: %w", err)
-		}
 		if created && !hasJSON && effectiveProfile != DefaultProfile {
 			defer reportProfileCreated(effectiveProfile)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to open state database: %w", err)
 		}
 	}
 
