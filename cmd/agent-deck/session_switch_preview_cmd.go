@@ -26,6 +26,8 @@ func handleSessionSwitchPreview(profile string, args []string) {
 	toAccount := fs.String("to-account", "", "Target named account slot (must have a config_dir in config.toml)")
 	maxChars := fs.Int("max-chars", session.DefaultHandoffMaxChars,
 		"Character budget for transcript-tail capability display (bytes for multi-byte Unicode)")
+	message := fs.String("message", "", "Optional next request used for preview selection; the request text is not printed (host-local)")
+	includeToolOutput := fs.Bool("include-tool-output", false, "Preview with redacted command/tool output tails included (omitted by default)")
 	jsonOutput := fs.Bool("json", false, "Output as JSON")
 
 	fs.Usage = func() {
@@ -37,8 +39,9 @@ func handleSessionSwitchPreview(profile string, args []string) {
 		fmt.Println()
 		fmt.Println("Capability levels:")
 		fmt.Println("  native-resume    Same-harness Claude→Claude: exact copy + claude --resume")
-		fmt.Println("  transcript-tail  Cross-harness Claude/Codex/Pi: bounded context to a fresh target (lossy)")
-		fmt.Println("  unsupported      No switch path (Hermes, bare --ssh shell sessions, …)")
+		fmt.Println("  transcript-tail  Cross-harness between any built-in harnesses (Claude, Codex, Pi, Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, Devin; DeepSeek as a source only): budgeted structured handoff (lossy)")
+		fmt.Println("                  Tool output is omitted unless --include-tool-output; --message/--include-tool-output are host-local and not forwarded by remote switch-preview.")
+		fmt.Println("  unsupported      No switch path (shell, unsupported custom tools, unreadable storage formats)")
 		fmt.Println()
 		fmt.Println("Execution labels:")
 		fmt.Println("  supported        Native same-harness executor exists")
@@ -92,7 +95,9 @@ func handleSessionSwitchPreview(profile string, args []string) {
 	}
 
 	sourceSnapshot := switchSourceSnapshot(inst, instances)
-	preview := session.PreviewSwitchWithMaxBytesAndSnapshot(cfg, inst, target, *maxChars, &sourceSnapshot)
+	preview := session.PreviewSwitchWithOptions(cfg, inst, target, session.SwitchPreviewOptions{
+		MaxBytes: *maxChars, CurrentPrompt: *message, IncludeToolOutput: *includeToolOutput,
+	}, &sourceSnapshot)
 
 	if *jsonOutput {
 		printSwitchPreviewJSON(preview, *maxChars)
@@ -224,6 +229,9 @@ func printSwitchPreviewHuman(preview *session.SwitchPreview, maxChars int) {
 	if preview.LaunchPlan != nil {
 		fmt.Printf("Launch plan: fresh %s target %s (executable=%t, ready=%t)\n", preview.LaunchPlan.Target.Tool, preview.LaunchPlan.Target.InstanceID, preview.LaunchPlan.Executable, preview.LaunchPlan.Ready)
 		fmt.Printf("  native launch: %s %s\n", preview.LaunchPlan.NativeCommand, strings.Join(preview.LaunchPlan.NativeArgs, " "))
+		if preview.LaunchPlan.Handoff != nil {
+			fmt.Printf("  handoff: selected %d of %d items; omitted %d (budget %d bytes)\n", preview.LaunchPlan.Handoff.Selected, preview.LaunchPlan.Handoff.Total, preview.LaunchPlan.Handoff.Omitted, preview.LaunchPlan.Handoff.BudgetBytes)
+		}
 		fmt.Println("  plan-only: target lifecycle, identity/readiness observation, and registry commit remain unimplemented")
 	}
 

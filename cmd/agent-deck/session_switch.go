@@ -22,6 +22,8 @@ func handleSessionSwitch(profile string, args []string) {
 	toHarness := fs.String("to-harness", "", "Target harness (claude, codex, pi, …); empty keeps the source harness")
 	toAccount := fs.String("to-account", "", "Target configured account slot; empty means the target default")
 	maxBytes := fs.Int("max-bytes", session.DefaultHandoffMaxChars, "Maximum transferred context bytes for cross-harness handoff")
+	message := fs.String("message", "", "Optional next request appended unchanged to a cross-harness handoff so the target continues immediately (host-local; remote switch does not forward it)")
+	includeToolOutput := fs.Bool("include-tool-output", false, "Include redacted command/tool output tails in the cross-harness handoff (omitted by default)")
 	noStart := fs.Bool("no-start", false, "Create the distinct target without starting it")
 	confirmContextLoss := fs.Bool("confirm-context-loss", false, "Required for lossy cross-harness transfer after reviewing switch-preview")
 	archiveDestination := fs.Bool("archive-destination", false, "Install the source conversation even when the destination holds a newer or undated copy; the destination copy is archived next to it, never deleted")
@@ -35,6 +37,9 @@ func handleSessionSwitch(profile string, args []string) {
 		fmt.Println("Switch a session through the common source-preserving backend.")
 		fmt.Println("Same-harness native switches are supported where verified; cross-harness directions create fresh targets and wait for native readiness evidence.")
 		fmt.Println("Configured account presence is reported; OAuth authentication is never verified here.")
+		fmt.Println("Portable handoff sources and fresh targets: every built-in agent harness (Claude, Codex, Pi, Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, Devin, DeepSeek). DeepSeek is a source only.")
+		fmt.Println("Tool output is omitted by default; --include-tool-output opts into a redacted 2000-byte tail.")
+		fmt.Println("--message and --include-tool-output are host-local options; remote session switch does not forward them.")
 		fmt.Println("Pi cross-harness plans use the default account only; named Pi accounts fail explicitly.")
 		fmt.Println("Run from inside the session it targets, the switch is handed to a detached")
 		fmt.Println("agent-deck (the restart ends the calling pane): the command prints that")
@@ -72,18 +77,24 @@ func handleSessionSwitch(profile string, args []string) {
 	}
 	target := session.SwitchPreviewTarget{Harness: strings.TrimSpace(*toHarness), Account: strings.TrimSpace(*toAccount)}
 	sourceSnapshot := switchSourceSnapshot(inst, instances)
-	preview := session.PreviewSwitchWithMaxBytesAndSnapshot(cfg, inst, target, *maxBytes, &sourceSnapshot)
+	preview := session.PreviewSwitchWithOptions(cfg, inst, target, session.SwitchPreviewOptions{
+		MaxBytes: *maxBytes, CurrentPrompt: *message, IncludeToolOutput: *includeToolOutput,
+	}, &sourceSnapshot)
 	var result *session.HarnessSwitchResult
 	var crossResult *session.CrossHarnessSwitchResult
 	var oldPIDs []int
 	var switchErr error
-	if preview.Execution == session.ExecutionPlanned && preview.Refusal == nil {
+	if (strings.TrimSpace(*message) != "" || *includeToolOutput) && preview.Execution != session.ExecutionPlanned {
+		out.Error("--message and --include-tool-output are only supported for cross-harness transfers with a portable handoff", ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	if preview.Refusal == nil && preview.Execution == session.ExecutionPlanned {
 		if !*confirmContextLoss {
 			out.Error("cross-harness transfer is lossy; review `session switch-preview` and repeat with --confirm-context-loss", ErrCodeInvalidOperation)
 			exitCLI(1)
 		}
 		crossResult, switchErr = session.ExecuteCrossHarnessSwitch(context.Background(), cfg, inst, session.CrossHarnessSwitchOptions{
-			Target: target, MaxBytes: *maxBytes, NoStart: *noStart, SourceSnapshot: &sourceSnapshot,
+			Target: target, MaxBytes: *maxBytes, NoStart: *noStart, Message: *message, IncludeToolOutput: *includeToolOutput, SourceSnapshot: &sourceSnapshot,
 		}, session.CrossHarnessSwitchDependencies{
 			Store:           session.StorageCrossHarnessTargetStore{Storage: storage},
 			Lifecycle:       session.InstanceCrossHarnessLifecycle{},
@@ -117,7 +128,8 @@ func handleSessionSwitch(profile string, args []string) {
 				enc.SetEscapeHTML(false)
 				_ = enc.Encode(payload)
 			} else {
-				fmt.Printf("Created distinct %s target %s; status=pending; readiness=%s (%s)\\n", crossHarnessTargetTool(crossResult, preview.TargetHarness), crossHarnessTargetID(crossResult), readinessPresentation(crossResult.TargetReady), crossResult.MissingContract)
+				fmt.Printf("Created distinct %s target %s; status=pending; readiness=%s (%s)\n", crossHarnessTargetTool(crossResult, preview.TargetHarness), crossHarnessTargetID(crossResult), readinessPresentation(crossResult.TargetReady), crossResult.MissingContract)
+				printCrossHarnessLosses(crossResult)
 			}
 			return
 		}
@@ -157,6 +169,10 @@ func handleSessionSwitch(profile string, args []string) {
 			return
 		}
 		fmt.Printf("Created distinct %s target %s; status=%s; readiness=%s; source_archived=%t\n", crossHarnessTargetTool(crossResult, preview.TargetHarness), crossHarnessTargetID(crossResult), crossHarnessPresentationStatus(crossResult), readinessPresentation(crossResult.TargetReady), crossResult.TargetReady)
+		if crossResult.Handoff != nil {
+			fmt.Printf("Handoff: selected %d of %d items; omitted %d (budget %d bytes)\n", crossResult.Handoff.Selected, crossResult.Handoff.Total, crossResult.Handoff.Omitted, crossResult.Handoff.BudgetBytes)
+		}
+		printCrossHarnessLosses(crossResult)
 		return
 	}
 	if err := storage.CommitNativeHarnessSwitch(inst, result); err != nil {
@@ -199,6 +215,12 @@ func handleSessionSwitch(profile string, args []string) {
 	}
 	if settle != nil {
 		fmt.Println(settle.Receipt())
+	}
+}
+
+func printCrossHarnessLosses(result *session.CrossHarnessSwitchResult) {
+	if len(result.LossDisclosure) > 0 {
+		fmt.Printf("Not preserved: %s\n", strings.Join(result.LossDisclosure, "; "))
 	}
 }
 
@@ -292,7 +314,7 @@ func crossHarnessResultFields(inst *session.Instance, r *session.CrossHarnessSwi
 		"missing_contract": r.MissingContract, "configured_account": r.ConfiguredAccount,
 		"authentication": r.Authentication, "context_delivery": r.ContextDelivery,
 		"semantic_acceptance": r.SemanticAcceptance, "source_sha256": r.SourceSHA256,
-		"loss_disclosure": r.LossDisclosure,
+		"handoff": r.Handoff, "loss_disclosure": r.LossDisclosure,
 		"source_archived": r.TargetReady, "source_superseded_by": crossHarnessSupersededBy(inst, r),
 	}
 }
@@ -340,7 +362,8 @@ func crossHarnessPresentationStatus(result *session.CrossHarnessSwitchResult) st
 	if result.Pending {
 		return "pending"
 	}
-	return switchPresentationStatus(result.TargetCreated, result.TargetReady)
+	// A repeated switch that completes a pending one created its target earlier.
+	return switchPresentationStatus(result.TargetCreated || result.TargetReady, result.TargetReady)
 }
 
 func readinessPresentation(ready bool) string {

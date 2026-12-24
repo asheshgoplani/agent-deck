@@ -240,6 +240,9 @@ func validateRemoteSwitchArgs(verb string, args []string) error {
 		name, value, inline := strings.Cut(strings.TrimLeft(arg, "-"), "=")
 		takesValue, known := options[name]
 		if !known {
+			if name == "message" || name == "include-tool-output" {
+				return fmt.Errorf("option --%s is host-local and not forwarded to remotes; run the switch on the remote host instead", name)
+			}
 			return fmt.Errorf("unsupported option %q for remote session %s", arg, verb)
 		}
 		if !takesValue {

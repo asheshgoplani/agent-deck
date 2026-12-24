@@ -144,6 +144,10 @@ func inputRegion(tool string, lines []string, patterns *tmux.ResolvedPatterns, o
 		if i := ompEditorTop(lines); i >= 0 {
 			return region{start: i, input: i + 1, end: last, delimited: true}
 		}
+	case tool == "crush":
+		if i := crushInputRow(lines); i >= 0 {
+			return region{start: i, input: i, end: last - 1, delimited: true}
+		}
 	case tool == GateCustom || patternGateTool(tool):
 		resolved := patterns
 		if resolved == nil && tool != GateCustom {

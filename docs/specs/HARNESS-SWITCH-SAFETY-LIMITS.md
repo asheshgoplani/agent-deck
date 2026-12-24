@@ -1,8 +1,14 @@
 # Harness switch safety limits
 
 Cross-harness switching creates a distinct fresh row and transfers only the bounded
-portable context. It does not copy credentials, conductor roles, watcher routing,
-or service ownership.
+portable context: a prioritized selection of readable conversation turns and
+rendered tool activity (commands, file changes, tool calls) with omitted items
+referenced by ID. Command/tool output is omitted by default; `--include-tool-output`
+opts into a bounded tail with common secret shapes redacted (best-effort, not a
+guarantee). Reasoning traces, attachments, raw tool state, credentials,
+conductor roles, watcher routing, and service ownership are not copied. Every
+built-in agent harness is a source and, except DeepSeek, a fresh target; stores
+without a supported reader are refused.
 
 A cross-harness request requires authoritative ownership validation and is refused
 when its source is a managed conductor, a known watcher bridge target, or has

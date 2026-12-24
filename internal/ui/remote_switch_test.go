@@ -174,8 +174,8 @@ func TestRemoteSwitch_ShiftPOpensRemoteEditDialog(t *testing.T) {
 	assertGolden(t, "01-shift-p-loading-accounts", home.editSessionDialog.View())
 
 	runCmd(t, home, cmd)
-	if strings.Join(runner.calls, "|") != "accounts claude|accounts codex" {
-		t.Fatalf("remote calls = %v; want the remote's account slots for both harness families", runner.calls)
+	if strings.Join(runner.calls, "|") != "accounts claude|accounts codex|accounts antigravity|accounts deepseek" {
+		t.Fatalf("remote calls = %v; want the remote's account slots for every harness family that has them", runner.calls)
 	}
 	if got := home.editSessionDialog.selectedPill(session.FieldAccount); got != "personal" {
 		t.Fatalf("account row must show the remote session's current slot, got %q", got)

@@ -217,14 +217,14 @@ func (r *RemoteSwitchResult) SourceWasArchived(cross bool) bool {
 // FetchAccountsForHarness lists the named account slots the remote has
 // configured for harness (its `accounts`), so the Edit Session dialog on a
 // remote row offers the server's slots, never this machine's. Claude keeps
-// the original `accounts --json` form a 1.16.x remote answers; Codex needs
+// the original `accounts --json` form a 1.16.x remote answers; the others need
 // the harness filter. Pi has no named slots. Only names travel back.
 func (r *SSHRunner) FetchAccountsForHarness(ctx context.Context, harness string) ([]string, error) {
-	switch canonicalSwitchHarness(harness) {
+	switch family := canonicalSwitchHarness(harness); family {
 	case "claude":
 		return r.FetchAccounts(ctx)
-	case "codex":
-		output, err := r.Run(ctx, "accounts", "--harness", "codex", "--json")
+	case "codex", "antigravity", "deepseek":
+		output, err := r.Run(ctx, "accounts", "--harness", family, "--json")
 		if err != nil {
 			return nil, err
 		}

@@ -541,17 +541,17 @@ Keyboard shortcuts (in TUI):
 ## agent-deck accounts
 
 ```text
-Usage: agent-deck accounts [--harness claude|codex] [--json]
+Usage: agent-deck accounts [--harness claude|codex|antigravity|deepseek] [--json]
 
 List named account slots configured as [profiles.<name>.claude].config_dir
-(or [profiles.<name>.codex].config_dir with --harness codex).
+(or the slots of the harness given with --harness).
 
 These names are the valid values for `launch --account`, `session set <id>
 account` and `session switch-account`, and for the account row in the TUI's
 New Session and Edit Session dialogs.
 
   -harness string
-    	Harness family whose slots to list: claude ([profiles.<name>.claude].config_dir) or codex ([profiles.<name>.codex].config_dir) (default "claude")
+    	Harness family whose slots to list: claude ([profiles.<name>.claude].config_dir) codex ([profiles.<name>.codex].config_dir), antigravity ([profiles.<name>.antigravity].data_dir) or deepseek ([profiles.<name>.deepseek].config_dir) (default "claude")
   -json
     	Output as JSON
 ```
@@ -3528,7 +3528,8 @@ Manage remote agent-deck instances.
 Run commands: agent-deck remote <name> <command> [arguments]
   Use remote exec <name> <command> when a name matches a management command.
   list/status/health, show/output/send, add/launch, session start/stop/restart/fork/archive/unarchive/set,
-  session switch/switch-preview/switch-account (runs on the remote; its own accounts and harnesses),
+  session switch/switch-preview/switch-account (runs on the remote; its own accounts and harnesses;
+    --message and --include-tool-output are host-local and not forwarded),
   recall timeline/follow/search/sessions/show/context/export/status, events follow, session send-status,
   session queue list/release/cancel (queue entry IDs; --json supported),
   session send-keys <id|title> --named-key KEY | --text TEXT | --enter (one key per call; Escape interrupts),
@@ -5207,6 +5208,9 @@ Usage: agent-deck session switch <id|title> --to-harness <harness> [--to-account
 Switch a session through the common source-preserving backend.
 Same-harness native switches are supported where verified; cross-harness directions create fresh targets and wait for native readiness evidence.
 Configured account presence is reported; OAuth authentication is never verified here.
+Portable handoff sources and fresh targets: every built-in agent harness (Claude, Codex, Pi, Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, Devin, DeepSeek). DeepSeek is a source only.
+Tool output is omitted by default; --include-tool-output opts into a redacted 2000-byte tail.
+--message and --include-tool-output are host-local options; remote session switch does not forward them.
 Pi cross-harness plans use the default account only; named Pi accounts fail explicitly.
 Run from inside the session it targets, the switch is handed to a detached
 agent-deck (the restart ends the calling pane): the command prints that
@@ -5216,10 +5220,14 @@ process's pid and log file and exits 0; the switch's own result is in the log.
     	Install the source conversation even when the destination holds a newer or undated copy; the destination copy is archived next to it, never deleted
   -confirm-context-loss
     	Required for lossy cross-harness transfer after reviewing switch-preview
+  -include-tool-output
+    	Include redacted command/tool output tails in the cross-harness handoff (omitted by default)
   -json
     	Output the switch result as JSON
   -max-bytes int
     	Maximum transferred context bytes for cross-harness handoff (default 32000)
+  -message string
+    	Optional next request appended unchanged to a cross-harness handoff so the target continues immediately (host-local; remote switch does not forward it)
   -no-settle
     	After a native restart, do not run switch-settle (ready, known prompts, plugins, kick, verify)
   -no-start
@@ -5303,8 +5311,9 @@ Nothing is mutated. Native execution is separate; cross-harness output is plan-o
 
 Capability levels:
   native-resume    Same-harness Claude→Claude: exact copy + claude --resume
-  transcript-tail  Cross-harness Claude/Codex/Pi: bounded context to a fresh target (lossy)
-  unsupported      No switch path (Hermes, bare --ssh shell sessions, …)
+  transcript-tail  Cross-harness between any built-in harnesses (Claude, Codex, Pi, Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor, Antigravity, Devin; DeepSeek as a source only): budgeted structured handoff (lossy)
+                  Tool output is omitted unless --include-tool-output; --message/--include-tool-output are host-local and not forwarded by remote switch-preview.
+  unsupported      No switch path (shell, unsupported custom tools, unreadable storage formats)
 
 Execution labels:
   supported        Native same-harness executor exists
@@ -5317,10 +5326,14 @@ Account status labels:
   unknown     Slot absent from config.toml — switch would be refused
 
 Options:
+  -include-tool-output
+    	Preview with redacted command/tool output tails included (omitted by default)
   -json
     	Output as JSON
   -max-chars int
     	Character budget for transcript-tail capability display (bytes for multi-byte Unicode) (default 32000)
+  -message string
+    	Optional next request used for preview selection; the request text is not printed (host-local)
   -to-account string
     	Target named account slot (must have a config_dir in config.toml)
   -to-harness string

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -98,7 +99,7 @@ const (
 
 // detectorGateTools had only a status detector before round 3; each now
 // has a reader of its own input surface (gate_tools.go).
-var detectorGateTools = map[string]bool{"cursor": true, "deepseek": true, "omp": true, "devin": true}
+var detectorGateTools = map[string]bool{"cursor": true, "deepseek": true, "omp": true, "devin": true, "crush": true, "hermes": true}
 
 // ComposerAtInput reports whether content (ANSI stripped) positively shows
 // tool's input composer as the current input surface at the bottom of the
@@ -137,7 +138,9 @@ func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own 
 	case GateOpenCode, "opencode2":
 		return tmux.AgentComposerVisible("opencode", content)
 	case "devin":
-		return devinComposerAtBottom(content)
+		return ruledComposerAtBottom(content, "❭")
+	case "hermes":
+		return plainRuledComposerAtBottom(content, ours)
 	case GateCustom:
 		if patterns != nil && len(patterns.PromptStrings)+len(patterns.PromptRegexps) > 0 {
 			return patternsAtBottom(patterns, content, own)
@@ -154,6 +157,14 @@ func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own 
 		return deepseekReadyAtBottom(content, ours)
 	case "omp":
 		return ompComposerAtBottom(content, ours)
+	case "crush":
+		return crushInputRow(lines) >= 0
+	case "copilot":
+		// Copilot 1.0.129's ruled composer. Older builds are read by their
+		// prompt patterns below.
+		if plainRuledComposerAtBottom(content, ours) {
+			return true
+		}
 	}
 	if patternGateTool(tool) {
 		if patterns != nil {
@@ -165,16 +176,16 @@ func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own 
 	return ok
 }
 
-// devinComposerAtBottom: Devin's ruled composer, a "❭" row with a border
-// rule right above it and one below its continuation rows, followed by at
-// most Devin's two footer rows. Devin's tool-approval panel draws "❭ Allow"
+// ruledComposerAtBottom: the composer Devin ("❭"), Copilot and Hermes ("❯")
+// draw: a glyph row with a border rule right above it and one below its
+// continuation rows, followed by at most two footer rows. Devin's tool-approval panel draws "❭ Allow"
 // with no rules and a key-hint footer, so it never matches (captured live:
 // status_corpus/devin-local-3000.15.14-*.txt).
-func devinComposerAtBottom(content string) bool {
+func ruledComposerAtBottom(content, glyph string) bool {
 	lines := trimmedLines(content)
 	cell := -1
 	for i := len(lines) - 1; i >= 0 && i >= len(lines)-12; i-- {
-		if strings.HasPrefix(lines[i], "❭") {
+		if strings.HasPrefix(lines[i], glyph) {
 			cell = i
 			break
 		}
@@ -201,6 +212,27 @@ func devinComposerAtBottom(content string) bool {
 		}
 	}
 	return true
+}
+
+// plainRuledComposerAtBottom: Copilot's and Hermes' "❯" composer. Its glyph
+// is also the cursor of their selections, which can be drawn between the same
+// two rules, so any further row in the frame must be text this operation typed
+// (ours), and no yes/no question may stand right above or below the frame.
+func plainRuledComposerAtBottom(content string, ours []bool) bool {
+	if !ruledComposerAtBottom(content, "❯") {
+		return false
+	}
+	lines := trimmedLines(content)
+	cell := lastRowWithPrefix(lines, "❯", false, 12)
+	i := cell + 1
+	for ; !IsComposerBorderLine(lines[i]); i++ {
+		if strings.TrimSpace(lines[i]) != "" && !ours[i] {
+			return false
+		}
+	}
+	above := nonBlank(lines[:cell-1])
+	around := append(nonBlank(lines[i+1:]), above[max(0, len(above)-1):]...)
+	return !slices.ContainsFunc(around, yesNoCue.MatchString)
 }
 
 // customSurfaceClear is the rule for a custom tool that configures no
@@ -393,6 +425,9 @@ func codexCellAtBottom(content string, ours []bool) bool {
 // the question, never the prompt.
 func geminiInputBoxAtBottom(content string) bool {
 	lines := trimmedLines(content)
+	if geminiHalfBlockInputAtBottom(lines) {
+		return true
+	}
 	if n := len(lines); n > 0 && strings.HasPrefix(strings.TrimSpace(lines[n-1]), "gemini>") {
 		return true
 	}
@@ -426,6 +461,40 @@ func geminiInputBoxAtBottom(content string) bool {
 	}
 	first := strings.TrimSpace(strings.Trim(strings.TrimSpace(lines[top+1]), "│"))
 	return first == ">" || strings.HasPrefix(first, "> ") || first == "!" || strings.HasPrefix(first, "! ")
+}
+
+// geminiHalfBlockInputAtBottom: Gemini 0.74 frames its input with a row of
+// "▄" above and a row of "▀" below instead of a box (captured live). A
+// submitted prompt keeps only the lower row in the transcript.
+func geminiHalfBlockInputAtBottom(lines []string) bool {
+	bottom := len(lines) - 1
+	for bottom >= 0 && !filledRow(lines[bottom], "▀") {
+		bottom--
+	}
+	if bottom < 2 || len(nonBlank(lines[bottom+1:])) > 6 {
+		return false
+	}
+	for _, l := range lines[bottom+1:] {
+		if strings.ContainsAny(l, "│╭╮") || optionRow.MatchString(l) || dialogFooter(l) {
+			return false
+		}
+	}
+	for i := bottom - 1; i > 0; i-- {
+		if filledRow(lines[i], "▀") {
+			return false // the bottom row closes something else than the input
+		}
+		if filledRow(lines[i-1], "▄") {
+			first := strings.TrimSpace(lines[i])
+			return first == ">" || strings.HasPrefix(first, "> ") || first == "!" || strings.HasPrefix(first, "! ")
+		}
+	}
+	return false
+}
+
+// filledRow: the row is at least ten of glyph and nothing else.
+func filledRow(row, glyph string) bool {
+	row = strings.TrimSpace(row)
+	return strings.Count(row, glyph) >= 10 && strings.Trim(row, glyph) == ""
 }
 
 // --- shared -----------------------------------------------------------------
@@ -524,14 +593,14 @@ type GatedPane struct {
 	pane     gatedTransport
 	pinErr   error
 	prompt   *shellPrompt   // shell rule: the prompt row typing started on
-	anchor   *patternAnchor // custom prompt_patterns: the row the pattern matched
+	anchor   *patternAnchor // prompt patterns: the row the pattern matched
 	own      *ownText       // where this operation's text was typed (first batch)
 	message  string         // what the current operation types
 	typed    int            // key batches this operation sent
 	echo     time.Duration  // EchoWait for this pane; 0: the default
 }
 
-// patternAnchor is where a custom tool's prompt pattern matched before the
+// patternAnchor is where a tool's prompt pattern matched before the
 // first batch: typing may replace a placeholder the pattern matched, so
 // later batches need the same row, with the same text before the match,
 // under unchanged rows.
@@ -750,7 +819,7 @@ func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bo
 		// A shell rule recorded its prompt row before the first batch.
 		return shellSurfaceAllows(*g.prompt, raw, content, g.message, stage != stageType)
 	case g.anchor != nil:
-		return g.anchorAllows(content, stage), false
+		return (g.tool != GateCustom && composerAtInput(g.tool, content, g.patterns, typed)) || g.anchorAllows(content), false
 	}
 	first := stage == stageType && g.typed == 0
 	switch {
@@ -762,11 +831,7 @@ func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bo
 			if !first {
 				return composerAtInput(GateCustom, content, g.patterns, typed), false
 			}
-			idx, prefix, ok := patternRowAtBottom(g.patterns, content, nil)
-			if ok && !panel {
-				g.anchor = &patternAnchor{idx: idx, prefix: prefix, above: append([]string(nil), trimmedLines(content)[:idx]...)}
-			}
-			return ok && !panel, false
+			return !panel && g.recordAnchor(content), false
 		}
 		if first && g.recordShellPrompt(raw) {
 			return true, false
@@ -774,6 +839,13 @@ func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bo
 		return !panel && customSurfaceClear(content, ownMarksFor(GateCustom, trimmedLines(content), g.patterns, typed)), false
 	}
 	if composerAtInput(g.tool, content, g.patterns, typed) {
+		if first && patternGateTool(g.tool) {
+			// A pattern can be the placeholder that typing replaces (muse).
+			if g.patterns == nil {
+				g.patterns = defaultPatterns(g.tool)
+			}
+			g.recordAnchor(content)
+		}
 		return true, false
 	}
 	if g.tool == GateClaude && first {
@@ -794,6 +866,15 @@ func (g *GatedPane) hasPatterns() bool {
 	return g.patterns != nil && len(g.patterns.PromptStrings)+len(g.patterns.PromptRegexps) > 0
 }
 
+// recordAnchor records the row a prompt pattern matches.
+func (g *GatedPane) recordAnchor(content string) bool {
+	idx, prefix, ok := patternRowAtBottom(g.patterns, content, nil)
+	if ok {
+		g.anchor = &patternAnchor{idx: idx, prefix: prefix, above: append([]string(nil), trimmedLines(content)[:idx]...)}
+	}
+	return ok
+}
+
 // recordShellPrompt reads the shell rule's empty prompt row and records it.
 func (g *GatedPane) recordShellPrompt(raw string) bool {
 	p, ok := readShellPrompt(raw)
@@ -803,16 +884,17 @@ func (g *GatedPane) recordShellPrompt(raw string) bool {
 	return ok
 }
 
-// anchorAllows: a custom tool's pattern matches the bottom rows again, or
+// anchorAllows: the tool's pattern matches the bottom rows again, or
 // the row it matched before the first batch is still there with the same
 // text before the match and the same rows above it, and from that row down
 // the pane shows the start of this operation's text (round 3: a pattern at
-// column 0 has no text before it, so any row used to pass); in both cases
+// column 0 has no text before it, so any row used to pass), or a collapsed
+// paste right after the matched prefix; in every case
 // with no approval panel or menu at the input surface.
-func (g *GatedPane) anchorAllows(content string, stage gateStage) bool {
+func (g *GatedPane) anchorAllows(content string) bool {
 	typed := g.ownText()
 	lines := trimmedLines(content)
-	if _, panel := approvalPanel(GateCustom, lines, g.patterns, typed); panel || menuRowsAtBottomExcept(lines, ownMarksFor(GateCustom, lines, g.patterns, typed)) {
+	if _, panel := approvalPanel(g.tool, lines, g.patterns, typed); panel || menuRowsAtBottomExcept(lines, ownMarksFor(g.tool, lines, g.patterns, typed)) {
 		return false
 	}
 	if patternsAtBottom(g.patterns, content, typed) {
@@ -821,6 +903,9 @@ func (g *GatedPane) anchorAllows(content string, stage gateStage) bool {
 	a := g.anchor
 	if a.idx >= len(lines) || !sameRows(lines[:a.idx], a.above) || !strings.HasPrefix(lines[a.idx], a.prefix) {
 		return false
+	}
+	if pasteChipRe.MatchString(NormalizePromptText(strings.TrimPrefix(lines[a.idx], a.prefix))) {
+		return true
 	}
 	var shown strings.Builder
 	for _, l := range lines[a.idx:] {

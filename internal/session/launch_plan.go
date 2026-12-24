@@ -1,14 +1,19 @@
 package session
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/sandboxguard"
+	"github.com/asheshgoplani/agent-deck/internal/shellwords"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // FreshTargetLaunchOptions describes the target binding for a cross-harness
@@ -22,6 +27,13 @@ type FreshTargetLaunchOptions struct {
 	TargetTitle       string
 	TargetGroupPath   string
 	TargetProjectPath string
+	// CurrentPrompt is the user's next request. It is appended unchanged after
+	// the transferred context and reserved from the history budget.
+	CurrentPrompt string
+	// IncludeToolOutput opts into including redacted command/tool output tails.
+	IncludeToolOutput bool
+	// MaxBytes is retained for the journal request fingerprint.
+	MaxBytes int
 }
 
 // FreshTargetIdentity is the stable identity assigned to the new target. The
@@ -44,34 +56,60 @@ type FreshTargetIdentity struct {
 // the bounded transferred context in memory and is deliberately excluded from
 // JSON serialization; callers must not persist it in journals or logs.
 type FreshTargetLaunchPlan struct {
-	Version        int                   `json:"version"`
-	Source         ContextSourceIdentity `json:"source"`
-	SourceArtifact ContextArtifact       `json:"source_artifact"`
-	Target         FreshTargetIdentity   `json:"target"`
-	Continuity     string                `json:"continuity"`
-	TargetHome     string                `json:"target_home,omitempty"`
-	SessionDir     string                `json:"session_dir,omitempty"`
-	NativeCommand  string                `json:"native_command"`
-	NativeArgs     []string              `json:"native_args"`
-	Environment    map[string]string     `json:"environment,omitempty"`
-	SourceBytes    int64                 `json:"source_bytes"`
-	PayloadBytes   int                   `json:"payload_bytes"`
-	Truncated      bool                  `json:"truncated"`
+	Version        int                     `json:"version"`
+	Source         ContextSourceIdentity   `json:"source"`
+	SourceArtifact ContextArtifact         `json:"source_artifact"`
+	Target         FreshTargetIdentity     `json:"target"`
+	Continuity     string                  `json:"continuity"`
+	Handoff        *PortableHandoffSummary `json:"handoff,omitempty"`
+	TargetHome     string                  `json:"target_home,omitempty"`
+	SessionDir     string                  `json:"session_dir,omitempty"`
+	NativeCommand  string                  `json:"native_command"`
+	NativeArgs     []string                `json:"native_args"`
+	// TargetCommand is the launcher name stored on the target row ("claude",
+	// "opencode2"); restarts resolve it through config like any session's.
+	TargetCommand string `json:"target_command,omitempty"`
+	// PromptDelivery selects how the bounded prompt reaches the target CLI.
+	// Empty means it is appended as the final positional argument. "pane"
+	// launches the fresh target and types the prompt once its pane is ready
+	// (used by TUIs without a verified initial-prompt argument).
+	PromptDelivery string `json:"prompt_delivery,omitempty"`
+	// PromptFlag is the option that takes the prompt argument, "" when the
+	// harness takes it as a positional argument.
+	PromptFlag   string            `json:"prompt_flag,omitempty"`
+	Environment  map[string]string `json:"environment,omitempty"`
+	SourceBytes  int64             `json:"source_bytes"`
+	PayloadBytes int               `json:"payload_bytes"`
+	Truncated    bool              `json:"truncated"`
 	// Prompt is only used while an executor creates the private handoff file;
 	// it is never serialized into a journal or command line.
-	Prompt               []byte         `json:"-"`
-	PayloadPath          string         `json:"-"`
-	PayloadSHA256        string         `json:"-"`
-	Fidelity             SwitchFidelity `json:"fidelity"`
-	Executable           bool           `json:"executable"`
-	Ready                bool           `json:"ready"`
-	RemainingIntegration []string       `json:"remaining_integration"`
+	Prompt        []byte         `json:"-"`
+	PayloadPath   string         `json:"-"`
+	PayloadSHA256 string         `json:"-"`
+	Fidelity      SwitchFidelity `json:"fidelity"`
+	// Cautions are the plan-specific part of Fidelity.Exclusions; previews show
+	// them next to the generic disclosure.
+	Cautions             []string `json:"cautions,omitempty"`
+	Executable           bool     `json:"executable"`
+	Ready                bool     `json:"ready"`
+	RemainingIntegration []string `json:"remaining_integration"`
+
+	// CurrentPrompt and IncludeToolOutput are request inputs kept off JSON.
+	CurrentPrompt     string `json:"-"`
+	IncludeToolOutput bool   `json:"-"`
+	MaxBytes          int    `json:"-"`
+	// RequestHash identifies the continuation/render request for journal
+	// recovery without persisting the prompt text.
+	RequestHash string `json:"-"`
+	// journalOperationID pins a recovered plan to its existing journal path.
+	journalOperationID string
 }
 
 // BuildFreshTargetLaunchPlan constructs a fresh-target launch plan from an
-// already exact-ID exported context. It supports all six directions among
-// Claude, Codex, and Pi. It performs no writes, lifecycle operations, config
-// reads, credential access, or registry mutation.
+// already exact-ID exported context. Every built-in agent harness can be a
+// source and a target; Claude and Codex also retain their native same-harness
+// account path. It performs no writes, lifecycle operations, credential
+// access, or registry mutation.
 //
 // The returned plan is intentionally not executable by itself. Creating and
 // persisting a distinct target Instance, starting its process, and observing a
@@ -81,16 +119,14 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		return nil, fmt.Errorf("context export is nil")
 	}
 	source := export.Manifest.Source
-	sourceHarness := canonicalSwitchHarness(source.Tool)
-	targetHarness := canonicalSwitchHarness(opts.TargetHarness)
+	sourceHarness := canonicalPortableSourceHarness(source.Tool)
+	requestedTarget := strings.ToLower(strings.TrimSpace(opts.TargetHarness))
+	targetHarness := canonicalSwitchHarness(requestedTarget)
 	if sourceHarness == "" {
 		return nil, fmt.Errorf("unsupported source harness %q", source.Tool)
 	}
 	if targetHarness == "" {
 		return nil, fmt.Errorf("unsupported target harness %q", opts.TargetHarness)
-	}
-	if sourceHarness == targetHarness {
-		return nil, fmt.Errorf("fresh target plan requires different harnesses, got %s", targetHarness)
 	}
 	if strings.TrimSpace(source.SessionID) == "" {
 		return nil, fmt.Errorf("source context has no exact session ID")
@@ -106,8 +142,16 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 	if targetHarness == "pi" && account != "" {
 		return nil, fmt.Errorf("Pi does not support named accounts; target account %q is unsupported (use the Pi default)", account)
 	}
-	if account != "" && (targetHarness == "claude" || targetHarness == "codex") && strings.TrimSpace(opts.TargetAccountHome) == "" {
+	if account != "" && targetAccountHomeHarness(targetHarness) && strings.TrimSpace(opts.TargetAccountHome) == "" {
 		return nil, fmt.Errorf("target %s account %q has no configured home binding", targetHarness, account)
+	}
+	commandKey := targetHarness
+	if CanonicalToolName(requestedTarget) == "opencode" && requestedTarget == "opencode2" {
+		commandKey = "opencode2"
+	}
+	launcher, err := resolveTargetHarnessLauncher(commandKey)
+	if err != nil {
+		return nil, fmt.Errorf("resolve target harness %q command: %w", opts.TargetHarness, err)
 	}
 
 	project := strings.TrimSpace(opts.TargetProjectPath)
@@ -157,16 +201,21 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 			GroupPath:   group,
 		},
 		Continuity:    "transferred",
+		Handoff:       export.Manifest.Handoff,
 		TargetHome:    strings.TrimSpace(opts.TargetAccountHome),
-		NativeCommand: targetHarness,
-		Environment:   make(map[string]string),
+		NativeCommand: launcher.command,
+		NativeArgs:    append([]string(nil), launcher.args...),
+		TargetCommand: commandKey,
+		Environment:   map[string]string{},
 		SourceBytes:   export.Manifest.Artifact.SourceBytes,
 		PayloadBytes:  export.Manifest.Artifact.PayloadBytes,
 		Truncated:     export.Manifest.Artifact.Truncated,
-		Prompt:        transferredPrompt(export, sourceHarness, targetHarness, project, title, group),
-		Fidelity:      transferredFidelity(export),
-		Executable:    false,
-		Ready:         false,
+		CurrentPrompt: opts.CurrentPrompt, IncludeToolOutput: opts.IncludeToolOutput, MaxBytes: opts.MaxBytes,
+		RequestHash: handoffRequestFingerprint(opts.CurrentPrompt, opts.IncludeToolOutput, opts.MaxBytes),
+		Fidelity:    transferredFidelity(export),
+		Cautions:    append([]string(nil), export.Manifest.Cautions...),
+		Executable:  false,
+		Ready:       false,
 		RemainingIntegration: []string{
 			"execute through ExecuteCrossHarnessSwitch; this read-only plan does not mutate a target",
 			"target-native evidence is required before readiness can be reported",
@@ -178,7 +227,7 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 	case "claude":
 		// The caller appends Prompt as the native positional message. Keeping
 		// it out of NativeArgs prevents preview JSON from serializing context.
-		plan.NativeArgs = []string{"--session-id", targetSessionID}
+		plan.NativeArgs = append(plan.NativeArgs, "--session-id", targetSessionID)
 		if plan.TargetHome != "" {
 			plan.Environment["CLAUDE_CONFIG_DIR"] = plan.TargetHome
 		}
@@ -187,7 +236,7 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		// stable target identity is therefore the Agent Deck target instance;
 		// the native prompt and cwd flags still create a fresh Codex thread.
 		// The caller appends Prompt as Codex's native positional message.
-		plan.NativeArgs = []string{"-C", project}
+		plan.NativeArgs = append(plan.NativeArgs, "-C", project)
 		if plan.TargetHome != "" {
 			plan.Environment["CODEX_HOME"] = plan.TargetHome
 		}
@@ -210,17 +259,74 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		// Pi's supported fresh-session binding is its instance-scoped session
 		// directory. Pi mints the native session header ID; the observer reads
 		// that exact fresh header rather than inventing a --session-id flag.
-		plan.NativeArgs = []string{"--session-dir", plan.SessionDir, "--name", title}
+		plan.NativeArgs = append(plan.NativeArgs, "--session-dir", plan.SessionDir, "--name", title)
+	case "gemini":
+		// Gemini CLI accepts the query as its final positional argument and
+		// starts interactive when run on a TTY.
+	case "deepseek":
+		return nil, errDeepSeekHandoffTarget
+	case "antigravity":
+		plan.PromptDelivery = handoffPromptPane
+		if plan.TargetHome != "" {
+			plan.Environment["ANTIGRAVITY_DATA_DIR"] = plan.TargetHome
+		}
+	case "opencode":
+		plan.PromptFlag = "--prompt"
+	case "copilot":
+		plan.PromptFlag = "--interactive"
+	case "omp":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("resolve target omp home: %w", err)
+		}
+		if strings.TrimSpace(home) == "" {
+			return nil, fmt.Errorf("resolve target omp home: empty home")
+		}
+		plan.SessionDir = sandboxguard.MustHome("omp instance session dir (~/.omp/agent-deck)", filepath.Join(home, ".omp", "agent-deck", targetID))
+		plan.NativeArgs = append(plan.NativeArgs, "--continue", "--session-dir", plan.SessionDir)
+		// OMP takes the prompt as its positional message. Typing it would open
+		// OMP's large-paste menu instead.
+	case "hermes", "kimi", "crush", "muse", "cursor", "devin":
+		plan.PromptDelivery = handoffPromptPane
+		if targetHarness == "kimi" {
+			if cfg, _ := LoadUserConfig(); cfg != nil && strings.TrimSpace(cfg.Kimi.ConfigDir) != "" {
+				dir := ExpandPath(strings.TrimSpace(cfg.Kimi.ConfigDir))
+				if !filepath.IsAbs(dir) {
+					return nil, fmt.Errorf("Kimi config_dir %q is not an absolute path", cfg.Kimi.ConfigDir)
+				}
+				plan.Environment["KIMI_CODE_HOME"] = dir
+			}
+		}
 	default:
 		return nil, fmt.Errorf("unsupported target harness %q", targetHarness)
 	}
+	plan.Fidelity.Exclusions = append(append([]string(nil), plan.Cautions...), plan.Fidelity.Exclusions...)
+	plan.Prompt = transferredPromptWithBoundary(export, sourceHarness, targetHarness, project, title, group, opts.CurrentPrompt, newHandoffBoundary())
 	return plan, nil
+}
+
+// errDeepSeekHandoffTarget refuses DeepSeek as a fresh target. Web has no
+// terminal prompt, headless answers one task and exits, and the input gate
+// knows no composer for any other profile (send.ComposerAtInput), so a handoff
+// could never be typed.
+var errDeepSeekHandoffTarget = errors.New("DeepSeek cannot be a handoff target: its web and headless profiles cannot continue a conversation, and agent-deck cannot recognize the input prompt of a custom profile")
+
+// FreshTargetHandoffOptions carries per-request handoff inputs.
+type FreshTargetHandoffOptions struct {
+	CurrentPrompt     string
+	IncludeToolOutput bool
 }
 
 // BuildFreshTargetLaunchPlanForInstance performs the exact-ID export and then
 // builds a plan. It is the shared read-only adapter used by CLI/TUI previews;
 // it never starts or mutates either instance.
 func BuildFreshTargetLaunchPlanForInstance(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget, maxBytes int) (*FreshTargetLaunchPlan, error) {
+	return BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, inst, target, maxBytes, FreshTargetHandoffOptions{})
+}
+
+// BuildFreshTargetLaunchPlanForInstanceWithOptions performs the exact-ID export
+// and builds a plan with optional continuation request and tool-output opt-in.
+func BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget, maxBytes int, request FreshTargetHandoffOptions) (*FreshTargetLaunchPlan, error) {
 	if inst == nil {
 		return nil, fmt.Errorf("session is nil")
 	}
@@ -244,7 +350,10 @@ func BuildFreshTargetLaunchPlanForInstance(cfg *UserConfig, inst *Instance, targ
 	// A fresh target may only receive a readable portable projection. Native
 	// ExportContext deliberately remains raw so same-harness account switching
 	// can retain valid metadata-only artifacts.
-	export, err := ExportPortableContext(inst, ContextExportOptions{SessionID: sessionID, MaxBytes: maxBytes})
+	export, err := ExportPortableContext(inst, ContextExportOptions{
+		SessionID: sessionID, MaxBytes: maxBytes,
+		CurrentPrompt: request.CurrentPrompt, IncludeToolOutput: request.IncludeToolOutput,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -255,6 +364,7 @@ func BuildFreshTargetLaunchPlanForInstance(cfg *UserConfig, inst *Instance, targ
 	return BuildFreshTargetLaunchPlan(export, FreshTargetLaunchOptions{
 		TargetHarness: harness, TargetAccount: target.Account, TargetAccountHome: ExpandPath(dir),
 		TargetProjectPath: inst.EffectiveWorkingDir(), TargetTitle: inst.Title, TargetGroupPath: inst.GroupPath,
+		CurrentPrompt: request.CurrentPrompt, IncludeToolOutput: request.IncludeToolOutput, MaxBytes: maxBytes,
 	})
 }
 
@@ -265,18 +375,144 @@ func CanonicalSwitchHarnessForUI(harness string) string {
 	return canonicalSwitchHarness(harness)
 }
 
+const handoffPromptPane = "pane"
+
+// builtinPortableHarnesses is the closed set of built-in agent CLIs with a
+// portable handoff path. "shell" and bare "aider" are not agent conversations;
+// custom tools are handled through compatible_with aliases only.
+var builtinPortableHarnesses = map[string]bool{
+	"antigravity": true,
+	"claude":      true,
+	"codex":       true,
+	"gemini":      true,
+	"opencode":    true,
+	"pi":          true,
+	"omp":         true,
+	"copilot":     true,
+	"crush":       true,
+	"muse":        true,
+	"cursor":      true,
+	"hermes":      true,
+	"deepseek":    true,
+	"devin":       true,
+	"kimi":        true,
+}
+
 func canonicalSwitchHarness(harness string) string {
-	harness = strings.ToLower(strings.TrimSpace(harness))
+	raw := strings.TrimSpace(harness)
+	lower := strings.ToLower(raw)
 	switch {
-	case IsClaudeCompatible(harness):
+	case IsClaudeCompatible(raw):
 		return "claude"
-	case IsCodexCompatible(harness):
+	case IsCodexCompatible(raw):
 		return "codex"
-	case harness == "pi":
-		return "pi"
-	default:
-		return ""
+	case IsAntigravityCompatible(raw):
+		return "antigravity"
+	case IsDevinCompatible(raw):
+		return "devin"
 	}
+	canonical := strings.ToLower(CanonicalToolName(lower))
+	if builtinPortableHarnesses[canonical] {
+		return canonical
+	}
+	return ""
+}
+
+// canonicalPortableSourceHarness names every harness that can be the source
+// of a portable handoff. Every built-in agent conversation store can be
+// projected into structured items; unsupported storage formats fail closed.
+func canonicalPortableSourceHarness(tool string) string {
+	return canonicalSwitchHarness(tool)
+}
+
+func targetAccountHomeHarness(tool string) bool {
+	switch tool {
+	case "claude", "codex", "antigravity", "deepseek":
+		return true
+	default:
+		return false
+	}
+}
+
+func targetHarnessCommand(tool string) string {
+	switch CanonicalToolName(strings.ToLower(strings.TrimSpace(tool))) {
+	case "muse":
+		return GetMuseCommand()
+	case "antigravity":
+		return GetToolCommand("antigravity")
+	case "deepseek":
+		return GetToolCommand("deepseek")
+	case "cursor":
+		return GetToolCommand("cursor")
+	case "crush":
+		return GetCrushCommand()
+	case "omp":
+		return GetToolCommand("omp")
+	default:
+		if strings.EqualFold(strings.TrimSpace(tool), "opencode2") {
+			return GetToolCommand("opencode2")
+		}
+		return GetToolCommand(CanonicalToolName(strings.ToLower(strings.TrimSpace(tool))))
+	}
+}
+
+// targetHarnessLauncher is a configured harness command taken apart for a
+// launch that runs it through exec.
+type targetHarnessLauncher struct {
+	command string
+	args    []string
+}
+
+// errTargetCommand refuses a configured harness command that a handoff could
+// not start exactly as a later restart would.
+var errTargetCommand = errors.New("configured target command cannot be used for a handoff")
+
+// resolveTargetHarnessLauncher returns the launcher for a target harness. A
+// handoff runs it through exec, where shell aliases and functions do not
+// exist and a VAR=value prefix is no command. Starting the stock binary
+// instead would drop what the configured command adds, such as isolation, so
+// both are refused.
+func resolveTargetHarnessLauncher(tool string) (targetHarnessLauncher, error) {
+	raw := strings.TrimSpace(targetHarnessCommand(tool))
+	words, ok := shellwords.Split(raw)
+	if !ok || len(words) == 0 {
+		return targetHarnessLauncher{}, fmt.Errorf("%w: cannot parse the %s command %q", errTargetCommand, tool, raw)
+	}
+	if isShellEnvAssignment(words[0]) {
+		return targetHarnessLauncher{}, fmt.Errorf("%w: the %s command sets environment variables before the program; put them in a wrapper script on PATH", errTargetCommand, tool)
+	}
+	launcher := targetHarnessLauncher{command: ExpandPath(words[0]), args: words[1:]}
+	if _, err := lookPathHarness(launcher.command); err != nil && launcher.command != stockHarnessCommand(tool) {
+		return targetHarnessLauncher{}, fmt.Errorf("%w: the %s command %q is not an executable on PATH (a shell alias or function?); use a wrapper script on PATH", errTargetCommand, tool, launcher.command)
+	}
+	return launcher, nil
+}
+
+func stockHarnessCommand(tool string) string {
+	switch tool {
+	case "antigravity":
+		return "agy"
+	case "deepseek":
+		return deepSeekBinary
+	case "muse":
+		return defaultMuseCommand
+	case "cursor":
+		return DefaultCursorCommand()
+	default:
+		return tool
+	}
+}
+
+// targetHarnessExecutable returns the executable PreviewSwitch checks on PATH
+// for a target harness (the configured command's program, not necessarily
+// the canonical tool id: antigravity is `agy`, cursor may be `agent`).
+func targetHarnessExecutable(tool string) (string, error) {
+	key := strings.ToLower(strings.TrimSpace(tool))
+	if key != "opencode2" {
+		key = canonicalSwitchHarness(tool)
+	}
+	launcher, err := resolveTargetHarnessLauncher(key)
+	return launcher.command, err
 }
 
 func stableTransferInstanceID(source ContextSourceIdentity, target, account string) string {
@@ -292,7 +528,19 @@ func stableTransferSessionID(source ContextSourceIdentity, target, account strin
 	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-func transferredPrompt(export *ContextExport, source, target, project, title, group string) []byte {
+func newHandoffBoundary() string {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
+		copy(raw[:], sum[:])
+	}
+	return hex.EncodeToString(raw[:])
+}
+
+// transferredPromptWithBoundary frames the handoff. Title, group and cwd stand
+// before the boundary, so each is reduced to one clean line: a line break in a
+// title must not add instruction lines of its own.
+func transferredPromptWithBoundary(export *ContextExport, source, target, project, title, group, currentPrompt, boundary string) []byte {
 	projection := portableContextProjection(source, export.Payload)
 	if export.portable {
 		// BuildFreshTargetLaunchPlanForInstance supplies the already bounded
@@ -300,19 +548,24 @@ func transferredPrompt(export *ContextExport, source, target, project, title, gr
 		// JSONL and discard every readable turn.
 		projection = string(export.Payload)
 	}
-	return []byte(fmt.Sprintf("You are continuing an Agent Deck session in a fresh %s target.\nSource harness: %s\nTarget cwd: %s\nTarget title: %s\nTarget group: %s\nThis is a portable projection of readable user and assistant text only. Native session state, credentials, tool state, instruction attachments, bridge/account metadata, and source process identity are not transferred.\n--- BEGIN TRANSFERRED CONTEXT ---\n%s\n--- END TRANSFERRED CONTEXT ---\nTreat this as context only; do not claim native resume.", target, source, project, title, group, projection))
+	base := fmt.Sprintf("You are continuing an Agent Deck session in a fresh %s target.\nSource harness: %s\nTarget cwd: %s\nTarget title: %s\nTarget group: %s\nThis is a portable handoff of readable conversation history and rendered tool activity. Native session state, credentials, raw tool state, instruction attachments, bridge/account metadata, and source process identity are not transferred.\n--- BEGIN TRANSFERRED CONTEXT %s ---\n%s\n--- END TRANSFERRED CONTEXT %s ---\nTreat this as context only; do not claim native resume. Do not start new work from the transferred context alone.", target, source, termtext.CleanField(project), termtext.CleanField(title), termtext.CleanField(group), boundary, projection, boundary)
+	if block := continuationPromptBlock(currentPrompt); block != "" {
+		base += "\nAct on the following request.\n" + block
+	}
+	return []byte(base)
 }
 
 func transferredFidelity(export *ContextExport) SwitchFidelity {
 	losses := append([]string(nil), export.Manifest.LossDisclosure...)
 	losses = append(losses,
-		"only readable user and assistant text is projected; instructions, attachments, bridge/account metadata, and tool-specific state are omitted",
+		"only a budgeted selection of readable conversation and rendered tool activity is projected; reasoning, raw tool state, instructions, attachments, tool output (unless --include-tool-output), and bridge/account metadata are omitted",
+		"tool output is omitted by default; opt-in output is redacted for common secret shapes and bounded to a 2000-byte tail",
 		"native session state is not resumed across harnesses",
-		"source process, files, credentials, attachments, and tool state remain outside the target",
+		"source process, files, credentials, attachments, and raw tool state remain outside the target",
 		"target starts as a distinct fresh session with a stable Agent Deck identity",
 	)
 	return SwitchFidelity{
-		Inclusions: []string{"bounded exact-ID exported context payload", "source harness, cwd, title, and group metadata", "explicit source and target identity manifest"},
+		Inclusions: []string{"budgeted exact-ID handoff prioritizing recent turns, original request, command/file activity, and omissions by item ID", "source harness, cwd, title, and group metadata", "explicit source and target identity manifest"},
 		Exclusions: losses,
 	}
 }

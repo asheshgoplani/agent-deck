@@ -1,0 +1,50 @@
+[48;5;240m   [38;5;231mdetail line of text[39m
+   [38;5;231mdetail line of text[39m
+
+   [38;5;231m[ASSISTANT][39m
+   [38;5;231manswer 11[39m
+   [38;5;231m```go[39m
+   [38;5;231mfunc main() {}[39m
+   [38;5;231m```[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231mmore prose here[39m
+   [38;5;231m--- END TRANSFERRED CONTEXT 2e15b0f16f601910261e8409db91c8bd ---[39m
+   [38;5;231mTreat this as context only; do not claim native resume. Do not start new work from the transferred context alone.[39m
+   [38;5;231mAct on the following request.[39m
+   [38;5;231mThe user's next request is below. Continue the session from the transferred context and act on this request. It has not been shortened.[39m
+   [38;5;231mUser message:[39m
+   [38;5;231msay hi[39m
+[38;5;240m[49m▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+[38;5;217m✕ [API Error: {"error":{"message":"stub","type":"authentication_error"}}]
+
+
+[38;5;229mℹ This request failed. Press F12 for diagnostics, or run /settings and change "Error Verbosity" to full for full details.
+
+
+[39m                                                                                                                                                                                        [38;5;248m? for shortcuts
+[2m[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[0m[39m[49m [38;5;248mShift+Tab to accept edits
+[38;5;240m▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+[39m[48;5;240m [38;5;183m> [7m[39m [0m[38;5;248m[48;5;240m Type your message or @path/to/file[39m
+[38;5;240m[49m▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+[39m [38;5;248mworkspace (/directory)[39m                                                                                [38;5;248msandbox[39m                                                                                   [38;5;248m/model
+[39m [38;5;231m/tmp/proj[39m                                                                                             [38;5;217mno sandbox[39m                                                                                  [38;5;231mAuto
+

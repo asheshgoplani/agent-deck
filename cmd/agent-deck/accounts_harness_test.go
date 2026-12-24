@@ -29,6 +29,14 @@ func TestConfiguredAccountSlotsForHarness(t *testing.T) {
 	if got := names(configuredAccountSlotsForHarness(cfg, "codex")); len(got) != 2 || got[0] != "both" || got[1] != "codexy" {
 		t.Fatalf("codex slots = %v", got)
 	}
+	cfg.Profiles["agy"] = session.ProfileSettings{Antigravity: session.ProfileAntigravitySettings{DataDir: t.TempDir()}}
+	cfg.Profiles["dsh"] = session.ProfileSettings{DeepSeek: session.ProfileDeepSeekSettings{ConfigDir: t.TempDir()}}
+	for harness, want := range map[string]string{"antigravity": "agy", "deepseek": "dsh"} {
+		canonical, err := accountsHarnessOK(harness)
+		if got := names(configuredAccountSlotsForHarness(cfg, canonical)); err != nil || len(got) != 1 || got[0] != want {
+			t.Fatalf("%s slots = %v, %v", harness, got, err)
+		}
+	}
 	if got := names(configuredAccountSlots(cfg)); len(got) != 2 || got[0] != "both" || got[1] != "work" {
 		t.Fatalf("default slots = %v", got)
 	}

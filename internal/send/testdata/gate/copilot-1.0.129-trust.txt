@@ -1,0 +1,45 @@
+ [1m[97m[44m[Current][0m[39m[49m  Sessions  [2m Issues [0m[39m[49m [2m Pull requests [0m[39m[49m  Gists
+
+[2m[90m╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│[0m[39m[49m                                                                                                                                                  [2m[90m│
+│[0m[39m[49m [34m ╭─╮╭─╮[39m                             [2m[90m│[0m[39m[49m  [1m[34mGetting started[0m[39m[49m                                                                                           [2m[90m│
+│[0m[39m[49m [34m ╰─╯╰─╯[39m  Copilot v1.0.129 uses AI.  [2m[90m│[0m[39m[49m  Use the tabs above to explore your sessions and pull requests                                             [2m[90m│
+│[0m[39m[49m [35m █ [96m▘▝[35m █[39m  Check for mistakes.        [2m[90m│[0m[39m[49m  /init — Initialize Copilot instructions for this repository                                               [2m[90m│
+│[0m[39m[49m [35m  ▔▔▔▔ [39m                             [2m[90m│[0m[39m[49m  /model — Switch models across providers, or use Auto                                                      [2m[90m│
+│[0m[39m[49m                                                                                                                                                  [2m[90m│
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+[0m[39m[49m [34m●[39m No Copilot instructions found for this repository. Run /init to generate them.
+
+
+
+
+
+
+
+
+
+
+
+
+
+[90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│[39m [1mConfirm folder trust[0m[39m[49m                                                                                                                               [90m│
+│[39m [90m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[39m [90m│
+│[39m [90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮[39m [90m│
+│[39m [90m│[39m /tmp/proj                                                                                                                                      [90m│[39m [90m│
+│[39m [90m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯[39m [90m│
+│[39m                                                                                                                                                    [90m│
+│[39m Copilot can read files in this folder and, with your permission, edit them or run code and shell commands. It will remember your permissions for   [90m│
+│[39m the rest of this session.                                                                                                                          [90m│
+│[39m                                                                                                                                                    [90m│
+│[39m Git commands run in this folder may use configuration from the enclosing repository and execute programs configured by that repository.            [90m│
+│[39m                                                                                                                                                    [90m│
+│[39m Do you trust the files in this folder?                                                                                                             [90m│
+│[39m                                                                                                                                                    [90m│
+│[39m [97m[44m❯ 1. Yes[39m                                                                                                                                          [49m [90m│
+│[39m   2. Yes, and remember this folder for future sessions                                                                                             [90m│
+│[39m   3. No (Esc)                                                                                                                                      [90m│
+│[39m                                                                                                                                                    [90m│
+│[39m [1m↑/↓[0m[39m[49m to navigate · [1menter[0m[39m[49m to select · [1mesc[0m[39m[49m to cancel                                                                                                  [90m│
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

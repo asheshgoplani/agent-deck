@@ -8,6 +8,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/send"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // CrossHarnessTargetEvidenceReader is the small, read-only seam used by the
@@ -19,6 +22,9 @@ type CrossHarnessTargetEvidenceReader struct {
 	ReadNativeArtifact  func(target *Instance, expected FreshTargetIdentity) (CrossHarnessNativeArtifact, error)
 	SnapshotPiDirectory func(target *Instance) map[string]string
 	ProcessAlive        func(target *Instance) (bool, error)
+	// AwaitingSetup reports whether the target shows a login, trust or other
+	// menu instead of working. Nil means it is not checked.
+	AwaitingSetup func(target *Instance) bool
 }
 
 // CrossHarnessNativeArtifact is evidence from a target-owned native session
@@ -63,6 +69,7 @@ func NewNativeCrossHarnessTargetObserver() *NativeCrossHarnessTargetObserver {
 			ReadNativeArtifact:  readCrossHarnessNativeArtifact,
 			SnapshotPiDirectory: snapshotPiSessionDirectory,
 			ProcessAlive:        crossHarnessProcessAlive,
+			AwaitingSetup:       crossHarnessAwaitingSetup,
 		},
 		PollInterval: 100 * time.Millisecond,
 		Now:          time.Now,
@@ -222,7 +229,7 @@ func observeCrossHarnessEvidence(now time.Time, target *Instance, expected Fresh
 		if err != nil || status == nil || !freshCrossHarnessHook(status, modifiedAt, startedAt, now) {
 			return CrossHarnessTargetEvidence{}, false
 		}
-		if status.Cwd != "" && filepath.Clean(status.Cwd) != filepath.Clean(target.EffectiveWorkingDir()) {
+		if status.Cwd != "" && resolvedPathKey(status.Cwd) != resolvedPathKey(target.EffectiveWorkingDir()) {
 			return CrossHarnessTargetEvidence{}, false
 		}
 		sessionID := strings.TrimSpace(status.SessionID)
@@ -250,7 +257,38 @@ func observeCrossHarnessEvidence(now time.Time, target *Instance, expected Fresh
 		}
 		return CrossHarnessTargetEvidence{InstanceID: target.ID, Tool: canonicalSwitchHarness(expected.Tool), SessionID: sessionID, Ready: true, Evidence: map[bool]string{true: "claude-native-hook", false: "codex-native-notify"}[canonicalSwitchHarness(expected.Tool) == "claude"]}, true
 	default:
-		return CrossHarnessTargetEvidence{}, false
+		// Harnesses with native hook events can prove launch readiness from a
+		// fresh hook sample scoped to this exact target instance. When no fresh
+		// hook sample arrives (hooks not installed yet), fall through to the
+		// process-liveness evidence below so every supported target remains
+		// switchable.
+		if hookStatusTool(expected.Tool, GetToolDef) {
+			status, modifiedAt, err := reader.ReadHookStatus(target.ID)
+			if err == nil && status != nil && freshCrossHarnessHook(status, modifiedAt, startedAt, now) {
+				if status.Cwd != "" && resolvedPathKey(status.Cwd) != resolvedPathKey(target.EffectiveWorkingDir()) {
+					return CrossHarnessTargetEvidence{}, false
+				}
+				if sessionID := strings.TrimSpace(status.SessionID); sessionID != "" {
+					return CrossHarnessTargetEvidence{InstanceID: target.ID, Tool: canonicalSwitchHarness(expected.Tool), SessionID: sessionID, Ready: true, Evidence: "hook-launch"}, true
+				}
+			}
+		}
+		// Without fresh hook evidence (and for TUIs without a hook/notify
+		// readiness contract: Copilot, Crush, Muse, OMP, OpenCode,
+		// Devin), process liveness of the fresh target instance is the
+		// available launch-readiness evidence. Require a short settle window so
+		// an immediately exiting command is not called ready. Native semantic
+		// acceptance remains explicitly pending.
+		if now.Sub(startedAt) < 300*time.Millisecond {
+			return CrossHarnessTargetEvidence{}, false
+		}
+		// The executor observes pane-delivery targets only after the handoff was
+		// typed into a ready composer. A target that got it as an argument may
+		// still sit at a login or trust menu.
+		if reader.AwaitingSetup != nil && reader.AwaitingSetup(target) {
+			return CrossHarnessTargetEvidence{}, false
+		}
+		return CrossHarnessTargetEvidence{InstanceID: target.ID, Tool: canonicalSwitchHarness(expected.Tool), SessionID: target.ID, Ready: true, Evidence: "process-alive"}, true
 	}
 }
 
@@ -466,5 +504,28 @@ func crossHarnessProcessAlive(target *Instance) (bool, error) {
 	if target == nil {
 		return false, fmt.Errorf("target is nil")
 	}
-	return target.Exists(), nil
+	// tmux keeps an exited pane when remain-on-exit is set.
+	return target.Exists() && !target.tmuxSession.IsPaneDead(), nil
+}
+
+// crossHarnessAwaitingSetup covers the targets that receive the handoff as an
+// argument and have no hook evidence: no input gate has looked at their pane.
+// Their sign-in and folder-trust screens can open seconds after the start, so
+// only a visible composer or a running turn counts. An unreadable pane does not.
+func crossHarnessAwaitingSetup(target *Instance) bool {
+	if target == nil || target.tmuxSession == nil {
+		return false
+	}
+	// OMP and OpenCode change their composer while a turn runs.
+	working := map[string]string{"gemini": "", "copilot": "", "omp": "⟨esc⟩", "opencode": "esc interrupt"}
+	marker, applies := working[strings.ToLower(CanonicalToolName(target.Tool))]
+	if !applies {
+		return false
+	}
+	pane, err := target.tmuxSession.CapturePaneFresh()
+	if err != nil {
+		return true
+	}
+	content := tmux.StripANSI(pane)
+	return !send.ComposerAtInput(InputGateTool(target.Tool), content) && (marker == "" || !strings.Contains(content, marker))
 }

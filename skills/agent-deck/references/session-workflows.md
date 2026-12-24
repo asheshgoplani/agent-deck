@@ -192,6 +192,15 @@ agent-deck session switch-account <session> <account> --no-restart
 
 # Equivalent low-level form — also migrates the conversation; restart required
 agent-deck session set <session> account <account>
+
+# Cross-harness: portable handoff between any built-in harnesses (Claude, Codex, Pi,
+# Gemini, OpenCode/OpenCode 2, OMP, Hermes, Kimi, Copilot, Crush, Muse, Cursor,
+# Antigravity, Devin; DeepSeek as a source only) to a fresh target, optionally continuing on your next
+# request; tool output is omitted by default
+agent-deck session switch <session> --to-harness codex --confirm-context-loss \
+    --message "Add the regression test and run it"
+agent-deck session switch <session> --to-harness codex --confirm-context-loss \
+    --include-tool-output   # opt into a redacted 2000-byte output tail
 ```
 
 **How it works / guarantees:**
