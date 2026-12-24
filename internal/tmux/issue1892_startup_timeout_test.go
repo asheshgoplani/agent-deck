@@ -95,6 +95,7 @@ func TestIssue1892_RestartedGenerationIgnoresPreservedTimeoutBanner(t *testing.T
 func TestIssue1892_RespawnCannotCrossTimeoutGenerationClaim(t *testing.T) {
 	skipIfNoTmuxBinary(t)
 	s := NewSession("issue1892-generation-race", t.TempDir())
+	t.Cleanup(s.stopEscalation)
 	if err := s.Start("sleep 300"); err != nil {
 		t.Fatalf("start inert pane: %v", err)
 	}
@@ -120,6 +121,7 @@ func TestIssue1892_RespawnCannotCrossTimeoutGenerationClaim(t *testing.T) {
 func TestIssue1892_GetStatusDoesNotReturnTimeoutForReplacementGeneration(t *testing.T) {
 	skipIfNoTmuxBinary(t)
 	s := NewSession("issue1892-timeout-return-race", t.TempDir())
+	t.Cleanup(s.stopEscalation)
 	if err := s.Start("sleep 300"); err != nil {
 		t.Fatalf("start inert pane: %v", err)
 	}

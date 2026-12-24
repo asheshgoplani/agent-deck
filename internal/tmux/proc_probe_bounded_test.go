@@ -23,6 +23,7 @@ func TestProcProbeOutput_TimesOutInsteadOfBlocking(t *testing.T) {
 		[]byte("#!/bin/sh\nexec sleep 30\n"), 0o755))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
+	stopAllEscalations()
 	previous := procProbeTimeout
 	procProbeTimeout = 150 * time.Millisecond
 	t.Cleanup(func() { procProbeTimeout = previous })
