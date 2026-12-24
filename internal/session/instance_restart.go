@@ -459,7 +459,10 @@ func (i *Instance) killInternal(sync bool) error {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			ctr := docker.FromName(i.SandboxContainer)
-			_ = ctr.Remove(ctx, true) // Force remove, ignore errors.
+			// Force remove, ignore errors.
+			if ctr.Remove(ctx, true) == nil {
+				removeSandboxSeedDir(i.SandboxContainer)
+			}
 			i.SandboxContainer = ""
 		} else {
 			sessionLog.Info("sandbox_container_kept", slog.String("container", i.SandboxContainer))
@@ -782,6 +785,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		// This is more reliable than Ctrl+C + wait for shell + send command
 		// respawn-pane -k kills the current process and starts the new command atomically
 		i.armTmuxDiagnosticRedaction()
+		i.dropInheritedEnv()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			mcpLog.Debug("respawn_pane_claude_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart Claude session: %w", i.spawnPromptError(err))
@@ -837,6 +841,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.ensureClaudeConfigDirEnv()
 
 		i.armTmuxDiagnosticRedaction()
+		i.dropInheritedEnv()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			sessionLog.Info("restart_gemini_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart Gemini session: %w", i.spawnPromptError(err))
@@ -897,6 +902,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.ensureClaudeConfigDirEnv()
 
 		i.armTmuxDiagnosticRedaction()
+		i.dropInheritedEnv()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			sessionLog.Info("restart_opencode_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart OpenCode session: %w", i.spawnPromptError(err))
@@ -974,6 +980,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.ensureClaudeConfigDirEnv()
 
 		i.armTmuxDiagnosticRedaction()
+		i.dropInheritedEnv()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			sessionLog.Info("restart_codex_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart Codex session: %w", i.spawnPromptError(err))
@@ -1018,6 +1025,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.ensureClaudeConfigDirEnv()
 
 		i.armTmuxDiagnosticRedaction()
+		i.dropInheritedEnv()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			sessionLog.Info("restart_cursor_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart Cursor session: %w", i.spawnPromptError(err))
@@ -1068,6 +1076,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			i.ensureClaudeConfigDirEnv()
 
 			i.armTmuxDiagnosticRedaction()
+			i.dropInheritedEnv()
 			if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 				sessionLog.Info(
 					"restart_generic_respawn_failed",
@@ -1262,6 +1271,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	i.retireFastDeathWatchers() // #2805
 	i.setInteractiveShellLaunchEnv()
 	i.armTmuxDiagnosticRedaction()
+	i.dropInheritedEnv()
 	if err := i.tmuxSession.Start(command); err != nil {
 		mcpLog.Debug("restart_start_failed", slog.String("error", i.spawnPromptErrorText(err)))
 		// #1924: Start() and its sister path have recorded this since #1580,

@@ -117,6 +117,9 @@ func ComposerAtInput(tool, content string) bool {
 // the input surface refuses for every family, before any family's own
 // reader is asked (approvalPanel).
 func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own *ownText) bool {
+	if tool == GateCodex {
+		content = tmux.CodexPlainComposer(content)
+	}
 	lines := trimmedLines(content)
 	if _, panel := approvalPanel(tool, lines, patterns, own); panel {
 		return false
@@ -635,9 +638,18 @@ var (
 	firstInputPoll = 50 * time.Millisecond
 )
 
-// judge captures the pinned pane and decides whether the next batch, of
-// stage, may go out. A pass counts the batch as sent.
+// judge decides whether the next batch, of stage, may go out: the pinned
+// pane shows the tool's input surface, and no shell has taken the agent's
+// place behind it. A pass counts the batch as sent.
 func (g *GatedPane) judge(t gatedTransport, stage gateStage) error {
+	if err := g.judgeSurface(t, stage); err != nil {
+		return err
+	}
+	return g.refuseShellForeground(t, stage)
+}
+
+// judgeSurface is judge's reading of the screen alone.
+func (g *GatedPane) judgeSurface(t gatedTransport, stage gateStage) error {
 	wait := firstInputWait
 	if stage != stageType || g.typedCount() > 0 {
 		wait = g.echoWait()
@@ -696,6 +708,11 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		return false, refuse(false, fmt.Sprintf("pane unreadable before %s (%v)", stageName(stage), captureErr))
 	}
 	content := tmux.StripANSI(raw)
+	if g.tool == GateCodex {
+		// The rows above the input row are remembered with the first batch:
+		// both frames in the one layout composerAtInput reads.
+		content = tmux.CodexPlainComposer(content)
+	}
 	ok, pending := g.allows(raw, content, stage)
 	if !ok {
 		if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {

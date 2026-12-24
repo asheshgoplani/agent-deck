@@ -329,6 +329,7 @@ func (h *Home) createSessionInGroupWithWorktreeAndOptions(
 		}
 		inst.RecordTelemetryCreate(telemetry.ViaTUINew)
 		uiLog.Info("session_create_succeeded", slog.String("id", inst.ID))
+		setupWarning = strings.TrimSpace(setupWarning + "\n" + inst.SpawnWarning())
 		return sessionCreatedMsg{instance: inst, tempID: tempID, setupWarning: setupWarning}
 	}
 }

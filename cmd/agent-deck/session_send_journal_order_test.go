@@ -62,14 +62,18 @@ func TestSendJournalOrderHelperProcess(t *testing.T) {
 	inst.GroupPath = session.DefaultGroupPath
 
 	sess := inst.GetTmuxSession()
-	if err := sess.Start("bash"); err != nil {
+	command := "bash"
+	if tool == "claude" {
+		command = bareClaude
+		// Launched as real agent sessions are, not typed into a shell.
+		sess.RunCommandAsInitialProcess = true
+	}
+	if err := sess.Start(command); err != nil {
 		t.Fatalf("failed to start fixture tmux session: %v", err)
 	}
 	if tool == "claude" {
-		// The input gate takes a bare "❯" row as a box-less Claude prompt,
-		// never a shell prompt such as "user@host:~$" (a Claude that exited
-		// to its shell, PR #3619 round 2), so the fixture draws one.
-		drawBareClaudePrompt(t, sess)
+		// The input gate takes a bare "❯" row as a box-less Claude prompt.
+		waitBareClaudePrompt(t, sess)
 	}
 
 	storage, err := session.NewStorageWithProfile(profile)
@@ -390,23 +394,15 @@ func readSendJournalEvents(t *testing.T, profile string) []health.Event {
 	return events
 }
 
-// drawBareClaudePrompt sets the fixture bash's prompt to a bare "❯ " and
-// clears the pane, then waits for that prompt to be the last row.
-func drawBareClaudePrompt(t *testing.T, sess *tmux.Session) {
+// bareClaude is a program that draws a bare "❯" prompt and reads lines. It
+// is not an interactive shell: the input gate refuses to type into one that
+// stands where the agent was.
+const bareClaude = `bash -c 'clear; while IFS= read -r -p "❯ " line; do echo "$line"; done'`
+
+// waitBareClaudePrompt waits for that prompt to be the last row.
+func waitBareClaudePrompt(t *testing.T, sess *tmux.Session) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if c, err := sess.CapturePaneFresh(); err == nil && strings.TrimSpace(tmux.StripANSI(c)) != "" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("fixture bash drew no prompt")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if err := sess.SendKeysAndEnter("PS1='❯ '; clear"); err != nil {
-		t.Fatalf("set fixture prompt: %v", err)
-	}
 	for {
 		if c, err := sess.CapturePaneFresh(); err == nil && strings.TrimSpace(tmux.StripANSI(c)) == "❯" {
 			return

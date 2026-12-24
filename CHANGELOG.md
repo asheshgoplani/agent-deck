@@ -7,6 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.47] - 2026-12-24
+
+### Highlights
+
+- **This release contains security fixes. Please update.**
+
+### Fixes
+
+- Sessions no longer pick up values that other sessions left in the shared tmux server; for conductors, see the upgrade notes (#3786).
+- Project config files are written only inside the project (#3786).
+- Sandboxed sessions handle their shared folder more safely (#3786).
+- When Agent Deck sees that an agent isn't running, it no longer types a text message into its window; the chat or command says that the message failed. Start the agent and send it again (#3786).
+- Conductor sessions no longer keep a shell open after the agent ends. Restart running conductors after updating (#3786).
+- If you started an agent by hand in a leftover shell through a container or remote command that Agent Deck can't read, such as `docker compose exec`, messages to it are refused: restart the session (#3786).
+- If you start an agent by hand at a shell prompt under a name Agent Deck doesn't know, such as a wrapper script, messages to it are refused. Start it by its own name, or add a `[tools.NAME]` entry with that command and `compatible_with` (#3786).
+
+### Upgrade notes
+
+- Restart running sessions to apply the first fix. A running agent keeps the environment it was started with.
+- Stop and start each sandboxed session once after updating, so it picks up the new sandbox setup (a restart keeps a running container). `agent-deck doctor` lists the ones that still need it.
+- Don't mount your whole home folder into a sandbox.
+- On macOS with colima or Docker Desktop, agent-deck's data folder must be shared with the VM; a normal setup already is.
+- Conductors now use their own chat channel settings where agent-deck can see them, and warn otherwise. A conductor without its own setting keeps a value it inherits from the shared tmux server in this version; a later version will stop this inheritance. If `agent-deck doctor` or `agent-deck conductor status` names a channel variable, put it in that conductor's own settings, restart the conductor and send it a test message.
+- Launch settings from `config.toml`, env files and `restart --env` apply the same way in every launch shell and still win over anything inherited.
+- Plain `shell` sessions are not changed.
+- If you think a credential may have reached a session that should not have it, replace it with its provider.
+
+### Also in this release
+
+The 26 changes that reached `main` after v1.16.46 and ship with this version.
+
+- A restart's SessionStart no longer clears the seen mark on reload (#3604, thanks @pedro-lb).
+- Cache idle status polling across TUI and web (#3707, thanks @PHLIH, fixes #3657).
+- Search keyboard shortcuts with / from either help view (#3702, thanks @ryan-saffer).
+- Recognize timed Claude ASCII spinners without reparsing Markdown (#3738).
+- Distinguish Claude Linux turn lines from agent roster rows (#3736, thanks @Andy-Zi, fixes #3735).
+- Scrub Windows drive paths and enforce module boundary in frameFile (#3710, thanks @junwen-lu).
+- Guard non-finite estimator floats and skip non-regular instruction files (#3724, thanks @junwen-lu).
+- Preserve touch coordinates when forwarding wheel events to xterm (#3732, thanks @Andy-Zi, fixes #3731).
+- Bump the actions-minor-patch group across 1 directory with 4 updates (#3692, thanks Dependabot).
+- Synchronize concurrent log writes in MirrorIn and handle nil log (#3723, thanks @junwen-lu).
+- Synchronize Ledger.Store and Ledger.Reader access to store identity (#3718, thanks @junwen-lu).
+- Avoid writing drops on read-only Close and return early in Flush on failed bus (#3719, thanks @junwen-lu).
+- Frame sections in Pending.binding and reject all whitespace in MarkRestarted (#3720, thanks @junwen-lu).
+- Keep private SSH details out of issue reports (#3703, fixes #3695).
+- Validate record id on Save and use unique temp files (#3716, thanks @junwen-lu).
+- Render stored session notes as plain text (#3725, fixes #3704).
+- Bump the go-minor-patch group across 1 directory with 4 updates (#3688, thanks Dependabot).
+- Skip empty plugin installPath and strip only matching frontmatter quotes (#3714, thanks @junwen-lu).
+- Gate pull requests on new high and critical CodeQL alerts (#3589).
+- Measure the path cell tail by grapheme cluster (#3615).
+- Recheck the pane at the paste and the Enter (#3619).
+- Recognize the Codex input box drawn between two lines (#3778, thanks @m-deg, fixes #3784).
+- Skip non-regular source files in ProcessWorktreeInclude (#3712, thanks @junwen-lu).
+- Escape SQL LIKE wildcards in Store.Traces match filter (#3711, thanks @junwen-lu).
+- Reject conflicting Docker sandbox mount destinations (#3706, fixes #3696).
+- Validate provider SSH host keys before writing sandbox files (#3705, fixes #3697).
+
+### Known issues
+
+- **Codex** shows text from `identity_append_file` and per-session instruction files in the process list. Other users on a multi-user host can see it. Keep secrets out of those files. A fix is planned (#3687).
+- **Recall** can return the first 200 bytes of a prompt without redaction in previews sent to your controller over your own SSH connection. If the prompt contained a secret, remote `recall list`, `recall search` or `recall show` may reveal it. A fix is planned (#3693).
+- Detaching from an embedded session with Ctrl+Q can show "embedded session ended: signal: killed". The session keeps running; reattaching and typing work.
+- `conductor teardown --remove` can also remove, and sometimes stop, a session of yours that has the conductor's title. This can't be undone; rename your session first.
+
 ## [1.16.46] - 2026-12-19
 
 ### Highlights
