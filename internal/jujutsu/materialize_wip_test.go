@@ -275,3 +275,35 @@ func jjWorkspaceList(t *testing.T, dir string) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// Stub only the jj snapshot/restore so the colocated Git copy runs even in
+// test environments without jj.
+func TestWorktreeIgnoredSymlinkWarning(t *testing.T) {
+	parent, dest, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	require.NoError(t, exec.Command("git", "init", "-q", parent).Run())
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "jj"), []byte("#!/bin/sh\necho revision\n"), 0o700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	require.NoError(t, os.WriteFile(filepath.Join(parent, ".gitignore"), []byte("ign/\n"), 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(parent, "ign"), 0o700))
+	target := filepath.Join(t.TempDir(), "outside")
+	require.NoError(t, os.WriteFile(target, []byte("fixture"), 0o600))
+	for name, link := range map[string]string{"external": target, "internal": "../.gitignore", "broken": "missing"} {
+		require.NoError(t, os.Symlink(link, filepath.Join(parent, "ign", name)))
+	}
+	logPath := filepath.Join(t.TempDir(), "stderr")
+	logFile, err := os.Create(logPath)
+	require.NoError(t, err)
+	func() {
+		old := os.Stderr
+		os.Stderr = logFile
+		defer func() { os.Stderr = old }()
+		require.NoError(t, MaterializeWipFromParent(parent, dest, true))
+	}()
+	require.NoError(t, logFile.Close())
+	got, err := os.Readlink(filepath.Join(dest, "ign", "external"))
+	require.NoError(t, err)
+	require.Equal(t, target, got)
+	warnings, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	require.Equal(t, "worktree state: warning: \"ign/external\" resolves outside the repository\n", string(warnings))
+}

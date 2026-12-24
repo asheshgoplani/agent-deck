@@ -2975,48 +2975,66 @@ func remoteAddArgs(o RemoteAddOptions) ([]string, error) {
 // the new-session dialog's choices (#1353), returning its ID. Zero values fall
 // back to remote defaults (see remoteAddArgs).
 func (r *SSHRunner) CreateSessionWithOptions(ctx context.Context, opts RemoteAddOptions) (string, error) {
-	addArgs, err := remoteAddArgs(opts)
+	result, err := r.CreateSessionWithResult(ctx, opts)
 	if err != nil {
 		return "", err
+	}
+	return result.ID, nil
+}
+
+// RemoteCreationResult carries the session and copy advisories returned by
+// add or launch. Older remote versions omit worktree_warnings.
+type RemoteCreationResult struct {
+	ID               string   `json:"id"`
+	Title            string   `json:"title"`
+	Status           string   `json:"status"`
+	Group            string   `json:"group"`
+	WorktreeWarnings []string `json:"worktree_warnings"`
+}
+
+// CreateSessionWithResult retains advisories for queued sessions and sessions
+// the remote kept after a failed start.
+func (r *SSHRunner) CreateSessionWithResult(ctx context.Context, opts RemoteAddOptions) (RemoteCreationResult, error) {
+	var result RemoteCreationResult
+	addArgs, err := remoteAddArgs(opts)
+	if err != nil {
+		return RemoteCreationResult{}, err
 	}
 	catalog, err := r.FetchCreationCatalog(ctx)
 	if err != nil {
-		return "", err
+		return RemoteCreationResult{}, err
 	}
 	if err := catalog.ValidateArgs(addArgs); err != nil {
-		return "", err
+		return RemoteCreationResult{}, err
 	}
 	// Step 1: Create the session
 	output, err := r.Run(ctx, addArgs...)
 	if err != nil {
-		return "", fmt.Errorf("failed to create remote session: %w", err)
+		return RemoteCreationResult{}, fmt.Errorf("failed to create remote session: %w", err)
 	}
 
-	var result struct {
-		ID     string `json:"id"`
-		Title  string `json:"title"`
-		Status string `json:"status"`
-		Group  string `json:"group"`
-	}
 	if err := json.Unmarshal(output, &result); err != nil {
-		return "", fmt.Errorf("failed to parse remote add output: %w", err)
+		return RemoteCreationResult{}, fmt.Errorf("failed to parse remote add output: %w", err)
 	}
 	if result.ID == "" {
-		return "", fmt.Errorf("remote add returned empty session ID")
+		return RemoteCreationResult{}, fmt.Errorf("remote add returned empty session ID")
 	}
 	if err := checkRemoteID("session id", result.ID); err != nil {
-		return "", fmt.Errorf("remote add: %w", err)
+		return RemoteCreationResult{}, fmt.Errorf("remote add: %w", err)
 	}
 	// The title and group come back in the queued notice and the queued
 	// row, so they are cleaned like any other remote text (remote_safe.go).
 	result.Title = termtext.CleanField(result.Title)
 	result.Group = termtext.CleanField(result.Group)
+	for i, warning := range result.WorktreeWarnings {
+		result.WorktreeWarnings[i] = termtext.CleanField(warning)
+	}
 
 	if addArgs[0] == "launch" {
 		if result.Status == string(StatusQueued) {
-			return "", &RemoteSessionQueuedError{ID: result.ID, Title: result.Title, Group: result.Group}
+			return result, &RemoteSessionQueuedError{ID: result.ID, Title: result.Title, Group: result.Group}
 		}
-		return result.ID, nil
+		return result, nil
 	}
 	// Step 2: Start the session so it has a tmux process to attach to.
 	// Use ID to avoid ambiguity when titles are duplicated.
@@ -3038,7 +3056,7 @@ func (r *SSHRunner) CreateSessionWithOptions(ctx context.Context, opts RemoteAdd
 		// the remote said, so the row is drawn with the error light and
 		// the explainer instead of flashing and vanishing (g14 parity walk).
 		if spawnFailed := parseRemoteStartSpawnFailure(startOutput, result.ID, result.Title); spawnFailed != nil {
-			return "", spawnFailed
+			return result, spawnFailed
 		}
 		// Any other shape (an older remote, a failure before the spawn was
 		// attempted) says nothing about what the remote kept. Compensate as
@@ -3048,7 +3066,7 @@ func (r *SSHRunner) CreateSessionWithOptions(ctx context.Context, opts RemoteAdd
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanupCancel()
 		_ = r.DeleteSession(cleanupCtx, result.ID)
-		return "", fmt.Errorf("failed to start remote session: %w", err)
+		return RemoteCreationResult{}, fmt.Errorf("failed to start remote session: %w", err)
 	}
 	var startResult struct {
 		Status string `json:"status"`
@@ -3059,10 +3077,10 @@ func (r *SSHRunner) CreateSessionWithOptions(ctx context.Context, opts RemoteAdd
 		if group == "" {
 			group = result.Group
 		}
-		return "", &RemoteSessionQueuedError{ID: result.ID, Title: result.Title, Group: group}
+		return result, &RemoteSessionQueuedError{ID: result.ID, Title: result.Title, Group: group}
 	}
 
-	return result.ID, nil
+	return result, nil
 }
 
 // remoteStartArgs builds the remote `session start` invocation the create

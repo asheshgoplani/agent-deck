@@ -101,7 +101,7 @@ Agent Deck is a research preview, provided as is under the [MIT License](LICENSE
 
 - [Guide index](docs/guide/README.md): every guide and reference in one list
 - [Sessions, groups and config](docs/guide/sessions.md): MCP and skills managers, groups, search, forking, archive
-- [Worktrees and sandboxes](docs/guide/worktrees.md): git worktrees, Docker sandbox
+- [Worktrees and sandboxes](docs/guide/worktrees.md): git worktrees, Docker sandbox. [`.worktreeinclude`](docs/guide/worktrees.md#copying-gitignored-files-worktreeinclude) copies linked files even when they resolve outside the repository and warns once per outside link.
 - [Conductor and watchers](docs/guide/conductor.md): run a fleet from your phone
 - [Tools, costs and quotas](docs/guide/tools.md): supported agents, custom tools, cost dashboard
 - [Connect an assistant](docs/assistants/README.md): let Hermes, OpenClaw, Claude, ChatGPT or a bot see your sessions with a read-only token

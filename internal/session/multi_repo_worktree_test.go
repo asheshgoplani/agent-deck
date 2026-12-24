@@ -168,3 +168,33 @@ func testGitCommit(t *testing.T, dir, msg string) {
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "git commit: %s", out)
 }
+
+func TestOutsideSourceWarningMultiRepo(t *testing.T) {
+	for _, mode := range []string{"normal", "strict"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := initTestGitRepo(t)
+			target := filepath.Join(t.TempDir(), "outside")
+			writeTestFile(t, target, "fixture")
+			writeTestFile(t, filepath.Join(repo, ".gitignore"), ".env\n")
+			writeTestFile(t, filepath.Join(repo, ".worktreeinclude"), ".env\n")
+			require.NoError(t, os.Symlink(target, filepath.Join(repo, ".env")))
+
+			paths := []string{initTestGitRepo(t), repo}
+			var result MultiRepoWorktreeResult
+			if mode == "strict" {
+				var err error
+				result, err = CreateMultiRepoWorktreesStrictWithOptions(paths, t.TempDir(), "feature", WorktreeSettings{})
+				require.NoError(t, err)
+			} else {
+				result = CreateMultiRepoWorktreesWithOptions(paths, t.TempDir(), "feature", WorktreeSettings{})
+			}
+			require.Len(t, result.Worktrees, 2)
+			data, err := os.ReadFile(filepath.Join(result.MappedPaths[1], ".env"))
+			require.NoError(t, err)
+			require.Equal(t, "fixture", string(data))
+			require.Len(t, result.Warnings, 1)
+			assert.Contains(t, result.Warnings[0], `worktreeinclude: warning: ".env" resolves outside the repository`)
+			assert.NotContains(t, result.Warnings[0], target)
+		})
+	}
+}

@@ -7,7 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/asheshgoplani/agent-deck/internal/git"
 )
 
 // WorkingCopyRevision returns the commit id of the working-copy commit (@) of
@@ -117,6 +120,11 @@ func CreateWorkspaceAtRevision(repoDir, workspacePath, branchName, revision stri
 //     git's exclude machinery from the parent workspace root. If git metadata
 //     is unavailable, ignored-file copy is a documented no-op.
 func MaterializeWipFromParent(parentDir, workspacePath string, includeIgnored bool) error {
+	return MaterializeWipFromParentWithWarnings(parentDir, workspacePath, includeIgnored, os.Stderr)
+}
+
+// MaterializeWipFromParentWithWarnings lets the TUI collect ignored-file advisories.
+func MaterializeWipFromParentWithWarnings(parentDir, workspacePath string, includeIgnored bool, stderr io.Writer) error {
 	workspacePath = absWorkspacePath(workspacePath)
 	parentRev, err := WorkingCopyRevision(parentDir)
 	if err != nil {
@@ -129,7 +137,7 @@ func MaterializeWipFromParent(parentDir, workspacePath string, includeIgnored bo
 	}
 
 	if includeIgnored {
-		if err := copyGitignoredFromParent(parentDir, workspacePath); err != nil {
+		if err := copyGitignoredFromParent(parentDir, workspacePath, stderr); err != nil {
 			return fmt.Errorf("copy gitignored: %w", err)
 		}
 	}
@@ -173,7 +181,7 @@ func forgetWorkspaceAndRemoveDir(repoDir, wsName, workspacePath string) error {
 // paths are enumerated from the git working-tree root and copied root-relative.
 // If git metadata is unavailable, the copy is skipped (documented limitation,
 // #1305).
-func copyGitignoredFromParent(parentDir, destDir string) error {
+func copyGitignoredFromParent(parentDir, destDir string, stderr io.Writer) error {
 	parentRoot, ok := gitWorktreeRoot(parentDir)
 	if !ok {
 		return nil
@@ -187,15 +195,8 @@ func copyGitignoredFromParent(parentDir, destDir string) error {
 	if raw == "" {
 		return nil
 	}
-	for _, rel := range strings.Split(raw, "\x00") {
-		if rel == "" || isVCSInternalPath(rel) {
-			continue
-		}
-		if err := copyFilePreserving(filepath.Join(parentRoot, rel), filepath.Join(destDir, rel)); err != nil {
-			return fmt.Errorf("copy %s: %w", rel, err)
-		}
-	}
-	return nil
+	files := slices.DeleteFunc(strings.Split(raw, "\x00"), isVCSInternalPath)
+	return git.CopyWorktreeStateFiles(parentRoot, destDir, files, stderr)
 }
 
 // SupportsGitignoredCopy reports whether copyGitignoredFromParent could actually
@@ -244,47 +245,4 @@ func isVCSInternalPath(rel string) bool {
 		}
 	}
 	return false
-}
-
-// copyFilePreserving copies a single file (or symlink) from src to dst,
-// preserving mode and symlink target. Mirrors git.copyOneFile's behavior for
-// the gitignored-file case.
-func copyFilePreserving(src, dst string) (err error) {
-	info, err := os.Lstat(src)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		target, err := os.Readlink(src)
-		if err != nil {
-			return err
-		}
-		_ = os.Remove(dst)
-		return os.Symlink(target, dst)
-	}
-	if info.IsDir() {
-		return nil
-	}
-	in, err := os.Open(src) // #nosec G304 -- path derived from git ls-files within parentDir
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm()) // #nosec G304 -- repository-relative dest
-	if err != nil {
-		return err
-	}
-	// Surface the writable handle's Close error: a failed flush/close on the
-	// destination can mean a partial copy. The copy error takes precedence if both
-	// occur.
-	defer func() {
-		if cerr := out.Close(); cerr != nil && err == nil {
-			err = cerr
-		}
-	}()
-	_, err = io.Copy(out, in)
-	return err
 }
