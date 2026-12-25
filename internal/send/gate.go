@@ -550,6 +550,7 @@ type GatedPane struct {
 	message  string         // what the current operation types
 	typed    int            // key batches this operation sent
 	boxHeld  bool           // BoxHeldMessage
+	inBox    time.Time      // when the box first held our whole "/command"
 	echo     time.Duration  // EchoWait for this pane; 0: the default
 }
 
@@ -648,7 +649,7 @@ func (g *GatedPane) GetStatus() (string, error) {
 func (g *GatedPane) begin(message string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.message, g.typed, g.prompt, g.anchor, g.own, g.boxHeld = message, 0, nil, nil, nil, false
+	g.message, g.typed, g.prompt, g.anchor, g.own, g.boxHeld, g.inBox = message, 0, nil, nil, nil, false, time.Time{}
 }
 
 // A pane that is still drawing its input line (a shell or agent that has
@@ -658,6 +659,11 @@ func (g *GatedPane) begin(message string) {
 var (
 	firstInputWait = time.Second
 	firstInputPoll = 50 * time.Millisecond
+	// commandListWait is how long a "/command" has to be in the box, without
+	// another one in an open list, before its Enter.
+	commandListWait = 300 * time.Millisecond
+	// noListWait is that time for a "/command" while no list is open.
+	noListWait = 1500 * time.Millisecond
 )
 
 // judge decides whether the next batch, of stage, may go out: the pinned
@@ -793,8 +799,11 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		}
 		if !first {
 			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "input surface not recognised")
-			if box, boxed := findInputBox(g.tool, trimmedLines(content)); boxed && g.own != nil && box.holds() == g.own.want && box.offersAnother(loneCommand(g.own.text)) != "" {
-				return false, refuse(false, fmt.Sprintf("%s lists no command %s first, so the Enter would take another one; write the command out", ToolLabel(g.tool), loneCommand(g.own.text)))
+			if box, boxed := findInputBox(g.tool, trimmedLines(content)); boxed && g.own != nil && (box.offersAnother(g.own) != "" || box.unlisted(g.own) && box.holds() == g.own.want) {
+				if entry := box.chosenEntry(g.own); entry == noEntry || entry == "" {
+					return false, refuse(false, fmt.Sprintf("not sent: %s does not offer this command now", ToolLabel(g.tool)))
+				}
+				return false, refuse(false, fmt.Sprintf("not sent: %s would run %s instead", ToolLabel(g.tool), box.offersAnother(g.own)))
 			}
 		}
 		if first && g.tool == GateAntigravity && antigravityTextWaiting(trimmedLines(content)) {
@@ -879,6 +888,24 @@ func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bo
 		return false, true
 	}
 	if composerAtInput(g.tool, content, g.patterns, typed) {
+		if !first && typed != nil && len(boxShapes(g.tool)) > 0 && strings.HasPrefix(typed.text, "/") {
+			// The list of commands may be drawn a moment after the text.
+			if g.inBox.IsZero() {
+				g.inBox = time.Now()
+			}
+			wait := commandListWait
+			box, _ := findInputBox(g.tool, trimmedLines(content))
+			unlisted := box.unlisted(typed)
+			if unlisted {
+				wait = noListWait
+			}
+			if time.Since(g.inBox) < wait {
+				return false, true
+			}
+			if unlisted && box.shape.hints == nil { // Copilot closes its list behind the space
+				return false, false
+			}
+		}
 		return true, false
 	}
 	if g.tool == GateAntigravity && !first {

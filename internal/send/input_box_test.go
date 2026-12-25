@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -338,6 +340,18 @@ func TestACommandRunsOnlyItself(t *testing.T) {
 		{"copilot", "fork", "/fork", "/fork "},
 		{"copilot", "nosuch", "/nosuch", "/nosuch "},
 		{"copilot", "usa", "/usa", ""}, // its box shows "/usage"
+		// A typing slip still lists a command, and one row can be all of a list.
+		{"copilot", "usge", "/usge", ""},
+		{"copilot", "cler", "/cler", ""},
+		{"copilot", "long", "/add", ""},     // a long list has a scroll bar
+		{"copilot", "clr", "/clr", "/clr "}, // no list: the program knows no such command
+		{GateGemini, "clr", "/clr", ""},
+		{GateGemini, "abt", "/abt", ""},
+		// Written out in full, by a name that the list does not show.
+		{GateGemini, "exit", "/exit", "/exit"},
+		{GateGemini, "usage", "/usage", "/usage"},
+		{GateOpenCode, "clear", "/clear", "/clear"},
+		{GateOpenCode, "quit", "/quit", "/quit"},
 	} {
 		read := func(name string) string {
 			raw, err := os.ReadFile("testdata/command_lists/" + tc.tool + "-" + name + ".ansi")
@@ -346,7 +360,11 @@ func TestACommandRunsOnlyItself(t *testing.T) {
 			}
 			return string(raw)
 		}
-		pane := &boxPane{before: read("rest"), after: read(tc.screen)}
+		rest := "rest"
+		if slices.Contains([]string{"clr", "abt", "exit", "usage"}, tc.screen) && tc.tool == GateGemini {
+			rest = "rest2" // the same session, with its footer
+		}
+		pane := &boxPane{before: read(rest), after: read(tc.screen)}
 		err := sendTo(pane, tc.tool, tc.message)
 		if tc.sent == "" {
 			if err == nil || len(pane.sent) != 1 {
@@ -358,6 +376,117 @@ func TestACommandRunsOnlyItself(t *testing.T) {
 			t.Errorf("%s %s: sent %q, error %v", tc.tool, tc.message, pane.sent, err)
 		}
 	}
+}
+
+// Copilot shows what a command takes behind it. Words of a person can stand
+// there as well, and they are not sent along.
+func TestOnlyACommandsHintMayFollowIt(t *testing.T) {
+	read := func(name string) string {
+		raw, err := os.ReadFile("testdata/command_lists/copilot-" + name + ".ansi")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	const hint = "[worktree|<name>]"
+	screen := read("fork")
+	if !strings.Contains(screen, hint) {
+		t.Fatal("the screen has no hint")
+	}
+	pane := &boxPane{before: read("rest"), after: screen}
+	if err := sendTo(pane, "copilot", "/fork"); err != nil {
+		t.Errorf("with its own hint: %v", err)
+	}
+	marked := strings.Replace(strings.Replace(screen, "❯ /fork", "  /fork", 1), "    /fork worktree", "  ❯ /fork worktree", 1)
+	pane = &boxPane{before: read("rest"), after: marked}
+	if err := sendTo(pane, "copilot", "/fork"); marked == screen || err == nil || len(pane.sent) != 1 {
+		t.Errorf("another entry is marked: sent %q, error %v", pane.sent, err)
+	}
+	for _, words := range []string{"[1]", "<b>", "[delete all of it]", "<!-- and push -->", "[x] done", "and push"} {
+		pane := &boxPane{before: read("rest"), after: strings.ReplaceAll(screen, hint, words)}
+		if err := sendTo(pane, "copilot", "/fork"); err == nil || len(pane.sent) != 1 {
+			t.Errorf("%s: sent %q, error %v; want no Enter", words, pane.sent, err)
+		}
+	}
+}
+
+// Without a list nobody can tell what the Enter runs. The programs show none
+// once words follow the command.
+func TestACommandWithoutAListIsNotRun(t *testing.T) {
+	for _, tc := range []struct {
+		tool, screen, message string
+		sends                 bool
+	}{
+		{GateOpenCode, "nolist", "/fork", false},
+		{GateOpenCode, "words", "/review the code", true},
+		{GateGemini, "nolist", "/nosuch", false},
+		{GateGemini, "words", "/clear now", true},
+	} {
+		raw, err := os.ReadFile("testdata/command_lists/" + tc.tool + "-" + tc.screen + ".ansi")
+		if err != nil {
+			t.Fatal(err)
+		}
+		screen := string(raw)
+		if tc.tool == GateGemini { // it colours the command and its words apart
+			screen = tmux.StripANSI(screen)
+		}
+		rest := strings.Replace(screen, tc.message, strings.Repeat(" ", len(tc.message)), 1)
+		if rest == screen {
+			t.Fatalf("%s %s: the text is not on the screen", tc.tool, tc.screen)
+		}
+		pane := &boxPane{before: rest, after: screen}
+		err = sendTo(pane, tc.tool, tc.message)
+		if tc.sends && (err != nil || len(pane.sent) != 2) || !tc.sends && (err == nil || len(pane.sent) != 1 || !strings.Contains(err.Error(), "does not offer")) {
+			t.Errorf("%s %s: sent %q, error %v", tc.tool, tc.message, pane.sent, err)
+		}
+	}
+}
+
+// OpenCode without an entry for the command.
+func TestACommandThatIsNotOfferedIsNotRun(t *testing.T) {
+	box := inputBox{shape: inputBoxes[GateOpenCode][0], list: []string{" No matching items"}}
+	own := &ownText{text: "/summarize", want: "/summarize"}
+	if got := box.offersAnother(own); got != noEntry {
+		t.Errorf("the chosen entry is %q", got)
+	}
+}
+
+// Recorded screens do not change while a test waits.
+func init() { commandListWait, noListWait = 0, 0 }
+
+// The list that opens a moment after the text still stops the Enter.
+func TestTheListMayComeLate(t *testing.T) {
+	read := func(name string) string {
+		raw, err := os.ReadFile("testdata/command_lists/opencode-" + name + ".ansi")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	defer func(a, b time.Duration) { commandListWait, noListWait = a, b }(commandListWait, noListWait)
+	commandListWait, noListWait = 300*time.Millisecond, 1500*time.Millisecond
+	late := read("sta")
+	early := regexp.MustCompile(`(?m)^.*/status .*$\n`).ReplaceAllString(late, "")
+	if early == late {
+		t.Fatal("the screen has no list")
+	}
+	pane := &latePane{boxPane: boxPane{before: read("rest"), after: early}, late: late, at: time.Now().Add(150 * time.Millisecond)}
+	if err := Gated(pane, GateOpenCode).SetEchoWait(time.Second).SendKeysAndEnter("/sta"); err == nil || len(pane.sent) != 1 {
+		t.Errorf("sent %q, error %v; want no Enter", pane.sent, err)
+	}
+}
+
+type latePane struct {
+	boxPane
+	late string
+	at   time.Time
+}
+
+func (p *latePane) CapturePaneFresh() (string, error) {
+	if len(p.sent) > 0 && time.Now().After(p.at) {
+		return p.late, nil
+	}
+	return p.boxPane.CapturePaneFresh()
 }
 
 // Crush during a turn is busy, not a menu: nothing is typed, and it says so.

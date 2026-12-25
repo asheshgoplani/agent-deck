@@ -515,7 +515,7 @@ done
 		if !strings.Contains(gotArgs, "--conversation parent-wrap-e2e") || strings.Contains(gotArgs, "--prompt-interactive") {
 			t.Fatalf("wrapped stub agy args = %q, want --conversation without --prompt-interactive", gotArgs)
 		}
-		if gotStdin != "/fork\nhello child" {
+		if gotStdin != "/fork \nhello child" { // the space closes Antigravity's list of commands
 			t.Fatalf("wrapped fork stdin = %q, want /fork followed by the initial message", gotStdin)
 		}
 	})

@@ -455,7 +455,8 @@ type ownText struct {
 	above []string
 	row   int
 	lines int // the message's line breaks: how far a paste can scroll it
-	// footer is the last row under Antigravity's composer in that frame.
+	// footer is the last row under Antigravity's composer in that frame, or
+	// the first under Gemini's box.
 	footer string
 }
 
@@ -486,6 +487,9 @@ func newOwnText(tool string, lines []string, patterns *tmux.ResolvedPatterns, me
 	if tool == GateAntigravity {
 		_, _, below, _ := antigravityComposer(lines)
 		own.footer = strings.TrimRight(below[strings.LastIndex(below, "\n")+1:], " \t\u00a0")
+	}
+	if box, ok := findInputBox(tool, lines); ok && tool == GateGemini && len(box.below) > 0 {
+		own.footer = squash(box.below[0])
 	}
 	return own
 }

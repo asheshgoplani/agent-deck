@@ -41,9 +41,12 @@ type boxShape struct {
 	// fold is the row a long paste becomes, and folds what it can say of text.
 	fold  *regexp.Regexp
 	folds func(text string) []string
-	// hint is what the program shows after a command that can take a word:
-	// "/fork [worktree|<name>]". $1 is the command.
-	hint *regexp.Regexp
+	// otherNames are the other names of commands, as the program itself has
+	// them; its list shows the main name.
+	otherNames map[string]string
+	// hints are what the program shows after a command that can take a word:
+	// "/fork [worktree|<name>]". Any other text there is a person's.
+	hints map[string]string
 }
 
 func messageLines(text string) int {
@@ -81,8 +84,12 @@ var inputBoxes = map[string][]boxShape{
 		working:    regexp.MustCompile(`^\s*[⠀-⣿]\s|\(esc to cancel`),
 		statusRows: 4,
 		footer:     3,
-		fold:       regexp.MustCompile(`^\[Pasted Text: (\d+ (?:lines|chars))\]$`),
-		folds:      linesOrChars,
+		otherNames: map[string]string{
+			"new": "clear", "summarize": "compress", "compact": "compress", "dir": "directory", "exit": "quit",
+			"load": "resume", "usage": "stats", "bg": "tasks", "background": "tasks",
+		},
+		fold:  regexp.MustCompile(`^\[Pasted Text: (\d+ (?:lines|chars))\]$`),
+		folds: linesOrChars,
 	}},
 	"copilot": {{
 		program: "Copilot CLI 1.0.129",
@@ -95,7 +102,7 @@ var inputBoxes = map[string][]boxShape{
 		refused: regexp.MustCompile(`\btext editor\b.*\braw transcript\b`), // after ctrl+x the next key is a command
 		fold:    regexp.MustCompile(`^\[Paste #\d+ - (\d+ lines)\]$`),
 		folds:   linesOrChars,
-		hint:    regexp.MustCompile(`^(/\S+) (?:\[[^\]]*\]|<[^>]*>)$`),
+		hints:   copilotHints,
 	}},
 	GateOpenCode: {{
 		program:  "OpenCode 1.19.6",
@@ -106,8 +113,13 @@ var inputBoxes = map[string][]boxShape{
 		refused:  regexp.MustCompile(`\besc (?:exit )?shell\b`),
 		question: regexp.MustCompile(`^ *┃ +△ Permission required`),
 		dialog:   openCodeDialog,
-		fold:     regexp.MustCompile(`^\[Pasted ~(\d+ lines)\]$`),
-		folds:    openCodeFolds,
+		otherNames: map[string]string{
+			"clear": "new", "quit": "exit", "q": "exit", "summarize": "compact", "mo": "models", "orgs": "org",
+			"switch-org": "org", "resume": "sessions", "continue": "sessions",
+			"toggle-thinking": "thinking", "toggle-timestamps": "timestamps",
+		},
+		fold:  regexp.MustCompile(`^\[Pasted ~(\d+ lines)\]$`),
+		folds: openCodeFolds,
 	}},
 }
 
@@ -134,6 +146,7 @@ type inputBox struct {
 	below       []string
 	list        []string // the rows of a list that sits on the box
 	working     bool
+	lines       []string // the whole pane
 }
 
 // findInputBox finds tool's box at the bottom of the pane.
@@ -159,7 +172,7 @@ func (s boxShape) dialogIn(lines []string) bool {
 }
 
 func (s boxShape) find(lines []string) (box inputBox, ok bool) {
-	box.shape = s
+	box.shape, box.lines = s, lines
 	if s.dialogIn(lines) {
 		return box, false
 	}
@@ -348,27 +361,78 @@ func loneCommand(message string) string {
 	return "/" + name
 }
 
+// copilotEntry is a row of Copilot's command list, which opens above its box
+// with blank rows under a short one and a scroll bar beside a long one.
+var copilotEntry = regexp.MustCompile(`^[ ┃] (❯|  )? ?/(\S+(?: \S+)*?)(?:  |$)`)
+
+// chosenEntry is the command that the Enter takes from the open list, without
+// its slash; "" when no list is open.
+func (b inputBox) chosenEntry(own *ownText) string {
+	first := func(rows []string) string {
+		if len(rows) == 0 || len(strings.Fields(rows[0])) == 0 {
+			return ""
+		}
+		return strings.TrimPrefix(strings.Fields(rows[0])[0], "/")
+	}
+	switch {
+	case b.shape.over != nil: // Gemini lists below its box, over the footer
+		if len(b.below) == 0 || squash(b.below[0]) == own.footer {
+			return ""
+		}
+		return first(b.below)
+	case b.shape.hints != nil: // Copilot
+		entry := ""
+		for i := b.top - 1; i >= 0; i-- {
+			if strings.TrimSpace(b.lines[i]) == "" && i > b.top-12 {
+				continue
+			}
+			m := copilotEntry.FindStringSubmatch(b.lines[i])
+			if m == nil {
+				break
+			}
+			if entry = m[2]; m[1] == "❯" {
+				break
+			}
+		}
+		return entry
+	}
+	if len(b.list) > 0 && !strings.HasPrefix(strings.TrimSpace(b.list[0]), "/") {
+		return noEntry // OpenCode: "No matching items"
+	}
+	return first(b.list)
+}
+
+// noEntry stands for a list that is open and offers no command.
+const noEntry = "-"
+
 // offersAnother is the command the Enter would run or fill in instead of ours,
-// "" when there is none: the first entry of the open list is the chosen one.
-func (b inputBox) offersAnother(command string) string {
-	name := strings.TrimPrefix(command, "/")
-	rows := b.list
-	if len(rows) == 0 && b.shape.over != nil { // Gemini lists below its box
-		rows = b.below
-	}
-	if command == "" || len(rows) == 0 {
+// "" when there is none. A program may list a command under its main name.
+func (b inputBox) offersAnother(own *ownText) string {
+	if own == nil {
 		return ""
 	}
-	fields := strings.Fields(rows[0])
-	if len(fields) == 0 {
+	words := strings.Fields(own.text)
+	if len(words) == 0 || strings.Contains(own.text, "\n") || loneCommand(words[0]) == "" {
 		return ""
 	}
-	entry := strings.TrimPrefix(fields[0], "/")
-	isList := len(b.list) > 0 || len(b.below) > b.shape.footer || strings.HasPrefix(entry, name)
-	if !isList || entry == name {
+	entry := b.chosenEntry(own)
+	if entry == noEntry {
+		return noEntry
+	}
+	name := strings.TrimPrefix(words[0], "/")
+	if b.shape.over != nil {
+		name = strings.TrimPrefix(words[len(words)-1], "/") // it lists the last word
+	}
+	if entry == "" || entry == name || len(words) == 1 && b.shape.otherNames[name] == entry {
 		return ""
 	}
-	return strings.TrimSpace(rows[0])
+	return "/" + entry
+}
+
+// unlisted reports that the program shows no list for a message that is a
+// "/command" alone. With words behind the command it shows none.
+func (b inputBox) unlisted(own *ownText) bool {
+	return own != nil && loneCommand(own.text) != "" && b.chosenEntry(own) == ""
 }
 
 // listed reports rows as the program's list for the "/command" or the "@file"
@@ -406,13 +470,11 @@ func (b inputBox) takes(own *ownText) (ok, start bool) {
 	}
 	shown := b.holds()
 	command := loneCommand(own.text)
-	if command != "" && b.shape.hint != nil {
-		if m := b.shape.hint.FindStringSubmatch(strings.TrimSpace(strings.Join(b.text, " "))); m != nil {
-			shown = m[1]
-		}
+	if hint := b.shape.hints[command]; hint != "" && shown == squash(command+hint) {
+		shown = command
 	}
 	if shown == own.want {
-		return b.offersAnother(command) == "", false
+		return b.offersAnother(own) == "", false
 	}
 	if m := b.shape.fold.FindStringSubmatch(strings.TrimSpace(strings.Join(b.text, ""))); m != nil {
 		for _, size := range b.shape.folds(own.text) {
@@ -471,8 +533,8 @@ func kimiBoxHolds(lines []string, want string) bool {
 	return false
 }
 
-// BoxStillHolds reports, for a tool of the table and for Kimi Code, an input box at rest that
-// holds message in a screen without colours: the Enter has not sent it. A
+// BoxStillHolds reports, for a tool of the table, Antigravity and Kimi Code, an
+// input box at rest that holds message in a screen without colours: the Enter has not sent it. A
 // dialog that opened over the pane and took the Enter does not hide the box.
 func BoxStillHolds(tool, content, message string) bool {
 	own := &ownText{want: squash(message), text: message}
@@ -481,6 +543,12 @@ func BoxStillHolds(tool, content, message string) bool {
 	}
 	if strings.EqualFold(tool, "kimi") {
 		return kimiBoxHolds(trimmedLines(content), own.want)
+	}
+	if first, rest, _, ok := antigravityComposer(trimmedLines(content)); ok && tool == GateAntigravity {
+		if m := antigravityPasteMarker.FindStringSubmatch(first); m != nil && len(rest) == 0 {
+			return slices.Contains(antigravityFolds(message), m[1])
+		}
+		return squash(first+strings.Join(rest, "")) == own.want
 	}
 	for _, shape := range boxShapes(tool) {
 		shape.dialog = nil
