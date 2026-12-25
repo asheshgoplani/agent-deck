@@ -558,6 +558,8 @@ type GatedPane struct {
 
 	hold   func(content string) string // SetHold
 	hermes bool                        // SetHermes
+	held   bool                        // the last look: our text waits for Hermes (waitsFor)
+	heldAt time.Time                   // when it began to, once in an operation
 
 	ompAtRest bool // no turn ran in Oh My Pi when typing began
 }
@@ -657,7 +659,7 @@ func (g *GatedPane) GetStatus() (string, error) {
 func (g *GatedPane) begin(message string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.message, g.typed, g.prompt, g.anchor, g.own, g.boxHeld, g.inBox = message, 0, nil, nil, nil, false, time.Time{}
+	g.message, g.typed, g.prompt, g.anchor, g.own, g.boxHeld, g.inBox, g.held, g.heldAt = message, 0, nil, nil, nil, false, time.Time{}, false, time.Time{}
 }
 
 // A pane that is still drawing its input line (a shell or agent that has
@@ -679,31 +681,51 @@ var (
 // in Hermes 0.21.7: _RAPID_INPUT_ENTER_WINDOW_S in hermes_cli/cli_tui_mixin.py).
 const hermesEnterWait = 150 * time.Millisecond
 
+// How long our text waits in Hermes' box for its Enter: while the box is not
+// drawn after a change of the window's width, and while a turn runs that Hermes
+// began by itself.
+var (
+	hermesNoBoxWait = time.Second
+	hermesTurnWait  = time.Minute
+)
+
 // judge decides whether the next batch, of stage, may go out: the pinned
 // pane shows the tool's input surface, and no shell has taken the agent's
 // place behind it. A pass counts the batch as sent.
 func (g *GatedPane) judge(t gatedTransport, stage gateStage) error {
+	for {
+		again, err := g.judgeRound(t, stage)
+		if err == nil || !again {
+			return err
+		}
+	}
+}
+
+// judgeRound is one round of judge; again reports that Hermes stopped being
+// ready between its looks, and that our text waits for it.
+func (g *GatedPane) judgeRound(t gatedTransport, stage gateStage) (again bool, err error) {
 	if err := g.judgeSurface(t, stage); err != nil {
-		return err
+		return false, err
 	}
 	if err := g.refuseShellForeground(t, stage); err != nil {
-		return err
+		return false, err
 	}
 	if stage != stageEnter || len(boxShapes(g.tool)) == 0 && !g.hermes {
-		return nil
+		return false, nil
 	}
 	if g.hermes {
 		time.Sleep(hermesEnterWait)
 	}
 	// The screen is the last thing looked at before an Enter: a dialog can open
 	// during the check above.
-	if _, err := g.judgeOnce(t, stage); err != nil {
-		return err
-	}
+	_, err = g.judgeOnce(t, stage)
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.typed-- // the same batch
-	return nil
+	again = err != nil && g.held
+	if err == nil || again {
+		g.typed-- // the same batch
+	}
+	return again, err
 }
 
 // judgeSurface is judge's reading of the screen alone.
@@ -715,6 +737,9 @@ func (g *GatedPane) judgeSurface(t gatedTransport, stage gateStage) error {
 	deadline := time.Now().Add(wait)
 	for {
 		retry, err := g.judgeOnce(t, stage)
+		if g.waits() {
+			deadline = time.Now().Add(wait)
+		}
 		if err == nil || !retry || time.Now().After(deadline) {
 			return err
 		}
@@ -728,6 +753,31 @@ func (g *GatedPane) BoxHeldMessage() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.boxHeld
+}
+
+func (g *GatedPane) waits() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.held
+}
+
+// waitsFor reports that our text, typed already, waits for Hermes a while
+// longer before its Enter, and not for a question.
+func (g *GatedPane) waitsFor(why string, stage gateStage) bool {
+	limit := time.Duration(0)
+	switch why {
+	case tmux.HermesNoInputRow:
+		limit = hermesNoBoxWait
+	case tmux.HermesTurn:
+		limit = hermesTurnWait
+	}
+	if !g.hermes || stage != stageEnter || limit == 0 {
+		return false
+	}
+	if g.heldAt.IsZero() {
+		g.heldAt = time.Now()
+	}
+	return time.Since(g.heldAt) < limit
 }
 
 func (g *GatedPane) typedCount() int {
@@ -822,6 +872,7 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	raw, captureErr := t.CapturePaneFresh()
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.held = false
 	first := stage == stageType && g.typed == 0
 	refuse := func(menu bool, reason string) error {
 		return &InputBoundaryError{Typed: g.typed > 0 || stage == stageEnter, Menu: menu, Reason: reason}
@@ -843,7 +894,8 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 			if !err.Typed {
 				err.Reason = heldSentence(g.tool, why)
 			}
-			return first, err
+			g.held = g.waitsFor(why, stage)
+			return first || g.held, err
 		}
 	}
 	ok, pending := g.allows(raw, content, stage)
@@ -966,7 +1018,7 @@ func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bo
 			}
 			return ok && !panel, false
 		}
-		if first && g.recordShellPrompt(raw) {
+		if first && !g.hermes && g.recordShellPrompt(raw) {
 			return true, false
 		}
 		return !panel && customSurfaceClear(content, ownMarksFor(GateCustom, trimmedLines(content), g.patterns, typed)), false

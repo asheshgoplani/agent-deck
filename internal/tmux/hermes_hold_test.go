@@ -21,6 +21,12 @@ func TestHermesHold(t *testing.T) {
 	narrow := func(row string) string {
 		return "some text\n ☤ lab · 2s\n" + strings.Repeat("─", 50) + "\n" + row + "\n"
 	}
+	noStatus := read("no-status-80")
+	line, sides := strings.Repeat("─", 80), strings.Repeat("─", 78)
+	answer := func(rows string) string {
+		return "● show me\n" + line + "\n╭─ ☤ Hermes " + strings.Repeat("─", 67) + "╮\n" + rows + "\n╰" + sides + "╯\n" + line + "\n❯ \n" + line + "\n"
+	}
+	const wideRow = "| one | two |"
 	for name, tc := range map[string]struct{ screen, want string }{
 		"at rest":                    {rest, ""},
 		"at rest, wide":              {wide, ""},
@@ -41,6 +47,21 @@ func TestHermesHold(t *testing.T) {
 		"narrow, question":           {narrow("⚠ "), "it is waiting for you"},
 		"no status row":              {"text\n" + strings.Repeat("─", 80) + "\n☤ ❯ msg\n" + strings.Repeat("─", 80) + "\n", "a turn is running"},
 		"no input row":               {"Traceback (most recent call last):\n$ ", "its input row is not on the screen"},
+		"no status row, at rest":     {noStatus, ""},
+		"bare table over the box":    {"│ one │ two │\n├─────┼─────┤\n│ 1   │ 2   │\n" + line + "\n❯ \n" + line + "\n", ""},
+		"no status row, question":    {strings.Replace(noStatus, "\n❯", "\n⚠ ❯", 1), "it is waiting for you"},
+		"theme ares":                 {read("theme-ares-80"), ""},
+		"theme sisyphus":             {read("theme-sisyphus-80"), ""},
+		"theme, question":            {strings.Replace(read("theme-ares-80"), "\n⚔", "\n⚠ ⚔", 1), "it is waiting for you"},
+		"theme, turn":                {strings.Replace(read("theme-sisyphus-80"), "\n◉", "\n☤ ◉", 1), "a turn is running"},
+		"voice is being read":        {strings.Replace(rest, "\n❯", "\n◉ ❯", 1), "it is busy"},
+		"model picker":               {read("model-picker-81"), "it is waiting for you"},
+		"command palette":            {read("palette-81"), "it is waiting for you"},
+		"answer ends in a table":     {answer("│ one │ two │\n├─────┼─────┤\n│ 1   │ 2   │"), ""},
+		"palette, its head is gone":  {strings.Join(strings.Split(read("palette-81"), "\n")[5:], "\n"), "it is waiting for you"},
+		"answer ends in a frame":     {answer("╭───────╮\n│ hello │\n╰───────╯"), ""},
+		"answer ends in a plain one": {answer(wideRow + "\n│ hello │"), ""},
+		"long text, a sign first":    {strings.Replace(wide, "\n❯", "\n⚠ look at this", 1), ""},
 		"empty":                      {"", "its input row is not on the screen"},
 	} {
 		if got := HermesHold(tc.screen); got != tc.want {
@@ -67,6 +88,22 @@ func TestHermesHoldAtAnyWindowSize(t *testing.T) {
 		for height := 4; height <= len(lines); height++ {
 			if got := HermesHold(strings.Join(lines[len(lines)-height:], "\n")); got != "it is waiting for you" {
 				t.Errorf("%s columns, the last %d rows of a question: %q", width, height, got)
+			}
+		}
+		// A long text in the box has scrolled the question's icon away.
+		for i := range lines {
+			if strings.HasPrefix(lines[i], "⚠") {
+				lines[i] = "seventh row of our text\nand its last one"
+			}
+		}
+		for _, hint := range []string{"", "  ↑/↓ zum Auswählen  (296s)"} {
+			for i := range lines {
+				if hint != "" && strings.Contains(lines[i], "to select, Enter") {
+					lines[i] = hint
+				}
+			}
+			if got := HermesHold(strings.Join(lines, "\n")); got != "it is waiting for you" {
+				t.Errorf("%s columns, a question over a long text, hint %q: %q", width, hint, got)
 			}
 		}
 	}
