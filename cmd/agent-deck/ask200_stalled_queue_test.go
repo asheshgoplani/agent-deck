@@ -42,7 +42,7 @@ func hookKnown(busy bool) func() (bool, bool) {
 
 // An idle Claude that parks the send behind its queued hint gets no Enter from
 // us: its box is empty, and the key would go to whatever opens next. The send
-// is reported as not submitted.
+// is reported as not confirmed.
 func TestASK200StalledQueueGetsNoEnter(t *testing.T) {
 	sess, transcript := claudeLikeFakeControl(t, "idle", map[string]any{"stall_queue": true})
 	msg := fmt.Sprintf("ASK200_STALLED_%d deckbox ALERT dashboard refresher failed", time.Now().UnixNano())
@@ -54,8 +54,8 @@ func TestASK200StalledQueueGetsNoEnter(t *testing.T) {
 	if fakeQueued(t, transcript, msg) != 1 || fakeSubmittedContaining(t, transcript, msg) != 0 {
 		t.Fatalf("queued=%d submitted=%d, want the message left in the queue", fakeQueued(t, transcript, msg), fakeSubmittedContaining(t, transcript, msg))
 	}
-	if err == nil || res.delivery != deliveryTypedNotSubmitted || !strings.Contains(err.Error(), "press Enter in the session") {
-		t.Fatalf("delivery=%q err=%v, want %q and what to do", res.delivery, err, deliveryTypedNotSubmitted)
+	if err == nil || res.delivery != deliveryUnverified || !strings.Contains(err.Error(), "press Enter in the session") {
+		t.Fatalf("delivery=%q err=%v, want %q and what to do", res.delivery, err, deliveryUnverified)
 	}
 }
 

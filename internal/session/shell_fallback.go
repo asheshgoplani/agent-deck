@@ -256,7 +256,9 @@ func (i *Instance) exitToShellOverSSH() bool {
 
 // SpawnWarning is what a successful start or restart should tell the user.
 func (i *Instance) SpawnWarning() string {
-	warning := i.ConductorRecoveryWarning()
+	i.mu.RLock()
+	warning := strings.TrimSpace(i.conductorRecoveryWarning + "\n" + i.firstMessageWarning)
+	i.mu.RUnlock()
 	if i.exitToShellOverSSH() {
 		warning = strings.TrimSpace(warning + "\n" + "exit_to_shell does not apply over ssh: when the agent ends, this session ends")
 	}

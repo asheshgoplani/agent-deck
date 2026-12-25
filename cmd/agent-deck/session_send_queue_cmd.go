@@ -1079,6 +1079,11 @@ func applyChildResult(rec *sendqueue.Record, result map[string]interface{}, code
 				}
 			}
 		default:
+			if result["delivery"] == deliveryTypedNotSubmitted && !query.SupportsDirectRows(session.RowsHarness(r.Tool)) {
+				// No Enter went out, and no transcript will tell whether a person pressed it.
+				r.State, r.Reason, r.Verdict = sendqueue.StateFailed, "typed, not submitted: "+strings.TrimPrefix(reason, deliveryTypedNotSubmitted+": "), "unknown"
+				return
+			}
 			r.State, r.Reason, r.Verdict = sendqueue.StateTyped, "outcome unknown ("+reason+"); not retyped, watching the transcript", "unknown"
 		}
 	})

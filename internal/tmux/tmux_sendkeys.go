@@ -137,9 +137,7 @@ func (s *Session) pressKeyOnTarget(target, key string) error {
 // SendEnter sends an Enter key to the tmux session. When VimMode is set it
 // first guarantees the composer is in insert mode (issue #1264) so the Enter
 // submits the message instead of being consumed as a vim normal-mode motion.
-// This covers the bare-Enter nudges the send-verify retry loop fires against a
-// detected unsent prompt (cmd/agent-deck/session_cmd.go), which would
-// otherwise all no-op in normal mode.
+// Such an Enter would otherwise do nothing in normal mode.
 func (s *Session) SendEnter() error {
 	s.ensureInsertMode()
 	return s.sendEnterRaw()

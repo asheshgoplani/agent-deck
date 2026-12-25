@@ -54,15 +54,12 @@ func TestIssue1855_ConductorDispatch_OwnPasteMarkerIsNotSubmitted(t *testing.T) 
 	}
 }
 
-// TestIssue1855_ConductorDispatch_AttributedPasteMarkerIsRecovered: with the
-// guard's pre-send provenance, the collapse is ours, so the loop nudges Enter
-// and confirms submission once the composer clears — the recovery the missing
-// arm was silently skipping.
-func TestIssue1855_ConductorDispatch_AttributedPasteMarkerIsRecovered(t *testing.T) {
+// TestIssue1855_ConductorDispatch_AttributedPasteMarkerIsWaitedFor: with the
+// guard's pre-send provenance, the collapse is ours, so the loop looks on,
+// presses nothing, and confirms submission once the composer clears.
+func TestIssue1855_ConductorDispatch_AttributedPasteMarkerIsWaitedFor(t *testing.T) {
 	p := &fakeConductorPane{captures: []string{
-		// Each nudge looks twice: at the check, and right before the key.
-		markerComposer(), markerComposer(), // our collapsed body, Enter swallowed -> nudge
-		markerComposer(), markerComposer(), // still unsent -> nudge again
+		markerComposer(), markerComposer(), // our collapsed body, still on the screen
 		emptyComposer(), // accepted
 	}}
 
@@ -71,14 +68,13 @@ func TestIssue1855_ConductorDispatch_AttributedPasteMarkerIsRecovered(t *testing
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if p.enterCalls != 2 {
-		t.Fatalf("recovery Enter presses: want 2, got %d", p.enterCalls)
+	if p.enterCalls != 0 {
+		t.Fatalf("further Enter presses: want 0, got %d", p.enterCalls)
 	}
 }
 
 // TestIssue1855_ConductorDispatch_AttributedMarkerNeverClearing_StillFails:
-// attribution buys a recovery attempt, not a success. If the marker never
-// leaves the composer the drop is still reported, so the caller logs it.
+// if the marker never leaves the composer that is reported, so the caller logs it.
 func TestIssue1855_ConductorDispatch_AttributedMarkerNeverClearing_StillFails(t *testing.T) {
 	p := &fakeConductorPane{captures: []string{markerComposer()}}
 
@@ -87,8 +83,8 @@ func TestIssue1855_ConductorDispatch_AttributedMarkerNeverClearing_StillFails(t 
 	if err == nil {
 		t.Fatal("a message whose marker never leaves the composer must be reported as not confirmed")
 	}
-	if p.enterCalls != 5 {
-		t.Fatalf("want one recovery Enter per check (5), got %d", p.enterCalls)
+	if p.enterCalls != 0 {
+		t.Fatalf("further Enter presses: want 0, got %d", p.enterCalls)
 	}
 }
 

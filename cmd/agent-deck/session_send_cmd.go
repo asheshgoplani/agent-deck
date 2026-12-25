@@ -718,6 +718,7 @@ func handleSessionSend(profile string, args []string) {
 		// 30-check idle-turn probe add delay without proving this queued send.
 		tun.preflightWait, tun.settleDelay = 0, 0
 		tun.retry.maxRetries, tun.retry.checkDelay = 10, 100*time.Millisecond
+		tun.retry.boxLook = 5 * time.Second
 	}
 	// #2033: give the verification loop the hook-driven busy signal so the
 	// Ctrl+C-and-resend recovery can tell a queued message on a live turn

@@ -758,6 +758,7 @@ type Instance struct {
 
 	tmuxSession              *tmux.Session // Internal tmux session
 	conductorRecoveryWarning string        // protected by mu; latest spawn only
+	firstMessageWarning      string        // protected by mu; latest spawn only (confirmFirstMessage)
 	// Database that last loaded or saved this instance. Restart bookkeeping must
 	// return to that profile instead of whichever database is process-global.
 	restartDB atomic.Pointer[statedb.StateDB]

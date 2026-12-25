@@ -64,14 +64,14 @@ func TestHermesSendAnswer(t *testing.T) {
 		fails             bool
 	}{
 		"box empty again":             {rest, "", deliveryDelivered, false},
-		"still in it":                 {typed, "", deliveryTypedNotSubmitted, true},
-		"line break":                  {strings.Replace(typed, message+"\n", message+"\n  \n", 1), "", deliveryTypedNotSubmitted, true},
+		"still in it":                 {typed, "", deliveryUnverified, true},
+		"line break":                  {strings.Replace(typed, message+"\n", message+"\n  \n", 1), "", deliveryUnverified, true},
 		"no box, then empty":          {redraw, rest, deliveryDelivered, false},
-		"no box, then still in it":    {redraw, typed, deliveryTypedNotSubmitted, true},
+		"no box, then still in it":    {redraw, typed, deliveryUnverified, true},
 		"no box for good":             {redraw, "", deliveryUnverified, false},
 		"text, no lines, then empty":  {noLines, rest, deliverySubmitted, false},
 		"text and no lines, for good": {noLines, "", deliveryUnverified, false},
-		"text, no lines, still in it": {noLines, typed, deliveryTypedNotSubmitted, true},
+		"text, no lines, still in it": {noLines, typed, deliveryUnverified, true},
 	} {
 		pane := &hermesScreen{rest: rest, typed: typed, after: tc.after, last: tc.last}
 		pane.statuses = []string{"waiting"}

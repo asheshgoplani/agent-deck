@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -200,9 +199,7 @@ func findConductorTarget(instances []*session.Instance, conductorName string) (s
 //     session status flipping to "active" (the status detector handles both
 //     claude and codex), proving the agent accepted the input and began work.
 //     For an introspectable composer (claude's prompt marker) it additionally
-//     re-presses Enter while the message is still shown unsent and treats a
-//     cleared composer as submitted. A pane whose composer cannot be
-//     identified gets no fallback Enter (#3660).
+//     treats a cleared composer as submitted. It presses no further Enter.
 //
 // Best-effort: returns an error only when no submission signal is seen within
 // the budget, so the caller can log the drop instead of failing silently.
@@ -211,7 +208,7 @@ func findConductorTarget(instances []*session.Instance, conductorName string) (s
 // Issue #1409: delivery is composer-guarded — a pane whose composer holds a
 // half-typed operator draft is held briefly, then refused without modifying it.
 //
-// Every key, the paste, the Enter and every retry Enter, goes through the
+// Every key, the paste and the Enter, goes through the
 // input gate for tool (send.Gated): one pinned pane, captured and judged
 // immediately before each batch. A pane that shows anything but the
 // conductor's composer, a trust or approval menu included, gets no keys
@@ -348,35 +345,10 @@ func deliverToConductorPaneAttributed(p conductorPane, msg string, ownPasteMarke
 	return deliverToConductorPaneForTool(p, conductorPaneTool(p), msg, ownPasteMarker, maxChecks, checkDelay)
 }
 
-// pressAgain presses Enter once more while still accepts the pane in a look right
-// before the key. A pane it does not accept gets no key, which is no error.
-func pressAgain(p conductorPane, still func(raw string) bool) error {
-	last, ok := p.(interface{ SendEnterLast(func() error) error })
-	if !ok {
-		return p.SendEnter()
-	}
-	gone := false
-	err := last.SendEnterLast(func() error {
-		raw, err := p.CapturePaneFresh()
-		if gone = err != nil || !still(raw); gone {
-			return errors.New("the input box does not hold the message any more")
-		}
-		return nil
-	})
-	if gone {
-		return nil
-	}
-	return err
-}
-
 // deliverToConductorPaneForTool types msg and confirms it was submitted.
 //
-// It re-presses Enter only when the pane positively shows the conductor's
-// composer holding the text it just typed, and never while a dialog, picker
-// or permission prompt is on screen: Enter there picks the highlighted
-// option ("1. Yes"). A pane it cannot read that way (no composer it can
-// identify, a frame that is not the composer, a dialog) gets no key at all:
-// the loop keeps looking until the budget runs out, then reports the
+// The message gets the one Enter of SendKeysAndEnter. The loop only looks: until
+// the message has left the box or the budget runs out, when it reports the
 // message as not confirmed and leaves whatever was typed where it is.
 func deliverToConductorPaneForTool(p conductorPane, tool, msg string, ownPasteMarker bool, maxChecks int, checkDelay time.Duration) error {
 	if err := p.SendKeysAndEnter(msg); err != nil {
@@ -403,7 +375,7 @@ func deliverToConductorPaneForTool(p conductorPane, tool, msg string, ownPasteMa
 		content := tmux.StripANSI(raw)
 		if conductorDialogOpen(tool, content) {
 			// A dialog or picker owns the keyboard: Enter would answer it.
-			// Wait for it to close; never press.
+			// Wait for it to close.
 			continue
 		}
 
@@ -421,15 +393,6 @@ func deliverToConductorPaneForTool(p conductorPane, tool, msg string, ownPasteMa
 				// No composer identified: no key.
 			case send.DraftIsOurMessage(typed, msg):
 				sawUnsent = true
-				if err := pressAgain(p, func(raw string) bool {
-					draft, visible := conductorDraftReader(tool)(raw, tmux.StripANSI)
-					if tool != session.ConductorAgentPi {
-						draft, _ = send.CodexComposerInput(raw, tmux.StripANSI)
-					}
-					return visible && send.DraftIsOurMessage(draft, msg)
-				}); err != nil {
-					return fmt.Errorf("retry enter: %w", err)
-				}
 			case draft == "":
 				// The box is shown empty: our message left it.
 				return nil
@@ -445,29 +408,12 @@ func deliverToConductorPaneForTool(p conductorPane, tool, msg string, ownPasteMa
 		}
 		switch {
 		case send.ComposerHoldsUnsentMessage(raw, msg, tmux.StripANSI):
-			// The composer still holds the message: the trailing Enter was
-			// swallowed, so re-press it. Surface a tmux rejection
-			// immediately rather than letting it masquerade as a timeout. A
-			// prompt suggestion that echoes msg is not our stuck message: it
-			// falls through to the "composer rendered" arm, never an Enter.
+			// The composer still holds the message, or the paste label that
+			// stands for it (issue #1855): keep looking.
 			sawUnsent = true
-			if err := pressAgain(p, func(raw string) bool {
-				return attrib.BoxShowsOurs(send.Captured(raw), tmux.StripANSI)
-			}); err != nil {
-				return fmt.Errorf("retry enter: %w", err)
-			}
 		case conductorComposerHoldsPasteMarker(raw):
-			// The composer holds a "[Pasted text …]" marker instead of the
-			// message body. Since the transport frames every multi-line
-			// payload as a bracketed paste (issue #1855), this is the NORMAL
-			// delivered-but-unsubmitted shape of our own send — but only
-			// provenance can say so, because the marker hides the content.
-			// NudgeEnter presses Enter only when the collapse is attributable
-			// (ownPasteMarker); otherwise it withholds, this case confirms
-			// nothing, and the loop times out honestly.
-			if attrib.NudgeEnter(p, send.Captured(raw), tmux.StripANSI) {
-				sawUnsent = true
-			}
+			// Somebody else's paste label says nothing about our message.
+			sawUnsent = sawUnsent || attrib.BoxShowsOurs(send.Captured(raw), tmux.StripANSI)
 		case sawUnsent || send.HasCurrentComposerPrompt(content):
 			// The composer previously held the message and is now clear, or a
 			// composer is rendered without our message: submitted.

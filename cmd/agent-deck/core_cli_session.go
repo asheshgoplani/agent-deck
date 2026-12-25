@@ -127,8 +127,9 @@ func cliSessionStart(profile string, args []string) {
 		"id":      started.ID,
 		"title":   started.Title,
 	}
-	if started.Warning != "" {
-		jsonData["warning"] = started.Warning
+	sent := "message sent"
+	if !addMessageWarningJSON(jsonData, started.Warning) {
+		sent = "message not confirmed"
 	}
 	if started.Tmux != "" {
 		jsonData["tmux"] = started.Tmux
@@ -140,7 +141,7 @@ func cliSessionStart(profile string, args []string) {
 	if started.Message != "" {
 		jsonData["message"] = started.Message
 		jsonData["message_pending"] = false
-		out.Success(fmt.Sprintf("Started session: %s (message sent)", started.Title), jsonData)
+		out.Success(fmt.Sprintf("Started session: %s (%s)", started.Title, sent), jsonData)
 	} else {
 		out.Success(fmt.Sprintf("Started session: %s", started.Title), jsonData)
 	}

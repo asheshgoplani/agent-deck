@@ -13,7 +13,7 @@ const attribMessage = "our automated message"
 
 var errPaneGone = errors.New("pane gone")
 
-func attrib() EnterAttribution { return EnterAttribution{Message: attribMessage} }
+func attrib() *EnterAttribution { return &EnterAttribution{Message: attribMessage} }
 
 func TestEnterWouldSubmitForeignDraft_MaterializedSuggestionBlocksEnter(t *testing.T) {
 	// The defect case: a suggestion materialized as real, normal-coloured
@@ -193,7 +193,7 @@ func TestNudgeEnter_NeedsTheWholeMessage(t *testing.T) {
 	} {
 		presses := 0
 		p := enterPresserFunc(func() error { presses++; return nil })
-		if got := (EnterAttribution{Message: message}).NudgeEnter(p, Captured(box(tc.text)), stripANSI); got != tc.want {
+		if got := (&EnterAttribution{Message: message}).NudgeEnter(p, Captured(box(tc.text)), stripANSI); got != tc.want {
 			t.Errorf("%s: pressed=%v, want %v", name, got, tc.want)
 		}
 	}
@@ -221,3 +221,19 @@ func (p *lookedAtPane) SendEnter() error                  { p.enters++; return n
 type enterPresserFunc func() error
 
 func (f enterPresserFunc) SendEnter() error { return f() }
+
+// A message gets one Enter: with Entered set, or after the first press, a box
+// that still shows it gets none.
+func TestNudgeEnter_PressesOnce(t *testing.T) {
+	presses := 0
+	presser := enterPresserFunc(func() error { presses++; return nil })
+	holds := Captured(pane("\x1b[39m❯ " + attribMessage))
+	a := attrib()
+	if !a.NudgeEnter(presser, holds, stripANSI) || a.NudgeEnter(presser, holds, stripANSI) || presses != 1 {
+		t.Errorf("%d Enters for one message, want 1", presses)
+	}
+	entered := &EnterAttribution{Message: attribMessage, Entered: true}
+	if entered.NudgeEnter(presser, holds, stripANSI) || presses != 1 {
+		t.Errorf("an entered message got one more Enter")
+	}
+}

@@ -32,15 +32,15 @@ func TestAMessageLeftInTheBoxIsNotADelivery(t *testing.T) {
 		panes         []string
 		tool          string
 	}{
-		"dialog":        {"zqround6 please look", deliveryTypedNotSubmitted, []string{dialog}, "opencode"},
-		"list":          {atEnd, deliveryTypedNotSubmitted, []string{list}, "opencode"},
+		"dialog":        {"zqround6 please look", deliveryUnverified, []string{dialog}, "opencode"},
+		"list":          {atEnd, deliveryUnverified, []string{list}, "opencode"},
 		"taken up late": {atEnd, deliveryDelivered, []string{list, list, list, list, sent}, "opencode"},
 		"sent":          {atEnd, deliveryDelivered, []string{sent}, "opencode"},
-		"kimi, kept":    {"say xqboxfirst", deliveryTypedNotSubmitted, []string{kimiKept}, "kimi"},
+		"kimi, kept":    {"say xqboxfirst", deliveryUnverified, []string{kimiKept}, "kimi"},
 	} {
 		target := &mockSendRetryTarget{statuses: []string{"waiting"}, panes: tc.panes}
 		delivery, err := verifyContentArrival(target, tc.message, sendRetryOptions{tool: tc.tool, maxRetries: 3}, sendArrivalBaseline{paneOK: true, statusOK: true}, false)
-		if delivery != tc.want || (err != nil) != (tc.want == deliveryTypedNotSubmitted) {
+		if delivery != tc.want || (err != nil) != (tc.want == deliveryUnverified) {
 			t.Errorf("%s: %s, %v; want %s", name, delivery, err, tc.want)
 		}
 	}

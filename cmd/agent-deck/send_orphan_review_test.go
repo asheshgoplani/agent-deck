@@ -21,8 +21,6 @@ type reviewPane struct {
 	*orphanPaneBS
 	clock          bool // a clock row above the composer changes on every capture
 	tick           int
-	menuOnEnterCap int // > 0: exactly the n-th capture after the first Enter shows a selection menu
-	postEnterCaps  int
 	menuAfterCaps  int // > 0: from this many captures after typing on, a menu covers the pane
 	postTypeCaps   int
 	enterErr       bool // the final Enter's send-keys fails (nothing is submitted)
@@ -40,10 +38,7 @@ func (r *reviewPane) CapturePaneFresh() (string, error) {
 	if p.typed > 0 {
 		r.postTypeCaps++
 	}
-	if p.enters > 0 {
-		r.postEnterCaps++
-	}
-	if (r.menuOnEnterCap > 0 && r.postEnterCaps == r.menuOnEnterCap) || (r.menuAfterCaps > 0 && r.postTypeCaps >= r.menuAfterCaps) {
+	if r.menuAfterCaps > 0 && r.postTypeCaps >= r.menuAfterCaps {
 		return guardedMenu, nil
 	}
 	var pane string
@@ -103,8 +98,8 @@ func TestOrphanReview_HumanParagraphAfterOurTextIsNeverDeleted(t *testing.T) {
 			if _, _, bs := pane.counts(); bs != 0 {
 				t.Fatalf("sent %d Backspace call(s) into a composer holding a human paragraph: %v", bs, pane.bsCalls)
 			}
-			if res.delivery != "typed_not_submitted" {
-				t.Fatalf("delivery = %q, want typed_not_submitted; err=%v", res.delivery, err)
+			if res.delivery != "unverified" {
+				t.Fatalf("delivery = %q, want unverified; err=%v", res.delivery, err)
 			}
 			if f := requireOrphanResidue(t, res, "left"); f["composer_residue_verified"] != false {
 				t.Fatalf("composer_residue_verified = %v, want false", f["composer_residue_verified"])
@@ -162,45 +157,30 @@ func TestOrphanReview_MenuAfterRefusalKeepsResidue(t *testing.T) {
 	}
 }
 
-// Finding 3: the guard refusing after the body was typed (a menu flashed up
-// when the verify loop nudged Enter) reports the typed text as left,
-// unverified.
-func TestOrphanReview_GuardRefusalAfterTypingReportsLeft(t *testing.T) {
-	for _, mode := range issue2077Modes() {
-		t.Run(mode.name, func(t *testing.T) {
-			pane := newReviewPane(&orphanPane{})
-			// capture 1 after the swallowed Enter: the verify loop's frame;
-			// 2: the guard's check before the nudge Enter.
-			pane.menuOnEnterCap = 2
-			tun := issue2077Tuning(mode.noWait)
-			tun.requireInputPrompt = true
-			res, err := executeSend(pane, "claude", orphanSingleLine, mode.noWait, tun)
-			if err == nil || res.delivery != "typed_not_submitted" {
-				t.Fatalf("delivery=%q err=%v, want typed_not_submitted", res.delivery, err)
-			}
-			if f := requireOrphanResidue(t, res, "left"); f["composer_residue_verified"] != false {
-				t.Fatalf("composer_residue_verified = %v, want false", f["composer_residue_verified"])
-			}
-		})
-	}
-}
-
 // Finding 3: the final Enter's transport failing after the whole body was
 // typed (and passed the pre-Enter check) leaves the text in the composer.
 func TestOrphanReview_EnterTransportFailureAfterFullTypeReportsLeft(t *testing.T) {
-	for _, mode := range issue2077Modes() {
-		t.Run(mode.name, func(t *testing.T) {
+	seen := map[string]bool{}
+	for _, mode := range append(issue2077Modes(), issue2077Modes()...) {
+		guarded := seen[mode.name]
+		seen[mode.name] = true
+		t.Run(fmt.Sprintf("%s/guarded %v", mode.name, guarded), func(t *testing.T) {
 			pane := newReviewPane(&orphanPane{})
 			pane.enterErr = true
-			res, err := orphanSend(t, pane, orphanMultiLine, mode.noWait)
+			tun := issue2077Tuning(mode.noWait)
+			tun.requireInputPrompt = guarded
+			res, err := executeSend(pane, "claude", orphanMultiLine, mode.noWait, tun)
 			if err == nil {
 				t.Fatalf("want an error, delivery=%q", res.delivery)
 			}
 			if f := requireOrphanResidue(t, res, "left"); f["composer_residue_verified"] != false {
 				t.Fatalf("composer_residue_verified = %v, want false", f["composer_residue_verified"])
 			}
-			if res.delivery != "typed_not_submitted" {
-				t.Fatalf("delivery = %q, want typed_not_submitted; err=%v", res.delivery, err)
+			if res.delivery != "unverified" {
+				t.Fatalf("delivery = %q, want unverified; err=%v", res.delivery, err)
+			}
+			if !strings.Contains(err.Error(), "Enter was pressed, but the message is not confirmed") {
+				t.Fatalf("error %q must say that Enter was pressed", err)
 			}
 			if pane.composer() == "" {
 				t.Fatal("setup: the composer should still hold our chip")

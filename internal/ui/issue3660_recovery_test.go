@@ -22,7 +22,7 @@ func codex167Stuck(t *testing.T, fixture, text string) string {
 	return strings.Replace(pane, placeholder, "\x1b[1m›\x1b[0m "+text, 1)
 }
 
-func TestConductorDelivery_Codex167SwallowedEnterRecovered(t *testing.T) {
+func TestConductorDelivery_Codex167MessageStillShown(t *testing.T) {
 	long := conductorEnterMsg + " and reply with a short summary of what changed since the last heartbeat"
 	for _, fixture := range []string{"terra-idle.txt", "sol-idle.txt", "sol-idle-w60.txt", "sol-idle-w120.txt"} {
 		for name, stuck := range map[string]string{
@@ -40,8 +40,8 @@ func TestConductorDelivery_Codex167SwallowedEnterRecovered(t *testing.T) {
 			if err != nil {
 				t.Errorf("%s %s: %v, want delivered", fixture, name, err)
 			}
-			if f.enterCalls != 1 {
-				t.Errorf("%s %s: %d recovery Enters, want 1", fixture, name, f.enterCalls)
+			if f.enterCalls != 0 {
+				t.Errorf("%s %s: %d further Enters, want none", fixture, name, f.enterCalls)
 			}
 		}
 	}
@@ -65,8 +65,8 @@ func TestConductorDelivery_Codex167DraftAndDialog(t *testing.T) {
 
 // Claude's session survey and dialog text quoted at the end of a reply sit
 // in the transcript above a live composer. They do not own the keyboard:
-// the recovery Enter still fires when the composer holds our text.
-func TestConductorDelivery_TranscriptDialogTextDoesNotBlockRecovery(t *testing.T) {
+// the message is confirmed once it has left the composer.
+func TestConductorDelivery_TranscriptDialogTextDoesNotBlockConfirmation(t *testing.T) {
 	rule := strings.Repeat("─", 62)
 	frame := func(body string) string {
 		return rule + "\n❯ " + body + "\n" + rule + "\n  ⏵⏵ bypass permissions on\n"
@@ -88,8 +88,8 @@ func TestConductorDelivery_TranscriptDialogTextDoesNotBlockRecovery(t *testing.T
 		if err := deliverToConductorPaneGuarded(f, conductorEnterMsg, conductorGuardOpts(), 10, 0); err != nil {
 			t.Errorf("%s: %v, want delivered", name, err)
 		}
-		if f.enterCalls != 1 {
-			t.Errorf("%s: %d recovery Enters, want 1", name, f.enterCalls)
+		if f.enterCalls != 0 {
+			t.Errorf("%s: %d further Enters, want none", name, f.enterCalls)
 		}
 	}
 }

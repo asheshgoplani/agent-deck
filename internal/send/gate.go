@@ -24,7 +24,7 @@ import (
 //  1. It pins the pane by its immutable pane id once, and captures and
 //     writes only that pane (tmux.PinnedPane).
 //  2. It captures immediately before every key batch: each paste or chunk,
-//     the vim insert keys, every Enter and every retry Enter, after the
+//     the vim insert keys, and the message's one Enter, after the
 //     transport has staged its paste buffer.
 //  3. It lets a batch through only when that capture positively shows the
 //     tool's input composer as the current input surface (an allow-list per
@@ -568,6 +568,9 @@ type GatedPane struct {
 	unsure  time.Time                   // the first look since the last turn that met anything else than our text in a free box
 
 	ompAtRest bool // no turn ran in Oh My Pi when typing began
+
+	entered     bool   // the message's Enter was handed to the pane; begin keeps it
+	enteredText string // that message
 }
 
 // patternAnchor is where a custom tool's prompt pattern matched before the
@@ -660,6 +663,41 @@ func (g *GatedPane) GetStatus() (string, error) {
 		return s.GetStatus()
 	}
 	return "", errors.New("target has no status")
+}
+
+// EnterPressed reports whether this message's Enter was handed to the pane. It
+// stays true when the key's own command failed: the key may have gone out.
+func (g *GatedPane) EnterPressed() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.entered
+}
+
+// noteEnter records, right before an Enter, whether the gate let it out. A plain
+// terminal reads line after line and keeps no such record.
+func (g *GatedPane) noteEnter(out bool) {
+	if g.tool == GateShell {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.entered, g.enteredText = out, g.message
+}
+
+// oneEnter refuses every further key for a message whose Enter went out: typing
+// it again, and a key with no text of its own (text ""). Another text is a new
+// message.
+func (g *GatedPane) oneEnter(text string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.entered {
+		return nil
+	}
+	if text != "" && strings.TrimSpace(text) != strings.TrimSpace(g.enteredText) {
+		g.entered, g.enteredText = false, ""
+		return nil
+	}
+	return &InputBoundaryError{Typed: true, Reason: "Enter was already pressed for this message"}
 }
 
 func (g *GatedPane) begin(message string) {
@@ -1226,7 +1264,7 @@ func stageName(s gateStage) string {
 	case stageEnter:
 		return "Enter"
 	case stageBareEnter:
-		return "a retry Enter"
+		return "a bare Enter"
 	}
 	return "the paste"
 }
@@ -1282,6 +1320,9 @@ func (g *GatedPane) SendKeysAndEnterCheckedGuarded(keys string, callerCapture fu
 		return err
 	}
 	keys = closeNameList(g.tool, keys)
+	if err := g.oneEnter(keys); err != nil {
+		return err
+	}
 	g.begin(keys)
 	pieces, typed := []string{keys}, 0
 	if g.tool == GateCrush {
@@ -1301,7 +1342,11 @@ func (g *GatedPane) SendKeysAndEnterCheckedGuarded(keys string, callerCapture fu
 			stage, typed = stageEnter, len(pieces)
 		}
 		g.expectPieces(pieces[:typed])
-		return g.judge(t, stage)
+		err := g.judge(t, stage)
+		if stage == stageEnter {
+			g.noteEnter(err == nil)
+		}
+		return err
 	}
 	afterPaste := func(pane string, captureErr error) (bool, error) {
 		if check != nil {
@@ -1350,11 +1395,7 @@ func (g *GatedPane) SendEnter() error { return g.SendEnterChecked(nil) }
 
 // SendEnterChecked is SendEnter behind the caller's before hook too.
 func (g *GatedPane) SendEnterChecked(before func() error) error {
-	t, err := g.transport()
-	if err != nil {
-		return err
-	}
-	return t.SendEnterChecked(func() error {
+	return g.bareEnter(func(t gatedTransport) error {
 		if before != nil {
 			if err := before(); err != nil {
 				return err
@@ -1367,15 +1408,27 @@ func (g *GatedPane) SendEnterChecked(before func() error) error {
 // SendEnterLast is SendEnter with last as the final look before the key, after
 // the gate's own.
 func (g *GatedPane) SendEnterLast(last func() error) error {
-	t, err := g.transport()
-	if err != nil {
-		return err
-	}
-	return t.SendEnterChecked(func() error {
+	return g.bareEnter(func(t gatedTransport) error {
 		if err := g.judge(t, stageBareEnter); err != nil {
 			return err
 		}
 		return last()
+	})
+}
+
+// bareEnter presses Enter once allowed lets it out.
+func (g *GatedPane) bareEnter(allowed func(gatedTransport) error) error {
+	t, err := g.transport()
+	if err != nil {
+		return err
+	}
+	if err := g.oneEnter(""); err != nil {
+		return err
+	}
+	return t.SendEnterChecked(func() error {
+		err := allowed(t)
+		g.noteEnter(err == nil)
+		return err
 	})
 }
 
@@ -1390,6 +1443,9 @@ func (g *GatedPane) SendKeysChunked(content string) error {
 func (g *GatedPane) SendKeysChunkedChecked(content string, before func() error) error {
 	t, err := g.transport()
 	if err != nil {
+		return err
+	}
+	if err := g.oneEnter(content); err != nil {
 		return err
 	}
 	g.begin(content)
@@ -1407,6 +1463,9 @@ func (g *GatedPane) SendKeysChunkedChecked(content string, before func() error) 
 func (g *GatedPane) SendCtrlC() error {
 	t, err := g.transport()
 	if err != nil {
+		return err
+	}
+	if err := g.oneEnter(""); err != nil {
 		return err
 	}
 	g.begin("")

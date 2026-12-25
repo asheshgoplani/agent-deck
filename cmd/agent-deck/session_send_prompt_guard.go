@@ -80,6 +80,9 @@ type promptGuardTarget struct {
 	refusalPane  string
 }
 
+// InputGate is the gate below the guard: it knows whether the Enter went out.
+func (g *promptGuardTarget) InputGate() *send.GatedPane { return inputGateOf(g.sendRetryTarget) }
+
 func (g *promptGuardTarget) check(raw string, captureErr error) error {
 	if captureErr != nil {
 		g.refused = true
@@ -110,8 +113,8 @@ func (g *promptGuardTarget) check(raw string, captureErr error) error {
 		}
 		g.refused = true
 		g.working = !g.menuOpen && g.typedBatches == 0 && send.Working(g.tool, content)
-		if gated, ok := g.sendRetryTarget.(interface{ InputGate() *send.GatedPane }); ok && !g.menuOpen && g.typedBatches == 0 {
-			g.hold = gated.InputGate().HoldReason()
+		if gate := g.InputGate(); gate != nil && !g.menuOpen && g.typedBatches == 0 {
+			g.hold = gate.HoldReason()
 		}
 		return errInputPromptUnavailable
 	}

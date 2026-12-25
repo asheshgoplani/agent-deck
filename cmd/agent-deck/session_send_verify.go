@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -113,6 +112,13 @@ type sendRetryOptions struct {
 	// wired for this caller, which can then never report queued.
 	targetBusyByHook func() (busy, known bool)
 
+	// boxLook is how long after the Enter a box that still shows the message is
+	// looked at, where the checks end sooner: a screen can lag behind its
+	// program. 0: no longer than the checks.
+	boxLook time.Duration
+	// enteredAt is when the Enter went out.
+	enteredAt time.Time
+
 	// turnAdvanced, when non-nil, reports whether the harness's own
 	// transcript already holds this send's user record after the pre-send
 	// cursor (session.TurnAdvanced). It is the authoritative "the target
@@ -165,6 +171,28 @@ func (o sendRetryOptions) hookIdleNow() bool {
 // constants) alongside the error so callers can expose a machine-checkable
 // outcome (issue #1413).
 func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool, opts sendRetryOptions) (string, error) {
+	delivery, err := typeAndVerify(target, message, skipVerify, opts)
+	if err == nil || !gatePressedEnter(target) {
+		return delivery, err
+	}
+	// Once the Enter went out the message may have been taken, now or later, so no
+	// failure below may say that it was not sent: somebody would send it twice.
+	why := ""
+	switch delivery {
+	case deliveryNoEvidence, deliveryTypedNotSubmitted:
+		why = "nothing showed that the agent took it"
+	case deliveryMenuOpen:
+		why = "a question or a menu is open in the session"
+	case deliveryPaneGone:
+		why = "the session is gone"
+	default:
+		return delivery, err
+	}
+	return deliveryUnverified, notConfirmed(why)
+}
+
+// typeAndVerify is sendWithRetryTarget with the verdict of the last look.
+func typeAndVerify(target sendRetryTarget, message string, skipVerify bool, opts sendRetryOptions) (string, error) {
 	if opts.maxRetries <= 0 {
 		opts.maxRetries = 1
 	}
@@ -202,7 +230,12 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 	hookBusyBeforeSend := opts.hookBusyNow()
 
 	report, err := send.TypeAndSubmitReport(target, message, opts.expectedPasteBreaks, opts.suggestionShownBeforeSend, opts.composerEmptyBeforeSend, opts.composerBody)
+	opts.enteredAt = time.Now()
 	opts.ownedPasteChip = report.OwnedChip
+	if err != nil && gatePressedEnter(target) {
+		// The key's own command failed, so whether it reached the pane is open.
+		return reportIfStuck(target, message, opts, deliveryUnverified, fmt.Errorf("%w (%w)", errEnterNotConfirmed, err))
+	}
 	if err != nil {
 		// A pre-Enter check withheld Enter after the body was typed, or the
 		// Enter itself failed after a full type. The typed text stays where
@@ -256,11 +289,11 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 
 	// Verify the agent accepted Enter and began processing.
 	// Strategy:
-	// - If unsent prompt is visible, press Enter again immediately.
+	// - A message gets one Enter. Only a submit that was deferred (a paste label
+	//   typed over a prompt suggestion) gets it here, from attrib.NudgeEnter.
 	// - Consider success only after sustained post-send activity ("active").
-	// - If we never observe active and remain in waiting/idle, keep a periodic
-	//   fallback Enter cadence instead of returning early (handles late unsent
-	//   prompt rendering races seen in Claude startup).
+	// - If we never observe active and remain in waiting/idle, keep looking
+	//   until the budget ends.
 	const activeSuccessThreshold = 2
 	const waitingAfterActiveThreshold = 2
 	waitingNoMarkerChecks := 0
@@ -301,6 +334,7 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 	attrib := send.EnterAttribution{
 		Message:        message,
 		OwnPasteMarker: opts.composerPasteFreeBeforeSend,
+		Entered:        report.Entered,
 	}
 	// sawTokenMovement latches once a NEW copy of the body is observed
 	// relative to the pre-send baseline (issue #1978). Unlike
@@ -422,7 +456,7 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 
 				// Never clear or resend a body to force progress. Automatic Ctrl-C
 				// can erase operator input or become a session-exit gesture.
-				// Only the attribution gate may authorize an Enter retry.
+				// Only the attribution gate may authorize a first Enter here.
 				//
 				// #2033: a target that is in fact generating satisfies every
 				// condition here, because the spike-filtered status decays
@@ -430,10 +464,6 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 				// hook-driven busy probe at the top of the loop is what tells
 				// that target apart from one that never received the message.
 
-				// We haven't observed any post-send activity yet. Nudge Enter
-				// aggressively in the early window (every iteration for first 5
-				// retries) then every 2nd iteration. This addresses bracketed
-				// paste timing failures that are most likely early on.
 				if retry < 5 || retry%2 == 0 {
 					attrib.NudgeEnter(target, paneNow, tmux.StripANSI)
 				}
@@ -442,9 +472,6 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 		}
 		waitingNoMarkerChecks = 0
 
-		// Ambiguous state: keep a best-effort Enter retry budget.
-		// Increased from 2 to 4 because some TUI frameworks take longer
-		// to process and reflect state.
 		if retry < 4 {
 			attrib.NudgeEnter(target, paneNow, tmux.StripANSI)
 		}
@@ -470,14 +497,13 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 		}
 		if stalled {
 			// Never exit 0 for a message no turn will take up.
-			return deliveryTypedNotSubmitted, fmt.Errorf("message not submitted: Claude holds it in its queued messages "+
-				"(\"%s\") while the session is idle, after %d checks; press Enter in the session to send them (ASK-200)",
-				send.ClaudeQueuedHint, opts.maxRetries)
+			return deliveryUnverified, notConfirmed(fmt.Sprintf("Claude holds it in its queued messages (\"%s\") while the session is idle; "+
+				"press Enter in the session to send them (ASK-200)", send.ClaudeQueuedHint))
 		}
 		final, finalErr := target.CapturePaneFresh()
 		obs.Observe(send.CaptureOutcome(final, finalErr))
 		opts.forgetOwnedChipIfEmptied(final, finalErr, message)
-		v := obs.Verdict(opts.maxRetries, verificationWindow(opts.maxRetries, opts.checkDelay))
+		v := keepLooking(target, message, obs, &opts, opts.maxRetries)
 		switch v.Outcome {
 		case send.OutcomeConfirmed:
 			// Active edge, or held-then-cleared on a target that was not
@@ -485,7 +511,7 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 			// moving out of view is not this message's turn).
 			return deliverySubmitted, nil
 		case send.OutcomeFailed:
-			delivery, err := deliveryFailure(v, opts.maxRetries)
+			delivery, err := deliveryFailure(v, attrib.Entered)
 			return reportIfStuck(target, message, opts, delivery, err)
 		case send.OutcomeDeliveredUnconfirmed:
 			// The body reached the pane and Enter was sent; nothing showed
@@ -511,24 +537,67 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 
 // deliveryFailure maps a Failed verdict's positive evidence to the delivery
 // status and error line the CLI reports (exit 1).
-func deliveryFailure(v send.Verdict, checks int) (string, error) {
+func deliveryFailure(v send.Verdict, entered bool) (string, error) {
 	switch v.Failure {
 	case send.FailurePaneGone:
 		return deliveryPaneGone, errors.New(v.Message)
 	case send.FailureInteractiveMenu:
 		return deliveryMenuOpen, errors.New(v.Message)
 	default:
-		return composerHoldsFailure(checks)
+		return composerHoldsFailure(entered)
 	}
 }
 
-// composerHoldsFailure is the typed_not_submitted outcome (issue #1413): the
-// composer still holds the message after every bounded Enter retry.
-func composerHoldsFailure(checks int) (string, error) {
-	return deliveryTypedNotSubmitted, fmt.Errorf(
-		"message typed but not submitted after %d verification checks (issue #1413): "+
-			"the composer still holds the message despite bounded Enter retries. "+
-			"The recipient agent's input handler is not accepting Enter", checks)
+// keepLooking is obs's verdict; while that is a box that still shows the
+// message, it looks on until opts.boxLook after the Enter.
+func keepLooking(target sendRetryTarget, message string, obs *send.Observer, opts *sendRetryOptions, checks int) send.Verdict {
+	for {
+		v := obs.Verdict(checks, verificationWindow(checks, opts.checkDelay))
+		if v.Outcome != send.OutcomeFailed || v.Failure != send.FailureComposerHolds || time.Since(opts.enteredAt) >= opts.boxLook {
+			return v
+		}
+		time.Sleep(max(opts.checkDelay, 50*time.Millisecond))
+		if opts.turnAdvanced != nil && opts.turnAdvanced() {
+			obs.NoteTurnStarted()
+		}
+		raw, err := target.CapturePaneFresh()
+		obs.Observe(send.CaptureOutcome(raw, err))
+		opts.forgetOwnedChipIfEmptied(raw, err, message)
+	}
+}
+
+// errEnterNotConfirmed: the message's one Enter went out and nothing shows that
+// the message was taken.
+var errEnterNotConfirmed = notConfirmed("the input box still showed it")
+
+// notConfirmed is the answer once the message's Enter went out.
+func notConfirmed(why string) error {
+	return fmt.Errorf("Enter was pressed, but the message is not confirmed: %s. Look at the session before you send it again", why) //nolint:staticcheck // Enter is the key's name
+}
+
+// gatePressedEnter reports that target's input gate let the message's Enter out.
+func gatePressedEnter(target sendRetryTarget) bool {
+	gate := inputGateOf(target)
+	return gate != nil && gate.EnterPressed()
+}
+
+// inputGateOf is target's input gate, nil without one.
+func inputGateOf(target sendRetryTarget) *send.GatedPane {
+	if gated, ok := target.(interface{ InputGate() *send.GatedPane }); ok {
+		return gated.InputGate()
+	}
+	return nil
+}
+
+// composerHoldsFailure is the outcome of a box that still holds the message:
+// unverified once its Enter went out, typed_not_submitted (issue #1413) when
+// none did.
+func composerHoldsFailure(entered bool) (string, error) {
+	if entered {
+		return deliveryUnverified, errEnterNotConfirmed
+	}
+	return deliveryTypedNotSubmitted, errors.New("message typed but not submitted (issue #1413): " +
+		"the input box holds the message and no Enter was pressed")
 }
 
 // sendArrivalBaseline is the pre-send state the arrival check measures change
@@ -673,15 +742,6 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 	}
 
 	checks := opts.verificationChecks(false)
-	// Opt-in Codex submit retry (docs/codex-submit-retry.md). Off by default;
-	// with the switch unset none of the state below is read.
-	retryCodexSubmit := opts.tool == "codex" && os.Getenv("AGENTDECK_CODEX_SUBMIT_RETRY") == "1"
-	attrib := send.EnterAttribution{Message: message}
-	// prevUnsent: the previous capture, one checkDelay earlier, already showed
-	// this send's text unsent in the composer. codexRetried: the one retry
-	// this send is allowed has been pressed.
-	prevUnsent, codexRetried := false, false
-
 	// obs is the reader of record for the verdict (issue #1793): it sees
 	// every frame this loop captures and decides what an exhausted budget
 	// means. For a shell-like tool it also supplies the only confirmation
@@ -691,8 +751,8 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 	// A box that held the whole message right before the Enter is arrival too:
 	// a long line can be folded there and never show in the pane.
 	sawBody := false
-	if gated, ok := target.(interface{ InputGate() *send.GatedPane }); ok {
-		sawBody = gated.InputGate().BoxHeldMessage()
+	if gate := inputGateOf(target); gate != nil {
+		sawBody = gate.BoxHeldMessage()
 	}
 	lastContent := ""
 	for i := 0; i < checks; i++ {
@@ -713,22 +773,6 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 			opts.forgetOwnedChipIfEmptied(raw, captureErr, message)
 			if obs.TurnStarted() {
 				return deliverySubmitted, nil
-			}
-			// Retry only a submit that was really swallowed. The first capture
-			// comes right after the paste and its Enter, when Codex often still
-			// shows the text because it has not processed that Enter yet, so
-			// the text must be unsent in two captures a checkDelay apart, on a
-			// frame that does not already show the turn starting (checked
-			// above). One retry per send, never on the last check.
-			if retryCodexSubmit {
-				unsent := captureErr == nil && send.ComposerHoldsUnsentMessage(raw, message, tmux.StripANSI)
-				if unsent && prevUnsent && !codexRetried && i < checks-1 {
-					guard := &promptGuardTarget{sendRetryTarget: target, tool: "codex"}
-					if guard.check(raw, nil) == nil {
-						codexRetried = attrib.NudgeEnter(guard, send.Captured(raw), tmux.StripANSI)
-					}
-				}
-				prevUnsent = unsent
 			}
 			if n, markers, ok := paneArrivalCounts(raw, message); captureErr == nil && ok {
 				content := tmux.StripANSI(raw)
@@ -786,7 +830,7 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 			kept, unsure, last := boxKeptMessage(target, opts.tool, lastContent, message)
 			switch {
 			case kept:
-				delivery, err := composerHoldsFailure(checks)
+				delivery, err := composerHoldsFailure(true)
 				return reportIfStuck(target, message, opts, delivery, err)
 			case unsure:
 				return deliveryUnverified, nil
@@ -801,22 +845,22 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 		// prompt moved on is confirmed; and arrival with no signal either
 		// way is delivered, confirmation unknown — exit 0, never "NOT
 		// delivered" on the absence of a signal this tool may not even have.
-		v := obs.Verdict(checks, verificationWindow(checks, opts.checkDelay))
+		v := keepLooking(target, message, obs, &opts, checks)
 		switch v.Outcome {
 		case send.OutcomeConfirmed:
 			return deliverySubmitted, nil
 		case send.OutcomeFailed:
-			delivery, err := deliveryFailure(v, checks)
+			delivery, err := deliveryFailure(v, true)
 			return reportIfStuck(target, message, opts, delivery, err)
 		}
 		if opts.tool == "pi" && piComposerHoldsMessage(lastContent, message) {
 			// Pi's editor is border-framed rather than glyph-led, so the
 			// generic composer check cannot see it holding the body.
-			delivery, err := composerHoldsFailure(checks)
+			delivery, err := composerHoldsFailure(true)
 			return reportIfStuck(target, message, opts, delivery, err)
 		}
 		if kept, _, _ := boxKeptMessage(target, opts.tool, lastContent, message); kept {
-			delivery, err := composerHoldsFailure(checks)
+			delivery, err := composerHoldsFailure(true)
 			return reportIfStuck(target, message, opts, delivery, err)
 		}
 		if n, _, ok := paneArrivalCounts(lastContent, message); ok && baseline.paneOK && n <= baseline.occurrences &&

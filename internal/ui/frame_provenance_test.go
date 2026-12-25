@@ -37,7 +37,7 @@ const provP = "\x1b]8;id=w;https://evil.example/x\x07link\x1b]8;;\x07" +
 	"\x1b]8;;file:///etc/passwd\x1b\\st\x1b]8;;\x1b\\"
 
 var provUnexported = map[string]bool{"autoNameDescription": true, "observedTool": true, "hookEvent": true,
-	"cachedPrompt": true, "conductorRecoveryWarning": true, "restartReason": true}
+	"cachedPrompt": true, "conductorRecoveryWarning": true, "firstMessageWarning": true, "restartReason": true}
 
 // provSeed sets every string / []string / map[string]string reachable, exported
 // or (listed) unexported, allocating nil struct pointers on the way.

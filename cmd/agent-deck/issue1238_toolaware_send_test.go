@@ -63,7 +63,7 @@ func TestSend_PiComposerDistinguishesSubmittedFromTyped(t *testing.T) {
 		{
 			name: "still in composer", message: ordinaryMessage,
 			pane: "transcript\n" + border + "\n" + ordinaryMessage + "\n" + border + "\n~/src/project",
-			want: deliveryTypedNotSubmitted, wantErr: true,
+			want: deliveryUnverified, wantErr: true,
 		},
 		{
 			name: "unsent divider tail", message: ordinaryMessage + "\n" + border,

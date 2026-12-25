@@ -66,7 +66,7 @@ type DeliveryEvidence struct {
 	// PaneGone is the pane disappearing during the observation window.
 	PaneGone bool
 	// ComposerHoldsBody is the FINAL frame still showing the message in the
-	// composer after every bounded Enter retry.
+	// composer after the last look.
 	ComposerHoldsBody bool
 	// MenuOpen is the FINAL frame showing an open AskUserQuestion picker or
 	// permission dialog (internal/tmux substate) with the message not taken.

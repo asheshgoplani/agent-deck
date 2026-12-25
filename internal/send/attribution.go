@@ -40,6 +40,9 @@ type EnterAttribution struct {
 	// Left false (unknown provenance, capture failure, no plumbing) a
 	// composer paste marker counts as foreign and the Enter is withheld.
 	OwnPasteMarker bool
+
+	// Entered: this message's Enter was pressed, so NudgeEnter presses none.
+	Entered bool
 }
 
 // EnterPresser is the minimal pane surface NudgeEnter needs. Both
@@ -80,10 +83,11 @@ func CaptureOutcome(raw string, err error) PaneCapture {
 	return Captured(raw)
 }
 
-// NudgeEnter presses Enter once more for a message whose Enter was lost: only
-// while the input box shows that message, or the paste label that stands for
-// it, both in c and in a second look right before the key. It reports whether
-// the press was made.
+// NudgeEnter presses the Enter of a message that was typed and did not get one
+// yet: only while the input box shows that message, or the paste label that
+// stands for it, both in c and in a second look right before the key. It reports
+// whether the press was made. A message gets one Enter; with Entered set there
+// is none.
 //
 // An empty box, one we cannot read and one with any other text get no Enter:
 // the message may have gone out already, and what an agent asks next would take
@@ -93,10 +97,15 @@ func CaptureOutcome(raw string, err error) PaneCapture {
 // instead of SendEnter directly, so no future branch can reintroduce an
 // ungated press. c is this iteration's pane observation; strip removes ANSI
 // for text extraction (pass tmux.StripANSI; nil means identity).
-func (a EnterAttribution) NudgeEnter(p EnterPresser, c PaneCapture, strip func(string) string) bool {
-	if p == nil || !a.BoxShowsOurs(c, strip) {
+func (a *EnterAttribution) NudgeEnter(p EnterPresser, c PaneCapture, strip func(string) string) bool {
+	if a.Entered || p == nil || !a.BoxShowsOurs(c, strip) {
 		return false
 	}
+	a.Entered = a.pressEnter(p, strip)
+	return a.Entered
+}
+
+func (a *EnterAttribution) pressEnter(p EnterPresser, strip func(string) string) bool {
 	gated := ensureGated(p).(EnterPresser)
 	look, ok := gated.(interface{ CapturePaneFresh() (string, error) })
 	if !ok {

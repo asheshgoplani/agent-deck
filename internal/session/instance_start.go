@@ -265,6 +265,11 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 		expectedBreaks = send.ExpectedPasteMarkerLineBreaks(message)
 	}
 	_, sendErr := send.TypeAndSubmitReport(pane, message, expectedBreaks, suggestionShownBeforeSend, probe.ComposerEmpty, probe.FullBody)
+	if sendErr != nil && pane.EnterPressed() {
+		// The key's own command failed, so whether it reached the agent is open.
+		i.noteFirstMessage(firstMessageNotConfirmed)
+		return nil
+	}
 	if sendErr != nil {
 		var notSubmitted *send.NotSubmittedError
 		if errors.As(sendErr, &notSubmitted) {
@@ -282,13 +287,27 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 		return nil
 	}
 
-	return confirmFirstMessage(pane, i.tmuxSession.GetStatus, message, composerPasteFreeBeforeSend, 300*time.Millisecond)
+	// The session runs and may have the message, so an open end is a warning
+	// (SpawnWarning) and no failed start.
+	i.noteFirstMessage(confirmFirstMessage(pane, i.tmuxSession.GetStatus, message, composerPasteFreeBeforeSend, 300*time.Millisecond))
+	return nil
+}
+
+// firstMessageNotConfirmed: the first message got its Enter and nothing shows
+// that the agent took it.
+const firstMessageNotConfirmed = "first message: Enter was pressed, but the message is not confirmed. Look at the session before you send it again"
+
+func (i *Instance) noteFirstMessage(warning string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.firstMessageWarning = warning
 }
 
 // confirmFirstMessage verifies that the agent accepted Enter and began
-// processing message, and presses Enter again while the message is still in
-// its input box.
-func confirmFirstMessage(pane *send.GatedPane, status func() (string, error), message string, composerPasteFreeBeforeSend bool, verifyDelay time.Duration) error {
+// processing message. It returns what to tell the user when the input box still
+// shows the message at the end, "" otherwise. The message gets one Enter; only a
+// deferred submit gets it here.
+func confirmFirstMessage(pane *send.GatedPane, status func() (string, error), message string, composerPasteFreeBeforeSend bool, verifyDelay time.Duration) string {
 	const verifyRetries = 50
 	const activeSuccessThreshold = 2
 	const waitingAfterActiveThreshold = 2
@@ -330,7 +349,7 @@ func confirmFirstMessage(pane *send.GatedPane, status func() (string, error), me
 			waitingNoMarkerChecks = 0
 			activeChecks++
 			if activeChecks >= activeSuccessThreshold {
-				return nil
+				return ""
 			}
 			continue
 		}
@@ -340,7 +359,7 @@ func confirmFirstMessage(pane *send.GatedPane, status func() (string, error), me
 			if sawActiveAfterSend {
 				waitingNoMarkerChecks++
 				if waitingNoMarkerChecks >= waitingAfterActiveThreshold {
-					return nil
+					return ""
 				}
 			} else {
 				waitingNoMarkerChecks = 0
@@ -357,7 +376,14 @@ func confirmFirstMessage(pane *send.GatedPane, status func() (string, error), me
 		}
 	}
 
-	return nil
+	switch raw, err := pane.CapturePaneFresh(); {
+	case !attrib.BoxShowsOurs(send.CaptureOutcome(raw, err), tmux.StripANSI):
+		return ""
+	case pane.EnterPressed():
+		return "first message: Enter was pressed, but the message is not confirmed: the input box still showed it. Look at the session before you send it again"
+	default:
+		return "first message not submitted: the input box holds it and no Enter was pressed. Look at the session before you send it again"
+	}
 }
 
 // WaitForClaudeSession waits for the tmux environment variable to be set.

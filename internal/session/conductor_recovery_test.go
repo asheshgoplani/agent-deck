@@ -2,7 +2,9 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -134,9 +136,9 @@ func TestConductorRecoveryDraftDoesNotFailSpawn(t *testing.T) {
 	}
 }
 
-// Issue #3062: the pane ignores the first Enter and redraws the body. The
-// composer still holds exactly the verified body, so one more Enter submits it.
-func TestConductorRecoveryRetriesIgnoredEnter(t *testing.T) {
+// Issue #3062: the pane goes on showing the body after the Enter. The body gets one
+// Enter, and the warning says that it is not confirmed.
+func TestConductorRecoveryPressesEnterOnce(t *testing.T) {
 	testutil.SkipShort(t, "drives real tmux panes for several seconds; runs in CI without -short")
 	inst, capture := recoveryFixture(t, false)
 	body := "#!/bin/sh\nprintf '\\033[2J\\033[H❯ '\nwhile IFS= read -r line; do printf 'enter\\n' >> '" + capture + "'; printf '\\033[2J\\033[H❯ %s' \"$line\"; done\n"
@@ -147,113 +149,118 @@ func TestConductorRecoveryRetriesIgnoredEnter(t *testing.T) {
 		t.Fatal(err)
 	}
 	inst.IsConductor = true
-	if err := inst.wakeConductorAfterSpawn(); err != nil {
-		t.Fatalf("ignored first Enter was not retried: %v", err)
+	if err := inst.wakeConductorAfterSpawn(); err == nil || !strings.Contains(err.Error(), "not confirmed: Enter was pressed") {
+		t.Fatalf("a body that stays in the composer: %v", err)
 	}
 	b, err := os.ReadFile(capture)
-	if err != nil || string(b) != "enter\nenter\n" {
-		t.Fatalf("expected the first Enter plus one retry, got %q (%v)", b, err)
+	if err != nil || string(b) != "enter\n" {
+		t.Fatalf("expected one Enter, got %q (%v)", b, err)
 	}
 }
 
 type fakeRecoveryPane struct {
-	enters int
-	frame  func(enters int) (string, error)
-	// beforeEnter is true while the pre-keystroke check runs.
-	beforeEnter bool
+	looks int
+	frame func(looks int) (string, error)
 }
 
-func (p *fakeRecoveryPane) CapturePaneFresh() (string, error) { return p.frame(p.enters) }
-
-func (p *fakeRecoveryPane) SendEnterChecked(before func() error) error {
-	p.beforeEnter = true
-	err := before()
-	p.beforeEnter = false
-	if err != nil {
-		return err
-	}
-	p.enters++
-	return nil
+func (p *fakeRecoveryPane) CapturePaneFresh() (string, error) {
+	p.looks++
+	return p.frame(p.looks)
 }
 
 func fastRecoverySubmitTimings(t *testing.T) {
 	t.Helper()
-	window, poll, backoff := conductorRecoveryClearWindow, conductorRecoveryClearPoll, conductorRecoveryEnterBackoff
+	window, poll := conductorRecoveryClearWindow, conductorRecoveryClearPoll
 	conductorRecoveryClearWindow = 30 * time.Millisecond
 	conductorRecoveryClearPoll = 5 * time.Millisecond
-	conductorRecoveryEnterBackoff = []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}
 	t.Cleanup(func() {
-		conductorRecoveryClearWindow, conductorRecoveryClearPoll, conductorRecoveryEnterBackoff = window, poll, backoff
+		conductorRecoveryClearWindow, conductorRecoveryClearPoll = window, poll
 	})
 }
 
-func TestConductorRecoverySubmitRetry(t *testing.T) {
+func TestConductorRecoverySubmitConfirmed(t *testing.T) {
 	const message = conductorRecoveryMessage + " Recovery token: tok-3062."
 	bodyFrame := "❯ " + message
 	for _, tc := range []struct {
-		name      string
-		frame     func(enters int) (string, error)
-		wantErr   bool
-		wantEnter int
+		name    string
+		frame   func(looks int) (string, error)
+		wantErr string
 	}{
-		{"cleared after first enter", func(int) (string, error) { return "❯ ", nil }, false, 0},
-		{"first enter ignored", func(n int) (string, error) {
-			if n == 0 {
+		{"cleared", func(int) (string, error) { return "❯ ", nil }, ""},
+		{"still shown for a while", func(n int) (string, error) {
+			if n < 3 {
 				return bodyFrame, nil
 			}
 			return "❯ ", nil
-		}, false, 1},
-		{"two enters ignored", func(n int) (string, error) {
-			if n < 2 {
-				return bodyFrame, nil
-			}
-			return "❯ ", nil
-		}, false, 2},
-		{"never clears is bounded", func(int) (string, error) { return bodyFrame, nil }, true, 2},
-		{"operator draft is never touched", func(int) (string, error) { return "❯ operator draft", nil }, true, 0},
-		{"body plus operator text", func(int) (string, error) { return bodyFrame + " and more", nil }, true, 0},
-		{"unreadable pane", func(int) (string, error) { return "", errors.New("capture failed") }, true, 0},
-		{"blank pane", func(int) (string, error) { return "", nil }, true, 0},
-		{"draft replaces body after a retry", func(n int) (string, error) {
-			if n == 0 {
-				return bodyFrame, nil
-			}
-			return "❯ operator draft", nil
-		}, true, 1},
+		}, ""},
+		{"never clears", func(int) (string, error) { return bodyFrame, nil }, "Enter was pressed and the input box still showed the message"},
+		{"operator draft", func(int) (string, error) { return "❯ operator draft", nil }, "other input"},
+		{"body plus operator text", func(int) (string, error) { return bodyFrame + " and more", nil }, "other input"},
+		{"unreadable pane", func(int) (string, error) { return "", errors.New("capture failed") }, "unreadable"},
+		{"blank pane", func(int) (string, error) { return "", nil }, "unreadable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fastRecoverySubmitTimings(t)
-			pane := &fakeRecoveryPane{frame: tc.frame}
-			err := confirmConductorRecoverySubmitted(pane, "claude", message)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("err=%v, wantErr=%v", err, tc.wantErr)
-			}
-			if pane.enters != tc.wantEnter {
-				t.Fatalf("Enter retries = %d, want %d", pane.enters, tc.wantEnter)
+			err := confirmConductorRecoverySubmitted(&fakeRecoveryPane{frame: tc.frame}, "claude", message)
+			if (err != nil) != (tc.wantErr != "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err=%v, want %q", err, tc.wantErr)
 			}
 		})
 	}
 }
 
-// An operator who types between the clear window and the retry keystroke
-// must not have that draft submitted: the frame is rechecked right before Enter.
-func TestConductorRecoveryRetryRechecksBeforeEnter(t *testing.T) {
-	fastRecoverySubmitTimings(t)
+// The recovery is typed on a screen that has stood still for a second, or after a
+// limit on one that never does (issue #3062: an Enter into a screen that Claude
+// drew anew after its start was lost).
+func TestConductorRecoveryWaitsForAStillScreen(t *testing.T) {
+	still, limit := conductorRecoveryStill, conductorRecoveryStillLimit
+	conductorRecoveryStill, conductorRecoveryStillLimit = 700*time.Millisecond, 2*time.Second
+	t.Cleanup(func() { conductorRecoveryStill, conductorRecoveryStillLimit = still, limit })
+	for name, tc := range map[string]struct {
+		changes  time.Duration // the screen changes until then
+		from, to time.Duration
+	}{
+		"still from the start":    {0, 700 * time.Millisecond, 1500 * time.Millisecond},
+		"drawn anew for a second": {time.Second, 1600 * time.Millisecond, 2500 * time.Millisecond},
+		"never still":             {time.Hour, 2 * time.Second, 3 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			pane := &fakeRecoveryPane{frame: func(looks int) (string, error) {
+				if time.Since(start) < tc.changes {
+					return fmt.Sprintf("line %d\n❯ ", looks), nil
+				}
+				return "line\n❯ ", nil
+			}}
+			err := waitForConductorRecoveryPrompt(pane, "claude", 10*time.Second)
+			if took := time.Since(start); err != nil || took < tc.from || took > tc.to {
+				t.Errorf("took %v, error %v; want %v to %v", took, err, tc.from, tc.to)
+			}
+		})
+	}
+}
+
+// The Enter goes out once the composer has held the whole message for a moment.
+func TestConductorRecoveryEnterWaitsForTheWholeText(t *testing.T) {
 	const message = conductorRecoveryMessage + " Recovery token: tok-3062."
-	pane := &fakeRecoveryPane{}
-	pane.frame = func(int) (string, error) {
-		// The clear window and the decision frame show the body; the
-		// operator edits it just before the retry keystroke.
-		if pane.beforeEnter {
-			return "❯ " + message + " plus an operator edit", nil
+	limit := conductorRecoveryWriteLimit
+	conductorRecoveryWriteLimit = time.Second
+	t.Cleanup(func() { conductorRecoveryWriteLimit = limit })
+	half, whole := "❯ "+message[:len(message)/2], "❯ "+message
+	for name, tc := range map[string]struct {
+		frame func(looks int) string
+		want  bool
+	}{
+		"whole":                       {func(int) string { return whole }, true},
+		"it comes in slowly":          {func(n int) string { return []string{half, whole}[min(n/4, 1)] }, true},
+		"half of it for good":         {func(int) string { return half }, false},
+		"gone and back all the while": {func(n int) string { return []string{whole, "❯ "}[n%2] }, false},
+	} {
+		pane := &fakeRecoveryPane{frame: func(n int) (string, error) { return tc.frame(n), nil }}
+		raw, err := pane.CapturePaneFresh()
+		if ok, why := conductorRecoveryFirstEnterCheck(pane, "claude", message)(raw, err); ok != tc.want {
+			t.Errorf("%s: Enter %v (%v), want %v", name, ok, why, tc.want)
 		}
-		return "❯ " + message, nil
-	}
-	if err := confirmConductorRecoverySubmitted(pane, "claude", message); err == nil {
-		t.Fatal("changed composer was treated as submitted")
-	}
-	if pane.enters != 0 {
-		t.Fatalf("Enter sent into a changed composer: %d", pane.enters)
 	}
 }
 
@@ -440,5 +447,57 @@ func TestConductorRecoveryOptOut(t *testing.T) {
 	assertRecoveryTurns(t, capture, 0)
 	if warning := inst.ConductorRecoveryWarning(); warning != "" {
 		t.Fatalf("opt-out must not warn: %q", warning)
+	}
+}
+
+// lateRecoveryClaude takes every key at once and draws it LATE seconds later. It
+// logs what its box held at each Enter.
+const lateRecoveryClaude = `import os, select, sys, time, tty
+late, log = float(sys.argv[1]), sys.argv[2]
+tty.setraw(0)
+draft, due = '', None
+def draw(): sys.stdout.write('\x1b[2J\x1b[H\u276f ' + draft); sys.stdout.flush()
+draw()
+while True:
+    if due and time.monotonic() >= due: due = None; draw()
+    if not select.select([0], [], [], 0.01)[0]: continue
+    for ch in os.read(0, 65536).decode('utf-8', 'replace'):
+        if ch == '\r':
+            with open(log, 'a') as f: f.write('ENTER ' + draft + '\n')
+            draft, due = '', None; draw()
+        elif ch >= ' ': draft += ch; due = due or time.monotonic() + late
+`
+
+func TestConductorRecoveryTextDrawnLate(t *testing.T) {
+	testutil.SkipShort(t, "drives real tmux panes for several seconds; runs in CI without -short")
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("needs python3")
+	}
+	for _, tc := range []struct {
+		late   string
+		enters int
+	}{{"0", 1}, {"0.3", 1}, {"1", 1}, {"2", 1}, {"60", 0}} {
+		t.Run(tc.late, func(t *testing.T) {
+			inst, capture := recoveryFixture(t, false)
+			fake := filepath.Join(t.TempDir(), "late.py")
+			if err := os.WriteFile(fake, []byte(lateRecoveryClaude), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(inst.Command, []byte("#!/bin/sh\nexec python3 -I '"+fake+"' "+tc.late+" '"+capture+"'\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := inst.Start(); err != nil {
+				t.Fatal(err)
+			}
+			inst.IsConductor = true
+			err := inst.wakeConductorAfterSpawn()
+			b, _ := os.ReadFile(capture)
+			if n := strings.Count(string(b), "ENTER "); n != tc.enters || n != strings.Count(string(b), "ENTER [CONDUCTOR RECOVERY]") {
+				t.Errorf("%d Enters, want %d: %q", n, tc.enters, b)
+			}
+			if tc.enters == 1 && err != nil || tc.enters == 0 && (err == nil || !strings.Contains(err.Error(), "typed, not submitted")) {
+				t.Errorf("answer: %v", err)
+			}
+		})
 	}
 }
