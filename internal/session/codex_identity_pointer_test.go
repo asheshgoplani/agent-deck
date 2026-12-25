@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"al.essio.dev/pkg/shellescape"
 	"github.com/stretchr/testify/require"
 
 	"github.com/asheshgoplani/agent-deck/internal/testutil"
@@ -44,6 +46,23 @@ func codexPointerIdentityFile(t *testing.T, inst *Instance) string {
 	file, err := inst.IdentityFilePath()
 	require.NoError(t, err)
 	return file
+}
+
+// codexLaunchOverride is the decoded developer_instructions the launch command
+// gives codex, and whether it goes through #3764's private file.
+func codexLaunchOverride(t *testing.T, cmd string) (text string, staged bool) {
+	t.Helper()
+	if m := regexp.MustCompile(`_ad_codex_override < '?([^' ]+)'? `).FindStringSubmatch(cmd); m != nil {
+		st, err := os.Stat(m[1])
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o600), st.Mode().Perm())
+		data, err := os.ReadFile(m[1])
+		require.NoError(t, err)
+		return tomlRoundTrip(t, string(data)), true
+	}
+	m := regexp.MustCompile(`'(developer_instructions="[^']*)'`).FindStringSubmatch(cmd)
+	require.NotNil(t, m, "no developer_instructions in the launch command")
+	return tomlRoundTrip(t, m[1]), false
 }
 
 func TestCodexIdentityAppend_PointerKeepsTextOffArgv(t *testing.T) {
@@ -92,14 +111,15 @@ func TestCodexIdentityAppend_PointerKeepsTextOffArgv(t *testing.T) {
 // 8 KB inline budget in pointer mode: the file the model reads has it all.
 func TestCodexIdentityAppend_PointerDeliversLargeFilesInFull(t *testing.T) {
 	_, inst := codexPointerSetup(t, "")
-	huge := writeInstructions(t, t.TempDir(), "huge.md", "HUGE-START\n"+strings.Repeat("h", 9000)+"\n")
+	hugeText := "HUGE-START\n" + strings.Repeat("h", 9000) + "\nHUGE-END\n"
+	huge := writeInstructions(t, t.TempDir(), "huge.md", hugeText)
 	inst.InstructionsFiles = append(inst.InstructionsFiles, huge)
 
 	cmd := inst.buildCodexCommand("codex")
 	require.NotContains(t, cmd, "HUGE-START")
 	full, err := os.ReadFile(codexPointerIdentityFile(t, inst))
 	require.NoError(t, err)
-	require.Contains(t, string(full), "HUGE-START")
+	require.Contains(t, string(full), hugeText, "from the first line to the last")
 	_, files := inst.InstructionsFilesReport()
 	require.Len(t, files, 2)
 	require.Equal(t, InstructionsStateOK, files[1].State)
@@ -155,7 +175,18 @@ func TestCodexIdentityAppend_RemoteUnchanged(t *testing.T) {
 
 // End to end: a real local codex spawn through tmux. The recorded argv of the
 // harness carries neither text, and its override points at the 0600 file.
+// With a large developer_instructions of the user's own, the override reaches
+// the pane through #3764's private file; codex must get the same text.
 func TestCodexIdentityAppend_RealSpawnArgvHasNoUserText(t *testing.T) {
+	for name, configured := range map[string]string{
+		"inline": "",
+		"staged": "USER-RULES-START\n" + largeSpawnPrompt(),
+	} {
+		t.Run(name, func(t *testing.T) { testCodexPointerRealSpawn(t, configured) })
+	}
+}
+
+func testCodexPointerRealSpawn(t *testing.T, configured string) {
 	testutil.RequireTmux(t)
 	home := isolatedHomeDir(t)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
@@ -178,6 +209,9 @@ func TestCodexIdentityAppend_RealSpawnArgvHasNoUserText(t *testing.T) {
 	require.NoError(t, os.WriteFile(cfgPath, []byte(fmt.Sprintf("[codex]\ncommand = %q\n\n[launch]\nidentity_append_file = \"~/owner-rules.md\"\n", stub)), 0o600))
 	ClearUserConfigCache()
 
+	if configured != "" {
+		writeCodexDeveloperInstructions(t, filepath.Join(home, ".codex"), configured)
+	}
 	projectPath := filepath.Join(home, "project")
 	require.NoError(t, os.MkdirAll(projectPath, 0o755))
 	inst := NewInstanceWithTool("codex-pointer-spawn", projectPath, "codex")
@@ -194,7 +228,22 @@ func TestCodexIdentityAppend_RealSpawnArgvHasNoUserText(t *testing.T) {
 
 	file, err := inst.IdentityFilePath()
 	require.NoError(t, err)
-	require.Contains(t, s.identity, file)
+	var values []string
+	for k, a := range s.argv {
+		if k > 0 && s.argv[k-1] == "-c" && strings.HasPrefix(a, "developer_instructions=") {
+			values = append(values, a)
+		}
+	}
+	require.Len(t, values, 1)
+	got := tomlRoundTrip(t, values[0])
+	require.True(t, strings.HasSuffix(got, codexIdentityPointerLine(file)), "the override ends with the pointer line")
+	if configured == "" {
+		require.Empty(t, launchEnvFileNames(t), "a small override stays inline")
+	} else {
+		require.NotEmpty(t, inst.codexLaunch.command, "the launch must go through the private file")
+		require.Len(t, launchEnvFileNames(t), 1)
+		require.True(t, strings.HasPrefix(got, configured+"\n\n"), "the user's own instructions lead, complete")
+	}
 	st, err := os.Stat(file)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), st.Mode().Perm())
@@ -223,31 +272,97 @@ func TestCodexIdentityAppend_PointerKeptNextToLargeConfiguredInstructions(t *tes
 	}
 }
 
-// A session switched to codex, and a codex restart by resume, are built on
-// other paths than a first start: neither may carry the text.
-func TestCodexIdentityAppend_SwitchAndResumeKeepTextOffArgv(t *testing.T) {
-	_, inst := codexPointerSetup(t, "")
+// A switch to codex, a restart by resume and a fork are built on other paths
+// than a first start: none may carry the text, and each must tell the model
+// to read its own identity file. The path alone proves nothing, because the
+// command exports it as AGENTDECK_IDENTITY_FILE too.
+func TestCodexIdentityAppend_SwitchResumeForkKeepTextOffArgv(t *testing.T) {
+	const sid = "0197aaaa-bbbb-7ccc-8ddd-eeeeffff0001"
+	for name, configured := range map[string]string{"inline": "", "staged": largeSpawnPrompt()} {
+		t.Run(name, func(t *testing.T) {
+			home, inst := codexPointerSetup(t, "")
+			codexHome := filepath.Join(home, ".codex")
+			if configured != "" {
+				writeCodexDeveloperInstructions(t, codexHome, configured)
+			}
+			check := func(kind, cmd string, inst *Instance) {
+				t.Helper()
+				require.NotContains(t, cmd, codexPointerAppendMarker, kind)
+				require.NotContains(t, cmd, codexPointerRoleMarker, kind)
+				got, staged := codexLaunchOverride(t, cmd)
+				require.Equal(t, configured != "", staged, kind)
+				require.True(t, strings.HasPrefix(got, configured), kind)
+				require.True(t, strings.HasSuffix(got, codexIdentityPointerLine(codexPointerIdentityFile(t, inst))), "%s: the override ends with the pointer line", kind)
+				require.NotContains(t, got, codexPointerAppendMarker, kind)
+				require.NotContains(t, got, codexPointerRoleMarker, kind)
+			}
 
-	export := syntheticTransferExport("claude")
-	export.Manifest.Source.SessionID = "source-session"
-	plan, err := BuildFreshTargetLaunchPlan(export, FreshTargetLaunchOptions{TargetHarness: "codex", TargetTitle: "switched"})
-	require.NoError(t, err)
-	plan.Prompt = []byte("carried context")
-	require.NoError(t, stageCrossHarnessPayload(plan))
-	target := &Instance{ID: plan.Target.InstanceID, Tool: "codex", Account: plan.Target.Account, ProjectPath: plan.Target.ProjectPath, Title: plan.Target.Title, GroupPath: plan.Target.GroupPath, InstructionsFiles: inst.InstructionsFiles}
-	switched, _, err := crossHarnessPlanCommand(target, plan, "")
-	require.NoError(t, err)
+			export := syntheticTransferExport("claude")
+			export.Manifest.Source.SessionID = "source-session"
+			plan, err := BuildFreshTargetLaunchPlan(export, FreshTargetLaunchOptions{TargetHarness: "codex", TargetTitle: "switched"})
+			require.NoError(t, err)
+			plan.Prompt = []byte("carried context")
+			require.NoError(t, stageCrossHarnessPayload(plan))
+			target := &Instance{ID: plan.Target.InstanceID, Tool: "codex", Account: plan.Target.Account, ProjectPath: plan.Target.ProjectPath, Title: plan.Target.Title, GroupPath: plan.Target.GroupPath, InstructionsFiles: inst.InstructionsFiles}
+			switched, _, err := crossHarnessPlanCommand(target, plan, "")
+			require.NoError(t, err)
+			check("switch", switched, target)
 
-	inst.CodexSessionID = "0197aaaa-bbbb-7ccc-8ddd-eeeeffff0001"
-	for name, c := range map[string]struct {
-		cmd  string
-		inst *Instance
+			// Without its rollout file the id is dropped and a fresh start is built.
+			writeRollout(t, codexHome, sid, inst.ProjectPath, "", "", time.Now())
+			inst.CodexSessionID = sid
+			resumed := inst.buildCodexCommand("codex")
+			require.Contains(t, resumed, " resume "+sid)
+			check("resume", resumed, inst)
+
+			fork := identityTestInstance("codex")
+			fork.ID, fork.InstructionsFiles = "def12345-1700000001", inst.InstructionsFiles
+			forked, err := inst.buildCodexForkCommandForTarget(fork, "codex")
+			require.NoError(t, err)
+			require.Contains(t, forked, " fork "+sid)
+			check("fork", forked, fork)
+		})
+	}
+}
+
+// The pointer line names the identity file exactly, whatever printable
+// characters the data folder has. Control characters are refused on purpose:
+// identityField turns them into spaces, so that a path cannot add lines to
+// the instructions. The line then names no existing file; the exact path is
+// still in AGENTDECK_IDENTITY_FILE.
+func TestCodexIdentityAppend_PointerPathRoundTrip(t *testing.T) {
+	for _, c := range []struct {
+		dir   string
+		exact bool
 	}{
-		"switch": {switched, target},
-		"resume": {inst.buildCodexCommand("codex"), inst},
+		{"with space", true},
+		{"o'brien", true},
+		{`say "hi"`, true},
+		{`back\slash \n`, true},
+		{"Zoë 日本", true},
+		{"$(touch MUST_NOT_EXIST) `id` $HOME", true},
+		{"exec tools", true},
+		{"line\nbreak", false},
+		{"tab\there", false},
 	} {
-		require.Contains(t, c.cmd, codexPointerIdentityFile(t, c.inst), name)
-		require.NotContains(t, c.cmd, codexPointerAppendMarker, name)
-		require.NotContains(t, c.cmd, codexPointerRoleMarker, name)
+		t.Run(fmt.Sprintf("%q", c.dir), func(t *testing.T) {
+			home, inst := codexPointerSetup(t, "")
+			t.Setenv("XDG_DATA_HOME", filepath.Join(home, c.dir))
+			value, ok := inst.codexIdentityOverride(filepath.Join(home, ".codex"), inst.ProjectPath)
+			require.True(t, ok)
+			got := tomlRoundTrip(t, value)
+			file := codexPointerIdentityFile(t, inst)
+			require.Contains(t, file, c.dir)
+			full, err := os.ReadFile(file)
+			require.NoError(t, err)
+			require.Contains(t, string(full), codexPointerRoleMarker)
+			if c.exact {
+				require.Contains(t, got, "Read "+file+" (owner-only")
+				return
+			}
+			require.NotContains(t, got, file)
+			require.Contains(t, got, "Read "+strings.NewReplacer("\n", " ", "\t", " ").Replace(file)+" (owner-only")
+			require.Contains(t, inst.identityEnvExport(), IdentityFileEnv+"="+shellescape.Quote(file))
+		})
 	}
 }
