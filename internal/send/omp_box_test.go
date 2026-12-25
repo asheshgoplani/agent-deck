@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -108,5 +109,79 @@ func TestOhMyPisBoxHoldsOnlyOurText(t *testing.T) {
 		question := ompScreen(t, "question-"+size)
 		refused("question at "+size, question, question, "hello", "a question is open in the session", 0)
 		refused("question at the Enter, "+size, rest, question, "hello", "a question is open in the session", 1)
+	}
+}
+
+// Oh My Pi 19.8.14 in its themes light, dark and titanium, and light with 16
+// colours: the hint at the right end of an empty box is no text, whatever key it
+// names, and a draft is one wherever it ends.
+func TestOhMyPisHintIsNoText(t *testing.T) {
+	const effort = "to change thinking effort"
+	for _, theme := range []string{"light", "dark", "titanium", "light-16"} {
+		start, rest, one := ompScreen(t, "theme-"+theme+"-start"), ompScreen(t, "theme-"+theme+"-rest"), ompScreen(t, "theme-"+theme+"-one")
+		// The row of the box, its key and the colours, as recorded.
+		row := regexp.MustCompile(`(╰─ )(\x1b\[[0-9;]*m)( +)(\x1b\[[0-9;]*m)⇧⇥(\x1b\[39m )(\x1b\[3m\x1b\[[0-9;]*m)` + effort)
+		at := row.FindStringSubmatch(start)
+		if at == nil {
+			t.Fatalf("%s: no hint in the recorded box", theme)
+		}
+		box := func(gap int, key, words string) string {
+			return strings.Replace(start, at[0], at[1]+at[2]+strings.Repeat(" ", gap)+at[4]+key+at[5]+at[6]+words, 1)
+		}
+		// What somebody typed, with the guess behind it.
+		draft := func(text, words string) string {
+			return strings.Replace(start, at[0], at[1]+at[2]+text+at[6]+words, 1)
+		}
+		gap := len(at[3])
+		for name, tc := range map[string]struct {
+			before string
+			takes  bool
+		}{
+			"the hint":                          {start, true},
+			"the guess":                         {rest, true},
+			"another key":                       {box(gap-7, "Shift+Tab", effort), true},
+			"a key of two strokes":              {box(gap-3, "⌃X ⌃T", effort), true},
+			"running agents":                    {box(gap+3, "←", "to see 2 running agents"), true},
+			"a draft":                           {one, false},
+			"two rows of it":                    {ompScreen(t, "theme-"+theme+"-two"), false},
+			"a draft, the guess behind it":      {ompScreen(t, "theme-"+theme+"-guess"), false},
+			"a draft at the right end":          {draft(strings.Repeat(" ", 48)+"please change thinking effort", ""), false},
+			"a draft to the edge":               {draft(strings.Repeat("x", 77), ""), false},
+			"a draft, the guess to the edge":    {draft("no"+strings.Repeat(" ", gap), effort), false},
+			"spaces, a draft, guess to the end": {draft(strings.Repeat(" ", gap)+"no ", effort), false},
+			"a draft before the hint":           {strings.Replace(start, at[0], at[1]+at[2]+"no"+at[3][2:]+at[4]+"⇧⇥"+at[5]+at[6]+effort, 1), false},
+			"a hint that ends before the edge":  {box(5, "⇧⇥", effort), theme == "titanium"},
+		} {
+			pane := &boxPane{before: tc.before, after: one}
+			err := sendOmp(pane, "what is OT2")
+			if tc.takes != (err == nil && len(pane.sent) == 2) || !tc.takes && (len(pane.sent) != 0 || !strings.Contains(fmt.Sprint(err), "text is waiting in the input box")) {
+				t.Errorf("%s, %s: sent %q, error %v; want sent %v", theme, name, pane.sent, err, tc.takes)
+			}
+		}
+	}
+}
+
+// The other hint is there while a sub-agent runs. Its row has no guess to compare
+// with then, and the status row shows a turn.
+func TestOhMyPisHintWhileAnAgentRuns(t *testing.T) {
+	row := regexp.MustCompile(`(╰─ (\x1b\[[0-9;]*m)) +(\x1b\[[0-9;]*m)←←\x1b\[39m \x1b\[3m(\x1b\[[0-9;]*m)to see 1 running agent`)
+	for _, name := range []string{"theme-light-agent", "theme-dark-agent", "theme-titanium-agent", "theme-light-42-agent"} {
+		hint := ompScreen(t, name)
+		at := row.FindStringSubmatch(hint)
+		if at == nil {
+			t.Fatalf("%s: no hint in the recorded box", name)
+		}
+		box := func(text string) string { return strings.Replace(hint, at[0], at[1]+text, 1) }
+		pane := &boxPane{before: hint, after: box("what is OT2")}
+		if err := sendOmp(pane, "what is OT2"); err != nil || len(pane.sent) != 2 {
+			t.Errorf("%s: sent %q, error %v", name, pane.sent, err)
+		}
+		gap := strings.Count(at[0], " ") - 7
+		for _, draft := range []string{"no", strings.Repeat(" ", gap) + "to see 1 running agent now", strings.Repeat(" ", gap) + "no " + at[4] + "to see 1 running agent"} {
+			pane := &boxPane{before: box(draft), after: box(draft + "what is OT2")}
+			if err := sendOmp(pane, "what is OT2"); err == nil || len(pane.sent) != 0 {
+				t.Errorf("%s, draft %q: sent %q, error %v", name, draft, pane.sent, err)
+			}
+		}
 	}
 }

@@ -2,6 +2,7 @@ package send
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -136,7 +137,7 @@ func readOmpBox(raw string) (box ompBox, ok bool) {
 		}
 	}
 	var typed strings.Builder
-	for i := first; i <= last; i++ {
+	for i := first; i <= last && !(first == last && ompKeyHint(styled[first], box.width)); i++ {
 		for n, c := range styled[i] {
 			switch {
 			case n < 3 || c.r == ' ' || c.colour == frame && frame != "" || guess[c.colour] && c.colour != "":
@@ -157,6 +158,28 @@ func readOmpBox(raw string) (box ompBox, ok bool) {
 		}
 	}
 	return box, true
+}
+
+// ompKeyHint reports the row of an empty box with a key hint at its right end,
+// such as "⇧⇥ to change thinking effort" or "←← to see 1 running agent": nothing
+// where a text begins, then a key and words up to the edge, each in one colour,
+// neither of them the colour of a text. Which key, and which colours, is up to the
+// user. Spaces somebody typed have the colour of the text behind them.
+func ompKeyHint(row []styledRune, width int) bool {
+	key := 3
+	for key < len(row) && row[key].r == ' ' {
+		key++
+	}
+	if key < 5 || key == len(row) || row[key].colour == row[3].colour || runewidth.StringWidth(plainRow(row)) < width-1 {
+		return false
+	}
+	words := key
+	for words < len(row) && (row[words].r == ' ' || row[words].colour == row[key].colour) {
+		words++
+	}
+	return words < len(row) && row[words-1].r == ' ' && row[words].colour != row[3].colour && !slices.ContainsFunc(row[words:], func(c styledRune) bool {
+		return c.r != ' ' && c.colour != row[words].colour
+	})
 }
 
 // ompTextRow reports a further row of the text: three spaces in the colour of
