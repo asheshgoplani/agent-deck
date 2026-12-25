@@ -57,11 +57,12 @@ file) takes it from there:
    `<send_id>.result`, so it finishes even if the worker dies.
 3. The child's result decides the next state: `submitted` when the harness
    confirmed it, `typed` otherwise. Only refusals that guarantee nothing was
-   typed (`target_busy`, `composer_blocked`, Codex `acceptance_refused`)
-   go back to `queued` and are retried. Anything else the child reports
-   (`unverified`, a readiness timeout, a failure it printed)
-   may have reached the agent: the record stays `typed` with
-   `reason: "outcome unknown (…)"` and the transcript decides. It is not
+   typed (`target_busy`, `composer_blocked`, Codex `acceptance_refused`,
+   and `not_ready`, a readiness timeout) go back to `queued` and are
+   retried. Anything else the child reports (`unverified`, `menu_open`
+   without "no keys typed", `no_evidence`, a failure it printed) may have
+   reached the agent: the record stays `typed` with `reason: "outcome
+   unknown (…)"` and the transcript decides. It is not
    `failed`, because a client that resends on `failed` would double the
    message. The exception is text that stands in the input box without an
    Enter (`typed_not_submitted`) in a program without a transcript: the
@@ -85,8 +86,10 @@ file) takes it from there:
    restarted after a process exit without retyping.
 5. The retry budget is 30 minutes (`deadline`), then `failed` with a reason
    (only ever when nothing was typed). A refusal before typing
-   (`composer_blocked`, `target_busy`) is retried after a wait that doubles
+   (`composer_blocked`, `target_busy`, `not_ready`) is retried after a wait that doubles
    from the worker poll up to 1 minute (`AGENTDECK_SEND_RETRY_BACKOFF_MAX`).
+   Repeated `not_ready` refusals from a live target also fail after a finite
+   attempt cap even when the record has no deadline (e.g. a watcher event).
    A failed send is reported to the sender: `sender` is on every
    `session.send` frame, and a sender session gets a `send_failed` record
    in its inbox. The health journal gets one record per attempt and one
