@@ -2516,10 +2516,40 @@ type LaunchSettings struct {
 	// contents are appended to the injected identity block for every session.
 	// Missing or unreadable files warn once and skip (never failing a launch).
 	// Files larger than 8 KiB are truncated with a note; inline launches (SSH,
-	// sandbox, local Codex) trim or omit the appended text with a note and
-	// warning to keep the base identity block intact. Disabled when identity
-	// injection is off.
+	// sandbox, and local Codex with codex_identity_append = "inline") trim or
+	// omit the appended text with a note and warning to keep the base
+	// identity block intact. Disabled when identity injection is off.
 	IdentityAppendFile string `toml:"identity_append_file,omitempty"`
+
+	// CodexIdentityAppend decides how a LOCAL Codex session receives the
+	// identity_append_file text and its per-session instruction files.
+	// Codex takes the identity block only as an inline
+	// -c developer_instructions value, which anyone on the host can read in
+	// ps or /proc/<pid>/cmdline while the session runs.
+	//   "pointer" (default): the inline value keeps the identity block and
+	//     replaces that text with one line telling the model to read the
+	//     owner-only (0600) identity file, which holds it.
+	//   "inline": the text rides in the -c value, as before (trimmed to the
+	//     8 KiB inline budget).
+	// Any other value reads as "pointer". SSH and sandboxed Codex are not
+	// affected: their block travels in the launch command either way.
+	CodexIdentityAppend string `toml:"codex_identity_append,omitempty"`
+}
+
+// Values of [launch] codex_identity_append.
+const (
+	CodexIdentityAppendPointer = "pointer"
+	CodexIdentityAppendInline  = "inline"
+)
+
+// GetCodexIdentityAppend returns the effective codex_identity_append mode:
+// "inline" when set to it (case and surrounding space ignored), else
+// "pointer".
+func (l *LaunchSettings) GetCodexIdentityAppend() string {
+	if l != nil && strings.EqualFold(strings.TrimSpace(l.CodexIdentityAppend), CodexIdentityAppendInline) {
+		return CodexIdentityAppendInline
+	}
+	return CodexIdentityAppendPointer
 }
 
 // GetFanoutHint returns whether the fan-out hint is added to the identity
