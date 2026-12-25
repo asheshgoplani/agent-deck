@@ -388,11 +388,15 @@ func handleSessionFork(profile string, args []string) {
 	if inst.Tool == "opencode" && inst.OpenCodeSessionID == "" && inst.Exists() {
 		inst.SyncOpenCodeLaunchID()
 	}
-	// Sync an Antigravity conversation ID from tmux env or local cache if
-	// background status polling has not persisted it yet. A workspace binding
-	// needs two sightings, so poll briefly instead of giving up after one scan.
-	if inst.Tool == "antigravity" && inst.AntigravitySessionID == "" && inst.Exists() {
-		inst.WaitForAntigravitySession(session.AntigravityConfirmWait)
+	// Sync an Antigravity conversation ID from the live process, tmux env, or
+	// local cache before forking. An already-bound session still runs one sync
+	// so a recent in-pane /clear or /resume is reflected before /fork targets it.
+	if inst.Tool == "antigravity" && inst.Exists() {
+		if inst.AntigravitySessionID == "" {
+			inst.WaitForAntigravitySession(session.AntigravityConfirmWait)
+		} else {
+			inst.SyncAntigravitySessionID()
+		}
 	}
 
 	// Verify it can be forked.

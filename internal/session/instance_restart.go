@@ -125,12 +125,18 @@ func (i *Instance) clearSessionBindingForFreshStart() error {
 	}
 
 	if i.Tool == "antigravity" {
+		i.antigravitySyncMu.Lock()
+		defer i.antigravitySyncMu.Unlock()
+		if err := i.supersedeAntigravityConversation(); err != nil {
+			return err
+		}
 		// Drop the binding, its timestamp and the launch-recorded tmux env so
 		// a fresh restart opens a new conversation instead of resuming the old.
 		i.mu.Lock()
 		hadBinding := i.AntigravitySessionID != ""
 		i.AntigravitySessionID = ""
 		i.AntigravityDetectedAt = time.Time{}
+		i.lastAntigravityLiveProbeAt = time.Time{}
 		i.antigravityForkParentID = ""
 		i.antigravityPendingID = ""
 		i.antigravityPendingAt = time.Time{}
@@ -1105,6 +1111,17 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	prevTmux := i.tmuxSession
 	prevKilled := false
 	if prevTmux != nil && prevTmux.Exists() {
+		// Capture any in-pane Antigravity conversation switch (/clear, /resume)
+		// from the live agy process before killing the pane, unless the caller
+		// intentionally cleared the binding for a fresh restart.
+		if i.Tool == "antigravity" {
+			i.mu.RLock()
+			cleared := i.antigravitySessionCleared
+			i.mu.RUnlock()
+			if !cleared {
+				i.SyncAntigravitySessionID()
+			}
+		}
 		mcpLog.Debug("restart_killing_old_session", slog.String("session_name", prevTmux.Name))
 		if killErr := prevTmux.Kill(); killErr != nil {
 			mcpLog.Warn("restart_kill_old_session_failed", slog.String("error", killErr.Error()))
@@ -1407,7 +1424,7 @@ func (i *Instance) RestartFresh() error {
 	// on the next load and resumed: fail the fresh restart before anything
 	// is torn down instead of reporting success.
 	if err := i.clearSessionBindingForFreshStart(); err != nil {
-		return fmt.Errorf("clearing the discarded Devin session binding: %w", err)
+		return fmt.Errorf("clearing the discarded %s session binding: %w", i.Tool, err)
 	}
 	restartFreshBindingCleared(i)
 
