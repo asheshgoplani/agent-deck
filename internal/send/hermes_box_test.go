@@ -71,9 +71,9 @@ func TestHermesGetsTheEnterForOurTextOnly(t *testing.T) {
 		"a line at its end":         {rest, box("look here\n════════"), "look here\n════════", 2},
 		"a line across the window":  {rest, box("look\n" + strings.Repeat("─", 80) + "\nhere"), "look\n" + strings.Repeat("─", 80) + "\nhere", 2},
 		"other text under a line":   {rest, box("look\n──────────\nhere\nand push"), "look\n──────────\nhere", 1},
-		"narrow, a line in it":      {narrow, below("look\n──────────\nhere"), "look\n──────────\nhere", 2},
-		"narrow, a line at its end": {narrow, below("look here\n━━━━━━━━"), "look here\n━━━━━━━━", 2},
-		"narrow, other text there":  {narrow, below("look\n──────────\nhere\nand push"), "look\n──────────\nhere", 1},
+		"narrow, a line in it":      {below(""), below("look\n──────────\nhere"), "look\n──────────\nhere", 2},
+		"narrow, a line at its end": {below(""), below("look here\n━━━━━━━━"), "look here\n━━━━━━━━", 2},
+		"narrow, other text there":  {below(""), below("look\n──────────\nhere\nand push"), "look\n──────────\nhere", 1},
 	} {
 		pane := &boxPane{before: tc.before, after: tc.after}
 		gated := Gated(pane, GateCustom).SetHermes().SetEchoWait(time.Millisecond)
