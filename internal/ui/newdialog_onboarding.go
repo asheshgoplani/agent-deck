@@ -14,10 +14,13 @@ package ui
 //   - "More options": worktree, Docker sandbox and multi-repo fold away.
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/harness"
@@ -33,28 +36,111 @@ var newDialogToolInstalled = session.ToolInstalled
 // hooksLineText is the one sentence that replaced the Claude Code Hooks box.
 const hooksLineText = "Show me when Claude is busy or needs me (adds a small hook to Claude's settings)"
 
-// RefreshInstalledTools probes every local tool and orders the tool row:
-// installed agents (in the usual order), then the plain shell, then the
-// missing tools. The current pick is kept. It does nothing for a remote
-// target (install state there is the remote's) or when the probe is off.
-func (d *NewDialog) RefreshInstalledTools() {
+type newDialogToolsMsg struct {
+	generation  uint64
+	installed   map[string]bool
+	cursorLabel string
+}
+
+// discoverTools runs PATH and executable checks in a Bubble Tea command.
+// The command owns its input, so it can finish after the form has closed.
+func (d *NewDialog) discoverTools(ctx context.Context) tea.Cmd {
 	if d.remoteTarget || newDialogToolInstalled == nil {
-		d.toolInstalled = nil
+		return nil
+	}
+	ctx, d.cancelToolProbe = context.WithCancel(ctx)
+	d.toolProbeGeneration++
+	generation := d.toolProbeGeneration
+	presets := slices.Clone(d.presetCommands)
+	probe := newDialogToolInstalled
+	return func() tea.Msg {
+		installed := make(map[string]bool, len(presets))
+		cursorLabel := ""
+		for _, cmd := range presets {
+			if ctx.Err() != nil {
+				return nil
+			}
+			installed[cmd] = cmd == "" || probe(cmd)
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		if slices.Contains(presets, "cursor") {
+			cursorLabel = displayCommandPreset("cursor")
+		}
+		return newDialogToolsMsg{generation: generation, installed: installed, cursorLabel: cursorLabel}
+	}
+}
+
+func (d *NewDialog) stopToolProbe() {
+	if d.cancelToolProbe != nil {
+		d.cancelToolProbe()
+		d.cancelToolProbe = nil
+	}
+	d.pendingToolDefault = false
+}
+
+const checkingInstalledAgents = "Checking installed agents…"
+
+func (d *NewDialog) awaitingFirstToolDefault() bool {
+	return d.pendingToolDefault && d.toolInstalled == nil && strings.TrimSpace(d.commandInput.Value()) == ""
+}
+
+func (d *NewDialog) applyDiscoveredTools(msg newDialogToolsMsg) {
+	if !d.visible || d.remoteTarget || d.cancelToolProbe == nil || msg.generation != d.toolProbeGeneration {
 		return
 	}
+	if d.validationErr == checkingInstalledAgents {
+		d.ClearError()
+	}
+	d.cursorLabel = msg.cursorLabel
+	d.orderInstalledTools(msg.installed)
+	d.presetLabels = toolPillLabelsWithCursor(d.presetCommands, d.cursorLabel)
+	d.applyAutomaticToolDefault()
+	d.stopToolProbe()
+}
+
+func (d *NewDialog) applyAutomaticToolDefault() {
+	followDefault := d.pendingToolDefault
+	d.pendingToolDefault = false
+	if !followDefault || d.toolInstalled == nil {
+		return
+	}
+	if d.customCommandSelected() && strings.TrimSpace(d.commandInput.Value()) != "" {
+		return
+	}
+	tool := d.FirstInstalledAgent()
+	if tool == d.GetSelectedCommand() {
+		return
+	}
+	target := d.currentTarget()
+	if tool == "" {
+		d.commandInput.SetValue("")
+	}
+	cfg, _ := session.LoadUserConfig()
+	d.setDefaultModel(cfg, tool)
+	d.SetDefaultTool(tool)
+	if d.indexOf(target) < 0 {
+		target = focusCommand
+	}
+	d.focusIndex = d.indexOf(target)
+	if target == focusCommand || target == focusModel {
+		d.updateFocus()
+	}
+}
+
+// orderInstalledTools keeps the current pick while moving installed agents
+// ahead of the plain shell and the missing tools.
+func (d *NewDialog) orderInstalledTools(installed map[string]bool) {
 	prev := d.GetSelectedCommand()
-	installed := make(map[string]bool, len(d.presetCommands))
 	var agents, missing []string
 	hasShell := false
 	for _, cmd := range d.presetCommands {
 		if cmd == "" {
 			hasShell = true
-			installed[""] = true
 			continue
 		}
-		ok := newDialogToolInstalled(cmd)
-		installed[cmd] = ok
-		if ok {
+		if installed[cmd] {
 			agents = append(agents, cmd)
 		} else {
 			missing = append(missing, cmd)
@@ -68,14 +154,7 @@ func (d *NewDialog) RefreshInstalledTools() {
 	order = append(order, missing...)
 	d.presetCommands = order
 	d.toolInstalled = installed
-	d.commandCursor = 0
-	for i, cmd := range d.presetCommands {
-		if cmd == prev {
-			d.commandCursor = i
-			break
-		}
-	}
-	d.updateToolOptions()
+	d.commandCursor = max(0, slices.Index(order, prev))
 }
 
 // FirstInstalledAgent is the first installed agent in the tool row, or ""
@@ -103,28 +182,23 @@ func (d *NewDialog) toolIsInstalled(cmd string) bool {
 	return !known || ok
 }
 
-// anyToolMissing reports whether the tool row has a grey (missing) tool.
-func (d *NewDialog) anyToolMissing() bool {
-	for _, cmd := range d.presetCommands {
-		if !d.toolIsInstalled(cmd) {
-			return true
-		}
-	}
-	return false
+// hasLocalToolAvailability reports whether the cached local probe applies to
+// the launch target. A remote or a sandbox has its own tools.
+func (d *NewDialog) hasLocalToolAvailability() bool {
+	return d.toolInstalled != nil && !d.createsOffMachine() && !d.sandboxEnabled
 }
 
 // selectedToolMissing reports whether the picked tool is not installed and
 // the session would run on this machine. A Docker sandbox runs the tool in
 // its image, so the host's PATH does not decide it.
 func (d *NewDialog) selectedToolMissing() bool {
-	return !d.createsOffMachine() && !d.sandboxEnabled && !d.toolIsInstalled(d.GetSelectedCommand())
+	return d.hasLocalToolAvailability() && !d.toolIsInstalled(d.GetSelectedCommand())
 }
 
 // toolInstallInfo returns the display name and the official install command
 // of a tool from the harness table (with [harnesses.<name>] overrides). The
 // install command is "" when the table has none.
-func toolInstallInfo(cmd string) (display, install string) {
-	display = displayCommandPreset(cmd)
+func toolInstallInfo(cmd, fallbackLabel string) (display, install string) {
 	var overrides map[string]harness.Override
 	if cfg, _ := session.LoadUserConfig(); cfg != nil {
 		overrides = cfg.Harnesses
@@ -134,7 +208,7 @@ func toolInstallInfo(cmd string) (display, install string) {
 			return e.DisplayName, e.InstallCommand
 		}
 	}
-	return display, ""
+	return fallbackLabel, ""
 }
 
 // missingToolLines are the warning lines under the tool row for a missing
@@ -144,7 +218,12 @@ func (d *NewDialog) missingToolLines() []string {
 	if !d.selectedToolMissing() {
 		return nil
 	}
-	display, install := toolInstallInfo(d.GetSelectedCommand())
+	cmd := d.GetSelectedCommand()
+	label := cmd
+	if cmd == "cursor" {
+		label = d.presetLabels[d.commandCursor]
+	}
+	display, install := toolInstallInfo(cmd, label)
 	lines := []string{display + " not found here; Create still tries it."}
 	if install != "" {
 		lines = append(lines, "Install: "+install)

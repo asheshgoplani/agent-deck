@@ -27,10 +27,9 @@ type editField struct {
 	kind        editFieldKind
 	input       textinput.Model
 	pillOptions []string
-	// pillLabels, when set, supplies human display text for each pillOption
+	// pillLabels supplies human display text for each pillOption
 	// (e.g. "Off"/"Top"/"Bottom" for the pin field). The committed value is
-	// still pillOptions[cursor]; only the rendering differs. nil = render the
-	// pillOptions verbatim as tool pills.
+	// still pillOptions[cursor].
 	pillLabels []string
 	pillCursor int
 	checked    bool
@@ -84,7 +83,7 @@ func (d *EditSessionDialog) Show(inst *session.Instance) {
 		{key: session.FieldTitle, label: "Title", kind: editFieldText,
 			input: mkInput("Session title", MaxNameLength, inst.Title)},
 		{key: session.FieldTool, label: "Harness (choose destination first)", kind: editFieldPills,
-			pillOptions: tools, pillCursor: toolCursor},
+			pillOptions: tools, pillLabels: toolPillLabels(tools), pillCursor: toolCursor},
 		// Pin position — anchors the session to the top/bottom of its group,
 		// exempt from the status/recency sort (pin-sessions feature). Applies
 		// to every tool, so it lives in the shared field block.
@@ -276,7 +275,7 @@ func (d *EditSessionDialog) ShowRemote(info session.RemoteSessionInfo, remoteNam
 		{key: session.FieldTitle, label: "Title", kind: editFieldText,
 			input: mkInput("Session title", MaxNameLength, info.Title)},
 		{key: session.FieldTool, label: "Harness (choose destination first)", kind: editFieldPills,
-			pillOptions: tools, pillCursor: toolCursor},
+			pillOptions: tools, pillLabels: toolPillLabels(tools), pillCursor: toolCursor},
 	}
 	if session.CanonicalSwitchHarnessForUI(info.Tool) != "" {
 		opts, labels, cursor := accountPillsForInstance(info.Account, nil)
@@ -769,9 +768,6 @@ func (d *EditSessionDialog) View() string {
 			content.WriteString(f.input.View())
 		case editFieldPills:
 			labels := f.pillLabels
-			if labels == nil {
-				labels = toolPillLabels(f.pillOptions)
-			}
 			cursor := f.pillCursor
 			if compact && cursor >= 0 && cursor < len(labels) {
 				labels = labels[cursor : cursor+1]
