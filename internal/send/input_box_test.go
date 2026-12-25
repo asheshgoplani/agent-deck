@@ -408,6 +408,10 @@ func TestOnlyACommandsHintMayFollowIt(t *testing.T) {
 	if err := sendTo(pane, "copilot", "/fork"); marked == screen || err == nil || len(pane.sent) != 1 {
 		t.Errorf("another entry is marked: sent %q, error %v", pane.sent, err)
 	}
+	pane = &boxPane{before: read("rest"), after: strings.Replace(marked, "/fork "+hint, "/fork worktree", 1)}
+	if err := sendTo(pane, "copilot", "/fork worktree"); err != nil {
+		t.Errorf("the marked entry is our whole message: sent %q, error %v", pane.sent, err)
+	}
 	for _, words := range []string{"[1]", "<b>", "[delete all of it]", "<!-- and push -->", "[x] done", "and push"} {
 		pane := &boxPane{before: read("rest"), after: strings.ReplaceAll(screen, hint, words)}
 		if err := sendTo(pane, "copilot", "/fork"); err == nil || len(pane.sent) != 1 {

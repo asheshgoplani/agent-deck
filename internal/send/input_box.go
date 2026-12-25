@@ -423,7 +423,7 @@ func (b inputBox) offersAnother(own *ownText) string {
 	if b.shape.over != nil {
 		name = strings.TrimPrefix(words[len(words)-1], "/") // it lists the last word
 	}
-	if entry == "" || entry == name || len(words) == 1 && b.shape.otherNames[name] == entry {
+	if entry == "" || entry == name || "/"+entry == strings.TrimSpace(own.text) || len(words) == 1 && b.shape.otherNames[name] == entry {
 		return ""
 	}
 	return "/" + entry

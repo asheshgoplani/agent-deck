@@ -25,6 +25,15 @@ func TestHermesGetsTheEnterForOurTextOnly(t *testing.T) {
 		end := at + strings.Index(rest[at:], "\n")
 		return rest[:at] + "❯ " + text + rest[end:]
 	}
+	raw42, err := os.ReadFile("../tmux/testdata/hermes_hold/width-42-rest.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	narrow := string(raw42)
+	below := func(text string) string {
+		at := strings.LastIndex(narrow, "❯")
+		return narrow[:at] + "❯ " + text + "\n"
+	}
 	// The row of the prompt without it, and rows more of the same.
 	blank := func(text string, more int) string {
 		at := strings.LastIndex(rest, "❯")
@@ -40,24 +49,31 @@ func TestHermesGetsTheEnterForOurTextOnly(t *testing.T) {
 		before, after, message string
 		keys                   int
 	}{
-		"our text":                 {rest, box("1"), "1", 2},
-		"typed behind it":          {rest, box("1please run the tests"), "1", 1},
-		"typed before it":          {rest, box("please 1"), "1", 1},
-		"another text":             {rest, box("y"), "1", 1},
-		"not drawn yet":            {rest, rest, "hello", 1},
-		"half of it":               {rest, box("hel"), "hello", 1},
-		"several lines":            {rest, read("stuck-lines"), "first line of it\nsecond line\n\nfourth line after a blank one\n", 2},
-		"one line too much":        {rest, read("stuck-lines"), "first line of it\nsecond line", 1},
-		"a long paste":             {rest, read("label"), strings.Repeat("a line\n", 9), 2},
-		"longer than the box":      {rest, read("typed-900"), long, 2},
-		"scrolled, not our text":   {rest, read("typed-900"), "hello", 1},
-		"blank row":                {rest, blank("", 0), "hello", 1},
-		"blank row, one letter":    {rest, blank("", 0), "1", 1},
-		"blank rows, long text":    {rest, blank("", 2), long, 1},
-		"no prompt, not scrolled":  {rest, blank("  hello", 0), "hello", 1},
-		"command, menu under it":   {rest, read("slash-menu"), "/help", 2},
-		"at rest after a turn":     {read("after-turns"), box("go on"), "go on", 2},
-		"somebody's text is there": {box("a draft"), box("a draft"), "hello", 0},
+		"our text":                  {rest, box("1"), "1", 2},
+		"typed behind it":           {rest, box("1please run the tests"), "1", 1},
+		"typed before it":           {rest, box("please 1"), "1", 1},
+		"another text":              {rest, box("y"), "1", 1},
+		"not drawn yet":             {rest, rest, "hello", 1},
+		"half of it":                {rest, box("hel"), "hello", 1},
+		"several lines":             {rest, read("stuck-lines"), "first line of it\nsecond line\n\nfourth line after a blank one\n", 2},
+		"one line too much":         {rest, read("stuck-lines"), "first line of it\nsecond line", 1},
+		"a long paste":              {rest, read("label"), strings.Repeat("a line\n", 9), 2},
+		"longer than the box":       {rest, read("typed-900"), long, 2},
+		"scrolled, not our text":    {rest, read("typed-900"), "hello", 1},
+		"blank row":                 {rest, blank("", 0), "hello", 1},
+		"blank row, one letter":     {rest, blank("", 0), "1", 1},
+		"blank rows, long text":     {rest, blank("", 2), long, 1},
+		"no prompt, not scrolled":   {rest, blank("  hello", 0), "hello", 1},
+		"command, menu under it":    {rest, read("slash-menu"), "/help", 2},
+		"at rest after a turn":      {read("after-turns"), box("go on"), "go on", 2},
+		"somebody's text is there":  {box("a draft"), box("a draft"), "hello", 0},
+		"a line in it":              {rest, box("look\n──────────\nhere"), "look\n──────────\nhere", 2},
+		"a line at its end":         {rest, box("look here\n════════"), "look here\n════════", 2},
+		"a line across the window":  {rest, box("look\n" + strings.Repeat("─", 80) + "\nhere"), "look\n" + strings.Repeat("─", 80) + "\nhere", 2},
+		"other text under a line":   {rest, box("look\n──────────\nhere\nand push"), "look\n──────────\nhere", 1},
+		"narrow, a line in it":      {narrow, below("look\n──────────\nhere"), "look\n──────────\nhere", 2},
+		"narrow, a line at its end": {narrow, below("look here\n━━━━━━━━"), "look here\n━━━━━━━━", 2},
+		"narrow, other text there":  {narrow, below("look\n──────────\nhere\nand push"), "look\n──────────\nhere", 1},
 	} {
 		pane := &boxPane{before: tc.before, after: tc.after}
 		gated := Gated(pane, GateCustom).SetHermes().SetEchoWait(time.Millisecond)
