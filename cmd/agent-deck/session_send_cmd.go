@@ -797,7 +797,7 @@ func handleSessionSend(profile string, args []string) {
 	}
 	refused := (*send.InputBoundaryError)(nil)
 	held := errors.As(sendErr, &refused) && refused.Hold != "" && !refused.Typed
-	if held && mayHold {
+	if held && mayHold && session.HoldsWhileWorking(inst.Tool) {
 		// The turn began after the look above; nothing was typed.
 		hold(refused.Hold)
 		return

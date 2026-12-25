@@ -605,7 +605,11 @@ func GatedWithPatterns(target any, tool string, patterns *tmux.ResolvedPatterns)
 	if g, ok := target.(*GatedPane); ok {
 		return g
 	}
-	return &GatedPane{raw: target, tool: tool, patterns: patterns}
+	g := &GatedPane{raw: target, tool: tool, patterns: patterns}
+	if tool == "kimi" {
+		g.hold = kimiHold
+	}
+	return g
 }
 
 // InputGate marks a gated pane: the shared submit paths re-gate any target

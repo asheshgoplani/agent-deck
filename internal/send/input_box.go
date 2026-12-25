@@ -644,6 +644,40 @@ func UnsentInBox(tool, content, message string) bool {
 	return HasUnsentComposerPrompt(content, message)
 }
 
+var (
+	// kimiSpinner is the row of a running turn; the connection of an MCP server has one too.
+	kimiSpinner = regexp.MustCompile(`^\s*(?:[🌑🌒🌓🌔🌕🌖🌗🌘]|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏])(?:\s|$)`)
+	kimiWorked  = regexp.MustCompile(`^ {1,2}Worked for .* · done `)
+	kimiHookRow = regexp.MustCompile(`^\s*(?:● )?[A-Z][A-Za-z]+ hook$`)
+	kimiMessage = regexp.MustCompile(`^ ?❯ `)
+)
+
+// kimiHold is HoldTurn while Kimi Code 2.11.0 works, "" otherwise. Above its input box
+// stands a spinner for the whole turn, and "Worked for 3s · done 3:08 AM" after it. Only
+// the result of a hook that ran for a message shows without a spinner for a while.
+func kimiHold(content string) string {
+	lines := trimmedLines(content)
+	hook, asked := false, false
+	for i := len(lines) - 1; i >= 0; i-- {
+		switch row := strings.TrimRight(lines[i], " "); {
+		case kimiWorked.MatchString(row):
+			return ""
+		case kimiSpinner.MatchString(row) && !strings.Contains(row, "MCP server "):
+			return HoldTurn
+		case kimiHookRow.MatchString(row):
+			hook = !asked
+		case strings.TrimSpace(row) == "Interrupted by user" || strings.HasPrefix(strings.TrimSpace(row), "Error: "):
+			return ""
+		case kimiMessage.MatchString(row):
+			if hook {
+				return HoldTurn
+			}
+			asked = true // messages that wait for the turn stand below its spinner
+		}
+	}
+	return ""
+}
+
 // kimiBoxLast reports that nothing but Kimi's two footer rows stands below its box.
 func kimiBoxLast(lines []string) bool {
 	below := 0
@@ -745,6 +779,9 @@ func ToolLabel(tool string) string {
 	if strings.EqualFold(tool, "hermes") {
 		return "Hermes"
 	}
+	if strings.EqualFold(tool, "kimi") {
+		return "Kimi"
+	}
 	return tool
 }
 
@@ -768,6 +805,11 @@ const (
 // now: HoldTurn, HoldQuestion, or "" when it is at rest or the pane shows
 // something else. content must be ANSI-stripped.
 func InputBoxHold(tool, content string) string {
+	if strings.EqualFold(tool, "kimi") {
+		if why := kimiHold(content); why != "" {
+			return why
+		}
+	}
 	lines := trimmedLines(content)
 	if box, ok := findInputBox(tool, lines); ok {
 		if box.working {

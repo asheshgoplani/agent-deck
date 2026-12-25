@@ -57,6 +57,12 @@ func TestKimiEnterWaitsForTheText(t *testing.T) {
 		{"the Enter changed the text, default send", "0 cut", "please say hello to everybody in there", 1, deliveryUnverified},
 		{"a backslash at the end, default send", "0", `list C:\temp\`, 1, ""},
 		{"long line, Enter did nothing", "0 keep", long, 1, deliveryUnverified},
+		{"a turn runs", "0 turn", "please say hello", 0, deliveryComposerBlocked},
+		{"a turn runs, long line", "0 turn", long, 0, deliveryComposerBlocked},
+		{"a turn runs, default send", "0 turn", "please say hello", 1, ""},
+		{"a turn runs, from the queue", "0 turn", "please say hello", 1, ""},
+		{"a turn starts after the text", "0 starts", "please say hello", 0, deliveryTypedNotSubmitted},
+		{"a turn starts after the text, long line", "0 starts", long, 0, deliveryTypedNotSubmitted},
 	} {
 		dir := filepath.Join(e.root, fmt.Sprintf("p-kimi%d", i))
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -86,6 +92,9 @@ func TestKimiEnterWaitsForTheText(t *testing.T) {
 			}
 			if atStart {
 				args = []string{"session", "start", "--json", "-m", tc.message, added.ID}
+			}
+			if strings.HasPrefix(tc.name, "a turn runs") && tc.enters == 1 { // it ends while the message waits
+				time.AfterFunc(3*time.Second, func() { _ = os.WriteFile(filepath.Join(dir, ".fake", "end"), nil, 0o600) })
 			}
 			out, errOut, code := e.run("", nil, args...)
 			if strings.HasSuffix(tc.name, "from the queue") {
@@ -123,6 +132,9 @@ func TestKimiEnterWaitsForTheText(t *testing.T) {
 					t.Errorf("exit %d: %s%s", code, out, errOut)
 				}
 				return
+			}
+			if strings.HasPrefix(tc.name, "a turn runs") && tc.enters == 0 && !strings.Contains(res.Error, "Kimi is working (a turn is running), nothing was typed") {
+				t.Errorf("the refusal reads %q", res.Error)
 			}
 			if tc.delivery == "" {
 				if string(got) != want+"\n" || code != 0 {
