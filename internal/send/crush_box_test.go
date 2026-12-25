@@ -243,6 +243,15 @@ func TestCrushTakesTheseForItself(t *testing.T) {
 	}
 }
 
+// Hermes keeps a message that ends in a "\\" in its box, with a space behind it too.
+func TestHermesIsNotSentABackslashAtTheEnd(t *testing.T) {
+	for message, refused := range map[string]bool{`rm x \`: true, `C:\work\ `: true, "a\\\n": true, `C:\work is full`: false, "/status": false, "exit": false} {
+		if err := MessageRefusal("hermes", message); (err != nil) != refused {
+			t.Errorf("%q: %v", message, err)
+		}
+	}
+}
+
 // fakeCrush types into a recorded screen at rest the way Crush draws its box:
 // wrapped at width, at most room rows, scrolled to the end. In a pane of 20
 // rows it hides the 15th row and the blank row.

@@ -127,12 +127,18 @@ func verifyPromptConsumedAfterLaunch(target sendRetryTarget, message string, max
 		case warn == nil:
 		case !gatePressedEnter(target):
 			fmt.Fprintln(warn, "warning: launch prompt not submitted: no Enter was pressed for it. Look at the session before you send it again")
-		case err == nil && (send.ComposerHoldsUnsentMessage(raw, message, tmux.StripANSI) || send.ComposerHoldsPasteMarker(raw, tmux.StripANSI)):
+		case err == nil && (send.ComposerHoldsUnsentMessage(raw, message, tmux.StripANSI) || send.ComposerHoldsPasteMarker(raw, tmux.StripANSI) || stillInBox(target, tmux.StripANSI(raw), message)):
 			fmt.Fprintf(warn, "warning: launch prompt: %v\n", errEnterNotConfirmed)
 		default:
 			fmt.Fprintln(warn, launchPromptNotConfirmed)
 		}
 	}
+}
+
+// stillInBox reports the message in the input box of target's program.
+func stillInBox(target sendRetryTarget, content, message string) bool {
+	gate := inputGateOf(target)
+	return gate != nil && send.BoxStillHolds(gate.Tool(), content, message)
 }
 
 // warnTruncated reports issue #2079's truncated-paste outcome: the composer
@@ -196,7 +202,7 @@ func pollPromptConsumed(target sendRetryTarget, message string, maxWait, pollInt
 	for {
 		if raw, err := target.CapturePaneFresh(); err == nil {
 			content := tmux.StripANSI(raw)
-			if send.HasCurrentComposerPrompt(content) && !send.ComposerHasDraft(raw, tmux.StripANSI) {
+			if send.HasCurrentComposerPrompt(content) && !send.ComposerHasDraft(raw, tmux.StripANSI) && !stillInBox(target, content, message) {
 				if expectedBreaks == 0 {
 					return promptConsumed
 				}

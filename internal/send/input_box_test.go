@@ -375,6 +375,44 @@ func TestANameAtTheEndGetsASpace(t *testing.T) {
 	}
 }
 
+// These programs make a new line of a "\\" at the end and the Enter, unless a space
+// follows it. A shell reads "\\" as "the line goes on" and would run the command after
+// a space: there, and in every other program, the message goes out as it is.
+func TestABackslashAtTheEndGetsASpace(t *testing.T) {
+	for _, tool := range []string{GateClaude, GateCodex, GateGemini, GateAntigravity, "copilot", "pi",
+		GateOpenCode, "opencode2", GateCrush, "hermes", "omp", "kimi", GateShell, GateCustom, ""} {
+		for message, want := range map[string]string{
+			`rm x \`: `rm x \ `, `C:\work\`: `C:\work\ `, `\`: `\ `, "one\ntwo \\": "one\ntwo \\ ",
+			`rm x \ `: `rm x \ `, `a \ b`: `a \ b`, "a \\\n": "a \\\n",
+		} {
+			switch tool {
+			case GateClaude, GateGemini, GateAntigravity, "copilot", "pi":
+			default:
+				want = message
+			}
+			if got := closeNameList(tool, message); got != want {
+				t.Errorf("%s: %q becomes %q, want %q", tool, message, got, want)
+			}
+		}
+	}
+	pane := &flipPane{status: []string{"waiting"}, frame: func(typed string) string { return "$ " + typed }}
+	if err := gatedSubmit(pane, GateShell, `rm x \`, 0, false, false, nil); err != nil || !slices.Contains(pane.typed, `rm x \`) {
+		t.Errorf("a shell got %q, %v", pane.typed, err)
+	}
+	// Antigravity gets another key than the Enter to send it.
+	read := func(name string) string {
+		b, err := os.ReadFile("testdata/antigravity-1.6.3/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	box := &boxPane{before: read("rest.txt"), after: strings.Replace(read("own-text.txt"), "say direct1-end", `rm x \`, 1)}
+	if err := sendTo(box, GateAntigravity, `rm x \`); err != nil || len(box.sent) != 2 || box.sent[0] != `rm x \ ` {
+		t.Errorf("Antigravity: %q, %v", box.sent, err)
+	}
+}
+
 // The Enter after a "/command" runs the first entry of the open list. It is
 // pressed when that entry is our command, not for a shortened one.
 func TestACommandRunsOnlyItself(t *testing.T) {

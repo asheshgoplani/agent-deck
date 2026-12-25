@@ -246,18 +246,22 @@ const crushShellRefusal = "Crush is in shell mode, where the Enter runs the text
 // its command list, a "!" its shell mode; a "\" at the end makes the Enter a
 // line break, and "exit" or "quit" alone opens a question. A corner of a rounded
 // frame would be read as a dialog as soon as it stands in the box.
+// Hermes keeps a "\" at the end in its box too, also with a space behind it.
 func MessageRefusal(tool, message string) error {
+	text := strings.TrimSpace(tmux.MessageText(message))
+	if tool == "hermes" && strings.HasSuffix(text, `\`) {
+		return errors.New(`not sent: Hermes makes a line break of a '\' at the end and does not send. Add another character after the backslash`)
+	}
 	if tool != GateCrush {
 		return nil
 	}
-	text := strings.TrimSpace(tmux.MessageText(message))
 	switch {
 	case strings.HasPrefix(text, "/"):
 		return errors.New("not sent: Crush opens its command list on '/'. Put a word in front, or type the command in the session")
 	case strings.HasPrefix(text, "!"):
 		return errors.New("not sent: Crush runs a message that starts with '!' as a shell command. Put a word in front, or type the command in the session")
 	case strings.HasSuffix(text, `\`):
-		return errors.New(`not sent: Crush makes a line break of a '\' at the end and does not send. Put a word behind it`)
+		return errors.New(`not sent: Crush makes a line break of a '\' at the end and does not send. Add another character after the backslash`)
 	case text == "exit" || text == "quit":
 		return fmt.Errorf("not sent: Crush does not take %q alone as a message, it asks whether to quit. Write a longer message", text)
 	case frameBorder.MatchString(text):

@@ -42,6 +42,17 @@ func piBoxTakes(content string, own *ownText) (ok, pending bool) {
 	return false, strings.HasPrefix(own.want, held) || strings.Contains(own.want, "────") || scrolled && strings.Contains(own.want, held)
 }
 
+// piStillHolds reports Pi's input box with want, or a piece of it, after the Enter. A
+// message with a line like the box's border cannot be told from it.
+func piStillHolds(content, want string) bool {
+	rows, _, found := tmux.PiInputRows(content)
+	held := squash(strings.Join(rows, ""))
+	if !found || held == "" || strings.Contains(want, "────") {
+		return false
+	}
+	return showsText(held, want) || piPasteMarker.ReplaceAllString(held, "") == ""
+}
+
 // piRefusal says why pi takes no first key.
 func piRefusal(content string) string {
 	rows, _, found := tmux.PiInputRows(content)

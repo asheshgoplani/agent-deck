@@ -943,7 +943,11 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	}
 	first := stage == stageType && g.typed == 0
 	if first {
-		if err := MessageRefusal(g.tool, g.message); err != nil {
+		tool := g.tool
+		if g.hermes {
+			tool = "hermes"
+		}
+		if err := MessageRefusal(tool, g.message); err != nil {
 			return false, &InputBoundaryError{Reason: err.Error()}
 		}
 	}

@@ -377,7 +377,7 @@ func confirmFirstMessage(pane *send.GatedPane, status func() (string, error), me
 	}
 
 	switch raw, err := pane.CapturePaneFresh(); {
-	case !attrib.BoxShowsOurs(send.CaptureOutcome(raw, err), tmux.StripANSI):
+	case !attrib.BoxShowsOurs(send.CaptureOutcome(raw, err), tmux.StripANSI) && !send.BoxStillHolds(pane.Tool(), tmux.StripANSI(raw), message):
 		return ""
 	case pane.EnterPressed():
 		return "first message: Enter was pressed, but the message is not confirmed: the input box still showed it. Look at the session before you send it again"

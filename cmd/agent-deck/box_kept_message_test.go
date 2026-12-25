@@ -2,10 +2,12 @@ package main
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/send"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // A dialog that opens at the last moment, or a list of files, can take the
@@ -42,6 +44,109 @@ func TestAMessageLeftInTheBoxIsNotADelivery(t *testing.T) {
 		delivery, err := verifyContentArrival(target, tc.message, sendRetryOptions{tool: tc.tool, maxRetries: 3}, sendArrivalBaseline{paneOK: true, statusOK: true}, false)
 		if delivery != tc.want || (err != nil) != (tc.want == deliveryUnverified) {
 			t.Errorf("%s: %s, %v; want %s", name, delivery, err, tc.want)
+		}
+	}
+}
+
+// boxAfterEnter shows an empty box, then the typed text, and after the Enter.
+type boxAfterEnter struct {
+	before, typed, after string
+	keys                 string
+	enters               int
+}
+
+func (p *boxAfterEnter) CapturePaneFresh() (string, error) {
+	switch {
+	case p.enters > 0:
+		return p.after, nil
+	case p.keys != "":
+		return p.typed, nil
+	}
+	return p.before, nil
+}
+func (p *boxAfterEnter) GetStatus() (string, error) { return "waiting", nil }
+func (p *boxAfterEnter) SendKeysChunked(keys string) error {
+	p.keys += keys
+	return nil
+}
+func (p *boxAfterEnter) SendEnter() error { p.enters++; return nil }
+func (p *boxAfterEnter) SendCtrlC() error { return nil }
+func (p *boxAfterEnter) SendKeysAndEnter(keys string) error {
+	p.keys += keys
+	return p.SendEnter()
+}
+
+func (p *boxAfterEnter) SendKeysAndEnterChecked(keys string, capture func() (string, error), check tmux.PostPasteCheck) error {
+	p.keys += keys
+	if check != nil {
+		if ok, err := check(capture()); !ok {
+			return err
+		}
+	}
+	return p.SendEnter()
+}
+
+// A program can change the text while it stays in the box: a "\\" at the end and the
+// Enter become a new line. That is no delivery, and neither is a piece of the message.
+func TestATextTheProgramChangedIsStillInTheBox(t *testing.T) {
+	defer func(d time.Duration) { boxKeptWait = d }(boxKeptWait)
+	boxKeptWait = 300 * time.Millisecond
+	read := func(name string) string {
+		b, err := os.ReadFile("../../internal/send/testdata/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	pi := tmux.StripANSI(read("questions/pi-80x24-rest.ansi"))
+	border := strings.LastIndex(pi, "\n"+strings.Repeat("─", 80))
+	row := strings.LastIndex(pi[:border], "\n") + 1 // the one row of the empty box
+	for tool, tc := range map[string]struct{ screen, text, indent, empty string }{
+		"gemini":      {read("input_boxes/gemini-80-rest-text.txt"), "say hello to the list", "   ", read("input_boxes/gemini-80-rest.txt")},
+		"copilot":     {read("input_boxes/copilot-80-rest-text.txt"), "say hello to the list", "", read("input_boxes/copilot-80-rest.txt")},
+		"antigravity": {read("antigravity-1.6.3/own-text.txt"), "say direct1-end", "", read("antigravity-1.6.3/rest.txt")},
+		"pi":          {pi[:row] + "say hello to the list" + pi[border:], "say hello to the list", "", pi},
+	} {
+		at := strings.LastIndex(tc.screen, tc.text)
+		if at < 0 {
+			t.Fatalf("%s: the screen does not show the text", tool)
+		}
+		with := func(text string) string {
+			return tc.screen[:at] + text + "\n" + tc.indent + tc.screen[at+len(tc.text):]
+		}
+		long := "the second half of a longer one"
+		for name, row := range map[string]struct {
+			message, screen string
+			kept            bool
+		}{
+			"new line":       {tc.text + `\`, with(tc.text), true},
+			"short new line": {`ls \`, with("ls"), true},
+			"short":          {"ok", tc.screen[:at] + "ok" + tc.screen[at+len(tc.text):], true},
+			"short, sent":    {`ls`, tc.empty, false},
+			"gone":           {tc.text + `\`, tc.empty, false},
+			"a piece":        {"the first half and " + long + ", and its end", with(long), true},
+			"other text":     {"please look at the notes", with(tc.text), false},
+		} {
+			if name == "a piece" && tool == "pi" {
+				continue
+			}
+			target := &mockSendRetryTarget{statuses: []string{"waiting"}, panes: []string{row.screen}}
+			delivery, err := verifyContentArrival(target, row.message, sendRetryOptions{tool: tool, maxRetries: 3}, sendArrivalBaseline{paneOK: true, statusOK: true}, false)
+			if delivery != deliveryUnverified || (err != nil) != row.kept {
+				t.Errorf("%s, %s: %s, %v; want the error %v", tool, name, delivery, err, row.kept)
+			}
+			// The same for the default send, --no-wait, and the start of a session.
+			for _, noWait := range []bool{false, true} {
+				pane := &boxAfterEnter{before: tc.empty, typed: tc.screen[:at] + row.message + tc.screen[at+len(tc.text):], after: row.screen}
+				res, err := executeSend(pane, tool, row.message, noWait, sendExecTuning{retry: sendRetryOptions{tool: tool, maxRetries: 3, checkDelay: time.Millisecond}})
+				if pane.enters != 1 {
+					t.Errorf("%s, %s, no wait %v: %d Enters, %v", tool, name, noWait, pane.enters, err)
+				} else if row.kept && (res.delivery != deliveryUnverified || err == nil || !strings.Contains(err.Error(), "Enter was pressed, but the message is not confirmed")) {
+					t.Errorf("%s, %s, no wait %v: %s, %v; want the message not confirmed", tool, name, noWait, res.delivery, err)
+				} else if !row.kept && err != nil {
+					t.Errorf("%s, %s, no wait %v: %v", tool, name, noWait, err)
+				}
+			}
 		}
 	}
 }

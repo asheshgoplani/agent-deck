@@ -45,6 +45,9 @@ func InputGateTool(tool string) string {
 // MessageRefusal refuses a message that tool would not take as a message
 // (send.MessageRefusal), before it is queued or typed.
 func MessageRefusal(tool, message string) error {
+	if isHermesTool(tool) {
+		return send.MessageRefusal("hermes", message)
+	}
 	return send.MessageRefusal(InputGateTool(tool), message)
 }
 

@@ -357,13 +357,22 @@ func (b inputBox) closed(own *ownText) bool {
 	return len(b.below) > b.shape.footer && !own.listed(b.below)
 }
 
+// lineBreakTools make a new line of a "\" at the end and the Enter, and send the
+// message when a space follows the "\".
+var lineBreakTools = map[string]bool{GateClaude: true, GateGemini: true, GateAntigravity: true, "copilot": true, "pi": true}
+
 // closeNameList adds a space to a message that ends in an "@file" or a "#12".
 // These programs open a list of names for such a word, and the Enter picks an
 // entry instead of sending the message; the space closes the list. A command
 // of one word gets it too where the program then runs that command and no
 // other; OpenCode would send "/status " to the model, and Gemini lists what
 // can follow it.
+// A "\" at the end gets the space for lineBreakTools, or the Enter makes a new
+// line of it.
 func closeNameList(tool, message string) string {
+	if lineBreakTools[tool] && strings.HasSuffix(message, `\`) {
+		return message + " "
+	}
 	if tool != GateAntigravity && len(boxShapes(tool)) == 0 {
 		return message
 	}
@@ -567,10 +576,23 @@ func kimiBoxHolds(lines []string, want string) bool {
 	return false
 }
 
-// BoxStillHolds reports, for a tool of the table, Antigravity and Kimi Code, an
+// BoxStillHolds is the one answer to "does the message still stand in the box", for
+// every way of sending. It reports, for a tool of the table, Antigravity, Pi and Kimi Code, an
 // input box at rest that holds message in a screen without colours: the Enter has not sent it. A
 // dialog that opened over the pane and took the Enter does not hide the box.
+// A program that makes a new line of a "\" at the end no longer shows that "\".
 func BoxStillHolds(tool, content, message string) bool {
+	text, cut := strings.CutSuffix(strings.TrimSpace(message), `\`)
+	return boxHoldsText(tool, content, message) || cut && boxHoldsText(tool, content, text)
+}
+
+// showsText reports a box with want, or with a piece of it, among other text.
+func showsText(held, want string) bool {
+	return held == want || utf8.RuneCountInString(want) >= minTypedBlock && strings.Contains(held, want) ||
+		utf8.RuneCountInString(held) >= minTypedBlock && strings.Contains(want, held)
+}
+
+func boxHoldsText(tool, content, message string) bool {
 	own := &ownText{want: squash(message), text: message}
 	if own.want == "" {
 		return false
@@ -585,17 +607,20 @@ func BoxStillHolds(tool, content, message string) bool {
 		held, _ := hermesBoxTakes("", content, own)
 		return held
 	}
+	if tool == "pi" {
+		return piStillHolds(content, own.want)
+	}
 	if first, rest, _, ok := antigravityComposer(trimmedLines(content)); ok && tool == GateAntigravity {
 		if m := antigravityPasteMarker.FindStringSubmatch(first); m != nil && len(rest) == 0 {
 			return slices.Contains(antigravityFolds(message), m[1])
 		}
-		return squash(first+strings.Join(rest, "")) == own.want
+		return showsText(squash(first+strings.Join(rest, "")), own.want)
 	}
 	for _, shape := range boxShapes(tool) {
 		shape.dialog = nil
 		if box, ok := shape.find(trimmedLines(content)); ok && !box.isEmpty() && !box.working {
 			whole, _ := box.takes(own)
-			return whole || box.holds() == own.want
+			return whole || showsText(box.holds(), own.want)
 		}
 	}
 	return false

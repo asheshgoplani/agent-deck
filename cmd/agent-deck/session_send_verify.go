@@ -738,6 +738,14 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 					"success for a send nothing can confirm",
 				longestLine)
 		}
+		// The input box can still tell. Oh My Pi's and Hermes' reader looks for a
+		// beginning, which a short message is too easily.
+		if raw, err := target.CapturePaneFresh(); err == nil && opts.tool != "omp" && !session.HoldsWhileWorking(opts.tool) {
+			if kept, _, _ := boxKeptMessage(target, opts.tool, tmux.StripANSI(raw), message); kept {
+				delivery, err := composerHoldsFailure(true)
+				return reportIfStuck(target, message, opts, delivery, err)
+			}
+		}
 		return deliveryUnverified, nil
 	}
 
@@ -774,9 +782,11 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 			if obs.TurnStarted() {
 				return deliverySubmitted, nil
 			}
-			if n, markers, ok := paneArrivalCounts(raw, message); captureErr == nil && ok {
-				content := tmux.StripANSI(raw)
+			content := tmux.StripANSI(raw)
+			if captureErr == nil {
 				lastContent = content
+			}
+			if n, markers, ok := paneArrivalCounts(raw, message); captureErr == nil && ok {
 				if n > baseline.occurrences {
 					if opts.tool == "pi" && piComposerEmpty(content, message) {
 						return deliverySubmitted, nil
@@ -853,12 +863,6 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 			delivery, err := deliveryFailure(v, true)
 			return reportIfStuck(target, message, opts, delivery, err)
 		}
-		if opts.tool == "pi" && piComposerHoldsMessage(lastContent, message) {
-			// Pi's editor is border-framed rather than glyph-led, so the
-			// generic composer check cannot see it holding the body.
-			delivery, err := composerHoldsFailure(true)
-			return reportIfStuck(target, message, opts, delivery, err)
-		}
 		if kept, _, _ := boxKeptMessage(target, opts.tool, lastContent, message); kept {
 			delivery, err := composerHoldsFailure(true)
 			return reportIfStuck(target, message, opts, delivery, err)
@@ -881,6 +885,12 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 				"outright — together with the submitting Enter — by a canonical-mode reader, so this is "+
 				"reported as a failure rather than as an unverified success",
 			longestLine, checks)
+	}
+	// The text was not seen to arrive, and yet the box can hold it, changed by
+	// the program.
+	if kept, _, _ := boxKeptMessage(target, opts.tool, lastContent, message); kept {
+		delivery, err := composerHoldsFailure(true)
+		return reportIfStuck(target, message, opts, delivery, err)
 	}
 	return deliveryUnverified, nil
 }
@@ -1028,33 +1038,6 @@ func piComposerEmpty(content, message string) bool {
 	}
 	top, bottom := borders[len(borders)-2], borders[len(borders)-1]
 	return strings.TrimSpace(strings.Join(lines[top+1:bottom], "\n")) == ""
-}
-
-// piComposerHoldsMessage is piComposerEmpty's positive counterpart: Pi's
-// editor (between its final two borders) still shows this send's body, which
-// is the text-sitting-unsent state issue #1793 is about. A message that
-// contains a border-like line is undecidable and reports false (unknown).
-func piComposerHoldsMessage(content, message string) bool {
-	if strings.Contains(tmux.StripANSI(message), strings.Repeat("─", 20)) {
-		return false
-	}
-	token := collapseWhitespace(messageDeliveryToken(message))
-	if token == "" {
-		return false
-	}
-	lines := strings.Split(content, "\n")
-	borders := make([]int, 0, 2)
-	for i, line := range lines {
-		line = strings.TrimSpace(line)
-		if strings.Count(line, "\u2500") >= 20 && strings.Trim(line, "\u2500") == "" {
-			borders = append(borders, i)
-		}
-	}
-	if len(borders) < 2 {
-		return false
-	}
-	top, bottom := borders[len(borders)-2], borders[len(borders)-1]
-	return strings.Contains(collapseWhitespace(strings.Join(lines[top+1:bottom], "\n")), token)
 }
 
 // collapseWhitespace removes every whitespace byte, so a comparison survives
