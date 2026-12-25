@@ -236,6 +236,7 @@ func TestLaunchPromptSend_MenuGetsNoKeys(t *testing.T) {
 func TestNoWaitSend_BlankPaneGetsNoKeys(t *testing.T) {
 	for tool := range readyFrames {
 		t.Run(tool, func(t *testing.T) {
+			t.Parallel()
 			g := &gateTarget{status: "starting", frame: func(string) string { return "" }}
 			_, err := launchNoWaitSend(g, tool, "run the tests")
 			if got := g.total(); got != 0 || err == nil {

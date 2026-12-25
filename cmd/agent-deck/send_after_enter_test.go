@@ -149,6 +149,7 @@ func TestWrappersPassTheInputGateOn(t *testing.T) {
 // Such a message is never typed again, also when a person submits it by hand
 // before the next one goes out.
 func TestQueuedMessageSubmittedByHand(t *testing.T) {
+	parallelSubprocessTest(t)
 	skipIfNoTmuxBinaryCLI(t)
 	home, lab := t.TempDir(), t.TempDir()
 	bin, project := filepath.Join(home, "bin"), filepath.Join(home, "proj")

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,6 +60,8 @@ func TestHermesSendAnswer(t *testing.T) {
 	// What stands there while Hermes draws its screen anew.
 	redraw := "────────────────\n● an earlier message\n────────────────\n\n  ┊ preparing terminal…\n"
 	noLines := "Welcome to Hermes Agent!\n\n❯ " + message + "\n"
+	var rows sync.WaitGroup // each row looks at its own pane for a while, all at once
+	defer rows.Wait()
 	for name, tc := range map[string]struct {
 		after, last, want string
 		fails             bool
@@ -73,11 +76,13 @@ func TestHermesSendAnswer(t *testing.T) {
 		"text and no lines, for good": {noLines, "", deliveryUnverified, false},
 		"text, no lines, still in it": {noLines, typed, deliveryUnverified, true},
 	} {
-		pane := &hermesScreen{rest: rest, typed: typed, after: tc.after, last: tc.last}
-		pane.statuses = []string{"waiting"}
-		res, err := executeSend(pane, "hermes", message, true, testGuardTuning(sendRetryOptions{maxRetries: 3, checkDelay: time.Millisecond}))
-		if !pane.enter || res.delivery != tc.want || (err != nil) != tc.fails {
-			t.Errorf("%s: Enter %v, delivery %q, error %v; want %q", name, pane.enter, res.delivery, err, tc.want)
-		}
+		rows.Go(func() {
+			pane := &hermesScreen{rest: rest, typed: typed, after: tc.after, last: tc.last}
+			pane.statuses = []string{"waiting"}
+			res, err := executeSend(pane, "hermes", message, true, testGuardTuning(sendRetryOptions{maxRetries: 3, checkDelay: time.Millisecond}))
+			if !pane.enter || res.delivery != tc.want || (err != nil) != tc.fails {
+				t.Errorf("%s: Enter %v, delivery %q, error %v; want %q", name, pane.enter, res.delivery, err, tc.want)
+			}
+		})
 	}
 }

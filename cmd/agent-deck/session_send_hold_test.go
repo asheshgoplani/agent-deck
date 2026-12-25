@@ -39,6 +39,7 @@ done
 // A message to a working Hermes waits in the queue, also with --no-wait, and
 // goes out after the turn: in order, each once.
 func TestSendToAWorkingHermesIsHeld(t *testing.T) {
+	parallelSubprocessTest(t)
 	skipIfNoTmuxBinaryCLI(t)
 	home, lab := t.TempDir(), t.TempDir()
 	bin := filepath.Join(home, "bin")

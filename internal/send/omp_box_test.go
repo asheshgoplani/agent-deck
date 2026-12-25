@@ -116,6 +116,7 @@ func TestOhMyPisBoxHoldsOnlyOurText(t *testing.T) {
 // colours: the hint at the right end of an empty box is no text, whatever key it
 // names, and a draft is one wherever it ends.
 func TestOhMyPisHintIsNoText(t *testing.T) {
+	fastInput(t)
 	const effort = "to change thinking effort"
 	for _, theme := range []string{"light", "dark", "titanium", "light-16"} {
 		start, rest, one := ompScreen(t, "theme-"+theme+"-start"), ompScreen(t, "theme-"+theme+"-rest"), ompScreen(t, "theme-"+theme+"-one")
@@ -164,6 +165,7 @@ func TestOhMyPisHintIsNoText(t *testing.T) {
 // The other hint is there while a sub-agent runs. Its row has no guess to compare
 // with then, and the status row shows a turn.
 func TestOhMyPisHintWhileAnAgentRuns(t *testing.T) {
+	fastInput(t)
 	row := regexp.MustCompile(`(╰─ (\x1b\[[0-9;]*m)) +(\x1b\[[0-9;]*m)←←\x1b\[39m \x1b\[3m(\x1b\[[0-9;]*m)to see 1 running agent`)
 	for _, name := range []string{"theme-light-agent", "theme-dark-agent", "theme-titanium-agent", "theme-light-42-agent"} {
 		hint := ompScreen(t, name)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -332,19 +333,24 @@ func TestHermesEnterWaitsForTheBox(t *testing.T) {
 		}
 	}
 	noBox := strings.Join(bare, "\n")
+	// The films run in real time, all at once.
+	var films sync.WaitGroup
+	defer films.Wait()
 	run := func(name, message string, each time.Duration, scenes []string, sent bool) {
 		if last := scenes[len(scenes)-1]; message == "hello" && (last == hidden || last == free) {
 			message = long
 		}
 		pane := &hermesFilm{hermesLatePane: hermesLatePane{boxPane: boxPane{before: rest}}, each: each, scenes: scenes}
-		start := time.Now()
-		err := Gated(pane, GateCustom).SetHermes().SetEchoWait(300 * time.Millisecond).SendKeysAndEnter(message)
-		if !pane.enter.IsZero() != sent || (err == nil) != sent {
-			t.Errorf("%s: Enter pressed %v, error %v; want Enter %v", name, !pane.enter.IsZero(), err, sent)
-		}
-		if took := time.Since(start); took > 5*time.Second {
-			t.Errorf("%s: took %v", name, took)
-		}
+		films.Go(func() {
+			start := time.Now()
+			err := Gated(pane, GateCustom).SetHermes().SetEchoWait(300 * time.Millisecond).SendKeysAndEnter(message)
+			if !pane.enter.IsZero() != sent || (err == nil) != sent {
+				t.Errorf("%s: Enter pressed %v, error %v; want Enter %v", name, !pane.enter.IsZero(), err, sent)
+			}
+			if took := time.Since(start); took > 5*time.Second {
+				t.Errorf("%s: took %v", name, took)
+			}
+		})
 	}
 	for name, tc := range map[string]struct {
 		each   time.Duration

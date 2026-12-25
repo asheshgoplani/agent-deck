@@ -141,8 +141,7 @@ func sendTo(p *boxPane, tool, message string) error {
 // Every program's empty box at rest takes a message; a box that holds text, a
 // running turn and an open question take nothing.
 func TestInputBoxesOfTheRealPrograms(t *testing.T) {
-	defer func(d time.Duration) { firstInputWait = d }(firstInputWait)
-	firstInputWait = time.Millisecond
+	fastInput(t)
 	for _, s := range recordedScreens(t) {
 		t.Run(s.name, func(t *testing.T) {
 			state := s.state
@@ -700,8 +699,7 @@ func (p *cursorPane) Cursor() (int, int, bool, error) { return p.column, p.row, 
 // recorded size it stands in the box when the box takes the keys, and outside
 // it or hidden under every dialog.
 func TestCrushCursorOnlyRefuses(t *testing.T) {
-	defer func(d time.Duration) { firstInputWait = d }(firstInputWait)
-	firstInputWait = time.Millisecond
+	fastInput(t)
 	read := func(file string) *cursorPane {
 		screen, err := os.ReadFile(strings.TrimSuffix(file, ".cursor") + ".txt")
 		if err != nil {
@@ -834,8 +832,7 @@ func TestCrushFrameCutOff(t *testing.T) {
 // recorded one, wrapped at each width. A screen at rest still takes the message
 // at each width; Crush cuts its rows off there and never wraps them.
 func TestCrushAtEveryWidth(t *testing.T) {
-	defer func(d time.Duration) { firstInputWait = d }(firstInputWait)
-	firstInputWait = time.Millisecond
+	fastInput(t)
 	dialogs, rests, gone := 0, 0, 0
 	for _, s := range recordedScreens(t) {
 		if s.tool != GateCrush {

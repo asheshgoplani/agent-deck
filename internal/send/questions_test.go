@@ -166,8 +166,7 @@ func lastRows(screen string, height int) string {
 // No height of a question is special: every one from its own up to one that
 // fills the window and more, in a window of 24 and one of 45 rows.
 func TestAQuestionOfAnyHeightTakesNoKey(t *testing.T) {
-	defer func(d time.Duration) { firstInputWait = d }(firstInputWait)
-	firstInputWait = time.Millisecond
+	fastInput(t)
 	screens := questionScreens(t)
 	for _, name := range screenNames(screens, "question") {
 		messages := []string{"hello there"}
@@ -202,8 +201,7 @@ func screenNames(screens map[string]string, state string) []string {
 // An open question takes no key, not even one letter, whatever the width of
 // the window and however tall the question is.
 func TestAnOpenQuestionTakesNoKeyAtAnySize(t *testing.T) {
-	defer func(d time.Duration) { firstInputWait = d }(firstInputWait)
-	firstInputWait = time.Millisecond
+	fastInput(t)
 	screens := questionScreens(t)
 	for _, name := range screenNames(screens, "question") {
 		for _, rows := range []int{0, 3, 10, 40} {
@@ -227,8 +225,7 @@ func TestAnOpenQuestionTakesNoKeyAtAnySize(t *testing.T) {
 // here with real screens of 30, 42 and 120 columns only: they draw other rows
 // around the box in a narrow window, and Devin was recorded at one size.
 func TestAScreenAtRestTakesAMessageAtAnySize(t *testing.T) {
-	defer func(d time.Duration) { firstInputWait = d }(firstInputWait)
-	firstInputWait = time.Millisecond
+	fastInput(t)
 	screens := questionScreens(t)
 	for _, name := range append(screenNames(screens, "rest"), screenNames(screens, "start")...) {
 		if screenTool(name) == "omp" {

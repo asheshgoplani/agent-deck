@@ -58,9 +58,9 @@ func withBox(t *testing.T, name, prompt string, rows ...string) string {
 }
 
 func fastInput(t *testing.T) {
-	old := firstInputWait
-	firstInputWait = time.Millisecond
-	t.Cleanup(func() { firstInputWait = old })
+	wait, poll := firstInputWait, firstInputPoll
+	firstInputWait, firstInputPoll = time.Millisecond, time.Millisecond
+	t.Cleanup(func() { firstInputWait, firstInputPoll = wait, poll })
 }
 
 var crushSizes = []string{"120", "80", "60", "42"}

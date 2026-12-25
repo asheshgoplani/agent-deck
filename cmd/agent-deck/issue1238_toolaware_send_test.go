@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
@@ -49,6 +50,8 @@ func TestSend_NonClaudeTool_NotReportedDropped(t *testing.T) {
 }
 
 func TestSend_PiComposerDistinguishesSubmittedFromTyped(t *testing.T) {
+	defer func(d time.Duration) { boxKeptWait = d }(boxKeptWait)
+	boxKeptWait = 300 * time.Millisecond
 	const ordinaryMessage = "Reply with exactly this text and nothing else"
 	border := strings.Repeat("─", 40)
 	cases := []struct {

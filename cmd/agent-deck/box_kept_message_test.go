@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -101,6 +102,8 @@ func TestATextTheProgramChangedIsStillInTheBox(t *testing.T) {
 	pi := tmux.StripANSI(read("questions/pi-80x24-rest.ansi"))
 	border := strings.LastIndex(pi, "\n"+strings.Repeat("─", 80))
 	row := strings.LastIndex(pi[:border], "\n") + 1 // the one row of the empty box
+	var rows sync.WaitGroup                         // each row looks at its own pane for a while, all at once
+	defer rows.Wait()
 	for tool, tc := range map[string]struct{ screen, text, indent, empty string }{
 		"gemini":      {read("input_boxes/gemini-80-rest-text.txt"), "say hello to the list", "   ", read("input_boxes/gemini-80-rest.txt")},
 		"copilot":     {read("input_boxes/copilot-80-rest-text.txt"), "say hello to the list", "", read("input_boxes/copilot-80-rest.txt")},
@@ -131,23 +134,25 @@ func TestATextTheProgramChangedIsStillInTheBox(t *testing.T) {
 			if name == "a piece" && tool == "pi" {
 				continue
 			}
-			target := &mockSendRetryTarget{statuses: []string{"waiting"}, panes: []string{row.screen}}
-			delivery, err := verifyContentArrival(target, row.message, sendRetryOptions{tool: tool, maxRetries: 3}, sendArrivalBaseline{paneOK: true, statusOK: true}, false)
-			if delivery != deliveryUnverified || (err != nil) != row.kept {
-				t.Errorf("%s, %s: %s, %v; want the error %v", tool, name, delivery, err, row.kept)
-			}
-			// The same for the default send, --no-wait, and the start of a session.
-			for _, noWait := range []bool{false, true} {
-				pane := &boxAfterEnter{before: tc.empty, typed: tc.screen[:at] + row.message + tc.screen[at+len(tc.text):], after: row.screen}
-				res, err := executeSend(pane, tool, row.message, noWait, sendExecTuning{retry: sendRetryOptions{tool: tool, maxRetries: 3, checkDelay: time.Millisecond}})
-				if pane.enters != 1 {
-					t.Errorf("%s, %s, no wait %v: %d Enters, %v", tool, name, noWait, pane.enters, err)
-				} else if row.kept && (res.delivery != deliveryUnverified || err == nil || !strings.Contains(err.Error(), "Enter was pressed, but the message is not confirmed")) {
-					t.Errorf("%s, %s, no wait %v: %s, %v; want the message not confirmed", tool, name, noWait, res.delivery, err)
-				} else if !row.kept && err != nil {
-					t.Errorf("%s, %s, no wait %v: %v", tool, name, noWait, err)
+			rows.Go(func() {
+				target := &mockSendRetryTarget{statuses: []string{"waiting"}, panes: []string{row.screen}}
+				delivery, err := verifyContentArrival(target, row.message, sendRetryOptions{tool: tool, maxRetries: 3}, sendArrivalBaseline{paneOK: true, statusOK: true}, false)
+				if delivery != deliveryUnverified || (err != nil) != row.kept {
+					t.Errorf("%s, %s: %s, %v; want the error %v", tool, name, delivery, err, row.kept)
 				}
-			}
+				// The same for the default send, --no-wait, and the start of a session.
+				for _, noWait := range []bool{false, true} {
+					pane := &boxAfterEnter{before: tc.empty, typed: tc.screen[:at] + row.message + tc.screen[at+len(tc.text):], after: row.screen}
+					res, err := executeSend(pane, tool, row.message, noWait, sendExecTuning{retry: sendRetryOptions{tool: tool, maxRetries: 3, checkDelay: time.Millisecond}})
+					if pane.enters != 1 {
+						t.Errorf("%s, %s, no wait %v: %d Enters, %v", tool, name, noWait, pane.enters, err)
+					} else if row.kept && (res.delivery != deliveryUnverified || err == nil || !strings.Contains(err.Error(), "Enter was pressed, but the message is not confirmed")) {
+						t.Errorf("%s, %s, no wait %v: %s, %v; want the message not confirmed", tool, name, noWait, res.delivery, err)
+					} else if !row.kept && err != nil {
+						t.Errorf("%s, %s, no wait %v: %v", tool, name, noWait, err)
+					}
+				}
+			})
 		}
 	}
 }
