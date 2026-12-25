@@ -547,6 +547,10 @@ func BoxStillHolds(tool, content, message string) bool {
 	if tool == "omp" {
 		return ompStillHolds(trimmedLines(content), own.want)
 	}
+	if strings.EqualFold(tool, "hermes") {
+		held, _ := hermesBoxTakes("", content, own)
+		return held
+	}
 	if first, rest, _, ok := antigravityComposer(trimmedLines(content)); ok && tool == GateAntigravity {
 		if m := antigravityPasteMarker.FindStringSubmatch(first); m != nil && len(rest) == 0 {
 			return slices.Contains(antigravityFolds(message), m[1])

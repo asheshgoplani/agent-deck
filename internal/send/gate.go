@@ -907,7 +907,7 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		g.own = newOwnText(g.tool, trimmedLines(content), g.patterns, g.message)
 	}
 	if stage == stageEnter {
-		g.boxHeld = boxHoldsOwn(g.tool, trimmedLines(content), g.ownText()) || g.tool == "omp" // ompJudge has seen it whole
+		g.boxHeld = boxHoldsOwn(g.tool, trimmedLines(content), g.ownText()) || g.tool == "omp" || g.hermes // their own rules have seen it
 	}
 	g.typed++
 	return false, nil

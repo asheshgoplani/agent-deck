@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // Screens of the real Hermes 0.21.7. The Enter goes out when its box holds our
@@ -58,9 +60,17 @@ func TestHermesGetsTheEnterForOurTextOnly(t *testing.T) {
 		"somebody's text is there": {box("a draft"), box("a draft"), "hello", 0},
 	} {
 		pane := &boxPane{before: tc.before, after: tc.after}
-		err := Gated(pane, GateCustom).SetHermes().SetEchoWait(time.Millisecond).SendKeysAndEnter(tc.message)
+		gated := Gated(pane, GateCustom).SetHermes().SetEchoWait(time.Millisecond)
+		err := gated.SendKeysAndEnter(tc.message)
 		if len(pane.sent) != tc.keys || (err == nil) != (tc.keys == 2) {
 			t.Errorf("%s: sent %q, error %v; want %d batches", name, pane.sent, err, tc.keys)
+		}
+		// Text that was in the box before its Enter has arrived, also when the
+		// conversation shows none of it; text still in the box has not gone out.
+		sent := tc.keys == 2
+		if gated.BoxHeldMessage() != sent || BoxStillHolds("hermes", tmux.StripANSI(tc.after), tc.message) != sent || BoxStillHolds("hermes", tmux.StripANSI(tc.before), tc.message) {
+			t.Errorf("%s: noted before the Enter %v, held after it %v, held by the box before %v; want %v, %v, false", name, gated.BoxHeldMessage(),
+				BoxStillHolds("hermes", tmux.StripANSI(tc.after), tc.message), BoxStillHolds("hermes", tmux.StripANSI(tc.before), tc.message), sent, sent)
 		}
 	}
 }
