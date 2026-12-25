@@ -164,8 +164,8 @@ func TestIdentityInjection_OptOuts(t *testing.T) {
 		if inst.identityInjectionEnabled() {
 			t.Fatal("[launch] inject_identity=false must disable injection")
 		}
-		if got := inst.codexIdentityFlag("", ""); got != "" {
-			t.Errorf("codex flag = %q, want empty", got)
+		if cmd := inst.buildCodexCommand("codex"); strings.Contains(cmd, " -c ") {
+			t.Errorf("unexpected codex override: %q", cmd)
 		}
 	})
 	t.Run("ssh and sandbox inject but never write a controller-local file", func(t *testing.T) {
@@ -483,7 +483,8 @@ func TestTomlBasicString_RoundTripsAdversarialInput(t *testing.T) {
 }
 
 func TestCodexIdentityOverride_LosslessForAdversarialTitlesAndPaths(t *testing.T) {
-	identityTestEnv(t)
+	bin := remoteTestEnv(t)
+	record := remoteHarnessRecorder(t, bin, "codex")
 	for _, title := range adversarialTitles {
 		inst := identityTestInstance("codex")
 		inst.Title = title
@@ -508,10 +509,8 @@ func TestCodexIdentityOverride_LosslessForAdversarialTitlesAndPaths(t *testing.T
 				t.Fatal("command substitution in a title was executed")
 			}
 		}
-		// The shell-level flag is one quoted argv element: split it the way
-		// bash would and check the value survives byte for byte.
-		flag := inst.codexIdentityFlag("", "")
-		args := startupArgs(t, flag)
+		// Run the whole command and check that the flag survives as one value.
+		args := runLaunch(t, inst.buildCodexCommand("codex"), record, t.TempDir()).args
 		if len(args) != 2 || args[0] != "-c" || args[1] != value {
 			t.Errorf("codex flag did not survive shell parsing for title %q: %q", title, args)
 		}

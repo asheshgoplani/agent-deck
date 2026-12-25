@@ -17,35 +17,122 @@ type modelSpec struct {
 }
 
 var (
-	oneMSuffix = regexp.MustCompile(`\s*(\[1m\]|\(1m context\))\s*`)
+	trailingOneM = regexp.MustCompile(`\s*(\[1m\]|\(1m context\))$`)
 	// dateToken is a release date in a full id: claude-haiku-4-5-20251001.
 	dateToken = regexp.MustCompile(`^\d{6,}$`)
 	numToken  = regexp.MustCompile(`^\d+$`)
 	// labelNoise is picker decoration after the name: "(recommended)",
-	// "(default)", "· current".
+	// "(default)", "(current)", "· current".
 	labelNoise = regexp.MustCompile(`\s*(\((recommended|default|current)\)|·.*)$`)
+	// trailingModelTag matches one known trailing model qualifier at the end
+	// of a Claude "Set model to <display>" name.
+	trailingModelTag = regexp.MustCompile(`(?i)\s*(\[1m\]|\(1m context\)|\((recommended|default|current)\))$`)
+	familyWord       = regexp.MustCompile(`^[a-z]+$`)
+	// cleanModelToken matches a single non-flag model identifier token: begins
+	// with a letter or digit, no spaces or parentheses, allowing plain custom
+	// names (kimi-k2, deepseek-chat, qwen3-coder, glm-4.6, opusplan), standard
+	// aliases/ids (opus, claude-opus-5-5[1m]), and provider-qualified ids/ARNs
+	// containing ':', '/', or '@'.
+	cleanModelToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]*(?:\[1m\])?$`)
 )
 
+func stripLabelNoise(s string) string {
+	s = strings.TrimSpace(s)
+	for {
+		next := strings.TrimSpace(labelNoise.ReplaceAllString(s, ""))
+		if next == s {
+			return s
+		}
+		s = next
+	}
+}
+
+// exactModelNameMatch reports whether want names the exact same model as got
+// (case-insensitively, ignoring picker/echo decoration like "(default)" or
+// "(recommended)"), without parsing into family and version.
+func exactModelNameMatch(want, got string) bool {
+	w := strings.TrimSpace(want)
+	if w == "" || strings.HasPrefix(w, "-") {
+		return false
+	}
+	g := stripLabelNoise(got)
+	return g != "" && strings.EqualFold(w, g)
+}
+
+// isCleanModelDisplay reports whether s consists strictly of a clean model
+// name (either a single clean model token or an Anthropic display name of
+// optional "claude", one family word, and optional version/date numbers) plus
+// optional trailing known qualifiers ((1M context), [1m], (default),
+// (recommended), (current)), with no extra prose words.
+func isCleanModelDisplay(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if strings.HasPrefix(s, "-") {
+		return false
+	}
+	for {
+		next := trailingModelTag.ReplaceAllString(s, "")
+		if next == s {
+			break
+		}
+		s = strings.TrimSpace(next)
+	}
+	if s == "" || strings.ContainsAny(s, "()[]·") {
+		return false
+	}
+	if cleanModelToken.MatchString(s) {
+		return true
+	}
+	s = strings.NewReplacer("-", " ", ".", " ", "_", " ").Replace(s)
+	seenFamily := false
+	for _, tok := range strings.Fields(s) {
+		switch {
+		case tok == "claude", dateToken.MatchString(tok), numToken.MatchString(tok):
+		case !seenFamily && familyWord.MatchString(tok):
+			seenFamily = true
+		default:
+			return false
+		}
+	}
+	return seenFamily
+}
+
 // parseModelSpec reduces s to a modelSpec. ok is false when s names no
-// family (empty, or only numbers).
+// family (empty, or only numbers) or contains unexpected words or punctuation
+// (such as "opus-latest", "opus(x)", "opus fable", or "default junk").
 func parseModelSpec(s string) (modelSpec, bool) {
 	s = strings.ToLower(strings.TrimSpace(s))
-	var spec modelSpec
-	if oneMSuffix.MatchString(s) {
-		spec.oneM = true
-		s = oneMSuffix.ReplaceAllString(s, " ")
+	if strings.HasPrefix(s, "-") {
+		return modelSpec{}, false
 	}
-	s = labelNoise.ReplaceAllString(strings.TrimSpace(s), "")
-	s = strings.NewReplacer("-", " ", ".", " ", "_", " ", "(", " ", ")", " ").Replace(s)
+	var spec modelSpec
+	for {
+		switch {
+		case trailingOneM.MatchString(s):
+			if spec.oneM {
+				return modelSpec{}, false
+			}
+			spec.oneM = true
+			s = strings.TrimSpace(trailingOneM.ReplaceAllString(s, ""))
+		case labelNoise.MatchString(s):
+			s = strings.TrimSpace(labelNoise.ReplaceAllString(s, ""))
+		default:
+			goto parsedTags
+		}
+	}
+parsedTags:
+	if s == "" || strings.ContainsAny(s, "()[]") {
+		return modelSpec{}, false
+	}
+	s = strings.NewReplacer("-", " ", ".", " ", "_", " ").Replace(s)
 	for _, tok := range strings.Fields(s) {
 		switch {
 		case tok == "claude", dateToken.MatchString(tok):
 		case numToken.MatchString(tok):
 			spec.version = append(spec.version, tok)
-		case spec.family == "":
+		case spec.family == "" && familyWord.MatchString(tok):
 			spec.family = tok
 		default:
-			// A second word ("latest") is not part of the identity.
+			return modelSpec{}, false
 		}
 	}
 	return spec, spec.family != ""
@@ -69,7 +156,40 @@ func (want modelSpec) matches(display modelSpec) bool {
 // isDefaultModel reports the "default" alias, which Claude resolves itself.
 func isDefaultModel(s string) bool {
 	spec, ok := parseModelSpec(s)
-	return ok && spec.family == "default" && len(spec.version) == 0
+	return ok && spec.family == "default" && len(spec.version) == 0 && !spec.oneM
+}
+
+// ValidModelArg reports whether s is a well-formed /model argument: either a
+// single clean model token (plain alias/id, custom name like kimi-k2, or
+// provider id/ARN with ':', '/', '@'), or a valid Anthropic display name
+// without unexpected words or odd parentheses.
+func ValidModelArg(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.HasPrefix(s, "-") || strings.EqualFold(s, "default[1m]") {
+		return false
+	}
+	if cleanModelToken.MatchString(s) {
+		return true
+	}
+	spec, ok := parseModelSpec(s)
+	if !ok {
+		return false
+	}
+	if spec.family == "default" {
+		return len(spec.version) == 0 && !spec.oneM
+	}
+	return true
+}
+
+// IsCLIFlagModel reports whether s is a single non-flag token suitable for
+// storing and passing to Claude's --model CLI flag on restart and fork:
+// begins with a letter or digit, no spaces or parentheses, and not "default".
+func IsCLIFlagModel(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.HasPrefix(s, "-") || isDefaultModel(s) || strings.EqualFold(s, "default[1m]") {
+		return false
+	}
+	return cleanModelToken.MatchString(s)
 }
 
 // modelMatches reports whether display names the model requested as arg.

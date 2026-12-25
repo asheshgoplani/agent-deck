@@ -975,18 +975,53 @@ func (i *Instance) claudeIdentityFlag() string {
 	return "--append-system-prompt-file " + shellescape.Quote(file)
 }
 
-// codexIdentityFlag returns the codex `-c developer_instructions=...`
-// override (leading space) or "". codexIdentityOverride documents the value.
-func (i *Instance) codexIdentityFlag(codexHome, projectPath string) string {
-	value, ok := i.codexIdentityOverride(codexHome, projectPath)
-	if !ok {
-		return ""
+const (
+	codexOverrideRead = "if ! IFS= read -r _ad_codex_override < "
+	codexWriteFailure = "{ echo 'agent-deck: cannot write Codex instructions file' >&2; exit 1; }"
+)
+
+// withLaunchIdentity keeps the read after all env layers (including one-shot
+// secret loads) and before the final NAME=value assignments. An init script
+// may contain semicolons, so a failed read must explicitly stop the shell.
+// Tracing (set -x) is switched off directly before the read so instruction
+// text is never echoed to stderr or the pane.
+func (i *Instance) withLaunchIdentity(tool, codexHome, prelude, command, suffix string) string {
+	args := i.identityNativeArgs(tool, codexHome)
+	inline := prelude + command
+	for _, arg := range args {
+		inline += " " + shellescape.Quote(arg)
 	}
-	return " -c " + shellescape.Quote(value)
+	inline += suffix
+	if tool != "codex" {
+		return inline
+	}
+	i.codexLaunch = codexLaunchState{}
+	if i.identityRunsElsewhere() {
+		return inline
+	}
+	if len(args) != 2 || args[0] != "-c" || i.codexLaunchFits(inline) {
+		pruneLaunchEnvKind(i.ID, launchEnvKindCodex)
+		i.codexLaunch = codexLaunchState{prelude: prelude, raw: inline}
+		return inline
+	}
+
+	path, err := writeLaunchEnvFile(i.ID, launchEnvKindCodex, args[1])
+	if err != nil {
+		sessionLog.Warn("codex_override_stage_failed", slog.Int("bytes", len(args[1])), slog.Any("error", err))
+		staged := prelude + codexWriteFailure + " && " + command + suffix
+		i.codexLaunch = codexLaunchState{command: staged, prelude: prelude, raw: staged}
+		return staged
+	}
+	// The TOML override is one line. Read it as data, never source it.
+	read := `{ set +x; } 2>/dev/null && ` + codexOverrideRead + shellescape.Quote(path) +
+		` || [ -z "$_ad_codex_override" ]; then echo 'agent-deck: Codex instructions file missing, unreadable or empty' >&2; exit 1; fi && `
+	staged := prelude + read + command + ` -c "$_ad_codex_override"` + suffix
+	i.codexLaunch = codexLaunchState{command: staged, prelude: prelude, raw: staged}
+	return staged
 }
 
 // codexIdentityOverride builds the `developer_instructions=<toml string>`
-// config override for codex. The block is inlined as a TOML basic string
+// config override for codex. The block is encoded as a TOML basic string
 // (every byte escaped losslessly; see tomlBasicString), never read through a
 // shell pipeline, so titles or paths containing quotes, backticks or newlines
 // cannot terminate the literal or reach the shell unquoted.
