@@ -1254,7 +1254,7 @@ Always pre-trusted, whatever the keys say: folders agent-deck creates itself (co
 
 ## [secrets] Section
 
-Where `agent-deck secret set` stores values that env maps refer to as `secret:NAME` (guide: [docs/guide/secrets.md](../../../docs/guide/secrets.md)).
+Where `agent-deck secret set` stores values that env maps refer to as `secret:NAME` (guide: [docs/guide/secrets.md](https://github.com/asheshgoplani/agent-deck/blob/main/docs/guide/secrets.md)).
 
 ```toml
 [secrets]
@@ -1629,7 +1629,7 @@ Retention for the local observability data of each profile: the status
 history in `state.db`, and the security signals, session links and errors,
 and trace spans and events in `trace.db`. agent-deck prunes once when the TUI
 or web server starts, next to the cost-event purge. Nothing leaves the
-machine. Guide: [observability](../../../docs/guide/observability.md).
+machine. Guide: [observability](https://github.com/asheshgoplani/agent-deck/blob/main/docs/guide/observability.md).
 
 ```toml
 [observability]
@@ -1642,9 +1642,9 @@ security_alert_hours = 24   # how long a new high security signal shows as UNSAF
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `status_history_days` | int | `30` | Days of session status history (`state.db` table `status_history`, see [obs-status-history](../../../docs/reference/obs-status-history.md)) to keep. Each live session keeps its newest row however old, since it says what the session is in now. `0` or unset means 30; a negative value turns pruning off. |
-| `security_days` | int | `90` | Days a host security signal (`trace.db` table `obs_security_signal`, see [obs-security-signals](../../../docs/reference/obs-security-signals.md)) is kept after the last probe run that saw it. `0` or unset means 90; a negative value turns pruning off. |
-| `links_days` | int | `90` | Days of session PR/issue/review links (by first seen) and error counts (by last seen) in `trace.db` (`obs_session_link`, `obs_session_error`, see [obs-session-links](../../../docs/reference/obs-session-links.md)). `0` or unset means 90; a negative value turns pruning off. |
+| `status_history_days` | int | `30` | Days of session status history (`state.db` table `status_history`, see [obs-status-history](https://github.com/asheshgoplani/agent-deck/blob/main/docs/reference/obs-status-history.md)) to keep. Each live session keeps its newest row however old, since it says what the session is in now. `0` or unset means 30; a negative value turns pruning off. |
+| `security_days` | int | `90` | Days a host security signal (`trace.db` table `obs_security_signal`, see [obs-security-signals](https://github.com/asheshgoplani/agent-deck/blob/main/docs/reference/obs-security-signals.md)) is kept after the last probe run that saw it. `0` or unset means 90; a negative value turns pruning off. |
+| `links_days` | int | `90` | Days of session PR/issue/review links (by first seen) and error counts (by last seen) in `trace.db` (`obs_session_link`, `obs_session_error`, see [obs-session-links](https://github.com/asheshgoplani/agent-deck/blob/main/docs/reference/obs-session-links.md)). `0` or unset means 90; a negative value turns pruning off. |
 | `trace_days` | int | `30` | Days of trace spans (by start) and events in `trace.db`; a trace left with neither goes too. `0` or unset means 30; a negative value turns pruning off. |
 | `security_alert_hours` | int | `24` | How long a new high security signal (first seen after the first probe run, still present) shows in the UNSAFE block at the top of `agent-deck stats`. `0`, unset or negative means 24; capped at 876000 (100 years). |
 
@@ -1716,7 +1716,7 @@ status_events = false      # Status owners publish session.status and session.tu
 
 ## [voice] Section
 
-Owner rules of the voice desk (`agent-deck voice do`, [docs/voice-desk.md](../../../docs/voice-desk.md)):
+Owner rules of the voice desk (`agent-deck voice do`, [docs/voice-desk.md](https://github.com/asheshgoplani/agent-deck/blob/main/docs/voice-desk.md)):
 whose sessions a spoken command may reach. Read on every `voice do` call; no restart.
 
 ```toml

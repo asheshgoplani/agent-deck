@@ -18,7 +18,7 @@ SKILL_DIR="/path/shown/in/base-directory-line"
 $SKILL_DIR/scripts/launch-subagent.sh "Title" "Prompt" --wait
 ```
 
-Plugin installs resolve to `~/.claude/plugins/cache/agent-deck/agent-deck/<hash>/skills/agent-deck/`; a repo checkout resolves to `<repo>/skills/agent-deck/`.
+Plugin installs resolve to `~/.claude/plugins/cache/agent-deck/agent-deck/<hash>/agent-deck/`; a repo checkout resolves to `<repo>/skills/agent-deck/`.
 
 ## Essential Commands
 

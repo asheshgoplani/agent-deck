@@ -1102,7 +1102,7 @@ agent-deck worktree checkpoint restore FILE --path NEW_PATH [--expect SHA256]
 
 Move tracked text changes and a handoff note between Git checkouts at a known
 base commit. Restore creates a new detached worktree outside the existing
-worktrees. See [the worktree guide](../../../docs/guide/worktrees.md#save-and-restore-a-task-checkpoint)
+worktrees. See [the worktree guide](https://github.com/asheshgoplani/agent-deck/blob/main/docs/guide/worktrees.md#save-and-restore-a-task-checkpoint)
 for supported changes and file handling.
 
 ### worktree trust-hooks
@@ -1150,7 +1150,7 @@ agent-deck mcp detach <session> <mcp> [--global] [--restart]
 
 ## Secret Commands
 
-Store API keys and tokens once and refer to them from any env map as `secret:NAME`. Guide: [docs/guide/secrets.md](../../../docs/guide/secrets.md).
+Store API keys and tokens once and refer to them from any env map as `secret:NAME`. Guide: [docs/guide/secrets.md](https://github.com/asheshgoplani/agent-deck/blob/main/docs/guide/secrets.md).
 
 ```bash
 agent-deck secret set openai                       # hidden prompt, typed twice
@@ -1682,7 +1682,7 @@ resume flag, so both are false on a default install. Configure with `[deepseek]`
 `trusted_hosts`, `resume_flag`, `extra_args`, `env_file`) and give each account its own
 harness home with `[profiles.<account>.deepseek].config_dir`.
 
-See [docs/tools/deepseek.md](../../../docs/tools/deepseek.md) for the full guide.
+See [docs/tools/deepseek.md](https://github.com/asheshgoplani/agent-deck/blob/main/docs/tools/deepseek.md) for the full guide.
 
 ## Session Resolution
 
@@ -1726,11 +1726,11 @@ groups, branches or "working on"), checked against a strict allow-list;
 `stats --fleet` merges
 this box with `<profile>/obs/fleet/*.json`, marks boxes older than 30 minutes
 stale and puts any box's unsafe signal first. Details:
-[docs/reference/obs-fleet.md](../../../docs/reference/obs-fleet.md).
+[docs/reference/obs-fleet.md](https://github.com/asheshgoplani/agent-deck/blob/main/docs/reference/obs-fleet.md).
 
 `--json` is the whole `agent-deck.stats/v1` record for every view. Flags and
-schema: [docs/reference/stats.md](../../../docs/reference/stats.md); what each
-harness reports: [docs/guide/observability.md](../../../docs/guide/observability.md).
+schema: [docs/reference/stats.md](https://github.com/asheshgoplani/agent-deck/blob/main/docs/reference/stats.md); what each
+harness reports: [docs/guide/observability.md](https://github.com/asheshgoplani/agent-deck/blob/main/docs/guide/observability.md).
 
 ## Costs
 
