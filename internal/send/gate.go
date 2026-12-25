@@ -674,6 +674,11 @@ var (
 	noListWait = 1500 * time.Millisecond
 )
 
+// hermesEnterWait is how long Hermes' box shows our text before the Enter:
+// Hermes reads an Enter within 50 ms of the last change as a line break (seen
+// in Hermes 0.21.7: _RAPID_INPUT_ENTER_WINDOW_S in hermes_cli/cli_tui_mixin.py).
+const hermesEnterWait = 150 * time.Millisecond
+
 // judge decides whether the next batch, of stage, may go out: the pinned
 // pane shows the tool's input surface, and no shell has taken the agent's
 // place behind it. A pass counts the batch as sent.
@@ -684,8 +689,11 @@ func (g *GatedPane) judge(t gatedTransport, stage gateStage) error {
 	if err := g.refuseShellForeground(t, stage); err != nil {
 		return err
 	}
-	if stage != stageEnter || len(boxShapes(g.tool)) == 0 {
+	if stage != stageEnter || len(boxShapes(g.tool)) == 0 && !g.hermes {
 		return nil
+	}
+	if g.hermes {
+		time.Sleep(hermesEnterWait)
 	}
 	// The screen is the last thing looked at before an Enter: a dialog can open
 	// during the check above.

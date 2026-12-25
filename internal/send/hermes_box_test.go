@@ -74,3 +74,70 @@ func TestHermesGetsTheEnterForOurTextOnly(t *testing.T) {
 		}
 	}
 }
+
+// hermesLatePane is a Hermes that draws the text late: only the third look shows it.
+type hermesLatePane struct {
+	boxPane
+	then         string // the screen from the look after that one on, "" for the same
+	looks        int
+	drawn, enter time.Time
+}
+
+func (p *hermesLatePane) CapturePaneFresh() (string, error) {
+	if len(p.sent) == 0 {
+		return p.before, nil
+	}
+	p.looks++
+	switch {
+	case p.looks < 3:
+		return p.before, nil
+	case p.looks == 3:
+		p.drawn = time.Now()
+	case p.then != "":
+		return p.then, nil
+	}
+	return p.after, nil
+}
+
+func (p *hermesLatePane) SendKeysAndEnterChecked(keys string, capture func() (string, error), check tmux.PostPasteCheck) error {
+	p.sent = append(p.sent, keys)
+	if ok, err := check(capture()); !ok {
+		return err
+	}
+	p.enter = time.Now()
+	return nil
+}
+
+// Hermes takes an Enter within 50 ms of the last change of its box as a line
+// break. A text that comes late gets its Enter after that, and none if the box
+// holds something else or a question is open by then.
+func TestHermesEnterWaitsForTheText(t *testing.T) {
+	raw, err := os.ReadFile("testdata/hermes_box/ready.ansi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest := string(raw)
+	at := strings.LastIndex(rest, "❯")
+	box := func(text string) string { return rest[:at] + "❯ " + text + rest[at+strings.Index(rest[at:], "\n"):] }
+	question, err := os.ReadFile("../tmux/testdata/hermes_hold/width-80-question.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		then string
+		sent bool
+	}{
+		"text stays":            {"", true},
+		"somebody types behind": {box("hello there"), false},
+		"a question opens":      {string(question), false},
+	} {
+		pane := &hermesLatePane{boxPane: boxPane{before: rest, after: box("hello")}, then: tc.then}
+		err := Gated(pane, GateCustom).SetHermes().SendKeysAndEnter("hello")
+		if pane.drawn.IsZero() || !pane.enter.IsZero() != tc.sent || (err == nil) != tc.sent {
+			t.Errorf("%s: Enter pressed %v, error %v; want Enter %v", name, !pane.enter.IsZero(), err, tc.sent)
+		}
+		if wait := pane.enter.Sub(pane.drawn); tc.sent && wait < 100*time.Millisecond {
+			t.Errorf("%s: Enter %v after the text was drawn, Hermes reads that as a line break", name, wait)
+		}
+	}
+}
