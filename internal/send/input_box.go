@@ -601,6 +601,12 @@ func (d kimiDraft) endsOf(want string) bool {
 	return d.scrolled && d.rows >= 4 && strings.HasSuffix(want, d.held)
 }
 
+// kimiTextOf reports Kimi's input box with nothing but a piece of message in it.
+func kimiTextOf(lines []string, message string) bool {
+	box, _ := kimiBox(lines)
+	return (box.prompt || box.scrolled) && box.held != "" && strings.Contains(squash(message), box.held) && kimiBoxLast(lines)
+}
+
 // kimiTextWaiting reports a frame with text before we type. sure says that it is the
 // input box, not a frame further up on a screen without one.
 func kimiTextWaiting(lines []string) (waiting, sure bool) {

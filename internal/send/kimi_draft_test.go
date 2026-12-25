@@ -180,3 +180,80 @@ func TestKimiTakenMessageIsNotLeftInTheBox(t *testing.T) {
 		}
 	}
 }
+
+// In a narrow window the rows of a long message in Kimi's box look like the options
+// of a menu. They are our text: it gets its Enter, once all of it is there and nothing
+// else. A question gets no key.
+func TestKimiLongMessageInANarrowWindow(t *testing.T) {
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join("testdata", "kimi_drafts", name+".txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	message := "please note w33q1z"
+	for i := 1; i < 34; i++ {
+		message += fmt.Sprintf(" some ordinary words %d", i)
+	}
+	message += " some ordinary words 34 so endw33q1z"
+	rest, whole, question := read("60x20-rest"), read("60x20-780"), read("60x20-question")
+	begun := strings.Replace(read("60x20-780-begun"), "w33q12z", "w33q1z ", 1)
+	// drawn is the pane with these rows of text in the box, which shows the last six.
+	drawn := func(rows ...string) string {
+		top := " ╭" + strings.Repeat("─", 56) + "╮"
+		at := strings.Index(rest, top+"\n │ >")
+		if at < 0 {
+			t.Fatal("no empty box on the screen")
+		}
+		if n := len(rows) - 6; n > 0 {
+			top, rows = fmt.Sprintf(" ╭────────────────────── ↑ %d more ────────────────────────╮", n), rows[n:]
+		}
+		box := top + "\n"
+		for i, row := range rows {
+			box += " │ " + map[bool]string{true: "> ", false: "  "}[i == 0] + fmt.Sprintf("%-53s", row) + "│\n"
+		}
+		lines := strings.Split(rest[:at]+box+rest[at+strings.Index(rest[at:], " ╰──────"):], "\n")
+		return strings.Join(lines[max(0, len(lines)-21):], "\n")
+	}
+	var numbered []string
+	for i, what := range []string{"run all the tests of it", "fix the list of names", "say what it breaks", "write it down for me", "tidy up the folder", "tell the others", "Approve once", "Reject"} {
+		numbered = append(numbered, fmt.Sprintf("%d. %s", i+1, what))
+	}
+	for name, tc := range map[string]struct {
+		message string
+		before  string
+		frames  []string // from the typing on, one a look; the last one stays
+		typed   int
+		enters  int
+	}{
+		"all of it at once":                {message, rest, []string{whole}, 1, 1},
+		"in two steps":                     {message, rest, []string{begun, begun, whole}, 1, 1},
+		"numbers like a menu, short":       {strings.Join(numbered[:3], " "), rest, []string{drawn(numbered[:3]...)}, 1, 1},
+		"numbers like a menu, long":        {strings.Join(numbered, " "), rest, []string{drawn(numbered...)}, 1, 1},
+		"the beginning only":               {message, rest, []string{begun}, 1, 0},
+		"something behind it":              {message, rest, []string{strings.Replace(whole, "so endw33q1z     ", "so endw33q1z mine", 1)}, 1, 0},
+		"numbers and somebody's":           {strings.Join(numbered, " "), rest, []string{drawn(append(numbered, "9. and this")...)}, 1, 0},
+		"then a question":                  {message, rest, []string{begun, question}, 1, 0},
+		"a question at once":               {message, rest, []string{question}, 1, 0},
+		"a question before it":             {message, question, []string{question}, 0, 0},
+		"a draft that begins like it":      {message, begun, []string{begun}, 0, 0},
+		"a long draft that begins like it": {message, whole, []string{whole}, 0, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			looks := 0
+			p := &flipPane{frame: func(typed string) string {
+				if typed == "" {
+					return tc.before
+				}
+				looks++
+				return tc.frames[min(looks, len(tc.frames))-1]
+			}}
+			err := Gated(p, "kimi").SetEchoWait(2 * time.Second).SendKeysAndEnter(tc.message)
+			if p.enters != tc.enters || len(p.typed) != tc.typed || (err == nil) != (tc.enters == 1) {
+				t.Errorf("typed %d times, %d Enters, %v; want %d and %d", len(p.typed), p.enters, err, tc.typed, tc.enters)
+			}
+		})
+	}
+}

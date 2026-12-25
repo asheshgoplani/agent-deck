@@ -1030,7 +1030,7 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		}
 	}
 	if !ok {
-		if _, boxed := findInputBox(g.tool, trimmedLines(content)); !boxed {
+		if _, boxed := findInputBox(g.tool, trimmedLines(content)); !boxed && !(pending && g.kimiKeys() && kimiTextOf(trimmedLines(content), tmux.MessageText(g.message))) {
 			// What is in a known box is text, whatever it looks like.
 			if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {
 				gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", why)
