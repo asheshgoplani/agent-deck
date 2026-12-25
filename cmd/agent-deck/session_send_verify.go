@@ -317,10 +317,9 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 	// the positive submission signals; obs decides what an exhausted budget
 	// means.
 	obs := newSendObserver(opts.tool, message, arrivalBaseline, true, hookBusyBeforeSend)
-	// stall is ASK-200: an idle Claude holding this send in a queue that
-	// no turn will drain. It may press the one Enter the attribution gate
-	// withholds at the queued hint (see stalledQueueFlush).
-	var stall stalledQueueFlush
+	// ASK-200: an idle Claude holds this send in a queue that no turn will
+	// drain (queueStalled).
+	stalled := false
 	for retry := 0; retry < opts.maxRetries; retry++ {
 		if opts.promptGuard != nil && opts.promptGuard.refused {
 			return guardRefusalOutcome(target, message, opts)
@@ -354,10 +353,7 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 				}
 			}
 		}
-		if stall.observe(target, paneNow, opts, time.Now()) {
-			// Give Claude a frame to take the flushed queue up.
-			continue
-		}
+		stalled = queueStalled(paneNow, opts)
 
 		// Issue #1978 / #2033: the hook-driven busy signal (the one
 		// --defer-if-busy polls, #1578) is read FRESH every iteration and is
@@ -472,12 +468,10 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 			// is not this send arriving (#1978).
 			obs.NoteBodyArrived()
 		}
-		if stall.heldIdle {
-			// ASK-200: still parked in Claude's queue on an idle session
-			// (after the flush Enter, or before it could be pressed). Never
-			// exit 0 for a message no turn will take up.
+		if stalled {
+			// Never exit 0 for a message no turn will take up.
 			return deliveryTypedNotSubmitted, fmt.Errorf("message not submitted: Claude holds it in its queued messages "+
-				"(\"%s\") while the session is idle, and the flush Enter did not take it up within %d checks (ASK-200)",
+				"(\"%s\") while the session is idle, after %d checks; press Enter in the session to send them (ASK-200)",
 				send.ClaudeQueuedHint, opts.maxRetries)
 		}
 		final, finalErr := target.CapturePaneFresh()

@@ -264,26 +264,6 @@ func TestExecuteSend_VerifyNudgeNeverReachesMenu(t *testing.T) {
 	}
 }
 
-// The stalled-queue flush presses through the gate too: a frame that read
-// as a stalled queue, followed by a menu at the moment of the press, gets no
-// Enter.
-func TestStalledQueueFlush_PressIsGated(t *testing.T) {
-	hint := hintPane("", "Press up to edit queued messages")
-	g := &gateTarget{status: "waiting", frame: func(string) string { return hint }, menu: boundaryMenus["claude"]}
-	opts := sendRetryOptions{tool: "claude", targetBusyByHook: func() (bool, bool) { return false, true }}
-	f := &stalledQueueFlush{}
-	now := time.Now()
-	target := retryTarget(g, "claude")
-	f.observe(target, send.Captured(hint), opts, now)
-	g.mu.Lock()
-	g.flipped = true
-	g.mu.Unlock()
-	f.observe(target, send.Captured(hint), opts, now.Add(2*stalledQueueGrace))
-	if got := g.enters.Load(); got != 0 {
-		t.Fatalf("stalled-queue flush pressed %d Enter(s) into a menu", got)
-	}
-}
-
 // Codex review finding 5: `session send --draft` pastes through the gate.
 func TestDraft_MenuGetsNoKeys(t *testing.T) {
 	for tool := range boundaryMenus {

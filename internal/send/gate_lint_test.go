@@ -60,7 +60,6 @@ var paneWriteSites = map[string]paneSite{
 	"cmd/agent-deck/session_send_prompt_guard.go:promptGuardTarget.SendKeysAndEnterChecked:SendKeysAndEnterCheckedGuarded": {1, "gated: the guard wraps a gated target"},
 	"cmd/agent-deck/session_send_prompt_guard.go:promptGuardTarget.SendKeysChunked:SendKeysChunked":                        {1, "gated: the guard wraps a gated target"},
 	"cmd/agent-deck/session_send_prompt_guard.go:promptGuardTarget.SendKeysChunked:SendKeysChunkedChecked":                 {1, "gated: the guard wraps a gated target"},
-	"cmd/agent-deck/stalled_queue_flush.go:stalledQueueFlush.observe:SendEnter":                                            {1, "gated: target is sendWithRetryTarget's, gated by executeSend / sendLaunchPromptNoWait"},
 	"internal/ctxinspect/verify/live.go:RunLive:SendKeysAndEnter":                                                          {1, "gated: keys is contextLivePane's gatedContextPane"},
 	"internal/send/attribution.go:EnterAttribution.NudgeEnter:SendEnter":                                                   {2, "gated: ensureGated re-gates any target that can reach a pane"},
 	"internal/send/attribution.go:EnterAttribution.NudgeEnter:SendEnterLast":                                               {1, "gated: ensureGated re-gates any target that can reach a pane"},
