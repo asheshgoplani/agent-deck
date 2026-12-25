@@ -122,6 +122,11 @@ export const mutationsEnabledSignal = signal(true)
 // says so. Off until /api/settings answers, like the setting itself.
 export const chatSendSignal = signal(false)
 
+// [web] remote_control: enables remote creation catalogs, remote session
+// controls, and interactive remote SSH-PTY terminals. Defaults to false until
+// /api/settings reports remoteControl: true.
+export const remoteControlEnabledSignal = signal(false)
+
 // show_only_installed_tools filter (issue #1259), hydrated from /api/settings
 // alongside webMutations. toolFilterFallback: nothing but shell resolved, so
 // the new-session dialog shows all tools plus a hint. The server already
@@ -185,6 +190,84 @@ export const systemStatsSignal = signal(null)
 // SSE snapshot lands; the pane handles the null case with a skeleton.
 export const commandCenterSignal = signal(null)
 
+// Remote fleet snapshot from GET /api/remotes, shared across Sidebar, WorkHead,
+// EmptyStateDashboard, and CreateSessionDialog. Defaults to null until hydrated.
+export const remoteFleetSignal = signal(null)
+
+// Monotonic mutation epoch + short-lived tombstone set so an in-flight
+// GET /api/remotes (or a briefly stale server scanner snapshot) cannot restore
+// a remote session the user just deleted.
+let remoteFleetMutationVersion = 0
+const deletedRemoteSessions = new Map() // `${remoteName}\0${sessionId}` -> expiresAt ms
+const REMOTE_DELETE_TOMBSTONE_MS = 35000
+
+export function remoteFleetVersion() {
+  return remoteFleetMutationVersion
+}
+
+function recomputeRemoteCounts(remotes) {
+  const counts = {
+    remotesOnline: 0, remotesOffline: 0, sessions: 0,
+    running: 0, waiting: 0, idle: 0, error: 0, stopped: 0,
+  }
+  for (const r of remotes || []) {
+    if (!r) continue
+    if (r.online) counts.remotesOnline += 1
+    else counts.remotesOffline += 1
+    for (const s of r.sessions || []) {
+      if (!s || s.archived) continue
+      counts.sessions += 1
+      if (s.status === 'running' || s.status === 'starting') counts.running += 1
+      else if (s.status === 'waiting') counts.waiting += 1
+      else if (s.status === 'idle') counts.idle += 1
+      else if (s.status === 'error') counts.error += 1
+      else if (s.status === 'stopped') counts.stopped += 1
+    }
+  }
+  return counts
+}
+
+export function noteRemoteSessionDeleted(remoteName, sessionId) {
+  remoteFleetMutationVersion += 1
+  deletedRemoteSessions.set(`${remoteName}\0${sessionId}`, Date.now() + REMOTE_DELETE_TOMBSTONE_MS)
+  const cur = remoteFleetSignal.peek()
+  if (!cur || !Array.isArray(cur.remotes)) return
+  const remotes = cur.remotes.map(r => r.name === remoteName
+    ? { ...r, sessions: (r.sessions || []).filter(s => s.id !== sessionId) }
+    : r)
+  remoteFleetSignal.value = {
+    ...cur,
+    remotes,
+    counts: recomputeRemoteCounts(remotes),
+  }
+}
+
+export function applyRemoteFleetSnapshot(data, requestVersion = null) {
+  if (!data) return null
+  if (requestVersion !== null && requestVersion !== remoteFleetMutationVersion) {
+    return null
+  }
+  const now = Date.now()
+  for (const [k, exp] of deletedRemoteSessions) {
+    if (exp <= now) deletedRemoteSessions.delete(k)
+  }
+  if (deletedRemoteSessions.size === 0 || !Array.isArray(data.remotes)) {
+    remoteFleetSignal.value = data
+    return data
+  }
+  let changed = false
+  const remotes = data.remotes.map(r => {
+    if (!r || !Array.isArray(r.sessions)) return r
+    const kept = r.sessions.filter(s => !deletedRemoteSessions.has(`${r.name}\0${s?.id}`))
+    if (kept.length === r.sessions.length) return r
+    changed = true
+    return { ...r, sessions: kept }
+  })
+  const filtered = changed ? { ...data, remotes, counts: recomputeRemoteCounts(remotes) } : data
+  remoteFleetSignal.value = filtered
+  return filtered
+}
+
 // Monotonic request token. Six call sites now reach this, one of them driven
 // by the menu SSE stream, so overlapping requests are routine -- and without a
 // guard an older response completing last would overwrite a newer archived
@@ -215,6 +298,7 @@ export function applySettings(data) {
     mutationsEnabledSignal.value = false
   }
   chatSendSignal.value = data.chatSend === true
+  remoteControlEnabledSignal.value = data.remoteControl === true
   if (typeof data.toolFilterFallback === 'boolean') {
     toolFilterFallbackSignal.value = data.toolFilterFallback
   }

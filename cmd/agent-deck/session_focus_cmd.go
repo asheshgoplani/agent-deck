@@ -141,7 +141,10 @@ func handleSessionAttach(profile string, args []string) {
 	ctx := context.Background()
 
 	attachedAt := time.Now()
-	if err := tmuxSession.Attach(ctx, detachByte); err != nil {
+	if _, err := tmuxSession.AttachWithOptions(ctx, tmux.AttachOptions{
+		DetachByte: detachByte,
+		IgnoreSize: os.Getenv("AGENTDECK_ATTACH_IGNORE_SIZE") == "1",
+	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: failed to attach: %v\n", err)
 		exitCLI(1)
 	}

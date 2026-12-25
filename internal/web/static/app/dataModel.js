@@ -588,6 +588,13 @@ export function openCreateSessionForGroup(groupPath) {
   createSessionDialogSignal.value = groupCreateDefaults(groupPath)
 }
 
+// Open the create-session dialog pre-targeted at an online remote host.
+export function openCreateSessionForRemote(remoteName) {
+  createSessionDialogSignal.value = {
+    groupPath: '', groupName: '', defaultPath: '', tool: '', modelId: '', remoteName,
+  }
+}
+
 // The single entry point for opening the rename-group dialog (issue #2555),
 // used by the `r` key on a selected group and the group header's rename
 // button. Mirrors the TUI's `r` on a group row (GroupDialog.ShowRename).
