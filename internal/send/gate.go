@@ -133,7 +133,8 @@ func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own 
 	case GateGemini:
 		return geminiInputBoxAtBottom(content)
 	case GateAntigravity:
-		return tmux.AntigravityComposerAtBottom(content)
+		whole, _ := antigravityDraftFooter(lines, own)
+		return tmux.AntigravityComposerAtBottom(content) || whole
 	case GateOpenCode, "opencode2":
 		return tmux.AgentComposerVisible("opencode", content)
 	case "devin":
@@ -729,6 +730,9 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		if !first {
 			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "input surface not recognised")
 		}
+		if first && g.tool == GateAntigravity && antigravityTextWaiting(trimmedLines(content)) {
+			return first, refuse(false, "text is waiting in the input box, send or clear it in the session first")
+		}
 		return first, refuse(false, fmt.Sprintf("no ready input prompt before %s", stageName(stage)))
 	}
 	if first && g.message != "" {
@@ -784,6 +788,10 @@ func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bo
 	}
 	if composerAtInput(g.tool, content, g.patterns, typed) {
 		return true, false
+	}
+	if g.tool == GateAntigravity && !first {
+		_, start := antigravityDraftFooter(trimmedLines(content), typed)
+		return false, start
 	}
 	if g.tool == GateClaude && first {
 		// A Claude build that draws its prompt without the rule-bounded box:

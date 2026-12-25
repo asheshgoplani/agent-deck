@@ -400,6 +400,7 @@ func optionLabel(row string) bool {
 // alone).
 type ownText struct {
 	want string // the message, squashed
+	text string // the message as typed
 	// above is the rows right above the input row, and row the input row,
 	// in the frame the first batch was judged on. The text may be ours only
 	// while the rows above the input row are still those rows: a panel drawn
@@ -407,6 +408,8 @@ type ownText struct {
 	above []string
 	row   int
 	lines int // the message's line breaks: how far a paste can scroll it
+	// footer is the last row under Antigravity's composer in that frame.
+	footer string
 }
 
 // ownAbove is how many rows above the input row must stay unchanged.
@@ -432,7 +435,12 @@ func newOwnText(tool string, lines []string, patterns *tmux.ResolvedPatterns, me
 	for _, l := range lines[from:minInt(row, len(lines))] {
 		above = append(above, strings.TrimRight(l, " \t\u00a0"))
 	}
-	return &ownText{want: squash(tmux.MessageText(message)), above: above, row: row, lines: strings.Count(tmux.MessageText(message), "\n")}
+	own := &ownText{want: squash(tmux.MessageText(message)), text: tmux.MessageText(message), above: above, row: row, lines: strings.Count(tmux.MessageText(message), "\n")}
+	if tool == GateAntigravity {
+		_, _, below, _ := antigravityComposer(lines)
+		own.footer = strings.TrimRight(below[strings.LastIndex(below, "\n")+1:], " \t\u00a0")
+	}
+	return own
 }
 
 func minInt(a, b int) int {
