@@ -580,7 +580,7 @@ func (i *Instance) buildAntigravityLaunchCommand(cmd string) string {
 	if dataDir := antigravityExplicitDataDirFor(account, profile, true); dataDir != "" {
 		envPrefix += fmt.Sprintf("export ANTIGRAVITY_DATA_DIR=%s; ", shellescape.Quote(dataDir))
 	}
-	return i.buildEnvSourceCommand() + envPrefix + cmd
+	return i.buildUngatedEnvSourceCommand() + envPrefix + cmd
 }
 
 func antigravityProfileFromDBPath(dbPath string) string {

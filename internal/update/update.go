@@ -672,7 +672,7 @@ func FetchReleaseByTag(tag string) (*Release, error) {
 		return nil, fmt.Errorf("empty release tag")
 	}
 	if !isValidReleaseTag(normalized) {
-		return nil, errors.New("invalid release tag")
+		return nil, fmt.Errorf("invalid release tag %q", tag)
 	}
 
 	if webDiscoveryEnabled() {
@@ -681,9 +681,9 @@ func FetchReleaseByTag(tag string) (*Release, error) {
 		}
 	}
 
-	url := fmt.Sprintf("%s/repos/%s/releases/tags/%s", apiBaseURL, GitHubRepo, normalized)
+	reqURL := fmt.Sprintf("%s/repos/%s/releases/tags/%s", apiBaseURL, GitHubRepo, url.PathEscape(normalized))
 
-	resp, authed, err := githubAPIGet(url)
+	resp, authed, err := githubAPIGet(reqURL)
 	if err != nil {
 		if rl, ok := AsRateLimit(err); ok {
 			rl.What = "release " + normalized

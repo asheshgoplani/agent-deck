@@ -259,6 +259,7 @@ func TestIssue2361_StuckContentStillExpires(t *testing.T) {
 func TestIssue2361_AliveProbeCannotCrossGenerationClaim(t *testing.T) {
 	skipIfNoTmuxBinary(t)
 	s := startPaneWithContent(t, "issue2361-generation-race", realisticClaudeDoneContent, "claude", "Cooked for 32s")
+	t.Cleanup(s.stopEscalation)
 
 	s.mu.Lock()
 	observedStartupAt := time.Now().Add(-startupStateWindow - time.Second)

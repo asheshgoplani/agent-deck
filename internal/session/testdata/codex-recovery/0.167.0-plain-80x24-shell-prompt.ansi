@@ -1,0 +1,24 @@
+Disconnected from this task. Any running work continues.
+To reconnect, run:
+  [36mcodex resume 01a2a5b3-5f20-7622-b98d-cbef08698aad[39m
+Stop the current turn: run [36mcodex agents[39m, select this task, and press x.
+› ^C
+› [CONDUCTOR RECOVERY] Run one bounded recovery turn: drain your durable inbox w
+ith agent-deck inbox drain self --json; read ./state.json and saved task/handoff
+ records; reconcile them with live child sessions and external completion receip
+ts. Continue only already-authorized unfinished work. Do not repeat completed ac
+tions, resend delivered messages, or relaunch work already running. Preserve com
+pletion/dedup records. Report blockers; if nothing actionable remains, wait. Rec
+overy token: 0a1b2c3d-1798070000.
+
+
+
+
+
+
+
+
+
+
+
+

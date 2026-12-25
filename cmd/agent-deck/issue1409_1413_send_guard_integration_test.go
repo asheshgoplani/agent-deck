@@ -53,6 +53,8 @@ func integrationGuardTuning() sendExecTuning {
 func startFakeClaudePane(t *testing.T, name, script string) *tmux.Session {
 	t.Helper()
 	sess := tmux.NewSession(name, "/tmp")
+	// An agent runs as the pane's program, not typed at a shell prompt.
+	sess.RunCommandAsInitialProcess = true
 	if err := sess.Start(script); err != nil {
 		t.Fatalf("failed to start fake-claude pane: %v", err)
 	}

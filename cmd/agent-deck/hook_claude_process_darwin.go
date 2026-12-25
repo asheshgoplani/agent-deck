@@ -4,9 +4,10 @@ package main
 
 import (
 	"bytes"
-	"encoding/binary"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/asheshgoplani/agent-deck/internal/childenv"
 )
 
 // procParent returns pid's parent and pid's own process name from the
@@ -25,38 +26,15 @@ func procParent(pid int) (ppid int, comm string, ok bool) {
 }
 
 // procEnviron returns the environment pid was started with, from the
-// kern.procargs2 sysctl (same user only): argc, the exec path, padding, argc
-// argument strings, then the environment strings, each NUL-terminated. ok is
-// false when it cannot be read.
+// kern.procargs2 sysctl (same user only). ok is false when it cannot be read.
 func procEnviron(pid int) (env []byte, ok bool) {
 	buf, err := unix.SysctlRaw("kern.procargs2", pid)
-	if err != nil || len(buf) < 4 {
+	if err != nil {
 		return nil, false
 	}
-	argc := int(binary.LittleEndian.Uint32(buf[:4]))
-	rest := buf[4:]
-	// The exec path, then NUL padding.
-	i := bytes.IndexByte(rest, 0)
-	if i < 0 {
-		return nil, false
+	env, ok = childenv.EnvironFromProcargs2(buf)
+	if len(env) > maxProcEnvironBytes {
+		env = env[:maxProcEnvironBytes]
 	}
-	rest = rest[i:]
-	for len(rest) > 0 && rest[0] == 0 {
-		rest = rest[1:]
-	}
-	for ; argc > 0; argc-- {
-		i := bytes.IndexByte(rest, 0)
-		if i < 0 {
-			return nil, false
-		}
-		rest = rest[i+1:]
-	}
-	// The environment ends at the first empty string.
-	if end := bytes.Index(rest, []byte{0, 0}); end >= 0 {
-		rest = rest[:end+1]
-	}
-	if len(rest) > maxProcEnvironBytes {
-		rest = rest[:maxProcEnvironBytes]
-	}
-	return rest, true
+	return env, ok
 }

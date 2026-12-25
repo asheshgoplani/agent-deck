@@ -224,7 +224,7 @@ func TestConductorRecoverySubmitRetry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fastRecoverySubmitTimings(t)
 			pane := &fakeRecoveryPane{frame: tc.frame}
-			err := confirmConductorRecoverySubmitted(pane, message)
+			err := confirmConductorRecoverySubmitted(pane, "claude", message)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err=%v, wantErr=%v", err, tc.wantErr)
 			}
@@ -249,7 +249,7 @@ func TestConductorRecoveryRetryRechecksBeforeEnter(t *testing.T) {
 		}
 		return "❯ " + message, nil
 	}
-	if err := confirmConductorRecoverySubmitted(pane, message); err == nil {
+	if err := confirmConductorRecoverySubmitted(pane, "claude", message); err == nil {
 		t.Fatal("changed composer was treated as submitted")
 	}
 	if pane.enters != 0 {
@@ -268,10 +268,10 @@ func TestConductorRecoveryComposerIsBodyWrapped(t *testing.T) {
 	}
 	wrapped = append(wrapped, line)
 	pane := strings.Join(wrapped, "\n")
-	if got := classifyConductorRecoveryComposer(pane, nil, message); got != recoveryComposerHoldsBody {
+	if got := classifyConductorRecoveryComposer("claude", pane, nil, message); got != recoveryComposerHoldsBody {
 		t.Fatalf("wrapped body classified %v", got)
 	}
-	if got := classifyConductorRecoveryComposer(pane+"\noperator line", nil, message); got != recoveryComposerOther {
+	if got := classifyConductorRecoveryComposer("claude", pane+"\noperator line", nil, message); got != recoveryComposerOther {
 		t.Fatalf("body with trailing text classified %v", got)
 	}
 }

@@ -67,7 +67,13 @@ var (
 // and expiring failed sockets consistently across session, pane, and tool
 // caches once they age past sessionCacheTTL.
 type socketPaneCacheEntry struct {
-	updatedAt   time.Time
+	// updatedAt is when the socket's listing was acquired. Per-socket cache
+	// readers validate freshness against this entry's own time.
+	updatedAt time.Time
+	// epoch is the poll generation this socket's listing was acquired under.
+	// Per-socket readers compare it with pollStateEpoch directly instead of
+	// borrowing another refresh's global metadata.
+	epoch       uint64
 	sessions    map[string]int64
 	panes       map[string]PaneInfo
 	windowTools map[string]map[int]string
@@ -249,6 +255,7 @@ func invalidateSessionAndPaneCaches() {
 	sessionCacheData = nil
 	sessionCacheTime = time.Time{}
 	sessionCacheListsDefault = false
+	sessionCacheEpoch = 0
 	sessionCacheMu.Unlock()
 
 	paneCacheMu.Lock()
@@ -267,8 +274,42 @@ func invalidateSessionAndPaneCaches() {
 // When requirePanes is true and the merged pane map is empty, nothing is
 // published and false is returned so the caller can fall back.
 func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult, keepOthers, requirePanes bool) bool {
+	return mergeAndPublishSocketPaneCachesWith(updated, keepOthers, requirePanes, nil)
+}
+
+// mergeAndPublishSocketPaneCachesWith is mergeAndPublishSocketPaneCaches plus
+// an optional publish callback that runs after the session and pane caches are
+// published, while socketPaneCacheMu is still held. The batched poll snapshot
+// publishes the window list, the server-alive state and the attached-client
+// metadata through it, so an invalidation cannot bump pollStateEpoch between
+// the parts of one batch (and a batch acquired before a bump publishes none of
+// itself). The callback must not take pollSnapshotMu: the caller already holds
+// it, and an invalidation takes socketPaneCacheMu before that lock.
+func mergeAndPublishSocketPaneCachesWith(updated map[string]SocketPaneRefreshResult, keepOthers, requirePanes bool, publish func()) bool {
 	socketPaneCacheMu.Lock()
 	defer socketPaneCacheMu.Unlock()
+	// The data was acquired under the AcquiredEpoch carried on the results. If
+	// this process changed tmux session state while it was being acquired (a
+	// start/kill/respawn bumped pollStateEpoch), the listing is obsolete:
+	// publishing it would stamp a new epoch over stale data and let a pre-kill
+	// listing be trusted after the kill. Drop the publication entirely rather
+	// than publish stale state. An unset epoch (neither nonzero nor explicitly
+	// recorded) skips the check for test helpers.
+	var acquiredEpoch uint64
+	epochRecorded := false
+	for _, res := range updated {
+		if res.AcquiredEpoch != 0 || res.AcquiredEpochSet {
+			acquiredEpoch = res.AcquiredEpoch
+			epochRecorded = true
+			break
+		}
+	}
+	if epochRecorded && pollStateEpoch.Load() != acquiredEpoch {
+		return false
+	}
+	if !epochRecorded {
+		acquiredEpoch = pollStateEpoch.Load()
+	}
 	sessions, panes, tools := mergeSocketPaneCachesLocked(updated, keepOthers)
 	if socketPaneMergedHook != nil {
 		socketPaneMergedHook()
@@ -277,7 +318,12 @@ func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult,
 		return false
 	}
 	_, listsDefault := updated[DefaultSocketName()]
-	publishSessionAndPaneCaches(sessions, panes, tools, listsDefault)
+	if !publishSessionAndPaneCaches(sessions, panes, tools, listsDefault, acquiredEpoch) {
+		return false
+	}
+	if publish != nil {
+		publish()
+	}
 	return true
 }
 
@@ -293,8 +339,17 @@ func mergeSocketPaneCachesLocked(updated map[string]SocketPaneRefreshResult, kee
 		socketPaneCacheData = make(map[string]socketPaneCacheEntry, len(updated))
 	}
 	for sock, res := range updated {
+		updatedAt := res.AcquiredAt
+		if updatedAt.IsZero() {
+			updatedAt = now
+		}
+		epoch := res.AcquiredEpoch
+		if epoch == 0 && !res.AcquiredEpochSet {
+			epoch = pollStateEpoch.Load()
+		}
 		socketPaneCacheData[sock] = socketPaneCacheEntry{
-			updatedAt:   now,
+			updatedAt:   updatedAt,
+			epoch:       epoch,
 			sessions:    res.Sessions,
 			panes:       res.Panes,
 			windowTools: res.WindowTools,
@@ -326,12 +381,24 @@ func mergeSocketPaneCachesLocked(updated map[string]SocketPaneRefreshResult, kee
 	return mergedSessions, mergedPanes, mergedTools
 }
 
-func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]PaneInfo, windowTools map[string]map[int]string, listsDefault bool) {
+func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]PaneInfo, windowTools map[string]map[int]string, listsDefault bool, acquiredEpoch uint64) bool {
+	// Re-check the generation at publication. The caller holds
+	// socketPaneCacheMu; noteSessionStateChanged/InvalidatePollCaches bump the
+	// generation while holding the same lock, so this check and the writes
+	// below are one atomic publication step.
+	if pollStateEpoch.Load() != acquiredEpoch {
+		return false
+	}
 	now := time.Now()
 	sessionCacheMu.Lock()
 	sessionCacheData = sessions
 	sessionCacheTime = now
 	sessionCacheListsDefault = listsDefault
+	// Stamp the generation the data was acquired under, not the current one:
+	// the epoch can change between the acquisition-epoch check and this
+	// publication, and stamping the current epoch would let stale data look
+	// fresh under a new generation.
+	sessionCacheEpoch = acquiredEpoch
 	sessionCacheMu.Unlock()
 
 	paneCacheMu.Lock()
@@ -340,6 +407,7 @@ func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]Pan
 	paneCacheMu.Unlock()
 
 	updateWindowToolCache(windowTools)
+	return true
 }
 
 // RefreshSessionAndPaneCaches updates session existence/activity, pane
@@ -354,6 +422,8 @@ func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]Pan
 // past sessionCacheTTL) instead of dropping them. A complete refresh failure
 // invalidates session, pane, and window-tool caches consistently.
 func RefreshSessionAndPaneCaches() {
+	acquiredAt := paneRefreshNow()
+	acquiredEpoch := pollStateEpoch.Load()
 	var pipeFailedOtherSocket bool
 	if pm := GetPipeManager(); pm != nil {
 		bySocket, err := pm.RefreshAllPaneAndActivityBySocket()
@@ -369,6 +439,13 @@ func RefreshSessionAndPaneCaches() {
 			}
 			statusLog.Debug("session_pane_cache_pipe_refresh_error", "error", err, "succeeded_sockets", len(bySocket))
 		}
+		for sock := range bySocket {
+			res := bySocket[sock]
+			res.AcquiredEpoch = acquiredEpoch
+			res.AcquiredEpochSet = true
+			res.AcquiredAt = acquiredAt
+			bySocket[sock] = res
+		}
 		if len(bySocket) > 0 && mergeAndPublishSocketPaneCaches(bySocket, true, true) {
 			return
 		}
@@ -383,6 +460,10 @@ func RefreshSessionAndPaneCaches() {
 		return
 	}
 
+	// The fallback listing starts its own acquisition now, after the failed
+	// snapshot attempt and the state it observed.
+	acquiredAt = paneRefreshNow()
+	acquiredEpoch = pollStateEpoch.Load()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	// pane_title is free-text (apps set it via OSC) so it goes LAST; every
@@ -409,9 +490,12 @@ func RefreshSessionAndPaneCaches() {
 	mergeAndPublishSocketPaneCaches(
 		map[string]SocketPaneRefreshResult{
 			DefaultSocketName(): {
-				Sessions:    newSessions,
-				Panes:       newPanes,
-				WindowTools: windowTools,
+				Sessions:         newSessions,
+				Panes:            newPanes,
+				WindowTools:      windowTools,
+				AcquiredEpoch:    acquiredEpoch,
+				AcquiredEpochSet: true,
+				AcquiredAt:       acquiredAt,
 			},
 		},
 		pipeFailedOtherSocket,
