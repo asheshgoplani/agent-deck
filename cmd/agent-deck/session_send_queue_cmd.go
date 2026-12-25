@@ -353,7 +353,9 @@ func handleSessionSendStatus(profile string, args []string) {
 		fmt.Println("in the transcript (the row id recall timeline/follow use). Exit 0 when found, 2 for an unknown id.")
 		fmt.Println()
 		fmt.Println("landed is reported only on transcript evidence (a user row, or a queued message absorbed")
-		fmt.Println("into the turn). failed means nothing was typed, so resending is safe. A send whose outcome")
+		fmt.Println("into the turn). failed means not delivered: resending is safe only when nothing was typed. With")
+		fmt.Println("the reason \"typed, not submitted\" the text may still be in the input box: look at the session")
+		fmt.Println("before you send it again. A send whose outcome")
 		fmt.Println("could not be proven settles as typed/submitted (settled: true) and is never typed again.")
 		fmt.Println("uncertain means the attempt left no evidence (the delivering child left no result, as when the")
 		fmt.Println("worker restarted mid-send): it may or may not have been typed, is never typed again, and lands")
@@ -645,8 +647,8 @@ const codexUnavailableRefusalLimit = 5
 // classifyChild reads a `session send --json` result. Only a refusal that
 // guarantees nothing was typed may be retried. Every other failure — an open
 // menu, a readiness timeout, no_evidence, a crash — may have typed the text,
-// so it is never reported failed (a client that resends on failed would
-// double the message): it settles as typed and the transcript decides.
+// so it settles as typed and the transcript decides. The exception is in
+// applyChildResult: typed, not submitted, in a program without a transcript.
 func classifyChild(result map[string]interface{}, code int) (childOutcome, string) {
 	delivery, _ := result["delivery"].(string)
 	success, _ := result["success"].(bool)

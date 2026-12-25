@@ -194,8 +194,8 @@ func queueAlreadySent(r *sendqueue.Record) queueControlResult {
 	case r.State == sendqueue.StateCancelled:
 		return queueControlResult{Outcome: "cancelled", Record: r}
 	case r.State == sendqueue.StateFailed:
-		// failed is only ever written when nothing was typed: there is no
-		// pending entry left to release or cancel.
+		// failed is final, with nothing typed or with the text left in the
+		// input box: there is no pending entry left to release or cancel.
 		return queueControlResult{Outcome: "not_found", Reason: r.Reason, Record: r}
 	case r.State == sendqueue.StateTyping || (r.Attempts > 0 && len(r.DeliveryEvidence) == 0):
 		return queueControlResult{Outcome: "unknown", Reason: "delivery is in progress or lacks child evidence", Record: r}

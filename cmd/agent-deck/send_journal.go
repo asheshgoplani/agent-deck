@@ -222,8 +222,31 @@ func notifySenderOfFailedSend(profile string, r *sendqueue.Record) bool {
 		ToStatus:       "send_failed",
 		Timestamp:      time.Now(),
 		LastOutputHash: "send:" + r.SendID,
-		Text:           fmt.Sprintf("Your queued send %s to '%s' was not delivered: %s. Nothing was typed, so resending is safe. It began: %q", r.SendID, title, r.Reason, textBeginning(r.Message)),
+		Text:           fmt.Sprintf("Your queued send %s to '%s' was not delivered: %s. %s It began: %q", r.SendID, title, r.Reason, resendAdvice(r), textBeginning(r.Message)),
 	}) == nil
+}
+
+// resendAdvice tells the sender of a failed send whether to send it again. It
+// goes by the record, not by the words of its reason.
+func resendAdvice(r *sendqueue.Record) string {
+	if queuedNothingTyped(r) {
+		return "Nothing was typed, so resending is safe."
+	}
+	return "The text may still be in the input box: look at the session before you send it again."
+}
+
+// queuedNothingTyped reports that no attempt of a queued send typed anything. In
+// doubt it is false. Only an attempt that typed nothing is followed by another one,
+// so the evidence of the last attempt is enough.
+func queuedNothingTyped(r *sendqueue.Record) bool {
+	if len(r.DeliveryEvidence) == 0 {
+		return r.Attempts == 0
+	}
+	if residue, ok := r.DeliveryEvidence["composer_residue"]; ok {
+		return residue == composerResidueNone
+	}
+	delivery, _ := r.DeliveryEvidence["delivery"].(string)
+	return notSentDeliveries[delivery]
 }
 
 // textBeginning is the first 120 characters of a message on one line.

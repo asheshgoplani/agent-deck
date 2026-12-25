@@ -12,6 +12,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/sendqueue"
+	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
 // A queued message whose text stands in the input box without an Enter fails, with
@@ -28,6 +29,64 @@ func TestQueuedMessageTypedNotSubmitted(t *testing.T) {
 		applyChildResult(rec, map[string]interface{}{"success": false, "delivery": tc.delivery, "error": "why"}, 1, true, set)
 		if rec.State != tc.state || rec.State == sendqueue.StateFailed && rec.Reason != "typed, not submitted: why" {
 			t.Errorf("%s, %s: %s (%s), want %s", tc.tool, tc.delivery, rec.State, rec.Reason, tc.state)
+		}
+	}
+}
+
+// The notice of a failed queued send calls resending safe only when nothing was
+// typed. It goes by what the attempt answered, not by the words of the reason.
+func TestFailedQueuedSendSaysWhetherResendingIsSafe(t *testing.T) {
+	const safe, careful = "Nothing was typed, so resending is safe.",
+		"The text may still be in the input box: look at the session before you send it again."
+	t.Setenv("AGENTDECK_SEND_WORKER_POLL", "20ms")
+	f := newRetryFixture(t, "_test_send_resend_advice")
+	for name, tc := range map[string]struct {
+		evidence      map[string]interface{} // the answer of the last attempt; nil: none
+		attempts      int
+		reason, state string
+		want          string // in the sender's inbox; "": no notice
+	}{
+		"typed, not submitted": {map[string]interface{}{"delivery": deliveryTypedNotSubmitted, "error": "why"}, 1, "", sendqueue.StateFailed, careful},
+		"typed, and a reason that says otherwise": {map[string]interface{}{"delivery": deliveryTypedNotSubmitted, "composer_residue": "left",
+			"error": "Nothing was typed"}, 1, "", sendqueue.StateFailed, careful},
+		"refused for good before typing": {map[string]interface{}{"delivery": deliveryComposerBlocked, "final": true, "error": "status row off"}, 1, "", sendqueue.StateFailed, safe},
+		"budget spent on refusals": {map[string]interface{}{"delivery": deliveryComposerBlocked, "composer_residue": "none", "error": "why"}, 7,
+			"not delivered", sendqueue.StateFailed, safe},
+		"a question open all the time":   {map[string]interface{}{"delivery": deliveryMenuOpen, "composer_residue": "none", "error": "why"}, 7, "not delivered", sendqueue.StateFailed, safe},
+		"never tried":                    {nil, 0, "target not running", sendqueue.StateFailed, safe},
+		"tried, no answer kept":          {nil, 2, "not delivered", sendqueue.StateFailed, careful},
+		"an answer that does not say":    {map[string]interface{}{"delivery": deliveryNoEvidence, "error": "why"}, 1, "not delivered", sendqueue.StateFailed, careful},
+		"the worker died while it typed": {nil, 1, "", sendqueue.StateUncertain, ""},
+	} {
+		rec := f.queue(t, time.Hour, f.senderID)
+		rec.Tool, rec.Attempts, rec.State = "crush", tc.attempts, sendqueue.StateTyping
+		if tc.reason != "" {
+			rec.State, rec.Reason, rec.DeliveryEvidence = tc.state, tc.reason, tc.evidence
+		} else {
+			set := func(fn func(*sendqueue.Record)) error { fn(rec); return nil }
+			if tc.evidence != nil {
+				tc.evidence["success"] = false
+			}
+			applyChildResult(rec, tc.evidence, 1, tc.evidence != nil, set)
+		}
+		if rec.State != tc.state {
+			t.Errorf("%s: state %s, want %s", name, rec.State, tc.state)
+		}
+		finishQueuedSend(f.profile, rec, true)
+		inbox, err := session.ReadInboxEvents(f.senderID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := ""
+		for _, e := range inbox {
+			if strings.Contains(e.Text, rec.SendID) {
+				text = e.Text
+			}
+		}
+		for _, sentence := range []string{safe, careful} {
+			if strings.Contains(text, ". "+sentence+" It began: ") != (sentence == tc.want) {
+				t.Errorf("%s: %q, want %q", name, text, tc.want)
+			}
 		}
 	}
 }
