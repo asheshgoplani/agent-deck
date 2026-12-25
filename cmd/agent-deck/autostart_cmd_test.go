@@ -101,6 +101,13 @@ func TestParseSessionStartOutcome(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "wrapped_already_running_not_false_positive",
+			stdout:  `{"success":false,"error":"failed to start session: wrapper: session 'pm' is already running"}`,
+			runErr:  errors.New("exit status 1"),
+			want:    autostart.StartOutcomeFailed,
+			wantErr: true,
+		},
+		{
 			name:    "generic_start_failure",
 			stdout:  `{"success":false,"error":"tmux failed to launch"}`,
 			runErr:  errors.New("exit status 1"),
@@ -165,16 +172,18 @@ func TestHandleAutostartEnableDisableListAndServiceLifecycle(t *testing.T) {
 	origRunner := autostartServiceRunner
 	origBootID := autostartBootIDFunc
 	origCfgFn := autostartServiceCfgFn
+	origUninstallCfgFn := autostartUninstallCfgFn
 	t.Cleanup(func() {
 		autostartServiceRunner = origRunner
 		autostartBootIDFunc = origBootID
 		autostartServiceCfgFn = origCfgFn
+		autostartUninstallCfgFn = origUninstallCfgFn
 	})
 
 	runner := &stubServiceRunner{}
 	autostartServiceRunner = runner
 	autostartBootIDFunc = func() (string, error) { return "test-boot-42", nil }
-	autostartServiceCfgFn = func(p string) (autostart.ServiceConfig, error) {
+	makeCfg := func(p string) (autostart.ServiceConfig, error) {
 		return autostart.ServiceConfig{
 			GOOS:           "linux",
 			Exe:            "/usr/local/bin/agent-deck",
@@ -187,6 +196,8 @@ func TestHandleAutostartEnableDisableListAndServiceLifecycle(t *testing.T) {
 			Profile:        p,
 		}, nil
 	}
+	autostartServiceCfgFn = makeCfg
+	autostartUninstallCfgFn = func() (autostart.ServiceConfig, error) { return makeCfg("") }
 
 	// Enable alpha-desk via JSON output.
 	enableOut := captureStdout(t, func() {
@@ -274,5 +285,124 @@ func TestHandleAutostartEnableDisableListAndServiceLifecycle(t *testing.T) {
 	})
 	if _, err := os.Stat(filepath.Join(tmp, "systemd-user", autostart.SystemdServiceName)); !os.IsNotExist(err) {
 		t.Fatalf("expected unit removed on uninstall, stat err=%v", err)
+	}
+}
+
+func TestHandleAutostartEnableStoppedSessionNotesManualStart(t *testing.T) {
+	tmp := t.TempDir()
+	profile := uniqueAutostartTestProfile(t)
+
+	storage, err := session.OpenStorage(profile, session.MayCreateProfile)
+	if err != nil {
+		t.Fatalf("OpenStorage: %v", err)
+	}
+	defer func() { _ = storage.Close() }()
+
+	inst := session.NewInstance("stopped-desk", tmp)
+	inst.Tool = "shell"
+	inst.Status = session.StatusStopped
+	instances := []*session.Instance{inst}
+	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
+		t.Fatalf("SaveWithGroups: %v", err)
+	}
+
+	out := captureStdout(t, func() {
+		handleAutostart(profile, []string{"enable", "stopped-desk", "--json"})
+	})
+	var resp map[string]interface{}
+	if err := json.Unmarshal([]byte(out), &resp); err != nil {
+		t.Fatalf("unmarshal json (%q): %v", out, err)
+	}
+	note, _ := resp["note"].(string)
+	if !strings.Contains(note, "stopped") || !strings.Contains(note, "manually") {
+		t.Fatalf("expected stopped-session note in enable response, got %+v", resp)
+	}
+}
+
+func TestLoadAutostartLocalSessionsReconcilesStaleRunning(t *testing.T) {
+	tmp := t.TempDir()
+	profile := uniqueAutostartTestProfile(t)
+
+	storage, err := session.OpenStorage(profile, session.MayCreateProfile)
+	if err != nil {
+		t.Fatalf("OpenStorage: %v", err)
+	}
+	inst := session.NewInstance("crashed-desk", tmp)
+	inst.Tool = "shell"
+	inst.Status = session.StatusRunning
+	instances := []*session.Instance{inst}
+	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
+		_ = storage.Close()
+		t.Fatalf("SaveWithGroups: %v", err)
+	}
+	_ = storage.Close()
+
+	// Read-only load must NOT mutate state.db.
+	if _, err := loadAutostartLocalSessions(profile, false); err != nil {
+		t.Fatalf("loadAutostartLocalSessions(false): %v", err)
+	}
+	stCheck, loaded, _, err := loadSessionData(profile)
+	if err != nil {
+		t.Fatalf("loadSessionData: %v", err)
+	}
+	_ = stCheck.Close()
+	if len(loaded) != 1 || loaded[0].Status != session.StatusRunning {
+		t.Fatalf("read-only load should preserve stored status, got %+v", loaded)
+	}
+
+	// Reconciling load heals dead running rows so group max_concurrent sees 0 held slots.
+	if _, err := loadAutostartLocalSessions(profile, true); err != nil {
+		t.Fatalf("loadAutostartLocalSessions(true): %v", err)
+	}
+	stAfter, loadedAfter, _, err := loadSessionData(profile)
+	if err != nil {
+		t.Fatalf("loadSessionData after heal: %v", err)
+	}
+	_ = stAfter.Close()
+	if len(loadedAfter) != 1 || loadedAfter[0].Status == session.StatusRunning {
+		t.Fatalf("expected stale running status healed off StatusRunning, got %+v", loadedAfter[0].Status)
+	}
+}
+
+func TestShouldDropClaudeConfigDirPrecedence(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	cfgDir := filepath.Join(cfgHome, "agent-deck")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.toml")
+
+	// Empty config: non-scratch env is preserved, worker-scratch is dropped.
+	if err := os.WriteFile(cfgPath, []byte(""), 0o644); err != nil {
+		t.Fatalf("write empty config: %v", err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "/tmp/custom-claude")
+	if shouldDropClaudeConfigDir("demo") {
+		t.Fatal("expected shell CLAUDE_CONFIG_DIR preserved when config.toml has no config_dir")
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(cfgHome, ".agent-deck", "worker-scratch", "abc"))
+	if !shouldDropClaudeConfigDir("demo") {
+		t.Fatal("expected worker-scratch CLAUDE_CONFIG_DIR to be dropped")
+	}
+
+	// Profile config_dir wins over shell env, while unconfigured sibling profile keeps shell env.
+	if err := os.WriteFile(cfgPath, []byte("[profiles.demo.claude]\nconfig_dir = \"~/claude-demo\"\n"), 0o644); err != nil {
+		t.Fatalf("write profile config: %v", err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "/tmp/other")
+	if !shouldDropClaudeConfigDir("demo") {
+		t.Fatal("expected profile config_dir to drop ambient CLAUDE_CONFIG_DIR")
+	}
+	if shouldDropClaudeConfigDir("other") {
+		t.Fatal("expected unconfigured sibling profile to preserve ambient CLAUDE_CONFIG_DIR")
+	}
+
+	// Global [claude].config_dir wins over shell env for every profile.
+	if err := os.WriteFile(cfgPath, []byte("[claude]\nconfig_dir = \"~/claude-global\"\n"), 0o644); err != nil {
+		t.Fatalf("write global config: %v", err)
+	}
+	if !shouldDropClaudeConfigDir("other") {
+		t.Fatal("expected global [claude].config_dir to drop ambient CLAUDE_CONFIG_DIR")
 	}
 }

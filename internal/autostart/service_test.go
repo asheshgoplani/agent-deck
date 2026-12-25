@@ -280,3 +280,119 @@ func TestQueryLinger(t *testing.T) {
 		t.Fatalf("QueryLinger = %q, want no", got)
 	}
 }
+
+func TestWorkerScratchClaudeConfigDirOmittedFromUnitAndPlist(t *testing.T) {
+	cases := []string{
+		"/home/alice/.agent-deck/worker-scratch/x",
+		"/home/alice/.local/share/agent-deck/worker-scratch/abc",
+		"/srv/data/agent-deck/worker-scratch",
+	}
+	for _, scratch := range cases {
+		if !IsWorkerScratchPath(scratch) {
+			t.Errorf("IsWorkerScratchPath(%q) = false, want true", scratch)
+		}
+		cfg := ServiceConfig{
+			GOOS:            "linux",
+			Exe:             "/usr/local/bin/agent-deck",
+			Home:            "/home/alice",
+			ClaudeConfigDir: scratch,
+		}
+		unit, err := cfg.SystemdUnit()
+		if err != nil {
+			t.Fatalf("SystemdUnit(%q): %v", scratch, err)
+		}
+		if strings.Contains(string(unit), "CLAUDE_CONFIG_DIR") {
+			t.Errorf("worker-scratch path %q leaked into systemd unit:\n%s", scratch, string(unit))
+		}
+		cfg.GOOS = "darwin"
+		cfg.LogDir = "/tmp/logs"
+		plist, err := cfg.LaunchdPlist()
+		if err != nil {
+			t.Fatalf("LaunchdPlist(%q): %v", scratch, err)
+		}
+		if strings.Contains(string(plist), "CLAUDE_CONFIG_DIR") {
+			t.Errorf("worker-scratch path %q leaked into launchd plist:\n%s", scratch, string(plist))
+		}
+	}
+	if IsWorkerScratchPath("/home/alice/.claude-work") {
+		t.Error("normal claude dir should not match IsWorkerScratchPath")
+	}
+}
+
+func TestExecuteUninstallLinuxBusUnavailableFallbackAndRealError(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := ServiceConfig{
+		GOOS:           "linux",
+		Exe:            "/usr/local/bin/agent-deck",
+		Home:           tmp,
+		SystemdUserDir: filepath.Join(tmp, "systemd-user"),
+	}
+	writeUnitAndLink := func() {
+		t.Helper()
+		if err := writeFileAtomic(cfg.UnitPath(), []byte("[Unit]\n"), 0o644); err != nil {
+			t.Fatalf("write unit: %v", err)
+		}
+		linkDir := filepath.Dir(cfg.SystemdWantsLinkPath())
+		if err := os.MkdirAll(linkDir, 0o755); err != nil {
+			t.Fatalf("mkdir wants: %v", err)
+		}
+		_ = os.Remove(cfg.SystemdWantsLinkPath())
+		if err := os.Symlink(cfg.UnitPath(), cfg.SystemdWantsLinkPath()); err != nil {
+			t.Fatalf("symlink wants: %v", err)
+		}
+	}
+
+	// Real non-bus error (e.g. Access denied) must still fail closed and keep unit on disk.
+	writeUnitAndLink()
+	denied := &fakeRunner{
+		reply: func([]string) (string, error) {
+			return "Access denied", errors.New("exit status 1")
+		},
+	}
+	if _, err := ExecuteUninstall(cfg, denied, nil); err == nil {
+		t.Fatal("expected ExecuteUninstall to fail on non-bus error")
+	}
+	if _, err := os.Stat(cfg.UnitPath()); err != nil {
+		t.Fatalf("unit file must stay on disk after non-bus error: %v", err)
+	}
+
+	// Unreachable user bus falls back to removing both unit file and wants symlink directly.
+	for _, busMsg := range []string{
+		"Failed to connect to bus: No such file or directory",
+		"Failed to connect to user scope bus via local transport",
+		"System has not been booted with systemd as init system",
+	} {
+		writeUnitAndLink()
+		down := &fakeRunner{
+			reply: func([]string) (string, error) {
+				return busMsg, errors.New("exit status 1")
+			},
+		}
+		res, err := ExecuteUninstall(cfg, down, nil)
+		if err != nil {
+			t.Fatalf("ExecuteUninstall(%q) unexpected error: %v", busMsg, err)
+		}
+		if !res.Removed || !strings.Contains(res.Note, "unreachable") {
+			t.Fatalf("ExecuteUninstall(%q) = %+v, expected Removed=true with fallback note", busMsg, res)
+		}
+		if _, err := os.Stat(cfg.UnitPath()); !os.IsNotExist(err) {
+			t.Fatalf("unit file still present after direct fallback (%q): %v", busMsg, err)
+		}
+		if _, err := os.Lstat(cfg.SystemdWantsLinkPath()); !os.IsNotExist(err) {
+			t.Fatalf("wants symlink still present after direct fallback (%q): %v", busMsg, err)
+		}
+	}
+}
+
+func TestDefaultUninstallServiceConfigIgnoresBrokenLogDir(t *testing.T) {
+	// Point XDG_DATA_HOME at a relative path (invalid for EffectiveDataPath) to
+	// verify uninstall config resolution still succeeds.
+	t.Setenv("XDG_DATA_HOME", "relative/broken")
+	cfg, err := DefaultUninstallServiceConfig()
+	if err != nil {
+		t.Fatalf("DefaultUninstallServiceConfig failed: %v", err)
+	}
+	if cfg.Home == "" || cfg.SystemdUserDir == "" || cfg.LaunchAgentsDir == "" {
+		t.Fatalf("unexpected uninstall cfg: %+v", cfg)
+	}
+}

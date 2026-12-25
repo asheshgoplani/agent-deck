@@ -5730,7 +5730,7 @@ func handleUninstall(args []string) {
 
 	// Check for installed autostart service (systemd user unit / macOS LaunchAgent).
 	var autostartSvcCfg *autostart.ServiceConfig
-	if svcCfg, err := autostartServiceCfgFn(""); err == nil {
+	if svcCfg, err := autostartUninstallCfgFn(); err == nil {
 		svcStatus := autostart.QueryServiceStatus(svcCfg, nil)
 		if svcStatus.Installed {
 			autostartSvcCfg = &svcCfg
@@ -5860,19 +5860,17 @@ func handleUninstall(args []string) {
 	// stops cleanly and never points at a deleted binary; abort if removal
 	// fails so binaries are not removed while the service remains registered).
 	if autostartSvcCfg != nil {
-		plan, err := autostart.UninstallPlan(*autostartSvcCfg)
+		fmt.Println("Removing autostart boot service...")
+		res, err := autostart.ExecuteUninstall(*autostartSvcCfg, autostartServiceRunner, logging.ForComponent(logging.CompSession))
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: failed to plan autostart service removal: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error: failed to remove autostart service: %v\n", err)
 			fmt.Fprintln(os.Stderr, "Stopping uninstall before removing binaries or data. Fix the service state or run `agent-deck autostart uninstall` first.")
 			exitCLI(1)
 		}
-		if len(plan.Steps) > 0 {
-			fmt.Println("Removing autostart boot service...")
-			if err := plan.Execute(autostartServiceRunner, logging.ForComponent(logging.CompSession)); err != nil {
-				fmt.Fprintf(os.Stderr, "Error: failed to remove autostart service: %v\n", err)
-				fmt.Fprintln(os.Stderr, "Stopping uninstall before removing binaries or data. Fix the service state or run `agent-deck autostart uninstall` first.")
-				exitCLI(1)
-			}
+		if res.Note != "" {
+			fmt.Printf("Note: %s\n", res.Note)
+		}
+		if res.Removed {
 			fmt.Println("✓ Autostart boot service removed")
 		}
 	}
