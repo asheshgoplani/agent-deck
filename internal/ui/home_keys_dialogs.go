@@ -776,6 +776,7 @@ func (h *Home) cancelCreateDirectory() {
 	h.pendingRemoteCreate = nil
 	h.createDirName, h.createDirFromForm = "", false
 	h.confirmDialog.Hide()
+	h.newDialog.keepCommandOnShow = false // "No": nothing was created, here or on a remote
 	if fromForm {
 		h.newDialog.ReturnToPath(name)
 	}
