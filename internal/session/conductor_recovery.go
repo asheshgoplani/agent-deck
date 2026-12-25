@@ -289,16 +289,35 @@ func conductorRecoveryPromptSafe(tool, raw string) bool {
 // a screen that stands still: Claude can draw its screen anew right after a
 // restart and drop an Enter that comes in then (issue #3062). A screen that never
 // stands still, with a clock on it, is taken after conductorRecoveryStillLimit.
+// Somebody's draft refuses once the same one has shown in three looks in a row; a
+// draft that changes is never taken for an empty box.
 func waitForConductorRecoveryPrompt(target send.ComposerGuardTarget, tool string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	ready, last := 0, ""
+	occupied, held := 0, "" // looks in a row that showed held in the input box
 	var since, still time.Time
 	for time.Now().Before(deadline) {
 		raw, err := target.CapturePaneFresh()
 		if err == nil {
 			if draft, visible := conductorRecoveryReader(tool)(raw, tmux.StripANSI); visible && draft != "" {
-				return fmt.Errorf("composer occupied")
+				// A half-drawn screen can end in an old message of the conversation,
+				// which reads like a draft. Claude's draft stands in a frame.
+				ready = 0
+				switch {
+				case IsClaudeCompatible(tool) && !send.ComposerFramed(tmux.StripANSI(raw)):
+					occupied = 0
+				case occupied > 0 && draft == held:
+					occupied++
+				default:
+					occupied, held = 1, draft
+				}
+				if occupied >= 3 {
+					return fmt.Errorf("composer occupied")
+				}
+				time.Sleep(200 * time.Millisecond)
+				continue
 			}
+			occupied = 0
 			detectorTool := tool
 			if IsClaudeCompatible(tool) {
 				detectorTool = "claude"
@@ -323,7 +342,7 @@ func waitForConductorRecoveryPrompt(target send.ComposerGuardTarget, tool string
 				return nil
 			}
 		} else {
-			ready = 0
+			ready, occupied = 0, 0
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/testutil"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 func recoveryFixture(t *testing.T, conductor bool) (*Instance, string) {
@@ -235,6 +236,50 @@ func TestConductorRecoveryWaitsForAStillScreen(t *testing.T) {
 			err := waitForConductorRecoveryPrompt(pane, "claude", 10*time.Second)
 			if took := time.Since(start); err != nil || took < tc.from || took > tc.to {
 				t.Errorf("took %v, error %v; want %v to %v", took, err, tc.from, tc.to)
+			}
+		})
+	}
+}
+
+// A half-drawn screen of a restarted Claude ends in an old message, which is not a
+// draft. A draft in the box refuses once it stands, and one that changes is never taken
+// for an empty box. Nothing is typed while it looks.
+func TestConductorRecoveryTellsADraftFromAHalfDrawnScreen(t *testing.T) {
+	still := conductorRecoveryStill
+	conductorRecoveryStill = 300 * time.Millisecond
+	t.Cleanup(func() { conductorRecoveryStill = still })
+	raw, err := os.ReadFile("testdata/claude-half-drawn-after-restart.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	half, rule := string(raw), strings.Repeat("─", 40)
+	if draft, visible := conductorRecoveryReader("claude")(half, tmux.StripANSI); !visible || draft == "" {
+		t.Fatal("the old message on the recorded screen does not read like a draft")
+	}
+	box := func(text string) string {
+		return "● LAB-OK\n\n" + rule + "\n❯ " + text + "\n" + rule + "\n  ? for shortcuts\n"
+	}
+	for name, tc := range map[string]struct {
+		tool  string
+		frame func(looks int) string
+		limit time.Duration
+		want  string // of the error
+	}{
+		"half drawn once":            {"claude", func(n int) string { return map[bool]string{true: half, false: box("")}[n <= 1] }, 10 * time.Second, ""},
+		"half drawn twice":           {"claude", func(n int) string { return map[bool]string{true: half, false: box("")}[n <= 2] }, 10 * time.Second, ""},
+		"half drawn five times":      {"claude", func(n int) string { return map[bool]string{true: half, false: box("")}[n <= 5] }, 10 * time.Second, ""},
+		"half drawn in between":      {"claude", func(n int) string { return map[bool]string{true: half, false: box("")}[n == 2] }, 10 * time.Second, ""},
+		"never a frame":              {"claude", func(int) string { return half }, 2 * time.Second, "no safe empty composer"},
+		"a draft":                    {"claude", func(int) string { return box("my own words") }, 10 * time.Second, "composer occupied"},
+		"a draft, codex":             {"codex", func(int) string { return "› my own words\n\n  ? for shortcuts" }, 10 * time.Second, "composer occupied"},
+		"somebody types":             {"claude", func(n int) string { return box(strings.Repeat("word ", n) + ".") }, 2 * time.Second, "no safe empty composer"},
+		"somebody types, then stops": {"claude", func(n int) string { return box(strings.Repeat("word ", min(n, 6)) + ".") }, 10 * time.Second, "composer occupied"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pane := &fakeRecoveryPane{frame: func(looks int) (string, error) { return tc.frame(looks), nil }}
+			err := waitForConductorRecoveryPrompt(pane, tc.tool, tc.limit)
+			if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%v, want %q", err, tc.want)
 			}
 		})
 	}
