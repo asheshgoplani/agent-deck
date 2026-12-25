@@ -601,6 +601,12 @@ func BoxStillHolds(tool, content, message string) bool {
 	return false
 }
 
+// BoxUnsure reports a screen of Hermes that does not show whether its input box
+// still holds a message.
+func BoxUnsure(tool, content string) bool {
+	return strings.EqualFold(tool, "hermes") && !tmux.HermesBoxSure(content)
+}
+
 // inputBoxRefusal words a refusal before the first key for a tool of the
 // table: what is in the way, or which versions the table knows.
 func inputBoxRefusal(tool string, lines []string) string {

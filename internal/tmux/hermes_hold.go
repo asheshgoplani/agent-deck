@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -27,6 +28,32 @@ const HermesNoInputRow = "its input row is not on the screen"
 
 // HermesTurn is HermesHold's answer during a turn.
 const HermesTurn = "a turn is running"
+
+// hermesMayAsk is HermesHold's answer for a row where a question has its hint,
+// over a long text that hides the question's icon. Hermes prints such rows after
+// a turn as well.
+const hermesMayAsk = "it may be waiting for you"
+
+// HermesAsks reports whether why, an answer of HermesHold, is a question by its
+// own sign.
+func HermesAsks(why string) bool {
+	return why == "it is waiting for you" || why == "a question is open"
+}
+
+// HermesBoxSure reports a screen that shows Hermes' input box from its first row
+// on, with the prompt or the state before it. While Hermes draws its screen anew
+// a line of the conversation can stand where the box was.
+func HermesBoxSure(content string) bool {
+	box, ok := findHermesBox(content)
+	return ok && hermesPromptRow(box.rows[0])
+}
+
+// HermesBoxGuessed reports a screen whose input box is known by a line alone: no
+// status row over it and no prompt in it.
+func HermesBoxGuessed(content string) bool {
+	box, ok := findHermesBox(content)
+	return ok && box.status == "" && !hermesPromptRow(box.rows[0])
+}
 
 var (
 	// "▶ 1" in the status row: a /bg task, which can open a question at any
@@ -54,6 +81,8 @@ func HermesHold(content string) string {
 		return HermesTurn
 	case hermesTasks.MatchString(box.status):
 		return "a background task is running"
+	case slices.ContainsFunc(box.above, func(row string) bool { return strings.HasPrefix(row, "╭─ 📌 ") }):
+		return "its list of parked drafts is open" // which takes the Enter
 	}
 	return ""
 }
@@ -64,15 +93,18 @@ func HermesHold(content string) string {
 // is there all the same.
 func (b hermesBox) state() string {
 	_, prompt := HermesPromptText(b.rows[0])
-	if !prompt && b.hintAbove() {
-		return "it is waiting for you"
-	}
 	words := strings.Fields(b.rows[0])
+	first := ""
+	if len(words) > 0 {
+		first = strings.TrimSuffix(words[0], "\ufe0f")
+	}
+	alone := b.width < 64
+	if !prompt && b.hintAbove() && !(alone && HermesAsks(hermesStateIcons[first])) {
+		return hermesMayAsk
+	}
 	if len(words) == 0 {
 		return ""
 	}
-	first := strings.TrimSuffix(words[0], "\ufe0f")
-	alone := b.width < 64
 	switch {
 	case first == "●" && !prompt && b.status == "":
 		return HermesNoInputRow // a message of the conversation
@@ -135,12 +167,7 @@ type hermesBox struct {
 func findHermesBox(content string) (hermesBox, bool) {
 	lines := strings.Split(strings.TrimRight(content, " \t\r\n"), "\n")
 	last := len(lines) - 1
-	var edges []int // from the lowest
-	for i := last - 1; i >= 0 && last-i <= 32; i-- {
-		if isPiComposerRule(lines[i]) {
-			edges = append(edges, i)
-		}
-	}
+	edges := slices.DeleteFunc(hermesEdges(lines), func(i int) bool { return i == last || last-i > 32 })
 	box := func(i int) (hermesBox, bool) {
 		return hermesBox{above: lines[:i], rows: lines[i+1:], width: utf8.RuneCountInString(strings.TrimSpace(lines[i]))}, true
 	}
@@ -174,6 +201,44 @@ func hermesPromptRow(row string) bool {
 	}
 	first := strings.TrimSuffix(words[0], "\ufe0f")
 	return first != "●" && hermesStateIcons[first] != ""
+}
+
+// hermesEdges are the lines that can be the edge of the box, from the lowest on.
+// Its edges go over the whole width of the window: a line that is shorter or begins
+// further in, as under the head of a table, is text.
+func hermesEdges(lines []string) (edges []int) {
+	width := 0
+	for i := len(lines) - 1; i >= 0; i-- {
+		n := utf8.RuneCountInString(strings.TrimSpace(lines[i]))
+		if !isPiComposerRule(lines[i]) || strings.HasPrefix(lines[i], " ") || n < width {
+			continue
+		}
+		if n > width {
+			width, edges = n, nil
+		}
+		edges = append(edges, i)
+	}
+	return edges
+}
+
+// HermesHint reports a row where a question has its hint, over any line on the
+// screen that can be the upper edge of the box, or the status row above it: a line
+// of our own long text can look like that edge.
+func HermesHint(content string) bool {
+	box, _ := findHermesBox(content)
+	lines := strings.Split(strings.TrimRight(content, " \t\r\n"), "\n")
+	for _, i := range hermesEdges(lines) {
+		if i >= len(lines)-len(box.rows) {
+			continue // under the last row of the text
+		}
+		if i > 0 && strings.Contains(lines[i-1], "☤ ") {
+			i--
+		}
+		if (hermesBox{above: lines[:i]}).hintAbove() {
+			return true
+		}
+	}
+	return false
 }
 
 // hintAbove reports the row right over the box and its status row that tells

@@ -41,6 +41,16 @@ func hermesBoxTakes(raw, content string, own *ownText) (ok, pending bool) {
 	return false, strings.HasPrefix(want, held)
 }
 
+// hermesMayHide reports a question that can be open over our long text: its hint
+// is there, and the first row of the box is one of our text, which hides its icon.
+func hermesMayHide(content string, own *ownText) bool {
+	rows, _ := tmux.HermesInputRows(content)
+	if len(rows) == 0 || !tmux.HermesHint(content) {
+		return false
+	}
+	return hermesShowsEnd(rows, squash(strings.Join(rows, "")), strings.ReplaceAll(strings.TrimSpace(own.text), "\t", "^I"))
+}
+
 // hermesShowsEnd reports a box that has scrolled: its rows begin with a later
 // part of text that runs to text's end. A few letters are such a part only if
 // they are a whole line of text or the whole first row.

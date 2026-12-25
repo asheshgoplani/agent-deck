@@ -15,6 +15,8 @@ import (
 // message, a menu, or letters somebody typed in that moment, which go along. A
 // box with a text in it before gets nothing.
 func TestHermesGetsTheEnterForOurTextOnly(t *testing.T) {
+	defer func(d time.Duration) { hermesUnsureWait = d }(hermesUnsureWait)
+	hermesUnsureWait = 10 * time.Millisecond
 	read := func(name string) string {
 		raw, err := os.ReadFile("testdata/hermes_box/" + name + ".ansi")
 		if err != nil {
@@ -89,6 +91,8 @@ func TestHermesGetsTheEnterForOurTextOnly(t *testing.T) {
 		"scrolled, not to our end":        {rest, read("scrolled-grey-rest"), words + "\nplease go on, then stop", 1},
 		"scrolled, one letter alike":      {rest, read("scrolled-grey-rest"), words + " stop", 1},
 		"scrolled, text before ours":      {rest, blank("no, please go on", 6), words + "\nplease go on", 1},
+		"scrolled, a prompt in our text":  {rest, blank("❯ ls -la\ntotal 8 and\nits end", 5), words + "\n❯ ls -la\ntotal 8 and its end", 1},
+		"its last line is a prompt":       {rest, box("what does this mean\n❯"), "what does this mean\n❯", 2},
 		"a tab":                           {rest, read("tab"), "name\tvalue of the row", 2},
 		"tabs in several lines":           {rest, read("tab-lines"), "please fix this\n\tif x {\n\t\treturn y", 2},
 		"only a tab is drawn so":          {rest, box("name^Avalue"), "name\x01value", 1},
@@ -182,6 +186,8 @@ func TestHermesThemesTakeAMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func(d time.Duration) { hermesUnsureWait = d }(hermesUnsureWait)
+	hermesUnsureWait = 10 * time.Millisecond
 	at := strings.LastIndex(string(raw), "❯")
 	for sign, keys := range map[string]int{"❯": 2, "⚔": 2, "Ψ": 2, "◉": 2, "✦": 2, "coder ⚔": 2, "➤": 0} {
 		rest := string(raw)[:at] + sign + string(raw)[at+len("❯"):]
@@ -213,12 +219,52 @@ func (p *hermesFilm) CapturePaneFresh() (string, error) {
 	return p.scenes[min(int(time.Since(p.typed)/p.each), len(p.scenes)-1)], nil
 }
 
+// hermesScenes are the screens of a film of the real Hermes, one after the other.
+func hermesScenes(t *testing.T, name string) []string {
+	raw, err := os.ReadFile("testdata/hermes_box/" + name + ".txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scenes []string
+	for scene := range strings.SplitSeq("\n"+string(raw), "\n##### ") {
+		if _, screen, ok := strings.Cut(scene, "\n"); ok && screen != "" {
+			scenes = append(scenes, screen)
+		}
+	}
+	return scenes
+}
+
+// While Hermes draws its screen anew, before a turn it begins by itself and after
+// a change of the window's width, a line of the conversation or the rest of a
+// wrapped one stands where its box was. Our text waits, and goes out after that.
+func TestHermesEnterWaitsForTheNewScreen(t *testing.T) {
+	rest := hermesScenes(t, "film-width-80")[2]
+	for name, message := range map[string]string{
+		"film-turn-85": "hi GO85hgoNadhx1end", "film-width-80": "hi WD1d0n0end", "film-width-44": "hi WD2d0n0end",
+	} {
+		scenes := hermesScenes(t, name)
+		ready := scenes[0]
+		if name != "film-turn-85" {
+			ready = scenes[2]
+		}
+		if !strings.Contains(ready, "❯ "+message) {
+			t.Fatalf("%s: no box with the text in %q", name, ready)
+		}
+		for first := range scenes {
+			pane := &hermesFilm{hermesLatePane: hermesLatePane{boxPane: boxPane{before: strings.Replace(rest, "hi WD1d0n0end", "", 1)}}, each: 70 * time.Millisecond, scenes: append(scenes[first:len(scenes):len(scenes)], ready)}
+			if err := Gated(pane, GateCustom).SetHermes().SendKeysAndEnter(message); err != nil || pane.enter.IsZero() {
+				t.Errorf("%s from screen %d on: Enter pressed %v, error %v", name, first, !pane.enter.IsZero(), err)
+			}
+		}
+	}
+}
+
 // Our text waits for its Enter while Hermes draws no lines around it, as after a
 // change of the window's width, and while a turn runs that Hermes began by
 // itself. A question that opens meanwhile gets none, and the wait has an end.
 func TestHermesEnterWaitsForTheBox(t *testing.T) {
-	defer func(a, b time.Duration) { hermesNoBoxWait, hermesTurnWait = a, b }(hermesNoBoxWait, hermesTurnWait)
-	hermesNoBoxWait, hermesTurnWait = time.Second, 3*time.Second
+	defer func(a, b time.Duration) { hermesUnsureWait, hermesTurnWait = a, b }(hermesUnsureWait, hermesTurnWait)
+	hermesUnsureWait, hermesTurnWait = time.Second, 3*time.Second
 	raw, err := os.ReadFile("testdata/hermes_box/ready.ansi")
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +283,46 @@ func TestHermesEnterWaitsForTheBox(t *testing.T) {
 	// Our long text has scrolled the question's icon out of the box.
 	long := strings.Repeat("a row of our text\n", 12) + "and its last one"
 	hidden := strings.Replace(string(raw), "\n⚠ ❯", strings.Repeat("\na row of our text", 7)+"\nand its last one", 1)
+	half := rest[:at] + "❯ hel" + rest[end:]
+	list, err := os.ReadFile("../tmux/testdata/hermes_hold/drafts-no-status-80.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drafts := strings.Replace(string(list), "❯ Ctrl+S to browse 2 stashed drafts", "❯ hello", 1)
 	other := rest[:at] + "❯ no, hello" + rest[end:]
+	// A line of our long text that looks like the edge of the box, with rows of the
+	// text under it, and the same behind a row like Hermes' status row.
+	edge := "\n" + strings.Repeat("─", 80)
+	lined := func(s, line string) string {
+		at := strings.LastIndex(s, "\na row of our text\na row of our text\na row of our text\nand its last one")
+		return s[:at] + line + s[at:]
+	}
+	status := "\n ☤ lab │ 2s" + edge
+	table := "\n  Name   Size\n  ────   ────\n  a.txt  12\n  Name   Size\n────────────\n  a.txt  12"
+	noStatus := func(screen string) string {
+		var rows []string
+		for _, l := range strings.Split(screen, "\n") {
+			if !strings.Contains(l, "☤ lab │") || strings.HasSuffix(l, "☤ lab │ 2s") {
+				rows = append(rows, l)
+			}
+		}
+		return strings.Join(rows, "\n")
+	}
+	// After a change of the window's size Hermes draws neither edge nor status row
+	// for a moment.
+	const short = "\n────────────────────────────────────────────────────────────"
+	var noEdges []string
+	for _, l := range strings.Split(noStatus(lined(hidden, short)), "\n") {
+		if l != edge[1:] {
+			noEdges = append(noEdges, l)
+		}
+	}
+	prompt := strings.NewReplacer("\na row of our text\na row of our text\na row of our text\nand", "\n❯ ls -la\na row of our text\na row of our text\nand").Replace
+	answered := strings.NewReplacer("  ↑/↓ to select", "↑/↓ to select", "⏱", "⏲").Replace
+	free := answered(hidden)
+	if free == hidden {
+		t.Fatal("no hint in the question's screen")
+	}
 	// Hermes leaves out both lines and the status row; the text stays.
 	var bare []string
 	for _, l := range strings.Split(tmux.StripANSI(typed), "\n") {
@@ -246,6 +331,20 @@ func TestHermesEnterWaitsForTheBox(t *testing.T) {
 		}
 	}
 	noBox := strings.Join(bare, "\n")
+	run := func(name, message string, each time.Duration, scenes []string, sent bool) {
+		if last := scenes[len(scenes)-1]; message == "hello" && (last == hidden || last == free) {
+			message = long
+		}
+		pane := &hermesFilm{hermesLatePane: hermesLatePane{boxPane: boxPane{before: rest}}, each: each, scenes: scenes}
+		start := time.Now()
+		err := Gated(pane, GateCustom).SetHermes().SetEchoWait(300 * time.Millisecond).SendKeysAndEnter(message)
+		if !pane.enter.IsZero() != sent || (err == nil) != sent {
+			t.Errorf("%s: Enter pressed %v, error %v; want Enter %v", name, !pane.enter.IsZero(), err, sent)
+		}
+		if took := time.Since(start); took > 5*time.Second {
+			t.Errorf("%s: took %v", name, took)
+		}
+	}
 	for name, tc := range map[string]struct {
 		each   time.Duration
 		scenes []string
@@ -260,18 +359,44 @@ func TestHermesEnterWaitsForTheBox(t *testing.T) {
 		"a turn, then a question over a long text": {600 * time.Millisecond, []string{turn, hidden}, false},
 		"a turn that does not end":                 {time.Second, []string{turn}, false},
 		"a turn, then other text is there":         {600 * time.Millisecond, []string{turn, other}, false},
+		"other text for a moment":                  {600 * time.Millisecond, []string{other, typed}, true},
+		"half the text at the second look":         {100 * time.Millisecond, []string{typed, rest, rest, rest, typed}, true},
+		"the text comes slowly, then no lines":     {400 * time.Millisecond, []string{half, half, noBox, noBox, typed}, true},
+		"other text for good":                      {time.Second, []string{other}, false},
+		"a question between two unsure screens":    {300 * time.Millisecond, []string{noBox, question, noBox, typed}, false},
+		"a question at the second look":            {100 * time.Millisecond, []string{typed, question, question, question, typed}, false},
+		"a hint row over a long text, for good":    {time.Second, []string{hidden}, false},
+		"the list of drafts is open, for good":     {time.Second, []string{drafts}, false},
+		"the list of drafts, then it is closed":    {600 * time.Millisecond, []string{drafts, typed}, true},
+		"a hint row over a long text, then none":   {600 * time.Millisecond, []string{hidden, free}, true},
 	} {
-		pane := &hermesFilm{hermesLatePane: hermesLatePane{boxPane: boxPane{before: rest}}, each: tc.each, scenes: tc.scenes}
-		start, message := time.Now(), "hello"
-		if tc.scenes[len(tc.scenes)-1] == hidden {
-			message = long
-		}
-		err := Gated(pane, GateCustom).SetHermes().SetEchoWait(300 * time.Millisecond).SendKeysAndEnter(message)
-		if !pane.enter.IsZero() != tc.sent || (err == nil) != tc.sent {
-			t.Errorf("%s: Enter pressed %v, error %v; want Enter %v", name, !pane.enter.IsZero(), err, tc.sent)
-		}
-		if took := time.Since(start); took > 5*time.Second {
-			t.Errorf("%s: took %v", name, took)
-		}
+		run(name, "hello", tc.each, tc.scenes, tc.sent)
 	}
+	for name, tc := range map[string]struct {
+		screen, message string
+		sent            bool
+	}{
+		"a question over a line in our text":       {lined(hidden, edge), lined(long, edge), false},
+		"the same without a status row":            {noStatus(lined(hidden, edge)), lined(long, edge), false},
+		"a question over a status row in our text": {lined(hidden, status), lined(long, status), false},
+		"the same, its own is switched off":        {noStatus(lined(hidden, status)), lined(long, status), false},
+		"a question over a pasted prompt":          {prompt(hidden), prompt(long), false},
+		"the same, it is the box's first row":      {strings.Replace(string(raw), "\n⚠ ❯", "\n❯ ls -la"+strings.Repeat("\na row of our text", 6)+"\nand its last one", 1), strings.Repeat("a row of our text\n", 5) + "❯ ls -la\n" + strings.Repeat("a row of our text\n", 6) + "and its last one", false},
+		"a question over a table":                  {lined(hidden, table), lined(long, table), false},
+		"a table":                                  {lined(free, table), lined(long, table), true},
+		"a table, no status row":                   {noStatus(lined(free, table)), lined(long, table), true},
+		"an indented last line":                    {strings.Replace(free, "\nand its last one", "\n    and its last one", 1), long, true},
+		"such a last line, no status row":          {strings.Replace(noStatus(free), "\nand its last one", "\n    and its last one", 1), long, true},
+		"a question over such a text":              {strings.Replace(hidden, "\nand its last one", "\n    and its last one", 1), long, false},
+		"a table in the conversation":              {"a file list:" + table + "\n" + free, long, true},
+		"a table there, no status row":             {"a file list:" + table + "\n" + noStatus(free), long, true},
+		"a line in our text":                       {lined(free, edge), lined(long, edge), true},
+	} {
+		run(name, tc.message, time.Second, []string{tc.screen}, tc.sent)
+	}
+	// Made wider, the box keeps its old edges for a moment.
+	const text = "\n────────────────────────────────────────"
+	old := strings.ReplaceAll(noStatus(lined(hidden, text)), edge, edge[:1+74*len("─")])
+	run("a question, the edges still narrower", lined(long, text), time.Second, []string{old}, false)
+	run("a question while the window changes", lined(long, short), 350*time.Millisecond, []string{strings.Join(noEdges, "\n"), lined(hidden, short)}, false)
 }

@@ -780,6 +780,20 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 
 	if sawBody {
 		obs.NoteBodyArrived()
+		if strings.EqualFold(opts.tool, "hermes") {
+			// While Hermes draws its screen anew, one picture says neither that the
+			// message is gone nor that it is still there.
+			kept, unsure, last := boxKeptMessage(target, opts.tool, lastContent, message)
+			switch {
+			case kept:
+				delivery, err := composerHoldsFailure(checks)
+				return reportIfStuck(target, message, opts, delivery, err)
+			case unsure:
+				return deliveryUnverified, nil
+			}
+			lastContent = last
+			obs.Observe(send.CaptureOutcome(last, nil))
+		}
 		// The bytes demonstrably reached the pane. What that means is the
 		// observer's call (issue #1793): a composer still holding the body
 		// after Enter is a failure (the reported bug: text sitting unsent
@@ -801,7 +815,7 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 			delivery, err := composerHoldsFailure(checks)
 			return reportIfStuck(target, message, opts, delivery, err)
 		}
-		if boxKeptMessage(target, opts.tool, lastContent, message) {
+		if kept, _, _ := boxKeptMessage(target, opts.tool, lastContent, message); kept {
 			delivery, err := composerHoldsFailure(checks)
 			return reportIfStuck(target, message, opts, delivery, err)
 		}
@@ -828,21 +842,33 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 }
 
 // boxKeptWait is how long a box that still holds the message is looked at: a
-// busy program can take the Enter late.
-var boxKeptWait = 10 * time.Second
+// busy program can take the Enter late. boxUnsureWait is that time for a screen
+// that shows no input box.
+var (
+	boxKeptWait   = 10 * time.Second
+	boxUnsureWait = 3 * time.Second
+)
 
 // boxKeptMessage reports that the input box still holds the message after its
-// Enter, as with a list of files that takes the Enter for itself.
-func boxKeptMessage(target sendRetryTarget, tool, content, message string) bool {
-	for end := time.Now().Add(boxKeptWait); send.BoxStillHolds(tool, content, message); time.Sleep(250 * time.Millisecond) {
-		if time.Now().After(end) {
-			return true
+// Enter, as with a list of files that takes the Enter for itself, or, as unsure,
+// that no screen showed the box. last is the screen it went by.
+func boxKeptMessage(target sendRetryTarget, tool, content, message string) (kept, unsure bool, last string) {
+	end, unsureEnd := time.Now().Add(boxKeptWait), time.Time{}
+	for ; ; time.Sleep(250 * time.Millisecond) {
+		kept = send.BoxStillHolds(tool, content, message)
+		unsure = !kept && send.BoxUnsure(tool, content)
+		if unsure && unsureEnd.IsZero() {
+			unsureEnd = time.Now().Add(boxUnsureWait)
+		} else if !unsure {
+			unsureEnd = time.Time{}
+		}
+		if !kept && !unsure || kept && time.Now().After(end) || unsure && time.Now().After(unsureEnd) {
+			return kept, unsure, content
 		}
 		if raw, err := target.CapturePaneFresh(); err == nil {
 			content = tmux.StripANSI(raw)
 		}
 	}
-	return false
 }
 
 // longestMessageLineBytes is the length of the longest line of message.
