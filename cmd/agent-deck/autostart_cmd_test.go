@@ -323,45 +323,64 @@ func TestHandleAutostartEnableStoppedSessionNotesManualStart(t *testing.T) {
 func TestLoadAutostartLocalSessionsReconcilesStaleRunning(t *testing.T) {
 	tmp := t.TempDir()
 	profile := uniqueAutostartTestProfile(t)
+	past := time.Now().Add(-5 * time.Minute)
 
 	storage, err := session.OpenStorage(profile, session.MayCreateProfile)
 	if err != nil {
 		t.Fatalf("OpenStorage: %v", err)
 	}
-	inst := session.NewInstance("crashed-desk", tmp)
-	inst.Tool = "shell"
-	inst.Status = session.StatusRunning
-	instances := []*session.Instance{inst}
+	enabledInst := session.NewInstance("crashed-enabled", tmp)
+	enabledInst.Tool = "shell"
+	enabledInst.Status = session.StatusRunning
+	enabledInst.CreatedAt = past
+
+	disabledInst := session.NewInstance("crashed-disabled-opencode", tmp)
+	disabledInst.Tool = "opencode"
+	disabledInst.Status = session.StatusRunning
+	disabledInst.CreatedAt = past
+
+	instances := []*session.Instance{enabledInst, disabledInst}
 	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
 		_ = storage.Close()
 		t.Fatalf("SaveWithGroups: %v", err)
 	}
 	_ = storage.Close()
 
-	// Read-only load must NOT mutate state.db.
-	if _, err := loadAutostartLocalSessions(profile, false); err != nil {
-		t.Fatalf("loadAutostartLocalSessions(false): %v", err)
+	// Read-only load (nil enabledIDs) must NOT mutate state.db.
+	if _, err := loadAutostartLocalSessions(profile, nil); err != nil {
+		t.Fatalf("loadAutostartLocalSessions(nil): %v", err)
 	}
 	stCheck, loaded, _, err := loadSessionData(profile)
 	if err != nil {
 		t.Fatalf("loadSessionData: %v", err)
 	}
 	_ = stCheck.Close()
-	if len(loaded) != 1 || loaded[0].Status != session.StatusRunning {
-		t.Fatalf("read-only load should preserve stored status, got %+v", loaded)
+	for _, inst := range loaded {
+		if inst.Status != session.StatusRunning {
+			t.Fatalf("read-only load should preserve stored status for %s, got %q", inst.Title, inst.Status)
+		}
 	}
 
-	// Reconciling load heals dead running rows so group max_concurrent sees 0 held slots.
-	if _, err := loadAutostartLocalSessions(profile, true); err != nil {
-		t.Fatalf("loadAutostartLocalSessions(true): %v", err)
+	// Reconciling load heals ONLY enabled stale running rows; non-enabled rows
+	// (e.g., an OpenCode session without autostart) keep their stored status.
+	enabledIDs := map[string]struct{}{enabledInst.ID: {}}
+	if _, err := loadAutostartLocalSessions(profile, enabledIDs); err != nil {
+		t.Fatalf("loadAutostartLocalSessions(enabled): %v", err)
 	}
-	stAfter, loadedAfter, _, err := loadSessionData(profile)
+	stAfter, _, _, err := loadSessionData(profile)
 	if err != nil {
 		t.Fatalf("loadSessionData after heal: %v", err)
 	}
+	statuses, err := stAfter.GetDB().ReadAllStatuses()
 	_ = stAfter.Close()
-	if len(loadedAfter) != 1 || loadedAfter[0].Status != session.StatusError {
-		t.Fatalf("expected stale running status healed to StatusError, got %+v", loadedAfter[0].Status)
+	if err != nil {
+		t.Fatalf("ReadAllStatuses: %v", err)
+	}
+	if got := statuses[enabledInst.ID].Status; got != string(session.StatusError) {
+		t.Fatalf("expected enabled stale running row healed to StatusError, got %q", got)
+	}
+	if got := statuses[disabledInst.ID].Status; got != string(session.StatusRunning) {
+		t.Fatalf("expected non-enabled session to keep stored status %q, got %q", session.StatusRunning, got)
 	}
 }
 
@@ -386,6 +405,7 @@ func TestStaleRunningAcrossToolsStaysEligibleAfterListAndRefresh(t *testing.T) {
 	claudeNoHook := makeStale("stale-claude-no-hook", "claude")
 	claudeWaiting := makeStale("stale-claude-waiting", "claude")
 	opencodeInst := makeStale("stale-opencode", "opencode")
+	disabledOpencode := makeStale("disabled-opencode", "opencode")
 
 	// Write a non-clean-exit waiting hook status file for claudeWaiting so
 	// classifyTerminatedPaneFor would return StatusStopped on a dead pane.
@@ -406,14 +426,29 @@ func TestStaleRunningAcrossToolsStaysEligibleAfterListAndRefresh(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Remove(hookFile) })
 
-	instances := []*session.Instance{shellInst, claudeNoHook, claudeWaiting, opencodeInst}
+	instances := []*session.Instance{shellInst, claudeNoHook, claudeWaiting, opencodeInst, disabledOpencode}
 	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
 		_ = storage.Close()
 		t.Fatalf("SaveWithGroups: %v", err)
 	}
 	_ = storage.Close()
 
-	provider := cliAutostartProvider{profile: profile}
+	// Enable autostart for the four test sessions only; leave disabledOpencode off.
+	store, err := autostartStoreForProfile(profile)
+	if err != nil {
+		t.Fatalf("autostartStoreForProfile: %v", err)
+	}
+	allInfo, err := loadAutostartLocalSessions(profile, nil)
+	if err != nil {
+		t.Fatalf("loadAutostartLocalSessions(nil): %v", err)
+	}
+	for _, id := range []string{shellInst.ID, claudeNoHook.ID, claudeWaiting.ID, opencodeInst.ID} {
+		if _, err := store.Enable(id, allInfo); err != nil {
+			t.Fatalf("Enable(%s): %v", id, err)
+		}
+	}
+
+	provider := cliAutostartProvider{profile: profile, store: store}
 	if _, err := provider.ListLocalSessions(context.Background()); err != nil {
 		t.Fatalf("ListLocalSessions: %v", err)
 	}
@@ -425,6 +460,9 @@ func TestStaleRunningAcrossToolsStaysEligibleAfterListAndRefresh(t *testing.T) {
 	_ = stDB.Close()
 	if err != nil {
 		t.Fatalf("ReadAllStatuses: %v", err)
+	}
+	if got := dbStatuses[disabledOpencode.ID].Status; got != string(session.StatusRunning) {
+		t.Fatalf("disabled opencode session should keep stored status %q, got %q", session.StatusRunning, got)
 	}
 	for _, tc := range []struct {
 		name string
@@ -450,6 +488,82 @@ func TestStaleRunningAcrossToolsStaysEligibleAfterListAndRefresh(t *testing.T) {
 				t.Fatalf("%s: expected Exists=false, got %+v", tc.name, info)
 			}
 		})
+	}
+}
+
+func TestPersistStaleRunningProbeErrorLeavesRowUntouched(t *testing.T) {
+	tmp := t.TempDir()
+	profile := uniqueAutostartTestProfile(t)
+	past := time.Now().Add(-5 * time.Minute)
+
+	storage, err := session.OpenStorage(profile, session.MayCreateProfile)
+	if err != nil {
+		t.Fatalf("OpenStorage: %v", err)
+	}
+	inst := session.NewInstance("probe-err-desk", tmp)
+	inst.Tool = "shell"
+	inst.Status = session.StatusRunning
+	inst.CreatedAt = past
+	instances := []*session.Instance{inst}
+	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
+		_ = storage.Close()
+		t.Fatalf("SaveWithGroups: %v", err)
+	}
+	_ = storage.Close()
+
+	store, err := autostartStoreForProfile(profile)
+	if err != nil {
+		t.Fatalf("autostartStoreForProfile: %v", err)
+	}
+	allInfo, err := loadAutostartLocalSessions(profile, nil)
+	if err != nil {
+		t.Fatalf("loadAutostartLocalSessions(nil): %v", err)
+	}
+	if _, err := store.Enable(inst.ID, allInfo); err != nil {
+		t.Fatalf("Enable: %v", err)
+	}
+
+	origProbe := autostartProbeSessionFn
+	t.Cleanup(func() { autostartProbeSessionFn = origProbe })
+	autostartProbeSessionFn = func(*session.Instance) (bool, error) {
+		return false, errors.New("tmux has-session probe timed out")
+	}
+
+	provider := cliAutostartProvider{profile: profile, store: store}
+	if _, err := provider.ListLocalSessions(context.Background()); err == nil {
+		t.Fatal("expected ListLocalSessions to fail when tmux probe returns an error")
+	}
+
+	// Row must remain untouched in state.db when the probe fails.
+	stAfterErr, _, _, err := loadSessionData(profile)
+	if err != nil {
+		t.Fatalf("loadSessionData after probe err: %v", err)
+	}
+	statuses, err := stAfterErr.GetDB().ReadAllStatuses()
+	_ = stAfterErr.Close()
+	if err != nil {
+		t.Fatalf("ReadAllStatuses: %v", err)
+	}
+	if got := statuses[inst.ID].Status; got != string(session.StatusRunning) {
+		t.Fatalf("expected row untouched (%q) on probe error, got %q", session.StatusRunning, got)
+	}
+
+	// Next pass once the probe succeeds heals the row to StatusError.
+	autostartProbeSessionFn = func(*session.Instance) (bool, error) { return false, nil }
+	if _, err := provider.ListLocalSessions(context.Background()); err != nil {
+		t.Fatalf("ListLocalSessions after probe recovery: %v", err)
+	}
+	stRecovered, _, _, err := loadSessionData(profile)
+	if err != nil {
+		t.Fatalf("loadSessionData after recovery: %v", err)
+	}
+	statuses, err = stRecovered.GetDB().ReadAllStatuses()
+	_ = stRecovered.Close()
+	if err != nil {
+		t.Fatalf("ReadAllStatuses after recovery: %v", err)
+	}
+	if got := statuses[inst.ID].Status; got != string(session.StatusError) {
+		t.Fatalf("expected row healed to %q after probe recovers, got %q", session.StatusError, got)
 	}
 }
 

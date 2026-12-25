@@ -1125,7 +1125,9 @@ agent-deck autostart run [--once] [--watch] [--all-profiles] [--poll 15s] [--ret
 Runs the once-per-boot reconciler. By default runs a bounded boot pass (retrying
 only retryable failures up to `--max-attempts` with `--retry` backoff) and exits
 cleanly. Pass `--once` for a single immediate pass, or `--watch` for continuous
-polling.
+polling. A manual `session stop` or `autostart disable` racing in the brief
+window between the pass's final pre-start check and tmux spawn can still be
+superseded by the in-flight start.
 
 ## Worktree Commands
 

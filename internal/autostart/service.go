@@ -155,51 +155,40 @@ type ServiceConfig struct {
 
 // DefaultServiceConfig resolves ServiceConfig from the current host environment.
 func DefaultServiceConfig(profile string) (ServiceConfig, error) {
+	cfg, err := DefaultUninstallServiceConfig()
+	if err != nil {
+		return ServiceConfig{}, err
+	}
 	raw, err := os.Executable()
 	if err != nil {
 		return ServiceConfig{}, fmt.Errorf("resolve executable: %w", err)
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ServiceConfig{}, fmt.Errorf("resolve home directory: %w", err)
 	}
 	exe := raw
 	if resolved, err := filepath.EvalSymlinks(raw); err == nil {
 		exe = resolved
 	}
-	if stable := update.StableExecutablePath(raw, update.TimerInstallDirs(home)); stable != "" {
+	if stable := update.StableExecutablePath(raw, update.TimerInstallDirs(cfg.Home)); stable != "" {
 		exe = stable
 	}
 	logDir, err := agentpaths.EffectiveDataPath("logs", "logs")
 	if err != nil {
 		return ServiceConfig{}, fmt.Errorf("resolve log directory: %w", err)
 	}
-	username := ""
 	if u, err := user.Current(); err == nil {
-		username = u.Username
+		cfg.Username = u.Username
 	}
-	term := strings.TrimSpace(os.Getenv("TERM"))
-	if term == "" {
-		term = "xterm-256color"
+	cfg.Exe, cfg.LogDir = exe, logDir
+	cfg.Path = buildServicePath(exe, os.Getenv("PATH"))
+	if cfg.Term = strings.TrimSpace(os.Getenv("TERM")); cfg.Term == "" {
+		cfg.Term = "xterm-256color"
 	}
-	return ServiceConfig{
-		GOOS:            runtime.GOOS,
-		Exe:             exe,
-		UID:             os.Getuid(),
-		Username:        username,
-		Home:            home,
-		Path:            buildServicePath(exe, os.Getenv("PATH")),
-		Term:            term,
-		LogDir:          logDir,
-		LaunchAgentsDir: filepath.Join(home, "Library", "LaunchAgents"),
-		SystemdUserDir:  filepath.Join(home, ".config", "systemd", "user"),
-		ConfigHome:      unitenv.Normalize(os.Getenv(unitenv.ConfigHomeEnv)),
-		DataHome:        unitenv.Normalize(os.Getenv("XDG_DATA_HOME")),
-		CacheHome:       unitenv.Normalize(os.Getenv("XDG_CACHE_HOME")),
-		TmuxTmpDir:      unitenv.Normalize(os.Getenv("TMUX_TMPDIR")),
-		ClaudeConfigDir: sanitizeClaudeConfigDir(os.Getenv("CLAUDE_CONFIG_DIR")),
-		Profile:         strings.TrimSpace(profile),
-	}, nil
+	cfg.ConfigHome = unitenv.Normalize(os.Getenv(unitenv.ConfigHomeEnv))
+	cfg.DataHome = unitenv.Normalize(os.Getenv("XDG_DATA_HOME"))
+	cfg.CacheHome = unitenv.Normalize(os.Getenv("XDG_CACHE_HOME"))
+	cfg.TmuxTmpDir = unitenv.Normalize(os.Getenv("TMUX_TMPDIR"))
+	cfg.ClaudeConfigDir = sanitizeClaudeConfigDir(os.Getenv("CLAUDE_CONFIG_DIR"))
+	cfg.Profile = strings.TrimSpace(profile)
+	return cfg, nil
 }
 
 // DefaultUninstallServiceConfig resolves only the host paths needed to inspect
@@ -286,21 +275,13 @@ func (c ServiceConfig) PlistPath() string {
 
 func (c ServiceConfig) validateEnv() error {
 	const what = "the autostart service"
-	checks := []struct {
-		name, value string
-	}{
-		{"PATH", c.Path},
-		{"TERM", c.Term},
-		{unitenv.ConfigHomeEnv, c.ConfigHome},
-		{"XDG_DATA_HOME", c.DataHome},
-		{"XDG_CACHE_HOME", c.CacheHome},
-		{"TMUX_TMPDIR", c.TmuxTmpDir},
-		{"CLAUDE_CONFIG_DIR", c.ClaudeConfigDir},
-		{"profile", c.Profile},
-		{"executable", c.Exe},
-	}
-	for _, item := range checks {
-		if err := unitenv.Check(item.name, item.value, what); err != nil {
+	for _, item := range [][2]string{
+		{"PATH", c.Path}, {"TERM", c.Term}, {unitenv.ConfigHomeEnv, c.ConfigHome},
+		{"XDG_DATA_HOME", c.DataHome}, {"XDG_CACHE_HOME", c.CacheHome},
+		{"TMUX_TMPDIR", c.TmuxTmpDir}, {"CLAUDE_CONFIG_DIR", c.ClaudeConfigDir},
+		{"profile", c.Profile}, {"executable", c.Exe},
+	} {
+		if err := unitenv.Check(item[0], item[1], what); err != nil {
 			return err
 		}
 	}
@@ -531,19 +512,15 @@ type UninstallResult struct {
 }
 
 // ExecuteUninstall disables and removes the per-user autostart service. On
-// Linux, when the systemd user manager is unreachable (for example inside a
-// container without a user bus), it falls back to deleting the unit file and
-// its default.target.wants symlink directly and reports that in Note.
+// Linux, when the systemd user manager is unreachable, it removes the unit
+// file and default.target.wants symlink directly and reports that in Note.
 func ExecuteUninstall(c ServiceConfig, r Runner, log *slog.Logger) (UninstallResult, error) {
 	if log == nil {
 		log = autostartLog
 	}
 	plan, err := UninstallPlan(c)
-	if err != nil {
+	if err != nil || len(plan.Steps) == 0 {
 		return UninstallResult{}, err
-	}
-	if len(plan.Steps) == 0 {
-		return UninstallResult{Removed: false}, nil
 	}
 	if c.GOOS != "linux" {
 		if err := plan.Execute(r, log); err != nil {
@@ -551,7 +528,6 @@ func ExecuteUninstall(c ServiceConfig, r Runner, log *slog.Logger) (UninstallRes
 		}
 		return UninstallResult{Removed: true}, nil
 	}
-
 	removeDirect := func() error {
 		for _, p := range []string{c.SystemdWantsLinkPath(), c.UnitPath()} {
 			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
@@ -560,7 +536,6 @@ func ExecuteUninstall(c ServiceConfig, r Runner, log *slog.Logger) (UninstallRes
 		}
 		return nil
 	}
-
 	out, err := r.Run("systemctl", "--user", "disable", "--now", SystemdServiceName)
 	if err != nil {
 		if systemdUserBusUnavailable(out, err) {
@@ -568,10 +543,7 @@ func ExecuteUninstall(c ServiceConfig, r Runner, log *slog.Logger) (UninstallRes
 				return UninstallResult{}, rmErr
 			}
 			log.Info("autostart_uninstall_direct_fallback", slog.String("unit", c.UnitPath()))
-			return UninstallResult{
-				Removed: true,
-				Note:    "systemd user manager unreachable; removed unit file and default.target.wants symlink directly",
-			}, nil
+			return UninstallResult{Removed: true, Note: "systemd user manager unreachable; removed unit file and default.target.wants symlink directly"}, nil
 		}
 		if !systemdUnitAbsent(out, err) {
 			return UninstallResult{}, fmt.Errorf("disable autostart service: systemctl --user disable --now %s failed: %w (%s)", SystemdServiceName, err, strings.TrimSpace(out))
@@ -580,13 +552,9 @@ func ExecuteUninstall(c ServiceConfig, r Runner, log *slog.Logger) (UninstallRes
 	if err := removeDirect(); err != nil {
 		return UninstallResult{}, err
 	}
-	out, err = r.Run("systemctl", "--user", "daemon-reload")
-	if err != nil {
+	if out, err = r.Run("systemctl", "--user", "daemon-reload"); err != nil {
 		if systemdUserBusUnavailable(out, err) {
-			return UninstallResult{
-				Removed: true,
-				Note:    "systemd user manager unreachable during daemon-reload; removed unit file and default.target.wants symlink directly",
-			}, nil
+			return UninstallResult{Removed: true, Note: "systemd user manager unreachable during daemon-reload; removed unit file and default.target.wants symlink directly"}, nil
 		}
 		return UninstallResult{}, fmt.Errorf("reload systemd: systemctl --user daemon-reload failed: %w (%s)", err, strings.TrimSpace(out))
 	}
@@ -617,13 +585,10 @@ func QueryServiceStatus(c ServiceConfig, r Runner) ServiceStatus {
 			st.Installed = true
 			if r != nil {
 				enOut, enErr := r.Run("systemctl", "--user", "is-enabled", SystemdServiceName)
-				if enErr == nil && strings.TrimSpace(enOut) == "enabled" {
-					st.Enabled = true
-				}
+				st.Enabled = enErr == nil && strings.TrimSpace(enOut) == "enabled"
 				actOut, actErr := r.Run("systemctl", "--user", "is-active", SystemdServiceName)
-				if actErr == nil && strings.TrimSpace(actOut) == "active" {
-					st.Active = true
-				} else if enErr != nil && actErr != nil && strings.TrimSpace(enOut) == "" && strings.TrimSpace(actOut) == "" {
+				st.Active = actErr == nil && strings.TrimSpace(actOut) == "active"
+				if enErr != nil && actErr != nil && strings.TrimSpace(enOut) == "" && strings.TrimSpace(actOut) == "" {
 					st.Note = "systemd user session unavailable"
 				}
 			}
