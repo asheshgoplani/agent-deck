@@ -1194,6 +1194,21 @@ func (g *GatedPane) SendEnterChecked(before func() error) error {
 	})
 }
 
+// SendEnterLast is SendEnter with last as the final look before the key, after
+// the gate's own.
+func (g *GatedPane) SendEnterLast(last func() error) error {
+	t, err := g.transport()
+	if err != nil {
+		return err
+	}
+	return t.SendEnterChecked(func() error {
+		if err := g.judge(t, stageBareEnter); err != nil {
+			return err
+		}
+		return last()
+	})
+}
+
 // SendKeysChunked types content without pressing Enter (a draft), gated
 // before every batch.
 func (g *GatedPane) SendKeysChunked(content string) error {

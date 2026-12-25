@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -347,6 +348,27 @@ func deliverToConductorPaneAttributed(p conductorPane, msg string, ownPasteMarke
 	return deliverToConductorPaneForTool(p, conductorPaneTool(p), msg, ownPasteMarker, maxChecks, checkDelay)
 }
 
+// pressAgain presses Enter once more while still accepts the pane in a look right
+// before the key. A pane it does not accept gets no key, which is no error.
+func pressAgain(p conductorPane, still func(raw string) bool) error {
+	last, ok := p.(interface{ SendEnterLast(func() error) error })
+	if !ok {
+		return p.SendEnter()
+	}
+	gone := false
+	err := last.SendEnterLast(func() error {
+		raw, err := p.CapturePaneFresh()
+		if gone = err != nil || !still(raw); gone {
+			return errors.New("the input box does not hold the message any more")
+		}
+		return nil
+	})
+	if gone {
+		return nil
+	}
+	return err
+}
+
 // deliverToConductorPaneForTool types msg and confirms it was submitted.
 //
 // It re-presses Enter only when the pane positively shows the conductor's
@@ -399,7 +421,13 @@ func deliverToConductorPaneForTool(p conductorPane, tool, msg string, ownPasteMa
 				// No composer identified: no key.
 			case send.DraftIsOurMessage(typed, msg):
 				sawUnsent = true
-				if err := p.SendEnter(); err != nil {
+				if err := pressAgain(p, func(raw string) bool {
+					draft, visible := conductorDraftReader(tool)(raw, tmux.StripANSI)
+					if tool != session.ConductorAgentPi {
+						draft, _ = send.CodexComposerInput(raw, tmux.StripANSI)
+					}
+					return visible && send.DraftIsOurMessage(draft, msg)
+				}); err != nil {
 					return fmt.Errorf("retry enter: %w", err)
 				}
 			case draft == "":
@@ -423,7 +451,9 @@ func deliverToConductorPaneForTool(p conductorPane, tool, msg string, ownPasteMa
 			// prompt suggestion that echoes msg is not our stuck message: it
 			// falls through to the "composer rendered" arm, never an Enter.
 			sawUnsent = true
-			if err := p.SendEnter(); err != nil {
+			if err := pressAgain(p, func(raw string) bool {
+				return attrib.BoxShowsOurs(send.Captured(raw), tmux.StripANSI)
+			}); err != nil {
 				return fmt.Errorf("retry enter: %w", err)
 			}
 		case conductorComposerHoldsPasteMarker(raw):

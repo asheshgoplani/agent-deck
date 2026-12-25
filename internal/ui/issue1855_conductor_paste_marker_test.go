@@ -60,9 +60,10 @@ func TestIssue1855_ConductorDispatch_OwnPasteMarkerIsNotSubmitted(t *testing.T) 
 // arm was silently skipping.
 func TestIssue1855_ConductorDispatch_AttributedPasteMarkerIsRecovered(t *testing.T) {
 	p := &fakeConductorPane{captures: []string{
-		markerComposer(), // our collapsed body, Enter swallowed -> nudge
-		markerComposer(), // still unsent -> nudge again
-		emptyComposer(),  // accepted
+		// Each nudge looks twice: at the check, and right before the key.
+		markerComposer(), markerComposer(), // our collapsed body, Enter swallowed -> nudge
+		markerComposer(), markerComposer(), // still unsent -> nudge again
+		emptyComposer(), // accepted
 	}}
 
 	err := deliverToConductorPaneAttributed(p, conductorDispatchMessage, true, 40, 0)

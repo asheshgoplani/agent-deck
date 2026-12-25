@@ -282,9 +282,14 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 		return nil
 	}
 
-	// Verify the agent accepted Enter and began processing.
+	return confirmFirstMessage(pane, i.tmuxSession.GetStatus, message, composerPasteFreeBeforeSend, 300*time.Millisecond)
+}
+
+// confirmFirstMessage verifies that the agent accepted Enter and began
+// processing message, and presses Enter again while the message is still in
+// its input box.
+func confirmFirstMessage(pane *send.GatedPane, status func() (string, error), message string, composerPasteFreeBeforeSend bool, verifyDelay time.Duration) error {
 	const verifyRetries = 50
-	const verifyDelay = 300 * time.Millisecond
 	const activeSuccessThreshold = 2
 	const waitingAfterActiveThreshold = 2
 	waitingNoMarkerChecks := 0
@@ -311,7 +316,7 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 		if paneNow.OK {
 			unsentPromptDetected = send.ComposerHoldsPasteMarker(captured, tmux.StripANSI) || send.ComposerHoldsUnsentMessage(captured, message, tmux.StripANSI)
 		}
-		verifiedStatus, statusErr := i.tmuxSession.GetStatus()
+		verifiedStatus, statusErr := status()
 
 		if unsentPromptDetected {
 			waitingNoMarkerChecks = 0

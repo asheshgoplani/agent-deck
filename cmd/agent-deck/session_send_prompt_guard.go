@@ -204,6 +204,21 @@ func (g *promptGuardTarget) SendKeysAndEnterChecked(keys string, _ func() (strin
 	})
 }
 
+// SendEnterLast is SendEnter with last as the final look before the key. The
+// guard looks first, as in SendEnter: its refusal ends the send.
+func (g *promptGuardTarget) SendEnterLast(last func() error) error {
+	if err := g.authorizeBatch(); err != nil {
+		return err
+	}
+	if sender, ok := g.sendRetryTarget.(interface{ SendEnterLast(func() error) error }); ok {
+		return sender.SendEnterLast(last)
+	}
+	if err := last(); err != nil {
+		return err
+	}
+	return g.sendRetryTarget.SendEnter()
+}
+
 func (g *promptGuardTarget) SendEnter() error {
 	if sender, ok := g.sendRetryTarget.(interface{ SendEnterChecked(func() error) error }); ok {
 		return sender.SendEnterChecked(g.authorizeBatch)

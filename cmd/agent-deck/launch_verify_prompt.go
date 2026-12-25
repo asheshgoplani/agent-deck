@@ -141,7 +141,7 @@ func verifyPromptConsumedAfterLaunchAttributed(
 		// recovery — retyping the message would append a second copy of the
 		// prompt behind the marker and submit both. The Enter goes through
 		// the input gate like every other key (target is a send.Gated pane).
-		_ = target.SendEnter()
+		attrib.NudgeEnter(target, capture, tmux.StripANSI)
 	} else {
 		// Typing replaces a prompt suggestion; with one shown, Enter follows
 		// only once the composer holds our message instead of it. The

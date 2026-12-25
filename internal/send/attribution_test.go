@@ -2,6 +2,7 @@ package send
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -163,10 +164,59 @@ func TestNudgeEnter_PressesOnlyWhenAttributable(t *testing.T) {
 	if presses != 0 {
 		t.Fatalf("expected no Enter presses, got %d", presses)
 	}
-	if !attrib().NudgeEnter(presser, Captured(pane(fixtureEmptyComposer)), stripANSI) || presses != 1 {
-		t.Fatalf("NudgeEnter must press when the composer is empty (presses=%d)", presses)
+	if attrib().NudgeEnter(presser, Captured(pane(fixtureEmptyComposer)), stripANSI) || presses != 0 {
+		t.Fatal("NudgeEnter must not press into an empty input box")
+	}
+	if attrib().NudgeEnter(presser, Captured("plain output, no input box\n"), stripANSI) || presses != 0 {
+		t.Fatal("NudgeEnter must not press where no input box can be read")
+	}
+	if !attrib().NudgeEnter(presser, Captured(pane("\x1b[39m❯ "+attribMessage)), stripANSI) || presses != 1 {
+		t.Fatalf("our message in the box must get its Enter (presses=%d)", presses)
 	}
 }
+
+// A part of a long message in the box is not the message: the rest may still be
+// coming.
+func TestNudgeEnter_NeedsTheWholeMessage(t *testing.T) {
+	lines := strings.Split(strings.TrimSpace(strings.Repeat("a line of the message\n", 40)), "\n")
+	message := strings.Join(lines, "\n") + "\nthe end"
+	box := func(text string) string { return pane("\x1b[39m❯ " + strings.ReplaceAll(text, "\n", "\n  ")) }
+	for name, tc := range map[string]struct {
+		text string
+		want bool
+	}{
+		"whole":        {message, true},
+		"first line":   {lines[0], false},
+		"all but last": {strings.Join(lines, "\n"), false},
+		"one letter":   {message[:len(message)-1], false},
+		"more text":    {message + "\nand a person's line", false},
+	} {
+		presses := 0
+		p := enterPresserFunc(func() error { presses++; return nil })
+		if got := (EnterAttribution{Message: message}).NudgeEnter(p, Captured(box(tc.text)), stripANSI); got != tc.want {
+			t.Errorf("%s: pressed=%v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// The box is looked at once more right before the key.
+func TestNudgeEnter_LooksAgainBeforeTheKey(t *testing.T) {
+	held := pane("\x1b[39m❯ " + attribMessage)
+	for name, now := range map[string]string{"still there": held, "gone": pane(fixtureEmptyComposer)} {
+		p := &lookedAtPane{now: now}
+		if pressed := attrib().NudgeEnter(p, Captured(held), stripANSI); pressed != (now == held) || p.enters != map[bool]int{true: 1}[pressed] {
+			t.Errorf("%s: pressed=%v, %d key(s)", name, pressed, p.enters)
+		}
+	}
+}
+
+type lookedAtPane struct {
+	now    string
+	enters int
+}
+
+func (p *lookedAtPane) CapturePaneFresh() (string, error) { return p.now, nil }
+func (p *lookedAtPane) SendEnter() error                  { p.enters++; return nil }
 
 type enterPresserFunc func() error
 
