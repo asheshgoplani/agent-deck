@@ -606,6 +606,25 @@ func (i *Instance) CreateForkedPiInstanceWithOptions(
 	return forked, cmd, nil
 }
 
+// RebuildForkForSandbox recomputes forked's start command after the caller gave
+// it a sandbox, for the tools whose command depends on that; the command was
+// built before the fork had one. A codex fork with instruction files would
+// otherwise point at an identity file on this host, or read its staged copy
+// there, and neither exists in the container.
+func (i *Instance) RebuildForkForSandbox(forked *Instance) error {
+	switch {
+	case forked.Tool == "pi":
+		return i.RebuildPiForkCommand(forked)
+	case IsCodexCompatible(forked.Tool) && len(forked.InstructionsFiles) > 0:
+		cmd, err := i.buildCodexForkCommandForTarget(forked, forked.Command)
+		if err != nil {
+			return err
+		}
+		forked.ForkStartCommand = cmd
+	}
+	return nil
+}
+
 // RebuildPiForkCommand recomputes forked's start command after the caller changed
 // what a launch exports (a fork given a sandbox after it was created): a sandboxed
 // pi never exports the host socket, and the flag is recorded false.

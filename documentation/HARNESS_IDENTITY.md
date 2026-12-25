@@ -119,6 +119,7 @@ Any other value reads as `"pointer"`. SSH and sandboxed Codex sessions are
 not affected: the block reaches the remote or container side only through
 the launch command (the `printf` payload that writes the file there), so it
 is on this host's command line either way and a pointer would not remove it.
+This includes the first launch of a fork into a sandbox.
 Without `identity_append_file` and instruction files, the setting changes
 nothing.
 
