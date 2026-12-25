@@ -2435,6 +2435,7 @@ type ShellSettings struct {
 	// an interactive shell at the same cwd instead of the pane dying / the TUI
 	// auto-restarting. This restores the pre-#503 workflow: exit → do shell-only
 	// work (aws-vault exec, direnv, …) → `claude --resume` the same session.
+	// Does not apply to conductor sessions, over ssh or in a sandbox.
 	// Default: false (opt-in). Issue #1161, design doc
 	// docs/decisions/1161-exit-to-shell-then-resume.md.
 	ExitToShell *bool `toml:"exit_to_shell,omitempty"`

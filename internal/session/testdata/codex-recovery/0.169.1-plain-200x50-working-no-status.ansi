@@ -1,0 +1,50 @@
+
+  [38;2;99;168;248m>_ [1m[39mOpenAI Codex[0;2m (v0.169.1)[0m
+     [2m~/.local/share/agent-deck/conductor/ops[0m
+
+[38;2;238;238;238m[48;2;68;68;68m [39m
+[1;2m[38;2;238;238;238m› [0m[38;2;238;238;238m[48;2;68;68;68m[CONDUCTOR RECOVERY] Run one bounded recovery turn: drain your durable inbox with agent-deck inbox drain self --json; read ./state.json and saved task/handoff records; reconcile them with live[39m
+[38;2;238;238;238m  child sessions and external completion receipts. Continue only already-authorized unfinished work. Do not repeat completed actions, resend delivered messages, or relaunch work already running.[39m
+[38;2;238;238;238m  Preserve completion/dedup records. Report blockers; if nothing actionable remains, wait. Recovery token: 7035b18e-1798077034.[39m
+[38;2;238;238;238m [39m
+[49m
+[2m• [0mLAB-OK
+
+[2m  Worked for 2s • 01:50
+[0m
+[38;2;238;238;238m[48;2;68;68;68m [39m
+[1;2m[38;2;238;238;238m› [0m[38;2;238;238;238m[48;2;68;68;68mshort after recovery csdacbb0c0[39m
+[38;2;238;238;238m [39m
+[49m
+[2m• [0mLAB-OK
+
+[2m  Worked for 2s • 01:51
+[0m
+[38;2;238;238;238m[48;2;68;68;68m [39m
+[1;2m[38;2;238;238;238m› [0m[38;2;238;238;238m[48;2;68;68;68msecond after recovery ctdacbb0c0[39m
+[38;2;238;238;238m [39m
+[49m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[1m[38;2;242;242;242m•[0m [2mWorking[0m [2m(0s • [0;1mesc[0;2m to interrupt)[0m
+
+
+[1m›[0m [2mAsk Codex to do anything[0m
+
+  [1m←[0m for agents · [1m?[0m for shortcuts                                                                                                                          100% context left · ⚠ [38;2;196;167;103m3 warnings[39m · [1mf2[0m to view

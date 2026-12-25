@@ -3532,6 +3532,7 @@ Run commands: agent-deck remote <name> <command> [arguments]
   recall timeline/follow/search/sessions/show/context/export/status, events follow, session send-status,
   session queue list/release/cancel (queue entry IDs; --json supported),
   session send-keys <id|title> --named-key KEY | --text TEXT | --enter (one key per call; Escape interrupts),
+  session command <id|title> "/model <model>" [--json] [--timeout D] [--wait-idle D] (/model only),
   session ownership inspect <id> [--json] (read-only receipt),
   triggers (read-only list: --session/--kind/--health/--all/--json),
   events publish forwards the Mac app's replies only (macapp.open.ack, macapp.browser.response,

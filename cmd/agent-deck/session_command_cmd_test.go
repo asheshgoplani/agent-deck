@@ -96,3 +96,116 @@ func TestReadDefaultModel_RetriesAHalfWrittenFile(t *testing.T) {
 		t.Fatalf("readDefaultModel = %+v after %d reads, want the second read", got, reads)
 	}
 }
+
+func TestPersistSwitchedModel_RefusesOddNamesAndSurvivesRestart(t *testing.T) {
+	e := newDeliveryEnv(t)
+	// Wrap the fake claude binary to log each argv element one-per-line so we
+	// prove quoting preserved provider IDs (including ':'/'/'/'@' and ARNs) as
+	// a single argument without shell splitting or expansion.
+	argvLog := filepath.Join(e.root, "claude-argv.log")
+	claudeBin := filepath.Join(e.root, "fakebin", "claude")
+	origScript, err := os.ReadFile(claudeBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loggedScript := "#!/bin/sh\nfor a in \"$@\"; do printf 'ARG:%s\\n' \"$a\"; done >> " + argvLog + "\n" + strings.TrimPrefix(string(origScript), "#!/bin/sh\n")
+	writeFile(t, claudeBin, loggedScript, 0o700)
+
+	f := e.startFake("model-restart", "idle", "")
+	e.mustRun("session", "stop", f.id)
+
+	// Point loadSessionData at e's isolated HOME/XDG so persistSwitchedModel
+	// operates on the exact profile that `session restart` reads.
+	t.Setenv("HOME", e.root)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(e.root, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(e.root, "data"))
+
+	// Odd-bracket, multi-word, default, and leading-'-' tokens must never be persisted for restart.
+	for _, odd := range []string{
+		"opus(x)", "opus fable", "default junk", "default[1m]", "Haiku 5.5",
+		"-opus", "--dangerously-skip-permissions",
+		"-arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-4-6-v1:0",
+		"anthropic/claude-opus-4-6(x)",
+	} {
+		res := slashcmd.Result{OK: true, Command: "/model " + odd}
+		persistSwitchedModel(deliveryE2EProfile, f.id, odd, &res)
+		if !strings.Contains(strings.Join(res.Evidence, " "), "model not stored for restart") {
+			t.Fatalf("persistSwitchedModel(%q) must refuse to store odd/dash name, got steps=%v evidence=%v", odd, res.Steps, res.Evidence)
+		}
+	}
+
+	// Restarting after refused odd/dash names must NOT pass any --model flag.
+	_ = os.WriteFile(argvLog, nil, 0o600)
+	e.mustRun("session", "restart", "--if-stopped", "--json", f.id)
+	argsBytes, err := os.ReadFile(argvLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(argsBytes), "ARG:--model\n") {
+		t.Fatalf("restart must not pass --model after refused names, got argv:\n%s", string(argsBytes))
+	}
+	e.mustRun("session", "stop", f.id)
+
+	// A valid Claude --model alias is stored and passed to `claude --model opus` on restart.
+	res := slashcmd.Result{OK: true, Command: "/model opus"}
+	persistSwitchedModel(deliveryE2EProfile, f.id, "opus", &res)
+	if !strings.Contains(strings.Join(res.Steps, " "), "stored opus as the session's model") {
+		t.Fatalf("persistSwitchedModel(opus) did not store model: steps=%v evidence=%v", res.Steps, res.Evidence)
+	}
+	_ = os.WriteFile(argvLog, nil, 0o600)
+	e.mustRun("session", "restart", "--if-stopped", "--json", f.id)
+	argsBytes, err = os.ReadFile(argvLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(argsBytes), "ARG:--model\nARG:opus\n") {
+		t.Fatalf("restart after persisting opus must pass --model opus, got argv:\n%s", string(argsBytes))
+	}
+	e.mustRun("session", "stop", f.id)
+
+	// Custom and provider model IDs (plain custom names, Bedrock, OpenRouter,
+	// Vertex, ARN) are stored and shell-quoted cleanly as a single argv token
+	// after --model on restart.
+	arn := "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-4-6-v1:0"
+	for _, providerID := range []string{
+		"kimi-k2",
+		"deepseek-chat",
+		"qwen3-coder",
+		"claude-opus-4-6-v1",
+		"us.anthropic.claude-opus-4-6-v1:0",
+		"anthropic.claude-sonnet-4-5-20250929-v1:0",
+		"anthropic/claude-opus-4-6",
+		"claude-opus-4-6@20250514",
+		arn,
+	} {
+		res = slashcmd.Result{OK: true, Command: "/model " + providerID}
+		persistSwitchedModel(deliveryE2EProfile, f.id, providerID, &res)
+		if !strings.Contains(strings.Join(res.Steps, " "), "stored "+providerID+" as the session's model") {
+			t.Fatalf("persistSwitchedModel(%q) did not store provider ID: steps=%v evidence=%v", providerID, res.Steps, res.Evidence)
+		}
+	}
+	// Verify the last stored ARN travels quoted intact as a single argv element on restart.
+	_ = os.WriteFile(argvLog, nil, 0o600)
+	e.mustRun("session", "restart", "--if-stopped", "--json", f.id)
+	argsBytes, err = os.ReadFile(argvLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(argsBytes), "ARG:--model\nARG:"+arn+"\n") {
+		t.Fatalf("restart after persisting ARN must pass quoted single token, got argv:\n%s", string(argsBytes))
+	}
+	e.mustRun("session", "stop", f.id)
+
+	// "default" clears the stored model so restart omits --model.
+	res = slashcmd.Result{OK: true, Command: "/model default"}
+	persistSwitchedModel(deliveryE2EProfile, f.id, "default", &res)
+	_ = os.WriteFile(argvLog, nil, 0o600)
+	e.mustRun("session", "restart", "--if-stopped", "--json", f.id)
+	argsBytes, err = os.ReadFile(argvLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(argsBytes), "ARG:--model\n") {
+		t.Fatalf("restart after persisting default must omit --model, got argv:\n%s", string(argsBytes))
+	}
+}

@@ -728,6 +728,7 @@ type Instance struct {
 	// non-nil → force on/off for this session regardless of config. When on
 	// and the tool is a built-in agent, the spawn command is wrapped so that
 	// exiting the agent drops the pane to an interactive shell at the same cwd.
+	// Does not apply to conductor sessions.
 	ExitToShell *bool `json:"exit_to_shell,omitempty"`
 
 	// LaunchShell is the per-session override for the [shell] launch_shell
@@ -762,6 +763,9 @@ type Instance struct {
 
 	// One-shot prompt path claimed by cleanup at the end of this spawn.
 	spawnPromptPath atomic.Pointer[string]
+	// codexLaunch carries the staged state of the last Codex launch command
+	// built on this instance so wrapLaunchShell never re-parses command text.
+	codexLaunch codexLaunchState
 
 	paneDeadExitStatusForTest func() (int, bool) // nil uses tmuxSession.PaneDeadExitStatus
 
@@ -1945,6 +1949,10 @@ func (i *Instance) start(fresh bool) (startErr error) {
 		command = i.buildOMPCommand(i.Command)
 	case i.Tool == "copilot":
 		command = i.buildCopilotCommand(i.Command)
+	case i.Tool == "crush":
+		// Same line as StartWithMessage and restart, so a first start gets the
+		// env prelude and this session's AGENTDECK_* too.
+		command = i.buildCrushCommand(i.Command)
 	case i.Tool == "muse":
 		command = i.buildMuseCommand(i.Command)
 	case i.Tool == "cursor":
@@ -2030,6 +2038,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	}
 	noteFreshStart(i, time.Now()) // #2954: before the spawn, so the daemon judges its boot
 	i.armTmuxDiagnosticRedaction()
+	i.dropInheritedEnv()
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
 		// #1580: persist the tmux-level failure so the preview / session show /
@@ -2474,6 +2483,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	}
 	noteFreshStart(i, time.Now()) // #2954, sister path to Start()
 	i.armTmuxDiagnosticRedaction(message)
+	i.dropInheritedEnv()
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
 		// #1580: persist the tmux-level failure (sister path to Start()).

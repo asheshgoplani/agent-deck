@@ -59,6 +59,10 @@ func moveIntoWorktree(t *testing.T, repo, projectsRoot, name, content string, ma
 	return wt
 }
 
+// issue3326ExecEnv is the strip in front of the Claude binary
+// (claudeExecEnvPrefix) for these non-owning sessions.
+const issue3326ExecEnv = "env -u TELEGRAM_STATE_DIR -u TELEGRAM_BOT_TOKEN -u CLAUDE_JOB_DIR "
+
 func newIssue3326Instance(repo string) *Instance {
 	inst := NewInstance("issue-3326", repo)
 	inst.Tool = "claude"
@@ -73,7 +77,7 @@ func TestIssue3326_RestartResumesConversationMovedIntoWorktree(t *testing.T) {
 	inst := newIssue3326Instance(repo)
 	cmd := inst.buildClaudeResumeCommand()
 
-	want := "cd " + shellescape.Quote(wt) + " && exec claude --resume " + issue3326ID
+	want := "cd " + shellescape.Quote(wt) + " && exec " + issue3326ExecEnv + "claude --resume " + issue3326ID
 	if !strings.Contains(cmd, want) {
 		t.Fatalf("restart must resume the moved conversation from its worktree\nwant substring: %q\ngot: %q", want, cmd)
 	}
@@ -141,7 +145,7 @@ func TestIssue3326_UnchangedWhenTranscriptIsInRepo(t *testing.T) {
 	}
 
 	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
-	if !strings.Contains(cmd, "exec claude --resume "+issue3326ID) || strings.Contains(cmd, " && exec") {
+	if !strings.Contains(cmd, "exec "+issue3326ExecEnv+"claude --resume "+issue3326ID) || strings.Contains(cmd, " && exec") {
 		t.Fatalf("a transcript under the repo key must resume as before, got %q", cmd)
 	}
 	// Review round 1 (F1): the worktree copy is not silently ignored.
@@ -153,7 +157,7 @@ func TestIssue3326_UnchangedWhenTranscriptIsInRepo(t *testing.T) {
 func TestIssue3326_NeverUsedSessionStartsFreshWithoutNotice(t *testing.T) {
 	repo, _ := setupIssue3326Repo(t)
 	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
-	if !strings.Contains(cmd, "exec claude --session-id "+issue3326ID) {
+	if !strings.Contains(cmd, "exec "+issue3326ExecEnv+"claude --session-id "+issue3326ID) {
 		t.Fatalf("a session with no transcript anywhere starts fresh, got %q", cmd)
 	}
 	if strings.Contains(cmd, "agent-deck:") {
@@ -417,7 +421,7 @@ func TestIssue3326_LongFirstLineStillResumesFromWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
-	if !strings.Contains(cmd, "cd "+shellescape.Quote(wt)+" && exec claude --resume "+issue3326ID) {
+	if !strings.Contains(cmd, "cd "+shellescape.Quote(wt)+" && exec "+issue3326ExecEnv+"claude --resume "+issue3326ID) {
 		t.Fatalf("a long first record must not hide the conversation, got %q", cmd)
 	}
 }
@@ -520,7 +524,7 @@ func TestIssue3326_EmptyWorktreeStartsFreshWithoutNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
-	if !strings.Contains(cmd, "exec claude --session-id "+issue3326ID) || strings.Contains(cmd, "agent-deck:") {
+	if !strings.Contains(cmd, "exec "+issue3326ExecEnv+"claude --session-id "+issue3326ID) || strings.Contains(cmd, "agent-deck:") {
 		t.Fatalf("an empty worktree must not change the fresh start, got %q", cmd)
 	}
 }
@@ -546,7 +550,7 @@ func TestIssue3326_DottedDirNameStillResumesMovedConversation(t *testing.T) {
 	wt := moveIntoWorktree(t, repo, projectsRoot, "feature-x", "hello from the dotted folder", true)
 
 	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
-	want := "cd " + shellescape.Quote(wt) + " && exec claude --resume " + issue3326ID
+	want := "cd " + shellescape.Quote(wt) + " && exec " + issue3326ExecEnv + "claude --resume " + issue3326ID
 	if !strings.Contains(cmd, want) {
 		t.Fatalf("a session folder named release..backup must still resume the moved conversation\nwant substring: %q\ngot: %q", want, cmd)
 	}
@@ -578,7 +582,7 @@ func TestIssue3326_DottedDirNameDoesNotInventWorktreeNotice(t *testing.T) {
 	}
 
 	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
-	if !strings.Contains(cmd, "exec claude --resume "+issue3326ID) || strings.Contains(cmd, " && exec") {
+	if !strings.Contains(cmd, "exec "+issue3326ExecEnv+"claude --resume "+issue3326ID) || strings.Contains(cmd, " && exec") {
 		t.Fatalf("a transcript under the session folder must resume as before, got %q", cmd)
 	}
 	if strings.Contains(cmd, "not a clean absolute path") || strings.Contains(cmd, "another copy") {
