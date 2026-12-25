@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/mattn/go-runewidth"
+
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 )
 
@@ -25,7 +27,7 @@ var gateLog = logging.ForComponent(logging.CompSession)
 func ompComposerAtBottom(content string, ours []bool) bool {
 	lines := trimmedLines(content)
 	top := ompEditorTop(lines)
-	if top < 0 {
+	if top < 0 || ompCovered(lines, top) {
 		return false
 	}
 	for i := top + 2; i < len(lines); i++ {
@@ -39,17 +41,41 @@ func ompComposerAtBottom(content string, ours []bool) bool {
 // ompEditorTop is the index of OMP's status rule above its "╰─" input row,
 // or -1.
 func ompEditorTop(lines []string) int {
-	for i := len(lines) - 1; i >= 1 && i >= len(lines)-12; i-- {
+	for i := len(lines) - 1; i >= 1; i-- {
 		if !strings.HasPrefix(strings.TrimLeft(lines[i], " "), "╰─") {
 			continue
 		}
 		above := lines[i-1]
-		if strings.Contains(above, "─────") && !composerFrameLine(above) {
+		if (strings.Contains(above, "▶─") || strings.Contains(above, "─────") && i >= len(lines)-12) && !composerFrameLine(above) {
 			return i - 1
 		}
 		return -1
 	}
 	return -1
+}
+
+// ompCovered reports that something stands on OMP's status row at top, over the
+// input box, which stays on the screen: a question, a picker or anything else
+// we do not know. At rest that row is empty but for the session's name, which
+// ends at the right edge, far from the left one or under an empty row; in a turn, when the status row starts with a spinner,
+// it says "⎋ Working…".
+func ompCovered(lines []string, top int) bool {
+	if top == 0 {
+		return true
+	}
+	row := strings.TrimRight(lines[top-1], " ")
+	if strings.ContainsFunc(row, func(r rune) bool { return r >= 0x2500 && r <= 0x259f }) {
+		return true
+	}
+	status, text := []rune(strings.TrimSpace(lines[top])), strings.TrimSpace(row)
+	if len(status) > 0 && status[0] >= 0x2800 && status[0] <= 0x28ff {
+		return !strings.HasPrefix(text, "⎋")
+	}
+	if text == "" {
+		return false
+	}
+	name := strings.HasPrefix(row, "   ") || top > 1 && strings.TrimSpace(lines[top-2]) == ""
+	return !name || runewidth.StringWidth(row) < runewidth.StringWidth(strings.TrimRight(lines[top], " "))-1
 }
 
 // --- DeepSeek ---------------------------------------------------------------

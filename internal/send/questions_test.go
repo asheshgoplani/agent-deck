@@ -3,6 +3,7 @@ package send
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -230,6 +231,9 @@ func TestAScreenAtRestTakesAMessageAtAnySize(t *testing.T) {
 	firstInputWait = time.Millisecond
 	screens := questionScreens(t)
 	for _, name := range append(screenNames(screens, "rest"), screenNames(screens, "start")...) {
+		if screenTool(name) == "omp" {
+			continue // recorded without the colours its box is read by: TestOhMyPiTakesAMessageAtRest
+		}
 		widths := []int{400, 100, 80, 60, 42, 30}
 		if tool := screenTool(name); len(boxShapes(tool)) > 0 || tool == "devin" {
 			widths = widths[:1]
@@ -240,6 +244,62 @@ func TestAScreenAtRestTakesAMessageAtAnySize(t *testing.T) {
 			if err := sendScreen(pane, name, "hello there"); len(pane.sent) == 0 {
 				t.Errorf("%s, %d columns: refused: %v", name, width, err)
 			}
+		}
+	}
+}
+
+// Oh My Pi keeps its input box on the screen under a question. The box alone
+// does not say that a message can go in, so no key of any kind goes out while
+// one is open: not the text, not an Enter, not one more Enter.
+func TestOhMyPiTakesNoKeyUnderAQuestion(t *testing.T) {
+	screens := questionScreens(t)
+	rest := ompScreen(t, "80x24-rest")
+	for _, name := range screenNames(screens, "question") {
+		if !strings.HasPrefix(name, "omp-") {
+			continue
+		}
+		question := screens[name]
+		for _, message := range []string{"hello there", "a", "y", "1", "", "Please also have a look at the documentation and add a short summary of all the steps, thanks"} {
+			pane := &boxPane{before: question, after: question}
+			err := Gated(pane, "omp").SetEchoWait(time.Millisecond).SendKeysAndEnter(message)
+			if err == nil || len(pane.sent) > 0 || !strings.Contains(err.Error(), "a question is open in the session") {
+				t.Errorf("%s, %q: typed %q, error %v", name, message, pane.sent, err)
+			}
+			// It opens while the text is typed.
+			pane = &boxPane{before: rest, after: question}
+			err = Gated(pane, "omp").SetEchoWait(time.Millisecond).SendKeysAndEnter(message)
+			if err == nil || len(pane.sent) > 1 || slices.Contains(pane.sent, "Enter") {
+				t.Errorf("%s, %q, opened late: typed %q, error %v", name, message, pane.sent, err)
+			}
+		}
+		pane := &boxPane{before: question, after: question}
+		if err := Gated(pane, "omp").SetEchoWait(time.Millisecond).SendEnter(); err == nil || len(pane.sent) > 0 {
+			t.Errorf("%s: an Enter alone went out, error %v", name, err)
+		}
+		if !MenuOpenOnPane("omp", question) {
+			t.Errorf("%s: no question seen", name)
+		}
+	}
+	// Any other thing over the box, in no words or frame we know.
+	for _, over := range []string{"╰──────╯", "├──────┤", "  Pick a model", "> yes", " (y/n)"} {
+		lines := strings.Split(strings.TrimRight(rest, "\n "), "\n")
+		lines[len(lines)-3] = over
+		screen := strings.Join(lines, "\n")
+		pane := &boxPane{before: screen, after: screen}
+		if err := sendTo(pane, "omp", "hello"); err == nil || len(pane.sent) > 0 {
+			t.Errorf("%q over the box: typed %q, error %v", over, pane.sent, err)
+		}
+	}
+	// A frame further up is part of the conversation, and a turn takes a message.
+	turn, err := os.ReadFile("testdata/omp-turn.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(rest, "\n")
+	for name, screen := range map[string]string{"turn": string(turn), "frame in the reply": "╭─ Allow tool: bash ─╮\n│ ❯ Approve │\n╰──────╯\n\n" + strings.Join(lines[2:], "\n")} {
+		pane := &boxPane{before: screen, after: screen}
+		if _ = sendTo(pane, "omp", "hello"); len(pane.sent) == 0 {
+			t.Errorf("%s: refused", name)
 		}
 	}
 }

@@ -244,7 +244,12 @@ func (d *PromptDetector) hasOMPPrompt(content string) bool {
 	return d.hasShellPrompt(content)
 }
 
-var ompApprovalPrompt = regexp.MustCompile(`(?m)^\s*Allow tool:\s`)
+// ompApprovalPattern is OMP's approval question: its frame right on the status
+// row over the input box, or the older form without a frame. The same frame
+// further up is a part of the conversation.
+const ompApprovalPattern = `(?m)^\s*Allow tool:\s|^\s*╭─+ Allow tool:.*\n(?:\s*[│├].*\n)+\s*╰─+╯\s*\n.*▶─`
+
+var ompApprovalPrompt = regexp.MustCompile(ompApprovalPattern)
 
 // hasDevinPrompt detects a Devin CLI pane that is waiting for input.
 //

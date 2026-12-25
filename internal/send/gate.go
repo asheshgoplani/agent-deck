@@ -558,6 +558,8 @@ type GatedPane struct {
 
 	hold   func(content string) string // SetHold
 	hermes bool                        // SetHermes
+
+	ompAtRest bool // no turn ran in Oh My Pi when typing began
 }
 
 // patternAnchor is where a custom tool's prompt pattern matched before the
@@ -744,7 +746,7 @@ func (g *GatedPane) echoWait() time.Duration {
 	if g.echo > 0 {
 		return g.echo
 	}
-	if len(boxShapes(g.tool)) > 0 || g.tool == "pi" || g.hermes {
+	if len(boxShapes(g.tool)) > 0 || g.tool == "pi" || g.tool == "omp" || g.hermes {
 		return max(EchoWait, boxEchoWait)
 	}
 	return EchoWait
@@ -837,6 +839,14 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		}
 	}
 	ok, pending := g.allows(raw, content, stage)
+	ompWhy := ""
+	if g.tool == "omp" {
+		if _, over := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); over {
+			ok, pending = false, false
+		} else {
+			ok, pending, ompWhy = g.ompJudge(raw, stage)
+		}
+	}
 	if !ok {
 		if _, boxed := findInputBox(g.tool, trimmedLines(content)); !boxed {
 			// What is in a known box is text, whatever it looks like.
@@ -853,7 +863,7 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 			}
 		}
 		if pending {
-			if stage == stageEnter && (len(boxShapes(g.tool)) > 0 || g.tool == "pi" || g.hermes) {
+			if stage == stageEnter && (len(boxShapes(g.tool)) > 0 || g.tool == "pi" || g.tool == "omp" || g.hermes) {
 				return true, refuse(false, "typed, not confirmed: the input box did not show the whole message in time")
 			}
 			return true, refuse(false, fmt.Sprintf("no ready input prompt before %s: the typed text did not finish echoing", stageName(stage)))
@@ -869,6 +879,9 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 				}
 				return false, refuse(false, fmt.Sprintf("not sent: %s would run %s instead", ToolLabel(g.tool), box.offersAnother(g.own)))
 			}
+		}
+		if ompWhy != "" {
+			return first, refuse(false, ompWhy)
 		}
 		if first && (g.tool == GateAntigravity && antigravityTextWaiting(trimmedLines(content)) || g.hermes && hermesTextWaiting(raw, content)) {
 			return first, refuse(false, "text is waiting in the input box, send or clear it in the session first")
@@ -894,7 +907,7 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		g.own = newOwnText(g.tool, trimmedLines(content), g.patterns, g.message)
 	}
 	if stage == stageEnter {
-		g.boxHeld = boxHoldsOwn(g.tool, trimmedLines(content), g.ownText())
+		g.boxHeld = boxHoldsOwn(g.tool, trimmedLines(content), g.ownText()) || g.tool == "omp" // ompJudge has seen it whole
 	}
 	g.typed++
 	return false, nil

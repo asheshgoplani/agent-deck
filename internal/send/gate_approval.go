@@ -87,6 +87,9 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 	if reg.start < 0 || reg.start >= len(lines) {
 		return "", false
 	}
+	if tool == "omp" && reg.delimited && !reg.framed && ompCovered(lines, reg.start) {
+		return "a dialog over the input box", true
+	}
 	mode := modeDelimited
 	switch {
 	case !reg.delimited && tool == GateCustom:

@@ -544,6 +544,9 @@ func BoxStillHolds(tool, content, message string) bool {
 	if strings.EqualFold(tool, "kimi") {
 		return kimiBoxHolds(trimmedLines(content), own.want)
 	}
+	if tool == "omp" {
+		return ompStillHolds(trimmedLines(content), own.want)
+	}
 	if first, rest, _, ok := antigravityComposer(trimmedLines(content)); ok && tool == GateAntigravity {
 		if m := antigravityPasteMarker.FindStringSubmatch(first); m != nil && len(rest) == 0 {
 			return slices.Contains(antigravityFolds(message), m[1])
