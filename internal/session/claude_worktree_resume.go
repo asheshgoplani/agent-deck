@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -73,27 +74,19 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 	if !ok {
 		return movedClaudeConversation{Notice: "the session folder is not a clean absolute path, so the Claude worktree folders were not checked"}
 	}
-	// A symlinked .claude or worktrees folder must not send the listing
-	// outside the session folder. Entries below it are listed without
-	// following symlinks (DirEntry.IsDir).
-	if _, statErr := os.Lstat(worktreesRoot); statErr == nil && !resolvesInside(worktreesRoot, base) {
+	names, err := readClaudeWorktrees(worktreesRoot, filepath.Clean(base))
+	if errors.Is(err, errWorktreesOutside) {
 		return movedClaudeConversation{Notice: "the Claude worktrees folder resolves outside the session folder, so it was not checked"}
 	}
-	entries, err := os.ReadDir(worktreesRoot)
 	if err != nil && !os.IsNotExist(err) {
 		// Not being able to list the worktrees is not "no worktrees".
 		scanErrs = append(scanErrs, err.Error())
 	}
 	if err == nil {
-		for _, entry := range entries {
-			// DirEntry.IsDir does not follow symlinks: a symlinked entry is not
-			// a worktree EnterWorktree made, and is not followed.
-			if !entry.IsDir() {
-				continue
-			}
-			wtDir, ok := containedPath(worktreesRoot, entry.Name())
+		for _, name := range names {
+			wtDir, ok := containedPath(worktreesRoot, name)
 			if !ok {
-				unreadable = append(unreadable, filepath.Join(worktreesRoot, entry.Name()))
+				unreadable = append(unreadable, filepath.Join(worktreesRoot, name))
 				continue
 			}
 			for _, key := range claudeProjectKeyCandidates(wtDir) {
@@ -303,6 +296,29 @@ func containedPath(root string, elem ...string) (string, bool) {
 		return "", false
 	}
 	return p, true
+}
+
+var errWorktreesOutside = errors.New("Claude worktrees folder resolves outside the session folder")
+
+// readClaudeWorktrees names the folders in worktreesRoot (base's
+// .claude/worktrees). A symlinked .claude or worktrees folder must not send the
+// listing outside base: only where the links lead in the end counts, not the
+// way there. A symlink in the worktrees folder is not a worktree EnterWorktree
+// made, and is left out.
+//
+// The folder is opened once and judged and listed through that handle
+// (dirsInside), so a link changed between the check and the listing changes
+// nothing. As with os.ReadDir, only a directory is opened (a named pipe there
+// does not block), and the folders above it need not be readable.
+func readClaudeWorktrees(worktreesRoot, base string) ([]string, error) {
+	names, err := dirsInside(worktreesRoot, base)
+	if err != nil && !errors.Is(err, errWorktreesOutside) && entryExists(worktreesRoot) && !resolvesInside(worktreesRoot, base) {
+		// Nothing was listed. A dangling link or an unreadable folder outside
+		// base is reported as outside; a missing folder stays "not exist".
+		err = errWorktreesOutside
+	}
+	sort.Strings(names)
+	return names, err
 }
 
 // resolvesInside reports whether path, with every symlink resolved, still
