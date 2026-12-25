@@ -151,3 +151,39 @@ func TestATextTheProgramChangedIsStillInTheBox(t *testing.T) {
 		}
 	}
 }
+
+// Claude's text that still stands after the Enter is no delivery, whether its input
+// box is on the screen or only the line with the text.
+func TestAClaudeTextThatStaysIsNotADelivery(t *testing.T) {
+	defer func(d time.Duration) { boxKeptWait = d }(boxKeptWait)
+	boxKeptWait = 300 * time.Millisecond
+	rule := strings.Repeat("─", 60)
+	box := func(text string) string {
+		return "⏺ done\n\n" + rule + "\n❯ " + text + "\n" + rule + "\n  ? for shortcuts\n"
+	}
+	line := func(text string) string { return "⏺ done\n\n❯ " + text + "\n" }
+	for _, msg := range []string{`please list the files in x \`, `ls \`, "please list the files"} {
+		text := strings.TrimSuffix(msg, `\`)
+		for name, tc := range map[string]struct{ before, typed, after string }{
+			"line, new line":     {line(""), line(msg), line(text + "\n  ")},
+			"line, unchanged":    {line(""), line(msg), line(msg)},
+			"line, box after it": {line(""), line(msg), box(text + "\n  ")},
+			"box, new line":      {box(""), box(msg), box(text + "\n  ")},
+			"box, unchanged":     {box(""), box(msg), box(msg)},
+		} {
+			for _, noWait := range []bool{false, true} {
+				pane := &boxAfterEnter{before: tc.before, typed: tc.typed, after: tc.after}
+				retry := defaultSendOptions()
+				if noWait {
+					retry = noWaitSendOptions()
+				}
+				retry.tool, retry.checkDelay = "claude", time.Millisecond
+				tun := sendExecTuning{retry: retry}
+				res, err := executeSend(pane, "claude", msg, noWait, tun)
+				if pane.enters != 1 || err == nil || res.delivery != deliveryUnverified {
+					t.Errorf("%q, %s, no wait %v: %d Enters, %s, %v; want one Enter and the message not confirmed", msg, name, noWait, pane.enters, res.delivery, err)
+				}
+			}
+		}
+	}
+}

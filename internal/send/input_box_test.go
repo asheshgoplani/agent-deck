@@ -413,6 +413,80 @@ func TestABackslashAtTheEndGetsASpace(t *testing.T) {
 	}
 }
 
+// Claude's message is changed only while its input box is on the screen, in the look
+// that lets the first key out.
+func TestABackslashForClaudeNeedsItsBox(t *testing.T) {
+	defer func(d time.Duration) { firstInputWait = d }(firstInputWait)
+	firstInputWait = 100 * time.Millisecond
+	rule := strings.Repeat("─", 60)
+	box := func(text string) string {
+		return "⏺ done\n\n" + rule + "\n❯ " + text + "\n" + rule + "\n  ? for shortcuts\n"
+	}
+	line := func(text string) string { return "⏺ done\n\n❯ " + text + "\n" }
+	const msg = `list x \`
+	for name, tc := range map[string]struct {
+		looks []string // the screens before the first key, the last one stays
+		after func(string) string
+		typed string
+	}{
+		"box":                      {[]string{box("")}, box, msg + " "},
+		"no box":                   {[]string{line("")}, line, msg},
+		"no box in the first look": {[]string{line(""), box("")}, box, msg},
+		"no box in the next look":  {[]string{box(""), line(""), box("")}, box, msg + " "},
+		"no box after the first":   {[]string{box(""), line("")}, line, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pane := &looksPane{looks: tc.looks, after: tc.after}
+			err := Gated(pane, GateClaude).SetEchoWait(time.Millisecond).SendKeysAndEnter(msg)
+			if pane.typed != tc.typed {
+				t.Errorf("typed %q, want %q, error %v", pane.typed, tc.typed, err)
+			}
+			if want := min(len(tc.typed), 1); pane.enters != want || (err == nil) != (want == 1) {
+				t.Errorf("%d Enters, error %v; want %d", pane.enters, err, want)
+			}
+		})
+	}
+	for screen, want := range map[string]bool{box(""): true, line(""): false, box("") + "\n❯ ": false, box("") + "\nuser@host:~$ ": false} {
+		if got := claudeBoxShown(screen); got != want {
+			t.Errorf("claudeBoxShown is %v, want %v:\n%s", got, want, screen)
+		}
+	}
+	// Any other message stays as it is, box or no box.
+	pane := &looksPane{looks: []string{line("")}, after: line}
+	if err := Gated(pane, GateClaude).SetEchoWait(time.Millisecond).SendKeysAndEnter("hello"); err != nil || pane.typed != "hello" || pane.enters != 1 {
+		t.Errorf("hello: typed %q, %d Enters, %v", pane.typed, pane.enters, err)
+	}
+}
+
+// looksPane shows looks one after the other until something is typed.
+type looksPane struct {
+	looks  []string
+	after  func(string) string
+	typed  string
+	enters int
+}
+
+func (p *looksPane) CapturePaneFresh() (string, error) {
+	if p.typed != "" {
+		return p.after(p.typed), nil
+	}
+	screen := p.looks[0]
+	if len(p.looks) > 1 {
+		p.looks = p.looks[1:]
+	}
+	return screen, nil
+}
+func (p *looksPane) GetStatus() (string, error)     { return "waiting", nil }
+func (p *looksPane) SendKeysChunked(k string) error { p.typed += k; return nil }
+func (p *looksPane) SendEnter() error               { p.enters++; return nil }
+func (p *looksPane) SendKeysAndEnterChecked(k string, capture func() (string, error), check tmux.PostPasteCheck) error {
+	p.typed += k
+	if ok, err := check(capture()); !ok {
+		return err
+	}
+	return p.SendEnter()
+}
+
 // The Enter after a "/command" runs the first entry of the open list. It is
 // pressed when that entry is our command, not for a shortened one.
 func TestACommandRunsOnlyItself(t *testing.T) {

@@ -368,7 +368,7 @@ var lineBreakTools = map[string]bool{GateClaude: true, GateGemini: true, GateAnt
 // other; OpenCode would send "/status " to the model, and Gemini lists what
 // can follow it.
 // A "\" at the end gets the space for lineBreakTools, or the Enter makes a new
-// line of it.
+// line of it; Claude's only while claudeBoxShown.
 func closeNameList(tool, message string) string {
 	if lineBreakTools[tool] && strings.HasSuffix(message, `\`) {
 		return message + " "
@@ -386,6 +386,13 @@ func closeNameList(tool, message string) string {
 		return message + " "
 	}
 	return message
+}
+
+// claudeBoxShown reports a capture (ANSI intact) with Claude's input box in it and
+// no other input line below.
+func claudeBoxShown(raw string) bool {
+	_, below := shellPromptRow(raw)
+	return !below && ComposerFramed(tmux.StripANSI(raw))
 }
 
 // loneCommand is the "/command" a message consists of, "" for any other text.

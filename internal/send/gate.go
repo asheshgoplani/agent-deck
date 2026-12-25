@@ -578,6 +578,7 @@ type GatedPane struct {
 
 	entered     bool   // the message's Enter was handed to the pane; begin keeps it
 	enteredText string // that message
+	needsFrame  bool   // the message was changed for Claude's input box, see claudeBoxShown
 }
 
 // patternAnchor is where a custom tool's prompt pattern matched before the
@@ -710,6 +711,7 @@ func (g *GatedPane) oneEnter(text string) error {
 func (g *GatedPane) begin(message string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.needsFrame = false
 	g.message, g.typed, g.prompt, g.anchor, g.own, g.boxHeld, g.inBox, g.held, g.heldAt, g.coming, g.unsure = message, 0, nil, nil, nil, false, time.Time{}, false, time.Time{}, time.Time{}, time.Time{}
 }
 
@@ -1087,6 +1089,10 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	if away {
 		return true, refuse(false, "not sent, the input box does not have the cursor before "+stageName(stage))
 	}
+	if first && g.needsFrame && !claudeBoxShown(raw) {
+		g.prompt = nil // recorded in this look, which does not count
+		return true, refuse(false, "Claude's input box is not on the screen before "+stageName(stage))
+	}
 	if first && g.message != "" {
 		// Where the text goes: from now on, rows hold our text only at this
 		// place (ownMarks).
@@ -1368,11 +1374,22 @@ func (g *GatedPane) SendKeysAndEnterCheckedGuarded(keys string, callerCapture fu
 	if err != nil {
 		return err
 	}
-	keys = closeNameList(g.tool, keys)
+	closed := closeNameList(g.tool, keys)
+	needsFrame := g.tool == GateClaude && closed != keys
+	if needsFrame {
+		screen, err := t.CapturePaneFresh()
+		needsFrame = err == nil && claudeBoxShown(screen)
+	}
+	if needsFrame || g.tool != GateClaude {
+		keys = closed
+	}
 	if err := g.oneEnter(keys); err != nil {
 		return err
 	}
 	g.begin(keys)
+	g.mu.Lock()
+	g.needsFrame = needsFrame
+	g.mu.Unlock()
 	pieces, typed := []string{keys}, 0
 	if g.tool == GateCrush {
 		if screen, err := t.CapturePaneFresh(); err == nil {
