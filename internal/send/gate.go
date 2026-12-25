@@ -109,6 +109,20 @@ func ComposerAtInput(tool, content string) bool {
 	return composerAtInput(tool, content, nil, nil)
 }
 
+// inputSurface is content (ANSI stripped) as the gate judges it: without the
+// jobs Antigravity lists between its composer and its footer, and with Codex's
+// unattached lined composer in the layout composerAtInput reads.
+func inputSurface(tool, content string) string {
+	switch tool {
+	case GateAntigravity:
+		return tmux.WithoutAntigravityTasks(content)
+	case GateCodex:
+		return tmux.CodexPlainComposer(content)
+	default:
+		return content
+	}
+}
+
 // composerAtInput is ComposerAtInput with the tool's resolved prompt
 // patterns (the built-in defaults merged with the user's config.toml
 // overrides and extras); nil means the defaults. own is the text this
@@ -117,9 +131,7 @@ func ComposerAtInput(tool, content string) bool {
 // the input surface refuses for every family, before any family's own
 // reader is asked (approvalPanel).
 func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own *ownText) bool {
-	if tool == GateCodex {
-		content = tmux.CodexPlainComposer(content)
-	}
+	content = inputSurface(tool, content)
 	lines := trimmedLines(content)
 	if _, panel := approvalPanel(tool, lines, patterns, own); panel {
 		return false
@@ -708,12 +720,9 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	if captureErr != nil {
 		return false, refuse(false, fmt.Sprintf("pane unreadable before %s (%v)", stageName(stage), captureErr))
 	}
-	content := tmux.StripANSI(raw)
-	if g.tool == GateCodex {
-		// The rows above the input row are remembered with the first batch:
-		// both frames in the one layout composerAtInput reads.
-		content = tmux.CodexPlainComposer(content)
-	}
+	// The rows above the input row are remembered with the first batch: both
+	// frames in the one layout composerAtInput reads.
+	content := inputSurface(g.tool, tmux.StripANSI(raw))
 	ok, pending := g.allows(raw, content, stage)
 	if !ok {
 		if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {

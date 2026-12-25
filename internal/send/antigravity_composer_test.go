@@ -102,3 +102,52 @@ func TestAntigravityRecordedScreens(t *testing.T) {
 		}
 	}
 }
+
+// While a timer or a background command runs, Antigravity lists it between its
+// composer and its footer. A message goes in as at any other rest; the question
+// such a job can open gets no key.
+func TestAntigravityListedJobs(t *testing.T) {
+	for _, job := range []string{"listed-timer", "listed-command"} {
+		b, err := os.ReadFile("testdata/antigravity-1.6.3/" + job + ".txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		idle := string(b)
+		if !ComposerAtInput(GateAntigravity, idle) {
+			t.Fatalf("%s: takes no text", job)
+		}
+		const message = "how far are you?"
+		own := newOwnText(GateAntigravity, trimmedLines(inputSurface(GateAntigravity, idle)), nil, message)
+		cut := strings.LastIndex(idle, "\n>") + len("\n>")
+		typed := func(text string) string {
+			return strings.Replace(idle[:cut]+" "+text+idle[cut:], "? for shortcuts", "               ", 1)
+		}
+		if !composerAtInput(GateAntigravity, typed(message), nil, own) {
+			t.Errorf("%s: our own text gets no Enter", job)
+		}
+		if ComposerAtInput(GateAntigravity, typed(message)) || composerAtInput(GateAntigravity, typed("wait "+message), nil, own) {
+			t.Errorf("%s: a person's draft is taken for ours", job)
+		}
+		for name, row := range map[string]string{
+			"menu among the rows":  "Stop it?\n> Yes\n  Keep it running\n",
+			"choice with a bullet": "  ● Keep it running\n  ○ Stop it\n",
+			"sub-agent waiting":    "  ● Agent(helper: Helper) · Gemini 3.1 Pro  Blocked · Bash · 7s\n",
+		} {
+			at := strings.LastIndex(idle, "  ● [")
+			for _, screen := range []string{idle[:at] + row + idle[at:], idle[:at] + row + idle[at+strings.Index(idle[at:], "\n")+1:]} {
+				if ComposerAtInput(GateAntigravity, screen) {
+					t.Errorf("%s, %s: takes text", job, name)
+				}
+			}
+		}
+		for _, name := range []string{"question-from-timer", "question-from-command"} {
+			q, err := os.ReadFile("testdata/antigravity-1.6.3/" + name + ".txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if composerAtInput(GateAntigravity, string(q), nil, own) || ComposerAtInput(GateAntigravity, string(q)) {
+				t.Errorf("%s: takes our keys", name)
+			}
+		}
+	}
+}

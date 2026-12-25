@@ -104,9 +104,22 @@ func (d *PromptDetector) HasPrompt(content string) bool {
 // footer at the end of the pane: inline mode can leave old frames in view.
 // A bare '>' also appears in transcripts and onboarding menus.
 const (
-	antigravityComposerTop   = `(?m)^[ \t]*─{5,}[ \t]*\n`
-	antigravityComposerBody  = `[ \t]*>[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\n`
-	antigravityComposerBot   = `[ \t]*─{5,}[ \t]*\n`
+	antigravityComposerTop  = `(?m)^[ \t]*─{5,}[ \t]*\n`
+	antigravityComposerBody = `[ \t]*>[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\n`
+	// While timers, crons or background commands run, Antigravity lists them
+	// between the composer and the footer, closed by a second rule:
+	//   ● [16:57:58] 25m timer running
+	//   ● [16:58:03] sleep 7; make running
+	// Only the words of a timer or cron row are accepted, however the row
+	// wraps, so nothing else drawn there can read as part of one. A command
+	// can hold any words, so its row counts only on one line, stamp to end.
+	antigravityTaskRow = `[ \t]*●\s+\[\d{2}:\d{2}:\d{2}\](?:\s+` +
+		`(?:(?:\d+[dhms]\s*)+timer|cron\s+\([0-9A-Z*,/?#\s-]+\))\s+|[ \t]+[^\n]*[^ \t\n][ \t]+)running[ \t]*\n`
+	antigravityTaskRows  = `(?:` + antigravityTaskRow + `)+[ \t]*─{5,}[ \t]*\n`
+	antigravityTaskBlock = `(?:` + antigravityTaskRows + `)?`
+	// Every footer pattern below shares this border, so ready, busy and queued
+	// agree on where the footer starts.
+	antigravityComposerBot   = `[ \t]*─{5,}[ \t]*\n` + antigravityTaskBlock
 	antigravityComposerFrame = antigravityComposerTop + antigravityComposerBody + antigravityComposerBot + `[^\n]*`
 	// Allow a toast or extra status rows, but not enough lines for a newer
 	// composer to have replaced the matched one.
@@ -135,6 +148,8 @@ var (
 	antigravityPrompt = regexp.MustCompile(antigravityReadyFooter)
 	antigravityBusy   = regexp.MustCompile(antigravityBusyFooter)
 	antigravityQueued = regexp.MustCompile(antigravityQueuedBusy)
+	// antigravityTasks is a task block under a composer's bottom rule ($1).
+	antigravityTasks = regexp.MustCompile(`(?m)(^[ \t]*─{5,}[ \t]*\n)` + antigravityTaskRows)
 	// antigravityMenuRow matches a sign-in, workspace-trust or first-run row.
 	antigravityMenuRow = regexp.MustCompile(`(?i)(?:Trust this folder\?|Do you trust the contents of this project\?|Select login method:|\d+\. Google OAuth\b|(?:Choose|Select) (?:your |a )?(?:colou?r scheme|rendering mode)|Rendering mode\b)`)
 )
@@ -171,6 +186,14 @@ func antigravityMenuAfterFooter(content string) bool {
 		}
 	}
 	return false
+}
+
+// WithoutAntigravityTasks returns content (ANSI stripped) without the task
+// rows above the footer and the rule that closes them: the pane as Antigravity
+// draws it when nothing is scheduled. The input gate reads the bottom two
+// rules as the composer, and with task rows those enclose the rows instead.
+func WithoutAntigravityTasks(content string) string {
+	return antigravityTasks.ReplaceAllString(content, "$1")
 }
 
 // AntigravityMenuOpen reports a sign-in, workspace-trust or first-run menu
