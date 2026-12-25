@@ -284,6 +284,7 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 	// delivered message and Enter-spams the composer; skip it for every
 	// non-Claude tool (#1238 — generalizes #1228's codex-only skip).
 	if !UsesClaudeDeliveryVerify(i.Tool) {
+		i.noteFirstMessage(firstMessageLeftInBox(pane.CapturePaneFresh, i.Tool, message))
 		return nil
 	}
 
@@ -296,6 +297,33 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 // firstMessageNotConfirmed: the first message got its Enter and nothing shows
 // that the agent took it.
 const firstMessageNotConfirmed = "first message: Enter was pressed, but the message is not confirmed. Look at the session before you send it again"
+
+// firstMessageInBox: the message got its Enter, and the input box shows it all the same.
+const firstMessageInBox = "first message: Enter was pressed, but the message is not confirmed: the input box still showed it. Look at the session before you send it again"
+
+// firstMessageBoxWait is how long a box that still holds the first message is looked at.
+var firstMessageBoxWait = 10 * time.Second
+
+// firstMessageLeftInBox looks, after the Enter, whether tool's input box still holds
+// message, as `session send` does (send.BoxStillHolds), and returns what to tell the
+// user, "" once it is gone. It presses no key.
+func firstMessageLeftInBox(capture func() (string, error), tool, message string) string {
+	if (tool == "omp" || HoldsWhileWorking(tool)) && send.DeliveryToken(message) == "" {
+		return "" // their reader looks for a beginning, which a short message is too easily
+	}
+	for end := time.Now().Add(firstMessageBoxWait); ; time.Sleep(250 * time.Millisecond) {
+		raw, err := capture()
+		if err == nil && !send.BoxStillHolds(tool, tmux.StripANSI(raw), message) {
+			return ""
+		}
+		if time.Now().After(end) {
+			if err != nil {
+				return ""
+			}
+			return firstMessageInBox
+		}
+	}
+}
 
 func (i *Instance) noteFirstMessage(warning string) {
 	i.mu.Lock()
@@ -380,7 +408,7 @@ func confirmFirstMessage(pane *send.GatedPane, status func() (string, error), me
 	case !attrib.BoxShowsOurs(send.CaptureOutcome(raw, err), tmux.StripANSI) && !send.BoxStillHolds(pane.Tool(), tmux.StripANSI(raw), message):
 		return ""
 	case pane.EnterPressed():
-		return "first message: Enter was pressed, but the message is not confirmed: the input box still showed it. Look at the session before you send it again"
+		return firstMessageInBox
 	default:
 		return "first message not submitted: the input box holds it and no Enter was pressed. Look at the session before you send it again"
 	}

@@ -130,6 +130,7 @@ func cliSessionStart(profile string, args []string) {
 	sent := "message sent"
 	if !addMessageWarningJSON(jsonData, started.Warning) {
 		sent = "message not confirmed"
+		jsonData["session_id"] = started.ID // as launch names it: the session is there
 	}
 	if started.Tmux != "" {
 		jsonData["tmux"] = started.Tmux

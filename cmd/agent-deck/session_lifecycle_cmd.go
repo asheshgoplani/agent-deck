@@ -211,6 +211,7 @@ func handleSessionStart(profile string, args []string) {
 	sent := "message sent"
 	if !addMessageWarningJSON(jsonData, inst.SpawnWarning()) {
 		sent = "message not confirmed"
+		jsonData["session_id"] = inst.ID // as launch names it: the session is there
 	}
 	if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
 		jsonData["tmux"] = tmuxSess.Name
