@@ -15,8 +15,8 @@ var hermesExample = regexp.MustCompile(`❯(?:\x1b\[[0-9;]*m| )*\x1b\[(?:0;)?3(?
 var hermesPaste = regexp.MustCompile(`^\[Pastedtext#\d+:\d+lines?→[^\]]*\]$`)
 
 // hermesBoxTakes is the verdict for the Enter: Hermes' box holds our message
-// and nothing else. A long message shows only the rows around the cursor, or
-// blank ones. pending reports that the text is still coming in.
+// and nothing else. A long message shows only the rows around the cursor.
+// pending reports that the text is still coming in; blank rows are no text.
 func hermesBoxTakes(raw, content string, own *ownText) (ok, pending bool) {
 	rows, under := tmux.HermesInputRows(content)
 	if len(rows) == 0 {
@@ -27,7 +27,8 @@ func hermesBoxTakes(raw, content string, own *ownText) (ok, pending bool) {
 		return false, true
 	}
 	if !prompt {
-		return strings.Contains(own.want, squash(strings.Join(rows, ""))), false
+		held := squash(strings.Join(rows, ""))
+		return held != "" && len(held) < len(own.want) && strings.Contains(own.want, held), held == ""
 	}
 	held := squash(first + strings.Join(rows[1:], ""))
 	if held == own.want || hermesPaste.MatchString(held) {

@@ -23,6 +23,12 @@ func TestHermesGetsTheEnterForOurTextOnly(t *testing.T) {
 		end := at + strings.Index(rest[at:], "\n")
 		return rest[:at] + "❯ " + text + rest[end:]
 	}
+	// The row of the prompt without it, and rows more of the same.
+	blank := func(text string, more int) string {
+		at := strings.LastIndex(rest, "❯")
+		end := at + strings.Index(rest[at:], "\n")
+		return rest[:strings.LastIndex(rest[:at], "\n")+1] + text + strings.Repeat("\n", more) + rest[end:]
+	}
 	long := strings.Repeat("please look at change 7 and say what it breaks ", 2)
 	for i := 8; i <= 18; i++ {
 		long += "please look at change " + string(rune('0'+i/10)) + string(rune('0'+i%10)) + " and say what it breaks "
@@ -43,6 +49,10 @@ func TestHermesGetsTheEnterForOurTextOnly(t *testing.T) {
 		"a long paste":             {rest, read("label"), strings.Repeat("a line\n", 9), 2},
 		"longer than the box":      {rest, read("typed-900"), long, 2},
 		"scrolled, not our text":   {rest, read("typed-900"), "hello", 1},
+		"blank row":                {rest, blank("", 0), "hello", 1},
+		"blank row, one letter":    {rest, blank("", 0), "1", 1},
+		"blank rows, long text":    {rest, blank("", 2), long, 1},
+		"no prompt, not scrolled":  {rest, blank("  hello", 0), "hello", 1},
 		"command, menu under it":   {rest, read("slash-menu"), "/help", 2},
 		"at rest after a turn":     {read("after-turns"), box("go on"), "go on", 2},
 		"somebody's text is there": {box("a draft"), box("a draft"), "hello", 0},

@@ -808,6 +808,11 @@ func deliverQueuedMode(profile, dir string, rec *sendqueue.Record, watch bool) {
 		if processQueueControl(profile, dir, rec) {
 			continue
 		}
+		if session.HoldsWhileWorking(inst.Tool) && pastDeadline() {
+			// Left behind by a worker that died: nobody expects it any more.
+			fail("not delivered before the retry budget ran out")
+			return
+		}
 		path := session.LiveTranscriptPath(inst, instances)
 		var from int64
 		if info, err := os.Stat(path); err == nil {

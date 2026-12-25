@@ -591,10 +591,19 @@ func handleSessionSend(profile string, args []string) {
 			}
 		case *wait || *stream:
 			// A reply is waited for, so the send cannot move to the queue: it
-			// lets the queue go first.
-			for end := time.Now().Add(*timeout); olderMessages(storage, inst) != ""; time.Sleep(500 * time.Millisecond) {
+			// lets the queue go first, and the turn that starts. The queue's
+			// worker may have died; one that runs keeps a second out.
+			if olderMessages(storage, inst) == "" {
+				break
+			}
+			_ = startSendWorker(profile, inst.ID)
+			for end := time.Now().Add(*timeout); ; time.Sleep(500 * time.Millisecond) {
+				why := holdForQueue(storage, inst)
+				if why == "" {
+					break
+				}
 				if time.Now().After(end) {
-					failSessionSend(out, *stream, "older messages are still waiting in the queue; nothing was typed", nil)
+					failSessionSend(out, *stream, "older messages in the queue go first ("+why+"); nothing was typed", nil)
 				}
 			}
 		}
