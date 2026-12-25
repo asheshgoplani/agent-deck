@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -359,8 +360,141 @@ func TestLoadAutostartLocalSessionsReconcilesStaleRunning(t *testing.T) {
 		t.Fatalf("loadSessionData after heal: %v", err)
 	}
 	_ = stAfter.Close()
-	if len(loadedAfter) != 1 || loadedAfter[0].Status == session.StatusRunning {
-		t.Fatalf("expected stale running status healed off StatusRunning, got %+v", loadedAfter[0].Status)
+	if len(loadedAfter) != 1 || loadedAfter[0].Status != session.StatusError {
+		t.Fatalf("expected stale running status healed to StatusError, got %+v", loadedAfter[0].Status)
+	}
+}
+
+func TestStaleRunningAcrossToolsStaysEligibleAfterListAndRefresh(t *testing.T) {
+	tmp := t.TempDir()
+	profile := uniqueAutostartTestProfile(t)
+	past := time.Now().Add(-5 * time.Minute)
+
+	storage, err := session.OpenStorage(profile, session.MayCreateProfile)
+	if err != nil {
+		t.Fatalf("OpenStorage: %v", err)
+	}
+
+	makeStale := func(title, tool string) *session.Instance {
+		inst := session.NewInstance(title, tmp)
+		inst.Tool = tool
+		inst.Status = session.StatusRunning
+		inst.CreatedAt = past
+		return inst
+	}
+	shellInst := makeStale("stale-shell", "shell")
+	claudeNoHook := makeStale("stale-claude-no-hook", "claude")
+	claudeWaiting := makeStale("stale-claude-waiting", "claude")
+	opencodeInst := makeStale("stale-opencode", "opencode")
+
+	// Write a non-clean-exit waiting hook status file for claudeWaiting so
+	// classifyTerminatedPaneFor would return StatusStopped on a dead pane.
+	hooksDir := session.GetHooksDir()
+	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
+		_ = storage.Close()
+		t.Fatalf("mkdir hooks dir: %v", err)
+	}
+	hookFile := filepath.Join(hooksDir, claudeWaiting.ID+".json")
+	hookJSON, _ := json.Marshal(map[string]interface{}{
+		"status": "waiting",
+		"event":  "Stop",
+		"ts":     past.Unix(),
+	})
+	if err := os.WriteFile(hookFile, hookJSON, 0o600); err != nil {
+		_ = storage.Close()
+		t.Fatalf("write hook status: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(hookFile) })
+
+	instances := []*session.Instance{shellInst, claudeNoHook, claudeWaiting, opencodeInst}
+	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
+		_ = storage.Close()
+		t.Fatalf("SaveWithGroups: %v", err)
+	}
+	_ = storage.Close()
+
+	provider := cliAutostartProvider{profile: profile}
+	if _, err := provider.ListLocalSessions(context.Background()); err != nil {
+		t.Fatalf("ListLocalSessions: %v", err)
+	}
+	stDB, _, _, err := loadSessionData(profile)
+	if err != nil {
+		t.Fatalf("loadSessionData: %v", err)
+	}
+	dbStatuses, err := stDB.GetDB().ReadAllStatuses()
+	_ = stDB.Close()
+	if err != nil {
+		t.Fatalf("ReadAllStatuses: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		id   string
+	}{
+		{"shell", shellInst.ID},
+		{"claude_no_hook", claudeNoHook.ID},
+		{"claude_waiting_hook", claudeWaiting.ID},
+		{"opencode", opencodeInst.ID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := dbStatuses[tc.id].Status; got != string(session.StatusError) {
+				t.Fatalf("%s: expected persisted DB status=%q, got %q", tc.name, session.StatusError, got)
+			}
+			info, ok, err := provider.RefreshSession(context.Background(), tc.id)
+			if err != nil || !ok {
+				t.Fatalf("RefreshSession(%s): ok=%v err=%v", tc.name, ok, err)
+			}
+			if info.DeliberatelyStopped {
+				t.Fatalf("%s: expected DeliberatelyStopped=false after ListLocalSessions+RefreshSession, got %+v", tc.name, info)
+			}
+			if info.Exists {
+				t.Fatalf("%s: expected Exists=false, got %+v", tc.name, info)
+			}
+		})
+	}
+}
+
+func TestPersistStaleRunningPreservesConcurrentStop(t *testing.T) {
+	tmp := t.TempDir()
+	profile := uniqueAutostartTestProfile(t)
+
+	storage, err := session.OpenStorage(profile, session.MayCreateProfile)
+	if err != nil {
+		t.Fatalf("OpenStorage: %v", err)
+	}
+	defer func() { _ = storage.Close() }()
+
+	inst := session.NewInstance("raced-stop", tmp)
+	inst.Tool = "shell"
+	inst.Status = session.StatusRunning
+	inst.CreatedAt = time.Now().Add(-5 * time.Minute)
+	instances := []*session.Instance{inst}
+	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
+		t.Fatalf("SaveWithGroups: %v", err)
+	}
+
+	// Simulate a concurrent `session stop` committing StatusStopped after the
+	// autostart pass loaded its stale running snapshot.
+	applied, err := storage.GetDB().WriteStatusIfCurrent(inst.ID, string(session.StatusRunning), string(session.StatusStopped), inst.Tool)
+	if err != nil || !applied {
+		t.Fatalf("simulate concurrent stop: applied=%v err=%v", applied, err)
+	}
+
+	inst.Status = session.StatusError
+	concurrent, err := persistStaleRunningIfCurrent(storage, []*session.Instance{inst})
+	if err != nil {
+		t.Fatalf("persistStaleRunningIfCurrent: %v", err)
+	}
+	if !concurrent {
+		t.Fatal("expected concurrent=true when DB status changed to stopped")
+	}
+
+	// Verify the concurrent StatusStopped survived in state.db and reload sees it.
+	info, ok, err := loadAutostartSession(profile, inst.ID, false)
+	if err != nil || !ok {
+		t.Fatalf("loadAutostartSession: ok=%v err=%v", ok, err)
+	}
+	if !info.DeliberatelyStopped {
+		t.Fatalf("expected concurrent stop preserved (DeliberatelyStopped=true), got %+v", info)
 	}
 }
 

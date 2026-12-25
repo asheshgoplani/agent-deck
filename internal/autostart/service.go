@@ -317,6 +317,18 @@ func (c ServiceConfig) runArgs() []string {
 	return []string{"autostart", "run", "--all-profiles"}
 }
 
+func (c ServiceConfig) extraEnvPairs() [][2]string {
+	pairs := [][2]string{
+		{"XDG_DATA_HOME", c.DataHome},
+		{"XDG_CACHE_HOME", c.CacheHome},
+		{"TMUX_TMPDIR", c.TmuxTmpDir},
+	}
+	if c.ClaudeConfigDir != "" && !IsWorkerScratchPath(c.ClaudeConfigDir) {
+		pairs = append(pairs, [2]string{"CLAUDE_CONFIG_DIR", c.ClaudeConfigDir})
+	}
+	return pairs
+}
+
 // SystemdUnit renders the Linux systemd user oneshot service for once-per-boot
 // session autostart. KillMode=process ensures stopping or restarting the unit
 // never kills tmux servers spawned under launch_as="direct", and no UMask is
@@ -335,17 +347,10 @@ func (c ServiceConfig) SystemdUnit() ([]byte, error) {
 	}
 	envLines.WriteString(unitenv.SystemdLine("TERM", term))
 	envLines.WriteString(unitenv.SystemdConfigHomeLine(c.ConfigHome))
-	if c.DataHome != "" {
-		envLines.WriteString(unitenv.SystemdLine("XDG_DATA_HOME", c.DataHome))
-	}
-	if c.CacheHome != "" {
-		envLines.WriteString(unitenv.SystemdLine("XDG_CACHE_HOME", c.CacheHome))
-	}
-	if c.TmuxTmpDir != "" {
-		envLines.WriteString(unitenv.SystemdLine("TMUX_TMPDIR", c.TmuxTmpDir))
-	}
-	if c.ClaudeConfigDir != "" && !IsWorkerScratchPath(c.ClaudeConfigDir) {
-		envLines.WriteString(unitenv.SystemdLine("CLAUDE_CONFIG_DIR", c.ClaudeConfigDir))
+	for _, kv := range c.extraEnvPairs() {
+		if kv[1] != "" {
+			envLines.WriteString(unitenv.SystemdLine(kv[0], kv[1]))
+		}
 	}
 
 	execParts := make([]string, 0, 1+len(c.runArgs()))
@@ -403,17 +408,10 @@ func (c ServiceConfig) LaunchdPlist() ([]byte, error) {
 	}
 	envEntries.WriteString(unitenv.LaunchdEntry("TERM", term))
 	envEntries.WriteString(unitenv.LaunchdConfigHomeEntry(c.ConfigHome))
-	if c.DataHome != "" {
-		envEntries.WriteString(unitenv.LaunchdEntry("XDG_DATA_HOME", c.DataHome))
-	}
-	if c.CacheHome != "" {
-		envEntries.WriteString(unitenv.LaunchdEntry("XDG_CACHE_HOME", c.CacheHome))
-	}
-	if c.TmuxTmpDir != "" {
-		envEntries.WriteString(unitenv.LaunchdEntry("TMUX_TMPDIR", c.TmuxTmpDir))
-	}
-	if c.ClaudeConfigDir != "" && !IsWorkerScratchPath(c.ClaudeConfigDir) {
-		envEntries.WriteString(unitenv.LaunchdEntry("CLAUDE_CONFIG_DIR", c.ClaudeConfigDir))
+	for _, kv := range c.extraEnvPairs() {
+		if kv[1] != "" {
+			envEntries.WriteString(unitenv.LaunchdEntry(kv[0], kv[1]))
+		}
 	}
 
 	plist := `<?xml version="1.0" encoding="UTF-8"?>

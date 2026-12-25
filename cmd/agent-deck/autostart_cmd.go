@@ -109,16 +109,41 @@ func setAutostartUsage(fs *flag.FlagSet, header string) {
 	}
 }
 
+func failAutostart(out *CLIOutput, err error) {
+	out.Error(err.Error(), ErrCodeInvalidOperation)
+	exitCLI(1)
+}
+
+func addAutostartOutputFlags(fs *flag.FlagSet) (jsonOutput, quiet, quietShort *bool) {
+	return fs.Bool("json", false, "Output as JSON"),
+		fs.Bool("quiet", false, "Minimal output"),
+		fs.Bool("q", false, "Minimal output (short)")
+}
+
+func readAutostartState(out *CLIOutput, store *autostart.Store) (map[string]autostart.Entry, autostart.Ledger) {
+	var enabled map[string]autostart.Entry
+	if err := store.WithRegistryLock(func() error {
+		var readErr error
+		enabled, readErr = store.ReadRegistry()
+		return readErr
+	}); err != nil {
+		failAutostart(out, err)
+	}
+	ledger, err := store.ReadLedger()
+	if err != nil {
+		failAutostart(out, err)
+	}
+	return enabled, ledger
+}
+
 func mustAutostartProfileStore(out *CLIOutput, profile string) (string, *autostart.Store) {
 	resolved, err := resolveAutostartProfile(profile)
 	if err != nil {
-		out.Error(err.Error(), ErrCodeInvalidOperation)
-		exitCLI(1)
+		failAutostart(out, err)
 	}
 	store, err := autostartStoreForProfile(resolved)
 	if err != nil {
-		out.Error(err.Error(), ErrCodeInvalidOperation)
-		exitCLI(1)
+		failAutostart(out, err)
 	}
 	return resolved, store
 }
@@ -163,18 +188,80 @@ func loadAutostartLocalSessions(resolvedProfile string, reconcileStale bool) (ma
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if storage != nil {
-			_ = storage.Close()
-		}
-	}()
 	info, stale := instancesToAutostartInfo(instances)
 	if reconcileStale && len(stale) > 0 {
-		if err := storage.PersistRevivedInstances(stale); err != nil {
-			return nil, fmt.Errorf("persist stale session status: %w", err)
+		concurrent, err := persistStaleRunningIfCurrent(storage, stale)
+		_ = storage.Close()
+		if err != nil {
+			return nil, err
+		}
+		if concurrent {
+			return loadAutostartLocalSessions(resolvedProfile, false)
+		}
+		return info, nil
+	}
+	_ = storage.Close()
+	return info, nil
+}
+
+func loadAutostartSession(resolvedProfile, id string, reconcileStale bool) (autostart.SessionInfo, bool, error) {
+	storage, instances, _, err := loadSessionData(resolvedProfile)
+	if err != nil {
+		return autostart.SessionInfo{}, false, err
+	}
+	var target *session.Instance
+	for _, inst := range instances {
+		if inst != nil && inst.ID == id {
+			target = inst
+			break
 		}
 	}
-	return info, nil
+	if target == nil {
+		_ = storage.Close()
+		return autostart.SessionInfo{}, false, nil
+	}
+	session.RefreshInstancesForCLIStatus([]*session.Instance{target})
+	info, stale := instanceToAutostartInfo(target)
+	if reconcileStale && stale {
+		concurrent, err := persistStaleRunningIfCurrent(storage, []*session.Instance{target})
+		_ = storage.Close()
+		if err != nil {
+			return autostart.SessionInfo{}, false, err
+		}
+		if concurrent {
+			return loadAutostartSession(resolvedProfile, id, false)
+		}
+		return info, true, nil
+	}
+	_ = storage.Close()
+	return info, true, nil
+}
+
+// persistStaleRunningIfCurrent writes dead status only for rows that are still
+// absent in tmux and still stored as running in state.db, so a concurrent
+// manual stop or start is never overwritten.
+func persistStaleRunningIfCurrent(storage *session.Storage, stale []*session.Instance) (bool, error) {
+	db := storage.GetDB()
+	if db == nil {
+		return false, fmt.Errorf("storage database not initialized")
+	}
+	concurrent := false
+	for _, inst := range stale {
+		if ts := inst.GetTmuxSession(); ts != nil {
+			if live, err := ts.ProbeExists(); err == nil && live {
+				concurrent = true
+				continue
+			}
+		}
+		applied, err := db.WriteStatusIfCurrent(inst.ID, string(session.StatusRunning), string(inst.Status), inst.Tool)
+		if err != nil {
+			return false, fmt.Errorf("persist stale session status: %w", err)
+		}
+		if !applied {
+			concurrent = true
+		}
+	}
+	return concurrent, nil
 }
 
 func instancesToAutostartInfo(instances []*session.Instance) (map[string]autostart.SessionInfo, []*session.Instance) {
@@ -196,11 +283,7 @@ func instancesToAutostartInfo(instances []*session.Instance) (map[string]autosta
 
 func instanceToAutostartInfo(inst *session.Instance) (autostart.SessionInfo, bool) {
 	if strings.TrimSpace(inst.SSHHost) != "" {
-		return autostart.SessionInfo{
-			ID:     inst.ID,
-			Title:  inst.Title,
-			Remote: true,
-		}, false
+		return autostart.SessionInfo{ID: inst.ID, Title: inst.Title, Remote: true}, false
 	}
 	// Inspect persisted status before UpdateStatus() so a deliberate stop
 	// (StatusStopped) or clean exit hook stays distinct from a reboot/crash.
@@ -212,7 +295,7 @@ func instanceToAutostartInfo(inst *session.Instance) (autostart.SessionInfo, boo
 	tmuxSess := inst.GetTmuxSession()
 	foreignServer := tmuxSess != nil && tmuxSess.AbsenceIsForeignServer()
 	staleRunning := storedStatus == session.StatusRunning && !exists && !foreignServer
-	if staleRunning && inst.Status == session.StatusRunning {
+	if staleRunning {
 		if deliberatelyStopped {
 			inst.Status = session.StatusStopped
 		} else {
@@ -233,9 +316,7 @@ func instanceToAutostartInfo(inst *session.Instance) (autostart.SessionInfo, boo
 
 func handleAutostartList(profile string, args []string) {
 	fs := flag.NewFlagSet("autostart list", flag.ContinueOnError)
-	jsonOutput := fs.Bool("json", false, "Output as JSON")
-	quiet := fs.Bool("quiet", false, "Minimal output")
-	quietShort := fs.Bool("q", false, "Minimal output (short)")
+	jsonOutput, quiet, quietShort := addAutostartOutputFlags(fs)
 	setAutostartUsage(fs, "Usage: agent-deck autostart list [id|title] [options]\n\nList local sessions and their boot autostart policy.\n\nOptions:\n")
 	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
 		exitCLI(1)
@@ -249,20 +330,7 @@ func handleAutostartList(profile string, args []string) {
 		exitCLI(1)
 	}
 
-	var enabled map[string]autostart.Entry
-	if err := store.WithRegistryLock(func() error {
-		var readErr error
-		enabled, readErr = store.ReadRegistry()
-		return readErr
-	}); err != nil {
-		out.Error(err.Error(), ErrCodeInvalidOperation)
-		exitCLI(1)
-	}
-	ledger, err := store.ReadLedger()
-	if err != nil {
-		out.Error(err.Error(), ErrCodeInvalidOperation)
-		exitCLI(1)
-	}
+	enabled, ledger := readAutostartState(out, store)
 	bootID, _ := autostartBootIDFunc()
 
 	rows := autostart.BuildRows(sessions, enabled, ledger, bootID, autostart.DefaultMaxAttempts)
@@ -329,9 +397,7 @@ func padRightWidth(s string, width int) string {
 
 func handleAutostartEnable(profile string, args []string) {
 	fs := flag.NewFlagSet("autostart enable", flag.ContinueOnError)
-	jsonOutput := fs.Bool("json", false, "Output as JSON")
-	quiet := fs.Bool("quiet", false, "Minimal output")
-	quietShort := fs.Bool("q", false, "Minimal output (short)")
+	jsonOutput, quiet, quietShort := addAutostartOutputFlags(fs)
 	setAutostartUsage(fs, "Usage: agent-deck autostart enable <id|title> [options]\n\nOpt a local, non-archived session into once-per-boot autostart.\nMatches only an exact session ID or unique exact title.\n\nOptions:\n")
 	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
 		exitCLI(1)
@@ -375,9 +441,7 @@ func handleAutostartEnable(profile string, args []string) {
 
 func handleAutostartDisable(profile string, args []string) {
 	fs := flag.NewFlagSet("autostart disable", flag.ContinueOnError)
-	jsonOutput := fs.Bool("json", false, "Output as JSON")
-	quiet := fs.Bool("quiet", false, "Minimal output")
-	quietShort := fs.Bool("q", false, "Minimal output (short)")
+	jsonOutput, quiet, quietShort := addAutostartOutputFlags(fs)
 	setAutostartUsage(fs, "Usage: agent-deck autostart disable <id|title> [options]\n\nRemove a session from once-per-boot autostart.\nDoes not stop a running session; also clears stale deleted entries.\n\nOptions:\n")
 	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
 		exitCLI(1)
@@ -414,9 +478,7 @@ func handleAutostartDisable(profile string, args []string) {
 
 func handleAutostartStatus(profile string, args []string) {
 	fs := flag.NewFlagSet("autostart status", flag.ContinueOnError)
-	jsonOutput := fs.Bool("json", false, "Output as JSON")
-	quiet := fs.Bool("quiet", false, "Minimal output")
-	quietShort := fs.Bool("q", false, "Minimal output (short)")
+	jsonOutput, quiet, quietShort := addAutostartOutputFlags(fs)
 	setAutostartUsage(fs, "Usage: agent-deck autostart status [options]\n\nReport boot service installation state and current-boot summary.\n\nOptions:\n")
 	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
 		exitCLI(1)
@@ -426,28 +488,14 @@ func handleAutostartStatus(profile string, args []string) {
 	resolvedProfile, store := mustAutostartProfileStore(out, profile)
 	cfg, err := autostartServiceCfgFn("")
 	if err != nil {
-		out.Error(err.Error(), ErrCodeInvalidOperation)
-		exitCLI(1)
+		failAutostart(out, err)
 	}
 	svcStatus := autostart.QueryServiceStatus(cfg, autostartServiceRunner)
 
 	bootID, _ := autostartBootIDFunc()
 	enabledCount, handledCount, pendingCount, retryExhaustedCount := 0, 0, 0, 0
 	if store.HasRegistry() {
-		var enabled map[string]autostart.Entry
-		if err := store.WithRegistryLock(func() error {
-			var readErr error
-			enabled, readErr = store.ReadRegistry()
-			return readErr
-		}); err != nil {
-			out.Error(err.Error(), ErrCodeInvalidOperation)
-			exitCLI(1)
-		}
-		ledger, err := store.ReadLedger()
-		if err != nil {
-			out.Error(err.Error(), ErrCodeInvalidOperation)
-			exitCLI(1)
-		}
+		enabled, ledger := readAutostartState(out, store)
 		enabledCount = len(enabled)
 		sameBoot := bootID != "" && ledger.BootID == bootID
 		for _, entry := range enabled {
@@ -464,12 +512,8 @@ func handleAutostartStatus(profile string, args []string) {
 
 	if *jsonOutput {
 		out.Success("", map[string]interface{}{
-			"profile":         resolvedProfile,
-			"boot_id":         bootID,
-			"service":         svcStatus,
-			"enabled":         enabledCount,
-			"handled":         handledCount,
-			"pending":         pendingCount,
+			"profile": resolvedProfile, "boot_id": bootID, "service": svcStatus,
+			"enabled": enabledCount, "handled": handledCount, "pending": pendingCount,
 			"retry_exhausted": retryExhaustedCount,
 		})
 		return
@@ -518,9 +562,7 @@ func handleAutostartInstall(profile string, args []string) {
 	dryRun := fs.Bool("dry-run", false, "Print the service file and commands without executing them")
 	profileOnly := fs.Bool("profile-only", false, "Pin the service to only the selected profile instead of all profiles")
 	enableLinger := fs.Bool("enable-linger", false, "On Linux, include `loginctl enable-linger` in the install plan for headless boot before login")
-	jsonOutput := fs.Bool("json", false, "Output as JSON")
-	quiet := fs.Bool("quiet", false, "Minimal output")
-	quietShort := fs.Bool("q", false, "Minimal output (short)")
+	jsonOutput, quiet, quietShort := addAutostartOutputFlags(fs)
 
 	setAutostartUsage(fs, "Usage: agent-deck autostart install [options]\n\nInstall and enable the per-user once-per-boot autostart service\n(systemd user oneshot unit on Linux, launchd LaunchAgent on macOS).\n\nOptions:\n")
 	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
@@ -532,22 +574,19 @@ func handleAutostartInstall(profile string, args []string) {
 	if *profileOnly {
 		resolved, err := resolveAutostartProfile(profile)
 		if err != nil {
-			out.Error(err.Error(), ErrCodeInvalidOperation)
-			exitCLI(1)
+			failAutostart(out, err)
 		}
 		pinnedProfile = resolved
 	}
 
 	cfg, err := autostartServiceCfgFn(pinnedProfile)
 	if err != nil {
-		out.Error(err.Error(), ErrCodeInvalidOperation)
-		exitCLI(1)
+		failAutostart(out, err)
 	}
 	cfg.EnableLinger = *enableLinger
 	plan, err := autostart.InstallPlan(cfg)
 	if err != nil {
-		out.Error(err.Error(), ErrCodeInvalidOperation)
-		exitCLI(1)
+		failAutostart(out, err)
 	}
 	if *dryRun {
 		printAutostartDryRun(out, *jsonOutput, plan.Describe())
@@ -555,8 +594,7 @@ func handleAutostartInstall(profile string, args []string) {
 	}
 
 	if err := plan.Execute(autostartServiceRunner, logging.ForComponent(logging.CompSession)); err != nil {
-		out.Error(err.Error(), ErrCodeInvalidOperation)
-		exitCLI(1)
+		failAutostart(out, err)
 	}
 
 	var lingerState, lingerNote string
@@ -588,9 +626,7 @@ func handleAutostartInstall(profile string, args []string) {
 func handleAutostartUninstall(profile string, args []string) {
 	fs := flag.NewFlagSet("autostart uninstall", flag.ContinueOnError)
 	dryRun := fs.Bool("dry-run", false, "Print removal steps without executing them")
-	jsonOutput := fs.Bool("json", false, "Output as JSON")
-	quiet := fs.Bool("quiet", false, "Minimal output")
-	quietShort := fs.Bool("q", false, "Minimal output (short)")
+	jsonOutput, quiet, quietShort := addAutostartOutputFlags(fs)
 
 	setAutostartUsage(fs, "Usage: agent-deck autostart uninstall [options]\n\nDisable and remove the per-user autostart boot service.\nPer-session autostart selections are preserved.\n\nOptions:\n")
 	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
@@ -601,13 +637,11 @@ func handleAutostartUninstall(profile string, args []string) {
 	out := NewCLIOutput(*jsonOutput, *quiet || *quietShort)
 	cfg, err := autostartUninstallCfgFn()
 	if err != nil {
-		out.Error(err.Error(), ErrCodeInvalidOperation)
-		exitCLI(1)
+		failAutostart(out, err)
 	}
 	plan, err := autostart.UninstallPlan(cfg)
 	if err != nil {
-		out.Error(err.Error(), ErrCodeInvalidOperation)
-		exitCLI(1)
+		failAutostart(out, err)
 	}
 	if len(plan.Steps) == 0 {
 		out.Success("Autostart service is not installed", map[string]interface{}{"success": true, "installed": false})
@@ -620,8 +654,7 @@ func handleAutostartUninstall(profile string, args []string) {
 
 	res, err := autostart.ExecuteUninstall(cfg, autostartServiceRunner, logging.ForComponent(logging.CompSession))
 	if err != nil {
-		out.Error(err.Error(), ErrCodeInvalidOperation)
-		exitCLI(1)
+		failAutostart(out, err)
 	}
 	msg := "Uninstalled autostart service"
 	data := map[string]interface{}{
@@ -811,29 +844,7 @@ func (p cliAutostartProvider) ListLocalSessions(_ context.Context) (map[string]a
 // RefreshSession re-reads one session's persisted and live state right before
 // spawning it so a concurrent manual stop, archive, or start is observed.
 func (p cliAutostartProvider) RefreshSession(_ context.Context, id string) (autostart.SessionInfo, bool, error) {
-	storage, instances, _, err := loadSessionData(p.profile)
-	if err != nil {
-		return autostart.SessionInfo{}, false, err
-	}
-	defer func() {
-		if storage != nil {
-			_ = storage.Close()
-		}
-	}()
-	for _, inst := range instances {
-		if inst == nil || inst.ID != id {
-			continue
-		}
-		session.RefreshInstancesForCLIStatus([]*session.Instance{inst})
-		info, stale := instanceToAutostartInfo(inst)
-		if stale {
-			if err := storage.PersistRevivedInstances([]*session.Instance{inst}); err != nil {
-				return autostart.SessionInfo{}, false, fmt.Errorf("persist stale session status: %w", err)
-			}
-		}
-		return info, true, nil
-	}
-	return autostart.SessionInfo{}, false, nil
+	return loadAutostartSession(p.profile, id, true)
 }
 
 type cliAutostartStarter struct {

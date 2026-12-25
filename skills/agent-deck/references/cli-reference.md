@@ -1108,8 +1108,11 @@ agent-deck autostart status [--json]
 Installs, removes, or inspects the per-user once-per-boot service:
 - **Linux**: `systemd --user` oneshot unit (`agent-deck-autostart.service`,
   `KillMode=process`, `RemainAfterExit=yes`). Carries `PATH`, `TERM`, `XDG_*`,
-  `TMUX_TMPDIR`, and `CLAUDE_CONFIG_DIR`. Does not modify `loginctl` lingering
-  unless `--enable-linger` is explicitly passed.
+  `TMUX_TMPDIR`, and non-`worker-scratch` `CLAUDE_CONFIG_DIR` (a folder set in
+  `config.toml` still wins over the unit's `CLAUDE_CONFIG_DIR`). Does not
+  modify `loginctl` lingering unless `--enable-linger` is explicitly passed.
+  `uninstall` also works without a running systemd user manager by removing the
+  unit file and `default.target.wants` symlink directly.
 - **macOS**: LaunchAgent (`com.agentdeck.autostart.plist`, `RunAtLoad`,
   `/bin/sh -c 'exec "$0" ...'` wrapper for BTM upgrade resilience).
 
