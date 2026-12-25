@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cursor, DeepSeek Harness, and Codex when agent-deck types the first message (resuming a session, a command with extra options, or a wrapper): agent-deck does not check whether the first message of a session was taken. Look at the session after you start it.
 - `session send` can exit 0 for a message that is not confirmed (seen with Codex and `--no-wait`, and with short messages to Hermes and Oh My Pi); look at `delivery` in the `--json` output, not only at the exit code.
 - Claude: in a very small window a long message can stay in the input box; `session send` reports it as not sent.
+- Crush: a message of more than about 900 characters is not sent in a window of 60x20; agent-deck says so. Make the window larger.
 - Codex: a message queued while Codex's start questions are open is given up after about 15 seconds. Send it again after answering them.
 - Crush: a message that starts with "/" is not sent; `session send` says why. Put a word in front, or type the command in the session yourself.
 - `launch -m` into a folder the program hasn't trusted yet: the first message isn't sent. Send it again after answering the program's question.
