@@ -1,0 +1,30 @@
+ [Current]  Sessions   Issues   Pull requests   Gists
+
+  ╭─╮╭─╮
+  ╰─╯╰─╯  Copilot v1.0.129 uses AI.
+  █ ▘▝ █  Check for mistakes.
+   ▔▔▔▔
+
+ ● No Copilot instructions found for this repository. Run
+   /init to generate them.
+
+ ! Model "lab" is not in the built-in catalog. Using
+   defaults for: prompt tokens
+   (COPILOT_PROVIDER_MAX_PROMPT_TOKENS), output tokens
+   (COPILOT_PROVIDER_MAX_OUTPUT_TOKENS). Run  copilot help
+   providers  for configuration details.
+
+
+
+
+
+
+
+
+ ~/proj
+ [⎇ master%]
+ Run on: This computer ctrl+e change environment
+────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────
+ Interactive · Manual Approval · / commands             lab

@@ -133,6 +133,10 @@ func inputSurface(tool, content string) string {
 func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own *ownText) bool {
 	content = inputSurface(tool, content)
 	lines := trimmedLines(content)
+	if box, ok := findInputBox(tool, lines); ok {
+		takes, _ := box.takes(own)
+		return takes
+	}
 	if _, panel := approvalPanel(tool, lines, patterns, own); panel {
 		return false
 	}
@@ -725,13 +729,16 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	content := inputSurface(g.tool, tmux.StripANSI(raw))
 	ok, pending := g.allows(raw, content, stage)
 	if !ok {
-		if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {
-			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", why)
-			return false, refuse(true, fmt.Sprintf("interactive menu open before %s (%s at the input surface)", stageName(stage), why))
-		}
-		if menuShownAtInput(g.tool, content) {
-			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "menu")
-			return false, refuse(true, fmt.Sprintf("interactive menu open before %s", stageName(stage)))
+		if _, boxed := findInputBox(g.tool, trimmedLines(content)); !boxed {
+			// What is in a known box is text, whatever it looks like.
+			if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {
+				gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", why)
+				return false, refuse(true, fmt.Sprintf("interactive menu open before %s (%s at the input surface)", stageName(stage), why))
+			}
+			if menuShownAtInput(g.tool, content) {
+				gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "menu")
+				return false, refuse(true, fmt.Sprintf("interactive menu open before %s", stageName(stage)))
+			}
 		}
 		if pending {
 			return true, refuse(false, fmt.Sprintf("no ready input prompt before %s: the typed text did not finish echoing", stageName(stage)))
@@ -741,6 +748,11 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		}
 		if first && g.tool == GateAntigravity && antigravityTextWaiting(trimmedLines(content)) {
 			return first, refuse(false, "text is waiting in the input box, send or clear it in the session first")
+		}
+		if first {
+			if why := inputBoxRefusal(g.tool, trimmedLines(content)); why != "" {
+				return first, refuse(false, why)
+			}
 		}
 		return first, refuse(false, fmt.Sprintf("no ready input prompt before %s", stageName(stage)))
 	}
@@ -795,12 +807,20 @@ func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bo
 		}
 		return !panel && customSurfaceClear(content, ownMarksFor(GateCustom, trimmedLines(content), g.patterns, typed)), false
 	}
+	if box, ok := findInputBox(g.tool, trimmedLines(content)); ok && stage == stageEnter && box.isEmpty() && typed != nil && !box.working {
+		// Our text is not in the box yet.
+		return false, true
+	}
 	if composerAtInput(g.tool, content, g.patterns, typed) {
 		return true, false
 	}
 	if g.tool == GateAntigravity && !first {
 		_, start := antigravityDraftFooter(trimmedLines(content), typed)
 		return false, start
+	}
+	if box, ok := findInputBox(g.tool, trimmedLines(content)); ok {
+		_, start := box.takes(typed)
+		return false, start && !first
 	}
 	if g.tool == GateClaude && first {
 		// A Claude build that draws its prompt without the rule-bounded box:

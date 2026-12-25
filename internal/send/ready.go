@@ -290,6 +290,9 @@ func paneShowsReadyPrompt(target AgentReadyChecker, tool string, gates PromptGat
 	if gates.ClaudeComposer {
 		return HasCurrentComposerPrompt(content)
 	}
+	if ready, known := readyInputBox(tool, content); known {
+		return ready
+	}
 	return tmux.NewPromptDetector(tool).HasPrompt(content)
 }
 

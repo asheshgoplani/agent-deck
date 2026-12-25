@@ -1,0 +1,24 @@
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 4.7s
+
+  ┃
+  ┃  please run it opencode80
+  ┃
+
+     $ touch /tmp/lab/made-opencode80
+
+     ▣  Build · lab
+
+  ┃
+  ┃  △ Permission required
+  ┃    # Shell command
+  ┃
+  ┃  $ touch /tmp/lab/made-opencode80
+  ┃
+  ┃
+  ┃   Allow once   Allow always   Reject  ctrl+f fullscreen  ⇆ select  enter con
+  ┃
+
