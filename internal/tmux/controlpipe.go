@@ -78,6 +78,9 @@ type ControlPipe struct {
 	// Lifecycle
 	done      chan struct{}
 	closeOnce sync.Once
+	// closing is closed when Close starts: a command waiting for its reply
+	// ends with an error, and none is written any more.
+	closing chan struct{}
 
 	// waitOnce guards cmd.Wait() so exactly one of reader() (natural EOF)
 	// and Close() (manual shutdown) reaps the child. Without this, a tmux
@@ -106,7 +109,7 @@ func NewControlPipe(sessionName, socketName string) (*ControlPipe, error) {
 			return cp, nil
 		}
 		lastErr = err
-		if attempt == controlPipeConnectAttempts {
+		if attempt == controlPipeConnectAttempts || errors.Is(err, errControlClientsHeld) {
 			break
 		}
 		pipeLog.Debug(
@@ -155,16 +158,10 @@ func newControlPipeOnce(sessionName, socketName string) (*ControlPipe, error) {
 		return nil, fmt.Errorf("stdout pipe: %w", err)
 	}
 
-	if err := commandStart(cmd); err != nil {
-		stdin.Close()
-		return nil, fmt.Errorf("start tmux -C: %w", err)
-	}
-
 	cp := &ControlPipe{
 		sessionName:  sessionName,
 		socketName:   socketName,
 		cmd:          cmd,
-		pgid:         ownProcessGroupID(cmd),
 		stdin:        stdin,
 		stdout:       stdout,
 		outputEvents: make(chan struct{}, 64),
@@ -174,6 +171,18 @@ func newControlPipeOnce(sessionName, socketName string) (*ControlPipe, error) {
 		ready:        make(chan struct{}),
 		alive:        true,
 		done:         make(chan struct{}),
+		closing:      make(chan struct{}),
+	}
+	if err := startControlClient(func() (controlClient, error) {
+		if err := commandStart(cmd); err != nil {
+			return nil, err
+		}
+		cp.pgid = ownProcessGroupID(cmd)
+		return cp, nil
+	}); err != nil {
+		stdin.Close()
+		stdout.Close()
+		return nil, fmt.Errorf("start tmux -C: %w", err)
 	}
 
 	go cp.reader()
@@ -221,6 +230,7 @@ func (cp *ControlPipe) reader() {
 		// Reap the child before signaling done so anyone watching Done()
 		// can rely on the process being fully torn down (#677).
 		cp.reap()
+		forgetControlClient(cp)
 		close(cp.done)
 		pipeLog.Debug("pipe_reader_exited", slog.String("session", cp.sessionName))
 	}()
@@ -351,6 +361,13 @@ func (cp *ControlPipe) SendCommand(command string) (string, error) {
 	cp.cmdMu.Lock()
 	defer cp.cmdMu.Unlock()
 
+	// Close may have started while this call waited for its turn.
+	select {
+	case <-cp.closing:
+		return "", fmt.Errorf("pipe closed before command: %s", command)
+	default:
+	}
+
 	// Drain any stale response
 	select {
 	case <-cp.responseCh:
@@ -372,6 +389,8 @@ func (cp *ControlPipe) SendCommand(command string) (string, error) {
 		return resp.output, nil
 	case <-time.After(controlPipeCommandTimeout):
 		return "", fmt.Errorf("command timed out after %s: %s", controlPipeCommandTimeout, command)
+	case <-cp.closing:
+		return "", fmt.Errorf("pipe closed during command: %s", command)
 	case <-cp.done:
 		return "", fmt.Errorf("pipe closed during command: %s", command)
 	}
@@ -421,9 +440,11 @@ func (cp *ControlPipe) Done() <-chan struct{} {
 
 // Close shuts down the control mode pipe.
 //
-// Teardown is staged: (1) close stdin so the `tmux -C -u attach-session`
-// child sees EOF and orderly-detaches via the control protocol's %exit
-// path; (2) wait up to controlPipeEOFExitGrace (200ms) for that to
+// Teardown is staged: (0) leave by command while stdin is still open, which
+// ends almost every close (detachControlClient, #3783). Only a client that
+// has not left by then gets the rest: (1) close stdin so the
+// `tmux -C -u attach-session` child sees EOF and orderly-detaches via the
+// control protocol's %exit path; (2) wait up to controlPipeEOFExitGrace (200ms) for that to
 // complete — the vast majority of cases settle in 1-4ms; (3) only on
 // timeout, escalate to softKillProcessGroup (SIGTERM+grace, SIGKILL
 // fallback) for stuck or wedged clients.
@@ -442,6 +463,17 @@ func (cp *ControlPipe) Close() {
 		cp.mu.Lock()
 		cp.alive = false
 		cp.mu.Unlock()
+		if cp.closing != nil {
+			close(cp.closing)
+		}
+
+		// Stage 0: the reader goes on until the client has left, so output
+		// that is still on its way is not lost.
+		if cp.isDone() || detachControlClient(cp.cmd.Process.Pid, cp.stdin, &cp.cmdMu, cp.done) {
+			cp.stdin.Close()
+			pipeLog.Debug("pipe_closed", slog.String("session", cp.sessionName))
+			return
+		}
 
 		// Stage 1: stdin EOF triggers tmux's orderly-detach %exit path.
 		cp.stdin.Close()
@@ -460,6 +492,18 @@ func (cp *ControlPipe) Close() {
 
 		pipeLog.Debug("pipe_closed", slog.String("session", cp.sessionName))
 	})
+}
+
+func (cp *ControlPipe) closeControl() { cp.Close() }
+
+// isDone reports whether the client has exited and been reaped.
+func (cp *ControlPipe) isDone() bool {
+	select {
+	case <-cp.done:
+		return true
+	default:
+		return false
+	}
 }
 
 // reapWithEOFGrace runs reap in a goroutine and waits up to eofGrace for
