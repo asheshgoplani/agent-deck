@@ -21,12 +21,12 @@ printf '\e[?2004h'
 rule=$(printf '─%.0s' $(seq 80)); buf= shown= esc=
 while :; do
   if [ -e turn ]; then icon='☤ ' clock='⏱ 4s'; else icon= clock='⏲ 0s'; fi
-  if [ "$shown" != "$icon|$buf" ]; then
-    shown="$icon|$buf"
+  if [ "$shown" != "$clock|$buf" ]; then
+    shown="$clock|$buf"
     printf '\e[2J\e[H\n ☤ lab │ 2/200K │ 0%% │ 9s │ %s\n%s\n%s❯ %s\n%s\n' "$clock" "$rule" "$icon" "$buf" "$rule"
   fi
   IFS= read -rsn1 -t 0.1 c || continue
-  [ -z "$icon" ] || printf x >> stray
+  [ ! -e turn ] || printf x >> stray
   if [ -n "$esc" ]; then case $c in '~') esc= ;; esac; continue; fi
   case $c in
     $'\e') esc=1 ;;

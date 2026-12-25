@@ -17,10 +17,24 @@ import (
 // reply: it goes first, once, and the new one after the turn it starts. One
 // whose time is over is not typed any more.
 func TestWaitingSendBehindALeftHermesMessage(t *testing.T) {
+	waitingSendBehindALeftMessage(t, hermesStandIn, "a turn is running")
+}
+
+// The same while a /bg task runs, which can open a question at any time.
+func TestHermesTaskHoldsAMessage(t *testing.T) {
+	const inTurn = "icon='☤ ' clock='⏱ 4s'"
+	standIn := strings.Replace(hermesStandIn, inTurn, "icon= clock='⏲ 0s │ ▶ 1'", 1)
+	if standIn == hermesStandIn {
+		t.Fatal("the stand-in has changed")
+	}
+	waitingSendBehindALeftMessage(t, standIn, "a background task is running")
+}
+
+func waitingSendBehindALeftMessage(t *testing.T, program, busy string) {
 	// With the file "works" each message starts a turn of three seconds.
 	submit := "printf '%s\\n' \"$buf\" >> got; buf="
-	standIn := strings.Replace(hermesStandIn, submit, submit+"; if [ -e works ]; then touch turn; (sleep 3; rm -f turn) & fi", 1)
-	if standIn == hermesStandIn {
+	standIn := strings.Replace(program, submit, submit+"; if [ -e works ]; then touch turn; (sleep 3; rm -f turn) & fi", 1)
+	if standIn == program {
 		t.Fatal("the stand-in has changed")
 	}
 	skipIfNoTmuxBinaryCLI(t)
@@ -89,7 +103,7 @@ func TestWaitingSendBehindALeftHermesMessage(t *testing.T) {
 			Delivery string `json:"delivery"`
 		}
 		out := must("session", "send", added.ID, text, "--no-wait", "--json")
-		if err := json.Unmarshal([]byte(out), &held); err != nil || held.State != "queued" || held.Delivery != "queued" || held.Held != "a turn is running" {
+		if err := json.Unmarshal([]byte(out), &held); err != nil || held.State != "queued" || held.Delivery != "queued" || held.Held != busy {
 			t.Fatalf("held send: %v %s", err, out)
 		}
 		return held.SendID
