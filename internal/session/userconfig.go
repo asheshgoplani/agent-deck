@@ -2531,7 +2531,7 @@ type LaunchSettings struct {
 	// ps or /proc/<pid>/cmdline while the session runs.
 	//   "pointer" (default): the inline value keeps the identity block and
 	//     replaces that text with one line telling the model to read the
-	//     owner-only (0600) identity file, which holds it in full.
+	//     owner-only (0600) identity file, which holds it.
 	//   "inline": the text rides in the -c value, as before (trimmed to the
 	//     8 KiB inline budget).
 	// Any other value reads as "pointer". SSH and sandboxed Codex are not
