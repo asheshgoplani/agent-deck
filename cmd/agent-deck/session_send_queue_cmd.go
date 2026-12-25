@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -159,7 +160,7 @@ func ledgerQueuedSend(r *sendqueue.Record, inboxOwned bool) {
 // types anything itself; it returns at once.
 // queueSend reports replayed=true when an --idempotency-key matched a send
 // queued earlier: nothing new was queued, and the caller counts no send.
-func queueSend(profile string, storage *session.Storage, inst *session.Instance, message string, images []string, tagged bool, ledgerSender string, requireInputPrompt, ignoreBudget bool, idempotencyKey string, out *CLIOutput) (replayed bool) {
+func queueSend(profile string, storage *session.Storage, inst *session.Instance, message string, images []string, tagged bool, ledgerSender string, requireInputPrompt, ignoreBudget bool, idempotencyKey, held string, out *CLIOutput) (replayed bool) {
 	now := time.Now()
 	status := "unknown"
 	s := sendqueue.Send{
@@ -213,6 +214,10 @@ func queueSend(profile string, storage *session.Storage, inst *session.Instance,
 	fields := queuedSendFields(rec)
 	fields["tagged"] = tagged
 	summary := fmt.Sprintf("Queued %s for '%s' (%s)", rec.SendID, inst.Title, status)
+	if held != "" {
+		fields["held"] = held
+		summary = fmt.Sprintf("Queued %s for '%s': goes out when %s is done (%s)", rec.SendID, inst.Title, send.ToolLabel(inst.Tool), held)
+	}
 	out.Success(summary, fields)
 	out.QuietNotice(summary + "; not delivered yet, see session send-status")
 	return false
@@ -778,9 +783,27 @@ func deliverQueuedMode(profile, dir string, rec *sendqueue.Record, watch bool) {
 				fail("target stayed busy past the retry budget")
 				return
 			}
-			_ = set(func(r *sendqueue.Record) { r.TargetStatus = status })
+			reason := rec.Reason
+			if session.HoldsWhileWorking(inst.Tool) {
+				reason = waitsReason(cmp.Or(holdReason(inst), "a turn is running"))
+			}
+			_ = set(func(r *sendqueue.Record) { r.TargetStatus, r.Reason = status, reason })
 			sleepUnlessQueueControl(dir, rec.SessionID, poll)
 			continue
+		}
+		if why := holdReason(inst); why != "" {
+			if pastDeadline() {
+				fail("not delivered before the retry budget ran out: " + why + " in this session")
+				return
+			}
+			if reason := waitsReason(why); rec.Reason != reason || rec.TargetStatus != status {
+				_ = set(func(r *sendqueue.Record) { r.TargetStatus, r.Reason = status, reason })
+			}
+			sleepUnlessQueueControl(dir, rec.SessionID, poll)
+			continue
+		}
+		if strings.HasPrefix(rec.Reason, waitsPrefix) {
+			_ = set(func(r *sendqueue.Record) { r.Reason = "" })
 		}
 		if processQueueControl(profile, dir, rec) {
 			continue
@@ -842,6 +865,52 @@ func handoffSuccessor(instances []*session.Instance, inst *session.Instance) *se
 		next = s.SupersededByThreadSafe()
 	}
 	return nil
+}
+
+const waitsPrefix = "waits: "
+
+// waitsReason is a held record's Reason while its tool takes no message.
+func waitsReason(why string) string { return waitsPrefix + why + " in this session" }
+
+// holdReason is why inst's tool takes no message now by its own rule
+// (session.HoldsWhileWorking), "" when it does or has no rule. Tests replace
+// it.
+var holdReason = func(inst *session.Instance) string {
+	if !session.HoldsWhileWorking(inst.Tool) {
+		return ""
+	}
+	pane := inst.GetTmuxSession()
+	if pane == nil {
+		return "its screen cannot be read"
+	}
+	return session.GatedPane(pane, inst.Tool).HoldReason()
+}
+
+// holdForQueue is why a send that would be typed at once has to wait in the
+// queue: the tool's own rule, or older messages that still wait there. "" for
+// every tool without a rule.
+func holdForQueue(storage *session.Storage, inst *session.Instance) string {
+	if !session.HoldsWhileWorking(inst.Tool) {
+		return ""
+	}
+	if why := holdReason(inst); why != "" {
+		return why
+	}
+	return olderMessages(storage, inst)
+}
+
+// olderMessages is why a direct send has to let the queue go first.
+func olderMessages(storage *session.Storage, inst *session.Instance) string {
+	recs, err := sendqueue.List(sendQueueDir(storage), inst.ID)
+	if err != nil {
+		return "the queue cannot be read"
+	}
+	for _, r := range recs {
+		if r.State == sendqueue.StateQueued || r.State == sendqueue.StateTyping {
+			return "older messages are waiting"
+		}
+	}
+	return ""
 }
 
 func shouldWaitForIdle(tool, status string) bool {

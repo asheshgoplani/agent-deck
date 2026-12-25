@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -221,6 +222,15 @@ func notifySenderOfFailedSend(profile string, r *sendqueue.Record) bool {
 		ToStatus:       "send_failed",
 		Timestamp:      time.Now(),
 		LastOutputHash: "send:" + r.SendID,
-		Text:           fmt.Sprintf("Your queued send %s to '%s' was not delivered: %s. Nothing was typed, so resending is safe.", r.SendID, title, r.Reason),
+		Text:           fmt.Sprintf("Your queued send %s to '%s' was not delivered: %s. Nothing was typed, so resending is safe. It began: %q", r.SendID, title, r.Reason, textBeginning(r.Message)),
 	}) == nil
+}
+
+// textBeginning is the first 120 characters of a message on one line.
+func textBeginning(text string) string {
+	r := []rune(strings.Join(strings.Fields(text), " "))
+	if len(r) <= 120 {
+		return string(r)
+	}
+	return string(r[:120]) + "…"
 }

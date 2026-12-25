@@ -1,0 +1,24 @@
+│  /lab/lab/real-ad-49k2-hermes-off-l…  devops: sdlc-review                    │
+│  Session: 20261224_213649_ddc5da      email: email-inbox-triage, himalaya    │
+│                                       media: gif-search, songsee, +1 more    │
+│                                       note-taking: obsidian                  │
+│                                       productivity: airtable, box, +12 more  │
+│                                       research: arxiv, +3 more               │
+│                                       social-media: xurl                     │
+│                                       software-development:                  │
+│                                       codebase-inspection, +11 more          │
+│                                       web: blocked-page-recovery             │
+│                                                                              │
+│                                       25 tools · 54 skills · /help for       │
+│                                       commands                               │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+Welcome to Hermes Agent! Type your message or /help for commands.
+✦ Tip: /steer <prompt> injects a note after the next tool call — nudge direction
+mid-task without interrupting.
+
+ ☤ lab │ ctx -- │ [░░░░░░░░░░] -- │ 17s │ ⏲ 0s
+────────────────────────────────────────────────────────────────────────────────
+❯ /help
+────────────────────────────────────────────────────────────────────────────────
+ /help  Show available commands (/help skills lists skill commands, /help <...

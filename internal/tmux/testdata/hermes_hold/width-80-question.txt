@@ -1,0 +1,40 @@
+
+Welcome to Hermes Agent! Type your message or /help for commands.
+✦ Tip: The agent automatically saves preferences, corrections, and environment
+facts to memory.
+
+
+────────────────────────────────────────
+● xqresthermes80 hello
+Initializing agent...
+────────────────────────────────────────
+
+
+╭─ ☤ Hermes ───────────────────────────────────────────────────────────────────╮
+LAB-OK
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+────────────────────────────────────────
+● please run it hermes_80
+────────────────────────────────────────
+
+  ┊ 💻 preparing terminal…
+╭────────────────────────────────────────────────╮
+│ ⚠️  Dangerous Command                          │
+│                                                │
+│ bash -c 'touch /tmp/lab/made-hermes_80'        │
+│                                                │
+│ ❯ 1. Allow once                                │
+│   2. Allow for this session                    │
+│   3. Add to permanent allowlist                │
+│   4. Deny                                      │
+│                                                │
+│ shell command via -c/-lc flag                  │
+╰────────────────────────────────────────────────╯
+
+  💻 bash -c 'touch /tmp/lab/made-hermes_80'  (  2.9s · ↓ 1 tok)
+  ↑/↓ to select, Enter to confirm  (297s)
+ ☤ lab │ 2/200K │ [░░░░░░░░░░] 0% │ ◷ 0.6s │ ↑ 2 t/s │ 24s │ ⏱ 3s      ─ LAB-OK
+────────────────────────────────────────────────────────────────────────────────
+⚠ ❯
+────────────────────────────────────────────────────────────────────────────────

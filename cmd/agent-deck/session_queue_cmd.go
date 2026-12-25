@@ -37,6 +37,10 @@ type sessionQueueEntry struct {
 	TextPreview string `json:"text_preview"`
 	EnqueuedAt  string `json:"enqueued_at"`
 	State       string `json:"state"`
+	// AgeSeconds and Reason say how long a waiting entry has waited and for
+	// what; a finished one keeps its last reason.
+	AgeSeconds int64  `json:"age_seconds"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 func sessionQueueEntries(storage *session.Storage, sessionID string) ([]sessionQueueEntry, error) {
@@ -54,9 +58,18 @@ func sessionQueueEntries(storage *session.Storage, sessionID string) ([]sessionQ
 		entries = append(entries, sessionQueueEntry{
 			ID: record.SendID, TextPreview: preview,
 			EnqueuedAt: record.CreatedAt, State: record.State,
+			AgeSeconds: ageSeconds(record.CreatedAt), Reason: record.Reason,
 		})
 	}
 	return entries, nil
+}
+
+func ageSeconds(created string) int64 {
+	at, err := time.Parse(time.RFC3339Nano, created)
+	if err != nil {
+		return 0
+	}
+	return int64(time.Since(at).Seconds())
 }
 
 func handleSessionQueue(profile string, args []string) {
@@ -134,6 +147,9 @@ func handleSessionQueueList(profile string, args []string) {
 	}
 	for _, entry := range entries {
 		fmt.Printf("%s  %s  %s  %s\n", entry.ID, entry.State, entry.EnqueuedAt, entry.TextPreview)
+		if entry.State == sendqueue.StateQueued && entry.Reason != "" {
+			fmt.Printf("    %s, for %s\n", entry.Reason, (time.Duration(entry.AgeSeconds) * time.Second).String())
+		}
 	}
 }
 
@@ -267,6 +283,9 @@ func processQueueControl(profile, dir string, rec *sendqueue.Record) bool {
 			status = "unknown"
 		}
 		return refuse(fmt.Sprintf("%s: %s is %s; nothing was typed", deliveryTargetBusy, inst.Tool, status))
+	}
+	if why := holdReason(inst); why != "" {
+		return refuse(why + " in this session; nothing was typed")
 	}
 	path := session.LiveTranscriptPath(inst, instances)
 	var from int64

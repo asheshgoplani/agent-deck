@@ -123,14 +123,20 @@ func TestInputBoxesOfTheRealPrograms(t *testing.T) {
 			if !rest && !errors.Is(err, ErrInputBoundary) {
 				t.Errorf("error %v", err)
 			}
-			if state == "question" && !strings.Contains(err.Error(), "interactive menu open") && !strings.Contains(err.Error(), "a question is open") {
+			if state == "question" && !strings.Contains(err.Error(), "interactive menu open") && !strings.Contains(err.Error(), "it is waiting for you") {
 				t.Errorf("an open question is refused with %v", err)
 			}
 			if state == "dialog" && !strings.Contains(err.Error(), "a dialog is open") {
 				t.Errorf("an open dialog is refused with %v", err)
 			}
-			if WorkingAtInput(s.tool, s.screen) != strings.HasPrefix(state, "work") {
-				t.Errorf("WorkingAtInput is %v", !strings.HasPrefix(state, "work"))
+			hold := ""
+			if strings.HasPrefix(state, "work") {
+				hold = HoldTurn
+			} else if state == "question" {
+				hold = HoldQuestion
+			}
+			if got := InputBoxHold(s.tool, s.screen); got != hold {
+				t.Errorf("InputBoxHold is %q, want %q", got, hold)
 			}
 			if text == "" || text == "/" || strings.HasPrefix(state, "work") {
 				return

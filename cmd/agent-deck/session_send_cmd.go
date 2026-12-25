@@ -370,7 +370,7 @@ func handleSessionSend(profile string, args []string) {
 			if *noTag {
 				ledgerSender = "" // --no-tag: never attributed to an inherited session
 			}
-			if queueSend(profile, storage, inst, message, copies, tagged, ledgerSender, *requireInputPrompt, *ignoreBudget, *idempotencyKey, out) { // exits on failure
+			if queueSend(profile, storage, inst, message, copies, tagged, ledgerSender, *requireInputPrompt, *ignoreBudget, *idempotencyKey, "", out) { // exits on failure
 				fire.skip()
 				return
 			}
@@ -547,6 +547,55 @@ func handleSessionSend(profile string, args []string) {
 				}
 				out.Error(fmt.Sprintf("timeout waiting for slash-command registration: %v", err), ErrCodeInvalidOperation)
 				exitCLI(1)
+			}
+		}
+	}
+
+	// A tool that takes messages only at rest: a send that would be typed at
+	// once waits in the queue instead. What a timer sends is not queued: a
+	// heartbeat skips this round, wake lines and standing orders are refused
+	// and offered again.
+	mayHold := !*wait && !*stream && !*queueWorker && !*requireInputPrompt && os.Getenv(session.MachineSendEnv) == "" &&
+		os.Getenv(session.UnattendedSendEnv) == "" && !session.IsConductorHeartbeatMessage(message)
+	hold := func(why string) {
+		ledgerSender := senderID
+		if *noTag {
+			ledgerSender = ""
+		}
+		queueSend(profile, storage, inst, message, nil, tagged, ledgerSender, false, *ignoreBudget, "", why, out)
+		recordSent()
+		fire.record(triggers.OutcomeQueued)
+	}
+	skipBeat := func(why string) {
+		fire.skip()
+		out.Success(fmt.Sprintf("Skipped heartbeat for '%s': %s", inst.Title, why), map[string]interface{}{
+			"success": true, "skipped": true, "reason": why,
+			"session_id": inst.ID, "session_title": inst.Title, "message": message, "tagged": tagged,
+		})
+	}
+	if session.HoldsWhileWorking(inst.Tool) {
+		switch {
+		case *noWait && session.IsConductorHeartbeatMessage(message):
+			if why := holdReason(inst); why != "" {
+				skipBeat(why)
+				return
+			}
+		case mayHold:
+			why := olderMessages(storage, inst)
+			if *noWait {
+				why = holdForQueue(storage, inst)
+			}
+			if why != "" {
+				hold(why)
+				return
+			}
+		case *wait || *stream:
+			// A reply is waited for, so the send cannot move to the queue: it
+			// lets the queue go first.
+			for end := time.Now().Add(*timeout); olderMessages(storage, inst) != ""; time.Sleep(500 * time.Millisecond) {
+				if time.Now().After(end) {
+					failSessionSend(out, *stream, "older messages are still waiting in the queue; nothing was typed", nil)
+				}
 			}
 		}
 	}
@@ -731,6 +780,17 @@ func handleSessionSend(profile string, args []string) {
 			exitCLI(1)
 		}
 	}
+	refused := (*send.InputBoundaryError)(nil)
+	held := errors.As(sendErr, &refused) && refused.Hold != "" && !refused.Typed
+	if held && mayHold {
+		// The turn began after the look above; nothing was typed.
+		hold(refused.Hold)
+		return
+	}
+	if held && *noWait && session.IsConductorHeartbeatMessage(message) {
+		skipBeat(refused.Hold)
+		return
+	}
 	if sendErr != nil {
 		if acceptanceGuard != nil {
 			acceptanceGuard.Release()
@@ -739,6 +799,9 @@ func handleSessionSend(profile string, args []string) {
 		extra := sendRes.jsonFields()
 		extra["session_id"] = inst.ID
 		extra["session_title"] = inst.Title
+		if held {
+			extra["held"] = refused.Hold
+		}
 		switch sendRes.delivery {
 		case deliveryTypedNotSubmitted:
 			out.ErrorWithData(fmt.Sprintf("message typed but not submitted to '%s': %v", inst.Title, sendErr), ErrCodeDeliveryFailed, extra)

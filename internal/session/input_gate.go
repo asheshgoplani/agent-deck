@@ -72,7 +72,16 @@ func GatedPane(target any, tool string) *send.GatedPane {
 	if cfg, err := LoadUserConfig(); err == nil {
 		g.SetEchoWait(cfg.GetSendEchoWait())
 	}
+	if HoldsWhileWorking(tool) {
+		g.SetHermes()
+	}
 	return g
+}
+
+// HoldsWhileWorking reports a tool that is sent a message only at rest: a send
+// that meets it working waits in the queue. Measured with Hermes 0.21.7.
+func HoldsWhileWorking(tool string) bool {
+	return isHermesTool(tool)
 }
 
 // composerReaderFamily: families judged by a composer reader of their own,

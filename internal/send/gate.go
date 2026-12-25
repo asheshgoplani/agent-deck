@@ -47,6 +47,9 @@ type InputBoundaryError struct {
 	Typed  bool
 	Menu   bool
 	Reason string
+	// Hold is why the tool takes no message now (SetHold), "" for any other
+	// refusal.
+	Hold string
 }
 
 func (e *InputBoundaryError) Error() string {
@@ -552,6 +555,9 @@ type GatedPane struct {
 	boxHeld  bool           // BoxHeldMessage
 	inBox    time.Time      // when the box first held our whole "/command"
 	echo     time.Duration  // EchoWait for this pane; 0: the default
+
+	hold   func(content string) string // SetHold
+	hermes bool                        // SetHermes
 }
 
 // patternAnchor is where a custom tool's prompt pattern matched before the
@@ -738,7 +744,7 @@ func (g *GatedPane) echoWait() time.Duration {
 	if g.echo > 0 {
 		return g.echo
 	}
-	if len(boxShapes(g.tool)) > 0 || g.tool == "pi" {
+	if len(boxShapes(g.tool)) > 0 || g.tool == "pi" || g.hermes {
 		return max(EchoWait, boxEchoWait)
 	}
 	return EchoWait
@@ -754,6 +760,51 @@ func (g *GatedPane) SetEchoWait(d time.Duration) *GatedPane {
 
 // crushTurn is the last row of Crush 1.2.1 during a turn: key hints, but no menu.
 var crushTurn = regexp.MustCompile(`esc cancel • tab focus chat[^\n]*\s*$`)
+
+// SetHold gives the gate a tool's own rule for when it takes no message: why
+// reads an ANSI-stripped screen and names the reason, "" when the tool is at
+// rest. It is asked before every key batch.
+func (g *GatedPane) SetHold(why func(content string) string) *GatedPane {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.hold = why
+	return g
+}
+
+// SetHermes gives the gate Hermes' rules: it is sent a message at rest only,
+// and the Enter goes out for our own text only.
+func (g *GatedPane) SetHermes() *GatedPane {
+	g.SetHold(tmux.HermesHold)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.hermes = true
+	return g
+}
+
+func heldSentence(tool, why string) string {
+	return fmt.Sprintf("%s is working (%s), nothing was typed; use --queue or try again when it is done", ToolLabel(tool), why)
+}
+
+// HeldError is the refusal of a send that typed nothing because tool is busy.
+func HeldError(tool, why string) error {
+	return &InputBoundaryError{Menu: why == HoldQuestion, Hold: why, Reason: heldSentence(tool, why)}
+}
+
+// HoldReason is the rule's answer for the screen as it is now; an unreadable
+// pane is a reason too. It types nothing.
+func (g *GatedPane) HoldReason() string {
+	g.mu.Lock()
+	why := g.hold
+	g.mu.Unlock()
+	if why == nil {
+		return ""
+	}
+	raw, err := g.CapturePaneFresh()
+	if err != nil {
+		return "its screen cannot be read"
+	}
+	return why(tmux.StripANSI(raw))
+}
 
 // judgeOnce is one capture and verdict. retry reports a refusal of the
 // first batch for want of a ready input line (no menu, pane readable).
@@ -775,6 +826,16 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "dialog")
 		return false, refuse(true, "a dialog is open in the session, checked before "+stageName(stage))
 	}
+	if g.hold != nil {
+		if why := g.hold(content); why != "" {
+			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", why)
+			err := &InputBoundaryError{Typed: g.typed > 0 || stage == stageEnter, Menu: why == HoldQuestion, Hold: why, Reason: fmt.Sprintf("%s, checked before %s", why, stageName(stage))}
+			if !err.Typed {
+				err.Reason = heldSentence(g.tool, why)
+			}
+			return first, err
+		}
+	}
 	ok, pending := g.allows(raw, content, stage)
 	if !ok {
 		if _, boxed := findInputBox(g.tool, trimmedLines(content)); !boxed {
@@ -792,13 +853,16 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 			}
 		}
 		if pending {
-			if stage == stageEnter && (len(boxShapes(g.tool)) > 0 || g.tool == "pi") {
+			if stage == stageEnter && (len(boxShapes(g.tool)) > 0 || g.tool == "pi" || g.hermes) {
 				return true, refuse(false, "typed, not confirmed: the input box did not show the whole message in time")
 			}
 			return true, refuse(false, fmt.Sprintf("no ready input prompt before %s: the typed text did not finish echoing", stageName(stage)))
 		}
 		if !first {
 			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "input surface not recognised")
+			if g.hermes && stage == stageEnter {
+				return false, refuse(false, "not sent: the input box holds other text as well")
+			}
 			if box, boxed := findInputBox(g.tool, trimmedLines(content)); boxed && g.own != nil && (box.offersAnother(g.own) != "" || box.unlisted(g.own) && box.holds() == g.own.want) {
 				if entry := box.chosenEntry(g.own); entry == noEntry || entry == "" {
 					return false, refuse(false, fmt.Sprintf("not sent: %s does not offer this command now", ToolLabel(g.tool)))
@@ -806,7 +870,7 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 				return false, refuse(false, fmt.Sprintf("not sent: %s would run %s instead", ToolLabel(g.tool), box.offersAnother(g.own)))
 			}
 		}
-		if first && g.tool == GateAntigravity && antigravityTextWaiting(trimmedLines(content)) {
+		if first && (g.tool == GateAntigravity && antigravityTextWaiting(trimmedLines(content)) || g.hermes && hermesTextWaiting(raw, content)) {
 			return first, refuse(false, "text is waiting in the input box, send or clear it in the session first")
 		}
 		if first && g.tool == "pi" {
@@ -850,6 +914,14 @@ func (g *GatedPane) ownText() *ownText {
 // text (its echo has not finished): the gate reads it again for a while.
 func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bool) {
 	typed := g.ownText()
+	if g.hermes && stage == stageEnter && typed != nil {
+		if ok, pending := hermesBoxTakes(raw, content, typed); !ok {
+			return false, pending
+		}
+	}
+	if g.hermes && stage == stageType && g.typed == 0 && hermesTextWaiting(raw, content) {
+		return false, false
+	}
 	switch {
 	case g.prompt != nil:
 		// A shell rule recorded its prompt row before the first batch.

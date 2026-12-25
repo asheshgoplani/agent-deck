@@ -567,19 +567,30 @@ func inputBoxRefusal(tool string, lines []string) string {
 	if len(shapes) == 0 {
 		return ""
 	}
-	name := shapes[0].program[:strings.LastIndex(shapes[0].program, " ")]
+	name := ToolLabel(tool)
 	box, ok := findInputBox(tool, lines)
 	switch {
 	case !ok && questionInBoxPlace(shapes, lines):
-		return "a question is open in the session, nothing was typed"
+		return "it is waiting for you in the session, nothing was typed"
 	case !ok:
 		return fmt.Sprintf("no ready input prompt before the paste: this screen of %s shows no input box agent-deck knows (tested with %s; your version may differ)", name, shapes[0].program)
 	case box.working:
-		return name + " is working, nothing was typed"
+		return heldSentence(tool, HoldTurn)
 	case !box.isEmpty():
 		return "text is waiting in the input box, send or clear it in the session first"
 	}
 	return ""
+}
+
+// ToolLabel is tool's name in a sentence for a person.
+func ToolLabel(tool string) string {
+	if shapes := boxShapes(tool); len(shapes) > 0 {
+		return shapes[0].program[:strings.LastIndex(shapes[0].program, " ")]
+	}
+	if strings.EqualFold(tool, "hermes") {
+		return "Hermes"
+	}
+	return tool
 }
 
 func questionInBoxPlace(shapes []boxShape, lines []string) bool {
@@ -592,25 +603,33 @@ func questionInBoxPlace(shapes []boxShape, lines []string) bool {
 	return false
 }
 
-// WorkingAtInput reports whether content (ANSI stripped) shows tool's input
-// box next to a running turn.
-func WorkingAtInput(tool, content string) bool {
-	box, ok := findInputBox(tool, trimmedLines(content))
-	return ok && box.working
+// Why a tool takes no message now (GatedPane.SetHold).
+const (
+	HoldTurn     = "a turn is running"
+	HoldQuestion = "it is waiting for you"
+)
+
+// InputBoxHold says why tool, one of the table, must not be sent a message
+// now: HoldTurn, HoldQuestion, or "" when it is at rest or the pane shows
+// something else. content must be ANSI-stripped.
+func InputBoxHold(tool, content string) string {
+	lines := trimmedLines(content)
+	if box, ok := findInputBox(tool, lines); ok {
+		if box.working {
+			return HoldTurn
+		}
+		return ""
+	}
+	if _, panel := approvalPanel(tool, lines, nil, nil); panel || questionInBoxPlace(boxShapes(tool), lines) || menuRowsAtBottom(content) {
+		return HoldQuestion
+	}
+	return ""
 }
 
 // Working reports that content (ANSI stripped) shows tool in a running turn,
 // as far as agent-deck can read it.
 func Working(tool, content string) bool {
-	return WorkingAtInput(tool, content) || paneLooksBusy(content)
-}
-
-// ToolLabel is tool's name in a sentence for a person.
-func ToolLabel(tool string) string {
-	if shapes := boxShapes(tool); len(shapes) > 0 {
-		return shapes[0].program[:strings.LastIndex(shapes[0].program, " ")]
-	}
-	return tool
+	return InputBoxHold(tool, content) == HoldTurn || paneLooksBusy(content)
 }
 
 // readyInputBox reports whether content shows an empty box of tool at rest;
