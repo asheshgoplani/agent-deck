@@ -267,6 +267,10 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 		writeAPIError(w, http.StatusConflict, ErrCodePromptUndeliverable, err.Error())
 		return
 	}
+	if err := session.MessageRefusal(inst.Tool, req.Text); err != nil {
+		writeAPIError(w, http.StatusConflict, ErrCodePromptUndeliverable, err.Error())
+		return
+	}
 	// The same [costs.budgets] gate as `session send`. The queue worker
 	// checks it again before typing, for a send that waits.
 	if budget := chatSendBudget(profile, inst, instances); budget.Action == costs.BudgetActionStop {

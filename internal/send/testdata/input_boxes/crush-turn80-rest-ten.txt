@@ -1,0 +1,24 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+   ◇ lab via lab in 0s • 03:36 ──────────────────────────────────────────────
+
+
+ ::: words 3 some ord
+ ::: line 4 of ten: some ordinary words 1 some ordinary words 2 some ordinary
+ ::: words 3 some ord
+ ::: line 5 of ten: some ordinary words 1 some ordinary words 2 some ordinary
+ ::: words 3 some ord
+ ::: line 6 of ten: some ordinary words 1 some ordinary words 2 some ordinary
+ ::: words 3 some ord
+ ::: line 7 of ten: some ordinary words 1 some ordinary words 2 some ordinary
+ ::: words 3 some ord
+ ::: line 8 of ten: some ordinary words 1 some ordinary words 2 some ordinary
+ ::: words 3 some ord
+ ::: line 9 of ten: some ordinary words 1 some ordinary words 2 some ordinary
+ ::: words 3 some ord
+ ::: line 10 of ten: some ordinary words 1 some ordinary words 2 some ordinary
+ ::: words 3 some ord
+
+  ▼ NORMAL   tab focus chat • shift+tab mode • ctrl+p commands • ctrl+l models •
+

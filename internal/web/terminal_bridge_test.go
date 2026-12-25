@@ -122,8 +122,35 @@ func TestResize_AcceptsReasonableDimensions(t *testing.T) {
 			if err == nil {
 				return
 			}
-			if strings.Contains(err.Error(), "too small") {
-				t.Fatalf("Resize(%d, %d) should not reject reasonable dimensions", tc.cols, tc.rows)
+			if strings.Contains(err.Error(), "too small") || strings.Contains(err.Error(), "too large") {
+				t.Fatalf("Resize(%d, %d) should not reject reasonable dimensions: %v", tc.cols, tc.rows, err)
+			}
+		})
+	}
+}
+
+func TestResize_RejectsOversizedDimensions(t *testing.T) {
+	bridge := &tmuxPTYBridge{}
+
+	cases := []struct {
+		name string
+		cols int
+		rows int
+	}{
+		{"cols above max", maxTerminalCols + 1, 24},
+		{"rows above max", 80, maxTerminalRows + 1},
+		{"cols uint16 wrap", 65536, 24},
+		{"rows uint16 wrap", 80, 65536},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := bridge.Resize(tc.cols, tc.rows)
+			if err == nil {
+				t.Fatalf("Resize(%d, %d) should reject oversized dimensions", tc.cols, tc.rows)
+			}
+			if !strings.Contains(err.Error(), "too large") {
+				t.Fatalf("expected 'too large' error, got: %v", err)
 			}
 		})
 	}

@@ -1,0 +1,24 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+ │ pleas╭──────────────────────────────────────────────────────────────╮
+        │ Permission Required ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │
+   × Bas│                                                              │
+        │ Tool write                                                   │
+    WARN│ File new.txt                                                 │
+        │                                                              │
+   ◇ lab│   …   …   @@ -1,0 +1,12 @@                                 ┃ │─────
+        │       1 + line 1 of the new file: wide text wide text wide…┃ │
+ │ pleas│       2 + line 2 of the new file: wide text wide text wide…┃ │
+        │       3 + line 3 of the new file: wide text wide text wide…┃ │
+   %!7eC│       4 + line 4 of the new file: wide text wide text wide…│ │
+        │       5 + line 5 of the new file: wide text wide text wide…│ │
+        │       6 + line 6 of the new file: wide text wide text wide…│ │
+        │       7 + line 7 of the new file: wide text wide text wide…│ │
+        │                                                              │
+   > Wor│                     Allow      Allow for Session      Deny   │
+ :::    │                                                              │
+ :::    │ ←/→ choose • enter confirm • esc deny • shift+←↓↑→ scroll …  │
+        ╰──────────────────────────────────────────────────────────────╯
+  ▼ NORMAL   esc cancel • tab focus chat • shift+tab mode …
+

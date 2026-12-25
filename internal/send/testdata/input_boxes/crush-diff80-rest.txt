@@ -1,0 +1,24 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+   ✓ Bash
+
+      <result>
+      File successfully written: /tmp/lab/home-csA-80/proj/new.txt
+      </result>
+
+   ◇ lab via lab in 6s • 03:21 ──────────────────────────────────────────────
+
+ │ please edit it edA80
+
+   LAB-OK
+
+   ◇ lab via lab in 7s • 03:21 ──────────────────────────────────────────────
+
+
+   > Ready...
+ :::
+ :::
+
+  ▼ NORMAL   tab focus chat • shift+tab mode • / or ctrl+p commands …
+

@@ -51,8 +51,25 @@ type Server struct {
 	conns       atomic.Int64
 	slots       chan struct{}
 
+	// idleDeadline overrides subscription idle deadline updates in tests so
+	// they can drive an injected clock without wall-clock sleeps. Nil in
+	// production, where setIdleDeadline calls net.Conn.SetReadDeadline.
+	idleDeadline func(c net.Conn, d time.Duration)
+
 	stopOnce sync.Once
 	stop     chan struct{}
+}
+
+func (s *Server) setIdleDeadline(c net.Conn, d time.Duration) {
+	if s.idleDeadline != nil {
+		s.idleDeadline(c, d)
+		return
+	}
+	if d <= 0 {
+		_ = c.SetReadDeadline(time.Time{})
+		return
+	}
+	_ = c.SetReadDeadline(time.Now().Add(d))
 }
 
 const frameReadTimeout = 2 * time.Second
@@ -167,13 +184,17 @@ func (s *Server) handle(ctx context.Context, c net.Conn) {
 
 	subscribed := false
 	for {
-		readTimeout := frameReadTimeout
 		if subscribed {
-			readTimeout = s.idleTimeout
+			s.setIdleDeadline(c, s.idleTimeout)
+		} else {
+			_ = c.SetReadDeadline(time.Now().Add(frameReadTimeout))
 		}
-		_ = c.SetReadDeadline(time.Now().Add(readTimeout))
 		f, err := fc.readStrict()
-		_ = c.SetReadDeadline(time.Time{})
+		if subscribed {
+			s.setIdleDeadline(c, 0)
+		} else {
+			_ = c.SetReadDeadline(time.Time{})
+		}
 		switch {
 		case errors.Is(err, errFrameTooLarge):
 			s.fatal(c, fc, errorFrame("", CodeFrameTooLarge, "frame exceeds %d bytes", MaxFrameBytes))
@@ -347,7 +368,7 @@ func (s *Server) stream(fc *frameConn, id string, sub *events.Subscription) {
 			return
 		}
 		if conn, ok := fc.w.(net.Conn); ok {
-			_ = conn.SetReadDeadline(time.Now().Add(s.idleTimeout))
+			s.setIdleDeadline(conn, s.idleTimeout)
 		}
 	}
 	if err := sub.Err(); err != nil {

@@ -1,0 +1,40 @@
+terminal, todo, tts, vision, web · provider: custom
+
+Welcome to Hermes Agent! Type your message or /help for
+commands.
+✦ Tip: /reload-mcp hot-reloads MCP server configuration
+without restarting.
+
+
+────────────────────────────────────────
+● xqresthermes60 hello
+Initializing agent...
+────────────────────────────────────────
+
+
+╭─ ☤ Hermes ───────────────────────────────────────────────╮
+LAB-OK
+╰──────────────────────────────────────────────────────────╯
+
+────────────────────────────────────────
+● please run it hermes_60
+────────────────────────────────────────
+
+  ┊ 💻 preparing terminal…
+╭────────────────────────────────────────────────╮
+│ ⚠️  Dangerous Command                          │
+│                                                │
+│ bash -c 'touch /tmp/lab/made-hermes_60'        │
+│                                                │
+│ ❯ 1. Allow once                                │
+│   2. Allow for this session                    │
+│   3. Add to permanent allowlist                │
+│   4. Deny                                      │
+│                                                │
+│ shell command via -c/-lc flag                  │
+╰────────────────────────────────────────────────╯
+
+  ↑/↓ to select, Enter to confirm  (296s)
+ ☤ lab · 0% · 24s                                  ─ LAB-OK
+────────────────────────────────────────────────────────────
+⚠

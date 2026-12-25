@@ -1199,6 +1199,13 @@ type WebSettings struct {
 	// separate switch from mutations_enabled, which must also be on.
 	ChatSend *bool `toml:"chat_send,omitempty"`
 
+	// RemoteControl lets the web UI query remote creation catalogs, create and
+	// manage remote sessions (start/stop/restart/delete), and attach interactive
+	// SSH PTY terminals (/ws/remotes/{name}/sessions/{id}). nil (omitted)
+	// defaults to false so configured remotes remain read-only in the browser
+	// unless explicitly opted in.
+	RemoteControl *bool `toml:"remote_control,omitempty"`
+
 	// QuietRecheckSeconds sets the initial forced-recheck interval in seconds
 	// for quiet sessions in `agent-deck web` (issue #3419). Values <= 0 use the
 	// default 10 s, which backs off exponentially up to 60 s while unchanged.
@@ -2051,13 +2058,10 @@ type UpdateSettings struct {
 	// the near-event-driven GitHub poll every daemon/TUI runs.
 	CheckIntervalHours int `toml:"check_interval_hours,omitzero"`
 
-	// CheckInterval is how often every agent-deck daemon/TUI polls the
-	// GitHub releases endpoint for a new release, as a Go duration string
-	// (e.g. "90s", "2m"). The poll is a conditional GET (ETag /
-	// If-None-Match): a 304 (no new release) does not spend the caller's
-	// GitHub API rate limit, so a short interval is cheap. On error the
-	// caller backs off exponentially with jitter rather than retrying at
-	// this rate (see update.NextRecheck). Default: "90s".
+	// CheckInterval sets how often a daemon or TUI checks GitHub for a new
+	// release. Use a Go duration such as "90s" (the default) or "2m".
+	// Checks use the release redirect and checksums first. A REST rate
+	// limit pauses API calls until reset while web checks can continue.
 	CheckInterval string `toml:"check_interval,omitempty"`
 
 	// SweepRemotes pushes the controller's binary bytes to every configured
@@ -2519,10 +2523,40 @@ type LaunchSettings struct {
 	// contents are appended to the injected identity block for every session.
 	// Missing or unreadable files warn once and skip (never failing a launch).
 	// Files larger than 8 KiB are truncated with a note; inline launches (SSH,
-	// sandbox, local Codex) trim or omit the appended text with a note and
-	// warning to keep the base identity block intact. Disabled when identity
-	// injection is off.
+	// sandbox, and local Codex with codex_identity_append = "inline") trim or
+	// omit the appended text with a note and warning to keep the base
+	// identity block intact. Disabled when identity injection is off.
 	IdentityAppendFile string `toml:"identity_append_file,omitempty"`
+
+	// CodexIdentityAppend decides how a LOCAL Codex session receives the
+	// identity_append_file text and its per-session instruction files.
+	// Codex takes the identity block only as an inline
+	// -c developer_instructions value, which anyone on the host can read in
+	// ps or /proc/<pid>/cmdline while the session runs.
+	//   "pointer" (default): the inline value keeps the identity block and
+	//     replaces that text with one line telling the model to read the
+	//     owner-only (0600) identity file, which holds it.
+	//   "inline": the text rides in the -c value, as before (trimmed to the
+	//     8 KiB inline budget).
+	// Any other value reads as "pointer". SSH and sandboxed Codex are not
+	// affected: their block travels in the launch command either way.
+	CodexIdentityAppend string `toml:"codex_identity_append,omitempty"`
+}
+
+// Values of [launch] codex_identity_append.
+const (
+	CodexIdentityAppendPointer = "pointer"
+	CodexIdentityAppendInline  = "inline"
+)
+
+// GetCodexIdentityAppend returns the effective codex_identity_append mode:
+// "inline" when set to it (case and surrounding space ignored), else
+// "pointer".
+func (l *LaunchSettings) GetCodexIdentityAppend() string {
+	if l != nil && strings.EqualFold(strings.TrimSpace(l.CodexIdentityAppend), CodexIdentityAppendInline) {
+		return CodexIdentityAppendInline
+	}
+	return CodexIdentityAppendPointer
 }
 
 // GetFanoutHint returns whether the fan-out hint is added to the identity
@@ -5889,6 +5923,14 @@ func GetWebPhoneView() bool {
 func GetWebChatSend() bool {
 	config, err := LoadUserConfig()
 	return err == nil && config != nil && config.Web.ChatSend != nil && *config.Web.ChatSend
+}
+
+// GetWebRemoteControl reports whether `[web].remote_control` enables remote
+// session catalogs, lifecycle controls, and interactive remote SSH terminals
+// in `agent-deck web`. Defaults to false when omitted.
+func GetWebRemoteControl() bool {
+	config, err := LoadUserConfig()
+	return err == nil && config != nil && config.Web.RemoteControl != nil && *config.Web.RemoteControl
 }
 
 // GetWebConfirmLinkOpen reports whether the web terminal confirms before

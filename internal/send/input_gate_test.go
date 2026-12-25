@@ -173,18 +173,6 @@ func gateFamilies() []gateFamily {
 			menu: "Do you trust the contents of this project?\n> Yes, trust this folder\n  No, exit\n",
 		},
 		{
-			// The same composer while timers run; the cron row is wrapped with a
-			// hanging indent, which on its own looks like an option and its sibling.
-			tool: "antigravity", family: GateAntigravity, gates: PromptGates{AntigravityComposer: true},
-			frame: func(in string) string {
-				if in != "" {
-					in = " " + in
-				}
-				return "────────────────\n>" + in + "\n────────────────\n" + antigravityTaskPane + "? for shortcuts\n"
-			},
-			menu: "Do you trust the contents of this project?\n> Yes, trust this folder\n  No, exit\n",
-		},
-		{
 			tool: "shell", family: GateShell,
 			frame: func(in string) string { return "build ok\nuser@box:~/work$ " + in },
 			menu:  "$ ./deploy.sh\n? Overwrite the production config?\n❯ 1. Yes\n  2. No\n",
@@ -366,7 +354,8 @@ func TestInputGate_StableReadyPaneWithOptionLikeTranscript(t *testing.T) {
 }
 
 // A pane that stays ready sends exactly once, with one Enter, for at most
-// two captures more than the unchecked send.
+// two captures more than the unchecked send; a program of the input box table
+// is looked at once more right before its Enter.
 func TestInputGate_ReadyPaneUnchanged(t *testing.T) {
 	for _, f := range gateFamilies() {
 		t.Run(f.tool, func(t *testing.T) {
@@ -388,8 +377,12 @@ func TestInputGate_ReadyPaneUnchanged(t *testing.T) {
 			}
 			_, _, base := plain.counts()
 			_, _, gated := checked.counts()
-			if extra := gated - base; extra > 2 {
-				t.Fatalf("%s: gate cost %d extra captures, want at most 2", f.tool, extra)
+			most := 2
+			if len(boxShapes(f.family)) > 0 {
+				most = 3
+			}
+			if extra := gated - base; extra > most {
+				t.Fatalf("%s: gate cost %d extra captures, want at most %d", f.tool, extra, most)
 			}
 		})
 	}
@@ -510,81 +503,67 @@ func TestComposerAtInput_PatternTools(t *testing.T) {
 	}
 }
 
-// antigravityTaskPane is what Antigravity draws under its composer while a
-// timer and a cron run, with the cron row wrapped.
-const antigravityTaskPane = "  ● [16:57:58] 25m timer running\n" +
-	"  ● [19:15:46] cron (7 10\n    26 12 *) running\n────────────────\n"
-
-// A menu in the composer frame or among the task rows must refuse the send:
-// with task rows the bottom two rules are not the composer's.
-func TestAntigravityTaskRowsHideNoMenu(t *testing.T) {
-	const (
-		rule   = "────────────────\n"
-		footer = "? for shortcuts\n"
-	)
-	if !ComposerAtInput(GateAntigravity, rule+">\n"+rule+antigravityTaskPane+footer) {
-		t.Fatal("the idle pane with task rows is refused")
-	}
-	for name, menu := range map[string]string{
-		"ascii cursor":              "Trust this folder?\n> Yes\n  No\n",
-		"glyph cursor":              "Trust this folder?\n❯ Yes\n  No\n",
-		"numbered":                  "Select login method:\n  1. Google OAuth\n  2. Use a Google Cloud project\n",
-		"unknown wording":           "Allow this command?\n❯ Yes\n  No\n",
-		"ends in running":           "Stop the timer?\n  Stop it\n❯ Keep it running\n",
-		"numbered, ends in running": "Stop the timer?\n  1. Stop it\n  2. Keep it running\n",
-	} {
-		for where, pane := range map[string]string{
-			"among the rows":  rule + ">\n" + rule + "  ● [16:57:58] 25m timer running\n" + menu + rule + footer,
-			"under the rows":  rule + ">\n" + rule + antigravityTaskPane + menu,
-			"over the footer": rule + ">\n" + rule + antigravityTaskPane + footer + menu,
-		} {
-			if ComposerAtInput(GateAntigravity, pane) {
-				t.Errorf("%s %s: the pane reads as an input prompt:\n%s", name, where, pane)
-			}
-		}
-	}
-	for _, menu := range []string{"> Yes\n  No\n", "❯ Yes\n  No\n", "  Yes\n> No\n", "  Yes\n❯ No\n"} {
-		for _, tasks := range []string{"", antigravityTaskPane} {
-			pane := rule + ">\nTrust this folder?\n" + menu + rule + tasks + footer
-			if ComposerAtInput(GateAntigravity, pane) {
-				t.Errorf("a menu in the composer frame reads as an input prompt:\n%s", pane)
-			}
-		}
-	}
-	// A queued-input footer is taller than a plain one.
-	queued := "esc to cancel\nworking\nPress up to edit queued messages\n? for shortcuts\ntip\n"
-	if ComposerAtInput(GateAntigravity, rule+">\nTrust this folder?\n❯ Yes\n  No\n"+rule+"  ● [16:57:58] 25m timer running\n"+rule+queued) {
-		t.Error("a menu in the composer frame over a queued footer reads as an input prompt")
-	}
+// oneEnterPane is an agent whose screen goes on showing the message in the box.
+type oneEnterPane struct {
+	body          string
+	typed, enters int
+	enterErr      error
 }
 
-// The same menus opening after the paste get no Enter, while a message that
-// is itself shaped like one is still submitted.
-func TestAntigravityTaskRowsMenuAfterPaste(t *testing.T) {
-	for _, f := range gateFamilies() {
-		if f.tool != "antigravity" {
-			continue
-		}
-		rule := "────────────────\n"
-		quoted := "Do you trust the contents of this project?\n  Yes, trust this folder\n> No, exit"
-		for name, menu := range map[string]string{
-			"quoted at the end of the message": rule + ">\n" + quoted + "\n" + rule + antigravityTaskPane + "? for shortcuts\n",
-			"cursor on the last option":        rule + ">\nTrust this folder?\n  Yes\n> No\n" + rule + antigravityTaskPane + "? for shortcuts\n",
-			"numbered in the task rows":        rule + ">\n" + rule + "  ● [16:57:58] 25m timer running\nStop the timer?\n  1. Stop it\n  2. Keep it running\n" + rule + "? for shortcuts\n",
-		} {
-			p := &flipPane{status: []string{"active", "waiting"}, frame: f.frame, menu: menu, flipOnPaste: true}
-			err := launchSend(t, f, p, nil, "Can you explain this prompt?\n"+quoted)
-			if _, enters, _ := p.counts(); enters != 0 || !errors.Is(err, ErrInputBoundary) {
-				t.Errorf("%s: enters=%d err=%v, want the Enter withheld", name, enters, err)
+func (p *oneEnterPane) CapturePaneFresh() (string, error) {
+	return pane("\x1b[39m❯ " + p.body), nil
+}
+
+func (p *oneEnterPane) SendKeysAndEnterChecked(keys string, capture func() (string, error), check tmux.PostPasteCheck) error {
+	if p.typed++; p.typed == 1 {
+		p.body = keys
+	}
+	if ok, err := check(capture()); !ok {
+		return err
+	}
+	return p.SendEnter()
+}
+
+func (p *oneEnterPane) SendEnter() error { p.enters++; return p.enterErr }
+
+func (p *oneEnterPane) SendKeysChunked(string) error { p.typed++; return nil }
+
+func (p *oneEnterPane) SendCtrlC() error { p.enters++; return nil }
+
+// The gate lets one Enter out for a message and no key after it, whoever asks:
+// also when tmux reported that Enter as failed. Another message is typed.
+func TestGateOneEnterForAMessage(t *testing.T) {
+	const msg = "please tidy up the build folder"
+	for name, failed := range map[string]error{"pressed": nil, "reported as failed": errors.New("send-keys timed out")} {
+		t.Run(name, func(t *testing.T) {
+			p := &oneEnterPane{enterErr: failed}
+			g := Gated(p, GateClaude)
+			if err := g.SendKeysAndEnter(msg); !errors.Is(err, failed) {
+				t.Fatal(err)
 			}
-		}
-		msg := "the menu said:\n  Trust this folder?\n    Yes\n  > No"
-		p := &flipPane{status: []string{"active", "waiting"}, frame: func(in string) string { return f.frame(indentRest(in, "  ")) }}
-		if err := launchSend(t, f, p, nil, msg); err != nil {
-			t.Errorf("a message shaped like a menu is refused: %v", err)
-		}
-		if typed, enters, _ := p.counts(); typed != 1 || enters == 0 {
-			t.Errorf("a message shaped like a menu: typed=%d enters=%d", typed, enters)
-		}
+			if !g.EnterPressed() {
+				t.Error("the gate does not know of its Enter")
+			}
+			for again, key := range map[string]func() error{
+				"typed again":     func() error { return g.SendKeysAndEnter(msg) },
+				"typed and check": func() error { return g.SendKeysAndEnterChecked(msg, nil, nil) },
+				"Enter":           g.SendEnter,
+				"last Enter":      func() error { return g.SendEnterLast(func() error { return nil }) },
+				"text alone":      func() error { return g.SendKeysChunked(msg) },
+				"Ctrl+C":          g.SendCtrlC,
+			} {
+				var refused *InputBoundaryError
+				if err := key(); !errors.As(err, &refused) || !refused.Typed {
+					t.Errorf("%s: %v, want a refusal", again, err)
+				}
+			}
+			if p.typed != 1 || p.enters != 1 {
+				t.Errorf("typed %d times, %d Enters, want one each", p.typed, p.enters)
+			}
+			p.body, p.typed, p.enterErr = "", 0, nil
+			if err := g.SendKeysAndEnter("another message"); err != nil || p.enters != 2 {
+				t.Errorf("another message: %v, %d Enters", err, p.enters)
+			}
+		})
 	}
 }

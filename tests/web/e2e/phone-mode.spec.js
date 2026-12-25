@@ -128,7 +128,7 @@ test.describe('phone mode', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })
 
-  test('opens a remote session in Chat only and returns to the list', async ({ page }) => {
+  test('opens a remote session in Chat only by default and returns to the list', async ({ page }) => {
     await setPhoneView(page, true)
     await page.route('**/api/remotes', route => route.fulfill({ json: { remotes: [
       { name: 'gpu', online: true, sessions: [{ id: 'r-1', title: 'train', tool: 'claude', status: 'waiting', group: 'ml' }] },

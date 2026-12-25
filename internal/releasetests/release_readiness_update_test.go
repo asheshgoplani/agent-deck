@@ -68,8 +68,8 @@ func TestReleaseReadiness_UpdatePath(t *testing.T) {
 	work := t.TempDir()
 	candBin := filepath.Join(work, "build", "candidate", "agent-deck")
 	oldBin := filepath.Join(work, "build", "older", "agent-deck")
-	buildAgentDeck(t, root, candBin, candidate)
-	buildAgentDeck(t, root, oldBin, older)
+	buildAgentDeck(t, root, candBin, candidate, false)
+	buildAgentDeck(t, root, oldBin, older, true)
 	candBytes, err := os.ReadFile(candBin)
 	if err != nil {
 		t.Fatal(err)
@@ -232,14 +232,62 @@ func olderVersion(t *testing.T, v string) string {
 }
 
 // buildAgentDeck builds ./cmd/agent-deck the way .goreleaser.yml does.
-func buildAgentDeck(t *testing.T, root, out, version string) {
+func buildAgentDeck(t *testing.T, root, out, version string, fixture bool) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-ldflags", "-s -w -X main.Version="+version, "-o", out, "./cmd/agent-deck")
+	args := []string{"build", "-ldflags", "-s -w -X main.Version=" + version, "-o", out}
+	if fixture {
+		// Route the older test process's canonical release URLs to the same
+		// loopback fixture as its API. No override is compiled into the candidate.
+		dir := t.TempDir()
+		src := filepath.Join(dir, "fixture.go")
+		const hook = `package main
+
+import (
+ "context"
+ "fmt"
+ "net"
+ "net/http"
+ "net/url"
+ "os"
+)
+
+func init() {
+ tr := http.DefaultTransport.(*http.Transport).Clone()
+ tr.Proxy = func(r *http.Request) (*url.URL, error) {
+  if r.URL.Host == "github.com" {
+   return nil, nil
+  }
+  return http.ProxyFromEnvironment(r)
+ }
+ tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+  u, err := url.Parse(os.Getenv("AGENTDECK_GITHUB_API_BASE_URL"))
+  if err != nil || (addr != "github.com:443" && addr != u.Host) || !net.ParseIP(u.Hostname()).IsLoopback() {
+   return nil, fmt.Errorf("unexpected release fixture address")
+  }
+  return (&net.Dialer{}).DialContext(ctx, network, u.Host)
+ }
+ http.DefaultTransport = tr
+}
+`
+		if err := os.WriteFile(src, []byte(hook), 0600); err != nil {
+			t.Fatal(err)
+		}
+		overlay := filepath.Join(dir, "overlay.json")
+		data, err := json.Marshal(map[string]any{"Replace": map[string]string{filepath.Join(root, "cmd", "agent-deck", "readiness_fixture.go"): src}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(overlay, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "-overlay", overlay)
+	}
+	cmd := exec.CommandContext(ctx, "go", append(args, "./cmd/agent-deck")...)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if b, err := cmd.CombinedOutput(); err != nil {
@@ -272,6 +320,7 @@ func newFakeRelease(t *testing.T, version string, binary []byte) *fakeRelease {
 	}))
 	t.Cleanup(r.srv.Close)
 
+	download := "/" + readinessRepo + "/releases/download/v" + version + "/"
 	release := map[string]any{
 		"tag_name":     "v" + version,
 		"name":         "v" + version,
@@ -280,8 +329,8 @@ func newFakeRelease(t *testing.T, version string, binary []byte) *fakeRelease {
 		"draft":        false,
 		"prerelease":   false,
 		"assets": []map[string]any{
-			{"name": archiveName, "browser_download_url": r.srv.URL + "/download/" + archiveName, "size": len(tarball)},
-			{"name": "checksums.txt", "browser_download_url": r.srv.URL + "/download/checksums.txt", "size": len(checksums)},
+			{"name": archiveName, "browser_download_url": "https://github.com" + download + archiveName, "size": len(tarball)},
+			{"name": "checksums.txt", "browser_download_url": "https://github.com" + download + "checksums.txt", "size": len(checksums)},
 		},
 	}
 	writeJSON := func(v any) http.HandlerFunc {
@@ -294,11 +343,11 @@ func newFakeRelease(t *testing.T, version string, binary []byte) *fakeRelease {
 	mux.HandleFunc(api+"/latest", writeJSON(release))
 	mux.HandleFunc(api+"/tags/v"+version, writeJSON(release))
 	mux.HandleFunc(api, writeJSON([]any{release}))
-	mux.HandleFunc("/download/"+archiveName, func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc(download+archiveName, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(tarball)))
 		_, _ = w.Write(tarball)
 	})
-	mux.HandleFunc("/download/checksums.txt", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc(download+"checksums.txt", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(checksums))
 	})
 	return r
@@ -318,9 +367,10 @@ func (r *fakeRelease) requireRequests(t *testing.T, version string) {
 	paths := append([]string(nil), r.paths...)
 	r.mu.Unlock()
 	api := "/repos/" + readinessRepo + "/releases"
+	download := "/" + readinessRepo + "/releases/download/v" + version + "/"
 	known := map[string]bool{
 		api + "/latest": true, api + "/tags/v" + version: true, api: true,
-		"/download/" + r.archive: true, "/download/checksums.txt": true,
+		download + r.archive: true, download + "checksums.txt": true,
 	}
 	seen := map[string]bool{}
 	for _, p := range paths {
@@ -329,7 +379,7 @@ func (r *fakeRelease) requireRequests(t *testing.T, version string) {
 		}
 		seen[p] = true
 	}
-	for _, p := range []string{api + "/latest", "/download/" + r.archive, "/download/checksums.txt"} {
+	for _, p := range []string{api + "/latest", download + r.archive, download + "checksums.txt"} {
 		if !seen[p] {
 			t.Errorf("updater never fetched %s (requests: %v)", p, paths)
 		}
@@ -441,7 +491,7 @@ next:
 		"TMPDIR="+filepath.Join(box, "tmp"),
 		"TMUX_TMPDIR="+filepath.Join(box, "tmux"),
 		"XDG_RUNTIME_DIR="+filepath.Join(box, "run"),
-		"AGENTDECK_GITHUB_API_BASE_URL="+apiURL,
+		"AGENTDECK_GITHUB_API_BASE_URL="+strings.Replace(apiURL, "http://", "https://", 1),
 		"AGENTDECK_TEST_RELEASE_READINESS=1",
 		"GITHUB_TOKEN=release-readiness-fake-token",
 		"HTTP_PROXY="+proxyURL, "HTTPS_PROXY="+proxyURL,
@@ -663,5 +713,71 @@ func TestReleaseReadiness_PackageRunsInIsolatedHome(t *testing.T) {
 	}
 	if u, err := user.Current(); err == nil && u.HomeDir != "" && filepath.Clean(os.Getenv("HOME")) == filepath.Clean(u.HomeDir) {
 		t.Fatalf("HOME is the passwd home %s", u.HomeDir)
+	}
+}
+
+// Both processes reach the archive download before either may install.
+// Their separate homes give them distinct update.lock files but the same
+// executable and directory lock.
+func TestConcurrentUnattendedInstallOneTarget(t *testing.T) {
+	root := repoRoot(t)
+	bin := filepath.Join(t.TempDir(), "agent-deck")
+	buildAgentDeck(t, root, bin, "1.2.2", true)
+	rel := newFakeRelease(t, "1.2.3", []byte("#!/bin/sh\necho 'Agent Deck v1.2.3'\n"))
+	proxy := newRefusingProxy(t)
+	both := make(chan struct{})
+	var arrived sync.WaitGroup
+	arrived.Add(2)
+	var count int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, rel.archive) {
+			mu.Lock()
+			count++
+			if count == 2 {
+				close(both)
+			}
+			mu.Unlock()
+			select {
+			case <-both:
+			case <-time.After(30 * time.Second):
+				t.Error("second updater never reached download")
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+		}
+		rel.srv.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	var cmds [2]*exec.Cmd
+	for i := range cmds {
+		box := t.TempDir()
+		home := filepath.Join(box, "home")
+		for _, sub := range []string{"tmp", "run", "tmux"} {
+			if err := os.Mkdir(filepath.Join(box, sub), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeUpdateConfig(t, home)
+		cmds[i] = exec.CommandContext(ctx, bin, "update", "--unattended", "--trigger", "tui")
+		cmds[i].Env = readinessEnv(box, home, srv.URL, proxy.url())
+	}
+	var outputs [2]string
+	for i, cmd := range cmds {
+		go func() {
+			defer arrived.Done()
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Errorf("updater failed: %v\n%s", err, out)
+			}
+			outputs[i] = string(out)
+		}()
+	}
+	arrived.Wait()
+	all := strings.Join(outputs[:], "\n")
+	if strings.Count(all, "Update complete!") != 1 || strings.Count(all, "already installed") != 1 {
+		t.Fatalf("want one replacement and one skip, got:\n%s", all)
 	}
 }

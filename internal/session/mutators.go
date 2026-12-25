@@ -412,12 +412,18 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		postCommit = makeSessionEnvPostCommit(inst, "GEMINI_SESSION_ID", value)
 
 	case FieldAntigravitySessionID:
+		inst.antigravitySyncMu.Lock()
+		defer inst.antigravitySyncMu.Unlock()
 		inst.withReadLock(func() { oldValue = inst.AntigravitySessionID })
 		normalized, err := normalizeToolSessionID(field, value)
 		if err != nil {
 			return oldValue, nil, err
 		}
+		if err := inst.supersedeAntigravityConversation(); err != nil {
+			return oldValue, nil, err
+		}
 		inst.withWriteLock(func() {
+			inst.antigravityBindingPending = false
 			inst.AntigravitySessionID = normalized
 			if normalized == "" {
 				inst.AntigravityDetectedAt = time.Time{}
@@ -428,7 +434,18 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 			}
 		})
 		inst.persistAntigravitySessionBinding(normalized, inst.AntigravityDetectedAt)
-		postCommit = makeSessionEnvPostCommit(inst, "ANTIGRAVITY_SESSION_ID", normalized)
+		if publish := makeSessionEnvPostCommit(inst, "ANTIGRAVITY_SESSION_ID", normalized); publish != nil {
+			postCommit = func() {
+				inst.antigravitySyncMu.Lock()
+				defer inst.antigravitySyncMu.Unlock()
+				inst.mu.RLock()
+				current := inst.AntigravitySessionID
+				inst.mu.RUnlock()
+				if current == normalized {
+					publish()
+				}
+			}
+		}
 
 	case FieldOpenCodeSessionID:
 		inst.withReadLock(func() { oldValue = inst.OpenCodeSessionID })

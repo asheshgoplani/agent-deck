@@ -106,13 +106,15 @@ func (d *PromptDetector) HasPrompt(content string) bool {
 const (
 	antigravityComposerTop  = `(?m)^[ \t]*─{5,}[ \t]*\n`
 	antigravityComposerBody = `[ \t]*>[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\n`
-	// While timers or crons run, Antigravity lists them between the composer
-	// and the footer, closed by a second rule:
+	// While timers, crons or background commands run, Antigravity lists them
+	// between the composer and the footer, closed by a second rule:
 	//   ● [16:57:58] 25m timer running
+	//   ● [16:58:03] sleep 7; make running
 	// Only the words of a timer or cron row are accepted, however the row
-	// wraps, so nothing else drawn there can read as part of one.
-	antigravityTaskRow = `[ \t]*●\s+\[\d{2}:\d{2}:\d{2}\]\s+` +
-		`(?:(?:\d+[dhms]\s*)+timer|cron\s+\([0-9A-Z*,/?#\s-]+\))\s+running[ \t]*\n`
+	// wraps, so nothing else drawn there can read as part of one. A command
+	// can hold any words, so its row counts only on one line, stamp to end.
+	antigravityTaskRow = `[ \t]*●\s+\[\d{2}:\d{2}:\d{2}\](?:\s+` +
+		`(?:(?:\d+[dhms]\s*)+timer|cron\s+\([0-9A-Z*,/?#\s-]+\))\s+|[ \t]+[^\n]*[^ \t\n][ \t]+)running[ \t]*\n`
 	antigravityTaskRows  = `(?:` + antigravityTaskRow + `)+[ \t]*─{5,}[ \t]*\n`
 	antigravityTaskBlock = `(?:` + antigravityTaskRows + `)?`
 	// Every footer pattern below shares this border, so ready, busy and queued
@@ -242,7 +244,12 @@ func (d *PromptDetector) hasOMPPrompt(content string) bool {
 	return d.hasShellPrompt(content)
 }
 
-var ompApprovalPrompt = regexp.MustCompile(`(?m)^\s*Allow tool:\s`)
+// ompApprovalPattern is OMP's approval question: its frame right on the status
+// row over the input box, or the older form without a frame. The same frame
+// further up is a part of the conversation.
+const ompApprovalPattern = `(?m)^\s*Allow tool:\s|^\s*╭─+ Allow tool:.*\n(?:\s*[│├].*\n)+\s*╰─+╯\s*\n.*▶─`
+
+var ompApprovalPrompt = regexp.MustCompile(ompApprovalPattern)
 
 // hasDevinPrompt detects a Devin CLI pane that is waiting for input.
 //
@@ -1320,7 +1327,7 @@ func hasOpenCodeComposer(content string) bool {
 	// A dialog leaves the composer visible behind its semi-transparent
 	// backdrop, and the transcript beside it keeps its text, so match the
 	// close label anywhere on the row rather than at the line start.
-	if openCodeModalHeader.MatchString(content) {
+	if OpenCodeDialogOpen(content) {
 		return false
 	}
 	lines := recentTailLines(content, 8)
@@ -1350,6 +1357,12 @@ func hasOpenCodeComposer(content string) bool {
 		spines++
 	}
 	return spines >= 3
+}
+
+// OpenCodeDialogOpen reports a dialog drawn over content (ANSI stripped), with
+// the composer possibly still visible around it. The dialog takes the keys.
+func OpenCodeDialogOpen(content string) bool {
+	return openCodeModalHeader.MatchString(content)
 }
 
 // openCodeFrameBorder matches the composer's bottom rule: a left spine and

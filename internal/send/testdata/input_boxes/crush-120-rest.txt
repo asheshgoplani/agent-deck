@@ -1,0 +1,40 @@
+
+   ◇ lab via lab in 0s • 03:19 ──────────────────────────────────────────────────────   ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+ │ say line 4 of a long history                                                          Charm™                v1.2.1
+                                                                                        ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+   LAB-OK                                                                               █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█
+                                                                                         ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀
+   ◇ lab via lab in 0s • 03:20 ──────────────────────────────────────────────────────   ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+
+ │ say line 5 of a long history                                                         LAB-OK
+
+   LAB-OK                                                                               master
+                                                                                        ~/proj
+   ◇ lab via lab in 1s • 03:20 ──────────────────────────────────────────────────────
+                                                                                        ◇ lab via lab
+ │ say line 6 of a long history                                                           0% (2) $0.00
+
+   LAB-OK                                                                               Modified Files ──────────────
+
+   ◇ lab via lab in 1s • 03:20 ──────────────────────────────────────────────────────   new.txt +12
+
+ │ say line 7 of a long history                                                         LSPs ────────────────────────
+
+   LAB-OK                                                                               None
+
+   ◇ lab via lab in 0s • 03:20 ──────────────────────────────────────────────────────   MCPs ────────────────────────
+
+ │ say line 8 of a long history                                                         None
+
+   LAB-OK                                                                               Skills ──────────────────────
+
+   ◇ lab via lab in 0s • 03:20 ──────────────────────────────────────────────────────   ● crush-config
+                                                                                        ● crush-hooks
+                                                                                        ● jq
+   > Ready!
+ :::
+ :::
+
+  ▼ NORMAL   tab focus chat • shift+tab mode • / or ctrl+p commands • ctrl+l models …
+

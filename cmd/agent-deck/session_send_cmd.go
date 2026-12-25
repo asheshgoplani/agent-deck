@@ -345,6 +345,11 @@ func handleSessionSend(profile string, args []string) {
 			return
 		}
 	}
+	if err := session.MessageRefusal(inst.Tool, message); err != nil {
+		out.ErrorWithData(err.Error(), ErrCodeDeliveryFailed,
+			map[string]interface{}{"delivery": deliveryComposerBlocked, "submitted": false, "untyped": true})
+		exitCLI(1)
+	}
 	// Cost budgets (prime-agent adoption C9): with [costs.budgets]
 	// enforce = true, a send is refused before anything is queued or typed
 	// when a limit that applies to the target is spent. A draft only
@@ -370,7 +375,7 @@ func handleSessionSend(profile string, args []string) {
 			if *noTag {
 				ledgerSender = "" // --no-tag: never attributed to an inherited session
 			}
-			if queueSend(profile, storage, inst, message, copies, tagged, ledgerSender, *requireInputPrompt, *ignoreBudget, *idempotencyKey, out) { // exits on failure
+			if queueSend(profile, storage, inst, message, copies, tagged, ledgerSender, *requireInputPrompt, *ignoreBudget, *idempotencyKey, "", out) { // exits on failure
 				fire.skip()
 				return
 			}
@@ -552,6 +557,64 @@ func handleSessionSend(profile string, args []string) {
 		}
 	}
 
+	// A tool that takes messages only at rest: a send that would be typed at
+	// once waits in the queue instead. What a timer sends is not queued: a
+	// heartbeat skips this round, wake lines and standing orders are refused
+	// and offered again.
+	mayHold := !*wait && !*stream && !*queueWorker && !*requireInputPrompt && os.Getenv(session.MachineSendEnv) == "" &&
+		os.Getenv(session.UnattendedSendEnv) == "" && !session.IsConductorHeartbeatMessage(message)
+	hold := func(why string) {
+		ledgerSender := senderID
+		if *noTag {
+			ledgerSender = ""
+		}
+		queueSend(profile, storage, inst, message, nil, tagged, ledgerSender, false, *ignoreBudget, "", why, out)
+		recordSent()
+		fire.record(triggers.OutcomeQueued)
+	}
+	skipBeat := func(why string) {
+		fire.skip()
+		out.Success(fmt.Sprintf("Skipped heartbeat for '%s': %s", inst.Title, why), map[string]interface{}{
+			"success": true, "skipped": true, "reason": why,
+			"session_id": inst.ID, "session_title": inst.Title, "message": message, "tagged": tagged,
+		})
+	}
+	if session.HoldsWhileWorking(inst.Tool) {
+		switch {
+		case *noWait && session.IsConductorHeartbeatMessage(message):
+			if why := holdReason(inst); why != "" {
+				skipBeat(why)
+				return
+			}
+		case mayHold:
+			why := olderMessages(storage, inst)
+			if *noWait {
+				why = holdForQueue(storage, inst)
+			}
+			if why != "" {
+				hold(why)
+				return
+			}
+		case *wait || *stream:
+			// A reply is waited for, so the send cannot move to the queue: it
+			// lets the queue go first, and the turn that starts. The queue's
+			// worker may have died; one that runs keeps a second out.
+			if olderMessages(storage, inst) == "" {
+				break
+			}
+			_ = startSendWorker(profile, inst.ID)
+			for end := time.Now().Add(*timeout); ; time.Sleep(500 * time.Millisecond) {
+				why := holdForQueue(storage, inst)
+				if why == "" {
+					break
+				}
+				if time.Now().After(end) {
+					failSessionSend(out, *stream, "older messages in the queue go first ("+why+"); nothing was typed", nil)
+				}
+			}
+		}
+	}
+
 	// Record send time before the actual send. It stamps the last-sent
 	// self-heal clock and is the NotBefore guard for turn identity below; the
 	// reply for a Claude --wait/--stream is selected by durable turn identity,
@@ -656,6 +719,7 @@ func handleSessionSend(profile string, args []string) {
 		// 30-check idle-turn probe add delay without proving this queued send.
 		tun.preflightWait, tun.settleDelay = 0, 0
 		tun.retry.maxRetries, tun.retry.checkDelay = 10, 100*time.Millisecond
+		tun.retry.boxLook = 5 * time.Second
 	}
 	// #2033: give the verification loop the hook-driven busy signal so the
 	// Ctrl+C-and-resend recovery can tell a queued message on a live turn
@@ -732,6 +796,17 @@ func handleSessionSend(profile string, args []string) {
 			exitCLI(1)
 		}
 	}
+	refused := (*send.InputBoundaryError)(nil)
+	held := errors.As(sendErr, &refused) && refused.Hold != "" && !refused.Typed
+	if held && mayHold && session.HoldsWhileWorking(inst.Tool) {
+		// The turn began after the look above; nothing was typed.
+		hold(refused.Hold)
+		return
+	}
+	if held && *noWait && session.IsConductorHeartbeatMessage(message) {
+		skipBeat(refused.Hold)
+		return
+	}
 	if sendErr != nil {
 		if acceptanceGuard != nil {
 			acceptanceGuard.Release()
@@ -740,9 +815,14 @@ func handleSessionSend(profile string, args []string) {
 		extra := sendRes.jsonFields()
 		extra["session_id"] = inst.ID
 		extra["session_title"] = inst.Title
+		if held {
+			extra["held"] = refused.Hold
+		}
 		switch sendRes.delivery {
 		case deliveryTypedNotSubmitted:
 			out.ErrorWithData(fmt.Sprintf("message typed but not submitted to '%s': %v", inst.Title, sendErr), ErrCodeDeliveryFailed, extra)
+		case deliveryUnverified:
+			out.ErrorWithData(fmt.Sprintf("unclear whether '%s' got the message: %v", inst.Title, sendErr), ErrCodeDeliveryFailed, extra)
 		case deliveryLineTooLong:
 			// Nothing was typed, so the composer is exactly as the operator
 			// left it. Retrying the same body is pointless; the actionable
@@ -1381,6 +1461,8 @@ type sendDeliveryResult struct {
 	// any keystroke reached the pane (#3085), so a menu_open is a definitive
 	// non-delivery like composer_blocked.
 	untyped bool
+	// final reports a refusal that trying again later does not change.
+	final bool
 	// socketMsgID is the msg_id SendOverClaudeSocket generated, set only on
 	// a successful socket send.
 	socketMsgID string
@@ -1478,6 +1560,9 @@ func (r sendDeliveryResult) jsonFields() map[string]interface{} {
 	if r.socketMsgID != "" {
 		fields["msg_id"] = r.socketMsgID
 	}
+	if r.final {
+		fields["final"] = true
+	}
 	if r.composerResidue != "" {
 		fields["composer_residue"] = r.composerResidue
 		if r.composerResidue == composerResidueLeft {
@@ -1539,7 +1624,7 @@ type sendExecTuning struct {
 // a send that typed nothing; every other failure, and every failure of any
 // other send, exits 1.
 func sendFailureExitCode(res sendDeliveryResult) int {
-	if machineWakeSend() && sendRefusedUntyped(res) {
+	if machineWakeSend() && sendRefusedUntyped(res) && !res.final {
 		return session.WakeRefusedExitCode
 	}
 	return 1
@@ -1667,6 +1752,9 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 			res.delivery = deliveryComposerBlocked
 			res.composerResidue = composerResidueNone
 			blocked := describeBlockedComposer(target, fullBody, tun)
+			if raw, err := target.CapturePaneFresh(); err == nil && send.MenuOpenOnPane(tool, raw) {
+				blocked.err = fmt.Errorf("not sent, a question is open in the session: %w", blocked.err)
+			}
 			res.composerHolds, res.residueAge, res.residueSender = blocked.holds, blocked.age, blocked.sender
 			return res, blocked.err
 		}
@@ -1708,7 +1796,7 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 		res.untyped = true
 	}
 	if refused := (*send.InputBoundaryError)(nil); errors.As(err, &refused) && !refused.Typed {
-		res.untyped = true
+		res.untyped, res.final = true, refused.Final
 	}
 	if delivery == deliveryDelivered {
 		res.note = send.UnconfirmedMessage(tool, verificationWindow(tun.retry.verificationChecks(claudeLike), tun.retry.checkDelay))

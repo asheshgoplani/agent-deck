@@ -1,0 +1,24 @@
+│  lab · Nous Research                  more                                   │
+│  /lab/lab/real-ad-49g-hermes-off-lo…  devops: sdlc-review                    │
+│  Session: 20261224_205032_6093ee      email: email-inbox-triage, himalaya    │
+│                                       media: gif-search, songsee, +1 more    │
+│                                       note-taking: obsidian                  │
+│                                       productivity: airtable, box, +12 more  │
+│                                       research: arxiv, +3 more               │
+│                                       social-media: xurl                     │
+│                                       software-development:                  │
+│                                       codebase-inspection, +11 more          │
+│                                       web: blocked-page-recovery             │
+│                                                                              │
+│                                       25 tools · 54 skills · /help for       │
+│                                       commands                               │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+Welcome to Hermes Agent! Type your message or /help for commands.
+✦ Tip: /reload reloads ~/.hermes/.env into the running session — pick up new API
+keys without restarting.
+
+ ☤ lab │ ctx -- │ [░░░░░░░░░░] -- │ 3s │ ⏲ 0s
+────────────────────────────────────────────────────────────────────────────────
+❯ Draft a reply to the last email in my inbox
+────────────────────────────────────────────────────────────────────────────────

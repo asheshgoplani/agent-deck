@@ -168,7 +168,9 @@ func TestNotReady_QueueRetriesThenFails(t *testing.T) {
 		{"ready on the second attempt", []string{notReady, `{"success":true,"submitted":true,"delivery":"submitted"}`}, "", true, ""},
 		{"send-keys failed after a write", []string{`{"success":false,"delivery":"send_failed","error":"x"}`}, sendqueue.StateTyped, false, "outcome unknown"},
 		{"no evidence after typing", []string{`{"success":false,"delivery":"no_evidence","error":"x"}`}, sendqueue.StateTyped, false, "outcome unknown"},
-		{"typed, not submitted", []string{`{"success":false,"delivery":"typed_not_submitted","error":"x"}`}, sendqueue.StateTyped, false, "outcome unknown"},
+		// On a non-transcript target, typed_not_submitted settles as failed
+		// (never retried) with "typed, not submitted: ...".
+		{"typed, not submitted", []string{`{"success":false,"delivery":"typed_not_submitted","error":"x"}`}, sendqueue.StateFailed, false, "typed, not submitted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0

@@ -325,6 +325,8 @@ agent-deck session start <id|title> [-m "message"] [--attach] [--json] [-q]
 ```
 
 `-m` sends initial message after agent is ready.
+With `-m`, a message that is not confirmed is a warning and exit 0, because the session runs; the same holds for `launch -m`. `--json` then carries `warning` and `message_delivery`: `unverified` (Enter was pressed, but the message is not confirmed; look at the session before you send it again) or `typed_not_submitted` (no Enter was pressed). Without `message_delivery` nothing spoke against the delivery.
+
 `--attach` drops you into the session's pane after it starts (requires an interactive terminal; refused under `--json`). On a clean detach you return to the shell; without a TTY it exits non-zero, leaving the session started.
 Flags can be placed before or after the session identifier.
 
@@ -601,19 +603,20 @@ agent-deck session send my-project --message-file task.md --wait
 Default behavior:
 - Waits for agent readiness before sending.
 - Verifies processing starts after send.
-- If Claude leaves a pasted prompt unsent (`[Pasted text ...]`), retries `Enter` automatically.
-- Avoids unnecessary retry `Enter` presses when session is already `waiting`/`idle`.
+- Presses `Enter` at most once per message.
+- `delivery: "unverified"` with exit code 1 means that agent-deck pressed Enter but could not confirm that the agent took the message. Look at the session before you send the message again, or it may arrive twice. With exit code 0, `unverified` means the message was sent and agent-deck saw no sign either way.
+- If you have switched off Hermes' status row, long messages to it are refused; switch it on or send shorter ones. A queued message that is refused this way ends as `failed`, with the reason.
 - Never sends interrupt keys (Ctrl-C) into a target, whatever it observes.
 
-**Read `confirmation`, not the human text.** `--json` carries a stable 3-way `confirmation` field (`confirmed` / `unknown` / `failed`) — that is the contract to branch on. `delivery` is a separate, finer-grained diagnostic string (14 possible values, listed below) for logging and debugging, not for scripted decisions: several `delivery` values map to `confirmation: "unknown"` (still exit 0 — a real, non-failed outcome), and only a handful map to `confirmation: "failed"`.
+**Read `confirmation`, not the human text.** `--json` carries a stable 3-way `confirmation` field (`confirmed` / `unknown` / `failed`) — that is the contract to branch on. `delivery` is a separate, finer-grained diagnostic string (14 possible values, listed below) for logging and debugging, not for scripted decisions: several `delivery` values map to `confirmation: "unknown"` (exit 0, or exit 1 when agent-deck pressed Enter but could not confirm that the agent took the message; neither is a proven failure), and only a handful map to `confirmation: "failed"`.
 
 Delivery verdict (`--json` also carries `delivery` and a machine-checkable `submitted` boolean):
-- `submitted` (exit 0, `submitted: true`, `confirmation: "confirmed"`): positive evidence the target accepted the message and began its turn. On a Codex target this includes Codex's own pane acknowledgement: the message left the composer and now sits in the transcript as a `›` cell with Codex output below it, or Codex's live status row (`• Working (6s • esc to interrupt)` and its variants) is running while the body is on screen outside the composer and outside the queued follow-up inputs. A lane that was already working counts the same, because the composer no longer holds the message. A body still in Codex's composer after every check stays `typed_not_submitted`, and one parked in the queued follow-up inputs stays `delivered`.
+- `submitted` (exit 0, `submitted: true`, `confirmation: "confirmed"`): positive evidence the target accepted the message and began its turn. On a Codex target this includes Codex's own pane acknowledgement: the message left the composer and now sits in the transcript as a `›` cell with Codex output below it, or Codex's live status row (`• Working (6s • esc to interrupt)` and its variants) is running while the body is on screen outside the composer and outside the queued follow-up inputs. A lane that was already working counts the same, because the composer no longer holds the message. A body still in Codex's composer after every check is `unverified` (exit 1), and one parked in the queued follow-up inputs stays `delivered`.
 - `queued` (exit 0, `submitted: false`, `confirmation: "unknown"`): Claude targets only. The target was mid-turn per its hook-driven status before the send, the body newly arrived in its pane, and Claude's composer showed its own "Press up to edit queued messages" placeholder (the composer element itself, not those words anywhere in the pane). Claude takes it up when the current turn ends. Do not resend. `submitted` on a Claude target is confirmed by the message's own record appearing in the transcript, or by the hook status flipping from idle to running once the body has landed.
 - `queued_socket` (exit 0, `submitted: false`, `acknowledged: false`): written to the target's Claude Code messaging socket (opt-in `send_transport = "auto"`) after identity verification; Claude's inbox sends no ack, so this means only "the bytes were written", not that the turn started.
 - `delivered` (exit 0, `submitted: false`, `confirmation: "unknown"`) — the message body reached the target and Enter was sent, but the tool exposes no submission signal (a shell, an unknown tool) or its signal didn't arrive in the window; this is the honest "delivered-unconfirmed" outcome, not a failure.
-- `unverified` (exit 0, `confirmation: "unknown"`): the payload was small enough to rule out the overflow failure mode, but neither a Claude-shaped submission signal nor a content-arrival check reached a verdict — genuinely unknown, not "probably failed".
-- `line_too_long`, `menu_open`, `pane_gone`, `typed_not_submitted`, `no_evidence`, `send_failed`, `composer_blocked`, `socket_write_failed` (exit 1, `confirmation: "failed"`, `code: DELIVERY_FAILED`): not delivered on positive evidence (a gone pane, a composer still holding the body, an open menu) — see the error text for whether a retry is safe. (There is no `typed` verdict — that pre-#1793 catch-all was replaced by `delivered`/`unverified` above so the exit code follows the evidence instead of its absence.)
+- `unverified` (exit 0, `confirmation: "unknown"`): the payload was small enough to rule out the overflow failure mode, but neither a Claude-shaped submission signal nor a content-arrival check reached a verdict — genuinely unknown, not "probably failed". With exit 1 and `code: DELIVERY_FAILED` it means: Enter was pressed, but the message is not confirmed. The error says what was seen (the input box still showed it, nothing showed that the agent took it, a question or a menu is open, the session is gone, or Claude holds it in its queued messages). Look at the session before you send it again; it may have the message already. No other failure is reported once the Enter went out.
+- `line_too_long`, `menu_open`, `pane_gone`, `typed_not_submitted`, `no_evidence`, `send_failed`, `composer_blocked`, `socket_write_failed` (exit 1, `confirmation: "failed"`, `code: DELIVERY_FAILED`): not delivered: no Enter went out for the message (a composer holding a draft, an open menu, a gone pane) — see the error text for whether a retry is safe. (There is no `typed` verdict — that pre-#1793 catch-all was replaced by `delivered`/`unverified` above so the exit code follows the evidence instead of its absence.)
 - `not_ready` (exit 1, `submitted: false`, `confirmation: "failed"`, `code: INVALID_OPERATION`): the target did not become ready for input within the readiness budget, so nothing was typed. A queued send retries it up to the live-target readiness attempt cap (or its deadline, whichever comes first); a direct send may be repeated.
 - What a failed send left in the target's input box (`composer_residue`). agent-deck never removes or submits anything in another session's input box: no Backspace, no clearing, no automatic cleanup of its own leftovers; it only reports them. `none`: nothing was typed (only on a refusal before any keystroke: `composer_blocked`, or the `--require-input-prompt` guard refusing before typing). `left` (`typed_not_submitted`): the send typed and the input box now shows text, or could not be read (then unverified); the error says "this send's text is still typed, unsubmitted, in the target's input box; a person must submit or clear it", and `composer_residue_verified` says whether what is there was verified as only this send's text (unverified adds "it may be mixed with other text"; image placeholders such as `[Image #N]`, which Claude makes from file paths in a pasted body, are never verified). `absent`: the send typed (or may have) but the input box now reads empty, so something other than this send emptied it and the message may have been submitted; do not blindly resend (`typed_not_submitted`, or `send_failed` when the transport itself failed). Tools without a full-body input reader (Codex, Gemini, OpenCode, pi, shells) get no `composer_residue` after typing: unknown, never `none`. When a send leaves text (`left`), agent-deck records a hash of it per target (no text on disk, private files, kept up to 7 days). A later send refused with `composer_blocked` then says what the input box holds in `composer_holds`: `agent_deck_residue` (the box matches, by hash, the unsent message a failed agent-deck send left and verified as only its own; a person may have typed or recalled the same text since, so check before clearing; with `residue_sender` and `residue_age_seconds`), `agent_deck_residue_unverified` (the box matches what a failed send saw there, but that was never verified as agent-deck's: it may be partly or wholly a person's draft), `unknown_text` (agent-deck left a message there but the box has changed since), `other_text` (no leftover on record: a person's draft?) or `unreadable`. The record only makes the refusal informative; it never causes a key press, and it expires when a later send sees the input box empty.
 
@@ -1103,7 +1106,7 @@ agent-deck worktree checkpoint restore FILE --path NEW_PATH [--expect SHA256]
 
 Move tracked text changes and a handoff note between Git checkouts at a known
 base commit. Restore creates a new detached worktree outside the existing
-worktrees. See [the worktree guide](../../../docs/guide/worktrees.md#save-and-restore-a-task-checkpoint)
+worktrees. See [the worktree guide](https://github.com/asheshgoplani/agent-deck/blob/main/docs/guide/worktrees.md#save-and-restore-a-task-checkpoint)
 for supported changes and file handling.
 
 ### worktree trust-hooks
@@ -1151,7 +1154,7 @@ agent-deck mcp detach <session> <mcp> [--global] [--restart]
 
 ## Secret Commands
 
-Store API keys and tokens once and refer to them from any env map as `secret:NAME`. Guide: [docs/guide/secrets.md](../../../docs/guide/secrets.md).
+Store API keys and tokens once and refer to them from any env map as `secret:NAME`. Guide: [docs/guide/secrets.md](https://github.com/asheshgoplani/agent-deck/blob/main/docs/guide/secrets.md).
 
 ```bash
 agent-deck secret set openai                       # hidden prompt, typed twice
@@ -1536,7 +1539,7 @@ Renames a session on a remote instance.
 agent-deck remote <name> <command> [arguments]
 ```
 
-`remote <name>` forwards a command to run *on* that remote, using the remote's own accounts, harnesses and worktrees rather than the controller's: `list/status/health`, `show/output/send`, `add/launch`, `session start/stop/restart/fork/archive/unarchive/set`, `session send-keys` (one `--named-key`, `--text` or `--enter` per call; `--stream` is not forwarded), `session switch/switch-preview/switch-account`, `worktree list/info/cleanup`, `mcp list/attach`, `skill list/attached/attach/detach`, `group list/reorder`, and the read-only `limits [--json]` (the remote's own accounts and 5h/7d windows; a remote whose agent-deck predates `limits` answers `unsupported remote command "limits" on remote "NAME"; update its agent-deck`, as `{error, remote, remote_version}` under `--json`). Use `remote exec <name> <command>` if `<command>` happens to collide with a top-level `remote` management verb (e.g. `list`).
+`remote <name>` forwards a command to run *on* that remote, using the remote's own accounts, harnesses and worktrees rather than the controller's: `list/status/health`, `show/output/send`, `add/launch`, `session start/stop/restart/fork/archive/unarchive/set`, `session send-keys` (one `--named-key`, `--text` or `--enter` per call; `--stream` is not forwarded), `session command <id|title> "/model <model>"` (`/model` only; `--json`, `--timeout`, `--wait-idle`), `session switch/switch-preview/switch-account`, `worktree list/info/cleanup`, `mcp list/attach`, `skill list/attached/attach/detach`, `group list/reorder`, and the read-only `limits [--json]` (the remote's own accounts and 5h/7d windows; a remote whose agent-deck predates `limits` answers `unsupported remote command "limits" on remote "NAME"; update its agent-deck`, as `{error, remote, remote_version}` under `--json`). Use `remote exec <name> <command>` if `<command>` happens to collide with a top-level `remote` management verb (e.g. `list`).
 
 `session switch`/`switch-preview` forwarded this way runs the remote's own switch engine with the same guards as a local switch (ownership revalidation, managed-source refusal, journaled account/harness moves) — the CLI only forwards a closed set of subcommands, so no local path or credential can reach it. `switch-preview --json` previews losses/warnings before committing; the confirmed switch reports `verified`, `pending`, or `failed` with `recovery_required` when applicable. This requires the remote to already be a target you can reach and administer — it does not let a controller switch accounts *for* a remote it doesn't own.
 
@@ -1683,7 +1686,7 @@ resume flag, so both are false on a default install. Configure with `[deepseek]`
 `trusted_hosts`, `resume_flag`, `extra_args`, `env_file`) and give each account its own
 harness home with `[profiles.<account>.deepseek].config_dir`.
 
-See [docs/tools/deepseek.md](../../../docs/tools/deepseek.md) for the full guide.
+See [docs/tools/deepseek.md](https://github.com/asheshgoplani/agent-deck/blob/main/docs/tools/deepseek.md) for the full guide.
 
 ## Session Resolution
 
@@ -1727,11 +1730,11 @@ groups, branches or "working on"), checked against a strict allow-list;
 `stats --fleet` merges
 this box with `<profile>/obs/fleet/*.json`, marks boxes older than 30 minutes
 stale and puts any box's unsafe signal first. Details:
-[docs/reference/obs-fleet.md](../../../docs/reference/obs-fleet.md).
+[docs/reference/obs-fleet.md](https://github.com/asheshgoplani/agent-deck/blob/main/docs/reference/obs-fleet.md).
 
 `--json` is the whole `agent-deck.stats/v1` record for every view. Flags and
-schema: [docs/reference/stats.md](../../../docs/reference/stats.md); what each
-harness reports: [docs/guide/observability.md](../../../docs/guide/observability.md).
+schema: [docs/reference/stats.md](https://github.com/asheshgoplani/agent-deck/blob/main/docs/reference/stats.md); what each
+harness reports: [docs/guide/observability.md](https://github.com/asheshgoplani/agent-deck/blob/main/docs/guide/observability.md).
 
 ## Costs
 

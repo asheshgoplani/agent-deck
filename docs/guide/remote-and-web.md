@@ -288,6 +288,12 @@ in `config.toml`. It is off by default, so the Chat tab stays read-only even
 with `mutations_enabled` on. Web sends count against `[costs.budgets]` like any
 other send.
 
+To create, start, stop, restart, delete, or open interactive terminals for
+configured SSH remotes from the web UI, set `[web] remote_control = true` in
+`config.toml`. It is off by default so configured remotes stay read-only in the
+browser unless opted in; remote mutations and remote terminal input also require
+`mutations_enabled = true` and a non-`--read-only` server.
+
 The browser UI includes the live Command Center, session terminal, costs, archive, and settings views. See [Command Center](../../docs/COMMAND-CENTER.md) for the fleet view; use `--read-only` when browser clients should not mutate sessions. Opening a waiting session in the browser marks it seen (waiting → idle), as attaching in the TUI does; a `--read-only` server never does.
 
 ## Fleet board: semantic status

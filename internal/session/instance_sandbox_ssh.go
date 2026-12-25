@@ -227,9 +227,21 @@ func (i *Instance) wrapExitToShell(command string) string {
 	if command == "" || i.IsSandboxed() || i.IsSSH() || !i.exitToShellEnabled() || !isBuiltinAgentTool(i.Tool) {
 		return command
 	}
+	// The builder's env prelude (inline init_script, env exports) comes first
+	// and can hold the user's own exec (`exec 3>file`); the launcher comes
+	// after it (#3767). A prelude the command does not start with is from
+	// another build: leave the command as it is rather than guess.
+	skip := len(i.envPrelude)
+	if !strings.HasPrefix(command, i.envPrelude) {
+		sessionLog.Warn("exit_to_shell_prelude_mismatch", slog.String("session", i.Title))
+		return command
+	}
 	spans, ok := shellwords.CommandSpans(command)
 	if ok {
 		for _, span := range spans {
+			if span.Start < skip {
+				continue
+			}
 			part := span.Text
 			// A launcher is `exec` followed by shell whitespace (space or a
 			// tab, which the shell accepts) in command position. Anything
@@ -280,9 +292,33 @@ func (i *Instance) launchShellEnabled() bool {
 // double-wrapping). SSH remote sessions are also excluded because the remote
 // SSH invocation should handle the login shell setup.
 func (i *Instance) wrapLaunchShell(command string) string {
+	return i.wrapLaunchShellWithHandoff(command, i.codexLaunchNeedsBash(command))
+}
+
+func (i *Instance) wrapLaunchShellWithHandoff(command string, needsBash bool) string {
 	shell := i.launchShellPath()
 	if command == "" || shell == "" {
 		return command
+	}
+	switch base := filepath.Base(shell); base {
+	case "fish", "csh", "tcsh":
+		// After shell startup, pass the whole command to one Bash so setup
+		// (init_script, env files), the staged read and Codex share one POSIX
+		// shell. In fish, read -r can print the override instead of assigning it.
+		if needsBash {
+			if base == "fish" {
+				return shellescape.Quote(shell) + ` -il -c 'exec bash -c "$argv[1]"' ` + shellescape.Quote(command)
+			}
+			// Both csh (often tcsh on macOS/Linux) and tcsh reject -l with -c
+			// and fail on literal newlines in "$argv[1]". A leading dash in
+			// argv[0] requests login semantics for both, and carrying the
+			// command in an env var cleared before exec keeps newlines and
+			// quotes out of csh's parser. The inner bash moves it into a
+			// positional parameter, which is never exported to Codex.
+			return `bash -c '_AD_CODEX_LAUNCH=$1; export _AD_CODEX_LAUNCH; shift; exec -a -` + base +
+				` "$@"' bash ` + shellescape.Quote(command) + ` ` + shellescape.Quote(shell) +
+				` -i -c 'exec bash -c '"'"'set -- "$_AD_CODEX_LAUNCH"; unset _AD_CODEX_LAUNCH; exec bash -c "$1"'"'"''`
+		}
 	}
 	// Escape single quotes in the command for safe shell quoting
 	escaped := strings.ReplaceAll(command, "'", "'\"'\"'")
@@ -311,6 +347,10 @@ func (i *Instance) launchShellPath() string {
 // All code paths that launch or respawn a tmux pane should use this instead of calling
 // applyWrapper/wrapForSandbox/wrapIgnoreSuspend individually.
 func (i *Instance) prepareCommand(cmd string) (string, string, error) {
+	// Decide on the original launch. Exit-to-shell can strip an exec from
+	// init_script, so the rewritten command may no longer match the builder's.
+	needsBash := i.codexLaunchNeedsBash(cmd)
+
 	// A launch token left pending by an earlier spawn that never replaced
 	// its pane is not this one's.
 	i.pendingLaunchToken, i.launchTokenPending = "", false
@@ -319,6 +359,7 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	// exec stays the outermost statement before any user-wrapper / bash -c /
 	// SSH layering. No-op unless opt-in for a built-in agent (issue #1161).
 	cmd = i.wrapExitToShell(cmd)
+	i.envPrelude = ""
 
 	// PATH prelude next, so it sits inside every wrapper below (launch shell,
 	// user wrapper's bash -c, sandbox) and the pane resolves the tool the way
@@ -333,12 +374,40 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	// tmux replaced the pane (commitLaunchToken).
 	cmd, launchToken := i.withLaunchToken(cmd)
 
+	wrapped, err := i.wrapLocalCommand(cmd, needsBash)
+	if err != nil {
+		return "", "", err
+	}
+	if i.IsSSH() {
+		if err := ValidateSSHHost(i.SSHHost); err != nil {
+			return "", "", err
+		}
+	}
+	wrapped = i.wrapForSSH(wrapped)
+	wrapped, containerName, err := i.wrapForSandbox(wrapped)
+	if err != nil {
+		return "", "", err
+	}
+	// Only disable Ctrl+Z suspend for sandboxed sessions where the command
+	// runs as the pane's initial process (no interactive shell for job control).
+	// Non-sandbox sessions use send-keys into an interactive shell, so Ctrl+Z
+	// naturally suspends the process and the user can `fg` to resume.
+	if wrapped != "" && i.IsSandboxed() {
+		wrapped = wrapIgnoreSuspend(wrapped)
+	}
+	i.pendingLaunchToken, i.launchTokenPending = launchToken, IsClaudeCompatible(i.Tool)
+	return wrapped, containerName, nil
+}
+
+// wrapLocalCommand is also used to budget a Codex launch. Keep it free of
+// spawn side effects (launch tokens, tool probes, SSH and sandbox setup).
+func (i *Instance) wrapLocalCommand(cmd string, needsBash bool) (string, error) {
 	// Launch-shell wrap SECOND, before user wrapper, so the interactive shell
 	// loads its startup files and then executes the complete command (with
 	// exit-to-shell suffix if enabled). This ensures env vars from ~/.zshrc,
 	// ~/.bashrc, etc. are available to the agent and any trailing shell
 	// (issue #1218). No-op unless opt-in.
-	cmd = i.wrapLaunchShell(cmd)
+	cmd = i.wrapLaunchShellWithHandoff(cmd, needsBash)
 
 	// Apply the user wrapper THIRD so that extra args folded into a
 	// "{command} --flag1 --flag2" wrapper template become part of the string
@@ -349,7 +418,7 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	// See issue #601.
 	wrapped, err := i.applyWrapper(cmd)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 
 	// Wrap the fully-substituted command under bash -c when a wrapper is
@@ -384,25 +453,7 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 		escaped := strings.ReplaceAll(wrapped, "'", "'\"'\"'")
 		wrapped = fmt.Sprintf("bash -c '%s'", escaped)
 	}
-	if i.IsSSH() {
-		if err := ValidateSSHHost(i.SSHHost); err != nil {
-			return "", "", err
-		}
-	}
-	wrapped = i.wrapForSSH(wrapped)
-	wrapped, containerName, err := i.wrapForSandbox(wrapped)
-	if err != nil {
-		return "", "", err
-	}
-	// Only disable Ctrl+Z suspend for sandboxed sessions where the command
-	// runs as the pane's initial process (no interactive shell for job control).
-	// Non-sandbox sessions use send-keys into an interactive shell, so Ctrl+Z
-	// naturally suspends the process and the user can `fg` to resume.
-	if wrapped != "" && i.IsSandboxed() {
-		wrapped = wrapIgnoreSuspend(wrapped)
-	}
-	i.pendingLaunchToken, i.launchTokenPending = launchToken, IsClaudeCompatible(i.Tool)
-	return wrapped, containerName, nil
+	return wrapped, nil
 }
 
 // terminalEnvVars are always passed through to containers for proper UI/theming.

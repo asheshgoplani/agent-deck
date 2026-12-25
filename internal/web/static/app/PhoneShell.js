@@ -3,7 +3,7 @@
 import { html } from 'htm/preact'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { sessionsLoadedSignal, selectedIdSignal, selectedGroupSignal, selectSession,
-  mutationsEnabledSignal, createSessionDialogSignal } from './state.js'
+  mutationsEnabledSignal, createSessionDialogSignal, remoteControlEnabledSignal } from './state.js'
 import { menuModelSignal, toggleGroupOpen, isGroupOpen, isGroupVisible, parentGroupPath,
   openCreateSessionForGroup } from './dataModel.js'
 import { groupExpandedSignal } from './uiState.js'
@@ -179,22 +179,56 @@ function SessionList({ onOpen, remotes, remoteError }) {
   </main>`
 }
 
-function SessionScreen({ id, remotes, onBack }) {
+function SessionScreen({ id, remotes, knownTool, onBack }) {
   const local = menuModelSignal.value.sessions.find(s => s.id === id)
   const remote = local ? null : parseRemoteSessionKey(id)
-  const session = local || (remote && remotes.find(r => r.name === remote.remoteName)?.sessions?.find(s => s.id === remote.sessionId))
-  // On a cold /s/{id} load the tool is unknown until the first session list
-  // arrives, so wait for it instead of opening Chat for what may be a shell.
-  const pending = !remote && !session && !sessionsLoadedSignal.value
-  // A shell has no chat, so it opens straight in Terminal. A remote session
-  // has Chat only.
-  const shell = !remote && session?.tool === 'shell'
-  const tabs = !pending && !shell && !remote
+  const canControlRemote = remoteControlEnabledSignal.value
+  const listRemoteSession = remote && remotes.find(r => r.name === remote.remoteName)?.sessions?.find(s => s.id === remote.sessionId)
+  const [fetchedSession, setFetchedSession] = useState(null)
+  const [remoteLookupDone, setRemoteLookupDone] = useState(false)
+
+  // On a cold /s/remote:... URL (when remote_control is enabled) the list
+  // poller is paused, so fetch /api/remotes once to learn whether the remote
+  // session is a shell before picking Chat vs Terminal.
+  useEffect(() => {
+    if (!remote || !canControlRemote || listRemoteSession || knownTool) {
+      setRemoteLookupDone(true)
+      return
+    }
+    setFetchedSession(null)
+    setRemoteLookupDone(false)
+    const controller = new AbortController()
+    fetch('/api/remotes', { headers: authHeaders(), signal: controller.signal, cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (controller.signal.aborted) return
+        const match = Array.isArray(data?.remotes)
+          ? data.remotes.find(r => r.name === remote.remoteName)?.sessions?.find(s => s.id === remote.sessionId)
+          : null
+        if (match) setFetchedSession(match)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) setRemoteLookupDone(true)
+      })
+    return () => controller.abort()
+  }, [id, remote?.remoteName, remote?.sessionId, canControlRemote, !!listRemoteSession, knownTool])
+
+  const session = local || listRemoteSession || fetchedSession
+  const effectiveTool = session?.tool || knownTool
+  // On a cold /s/{id} load the tool is unknown until session metadata arrives,
+  // so wait for it instead of opening Chat for what may be a shell.
+  const pending = (!remote && !session && !sessionsLoadedSignal.value) ||
+    (!!remote && canControlRemote && !effectiveTool && !remoteLookupDone)
+  // A shell has no chat, so it opens straight in Terminal. Remote sessions
+  // stay Chat-only unless [web] remote_control is enabled.
+  const shell = (!remote || canControlRemote) && effectiveTool === 'shell'
+  const tabs = !pending && !shell && (!remote || canControlRemote)
   const [tab, setTab] = useState('chat')
   const [terminalUsed, setTerminalUsed] = useState(false)
-  const terminalShown = shell || (!remote && tab === 'terminal')
+  const terminalShown = shell || tab === 'terminal'
   // Mounted on first use, then kept: unmounting would close the WebSocket.
-  const Terminal = useLazyComponent(!pending && !remote && (shell || terminalUsed), () => import('./TerminalPanel.js'), 'phoneTerminal', m => m.TerminalPanel)
+  const Terminal = useLazyComponent(!pending && (shell || terminalUsed), () => import('./TerminalPanel.js'), 'phoneTerminal', m => m.TerminalPanel)
   const Chat = useLazyComponent(!pending && !shell, () => import('./SessionChat.js'), 'sessionChat', m => m.SessionChat)
   const choose = next => {
     setTab(next)
@@ -225,6 +259,7 @@ function SessionScreen({ id, remotes, onBack }) {
 export function PhoneShell() {
   const id = selectedIdSignal.value
   const openedHere = useRef(false)
+  const createdTools = useRef({})
   // Remotes refresh only while the list is on screen.
   const { remotes, error: remoteError } = useRemotes(!id)
 
@@ -239,7 +274,13 @@ export function PhoneShell() {
     selectSession(sessionId)
   }
   // Open a session made here and unfold its group, so Back lands next to it.
-  const openCreated = (sessionId, group) => {
+  const openCreated = (sessionId, group, remoteName, tool) => {
+    if (remoteName) {
+      const key = remoteSessionKey(remoteName, sessionId)
+      if (tool) createdTools.current[key] = tool
+      open(key)
+      return
+    }
     for (let path = group; path; path = parentGroupPath(path)) {
       if (!isGroupOpen(groupExpandedSignal.value, path)) toggleGroupOpen(path)
     }
@@ -260,8 +301,8 @@ export function PhoneShell() {
 
   return html`<div class="phone-shell" data-testid="phone-shell">
     <div hidden=${!!id} class="phone-screen"><${SessionList} onOpen=${open} remotes=${remotes} remoteError=${remoteError}/></div>
-    ${id && html`<div class="phone-screen"><${SessionScreen} key=${id} id=${id} remotes=${remotes} onBack=${back}/></div>`}
-    ${createSessionDialogSignal.value && Create && html`<${Create} groupPicker=${true} onCreated=${openCreated}/>`}
+    ${id && html`<div class="phone-screen"><${SessionScreen} key=${id} id=${id} remotes=${remotes} knownTool=${createdTools.current[id] || ''} onBack=${back}/></div>`}
+    ${createSessionDialogSignal.value && Create && html`<${Create} groupPicker=${true} remotes=${remotes} onCreated=${openCreated}/>`}
     <${ToastContainer}/>
   </div>`
 }

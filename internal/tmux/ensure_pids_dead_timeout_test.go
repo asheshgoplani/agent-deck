@@ -34,6 +34,7 @@ func TestEnsurePIDsDead_ProbeTimeoutIsUnverifiedAndUnsignalled(t *testing.T) {
 		[]byte("#!/bin/sh\nexec sleep 30\n"), 0o755))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
+	stopAllEscalations()
 	previous := procProbeTimeout
 	procProbeTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { procProbeTimeout = previous })
@@ -85,6 +86,7 @@ func TestPIDLiveness_ClassifiesSignalZeroOutcomes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			stopAllEscalations()
 			previous := pidSignalZero
 			pidSignalZero = func(int) error { return tc.err }
 			t.Cleanup(func() { pidSignalZero = previous })
@@ -104,6 +106,7 @@ func TestEnsurePIDsDead_PermissionDeniedIsUnverifiedAndUnsignalled(t *testing.T)
 		_, _ = child.Process.Wait()
 	})
 
+	stopAllEscalations()
 	previous := pidSignalZero
 	pidSignalZero = func(int) error { return syscall.EPERM } // kill(pid, 0) on another UID
 	t.Cleanup(func() { pidSignalZero = previous })
@@ -119,6 +122,7 @@ func TestEnsurePIDsDead_PermissionDeniedIsUnverifiedAndUnsignalled(t *testing.T)
 // The no-budget-left branch does the same classification: an established
 // absence is dropped, an unanswerable probe is kept as unverified.
 func TestFilterAliveOurProcesses_PastDeadlineKeepsPermissionDeniedPIDs(t *testing.T) {
+	stopAllEscalations()
 	previous := pidSignalZero
 	pidSignalZero = func(pid int) error {
 		if pid == 4242 {
@@ -151,6 +155,7 @@ exit 0
 		t.Fatalf("write blocking pgrep: %v", err)
 	}
 
+	stopAllEscalations()
 	previousTimeout, previousBudget := procProbeTimeout, procProbeBudget
 	procProbeTimeout = 100 * time.Millisecond
 	procProbeBudget = 300 * time.Millisecond
@@ -211,6 +216,7 @@ esac
 exit 0
 `)
 
+	stopAllEscalations()
 	buf := &bytes.Buffer{}
 	previous := respawnLog
 	respawnLog = slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))

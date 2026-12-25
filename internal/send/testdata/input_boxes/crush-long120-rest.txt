@@ -1,0 +1,40 @@
+
+                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   Paragraph 14: some ordinary words about the work some ordinary words about the       ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   work some ordinary words about the work some ordinary words about the work some       Charm™                v1.2.1
+   ordinary words about the work some ordinary words about the work                     ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+                                                                                        █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█
+   Paragraph 15: some ordinary words about the work some ordinary words about the        ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀
+   work some ordinary words about the work some ordinary words about the work some      ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   ordinary words about the work some ordinary words about the work
+                                                                                        Here is the comparison:  |
+   Here is the comparison:                                                              Tool | Version | State |
+
+    Tool             │ Version         │ State           │ Notes                        master
+   ──────────────────┼─────────────────┼─────────────────┼───────────────────────────   ~/proj
+    tool1            │ 1.1.0           │ ready           │ takes text at rest, row 1
+    tool2            │ 1.2.0           │ ready           │ takes text at rest, row 2    ◇ lab via lab
+    tool3            │ 1.3.0           │ ready           │ takes text at rest, row 3      0% (2) $0.00
+    tool4            │ 1.4.0           │ ready           │ takes text at rest, row 4
+    tool5            │ 1.5.0           │ ready           │ takes text at rest, row 5    Modified Files ──────────────
+    tool6            │ 1.6.0           │ ready           │ takes text at rest, row 6
+    tool7            │ 1.7.0           │ ready           │ takes text at rest, row 7    None
+    tool8            │ 1.8.0           │ ready           │ takes text at rest, row 8
+                                                                                        LSPs ────────────────────────
+   That is all.
+                                                                                        None
+   • first point
+   • second point                                                                       MCPs ────────────────────────
+
+   1. one                                                                               None
+   2. two
+                                                                                        Skills ──────────────────────
+   ◇ lab via lab in 1s • 03:25 ──────────────────────────────────────────────────────
+                                                                                        ● crush-config
+                                                                                        ● crush-hooks
+   > Ready?                                                                             ● jq
+ :::
+ :::
+
+  ▼ NORMAL   tab focus chat • shift+tab mode • / or ctrl+p commands • ctrl+l models …
+

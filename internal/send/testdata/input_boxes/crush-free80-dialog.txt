@@ -1,0 +1,24 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+ │ please ask it quf1
+
+   ● Question Which colour do you want?
+
+   Running 2s...
+
+
+
+
+
+
+
+
+  ?  Which colour do you want?
+
+ ┃ Type your answer...
+ ┃
+ ┃
+
+  ▼ NORMAL   enter submit • ctrl+j newline • esc back
+

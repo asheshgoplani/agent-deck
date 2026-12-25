@@ -55,12 +55,12 @@ func (a *GitHubAdapter) Setup(_ context.Context, config AdapterConfig) error {
 		port = "18461"
 	}
 
-	bind := config.Settings["bind"]
-	if bind == "" {
-		bind = "127.0.0.1"
+	bind, err := normalizeBindHost(config.Settings["bind"])
+	if err != nil {
+		return fmt.Errorf("github watcher %q: %w", config.Name, err)
 	}
 
-	a.addr = bind + ":" + port
+	a.addr = net.JoinHostPort(bind, port)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /github", a.handleWebhook)

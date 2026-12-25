@@ -3532,6 +3532,7 @@ Run commands: agent-deck remote <name> <command> [arguments]
   recall timeline/follow/search/sessions/show/context/export/status, events follow, session send-status,
   session queue list/release/cancel (queue entry IDs; --json supported),
   session send-keys <id|title> --named-key KEY | --text TEXT | --enter (one key per call; Escape interrupts),
+  session command <id|title> "/model <model>" [--json] [--timeout D] [--wait-idle D] (/model only),
   session ownership inspect <id> [--json] (read-only receipt),
   triggers (read-only list: --session/--kind/--health/--all/--json),
   events publish forwards the Mac app's replies only (macapp.open.ack, macapp.browser.response,
@@ -4984,7 +4985,9 @@ with reason, target_status, attempts, and landed_row_id/landed_at once the text 
 in the transcript (the row id recall timeline/follow use). Exit 0 when found, 2 for an unknown id.
 
 landed is reported only on transcript evidence (a user row, or a queued message absorbed
-into the turn). failed means nothing was typed, so resending is safe. A send whose outcome
+into the turn). failed means not delivered: resending is safe only when nothing was typed. With
+the reason "typed, not submitted" the text may still be in the input box: look at the session
+before you send it again. A send whose outcome
 could not be proven settles as typed/submitted (settled: true) and is never typed again.
 uncertain means the attempt left no evidence (the delivering child left no result, as when the
 worker restarted mid-send): it may or may not have been typed, is never typed again, and lands

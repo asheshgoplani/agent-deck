@@ -109,9 +109,9 @@ func TestIssue1855_SecondSendWithStaleTranscriptMarkerIsStillUnsent(t *testing.T
 		t.Fatal("issue #1855: the second multi-line send to a pane must still be verifiable — a marker left in the transcript by an earlier send must not disarm the signal")
 	}
 	// The composer positively holds this send's marker after Enter: that is
-	// the text-sitting-unsent failure (#1413/#1793), not an unknown.
-	if delivery != deliveryTypedNotSubmitted {
-		t.Fatalf("delivery: want %q, got %q", deliveryTypedNotSubmitted, delivery)
+	// not confirmed, and a failure (#1413/#1793).
+	if delivery != deliveryUnverified {
+		t.Fatalf("delivery: want %q, got %q", deliveryUnverified, delivery)
 	}
 }
 

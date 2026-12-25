@@ -1,0 +1,40 @@
+
+☤ NOUS HERMES - Nous Research
+
+  ● lab · 24 tools · toolsets:
+browser, clarify,
+code_execution, computer_use,
+connections, cronjob,
+delegation, file, image_gen,
+memory, session_search,
+skills, terminal, todo, tts,
+vision, web · provider: custom
+
+Welcome to Hermes Agent! Type
+your message or /help for
+commands.
+✦ Tip: hermes skills check
+scans installed hub skills for
+upstream updates.
+
+ ☤ lab · 1s
+──────────────────────────────
+❯ What changed in this repo re
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

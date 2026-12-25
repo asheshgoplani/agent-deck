@@ -197,6 +197,15 @@ func TestSessionSendQueueDeliversThroughWorker(t *testing.T) {
 			} else {
 				t.Logf("plain JSON return: %d ms", elapsed.Milliseconds())
 			}
+			// Its worker writes into home until the message is settled.
+			for !fast.Settled && fast.State != "landed" {
+				if time.Now().After(deadline) {
+					t.Fatalf("second send never settled: %s", stdout)
+				}
+				time.Sleep(300 * time.Millisecond)
+				stdout, _, _ = run("", "session", "send-status", fast.SendID, "--json")
+				_ = json.Unmarshal([]byte(stdout), &fast)
+			}
 			return
 		}
 		if time.Now().After(deadline) {

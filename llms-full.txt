@@ -348,7 +348,7 @@ $SKILL_DIR/scripts/launch-subagent.sh "Title" "Prompt" --wait
 
 **Common mistake:** Do NOT use `<project-root>/scripts/launch-subagent.sh`. The scripts live inside the skill's own directory (plugin cache or project skills folder), NOT in the user's project root.
 
-**For plugin users**, the path looks like: `~/.claude/plugins/cache/agent-deck/agent-deck/<hash>/skills/agent-deck/scripts/`
+**For plugin users**, the path looks like: `~/.claude/plugins/cache/agent-deck/agent-deck/<hash>/agent-deck/scripts/`
 **For local development**, the path looks like: `<repo>/skills/agent-deck/scripts/`
 
 ## Quick Start

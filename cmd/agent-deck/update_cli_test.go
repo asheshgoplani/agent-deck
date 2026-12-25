@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -106,6 +107,8 @@ type unattendedHarness struct {
 func newUnattendedHarness(t *testing.T, info *update.UpdateInfo) *unattendedHarness {
 	t.Helper()
 	h := &unattendedHarness{}
+	exe := filepath.Join(t.TempDir(), "agent-deck")
+	require.NoError(t, os.WriteFile(exe, []byte("#!/bin/sh\necho 'Agent Deck v1.16.5'\n"), 0755))
 	h.deps = unattendedDeps{
 		version:     "1.16.5",
 		trigger:     "timer",
@@ -118,7 +121,7 @@ func newUnattendedHarness(t *testing.T, info *update.UpdateInfo) *unattendedHarn
 		},
 		detectHomebrew: func() (string, string, bool, error) {
 			h.calls = append(h.calls, "homebrew")
-			return "/usr/local/bin/agent-deck", "", false, nil
+			return exe, "", false, nil
 		},
 		preflight: func() error { h.calls = append(h.calls, "preflight"); return nil },
 		install: func(latest string, _ *update.FlipRecorder) error {

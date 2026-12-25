@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -24,7 +25,7 @@ import (
 //  1. It pins the pane by its immutable pane id once, and captures and
 //     writes only that pane (tmux.PinnedPane).
 //  2. It captures immediately before every key batch: each paste or chunk,
-//     the vim insert keys, every Enter and every retry Enter, after the
+//     the vim insert keys, and the message's one Enter, after the
 //     transport has staged its paste buffer.
 //  3. It lets a batch through only when that capture positively shows the
 //     tool's input composer as the current input surface (an allow-list per
@@ -47,9 +48,17 @@ type InputBoundaryError struct {
 	Typed  bool
 	Menu   bool
 	Reason string
+	// Hold is why the tool takes no message now (SetHold), "" for any other
+	// refusal.
+	Hold string
+	// Final: trying again later does not help.
+	Final bool
 }
 
 func (e *InputBoundaryError) Error() string {
+	if e.Final && !e.Typed {
+		return e.Reason
+	}
 	if e.Typed {
 		return fmt.Sprintf("%s after typing; Enter withheld, the typed text is left in place", e.Reason)
 	}
@@ -85,6 +94,7 @@ const (
 	GateGemini      = "gemini"
 	GateAntigravity = "antigravity"
 	GateOpenCode    = "opencode"
+	GateCrush       = "crush"
 	// GateShell is the plain shell's family (and a raw pane's): its composer
 	// is a prompt line at the bottom of the pane (gate_shell.go).
 	GateShell = "shell"
@@ -109,9 +119,9 @@ func ComposerAtInput(tool, content string) bool {
 	return composerAtInput(tool, content, nil, nil)
 }
 
-// inputSurface is content (ANSI stripped) as the gate judges it: without rows
-// Antigravity draws between its composer and its footer, and with Codex's
-// unattached lined composer normalized to the layout composerAtInput reads.
+// inputSurface is content (ANSI stripped) as the gate judges it: without the
+// jobs Antigravity lists between its composer and its footer, and with Codex's
+// unattached lined composer in the layout composerAtInput reads.
 func inputSurface(tool, content string) string {
 	switch tool {
 	case GateAntigravity:
@@ -133,6 +143,10 @@ func inputSurface(tool, content string) string {
 func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own *ownText) bool {
 	content = inputSurface(tool, content)
 	lines := trimmedLines(content)
+	if box, ok := findInputBox(tool, lines); ok {
+		takes, _ := box.takes(own)
+		return takes
+	}
 	if _, panel := approvalPanel(tool, lines, patterns, own); panel {
 		return false
 	}
@@ -145,9 +159,12 @@ func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own 
 	case GateGemini:
 		return geminiInputBoxAtBottom(content)
 	case GateAntigravity:
-		return (tmux.AntigravityComposerAtBottom(content) || antigravityDraftFooter(lines, own)) && antigravityComposerOurs(lines, own)
+		whole, _ := antigravityDraftFooter(lines, own)
+		return tmux.AntigravityComposerAtBottom(content) || whole
 	case GateOpenCode, "opencode2":
 		return tmux.AgentComposerVisible("opencode", content)
+	case GateCrush:
+		return false // its box is in inputBoxes, or there is none on the screen
 	case "devin":
 		return devinComposerAtBottom(content)
 	case GateCustom:
@@ -175,140 +192,6 @@ func composerAtInput(tool, content string, patterns *tmux.ResolvedPatterns, own 
 	}
 	_, ok := shellPromptRow(content)
 	return ok
-}
-
-// antigravityComposerOurs reports that Antigravity's composer, the rows between
-// the bottom two rules, holds one row at most (empty, a hint or a short
-// draft) or only the text this operation typed. Antigravity draws its menus in
-// the same frame, and no list of what a menu looks like is complete, so any
-// other rows refuse. So does a cursor row under the footer.
-func antigravityComposerOurs(lines []string, own *ownText) bool {
-	input, first, rest, below := antigravityComposer(lines)
-	if input < 0 || antigravityCursorRow.MatchString(below) {
-		return false
-	}
-	if len(rest) == 0 || own == nil {
-		return len(rest) == 0
-	}
-	cursor := antigravityCursorRow.MatchString(strings.Join(rest, "\n"))
-	shown := squash(first + strings.Join(rest, ""))
-	for _, want := range []string{own.want, own.draft + own.want} {
-		// All of the text. A menu our message quotes sits under an empty first
-		// row.
-		if shown == want && !(cursor && first == "") {
-			return true
-		}
-		// The end of a text too tall for the composer. A menu our message
-		// quotes reads the same, so the rows above must not have changed, and
-		// two or three rows or a cursor row are not taken for a scrolled text.
-		if head, ok := strings.CutSuffix(want, shown); ok && len(rest) >= 3 && !cursor && !strings.HasSuffix(head, ">") &&
-			(len(own.above) >= ownAbove || input == own.row) && sameAbove(lines, input, own.above) {
-			return true
-		}
-	}
-	return false
-}
-
-// antigravityChunkReady reports that an Antigravity pane is ready for the next
-// chunked-fallback typing batch (stageType with g.typed > 0): no approval panel
-// or menu is open, the composer frame and footer remain intact, and the
-// composer holds only a prefix (or scrolled contiguous slice) of our message.
-// Never used for stageEnter, which requires the complete message via
-// composerAtInput.
-func antigravityChunkReady(content string, patterns *tmux.ResolvedPatterns, own *ownText) bool {
-	if own == nil {
-		return false
-	}
-	content = inputSurface(GateAntigravity, content)
-	lines := trimmedLines(content)
-	if _, panel := approvalPanel(GateAntigravity, lines, patterns, own); panel || menuShownAtInput(GateAntigravity, content) {
-		return false
-	}
-	input, first, rest, below := antigravityComposer(lines)
-	if input < 0 || antigravityCursorRow.MatchString(below) {
-		return false
-	}
-	status := strings.TrimSpace(below)
-	draftFooter := status != "" && strings.HasSuffix(own.footer, " "+status)
-	if !tmux.AntigravityComposerAtBottom(content) && !draftFooter {
-		return false
-	}
-	cursor := antigravityCursorRow.MatchString(strings.Join(rest, "\n"))
-	shown := squash(first + strings.Join(rest, ""))
-	if shown == "" {
-		return false
-	}
-	for _, want := range []string{own.want, own.draft + own.want} {
-		if want == "" {
-			continue
-		}
-		if strings.HasPrefix(want, shown) && !(cursor && first == "") {
-			return true
-		}
-		if idx := strings.Index(want, shown); idx > 0 && len(rest) >= 3 && !cursor && !strings.HasSuffix(want[:idx], ">") &&
-			(len(own.above) >= ownAbove || input == own.row) && sameAbove(lines, input, own.above) {
-			return true
-		}
-	}
-	return false
-}
-
-// antigravityDraftFooter reports the footer an idle Antigravity draws while its
-// composer holds text: "? for shortcuts" is gone and only the right-aligned
-// status is left (captured from agy 1.6.1). That is little to go by, so it
-// counts only when that status ended the footer before we typed, and only over
-// our whole message or the marker a long paste folds into.
-func antigravityDraftFooter(lines []string, own *ownText) bool {
-	_, first, _, below := antigravityComposer(lines)
-	status := strings.TrimSpace(below)
-	_, whole := antigravityHolds(lines, own)
-	return own != nil && status != "" && strings.HasSuffix(own.footer, " "+status) &&
-		(whole || antigravityPasteMarker.MatchString(first))
-}
-
-// antigravityHolds reports whether Antigravity's composer shows the start of
-// this operation's text, and whether it shows the whole of it.
-func antigravityHolds(lines []string, own *ownText) (start, whole bool) {
-	_, first, rest, _ := antigravityComposer(lines)
-	shown := squash(first + strings.Join(rest, ""))
-	if own == nil || own.want == "" || shown == "" {
-		return false, false
-	}
-	for _, want := range []string{own.want, own.draft + own.want} {
-		start = start || strings.HasPrefix(want, shown)
-		whole = whole || want == shown
-	}
-	return start, whole
-}
-
-var (
-	// antigravityPasteMarker is a composer row holding only a folded paste.
-	antigravityPasteMarker = regexp.MustCompile(`^\[Pasted text #\d+ (?:\+\d+ lines|\d+ chars)\]$`)
-	// antigravityCursorRow is a row, boxed or not, with a cursor glyph and text.
-	antigravityCursorRow = regexp.MustCompile(`(?m)^[ \t]*[│┃]?[ \t]*[>❯›][ \t]*[^ \t\n]`)
-	// antigravityRule is the composer's border. Box corners are message text.
-	antigravityRule = regexp.MustCompile(`^[ \t]*─{5,}[ \t]*$`)
-)
-
-// antigravityComposer splits a pane at its bottom two rules: the index and text
-// (without ">") of the composer's first row, the non-blank rows under it and
-// those under the frame. input is -1 when that row has no ">".
-func antigravityComposer(lines []string) (input int, first string, rest []string, below string) {
-	bottom := len(lines)
-	for i := len(lines) - 1; i >= 0; i-- {
-		if !antigravityRule.MatchString(lines[i]) {
-			continue
-		}
-		if bottom == len(lines) {
-			bottom = i
-			continue
-		}
-		if first, ok := strings.CutPrefix(strings.TrimSpace(lines[i+1]), ">"); ok {
-			return i + 1, strings.TrimSpace(first), nonBlank(lines[i+2 : bottom]), strings.Join(lines[bottom+1:], "\n")
-		}
-		break
-	}
-	return -1, "", nil, ""
 }
 
 // devinComposerAtBottom: Devin's ruled composer, a "❭" row with a border
@@ -469,7 +352,11 @@ func menuShownAtInput(tool, content string) bool {
 // of the pane for gate family tool. It only labels; it never authorises.
 func MenuOpenOnPane(tool, raw string) bool {
 	content := tmux.StripANSI(raw)
-	return !ComposerAtInput(tool, content) && menuShownAtInput(tool, content)
+	if ComposerAtInput(tool, content) {
+		return false
+	}
+	_, panel := approvalPanel(tool, trimmedLines(content), nil, nil)
+	return panel || menuShownAtInput(tool, content)
 }
 
 // --- Claude -----------------------------------------------------------------
@@ -674,7 +561,25 @@ type GatedPane struct {
 	own      *ownText       // where this operation's text was typed (first batch)
 	message  string         // what the current operation types
 	typed    int            // key batches this operation sent
-	echo     time.Duration  // EchoWait for this pane; 0: the default
+	boxHeld  bool           // BoxHeldMessage
+	// kimiBoxed: Kimi's empty input box was on the screen before the first key.
+	kimiBoxed bool
+	inBox     time.Time     // when the box first held our whole "/command", or our text in Kimi's
+	echo      time.Duration // EchoWait for this pane; 0: the default
+
+	hold   func(content string) string // SetHold
+	hermes bool                        // SetHermes
+	held   bool                        // the last look: our text waits for Hermes (waitsFor)
+	heldAt time.Time                   // the first look that met a turn, once in an operation
+	noRow  bool                        // Hermes' status row was off when typing began
+	coming time.Time                   // the first look that met only the start of our text
+	unsure time.Time                   // the first look since the last turn that met anything else than our text in a free box
+
+	ompAtRest bool // no turn ran in Oh My Pi when typing began
+
+	entered     bool   // the message's Enter was handed to the pane; begin keeps it
+	enteredText string // that message
+	needsFrame  bool   // the message was changed for Claude's input box, see claudeBoxShown
 }
 
 // patternAnchor is where a custom tool's prompt pattern matched before the
@@ -701,7 +606,11 @@ func GatedWithPatterns(target any, tool string, patterns *tmux.ResolvedPatterns)
 	if g, ok := target.(*GatedPane); ok {
 		return g
 	}
-	return &GatedPane{raw: target, tool: tool, patterns: patterns}
+	g := &GatedPane{raw: target, tool: tool, patterns: patterns}
+	if tool == "kimi" {
+		g.hold = kimiHold
+	}
+	return g
 }
 
 // InputGate marks a gated pane: the shared submit paths re-gate any target
@@ -769,10 +678,46 @@ func (g *GatedPane) GetStatus() (string, error) {
 	return "", errors.New("target has no status")
 }
 
+// EnterPressed reports whether this message's Enter was handed to the pane. It
+// stays true when the key's own command failed: the key may have gone out.
+func (g *GatedPane) EnterPressed() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.entered
+}
+
+// noteEnter records, right before an Enter, whether the gate let it out. A plain
+// terminal reads line after line and keeps no such record.
+func (g *GatedPane) noteEnter(out bool) {
+	if g.tool == GateShell {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.entered, g.enteredText = out, g.message
+}
+
+// oneEnter refuses every further key for a message whose Enter went out: typing
+// it again, and a key with no text of its own (text ""). Another text is a new
+// message.
+func (g *GatedPane) oneEnter(text string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.entered {
+		return nil
+	}
+	if text != "" && strings.TrimSpace(text) != strings.TrimSpace(g.enteredText) {
+		g.entered, g.enteredText = false, ""
+		return nil
+	}
+	return &InputBoundaryError{Typed: true, Reason: "Enter was already pressed for this message"}
+}
+
 func (g *GatedPane) begin(message string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.message, g.typed, g.prompt, g.anchor, g.own = message, 0, nil, nil, nil
+	g.needsFrame = false
+	g.message, g.typed, g.prompt, g.anchor, g.own, g.boxHeld, g.inBox, g.held, g.heldAt, g.coming, g.unsure = message, 0, nil, nil, nil, false, time.Time{}, false, time.Time{}, time.Time{}, time.Time{}
 }
 
 // A pane that is still drawing its input line (a shell or agent that has
@@ -782,16 +727,69 @@ func (g *GatedPane) begin(message string) {
 var (
 	firstInputWait = time.Second
 	firstInputPoll = 50 * time.Millisecond
+	// commandListWait is how long a "/command" has to be in the box, without
+	// another one in an open list, before its Enter.
+	commandListWait = 300 * time.Millisecond
+	// noListWait is that time for a "/command" while no list is open.
+	noListWait = 1500 * time.Millisecond
+)
+
+// hermesEnterWait is how long Hermes' box shows our text before the Enter:
+// Hermes reads an Enter within 50 ms of the last change as a line break (seen
+// in Hermes 0.21.7: _RAPID_INPUT_ENTER_WINDOW_S in hermes_cli/cli_tui_mixin.py).
+const hermesEnterWait = 150 * time.Millisecond
+
+// hermesRowOffRefusal is why a long message is not typed while Hermes shows no
+// status row.
+const hermesRowOffRefusal = "Hermes' status row is off, so agent-deck can't tell whether it is working. " +
+	"Switch the row on or send a shorter message."
+
+// How long our text waits in Hermes' box for its Enter: while the screen does
+// not show it in a free box, as when Hermes draws it anew after a change of
+// the window's width or before a turn, and while a turn runs that Hermes began by
+// itself.
+var (
+	hermesUnsureWait = 3 * time.Second
+	hermesTurnWait   = time.Minute
 )
 
 // judge decides whether the next batch, of stage, may go out: the pinned
 // pane shows the tool's input surface, and no shell has taken the agent's
 // place behind it. A pass counts the batch as sent.
 func (g *GatedPane) judge(t gatedTransport, stage gateStage) error {
-	if err := g.judgeSurface(t, stage); err != nil {
-		return err
+	for {
+		again, err := g.judgeRound(t, stage)
+		if err == nil || !again {
+			return err
+		}
 	}
-	return g.refuseShellForeground(t, stage)
+}
+
+// judgeRound is one round of judge; again reports that Hermes stopped being
+// ready between its looks, and that our text waits for it.
+func (g *GatedPane) judgeRound(t gatedTransport, stage gateStage) (again bool, err error) {
+	if err := g.judgeSurface(t, stage); err != nil {
+		return false, g.nameLeftoverShell(t, err)
+	}
+	if err := g.refuseShellForeground(t, stage); err != nil {
+		return false, err
+	}
+	if stage != stageEnter || len(boxShapes(g.tool)) == 0 && !g.hermes {
+		return false, nil
+	}
+	if g.hermes {
+		time.Sleep(hermesEnterWait)
+	}
+	// The screen is the last thing looked at before an Enter: a dialog can open
+	// during the check above.
+	_, err = g.judgeOnce(t, stage)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	again = err != nil && g.held
+	if err == nil || again {
+		g.typed-- // the same batch
+	}
+	return again, err
 }
 
 // judgeSurface is judge's reading of the screen alone.
@@ -803,11 +801,48 @@ func (g *GatedPane) judgeSurface(t gatedTransport, stage gateStage) error {
 	deadline := time.Now().Add(wait)
 	for {
 		retry, err := g.judgeOnce(t, stage)
+		if g.waits() {
+			deadline = time.Now().Add(wait)
+		}
 		if err == nil || !retry || time.Now().After(deadline) {
 			return err
 		}
 		time.Sleep(firstInputPoll)
 	}
+}
+
+// BoxHeldMessage reports that the input box held the whole message right
+// before its Enter: it was not lost on the way, whatever the pane shows later.
+func (g *GatedPane) BoxHeldMessage() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.boxHeld
+}
+
+func (g *GatedPane) waits() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.held
+}
+
+// waitsFor reports that our text, typed already, waits a while longer for its
+// Enter after a look that refused it: why is HermesHold's answer, and pending
+// that the text is still coming in. No picture alone refuses it but a question's.
+func (g *GatedPane) waitsFor(why string, pending bool) bool {
+	since, limit := &g.unsure, hermesUnsureWait
+	switch {
+	case tmux.HermesAsks(why):
+		return false
+	case why == tmux.HermesTurn:
+		g.unsure = time.Time{}
+		since, limit = &g.heldAt, hermesTurnWait
+	case pending:
+		since, limit = &g.coming, max(limit, g.echoLimit())
+	}
+	if since.IsZero() {
+		*since = time.Now()
+	}
+	return time.Since(*since) < limit
 }
 
 func (g *GatedPane) typedCount() int {
@@ -823,11 +858,35 @@ func (g *GatedPane) typedCount() int {
 // [send] echo_wait_ms in config.toml sets it (session.GatedPane).
 var EchoWait = 2 * time.Second
 
+// boxEchoWait is EchoWait for a program of the input box table: on a busy
+// machine OpenCode shows typed text only after more than 2 s, and an Enter
+// withheld by then leaves the text in the box.
+const boxEchoWait = 10 * time.Second
+
+// kimiEnterWait is how long Kimi's box has held our typed text before its Enter:
+// Kimi Code 2.11.0 takes an Enter within 0.2 s of a typed key as a line break. A
+// framed paste has no such time.
+const kimiEnterWait = 500 * time.Millisecond
+
+// kimiKeys reports a message that reaches Kimi's input box as typed keys. A screen
+// that showed no such box before the first key, as with a prompt of the user's own,
+// is judged by its prompt alone.
+func (g *GatedPane) kimiKeys() bool {
+	return g.kimiBoxed && tmux.TypedAsKeys(tmux.MessageText(g.message))
+}
+
 func (g *GatedPane) echoWait() time.Duration {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.echoLimit()
+}
+
+func (g *GatedPane) echoLimit() time.Duration {
 	if g.echo > 0 {
 		return g.echo
+	}
+	if len(boxShapes(g.tool)) > 0 || g.tool == "pi" || g.tool == "omp" || g.kimiKeys() || g.hermes {
+		return max(EchoWait, boxEchoWait)
 	}
 	return EchoWait
 }
@@ -840,53 +899,224 @@ func (g *GatedPane) SetEchoWait(d time.Duration) *GatedPane {
 	return g
 }
 
+// crushTurn is the last row of Crush 1.2.1 during a turn: key hints, but no menu.
+var crushTurn = regexp.MustCompile(`esc cancel • tab focus chat[^\n]*\s*$`)
+
+// SetHold gives the gate a tool's own rule for when it takes no message: why
+// reads an ANSI-stripped screen and names the reason, "" when the tool is at
+// rest. It is asked before every key batch.
+func (g *GatedPane) SetHold(why func(content string) string) *GatedPane {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.hold = why
+	return g
+}
+
+// SetHermes gives the gate Hermes' rules: it is sent a message at rest only,
+// and the Enter goes out for our own text only.
+func (g *GatedPane) SetHermes() *GatedPane {
+	g.SetHold(tmux.HermesHold)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.hermes = true
+	return g
+}
+
+func heldSentence(tool, why string) string {
+	return fmt.Sprintf("%s is working (%s), nothing was typed; use --queue or try again when it is done", ToolLabel(tool), why)
+}
+
+// HeldError is the refusal of a send that typed nothing because tool is busy.
+func HeldError(tool, why string) error {
+	return &InputBoundaryError{Menu: why == HoldQuestion, Hold: why, Reason: heldSentence(tool, why)}
+}
+
+// HoldReason is the rule's answer for the screen as it is now; an unreadable
+// pane is a reason too. It types nothing.
+func (g *GatedPane) HoldReason() string {
+	g.mu.Lock()
+	why := g.hold
+	g.mu.Unlock()
+	if why == nil {
+		return ""
+	}
+	raw, err := g.CapturePaneFresh()
+	if err != nil {
+		return "its screen cannot be read"
+	}
+	return why(tmux.StripANSI(raw))
+}
+
 // judgeOnce is one capture and verdict. retry reports a refusal of the
 // first batch for want of a ready input line (no menu, pane readable).
 func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, err error) {
 	raw, captureErr := t.CapturePaneFresh()
+	away := g.tool == GateCrush && cursorAway(t, g.tool, raw)
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.held = false
+	holds, pending := "", false
+	if g.hermes && stage == stageEnter {
+		defer func() {
+			g.held = err != nil && g.waitsFor(holds, pending)
+			retry = g.held
+		}()
+	}
 	first := stage == stageType && g.typed == 0
+	if first {
+		tool := g.tool
+		if g.hermes {
+			tool = "hermes"
+		}
+		if err := MessageRefusal(tool, g.message); err != nil {
+			return false, &InputBoundaryError{Reason: err.Error()}
+		}
+	}
 	refuse := func(menu bool, reason string) error {
 		return &InputBoundaryError{Typed: g.typed > 0 || stage == stageEnter, Menu: menu, Reason: reason}
 	}
 	if captureErr != nil {
 		return false, refuse(false, fmt.Sprintf("pane unreadable before %s (%v)", stageName(stage), captureErr))
 	}
-	// Normalize both Antigravity's task strip and Codex's lined composer
-	// before remembering rows above the input row with the first batch.
+	// The rows above the input row are remembered with the first batch: both
+	// frames in the one layout composerAtInput reads.
 	content := inputSurface(g.tool, tmux.StripANSI(raw))
-	ok, pending := g.allows(raw, content, stage)
+	if why, dialog := noCrushBox(g.tool, trimmedLines(content)); why != "" {
+		g.logRefused(stage, "no input box")
+		return first, refuse(dialog, why)
+	}
+	if dialogOver(g.tool, raw) {
+		g.logRefused(stage, "dialog")
+		return false, refuse(true, "a dialog is open in the session, checked before "+stageName(stage))
+	}
+	if g.hold != nil {
+		why := g.hold(content)
+		if g.hermes && stage == stageEnter && why == "" && (g.noRow || tmux.HermesRowGone(content)) &&
+			(!tmux.HermesBoxSure(content) || hermesHidesState(content, g.message)) {
+			why = tmux.HermesNoState
+		}
+		if why != "" {
+			g.logRefused(stage, why)
+			err := &InputBoundaryError{Typed: g.typed > 0 || stage == stageEnter, Menu: why == HoldQuestion, Hold: why, Reason: fmt.Sprintf("%s, checked before %s", why, stageName(stage))}
+			if !err.Typed {
+				err.Reason = heldSentence(g.tool, why)
+			}
+			holds = why
+			return first, err
+		}
+	}
+	if g.hermes && first && !hermesTextWaiting(raw, content) {
+		_, _, g.noRow = tmux.HermesStatusOff(content)
+		if hermesHidesState(content, g.message) {
+			g.logRefused(stage, "status row off")
+			return first, &InputBoundaryError{Final: true, Reason: hermesRowOffRefusal}
+		}
+	}
+	var look crushLook
+	if g.tool == GateCrush {
+		if box, boxed := findInputBox(g.tool, trimmedLines(content)); boxed {
+			look = crushLookAt(raw, box)
+			if first && !box.working && strings.HasPrefix(trimmedLines(content)[box.bottom], "  ▼ YOLO ") && look.plain() {
+				return first, refuse(false, crushPlainRefusal)
+			}
+		}
+		if g.ownText() != nil && g.own.look.changed(look) {
+			return false, refuse(false, crushShellRefusal)
+		}
+	}
+	var ok bool
+	ok, pending = g.allows(raw, content, stage)
+	ompWhy := ""
+	if g.tool == "omp" {
+		if _, over := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); over {
+			ok, pending = false, false
+		} else {
+			ok, pending, ompWhy = g.ompJudge(raw, stage)
+		}
+	}
 	if !ok {
-		// Antigravity draws a paste row by row, and its first rows can read as
-		// a menu: while they start our text, read the pane again.
-		drawing := false
-		if g.tool == GateAntigravity {
-			drawing, _ = antigravityHolds(trimmedLines(content), g.ownText())
+		if _, boxed := findInputBox(g.tool, trimmedLines(content)); !boxed && !(pending && g.kimiKeys() && kimiTextOf(trimmedLines(content), tmux.MessageText(g.message))) {
+			// What is in a known box is text, whatever it looks like.
+			if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {
+				g.logRefused(stage, why)
+				if first && crushTurn.MatchString(content) {
+					return false, refuse(false, "Crush is working, nothing was typed")
+				}
+				return false, refuse(true, fmt.Sprintf("a question is open in the session: interactive menu open before %s (%s at the input surface)", stageName(stage), why))
+			}
+			if menuShownAtInput(g.tool, content) {
+				g.logRefused(stage, "menu")
+				return false, refuse(true, fmt.Sprintf("a question is open in the session: interactive menu open before %s", stageName(stage)))
+			}
 		}
-		if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {
-			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", why)
-			return drawing, refuse(true, fmt.Sprintf("interactive menu open before %s (%s at the input surface)", stageName(stage), why))
-		}
-		if menuShownAtInput(g.tool, content) {
-			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "menu")
-			return drawing, refuse(true, fmt.Sprintf("interactive menu open before %s", stageName(stage)))
+		if box, boxed := findInputBox(g.tool, trimmedLines(content)); !pending && boxed && g.tool == GateCrush && g.ownText() != nil && !box.working {
+			return false, refuse(false, "typed, not confirmed: the input box does not hold exactly the message")
 		}
 		if pending {
+			if (stage == stageEnter || g.tool == GateCrush) && (len(boxShapes(g.tool)) > 0 || g.tool == "pi" || g.tool == "omp" || g.kimiKeys() || g.hermes) {
+				return true, refuse(false, "typed, not confirmed: the input box did not show the whole message in time")
+			}
 			return true, refuse(false, fmt.Sprintf("no ready input prompt before %s: the typed text did not finish echoing", stageName(stage)))
 		}
 		if !first {
-			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "input surface not recognised")
+			g.logRefused(stage, "input surface not recognised")
+			if g.hermes && stage == stageEnter {
+				return false, refuse(false, "not sent: the input box holds other text as well")
+			}
+			if box, boxed := findInputBox(g.tool, trimmedLines(content)); boxed && g.own != nil && (box.offersAnother(g.own) != "" || box.unlisted(g.own) && box.holds() == g.own.want) {
+				if entry := box.chosenEntry(g.own); entry == noEntry || entry == "" {
+					return false, refuse(false, fmt.Sprintf("not sent: %s does not offer this command now", ToolLabel(g.tool)))
+				}
+				return false, refuse(false, fmt.Sprintf("not sent: %s would run %s instead", ToolLabel(g.tool), box.offersAnother(g.own)))
+			}
 		}
-		return first || drawing, refuse(false, fmt.Sprintf("no ready input prompt before %s", stageName(stage)))
+		if ompWhy != "" {
+			return first, refuse(false, ompWhy)
+		}
+		if first && (g.tool == GateAntigravity && antigravityTextWaiting(trimmedLines(content)) || g.tool == "kimi" && kimiTextInBox(trimmedLines(content)) || g.hermes && hermesTextWaiting(raw, content)) {
+			return first, refuse(false, "text is waiting in the input box, send or clear it in the session first")
+		}
+		if first && g.tool == "pi" {
+			if why := piRefusal(content); why != "" {
+				return first, refuse(strings.HasPrefix(why, "a question"), why)
+			}
+		}
+		if first {
+			if why := inputBoxRefusal(g.tool, trimmedLines(content)); why != "" && (!strings.HasPrefix(why, "no ready") || !questionLike(trimmedLines(content))) {
+				return first, refuse(false, why)
+			}
+		}
+		if first && questionLike(trimmedLines(content)) {
+			return first, refuse(false, "not sent, it looks like a question is open in the session: no ready input prompt before the paste")
+		}
+		return first, refuse(false, fmt.Sprintf("no ready input prompt before %s", stageName(stage)))
+	}
+	if away {
+		return true, refuse(false, "not sent, the input box does not have the cursor before "+stageName(stage))
+	}
+	if first && g.needsFrame && !claudeBoxShown(raw) {
+		g.prompt = nil // recorded in this look, which does not count
+		return true, refuse(false, "Claude's input box is not on the screen before "+stageName(stage))
 	}
 	if first && g.message != "" {
 		// Where the text goes: from now on, rows hold our text only at this
 		// place (ownMarks).
 		g.own = newOwnText(g.tool, trimmedLines(content), g.patterns, g.message)
+		if g.own != nil {
+			g.own.look = look
+		}
+	}
+	if stage == stageEnter {
+		g.boxHeld = boxHoldsOwn(g.tool, trimmedLines(content), g.ownText()) || g.tool == "omp" || g.hermes || g.kimiKeys() // their own rules have seen it
 	}
 	g.typed++
 	return false, nil
+}
+
+// logRefused records a refusal. Gated takes any tool name, so the name is kept
+// on one line like every other name in the log.
+func (g *GatedPane) logRefused(stage gateStage, reason string) {
+	gateLog.Info("input_gate_refused", "tool", logging.SanitizeValue(g.tool), "stage", stageName(stage), "reason", reason)
 }
 
 // ownText is the text this operation has typed so far and where, nil
@@ -903,6 +1133,17 @@ func (g *GatedPane) ownText() *ownText {
 // text (its echo has not finished): the gate reads it again for a while.
 func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bool) {
 	typed := g.ownText()
+	if g.hermes && stage == stageEnter && typed != nil {
+		if ok, pending := hermesBoxTakes(raw, content, typed); !ok {
+			return false, pending
+		}
+		if hermesMayHide(content, typed) {
+			return false, false
+		}
+	}
+	if g.hermes && stage == stageType && g.typed == 0 && hermesTextWaiting(raw, content) {
+		return false, false
+	}
 	switch {
 	case g.prompt != nil:
 		// A shell rule recorded its prompt row before the first batch.
@@ -926,16 +1167,75 @@ func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bo
 			}
 			return ok && !panel, false
 		}
-		if first && g.recordShellPrompt(raw) {
+		if first && !g.hermes && g.recordShellPrompt(raw) {
 			return true, false
 		}
 		return !panel && customSurfaceClear(content, ownMarksFor(GateCustom, trimmedLines(content), g.patterns, typed)), false
 	}
+	if g.tool == "pi" {
+		if ok, pending := piBoxTakes(content, typed); !ok {
+			return false, pending
+		}
+	}
+	if g.tool == "kimi" && first {
+		lines := trimmedLines(content)
+		box, _ := kimiBox(lines)
+		if waiting, _ := kimiTextWaiting(lines); waiting && (box.prompt || box.scrolled) {
+			return false, false // a frame without the prompt is the banner
+		}
+		g.kimiBoxed = box.prompt && kimiBoxLast(lines)
+	}
+	if stage == stageEnter && g.kimiKeys() {
+		want := squash(tmux.MessageText(g.message))
+		if box, _ := kimiBox(trimmedLines(content)); box.held != want && !box.endsOf(want) {
+			g.inBox = time.Time{}
+			return false, true
+		}
+		if g.inBox.IsZero() {
+			g.inBox = time.Now()
+		}
+		if time.Since(g.inBox) < kimiEnterWait {
+			return false, true
+		}
+		if kimiBoxLast(trimmedLines(content)) {
+			return true, false // a long line hides the prompt from the look below
+		}
+	}
+	if box, ok := findInputBox(g.tool, trimmedLines(content)); ok && stage == stageEnter && box.isEmpty() && typed != nil && !box.working {
+		// Our text is not in the box yet.
+		return false, true
+	}
+	if g.tool == GateCrush && stage == stageBareEnter && typed == nil {
+		return false, false // nothing of ours can be in the box
+	}
 	if composerAtInput(g.tool, content, g.patterns, typed) {
+		if !first && typed != nil && len(boxShapes(g.tool)) > 0 && strings.HasPrefix(typed.text, "/") {
+			// The list of commands may be drawn a moment after the text.
+			if g.inBox.IsZero() {
+				g.inBox = time.Now()
+			}
+			wait := commandListWait
+			box, _ := findInputBox(g.tool, trimmedLines(content))
+			unlisted := box.unlisted(typed)
+			if unlisted {
+				wait = noListWait
+			}
+			if time.Since(g.inBox) < wait {
+				return false, true
+			}
+			if unlisted && box.shape.hints == nil { // Copilot closes its list behind the space
+				return false, false
+			}
+		}
 		return true, false
 	}
-	if g.tool == GateAntigravity && stage == stageType && typed != nil && antigravityChunkReady(content, g.patterns, typed) {
-		return true, false
+	if g.tool == GateAntigravity && !first {
+		_, start := antigravityDraftFooter(trimmedLines(content), typed)
+		return false, start
+	}
+	if box, ok := findInputBox(g.tool, trimmedLines(content)); ok {
+		_, start := box.takes(typed)
+		return false, start && !first
 	}
 	if g.tool == GateClaude && first {
 		// A Claude build that draws its prompt without the rule-bounded box:
@@ -996,7 +1296,7 @@ func (g *GatedPane) anchorAllows(content string, stage gateStage) bool {
 
 func knownComposerFamily(tool string) bool {
 	switch tool {
-	case GateClaude, GateCodex, GateGemini, GateAntigravity, GateOpenCode, "opencode2", GateCustom, "cursor", "deepseek", "omp":
+	case GateClaude, GateCodex, GateGemini, GateAntigravity, GateOpenCode, "opencode2", GateCrush, GateCustom, "cursor", "deepseek", "omp":
 		return true
 	}
 	return detectorGateTools[tool] || patternGateTool(tool)
@@ -1030,7 +1330,7 @@ func stageName(s gateStage) string {
 	case stageEnter:
 		return "Enter"
 	case stageBareEnter:
-		return "a retry Enter"
+		return "a bare Enter"
 	}
 	return "the paste"
 }
@@ -1085,7 +1385,28 @@ func (g *GatedPane) SendKeysAndEnterCheckedGuarded(keys string, callerCapture fu
 	if err != nil {
 		return err
 	}
+	closed := closeNameList(g.tool, keys)
+	needsFrame := g.tool == GateClaude && closed != keys
+	if needsFrame {
+		screen, err := t.CapturePaneFresh()
+		needsFrame = err == nil && claudeBoxShown(screen)
+	}
+	if needsFrame || g.tool != GateClaude {
+		keys = closed
+	}
+	if err := g.oneEnter(keys); err != nil {
+		return err
+	}
 	g.begin(keys)
+	g.mu.Lock()
+	g.needsFrame = needsFrame
+	g.mu.Unlock()
+	pieces, typed := []string{keys}, 0
+	if g.tool == GateCrush {
+		if screen, err := t.CapturePaneFresh(); err == nil {
+			pieces = crushPieces(g.tool, keys, screen)
+		}
+	}
 	enterNext := false
 	hook := func() error {
 		if before != nil {
@@ -1095,9 +1416,14 @@ func (g *GatedPane) SendKeysAndEnterCheckedGuarded(keys string, callerCapture fu
 		}
 		stage := stageType
 		if enterNext {
-			stage = stageEnter
+			stage, typed = stageEnter, len(pieces)
 		}
-		return g.judge(t, stage)
+		g.expectPieces(pieces[:typed])
+		err := g.judge(t, stage)
+		if stage == stageEnter {
+			g.noteEnter(err == nil)
+		}
+		return err
 	}
 	afterPaste := func(pane string, captureErr error) (bool, error) {
 		if check != nil {
@@ -1120,7 +1446,25 @@ func (g *GatedPane) SendKeysAndEnterCheckedGuarded(keys string, callerCapture fu
 	if check == nil {
 		capture = func() (string, error) { return "", nil }
 	}
-	return t.SendKeysAndEnterCheckedGuarded(keys, capture, afterPaste, hook)
+	for ; typed < len(pieces)-1; typed++ {
+		if err := t.SendKeysChunkedChecked(pieces[typed], hook); err != nil {
+			return err
+		}
+	}
+	return t.SendKeysAndEnterCheckedGuarded(pieces[typed], capture, afterPaste, hook)
+}
+
+// expectPieces sets what Crush's box must hold before the next key: the pieces
+// typed so far.
+func (g *GatedPane) expectPieces(typed []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.tool != GateCrush || g.own == nil || len(typed) == 0 {
+		return
+	}
+	g.own.text = tmux.MessageText(strings.Join(typed, ""))
+	g.own.want = squash(g.own.text)
+	g.own.last = len(squash(tmux.MessageText(typed[len(typed)-1])))
 }
 
 // SendEnter presses a bare Enter, gated.
@@ -1128,17 +1472,40 @@ func (g *GatedPane) SendEnter() error { return g.SendEnterChecked(nil) }
 
 // SendEnterChecked is SendEnter behind the caller's before hook too.
 func (g *GatedPane) SendEnterChecked(before func() error) error {
-	t, err := g.transport()
-	if err != nil {
-		return err
-	}
-	return t.SendEnterChecked(func() error {
+	return g.bareEnter(func(t gatedTransport) error {
 		if before != nil {
 			if err := before(); err != nil {
 				return err
 			}
 		}
 		return g.judge(t, stageBareEnter)
+	})
+}
+
+// SendEnterLast is SendEnter with last as the final look before the key, after
+// the gate's own.
+func (g *GatedPane) SendEnterLast(last func() error) error {
+	return g.bareEnter(func(t gatedTransport) error {
+		if err := g.judge(t, stageBareEnter); err != nil {
+			return err
+		}
+		return last()
+	})
+}
+
+// bareEnter presses Enter once allowed lets it out.
+func (g *GatedPane) bareEnter(allowed func(gatedTransport) error) error {
+	t, err := g.transport()
+	if err != nil {
+		return err
+	}
+	if err := g.oneEnter(""); err != nil {
+		return err
+	}
+	return t.SendEnterChecked(func() error {
+		err := allowed(t)
+		g.noteEnter(err == nil)
+		return err
 	})
 }
 
@@ -1153,6 +1520,9 @@ func (g *GatedPane) SendKeysChunked(content string) error {
 func (g *GatedPane) SendKeysChunkedChecked(content string, before func() error) error {
 	t, err := g.transport()
 	if err != nil {
+		return err
+	}
+	if err := g.oneEnter(content); err != nil {
 		return err
 	}
 	g.begin(content)
@@ -1170,6 +1540,9 @@ func (g *GatedPane) SendKeysChunkedChecked(content string, before func() error) 
 func (g *GatedPane) SendCtrlC() error {
 	t, err := g.transport()
 	if err != nil {
+		return err
+	}
+	if err := g.oneEnter(""); err != nil {
 		return err
 	}
 	g.begin("")

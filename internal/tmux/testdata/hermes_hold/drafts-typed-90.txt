@@ -1,0 +1,40 @@
+Welcome to Hermes Agent! Type your message or /help for commands.
+✦ Tip: tts.provider: piper runs 44-language local TTS on CPU — voices auto-download to
+~/.hermes/cache/piper-voices/.
+
+
+────────────────────────────────────────
+● please run it hego90hgoVadhy0
+Initializing agent...
+────────────────────────────────────────
+
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         until [ -e /tmp/lab/go-hego90hgoVadhy0 ] + 3 commands  0.0s
+
+╭─ ☤ Hermes ─────────────────────────────────────────────────────────────────────────────╮
+LAB-OK
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+◈ Background Process Finished: until [ -e /tmp/lab/go-hego90hgoVadhy0 ]; do sleep .02;
+done; echo please run...
+────────────────────────────────────────
+
+
+╭─ 📌 Stash (2 items) ──────────────────────────────────────────────── Ctrl+S ─╮
+│ ► [1] just now   my second draft                                             │
+│   [2] just now   my first draft                                              │
+╰──────────────────────────────────────────── ↑↓ Enter=restore  D=delete  Esc ─╯
+
+ Processes · 1 running · Ctrl+T expand · Ctrl+R collapse
+ ⚙ until [ -e /tmp/lab/go-hego90hgoVadhy0 ]; do sleep .02; done; echo pl… · 5s · starting
+ ☤ lab │ ~99/200K │ [░░░░░░░░░░] ~0% │ ◷ 1.7s │ ↑ 1 t/s │ 20s │ ⏱ 0s · 📌 2 ▲    ─ LAB-OK
+──────────────────────────────────────────────────────────────────────────────────────────
+hi GO90hgoVadhy0end
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────

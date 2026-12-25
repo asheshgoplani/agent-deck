@@ -1,0 +1,50 @@
+
+ │ say hello                                                                                                                                                            ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+                                                                                                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   LAB-OK                                                                                                                                                                Charm™                v1.2.1
+                                                                                                                                                                        ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+   ◇ lab via lab in 0s • 03:21 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────   █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█
+                                                                                                                                                                         ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀
+ │ please run it mkG200                                                                                                                                                 ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+
+   ● Bash make a file                                                                                                                                                   LAB-OK
+
+     touch /tmp/lab/made-mkG200                                                                                                                                         master
+                                                                                                                                                                        ~/proj
+   Requesting permission...
+                                                                                                                                                                        ◇ lab via lab
+                                                                                                                                                                          0% (2) $0.00
+
+                                                                                                                                                                        Modified Files ──────────────
+                                                  ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+                                                  │ Permission Required ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │                  None
+                                                  │                                                                                                  │
+                                                  │ Tool bash                                                                                        │                  LSPs ────────────────────────
+                                                  │ Path .                                                                                           │
+                                                  │ Desc make a file                                                                                 │                  None
+                                                  │                                                                                                  │
+                                                  │                                                                                                  │                  MCPs ────────────────────────
+                                                  │   touch /tmp/lab/made-mkG200                                                                     │
+                                                  │                                                                                                  │                  None
+                                                  │                                                                                                  │
+                                                  │                                                   Allow      Allow touch for Session      Deny   │                  Skills ──────────────────────
+                                                  │                                                                                                  │
+                                                  │ ←/→ choose • enter confirm • esc deny                                                            │                  ● crush-config
+                                                  ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯                  ● crush-hooks
+                                                                                                                                                                        ● jq
+
+
+
+
+
+
+
+
+
+
+   > Working!
+ :::
+ :::
+
+  ▼ NORMAL   esc cancel • tab focus chat • shift+tab mode • / or ctrl+p commands • ctrl+l models • ctrl+b toggle sidebar • ctrl+j newline • ctrl+c quit • ctrl+g more
+
