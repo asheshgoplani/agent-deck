@@ -1,0 +1,20 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+   LAB-OK
+
+   ◇ lab via lab in 0s • 03:22 ──────────────────────────
+
+ │ say line 8 of a long history
+
+   LAB-OK
+
+   ◇ lab via lab in 0s • 03:22 ──────────────────────────
+
+
+   > Ready!
+ :::
+ :::
+
+  ▼ NORMAL   tab focus chat • shift+tab mode …
+

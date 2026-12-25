@@ -1,0 +1,40 @@
+
+ │ show me a table                                                                      ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   Here is the comparison:                                                               Charm™                v1.2.1
+                                                                                        ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+    Tool             │ Version         │ State           │ Notes                        █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█
+   ──────────────────┼─────────────────┼─────────────────┼───────────────────────────    ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀
+    tool1            │ 1.1.0           │ ready           │ takes text at rest, row 1    ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+    tool2            │ 1.2.0           │ ready           │ takes text at rest, row 2
+    tool3            │ 1.3.0           │ ready           │ takes text at rest, row 3    Here is the comparison:  |
+    tool4            │ 1.4.0           │ ready           │ takes text at rest, row 4    Tool | Version | State |
+    tool5            │ 1.5.0           │ ready           │ takes text at rest, row 5
+    tool6            │ 1.6.0           │ ready           │ takes text at rest, row 6    master
+    tool7            │ 1.7.0           │ ready           │ takes text at rest, row 7    ~/proj
+    tool8            │ 1.8.0           │ ready           │ takes text at rest, row 8
+                                                                                        ◇ lab via lab
+   That is all.                                                                           0% (2) $0.00
+
+   ◇ lab via lab in 1s • 03:25 ──────────────────────────────────────────────────────   Modified Files ──────────────
+
+                                                                                        None
+
+                                                                                        LSPs ────────────────────────
+
+                                                                                        None
+
+                                                                                        MCPs ────────────────────────
+
+                                                                                        None
+
+                                                                                        Skills ──────────────────────
+
+                                                                                        ● crush-config
+                                                                                        ● crush-hooks
+   > Ready?                                                                             ● jq
+ :::
+ :::
+
+  ▼ NORMAL   tab focus chat • shift+tab mode • / or ctrl+p commands • ctrl+l models …
+

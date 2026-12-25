@@ -1,0 +1,45 @@
+
+   Charm™ CRUSH ╱╱╱ ~/proj • 0% • ctrl+…
+
+          │       │       │ row 1
+    tool2 │ 1.2.0 │ ready │ takes text
+          │       │       │ at rest,
+          │       │       │ row 2
+    tool3 │ 1.3.0 │ ready │ takes text
+          │       │       │ at rest,
+          │       │       │ row 3
+    tool4 │ 1.4.0 │ ready │ takes text
+          │       │       │ at rest,
+          │       │       │ row 4
+    tool5 │ 1.5.0 │ ready │ takes text
+╭────────────────────────────────────────╮
+│ Permission Required ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │
+│                                        │
+│ Tool bash                              │
+│ Path .                                 │
+│ Desc make a file                       │
+│                                        │
+│                                        │
+│   touch /tmp/lab/made-mkS42            │
+│                                        │
+│                                        │
+│                 Allow                  │
+│        Allow touch for Session         │
+│                  Deny                  │
+│                                        │
+│ ←/→ choose • enter confirm • esc deny  │
+╰────────────────────────────────────────╯
+
+   ● Bash make a file
+
+     touch /tmp/lab/made-mkS42
+
+   Requesting permission...
+
+
+   > Working...
+ :::
+ :::
+
+  ▼ NORMAL   esc cancel • tab focus chat •
+

@@ -461,6 +461,10 @@ type ownText struct {
 	// footer is the last row under Antigravity's composer in that frame, or
 	// the first under Gemini's box.
 	footer string
+	// last is how many bytes of want the last piece typed into Crush is, and look
+	// the colours of Crush's prompt in that frame.
+	last int
+	look crushLook
 }
 
 // ownAbove is how many rows above the input row must stay unchanged.

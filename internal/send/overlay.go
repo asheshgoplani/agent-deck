@@ -125,26 +125,55 @@ func backgroundRuns(line, background string) (runs []colourRun, after string, co
 
 // backgroundAfter is the background colour after one SGR sequence; "" is the
 // terminal's own.
-func backgroundAfter(sgr, background string) string {
+func backgroundAfter(sgr, background string) string { return colourAfter(sgr, background, 40) }
+
+// colourAfter is backgroundAfter for base 40, and the same for the colour of
+// the text for base 30.
+func colourAfter(sgr, colour string, base int) string {
 	codes := strings.Split(sgr, ";")
 	for i := 0; i < len(codes); i++ {
 		n, _ := strconv.Atoi(codes[i])
 		switch {
-		case n == 0 || n == 49:
-			background = ""
+		case n == 0 || n == base+9:
+			colour = ""
 		case n == 38 || n == 48:
 			size := 1
 			if i+1 < len(codes) {
 				size = map[string]int{"5": 3, "2": 5}[codes[i+1]]
 			}
 			last := min(len(codes), i+max(size, 1))
-			if n == 48 {
-				background = strings.Join(codes[i:last], ";")
+			if n == base+8 {
+				colour = strings.Join(codes[i:last], ";")
 			}
 			i = last - 1
-		case n >= 40 && n <= 47 || n >= 100 && n <= 107:
-			background = codes[i]
+		case n >= base && n <= base+7 || n >= base+60 && n <= base+67:
+			colour = codes[i]
 		}
 	}
-	return background
+	return colour
+}
+
+var (
+	frameBorder = regexp.MustCompile(`[╭╰]─|─[╮╯]`)
+	crushQueued = regexp.MustCompile(`^ *│ ▶ \d+ Queued │`)
+)
+
+// framedOverPane reports a border of a rounded frame on the pane: Crush draws
+// every dialog in one, over the conversation, and leaves its input box in view
+// where there is room. One corner is enough, for a dialog a narrow or low pane
+// cuts off. Only the one-row frame that counts queued messages is no dialog.
+func framedOverPane(screen string) bool {
+	lines := trimmedLines(tmux.StripANSI(screen))
+	for i, line := range lines {
+		borders := len(frameBorder.FindAllString(line, -1))
+		upper := i+2 < len(lines) && crushQueued.MatchString(lines[i+1]) && strings.HasPrefix(strings.TrimLeft(line, " "), "╭─")
+		lower := i >= 2 && crushQueued.MatchString(lines[i-1]) && strings.HasPrefix(strings.TrimLeft(line, " "), "╰─")
+		if upper || lower {
+			borders -= 2 // the two corners of the queue's own frame
+		}
+		if borders > 0 {
+			return true
+		}
+	}
+	return false
 }

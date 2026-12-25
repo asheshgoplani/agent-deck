@@ -345,6 +345,11 @@ func handleSessionSend(profile string, args []string) {
 			return
 		}
 	}
+	if err := session.MessageRefusal(inst.Tool, message); err != nil {
+		out.ErrorWithData(err.Error(), ErrCodeDeliveryFailed,
+			map[string]interface{}{"delivery": deliveryComposerBlocked, "submitted": false, "untyped": true})
+		exitCLI(1)
+	}
 	// Cost budgets (prime-agent adoption C9): with [costs.budgets]
 	// enforce = true, a send is refused before anything is queued or typed
 	// when a limit that applies to the target is spent. A draft only

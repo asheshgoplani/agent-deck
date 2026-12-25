@@ -56,6 +56,22 @@ func (p *PinnedPane) CapturePaneFresh() (string, error) {
 	return string(output), nil
 }
 
+// Cursor is where the pinned pane's program has put the cursor: its column and
+// its row on the visible screen, and whether it is shown.
+func (p *PinnedPane) Cursor() (column, row int, shown bool, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	output, err := commandOutput(p.s.tmuxCmdContext(ctx, "display-message", "-t", p.id, "-p", "#{cursor_flag} #{cursor_x} #{cursor_y}"))
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("read cursor: %w", err)
+	}
+	var flag int
+	if _, err := fmt.Sscan(string(output), &flag, &column, &row); err != nil {
+		return 0, 0, false, fmt.Errorf("read cursor: %w", err)
+	}
+	return column, row, flag == 1, nil
+}
+
 // GetStatus is the session's status (it is not pane specific).
 func (p *PinnedPane) GetStatus() (string, error) { return p.s.GetStatus() }
 

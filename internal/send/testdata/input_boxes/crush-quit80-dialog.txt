@@ -1,0 +1,24 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+ │ say hello
+
+   LAB-OK
+
+   ◇ lab via lab in 0s ╭────────────────────────────────╮────────────────────
+                       │                                │
+                       │ Are you sure you want to quit? │
+                       │                                │
+                       │         Yep!       Nope        │
+                       │                                │
+                       │  To quit without confirmation  │
+                       │       press ctrl+c twice.      │
+                       │                                │
+                       ╰────────────────────────────────╯
+
+   > Ready!
+ :::
+ :::
+
+  ▼ NORMAL   tab focus chat • shift+tab mode • / or ctrl+p commands …
+

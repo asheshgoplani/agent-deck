@@ -1,0 +1,20 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+
+ ::: some ordinary words 3 some ordinary wor
+ ::: line 4 some ordinary words 1 some ordinary words 2
+ ::: some ordinary words 3 some ordinary wor
+ ::: line 5 some ordinary words 1 some ordinary words 2
+ ::: some ordinary words 3 some ordinary wor
+ ::: line 6 some ordinary words 1 some ordinary words 2
+ ::: some ordinary words 3 some ordinary wor
+ ::: line 7 some ordinary words 1 some ordinary words 2
+ ::: some ordinary words 3 some ordinary wor
+ ::: line 8 some ordinary words 1 some ordinary words 2
+ ::: some ordinary words 3 some ordinary wor
+ ::: line 9 some ordinary words 1 some ordinary words 2
+ ::: some ordinary words 3 some ordinary wor
+ ::: line 10 some ordinary words 1 some ordinary words 2
+  ▼ NORMAL   tab focus chat • shift+tab mode …
+

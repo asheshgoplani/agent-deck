@@ -27,6 +27,38 @@ while [ ! -e "$LAB/die" ]; do
 done
 `
 
+// leftoverCrush is leftoverAgent with the input box of Crush 1.2.1: agent-deck
+// types into Crush only when it sees that box.
+const leftoverCrush = `#!/bin/bash
+text=''
+draw() {
+  local rest=${text:60} row=2 width=${#text}
+  local shown=${text:0:60}
+  printf '\033[2J\033[H\n   > %s\n' "${shown:-Ready!}"
+  while [ -n "$rest" ]; do
+    printf ' ::: %s\n' "${rest:0:60}"
+    width=${#rest} row=$((row + 1)) rest=${rest:60}
+  done
+  printf ' ::: \n ::: \n\n  ▼ NORMAL   tab focus chat • shift+tab mode\033[%d;%dH' "$row" "$((width + 6))"
+}
+stty -echo -icanon
+draw
+: > "$LAB/up"
+while [ ! -e "$LAB/die" ]; do
+  if IFS= read -rsN1 -t 1 key; then
+    if [ "$key" = $'\n' ] || [ "$key" = $'\r' ]; then
+      printf '%s\n' "$text" >> "$LAB/got"
+      text=''
+    else
+      text+=$key
+    fi
+    draw
+  fi
+done
+stty sane
+printf '\033[2J\033[H'
+`
+
 // TestSendPaths_LeftoverShell_RealTmux starts sessions with the real binary,
 // ends their agent and sends: whatever shell is left, locally with a program
 // in front of it, on the far side of ssh or behind a custom tool, must not
@@ -49,8 +81,8 @@ func TestSendPaths_LeftoverShell_RealTmux(t *testing.T) {
 		{name: "ssh", add: []string{"-c", "claude", "--ssh", "box"}},
 		{name: "custom tool", add: []string{"-c", "myagent"}, wants: "is not running"},
 		{name: "custom tool, sleep in the leftover shell", add: []string{"-c", "myagent"}, typed: "sleep 4", wants: "is not running"},
-		{name: "built-in tool without a known composer", add: []string{"-c", "crush"}, wants: "is not running"},
-		{name: "built-in tool without a known composer, live", add: []string{"-c", "crush"}, live: true},
+		{name: "crush", add: []string{"-c", "crush"}, wants: "is not running"},
+		{name: "crush, live", add: []string{"-c", "crush"}, live: true},
 		{name: "custom tool, live", add: []string{"-c", "myagent"}, live: true},
 		{name: "claude, live", add: []string{"-c", "claude"}, live: true},
 	} {
@@ -72,7 +104,7 @@ func TestSendPaths_LeftoverShell_RealTmux(t *testing.T) {
 			t.Cleanup(session.ClearUserConfigCache)
 			writeFile(t, filepath.Join(home, ".bashrc"), "PS1='$ '\n", 0o600)
 			writeFile(t, filepath.Join(bin, "claude"), leftoverAgent, 0o700)
-			writeFile(t, filepath.Join(bin, "crush"), leftoverAgent, 0o700)
+			writeFile(t, filepath.Join(bin, "crush"), leftoverCrush, 0o700)
 			writeFile(t, filepath.Join(bin, "myagent-bin"), leftoverAgent, 0o700)
 			remoteTerminal := "#!/bin/bash\nscript -qec \"${@: -1}\" /dev/null\n"
 			if runtime.GOOS == "darwin" {

@@ -22,6 +22,9 @@ type boxShape struct {
 	// the run of rows with a left side above bottom.
 	top, bottom *regexp.Regexp
 	prompt      *regexp.Regexp // what the first row starts with; nil: nothing
+	// rows is what every further row of a box without borders starts with; its
+	// bottom is the program's last row, which names the box's mode.
+	rows *regexp.Regexp
 	// over is a row the program draws at most 3 rows above the box and above
 	// nothing else; nil: none.
 	over  *regexp.Regexp
@@ -121,6 +124,15 @@ var inputBoxes = map[string][]boxShape{
 		fold:  regexp.MustCompile(`^\[Pasted ~(\d+ lines)\]$`),
 		folds: openCodeFolds,
 	}},
+	GateCrush: {{
+		program: "Crush 1.2.1",
+		bottom:  regexp.MustCompile(`^  ▼ (?:NORMAL|PLAN|YOLO)   (?:esc (?:cancel|clear queue)|tab (?:focus chat|change focus))(?: |$)`),
+		prompt:  regexp.MustCompile(`^(?:   >|  [!⏸] ?)(?: |$)`),
+		rows:    regexp.MustCompile(`^ :::(?: |$)`),
+		empty:   regexp.MustCompile(`^(?:Ready!|Ready\?|Ready\.\.\.|Ready for instructions|Go crazy|Let's plan)$`),
+		working: regexp.MustCompile(`^  ▼ \S+   esc `),
+		dialog:  framedOverPane,
+	}},
 }
 
 func boxShapes(tool string) []boxShape {
@@ -145,6 +157,9 @@ type inputBox struct {
 	above       []string // rows above the box that start far right of its side
 	below       []string
 	list        []string // the rows of a list that sits on the box
+	attached    string   // the row that names the attachments
+	prompted    bool     // the prompt row is on the screen: nothing has scrolled away
+	clipped     bool     // the last row of the text is hidden
 	working     bool
 	lines       []string // the whole pane
 }
@@ -190,9 +205,14 @@ func (s boxShape) find(lines []string) (box inputBox, ok bool) {
 		return box, false
 	}
 	box.bottom, box.below = bottom, nonBlank(lines[bottom+1:])
-	if s.top == nil {
+	switch {
+	case s.rows != nil:
+		ok = box.readRows(lines)
+		box.working = s.working.MatchString(lines[bottom])
+		return box, ok
+	case s.top == nil:
 		ok = box.readSpine(lines)
-	} else {
+	default:
 		ok = box.readFrame(lines)
 	}
 	if !ok {
@@ -308,7 +328,14 @@ func cutColumns(row string, from, to int) string {
 // holds is the box's text without spaces and line breaks.
 func (b inputBox) holds() string { return squash(strings.Join(b.text, "\n")) }
 
+// isEmpty: Crush shows a placeholder in an empty box, so one with nothing in it
+// holds blanks or line breaks.
 func (b inputBox) isEmpty() bool {
+	return b.attached == "" && b.blank()
+}
+
+// blank reports a box without text in it, whatever is attached.
+func (b inputBox) blank() bool {
 	return b.shape.empty.MatchString(strings.Join(strings.Fields(strings.Join(b.text, " ")), " ")) // a narrow window wraps the hint
 }
 
@@ -462,6 +489,9 @@ func (b inputBox) takes(own *ownText) (ok, start bool) {
 	if b.working || b.closed(own) {
 		return false, false
 	}
+	if b.shape.rows != nil && own != nil {
+		return b.holdsTyped(own)
+	}
 	if b.isEmpty() {
 		return true, false
 	}
@@ -476,7 +506,11 @@ func (b inputBox) takes(own *ownText) (ok, start bool) {
 	if shown == own.want {
 		return b.offersAnother(own) == "", false
 	}
-	if m := b.shape.fold.FindStringSubmatch(strings.TrimSpace(strings.Join(b.text, ""))); m != nil {
+	var m []string
+	if b.shape.fold != nil {
+		m = b.shape.fold.FindStringSubmatch(strings.TrimSpace(strings.Join(b.text, "")))
+	}
+	if m != nil {
 		for _, size := range b.shape.folds(own.text) {
 			if m[1] == size {
 				return true, false

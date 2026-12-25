@@ -1,0 +1,40 @@
+
+ │ say hello                                                                            ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   LAB-OK                                                                                Charm™                v1.2.1
+                                                                                        ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+   ◇ lab via lab in 0s • 03:19 ──────────────────────────────────────────────────────   █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█
+                                                                                         ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀
+ │ slow turn q120                                                                       ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+
+   a5%@893~E=£18)% 6s                                                                   LAB-OK
+
+                                                                                        master
+                                                                                        ~/proj
+
+                                                                                        ◇ lab via lab
+                                                                                          0% (2) $0.00
+
+                                                                                        Modified Files ──────────────
+
+                                                                                        None
+
+                                                                                        LSPs ────────────────────────
+
+                                                                                        None
+
+                                                                                        MCPs ────────────────────────
+
+                                                                                        None
+
+    ╭────────────╮                                                                      Skills ──────────────────────
+    │ ▶ 1 Queued │ ctrl+t close
+    ╰────────────╯                                                                      ● crush-config
+      • say queued one                                                                  ● crush-hooks
+                                                                                        ● jq
+   > Working...
+ :::
+ :::
+
+  ▼ NORMAL   esc clear queue • tab focus chat • shift+tab mode • / or ctrl+p commands •
+

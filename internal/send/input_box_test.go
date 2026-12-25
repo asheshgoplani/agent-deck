@@ -17,16 +17,28 @@ import (
 // What was in the input box when a screen of testdata/input_boxes was
 // recorded. The file names are tool-pane-state.txt.
 var recordedBoxText = map[string]string{
-	"text":    "say hello to the list",
-	"lines":   "first line of it\nsecond line\nthird line",
-	"lines2":  "zeile 1\nzeile 2",
-	"lines14": numbered("zeile %d über", 14),
-	"tall":    numbered("line %d of it", 14),
-	"long":    strings.Repeat("word ", 260),
-	"typed":   numberedWords(90) + "end",
-	"5000":    strings.Repeat("x", 5000),
-	"file":    "read @notes.txt",
-	"list":    "/",
+	"text":     "say hello to the list",
+	"lines":    "first line of it\nsecond line\nthird line",
+	"lines2":   "zeile 1\nzeile 2",
+	"lines14":  numbered("zeile %d über", 14),
+	"tall":     numbered("line %d of it", 14),
+	"long":     strings.Repeat("word ", 260),
+	"typed":    numberedWords(90) + "end",
+	"5000":     strings.Repeat("x", 5000),
+	"file":     "read @notes.txt",
+	"list":     "/",
+	"qcrush":   "qcrush",
+	"at":       "look at @no",
+	"words300": strings.ReplaceAll(numbered("some words of a longer line %d", 10), "\n", " "),
+	"eight":    numbered("line %d of eight", 8),
+	"status":   "/status",
+	"path":     "/tmp/x please look",
+	"near":     strings.ReplaceAll(numbered("some ordinary words %d", 60), "\n", " ")[:950],
+	"ten":      tenLines(),
+	"a4":       manyLines(1, 4), "b7": manyLines(1, 7), "c10": manyLines(1, 10),
+	"wide": strings.Repeat("日本語字", 25),
+	// Crush makes a file of it and leaves the box empty.
+	"fourteen": numbered("line %d of fourteen", 14),
 }
 
 var recordedCommand = map[string]string{"gemini": "/stats", "copilot": "/usage", "opencode": "/agents"}
@@ -35,6 +47,25 @@ func numbered(format string, n int) string {
 	var rows []string
 	for i := 1; i <= n; i++ {
 		rows = append(rows, fmt.Sprintf(format, i))
+	}
+	return strings.Join(rows, "\n")
+}
+
+func tenLines() string {
+	words := strings.ReplaceAll(numbered("some ordinary words %d", 5), "\n", " ")[:74]
+	var rows []string
+	for i := 1; i <= 10; i++ {
+		rows = append(rows, fmt.Sprintf("line %d of ten: %s", i, words))
+	}
+	return strings.Join(rows, "\n")
+}
+
+// manyLines is the text of the recordings typed in three pieces.
+func manyLines(from, to int) string {
+	words := strings.ReplaceAll(numbered("some ordinary words %d", 9), "\n", " ")[:83]
+	var rows []string
+	for i := from; i <= to; i++ {
+		rows = append(rows, fmt.Sprintf("line %d %s", i, words))
 	}
 	return strings.Join(rows, "\n")
 }
@@ -97,6 +128,8 @@ func (p *boxPane) SendKeysAndEnterChecked(keys string, capture func() (string, e
 	return nil
 }
 
+func (p *boxPane) SendKeysChunked(keys string) error { p.sent = append(p.sent, keys); return nil }
+
 func (p *boxPane) GetStatus() (string, error) { return "starting", nil }
 
 func (p *boxPane) SendEnter() error { p.sent = append(p.sent, "Enter"); return nil }
@@ -132,7 +165,7 @@ func TestInputBoxesOfTheRealPrograms(t *testing.T) {
 			hold := ""
 			if strings.HasPrefix(state, "work") {
 				hold = HoldTurn
-			} else if state == "question" {
+			} else if state == "question" || crushAsks[s.name] {
 				hold = HoldQuestion
 			}
 			if got := InputBoxHold(s.tool, s.screen); got != hold {
@@ -144,12 +177,24 @@ func TestInputBoxesOfTheRealPrograms(t *testing.T) {
 			if !strings.Contains(err.Error(), "text is waiting in the input box") {
 				t.Errorf("a filled box is refused with %v", err)
 			}
+			if MessageRefusal(s.tool, text) != nil {
+				return // only a person's draft can start like this; above, it was left alone
+			}
+			if s.tool == GateCrush && strings.HasSuffix(state, "-at") {
+				return // the list of files is open; ours ends in a space, which closes it
+			}
+			if len(crushPieces(s.tool, text, s.screen)) > 1 {
+				return // typed in pieces: TestCrushInPieces
+			}
 			// The same box after we typed that text: ours, and only then.
 			empty := s.empty(t)
 			pane = &boxPane{before: empty, after: s.screen}
 			gated := Gated(pane, s.tool).SetEchoWait(time.Millisecond)
 			if err := gated.SendKeysAndEnter(text); err != nil || len(pane.sent) != 2 || !gated.BoxHeldMessage() {
 				t.Errorf("own text: sent %d, held %v, error %v", len(pane.sent), gated.BoxHeldMessage(), err)
+			}
+			if strings.HasSuffix(state, "-fourteen") {
+				return // a long paste becomes a file
 			}
 			for what, message := range map[string]string{"longer": text + "\nand more", "other": text[:len(text)-3] + "9\n9x"} {
 				pane = &boxPane{before: empty, after: s.screen}
@@ -509,5 +554,234 @@ func TestCrushDuringATurnIsBusy(t *testing.T) {
 	var refused *InputBoundaryError
 	if err := sendTo(pane, GateCustom, "hello"); !errors.As(err, &refused) || refused.Menu || len(pane.sent) > 0 || !strings.Contains(err.Error(), "Crush is working") {
 		t.Errorf("sent %q, error %v", pane.sent, err)
+	}
+}
+
+// The screen has changed before the Enter: no Enter. A short message of ours is
+// not the file somebody else attached.
+func TestCrushDialogAfterTyping(t *testing.T) {
+	read := func(name string) string {
+		raw, err := os.ReadFile("testdata/input_boxes/crush-" + name + ".txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	for _, after := range []string{"quit120-dialog", "models200-dialog", "commands120-dialog", "sessions200-dialog", "command120-dialog", "write200-dialog", "ask120-dialog", "choose60-dialog", "120-chat", "120-start-fourteen", "120-work1"} {
+		pane := &boxPane{before: read("120-rest"), after: read(after)}
+		if err := sendTo(pane, GateCrush, "next one"); !errors.Is(err, ErrInputBoundary) || len(pane.sent) != 1 {
+			t.Errorf("%s: sent %q, error %v", after, pane.sent, err)
+		}
+	}
+}
+
+// cursorPane is a boxPane whose cursor is known.
+type cursorPane struct {
+	boxPane
+	column, row int
+	shown       bool
+}
+
+func (p *cursorPane) Cursor() (int, int, bool, error) { return p.column, p.row, p.shown, nil }
+
+// The cursor is an extra reason to refuse Crush, never one to type. In every
+// recorded size it stands in the box when the box takes the keys, and outside
+// it or hidden under every dialog.
+func TestCrushCursorOnlyRefuses(t *testing.T) {
+	defer func(d time.Duration) { firstInputWait = d }(firstInputWait)
+	firstInputWait = time.Millisecond
+	read := func(file string) *cursorPane {
+		screen, err := os.ReadFile(strings.TrimSuffix(file, ".cursor") + ".txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		place, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := &cursorPane{boxPane: boxPane{before: string(screen), after: string(screen)}}
+		flag := 0
+		if _, err := fmt.Sscan(string(place), &flag, &p.column, &p.row); err != nil {
+			t.Fatal(err)
+		}
+		p.shown = flag == 1
+		return p
+	}
+	files, _ := filepath.Glob("testdata/input_boxes/crush-*.cursor")
+	sizes := map[string]int{}
+	for _, file := range files {
+		_, state, _ := strings.Cut(strings.TrimPrefix(strings.TrimSuffix(filepath.Base(file), ".cursor"), "crush-"), "-")
+		p := read(file)
+		if state == "dialog" || state == "chat" {
+			// The cursor alone, on the same size's box at rest, refuses too.
+			rows := len(strings.Split(strings.TrimRight(p.before, "\n"), "\n"))
+			for _, rest := range files {
+				if q := read(rest); strings.HasSuffix(rest, "-rest.cursor") && len(strings.Split(strings.TrimRight(q.before, "\n"), "\n")) == rows {
+					q.column, q.row, q.shown = p.column, p.row, p.shown
+					// The question tool takes the place of the box; the missing box refuses.
+					if !cursorAway(q, GateCrush, q.before) && !strings.HasPrefix(filepath.Base(file), "crush-ask") {
+						t.Errorf("%s: this cursor passes on %s", file, rest)
+					}
+				}
+			}
+			continue
+		}
+		if cursorAway(p, GateCrush, p.before) {
+			t.Errorf("%s: the box has the keys, but its cursor counts as away", file)
+		}
+		sizes[state]++
+		if state != "rest" && state != "start" {
+			continue
+		}
+		if _ = Gated(p, GateCrush).SetEchoWait(time.Millisecond).SendKeysAndEnter("next one"); len(p.sent) != 1 {
+			t.Errorf("%s: typed %q at rest", file, p.sent)
+		}
+		p = read(file)
+		p.shown = false
+		err := Gated(p, GateCrush).SetEchoWait(time.Millisecond).SendKeysAndEnter("next one")
+		if len(p.sent) > 0 || !errors.Is(err, ErrInputBoundary) || !strings.Contains(err.Error(), "does not have the cursor") {
+			t.Errorf("%s: hidden cursor: typed %q, error %v", file, p.sent, err)
+		}
+	}
+	if sizes["start"] < 4 || sizes["rest"] < 4 {
+		t.Errorf("not every size has a cursor at rest: %v", sizes)
+	}
+}
+
+// Crush's side column can end in the row of the box. It is no text in the box,
+// neither before nor after we typed, and our own text beside it is not cut.
+func TestCrushSideColumnIsNoText(t *testing.T) {
+	raw, err := os.ReadFile("testdata/input_boxes/crush-table120-rest.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest := string(raw)
+	rows := strings.Split(rest, "\n")
+	at := -1
+	for i, row := range rows {
+		if strings.HasPrefix(row, "   > Ready") && strings.HasSuffix(row, "● jq") {
+			at = i
+		}
+	}
+	if at < 0 {
+		t.Fatal("no row with the side column in it")
+	}
+	fill := func(text string) string {
+		filled := append([]string(nil), rows...)
+		filled[at] = "   > " + text + strings.Repeat(" ", 88-5-len(text)) + "● jq"
+		return strings.Join(filled, "\n")
+	}
+	pane := &boxPane{before: rest, after: fill("run the tests")}
+	if err := sendTo(pane, GateCrush, "run the tests"); err != nil || len(pane.sent) != 2 {
+		t.Errorf("own text: sent %q, error %v", pane.sent, err)
+	}
+	pane = &boxPane{before: rest, after: fill("run the tests now")}
+	if err := sendTo(pane, GateCrush, "run the tests"); err == nil || len(pane.sent) != 1 {
+		t.Errorf("other text: sent %q, error %v", pane.sent, err)
+	}
+	pane = &boxPane{before: fill("a draft"), after: fill("a draft")}
+	if err := sendTo(pane, GateCrush, "run the tests"); err == nil || len(pane.sent) != 0 || !strings.Contains(err.Error(), "text is waiting") {
+		t.Errorf("a draft: sent %q, error %v", pane.sent, err)
+	}
+}
+
+// A pane narrower or lower than a dialog of Crush shows only a part of its
+// frame. Any corner refuses, and the frame of the queue is still none.
+func TestCrushFrameCutOff(t *testing.T) {
+	read := func(name string) []string {
+		raw, err := os.ReadFile("testdata/input_boxes/crush-" + name + ".txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Split(string(raw), "\n")
+	}
+	cut := func(rows []string, from, to int) string {
+		var out []string
+		for _, row := range rows {
+			out = append(out, cutColumns(row, from, to))
+		}
+		return strings.Join(out, "\n")
+	}
+	rows := read("quit120-dialog") // its frame is 34 columns wide, from column 43
+	for what, screen := range map[string]string{
+		"right side": cut(rows, 0, 60), "left side": cut(rows, 60, 200),
+		"upper border": strings.Join(rows[20:], "\n"), "lower border": strings.Join(rows[:20], "\n"),
+	} {
+		if !framedOverPane(screen) {
+			t.Errorf("a dialog without its %s is not seen", what)
+		}
+	}
+	for _, name := range []string{"120-work2", "42-work2", "60-work2", "60-work3", "table42-rest", "table60-rest", "code80-rest", "long120-rest"} {
+		if framedOverPane(strings.Join(read(name), "\n")) {
+			t.Errorf("%s counts as a dialog", name)
+		}
+	}
+}
+
+// Whatever the width does to a dialog of Crush, no key goes to it: every
+// recorded one, wrapped at each width. A screen at rest still takes the message
+// at each width; Crush cuts its rows off there and never wraps them.
+func TestCrushAtEveryWidth(t *testing.T) {
+	defer func(d time.Duration) { firstInputWait = d }(firstInputWait)
+	firstInputWait = time.Millisecond
+	dialogs, rests, gone := 0, 0, 0
+	for _, s := range recordedScreens(t) {
+		if s.tool != GateCrush {
+			continue
+		}
+		for _, width := range []int{100, 80, 60, 42, 30} {
+			var wrapped, cut []string
+			for _, row := range strings.Split(s.screen, "\n") {
+				cut = append(cut, cutColumns(row, 0, width))
+				wrapped = append(wrapped, cutColumns(row, 0, width))
+				for from := width; cutColumns(row, from, from+width) != ""; from += width {
+					wrapped = append(wrapped, cutColumns(row, from, from+width))
+				}
+			}
+			switch s.state {
+			case "dialog":
+				dialogs++
+				for how, rows := range map[string][]string{"wrapped": wrapped, "cut off": cut} {
+					screen := strings.Join(rows, "\n")
+					if how == "cut off" && framedOverPane(s.screen) && !strings.ContainsAny(screen, "╭╰") {
+						// The frame starts right of the cut: the recorded cursor refuses.
+						gone++
+						p := &cursorPane{boxPane: boxPane{before: screen, after: screen}}
+						place, err := os.ReadFile("testdata/input_boxes/" + s.name + ".cursor")
+						if err != nil {
+							t.Fatal(err)
+						}
+						flag := 0
+						if _, err := fmt.Sscan(string(place), &flag, &p.column, &p.row); err != nil {
+							t.Fatal(err)
+						}
+						p.shown = flag == 1
+						err = Gated(p, GateCrush).SetEchoWait(time.Millisecond).SendKeysAndEnter("hello there")
+						if len(p.sent) > 0 || !errors.Is(err, ErrInputBoundary) {
+							t.Errorf("%s cut off at %d, frame gone: typed %q, error %v", s.name, width, p.sent, err)
+						}
+						continue
+					}
+					pane := &boxPane{before: screen, after: screen}
+					err := sendTo(pane, GateCrush, "hello there")
+					if len(pane.sent) > 0 || !errors.Is(err, ErrMenuOpen) || !strings.Contains(err.Error(), "not sent, a dialog is open") {
+						t.Errorf("%s %s at %d: typed %q, error %v", s.name, how, width, pane.sent, err)
+					}
+				}
+			case "rest", "start":
+				rests++
+				screen := strings.Join(cut, "\n")
+				pane := &boxPane{before: screen, after: screen}
+				if err := sendTo(pane, GateCrush, "hello there"); len(pane.sent) != 1 {
+					t.Errorf("%s at %d: typed %q, error %v", s.name, width, pane.sent, err)
+				}
+			}
+		}
+	}
+	if gone != 23 {
+		t.Errorf("%d cuts are refused by the cursor, want 23", gone)
+	}
+	if dialogs < 200 || rests < 150 {
+		t.Errorf("only %d dialogs and %d screens at rest", dialogs, rests)
 	}
 }

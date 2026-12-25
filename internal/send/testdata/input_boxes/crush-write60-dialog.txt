@@ -1,0 +1,20 @@
+╭──────────────────────────────────────────────────────────╮
+│ Permission Required ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │
+│                                                          │
+│ Tool write                                               │
+│ File new.txt                                             │
+│                                                          │
+│   …   …   @@ -1,0 +1,12 @@                             ┃ │
+│       1 + line 1 of the new file: wide text wide text …┃ │
+│       2 + line 2 of the new file: wide text wide text …┃ │
+│       3 + line 3 of the new file: wide text wide text …┃ │
+│       4 + line 4 of the new file: wide text wide text …┃ │
+│       5 + line 5 of the new file: wide text wide text …┃ │
+│       6 + line 6 of the new file: wide text wide text …│ │
+│       7 + line 7 of the new file: wide text wide text …│ │
+│       8 + line 8 of the new file: wide text wide text …│ │
+│                                                          │
+│          Allow      Allow for Session      Deny          │
+│                                                          │
+│ ←/→ choose • enter confirm • esc deny …                  │
+╰──────────────────────────────────────────────────────────╯
