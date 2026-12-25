@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -981,11 +982,11 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	// frames in the one layout composerAtInput reads.
 	content := inputSurface(g.tool, tmux.StripANSI(raw))
 	if why, dialog := noCrushBox(g.tool, trimmedLines(content)); why != "" {
-		gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "no input box")
+		g.logRefused(stage, "no input box")
 		return first, refuse(dialog, why)
 	}
 	if dialogOver(g.tool, raw) {
-		gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "dialog")
+		g.logRefused(stage, "dialog")
 		return false, refuse(true, "a dialog is open in the session, checked before "+stageName(stage))
 	}
 	if g.hold != nil {
@@ -995,7 +996,7 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 			why = tmux.HermesNoState
 		}
 		if why != "" {
-			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", why)
+			g.logRefused(stage, why)
 			err := &InputBoundaryError{Typed: g.typed > 0 || stage == stageEnter, Menu: why == HoldQuestion, Hold: why, Reason: fmt.Sprintf("%s, checked before %s", why, stageName(stage))}
 			if !err.Typed {
 				err.Reason = heldSentence(g.tool, why)
@@ -1007,7 +1008,7 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	if g.hermes && first && !hermesTextWaiting(raw, content) {
 		_, _, g.noRow = tmux.HermesStatusOff(content)
 		if hermesHidesState(content, g.message) {
-			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "status row off")
+			g.logRefused(stage, "status row off")
 			return first, &InputBoundaryError{Final: true, Reason: hermesRowOffRefusal}
 		}
 	}
@@ -1037,14 +1038,14 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		if _, boxed := findInputBox(g.tool, trimmedLines(content)); !boxed && !(pending && g.kimiKeys() && kimiTextOf(trimmedLines(content), tmux.MessageText(g.message))) {
 			// What is in a known box is text, whatever it looks like.
 			if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {
-				gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", why)
+				g.logRefused(stage, why)
 				if first && crushTurn.MatchString(content) {
 					return false, refuse(false, "Crush is working, nothing was typed")
 				}
 				return false, refuse(true, fmt.Sprintf("a question is open in the session: interactive menu open before %s (%s at the input surface)", stageName(stage), why))
 			}
 			if menuShownAtInput(g.tool, content) {
-				gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "menu")
+				g.logRefused(stage, "menu")
 				return false, refuse(true, fmt.Sprintf("a question is open in the session: interactive menu open before %s", stageName(stage)))
 			}
 		}
@@ -1058,7 +1059,7 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 			return true, refuse(false, fmt.Sprintf("no ready input prompt before %s: the typed text did not finish echoing", stageName(stage)))
 		}
 		if !first {
-			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "input surface not recognised")
+			g.logRefused(stage, "input surface not recognised")
 			if g.hermes && stage == stageEnter {
 				return false, refuse(false, "not sent: the input box holds other text as well")
 			}
@@ -1110,6 +1111,12 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	}
 	g.typed++
 	return false, nil
+}
+
+// logRefused records a refusal. Gated takes any tool name, so the name is kept
+// on one line like every other name in the log.
+func (g *GatedPane) logRefused(stage gateStage, reason string) {
+	gateLog.Info("input_gate_refused", "tool", logging.SanitizeValue(g.tool), "stage", stageName(stage), "reason", reason)
 }
 
 // ownText is the text this operation has typed so far and where, nil
