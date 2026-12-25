@@ -359,3 +359,16 @@ func TestACommandRunsOnlyItself(t *testing.T) {
 		}
 	}
 }
+
+// Crush during a turn is busy, not a menu: nothing is typed, and it says so.
+func TestCrushDuringATurnIsBusy(t *testing.T) {
+	raw, err := os.ReadFile("testdata/crush-turn.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane := &boxPane{before: string(raw), after: string(raw)}
+	var refused *InputBoundaryError
+	if err := sendTo(pane, GateCustom, "hello"); !errors.As(err, &refused) || refused.Menu || len(pane.sent) > 0 || !strings.Contains(err.Error(), "Crush is working") {
+		t.Errorf("sent %q, error %v", pane.sent, err)
+	}
+}

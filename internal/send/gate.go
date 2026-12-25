@@ -742,6 +742,9 @@ func (g *GatedPane) SetEchoWait(d time.Duration) *GatedPane {
 	return g
 }
 
+// crushTurn is the last row of Crush 1.2.1 during a turn: key hints, but no menu.
+var crushTurn = regexp.MustCompile(`esc cancel • tab focus chat[^\n]*\s*$`)
+
 // judgeOnce is one capture and verdict. retry reports a refusal of the
 // first batch for want of a ready input line (no menu, pane readable).
 func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, err error) {
@@ -768,6 +771,9 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 			// What is in a known box is text, whatever it looks like.
 			if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {
 				gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", why)
+				if first && crushTurn.MatchString(content) {
+					return false, refuse(false, "Crush is working, nothing was typed")
+				}
 				return false, refuse(true, fmt.Sprintf("interactive menu open before %s (%s at the input surface)", stageName(stage), why))
 			}
 			if menuShownAtInput(g.tool, content) {
