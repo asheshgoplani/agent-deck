@@ -1160,39 +1160,80 @@ func (r *SSHRunner) NudgeCheckNow(ctx context.Context) error {
 	if r.nudgeFn != nil {
 		return r.nudgeFn(ctx)
 	}
-	remoteCmd := r.buildRemoteCommand("update", "--check-now", "--trigger", "nudge")
-	background := fmt.Sprintf("nohup sh -c %s >/dev/null 2>&1 </dev/null & disown 2>/dev/null; true", shellQuote(remoteCmd))
-	timeoutCtx, cancel := context.WithTimeout(ctx, nudgeDialTimeout)
-	defer cancel()
-	// #nosec G204 -- args are ssh connection options plus a shell-quoted
-	// remote command built from this runner's own config, never user input
-	// at call time.
-	cmd := newSSHCommand(timeoutCtx, r.sshBaseArgs(background)...)
-	var combined bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &combined, &combined
-	err := runSSHCommand(cmd)
-	out := combined.Bytes()
-	if err != nil {
-		return fmt.Errorf("nudge failed: %w: %s", err, termtext.CleanLines(string(out)))
-	}
-	return nil
+	_, err := r.launchNudge(ctx, "--check-now", "nudge")
+	return err
 }
 
-// fallbackUpdateTimeout bounds the compatibility fallback for a remote too
-// old to understand --check-now (see NudgeRemotes): the remote's own
-// `agent-deck update --unattended` downloads and verifies the release
-// itself, which needs more headroom than an ordinary status command.
-const fallbackUpdateTimeout = 5 * time.Minute
-
-// FallbackUpdate runs `agent-deck update --unattended` on the remote and
-// blocks until it finishes: the compatibility path for a remote whose
-// version predates the --check-now nudge (NudgeRemotes). The bytes are
-// still fetched BY the remote, exactly as an interactive `agent-deck
-// update` on that host would.
+// FallbackUpdate uses the older flag but detaches like a regular nudge.
+// A stale version cache may select this path for a modern host whose
+// retry wait alone can exceed an hour. SSH only waits for the launch.
 func (r *SSHRunner) FallbackUpdate(ctx context.Context) ([]byte, error) {
-	timeoutCtx, cancel := context.WithTimeout(ctx, fallbackUpdateTimeout)
+	return r.launchNudge(ctx, "--unattended", "nudge-fallback")
+}
+
+func (r *SSHRunner) launchNudge(ctx context.Context, flag, trigger string) ([]byte, error) {
+	id, _ := ctx.Value(nudgeRunKey{}).(string)
+	if !ValidNudgeRunID(id) {
+		id = newNudgeRunID()
+	}
+	command := r.buildRemoteCommand("update", flag, "--trigger", trigger)
+	background := fmt.Sprintf("nohup env %s=%s %s >/dev/null 2>&1 </dev/null & disown 2>/dev/null; true", NudgeRunIDEnv, id, command)
+	timeoutCtx, cancel := context.WithTimeout(ctx, nudgeDialTimeout)
 	defer cancel()
-	return r.run(timeoutCtx, "update", "--unattended", "--trigger", "nudge-fallback")
+	return r.nudgeExec(timeoutCtx, background)
+}
+
+// SSH copies stdout and stderr concurrently. Give each stream a separate
+// capped writer and cancel the process group on overflow, even if the
+// sender keeps the pipe open. Do not retain or log remote diagnostics.
+type nudgeStream struct {
+	remaining int
+	dst       io.Writer
+	cancel    context.CancelFunc
+}
+
+func (w *nudgeStream) Write(p []byte) (int, error) {
+	if len(p) > w.remaining {
+		w.cancel()
+		return 0, errors.New("remote nudge output exceeded limit")
+	}
+	w.remaining -= len(p)
+	return w.dst.Write(p)
+}
+
+func (r *SSHRunner) nudgeExec(ctx context.Context, command string) ([]byte, error) {
+	if err := ValidateSSHHost(r.Host); err != nil {
+		return nil, errors.New("invalid remote host")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := newSSHCommand(ctx, r.sshBaseArgs(command)...)
+	var out bytes.Buffer
+	cmd.Stdout = &nudgeStream{maxRemoteUpdateLogBytes, &out, cancel}
+	cmd.Stderr = &nudgeStream{maxRemoteUpdateLogBytes, io.Discard, cancel}
+	if err := runSSHCommand(cmd); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("remote nudge command failed")
+	}
+	return out.Bytes(), nil
+}
+
+// FetchNudgeOutcome asks the remote to filter its own audit log. Older
+// binaries reject the private flag and keep their launch status. Never
+// fall back to transferring raw log lines.
+func (r *SSHRunner) FetchNudgeOutcome(ctx context.Context, runID string) ([]byte, error) {
+	if !ValidNudgeRunID(runID) {
+		return nil, errors.New("invalid nudge run ID")
+	}
+	timeout := r.commandTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return r.nudgeExec(timeoutCtx, r.buildRemoteCommand("update", "--nudge-outcome", runID)+" 2>/dev/null")
 }
 
 // buildRemoteCommand safely quotes each argument for execution through the remote shell.
@@ -2023,12 +2064,19 @@ func (r *SSHRunner) remoteExec(ctx context.Context, remoteCmd string, stdin []by
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := runSSHCommand(cmd)
-	if detail := strings.TrimSpace(stderr.String()); detail != "" {
+	if stderr.Len() != 0 {
 		level := slog.LevelDebug
 		if err != nil {
 			level = slog.LevelWarn
 		}
-		sessionLog.Log(ctx, level, "ssh_remote_stderr", slog.String("remote", r.name), slog.String("stderr", detail))
+		// Keep the standard SSH authentication diagnostic without logging
+		// any peer-supplied prefix, account, endpoint or other free text.
+		const publicKeyDenied = "Permission denied (publickey)"
+		diagnostic := "redacted"
+		if bytes.Equal(bytes.TrimSpace(stderr.Bytes()), []byte(publicKeyDenied)) {
+			diagnostic = publicKeyDenied
+		}
+		sessionLog.Log(ctx, level, "ssh_remote_stderr", slog.String("remote", r.name), slog.Int("stderr_bytes", stderr.Len()), slog.String("diagnostic", diagnostic))
 	}
 	if err != nil {
 		if ctx.Err() != nil {

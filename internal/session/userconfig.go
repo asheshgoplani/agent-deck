@@ -2051,13 +2051,10 @@ type UpdateSettings struct {
 	// the near-event-driven GitHub poll every daemon/TUI runs.
 	CheckIntervalHours int `toml:"check_interval_hours,omitzero"`
 
-	// CheckInterval is how often every agent-deck daemon/TUI polls the
-	// GitHub releases endpoint for a new release, as a Go duration string
-	// (e.g. "90s", "2m"). The poll is a conditional GET (ETag /
-	// If-None-Match): a 304 (no new release) does not spend the caller's
-	// GitHub API rate limit, so a short interval is cheap. On error the
-	// caller backs off exponentially with jitter rather than retrying at
-	// this rate (see update.NextRecheck). Default: "90s".
+	// CheckInterval sets how often a daemon or TUI checks GitHub for a new
+	// release. Use a Go duration such as "90s" (the default) or "2m".
+	// Checks use the release redirect and checksums first. A REST rate
+	// limit pauses API calls until reset while web checks can continue.
 	CheckInterval string `toml:"check_interval,omitempty"`
 
 	// SweepRemotes pushes the controller's binary bytes to every configured

@@ -4876,6 +4876,14 @@ func handleProfileSetDefault(out *CLIOutput, name string) {
 
 // handleUpdate checks for and performs updates
 func handleUpdate(args []string) {
+	// Private SSH request. Keep the audit log and any diagnostics local.
+	if len(args) == 2 && args[0] == "--nudge-outcome" {
+		path, err := effectiveCachePath(update.AuditLogFileName)
+		if err != nil || session.ExportNudgeOutcome(os.Stdout, path, args[1]) != nil {
+			exitCLI(1)
+		}
+		return
+	}
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	checkOnly := fs.Bool("check", false, "Only check for updates, don't install")
 	jsonOut := fs.Bool("json", false, "With --check: print the result as JSON (current, latest, available, publishing, auto_install, auto_restart, timer, on_disk, running_tuis, pending_launch_agents, remote_nudges, shadowed_by); with --timer-status/--install-timer/--ensure-timer: the timer state or what was done")
@@ -5000,7 +5008,9 @@ func handleUpdate(args []string) {
 	}
 
 	if !info.Available {
-		fmt.Println("✓ You're running the latest version!")
+		if info.PublishingVersion == "" {
+			fmt.Println("✓ You're running the latest version!")
+		}
 		if *checkOnly {
 			onDisk := onDiskVersion()
 			printOutdatedTUIs(onDisk)
