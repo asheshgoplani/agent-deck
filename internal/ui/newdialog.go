@@ -191,6 +191,7 @@ type NewDialog struct {
 	toolProbeGeneration   uint64
 	cancelToolProbe       context.CancelFunc
 	pendingToolDefault    bool // Discovery may update the automatic tool choice.
+	keepCommandOnShow     bool // The form created a session: keep its command for the next opening.
 	commandCursor         int
 	parentGroupPath       string
 	parentGroupName       string
@@ -606,7 +607,10 @@ func (d *NewDialog) showInGroup(groupPath, groupName, defaultPath string, conduc
 	d.focusIndex = 0
 	d.validationErr = ""
 	d.nameInput.SetValue("")
-	d.commandInput.SetValue("")
+	if !d.keepCommandOnShow {
+		d.commandInput.SetValue("") // a cancelled form leaves nothing behind
+	}
+	d.keepCommandOnShow = false
 	d.nameInput.Focus()
 	d.suggestionNavigated = false // reset on show
 	d.pathSuggestionCursor = 0    // reset cursor too
@@ -734,6 +738,13 @@ func (d *NewDialog) restoreLocalPresets() {
 		d.commandCursor = 0
 	}
 	d.remoteTarget = false
+}
+
+// KeepCommandForNextOpen keeps the command field for the next opening, as
+// before: call it when the form created a session, right before it is hidden.
+// A cancelled form does not call it, so its command is cleared.
+func (d *NewDialog) KeepCommandForNextOpen() {
+	d.keepCommandOnShow = true
 }
 
 // SetDefaultTool sets the pre-selected command based on tool name

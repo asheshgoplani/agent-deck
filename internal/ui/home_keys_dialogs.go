@@ -124,6 +124,7 @@ func (h *Home) handleNewDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.newDialog.SetError(optsErr)
 				return h, nil
 			}
+			h.newDialog.KeepCommandForNextOpen()
 			h.newDialog.Hide()
 			h.pendingRemoteName = ""
 			h.clearError()
@@ -267,6 +268,7 @@ func (h *Home) handleNewDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Only non-worktree sessions may need interactive "create directory" confirmation.
 		if !worktreeEnabled {
 			if _, err := os.Stat(path); os.IsNotExist(err) {
+				h.newDialog.KeepCommandForNextOpen()
 				h.newDialog.Hide()
 				h.confirmDialog.ShowCreateDirectory(path, name, command, groupPath, toolOptionsJSON, claudeExtraArgs, claudeStartQuery, claudeAccount, launchModelID, parentSessionID, parentProjectPath)
 				h.createDirName, h.createDirFromForm = typedName, true
@@ -274,6 +276,7 @@ func (h *Home) handleNewDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		h.newDialog.KeepCommandForNextOpen()
 		h.newDialog.Hide()
 		h.clearError()
 
@@ -773,6 +776,7 @@ func (h *Home) cancelCreateDirectory() {
 	h.pendingRemoteCreate = nil
 	h.createDirName, h.createDirFromForm = "", false
 	h.confirmDialog.Hide()
+	h.newDialog.keepCommandOnShow = false // "No": nothing was created, here or on a remote
 	if fromForm {
 		h.newDialog.ReturnToPath(name)
 	}
