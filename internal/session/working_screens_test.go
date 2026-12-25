@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/asheshgoplani/agent-deck/internal/send"
+	"github.com/asheshgoplani/agent-deck/internal/testutil"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -37,6 +38,7 @@ func TestNothingIsTypedWhileTheAgentWorks(t *testing.T) {
 	if err != nil || len(files) < 6 {
 		t.Fatalf("%d screens, error %v", len(files), err)
 	}
+	var rows testutil.Rows
 	for _, file := range files {
 		tool, _, _ := strings.Cut(filepath.Base(file), "-")
 		screen, err := os.ReadFile(file)
@@ -47,7 +49,7 @@ func TestNothingIsTypedWhileTheAgentWorks(t *testing.T) {
 			"message": func(g *send.GatedPane) error { return g.SendKeysAndEnter("fix step 1 of the list") },
 			"enter":   (*send.GatedPane).SendEnter,
 		} {
-			t.Run(strings.TrimSuffix(filepath.Base(file), ".txt")+"/"+how, func(t *testing.T) {
+			rows.Add(strings.TrimSuffix(filepath.Base(file), ".txt")+"/"+how, func(t *testing.T) {
 				pane := &screenPane{screen: string(screen)}
 				err := press(GatedPane(pane, tool).SetEchoWait(1))
 				if !errors.Is(err, send.ErrInputBoundary) || len(pane.sent) > 0 {
@@ -56,4 +58,5 @@ func TestNothingIsTypedWhileTheAgentWorks(t *testing.T) {
 			})
 		}
 	}
+	rows.Run(t, 16)
 }

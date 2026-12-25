@@ -131,9 +131,9 @@ func TestConductorRecoveryCodexComposer(t *testing.T) {
 			runs = append(runs, run{box, "80x24", typed, "0", 0})
 		}
 	}
+	var rows testutil.Rows
 	for _, r := range runs {
-		t.Run(strings.Join([]string{r.box, r.size, r.typed, r.ignore}, "/"), func(t *testing.T) {
-			t.Parallel()
+		rows.Add(strings.Join([]string{r.box, r.size, r.typed, r.ignore}, "/"), func(t *testing.T) {
 			inst, dir := codexRecoveryPane(t, r.size, readCodexRecoveryFrame(t, r.box+"-"+strings.Replace(r.size, "42x50", "42x40", 1)+"-empty"), readCodexRecoveryFrame(t, r.box+"-"+r.size+"-"+r.typed), r.ignore)
 			err := inst.wakeConductorAfterSpawn()
 			b, _ := os.ReadFile(filepath.Join(dir, "enters"))
@@ -143,6 +143,7 @@ func TestConductorRecoveryCodexComposer(t *testing.T) {
 			}
 		})
 	}
+	rows.Run(t, 20)
 }
 
 // Someone's draft whose first row is blank is a draft: not one key is typed.

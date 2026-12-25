@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/testutil"
 )
 
 // Kimi takes an Enter right after typed keys as a line break. The message gets its one
@@ -26,6 +28,7 @@ func TestKimiEnterWaitsForTheText(t *testing.T) {
 	writeFile(t, filepath.Join(bin, "kimi"), "#!/bin/sh\nexec python3 -I '"+bin+"/kimi_like_fake.py'\n", 0o700)
 	writeFile(t, filepath.Join(e.root, "config", "agent-deck", "config.toml"), fmt.Sprintf("[kimi]\ncommand = %q\n", filepath.Join(bin, "kimi")), 0o600)
 	long := strings.TrimSpace(strings.Repeat("a long line that wraps in the box ", 25))
+	var rows testutil.Rows
 	for i, tc := range []struct {
 		name, fake, message string
 		enters              int
@@ -70,8 +73,7 @@ func TestKimiEnterWaitsForTheText(t *testing.T) {
 		if !atStart {
 			e.mustRun("session", "start", added.ID)
 		}
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+		rows.Add(tc.name, func(t *testing.T) {
 			if !atStart {
 				time.Sleep(2 * time.Second)
 			}
@@ -135,4 +137,5 @@ func TestKimiEnterWaitsForTheText(t *testing.T) {
 			}
 		})
 	}
+	rows.Run(t, 8)
 }

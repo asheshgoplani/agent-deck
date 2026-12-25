@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/testutil"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -121,12 +122,12 @@ func TestOneEnterForAMessage(t *testing.T) {
 			return err
 		},
 	}
+	var rows testutil.Rows
 	for name, way := range ways {
 		for _, late := range []time.Duration{0, 400, 1200} {
 			for _, asks := range []time.Duration{0, 50, 300} {
 				for _, lost := range []int{0, 1} {
-					t.Run(fmt.Sprintf("%s/screen %dms late/asks after %dms/%d lost", name, late, asks, lost), func(t *testing.T) {
-						t.Parallel()
+					rows.Add(fmt.Sprintf("%s/screen %dms late/asks after %dms/%d lost", name, late, asks, lost), func(t *testing.T) {
 						p := &askingPane{asks: asks * time.Millisecond, late: late * time.Millisecond, swallow: lost}
 						err := way(p)
 						if p.typed != 1 || p.enters != 1 || p.turns != 1-lost || p.blind != 0 {
@@ -143,4 +144,5 @@ func TestOneEnterForAMessage(t *testing.T) {
 			}
 		}
 	}
+	rows.Run(t, 24)
 }

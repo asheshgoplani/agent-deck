@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/testutil"
 )
 
 // lateClaude makes the Claude stand-in paint 2.5 s late after an Enter, as a loaded
@@ -67,10 +69,19 @@ func entersFor(t *testing.T, project, message string) (n int, all []string) {
 // the agent has opened by then.
 func TestOneEnterE2E(t *testing.T) {
 	parallelSubprocessTest(t)
+	var rows testutil.Rows
+	rows.Add("every way in", oneEnterOnEveryWay)
+	rows.Add("the worker dies after the Enter", oneEnterWorkerDies)
+	rows.Add("Codex", oneEnterCodex)
+	rows.Add("an agent that reads late", oneEnterAgentThatReadsLate)
+	rows.Run(t, 4)
+}
+
+func oneEnterOnEveryWay(t *testing.T) {
 	const msg = "please report the state of the build"
+	var envs testutil.Rows
 	for _, late := range []bool{false, true} {
-		t.Run(fmt.Sprintf("transcript late %v", late), func(t *testing.T) {
-			t.Parallel()
+		envs.Add(fmt.Sprintf("transcript late %v", late), func(t *testing.T) {
 			e := newDeliveryEnv(t)
 			lateClaude(t, e, late)
 			project := func(name string) string {
@@ -105,9 +116,9 @@ func TestOneEnterE2E(t *testing.T) {
 			}
 			ways = append(ways, way{"session start -m", dir, func() (string, string, int) { return e.run("", nil, "session", "start", added.ID, "-m", msg) }})
 			t.Run("ways", func(t *testing.T) {
+				var rows testutil.Rows
 				for _, w := range ways {
-					t.Run(w.name, func(t *testing.T) {
-						t.Parallel()
+					rows.Add(w.name, func(t *testing.T) {
 						out, errOut, code := w.run()
 						time.Sleep(8 * time.Second)
 						if n, all := entersFor(t, w.dir, msg); n != 1 {
@@ -118,15 +129,16 @@ func TestOneEnterE2E(t *testing.T) {
 						}
 					})
 				}
+				rows.Run(t, 8)
 			})
 		})
 	}
+	envs.Run(t, 2)
 }
 
 // A queue worker that dies after the message's Enter leaves the message alone: the
 // next worker presses and types nothing for it, and the record says it is open.
-func TestOneEnterE2E_WorkerDiesAfterTheEnter(t *testing.T) {
-	parallelSubprocessTest(t)
+func oneEnterWorkerDies(t *testing.T) {
 	e := newDeliveryEnv(t)
 	lateClaude(t, e, true)
 	f := e.startFake("worker-dies", "idle", "")
@@ -165,8 +177,7 @@ func TestOneEnterE2E_WorkerDiesAfterTheEnter(t *testing.T) {
 // kept from its Enter on, whatever the screen shows; also while Codex, busy with its
 // start, leaves the message in the box for some seconds. One whose program ends at the
 // start, and never gets an Enter, is taken back.
-func TestOneEnterE2E_Codex(t *testing.T) {
-	parallelSubprocessTest(t)
+func oneEnterCodex(t *testing.T) {
 	e := newDeliveryEnv(t)
 	bin := filepath.Join(e.root, "fakebin")
 	src, err := os.ReadFile(filepath.Join("testdata", "codex_like_fake.py"))
@@ -189,9 +200,10 @@ func TestOneEnterE2E_Codex(t *testing.T) {
 	}
 	listed := func(title string) bool { return strings.Contains(e.mustRun("list", "--json"), `"`+title+`"`) }
 	// Without --no-wait the message is an argument of codex and needs no Enter.
+	var rows testutil.Rows
 	for _, answer := range []string{"0.3", "3", "3 5"} {
 		name := "launch" + strings.ReplaceAll(answer, " ", "-")
-		t.Run(name, func(t *testing.T) {
+		rows.Add(name, func(t *testing.T) {
 			dir := project(name, answer)
 			out, errOut, code := e.run("", nil, "launch", "--json", "--no-parent", "--no-wait", "-t", name, "-c", "codex", "-m", msg, dir)
 			time.Sleep(2 * time.Second)
@@ -206,25 +218,25 @@ func TestOneEnterE2E_Codex(t *testing.T) {
 			}
 		})
 	}
-	t.Run("cannot start", func(t *testing.T) {
+	rows.Add("cannot start", func(t *testing.T) {
 		dir := project("broken", "")
 		out, errOut, code := e.run("", nil, "launch", "--no-parent", "--no-wait", "-t", "broken", "-c", "codex", "-m", msg, dir)
 		if code == 0 || listed("broken") {
 			t.Errorf("exit %d, session kept %v: %s%s", code, listed("broken"), out, errOut)
 		}
 	})
+	rows.Run(t, 4)
 }
 
 // An agent that reads no key for a while, once the message stands in its box or
 // before it draws it, gets one Enter too and takes the message when it reads on. No
 // answer says that the message was not sent: it would be sent twice.
-func TestOneEnterE2E_AgentThatReadsLate(t *testing.T) {
-	parallelSubprocessTest(t)
+func oneEnterAgentThatReadsLate(t *testing.T) {
 	const stop = "    if draft and not stopped: stopped = True; time.sleep(12)\n"
 	const paint = "    if changed: render()\n"
+	var envs testutil.Rows
 	for name, loop := range map[string]string{"text shown": paint + stop, "text not shown": stop + paint} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+		envs.Add(name, func(t *testing.T) {
 			e := newDeliveryEnv(t)
 			py := filepath.Join(e.root, "fakebin", "claude_like_fake.py")
 			b, err := os.ReadFile(py)
@@ -241,10 +253,10 @@ func TestOneEnterE2E_AgentThatReadsLate(t *testing.T) {
 			}
 			writeFile(t, py, s, 0o600)
 			const msg = "please report the state of the build"
+			var rows testutil.Rows
 			for i, args := range [][]string{{"--json"}, {"--json", "--no-wait"}} {
 				f := e.startFake(fmt.Sprintf("late%d", i), "idle", "")
-				t.Run(strings.Join(args, " "), func(t *testing.T) {
-					t.Parallel()
+				rows.Add(strings.Join(args, " "), func(t *testing.T) {
 					out, errOut, code := e.run("", nil, append(append([]string{"session", "send"}, args...), f.id, msg)...)
 					issue2530WaitFor(t, 30*time.Second, "the Enter", func() bool { n, _ := entersFor(t, f.project, msg); return n > 0 })
 					time.Sleep(time.Second)
@@ -261,6 +273,8 @@ func TestOneEnterE2E_AgentThatReadsLate(t *testing.T) {
 					}
 				})
 			}
+			rows.Run(t, 2)
 		})
 	}
+	envs.Run(t, 2)
 }

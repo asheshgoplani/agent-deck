@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/testutil"
 )
 
 // hermesStandIn draws the input box of Hermes 0.21.7 at 80 columns, at rest or
@@ -36,10 +37,18 @@ while :; do
 done
 `
 
-// A message to a working Hermes waits in the queue, also with --no-wait, and
-// goes out after the turn: in order, each once.
 func TestSendToAWorkingHermesIsHeld(t *testing.T) {
 	parallelSubprocessTest(t)
+	var rows testutil.Rows
+	rows.Add("in a turn", sendToAWorkingHermesIsHeld)
+	rows.Add("behind a message left there", waitingSendBehindALeftHermesMessage)
+	rows.Add("in a background task", hermesTaskHoldsAMessage)
+	rows.Run(t, 3)
+}
+
+// A message to a working Hermes waits in the queue, also with --no-wait, and
+// goes out after the turn: in order, each once.
+func sendToAWorkingHermesIsHeld(t *testing.T) {
 	skipIfNoTmuxBinaryCLI(t)
 	home, lab := t.TempDir(), t.TempDir()
 	bin := filepath.Join(home, "bin")

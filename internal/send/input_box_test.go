@@ -144,6 +144,7 @@ func TestInputBoxesOfTheRealPrograms(t *testing.T) {
 	fastInput(t)
 	for _, s := range recordedScreens(t) {
 		t.Run(s.name, func(t *testing.T) {
+			t.Parallel()
 			state := s.state
 			text := s.boxText()
 			rest := text == "" && (strings.HasPrefix(state, "start") || strings.HasPrefix(state, "rest"))

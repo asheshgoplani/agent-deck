@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/send"
+	"github.com/asheshgoplani/agent-deck/internal/testutil"
 )
 
 // A message is typed into Crush only while its own input box is on the screen,
@@ -24,6 +25,7 @@ func TestGatedPane_CrushNeedsItsInputBox(t *testing.T) {
 		t.Fatalf("only %d recorded screens", len(files))
 	}
 	prompt := regexp.MustCompile(`^(   > |  !  )\S.*$`)
+	var rows testutil.Rows
 	for _, file := range files {
 		screen := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(file), "crush-"), ".txt")
 		_, state, _ := strings.Cut(screen, "-")
@@ -35,8 +37,7 @@ func TestGatedPane_CrushNeedsItsInputBox(t *testing.T) {
 		} else if strings.Contains(state, "-") {
 			want = "text is waiting in the input box"
 		}
-		t.Run(screen, func(t *testing.T) {
-			t.Parallel()
+		rows.Add(screen, func(t *testing.T) {
 			raw, err := os.ReadFile(file)
 			if err != nil {
 				t.Fatal(err)
@@ -46,16 +47,16 @@ func TestGatedPane_CrushNeedsItsInputBox(t *testing.T) {
 					if typed == "" {
 						return string(raw)
 					}
-					rows, lines := strings.Split(string(raw), "\n"), strings.Split(typed, "\n")
-					for i, row := range rows {
-						if m := prompt.FindStringSubmatch(row); m != nil && strings.HasPrefix(rows[i+1], " :::") {
-							rows[i] = m[1] + lines[0]
+					drawn, lines := strings.Split(string(raw), "\n"), strings.Split(typed, "\n")
+					for i, row := range drawn {
+						if m := prompt.FindStringSubmatch(row); m != nil && strings.HasPrefix(drawn[i+1], " :::") {
+							drawn[i] = m[1] + lines[0]
 							if len(lines) > 1 {
-								rows[i+1] = " ::: " + lines[1]
+								drawn[i+1] = " ::: " + lines[1]
 							}
 						}
 					}
-					return strings.Join(rows, "\n")
+					return strings.Join(drawn, "\n")
 				}}
 				_, err := send.TypeAndSubmitReport(GatedPane(p, "crush"), message, 0, false, false, nil)
 				if takes && (err != nil || p.pastes != 1 || p.enters != 1) {
@@ -67,6 +68,7 @@ func TestGatedPane_CrushNeedsItsInputBox(t *testing.T) {
 			}
 		})
 	}
+	rows.Run(t, 48)
 }
 
 // A message that starts with "/" never reaches Crush: it would open the list

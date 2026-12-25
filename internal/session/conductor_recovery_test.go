@@ -217,6 +217,7 @@ func TestConductorRecoveryWaitsForAStillScreen(t *testing.T) {
 	still, limit := conductorRecoveryStill, conductorRecoveryStillLimit
 	conductorRecoveryStill, conductorRecoveryStillLimit = 700*time.Millisecond, 2*time.Second
 	t.Cleanup(func() { conductorRecoveryStill, conductorRecoveryStillLimit = still, limit })
+	var rows testutil.Rows
 	for name, tc := range map[string]struct {
 		changes  time.Duration // the screen changes until then
 		from, to time.Duration
@@ -225,7 +226,7 @@ func TestConductorRecoveryWaitsForAStillScreen(t *testing.T) {
 		"drawn anew for a second": {time.Second, 1600 * time.Millisecond, 2500 * time.Millisecond},
 		"never still":             {time.Hour, 2 * time.Second, 3 * time.Second},
 	} {
-		t.Run(name, func(t *testing.T) {
+		rows.Add(name, func(t *testing.T) {
 			start := time.Now()
 			pane := &fakeRecoveryPane{frame: func(looks int) (string, error) {
 				if time.Since(start) < tc.changes {
@@ -239,6 +240,7 @@ func TestConductorRecoveryWaitsForAStillScreen(t *testing.T) {
 			}
 		})
 	}
+	rows.Run(t, 3)
 }
 
 // A half-drawn screen of a restarted Claude ends in an old message, which is not a
@@ -259,6 +261,7 @@ func TestConductorRecoveryTellsADraftFromAHalfDrawnScreen(t *testing.T) {
 	box := func(text string) string {
 		return "● LAB-OK\n\n" + rule + "\n❯ " + text + "\n" + rule + "\n  ? for shortcuts\n"
 	}
+	var rows testutil.Rows
 	for name, tc := range map[string]struct {
 		tool  string
 		frame func(looks int) string
@@ -275,7 +278,7 @@ func TestConductorRecoveryTellsADraftFromAHalfDrawnScreen(t *testing.T) {
 		"somebody types":             {"claude", func(n int) string { return box(strings.Repeat("word ", n) + ".") }, 2 * time.Second, "no safe empty composer"},
 		"somebody types, then stops": {"claude", func(n int) string { return box(strings.Repeat("word ", min(n, 6)) + ".") }, 10 * time.Second, "composer occupied"},
 	} {
-		t.Run(name, func(t *testing.T) {
+		rows.Add(name, func(t *testing.T) {
 			pane := &fakeRecoveryPane{frame: func(looks int) (string, error) { return tc.frame(looks), nil }}
 			err := waitForConductorRecoveryPrompt(pane, tc.tool, tc.limit)
 			if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
@@ -283,6 +286,7 @@ func TestConductorRecoveryTellsADraftFromAHalfDrawnScreen(t *testing.T) {
 			}
 		})
 	}
+	rows.Run(t, 9)
 }
 
 // The Enter goes out once the composer has held the whole message for a moment.

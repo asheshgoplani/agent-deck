@@ -169,21 +169,24 @@ func TestAQuestionOfAnyHeightTakesNoKey(t *testing.T) {
 	fastInput(t)
 	screens := questionScreens(t)
 	for _, name := range screenNames(screens, "question") {
-		messages := []string{"hello there"}
-		if strings.HasPrefix(name, "pi-") {
-			messages = append(messages, "1", "y")
-		}
-		for _, height := range []int{24, 45} {
-			for rows := 0; rows <= height+2; rows++ {
-				screen := lastRows(taller(screens[name], rows), height)
-				for _, message := range messages {
-					pane := &boxPane{before: screen, after: screen}
-					if err := sendScreen(pane, name, message); err == nil || len(pane.sent) > 0 {
-						t.Errorf("%s, %d more rows, window of %d: %q typed %q, error %v", name, rows, height, message, pane.sent, err)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			messages := []string{"hello there"}
+			if strings.HasPrefix(name, "pi-") {
+				messages = append(messages, "1", "y")
+			}
+			for _, height := range []int{24, 45} {
+				for rows := 0; rows <= height+2; rows++ {
+					screen := lastRows(taller(screens[name], rows), height)
+					for _, message := range messages {
+						pane := &boxPane{before: screen, after: screen}
+						if err := sendScreen(pane, name, message); err == nil || len(pane.sent) > 0 {
+							t.Errorf("%s, %d more rows, window of %d: %q typed %q, error %v", name, rows, height, message, pane.sent, err)
+						}
 					}
 				}
 			}
-		}
+		})
 	}
 }
 
@@ -204,20 +207,23 @@ func TestAnOpenQuestionTakesNoKeyAtAnySize(t *testing.T) {
 	fastInput(t)
 	screens := questionScreens(t)
 	for _, name := range screenNames(screens, "question") {
-		for _, rows := range []int{0, 3, 10, 40} {
-			for _, width := range []int{400, 100, 80, 60, 42, 30} {
-				screen := narrowed(taller(screens[name], rows), width)
-				for _, message := range []string{"hello there", "y", "1"} {
-					pane := &boxPane{before: screen, after: screen}
-					err := sendScreen(pane, name, message)
-					if len(pane.sent) > 0 || err == nil {
-						t.Errorf("%s, %d more rows, %d columns: %q typed %q, error %v", name, rows, width, message, pane.sent, err)
-					} else if !strings.Contains(err.Error(), "question is open") && !strings.Contains(err.Error(), "a question is in the place") && !strings.Contains(err.Error(), "a question may be open") {
-						t.Errorf("%s, %d more rows, %d columns: the reason is %v", name, rows, width, err)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, rows := range []int{0, 3, 10, 40} {
+				for _, width := range []int{400, 100, 80, 60, 42, 30} {
+					screen := narrowed(taller(screens[name], rows), width)
+					for _, message := range []string{"hello there", "y", "1"} {
+						pane := &boxPane{before: screen, after: screen}
+						err := sendScreen(pane, name, message)
+						if len(pane.sent) > 0 || err == nil {
+							t.Errorf("%s, %d more rows, %d columns: %q typed %q, error %v", name, rows, width, message, pane.sent, err)
+						} else if !strings.Contains(err.Error(), "question is open") && !strings.Contains(err.Error(), "a question is in the place") && !strings.Contains(err.Error(), "a question may be open") {
+							t.Errorf("%s, %d more rows, %d columns: the reason is %v", name, rows, width, err)
+						}
 					}
 				}
 			}
-		}
+		})
 	}
 }
 

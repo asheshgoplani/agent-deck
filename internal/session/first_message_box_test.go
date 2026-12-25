@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/testutil"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -26,6 +27,7 @@ func TestFirstMessageLeftInTheBox(t *testing.T) {
 	pi := read("questions/pi-80x24-rest.ansi")
 	border := strings.LastIndex(pi, "\n"+strings.Repeat("─", 80))
 	row := strings.LastIndex(pi[:border], "\n") + 1
+	var rows testutil.Rows
 	for tool, screens := range map[string]struct{ kept, sent, question string }{
 		"gemini":      {read("input_boxes/gemini-80-rest-text.txt"), read("input_boxes/gemini-80-rest.txt"), read("input_boxes/gemini-80-question.txt")},
 		"copilot":     {read("input_boxes/copilot-80-rest-text.txt"), read("input_boxes/copilot-80-rest.txt"), read("input_boxes/copilot-80-question.txt")},
@@ -44,7 +46,7 @@ func TestFirstMessageLeftInTheBox(t *testing.T) {
 			"gone a bit late": {screens.sent, 2, false},
 			"question":        {screens.question, 0, false},
 		} {
-			t.Run(tool+"/"+name, func(t *testing.T) {
+			rows.Add(tool+"/"+name, func(t *testing.T) {
 				looks, start := 0, time.Now()
 				warning := firstMessageLeftInBox(func() (string, error) {
 					if looks++; looks <= tc.looks {
@@ -61,6 +63,7 @@ func TestFirstMessageLeftInTheBox(t *testing.T) {
 			})
 		}
 	}
+	rows.Run(t, 8)
 	for _, tool := range []string{"shell", "my-tool"} {
 		if warning := firstMessageLeftInBox(func() (string, error) { return "$ " + message, nil }, tool, message); warning != "" {
 			t.Errorf("%s: %q", tool, warning)

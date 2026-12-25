@@ -16,14 +16,12 @@ import (
 // A message whose queue worker died does not block a send that waits for its
 // reply: it goes first, once, and the new one after the turn it starts. One
 // whose time is over is not typed any more.
-func TestWaitingSendBehindALeftHermesMessage(t *testing.T) {
-	parallelSubprocessTest(t)
+func waitingSendBehindALeftHermesMessage(t *testing.T) {
 	waitingSendBehindALeftMessage(t, hermesStandIn, "a turn is running")
 }
 
 // The same while a /bg task runs, which can open a question at any time.
-func TestHermesTaskHoldsAMessage(t *testing.T) {
-	parallelSubprocessTest(t)
+func hermesTaskHoldsAMessage(t *testing.T) {
 	const inTurn = "icon='☤ ' clock='⏱ 4s'"
 	standIn := strings.Replace(hermesStandIn, inTurn, "icon= clock='⏲ 0s │ ▶ 1'", 1)
 	if standIn == hermesStandIn {

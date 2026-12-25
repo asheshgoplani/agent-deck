@@ -349,43 +349,46 @@ func TestCrushInPieces(t *testing.T) {
 	}
 	for size, p := range panes {
 		for name, message := range messages {
-			send := func(lose func(int, string) string) (*fakeCrush, error) {
-				pane := &fakeCrush{rest: crushScreen(t, p.rest), width: p.width, room: p.room, lose: lose}
-				return pane, Gated(pane, GateCrush).SetEchoWait(time.Millisecond).SendKeysAndEnter(message)
-			}
-			whole, err := send(nil)
-			// Not all of the text can be confirmed here: no Enter.
-			hidden := size == "60x20" && (name == "near" || name == "ten" || name == "ten long lines" || name == "no spaces" || name == "repeats")
-			hidden = hidden || size == "42x45" && name == "repeats"
-			if hidden && (err == nil || whole.enters != 0 || !strings.Contains(err.Error(), "typed, not confirmed")) {
-				t.Errorf("%s %s: Enters %d, error %v, want none", size, name, whole.enters, err)
-			}
-			if !hidden && (err != nil || whole.enters != 1 || whole.submitted != message) {
-				t.Errorf("%s %s: %d batches, Enters %d, submitted %q, error %v", size, name, whole.batches, whole.enters, whole.submitted, err)
-			}
-			if len(message) < 30 {
-				continue
-			}
-			for batch := 0; batch < whole.batches; batch++ {
-				for what, part := range map[string]func(string) string{
-					"start":  func(s string) string { return s[min(len(s), 12):] },
-					"end":    func(s string) string { return strings.TrimRight(s, " \n")[:len(strings.TrimRight(s, " \n"))*3/4/3*3] },
-					"all":    func(string) string { return "" },
-					"middle": func(s string) string { return s[:len(s)/9*3] + s[len(s)/9*6:] },
-				} {
-					lost := false
-					pane, err := send(func(n int, keys string) string {
-						if n == batch {
-							lost = squash(part(keys)) != squash(keys)
-							return part(keys)
+			t.Run(size+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				send := func(lose func(int, string) string) (*fakeCrush, error) {
+					pane := &fakeCrush{rest: crushScreen(t, p.rest), width: p.width, room: p.room, lose: lose}
+					return pane, Gated(pane, GateCrush).SetEchoWait(time.Millisecond).SendKeysAndEnter(message)
+				}
+				whole, err := send(nil)
+				// Not all of the text can be confirmed here: no Enter.
+				hidden := size == "60x20" && (name == "near" || name == "ten" || name == "ten long lines" || name == "no spaces" || name == "repeats")
+				hidden = hidden || size == "42x45" && name == "repeats"
+				if hidden && (err == nil || whole.enters != 0 || !strings.Contains(err.Error(), "typed, not confirmed")) {
+					t.Errorf("%s %s: Enters %d, error %v, want none", size, name, whole.enters, err)
+				}
+				if !hidden && (err != nil || whole.enters != 1 || whole.submitted != message) {
+					t.Errorf("%s %s: %d batches, Enters %d, submitted %q, error %v", size, name, whole.batches, whole.enters, whole.submitted, err)
+				}
+				if len(message) < 30 {
+					return
+				}
+				for batch := 0; batch < whole.batches; batch++ {
+					for what, part := range map[string]func(string) string{
+						"start":  func(s string) string { return s[min(len(s), 12):] },
+						"end":    func(s string) string { return strings.TrimRight(s, " \n")[:len(strings.TrimRight(s, " \n"))*3/4/3*3] },
+						"all":    func(string) string { return "" },
+						"middle": func(s string) string { return s[:len(s)/9*3] + s[len(s)/9*6:] },
+					} {
+						lost := false
+						pane, err := send(func(n int, keys string) string {
+							if n == batch {
+								lost = squash(part(keys)) != squash(keys)
+								return part(keys)
+							}
+							return keys
+						})
+						if lost && (err == nil || pane.enters != 0) {
+							t.Errorf("%s %s: the %s of batch %d of %d lost, but Enters %d, error %v", size, name, what, batch+1, whole.batches, pane.enters, err)
 						}
-						return keys
-					})
-					if lost && (err == nil || pane.enters != 0) {
-						t.Errorf("%s %s: the %s of batch %d of %d lost, but Enters %d, error %v", size, name, what, batch+1, whole.batches, pane.enters, err)
 					}
 				}
-			}
+			})
 		}
 	}
 }
