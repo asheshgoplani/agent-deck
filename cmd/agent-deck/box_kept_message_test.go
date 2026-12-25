@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/send"
+	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -188,6 +190,53 @@ func TestAClaudeTextThatStaysIsNotADelivery(t *testing.T) {
 				if pane.enters != 1 || err == nil || res.delivery != deliveryUnverified {
 					t.Errorf("%q, %s, no wait %v: %d Enters, %s, %v; want one Enter and the message not confirmed", msg, name, noWait, pane.enters, res.delivery, err)
 				}
+			}
+		}
+	}
+}
+
+// unreadBefore is boxAfterEnter whose screen could not be read before the message,
+// and, with after "", neither after its Enter.
+type unreadBefore struct{ boxAfterEnter }
+
+func (p *unreadBefore) CapturePaneFresh() (string, error) {
+	if p.enters > 0 && p.after == "" {
+		return "", errors.New("no screen")
+	}
+	return p.boxAfterEnter.CapturePaneFresh()
+}
+
+// Without a screen from before the message the box is looked at all the same: a text
+// that stands there, or a screen nobody can read, is no delivery.
+func TestAMessageWithoutAScreenBeforeIt(t *testing.T) {
+	defer func(d time.Duration) { boxKeptWait = d }(boxKeptWait)
+	boxKeptWait = 300 * time.Millisecond
+	read := func(name string) string {
+		b, err := os.ReadFile("../../internal/send/testdata/input_boxes/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	const message = "say hello to the list"
+	for _, tool := range []string{"gemini", "copilot"} {
+		rest, typed := read(tool+"-80-rest.txt"), read(tool+"-80-rest-text.txt")
+		for name, tc := range map[string]struct {
+			after, want string
+			fails       bool
+		}{
+			"it stands there":  {typed, deliveryUnverified, true},
+			"no screen at all": {"", deliveryUnverified, true},
+			"it is gone":       {rest, deliveryDelivered, false},
+		} {
+			pane := &unreadBefore{boxAfterEnter{before: rest, typed: typed, after: tc.after}}
+			target := session.GatedPane(pane, tool)
+			if err := target.SendKeysAndEnter(message); err != nil || pane.enters != 1 {
+				t.Fatalf("%s, %s: %d Enters, %v", tool, name, pane.enters, err)
+			}
+			delivery, err := verifyContentArrival(target, message, sendRetryOptions{tool: tool, maxRetries: 3}, sendArrivalBaseline{statusOK: true}, false)
+			if delivery != tc.want || (err != nil) != tc.fails || err != nil && !strings.Contains(err.Error(), "Enter was pressed, but the message is not confirmed") {
+				t.Errorf("%s, %s: %s, %v; want %s", tool, name, delivery, err, tc.want)
 			}
 		}
 	}

@@ -832,6 +832,16 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 		}
 	}
 
+	if lastContent == "" {
+		// The loop had no screen to compare: the box is looked at once all the same.
+		raw, err := target.CapturePaneFresh()
+		if err != nil && sawBody {
+			return deliveryUnverified, notConfirmed("the session's screen cannot be read")
+		}
+		if err == nil {
+			lastContent = tmux.StripANSI(raw)
+		}
+	}
 	if sawBody {
 		obs.NoteBodyArrived()
 		if strings.EqualFold(opts.tool, "hermes") {
