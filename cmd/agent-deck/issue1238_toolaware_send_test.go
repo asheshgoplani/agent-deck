@@ -4,6 +4,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // #1238: the #876 delivery-verify keys off Claude-specific signals (an "active"
@@ -105,10 +107,7 @@ func TestSend_PiComposerDistinguishesSubmittedFromTyped(t *testing.T) {
 			if tc.status != "" {
 				statuses = append(statuses, tc.status)
 			}
-			// The input gate reads two frames first: pi's ready composer before
-			// the paste and, after the typed-text check reads its own frame, the
-			// composer holding the message before the Enter.
-			mock := &mockSendRetryTarget{statuses: statuses, panes: []string{piFrame(""), piFrame(tc.message), piFrame(tc.message), tc.pane}}
+			mock := &piTarget{mockSendRetryTarget: mockSendRetryTarget{statuses: statuses}, after: tc.pane}
 			res, err := executeSend(mock, "pi", tc.message, false, sendExecTuning{
 				retry: sendRetryOptions{maxRetries: 1, checkDelay: 0, verifyDelivery: true},
 			})
@@ -136,6 +135,35 @@ func TestSend_ClaudeTool_VerifyPreserved(t *testing.T) {
 	if !strings.Contains(err.Error(), "dropped silently") {
 		t.Fatalf("expected #876 silent-drop error, got: %v", err)
 	}
+}
+
+// piTarget is a pi whose box is empty until a message is typed, holds it until
+// the Enter, and shows after from then on.
+type piTarget struct {
+	mockSendRetryTarget
+	screen, after string
+}
+
+func (p *piTarget) CapturePaneFresh() (string, error) {
+	if p.screen == "" {
+		return piFrame(""), nil
+	}
+	return p.screen, nil
+}
+
+func (p *piTarget) SendKeysAndEnterChecked(keys string, capture func() (string, error), check tmux.PostPasteCheck) error {
+	p.screen = piFrame(keys)
+	if check != nil {
+		if ok, err := check(capture()); !ok {
+			return err
+		}
+	}
+	p.screen = p.after
+	return nil
+}
+
+func (p *piTarget) SendKeysAndEnter(keys string) error {
+	return p.SendKeysAndEnterChecked(keys, p.CapturePaneFresh, nil)
 }
 
 // piFrame is pi's input box holding draft, with its status line under it.

@@ -340,7 +340,11 @@ func menuShownAtInput(tool, content string) bool {
 // of the pane for gate family tool. It only labels; it never authorises.
 func MenuOpenOnPane(tool, raw string) bool {
 	content := tmux.StripANSI(raw)
-	return !ComposerAtInput(tool, content) && menuShownAtInput(tool, content)
+	if ComposerAtInput(tool, content) {
+		return false
+	}
+	_, panel := approvalPanel(tool, trimmedLines(content), nil, nil)
+	return panel || menuShownAtInput(tool, content)
 }
 
 // --- Claude -----------------------------------------------------------------
@@ -728,7 +732,7 @@ func (g *GatedPane) echoWait() time.Duration {
 	if g.echo > 0 {
 		return g.echo
 	}
-	if len(boxShapes(g.tool)) > 0 {
+	if len(boxShapes(g.tool)) > 0 || g.tool == "pi" {
 		return max(EchoWait, boxEchoWait)
 	}
 	return EchoWait
@@ -774,15 +778,15 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 				if first && crushTurn.MatchString(content) {
 					return false, refuse(false, "Crush is working, nothing was typed")
 				}
-				return false, refuse(true, fmt.Sprintf("interactive menu open before %s (%s at the input surface)", stageName(stage), why))
+				return false, refuse(true, fmt.Sprintf("a question is open in the session: interactive menu open before %s (%s at the input surface)", stageName(stage), why))
 			}
 			if menuShownAtInput(g.tool, content) {
 				gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "menu")
-				return false, refuse(true, fmt.Sprintf("interactive menu open before %s", stageName(stage)))
+				return false, refuse(true, fmt.Sprintf("a question is open in the session: interactive menu open before %s", stageName(stage)))
 			}
 		}
 		if pending {
-			if stage == stageEnter && len(boxShapes(g.tool)) > 0 {
+			if stage == stageEnter && (len(boxShapes(g.tool)) > 0 || g.tool == "pi") {
 				return true, refuse(false, "typed, not confirmed: the input box did not show the whole message in time")
 			}
 			return true, refuse(false, fmt.Sprintf("no ready input prompt before %s: the typed text did not finish echoing", stageName(stage)))
@@ -796,10 +800,18 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		if first && g.tool == GateAntigravity && antigravityTextWaiting(trimmedLines(content)) {
 			return first, refuse(false, "text is waiting in the input box, send or clear it in the session first")
 		}
+		if first && g.tool == "pi" {
+			if why := piRefusal(content); why != "" {
+				return first, refuse(strings.HasPrefix(why, "a question"), why)
+			}
+		}
 		if first {
-			if why := inputBoxRefusal(g.tool, trimmedLines(content)); why != "" {
+			if why := inputBoxRefusal(g.tool, trimmedLines(content)); why != "" && (!strings.HasPrefix(why, "no ready") || !questionLike(trimmedLines(content))) {
 				return first, refuse(false, why)
 			}
+		}
+		if first && questionLike(trimmedLines(content)) {
+			return first, refuse(false, "not sent, it looks like a question is open in the session: no ready input prompt before the paste")
 		}
 		return first, refuse(false, fmt.Sprintf("no ready input prompt before %s", stageName(stage)))
 	}
@@ -856,6 +868,11 @@ func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bo
 			return true, false
 		}
 		return !panel && customSurfaceClear(content, ownMarksFor(GateCustom, trimmedLines(content), g.patterns, typed)), false
+	}
+	if g.tool == "pi" {
+		if ok, pending := piBoxTakes(content, typed); !ok {
+			return false, pending
+		}
 	}
 	if box, ok := findInputBox(g.tool, trimmedLines(content)); ok && stage == stageEnter && box.isEmpty() && typed != nil && !box.working {
 		// Our text is not in the box yet.

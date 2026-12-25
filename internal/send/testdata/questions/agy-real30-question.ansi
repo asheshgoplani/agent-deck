@@ -1,0 +1,40 @@
+
+  [1m[94mAntigravity CLI 1.6.3
+[0m[39m[49m  [90mEnterprise Gateway
+[39m  [90mlab[39m
+  [90m~/proj[39m
+
+[90m───────────────────────────
+[1m[34m> xqrestagy30 hello[0m[39m[49m
+
+  LAB-OK
+
+[90m───────────────────────────
+[1m[34m> please run it agy_30[0m[39m[49m
+
+[33m●[39m [1m[33mRan[0m[39m[49m [37m(touch...)[39m [37m(ctrl+o to
+expand)[39m
+
+[1m[33mCommand[0m[39m[49m
+[90m──────────────────────────────
+
+[1m[37mRequesting permissio[0m[39m[49m
+[37mn
+for:[39m
+[37m   touch[39m
+[37m/tmp/lab/made-agy_30
+
+[1m[39mRun this command?
+[0m[94m[49m> 1. Yes, run command
+[39m  2. Yes, and always allow in
+this conversation for
+commands that start with
+'touch'
+  3. Yes, and always allow for
+commands that start with
+'touch' (Persist to
+settings.json)
+  4. No, cancel
+
+  [1m[94m↑/↓[0m[90m[49m Navigate · [1m[94mtab[0m[90m[49m Amend · [1m[94mc
+[0m[39m[49m  [33m⚑ 1 needs you[2m[39m · alt+[ agents

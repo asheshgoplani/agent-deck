@@ -1666,6 +1666,9 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 			res.delivery = deliveryComposerBlocked
 			res.composerResidue = composerResidueNone
 			blocked := describeBlockedComposer(target, fullBody, tun)
+			if raw, err := target.CapturePaneFresh(); err == nil && send.MenuOpenOnPane(tool, raw) {
+				blocked.err = fmt.Errorf("not sent, a question is open in the session: %w", blocked.err)
+			}
 			res.composerHolds, res.residueAge, res.residueSender = blocked.holds, blocked.age, blocked.sender
 			return res, blocked.err
 		}

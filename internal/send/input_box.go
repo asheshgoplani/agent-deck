@@ -296,7 +296,7 @@ func cutColumns(row string, from, to int) string {
 func (b inputBox) holds() string { return squash(strings.Join(b.text, "\n")) }
 
 func (b inputBox) isEmpty() bool {
-	return b.shape.empty.MatchString(strings.TrimSpace(strings.Join(b.text, " ")))
+	return b.shape.empty.MatchString(strings.Join(strings.Fields(strings.Join(b.text, " ")), " ")) // a narrow window wraps the hint
 }
 
 // closed reports rows below the box that are no footer: a dialog, a mode that
@@ -516,9 +516,6 @@ func inputBoxRefusal(tool string, lines []string) string {
 
 func questionInBoxPlace(shapes []boxShape, lines []string) bool {
 	rows := nonBlank(lines)
-	if len(rows) > boxSearchRows {
-		rows = rows[len(rows)-boxSearchRows:]
-	}
 	for _, shape := range shapes {
 		if shape.question != nil && slices.ContainsFunc(rows, shape.question.MatchString) {
 			return true

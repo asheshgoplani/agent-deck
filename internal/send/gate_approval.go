@@ -51,6 +51,7 @@ var approvalChrome = []string{
 	"up/down navigate",
 	"up/down select",
 	"enter confirm",
+	"⇆ select",
 	"(esc or n)",
 }
 
@@ -201,7 +202,8 @@ func bottomFrame(lines []string) (top, bottom int) {
 		if !composerFrameLine(lines[b]) {
 			continue
 		}
-		for i := b - 1; i >= floor; i-- {
+		// A question can be as tall as the window.
+		for i := b - 1; i >= 0; i-- {
 			if composerFrameLine(lines[i]) {
 				if i+1 < b {
 					return i, b
@@ -249,8 +251,12 @@ func panelInRows(rows []string, ours []bool, mode panelMode) (string, bool) {
 	if len(cand) == 0 {
 		return "", false
 	}
-	after := func(i int) int {
-		n := 0
+	hints := 0
+	if !anyTrue(ours) {
+		hints = hintsAtEnd(rows)
+	}
+	after := func(i int) int { // rows below i, without the key hints at the end
+		n := -min(hints, len(rows)-1-i)
 		for _, c := range all {
 			if c > i {
 				n++
@@ -296,14 +302,20 @@ func panelInRows(rows []string, ours []bool, mode panelMode) (string, bool) {
 	// Numbered options: two or more consecutive option rows, or one
 	// highlighted among them (menuRowsAtBottom's shape).
 	for k := 0; k < len(all); {
-		j, selected := k, false
-		for j < len(all) && optionRow.MatchString(rows[all[j]]) && (j == k || all[j] == all[j-1]+1) {
-			if selectedOptionRow.MatchString(rows[all[j]]) {
-				selected = true
+		// In a narrow window the options wrap: rows between two options, and
+		// under the last, belong to them.
+		j, selected, wrapped := k, false, 0
+		var options []int
+		for optionRow.MatchString(rows[all[k]]) && j < len(all) && (j == k || all[j] == all[j-1]+1) {
+			if optionRow.MatchString(rows[all[j]]) {
+				options, wrapped = append(options, all[j]), 0
+				selected = selected || selectedOptionRow.MatchString(rows[all[j]])
+			} else if wrapped++; wrapped > 4 || composerFrameLine(rows[all[j]]) {
+				break
 			}
 			j++
 		}
-		if j-k >= 2 && ((selected && mode != modeBottom) || near(all[j-1])) && theirs(all[k:j]...) {
+		if len(options) >= 2 && ((selected && mode != modeBottom) || near(all[j-1])) && theirs(options...) {
 			return "a numbered option list", true
 		}
 		if j > k {
@@ -361,10 +373,45 @@ func panelInRows(rows []string, ours []bool, mode panelMode) (string, bool) {
 			}
 		}
 	}
+	if hints > 0 {
+		return "a selection's key hints", true
+	}
 	if last := len(rows) - 1; !ours[last] && yesNoCue.MatchString(rows[last]) {
 		return "a yes/no question on the input row", true
 	}
 	return "", false
+}
+
+// hintsAtEnd is how many rows at the end of rows, up to the last blank one and
+// six at most, are a selection's key hints; 0 for none. A narrow window wraps
+// the hints anywhere, so the rows are read as one, without spaces.
+func hintsAtEnd(rows []string) int {
+	end := len(rows)
+	for end > 0 && strings.TrimSpace(rows[end-1]) == "" {
+		end--
+	}
+	joined := ""
+	for i := end - 1; i >= 0 && i >= end-6 && strings.TrimSpace(rows[i]) != "" && !composerFrameLine(rows[i]); i-- {
+		joined = strings.ToLower(squash(stripBox(rows[i]))) + joined
+		for _, c := range approvalChrome {
+			if strings.Contains(joined, squash(c)) {
+				return end - i
+			}
+		}
+	}
+	return 0
+}
+
+// questionLike words a refusal, nothing more: a list to choose from, or its key
+// hints, somewhere in the last rows of a screen that shows no input box.
+func questionLike(lines []string) bool {
+	rows := lines[max(0, len(lines)-30):]
+	for end := len(rows); end > 0; end-- {
+		if hintsAtEnd(rows[:end]) > 0 {
+			return true
+		}
+	}
+	return panelFound(rows)
 }
 
 // optionsBelow: every non-blank row under row i is an option row (at most
