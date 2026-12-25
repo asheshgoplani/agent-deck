@@ -22,7 +22,7 @@ const standInEnv = "AGENTDECK_TEST_QUESTION_STAND_IN"
 func TestQuestionStandIn(t *testing.T) {
 	spec := os.Getenv(standInEnv)
 	if spec == "" {
-		t.Skip("stand-in for TestMessageDoesNotAnswerAQuestion")
+		return
 	}
 	opensOn, ran, _ := strings.Cut(spec, ":")
 	if _, err := term.MakeRaw(int(os.Stdin.Fd())); err != nil {
