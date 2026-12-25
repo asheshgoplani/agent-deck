@@ -175,6 +175,88 @@ func TestRedOnBase(t *testing.T) {
 			if calls[0] != wantCall {
 				t.Fatalf("first run %q, want %q", calls[0], wantCall)
 			}
+			if Outcomes(c.base, targets[0].Tests)["TestA"] != Pass && len(calls) != 2 {
+				t.Fatalf("only passing base tests should be retried, got %q", calls)
+			}
+		})
+	}
+}
+
+// tmrun's F returns 1 on the base and 2 on the head. Both writes complete
+// before the test returns, but only the head orders them relative to each other.
+func TestRedOnBase_RaceOnly(t *testing.T) {
+	cgo, err := execRunner("go", "env", "CGO_ENABLED")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(cgo)) == "0" {
+		t.Skip("the race detector requires cgo")
+	}
+	const fixture = `package a
+import "testing"
+
+func TestWrites(t *testing.T) {
+	var x int
+	done := make(chan struct{})
+	go func() {
+		x = 1
+		close(done)
+	}()
+	if F() == 1 {
+		x = 2
+		<-done
+	} else {
+		<-done
+		x = 2
+	}
+	_ = x
+}
+`
+	t.Run("race on base", func(t *testing.T) {
+		ok, out := tmrun(t, map[string]string{"a/a_test.go": fixture})
+		if !ok || !strings.Contains(out, "red on base, green on head") {
+			t.Fatalf("the base race should count as red:\n%s", out)
+		}
+	})
+	t.Run("clean on both", func(t *testing.T) {
+		clean := strings.Replace(fixture, "F() == 1", "false", 1)
+		ok, out := tmrun(t, map[string]string{"a/a_test.go": clean})
+		if ok || !strings.Contains(out, "test-not-red-on-base") {
+			t.Fatalf("a clean race run should not count as red:\n%s", out)
+		}
+	})
+}
+
+func TestRedOnBase_RaceEvidence(t *testing.T) {
+	targets := []Target{{Pkg: "./a", Tests: []string{"TestA", "TestB", "TestSkipped"}}}
+	const report = `{"Action":"output","Test":"TestA/sub","Output":"WARNING: DATA RACE\n"}` + "\n"
+	for _, tc := range []struct {
+		name string
+		out  []byte
+		want string
+	}{
+		{"subtest race", append([]byte(report), goJSON("a", "TestA=fail", "TestB=pass")...), "TestA: base=fail head=pass: red on base"},
+		{"unrelated failure", append([]byte(report), goJSON("a", "TestA=pass", "TestB=fail")...), "test-not-red-on-base"},
+		{"build failure", []byte(buildFailJSON), "test-not-red-on-base"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			plain := fakeGo(map[string][]byte{
+				"/base": goJSON("a", "TestA=pass", "TestB=pass", "TestSkipped=skip"),
+				"/head": goJSON("a", "TestA=pass", "TestB=pass", "TestSkipped=pass"),
+			}, &calls)
+			retries := 0
+			run := func(name string, args ...string) ([]byte, error) {
+				if name+" "+strings.Join(args, " ") == "go -C /base test -race -count=1 -json -run ^(TestA|TestB)$ ./a" {
+					retries++
+					return tc.out, errors.New("exit status 1")
+				}
+				return plain(name, args...)
+			}
+			rep, err := RedOnBase(targets, nil, "/head", "/base", run, nil)
+			if err != nil || retries != 1 || len(calls) != 2 || !strings.Contains(strings.Join(rep.Lines, "\n"), tc.want) {
+				t.Fatalf("calls=%q retries=%d report=%+v err=%v, want one retry and %q", calls, retries, rep, err, tc.want)
+			}
 		})
 	}
 }
