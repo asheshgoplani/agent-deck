@@ -1668,20 +1668,25 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 			}
 		}
 	}
+	read += ` || exit 1; `
+	// Where the read comes before the env prelude, wrapExitToShell must skip it
+	// too to find the launcher (#3767).
 	if codex {
 		var staged string
 		if i.codexLaunch.raw != "" && strings.HasPrefix(command, i.codexLaunch.raw) {
 			prelude := i.codexLaunch.prelude
 			body := command[len(prelude):]
-			staged = prelude + read + ` || exit 1; ` + body + `"$_ad_prompt"`
+			staged = prelude + read + body + `"$_ad_prompt"`
 			i.codexLaunch = codexLaunchState{command: staged, prelude: prelude, raw: staged}
 		} else {
-			staged = read + ` || exit 1; ` + command + `"$_ad_prompt"`
+			i.envPrelude = read + i.envPrelude
+			staged = read + command + `"$_ad_prompt"`
 			i.codexLaunch = codexLaunchState{command: staged, raw: staged}
 		}
 		return staged
 	}
-	return read + ` || exit 1; ` + command + `"$_ad_prompt"`
+	i.envPrelude = read + i.envPrelude
+	return read + command + `"$_ad_prompt"`
 }
 
 // Each launch owns a new file, so a retry cannot read an earlier launch's

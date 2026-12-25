@@ -227,9 +227,21 @@ func (i *Instance) wrapExitToShell(command string) string {
 	if command == "" || i.IsSandboxed() || i.IsSSH() || !i.exitToShellEnabled() || !isBuiltinAgentTool(i.Tool) {
 		return command
 	}
+	// The builder's env prelude (inline init_script, env exports) comes first
+	// and can hold the user's own exec (`exec 3>file`); the launcher comes
+	// after it (#3767). A prelude the command does not start with is from
+	// another build: leave the command as it is rather than guess.
+	skip := len(i.envPrelude)
+	if !strings.HasPrefix(command, i.envPrelude) {
+		sessionLog.Warn("exit_to_shell_prelude_mismatch", slog.String("session", i.Title))
+		return command
+	}
 	spans, ok := shellwords.CommandSpans(command)
 	if ok {
 		for _, span := range spans {
+			if span.Start < skip {
+				continue
+			}
 			part := span.Text
 			// A launcher is `exec` followed by shell whitespace (space or a
 			// tab, which the shell accepts) in command position. Anything
@@ -347,6 +359,7 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	// exec stays the outermost statement before any user-wrapper / bash -c /
 	// SSH layering. No-op unless opt-in for a built-in agent (issue #1161).
 	cmd = i.wrapExitToShell(cmd)
+	i.envPrelude = ""
 
 	// PATH prelude next, so it sits inside every wrapper below (launch shell,
 	// user wrapper's bash -c, sandbox) and the pane resolves the tool the way

@@ -789,6 +789,10 @@ type Instance struct {
 	// once tmux replaced the pane (issue #3603).
 	pendingLaunchToken string
 	launchTokenPending bool
+	// envPrelude is the last prefix buildEnvSourceCommand returned, so
+	// wrapExitToShell skips an exec in it (init_script) and strips the
+	// agent's launcher instead (issue #3767).
+	envPrelude string
 
 	// Hook-based status detection (set by StatusFileWatcher from Claude Code hooks)
 	hookStatus    string // running, idle, waiting, dead (empty = no hook data)
