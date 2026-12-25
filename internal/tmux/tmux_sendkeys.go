@@ -353,6 +353,12 @@ func (s *Session) sendKeysAndEnterCheckedToTarget(target, keys string, capture f
 	return s.pressKeyOnTarget(target, submitKey)
 }
 
+// TypedAsKeys reports that content goes out as typed keys, not as a framed paste,
+// in a tool that does not ask for pastes (SetPasteOnly).
+func TypedAsKeys(content string) bool {
+	return len(content) <= canonicalSafeBytes && !strings.Contains(content, "\n")
+}
+
 // SendKeysChunked delivers content to the tmux session's active window.
 // Single-line payloads at or below canonicalSafeBytes go out as one
 // `send-keys -l`, exactly as before. Multi-line payloads of any size, and
@@ -428,7 +434,7 @@ func (s *Session) sendKeysChunkedToTargetChecked(target, content string, before 
 	// line breaks, which routes them through the framed paste below and
 	// keeps the delivered frame CR-free.
 	content = MessageText(content)
-	if len(content) <= canonicalSafeBytes && !strings.Contains(content, "\n") && !s.pastesOnly(content) {
+	if TypedAsKeys(content) && !s.pastesOnly(content) {
 		if err := beforeKeyBatch(before); err != nil {
 			return err
 		}

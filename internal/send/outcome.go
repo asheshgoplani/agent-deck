@@ -307,7 +307,7 @@ func NewObserver(tool, message string, baseline PaneCapture) *Observer {
 	if baseline.OK {
 		o.baselineOK = true
 		o.baselineCount, o.baselineMarkers = o.counts(baseline.Raw)
-		o.baselineHeld = HasUnsentComposerPrompt(tmux.StripANSI(baseline.Raw), message)
+		o.baselineHeld = UnsentInBox(tool, tmux.StripANSI(baseline.Raw), message)
 		o.baselineCodexCells = codexTranscriptCopies(tmux.StripANSI(baseline.Raw), o.token)
 	}
 	return o
@@ -385,11 +385,14 @@ func (o *Observer) hasComposer() bool {
 // composer holding unsent bytes. A Claude pane keeps the whole-pane fallback
 // the verification loop has always used for its own unsent-marker check.
 func (o *Observer) composerHolds(raw string) bool {
+	content := tmux.StripANSI(raw)
+	if held, sure := ownBoxHolds(o.Tool, content, o.message); sure {
+		return held && !o.baselineHeld
+	}
 	_, visible := ComposerDraft(raw, tmux.StripANSI)
 	if (visible || o.ClaudeLike) && ComposerPasteMarkerCount(raw, tmux.StripANSI) > o.baselineMarkers {
 		return true
 	}
-	content := tmux.StripANSI(raw)
 	return !o.baselineHeld && (HasUnsentComposerPrompt(content, o.message) || composerHoldsWrappedBody(content, o.message))
 }
 

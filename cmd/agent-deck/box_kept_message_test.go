@@ -104,6 +104,7 @@ func TestATextTheProgramChangedIsStillInTheBox(t *testing.T) {
 	for tool, tc := range map[string]struct{ screen, text, indent, empty string }{
 		"gemini":      {read("input_boxes/gemini-80-rest-text.txt"), "say hello to the list", "   ", read("input_boxes/gemini-80-rest.txt")},
 		"copilot":     {read("input_boxes/copilot-80-rest-text.txt"), "say hello to the list", "", read("input_boxes/copilot-80-rest.txt")},
+		"kimi":        {read("../../../cmd/agent-deck/testdata/kimi-new-line-kept.txt"), "please note bsl2z ends here", " │   ", read("../../../cmd/agent-deck/testdata/kimi-sent.txt")},
 		"antigravity": {read("antigravity-1.6.3/own-text.txt"), "say direct1-end", "", read("antigravity-1.6.3/rest.txt")},
 		"pi":          {pi[:row] + "say hello to the list" + pi[border:], "say hello to the list", "", pi},
 	} {

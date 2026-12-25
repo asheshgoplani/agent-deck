@@ -386,7 +386,7 @@ func TestABackslashAtTheEndGetsASpace(t *testing.T) {
 			`rm x \ `: `rm x \ `, `a \ b`: `a \ b`, "a \\\n": "a \\\n",
 		} {
 			switch tool {
-			case GateClaude, GateGemini, GateAntigravity, "copilot", "pi":
+			case GateClaude, GateGemini, GateAntigravity, "copilot", "pi", "kimi":
 			default:
 				want = message
 			}

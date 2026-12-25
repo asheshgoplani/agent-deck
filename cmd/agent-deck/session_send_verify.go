@@ -799,7 +799,7 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 					// already busy can only be inferred queued, and this path
 					// has no queue acknowledgement to read, so it keeps the
 					// #1793 verdict below.
-					if !hookBusyBeforeSend && !send.HasUnsentComposerPrompt(content, message) && opts.hookBusyNow() {
+					if !hookBusyBeforeSend && !send.UnsentInBox(opts.tool, content, message) && opts.hookBusyNow() {
 						return deliverySubmitted, nil
 					}
 					// Keep polling: the body is in, but the turn may still

@@ -359,7 +359,7 @@ func (b inputBox) closed(own *ownText) bool {
 
 // lineBreakTools make a new line of a "\" at the end and the Enter, and send the
 // message when a space follows the "\".
-var lineBreakTools = map[string]bool{GateClaude: true, GateGemini: true, GateAntigravity: true, "copilot": true, "pi": true}
+var lineBreakTools = map[string]bool{GateClaude: true, GateGemini: true, GateAntigravity: true, "copilot": true, "pi": true, "kimi": true}
 
 // closeNameList adds a space to a message that ends in an "@file" or a "#12".
 // These programs open a list of names for such a word, and the Enter picks an
@@ -556,21 +556,90 @@ func boxHoldsOwn(tool string, lines []string, own *ownText) bool {
 	return whole
 }
 
-// kimiBoxHolds reports want in the frame at the bottom of a Kimi Code 2.11.0
-// pane, alone or after older text: an Enter right after a paste is a line
-// break there.
-func kimiBoxHolds(lines []string, want string) bool {
-	held, inside := "", false
+// kimiDraft is the text in the frame at the bottom of a Kimi Code 2.11.0 pane.
+type kimiDraft struct {
+	held     string // squashed, without the prompt
+	rows     int    // rows with text
+	prompt   bool   // the first row begins with the prompt, as in no other frame
+	scrolled bool   // the frame says "↑ 2 more": only the last rows of the text show
+}
+
+var kimiMore = regexp.MustCompile(`↑ \d+ more`)
+
+func kimiBox(lines []string) (d kimiDraft, ok bool) {
+	inside := false
 	for i := len(lines) - 1; i >= 0; i-- {
 		row := strings.TrimSpace(lines[i])
 		switch {
 		case strings.HasPrefix(row, "╰─"):
 			inside = true
 		case strings.HasPrefix(row, "╭─"):
-			return strings.HasSuffix(held, want)
+			// The prompt stands on the first row that shows; a row may begin with a
+			// ">" of the text.
+			d.held, d.prompt = strings.CutPrefix(d.held, ">")
+			d.scrolled = kimiMore.MatchString(row)
+			return d, true
 		case inside:
-			row = strings.TrimSpace(strings.Trim(row, "│"))
-			held = squash(strings.TrimPrefix(row, ">")) + held
+			if text := squash(strings.Trim(row, "│")); text != "" {
+				d.held = text + d.held
+				d.rows++
+			}
+		}
+	}
+	return kimiDraft{}, false
+}
+
+// endsOf reports a box that has scrolled and shows the last rows of want.
+func (d kimiDraft) endsOf(want string) bool {
+	return d.scrolled && d.rows >= 4 && strings.HasSuffix(want, d.held)
+}
+
+// kimiTextWaiting reports a frame with text before we type. sure says that it is the
+// input box, not a frame further up on a screen without one.
+func kimiTextWaiting(lines []string) (waiting, sure bool) {
+	box, _ := kimiBox(lines)
+	waiting = box.held != "" || box.scrolled
+	return waiting, waiting && box.prompt && kimiBoxLast(lines)
+}
+
+// kimiTextInBox reports a text that is in the input box for certain.
+func kimiTextInBox(lines []string) bool {
+	_, sure := kimiTextWaiting(lines)
+	return sure
+}
+
+// ownBoxHolds reports a message in the program's own input box; sure says that the
+// box is on the screen and decides. Kimi writes a message it has taken as "❯ text"
+// into the conversation, which HasUnsentComposerPrompt reads as Claude's input line.
+func ownBoxHolds(tool, content, message string) (held, sure bool) {
+	if !strings.EqualFold(tool, "kimi") {
+		return false, false
+	}
+	lines := trimmedLines(content)
+	box, _ := kimiBox(lines)
+	if !box.prompt && !box.scrolled || !kimiBoxLast(lines) {
+		return false, false
+	}
+	return BoxStillHolds(tool, content, message), true
+}
+
+// UnsentInBox is HasUnsentComposerPrompt for a known tool.
+func UnsentInBox(tool, content, message string) bool {
+	if held, sure := ownBoxHolds(tool, content, message); sure {
+		return held
+	}
+	return HasUnsentComposerPrompt(content, message)
+}
+
+// kimiBoxLast reports that nothing but Kimi's two footer rows stands below its box.
+func kimiBoxLast(lines []string) bool {
+	below := 0
+	for i := len(lines) - 1; i >= 0 && below <= 2; i-- {
+		switch row := strings.TrimSpace(lines[i]); {
+		case strings.HasPrefix(row, "╰─"):
+			return true
+		case row != "":
+			below++
 		}
 	}
 	return false
@@ -598,7 +667,8 @@ func boxHoldsText(tool, content, message string) bool {
 		return false
 	}
 	if strings.EqualFold(tool, "kimi") {
-		return kimiBoxHolds(trimmedLines(content), own.want)
+		box, ok := kimiBox(trimmedLines(content))
+		return ok && (strings.HasSuffix(box.held, own.want) || showsText(box.held, own.want) || box.endsOf(own.want))
 	}
 	if tool == "omp" {
 		return ompStillHolds(trimmedLines(content), own.want)

@@ -561,8 +561,10 @@ type GatedPane struct {
 	message  string         // what the current operation types
 	typed    int            // key batches this operation sent
 	boxHeld  bool           // BoxHeldMessage
-	inBox    time.Time      // when the box first held our whole "/command"
-	echo     time.Duration  // EchoWait for this pane; 0: the default
+	// kimiBoxed: Kimi's empty input box was on the screen before the first key.
+	kimiBoxed bool
+	inBox     time.Time     // when the box first held our whole "/command", or our text in Kimi's
+	echo      time.Duration // EchoWait for this pane; 0: the default
 
 	hold   func(content string) string // SetHold
 	hermes bool                        // SetHermes
@@ -854,6 +856,18 @@ var EchoWait = 2 * time.Second
 // withheld by then leaves the text in the box.
 const boxEchoWait = 10 * time.Second
 
+// kimiEnterWait is how long Kimi's box has held our typed text before its Enter:
+// Kimi Code 2.11.0 takes an Enter within 0.2 s of a typed key as a line break. A
+// framed paste has no such time.
+const kimiEnterWait = 500 * time.Millisecond
+
+// kimiKeys reports a message that reaches Kimi's input box as typed keys. A screen
+// that showed no such box before the first key, as with a prompt of the user's own,
+// is judged by its prompt alone.
+func (g *GatedPane) kimiKeys() bool {
+	return g.kimiBoxed && tmux.TypedAsKeys(tmux.MessageText(g.message))
+}
+
 func (g *GatedPane) echoWait() time.Duration {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -864,7 +878,7 @@ func (g *GatedPane) echoLimit() time.Duration {
 	if g.echo > 0 {
 		return g.echo
 	}
-	if len(boxShapes(g.tool)) > 0 || g.tool == "pi" || g.tool == "omp" || g.hermes {
+	if len(boxShapes(g.tool)) > 0 || g.tool == "pi" || g.tool == "omp" || g.kimiKeys() || g.hermes {
 		return max(EchoWait, boxEchoWait)
 	}
 	return EchoWait
@@ -1032,7 +1046,7 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 			return false, refuse(false, "typed, not confirmed: the input box does not hold exactly the message")
 		}
 		if pending {
-			if (stage == stageEnter || g.tool == GateCrush) && (len(boxShapes(g.tool)) > 0 || g.tool == "pi" || g.tool == "omp" || g.hermes) {
+			if (stage == stageEnter || g.tool == GateCrush) && (len(boxShapes(g.tool)) > 0 || g.tool == "pi" || g.tool == "omp" || g.kimiKeys() || g.hermes) {
 				return true, refuse(false, "typed, not confirmed: the input box did not show the whole message in time")
 			}
 			return true, refuse(false, fmt.Sprintf("no ready input prompt before %s: the typed text did not finish echoing", stageName(stage)))
@@ -1052,7 +1066,7 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		if ompWhy != "" {
 			return first, refuse(false, ompWhy)
 		}
-		if first && (g.tool == GateAntigravity && antigravityTextWaiting(trimmedLines(content)) || g.hermes && hermesTextWaiting(raw, content)) {
+		if first && (g.tool == GateAntigravity && antigravityTextWaiting(trimmedLines(content)) || g.tool == "kimi" && kimiTextInBox(trimmedLines(content)) || g.hermes && hermesTextWaiting(raw, content)) {
 			return first, refuse(false, "text is waiting in the input box, send or clear it in the session first")
 		}
 		if first && g.tool == "pi" {
@@ -1082,7 +1096,7 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		}
 	}
 	if stage == stageEnter {
-		g.boxHeld = boxHoldsOwn(g.tool, trimmedLines(content), g.ownText()) || g.tool == "omp" || g.hermes // their own rules have seen it
+		g.boxHeld = boxHoldsOwn(g.tool, trimmedLines(content), g.ownText()) || g.tool == "omp" || g.hermes || g.kimiKeys() // their own rules have seen it
 	}
 	g.typed++
 	return false, nil
@@ -1144,6 +1158,30 @@ func (g *GatedPane) allows(raw, content string, stage gateStage) (ok, pending bo
 	if g.tool == "pi" {
 		if ok, pending := piBoxTakes(content, typed); !ok {
 			return false, pending
+		}
+	}
+	if g.tool == "kimi" && first {
+		lines := trimmedLines(content)
+		box, _ := kimiBox(lines)
+		if waiting, _ := kimiTextWaiting(lines); waiting && (box.prompt || box.scrolled) {
+			return false, false // a frame without the prompt is the banner
+		}
+		g.kimiBoxed = box.prompt && kimiBoxLast(lines)
+	}
+	if stage == stageEnter && g.kimiKeys() {
+		want := squash(tmux.MessageText(g.message))
+		if box, _ := kimiBox(trimmedLines(content)); box.held != want && !box.endsOf(want) {
+			g.inBox = time.Time{}
+			return false, true
+		}
+		if g.inBox.IsZero() {
+			g.inBox = time.Now()
+		}
+		if time.Since(g.inBox) < kimiEnterWait {
+			return false, true
+		}
+		if kimiBoxLast(trimmedLines(content)) {
+			return true, false // a long line hides the prompt from the look below
 		}
 	}
 	if box, ok := findInputBox(g.tool, trimmedLines(content)); ok && stage == stageEnter && box.isEmpty() && typed != nil && !box.working {
