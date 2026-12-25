@@ -1,6 +1,7 @@
 package send
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -384,12 +385,12 @@ func TestHermesEnterWaitsForTheBox(t *testing.T) {
 		"the same, it is the box's first row":      {strings.Replace(string(raw), "\n⚠ ❯", "\n❯ ls -la"+strings.Repeat("\na row of our text", 6)+"\nand its last one", 1), strings.Repeat("a row of our text\n", 5) + "❯ ls -la\n" + strings.Repeat("a row of our text\n", 6) + "and its last one", false},
 		"a question over a table":                  {lined(hidden, table), lined(long, table), false},
 		"a table":                                  {lined(free, table), lined(long, table), true},
-		"a table, no status row":                   {noStatus(lined(free, table)), lined(long, table), true},
+		"a table, no status row":                   {noStatus(lined(free, table)), lined(long, table), false},
 		"an indented last line":                    {strings.Replace(free, "\nand its last one", "\n    and its last one", 1), long, true},
-		"such a last line, no status row":          {strings.Replace(noStatus(free), "\nand its last one", "\n    and its last one", 1), long, true},
+		"such a last line, no status row":          {strings.Replace(noStatus(free), "\nand its last one", "\n    and its last one", 1), long, false},
 		"a question over such a text":              {strings.Replace(hidden, "\nand its last one", "\n    and its last one", 1), long, false},
 		"a table in the conversation":              {"a file list:" + table + "\n" + free, long, true},
-		"a table there, no status row":             {"a file list:" + table + "\n" + noStatus(free), long, true},
+		"a table there, no status row":             {"a file list:" + table + "\n" + noStatus(free), long, false},
 		"a line in our text":                       {lined(free, edge), lined(long, edge), true},
 	} {
 		run(name, tc.message, time.Second, []string{tc.screen}, tc.sent)
@@ -399,4 +400,70 @@ func TestHermesEnterWaitsForTheBox(t *testing.T) {
 	old := strings.ReplaceAll(noStatus(lined(hidden, text)), edge, edge[:1+74*len("─")])
 	run("a question, the edges still narrower", lined(long, text), time.Second, []string{old}, false)
 	run("a question while the window changes", lined(long, short), 350*time.Millisecond, []string{strings.Join(noEdges, "\n"), lined(hidden, short)}, false)
+}
+
+// With Hermes' status row switched off only the prompt in the first row of its box
+// shows whether it is working. A message that may push it out is not typed, and a
+// text whose prompt is gone gets no Enter.
+func TestHermesWithoutStatusRow(t *testing.T) {
+	defer func(a, b time.Duration) { hermesUnsureWait, firstInputWait = a, b }(hermesUnsureWait, firstInputWait)
+	hermesUnsureWait, firstInputWait = 10*time.Millisecond, time.Millisecond
+	read := func(name string) string {
+		raw, err := os.ReadFile("testdata/hermes_box/" + name + ".txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimRight(string(raw), "\n")
+	}
+	const example = "Explain this error and how to fix it"
+	rest := read("row-off-ready")
+	free := strings.Replace(rest, "❯ "+example, "❯ ", 1)
+	edge := strings.Repeat("─", 80)
+	if !strings.HasSuffix(free, "\n"+edge+"\n❯ \n"+edge) {
+		t.Fatalf("not the box of the screen: %q", free[len(free)-600:])
+	}
+	box := func(screen, text string) string { return strings.Replace(screen, "❯ \n", "❯ "+text+"\n", 1) }
+	on := strings.Replace(free, "\n"+edge+"\n❯ ", "\n ☤ lab │ ⏲ 2s\n"+edge+"\n❯ ", 1)
+	quoted := "● what does this line say\n ☤ lab │ ⏲ 2s\n" + edge + "\nand more of it\n" + free
+	narrow := strings.ReplaceAll(free, edge, edge[:len(edge)/2])
+	long, working := read("row-off-long-text"), read("row-off-long-text-question")
+	_, message, _ := strings.Cut(long[:strings.LastIndex(long, "\n")], "\n"+strings.Repeat("─", 40)+"\n❯ ls -la\n")
+	message = strings.Repeat("a row before it\n", 3) + strings.Repeat("─", 40) + "\n❯ ls -la\n" + message[strings.LastIndex(message, "LRya"):]
+	rows := func(n int) string { return strings.TrimSuffix(strings.Repeat("a row of the text\n", n), "\n") }
+	for name, tc := range map[string]struct {
+		before, after, message string
+		keys                   int
+		final                  bool
+	}{
+		"short":                            {free, box(free, "hello"), "hello", 2, false},
+		"eight rows":                       {free, box(free, rows(8)), rows(8), 2, false},
+		"nine rows":                        {free, box(free, rows(9)), rows(9), 0, true},
+		"400 characters":                   {free, box(free, strings.Repeat("x", 400)), strings.Repeat("x", 400), 2, false},
+		"640 characters":                   {free, free, strings.Repeat("x", 640), 0, true},
+		"wide letters":                     {free, free, strings.Repeat("漢", 320), 0, true},
+		"the same in a narrow window":      {narrow, narrow, strings.Repeat("x", 400), 0, true},
+		"a status row in it":               {free, free, "look\n ☤ lab │ 2s", 0, true},
+		"a line across the window in it":   {free, free, "look\n" + edge + "\nhere", 0, true},
+		"long, the row is on":              {on, box(on, rows(8)), rows(8), 2, false},
+		"nine rows, the row is on":         {on, box(on, rows(9)), rows(9), 2, false},
+		"a quoted status row above":        {quoted, quoted, rows(9), 0, true},
+		"a quoted status row above, short": {quoted, box(quoted, "hello"), "hello", 2, false},
+		"the recorded text":                {free, long, message, 0, true},
+		"the row goes while we type":       {on, long, message, 1, false},
+		"the same, it is working by then":  {on, working, message, 1, false},
+		"the row goes, nine rows":          {on, box(free, rows(9)), rows(9), 1, false},
+		"the row goes, short":              {on, box(free, "hello"), "hello", 2, false},
+		"the window gets smaller, 400":     {free, box(narrow, strings.Repeat("x", 400)), strings.Repeat("x", 400), 1, false},
+		"the prompt is gone, a short text": {free, strings.Replace(free, "❯ \n", "hello\n", 1), "hello", 1, false},
+	} {
+		pane := &boxPane{before: tc.before, after: tc.after}
+		err := Gated(pane, GateCustom).SetHermes().SetEchoWait(time.Millisecond).SendKeysAndEnter(tc.message)
+		if len(pane.sent) != tc.keys || (err == nil) != (tc.keys == 2) {
+			t.Errorf("%s: sent %d batches, error %v; want %d", name, len(pane.sent), err, tc.keys)
+		}
+		var refused *InputBoundaryError
+		if final := errors.As(err, &refused) && refused.Final; final != tc.final || final && err.Error() != hermesRowOffRefusal {
+			t.Errorf("%s: error %v, final %v, want %v", name, err, final, tc.final)
+		}
+	}
 }

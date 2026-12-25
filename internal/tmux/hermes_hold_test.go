@@ -184,7 +184,7 @@ func TestHermesHint(t *testing.T) {
 					if got := HermesHint(s); got != want {
 						t.Errorf("%d columns, %s, %s, %s: hint %v, want %v", width, kind, status, name, got, want)
 					}
-					if why := HermesHold(s); !HermesBoxSure(s) || HermesBoxGuessed(s) || HermesAsks(why) != want || !want && why != "" {
+					if why := HermesHold(s); !HermesBoxSure(s) || HermesAsks(why) != want || !want && why != "" {
 						t.Errorf("%d columns, %s, %s, %s: %q, box sure %v", width, kind, status, name, why, HermesBoxSure(s))
 					}
 				}

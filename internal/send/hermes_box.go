@@ -1,6 +1,7 @@
 package send
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -39,6 +40,40 @@ func hermesBoxTakes(raw, content string, own *ownText) (ok, pending bool) {
 		return true, false
 	}
 	return false, strings.HasPrefix(want, held)
+}
+
+// hermesHidesState reports a message that may push the prompt, and the state
+// before it, out of the first row of Hermes' box while no status row shows the
+// state either.
+func hermesHidesState(content, message string) bool {
+	prompt, columns, off := tmux.HermesStatusOff(content)
+	if !off {
+		return false
+	}
+	if edge := regexp.MustCompile(fmt.Sprintf("[─━═]{%d}", max(columns/2, 8))); strings.Contains(message, "☤ ") || edge.MatchString(message) {
+		return true // read as a part of the box
+	}
+	// Eight rows at most, a cell of each may stay free, and a state before the
+	// prompt takes a few cells more.
+	rows, columns := 0, max(columns-1, 1)
+	for i, line := range strings.Split(strings.ReplaceAll(message, "\t", "^I"), "\n") {
+		cells := 0
+		if i == 0 {
+			cells = hermesCells(prompt) + 6
+		}
+		rows += (cells+hermesCells(line))/columns + 1
+	}
+	return rows > 8
+}
+
+// hermesCells is how many cells s takes at most.
+func hermesCells(s string) (cells int) {
+	for _, r := range s {
+		if cells++; r > 0x2ff {
+			cells++
+		}
+	}
+	return cells
 }
 
 // hermesMayHide reports a question that can be open over our long text: its hint

@@ -1460,6 +1460,8 @@ type sendDeliveryResult struct {
 	// any keystroke reached the pane (#3085), so a menu_open is a definitive
 	// non-delivery like composer_blocked.
 	untyped bool
+	// final reports a refusal that trying again later does not change.
+	final bool
 	// socketMsgID is the msg_id SendOverClaudeSocket generated, set only on
 	// a successful socket send.
 	socketMsgID string
@@ -1557,6 +1559,9 @@ func (r sendDeliveryResult) jsonFields() map[string]interface{} {
 	if r.socketMsgID != "" {
 		fields["msg_id"] = r.socketMsgID
 	}
+	if r.final {
+		fields["final"] = true
+	}
 	if r.composerResidue != "" {
 		fields["composer_residue"] = r.composerResidue
 		if r.composerResidue == composerResidueLeft {
@@ -1618,7 +1623,7 @@ type sendExecTuning struct {
 // a send that typed nothing; every other failure, and every failure of any
 // other send, exits 1.
 func sendFailureExitCode(res sendDeliveryResult) int {
-	if machineWakeSend() && sendRefusedUntyped(res) {
+	if machineWakeSend() && sendRefusedUntyped(res) && !res.final {
 		return session.WakeRefusedExitCode
 	}
 	return 1
@@ -1790,7 +1795,7 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 		res.untyped = true
 	}
 	if refused := (*send.InputBoundaryError)(nil); errors.As(err, &refused) && !refused.Typed {
-		res.untyped = true
+		res.untyped, res.final = true, refused.Final
 	}
 	if delivery == deliveryDelivered {
 		res.note = send.UnconfirmedMessage(tool, verificationWindow(tun.retry.verificationChecks(claudeLike), tun.retry.checkDelay))

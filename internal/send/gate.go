@@ -50,9 +50,14 @@ type InputBoundaryError struct {
 	// Hold is why the tool takes no message now (SetHold), "" for any other
 	// refusal.
 	Hold string
+	// Final: trying again later does not help.
+	Final bool
 }
 
 func (e *InputBoundaryError) Error() string {
+	if e.Final && !e.Typed {
+		return e.Reason
+	}
 	if e.Typed {
 		return fmt.Sprintf("%s after typing; Enter withheld, the typed text is left in place", e.Reason)
 	}
@@ -559,13 +564,13 @@ type GatedPane struct {
 	inBox    time.Time      // when the box first held our whole "/command"
 	echo     time.Duration  // EchoWait for this pane; 0: the default
 
-	hold    func(content string) string // SetHold
-	hermes  bool                        // SetHermes
-	held    bool                        // the last look: our text waits for Hermes (waitsFor)
-	heldAt  time.Time                   // the first look that met a turn, once in an operation
-	guessed bool                        // the last look: the edge of Hermes' box was a guess
-	coming  time.Time                   // the first look that met only the start of our text
-	unsure  time.Time                   // the first look since the last turn that met anything else than our text in a free box
+	hold   func(content string) string // SetHold
+	hermes bool                        // SetHermes
+	held   bool                        // the last look: our text waits for Hermes (waitsFor)
+	heldAt time.Time                   // the first look that met a turn, once in an operation
+	noRow  bool                        // Hermes' status row was off when typing began
+	coming time.Time                   // the first look that met only the start of our text
+	unsure time.Time                   // the first look since the last turn that met anything else than our text in a free box
 
 	ompAtRest bool // no turn ran in Oh My Pi when typing began
 
@@ -725,9 +730,10 @@ var (
 // in Hermes 0.21.7: _RAPID_INPUT_ENTER_WINDOW_S in hermes_cli/cli_tui_mixin.py).
 const hermesEnterWait = 150 * time.Millisecond
 
-// hermesGuessWait is that time while the edge of the box is guessed: for 0.35
-// seconds after a change of the window's size Hermes draws none.
-const hermesGuessWait = 500 * time.Millisecond
+// hermesRowOffRefusal is why a long message is not typed while Hermes shows no
+// status row.
+const hermesRowOffRefusal = "Hermes' status row is off, so agent-deck can't tell whether it is working. " +
+	"Switch the row on or send a shorter message."
 
 // How long our text waits in Hermes' box for its Enter: while the screen does
 // not show it in a free box, as when Hermes draws it anew after a change of
@@ -763,11 +769,7 @@ func (g *GatedPane) judgeRound(t gatedTransport, stage gateStage) (again bool, e
 		return false, nil
 	}
 	if g.hermes {
-		wait := hermesEnterWait
-		if g.boxGuessed() {
-			wait = hermesGuessWait
-		}
-		time.Sleep(wait)
+		time.Sleep(hermesEnterWait)
 	}
 	// The screen is the last thing looked at before an Enter: a dialog can open
 	// during the check above.
@@ -832,12 +834,6 @@ func (g *GatedPane) waitsFor(why string, pending bool) bool {
 		*since = time.Now()
 	}
 	return time.Since(*since) < limit
-}
-
-func (g *GatedPane) boxGuessed() bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.guessed
 }
 
 func (g *GatedPane) typedCount() int {
@@ -960,7 +956,6 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	// The rows above the input row are remembered with the first batch: both
 	// frames in the one layout composerAtInput reads.
 	content := inputSurface(g.tool, tmux.StripANSI(raw))
-	g.guessed = g.hermes && tmux.HermesBoxGuessed(content)
 	if why, dialog := noCrushBox(g.tool, trimmedLines(content)); why != "" {
 		gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "no input box")
 		return first, refuse(dialog, why)
@@ -970,7 +965,12 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		return false, refuse(true, "a dialog is open in the session, checked before "+stageName(stage))
 	}
 	if g.hold != nil {
-		if why := g.hold(content); why != "" {
+		why := g.hold(content)
+		if g.hermes && stage == stageEnter && why == "" && (g.noRow || tmux.HermesRowGone(content)) &&
+			(!tmux.HermesBoxSure(content) || hermesHidesState(content, g.message)) {
+			why = tmux.HermesNoState
+		}
+		if why != "" {
 			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", why)
 			err := &InputBoundaryError{Typed: g.typed > 0 || stage == stageEnter, Menu: why == HoldQuestion, Hold: why, Reason: fmt.Sprintf("%s, checked before %s", why, stageName(stage))}
 			if !err.Typed {
@@ -978,6 +978,13 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 			}
 			holds = why
 			return first, err
+		}
+	}
+	if g.hermes && first && !hermesTextWaiting(raw, content) {
+		_, _, g.noRow = tmux.HermesStatusOff(content)
+		if hermesHidesState(content, g.message) {
+			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "status row off")
+			return first, &InputBoundaryError{Final: true, Reason: hermesRowOffRefusal}
 		}
 	}
 	var look crushLook

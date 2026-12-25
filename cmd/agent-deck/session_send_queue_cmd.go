@@ -621,6 +621,7 @@ const (
 	childTyped     childOutcome = iota // exit 0: typed, submission not confirmed
 	childSubmitted                     // exit 0 with confirmed submission
 	childNotSent                       // refused before typing: safe to retry
+	childRefused                       // refused before typing, now and later
 	childUnknown                       // anything else: may have been typed
 )
 
@@ -654,6 +655,10 @@ func classifyChild(result map[string]interface{}, code int) (childOutcome, strin
 			return childSubmitted, ""
 		}
 		return childTyped, ""
+	}
+	if final, _ := result["final"].(bool); final {
+		reason, _ := result["error"].(string)
+		return childRefused, reason
 	}
 	if notSentDeliveries[delivery] {
 		return childNotSent, delivery
@@ -1065,6 +1070,8 @@ func applyChildResult(rec *sendqueue.Record, result map[string]interface{}, code
 			} else {
 				r.Verdict = "unknown"
 			}
+		case childRefused:
+			r.State, r.Reason, r.Verdict = sendqueue.StateFailed, reason, "unknown"
 		case childNotSent:
 			r.State, r.Reason, r.Verdict = sendqueue.StateQueued, "retrying: "+reason, "queued"
 			streak := r.UnavailableRefusals + 1

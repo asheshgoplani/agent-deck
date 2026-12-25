@@ -48,11 +48,41 @@ func HermesBoxSure(content string) bool {
 	return ok && hermesPromptRow(box.rows[0])
 }
 
-// HermesBoxGuessed reports a screen whose input box is known by a line alone: no
-// status row over it and no prompt in it.
-func HermesBoxGuessed(content string) bool {
+// HermesNoState is why a text in the input box gets no Enter while the box is
+// known by a line alone.
+const HermesNoState = "its status row is off and the text hides its prompt"
+
+// HermesStatusOff reports an input box, known by its prompt, without the status
+// row over it. columns is its width and prompt what stands in its first row up to
+// the sign. A line of the conversation can look like the status row, so only the
+// row right over the lowest edge with a prompt under it counts.
+func HermesStatusOff(content string) (prompt string, columns int, off bool) {
+	lines := strings.Split(strings.TrimRight(content, " \t\r\n"), "\n")
+	for _, i := range hermesEdges(lines) {
+		if i+1 >= len(lines) {
+			continue
+		}
+		text, ok := HermesPromptText(lines[i+1])
+		if !ok {
+			continue
+		}
+		over := ""
+		if i > 0 {
+			over = strings.TrimSpace(lines[i-1])
+		}
+		if strings.Contains(over, "☤ ") && !strings.HasPrefix(over, "╭") {
+			return "", 0, false
+		}
+		return strings.TrimSuffix(lines[i+1], text), utf8.RuneCountInString(strings.TrimSpace(lines[i])), true
+	}
+	return "", 0, false
+}
+
+// HermesRowGone reports an input box without a status row over any line that can
+// be its edge.
+func HermesRowGone(content string) bool {
 	box, ok := findHermesBox(content)
-	return ok && box.status == "" && !hermesPromptRow(box.rows[0])
+	return ok && box.status == ""
 }
 
 var (

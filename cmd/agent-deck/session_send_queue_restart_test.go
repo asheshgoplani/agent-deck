@@ -181,6 +181,7 @@ func TestClassifyChild(t *testing.T) {
 		{"delivered unconfirmed", map[string]interface{}{"success": true, "delivery": "delivered"}, 0, childTyped},
 		{"target busy", map[string]interface{}{"success": false, "delivery": "target_busy"}, 1, childNotSent},
 		{"composer blocked", map[string]interface{}{"success": false, "delivery": "composer_blocked"}, 1, childNotSent},
+		{"refused for good", map[string]interface{}{"success": false, "delivery": "composer_blocked", "untyped": true, "final": true}, 1, childRefused},
 		{"codex acceptance refused", map[string]interface{}{"success": false, "delivery": "acceptance_refused"}, 1, childNotSent},
 		{"menu open", map[string]interface{}{"success": false, "delivery": "menu_open"}, 1, childUnknown},
 		{"no evidence", map[string]interface{}{"success": false, "delivery": "no_evidence"}, 1, childUnknown},
