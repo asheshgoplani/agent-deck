@@ -742,6 +742,8 @@ func handleSessionSend(profile string, args []string) {
 		switch sendRes.delivery {
 		case deliveryTypedNotSubmitted:
 			out.ErrorWithData(fmt.Sprintf("message typed but not submitted to '%s': %v", inst.Title, sendErr), ErrCodeDeliveryFailed, extra)
+		case deliveryUnverified:
+			out.ErrorWithData(fmt.Sprintf("unclear whether '%s' got the message: %v", inst.Title, sendErr), ErrCodeDeliveryFailed, extra)
 		case deliveryLineTooLong:
 			// Nothing was typed, so the composer is exactly as the operator
 			// left it. Retrying the same body is pointless; the actionable

@@ -9,7 +9,7 @@
 // leaving the message in the composer while the send reported
 // typed_not_submitted.
 //
-// The fix (Session.SetFramePastes, wired for Codex by the session layer) sends
+// The fix (Session.SetPasteOnly, wired for Codex by the session layer) sends
 // even a short single-line body through the framed paste transport, so the
 // composer receives ONE paste event and is ready before the pre-Enter delay.
 // Those transports are recorded here through the keySenderExec seam, so the
@@ -31,7 +31,7 @@ func TestSendKeysAndEnter_FramePastes_SingleLineUsesPasteTransport(t *testing.T)
 	calls := recordKeySender(t)
 
 	s := &Session{Name: "codex-framed"}
-	s.SetFramePastes(true)
+	s.SetPasteOnly(PasteOnlyAlways)
 	if err := s.SendKeysAndEnter("a short single-line message"); err != nil {
 		t.Fatalf("SendKeysAndEnter returned error: %v", err)
 	}

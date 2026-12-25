@@ -65,7 +65,7 @@ func (p *PinnedPane) GetStatus() (string, error) { return p.s.GetStatus() }
 // and the Enter), after any transport preparation such as staging the
 // paste buffer.
 func (p *PinnedPane) SendKeysAndEnterCheckedGuarded(keys string, capture func() (string, error), check PostPasteCheck, before func() error) error {
-	return p.s.sendKeysAndEnterCheckedToTarget(p.id, keys, capture, check, before)
+	return p.s.sendKeysAndEnterCheckedToTarget(p.id, keys, capture, check, before, p.s.submitKeyForSend())
 }
 
 // SendEnterChecked presses Enter in the pinned pane; before runs
@@ -77,7 +77,7 @@ func (p *PinnedPane) SendEnterChecked(before func() error) error {
 	if err := beforeKeyBatch(before); err != nil {
 		return err
 	}
-	return p.s.sendEnterRawToTarget(p.id)
+	return p.s.pressKeyOnTarget(p.id, p.s.submitKeyForSend())
 }
 
 // SendKeysChunkedChecked types content into the pinned pane without

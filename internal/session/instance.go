@@ -1627,26 +1627,43 @@ func (i *Instance) applyVimModeFromConfig() {
 	i.tmuxSession.VimMode = cfg.Claude.GetVimMode()
 }
 
-// framePasteForTool reports whether a tool's input composer must receive the
-// message body as ONE framed (bracketed) paste even when it is a short
-// single-line message that the unframed `send-keys -l` transport could type
-// directly.
-//
-// Codex re-processes a typed burst character by character. While that
-// ingestion is still running its paste-burst detector treats an arriving Enter
-// as a newline inside the paste rather than a submit, and re-arms its 120ms
-// suppression window from that Enter — so the fixed pre-Enter delay left the
-// message sitting in the composer, unsent, and the Codex send path (which has
-// no automatic Enter retry) reported typed_not_submitted. Measured on
-// codex-cli 0.159.3 under tmux 3.4: a 513-byte single-line body sent with
-// `send-keys -l` was never submitted with Enter at 100ms or 200ms and
-// submitted at 500ms, while the identical body sent as a framed paste
-// submitted with Enter at 50ms. The frame gives the composer one paste event
-// to ingest, so the ordinary delay is enough.
-//
-// Every other tool returns false and keeps its transport unchanged.
-func framePasteForTool(tool string) bool {
-	return IsCodexCompatible(tool)
+// pasteOnlyTools are the tools with a composer that takes message bodies as a
+// framed paste, and which bodies (tmux.PasteOnly). Every other tool keeps its
+// transport unchanged. Add a line to switch a tool on.
+var pasteOnlyTools = []struct {
+	compatible func(tool string) bool
+	bodies     tmux.PasteOnly
+}{
+	{IsCodexCompatible, tmux.PasteOnlyAlways},
+	{IsAntigravityCompatible, tmux.PasteOnlyAlways},
+	{isHermesTool, tmux.PasteOnlyAlways},
+	{IsClaudeCompatible, tmux.PasteOnlyOneKey},
+}
+
+func isHermesTool(tool string) bool {
+	return strings.EqualFold(strings.TrimSpace(tool), "hermes")
+}
+
+// pasteOnlyForTool returns the message bodies for tool that must never be
+// typed character by character, also not when the paste is unavailable: the
+// send then fails and nothing reaches the pane.
+func pasteOnlyForTool(tool string) tmux.PasteOnly {
+	for _, t := range pasteOnlyTools {
+		if t.compatible(tool) {
+			return t.bodies
+		}
+	}
+	return tmux.PasteOnlyNever
+}
+
+// submitKeyForTool returns the tmux key that submits a message to tool, for a
+// composer with a key of its own that submits at idle and in a running turn
+// (measured with agy 1.6.3); empty is Enter.
+func submitKeyForTool(tool string) string {
+	if IsAntigravityCompatible(tool) {
+		return "M-m" // "Send with opposite Queued Messages setting"
+	}
+	return ""
 }
 
 // preEnterDelayForTool returns the pause a tool's input composer needs between

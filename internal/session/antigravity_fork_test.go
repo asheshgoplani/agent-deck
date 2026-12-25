@@ -357,16 +357,24 @@ func TestAntigravityFork_SendsTmuxCommandAfterComposerReady(t *testing.T) {
 	argsLog := filepath.Join(home, "agy-args.log")
 	stdinLog := filepath.Join(home, "agy-stdin.log")
 	stubPath := filepath.Join(binDir, "agy")
+	// Like the real program it submits on Enter and on Alt+M (ESC, then m),
+	// and redraws its empty input box.
 	stubScript := `#!/bin/bash
+stty -icanon min 1
 printf '%s\n' "$*" > ` + argsLog + `
 printf 'Trust this folder?\n> Yes\n  No\n'
-if IFS= read -r -t 0.8 line; then
-  printf 'premature: %s\n' "$line" >> ` + stdinLog + `
+if IFS= read -r -t 0.8 -n 1 key; then
+  printf 'premature: %q\n' "$key" >> ` + stdinLog + `
 fi
-printf '\033[H\033[2J'
-printf '────────────────\n>\n────────────────\n? for shortcuts\n'
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> ` + stdinLog + `
+box() { printf '\033[H\033[2J────────────────\n>\n────────────────\n? for shortcuts\n'; }
+box; line= esc=
+while IFS= read -r -n 1 key; do
+  case $esc$key in
+    $'\033') esc=$key; continue ;;
+    ''|$'\033m') printf '%s\n' "$line" >> ` + stdinLog + `; line=; box ;;
+    *) line=$line$esc$key ;;
+  esac
+  esc=
 done
 `
 	if err := os.WriteFile(stubPath, []byte(stubScript), 0o755); err != nil {

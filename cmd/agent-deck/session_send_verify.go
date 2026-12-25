@@ -234,6 +234,11 @@ func sendWithRetryTarget(target sendRetryTarget, message string, skipVerify bool
 		if errors.Is(err, tmux.ErrCanonicalLineOverflow) {
 			return deliveryLineTooLong, fmt.Errorf("message not delivered: %w", err)
 		}
+		// A paste-only composer whose paste could not be staged: nothing
+		// reached the pane, so there is nothing to look for in it.
+		if errors.Is(err, tmux.ErrPasteUnavailable) {
+			return deliverySendFailed, nothingTyped(fmt.Errorf("message not delivered: %w", err))
+		}
 		// Any other transport failure may have come after typing began (a
 		// chunk failed mid-paste, or the final Enter failed): look at the
 		// composer and say what is in it. Never deletes.
@@ -805,6 +810,14 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 		if boxKeptMessage(target, opts.tool, lastContent, message) {
 			delivery, err := composerHoldsFailure(checks)
 			return reportIfStuck(target, message, opts, delivery, err)
+		}
+		if n, _, ok := paneArrivalCounts(lastContent, message); ok && baseline.paneOK && n <= baseline.occurrences &&
+			session.IsAntigravityCompatible(opts.tool) && (tmux.AntigravityMenuOpen(lastContent) || send.ApprovalPanelAtInput(lastContent)) {
+			// A question opened between the text and its submit key, which
+			// the question ignores. The screen is the same when the message
+			// waits behind the question and when it is lost.
+			return deliveryUnverified, errors.New("a question opened at that moment; the message may be waiting behind it, or it may be lost. " +
+				"Answer the question, then look at the conversation before you send it again")
 		}
 		return deliveryDelivered, nil
 	}

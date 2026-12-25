@@ -28,7 +28,7 @@ var rawPaneWrites = map[string]bool{
 	"SendEnter": true, "SendEnterChecked": true, "SendEnterToPrimaryWindow": true, "SendKeysToPrimaryWindow": true,
 	"SendNamedKey": true, "SendNamedKeyToPrimaryWindow": true, "SendCtrlC": true, "SendCtrlCChecked": true,
 	"SendCtrlU": true, "InsertTextToPrimaryWindow": true, "InsertTextToPrimaryWindowChecked": true,
-	"SendCommand": true,
+	"SendCommand": true, "PressChoiceAndEnter": true,
 }
 
 // paneWriteSites lists every other production use, keyed
@@ -96,8 +96,7 @@ var paneWriteSites = map[string]paneSite{
 	"internal/slashcmd/slashcmd.go:runner.eraseOwnLine:SendNamedKey":                                                       {1, "operator: `session command` cleanup of its own line"},
 	"internal/slashcmd/slashcmd.go:runner.run:SendKeys":                                                                    {1, "operator: `session command`, typed only after send.ClaudeComposerReady"},
 	"internal/slashcmd/slashcmd.go:runner.run:SendNamedKey":                                                                {1, "operator: `session command`, typed only after send.ClaudeComposerReady"},
-	"internal/ui/home.go:Home.quickApprove:SendKeysAndEnter":                                                               {1, "operator: the TUI approve key the operator pressed on a recognized prompt"},
-	"internal/ui/home.go:Home.quickApprove:SendKeysAndEnterToWindow":                                                       {1, "operator: the TUI approve key the operator pressed on a recognized prompt"},
+	"internal/ui/home.go:Home.quickApprove:PressChoiceAndEnter":                                                            {1, "operator: the TUI approve key the operator pressed on a recognized prompt"},
 	"internal/ui/insert_mode.go:Home.dispatchInsertKey:SendEnter":                                                          {2, "operator: TUI insert mode forwards the operator's keystrokes"},
 	"internal/ui/insert_mode.go:Home.dispatchInsertKey:SendKeys":                                                           {2, "operator: TUI insert mode forwards the operator's keystrokes"},
 	"internal/ui/insert_mode.go:Home.dispatchInsertNamedKey:SendNamedKey":                                                  {2, "operator: TUI insert mode forwards the operator's keystrokes"},

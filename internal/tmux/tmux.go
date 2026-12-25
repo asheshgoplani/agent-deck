@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"golang.org/x/sync/singleflight"
+	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/platform"
@@ -798,14 +799,14 @@ type Session struct {
 	// tool by the session layer via SetPreEnterDelay.
 	preEnterDelay time.Duration
 
-	// framePastes routes EVERY body through the framed (bracketed-paste)
-	// transport, including a short single-line body that `send-keys -l` would
-	// otherwise type directly. A composer that re-processes a typed burst
-	// character by character is still ingesting it when the submitting Enter
-	// lands, and such a composer treats that Enter as a newline inside the
-	// paste rather than as a submit. Zero value keeps the historical
-	// transport. Set per tool by the session layer via SetFramePastes.
-	framePastes bool
+	// pasteOnly names the bodies that go out as a framed paste and never
+	// typed: one that cannot be staged is not sent. Set per tool by the
+	// session layer via SetPasteOnly.
+	pasteOnly PasteOnly
+
+	// submitKey is the tmux key that submits a message in a pinned pane; empty
+	// is Enter. Set per tool by the session layer via SetSubmitKey.
+	submitKey string
 
 	// Custom patterns for generic tool support
 	customToolName       string
@@ -973,35 +974,60 @@ func (s *Session) effectivePreEnterDelay() time.Duration {
 	return preEnterDelayDefault
 }
 
-// SetFramePastes forces the framed (bracketed-paste) transport for message
-// bodies that would otherwise go out as an unframed `send-keys -l` burst,
-// including short single-line messages.
-//
-// The unframed transport gives a TUI composer one character event per byte.
-// A composer that repaints per character (Codex) is still consuming that burst
-// when the submitting Enter arrives: its paste-burst detector classifies the
-// burst as a paste, turns the Enter into a newline inside the paste, and
-// re-arms its 120ms suppression window from that moment. The message then sits
-// in the composer, unsent, and a later Enter only re-arms the window again.
-// With the frame (tmux `paste-buffer -p`), the composer receives ONE paste
-// event, ingests it whole, and clears its suppression window, so the ordinary
-// pre-Enter delay is enough.
-//
-// Measured on codex-cli 0.159.3 under tmux 3.4 with a 513-byte single-line
-// body: unframed + Enter at 100ms and 200ms was never submitted and 500ms
-// submitted; the identical body framed + Enter at 50ms submitted every time.
-// Zero value (the default) keeps each tool's historical transport.
-func (s *Session) SetFramePastes(frame bool) {
+// PasteOnly says which message bodies a tool's composer takes only as one
+// framed (bracketed) paste, also a short single line that would otherwise go
+// out as an unframed `send-keys -l` burst: one character event per byte, which
+// the composer reads as key presses. Codex is still consuming such a burst
+// when the submitting Enter arrives and turns that Enter into a newline inside
+// it (codex-cli 0.159.3 under tmux 3.4, 513 bytes: typed + Enter at 100 ms and
+// 200 ms never submitted, framed + Enter at 50 ms always did).
+type PasteOnly int
+
+const (
+	PasteOnlyNever  PasteOnly = iota
+	PasteOnlyOneKey           // bodies of a single character, which read as a key press
+	PasteOnlyAlways
+)
+
+// SetPasteOnly sends the bodies only names as one framed paste, with no typed
+// fallback: when tmux cannot stage the paste the send fails with
+// ErrPasteUnavailable and nothing reaches the pane.
+func (s *Session) SetPasteOnly(only PasteOnly) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.framePastes = frame
+	s.pasteOnly = only
 }
 
-// framesPastesForSend reports the SetFramePastes choice.
-func (s *Session) framesPastesForSend() bool {
+// pastesOnly reports whether SetPasteOnly covers content.
+func (s *Session) pastesOnly(content string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.framePastes
+	switch s.pasteOnly {
+	case PasteOnlyAlways:
+		return true
+	case PasteOnlyOneKey:
+		return utf8.RuneCountInString(strings.TrimSpace(content)) <= 1
+	}
+	return false
+}
+
+// SetSubmitKey names the tmux key that submits a message to a composer that
+// has its own key for it, as opposed to Enter, which also confirms whatever
+// else is on the screen. Only pinned panes, which carry messages, use it; an
+// empty key is Enter.
+func (s *Session) SetSubmitKey(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.submitKey = key
+}
+
+func (s *Session) submitKeyForSend() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.submitKey == "" {
+		return "Enter"
+	}
+	return s.submitKey
 }
 
 // SetInjectStatusLine controls whether ConfigureStatusBar modifies tmux settings.
