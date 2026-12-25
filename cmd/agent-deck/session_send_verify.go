@@ -689,7 +689,12 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 	// such a tool has: the sent line consumed, new output or a fresh prompt
 	// below it (send.ShellProgressed).
 	obs := newSendObserver(opts.tool, message, baseline, false, hookBusyBeforeSend)
+	// A box that held the whole message right before the Enter is arrival too:
+	// a long line can be folded there and never show in the pane.
 	sawBody := false
+	if gated, ok := target.(interface{ InputGate() *send.GatedPane }); ok {
+		sawBody = gated.InputGate().BoxHeldMessage()
+	}
 	lastContent := ""
 	for i := 0; i < checks; i++ {
 		// Turn advancement in the harness's own transcript is authoritative.

@@ -545,6 +545,7 @@ type GatedPane struct {
 	own      *ownText       // where this operation's text was typed (first batch)
 	message  string         // what the current operation types
 	typed    int            // key batches this operation sent
+	boxHeld  bool           // BoxHeldMessage
 	echo     time.Duration  // EchoWait for this pane; 0: the default
 }
 
@@ -643,7 +644,7 @@ func (g *GatedPane) GetStatus() (string, error) {
 func (g *GatedPane) begin(message string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.message, g.typed, g.prompt, g.anchor, g.own = message, 0, nil, nil, nil
+	g.message, g.typed, g.prompt, g.anchor, g.own, g.boxHeld = message, 0, nil, nil, nil, false
 }
 
 // A pane that is still drawing its input line (a shell or agent that has
@@ -662,7 +663,21 @@ func (g *GatedPane) judge(t gatedTransport, stage gateStage) error {
 	if err := g.judgeSurface(t, stage); err != nil {
 		return err
 	}
-	return g.refuseShellForeground(t, stage)
+	if err := g.refuseShellForeground(t, stage); err != nil {
+		return err
+	}
+	if stage != stageEnter || len(boxShapes(g.tool)) == 0 {
+		return nil
+	}
+	// The screen is the last thing looked at before an Enter: a dialog can open
+	// during the check above.
+	if _, err := g.judgeOnce(t, stage); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.typed-- // the same batch
+	return nil
 }
 
 // judgeSurface is judge's reading of the screen alone.
@@ -681,6 +696,14 @@ func (g *GatedPane) judgeSurface(t gatedTransport, stage gateStage) error {
 	}
 }
 
+// BoxHeldMessage reports that the input box held the whole message right
+// before its Enter: it was not lost on the way, whatever the pane shows later.
+func (g *GatedPane) BoxHeldMessage() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.boxHeld
+}
+
 func (g *GatedPane) typedCount() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -694,11 +717,19 @@ func (g *GatedPane) typedCount() int {
 // [send] echo_wait_ms in config.toml sets it (session.GatedPane).
 var EchoWait = 2 * time.Second
 
+// boxEchoWait is EchoWait for a program of the input box table: on a busy
+// machine OpenCode shows typed text only after more than 2 s, and an Enter
+// withheld by then leaves the text in the box.
+const boxEchoWait = 10 * time.Second
+
 func (g *GatedPane) echoWait() time.Duration {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.echo > 0 {
 		return g.echo
+	}
+	if len(boxShapes(g.tool)) > 0 {
+		return max(EchoWait, boxEchoWait)
 	}
 	return EchoWait
 }
@@ -727,6 +758,10 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 	// The rows above the input row are remembered with the first batch: both
 	// frames in the one layout composerAtInput reads.
 	content := inputSurface(g.tool, tmux.StripANSI(raw))
+	if dialogOver(g.tool, raw) {
+		gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "dialog")
+		return false, refuse(true, "a dialog is open in the session, checked before "+stageName(stage))
+	}
 	ok, pending := g.allows(raw, content, stage)
 	if !ok {
 		if _, boxed := findInputBox(g.tool, trimmedLines(content)); !boxed {
@@ -741,6 +776,9 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 			}
 		}
 		if pending {
+			if stage == stageEnter && len(boxShapes(g.tool)) > 0 {
+				return true, refuse(false, "typed, not confirmed: the input box did not show the whole message in time")
+			}
 			return true, refuse(false, fmt.Sprintf("no ready input prompt before %s: the typed text did not finish echoing", stageName(stage)))
 		}
 		if !first {
@@ -760,6 +798,9 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		// Where the text goes: from now on, rows hold our text only at this
 		// place (ownMarks).
 		g.own = newOwnText(g.tool, trimmedLines(content), g.patterns, g.message)
+	}
+	if stage == stageEnter {
+		g.boxHeld = boxHoldsOwn(g.tool, trimmedLines(content), g.ownText())
 	}
 	g.typed++
 	return false, nil

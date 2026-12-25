@@ -1,0 +1,24 @@
+
+  ┃
+  ┃  hello
+  ┃
+
+     LAB-OK
+
+     ▣  Bu    Commands                                         esc
+
+              Search
+
+              Suggested
+              Switch session                              ctrl+x l
+              New session                                 ctrl+x n
+              Switch model                                ctrl+x m
+
+              Session
+  ┃
+  ┃
+  ┃
+  ┃  Build · lab lab
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/lab/homexxxxxxxxxxxxx/proj                          2  ctrl+p commands
+

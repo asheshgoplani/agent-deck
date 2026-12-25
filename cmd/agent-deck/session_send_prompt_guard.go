@@ -75,6 +75,7 @@ type promptGuardTarget struct {
 	typedBatches int
 	refused      bool
 	menuOpen     bool
+	working      bool // refused in a running turn, nothing typed
 	refusalPane  string
 }
 
@@ -107,6 +108,7 @@ func (g *promptGuardTarget) check(raw string, captureErr error) error {
 			g.menuOpen = true // a menu drawn under a live spinner is still a menu
 		}
 		g.refused = true
+		g.working = !g.menuOpen && g.typedBatches == 0 && send.Working(g.tool, content)
 		return errInputPromptUnavailable
 	}
 	return nil
@@ -237,6 +239,9 @@ func (g *promptGuardTarget) refusal() (string, error) {
 	}
 	if g.menuOpen {
 		return deliveryMenuOpen, fmt.Errorf("input prompt unavailable; no keys typed")
+	}
+	if g.working {
+		return deliveryComposerBlocked, fmt.Errorf("input prompt unavailable; no keys typed: %s is working, try again when it is done", send.ToolLabel(g.tool))
 	}
 	return deliveryComposerBlocked, fmt.Errorf("input prompt unavailable; no keys typed")
 }

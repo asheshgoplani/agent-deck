@@ -354,7 +354,8 @@ func TestInputGate_StableReadyPaneWithOptionLikeTranscript(t *testing.T) {
 }
 
 // A pane that stays ready sends exactly once, with one Enter, for at most
-// two captures more than the unchecked send.
+// two captures more than the unchecked send; a program of the input box table
+// is looked at once more right before its Enter.
 func TestInputGate_ReadyPaneUnchanged(t *testing.T) {
 	for _, f := range gateFamilies() {
 		t.Run(f.tool, func(t *testing.T) {
@@ -376,8 +377,12 @@ func TestInputGate_ReadyPaneUnchanged(t *testing.T) {
 			}
 			_, _, base := plain.counts()
 			_, _, gated := checked.counts()
-			if extra := gated - base; extra > 2 {
-				t.Fatalf("%s: gate cost %d extra captures, want at most 2", f.tool, extra)
+			most := 2
+			if len(boxShapes(f.family)) > 0 {
+				most = 3
+			}
+			if extra := gated - base; extra > most {
+				t.Fatalf("%s: gate cost %d extra captures, want at most %d", f.tool, extra, most)
 			}
 		})
 	}

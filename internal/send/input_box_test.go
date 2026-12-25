@@ -124,6 +124,9 @@ func TestInputBoxesOfTheRealPrograms(t *testing.T) {
 			if state == "question" && !strings.Contains(err.Error(), "interactive menu open") && !strings.Contains(err.Error(), "a question is open") {
 				t.Errorf("an open question is refused with %v", err)
 			}
+			if state == "dialog" && !strings.Contains(err.Error(), "a dialog is open") {
+				t.Errorf("an open dialog is refused with %v", err)
+			}
 			if WorkingAtInput(s.tool, s.screen) != strings.HasPrefix(state, "work") {
 				t.Errorf("WorkingAtInput is %v", !strings.HasPrefix(state, "work"))
 			}
@@ -136,8 +139,9 @@ func TestInputBoxesOfTheRealPrograms(t *testing.T) {
 			// The same box after we typed that text: ours, and only then.
 			empty := s.empty(t)
 			pane = &boxPane{before: empty, after: s.screen}
-			if err := sendTo(pane, s.tool, text); err != nil || len(pane.sent) != 2 {
-				t.Errorf("own text: sent %d, error %v", len(pane.sent), err)
+			gated := Gated(pane, s.tool).SetEchoWait(time.Millisecond)
+			if err := gated.SendKeysAndEnter(text); err != nil || len(pane.sent) != 2 || !gated.BoxHeldMessage() {
+				t.Errorf("own text: sent %d, held %v, error %v", len(pane.sent), gated.BoxHeldMessage(), err)
 			}
 			for what, message := range map[string]string{"longer": text + "\nand more", "other": text[:len(text)-3] + "9\n9x"} {
 				pane = &boxPane{before: empty, after: s.screen}
@@ -188,6 +192,107 @@ func TestReadyPromptIsTheInputBox(t *testing.T) {
 			if got := paneShowsReadyPrompt(&boxPane{before: s.screen}, s.tool, PromptGates{}); got != want {
 				t.Errorf("%s: ready %v, want %v", s.name, got, want)
 			}
+		}
+	}
+}
+
+// A long line that OpenCode is still taking in scrolls its box: between the
+// start and the end of our text it shows a piece from the middle. That is
+// ours, waited for and never submitted early; the end of it is submitted, and
+// a stranger's text of the same length is not.
+func TestInputBoxShowsTheMiddleOfALongMessage(t *testing.T) {
+	var words []string
+	for i := 0; i < 150; i++ {
+		words = append(words, fmt.Sprintf("w%04d", i))
+	}
+	message := strings.Join(words, " ")
+	raw, err := os.ReadFile("testdata/input_boxes/opencode-80-rest.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := string(raw)
+	screen := func(from int) string {
+		var rows []string
+		for i := 0; i < 6; i++ {
+			rows = append(rows, strings.Join(words[from+i*10:from+(i+1)*10], " "))
+		}
+		return fillOpenCodeBox(t, empty, rows)
+	}
+	middle, end := screen(40), screen(90)
+	own := newOwnText(GateOpenCode, trimmedLines(empty), nil, message)
+	box, ok := findInputBox(GateOpenCode, trimmedLines(middle))
+	if !ok {
+		t.Fatalf("no box in\n%s", middle)
+	}
+	if whole, coming := box.takes(own); whole || !coming {
+		t.Errorf("middle: whole %v, still coming %v", whole, coming)
+	}
+	pane := &boxPane{before: empty, after: middle}
+	if err := sendTo(pane, GateOpenCode, message); err == nil || len(pane.sent) != 1 {
+		t.Errorf("middle: sent %d, error %v", len(pane.sent), err)
+	}
+	pane = &boxPane{before: empty, after: end}
+	if err := sendTo(pane, GateOpenCode, message); err != nil || len(pane.sent) != 2 {
+		t.Errorf("end: sent %d, error %v", len(pane.sent), err)
+	}
+	other := newOwnText(GateOpenCode, trimmedLines(empty), nil, strings.ReplaceAll(message, "w0060", "x0060"))
+	if whole, coming := box.takes(other); whole || coming {
+		t.Errorf("another text: whole %v, still coming %v", whole, coming)
+	}
+}
+
+// fillOpenCodeBox is an empty OpenCode screen with rows in its box.
+func fillOpenCodeBox(t *testing.T, empty string, rows []string) string {
+	t.Helper()
+	lines := strings.Split(empty, "\n")
+	box, ok := findInputBox(GateOpenCode, trimmedLines(empty))
+	if !ok || !box.isEmpty() {
+		t.Fatalf("no empty box in\n%s", empty)
+	}
+	spine := lines[box.top][:strings.Index(lines[box.top], "┃")] + "┃  "
+	var filled []string
+	for _, row := range rows {
+		filled = append(filled, spine+row)
+	}
+	out := append([]string(nil), lines[:box.top+1]...)
+	out = append(out, filled...)
+	return strings.Join(append(out, lines[box.bottom-2:]...), "\n")
+}
+
+// OpenCode draws its dialogs over the pane and leaves the box in view. A dialog
+// that opens over our typed text gets no Enter: in the palette it would run the
+// highlighted command.
+func TestOpenCodeDialogOverOurText(t *testing.T) {
+	raw, err := os.ReadFile("testdata/input_boxes/opencode-80-rest.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, message := range map[string]string{"own": "hello there", "own24": "undo", "ownhome": "undo", "ownstatus": "hello"} {
+		dialog, err := os.ReadFile("testdata/input_boxes/opencode-" + name + "-dialog.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pane := &boxPane{before: string(raw), after: string(dialog)}
+		if err := sendTo(pane, GateOpenCode, message); !errors.Is(err, ErrInputBoundary) || len(pane.sent) != 1 {
+			t.Errorf("%s: sent %q, error %v", name, pane.sent, err)
+		}
+	}
+}
+
+// The fold marker of a one-line paste does not stand for a short message.
+func TestOpenCodeFoldMarkerOfAShortMessage(t *testing.T) {
+	raw, err := os.ReadFile("testdata/input_boxes/opencode-80-rest.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	folded := fillOpenCodeBox(t, string(raw), []string{"[Pasted ~1 lines]"})
+	for _, tc := range []struct {
+		message string
+		keys    int
+	}{{"ok", 1}, {strings.Repeat("long ", 60), 2}} {
+		pane := &boxPane{before: string(raw), after: folded}
+		if err := sendTo(pane, GateOpenCode, tc.message); len(pane.sent) != tc.keys {
+			t.Errorf("%.10q: sent %d, want %d, error %v", tc.message, len(pane.sent), tc.keys, err)
 		}
 	}
 }

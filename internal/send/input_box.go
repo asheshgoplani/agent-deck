@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
@@ -33,6 +34,9 @@ type boxShape struct {
 	// question is the head of a question drawn in the box's place, where its
 	// options do not read as a menu.
 	question *regexp.Regexp
+	// dialog reports a dialog drawn over the pane while the box stays in view:
+	// the box takes no key then. screen is the capture, with or without colours.
+	dialog func(screen string) bool
 	// fold is the row a long paste becomes, and folds what it can say of text.
 	fold  *regexp.Regexp
 	folds func(text string) []string
@@ -42,8 +46,24 @@ func messageLines(text string) int {
 	return strings.Count(strings.TrimSuffix(text, "\n"), "\n") + 1
 }
 
+// linesOrChars: a line break at the end counts as a line in some programs, and
+// a character is a UTF-16 unit, as in JavaScript.
 func linesOrChars(text string) []string {
-	return []string{fmt.Sprintf("%d lines", messageLines(text)), fmt.Sprintf("%d chars", utf8.RuneCountInString(text))}
+	return []string{
+		fmt.Sprintf("%d lines", messageLines(text)),
+		fmt.Sprintf("%d lines", strings.Count(text, "\n")+1),
+		fmt.Sprintf("%d chars", len(utf16.Encode([]rune(text)))),
+	}
+}
+
+// openCodeFolds: a paste of one or two lines is folded only when it is long, so
+// "[Pasted ~1 lines]" is never a short message of ours.
+func openCodeFolds(text string) []string {
+	const foldedFrom = 100 // seen from 150 characters on
+	if messageLines(text) < 3 && utf8.RuneCountInString(text) < foldedFrom {
+		return nil
+	}
+	return linesOrChars(text)
 }
 
 var inputBoxes = map[string][]boxShape{
@@ -68,6 +88,7 @@ var inputBoxes = map[string][]boxShape{
 		empty:   regexp.MustCompile(`^$`),
 		working: regexp.MustCompile(`(?i)\binterrupt\b|^\s*[○◎◉●]\s`),
 		footer:  2,
+		refused: regexp.MustCompile(`\btext editor\b.*\braw transcript\b`), // after ctrl+x the next key is a command
 		fold:    regexp.MustCompile(`^\[Paste #\d+ - (\d+ lines)\]$`),
 		folds:   linesOrChars,
 	}},
@@ -79,8 +100,9 @@ var inputBoxes = map[string][]boxShape{
 		footer:   3,
 		refused:  regexp.MustCompile(`\besc (?:exit )?shell\b`),
 		question: regexp.MustCompile(`^ *┃ +△ Permission required`),
+		dialog:   openCodeDialog,
 		fold:     regexp.MustCompile(`^\[Pasted ~(\d+ lines)\]$`),
-		folds:    linesOrChars,
+		folds:    openCodeFolds,
 	}},
 }
 
@@ -91,12 +113,19 @@ func boxShapes(tool string) []boxShape {
 	return inputBoxes[tool]
 }
 
+// dialogOver reports a dialog over tool's pane in a capture, colours included.
+func dialogOver(tool, raw string) bool {
+	shapes := boxShapes(tool)
+	return len(shapes) > 0 && shapes[0].dialog != nil && shapes[0].dialog(raw)
+}
+
 // inputBox is a box found in a pane: the text in it, without frame and prompt,
 // and what the rows around it say.
 type inputBox struct {
 	shape       boxShape
 	top, bottom int // the border rows; top is the first row for a box without one
 	text        []string
+	above       []string // rows above the box that start far right of its side
 	below       []string
 	working     bool
 }
@@ -115,8 +144,19 @@ func findInputBox(tool string, lines []string) (inputBox, bool) {
 // of commands or files opens below Gemini's box.
 const boxSearchRows = 16
 
+// overlayIndent tells a panel drawn over the pane from the conversation, which
+// starts at the left side: a numbered list in a reply is no menu.
+const overlayIndent = 8
+
+func (s boxShape) dialogIn(lines []string) bool {
+	return s.dialog != nil && s.dialog(strings.Join(lines, "\n"))
+}
+
 func (s boxShape) find(lines []string) (box inputBox, ok bool) {
 	box.shape = s
+	if s.dialogIn(lines) {
+		return box, false
+	}
 	bottom := -1
 	for i, below := len(lines)-1, 0; i >= 0 && below <= boxSearchRows; i-- {
 		if s.bottom.MatchString(strings.TrimRight(lines[i], " ")) {
@@ -138,6 +178,13 @@ func (s boxShape) find(lines []string) (box inputBox, ok bool) {
 	}
 	if !ok {
 		return box, false
+	}
+	border := lines[bottom]
+	side := len(border) - len(strings.TrimLeft(border, " "))
+	for _, row := range lines[:box.top] {
+		if len(row)-len(strings.TrimLeft(row, " ")) >= side+overlayIndent {
+			box.above = append(box.above, row)
+		}
 	}
 	near := nonBlank(lines[:box.top])
 	if len(near) > s.statusRows {
@@ -254,8 +301,30 @@ func (b inputBox) closed(own *ownText) bool {
 	if _, panel := panelInRows(b.below, make([]bool, len(b.below)), modeDelimited); panel {
 		return true
 	}
-	completes := own != nil && (strings.HasPrefix(own.want, "/") || strings.Contains(own.want, "@"))
-	return len(b.below) > b.shape.footer && !completes
+	if _, panel := panelInRows(b.above, make([]bool, len(b.above)), modeDelimited); panel {
+		return true
+	}
+	return len(b.below) > b.shape.footer && !own.listed(b.below)
+}
+
+// listed reports rows as the program's list for the "/command" or the "@file"
+// our message ends in: one of them names it.
+func (own *ownText) listed(rows []string) bool {
+	if own == nil {
+		return false
+	}
+	words := strings.Fields(own.text)
+	if len(words) == 0 {
+		return false
+	}
+	word := words[len(words)-1]
+	if strings.HasPrefix(words[0], "/") && !strings.Contains(own.text, "\n") {
+		word = words[0]
+	} else if !strings.HasPrefix(word, "@") {
+		return false
+	}
+	word = word[max(strings.LastIndex(word, "/"), strings.LastIndex(word, "@"))+1:]
+	return word != "" && slices.ContainsFunc(rows, func(row string) bool { return strings.Contains(row, word) })
 }
 
 // takes is the verdict for the next key: the program is at rest, and the box
@@ -284,10 +353,31 @@ func (b inputBox) takes(own *ownText) (ok, start bool) {
 		return false, false
 	}
 	// A box scrolled to its end shows the tail of a long message.
-	if len(b.text) >= 3 && utf8.RuneCountInString(shown) >= minTypedBlock && strings.HasSuffix(own.want, shown) {
+	long := len(b.text) >= 3 && utf8.RuneCountInString(shown) >= minTypedBlock
+	if long && strings.HasSuffix(own.want, shown) {
 		return true, false
 	}
-	return false, strings.HasPrefix(own.want, shown)
+	// While a long text is still coming in, a scrolled box shows a piece from
+	// its middle.
+	return false, strings.HasPrefix(own.want, shown) || long && strings.Contains(own.want, shown)
+}
+
+// boxHoldsOwn reports tool's input box holding our whole message, for the
+// tools whose box is read that closely.
+func boxHoldsOwn(tool string, lines []string, own *ownText) bool {
+	if own == nil || own.want == "" {
+		return false
+	}
+	if tool == GateAntigravity {
+		whole, _ := antigravityDraftFooter(lines, own)
+		return whole
+	}
+	box, ok := findInputBox(tool, lines)
+	if !ok || box.isEmpty() {
+		return false
+	}
+	whole, _ := box.takes(own)
+	return whole
 }
 
 // inputBoxRefusal words a refusal before the first key for a tool of the
@@ -303,7 +393,7 @@ func inputBoxRefusal(tool string, lines []string) string {
 	case !ok && questionInBoxPlace(shapes, lines):
 		return "a question is open in the session, nothing was typed"
 	case !ok:
-		return fmt.Sprintf("no ready input prompt before the paste: the pane shows no input box agent-deck knows for %s (it knows the one of %s; check yours with --version)", name, shapes[0].program)
+		return fmt.Sprintf("no ready input prompt before the paste: this screen of %s shows no input box agent-deck knows (tested with %s; your version may differ)", name, shapes[0].program)
 	case box.working:
 		return name + " is working, nothing was typed"
 	case !box.isEmpty():
@@ -332,10 +422,28 @@ func WorkingAtInput(tool, content string) bool {
 	return ok && box.working
 }
 
+// Working reports that content (ANSI stripped) shows tool in a running turn,
+// as far as agent-deck can read it.
+func Working(tool, content string) bool {
+	return WorkingAtInput(tool, content) || paneLooksBusy(content)
+}
+
+// ToolLabel is tool's name in a sentence for a person.
+func ToolLabel(tool string) string {
+	if shapes := boxShapes(tool); len(shapes) > 0 {
+		return shapes[0].program[:strings.LastIndex(shapes[0].program, " ")]
+	}
+	return tool
+}
+
 // readyInputBox reports whether content shows an empty box of tool at rest;
 // known is false when the table has no shape for this pane.
 func readyInputBox(tool, content string) (ready, known bool) {
-	box, ok := findInputBox(strings.ToLower(strings.TrimSpace(tool)), trimmedLines(tmux.StripANSI(content)))
+	tool = strings.ToLower(strings.TrimSpace(tool))
+	if dialogOver(tool, content) {
+		return false, true
+	}
+	box, ok := findInputBox(tool, trimmedLines(tmux.StripANSI(content)))
 	if !ok {
 		return false, false
 	}

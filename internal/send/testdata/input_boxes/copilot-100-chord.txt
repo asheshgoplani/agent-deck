@@ -1,0 +1,36 @@
+ [Current]  Sessions   Issues   Pull requests   Gists
+
+╭────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                │
+│  ╭─╮╭─╮                             │  Getting started                                         │
+│  ╰─╯╰─╯  Copilot v1.0.129 uses AI.  │  Use the tabs above to explore your sessions and pull r… │
+│  █ ▘▝ █  Check for mistakes.        │  /init — Initialize Copilot instructions for this repos… │
+│   ▔▔▔▔                              │  /model — Switch models across providers, or use Auto    │
+│                                                                                                │
+╰────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+ ● No Copilot instructions found for this repository. Run /init to generate them.
+
+ ! Model "lab" is not in the built-in catalog. Using defaults for: prompt tokens
+   (COPILOT_PROVIDER_MAX_PROMPT_TOKENS), output tokens (COPILOT_PROVIDER_MAX_OUTPUT_TOKENS). Run
+    copilot help providers  for configuration details.
+
+ ❯ hello                                                                                     01:30
+
+ LAB-OK
+
+
+
+
+
+
+
+
+
+
+
+ ~/proj [⎇ master%]
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ / commands · ctrl+e text editor · r raw transcript                                             lab

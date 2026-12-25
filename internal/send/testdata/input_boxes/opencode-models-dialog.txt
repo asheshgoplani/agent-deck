@@ -1,0 +1,36 @@
+
+
+
+
+
+
+
+
+
+
+                        Select model                                     esc
+
+                        Search
+
+                        LongCat 2.5 Free                                Free
+                        Flint 40B Free                                  Free
+                        DeepSeek V4.1 Flash Free                        Free
+             ┃          Nemotron 3.5 Super VL Free                      Free
+             ┃  Ask     Beam Free                                       Free
+             ┃          MiMo-V2.6-Flash Free                            Free
+             ┃  Buil    GLM-5.3-Flash Free                              Free
+             ╹▀▀▀▀▀▀    Nemotron 3.5 Lightning Free                     Free    ▀▀▀▀▀▀▀▀
+                        Big Pickle                                      Free    commands
+
+                        lab
+                      ● lab
+
+                        Connect provider ctrl+a  Favorite ctrl+f
+
+
+
+
+
+
+  ~/proj:master                                                                             1.19.6
+

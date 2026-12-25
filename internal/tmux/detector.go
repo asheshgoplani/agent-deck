@@ -1322,7 +1322,7 @@ func hasOpenCodeComposer(content string) bool {
 	// A dialog leaves the composer visible behind its semi-transparent
 	// backdrop, and the transcript beside it keeps its text, so match the
 	// close label anywhere on the row rather than at the line start.
-	if openCodeModalHeader.MatchString(content) {
+	if OpenCodeDialogOpen(content) {
 		return false
 	}
 	lines := recentTailLines(content, 8)
@@ -1352,6 +1352,12 @@ func hasOpenCodeComposer(content string) bool {
 		spines++
 	}
 	return spines >= 3
+}
+
+// OpenCodeDialogOpen reports a dialog drawn over content (ANSI stripped), with
+// the composer possibly still visible around it. The dialog takes the keys.
+func OpenCodeDialogOpen(content string) bool {
+	return openCodeModalHeader.MatchString(content)
 }
 
 // openCodeFrameBorder matches the composer's bottom rule: a left spine and
