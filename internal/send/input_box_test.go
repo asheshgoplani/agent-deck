@@ -296,3 +296,66 @@ func TestOpenCodeFoldMarkerOfAShortMessage(t *testing.T) {
 		}
 	}
 }
+
+// A message that ends in a name these programs open a list for gets a space, so
+// that the Enter sends it. Nothing else is changed.
+func TestANameAtTheEndGetsASpace(t *testing.T) {
+	for message, want := range map[string]string{
+		"read @notes.txt": "read @notes.txt ", "to me@home.example": "to me@home.example ", "fix #12": "fix #12 ",
+		"read @notes.txt ": "read @notes.txt ", "read @notes.txt\n": "read @notes.txt\n", "read @notes.txt please": "read @notes.txt please",
+		"/fork": "/fork ", "/fork now": "/fork now", "/tmp/a": "/tmp/a", "/": "/", "C#": "C#", "": "", " ": " ",
+	} {
+		for _, tool := range []string{GateGemini, "copilot", GateOpenCode, "opencode2", GateAntigravity} {
+			want := want
+			if message == "/fork" && tool != "copilot" && tool != GateAntigravity {
+				want = message // the space would make it a message, not a command
+			}
+			if got := closeNameList(tool, message); got != want {
+				t.Errorf("%s: %q becomes %q, want %q", tool, message, got, want)
+			}
+		}
+		for _, tool := range []string{GateClaude, GateCodex, "pi", "hermes", GateShell, GateCustom, ""} {
+			if got := closeNameList(tool, message); got != message {
+				t.Errorf("%s: %q was changed to %q", tool, message, got)
+			}
+		}
+	}
+}
+
+// The Enter after a "/command" runs the first entry of the open list. It is
+// pressed when that entry is our command, not for a shortened one.
+func TestACommandRunsOnlyItself(t *testing.T) {
+	for _, tc := range []struct {
+		tool, screen, message, sent string
+	}{
+		{GateOpenCode, "status", "/status", "/status"},
+		{GateOpenCode, "fork", "/fork", "/fork"},
+		{GateOpenCode, "sta", "/sta", ""},
+		{GateGemini, "stats", "/stats", "/stats"},
+		{GateGemini, "about", "/about", "/about"},
+		{GateGemini, "sta", "/sta", ""},
+		{"copilot", "usage", "/usage", "/usage "},
+		{"copilot", "fork", "/fork", "/fork "},
+		{"copilot", "nosuch", "/nosuch", "/nosuch "},
+		{"copilot", "usa", "/usa", ""}, // its box shows "/usage"
+	} {
+		read := func(name string) string {
+			raw, err := os.ReadFile("testdata/command_lists/" + tc.tool + "-" + name + ".ansi")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(raw)
+		}
+		pane := &boxPane{before: read("rest"), after: read(tc.screen)}
+		err := sendTo(pane, tc.tool, tc.message)
+		if tc.sent == "" {
+			if err == nil || len(pane.sent) != 1 {
+				t.Errorf("%s %s: sent %q, error %v; want no Enter", tc.tool, tc.message, pane.sent, err)
+			}
+			continue
+		}
+		if err != nil || len(pane.sent) != 2 || pane.sent[0] != tc.sent {
+			t.Errorf("%s %s: sent %q, error %v", tc.tool, tc.message, pane.sent, err)
+		}
+	}
+}

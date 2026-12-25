@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -40,6 +41,9 @@ type boxShape struct {
 	// fold is the row a long paste becomes, and folds what it can say of text.
 	fold  *regexp.Regexp
 	folds func(text string) []string
+	// hint is what the program shows after a command that can take a word:
+	// "/fork [worktree|<name>]". $1 is the command.
+	hint *regexp.Regexp
 }
 
 func messageLines(text string) int {
@@ -91,6 +95,7 @@ var inputBoxes = map[string][]boxShape{
 		refused: regexp.MustCompile(`\btext editor\b.*\braw transcript\b`), // after ctrl+x the next key is a command
 		fold:    regexp.MustCompile(`^\[Paste #\d+ - (\d+ lines)\]$`),
 		folds:   linesOrChars,
+		hint:    regexp.MustCompile(`^(/\S+) (?:\[[^\]]*\]|<[^>]*>)$`),
 	}},
 	GateOpenCode: {{
 		program:  "OpenCode 1.19.6",
@@ -127,6 +132,7 @@ type inputBox struct {
 	text        []string
 	above       []string // rows above the box that start far right of its side
 	below       []string
+	list        []string // the rows of a list that sits on the box
 	working     bool
 }
 
@@ -254,7 +260,11 @@ func (b *inputBox) readSpine(lines []string) bool {
 	for i := b.bottom - 1; i >= 0; i-- {
 		row := cutColumns(lines[i], left, right+1)
 		inner, ok := strings.CutPrefix(row, "┃")
-		if !ok || strings.Contains(inner, "┃") {
+		if entry, _, listed := strings.Cut(inner, "┃"); ok && listed {
+			b.list = append([]string{entry}, b.list...)
+			continue
+		}
+		if !ok || len(b.list) > 0 {
 			break
 		}
 		rows = append([]string{inner}, rows...)
@@ -307,6 +317,60 @@ func (b inputBox) closed(own *ownText) bool {
 	return len(b.below) > b.shape.footer && !own.listed(b.below)
 }
 
+// closeNameList adds a space to a message that ends in an "@file" or a "#12".
+// These programs open a list of names for such a word, and the Enter picks an
+// entry instead of sending the message; the space closes the list. A command
+// of one word gets it too where the program then runs that command and no
+// other; OpenCode would send "/status " to the model, and Gemini lists what
+// can follow it.
+func closeNameList(tool, message string) string {
+	if tool != GateAntigravity && len(boxShapes(tool)) == 0 {
+		return message
+	}
+	words := strings.Fields(message)
+	if len(words) == 0 || !strings.HasSuffix(message, words[len(words)-1]) {
+		return message
+	}
+	last := words[len(words)-1]
+	command := loneCommand(message) != "" && (tool == GateAntigravity || tool == "copilot")
+	if command || strings.Contains(last, "@") || strings.HasPrefix(last, "#") {
+		return message + " "
+	}
+	return message
+}
+
+// loneCommand is the "/command" a message consists of, "" for any other text.
+func loneCommand(message string) string {
+	name, ok := strings.CutPrefix(strings.TrimSpace(message), "/")
+	if !ok || name == "" || strings.ContainsFunc(name, unicode.IsSpace) || strings.Contains(name, "/") {
+		return ""
+	}
+	return "/" + name
+}
+
+// offersAnother is the command the Enter would run or fill in instead of ours,
+// "" when there is none: the first entry of the open list is the chosen one.
+func (b inputBox) offersAnother(command string) string {
+	name := strings.TrimPrefix(command, "/")
+	rows := b.list
+	if len(rows) == 0 && b.shape.over != nil { // Gemini lists below its box
+		rows = b.below
+	}
+	if command == "" || len(rows) == 0 {
+		return ""
+	}
+	fields := strings.Fields(rows[0])
+	if len(fields) == 0 {
+		return ""
+	}
+	entry := strings.TrimPrefix(fields[0], "/")
+	isList := len(b.list) > 0 || len(b.below) > b.shape.footer || strings.HasPrefix(entry, name)
+	if !isList || entry == name {
+		return ""
+	}
+	return strings.TrimSpace(rows[0])
+}
+
 // listed reports rows as the program's list for the "/command" or the "@file"
 // our message ends in: one of them names it.
 func (own *ownText) listed(rows []string) bool {
@@ -341,8 +405,14 @@ func (b inputBox) takes(own *ownText) (ok, start bool) {
 		return false, false
 	}
 	shown := b.holds()
+	command := loneCommand(own.text)
+	if command != "" && b.shape.hint != nil {
+		if m := b.shape.hint.FindStringSubmatch(strings.TrimSpace(strings.Join(b.text, " "))); m != nil {
+			shown = m[1]
+		}
+	}
 	if shown == own.want {
-		return true, false
+		return b.offersAnother(command) == "", false
 	}
 	if m := b.shape.fold.FindStringSubmatch(strings.TrimSpace(strings.Join(b.text, ""))); m != nil {
 		for _, size := range b.shape.folds(own.text) {
@@ -359,7 +429,8 @@ func (b inputBox) takes(own *ownText) (ok, start bool) {
 	}
 	// While a long text is still coming in, a scrolled box shows a piece from
 	// its middle.
-	return false, strings.HasPrefix(own.want, shown) || long && strings.Contains(own.want, shown)
+	return false, strings.HasPrefix(own.want, shown) || long && strings.Contains(own.want, shown) ||
+		command != "" && strings.HasPrefix(shown, own.want) // completed for a moment, until our space is there
 }
 
 // boxHoldsOwn reports tool's input box holding our whole message, for the
@@ -378,6 +449,47 @@ func boxHoldsOwn(tool string, lines []string, own *ownText) bool {
 	}
 	whole, _ := box.takes(own)
 	return whole
+}
+
+// kimiBoxHolds reports want in the frame at the bottom of a Kimi Code 2.11.0
+// pane, alone or after older text: an Enter right after a paste is a line
+// break there.
+func kimiBoxHolds(lines []string, want string) bool {
+	held, inside := "", false
+	for i := len(lines) - 1; i >= 0; i-- {
+		row := strings.TrimSpace(lines[i])
+		switch {
+		case strings.HasPrefix(row, "╰─"):
+			inside = true
+		case strings.HasPrefix(row, "╭─"):
+			return strings.HasSuffix(held, want)
+		case inside:
+			row = strings.TrimSpace(strings.Trim(row, "│"))
+			held = squash(strings.TrimPrefix(row, ">")) + held
+		}
+	}
+	return false
+}
+
+// BoxStillHolds reports, for a tool of the table and for Kimi Code, an input box at rest that
+// holds message in a screen without colours: the Enter has not sent it. A
+// dialog that opened over the pane and took the Enter does not hide the box.
+func BoxStillHolds(tool, content, message string) bool {
+	own := &ownText{want: squash(message), text: message}
+	if own.want == "" {
+		return false
+	}
+	if strings.EqualFold(tool, "kimi") {
+		return kimiBoxHolds(trimmedLines(content), own.want)
+	}
+	for _, shape := range boxShapes(tool) {
+		shape.dialog = nil
+		if box, ok := shape.find(trimmedLines(content)); ok && !box.isEmpty() && !box.working {
+			whole, _ := box.takes(own)
+			return whole || box.holds() == own.want
+		}
+	}
+	return false
 }
 
 // inputBoxRefusal words a refusal before the first key for a tool of the

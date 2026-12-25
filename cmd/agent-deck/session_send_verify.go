@@ -802,6 +802,10 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 			delivery, err := composerHoldsFailure(checks)
 			return reportIfStuck(target, message, opts, delivery, err)
 		}
+		if boxKeptMessage(target, opts.tool, lastContent, message) {
+			delivery, err := composerHoldsFailure(checks)
+			return reportIfStuck(target, message, opts, delivery, err)
+		}
 		return deliveryDelivered, nil
 	}
 
@@ -814,6 +818,24 @@ func verifyContentArrival(target sendRetryTarget, message string, opts sendRetry
 			longestLine, checks)
 	}
 	return deliveryUnverified, nil
+}
+
+// boxKeptWait is how long a box that still holds the message is looked at: a
+// busy program can take the Enter late.
+var boxKeptWait = 10 * time.Second
+
+// boxKeptMessage reports that the input box still holds the message after its
+// Enter, as with a list of files that takes the Enter for itself.
+func boxKeptMessage(target sendRetryTarget, tool, content, message string) bool {
+	for end := time.Now().Add(boxKeptWait); send.BoxStillHolds(tool, content, message); time.Sleep(250 * time.Millisecond) {
+		if time.Now().After(end) {
+			return true
+		}
+		if raw, err := target.CapturePaneFresh(); err == nil {
+			content = tmux.StripANSI(raw)
+		}
+	}
+	return false
 }
 
 // longestMessageLineBytes is the length of the longest line of message.

@@ -783,6 +783,9 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		}
 		if !first {
 			gateLog.Info("input_gate_refused", "tool", g.tool, "stage", stageName(stage), "reason", "input surface not recognised")
+			if box, boxed := findInputBox(g.tool, trimmedLines(content)); boxed && g.own != nil && box.holds() == g.own.want && box.offersAnother(loneCommand(g.own.text)) != "" {
+				return false, refuse(false, fmt.Sprintf("%s lists no command %s first, so the Enter would take another one; write the command out", ToolLabel(g.tool), loneCommand(g.own.text)))
+			}
 		}
 		if first && g.tool == GateAntigravity && antigravityTextWaiting(trimmedLines(content)) {
 			return first, refuse(false, "text is waiting in the input box, send or clear it in the session first")
@@ -1011,6 +1014,7 @@ func (g *GatedPane) SendKeysAndEnterCheckedGuarded(keys string, callerCapture fu
 	if err != nil {
 		return err
 	}
+	keys = closeNameList(g.tool, keys)
 	g.begin(keys)
 	enterNext := false
 	hook := func() error {
