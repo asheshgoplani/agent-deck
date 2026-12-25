@@ -3,6 +3,7 @@ package send
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -167,5 +168,24 @@ func TestInputBoxLastLookBeforeEnter(t *testing.T) {
 	never := &boxPane{before: rest, after: rest}
 	if err := sendTo(never, GateOpenCode, "hello there"); err == nil || len(never.sent) != 1 || !strings.Contains(err.Error(), "typed, not confirmed") {
 		t.Errorf("a text that never shows: sent %q, error %v", never.sent, err)
+	}
+}
+
+// The coloured diff that OpenCode leaves on the screen after it changed a file
+// is no dialog, at every width where a block of it is as wide as one.
+func TestADiffIsNoDialog(t *testing.T) {
+	files, err := filepath.Glob("testdata/diffs/*.ansi")
+	if err != nil || len(files) < 6 {
+		t.Fatalf("%d screens, %v", len(files), err)
+	}
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pane := &boxPane{before: string(raw), after: string(raw)}
+		if err := sendTo(pane, GateOpenCode, "hello there"); len(pane.sent) == 0 {
+			t.Errorf("%s: refused: %v", filepath.Base(f), err)
+		}
 	}
 }

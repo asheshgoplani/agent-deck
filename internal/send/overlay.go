@@ -1,6 +1,7 @@
 package send
 
 import (
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,7 +14,7 @@ import (
 // openCodeDialog reports a dialog of OpenCode over its pane: by the close label
 // in its head, or, where the capture has colours, by its panel, which every
 // dialog of OpenCode has, whatever it says: one background colour over one of
-// three widths, on rows that belong to nothing else.
+// three widths, in the middle of the window.
 func openCodeDialog(screen string) bool {
 	return tmux.OpenCodeDialogOpen(tmux.StripANSI(screen)) || panelOverPane(screen, []int{60, 88, 116})
 }
@@ -23,18 +24,24 @@ func openCodeDialog(screen string) bool {
 const panelRows = 4
 
 // panelOverPane reports at least panelRows rows below each other that hold a
-// run of one background colour, of one of widths columns, at the same place.
-// A run right after a "┃" is a message or the input box, not a panel.
+// run of one background colour, of one of widths columns, at the same place in
+// the middle of the pane. A run at or right after a "┃" is a message, a
+// coloured diff or the input box, not a panel.
 func panelOverPane(raw string, widths []int) bool {
-	background := ""
-	count := map[int]int{} // first column and width of a run -> rows so far
+	background, pane := "", 0
+	var rows [][]colourRun
 	for _, line := range strings.Split(raw, "\n") {
-		var runs [][2]int
-		runs, background = backgroundRuns(line, background)
-		next := map[int]int{}
-		for _, run := range runs {
-			if slices.Contains(widths, run[1]) {
-				key := run[0]*1000 + run[1]
+		var runs []colourRun
+		var columns int
+		runs, background, columns = backgroundRuns(line, background)
+		rows, pane = append(rows, runs), max(pane, columns)
+	}
+	count := map[[2]int]int{} // first column and width of a run -> rows so far
+	for _, runs := range rows {
+		next := map[[2]int]int{}
+		for i, run := range runs {
+			if slices.Contains(widths, run.width) && !run.side && run.centred(pane, runs[:i]) {
+				key := [2]int{run.start, run.width}
 				next[key] = count[key] + 1
 				if next[key] >= panelRows {
 					return true
@@ -46,17 +53,46 @@ func panelOverPane(raw string, widths []int) bool {
 	return false
 }
 
-// backgroundRuns returns the runs {first column, width} of a captured row that
-// have a background colour and do not follow a "┃". The colour carries over
-// from row to row, as tmux writes it.
-func backgroundRuns(line, background string) ([][2]int, string) {
-	var runs [][2]int
-	column, start := 0, 0
+// colourRun is a run of one background colour in a captured row.
+type colourRun struct {
+	start, width int
+	before       string // the row's text left of it
+	side         bool   // it starts at or right after a "┃"
+}
+
+// diffGutter is the row of a diff left of its text: the line number and sign.
+var diffGutter = regexp.MustCompile(`┃ +\d+ [ +-] ?$`)
+
+// centred reports whether r can be a dialog, which OpenCode draws in the middle
+// of the window; the columns of a diff are not. pane is the last column with
+// something in it: at rest up to 2 less than the window, or 23 beside
+// OpenCode's side panel. left is the runs left of r.
+func (r colourRun) centred(pane int, left []colourRun) bool {
+	window := 2*r.start + r.width // if r is in the middle
+	switch {
+	case window < pane-1:
+		return false
+	case window <= pane+4:
+		return true
+	case diffGutter.MatchString(r.before) && r.start+r.width >= pane:
+		return false
+	}
+	return !slices.ContainsFunc(left, func(l colourRun) bool { // two halves, side by side
+		return l.width >= r.width-1 && l.width <= r.width+1
+	})
+}
+
+// backgroundRuns returns the runs of a captured row that have a background
+// colour, that colour at the row's end, and the row's width. The colour
+// carries over from row to row, as tmux writes it.
+func backgroundRuns(line, background string) (runs []colourRun, after string, columns int) {
+	var text strings.Builder
+	start, before := 0, ""
 	run := background // the colour of the run being read
 	afterSide, side := false, false
 	end := func() {
-		if run != "" && column > start && !afterSide {
-			runs = append(runs, [2]int{start, column - start})
+		if run != "" && columns > start {
+			runs = append(runs, colourRun{start: start, width: columns - start, before: before, side: afterSide})
 		}
 	}
 	for line != "" {
@@ -71,19 +107,20 @@ func backgroundRuns(line, background string) ([][2]int, string) {
 			line = rest[stop+1:]
 			continue
 		}
+		r, size := utf8.DecodeRuneInString(line)
 		// Compared at the next character: a reset and the same colour again
 		// is no change.
-		if background != run {
+		if background != run || columns == 0 {
 			end()
-			run, start, afterSide = background, column, side
+			run, start, before, afterSide = background, columns, text.String(), side || r == '┃'
 		}
-		r, size := utf8.DecodeRuneInString(line)
 		line = line[size:]
-		column += runewidth.RuneWidth(r)
+		columns += runewidth.RuneWidth(r)
+		text.WriteRune(r)
 		side = r == '┃'
 	}
 	end()
-	return runs, background
+	return runs, background, columns
 }
 
 // backgroundAfter is the background colour after one SGR sequence; "" is the
