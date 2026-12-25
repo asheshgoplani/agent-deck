@@ -47,4 +47,4 @@ Run this command?
   4. No, cancel
 
   ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
-esc to cancel                                                                                                                                              Gemini 3.1 Pro · ⚑ 1 needs you · alt+[ agents
+esc to cancel                                                                                                                                              Model A        · ⚑ 1 needs you · alt+[ agents

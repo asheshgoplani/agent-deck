@@ -12,15 +12,15 @@
 
                         Search
 
-                        LongCat 2.5 Free                                Free
-                        Flint 40B Free                                  Free
-                        DeepSeek V4.1 Flash Free                        Free
-             ┃          Nemotron 3.5 Super VL Free                      Free
-             ┃  Ask     Beam Free                                       Free
-             ┃          MiMo-V2.6-Flash Free                            Free
-             ┃  Buil    GLM-5.3-Flash Free                              Free
-             ╹▀▀▀▀▀▀    Nemotron 3.5 Lightning Free                     Free    ▀▀▀▀▀▀▀▀
-                        Big Pickle                                      Free    commands
+                        Model K     Free                                Free
+                        Model L   Free                                  Free
+                        Model D             Free                        Free
+             ┃          Model E               Free                      Free
+             ┃  Ask     Mode Free                                       Free
+             ┃          Model F         Free                            Free
+             ┃  Buil    Model G       Free                              Free
+             ╹▀▀▀▀▀▀    Model H                Free                     Free    ▀▀▀▀▀▀▀▀
+                        Model I                                         Free    commands
 
                         lab
                       ● lab

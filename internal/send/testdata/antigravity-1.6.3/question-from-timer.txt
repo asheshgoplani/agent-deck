@@ -1,7 +1,7 @@
 
       ▄▀▀▄        Antigravity CLI 1.6.3
      ▀▀▀▀▀▀       Enterprise Gateway
-    ▀▀▀▀▀▀▀▀      Gemini 3.1 Pro
+    ▀▀▀▀▀▀▀▀      Model A       
    ▄▀▀    ▀▀▄     /lab/lab/agy/proj
   ▄▀▀      ▀▀▄
 
@@ -27,4 +27,4 @@ Run this command?
   4. No, cancel
 
   ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
-esc to cancel                                                                                                                                                                             Gemini 3.1 Pro
+esc to cancel                                                                                                                                                                             Model A       
