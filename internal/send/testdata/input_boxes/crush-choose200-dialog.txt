@@ -1,0 +1,50 @@
+
+ │ please ask it quc200                                                                                                                                                 ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+                                                                                                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   ● Question Which colour do you want? (took=4s)                                                                                                                        Charm™                v1.2.1
+                                                                                                                                                                        ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+   Running 5s...                                                                                                                                                        █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█
+                                                                                                                                                                         ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀
+                                                                                                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+
+                                                                                                                                                                        LAB-OK
+
+                                                                                                                                                                        master
+                                                                                                                                                                        ~/proj
+
+                                                                                                                                                                        ◇ lab via lab
+                                                                                                                                                                          0% (2) $0.00
+
+                                                                                                                                                                        Modified Files ──────────────
+
+                                                                                                                                                                        None
+
+                                                                                                                                                                        LSPs ────────────────────────
+
+                                                                                                                                                                        None
+
+                                                                                                                                                                        MCPs ────────────────────────
+
+                                                                                                                                                                        None
+
+                                                                                                                                                                        Skills ──────────────────────
+
+                                                                                                                                                                        ● crush-config
+                                                                                                                                                                        ● crush-hooks
+                                                                                                                                                                        ● jq
+
+
+
+
+
+
+  ?  Which colour do you want?
+
+ ┃ Colour label
+
+   Colour label
+
+   > Something else?
+
+  ▼ NORMAL   [ prev tab • ] next tab • ↑ up • ↓ down • enter select • 1-2 quick select • alt+n note • esc cancel
+

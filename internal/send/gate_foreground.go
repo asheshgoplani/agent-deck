@@ -42,6 +42,20 @@ func (g *GatedPane) refuseShellForeground(t gatedTransport, stage gateStage) err
 	return &InputBoundaryError{Typed: typed || stage == stageEnter, Reason: reason + " (checked before " + stageName(stage) + ")"}
 }
 
+// nameLeftoverShell rewords the refusal of a screen without Crush's input box
+// when Crush has ended and left a shell: no dialog is open there.
+func (g *GatedPane) nameLeftoverShell(t gatedTransport, err error) error {
+	var refused *InputBoundaryError
+	reader, ok := t.(foregroundShellReader)
+	if !ok || g.tool != GateCrush || !errors.As(err, &refused) || !refused.Menu {
+		return err
+	}
+	if shell, readErr := reader.ForegroundShell(g.tool); readErr != nil || shell == "" {
+		return err
+	}
+	return &InputBoundaryError{Typed: refused.Typed, Reason: shellForegroundReason(reader, g.tool)}
+}
+
 // shellForegroundReason says why keys meant for gate family tool must not go
 // into the pane, or "". A shell session is not checked. A custom tool is
 // checked only when its configured command visibly falls back to a shell

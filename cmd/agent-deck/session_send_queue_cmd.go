@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -159,7 +160,7 @@ func ledgerQueuedSend(r *sendqueue.Record, inboxOwned bool) {
 // types anything itself; it returns at once.
 // queueSend reports replayed=true when an --idempotency-key matched a send
 // queued earlier: nothing new was queued, and the caller counts no send.
-func queueSend(profile string, storage *session.Storage, inst *session.Instance, message string, images []string, tagged bool, ledgerSender string, requireInputPrompt, ignoreBudget bool, idempotencyKey string, out *CLIOutput) (replayed bool) {
+func queueSend(profile string, storage *session.Storage, inst *session.Instance, message string, images []string, tagged bool, ledgerSender string, requireInputPrompt, ignoreBudget bool, idempotencyKey, held string, out *CLIOutput) (replayed bool) {
 	now := time.Now()
 	status := "unknown"
 	s := sendqueue.Send{
@@ -213,6 +214,10 @@ func queueSend(profile string, storage *session.Storage, inst *session.Instance,
 	fields := queuedSendFields(rec)
 	fields["tagged"] = tagged
 	summary := fmt.Sprintf("Queued %s for '%s' (%s)", rec.SendID, inst.Title, status)
+	if held != "" {
+		fields["held"] = held
+		summary = fmt.Sprintf("Queued %s for '%s': goes out when %s is done (%s)", rec.SendID, inst.Title, send.ToolLabel(inst.Tool), held)
+	}
 	out.Success(summary, fields)
 	out.QuietNotice(summary + "; not delivered yet, see session send-status")
 	return false
@@ -348,7 +353,9 @@ func handleSessionSendStatus(profile string, args []string) {
 		fmt.Println("in the transcript (the row id recall timeline/follow use). Exit 0 when found, 2 for an unknown id.")
 		fmt.Println()
 		fmt.Println("landed is reported only on transcript evidence (a user row, or a queued message absorbed")
-		fmt.Println("into the turn). failed means nothing was typed, so resending is safe. A send whose outcome")
+		fmt.Println("into the turn). failed means not delivered: resending is safe only when nothing was typed. With")
+		fmt.Println("the reason \"typed, not submitted\" the text may still be in the input box: look at the session")
+		fmt.Println("before you send it again. A send whose outcome")
 		fmt.Println("could not be proven settles as typed/submitted (settled: true) and is never typed again.")
 		fmt.Println("uncertain means the attempt left no evidence (the delivering child left no result, as when the")
 		fmt.Println("worker restarted mid-send): it may or may not have been typed, is never typed again, and lands")
@@ -616,6 +623,7 @@ const (
 	childTyped     childOutcome = iota // exit 0: typed, submission not confirmed
 	childSubmitted                     // exit 0 with confirmed submission
 	childNotSent                       // refused before typing: safe to retry
+	childRefused                       // refused before typing, now and later
 	childUnknown                       // anything else: may have been typed
 )
 
@@ -639,8 +647,8 @@ const codexUnavailableRefusalLimit = 5
 // classifyChild reads a `session send --json` result. Only a refusal that
 // guarantees nothing was typed may be retried. Every other failure — an open
 // menu, a readiness timeout, no_evidence, a crash — may have typed the text,
-// so it is never reported failed (a client that resends on failed would
-// double the message): it settles as typed and the transcript decides.
+// so it settles as typed and the transcript decides. The exception is in
+// applyChildResult: typed, not submitted, in a program without a transcript.
 func classifyChild(result map[string]interface{}, code int) (childOutcome, string) {
 	delivery, _ := result["delivery"].(string)
 	success, _ := result["success"].(bool)
@@ -649,6 +657,10 @@ func classifyChild(result map[string]interface{}, code int) (childOutcome, strin
 			return childSubmitted, ""
 		}
 		return childTyped, ""
+	}
+	if final, _ := result["final"].(bool); final {
+		reason, _ := result["error"].(string)
+		return childRefused, reason
 	}
 	if notSentDeliveries[delivery] {
 		return childNotSent, delivery
@@ -778,12 +790,35 @@ func deliverQueuedMode(profile, dir string, rec *sendqueue.Record, watch bool) {
 				fail("target stayed busy past the retry budget")
 				return
 			}
-			_ = set(func(r *sendqueue.Record) { r.TargetStatus = status })
+			reason := rec.Reason
+			if session.HoldsWhileWorking(inst.Tool) {
+				reason = waitsReason(cmp.Or(holdReason(inst), "a turn is running"))
+			}
+			_ = set(func(r *sendqueue.Record) { r.TargetStatus, r.Reason = status, reason })
 			sleepUnlessQueueControl(dir, rec.SessionID, poll)
 			continue
 		}
+		if why := holdReason(inst); why != "" {
+			if pastDeadline() {
+				fail("not delivered before the retry budget ran out: " + why + " in this session")
+				return
+			}
+			if reason := waitsReason(why); rec.Reason != reason || rec.TargetStatus != status {
+				_ = set(func(r *sendqueue.Record) { r.TargetStatus, r.Reason = status, reason })
+			}
+			sleepUnlessQueueControl(dir, rec.SessionID, poll)
+			continue
+		}
+		if strings.HasPrefix(rec.Reason, waitsPrefix) {
+			_ = set(func(r *sendqueue.Record) { r.Reason = "" })
+		}
 		if processQueueControl(profile, dir, rec) {
 			continue
+		}
+		if session.HoldsWhileWorking(inst.Tool) && pastDeadline() {
+			// Left behind by a worker that died: nobody expects it any more.
+			fail("not delivered before the retry budget ran out")
+			return
 		}
 		path := session.LiveTranscriptPath(inst, instances)
 		var from int64
@@ -842,6 +877,52 @@ func handoffSuccessor(instances []*session.Instance, inst *session.Instance) *se
 		next = s.SupersededByThreadSafe()
 	}
 	return nil
+}
+
+const waitsPrefix = "waits: "
+
+// waitsReason is a held record's Reason while its tool takes no message.
+func waitsReason(why string) string { return waitsPrefix + why + " in this session" }
+
+// holdReason is why inst's tool takes no message now by its own rule
+// (session.HoldsWhileWorking), "" when it does or has no rule. Tests replace
+// it.
+var holdReason = func(inst *session.Instance) string {
+	if !session.HoldsWhileWorking(inst.Tool) {
+		return ""
+	}
+	pane := inst.GetTmuxSession()
+	if pane == nil {
+		return "its screen cannot be read"
+	}
+	return session.GatedPane(pane, inst.Tool).HoldReason()
+}
+
+// holdForQueue is why a send that would be typed at once has to wait in the
+// queue: the tool's own rule, or older messages that still wait there. "" for
+// every tool without a rule.
+func holdForQueue(storage *session.Storage, inst *session.Instance) string {
+	if !session.HoldsWhileWorking(inst.Tool) {
+		return ""
+	}
+	if why := holdReason(inst); why != "" {
+		return why
+	}
+	return olderMessages(storage, inst)
+}
+
+// olderMessages is why a direct send has to let the queue go first.
+func olderMessages(storage *session.Storage, inst *session.Instance) string {
+	recs, err := sendqueue.List(sendQueueDir(storage), inst.ID)
+	if err != nil {
+		return "the queue cannot be read"
+	}
+	for _, r := range recs {
+		if r.State == sendqueue.StateQueued || r.State == sendqueue.StateTyping {
+			return "older messages are waiting"
+		}
+	}
+	return ""
 }
 
 func shouldWaitForIdle(tool, status string) bool {
@@ -991,6 +1072,8 @@ func applyChildResult(rec *sendqueue.Record, result map[string]interface{}, code
 			} else {
 				r.Verdict = "unknown"
 			}
+		case childRefused:
+			r.State, r.Reason, r.Verdict = sendqueue.StateFailed, reason, "unknown"
 		case childNotSent:
 			r.State, r.Reason, r.Verdict = sendqueue.StateQueued, "retrying: "+reason, "queued"
 			streak := r.UnavailableRefusals + 1
@@ -1005,6 +1088,11 @@ func applyChildResult(rec *sendqueue.Record, result map[string]interface{}, code
 				}
 			}
 		default:
+			if result["delivery"] == deliveryTypedNotSubmitted && !query.SupportsDirectRows(session.RowsHarness(r.Tool)) {
+				// No Enter went out, and no transcript will tell whether a person pressed it.
+				r.State, r.Reason, r.Verdict = sendqueue.StateFailed, "typed, not submitted: "+strings.TrimPrefix(reason, deliveryTypedNotSubmitted+": "), "unknown"
+				return
+			}
 			r.State, r.Reason, r.Verdict = sendqueue.StateTyped, "outcome unknown ("+reason+"); not retyped, watching the transcript", "unknown"
 		}
 	})

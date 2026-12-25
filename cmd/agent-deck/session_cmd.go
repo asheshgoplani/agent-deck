@@ -851,7 +851,8 @@ const (
 	// narrow "we could not tell" bucket, not the catch-all it used to be:
 	// a send only lands here when the payload is small enough that the
 	// canonical-overflow failure mode cannot apply and it carries no token
-	// distinctive enough to look for in the pane.
+	// distinctive enough to look for in the pane. With an error it is a message
+	// whose one Enter went out while the input box went on showing it.
 	deliveryUnverified = "unverified"
 	// deliveryDelivered: the message body reached the target pane and Enter
 	// was sent, and nothing positive was observed either way afterwards —
@@ -876,8 +877,8 @@ const (
 	// deliveryPaneGone: the target pane disappeared during verification.
 	// Positive evidence: nonzero exit.
 	deliveryPaneGone = "pane_gone"
-	// deliveryTypedNotSubmitted: the message body is still sitting unsent in
-	// the composer after the bounded Enter-retry budget (issue #1413).
+	// deliveryTypedNotSubmitted: the message body is in the composer and no
+	// Enter went out for it (issue #1413).
 	deliveryTypedNotSubmitted = "typed_not_submitted"
 	// deliveryNoEvidence: no positive delivery signal was ever observed
 	// (issue #876 silent-drop classification).

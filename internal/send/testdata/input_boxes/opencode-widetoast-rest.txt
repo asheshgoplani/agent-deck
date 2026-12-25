@@ -1,0 +1,50 @@
+
+  ┃                                                                                                                                                             LAB-OK
+  ┃  hello                                                                                                                ┃                                ┃
+  ┃                                                                                                                       ┃  Message copied to clipboard!  ┃    Context
+                                                                                                                          ┃                                ┃    2 tokens
+     LAB-OK                                                                                                                                                     0% used
+                                                                                                                                                                $0.00 spent
+     ▣  Build · lab · 2.8s
+                                                                                                                                                                LSP
+                                                                                                                                                                LSPs are disabled
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · lab lab                                                                                                                                            ~/proj:master
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/lab/homexxxxxxxxxxxxxxxxxxxxx/proj                                                                                                2  ctrl+p commands    • OpenCode 1.19.6
+

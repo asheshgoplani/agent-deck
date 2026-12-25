@@ -268,6 +268,8 @@ func ompFrame(t *testing.T) func(string) string {
 		if in == "" {
 			return idle
 		}
+		// A further row stands behind three spaces in the colour of the frame.
+		in = strings.ReplaceAll(in, "\n", "\n\x1b[38;2;0;180;255m   \x1b[38;2;229;229;231m")
 		return strings.Replace(typed, "run the tests", in, 1)
 	}
 }

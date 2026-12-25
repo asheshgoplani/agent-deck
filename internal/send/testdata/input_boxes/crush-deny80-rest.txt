@@ -1,0 +1,24 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+ │ please run it mkA80
+
+   × Bash make a file (took=6s)
+
+     touch /tmp/lab/made-mkA80
+
+    WARN  Permission denied.
+
+   ◇ lab via lab in 6s • 03:21 ──────────────────────────────────────────────
+
+
+
+
+
+
+   > Ready?
+ :::
+ :::
+
+  ▼ NORMAL   tab focus chat • shift+tab mode • / or ctrl+p commands …
+

@@ -29,7 +29,7 @@ func InputGateTool(tool string) string {
 	}
 	t := strings.ToLower(strings.TrimSpace(tool))
 	switch t {
-	case send.GateGemini, send.GateOpenCode, "opencode2", "cursor", "deepseek", "omp":
+	case send.GateGemini, send.GateOpenCode, "opencode2", send.GateCrush, "cursor", "deepseek", "omp":
 		return t
 	case "", send.GateShell:
 		return send.GateShell
@@ -40,6 +40,15 @@ func InputGateTool(tool string) string {
 		return t
 	}
 	return send.GateCustom
+}
+
+// MessageRefusal refuses a message that tool would not take as a message
+// (send.MessageRefusal), before it is queued or typed.
+func MessageRefusal(tool, message string) error {
+	if isHermesTool(tool) {
+		return send.MessageRefusal("hermes", message)
+	}
+	return send.MessageRefusal(InputGateTool(tool), message)
 }
 
 var customGateWarned sync.Map
@@ -72,14 +81,23 @@ func GatedPane(target any, tool string) *send.GatedPane {
 	if cfg, err := LoadUserConfig(); err == nil {
 		g.SetEchoWait(cfg.GetSendEchoWait())
 	}
+	if HoldsWhileWorking(tool) {
+		g.SetHermes()
+	}
 	return g
+}
+
+// HoldsWhileWorking reports a tool that is sent a message only at rest: a send
+// that meets it working waits in the queue. Measured with Hermes 0.21.7.
+func HoldsWhileWorking(tool string) bool {
+	return isHermesTool(tool)
 }
 
 // composerReaderFamily: families judged by a composer reader of their own,
 // not by prompt patterns.
 func composerReaderFamily(family string) bool {
 	switch family {
-	case send.GateClaude, send.GateCodex, send.GateGemini, send.GateAntigravity, send.GateOpenCode, "opencode2", "cursor", "deepseek", "omp", "devin":
+	case send.GateClaude, send.GateCodex, send.GateGemini, send.GateAntigravity, send.GateOpenCode, "opencode2", send.GateCrush, "cursor", "deepseek", "omp", "devin":
 		return true
 	}
 	return false

@@ -1,0 +1,36 @@
+
+
+
+
+
+
+
+
+
+
+          Sessions                                                                     esc
+
+          Search
+
+
+          No results found
+
+          pin/unpin ctrl+f  delete ctrl+d  rename ctrl+r
+
+             ┃
+             ┃  Build · lab lab
+             ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+                                                             tab agents  ctrl+p commands
+
+
+
+
+
+
+
+
+
+
+
+  ~/proj:master                                                                             1.19.6
+

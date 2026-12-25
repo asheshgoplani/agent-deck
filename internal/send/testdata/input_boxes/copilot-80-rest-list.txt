@@ -1,0 +1,24 @@
+ [Current]  Sessions   Issues   Pull requests   Gists
+
+ ● No Copilot instructions found for this repository. Run /init to generate    ┃
+   them.                                                                       ┃
+                                                                               ┃
+ ! Model "lab" is not in the built-in catalog. Using defaults for: prompt      ┃
+   tokens (COPILOT_PROVIDER_MAX_PROMPT_TOKENS), output tokens                  ┃
+   (COPILOT_PROVIDER_MAX_OUTPUT_TOKENS). Run  copilot help providers  for      ┃
+   configuration details.                                                      ┃
+                                                                               ┃
+ ❯ say hello by hand                                                     23:54 ┃
+                                                                               ┃
+ LAB-OK                                                                        ┃
+                                                                               ┃
+┃ ❯ /add-dir                            Allow file access to a directory and lo…
+┃   /after                              Schedule a one-shot prompt, skill, or s…
+┃   /agent                              Browse and select agents: /agent [name]
+┃   /ahp                                Agent Host Protocol: manage the hosts y…
+┃   /allow-all                          Enable all permissions (tools, paths, a…
+┃   /app                                Prefer a visual workspace? Try out the …
+────────────────────────────────────────────────────────────────────────────────
+❯ /add-dir
+────────────────────────────────────────────────────────────────────────────────
+ Interactive · Manual Approval · /help show help                            lab

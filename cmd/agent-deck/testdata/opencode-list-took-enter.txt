@@ -1,0 +1,50 @@
+
+  ┃                                                                                                                                                             LAB-OK
+  ┃  say xqopencodefirst  xqopencodeEfirst
+  ┃                                                                                                                                                             Context
+                                                                                                                                                                2 tokens
+     LAB-OK                                                                                                                                                     0% used
+                                                                                                                                                                $0.00 spent
+     ▣  Build · lab · 1.0s
+                                                                                                                                                                LSP
+  ┃                                                                                                                                                             LSPs are disabled
+  ┃  say xqopencodenext2  xqopencodeEnext2
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 342ms
+
+  ┃
+  ┃  say xqopencodenext2  xqopencodeEnext2
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 356ms
+
+  ┃
+  ┃  say xqopencodenext2  xqopencodeEnext2
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 337ms
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃  say xqopencodeat xqopencodeEat @notes.txt
+  ┃
+  ┃  Build · lab lab                                                                                                                                            ~/proj:master
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/lab/home-opencode-list1/proj                                                                                                      2  ctrl+p commands    • OpenCode 1.19.6
+

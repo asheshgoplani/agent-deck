@@ -1,0 +1,24 @@
+
+    Tip: Start your prompt with `!` to run it as bash — `!!` runs it without
+                          adding the output to context
+
+
+
+ please run it mk47n1_80x24
+
+
+╭──────────────────────────────────────────────────────────────────────────────╮
+│   ✎ touch /tmp/lab/made-mk47n1_80x24                                         │
+╰─── elapsed 1.0s ─────────────────────────────────────────────────────────────╯
+
+  ⎋ Working…                                                              LAB-OK
+╭─ Allow tool: bash ───────────────────────────────────────────────────────────╮
+│ Command: touch /tmp/lab/made-mk47n1_80x24                                    │
+│ ❯ Approve                                                                    │
+│   Approve bash for this session                                              │
+│   Deny                                                                       │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny · Ctrl+O details · t… │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ ⠸ 2s > ◒ lab > 🗑 lab/home-omp-47-80x24/proj > ⑂ master ?1 ▶─0.0%──────╎─┃─128K─
+╰─

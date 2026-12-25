@@ -1,0 +1,40 @@
+
+           [1mClaude Code
+[0m[38;5;174m[49m ▐[48;5;16m▛███▛█[39m[49m   [38;5;248mv2.1.357
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;248mModel J 
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;248mAPI Usage Billing
+[39m           [38;5;248m~/proj
+
+
+[48;5;236m❯ [38;5;231mplease run it claude_30[39m
+
+[38;5;248m[49m [39m Making a file
+[38;5;248m  ⎿  $ touch
+[39m     [38;5;248m/tmp/lab/made-claude_30
+
+
+
+
+
+[38;5;153m──────────────────────────────
+[39m [1m[38;5;153mBash command
+[0m[39m[49m [38;5;248mmake a file
+[39m
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m touch
+  /tmp/lab/made-claude_30
+[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+[39m
+ Do you want to proceed?
+ [38;5;153m❯[39m [38;5;248m1. [38;5;153mYes[39m
+   [38;5;248m2. [39mYes, and always allow
+      access to [1m/tmp/lab[0m[39m[49m from
+      this project
+   [38;5;248m3. [39mYes, and switch to auto
+      mode[38;5;248m · auto mode
+[39m      [38;5;248mhandles these prompts
+[39m      [38;5;248mfor you[39m
+   [38;5;248m4. [39mNo
+
+ [38;5;248mtab to amend · esc to cancel[39m
+[38;5;244m────────────────────────── s ─

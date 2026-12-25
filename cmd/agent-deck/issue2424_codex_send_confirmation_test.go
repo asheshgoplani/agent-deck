@@ -105,7 +105,7 @@ func TestIssue2424_CodexSendConfirmation(t *testing.T) {
 			status:   "waiting",
 			baseline: issue2424CodexPane(nil, ""),
 			frames:   []string{issue2424CodexPane(nil, msg)},
-			want:     deliveryTypedNotSubmitted,
+			want:     deliveryUnverified,
 			wantErr:  true,
 		},
 		{
@@ -113,7 +113,7 @@ func TestIssue2424_CodexSendConfirmation(t *testing.T) {
 			status:   "active",
 			baseline: issue2424CodexPane([]string{issue2424Working("3m 30s")}, ""),
 			frames:   []string{issue2424CodexPane([]string{issue2424Working("3m 32s")}, msg)},
-			want:     deliveryTypedNotSubmitted,
+			want:     deliveryUnverified,
 			wantErr:  true,
 		},
 	}
@@ -137,8 +137,11 @@ func TestIssue2424_CodexSendConfirmation(t *testing.T) {
 			}
 			fields := res.jsonFields()
 			wantConfirmation, wantSubmitted := "failed", false
-			if c.want == deliverySubmitted {
+			switch c.want {
+			case deliverySubmitted:
 				wantConfirmation, wantSubmitted = "confirmed", true
+			case deliveryUnverified:
+				wantConfirmation = "unknown"
 			}
 			if fields["delivery"] != c.want || fields["confirmation"] != wantConfirmation || fields["submitted"] != wantSubmitted {
 				t.Fatalf("--json fields = %v, want delivery=%s confirmation=%s submitted=%v", fields, c.want, wantConfirmation, wantSubmitted)

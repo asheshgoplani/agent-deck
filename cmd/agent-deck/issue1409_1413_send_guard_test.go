@@ -37,11 +37,10 @@ func claudeComposer(text string) string {
 
 // --- #1413: sendWithRetryTarget reports a delivery status -------------------
 
-func TestSendWithRetryTarget_TypedNotSubmitted_ErrorsWithStatus(t *testing.T) {
+func TestSendWithRetryTarget_NotConfirmed_ErrorsWithStatus(t *testing.T) {
 	const msg = "instruct the worker to re-run CI now"
-	// The composer holds the sent message for the whole budget: every check
-	// re-presses Enter, and exhaustion must classify the result as
-	// typed_not_submitted instead of silently succeeding (issue #1413).
+	// The composer shows the sent message for the whole budget, after its Enter:
+	// that is reported as unverified instead of silently succeeding (issue #1413).
 	mock := &mockSendRetryTarget{
 		statuses: []string{"waiting"},
 		panes:    []string{claudeComposer(msg)},
@@ -50,17 +49,16 @@ func TestSendWithRetryTarget_TypedNotSubmitted_ErrorsWithStatus(t *testing.T) {
 		maxRetries: 6, checkDelay: 0, verifyDelivery: true,
 	})
 	if err == nil {
-		t.Fatal("issue #1413: typed-but-unsubmitted message must surface an error, got nil")
+		t.Fatal("issue #1413: a message that stays in the box must surface an error, got nil")
 	}
-	if delivery != deliveryTypedNotSubmitted {
-		t.Fatalf("delivery status: want %q, got %q", deliveryTypedNotSubmitted, delivery)
+	if delivery != deliveryUnverified {
+		t.Fatalf("delivery status: want %q, got %q", deliveryUnverified, delivery)
 	}
-	if !strings.Contains(err.Error(), "not submitted") {
-		t.Errorf("error should describe the unsubmitted state, got: %v", err)
+	if !errors.Is(err, errEnterNotConfirmed) {
+		t.Errorf("error should say that Enter was pressed and is not confirmed, got: %v", err)
 	}
-	// Bounded Enter retries: one per check while the unsent prompt is shown.
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 6 {
-		t.Errorf("expected 6 bounded Enter retries, got %d", got)
+	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 0 {
+		t.Errorf("expected no further Enter, got %d", got)
 	}
 }
 

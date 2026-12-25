@@ -46,70 +46,26 @@ func paneMarkerComposer() string {
 const multiLineLaunchPrompt = "/superpowers:writing-skills\n" +
 	"Write a skill for seeded data.\n\n## Final step\nPrint the sentinel when done."
 
-// TestIssue1855_LaunchRecoveryNudgesItsOwnPasteMarker: with the pre-send
-// provenance passed through, our own collapse marker is attributable, so the
-// recovery fires — as a bare Enter, not a retype.
-func TestIssue1855_LaunchRecoveryNudgesItsOwnPasteMarker(t *testing.T) {
-	mock := &mockSendRetryTarget{panes: []string{paneMarkerComposer()}}
-	var warn bytes.Buffer
-
-	verifyPromptConsumedAfterLaunchAttributed(
-		mock, "claude", multiLineLaunchPrompt, true,
-		5*time.Millisecond, time.Millisecond, &warn)
-
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 1 {
-		t.Fatalf("issue #1855: an attributable paste marker must be recovered with exactly one bare Enter, got %d", got)
-	}
-	if got := atomic.LoadInt32(&mock.sendKeysCalls); got != 0 {
-		t.Fatalf("issue #1855: the body already arrived behind the marker — retyping it would submit two copies of the prompt; got %d retypes", got)
-	}
-	if strings.Contains(warn.String(), "unattributable") {
-		t.Fatalf("our own paste marker must not be reported as unattributable content: %q", warn.String())
-	}
-}
-
-// TestIssue1855_LaunchRecoveryWithholdsForeignPasteMarker is the other
-// direction, and the reason the provenance is a parameter rather than an
-// assumption: with no pre-send evidence, a marker in the composer may be a
-// foreign paste, and #1777 requires the retry to be withheld rather than
-// submit text nobody authored.
-func TestIssue1855_LaunchRecoveryWithholdsForeignPasteMarker(t *testing.T) {
-	mock := &mockSendRetryTarget{panes: []string{paneMarkerComposer()}}
-	var warn bytes.Buffer
-
-	verifyPromptConsumedAfterLaunchAttributed(
-		mock, "claude", multiLineLaunchPrompt, false,
-		5*time.Millisecond, time.Millisecond, &warn)
-
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 0 {
-		t.Fatalf("#1777: an unattributable paste marker must never be nudged, got %d Enter presses", got)
-	}
-	if got := atomic.LoadInt32(&mock.sendKeysCalls); got != 0 {
-		t.Fatalf("#1777: an unattributable composer must not be retyped into, got %d retypes", got)
-	}
-	if !strings.Contains(warn.String(), "unattributable") {
-		t.Fatalf("withholding the retry must be surfaced to the operator, got %q", warn.String())
-	}
-}
-
-// TestIssue1855_LaunchRecoveryStillRetypesAnUnsentPlainPrompt pins that the
-// bare-Enter branch is scoped to the marker case only: when the composer holds
-// the prompt as plain text (a single-line prompt, which still takes the
-// unframed send-keys path), the historical retype-and-submit recovery is
-// unchanged.
-func TestIssue1855_LaunchRecoveryStillRetypesAnUnsentPlainPrompt(t *testing.T) {
+// TestLaunchPromptCheckPressesNoKey: the launch prompt got its one Enter with the
+// send; the check after it only looks, whatever the input box shows, and warns.
+func TestLaunchPromptCheckPressesNoKey(t *testing.T) {
 	const prompt = "explain the transport fork in detail"
-	mock := &mockSendRetryTarget{panes: []string{paneUnsent(prompt)}}
-	var warn bytes.Buffer
-
-	verifyPromptConsumedAfterLaunchAttributed(
-		mock, "claude", prompt, true,
-		5*time.Millisecond, time.Millisecond, &warn)
-
-	if got := atomic.LoadInt32(&mock.sendKeysCalls); got != 1 {
-		t.Fatalf("a plainly-visible unsent prompt must still be recovered by one retype, got %d", got)
-	}
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 0 {
-		t.Fatalf("the bare-Enter branch must be scoped to the paste-marker case, got %d bare Enters", got)
+	for name, tc := range map[string]struct{ message, pane string }{
+		"paste label": {multiLineLaunchPrompt, paneMarkerComposer()},
+		"plain text":  {prompt, paneUnsent(prompt)},
+		"other text":  {prompt, paneUnsent("a person's own words")},
+		"no box":      {prompt, "Starting Claude Code…\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mock := &mockSendRetryTarget{panes: []string{tc.pane}}
+			var warn bytes.Buffer
+			verifyPromptConsumedAfterLaunch(mock, tc.message, 5*time.Millisecond, time.Millisecond, &warn)
+			if enters, typed := atomic.LoadInt32(&mock.sendEnterCalls), atomic.LoadInt32(&mock.sendKeysCalls); enters != 0 || typed != 0 {
+				t.Errorf("%d Enters and %d messages typed, want none", enters, typed)
+			}
+			if !strings.Contains(warn.String(), "Look at the session before you send it again") {
+				t.Errorf("warning = %q", warn.String())
+			}
+		})
 	}
 }

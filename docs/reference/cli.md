@@ -4985,7 +4985,9 @@ with reason, target_status, attempts, and landed_row_id/landed_at once the text 
 in the transcript (the row id recall timeline/follow use). Exit 0 when found, 2 for an unknown id.
 
 landed is reported only on transcript evidence (a user row, or a queued message absorbed
-into the turn). failed means nothing was typed, so resending is safe. A send whose outcome
+into the turn). failed means not delivered: resending is safe only when nothing was typed. With
+the reason "typed, not submitted" the text may still be in the input box: look at the session
+before you send it again. A send whose outcome
 could not be proven settles as typed/submitted (settled: true) and is never typed again.
 uncertain means the attempt left no evidence (the delivering child left no result, as when the
 worker restarted mid-send): it may or may not have been typed, is never typed again, and lands

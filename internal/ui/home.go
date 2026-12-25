@@ -1556,11 +1556,7 @@ func (h *Home) quickApprove(inst *session.Instance, windowIndex int) {
 		h.setError(fmt.Errorf("not approved: %w", err))
 		return
 	}
-	if windowIndex < 0 {
-		_ = tmuxSess.SendKeysAndEnter("1")
-		return
-	}
-	_ = tmuxSess.SendKeysAndEnterToWindow(windowIndex, "1")
+	_ = tmuxSess.PressChoiceAndEnter(windowIndex, "1")
 }
 
 // openPromptInput opens the inline one-line prompt input bound to inst (#1410).
