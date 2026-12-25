@@ -112,6 +112,8 @@ type Record struct {
 	// fails the send once they persist instead of retrying forever when the
 	// record has no deadline.
 	NotReadyRefusals int `json:"not_ready_refusals,omitempty"`
+	// FirstNotReadyAt starts the deadline-free live-target refusal budget.
+	FirstNotReadyAt string `json:"first_not_ready_at,omitempty"`
 	// DeliveryEvidence is the delivering child's own `session send --json`
 	// result, kept so `session queue release/cancel` can report what the
 	// harness confirmed instead of a bare state.

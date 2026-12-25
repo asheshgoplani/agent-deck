@@ -239,6 +239,7 @@ func TestNotReady_DeadlineFreeQueueCapsRetriesAndUnblocksNext(t *testing.T) {
 
 	const notReady = `{"success":false,"delivery":"not_ready","confirmation":"failed","submitted":false,"error":"timeout waiting for agent: stuck"}`
 	const submitted = `{"success":true,"submitted":true,"confirmation":"confirmed","delivery":"submitted"}`
+	advance := useNotReadyClock(t)
 	prev := sendChild
 	t.Cleanup(func() { sendChild = prev })
 	sendChild = func(_, _, message, resultPath string) (int, func() int, error) {
@@ -246,6 +247,7 @@ func TestNotReady_DeadlineFreeQueueCapsRetriesAndUnblocksNext(t *testing.T) {
 			_ = os.WriteFile(resultPath, []byte(submitted), 0o600)
 			return 4242, func() int { return 0 }, nil
 		}
+		advance(time.Minute)
 		_ = os.WriteFile(resultPath, []byte(notReady), 0o600)
 		return 4242, func() int { return 1 }, nil
 	}
@@ -265,8 +267,8 @@ func TestNotReady_DeadlineFreeQueueCapsRetriesAndUnblocksNext(t *testing.T) {
 	if gotFirst.State != sendqueue.StateFailed || !gotFirst.Final() {
 		t.Fatalf("first record = state %q final=%v attempts=%d reason=%q; want terminal failed", gotFirst.State, gotFirst.Final(), gotFirst.Attempts, gotFirst.Reason)
 	}
-	if gotFirst.Attempts < 2 || gotFirst.Attempts > 10 {
-		t.Fatalf("first record attempts = %d; want finite retry budget in [2, 10]", gotFirst.Attempts)
+	if gotFirst.Attempts != 11 || gotFirst.NotReadyRefusals != 11 {
+		t.Fatalf("first record = %+v; want failure ten minutes after the first refusal", gotFirst)
 	}
 	if !strings.Contains(gotFirst.Reason, "not_ready") || !strings.Contains(gotFirst.Reason, "nothing was typed") {
 		t.Fatalf("first record reason = %q; want not_ready and nothing was typed", gotFirst.Reason)
@@ -292,6 +294,13 @@ func TestNotReady_StoppedConductorWaitRemainsUncapped(t *testing.T) {
 	f := newStoppedTargetFixture(t, "_test_not_ready_stopped_conductor")
 	starts := stubChild(t, 0)
 	rec := f.queueWatcherEvent(t, 0)
+	// It was refused while the target still ran, long before the stop.
+	rec, err := sendqueue.Update(f.dir, rec.SendID, time.Now(), func(r *sendqueue.Record) {
+		r.FirstNotReadyAt, r.NotReadyRefusals = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano), 1
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	done := make(chan struct{})
 	go func() { deliverQueued(f.profile, f.dir, rec); close(done) }()
@@ -304,6 +313,9 @@ func TestNotReady_StoppedConductorWaitRemainsUncapped(t *testing.T) {
 	}
 	if n := len(starts()); n != 0 || waiting.State != sendqueue.StateQueued || waiting.TargetStatus != targetStatusStopped || waiting.Attempts != 0 {
 		t.Fatalf("while conductor is stopped: %d child starts, record %+v; want still queued with 0 attempts", n, waiting)
+	}
+	if waiting.FirstNotReadyAt != "" || waiting.NotReadyRefusals != 0 {
+		t.Fatalf("time spent stopped counts against the not_ready limit: %+v", waiting)
 	}
 
 	if err := f.target.GetTmuxSession().Start("bash"); err != nil {
@@ -365,6 +377,7 @@ func TestNotReady_RefusalCountPersistsAcrossRestartAndInterleavedRefusal(t *test
 	t.Setenv("AGENTDECK_SEND_RETRY_BACKOFF_MAX", "40ms")
 	t.Setenv("AGENTDECK_SEND_LAND_WINDOW", "300ms")
 	f := newRetryFixture(t, "_test_not_ready_persist")
+	advance := useNotReadyClock(t)
 
 	rec, err := sendqueue.Enqueue(f.profile, f.dir, sendqueue.Send{
 		SessionID: f.target.ID, SessionTitle: f.target.Title, Tool: f.target.Tool,
@@ -412,6 +425,10 @@ func TestNotReady_RefusalCountPersistsAcrossRestartAndInterleavedRefusal(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
+	if reloaded.NotReadyRefusals != 3 || reloaded.FirstNotReadyAt == "" {
+		t.Fatalf("lost refusal history on reload: %+v", reloaded)
+	}
+	advance(10 * time.Minute)
 	done := make(chan struct{})
 	go func() { deliverQueued(f.profile, f.dir, reloaded); close(done) }()
 	select {
@@ -424,7 +441,7 @@ func TestNotReady_RefusalCountPersistsAcrossRestartAndInterleavedRefusal(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.State != sendqueue.StateFailed || got.Attempts != 6 {
-		t.Fatalf("record = state %q attempts=%d reason=%q; want failed at attempt 6 (5 not_ready + 1 target_busy)", got.State, got.Attempts, got.Reason)
+	if got.State != sendqueue.StateFailed || got.Attempts != 5 || got.NotReadyRefusals != 4 {
+		t.Fatalf("record = %+v; want failure on the first not_ready after the elapsed limit", got)
 	}
 }
