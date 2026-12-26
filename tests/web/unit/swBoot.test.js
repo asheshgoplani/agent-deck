@@ -270,6 +270,24 @@ describe('boot.js: one-reload-per-build guard', () => {
     expect(stats().saved).toBe('abcdef0123456789')
   })
 
+  it('stops reloading when two builds alternate behind one address, but still tries a new build once', async () => {
+    const saved = new Map()
+    const storage = { getItem: (k) => saved.get(k) ?? null, setItem: (k, v) => saved.set(k, String(v)) }
+    let reloads = 0
+    const visit = async (tag, staleTag) => {
+      const { env } = makeEnv({ keys: ['agentdeck-shell-1.0-' + staleTag] })
+      Object.assign(env, { buildTag: tag, storage, loc: { reload: () => { reloads += 1 } } })
+      return upgradeStaleServiceWorker(env)
+    }
+    const A = 'aaaaaaaaaaaaaaaa'
+    const B = 'bbbbbbbbbbbbbbbb'
+    // Rolling deploy: every load lands on the other build and finds its cache stale.
+    for (let i = 0; i < 6; i++) await visit(i % 2 ? B : A, i % 2 ? A : B)
+    expect(reloads).toBe(2)
+    expect(await visit('cccccccccccccccc', B)).toBe(true)
+    expect(reloads).toBe(3)
+  })
+
   it('skips reload when sessionStorage.setItem throws so a reload loop cannot occur', async () => {
     const { env, stats } = makeEnv({ keys: ['agentdeck-shell-old-1111111111111111'] })
     env.storage = {

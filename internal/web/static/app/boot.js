@@ -41,11 +41,15 @@ export async function upgradeStaleServiceWorker({
     return false
   }
   if (!cacheStorage || !storage || !loc) return false
+  // Space-separated build tags this tab already reloaded for (an older
+  // single-tag value reads as a one-entry list).
+  let tried
   try {
-    if (storage.getItem(RELOAD_KEY) === buildTag) return false
+    tried = (storage.getItem(RELOAD_KEY) || '').split(' ').filter(Boolean)
   } catch (_e) {
     return false
   }
+  if (tried.includes(buildTag)) return false
 
   let staleKeys = []
   try {
@@ -83,12 +87,14 @@ export async function upgradeStaleServiceWorker({
     // Still reload once below so the cleared shell cache repopulates fresh.
   }
 
-  // Fail closed if sessionStorage cannot persist the one-reload-per-build
-  // sentinel (for example quota exceeded or legacy private mode), otherwise
-  // an old SW pinned by another tab could trigger a reload loop.
+  // Remember every build tried, not only the last: with two builds behind
+  // one address (rolling deploy) a last-tag-only guard reloads A -> B -> A
+  // without end. Fail closed if sessionStorage cannot keep the list (quota
+  // exceeded, legacy private mode), or an old SW pinned by another tab could
+  // trigger a reload loop.
   try {
-    storage.setItem(RELOAD_KEY, buildTag)
-    if (storage.getItem(RELOAD_KEY) !== buildTag) return false
+    storage.setItem(RELOAD_KEY, [...tried, buildTag].join(' '))
+    if (!(storage.getItem(RELOAD_KEY) || '').split(' ').includes(buildTag)) return false
   } catch (_e) {
     return false
   }
