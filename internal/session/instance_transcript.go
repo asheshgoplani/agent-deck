@@ -36,6 +36,10 @@ type ResponseOutput struct {
 	// turn_uuid. Empty for pane, terminal and non-Claude reads. Not part of
 	// the CLI output.
 	AssistantUUID string `json:"-"`
+	// TranscriptStep is the position of Content in an Antigravity
+	// transcript, whose whole-second dates cannot order two quick turns.
+	// Meaningful only when SessionID is set. Not part of the CLI output.
+	TranscriptStep int `json:"-"`
 }
 
 // GetLastResponse returns the last assistant response from the session

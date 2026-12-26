@@ -52,4 +52,30 @@ func TestWaitForFreshOutputAntigravity(t *testing.T) {
 			}
 		})
 	}
+
+	// Two turns in one second: only the position tells them apart.
+	stamp := sent.Format(time.RFC3339)
+	line := func(step int, source, kind, content string) string {
+		return fmt.Sprintf(`{"step_index":%d,"source":%q,"type":%q,"status":"DONE","created_at":%q,"content":%q}`+"\n",
+			step, source, kind, stamp, content)
+	}
+	path := filepath.Join(logs, "transcript_full.jsonl")
+	first := line(0, "USER_EXPLICIT", "USER_INPUT", "<USER_REQUEST>a</USER_REQUEST>") + line(1, "MODEL", "PLANNER_RESPONSE", "one")
+	if err := os.WriteFile(path, []byte(first), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous, err := inst.GetLastResponse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := waitForOutputAfter(inst, sent, nil, previous); err == nil {
+		t.Fatalf("returned the reply that was already there: %+v", got)
+	}
+	second := first + line(2, "USER_EXPLICIT", "USER_INPUT", "<USER_REQUEST>b</USER_REQUEST>") + line(3, "MODEL", "PLANNER_RESPONSE", "two")
+	if err := os.WriteFile(path, []byte(second), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := waitForOutputAfter(inst, sent, nil, previous); err != nil || got.Content != "two" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
 }

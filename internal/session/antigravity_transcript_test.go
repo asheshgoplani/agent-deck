@@ -424,3 +424,34 @@ func TestAntigravityOpenTurnNeverReturnsOlderAnswer(t *testing.T) {
 		t.Fatalf("open turn: %+v, %v", got, err)
 	}
 }
+
+func TestAntigravityWorkAfterAnswerIsOpen(t *testing.T) {
+	truncated := `{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"` + agyTestTime +
+		`","content":"next","truncated_fields":["tool_calls"]}` + "\n"
+	for name, tc := range map[string]struct {
+		after string
+		open  bool
+	}{
+		"tool calls cut from the short copy": {truncated, true},
+		"thinking only":                      {agyTestStep(2, "PLANNER_RESPONSE", "DONE", "", false), true},
+		"tool result":                        {agyTestStep(2, "GENERIC", "DONE", "result", false), true},
+		"tool waiting":                       {agyTestStep(2, "GENERIC", "WAITING", "", false), true},
+		"system note":                        {agyTestStep(2, "SYSTEM_MESSAGE", "DONE", "note", false), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inst, dir := agyTestInstance(t)
+			agyTestWrite(t, agyTestPath(dir, agyTestID, "transcript.jsonl"),
+				agyTestUser(0, "question")+agyTestAnswer(1, "interim")+tc.after)
+			got, err := inst.GetLastResponse()
+			if tc.open {
+				if err == nil {
+					t.Fatalf("open turn returned %+v", got)
+				}
+				return
+			}
+			if err != nil || got.Content != "interim" || got.TranscriptStep != 1 {
+				t.Fatalf("got %+v, %v", got, err)
+			}
+		})
+	}
+}

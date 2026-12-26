@@ -44,6 +44,11 @@ func (i *Instance) openAntigravityTranscript(requested string) (*antigravityTran
 	if requested = strings.TrimSpace(requested); requested != "" && requested != id {
 		return nil, fmt.Errorf("Antigravity conversation identity mismatch: requested %q, bound %q", requested, id)
 	}
+	// After /clear or /resume inside agy the stored binding lags behind until
+	// the next status pass. The old conversation would be the wrong one.
+	if live := i.LiveAntigravityConversationID(); live != "" && live != id {
+		return nil, fmt.Errorf("Antigravity conversation changed: bound %q, open %q", id, live)
+	}
 	dir := i.antigravityDataDir()
 	if dir == "" {
 		return nil, fmt.Errorf("cannot resolve Antigravity data directory")
@@ -164,11 +169,6 @@ func (i *Instance) getAntigravityLastResponse(pane func() (*ResponseOutput, erro
 		return pane()
 	}
 	defer transcript.Close()
-	// After /clear or /resume inside agy the stored binding lags behind until
-	// the next status pass. The old conversation's reply would be wrong.
-	if live := i.LiveAntigravityConversationID(); live != "" && live != transcript.id {
-		return pane()
-	}
 
 	var reply *ResponseOutput
 	var sawStep bool
@@ -188,9 +188,8 @@ func (i *Instance) getAntigravityLastResponse(pane func() (*ResponseOutput, erro
 				if s.Index > answer {
 					answer, candidate = s.Index, s
 				}
-			case s.Type == "ERROR_MESSAGE" ||
-				(s.Type == "PLANNER_RESPONSE" && (s.Status != "DONE" || len(s.ToolCalls) != 0)) ||
-				(s.Type == "GENERIC" && s.Status == "RUNNING"):
+			// Any further model or tool step means the turn went on.
+			case s.Type == "ERROR_MESSAGE", s.Type == "PLANNER_RESPONSE", s.Type == "GENERIC":
 				failed = max(failed, s.Index)
 			}
 			return nil
@@ -201,7 +200,7 @@ func (i *Instance) getAntigravityLastResponse(pane func() (*ResponseOutput, erro
 		if answer > user && answer > failed {
 			reply = &ResponseOutput{
 				Tool: i.Tool, Role: "assistant", Content: candidate.Content,
-				Timestamp: candidate.CreatedAt, SessionID: transcript.id,
+				Timestamp: candidate.CreatedAt, SessionID: transcript.id, TranscriptStep: candidate.Index,
 			}
 		}
 		// Widen until the input is in view. A turn longer than the ceiling

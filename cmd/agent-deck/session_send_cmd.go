@@ -642,6 +642,11 @@ func handleSessionSend(profile string, args []string) {
 	// reply for a Claude --wait/--stream is selected by durable turn identity,
 	// never by comparing this timestamp against transcript records.
 	sentAt := time.Now()
+	// The reply already there, so that --wait never returns it again.
+	var previousReply *session.ResponseOutput
+	if *wait && (inst.Tool == "antigravity" || inst.Tool == "agy") {
+		previousReply, _ = inst.GetLastResponse()
+	}
 	var turnPath string
 	var turnCursor int64
 	// trackTurn: every Claude send with a real prompt reads its own turn
@@ -1160,7 +1165,7 @@ func handleSessionSend(profile string, args []string) {
 		if structuredCodexWait {
 			response, responseErr = waitForCodexTurnOutput(inst, acceptedTurn.TurnGeneration, waitDeadline)
 		} else {
-			response, responseErr = waitForFreshOutput(inst, sentAt, instances)
+			response, responseErr = waitForOutputAfter(inst, sentAt, instances, previousReply)
 		}
 		if responseErr != nil {
 			// Fallback: reload session from DB in case tmux env was also stale
@@ -1172,7 +1177,7 @@ func handleSessionSend(profile string, args []string) {
 					if structuredCodexWait {
 						response, responseErr = waitForCodexTurnOutput(freshInst, acceptedTurn.TurnGeneration, waitDeadline)
 					} else {
-						response, responseErr = waitForFreshOutput(freshInst, sentAt, freshInstances)
+						response, responseErr = waitForOutputAfter(freshInst, sentAt, freshInstances, previousReply)
 					}
 				}
 			}
@@ -2121,6 +2126,13 @@ func waitForCodexTurnOutput(inst *session.Instance, generation string, deadline 
 // Fail fast (same semantics as --stream's #1352 guard) instead of polling
 // a colliding transcript until the freshness timeout.
 func waitForFreshOutput(inst *session.Instance, sentAt time.Time, peers []*session.Instance) (*session.ResponseOutput, error) {
+	return waitForOutputAfter(inst, sentAt, peers, nil)
+}
+
+// waitForOutputAfter is waitForFreshOutput with the reply that was already
+// there before the send. Only Antigravity needs it: two of its turns can carry
+// the same whole second.
+func waitForOutputAfter(inst *session.Instance, sentAt time.Time, peers []*session.Instance, previous *session.ResponseOutput) (*session.ResponseOutput, error) {
 	// Pi's transcript lives in the tool's HOME. Legacy SSH/sandbox instances
 	// use terminal fallback, which does not provide timestamp evidence.
 	localPi := inst.Tool == "pi" && !inst.IsSSH() && !inst.IsSandboxed()
@@ -2154,7 +2166,7 @@ func waitForFreshOutput(inst *session.Instance, sentAt time.Time, peers []*sessi
 		threshold = sentAt.Truncate(time.Millisecond)
 	}
 	if localAgy {
-		// agy records whole seconds.
+		// agy records whole seconds; previous settles a tie.
 		threshold = sentAt.Truncate(time.Second)
 	}
 
@@ -2173,8 +2185,10 @@ func waitForFreshOutput(inst *session.Instance, sentAt time.Time, peers []*sessi
 		lastResp = resp
 		lastErr = nil
 
+		seen := previous != nil && previous.SessionID != "" && resp.SessionID == previous.SessionID &&
+			resp.TranscriptStep <= previous.TranscriptStep
 		// If the response has a timestamp, check freshness
-		if resp.Timestamp != "" {
+		if resp.Timestamp != "" && !seen {
 			if ts, parseErr := time.Parse(time.RFC3339Nano, resp.Timestamp); parseErr == nil {
 				if !ts.Before(threshold) {
 					return resp, nil
@@ -2198,13 +2212,15 @@ func waitForFreshOutput(inst *session.Instance, sentAt time.Time, peers []*sessi
 		return nil, fmt.Errorf("Pi output freshness timeout (%s): no fresh assistant response", timeout)
 	}
 	if localAgy {
-		// Pane text has no timestamp: agy shows a prompt or an error there.
-		// A dated reply that is too old belongs to an earlier turn.
-		if lastResp != nil && lastResp.Timestamp == "" {
-			return lastResp, nil
-		}
 		if lastErr != nil {
 			return nil, lastErr
+		}
+		// Pane text has no conversation ID: agy shows a prompt or an error
+		// there. A transcript reply that is still here belongs to an earlier
+		// turn.
+		if lastResp != nil && lastResp.SessionID == "" {
+			fmt.Fprintln(os.Stderr, "Warning: no finished Antigravity reply; this is the text on its screen")
+			return lastResp, nil
 		}
 		return nil, fmt.Errorf("Antigravity output freshness timeout (%s): no fresh assistant response", timeout)
 	}
