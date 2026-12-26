@@ -164,8 +164,25 @@ func TestClaudeQueueReadinessChild(t *testing.T) {
 	if raw, err := pane.CapturePaneFresh(); err != nil || strings.Contains(raw, message) {
 		t.Fatalf("pane=%q err=%v", raw, err)
 	}
-	// Both deadlines passed while the first child waited. Feed its actual
-	// result through the worker, then let the next child see a ready pane.
+	// Both deadlines passed while the first child waited, and a worker types
+	// nothing after a deadline. So each record gets time again: the first
+	// until its child has answered, as when that child was the worker's own.
+	// Feed the child's actual result through the worker, then let the next
+	// child see a ready pane.
+	extend := func(rec *sendqueue.Record, by time.Duration) time.Time {
+		t.Helper()
+		end := time.Now().Add(by)
+		u, err := sendqueue.Update(dir, rec.SendID, time.Now(), func(u *sendqueue.Record) {
+			u.Deadline = end.UTC().Format(time.RFC3339Nano)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		*rec = *u
+		return end
+	}
+	firstEnds := extend(r, 3*time.Second)
+	extend(next, time.Minute)
 	old, oldRelease := sendChild, sendChildRelease
 	t.Cleanup(func() { sendChild, sendChildRelease = old, oldRelease })
 	pastes := 0
@@ -174,6 +191,13 @@ func TestClaudeQueueReadinessChild(t *testing.T) {
 		if msg == next.Message {
 			pastes++
 			body, code = []byte(`{"success":true,"submitted":true}`), 0
+		} else {
+			// The first record's deadline passes while its child waits. The
+			// deadline is a time of day, so the wait is on the wall clock
+			// (Round drops the monotonic reading).
+			for !time.Now().Round(0).After(firstEnds.Round(0).Add(50 * time.Millisecond)) {
+				time.Sleep(10 * time.Millisecond)
+			}
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)

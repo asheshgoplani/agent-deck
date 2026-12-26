@@ -5,10 +5,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -240,6 +243,41 @@ func PublishState(profile string, r *Record) {
 // that matches it cannot be read as a flag or a path.
 var validWorkerTarget = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
+// WorkerHereEnv set to 1 tells SpawnWorker to start the worker from this
+// process even when it cannot see its tmux server: the way out for a process
+// that stays up there, such as a container that uses the host's tmux or a
+// process that outlived its tmux server. The notify daemon sets it for itself,
+// so the workers it starts, and the ones they start, are never refused.
+const WorkerHereEnv = "AGENTDECK_SEND_WORKER_HERE"
+
+// ErrWorkerConfined: this process runs in a tmux pane but cannot see the tmux
+// server, so it is in another PID namespace. That is what a sandbox that ends
+// with the command it wraps looks like, and a worker started there would be
+// killed with it, at any point of a send. The record stays queued for a
+// worker started outside: the notify daemon starts one, as does any `session
+// send-status` run there. A container looks the same and stays up; nothing
+// tells the two apart from inside, so WorkerHereEnv says so.
+var ErrWorkerConfined = errors.New("this process cannot see its tmux server, as in a sandbox, where a delivery worker would end with the sandbox; the notify daemon, or `agent-deck session send-status` outside the sandbox, starts the worker (if this process stays up, as in a container, set " + WorkerHereEnv + "=1 to start it here)")
+
+// confinedFromTmuxServer reports whether the tmux server this process's pane
+// belongs to ($TMUX names its pid) is missing from this process table, unless
+// WorkerHereEnv says to start workers here all the same.
+func confinedFromTmuxServer() bool {
+	if runtime.GOOS != "linux" || os.Getenv(WorkerHereEnv) == "1" {
+		return false
+	}
+	parts := strings.Split(os.Getenv("TMUX"), ",")
+	if len(parts) < 2 {
+		return false
+	}
+	pid, err := strconv.Atoi(parts[1])
+	if err != nil || pid <= 1 {
+		return false
+	}
+	_, err = os.Stat(fmt.Sprintf("/proc/%d", pid))
+	return errors.Is(err, fs.ErrNotExist)
+}
+
 // SpawnWorker starts a detached worker (`agent-deck session send-worker`)
 // for the target. A second worker for the same target exits at once on the
 // target lock. sessionID comes from storage or an on-disk queue record, so it
@@ -248,6 +286,9 @@ var validWorkerTarget = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 func SpawnWorker(profile, sessionID string) error {
 	if !validWorkerTarget.MatchString(sessionID) || strings.Contains(sessionID, "..") {
 		return fmt.Errorf("invalid session id %q", sessionID)
+	}
+	if confinedFromTmuxServer() {
+		return ErrWorkerConfined
 	}
 	exe, err := os.Executable()
 	if err != nil {
