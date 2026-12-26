@@ -115,7 +115,9 @@ const (
 	// can hold any words, so its row counts only on one line, stamp to end.
 	antigravityTaskRow = `[ \t]*●\s+\[\d{2}:\d{2}:\d{2}\](?:\s+` +
 		`(?:(?:\d+[dhms]\s*)+timer|cron\s+\([0-9A-Z*,/?#\s-]+\))\s+|[ \t]+[^\n]*[^ \t\n][ \t]+)running[ \t]*\n`
-	antigravityTaskRows  = `(?:` + antigravityTaskRow + `)+[ \t]*─{5,}[ \t]*\n`
+	// A sub-agent counts only while it generates. "Blocked" waits for an answer.
+	antigravityAgentRow  = `[ \t]*●[ \t]+Agent\([^()\n]+\)(?:[ \t]+·[ \t]+[A-Za-z0-9 .()-]+)?[ \t]+Generating(?:[ \t]+·[ \t]+[0-9][0-9dhms ]*)?[ \t]*\n`
+	antigravityTaskRows  = `(?:` + antigravityTaskRow + `|` + antigravityAgentRow + `)+[ \t]*─{5,}[ \t]*\n`
 	antigravityTaskBlock = `(?:` + antigravityTaskRows + `)?`
 	// Every footer pattern below shares this border, so ready, busy and queued
 	// agree on where the footer starts.
@@ -126,8 +128,8 @@ const (
 	antigravityFooterEnd = `[^\n]*(?:\n[^\n]*){0,3}(?:\n[ \t]*)*\z`
 	// Same bounded tail, refusing any line starting with a horizontal rule so a
 	// stale composer cannot match across a newer composer frame below it.
-	antigravityNoRuleFooterEnd = `[^\n]*(?:\n[ \t]*(?:[^─\n][^\n]*)?){0,3}(?:\n[ \t]*)*\z`
-	antigravityReadyFooter     = antigravityComposerFrame + `\? for shortcuts\b` + antigravityFooterEnd
+	antigravityNoRuleFooterEnd = `[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?){0,3}(?:\n[ \t]*)*\z`
+	antigravityReadyFooter     = antigravityComposerFrame + `\? for shortcuts\b` + antigravityNoRuleFooterEnd
 	antigravityBusyFooter      = antigravityComposerFrame + `(?i:\besc to (?:cancel|interrupt)\b)` + antigravityFooterEnd
 	// When a turn is running with follow-up input queued, Antigravity renders
 	// "Press up to edit queued messages" in the composer placeholder or in the
@@ -153,6 +155,28 @@ var (
 	// antigravityMenuRow matches a sign-in, workspace-trust or first-run row.
 	antigravityMenuRow = regexp.MustCompile(`(?i)(?:Trust this folder\?|Do you trust the contents of this project\?|Select login method:|\d+\. Google OAuth\b|(?:Choose|Select) (?:your |a )?(?:colou?r scheme|rendering mode)|Rendering mode\b)`)
 )
+
+// antigravityFrameTail starts at the fifth rule from the bottom, or at the
+// highest one when there are fewer: a full frame (two composer rules and one
+// drawer rule) plus the two rules of a partial redraw, whatever the drawer's
+// height. A pane without a rule has no frame.
+func antigravityFrameTail(content string) string {
+	start := len(content)
+	for scan, rules := len(content), 0; rules < 5; {
+		at := strings.LastIndex(content[:scan], "─────")
+		if at < 0 {
+			break
+		}
+		scan = strings.LastIndexByte(content[:at], '\n') + 1
+		line, _, _ := strings.Cut(content[scan:], "\n")
+		// A command, box or draft can contain a run of rule characters.
+		if strings.Trim(strings.Trim(line, " \t"), "─") == "" {
+			start = scan
+			rules++
+		}
+	}
+	return content[start:]
+}
 
 // antigravityMenuAfterFooter rejects a matched ready footer when a menu row
 // follows it. Inline redraw can leave an old composer and its footer visible

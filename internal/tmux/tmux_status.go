@@ -1493,8 +1493,19 @@ func (s *Session) hasBusyIndicatorResolved(content string) bool {
 		if tool == "pi" {
 			regexContent = piBusyPatternContent(content)
 		}
+		// Wrappers inherit the frame matchers. Custom patterns keep their usual window.
+		var frame string
+		framed := false
 		for _, re := range patterns.BusyRegexps {
-			if re.MatchString(regexContent) {
+			window := regexContent
+			switch re.String() {
+			case antigravityBusyFooter, antigravityQueuedBusy:
+				if !framed {
+					frame, framed = antigravityFrameTail(content), true
+				}
+				window = frame
+			}
+			if re.MatchString(window) {
 				tracker.MarkBusy()
 				logging.Aggregate(logging.CompStatus, "busy_pattern_match")
 				return true
