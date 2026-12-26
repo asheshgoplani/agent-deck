@@ -1258,6 +1258,22 @@ func (s *Session) Start(command string) error {
 	}
 	workDir = resolvedWorkDir
 
+	// Check if session already exists (shouldn't happen with unique IDs, but handle gracefully)
+	state := s.ExistsState()
+	// A cached positive or control pipe bypasses the probe in ExistsState.
+	// A recent refusal still blocks creation, even on a name collision.
+	if state == LivenessIndeterminate || socketRefusedRecently(s.SocketName) {
+		return fmt.Errorf("checking tmux session before start: %w", ErrServerRefused)
+	}
+	if state == LivenessPresent {
+		// Session with this exact name exists - regenerate with new unique suffix
+		sanitized := sanitizeName(s.DisplayName)
+		renamed := SessionPrefix + sanitized + "_" + generateShortID()
+		s.nameMu.Lock()
+		s.Name = renamed
+		s.nameMu.Unlock()
+	}
+
 	s.nameMu.Lock()
 	s.Command = command
 	s.nameMu.Unlock()
@@ -1274,22 +1290,26 @@ func (s *Session) Start(command string) error {
 	s.cachedPromptDetectorTool = ""
 	s.mu.Unlock()
 
-	// Check if session already exists (shouldn't happen with unique IDs, but handle gracefully)
-	if s.Exists() {
-		// Session with this exact name exists - regenerate with new unique suffix
-		sanitized := sanitizeName(s.DisplayName)
-		renamed := SessionPrefix + sanitized + "_" + generateShortID()
-		s.nameMu.Lock()
-		s.Name = renamed
-		s.nameMu.Unlock()
-	}
-
 	// Create new tmux session in detached mode with the command as the initial
 	// process. This avoids the slow shell-wait-sendkeys path (~2s pane ready poll).
 	// Commands containing bash-specific syntax are wrapped for fish compatibility.
 	//
 	// workDir was resolved and validated at the top of Start (#1713).
 	launcher, args := s.startCommandSpec(workDir, command)
+	// When a server is known to be running on this socket, new-session gets
+	// tmux's -N: if that server is too busy to accept (a refused connect on
+	// macOS), a plain new-session would unlink its live socket and start a
+	// second server, hiding every existing session (#3634). Without that
+	// evidence (the first session, a CLI process with no pipes) the spawn
+	// stays as it was, so it can start the first server. Only a direct tmux
+	// spawn: the systemd-run forms exist only on Linux, where a connect to a
+	// busy server waits instead of being refused, and a service unit's tmux
+	// stderr never reaches this process to tell a refusal from a failure.
+	plainArgs := args
+	noStartGuarded := false
+	if isDirectTmuxLauncher(s.SocketName, launcher) && serverKnownRunning(s.SocketName) && noStartServerSupported(s.SocketName) {
+		args, noStartGuarded = withNoStartServerForNewSession(args)
+	}
 	// This spawn may start the socket's server: a no-server proof recorded
 	// before it must not answer for the session it creates.
 	forgetNoServerProof(s.SocketName)
@@ -1303,6 +1323,26 @@ func (s *Session) Start(command string) error {
 	// newSessionSpawnCommand, which does the same.
 	cmd.Env = withSocketBinaryPATH(s.SocketName, cmd.Env)
 	output, err := commandCombinedOutput(cmd)
+	if err != nil && noStartGuarded {
+		// The socket this spawn used comes from its own argv and env: the
+		// argv may pin one the socket name alone does not ("-L default"
+		// inside a pane on a configured socket, where $TMUX names another).
+		switch classifyGuardedNewSessionFailure(string(output), spawnSocketPath(cmd.Env, os.Getuid(), args)) {
+		case guardedNewSessionRetryPlain:
+			// tmux found that socket file missing and it still is: the
+			// server is gone along with it, there is nothing to unlink, so
+			// the plain spawn may start a server.
+			args = plainArgs
+			output, err = commandCombinedOutput(newSessionSpawnCommand(s.SocketName, launcher, args...))
+		case guardedNewSessionTryAgain:
+			// The socket file is there and refused: a busy server (or one
+			// that died leaving its socket), or the diagnostic did not prove
+			// this spawn's socket missing. A plain new-session could unlink
+			// a live socket, so fail this start; the caller can try again.
+			return fmt.Errorf("failed to create tmux session: the tmux server on socket %q refused the connection, not starting a second server over its socket (try again): %w (output: %s)",
+				s.SocketName, err, s.diagnostic(strings.TrimSpace(string(output))))
+		}
+	}
 	if err != nil {
 		if isDirectTmuxLauncher(s.SocketName, launcher) {
 			if recovered, recoverErr := recoverFromStaleDefaultSocketIfNeeded(string(output)); recoverErr != nil {
@@ -1695,8 +1735,10 @@ func ProbeSessionOnSocket(socketName, name string) (bool, error) {
 	if !errors.As(err, &exitErr) || !exitErr.Exited() {
 		return false, fmt.Errorf("tmux has-session probe for %q did not complete: %w", name, err)
 	}
-	stderr := strings.TrimSpace(string(exitErr.Stderr))
-	noteNoServerStderr(socketName, stderr)
+	stderr := strings.TrimRight(string(exitErr.Stderr), "\r\n")
+	if noteNoServerStderr(socketName, stderr) {
+		return false, fmt.Errorf("tmux has-session probe for %q: %w: %s", name, ErrServerRefused, stderr)
+	}
 	if tmuxSessionMissing(stderr) {
 		return false, nil
 	}
@@ -1744,13 +1786,9 @@ func (s *Session) existsProbe() bool {
 	//
 	// A socket another client just found serverless answers without the fork:
 	// this has-session would exit non-zero and read as gone (no_server_proof.go).
-	if hasSessionProvenGone(s.SocketName) {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), hasSessionProbeTimeout)
-	defer cancel()
-	err := commandRun(s.tmuxCmdContext(ctx, "has-session", "-t", s.TmuxName()))
-	return hasSessionProbeAssumesAlive(ctx, s.SocketName, err)
+	// A refused connect to a socket a server still holds is indeterminate
+	// and reads as alive (#3634, refused_socket.go).
+	return s.existsProbeState() != LivenessAbsent
 }
 
 // AbsentFromCache reports, without spawning a subprocess, that the current
@@ -1804,13 +1842,8 @@ func (s *Session) existsInProcess() bool {
 // a stale default-socket cache) costs that has-session plus its share of
 // one list-sessions per socket per listing age.
 func (s *Session) ExistsListed(listed func() map[string]struct{}) (exists, listedAbsent bool) {
-	if s.existsInProcess() {
-		return true, false
-	}
-	if listingProvesAbsent(listed(), s.TmuxName()) {
-		return false, true
-	}
-	return s.existsProbe(), false
+	state, listedAbsent := s.ExistsListedState(listed)
+	return state != LivenessAbsent, listedAbsent
 }
 
 // listingProvesAbsent reports whether a complete list-sessions result proves
@@ -2030,7 +2063,7 @@ func allPanesDeadFromList(raw string) bool {
 func (s *Session) PaneDeadExitStatus() (int, bool) {
 	// A session the listing shows absent has no pane to report on; skip the
 	// fork that would only fail.
-	if s.AbsentFromCache() || hasSessionProvenGone(s.SocketName) {
+	if s.AbsentFromCache() || socketUnreachableRecently(s.SocketName) {
 		return 0, false
 	}
 	// Bounded like IsPaneDead: this runs on the notify-daemon poll loop, so a
@@ -2152,7 +2185,11 @@ func (s *Session) Kill() error {
 	// SIGKILLed at the deadline yields a non-nil err, which the ProbeExists re-probe
 	// below resolves: if the server did process the kill, the session is gone and
 	// this returns success anyway.
-	err := s.runBoundedMutation("kill-session", "-t", s.Name)
+	name := s.TmuxName()
+	err := s.runBoundedMutation("kill-session", "-t", name)
+	if err == nil {
+		forgetKilledSession(s.SocketName, name)
+	}
 
 	// Verify old processes are dead; escalate to SIGKILL if needed. No new
 	// process exists on this path — the session is gone — so nothing is spared.

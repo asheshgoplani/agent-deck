@@ -7733,7 +7733,14 @@ func (h *Home) attachSelectedItem() tea.Cmd {
 		if item.Session == nil {
 			return nil
 		}
-		if h.sessionExistsForUI(item.Session) {
+		liveness := h.sessionLivenessForUI(item.Session)
+		if liveness == tmux.LivenessIndeterminate {
+			// The server refused the probe (#3634): nothing is known about
+			// the session, so never restart it. The user can try again.
+			h.refusedAttach(item.Session)
+			return nil
+		}
+		if liveness == tmux.LivenessPresent {
 			// Pane dead (process exited) — restart instead of attaching to dead pane.
 			tmuxSess := item.Session.GetTmuxSession()
 			if tmuxSess != nil && tmuxSess.IsPaneDead() {
@@ -7774,7 +7781,14 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 		if item.Session == nil {
 			return nil
 		}
-		if !h.sessionExistsForUI(item.Session) {
+		liveness := h.sessionLivenessForUI(item.Session)
+		if liveness == tmux.LivenessIndeterminate {
+			// The server refused the probe (#3634): nothing is known about
+			// the session, so never restart it. The user can try again.
+			h.refusedAttach(item.Session)
+			return nil
+		}
+		if liveness == tmux.LivenessAbsent {
 			if !h.hasActiveAnimation(item.Session.ID) {
 				h.resumingSessions[item.Session.ID] = time.Now()
 				return h.restartSession(item.Session)

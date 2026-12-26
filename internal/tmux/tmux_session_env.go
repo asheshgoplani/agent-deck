@@ -203,6 +203,7 @@ func (s *Session) liveSetup() string {
 	if len(fields) != 7 || fields[6] != name || slices.Contains(fields[:6], "") {
 		return ""
 	}
+	recordServerPIDFromFrameKeys(s.SocketName, fields[:1]) // server_pid_record.go
 	return live
 }
 
@@ -321,7 +322,9 @@ func KillSessionsWithEnvValue(envKey, envValue, excludeName string) {
 					slog.String("kept", logging.SanitizeValue(excludeName)))
 				// Bounded — see tmuxMutationTimeout. Best-effort already (error
 				// discarded), so a timeout changes nothing but the wait.
-				_ = runBoundedMutation(socket, "kill-session", "-t", name)
+				if runBoundedMutation(socket, "kill-session", "-t", name) == nil {
+					forgetKilledSession(socket, name)
+				}
 				killed = true
 			}
 		}

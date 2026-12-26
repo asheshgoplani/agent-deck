@@ -746,6 +746,10 @@ func (s *Session) AttachWithOptions(ctx context.Context, opts AttachOptions) (Sw
 	// skips (ASK-140).
 	const terminalStyleReset = "\x1b]8;;\x1b\\\x1b[0m\x1b[24m\x1b[39m\x1b[49m\x1b[r"
 	outputDone := make(chan struct{})
+	// The client's first output bytes: a guarded attach refused by a busy
+	// server's socket prints only tmux's diagnostic and exits 1, like a
+	// detach (#3634, attachRefusalError).
+	outputHead := &attachOutputHead{}
 
 	// Goroutine 1: Copy PTY output to stdout
 	wg.Add(1)
@@ -756,6 +760,7 @@ func (s *Session) AttachWithOptions(ctx context.Context, opts AttachOptions) (Sw
 		if !opts.TimingStart.IsZero() {
 			src = &firstByteTimer{r: ptmx, op: "tui.attach", start: opts.TimingStart}
 		}
+		src = io.TeeReader(src, outputHead)
 		_, err := io.Copy(os.Stdout, src)
 		if err != nil && err != io.EOF {
 			// Only report non-EOF errors (EOF is normal on PTY close)
@@ -849,6 +854,7 @@ func (s *Session) AttachWithOptions(ctx context.Context, opts AttachOptions) (Sw
 
 	// Wait for either detach or command completion
 	var attachErr error
+	var clientExit error // the client's own exit, when it ended the attach
 	select {
 	case <-detachCh:
 		// User pressed the detach key, detach gracefully
@@ -868,12 +874,22 @@ func (s *Session) AttachWithOptions(ctx context.Context, opts AttachOptions) (Sw
 			// Context cancelled is normal (from detach key)
 			if ctx.Err() != nil {
 				attachErr = nil
+			} else if attachErr == nil {
+				clientExit = err
 			}
 		} else {
 			attachErr = nil
 		}
 	case <-ctx.Done():
 		attachErr = nil
+	}
+
+	if clientExit != nil {
+		// Let the copy goroutine read what the client printed before it
+		// exited (the PTY reads EOF once it is drained), then tell a refused
+		// guarded attach from a detach (#3634).
+		_, _ = waitForAttachOutputDrain(outputDone, attachOutputDrainTimeout)
+		attachErr = attachRefusalError(clientExit, outputHead.Bytes())
 	}
 
 	if opts.DetachedAt != nil {
@@ -960,7 +976,11 @@ func (s *Session) AttachReadOnly(ctx context.Context) error {
 	cmd := s.attachReadOnlyCmd(ctx)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	// Keep the client's first stderr bytes: a guarded attach refused by a
+	// busy server's socket prints only tmux's diagnostic and exits 1, like a
+	// detach (#3634, attachRefusalError).
+	stderrHead := &attachOutputHead{}
+	cmd.Stderr = io.MultiWriter(os.Stderr, stderrHead)
 
 	others := s.prepareSharedAttach(ctx)
 
@@ -972,6 +992,9 @@ func (s *Session) AttachReadOnly(ctx context.Context) error {
 
 	// Wait for command to finish
 	if err := cmd.Wait(); err != nil {
+		if refused := attachRefusalError(err, stderrHead.Bytes()); refused != nil && ctx.Err() == nil {
+			return refused
+		}
 		// Check if it's a normal detach
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			if exitErr.ExitCode() == 0 || exitErr.ExitCode() == 1 {
