@@ -423,7 +423,11 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 	if uncertainLaunch && usesAntigravityHandoff(plan) {
 		// An uncertain composer send must never be replayed or treated as a
 		// successful delivery merely because a process later became visible.
-		return pendingCrossHarness(journalPath, journal, result, "recovery required after uncertain handoff delivery")
+		contract := "recovery required after uncertain handoff delivery"
+		if journal.Failure != "" {
+			contract += ": " + journal.Failure
+		}
+		return pendingCrossHarness(journalPath, journal, result, contract)
 	}
 	if deps.Observer == nil {
 		contract := missingTargetContract(plan.Target.Tool)
@@ -929,10 +933,8 @@ func (InstanceCrossHarnessLifecycle) StartTarget(ctx context.Context, target *In
 			return err
 		}
 		message := string(data)
-		// A terminal escape can terminate bracketed paste or inject keys.
-		if strings.IndexFunc(message, func(r rune) bool {
-			return (r < 0x20 && r != '\n' && r != '\t') || (r >= 0x7f && r <= 0x9f)
-		}) >= 0 {
+		// The plan was cleaned when it was built; the staged file must match.
+		if message != composerSafeText(message) {
 			return fmt.Errorf("handoff contains terminal control characters")
 		}
 		if err := MessageRefusal(target.Tool, message); err != nil {
@@ -940,6 +942,7 @@ func (InstanceCrossHarnessLifecycle) StartTarget(ctx context.Context, target *In
 		}
 		return target.StartWithMessage(message)
 	}
-	// Other harness pairs retain their existing file-backed launch path.
+	// crossHarnessPlanCommand reads the already staged payload at exec time;
+	// passing it here would recreate the oversized tmux command failure.
 	return target.StartWithMessage("")
 }

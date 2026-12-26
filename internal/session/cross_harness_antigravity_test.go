@@ -460,9 +460,26 @@ func TestSwitchClaudeAntigravityClaudeRoundTrip(t *testing.T) {
 	if err != nil || !strings.Contains(string(payload), "completed answer") {
 		t.Fatalf("return handoff lost projected text: %v", err)
 	}
-	command, embedded, err := crossHarnessPlanCommand(second.Target, lifecycle.plan, "")
-	if err != nil || embedded || strings.Contains(command, "completed answer") ||
-		strings.Contains(command, lifecycle.plan.PayloadPath) {
+	// Claude reads the staged file at exec time. The text itself must never be
+	// part of the command.
+	command, _, err := crossHarnessPlanCommand(second.Target, lifecycle.plan, "")
+	if err != nil || strings.Contains(command, "completed answer") ||
+		!strings.Contains(command, lifecycle.plan.PayloadPath) {
 		t.Fatalf("return handoff entered launch command: %q %v", command, err)
+	}
+}
+
+func TestComposerSafeText(t *testing.T) {
+	for in, want := range map[string]string{
+		"a\r\nb\rc\td":          "a\nb\nc\td",
+		"x\x1b[201~y\x00\x7fz":  "x[201~yz",
+		"c1 \u009b31m":          "c1 31m",
+		"raw \x9b byte":         "raw \uFFFD byte",
+		"Grüße 世界 🙂\nnext line": "Grüße 世界 🙂\nnext line",
+	} {
+		got := composerSafeText(in)
+		if got != want || composerSafeText(got) != got {
+			t.Errorf("composerSafeText(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

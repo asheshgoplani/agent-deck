@@ -187,6 +187,12 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 	case "antigravity":
 		// agy creates its own conversation when the first message arrives.
 		plan.NativeCommand = antigravityCommandFor("")
+		// Clean and check the text here, so that nothing exists yet when
+		// it is refused.
+		plan.Prompt = []byte(composerSafeText(string(plan.Prompt)))
+		if err := MessageRefusal(targetHarness, string(plan.Prompt)); err != nil {
+			return nil, err
+		}
 		if _, err := antigravitySwitchExecutable(plan.NativeCommand); err != nil {
 			return nil, err
 		}

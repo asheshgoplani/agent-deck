@@ -44,8 +44,27 @@ func validAntigravitySwitchPlan(plan *FreshTargetLaunchPlan) bool {
 	return err == nil
 }
 
+// Only agy receives the handoff at its composer. Every other target keeps the
+// file-backed argument, whatever the source was.
 func usesAntigravityHandoff(plan *FreshTargetLaunchPlan) bool {
-	return plan.Target.Tool == "antigravity" || canonicalSwitchHarness(plan.Source.Tool) == "antigravity"
+	return plan.Target.Tool == "antigravity"
+}
+
+// composerSafeText makes text from another program safe to paste: a terminal
+// escape could end the bracketed paste or press keys.
+func composerSafeText(text string) string {
+	text = strings.ToValidUTF8(strings.ReplaceAll(text, "\r\n", "\n"), "\uFFFD")
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return r
+		case r == '\r':
+			return '\n'
+		case r < 0x20 || (r >= 0x7f && r <= 0x9f):
+			return -1
+		}
+		return r
+	}, text)
 }
 
 // An empty, successfully captured set must survive journal serialization.
