@@ -140,10 +140,13 @@ func TestSystemdUnitAndInstallUninstallPlan(t *testing.T) {
 		}
 	}
 
-	// Confirmed absent-unit error is tolerated and removes the unit file.
+	// The unit can disappear between checking its fragment and disabling it.
 	unitAbsent := &fakeRunner{
 		reply: func(argv []string) (string, error) {
-			if len(argv) >= 3 && argv[2] == "disable" {
+			if argv[2] == "show" {
+				return "FragmentPath=" + cfg.UnitPath() + "\n", nil
+			}
+			if argv[2] == "disable" {
 				return "Unit agent-deck-autostart.service not loaded.", errors.New("exit status 5")
 			}
 			return "", nil
@@ -329,7 +332,11 @@ func TestExecuteUninstallLinuxBusUnavailableFallbackAndRealError(t *testing.T) {
 	}
 	writeUnitAndLink := func() {
 		t.Helper()
-		if err := writeFileAtomic(cfg.UnitPath(), []byte("[Unit]\n"), 0o644); err != nil {
+		unit, err := cfg.SystemdUnit()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeFileAtomic(cfg.UnitPath(), unit, 0o600); err != nil {
 			t.Fatalf("write unit: %v", err)
 		}
 		linkDir := filepath.Dir(cfg.SystemdWantsLinkPath())
@@ -381,6 +388,614 @@ func TestExecuteUninstallLinuxBusUnavailableFallbackAndRealError(t *testing.T) {
 		if _, err := os.Lstat(cfg.SystemdWantsLinkPath()); !os.IsNotExist(err) {
 			t.Fatalf("wants symlink still present after direct fallback (%q): %v", busMsg, err)
 		}
+	}
+}
+
+// (c) Exercise the same Installed gate used by full application uninstall.
+func TestFullUninstallFindsOrphanedWantsLink(t *testing.T) {
+	cfg := ServiceConfig{GOOS: "linux", SystemdUserDir: t.TempDir()}
+	link := cfg.SystemdWantsLinkPath()
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", SystemdServiceName), link); err != nil {
+		t.Fatal(err)
+	}
+	if !QueryServiceStatus(cfg, nil).Installed {
+		t.Fatal("full uninstall would skip the dangling wants link")
+	}
+	runner := &fakeRunner{}
+	result, err := ExecuteUninstall(cfg, runner, nil)
+	if err != nil || !result.Removed {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Fatalf("orphaned wants link remains: %v", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("orphan cleanup invoked service manager: %v", runner.calls)
+	}
+}
+
+// (d) Simulate both an unavailable manager and one disappearing after preflight.
+func TestAutostartUserBusFailures(t *testing.T) {
+	cfg := ServiceConfig{
+		GOOS:           "linux",
+		Exe:            "/usr/bin/agent-deck",
+		SystemdUserDir: t.TempDir(),
+	}
+	for _, failAt := range []string{"show", "daemon-reload", "enable"} {
+		t.Run(failAt, func(t *testing.T) {
+			plan, err := InstallPlan(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runner := &fakeRunner{
+				reply: func(argv []string) (string, error) {
+					if argv[2] == failAt {
+						if failAt == "enable" {
+							link := cfg.SystemdWantsLinkPath()
+							if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+								t.Fatal(err)
+							}
+							if err := os.Symlink(cfg.UnitPath(), link); err != nil {
+								t.Fatal(err)
+							}
+						}
+						return "Failed to connect to bus: No medium found", errors.New("exit status 1")
+					}
+					return "", nil
+				},
+			}
+			err = plan.Execute(runner, nil)
+			if err == nil || !strings.Contains(err.Error(), "user manager unavailable") {
+				t.Fatalf("unexpected installation result: %v", err)
+			}
+			for _, path := range []string{cfg.UnitPath(), cfg.SystemdWantsLinkPath()} {
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("partial installation at %s: %v", path, err)
+				}
+			}
+		})
+	}
+
+	unit, err := cfg.SystemdUnit()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(cfg.UnitPath(), unit, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	down := &fakeRunner{
+		reply: func(argv []string) (string, error) {
+			if argv[2] == "is-enabled" {
+				return "enabled\n", nil
+			}
+			return "Failed to get D-Bus connection: No such file or directory", errors.New("exit status 1")
+		},
+	}
+	st := QueryServiceStatus(cfg, down)
+	if !st.Enabled || !strings.Contains(st.Note, "unavailable") {
+		t.Fatalf("missing bus diagnostic: %+v", st)
+	}
+
+	for _, msg := range []string{
+		"Failed to connect to bus: Permission denied",
+		"Failed to connect to user scope bus: Access denied",
+		"Failed to get D-Bus connection: Operation not permitted",
+	} {
+		denied := &fakeRunner{
+			reply: func([]string) (string, error) {
+				return msg, errors.New("exit status 1")
+			},
+		}
+		if _, err := ExecuteUninstall(cfg, denied, nil); err == nil {
+			t.Fatalf("permission error tolerated: %s", msg)
+		}
+		if !fileExists(cfg.UnitPath()) {
+			t.Fatalf("permission error removed unit: %s", msg)
+		}
+	}
+
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	out, err := (ExecRunner{}).Run("/bin/sh", "-c", `printf '%s' "$LC_ALL"`)
+	if err != nil || out != "C" {
+		t.Fatalf("locale=%q err=%v", out, err)
+	}
+}
+
+type testManagerExit int
+
+func (e testManagerExit) Error() string { return "manager command failed" }
+func (e testManagerExit) ExitCode() int { return int(e) }
+
+// (e) Only an actual exit 5 triggers the absence verification.
+func TestLaunchctlExactExitCodeAndConfirmedAbsence(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		err       error
+		absent    bool
+		wantProbe bool
+		wantGone  bool
+	}{
+		{"five_absent", testManagerExit(5), true, true, true},
+		{"five_loaded", testManagerExit(5), false, true, false},
+		{"fifty", testManagerExit(50), true, false, false},
+		{"thirty", testManagerExit(30), true, false, false},
+		{"text_only", errors.New("exit status 5"), true, false, false},
+		{"text_fifty", errors.New("exit status 50"), true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := ServiceConfig{
+				GOOS:            "darwin",
+				Exe:             "/usr/bin/agent-deck",
+				LogDir:          t.TempDir(),
+				LaunchAgentsDir: t.TempDir(),
+			}
+			plist, err := cfg.LaunchdPlist()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writeFileAtomic(cfg.PlistPath(), plist, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runner := &fakeRunner{
+				reply: func(argv []string) (string, error) {
+					switch argv[1] {
+					case "bootout":
+						return "Input/output error", tc.err
+					case "print":
+						if tc.absent {
+							return "Could not find service", testManagerExit(113)
+						}
+					}
+					return "", nil
+				},
+			}
+			_, err = ExecuteUninstall(cfg, runner, nil)
+			if (err == nil) != tc.wantGone {
+				t.Fatalf("unexpected result: %v", err)
+			}
+			if (len(runner.calls) == 2) != tc.wantProbe {
+				t.Fatalf("unexpected verification calls: %v", runner.calls)
+			}
+			if fileExists(cfg.PlistPath()) == tc.wantGone {
+				t.Fatalf("unexpected plist state, wantGone=%v", tc.wantGone)
+			}
+		})
+	}
+}
+
+// (f) Unmarked files, symlinks and foreign link destinations are conflicts.
+func TestAutostartPreservesForeignServiceFiles(t *testing.T) {
+	for _, platform := range []string{"linux", "darwin"} {
+		t.Run(platform, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := ServiceConfig{
+				GOOS:            platform,
+				Exe:             "/usr/bin/agent-deck",
+				SystemdUserDir:  dir,
+				LaunchAgentsDir: dir,
+				LogDir:          filepath.Join(dir, "logs"),
+			}
+			path := cfg.UnitPath()
+			if platform == "darwin" {
+				path = cfg.PlistPath()
+			}
+			plan, err := InstallPlan(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			foreign := "[Unit]\n[Install]\nAlso=another.service\n"
+			if err := os.WriteFile(path, []byte(foreign), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runner := &fakeRunner{}
+			st := QueryServiceStatus(cfg, runner)
+			if st.Installed || st.Enabled || st.Active || !strings.Contains(st.Note, "foreign") {
+				t.Fatalf("full uninstall would claim foreign service: %+v", st)
+			}
+			if len(runner.calls) != 0 {
+				t.Fatalf("queried foreign service: %v", runner.calls)
+			}
+			if err := plan.Execute(runner, nil); err == nil {
+				t.Fatal("stale plan overwrote foreign file")
+			}
+			if _, err := InstallPlan(cfg); err == nil {
+				t.Fatal("installation accepted foreign file")
+			}
+			if _, err := ExecuteUninstall(cfg, runner, nil); err == nil {
+				t.Fatal("uninstall accepted foreign file")
+			}
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != foreign || len(runner.calls) != 0 {
+				t.Fatalf("foreign file changed: data=%q calls=%v err=%v", data, runner.calls, err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(dir, "missing"), path); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := InstallPlan(cfg); err == nil {
+				t.Fatal("accepted dangling service symlink")
+			}
+			if _, err := UninstallPlan(cfg); err == nil {
+				t.Fatal("accepted dangling service symlink for removal")
+			}
+		})
+	}
+
+	cfg := ServiceConfig{GOOS: "linux", Exe: "/usr/bin/agent-deck", SystemdUserDir: t.TempDir()}
+	link := cfg.SystemdWantsLinkPath()
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(link, []byte("foreign"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExecuteUninstall(cfg, &fakeRunner{}, nil); err == nil {
+		t.Fatal("regular file at wants path accepted")
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../another.service", link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallPlan(cfg); err == nil {
+		t.Fatal("foreign wants link accepted during install")
+	}
+	if _, err := ExecuteUninstall(cfg, &fakeRunner{}, nil); err == nil {
+		t.Fatal("foreign wants link accepted during removal")
+	}
+	if target, err := os.Readlink(link); err != nil || target != "../another.service" {
+		t.Fatalf("foreign link changed: target=%q err=%v", target, err)
+	}
+}
+
+// (g) Installation, status and removal must resolve the same custom root.
+func TestAutostartSystemdXDGConfigHome(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	cfg, err := DefaultServiceConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.GOOS = "linux"
+	want := filepath.Join(root, "systemd", "user", SystemdServiceName)
+	if cfg.UnitPath() != want {
+		t.Fatalf("install path=%q want=%q", cfg.UnitPath(), want)
+	}
+	plan, err := InstallPlan(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{}
+	if err := plan.Execute(runner, nil); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(want)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("unit permissions: info=%v err=%v", info, err)
+	}
+	removeCfg, err := DefaultUninstallServiceConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	removeCfg.GOOS = "linux"
+	st := QueryServiceStatus(removeCfg, nil)
+	if !st.Installed || st.Path != want {
+		t.Fatalf("status=%+v", st)
+	}
+	if _, err := ExecuteUninstall(removeCfg, runner, nil); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(want) {
+		t.Fatal("unit remains under XDG_CONFIG_HOME")
+	}
+	t.Setenv("XDG_CONFIG_HOME", "relative")
+	fallback, err := DefaultUninstallServiceConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fallback.SystemdUserDir != filepath.Join(fallback.Home, ".config", "systemd", "user") {
+		t.Fatalf("relative XDG_CONFIG_HOME used: %q", fallback.SystemdUserDir)
+	}
+}
+
+func TestSystemdResolvedServicePaths(t *testing.T) {
+	for _, mode := range []string{"home", "config"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			realDir := filepath.Join(root, "real")
+			if err := os.Mkdir(realDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			alias := filepath.Join(root, "alias")
+			if err := os.Symlink(realDir, alias); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", root)
+			t.Setenv("XDG_CONFIG_HOME", "")
+			if mode == "home" {
+				t.Setenv("HOME", alias)
+			} else {
+				t.Setenv("XDG_CONFIG_HOME", alias)
+			}
+			cfg, err := DefaultUninstallServiceConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.GOOS = "linux"
+			cfg.Exe = "/usr/bin/agent-deck"
+			plan, err := InstallPlan(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := cfg.SystemdWantsLinkPath()
+			var canonical string
+			disabled := false
+			runner := &fakeRunner{
+				reply: func(argv []string) (string, error) {
+					switch argv[2] {
+					case "enable":
+						canonical, err = filepath.EvalSymlinks(cfg.UnitPath())
+						if err != nil {
+							t.Fatal(err)
+						}
+						if canonical == cfg.UnitPath() {
+							t.Fatal("fixture did not traverse a symlink")
+						}
+						if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+							t.Fatal(err)
+						}
+						return "", os.Symlink(canonical, link)
+					case "show":
+						if len(argv) == 6 && argv[4] == "FragmentPath" {
+							return "FragmentPath=" + canonical + "\n", nil
+						}
+					case "disable":
+						disabled = true
+					}
+					return "", nil
+				},
+			}
+			if err := plan.Execute(runner, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !QueryServiceStatus(cfg, nil).Installed {
+				t.Fatal("canonical wants target rejected")
+			}
+			if _, err := ExecuteUninstall(cfg, runner, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !disabled || pathExistsLstat(link) || fileExists(cfg.UnitPath()) {
+				t.Fatalf("incomplete uninstall: disabled=%v calls=%v", disabled, runner.calls)
+			}
+		})
+	}
+}
+
+func TestSystemdChecksManagerFragmentBeforeDisable(t *testing.T) {
+	for _, mode := range []string{"managed", "foreign", "absent", "empty", "denied", "malformed"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := ServiceConfig{GOOS: "linux", SystemdUserDir: t.TempDir()}
+			if err := writeFileAtomic(cfg.UnitPath(), []byte(unitMarker), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			link := cfg.SystemdWantsLinkPath()
+			if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(cfg.UnitPath(), link); err != nil {
+				t.Fatal(err)
+			}
+			foreign := filepath.Join(t.TempDir(), SystemdServiceName)
+			if err := os.WriteFile(foreign, []byte("foreign"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			checked := false
+			disabled := false
+			runner := &fakeRunner{
+				reply: func(argv []string) (string, error) {
+					switch argv[2] {
+					case "show":
+						want := "systemctl --user show -p FragmentPath " + SystemdServiceName
+						if strings.Join(argv, " ") != want {
+							t.Fatalf("unexpected manager query: %q", argv)
+						}
+						checked = true
+						switch mode {
+						case "foreign":
+							return "FragmentPath=" + foreign + "\n", nil
+						case "absent":
+							return "Unit " + SystemdServiceName + " not loaded.", testManagerExit(4)
+						case "empty":
+							return "FragmentPath=\n", nil
+						case "denied":
+							return "Access denied", testManagerExit(1)
+						case "malformed":
+							return "unexpected response", nil
+						}
+						return "FragmentPath=" + cfg.UnitPath() + "\n", nil
+					case "disable", "stop":
+						if !checked || mode != "managed" {
+							t.Fatalf("unsafe manager mutation: %q", argv)
+						}
+						disabled = true
+					}
+					return "", nil
+				},
+			}
+
+			result, err := ExecuteUninstall(cfg, runner, nil)
+			wantRemoved := mode == "managed" || mode == "absent" || mode == "empty"
+			if !checked || (err == nil) != wantRemoved || result.Removed != wantRemoved {
+				t.Fatalf("checked=%v result=%+v err=%v", checked, result, err)
+			}
+			if disabled != (mode == "managed") {
+				t.Fatalf("disabled=%v calls=%v", disabled, runner.calls)
+			}
+			if fileExists(cfg.UnitPath()) == wantRemoved || pathExistsLstat(link) == wantRemoved {
+				t.Fatalf("unexpected local files after %s", mode)
+			}
+			if mode != "managed" && len(runner.calls) != 1 {
+				t.Fatalf("unexpected manager operations: %v", runner.calls)
+			}
+			if data, err := os.ReadFile(foreign); err != nil || string(data) != "foreign" {
+				t.Fatalf("foreign file changed: data=%q err=%v", data, err)
+			}
+		})
+	}
+}
+
+func TestSystemdRollbackReloadsRestoredFiles(t *testing.T) {
+	for _, hadUnit := range []bool{false, true} {
+		name := "remove"
+		if hadUnit {
+			name = "restore"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg := ServiceConfig{
+				GOOS:           "linux",
+				Exe:            "/usr/bin/agent-deck",
+				SystemdUserDir: t.TempDir(),
+			}
+			previous := []byte(unitMarker + "# previous\n")
+			if hadUnit {
+				if err := writeFileAtomic(cfg.UnitPath(), previous, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			plan, err := InstallPlan(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			failure := errors.New("verification failed")
+			reloads := 0
+			runner := &fakeRunner{
+				reply: func(argv []string) (string, error) {
+					switch argv[2] {
+					case "enable":
+						link := cfg.SystemdWantsLinkPath()
+						if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+							t.Fatal(err)
+						}
+						return "", os.Symlink(cfg.UnitPath(), link)
+					case "is-enabled":
+						return "", failure
+					case "daemon-reload":
+						reloads++
+						if reloads == 2 {
+							data, err := os.ReadFile(cfg.UnitPath())
+							if hadUnit {
+								if err != nil || string(data) != string(previous) {
+									t.Fatalf("reload before restoration: data=%q err=%v", data, err)
+								}
+							} else if !os.IsNotExist(err) {
+								t.Fatalf("reload before removal: %v", err)
+							}
+							if pathExistsLstat(cfg.SystemdWantsLinkPath()) {
+								t.Fatal("reload before wants-link rollback")
+							}
+							return "", errors.New("best-effort reload failed")
+						}
+					}
+					return "", nil
+				},
+			}
+			err = plan.Execute(runner, nil)
+			if !errors.Is(err, failure) || reloads != 2 {
+				t.Fatalf("reloads=%d err=%v calls=%v", reloads, err, runner.calls)
+			}
+		})
+	}
+}
+
+// (h) Verify complete argument boundaries in the generated ExecStart line.
+func TestAutostartSystemdSpecialProfileArguments(t *testing.T) {
+	for _, tc := range []struct {
+		profile string
+		want    string
+	}{
+		{"team one", `"team one"`},
+		{"$HOME", `$$HOME`},
+		{"%n", `%%n`},
+		{";", `\;`},
+		{"a;b", `a;b`},
+		{`a "b" $x %i`, `"a \"b\" $$x %%i"`},
+		{`x ; /bin/false`, `"x ; /bin/false"`},
+	} {
+		t.Run(tc.profile, func(t *testing.T) {
+			cfg := ServiceConfig{
+				GOOS:    "linux",
+				Exe:     "/opt/agent deck",
+				Profile: tc.profile,
+			}
+			unit, err := cfg.SystemdUnit()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := `ExecStart="/opt/agent deck" -p ` + tc.want + ` autostart run`
+			if !strings.Contains(string(unit), "\n"+want+"\n") || strings.Count(string(unit), "ExecStart=") != 1 {
+				t.Fatalf("want %q in:\n%s", want, unit)
+			}
+		})
+	}
+
+	cfg := ServiceConfig{
+		GOOS:    "darwin",
+		Exe:     "/opt/agent-deck",
+		LogDir:  t.TempDir(),
+		Profile: `"; $(touch /tmp/unwanted) <&>`,
+	}
+	plist, err := cfg.LaunchdPlist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(plist), `<string>exec "$0" -p "$1" autostart run</string>`) ||
+		strings.Contains(string(plist), `<&>`) {
+		t.Fatalf("profile escaped its positional argument:\n%s", plist)
+	}
+	cfg.Profile = "work\nExecStart=/bin/false"
+	if _, err := cfg.SystemdUnit(); err == nil {
+		t.Fatal("newline in profile accepted")
+	}
+}
+
+// (j) Installing a RunAtLoad agent must leave execution to the next login.
+func TestLaunchdInstallDefersExecutionUntilLogin(t *testing.T) {
+	dir := t.TempDir()
+	cfg := ServiceConfig{
+		GOOS:            "darwin",
+		Exe:             "/opt/agent-deck",
+		LaunchAgentsDir: filepath.Join(dir, "LaunchAgents"),
+		LogDir:          filepath.Join(dir, "logs"),
+	}
+	plan, err := InstallPlan(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{}
+	if err := plan.Execute(runner, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("install contacted launchctl: %v", runner.calls)
+	}
+	data, err := os.ReadFile(cfg.PlistPath())
+	if err != nil || !strings.Contains(string(data), "<key>RunAtLoad</key>\n    <true/>") {
+		t.Fatalf("missing login activation: %s err=%v", data, err)
+	}
+	info, err := os.Stat(cfg.PlistPath())
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("plist permissions: info=%v err=%v", info, err)
+	}
+	info, err = os.Stat(cfg.LogDir)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("log directory: info=%v err=%v", info, err)
 	}
 }
 

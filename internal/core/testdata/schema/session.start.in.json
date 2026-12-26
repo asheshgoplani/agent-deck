@@ -12,6 +12,10 @@
       "description": "Whether the user explicitly set --auto, including false; implied by auto:true",
       "type": "boolean"
     },
+    "exact_id": {
+      "description": "Match session by exact session id only",
+      "type": "boolean"
+    },
     "message": {
       "description": "Initial message to send once the agent is ready",
       "type": "string"

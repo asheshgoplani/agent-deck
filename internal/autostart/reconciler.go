@@ -2,6 +2,7 @@ package autostart
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -21,11 +22,14 @@ const (
 
 var autostartLog = logging.ForComponent(logging.CompSession)
 
+// ErrSessionUnstable indicates that repeated refreshes observed concurrent changes.
+var ErrSessionUnstable = errors.New("session changed during refresh")
+
 // StartOutcome classifies the result of one SessionStarter.StartSession call.
 type StartOutcome int
 
 const (
-	// StartOutcomeFailed means the session was not confirmed started.
+	// StartOutcomeFailed means the start failed and can safely be retried.
 	StartOutcomeFailed StartOutcome = iota
 	// StartOutcomeStarted means the session was freshly started and confirmed.
 	StartOutcomeStarted
@@ -38,6 +42,8 @@ const (
 	// post-start state persistence returned an error. The boot ledger still
 	// marks the token handled so stopping the session manually won't re-spawn it.
 	StartOutcomeSpawnedUnsaved
+	// StartOutcomeUncertain means a spawn cannot be ruled out.
+	StartOutcomeUncertain
 )
 
 // SessionProvider returns local sessions keyed by session ID for a profile.
@@ -154,6 +160,9 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 	if err != nil {
 		return PassResult{}, fmt.Errorf("resolve boot id: %w", err)
 	}
+	if strings.TrimSpace(bootID) == "" {
+		return PassResult{}, fmt.Errorf("empty boot id")
+	}
 	res := PassResult{BootID: bootID}
 
 	ledger, err := r.Store.ReadLedger()
@@ -167,7 +176,7 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 	}
 
 	var enabled map[string]Entry
-	if err := r.Store.WithRegistryLock(func() error {
+	if err := withFileLockContext(ctx, r.Store.RegistryLockPath(), func() error {
 		var readErr error
 		enabled, readErr = r.Store.ReadRegistry()
 		return readErr
@@ -228,7 +237,7 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 		token := entry.Token
 
 		sess, ok := sessions[id]
-		if !ok || sess.Remote || sess.Archived || sess.Queued {
+		if !ok || sess.ID != id || sess.Remote || sess.Archived || sess.Queued || sess.ForeignServer {
 			res.Skipped++
 			continue
 		}
@@ -236,7 +245,7 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 		// Re-check under registry.lock before deciding so a concurrent disable
 		// or off/on toggle takes effect immediately.
 		stillEnabled := false
-		if err := r.Store.WithRegistryLock(func() error {
+		if err := withFileLockContext(ctx, r.Store.RegistryLockPath(), func() error {
 			current, readErr := r.Store.ReadRegistry()
 			if readErr != nil {
 				return readErr
@@ -297,10 +306,15 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 		// initial ListLocalSessions snapshot is respected immediately.
 		if refresher, ok := r.Provider.(SessionRefresher); ok {
 			fresh, exists, refreshErr := refresher.RefreshSession(ctx, id)
+			if errors.Is(refreshErr, ErrSessionUnstable) {
+				res.Skipped++
+				res.Retryable++
+				continue
+			}
 			if refreshErr != nil {
 				return res, fmt.Errorf("refresh session %q before start: %w", id, refreshErr)
 			}
-			if !exists || fresh.Remote || fresh.Archived || fresh.Queued {
+			if !exists || fresh.ID != id || fresh.Remote || fresh.Archived || fresh.Queued || fresh.ForeignServer {
 				res.Skipped++
 				continue
 			}
@@ -329,10 +343,37 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 		}
 
 		attemptNum := prev.Count + 1
-		ledger.Attempts[token] = Attempt{Count: attemptNum, When: r.now().UTC()}
-		if err := r.Store.WriteLedger(ledger); err != nil {
+		stillEnabled = false
+
+		// Serialize the final token check and durable reservation with
+		// registry changes. A disable after reservation may race the start.
+		if err := withFileLockContext(ctx, r.Store.RegistryLockPath(), func() error {
+			current, err := r.Store.ReadRegistry()
+			if err != nil {
+				return err
+			}
+			cur, exists := current[id]
+			if !exists || cur.Token != token {
+				return nil
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			stillEnabled = true
+
+			// Reserve this boot before invoking the child. A crash after this
+			// write may miss a start, but cannot repeat a possible spawn.
+			ledger.Attempts[token] = Attempt{Count: attemptNum, When: r.now().UTC()}
+			ledger.Handled[token] = true
+			return r.Store.WriteLedger(ledger)
+		}); err != nil {
 			return res, err
 		}
+		if !stillEnabled {
+			res.Skipped++
+			continue
+		}
+
 		log.Info("autostart_starting",
 			slog.String("session_id", id),
 			slog.String("title", sess.Title),
@@ -340,16 +381,17 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 			slog.Int("max_attempts", maxAttempts),
 		)
 
+		// reconcile.lock still serializes all ledger writers.
 		startCtx, cancel := context.WithTimeout(ctx, r.startTimeout())
 		outcome, startErr := r.Starter.StartSession(startCtx, id)
+		if outcome == StartOutcomeFailed && startCtx.Err() == context.DeadlineExceeded {
+			outcome = StartOutcomeUncertain
+			startErr = startCtx.Err()
+		}
 		cancel()
 
 		switch outcome {
 		case StartOutcomeStarted:
-			ledger.Handled[token] = true
-			if err := r.Store.WriteLedger(ledger); err != nil {
-				return res, err
-			}
 			res.Started++
 			log.Info("autostart_started",
 				slog.String("session_id", id),
@@ -357,18 +399,14 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 				slog.Int("attempt", attemptNum),
 			)
 		case StartOutcomeAlreadyRunning:
-			ledger.Handled[token] = true
-			if err := r.Store.WriteLedger(ledger); err != nil {
-				return res, err
-			}
 			res.AlreadyRunning++
 			log.Info("autostart_already_running",
 				slog.String("session_id", id),
 				slog.String("title", sess.Title),
 			)
 		case StartOutcomeQueued:
-			// The session was queued by its group's concurrency cap rather than
-			// spawned now; leave it unhandled without consuming a retry attempt.
+			// No spawn occurred. Restore the previous retry state.
+			delete(ledger.Handled, token)
 			if prev.Count == 0 {
 				delete(ledger.Attempts, token)
 			} else {
@@ -384,12 +422,7 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 				slog.String("title", sess.Title),
 			)
 		case StartOutcomeSpawnedUnsaved:
-			// Spawn succeeded in tmux, then post-start persistence failed.
-			// Record handled so a manual stop cannot trigger a second spawn.
-			ledger.Handled[token] = true
-			if err := r.Store.WriteLedger(ledger); err != nil {
-				return res, err
-			}
+			// The pre-start reservation protects the confirmed spawn.
 			res.Failed++
 			errText := ""
 			if startErr != nil {
@@ -412,6 +445,14 @@ func (r *Reconciler) reconcileLocked(ctx context.Context) (PassResult, error) {
 				slog.Int("attempt", attemptNum),
 				slog.String("error", errText),
 			)
+			if outcome != StartOutcomeFailed {
+				// An uncertain outcome retains the durable reservation.
+				continue
+			}
+			delete(ledger.Handled, token)
+			if err := r.Store.WriteLedger(ledger); err != nil {
+				return res, err
+			}
 			if attemptNum >= maxAttempts {
 				res.RetryExhausted++
 				log.Warn("autostart_retry_limit_reached",

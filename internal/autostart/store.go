@@ -42,6 +42,7 @@ type SessionInfo struct {
 	Status              string
 	StatusSource        string
 	Exists              bool
+	ForeignServer       bool
 	Archived            bool
 	Queued              bool
 	Remote              bool
@@ -237,11 +238,13 @@ func (s *Store) ReadLedger() (Ledger, error) {
 	if err := json.Unmarshal(trimmed, &l); err != nil {
 		return Ledger{}, fmt.Errorf("parse autostart boot ledger %s: %w", s.LedgerPath(), err)
 	}
-	if l.Handled == nil {
-		l.Handled = make(map[string]bool)
+	if strings.TrimSpace(l.BootID) == "" || l.Handled == nil || l.Attempts == nil {
+		return Ledger{}, fmt.Errorf("invalid autostart boot ledger %s: missing boot_id, handled or attempts", s.LedgerPath())
 	}
-	if l.Attempts == nil {
-		l.Attempts = make(map[string]Attempt)
+	for token, handled := range l.Handled {
+		if strings.TrimSpace(token) == "" || !handled {
+			return Ledger{}, fmt.Errorf("invalid autostart boot ledger %s: invalid handled entry", s.LedgerPath())
+		}
 	}
 	return l, nil
 }

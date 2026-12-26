@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -62,7 +63,32 @@ func TestWriteAutostartTableDisplayWidth(t *testing.T) {
 	}
 }
 
+// (l) A zero exit alone cannot establish that the session started.
+func TestAutostartRejectsUnsuccessfulZeroExitJSON(t *testing.T) {
+	for _, stdout := range []string{
+		"",
+		"not JSON",
+		`null`,
+		`{}`,
+		`{"success":false}`,
+		`{"success":false,"status":"queued"}`,
+		`{"success":"true"}`,
+		`{"success":true,"error":"spawn failed"}`,
+		`{"success":true} trailing`,
+	} {
+		got, err := parseSessionStartOutcome([]byte(stdout), nil, nil)
+		if got != autostart.StartOutcomeFailed || err == nil {
+			t.Errorf("stdout=%q outcome=%v err=%v", stdout, got, err)
+		}
+	}
+}
+
 func TestParseSessionStartOutcome(t *testing.T) {
+	signalErr := exec.Command("/bin/sh", "-c", "kill -TERM $$").Run()
+	var exitErr *exec.ExitError
+	if !errors.As(signalErr, &exitErr) || exitErr.ExitCode() >= 0 {
+		t.Fatalf("expected signal termination, got %v", signalErr)
+	}
 	cases := []struct {
 		name    string
 		stdout  string
@@ -115,6 +141,70 @@ func TestParseSessionStartOutcome(t *testing.T) {
 			want:    autostart.StartOutcomeFailed,
 			wantErr: true,
 		},
+		{
+			name:   "success_despite_wait_delay",
+			stdout: `{"success":true}`,
+			runErr: exec.ErrWaitDelay,
+			want:   autostart.StartOutcomeStarted,
+		},
+		{
+			name:   "queued_despite_wait_delay",
+			stdout: `{"success":true,"status":"queued"}`,
+			runErr: exec.ErrWaitDelay,
+			want:   autostart.StartOutcomeQueued,
+		},
+		{
+			name:    "plain_stderr",
+			stderr:  "SQLITE_BUSY",
+			runErr:  errors.New("exit status 1"),
+			want:    autostart.StartOutcomeFailed,
+			wantErr: true,
+		},
+		{
+			name:    "plain_stdout",
+			stdout:  "cannot open configuration",
+			runErr:  errors.New("exit status 1"),
+			want:    autostart.StartOutcomeFailed,
+			wantErr: true,
+		},
+		{
+			name:    "empty_failure",
+			runErr:  errors.New("exit status 1"),
+			want:    autostart.StartOutcomeFailed,
+			wantErr: true,
+		},
+		{
+			name:    "malformed_failure",
+			stdout:  `{"success":`,
+			runErr:  errors.New("exit status 1"),
+			want:    autostart.StartOutcomeFailed,
+			wantErr: true,
+		},
+		{
+			name:    "plain_post_spawn_failure",
+			stderr:  "Error: failed to save session state: disk full\n",
+			runErr:  errors.New("exit status 1"),
+			want:    autostart.StartOutcomeSpawnedUnsaved,
+			wantErr: true,
+		},
+		{
+			name:   "plain_already_running",
+			stderr: "Error: session 'pm' is already running\n",
+			runErr: errors.New("exit status 1"),
+			want:   autostart.StartOutcomeAlreadyRunning,
+		},
+		{
+			name:    "timeout",
+			runErr:  context.DeadlineExceeded,
+			want:    autostart.StartOutcomeUncertain,
+			wantErr: true,
+		},
+		{
+			name:    "signal",
+			runErr:  signalErr,
+			want:    autostart.StartOutcomeUncertain,
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range cases {
@@ -127,6 +217,101 @@ func TestParseSessionStartOutcome(t *testing.T) {
 				t.Fatalf("err = %v, wantErr=%v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// Run the real session-start handler in a child so its normal exitCLI path
+// and the arguments constructed by cliAutostartStarter are both exercised.
+func TestAutostartExactIDCommandBoundary(t *testing.T) {
+	if len(os.Args) > 3 && os.Args[2] == "--" {
+		args := os.Args[3:]
+		if len(args) < 5 || args[0] != "-p" || args[2] != "session" || args[3] != "start" {
+			t.Fatalf("unexpected child arguments: %q", args)
+		}
+		handleSessionStart(args[1], args[4:])
+		return
+	}
+
+	profile := uniqueAutostartTestProfile(t)
+	dir := t.TempDir()
+	selected := session.NewInstance("selected", dir)
+	other := session.NewInstance(selected.ID, dir)
+	other.Tool = "shell"
+	store, err := autostartStoreForProfile(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := map[string]autostart.SessionInfo{
+		selected.ID: {ID: selected.ID, Title: selected.Title},
+		other.ID:    {ID: other.ID, Title: other.Title},
+	}
+	if _, err := store.Enable(selected.ID, sessions); err != nil {
+		t.Fatal(err)
+	}
+
+	// The selected session disappeared after enable. Only the opted-out
+	// session whose title equals the missing ID remains in storage.
+	delete(sessions, selected.ID)
+	storage, err := session.OpenStorage(profile, session.MayCreateProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remaining := []*session.Instance{other}
+	if err := storage.SaveWithGroups(remaining, session.NewGroupTree(remaining)); err != nil {
+		_ = storage.Close()
+		t.Fatal(err)
+	}
+	_ = storage.Close()
+
+	check, loaded, _, err := loadSessionData(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = check.Close()
+	fallback, _, _ := ResolveSession(selected.ID, loaded)
+	if fallback == nil || fallback.ID != other.ID {
+		t.Fatal("fixture does not exercise title fallback")
+	}
+
+	// Keep a regression from spawning a real tmux session.
+	marker := filepath.Join(dir, "spawned")
+	t.Setenv("AUTOSTART_TEST_SPAWN", marker)
+	tmux := `#!/bin/sh
+for arg in "$@"; do
+	case "$arg" in
+		new-session|new) : > "$AUTOSTART_TEST_SPAWN" ;;
+	esac
+done
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(tmux), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := autostartCommandContext
+	t.Cleanup(func() { autostartCommandContext = original })
+	var child *exec.Cmd
+	autostartCommandContext = func(ctx context.Context, _ string, args ...string) *exec.Cmd {
+		childArgs := append([]string{"-test.run=^TestAutostartExactIDCommandBoundary$", "--"}, args...)
+		child = exec.CommandContext(ctx, exe, childArgs...)
+		return child
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	outcome, err := (cliAutostartStarter{profile: profile}).StartSession(ctx, selected.ID)
+	if child == nil || child.ProcessState == nil || child.ProcessState.ExitCode() != 2 {
+		t.Fatalf("expected exact-ID lookup failure: outcome=%v err=%v", outcome, err)
+	}
+	if outcome != autostart.StartOutcomeFailed || err == nil || !strings.Contains(err.Error(), selected.ID) {
+		t.Fatalf("unexpected missing-ID result: outcome=%v err=%v", outcome, err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("attempted to spawn the title match: %v", err)
 	}
 }
 
@@ -361,11 +546,20 @@ func TestLoadAutostartLocalSessionsReconcilesStaleRunning(t *testing.T) {
 		}
 	}
 
-	// Reconciling load heals ONLY enabled stale running rows; non-enabled rows
-	// (e.g., an OpenCode session without autostart) keep their stored status.
-	enabledIDs := map[string]struct{}{enabledInst.ID: {}}
-	if _, err := loadAutostartLocalSessions(profile, enabledIDs); err != nil {
-		t.Fatalf("loadAutostartLocalSessions(enabled): %v", err)
+	// Reconciling load heals only enabled stale running rows.
+	store, err := autostartStoreForProfile(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := map[string]autostart.SessionInfo{
+		enabledInst.ID: {ID: enabledInst.ID, Title: enabledInst.Title},
+	}
+	if _, err := store.Enable(enabledInst.ID, sessions); err != nil {
+		t.Fatal(err)
+	}
+	provider := cliAutostartProvider{profile: profile, store: store}
+	if _, err := provider.ListLocalSessions(context.Background()); err != nil {
+		t.Fatalf("ListLocalSessions: %v", err)
 	}
 	stAfter, _, _, err := loadSessionData(profile)
 	if err != nil {
@@ -567,6 +761,228 @@ func TestPersistStaleRunningProbeErrorLeavesRowUntouched(t *testing.T) {
 	}
 }
 
+// A restart can leave status, tool and acknowledgment fields unchanged.
+func TestAutostartPreservesRunningUpdateDuringProbe(t *testing.T) {
+	profile := uniqueAutostartTestProfile(t)
+	storage, err := session.OpenStorage(profile, session.MayCreateProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = storage.Close() }()
+
+	inst := session.NewInstance("running-update", t.TempDir())
+	inst.Tool = "shell"
+	inst.Status = session.StatusRunning
+	inst.CreatedAt = time.Now().Add(-5 * time.Minute)
+	instances := []*session.Instance{inst}
+	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := autostartStoreForProfile(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := map[string]autostart.SessionInfo{
+		inst.ID: {ID: inst.ID, Title: inst.Title},
+	}
+	if _, err := store.Enable(inst.ID, sessions); err != nil {
+		t.Fatal(err)
+	}
+	provider := cliAutostartProvider{profile: profile, store: store}
+	selection, err := provider.selection()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	original := autostartProbeSessionFn
+	t.Cleanup(func() { autostartProbeSessionFn = original })
+	probed := false
+	autostartProbeSessionFn = func(*session.Instance) (bool, error) {
+		probed = true
+		db := storage.GetDB()
+		if err := db.WriteStatus(inst.ID, string(session.StatusStopped), "shell"); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.WriteStatus(inst.ID, string(session.StatusRunning), "shell"); err != nil {
+			t.Fatal(err)
+		}
+		// ReadAllStatuses exposes hook_lag only. A different tool_data
+		// change must also invalidate the sampled verdict.
+		if err := db.WriteToolDataExtra(inst.ID, "restart_generation", json.RawMessage(`1`)); err != nil {
+			t.Fatal(err)
+		}
+		return false, nil
+	}
+
+	inst.Status = session.StatusError
+	concurrent, err := persistStaleRunningIfCurrent(storage, instances, selection)
+	if err != nil || !concurrent || !probed {
+		t.Fatalf("probed=%v concurrent=%v err=%v", probed, concurrent, err)
+	}
+	statuses, err := storage.GetDB().ReadAllStatuses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := statuses[inst.ID]; got.Status != string(session.StatusRunning) || got.Tool != "shell" {
+		t.Fatalf("same-tool restart overwritten: %+v", got)
+	}
+
+	// A change after the caller's last read must fail the UPDATE itself.
+	db := storage.GetDB()
+	row, err := db.ReadStatusSnapshot(inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WriteToolDataExtra(inst.ID, "restart_generation", json.RawMessage(`2`)); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := db.WriteStatusIfUnchanged(row, string(session.StatusError))
+	if err != nil || applied {
+		t.Fatalf("post-read update overwritten: applied=%v err=%v", applied, err)
+	}
+	row, err = db.ReadStatusSnapshot(inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err = db.WriteStatusIfUnchanged(row, string(session.StatusError))
+	if err != nil || !applied {
+		t.Fatalf("unchanged stale row not healed: applied=%v err=%v", applied, err)
+	}
+}
+
+func TestAutostartForeignServerObservation(t *testing.T) {
+	originalForeign := autostartForeignServerFn
+	originalExists := autostartExistsFn
+	originalProbe := autostartProbeSessionFn
+	t.Cleanup(func() {
+		autostartForeignServerFn = originalForeign
+		autostartExistsFn = originalExists
+		autostartProbeSessionFn = originalProbe
+	})
+	autostartForeignServerFn = func(*session.Instance) bool { return true }
+	autostartExistsFn = func(*session.Instance) bool { return false }
+	autostartProbeSessionFn = func(*session.Instance) (bool, error) { return false, nil }
+
+	profile := uniqueAutostartTestProfile(t)
+	storage, err := session.OpenStorage(profile, session.MayCreateProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = storage.Close() }()
+	inst := session.NewInstance("foreign-server", t.TempDir())
+	inst.Tool = "shell"
+	inst.Status = session.StatusRunning
+	inst.CreatedAt = time.Now().Add(-5 * time.Minute)
+	instances := []*session.Instance{inst}
+	if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
+		t.Fatal(err)
+	}
+
+	info, stale := instanceToAutostartInfo(inst)
+	if !info.ForeignServer || info.Exists || stale {
+		t.Fatalf("foreign absence misclassified: info=%+v stale=%v", info, stale)
+	}
+
+	store, err := autostartStoreForProfile(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Enable(inst.ID, map[string]autostart.SessionInfo{inst.ID: info}); err != nil {
+		t.Fatal(err)
+	}
+	selection, err := (cliAutostartProvider{profile: profile, store: store}).selection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The server can become foreign after the initial stale classification.
+	inst.Status = session.StatusError
+	concurrent, err := persistStaleRunningIfCurrent(storage, instances, selection)
+	if err != nil || !concurrent {
+		t.Fatalf("foreign probe accepted: concurrent=%v err=%v", concurrent, err)
+	}
+	rows, err := storage.GetDB().ReadAllStatuses()
+	if err != nil || rows[inst.ID].Status != string(session.StatusRunning) {
+		t.Fatalf("foreign row changed: rows=%+v err=%v", rows, err)
+	}
+}
+
+func TestLoadAutostartSessionRejudgesConcurrentChanges(t *testing.T) {
+	for _, mode := range []string{"dead", "live", "unstable"} {
+		t.Run(mode, func(t *testing.T) {
+			profile := uniqueAutostartTestProfile(t)
+			storage, err := session.OpenStorage(profile, session.MayCreateProfile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = storage.Close() }()
+			inst := session.NewInstance("refresh-race", t.TempDir())
+			inst.Tool = "shell"
+			inst.Status = session.StatusRunning
+			inst.CreatedAt = time.Now().Add(-5 * time.Minute)
+			instances := []*session.Instance{inst}
+			if err := storage.SaveWithGroups(instances, session.NewGroupTree(instances)); err != nil {
+				t.Fatal(err)
+			}
+			store, err := autostartStoreForProfile(profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessions := map[string]autostart.SessionInfo{
+				inst.ID: {ID: inst.ID, Title: inst.Title},
+			}
+			if _, err := store.Enable(inst.ID, sessions); err != nil {
+				t.Fatal(err)
+			}
+			provider := cliAutostartProvider{profile: profile, store: store}
+			selection, err := provider.selection()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			originalProbe := autostartProbeSessionFn
+			originalExists := autostartExistsFn
+			originalForeign := autostartForeignServerFn
+			t.Cleanup(func() {
+				autostartProbeSessionFn = originalProbe
+				autostartExistsFn = originalExists
+				autostartForeignServerFn = originalForeign
+			})
+			probes := 0
+			live := false
+			autostartExistsFn = func(*session.Instance) bool { return live }
+			autostartForeignServerFn = func(*session.Instance) bool { return false }
+			autostartProbeSessionFn = func(*session.Instance) (bool, error) {
+				probes++
+				switch mode {
+				case "dead":
+					return false, storage.GetDB().WriteStatus(inst.ID, string(session.StatusError), inst.Tool)
+				case "live":
+					live = true
+					return true, nil
+				default:
+					value := json.RawMessage(fmt.Sprintf("%d", probes))
+					return false, storage.GetDB().WriteToolDataExtra(inst.ID, "restart_generation", value)
+				}
+			}
+
+			info, exists, err := loadAutostartSession(profile, inst.ID, selection)
+			if mode == "unstable" {
+				if !errors.Is(err, autostart.ErrSessionUnstable) || probes != 3 {
+					t.Fatalf("unstable refresh: probes=%d info=%+v err=%v", probes, info, err)
+				}
+				return
+			}
+			if err != nil || !exists || info.ID != inst.ID || probes != 1 {
+				t.Fatalf("lost session: probes=%d exists=%v info=%+v err=%v", probes, exists, info, err)
+			}
+			if info.Exists != (mode == "live") || info.DeliberatelyStopped {
+				t.Fatalf("incorrect refreshed verdict: %+v", info)
+			}
+		})
+	}
+}
+
 func TestPersistStaleRunningPreservesConcurrentStop(t *testing.T) {
 	tmp := t.TempDir()
 	profile := uniqueAutostartTestProfile(t)
@@ -593,8 +1009,23 @@ func TestPersistStaleRunningPreservesConcurrentStop(t *testing.T) {
 		t.Fatalf("simulate concurrent stop: applied=%v err=%v", applied, err)
 	}
 
+	store, err := autostartStoreForProfile(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := map[string]autostart.SessionInfo{
+		inst.ID: {ID: inst.ID, Title: inst.Title},
+	}
+	if _, err := store.Enable(inst.ID, sessions); err != nil {
+		t.Fatal(err)
+	}
+	provider := cliAutostartProvider{profile: profile, store: store}
+	selection, err := provider.selection()
+	if err != nil {
+		t.Fatal(err)
+	}
 	inst.Status = session.StatusError
-	concurrent, err := persistStaleRunningIfCurrent(storage, []*session.Instance{inst})
+	concurrent, err := persistStaleRunningIfCurrent(storage, []*session.Instance{inst}, selection)
 	if err != nil {
 		t.Fatalf("persistStaleRunningIfCurrent: %v", err)
 	}
@@ -603,7 +1034,7 @@ func TestPersistStaleRunningPreservesConcurrentStop(t *testing.T) {
 	}
 
 	// Verify the concurrent StatusStopped survived in state.db and reload sees it.
-	info, ok, err := loadAutostartSession(profile, inst.ID, false)
+	info, ok, err := loadAutostartSession(profile, inst.ID, nil)
 	if err != nil || !ok {
 		t.Fatalf("loadAutostartSession: ok=%v err=%v", ok, err)
 	}

@@ -510,6 +510,7 @@ Examples:
   agent-deck add .                      # Add current directory
   agent-deck add -t "My App" -g dev .   # With title and group
   agent-deck session start my-project   # Start a session
+  agent-deck session start <id> --exact-id   # Match the argument by exact session id only
   agent-deck session show               # Show current session (in tmux)
   agent-deck session context my-project # What is loaded into every turn, ranked by cost
   agent-deck mcp list --json            # List MCPs as JSON
@@ -860,6 +861,9 @@ Examples:
 
 ## agent-deck autostart disable
 
+Disabling autostart prevents future attempts. A start already reserved by
+the reconciler may still complete after `disable` returns.
+
 ```text
 Usage: agent-deck autostart disable <id|title> [options]
 
@@ -895,8 +899,12 @@ Options:
 ```text
 Usage: agent-deck autostart install [options]
 
-Install and enable the per-user once-per-boot autostart service
-(systemd user oneshot unit on Linux, launchd LaunchAgent on macOS).
+Install the per-user once-per-boot autostart service.
+Linux requires a reachable systemd user manager and uses
+$XDG_CONFIG_HOME/systemd/user or ~/.config/systemd/user.
+On macOS the LaunchAgent runs at the next login.
+Installation does not start sessions immediately.
+Existing unmanaged service files are preserved.
 
 Options:
   -dry-run
@@ -933,8 +941,9 @@ Options:
 Usage: agent-deck autostart run [options]
 
 Run the opt-in, once-per-boot session autostart reconciler.
-By default runs a bounded boot pass (retrying failed starts up to
---max-attempts with --retry backoff) and exits cleanly.
+Confirmed failures are retried up to --max-attempts with --retry backoff.
+Start intent is recorded before launching. An interrupted or uncertain
+start is not repeated automatically during the same boot.
 
 Options:
   -all-profiles

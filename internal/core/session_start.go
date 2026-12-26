@@ -12,6 +12,7 @@ import (
 type SessionStartIn struct {
 	Profile string `json:"profile" doc:"Profile whose store holds the session"`
 	Session string `json:"session" doc:"Session id, id prefix, title or path"`
+	ExactID bool   `json:"exact_id,omitempty" doc:"Match session by exact session id only"`
 	Message string `json:"message,omitempty" doc:"Initial message to send once the agent is ready"`
 	Yolo    bool   `json:"yolo,omitempty" doc:"Full auto-approve for Gemini, Codex or Hermes; Kimi: Ask When Needed (middle tier)"`
 	YoloSet bool   `json:"yolo_set,omitempty" doc:"Whether the user explicitly set --yolo, including false; implied by yolo:true"`
@@ -46,12 +47,26 @@ const (
 	StartStatusQueued  = "queued"
 )
 
+// resolveStart finds the session to start. ExactID skips every other rule, so a
+// title that equals a removed session's id cannot take its place.
+func (deps Deps) resolveStart(in SessionStartIn, instances []*session.Instance) (*session.Instance, error) {
+	if !in.ExactID {
+		return deps.resolve(in.Session, instances)
+	}
+	for _, inst := range instances {
+		if inst != nil && in.Session != "" && inst.ID == in.Session {
+			return inst, nil
+		}
+	}
+	return nil, Errorf(CodeNotFound, "session id %q not found", in.Session)
+}
+
 func (deps Deps) sessionStart(ctx context.Context, in SessionStartIn) (SessionStartOut, error) {
 	d, err := loadSessionData(in.Profile)
 	if err != nil {
 		return SessionStartOut{}, err
 	}
-	inst, err := deps.resolve(in.Session, d.instances)
+	inst, err := deps.resolveStart(in, d.instances)
 	if err != nil {
 		return SessionStartOut{}, err
 	}

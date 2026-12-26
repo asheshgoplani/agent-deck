@@ -156,6 +156,11 @@ func TestStoreFailClosedOnCorruptJSON(t *testing.T) {
 	}{
 		{"invalid_json", "{bad"},
 		{"null_json", "null"},
+		{"empty_object", `{}`},
+		{"missing_boot", `{"handled":{},"attempts":{}}`},
+		{"null_handled", `{"boot_id":"boot","handled":null,"attempts":{}}`},
+		{"null_attempts", `{"boot_id":"boot","handled":{},"attempts":null}`},
+		{"null_handled_value", `{"boot_id":"boot","handled":{"token":null},"attempts":{}}`},
 	} {
 		t.Run("ledger_"+tc.name, func(t *testing.T) {
 			store := NewStore(filepath.Join(t.TempDir(), "autostart"))

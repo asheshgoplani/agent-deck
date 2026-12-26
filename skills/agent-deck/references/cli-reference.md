@@ -322,8 +322,12 @@ cookie.
 ### session start
 
 ```bash
-agent-deck session start <id|title> [-m "message"] [--attach] [--json] [-q]
+agent-deck session start <id|title> [--exact-id] [-m "message"] [--attach] [--json] [-q]
 ```
+
+`--exact-id` requires the full session ID and skips title and prefix matching.
+Autostart uses this flag. A start already reserved by the reconciler may still
+complete after `autostart disable` returns.
 
 `-m` sends initial message after agent is ready.
 With `-m`, a message that is not confirmed is a warning and exit 0, because the session runs; the same holds for `launch -m`. `--json` then carries `warning` and `message_delivery`: `unverified` (Enter was pressed, but the message is not confirmed; look at the session before you send it again) or `typed_not_submitted` (no Enter was pressed). Without `message_delivery` nothing spoke against the delivery.

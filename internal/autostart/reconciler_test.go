@@ -451,8 +451,10 @@ func TestReconcilerLockWaitHonorsContextCancel(t *testing.T) {
 }
 
 type refreshStopProvider struct {
-	initial map[string]SessionInfo
-	fresh   map[string]SessionInfo
+	initial    map[string]SessionInfo
+	fresh      map[string]SessionInfo
+	onRefresh  func()
+	refreshErr error
 }
 
 func (p *refreshStopProvider) ListLocalSessions(_ context.Context) (map[string]SessionInfo, error) {
@@ -461,7 +463,252 @@ func (p *refreshStopProvider) ListLocalSessions(_ context.Context) (map[string]S
 
 func (p *refreshStopProvider) RefreshSession(_ context.Context, id string) (SessionInfo, bool, error) {
 	s, ok := p.fresh[id]
-	return s, ok, nil
+	if p.onRefresh != nil {
+		p.onRefresh()
+	}
+	return s, ok, p.refreshErr
+}
+
+func TestReconcilerRetriesUnstableRefresh(t *testing.T) {
+	store := NewStore(t.TempDir())
+	sessions := map[string]SessionInfo{"s1": {ID: "s1", Status: "idle"}}
+	entry, err := store.Enable("s1", sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &refreshStopProvider{
+		initial:    sessions,
+		refreshErr: ErrSessionUnstable,
+	}
+	starter := &fakeStarter{}
+	rec := &Reconciler{
+		Store:    store,
+		Provider: provider,
+		Starter:  starter,
+		BootID:   func() (string, error) { return "boot", nil },
+	}
+	res, err := rec.ReconcileOnce(context.Background())
+	if err != nil || res.Retryable != 1 || res.Skipped != 1 || len(starter.calls) != 0 {
+		t.Fatalf("unstable refresh: res=%+v calls=%v err=%v", res, starter.calls, err)
+	}
+	ledger, err := store.ReadLedger()
+	if err != nil || ledger.Handled[entry.Token] || ledger.Attempts[entry.Token].Count != 0 {
+		t.Fatalf("unstable refresh consumed attempt: ledger=%+v err=%v", ledger, err)
+	}
+
+	provider.refreshErr = nil
+	provider.fresh = map[string]SessionInfo{"s1": {ID: "s1", Exists: true}}
+	res, err = rec.ReconcileOnce(context.Background())
+	if err != nil || res.AlreadyRunning != 1 || len(starter.calls) != 0 {
+		t.Fatalf("live refresh: res=%+v calls=%v err=%v", res, starter.calls, err)
+	}
+	ledger, err = store.ReadLedger()
+	if err != nil || !ledger.Handled[entry.Token] {
+		t.Fatalf("live session not handled: ledger=%+v err=%v", ledger, err)
+	}
+}
+
+// (b) Change policy after the initial token check, while refresh is returning.
+func TestReconcilerRechecksTokenAfterRefresh(t *testing.T) {
+	for _, mode := range []string{"disable", "replace", "unchanged"} {
+		t.Run(mode, func(t *testing.T) {
+			store := NewStore(t.TempDir())
+			sessions := map[string]SessionInfo{
+				"s1": {ID: "s1", Title: "desk", Status: "idle"},
+			}
+			original, err := store.Enable("s1", sessions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refreshed := false
+			provider := &refreshStopProvider{
+				initial: sessions,
+				fresh:   sessions,
+				onRefresh: func() {
+					refreshed = true
+					if mode == "unchanged" {
+						return
+					}
+					if _, err := store.Disable("s1", sessions); err != nil {
+						t.Fatal(err)
+					}
+					if mode == "replace" {
+						replacement, err := store.Enable("s1", sessions)
+						if err != nil || replacement.Token == original.Token {
+							t.Fatalf("replacement=%+v err=%v", replacement, err)
+						}
+					}
+				},
+			}
+			starter := &fakeStarter{
+				fn: func(string) (StartOutcome, error) {
+					err := withFileLock(store.RegistryLockPath(), true, func() error {
+						ledger, err := store.ReadLedger()
+						if err != nil {
+							return err
+						}
+						if !ledger.Handled[original.Token] || ledger.Attempts[original.Token].Count != 1 {
+							t.Fatalf("missing reservation at start: %+v", ledger)
+						}
+						return nil
+					})
+					if err != nil {
+						t.Fatalf("registry lock unavailable during start: %v", err)
+					}
+					if _, err := store.Disable("s1", sessions); err != nil {
+						t.Fatal(err)
+					}
+					return StartOutcomeStarted, nil
+				},
+			}
+			rec := &Reconciler{
+				Store:    store,
+				Provider: provider,
+				Starter:  starter,
+				BootID:   func() (string, error) { return "boot", nil },
+			}
+			res, err := rec.ReconcileOnce(context.Background())
+			if err != nil || !refreshed {
+				t.Fatalf("refreshed=%v err=%v", refreshed, err)
+			}
+			if mode == "unchanged" {
+				if res.Started != 1 || len(starter.calls) != 1 {
+					t.Fatalf("unchanged policy: %+v", res)
+				}
+			} else if res.Skipped != 1 || len(starter.calls) != 0 {
+				t.Fatalf("obsolete token started: %+v calls=%v", res, starter.calls)
+			}
+		})
+	}
+}
+
+// (i) Panic at the spawn boundary to model process loss before the starter
+// returns. The next pass reads only the ledger that existed at that point.
+func TestAutostartReservationSurvivesInterruptedStart(t *testing.T) {
+	store := NewStore(t.TempDir())
+	sessions := map[string]SessionInfo{
+		"s1": {ID: "s1", Title: "desk", Status: "idle"},
+	}
+	entry, err := store.Enable("s1", sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 24, 17, 0, 0, 0, time.UTC)
+	crash := errors.New("simulated process loss")
+	starter := &fakeStarter{
+		fn: func(string) (StartOutcome, error) {
+			ledger, err := store.ReadLedger()
+			if err != nil || !ledger.Handled[entry.Token] {
+				t.Fatalf("missing durable intent at spawn: ledger=%+v err=%v", ledger, err)
+			}
+			panic(crash)
+		},
+	}
+	rec := &Reconciler{
+		Store:    store,
+		Provider: &fakeProvider{sessions: sessions},
+		Starter:  starter,
+		BootID:   func() (string, error) { return "boot", nil },
+		Now:      func() time.Time { return now },
+	}
+	func() {
+		defer func() {
+			if got := recover(); got != crash {
+				t.Fatalf("unexpected interruption: %v", got)
+			}
+		}()
+		_, _ = rec.ReconcileOnce(context.Background())
+	}()
+
+	now = now.Add(time.Hour)
+	rec.Store = NewStore(store.Dir())
+	starter.fn = nil
+	res, err := rec.ReconcileOnce(context.Background())
+	if err != nil || res.Started != 0 || len(starter.calls) != 1 {
+		t.Fatalf("repeated interrupted start: res=%+v calls=%v err=%v", res, starter.calls, err)
+	}
+
+	if _, err := store.Disable("s1", sessions); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Enable("s1", sessions); err != nil {
+		t.Fatal(err)
+	}
+	starter.fn = func(string) (StartOutcome, error) {
+		return StartOutcomeUncertain, errors.New("child response lost")
+	}
+	res, err = rec.ReconcileOnce(context.Background())
+	if err != nil || res.Failed != 1 || res.Retryable != 0 {
+		t.Fatalf("uncertain outcome: res=%+v err=%v", res, err)
+	}
+	now = now.Add(time.Hour)
+	starter.fn = nil
+	res, err = rec.ReconcileOnce(context.Background())
+	if err != nil || res.Started != 0 || len(starter.calls) != 2 {
+		t.Fatalf("uncertain start repeated: res=%+v calls=%v err=%v", res, starter.calls, err)
+	}
+}
+
+// (k) Foreign-server absence suppresses local spawn at either observation.
+func TestReconcilerSkipsForeignServerEvenWhenIdle(t *testing.T) {
+	for _, stage := range []string{"list", "refresh"} {
+		t.Run(stage, func(t *testing.T) {
+			store := NewStore(t.TempDir())
+			local := SessionInfo{ID: "s1", Title: "desk", Status: "idle"}
+			foreign := local
+			foreign.ForeignServer = true
+			initial := map[string]SessionInfo{"s1": local}
+			fresh := map[string]SessionInfo{"s1": local}
+			if stage == "list" {
+				initial["s1"] = foreign
+			} else {
+				fresh["s1"] = foreign
+			}
+			if _, err := store.Enable("s1", initial); err != nil {
+				t.Fatal(err)
+			}
+			starter := &fakeStarter{}
+			rec := &Reconciler{
+				Store:    store,
+				Provider: &refreshStopProvider{initial: initial, fresh: fresh},
+				Starter:  starter,
+				BootID:   func() (string, error) { return "boot", nil },
+			}
+			res, err := rec.ReconcileOnce(context.Background())
+			if err != nil || res.Skipped != 1 || len(starter.calls) != 0 {
+				t.Fatalf("foreign session started: res=%+v calls=%v err=%v", res, starter.calls, err)
+			}
+		})
+	}
+}
+
+// (m) Reject a provider resolving a deleted ID to a different session whose
+// title happens to equal the selected ID.
+func TestReconcilerRejectsTitleFallbackDuringRefresh(t *testing.T) {
+	store := NewStore(t.TempDir())
+	initial := map[string]SessionInfo{
+		"selected-id": {ID: "selected-id", Title: "original", Status: "idle"},
+	}
+	if _, err := store.Enable("selected-id", initial); err != nil {
+		t.Fatal(err)
+	}
+	provider := &refreshStopProvider{
+		initial: initial,
+		fresh: map[string]SessionInfo{
+			"selected-id": {ID: "other-id", Title: "selected-id", Status: "idle"},
+		},
+	}
+	starter := &fakeStarter{}
+	rec := &Reconciler{
+		Store:    store,
+		Provider: provider,
+		Starter:  starter,
+		BootID:   func() (string, error) { return "boot", nil },
+	}
+	res, err := rec.ReconcileOnce(context.Background())
+	if err != nil || res.Skipped != 1 || len(starter.calls) != 0 {
+		t.Fatalf("title fallback accepted: res=%+v calls=%v err=%v", res, starter.calls, err)
+	}
 }
 
 func TestReconcilerRechecksDeliberateStopBeforeSpawn(t *testing.T) {

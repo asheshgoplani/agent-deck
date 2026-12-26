@@ -1,6 +1,8 @@
 package autostart
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/unitenv"
@@ -22,6 +25,9 @@ const (
 	LaunchdLabel       = "com.agentdeck.autostart"
 	LaunchdPlistName   = LaunchdLabel + ".plist"
 	LogFileName        = "autostart.log"
+
+	unitMarker  = "# Managed by agent-deck autostart\n"
+	plistMarker = `<?xml version="1.0" encoding="UTF-8"?>` + "\n<!-- Managed by agent-deck autostart -->\n"
 )
 
 // Service kinds reported by ServiceStatus.Kind.
@@ -46,15 +52,23 @@ func (ExecRunner) Run(argv ...string) (string, error) {
 	if len(argv) == 0 {
 		return "", errors.New("empty command")
 	}
-	// #nosec G204 -- argv comes from fixed service management plans (systemctl,
-	// loginctl, launchctl with generated unit paths), never raw shell input.
-	out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	// #nosec G204 -- argv comes from fixed service management plans.
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	cmd.WaitDelay = 2 * time.Second
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return string(out), fmt.Errorf("%s timed out: %w", argv[0], ctx.Err())
+	}
 	return string(out), err
 }
 
 // Step is one atomic operation in a service install or uninstall Plan.
 type Step struct {
 	Desc       string
+	MkdirPath  string
 	WritePath  string
 	Content    []byte
 	Mode       os.FileMode
@@ -66,7 +80,8 @@ type Step struct {
 // Plan is a pure-data ordered list of service installation/removal steps so
 // --dry-run can print them and tests can verify them without executing.
 type Plan struct {
-	Steps []Step
+	Steps   []Step
+	service ServiceConfig
 }
 
 // Describe renders the plan for --dry-run output.
@@ -74,6 +89,8 @@ func (p Plan) Describe() string {
 	var b strings.Builder
 	for i, s := range p.Steps {
 		switch {
+		case s.MkdirPath != "":
+			fmt.Fprintf(&b, "[%d] create directory %s\n", i+1, s.MkdirPath)
 		case s.WritePath != "":
 			fmt.Fprintf(&b, "[%d] write %s (mode %04o):\n", i+1, s.WritePath, s.Mode)
 			for _, line := range strings.Split(strings.TrimRight(string(s.Content), "\n"), "\n") {
@@ -89,15 +106,42 @@ func (p Plan) Describe() string {
 }
 
 // Execute runs each step in order, stopping at the first non-tolerated error.
-func (p Plan) Execute(r Runner, log *slog.Logger) error {
+func (p Plan) Execute(r Runner, log *slog.Logger) (resultErr error) {
 	if log == nil {
 		log = autostartLog
 	}
+	filesOnly := false
 	for _, s := range p.Steps {
+		// A plan may have been constructed before another installer or the
+		// user changed a file. Check again before each operation.
+		if err := p.service.checkPaths(); err != nil {
+			return err
+		}
 		switch {
+		case s.MkdirPath != "":
+			if err := os.MkdirAll(s.MkdirPath, 0o700); err != nil {
+				return fmt.Errorf("%s: %w", s.Desc, err)
+			}
 		case s.WritePath != "":
+			var previous []byte
+			var hadLink bool
+			if p.service.GOOS == "linux" {
+				var err error
+				previous, err = os.ReadFile(s.WritePath)
+				if err != nil && !os.IsNotExist(err) {
+					return fmt.Errorf("read previous unit: %w", err)
+				}
+				hadLink = pathExistsLstat(p.service.SystemdWantsLinkPath())
+			}
 			if err := writeFileAtomic(s.WritePath, s.Content, s.Mode); err != nil {
 				return fmt.Errorf("%s: write %s: %w", s.Desc, s.WritePath, err)
+			}
+			if p.service.GOOS == "linux" {
+				defer func() {
+					if resultErr != nil {
+						resultErr = errors.Join(resultErr, p.service.rollbackUnit(r, s.Content, previous, hadLink))
+					}
+				}()
 			}
 			log.Info("autostart_plan_write", slog.String("path", s.WritePath), slog.Int("bytes", len(s.Content)))
 		case s.RemovePath != "":
@@ -106,7 +150,49 @@ func (p Plan) Execute(r Runner, log *slog.Logger) error {
 			}
 			log.Info("autostart_plan_remove", slog.String("path", s.RemovePath))
 		default:
+			if len(s.Argv) >= 3 && s.Argv[0] == "systemctl" {
+				if filesOnly {
+					continue
+				}
+				if s.Argv[2] == "disable" || s.Argv[2] == "stop" {
+					out, err := r.Run("systemctl", "--user", "show", "-p", "FragmentPath", SystemdServiceName)
+					fragment := strings.TrimSuffix(out, "\n")
+					empty := fragment == "" || fragment == "FragmentPath="
+					if err != nil {
+						if (s.Tolerate != nil && s.Tolerate(out, err)) ||
+							(empty && commandExitCode(err, 4) && !servicePermissionDenied(out, err)) {
+							filesOnly = true
+							continue
+						}
+						return fmt.Errorf("verify systemd FragmentPath: %w (%s)", err, strings.TrimSpace(out))
+					}
+					if empty {
+						filesOnly = true
+						continue
+					}
+					path, ok := strings.CutPrefix(fragment, "FragmentPath=")
+					if !ok || !filepath.IsAbs(path) || resolvedServicePath(path) != resolvedServicePath(p.service.UnitPath()) {
+						return fmt.Errorf("refusing to modify foreign systemd unit: %q", fragment)
+					}
+					// The manager query may have raced a replacement on disk.
+					if err := p.service.checkPaths(); err != nil {
+						return err
+					}
+					if !fileExists(p.service.UnitPath()) {
+						return fmt.Errorf("managed systemd unit disappeared: %s", p.service.UnitPath())
+					}
+				}
+			}
 			out, err := r.Run(s.Argv...)
+			if err != nil && len(s.Argv) == 3 && s.Argv[0] == "launchctl" && s.Argv[1] == "bootout" && commandExitCode(err, 5) {
+				// Exit 5 can also mean an I/O failure. Confirm absence before
+				// removing the plist.
+				checkOut, checkErr := r.Run("launchctl", "print", s.Argv[2])
+				if checkErr != nil && launchctlNotLoaded(checkOut, checkErr) {
+					continue
+				}
+				return fmt.Errorf("%s: could not confirm agent removal: %w (%s)", s.Desc, err, strings.TrimSpace(out))
+			}
 			if err != nil && s.Tolerate != nil && s.Tolerate(out, err) {
 				log.Info("autostart_plan_run_tolerated",
 					slog.String("cmd", update.ShellQuote(s.Argv)),
@@ -115,6 +201,9 @@ func (p Plan) Execute(r Runner, log *slog.Logger) error {
 				continue
 			}
 			if err != nil {
+				if s.Argv[0] == "systemctl" && systemdUserBusUnavailable(out, err) {
+					return fmt.Errorf("%s: systemd user manager unavailable: %w (%s)", s.Desc, err, strings.TrimSpace(out))
+				}
 				return fmt.Errorf("%s: %s failed: %w (%s)", s.Desc, update.ShellQuote(s.Argv), err, strings.TrimSpace(out))
 			}
 			log.Info("autostart_plan_run", slog.String("cmd", update.ShellQuote(s.Argv)))
@@ -199,12 +288,16 @@ func DefaultUninstallServiceConfig() (ServiceConfig, error) {
 	if err != nil {
 		return ServiceConfig{}, fmt.Errorf("resolve home directory: %w", err)
 	}
+	configHome := os.Getenv("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(configHome) {
+		configHome = filepath.Join(home, ".config")
+	}
 	return ServiceConfig{
 		GOOS:            runtime.GOOS,
 		UID:             os.Getuid(),
 		Home:            home,
 		LaunchAgentsDir: filepath.Join(home, "Library", "LaunchAgents"),
-		SystemdUserDir:  filepath.Join(home, ".config", "systemd", "user"),
+		SystemdUserDir:  filepath.Join(configHome, "systemd", "user"),
 	}, nil
 }
 
@@ -273,6 +366,87 @@ func (c ServiceConfig) PlistPath() string {
 	return filepath.Join(c.LaunchAgentsDir, LaunchdPlistName)
 }
 
+func checkManagedFile(path, marker string) error {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing to modify non-regular service file %s", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if !bytes.HasPrefix(data, []byte(marker)) {
+		return fmt.Errorf("refusing to modify unmanaged service file %s", path)
+	}
+	return nil
+}
+
+func resolvedServicePath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return filepath.Clean(path)
+}
+
+func (c ServiceConfig) checkPaths() error {
+	switch c.GOOS {
+	case "linux":
+		if err := checkManagedFile(c.UnitPath(), unitMarker); err != nil {
+			return err
+		}
+		link := c.SystemdWantsLinkPath()
+		target, err := os.Readlink(link)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("refusing to modify invalid wants link %s: %w", link, err)
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(link), target)
+		}
+		if resolvedServicePath(target) != resolvedServicePath(c.UnitPath()) {
+			return fmt.Errorf("refusing to modify foreign wants link %s", link)
+		}
+	case "darwin":
+		return checkManagedFile(c.PlistPath(), plistMarker)
+	}
+	return nil
+}
+
+func (c ServiceConfig) rollbackUnit(r Runner, written, previous []byte, hadLink bool) error {
+	if err := c.checkPaths(); err != nil {
+		return err
+	}
+	current, err := os.ReadFile(c.UnitPath())
+	if err != nil {
+		return fmt.Errorf("inspect unit during rollback: %w", err)
+	}
+	if !bytes.Equal(current, written) {
+		return fmt.Errorf("unit changed during installation, leaving %s untouched", c.UnitPath())
+	}
+	if !hadLink {
+		if err := os.Remove(c.SystemdWantsLinkPath()); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("roll back wants link: %w", err)
+		}
+	}
+	if previous != nil {
+		err = writeFileAtomic(c.UnitPath(), previous, 0o600)
+	} else {
+		err = os.Remove(c.UnitPath())
+	}
+	if err == nil {
+		_, _ = r.Run("systemctl", "--user", "daemon-reload")
+	}
+	return err
+}
+
 func (c ServiceConfig) validateEnv() error {
 	const what = "the autostart service"
 	for _, item := range [][2]string{
@@ -280,13 +454,17 @@ func (c ServiceConfig) validateEnv() error {
 		{"XDG_DATA_HOME", c.DataHome}, {"XDG_CACHE_HOME", c.CacheHome},
 		{"TMUX_TMPDIR", c.TmuxTmpDir}, {"CLAUDE_CONFIG_DIR", c.ClaudeConfigDir},
 		{"profile", c.Profile}, {"executable", c.Exe},
+		{"HOME", c.Home}, {"log directory", c.LogDir},
 	} {
 		if err := unitenv.Check(item[0], item[1], what); err != nil {
 			return err
 		}
 	}
-	if strings.TrimSpace(c.Exe) == "" {
-		return errors.New("executable path is required for the autostart service")
+	if !filepath.IsAbs(c.Exe) {
+		return errors.New("absolute executable path is required for the autostart service")
+	}
+	if c.GOOS == "darwin" && !filepath.IsAbs(c.LogDir) {
+		return errors.New("absolute log directory is required for the launchd agent")
 	}
 	return nil
 }
@@ -340,7 +518,7 @@ func (c ServiceConfig) SystemdUnit() ([]byte, error) {
 		execParts = append(execParts, systemdQuoteArg(a))
 	}
 
-	unit := `[Unit]
+	unit := unitMarker + `[Unit]
 Description=Agent Deck opt-in session autostart
 After=default.target
 
@@ -395,8 +573,7 @@ func (c ServiceConfig) LaunchdPlist() ([]byte, error) {
 		}
 	}
 
-	plist := `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+	plist := plistMarker + `<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>Label</key>
@@ -433,6 +610,9 @@ func (c ServiceConfig) LaunchdPlist() ([]byte, error) {
 // boot autostart service. On Linux, lingering is only modified when
 // c.EnableLinger is explicitly set (so --dry-run always shows every mutation).
 func InstallPlan(c ServiceConfig) (Plan, error) {
+	if err := c.checkPaths(); err != nil {
+		return Plan{}, err
+	}
 	switch c.GOOS {
 	case "linux":
 		unit, err := c.SystemdUnit()
@@ -440,7 +620,8 @@ func InstallPlan(c ServiceConfig) (Plan, error) {
 			return Plan{}, err
 		}
 		steps := []Step{
-			{Desc: "write systemd user service", WritePath: c.UnitPath(), Content: unit, Mode: 0o644},
+			{Desc: "check systemd user manager", Argv: []string{"systemctl", "--user", "show", "--property=Version", "--value"}},
+			{Desc: "write systemd user service", WritePath: c.UnitPath(), Content: unit, Mode: 0o600},
 			{Desc: "reload systemd", Argv: []string{"systemctl", "--user", "daemon-reload"}},
 			{Desc: "enable autostart service", Argv: []string{"systemctl", "--user", "enable", SystemdServiceName}},
 			{Desc: "verify autostart service enabled", Argv: []string{"systemctl", "--user", "is-enabled", SystemdServiceName}},
@@ -451,19 +632,17 @@ func InstallPlan(c ServiceConfig) (Plan, error) {
 				Argv: []string{"loginctl", "enable-linger", c.Username},
 			})
 		}
-		return Plan{Steps: steps}, nil
+		return Plan{Steps: steps, service: c}, nil
 	case "darwin":
 		plist, err := c.LaunchdPlist()
 		if err != nil {
 			return Plan{}, err
 		}
-		domain := fmt.Sprintf("gui/%d", c.UID)
-		target := fmt.Sprintf("gui/%d/%s", c.UID, LaunchdLabel)
-		return Plan{Steps: []Step{
-			{Desc: "write launchd plist", WritePath: c.PlistPath(), Content: plist, Mode: 0o644},
-			{Desc: "unload previous launchd agent", Argv: []string{"launchctl", "bootout", target}, Tolerate: launchctlNotLoaded},
-			{Desc: "load launchd agent", Argv: []string{"launchctl", "bootstrap", domain, c.PlistPath()}},
-			{Desc: "verify launchd agent", Argv: []string{"launchctl", "print", target}},
+		// RunAtLoad takes effect when launchd loads the plist at next login.
+		// Bootstrapping here would immediately run the reconciler.
+		return Plan{service: c, Steps: []Step{
+			{Desc: "create launchd log directory", MkdirPath: c.LogDir},
+			{Desc: "write launchd plist", WritePath: c.PlistPath(), Content: plist, Mode: 0o600},
 		}}, nil
 	default:
 		return Plan{}, fmt.Errorf("autostart service is not supported on %s", c.GOOS)
@@ -473,6 +652,9 @@ func InstallPlan(c ServiceConfig) (Plan, error) {
 // UninstallPlan returns the steps that disable and remove the per-user
 // autostart service. An empty plan means nothing is installed.
 func UninstallPlan(c ServiceConfig) (Plan, error) {
+	if err := c.checkPaths(); err != nil {
+		return Plan{}, err
+	}
 	switch c.GOOS {
 	case "linux":
 		unitExists := fileExists(c.UnitPath())
@@ -480,23 +662,30 @@ func UninstallPlan(c ServiceConfig) (Plan, error) {
 		if !unitExists && !linkExists {
 			return Plan{}, nil
 		}
-		steps := []Step{
-			{Desc: "disable autostart service", Argv: []string{"systemctl", "--user", "disable", "--now", SystemdServiceName}, Tolerate: systemdUnitAbsent},
+		var steps []Step
+		if unitExists {
+			steps = append(steps, Step{
+				Desc:     "disable autostart service",
+				Argv:     []string{"systemctl", "--user", "disable", "--now", SystemdServiceName},
+				Tolerate: systemdUnitAbsent,
+			})
 		}
-		if linkExists && !unitExists {
+		if linkExists {
 			steps = append(steps, Step{Desc: "remove systemd wants symlink", RemovePath: c.SystemdWantsLinkPath()})
 		}
 		if unitExists {
-			steps = append(steps, Step{Desc: "remove systemd user service", RemovePath: c.UnitPath()})
+			steps = append(steps,
+				Step{Desc: "remove systemd user service", RemovePath: c.UnitPath()},
+				Step{Desc: "reload systemd", Argv: []string{"systemctl", "--user", "daemon-reload"}},
+			)
 		}
-		steps = append(steps, Step{Desc: "reload systemd", Argv: []string{"systemctl", "--user", "daemon-reload"}})
-		return Plan{Steps: steps}, nil
+		return Plan{Steps: steps, service: c}, nil
 	case "darwin":
 		if !fileExists(c.PlistPath()) {
 			return Plan{}, nil
 		}
 		target := fmt.Sprintf("gui/%d/%s", c.UID, LaunchdLabel)
-		return Plan{Steps: []Step{
+		return Plan{service: c, Steps: []Step{
 			{Desc: "unload launchd agent", Argv: []string{"launchctl", "bootout", target}, Tolerate: launchctlNotLoaded},
 			{Desc: "remove launchd plist", RemovePath: c.PlistPath()},
 		}}, nil
@@ -522,43 +711,27 @@ func ExecuteUninstall(c ServiceConfig, r Runner, log *slog.Logger) (UninstallRes
 	if err != nil || len(plan.Steps) == 0 {
 		return UninstallResult{}, err
 	}
-	if c.GOOS != "linux" {
-		if err := plan.Execute(r, log); err != nil {
-			return UninstallResult{}, err
-		}
-		return UninstallResult{Removed: true}, nil
-	}
-	removeDirect := func() error {
-		for _, p := range []string{c.SystemdWantsLinkPath(), c.UnitPath()} {
-			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("remove %s: %w", p, err)
+	result := UninstallResult{Removed: true}
+	if c.GOOS == "linux" {
+		for i := range plan.Steps {
+			step := &plan.Steps[i]
+			if len(step.Argv) == 0 {
+				continue
+			}
+			tolerate := step.Tolerate
+			step.Tolerate = func(out string, err error) bool {
+				if systemdUserBusUnavailable(out, err) {
+					result.Note = "systemd user manager unreachable, removed managed service files directly"
+					return true
+				}
+				return tolerate != nil && tolerate(out, err)
 			}
 		}
-		return nil
 	}
-	out, err := r.Run("systemctl", "--user", "disable", "--now", SystemdServiceName)
-	if err != nil {
-		if systemdUserBusUnavailable(out, err) {
-			if rmErr := removeDirect(); rmErr != nil {
-				return UninstallResult{}, rmErr
-			}
-			log.Info("autostart_uninstall_direct_fallback", slog.String("unit", c.UnitPath()))
-			return UninstallResult{Removed: true, Note: "systemd user manager unreachable; removed unit file and default.target.wants symlink directly"}, nil
-		}
-		if !systemdUnitAbsent(out, err) {
-			return UninstallResult{}, fmt.Errorf("disable autostart service: systemctl --user disable --now %s failed: %w (%s)", SystemdServiceName, err, strings.TrimSpace(out))
-		}
-	}
-	if err := removeDirect(); err != nil {
+	if err := plan.Execute(r, log); err != nil {
 		return UninstallResult{}, err
 	}
-	if out, err = r.Run("systemctl", "--user", "daemon-reload"); err != nil {
-		if systemdUserBusUnavailable(out, err) {
-			return UninstallResult{Removed: true, Note: "systemd user manager unreachable during daemon-reload; removed unit file and default.target.wants symlink directly"}, nil
-		}
-		return UninstallResult{}, fmt.Errorf("reload systemd: systemctl --user daemon-reload failed: %w (%s)", err, strings.TrimSpace(out))
-	}
-	return UninstallResult{Removed: true}, nil
+	return result, nil
 }
 
 // ServiceStatus describes the current state of the per-user autostart service.
@@ -579,8 +752,18 @@ func QueryServiceStatus(c ServiceConfig, r Runner) ServiceStatus {
 	switch c.GOOS {
 	case "linux":
 		st := ServiceStatus{Kind: ServiceKindSystemd, Path: c.UnitPath()}
+		if err := c.checkPaths(); err != nil {
+			st.Note = "foreign or inaccessible systemd service: " + err.Error()
+			return st
+		}
 		if !fileExists(c.UnitPath()) {
-			st.Kind = ServiceKindNone
+			if pathExistsLstat(c.SystemdWantsLinkPath()) {
+				// Full uninstall uses Installed to decide whether cleanup runs.
+				st.Installed = true
+				st.Note = "orphaned systemd wants link"
+			} else {
+				st.Kind = ServiceKindNone
+			}
 		} else {
 			st.Installed = true
 			if r != nil {
@@ -588,8 +771,8 @@ func QueryServiceStatus(c ServiceConfig, r Runner) ServiceStatus {
 				st.Enabled = enErr == nil && strings.TrimSpace(enOut) == "enabled"
 				actOut, actErr := r.Run("systemctl", "--user", "is-active", SystemdServiceName)
 				st.Active = actErr == nil && strings.TrimSpace(actOut) == "active"
-				if enErr != nil && actErr != nil && strings.TrimSpace(enOut) == "" && strings.TrimSpace(actOut) == "" {
-					st.Note = "systemd user session unavailable"
+				if systemdUserBusUnavailable(enOut, enErr) || systemdUserBusUnavailable(actOut, actErr) {
+					st.Note = "systemd user manager unavailable"
 				}
 			}
 		}
@@ -599,6 +782,10 @@ func QueryServiceStatus(c ServiceConfig, r Runner) ServiceStatus {
 		return st
 	case "darwin":
 		st := ServiceStatus{Kind: ServiceKindLaunchd, Path: c.PlistPath()}
+		if err := c.checkPaths(); err != nil {
+			st.Note = "foreign or inaccessible launchd service: " + err.Error()
+			return st
+		}
 		if !fileExists(c.PlistPath()) {
 			st.Kind = ServiceKindNone
 			return st
@@ -606,9 +793,12 @@ func QueryServiceStatus(c ServiceConfig, r Runner) ServiceStatus {
 		st.Installed = true
 		if r != nil {
 			target := fmt.Sprintf("gui/%d/%s", c.UID, LaunchdLabel)
-			_, err := r.Run("launchctl", "print", target)
+			out, err := r.Run("launchctl", "print", target)
 			st.Enabled = err == nil
 			st.Active = err == nil
+			if err != nil && launchctlNotLoaded(out, err) {
+				st.Note = "LaunchAgent installed for the next login"
+			}
 		}
 		return st
 	default:
@@ -633,25 +823,37 @@ func QueryLinger(r Runner, username string) string {
 	return ""
 }
 
-func systemdUserBusUnavailable(out string, err error) bool {
+func servicePermissionDenied(out string, err error) bool {
 	if err == nil {
+		return false
+	}
+	low := strings.ToLower(out + " " + err.Error())
+	return errors.Is(err, os.ErrPermission) ||
+		strings.Contains(low, "denied") ||
+		strings.Contains(low, "not permitted") ||
+		strings.Contains(low, "not authorized") ||
+		strings.Contains(low, "authentication required")
+}
+
+func systemdUserBusUnavailable(out string, err error) bool {
+	if err == nil || servicePermissionDenied(out, err) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	if errors.Is(err, exec.ErrNotFound) {
 		return true
 	}
 	low := strings.ToLower(out + " " + err.Error())
-	return strings.Contains(low, "connect to bus") ||
-		strings.Contains(low, "scope bus") ||
-		strings.Contains(low, "system has not been booted with systemd") ||
-		strings.Contains(low, "can't operate")
+	return strings.Contains(low, "failed to connect to bus") ||
+		strings.Contains(low, "failed to connect to user scope bus") ||
+		strings.Contains(low, "failed to get d-bus connection") ||
+		strings.Contains(low, "system has not been booted with systemd")
 }
 
 func systemdUnitAbsent(out string, err error) bool {
 	if err == nil {
 		return true
 	}
-	if systemdUserBusUnavailable(out, err) {
+	if servicePermissionDenied(out, err) || systemdUserBusUnavailable(out, err) {
 		return false
 	}
 	low := strings.ToLower(out)
@@ -661,15 +863,22 @@ func systemdUnitAbsent(out string, err error) bool {
 		(strings.Contains(low, "unit") && strings.Contains(low, "not found"))
 }
 
+func commandExitCode(err error, code int) bool {
+	var status interface{ ExitCode() int }
+	return errors.As(err, &status) && status.ExitCode() == code
+}
+
 func launchctlNotLoaded(out string, err error) bool {
 	if err == nil {
 		return true
 	}
-	low := strings.ToLower(out + " " + err.Error())
+	if servicePermissionDenied(out, err) {
+		return false
+	}
+	low := strings.ToLower(out)
 	return strings.Contains(low, "could not find service") ||
 		strings.Contains(low, "no such process") ||
-		strings.Contains(low, "exit status 3") ||
-		strings.Contains(low, "exit status 5")
+		commandExitCode(err, 3)
 }
 
 func buildServicePath(exe, currentPath string) string {
@@ -716,6 +925,9 @@ func systemdQuoteExe(p string) string {
 // prevent environment-variable substitution, and arguments containing spaces or
 // quotes are double-quoted with `\` and `"` escaped.
 func systemdQuoteArg(p string) string {
+	if p == ";" {
+		return `\;`
+	}
 	escaped := strings.NewReplacer(`%`, `%%`, `$`, `$$`).Replace(p)
 	if strings.ContainsAny(p, " \t\"'\\") {
 		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(escaped) + `"`

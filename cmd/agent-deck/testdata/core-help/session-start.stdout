@@ -7,6 +7,8 @@ Options:
     	Attach to the session after starting (requires an interactive terminal)
   -auto
     	Enable Never Ask mode when starting Kimi sessions
+  -exact-id
+    	Match the argument by exact session id only
   -ignore-budget
     	Send even when an enforced [costs.budgets] limit is spent (for messages a person starts)
   -json
