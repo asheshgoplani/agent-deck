@@ -394,3 +394,31 @@ func TestAntigravityExportRefusesAmbiguousOrEmptyInput(t *testing.T) {
 		})
 	}
 }
+
+func TestAntigravityDataDirBehindSymlink(t *testing.T) {
+	inst, dir := agyTestInstance(t)
+	real := filepath.Join(t.TempDir(), "dotfiles")
+	agyTestWrite(t, agyTestPath(real, agyTestID, "transcript_full.jsonl"), agyTestUser(0, "question")+agyTestAnswer(1, "real answer"))
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, dir); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := inst.GetLastResponse(); err != nil || got == nil || got.Content != "real answer" {
+		t.Fatalf("linked data directory: %+v, %v", got, err)
+	}
+	if _, err := ExportPortableContext(inst, ContextExportOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAntigravityOpenTurnIsEmptyNotPane(t *testing.T) {
+	inst, dir := agyTestInstance(t)
+	agyTestWrite(t, agyTestPath(dir, agyTestID, "transcript_full.jsonl"),
+		agyTestUser(0, "question")+agyTestAnswer(1, "older answer")+agyTestUser(2, "next question"))
+	got, err := inst.GetLastResponseBestEffort()
+	if err != nil || got == nil || got.Content != "" || got.Tool != inst.Tool {
+		t.Fatalf("open turn: %+v, %v", got, err)
+	}
+}

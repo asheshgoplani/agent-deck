@@ -19,6 +19,9 @@ const (
 	antigravityLineMaxBytes = 8 << 20
 )
 
+// errAntigravityTurnOpen: the transcript shows a turn without a finished reply.
+var errAntigravityTurnOpen = errors.New("no completed Antigravity turn found")
+
 type antigravityTranscript struct {
 	*os.File
 	id   string
@@ -45,14 +48,20 @@ func (i *Instance) openAntigravityTranscript(requested string) (*antigravityTran
 	if dir == "" {
 		return nil, fmt.Errorf("cannot resolve Antigravity data directory")
 	}
-	logs := filepath.Join("brain", id, ".system_generated", "logs")
-	if err := ensureNoSymlinkPath(filepath.Join(dir, logs)); err != nil {
+	// The data directory is the user's own choice and may sit behind a
+	// symlink (dotfile managers, /var on macOS). Below it, nothing may.
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("%w for Antigravity conversation %s", errNoExactContextArtifact, id)
 		}
+		return nil, err
+	}
+	logs := filepath.Join("brain", id, ".system_generated", "logs")
+	if err := ensureNoSymlinkPath(filepath.Join(real, logs)); err != nil {
 		return nil, fmt.Errorf("unsafe Antigravity transcript directory: %w", err)
 	}
-	root, err := os.OpenRoot(dir)
+	root, err := os.OpenRoot(real)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("%w for Antigravity conversation %s", errNoExactContextArtifact, id)
@@ -201,7 +210,7 @@ func (i *Instance) getAntigravityLastResponse(pane func() (*ResponseOutput, erro
 		// Like Codex with no completed turn, return an error. Once the
 		// transcript establishes a pending or failed turn, the pane can
 		// contain the next question or a footer, and older answers are stale.
-		return nil, fmt.Errorf("no completed Antigravity turn found")
+		return nil, errAntigravityTurnOpen
 	}
 	return reply, nil
 }
