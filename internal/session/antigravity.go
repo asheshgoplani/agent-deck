@@ -1693,7 +1693,9 @@ func (i *Instance) updateAntigravitySession(pass *StatusUpdatePass) {
 }
 
 func (i *Instance) postStartSyncAntigravity(maxWait time.Duration) {
-	if i.Tool != "antigravity" {
+	// A switch must deliver its first message before waiting for a conversation.
+	// Its observer requires live pane evidence and owns the resulting binding.
+	if i.Tool != "antigravity" || i.crossHarnessLaunch != nil {
 		return
 	}
 	if maxWait <= 0 || maxWait > AntigravityConfirmWait {

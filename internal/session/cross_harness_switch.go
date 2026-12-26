@@ -296,12 +296,6 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		return nil, err
 	}
 
-	// The target receives an immutable, operation-bound file rather than the
-	// raw JSONL or an enormous shell-quoted command. Stage it before recording
-	// the launch binding so the journal and lifecycle share its exact path/hash.
-	if err := stageCrossHarnessPayload(plan); err != nil {
-		return nil, err
-	}
 	journalPath, err := crossHarnessJournalPath(plan)
 	if err != nil {
 		return nil, err
@@ -314,6 +308,15 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 
 	journal, err := loadCrossHarnessJournal(journalPath)
 	if err != nil {
+		return nil, err
+	}
+	if journal, err = dropAbandonedAntigravityJournal(journal, plan, deps.Store); err != nil {
+		return nil, err
+	}
+	// The target receives an immutable, operation-bound file rather than the
+	// raw JSONL or an enormous shell-quoted command. Stage it before recording
+	// the launch binding so the journal and lifecycle share its exact path/hash.
+	if err := stageCrossHarnessPayload(plan); err != nil {
 		return nil, err
 	}
 	if journal == nil {
@@ -383,6 +386,9 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		} else if preparer, ok := deps.Observer.(CrossHarnessTargetObservationPreparer); ok {
 			preparer.BeginTargetObservation(target, plan.Target)
 		}
+		if plan.Target.Tool == "antigravity" && journal.Observation.AntigravitySnapshot == nil {
+			return pendingCrossHarness(journalPath, journal, result, "cannot establish the pre-launch Antigravity conversation snapshot")
+		}
 		// This receipt is intentionally durable before the lifecycle call. A
 		// crash or ambiguous lifecycle error after this point is recovery-only:
 		// observe this exact target, never start or deliver the prompt again.
@@ -417,6 +423,20 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 			result.ContextDelivery = "lifecycle prompt delivery returned; native semantic acceptance remains pending"
 		}
 	}
+	if uncertainLaunch && usesAntigravityHandoff(plan) {
+		// An uncertain composer send must never be replayed or treated as a
+		// successful delivery merely because a process later became visible.
+		contract := "recovery required after uncertain handoff delivery"
+		if strings.HasPrefix(journal.Failure, contract) {
+			contract = journal.Failure
+		} else if journal.Failure != "" {
+			contract += ": " + journal.Failure
+		}
+		if hint := antigravityRetryHint(target); !strings.Contains(contract, hint) {
+			contract += "; " + hint
+		}
+		return pendingCrossHarness(journalPath, journal, result, contract)
+	}
 	if deps.Observer == nil {
 		contract := missingTargetContract(plan.Target.Tool)
 		if uncertainLaunch {
@@ -430,18 +450,31 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 	evidence, observeErr := deps.Observer.ObserveTarget(ctx, target, plan.Target)
 	if observeErr != nil {
 		contract := missingTargetContract(plan.Target.Tool) + ": " + observeErr.Error()
+		if plan.Target.Tool == "antigravity" {
+			return pendingCrossHarness(journalPath, journal, result, contract)
+		}
 		if uncertainLaunch || ctx.Err() != nil {
 			return pendingCrossHarness(journalPath, journal, result, "recovery required after uncertain launch; "+contract)
 		}
 		return failCrossHarness(journalPath, journal, result, fmt.Errorf("observe target-native readiness: %w", observeErr))
 	}
 	if err := validateCrossHarnessEvidence(evidence, plan); err != nil {
+		if plan.Target.Tool == "antigravity" {
+			return pendingCrossHarness(journalPath, journal, result, err.Error())
+		}
 		if uncertainLaunch {
 			return pendingCrossHarness(journalPath, journal, result, "recovery required after uncertain launch; exact target evidence not yet valid: "+err.Error())
 		}
 		return failCrossHarness(journalPath, journal, result, err)
 	}
 	switch plan.Target.Tool {
+	case "antigravity":
+		if err := bindAntigravitySwitch(target, evidence.SessionID, journal.Observation.AntigravitySnapshot); err != nil {
+			return pendingCrossHarness(journalPath, journal, result, err.Error())
+		}
+		if err := deps.Store.SaveTarget(target); err != nil {
+			return pendingCrossHarness(journalPath, journal, result, "persist observed Antigravity conversation: "+err.Error())
+		}
 	case "pi":
 		if evidence.ArtifactPath == "" {
 			return failCrossHarness(journalPath, journal, result, fmt.Errorf("Pi readiness evidence has no exact native artifact path"))
@@ -498,18 +531,27 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 // without putting its contents in a tmux command, launch record, or failure
 // sidecar. The source artifact remains at Manifest.Artifact.Path as the raw
 // evidence; this file is only the lossy portable projection.
+func crossHarnessPayloadPath(plan *FreshTargetLaunchPlan) (string, error) {
+	root, err := runtimeDataPath("cross-harness-handoff-staging")
+	if err != nil {
+		return "", err
+	}
+	stageDir := filepath.Join(root, crossHarnessOperationID(plan))
+	if err := ensureNoSymlinkPath(stageDir); err != nil {
+		return "", fmt.Errorf("unsafe cross-harness handoff stage: %w", err)
+	}
+	return filepath.Join(stageDir, "portable-context.txt"), nil
+}
+
 func stageCrossHarnessPayload(plan *FreshTargetLaunchPlan) error {
 	if plan == nil || len(plan.Prompt) == 0 {
 		return fmt.Errorf("cross-harness handoff has no portable payload to stage")
 	}
-	root, err := runtimeDataPath("cross-harness-handoff-staging")
+	path, err := crossHarnessPayloadPath(plan)
 	if err != nil {
 		return err
 	}
-	stageDir := filepath.Join(root, crossHarnessOperationID(plan))
-	if err := ensureNoSymlinkPath(stageDir); err != nil {
-		return fmt.Errorf("unsafe cross-harness handoff stage: %w", err)
-	}
+	stageDir := filepath.Dir(path)
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return fmt.Errorf("create cross-harness handoff stage: %w", err)
 	}
@@ -523,7 +565,6 @@ func stageCrossHarnessPayload(plan *FreshTargetLaunchPlan) error {
 		}
 		return fmt.Errorf("cross-harness handoff stage is not a private directory")
 	}
-	path := filepath.Join(stageDir, "portable-context.txt")
 	sum := sha256.Sum256(plan.Prompt)
 	hash := hex.EncodeToString(sum[:])
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -561,28 +602,33 @@ func stageCrossHarnessPayload(plan *FreshTargetLaunchPlan) error {
 }
 
 func validateStagedCrossHarnessPayload(plan *FreshTargetLaunchPlan) error {
+	_, err := readStagedCrossHarnessPayload(plan)
+	return err
+}
+
+func readStagedCrossHarnessPayload(plan *FreshTargetLaunchPlan) ([]byte, error) {
 	if plan == nil || plan.PayloadPath == "" || plan.PayloadSHA256 == "" {
-		return fmt.Errorf("cross-harness lifecycle plan has no staged payload binding")
+		return nil, fmt.Errorf("cross-harness lifecycle plan has no staged payload binding")
 	}
 	if err := ensureNoSymlinkPath(plan.PayloadPath); err != nil {
-		return fmt.Errorf("unsafe cross-harness handoff payload: %w", err)
+		return nil, fmt.Errorf("unsafe cross-harness handoff payload: %w", err)
 	}
 	info, err := os.Lstat(plan.PayloadPath)
 	if err != nil {
-		return fmt.Errorf("inspect cross-harness handoff payload: %w", err)
+		return nil, fmt.Errorf("inspect cross-harness handoff payload: %w", err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
-		return fmt.Errorf("cross-harness handoff payload is not a private regular file")
+		return nil, fmt.Errorf("cross-harness handoff payload is not a private regular file")
 	}
 	data, err := os.ReadFile(plan.PayloadPath)
 	if err != nil {
-		return fmt.Errorf("read cross-harness handoff payload: %w", err)
+		return nil, fmt.Errorf("read cross-harness handoff payload: %w", err)
 	}
 	sum := sha256.Sum256(data)
 	if hex.EncodeToString(sum[:]) != plan.PayloadSHA256 {
-		return fmt.Errorf("cross-harness handoff payload hash does not match launch binding")
+		return nil, fmt.Errorf("cross-harness handoff payload hash does not match launch binding")
 	}
-	return nil
+	return data, nil
 }
 
 func launchBindingForPlan(plan *FreshTargetLaunchPlan) crossHarnessLaunchBinding {
@@ -603,6 +649,12 @@ func launchBindingForPlan(plan *FreshTargetLaunchPlan) crossHarnessLaunchBinding
 func crossHarnessPlanMatchesConfig(cfg *UserConfig, plan *FreshTargetLaunchPlan) error {
 	if plan == nil || plan.Target.InstanceID == "" || plan.Target.ProjectPath == "" || canonicalSwitchHarness(plan.Target.Tool) != plan.Target.Tool {
 		return fmt.Errorf("cross-harness launch plan has an invalid target binding")
+	}
+	if plan.Target.Tool == "antigravity" {
+		if !validAntigravitySwitchPlan(plan) || plan.NativeCommand != antigravityCommandFor("") {
+			return fmt.Errorf("Antigravity launch command changed or contains a session selector")
+		}
+		return nil
 	}
 	if plan.NativeCommand != plan.Target.Tool || len(plan.NativeArgs) == 0 {
 		return fmt.Errorf("cross-harness launch plan has no exact native command binding")
@@ -636,11 +688,22 @@ func crossHarnessPlanCommand(target *Instance, plan *FreshTargetLaunchPlan, _ st
 	if target == nil || plan == nil || !crossHarnessTargetMatches(target, plan.Target) || filepath.Clean(target.EffectiveWorkingDir()) != filepath.Clean(plan.Target.ProjectPath) {
 		return "", false, fmt.Errorf("cross-harness lifecycle target no longer matches its immutable launch plan")
 	}
-	if plan.NativeCommand != plan.Target.Tool || len(plan.NativeArgs) == 0 {
-		return "", false, fmt.Errorf("cross-harness lifecycle plan has no exact native command")
-	}
 	if err := validateStagedCrossHarnessPayload(plan); err != nil {
 		return "", false, err
+	}
+	if plan.Target.Tool == "antigravity" {
+		if !validAntigravitySwitchPlan(plan) || target.Command != plan.NativeCommand ||
+			antigravityHasSessionSelector(plan.NativeCommand, target.Wrapper) ||
+			resolveSourceSessionID(target) != "" {
+			return "", false, fmt.Errorf("Antigravity target is no longer a fresh launch")
+		}
+		// The shared composer delivery path owns the first message. A wrapper
+		// must receive exactly its configured command without the handoff.
+		command := target.buildAntigravityLaunchCommand("unset ANTIGRAVITY_SESSION_ID; " + plan.NativeCommand)
+		return command, false, nil
+	}
+	if plan.NativeCommand != plan.Target.Tool || len(plan.NativeArgs) == 0 {
+		return "", false, fmt.Errorf("cross-harness lifecycle plan has no exact native command")
 	}
 	keys := make([]string, 0, len(plan.Environment))
 	for key := range plan.Environment {
@@ -870,6 +933,24 @@ func (InstanceCrossHarnessLifecycle) StartTarget(ctx context.Context, target *In
 	// validated plan instead; it is never persisted or reused on recovery.
 	target.crossHarnessLaunch = cloneCrossHarnessLaunchPlan(plan)
 	defer func() { target.crossHarnessLaunch = nil }()
+	if usesAntigravityHandoff(plan) {
+		data, err := readStagedCrossHarnessPayload(plan)
+		if err != nil {
+			return err
+		}
+		message := string(data)
+		// The plan was cleaned when it was built; the staged file must match.
+		if message != composerSafeText(message) {
+			return fmt.Errorf("handoff contains terminal control characters")
+		}
+		if err := MessageRefusal(target.Tool, message); err != nil {
+			return err
+		}
+		if err := target.StartWithMessage(message); err != nil {
+			return err
+		}
+		return antigravityHandoffDelivery(target)
+	}
 	// crossHarnessPlanCommand reads the already staged payload at exec time;
 	// passing it here would recreate the oversized tmux command failure.
 	return target.StartWithMessage("")
