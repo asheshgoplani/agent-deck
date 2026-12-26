@@ -130,6 +130,32 @@ describe('sw.js: streaming bypass, deferred skipWaiting, and offline boot.js', (
     expect(intercepted('/api/menu', 'application/json')).toBe(true)
   })
 
+  it('never writes a navigation response to the cache and serves the install copy of / offline', async () => {
+    const sw = loadSW()
+    const navigate = async (url) => {
+      let p = null
+      sw.listeners.fetch({
+        request: { method: 'GET', url, mode: 'navigate', headers: new Headers() },
+        respondWith: (r) => { p = r },
+      })
+      const res = await p
+      await new Promise((r) => setTimeout(r, 0))
+      return res
+    }
+    // A first visit carries ?token=; a captive proxy can answer 200 with its own page.
+    sw.setFetch(async () => new sw.FakeResponse('fresh:index', { status: 200 }))
+    expect((await navigate('https://hub.example/?token=secret')).body).toBe('fresh:index')
+    expect((await navigate('https://hub.example/')).body).toBe('fresh:index')
+    expect([...sw.stored.keys()]).toEqual([])
+
+    const waits = []
+    sw.listeners.install({ waitUntil: (p) => waits.push(p) })
+    sw.resolveAddAll()
+    await Promise.all(waits)
+    sw.setFetch(async () => { throw new Error('offline') })
+    expect((await navigate('https://hub.example/?token=secret')).body).toBe('cached:/')
+  })
+
   it('fetches versioned boot.js?v= online, falls back to precached boot.js offline, and skips caching 206/redirected', async () => {
     const sw = loadSW()
     const waits = []

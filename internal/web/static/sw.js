@@ -204,16 +204,9 @@ self.addEventListener("notificationclick", (event) => {
 
 async function handleNavigate(req) {
   try {
-    const fresh = await fetch(req)
-    if (fresh && fresh.status === 200 && !fresh.redirected) {
-      try {
-        if (new URL(req.url).pathname === "/") {
-          const cache = await caches.open(SHELL_CACHE)
-          cache.put("/", fresh.clone())
-        }
-      } catch (_cacheErr) {}
-    }
-    return fresh
+    // Never cached: the response keeps its URL (a first visit's ?token=) and
+    // can be a proxy sign-in page. The install-time copy of "/" serves offline.
+    return await fetch(req)
   } catch (_err) {
     const cache = await caches.open(SHELL_CACHE)
     const cached = await cache.match("/")
