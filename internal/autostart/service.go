@@ -387,9 +387,14 @@ func checkManagedFile(path, marker string) error {
 	return nil
 }
 
+// resolvedServicePath also resolves the directory of a file that is gone, so a
+// leftover wants link is still recognised when the home directory is a symlink.
 func resolvedServicePath(path string) string {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		return resolved
+	}
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		return filepath.Join(dir, filepath.Base(path))
 	}
 	return filepath.Clean(path)
 }
