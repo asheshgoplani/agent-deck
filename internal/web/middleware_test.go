@@ -101,7 +101,7 @@ func TestMiddleware_DoesNotGzipWebFonts(t *testing.T) {
 		path string
 		sig  string
 	}{
-		{name: "woff2", ct: "font/woff2", path: "/static/fonts/MesloLGS-NF-Regular.woff2", sig: "wOF2"},
+		{name: "woff2", ct: "font/woff2", path: "/static/fonts/MesloLGS-NF-Regular.b5ac3917.woff2", sig: "wOF2"},
 		{name: "woff", ct: "font/woff", path: "/static/fonts/test.woff", sig: "wOFF"},
 	}
 	for _, tc := range cases {
