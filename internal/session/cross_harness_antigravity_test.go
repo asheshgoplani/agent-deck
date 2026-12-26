@@ -547,6 +547,19 @@ func TestSwitchAntigravityStartsOverAfterTargetRemoval(t *testing.T) {
 			t.Fatalf("no way out named: %q", result.MissingContract)
 		}
 	}
+	// The user goes on working in the old session, then removes the new one.
+	path := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", ConvertToClaudeDirName(source.ProjectPath), source.ClaudeSessionID+".jsonl")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(`{"sessionId":"` + source.ClaudeSessionID + `","type":"user","message":{"role":"user","content":"a new turn"}}` + "\n")
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	if _, err := run(); err == nil || lifecycle.calls != 1 {
+		t.Fatalf("sent again while the first target exists: calls=%d err=%v", lifecycle.calls, err)
+	}
 	clear(store.targets)
 	if _, err := run(); !errors.Is(err, ErrCrossHarnessPending) || lifecycle.calls != 2 {
 		t.Fatalf("removal did not allow a new attempt: calls=%d err=%v", lifecycle.calls, err)

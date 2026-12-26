@@ -213,5 +213,13 @@ func dropAbandonedAntigravityJournal(journal *crossHarnessJournal, plan *FreshTa
 	if target != nil {
 		return journal, nil
 	}
+	// The source may have new turns by now, so its handoff text is new too.
+	path, err := crossHarnessPayloadPath(plan)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("drop the abandoned handoff: %w", err)
+	}
 	return nil, nil
 }

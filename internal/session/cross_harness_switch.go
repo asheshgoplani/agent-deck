@@ -296,12 +296,6 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		return nil, err
 	}
 
-	// The target receives an immutable, operation-bound file rather than the
-	// raw JSONL or an enormous shell-quoted command. Stage it before recording
-	// the launch binding so the journal and lifecycle share its exact path/hash.
-	if err := stageCrossHarnessPayload(plan); err != nil {
-		return nil, err
-	}
 	journalPath, err := crossHarnessJournalPath(plan)
 	if err != nil {
 		return nil, err
@@ -317,6 +311,12 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		return nil, err
 	}
 	if journal, err = dropAbandonedAntigravityJournal(journal, plan, deps.Store); err != nil {
+		return nil, err
+	}
+	// The target receives an immutable, operation-bound file rather than the
+	// raw JSONL or an enormous shell-quoted command. Stage it before recording
+	// the launch binding so the journal and lifecycle share its exact path/hash.
+	if err := stageCrossHarnessPayload(plan); err != nil {
 		return nil, err
 	}
 	if journal == nil {
@@ -531,18 +531,27 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 // without putting its contents in a tmux command, launch record, or failure
 // sidecar. The source artifact remains at Manifest.Artifact.Path as the raw
 // evidence; this file is only the lossy portable projection.
+func crossHarnessPayloadPath(plan *FreshTargetLaunchPlan) (string, error) {
+	root, err := runtimeDataPath("cross-harness-handoff-staging")
+	if err != nil {
+		return "", err
+	}
+	stageDir := filepath.Join(root, crossHarnessOperationID(plan))
+	if err := ensureNoSymlinkPath(stageDir); err != nil {
+		return "", fmt.Errorf("unsafe cross-harness handoff stage: %w", err)
+	}
+	return filepath.Join(stageDir, "portable-context.txt"), nil
+}
+
 func stageCrossHarnessPayload(plan *FreshTargetLaunchPlan) error {
 	if plan == nil || len(plan.Prompt) == 0 {
 		return fmt.Errorf("cross-harness handoff has no portable payload to stage")
 	}
-	root, err := runtimeDataPath("cross-harness-handoff-staging")
+	path, err := crossHarnessPayloadPath(plan)
 	if err != nil {
 		return err
 	}
-	stageDir := filepath.Join(root, crossHarnessOperationID(plan))
-	if err := ensureNoSymlinkPath(stageDir); err != nil {
-		return fmt.Errorf("unsafe cross-harness handoff stage: %w", err)
-	}
+	stageDir := filepath.Dir(path)
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return fmt.Errorf("create cross-harness handoff stage: %w", err)
 	}
@@ -556,7 +565,6 @@ func stageCrossHarnessPayload(plan *FreshTargetLaunchPlan) error {
 		}
 		return fmt.Errorf("cross-harness handoff stage is not a private directory")
 	}
-	path := filepath.Join(stageDir, "portable-context.txt")
 	sum := sha256.Sum256(plan.Prompt)
 	hash := hex.EncodeToString(sum[:])
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
