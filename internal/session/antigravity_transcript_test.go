@@ -106,6 +106,7 @@ func TestAntigravityGetLastResponse(t *testing.T) {
 		{"system error", previous + agyTestStep(6, "ERROR_MESSAGE", "DONE", "failure", false), ""},
 		{"commentary only", user + comment + tool, ""},
 		{"commentary on new turn", previous + agyTestStep(6, "PLANNER_RESPONSE", "DONE", "checking", true), ""},
+		{"works on after an answer", user + answer + agyTestStep(5, "PLANNER_RESPONSE", "DONE", "", true) + agyTestStep(6, "GENERIC", "DONE", "result", false), ""},
 		{"empty content", previous + agyTestAnswer(6, "  \n"), ""},
 		{"half-written last line", user + answer + `{"step_index":5,"type":"GEN`, "real answer"},
 		{"complete without newline", user + strings.TrimSuffix(answer, "\n"), "real answer"},
@@ -413,12 +414,13 @@ func TestAntigravityDataDirBehindSymlink(t *testing.T) {
 	}
 }
 
-func TestAntigravityOpenTurnIsEmptyNotPane(t *testing.T) {
+func TestAntigravityOpenTurnNeverReturnsOlderAnswer(t *testing.T) {
 	inst, dir := agyTestInstance(t)
 	agyTestWrite(t, agyTestPath(dir, agyTestID, "transcript_full.jsonl"),
 		agyTestUser(0, "question")+agyTestAnswer(1, "older answer")+agyTestUser(2, "next question"))
 	got, err := inst.GetLastResponseBestEffort()
-	if err != nil || got == nil || got.Content != "" || got.Tool != inst.Tool {
+	// No pane here, so the caller must get an error and not "older answer".
+	if err == nil || got != nil {
 		t.Fatalf("open turn: %+v, %v", got, err)
 	}
 }

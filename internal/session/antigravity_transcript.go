@@ -164,6 +164,11 @@ func (i *Instance) getAntigravityLastResponse(pane func() (*ResponseOutput, erro
 		return pane()
 	}
 	defer transcript.Close()
+	// After /clear or /resume inside agy the stored binding lags behind until
+	// the next status pass. The old conversation's reply would be wrong.
+	if live := i.LiveAntigravityConversationID(); live != "" && live != transcript.id {
+		return pane()
+	}
 
 	var reply *ResponseOutput
 	var sawStep bool
@@ -184,7 +189,7 @@ func (i *Instance) getAntigravityLastResponse(pane func() (*ResponseOutput, erro
 					answer, candidate = s.Index, s
 				}
 			case s.Type == "ERROR_MESSAGE" ||
-				(s.Type == "PLANNER_RESPONSE" && s.Status != "DONE") ||
+				(s.Type == "PLANNER_RESPONSE" && (s.Status != "DONE" || len(s.ToolCalls) != 0)) ||
 				(s.Type == "GENERIC" && s.Status == "RUNNING"):
 				failed = max(failed, s.Index)
 			}
@@ -207,9 +212,9 @@ func (i *Instance) getAntigravityLastResponse(pane func() (*ResponseOutput, erro
 		return pane()
 	}
 	if reply == nil {
-		// Like Codex with no completed turn, return an error. Once the
-		// transcript establishes a pending or failed turn, the pane can
-		// contain the next question or a footer, and older answers are stale.
+		// Like Codex with no completed turn, return an error and never an
+		// older answer. Best-effort callers then read the pane, which shows
+		// what the transcript cannot: an approval prompt or a quota error.
 		return nil, errAntigravityTurnOpen
 	}
 	return reply, nil

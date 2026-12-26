@@ -2107,11 +2107,13 @@ func waitForCodexTurnOutput(inst *session.Instance, generation string, deadline 
 // This bridges the gap between the UI prompt reappearing (detected by
 // waitForCompletion) and the JSONL being flushed to disk.
 //
-// Local Pi sessions also expose structured timestamps. Other tools and
-// nonlocal Pi sessions retain best-effort output without a freshness claim.
+// Local Pi and Antigravity sessions also expose structured timestamps. Other
+// tools and nonlocal sessions retain best-effort output without a freshness
+// claim.
 //
-// Claude retains its best-effort response with a warning on timeout. Pi
-// returns an error instead of reporting an earlier turn as this send's reply.
+// Claude retains its best-effort response with a warning on timeout. Pi and
+// Antigravity return an error instead of reporting an earlier turn as this
+// send's reply.
 //
 // peers carries the profile snapshot for the #1400 collision guard: a
 // claude_session_id shared by multiple live instances resolves to ONE
@@ -2122,7 +2124,8 @@ func waitForFreshOutput(inst *session.Instance, sentAt time.Time, peers []*sessi
 	// Pi's transcript lives in the tool's HOME. Legacy SSH/sandbox instances
 	// use terminal fallback, which does not provide timestamp evidence.
 	localPi := inst.Tool == "pi" && !inst.IsSSH() && !inst.IsSandboxed()
-	if !session.IsClaudeCompatible(inst.Tool) && !localPi {
+	localAgy := (inst.Tool == "antigravity" || inst.Tool == "agy") && !inst.IsSSH() && !inst.IsSandboxed()
+	if !session.IsClaudeCompatible(inst.Tool) && !localPi && !localAgy {
 		return inst.GetLastResponseBestEffort()
 	}
 
@@ -2149,6 +2152,10 @@ func waitForFreshOutput(inst *session.Instance, sentAt time.Time, peers []*sessi
 		// Pi records milliseconds; do not accept a previous turn under Claude's
 		// wider clock-skew allowance.
 		threshold = sentAt.Truncate(time.Millisecond)
+	}
+	if localAgy {
+		// agy records whole seconds.
+		threshold = sentAt.Truncate(time.Second)
 	}
 
 	deadline := time.Now().Add(timeout)
@@ -2189,6 +2196,17 @@ func waitForFreshOutput(inst *session.Instance, sentAt time.Time, peers []*sessi
 			return nil, fmt.Errorf("Pi output freshness timeout (%s): %w", timeout, lastErr)
 		}
 		return nil, fmt.Errorf("Pi output freshness timeout (%s): no fresh assistant response", timeout)
+	}
+	if localAgy {
+		// Pane text has no timestamp: agy shows a prompt or an error there.
+		// A dated reply that is too old belongs to an earlier turn.
+		if lastResp != nil && lastResp.Timestamp == "" {
+			return lastResp, nil
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("Antigravity output freshness timeout (%s): no fresh assistant response", timeout)
 	}
 	// Preserve Claude's historical warning-and-best-effort timeout behavior.
 	if lastResp != nil {

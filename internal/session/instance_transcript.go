@@ -680,12 +680,6 @@ func (i *Instance) getLastResponseBestEffort(foreignIDs map[string]struct{}) (*R
 		}
 	}
 
-	// The transcript already says there is no reply yet. The pane would only
-	// add agy's footer or the user's next question.
-	if errors.Is(err, errAntigravityTurnOpen) {
-		return &ResponseOutput{Tool: i.Tool, Role: "assistant"}, nil
-	}
-
 	// Final fallback: terminal parsing (works for all tools).
 	if i.tmuxSession != nil {
 		terminalResp, terminalErr := i.getTerminalLastResponse()
