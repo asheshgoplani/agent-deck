@@ -37,7 +37,7 @@ export function TerminalPane() {
             ${mode === 'terminal' ? 'Terminal' : 'Chat'}
           </button>`)}
       </div>`}
-      <div class="session-terminal" hidden=${chat}><${TerminalPanel} visible=${active}/></div>
+      <div class="session-terminal" hidden=${chat}><${TerminalPanel} visible=${active && !chat}/></div>
       ${chat && Chat && html`<${Chat} key=${sessionId} sessionId=${remote ? remote.sessionId : sessionId} remoteName=${remote?.remoteName} active=${active}/>`}
     </div>
   `

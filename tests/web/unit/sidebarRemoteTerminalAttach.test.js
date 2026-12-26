@@ -117,6 +117,23 @@ describe('Sidebar remote rows and the terminal WebSocket', () => {
     expect(remoteSockets()[0].closed).toBe(false)
   })
 
+  it('in Chat view the hidden terminal does not attach a remote row j lands on', async () => {
+    const state = await import(statePath)
+    const { activeTabSignal } = await import(uiStatePath)
+    localStorage.setItem('agentdeck.sessionView', 'chat')
+    try {
+      activeTabSignal.value = 'terminal'
+      await renderShell()
+
+      press('j')
+      expect(state.selectedIdSignal.value).toBe('remote:macbook:m-1')
+      await settle()
+      expect(remoteSockets()).toHaveLength(0)
+    } finally {
+      localStorage.removeItem('agentdeck.sessionView')
+    }
+  })
+
   it('still attaches a local row as soon as it is selected, as before', async () => {
     const state = await import(statePath)
     state.sessionsSignal.value = [
