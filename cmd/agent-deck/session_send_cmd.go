@@ -454,7 +454,21 @@ func handleSessionSend(profile string, args []string) {
 		busyAcceptsInput = statusErr == nil && status == "running"
 	}
 	needsReady := !*noWait && !busyAcceptsInput
+	readyLimit := queueReadyLimit(*queueWorker && needsReady, *timeout)
+	var readyBy time.Time
+	if readyLimit > 0 {
+		readyBy = time.Now().Add(readyLimit)
+	}
 	waitAgentReady := func(d time.Duration) error {
+		if !readyBy.IsZero() {
+			left := time.Until(readyBy)
+			if left <= 0 {
+				return fmt.Errorf("queue readiness budget exhausted")
+			}
+			if d <= 0 || d > left {
+				d = left
+			}
+		}
 		return send.WaitForAgentReady(tmuxSess, inst.Tool, d, sendReadyGates(inst.Tool, *requireInputPrompt))
 	}
 	var acceptanceGuard *codexAcceptanceGuard
@@ -516,6 +530,9 @@ func handleSessionSend(profile string, args []string) {
 			if readyBudget <= 0 {
 				readyBudget = send.DefaultAgentReadyTimeout
 			}
+			if waitReady != nil && readyLimit > 0 {
+				readyBudget = min(readyBudget, readyLimit)
+			}
 			var readyErr error
 			acceptanceGuard, readyErr, guardErr = acquireCodexAcceptanceForSend(
 				inst, time.Now().Add(readyBudget), codexAcceptanceLockWait(*timeout), waitReady,
@@ -550,6 +567,11 @@ func handleSessionSend(profile string, args []string) {
 			slashTimeout := *timeout
 			if slashTimeout <= 0 || slashTimeout > 10*time.Second {
 				slashTimeout = 10 * time.Second
+			}
+			if !readyBy.IsZero() {
+				// The pane is ready: leave room for one full check (eight
+				// captures, about a second) even when the budget is spent.
+				slashTimeout = min(slashTimeout, max(3*time.Second, time.Until(readyBy)))
 			}
 			if err := waitForSlashCommandReady(tmuxSess, inst.Tool, slashTimeout); err != nil {
 				failUntyped(fmt.Sprintf("timeout waiting for slash-command registration: %v", err), ErrCodeInvalidOperation, deliveryNotReady)
@@ -2297,6 +2319,22 @@ func sendReadyGates(tool string, requireInputPrompt bool) send.PromptGates {
 		AntigravityComposer: session.IsAntigravityCompatible(tool),
 		RefuseOpenMenu:      requireInputPrompt,
 	}
+}
+
+// queueReadyLimit only shortens the readiness phase of a queue child.
+func queueReadyLimit(worker bool, timeout time.Duration) time.Duration {
+	if !worker {
+		return 0
+	}
+	limit := envDuration(queueReadyBudgetEnv, 0)
+	if limit == 0 {
+		return 0
+	}
+	limit = max(5*time.Second, min(time.Minute, limit))
+	if timeout > 0 {
+		return min(timeout, limit)
+	}
+	return limit
 }
 
 // readyFailure is how `session send` reports a failed readiness wait. Both

@@ -538,6 +538,7 @@ var loadSessions = loadSessionInstances
 // its target.
 func handOff(r *sendqueue.Record, next *session.Instance) {
 	r.SessionID, r.SessionTitle, r.Tool, r.TargetStatus, r.NotReadyRefusals = next.ID, next.Title, next.Tool, "", 0
+	r.FirstNotReadyAt = ""
 }
 
 func nextPending(dir, target string) *sendqueue.Record {
@@ -645,14 +646,26 @@ var notSentDeliveries = map[string]bool{
 // gets about fifteen seconds at the default poll.
 const codexUnavailableRefusalLimit = 5
 
-// notReadyRefusalLimit is how many live-target not_ready refusals end a
-// queued send. Each refusal already waited out the child's readiness timeout,
-// so a live target that keeps returning not_ready will not recover by
-// retrying forever when a record has no deadline (such as a watcher outbox
-// event), and would otherwise starve later queued sends. A record with a
-// shorter deadline still fails when that deadline passes; a stopped target
-// waiting under WaitWhileStopped never runs a child and is not capped here.
-const notReadyRefusalLimit = 5
+// Only deadline-free sends need a separate limit. Start it on the first
+// live-target not_ready refusal and keep it across retries and restarts.
+const notReadyRefusalLimit = 10 * time.Minute
+
+var notReadyNow = time.Now
+
+func notReadyExpired(r *sendqueue.Record) bool {
+	deadline, _ := time.Parse(time.RFC3339Nano, r.Deadline)
+	if !deadline.IsZero() {
+		return false
+	}
+	now := notReadyNow()
+	first, _ := time.Parse(time.RFC3339Nano, r.FirstNotReadyAt)
+	// A clock set back must not stretch the limit: start again.
+	if first.IsZero() || now.Before(first) {
+		r.FirstNotReadyAt = now.UTC().Format(time.RFC3339Nano)
+		return false
+	}
+	return now.Sub(first) >= notReadyRefusalLimit
+}
 
 // classifyChild reads a `session send --json` result. Only a refusal that
 // guarantees nothing was typed may be retried. Every other failure — an open
@@ -690,8 +703,8 @@ func classifyChild(result map[string]interface{}, code int) (childOutcome, strin
 	return childUnknown, reason
 }
 
-// sendChild starts the child that types one queued message; tests replace it.
-var sendChild = startChildSend
+// Tests can substitute the normal and guarded children without starting a process.
+var sendChild, sendChildGuarded func(profile, id, message, resultPath string) (int, func() int, error)
 
 // sendChildRelease types an entry released by `session queue release`: the
 // guarded child (--require-input-prompt) without the readiness wait
@@ -783,8 +796,13 @@ func deliverQueuedMode(profile, dir string, rec *sendqueue.Record, watch bool) {
 				return
 			}
 			stoppedPolls++
-			if rec.TargetStatus != targetStatusStopped {
-				_ = set(func(r *sendqueue.Record) { r.TargetStatus = targetStatusStopped })
+			if rec.TargetStatus != targetStatusStopped || rec.FirstNotReadyAt != "" {
+				// Time spent stopped is not a refusal by a live target: the
+				// restarted one gets the whole not_ready limit again.
+				_ = set(func(r *sendqueue.Record) {
+					r.TargetStatus = targetStatusStopped
+					r.FirstNotReadyAt, r.NotReadyRefusals = "", 0
+				})
 			}
 			wait := sendqueue.RetryDelay(poll, sendRetryBackoffMax(), stoppedPolls)
 			if left := time.Until(deadline); !deadline.IsZero() && left < wait {
@@ -939,6 +957,21 @@ func shouldWaitForIdle(tool, status string) bool {
 	return status == "" || status == "unknown" || status == "starting" || (status == "running" && !session.AcceptsInputWhileBusy(tool))
 }
 
+const queueReadyBudgetEnv = "AGENTDECK_QUEUE_READY_BUDGET"
+
+// Leave even the last attempt enough time to observe a stable idle prompt.
+func queueReadyBudget(r *sendqueue.Record, now time.Time) time.Duration {
+	end, _ := time.Parse(time.RFC3339Nano, r.Deadline)
+	if end.IsZero() {
+		first, _ := time.Parse(time.RFC3339Nano, r.FirstNotReadyAt)
+		if first.IsZero() {
+			return time.Minute
+		}
+		end = first.Add(notReadyRefusalLimit)
+	}
+	return max(5*time.Second, min(time.Minute, end.Sub(now)))
+}
+
 // typeQueued hands one queued record to a `session send` child. The record
 // is written as typing (attempts, sent_at, transcript offset) BEFORE the
 // child starts, so a worker that dies at any point after this leaves a
@@ -981,6 +1014,12 @@ func typeQueued(profile, dir string, rec *sendqueue.Record, inst *session.Instan
 		child = sendChildRelease
 	} else if rec.RequireInputPrompt {
 		child = sendChildGuarded
+	}
+	if child == nil {
+		child = childSendOptions{
+			requireInputPrompt: rec.RequireInputPrompt,
+			readyBudget:        queueReadyBudget(rec, time.Now()),
+		}.start
 	}
 	pid, wait, err := child(profile, rec.SessionID, rec.Message, result)
 	if err != nil {
@@ -1098,7 +1137,7 @@ func applyChildResult(rec *sendqueue.Record, result map[string]interface{}, code
 				}
 			} else if reason == deliveryNotReady {
 				r.NotReadyRefusals++
-				if r.NotReadyRefusals >= notReadyRefusalLimit {
+				if notReadyExpired(r) {
 					detail, _ := result["error"].(string)
 					r.State, r.Verdict = sendqueue.StateFailed, "unknown"
 					if detail != "" {
@@ -1270,23 +1309,28 @@ func waitTurnStarted(profile, id string, max time.Duration) {
 	}
 }
 
-// startChildSend delivers through the normal `session send` path (readiness
+// start delivers through the normal `session send` path (readiness
 // wait, composer guard, submit verification) in a child process. Its input
 // and JSON result are files, not pipes: the child outlives a worker that
 // dies, reads the whole message regardless, and the next worker reads the
 // outcome from resultPath.
-var sendChildGuarded = func(profile, id, message, resultPath string) (int, func() int, error) {
-	return startChildSendWithOptions(profile, id, message, resultPath, childSendOptions{requireInputPrompt: true})
+func (opts childSendOptions) start(profile, id, message, resultPath string) (int, func() int, error) {
+	return startChildSendWithOptions(profile, id, message, resultPath, opts)
 }
 
-func startChildSend(profile, id, message, resultPath string) (int, func() int, error) {
-	return startChildSendWithOptions(profile, id, message, resultPath, childSendOptions{})
-}
-
-// childSendOptions are the extra `session send` flags a queue child carries.
+// childSendOptions configures a queue child.
 type childSendOptions struct {
-	requireInputPrompt bool // --require-input-prompt: refuse untyped without an input prompt
-	noWait             bool // --no-wait: skip the readiness wait
+	requireInputPrompt bool          // --require-input-prompt: refuse untyped without an input prompt
+	noWait             bool          // --no-wait: skip the readiness wait
+	readyBudget        time.Duration // zero keeps the normal readiness wait
+}
+
+func (opts childSendOptions) readyEnv() string {
+	value := ""
+	if !opts.noWait && opts.readyBudget > 0 {
+		value = opts.readyBudget.String()
+	}
+	return queueReadyBudgetEnv + "=" + value
 }
 
 // releaseChildOptions: `session queue release` forces the guarded send and
@@ -1329,6 +1373,7 @@ func startChildSendWithOptions(profile, id, message, resultPath string, opts chi
 	// send, not a harness, and it resolves the target's transcript through
 	// the same CLAUDE_CONFIG_DIR its parent sees.
 	cmd.Env = append(os.Environ(), queueSendIDEnv+"="+strings.TrimSuffix(filepath.Base(resultPath), ".result")) //nolint:forbidigo // verbatim pass-through, see above
+	cmd.Env = append(cmd.Env, opts.readyEnv())
 	cmd.Stdout = out
 	if err := cmd.Start(); err != nil {
 		return 0, nil, errors.Join(err, out.Close())
