@@ -22,7 +22,7 @@ const (
 	CapabilityNativeResume SwitchCapability = "native-resume"
 
 	// CapabilityTranscriptTail applies to every supported cross-harness
-	// direction among Claude, Codex, and Pi. The bounded exact-ID export is
+	// direction among Claude, Codex, Pi, and Antigravity. The exact-ID export is
 	// delivered as context to a fresh target; it is never native continuity.
 	CapabilityTranscriptTail SwitchCapability = "transcript-tail"
 
@@ -170,7 +170,7 @@ type SwitchPreview struct {
 	SourceAccount     string // current account slot (empty = default/unset)
 	SourceAccountDir  string // resolved config dir for the source account
 	SourceAccountStat AccountStatus
-	SourceSessionID   string // ClaudeSessionID or CodexSessionID
+	SourceSessionID   string // exact source conversation identity
 	SourceProjectPath string
 	SourceIsRemote    bool // true for --ssh sessions
 
@@ -231,6 +231,9 @@ func PreviewSwitchWithMaxBytesAndSnapshot(cfg *UserConfig, inst *Instance, targe
 	if targetHarness == "" {
 		targetHarness = inst.Tool // default: same harness
 	}
+	if canonicalSwitchHarness(targetHarness) == "antigravity" {
+		targetHarness = "antigravity"
+	}
 	targetAccount := strings.TrimSpace(target.Account)
 
 	preview := &SwitchPreview{
@@ -265,6 +268,8 @@ func PreviewSwitchWithMaxBytesAndSnapshot(cfg *UserConfig, inst *Instance, targe
 			// Empty account = default/global; the resolved dir is still valid.
 			preview.SourceAccountStat = AccountStatusConfigured
 		}
+	} else if canonicalSwitchHarness(inst.Tool) == "antigravity" {
+		preview.SourceAccountStat = AccountStatusUnknown
 	} else if inst.Tool == "pi" {
 		// Pi has no named-account abstraction in this integration. Empty is
 		// the factual default/unknown state, never a verified identity claim.
@@ -316,6 +321,14 @@ func PreviewSwitchWithMaxBytesAndSnapshot(cfg *UserConfig, inst *Instance, targe
 		return preview
 	}
 
+	if targetHarness == "antigravity" && targetAccount != "" {
+		preview.Refusal = &SwitchRefusal{
+			Code:    "antigravity-account-unsupported",
+			Message: fmt.Sprintf("Antigravity supports only the default target account. Remove --to-account %q.", targetAccount),
+		}
+		return preview
+	}
+
 	// Unknown target account: refuse before checking conversation state.
 	if targetAccount != "" && targetStat == AccountStatusUnknown {
 		available := ConfiguredAccountNames(cfg)
@@ -361,6 +374,14 @@ func PreviewSwitchWithMaxBytesAndSnapshot(cfg *UserConfig, inst *Instance, targe
 		// is staged, journaled, persisted or archived when it is absent; the
 		// executor repeats this preview before its first mutation.
 		if command := canonicalSwitchHarness(targetHarness); command != "" {
+			if command == "antigravity" {
+				var err error
+				command, err = antigravitySwitchExecutable(antigravityCommandFor(""))
+				if err != nil {
+					preview.Refusal = &SwitchRefusal{Code: "invalid-target-command", Message: err.Error()}
+					return preview
+				}
+			}
 			if _, lookErr := lookPathHarness(command); lookErr != nil {
 				preview.Refusal = &SwitchRefusal{
 					Code:    "target-harness-missing",
@@ -374,9 +395,19 @@ func PreviewSwitchWithMaxBytesAndSnapshot(cfg *UserConfig, inst *Instance, targe
 		}
 		plan, planErr := BuildFreshTargetLaunchPlanForInstance(cfg, inst, SwitchPreviewTarget{Harness: targetHarness, Account: targetAccount}, maxBytes)
 		if planErr != nil {
+			if canonicalSwitchHarness(inst.Tool) == "antigravity" || targetHarness == "antigravity" {
+				preview.Refusal = &SwitchRefusal{
+					Code:    "context-export-failed",
+					Message: "cross-harness launch plan unavailable: " + planErr.Error(),
+				}
+				return preview
+			}
 			preview.Warnings = append(preview.Warnings, "cross-harness launch plan unavailable: "+planErr.Error())
 		} else {
 			preview.LaunchPlan = plan
+			if canonicalSwitchHarness(inst.Tool) == "antigravity" {
+				preview.Fidelity.Exclusions = append(preview.Fidelity.Exclusions, plan.Fidelity.Exclusions...)
+			}
 		}
 	}
 
@@ -434,11 +465,17 @@ func refusalForCrossHarnessSource(inst *Instance, supplied *SwitchSourceSnapshot
 	}
 }
 
-// resolveSourceSessionID returns the best available session identifier for
-// the source instance, prioritising ClaudeSessionID then CodexSessionID.
+// resolveSourceSessionID never discovers or updates a conversation.
 func resolveSourceSessionID(inst *Instance) string {
 	if inst == nil {
 		return ""
+	}
+	if canonicalSwitchHarness(inst.Tool) == "antigravity" {
+		// Command selectors and stale IDs from other tools are not bindings.
+		inst.mu.RLock()
+		id := inst.AntigravitySessionID
+		inst.mu.RUnlock()
+		return antigravityValidConversationID(id)
 	}
 	if inst.ClaudeSessionID != "" {
 		return inst.ClaudeSessionID
@@ -492,9 +529,8 @@ func ConfiguredAccountNamesForHarness(cfg *UserConfig, harness string) []string 
 
 func resolveTargetAccountInfo(cfg *UserConfig, harness, account string) (dir string, status AccountStatus) {
 	if account == "" {
-		// Pi has no named-account semantics; even its default is not an
-		// authentication assertion. Other harnesses may use their default.
-		if harness == "pi" {
+		// A default-only target makes no claim about authentication.
+		if harness == "pi" || canonicalSwitchHarness(harness) == "antigravity" {
 			return "", AccountStatusUnknown
 		}
 		return "", AccountStatusConfigured
@@ -532,16 +568,18 @@ func resolveTargetAccountInfo(cfg *UserConfig, harness, account string) (dir str
 //
 //	Claude → Claude:  native-resume  (exact copy + --resume)
 //	Codex → Codex:    native-resume  (exact rollout copy + codex resume)
-//	all other pairs among Claude, Codex, and Pi: transcript-tail
+//	distinct supported harnesses: transcript-tail
 //	*      → *:       unsupported    (no migration path)
 func determineCapability(sourceTool, targetHarness string) SwitchCapability {
-	sourceClaude, sourceCodex, sourcePi := IsClaudeCompatible(sourceTool), IsCodexCompatible(sourceTool), sourceTool == "pi"
-	targetClaude, targetCodex, targetPi := IsClaudeCompatible(targetHarness), IsCodexCompatible(targetHarness), targetHarness == "pi"
+	source := canonicalSwitchHarness(sourceTool)
+	target := canonicalSwitchHarness(targetHarness)
 	switch {
-	case (sourceClaude && targetClaude) || (sourceCodex && targetCodex):
-		return CapabilityNativeResume
-	case (sourceClaude || sourceCodex || sourcePi) && (targetClaude || targetCodex || targetPi) && sourceTool != targetHarness:
+	case source == "" || target == "":
+		return CapabilityUnsupported
+	case source != target:
 		return CapabilityTranscriptTail
+	case source == "claude" || source == "codex":
+		return CapabilityNativeResume
 	default:
 		return CapabilityUnsupported
 	}
@@ -637,7 +675,7 @@ func refusalForUnsupported(sourceTool, targetHarness string) *SwitchRefusal {
 		return &SwitchRefusal{
 			Code: "unsupported-combination",
 			Message: fmt.Sprintf(
-				"no switch path exists from %q to %q. Supported: same-harness native resume, or cross-harness context plans among Claude, Codex, and Pi.",
+				"no switch path exists from %q to %q. Native resume is available for Claude and Codex. Cross-harness plans support Claude, Codex, Pi, and Antigravity.",
 				sourceTool, targetHarness),
 		}
 	}

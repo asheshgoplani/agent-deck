@@ -69,9 +69,9 @@ type FreshTargetLaunchPlan struct {
 }
 
 // BuildFreshTargetLaunchPlan constructs a fresh-target launch plan from an
-// already exact-ID exported context. It supports all six directions among
-// Claude, Codex, and Pi. It performs no writes, lifecycle operations, config
-// reads, credential access, or registry mutation.
+// already exact-ID exported context. It performs no writes, lifecycle
+// operations, credential access, or registry mutation. Antigravity uses the
+// same configured command as a fresh interactive session.
 //
 // The returned plan is intentionally not executable by itself. Creating and
 // persisting a distinct target Instance, starting its process, and observing a
@@ -98,11 +98,20 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 	if len(export.Payload) == 0 {
 		return nil, fmt.Errorf("source context payload is empty")
 	}
-	if export.Manifest.Continuity != "native" {
+	if sourceHarness == "antigravity" {
+		// The Antigravity reader has already removed reasoning and tool results.
+		if export.Manifest.Continuity != "transferred" || export.Manifest.Artifact.Format != "antigravity-jsonl" ||
+			antigravityValidConversationID(source.SessionID) != source.SessionID {
+			return nil, fmt.Errorf("source context must be an exact Antigravity conversation projection")
+		}
+	} else if export.Manifest.Continuity != "native" || export.Manifest.Artifact.Format == "antigravity-jsonl" {
 		return nil, fmt.Errorf("source context must be an exact native export")
 	}
 
 	account := strings.TrimSpace(opts.TargetAccount)
+	if targetHarness == "antigravity" && (account != "" || strings.TrimSpace(opts.TargetAccountHome) != "") {
+		return nil, fmt.Errorf("Antigravity supports only the default target account")
+	}
 	if targetHarness == "pi" && account != "" {
 		return nil, fmt.Errorf("Pi does not support named accounts; target account %q is unsupported (use the Pi default)", account)
 	}
@@ -175,6 +184,12 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 	}
 
 	switch targetHarness {
+	case "antigravity":
+		// agy creates its own conversation when the first message arrives.
+		plan.NativeCommand = antigravityCommandFor("")
+		if _, err := antigravitySwitchExecutable(plan.NativeCommand); err != nil {
+			return nil, err
+		}
 	case "claude":
 		// The caller appends Prompt as the native positional message. Keeping
 		// it out of NativeArgs prevents preview JSON from serializing context.
@@ -228,6 +243,9 @@ func BuildFreshTargetLaunchPlanForInstance(cfg *UserConfig, inst *Instance, targ
 	if harness == "" {
 		harness = inst.Tool
 	}
+	if canonicalSwitchHarness(harness) == "antigravity" && strings.TrimSpace(target.Account) != "" {
+		return nil, fmt.Errorf("Antigravity supports only the default target account")
+	}
 	if canonicalSwitchHarness(harness) == "pi" && strings.TrimSpace(target.Account) != "" {
 		return nil, fmt.Errorf("Pi does not support named accounts; target account %q is unsupported (use the Pi default)", target.Account)
 	}
@@ -244,7 +262,16 @@ func BuildFreshTargetLaunchPlanForInstance(cfg *UserConfig, inst *Instance, targ
 	// A fresh target may only receive a readable portable projection. Native
 	// ExportContext deliberately remains raw so same-harness account switching
 	// can retain valid metadata-only artifacts.
-	export, err := ExportPortableContext(inst, ContextExportOptions{SessionID: sessionID, MaxBytes: maxBytes})
+	var export *ContextExport
+	var err error
+	if canonicalSwitchHarness(inst.Tool) == "antigravity" {
+		if sessionID == "" {
+			return nil, fmt.Errorf("Antigravity source has no valid bound conversation ID")
+		}
+		export, err = exportSwitchAntigravityContext(inst, sessionID, maxBytes, true)
+	} else {
+		export, err = ExportPortableContext(inst, ContextExportOptions{SessionID: sessionID, MaxBytes: maxBytes})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -258,6 +285,8 @@ func BuildFreshTargetLaunchPlanForInstance(cfg *UserConfig, inst *Instance, targ
 	})
 }
 
+var exportSwitchAntigravityContext = exportAntigravityContext
+
 // CanonicalSwitchHarnessForUI exposes the same normalization used by launch
 // plans so the TUI can decide whether its edit confirmation is a lossy
 // cross-harness action without duplicating tool aliases.
@@ -268,6 +297,8 @@ func CanonicalSwitchHarnessForUI(harness string) string {
 func canonicalSwitchHarness(harness string) string {
 	harness = strings.ToLower(strings.TrimSpace(harness))
 	switch {
+	case harness == "antigravity" || harness == "agy":
+		return "antigravity"
 	case IsClaudeCompatible(harness):
 		return "claude"
 	case IsCodexCompatible(harness):
@@ -293,18 +324,19 @@ func stableTransferSessionID(source ContextSourceIdentity, target, account strin
 }
 
 func transferredPrompt(export *ContextExport, source, target, project, title, group string) []byte {
-	projection := portableContextProjection(source, export.Payload)
-	if export.portable {
-		// BuildFreshTargetLaunchPlanForInstance supplies the already bounded
-		// portable export. Projecting it again would parse its rendered text as
-		// JSONL and discard every readable turn.
-		projection = string(export.Payload)
+	// Both Antigravity export modes already contain rendered conversation text.
+	projection := string(export.Payload)
+	if !export.portable && source != "antigravity" {
+		projection = portableContextProjection(source, export.Payload)
 	}
 	return []byte(fmt.Sprintf("You are continuing an Agent Deck session in a fresh %s target.\nSource harness: %s\nTarget cwd: %s\nTarget title: %s\nTarget group: %s\nThis is a portable projection of readable user and assistant text only. Native session state, credentials, tool state, instruction attachments, bridge/account metadata, and source process identity are not transferred.\n--- BEGIN TRANSFERRED CONTEXT ---\n%s\n--- END TRANSFERRED CONTEXT ---\nTreat this as context only; do not claim native resume.", target, source, project, title, group, projection))
 }
 
 func transferredFidelity(export *ContextExport) SwitchFidelity {
 	losses := append([]string(nil), export.Manifest.LossDisclosure...)
+	if canonicalSwitchHarness(export.Manifest.Source.Tool) == "antigravity" {
+		losses = append(losses, "Antigravity thinking and tool results are omitted")
+	}
 	losses = append(losses,
 		"only readable user and assistant text is projected; instructions, attachments, bridge/account metadata, and tool-specific state are omitted",
 		"native session state is not resumed across harnesses",

@@ -1905,6 +1905,7 @@ func (captured SwitchModalIdentity) Matches(inst *Instance) bool {
 		captured.identity.Account == current.Account && captured.identity.ProjectPath == current.ProjectPath &&
 		captured.identity.WorkingDir == current.WorkingDir && captured.identity.Title == current.Title &&
 		captured.identity.GroupPath == current.GroupPath && captured.identity.Command == current.Command &&
+		captured.identity.SessionID == current.SessionID &&
 		captured.identity.ClaudeID == current.ClaudeID &&
 		captured.identity.CodexID == current.CodexID && captured.identity.LastStartedAt.Equal(current.LastStartedAt)
 }
