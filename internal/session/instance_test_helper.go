@@ -21,3 +21,20 @@ func (i *Instance) SetTerminatedPaneSubstateForTest(sub Substate) {
 	defer i.mu.Unlock()
 	i.terminatedPaneSubstate = sub
 }
+
+// HoldLockForTest takes the instance mutex as a writer, as UpdateStatus does
+// across its tmux subprocess calls, and returns its release. Tests in other
+// packages use it to prove a draw path never waits on another session's
+// lock (#1753). Test-only, like the helpers above.
+func (i *Instance) HoldLockForTest() (release func()) {
+	i.mu.Lock()
+	return i.mu.Unlock
+}
+
+// SetMarkSeenHookForTest sets the hook markSeen runs between a visit's
+// decision and its mark write, so tests in other packages (internal/ui) can
+// land an input in that window. nil clears it. Test-only, like the helpers
+// above.
+func SetMarkSeenHookForTest(f func()) {
+	testHookMarkSeenUnlocked = f
+}

@@ -60,7 +60,10 @@ These keys work on the session list and are fixed (not under `[hotkeys]`):
 | `Ctrl+X` | Remove every errored session from the list, after a confirm that says how many. |
 | `z` | Quick open: pick a recent directory (recents, group defaults and zoxide) and start a session there. |
 
-The help overlay (`?`, then `Tab` for all keys) lists every key the list handles.
+Press `?` for help, then `Tab` for all keys. From either view, press `/` to
+search all shortcuts by key or description. Try `move session` to find `K` and
+`J`. Press `Enter` to scroll results with `j` and `k`, or `Esc` to return to
+your previous spot in help.
 
 ## Detach from an attached session
 

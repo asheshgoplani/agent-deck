@@ -92,7 +92,7 @@ func recallSweepFile(cfg *session.UserConfig, path string) (ingest.Result, error
 	// carries; without it the projection would blank them until the next
 	// full sweep. No usage sink: the hook wrote this turn's cost event
 	// itself a moment ago.
-	if storage, err := session.NewStorageWithProfile(os.Getenv("AGENTDECK_PROFILE")); err == nil {
+	if storage, err := session.OpenStorage(os.Getenv("AGENTDECK_PROFILE"), session.ExistingProfileOnly); err == nil {
 		defer storage.Close()
 		reg := session.NewRecallRegistry(storage.Profile(), storage.GetDB())
 		defer reg.Close()

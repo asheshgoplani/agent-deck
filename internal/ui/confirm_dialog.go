@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -48,6 +49,7 @@ const (
 	ConfirmKillWindow
 	ConfirmDestroySandbox // destroy a provider sandbox and stop its sessions (TUI 'd' on its host header)
 	ConfirmInstallKimiHooks
+	ConfirmMoveSessionBusy // Cross-host move: cancel an active turn or shell command first
 )
 
 // ConfirmDialog handles confirmation for destructive actions
@@ -94,6 +96,11 @@ type ConfirmDialog struct {
 	// Notice (ConfirmNotice) carries an acknowledge-only title/body.
 	noticeTitle string
 	noticeBody  string
+
+	// Cross-host move busy confirmation (ConfirmMoveSessionBusy).
+	moveFrom     string
+	moveTo       string
+	moveActivity string
 
 	// focusedButton tracks which button has arrow-key focus.
 	// 0 = confirm (left), 1 = cancel (right).
@@ -384,7 +391,7 @@ func displayConfirmAccount(account string) string {
 	if strings.TrimSpace(account) == "" {
 		return "default"
 	}
-	return account
+	return termtext.CleanField(account)
 }
 
 // ShowSwitchAccount asks before the Edit Session dialog moves a session to
@@ -582,6 +589,22 @@ func (c *ConfirmDialog) GetPendingSession() (name, path, command, groupPath stri
 	return c.pendingSessionName, c.pendingSessionPath, c.pendingSessionCommand, c.pendingSessionGroupPath, c.pendingToolOptionsJSON, c.pendingClaudeExtraArgs, c.pendingClaudeStartQuery, c.pendingClaudeAccount, c.pendingLaunchModelID, c.pendingParentSessionID, c.pendingParentProjectPath
 }
 
+// ShowMoveSessionBusy asks before moving a session that is mid-turn or
+// running a shell command; moving crosses the local/remote boundary, so the
+// active work would be cancelled.
+func (c *ConfirmDialog) ShowMoveSessionBusy(title, from, to, activity string) {
+	c.visible = true
+	c.confirmType = ConfirmMoveSessionBusy
+	c.targetID = ""
+	c.targetName = title
+	c.remoteName = ""
+	c.moveFrom = from
+	c.moveTo = to
+	c.moveActivity = activity
+	c.buttonCount = 2
+	c.focusedButton = 1 // default to Cancel
+}
+
 // ShowCreateRemoteDirectory asks whether to create a directory the remote
 // reported missing (see session.IsRemotePathMissing) and retry the create
 // there with --create-dir. The pending dialog values stay on Home.
@@ -604,6 +627,9 @@ func (c *ConfirmDialog) Hide() {
 	c.remoteName = ""
 	c.noticeTitle = ""
 	c.noticeBody = ""
+	c.moveFrom = ""
+	c.moveTo = ""
+	c.moveActivity = ""
 	c.hookEvents = nil
 	c.hookInstallErr = ""
 }
@@ -724,6 +750,25 @@ func (c *ConfirmDialog) View() string {
 			renderButton("Cancel", ColorAccent, c.focusedButton == 1))
 		buttons = lipgloss.JoinVertical(lipgloss.Left, buttonRow,
 			hintStyle.Render(glueHintGroups("y delete · n cancel · ←/→ navigate · Enter select · Esc")))
+
+	case ConfirmMoveSessionBusy:
+		title = "Cancel Active Session and Move?"
+		activity := "mid-turn"
+		if c.moveActivity == "shell" {
+			activity = "running a shell command"
+		}
+		warning = fmt.Sprintf("Move this session:\n\n  \"%s\"\n\n  from %s to %s", c.targetName, c.moveFrom, c.moveTo)
+		details = fmt.Sprintf("• The session is %s\n• Moving across machines cancels that work and stops the source process\n• Its conversation history and settings move to the destination", activity)
+		borderColor = ColorYellow
+		action := "Cancel Turn & Move"
+		if c.moveActivity == "shell" {
+			action = "Cancel Command & Move"
+		}
+		buttonRow := lipgloss.JoinHorizontal(lipgloss.Center,
+			renderButton(action, ColorYellow, c.focusedButton == 0), "  ",
+			renderButton("Cancel", ColorAccent, c.focusedButton == 1))
+		buttons = lipgloss.JoinVertical(lipgloss.Left, buttonRow,
+			hintStyle.Render(glueHintGroups("y cancel & move · n cancel · ←/→ navigate · Enter select · Esc")))
 
 	case ConfirmArchiveSession, ConfirmArchiveRemoteSession:
 		title = "Archive Session?"
@@ -874,8 +919,8 @@ func (c *ConfirmDialog) View() string {
 
 	case ConfirmDeleteGroup:
 		title = "⚠  Delete Group?"
-		warning = fmt.Sprintf("This will delete the group:\n\n  \"%s\"", c.targetName)
-		details = fmt.Sprintf("• All sessions will be MOVED to the '%s' group\n• Sessions will NOT be killed\n• The group structure will be lost", c.destName)
+		warning = fmt.Sprintf("This will delete the group:\n\n  \"%s\"", termtext.CleanField(c.targetName))
+		details = fmt.Sprintf("• All sessions will be MOVED to the '%s' group\n• Sessions will NOT be killed\n• The group structure will be lost", termtext.CleanField(c.destName))
 		borderColor = ColorRed
 		buttonRow := lipgloss.JoinHorizontal(lipgloss.Center,
 			renderButton("Delete", ColorRed, c.focusedButton == 0), "  ",
@@ -913,7 +958,7 @@ func (c *ConfirmDialog) View() string {
 		if c.remoteName != "" {
 			title = "Transfer Context on " + c.remoteName + "?"
 		}
-		warning = fmt.Sprintf("%s → NEW %s target (account %s).\n\nThe source stays visible until the target is verified ready; it is then archived as superseded (reversible).", c.sourceSnapshot.tool, c.targetHarness, displayConfirmAccount(c.targetAccount))
+		warning = fmt.Sprintf("%s → NEW %s target (account %s).\n\nThe source stays visible until the target is verified ready; it is then archived as superseded (reversible).", termtext.CleanField(c.sourceSnapshot.tool), termtext.CleanField(c.targetHarness), termtext.CleanField(displayConfirmAccount(c.targetAccount)))
 		details = "Not transferred:\n• " + c.noticeBody + "\n\nTarget readiness is pending until a target-native identity and ready event are observed."
 		details += c.remoteSwitchDetails()
 		borderColor = ColorYellow
@@ -928,7 +973,7 @@ func (c *ConfirmDialog) View() string {
 		if c.remoteName != "" {
 			title = "Switch Account on " + c.remoteName + "?"
 		}
-		warning = fmt.Sprintf("Move this session to another %s account:\n\n  \"%s\"\n  %s  →  %s", c.targetHarness, c.targetName, displayConfirmAccount(c.switchFrom), displayConfirmAccount(c.targetAccount))
+		warning = fmt.Sprintf("Move this session to another %s account:\n\n  \"%s\"\n  %s  →  %s", termtext.CleanField(c.targetHarness), termtext.CleanField(c.targetName), displayConfirmAccount(c.switchFrom), displayConfirmAccount(c.targetAccount))
 		details = "• The session is stopped and restarted with its conversation carried over\n• Tools, MCPs, plugins and usage limits follow the new account\n• Authentication is not checked until the restarted harness reports ready"
 		details += c.remoteSwitchDetails()
 		borderColor = ColorYellow
@@ -940,7 +985,7 @@ func (c *ConfirmDialog) View() string {
 
 	case ConfirmArchiveDestinationSwitch:
 		title = "Archive Destination Copy?"
-		warning = fmt.Sprintf("Move this session to another %s account:\n\n  \"%s\"\n  %s  →  %s", c.targetHarness, c.targetName, displayConfirmAccount(c.switchFrom), displayConfirmAccount(c.targetAccount))
+		warning = fmt.Sprintf("Move this session to another %s account:\n\n  \"%s\"\n  %s  →  %s", termtext.CleanField(c.targetHarness), termtext.CleanField(c.targetName), displayConfirmAccount(c.switchFrom), displayConfirmAccount(c.targetAccount))
 		details = "The target account already has a conversation for this session that is newer or has diverged:\n\n  " + c.noticeBody + "\n\n• Its current copy is archived alongside it as \"<file>.pre-switch-<timestamp>\", never deleted\n• The source conversation is then installed in its place and the switch proceeds"
 		borderColor = ColorRed
 		buttonRow := lipgloss.JoinHorizontal(lipgloss.Center,

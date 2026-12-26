@@ -527,6 +527,37 @@ func TestRedactScrubPatterns(t *testing.T) {
 	}
 }
 
+// TestScrubURLCredentials: the password in a URL's userinfo and signing
+// or key query parameters are redacted; the scheme, user, host, path and
+// every other part of a URL, and URLs without credentials, are kept.
+func TestScrubURLCredentials(t *testing.T) {
+	cases := map[string]string{
+		"push to https://deploy:S3cr3tTokenValue12345@github.example.com/x now": "push to https://deploy:[redacted]@github.example.com/x now",
+		"postgres://admin:Tr0ub4dor&3horse!battery@db.internal:5432/app":        "postgres://admin:[redacted]@db.internal:5432/app",
+		"redis://:hunter2@cache:6379/0":                                         "redis://:[redacted]@cache:6379/0",
+		"amqp://u:p@ss:w0rd@mq.local/vhost":                                     "amqp://u:[redacted]@mq.local/vhost",
+		"git clone https://x-access-token:abc123@github.com/o/r.git":            "git clone https://x-access-token:[redacted]@github.com/o/r.git",
+		"GET https://api.example.com/v1/items?key=AbCdEf123&page=2":             "GET https://api.example.com/v1/items?key=[redacted]&page=2",
+		"https://s3.example.com/b/o?X-Amz-Signature=deadbeef42&X-Amz-Date=1":    "https://s3.example.com/b/o?X-Amz-Signature=[redacted]&X-Amz-Date=1",
+		"https://h/cb?state=xyz&access_token=tok123abc&id=7":                    "https://h/cb?state=xyz&access_token=[redacted]&id=7",
+		"https://h/path?token=tok123abc":                                        "https://h/path?token=[redacted]",
+		"https://h/x?sig=Zm9vYmFy#frag":                                         "https://h/x?sig=[redacted]#frag",
+		// Plain URLs and look-alikes stay as they are.
+		"see https://github.com/asheshgoplani/agent-deck/pull/3684":   "see https://github.com/asheshgoplani/agent-deck/pull/3684",
+		"open http://localhost:8080/api/v1?page=2&sort=asc#top":       "open http://localhost:8080/api/v1?page=2&sort=asc#top",
+		"ssh://git@github.com/o/r.git and git@github.com:o/r.git":     "ssh://git@github.com/o/r.git and git@github.com:o/r.git",
+		"http://[::1]:8080/health and mail me at user@example.com":    "http://[::1]:8080/health and mail me at user@example.com",
+		"https://example.com/a:b/c@d and https://example.com:443/x@y": "https://example.com/a:b/c@d and https://example.com:443/x@y",
+		"https://h/search?q=monkey&keyboard=us&mykey=1":               "https://h/search?q=monkey&keyboard=us&mykey=1",
+		"the key=value form in prose":                                 "the key=value form in prose",
+	}
+	for in, want := range cases {
+		if got := Scrub(in); got != want {
+			t.Errorf("Scrub(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // "No measurable slowdown of the hook handler": the hook's whole tracing
 // work is NormalizeHook + AppendSpool. Median over 200 runs must stay well
 // under 1ms (it is tens of microseconds on a laptop).
@@ -571,5 +602,103 @@ func BenchmarkTraceHookPath(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		rec, _ := NormalizeHook(payload, HookContext{Tool: "claude", Instance: "inst", Level: LevelSummaries})
 		_ = AppendSpool(dir, rec)
+	}
+}
+
+func TestTraceLiteralPath(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "team?one#two%20", "trace.db")
+	writer, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+		t.Errorf("writer missed literal path: %v %v", info, err)
+	}
+	reader, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var version int
+	if err := reader.DB().QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil || version != SchemaVersion {
+		t.Errorf("literal path version = %d, err = %v", version, err)
+	}
+	if _, err := reader.DB().Exec("DELETE FROM schema_version"); err == nil {
+		t.Error("reader accepted a write")
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 1 {
+		t.Errorf("unexpected siblings: %v, %v", entries, err)
+	}
+}
+
+func TestOpenDoubleSlash(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x", "state.db")
+	db, err := Open("/" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+		t.Errorf("missing database at %q: %v", path, err)
+	}
+}
+
+func TestTracesEscapesLIKEWildcards(t *testing.T) {
+	dir := t.TempDir()
+	st := openStore(t, dir)
+	now := time.Now().UnixMilli()
+	rows := []struct {
+		traceID, sessID, instID string
+	}{
+		{"claude:app_1-aaa", "app_1-aaa", "inst_1-aaa"},
+		{"claude:appX1-bbb", "appX1-bbb", "instX1-bbb"},
+		{"claude:100%_ok", "100%_ok", `back\slash-1`},
+		{"claude:1000-no", "1000-no", "backXslash-2"},
+	}
+	for i, r := range rows {
+		if _, err := st.DB().Exec(
+			`INSERT INTO traces(trace_id, session_id, tool, instance_id, started_at, ended_at) VALUES (?, ?, 'claude', ?, ?, ?)`,
+			r.traceID, r.sessID, r.instID, now+int64(i), now+int64(i)+1,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := st.Traces("app_1", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].SessionID != "app_1-aaa" {
+		t.Errorf("Traces(app_1) = %+v, want only app_1-aaa", got)
+	}
+
+	got, err = st.Traces("%", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Errorf("Traces(%%) = %+v, want 0 rows", got)
+	}
+
+	got, err = st.Traces("100%", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].SessionID != "100%_ok" {
+		t.Errorf("Traces(100%%) = %+v, want only 100%%_ok", got)
+	}
+
+	got, err = st.Traces(`back\`, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Instance != `back\slash-1` {
+		t.Errorf(`Traces(back\) = %+v, want only back\slash-1`, got)
 	}
 }

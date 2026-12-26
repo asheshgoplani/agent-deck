@@ -639,6 +639,8 @@ func runInboxExport(stdout io.Writer, args []string, explicitProfile string) err
 	if err != nil {
 		return err
 	}
+	// A read: an unknown profile is refused, not exported as empty (#3579).
+	requireExistingProfile(profile)
 	afterSet := false
 	fs.Visit(func(f *flag.Flag) { afterSet = afterSet || f.Name == "after" })
 	if afterSet {

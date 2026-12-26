@@ -82,8 +82,15 @@ func probeInstalled(command string) bool {
 	if strings.ContainsAny(cmd, " \t") {
 		return true
 	}
-	_, err := lookPathFn(cmd)
-	return err == nil
+	if _, err := lookPathFn(cmd); err == nil {
+		return true
+	}
+	for _, dir := range localSpawnPathDirs() {
+		if executableFile(filepath.Join(dir, cmd)) {
+			return true
+		}
+	}
+	return false
 }
 
 // Init builds a Registry from the static built-ins plus the supplied custom
@@ -735,7 +742,7 @@ func paneCommandInstalled(command string) bool {
 // executableFile reports whether path is a file someone may execute.
 func executableFile(path string) bool {
 	info, err := statFn(path)
-	return err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0
+	return err == nil && info != nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0
 }
 
 // expandHomeCommand turns a leading "~/" into the home folder, so a

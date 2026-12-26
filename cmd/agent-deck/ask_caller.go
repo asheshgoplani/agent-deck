@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/ask"
+	"github.com/asheshgoplani/agent-deck/internal/procowner"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
@@ -27,7 +29,7 @@ type askPaneRef struct {
 
 // verifyAskCaller checks that the caller asks as its own session (security
 // review 1, session spoofing). $AGENTDECK_INSTANCE_ID must equal the
-// resolved session, and a caller whose /proc parent chain reaches the pane
+// resolved session, and a caller whose parent chain reaches the pane
 // of a known session can only ask as that session. It reports whether the
 // chain proved the caller is the session (caller_verified); a caller outside
 // every agent-deck pane is unverified, which every UI shows.
@@ -35,13 +37,23 @@ func verifyAskCaller(profile string, inst *session.InstanceData, envID string) (
 	if envID != "" && envID != inst.ID {
 		return false, &ask.Refusal{Msg: fmt.Sprintf("--session names another session than this one ($AGENTDECK_INSTANCE_ID %s)", envID)}
 	}
+	caller := callerPaneSession(profile)
+	if caller != "" && caller != inst.ID {
+		return false, &ask.Refusal{Msg: fmt.Sprintf("this process runs in session %s; --session names another session", caller)}
+	}
+	return caller != "" && caller == inst.ID, nil
+}
+
+// callerPaneSession returns the registered session containing this process,
+// or an empty string when the host cannot establish that relationship.
+func callerPaneSession(profile string) string {
 	ancestors := procAncestors(os.Getpid())
 	if len(ancestors) == 0 {
-		return false, nil
+		return ""
 	}
 	loaded, err := loadOpenSessions(profile)
 	if err != nil {
-		return false, nil
+		return ""
 	}
 	instances := make([]askCallerInstance, 0, len(loaded))
 	for _, in := range loaded {
@@ -49,11 +61,7 @@ func verifyAskCaller(profile string, inst *session.InstanceData, envID string) (
 			instances = append(instances, askCallerInstance{ID: in.ID, TmuxSession: in.TmuxSession, Socket: in.TmuxSocketName})
 		}
 	}
-	caller := askCallerSession(ancestors, askPanePIDs(instances), instances)
-	if caller != "" && caller != inst.ID {
-		return false, &ask.Refusal{Msg: fmt.Sprintf("this process runs in session %s; --session names another session", caller)}
-	}
-	return caller != "" && caller == inst.ID, nil
+	return askCallerSession(ancestors, askPanePIDs(instances), instances)
 }
 
 // askPanePIDs lists every pane pid on the sockets the sessions use.
@@ -98,10 +106,22 @@ func askCallerSession(ancestors []int, panes map[int]askPaneRef, instances []ask
 	return ""
 }
 
-// procAncestors returns pid and its ancestors from /proc (Linux), nearest
-// first; nil where /proc is missing.
+// procAncestors returns pid and its ancestors nearest first. macOS has no /proc,
+// so use the same bounded process probe as session ownership there.
 func procAncestors(pid int) []int {
 	var chain []int
+	if runtime.GOOS == "darwin" {
+		probe := procowner.NewProber()
+		for len(chain) < 64 && pid > 1 {
+			info, err := probe.Inspect(pid)
+			if err != nil {
+				break
+			}
+			chain = append(chain, pid)
+			pid = info.PPID
+		}
+		return chain
+	}
 	for i := 0; i < 64 && pid > 0; i++ {
 		chain = append(chain, pid)
 		b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")

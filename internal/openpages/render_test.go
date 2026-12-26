@@ -118,3 +118,37 @@ func TestRenderMarkdownIsSafeAndPhoneSized(t *testing.T) {
 		t.Fatalf("unsafe markup survived:\n%s", doc)
 	}
 }
+
+func TestRenderMarkdownFencedCodeBlocks(t *testing.T) {
+	src := strings.Join([]string{
+		"````markdown",
+		"```go",
+		"fmt.Println(1)",
+		"```",
+		"````",
+		"",
+		"~~~~text",
+		"~~~",
+		"still inside",
+		"~~~~",
+		"",
+		"```text",
+		"    ```",
+		"```go",
+		"still code",
+		"```",
+		"",
+	}, "\n")
+	doc := string(RenderMarkdown([]byte(src), "fences"))
+
+	wantBlocks := []string{
+		`<pre><code class="language-markdown">` + "```go\nfmt.Println(1)\n```" + `</code></pre>`,
+		`<pre><code class="language-text">` + "~~~\nstill inside" + `</code></pre>`,
+		`<pre><code class="language-text">` + "    ```\n```go\nstill code" + `</code></pre>`,
+	}
+	for _, want := range wantBlocks {
+		if !strings.Contains(doc, want) {
+			t.Fatalf("missing fenced block %q in:\n%s", want, doc)
+		}
+	}
+}

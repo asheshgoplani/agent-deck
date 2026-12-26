@@ -119,7 +119,9 @@ func reportTyped(cause error, o send.ComposerObservation, leftDelivery, absentDe
 // type is a transport failure: typed_not_submitted while text is there,
 // send_failed (its old retry semantics) when the box reads empty.
 func notSubmittedOutcome(ns *send.NotSubmittedError) (string, error) {
-	if errors.Is(ns.Cause, send.ErrComposerNotOurMessage) || errors.Is(ns.Cause, send.ErrPasteTruncated) {
+	// The input gate withholding the Enter (send.ErrInputBoundary) is the
+	// same explicit refusal: the Enter was never pressed.
+	if errors.Is(ns.Cause, send.ErrComposerNotOurMessage) || errors.Is(ns.Cause, send.ErrPasteTruncated) || errors.Is(ns.Cause, send.ErrInputBoundary) {
 		return reportTyped(ns.Cause, ns.Observed, deliveryTypedNotSubmitted, deliveryTypedNotSubmitted)
 	}
 	return reportTyped(fmt.Errorf("failed to send message: %w", ns.Cause), ns.Observed, deliveryTypedNotSubmitted, deliverySendFailed)
@@ -160,15 +162,28 @@ func transportFailureOutcome(target sendRetryTarget, message string, opts sendRe
 	return reportTyped(cause, o, deliveryTypedNotSubmitted, deliverySendFailed)
 }
 
-// reportIfStuck runs at the end of the verify budget. A typed_not_submitted
-// verdict means the input box still held our message after every bounded
-// Enter retry: one more capture says what it holds now, and the report says
-// so. Every other verdict passes through unchanged. Nothing is deleted.
+// reportIfStuck runs at the end of the verify budget. When the input box still
+// held our message, one more capture says what it holds now, and the report says
+// so: typed_not_submitted without an Enter, unverified after it. Every other
+// verdict passes through unchanged. Nothing is deleted.
 func reportIfStuck(target sendRetryTarget, message string, opts sendRetryOptions, delivery string, err error) (string, error) {
-	if delivery != deliveryTypedNotSubmitted || err == nil {
+	pressed := errors.Is(err, errEnterNotConfirmed)
+	if delivery != deliveryTypedNotSubmitted && !pressed || err == nil {
 		return delivery, err
 	}
 	o := send.ObserveComposer(target, message, opts.ownedPasteChip, opts.composerBody, tmux.StripANSI, opts.composerEmptyBeforeSend)
+	if pressed {
+		if o.State == send.ComposerUnreadable && o.Reason == send.ObserveReasonNoFullBody {
+			return delivery, err
+		}
+		residue := composerResidueLeft
+		if o.State == send.ComposerEmpty {
+			residue = composerResidueAbsent
+		}
+		// With more to err than that, the key command itself failed.
+		o.Verified = o.Verified && o.State == send.ComposerLeft && err == errEnterNotConfirmed
+		return delivery, &composerResidueError{residue: residue, observed: o, err: err}
+	}
 	return reportTyped(err, o, deliveryTypedNotSubmitted, deliveryTypedNotSubmitted)
 }
 
@@ -307,6 +322,10 @@ func describeBlockedComposer(target sendRetryTarget, read send.ComposerFullBodyR
 	if found && !rec.Retained(now) {
 		clearResidue(tun)
 		found = false
+	}
+	if !found && session.IsConductorRecoveryMessage(draft) {
+		return blockedComposer{holds: composerHoldsOtherText, err: errors.New(
+			"message not sent: the input box still holds agent-deck's recovery message from the conductor's last start; nothing was typed; press Enter in the session to send it, or clear it; composer is occupied or unreadable; existing draft preserved")}
 	}
 	if !found {
 		return blockedComposer{holds: composerHoldsOtherText, err: errors.New(

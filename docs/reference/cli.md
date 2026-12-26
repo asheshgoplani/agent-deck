@@ -157,8 +157,10 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`remote destroy`](#agent-deck-remote-destroy)
   - [`remote drain`](#agent-deck-remote-drain)
   - [`remote list`](#agent-deck-remote-list)
+  - [`remote pause`](#agent-deck-remote-pause)
   - [`remote remove`](#agent-deck-remote-remove)
   - [`remote rename`](#agent-deck-remote-rename)
+  - [`remote resume`](#agent-deck-remote-resume)
   - [`remote sessions`](#agent-deck-remote-sessions)
   - [`remote update`](#agent-deck-remote-update)
 - [`remote-agent`](#agent-deck-remote-agent)
@@ -219,6 +221,12 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`session switch-account`](#agent-deck-session-switch-account)
   - [`session switch-preview`](#agent-deck-session-switch-preview)
   - [`session switch-settle`](#agent-deck-session-switch-settle)
+  - [`session transfer-cleanup`](#agent-deck-session-transfer-cleanup)
+  - [`session transfer-export`](#agent-deck-session-transfer-export)
+  - [`session transfer-import`](#agent-deck-session-transfer-import)
+  - [`session transfer-info`](#agent-deck-session-transfer-info)
+  - [`session transfer-preflight`](#agent-deck-session-transfer-preflight)
+  - [`session transfer-status`](#agent-deck-session-transfer-status)
   - [`session unarchive`](#agent-deck-session-unarchive)
   - [`session unset-parent`](#agent-deck-session-unset-parent)
   - [`session update`](#agent-deck-session-update)
@@ -306,7 +314,11 @@ Terminal session manager for AI coding agents
 Usage: agent-deck [-p profile] [-g group] [--select id|title] [command]
 
 Global Options:
-  -p, --profile <name>   Use specific profile (default: 'default')
+  -p, --profile <name>   Select a profile (overrides AGENTDECK_PROFILE)
+    Commands that open the profile's sessions reject an unknown profile.
+    The TUI, web, add, launch, try, conductor setup, group create and
+    watcher create make a missing profile and report it on stderr.
+    To create one explicitly, run agent-deck profile create <name>.
     When -p differs from a nonempty AGENTDECK_PROFILE, inherited
     AGENTDECK_ACCOUNT, CLAUDE_CONFIG_DIR and CLAUDE_SECURESTORAGE_CONFIG_DIR
     are ignored. Explicit --account still overrides the selected profile.
@@ -456,6 +468,8 @@ Remote Commands:
     --profile <name>                        Remote profile to use (default: default)
   remote add --provider <name> [--name x]   Create a provider sandbox and register it
   remote remove, rm <name>                  Remove a remote
+  remote pause <name>                       Pause remote polling and automatic updates
+  remote resume <name>                      Resume remote polling and automatic updates
   remote destroy <name> [--yes] [--force]   Stop a sandbox remote's sessions and destroy it
   remote list, ls [--json]                  List configured remotes
   remote sessions [name] [--json]           Show sessions on remote(s)
@@ -1514,8 +1528,10 @@ Flags:
 Usage: agent-deck feedback bug [flags]
 
 Report a bug as a GitHub issue on asheshgoplani/agent-deck (bug form), with
-version, OS, terminal and the last lines of the agent-deck log attached.
-Home paths become ~; tokens, emails, hostnames and IPs are replaced by placeholders.
+version, OS, terminal and recent log metadata (time, level and component).
+Home paths become ~. Tokens, emails, hostnames and IPs are replaced by placeholders.
+If SSH config has directives or cannot be read safely, the report omits all
+free text and shows only SSH status and available directive counts.
 
 Nothing is sent until you have seen the full issue and answered y.
 With gh installed and logged in it files via `gh issue create`; otherwise
@@ -2137,6 +2153,8 @@ Options:
     	Claude: --chrome for this session (persisted; requires -c claude)
   -cmd string
     	Tool/command to run (e.g., 'claude' or 'codex --dangerously-bypass-approvals-and-sandbox')
+  -color string
+    	Session tint saved before first start ('#RRGGBB' or ANSI 0..255)
   -continue
     	Claude session mode 'continue' (claude -c: resume the most recent conversation in the directory); requires -c claude
   -create-dir
@@ -2194,7 +2212,7 @@ Options:
   -no-transition-notify
     	Suppress transition event notifications to parent session
   -no-wait
-    	Don't wait for agent to be ready before sending message (Antigravity embeds it when the launcher is agy; a wrapper or custom tool waits for the composer)
+    	Don't wait for agent to be ready before sending message (Antigravity embeds it when the launcher is agy; a wrapper or custom tool waits for the composer). The message is still typed only into the agent's input prompt: the send waits up to 30s for it to appear, and is refused if it does not
   -p string
     	Parent session (short)
   -parent string
@@ -3520,6 +3538,7 @@ Run commands: agent-deck remote <name> <command> [arguments]
   recall timeline/follow/search/sessions/show/context/export/status, events follow, session send-status,
   session queue list/release/cancel (queue entry IDs; --json supported),
   session send-keys <id|title> --named-key KEY | --text TEXT | --enter (one key per call; Escape interrupts),
+  session command <id|title> "/model <model>" [--json] [--timeout D] [--wait-idle D] (/model only),
   session ownership inspect <id> [--json] (read-only receipt),
   triggers (read-only list: --session/--kind/--health/--all/--json),
   events publish forwards the Mac app's replies only (macapp.open.ack, macapp.browser.response,
@@ -3536,6 +3555,8 @@ Commands:
   add --provider <name> [--name x]
                             Create a provider sandbox and register it as a remote
   remove <name>             Remove a remote
+  pause <name>              Skip polling, automatic updates and scheduled talkback
+  resume <name>             Resume polling, automatic updates and scheduled talkback
   destroy <name> [--yes]    Stop a sandbox remote's sessions, destroy it, remove it
   list                      List configured remotes
   sessions [name] [--json] [--with-errors|--json-envelope]
@@ -3661,6 +3682,12 @@ Options:
         Output as JSON
 ```
 
+## agent-deck remote pause
+
+```text
+Usage: agent-deck remote pause <name>
+```
+
 ## agent-deck remote remove
 
 ```text
@@ -3671,6 +3698,12 @@ Usage: agent-deck remote remove <name>
 
 ```text
 Usage: agent-deck remote rename <remote-name> <session-title-or-id> <new-title>
+```
+
+## agent-deck remote resume
+
+```text
+Usage: agent-deck remote resume <name>
 ```
 
 ## agent-deck remote sessions
@@ -3978,6 +4011,15 @@ Commands:
   switch-account <id> <account>  Switch Claude account and migrate the conversation
   switch-settle <id>             Finish a switch hands-free: ready, prompts, plugins, kick, verify
   move <id> <path>        Move session to a new path (migrates Claude history)
+  move <id> --to-remote <name>     Move a local session to a registered remote deck
+  move <id> --from-remote <name>   Move a remote session to this machine
+  transfer-info <id>      Show whether a session has an active turn or shell command before moving
+  transfer-preflight      Check whether this host can receive a move before the source stops
+  transfer-export <id>    Export a session bundle for moving between hosts (--json required)
+  transfer-import         Import a session bundle from stdin
+  transfer-status <tid> <id>  Report whether a transfer committed its destination row
+  transfer-cleanup <id> <tid> <gen> --fingerprint <hash>  Remove an unchanged transfer source
+  transfer-cleanup <id> <tid> --restore  Restart the source stopped by a failed transfer
   send <id> <message>     Send a message to a running session (--queue: never silently lost, see send-status; --image <path>)
   ref <source> <target>   Type a short reference to <source> into <target>'s composer, not sent (--print: only print it)
   image-upload <id>       Stage an attachment from stdin (--name <uuid>.png --json; max 20 MiB)
@@ -4172,10 +4214,13 @@ Press Ctrl+Q to detach.
 Usage: agent-deck session children [id|title] [options]
 
 List a session's sub-sessions with live status and last completion history.
+Archived children are hidden by default. Each JSON row includes an archived boolean.
 Completion fields describe the last assertion; live status determines the current turn.
 Defaults to the current session. Read-only; does not clear the inbox.
 
 Options:
+  -all
+    	Include archived children in a one-time listing (incompatible with --follow)
   -follow
     	Stream child state changes as JSONL (one event per line) until interrupted
   -heartbeat duration
@@ -4196,6 +4241,7 @@ plus periodic heartbeat and a final complete line with --until-done.
 
 Examples:
   agent-deck session children --json
+  agent-deck session children --all --json               # include archived children
   agent-deck session children --follow                    # live fleet event stream
   agent-deck session children --follow --until-done      # exits when every child needs input or finishes
 ```
@@ -4384,22 +4430,30 @@ Options:
 ## agent-deck session focus
 
 ```text
-Usage: agent-deck session focus [--remote <name>] <id|title> [--attach] [--json]
+Usage: agent-deck session focus [--remote <name>] <id|title> [--attach [--viewer-of <id|title> | --all-clients]] [--json]
 
 Signal the running agent-deck TUI (same profile) to reveal and
 select the session with the given id or title on its next refresh.
 With --attach, the TUI opens/attaches the session (as if you
 pressed Enter on it) instead of only moving the cursor.
+--attach moves ONE terminal: the one viewing the calling session
+(or --viewer-of), else the most recently active one on the target's
+tmux server. When none views it, the TUI opens the session on its
+next refresh. --all-clients switches every attached terminal.
 With --remote, <id> is a session on that remote: the TUI selects
 its row under Remotes. Nothing local is created.
 
 Options:
+  -all-clients
+    	With --attach: switch every terminal attached to the target's tmux server (the old behaviour)
   -attach
     	Open/attach the session, not just select it
   -json
     	Output the written request as JSON
   -remote string
     	Focus a session of this configured remote (see 'agent-deck remote list'); <id> is the remote's own session id
+  -viewer-of id|title
+    	With --attach: move the terminal viewing this session id|title (default: the calling session's, else the most recently active terminal on the target's tmux server)
 ```
 
 ## agent-deck session fork
@@ -4498,6 +4552,8 @@ Derive per-session numbers (turns, turn duration, waiting time, send outcomes, r
 ```text
 Usage: agent-deck session move <id|title> <new-path> [options]
        agent-deck session move <id|title> --to-profile <name> [--force]
+       agent-deck session move <id|title> --to-remote <name> [--force] [--transfer-id <id>]
+       agent-deck session move <id|title> --from-remote <name> [--force] [--transfer-id <id>]
 
 Move a session to a new project path (default form), migrating its Claude
 conversation history from ~/.claude/projects/<old>/ to <new>/.
@@ -4505,11 +4561,19 @@ conversation history from ~/.claude/projects/<old>/ to <new>/.
 With --to-profile, instead migrate the session row to another profile's DB,
 preserving all metadata and associated rows (cost_events, watcher_events).
 
+With --to-remote or --from-remote, move the session between this machine and
+a registered remote deck, carrying its metadata and conversation history.
+The destination session is never started automatically; review it and start it
+manually when ready. A session that is mid-turn or running a shell command is
+refused unless --force confirms cancelling it before the move.
+
 Options:
   -copy
     	Copy Claude session history instead of moving (preserves old path data)
   -force
-    	With --to-profile: migrate running sessions (tmux process keeps running)
+    	With --to-profile: migrate running sessions (tmux process keeps running); with --to-remote/--from-remote: cancel an active turn or shell command before moving
+  -from-remote string
+    	Move a session from the registered remote deck <name> to this machine
   -group string
     	Also move to this group path (optional)
   -json
@@ -4521,6 +4585,10 @@ Options:
     	Minimal output
   -to-profile string
     	Migrate the session to another profile's DB (issue #928); incompatible with <new-path>
+  -to-remote string
+    	Move a local session to the registered remote deck <name>
+  -transfer-id string
+    	With --to-remote/--from-remote: reuse a transfer id from an unresolved move to reconcile its destination row
 
 Examples:
   agent-deck session move my-project /new/path
@@ -4528,6 +4596,8 @@ Examples:
   agent-deck session move my-project /new/path --no-restart
   agent-deck session move my-project /new/path --copy
   agent-deck session move my-project --to-profile march
+  agent-deck session move my-project --to-remote lab
+  agent-deck session move my-project --from-remote lab --force
 ```
 
 ## agent-deck session output
@@ -4913,15 +4983,16 @@ Examples:
   for idle. send-status and delivery events upgrade the verdict when evidence arrives.
   The send is watched until its text lands in
   the transcript (state landed, landed_row_id). A refusal before typing (composer_blocked,
-  target_busy) is retried with a doubling wait capped at 1m; after the 30m budget the send
+  target_busy, not_ready) is retried with a doubling wait capped at 1m; after the 30m budget the send
   fails with a reason, and a sender session gets the failure in its inbox.
   Exit 0 queued, 1 failed at once (e.g. target not running).
 --idempotency-key KEY (queued sends only): a repeat with the same key, target and text returns
   the first send_id with idempotent_replay=true and queues nothing, for 7 days after that send
   ends, even past a budget spent since. Retry a send whose reply was lost without typing it
   twice. The same key with another target, text or delivery option is refused.
-Claude-to-Claude sends start with [agent-deck from:<your session id>];
-  the receiver's reply is routed back to your inbox. Pi-to-Pi and Pi-to-Claude
+Claude sends to Claude or Codex start with [agent-deck from:<your session id>]
+  and route replies to your inbox. Codex requires a verified sender pane,
+  an accepted local turn and notify. Pi-to-Pi and Pi-to-Claude
   sends include the same source id, but require an explicit session send reply.
   --no-tag or [send] tag_sends = false turns it off. Slash commands, --draft,
   heartbeats and Pi !/!! shell commands are never tagged. --json reports tagged.
@@ -4945,7 +5016,9 @@ with reason, target_status, attempts, and landed_row_id/landed_at once the text 
 in the transcript (the row id recall timeline/follow use). Exit 0 when found, 2 for an unknown id.
 
 landed is reported only on transcript evidence (a user row, or a queued message absorbed
-into the turn). failed means nothing was typed, so resending is safe. A send whose outcome
+into the turn). failed means not delivered: resending is safe only when nothing was typed. With
+the reason "typed, not submitted" the text may still be in the input box: look at the session
+before you send it again. A send whose outcome
 could not be proven settles as typed/submitted (settled: true) and is never typed again.
 uncertain means the attempt left no evidence (the delivering child left no result, as when the
 worker restarted mid-send): it may or may not have been typed, is never typed again, and lands
@@ -5327,6 +5400,115 @@ Options:
     	Restart the session first (the self-switch path: after session set account)
   -timeout duration
     	How long to wait for the session to become ready (default 3m0s)
+```
+
+## agent-deck session transfer-cleanup
+
+```text
+Usage: agent-deck session transfer-cleanup <session-id> <transfer-id> <source-generation> --fingerprint <hash> [options]
+       agent-deck session transfer-cleanup <session-id> <transfer-id> --restore [options]
+
+Remove a transferred source row if it is still the same stopped source generation.
+
+Options:
+  -fingerprint string
+    	Destination-confirmed transfer fingerprint (required for removal)
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+  -restore
+    	Restart the source stopped by this failed transfer instead of deleting it (omit generation)
+```
+
+## agent-deck session transfer-export
+
+```text
+Usage: agent-deck session transfer-export <id|title> --json [--stop] [--cancel-busy]
+
+Export a session as a portable JSON bundle for moving it to another host.
+
+Options:
+  -cancel-busy
+    	Confirm cancelling an active turn or shell command before stopping
+  -expected-id string
+    	Require this exact session ID before stopping or exporting
+  -json
+    	Output as JSON
+  -max-artifact-bytes int
+    	Destination-approved per-file byte limit (0 = source limits)
+  -max-artifacts int
+    	Destination-approved artifact count limit (0 = source limits)
+  -max-total-artifact-bytes int
+    	Destination-approved total byte limit (0 = source limits)
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+  -stop
+    	Stop the source session before exporting it
+  -transfer-id string
+    	Use this transfer id for import idempotency (generated when empty)
+```
+
+## agent-deck session transfer-import
+
+```text
+Usage: agent-deck session transfer-import [--json] < bundle.json
+
+Import a session bundle from stdin into this host's session registry.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
+## agent-deck session transfer-info
+
+```text
+Usage: agent-deck session transfer-info <id|title> [options]
+
+Report whether a session is running and whether it has an active turn or shell command.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
+## agent-deck session transfer-preflight
+
+```text
+Usage: agent-deck session transfer-preflight --json < preflight.json
+
+Check whether this host can receive a session move before the source is stopped.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
+## agent-deck session transfer-status
+
+```text
+Usage: agent-deck session transfer-status <transfer-id> <session-id> [options]
+
+Report whether a session move committed its destination row.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
 ```
 
 ## agent-deck session unarchive
@@ -5792,13 +5974,18 @@ Examples:
 ## agent-deck switch
 
 ```text
-Usage: agent-deck switch <query> [--json] [--no-attach] [--wait <duration>]
+Usage: agent-deck switch <query> [--json] [--no-attach] [--wait <duration>] [--viewer | --viewer-of <id|title>]
 
 Show a session in the AgentDeck app (or this terminal). <query> is an id, an id prefix, a title or part of one; group names count too.
+With --viewer (or --viewer-of S) it moves only the terminal where you are reading the calling session (or S) to <query>: the most recently active one when several show it, none when nobody does (exit 4). Other terminals and the app stay where they are.
   -json
     	print one JSON object; never attaches in the terminal
   -no-attach
     	do not attach in this terminal when the app is not reached
+  -viewer
+    	show the session in the terminal where the calling session is being viewed (most recently active one), not in the app
+  -viewer-of id|title
+    	like --viewer, but the terminal viewing this session id|title
   -wait duration
     	how long to wait for the app to acknowledge (at most 2m0s) (default 2s)
 ```

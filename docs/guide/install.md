@@ -69,7 +69,10 @@ Open a new shell (or re-source the config file) afterwards.
 
 ## Updates
 
-Agent Deck checks for updates automatically.
+Agent Deck checks for updates automatically. Unattended installers recheck the version under a lock on the executable’s directory, so two processes with separate caches install the same release only once.
+
+Leave `AGENTDECK_GITHUB_API_BASE_URL` unset for normal updates. Sandbox REST endpoints require a valid HTTPS base URL without credentials, a query or a fragment. An invalid override stops the request. A custom endpoint disables web discovery and cannot change where release files come from.
+
 - Standalone/manual install: run `agent-deck update` to install.
 - Homebrew install: run `brew upgrade asheshgoplani/tap/agent-deck`.
 - Unattended: `[updates] auto_install` is on by default, so the TUI installs an available update without asking (and restarts itself when `auto_restart` is on). For machines where the TUI is not open every day, `agent-deck update --install-timer` adds a daily run (launchd on macOS, systemd user timer on Linux); `--timer-status` and `--uninstall-timer` manage it and `--dry-run` shows what would be written. Set `auto_install = false` in [config.toml](../../skills/agent-deck/references/config-reference.md) to go back to installing by hand.

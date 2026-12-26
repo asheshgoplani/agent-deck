@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/health"
+	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/slashcmd"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
@@ -200,6 +201,9 @@ func handleSessionCommand(profile string, args []string) {
 	if cmd.Kind == slashcmd.KindModel && !*dryRun {
 		configDir = commandConfigDir(inst, tmuxSess)
 		opts.BeforeSubmit = func() { defaultBefore = readDefaultModel(configDir) }
+	}
+	opts.AgentForeground = func() error {
+		return send.AgentForeground(tmuxSess.PinPane, session.InputGateTool(inst.Tool))
 	}
 	run := slashcmd.Run(tmuxSess, cmd, opts)
 	run.Session, run.ID = inst.Title, inst.ID
@@ -432,7 +436,7 @@ func persistSwitchedModel(profile, id, arg string, res *slashcmd.Result) {
 	model := strings.TrimSpace(arg)
 	if slashcmd.IsDefaultModel(model) {
 		model = "" // clear: back to the configured default on restart
-	} else if model == "" || strings.ContainsAny(model, " \t") {
+	} else if !slashcmd.IsCLIFlagModel(model) {
 		res.Evidence = append(res.Evidence, "model not stored for restart: "+model+" is not a --model value")
 		return
 	}

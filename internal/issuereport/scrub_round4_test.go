@@ -7,26 +7,18 @@ import (
 	"testing"
 )
 
-// The ssh config of the round-3 review: shared logins (git), personal
-// logins (asheshg, macbuilder), a common alias, distinctive aliases and
-// two plain-word aliases of one HostName.
-const review3SSHConfig = `
-Host github.com
-    User git
-Host dev
-    HostName 10.20.30.40
-    User asheshg
-Host buildmac-direct
-    HostName 100.64.0.9
-    User macbuilder
-Host backup office
-    HostName nas.home.arpa
-Host deckbox
-Host *.corp
-    User someone
-`
-
+// Include personal logins, common aliases and distinctive aliases.
 const review3Remotes = `
+[remotes.dev]
+host = "asheshg@10.20.30.40"
+[remotes.buildmac-direct]
+host = "macbuilder@100.64.0.9"
+[remotes.backup]
+host = "someone@nas.home.arpa"
+[remotes.office]
+host = "local"
+[remotes.deckbox]
+host = "git@github.com"
 [remotes.zebrafarm]
 host = "farmer@zebrafarm:2222"
 [remotes.mac]
@@ -37,7 +29,7 @@ host = "maxu@mac-studio.local"
 // options, on the same line, with a space before the login. ls -la,
 // bash -lc, wc -l and tmux send-keys -l stay as typed.
 func TestScrub_SSHLoginNeedsARealDashL(t *testing.T) {
-	withConfiguredIdentity(t, "", commonSSHConfig)
+	withConfiguredIdentity(t, commonRemotes, "")
 	checkScrub(t, []struct{ name, in, want string }{
 		{"ls -la after ssh line", "1. ssh into the remote\n2. ls -la shows nothing", "1. ssh into the remote\n2. ls -la shows nothing"},
 		{"ls -la alone", "ls -la shows nothing in the worktree", "ls -la shows nothing in the worktree"},
@@ -59,7 +51,7 @@ func TestScrub_SSHLoginNeedsARealDashL(t *testing.T) {
 // MAJOR-N12: distinctive configured names are scrubbed next to a dot;
 // common and short names keep the dot guard (pkg.go.dev, .git).
 func TestScrub_DistinctiveNamesNextToADot(t *testing.T) {
-	withConfiguredIdentity(t, review3Remotes, review3SSHConfig)
+	withConfiguredIdentity(t, review3Remotes, "")
 	checkScrub(t, []struct{ name, in, want string }{
 		{"name.sock", "socket buildmac-direct.sock missing", "socket <host>.sock missing"},
 		{"x.name", "opened agentdeck.buildmac-direct session", "opened agentdeck.<host> session"},
@@ -72,26 +64,26 @@ func TestScrub_DistinctiveNamesNextToADot(t *testing.T) {
 	})
 }
 
-// MINOR-N13: ssh-config User values are scrubbed as plain words unless
+// MINOR-N13: remote logins are scrubbed as plain words unless
 // they are common shared logins.
-func TestScrub_SSHConfigUsersAreWords(t *testing.T) {
-	withConfiguredIdentity(t, review3Remotes, review3SSHConfig)
+func TestScrub_RemoteUsersAreWords(t *testing.T) {
+	withConfiguredIdentity(t, review3Remotes, "")
 	checkScrub(t, []struct{ name, in, want string }{
 		{"two users", "asheshg ran it; macbuilder ran it", "<user> ran it; <user> ran it"},
 		{"login as", "login as asheshg on the box", "login as <user> on the box"},
 		{"shared logins stay", "git push as root", "git push as root"},
-		{"wildcard block user", "someone else", "<user> else"},
+		{"remote login", "someone else", "<user> else"},
 	})
 }
 
-// NIT-N14: a letters-only ssh alias that only points at another HostName
-// (Host backup office / HostName nas...) is replaced in host slots, not
-// in prose. An alias that is the host's real name (no HostName), agent-deck
-// remote names and names with a digit, '-' or '.' stay replaced everywhere.
+// Distinctive remote aliases (including plain-word ones like backup/office) are
+// bare-word redacted when configured, while short/common aliases like dev stay
+// replaced only in host slots.
 func TestScrub_PlainAliasesOnlyInHostSlots(t *testing.T) {
-	withConfiguredIdentity(t, review3Remotes, review3SSHConfig)
+	withConfiguredIdentity(t, review3Remotes, "")
 	checkScrub(t, []struct{ name, in, want string }{
-		{"prose", "backup job on office failed", "backup job on office failed"},
+		{"prose", "backup job on office failed", "<host> job on <host> failed"},
+		{"common alias prose", "dev branch failed", "dev branch failed"},
 		{"ssh slot", "ssh office uptime", "ssh <host> uptime"},
 		{"scp slot", "scp f backup:/tmp", "scp f <host>:/tmp"},
 		{"tmux slot", `"agentdeck_office_12"`, `"agentdeck_<host>_12"`},
@@ -100,6 +92,38 @@ func TestScrub_PlainAliasesOnlyInHostSlots(t *testing.T) {
 		{"remote name", "zebrafarm sync failed for farmer", "<host> sync failed for <user>"},
 		{"distinctive alias", "On buildmac-direct in ~/x", "On <host> in ~/x"},
 	})
+}
+
+func TestScrub_CueWordAliasDoesNotRevealSlotTarget(t *testing.T) {
+	cases := []struct {
+		verb, target, input, want string
+	}{
+		{"lookup", "dev", "lookup dev", "<host> <host>"},
+		{"lookup", "prod", "lookup prod", "<host> <host>"},
+		{"attach", "build", "remote attach build", "remote <host> <host>"},
+		{"attach", "dev", "remote attach dev", "remote <host> <host>"},
+		{"remove", "srv", "remote remove srv", "remote <host> <host>"},
+		{"remove", "dev", "remote remove dev", "remote <host> <host>"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.input, func(t *testing.T) {
+			withConfiguredIdentity(t, fmt.Sprintf("[remotes.%s]\nhost = %q\n", tc.verb, tc.target), "")
+			if got := Scrub(tc.input, ""); got != tc.want || strings.Contains(got, tc.target) {
+				t.Errorf("Scrub(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+			out := Build(Report{
+				Kind:         KindBug,
+				Title:        tc.input,
+				WhatHappened: tc.input,
+			}, Diagnostics{})
+			if wantTitle := "[bug] " + tc.want; out.Title != wantTitle || strings.Contains(out.Title, tc.target) {
+				t.Errorf("Build().Title = %q, want %q", out.Title, wantTitle)
+			}
+			if wantActual := "Actual: " + tc.want + "\n"; !strings.Contains(out.Body, wantActual) {
+				t.Errorf("Build().Body = %q, want %q", out.Body, wantActual)
+			}
+		})
+	}
 }
 
 // fuzzAtoms are the pieces the property test glues together: the review's
@@ -150,14 +174,14 @@ var review3Repros = []struct {
 // plus the review's repros.
 func TestScrub_IdempotentAndPreviewRoundTrips(t *testing.T) {
 	for _, cfg := range []struct {
-		name, toml, ssh string
-		seeds           [2]int64
+		name, toml string
+		seeds      [2]int64
 	}{
-		{"review3", review3Remotes, review3SSHConfig, [2]int64{1, 300}},
-		{"common", "", commonSSHConfig, [2]int64{301, 600}},
+		{"review3", review3Remotes, [2]int64{1, 300}},
+		{"common", commonRemotes, [2]int64{301, 600}},
 	} {
 		t.Run(cfg.name, func(t *testing.T) {
-			withConfiguredIdentity(t, cfg.toml, cfg.ssh)
+			withConfiguredIdentity(t, cfg.toml, "")
 			for i, rp := range review3Repros {
 				checkRoundTrip(t, fmt.Sprintf("repro%d", i+1), rp.r, Diagnostics{Version: "1.16.30", OS: "linux", LogExcerpt: rp.log})
 			}
@@ -229,7 +253,7 @@ func checkRoundTrip(t *testing.T, name string, r Report, d Diagnostics) bool {
 
 // The previews of the review's repros keep the shell text as typed.
 func TestBuild_ReviewReprosKeepShellText(t *testing.T) {
-	withConfiguredIdentity(t, review3Remotes, review3SSHConfig)
+	withConfiguredIdentity(t, review3Remotes, "")
 	for i, want := range []string{
 		"Actual: ls -la shows nothing in the worktree",
 		"Actual: wc -l notes.txt prints 0",

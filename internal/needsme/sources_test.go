@@ -124,3 +124,20 @@ func TestConductorNameReachesRowsAndSessions(t *testing.T) {
 		t.Fatalf("needs-me session lost conductor_name: %+v", res.Sessions)
 	}
 }
+
+func TestRemoteSourcesSkipPaused(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	session.ClearUserConfigCache()
+	t.Cleanup(session.ClearUserConfigCache)
+	if err := os.MkdirAll(filepath.Join(dir, "agent-deck"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "[remotes.dev]\nhost = \"dev.example\"\npaused = true\n[remotes.live]\nhost = \"live.example\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "agent-deck", "config.toml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if sources := remoteSources(); len(sources) != 1 || sources[0].Host != "live" {
+		t.Fatalf("remote sources = %+v, want only live", sources)
+	}
+}

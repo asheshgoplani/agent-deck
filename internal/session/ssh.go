@@ -379,6 +379,13 @@ func (r *SSHRunner) run(ctx context.Context, args ...string) ([]byte, error) {
 // stdin, when non-nil, is fed to every attempt from the start, so a retried
 // read sees the same input as the refused one.
 func (r *SSHRunner) runExec(ctx context.Context, remoteCmd string, stdin []byte, readOnly bool) ([]byte, error) {
+	return r.runExecLimit(ctx, remoteCmd, stdin, readOnly, 0)
+}
+
+// runExecLimit is runExec with an optional stdout byte cap. A non-positive
+// limit keeps the historical unbounded behavior. When output exceeds the cap,
+// the local buffer stops growing and the SSH process is canceled.
+func (r *SSHRunner) runExecLimit(ctx context.Context, remoteCmd string, stdin []byte, readOnly bool, outputLimit int64) ([]byte, error) {
 	var stdout, stderr []byte
 	var err error
 	retried := false
@@ -394,7 +401,7 @@ func (r *SSHRunner) runExec(ctx context.Context, remoteCmd string, stdin []byte,
 		finished := make(chan result, 1)
 		refused := make(chan struct{}, 1)
 		go func() {
-			out, detail, runErr := r.execSSH(sharedCtx, r.sshBaseArgs(remoteCmd), stdin, refused)
+			out, detail, runErr := r.execSSH(sharedCtx, r.sshBaseArgs(remoteCmd), stdin, refused, outputLimit)
 			finished <- result{out, detail, runErr}
 		}()
 	attempt:
@@ -424,7 +431,7 @@ func (r *SSHRunner) runExec(ctx context.Context, remoteCmd string, stdin []byte,
 			dedicatedCtx, dedicatedCancel := context.WithCancel(ctx)
 			dedicated := make(chan result, 1)
 			go func() {
-				out, detail, runErr := r.execSSH(dedicatedCtx, r.dedicatedSSHArgs(remoteCmd), stdin, nil)
+				out, detail, runErr := r.execSSH(dedicatedCtx, r.dedicatedSSHArgs(remoteCmd), stdin, nil, outputLimit)
 				dedicated <- result{out, detail, runErr}
 			}()
 			var retry result
@@ -464,10 +471,10 @@ func (r *SSHRunner) runExec(ctx context.Context, remoteCmd string, stdin []byte,
 		}
 		cancel()
 	} else {
-		stdout, stderr, err = r.execSSH(ctx, r.sshBaseArgs(remoteCmd), stdin, nil)
+		stdout, stderr, err = r.execSSH(ctx, r.sshBaseArgs(remoteCmd), stdin, nil, outputLimit)
 	}
 	if !retried && err != nil && ctx.Err() == nil && readOnly && isSSHChannelExhaustion(string(stderr)) {
-		out, retryStderr, retryErr := r.execSSH(ctx, r.dedicatedSSHArgs(remoteCmd), stdin, nil)
+		out, retryStderr, retryErr := r.execSSH(ctx, r.dedicatedSSHArgs(remoteCmd), stdin, nil, outputLimit)
 		if retryErr == nil {
 			r.logSSHStderr(ctx, retryStderr, false)
 			r.setLastStderr(retryStderr)
@@ -510,7 +517,62 @@ func muxFallbackGrace(ctx context.Context) time.Duration {
 }
 
 // execSSH runs one ssh invocation and returns stdout, stderr and the exit error.
-func (r *SSHRunner) execSSH(ctx context.Context, args []string, stdin []byte, refused chan<- struct{}) ([]byte, []byte, error) {
+var errRemoteOutputTooLarge = errors.New("remote output exceeds size limit")
+
+// limitedBuffer keeps at most limit bytes of command stdout. Once the limit is
+// crossed it cancels the SSH command and discards the remainder so a hostile
+// or broken remote cannot exhaust local memory. A limit <= 0 is unbounded.
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	limit    int64
+	exceeded bool
+	cancel   context.CancelFunc
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.limit > 0 {
+		remaining := b.limit - int64(b.buf.Len())
+		if int64(len(p)) > remaining {
+			if remaining > 0 {
+				_, _ = b.buf.Write(p[:remaining])
+			}
+			b.exceeded = true
+			if b.cancel != nil {
+				b.cancel()
+			}
+			return len(p), nil
+		}
+	}
+	return b.buf.Write(p)
+}
+
+func (b *limitedBuffer) Bytes() []byte { return b.buf.Bytes() }
+
+func (r *SSHRunner) execSSH(ctx context.Context, args []string, stdin []byte, refused chan<- struct{}, outputLimit int64) ([]byte, []byte, error) {
+	if outputLimit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		var stdout limitedBuffer
+		stdout.limit = outputLimit
+		stdout.cancel = cancel
+		cmd := newSSHCommand(ctx, args...)
+		if stdin != nil {
+			cmd.Stdin = bytes.NewReader(stdin)
+		}
+		stderrLimit := int64(64 << 10)
+		if outputLimit < stderrLimit {
+			stderrLimit = outputLimit
+		}
+		stderr := &sshStderrCapture{refused: refused, limit: stderrLimit, cancel: cancel}
+		cmd.Stdout = &stdout
+		cmd.Stderr = stderr
+		err := runSSHCommand(cmd)
+		if stdout.exceeded || stderr.exceeded {
+			return stdout.Bytes(), stderr.buf.Bytes(), fmt.Errorf("%w: limit %d bytes", errRemoteOutputTooLarge, outputLimit)
+		}
+		return stdout.Bytes(), stderr.buf.Bytes(), err
+	}
 	cmd := newSSHCommand(ctx, args...)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
@@ -524,18 +586,38 @@ func (r *SSHRunner) execSSH(ctx context.Context, args []string, stdin []byte, re
 }
 
 type sshStderrCapture struct {
-	buf     bytes.Buffer
-	refused chan<- struct{}
-	emitted bool
+	buf      bytes.Buffer
+	limit    int64 // <= 0 means unbounded
+	exceeded bool
+	cancel   context.CancelFunc
+	refused  chan<- struct{}
+	emitted  bool
 }
 
 func (s *sshStderrCapture) Write(p []byte) (int, error) {
-	n, err := s.buf.Write(p)
+	if s.limit > 0 {
+		remaining := s.limit - int64(s.buf.Len())
+		if remaining > 0 {
+			take := p
+			if int64(len(take)) > remaining {
+				take = take[:remaining]
+			}
+			_, _ = s.buf.Write(take)
+		}
+		if remaining <= 0 || int64(len(p)) > remaining {
+			s.exceeded = true
+			if s.cancel != nil {
+				s.cancel()
+			}
+		}
+	} else if n, err := s.buf.Write(p); err != nil {
+		return n, err
+	}
 	if !s.emitted && s.refused != nil && isSSHChannelExhaustion(s.buf.String()) {
 		s.emitted = true
 		s.refused <- struct{}{}
 	}
-	return n, err
+	return len(p), nil
 }
 
 // logSSHStderr records an ssh run's stderr at debug (success) or warn (failure).
@@ -1160,39 +1242,80 @@ func (r *SSHRunner) NudgeCheckNow(ctx context.Context) error {
 	if r.nudgeFn != nil {
 		return r.nudgeFn(ctx)
 	}
-	remoteCmd := r.buildRemoteCommand("update", "--check-now", "--trigger", "nudge")
-	background := fmt.Sprintf("nohup sh -c %s >/dev/null 2>&1 </dev/null & disown 2>/dev/null; true", shellQuote(remoteCmd))
-	timeoutCtx, cancel := context.WithTimeout(ctx, nudgeDialTimeout)
-	defer cancel()
-	// #nosec G204 -- args are ssh connection options plus a shell-quoted
-	// remote command built from this runner's own config, never user input
-	// at call time.
-	cmd := newSSHCommand(timeoutCtx, r.sshBaseArgs(background)...)
-	var combined bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &combined, &combined
-	err := runSSHCommand(cmd)
-	out := combined.Bytes()
-	if err != nil {
-		return fmt.Errorf("nudge failed: %w: %s", err, termtext.CleanLines(string(out)))
-	}
-	return nil
+	_, err := r.launchNudge(ctx, "--check-now", "nudge")
+	return err
 }
 
-// fallbackUpdateTimeout bounds the compatibility fallback for a remote too
-// old to understand --check-now (see NudgeRemotes): the remote's own
-// `agent-deck update --unattended` downloads and verifies the release
-// itself, which needs more headroom than an ordinary status command.
-const fallbackUpdateTimeout = 5 * time.Minute
-
-// FallbackUpdate runs `agent-deck update --unattended` on the remote and
-// blocks until it finishes: the compatibility path for a remote whose
-// version predates the --check-now nudge (NudgeRemotes). The bytes are
-// still fetched BY the remote, exactly as an interactive `agent-deck
-// update` on that host would.
+// FallbackUpdate uses the older flag but detaches like a regular nudge.
+// A stale version cache may select this path for a modern host whose
+// retry wait alone can exceed an hour. SSH only waits for the launch.
 func (r *SSHRunner) FallbackUpdate(ctx context.Context) ([]byte, error) {
-	timeoutCtx, cancel := context.WithTimeout(ctx, fallbackUpdateTimeout)
+	return r.launchNudge(ctx, "--unattended", "nudge-fallback")
+}
+
+func (r *SSHRunner) launchNudge(ctx context.Context, flag, trigger string) ([]byte, error) {
+	id, _ := ctx.Value(nudgeRunKey{}).(string)
+	if !ValidNudgeRunID(id) {
+		id = newNudgeRunID()
+	}
+	command := r.buildRemoteCommand("update", flag, "--trigger", trigger)
+	background := fmt.Sprintf("nohup env %s=%s %s >/dev/null 2>&1 </dev/null & disown 2>/dev/null; true", NudgeRunIDEnv, id, command)
+	timeoutCtx, cancel := context.WithTimeout(ctx, nudgeDialTimeout)
 	defer cancel()
-	return r.run(timeoutCtx, "update", "--unattended", "--trigger", "nudge-fallback")
+	return r.nudgeExec(timeoutCtx, background)
+}
+
+// SSH copies stdout and stderr concurrently. Give each stream a separate
+// capped writer and cancel the process group on overflow, even if the
+// sender keeps the pipe open. Do not retain or log remote diagnostics.
+type nudgeStream struct {
+	remaining int
+	dst       io.Writer
+	cancel    context.CancelFunc
+}
+
+func (w *nudgeStream) Write(p []byte) (int, error) {
+	if len(p) > w.remaining {
+		w.cancel()
+		return 0, errors.New("remote nudge output exceeded limit")
+	}
+	w.remaining -= len(p)
+	return w.dst.Write(p)
+}
+
+func (r *SSHRunner) nudgeExec(ctx context.Context, command string) ([]byte, error) {
+	if err := ValidateSSHHost(r.Host); err != nil {
+		return nil, errors.New("invalid remote host")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := newSSHCommand(ctx, r.sshBaseArgs(command)...)
+	var out bytes.Buffer
+	cmd.Stdout = &nudgeStream{maxRemoteUpdateLogBytes, &out, cancel}
+	cmd.Stderr = &nudgeStream{maxRemoteUpdateLogBytes, io.Discard, cancel}
+	if err := runSSHCommand(cmd); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("remote nudge command failed")
+	}
+	return out.Bytes(), nil
+}
+
+// FetchNudgeOutcome asks the remote to filter its own audit log. Older
+// binaries reject the private flag and keep their launch status. Never
+// fall back to transferring raw log lines.
+func (r *SSHRunner) FetchNudgeOutcome(ctx context.Context, runID string) ([]byte, error) {
+	if !ValidNudgeRunID(runID) {
+		return nil, errors.New("invalid nudge run ID")
+	}
+	timeout := r.commandTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return r.nudgeExec(timeoutCtx, r.buildRemoteCommand("update", "--nudge-outcome", runID)+" 2>/dev/null")
 }
 
 // buildRemoteCommand safely quotes each argument for execution through the remote shell.
@@ -2023,12 +2146,19 @@ func (r *SSHRunner) remoteExec(ctx context.Context, remoteCmd string, stdin []by
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := runSSHCommand(cmd)
-	if detail := strings.TrimSpace(stderr.String()); detail != "" {
+	if stderr.Len() != 0 {
 		level := slog.LevelDebug
 		if err != nil {
 			level = slog.LevelWarn
 		}
-		sessionLog.Log(ctx, level, "ssh_remote_stderr", slog.String("remote", r.name), slog.String("stderr", detail))
+		// Keep the standard SSH authentication diagnostic without logging
+		// any peer-supplied prefix, account, endpoint or other free text.
+		const publicKeyDenied = "Permission denied (publickey)"
+		diagnostic := "redacted"
+		if bytes.Equal(bytes.TrimSpace(stderr.Bytes()), []byte(publicKeyDenied)) {
+			diagnostic = publicKeyDenied
+		}
+		sessionLog.Log(ctx, level, "ssh_remote_stderr", slog.String("remote", r.name), slog.Int("stderr_bytes", stderr.Len()), slog.String("diagnostic", diagnostic))
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -2051,26 +2181,69 @@ func (r *SSHRunner) runWithStdin(ctx context.Context, stdin []byte, args ...stri
 // runWithStdinFor is runWithStdin under its own deadline (an image upload
 // gets longer than the command timeout); 0 means the 30 s default.
 func (r *SSHRunner) runWithStdinFor(ctx context.Context, timeout time.Duration, stdin []byte, args ...string) ([]byte, error) {
+	return r.runWithStdinForLimit(ctx, timeout, stdin, 0, args...)
+}
+
+// runBoundedNoStdin is a read-only bounded remote command without stdin.
+// Test runners that stub Run (runFn) keep receiving those calls; production
+// uses the bounded one-shot exec path.
+func (r *SSHRunner) runBoundedNoStdin(ctx context.Context, timeout time.Duration, outputLimit int64, args ...string) ([]byte, error) {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
 	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if r.runStdinFn != nil {
-		return r.runStdinFn(timeoutCtx, stdin, args...)
+	limitOutput := func(out []byte, err error) ([]byte, error) {
+		if err == nil && outputLimit > 0 && int64(len(out)) > outputLimit {
+			return nil, fmt.Errorf("%w: limit %d bytes", errRemoteOutputTooLarge, outputLimit)
+		}
+		return out, err
 	}
 	if r.runFn != nil {
-		return r.runFn(timeoutCtx, args...)
+		return limitOutput(r.runFn(timeoutCtx, args...))
 	}
-	remoteCmd := r.buildRemoteCommand(args...)
-	if r.remoteExecFn != nil {
-		return r.remoteExecFn(timeoutCtx, remoteCmd, stdin)
+	if r.runStdinFn != nil {
+		return limitOutput(r.runStdinFn(timeoutCtx, nil, args...))
 	}
 	if err := ValidateSSHHost(r.Host); err != nil {
 		return nil, err
 	}
 	_ = sshcontrol.Dir()
-	return r.runExec(timeoutCtx, remoteCmd, stdin, remoteVerbReadOnly(args))
+	remoteCmd := r.buildRemoteCommand(args...)
+	if remoteVerbReadOnly(args) {
+		remoteCmd = remoteCommandWithDeadline(timeoutCtx, remoteCmd)
+	}
+	return r.runExecLimit(timeoutCtx, remoteCmd, nil, remoteVerbReadOnly(args), outputLimit)
+}
+
+// runWithStdinForLimit is runWithStdinFor with a local stdout byte cap.
+func (r *SSHRunner) runWithStdinForLimit(ctx context.Context, timeout time.Duration, stdin []byte, outputLimit int64, args ...string) ([]byte, error) {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	limitOutput := func(out []byte, err error) ([]byte, error) {
+		if err == nil && outputLimit > 0 && int64(len(out)) > outputLimit {
+			return nil, fmt.Errorf("%w: limit %d bytes", errRemoteOutputTooLarge, outputLimit)
+		}
+		return out, err
+	}
+	if r.runStdinFn != nil {
+		return limitOutput(r.runStdinFn(timeoutCtx, stdin, args...))
+	}
+	if r.runFn != nil {
+		return limitOutput(r.runFn(timeoutCtx, args...))
+	}
+	remoteCmd := r.buildRemoteCommand(args...)
+	if r.remoteExecFn != nil {
+		return limitOutput(r.remoteExecFn(timeoutCtx, remoteCmd, stdin))
+	}
+	if err := ValidateSSHHost(r.Host); err != nil {
+		return nil, err
+	}
+	_ = sshcontrol.Dir()
+	return r.runExecLimit(timeoutCtx, remoteCmd, stdin, remoteVerbReadOnly(args), outputLimit)
 }
 
 // remoteVersionRe matches the first semver-looking token (with optional
@@ -2739,7 +2912,7 @@ func remoteVerbReadOnly(args []string) bool {
 	case "inbox":
 		return second == "export" || second == "writer-status"
 	case "session":
-		return second == "show" || second == "output" || second == "pane"
+		return second == "show" || second == "output" || second == "pane" || second == "transfer-info" || second == "transfer-preflight" || second == "transfer-status"
 	case "update":
 		// The timer status is a read; the timer install/heal is not, but
 		// it is idempotent (an active current timer is left alone), so a
@@ -2762,6 +2935,36 @@ func (r *SSHRunner) sshAttachArgs(args ...string) []string {
 	remoteCmd := "env TERM=" + shellQuote(remoteAttachTERM()) + " " + r.buildRemoteCommand(args...)
 	sshArgs := append([]string{"-tt"}, r.sshConnOpts()...)
 	return append(sshArgs, "--", r.Host, remoteCmd)
+}
+
+// WebAttachCommand returns an ssh command that attaches an interactive remote
+// PTY to sessionID for the web terminal bridge. It uses a dedicated SSH
+// connection (-o ControlMaster=no -o ControlPath=none) with ServerAlive
+// keepalives so long-lived browser terminals cannot exhaust the shared
+// ControlMaster's MaxSessions slots and dead links tear down cleanly.
+// When ignoreSize is true (phone web terminals), it sets
+// AGENTDECK_ATTACH_IGNORE_SIZE=1 so upgraded remotes attach with
+// `tmux attach-session -f ignore-size` on tmux 3.2+ while older remotes still
+// attach cleanly without rejecting an unknown CLI flag.
+func (r *SSHRunner) WebAttachCommand(sessionID string, ignoreSize bool) (*exec.Cmd, error) {
+	if err := ValidateSSHHost(r.Host); err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(sessionID, "-") {
+		return nil, fmt.Errorf("session id %q must not start with '-'", sessionID)
+	}
+	if err := checkRemoteID("session id", sessionID); err != nil {
+		return nil, err
+	}
+	envPrefix := "env TERM=xterm-256color COLORTERM=truecolor "
+	if ignoreSize {
+		envPrefix += "AGENTDECK_ATTACH_IGNORE_SIZE=1 "
+	}
+	remoteCmd := envPrefix + r.buildRemoteCommand("session", "attach", sessionID)
+	args := append([]string{"-tt", "-o", "ControlMaster=no"}, r.dedicatedSSHArgs(remoteCmd)...)
+	// #nosec G204 -- fixed binary; host and sessionID are validated above and
+	// the remote command is built from shellQuote'd operands.
+	return exec.Command("ssh", args...), nil
 }
 
 // moshAttachArgs is the mosh argv that runs an agent-deck command on the
@@ -3186,6 +3389,12 @@ func (r *SSHRunner) RemoveSession(ctx context.Context, sessionID string) error {
 	return err
 }
 
+// StartSession starts a stopped session on the remote host.
+func (r *SSHRunner) StartSession(ctx context.Context, sessionID string) error {
+	_, err := r.Run(ctx, "session", "start", sessionID)
+	return err
+}
+
 // StopSession stops a session process on the remote host without removing metadata.
 func (r *SSHRunner) StopSession(ctx context.Context, sessionID string) error {
 	_, err := r.Run(ctx, "session", "stop", sessionID)
@@ -3371,6 +3580,29 @@ type RemoteSessionInfo struct {
 	// both decode to nil and are forwarded without the key, so consumers
 	// read a missing key as "not a favourite".
 	Favorite *bool `json:"favorite,omitempty"`
+
+	// ForkedFrom is the remote's `list --json` forked_from (#3639): the ID,
+	// on the remote, of the session this one was forked from, so a fleet row
+	// shows the same fork cue a local fork does. Optional, so never a reason
+	// to drop the row or the reply: a value of the wrong JSON type decodes
+	// to "" (LenientString), and a malformed ID is set to ""
+	// (RemoteSessionInfo.Clean). "" for a session that is not a fork and
+	// from a remote too old to send the key.
+	ForkedFrom LenientString `json:"forked_from,omitempty"`
+
+	// Supersedes is the remote's `list --json` supersedes: the ID, on the
+	// remote, of the archived session this one replaced in a cross-harness
+	// switch. The remote's listings hide that archived source, so a fork
+	// of it finds its origin through the replacement's Supersedes, as a
+	// local fork follows SupersededBy (#3639). Validated like ForkedFrom;
+	// "" when absent or from a remote too old to send it.
+	Supersedes LenientString `json:"supersedes,omitempty"`
+
+	// SupersededBy is the remote's `list --json` superseded_by: the ID of
+	// the session that replaced this one in a cross-harness switch. Only an
+	// origin lookup (SSHRunner.LookupSessions) sees such rows, and follows
+	// it forward to the live replacement (#3639). Validated like ForkedFrom.
+	SupersededBy LenientString `json:"superseded_by,omitempty"`
 
 	// Set locally, not from JSON
 	RemoteName string `json:"-"`

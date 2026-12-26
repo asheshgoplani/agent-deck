@@ -19,7 +19,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
-const switchUsage = "Usage: agent-deck switch <query> [--json] [--no-attach] [--wait <duration>]"
+const switchUsage = "Usage: agent-deck switch <query> [--json] [--no-attach] [--wait <duration>] [--viewer | --viewer-of <id|title>]"
 
 // switchAckTimeout is the default wait for the app's macapp.switch.ack.
 const switchAckTimeout = 2 * time.Second
@@ -28,6 +28,9 @@ const switchAckTimeout = 2 * time.Second
 const (
 	switchExitNotFound  = 2
 	switchExitAmbiguous = 3
+	// switchExitNoViewer: --viewer/--viewer-of found no terminal viewing the
+	// session, so nothing moved.
+	switchExitNoViewer = 4
 )
 
 // Statuses and routes of the --json result (docs/switch.md).
@@ -37,6 +40,7 @@ const (
 	switchStatusAttached  = "attached"
 	switchStatusAmbiguous = "ambiguous"
 	switchStatusNotFound  = "not_found"
+	switchStatusNoViewer  = viewerStatusNoViewer
 
 	switchViaApp      = "app"
 	switchViaTerminal = "terminal"
@@ -50,8 +54,28 @@ type switchResult struct {
 	Session    *switchTarget     `json:"session,omitempty"`
 	Via        string            `json:"via"`
 	Candidates []switchCandidate `json:"candidates,omitempty"`
-	ElapsedMs  int64             `json:"elapsed_ms"`
+	// ViewerOf is the session whose terminal was targeted (--viewer,
+	// --viewer-of); Client is the tty of the terminal that moved.
+	ViewerOf  *switchViewerRef `json:"viewer_of,omitempty"`
+	Client    string           `json:"client,omitempty"`
+	ElapsedMs int64            `json:"elapsed_ms"`
 }
+
+// switchViewerRef names the session whose viewer a switch targets.
+type switchViewerRef struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// switchViewerResult is what env.viewer reports for a viewer switch.
+type switchViewerResult struct {
+	ViewerOf switchViewerRef
+	Outcome  viewerSwitchOutcome
+}
+
+// errSwitchViewerOfNotFound: --viewer-of names no session, or --viewer was
+// given outside an agent-deck session.
+var errSwitchViewerOfNotFound = errors.New("viewer session not found")
 
 // MacappSwitchRequest is the data of a macapp.switch frame; the frame's
 // top-level session_id is the session to show.
@@ -111,7 +135,10 @@ func deliverSwitch(d switchDelivery, id string, wait time.Duration) (status, via
 type switchEnv struct {
 	load     func() ([]switchTarget, error)
 	delivery func(jsonOut, noAttach bool) switchDelivery
-	now      func() time.Time
+	// viewer shows targetID in the terminal viewing the session viewerOf
+	// ("" = the caller's own session) and nowhere else.
+	viewer func(viewerOf, targetID string) (switchViewerResult, error)
+	now    func() time.Time
 }
 
 func handleSwitch(profile string, args []string) {
@@ -140,6 +167,9 @@ func handleSwitch(profile string, args []string) {
 				attach:    func(id string) error { return attachSwitchTarget(resolved, id) },
 			}
 		},
+		viewer: func(viewerOf, targetID string) (switchViewerResult, error) {
+			return switchToViewer(resolved, viewerOf, targetID)
+		},
 		now: time.Now,
 	}
 	os.Exit(runSwitch(args, os.Stdout, os.Stderr, env))
@@ -160,9 +190,12 @@ func runSwitch(args []string, out, errOut io.Writer, env switchEnv) int {
 	jsonOut := fs.Bool("json", false, "print one JSON object; never attaches in the terminal")
 	noAttach := fs.Bool("no-attach", false, "do not attach in this terminal when the app is not reached")
 	wait := fs.Duration("wait", switchAckTimeout, "how long to wait for the app to acknowledge (at most 2m0s)")
+	viewer := fs.Bool("viewer", false, "show the session in the terminal where the calling session is being viewed (most recently active one), not in the app")
+	viewerOf := fs.String("viewer-of", "", "like --viewer, but the terminal viewing this session `id|title`")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), switchUsage)
 		fmt.Fprintln(fs.Output(), "\nShow a session in the AgentDeck app (or this terminal). <query> is an id, an id prefix, a title or part of one; group names count too.")
+		fmt.Fprintln(fs.Output(), "With --viewer (or --viewer-of S) it moves only the terminal where you are reading the calling session (or S) to <query>: the most recently active one when several show it, none when nobody does (exit 4). Other terminals and the app stay where they are.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(normalizeArgs(fs, args)); err != nil {
@@ -216,6 +249,26 @@ func runSwitch(args []string, out, errOut io.Writer, env switchEnv) int {
 	}
 	target := m.Target
 	res.Session = &target
+	if *viewer || *viewerOf != "" {
+		if env.viewer == nil {
+			return fail(errors.New("viewer switching is not available"))
+		}
+		vr, err := env.viewer(*viewerOf, target.ID)
+		if err != nil {
+			fmt.Fprintf(errOut, "Error: switch: %v\n", err)
+			if errors.Is(err, errSwitchViewerOfNotFound) {
+				return switchExitNotFound
+			}
+			return 1
+		}
+		ref := vr.ViewerOf
+		res.ViewerOf = &ref
+		res.Status, res.Via, res.Client = vr.Outcome.Status, vr.Outcome.Via, vr.Outcome.Client
+		if res.Status == switchStatusNoViewer {
+			return emit(switchExitNoViewer)
+		}
+		return emit(0)
+	}
 	d := env.delivery(*jsonOut, *noAttach)
 	if d.canAttach && !*jsonOut {
 		// The attach takes the terminal over, so say where it goes first.
@@ -241,6 +294,10 @@ func withAttachNotice(attach func(string) error, out io.Writer, title string) fu
 func printSwitchText(out, errOut io.Writer, res switchResult) {
 	switch res.Status {
 	case switchStatusSwitched:
+		if res.ViewerOf != nil {
+			fmt.Fprintf(out, "Showing %s in the terminal viewing %s (%s)\n", res.Session.Title, res.ViewerOf.Title, res.Client)
+			return
+		}
 		fmt.Fprintf(out, "Switched to %s in AgentDeck\n", res.Session.Title)
 	case switchStatusQueued:
 		fmt.Fprintf(out, "Queued for AgentDeck: it shows %s when the app is connected\n", res.Session.Title)
@@ -256,6 +313,8 @@ func printSwitchText(out, errOut io.Writer, res switchResult) {
 		}
 	case switchStatusNotFound:
 		fmt.Fprintf(errOut, "No session matches %q (agent-deck list shows them all)\n", res.Query)
+	case switchStatusNoViewer:
+		fmt.Fprintf(errOut, "No terminal is viewing %s; nothing moved\n", res.ViewerOf.Title)
 	}
 }
 
@@ -343,10 +402,53 @@ func attachSwitchTarget(profile, id string) error {
 		return fmt.Errorf("no tmux session for %q", inst.Title)
 	}
 	if os.Getenv("TMUX") != "" {
+		// switch-client returns at once and can fail (a stale TMUX, a target
+		// on another socket), so the visit is recorded only once it succeeded,
+		// with the time taken before the switch.
+		visitedAt := time.Now()
 		if _, err := tmux.OutputBounded(inst.TmuxSocketName, "switch-client", "-t", ts.Name); err != nil {
 			return fmt.Errorf("switching this tmux client to %q: %w", inst.Title, err)
 		}
+		acknowledgeAttachVisit(storage, inst, visitedAt)
 		return nil
 	}
+	// The interactive attach blocks until the user detaches, so the visit is
+	// recorded before it starts, as the TUI's attach does.
+	acknowledgeAttachVisit(storage, inst, time.Now())
 	return attachInstanceInteractive(inst)
+}
+
+// switchToViewer is the production env.viewer: it resolves the viewer's
+// session (the caller's own when viewerOf is "") and the target in profile,
+// then moves that session's most recent viewer to the target.
+func switchToViewer(profile, viewerOf, targetID string) (switchViewerResult, error) {
+	storage, instances, _, err := loadSessionData(profile)
+	if err != nil {
+		return switchViewerResult{}, err
+	}
+	defer storage.Close()
+	// Same names as every other session verb; "" is the calling session.
+	s, msg, code := ResolveSessionOrCurrent(viewerOf, instances)
+	if s == nil {
+		if viewerOf == "" {
+			msg += "; name the session being viewed with --viewer-of"
+		}
+		if code == ErrCodeNotFound {
+			return switchViewerResult{}, fmt.Errorf("%w: %s", errSwitchViewerOfNotFound, msg)
+		}
+		return switchViewerResult{}, errors.New(msg)
+	}
+	target := findFocusInstance(instances, targetID)
+	if target == nil {
+		return switchViewerResult{}, fmt.Errorf("session %q not found", targetID)
+	}
+	req, err := buildViewerSwitchRequest(storage.GetDB(), profile, s, target, time.Now().UnixNano())
+	if err != nil {
+		return switchViewerResult{}, err
+	}
+	out, err := switchViewer(req, tmuxViewerDriver{})
+	if err != nil {
+		return switchViewerResult{}, err
+	}
+	return switchViewerResult{ViewerOf: switchViewerRef{ID: s.ID, Title: s.Title}, Outcome: out}, nil
 }

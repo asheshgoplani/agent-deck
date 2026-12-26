@@ -314,6 +314,7 @@ func TestPiHooksStatus_GlobalProfileFlagReachesTheHandler(t *testing.T) {
 		out, _ := cmd.CombinedOutput()
 		return string(out)
 	}
+	run("profile", "create", flagged)
 	run("-p", flagged, "pi-hooks", "install")
 	out := run("-p", flagged, "pi-hooks", "status")
 

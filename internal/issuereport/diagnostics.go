@@ -3,6 +3,7 @@ package issuereport
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -10,16 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mattn/go-runewidth"
-
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+	"github.com/asheshgoplani/agent-deck/internal/shellwords"
 )
 
 // logTailBytes bounds how much of the end of debug.log is read.
 const logTailBytes = 256 * 1024
-
-// logLineCells bounds one log line in the excerpt.
-const logLineCells = 400
 
 // debugLogPath is the agent-deck debug log (<XDG cache>/agent-deck/debug.log,
 // the file logging.Init writes). Overridable for tests.
@@ -38,7 +35,7 @@ var commandOutput = func(name string, args ...string) string {
 
 // CollectDiagnostics gathers the machine context for a bug report: the
 // agent-deck version, OS (with release) and arch, the terminal (from
-// TERM_PROGRAM, else TERM, plus tmux) and the last logLines lines of the
+// TERM_PROGRAM, else TERM, plus tmux) and metadata from the last logLines records of the
 // agent-deck debug log. Every field is already passed through Scrub.
 func CollectDiagnostics(version string, logLines int) Diagnostics {
 	home, _ := os.UserHomeDir()
@@ -51,16 +48,14 @@ func CollectDiagnostics(version string, logLines int) Diagnostics {
 	}
 	if logLines > 0 {
 		if p, err := debugLogPath(); err == nil {
-			d.LogExcerpt = tailLines(p, logLines)
+			d.LogExcerpt = logMetadata(tailLines(p, logLines))
 		}
 	}
 	d.Version = Scrub(d.Version, home)
 	d.OS = Scrub(d.OS, home)
 	d.Terminal = Scrub(d.Terminal, home)
 	d.Tool = Scrub(d.Tool, home)
-	// Scrub the whole excerpt before cutting long lines: a cut through a
-	// secret would leave a prefix too short for the patterns to see.
-	d.LogExcerpt = truncateLines(Scrub(d.LogExcerpt, home), logLineCells)
+	d.LogExcerpt = Scrub(d.LogExcerpt, home)
 	return d
 }
 
@@ -111,16 +106,49 @@ func terminalDescription() string {
 	return term
 }
 
-// truncateLines cuts every line of s to cells display cells.
-func truncateLines(s string, cells int) string {
-	if s == "" {
-		return s
+// Keep only typed or enumerated metadata from slog JSON and text records.
+// Messages, errors and arbitrary attributes can contain private free text.
+func logMetadata(tail string) string {
+	var out []string
+	for _, line := range strings.Split(tail, "\n") {
+		var record struct{ Time, Level, Component string }
+		if strings.HasPrefix(line, "{") {
+			if json.Unmarshal([]byte(line), &record) != nil {
+				continue
+			}
+		} else {
+			fields, ok := shellwords.Split(line)
+			if !ok {
+				continue
+			}
+			for _, field := range fields {
+				key, v, _ := strings.Cut(field, "=")
+				switch key {
+				case "time":
+					record.Time = v
+				case "level":
+					record.Level = v
+				case "component":
+					record.Component = v
+				}
+			}
+		}
+		switch record.Level {
+		case "DEBUG", "INFO", "WARN", "ERROR":
+		default:
+			continue
+		}
+		entry := "level=" + record.Level
+		if stamp, err := time.Parse(time.RFC3339Nano, record.Time); err == nil {
+			entry = "time=" + stamp.UTC().Format(time.RFC3339Nano) + " " + entry
+		}
+		switch record.Component {
+		case "status", "mcp", "notif", "perf", "ui", "session", "storage", "pool", "http", "web", "watcher", "update", "recall", "ask":
+			entry += " component=" + record.Component
+		}
+		out = append(out, entry)
 	}
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		lines[i] = runewidth.Truncate(l, cells, "…")
-	}
-	return strings.Join(lines, "\n")
+	return strings.Join(out, "\n")
 }
 
 // tailLines returns the last n lines of the file at path, uncut (the

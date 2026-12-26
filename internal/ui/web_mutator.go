@@ -249,8 +249,9 @@ func (m *WebMutator) StopSession(id string) error {
 // notify daemon writes its verdicts: a newer write wins, and a session that
 // another writer has since put back to running is not acked. Then the seen
 // mark is stamped with the visit time shownAt rather than now: a turn that
-// ends after the route's check has a Stop newer than the visit and stays
-// unseen (session.HookPredatesVisit), however the check and these writes
+// ends after the route's check has a Stop newer than the visit (from the
+// next millisecond, the unit a visit is stored in) and stays unseen
+// (session.HookPredatesVisit), however the check and these writes
 // interleave, and the mark is written only while the row is not running or
 // starting. No registry hydrate: one row is all it changes.
 func (m *WebMutator) AcknowledgeSession(id string, shownAt time.Time) (bool, error) {
@@ -771,7 +772,7 @@ func (m *WebMutator) UpdateSession(id string, updates map[string]string) ([]stri
 		// as changed and restart-required.
 		newValue := value
 		if field == session.FieldPath {
-			newValue = inst.ProjectPath
+			newValue = inst.GetProjectPathThreadSafe()
 		}
 		if oldValue == newValue {
 			continue

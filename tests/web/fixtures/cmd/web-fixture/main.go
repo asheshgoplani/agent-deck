@@ -666,7 +666,7 @@ func (s *fixtureStore) ForkSession(parentID string) (string, error) {
 	s.sessions[id] = &web.MenuSession{
 		ID: id, Title: parent.Title + " (fork)", Tool: parent.Tool, MCPSupported: parent.MCPSupported,
 		Status: session.StatusIdle, GroupPath: parent.GroupPath, ProjectPath: parent.ProjectPath,
-		ParentSessionID: parentID, Order: len(s.order), CreatedAt: s.now(),
+		ParentSessionID: parentID, ForkedFrom: parentID, Order: len(s.order), CreatedAt: s.now(),
 	}
 	s.order = append(s.order, id)
 	s.mu.Unlock()

@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/asheshgoplani/agent-deck/internal/childenv"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // buildEnvSourceCommand builds shell commands to source .env files before the main command.
@@ -28,8 +30,39 @@ import (
 // Note: This does NOT handle [shell].launch_shell wrapping — that happens at the
 // prepareCommand layer (instance.go) after env sourcing, so the shell startup
 // files run first and THEN the env files/init_script are sourced inline.
+//
+// The result is one && chain: when a step fails, nothing after it runs. That
+// is right only for a builder whose own command is joined to it (a failing
+// setup step then stops the launch). A builder that goes on after a ";" uses
+// buildUngatedEnvSourceCommand.
 func (i *Instance) buildEnvSourceCommand() string {
-	var sources []string
+	return i.envSourceCommandFor(i.preludeShell(false))
+}
+
+// buildUngatedEnvSourceCommand is buildEnvSourceCommand for a builder whose
+// command starts the agent even when the prelude stopped early (Claude,
+// Antigravity, crush and a custom tool with session capture). There a
+// failing user step (env file, init_script) must not take agent-deck's own
+// steps down with it, or the agent runs with whatever the tmux server's
+// environment holds: every step after the user's own runs regardless. Without
+// a user step the text is the same as buildEnvSourceCommand's.
+func (i *Instance) buildUngatedEnvSourceCommand() string {
+	return i.envSourceCommandFor(i.preludeShell(true))
+}
+
+// envSourceCommandFor records its result in i.envPrelude, so wrapExitToShell can
+// tell an exec in init_script from the agent's launcher (issue #3767).
+func (i *Instance) envSourceCommandFor(sh preludeShell) string {
+	i.envPrelude = i.envSourcePrelude(sh)
+	return i.envPrelude
+}
+
+func (i *Instance) envSourcePrelude(sh preludeShell) string {
+	// sources is everything up to and including the user's own steps; own is
+	// what agent-deck applies after them.
+	var sources, own []string
+	// userSteps is set once a step runs the user's own code, which can fail.
+	userSteps := false
 
 	// 1. Theme environment (COLORFGBG) so tools like Codex detect light/dark theme.
 	// Set early so env files or init scripts can override if needed.
@@ -61,12 +94,13 @@ func (i *Instance) buildEnvSourceCommand() string {
 	// deleted before any layer can stop the && chain or end the shell.
 	var secretLoads []string
 	addEnvLayer := func(kind string, e envExports) {
-		load, apply := i.offloadEnvExportsSplit(kind, e)
+		userSteps = userSteps || e.file != ""
+		load, apply := i.offloadEnvExportsSplit(kind, e.render(sh), sh)
 		if load != "" {
 			secretLoads = append(secretLoads, load)
 		}
 		if apply != "" {
-			sources = append(sources, apply)
+			own = append(own, apply)
 		}
 	}
 	if config == nil {
@@ -75,18 +109,8 @@ func (i *Instance) buildEnvSourceCommand() string {
 		} else {
 			pruneLaunchEnvKind(i.ID, launchEnvKindRestart)
 		}
-		sources = append(sources, i.telegramStripSources()...)
-		if stripExpr := claudeJobDirStripExpr(i); stripExpr != "" {
-			sources = append(sources, stripExpr)
-		}
-		if identityExport := i.identityEnvExport(); identityExport != "" {
-			sources = append(sources, identityExport)
-		}
-		sources = append(secretLoads, sources...)
-		if len(sources) == 0 {
-			return ""
-		}
-		return strings.Join(sources, " && ") + " && "
+		own = append(own, i.ownEnvSteps(sh)...)
+		return sh.join(secretLoads, sources, own, userSteps)
 	}
 
 	ignoreMissing := config.Shell.GetIgnoreMissingEnvFiles()
@@ -107,15 +131,17 @@ func (i *Instance) buildEnvSourceCommand() string {
 			sources = append(sources, warning)
 			continue
 		}
-		sources = append(sources, buildSourceCmd(resolved, ignoreMissing))
+		userSteps = true
+		sources = append(sources, sh.sourceFile(resolved, ignoreMissing, true))
 	}
 
 	// 3. Shell init script (direnv, nvm, pyenv, etc.)
 	if config.Shell.InitScript != "" {
+		userSteps = true
 		script := config.Shell.InitScript
 		if isFilePath(script) {
 			resolved := ExpandPath(script)
-			sources = append(sources, buildSourceCmd(resolved, ignoreMissing))
+			sources = append(sources, sh.sourceFile(resolved, ignoreMissing, true))
 		} else {
 			// Inline command (e.g., 'eval "$(direnv hook bash)"')
 			sources = append(sources, script)
@@ -158,7 +184,8 @@ func (i *Instance) buildEnvSourceCommand() string {
 				toolEnvFileWarned = true
 			}
 		}
-		sources = append(sources, sourceEnvFileCmd(resolved, ignoreMissing, !toolEnvFileWarned))
+		userSteps = true
+		sources = append(sources, sh.sourceFile(resolved, ignoreMissing, !toolEnvFileWarned))
 	}
 
 	// 5. Per-group / per-conductor inline env for claude sessions
@@ -183,7 +210,7 @@ func (i *Instance) buildEnvSourceCommand() string {
 	}
 
 	// 7. Conductor-specific env (highest priority, overrides tool env)
-	if conductorEnv := i.conductorEnvExports(ignoreMissing, secrets); !conductorEnv.empty() {
+	if conductorEnv := i.conductorEnvExportsFor(sh, ignoreMissing, secrets); !conductorEnv.empty() {
 		addEnvLayer(launchEnvKindConductor, conductorEnv)
 	}
 
@@ -195,34 +222,36 @@ func (i *Instance) buildEnvSourceCommand() string {
 		pruneLaunchEnvKind(i.ID, launchEnvKindRestart)
 	}
 
+	own = append(own, i.ownEnvSteps(sh)...)
+	return sh.join(secretLoads, sources, own, userSteps)
+}
+
+// ownEnvSteps returns the last steps of the env prelude: the strips and the
+// identity export, which no configured source may undo.
+func (i *Instance) ownEnvSteps(sh preludeShell) []string {
+	var steps []string
 	// 9. S8 (v1.7.40) — strip TELEGRAM_STATE_DIR on every non-channel-owning
 	// claude spawn. Fires AFTER all sources and inline env so it wins
 	// over any env_file / inline export that set the variable, and
 	// runs even when no env_file is in play (covers `agent-deck
 	// launch` children outside the conductor's group triangle).
 	// Subsumes the narrower issue #680 predicate.
-	sources = append(sources, i.telegramStripSources()...)
+	for _, step := range i.telegramStripSources() {
+		steps = append(steps, sh.unset(step))
+	}
 	// 9b. #2683: never let a pane inherit CLAUDE_JOB_DIR (see
 	// claudeJobDirStripExpr).
 	if stripExpr := claudeJobDirStripExpr(i); stripExpr != "" {
-		sources = append(sources, stripExpr)
+		steps = append(steps, sh.unset(stripExpr))
 	}
-
 	// 10. Identity injection (identity_injection.go): every tool, including
 	//     custom commands, gets AGENTDECK_IDENTITY_FILE pointing at the
 	//     model-readable session block written for this spawn. Last so no
 	//     env_file / inline env can shadow it.
 	if identityExport := i.identityEnvExport(); identityExport != "" {
-		sources = append(sources, identityExport)
+		steps = append(steps, identityExport)
 	}
-
-	sources = append(secretLoads, sources...)
-	if len(sources) == 0 {
-		return ""
-	}
-
-	// Join all sources with && and add trailing && for the main command
-	return strings.Join(sources, " && ") + " && "
+	return steps
 }
 
 // themeEnvExport returns a shell export command for COLORFGBG based on the
@@ -334,15 +363,26 @@ func buildSourceCmd(path string, ignoreMissing bool) string {
 // Without ignoreMissing (ignore_missing_env_files = false) it is a plain
 // `source`, so a missing file is an error as documented.
 func sourceEnvFileCmd(path string, ignoreMissing, warnMissing bool) string {
+	return posixSourceFile("source", path, ignoreMissing, warnMissing)
+}
+
+// posixSourceFile is sourceEnvFileCmd with the word that sources a file:
+// "source", or "." for a shell that has no "source" (preludeShell.dot).
+func posixSourceFile(word, path string, ignoreMissing, warnMissing bool) string {
 	quoted := shellQuote(path)
 	if !ignoreMissing {
-		return "source " + quoted
+		if word == "." {
+			// In a POSIX sh "." is a special builtin: a missing file would
+			// end the shell instead of failing this step.
+			return `{ if [ -f ` + quoted + ` ]; then . ` + quoted + `; else printf 'agent-deck: env file not found: %s\n' ` + quoted + ` >&2; false; fi; }`
+		}
+		return word + " " + quoted
 	}
 	missing := ":"
 	if warnMissing {
 		missing = `printf 'agent-deck: warning: env file not found, skipped: %s\n' ` + quoted + ` >&2`
 	}
-	return fmt.Sprintf(`{ if [ -f %s ]; then source %s; else %s; fi; }`, quoted, quoted, missing)
+	return fmt.Sprintf(`{ if [ -f %s ]; then %s %s; else %s; fi; }`, quoted, word, quoted, missing)
 }
 
 // resolvePath resolves a user-specified config file path:
@@ -574,7 +614,7 @@ func (i *Instance) buildRestartEnvPrefix() string {
 	if exports.empty() {
 		return ""
 	}
-	return i.offloadEnvExports(launchEnvKindRestart, exports) + " && "
+	return i.offloadEnvExports(launchEnvKindRestart, exports, i.preludeShell(false)) + " && "
 }
 
 // claudeInlineEnvExports returns the export statements for the merged
@@ -691,6 +731,11 @@ func (i *Instance) getToolEnvFile() string {
 // stored name, or a possibly decorated "conductor-<name>" title) and loads env
 // and env_file from the conductor's meta.json.
 func (i *Instance) conductorEnvExports(ignoreMissing bool, res *secretResolver) envExports {
+	sh := preludeShell{}
+	return i.conductorEnvExportsFor(sh, ignoreMissing, res).render(sh)
+}
+
+func (i *Instance) conductorEnvExportsFor(sh preludeShell, ignoreMissing bool, res *secretResolver) envExports {
 	name := i.ResolveConductorName()
 	if name == "" {
 		return envExports{} // not a conductor session
@@ -698,8 +743,8 @@ func (i *Instance) conductorEnvExports(ignoreMissing bool, res *secretResolver) 
 	meta, err := LoadConductorMeta(name)
 	if err != nil {
 		sessionLog.Warn("conductor_env_load_failed",
-			slog.String("conductor", name),
-			slog.String("error", err.Error()))
+			slog.String("conductor", logging.SanitizeValue(name)),
+			slog.String("error", logging.SanitizeValue(err.Error())))
 		return envExports{}
 	}
 
@@ -710,15 +755,12 @@ func (i *Instance) conductorEnvExports(ignoreMissing bool, res *secretResolver) 
 		if warning := i.untrustedProjectEnvFile(meta.EnvFile, resolved); warning != "" {
 			fileSource = warning
 		} else {
-			fileSource = buildSourceCmd(resolved, ignoreMissing)
+			fileSource = sh.sourceFile(resolved, ignoreMissing, true)
 		}
 	}
 
 	out := buildEnvMapExports("conductor "+name+" meta.json env", meta.Env, res)
-	if fileSource != "" {
-		out.all = joinShell(fileSource, out.all)
-		out.plain = joinShell(fileSource, out.plain)
-	}
+	out.file = fileSource
 	return out
 }
 
@@ -786,10 +828,10 @@ func EnvKeyRejectReason(key string) string {
 // (and any future plugin var) so a child whose conductor exports the
 // token can't re-derive plugin state and spawn a duplicate `bun
 // telegram` poller. Order is deterministic for stable shell output.
-var telegramEnvVarsToStrip = []string{
-	"TELEGRAM_STATE_DIR",
-	"TELEGRAM_BOT_TOKEN",
-}
+// The names come from the one list of channel variables, childenv.Channels.
+var telegramEnvVarsToStrip = telegramChannel.Known
+
+var telegramChannel, _ = childenv.ChannelOf("TELEGRAM_")
 
 // telegramStateDirStripExpr returns an `unset TELEGRAM_STATE_DIR ...`
 // clause for any claude spawn that is NOT a channel-owning telegram
@@ -907,20 +949,30 @@ func claudeJobDirStripExpr(inst *Instance) string {
 	return "unset CLAUDE_JOB_DIR"
 }
 
-// telegramExecEnvStripFlags returns the `-u VAR -u VAR ...` argument
-// list for the `env` exec wrapper at instance.go:758. Mirrors
-// telegramStateDirStripExpr at the exec layer: same predicate, same
-// var list, defense-in-depth against the shell `unset` somehow being
-// bypassed.
-func telegramExecEnvStripFlags(inst *Instance) string {
-	if telegramStateDirStripExpr(inst) == "" {
+// claudeExecEnvPrefix returns the `env -u VAR ... ` words that go directly in
+// front of the Claude binary, or "". It repeats the TELEGRAM_* and
+// CLAUDE_JOB_DIR strips of the env prelude at the exec itself, with the same
+// predicates and variable lists, so they hold whatever the shell did with the
+// prelude. Every builder that starts Claude uses it: fresh start, resume,
+// fork, worktree resume and subcommand passthrough. (A custom command is
+// arbitrary shell text, so only the prelude covers it.)
+func claudeExecEnvPrefix(inst *Instance) string {
+	if !instInvokesClaudeBinary(inst) && (inst == nil || !IsClaudeCompatible(inst.Tool)) {
 		return ""
 	}
-	parts := make([]string, 0, len(telegramEnvVarsToStrip)*2)
-	for _, v := range telegramEnvVarsToStrip {
-		parts = append(parts, "-u", v)
+	flags := ""
+	if telegramStateDirStripExpr(inst) != "" {
+		for _, v := range telegramEnvVarsToStrip {
+			flags += "-u " + v + " "
+		}
 	}
-	return strings.Join(parts, " ")
+	if claudeJobDirStripExpr(inst) != "" {
+		flags += "-u CLAUDE_JOB_DIR "
+	}
+	if flags == "" {
+		return ""
+	}
+	return "env " + flags
 }
 
 // instInvokesClaudeBinary reports whether inst spawns the real claude
@@ -1006,23 +1058,19 @@ func instInvokesCodexBinary(inst *Instance) bool {
 // telegram bot. No-op for conductors, explicit telegram channel
 // owners, --inherit-telegram-env opt-ins, and non-claude tools.
 func ScrubProcessEnvForChildLaunch(inst *Instance) {
-	if telegramStateDirStripExpr(inst) == "" {
+	if !instInvokesClaudeBinary(inst) {
 		return
-	}
-	for _, v := range telegramEnvVarsToStrip {
-		_ = os.Unsetenv(v)
 	}
 	// Prefix sweep: catch any other TELEGRAM_* var the conductor
 	// might have exported but the plugin doesn't strictly require.
 	// Keeps the child env minimal so a plugin update can't surprise
-	// us with a new poller-spawning var.
-	for _, kv := range os.Environ() { //nolint:forbidigo // enumerates current env to Unsetenv TELEGRAM_*; not building a child env (childenv is the launch chokepoint)
-		eq := strings.IndexByte(kv, '=')
-		if eq <= 0 {
-			continue
-		}
-		key := kv[:eq]
-		if strings.HasPrefix(key, "TELEGRAM_") {
+	// us with a new poller-spawning var. Another channel's variables go
+	// only when one of our sessions or services handed them down: otherwise
+	// they are the user's.
+	own := childenv.Current()
+	leftover := tmux.StartedByAgentDeck()
+	for key := range own {
+		if c, ok := childenv.ChannelOf(key); ok && !inst.ownsChannel(c) && (c.Name == telegramChannel.Name || leftover && !childenv.SetForThisRun(key)) {
 			_ = os.Unsetenv(key)
 		}
 	}

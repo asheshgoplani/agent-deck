@@ -59,8 +59,8 @@ func TestIssue1793_LargePayloadNeverSeenInPane_IsAFailureNotAnUnverifiedSuccess(
 // turns working sends into failures.
 //
 // The body is sitting at the composer glyph after Enter with nothing taking
-// it: that is positive evidence the Enter was not accepted (the reported
-// bug), so this is typed_not_submitted, exit 1 — never exit 0.
+// it (the reported bug): that is unverified with an error, exit 1 — never
+// exit 0.
 func TestIssue1793_LargePayloadVisibleInPane_StillInComposerIsAFailure(t *testing.T) {
 	msg := bigMessage(4095)
 
@@ -87,11 +87,11 @@ func TestIssue1793_LargePayloadVisibleInPane_StillInComposerIsAFailure(t *testin
 	if err == nil {
 		t.Fatal("issue #1793: a message still sitting in the composer after Enter must not report success")
 	}
-	if delivery != deliveryTypedNotSubmitted {
-		t.Fatalf("delivery: want %q, got %q", deliveryTypedNotSubmitted, delivery)
+	if delivery != deliveryUnverified {
+		t.Fatalf("delivery: want %q, got %q", deliveryUnverified, delivery)
 	}
 	if fields := (sendDeliveryResult{delivery: delivery}).jsonFields(); fields["submitted"] != false {
-		t.Fatalf("typed_not_submitted must report submitted=false in --json, got %v", fields["submitted"])
+		t.Fatalf("a message still in the box must report submitted=false in --json, got %v", fields["submitted"])
 	}
 }
 
@@ -154,8 +154,8 @@ func TestIssue1793_ClaudePath_BodyVisibleNeverSubmitted_IsDeliveredUnconfirmed(t
 }
 
 // TestIssue1793_ClaudePath_BodyStillAtComposer_IsAFailure pins the failure
-// direction on the same path: the body sitting at the composer glyph after
-// every Enter retry is positive evidence and exits 1.
+// direction on the same path: a body that stays at the composer glyph after its
+// Enter is not confirmed and exits 1.
 func TestIssue1793_ClaudePath_BodyStillAtComposer_IsAFailure(t *testing.T) {
 	const msg = "please re-run the integration suite against staging"
 	mock := &mockSendRetryTarget{
@@ -168,8 +168,8 @@ func TestIssue1793_ClaudePath_BodyStillAtComposer_IsAFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("issue #1793: a body still in the composer must not report success")
 	}
-	if delivery != deliveryTypedNotSubmitted {
-		t.Fatalf("delivery: want %q, got %q", deliveryTypedNotSubmitted, delivery)
+	if delivery != deliveryUnverified {
+		t.Fatalf("delivery: want %q, got %q", deliveryUnverified, delivery)
 	}
 }
 

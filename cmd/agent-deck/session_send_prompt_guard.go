@@ -54,18 +54,13 @@ func numberedDialogOpen(content string) bool {
 	return false
 }
 
-// insideComposer reports that line i is the composer's prompt line: a border
-// line directly above it and another one below it.
+// insideComposer reports that line i is the composer's prompt line: the row
+// right under the top border of the validated composer frame
+// (send.ComposerBounds), so border-shaped pane output around a highlighted
+// option cannot pass it off as a draft.
 func insideComposer(lines []string, i int) bool {
-	if i == 0 || !send.IsComposerBorderLine(lines[i-1]) {
-		return false
-	}
-	for _, l := range lines[i+1:] {
-		if send.IsComposerBorderLine(l) {
-			return true
-		}
-	}
-	return false
+	top, bottom := send.ComposerBounds(lines)
+	return top >= 0 && i == top+1 && i < bottom
 }
 
 var selectedNumberedOption = regexp.MustCompile(`^\s*❯\s*\d+\.\s+\S`)
@@ -80,8 +75,13 @@ type promptGuardTarget struct {
 	typedBatches int
 	refused      bool
 	menuOpen     bool
+	working      bool   // refused in a running turn, nothing typed
+	hold         string // the gate's reason to wait, seen with nothing typed
 	refusalPane  string
 }
+
+// InputGate is the gate below the guard: it knows whether the Enter went out.
+func (g *promptGuardTarget) InputGate() *send.GatedPane { return inputGateOf(g.sendRetryTarget) }
 
 func (g *promptGuardTarget) check(raw string, captureErr error) error {
 	if captureErr != nil {
@@ -98,6 +98,12 @@ func (g *promptGuardTarget) check(raw string, captureErr error) error {
 		}
 		return errInputPromptUnavailable
 	}
+	if session.IsClaudeCompatible(g.tool) && send.ComposerFrameRejected(content) {
+		// Border lines that are not Claude's composer: the input box
+		// cannot be located (no_prompt), whatever the idle detector saw.
+		g.refused = true
+		return errInputPromptUnavailable
+	}
 	if detector.HasPrompt(content) {
 		return nil
 	}
@@ -106,6 +112,10 @@ func (g *promptGuardTarget) check(raw string, captureErr error) error {
 			g.menuOpen = true // a menu drawn under a live spinner is still a menu
 		}
 		g.refused = true
+		g.working = !g.menuOpen && g.typedBatches == 0 && send.Working(g.tool, content)
+		if gate := g.InputGate(); gate != nil && !g.menuOpen && g.typedBatches == 0 {
+			g.hold = gate.HoldReason()
+		}
 		return errInputPromptUnavailable
 	}
 	return nil
@@ -197,6 +207,21 @@ func (g *promptGuardTarget) SendKeysAndEnterChecked(keys string, _ func() (strin
 	})
 }
 
+// SendEnterLast is SendEnter with last as the final look before the key. The
+// guard looks first, as in SendEnter: its refusal ends the send.
+func (g *promptGuardTarget) SendEnterLast(last func() error) error {
+	if err := g.authorizeBatch(); err != nil {
+		return err
+	}
+	if sender, ok := g.sendRetryTarget.(interface{ SendEnterLast(func() error) error }); ok {
+		return sender.SendEnterLast(last)
+	}
+	if err := last(); err != nil {
+		return err
+	}
+	return g.sendRetryTarget.SendEnter()
+}
+
 func (g *promptGuardTarget) SendEnter() error {
 	if sender, ok := g.sendRetryTarget.(interface{ SendEnterChecked(func() error) error }); ok {
 		return sender.SendEnterChecked(g.authorizeBatch)
@@ -236,6 +261,12 @@ func (g *promptGuardTarget) refusal() (string, error) {
 	}
 	if g.menuOpen {
 		return deliveryMenuOpen, fmt.Errorf("input prompt unavailable; no keys typed")
+	}
+	if g.hold != "" {
+		return deliveryComposerBlocked, send.HeldError(g.tool, g.hold)
+	}
+	if g.working {
+		return deliveryComposerBlocked, fmt.Errorf("input prompt unavailable; no keys typed: %s is working, try again when it is done", send.ToolLabel(g.tool))
 	}
 	return deliveryComposerBlocked, fmt.Errorf("input prompt unavailable; no keys typed")
 }

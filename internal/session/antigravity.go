@@ -27,8 +27,9 @@ const (
 	toolDataAntigravitySessionIDKey  = "antigravity_session_id"
 	toolDataAntigravityDetectedAtKey = "antigravity_detected_at"
 
-	antigravityScanMinInterval = 2 * time.Second
-	antigravityStartupTimeSkew = 5 * time.Second
+	antigravityScanMinInterval      = 2 * time.Second
+	antigravityRotationScanInterval = 15 * time.Second
+	antigravityStartupTimeSkew      = 5 * time.Second
 	// antigravityMetadataMaxBytes caps how much of the CLI's metadata cache a
 	// scan reads. A large file must not stall every status pass.
 	antigravityMetadataMaxBytes = 8 << 20
@@ -580,7 +581,7 @@ func (i *Instance) buildAntigravityLaunchCommand(cmd string) string {
 	if dataDir := antigravityExplicitDataDirFor(account, profile, true); dataDir != "" {
 		envPrefix += fmt.Sprintf("export ANTIGRAVITY_DATA_DIR=%s; ", shellescape.Quote(dataDir))
 	}
-	return i.buildEnvSourceCommand() + envPrefix + cmd
+	return i.buildUngatedEnvSourceCommand() + envPrefix + cmd
 }
 
 func antigravityProfileFromDBPath(dbPath string) string {
@@ -1430,6 +1431,7 @@ func (i *Instance) bindAntigravityConversation(candidate string) {
 	i.mu.Lock()
 	i.AntigravitySessionID = candidate
 	i.AntigravityDetectedAt = now
+	i.lastAntigravityLiveProbeAt = now
 	i.antigravitySessionCleared = false
 	i.antigravityForkParentID = ""
 	i.antigravityPendingID = ""
@@ -1452,9 +1454,35 @@ func (i *Instance) bindAntigravityConversation(candidate string) {
 	}
 }
 
+// Scope the override to the old tmux session. A later CLI process can see
+// it, and killing the session drops it before the next launch. The caller
+// holds antigravitySyncMu so a status tick cannot race the change.
+const antigravitySupersededEnv = "AGENTDECK_AGY_SUPERSEDED_ID"
+
+// antigravitySupersededUnknown marks a set or clear made while the probe could
+// not name the live conversation. It is not a valid conversation ID.
+const antigravitySupersededUnknown = "?"
+
+func (i *Instance) supersedeAntigravityConversation() error {
+	t := i.GetTmuxSession()
+	if t == nil || i.SSHHost != "" || i.IsSandboxed() || !t.Exists() {
+		return nil
+	}
+	id := i.liveAntigravityConversationID(nil)
+	if id == "" {
+		id = antigravitySupersededUnknown
+	}
+	return t.SetEnvironment(antigravitySupersededEnv, id)
+}
+
 // SyncAntigravitySessionID resolves and binds the Antigravity conversation ID
-// from explicit command flags, tmux environment, or local disk metadata.
+// from the live agy process presence lock, explicit command flags, tmux
+// environment, or local disk metadata.
 func (i *Instance) SyncAntigravitySessionID() string {
+	return i.syncAntigravitySessionID(nil)
+}
+
+func (i *Instance) syncAntigravitySessionID(pass *StatusUpdatePass) string {
 	if i.Tool != "antigravity" {
 		return ""
 	}
@@ -1480,6 +1508,42 @@ func (i *Instance) SyncAntigravitySessionID() string {
 	workDir := i.EffectiveWorkingDir()
 	projectPath := i.ProjectPath
 	i.mu.RUnlock()
+
+	// Check the live agy process's presence lock first when local and running:
+	// it is direct per-pane proof of the active foreground conversation, so it
+	// catches in-pane /clear, /resume, and /fork transitions even after an
+	// earlier conversation ID was bound and persisted.
+	if sshHost == "" && !sandboxed && tmuxSession != nil {
+		liveID := i.liveAntigravityConversationID(pass)
+		// Bypass the env cache: session set may have run in another process.
+		old, err := tmuxSession.ReadEnvironment(antigravitySupersededEnv)
+		if err != nil {
+			if tmuxSession.Exists() {
+				return currentID
+			}
+			liveID = "" // the pane was replaced mid-probe: its ID is stale
+		}
+		if old == antigravitySupersededUnknown {
+			// The first ID seen afterwards may predate the choice: supersede it.
+			if liveID != "" {
+				_ = tmuxSession.SetEnvironment(antigravitySupersededEnv, liveID)
+			}
+			return currentID
+		}
+		if old != "" {
+			if liveID == "" || liveID == old {
+				// Also suppress stale env and workspace fallback after a clear.
+				return currentID
+			}
+			if err := tmuxSession.UnsetEnvironment(antigravitySupersededEnv); err != nil {
+				return currentID
+			}
+		}
+		if liveID != "" && liveID != excludeID && liveID != currentID {
+			i.bindAntigravityConversation(liveID)
+			return liveID
+		}
+	}
 
 	// A binding that reached memory but not SQLite is retried before the early
 	// return; otherwise a recovered database would never see it. Failures back
@@ -1590,25 +1654,42 @@ func (i *Instance) SyncAntigravitySessionID() string {
 
 // UpdateAntigravitySession refreshes the bound Antigravity conversation ID,
 // rate-limited to avoid unnecessary filesystem reads on render/status ticks.
-// A durable binding stops the scan entirely; only an unbound session, or one
-// whose SQLite write still has to be retried, reads the cache again.
+// Unbound sessions (and pending SQLite retries) scan every
+// antigravityScanMinInterval; already-bound local panes re-check their live
+// agy presence lock at antigravityRotationScanInterval so /clear and /resume
+// transitions are persisted without repeating disk metadata scans.
 func (i *Instance) UpdateAntigravitySession() {
+	i.updateAntigravitySession(nil)
+}
+
+func (i *Instance) updateAntigravitySession(pass *StatusUpdatePass) {
 	if i.Tool != "antigravity" {
 		return
 	}
+	now := time.Now()
 	i.mu.Lock()
 	if i.AntigravitySessionID != "" && !i.antigravityBindingPending {
+		if i.SSHHost != "" || i.IsSandboxed() || i.tmuxSession == nil {
+			i.mu.Unlock()
+			return
+		}
+		if !i.lastAntigravityLiveProbeAt.IsZero() && now.Sub(i.lastAntigravityLiveProbeAt) < antigravityRotationScanInterval {
+			i.mu.Unlock()
+			return
+		}
+		i.lastAntigravityLiveProbeAt = now
+		i.mu.Unlock()
+		i.syncAntigravitySessionID(pass)
+		return
+	}
+	if !i.lastAntigravityScanAt.IsZero() && now.Sub(i.lastAntigravityScanAt) < antigravityScanMinInterval {
 		i.mu.Unlock()
 		return
 	}
-	if !i.lastAntigravityScanAt.IsZero() && time.Since(i.lastAntigravityScanAt) < antigravityScanMinInterval {
-		i.mu.Unlock()
-		return
-	}
-	i.lastAntigravityScanAt = time.Now()
+	i.lastAntigravityScanAt = now
 	i.mu.Unlock()
 
-	i.SyncAntigravitySessionID()
+	i.syncAntigravitySessionID(pass)
 }
 
 func (i *Instance) postStartSyncAntigravity(maxWait time.Duration) {
@@ -1846,10 +1927,24 @@ func (i *Instance) waitForAntigravityForkChild(forkSentAt time.Time, knownBefore
 // CanForkAntigravity reports whether this Antigravity session currently has a
 // resolvable conversation ID to fork from.
 func (i *Instance) CanForkAntigravity() bool {
-	if i.Tool != "antigravity" {
+	return i.canForkAntigravity(i.DisplayFieldsThreadSafe())
+}
+
+// canForkAntigravity is CanForkAntigravity with the tool and wrapper SetField
+// writes under mu read by the caller under that lock (#3639).
+//
+// Every stored field it needs (tool, wrapper, command, bound id, detection
+// time) comes from f, so a TUI draw deciding on its non-blocking copy never
+// takes mu here (#3639).
+func (i *Instance) canForkAntigravity(f DisplayFields) bool {
+	tool, wrapper := f.Tool, f.Wrapper
+	if tool != "antigravity" {
 		return false
 	}
-	sid := i.effectiveAntigravitySessionID()
+	sid := strings.TrimSpace(f.AntigravitySessionID)
+	if sid == "" {
+		sid = extractAntigravityConversationID(f.Command, f.Wrapper)
+	}
 	if sid == "" {
 		return false
 	}
@@ -1863,16 +1958,14 @@ func (i *Instance) CanForkAntigravity() bool {
 		// execution scope.
 		return false
 	}
-	i.mu.RLock()
-	detectedAt := i.AntigravityDetectedAt
-	explicit := extractAntigravityConversationID(i.Command, i.Wrapper) != ""
-	i.mu.RUnlock()
-	if _, ok := stripAntigravitySessionFlags(i.antigravityCommand()); !ok {
+	detectedAt := f.AntigravityDetectedAt
+	explicit := extractAntigravityConversationID(f.Command, f.Wrapper) != ""
+	if _, ok := stripAntigravitySessionFlags(antigravityCommandFor(f.Command)); !ok {
 		// CanFork drives the TUI/Web affordance; a command the fork builder
 		// would refuse must not offer the key in the first place.
 		return false
 	}
-	if _, ok := stripAntigravityConversationFromWrapper(i.Wrapper); !ok {
+	if _, ok := stripAntigravityConversationFromWrapper(wrapper); !ok {
 		return false
 	}
 	if explicit || (!detectedAt.IsZero() && time.Since(detectedAt) < 5*time.Minute) {

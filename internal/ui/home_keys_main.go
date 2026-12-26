@@ -12,6 +12,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/recall/query"
 	"github.com/asheshgoplani/agent-deck/internal/recall/reader"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // collapseOrNavUp implements the "h"/"left" collapse-or-parent navigation:
@@ -160,7 +161,7 @@ func (h *Home) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// filters as needed (#2655).
 			h.revealParentFold(selected)
 			if !h.jumpToSessionByID(selected.ID, selected.GroupPath) {
-				h.setError(fmt.Errorf("'%s' not visible after clearing filters (session may be gone)", selected.Title))
+				h.setError(fmt.Errorf("'%s' not visible after clearing filters (session may be gone)", h.sessionTitle(selected)))
 			}
 		}
 		h.search.Hide()
@@ -351,13 +352,19 @@ func (h *Home) beginNotesEditing(inst *session.Instance) {
 	}
 	h.notesEditing = true
 	h.notesEditingSessionID = inst.ID
-	h.notesEditor.SetValue(inst.Notes)
+	// Under the session's lock, waiting if a writer holds it: a web PATCH
+	// edits Notes (#3639), and a stand-in here would be saved back over them.
+	// A key action, not a draw.
+	// Strip whole sequences before the textarea drops just the ESC byte.
+	h.notesEditor.SetValue(termtext.CleanText(inst.GetNotesThreadSafe()))
+	h.notesEditorInitial = h.notesEditor.Value()
 	h.notesEditor.Focus()
 }
 
 func (h *Home) stopNotesEditing() {
 	h.notesEditing = false
 	h.notesEditingSessionID = ""
+	h.notesEditorInitial = ""
 	h.notesEditor.Blur()
 }
 
@@ -373,12 +380,17 @@ func (h *Home) handleNotesEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		h.stopNotesEditing()
 		return h, nil
 	case "ctrl+s":
-		notes := strings.TrimRight(h.notesEditor.Value(), "\n")
+		// An unchanged editor must not replace the raw note with its display copy.
+		notes := h.notesEditor.Value()
+		if notes == h.notesEditorInitial {
+			h.stopNotesEditing()
+			return h, nil
+		}
 		h.instancesMu.RLock()
 		inst := h.instanceByID[h.notesEditingSessionID]
 		h.instancesMu.RUnlock()
 		if inst != nil {
-			inst.Notes = notes
+			inst.SetNotesThreadSafe(strings.TrimRight(notes, "\n"))
 			h.forceSaveInstances()
 		}
 		h.stopNotesEditing()

@@ -1,0 +1,20 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+ │ please ask it quc60
+
+   ● Question Which colour do you want? (took=4s)
+
+   Running 5s...
+
+
+  ?  Which colour do you want?
+
+ ┃ Colour label
+
+   Colour label
+
+   > Something else?
+
+  ▼ NORMAL   [ prev tab • ] next tab • ↑ up • ↓ down …
+

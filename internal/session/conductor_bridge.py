@@ -1326,6 +1326,7 @@ def send_to_conductor(
                 payload.get("submitted") is not True
                 and (
                     payload.get("delivery") == "target_busy"
+                    or payload.get("held")
                     or "not ready" in error.lower()
                 )
             ):

@@ -47,7 +47,7 @@ func TestWaitForAgentReady_AntigravityCompatible(t *testing.T) {
 		{"composer", "────────────────\n>\n────────────────\n? for shortcuts\n", true},
 		{
 			"busy composer with background task drawer",
-			"────────\n>\n────────\n  ● timer running\n────────\nesc to cancel · 1 task(s)\n",
+			"────────\n>\n────────\n  ● [02:27:43] 5m timer running\n────────\nesc to cancel · 1 task(s)\n",
 			false,
 		},
 		{

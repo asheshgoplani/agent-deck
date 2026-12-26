@@ -1,0 +1,24 @@
+ [Current]  Sessions   Issues   Pull requests   Gists
+
+   tokens (COPILOT_PROVIDER_MAX_PROMPT_TOKENS), output tokens                  ┃
+   (COPILOT_PROVIDER_MAX_OUTPUT_TOKENS). Run  copilot help providers  for      ┃
+   configuration details.                                                      ┃
+                                                                               ┃
+ ❯ say hello by hand                                                     23:54 ┃
+                                                                               ┃
+ LAB-OK                                                                        ┃
+                                                                               ┃
+ ~/proj [⎇ master]
+────────────────────────────────────────────────────────────────────────────────
+❯ word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word
+  word word word word word
+────────────────────────────────────────────────────────────────────────────────
+ Interactive · Manual Approval · @ files/sessions · # issues                lab

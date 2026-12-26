@@ -19,10 +19,13 @@ import (
 // when its Stop hook is older than the visit, and turn waiting again when the
 // Stop is newer.
 
-// seedAckedClaudeSession writes one waiting Claude session on a live, inert
-// tmux pane, marks it seen visitAgo ago, and leaves a Stop hook file from
-// stopAgo ago. It returns the sandbox HOME and the session id.
-func seedAckedClaudeSession(t *testing.T, visitAgo, stopAgo time.Duration) (home, id string) {
+// noVisit tells seedWaitingClaudeSession the user never looked at the session.
+const noVisit time.Duration = -1
+
+// seedWaitingClaudeSession writes one waiting Claude session on a live, inert
+// tmux pane, marks it seen visitAgo ago (not at all for noVisit), and leaves a
+// Stop hook file from stopAgo ago. It returns the sandbox HOME and the session id.
+func seedWaitingClaudeSession(t *testing.T, visitAgo, stopAgo time.Duration) (home, id string) {
 	t.Helper()
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not installed")
@@ -40,7 +43,7 @@ func seedAckedClaudeSession(t *testing.T, visitAgo, stopAgo time.Duration) (home
 		t.Fatal(err)
 	}
 
-	dbPath, err := session.GetDBPathForProfile("ch_support_test")
+	dbPath, err := session.GetDBPathForProfile(cliTestProfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,8 +66,10 @@ func seedAckedClaudeSession(t *testing.T, visitAgo, stopAgo time.Duration) (home
 	if err := db.SaveInstance(row); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetAcknowledged(id, true); err != nil {
-		t.Fatal(err)
+	if visitAgo != noVisit {
+		if err := db.SetAcknowledged(id, true); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// SetAcknowledged stamps the visit now; move it back for an earlier visit.
 	if visitAgo > 0 {
@@ -114,7 +119,7 @@ func listJSONStatus(t *testing.T, home, id string) string {
 
 // A Stop recorded before the user's visit is the turn they already saw.
 func TestListJSONAck_StopOlderThanVisitStaysIdle(t *testing.T) {
-	home, id := seedAckedClaudeSession(t, 0, 30*time.Second)
+	home, id := seedWaitingClaudeSession(t, 0, 30*time.Second)
 	if got := listJSONStatus(t, home, id); got != "idle" {
 		t.Fatalf("list --json status = %q, want idle: the reload undid the user's visit", got)
 	}
@@ -122,7 +127,7 @@ func TestListJSONAck_StopOlderThanVisitStaysIdle(t *testing.T) {
 
 // A Stop recorded after the visit is a turn the user has not seen yet.
 func TestListJSONAck_StopNewerThanVisitIsWaiting(t *testing.T) {
-	home, id := seedAckedClaudeSession(t, 10*time.Minute, 30*time.Second)
+	home, id := seedWaitingClaudeSession(t, 10*time.Minute, 30*time.Second)
 	if got := listJSONStatus(t, home, id); got != "waiting" {
 		t.Fatalf("list --json status = %q, want waiting: a turn finished after the visit shows as seen", got)
 	}

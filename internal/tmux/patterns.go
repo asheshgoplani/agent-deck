@@ -215,7 +215,7 @@ func DefaultRawPatterns(toolName string) *RawPatterns {
 				`re:⟨esc⟩`,
 			},
 			PromptPatterns: []string{
-				`re:(?m)^\s*Allow tool:\s`,
+				`re:` + ompApprovalPattern,
 			},
 			SpinnerChars: []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"},
 		}

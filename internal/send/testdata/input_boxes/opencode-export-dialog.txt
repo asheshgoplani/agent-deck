@@ -1,0 +1,36 @@
+
+  ┃
+  ┃  hello
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 7.7s
+
+
+                      Export Options                                       esc
+
+                      Filename:
+
+                      session-ses_d553.md
+
+
+
+                       [x]  Include thinking
+                       [x]  Include tool details
+                       [x]  Include assistant metadata
+                       [ ]  Open without saving
+
+                      Press return to confirm, tab for options
+
+
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · lab lab
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/lab/homexxxxxxxxxxxxxxxxxx/proj                                         2  ctrl+p commands
+

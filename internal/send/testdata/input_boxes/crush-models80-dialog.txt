@@ -1,0 +1,24 @@
+
+  ╱╱╭───────────────────────────────────────────────────────────────────────╮╱
+  ╱╱│ Switch Model ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ ◉ Large Task   ○ Small Task │
+  ╱╱│                                                                       │
+  ╱╱│ > Choose a model for large, complex tasks                             │
+    │                                                                       │
+  ma│ lab                                                                  ┃│
+    │                                                                      ││
+  ◇ │ Charm Hyper  ─────────────────────────────────────────────────────── ││
+    │ Model                                                                ││
+  LS│ Model S                                                              ││
+    │ Model T                                                              ││
+  No│ Model F                                                              ││
+    │ Model G                                                              ││
+    │ Model D                                                              ││
+    │ Model E                                                              ││
+    │ Model C                                                              ││
+    │ Model O                                                              ││
+   >│ Model P                                                              ││
+ :::│ Model N                                                              ││
+ :::│                                                                       │
+    │ enter confirm • esc exit • ↑/↓ choose • tab toggle type • ctrl+e edit │
+  ▼ ╰───────────────────────────────────────────────────────────────────────╯
+

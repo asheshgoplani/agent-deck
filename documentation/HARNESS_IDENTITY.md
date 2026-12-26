@@ -69,11 +69,69 @@ The file is read only from the local host as plain text (control characters
 other than newline and tab are stripped; NUL and invalid UTF-8 rejected),
 capped at 8 KiB (truncated at a UTF-8 boundary with a note), and a missing or
 unreadable file logs a single warning and is skipped without failing the
-launch. On inline-budgeted launches (SSH, Docker sandbox, and local Codex),
-appended text that would exceed the 8 KiB inline budget is trimmed or omitted
-with a clear note and warning so the base identity block is always preserved.
-Turning identity injection off (`inject_identity = false`,
-`context_level = "none"`, or `--no-identity`) disables it as well.
+launch. On inline-budgeted launches (SSH, Docker sandbox, and local Codex
+with `codex_identity_append = "inline"`), appended text that would exceed
+the 8 KiB inline budget is trimmed or omitted with a clear note and warning
+so the base identity block is always preserved. Turning identity injection
+off (`inject_identity = false`, `context_level = "none"`, or
+`--no-identity`) disables it as well.
+
+### Local Codex: appended text stays off the command line
+
+Codex has no file-based way to add developer instructions:
+`model_instructions_file` replaces Codex's built-in prompt, `--profile` takes
+only a plain profile name from the user's own Codex home, and a hook passed
+with `-c` waits for an interactive review. So the identity block reaches a
+Codex session as the value of `-c developer_instructions=...`, a command-line
+argument. Any user on the host can read a process's arguments (`ps`,
+`/proc/<pid>/cmdline`) unless `/proc` is mounted with `hidepid`.
+
+The identity block itself is safe to show there: it is the session record.
+The text of `identity_append_file` and of per-session instruction files
+(`--instructions-file`) is not. That is why the identity files are written
+owner-only (0600) when either is set. `[launch] codex_identity_append` sets
+what a local Codex session gets:
+
+- `"pointer"` (the default): the `-c` value holds the identity block, then an
+  "Operator instructions" section with one line that tells the model to read
+  the identity file (`<data-dir>/agent-deck/runtime/identity/<session-id>/identity.md`,
+  absolute path, 0600) before it starts work. That file holds the block,
+  the appended text and every readable instruction file, so the 8 KiB inline
+  budget does not apply, and `session show`/`session primer` report those
+  files as delivered (`ok`). The limits of the files themselves still hold:
+  `identity_append_file` is cut at 8 KiB, and an instruction file over 32 KiB
+  is only named and reported as `not_delivered`. The cost: the model has to read the file with its
+  own tool, which is a weaker guarantee than text in its developer message.
+  If the identity file holds nothing beyond the block (the append file is
+  unreadable and there are no instruction files), no pointer is added.
+- `"inline"`: the appended text and the instruction files ride in the `-c`
+  value as before, fitted into the 8 KiB inline budget (see below), and are
+  visible in the process list for as long as the session runs. What does not
+  fit is left out: `inline` does not guarantee that an instruction file
+  arrives, and the report then says `not_delivered`.
+
+This default changes existing setups: from its next start or restart, a local
+Codex session with either file reads the text from the identity file itself.
+Set `codex_identity_append = "inline"` to go back. An older agent-deck does not
+know the setting, so going back to one puts the text on the command line again.
+
+Any other value reads as `"pointer"`. SSH and sandboxed Codex sessions are
+not affected: the block reaches the remote or container side only through
+the launch command (the `printf` payload that writes the file there), so it
+is on this host's command line either way and a pointer would not remove it.
+This includes the first launch of a fork into a sandbox.
+Without `identity_append_file` and instruction files, the setting changes
+nothing.
+
+Keep secrets (tokens, passwords, keys) out of this file. SSH and sandboxed
+launches carry the appended text in their launch command, and so does a local
+Codex session with `codex_identity_append = "inline"`. The text is then
+visible to other local users in `ps` and `/proc/<pid>/cmdline` for as long as
+the session runs, on a multi-user host whose `/proc` is not mounted with
+`hidepid`. The owner-only (0600) mode of the identity files does not cover
+that copy. The same applies to per-session instruction files (below), and to
+a `developer_instructions` value in your own Codex config: Agent Deck places
+it in front of the identity block in every local or sandboxed `-c` value.
 
 Nothing is ever written into the project directory: no `AGENTS.md`,
 `CLAUDE.md` or `GEMINI.md` is created or edited there.
@@ -83,7 +141,7 @@ Nothing is ever written into the project directory: no `AGENTS.md`,
 | Tool | How the block reaches the model | Restart / resume | Not covered |
 |------|-------------------------------|------------------|-------------|
 | `claude` | `--append-system-prompt-file <file>` (Claude's own prompt is kept) | yes, incl. `--resume` and forks | custom `[claude].command` wrappers, `claude <subcommand>` passthrough: env var only |
-| `codex` | `-c developer_instructions="<block>"`, the block inlined as a TOML basic string (lossless for any title/path); a `developer_instructions` you configured in that launch's `CODEX_HOME/config.toml` is placed first so it is never replaced. `model_instructions_file` would replace the base prompt and is not used | yes, incl. `resume` / `fork` | custom codex commands (`-c "codex --flag"`): env var only |
+| `codex` | `-c developer_instructions="<block>"`, the block inlined as a TOML basic string (lossless for any title/path); a `developer_instructions` you configured in that launch's `CODEX_HOME/config.toml` is placed first so it is never replaced. `model_instructions_file` would replace the base prompt and is not used. With `identity_append_file` or instruction files, a local session's value points at the 0600 identity file instead of carrying their text (`[launch] codex_identity_append`, above) | yes, incl. `resume`. The first launch of a `fork` gets the block only when the session has instruction files; otherwise (also with only `identity_append_file` set) from its next restart | custom codex commands (`-c "codex --flag"`): env var only |
 | `pi` | `--append-system-prompt <file>` | yes, incl. `session fork` | |
 | `omp` | `--append-system-prompt <file>` (Oh My Pi, same shape as `pi`; see `docs/cli-reference.md` in the [oh-my-pi repo](https://github.com/can1357/oh-my-pi)) | yes, incl. `session fork` | |
 | `gemini` | `--include-directories <dir>` with `GEMINI.md` inside, loaded as project memory next to the project's own | yes, incl. `--resume` | see folder trust below |
@@ -91,6 +149,22 @@ Nothing is ever written into the project directory: no `AGENTS.md`,
 | `copilot` | `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` gains `<session dir>/copilot`, which holds the block as `AGENTS.md`; appended with a comma to any value you set | yes | |
 | custom `--cmd`, cursor, crush, hermes, deepseek | `AGENTDECK_IDENTITY_FILE` in the environment | yes | no prompt injection; the command decides whether to read the file. hermes' only knob (`HERMES_EPHEMERAL_SYSTEM_PROMPT`) replaces your `agent.system_prompt`, cursor-agent only takes a local plugin dir (`--plugin-dir`) that team policy can block, and crush has no additive option, so none is used |
 | plain shell session (`shell`, no command) | `AGENTDECK_IDENTITY_FILE` exported into the pane shell by one line typed at start, together with `AGENTDECK_INSTANCE_ID`, `AGENTDECK_PROFILE`, `AGENTDECK_TOOL` and `AGENTDECK_TITLE` (the pane shell was already running when tmux's session environment was set, so an export is the only way to reach it) | yes | the line is visible in the pane; it is space-prefixed so a history that ignores such lines skips it |
+
+For local Codex sessions, Agent Deck merges the effective
+`developer_instructions` (including a trusted project's `.codex/config.toml`)
+with the identity block. Agent Deck budgets 13 KiB for the quoted launch
+command, wrappers, working directory, tmux session name (doubled when
+`remain-on-exit` is on) and `-e` launch environment, leaving room for fixed
+tmux options. When the command exceeds that budget, it writes the override to
+a private 0600 file under `runtime/launch-env`. After environment setup, the
+pane switches off shell tracing, reads the file as data and passes the full
+value to Codex as one `-c` argument. With fish, csh or tcsh as the launch
+shell, the login shell runs its startup files first and then hands off to
+Bash to run environment setup (`[shell].env_files` and `[shell].init_script`
+are bash syntax, as when `launch_shell` is off), the read and Codex together.
+A failed write, a failed read or an empty file stops the launch with a
+diagnostic. The file is reusable for restarts. Superseded files are pruned
+after a grace period, and session deletion removes them immediately.
 
 SSH (`--ssh`) and Docker-sandboxed sessions get the block too. Their
 harness runs where the controller's file is not visible, so the launch
@@ -306,9 +380,14 @@ Standing instructions for this session from your operator, read from these files
   newline and tab (a CR of a CRLF file, escape sequences) and a leading BOM
   are dropped, so a file cannot break the launch command.
 - A file over 32 KB is not read; a one-line pointer names it.
+- A local codex session, by default (`codex_identity_append = "pointer"`),
+  gets the instruction files through its identity file: the `-c` value only
+  points at it, so the text is not in the process list and the budget below
+  does not apply.
 - Where the block rides inline in the launch command with a budget (codex's
-  `-c developer_instructions`, and every SSH or sandboxed launch, 8 KB as
-  above), the files are fitted in order: a file that does not fit is replaced
+  `-c developer_instructions` with `codex_identity_append = "inline"`, and
+  every SSH or sandboxed launch, 8 KB as above), the files are fitted in
+  order: a file that does not fit is replaced
   by a one-line pointer, and a later, smaller file can still go in. For
   codex the budget counts the `developer_instructions` from your codex
   config that the override is merged with. When not even one pointer per
@@ -318,9 +397,13 @@ Standing instructions for this session from your operator, read from these files
   exactly as without instruction files (so a session that started before
   still starts), and `session show`/`session primer` report each file as
   `not_delivered` with the reason. A local codex session's identity file
-  keeps every file in full. With instruction files the identity files are
-  written owner-only (0600), so a private instruction file's text is never
-  more readable in its copy. Over SSH and in a
+  keeps every file up to the 32 KB limit in full. With instruction files
+  the identity files are written owner-only (0600), so a private instruction
+  file's text is never more readable in its copy. That does not cover the launch command: the
+  text inlined for a local codex session (and for any SSH or sandboxed
+  launch) is visible to other local users in `ps` and `/proc/<pid>/cmdline`
+  on a multi-user host without `hidepid`, so keep secrets out of instruction
+  files. Over SSH and in a
   sandbox the controller's path does not exist where the harness runs, so
   the content travels inline within that budget and the pointer says the
   file is on the agent-deck host.

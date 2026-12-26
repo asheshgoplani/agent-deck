@@ -45,7 +45,7 @@ The main-menu composer currently supports local sessions only, not remote-sessio
 | `Shift+Q` | Queue a message after the current turn |
 | `s` | Skills Manager |
 | `$` | Cost Dashboard |
-| `M` | Move session to group |
+| `M` | Move session to a group, or between this machine and an attached remote |
 | `S` | Settings |
 | `/` / `G` | Search / Global search |
 | `r` / `R` | Rename / Restart session |
@@ -58,7 +58,7 @@ The main-menu composer currently supports local sessions only, not remote-sessio
 | `Shift+drag` | Select text natively (`Option+drag` in iTerm2) — see below |
 | `Alt+W` | Show me around: what you can do, your agents and sign-in |
 | `Alt+N` | What's new: this version's highlights and your reports it fixed ("Is it fixed for you?"); opens by itself after an update |
-| `?` | Help (`Tab` for all keys) |
+| `?` | Help (`Tab` for all keys, `/` to search shortcuts) |
 
 > **Why can't I drag-select text?** The TUI holds the terminal in mouse
 > reporting mode so clicks, wheel scrolling and the divider drag work, which

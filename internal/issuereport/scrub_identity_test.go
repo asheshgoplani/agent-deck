@@ -37,20 +37,16 @@ func withConfiguredIdentity(t *testing.T, configTOML, sshConfig string) {
 	}
 }
 
-// MAJOR-1: names of agent-deck remotes and ssh-config hosts are scrubbed
-// as bare words, even when they are not this machine's name.
-func TestScrub_ConfiguredRemotesAndSSHHosts(t *testing.T) {
+// Generic host and login redaction still applies to agent-deck remotes.
+func TestScrub_ConfiguredRemotes(t *testing.T) {
 	withConfiguredIdentity(t, `
 [remotes.deckbox]
 host = "maxu@deckbox-wg:2222"
-`, `
-Host buildmac-direct
-    HostName mac-mini-7
-    User builder9
-Host *.wild !nope gw?
-    User x
-Host=jumpbox
-`)
+[remotes.buildmac-direct]
+host = "builder9@mac-mini-7"
+[remotes.jumpbox]
+host = "local"
+`, "")
 	cases := []struct{ in, want string }{
 		{"[bug] buildmac-direct: typing doubles letters", "[bug] <host>: typing doubles letters"},
 		{"Actual: On buildmac-direct in ~/x it froze", "Actual: On <host> in ~/x it froze"},
@@ -60,17 +56,31 @@ Host=jumpbox
 		{"via deckbox-wg port 2222", "via <host> port 2222"},
 		{"resolved mac-mini-7 ok", "resolved <host> ok"},
 		{"jumpbox is slow", "<host> is slow"},
-		// ssh-config User values and the login of an agent-deck remote are
-		// identity words (MINOR-N13); common shared logins are not.
 		{"logged in as builder9 and maxu", "logged in as <user> and <user>"},
 		{"ssh builder9@buildmac-direct", "ssh <user>@<host>"},
-		// wildcard patterns are not names; nothing else is touched
+		// unrelated prose stays readable
 		{"the wild nope gw path", "the wild nope gw path"},
 	}
 	for _, tc := range cases {
 		if got := Scrub(tc.in, testHome); got != tc.want {
 			t.Errorf("Scrub(%q)\n got: %q\nwant: %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestScrub_CommonAliasWordsStillRedactedAsRealIdentities(t *testing.T) {
+	withConfiguredIdentity(t, `
+[remotes.office]
+host = "backup@jumpbox"
+`, "")
+	checkScrub(t, []struct{ name, in, want string }{
+		{"remote name", "office sync stalled", "<host> sync stalled"},
+		{"login", "logged in as backup", "logged in as <user>"},
+		{"host", "jumpbox routed to office", "<host> routed to <host>"},
+	})
+	is := Build(Report{Kind: KindBug, Title: "office sync stalled", WhatHappened: "backup on jumpbox"}, Diagnostics{})
+	if strings.Contains(is.Title, "office") || !strings.Contains(is.Body, "Actual: <user> on <host>") {
+		t.Error("remote identity in report")
 	}
 }
 

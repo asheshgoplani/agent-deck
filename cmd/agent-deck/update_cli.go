@@ -62,6 +62,9 @@ func updateTrigger(flagValue string) string {
 func recordUpdateAttempt(from, to string, kind telemetry.UpdateKind, source string, install func(rec *update.FlipRecorder) error) error {
 	rec := &update.FlipRecorder{}
 	err := install(rec)
+	if errors.Is(err, update.ErrAlreadyInstalled) {
+		return err // No install attempt to log or report as a failure.
+	}
 	flip, flipped := rec.Flip()
 	now, binPath := time.Now(), ""
 	if flipped {
@@ -136,15 +139,21 @@ func writeInstallLogLine(path, line string) error {
 	return errors.Join(werr, f.Close())
 }
 
+// isNudgeTrigger reports whether trigger is a controller-initiated update
+// nudge ("nudge" via --check-now or "nudge-fallback" via --unattended).
+func isNudgeTrigger(trigger string) bool {
+	return trigger == "nudge" || trigger == "nudge-fallback"
+}
+
 // updateKindForTrigger maps an unattended run's trigger to its telemetry
 // update kind: the timer, the TUI's auto install, or a controller's nudge.
 func updateKindForTrigger(trigger string) telemetry.UpdateKind {
-	switch trigger {
-	case "timer":
+	switch {
+	case trigger == "timer":
 		return telemetry.UpdateTimer
-	case "tui":
+	case trigger == "tui":
 		return telemetry.UpdateAuto
-	case "nudge", "nudge-fallback":
+	case isNudgeTrigger(trigger):
 		return telemetry.UpdateRemoteSweep
 	}
 	return telemetry.UpdateManual
@@ -185,6 +194,10 @@ func buildUpdateCheckJSON(info *update.UpdateInfo, settings session.UpdateSettin
 	if pending == nil {
 		pending = []update.PendingAgent{}
 	}
+	public := make([]session.RemoteNudgeRecord, 0, len(nudges))
+	for _, r := range nudges {
+		public = append(public, r.Public())
+	}
 	return updateCheckJSON{
 		Current:             info.CurrentVersion,
 		Latest:              info.LatestVersion,
@@ -197,7 +210,7 @@ func buildUpdateCheckJSON(info *update.UpdateInfo, settings session.UpdateSettin
 		OnDisk:              onDisk,
 		RunningTUIs:         tuis,
 		PendingLaunchAgents: pending,
-		RemoteNudges:        nudges,
+		RemoteNudges:        public,
 		ShadowedBy:          []update.ShadowCopy{},
 	}
 }
@@ -278,6 +291,10 @@ type unattendedDeps struct {
 	// whatsNew prints the "What's new" block for (from, to] after a
 	// successful install (ASK-205); nil skips it. It never fails the run.
 	whatsNew func(from, to string)
+	// invalidateCache clears the cached "latest" version when a nudge arrives
+	// (#3729) so the daemon's next RecheckInterval tick checks fresh even if
+	// this nudge's own check is rate-limited or interrupted.
+	invalidateCache func()
 }
 
 // runUnattendedUpdate is `agent-deck update --unattended`: no prompts, no
@@ -302,6 +319,11 @@ func runUnattendedUpdate(d unattendedDeps) int {
 	log.Info("unattended_update_start", slog.String("current", d.version))
 
 	ensureTimerForUnattendedRun(d, log)
+
+	if isNudgeTrigger(d.trigger) && d.invalidateCache != nil {
+		d.invalidateCache()
+		log.Info("unattended_cache_invalidated")
+	}
 
 	info, err := d.check()
 	if err != nil {
@@ -367,6 +389,21 @@ func runUnattendedUpdate(d unattendedDeps) int {
 	}
 	defer release()
 
+	// A nudge and the daemon can both have observed the old executable.
+	// Avoid a redundant download for callers sharing this cache. The
+	// installer rechecks under the executable lock before replacement.
+	installed, probeErr := update.ProbeBinaryVersion(execPath)
+	if probeErr != nil {
+		fmt.Fprintln(d.out, "Cannot verify the installed version under the update lock")
+		log.Error("unattended_preflight_failed", slog.String("reason", "version_probe"))
+		return exitUpdateFailed
+	}
+	if !update.ReleaseSupersedes(info.LatestVersion, installed) {
+		fmt.Fprintf(d.out, "v%s is already installed; nothing to do\n", installed)
+		log.Info("unattended_skipped", slog.String("reason", "already_installed"))
+		return exitUpdateOK
+	}
+
 	if err := d.preflight(); err != nil {
 		fmt.Fprintf(d.out, "Refusing to install v%s: post-install launchd hygiene cannot run (%v)\n", info.LatestVersion, err)
 		log.Error("unattended_preflight_failed", slog.String("err", err.Error()))
@@ -376,7 +413,11 @@ func runUnattendedUpdate(d unattendedDeps) int {
 	log.Info("unattended_install_start", slog.String("latest", info.LatestVersion))
 	if err := recordUpdateAttempt(d.version, info.LatestVersion, updateKindForTrigger(d.trigger), d.trigger, func(rec *update.FlipRecorder) error {
 		return d.install(info.LatestVersion, rec)
-	}); err != nil {
+	}); errors.Is(err, update.ErrAlreadyInstalled) {
+		fmt.Fprintf(d.out, "v%s or newer is already installed; nothing to do\n", info.LatestVersion)
+		log.Info("unattended_skipped", slog.String("reason", "already_installed"))
+		return exitUpdateOK
+	} else if err != nil {
 		fmt.Fprintf(d.out, "Error installing v%s: %v\n", info.LatestVersion, err)
 		log.Error("unattended_install_failed", slog.String("err", err.Error()))
 		return exitUpdateFailed
@@ -435,16 +476,16 @@ func unattendedLogger(trigger string) *slog.Logger {
 }
 
 // checkForTrigger is the update check a run with trigger makes. A
-// controller's nudge ("nudge") runs detached on this host (nohup, see
-// session.SSHRunner.NudgeCheckNow) right after a release is published, so a
-// failed check there (the shared anonymous GitHub budget spent, a network
-// blip) schedules a retry after the rate-limit reset or a backoff
-// (update.CheckWithRetry) rather than leaving this host on the old version
-// until its next scheduled check. Every other trigger checks once: the
-// timer, the TUI and the daemon's installer run it in the foreground or
-// under a timeout, and each has its own next tick.
+// controller's nudge ("nudge" or "nudge-fallback", see
+// session.SSHRunner.NudgeCheckNow / FallbackUpdate) runs right after a
+// release is published, so a failed check there (the shared anonymous GitHub
+// budget spent, a network blip) schedules a retry after the rate-limit reset
+// or a backoff (update.CheckWithRetry) rather than leaving this host on the
+// old version until its next scheduled check. Every other trigger checks
+// once: the timer, the TUI and the daemon's installer run it in the
+// foreground or under a timeout, and each has its own next tick.
 func checkForTrigger(trigger string, check func() (*update.UpdateInfo, error), opts update.RetryOptions) func() (*update.UpdateInfo, error) {
-	if trigger != "nudge" {
+	if !isNudgeTrigger(trigger) {
 		return check
 	}
 	return func() (*update.UpdateInfo, error) {
@@ -467,6 +508,13 @@ func realUnattendedDeps(trigger string) (unattendedDeps, func()) {
 	if auditErr != nil {
 		log.Warn("unattended_audit_log_unavailable", slog.String("err", auditErr.Error()))
 	}
+	var invalidate func()
+	if isNudgeTrigger(trigger) {
+		invalidate = update.InvalidateCache
+		if id := os.Getenv(session.NudgeRunIDEnv); session.ValidNudgeRunID(id) {
+			log = log.With(slog.String("run_id", id))
+		}
+	}
 	return unattendedDeps{
 		version:     Version,
 		trigger:     trigger,
@@ -487,7 +535,7 @@ func realUnattendedDeps(trigger string) (unattendedDeps, func()) {
 			if err != nil {
 				return fmt.Errorf("failed to fetch release info: %w", err)
 			}
-			return update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH, rec)
+			return update.PerformVerifiedUnattendedUpdate(release, runtime.GOOS, runtime.GOARCH, rec)
 		},
 		updateBridge: update.UpdateBridgePy,
 		hygiene:      func() error { return rebootstrapLaunchAgentsAfterInstall(log) },
@@ -496,7 +544,8 @@ func realUnattendedDeps(trigger string) (unattendedDeps, func()) {
 		sweepRemotes: remoteFollowUpForTrigger(trigger, log),
 		// Printed for the log only: the version stays unseen so the TUI
 		// shows the What's new dialog when it restarts on the new binary.
-		whatsNew: func(from, to string) { printWhatsNewAfterUpdate(context.Background(), os.Stdout, from, to, false) },
+		whatsNew:        func(from, to string) { printWhatsNewAfterUpdate(context.Background(), os.Stdout, from, to, false) },
+		invalidateCache: invalidate,
 	}, closeLog
 }
 
@@ -507,7 +556,7 @@ func realUnattendedDeps(trigger string) (unattendedDeps, func()) {
 // nudge is not meant to fan out across hops, only from the one controller
 // that actually installed a release to the remotes it is configured with.
 func remoteFollowUpForTrigger(trigger string, log *slog.Logger) func(latest string) {
-	if trigger == "nudge" || trigger == "nudge-fallback" {
+	if isNudgeTrigger(trigger) {
 		return nil
 	}
 	return func(latest string) { remoteFollowUpUnattended(latest, log) }
@@ -567,18 +616,22 @@ func remoteFollowUpUnattended(latest string, log *slog.Logger) {
 		log.Info("unattended_remote_followup_skipped", slog.String("reason", "config unreadable: "+err.Error()))
 		return
 	}
-	if config == nil || len(config.Remotes) == 0 {
+	if config == nil {
+		return
+	}
+	remotes := session.ActiveRemotes(config.Remotes)
+	if len(remotes) == 0 {
 		return
 	}
 
-	fmt.Printf("nudging %d remote(s) to check for v%s now\n", len(config.Remotes), latest)
-	log.Info("unattended_remote_nudge_start", slog.Int("remotes", len(config.Remotes)), slog.String("latest", latest))
-	nudgeRemotesAndRecord(context.Background(), config.Remotes, latest, log, session.NudgeRemoteOptions{}, os.Stdout)
+	fmt.Printf("nudging %d remote(s) to check for v%s now\n", len(remotes), latest)
+	log.Info("unattended_remote_nudge_start", slog.Int("remotes", len(remotes)), slog.String("latest", latest))
+	nudgeRemotesAndRecord(context.Background(), remotes, latest, log, session.NudgeRemoteOptions{}, os.Stdout)
 
 	if !session.GetUpdateSettings().GetSweepRemotes() {
 		return
 	}
-	sweepRemotesUnattended(latest, log, config)
+	sweepRemotesUnattended(latest, log, &session.UserConfig{Remotes: remotes})
 }
 
 // nudgeRemotesAndRecord runs one nudge pass, prints a line per remote and
@@ -926,6 +979,7 @@ func printPendingLaunchAgents() {
 func printFailedRemoteNudges(out io.Writer, nudges []session.RemoteNudgeRecord) {
 	var lines []string
 	for _, n := range nudges {
+		n = n.Public()
 		if !n.OK {
 			lines = append(lines, fmt.Sprintf("  %s: asked for v%s at %s: %s", n.Remote, n.AskedVersion, n.At.Local().Format("2006-01-02 15:04"), n.Error))
 		}

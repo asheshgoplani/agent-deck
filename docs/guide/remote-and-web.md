@@ -18,7 +18,7 @@ agent-deck remote add prod user@prod-server --agent-deck-path /usr/local/bin/age
 # List configured remotes
 agent-deck remote list
 
-# Browse sessions across all remotes (or one specific remote)
+# Browse sessions across active remotes (or one specific remote)
 agent-deck remote sessions
 agent-deck remote sessions dev
 
@@ -29,14 +29,18 @@ agent-deck remote attach dev my-session
 agent-deck remote drain dev
 
 # Keep remote binaries up to date
-agent-deck remote update --all    # every remote older than this controller
+agent-deck remote update --all    # every active remote older than this controller
 agent-deck remote update dev      # specific remote
 agent-deck remote list            # includes each remote's version, ↑ when behind
 ```
 
+Before shutting down a dev box, run `agent-deck remote pause dev`. This keeps its settings and skips new status polls, update nudges, automatic deployments and scheduled talkback. `agent-deck remote list` shows `paused` and `--json` includes `"paused": true`. Neither `--retry` nor `--check` clears the pause. Run `agent-deck remote resume dev` when the box is back. Both commands work offline.
+
+A pause applies to this controller. One-off requests already in progress can finish. The web server checks the pause setting once a second during an active status stream. It disconnects that mirror on pause and resyncs it on resume. You can still contact the host explicitly with a command such as `agent-deck remote sessions dev`. The fleet-wide forms of `remote sessions` and `remote update` skip it.
+
 By default the controller pushes its version to older remotes on its own: after `agent-deck update`, and in the background on startup (`[updates] auto_update_remotes = false` in `config.toml` opts out). The TUI shows `v1.15.0 ↑` on a remote header that is behind; `u` on that header updates it after a confirmation. A remote whose binary lives in a directory its user cannot write (a root-owned `/usr/local/bin`) is updated through passwordless `sudo -n` when the remote grants it; otherwise the update reports `install path <path> is not writable by <user>` and the fix: move the binary to `~/.local/bin` behind a symlink at the old path, or run the update with sudo. That symlink layout is supported by the deploy itself: the install path is resolved through symlinks on the remote first, the file behind the link is what gets replaced (owner and mode kept, sudo only if *that* directory is unwritable), a symlink is never overwritten by a regular file, and afterwards `command -v agent-deck` must resolve to the deployed file. If the remote's `$PATH` binary and `agent_deck_path` are different files, both are updated and the report says so.
 
-Unattended installs (the daily timer, and any long-running agent-deck's `check_interval` poll — default 90s) work the other way around: the controller *nudges* each remote to check for the release right now instead of pushing bytes to it, so remotes pull and verify themselves, same as `agent-deck update` on that host would (`[updates] sweep_remotes = true` restores the old push behavior). A remote too old to understand the nudge gets a blocking fallback update instead, so it still ends up current either way.
+Unattended installs (the daily timer, and any long-running agent-deck's `check_interval` poll — default 90s) work the other way around: the controller *nudges* each active remote to check for the release right now instead of pushing bytes to it, so remotes pull and verify themselves, same as `agent-deck update` on that host would (`[updates] sweep_remotes = true` restores the old push behavior). A remote too old to understand the nudge gets a blocking fallback update instead, so it still ends up current either way.
 
 A conductor that launches workers on another host does not get their completions for free: transition notifications are parent-linked, and a `parent_session_id` cannot point across machines. Run `agent-deck remote drain <name> --into <conductor-session-id>` to pull the remote's records over SSH into that conductor's local inbox. The remote records are not consumed, and repeated drains are deduplicated locally. A new inbox record wakes the heartbeat; the heartbeat does not pull remote records automatically.
 
@@ -51,6 +55,35 @@ Remote configuration is stored under `[remotes]` in `$XDG_CONFIG_HOME/agent-deck
 `alt+c` on a remote session row opens Chat: the session's conversation and a composer, without attaching a terminal (`Enter` still opens Terminal). History is cached on this machine under the profile, so it is there offline; typing makes no remote call, and a message is written to a local outbox first. The TUI then delivers it with `session send --queue` under an idempotency key, so a lost reply or a restart never queues it twice, and a message whose fate is unknown is shown as `uncertain` instead of being sent again. Unsent messages wait while the TUI shows that session in Terminal. Chat syncs only while the TUI runs. The owner host needs an agent-deck that knows `session send --idempotency-key`; an older one is reported, and messages wait until `agent-deck remote update <name>`. `agent-deck remote clear-chat-cache <name> [session]` drops the cache, and `[remote] chat_cache_rows` / `chat_retain_days` size it. Keys and states: [Chat mode](../../skills/agent-deck/references/tui-reference.md#chat-mode-for-remote-sessions).
 
 Pressing `n` on a remote group or session opens the full new-session dialog in **remote mode**: path suggestions come from the remote host, the remote session's group is pre-filled, and the create routes over SSH with your chosen tool — sessions are never accidentally created on localhost.
+
+### Moving a session between local and a remote
+
+`Shift+M` opens the move menu. On a local session it offers the local groups and `Move to remote: <name>` for every attached remote; on a remote session it offers that remote's groups and `Move to this machine (local)`. Selecting a cross-host destination probes the source first: when it is mid-turn or running a foreground command in its shell, a confirmation asks whether to cancel that turn or command before moving. Declining leaves both hosts unchanged. The menu resolves the session that opened it even if the list cursor moves while the menu is open.
+
+The destination is preflighted before the source is stopped: it must be reachable, support the transfer commands, already have the project directory, not already hold that session id, and accept the conversation files within its size and count limits. A cross-host move then stops the source, transfers the session metadata and chat over SSH, and removes the source row only after the destination confirms the import. The moved session is **not started automatically**.
+
+- **OpenCode 2** uses the configured OpenCode launcher on each host to export the selected chat and import it into the destination's OpenCode database. Both hosts need OpenCode 2, and the destination must list the project or a parent directory in `[security] trusted_folders`. The transfer runs OpenCode from a private, empty working directory with project config disabled. The move keeps the chat's session ID and uses the destination's permissions. Separate parent and child chats do not move with it. If the destination already has different history under that ID, the move fails and retains the source session. The legacy OpenCode JSON file transfer is still available for older installations that use it.
+- **Claude Code, Codex, Gemini CLI, Pi, and Oh My Pi** transfer their session files. Gemini supports both JSON and JSONL and uses the destination's registered project directory when available. Oh My Pi keeps its most recent chat for `--continue`; moves of chats with external image data are refused to avoid losing that data.
+- **Shell** sessions move without a transcript. Agent sessions require supported, discoverable history. If Agent Deck cannot verify the conversation at the destination, it keeps the source.
+
+The destination rebuilds the command from its own tool allow-list and local config, drops conductor/parent/channel/plugin/routing fields, and installs conversation files in locally resolved tool directories without overwriting existing files. New files use mode `0600` (owner read/write); source permissions are not preserved. Agent Deck checks the imported snapshot fingerprint and file count before removing the source.
+
+The project path must already exist as a directory on the destination host, outside Agent Deck and harness data directories. Both hosts need an agent-deck that supports the move; update an older remote with `agent-deck remote update <name>`.
+
+If export fails or the destination confirms the import failed, Agent Deck tries to restart a previously running source. This cannot resume a cancelled turn or shell command.
+
+If Agent Deck cannot verify the import in either direction, **the source stays stopped**. Retry the same move with `--transfer-id <id>` before starting either copy. The TUI keeps the ID visible until you dismiss the notice. CLI `--json` returns `TRANSFER_UNRESOLVED` and `transfer_id`. A restart changes the source generation and prevents reconciliation.
+
+Before deletion Agent Deck rereads the source. If the transcript or exported metadata changed, the source restarted, or tmux cannot confirm its state, Agent Deck keeps the source and reports a warning.
+
+The same operations are available from the CLI:
+
+```bash
+agent-deck session move my-session --to-remote lab
+agent-deck session move my-session --from-remote lab
+agent-deck session move my-session --from-remote lab --force  # also confirms cancelling a busy turn/shell command
+agent-deck session move my-session --to-remote lab --transfer-id transfer-...  # reconcile an unknown outcome
+```
 
 ## Web Mode
 
@@ -261,6 +294,18 @@ only fire while the tab is unfocused. The switch is hidden when the server runs
 without `--push` or the browser has no Push API. Push needs a secure context:
 `http://127.0.0.1` or `localhost`, or HTTPS (for example Tailscale Serve).
 
+The server sends each notification to the endpoint the browser subscribed
+with, so it refuses endpoints it should never reach: anything but `https`,
+credentials in the URL, `localhost` names, and loopback, private, link-local,
+CGNAT and IANA special-purpose addresses, including addresses that wrap an
+IPv4 address (NAT64 `64:ff9b::/96`, 6to4, Teredo, ISATAP). It checks when the
+browser subscribes, when it loads saved subscriptions, and again at every
+connect, so a name that resolves to a private address is refused too. Any port
+is allowed, because self-hosted push servers (ntfy, UnifiedPush) often run on
+one other than 443. If the host sits behind a NAT64 gateway with its own
+prefix, add that prefix to `[web] push_deny_prefixes` in `config.toml`: no
+built-in list can know it.
+
 On a touch-only device (a phone, or a tablet without a mouse) the session
 terminal is a cropped view of the shared tmux window: it does not resize the
 window for desktop viewers of the same session. This needs tmux 3.2 or newer
@@ -271,6 +316,12 @@ To reply to a session from the web UI's Chat tab, set `[web] chat_send = true`
 in `config.toml`. It is off by default, so the Chat tab stays read-only even
 with `mutations_enabled` on. Web sends count against `[costs.budgets]` like any
 other send.
+
+To create, start, stop, restart, delete, or open interactive terminals for
+configured SSH remotes from the web UI, set `[web] remote_control = true` in
+`config.toml`. It is off by default so configured remotes stay read-only in the
+browser unless opted in; remote mutations and remote terminal input also require
+`mutations_enabled = true` and a non-`--read-only` server.
 
 The browser UI includes the live Command Center, session terminal, costs, archive, and settings views. See [Command Center](../../docs/COMMAND-CENTER.md) for the fleet view; use `--read-only` when browser clients should not mutate sessions. Opening a waiting session in the browser marks it seen (waiting → idle), as attaching in the TUI does; a `--read-only` server never does.
 

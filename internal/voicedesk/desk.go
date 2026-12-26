@@ -154,6 +154,9 @@ var (
 	ErrMenuOpen = errors.New("session is at a menu")
 	// ErrNoPrompt: the send's guard saw no input prompt; nothing was typed.
 	ErrNoPrompt = errors.New("session shows no input prompt")
+	// ErrBusy: the session is in a turn and takes no message now; nothing was
+	// typed.
+	ErrBusy = errors.New("session is busy")
 	// ErrNotSent: the send failed before anything was typed.
 	ErrNotSent = errors.New("not sent")
 )
@@ -605,6 +608,8 @@ func sendLine(err error, name string) (say, refusedWhy string) {
 		return "Sent to " + name + ".", ""
 	case errors.Is(err, ErrMenuOpen):
 		return sayAtMenu(name), RefusedUnsafe
+	case errors.Is(err, ErrBusy):
+		return capitalize(name) + " is busy, so nothing was sent; try again when it is done.", RefusedUnsafe
 	case errors.Is(err, ErrNoPrompt):
 		return capitalize(name) + " is not at its prompt, so nothing was sent; try again when it is.", RefusedUnsafe
 	case errors.Is(err, ErrUnconfirmed):

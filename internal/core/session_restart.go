@@ -152,7 +152,7 @@ func (deps Deps) sessionRestart(ctx context.Context, in SessionRestartIn) (Sessi
 	// A warning is both part of the typed result and an envelope warning;
 	// the duplication is intentional (typed field for the CLI shape, generic
 	// list for any client).
-	if warning := strings.TrimSpace(inst.ConsumeCodexRestartWarning() + "\n" + inst.ConductorRecoveryWarning()); warning != "" {
+	if warning := strings.TrimSpace(inst.ConsumeCodexRestartWarning() + "\n" + inst.SpawnWarning()); warning != "" {
 		out.Warning = warning
 		Warn(ctx, warning)
 		Emit(ctx, Event{Kind: EventRestartWarning, ID: inst.ID, Title: inst.Title, Message: warning})
@@ -206,7 +206,7 @@ func (d *sessionData) restartAll(ctx context.Context, in SessionRestartIn) (*Res
 		inst.LastStartedAt = time.Now()
 		restarted = append(restarted, inst.ID)
 
-		warning := strings.TrimSpace(inst.ConsumeCodexRestartWarning() + "\n" + inst.ConductorRecoveryWarning())
+		warning := strings.TrimSpace(inst.ConsumeCodexRestartWarning() + "\n" + inst.SpawnWarning())
 		if warning != "" {
 			Warn(ctx, warning)
 			Emit(ctx, Event{Kind: EventRestartWarning, ID: inst.ID, Title: inst.Title, Message: warning})

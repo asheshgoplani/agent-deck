@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -106,6 +107,7 @@ type StorageData struct {
 // InstanceData represents the serializable session data
 type InstanceData struct {
 	ID                 string `json:"id"`
+	TransferID         string `json:"transfer_id,omitempty"` // idempotency key for a cross-host move
 	Title              string `json:"title"`
 	ProjectPath        string `json:"project_path"`
 	GroupPath          string `json:"group_path"`
@@ -114,6 +116,9 @@ type InstanceData struct {
 	IsConductor        bool   `json:"is_conductor,omitempty"`         // True if this session is a conductor orchestrator
 	NoTransitionNotify bool   `json:"no_transition_notify,omitempty"` // Suppress transition event dispatch
 	TitleLocked        bool   `json:"title_locked,omitempty"`         // #697: block Claude session-name sync into Title
+
+	TransferFingerprint string `json:"-"`
+
 	// Acknowledged and AcknowledgedAt carry the user's "seen" mark from the
 	// acknowledged columns into a rebuilt session, so a reload does not undo it.
 	Acknowledged   bool      `json:"-"`
@@ -123,6 +128,8 @@ type InstanceData struct {
 	ConductorName string `json:"conductor_name,omitempty"`
 	// ReportsTo mirrors Instance.ReportsTo (tool_data extras zone, issue #3165).
 	ReportsTo string `json:"reports_to,omitempty"`
+	// ForkedFrom mirrors Instance.ForkedFrom (tool_data extras zone, issue #3639).
+	ForkedFrom string `json:"forked_from,omitempty"`
 	// SubcommandPassthrough mirrors Instance.SubcommandPassthrough (#1821).
 	// Persisted via the tool_data extras zone (see
 	// applySubcommandPassthrough), not a dedicated SQL column, so
@@ -355,7 +362,42 @@ type Storage struct {
 // If profile is empty, uses the effective profile (from env var or config).
 // Automatically runs migration from old layout if needed, then opens SQLite.
 // If sessions.json exists and state.db is empty, auto-migrates data.
+//
+// Whether a missing named profile is created depends on the process: the
+// library default creates it, and the agent-deck CLI calls
+// RequireExistingProfiles so only commands that open with OpenStorage and
+// MayCreateProfile can create one.
 func NewStorageWithProfile(profile string) (*Storage, error) {
+	create, report := implicitProfileCreation()
+	st, err := OpenStorage(profile, create)
+	if err != nil && report != nil {
+		name, resolveErr := ResolveProfileForStorageQuiet(profile)
+		if resolveErr != nil {
+			name = profile
+		}
+		report(name, err)
+	}
+	return st, err
+}
+
+// OpenStorage opens a profile's store. With ExistingProfileOnly a named
+// profile without a store is an *UnknownProfileError (or, when its store
+// sits under the other data root, the ErrStoreExistsElsewhere error) and
+// nothing is created: no directory, no database. The default profile is
+// always created on first use.
+//
+// When the process installed SanitizeStorageErrors, the text of every error
+// returned here goes through that one function; errors.Is and errors.As
+// still see the original error.
+func OpenStorage(profile string, create ProfileCreation) (*Storage, error) {
+	st, err := openStorage(profile, create)
+	if err != nil {
+		return nil, sanitizeStorageError(err)
+	}
+	return st, nil
+}
+
+func openStorage(profile string, create ProfileCreation) (*Storage, error) {
 	// Run profile layout migration if needed (safe to call multiple times)
 	needsMigration, err := NeedsMigration()
 	if err != nil {
@@ -383,22 +425,49 @@ func NewStorageWithProfile(profile string) (*Storage, error) {
 		return nil, err
 	}
 
-	// A brand-new store is only created when the profile has no store under
-	// the other data root (stray XDG store incidents, 2026-09-19/20).
-	if err := guardNewProfileStore(effectiveProfile, profileDir); err != nil {
-		return nil, err
-	}
-
-	// Ensure directory exists with secure permissions (0700 = owner only)
-	if err := os.MkdirAll(profileDir, 0700); err != nil {
-		return nil, fmt.Errorf("failed to create storage directory: %w", err)
-	}
-
-	// Open SQLite database
 	dbPath := filepath.Join(profileDir, "state.db")
-	db, err := statedb.Open(dbPath)
+	var db *statedb.StateDB
+	hasDB, hasJSON, err := profileStoreState(profileDir)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open state database: %w", err)
+		return nil, fmt.Errorf("checking profile %q: %w", effectiveProfile, err)
+	}
+	switch {
+	case hasDB && create == ExistingProfileOnly && effectiveProfile != DefaultProfile:
+		// Never recreate a store removed after the check above.
+		if db, err = statedb.OpenExisting(dbPath); err != nil {
+			if _, statErr := os.Stat(dbPath); errors.Is(statErr, fs.ErrNotExist) {
+				return nil, unknownProfileError(effectiveProfile, profileDir)
+			}
+			return nil, fmt.Errorf("failed to open state database: %w", err)
+		}
+	case !hasDB && !hasJSON && create == ExistingProfileOnly && effectiveProfile != DefaultProfile:
+		return nil, unknownProfileError(effectiveProfile, profileDir)
+	default:
+		// A brand-new store is only created when the profile has no store
+		// under the other data root (stray XDG store incidents, 2026-09-19/20).
+		if err := guardNewProfileStore(effectiveProfile, profileDir); err != nil {
+			return nil, err
+		}
+
+		// Ensure directory exists with secure permissions (0700 = owner only)
+		if err := os.MkdirAll(profileDir, 0700); err != nil {
+			return nil, fmt.Errorf("failed to create storage directory: %w", err)
+		}
+
+		// Open SQLite database. A pre-SQLite sessions.json still migrates
+		// into a new state.db below; that profile already existed.
+		// Schedule the creation notice as soon as this open created the file:
+		// a concurrent opener racing the first WAL switch can return
+		// SQLITE_BUSY after the file is already on disk, and skipping the
+		// notice there would leave no caller announcing the new profile.
+		var created bool
+		db, created, err = statedb.OpenCreating(dbPath)
+		if created && !hasJSON && effectiveProfile != DefaultProfile {
+			defer reportProfileCreated(effectiveProfile)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to open state database: %w", err)
+		}
 	}
 
 	// Create tables if they don't exist.
@@ -460,6 +529,59 @@ func NewStorageWithProfile(profile string) (*Storage, error) {
 // state, or checkpointing WAL files.
 func NewReadOnlyStorageWithProfile(profile string) (*Storage, error) {
 	return newReadOnlyStorageWithProfile(profile, statedb.OpenReadOnly)
+}
+
+// DoctorInstances reads the selected profile without initializing storage,
+// running startup cleanup or migrating pending sessions.json rows.
+func DoctorInstances(profile string) ([]*Instance, error) {
+	effective, err := ResolveProfileForStorage(profile)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := GetProfileDir(effective)
+	if err != nil {
+		return nil, err
+	}
+	storage, err := newReadOnlyStorageWithProfile(effective, statedb.OpenReadOnlyNoCreate)
+	if err == nil {
+		instances, err := storage.Load()
+		_ = storage.Close()
+		if err != nil || len(instances) != 0 {
+			return instances, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	// The JSON migration imports tmux names when SQLite has no instances.
+	// Only the names are needed to distinguish tracked tmux sessions.
+	path := filepath.Join(dir, "sessions.json")
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) && storage != nil {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, os.ErrInvalid
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var data struct {
+		Instances []struct {
+			Name string `json:"tmux_session"`
+		}
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, err
+	}
+	var instances []*Instance
+	for _, row := range data.Instances {
+		instances = append(instances, &Instance{tmuxSession: &tmux.Session{Name: row.Name}})
+	}
+	return instances, nil
 }
 
 // NewLiveReadOnlyStorageWithProfile reads committed WAL state for authoritative
@@ -993,6 +1115,10 @@ var ErrInsertNotPersistent = errors.New("insert not persistent: row dropped by c
 // InsertSessionAndVerify inserts one new snapshot and verifies its presence.
 // The insert and optional groups commit together. Missing rows are reported to
 // the caller; retrying an UPSERT here would undo another writer's deletion.
+var insertSessionVerifyExists = func(s *Storage, id string) (bool, error) {
+	return s.InstanceExists(id)
+}
+
 func (s *Storage) InsertSessionAndVerify(newInstance *Instance, groupTree *GroupTree) error {
 	if newInstance == nil {
 		return fmt.Errorf("nil instance")
@@ -1006,7 +1132,7 @@ func (s *Storage) InsertSessionAndVerify(newInstance *Instance, groupTree *Group
 	// committed liveness observation instead of aborting. The instance the
 	// launch goes on to report must describe that merged row.
 	adoptCommittedLiveness(newInstance, rows[0])
-	exists, err := s.InstanceExists(newInstance.ID)
+	exists, err := insertSessionVerifyExists(s, newInstance.ID)
 	if err != nil {
 		return fmt.Errorf("verify insert of %s: %w", newInstance.ID, err)
 	}
@@ -1335,6 +1461,8 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		applyConductorName(m, inst.storedConductorName())
 		// Issue #3165: the launcher this session reports to.
 		applyReportsTo(m, inst.ReportsTo, inst.reportsToCleared)
+		// #3639: the session this one was forked from. Never cleared.
+		applyForkedFrom(m, inst.ForkedFrom)
 		// #2260: the per-session context-level override lives in the same extras
 		// zone so a restart from any process honours `session set ... context-level`.
 		applyToolDataString(m, toolDataContextLevelKey, inst.ContextLevel)
@@ -1397,7 +1525,14 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		}
 		applyDevinSessionID(m, devinSID)
 		applyDevinDetectedAt(m, devinDetectedAt)
-		applyCrossHarnessLineage(m, inst.SupersededBy, inst.Supersedes)
+		applyToolDataString(m, "transfer_id", inst.TransferID)
+		applyToolDataString(m, "transfer_fingerprint", inst.TransferFingerprint)
+		if len(inst.transferManifest) != 0 {
+			m["transfer_manifest"] = inst.transferManifest
+		}
+		// The TUI saves the live pointers the switch worker updates, so read
+		// the successor under its lock (#3639).
+		applyCrossHarnessLineage(m, inst.SupersededByThreadSafe(), inst.Supersedes)
 		return true
 	})
 
@@ -1821,6 +1956,8 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 		inst := &Instance{
 			storageProfile:               s.profile,
 			ID:                           instData.ID,
+			TransferID:                   instData.TransferID,
+			TransferFingerprint:          instData.TransferFingerprint,
 			Title:                        termtext.Clean(instData.Title),
 			ProjectPath:                  projectPath,
 			GroupPath:                    groupPath,
@@ -1888,6 +2025,7 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 			IdentityInjectionDisabled:    instData.IdentityInjectionDisabled,
 			ConductorName:                instData.ConductorName,
 			ReportsTo:                    instData.ReportsTo,
+			ForkedFrom:                   instData.ForkedFrom,
 			ContextLevel:                 instData.ContextLevel,
 			InstructionsFiles:            instData.InstructionsFiles,
 			QueuedMessage:                instData.QueuedMessage,

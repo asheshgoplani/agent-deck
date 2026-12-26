@@ -65,6 +65,10 @@ func folderTrustAllowed(inst *Instance, dir string) string {
 // folderWithin reports whether path is root or below it, comparing cleaned
 // absolute paths and, where they exist, their symlink-resolved forms.
 func folderWithin(path, root string) bool {
+	return folderWithinWithCase(path, root, false)
+}
+
+func folderWithinWithCase(path, root string, foldCase bool) bool {
 	if path == "" || root == "" {
 		return false
 	}
@@ -81,13 +85,20 @@ func folderWithin(path, root string) bool {
 	}
 	for _, p := range norm(path) {
 		for _, r := range norm(root) {
-			rel, err := filepath.Rel(r, p)
+			rel, err := folderRelativePath(r, p, foldCase)
 			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func folderRelativePath(root, path string, foldCase bool) (string, error) {
+	if foldCase {
+		root, path = strings.ToLower(root), strings.ToLower(path)
+	}
+	return filepath.Rel(root, path)
 }
 
 // folderTrustSkipped logs a pre-seed that the rule refused.

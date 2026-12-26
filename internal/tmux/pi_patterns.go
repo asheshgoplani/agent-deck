@@ -1,6 +1,9 @@
 package tmux
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // piBusyPatternContent blanks complete fenced examples while preserving line
 // positions in the original 25-line tail window. An unmatched fence is left intact:
@@ -155,4 +158,84 @@ func isPiComposerBorder(line string) bool {
 		return isPiComposerRule(strings.TrimSpace(before) + strings.TrimSpace(after))
 	}
 	return false
+}
+
+// piTitledBorder is a border with a banner on it ("── ⠴ Working ──").
+var piTitledBorder = regexp.MustCompile(`^──+ \S.* ──+$`)
+
+// PiInputRows returns the rows between the last two borders of a pi screen,
+// however many: pi draws its input box there, and each of its questions and
+// lists in place of the box. ok is false when the screen does not end with
+// such a pair, as when a question is taller than the window. scrolled reports
+// a box that shows only a part of its text ("─── ↑ 3 more ───"). content must
+// be ANSI-stripped.
+func PiInputRows(content string) (rows []string, scrolled, ok bool) {
+	piInputBoxes(content, func(r []string, s bool) bool {
+		rows, scrolled, ok = r, s, true
+		return true
+	})
+	return rows, scrolled, ok
+}
+
+// PiInputHolds reports whether is accepts the rows of pi's input box. A typed
+// text can have a line that looks like a border, so every upper border counts.
+func PiInputHolds(content string, is func(rows []string) bool) bool {
+	return piInputBoxes(content, func(rows []string, _ bool) bool { return is(rows) })
+}
+
+// piInputBoxes calls yield with the rows between the last border and each
+// border above it, from the nearest on, until it returns true.
+func piInputBoxes(content string, yield func(rows []string, scrolled bool) bool) bool {
+	lines := strings.Split(strings.TrimRight(content, " \n"), "\n")
+	nonBlank := 0
+	for lower := len(lines) - 1; lower > 0 && nonBlank < 16; lower-- {
+		if strings.TrimSpace(lines[lower]) == "" {
+			continue
+		}
+		nonBlank++
+		if !isPiComposerBorder(lines[lower]) {
+			continue
+		}
+		found := false
+		for upper := lower - 2; upper >= 0; upper-- {
+			if isPiComposerBorder(lines[upper]) || piTitledBorder.MatchString(strings.TrimSpace(lines[upper])) {
+				found = true
+				if yield(lines[upper+1:lower], strings.ContainsAny(lines[upper]+lines[lower], "↑↓")) {
+					return true
+				}
+			}
+		}
+		if found {
+			return false
+		}
+	}
+	return false
+}
+
+// PiEditorBody returns the rows inside pi's editor box (piComposerBoxVisible's
+// shape: two editor borders, 1..12 rows between them, the lower border among
+// the last 8 non-blank lines) and whether such a box is on screen. The
+// bottom-most box wins. content must be ANSI-stripped.
+func PiEditorBody(content string) ([]string, bool) {
+	lines := strings.Split(content, "\n")
+	end := len(lines) - 1
+	for end >= 0 && strings.TrimSpace(lines[end]) == "" {
+		end--
+	}
+	nonBlank := 0
+	for lower := end; lower > 0 && nonBlank < 8; lower-- {
+		if strings.TrimSpace(lines[lower]) == "" {
+			continue
+		}
+		nonBlank++
+		if !isPiComposerBorder(lines[lower]) {
+			continue
+		}
+		for upper := lower - 1; upper >= 0 && lower-upper-1 <= 12; upper-- {
+			if isPiComposerBorder(lines[upper]) && lower-upper-1 >= 1 {
+				return lines[upper+1 : lower], true
+			}
+		}
+	}
+	return nil, false
 }

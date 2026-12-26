@@ -40,7 +40,7 @@ func seedWaitingSessions(t *testing.T, seeds []waitingSeed) (string, map[string]
 	if err := os.MkdirAll(project, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	dbPath, err := session.GetDBPathForProfile("ch_support_test")
+	dbPath, err := session.GetDBPathForProfile(cliTestProfile)
 	if err != nil {
 		t.Fatal(err)
 	}

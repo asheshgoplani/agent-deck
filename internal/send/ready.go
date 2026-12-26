@@ -24,7 +24,7 @@ const DefaultAgentReadyTimeout = 10 * time.Minute
 // input component remounts. Because the send is a single tmux send-keys of the
 // whole message, what survives is a *tail*: the caller then presses Enter on a
 // fragment, the agent answers the fragment, and the session looks entirely
-// healthy afterwards. verifyPromptConsumedAfterLaunchAttributed cannot catch it either -
+// healthy afterwards. verifyPromptConsumedAfterLaunch cannot catch it either -
 // it polls until the composer is rendered and holds no draft, i.e. until
 // *something* was submitted, and never compares what landed against what was
 // sent, so a submitted fragment reads as a clean delivery.
@@ -289,6 +289,9 @@ func paneShowsReadyPrompt(target AgentReadyChecker, tool string, gates PromptGat
 	}
 	if gates.ClaudeComposer {
 		return HasCurrentComposerPrompt(content)
+	}
+	if ready, known := readyInputBox(tool, content); known {
+		return ready
 	}
 	return tmux.NewPromptDetector(tool).HasPrompt(content)
 }

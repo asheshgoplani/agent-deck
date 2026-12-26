@@ -1,9 +1,11 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -26,7 +28,9 @@ func renderPills(labels []string, cursor int, indent string, width int) string {
 		if i == cursor {
 			style = selected
 		}
-		buttons[i] = style.Render(label)
+		// A pill label can be a tool name a session carries (set over
+		// the web) or a config icon: clean it where it is drawn.
+		buttons[i] = style.Render(termtext.CleanField(label))
 	}
 	separator := lipgloss.NewStyle().Background(ColorSurface).Render(" ")
 	if width > 0 {
@@ -35,15 +39,27 @@ func renderPills(labels []string, cursor int, indent string, width int) string {
 	return indent + strings.Join(buttons, separator)
 }
 
-// toolPillLabels resolves tool names and custom icons once for both dialogs.
+// toolPillLabels resolves tool names and custom icons when a dialog prepares
+// its options. Resolving Cursor can scan PATH, so keep this out of View.
 func toolPillLabels(presets []string) []string {
+	cursorLabel := ""
+	if slices.Contains(presets, "cursor") {
+		cursorLabel = displayCommandPreset("cursor")
+	}
+	return toolPillLabelsWithCursor(presets, cursorLabel)
+}
+
+func toolPillLabelsWithCursor(presets []string, cursorLabel string) []string {
 	labels := make([]string, len(presets))
 	for i, cmd := range presets {
 		if cmd == "" {
 			labels[i] = "shell"
 			continue
 		}
-		labels[i] = displayCommandPreset(cmd)
+		labels[i] = cmd
+		if cmd == "cursor" && cursorLabel != "" {
+			labels[i] = cursorLabel
+		}
 		if def := session.GetToolDef(cmd); def != nil && def.Icon != "" {
 			labels[i] = def.Icon + " " + labels[i]
 		}
@@ -81,7 +97,9 @@ func renderToolPillsMarked(labels []string, cursor int, missing []bool, indent s
 		case gone:
 			style = grey
 		}
-		buttons[i] = style.Render(label)
+		// A pill label can be a tool name a session carries (set over
+		// the web) or a config icon: clean it where it is drawn.
+		buttons[i] = style.Render(termtext.CleanField(label))
 	}
 	separator := lipgloss.NewStyle().Background(ColorSurface).Render(" ")
 	if width > 0 {

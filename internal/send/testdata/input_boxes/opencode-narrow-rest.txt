@@ -1,0 +1,30 @@
+
+  ┃
+  ┃  say hello by hand
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 1.9s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · lab lab
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/lab/homexxxxxxxxxxxxxxxx/proj   2  ctrl+p commands
+

@@ -1,0 +1,20 @@
+ message.
+
+ ❯ please run it mk46n4_60x20
+
+   Running commands
+
+ ──────────────────────────────────────────────────────────
+   ▶ Run this command?
+
+   cwd: /tmp/lab/home-kimi-46-60x20/proj
+   $ touch /tmp/lab/made-mk46n4_60x20
+     make a file
+
+   ▶ 1. Approve once
+     2. Approve for this session
+     3. Reject
+     4. Reject with feedback
+
+   ↑/↓ select · 1/2/3/4 choose · ↵ confirm
+ ──────────────────────────────────────────────────────────

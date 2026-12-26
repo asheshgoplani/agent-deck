@@ -47,18 +47,18 @@ func useRealDebugLog(t *testing.T, first string) (appendLine func(string)) {
 // when debug.log changed between the preview and the send.
 func TestFeedbackReport_IssueFilesExactlyThePreview(t *testing.T) {
 	env := setupReportTest(t, true, "ok", "ok")
-	appendLog := useRealDebugLog(t, "first log line seen in the preview")
+	appendLog := useRealDebugLog(t, `level=WARN msg="private first message" component=session`)
 
 	dry, code := runReport(t, issuereport.KindBug, "", append([]string{"--json", "--dry-run"}, bugArgs...)...)
 	if code != 0 {
 		t.Fatalf("dry run exit %d\n%s", code, dry)
 	}
 	preview := decodeReportJSON(t, dry)
-	if !strings.Contains(preview["body"].(string), "first log line seen in the preview") {
-		t.Fatalf("preview lacks the log line:\n%s", preview["body"])
+	if body := preview["body"].(string); !strings.Contains(body, "level=WARN component=session") || strings.Contains(body, "private first message") {
+		t.Fatalf("expected only log metadata in the preview:\n%s", preview["body"])
 	}
 
-	appendLog("second log line written after the preview")
+	appendLog(`level=ERROR msg="second message after the preview" component=ui`)
 	feedbackCollectDiagnostics = func(string, int) issuereport.Diagnostics {
 		t.Error("--issue rebuilt the issue (read diagnostics again)")
 		return issuereport.Diagnostics{}
@@ -333,5 +333,53 @@ func TestFeedbackReport_HugePreviewSends(t *testing.T) {
 	}
 	if sent, ok := env.sentBody(); !ok || sent != body {
 		t.Fatalf("gh body differs from the preview (sent %d bytes, shown %d)", len(sent), len(body))
+	}
+}
+
+func TestIssue3695SSHDryRunAndMacReplay(t *testing.T) {
+	env := setupReportTest(t, false, "", "")
+	dir := filepath.Join(os.Getenv("HOME"), ".ssh")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const marker = "solar9private"
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte("Host * !"+marker), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []issuereport.Kind{issuereport.KindBug, issuereport.KindIdea} {
+		args := []string{"--dry-run", "--title", marker, "--what", marker, "--surface", "mac app"}
+		plain, code := runReport(t, kind, "", args...)
+		if code != 0 || strings.Contains(plain, marker) {
+			t.Errorf("%s plain preview failed privacy check (exit %d)", kind, code)
+		}
+		out, code := runReport(t, kind, "", append(args, "--json")...)
+		if code != 0 || strings.Contains(out, marker) {
+			t.Errorf("%s JSON preview failed privacy check (exit %d)", kind, code)
+		}
+		replay, code := runReport(t, kind, out, "--dry-run", "--json", "--issue", "-")
+		if code != 0 || strings.Contains(replay, marker) || replay != out {
+			t.Errorf("%s Mac replay failed privacy or equality check (exit %d)", kind, code)
+		}
+	}
+	if len(env.fileOpts) != 0 {
+		t.Fatal("dry run tried to file")
+	}
+}
+
+func TestIssue3695SSHFollowUp(t *testing.T) {
+	setupReportTest(t, false, "", "")
+	le := setupLoopTest(t)
+	recordFixable(t, le)
+	dir := filepath.Join(le.home, ".ssh")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const marker = "solar9private"
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte("Host * !"+marker), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, code := runFixed(t, "", "9002", "--not-fixed", "--comment", marker, "--dry-run", "--json")
+	if code != 0 || strings.Contains(out, marker) {
+		t.Errorf("follow-up failed privacy check (exit %d)", code)
 	}
 }

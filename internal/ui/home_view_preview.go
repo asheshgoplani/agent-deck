@@ -15,6 +15,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/provider"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/sysinfo"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -61,7 +62,7 @@ func renderToolStatusLine(b *strings.Builder, sessionID string, detectedAt time.
 		b.WriteString("\n")
 
 		b.WriteString(labelStyle.Render("Session: "))
-		b.WriteString(valueStyle.Render(sessionID))
+		b.WriteString(valueStyle.Render(termtext.CleanField(sessionID)))
 		b.WriteString("\n")
 	} else if threeState && detectedAt.IsZero() {
 		statusStyle := lipgloss.NewStyle().Foreground(ColorYellow)
@@ -94,8 +95,12 @@ func renderDetectedAtLine(b *strings.Builder, detectedAt time.Time) {
 
 // renderLaunchModelInfoLines renders the per-session model/version override,
 // or an explicit tool-default marker when the tool supports model selection.
-func renderLaunchModelInfoLines(b *strings.Builder, inst *session.Instance) {
-	if inst == nil || !session.SupportsLaunchModel(inst.Tool) {
+//
+// #3639: the tool, the options blob a web PATCH replaces and the launch
+// command all come from f, the draw's non-blocking copy (Home.sessionFields);
+// ok false (no copy) leaves the lines out.
+func renderLaunchModelInfoLines(b *strings.Builder, inst *session.Instance, f session.DisplayFields, ok bool) {
+	if inst == nil || !ok || !session.SupportsLaunchModel(f.Tool) {
 		return
 	}
 
@@ -103,7 +108,7 @@ func renderLaunchModelInfoLines(b *strings.Builder, inst *session.Instance) {
 	valueStyle := lipgloss.NewStyle().Foreground(ColorAccent)
 	dimStyle := lipgloss.NewStyle().Foreground(ColorText).Italic(true)
 
-	info := inst.LaunchModelInfo()
+	info := inst.LaunchModelInfoWith(f)
 	if info.ModelID == "" {
 		b.WriteString(labelStyle.Render("Model:   "))
 		b.WriteString(dimStyle.Render("tool default"))
@@ -116,17 +121,17 @@ func renderLaunchModelInfoLines(b *strings.Builder, inst *session.Instance) {
 		model = info.ModelID
 	}
 	b.WriteString(labelStyle.Render("Model:   "))
-	b.WriteString(valueStyle.Render(model))
+	b.WriteString(valueStyle.Render(termtext.CleanField(model)))
 	b.WriteString("\n")
 
 	if info.Version != "" {
 		b.WriteString(labelStyle.Render("Version: "))
-		b.WriteString(valueStyle.Render(info.Version))
+		b.WriteString(valueStyle.Render(termtext.CleanField(info.Version)))
 		b.WriteString("\n")
 	}
 
 	b.WriteString(labelStyle.Render("Model ID:"))
-	b.WriteString(valueStyle.Render(" " + info.ModelID))
+	b.WriteString(valueStyle.Render(" " + termtext.CleanField(info.ModelID)))
 	b.WriteString("\n")
 }
 
@@ -340,6 +345,10 @@ func (h *Home) renderRemotePreview(item session.Item, width, height int) string 
 	b.WriteString("\n\n")
 
 	dimStyle := lipgloss.NewStyle().Foreground(ColorTextDim)
+	// #3639: a remote fork names its origin on the same remote.
+	if line := h.remoteForkOriginLine(item.RemoteName, rs); line != "" {
+		b.WriteString(dimStyle.Render(truncateDisplay(line, max(0, width-4), "…")) + "\n")
+	}
 	b.WriteString(dimStyle.Render("Remote:  ") + item.RemoteName + "\n")
 	b.WriteString(dimStyle.Render("Path:    ") + rs.Path + "\n")
 	if rs.Tool != "" {
@@ -411,6 +420,8 @@ func (h *Home) renderLaunchingState(inst *session.Instance, width int, startTime
 
 	// Check if this is a resume operation (vs new launch)
 	_, isResuming := h.resumingSessions[inst.ID]
+	// #3639: the tool as a non-blocking copy, never the live field.
+	launchTool := h.sessionTool(inst)
 
 	// Braille spinner frames - creates smooth rotation effect
 	spinnerFrames := []string{"⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"}
@@ -424,7 +435,7 @@ func (h *Home) renderLaunchingState(inst *session.Instance, width int, startTime
 		emoji = "🚀"
 	}
 
-	switch inst.Tool {
+	switch launchTool {
 	case "claude":
 		toolName = "Claude Code"
 		if isResuming {
@@ -687,16 +698,21 @@ func (h *Home) renderSessionInfoCard(inst *session.Instance, width, height int) 
 
 	var b strings.Builder
 
-	// Snapshot status/tool under read lock for thread safety
-	cardStatus := inst.GetStatusThreadSafe()
-	cardTool := inst.DisplayToolThreadSafe()
+	// One copy of the fields, never waiting on the session's lock (a status
+	// sweep or a web edit holds it) and never the live fields (#3639).
+	card, ok := h.sessionFields(inst)
+	if !ok {
+		card = session.DisplayFields{Title: inst.ID}
+	}
+	cardStatus := card.Status
+	cardTool := termtext.CleanField(card.DisplayTool)
 
 	// Header with tool icon
 	icon := ToolIcon(cardTool)
 	header := lipgloss.NewStyle().
 		Bold(true).
 		Foreground(ColorAccent).
-		Render(fmt.Sprintf("%s %s", icon, inst.Title))
+		Render(fmt.Sprintf("%s %s", icon, termtext.CleanField(card.Title)))
 	b.WriteString(header)
 	b.WriteString("\n")
 	b.WriteString(strings.Repeat("─", max(0, min(width-4, 40))))
@@ -706,7 +722,7 @@ func (h *Home) renderSessionInfoCard(inst *session.Instance, width, height int) 
 	valueStyle := lipgloss.NewStyle().Foreground(ColorText)
 
 	// Path
-	b.WriteString(fmt.Sprintf("%s %s\n", labelStyle.Render("Path:"), valueStyle.Render(inst.ProjectPath)))
+	b.WriteString(fmt.Sprintf("%s %s\n", labelStyle.Render("Path:"), valueStyle.Render(termtext.CleanField(card.ProjectPath))))
 
 	// Status with color
 	var statusColor lipgloss.Color
@@ -721,7 +737,8 @@ func (h *Home) renderSessionInfoCard(inst *session.Instance, width, height int) 
 		statusColor = ColorTextDim
 	}
 	statusStyle := lipgloss.NewStyle().Foreground(statusColor)
-	b.WriteString(fmt.Sprintf("%s %s\n", labelStyle.Render("Status:"), statusStyle.Render(processExitLabel(string(cardStatus), inst.CachedSubstate(), inst.ExitCode()))))
+	cardSub, cardExit, _ := h.sessionDrawProcessState(inst) // never waits (#3639)
+	b.WriteString(fmt.Sprintf("%s %s\n", labelStyle.Render("Status:"), statusStyle.Render(processExitLabel(string(cardStatus), cardSub, cardExit))))
 
 	// Tool
 	b.WriteString(fmt.Sprintf("%s %s\n", labelStyle.Render("Tool:"), valueStyle.Render(cardTool)))
@@ -735,15 +752,15 @@ func (h *Home) renderSessionInfoCard(inst *session.Instance, width, height int) 
 	}
 
 	// Session ID (if available) - Claude, Gemini, OpenCode, or generic (Hermes/custom tools)
-	sessionID := inst.ClaudeSessionID
+	sessionID := card.ClaudeSessionID
 	if sessionID == "" {
-		sessionID = inst.GeminiSessionID
+		sessionID = card.GeminiSessionID
 	}
 	if sessionID == "" {
-		sessionID = inst.OpenCodeSessionID
+		sessionID = card.OpenCodeSessionID
 	}
-	if sessionID == "" {
-		sessionID = inst.GetGenericSessionID()
+	if sessionID == "" && ok {
+		sessionID = inst.GenericSessionIDWith(card) // scope from the copy (#3639)
 	}
 	if sessionID != "" {
 		shortID := sessionID
@@ -831,10 +848,11 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			h.previewCacheMu.RLock()
 			preview := h.previewCache[key]
 			h.previewCacheMu.RUnlock()
-			return renderEmbeddedTerminal(
-				item.RemoteSession.Title,
+			return renderEmbeddedTerminalOrigin(
+				termtext.CleanField(item.RemoteSession.Title),
 				item.RemoteSession.Status,
 				item.RemoteSession.DisplayTool()+" · "+item.RemoteName,
+				h.remoteForkOriginLine(item.RemoteName, item.RemoteSession), // #3639
 				preview,
 				width,
 				height,
@@ -850,8 +868,16 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			key := remotePreviewCacheKey(item.RemoteName, item.RemoteSession.ID)
 			h.previewCacheMu.RLock()
 			preview := h.previewCache[key]
+			fromPane := h.previewFromPaneLocked(key)
 			h.previewCacheMu.RUnlock()
-			return h.renderDetachedTerminalContent(preview, width, height)
+			// #3639: a remote fork names its origin above its live terminal,
+			// as a local fork does.
+			if line := h.remoteForkOriginLine(item.RemoteName, item.RemoteSession); line != "" && height > 1 {
+				header := lipgloss.NewStyle().Foreground(ColorTextDim).Render(
+					fitCellWidth(truncateDisplay(line, max(1, width), "…"), max(1, width)))
+				return header + "\n" + h.renderDetachedTerminalContent(preview, fromPane, width, height-1)
+			}
+			return h.renderDetachedTerminalContent(preview, fromPane, width, height)
 		}
 		return h.renderRemotePreview(item, width, height)
 	}
@@ -897,6 +923,15 @@ func (h *Home) renderPreviewPane(width, height int) string {
 
 	// Session preview
 	selected := item.Session
+	// #3639: the selected session's stored fields as one copy, taken without
+	// waiting on its lock (a status sweep or a web edit holds it) and never
+	// read live: a web PATCH rewrites them from another goroutine. sf.Title,
+	// sf.Tool and the like are raw; they are cleaned where drawn.
+	sf, ok := h.sessionFields(selected)
+	if !ok {
+		sf = session.DisplayFields{Title: selected.ID}
+	}
+	sfOK := ok
 
 	// Compute preview cache key (window-aware)
 	pvKey := selected.ID
@@ -907,22 +942,30 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		h.previewCacheMu.RLock()
 		preview := h.previewCache[pvKey]
 		h.previewCacheMu.RUnlock()
-		return renderEmbeddedTerminal(
-			selected.Title,
-			string(selected.GetStatusThreadSafe()),
-			selected.DisplayToolThreadSafe(),
+		return renderEmbeddedTerminalOrigin(
+			termtext.CleanField(sf.Title),
+			string(sf.Status),
+			termtext.CleanField(sf.DisplayTool),
+			h.forkOriginLine(selected), // #3639
 			preview,
 			width,
 			height,
 			h.previewScrollOffset,
 		)
 	}
-	selectedStatus := selected.GetStatusThreadSafe()
+	selectedStatus := sf.Status
 	if h.embeddedLayout && selectedStatus != session.StatusStopped && selectedStatus != session.StatusError {
 		h.previewCacheMu.RLock()
 		preview := h.previewCache[pvKey]
+		fromPane := h.previewFromPaneLocked(pvKey)
 		h.previewCacheMu.RUnlock()
-		return h.renderDetachedTerminalContent(preview, width, height)
+		// #3639: a fork names its origin above its live terminal too.
+		if line := h.forkOriginLine(selected); line != "" && height > 1 {
+			header := lipgloss.NewStyle().Foreground(ColorTextDim).Render(
+				fitCellWidth(truncateDisplay(line, max(1, width), "…"), max(1, width)))
+			return header + "\n" + h.renderDetachedTerminalContent(preview, fromPane, width, height-1)
+		}
+		return h.renderDetachedTerminalContent(preview, fromPane, width, height)
 	}
 
 	// Session info header box
@@ -945,9 +988,11 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	}
 
 	// Header with session name and status
-	statusBadge := lipgloss.NewStyle().Foreground(statusColor).Render(statusIcon + " " + processExitLabel(string(selectedStatus), selected.CachedSubstate(), selected.ExitCode()))
+	selSub, selExit, selBG := h.sessionDrawProcessState(selected) // never waits (#3639)
+	statusBadge := lipgloss.NewStyle().Foreground(statusColor).Render(statusIcon + " " + processExitLabel(string(selectedStatus), selSub, selExit))
 	nameStyle := lipgloss.NewStyle().Bold(true).Foreground(ColorAccent)
-	b.WriteString(nameStyle.Render(selected.Title))
+	// A stored title goes to the terminal: escape sequences go whole.
+	b.WriteString(nameStyle.Render(termtext.CleanField(sf.Title)))
 	b.WriteString("  ")
 	b.WriteString(statusBadge)
 	b.WriteString("\n")
@@ -955,7 +1000,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	// Issue #2473: a session running because of background work (a Workflow,
 	// background agents, shells, a Monitor) at an empty prompt says what is
 	// running, right under the status. In-memory read; no capture.
-	if line := backgroundWorkLine(selected.BackgroundWork()); line != "" {
+	if line := backgroundWorkLine(selBG); line != "" {
 		b.WriteString(lipgloss.NewStyle().Foreground(ColorGreen).Render(truncateVisible(line, width-4)))
 		b.WriteString("\n")
 	}
@@ -966,15 +1011,20 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	// 2026-07-26 incident). Say what happened and what to do, right under the
 	// status, before anything else in the preview. Reads the in-memory mirror so
 	// the render path never touches the filesystem.
-	if selected.AuthHeldCached() {
+	if sf.AuthHeld {
 		b.WriteString(authHoldBannerLines(width))
 	}
 
 	// Info lines: path and activity time
 	infoStyle := lipgloss.NewStyle().Foreground(ColorText)
-	pathStr := truncatePath(selected.ProjectPath, width-4)
+	pathStr := truncatePath(termtext.CleanField(sf.ProjectPath), width-4)
 	b.WriteString(infoStyle.Render("📁 " + pathStr))
 	b.WriteString("\n")
+	// #3639: a fork names its origin, resolved live by id.
+	if line := h.forkOriginLine(selected); line != "" {
+		b.WriteString(infoStyle.Render(truncateDisplay(line, max(0, width-4), "…")))
+		b.WriteString("\n")
+	}
 
 	// Activity time - shows when session was last active. Composed with
 	// sessionActivityTime — the SAME formula as the row badge (issue #1846:
@@ -986,7 +1036,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		previewHookStatus = h.hookWatcher.GetHookStatus(selected.ID)
 	}
 	confirmedTs, confirmedObserved := selected.LastObservedActivity()
-	activityTime := sessionActivityTime(selected.CreatedAt, selected.LastStartedAt, selected.LastActivityAt(), selected.GetLastAccessedAtThreadSafe(), confirmedTs, confirmedObserved, previewHookStatus)
+	activityTime := sessionActivityTime(selected.CreatedAt, selected.LastStartedAt, sf.LastActivityAt, sf.LastAccessedAt, confirmedTs, confirmedObserved, previewHookStatus)
 	activityStr := formatRelativeTime(activityTime)
 	if selectedStatus == session.StatusRunning {
 		activityStr = "active now"
@@ -1012,12 +1062,12 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		Foreground(ColorBg).
 		Background(ColorPurple).
 		Padding(0, 1).
-		Render(selected.DisplayToolThreadSafe())
+		Render(termtext.CleanField(sf.DisplayTool))
 	groupBadge := lipgloss.NewStyle().
 		Foreground(ColorBg).
 		Background(ColorCyan).
 		Padding(0, 1).
-		Render(selected.GroupPath)
+		Render(termtext.CleanField(selected.GroupPath)) // moved under instancesMu, not Instance.mu
 	b.WriteString(toolBadge)
 	b.WriteString(" ")
 	b.WriteString(groupBadge)
@@ -1047,7 +1097,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		// Branch
 		if selected.WorktreeBranch != "" {
 			b.WriteString(wtLabelStyle.Render("Branch:  "))
-			b.WriteString(wtBranchStyle.Render(selected.WorktreeBranch))
+			b.WriteString(wtBranchStyle.Render(termtext.CleanField(selected.WorktreeBranch)))
 			b.WriteString("\n")
 		}
 
@@ -1113,7 +1163,8 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		mrLabelStyle := lipgloss.NewStyle().Foreground(ColorText)
 		mrValueStyle := lipgloss.NewStyle().Foreground(ColorText)
 
-		for i, p := range selected.AllProjectPaths() {
+		// The first path from the copy: a web edit writes it (#3639).
+		for i, p := range append([]string{sf.ProjectPath}, selected.AdditionalPaths...) {
 			label := fmt.Sprintf("  %d. ", i+1)
 			b.WriteString(mrLabelStyle.Render(label))
 			b.WriteString(mrValueStyle.Render(truncatePath(p, width-4-len(label))))
@@ -1129,7 +1180,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	}
 
 	// Claude-specific info (session ID and MCPs)
-	if session.IsClaudeCompatible(selected.Tool) {
+	if session.IsClaudeCompatible(sf.Tool) {
 		// Section divider for Claude info
 		claudeHeader := renderSectionDivider("Claude", width-4)
 		b.WriteString(claudeHeader)
@@ -1139,7 +1190,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		valueStyle := lipgloss.NewStyle().Foreground(ColorText)
 
 		// Status line
-		if selected.ClaudeSessionID != "" {
+		if sf.ClaudeSessionID != "" {
 			statusText, statusStyle := connectionStatusLine(selected.IsArchived(), selectedStatus)
 			b.WriteString(labelStyle.Render("Status:  "))
 			b.WriteString(statusStyle.Render(statusText))
@@ -1148,7 +1199,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			// Full session ID on its own line (kept even when archived/stopped so
 			// the conversation can be resumed)
 			b.WriteString(labelStyle.Render("Session: "))
-			b.WriteString(valueStyle.Render(selected.ClaudeSessionID))
+			b.WriteString(valueStyle.Render(termtext.CleanField(sf.ClaudeSessionID)))
 			b.WriteString("\n")
 		} else {
 			statusStyle := lipgloss.NewStyle().Foreground(ColorText)
@@ -1156,10 +1207,10 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			b.WriteString(statusStyle.Render("○ Not connected"))
 			b.WriteString("\n")
 		}
-		renderLaunchModelInfoLines(&b, selected)
+		renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 
 		// MCP servers - compact format with source indicators and sync status
-		mcpInfo := selected.GetMCPInfo()
+		mcpInfo := selected.MCPInfoWith(sf)
 		hasLoadedMCPs := len(selected.LoadedMCPNames) > 0
 		hasMCPs := mcpInfo != nil && mcpInfo.HasAny()
 
@@ -1194,7 +1245,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 
 			// Helper to add MCP with appropriate styling
 			addMCP := func(name, source string) {
-				label := name + " (" + source + ")"
+				label := termtext.CleanField(name) + " (" + termtext.CleanField(source) + ")"
 				if !hasLoadedMCPs {
 					// Old session without LoadedMCPNames - show all as normal (no sync info)
 					mcpParts = append(mcpParts, valueStyle.Render(label))
@@ -1218,7 +1269,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 				for _, mcp := range mcpInfo.LocalMCPs {
 					// Show source path if different from project path
 					sourceIndicator := "l"
-					if mcp.SourcePath != selected.ProjectPath {
+					if mcp.SourcePath != sf.ProjectPath {
 						// Show abbreviated path (just directory name)
 						sourceIndicator = "l:" + filepath.Base(mcp.SourcePath)
 					}
@@ -1231,7 +1282,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 				for _, name := range selected.LoadedMCPNames {
 					if !currentSet[name] {
 						// Still running but removed from config
-						mcpParts = append(mcpParts, staleStyle.Render(name+" ✕"))
+						mcpParts = append(mcpParts, staleStyle.Render(termtext.CleanField(name)+" ✕"))
 					}
 				}
 			}
@@ -1303,7 +1354,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		}
 
 		// Fork hint when session can be forked
-		if selected.CanFork() {
+		if selected.CanForkWith(sf) {
 			quickForkKey := h.actionKey(hotkeyQuickFork)
 			forkWithOptionsKey := h.actionKey(hotkeyForkWithOptions)
 			if quickForkKey != "" || forkWithOptionsKey != "" {
@@ -1327,7 +1378,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	}
 
 	// Gemini-specific info (session ID)
-	if selected.Tool == "gemini" {
+	if sf.Tool == "gemini" {
 		geminiHeader := renderSectionDivider("Gemini", width-4)
 		b.WriteString(geminiHeader)
 		b.WriteString("\n")
@@ -1335,31 +1386,31 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		labelStyle := lipgloss.NewStyle().Foreground(ColorText)
 		valueStyle := lipgloss.NewStyle().Foreground(ColorText)
 
-		if selected.GeminiSessionID != "" {
+		if sf.GeminiSessionID != "" {
 			statusText, statusStyle := connectionStatusLine(selected.IsArchived(), selectedStatus)
 			b.WriteString(labelStyle.Render("Status:  "))
 			b.WriteString(statusStyle.Render(statusText))
 			b.WriteString("\n")
 
 			b.WriteString(labelStyle.Render("Session: "))
-			b.WriteString(valueStyle.Render(selected.GeminiSessionID))
+			b.WriteString(valueStyle.Render(termtext.CleanField(sf.GeminiSessionID)))
 			b.WriteString("\n")
-			renderLaunchModelInfoLines(&b, selected)
+			renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 
 			// MCPs for Gemini (global only)
-			mcpInfo := selected.GetMCPInfo()
+			mcpInfo := selected.MCPInfoWith(sf)
 			renderSimpleMCPLine(&b, mcpInfo, width)
 		} else {
 			statusStyle := lipgloss.NewStyle().Foreground(ColorText)
 			b.WriteString(labelStyle.Render("Status:  "))
 			b.WriteString(statusStyle.Render("○ Not connected"))
 			b.WriteString("\n")
-			renderLaunchModelInfoLines(&b, selected)
+			renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 		}
 	}
 
 	// Cursor Agent CLI — MCP configuration for `cursor agent`
-	if selected.Tool == "cursor" {
+	if sf.Tool == "cursor" {
 		cursorHeader := renderSectionDivider("Cursor", width-4)
 		b.WriteString(cursorHeader)
 		b.WriteString("\n")
@@ -1369,14 +1420,14 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		b.WriteString(labelStyle.Render("Tool:    "))
 		b.WriteString(valueStyle.Render("Cursor Agent CLI"))
 		b.WriteString("\n")
-		renderLaunchModelInfoLines(&b, selected)
+		renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 
-		mcpInfo := selected.GetMCPInfo()
+		mcpInfo := selected.MCPInfoWith(sf)
 		renderSimpleMCPLine(&b, mcpInfo, width)
 	}
 
 	// OpenCode-specific info (session ID)
-	if session.CanonicalToolName(selected.Tool) == "opencode" {
+	if session.CanonicalToolName(sf.Tool) == "opencode" {
 		opencodeHeader := renderSectionDivider("OpenCode", width-4)
 		b.WriteString(opencodeHeader)
 		b.WriteString("\n")
@@ -1387,20 +1438,20 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		// Debug: log what value we're seeing
 		uiLog.Debug(
 			"opencode_rendering_preview",
-			slog.String("title", selected.Title),
-			slog.String("session_id", selected.OpenCodeSessionID),
+			slog.String("title", sf.Title),
+			slog.String("session_id", sf.OpenCodeSessionID),
 		)
 
-		if selected.OpenCodeSessionID != "" {
+		if sf.OpenCodeSessionID != "" {
 			statusText, statusStyle := connectionStatusLine(selected.IsArchived(), selectedStatus)
 			b.WriteString(labelStyle.Render("Status:  "))
 			b.WriteString(statusStyle.Render(statusText))
 			b.WriteString("\n")
 
 			b.WriteString(labelStyle.Render("Session: "))
-			b.WriteString(valueStyle.Render(selected.OpenCodeSessionID))
+			b.WriteString(valueStyle.Render(termtext.CleanField(sf.OpenCodeSessionID)))
 			b.WriteString("\n")
-			renderLaunchModelInfoLines(&b, selected)
+			renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 
 			// Show when session was detected
 			if !selected.OpenCodeDetectedAt.IsZero() {
@@ -1412,7 +1463,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			}
 
 			// Fork hint for OpenCode
-			if selected.CanFork() {
+			if selected.CanForkWith(sf) {
 				h.renderForkHintLine(&b)
 			}
 		} else {
@@ -1423,39 +1474,39 @@ func (h *Home) renderPreviewPane(width, height int) string {
 				b.WriteString(labelStyle.Render("Status:  "))
 				b.WriteString(statusStyle.Render("◐ Detecting session..."))
 				b.WriteString("\n")
-				renderLaunchModelInfoLines(&b, selected)
+				renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 			} else {
 				// Detection completed but no session found
 				statusStyle := lipgloss.NewStyle().Foreground(ColorText)
 				b.WriteString(labelStyle.Render("Status:  "))
 				b.WriteString(statusStyle.Render("○ No session found"))
 				b.WriteString("\n")
-				renderLaunchModelInfoLines(&b, selected)
+				renderLaunchModelInfoLines(&b, selected, sf, sfOK)
 			}
 		}
 
 		// opencode.json MCPs (project + ~/.config/opencode), as for Cursor (#3457).
-		renderSimpleMCPLine(&b, selected.GetMCPInfo(), width)
+		renderSimpleMCPLine(&b, selected.MCPInfoWith(sf), width)
 	}
 
 	// Codex-specific info (session ID, detection)
-	if selected.Tool == "codex" {
+	if sf.Tool == "codex" {
 		codexHeader := renderSectionDivider("Codex", width-4)
 		b.WriteString(codexHeader)
 		b.WriteString("\n")
 
-		renderToolStatusLine(&b, selected.CodexSessionID, selected.CodexDetectedAt, true, selected.IsArchived(), selected.Status)
-		renderLaunchModelInfoLines(&b, selected)
-		if selected.CodexSessionID != "" {
+		renderToolStatusLine(&b, sf.CodexSessionID, selected.CodexDetectedAt, true, selected.IsArchived(), sf.Status)
+		renderLaunchModelInfoLines(&b, selected, sf, sfOK)
+		if sf.CodexSessionID != "" {
 			renderDetectedAtLine(&b, selected.CodexDetectedAt)
 		}
 	}
 
 	// Custom tool info (tools defined in config.toml that aren't built-in)
-	if !session.IsClaudeCompatible(selected.Tool) && selected.Tool != "gemini" && selected.Tool != "opencode" &&
-		selected.Tool != "codex" {
-		if toolDef := session.GetToolDef(selected.Tool); toolDef != nil {
-			toolName := selected.Tool
+	if !session.IsClaudeCompatible(sf.Tool) && sf.Tool != "gemini" && sf.Tool != "opencode" &&
+		sf.Tool != "codex" {
+		if toolDef := session.GetToolDef(sf.Tool); toolDef != nil {
+			toolName := sf.Tool
 			if toolDef.Icon != "" {
 				toolName = toolDef.Icon + " " + toolName
 			}
@@ -1465,7 +1516,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 
 			labelStyle := lipgloss.NewStyle().Foreground(ColorText)
 
-			genericID := selected.GetGenericSessionID()
+			genericID := selected.GenericSessionIDWith(sf) // scope from the copy (#3639)
 			if genericID != "" {
 				statusText, statusStyle := connectionStatusLine(selected.IsArchived(), selectedStatus)
 				valueStyle := lipgloss.NewStyle().Foreground(ColorText)
@@ -1484,7 +1535,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			}
 
 			// Resume hint when tool supports restart with session resume
-			if selected.CanRestartGeneric() {
+			if selected.CanRestartGenericWith(sf) {
 				if restartKey := h.actionKey(hotkeyRestart); restartKey != "" {
 					hintStyle := lipgloss.NewStyle().Foreground(ColorText).Italic(true)
 					keyStyle := lipgloss.NewStyle().Foreground(ColorAccent).Bold(true)
@@ -1494,7 +1545,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 					b.WriteString("\n")
 				}
 			}
-			if selected.CanRestartFresh() {
+			if h.sessionCanRestartFresh(selected) {
 				if restartFreshKey := h.actionKey(hotkeyRestartFresh); restartFreshKey != "" {
 					hintStyle := lipgloss.NewStyle().Foreground(ColorText).Italic(true)
 					keyStyle := lipgloss.NewStyle().Foreground(ColorAccent).Bold(true)
@@ -1512,7 +1563,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	// Check preview settings for what to show
 	config, _ := session.LoadUserConfig()
 	showAnalytics := config != nil && config.GetShowAnalytics() &&
-		(session.IsClaudeCompatible(selected.Tool) || selected.Tool == "gemini")
+		(session.IsClaudeCompatible(sf.Tool) || sf.Tool == "gemini")
 	showOutput := config == nil || config.GetShowOutput() // Default to true if config fails
 	showNotes := config != nil && config.GetShowNotes()   // Default to false if config fails
 	notesOutputSplit := 0.33
@@ -1555,7 +1606,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			b.WriteString(dimStyle.Render(" Resume  - restart with session resume"))
 			b.WriteString("\n")
 		}
-		if selected.CanRestartFresh() {
+		if h.sessionCanRestartFresh(selected) {
 			if restartFreshKey := h.actionKey(hotkeyRestartFresh); restartFreshKey != "" {
 				b.WriteString("  ")
 				b.WriteString(keyStyle.Render(restartFreshKey))
@@ -1627,7 +1678,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		b.WriteString("\n\n")
 		b.WriteString(dimStyle.Render("Actions:"))
 		b.WriteString("\n")
-		if selected.CanRestartFresh() {
+		if h.sessionCanRestartFresh(selected) {
 			if restartFreshKey := h.actionKey(hotkeyRestartFresh); restartFreshKey != "" {
 				b.WriteString("  ")
 				b.WriteString(keyStyle.Render(restartFreshKey))
@@ -1717,7 +1768,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	// (We want to show the launch animation even if output is normally disabled)
 	if !showOutput && !isStartingUp {
 		// If analytics was also not shown, display session info card as fallback
-		hasNotesContent := strings.TrimSpace(selected.Notes) != "" ||
+		hasNotesContent := strings.TrimSpace(sf.Notes) != "" ||
 			(h.notesEditing && h.notesEditingSessionID == selected.ID)
 		if !showAnalytics && !hasNotesContent {
 			infoCard := h.renderSessionInfoCard(selected, width, height)
@@ -1772,7 +1823,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		timeSinceStart := time.Since(animationStartTime)
 
 		// Brief minimum to prevent flicker
-		if timeSinceStart < launchAnimationMinDuration(selected.Tool) {
+		if timeSinceStart < launchAnimationMinDuration(sf.Tool) {
 			if isMcpLoading {
 				showMcpLoadingAnimation = true
 			} else {
@@ -1793,7 +1844,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 				// Strip ANSI for reliable pattern matching
 				plainPreview := ansi.Strip(previewContent)
 
-				if session.IsClaudeCompatible(selected.Tool) || selected.Tool == "gemini" {
+				if session.IsClaudeCompatible(sf.Tool) || sf.Tool == "gemini" {
 					// Claude/Gemini ready indicators
 					agentReady := strings.Contains(plainPreview, "ctrl+c to interrupt") ||
 						strings.Contains(plainPreview, "No, and tell Claude what to do differently") ||
@@ -1804,7 +1855,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 						strings.Contains(plainPreview, "Thinking") ||
 						strings.Contains(plainPreview, "╭─")
 
-					if selected.Tool == "gemini" {
+					if sf.Tool == "gemini" {
 						agentReady = agentReady ||
 							strings.Contains(plainPreview, "▸") ||
 							strings.Contains(plainPreview, "gemini>")
@@ -2122,7 +2173,12 @@ func (h *Home) renderNotesSection(inst *session.Instance, width, maxLines int) s
 			notesBodyLines = 1
 		}
 
-		rawNotes := strings.TrimRight(inst.Notes, "\n")
+		// #3639: Notes as a non-blocking copy (a web PATCH edits them).
+		// Normalise line breaks first: a CR (alone or in CRLF) is a row break,
+		// never a stray control byte that could add rows after cleaning.
+		notesFields, _ := h.sessionFields(inst)
+		rawNotes := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(notesFields.Notes)
+		rawNotes = strings.TrimRight(rawNotes, "\n")
 		rawLines := strings.Split(rawNotes, "\n")
 		if len(rawLines) == 1 && strings.TrimSpace(rawLines[0]) == "" {
 			rawLines = nil
@@ -2137,7 +2193,9 @@ func (h *Home) renderNotesSection(inst *session.Instance, width, maxLines int) s
 				displayLines = rawLines[:notesBodyLines]
 			}
 			for _, line := range displayLines {
-				safe := stripControlCharsPreserveANSI(line)
+				// Only the theme supplies styling for stored notes.
+				// Match the editor's tab width before measuring the line.
+				safe := strings.ReplaceAll(termtext.CleanText(line), "\t", "    ")
 				// #937 v2: cellTruncate (not ansi.Truncate) is the truncation
 				// gate for pane content. ansi/uniseg miss keycap clusters
 				// (#️⃣ 0️⃣–9️⃣ *️⃣) — exactly the emoji @jennings reported
@@ -2254,6 +2312,8 @@ func remapANSIBackground(s, replacement string) string {
 // See internal/ui/cellwidth.go for the upstream disagreement that
 // motivates this shim.
 func truncatePath(path string, maxLen int) string {
+	// Paths can be set from the web or CLI; clean at draw time only.
+	path = termtext.CleanField(path)
 	pathWidth := cellWidth(path)
 	if pathWidth <= maxLen {
 		return path
@@ -2337,7 +2397,7 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 	headerStyle := lipgloss.NewStyle().
 		Foreground(ColorCyan).
 		Bold(true)
-	b.WriteString(headerStyle.Render("📁 " + group.Name))
+	b.WriteString(headerStyle.Render("📁 " + termtext.CleanField(group.Name)))
 	b.WriteString("\n\n")
 
 	// Archived cross-harness sources superseded by a "Restart with new
@@ -2362,7 +2422,13 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 	// Status breakdown with inline badges
 	running, waiting, idle, stopped, errored := 0, 0, 0, 0, 0
 	for _, sess := range visibleSessions {
-		switch statusBucket(sess.Status) {
+		// #3639: Status as a non-blocking copy; the sweep writes it under
+		// the session's lock. A busy session the snapshot lacks is skipped.
+		f, ok := h.sessionFields(sess)
+		if !ok {
+			continue
+		}
+		switch statusBucket(f.Status) {
 		case session.StatusRunning:
 			running++
 		case session.StatusWaiting:
@@ -2434,7 +2500,7 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 				}
 			}
 			b.WriteString("  ")
-			b.WriteString(repoBranchStyle.Render("• " + br.branch))
+			b.WriteString(repoBranchStyle.Render("• " + termtext.CleanField(br.branch)))
 			b.WriteString(dirtyMark)
 			b.WriteString("\n")
 		}
@@ -2462,10 +2528,12 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 				break
 			}
 
-			// Status icon
+			// Status icon. Title, tool and status are drawn without
+			// waiting on the member's lock (#1753), cleaned.
+			lbl := h.drawnLabel(sess)
 			statusIcon := "○"
 			statusColor := ColorTextDim
-			switch sess.Status {
+			switch lbl.status {
 			case session.StatusRunning:
 				statusIcon, statusColor = "●", ColorGreen
 			case session.StatusWaiting:
@@ -2476,8 +2544,8 @@ func (h *Home) renderGroupPreview(group *session.Group, width, height int) strin
 				statusIcon, statusColor = "■", ColorTextDim
 			}
 			status := lipgloss.NewStyle().Foreground(statusColor).Render(statusIcon)
-			name := lipgloss.NewStyle().Foreground(ColorText).Render(sess.Title)
-			tool := lipgloss.NewStyle().Foreground(ColorPurple).Faint(true).Render(sess.Tool)
+			name := lipgloss.NewStyle().Foreground(ColorText).Render(lbl.title)
+			tool := lipgloss.NewStyle().Foreground(ColorPurple).Faint(true).Render(lbl.tool)
 
 			b.WriteString(fmt.Sprintf("  %s %s %s\n", status, name, tool))
 		}

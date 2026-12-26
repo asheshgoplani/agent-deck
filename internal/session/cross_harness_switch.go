@@ -345,6 +345,7 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		target.ParentSessionID = source.ParentSessionID
 		target.ParentProjectPath = source.ParentProjectPath
 		target.ReportsTo = source.ReportsTo
+		target.ForkedFrom = source.ForkedFrom // #3639: a switched fork is still a fork of its origin
 		target.NoTransitionNotify = source.NoTransitionNotify
 		// #3206: the session's standing instructions follow it to the new
 		// harness; its identity block carries them from the first spawn.
@@ -480,7 +481,7 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		return pendingCrossHarness(journalPath, journal, result, "atomic source/target supersession pending: "+err.Error())
 	}
 	source.SetArchivedAtThreadSafe(time.Now().UTC())
-	source.SupersededBy = target.ID
+	source.SetSupersededByThreadSafe(target.ID)
 	target.SetArchivedAtThreadSafe(time.Time{})
 	target.Supersedes = source.ID
 	journal.State, journal.Failure, journal.NativeSessionID, journal.Superseded = crossHarnessReady, "", evidence.SessionID, true
@@ -649,7 +650,8 @@ func crossHarnessPlanCommand(target *Instance, plan *FreshTargetLaunchPlan, _ st
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	prefix := target.buildEnvSourceCommand() + target.agentDeckEnvAssignments(target.Tool)
+	prelude := target.buildEnvSourceCommand()
+	prefix := target.agentDeckEnvAssignments(target.Tool)
 	for _, key := range keys {
 		prefix += key + "=" + shellescape.Quote(plan.Environment[key]) + " "
 	}
@@ -671,12 +673,9 @@ func crossHarnessPlanCommand(target *Instance, plan *FreshTargetLaunchPlan, _ st
 	// from the target record, through the target harness's native flag. Added
 	// at command-build time only; the journaled plan stays immutable and never
 	// carries the block. Each argv element is quoted like the plan's own.
-	for _, arg := range target.identityNativeArgs(plan.Target.Tool, plan.Environment["CODEX_HOME"]) {
-		args = append(args, shellescape.Quote(arg))
-	}
 	readPayload := shellescape.Quote(`payload=$(cat "$1") || exit 1; shift; command=$1; shift; exec "$command" "$@" "$payload"`)
 	command := prefix + "sh -c " + readPayload + " agent-deck-handoff " + strings.Join(args, " ")
-	return command, true, nil
+	return target.withLaunchIdentity(plan.Target.Tool, plan.Environment["CODEX_HOME"], prelude, command, ""), true, nil
 }
 
 // preSeedCrossHarnessClaudeTrust marks a Claude target's working directory as

@@ -1,0 +1,45 @@
+
+   Charm™ CRUSH ╱╱╱ ~/proj • 0% • ctrl+…
+
+ │ say hello
+
+   LAB-OK
+
+   ◇ lab via lab in 1s • 04:55 ────────
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ::: line 6 some ordinary words 1 some
+ ::: ordinary words 2 some ordinary
+ ::: words 3 some ordinary wor
+ ::: line 7 some ordinary words 1 some
+ ::: ordinary words 2 some ordinary
+ ::: words 3 some ordinary wor
+ ::: line 8 some ordinary words 1 some
+ ::: ordinary words 2 some ordinary
+ ::: words 3 some ordinary wor
+ ::: line 9 some ordinary words 1 some
+ ::: ordinary words 2 some ordinary
+ ::: words 3 some ordinary wor
+ ::: line 10 some ordinary words 1 some
+ ::: ordinary words 2 some ordinary
+ ::: words 3 some ordinary wor
+
+  ▼ NORMAL   tab focus chat …
+

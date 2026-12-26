@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -470,6 +471,46 @@ func TestFetchReleaseByTag(t *testing.T) {
 		_, err := FetchReleaseByTag("  ")
 		require.Error(t, err)
 	})
+
+	t.Run("rejects invalid tags without sending HTTP requests", func(t *testing.T) {
+		var hits atomic.Int32
+		guardSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"tag_name":"v1.7.4"}`))
+		}))
+		defer guardSrv.Close()
+
+		prev := apiBaseURL
+		apiBaseURL = guardSrv.URL
+		t.Cleanup(func() { apiBaseURL = prev })
+
+		for _, bad := range []string{
+			"1.7.4/../../../../user",
+			"1.7.4?per_page=1",
+			"1.7.4#fragment",
+			"1.7.4%2f..%2fuser",
+			`1.7.4\..\user`,
+			"1.7.4 extra",
+			"..",
+		} {
+			_, err := FetchReleaseByTag(bad)
+			require.Error(t, err, "expected error for tag %q", bad)
+		}
+		assert.Zero(t, hits.Load(), "invalid release tags must not trigger outbound API requests")
+
+		for _, tc := range []struct{ name, tag string }{
+			{"unicode whitespace", "v1.2\u00a0part"},
+			{"unicode control", "v1.2\u0085part"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				hits.Store(0)
+				_, err := FetchReleaseByTag(tc.tag)
+				assert.Zero(t, hits.Load(), "invalid tag must be rejected before requesting metadata")
+				require.ErrorContains(t, err, "invalid release tag")
+			})
+		}
+	})
 }
 
 func TestPerformVerifiedUpdate_MatchingChecksumInstalls(t *testing.T) {
@@ -574,13 +615,13 @@ func selfUpdateReleaseServer(t *testing.T, archive, checksums []byte, checksumsS
 		w.WriteHeader(checksumsStatus)
 		_, _ = w.Write(checksums)
 	})
-	srv := httptest.NewServer(mux)
+	srv := releaseFixtureServer(t, mux)
 
 	rel := &Release{
 		TagName: "v1.2.3",
 		Assets: []Asset{
-			{Name: "agent-deck_1.2.3_linux_amd64.tar.gz", BrowserDownloadURL: srv.URL + "/agent-deck_1.2.3_linux_amd64.tar.gz"},
-			{Name: ChecksumsAssetName, BrowserDownloadURL: srv.URL + "/checksums.txt"},
+			{Name: "agent-deck_1.2.3_linux_amd64.tar.gz", BrowserDownloadURL: fixtureRelease + "agent-deck_1.2.3_linux_amd64.tar.gz"},
+			{Name: ChecksumsAssetName, BrowserDownloadURL: fixtureRelease + "checksums.txt"},
 		},
 	}
 	return rel, srv.Close

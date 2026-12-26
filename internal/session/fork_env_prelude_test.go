@@ -77,12 +77,14 @@ var forkEnvPerSession = map[string]bool{
 	"AGENTDECK_IDENTITY_FILE": true,
 	"AGENTDECK_TITLE":         true,
 	"CLAUDE_SESSION_ID":       true,
-	"TMUX":                    true,
-	"TMUX_PANE":               true,
-	"PWD":                     true,
-	"OLDPWD":                  true,
-	"SHLVL":                   true,
-	"_":                       true,
+	// Issue #3603: every launch gets its own token; both carry one.
+	"AGENTDECK_LAUNCH_TOKEN": true,
+	"TMUX":                   true,
+	"TMUX_PANE":              true,
+	"PWD":                    true,
+	"OLDPWD":                 true,
+	"SHLVL":                  true,
+	"_":                      true,
 }
 
 func TestFork_EnvMatchesNormalLaunch(t *testing.T) {
@@ -158,7 +160,7 @@ func TestFork_EnvMatchesNormalLaunch(t *testing.T) {
 			if err != nil {
 				t.Fatalf("CreateForkedInstanceForTool: %v", err)
 			}
-			if !strings.Contains(cmdStr, "exec "+stub+" ") {
+			if !strings.Contains(cmdStr, "exec "+claudeExecEnvPrefix(forked)+stub+" ") {
 				t.Fatalf("test setup: fork does not exec the stub:\n%s", cmdStr)
 			}
 			forkEnv := startForEnv(t, forked, dumpDir)

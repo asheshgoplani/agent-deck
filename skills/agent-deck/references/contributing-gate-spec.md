@@ -1,6 +1,6 @@
 # contributing-gate-spec.md — every check your PR will face, and the exact fix
 
-> Machine-readable companion to [`.github/INTAKE.md`](../../../.github/INTAKE.md). Copy
+> Machine-readable companion to [`.github/INTAKE.md`](https://github.com/asheshgoplani/agent-deck/blob/main/.github/INTAKE.md). Copy
 > field names and heading strings exactly; that is the safe path. The intake
 > Action matches each required heading as a `#`, `##` or `###` heading at the
 > start of a line, case-insensitively with punctuation and emoji ignored, and

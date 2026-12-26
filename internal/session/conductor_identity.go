@@ -130,7 +130,7 @@ func (i *Instance) ResolveConductorName() string {
 	if i == nil {
 		return ""
 	}
-	return i.resolveConductorName(i.Title)
+	return i.resolveConductorName(i.Title, i.ProjectPath)
 }
 
 // ResolveConductorNameThreadSafe is ResolveConductorName with the title read
@@ -141,16 +141,25 @@ func (i *Instance) ResolveConductorNameThreadSafe() string {
 	if i == nil {
 		return ""
 	}
-	return i.resolveConductorName(i.GetTitleThreadSafe())
+	title, path := i.titleAndPathThreadSafe()
+	return i.resolveConductorName(title, path)
 }
 
-func (i *Instance) resolveConductorName(title string) string {
+// titleAndPathThreadSafe reads Title and ProjectPath under one read lock:
+// SetField writes both under it from the web and CLI goroutines (#3639).
+func (i *Instance) titleAndPathThreadSafe() (title, path string) {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.Title, i.ProjectPath
+}
+
+func (i *Instance) resolveConductorName(title, projectPath string) string {
 	if name := i.storedConductorName(); name != "" {
 		i.warnConductorTitleDrift(name, title)
 		return name
 	}
 	if i.IsConductor {
-		if name := ConductorNameFromPath(i.ProjectPath); name != "" {
+		if name := ConductorNameFromPath(projectPath); name != "" {
 			i.adoptConductorName(name)
 			return name
 		}
@@ -239,8 +248,8 @@ func (i *Instance) ConductorTitleDrift() (name string, drifted bool) {
 	if i == nil {
 		return "", false
 	}
-	title := i.GetTitleThreadSafe()
-	name = i.resolveConductorName(title)
+	title, path := i.titleAndPathThreadSafe()
+	name = i.resolveConductorName(title, path)
 	if name == "" {
 		return "", false
 	}

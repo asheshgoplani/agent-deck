@@ -41,7 +41,7 @@ const (
 const DefaultRetryBudget = 30 * time.Minute
 
 // DefaultRetryBackoffMax caps the wait between two attempts of a send
-// refused before typing (composer_blocked, target_busy). The wait doubles
+// refused before typing (composer_blocked, target_busy, not_ready). The wait doubles
 // from the worker poll up to this cap, so a composer held by a human typing
 // is retried a few times a minute at first and then once a minute until the
 // retry budget ends, not every second (issue #2481: 19 and 15 attempts
@@ -87,7 +87,8 @@ type Record struct {
 	SentAt             string   `json:"sent_at,omitempty"`
 	// Sender is who queued the send: the calling session's id, or "cli".
 	// The delivering child journals it as the send's sender.
-	Sender string `json:"sender,omitempty"`
+	Sender      string `json:"sender,omitempty"`
+	CodexTagged bool   `json:"codex_tagged,omitempty"`
 	// ChildPID is the `session send` process delivering a typing record;
 	// its result lands in ResultPath(dir, send_id).
 	ChildPID       int    `json:"child_pid,omitempty"`
@@ -107,6 +108,12 @@ type Record struct {
 	// Codex identity is provably unavailable; the worker fails the send once
 	// they persist instead of retrying for the whole budget (#2549).
 	UnavailableRefusals int `json:"unavailable_refusals,omitempty"`
+	// NotReadyRefusals counts live-target not_ready refusals; the worker
+	// fails the send once they persist instead of retrying forever when the
+	// record has no deadline.
+	NotReadyRefusals int `json:"not_ready_refusals,omitempty"`
+	// FirstNotReadyAt starts the deadline-free live-target refusal budget.
+	FirstNotReadyAt string `json:"first_not_ready_at,omitempty"`
 	// DeliveryEvidence is the delivering child's own `session send --json`
 	// result, kept so `session queue release/cancel` can report what the
 	// harness confirmed instead of a bare state.
@@ -232,18 +239,20 @@ func validID(id string) bool {
 
 // Save writes a record atomically.
 func Save(dir string, r *Record) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	if r == nil {
+		return errors.New("sendqueue: nil record")
+	}
+	if !validID(r.SendID) {
+		return fmt.Errorf("sendqueue: invalid send id %q", r.SendID)
+	}
+	if dir == "" {
+		return errors.New("sendqueue: empty queue directory")
 	}
 	b, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, "."+r.SendID+".tmp")
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(dir, r.SendID+".json"))
+	return writeFileAtomic(filepath.Join(dir, r.SendID+".json"), b)
 }
 
 // ErrUnknown is returned for a send id with no record.

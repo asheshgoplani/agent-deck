@@ -1,0 +1,24 @@
+
+  ┃
+  ┃  please run it opencode80
+  ┃
+
+     $ touch /tmp/lab/made-opencode80
+
+  ┃
+  ┃  say hello
+  ┃
+
+     ▣  Build · lab
+
+
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · lab lab
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝■■■■■■⬝  esc interrupt                                  2  ctrl+p commands
+

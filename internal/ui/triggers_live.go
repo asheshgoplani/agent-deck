@@ -201,7 +201,7 @@ func (h *Home) openTriggersPanel() tea.Cmd {
 		p.SetViews(h.triggerViews, nil)
 	}
 	if sel := h.getSelectedSession(); sel != nil && h.triggerBadges[sel.ID].Count > 0 {
-		p.ShowReverse(sel.ID, sel.Title)
+		p.ShowReverse(sel.ID, h.sessionTitle(sel))
 	} else {
 		p.Show()
 	}

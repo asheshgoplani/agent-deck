@@ -16,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/asheshgoplani/agent-deck/internal/recall"
+	"github.com/asheshgoplani/agent-deck/internal/sqliteuri"
 	_ "modernc.org/sqlite"
 )
 
@@ -101,7 +102,7 @@ func open(path string) (*Store, error) {
 	if err := prepareDatabase(path); err != nil {
 		return nil, fmt.Errorf("recall: prepare private database: %w", err)
 	}
-	w, err := sql.Open("sqlite", "file:"+path+writerPragmas)
+	w, err := sql.Open("sqlite", sqliteuri.File(path)+writerPragmas)
 	if err != nil {
 		return nil, fmt.Errorf("recall: open writer: %w", err)
 	}
@@ -110,7 +111,7 @@ func open(path string) (*Store, error) {
 		_ = w.Close()
 		return nil, fmt.Errorf("recall: open writer: %w", err)
 	}
-	r, err := sql.Open("sqlite", "file:"+path+readerPragmas)
+	r, err := sql.Open("sqlite", sqliteuri.File(path)+readerPragmas)
 	if err != nil {
 		_ = w.Close()
 		return nil, fmt.Errorf("recall: open reader: %w", err)

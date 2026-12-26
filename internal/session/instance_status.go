@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -330,16 +331,18 @@ func (i *Instance) invalidateCodexCompletionOnRunning() {
 // terminatedPaneStatusFor is terminatedPaneStatus answering the tool checks
 // from pass's config (nil: read per call).
 func (i *Instance) terminatedPaneStatusFor(pass *StatusUpdatePass) Status {
-	exitCode, haveExitCode := 0, false
+	var sample func() (int, bool)
 	if i.tmuxSession != nil {
-		exitCode, haveExitCode = i.tmuxSession.PaneDeadExitStatus()
+		sample = i.tmuxSession.PaneDeadExitStatus
 	}
+	exitCode, haveExitCode := launchExitEvidence(pass, i.ID, i.Tool, sample)
 	if !haveExitCode {
 		exitCode, haveExitCode = i.trackedCommandExitReceipt()
 	}
-	status, substate := classifyTerminatedPaneFor(pass, exitCode, haveExitCode, i.Tool, i.hookStatus)
+	status, substate := classifyTerminatedPaneFor(pass, exitCode, haveExitCode, i.Tool, i.terminatedPaneHookStatusLocked(pass))
 	status, substate = i.classifyCustomCommandExit(status, substate, exitCode, haveExitCode)
 	i.terminatedPaneSubstate = substate
+	i.terminatedPaneHadExitCode = haveExitCode
 	i.setTerminatedPaneExitCode(exitCode, haveExitCode)
 	return status
 }
@@ -349,19 +352,20 @@ func (i *Instance) terminatedPaneStatusFor(pass *StatusUpdatePass) Status {
 // listing already proved gone (no pane left to hold an exit status). pass
 // answers the tool checks from its config (nil: read per call).
 func (i *Instance) applyTerminatedPaneStatusOf(pass *StatusUpdatePass, tmuxSession *tmux.Session) {
-	tool := i.Tool
+	tool, instanceID := i.Tool, i.ID
 	receiptPath := i.trackedCommandExitReceiptPath()
 	paneDeadExitStatus := i.paneDeadExitStatusForTest
-	hookStatus := i.hookStatus
+	hookStatus := i.terminatedPaneHookStatusLocked(pass)
 
 	i.mu.Unlock()
-	exitCode, haveExitCode := 0, false
+	var sample func() (int, bool)
 	if tmuxSession != nil {
-		if paneDeadExitStatus == nil {
-			paneDeadExitStatus = tmuxSession.PaneDeadExitStatus
+		sample = paneDeadExitStatus
+		if sample == nil {
+			sample = tmuxSession.PaneDeadExitStatus
 		}
-		exitCode, haveExitCode = paneDeadExitStatus()
 	}
+	exitCode, haveExitCode := launchExitEvidence(pass, instanceID, tool, sample)
 	if !haveExitCode && receiptPath != "" {
 		exitCode, haveExitCode = readCommandExitReceipt(receiptPath)
 	}
@@ -372,6 +376,7 @@ func (i *Instance) applyTerminatedPaneStatusOf(pass *StatusUpdatePass, tmuxSessi
 		status, substate = i.classifyCustomCommandExit(status, substate, exitCode, haveExitCode)
 		i.Status = status
 		i.terminatedPaneSubstate = substate
+		i.terminatedPaneHadExitCode = haveExitCode
 		i.setTerminatedPaneExitCode(exitCode, haveExitCode)
 	}
 }
@@ -407,12 +412,224 @@ func (i *Instance) ExitCode() *int {
 	}
 	i.mu.RLock()
 	defer i.mu.RUnlock()
+	return i.exitCodeLocked()
+}
+
+// exitCodeLocked is ExitCode; the caller holds mu.
+func (i *Instance) exitCodeLocked() *int {
 	if i.terminatedPaneSubstate != SubstateProcessExited ||
 		(i.Status != StatusIdle && i.Status != StatusError) || i.terminatedPaneExitCode == nil {
 		return nil
 	}
 	code := *i.terminatedPaneExitCode
 	return &code
+}
+
+// launchExitEvidence carries a Claude launch's dead-pane exit code across
+// processes and past tmux dropping the pane (issue #3603): sample asks tmux
+// (nil: no pane left to ask), a nonzero code it reports is kept for the
+// launch whose token was current before the sample (sampleLaunchPaneExit),
+// and with none reported the kept one is used. Other tools only sample.
+func launchExitEvidence(pass *StatusUpdatePass, instanceID, tool string, sample func() (int, bool)) (int, bool) {
+	if !pass.IsClaudeCompatible(tool) {
+		if sample == nil {
+			return 0, false
+		}
+		return sample()
+	}
+	if code, have := sampleLaunchPaneExit(instanceID, sample); have {
+		return code, true
+	}
+	return launchExitCode(instanceID)
+}
+
+// ErrorFromExitCode reports whether the session reads error from its dead
+// pane's known exit code, a verdict no hook record reopens (issue #3603).
+// Published to the web overlay, which can no longer read the code once tmux
+// has dropped the pane.
+func (i *Instance) ErrorFromExitCode() bool {
+	if i == nil {
+		return false
+	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.Status == StatusError && i.terminatedPaneHadExitCode
+}
+
+// terminatedPaneHookStatusLocked is the hook status a dead pane is judged by
+// (i.mu held). It reads the hook file at the decision itself, so an end
+// record the watcher has not delivered (the TUI after an attach, the daemon,
+// the CLI) still counts, and it sets aside evidence that is not about this
+// process's end (issue #3603):
+//   - the newer of the in-memory record and an end record on disk (dead,
+//     exited or a conversation switch) decides: a crash written after an
+//     older cached clean exit is a crash.
+//   - "exited" (the user quit) counts only when it is the current launch's
+//     (exitedRecordFromCurrentLaunch); otherwise it is no evidence either way.
+//   - a SessionEnd of /clear or /resume (HookConversationSwitch) ended the
+//     conversation, not the process: a pane gone after it is judged like one
+//     gone after "dead".
+func (i *Instance) terminatedPaneHookStatusLocked(pass *StatusUpdatePass) string {
+	hs := &HookStatus{Status: i.hookStatus, Event: i.hookEvent, UpdatedAt: i.hookLastUpdate}
+	if disk := i.endRecordOnDiskLocked(pass); disk != nil && !disk.UpdatedAt.Before(hs.UpdatedAt) {
+		hs = disk
+	}
+	switch {
+	case hs.Status == HookStatusExited:
+		if !HookCleanExitOfCurrentLaunch(i.ID, hs) {
+			return ""
+		}
+	case HookConversationSwitch(hs.Status, hs.Event):
+		return "dead"
+	}
+	return hs.Status
+}
+
+// endRecordOnDiskLocked is the instance's hook file when it holds a record
+// that ends a process or a conversation (dead, exited, or a conversation
+// switch), else nil (i.mu held). A Codex record from a foreign thread is not
+// this pane's.
+func (i *Instance) endRecordOnDiskLocked(pass *StatusUpdatePass) *HookStatus {
+	if i.ID == "" || !pass.HookStatusTool(i.Tool) {
+		return nil
+	}
+	hs := readHookStatusForPass(i.ID)
+	if hs == nil || (hs.Status != "dead" && hs.Status != HookStatusExited && !HookConversationSwitch(hs.Status, hs.Event)) {
+		return nil
+	}
+	if pass.IsCodexCompatible(i.Tool) && i.codexHookFromForeignThread(hs) {
+		return nil
+	}
+	return hs
+}
+
+// exitedRecordFromCurrentLaunch reports whether a clean-exit record belongs
+// to the instance's current launch, so a previous process's /exit cannot
+// turn a later crash into stopped (issue #3603). Claude runs SessionEnd in
+// the background: the handler of a quit process can start after the next
+// launch began, so no timestamp says which process quit. The record's
+// launch says it:
+//   - a hook generation on the record: the readers already refuse a record
+//     from another generation, so it is this launch's.
+//   - else its launch token (launch_token.go) must be the instance's current
+//     one.
+//   - no current token stored: the launch predates tokens. Without a spawn
+//     stamp either there is no other launch to be confused with; with one,
+//     ownership cannot be established, and ambiguous evidence is not a
+//     confirmed clean exit.
+//
+// Whatever it carries, a record from before the newest spawn began
+// (HookDeadFromEarlierSpawn) is never the current launch's: an older binary
+// restarts without rotating the token, so a previous launch's token can
+// still match.
+func exitedRecordFromCurrentLaunch(instanceID string, hs *HookStatus) bool {
+	if HookDeadFromEarlierSpawn(instanceID, HookStatusExited, hs.UpdatedAt) {
+		return false
+	}
+	if hs.HookGeneration != "" {
+		return true
+	}
+	if current, ok := currentLaunchToken(instanceID); ok {
+		return hs.LaunchToken == current
+	}
+	if hs.LaunchToken != "" {
+		return false
+	}
+	_, spawned := spawnBeganAt(instanceID)
+	return !spawned
+}
+
+// HookCleanExitOfCurrentLaunch reports whether hs is the user's clean exit
+// ("exited", issue #3603) of the instance's current launch
+// (exitedRecordFromCurrentLaunch).
+func HookCleanExitOfCurrentLaunch(instanceID string, hs *HookStatus) bool {
+	return hs != nil && hs.Status == HookStatusExited && instanceID != "" &&
+		exitedRecordFromCurrentLaunch(instanceID, hs)
+}
+
+// ExitVerdict is how an agent process that is no longer running ended, as
+// far as the evidence goes (TerminalExitVerdict).
+type ExitVerdict int
+
+const (
+	// ExitUnresolved: no exit code and no end record of this launch yet.
+	// Claude's SessionEnd runs in the background, so its record may still
+	// be on its way.
+	ExitUnresolved ExitVerdict = iota
+	// ExitClean: exit code 0, or the user quit this launch (issue #3603).
+	ExitClean
+	// ExitCrash: a nonzero exit code, or a dead / conversation-switch record
+	// of this launch's process.
+	ExitCrash
+)
+
+// TerminalExitVerdict is the one reading of an ended process's evidence that
+// every surface shares (TUI, daemon and CLI through the dead-pane classifier,
+// fleet recovery, web GET): a known exit code first, and it is final; then
+// the hook record, taken only when it is the current launch's. hs is the
+// record from the canonical reader (generation checks applied).
+func TerminalExitVerdict(instanceID string, hs *HookStatus, exitCode int, haveExitCode bool) ExitVerdict {
+	if !haveExitCode {
+		exitCode, haveExitCode = launchExitCode(instanceID)
+	}
+	if haveExitCode {
+		if exitCode == 0 {
+			return ExitClean
+		}
+		return ExitCrash
+	}
+	if hs == nil {
+		return ExitUnresolved
+	}
+	switch {
+	case hs.Status == HookStatusExited:
+		if HookCleanExitOfCurrentLaunch(instanceID, hs) {
+			return ExitClean
+		}
+	case hs.Status == "dead" || HookConversationSwitch(hs.Status, hs.Event):
+		if !HookDeadNotOwnProcess(instanceID, "dead", hs.UpdatedAt) {
+			return ExitCrash
+		}
+	}
+	return ExitUnresolved
+}
+
+// ExitVerdict is TerminalExitVerdict for a session whose tmux session is
+// gone (no exit code left to read), from its hook file on disk.
+func (i *Instance) ExitVerdict() ExitVerdict {
+	if i == nil || i.ID == "" {
+		return ExitUnresolved
+	}
+	return TerminalExitVerdict(i.ID, readHookStatusFile(i.ID), 0, false)
+}
+
+// lateCleanExitOnDiskLocked reports whether a dead pane judged error may be
+// judged again because the hook file now holds the current launch's clean
+// exit (i.mu held). Claude's SessionEnd hook runs in the background, so its
+// record can land after the pane is gone and the verdict is out. A verdict
+// from a known exit code is final.
+func (i *Instance) lateCleanExitOnDiskLocked(pass *StatusUpdatePass) bool {
+	if i.Status != StatusError || i.terminatedPaneHadExitCode {
+		return false
+	}
+	return HookCleanExitOfCurrentLaunch(i.ID, i.endRecordOnDiskLocked(pass))
+}
+
+// ReopenErrorForLateCleanExit lets a clean-exit record that arrives after its
+// dead pane was judged error reopen that verdict (issue #3603): the next
+// status pass judges the pane again instead of keeping error for the
+// confirmed-ghost interval. Used by readers that see the record outside
+// UpdateHookStatus (the transition daemon skips that for a row that is not
+// live). No-op unless the hook file holds the current launch's clean exit.
+func (i *Instance) ReopenErrorForLateCleanExit() {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.lateCleanExitOnDiskLocked(nil) {
+		i.lastErrorCheck = time.Time{}
+	}
 }
 
 // classifyTerminatedPane is the pure decision behind terminatedPaneStatus,
@@ -434,6 +651,8 @@ func (i *Instance) ExitCode() *int {
 //   - hookStatus "running"/"starting"/"dead": a turn was still in flight (or
 //     the hook itself reported a dead session) when the pane vanished — a
 //     real crash. → StatusError.
+//   - hookStatus "exited": the tool reported that the user quit it (Claude's
+//     SessionEnd for /exit or logout, issue #3603). → StatusStopped.
 //   - hookStatus "" (no hook record ever seen for this session): there is no
 //     evidence either way. The historical default is preserved (StatusError)
 //     for backward compatibility, but SubstateUnknownExit says this verdict
@@ -459,7 +678,7 @@ func classifyTerminatedPaneFor(pass *StatusUpdatePass, exitCode int, haveExitCod
 	// it is the turn-end-edge evidence the doc comment above describes.
 	if pass.HookStatusTool(tool) {
 		switch hookStatus {
-		case "waiting", "idle":
+		case "waiting", "idle", HookStatusExited:
 			return StatusStopped, SubstateNone
 		case "":
 			return StatusError, SubstateUnknownExit
@@ -721,6 +940,44 @@ func (i *Instance) CachedSubstate() Substate {
 	return i.reconcileSubstate(tmuxSess.CachedSubstate())
 }
 
+// TryCachedSubstate is CachedSubstate for TUI draw paths, which must never
+// queue behind a writer of mu (#1753, #3639): ok is false when the lock is
+// busy, and the caller draws the render snapshot's copy instead.
+func (i *Instance) TryCachedSubstate() (Substate, bool) {
+	if !i.mu.TryRLock() {
+		return SubstateNone, false
+	}
+	auth := i.authHeld
+	term := SubstateNone
+	if i.Status == StatusError || i.Status == StatusIdle {
+		term = i.terminatedPaneSubstate
+	}
+	i.mu.RUnlock()
+	if auth {
+		return SubstateAuth401, true
+	}
+	if term != SubstateNone {
+		return term, true
+	}
+	tmuxSess := i.GetTmuxSession()
+	if tmuxSess == nil {
+		return SubstateNone, true
+	}
+	return i.tryReconcileSubstate(tmuxSess.CachedSubstate())
+}
+
+// TryExitCode is ExitCode for TUI draw paths: ok is false when mu is busy.
+func (i *Instance) TryExitCode() (*int, bool) {
+	if i == nil {
+		return nil, true
+	}
+	if !i.mu.TryRLock() {
+		return nil, false
+	}
+	defer i.mu.RUnlock()
+	return i.exitCodeLocked(), true
+}
+
 // ParsePersistedStatus validates a persisted row.Status string against the
 // known Status enum (issue #3420). Unknown or empty values return ("", false)
 // so callers can reject them and fall back to a full reload rather than
@@ -748,50 +1005,135 @@ func ParsePersistedStatus(raw string) (Status, bool) {
 // next unrelated observation write. Reports whether status or tmux
 // acknowledgment changed.
 func (i *Instance) ApplyObservedStatus(next Status, persistedAck bool) bool {
+	return i.ApplyObservedStatusAt(next, persistedAck, time.Time{})
+}
+
+// ApplyObservedStatusAt is ApplyObservedStatus with the row's visit time
+// (acknowledged_at, zero when unknown). The row can be older than a turn
+// this instance holds as unseen (a Stop the observation was read before):
+// an idle or seen verdict that would hide that turn is not applied, unless
+// the row's visit, or a later one here, comes after it.
+func (i *Instance) ApplyObservedStatusAt(next Status, persistedAck bool, persistedAckAt time.Time) bool {
 	if i == nil {
 		return false
 	}
 	if _, ok := ParsePersistedStatus(string(next)); !ok {
 		return false
 	}
+	// A stopped or error row leaves the seen mark alone: no tmux call, so
+	// the caller never waits behind a pane respawn.
 	i.mu.Lock()
-	prev := i.Status
-	statusChanged := prev != next
-	if statusChanged {
-		i.Status = next
-		if next != StatusError && next != StatusStopped {
-			i.lastErrorCheck = time.Time{}
-		}
-		if next != StatusIdle {
-			i.lastIdleCheck = time.Time{}
-		}
+	if next == StatusStopped || next == StatusError {
+		defer i.mu.Unlock()
+		return i.setObservedStatusLocked(next)
 	}
+	// The seen mark is written outside i.mu: the tmux session's lock can be
+	// held by a pane respawn (a subprocess), and status readers must not
+	// wait behind it. The revision (AckGeneration) is read first: the mark
+	// is written only if no input landed since (a hook, a visit, a busy
+	// sample, a new pane), and the status only if none landed after the
+	// mark either. Otherwise this older row is dropped; the next status
+	// pass reads the newer input.
 	tmuxSess := i.tmuxSession
+	var gen uint64
+	if tmuxSess != nil {
+		gen = tmuxSess.AckGeneration()
+	}
+	i.mu.Unlock()
+	acked := tmuxSess != nil && tmuxSess.IsAcknowledged()
+
+	i.mu.Lock()
+	// On a tie the local visit wins: it is the same visit, stored at
+	// milliseconds, and only the local copy knows its precision.
+	visit, exact := persistedAckAt, false
+	if last, lastExact := i.lastVisit(); !last.Before(visit) {
+		visit, exact = last, lastExact
+	}
+	hidesTurn := i.hookSeenMarkHidesTurnLocked(visit, exact)
+	// With no visit time on either side the mark cannot be ordered, but such
+	// an idle row records no visit (normal paths stamp one): a live turn this
+	// instance shows as unseen is newer than it, so the row cannot hide it.
+	liveUnseen := visit.IsZero() && i.hookStatus == "waiting" &&
+		tmuxSess != nil && !acked &&
+		HookTurnUnseen(&HookStatus{Status: i.hookStatus, Event: i.hookEvent, UpdatedAt: i.hookLastUpdate,
+			ReceivedAt: i.hookReceivedAt, PriorWaitingAt: i.hookPriorWaitingAt}, visit, exact)
+	if (next == StatusIdle && (hidesTurn || liveUnseen)) || i.tmuxSession != tmuxSess {
+		// The idle verdict and its seen mark go together: keep both out.
+		i.mu.Unlock()
+		return false
+	}
+	if tmuxSess == nil {
+		defer i.mu.Unlock()
+		return i.setObservedStatusLocked(next)
+	}
+	force := i.Status != next
 	i.mu.Unlock()
 
-	ackChanged := false
-	if tmuxSess != nil {
-		switch next {
-		case StatusRunning, StatusStarting:
-			// Running/starting is authoritative (never acknowledged), as in
-			// the full load, which ignores the acknowledged column for them.
-			ackChanged = tmuxSess.ReconcileAcknowledged(false, statusChanged)
-		case StatusWaiting:
-			// A waiting row follows its persisted seen mark, matching the full
-			// load (convertToInstances rebuilds waiting as unseen, then
-			// ApplySharedAcknowledged(true) when the acknowledged column is set).
-			if persistedAck {
-				ackChanged = tmuxSess.ReconcileAcknowledged(true, false)
-			} else {
-				ackChanged = tmuxSess.ReconcileAcknowledged(false, statusChanged)
-			}
-		case StatusIdle:
-			// Idle reconciles to acknowledged even when status is unchanged so
-			// an unacknowledged tmux session matches the full-load path.
-			ackChanged = tmuxSess.ReconcileAcknowledged(true, statusChanged)
-		}
+	var ack, noteVisit bool
+	switch next {
+	case StatusWaiting:
+		// A waiting row follows its persisted seen mark, matching the full
+		// load (convertToInstances rebuilds waiting as unseen, then
+		// ApplySharedAcknowledged(true) when the acknowledged column is set).
+		// The stored mark covers only turns before its visit: a turn this
+		// instance holds as unseen (for example one a restart record
+		// replaced) stays unseen, as in SetAcknowledgedFromSharedAt.
+		ack = persistedAck && !hidesTurn
+		noteVisit = ack
+		force = force && !ack
+	case StatusIdle:
+		// Idle reconciles to acknowledged even when status is unchanged so
+		// an unacknowledged tmux session matches the full-load path.
+		ack, noteVisit = true, true
 	}
-	return statusChanged || ackChanged
+	// Running/starting is authoritative (never acknowledged), as in the
+	// full load, which ignores the acknowledged column for them.
+	ackChanged, ok, rev := tmuxSess.ReconcileAcknowledgedRev(gen, ack, force)
+	if !ok {
+		return false
+	}
+	// The final check and the status and visit writes are one in-memory
+	// step (CommitAtRevision): every input that moves the revision, a busy
+	// sample included, lands wholly before it (the row is dropped) or after
+	// it (that input's own status pass decides next).
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.tmuxSession != tmuxSess {
+		return ackChanged
+	}
+	published := false
+	tmuxSess.CommitAtRevision(rev, func() {
+		if testHookObservedRevChecked != nil {
+			testHookObservedRevChecked()
+		}
+		if noteVisit {
+			i.noteVisit(persistedAckAt, false)
+		}
+		published = i.setObservedStatusLocked(next)
+	})
+	return published || ackChanged
+}
+
+// testHookObservedRevChecked, when set by a test, runs in
+// ApplyObservedStatusAt between the row's final revision check and its
+// status and visit writes, inside their one step (CommitAtRevision).
+var testHookObservedRevChecked func()
+
+// setObservedStatusLocked applies an observed status and resets the probe
+// clocks it makes stale. Reports whether the status changed. Caller holds
+// i.mu.
+func (i *Instance) setObservedStatusLocked(next Status) bool {
+	if i.Status == next {
+		return false
+	}
+	i.Status = next
+	if next != StatusError && next != StatusStopped {
+		i.lastErrorCheck = time.Time{}
+	}
+	if next != StatusIdle {
+		i.lastIdleCheck = time.Time{}
+	}
+	return true
 }
 
 // ApplyObservedLastAccessed updates LastAccessedAt in place from a persisted
@@ -951,44 +1293,122 @@ func (i *Instance) SetAcknowledgedFromShared(ack bool) {
 // cold hook read here orders the Stop against that visit, not the one loaded
 // at startup.
 func (i *Instance) SetAcknowledgedFromSharedAt(at time.Time) {
-	if i.tmuxSession == nil {
-		return
-	}
-
-	// Running/starting is authoritative: don't let stale shared ack force
-	// an active session back to idle.
-	status := i.GetStatusThreadSafe()
-	if status == StatusRunning || status == StatusStarting {
-		return
-	}
-
-	i.tmuxSession.Acknowledge()
-	i.noteVisit(at)
+	// No retry: an input that lands before the mark is written (a busy
+	// sample, say, whose running status this instance has not committed
+	// yet) drops it. The next sweep decides again once that input is
+	// committed.
+	i.markSeen(at, false, 0, func(bool) bool {
+		// Running/starting is authoritative: don't let stale shared ack
+		// force an active session back to idle.
+		if i.tmuxSession == nil || i.Status == StatusRunning || i.Status == StatusStarting {
+			return false
+		}
+		// The shared mark covers only turns before its visit. A waiting
+		// status write leaves it in storage, so a turn this instance holds
+		// as unseen (the first-hook rule cleared the mark for it) must not
+		// be hidden by an older visit; a later one still clears it.
+		return !i.visitMissesTurnLocked(at, false)
+	})
 }
 
 // AcknowledgeVisit marks the session seen because the user just looked at it
 // (attach, embedded focus, notification switch) and records the visit time in
-// memory, matching the time SetAcknowledged stores in SQLite.
-func (i *Instance) AcknowledgeVisit() {
-	i.AcknowledgeVisitAt(time.Now())
+// memory, matching the time SetAcknowledged stores in SQLite. It reports
+// whether the visit was accepted (AcknowledgeVisitAt).
+func (i *Instance) AcknowledgeVisit() bool {
+	return i.AcknowledgeVisitAt(time.Now())
 }
 
 // AcknowledgeVisitAt is AcknowledgeVisit for a visit observed at at, a
 // little before this call (a web visit, #3472): a Stop received after at
-// stays unseen.
-func (i *Instance) AcknowledgeVisitAt(at time.Time) {
-	if ts := i.GetTmuxSession(); ts != nil {
-		ts.Acknowledge()
+// stays unseen (hookPredatesVisitAt, compared exactly: the time is this
+// process's own). The visit marks seen what this instance shows when it is
+// made. If only a hook lands before the mark is written, the mark is
+// written if that hook shows no turn newer than the visit, at most
+// localVisitRetries more times; any other input (a busy sample, a new pane,
+// another mark write, a confirmed stop, a new tmux session object) drops the
+// visit. It reports whether the visit was accepted: the caller persists the
+// visit (state.db) and reports it acknowledged only then, so a dropped visit
+// cannot come back through the shared-ack sweep.
+func (i *Instance) AcknowledgeVisitAt(at time.Time) bool {
+	return i.markSeen(at, true, localVisitRetries, func(retry bool) bool {
+		return !retry || !i.visitMissesTurnLocked(at, true)
+	})
+}
+
+// localVisitRetries bounds a local visit's retries on hook records that land
+// before its mark is written: the TUI makes the visit synchronously.
+const localVisitRetries = 3
+
+// testHookMarkSeenUnlocked, when set by a test, runs in markSeen between
+// the decision under i.mu and the mark write.
+var testHookMarkSeenUnlocked func()
+
+// markSeen sets the seen mark for a visit at at outside i.mu: a pane respawn
+// can hold the tmux session's lock, and status readers must not wait behind
+// it. allow runs under i.mu and decides whether the mark may be set; the
+// revision (AckRevision) is read in the same section, and the mark is
+// written only if no input landed since. When only hooks did, allow decides
+// again (retry) against them, up to retries times; when a pane-side or
+// lifecycle input did (a busy sample, a new pane, another mark write, a
+// confirmed stop) or the tmux session object changed, the visit is dropped.
+// A retry never waits on tmux I/O: it is dropped when Instance.mu is held
+// (Kill runs its tmux command under it), the revision has already moved or
+// the tmux session's lock is held (a pane respawn). The
+// visit time is published only with an accepted mark, so a rejected one
+// moves nothing a later comparison reads. Reports whether the mark was
+// written.
+func (i *Instance) markSeen(at time.Time, exact bool, retries int, allow func(retry bool) bool) bool {
+	var ts0 *tmux.Session
+	var pane0 uint64
+	for n := 0; n <= retries; n++ {
+		if n == 0 {
+			i.mu.Lock()
+		} else if !i.mu.TryLock() {
+			// A retry never waits on Instance.mu either: Kill holds it
+			// across its tmux command.
+			sessionLog.Info("local_visit_retry_dropped",
+				slog.String("instance_id", logging.SanitizeValue(i.ID)),
+				slog.String("reason", "instance_lock_held"),
+				slog.Int("attempt", n))
+			return false
+		}
+		ts := i.tmuxSession
+		if ts == nil || (n > 0 && ts != ts0) || !allow(n > 0) {
+			i.mu.Unlock()
+			return false
+		}
+		gen, pane := ts.AckRevision()
+		i.mu.Unlock()
+		if n == 0 {
+			ts0, pane0 = ts, pane
+		} else if pane != pane0 {
+			return false
+		}
+		if testHookMarkSeenUnlocked != nil {
+			testHookMarkSeenUnlocked()
+		}
+		// The visit time is published in the mark write's own step, so a
+		// hook fed after it orders its turn against this visit. Only the
+		// first attempt may wait for the tmux lock, as before retries
+		// existed; a retry that would wait is dropped instead.
+		reconcile := ts.ReconcileAcknowledgedRevThen
+		if n > 0 {
+			reconcile = ts.TryReconcileAcknowledgedRevThen
+		}
+		if _, ok, _ := reconcile(gen, true, true, func() { i.noteVisit(at, exact) }); ok {
+			return true
+		}
 	}
-	i.noteVisit(at)
+	return false
 }
 
 // noteVisit moves the in-memory visit time forward to at. It never moves it
 // back, so an older shared row cannot undo a newer local visit.
-func (i *Instance) noteVisit(at time.Time) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
+func (i *Instance) noteVisit(at time.Time, exact bool) {
+	i.visitMu.Lock()
+	defer i.visitMu.Unlock()
 	if at.After(i.acknowledgedAt) {
-		i.acknowledgedAt = at
+		i.acknowledgedAt, i.acknowledgedAtExact = at, exact
 	}
 }

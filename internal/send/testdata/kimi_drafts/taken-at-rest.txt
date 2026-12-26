@@ -1,0 +1,24 @@
+ ❯ /tmp/w33q17z please look
+
+ ● LAB-OK
+
+ ❯ /tmp/w33q18z please look
+
+ ● LAB-OK
+
+ ❯ w33q19z first line
+   second line of it
+
+ ● LAB-OK
+
+ ❯ w33q20z first line
+   second line of it
+
+ ● LAB-OK
+
+  Worked for 1s · done 10:08 AM
+ ╭────────────────────────────────────────────────────────────────────────────╮
+ │ >                                                                          │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ lab thinking  ~/proj  master [±]
+                                                          context: 1% (28/256k)

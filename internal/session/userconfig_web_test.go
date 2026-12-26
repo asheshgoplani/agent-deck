@@ -238,6 +238,23 @@ func TestWebChatSend(t *testing.T) {
 	}
 }
 
+func TestWebRemoteControl(t *testing.T) {
+	for _, tc := range []struct {
+		doc  string
+		want bool
+	}{
+		{"[web]\nallowed_hosts = []\n", false},
+		{"[web]\nremote_control = false\n", false},
+		{"[web]\nremote_control = true\n", true},
+		{"[web]\nmutations_enabled = true\n", false},
+	} {
+		withTempHomeAndConfig(t, tc.doc)
+		if got := GetWebRemoteControl(); got != tc.want {
+			t.Errorf("GetWebRemoteControl() with %q = %v, want %v", tc.doc, got, tc.want)
+		}
+	}
+}
+
 // --- [web] osc52_clipboard (WUI-1) ------------------------------------------
 
 func TestWebOSC52Clipboard_DefaultsToGesture(t *testing.T) {

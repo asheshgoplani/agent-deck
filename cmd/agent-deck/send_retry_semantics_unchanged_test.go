@@ -14,20 +14,22 @@ import (
 // PR 3123 must not change what the send queue retries or what the Codex
 // acceptance marker treats as a definitive non-delivery. The second review
 // proved that adding a "typed_withdrawn" verdict to the queue's not-sent set
-// made a submitted message retryable (delivered twice). These tests pin the
-// base (f7017710) behaviour with string literals, so they compile on any
-// tree and fail if a new verdict is ever added to either set.
+// made a submitted message retryable (delivered twice). These tests pin both
+// sets with string literals, so they compile on any tree and fail if a verdict
+// is added to either without changing the list here.
 
 // baseNotSentDeliveries is notSentDeliveries at f7017710
-// (`git show f7017710:cmd/agent-deck/session_send_queue_cmd.go`).
-var baseNotSentDeliveries = []string{"acceptance_refused", "composer_blocked", "target_busy"}
+// (`git show f7017710:cmd/agent-deck/session_send_queue_cmd.go`) plus
+// "not_ready", which did not exist then: a readiness wait that timed out ends
+// before the first keystroke (TestNotReady_SendTypesNothing).
+var baseNotSentDeliveries = []string{"acceptance_refused", "composer_blocked", "not_ready", "target_busy"}
 
 // allDeliveryVerdicts is every delivery a `session send` can report, plus the
 // removed "typed_withdrawn", which must never be retryable again.
 var allDeliveryVerdicts = []string{
 	"submitted", "unverified", "delivered", "line_too_long", "menu_open", "pane_gone",
 	"typed_not_submitted", "no_evidence", "send_failed", "composer_blocked", "target_busy",
-	"acceptance_refused", "queued", "queued_socket", "socket_write_failed", "typed_withdrawn",
+	"acceptance_refused", "queued", "queued_socket", "socket_write_failed", "not_ready", "typed_withdrawn",
 }
 
 func TestRetrySemantics_NotSentDeliveriesEqualBase(t *testing.T) {

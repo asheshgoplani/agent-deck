@@ -102,7 +102,7 @@ func (i *Instance) recordedClaudeSessionID() string {
 		return ""
 	}
 	id := strings.TrimSpace(i.ClaudeSessionID)
-	if id == "" {
+	if id == "" || strings.HasPrefix(id, "-") {
 		return ""
 	}
 	i.claudeSessionIDsFromDiskScanMu.Lock()

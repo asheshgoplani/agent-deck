@@ -33,6 +33,24 @@ go test -tags runtimehealthperf ./internal/ui -run TestPerf_RuntimeHealth -count
 
 Run tests inside Docker as required by the repository development workflow. `PERF_BUDGET_MULTIPLIER` scales timing budgets for shared runners. Synthetic sessions exercise the local status path, not live SSH latency or production-scale filesystem histories.
 
+## Stale config overrides
+
+Run `agent-deck doctor` after renaming or removing a conductor or group. For example, splitting `ops` into two conductors can leave an unused section in `config.toml`.
+
+```text
+WARNING config: [conductors.ops] names no conductor (have: ops-default, ops-personal)
+```
+
+Doctor checks metadata in the configured conductor directory, including linked homes. Each warning lists up to five names and counts any others. For groups, Doctor checks both the legacy and XDG data roots. It follows linked profile directories, checks each resolved directory once and includes pre-profile and pending `sessions.json` migrations. Every existing profile has a `my-sessions` group, even when empty. A parent path matches its descendants.
+
+Use the exact, case-sensitive stored path for overrides. For example, `create = true` under `[groups."Lab Team"]` creates `Lab-Team`. Put model settings under `[groups.Lab-Team.claude]`. Only `create` and `default_path` normalize the key.
+
+Doctor uses the normal store selection rule. While a daemon is running, the session counts, untracked tmux check and group scan can see committed changes in the write-ahead log (WAL). Each query sees its own snapshot. An uncommitted change is invisible. The group scan covers both roots independently of which one is active. The tmux check uses the selected profile.
+
+Doctor opens existing databases read-only, without running migrations or requesting checkpoints. When a WAL exists, even an empty one, SQLite coordinates with other connections and may rebuild the shared-memory index (`-shm`). When the WAL is absent, the existing no-create reader reads the main file alone to avoid creating a WAL. A writer starting during that fallback can make the result stale or cause the read to fail. If the group scan cannot read all stores or times out, Doctor reports an incomplete check and omits missing-group warnings.
+
+Move unused settings to the intended section or remove them. Warnings leave the exit code unchanged. In `doctor --json`, each entry in `config_warnings` has `state` set to `"warning"` and a `message`. The field is absent when there are no such warnings. It also names sandbox containers made by an older version that need one stop and start of their session.
+
 ## Descriptor budget
 
 The descriptor budget is 512 plus 16 per session, capped at 80% of the process's soft open-file limit (`ulimit -n`). The footer warns after two consecutive samples over budget, and `agent-deck health` flags the process with `descriptor count exceeds budget` followed by a hint. The warning is advisory: nothing fails until the count reaches the open-file limit, and past it opening files, sockets and tmux pipes fails. A count that stays over budget and keeps rising while the session count stays flat is a descriptor leak in that process, not a limit to raise; the hint says so when the count rose during the report window, and says the breach is historical when only earlier samples were over budget (a breakdown taken then cannot show what held them). To act on it:

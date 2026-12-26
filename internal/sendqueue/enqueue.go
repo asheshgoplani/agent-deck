@@ -33,6 +33,8 @@ type Send struct {
 	RequireInputPrompt bool
 	// Sender is who queued the send: the calling session's id, or "cli".
 	Sender string
+	// CodexTagged records that the enqueuing CLI verified the sender pane and added the envelope.
+	CodexTagged bool
 	// Deadline ends the wait for a busy target; zero means no deadline.
 	Deadline time.Time
 	// Ledger also records the send in the Comms Ledger.
@@ -153,6 +155,7 @@ func newRecord(dir string, s Send, now time.Time) (*Record, error) {
 		RequireInputPrompt: s.RequireInputPrompt,
 		CreatedAt:          now.UTC().Format(time.RFC3339Nano), UpdatedAt: now.UTC().Format(time.RFC3339Nano),
 		Sender:          s.Sender,
+		CodexTagged:     s.CodexTagged,
 		ClaudeSessionID: s.ClaudeSessionID,
 		Key:             s.Key, WaitWhileStopped: s.WaitWhileStopped,
 		IgnoreBudget: s.IgnoreBudget,
@@ -195,16 +198,35 @@ func lockFile(path string) (func(), error) {
 	}, nil
 }
 
-// writeFileAtomic writes b to path through a temporary file and a rename.
+// writeFileAtomic writes b to path through a unique temporary file and a rename.
 func writeFileAtomic(path string, b []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // PublishState mirrors a queued send's state on the bus so a client

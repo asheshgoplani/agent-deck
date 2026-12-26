@@ -1180,6 +1180,14 @@ type WebSettings struct {
 	// only copies the path.
 	FileLinkRoots []string `toml:"file_link_roots,omitempty"`
 
+	// PushDenyPrefixes lists extra IP prefixes (CIDR, or a single address)
+	// that web push endpoints may never reach, on top of the built-in
+	// private and special-purpose ranges. For a host behind a NAT64 with a
+	// network-specific prefix (RFC 6052), list that prefix: its addresses
+	// look public but the gateway maps them into the IPv4 LAN. Empty (the
+	// default) adds nothing.
+	PushDenyPrefixes []string `toml:"push_deny_prefixes,omitempty"`
+
 	// PhoneView turns on the phone layout of the web UI: on a phone-sized
 	// screen the browser shows a session list and a Chat or Terminal screen
 	// instead of the desktop panes. nil (omitted) defaults to false. The
@@ -1190,6 +1198,13 @@ type WebSettings struct {
 	// through the send queue. nil (omitted) defaults to false. It is a
 	// separate switch from mutations_enabled, which must also be on.
 	ChatSend *bool `toml:"chat_send,omitempty"`
+
+	// RemoteControl lets the web UI query remote creation catalogs, create and
+	// manage remote sessions (start/stop/restart/delete), and attach interactive
+	// SSH PTY terminals (/ws/remotes/{name}/sessions/{id}). nil (omitted)
+	// defaults to false so configured remotes remain read-only in the browser
+	// unless explicitly opted in.
+	RemoteControl *bool `toml:"remote_control,omitempty"`
 
 	// QuietRecheckSeconds sets the initial forced-recheck interval in seconds
 	// for quiet sessions in `agent-deck web` (issue #3419). Values <= 0 use the
@@ -1409,9 +1424,20 @@ type VoicePerson struct {
 	Names []string `toml:"names,omitempty"`
 }
 
+// ActiveRemotes selects targets for polling and fleet-wide operations.
+// The full config remains available for listing and explicit named commands.
+func ActiveRemotes(remotes map[string]RemoteConfig) map[string]RemoteConfig {
+	active := maps.Clone(remotes)
+	maps.DeleteFunc(active, func(_ string, rc RemoteConfig) bool { return rc.Paused })
+	return active
+}
+
 type RemoteConfig struct {
 	// Host is the SSH destination (e.g., "user@host" or "user@host:port")
 	Host string `toml:"host,omitempty"`
+
+	// Paused skips polling, automatic updates and scheduled talkback when true (default false).
+	Paused bool `toml:"paused,omitempty"`
 
 	// AgentDeckPath is the path to agent-deck binary on the remote (default: "agent-deck")
 	AgentDeckPath string `toml:"agent_deck_path,omitempty"`
@@ -2032,13 +2058,10 @@ type UpdateSettings struct {
 	// the near-event-driven GitHub poll every daemon/TUI runs.
 	CheckIntervalHours int `toml:"check_interval_hours,omitzero"`
 
-	// CheckInterval is how often every agent-deck daemon/TUI polls the
-	// GitHub releases endpoint for a new release, as a Go duration string
-	// (e.g. "90s", "2m"). The poll is a conditional GET (ETag /
-	// If-None-Match): a 304 (no new release) does not spend the caller's
-	// GitHub API rate limit, so a short interval is cheap. On error the
-	// caller backs off exponentially with jitter rather than retrying at
-	// this rate (see update.NextRecheck). Default: "90s".
+	// CheckInterval sets how often a daemon or TUI checks GitHub for a new
+	// release. Use a Go duration such as "90s" (the default) or "2m".
+	// Checks use the release redirect and checksums first. A REST rate
+	// limit pauses API calls until reset while web checks can continue.
 	CheckInterval string `toml:"check_interval,omitempty"`
 
 	// SweepRemotes pushes the controller's binary bytes to every configured
@@ -2231,6 +2254,51 @@ type NotificationsConfig struct {
 	// no parent, which the transition path cannot reach at all.
 	Desktop bool `toml:"desktop,omitempty"`
 
+	// AppName is sent as the notification's application name
+	// (notify-send --app-name) so a notification daemon can filter, mute or
+	// style agent-deck alerts, e.g. "agent-deck". Empty (default) sends none.
+	// Linux notify-send only; ignored by cmux and macOS (#3628).
+	AppName string `toml:"app_name,omitempty"`
+
+	// Category is the freedesktop notification category, e.g. "im.received"
+	// (notify-send --category). Empty (default) sends none. Linux only.
+	Category string `toml:"category,omitempty"`
+
+	// Sound is played with every desktop alert: a freedesktop sound-theme
+	// name such as "complete" (sent as a sound-name hint), or a file path
+	// (sent as a sound-file hint, or given to sound_command). Empty (default)
+	// means no sound. On macOS only a system sound name (e.g. "Glass") maps.
+	Sound string `toml:"sound,omitempty"`
+
+	// SoundWaiting overrides Sound for the waiting status. Unset uses Sound;
+	// "" turns sound off for waiting alerts only.
+	SoundWaiting *string `toml:"sound_waiting,omitempty"`
+
+	// SoundError overrides Sound for the error status. Unset uses Sound;
+	// "" turns sound off for error alerts only.
+	SoundError *string `toml:"sound_error,omitempty"`
+
+	// SoundCommand is a player argv, e.g. ["pw-play"] or
+	// ["canberra-gtk-play", "-f"]. When set, the resolved sound is appended
+	// as its last argument and played by it (no shell, bounded run), and the
+	// notifier gets no sound hint. Empty (default) uses the notifier's hint.
+	SoundCommand []string `toml:"sound_command,omitempty"`
+
+	// SkipAttached skips the whole alert (banner, sound and command) for a
+	// session that a non-control-mode tmux client is attached to, i.e. one
+	// you are looking at. Asked of the session's own tmux socket with
+	// list-clients. Default: false. If tmux cannot answer, the alert fires.
+	SkipAttached bool `toml:"skip_attached,omitempty"`
+
+	// Command is an argv run on every desktop alert with a JSON event on
+	// stdin (id, title, profile, from, to, parent_session_id, tmux_session,
+	// tool, timestamp, message). Executed directly, never through a shell;
+	// no session text is put in argv; bounded by a 10s timeout; runs off the
+	// daemon's poll loop; output and errors go to the debug log only.
+	// title and message are agent-influenced text: the receiver must treat
+	// them as untrusted. Empty (default) runs nothing. Requires desktop = true.
+	Command []string `toml:"command,omitempty"`
+
 	// Sort picks the order of the notification bar (and so which session each
 	// Ctrl+b 1-9 key jumps to). "waiting" (default) lists the session that
 	// started waiting most recently first. "last_accessed" lists the session
@@ -2263,6 +2331,23 @@ func normalizeNotificationSort(mode string) string {
 // operator outside the TUI, so it must be asked for.
 func (n NotificationsConfig) GetDesktopEnabled() bool {
 	return n.Desktop
+}
+
+// SoundFor returns the sound to play for an alert entering status: the
+// per-status override when set (even to "", which means off), else Sound.
+// Empty means no sound.
+func (n NotificationsConfig) SoundFor(status string) string {
+	var override *string
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "waiting":
+		override = n.SoundWaiting
+	case "error":
+		override = n.SoundError
+	}
+	if override != nil {
+		return strings.TrimSpace(*override)
+	}
+	return strings.TrimSpace(n.Sound)
 }
 
 // GetTransitionEventsEnabled returns whether transition event dispatch is enabled.
@@ -2354,6 +2439,7 @@ type ShellSettings struct {
 	// an interactive shell at the same cwd instead of the pane dying / the TUI
 	// auto-restarting. This restores the pre-#503 workflow: exit → do shell-only
 	// work (aws-vault exec, direnv, …) → `claude --resume` the same session.
+	// Does not apply to conductor sessions, over ssh or in a sandbox.
 	// Default: false (opt-in). Issue #1161, design doc
 	// docs/decisions/1161-exit-to-shell-then-resume.md.
 	ExitToShell *bool `toml:"exit_to_shell,omitempty"`
@@ -2437,10 +2523,40 @@ type LaunchSettings struct {
 	// contents are appended to the injected identity block for every session.
 	// Missing or unreadable files warn once and skip (never failing a launch).
 	// Files larger than 8 KiB are truncated with a note; inline launches (SSH,
-	// sandbox, local Codex) trim or omit the appended text with a note and
-	// warning to keep the base identity block intact. Disabled when identity
-	// injection is off.
+	// sandbox, and local Codex with codex_identity_append = "inline") trim or
+	// omit the appended text with a note and warning to keep the base
+	// identity block intact. Disabled when identity injection is off.
 	IdentityAppendFile string `toml:"identity_append_file,omitempty"`
+
+	// CodexIdentityAppend decides how a LOCAL Codex session receives the
+	// identity_append_file text and its per-session instruction files.
+	// Codex takes the identity block only as an inline
+	// -c developer_instructions value, which anyone on the host can read in
+	// ps or /proc/<pid>/cmdline while the session runs.
+	//   "pointer" (default): the inline value keeps the identity block and
+	//     replaces that text with one line telling the model to read the
+	//     owner-only (0600) identity file, which holds it.
+	//   "inline": the text rides in the -c value, as before (trimmed to the
+	//     8 KiB inline budget).
+	// Any other value reads as "pointer". SSH and sandboxed Codex are not
+	// affected: their block travels in the launch command either way.
+	CodexIdentityAppend string `toml:"codex_identity_append,omitempty"`
+}
+
+// Values of [launch] codex_identity_append.
+const (
+	CodexIdentityAppendPointer = "pointer"
+	CodexIdentityAppendInline  = "inline"
+)
+
+// GetCodexIdentityAppend returns the effective codex_identity_append mode:
+// "inline" when set to it (case and surrounding space ignored), else
+// "pointer".
+func (l *LaunchSettings) GetCodexIdentityAppend() string {
+	if l != nil && strings.EqualFold(strings.TrimSpace(l.CodexIdentityAppend), CodexIdentityAppendInline) {
+		return CodexIdentityAppendInline
+	}
+	return CodexIdentityAppendPointer
 }
 
 // GetFanoutHint returns whether the fan-out hint is added to the identity
@@ -2611,11 +2727,34 @@ func (c *UserConfig) GetSendTransport() string {
 
 // SendSettings is the [send] section.
 type SendSettings struct {
-	// TagSends prefixes Claude-to-Claude, Pi-to-Pi and Pi-to-Claude sends
-	// with one "[agent-deck from:<sender-id>]" line. Claude reply routing
-	// is automatic; Pi attribution requires an explicit reply. Default true (nil).
+	// TagSends prefixes Claude-to-Claude, Claude-to-Codex, Pi-to-Pi and Pi-to-Claude sends
+	// with one "[agent-deck from:<sender-id>]" line. Claude senders get automatic
+	// replies (Codex needs a verified sender pane, accepted local turn and notify). Pi requires an explicit reply. Default true (nil).
 	TagSends *bool `toml:"tag_sends,omitempty"`
+
+	// EchoWaitMS bounds, in milliseconds, how long an automated send to a
+	// shell session waits for the typed text to finish echoing on the prompt
+	// row before it withholds the Enter and reports the text typed but not
+	// submitted. Values <= 0 mean the default, 2000; values above 30000 are
+	// capped at 30000.
+	EchoWaitMS int `toml:"echo_wait_ms,omitzero"`
 }
+
+// GetSendEchoWait is [send] echo_wait_ms as a duration; 0 means the gate's
+// default (send.EchoWait). It is capped at MaxSendEchoWait, so a typo such
+// as 2000000 cannot hold a send for half an hour (round 4).
+func (c *UserConfig) GetSendEchoWait() time.Duration {
+	if c == nil || c.Send.EchoWaitMS <= 0 {
+		return 0
+	}
+	if ms := c.Send.EchoWaitMS; ms < int(MaxSendEchoWait/time.Millisecond) {
+		return time.Duration(ms) * time.Millisecond
+	}
+	return MaxSendEchoWait
+}
+
+// MaxSendEchoWait caps [send] echo_wait_ms.
+const MaxSendEchoWait = 30 * time.Second
 
 // GetTagSends reports whether `session send` tags agent-originated sends.
 // Default true; only an explicit tag_sends = false turns it off.
@@ -5045,6 +5184,46 @@ func ReloadUserConfig() (*UserConfig, error) {
 	return LoadUserConfig()
 }
 
+// EditRemoteConfigs serializes remote edits across processes. Reload after
+// acquiring the lock: even the CLI may have cached config during dispatch.
+// The callback edits a private copy and must not do SSH or prompt the user.
+func EditRemoteConfigs(edit func(map[string]RemoteConfig) error) error {
+	path, err := GetUserConfigPath()
+	if err != nil {
+		return fmt.Errorf("resolving config path: %w", err)
+	}
+	// Keep the first write's config directory private before creating the lock.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("creating config directory: %w", err)
+	}
+	lock, err := AcquireConfigFileLock(path)
+	if err != nil {
+		return fmt.Errorf("locking config: %w", err)
+	}
+	defer lock.Release()
+
+	cfg, err := ReloadUserConfig()
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w", err)
+	}
+	updated := *cfg
+	updated.Remotes = make(map[string]RemoteConfig, len(cfg.Remotes))
+	maps.Copy(updated.Remotes, cfg.Remotes)
+	if err := edit(updated.Remotes); err != nil {
+		return err
+	}
+	if maps.Equal(updated.Remotes, cfg.Remotes) {
+		return nil
+	}
+	if len(updated.Remotes) == 0 {
+		updated.Remotes = nil
+	}
+	if err := SaveUserConfig(&updated); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+	return nil
+}
+
 // SaveUserConfig writes the config to config.toml using atomic write pattern.
 // This clears the cache so next LoadUserConfig() reads fresh values.
 //
@@ -5697,6 +5876,16 @@ func GetWebTrustedDomains() []string {
 	return NormalizeTrustedDomains(config.Web.TrustedDomains)
 }
 
+// GetWebPushDenyPrefixes returns the raw `[web].push_deny_prefixes`
+// entries; the web package parses them (web.ParsePushDenyPrefixes).
+func GetWebPushDenyPrefixes() []string {
+	config, err := LoadUserConfig()
+	if err != nil || config == nil {
+		return nil
+	}
+	return append([]string(nil), config.Web.PushDenyPrefixes...)
+}
+
 // GetWebFileLinkRoots returns the expanded, absolute `[web].file_link_roots`
 // directories (issue #2676). nil means file links are off.
 func GetWebFileLinkRoots() []string {
@@ -5734,6 +5923,14 @@ func GetWebPhoneView() bool {
 func GetWebChatSend() bool {
 	config, err := LoadUserConfig()
 	return err == nil && config != nil && config.Web.ChatSend != nil && *config.Web.ChatSend
+}
+
+// GetWebRemoteControl reports whether `[web].remote_control` enables remote
+// session catalogs, lifecycle controls, and interactive remote SSH terminals
+// in `agent-deck web`. Defaults to false when omitted.
+func GetWebRemoteControl() bool {
+	config, err := LoadUserConfig()
+	return err == nil && config != nil && config.Web.RemoteControl != nil && *config.Web.RemoteControl
 }
 
 // GetWebConfirmLinkOpen reports whether the web terminal confirms before

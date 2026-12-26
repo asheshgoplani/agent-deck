@@ -10,12 +10,18 @@ import (
 )
 
 func TestOpen_CreatesSchemaAndHost(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "sub", "recall.db")
+	path := filepath.Join(t.TempDir(), "sub?one#two%20", "recall.db")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+		t.Errorf("writer missed literal path: %v %v", info, err)
+	}
+	if _, err := s.R.Exec("DELETE FROM meta"); err == nil {
+		t.Error("reader accepted a write")
+	}
 	var n int
 	if err := s.R.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table'`).Scan(&n); err != nil {
 		t.Fatal(err)

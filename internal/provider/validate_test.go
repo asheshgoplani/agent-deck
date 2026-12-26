@@ -79,6 +79,9 @@ func TestSandboxValidate(t *testing.T) {
 		{name: "label value too long", mut: func(_ *testing.T, s *Sandbox) { s.Labels = map[string]string{"a": strings.Repeat("v", 257)} }, wantErr: "label"},
 		{name: "bad state", mut: func(_ *testing.T, s *Sandbox) { s.State = "exploded" }, wantErr: "state"},
 		{name: "host key with newline", mut: func(_ *testing.T, s *Sandbox) { s.HostKeys = []string{"ssh-ed25519 AAAA\n* ssh-rsa AAAA"} }, wantErr: "host_keys"},
+		{name: "host key base64 newline injection", mut: func(_ *testing.T, s *Sandbox) { s.HostKeys = []string{"ssh-ed25519 AAAA\nBBBB"} }, wantErr: "host_keys"},
+		{name: "host key trailing crlf", mut: func(_ *testing.T, s *Sandbox) { s.HostKeys = []string{"ssh-ed25519 AAAA\r\n"} }, wantErr: "host_keys"},
+		{name: "host key newline only payload", mut: func(_ *testing.T, s *Sandbox) { s.HostKeys = []string{"ssh-ed25519 \n"} }, wantErr: "host_keys"},
 		{name: "host key bad base64", mut: func(_ *testing.T, s *Sandbox) { s.HostKeys = []string{"ssh-ed25519 !!!"} }, wantErr: "host_keys"},
 	}
 	for _, tt := range tests {
@@ -111,5 +114,42 @@ func TestSandboxValidate_ExpiresAtKept(t *testing.T) {
 	s.ExpiresAt = &at
 	if err := s.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestIssue3697PinnedHostKeyValidation(t *testing.T) {
+	const blob = "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+	const valid = "ssh-ed25519 " + blob
+	freshHome(t)
+	sb := validSandbox(t)
+	sb.HostKeys = []string{valid}
+	if err := sb.Validate(); err != nil {
+		t.Fatalf("matching key: %v", err)
+	}
+	cfg, err := WriteSandboxFiles("pins", &sb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(filepath.Dir(cfg), knownHostsFile)
+	want := "[127.0.0.1]:2222 " + valid + "\n"
+	for name, bad := range map[string]string{
+		"mismatched type":  "ssh-rsa " + blob,
+		"truncated key":    "ssh-ed25519 " + blob[:24],
+		"trailing bytes":   valid + "AAAA",
+		"malformed base64": "ssh-ed25519 !!!",
+	} {
+		t.Run(name, func(t *testing.T) {
+			candidate := sb
+			candidate.HostKeys = []string{valid, bad}
+			if err := candidate.Validate(); err == nil || !strings.Contains(err.Error(), "host_keys[1]") {
+				t.Errorf("validation error = %v, want host_keys[1]", err)
+			}
+			if _, err := WriteSandboxFiles("pins", &candidate); err == nil {
+				t.Error("writer accepted invalid key")
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != want {
+				t.Errorf("known_hosts changed or unreadable: %v", err)
+			}
+		})
 	}
 }

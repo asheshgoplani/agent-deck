@@ -1,6 +1,9 @@
 package send
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
 
 // EnterAttribution is the single chokepoint every automated bare-Enter press
 // must route through (issue #1777).
@@ -37,6 +40,9 @@ type EnterAttribution struct {
 	// Left false (unknown provenance, capture failure, no plumbing) a
 	// composer paste marker counts as foreign and the Enter is withheld.
 	OwnPasteMarker bool
+
+	// Entered: this message's Enter was pressed, so NudgeEnter presses none.
+	Entered bool
 }
 
 // EnterPresser is the minimal pane surface NudgeEnter needs. Both
@@ -50,10 +56,9 @@ type EnterPresser interface {
 // OPPOSITE directions:
 //
 //	OK=true, no composer found  — positively observed a pane that offers no
-//	                              composer introspection (codex, cursor, a
-//	                              plain shell). Nothing attributable to
-//	                              protect: nudges stay allowed, which is the
-//	                              only reason those agents recover at all.
+//	                              composer introspection. It holds no foreign
+//	                              draft we could see; a bare Enter still needs
+//	                              our message in a box (NudgeEnter).
 //	OK=false                    — the pane could not be read. Zero evidence
 //	                              about what an Enter would submit, so the
 //	                              nudge is withheld.
@@ -78,24 +83,73 @@ func CaptureOutcome(raw string, err error) PaneCapture {
 	return Captured(raw)
 }
 
-// NudgeEnter presses Enter only when the pane's current composer content is
-// attributable to agent-deck's own in-flight delivery. It reports whether the
-// press was made.
+// NudgeEnter presses the Enter of a message that was typed and did not get one
+// yet: only while the input box shows that message, or the paste label that
+// stands for it, both in c and in a second look right before the key. It reports
+// whether the press was made. A message gets one Enter; with Entered set there
+// is none.
+//
+// An empty box, one we cannot read and one with any other text get no Enter:
+// the message may have gone out already, and what an agent asks next would take
+// the key as its answer.
 //
 // This is the chokepoint: automated recovery paths must call NudgeEnter
 // instead of SendEnter directly, so no future branch can reintroduce an
 // ungated press. c is this iteration's pane observation; strip removes ANSI
 // for text extraction (pass tmux.StripANSI; nil means identity).
-//
-// It also never presses while the composer shows a Claude prompt suggestion
-// (BareEnterBlocked): the suggestion is an instruction nobody wrote, one
-// accept key away from being submitted, and an empty composer has nothing of
-// ours left to submit anyway.
-func (a EnterAttribution) NudgeEnter(p EnterPresser, c PaneCapture, strip func(string) string) bool {
-	if p == nil || a.BareEnterBlocked(c, strip) {
+func (a *EnterAttribution) NudgeEnter(p EnterPresser, c PaneCapture, strip func(string) string) bool {
+	if a.Entered || p == nil || !a.BoxShowsOurs(c, strip) {
 		return false
 	}
-	return p.SendEnter() == nil
+	a.Entered = a.pressEnter(p, strip)
+	return a.Entered
+}
+
+func (a *EnterAttribution) pressEnter(p EnterPresser, strip func(string) string) bool {
+	gated := ensureGated(p).(EnterPresser)
+	look, ok := gated.(interface{ CapturePaneFresh() (string, error) })
+	if !ok {
+		return gated.SendEnter() == nil
+	}
+	again := func() error {
+		if !a.BoxShowsOurs(CaptureOutcome(look.CapturePaneFresh()), strip) {
+			return errBoxChanged
+		}
+		return nil
+	}
+	if last, ok := gated.(interface{ SendEnterLast(func() error) error }); ok {
+		return last.SendEnterLast(again) == nil
+	}
+	return again() == nil && gated.SendEnter() == nil
+}
+
+var errBoxChanged = errors.New("the input box does not show the message any more; Enter withheld")
+
+// BoxShowsOurs reports that c shows an input box with our whole message, or with
+// the label of our own paste, in it.
+func (a EnterAttribution) BoxShowsOurs(c PaneCapture, strip func(string) string) bool {
+	if a.Message == "" || a.BareEnterBlocked(c, strip) {
+		return false
+	}
+	draft, visible := ComposerDraft(c.Raw, orIdentity(strip))
+	if a.OwnPasteMarker && visible && HasUnsentPastedPrompt(draft) {
+		return true
+	}
+	return !ComposerBodyIsSuggestion(c.Raw) && boxHoldsWhole(c.Raw, a.Message, strip)
+}
+
+// boxHoldsWhole reports that a Claude or Codex box holds message from its first
+// to its last letter. A part of it is not enough: the rest may still be coming.
+func boxHoldsWhole(raw, message string, strip func(string) string) bool {
+	body, ok := ClaudeComposerFullBody(raw, strip)
+	if !ok || body == "" {
+		body, ok = CodexComposerInput(raw, strip)
+	}
+	if !ok || body == "" {
+		body, _ = ComposerDraft(raw, orIdentity(strip))
+	}
+	held, want := squash(body), squash(message)
+	return want != "" && strings.HasPrefix(held, want) && len(held)-len(want) <= maxTrailingEcho
 }
 
 // BareEnterBlocked reports whether an automated BARE Enter (one not preceded
@@ -193,7 +247,7 @@ func ComposerHoldsPasteMarker(raw string, strip func(string) string) bool {
 func ComposerPasteMarkerCount(raw string, strip func(string) string) int {
 	strip = orIdentity(strip)
 	draft, visible := ComposerDraft(raw, strip)
-	if !visible {
+	if !visible || draft == ComposerFrameUnreadable {
 		return CountPasteMarkers(strip(raw))
 	}
 	return CountPasteMarkers(draft)

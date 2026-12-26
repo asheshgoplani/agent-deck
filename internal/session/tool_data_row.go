@@ -32,6 +32,8 @@ import (
 type rowToolData struct {
 	statedb.ToolDataBlob
 
+	TransferID                string                  `json:"transfer_id"`
+	TransferFingerprint       string                  `json:"transfer_fingerprint"`
 	OpenCodeSessionLocation   openCodeSessionLocation `json:"opencode_session_location"`
 	IdleTimeoutSecs           int64                   `json:"idle_timeout_secs"`
 	Favorite                  bool                    `json:"favorite"`
@@ -43,6 +45,7 @@ type rowToolData struct {
 	IdentityInjectionDisabled bool                    `json:"identity_injection_disabled"`
 	ConductorName             string                  `json:"conductor_name"`
 	ReportsTo                 string                  `json:"reports_to"`
+	ForkedFrom                string                  `json:"forked_from"`
 	ContextLevel              string                  `json:"context_level"`
 	InstructionsFiles         []string                `json:"instructions_files"`
 	QueuedMessage             string                  `json:"queued_message"`
@@ -164,8 +167,11 @@ func applyRowToolData(d *InstanceData, r *statedb.InstanceRow) {
 		d.PiSocketExported, d.LaunchedTool = v.PiSocketExported, v.LaunchedTool
 	}
 	d.IdentityInjectionDisabled = v.IdentityInjectionDisabled
+	d.TransferID = v.TransferID
+	d.TransferFingerprint = v.TransferFingerprint
 	d.ConductorName = v.ConductorName
 	d.ReportsTo = strings.TrimSpace(v.ReportsTo)
+	d.ForkedFrom = v.ForkedFrom // exact: the origin lookup keys on it
 	d.ContextLevel = v.ContextLevel
 	if len(v.InstructionsFiles) > 0 {
 		d.InstructionsFiles = v.InstructionsFiles
@@ -264,8 +270,11 @@ func applyRowToolDataSlow(d *InstanceData, r *statedb.InstanceRow) {
 	d.PiSocketExported = rowPiSocketExported(r)
 	d.LaunchedTool = rowLaunchedTool(r)
 	d.IdentityInjectionDisabled = ReadIdentityInjectionDisabledFromToolData(r.ToolData)
+	receipt := readTransferReceipt(r.ToolData)
+	d.TransferID, d.TransferFingerprint = receipt.ID, receipt.Fingerprint
 	d.ConductorName = ReadConductorNameFromToolData(r.ToolData)
 	d.ReportsTo = ReadReportsToFromToolData(r.ToolData)
+	d.ForkedFrom = ReadForkedFromFromToolData(r.ToolData)
 	d.ContextLevel = ReadContextLevelFromToolData(r.ToolData)
 	d.InstructionsFiles = ReadInstructionsFilesFromToolData(r.ToolData)
 	d.QueuedMessage = ReadQueuedMessageFromToolData(r.ToolData)

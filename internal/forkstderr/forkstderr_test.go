@@ -270,7 +270,8 @@ func helperConcurrent(sink string) {
 		os.Exit(8)
 	}
 	stop := make(chan struct{})
-	var wg sync.WaitGroup
+	var wg, ranOnce sync.WaitGroup
+	ranOnce.Add(concurrentWriters)
 	var failed sync.Once
 	fail := func() { failed.Do(func() { os.Exit(9) }) }
 	for w := 0; w < concurrentWriters; w++ {
@@ -278,10 +279,12 @@ func helperConcurrent(sink string) {
 		go func(w int) {
 			defer wg.Done()
 			for i := 0; ; i++ {
-				select {
-				case <-stop:
-					return
-				default:
+				if i > 0 {
+					select {
+					case <-stop:
+						return
+					default:
+					}
 				}
 				if _, err := fmt.Fprintf(os.Stderr, "writer-%d-%d\n", w, i); err != nil {
 					fail()
@@ -290,6 +293,9 @@ func helperConcurrent(sink string) {
 				c.Stderr = os.Stderr
 				if err := c.Run(); err != nil {
 					fail()
+				}
+				if i == 0 {
+					ranOnce.Done()
 				}
 			}
 		}(w)
@@ -303,6 +309,7 @@ func helperConcurrent(sink string) {
 			os.Exit(10)
 		}
 	}
+	ranOnce.Wait()
 	close(stop)
 	wg.Wait()
 	os.Exit(0)

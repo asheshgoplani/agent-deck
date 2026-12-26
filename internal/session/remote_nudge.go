@@ -2,9 +2,13 @@ package session
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/update"
 )
@@ -23,7 +27,7 @@ import (
 //
 // A remote whose last known version predates NudgeMinVersion has no
 // `--check-now` flag to receive the nudge with, so it gets the
-// compatibility fallback instead: a blocking `agent-deck update
+// compatibility fallback instead: a detached `agent-deck update
 // --unattended` that downloads and verifies on the remote, same as before
 // this feature existed. Either way, the bytes are fetched BY the remote.
 
@@ -49,7 +53,7 @@ const (
 	NudgeOutcomeSent NudgeOutcome = iota
 	// NudgeOutcomeFallback: the remote's version predates --check-now, so
 	// the compatibility path (`agent-deck update --unattended`) ran
-	// instead, blocking until the remote finished checking/installing.
+	// instead, detached from the SSH session.
 	NudgeOutcomeFallback
 	// NudgeOutcomeFailed: the nudge itself could not be sent (host
 	// unreachable, ssh failed to even launch the backgrounded command).
@@ -58,6 +62,8 @@ const (
 
 // NudgeResult is one remote's outcome from a NudgeRemotes pass.
 type NudgeResult struct {
+	runID   string
+	sentAt  time.Time
 	Name    string
 	Outcome NudgeOutcome
 	Err     error
@@ -97,34 +103,57 @@ func (o NudgeRemoteOptions) withDefaults() NudgeRemoteOptions {
 	return o
 }
 
-// NudgeRemotes tells every remote in remotes to check for an update now,
+// NudgeRunIDEnv carries the launch identity without adding a flag that
+// older remotes would reject. Only a fixed-size hex nonce goes on the wire.
+const NudgeRunIDEnv = "AGENTDECK_NUDGE_RUN_ID"
+
+type nudgeRunKey struct{}
+
+func newNudgeRunID() string {
+	var b [16]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func ValidNudgeRunID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+// NudgeRemotes tells every unpaused remote to check for an update now,
 // one at a time in name order. It never transfers release bytes itself: a
 // remote that understands the nudge pulls and verifies on its own; an older
-// remote gets the blocking compatibility fallback. Every outcome is
+// remote gets the detached compatibility fallback. Every outcome is
 // best-effort — a remote that cannot be reached is reported, never fatal to
 // the caller or to the remaining remotes.
 func NudgeRemotes(ctx context.Context, remotes map[string]RemoteConfig, log *slog.Logger, opts NudgeRemoteOptions) []NudgeResult {
 	opts = opts.withDefaults()
 
 	names := make([]string, 0, len(remotes))
-	for name := range remotes {
-		names = append(names, name)
+	for name, rc := range remotes {
+		if !rc.Paused {
+			names = append(names, name)
+		}
 	}
 	sort.Strings(names)
 
 	results := make([]NudgeResult, 0, len(names))
 	for _, name := range names {
 		runner := opts.NewRunner(name, remotes[name])
-		result := NudgeResult{Name: name}
+		result := NudgeResult{Name: name, runID: newNudgeRunID(), sentAt: time.Now().UTC()}
+		launchCtx := context.WithValue(ctx, nudgeRunKey{}, result.runID)
 		if SupportsNudge(opts.Versions[name]) {
-			if err := runner.NudgeCheckNow(ctx); err != nil {
+			if err := runner.NudgeCheckNow(launchCtx); err != nil {
 				result.Outcome = NudgeOutcomeFailed
-				result.Err = err
+				result.Err = errors.New(nudgeError(err.Error()))
 			}
 		} else {
 			result.Outcome = NudgeOutcomeFallback
-			if _, err := runner.FallbackUpdate(ctx); err != nil {
-				result.Err = err
+			if _, err := runner.FallbackUpdate(launchCtx); err != nil {
+				result.Err = errors.New(nudgeError(err.Error()))
 			}
 		}
 		if log != nil {
@@ -138,7 +167,7 @@ func NudgeRemotes(ctx context.Context, remotes map[string]RemoteConfig, log *slo
 // SupportsNudge reports whether a remote's last known version understands
 // `agent-deck update --check-now`. An unknown or unparsable version is
 // treated as unsupported, so a remote never seen before gets the safe
-// (if slower) compatibility fallback rather than a nudge it might ignore.
+// compatibility fallback rather than a nudge it might ignore.
 func SupportsNudge(state RemoteVersionState) bool {
 	if !state.Found || !isVersionString(state.Version) {
 		return false

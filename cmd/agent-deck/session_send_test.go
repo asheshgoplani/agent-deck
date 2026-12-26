@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -480,9 +481,7 @@ func TestSendWithRetryTarget_StopsWhenActive(t *testing.T) {
 // asserting nil any future fix that removes the bug would have broken the
 // suite. Under the post-#876 contract (defaultSendOptions has
 // verifyDelivery=true), absence of any positive evidence MUST surface as an
-// error. The behavioral state-machine assertion (4 aggressive nudges) is
-// preserved because the loop still runs to budget exhaustion before the
-// verifyDelivery check fires.
+// error.
 func TestSendWithRetryTarget_WaitingWithoutPasteMarker_ErrorsUnderVerifyDelivery(t *testing.T) {
 	mock := &mockSendRetryTarget{
 		statuses: []string{"waiting", "waiting", "waiting", "waiting"},
@@ -499,36 +498,28 @@ func TestSendWithRetryTarget_WaitingWithoutPasteMarker_ErrorsUnderVerifyDelivery
 	if !strings.Contains(err.Error(), "876") {
 		t.Errorf("expected error to reference issue #876, got: %v", err)
 	}
-	// State-machine guard: with aggressive early retry (retry < 5), all 4
-	// iterations nudge Enter even though the run ultimately errors.
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 4 {
-		t.Fatalf("expected 4 aggressive early SendEnter calls for waiting-without-active state, got %d", got)
+	// No input box shows the message, so no Enter goes out.
+	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 0 {
+		t.Fatalf("got %d Enter(s) with no message in an input box, want 0", got)
 	}
 }
 
 // TestSendWithRetryTarget_RetriesOnUnsentPasteMarker locks in the post-#876
 // contract for the unsent-paste-marker evidence axis: the marker IS positive
 // evidence the keystrokes reached the inner agent, so verifyDelivery must not
-// raise the #876 silent-drop error. The behavioral state-machine assertion (5
-// SendEnter retries) is preserved. Since #1413 the marker must CLEAR by the
-// final check for the send to count as submitted — a marker that persists
-// through the whole budget is classified typed_not_submitted (see
-// TestSendWithRetryTarget_TypedNotSubmitted_ErrorsWithStatus), so this
-// scenario ends with the paste accepted on the last retry.
-func TestSendWithRetryTarget_RetriesOnUnsentPasteMarker(t *testing.T) {
+// raise the #876 silent-drop error. Our own marker gets no further Enter.
+// Since #1413 the marker must CLEAR by the final check for the send to count
+// as submitted — a marker that persists through the whole budget is classified
+// unverified (see TestSendWithRetryTarget_NotConfirmed_ErrorsWithStatus), so
+// this scenario ends with the paste accepted at the last look.
+func TestSendWithRetryTarget_WaitsForThePasteMarkerToClear(t *testing.T) {
 	mock := &mockSendRetryTarget{
 		statuses: []string{"waiting", "waiting", "waiting", "waiting", "waiting"},
-		panes: []string{
-			"[Pasted text #1 +89 lines]",
-			"[Pasted text #1 +89 lines]",
-			"[Pasted text #1 +89 lines]",
-			"[Pasted text #1 +89 lines]",
-			"[Pasted text #1 +89 lines]",
-			"", // final post-budget check: paste accepted, composer clear
-		},
+		panes: append(slices.Repeat([]string{claudeComposerANSI("[Pasted text #1 +89 lines]")}, 5),
+			claudeComposerANSI("")), // final post-budget check: paste accepted, composer clear
 	}
 	delivery, err := sendWithRetryTarget(mock, "hello", false, sendRetryOptions{
-		maxRetries: 5, checkDelay: 0, verifyDelivery: true,
+		maxRetries: 5, checkDelay: 0, verifyDelivery: true, composerPasteFreeBeforeSend: true,
 	})
 	if err != nil {
 		t.Fatalf("verifyDelivery must accept unsent-marker-then-clear as evidence: %v", err)
@@ -536,8 +527,8 @@ func TestSendWithRetryTarget_RetriesOnUnsentPasteMarker(t *testing.T) {
 	if delivery != deliverySubmitted {
 		t.Fatalf("delivery: want %q, got %q", deliverySubmitted, delivery)
 	}
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 5 {
-		t.Fatalf("expected 5 SendEnter calls while unsent marker persists, got %d", got)
+	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 0 {
+		t.Fatalf("expected no SendEnter call while the marker stays, got %d", got)
 	}
 }
 
@@ -570,25 +561,23 @@ func TestSendWithRetryTarget_DetectsPasteMarkerAfterInitialWaiting(t *testing.T)
 	mock := &mockSendRetryTarget{
 		statuses: []string{"waiting", "waiting", "active"},
 		panes: []string{
-			"",
-			"[Pasted text #1 +18 lines]",
-			"",
+			claudeComposerANSI(""),
+			claudeComposerANSI("[Pasted text #1 +18 lines]"),
+			claudeComposerANSI(""),
 		},
 	}
 	_, err := sendWithRetryTarget(mock, "hello", false, sendRetryOptions{
-		maxRetries: 5, checkDelay: 0, verifyDelivery: true,
+		maxRetries: 5, checkDelay: 0, verifyDelivery: true, composerPasteFreeBeforeSend: true,
 	})
 	if err != nil {
 		t.Fatalf("verifyDelivery must accept paste-marker→active as evidence: %v", err)
 	}
-	// 2 calls: retry 0 fires early aggressive nudge (waiting, no active seen),
-	// retry 1 fires from paste marker detection.
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 2 {
-		t.Fatalf("expected 2 SendEnter calls (1 early nudge + 1 paste marker), got %d", got)
+	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 0 {
+		t.Fatalf("expected no SendEnter call for the paste marker, got %d", got)
 	}
 }
 
-func TestSendWithRetryTarget_RetriesWhenComposerPromptStillHasMessage(t *testing.T) {
+func TestSendWithRetryTarget_WaitsWhileComposerPromptStillHasMessage(t *testing.T) {
 	mock := &mockSendRetryTarget{
 		statuses: []string{"waiting", "active"},
 		panes: []string{
@@ -600,15 +589,16 @@ func TestSendWithRetryTarget_RetriesWhenComposerPromptStillHasMessage(t *testing
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 1 {
-		t.Fatalf("expected 1 SendEnter call when composer still has unsent message, got %d", got)
+	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 0 {
+		t.Fatalf("expected no SendEnter call while the composer still has the message, got %d", got)
 	}
 }
 
-func TestSendWithRetryTarget_RetriesWhenWrappedComposerPromptStillHasMessage(t *testing.T) {
+func TestSendWithRetryTarget_WaitsWhileWrappedComposerPromptStillHasMessage(t *testing.T) {
 	mock := &mockSendRetryTarget{
 		statuses: []string{"waiting", "active"},
 		panes: []string{
+			"────────────────\n❯ Read these 3 files and produce a summary for DIAGTOKEN_123. Keep\n  under 80 lines.\n────────────────",
 			"────────────────\n❯ Read these 3 files and produce a summary for DIAGTOKEN_123. Keep\n  under 80 lines.\n────────────────",
 			"",
 		},
@@ -618,8 +608,8 @@ func TestSendWithRetryTarget_RetriesWhenWrappedComposerPromptStillHasMessage(t *
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 1 {
-		t.Fatalf("expected 1 SendEnter call when wrapped composer prompt still has unsent message, got %d", got)
+	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 0 {
+		t.Fatalf("expected no SendEnter call while the wrapped composer prompt still has the message, got %d", got)
 	}
 }
 
@@ -628,8 +618,8 @@ func TestSendWithRetryTarget_RetriesWhenWrappedComposerPromptStillHasMessage(t *
 // ("error" returned by tmux GetStatus, not the StatusError surfaced to UI)
 // with an empty pane is the canonical silent-drop shape: zero positive
 // evidence across all four axes (no active, no marker, no message-in-pane,
-// no successful resend). Under verifyDelivery this MUST error. State-machine
-// assertion (4 fallback nudges) preserved.
+// no successful resend). Under verifyDelivery this MUST error,
+// and no Enter goes out.
 func TestSendWithRetryTarget_AmbiguousStateFallback_ErrorsUnderVerifyDelivery(t *testing.T) {
 	mock := &mockSendRetryTarget{
 		statuses: []string{"error", "error", "error", "error"},
@@ -644,10 +634,9 @@ func TestSendWithRetryTarget_AmbiguousStateFallback_ErrorsUnderVerifyDelivery(t 
 	if !strings.Contains(err.Error(), "876") {
 		t.Errorf("expected error to reference issue #876, got: %v", err)
 	}
-	// State-machine guard: ambiguous-state Enter budget is 4; all 4 retries
-	// nudge Enter even though the run errors at the end.
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 4 {
-		t.Fatalf("expected 4 fallback SendEnter calls (increased budget), got %d", got)
+	// No input box shows the message, so no Enter goes out.
+	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 0 {
+		t.Fatalf("got %d Enter(s) with no message in an input box, want 0", got)
 	}
 }
 
@@ -664,15 +653,15 @@ func TestSendWithRetryTarget_ReturnsErrorWhenInitialSendFails(t *testing.T) {
 	}
 }
 
-// TestSendWithRetryTarget_AggressiveEarlyEnterNudge guards the
-// retry-cadence state machine (5 early + every-2nd thereafter) AND the
-// post-#876 silent-drop contract. Status stays "waiting" with empty pane
+// TestSendWithRetryTarget_NoEnterWithoutTheMessage guards the post-#876
+// silent-drop contract, and that a pane which never shows the message gets no
+// Enter. Status stays "waiting" with empty pane
 // throughout: verifyDelivery must error because nothing constitutes evidence.
-func TestSendWithRetryTarget_AggressiveEarlyEnterNudge(t *testing.T) {
+func TestSendWithRetryTarget_NoEnterWithoutTheMessage(t *testing.T) {
 	mock := &mockSendRetryTarget{
 		statuses: []string{
-			"waiting", "waiting", "waiting", "waiting", "waiting", // retries 0-4: all nudge
-			"waiting", "waiting", "waiting", "waiting", "waiting", // retries 5-9: even nudge
+			"waiting", "waiting", "waiting", "waiting", "waiting",
+			"waiting", "waiting", "waiting", "waiting", "waiting",
 		},
 		panes: []string{"", "", "", "", "", "", "", "", "", ""},
 	}
@@ -685,20 +674,16 @@ func TestSendWithRetryTarget_AggressiveEarlyEnterNudge(t *testing.T) {
 	if !strings.Contains(err.Error(), "876") {
 		t.Errorf("expected error to reference issue #876, got: %v", err)
 	}
-	// First 5 retries (0-4): all nudge = 5 calls
-	// Retries 5-9: retry%2==0 means retries 6, 8 nudge = 2 calls
-	// Total: 5 + 2 = 7
-	// (retry 5 is not < 5 and 5%2 != 0; retry 7, 9 likewise skip.)
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 7 {
-		t.Fatalf("expected 7 SendEnter calls (5 early + 2 even), got %d", got)
+	// No input box shows the message, so no Enter goes out.
+	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 0 {
+		t.Fatalf("got %d Enter(s) with no message in an input box, want 0", got)
 	}
 }
 
-// TestSendWithRetryTarget_IncreasedAmbiguousBudget guards the
-// ambiguous-status Enter budget (4, up from 2) AND the post-#876 silent-drop
-// contract. With "error" GetStatus and empty panes, no evidence axis fires —
+// TestSendWithRetryTarget_AmbiguousStatusErrors guards the post-#876
+// silent-drop contract for an ambiguous status. With "error" GetStatus and empty panes, no evidence axis fires —
 // verifyDelivery must error.
-func TestSendWithRetryTarget_IncreasedAmbiguousBudget(t *testing.T) {
+func TestSendWithRetryTarget_AmbiguousStatusErrors(t *testing.T) {
 	mock := &mockSendRetryTarget{
 		statuses: []string{"error", "error", "error", "error", "error"},
 		panes:    []string{"", "", "", "", ""},
@@ -712,9 +697,9 @@ func TestSendWithRetryTarget_IncreasedAmbiguousBudget(t *testing.T) {
 	if !strings.Contains(err.Error(), "876") {
 		t.Errorf("expected error to reference issue #876, got: %v", err)
 	}
-	// Retries 0, 1, 2, 3 are < 4 so SendEnter is called 4 times; retry 4 is not.
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 4 {
-		t.Fatalf("expected 4 SendEnter calls for increased ambiguous budget, got %d", got)
+	// No input box shows the message, so no Enter goes out.
+	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 0 {
+		t.Fatalf("got %d Enter(s) with no message in an input box, want 0", got)
 	}
 }
 
@@ -786,23 +771,15 @@ func TestSendWithRetryTarget_NeverInterruptsOrResendsAfterUnconfirmedDelivery(t 
 // budget in `noWaitSendOptions`. Tests verify both.
 // -----------------------------------------------------------------------
 
-// TestSendNoWait_ReEntersWhenComposerRendersLate simulates the #616 race:
-// Claude reports "active" (loading) while the composer is blank, then the
-// composer renders with the unsent message. On main, the --no-wait
-// verification loop exits on `activeChecks>=2` before the composer
-// renders, so no re-Enter fires.
-//
-// RED on main (v1.7.9): SendEnter fires 0 times.
-// GREEN after fix (v1.7.10): the preflight barrier waits for the composer
-// to render, then the verification loop detects the unsent prompt and
-// fires SendEnter.
-func TestSendNoWait_ReEntersWhenComposerRendersLate(t *testing.T) {
+// TestSendNoWait_ConfirmsWhenComposerClearsLate (issue #616): the composer
+// renders late and then shows the message for some looks. The --no-wait check
+// waits for it to clear and presses nothing.
+func TestSendNoWait_ConfirmsWhenComposerClearsLate(t *testing.T) {
 	// Preflight barrier polls the pane until the composer renders; the guard
 	// then checks for an operator draft; the verification loop polls again.
 	// Build a pane track where the composer renders empty at index 5
 	// (preflight passes, guard passes), then — after the send — shows the
-	// message typed-but-unsent (swallowed Enter, the #616 late-mount race)
-	// until the retry Enter is accepted.
+	// message for some looks (the #616 late-mount race) until it clears.
 	const lateRenderAt = 5
 	n := 40 // generous so preflight + guard + verification have fuel
 	statuses := make([]string, n)
@@ -812,13 +789,14 @@ func TestSendNoWait_ReEntersWhenComposerRendersLate(t *testing.T) {
 		panes[i] = "" // no composer yet
 	}
 	// Index 5: composer renders empty (preflight returns; guard sees no
-	// draft). Index 6: guard capture. Indices 7-10: the sent message sits
-	// unsent at the prompt. Index 11+: Enter accepted, composer clear.
+	// draft). Index 6: guard capture. Index 7: the input gate before the
+	// paste. Indices 8-11: the sent message sits unsent at the prompt.
+	// Index 12+: Enter accepted, composer clear.
 	for i := lateRenderAt; i < n; i++ {
 		statuses[i] = "waiting"
 		panes[i] = "❯ "
 	}
-	for i := 7; i <= 10 && i < n; i++ {
+	for i := 8; i <= 11 && i < n; i++ {
 		panes[i] = "❯ TEST_MSG_616"
 	}
 	mock := &mockSendRetryTarget{statuses: statuses, panes: panes}
@@ -835,10 +813,8 @@ func TestSendNoWait_ReEntersWhenComposerRendersLate(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got == 0 {
-		t.Fatalf("issue #616 regression: sendNoWait returned without firing "+
-			"SendEnter when the composer showed the unsent message after a "+
-			"late render (SendEnter calls = %d, expected ≥1)", got)
+	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 0 {
+		t.Fatalf("%d further Enters while the composer still showed the message, want none", got)
 	}
 	// Belt-and-suspenders: message must not have been re-sent (would
 	// regress #479). Only one initial SendKeysAndEnter is allowed.
@@ -1706,6 +1682,7 @@ func TestExecuteSend_MultilineMessageRefusedOnTruncatedPasteMarker(t *testing.T)
 		statuses: []string{"waiting"},
 		panes: []string{
 			claudeComposer(""),              // guard: composer empty, not busy
+			claudeComposer(""),              // input gate: before the paste
 			"❯ [Pasted text #1 +1 lines]\n", // post-send: truncated marker (message has 2 breaks)
 		},
 	}

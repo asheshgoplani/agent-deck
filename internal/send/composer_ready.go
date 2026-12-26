@@ -68,6 +68,11 @@ func composerReadiness(raw string, busyOK bool) ComposerReadiness {
 	if !busyOK && turnRunning(content) {
 		return ComposerReadiness{Code: ComposerCodeBusy}
 	}
+	if ComposerFrameRejected(content) {
+		// Border lines that are not Claude's composer: the input box
+		// cannot be located, so nothing may be typed.
+		return ComposerReadiness{Code: ComposerCodeNoPrompt}
+	}
 	if busyOK {
 		// Busy input needs the framed composer, not a bare prompt glyph.
 		if _, framed := framedComposerPrompt(composerSearchLines(content)); !framed {
@@ -123,21 +128,11 @@ func DialogOpen(content string) bool {
 }
 
 // ComposerBounds returns the line indexes of the composer's top and bottom
-// borders (the last two border lines in lines), or -1, -1 when the pane has
-// no border-framed composer.
+// borders, or -1, -1 when the pane has no border-framed composer or its
+// bottom-most border pair is not Claude's composer geometry (composerFrame).
 func ComposerBounds(lines []string) (top, bottom int) {
-	bottom = -1
-	for i := len(lines) - 1; i >= 0; i-- {
-		if !IsComposerBorderLine(lines[i]) {
-			continue
-		}
-		if bottom < 0 {
-			bottom = i
-			continue
-		}
-		return i, bottom
-	}
-	return -1, -1
+	top, bottom, _ = composerFrame(lines)
+	return top, bottom
 }
 
 // turnRunning looks for the running-turn hint near the composer: in the
@@ -173,7 +168,19 @@ var spinnerLine = regexp.MustCompile(`^\s*\S\s+[A-Z][\p{L}'-]*…\s*\(\d`)
 // top border Claude 2.1.296 draws with the session name in it
 // ("──────── my-session ─").
 func IsComposerBorderLine(line string) bool {
-	return IsComposerDividerLine(line) || strings.HasPrefix(strings.TrimSpace(line), strings.Repeat("─", 10))
+	return IsComposerDividerLine(line) || strings.HasPrefix(strings.TrimSpace(line), strings.Repeat("─", 10)) ||
+		isTitledTopBorder(strings.TrimSpace(line))
+}
+
+// isTitledTopBorder reports a top border whose session name leaves fewer than
+// ten leading dashes ("──── a-long-name ─"), or fills it entirely: Claude Code
+// 2.1.352 then draws the name from the left edge, cut with "…", and keeps only
+// the closing " ─" (" Fix the flaky login test and then look at the ret… ─").
+// A branched session is named "<first prompt> (Branch)", so a narrow (phone)
+// width shows this often.
+func isTitledTopBorder(trimmed string) bool {
+	return strings.HasSuffix(trimmed, " ─") &&
+		(strings.HasPrefix(trimmed, "─") || strings.HasSuffix(trimmed, "… ─"))
 }
 
 func tailLines(content string, n int) []string {

@@ -28,6 +28,15 @@ func handleSession(profile string, args []string) {
 	}
 
 	switch args[0] {
+	case "start", "stop", "restart":
+		// Refuse an unknown profile before the runtime directory for it is
+		// made (#3579).
+		if !helpRequested(args[1:]) {
+			requireExistingProfile(profile)
+		}
+	}
+
+	switch args[0] {
 	case "start":
 		if coreRegistryEnabled() {
 			cliSessionStart(profile, args[1:])
@@ -99,6 +108,18 @@ func handleSession(profile string, args []string) {
 		handleSessionSwitchPreview(profile, args[1:])
 	case "move", "mv":
 		handleSessionMove(profile, args[1:])
+	case "transfer-info":
+		handleSessionTransferInfo(profile, args[1:])
+	case "transfer-preflight":
+		handleSessionTransferPreflight(profile, args[1:])
+	case "transfer-export":
+		handleSessionTransferExport(profile, args[1:])
+	case "transfer-import":
+		handleSessionTransferImport(profile, args[1:])
+	case "transfer-status":
+		handleSessionTransferStatus(profile, args[1:])
+	case "transfer-cleanup":
+		handleSessionTransferCleanup(profile, args[1:])
 	case "image-upload":
 		handleSessionImageUpload(profile, args[1:])
 	case "send":
@@ -176,6 +197,15 @@ func printSessionHelp() {
 	fmt.Println("  switch-account <id> <account>  Switch Claude account and migrate the conversation")
 	fmt.Println("  switch-settle <id>             Finish a switch hands-free: ready, prompts, plugins, kick, verify")
 	fmt.Println("  move <id> <path>        Move session to a new path (migrates Claude history)")
+	fmt.Println("  move <id> --to-remote <name>     Move a local session to a registered remote deck")
+	fmt.Println("  move <id> --from-remote <name>   Move a remote session to this machine")
+	fmt.Println("  transfer-info <id>      Show whether a session has an active turn or shell command before moving")
+	fmt.Println("  transfer-preflight      Check whether this host can receive a move before the source stops")
+	fmt.Println("  transfer-export <id>    Export a session bundle for moving between hosts (--json required)")
+	fmt.Println("  transfer-import         Import a session bundle from stdin")
+	fmt.Println("  transfer-status <tid> <id>  Report whether a transfer committed its destination row")
+	fmt.Println("  transfer-cleanup <id> <tid> <gen> --fingerprint <hash>  Remove an unchanged transfer source")
+	fmt.Println("  transfer-cleanup <id> <tid> --restore  Restart the source stopped by a failed transfer")
 	fmt.Println("  send <id> <message>     Send a message to a running session (--queue: never silently lost, see send-status; --image <path>)")
 	fmt.Println("  ref <source> <target>   Type a short reference to <source> into <target>'s composer, not sent (--print: only print it)")
 	fmt.Println("  image-upload <id>       Stage an attachment from stdin (--name <uuid>.png --json; max 20 MiB)")
@@ -379,11 +409,15 @@ func handleSessionFork(profile string, args []string) {
 	if inst.Tool == "opencode" && inst.OpenCodeSessionID == "" && inst.Exists() {
 		inst.SyncOpenCodeLaunchID()
 	}
-	// Sync an Antigravity conversation ID from tmux env or local cache if
-	// background status polling has not persisted it yet. A workspace binding
-	// needs two sightings, so poll briefly instead of giving up after one scan.
-	if inst.Tool == "antigravity" && inst.AntigravitySessionID == "" && inst.Exists() {
-		inst.WaitForAntigravitySession(session.AntigravityConfirmWait)
+	// Sync an Antigravity conversation ID from the live process, tmux env, or
+	// local cache before forking. An already-bound session still runs one sync
+	// so a recent in-pane /clear or /resume is reflected before /fork targets it.
+	if inst.Tool == "antigravity" && inst.Exists() {
+		if inst.AntigravitySessionID == "" {
+			inst.WaitForAntigravitySession(session.AntigravityConfirmWait)
+		} else {
+			inst.SyncAntigravitySessionID()
+		}
 	}
 
 	// Verify it can be forked.
@@ -671,6 +705,12 @@ func handleSessionFork(profile string, args []string) {
 		opts.WorktreeBranch = wtBranch
 	}
 
+	// A one-word Claude wrapper's fork must know it runs in a sandbox
+	// before its command is built, so it never inherits the host wrapper.
+	if *sandbox {
+		opts = inst.SandboxForkOptions(opts, *sandboxImage)
+	}
+
 	// Create the forked instance
 	var forkedInst *session.Instance
 	forkedInst, _, err = inst.CreateForkedInstanceForTool(forkTitle, forkGroup, opts)
@@ -689,13 +729,10 @@ func handleSessionFork(profile string, args []string) {
 	// Apply sandbox config if requested.
 	if *sandbox {
 		forkedInst.Sandbox = session.NewSandboxConfig(*sandboxImage)
-		if forkedInst.Tool == "pi" {
-			// The fork's command was built before it had a sandbox: a sandboxed pi
-			// never exports the host socket.
-			if err := inst.RebuildPiForkCommand(forkedInst); err != nil {
-				out.Error(fmt.Sprintf("failed to rebuild the fork command: %v", err), ErrCodeInvalidOperation)
-				exitCLI(1)
-			}
+		// The fork's command was built before it had a sandbox.
+		if err := inst.RebuildForkForSandbox(forkedInst); err != nil {
+			out.Error(fmt.Sprintf("failed to rebuild the fork command: %v", err), ErrCodeInvalidOperation)
+			exitCLI(1)
 		}
 	}
 
@@ -736,10 +773,11 @@ func handleSessionFork(profile string, args []string) {
 	out.Success(
 		fmt.Sprintf("Forked session: %s -> %s (%s)", inst.Title, forkedInst.Title, TruncateID(forkedInst.ID)),
 		map[string]interface{}{
-			"success":   true,
-			"parent_id": inst.ID,
-			"new_id":    forkedInst.ID,
-			"new_title": forkedInst.Title,
+			"success":     true,
+			"parent_id":   inst.ID,
+			"new_id":      forkedInst.ID,
+			"new_title":   forkedInst.Title,
+			"forked_from": forkedInst.ForkedFrom, // #3639
 		},
 	)
 }
@@ -759,6 +797,21 @@ func loadSessionData(profile string) (*session.Storage, []*session.Instance, []*
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to initialize storage: %w", err)
 	}
+	return loadStorageSessions(storage)
+}
+
+// loadSessionDataFor is loadSessionData with an explicit creation policy:
+// commands that create sessions pass session.MayCreateProfile, and metadata
+// lookups that must not create pass session.ExistingProfileOnly.
+func loadSessionDataFor(profile string, create session.ProfileCreation) (*session.Storage, []*session.Instance, []*session.GroupData, error) {
+	storage, err := session.OpenStorage(profile, create)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to initialize storage: %w", err)
+	}
+	return loadStorageSessions(storage)
+}
+
+func loadStorageSessions(storage *session.Storage) (*session.Storage, []*session.Instance, []*session.GroupData, error) {
 
 	instances, groupsData, err := storage.LoadWithGroups()
 	if err != nil {
@@ -816,7 +869,8 @@ const (
 	// narrow "we could not tell" bucket, not the catch-all it used to be:
 	// a send only lands here when the payload is small enough that the
 	// canonical-overflow failure mode cannot apply and it carries no token
-	// distinctive enough to look for in the pane.
+	// distinctive enough to look for in the pane. With an error it is a message
+	// whose one Enter went out while the input box went on showing it.
 	deliveryUnverified = "unverified"
 	// deliveryDelivered: the message body reached the target pane and Enter
 	// was sent, and nothing positive was observed either way afterwards —
@@ -841,8 +895,8 @@ const (
 	// deliveryPaneGone: the target pane disappeared during verification.
 	// Positive evidence: nonzero exit.
 	deliveryPaneGone = "pane_gone"
-	// deliveryTypedNotSubmitted: the message body is still sitting unsent in
-	// the composer after the bounded Enter-retry budget (issue #1413).
+	// deliveryTypedNotSubmitted: the message body is in the composer and no
+	// Enter went out for it (issue #1413).
 	deliveryTypedNotSubmitted = "typed_not_submitted"
 	// deliveryNoEvidence: no positive delivery signal was ever observed
 	// (issue #876 silent-drop classification).
@@ -860,6 +914,10 @@ const (
 	// submission, another session owning the identity, the acceptance lock
 	// held by another send). Nothing was typed, so a retry is safe.
 	deliveryAcceptanceRefused = "acceptance_refused"
+	// deliveryNotReady: no input sent because the target never became ready
+	// within the readiness budget. The wait only reads the pane and ends
+	// before the first keystroke, so a retry is safe.
+	deliveryNotReady = "not_ready"
 	// deliveryQueued: the message was typed and Entered once, and the
 	// target's hook-driven status reports it mid-turn (issue #2033). Claude
 	// holds such input as a queued message and takes it up when the turn
@@ -1027,16 +1085,24 @@ func matchInstanceDataByTmuxName(instances []*session.InstanceData, tmuxSessionN
 	return nil
 }
 
-// childrenOf returns parentID's direct sub-sessions plus the sessions that
+// childrenOf is the active fleet used by --follow and parent hook summaries.
+func childrenOf(parentID string, instances []*session.Instance) []*session.Instance {
+	return childrenForListing(parentID, instances, false)
+}
+
+// childrenForListing returns parentID's direct sub-sessions plus the sessions that
 // report to it (launched from inside a sub-session, issue #3165,
 // Instance.ReportsTo), preserving the input order. A nested worker shows
 // under both its tree parent and its launcher; its row's reports_to says
 // which one receives its records. Pure helper so the filtering is
 // unit-testable without a live registry.
-func childrenOf(parentID string, instances []*session.Instance) []*session.Instance {
+func childrenForListing(parentID string, instances []*session.Instance, includeArchived bool) []*session.Instance {
 	var out []*session.Instance
 	for _, inst := range instances {
-		if inst != nil && parentID != "" && (inst.ParentSessionID == parentID || inst.ReportTargetID() == parentID) {
+		if inst == nil || parentID == "" || (inst.ParentSessionID != parentID && inst.ReportTargetID() != parentID) {
+			continue
+		}
+		if includeArchived || !inst.IsArchived() {
 			out = append(out, inst)
 		}
 	}
@@ -1051,6 +1117,7 @@ func childrenOf(parentID string, instances []*session.Instance) []*session.Insta
 func handleSessionChildren(profile string, args []string) {
 	fs := flag.NewFlagSet("session children", flag.ContinueOnError)
 	jsonOutput := fs.Bool("json", false, "Output as JSON")
+	all := fs.Bool("all", false, "Include archived children in a one-time listing (incompatible with --follow)")
 	quiet := fs.Bool("quiet", false, "Minimal output")
 	quietShort := fs.Bool("q", false, "Minimal output (short)")
 	follow := fs.Bool("follow", false, "Stream child state changes as JSONL (one event per line) until interrupted")
@@ -1061,6 +1128,7 @@ func handleSessionChildren(profile string, args []string) {
 		fmt.Println("Usage: agent-deck session children [id|title] [options]")
 		fmt.Println()
 		fmt.Println("List a session's sub-sessions with live status and last completion history.")
+		fmt.Println("Archived children are hidden by default. Each JSON row includes an archived boolean.")
 		fmt.Println("Completion fields describe the last assertion; live status determines the current turn.")
 		fmt.Println("Defaults to the current session. Read-only; does not clear the inbox.")
 		fmt.Println()
@@ -1073,6 +1141,7 @@ func handleSessionChildren(profile string, args []string) {
 		fmt.Println()
 		fmt.Println("Examples:")
 		fmt.Println("  agent-deck session children --json")
+		fmt.Println("  agent-deck session children --all --json               # include archived children")
 		fmt.Println("  agent-deck session children --follow                    # live fleet event stream")
 		fmt.Println("  agent-deck session children --follow --until-done      # exits when every child needs input or finishes")
 	}
@@ -1110,6 +1179,10 @@ func handleSessionChildren(profile string, args []string) {
 		out.Error("--until-done requires --follow", ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
+	if *all && *follow {
+		out.Error("--all cannot be combined with --follow", ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
 	// A non-positive interval makes time.Sleep a no-op, turning the poll into a
 	// busy-loop that reopens storage every pass. Reject rather than clamp: a
 	// silently different interval than asked for is its own surprise.
@@ -1122,7 +1195,7 @@ func handleSessionChildren(profile string, args []string) {
 		exitCLI(runChildrenFollow(profile, parent.ID, *interval, *heartbeat, *untilDone, os.Stdout))
 	}
 
-	kids := childrenOf(parent.ID, instances)
+	kids := childrenForListing(parent.ID, instances, *all)
 	session.RefreshInstancesForCLIStatus(kids)
 
 	rows := buildChildRows(kids, sampleChildPanes)
@@ -1133,7 +1206,11 @@ func handleSessionChildren(profile string, args []string) {
 		if done == "" {
 			done = "-"
 		}
-		fmt.Fprintf(&human, "  %s  %-20s  %-8s  done=%s  %s\n", row.ID, row.Title, row.Status, done, row.DoneSummary)
+		title := row.Title
+		if row.Archived {
+			title += " [archived]"
+		}
+		fmt.Fprintf(&human, "  %s  %-20s  %-8s  done=%s  %s\n", row.ID, title, row.Status, done, row.DoneSummary)
 	}
 	if len(kids) == 0 {
 		human.WriteString("  (no sub-sessions)\n")

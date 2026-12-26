@@ -12,9 +12,15 @@
 //     check) can reach outside it.
 //   - Regular files only: no directory listings, devices or FIFOs.
 //   - At most MaxBytes.
-//   - Only a fixed set of raster image types is served as itself. Other text
-//     is served as text/plain and anything else as an attachment, so an HTML
-//     or SVG file never runs script on the deck's origin.
+//   - Only a fixed set of raster image types is typed as itself, other text
+//     as text/plain and anything else as binary (ContentType, used by
+//     `agent-deck file read` and the phone pages).
+//   - A browser is stricter (BrowserType, issue #3647): only PDF, PNG, JPEG,
+//     GIF, WebP and .txt/.md/.log text are shown inline, and only when the
+//     extension and the file's leading bytes agree. The type is the
+//     allowlist's, never the file's. Everything else, HTML, SVG and XML
+//     included, is an application/octet-stream download, so no file runs
+//     script on the deck's origin.
 package filelinks
 
 import (
@@ -66,6 +72,57 @@ var imageTypes = map[string]string{
 	".avif": "image/avif",
 	".bmp":  "image/bmp",
 	".ico":  "image/x-icon",
+}
+
+// textPlain is how allowlisted text is served: never text/html or
+// text/markdown, so a browser shows the source and renders nothing.
+const textPlain = "text/plain; charset=utf-8"
+
+// browserTypes is the whole list of what a browser is shown inline
+// (issue #3647). SVG, HTML and XML are deliberately absent: they can carry
+// script.
+var browserTypes = map[string]string{
+	".pdf":  "application/pdf",
+	".png":  "image/png",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif":  "image/gif",
+	".webp": "image/webp",
+	".txt":  textPlain,
+	".md":   textPlain,
+	".log":  textPlain,
+}
+
+// browserType is what a browser is served for a file named name whose
+// leading bytes are head (cut at sniffBytes when truncated): an allowlisted
+// type, inline, when the extension and the bytes agree; otherwise an
+// application/octet-stream download.
+func browserType(name string, head []byte, truncated bool) (string, bool) {
+	t, ok := browserTypes[strings.ToLower(filepath.Ext(name))]
+	if ok && contentAgrees(t, head, truncated) {
+		return t, true
+	}
+	return "application/octet-stream", false
+}
+
+// contentAgrees reports whether head starts the way a file of type t must:
+// the format's signature, or UTF-8 text with no NUL bytes.
+func contentAgrees(t string, head []byte, truncated bool) bool {
+	switch t {
+	case "application/pdf":
+		return bytes.HasPrefix(head, []byte("%PDF-"))
+	case "image/png":
+		return bytes.HasPrefix(head, []byte("\x89PNG\r\n\x1a\n"))
+	case "image/jpeg":
+		return bytes.HasPrefix(head, []byte("\xff\xd8\xff"))
+	case "image/gif":
+		return bytes.HasPrefix(head, []byte("GIF87a")) || bytes.HasPrefix(head, []byte("GIF89a"))
+	case "image/webp":
+		return len(head) >= 12 && bytes.HasPrefix(head, []byte("RIFF")) && string(head[8:12]) == "WEBP"
+	case textPlain:
+		return isText(head, truncated)
+	}
+	return false
 }
 
 // Refused is a file_link_roots entry that was dropped, and why.
@@ -191,6 +248,10 @@ type File struct {
 	ContentType string
 	// Inline is false when the file must be served as a download.
 	Inline bool
+	// BrowserType and BrowserInline are what GET /api/files sends a browser:
+	// the stricter allowlist of browserType.
+	BrowserType   string
+	BrowserInline bool
 }
 
 // Reader reads the file up to the size that passed the cap.
@@ -333,31 +394,45 @@ func openUnder(realRoot, rel string) (*File, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("%w (%d bytes, limit %d)", ErrTooLarge, info.Size(), MaxBytes)
 	}
-	contentType, inline, err := classify(f, rel)
+	c, err := classify(f, rel)
 	if err != nil {
 		_ = f.Close()
 		return nil, err
 	}
-	return &File{File: f, Path: filepath.Join(realRoot, rel), Size: info.Size(), ContentType: contentType, Inline: inline}, nil
+	return &File{
+		File: f, Path: filepath.Join(realRoot, rel), Size: info.Size(),
+		ContentType: c.contentType, Inline: c.inline,
+		BrowserType: c.browserType, BrowserInline: c.browserInline,
+	}, nil
 }
 
-// classify picks the served type and rewinds f.
-func classify(f *os.File, name string) (string, bool, error) {
-	if t, ok := imageTypes[strings.ToLower(filepath.Ext(name))]; ok {
-		return t, true, nil
-	}
+type classified struct {
+	contentType, browserType string
+	inline, browserInline    bool
+}
+
+// classify types f from its name and leading bytes, then rewinds it.
+func classify(f *os.File, name string) (classified, error) {
 	head := make([]byte, sniffBytes)
 	n, err := io.ReadFull(f, head)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-		return "", false, err
+		return classified{}, err
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return "", false, err
+		return classified{}, err
 	}
-	if isText(head[:n], n == sniffBytes) {
-		return "text/plain; charset=utf-8", true, nil
+	head, truncated := head[:n], n == sniffBytes
+	var c classified
+	c.browserType, c.browserInline = browserType(name, head, truncated)
+	switch t, ok := imageTypes[strings.ToLower(filepath.Ext(name))]; {
+	case ok:
+		c.contentType, c.inline = t, true
+	case isText(head, truncated):
+		c.contentType, c.inline = textPlain, true
+	default:
+		c.contentType, c.inline = "application/octet-stream", false
 	}
-	return "application/octet-stream", false, nil
+	return c, nil
 }
 
 // isText reports whether b reads as UTF-8 text with no NUL bytes. When b was
@@ -366,12 +441,62 @@ func isText(b []byte, truncated bool) bool {
 	if bytes.IndexByte(b, 0) >= 0 {
 		return false
 	}
-	if truncated {
-		for i := 0; i < utf8.UTFMax && len(b) > 0 && !utf8.Valid(b); i++ {
-			b = b[:len(b)-1]
+	if utf8.Valid(b) {
+		return true
+	}
+	if !truncated {
+		return false
+	}
+	for n := 1; n < utf8.UTFMax && n <= len(b); n++ {
+		tail := b[len(b)-n:]
+		if isIncompleteUTF8(tail) && utf8.Valid(b[:len(b)-n]) {
+			return true
 		}
 	}
-	return utf8.Valid(b)
+	return false
+}
+
+// isIncompleteUTF8 reports whether b is a strict, valid prefix of a multi-byte
+// RFC 3629 UTF-8 sequence (1 to 3 bytes that can be completed by continuation
+// bytes in 0x80..0xBF).
+func isIncompleteUTF8(b []byte) bool {
+	switch len(b) {
+	case 1:
+		return b[0] >= 0xC2 && b[0] <= 0xF4
+	case 2:
+		switch {
+		case b[0] == 0xE0:
+			return b[1] >= 0xA0 && b[1] <= 0xBF
+		case b[0] == 0xED:
+			return b[1] >= 0x80 && b[1] <= 0x9F
+		case b[0] >= 0xE1 && b[0] <= 0xEF:
+			return b[1] >= 0x80 && b[1] <= 0xBF
+		case b[0] == 0xF0:
+			return b[1] >= 0x90 && b[1] <= 0xBF
+		case b[0] >= 0xF1 && b[0] <= 0xF3:
+			return b[1] >= 0x80 && b[1] <= 0xBF
+		case b[0] == 0xF4:
+			return b[1] >= 0x80 && b[1] <= 0x8F
+		default:
+			return false
+		}
+	case 3:
+		if b[2] < 0x80 || b[2] > 0xBF {
+			return false
+		}
+		switch {
+		case b[0] == 0xF0:
+			return b[1] >= 0x90 && b[1] <= 0xBF
+		case b[0] >= 0xF1 && b[0] <= 0xF3:
+			return b[1] >= 0x80 && b[1] <= 0xBF
+		case b[0] == 0xF4:
+			return b[1] >= 0x80 && b[1] <= 0x8F
+		default:
+			return false
+		}
+	default:
+		return false
+	}
 }
 
 // WithProjectRoot returns roots plus a session's project directory, when that

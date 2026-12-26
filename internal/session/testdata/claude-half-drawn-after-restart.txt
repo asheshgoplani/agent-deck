@@ -1,0 +1,14 @@
+● LAB-OK
+✻ Brewed for 2s · done 9:50 AM
+❯ [CONDUCTOR RECOVERY] Run one bounded recovery turn: drain your durable inbox with agent-deck inbox drain self --json; read ./sta
+  child sessions and external completion receipts. Continue only already-authorized unfinished work. Do not repeat completed actio
+  Preserve completion/dedup records. Report blockers; if nothing actionable remains, wait. Recovery token: 5431c958-1798192239.
+● LAB-OK
+✻ Churned for 3s · done 9:50 AM
+❯ [CONDUCTOR RECOVERY] Run one bounded recovery turn: drain your durable inbox with agent-deck inbox drain self --json; read ./sta
+  child sessions and external completion receipts. Continue only already-authorized unfinished work. Do not repeat completed actio
+  Preserve completion/dedup records. Report blockers; if nothing actionable remains, wait. Recovery token: 99c693e5-1798192264.
+● LAB-OK
+✻ Brewed for 2s · done 9:51 AM
+❯ [CONDUCTOR RECOVERY] Run one bounded recovery turn: drain your durable inbox with agent-deck inbox drain self --json; read ./sta
+  child sessions and external completion receipts. Continue only already-authorized unfinished work

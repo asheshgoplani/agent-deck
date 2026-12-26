@@ -179,6 +179,10 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 	for _, r := range refusedRoots {
 		fmt.Fprintf(os.Stderr, "Warning: [web] file_link_roots entry %q ignored: %s\n", r.Entry, r.Reason)
 	}
+	_, refusedPushDeny := web.ParsePushDenyPrefixes(session.GetWebPushDenyPrefixes())
+	for _, r := range refusedPushDeny {
+		fmt.Fprintf(os.Stderr, "Warning: [web] push_deny_prefixes entry %s ignored\n", r)
+	}
 	server := web.NewServer(web.Config{
 		ListenAddr:          options.listenAddr,
 		AllowedHosts:        append(session.GetWebAllowedHosts(), options.allowedHosts...),
@@ -192,6 +196,7 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 		OSC52Clipboard:      webOSC52ClipboardMode(os.Stderr),
 		PhoneView:           resolvePhoneView(options),
 		ChatSend:            session.GetWebChatSend(),
+		RemoteControl:       session.GetWebRemoteControl(),
 		FileLinkRoots:       fileLinkRoots,
 		MenuData:            menuData,
 		PushVAPIDPublicKey:  resolvedPushPublic,

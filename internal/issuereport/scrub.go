@@ -1,11 +1,9 @@
 package issuereport
 
 import (
-	"bufio"
 	"net"
 	"os"
 	"os/user"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -19,6 +17,7 @@ import (
 // Placeholders Scrub writes in place of what it removes. They are plain
 // ASCII so they survive URL encoding and Markdown rendering unchanged.
 const (
+	PlaceholderPath  = "<path>"
 	PlaceholderToken = "<token>"
 	PlaceholderEmail = "<email>"
 	PlaceholderHost  = "<host>"
@@ -138,6 +137,7 @@ var (
 	ipv4Pattern      = regexp.MustCompile(`\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b`)
 	ipv6Candidate    = regexp.MustCompile(`(?i)[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:%[A-Za-z0-9]+)?`)
 	wordPattern      = regexp.MustCompile(`\S+`)
+	sshPathPattern   = regexp.MustCompile(`(?:~|[^\s"']*)/\.ssh/[^\s"'<>]+`)
 	otherHomePattern = regexp.MustCompile(`(/home/|/Users/)[^/\s"'<>:]+`)
 )
 
@@ -207,7 +207,7 @@ func hostish(w string) bool {
 }
 
 // commonIdentityWords are names that are too common to scrub as bare
-// words even when an ssh config or the machine uses them: replacing "git"
+// words even when a remote or the machine uses them: replacing "git"
 // or "dev" everywhere makes a report unreadable and hides nothing. They
 // are still scrubbed where only a host or login goes (ssh dev, git@dev).
 var commonIdentityWords = map[string]bool{
@@ -250,29 +250,13 @@ var localIdentity = func() (hosts []string, users []string) {
 	return hosts, users
 }
 
-// configuredNames are the hosts and logins this user has told agent-deck
-// or ssh about.
+// Keep the generic scrubber independent of SSH configuration. It is also
+// used on crash messages before hashing them.
 type configuredNames struct {
-	// hosts are real host names: agent-deck [remotes] names and hosts,
-	// ssh HostName values, and ssh Host aliases that are the host's own
-	// name (no HostName, or HostName equal to the alias). They are
-	// replaced as bare words when distinctive.
-	hosts []string
-	// aliases are ssh Host aliases that point at another HostName. One
-	// with a digit, '-' or '.' is replaced like a host; a letters-only one
-	// ("Host backup office") is often an ordinary word and is replaced
-	// only where a host goes.
-	aliases []string
-	// users are agent-deck remote logins and ssh-config User values.
-	users []string
+	hosts, users []string
 }
 
-// configuredIdentity reads the names and hosts of agent-deck's [remotes]
-// (session.LoadUserConfig) and the Host / HostName / User lines of
-// ~/.ssh/config (no wildcard patterns). They are scrubbed as bare words
-// too, so "buildmac-direct" in a title or log line does not leak even on
-// a machine that is not buildmac-direct. Overridable for tests.
-var configuredIdentity = func() (c configuredNames) {
+func configuredIdentity() (c configuredNames) {
 	if cfg, err := session.LoadUserConfig(); err == nil && cfg != nil {
 		for name, rc := range cfg.Remotes {
 			c.hosts = append(c.hosts, name)
@@ -294,90 +278,6 @@ var configuredIdentity = func() (c configuredNames) {
 			c.hosts = append(c.hosts, h)
 		}
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		sc := sshConfigNames(filepath.Join(home, ".ssh", "config"))
-		c.hosts = append(c.hosts, sc.hosts...)
-		c.aliases = append(c.aliases, sc.aliases...)
-		c.users = append(c.users, sc.users...)
-	}
-	return c
-}
-
-// sshConfigNames reads an ssh config: Host aliases (without wildcard or
-// negated patterns) split into real names and aliases of another
-// HostName, HostName values, and User values (common shared logins such
-// as git or root are dropped later by loadIdentityLocked).
-func sshConfigNames(path string) (c configuredNames) {
-	f, err := os.Open(path) // #nosec G304 -- the user's own ssh config, read only
-	if err != nil {
-		return c
-	}
-	defer f.Close()
-	type block struct {
-		aliases  []string
-		hostName string
-	}
-	var blocks []*block
-	var cur *block
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		key, val, ok := strings.Cut(line, " ")
-		if k2, v2, ok2 := strings.Cut(line, "="); ok2 && (!ok || len(k2) < len(key)) {
-			key, val, ok = k2, v2, true
-		}
-		if !ok {
-			continue
-		}
-		key = strings.ToLower(strings.TrimSpace(key))
-		val = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(val), "="))
-		switch key {
-		case "host":
-			cur = &block{}
-			blocks = append(blocks, cur)
-			for _, h := range strings.Fields(val) {
-				if !strings.ContainsAny(h, "*?!%") {
-					cur.aliases = append(cur.aliases, strings.Trim(h, `"`))
-				}
-			}
-		case "match":
-			cur = nil
-		case "hostname":
-			if !strings.ContainsAny(val, "*?%") {
-				hn := strings.Trim(val, `"`)
-				c.hosts = append(c.hosts, hn)
-				if cur != nil && cur.hostName == "" {
-					cur.hostName = hn
-				}
-			}
-		case "user":
-			if u := strings.Trim(val, `"`); u != "" && !strings.ContainsAny(u, "%") {
-				c.users = append(c.users, u)
-			}
-		}
-	}
-	// An alias is a real name when some block names it without pointing
-	// it at another HostName.
-	real := map[string]bool{}
-	for _, b := range blocks {
-		for _, a := range b.aliases {
-			if b.hostName == "" || strings.EqualFold(b.hostName, a) {
-				real[strings.ToLower(a)] = true
-			}
-		}
-	}
-	for _, b := range blocks {
-		for _, a := range b.aliases {
-			if real[strings.ToLower(a)] {
-				c.hosts = append(c.hosts, a)
-			} else {
-				c.aliases = append(c.aliases, a)
-			}
-		}
-	}
 	return c
 }
 
@@ -391,8 +291,7 @@ var (
 	// identityHosts are replaced as bare words: this machine's names and
 	// the distinctive configured ones. identitySlotHosts are every known
 	// host name, replaced only where a host goes. identityUsers are
-	// this machine's login, the logins of agent-deck [remotes] and the
-	// ssh-config User values, minus common shared logins.
+	// this machine's login and remote logins, minus shared accounts.
 	identityHosts     []string
 	identitySlotHosts map[string]bool
 	identitySlotList  []string
@@ -406,6 +305,14 @@ func identity() ([]string, []string) {
 	return identityHosts, identityUsers
 }
 
+// Refresh remote names for each preview and replay in a long-running TUI.
+func refreshReportIdentity() {
+	identityMu.Lock()
+	defer identityMu.Unlock()
+	identityAt = time.Time{}
+	loadIdentityLocked()
+}
+
 func loadIdentityLocked() {
 	if !identityAt.IsZero() && time.Since(identityAt) < identityTTL {
 		return
@@ -414,7 +321,6 @@ func loadIdentityLocked() {
 	c := configuredIdentity()
 	local := cleanIdentity(lh, true)
 	configured := cleanIdentity(c.hosts, true)
-	aliases := cleanIdentity(c.aliases, true)
 	identitySlotHosts = map[string]bool{}
 	var bare []string
 	for _, h := range local {
@@ -429,14 +335,8 @@ func loadIdentityLocked() {
 			bare = append(bare, h)
 		}
 	}
-	for _, h := range aliases {
-		identitySlotHosts[strings.ToLower(h)] = true
-		if distinctiveName(h) && strings.ContainsAny(h, "-.0123456789") {
-			bare = append(bare, h)
-		}
-	}
 	identityHosts = cleanIdentity(bare, true)
-	identitySlotList = cleanIdentity(append(append(append([]string(nil), local...), configured...), aliases...), true)
+	identitySlotList = cleanIdentity(append(local, configured...), true)
 	var users []string
 	for _, u := range cleanIdentity(append(lu, c.users...), false) {
 		if !commonIdentityWords[strings.ToLower(u)] {
@@ -448,7 +348,7 @@ func loadIdentityLocked() {
 }
 
 // isConfiguredHost reports whether w is this machine's name or a host
-// name or alias from agent-deck's [remotes] or the ssh config.
+// name or alias from agent-deck's [remotes].
 func isConfiguredHost(w string) bool {
 	identityMu.Lock()
 	defer identityMu.Unlock()
@@ -511,11 +411,13 @@ func scrubOnce(s, home string) string {
 	if s == "" {
 		return s
 	}
+	hosts, users := identity()
 	home = strings.TrimRight(home, "/")
 	if home != "" && home != "/" {
 		s = replaceHome(s, home)
 	}
 	s = otherHomePattern.ReplaceAllString(s, "~")
+	s = sshPathPattern.ReplaceAllString(s, PlaceholderPath)
 
 	s = privateKeyPattern.ReplaceAllString(s, PlaceholderKey)
 	s = pemBlockPattern.ReplaceAllString(s, PlaceholderKey)
@@ -601,7 +503,7 @@ func scrubOnce(s, home string) string {
 		return PlaceholderHost
 	})
 
-	hosts, users := identity()
+	s = scrubHostSlots(s)
 	for _, h := range slotHosts() {
 		s = replaceTmuxName(s, h, PlaceholderHost)
 	}
@@ -739,7 +641,7 @@ func replaceTmuxName(s, w, repl string) string {
 	if len(w) < 3 || strings.ContainsAny(w, "<>") || !strings.Contains(s, "agentdeck_") {
 		return s
 	}
-	re := wordRegexp(`agentdeck_` + regexp.QuoteMeta(w) + `($|[^A-Za-z0-9.-])`)
+	re := wordRegexp(`(?i)agentdeck_` + regexp.QuoteMeta(w) + `($|[^A-Za-z0-9.-])`)
 	return re.ReplaceAllString(s, "agentdeck_"+repl+"${1}")
 }
 
@@ -763,9 +665,9 @@ func replaceWord(s, w, repl string, dotGuard bool) string {
 	if len(w) < 3 || strings.ContainsAny(w, "<>") {
 		return s
 	}
-	re := wordRegexp(`(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(w) + `($|[^A-Za-z0-9_-])`)
+	re := wordRegexp(`(?i)(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(w) + `($|[^A-Za-z0-9_-])`)
 	if dotGuard {
-		re = wordRegexp(`(^|[^A-Za-z0-9_.-])` + regexp.QuoteMeta(w) + `($|[^A-Za-z0-9_.-]|\.(?:$|[^A-Za-z0-9_-]))`)
+		re = wordRegexp(`(?i)(^|[^A-Za-z0-9_.-])` + regexp.QuoteMeta(w) + `($|[^A-Za-z0-9_.-]|\.(?:$|[^A-Za-z0-9_-]))`)
 	}
 	// Run twice: adjacent matches share a boundary character.
 	for i := 0; i < 2; i++ {

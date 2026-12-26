@@ -211,3 +211,29 @@ func TestBackgroundWork_CompletedTurnSampleExcludesWorkInFlight(t *testing.T) {
 		t.Fatal("a frame with a workflow in flight was sampled as a completed turn at an idle prompt")
 	}
 }
+
+func TestBackgroundWork_LinuxTurnGlyph(t *testing.T) {
+	const wait = "✻ Waiting for 1 background agent to finish\n\n"
+	const prompt = "\n────\n❯ \n────\n  ⏵⏵ auto mode on (shift+tab to cycle)"
+	for _, tc := range []struct {
+		row     string
+		waiting bool
+	}{
+		{`● Agent "Example" finished · 4m 34s`, false},
+		{"● Both reports are in.", false},
+		{"● main", true},
+		{"  ● general-purpose  probe sleeper agent        16s · ↓ 35.9k tokens", true},
+		{"  ● general-purpose  probe sleeper agent        16s", true},
+		{"  ● general-purpose  probe sleeper agent        4m 34s", true},
+		{"  ● general-purpose  16s", true},
+	} {
+		pane := wait + tc.row + prompt
+		work := ParseClaudeBackgroundWork(pane)
+		if work.InFlight() != tc.waiting || (tc.waiting && work.Kind != BackgroundKindAgent) {
+			t.Errorf("row %q: got %+v, want waiting=%v", tc.row, work, tc.waiting)
+		}
+		if got := ClassifyPaneFrame("claude", pane); (got == FrameActive) != tc.waiting {
+			t.Errorf("row %q: got %v, want active=%v", tc.row, got, tc.waiting)
+		}
+	}
+}

@@ -152,15 +152,16 @@ func handleSessionSend(profile string, args []string) {
 		fmt.Println("  for idle. send-status and delivery events upgrade the verdict when evidence arrives.")
 		fmt.Println("  The send is watched until its text lands in")
 		fmt.Println("  the transcript (state landed, landed_row_id). A refusal before typing (composer_blocked,")
-		fmt.Println("  target_busy) is retried with a doubling wait capped at 1m; after the 30m budget the send")
+		fmt.Println("  target_busy, not_ready) is retried with a doubling wait capped at 1m; after the 30m budget the send")
 		fmt.Println("  fails with a reason, and a sender session gets the failure in its inbox.")
 		fmt.Println("  Exit 0 queued, 1 failed at once (e.g. target not running).")
 		fmt.Println("--idempotency-key KEY (queued sends only): a repeat with the same key, target and text returns")
 		fmt.Println("  the first send_id with idempotent_replay=true and queues nothing, for 7 days after that send")
 		fmt.Println("  ends, even past a budget spent since. Retry a send whose reply was lost without typing it")
 		fmt.Println("  twice. The same key with another target, text or delivery option is refused.")
-		fmt.Println("Claude-to-Claude sends start with [agent-deck from:<your session id>];")
-		fmt.Println("  the receiver's reply is routed back to your inbox. Pi-to-Pi and Pi-to-Claude")
+		fmt.Println("Claude sends to Claude or Codex start with [agent-deck from:<your session id>]")
+		fmt.Println("  and route replies to your inbox. Codex requires a verified sender pane,")
+		fmt.Println("  an accepted local turn and notify. Pi-to-Pi and Pi-to-Claude")
 		fmt.Println("  sends include the same source id, but require an explicit session send reply.")
 		fmt.Println("  --no-tag or [send] tag_sends = false turns it off. Slash commands, --draft,")
 		fmt.Println("  heartbeats and Pi !/!! shell commands are never tagged. --json reports tagged.")
@@ -319,6 +320,12 @@ func handleSessionSend(profile string, args []string) {
 	// PR5 of the comms redesign: tag an agent-originated send with the
 	// sender's id. The queue worker delivers a message tagged when queued.
 	senderID := sendSenderID()
+	// A registry lookup identifies the claimed Claude row. For a Codex
+	// reply also require the same host pane proof used by "ask".
+	if session.IsCodexCompatible(inst.Tool) && senderID != "" && !*queueWorker && !*noTag &&
+		callerPaneSession(storage.Profile()) != senderID {
+		senderID = ""
+	}
 	message, tagged := tagSendMessage(message, sendTagInputs{
 		senderID:   senderID,
 		senderTool: sendSenderTool(senderID, instances),
@@ -337,6 +344,11 @@ func handleSessionSend(profile string, args []string) {
 		if replayKeyedSend(profile, storage, keyedSend(inst, message, *requireInputPrompt, *ignoreBudget), *idempotencyKey, tagged, fire.skip, out) {
 			return
 		}
+	}
+	if err := session.MessageRefusal(inst.Tool, message); err != nil {
+		out.ErrorWithData(err.Error(), ErrCodeDeliveryFailed,
+			map[string]interface{}{"delivery": deliveryComposerBlocked, "submitted": false, "untyped": true})
+		exitCLI(1)
 	}
 	// Cost budgets (prime-agent adoption C9): with [costs.budgets]
 	// enforce = true, a send is refused before anything is queued or typed
@@ -363,7 +375,7 @@ func handleSessionSend(profile string, args []string) {
 			if *noTag {
 				ledgerSender = "" // --no-tag: never attributed to an inherited session
 			}
-			if queueSend(profile, storage, inst, message, copies, tagged, ledgerSender, *requireInputPrompt, *ignoreBudget, *idempotencyKey, out) { // exits on failure
+			if queueSend(profile, storage, inst, message, copies, tagged, ledgerSender, *requireInputPrompt, *ignoreBudget, *idempotencyKey, "", out) { // exits on failure
 				fire.skip()
 				return
 			}
@@ -442,23 +454,42 @@ func handleSessionSend(profile string, args []string) {
 		busyAcceptsInput = statusErr == nil && status == "running"
 	}
 	needsReady := !*noWait && !busyAcceptsInput
+	readyLimit := queueReadyLimit(*queueWorker && needsReady, *timeout)
+	var readyBy time.Time
+	if readyLimit > 0 {
+		readyBy = time.Now().Add(readyLimit)
+	}
 	waitAgentReady := func(d time.Duration) error {
+		if !readyBy.IsZero() {
+			left := time.Until(readyBy)
+			if left <= 0 {
+				return fmt.Errorf("queue readiness budget exhausted")
+			}
+			if d <= 0 || d > left {
+				d = left
+			}
+		}
 		return send.WaitForAgentReady(tmuxSess, inst.Tool, d, sendReadyGates(inst.Tool, *requireInputPrompt))
 	}
 	var acceptanceGuard *codexAcceptanceGuard
-	failReady := func(err error) {
+	// failUntyped ends a send that failed before its first keystroke.
+	failUntyped := func(msg, code, delivery string) {
 		if acceptanceGuard != nil {
 			acceptanceGuard.Release()
 		}
-		msg, code, data := readyFailure(inst.Title, inst.ID, err)
-		if data == nil {
+		res := sendDeliveryResult{delivery: delivery, untyped: true}
+		extra := res.jsonFields()
+		extra["session_id"] = inst.ID
+		extra["session_title"] = inst.Title
+		out.ErrorWithData(msg, code, extra)
+		exitCLI(sendFailureExitCode(res))
+	}
+	failReady := func(err error) {
+		msg, code, delivery := readyFailure(inst.Title, err)
+		if delivery == deliveryNotReady {
 			telemetry.ErrorOccurred(telemetry.AreaSend, telemetry.KindTimeout, inst.Tool)
-			out.Error(msg, code)
-			exitCLI(1)
 		}
-		out.ErrorWithData(msg, code, data)
-		// A menu refusal while waiting for readiness typed nothing.
-		exitCLI(sendFailureExitCode(sendDeliveryResult{delivery: deliveryMenuOpen, untyped: true}))
+		failUntyped(msg, code, delivery)
 	}
 	readyWaited := false
 
@@ -499,6 +530,9 @@ func handleSessionSend(profile string, args []string) {
 			if readyBudget <= 0 {
 				readyBudget = send.DefaultAgentReadyTimeout
 			}
+			if waitReady != nil && readyLimit > 0 {
+				readyBudget = min(readyBudget, readyLimit)
+			}
 			var readyErr error
 			acceptanceGuard, readyErr, guardErr = acquireCodexAcceptanceForSend(
 				inst, time.Now().Add(readyBudget), codexAcceptanceLockWait(*timeout), waitReady,
@@ -534,12 +568,71 @@ func handleSessionSend(profile string, args []string) {
 			if slashTimeout <= 0 || slashTimeout > 10*time.Second {
 				slashTimeout = 10 * time.Second
 			}
+			if !readyBy.IsZero() {
+				// The pane is ready: leave room for one full check (eight
+				// captures, about a second) even when the budget is spent.
+				slashTimeout = min(slashTimeout, max(3*time.Second, time.Until(readyBy)))
+			}
 			if err := waitForSlashCommandReady(tmuxSess, inst.Tool, slashTimeout); err != nil {
-				if acceptanceGuard != nil {
-					acceptanceGuard.Release()
+				failUntyped(fmt.Sprintf("timeout waiting for slash-command registration: %v", err), ErrCodeInvalidOperation, deliveryNotReady)
+			}
+		}
+	}
+
+	// A tool that takes messages only at rest: a send that would be typed at
+	// once waits in the queue instead. What a timer sends is not queued: a
+	// heartbeat skips this round, wake lines and standing orders are refused
+	// and offered again.
+	mayHold := !*wait && !*stream && !*queueWorker && !*requireInputPrompt && os.Getenv(session.MachineSendEnv) == "" &&
+		os.Getenv(session.UnattendedSendEnv) == "" && !session.IsConductorHeartbeatMessage(message)
+	hold := func(why string) {
+		ledgerSender := senderID
+		if *noTag {
+			ledgerSender = ""
+		}
+		queueSend(profile, storage, inst, message, nil, tagged, ledgerSender, false, *ignoreBudget, "", why, out)
+		recordSent()
+		fire.record(triggers.OutcomeQueued)
+	}
+	skipBeat := func(why string) {
+		fire.skip()
+		out.Success(fmt.Sprintf("Skipped heartbeat for '%s': %s", inst.Title, why), map[string]interface{}{
+			"success": true, "skipped": true, "reason": why,
+			"session_id": inst.ID, "session_title": inst.Title, "message": message, "tagged": tagged,
+		})
+	}
+	if session.HoldsWhileWorking(inst.Tool) {
+		switch {
+		case *noWait && session.IsConductorHeartbeatMessage(message):
+			if why := holdReason(inst); why != "" {
+				skipBeat(why)
+				return
+			}
+		case mayHold:
+			why := olderMessages(storage, inst)
+			if *noWait {
+				why = holdForQueue(storage, inst)
+			}
+			if why != "" {
+				hold(why)
+				return
+			}
+		case *wait || *stream:
+			// A reply is waited for, so the send cannot move to the queue: it
+			// lets the queue go first, and the turn that starts. The queue's
+			// worker may have died; one that runs keeps a second out.
+			if olderMessages(storage, inst) == "" {
+				break
+			}
+			_ = startSendWorker(profile, inst.ID)
+			for end := time.Now().Add(*timeout); ; time.Sleep(500 * time.Millisecond) {
+				why := holdForQueue(storage, inst)
+				if why == "" {
+					break
 				}
-				out.Error(fmt.Sprintf("timeout waiting for slash-command registration: %v", err), ErrCodeInvalidOperation)
-				exitCLI(1)
+				if time.Now().After(end) {
+					failSessionSend(out, *stream, "older messages in the queue go first ("+why+"); nothing was typed", nil)
+				}
 			}
 		}
 	}
@@ -592,7 +685,6 @@ func handleSessionSend(profile string, args []string) {
 	// user review and submit manually.
 	if *draft {
 		fire.skip() // a pre-fill is not a fire
-		var draftTarget draftSender = tmuxSess
 		if *requireInputPrompt {
 			lock, err := session.AcquireSendLock(inst.ID, sendTargetLockWait)
 			if err != nil {
@@ -600,12 +692,22 @@ func handleSessionSend(profile string, args []string) {
 				exitCLI(1)
 			}
 			defer lock.Release()
-			draftTarget = &promptGuardTarget{sendRetryTarget: tmuxSess, tool: inst.Tool}
 		}
+		draftTarget := newDraftTarget(tmuxSess, inst.Tool, *requireInputPrompt)
 		if err := executeDraft(draftTarget, message); err != nil {
 			if guard, ok := draftTarget.(*promptGuardTarget); ok && guard.refused {
 				out.ErrorWithData(fmt.Sprintf("message not submitted to '%s': %v", inst.Title, err), ErrCodeDeliveryFailed,
 					map[string]interface{}{"delivery": deliveryMenuOpen})
+				exitCLI(1)
+			}
+			var refused *send.InputBoundaryError
+			if errors.As(err, &refused) {
+				delivery := deliveryComposerBlocked
+				if refused.Menu {
+					delivery = deliveryMenuOpen
+				}
+				out.ErrorWithData(fmt.Sprintf("draft not typed into '%s': %v", inst.Title, err), ErrCodeDeliveryFailed,
+					map[string]interface{}{"delivery": delivery, "untyped": !refused.Typed})
 				exitCLI(1)
 			}
 			out.Error(fmt.Sprintf("failed to pre-fill prompt: %v", err), ErrCodeInvalidOperation)
@@ -639,6 +741,7 @@ func handleSessionSend(profile string, args []string) {
 		// 30-check idle-turn probe add delay without proving this queued send.
 		tun.preflightWait, tun.settleDelay = 0, 0
 		tun.retry.maxRetries, tun.retry.checkDelay = 10, 100*time.Millisecond
+		tun.retry.boxLook = 5 * time.Second
 	}
 	// #2033: give the verification loop the hook-driven busy signal so the
 	// Ctrl+C-and-resend recovery can tell a queued message on a live turn
@@ -715,6 +818,17 @@ func handleSessionSend(profile string, args []string) {
 			exitCLI(1)
 		}
 	}
+	refused := (*send.InputBoundaryError)(nil)
+	held := errors.As(sendErr, &refused) && refused.Hold != "" && !refused.Typed
+	if held && mayHold && session.HoldsWhileWorking(inst.Tool) {
+		// The turn began after the look above; nothing was typed.
+		hold(refused.Hold)
+		return
+	}
+	if held && *noWait && session.IsConductorHeartbeatMessage(message) {
+		skipBeat(refused.Hold)
+		return
+	}
 	if sendErr != nil {
 		if acceptanceGuard != nil {
 			acceptanceGuard.Release()
@@ -723,9 +837,14 @@ func handleSessionSend(profile string, args []string) {
 		extra := sendRes.jsonFields()
 		extra["session_id"] = inst.ID
 		extra["session_title"] = inst.Title
+		if held {
+			extra["held"] = refused.Hold
+		}
 		switch sendRes.delivery {
 		case deliveryTypedNotSubmitted:
 			out.ErrorWithData(fmt.Sprintf("message typed but not submitted to '%s': %v", inst.Title, sendErr), ErrCodeDeliveryFailed, extra)
+		case deliveryUnverified:
+			out.ErrorWithData(fmt.Sprintf("unclear whether '%s' got the message: %v", inst.Title, sendErr), ErrCodeDeliveryFailed, extra)
 		case deliveryLineTooLong:
 			// Nothing was typed, so the composer is exactly as the operator
 			// left it. Retrying the same body is pointless; the actionable
@@ -789,8 +908,14 @@ func handleSessionSend(profile string, args []string) {
 		sendData["accepted_turn_kind"] = "codex_rollout"
 	}
 	acceptedAt := time.Now()
-	acceptedTurn := observeAcceptedCodexTurn(*wait, inst, sendRes.delivery, acceptedAt, acceptanceFence)
+	// A tagged local send also consumes the exact generation. Publish only
+	// after acceptance, while the thread lock still excludes a fast notify.
+	routeReply := acceptanceGuard != nil && (tagged || (*queueWorker && queuedCodexTag(storage, inst, instances, message)))
+	acceptedTurn := observeAcceptedCodexTurn(*wait || routeReply, inst, sendRes.delivery, acceptedAt, acceptanceFence)
 	if acceptedTurn != nil && acceptanceGuard != nil {
+		if routeReply {
+			rememberCodexSend(acceptedTurn, message)
+		}
 		if err := acceptanceGuard.ResolveAccepted(); err != nil {
 			acceptanceGuard.Release()
 			sendData["accepted_turn"] = acceptedTurn
@@ -981,6 +1106,9 @@ func handleSessionSend(profile string, args []string) {
 			sendData["accepted_turn"] = acceptedTurn
 		}
 		if acceptedTurn != nil && acceptanceGuard != nil {
+			if routeReply {
+				rememberCodexSend(acceptedTurn, message)
+			}
 			if markerErr := acceptanceGuard.ResolveAccepted(); markerErr != nil {
 				acceptanceGuard.Release()
 				out.ErrorWithData(
@@ -1355,6 +1483,8 @@ type sendDeliveryResult struct {
 	// any keystroke reached the pane (#3085), so a menu_open is a definitive
 	// non-delivery like composer_blocked.
 	untyped bool
+	// final reports a refusal that trying again later does not change.
+	final bool
 	// socketMsgID is the msg_id SendOverClaudeSocket generated, set only on
 	// a successful socket send.
 	socketMsgID string
@@ -1452,6 +1582,9 @@ func (r sendDeliveryResult) jsonFields() map[string]interface{} {
 	if r.socketMsgID != "" {
 		fields["msg_id"] = r.socketMsgID
 	}
+	if r.final {
+		fields["final"] = true
+	}
 	if r.composerResidue != "" {
 		fields["composer_residue"] = r.composerResidue
 		if r.composerResidue == composerResidueLeft {
@@ -1513,7 +1646,7 @@ type sendExecTuning struct {
 // a send that typed nothing; every other failure, and every failure of any
 // other send, exits 1.
 func sendFailureExitCode(res sendDeliveryResult) int {
-	if machineWakeSend() && sendRefusedUntyped(res) {
+	if machineWakeSend() && sendRefusedUntyped(res) && !res.final {
 		return session.WakeRefusedExitCode
 	}
 	return 1
@@ -1592,6 +1725,11 @@ func noWaitSendTuning() sendExecTuning {
 // Codex-compatible tools since issue #2536 (composerDraftReaderFor).
 func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun sendExecTuning) (sendDeliveryResult, error) {
 	res := sendDeliveryResult{}
+	// Every key this send types, the paste, the Enter, each verify nudge and
+	// retry, goes through the input gate: one pinned pane, captured and
+	// judged immediately before each batch (send.Gated, PR #3619). The
+	// readiness wait that ran before this function can be 300 ms old.
+	target = session.GatedPane(target, tool)
 	if tun.requireInputPrompt {
 		guard := &promptGuardTarget{sendRetryTarget: target, tool: tool}
 		target = guard
@@ -1636,6 +1774,9 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 			res.delivery = deliveryComposerBlocked
 			res.composerResidue = composerResidueNone
 			blocked := describeBlockedComposer(target, fullBody, tun)
+			if raw, err := target.CapturePaneFresh(); err == nil && send.MenuOpenOnPane(tool, raw) {
+				blocked.err = fmt.Errorf("not sent, a question is open in the session: %w", blocked.err)
+			}
 			res.composerHolds, res.residueAge, res.residueSender = blocked.holds, blocked.age, blocked.sender
 			return res, blocked.err
 		}
@@ -1675,6 +1816,9 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 	}
 	if guard := tun.retry.promptGuard; guard != nil && guard.refused && guard.typedBatches == 0 {
 		res.untyped = true
+	}
+	if refused := (*send.InputBoundaryError)(nil); errors.As(err, &refused) && !refused.Typed {
+		res.untyped, res.final = true, refused.Final
 	}
 	if delivery == deliveryDelivered {
 		res.note = send.UnconfirmedMessage(tool, verificationWindow(tun.retry.verificationChecks(claudeLike), tun.retry.checkDelay))
@@ -1725,6 +1869,17 @@ func skipClaudeDeliveryVerify(tool string) bool {
 // draftSender is implemented by *tmux.Session for the --draft path.
 type draftSender interface {
 	SendKeysChunked(string) error
+}
+
+// newDraftTarget is what a --draft types through: the input gate
+// (send.Gated), so a menu or an unknown frame gets none of its keys, plus
+// the --require-input-prompt guard when guarded.
+func newDraftTarget(tmuxSess sendRetryTarget, tool string, guarded bool) draftSender {
+	gated := session.GatedPane(tmuxSess, tool)
+	if guarded {
+		return &promptGuardTarget{sendRetryTarget: gated, tool: tool}
+	}
+	return gated
 }
 
 // executeDraft pre-fills the prompt without pressing Enter.
@@ -2166,18 +2321,28 @@ func sendReadyGates(tool string, requireInputPrompt bool) send.PromptGates {
 	}
 }
 
-// readyFailure is how `session send` reports a failed readiness wait. A menu
-// refusal (send.ErrMenuOpen) is a definitive non-delivery: delivery
-// menu_open and "no keys typed", which the send queue retries. Anything else
-// is a plain timeout with no delivery data (nil data).
-func readyFailure(title, id string, err error) (msg, code string, data map[string]interface{}) {
-	if errors.Is(err, send.ErrMenuOpen) {
-		return fmt.Sprintf("message not submitted to '%s': %v", title, err), ErrCodeDeliveryFailed,
-			map[string]interface{}{
-				"delivery":      deliveryMenuOpen,
-				"session_id":    id,
-				"session_title": title,
-			}
+// queueReadyLimit only shortens the readiness phase of a queue child.
+func queueReadyLimit(worker bool, timeout time.Duration) time.Duration {
+	if !worker {
+		return 0
 	}
-	return fmt.Sprintf("timeout waiting for agent: %v", err), ErrCodeInvalidOperation, nil
+	limit := envDuration(queueReadyBudgetEnv, 0)
+	if limit == 0 {
+		return 0
+	}
+	limit = max(5*time.Second, min(time.Minute, limit))
+	if timeout > 0 {
+		return min(timeout, limit)
+	}
+	return limit
+}
+
+// readyFailure is how `session send` reports a failed readiness wait. Both
+// verdicts mean no keys were typed: menu_open for a refused menu
+// (send.ErrMenuOpen), not_ready for a timeout, which the send queue retries.
+func readyFailure(title string, err error) (msg, code, delivery string) {
+	if errors.Is(err, send.ErrMenuOpen) {
+		return fmt.Sprintf("message not submitted to '%s': %v", title, err), ErrCodeDeliveryFailed, deliveryMenuOpen
+	}
+	return fmt.Sprintf("timeout waiting for agent: %v", err), ErrCodeInvalidOperation, deliveryNotReady
 }
