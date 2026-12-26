@@ -424,7 +424,9 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		// An uncertain composer send must never be replayed or treated as a
 		// successful delivery merely because a process later became visible.
 		contract := "recovery required after uncertain handoff delivery"
-		if journal.Failure != "" {
+		if strings.HasPrefix(journal.Failure, contract) {
+			contract = journal.Failure
+		} else if journal.Failure != "" {
 			contract += ": " + journal.Failure
 		}
 		return pendingCrossHarness(journalPath, journal, result, contract)
@@ -707,16 +709,6 @@ func crossHarnessPlanCommand(target *Instance, plan *FreshTargetLaunchPlan, _ st
 	// (prompt_suggestions.go); later restarts get it from the resume path.
 	if _, planned := plan.Environment[promptSuggestionEnvVar]; !planned && target.PromptSuggestionsDisabled() {
 		prefix += promptSuggestionOffEnv + " "
-	}
-	if usesAntigravityHandoff(plan) {
-		// The projection is untrusted text. Leave it out of the launch command
-		// and let StartWithMessage deliver it through the target's input gate.
-		args := []string{shellescape.Quote(plan.NativeCommand)}
-		for _, arg := range plan.NativeArgs {
-			args = append(args, shellescape.Quote(arg))
-		}
-		command := prefix + strings.Join(args, " ")
-		return target.withLaunchIdentity(plan.Target.Tool, plan.Environment["CODEX_HOME"], prelude, command, ""), false, nil
 	}
 	// The shell receives only fixed script text and quoted plan values. It reads
 	// the handoff file into one quoted argv element; payload bytes are never
