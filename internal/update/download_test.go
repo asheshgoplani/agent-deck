@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -48,7 +47,7 @@ func dropAfter(w http.ResponseWriter, data []byte, cut int) {
 func TestDownloadBytes_SlowButSteadyBeatsTotalTimeout(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	data := payload(40 * 1024)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := releaseFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		for i := 0; i < len(data); i += 4096 {
 			_, _ = w.Write(data[i : i+4096])
@@ -58,7 +57,7 @@ func TestDownloadBytes_SlowButSteadyBeatsTotalTimeout(t *testing.T) {
 	}))
 	defer srv.Close()
 	start := time.Now()
-	got, err := downloadBytes(context.Background(), srv.URL, fastTuning(), nil)
+	got, err := downloadBytes(context.Background(), fixtureRelease+"test.bin", fastTuning(), nil)
 	if err != nil {
 		t.Fatalf("steady slow body must succeed, got %v", err)
 	}
@@ -73,7 +72,7 @@ func TestDownloadBytes_SlowButSteadyBeatsTotalTimeout(t *testing.T) {
 func TestDownloadBytes_StallFailsAfterStallTimeout(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	data := payload(10000)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := releaseFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		_, _ = w.Write(data[:5000])
 		w.(http.Flusher).Flush()
@@ -83,7 +82,7 @@ func TestDownloadBytes_StallFailsAfterStallTimeout(t *testing.T) {
 	tn := fastTuning()
 	tn.Retries = 1
 	start := time.Now()
-	_, err := downloadBytes(context.Background(), srv.URL, tn, nil)
+	_, err := downloadBytes(context.Background(), fixtureRelease+"test.bin", tn, nil)
 	var de *DownloadError
 	if !errors.As(err, &de) {
 		t.Fatalf("want *DownloadError, got %v", err)
@@ -106,7 +105,7 @@ func TestDownloadBytes_ResumesWithRangeAfterDisconnect(t *testing.T) {
 	data := payload(30000)
 	var calls atomic.Int32
 	var ranges []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := releaseFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
 			dropAfter(w, data, 12000)
 			return
@@ -115,7 +114,7 @@ func TestDownloadBytes_ResumesWithRangeAfterDisconnect(t *testing.T) {
 		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 	}))
 	defer srv.Close()
-	got, err := downloadBytes(context.Background(), srv.URL, fastTuning(), nil)
+	got, err := downloadBytes(context.Background(), fixtureRelease+"test.bin", fastTuning(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +131,7 @@ func TestDownloadBytes_ServerIgnoringRangeRestartsClean(t *testing.T) {
 	data := payload(30000)
 	var calls atomic.Int32
 	var sawRange atomic.Bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := releaseFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
 			dropAfter(w, data, 12000)
 			return
@@ -144,7 +143,7 @@ func TestDownloadBytes_ServerIgnoringRangeRestartsClean(t *testing.T) {
 		_, _ = w.Write(data) // plain 200, Range ignored
 	}))
 	defer srv.Close()
-	got, err := downloadBytes(context.Background(), srv.URL, fastTuning(), nil)
+	got, err := downloadBytes(context.Background(), fixtureRelease+"test.bin", fastTuning(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +154,7 @@ func TestDownloadBytes_ServerIgnoringRangeRestartsClean(t *testing.T) {
 
 func TestDownloadBytes_ContextCancelStopsPromptly(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := releaseFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "100000")
 		_, _ = w.Write([]byte("x"))
 		w.(http.Flusher).Flush()
@@ -167,7 +166,7 @@ func TestDownloadBytes_ContextCancelStopsPromptly(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(80 * time.Millisecond); cancel() }()
 	start := time.Now()
-	_, err := downloadBytes(ctx, srv.URL, tn, nil)
+	_, err := downloadBytes(ctx, fixtureRelease+"test.bin", tn, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("want context.Canceled, got %v", err)
 	}
@@ -178,25 +177,25 @@ func TestDownloadBytes_ContextCancelStopsPromptly(t *testing.T) {
 
 func TestDownloadBytes_ClientErrorIsNotRetried(t *testing.T) {
 	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := releaseFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		http.NotFound(w, nil)
 	}))
 	defer srv.Close()
-	if _, err := downloadBytes(context.Background(), srv.URL, fastTuning(), nil); err == nil || calls.Load() != 1 {
+	if _, err := downloadBytes(context.Background(), fixtureRelease+"test.bin", fastTuning(), nil); err == nil || calls.Load() != 1 {
 		t.Fatalf("404 must fail once, err=%v calls=%d", err, calls.Load())
 	}
 }
 
 func TestDownloadBytes_ProgressLine(t *testing.T) {
 	data := payload(20000)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := releaseFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		_, _ = w.Write(data)
 	}))
 	defer srv.Close()
 	var out bytes.Buffer
-	if _, err := downloadBytes(context.Background(), srv.URL, fastTuning(), &out); err != nil {
+	if _, err := downloadBytes(context.Background(), fixtureRelease+"test.bin", fastTuning(), &out); err != nil {
 		t.Fatal(err)
 	}
 	if s := out.String(); !strings.Contains(s, "MB/s") || !strings.Contains(s, "/ 0.0 MB") {
@@ -222,11 +221,11 @@ func TestDownloadVerifiedBinary_ResumedArchiveStillChecksummed(t *testing.T) {
 			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(archive))
 		})
 		mux.HandleFunc("/checksums.txt", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(sums)) })
-		srv := httptest.NewServer(mux)
+		srv := releaseFixtureServer(t, mux)
 		defer srv.Close()
 		rel := &Release{TagName: "v1.2.3", Assets: []Asset{
-			{Name: "agent-deck_1.2.3_linux_amd64.tar.gz", BrowserDownloadURL: srv.URL + "/agent-deck_1.2.3_linux_amd64.tar.gz"},
-			{Name: "checksums.txt", BrowserDownloadURL: srv.URL + "/checksums.txt"},
+			{Name: "agent-deck_1.2.3_linux_amd64.tar.gz", BrowserDownloadURL: fixtureRelease + "agent-deck_1.2.3_linux_amd64.tar.gz"},
+			{Name: "checksums.txt", BrowserDownloadURL: fixtureRelease + "checksums.txt"},
 		}}
 		return DownloadVerifiedBinary(rel, "linux", "amd64")
 	}
@@ -243,7 +242,7 @@ func TestDownloadVerifiedBinary_ResumedArchiveStillChecksummed(t *testing.T) {
 func TestDownloadBytes_EndlessStreamHitsSizeCap(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := releaseFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		chunk := make([]byte, 8192)
 		for r.Context().Err() == nil { // no Content-Length: chunked, never ends
@@ -256,7 +255,7 @@ func TestDownloadBytes_EndlessStreamHitsSizeCap(t *testing.T) {
 	defer srv.Close()
 	tn := fastTuning()
 	tn.MaxBytes = 100 * 1024
-	_, err := downloadBytes(context.Background(), srv.URL, tn, nil)
+	_, err := downloadBytes(context.Background(), fixtureRelease+"test.bin", tn, nil)
 	var se *SizeLimitError
 	if !errors.As(err, &se) {
 		t.Fatalf("want *SizeLimitError, got %v", err)
@@ -268,7 +267,7 @@ func TestDownloadBytes_EndlessStreamHitsSizeCap(t *testing.T) {
 
 func TestDownloadBytes_DeclaredLengthAboveCapRefused(t *testing.T) {
 	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := releaseFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Content-Length", "5000000")
 		w.WriteHeader(http.StatusOK)
@@ -276,7 +275,7 @@ func TestDownloadBytes_DeclaredLengthAboveCapRefused(t *testing.T) {
 	defer srv.Close()
 	tn := fastTuning()
 	tn.MaxBytes = 1000
-	_, err := downloadBytes(context.Background(), srv.URL, tn, nil)
+	_, err := downloadBytes(context.Background(), fixtureRelease+"test.bin", tn, nil)
 	var se *SizeLimitError
 	if !errors.As(err, &se) || se.Declared != 5000000 || calls.Load() != 1 {
 		t.Fatalf("err=%v calls=%d", err, calls.Load())
@@ -288,7 +287,7 @@ func TestDownloadBytes_WrongContentRangeStartRestartsClean(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	data := payload(30000)
 	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := releaseFixtureServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch calls.Add(1) {
 		case 1:
 			dropAfter(w, data, 12000)
@@ -302,7 +301,7 @@ func TestDownloadBytes_WrongContentRangeStartRestartsClean(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	got, err := downloadBytes(context.Background(), srv.URL, fastTuning(), nil)
+	got, err := downloadBytes(context.Background(), fixtureRelease+"test.bin", fastTuning(), nil)
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("err=%v equal=%v", err, bytes.Equal(got, data))
 	}
@@ -317,11 +316,12 @@ func TestDownloadVerifiedBinary_AssetChangedBetweenAttemptsRefused(t *testing.T)
 	defer func() { archiveTuning = old }()
 
 	v1 := makeTarGz(t, []byte("binary-one-"+strings.Repeat("a", 4000)))
-	v2 := makeTarGz(t, []byte("binary-two-"+strings.Repeat("b", 4000)))
+	// Change a byte in the resumed half without depending on gzip
+	// producing equal lengths for two different inputs. Verification
+	// must reject this before extraction even starts.
+	v2 := bytes.Clone(v1)
 	cut := len(v1) / 2
-	if len(v2) != len(v1) {
-		t.Skip("fixture archives differ in length")
-	}
+	v2[cut] ^= 1
 	var calls atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("/agent-deck_1.2.3_linux_amd64.tar.gz", func(w http.ResponseWriter, r *http.Request) {
@@ -334,11 +334,11 @@ func TestDownloadVerifiedBinary_AssetChangedBetweenAttemptsRefused(t *testing.T)
 	mux.HandleFunc("/checksums.txt", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(sha256hex(v1) + "  agent-deck_1.2.3_linux_amd64.tar.gz\n"))
 	})
-	srv := httptest.NewServer(mux)
+	srv := releaseFixtureServer(t, mux)
 	defer srv.Close()
 	rel := &Release{TagName: "v1.2.3", Assets: []Asset{
-		{Name: "agent-deck_1.2.3_linux_amd64.tar.gz", BrowserDownloadURL: srv.URL + "/agent-deck_1.2.3_linux_amd64.tar.gz"},
-		{Name: "checksums.txt", BrowserDownloadURL: srv.URL + "/checksums.txt"},
+		{Name: "agent-deck_1.2.3_linux_amd64.tar.gz", BrowserDownloadURL: fixtureRelease + "agent-deck_1.2.3_linux_amd64.tar.gz"},
+		{Name: "checksums.txt", BrowserDownloadURL: fixtureRelease + "checksums.txt"},
 	}}
 	got, err := DownloadVerifiedBinary(rel, "linux", "amd64")
 	if err == nil || got != nil || !strings.Contains(err.Error(), "SHA-256 mismatch") {
@@ -356,17 +356,17 @@ func TestDownloadVerifiedBinaryContext_CancelStopsDownload(t *testing.T) {
 	archiveTuning.StallTimeout = time.Minute
 	defer func() { archiveTuning = old }()
 	mux := http.NewServeMux()
-	mux.HandleFunc("/a.tar.gz", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/agent-deck_1.2.3_linux_amd64.tar.gz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "100000")
 		_, _ = w.Write([]byte("x"))
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	})
-	srv := httptest.NewServer(mux)
+	srv := releaseFixtureServer(t, mux)
 	defer srv.Close()
 	rel := &Release{TagName: "v1.2.3", Assets: []Asset{
-		{Name: "agent-deck_1.2.3_linux_amd64.tar.gz", BrowserDownloadURL: srv.URL + "/a.tar.gz"},
-		{Name: "checksums.txt", BrowserDownloadURL: srv.URL + "/c"},
+		{Name: "agent-deck_1.2.3_linux_amd64.tar.gz", BrowserDownloadURL: fixtureRelease + "agent-deck_1.2.3_linux_amd64.tar.gz"},
+		{Name: "checksums.txt", BrowserDownloadURL: fixtureRelease + "checksums.txt"},
 	}}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(80 * time.Millisecond); cancel() }()

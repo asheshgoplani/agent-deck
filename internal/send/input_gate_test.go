@@ -354,7 +354,8 @@ func TestInputGate_StableReadyPaneWithOptionLikeTranscript(t *testing.T) {
 }
 
 // A pane that stays ready sends exactly once, with one Enter, for at most
-// two captures more than the unchecked send.
+// two captures more than the unchecked send; a program of the input box table
+// is looked at once more right before its Enter.
 func TestInputGate_ReadyPaneUnchanged(t *testing.T) {
 	for _, f := range gateFamilies() {
 		t.Run(f.tool, func(t *testing.T) {
@@ -376,8 +377,12 @@ func TestInputGate_ReadyPaneUnchanged(t *testing.T) {
 			}
 			_, _, base := plain.counts()
 			_, _, gated := checked.counts()
-			if extra := gated - base; extra > 2 {
-				t.Fatalf("%s: gate cost %d extra captures, want at most 2", f.tool, extra)
+			most := 2
+			if len(boxShapes(f.family)) > 0 {
+				most = 3
+			}
+			if extra := gated - base; extra > most {
+				t.Fatalf("%s: gate cost %d extra captures, want at most %d", f.tool, extra, most)
 			}
 		})
 	}
@@ -495,5 +500,70 @@ func TestComposerAtInput_PatternTools(t *testing.T) {
 	}
 	if ComposerAtInput("kimi", "Trust this folder?\n") {
 		t.Fatal("kimi's trust dialog read as a ready composer")
+	}
+}
+
+// oneEnterPane is an agent whose screen goes on showing the message in the box.
+type oneEnterPane struct {
+	body          string
+	typed, enters int
+	enterErr      error
+}
+
+func (p *oneEnterPane) CapturePaneFresh() (string, error) {
+	return pane("\x1b[39m❯ " + p.body), nil
+}
+
+func (p *oneEnterPane) SendKeysAndEnterChecked(keys string, capture func() (string, error), check tmux.PostPasteCheck) error {
+	if p.typed++; p.typed == 1 {
+		p.body = keys
+	}
+	if ok, err := check(capture()); !ok {
+		return err
+	}
+	return p.SendEnter()
+}
+
+func (p *oneEnterPane) SendEnter() error { p.enters++; return p.enterErr }
+
+func (p *oneEnterPane) SendKeysChunked(string) error { p.typed++; return nil }
+
+func (p *oneEnterPane) SendCtrlC() error { p.enters++; return nil }
+
+// The gate lets one Enter out for a message and no key after it, whoever asks:
+// also when tmux reported that Enter as failed. Another message is typed.
+func TestGateOneEnterForAMessage(t *testing.T) {
+	const msg = "please tidy up the build folder"
+	for name, failed := range map[string]error{"pressed": nil, "reported as failed": errors.New("send-keys timed out")} {
+		t.Run(name, func(t *testing.T) {
+			p := &oneEnterPane{enterErr: failed}
+			g := Gated(p, GateClaude)
+			if err := g.SendKeysAndEnter(msg); !errors.Is(err, failed) {
+				t.Fatal(err)
+			}
+			if !g.EnterPressed() {
+				t.Error("the gate does not know of its Enter")
+			}
+			for again, key := range map[string]func() error{
+				"typed again":     func() error { return g.SendKeysAndEnter(msg) },
+				"typed and check": func() error { return g.SendKeysAndEnterChecked(msg, nil, nil) },
+				"Enter":           g.SendEnter,
+				"last Enter":      func() error { return g.SendEnterLast(func() error { return nil }) },
+				"text alone":      func() error { return g.SendKeysChunked(msg) },
+				"Ctrl+C":          g.SendCtrlC,
+			} {
+				var refused *InputBoundaryError
+				if err := key(); !errors.As(err, &refused) || !refused.Typed {
+					t.Errorf("%s: %v, want a refusal", again, err)
+				}
+			}
+			if p.typed != 1 || p.enters != 1 {
+				t.Errorf("typed %d times, %d Enters, want one each", p.typed, p.enters)
+			}
+			p.body, p.typed, p.enterErr = "", 0, nil
+			if err := g.SendKeysAndEnter("another message"); err != nil || p.enters != 2 {
+				t.Errorf("another message: %v, %d Enters", err, p.enters)
+			}
+		})
 	}
 }

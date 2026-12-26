@@ -56,6 +56,22 @@ func (p *PinnedPane) CapturePaneFresh() (string, error) {
 	return string(output), nil
 }
 
+// Cursor is where the pinned pane's program has put the cursor: its column and
+// its row on the visible screen, and whether it is shown.
+func (p *PinnedPane) Cursor() (column, row int, shown bool, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	output, err := commandOutput(p.s.tmuxCmdContext(ctx, "display-message", "-t", p.id, "-p", "#{cursor_flag} #{cursor_x} #{cursor_y}"))
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("read cursor: %w", err)
+	}
+	var flag int
+	if _, err := fmt.Sscan(string(output), &flag, &column, &row); err != nil {
+		return 0, 0, false, fmt.Errorf("read cursor: %w", err)
+	}
+	return column, row, flag == 1, nil
+}
+
 // GetStatus is the session's status (it is not pane specific).
 func (p *PinnedPane) GetStatus() (string, error) { return p.s.GetStatus() }
 
@@ -65,7 +81,7 @@ func (p *PinnedPane) GetStatus() (string, error) { return p.s.GetStatus() }
 // and the Enter), after any transport preparation such as staging the
 // paste buffer.
 func (p *PinnedPane) SendKeysAndEnterCheckedGuarded(keys string, capture func() (string, error), check PostPasteCheck, before func() error) error {
-	return p.s.sendKeysAndEnterCheckedToTarget(p.id, keys, capture, check, before)
+	return p.s.sendKeysAndEnterCheckedToTarget(p.id, keys, capture, check, before, p.s.submitKeyForSend())
 }
 
 // SendEnterChecked presses Enter in the pinned pane; before runs
@@ -77,7 +93,7 @@ func (p *PinnedPane) SendEnterChecked(before func() error) error {
 	if err := beforeKeyBatch(before); err != nil {
 		return err
 	}
-	return p.s.sendEnterRawToTarget(p.id)
+	return p.s.pressKeyOnTarget(p.id, p.s.submitKeyForSend())
 }
 
 // SendKeysChunkedChecked types content into the pinned pane without

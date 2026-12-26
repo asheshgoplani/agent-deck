@@ -3,11 +3,14 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/git"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSessionFork_AntigravityReachesNativeForkPath(t *testing.T) {
@@ -30,6 +33,50 @@ func TestSessionFork_AntigravityReachesNativeForkPath(t *testing.T) {
 	parent.AntigravitySessionID = convID
 	parent.AntigravityDetectedAt = time.Now()
 
+	requireAntigravityFork(t, parent, convID)
+}
+
+func TestSessionFork_AntigravityRefreshesBoundConversation(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("requires process file descriptor discovery")
+	}
+	skipIfNoTmuxBinaryCLI(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANTIGRAVITY_DATA_DIR", "")
+	t.Setenv("PATH", home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	session.ClearUserConfigCache()
+	t.Cleanup(session.ClearUserConfigCache)
+	dir := filepath.Join(home, ".gemini", "antigravity-cli", "presence")
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	// Simulate /clear after the CLI's stored conversation was last saved.
+	stub := `#!/bin/bash
+set -eu
+cd "${0%/*}/.gemini/antigravity-cli/presence"
+exec 3>conv-old.lock
+echo ready
+read -r line
+exec 3>conv-new.lock
+echo switched
+read -r line
+`
+	require.NoError(t, os.WriteFile(filepath.Join(home, "agy"), []byte(stub), 0700))
+	parent := session.NewInstanceWithGroupAndTool("agy-parent", home, "agy-group", "antigravity")
+	parent.Command = "agy"
+	parent.AntigravitySessionID = "conv-old"
+	parent.AntigravityDetectedAt = time.Now()
+	t.Cleanup(func() { _ = parent.Kill() })
+	require.NoError(t, parent.Restart())
+	pane := parent.GetTmuxSession()
+	waitForPane(t, pane, func(s string) bool { return strings.Contains(s, "ready") })
+	require.NoError(t, pane.SendKeysAndEnter("/clear"))
+	waitForPane(t, pane, func(s string) bool { return strings.Contains(s, "switched") })
+	require.Equal(t, "conv-old", parent.AntigravitySessionID)
+	requireAntigravityFork(t, parent, "conv-new")
+}
+
+func requireAntigravityFork(t *testing.T, parent *session.Instance, convID string) {
+	t.Helper()
 	profile := "agy_fork_hook"
 	storage, err := session.NewStorageWithProfile(profile)
 	if err != nil {

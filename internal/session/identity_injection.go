@@ -21,7 +21,10 @@
 //	codex   -c developer_instructions="<block as a TOML basic string>"
 //	        (an operator's configured developer_instructions is merged in
 //	        first; model_instructions_file would REPLACE the base prompt and
-//	        is deliberately not used)
+//	        is deliberately not used). Locally, identity_append_file and
+//	        instruction-file text stay off the command line by default: the
+//	        value carries a line pointing at the 0600 file instead
+//	        ([launch] codex_identity_append, codexPointerBlock)
 //	pi      --append-system-prompt <file>
 //	gemini  --include-directories <dir>   (the dir holds GEMINI.md; loaded
 //	        as hierarchical project memory alongside the project's own)
@@ -972,18 +975,53 @@ func (i *Instance) claudeIdentityFlag() string {
 	return "--append-system-prompt-file " + shellescape.Quote(file)
 }
 
-// codexIdentityFlag returns the codex `-c developer_instructions=...`
-// override (leading space) or "". codexIdentityOverride documents the value.
-func (i *Instance) codexIdentityFlag(codexHome, projectPath string) string {
-	value, ok := i.codexIdentityOverride(codexHome, projectPath)
-	if !ok {
-		return ""
+const (
+	codexOverrideRead = "if ! IFS= read -r _ad_codex_override < "
+	codexWriteFailure = "{ echo 'agent-deck: cannot write Codex instructions file' >&2; exit 1; }"
+)
+
+// withLaunchIdentity keeps the read after all env layers (including one-shot
+// secret loads) and before the final NAME=value assignments. An init script
+// may contain semicolons, so a failed read must explicitly stop the shell.
+// Tracing (set -x) is switched off directly before the read so instruction
+// text is never echoed to stderr or the pane.
+func (i *Instance) withLaunchIdentity(tool, codexHome, prelude, command, suffix string) string {
+	args := i.identityNativeArgs(tool, codexHome)
+	inline := prelude + command
+	for _, arg := range args {
+		inline += " " + shellescape.Quote(arg)
 	}
-	return " -c " + shellescape.Quote(value)
+	inline += suffix
+	if tool != "codex" {
+		return inline
+	}
+	i.codexLaunch = codexLaunchState{}
+	if i.identityRunsElsewhere() {
+		return inline
+	}
+	if len(args) != 2 || args[0] != "-c" || i.codexLaunchFits(inline) {
+		pruneLaunchEnvKind(i.ID, launchEnvKindCodex)
+		i.codexLaunch = codexLaunchState{prelude: prelude, raw: inline}
+		return inline
+	}
+
+	path, err := writeLaunchEnvFile(i.ID, launchEnvKindCodex, args[1])
+	if err != nil {
+		sessionLog.Warn("codex_override_stage_failed", slog.Int("bytes", len(args[1])), slog.Any("error", err))
+		staged := prelude + codexWriteFailure + " && " + command + suffix
+		i.codexLaunch = codexLaunchState{command: staged, prelude: prelude, raw: staged}
+		return staged
+	}
+	// The TOML override is one line. Read it as data, never source it.
+	read := `{ set +x; } 2>/dev/null && ` + codexOverrideRead + shellescape.Quote(path) +
+		` || [ -z "$_ad_codex_override" ]; then echo 'agent-deck: Codex instructions file missing, unreadable or empty' >&2; exit 1; fi && `
+	staged := prelude + read + command + ` -c "$_ad_codex_override"` + suffix
+	i.codexLaunch = codexLaunchState{command: staged, prelude: prelude, raw: staged}
+	return staged
 }
 
 // codexIdentityOverride builds the `developer_instructions=<toml string>`
-// config override for codex. The block is inlined as a TOML basic string
+// config override for codex. The block is encoded as a TOML basic string
 // (every byte escaped losslessly; see tomlBasicString), never read through a
 // shell pipeline, so titles or paths containing quotes, backticks or newlines
 // cannot terminate the literal or reach the shell unquoted.
@@ -1002,7 +1040,7 @@ func (i *Instance) codexIdentityFlag(codexHome, projectPath string) string {
 // documentation/HARNESS_IDENTITY.md; opt out per session with --no-identity).
 // A sandbox mounts this host's codex home, so it merges as a local spawn does.
 func (i *Instance) codexIdentityOverride(codexHome, projectPath string) (string, bool) {
-	var merged, text string
+	var merged, text, file string
 	if i.identityRunsElsewhere() {
 		var ok bool
 		text, ok = i.identityRemoteText()
@@ -1014,7 +1052,8 @@ func (i *Instance) codexIdentityOverride(codexHome, projectPath string) (string,
 			return i.codexRemoteOverrideWithinBudget(text, merged)
 		}
 	} else {
-		_, file, ok := i.ensureIdentityFile()
+		var ok bool
+		_, file, ok = i.ensureIdentityFile()
 		if !ok {
 			return "", false
 		}
@@ -1034,12 +1073,20 @@ func (i *Instance) codexIdentityOverride(codexHome, projectPath string) (string,
 		existing = ""
 	}
 	if !i.identityRunsElsewhere() && (len(i.InstructionsFiles) > 0 || identityAppendConfigured()) {
-		// The file carries identity_append_file and instruction files in full;
-		// the inline override fits them into codex's budget together with the
-		// configured developer_instructions it is merged with (#3206; #3215
-		// review R-2).
 		level, _ := i.EffectiveContextLevel()
-		merged, _ = i.contextBlock(level, budgetCodexLocal, existing)
+		if codexIdentityAppendMode() == CodexIdentityAppendPointer {
+			// The file (0600) carries identity_append_file and instruction
+			// files in full. Their text stays off the command line, where
+			// ps and /proc/<pid>/cmdline would show it to every user of the
+			// host: the override is the base block plus a line pointing at
+			// the file.
+			merged = i.codexPointerBlock(level, file, merged)
+		} else {
+			// The inline override fits them into codex's budget together
+			// with the configured developer_instructions it is merged with
+			// (#3206; #3215 review R-2).
+			merged, _ = i.contextBlock(level, budgetCodexLocal, existing)
+		}
 	}
 	if existing != "" {
 		merged = existing + "\n\n" + merged
@@ -1050,6 +1097,41 @@ func (i *Instance) codexIdentityOverride(codexHome, projectPath string) (string,
 		return i.codexRemoteOverrideWithinBudget(text, merged)
 	}
 	return "developer_instructions=" + identityTOMLString(merged), true
+}
+
+// codexIdentityAppendMode is [launch] codex_identity_append, resolved:
+// CodexIdentityAppendPointer unless the operator chose inline.
+func codexIdentityAppendMode() string {
+	cfg, _ := LoadUserConfig()
+	if cfg == nil {
+		return CodexIdentityAppendPointer
+	}
+	return cfg.Launch.GetCodexIdentityAppend()
+}
+
+// codexIdentityPointerLine is the line that stands in, in a local codex's
+// inline override, for the identity_append_file and instruction-file text
+// the identity file holds.
+func codexIdentityPointerLine(file string) string {
+	return "\n## Operator instructions\n" +
+		"Your operator's standing instructions for this session (identity_append_file and/or session instruction files) are kept off the command line. " +
+		"Read " + identityField(file) + " (owner-only, rewritten at every start/restart) before you start work, and follow it as part of these instructions.\n"
+}
+
+// codexPointerBlock is the local codex override's block in pointer mode:
+// the base block at level plus codexIdentityPointerLine. fileText is what the
+// identity file holds; when it is only the base block (the append file is
+// unreadable and there are no instruction files) there is nothing to point
+// at and the base block is returned alone. The pointer is never dropped to
+// save room next to a large configured developer_instructions: the session
+// would then run without knowing it has operator instructions, and the few
+// hundred bytes fit in what identityInlineMaxBytes leaves of tmux's limit.
+func (i *Instance) codexPointerBlock(level, file, fileText string) string {
+	base := i.buildBaseContextPromptForLevel(level)
+	if fileText == base {
+		return base
+	}
+	return base + codexIdentityPointerLine(file)
 }
 
 // codexRemoteOverrideWithinBudget returns the override for an SSH/sandboxed

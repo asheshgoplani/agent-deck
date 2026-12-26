@@ -158,6 +158,13 @@ type Instance struct {
 	// forked or was created before the field existed.
 	ForkedFrom string `json:"forked_from,omitempty"`
 
+	// TransferID is the idempotency key recorded when this row arrived through
+	// a cross-host move. Empty for ordinary local sessions.
+	TransferID string `json:"-"`
+	// TransferFingerprint binds the receipt to the source snapshot that was imported.
+	TransferFingerprint string `json:"-"`
+	// Written only at import. Later saves preserve this tool_data extra.
+	transferManifest json.RawMessage
 	// ConductorName is the stable conductor key ([conductors.<name>],
 	// meta.json), stamped by `conductor setup` and persisted in the tool_data
 	// extras zone. The title is display-only and may be decorated or renamed.
@@ -337,6 +344,7 @@ type Instance struct {
 	AntigravityDetectedAt       time.Time       `json:"-"`
 	AntigravityStartedAt        int64           `json:"-"` // Unix millis when Antigravity started (for session matching, not persisted)
 	lastAntigravityScanAt       time.Time       // Rate-limits ~/.gemini/antigravity-cli metadata scans
+	lastAntigravityLiveProbeAt  time.Time       // Rate-limits steady-state live-process presence-lock checks for bound sessions
 	antigravitySessionCleared   bool            // Set on explicit SetField clear so sticky merge clears it
 	antigravityForkParentID     string          // Source conversation of a fork whose child has not bound its own ID
 	antigravityPendingID        string          // Workspace candidate awaiting a second observation
@@ -728,6 +736,7 @@ type Instance struct {
 	// non-nil → force on/off for this session regardless of config. When on
 	// and the tool is a built-in agent, the spawn command is wrapped so that
 	// exiting the agent drops the pane to an interactive shell at the same cwd.
+	// Does not apply to conductor sessions.
 	ExitToShell *bool `json:"exit_to_shell,omitempty"`
 
 	// LaunchShell is the per-session override for the [shell] launch_shell
@@ -756,12 +765,16 @@ type Instance struct {
 
 	tmuxSession              *tmux.Session // Internal tmux session
 	conductorRecoveryWarning string        // protected by mu; latest spawn only
+	firstMessageWarning      string        // protected by mu; latest spawn only (confirmFirstMessage)
 	// Database that last loaded or saved this instance. Restart bookkeeping must
 	// return to that profile instead of whichever database is process-global.
 	restartDB atomic.Pointer[statedb.StateDB]
 
 	// One-shot prompt path claimed by cleanup at the end of this spawn.
 	spawnPromptPath atomic.Pointer[string]
+	// codexLaunch carries the staged state of the last Codex launch command
+	// built on this instance so wrapLaunchShell never re-parses command text.
+	codexLaunch codexLaunchState
 
 	paneDeadExitStatusForTest func() (int, bool) // nil uses tmuxSession.PaneDeadExitStatus
 
@@ -784,6 +797,10 @@ type Instance struct {
 	// once tmux replaced the pane (issue #3603).
 	pendingLaunchToken string
 	launchTokenPending bool
+	// envPrelude is the last prefix buildEnvSourceCommand returned, so
+	// wrapExitToShell skips an exec in it (init_script) and strips the
+	// agent's launcher instead (issue #3767).
+	envPrelude string
 
 	// Hook-based status detection (set by StatusFileWatcher from Claude Code hooks)
 	hookStatus    string // running, idle, waiting, dead (empty = no hook data)
@@ -1618,26 +1635,43 @@ func (i *Instance) applyVimModeFromConfig() {
 	i.tmuxSession.VimMode = cfg.Claude.GetVimMode()
 }
 
-// framePasteForTool reports whether a tool's input composer must receive the
-// message body as ONE framed (bracketed) paste even when it is a short
-// single-line message that the unframed `send-keys -l` transport could type
-// directly.
-//
-// Codex re-processes a typed burst character by character. While that
-// ingestion is still running its paste-burst detector treats an arriving Enter
-// as a newline inside the paste rather than a submit, and re-arms its 120ms
-// suppression window from that Enter — so the fixed pre-Enter delay left the
-// message sitting in the composer, unsent, and the Codex send path (which has
-// no automatic Enter retry) reported typed_not_submitted. Measured on
-// codex-cli 0.159.3 under tmux 3.4: a 513-byte single-line body sent with
-// `send-keys -l` was never submitted with Enter at 100ms or 200ms and
-// submitted at 500ms, while the identical body sent as a framed paste
-// submitted with Enter at 50ms. The frame gives the composer one paste event
-// to ingest, so the ordinary delay is enough.
-//
-// Every other tool returns false and keeps its transport unchanged.
-func framePasteForTool(tool string) bool {
-	return IsCodexCompatible(tool)
+// pasteOnlyTools are the tools with a composer that takes message bodies as a
+// framed paste, and which bodies (tmux.PasteOnly). Every other tool keeps its
+// transport unchanged. Add a line to switch a tool on.
+var pasteOnlyTools = []struct {
+	compatible func(tool string) bool
+	bodies     tmux.PasteOnly
+}{
+	{IsCodexCompatible, tmux.PasteOnlyAlways},
+	{IsAntigravityCompatible, tmux.PasteOnlyAlways},
+	{isHermesTool, tmux.PasteOnlyAlways},
+	{IsClaudeCompatible, tmux.PasteOnlyOneKey},
+}
+
+func isHermesTool(tool string) bool {
+	return strings.EqualFold(strings.TrimSpace(tool), "hermes")
+}
+
+// pasteOnlyForTool returns the message bodies for tool that must never be
+// typed character by character, also not when the paste is unavailable: the
+// send then fails and nothing reaches the pane.
+func pasteOnlyForTool(tool string) tmux.PasteOnly {
+	for _, t := range pasteOnlyTools {
+		if t.compatible(tool) {
+			return t.bodies
+		}
+	}
+	return tmux.PasteOnlyNever
+}
+
+// submitKeyForTool returns the tmux key that submits a message to tool, for a
+// composer with a key of its own that submits at idle and in a running turn
+// (measured with agy 1.6.3); empty is Enter.
+func submitKeyForTool(tool string) string {
+	if IsAntigravityCompatible(tool) {
+		return "M-m" // "Send with opposite Queued Messages setting"
+	}
+	return ""
 }
 
 // preEnterDelayForTool returns the pause a tool's input composer needs between
@@ -1785,8 +1819,17 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	}
 	defer release()
 	if spawnedSince(i.ID, beforeLock) {
+		if movedSince(i.ID, beforeLock) {
+			return errInstanceMovedOrRemoved
+		}
 		return nil
 	}
+	return i.startLocked(fresh)
+}
+
+// startLocked requires a validated account and the instance spawn lock.
+// Transfer recovery holds that lock from the original stop through restart.
+func (i *Instance) startLocked(fresh bool) (startErr error) {
 	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
 		return err
 	}
@@ -1941,6 +1984,10 @@ func (i *Instance) start(fresh bool) (startErr error) {
 		command = i.buildOMPCommand(i.Command)
 	case i.Tool == "copilot":
 		command = i.buildCopilotCommand(i.Command)
+	case i.Tool == "crush":
+		// Same line as StartWithMessage and restart, so a first start gets the
+		// env prelude and this session's AGENTDECK_* too.
+		command = i.buildCrushCommand(i.Command)
 	case i.Tool == "muse":
 		command = i.buildMuseCommand(i.Command)
 	case i.Tool == "cursor":
@@ -2026,6 +2073,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	}
 	noteFreshStart(i, time.Now()) // #2954: before the spawn, so the daemon judges its boot
 	i.armTmuxDiagnosticRedaction()
+	i.dropInheritedEnv()
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
 		// #1580: persist the tmux-level failure so the preview / session show /
@@ -2223,6 +2271,9 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	}
 	defer release()
 	if spawnedSince(i.ID, beforeLock) {
+		if movedSince(i.ID, beforeLock) {
+			return errInstanceMovedOrRemoved
+		}
 		return nil
 	}
 	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
@@ -2470,6 +2521,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	}
 	noteFreshStart(i, time.Now()) // #2954, sister path to Start()
 	i.armTmuxDiagnosticRedaction(message)
+	i.dropInheritedEnv()
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
 		// #1580: persist the tmux-level failure (sister path to Start()).
@@ -3382,7 +3434,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			// and tmux reads do not stall render-path RLocks.
 			if i.Tool == "antigravity" {
 				i.mu.Unlock()
-				i.UpdateAntigravitySession()
+				i.updateAntigravitySession(pass)
 				i.mu.Lock()
 			}
 
@@ -3456,7 +3508,7 @@ func (i *Instance) syncHookFastPathMetadataLocked(pass *StatusUpdatePass) (stopp
 	// Last, since it releases i.mu.
 	if antigravity {
 		i.mu.Unlock()
-		i.UpdateAntigravitySession()
+		i.updateAntigravitySession(pass)
 		i.mu.Lock()
 		return i.Status == StatusStopped
 	}

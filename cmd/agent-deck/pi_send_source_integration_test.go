@@ -62,6 +62,8 @@ func TestPiSendSource_RealCLI(t *testing.T) {
 				}
 				command = "python3 " + shellescape.Quote(composer) + " --capture " + shellescape.Quote(capture) + " --transcript " + shellescape.Quote(transcript)
 			}
+			// An agent runs as the pane's program, not typed at a shell prompt.
+			pane.RunCommandAsInitialProcess = true
 			if err := pane.Start(command); err != nil {
 				t.Fatal(err)
 			}

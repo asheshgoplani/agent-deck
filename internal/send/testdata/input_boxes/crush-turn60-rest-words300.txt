@@ -1,0 +1,20 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+ │ say hello
+
+   LAB-OK
+
+   ◇ lab via lab in 0s • 03:31 ──────────────────────────
+
+
+
+   > some words of a longer line 1 some words of a longer
+ ::: line 2 some words of a longer line 3 some words of a
+ ::: longer line 4 some words of a longer line 5 some
+ ::: words of a longer line 6 some words of a longer line
+ ::: 7 some words of a longer line 8 some words of a
+ ::: longer line 9 some words of a longer line 10
+
+  ▼ NORMAL   tab focus chat • shift+tab mode …
+

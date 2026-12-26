@@ -1,0 +1,50 @@
+
+ │ say hello                                                                                                                                                            ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+                                                                                                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   LAB-OK                                                                                                                                                                Charm™                v1.2.1
+                                                                                                                                                                        ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+   ◇ lab via lab in 0s • 03:21 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────   █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█
+                                                                                                                                                                         ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀
+                                                                                                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+
+                                                                                                                                                                        LAB-OK
+
+                                                                                                                                                                        master
+                                                                                                                                                                        ~/proj
+
+                                                                                                                                                                        ◇ lab via lab
+                                                                                                                                                                          0% (2) $0.00
+
+                                                                                                                                                                        Modified Files ──────────────
+
+                                                                                                                                                                        None
+
+                                                                                                                                                                        LSPs ────────────────────────
+
+                                                                                                                                                                        None
+
+                                                                                                                                                                        MCPs ────────────────────────
+
+                                                                                                                                                                        None
+
+                                                                                                                                                                        Skills ──────────────────────
+
+                                                                                                                                                                        ● crush-config
+                                                                                                                                                                        ● crush-hooks
+                                                                                                                                                                        ● jq
+
+
+
+
+
+
+
+
+
+
+   > Ready?
+ :::
+ :::
+
+  ▼ NORMAL   tab focus chat • shift+tab mode • / or ctrl+p commands • ctrl+l models • ctrl+b toggle sidebar • ctrl+j newline • ctrl+c quit • ctrl+g more
+

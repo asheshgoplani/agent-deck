@@ -192,6 +192,11 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 		return result, fmt.Errorf("Codex approval option changed before dispatch: %w", err)
 	}
 
+	if p, ok := target.(panePinner); ok {
+		if err := AgentForeground(p.PinPane, GateCodex); err != nil {
+			return result, err
+		}
+	}
 	result.KeyAttempted = true
 	if err := target.SendNamedKey(strconv.Itoa(selected.number)); err != nil {
 		return result, fmt.Errorf("send Codex approval key: %w", err)

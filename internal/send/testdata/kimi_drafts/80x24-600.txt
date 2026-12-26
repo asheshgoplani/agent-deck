@@ -1,0 +1,24 @@
+   No session yet — one will be created on your first message.
+
+   Kimi Code now starts in fullscreen by default.
+   To keep the conversation in your terminal's scrollback, choose Regular in
+ /settings → TUI mode.
+   tmux extended-keys is off. Modified Enter keys may not work. Add `set -g
+ extended-keys on` to ~/.tmux.conf and restart tmux.
+
+ ❯ say hello
+
+ ● LAB-OK
+
+  Worked for 1s · done 9:09 AM
+ ╭───────────────────────────────── ↑ 2 more ─────────────────────────────────╮
+ │ > -> step15 -> step16 -> step17 -> step18 -> step19 -> step20 -> step21    │
+ │   -> step22 -> step23 -> step24 -> step25 -> step26 -> step27 -> step28    │
+ │   -> step29 -> step30 -> step31 -> step32 -> step33 -> step34 -> step35    │
+ │   -> step36 -> step37 -> step38 -> step39 -> step40 -> step41 -> step42    │
+ │   -> step43 -> step44 -> step45 -> step46 -> step47 -> step48 -> step49    │
+ │   -> step50 -> step51 -> step52 -> step53 -> step54 -> step55 -> step56    │
+ │   -> step57 -> step58 -> step59 -> stepENDXYZ                              │
+ ╰────────────────────────────────────────────────────────────────────────────╯
+ lab thinking  ~/proj  master [±]
+                                                       context: 9% (22.6k/256k)

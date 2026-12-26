@@ -1,11 +1,6 @@
 package main
 
-import (
-	"io"
-
-	"github.com/asheshgoplani/agent-deck/internal/send"
-	"github.com/asheshgoplani/agent-deck/internal/session"
-)
+import "io"
 
 // The input-gate tests reach production code through these adapters, so the
 // same test files also run against the head before the gate (the red run
@@ -32,10 +27,4 @@ func skillContinue(target sendRetryTarget, tool string) error {
 // "continue" send's result.
 func skillContinueReport(err error, quiet bool, w io.Writer) {
 	reportSkillContinue(err, quiet, w)
-}
-
-// retryTarget is the target a send's verify loop (and its stalled-queue
-// flush) presses Enter on.
-func retryTarget(target sendRetryTarget, tool string) send.EnterPresser {
-	return session.GatedPane(target, tool)
 }

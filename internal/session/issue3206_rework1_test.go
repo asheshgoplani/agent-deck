@@ -86,13 +86,15 @@ func TestIssue3206Rework_SpecialFilesDoNotHang(t *testing.T) {
 }
 
 // R-2: a configured developer_instructions counts against codex's inline
-// budget. With the operator's ~9 KB value there is no room, so the override
+// budget (codex_identity_append = "inline"). With the operator's ~9 KB value there is no room, so the override
 // stays byte-identical to the session without instruction files (it started
 // fine before the flag) and the file is reported as not delivered.
 func TestIssue3206Rework_LocalCodexBudgetCountsConfiguredDeveloperInstructions(t *testing.T) {
 	t.Run("no room: override unchanged, file reported", func(t *testing.T) {
 		home := identityTestEnv(t)
 		t.Setenv("CODEX_HOME", "")
+		// The inline budget applies only to codex_identity_append = "inline".
+		writeIdentityAppendConfig(t, "[launch]\ncodex_identity_append = \"inline\"\n")
 		codexHome := filepath.Join(home, ".codex")
 		writeCodexDeveloperInstructions(t, codexHome, identityGoldenConfiguredDeveloperInstructions())
 		file := writeInstructions(t, t.TempDir(), "role.md", strings.Repeat("r", 4500)+"\n")
@@ -119,6 +121,8 @@ func TestIssue3206Rework_LocalCodexBudgetCountsConfiguredDeveloperInstructions(t
 	t.Run("some room: merged override stays inside the budget", func(t *testing.T) {
 		home := identityTestEnv(t)
 		t.Setenv("CODEX_HOME", "")
+		// The inline budget applies only to codex_identity_append = "inline".
+		writeIdentityAppendConfig(t, "[launch]\ncodex_identity_append = \"inline\"\n")
 		codexHome := filepath.Join(home, ".codex")
 		writeCodexDeveloperInstructions(t, codexHome, strings.Repeat("Operator rule: keep it green.\n", 100)) // ~3 KB
 		small := writeInstructions(t, t.TempDir(), "small.md", "SMALL-ROLE\n")

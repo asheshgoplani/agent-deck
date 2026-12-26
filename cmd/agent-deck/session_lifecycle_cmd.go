@@ -177,7 +177,7 @@ func handleSessionStart(profile string, args []string) {
 		exitCLI(1)
 	}
 
-	if warning := inst.ConductorRecoveryWarning(); warning != "" && !*jsonOutput {
+	if warning := inst.SpawnWarning(); warning != "" && !*jsonOutput {
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
 	}
 
@@ -208,8 +208,10 @@ func handleSessionStart(profile string, args []string) {
 		"id":      inst.ID,
 		"title":   inst.Title,
 	}
-	if warning := inst.ConductorRecoveryWarning(); warning != "" {
-		jsonData["warning"] = warning
+	sent := "message sent"
+	if !addMessageWarningJSON(jsonData, inst.SpawnWarning()) {
+		sent = "message not confirmed"
+		jsonData["session_id"] = inst.ID // as launch names it: the session is there
 	}
 	if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
 		jsonData["tmux"] = tmuxSess.Name
@@ -221,7 +223,7 @@ func handleSessionStart(profile string, args []string) {
 	if initialMessage != "" {
 		jsonData["message"] = initialMessage
 		jsonData["message_pending"] = false
-		out.Success(fmt.Sprintf("Started session: %s (message sent)", inst.Title), jsonData)
+		out.Success(fmt.Sprintf("Started session: %s (%s)", inst.Title, sent), jsonData)
 	} else {
 		out.Success(fmt.Sprintf("Started session: %s", inst.Title), jsonData)
 	}
@@ -992,7 +994,7 @@ func handleSessionRestart(profile string, args []string) {
 	// Stamp the persisted freshness marker so subsequent watchdog ticks see
 	// this session as "just started" and skip (issue #30).
 	inst.LastStartedAt = time.Now()
-	warning := strings.TrimSpace(inst.ConsumeCodexRestartWarning() + "\n" + inst.ConductorRecoveryWarning())
+	warning := strings.TrimSpace(inst.ConsumeCodexRestartWarning() + "\n" + inst.SpawnWarning())
 	if warning != "" && !*jsonOutput {
 		fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
 	}
@@ -1091,7 +1093,7 @@ func restartAllSessions(profile string, out *CLIOutput, storage *session.Storage
 		inst.LastStartedAt = time.Now()
 		restarted = append(restarted, inst.ID)
 
-		warning := strings.TrimSpace(inst.ConsumeCodexRestartWarning() + "\n" + inst.ConductorRecoveryWarning())
+		warning := strings.TrimSpace(inst.ConsumeCodexRestartWarning() + "\n" + inst.SpawnWarning())
 		if warning != "" && !out.jsonMode {
 			fmt.Fprintf(os.Stderr, "  Warning: %s\n", warning)
 		}

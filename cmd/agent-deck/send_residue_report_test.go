@@ -80,7 +80,7 @@ func TestResidue_LeftSendWritesRecordWithoutText(t *testing.T) {
 			store := newMemResidueStore()
 			pane := &orphanPaneBS{orphanPane: &orphanPane{}}
 			res, err := executeSend(pane, "claude", orphanSingleLine, mode.noWait, residueTuning(mode.noWait, store))
-			if err == nil || res.delivery != "typed_not_submitted" {
+			if err == nil || res.delivery != "unverified" {
 				t.Fatalf("delivery=%q err=%v", res.delivery, err)
 			}
 			rec, ok, _ := store.Load(residueTarget)
@@ -105,7 +105,7 @@ func TestResidue_OwnLeftoverIsNamedNeverCleared(t *testing.T) {
 			store := newMemResidueStore()
 			inner := &orphanPane{}
 			stuck := &orphanPaneBS{orphanPane: inner}
-			if res, err := executeSend(stuck, "claude", orphanSingleLine, mode.noWait, residueTuning(mode.noWait, store)); err == nil || res.delivery != "typed_not_submitted" {
+			if res, err := executeSend(stuck, "claude", orphanSingleLine, mode.noWait, residueTuning(mode.noWait, store)); err == nil || res.delivery != "unverified" {
 				t.Fatalf("setup: delivery=%q err=%v", res.delivery, err)
 			}
 			inner.configure(func(p *orphanPane) { p.submitOnEnter = true })
@@ -313,7 +313,7 @@ func TestResidue_EmptyBoxExpiresRecord(t *testing.T) {
 	store := newMemResidueStore()
 	inner := &orphanPane{}
 	pane := &orphanPaneBS{orphanPane: inner}
-	if res, err := executeSend(pane, "claude", orphanSingleLine, false, residueTuning(false, store)); err == nil || res.delivery != "typed_not_submitted" {
+	if res, err := executeSend(pane, "claude", orphanSingleLine, false, residueTuning(false, store)); err == nil || res.delivery != "unverified" {
 		t.Fatalf("setup: delivery=%q err=%v", res.delivery, err)
 	}
 	if _, ok, _ := store.Load(residueTarget); !ok {
@@ -326,4 +326,16 @@ func TestResidue_EmptyBoxExpiresRecord(t *testing.T) {
 	if _, ok, _ := store.Load(residueTarget); ok {
 		t.Fatal("record survived a send that saw the input box empty")
 	}
+}
+
+// A recovery message that stayed in a conductor's input box is named, with what to
+// do about it, and stays untouched.
+func TestResidue_RecoveryMessageIsNamed(t *testing.T) {
+	const ours = "[CONDUCTOR RECOVERY] Run one bounded recovery turn. Recovery token: t-1."
+	inner := &orphanPane{segs: []orphanSeg{{lit: ours}}, submitOnEnter: true}
+	res, err := executeSend(&orphanPaneBS{orphanPane: inner}, "claude", "[inbox] next", false, residueTuning(false, newMemResidueStore()))
+	if err == nil || res.delivery != "composer_blocked" || !strings.Contains(err.Error(), "press Enter in the session to send it, or clear it") {
+		t.Fatalf("delivery=%q err=%v, want composer_blocked and what to do", res.delivery, err)
+	}
+	requireUntouched(t, inner, 0, 0, ours)
 }

@@ -1,0 +1,20 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+    tool4  │ 1.4.0   │ ready │ takes text at rest, row 4
+    tool5  │ 1.5.0   │ ready │ takes text at rest, row 5
+    tool6  │ 1.6.0   │ ready │ takes text at rest, row 6
+    tool7  │ 1.7.0   │ ready │ takes text at rest, row 7
+    tool8  │ 1.8.0   │ ready │ takes text at rest, row 8
+
+   That is all.
+
+   ◇ lab via lab in 1s • 03:25 ──────────────────────────
+
+
+   > Ready?
+ :::
+ :::
+
+  ▼ NORMAL   tab focus chat • shift+tab mode …
+

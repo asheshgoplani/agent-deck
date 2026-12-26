@@ -1,0 +1,30 @@
+##### 0.00
+✦ Tip: HERMES_DEV=1 bypasses container mod
+e
+detection for local development.
+
+ ☤ lab · 3s
+──────────────────────────────────────────
+──
+❯ Set a reminder or schedule a recurring t
+as
+##### 0.53
+
+Welcome to Hermes Agent! Type your message
+
+or /help for commands.
+✦ Tip: HERMES_DEV=1 bypasses container mod
+e
+detection for local development.
+
+❯ hi WD2d0n0end
+##### 0.88
+
+or /help for commands.
+✦ Tip: HERMES_DEV=1 bypasses container mod
+e
+detection for local development.
+
+ ☤ lab · 12s
+──────────────────────────────────────────
+❯ hi WD2d0n0end

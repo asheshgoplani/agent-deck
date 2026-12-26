@@ -236,6 +236,7 @@ func TestLaunchPromptSend_MenuGetsNoKeys(t *testing.T) {
 func TestNoWaitSend_BlankPaneGetsNoKeys(t *testing.T) {
 	for tool := range readyFrames {
 		t.Run(tool, func(t *testing.T) {
+			t.Parallel()
 			g := &gateTarget{status: "starting", frame: func(string) string { return "" }}
 			_, err := launchNoWaitSend(g, tool, "run the tests")
 			if got := g.total(); got != 0 || err == nil {
@@ -261,26 +262,6 @@ func TestExecuteSend_VerifyNudgeNeverReachesMenu(t *testing.T) {
 	res, err := executeSend(g, "claude", "run the tests", false, tun)
 	if got := g.enters.Load(); got != 1 {
 		t.Fatalf("verify loop pressed %d Enter(s), want only the submit; the dialog got %d; delivery=%q err=%v", got, got-1, res.delivery, err)
-	}
-}
-
-// The stalled-queue flush presses through the gate too: a frame that read
-// as a stalled queue, followed by a menu at the moment of the press, gets no
-// Enter.
-func TestStalledQueueFlush_PressIsGated(t *testing.T) {
-	hint := hintPane("", "Press up to edit queued messages")
-	g := &gateTarget{status: "waiting", frame: func(string) string { return hint }, menu: boundaryMenus["claude"]}
-	opts := sendRetryOptions{tool: "claude", targetBusyByHook: func() (bool, bool) { return false, true }}
-	f := &stalledQueueFlush{}
-	now := time.Now()
-	target := retryTarget(g, "claude")
-	f.observe(target, send.Captured(hint), opts, now)
-	g.mu.Lock()
-	g.flipped = true
-	g.mu.Unlock()
-	f.observe(target, send.Captured(hint), opts, now.Add(2*stalledQueueGrace))
-	if got := g.enters.Load(); got != 0 {
-		t.Fatalf("stalled-queue flush pressed %d Enter(s) into a menu", got)
 	}
 }
 

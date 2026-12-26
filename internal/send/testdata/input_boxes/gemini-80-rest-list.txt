@@ -1,0 +1,24 @@
+ > say hello by hand
+▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+✦ LAB-OK
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+ Shift+Tab to accept edits
+▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+ > /
+▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+ clear            Clear the screen and start a new session
+ compress         Compresses the context by replacing it with a summary
+ directory        Manage workspace directories
+ footer           Configure which items appear in the footer (statusline)
+ quit             Exit the cli
+ stats            Check session stats. Usage: /stats [session|model|tools|he…
+ tasks            Toggle background tasks view
+ about            Show version info
+ ▼
+ (1/42)
+ workspace (/directory)                    sandbox                       /model
+ ~/proj                                    no sandbox                      Auto
+

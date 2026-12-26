@@ -160,15 +160,15 @@ func TestTypeQueuedPersistsTypingBeforeTheChild(t *testing.T) {
 	if !typeQueued("", dir, rec, &session.Instance{ID: rec.SessionID}, nil, "waiting", "", 0, set) {
 		t.Fatal("typeQueued reported a failed write")
 	}
-	// A readiness timeout after the hand-off is not a failure: unknown.
+	// A failure with no delivery verdict may have typed: unknown.
 	if rec.State != sendqueue.StateTyped || !strings.Contains(rec.Reason, "outcome unknown") || rec.ChildPID != 0 {
 		t.Fatalf("after a ready timeout: %+v", rec)
 	}
 }
 
 // TestClassifyChild: only refusals that guarantee nothing was typed retry;
-// menu_open, a readiness timeout, no_evidence and crashes are unknown, never
-// failed.
+// menu_open, a failure without a verdict, no_evidence and crashes are unknown,
+// never failed.
 func TestClassifyChild(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -181,10 +181,12 @@ func TestClassifyChild(t *testing.T) {
 		{"delivered unconfirmed", map[string]interface{}{"success": true, "delivery": "delivered"}, 0, childTyped},
 		{"target busy", map[string]interface{}{"success": false, "delivery": "target_busy"}, 1, childNotSent},
 		{"composer blocked", map[string]interface{}{"success": false, "delivery": "composer_blocked"}, 1, childNotSent},
+		{"refused for good", map[string]interface{}{"success": false, "delivery": "composer_blocked", "untyped": true, "final": true}, 1, childRefused},
 		{"codex acceptance refused", map[string]interface{}{"success": false, "delivery": "acceptance_refused"}, 1, childNotSent},
 		{"menu open", map[string]interface{}{"success": false, "delivery": "menu_open"}, 1, childUnknown},
 		{"no evidence", map[string]interface{}{"success": false, "delivery": "no_evidence"}, 1, childUnknown},
-		{"ready timeout", map[string]interface{}{"success": false, "error": "timeout waiting for agent: x"}, 1, childUnknown},
+		{"not ready", map[string]interface{}{"success": false, "delivery": "not_ready", "error": "timeout waiting for agent: x"}, 1, childNotSent},
+		{"ready timeout without a verdict", map[string]interface{}{"success": false, "error": "timeout waiting for agent: x"}, 1, childUnknown},
 		{"crash, no output", map[string]interface{}{}, 2, childUnknown},
 	}
 	for _, tc := range cases {

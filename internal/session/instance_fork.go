@@ -290,9 +290,9 @@ func (i *Instance) buildClaudeForkCommandForTarget(target *Instance, opts *Claud
 	// ordinary paths; shellescape leaves an ordinary id bare.
 	cmd := fmt.Sprintf(
 		`cd %s && `+
-			`%sexec %s --session-id "%s" --resume %s --fork-session%s`,
+			`%sexec %s%s --session-id "%s" --resume %s --fork-session%s`,
 		shellQuote(workDir),
-		bashExportPrefix, claudeCmd, forkUUID, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+		bashExportPrefix, claudeExecEnvPrefix(target), claudeCmd, forkUUID, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 	cmd, err := i.applyWrapper(cmd)
 	if err != nil {
 		return "", err
@@ -606,6 +606,25 @@ func (i *Instance) CreateForkedPiInstanceWithOptions(
 	return forked, cmd, nil
 }
 
+// RebuildForkForSandbox recomputes forked's start command after the caller gave
+// it a sandbox, for the tools whose command depends on that; the command was
+// built before the fork had one. A codex fork with instruction files would
+// otherwise point at an identity file on this host, or read its staged copy
+// there, and neither exists in the container.
+func (i *Instance) RebuildForkForSandbox(forked *Instance) error {
+	switch {
+	case forked.Tool == "pi":
+		return i.RebuildPiForkCommand(forked)
+	case IsCodexCompatible(forked.Tool) && len(forked.InstructionsFiles) > 0:
+		cmd, err := i.buildCodexForkCommandForTarget(forked, forked.Command)
+		if err != nil {
+			return err
+		}
+		forked.ForkStartCommand = cmd
+	}
+	return nil
+}
+
 // RebuildPiForkCommand recomputes forked's start command after the caller changed
 // what a launch exports (a fork given a sandbox after it was created): a sandboxed
 // pi never exports the host socket, and the flag is recorded false.
@@ -647,11 +666,11 @@ func (i *Instance) buildCodexForkCommandForTarget(target *Instance, baseCommand 
 	if !i.CanForkCodex() {
 		return "", fmt.Errorf("cannot fork: no resumable Codex session")
 	}
-	envPrefix := target.buildEnvSourceCommand()
+	prelude := target.buildEnvSourceCommand()
 	// Shell-quote the injected env values: target.Title is user-editable and could
 	// contain shell metacharacters (e.g. $(...) or backticks), and custom Codex-tool
 	// identities are config-defined — keep the generated fork command injection-safe.
-	envPrefix += target.agentDeckEnvAssignments(target.Tool)
+	envPrefix := target.agentDeckEnvAssignments(target.Tool)
 	yoloFlag := target.resolveCodexYoloFlag()
 	modelFlag := target.resolveCodexModelFlag()
 	reasoningFlag := target.resolveCodexReasoningEffortFlag()
@@ -669,11 +688,14 @@ func (i *Instance) buildCodexForkCommandForTarget(target *Instance, baseCommand 
 	// instruction files (#3206) gets the override on this spawn too, so its
 	// standing instructions reach the model from the start; without them the
 	// command is unchanged.
-	identityFlag := ""
+	invocation := envPrefix + command + yoloFlag + modelFlag + reasoningFlag
+	suffix := " fork " + shellescape.Quote(i.CodexSessionID)
 	if len(target.InstructionsFiles) > 0 {
-		identityFlag = target.codexIdentityFlag(target.codexHomeForCommand(command), target.EffectiveWorkingDir())
+		return target.withLaunchIdentity("codex", target.codexHomeForCommand(command), prelude, invocation, suffix), nil
 	}
-	return envPrefix + fmt.Sprintf("%s%s%s%s%s fork %s", command, yoloFlag, modelFlag, reasoningFlag, identityFlag, shellescape.Quote(i.CodexSessionID)), nil
+	target.codexLaunch = codexLaunchState{}
+	pruneLaunchEnvKind(target.ID, launchEnvKindCodex)
+	return prelude + invocation + suffix, nil
 }
 
 // CreateForkedCodexInstanceWithOptions creates a forked Codex instance. Mirrors

@@ -387,7 +387,7 @@ func TestRound2_WrappedPaneIsGatedInTheSharedSubmit(t *testing.T) {
 	if f.keys != 0 {
 		t.Fatalf("a wrapper around a pinnable pane got %d raw write(s) through TypeAndSubmit", f.keys)
 	}
-	(EnterAttribution{}).NudgeEnter(pinnableWrapper{f}, Captured("$ "), tmux.StripANSI)
+	(&EnterAttribution{}).NudgeEnter(pinnableWrapper{f}, Captured("$ "), tmux.StripANSI)
 	if f.keys != 0 {
 		t.Fatalf("a wrapper around a pinnable pane got %d raw Enter(s) through NudgeEnter", f.keys)
 	}

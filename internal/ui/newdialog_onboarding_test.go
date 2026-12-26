@@ -12,6 +12,9 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
 
 // stubToolInstalled makes exactly the named tools installed for this test.
@@ -26,16 +29,21 @@ func stubToolInstalled(t *testing.T, names ...string) {
 	t.Cleanup(func() { newDialogToolInstalled = prev })
 }
 
-// onboardingDialog is a local dialog opened the way Home opens it: probe,
-// pick the initial tool, show.
+// onboardingDialog opens the local form and processes any tool discovery result.
 func onboardingDialog(t *testing.T, configDefault string, w, h int) *NewDialog {
 	t.Helper()
-	d := NewNewDialog()
-	d.SetSize(w, h)
-	d.RefreshInstalledTools()
-	d.SetDefaultTool(initialNewSessionTool(configDefault, "", d.FirstInstalledAgent()))
-	d.ShowInGroup("", "", t.TempDir(), nil, "")
-	return d
+	home := setXDGTestHome(t)
+	if configDefault != "" {
+		writeXDGTestConfig(t, home, "default_tool = \""+configDefault+"\"\n")
+	}
+	model := NewHome()
+	if probe := model.openLocalNewSessionDialog(); probe != nil {
+		model.Update(probe())
+	}
+	model.newDialog.SetSize(w, h)
+	model.newDialog.SetFirstSession(false)
+	model.newDialog.SetPath(home)
+	return model.newDialog
 }
 
 func TestInitialNewSessionTool(t *testing.T) {
@@ -69,6 +77,218 @@ func TestNewDialogOnboarding_DefaultIsFirstInstalledAgent(t *testing.T) {
 		if d.presetCommands[i] != w {
 			t.Fatalf("tool row = %q, want it to start %q", d.presetCommands, want)
 		}
+	}
+}
+
+func TestNewDialogOpensBeforeToolProbe(t *testing.T) {
+	newOnboardingEnv(t)
+	h := NewHome()
+	h.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	prev := newDialogToolInstalled
+	t.Cleanup(func() { newDialogToolInstalled = prev })
+	calls := 0
+	newDialogToolInstalled = func(tool string) bool {
+		calls++
+		return tool == "gemini"
+	}
+
+	_, probe := h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if calls != 0 {
+		t.Fatalf("opening New Session ran %d tool probes on the UI goroutine", calls)
+	}
+	if !h.newDialog.IsVisible() || probe == nil {
+		t.Fatal("New Session must open and schedule tool discovery")
+	}
+	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("typed while checking")})
+	h.Update(probe())
+	if got := h.newDialog.GetSelectedCommand(); got != "gemini" {
+		t.Fatalf("selected tool = %q, want first installed agent gemini", got)
+	}
+	if got := h.newDialog.nameInput.Value(); got != "typed while checking" {
+		t.Fatalf("name = %q after discovery, want the text typed before it finished", got)
+	}
+}
+
+func TestNewDialogToolProbeKeepsCurrentOpeningAndSelection(t *testing.T) {
+	newOnboardingEnv(t)
+	stubToolInstalled(t, "gemini")
+	h := NewHome()
+	h.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	keyN := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}}
+
+	_, probe := h.Update(keyN)
+	if probe == nil {
+		t.Fatal("opening New Session must schedule tool discovery")
+	}
+	oldResult := probe()
+	h.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	_, probe = h.Update(keyN)
+	if probe == nil {
+		t.Fatal("reopening New Session must schedule tool discovery")
+	}
+	h.Update(oldResult)
+	if h.newDialog.toolInstalled != nil {
+		t.Fatal("a closed dialog's tool probe changed the next opening")
+	}
+
+	h.Update(tea.KeyMsg{Type: tea.KeyTab})
+	h.Update(tea.KeyMsg{Type: tea.KeyRight})
+	selected := h.newDialog.GetSelectedCommand()
+	if selected != "claude" {
+		t.Fatalf("manual selection = %q, want claude", selected)
+	}
+	h.Update(probe())
+	if got := h.newDialog.GetSelectedCommand(); got != selected {
+		t.Fatalf("discovery changed the manual choice from %q to %q", selected, got)
+	}
+}
+
+func TestNewDialogToolProbeDiscardsCancelledCustomCommand(t *testing.T) {
+	newOnboardingEnv(t)
+	stubToolInstalled(t)
+	h := NewHome()
+	h.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	keyN := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}}
+
+	h.Update(keyN)
+	h.Update(tea.KeyMsg{Type: tea.KeyTab})
+	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("echo cancelled")})
+	if got := h.newDialog.commandInput.Value(); got != "echo cancelled" {
+		t.Fatalf("custom command before cancelling = %q, want echo cancelled", got)
+	}
+	h.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	stubToolInstalled(t, "claude")
+	_, probe := h.Update(keyN)
+	if got := h.newDialog.commandInput.Value(); got != "" {
+		t.Errorf("custom command after reopening = %q, want empty", got)
+	}
+	if probe != nil {
+		h.Update(probe())
+	}
+	if got := h.newDialog.GetSelectedCommand(); got != "claude" {
+		t.Errorf("tool after discovery = %q, want claude", got)
+	}
+}
+
+func TestNewDialogToolProbeRefreshesCachedDefault(t *testing.T) {
+	tests := []struct {
+		name       string
+		cachedTool string
+		freshTool  string
+	}{
+		{name: "agent appeared", freshTool: "claude"},
+		{name: "agent replaced", cachedTool: "claude", freshTool: "gemini"},
+		{name: "last agent removed", cachedTool: "claude"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newOnboardingEnv(t)
+			writeXDGTestConfig(t, env.home, "[claude]\ndefault_model = \"sonnet\"\n")
+			h := NewHome()
+			stubToolInstalled(t, tt.cachedTool)
+			if probe := h.openLocalNewSessionDialog(); probe != nil {
+				h.Update(probe())
+			}
+			h.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+			stubToolInstalled(t, tt.freshTool)
+			probe := h.openLocalNewSessionDialog()
+			if got := h.newDialog.GetSelectedCommand(); got != tt.cachedTool {
+				t.Fatalf("initial tool = %q, want cached %q", got, tt.cachedTool)
+			}
+			if probe != nil {
+				h.Update(probe())
+			}
+			if got := h.newDialog.GetSelectedCommand(); got != tt.freshTool {
+				t.Fatalf("tool after refresh = %q, want %q", got, tt.freshTool)
+			}
+			wantModel := ""
+			if tt.freshTool == "claude" {
+				wantModel = modelDisplayName("claude", "sonnet")
+			}
+			if got := h.newDialog.modelInput.Value(); got != wantModel {
+				t.Fatalf("model after refresh = %q, want %q", got, wantModel)
+			}
+		})
+	}
+}
+
+func TestNewDialogToolProbePreservesModelEdit(t *testing.T) {
+	env := newOnboardingEnv(t)
+	writeXDGTestConfig(t, env.home, "[claude]\ndefault_model = \"sonnet\"\n")
+	h := NewHome()
+	stubToolInstalled(t, "gemini")
+	if probe := h.openLocalNewSessionDialog(); probe != nil {
+		h.Update(probe())
+	}
+	h.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	stubToolInstalled(t, "claude")
+	probe := h.openLocalNewSessionDialog()
+	d := h.newDialog
+	d.SetFirstSession(false)
+	d.focusIndex = d.indexOf(focusModel)
+	if d.focusIndex < 0 {
+		t.Fatal("cached Gemini selection should have a Model field")
+	}
+	d.updateFocus()
+	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("gemini-custom")})
+	if probe != nil {
+		h.Update(probe())
+	}
+	if got := d.FirstInstalledAgent(); got != "claude" {
+		t.Fatalf("discovered agent = %q, want claude", got)
+	}
+	if got := d.GetSelectedCommand(); got != "gemini" {
+		t.Fatalf("tool after model edit and refresh = %q, want gemini", got)
+	}
+	if got := d.modelInput.Value(); got != "gemini-custom" {
+		t.Fatalf("model after refresh = %q, want gemini-custom", got)
+	}
+}
+
+func TestNewDialogToolProbeRestoresDefaultAfterRecentPicker(t *testing.T) {
+	tests := []struct {
+		name        string
+		finishEarly bool
+		closeKey    tea.KeyType
+		wantTool    string
+	}{
+		{name: "cancel then finish", closeKey: tea.KeyEsc, wantTool: "claude"},
+		{name: "finish then cancel", finishEarly: true, closeKey: tea.KeyEsc, wantTool: "claude"},
+		{name: "accept tool from recent session", closeKey: tea.KeyEnter, wantTool: "gemini"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newOnboardingEnv(t)
+			h := NewHome()
+			stubToolInstalled(t, "claude")
+			probe := h.openLocalNewSessionDialog()
+			h.newDialog.SetRecentSessions([]*statedb.RecentSessionRow{{
+				Title: "recent Gemini", ProjectPath: env.folder, Tool: "gemini",
+			}})
+			h.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
+			if !h.newDialog.IsRecentPickerOpen() || h.newDialog.GetSelectedCommand() != "gemini" {
+				t.Fatal("recent picker should preview Gemini")
+			}
+			if tt.finishEarly && probe != nil {
+				h.Update(probe())
+				if got := h.newDialog.GetSelectedCommand(); got != "gemini" {
+					t.Fatalf("tool in active preview = %q, want gemini", got)
+				}
+			}
+			h.Update(tea.KeyMsg{Type: tt.closeKey})
+			if !h.newDialog.IsVisible() || h.newDialog.IsRecentPickerOpen() {
+				t.Fatal("closing the recent picker should return to the New Session form")
+			}
+			if !tt.finishEarly && probe != nil {
+				h.Update(probe())
+			}
+			if got := h.newDialog.GetSelectedCommand(); got != tt.wantTool {
+				t.Fatalf("tool after picker and refresh = %q, want %q", got, tt.wantTool)
+			}
+		})
 	}
 }
 
@@ -134,13 +354,80 @@ func TestNewDialogOnboarding_MissingToolGreyWarningCreateAllowed(t *testing.T) {
 }
 
 func TestNewDialogOnboarding_RemoteTargetNotProbed(t *testing.T) {
-	stubToolInstalled(t)
-	d := NewNewDialog()
-	d.remoteTarget = true
-	d.RefreshInstalledTools()
-	if d.toolInstalled != nil {
+	h, _ := newRemoteHome(t, session.Item{Type: session.ItemTypeRemoteGroup, RemoteName: "test-host"}, "")
+	prev := newDialogToolInstalled
+	t.Cleanup(func() { newDialogToolInstalled = prev })
+	calls := 0
+	newDialogToolInstalled = func(string) bool {
+		calls++
+		return false
+	}
+	if fetch := h.openNewSessionDialog(); fetch != nil {
+		h.Update(fetch())
+	}
+	if !h.newDialog.IsVisible() || !h.newDialog.remoteTarget {
+		t.Fatal("expected the remote creation form to open")
+	}
+	if calls != 0 || h.newDialog.toolInstalled != nil {
 		t.Fatal("a remote opening must not mark tools by this machine's PATH")
 	}
+}
+
+func TestNewDialogOnboarding_RemoteViewIgnoresLocalAvailability(t *testing.T) {
+	h, _ := newRemoteHome(t, remoteGroupItem("test-host"), "")
+	stubToolInstalled(t, "claude")
+	if probe := h.openLocalNewSessionDialog(); probe != nil {
+		h.Update(probe())
+	}
+	d := h.newDialog
+	d.SetSize(120, 45)
+	const missingLegend = "grey = not installed"
+	if !strings.Contains(stripAnsi(d.View()), missingLegend) {
+		t.Fatal("local dialog should show a legend for tools missing locally")
+	}
+	h.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	if fetch := h.openNewSessionDialog(); fetch != nil {
+		h.Update(fetch())
+	}
+	d.SetRemoteCreationCatalog(remoteDialogTestCatalog())
+	if strings.Contains(stripAnsi(d.View()), missingLegend) {
+		t.Error("remote dialog shows the local missing-tool legend")
+	}
+	h.Update(tea.KeyMsg{Type: tea.KeyEsc})
+
+	h.openLocalNewSessionDialog()
+	if got := d.GetSelectedCommand(); got != "claude" {
+		t.Errorf("tool on local reopen before discovery = %q, want cached claude", got)
+	}
+}
+
+func TestNewDialogCursorLabelsRefreshOnOpen(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	stubToolInstalled(t)
+	d := onboardingDialog(t, "cursor", 140, 50)
+	assertLabels := func(label string) {
+		t.Helper()
+		view := stripAnsi(d.View())
+		if !strings.Contains(view, "  "+label+"  ") || !strings.Contains(view, label+" not found here") {
+			t.Fatalf("expected the tool pill and install warning to use %q:\n%s", label, view)
+		}
+	}
+	assertLabels("cursor agent")
+
+	// An executable appearing on PATH must not change the preview on each
+	// keystroke. Reopening the dialog should pick up the new entrypoint.
+	if err := os.WriteFile(filepath.Join(bin, "agent"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	assertLabels("cursor agent")
+	d.Update(tea.KeyMsg{Type: tea.KeyTab})
+	assertLabels("cursor agent")
+	d.Hide()
+	d.Show()
+	assertLabels("agent")
 }
 
 func TestNewDialogOnboarding_PathShownWithTilde(t *testing.T) {

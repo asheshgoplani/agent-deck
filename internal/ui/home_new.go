@@ -245,6 +245,7 @@ func NewHomeWithProfileAndMode(profile string, headless bool) *Home {
 		resumingSessions:          make(map[string]time.Time),
 		remoteRestarting:          make(map[string]struct{}),
 		remoteForking:             make(map[string]struct{}),
+		movingSessions:            make(map[string]struct{}),
 		mcpLoadingSessions:        make(map[string]time.Time),
 		forkingSessions:           make(map[string]time.Time),
 		setupRunningSessions:      make(map[string]time.Time),

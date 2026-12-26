@@ -1,0 +1,20 @@
+
+  ╱╱╱╱╱╱  Charm™                      v1.2.1 ╱╱╱╱╱╱╱╱╱╱╱╱╱
+  ╱╱╱╱╱╱ ▄▀▀▀▀ █▀▀▀▄ █         █ ▄▀▀▀▀ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱
+  ╱╱╱╱╱╱ █     █▀▀▀▄ █         █ ▀▀▀▀█ █▀▀▀█ ╱╱╱╱╱╱╱╱╱╱╱╱╱
+  ╱╱╱╱╱╱  ▀▀▀▀ ▀   ▀  ▀▀▀▀▀▀▀▀▀  ▀▀▀▀  ▀   ▀ ╱╱╱╱╱╱╱╱╱╱╱╱
+
+
+
+ To start, let's choose a provider and model.
+
+ > Find your fave
+
+ Charm Hyper  ──────────────────────────────────────── ┃
+ Model                                                 │
+ Model S                                               │
+ Model T                                               │
+ Model F                                               │
+ Model G                                               │
+
+ enter confirm • ↑/↓ choose

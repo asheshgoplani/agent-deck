@@ -90,40 +90,32 @@ func (h *Home) refreshWelcomeAgents() {
 func (h *Home) welcomeAgentList() []onboardingAgent {
 	if !h.welcomeAgentsKnown {
 		h.welcomeAgents = detectOnboardingAgents()
-		// With the install probe off (tests) only the check page's
-		// agents are known.
-		h.welcomeAnyAgent = onboardingChoices(h.welcomeAgents)[0] != "shell"
-		if newDialogToolInstalled != nil {
-			h.welcomeAnyAgent = onboardingAnyAgentInstalled()
+		h.welcomeFirstTool = onboardingChoices(h.welcomeAgents)[0]
+		if h.welcomeFirstTool == "shell" && newDialogToolInstalled != nil {
+			for _, name := range session.PickerToolNames() {
+				if name != "" && name != "shell" && newDialogToolInstalled(name) {
+					h.welcomeFirstTool = name
+					break
+				}
+			}
+		}
+		h.welcomeAnyAgent = h.welcomeFirstTool != "shell"
+		if !h.welcomeAnyAgent && newDialogToolInstalled != nil {
+			if tool := session.GetDefaultTool(); tool != "" && tool != "shell" {
+				h.welcomeAnyAgent = newDialogToolInstalled(tool)
+			}
 		}
 		h.welcomeAgentsKnown = true
 	}
 	return h.welcomeAgents
 }
 
-// welcomeFirstAgent is the first installed agent the way
-// onboardingAnyAgentInstalled finds one: the check page's agents, then any
-// installed picker or custom tool. "shell" when there is none.
-func (h *Home) welcomeFirstAgent() string {
-	if first := onboardingChoices(h.welcomeAgentList())[0]; first != "shell" {
-		return first
-	}
-	if !h.welcomeAnyAgent {
-		return "shell"
-	}
-	for _, name := range session.PickerToolNames() {
-		if name != "" && name != "shell" && newDialogToolInstalled(name) {
-			return name
-		}
-	}
-	return "shell"
-}
-
 // welcomeTool is the agent the welcome's new session starts, chosen like
 // the New Session form does: the configured default_tool, else the
 // remembered last tool, else the first installed agent, or "shell".
 func (h *Home) welcomeTool() string {
-	if tool := initialNewSessionTool(session.GetDefaultTool(), rememberedTool(h.stateDB()), h.welcomeFirstAgent()); tool != "" {
+	h.welcomeAgentList()
+	if tool := initialNewSessionTool(session.GetDefaultTool(), rememberedTool(h.stateDB()), h.welcomeFirstTool); tool != "" {
 		return tool
 	}
 	return "shell"
@@ -236,14 +228,9 @@ func (h *Home) runWelcomeAction(a welcomeAction) tea.Cmd {
 // tool picked ("shell" for a plain shell), so one more Enter creates it.
 // Local on purpose: the welcome says "in <this folder>".
 func (h *Home) openPrefilledNewSession(tool, folder string) tea.Cmd {
-	cmd := h.openLocalNewSessionDialog()
+	cmd := h.openLocalNewSessionDialogWithTool(tool)
 	if h.newDialog.IsVisible() {
 		h.newDialog.SetPath(folder)
-		if tool == "shell" {
-			h.newDialog.SetDefaultTool("")
-		} else {
-			h.newDialog.SetDefaultTool(tool)
-		}
 	}
 	return cmd
 }

@@ -21,9 +21,23 @@ type envExports struct {
 	plain    string
 	secrets  []string
 	warnings []string
+	// vars is what all and plain are built from.
+	vars []envVar
+	// file is the shell text that sources a layer's env file (a conductor's
+	// meta.json env_file) before its variables; render puts it in front.
+	file string
 }
 
-func (e envExports) empty() bool { return e.all == "" && len(e.warnings) == 0 }
+// envVar is one variable of an env layer. set is false for a reference that
+// did not resolve: the variable is removed.
+type envVar struct {
+	name, value string
+	set, secret bool
+}
+
+func (e envExports) empty() bool {
+	return e.all == "" && e.file == "" && len(e.warnings) == 0
+}
 
 // buildEnvMapExports turns env into sorted, single-quoted export statements.
 // source names the layer for logs. A value "secret:NAME" is looked up in the
@@ -58,13 +72,16 @@ func buildEnvMapExports(source string, env map[string]string, res *secretResolve
 				out.warnings = append(out.warnings, secretWarning(k, name, err, res))
 				all = append(all, unset)
 				plain = append(plain, unset)
+				out.vars = append(out.vars, envVar{name: k})
 				continue
 			}
+			out.vars = append(out.vars, envVar{name: k, value: string(value), set: true, secret: true})
 			all = append(all, exportStatement(k, string(value)))
 			plain = append(plain, unset)
 			out.secrets = append(out.secrets, k+" ("+SecretRefPrefix+name+")")
 			continue
 		}
+		out.vars = append(out.vars, envVar{name: k, value: v, set: true})
 		stmt := exportStatement(k, v)
 		all = append(all, stmt)
 		plain = append(plain, stmt)
@@ -121,8 +138,8 @@ func secretWarning(key, name string, err error, res *secretResolver) string {
 // for a command that is only this layer (buildRestartEnvPrefix).
 // buildEnvSourceCommand uses offloadEnvExportsSplit instead and puts every
 // loader in front of the whole prelude.
-func (i *Instance) offloadEnvExports(kind string, e envExports) string {
-	load, apply := i.offloadEnvExportsSplit(kind, e)
+func (i *Instance) offloadEnvExports(kind string, e envExports, sh preludeShell) string {
+	load, apply := i.offloadEnvExportsSplit(kind, e, sh)
 	return joinShell(load, apply)
 }
 
@@ -137,16 +154,16 @@ func (i *Instance) offloadEnvExports(kind string, e envExports) string {
 // is not there, a sourced file that returns an error or exits the shell)
 // stops or ends the && chain, and a delete placed at the layer's own
 // position would then never run, leaving the secret on disk.
-func (i *Instance) offloadEnvExportsSplit(kind string, e envExports) (load, apply string) {
+func (i *Instance) offloadEnvExportsSplit(kind string, e envExports, sh preludeShell) (load, apply string) {
 	var parts []string
 	for _, w := range e.warnings {
 		parts = append(parts, paneWarning(w))
 	}
 	if len(e.secrets) == 0 {
 		if e.all != "" {
-			parts = append(parts, i.offloadInlineEnv(kind, e.all))
+			parts = append(parts, i.offloadInlineEnv(kind, e.all, sh))
 		}
-		return "", strings.Join(parts, " && ")
+		return "", sh.chain(parts)
 	}
 	refuse := func(reason string) (string, string) {
 		sessionLog.Warn("secret_env_not_applied",
@@ -155,10 +172,10 @@ func (i *Instance) offloadEnvExportsSplit(kind string, e envExports) (load, appl
 			slog.String("reason", reason),
 			slog.String("vars", strings.Join(e.secrets, ", ")))
 		if e.plain != "" {
-			parts = append(parts, i.offloadInlineEnv(kind, e.plain))
+			parts = append(parts, i.offloadInlineEnv(kind, e.plain, sh))
 		}
 		parts = append(parts, paneWarning("secrets not applied ("+reason+"): "+strings.Join(e.secrets, ", ")))
-		return "", strings.Join(parts, " && ")
+		return "", sh.chain(parts)
 	}
 	switch {
 	case i.IsSSH():
@@ -167,12 +184,12 @@ func (i *Instance) offloadEnvExportsSplit(kind string, e envExports) (load, appl
 		return refuse("sandboxed session: values would have to be passed on the docker command line")
 	}
 	fn := secretEnvFuncName(i.ID, kind)
-	path, err := writeLaunchEnvFile(i.ID, kind, secretEnvFileBody(fn, e.all))
+	path, err := writeLaunchEnvFile(i.ID, kind, sh.secretFileBody(fn, e.all))
 	if err != nil {
 		return refuse("could not write the private launch env file: " + err.Error())
 	}
-	parts = append(parts, secretEnvApplyCommand(fn))
-	return secretEnvLoadCommand(path), strings.Join(parts, " && ")
+	parts = append(parts, sh.secretApply(fn))
+	return sh.secretLoad(path), sh.chain(parts)
 }
 
 // secretEnvFilePrefix starts the body of every launch env file that holds
@@ -200,9 +217,9 @@ func secretEnvFuncName(instanceID, kind string) string {
 // on the default PATH. Always succeeds, so the && chain of the launch
 // command continues. When the delete fails (a directory that is not
 // writable) the file is emptied instead and the pane says so.
-func secretEnvLoadCommand(path string) string {
+func secretEnvLoadCommand(word, path string) string {
 	q := shellescape.Quote(path)
-	return "{ if [ -f " + q + " ]; then source " + q + " || :; fi; " +
+	return "{ if [ -f " + q + " ]; then " + word + " " + q + " || :; fi; " +
 		"command -p rm -f -- " + q + " || { : > " + q + "; echo 'agent-deck: warning: could not delete the launch env file with secrets, emptied it instead' >&2; }; }"
 }
 

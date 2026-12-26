@@ -16,6 +16,59 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/ui"
 )
 
+// acknowledgeAttachVisit records that the user looked at inst in this
+// terminal at visitedAt, under the TUI's attach rule (acknowledgeWaitingVisitAt in
+// internal/ui/visit_ack.go): only a waiting session turns seen, in memory and
+// in state.db. A CLI load gives the status cached in state.db, which can lag
+// the hooks and the pane either way, so inst's live status is taken first,
+// with the same status pass `list --json` runs for every row. CLI commands
+// run before main registers statedb's global, so it writes through the
+// caller's own store. A failed write is a warning: the attach still goes
+// ahead.
+// The caller takes visitedAt before it shows the session: a turn that ends
+// after it stays unseen.
+func acknowledgeAttachVisit(storage *session.Storage, inst *session.Instance, visitedAt time.Time) {
+	loaded := inst.GetStatusThreadSafe()
+	session.RefreshInstancesForCLIStatus([]*session.Instance{inst})
+	var pass session.StatusUpdatePass
+	_ = pass.UpdateStatusOnly(inst)
+	// The substate read can settle the status (hook lag), as in the listing.
+	_ = inst.Substate()
+	if inst.GetStatusThreadSafe() != session.StatusWaiting {
+		return
+	}
+	inst.AcknowledgeVisitAt(visitedAt)
+	if err := storeAttachVisit(storage.GetDB(), inst, loaded, visitedAt); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: could not mark '%s' seen: %v\n", inst.Title, err)
+	}
+}
+
+// storeAttachVisit writes the visit to state.db. SetAcknowledgedAt refuses a
+// row stored as running or starting, and with no TUI on the host the stored
+// status can still say running after the turn ended while the live status
+// (what `list --json` reports) is waiting. Then the waiting the user saw is
+// stored first, guarded on the row still holding the status this command
+// loaded: a session that really resumed since is left alone. The TUI does
+// the same in storeShownWaitingAndAck (internal/ui/visit_ack.go).
+func storeAttachVisit(db *statedb.StateDB, inst *session.Instance, loaded session.Status, at time.Time) error {
+	if db == nil {
+		return nil
+	}
+	marked, err := db.SetAcknowledgedAt(inst.ID, at)
+	if err != nil || marked {
+		return err
+	}
+	if loaded != session.StatusRunning && loaded != session.StatusStarting {
+		return nil
+	}
+	applied, err := db.WriteStatusIfCurrent(inst.ID, string(loaded), string(session.StatusWaiting), inst.Tool)
+	if err != nil || !applied {
+		return err
+	}
+	_, err = db.SetAcknowledgedAt(inst.ID, at)
+	return err
+}
+
 // handleSessionAttach attaches to a session interactively
 func handleSessionAttach(profile string, args []string) {
 	fs := flag.NewFlagSet("session attach", flag.ContinueOnError)
@@ -37,13 +90,13 @@ func handleSessionAttach(profile string, args []string) {
 
 	identifier := fs.Arg(0)
 
-	// Load sessions
-	instances, releaseStore, err := openSessionInstances(profile)
-	defer releaseStore()
+	// Load sessions. The store stays open: the visit below is written through it.
+	storage, instances, _, err := loadSessionData(profile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
 	}
+	defer func() { _ = storage.Close() }()
 
 	// Resolve session (allow current session detection)
 	inst, errMsg, errCode := ResolveSessionOrCurrent(identifier, instances)
@@ -80,11 +133,18 @@ func handleSessionAttach(profile string, args []string) {
 		}
 	}
 
+	// A remote attach runs this command over SSH, so this is the only place
+	// the remote learns the user looked at the session.
+	acknowledgeAttachVisit(storage, inst, time.Now())
+
 	// Create context for attach
 	ctx := context.Background()
 
 	attachedAt := time.Now()
-	if err := tmuxSession.Attach(ctx, detachByte); err != nil {
+	if _, err := tmuxSession.AttachWithOptions(ctx, tmux.AttachOptions{
+		DetachByte: detachByte,
+		IgnoreSize: os.Getenv("AGENTDECK_ATTACH_IGNORE_SIZE") == "1",
+	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: failed to attach: %v\n", err)
 		exitCLI(1)
 	}

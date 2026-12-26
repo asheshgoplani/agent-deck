@@ -1,0 +1,36 @@
+
+  ┃
+  ┃  hello
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 3.0s
+
+
+                        Connect a provider                               esc
+
+                        Search
+
+                        Popular
+                      ✓ OpenCode (Recommended)
+                        OpenCode Go Low cost subscription for everyone
+                        OpenAI (ChatGPT Plus/Pro or API key)
+                        GitHub Copilot
+                        Anthropic (API key)
+                        Google
+
+                        Providers
+                        302.AI
+                        50X
+                        Abacus
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · lab lab
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/lab/homexxxxxxxxxxxxxxxxxxx/proj                                        2  ctrl+p commands
+

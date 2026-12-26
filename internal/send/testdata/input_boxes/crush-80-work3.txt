@@ -1,0 +1,24 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+ │ say hello
+
+   LAB-OK
+
+   ◇ lab via lab in 0s • 03:21 ──────────────────────────────────────────────
+
+ │ slow turn q80
+
+   Fe4%^$€€E6baE0) 6s
+
+    ╭────────────╮
+    │ ▶ 1 Queued │ ctrl+t close
+    ╰────────────╯
+      • say queued one
+
+   > Working...
+ :::
+ :::
+
+  ▼ NORMAL   esc clear queue • tab focus chat • shift+tab mode …
+

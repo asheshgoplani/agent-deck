@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/asheshgoplani/agent-deck/internal/telemetry"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // cliFeature describes one human CLI subcommand for telemetry: the feature it
@@ -162,13 +163,15 @@ func settleCLITelemetry() {
 var cliExitHook func(code int)
 
 // exitCLI records the running command's outcome, then exits. CLI code calls
-// it instead of os.Exit, which skips deferred calls.
+// it instead of os.Exit, which skips deferred calls. Open tmux control clients
+// leave first (#3783); a plain CLI command has none.
 func exitCLI(code int) {
 	if hook := cliExitHook; hook != nil {
 		cliExitHook = nil
 		hook(code)
 	}
 	finishCLITelemetry(code)
+	tmux.CloseControlClients()
 	os.Exit(code)
 }
 
