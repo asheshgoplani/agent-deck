@@ -15,10 +15,12 @@ import (
 // transcript metadata and checks that the target process is still alive. Tests
 // can inject filesystem and process evidence without starting a harness.
 type CrossHarnessTargetEvidenceReader struct {
-	ReadHookStatus      func(instanceID string) (*HookStatus, time.Time, error)
-	ReadNativeArtifact  func(target *Instance, expected FreshTargetIdentity) (CrossHarnessNativeArtifact, error)
-	SnapshotPiDirectory func(target *Instance) map[string]string
-	ProcessAlive        func(target *Instance) (bool, error)
+	ReadHookStatus            func(instanceID string) (*HookStatus, time.Time, error)
+	ReadNativeArtifact        func(target *Instance, expected FreshTargetIdentity) (CrossHarnessNativeArtifact, error)
+	SnapshotPiDirectory       func(target *Instance) map[string]string
+	LiveAntigravityID         func(target *Instance) string
+	AntigravityBoundElsewhere func(target *Instance, id string) bool
+	ProcessAlive              func(target *Instance) (bool, error)
 }
 
 // CrossHarnessNativeArtifact is evidence from a target-owned native session
@@ -49,7 +51,8 @@ type crossHarnessObservationBaseline struct {
 	// PiDirectorySnapshot records every validated native file present before
 	// launch. It is a durable launch-correlation token: a later header or mtime
 	// alone cannot attribute an old Pi artifact to this operation.
-	PiDirectorySnapshot map[string]string `json:"pi_directory_snapshot,omitempty"`
+	PiDirectorySnapshot map[string]string          `json:"pi_directory_snapshot,omitempty"`
+	AntigravitySnapshot *antigravitySwitchSnapshot `json:"antigravity_snapshot,omitempty"`
 }
 
 // NewNativeCrossHarnessTargetObserver returns the production observer. Claude
@@ -59,10 +62,12 @@ type crossHarnessObservationBaseline struct {
 func NewNativeCrossHarnessTargetObserver() *NativeCrossHarnessTargetObserver {
 	return &NativeCrossHarnessTargetObserver{
 		Reader: CrossHarnessTargetEvidenceReader{
-			ReadHookStatus:      readCrossHarnessHookStatus,
-			ReadNativeArtifact:  readCrossHarnessNativeArtifact,
-			SnapshotPiDirectory: snapshotPiSessionDirectory,
-			ProcessAlive:        crossHarnessProcessAlive,
+			ReadHookStatus:            readCrossHarnessHookStatus,
+			ReadNativeArtifact:        readCrossHarnessNativeArtifact,
+			SnapshotPiDirectory:       snapshotPiSessionDirectory,
+			LiveAntigravityID:         (*Instance).LiveAntigravityConversationID,
+			AntigravityBoundElsewhere: (*Instance).antigravitySessionIDBoundElsewhere,
+			ProcessAlive:              crossHarnessProcessAlive,
 		},
 		PollInterval: 100 * time.Millisecond,
 		Now:          time.Now,
@@ -95,8 +100,12 @@ func (o *NativeCrossHarnessTargetObserver) PrepareTargetObservation(target *Inst
 	if reader.ReadNativeArtifact == nil {
 		reader.ReadNativeArtifact = readCrossHarnessNativeArtifact
 	}
-	artifact, _ := reader.ReadNativeArtifact(target, expected)
-	baseline := crossHarnessObservationBaseline{StartedAt: now(), Artifact: artifact}
+	baseline := crossHarnessObservationBaseline{StartedAt: now()}
+	if canonicalSwitchHarness(expected.Tool) == "antigravity" {
+		baseline.AntigravitySnapshot = snapshotAntigravitySwitch(target)
+	} else {
+		baseline.Artifact, _ = reader.ReadNativeArtifact(target, expected)
+	}
 	if canonicalSwitchHarness(expected.Tool) == "pi" && reader.SnapshotPiDirectory != nil {
 		// A nil snapshot means the filesystem could not be read; it must not be
 		// confused with an empty, successfully captured directory snapshot.
@@ -168,7 +177,11 @@ func (o *NativeCrossHarnessTargetObserver) ObserveTarget(ctx context.Context, ta
 	for {
 		var evidence CrossHarnessTargetEvidence
 		var ready bool
-		if canonicalSwitchHarness(expected.Tool) == "pi" && baseline.PiDirectorySnapshot != nil {
+		if canonicalSwitchHarness(expected.Tool) == "antigravity" {
+			// agy may have no presence lock until the handoff is submitted.
+			// Keep polling the pane instead of falling back to workspace discovery.
+			evidence, ready = observeAntigravitySwitch(target, expected, baseline.AntigravitySnapshot, reader)
+		} else if canonicalSwitchHarness(expected.Tool) == "pi" && baseline.PiDirectorySnapshot != nil {
 			// Pi has no hook or caller-selected native ID. The durable pre-launch
 			// directory snapshot is the launch token: only one new, validated
 			// artifact in this exact directory may prove the target launch.
