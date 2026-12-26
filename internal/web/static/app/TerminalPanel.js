@@ -528,6 +528,8 @@ export function TerminalPanel() {
     }
     function onTerminalVisibilityChange() {
       if (document.visibilityState === 'visible') wakeTerminalWS()
+      // A probe pending at hide time must not fire while hidden or shorten the next wake's deadline.
+      else clearTerminalPongTimer(ctx)
     }
     window.addEventListener('online', wakeTerminalWS, { signal: controller.signal })
     window.addEventListener('pageshow', onTerminalPageShow, { signal: controller.signal })

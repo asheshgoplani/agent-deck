@@ -41,6 +41,7 @@ describe('TerminalPanel wake ping deadline', () => {
   })
 
   afterEach(async () => {
+    delete document.visibilityState // drop the per-test override, back to jsdom's 'visible'
     vi.useRealTimers()
     const { render } = await import('preact')
     if (root) render(null, root)
@@ -70,6 +71,24 @@ describe('TerminalPanel wake ping deadline', () => {
     const ws = await attachAndWake()
     ws.emit('message', { data: new TextEncoder().encode('buffered before sleep').buffer })
     vi.advanceTimersByTime(4000)
+    expect(h.ws).toHaveLength(2)
+  })
+
+  const setVisibility = (v) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+
+  it('hiding the page drops a pending deadline, and the next wake starts a fresh one', async () => {
+    await attachAndWake()
+    vi.advanceTimersByTime(1000)
+    setVisibility('hidden')
+    vi.advanceTimersByTime(5000)
+    expect(h.ws).toHaveLength(1)
+    setVisibility('visible')
+    vi.advanceTimersByTime(3900)
+    expect(h.ws).toHaveLength(1)
+    vi.advanceTimersByTime(200)
     expect(h.ws).toHaveLength(2)
   })
 
