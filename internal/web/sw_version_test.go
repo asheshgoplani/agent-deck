@@ -130,6 +130,17 @@ func TestServiceWorker_BypassesStreamingRoutes(t *testing.T) {
 	}
 }
 
+// useDevAssets makes handleIndex resolve {{ASSET:...}} in dev mode for one
+// test, even after a local `go generate` embedded static/dist/manifest.json.
+// getWebAssets caches its first result process-wide (sync.Once), so setting
+// AGENTDECK_WEB_BUNDLE=0 here would be too late.
+func useDevAssets(t *testing.T) {
+	t.Helper()
+	prev := getWebAssets()
+	webAssets = newDevAssets()
+	t.Cleanup(func() { webAssets = prev })
+}
+
 var bootModuleSrcRe = regexp.MustCompile(`src="/static/app/boot\.js\?v=([^"]+)"`)
 
 // Without a bundle manifest (release builds do not run go generate) the page
@@ -137,6 +148,7 @@ var bootModuleSrcRe = regexp.MustCompile(`src="/static/app/boot\.js\?v=([^"]+)"`
 // the served worker's cache name: boot.js evicts every agentdeck-shell-*
 // cache whose name does not contain it, then reloads once.
 func TestIndexUsesVersionedBootModuleInDevMode(t *testing.T) {
+	useDevAssets(t)
 	srv := NewServer(Config{ListenAddr: "127.0.0.1:0"})
 	rr := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rr, newLocalRequest(http.MethodGet, "/", nil))
