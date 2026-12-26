@@ -1,0 +1,82 @@
+// After a wake, TerminalPanel pings its OPEN terminal socket and replaces it
+// if no pong arrives within the deadline (half-open after sleep). Only the
+// pong proves the server read the ping: terminal output buffered before the
+// sleep can still be delivered on a dead socket (PR #3803 review).
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const h = vi.hoisted(() => ({ ws: [] }))
+
+// vitest.config aliases all three @xterm/* specifiers to one file, so this mock serves all.
+vi.mock('@xterm/xterm', () => {
+  class Terminal {
+    constructor() {
+      this.cols = 80; this.rows = 24
+      return new Proxy(this, { get: (t, k) => (k in t ? t[k] : () => ({ dispose() {} })) })
+    }
+    loadAddon() {} open() {} focus() {} write() {} onData() { return { dispose() {} } }
+    onResize() { return { dispose() {} } } attachCustomKeyEventHandler() {}
+    registerLinkProvider() { return { dispose() {} } }
+    dispose() {}
+    get parser() { return { registerOscHandler: () => ({ dispose() {} }) } }
+    get options() { return {} } set options(_) {}
+  }
+  return { Terminal, FitAddon: class { fit() {} }, WebglAddon: class { onContextLoss() {} dispose() {} } }
+})
+
+describe('TerminalPanel wake ping deadline', () => {
+  let root
+  let originalWebSocket
+
+  beforeEach(() => {
+    h.ws.length = 0
+    originalWebSocket = globalThis.WebSocket
+    globalThis.WebSocket = class {
+      static OPEN = 1
+      constructor(url) { this.url = url; this.readyState = 1; this.sent = []; this.listeners = {}; h.ws.push(this) }
+      addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) }
+      send(data) { this.sent.push(data) }
+      close() { this.readyState = 3 }
+      emit(type, event) { for (const fn of this.listeners[type] || []) fn(event) }
+    }
+  })
+
+  afterEach(async () => {
+    vi.useRealTimers()
+    const { render } = await import('preact')
+    if (root) render(null, root)
+    globalThis.WebSocket = originalWebSocket
+  })
+
+  // Mount, attach, then wake: returns the socket that got the wake ping.
+  async function attachAndWake() {
+    const { render, h: ph } = await import('preact')
+    const { act } = await import('preact/test-utils')
+    const state = await import('../../../internal/web/static/app/state.js')
+    const { TerminalPanel } = await import('../../../internal/web/static/app/TerminalPanel.js')
+    state.sessionsSignal.value = [{ type: 'session', session: { id: 'a', title: 'a', status: 'running' } }]
+    state.selectedIdSignal.value = 'a'
+    root = document.createElement('div'); document.body.appendChild(root)
+    act(() => { render(ph(TerminalPanel, {}), root) })
+    await vi.waitFor(() => expect(h.ws).toHaveLength(1))
+    const ws = h.ws[0]
+    ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'terminal_attached' }) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(ws.sent.at(-1)).toBe(JSON.stringify({ type: 'ping' }))
+    return ws
+  }
+
+  it('terminal output after the wake ping does not cancel the pong deadline', async () => {
+    const ws = await attachAndWake()
+    ws.emit('message', { data: new TextEncoder().encode('buffered before sleep').buffer })
+    vi.advanceTimersByTime(4000)
+    expect(h.ws).toHaveLength(2)
+  })
+
+  it('a pong keeps the socket', async () => {
+    const ws = await attachAndWake()
+    ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'pong' }) })
+    vi.advanceTimersByTime(4000)
+    expect(h.ws).toHaveLength(1)
+  })
+})

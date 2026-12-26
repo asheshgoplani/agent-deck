@@ -424,12 +424,14 @@ export function TerminalPanel() {
       }
       function onWsMessage(event) {
         if (ctx.ws !== ws) return
-        clearTerminalPongTimer(ctx)
         if (typeof event.data === 'string') {
           try {
             const payload = JSON.parse(event.data)
             const isRemoteSession = !!parseRemoteSessionKey(sessionId)
             if (payload.type === 'status') {
+              // Only the pong proves the server read the wake ping; output
+              // buffered before a sleep can still arrive on a dead socket.
+              if (payload.event === 'pong') clearTerminalPongTimer(ctx)
               if (payload.event === 'connected') {
                 readOnlySignal.value = !!payload.readOnly
                 if (terminal) terminal.options.disableStdin = !!payload.readOnly
