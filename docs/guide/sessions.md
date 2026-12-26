@@ -116,6 +116,29 @@ and, once confirmed, runs the remote's own `session switch`; transcripts and
 credentials never leave the remote. See
 [docs/REMOTE-COMMANDS.md](../../docs/REMOTE-COMMANDS.md#switching-a-remote-sessions-account-or-harness).
 
+### Prepare an Antigravity handoff
+
+For a local Claude, Codex or Pi worker, preview the exact conversation and
+export a prompt to a new file in a private directory.
+
+```bash
+agent-deck session switch-preview my-worker --to-harness agy --json
+agent-deck session switch my-worker --to-harness agy --handoff-out "$HOME/handoff.txt" --confirm-context-loss
+```
+
+The `agy` and `antigravity` targets support the default account only. The
+preview reports `execution=handoff-only` and projected byte counts without
+printing message text. To change the 32,000-byte conversation budget, use
+`--max-chars` on the preview and `--max-bytes` on the export. The file adds a
+prompt header with the working directory, title and group. Review the text
+for sensitive content before giving it to a fresh Antigravity session.
+
+The CLI writes a mode-0600 file and refuses to replace an existing entry.
+`status=handoff-written` confirms only the export. No target starts and the
+source keeps its identity and active status. Managed conductors, watcher
+targets, sessions with dependents and remote sources remain ineligible.
+There is no reverse Antigravity transcript export.
+
 ### Session naming
 
 Titles and groups answer different questions — "what is this, at a glance?" versus "why do these sessions belong together?" — and each has its own controls.

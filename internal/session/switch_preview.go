@@ -22,8 +22,8 @@ const (
 	CapabilityNativeResume SwitchCapability = "native-resume"
 
 	// CapabilityTranscriptTail applies to every supported cross-harness
-	// direction among Claude, Codex, and Pi. The bounded exact-ID export is
-	// delivered as context to a fresh target; it is never native continuity.
+	// direction among Claude, Codex and Pi and file handoffs to Antigravity.
+	// Only the bounded exact-ID projection can travel between tools.
 	CapabilityTranscriptTail SwitchCapability = "transcript-tail"
 
 	// CapabilityUnsupported applies to Hermes, custom tools, remote sessions,
@@ -196,6 +196,10 @@ type SwitchPreview struct {
 	// exact source exporter succeeds. It is always plan-only: Executable and
 	// Ready remain false until target lifecycle and identity verification exist.
 	LaunchPlan *FreshTargetLaunchPlan `json:"launch_plan,omitempty"`
+
+	// A file handoff never has a launch plan or an associated target row.
+	HandoffPlan   *ContextArtifact `json:"handoff_plan,omitempty"`
+	handoffPrompt []byte
 }
 
 // PreviewSwitch returns a read-only description of what switching inst to
@@ -230,6 +234,9 @@ func PreviewSwitchWithMaxBytesAndSnapshot(cfg *UserConfig, inst *Instance, targe
 	targetHarness := strings.TrimSpace(target.Harness)
 	if targetHarness == "" {
 		targetHarness = inst.Tool // default: same harness
+	}
+	if IsAntigravityHandoff(targetHarness) {
+		targetHarness = "antigravity"
 	}
 	targetAccount := strings.TrimSpace(target.Account)
 
@@ -306,6 +313,18 @@ func PreviewSwitchWithMaxBytesAndSnapshot(cfg *UserConfig, inst *Instance, targe
 		return preview
 	}
 
+	if targetHarness == "antigravity" {
+		preview.Execution = ExecutionHandoffOnly
+		preview.Fidelity = SwitchFidelity{
+			Inclusions: []string{"bounded user and assistant text from the exact source conversation", "source harness, working directory, title and group"},
+			Exclusions: []string{"native state, tools, attachments and permissions", "target launch, readiness, channel routing and source replacement"},
+		}
+		if targetAccount != "" {
+			preview.Refusal = &SwitchRefusal{Code: "antigravity-account-unsupported", Message: "Antigravity handoff supports only the default account"}
+			return preview
+		}
+	}
+
 	// Pi supports only its default account. A named Pi account is a clear
 	// semantic refusal, not an ordinary missing config slot.
 	if targetHarness == "pi" && targetAccount != "" {
@@ -354,6 +373,10 @@ func PreviewSwitchWithMaxBytesAndSnapshot(cfg *UserConfig, inst *Instance, targe
 					"session %q has no recorded conversation ID; cannot build a cross-harness launch plan",
 					inst.Title),
 			}
+			return preview
+		}
+		if preview.Execution == ExecutionHandoffOnly {
+			preview.planAntigravityHandoff(inst, maxBytes)
 			return preview
 		}
 		// A fresh cross-harness target starts the target CLI on this host (on
@@ -494,7 +517,7 @@ func resolveTargetAccountInfo(cfg *UserConfig, harness, account string) (dir str
 	if account == "" {
 		// Pi has no named-account semantics; even its default is not an
 		// authentication assertion. Other harnesses may use their default.
-		if harness == "pi" {
+		if harness == "pi" || harness == "antigravity" {
 			return "", AccountStatusUnknown
 		}
 		return "", AccountStatusConfigured
@@ -533,11 +556,14 @@ func resolveTargetAccountInfo(cfg *UserConfig, harness, account string) (dir str
 //	Claude → Claude:  native-resume  (exact copy + --resume)
 //	Codex → Codex:    native-resume  (exact rollout copy + codex resume)
 //	all other pairs among Claude, Codex, and Pi: transcript-tail
+//	Claude, Codex or Pi → Antigravity: transcript-tail to file only
 //	*      → *:       unsupported    (no migration path)
 func determineCapability(sourceTool, targetHarness string) SwitchCapability {
 	sourceClaude, sourceCodex, sourcePi := IsClaudeCompatible(sourceTool), IsCodexCompatible(sourceTool), sourceTool == "pi"
 	targetClaude, targetCodex, targetPi := IsClaudeCompatible(targetHarness), IsCodexCompatible(targetHarness), targetHarness == "pi"
 	switch {
+	case IsAntigravityHandoff(targetHarness) && (sourceClaude || sourceCodex || sourcePi):
+		return CapabilityTranscriptTail
 	case (sourceClaude && targetClaude) || (sourceCodex && targetCodex):
 		return CapabilityNativeResume
 	case (sourceClaude || sourceCodex || sourcePi) && (targetClaude || targetCodex || targetPi) && sourceTool != targetHarness:

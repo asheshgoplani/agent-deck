@@ -275,7 +275,7 @@ func helpSpecs() []goldenSpec {
 		"hermes-hooks", "cursor-hooks", "tmux-hooks", "pi-hooks", "deepseek", "kimi-hooks", "group",
 		"worktree", "usage", "recall", "web", "remote", "conductor", "agents", "agent",
 		"telegram-doctor", "profile", "update", "telemetry", "debug-dump", "migrate-paths",
-		"uninstall", "completion", "costs", "config", "inbox", "feedback", "whats-new",
+		"uninstall", "completion", "costs", "config", "channel", "inbox", "feedback", "whats-new",
 		"watcher", "openclaw", "system", "mcp-proxy", "hooks", "hook-handler", "codex-notify",
 		"notify-daemon", "run-task", "open", "switch", "file", "browser", "triggers", "connect", "stats",
 		"discover",

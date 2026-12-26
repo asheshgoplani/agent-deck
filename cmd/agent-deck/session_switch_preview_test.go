@@ -166,7 +166,7 @@ func TestSessionSwitchPreviewHelperProcess(t *testing.T) {
 	if len(args) < 2 {
 		os.Exit(2)
 	}
-	if args[0] != "session" || args[1] != "switch-preview" {
+	if args[0] != "session" || (args[1] != "switch-preview" && args[1] != "switch") {
 		os.Exit(2)
 	}
 	handleSession(session.DefaultProfile, args[1:])
@@ -288,5 +288,85 @@ func TestSessionSwitchPreview_Human_RefusalExitsNonZero(t *testing.T) {
 	}
 	if !strings.Contains(out, "REFUSED [no-session-id]") {
 		t.Fatalf("expected refusal line in human output, got: %s", out)
+	}
+}
+
+func TestAntigravityHandoffCLI(t *testing.T) {
+	env, title := setupSessionSwitchPreviewFixture(t, true)
+	dir := filepath.Join(env.home, ".claude-personal", "projects", session.ConvertToClaudeDirName(filepath.Join(env.home, "project")))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const sid = "11111111-2222-3333-4444-555555555555"
+	seed := `{"sessionId":"` + sid + `","type":"user","message":{"role":"user","content":"finish the draft"},"metadata":"internal-only"}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, sid+".jsonl"), []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, code := runSessionSwitchPreviewHelper(t, env, "session", "switch-preview", title, "--to-harness", "agy", "--json")
+	var preview struct {
+		Execution string                   `json:"execution"`
+		Handoff   *session.ContextArtifact `json:"handoff_plan"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &preview) != nil || preview.Execution != "handoff-only" || preview.Handoff == nil || preview.Handoff.PayloadBytes == 0 || strings.Contains(out, "finish the draft") {
+		t.Fatalf("expected private preview without launching: code=%d out=%s", code, out)
+	}
+	dst := filepath.Join(env.home, "handoff.txt")
+	run := func(target string, options ...string) (string, int) {
+		return runSessionSwitchPreviewHelper(t, env, append([]string{"session", "switch", title, "--to-harness", target, "--json"}, options...)...)
+	}
+	for _, tc := range []struct {
+		target  string
+		options []string
+	}{
+		{"agy", []string{"--confirm-context-loss"}},
+		{"agy", []string{"--handoff-out", dst}},
+		{"agy", []string{"--handoff-out", dst, "--confirm-context-loss", "--to-account", "work"}},
+		{"agy", []string{"--handoff-out", dst, "--confirm-context-loss", "--no-start"}},
+		{"agy", []string{"--handoff-out", dst, "--confirm-context-loss", "--archive-destination"}},
+		{"agy", []string{"--handoff-out", dst, "--confirm-context-loss", "--no-settle"}},
+		{"agy", []string{"--handoff-out", dst, "--confirm-context-loss", "--settle-strict"}},
+		{"agy", []string{"--handoff-out", dst, "--confirm-context-loss", "extra"}},
+		{"codex", []string{"--handoff-out", dst, "--confirm-context-loss", "--no-start"}},
+	} {
+		if out, code := run(tc.target, tc.options...); code == 0 {
+			t.Fatalf("accepted %s %v: %s", tc.target, tc.options, out)
+		}
+		if _, err := os.Lstat(dst); !os.IsNotExist(err) {
+			t.Fatal("invalid request created output")
+		}
+	}
+	write := func(path string) (string, int) {
+		return run("antigravity", "--handoff-out", path, "--confirm-context-loss")
+	}
+	out, code = write(dst)
+	var receipt map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &receipt) != nil || receipt["status"] != "handoff-written" || receipt["source_archived"] != false || receipt["target_created"] != false || receipt["target_ready"] != false || strings.Contains(out, "finish the draft") {
+		t.Fatalf("expected file-only receipt: code=%d out=%s", code, out)
+	}
+	if fi, err := os.Stat(dst); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("expected private output: %v %v", fi, err)
+	}
+	if _, code := write(dst); code == 0 {
+		t.Fatal("overwrote an existing file")
+	}
+	link := dst + ".link"
+	if err := os.Symlink(dst, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, code := write(link); code == 0 {
+		t.Fatal("followed a destination symlink")
+	}
+	data, err := os.ReadFile(dst)
+	if err != nil || !strings.Contains(string(data), "finish the draft") || strings.Contains(string(data), "internal-only") {
+		t.Fatalf("expected a readable projection: %q, err=%v", data, err)
+	}
+	storage, err := session.NewStorageWithProfile(session.DefaultProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storage.Close()
+	rows, err := storage.Load()
+	if err != nil || len(rows) != 1 || !rows[0].ArchivedAt.IsZero() || rows[0].Tool != "claude" || rows[0].ClaudeSessionID != sid {
+		t.Fatalf("registry changed: %v, %v", rows, err)
 	}
 }

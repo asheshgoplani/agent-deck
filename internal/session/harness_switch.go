@@ -168,6 +168,9 @@ func ExecuteHarnessSwitch(cfg *UserConfig, inst *Instance, opts HarnessSwitchOpt
 	if preview.Refusal != nil {
 		return nil, fmt.Errorf("switch refused [%s]: %s", preview.Refusal.Code, preview.Refusal.Message)
 	}
+	if preview.Execution == ExecutionHandoffOnly {
+		return nil, fmt.Errorf("Antigravity requires a file handoff with --handoff-out and --confirm-context-loss")
+	}
 	if preview.Execution == ExecutionPlanned {
 		return nil, fmt.Errorf("switch is plan-only for %s -> %s: target lifecycle, fresh identity, readiness verification, and registry commit are not implemented", preview.SourceTool, preview.TargetHarness)
 	}

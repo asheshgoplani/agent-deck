@@ -16,6 +16,7 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
 - [`agents`](#agent-deck-agents)
 - [`ask`](#agent-deck-ask)
 - [`browser`](#agent-deck-browser)
+- [`channel`](#agent-deck-channel)
 - [`codex-hooks`](#agent-deck-codex-hooks)
 - [`completion`](#agent-deck-completion)
 - [`conductor`](#agent-deck-conductor)
@@ -379,6 +380,7 @@ Commands:
   telegram-doctor  Audit channel-owning sessions for telegram drops (#1138)
   profile          Manage profiles
   update           Check for and install updates
+  channel          Queue a reply for a claimed Discord pilot event
   inbox            Read completion records: inbox [drain|peek|stats|export] [<id>|self] [--json]
   msg              Read the comms ledger: msg read|peek|ack|export|stats [--json]
   events           Follow, publish and count events: events follow|stats|publish [--jsonl]
@@ -849,6 +851,12 @@ Off until two opt-ins are on (neither is a security boundary):
 Exit codes: 0 ok, 1 error, 2 browser.enabled off (JSON code BROWSER_DISABLED),
 3 not_connected (no answer in time), 4 owner_driving.
 Details: docs/macapp-browser.md
+```
+
+## agent-deck channel
+
+```text
+Usage: agent-deck channel reply --event ID --message-file -
 ```
 
 ## agent-deck codex-hooks
@@ -2062,18 +2070,18 @@ Commands:
 
 ```text
 Usage: agent-deck inbox <session-id> (a title or self also works; reads and clears)
-       agent-deck inbox drain [--json] [--strict] [<session-id>|self]
+       agent-deck inbox drain [--json] [--strict] [--ack FINGERPRINT] [<session-id>|self]
        agent-deck inbox export [--json] [--profile <name>] [--after '<cursor-json>' [--with-writer]]
        agent-deck inbox cursor [--json] [<remote>]
        agent-deck inbox writer-status [--json]
-       agent-deck inbox peek [--json] [<session-id>|self]
+       agent-deck inbox peek [--json] [--pending] [<session-id>|self]
        agent-deck inbox stats [--json] [--all] [<session-id>|self]
        agent-deck inbox dead-letter <list|show|retry|purge>
 
 Drain pending completion events from the parent's durable outbox.
 The `drain` form (issue #1225) preserves distinct turns per child and
 dedups re-delivery via turn_fingerprint; run it first on every
-heartbeat. Reading clears the inbox.
+heartbeat. With --ack, consume only the specified turn_fingerprint from inbox peek --pending --json.
 The `export` form (issue #1948) READS this host's completion and
 transition records without consuming anything; it is what a
 conductor on another machine runs over ssh via `remote drain`.
@@ -5239,10 +5247,11 @@ Options:
 Usage: agent-deck session switch <id|title> --to-harness <harness> [--to-account <account>]
 
 Switch a session through the common source-preserving backend.
-Same-harness native switches are supported where verified; cross-harness directions create fresh targets and wait for native readiness evidence.
+Cross-harness switches among Claude, Codex and Pi create fresh targets and wait for readiness evidence.
+For agy or antigravity, use --handoff-out FILE --confirm-context-loss. Only a file is created. The source stays unchanged.
 Configured account presence is reported; OAuth authentication is never verified here.
 Pi cross-harness plans use the default account only; named Pi accounts fail explicitly.
-Run from inside the session it targets, the switch is handed to a detached
+A switch that restarts the calling session runs in a detached
 agent-deck (the restart ends the calling pane): the command prints that
 process's pid and log file and exits 0; the switch's own result is in the log.
 
@@ -5250,6 +5259,8 @@ process's pid and log file and exits 0; the switch's own result is in the log.
     	Install the source conversation even when the destination holds a newer or undated copy; the destination copy is archived next to it, never deleted
   -confirm-context-loss
     	Required for lossy cross-harness transfer after reviewing switch-preview
+  -handoff-out string
+    	Write a private prompt file for agy (Antigravity). Requires a new file and --confirm-context-loss
   -json
     	Output the switch result as JSON
   -max-bytes int
@@ -5263,7 +5274,7 @@ process's pid and log file and exits 0; the switch's own result is in the log.
   -to-account string
     	Target configured account slot; empty means the target default
   -to-harness string
-    	Target harness (claude, codex, pi, …); empty keeps the source harness
+    	Target harness (claude, codex, pi, agy) or empty to keep the source harness
 ```
 
 ## agent-deck session switch-account
@@ -5333,22 +5344,22 @@ Usage: agent-deck session switch-preview <id|title> [options]
 
 Show a read-only preview of what switching a session's account or harness
 would do: capability level, context fidelity, and any preflight refusals.
-Nothing is mutated. Native execution is separate; cross-harness output is plan-only until lifecycle/readiness integration lands.
+Preview alone never starts a target or writes a handoff file.
 
 Capability levels:
   native-resume    Same-harness Claude→Claude: exact copy + claude --resume
-  transcript-tail  Cross-harness Claude/Codex/Pi: bounded context to a fresh target (lossy)
+  transcript-tail  Bounded text from Claude, Codex or Pi (lossy)
   unsupported      No switch path (Hermes, bare --ssh shell sessions, …)
 
 Execution labels:
   supported        Native same-harness executor exists
-  handoff-only     Use Claude→Codex handoff; this is not native resume
-  planned          Launch plan only; target lifecycle/readiness executor is not implemented
+  handoff-only     Antigravity (agy) prompt file only, default account
+  planned          Fresh target with separate readiness verification
   unsupported      No executor exists
 
 Account status labels:
   configured  Slot present in config.toml (live auth not checked)
-  unknown     Slot absent from config.toml — switch would be refused
+  unknown     No named account binding or missing configuration
 
 Options:
   -json
@@ -5358,7 +5369,7 @@ Options:
   -to-account string
     	Target named account slot (must have a config_dir in config.toml)
   -to-harness string
-    	Target harness (claude, codex, …). Defaults to source harness.
+    	Target harness (claude, codex, pi, agy). Defaults to source harness.
 
 Examples:
   agent-deck session switch-preview my-project --to-account work
