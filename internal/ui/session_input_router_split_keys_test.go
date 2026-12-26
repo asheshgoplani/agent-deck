@@ -101,3 +101,75 @@ func TestSessionInputRouterPlainTextIsNotHeld(t *testing.T) {
 		t.Fatal("routing complete input blocked")
 	}
 }
+
+// chunkCapture records each write the pane receives, so a test can tell a
+// standalone Escape from one glued to the next key in the same write.
+type chunkCapture struct {
+	*connectingCapture
+	chunks []string
+}
+
+func (w *chunkCapture) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	w.chunks = append(w.chunks, string(p))
+	w.mu.Unlock()
+	return w.connectingCapture.Write(p)
+}
+
+func (w *chunkCapture) firstChunk() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.chunks) == 0 {
+		return ""
+	}
+	return w.chunks[0]
+}
+
+// Escape then a vim motion typed right after it must reach the pane as two
+// writes. Sent together, tmux reads ESC b as Alt+B and the editor never sees
+// the Escape (#3752).
+func TestSessionInputRouterLoneEscapeIsNotGluedToNextKey(t *testing.T) {
+	readFile, writeFile, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readFile.Close()
+	defer writeFile.Close()
+
+	router := NewSessionInputRouter(readFile)
+	child := &chunkCapture{connectingCapture: newConnectingCapture()}
+	router.Activate(child, terminalCellRect{Width: 80, Height: 24}, 0)
+	defer router.Deactivate()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	defer func() {
+		close(stop)
+		<-done
+	}()
+	go func() {
+		defer close(done)
+		buf := make([]byte, 32)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_, _ = router.Read(buf)
+		}
+	}()
+
+	if _, err := io.WriteString(writeFile, "\x1b"); err != nil {
+		t.Fatal(err)
+	}
+	// A fast typist's next key, well after a terminal would have sent the
+	// rest of a sequence.
+	time.Sleep(30 * time.Millisecond)
+	if _, err := io.WriteString(writeFile, "b"); err != nil {
+		t.Fatal(err)
+	}
+	awaitConnectingBytes(t, child.connectingCapture, "\x1bb")
+	if got := child.firstChunk(); got != "\x1b" {
+		t.Fatalf("first write to the pane = %q, want a standalone Escape %q", got, "\x1b")
+	}
+}
