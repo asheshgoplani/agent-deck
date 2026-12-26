@@ -17,6 +17,8 @@ import (
 
 func cliSessionStart(profile string, args []string) {
 	fs := flag.NewFlagSet("session start", flag.ContinueOnError)
+	exactID := fs.Bool("exact-id", false, "Match the argument by exact session id only")
+	noQueue := fs.Bool("no-queue", false, "Fail instead of queueing when live sessions fill the group's cap")
 	var jsonOutput jsonModeFlag
 	fs.Var(&jsonOutput, "json", "Output as JSON")
 	quiet := fs.Bool("quiet", false, "Minimal output")
@@ -60,12 +62,14 @@ func cliSessionStart(profile string, args []string) {
 	// An initial message is a send: an enforced cost budget refuses it
 	// before the start.
 	if initialMessage != "" && !*ignoreBudget {
-		gateStartMessageBudget(profile, fs.Arg(0), out)
+		gateStartMessageBudget(profile, fs.Arg(0), *exactID, out)
 	}
 
 	res := runCore(profile, &jsonOutput, core.IDSessionStart, core.SessionStartIn{
 		Profile: profile,
 		Session: fs.Arg(0),
+		ExactID: *exactID,
+		NoQueue: *noQueue,
 		Message: initialMessage,
 		Yolo:    *yoloMode,
 		YoloSet: cliFlagWasSet(fs, "yolo"),
@@ -400,13 +404,13 @@ func restartRowsJSON(rows []core.RestartRow) []map[string]interface{} {
 // gateStartMessageBudget refuses `session start -m` on an enforced, spent
 // cost budget (enforceSendBudget). A session it cannot resolve is left to the
 // start itself, which reports it.
-func gateStartMessageBudget(profile, identifier string, out *CLIOutput) {
+func gateStartMessageBudget(profile, identifier string, exactID bool, out *CLIOutput) {
 	storage, instances, _, err := loadSessionData(profile)
 	if err != nil {
 		return
 	}
 	defer func() { _ = storage.Close() }()
-	if inst, _, _ := ResolveSession(identifier, instances); inst != nil {
+	if inst, _, _ := ResolveSession(identifier, instances); inst != nil && (!exactID || inst.ID == identifier) {
 		enforceSendBudget(profile, "start", storage, inst, instances, out, false, nil)
 	}
 }

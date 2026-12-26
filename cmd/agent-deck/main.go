@@ -28,6 +28,7 @@ import (
 	"github.com/muesli/termenv"
 	"golang.org/x/term"
 
+	"github.com/asheshgoplani/agent-deck/internal/autostart"
 	"github.com/asheshgoplani/agent-deck/internal/childenv"
 	"github.com/asheshgoplani/agent-deck/internal/core"
 	"github.com/asheshgoplani/agent-deck/internal/costs"
@@ -691,6 +692,9 @@ func main() {
 			return
 		case "fleet":
 			handleFleet(profile, args[1:])
+			return
+		case "autostart":
+			handleAutostart(profile, args[1:])
 			return
 		case "mcp":
 			handleMCP(profile, args[1:])
@@ -2021,7 +2025,7 @@ var storeRootQuietCommands = map[string]bool{
 var commandRegistry = map[string]bool{
 	"add": true, "accounts": true, "harness": true, "limits": true, "doctor": true, "perf": true, "health": true, "list": true, "ls": true, "remove": true, "rm": true,
 	"rename": true, "mv": true, "status": true, "profile": true, "update": true,
-	"session": true, "fleet": true, "mcp": true, "plugin": true, "skill": true, "secret": true, "secrets": true, "mcp-proxy": true,
+	"session": true, "fleet": true, "autostart": true, "mcp": true, "plugin": true, "skill": true, "secret": true, "secrets": true, "mcp-proxy": true,
 	"group": true, "try": true, "launch": true, "conductor": true,
 	"agents": true, "agent": true,
 	"telegram-doctor": true, "watcher": true, "openclaw": true, "oc": true,
@@ -5382,6 +5386,7 @@ func printHelp() {
 	fmt.Println("  file read        Print a file under [web] file_link_roots [--json]")
 	fmt.Println("  file roots       List [web] file_link_roots [--json]")
 	fmt.Println("  fleet            Detect and recover from a fleet-wide session death")
+	fmt.Println("  autostart        Manage opt-in, once-per-boot session autostart")
 	fmt.Println("  mcp              Manage MCP servers")
 	fmt.Println("  skill            Manage project skills")
 	fmt.Println("  secret           Store API keys for sessions (env = { KEY = \"secret:NAME\" })")
@@ -5753,6 +5758,17 @@ func handleUninstall(args []string) {
 
 	foundItems = append(foundItems, collectUninstallDataLocations()...)
 
+	// Check for installed autostart service (systemd user unit / macOS LaunchAgent).
+	var autostartSvcCfg *autostart.ServiceConfig
+	if svcCfg, err := autostartUninstallCfgFn(); err == nil {
+		svcStatus := autostart.QueryServiceStatus(svcCfg, nil)
+		if svcStatus.Installed {
+			autostartSvcCfg = &svcCfg
+			foundItems = append(foundItems, uninstallFoundItem{"autostart-service", svcStatus.Path, "Autostart boot service"})
+			fmt.Printf("Found: Autostart boot service at %s\n", svcStatus.Path)
+		}
+	}
+
 	// Check for tmux config
 	tmuxConf := filepath.Join(homeDir, ".tmux.conf")
 	if data, err := os.ReadFile(tmuxConf); err == nil {
@@ -5825,6 +5841,8 @@ func handleUninstall(args []string) {
 				fmt.Printf("  • Legacy directory: %s\n", item.path)
 				fmt.Println("    Including: pre-XDG sessions, config, logs, cache")
 			}
+		case "autostart-service":
+			fmt.Printf("  • Autostart boot service: %s\n", item.path)
 		case "tmux":
 			if *keepTmuxConfig {
 				fmt.Println("  ○ tmux config: ~/.tmux.conf (keeping)")
@@ -5867,6 +5885,25 @@ func handleUninstall(args []string) {
 	// Track the current binary path for self-deletion at the end
 	currentBinary, _ := os.Executable()
 	currentBinary, _ = filepath.EvalSymlinks(currentBinary)
+
+	// 0. Autostart boot service (remove before binaries/data so the service
+	// stops cleanly and never points at a deleted binary; abort if removal
+	// fails so binaries are not removed while the service remains registered).
+	if autostartSvcCfg != nil {
+		fmt.Println("Removing autostart boot service...")
+		res, err := autostart.ExecuteUninstall(*autostartSvcCfg, autostartServiceRunner, logging.ForComponent(logging.CompSession))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: failed to remove autostart service: %v\n", err)
+			fmt.Fprintln(os.Stderr, "Stopping uninstall before removing binaries or data. Fix the service state or run `agent-deck autostart uninstall` first.")
+			exitCLI(1)
+		}
+		if res.Note != "" {
+			fmt.Printf("Note: %s\n", res.Note)
+		}
+		if res.Removed {
+			fmt.Println("✓ Autostart boot service removed")
+		}
+	}
 
 	// 1. Homebrew
 	if homebrewInstalled {

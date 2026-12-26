@@ -10,6 +10,7 @@ Complete reference for all agent-deck CLI commands.
 - [Web Command](#web-command)
 - [Session Commands](#session-commands)
 - [Fleet Recovery Commands](#fleet-recovery-commands)
+- [Autostart Commands](#autostart-commands)
 - [Worktree Commands](#worktree-commands)
 - [MCP Commands](#mcp-commands)
 - [Skill Commands](#skill-commands)
@@ -321,8 +322,13 @@ cookie.
 ### session start
 
 ```bash
-agent-deck session start <id|title> [-m "message"] [--attach] [--json] [-q]
+agent-deck session start <id|title> [--exact-id] [--no-queue] [-m "message"] [--attach] [--json] [-q]
 ```
+
+`--exact-id` requires the full session ID and skips title and prefix matching.
+`--no-queue` fails when live sessions fill the group's `max_concurrent`, instead of queueing.
+Autostart uses this flag. A start already reserved by the reconciler may still
+complete after `autostart disable` returns.
 
 `-m` sends initial message after agent is ready.
 With `-m`, a message that is not confirmed is a warning and exit 0, because the session runs; the same holds for `launch -m`. `--json` then carries `warning` and `message_delivery`: `unverified` (Enter was pressed, but the message is not confirmed; look at the session before you send it again) or `typed_not_submitted` (no Enter was pressed). Without `message_delivery` nothing spoke against the delivery.
@@ -1069,6 +1075,74 @@ Options:
 Recovery only ever writes the rows it restarted, one at a time, through a
 targeted write with no table sweep — a session added by another process during
 the (multi-minute) sweep can never be lost.
+
+## Autostart Commands
+
+Opt-in, once-per-boot session autostart. Only local, non-archived sessions you
+explicitly enable are started after a host reboot, at most once per boot per
+enable toggle. Sessions stopped deliberately (`session stop` or `/exit`) stay
+stopped across reboots until started again.
+
+A group's `max_concurrent` still applies (new groups default to 1). Autostart
+never queues: when live sessions fill the group, the start counts as a failed
+attempt and is retried up to `--max-attempts`, then again on the next boot. Raise
+the group's limit to start several of its sessions. Sessions already `queued`
+are left to the queue.
+
+### autostart list
+
+```bash
+agent-deck autostart [list] [id|title] [--json] [-q]
+```
+
+Lists local sessions in the resolved profile with their autostart policy (`on`/`off`),
+current session state, and current-boot outcome (`handled`, `pending`, `stopped (manual)`,
+`retrying (N/3)`, `retry-limit (3/3)`, or `missing` for deleted registrations).
+
+### autostart enable / disable
+
+```bash
+agent-deck autostart enable <id|title> [--json]
+agent-deck autostart disable <id|title> [--json]
+```
+
+Matches only an exact session ID or unique exact title (preserving whitespace).
+`enable` refuses missing, archived, and remote/SSH sessions. `disable` never
+stops a running session and can clear stale registrations for deleted sessions.
+Toggling `disable` then `enable` mints a fresh token so the session can retry
+during the current boot without resetting other sessions' boot ledger.
+
+### autostart install / uninstall / status
+
+```bash
+agent-deck autostart install [--dry-run] [--profile-only] [--enable-linger] [--json]
+agent-deck autostart uninstall [--dry-run] [--json]
+agent-deck autostart status [--json]
+```
+
+Installs, removes, or inspects the per-user once-per-boot service:
+- **Linux**: `systemd --user` oneshot unit (`agent-deck-autostart.service`,
+  `KillMode=process`, `RemainAfterExit=yes`). Carries `PATH`, `TERM`, `XDG_*`,
+  `TMUX_TMPDIR`, and non-`worker-scratch` `CLAUDE_CONFIG_DIR` (a folder set in
+  `config.toml` still wins over the unit's `CLAUDE_CONFIG_DIR`). Does not
+  modify `loginctl` lingering unless `--enable-linger` is explicitly passed.
+  `uninstall` also works without a running systemd user manager by removing the
+  unit file and `default.target.wants` symlink directly.
+- **macOS**: LaunchAgent (`com.agentdeck.autostart.plist`, `RunAtLoad`,
+  `/bin/sh -c 'exec "$0" ...'` wrapper for BTM upgrade resilience).
+
+### autostart run
+
+```bash
+agent-deck autostart run [--once] [--watch] [--all-profiles] [--poll 15s] [--retry 60s] [--max-attempts 3] [--json]
+```
+
+Runs the once-per-boot reconciler. By default runs a bounded boot pass (retrying
+only retryable failures up to `--max-attempts` with `--retry` backoff) and exits
+cleanly. Pass `--once` for a single immediate pass, or `--watch` for continuous
+polling. A manual `session stop` or `autostart disable` racing in the brief
+window between the pass's final pre-start check and tmux spawn can still be
+superseded by the in-flight start.
 
 ## Worktree Commands
 

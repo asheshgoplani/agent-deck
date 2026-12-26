@@ -12,6 +12,8 @@ import (
 type SessionStartIn struct {
 	Profile string `json:"profile" doc:"Profile whose store holds the session"`
 	Session string `json:"session" doc:"Session id, id prefix, title or path"`
+	ExactID bool   `json:"exact_id,omitempty" doc:"Match session by exact session id only"`
+	NoQueue bool   `json:"no_queue,omitempty" doc:"Fail instead of queueing when live sessions fill the group's cap"`
 	Message string `json:"message,omitempty" doc:"Initial message to send once the agent is ready"`
 	Yolo    bool   `json:"yolo,omitempty" doc:"Full auto-approve for Gemini, Codex or Hermes; Kimi: Ask When Needed (middle tier)"`
 	YoloSet bool   `json:"yolo_set,omitempty" doc:"Whether the user explicitly set --yolo, including false; implied by yolo:true"`
@@ -46,12 +48,26 @@ const (
 	StartStatusQueued  = "queued"
 )
 
+// resolveStart finds the session to start. ExactID skips every other rule, so a
+// title that equals a removed session's id cannot take its place.
+func (deps Deps) resolveStart(in SessionStartIn, instances []*session.Instance) (*session.Instance, error) {
+	if !in.ExactID {
+		return deps.resolve(in.Session, instances)
+	}
+	for _, inst := range instances {
+		if inst != nil && in.Session != "" && inst.ID == in.Session {
+			return inst, nil
+		}
+	}
+	return nil, Errorf(CodeNotFound, "session id %q not found", in.Session)
+}
+
 func (deps Deps) sessionStart(ctx context.Context, in SessionStartIn) (SessionStartOut, error) {
 	d, err := loadSessionData(in.Profile)
 	if err != nil {
 		return SessionStartOut{}, err
 	}
-	inst, err := deps.resolve(in.Session, d.instances)
+	inst, err := deps.resolveStart(in, d.instances)
 	if err != nil {
 		return SessionStartOut{}, err
 	}
@@ -75,7 +91,11 @@ func (deps Deps) sessionStart(ctx context.Context, in SessionStartIn) (SessionSt
 	// session instead of starting it; session.stop drains the queue.
 	tree := session.NewGroupTreeWithGroups(d.instances, d.groups)
 	max := session.GroupMaxConcurrent(tree, inst.GroupPath)
-	if session.ShouldQueue(d.instances, inst.GroupPath, max) {
+	if in.NoQueue {
+		if session.GroupFullOfLive(d.instances, inst.GroupPath, max) {
+			return SessionStartOut{}, Errorf(CodeInvalid, "%s", session.GroupFullMessage(inst.GroupPath, max))
+		}
+	} else if session.ShouldQueue(d.instances, inst.GroupPath, max) {
 		// A queued session is on its way to running: it leaves the archive
 		// now, or the drain that starts it later would start it hidden.
 		inst.MarkQueued(in.Message)
