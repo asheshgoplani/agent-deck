@@ -1,0 +1,134 @@
+// A remote terminal WebSocket takes one of the remote host's few slots, so
+// walking the sidebar's remote rows with j/k must only select them (PR #3804
+// review). The remote terminal attaches when the Terminal tab shows (Enter or
+// a click) and then outlives tab switches, as a local terminal does.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render } from '@testing-library/preact'
+import { html } from 'htm/preact'
+
+const statePath = '../../../internal/web/static/app/state.js'
+const uiStatePath = '../../../internal/web/static/app/uiState.js'
+
+vi.mock('../../../internal/web/static/app/api.js', () => ({
+  apiFetch: vi.fn(async () => ({})),
+  authHeaders: () => ({}),
+}))
+
+// Only the terminal pane is real: it is the one that opens sockets.
+vi.mock('../../../internal/web/static/app/paneRegistry.js', async () => {
+  const { TerminalPane } = await import('../../../internal/web/static/app/panes/TerminalPane.js')
+  return {
+    WEB_CAPABILITIES: new Set(),
+    PANES: {},
+    tabStrip: () => [],
+    resolvePane: (id) => ({ component: id === 'terminal' ? TerminalPane : () => null, props: {} }),
+  }
+})
+
+// vitest.config aliases all three @xterm/* specifiers to one file, so this mock serves all.
+vi.mock('@xterm/xterm', () => {
+  class Terminal {
+    constructor() {
+      this.cols = 80; this.rows = 24
+      // Any other xterm API the panel touches is a harmless no-op disposable.
+      return new Proxy(this, { get: (t, k) => (k in t ? t[k] : () => ({ dispose() {} })) })
+    }
+    loadAddon() {} open() {} focus() {} write() {} onData() { return { dispose() {} } }
+    onResize() { return { dispose() {} } } attachCustomKeyEventHandler() {}
+    registerLinkProvider() { return { dispose() {} } }
+    dispose() {}
+    get parser() { return { registerOscHandler: () => ({ dispose() {} }) } }
+    get options() { return {} } set options(_) {}
+  }
+  return { Terminal, FitAddon: class { fit() {} }, WebglAddon: class { onContextLoss() {} dispose() {} } }
+})
+
+const sockets = []
+const remoteSockets = () => sockets.filter(s => s.url.includes('/ws/remotes/macbook/sessions/m-1'))
+const press = (key) => fireEvent.keyDown(document.body, { key })
+const settle = () => new Promise(r => setTimeout(r, 100))
+
+describe('Sidebar remote rows and the terminal WebSocket', () => {
+  let originalFetch
+  let originalWebSocket
+
+  beforeEach(async () => {
+    sockets.length = 0
+    originalWebSocket = globalThis.WebSocket
+    globalThis.WebSocket = class {
+      static OPEN = 1
+      constructor(url) { this.url = url; this.readyState = 0; this.closed = false; sockets.push(this) }
+      addEventListener() {} send() {}
+      close() { this.closed = true }
+    }
+    originalFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async () => ({ ok: false, json: async () => null }))
+    const state = await import(statePath)
+    const uiState = await import(uiStatePath)
+    state.sessionsSignal.value = []
+    state.sessionCostsSignal.value = {}
+    state.selectedIdSignal.value = null
+    state.selectedGroupSignal.value = null
+    state.mutationsEnabledSignal.value = true
+    state.remoteControlEnabledSignal.value = true
+    state.remoteFleetSignal.value = {
+      remotes: [{ name: 'macbook', online: true, sessions: [{ id: 'm-1', title: 'one', status: 'running' }] }],
+    }
+    uiState.activeTabSignal.value = 'fleet'
+    uiState.sidebarFilterSignal.value = ''
+    uiState.statusFiltersSignal.value = []
+    uiState.groupExpandedSignal.value = {}
+    uiState.remoteClosedSignal.value = {}
+    // Load the xterm mock up front so a missing socket is not a slow import.
+    await import('@xterm/xterm')
+  })
+
+  afterEach(async () => {
+    globalThis.fetch = originalFetch
+    globalThis.WebSocket = originalWebSocket
+    const state = await import(statePath)
+    act(() => { state.selectedIdSignal.value = null })
+  })
+
+  async function renderShell() {
+    const { AppShell } = await import('../../../internal/web/static/app/AppShell.js')
+    return render(html`<${AppShell}/>`)
+  }
+
+  it('j onto a remote row opens no socket; Enter opens one that survives tab switches', async () => {
+    const state = await import(statePath)
+    const { activeTabSignal } = await import(uiStatePath)
+    await renderShell()
+
+    press('j')
+    expect(state.selectedIdSignal.value).toBe('remote:macbook:m-1')
+    await settle()
+    expect(remoteSockets()).toHaveLength(0)
+
+    press('Enter')
+    expect(activeTabSignal.value).toBe('terminal')
+    await vi.waitFor(() => expect(remoteSockets()).toHaveLength(1))
+
+    act(() => { activeTabSignal.value = 'fleet' })
+    await settle()
+    act(() => { activeTabSignal.value = 'terminal' })
+    await settle()
+    expect(remoteSockets()).toHaveLength(1)
+    expect(remoteSockets()[0].closed).toBe(false)
+  })
+
+  it('still attaches a local row as soon as it is selected, as before', async () => {
+    const state = await import(statePath)
+    state.sessionsSignal.value = [
+      { type: 'group', level: 0, group: { name: 'work', path: 'work', expanded: true, order: 0 } },
+      { type: 'session', session: { id: 's1', title: 'api', groupPath: 'work', tool: 'claude', status: 'running' } },
+    ]
+    state.remoteFleetSignal.value = null
+    await renderShell()
+
+    press('j') // the group row
+    press('j')
+    expect(state.selectedIdSignal.value).toBe('s1')
+    await vi.waitFor(() => expect(sockets.filter(s => s.url.includes('/ws/session/s1'))).toHaveLength(1))
+  })
+})
