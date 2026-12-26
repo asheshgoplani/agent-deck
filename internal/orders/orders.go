@@ -1,6 +1,6 @@
 // Package orders implements standing orders for a conductor: ORDERS.md holds
-// one "## name" section per order, each with a cheap shell check: that runs
-// on a schedule with no AI. When the check's output changes, the conductor is
+// one "## name" section per order. An at: reminder wakes the conductor at a
+// fixed time. A check: runs without AI. When its output changes, the conductor is
 // woken once with the change, the order's do: text and its ask-first list.
 // When it does not change, nothing is sent and no tokens are spent.
 //
@@ -47,6 +47,8 @@ type Order struct {
 	Every          time.Duration
 	Active         string // "HH:MM-HH:MM [Zone]", "" = always
 	Check          string
+	At             string
+	when           schedule
 	Do             string
 	AskFirst       string
 	MaxWakesPerDay int
@@ -65,7 +67,7 @@ var (
 // knownKeys are the keys an order understands; anything else is a note.
 var knownKeys = map[string]bool{
 	"every": true, "active": true, "check": true, "do": true, "ask_first": true,
-	"max_wakes_per_day": true, "expires": true, "status": true,
+	"max_wakes_per_day": true, "expires": true, "status": true, "at": true,
 }
 
 // ValidName reports whether s is a usable order name.
@@ -76,8 +78,22 @@ func ValidName(s string) bool { return nameRe.MatchString(s) }
 func Parse(text string) ([]Order, []error) {
 	var out []Order
 	var errs []error
-	for _, sec := range splitSections(text) {
+	// A reminder must never share its delivery state with another section.
+	secs := splitSections(text)
+	count := make(map[string]int)
+	timed := make(map[string]bool)
+	for _, sec := range secs {
+		count[sec.name]++
+		if sec.hasAt && !sec.hasCheck {
+			timed[sec.name] = true
+		}
+	}
+	for _, sec := range secs {
 		if sec.name == "" {
+			continue
+		}
+		if timed[sec.name] && count[sec.name] > 1 {
+			errs = append(errs, fmt.Errorf("order %q: duplicate reminder name", sec.name))
 			continue
 		}
 		o, err := parseSection(sec)
@@ -95,12 +111,33 @@ func parseSection(sec section) (Order, error) {
 	if !ValidName(sec.name) {
 		return o, fmt.Errorf("order %q: name must be lowercase letters, digits, - or _", sec.name)
 	}
-	for _, line := range sec.lines[1:] {
+	var checkKey bool
+	for i, line := range sec.lines[1:] {
 		m := keyRe.FindStringSubmatch(strings.TrimSpace(line))
 		if m == nil || !knownKeys[m[1]] {
 			continue
 		}
 		v := strings.TrimSpace(m[2])
+		switch m[1] {
+		case "check", "every", "active", "max_wakes_per_day":
+			checkKey = true
+		case "at":
+			spec := oneLine(v)
+			when, err := parseAt(spec)
+			if sec.hasCheck {
+				if err != nil {
+					continue // legacy check note
+				}
+				return o, fmt.Errorf("order %q: line %d %q conflicts with check", sec.name, sec.line+i+1, line)
+			}
+			if o.At != "" {
+				return o, fmt.Errorf("order %q: repeated at", sec.name)
+			}
+			if err != nil {
+				return o, fmt.Errorf("order %q: %w", sec.name, err)
+			}
+			o.At, o.when = spec, when
+		}
 		switch m[1] {
 		case "every":
 			d, err := ParseEvery(v)
@@ -137,8 +174,14 @@ func parseSection(sec section) (Order, error) {
 			o.Status = v
 		}
 	}
-	if o.Check == "" {
-		return o, fmt.Errorf("order %q: check: is required (a shell command whose output is watched)", sec.name)
+	if o.At != "" {
+		if checkKey {
+			return o, fmt.Errorf("order %q: at excludes check, every, active and max_wakes_per_day", sec.name)
+		}
+		o.Every, o.MaxWakesPerDay = 0, 0
+		o.when.until = o.Expires
+	} else if o.Check == "" {
+		return o, fmt.Errorf("order %q: check or at is required", sec.name)
 	}
 	return o, nil
 }
@@ -216,17 +259,25 @@ func (o Order) Expired(now time.Time, loc *time.Location) bool {
 type section struct {
 	name  string // "" for the preamble before the first heading
 	lines []string
+
+	line     int // heading line, starting at 1
+	hasCheck bool
+	hasAt    bool
 }
 
 func splitSections(text string) []section {
 	lines := strings.Split(text, "\n")
 	secs := []section{{}}
-	for _, l := range lines {
+	for i, l := range lines {
 		if m := headingRe.FindStringSubmatch(strings.TrimRight(l, " \t\r")); m != nil {
-			secs = append(secs, section{name: m[1], lines: []string{l}})
+			secs = append(secs, section{name: m[1], line: i + 1, lines: []string{l}})
 			continue
 		}
 		cur := &secs[len(secs)-1]
+		if m := keyRe.FindStringSubmatch(strings.TrimSpace(l)); m != nil {
+			cur.hasCheck = cur.hasCheck || m[1] == "check"
+			cur.hasAt = cur.hasAt || m[1] == "at"
+		}
 		cur.lines = append(cur.lines, l)
 	}
 	return secs
@@ -243,6 +294,11 @@ func joinSections(secs []section) string {
 // Add appends a new order section. The order is validated first and a name
 // already in the file is refused.
 func Add(text string, o Order) (string, error) {
+	return o.AppendTo(text)
+}
+
+// AppendTo also returns the resolved schedule in o for the CLI to seed.
+func (o *Order) AppendTo(text string) (string, error) {
 	if !ValidName(o.Name) {
 		return "", fmt.Errorf("order name %q must be lowercase letters, digits, - or _", o.Name)
 	}
@@ -251,10 +307,22 @@ func Add(text string, o Order) (string, error) {
 			return "", fmt.Errorf("order %q already exists", o.Name)
 		}
 	}
-	block := Format(o)
-	if _, err := parseSection(section{name: o.Name, lines: strings.Split(block, "\n")}); err != nil {
+	if strings.ContainsAny(o.Active+o.Check+o.At+o.Do+o.AskFirst+o.Expires+o.Status, "\r\n") {
+		return "", fmt.Errorf("order %q: fields must be single lines", o.Name)
+	}
+	if f := strings.Fields(o.At); len(f) > 0 && strings.Contains(f[len(f)-1], ":") {
+		zone := HostZone()
+		if zone == "" {
+			return "", fmt.Errorf("cannot determine host zone; specify --at %q", oneLine(o.At)+" Europe/Berlin")
+		}
+		o.At += " " + zone
+	}
+	block := Format(*o)
+	parsed, err := parseSection(section{name: o.Name, lines: strings.Split(block, "\n")})
+	if err != nil {
 		return "", err
 	}
+	*o = parsed
 	text = strings.TrimRight(text, "\n")
 	if text == "" {
 		text = header
@@ -276,7 +344,12 @@ func Format(o Order) string {
 	if o.Active != "" {
 		lines = append(lines, "active: "+o.Active)
 	}
-	lines = append(lines, "check: "+oneLine(o.Check))
+	if o.At != "" {
+		lines = append(lines, "at: "+oneLine(o.At))
+	}
+	if o.At == "" || o.Check != "" {
+		lines = append(lines, "check: "+oneLine(o.Check))
+	}
 	if o.Do != "" {
 		lines = append(lines, "do: "+oneLine(o.Do))
 	}

@@ -1,7 +1,7 @@
 # Standing orders
 
-"Check X every N minutes and wake me only when it changes." A conductor keeps its
-standing orders in `ORDERS.md` in its directory. One timer per host runs
+A conductor keeps reminders and checks in `ORDERS.md` in its directory.
+You can switch AI programs and keep the same schedule. One timer per host runs
 `agent-deck orders tick --all` every minute.
 
 ## The file
@@ -18,10 +18,70 @@ expires: 2026-12-31                     # optional; last day the order runs
 status: paused                          # optional; active is the default
 ```
 
-Only `check:` is required. Any other line is a note and is kept by every edit.
+Use either `check:` or `at:` in each section. Unknown lines are kept as notes.
+In a check section, an old `at:` note is fine unless it parses as a schedule.
+Reword such a note on the line named in the error.
 A full example: [examples/standing-orders/ORDERS.md](../examples/standing-orders/ORDERS.md).
 
-## What a tick does
+## Reminders
+
+    agent-deck orders add lunch --at "13:33 Europe/Berlin" --do "Tell the owner: lunch"
+
+The same order in the file looks like this.
+
+    ## lunch
+    at: 13:33 Europe/Berlin
+    do: Tell the owner: lunch
+
+Use a unique name, 24-hour time and an explicit IANA zone in `ORDERS.md`.
+With `--at "13:33"`, add saves the host zone or asks you to specify one.
+Travel leaves the schedule unchanged. You can prefix the time with `Sun`,
+`Mon-Fri` or `2027-01-09`. Ranges include both ends and can wrap the week.
+If a clock time occurs twice, only the first counts. If the clock jumps past
+a recurring reminder, it fires once at the first valid instant that day.
+For example, a Berlin reminder for 02:30 fires at 03:00 and still says 02:30.
+A one-time order for a missing time is invalid.
+
+The last eligible slot is determined by its date in the reminder's zone.
+Retries and the owner notice for that slot can cross midnight.
+
+A reminder runs no shell command. Leave out `check`, `every`, `active` and
+`max_wakes_per_day`. They cause an error on reminders. The check cap does
+not apply. You can still pause a reminder or set an expiry date.
+
+The CLI saves the next slot immediately and rejects past one-time reminders.
+A new or changed hand-written reminder starts strictly after its first tick.
+A past one-time reminder stays visible as `skipped`. Resume silently skips
+slots that passed during the pause.
+
+The first tick at or after the time offers one message to this conductor.
+From the next minute it says the reminder is late and gives the original time.
+After sleep, only the newest due time can wake you, up to one hour late.
+Older times are skipped. Paused and expired orders send nothing.
+
+The timer uses `session send --no-wait`. It does not wait for an idle session.
+Failed, refused, muted and skipped sends retry after 1, 2, 4,
+8 and then every 15 minutes. The last retry is due at the end of the hour.
+Retries allow the same 15 seconds of timer jitter as checks.
+A successful send can still repeat if the reply is lost
+or the process stops before saving state. Delivery means the message was typed
+into the session or handed to its inbox. When `session send` succeeds without a
+confirmation, the reminder is not repeated. After an error it is, and in rare
+cases that can deliver it twice. The conductor uses
+`agent-deck conductor notify` to reach you.
+
+If a send was attempted and still hasn't succeeded after the hour, the next
+tick queues one urgent owner notice. The outbox retries on the same schedule
+without a deadline. Each logs its first failure and final outcome.
+Slots missed entirely during sleep are skipped silently.
+
+`orders list` shows the next time in the reminder's zone (`next_at`) and,
+when different, the host zone (`next_local`). It also shows the last time
+handled (`last_at`), the latest time skipped (`skipped_at`) and the actual
+last wake (`last_wake`). A delivered one-time reminder stays listed as
+`done`. One that missed its hour stays listed as `skipped`.
+
+## What a tick does for checks
 
 For each order that is active, inside its active hours, not expired and due:
 
@@ -50,6 +110,10 @@ For each order that is active, inside its active hours, not expired and due:
 A `flock` on `<conductor dir>/.orders.lock` lets one tick run at a time; a second
 one skips. State is in `orders-state.json`, notable events in `orders.log`.
 
+The tick moves corrupt state to `orders-state.json.corrupt`, replacing any
+older copy, and logs it once. In that tick checks take a silent baseline
+and reminders start after now. A due slot can be lost to avoid replay.
+
 ## Order turns
 
 The hook handler (Claude Code conductors; other agents get the wake text but
@@ -68,6 +132,7 @@ In such a turn:
 | Command | What it does |
 | --- | --- |
 | `agent-deck orders list [--json]` | Orders, next check, last wake, wakes today, silent checks |
+| `agent-deck orders add <name> --at TIME [--do TEXT] [--ask-first LIST] [--expires YYYY-MM-DD]` | Add a reminder |
 | `agent-deck orders add <name> --check CMD [--every 15m] [--active ...] [--do ...] [--ask-first ...] [--max-wakes-per-day N] [--expires YYYY-MM-DD]` | Add an order |
 | `agent-deck orders pause\|resume\|rm <name>` | Edit one order |
 | `agent-deck orders tick [--all] [--json]` | Run due orders once (what the timer runs) |

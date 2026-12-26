@@ -81,6 +81,7 @@ type OrderState struct {
 	LastWake     time.Time `json:"last_wake,omitempty"`
 	SendFailing  bool      `json:"send_failing,omitempty"`
 	SendFails    int       `json:"send_fails,omitempty"` // consecutive failed sends (retry backoff)
+	Reminder     *AtState  `json:"reminder,omitempty"`
 }
 
 // State is the whole orders-state.json.
@@ -92,6 +93,7 @@ type State map[string]*OrderState
 type SendResult struct {
 	Delivered bool
 	Detail    string
+	Unclear   bool // legacy check sends assume success on malformed JSON
 }
 
 // Env is everything one tick of one conductor needs. Run and Send are the
@@ -102,6 +104,8 @@ type Env struct {
 	Loc  *time.Location // zone the daily wake cap counts days in (nil = Local)
 	Run  func(ctx context.Context, command, dir string) string
 	Send func(order, text string) (SendResult, error)
+
+	Notify func(text string) error // queue an urgent message for the owner
 }
 
 // Outcome is one order's result for one tick.
@@ -109,6 +113,7 @@ type Outcome struct {
 	Order  string `json:"order"`
 	Result string `json:"result"`
 	Detail string `json:"detail,omitempty"`
+	quiet  bool
 }
 
 // Lock takes the conductor's orders lock. wait=false fails fast with
@@ -138,16 +143,31 @@ func Lock(dir string, wait bool) (release func(), err error) {
 // LoadState reads orders-state.json; a missing or unreadable file is an
 // empty state (every order starts with a silent baseline).
 func LoadState(dir string) State {
+	st, _ := readState(dir)
+	return st
+}
+
+func readState(dir string) (State, error) {
 	st := State{}
 	data, err := os.ReadFile(filepath.Join(dir, StateFileName))
+	if os.IsNotExist(err) {
+		return st, nil
+	}
 	if err != nil {
-		return st
+		return st, err
 	}
-	_ = json.Unmarshal(data, &st)
+	if err := json.Unmarshal(data, &st); err != nil {
+		return State{}, err
+	}
 	if st == nil {
-		st = State{}
+		return State{}, errors.New("null orders state")
 	}
-	return st
+	for name, s := range st {
+		if s == nil {
+			return State{}, fmt.Errorf("null state for %q", name)
+		}
+	}
+	return st, nil
 }
 
 // SaveState writes orders-state.json atomically through a unique temp file,
@@ -216,7 +236,19 @@ func Tick(env Env) ([]Outcome, error) {
 	for _, e := range errs {
 		out = append(out, Outcome{Result: ResultInvalid, Detail: e.Error()})
 	}
-	st := LoadState(env.Dir)
+	var events []Outcome
+	st, err := readState(env.Dir)
+	if err != nil {
+		var ioErr *os.PathError
+		if errors.As(err, &ioErr) {
+			return out, err
+		}
+		path := filepath.Join(env.Dir, StateFileName)
+		if e := os.Rename(path, path+".corrupt"); e != nil {
+			return out, e
+		}
+		events = append(events, Outcome{Result: ResultInvalid, Detail: StateFileName + ".corrupt: " + err.Error()})
+	}
 	save := func() error { return SaveState(env.Dir, st) }
 	today := now.In(loc).Format("2006-01-02")
 
@@ -229,9 +261,20 @@ func Tick(env Env) ([]Outcome, error) {
 		res := Outcome{Order: o.Name}
 		switch {
 		case o.Status == StatusPaused:
+			if o.At != "" && s.Reminder != nil && s.Reminder.NextAt != nil {
+				*s = OrderState{}
+				if err := save(); err != nil {
+					return out, err
+				}
+			}
 			res.Result = ResultPaused
-		case o.Expired(now, loc):
+		case o.At == "" && o.Expired(now, loc):
 			res.Result = ResultExpired
+		case o.At != "":
+			res, err = tickReminder(env, o, s, &events, save)
+			if err != nil {
+				return out, err
+			}
 		case !o.InActiveHours(now):
 			res.Result = ResultOutsideHours
 		case !s.NextCheck.IsZero() && now.Before(s.NextCheck.Add(-dueGrace)):
@@ -244,6 +287,9 @@ func Tick(env Env) ([]Outcome, error) {
 
 		// One run per slot: the next check moves forward BEFORE the check
 		// runs, so a crash or a slow check never runs the same slot twice.
+		if s.Reminder != nil {
+			*s = OrderState{}
+		}
 		s.NextCheck = now.Add(o.Every)
 		if err := save(); err != nil {
 			return out, err
@@ -287,7 +333,7 @@ func Tick(env Env) ([]Outcome, error) {
 			return out, err
 		}
 	}
-	if err := appendLog(env.Dir, now, out); err != nil {
+	if err := appendLog(env.Dir, now, append(events, out...)); err != nil {
 		// The tick itself worked; say the log could not be written.
 		out = append(out, Outcome{Result: ResultLogFailed, Detail: err.Error()})
 	}
@@ -473,8 +519,11 @@ func bashPath() string {
 func appendLog(dir string, now time.Time, out []Outcome) (err error) {
 	var lines []string
 	for _, o := range out {
+		if o.quiet {
+			continue
+		}
 		switch o.Result {
-		case ResultNotDue, ResultSilent, ResultPaused, ResultOutsideHours:
+		case ResultNotDue, ResultSilent, ResultPaused, ResultOutsideHours, ResultDone:
 			continue
 		case ResultSendFailed:
 			if o.Detail == "" {

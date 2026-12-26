@@ -2811,8 +2811,13 @@ output as last time: nothing is sent and no tokens are spent. Changed: the
 conductor gets one message with the change, the do: text and the ask_first
 list. The output is marked seen only after that send was delivered.
 
+Fixed reminders use at: instead of a check. Use HH:MM, Sun HH:MM,
+Mon-Fri HH:MM or YYYY-MM-DD HH:MM followed by an IANA zone.
+With --at, omitting the zone saves the host zone at creation.
+
 Commands:
   list                        Orders, their state and wakes today [--json]
+  add <name> --at TIME        Add a reminder [--do TEXT] [--ask-first LIST] [--expires YYYY-MM-DD]
   add <name> --check CMD      Add an order [--every 15m] [--active "08:00-22:00 Europe/Berlin"]
                               [--do TEXT] [--ask-first LIST] [--max-wakes-per-day 6] [--expires YYYY-MM-DD]
   pause <name>                Stop checking an order (kept in the file)
@@ -2838,12 +2843,14 @@ Usage of orders add:
     	active hours, e.g. "08:00-22:00 Europe/Berlin"
   -ask-first string
     	actions the conductor must ask the owner before (comma list)
+  -at string
+    	reminder time, e.g. Mon-Fri 09:00 Europe/Berlin
   -check string
-    	shell command whose output is watched (required)
+    	shell command whose output is watched
   -conductor string
     	conductor name
   -do string
-    	what the conductor should do when the output changes
+    	what the conductor should do on wake
   -every string
     	how often: 15m, 2h, 1d (default "15m")
   -expires string
