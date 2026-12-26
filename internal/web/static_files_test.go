@@ -1,10 +1,14 @@
 package web
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -578,20 +582,61 @@ func TestIndexReportsPhoneView(t *testing.T) {
 	}
 }
 
-func TestTerminalNerdFontServedAndWired(t *testing.T) {
-	s := NewServer(Config{})
-	mux := http.NewServeMux()
-	mux.Handle("/static/", http.StripPrefix("/static/", s.staticFileServer()))
+// terminalNerdFontPath returns the one MesloLGS NF webfont in the embedded
+// tree. Its name carries a content hash so gzipAndCacheStatic serves it
+// immutable instead of no-cache without a validator (1 MB per page view).
+func terminalNerdFontPath(t *testing.T) string {
+	t.Helper()
+	matches, err := fs.Glob(embeddedStaticFiles, "static/fonts/MesloLGS-NF-Regular.*.woff2")
+	if err != nil {
+		t.Fatalf("glob static/fonts: %v", err)
+	}
+	if len(matches) != 1 {
+		t.Fatalf("want exactly one static/fonts/MesloLGS-NF-Regular.<hash>.woff2, got %v", matches)
+	}
+	return matches[0]
+}
 
-	req := newLocalRequest(http.MethodGet, "/static/fonts/MesloLGS-NF-Regular.woff2", nil)
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("GET /static/fonts/MesloLGS-NF-Regular.woff2: expected 200, got %d", w.Code)
+// TestTerminalNerdFontRealHandler fetches the webfont through the production
+// handler chain with a browser's Accept-Encoding: woff2 is already Brotli
+// compressed, so it must not be gzipped again, and its hashed name must earn
+// the immutable cache policy.
+func TestTerminalNerdFontRealHandler(t *testing.T) {
+	fontPath := terminalNerdFontPath(t)
+	data, err := embeddedStaticFiles.ReadFile(fontPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", fontPath, err)
 	}
-	if w.Body.Len() < 4 || string(w.Body.Bytes()[:4]) != "wOF2" {
-		t.Fatalf("expected WOFF2 magic header wOF2, got %q", w.Body.Bytes()[:min(4, w.Body.Len())])
+	sum := sha256.Sum256(data)
+	if want := "MesloLGS-NF-Regular." + hex.EncodeToString(sum[:])[:8] + ".woff2"; path.Base(fontPath) != want {
+		t.Errorf("font name hash does not match its content: got %s, want %s", path.Base(fontPath), want)
 	}
+
+	srv := NewServer(Config{ListenAddr: "127.0.0.1:0"})
+	req := newLocalRequest(http.MethodGet, "/"+fontPath, nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /%s: expected 200, got %d", fontPath, rr.Code)
+	}
+	if ct := rr.Header().Get("Content-Type"); ct != "font/woff2" {
+		t.Errorf("Content-Type = %q, want font/woff2", ct)
+	}
+	if ce := rr.Header().Get("Content-Encoding"); ce != "" {
+		t.Errorf("Content-Encoding = %q, want none (woff2 is already compressed)", ce)
+	}
+	if cc := rr.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Errorf("Cache-Control = %q, want immutable for a content-hashed font", cc)
+	}
+	if !bytes.Equal(rr.Body.Bytes(), data) {
+		t.Errorf("served body differs from the embedded font (%d vs %d bytes)", rr.Body.Len(), len(data))
+	}
+}
+
+func TestTerminalNerdFontServedAndWired(t *testing.T) {
+	fontURL := "/" + terminalNerdFontPath(t)
 
 	tokens, err := embeddedStaticFiles.ReadFile("static/app/design-tokens.css")
 	if err != nil {
@@ -599,10 +644,17 @@ func TestTerminalNerdFontServedAndWired(t *testing.T) {
 	}
 	for _, want := range []string{
 		`font-family: 'MesloLGS NF'`,
-		`/static/fonts/MesloLGS-NF-Regular.woff2`,
+		`url('` + fontURL + `')`,
 	} {
 		if !strings.Contains(string(tokens), want) {
 			t.Errorf("design-tokens.css missing %q", want)
+		}
+	}
+	// --font-mono styles ordinary pages; naming the 1 MB webfont there would
+	// download it outside the terminal (Lighthouse budget at "/").
+	for _, line := range strings.Split(string(tokens), "\n") {
+		if strings.Contains(line, "--font-mono:") && strings.Contains(line, "MesloLGS") {
+			t.Errorf("--font-mono must not name the terminal webfont: %s", strings.TrimSpace(line))
 		}
 	}
 
