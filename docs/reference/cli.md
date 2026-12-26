@@ -2056,6 +2056,8 @@ Commands:
   install      Install or upgrade agent-deck Claude Code hooks
   uninstall    Remove agent-deck Claude Code hooks
   status       Show current hook install status (--json for machine output)
+
+Antigravity: agent-deck hooks <install-agy|uninstall-agy>
 ```
 
 ## agent-deck inbox
@@ -4608,6 +4610,8 @@ Usage: agent-deck session output [id|title] [options]
 Get the last response from a session. If no ID is provided, auto-detects current session.
 
 Options:
+  -agy-transcript
+    	Display the final native step of a local Antigravity session (experimental)
   -copy
     	Copy output to system clipboard
   -if-version string

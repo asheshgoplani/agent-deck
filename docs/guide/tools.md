@@ -10,7 +10,7 @@ Agent Deck works with any terminal-based AI tool:
 |------|-----------|-------------------|
 | **Claude Code** | `claude` | Full (status, MCP, fork, resume) |
 | **Gemini CLI** | `gemini` | Full (status, MCP, resume) |
-| **Antigravity CLI** (`agy`) | `antigravity` | Launch, terminal status detection, organization, resume, fork |
+| **Antigravity CLI** (`agy`) | `antigravity` | Launch, optional status hooks, structured output, organization, resume, fork |
 | **OpenCode** | `opencode` | Status detection, MCP, organization, fork |
 | **OpenCode 2** (`opencode2`) | `opencode2` | Status detection, MCP, model/agent selection, launch, resume, fork |
 | **Codex** | `codex` | Status detection, MCP, organization, conductor, fork |
@@ -36,8 +36,31 @@ the ready composer. The fork waits for the child conversation before sending an
 initial message, and SSH or sandboxed Antigravity sessions cannot fork because
 the child would run on the wrong host. A custom wrapper that carries `{command}`
 resumes the bound conversation; an opaque wrapper (no `{command}`) cannot
-receive the resume flag. Hooks and MCP management for Antigravity remain out of
-scope.
+receive the resume flag. Antigravity MCP management remains out of scope.
+
+For ordinary local sessions, `agent-deck hooks install-agy` adds a named
+group to the current user's global `~/.gemini/config/hooks.json`. Run the same
+command after moving the binary, or `agent-deck hooks uninstall-agy` to remove
+the group. Both operations preserve other groups and refuse custom commands.
+Start a new session to pick up hook changes.
+
+SessionStart waits up to six seconds for normal conversation discovery.
+Hooks ignore unbound conversations, nested calls, conductors, sandboxed
+sessions and remote sessions. The first model call can receive a static inbox
+reminder. An idle Stop can request one continuation. The records stay pending
+until consumed. Status is advisory. If the worker ignores a continuation the
+running indication can persist until the next status refresh. Keep this global
+installation outside any managed worker home. Managed delivery requires a
+separate verified per-launch connection.
+
+For display, try
+`agent-deck session output <id> --agy-transcript`.
+The default remains terminal output. The opt-in reader requires a completed
+model step without tool calls in the bound local `transcript.jsonl`. When text
+was shortened it requires the matching final step in `transcript_full.jsonl`.
+An incomplete or unavailable step returns an error. Use `--pane` to inspect
+the terminal. A displayed answer may predate a new request. This setting
+does not change `send --wait`, authorize replies, or acknowledge messages.
 
 If you previously used `[tools.antigravity]` as a custom tool, the built-in
 preset keeps its `command` and detection patterns. To keep custom fields such
