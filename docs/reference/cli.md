@@ -5248,7 +5248,7 @@ Usage: agent-deck session switch <id|title> --to-harness <harness> [--to-account
 Switch a session through the common source-preserving backend.
 Same-harness native switches are supported where verified; cross-harness directions create fresh targets and wait for native readiness evidence.
 Configured account presence is reported; OAuth authentication is never verified here.
-Pi cross-harness plans use the default account only; named Pi accounts fail explicitly.
+Pi and Antigravity cross-harness targets support only their default account.
 Run from inside the session it targets, the switch is handed to a detached
 agent-deck (the restart ends the calling pane): the command prints that
 process's pid and log file and exits 0; the switch's own result is in the log.
@@ -5270,7 +5270,7 @@ process's pid and log file and exits 0; the switch's own result is in the log.
   -to-account string
     	Target configured account slot; empty means the target default
   -to-harness string
-    	Target harness (claude, codex, pi, …); empty keeps the source harness
+    	Target harness (claude, codex, pi, antigravity or agy). Empty keeps the source harness
 ```
 
 ## agent-deck session switch-account
@@ -5340,22 +5340,22 @@ Usage: agent-deck session switch-preview <id|title> [options]
 
 Show a read-only preview of what switching a session's account or harness
 would do: capability level, context fidelity, and any preflight refusals.
-Nothing is mutated. Native execution is separate; cross-harness output is plan-only until lifecycle/readiness integration lands.
+This command is read-only. Use session switch to execute a confirmed transfer.
 
 Capability levels:
   native-resume    Same-harness Claude→Claude: exact copy + claude --resume
-  transcript-tail  Cross-harness Claude/Codex/Pi: bounded context to a fresh target (lossy)
+  transcript-tail  Claude, Codex, Pi and Antigravity transfer bounded context to a fresh target (lossy)
   unsupported      No switch path (Hermes, bare --ssh shell sessions, …)
 
 Execution labels:
   supported        Native same-harness executor exists
   handoff-only     Use Claude→Codex handoff; this is not native resume
-  planned          Launch plan only; target lifecycle/readiness executor is not implemented
+  planned          Fresh target plan requiring confirmation and native readiness evidence
   unsupported      No executor exists
 
 Account status labels:
   configured  Slot present in config.toml (live auth not checked)
-  unknown     Slot absent from config.toml — switch would be refused
+  unknown     Missing named slot or unverified default identity for Pi and Antigravity
 
 Options:
   -json
@@ -5365,7 +5365,7 @@ Options:
   -to-account string
     	Target named account slot (must have a config_dir in config.toml)
   -to-harness string
-    	Target harness (claude, codex, …). Defaults to source harness.
+    	Target harness (claude, codex, pi, antigravity or agy). Defaults to source harness.
 
 Examples:
   agent-deck session switch-preview my-project --to-account work
