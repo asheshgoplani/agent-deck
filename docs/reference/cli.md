@@ -510,7 +510,6 @@ Examples:
   agent-deck add .                      # Add current directory
   agent-deck add -t "My App" -g dev .   # With title and group
   agent-deck session start my-project   # Start a session
-  agent-deck session start <id> --exact-id   # Match the argument by exact session id only
   agent-deck session show               # Show current session (in tmux)
   agent-deck session context my-project # What is loaded into every turn, ranked by cost
   agent-deck mcp list --json            # List MCPs as JSON
@@ -860,9 +859,6 @@ Examples:
 ```
 
 ## agent-deck autostart disable
-
-Disabling autostart prevents future attempts. A start already reserved by
-the reconciler may still complete after `disable` returns.
 
 ```text
 Usage: agent-deck autostart disable <id|title> [options]
@@ -5367,6 +5363,8 @@ Options:
     	Attach to the session after starting (requires an interactive terminal)
   -auto
     	Enable Never Ask mode when starting Kimi sessions
+  -exact-id
+    	Match the argument by exact session id only
   -ignore-budget
     	Send even when an enforced [costs.budgets] limit is spent (for messages a person starts)
   -json
@@ -5377,6 +5375,8 @@ Options:
     	Initial message to send once agent is ready
   -message-file string
     	Read the initial message from a file ('-' for stdin); avoids shell quoting of long prompts
+  -no-queue
+    	Fail instead of queueing when live sessions fill the group's cap
   -no-wait
     	Return as soon as the process is spawned instead of waiting up to 3s for the tool's session id (a caller that attaches right away; the id is still captured by hooks)
   -q	Minimal output (short)
