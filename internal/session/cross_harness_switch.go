@@ -316,6 +316,9 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 	if err != nil {
 		return nil, err
 	}
+	if journal, err = dropAbandonedAntigravityJournal(journal, plan, deps.Store); err != nil {
+		return nil, err
+	}
 	if journal == nil {
 		journal = &crossHarnessJournal{Version: 4, OperationID: crossHarnessOperationID(plan), State: crossHarnessPrepared,
 			Source: plan.Source, Target: plan.Target, Launch: launchBindingForPlan(plan), SourceSHA256: plan.SourceArtifact.SourceSHA256,
@@ -428,6 +431,9 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 			contract = journal.Failure
 		} else if journal.Failure != "" {
 			contract += ": " + journal.Failure
+		}
+		if hint := antigravityRetryHint(target); !strings.Contains(contract, hint) {
+			contract += "; " + hint
 		}
 		return pendingCrossHarness(journalPath, journal, result, contract)
 	}
@@ -932,7 +938,10 @@ func (InstanceCrossHarnessLifecycle) StartTarget(ctx context.Context, target *In
 		if err := MessageRefusal(target.Tool, message); err != nil {
 			return err
 		}
-		return target.StartWithMessage(message)
+		if err := target.StartWithMessage(message); err != nil {
+			return err
+		}
+		return antigravityHandoffDelivery(target)
 	}
 	// crossHarnessPlanCommand reads the already staged payload at exec time;
 	// passing it here would recreate the oversized tmux command failure.

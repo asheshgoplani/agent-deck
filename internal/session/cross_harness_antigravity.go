@@ -180,3 +180,38 @@ func bindAntigravitySwitch(target *Instance, id string, snapshot *antigravitySwi
 	}
 	return nil
 }
+
+// antigravityHandoffDelivery reports a handoff that may still sit in the input
+// box. For an ordinary launch that is a warning; here the source would be
+// archived although the new conversation never got its context.
+func antigravityHandoffDelivery(target *Instance) error {
+	target.mu.RLock()
+	warning := target.firstMessageWarning
+	target.mu.RUnlock()
+	if warning != "" {
+		return fmt.Errorf("handoff delivery is not confirmed: %s", warning)
+	}
+	return nil
+}
+
+func antigravityRetryHint(target *Instance) string {
+	return fmt.Sprintf("the old session is unchanged; look at the new session %s, or remove it and switch again", target.ID)
+}
+
+// dropAbandonedAntigravityJournal makes a new attempt possible once the user
+// has removed the unfinished target. While the target exists its handoff may
+// have been taken, so it is never sent a second time.
+func dropAbandonedAntigravityJournal(journal *crossHarnessJournal, plan *FreshTargetLaunchPlan, store CrossHarnessTargetStore) (*crossHarnessJournal, error) {
+	if journal == nil || !usesAntigravityHandoff(plan) || journal.Superseded || journal.State == crossHarnessPrepared ||
+		journal.OperationID != crossHarnessOperationID(plan) {
+		return journal, nil
+	}
+	target, err := store.LoadTarget(plan.Target.InstanceID)
+	if err != nil {
+		return nil, fmt.Errorf("load target %q: %w", plan.Target.InstanceID, err)
+	}
+	if target != nil {
+		return journal, nil
+	}
+	return nil, nil
+}

@@ -301,13 +301,15 @@ func CanonicalSwitchHarnessForUI(harness string) string {
 }
 
 func canonicalSwitchHarness(harness string) string {
-	harness = strings.ToLower(strings.TrimSpace(harness))
+	name := strings.TrimSpace(harness)
+	harness = strings.ToLower(name)
 	switch {
 	case harness == "antigravity" || harness == "agy":
 		return "antigravity"
-	case IsClaudeCompatible(harness):
+	// A custom tool is looked up under the exact name the user gave it.
+	case IsClaudeCompatible(harness) || IsClaudeCompatible(name):
 		return "claude"
-	case IsCodexCompatible(harness):
+	case IsCodexCompatible(harness) || IsCodexCompatible(name):
 		return "codex"
 	case harness == "pi":
 		return "pi"

@@ -483,3 +483,72 @@ func TestComposerSafeText(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchHarnessKeepsCustomToolNames(t *testing.T) {
+	seededCrossHarnessExecutorSource(t)
+	cfg, err := LoadUserConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tools == nil {
+		cfg.Tools = map[string]ToolDef{}
+	}
+	cfg.Tools["MyClaude"] = ToolDef{Command: "my-claude", CompatibleWith: "claude"}
+	cfg.Tools["MyCodex"] = ToolDef{Command: "my-codex", CompatibleWith: "codex"}
+	if err := SaveUserConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ClearUserConfigCache()
+	t.Cleanup(ClearUserConfigCache)
+	for name, want := range map[string]string{"MyClaude": "claude", "MyCodex": "codex", "Claude": "claude", "AGY": "antigravity", "unknown": ""} {
+		if got := canonicalSwitchHarness(name); got != want {
+			t.Errorf("%s: got %q, want %q", name, got, want)
+		}
+	}
+	if got := determineCapability("MyClaude", "MyClaude"); got != CapabilityNativeResume {
+		t.Errorf("custom Claude tool lost its native switch: %v", got)
+	}
+}
+
+func TestSwitchAntigravityUnconfirmedHandoff(t *testing.T) {
+	target := &Instance{ID: "x", Tool: "antigravity"}
+	if err := antigravityHandoffDelivery(target); err != nil {
+		t.Fatal(err)
+	}
+	target.noteFirstMessage(firstMessageNotConfirmed)
+	if err := antigravityHandoffDelivery(target); err == nil {
+		t.Fatal("a handoff that may still be in the input box counts as delivered")
+	}
+}
+
+// An unconfirmed handoff is never sent twice while its target exists. Once the
+// user removed the target, switching again starts over.
+func TestSwitchAntigravityStartsOverAfterTargetRemoval(t *testing.T) {
+	cfg, source := seededCrossHarnessExecutorSource(t)
+	stubSwitchAgyPath(t)
+	t.Setenv("ANTIGRAVITY_DATA_DIR", t.TempDir())
+	store := &executorFakeStore{targets: map[string]*Instance{}}
+	lifecycle := &switchAgyLifecycle{}
+	lifecycle.err = errors.New("folder trust is open")
+	run := func() (*CrossHarnessSwitchResult, error) {
+		return ExecuteCrossHarnessSwitch(context.Background(), cfg, source, CrossHarnessSwitchOptions{
+			Target: SwitchPreviewTarget{Harness: "antigravity"},
+		}, CrossHarnessSwitchDependencies{
+			Store: store, Lifecycle: lifecycle, Observer: NewNativeCrossHarnessTargetObserver(),
+			SourceOwnership: executorSourceOwnership(),
+		})
+	}
+	for range 2 {
+		result, err := run()
+		if !errors.Is(err, ErrCrossHarnessPending) || lifecycle.calls != 1 || !source.ArchivedAt.IsZero() {
+			t.Fatalf("result=%#v calls=%d err=%v", result, lifecycle.calls, err)
+		}
+		if strings.Count(result.MissingContract, "remove it and switch again") != 1 {
+			t.Fatalf("no way out named: %q", result.MissingContract)
+		}
+	}
+	clear(store.targets)
+	if _, err := run(); !errors.Is(err, ErrCrossHarnessPending) || lifecycle.calls != 2 {
+		t.Fatalf("removal did not allow a new attempt: calls=%d err=%v", lifecycle.calls, err)
+	}
+}
