@@ -107,6 +107,7 @@ type StorageData struct {
 // InstanceData represents the serializable session data
 type InstanceData struct {
 	ID                 string `json:"id"`
+	TransferID         string `json:"transfer_id,omitempty"` // idempotency key for a cross-host move
 	Title              string `json:"title"`
 	ProjectPath        string `json:"project_path"`
 	GroupPath          string `json:"group_path"`
@@ -115,6 +116,9 @@ type InstanceData struct {
 	IsConductor        bool   `json:"is_conductor,omitempty"`         // True if this session is a conductor orchestrator
 	NoTransitionNotify bool   `json:"no_transition_notify,omitempty"` // Suppress transition event dispatch
 	TitleLocked        bool   `json:"title_locked,omitempty"`         // #697: block Claude session-name sync into Title
+
+	TransferFingerprint string `json:"-"`
+
 	// Acknowledged and AcknowledgedAt carry the user's "seen" mark from the
 	// acknowledged columns into a rebuilt session, so a reload does not undo it.
 	Acknowledged   bool      `json:"-"`
@@ -1111,6 +1115,10 @@ var ErrInsertNotPersistent = errors.New("insert not persistent: row dropped by c
 // InsertSessionAndVerify inserts one new snapshot and verifies its presence.
 // The insert and optional groups commit together. Missing rows are reported to
 // the caller; retrying an UPSERT here would undo another writer's deletion.
+var insertSessionVerifyExists = func(s *Storage, id string) (bool, error) {
+	return s.InstanceExists(id)
+}
+
 func (s *Storage) InsertSessionAndVerify(newInstance *Instance, groupTree *GroupTree) error {
 	if newInstance == nil {
 		return fmt.Errorf("nil instance")
@@ -1124,7 +1132,7 @@ func (s *Storage) InsertSessionAndVerify(newInstance *Instance, groupTree *Group
 	// committed liveness observation instead of aborting. The instance the
 	// launch goes on to report must describe that merged row.
 	adoptCommittedLiveness(newInstance, rows[0])
-	exists, err := s.InstanceExists(newInstance.ID)
+	exists, err := insertSessionVerifyExists(s, newInstance.ID)
 	if err != nil {
 		return fmt.Errorf("verify insert of %s: %w", newInstance.ID, err)
 	}
@@ -1517,6 +1525,11 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		}
 		applyDevinSessionID(m, devinSID)
 		applyDevinDetectedAt(m, devinDetectedAt)
+		applyToolDataString(m, "transfer_id", inst.TransferID)
+		applyToolDataString(m, "transfer_fingerprint", inst.TransferFingerprint)
+		if len(inst.transferManifest) != 0 {
+			m["transfer_manifest"] = inst.transferManifest
+		}
 		// The TUI saves the live pointers the switch worker updates, so read
 		// the successor under its lock (#3639).
 		applyCrossHarnessLineage(m, inst.SupersededByThreadSafe(), inst.Supersedes)
@@ -1943,6 +1956,8 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 		inst := &Instance{
 			storageProfile:               s.profile,
 			ID:                           instData.ID,
+			TransferID:                   instData.TransferID,
+			TransferFingerprint:          instData.TransferFingerprint,
 			Title:                        termtext.Clean(instData.Title),
 			ProjectPath:                  projectPath,
 			GroupPath:                    groupPath,

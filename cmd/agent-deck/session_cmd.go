@@ -108,6 +108,18 @@ func handleSession(profile string, args []string) {
 		handleSessionSwitchPreview(profile, args[1:])
 	case "move", "mv":
 		handleSessionMove(profile, args[1:])
+	case "transfer-info":
+		handleSessionTransferInfo(profile, args[1:])
+	case "transfer-preflight":
+		handleSessionTransferPreflight(profile, args[1:])
+	case "transfer-export":
+		handleSessionTransferExport(profile, args[1:])
+	case "transfer-import":
+		handleSessionTransferImport(profile, args[1:])
+	case "transfer-status":
+		handleSessionTransferStatus(profile, args[1:])
+	case "transfer-cleanup":
+		handleSessionTransferCleanup(profile, args[1:])
 	case "image-upload":
 		handleSessionImageUpload(profile, args[1:])
 	case "send":
@@ -185,6 +197,15 @@ func printSessionHelp() {
 	fmt.Println("  switch-account <id> <account>  Switch Claude account and migrate the conversation")
 	fmt.Println("  switch-settle <id>             Finish a switch hands-free: ready, prompts, plugins, kick, verify")
 	fmt.Println("  move <id> <path>        Move session to a new path (migrates Claude history)")
+	fmt.Println("  move <id> --to-remote <name>     Move a local session to a registered remote deck")
+	fmt.Println("  move <id> --from-remote <name>   Move a remote session to this machine")
+	fmt.Println("  transfer-info <id>      Show whether a session has an active turn or shell command before moving")
+	fmt.Println("  transfer-preflight      Check whether this host can receive a move before the source stops")
+	fmt.Println("  transfer-export <id>    Export a session bundle for moving between hosts (--json required)")
+	fmt.Println("  transfer-import         Import a session bundle from stdin")
+	fmt.Println("  transfer-status <tid> <id>  Report whether a transfer committed its destination row")
+	fmt.Println("  transfer-cleanup <id> <tid> <gen> --fingerprint <hash>  Remove an unchanged transfer source")
+	fmt.Println("  transfer-cleanup <id> <tid> --restore  Restart the source stopped by a failed transfer")
 	fmt.Println("  send <id> <message>     Send a message to a running session (--queue: never silently lost, see send-status; --image <path>)")
 	fmt.Println("  ref <source> <target>   Type a short reference to <source> into <target>'s composer, not sent (--print: only print it)")
 	fmt.Println("  image-upload <id>       Stage an attachment from stdin (--name <uuid>.png --json; max 20 MiB)")

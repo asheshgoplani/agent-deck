@@ -785,6 +785,11 @@ const (
 	// ErrCodeBudgetExceeded: a [costs.budgets] limit that applies to the
 	// target is spent, so the send or wake was refused before typing.
 	ErrCodeBudgetExceeded = "BUDGET_EXCEEDED"
+	// ErrCodeSessionBusy: a cross-host session move needs the caller's
+	// confirmation before cancelling an active turn or shell command.
+	ErrCodeSessionBusy = "SESSION_BUSY"
+	// ErrCodeTransferUnresolved: retry the move using the returned transfer ID.
+	ErrCodeTransferUnresolved = "TRANSFER_UNRESOLVED"
 )
 
 // ResolveSession finds the session an <id|title> argument names: by id, title

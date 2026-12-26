@@ -273,6 +273,7 @@ type Home struct {
 	newDialog            *NewDialog
 	pendingRemoteName    string                // #1353: remote target for the open new-session dialog ("" = local)
 	groupDialog          *GroupDialog          // For creating/renaming groups
+	pendingSessionMove   *sessionMoveIntent    // Cross-host move waiting on a busy-source confirmation
 	forkDialog           *ForkDialog           // For forking sessions
 	confirmDialog        *ConfirmDialog        // For confirming destructive actions
 	hookTrustDialog      *HookTrustDialog      // First-use / changed worktree hook approval
@@ -701,6 +702,10 @@ type Home struct {
 	remoteRestarting     map[string]struct{}         // remote restart operation ID -> in flight
 	remoteForking        map[string]struct{}         // remote fork operation ID -> in flight
 	mcpLoadingSessions   map[string]time.Time        // sessionID -> MCP reload time
+	movingSessions       map[string]struct{}         // cross-host move intent key -> in flight
+	sessionMoveWG        sync.WaitGroup              // joins in-flight cross-host move commands on shutdown
+	sessionMoveClosed    bool                        // shutdown closed move admission; rejects late probes/results
+	deferredMovePrompts  []deferredMovePrompt        // prompts queued because another confirmation was open
 	forkingSessions      map[string]time.Time        // sessionID -> fork start time (fork in progress)
 	setupRunningSessions map[string]time.Time        // sessionID -> setup script start time
 	creatingSessions     map[string]*CreatingSession // tempID -> placeholder for worktree creation in progress
@@ -3342,6 +3347,12 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return h, h.fetchPreview(msg.instance, msg.instance.ID, -1)
 		}
 		return h, nil
+
+	case sessionMoveProbeMsg:
+		return h.handleSessionMoveProbe(msg)
+
+	case sessionMoveResultMsg:
+		return h.handleSessionMoveResult(msg)
 
 	case sessionDeletedMsg:
 		// CRITICAL FIX: Skip processing during reload to prevent state corruption
@@ -6650,15 +6661,22 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// would deref a nil *Instance and panic (#1540).
 			if item.IsCreatingPlaceholder() {
 				h.setError(errSessionStillCreating)
-			} else if item.Type == session.ItemTypeSession {
-				h.groupDialog.ShowMove(h.scopedGroupPaths())
+			} else if item.Type == session.ItemTypeSession && item.Session != nil {
+				source := &MoveSource{LocalSessionID: item.Session.ID, Title: item.Session.Title}
+				h.groupDialog.ShowMoveWithTargetsForSource(h.scopedGroupPaths(), remoteMoveTargets(), source)
 			} else if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil {
 				// Remote sessions live in the remote's own state DB, so the
 				// local tree cannot move them. Offer the group paths currently
 				// observed on that remote (the only groups the remote knows
 				// about); the confirmed move is routed over SSH in
 				// GroupDialogMove (see moveRemoteSessionToGroup).
-				h.groupDialog.ShowMove(h.remoteGroupPaths(item.RemoteName))
+				source := &MoveSource{
+					IsRemote:        true,
+					RemoteName:      item.RemoteName,
+					RemoteSessionID: item.RemoteSession.ID,
+					Title:           item.RemoteSession.Title,
+				}
+				h.groupDialog.ShowMoveWithTargetsForSource(h.remoteGroupPaths(item.RemoteName), h.localMoveExtras(), source)
 			} else {
 				h.explainKeyNeedsSession("move to group")
 			}
@@ -7840,6 +7858,9 @@ func (h *Home) performQuit(shutdownPool bool) tea.Cmd {
 // performFinalShutdown performs the actual cleanup logic before exiting
 // This is called via quitMsg after the splash screen has had time to render
 func (h *Home) performFinalShutdown(shutdownPool bool) tea.Cmd {
+	// Close move admission before waiting: a probe result arriving during the
+	// shutdown wait must not register a new transfer after the join.
+	h.sessionMoveClosed = true
 	// Deletes still on the undo stack can no longer be undone once the TUI
 	// exits: take them here, on the Update goroutine, and sweep them below.
 	finalDeletes := undoEntryIDs(h.takeUndoStack())
@@ -7850,6 +7871,9 @@ func (h *Home) performFinalShutdown(shutdownPool bool) tea.Cmd {
 		if len(finalDeletes) > 0 {
 			runBounded(5*time.Second, func() { finalizeRemovedSessions(h.storage, "delete", finalDeletes) })
 		}
+		// Let any cross-host move finish before shutdown tears down state it
+		// is using. The command itself is bounded by its SSH/transfer timeouts.
+		h.sessionMoveWG.Wait()
 		h.removeHeartbeat()
 		// Stop system stats collector
 		if h.sshCollector != nil {

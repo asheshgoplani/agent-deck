@@ -666,6 +666,31 @@ func (s *Session) GetStatus() (string, error) {
 	return "waiting", nil
 }
 
+// SampleBusyForTransfer requires a fresh frame of the managed agent's pane.
+// Unlike status polling, it must never turn a failed read into cached waiting
+// evidence. An unrecognized frame requires confirmation before stopping, too.
+func (s *Session) SampleBusyForTransfer() (bool, error) {
+	raw, err := s.CapturePrimaryPaneFresh()
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	content := s.prepareFrame(StripANSI(raw))
+	if s.hasErrorBannerIndicator(content) {
+		return false, nil
+	}
+	if s.hasBusyIndicator(content) {
+		return true, nil
+	}
+	if s.isClaudeTool() && !s.lastBackgroundBlocked &&
+		(s.lastBackgroundWork.PaneProven().Running() || claudeBackgroundWorkPending(content)) {
+		return true, nil
+	}
+	tool := inferToolFromSessionFields(s.detectedTool, s.customToolName, s.launchCommand())
+	return !s.hasPromptIndicator(content) && !(tool == "codex" && CodexPaneAtComposer(raw)), nil
+}
+
 // getStatusFallback uses content-hash based detection as fallback
 // when activity timestamp detection fails
 func (s *Session) getStatusFallback(capture func() (string, error)) (string, error) {

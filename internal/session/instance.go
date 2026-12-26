@@ -158,6 +158,13 @@ type Instance struct {
 	// forked or was created before the field existed.
 	ForkedFrom string `json:"forked_from,omitempty"`
 
+	// TransferID is the idempotency key recorded when this row arrived through
+	// a cross-host move. Empty for ordinary local sessions.
+	TransferID string `json:"-"`
+	// TransferFingerprint binds the receipt to the source snapshot that was imported.
+	TransferFingerprint string `json:"-"`
+	// Written only at import. Later saves preserve this tool_data extra.
+	transferManifest json.RawMessage
 	// ConductorName is the stable conductor key ([conductors.<name>],
 	// meta.json), stamped by `conductor setup` and persisted in the tool_data
 	// extras zone. The title is display-only and may be decorated or renamed.
@@ -1812,8 +1819,17 @@ func (i *Instance) start(fresh bool) (startErr error) {
 	}
 	defer release()
 	if spawnedSince(i.ID, beforeLock) {
+		if movedSince(i.ID, beforeLock) {
+			return errInstanceMovedOrRemoved
+		}
 		return nil
 	}
+	return i.startLocked(fresh)
+}
+
+// startLocked requires a validated account and the instance spawn lock.
+// Transfer recovery holds that lock from the original stop through restart.
+func (i *Instance) startLocked(fresh bool) (startErr error) {
 	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
 		return err
 	}
@@ -2255,6 +2271,9 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	}
 	defer release()
 	if spawnedSince(i.ID, beforeLock) {
+		if movedSince(i.ID, beforeLock) {
+			return errInstanceMovedOrRemoved
+		}
 		return nil
 	}
 	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
