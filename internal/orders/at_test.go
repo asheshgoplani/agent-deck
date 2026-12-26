@@ -10,9 +10,9 @@ import (
 )
 
 func reminderUTC(t *testing.T) {
-	old := time.Local
-	time.Local = time.UTC
-	t.Cleanup(func() { time.Local = old })
+	old := Local
+	Local = time.UTC
+	t.Cleanup(func() { Local = old })
 }
 
 func TestReminderFormat(t *testing.T) {

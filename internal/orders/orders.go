@@ -219,7 +219,7 @@ func parseActive(v string) (activeWindow, error) {
 	if h1 > 23 || h2 > 24 || m1 > 59 || m2 > 59 || (h2 == 24 && m2 != 0) {
 		return activeWindow{}, fmt.Errorf("active has an invalid time: %q", v)
 	}
-	loc := time.Local
+	loc := Local
 	if m[5] != "" {
 		l, err := time.LoadLocation(m[5])
 		if err != nil {

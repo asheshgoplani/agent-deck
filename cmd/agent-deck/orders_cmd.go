@@ -342,7 +342,7 @@ func runOrdersList(stdout io.Writer, profile string, args []string) error {
 	st := orders.LoadState(dir)
 	host := orders.HostZone()
 	now := ordersNow()
-	today := now.Local().Format("2006-01-02")
+	today := now.In(orders.Local).Format("2006-01-02")
 	hasTimes := false
 	rows := []orderListRow{}
 	for _, o := range list {
@@ -362,7 +362,7 @@ func runOrdersList(stdout io.Writer, profile string, args []string) error {
 			} else if r.Status == orders.StatusActive && info.NextAt == nil {
 				r.Status = orders.ResultSkipped
 			} else if info.NextAt != nil && !strings.HasSuffix(o.At, " "+host) {
-				local := info.NextAt.Local()
+				local := info.NextAt.In(orders.Local)
 				r.NextLocal = &local
 			}
 		} else if s != nil && s.Reminder == nil {
@@ -424,7 +424,7 @@ func fmtWhen(t time.Time) string {
 	if t.IsZero() {
 		return "-"
 	}
-	return t.Local().Format("Jan 02 15:04")
+	return t.In(orders.Local).Format("Jan 02 15:04")
 }
 
 type tickReport struct {
@@ -467,7 +467,7 @@ func runOrdersTick(stdout io.Writer, profile string, args []string) error {
 		}
 		meta := meta
 		env := orders.Env{
-			Dir: dir, Now: ordersNow(), Loc: time.Local, Run: ordersRun,
+			Dir: dir, Now: ordersNow(), Loc: orders.Local, Run: ordersRun,
 			Send: func(order, text string) (orders.SendResult, error) {
 				return ordersSend(meta.Profile, session.ConductorSessionTitle(meta.Name), *source, text)
 			},

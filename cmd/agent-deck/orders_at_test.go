@@ -14,9 +14,9 @@ import (
 )
 
 func TestOrdersAtCLI(t *testing.T) {
-	oldLocal := time.Local
-	t.Cleanup(func() { time.Local = oldLocal })
-	time.Local = time.FixedZone("Local", 3600)
+	oldLocal := orders.Local
+	t.Cleanup(func() { orders.Local = oldLocal })
+	orders.Local = time.FixedZone("Local", 3600)
 	t.Setenv("TZ", "Europe/Berlin")
 	dir := t.TempDir()
 	oldMeta, oldDir, oldOrigin := ordersMeta, ordersDir, ordersOrigin
@@ -91,7 +91,7 @@ func TestOrdersAtCLI(t *testing.T) {
 	if got := must("list", "--json"); strings.Contains(got, "next_local") {
 		t.Fatal(got)
 	}
-	time.Local = time.UTC
+	orders.Local = time.UTC
 	t.Setenv("TZ", "UTC")
 	if got := must("list"); !strings.Contains(got, "2027-01-09T11:17:00+01:00 (2027-01-09T10:17:00Z local)") {
 		t.Fatal(got)

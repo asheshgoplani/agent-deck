@@ -228,7 +228,7 @@ func Tick(env Env) ([]Outcome, error) {
 
 	loc := env.Loc
 	if loc == nil {
-		loc = time.Local
+		loc = Local
 	}
 	now := env.Now
 	list, errs := Parse(string(data))

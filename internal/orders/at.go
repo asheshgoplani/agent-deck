@@ -21,11 +21,15 @@ type schedule struct {
 	once   *time.Time
 }
 
+// Local is the zone of this machine. Tests swap it instead of time.Local:
+// running timers read that global, so writing it is a data race.
+var Local = time.Local
+
 // HostZone resolves Local once when adding a reminder or displaying a list.
 func HostZone() string {
 	link, _ := os.Readlink("/etc/localtime")
 	data, _ := os.ReadFile("/etc/timezone")
-	for _, z := range []string{time.Local.String(), strings.TrimPrefix(os.Getenv("TZ"), ":"), link, strings.TrimSpace(string(data))} {
+	for _, z := range []string{Local.String(), strings.TrimPrefix(os.Getenv("TZ"), ":"), link, strings.TrimSpace(string(data))} {
 		if _, name, ok := strings.Cut(z, "/zoneinfo/"); ok {
 			z = name
 		}
