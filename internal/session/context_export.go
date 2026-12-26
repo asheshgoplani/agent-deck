@@ -16,9 +16,10 @@ import (
 )
 
 // ContextExportOptions bounds a read-only context export. SessionID may be
-// supplied for Pi; when empty, ExportContext reads the exact ID from Pi's
-// instance-scoped session header. A zero MaxBytes uses DefaultHandoffMaxChars
-// (a byte budget, despite the historical field name).
+// supplied for Pi or checked against Antigravity's bound conversation.
+// An empty Pi ID is resolved from the instance-scoped session header.
+// A zero MaxBytes uses DefaultHandoffMaxChars (a byte budget, despite the
+// historical field name).
 type ContextExportOptions struct {
 	SessionID string
 	MaxBytes  int
@@ -51,8 +52,8 @@ type ContextArtifact struct {
 	Truncated     bool   `json:"truncated"`
 }
 
-// ContextManifest is the common, serializable contract for Claude, Codex and
-// Pi read-only exports. A native export retains the source artifact format;
+// ContextManifest is the common, serializable contract for read-only
+// context exports. A native export retains the source artifact format;
 // callers performing a cross-harness handoff must label it transferred rather
 // than presenting it as native resume.
 type ContextManifest struct {
@@ -102,6 +103,8 @@ func exportContext(inst *Instance, opts ContextExportOptions, portable bool) (*C
 			}
 		}
 		return exportPiContext(inst, sessionID, opts.MaxBytes, portable)
+	case inst.Tool == "antigravity" || inst.Tool == "agy":
+		return exportAntigravityContext(inst, opts.SessionID, opts.MaxBytes, portable)
 	default:
 		return nil, fmt.Errorf("context export is unsupported for tool %q", inst.Tool)
 	}
