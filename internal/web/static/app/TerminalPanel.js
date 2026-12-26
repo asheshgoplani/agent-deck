@@ -245,9 +245,8 @@ export function TerminalPanel({ visible = true } = {}) {
         if (cancelled) return
         terminal.clearTextureAtlas?.()
         if (terminal.rows > 0) terminal.refresh?.(0, terminal.rows - 1)
-        if (container.offsetWidth && container.offsetHeight) {
-          fitPreservingScroll(terminal, fitAddon)
-        }
+        // New cell metrics change cols/rows: refit and tell tmux the new size.
+        scheduleFitAndResize(0)
       })
     }
 
