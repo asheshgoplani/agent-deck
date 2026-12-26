@@ -1,7 +1,8 @@
 // boot.js -- upgrades stale Service Workers before main.js opens SSE streams,
 // then imports ./main.js at its canonical URL so module singletons stay shared.
 export const RELOAD_KEY = 'agentdeck.swBuildReload'
-const UPDATE_TIMEOUT_MS = 1200
+// Cap on register() + update() + the wait for the new worker to activate.
+const UPDATE_TIMEOUT_MS = 10000
 
 function currentBuildTag() {
   try {
@@ -25,6 +26,41 @@ function defaultSessionStorage() {
   } catch (_e) {
     return undefined
   }
+}
+
+// Resolves once the new worker is activated (or controls the page), when
+// there is no new worker to wait for, or at the deadline. One deadline covers
+// register(), update() and the state wait, so a stalled script fetch cannot
+// keep main.js from loading; a late answer only reaches the finished guard.
+function waitForNewWorker(sw, timeoutMs) {
+  return new Promise((resolve) => {
+    const cleanup = []
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      cleanup.forEach((fn) => fn())
+      resolve()
+    }
+    const timer = setTimeout(finish, timeoutMs)
+    cleanup.push(() => clearTimeout(timer))
+    sw.addEventListener('controllerchange', finish)
+    cleanup.push(() => sw.removeEventListener('controllerchange', finish))
+    Promise.resolve()
+      .then(() => sw.register('/sw.js', { scope: '/' }))
+      .then(async (reg) => {
+        await reg.update().catch(() => {})
+        const worker = reg.installing || reg.waiting
+        if (!worker || done) return finish()
+        const onState = () => {
+          if (worker.state === 'activated' || worker.state === 'redundant') finish()
+        }
+        worker.addEventListener('statechange', onState)
+        cleanup.push(() => worker.removeEventListener('statechange', onState))
+        onState()
+      })
+      .catch(finish)
+  })
 }
 
 export async function upgradeStaleServiceWorker({
@@ -68,21 +104,7 @@ export async function upgradeStaleServiceWorker({
   } catch (_e) {}
 
   try {
-    let timer = null
-    const switched = new Promise((resolve) => {
-      const onChange = () => {
-        if (timer) clearTimeout(timer)
-        resolve(true)
-      }
-      nav.serviceWorker.addEventListener('controllerchange', onChange, { once: true })
-      timer = setTimeout(() => {
-        nav.serviceWorker.removeEventListener('controllerchange', onChange)
-        resolve(false)
-      }, timeoutMs)
-    })
-    const reg = await nav.serviceWorker.register('/sw.js', { scope: '/' })
-    reg.update().catch(() => {})
-    await switched
+    await waitForNewWorker(nav.serviceWorker, timeoutMs)
   } catch (_e) {
     // Still reload once below so the cleared shell cache repopulates fresh.
   }

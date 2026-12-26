@@ -288,6 +288,48 @@ describe('boot.js: one-reload-per-build guard', () => {
     expect(reloads).toBe(3)
   })
 
+  it('reloads by the deadline when register() or update() never settles, and a late answer adds no reload', async () => {
+    const stalls = {
+      register: (late) => () => new Promise((r) => { late.push(() => r({ update: async () => {} })) }),
+      update: (late) => async () => ({ update: () => new Promise((r) => { late.push(r) }) }),
+    }
+    for (const [name, stall] of Object.entries(stalls)) {
+      const { env, stats } = makeEnv({ keys: ['agentdeck-shell-old-1111111111111111'] })
+      const late = []
+      env.nav.serviceWorker.register = stall(late)
+      const result = await Promise.race([
+        upgradeStaleServiceWorker(env),
+        new Promise((r) => setTimeout(() => r('still waiting'), 1000)),
+      ])
+      expect(result, name).toBe(true)
+      late.forEach((fn) => fn())
+      await new Promise((r) => setTimeout(r, 20))
+      expect(stats().reloads, name).toBe(1)
+    }
+  })
+
+  it('waits for the new worker to activate instead of a fixed timer', async () => {
+    const statechange = new Set()
+    const worker = {
+      state: 'installing',
+      addEventListener: (t, fn) => { if (t === 'statechange') statechange.add(fn) },
+      removeEventListener: (t, fn) => { statechange.delete(fn) },
+      to(state) { this.state = state; for (const fn of [...statechange]) fn() },
+    }
+    const { env, stats } = makeEnv({ keys: ['agentdeck-shell-old-1111111111111111'] })
+    env.nav.serviceWorker.register = async () => ({ update: async () => {}, installing: worker, waiting: null })
+    env.timeoutMs = 5000
+    const done = upgradeStaleServiceWorker(env)
+    await new Promise((r) => setTimeout(r, 20))
+    worker.to('installed')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(stats().reloads).toBe(0)
+    worker.to('activated')
+    expect(await Promise.race([done, new Promise((r) => setTimeout(() => r('still waiting'), 500))])).toBe(true)
+    expect(stats().reloads).toBe(1)
+    expect(statechange.size).toBe(0)
+  })
+
   it('skips reload when sessionStorage.setItem throws so a reload loop cannot occur', async () => {
     const { env, stats } = makeEnv({ keys: ['agentdeck-shell-old-1111111111111111'] })
     env.storage = {
