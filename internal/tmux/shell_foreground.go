@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -118,6 +120,9 @@ func (p *PinnedPane) foregroundShell(isAgent func([]string) bool, custom bool) (
 		return "", errors.New("tmux reported no pane pid")
 	}
 	leader, err := terminalForegroundGroup(panePID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", p.foregroundOutOfSight(ctx, panePID, isAgent, err)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -176,6 +181,37 @@ func (p *PinnedPane) foregroundShell(isAgent func([]string) bool, custom bool) (
 		return "", nil
 	}
 	return shell, nil
+}
+
+// foregroundOutOfSight judges a pane whose first process this process cannot
+// see: cause is the failed read of it. When the tmux server is not in this
+// process table either, the caller runs in another PID namespace (a sandbox,
+// a container) and no read here can tell who has the pane's terminal. The
+// server can: pane_current_command is the program that leads the terminal's
+// foreground process group. Only the agent itself there counts as running,
+// as in foregroundShell. Anything else may be a launcher in front of the
+// agent or a shell that took over, which cannot be told apart from here, so
+// it stays an error and nothing is typed.
+func (p *PinnedPane) foregroundOutOfSight(ctx context.Context, panePID int, isAgent func([]string) bool, cause error) error {
+	out, err := commandOutput(p.s.tmuxCmdContext(ctx, "display-message", "-t", p.id, "-p", "#{pid} #{pane_pid} #{pane_dead} #{pane_current_command}"))
+	if err != nil {
+		return cause
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) != 4 || fields[1] != strconv.Itoa(panePID) || fields[2] != "0" {
+		return cause // the pane ended or started anew: the next read tells
+	}
+	serverPID, err := strconv.Atoi(fields[0])
+	if err != nil || serverPID <= 1 {
+		return cause
+	}
+	if _, err := os.Stat(fmt.Sprintf("/proc/%d", serverPID)); err == nil {
+		return cause // same process table: the pane's process has ended
+	}
+	if isAgent([]string{fields[3]}) {
+		return nil
+	}
+	return fmt.Errorf("the pane's processes are not visible from here (another PID namespace, such as a sandbox or a container) and tmux reports %s, not the agent, in front of the pane", fields[3])
 }
 
 // membersInFront keeps the programs of the foreground group that have the
