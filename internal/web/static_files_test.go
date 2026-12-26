@@ -638,6 +638,16 @@ func TestTerminalNerdFontRealHandler(t *testing.T) {
 func TestTerminalNerdFontServedAndWired(t *testing.T) {
 	fontURL := "/" + terminalNerdFontPath(t)
 
+	license, err := embeddedStaticFiles.ReadFile("static/fonts/LICENSE.txt")
+	if err != nil {
+		t.Fatalf("the bundled font ships without its licence: %v", err)
+	}
+	for _, want := range []string{"Apache License", "Bitstream Vera", "Nerd Fonts", "Version 1.210", "2.3.3"} {
+		if !strings.Contains(string(license), want) {
+			t.Errorf("static/fonts/LICENSE.txt missing %q", want)
+		}
+	}
+
 	tokens, err := embeddedStaticFiles.ReadFile("static/app/design-tokens.css")
 	if err != nil {
 		t.Fatalf("read design-tokens.css: %v", err)

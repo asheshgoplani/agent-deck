@@ -14,7 +14,7 @@
  * cleanly in the web terminal across desktop and mobile browsers, offline.
  * Only the terminal names this family, so other pages never download it.
  * The file name carries its content hash (served immutable): rename it when
- * the font changes. */
+ * the font changes. Licence: static/fonts/LICENSE.txt. */
 @font-face {
   font-family: 'MesloLGS NF';
   src: url('/static/fonts/MesloLGS-NF-Regular.b5ac3917.woff2') format('woff2');
