@@ -952,7 +952,7 @@ func shouldDropClaudeConfigDir(profile string) bool {
 	return cfg.GetProfileClaudeConfigDir(profile) != "" || strings.TrimSpace(cfg.Claude.ConfigDir) != ""
 }
 
-// StartSession delegates to `agent-deck -p <profile> session start <id> --exact-id --json`
+// StartSession delegates to `agent-deck -p <profile> session start <id> --exact-id --no-queue --json`
 // in a clean child environment (without inherited pane identity vars) so
 // autostart inherits spawn verification, post-start sync, hooks, and group caps
 // while parsing structured JSON outcomes.
@@ -963,7 +963,7 @@ func (s cliAutostartStarter) StartSession(ctx context.Context, id string) (autos
 	}
 	exe := installedExePath(rawExe)
 	// #nosec G204 -- exe is this binary's own executable path; args are fixed CLI subcommands.
-	cmd := autostartCommandContext(ctx, exe, "-p", s.profile, "session", "start", id, "--exact-id", "--json")
+	cmd := autostartCommandContext(ctx, exe, "-p", s.profile, "session", "start", id, "--exact-id", "--no-queue", "--json")
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdin = nil
 	drop := []string{"AGENTDECK_INSTANCE_ID", "AGENT_DECK_SESSION_ID", "AGENTDECK_PROFILE"}

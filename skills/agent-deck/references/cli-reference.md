@@ -322,10 +322,11 @@ cookie.
 ### session start
 
 ```bash
-agent-deck session start <id|title> [--exact-id] [-m "message"] [--attach] [--json] [-q]
+agent-deck session start <id|title> [--exact-id] [--no-queue] [-m "message"] [--attach] [--json] [-q]
 ```
 
 `--exact-id` requires the full session ID and skips title and prefix matching.
+`--no-queue` fails when live sessions fill the group's `max_concurrent`, instead of queueing.
 Autostart uses this flag. A start already reserved by the reconciler may still
 complete after `autostart disable` returns.
 
@@ -1081,6 +1082,12 @@ Opt-in, once-per-boot session autostart. Only local, non-archived sessions you
 explicitly enable are started after a host reboot, at most once per boot per
 enable toggle. Sessions stopped deliberately (`session stop` or `/exit`) stay
 stopped across reboots until started again.
+
+A group's `max_concurrent` still applies (new groups default to 1). Autostart
+never queues: when live sessions fill the group, the start counts as a failed
+attempt and is retried up to `--max-attempts`, then again on the next boot. Raise
+the group's limit to start several of its sessions. Sessions already `queued`
+are left to the queue.
 
 ### autostart list
 

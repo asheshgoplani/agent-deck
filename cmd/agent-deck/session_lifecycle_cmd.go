@@ -20,6 +20,7 @@ import (
 func handleSessionStart(profile string, args []string) {
 	fs := flag.NewFlagSet("session start", flag.ContinueOnError)
 	exactID := fs.Bool("exact-id", false, "Match the argument by exact session id only")
+	noQueue := fs.Bool("no-queue", false, "Fail instead of queueing when live sessions fill the group's cap")
 	jsonOutput := fs.Bool("json", false, "Output as JSON")
 	quiet := fs.Bool("quiet", false, "Minimal output")
 	quietShort := fs.Bool("q", false, "Minimal output (short)")
@@ -126,7 +127,12 @@ func handleSessionStart(profile string, args []string) {
 	// (legacy default) skip this check entirely.
 	tree := session.NewGroupTreeWithGroups(instances, groups)
 	max := session.GroupMaxConcurrent(tree, inst.GroupPath)
-	if session.ShouldQueue(instances, inst.GroupPath, max) {
+	if *noQueue {
+		if session.GroupFullOfLive(instances, inst.GroupPath, max) {
+			out.Error(session.GroupFullMessage(inst.GroupPath, max), ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
+	} else if session.ShouldQueue(instances, inst.GroupPath, max) {
 		// A queued session is on its way to running: it leaves the archive
 		// now, or the drain that starts it later would start it hidden.
 		inst.MarkQueued(initialMessage)

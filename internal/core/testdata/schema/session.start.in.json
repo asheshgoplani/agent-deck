@@ -20,6 +20,10 @@
       "description": "Initial message to send once the agent is ready",
       "type": "string"
     },
+    "no_queue": {
+      "description": "Fail instead of queueing when live sessions fill the group's cap",
+      "type": "boolean"
+    },
     "no_wait": {
       "description": "Return once the process is spawned instead of waiting for the tool's session id",
       "type": "boolean"

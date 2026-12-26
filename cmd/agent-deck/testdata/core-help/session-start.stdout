@@ -19,6 +19,8 @@ Options:
     	Initial message to send once agent is ready
   -message-file string
     	Read the initial message from a file ('-' for stdin); avoids shell quoting of long prompts
+  -no-queue
+    	Fail instead of queueing when live sessions fill the group's cap
   -no-wait
     	Return as soon as the process is spawned instead of waiting up to 3s for the tool's session id (a caller that attaches right away; the id is still captured by hooks)
   -q	Minimal output (short)

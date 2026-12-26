@@ -18,7 +18,7 @@ func TestLeftoverWantsLinkUnderSymlinkedHome(t *testing.T) {
 	if err := os.Symlink(realHome, alias); err != nil {
 		t.Fatal(err)
 	}
-	cfg := ServiceConfig{GOOS: "linux", Home: alias}
+	cfg := ServiceConfig{GOOS: "linux", Home: alias, SystemdUserDir: filepath.Join(alias, ".config", "systemd", "user")}
 	link := cfg.SystemdWantsLinkPath()
 	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
 		t.Fatal(err)

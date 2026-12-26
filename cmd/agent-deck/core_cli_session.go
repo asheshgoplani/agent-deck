@@ -18,6 +18,7 @@ import (
 func cliSessionStart(profile string, args []string) {
 	fs := flag.NewFlagSet("session start", flag.ContinueOnError)
 	exactID := fs.Bool("exact-id", false, "Match the argument by exact session id only")
+	noQueue := fs.Bool("no-queue", false, "Fail instead of queueing when live sessions fill the group's cap")
 	var jsonOutput jsonModeFlag
 	fs.Var(&jsonOutput, "json", "Output as JSON")
 	quiet := fs.Bool("quiet", false, "Minimal output")
@@ -68,6 +69,7 @@ func cliSessionStart(profile string, args []string) {
 		Profile: profile,
 		Session: fs.Arg(0),
 		ExactID: *exactID,
+		NoQueue: *noQueue,
 		Message: initialMessage,
 		Yolo:    *yoloMode,
 		YoloSet: cliFlagWasSet(fs, "yolo"),
