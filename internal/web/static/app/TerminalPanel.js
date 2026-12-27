@@ -98,6 +98,7 @@ export function TerminalPanel({ visible = true } = {}) {
   useEffect(() => {
     if (!containerRef.current || !sessionId) {
       cleanup()
+      setFatalError(null)
       return
     }
     if (remoteBlocked) {
@@ -111,6 +112,8 @@ export function TerminalPanel({ visible = true } = {}) {
     }
     if (deferRemoteAttach) {
       cleanup()
+      // The previous session's banner (and its Reconnect) do not apply to this row.
+      setFatalError(null)
       return
     }
 

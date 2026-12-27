@@ -302,6 +302,21 @@ describe('Sidebar remote rows and the terminal WebSocket', () => {
     expect(socketsFor('m-2')).toHaveLength(2)
   })
 
+  it('j onto a remote row clears the previous terminal banner', async () => {
+    const { findByText, queryByText } = await renderShell()
+
+    press('j')
+    press('Enter')
+    await vi.waitFor(() => expect(socketsFor('m-1')).toHaveLength(1))
+    act(() => socketsFor('m-1')[0].emit('message', { data: JSON.stringify({ type: 'status', event: 'session_closed' }) }))
+    await findByText('Remote terminal session disconnected.')
+
+    press('j')
+    await settle()
+    expect(socketsFor('m-2')).toHaveLength(0)
+    expect(queryByText('Remote terminal session disconnected.')).toBe(null)
+  })
+
   it('still attaches a local row as soon as it is selected, as before', async () => {
     const state = await import(statePath)
     state.sessionsSignal.value = [
