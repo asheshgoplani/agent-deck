@@ -238,6 +238,9 @@ function useLazyGroupStatsPanel(needed) {
 // in-field guard. Everything else is blocked -- see the gate in onKey.
 const OVERLAY_PASSTHROUGH_KEYS = new Set(['?', 'q', ']'])
 
+// Focused elements that act on Enter themselves; the Enter shortcuts leave them alone.
+const NATIVE_ENTER_TARGETS = 'button, a[href], summary'
+
 function Panes({ tab }) {
   // A selected GROUP takes over the work area regardless of which tab is
   // active. The group panel is not a tab, and housing it inside the terminal
@@ -378,6 +381,9 @@ export function AppShell() {
     const moveFocus = (delta) => {
       const rows = sidebarNavRowsSignal.value
       if (rows.length === 0) return
+      // j/k moved on, so a button an earlier click left focused no longer owns Enter.
+      const focused = document.activeElement
+      if (focused && focused.closest?.(NATIVE_ENTER_TARGETS)) focused.blur()
 
       const groupPath = selectedGroupSignal.value
       const sessionId = selectedIdSignal.value
@@ -476,6 +482,11 @@ export function AppShell() {
       // everything would make `?` unable to close the overlay it opens and
       // turn `q` into a no-op exactly when it is needed.
       if (anyOverlayOpen() && !OVERLAY_PASSTHROUGH_KEYS.has(e.key)) return
+
+      // A focused button, link or <summary> handles Enter itself (the
+      // Terminal/Chat view toggle, tab buttons). Every Enter shortcut below
+      // would otherwise cancel that activation with preventDefault.
+      if (e.key === 'Enter' && t?.closest?.(NATIVE_ENTER_TARGETS)) return
 
       // Shift+Enter: open focused session in new browser tab (web equivalent
       // of the TUI's iTerm "new tab" affordance, issue #1077). Check this

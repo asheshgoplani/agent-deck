@@ -170,6 +170,32 @@ describe('Sidebar remote rows and the terminal WebSocket', () => {
     await vi.waitFor(() => expect(remoteSockets()).toHaveLength(1))
   })
 
+  it('Enter on a focused button runs the button, not the sidebar Enter shortcut', async () => {
+    const state = await import(statePath)
+    const { activeTabSignal } = await import(uiStatePath)
+    state.sessionsSignal.value = [
+      { type: 'group', level: 0, group: { name: 'work', path: 'work', expanded: true, order: 0 } },
+      { type: 'session', session: { id: 's1', title: 'api', groupPath: 'work', tool: 'claude', status: 'running' } },
+    ]
+    localStorage.setItem('agentdeck.sessionView', 'chat')
+    try {
+      for (const id of ['remote:macbook:m-1', 's1']) {
+        act(() => { state.selectedIdSignal.value = id; activeTabSignal.value = 'terminal' })
+        const { container, unmount } = await renderShell()
+        const [terminalView] = container.querySelectorAll('.session-view-toggle button')
+        expect(terminalView.getAttribute('aria-pressed'), id).toBe('false')
+        terminalView.focus()
+        // jsdom has no default action for Enter on a button; a browser clicks it unless keydown was cancelled.
+        if (fireEvent.keyDown(terminalView, { key: 'Enter' })) fireEvent.click(terminalView)
+        expect(terminalView.getAttribute('aria-pressed'), id).toBe('true')
+        unmount()
+        localStorage.setItem('agentdeck.sessionView', 'chat')
+      }
+    } finally {
+      localStorage.removeItem('agentdeck.sessionView')
+    }
+  })
+
   it('the Terminal tab button and a row click open a pending remote row', async () => {
     const state = await import(statePath)
     const { activeTabSignal } = await import(uiStatePath)
@@ -186,6 +212,28 @@ describe('Sidebar remote rows and the terminal WebSocket', () => {
     expect(state.selectedIdSignal.value).toBe('remote:macbook:m-2')
     fireEvent.click(container.querySelector('[data-testid="sidebar-remote-session"][data-session-id="m-2"]'))
     await vi.waitFor(() => expect(socketsFor('m-2')).toHaveLength(1))
+  })
+
+  it('after j, Enter opens the selection even if a clicked button kept focus', async () => {
+    const state = await import(statePath)
+    const { activeTabSignal } = await import(uiStatePath)
+    state.sessionsSignal.value = [
+      { type: 'group', level: 0, group: { name: 'work', path: 'work', expanded: true, order: 0 } },
+      { type: 'session', session: { id: 's1', title: 'api', groupPath: 'work', tool: 'claude', status: 'running' } },
+    ]
+    const { container } = await renderShell()
+    // Chrome and Firefox on Linux and Windows focus a button on click.
+    ;[...container.querySelectorAll('.top-tab')].find(b => b.textContent.trim().startsWith('Fleet')).focus()
+    const pressFocused = (key) => {
+      const t = document.activeElement
+      if (fireEvent.keyDown(t, { key }) && key === 'Enter' && t.tagName === 'BUTTON') fireEvent.click(t)
+    }
+
+    pressFocused('j') // the group row
+    pressFocused('j')
+    expect(state.selectedIdSignal.value).toBe('s1')
+    pressFocused('Enter')
+    expect(activeTabSignal.value).toBe('terminal')
   })
 
   it('in Chat view the hidden terminal does not attach a remote row j lands on', async () => {
