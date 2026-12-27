@@ -61,8 +61,10 @@ describe('Sidebar remote rows and the terminal WebSocket', () => {
     originalWebSocket = globalThis.WebSocket
     globalThis.WebSocket = class {
       static OPEN = 1
-      constructor(url) { this.url = url; this.readyState = 0; this.closed = false; sockets.push(this) }
-      addEventListener() {} send() {}
+      constructor(url) { this.url = url; this.readyState = 0; this.closed = false; this.listeners = {}; sockets.push(this) }
+      addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) }
+      emit(type, event) { for (const fn of this.listeners[type] || []) fn(event) }
+      send() {}
       close() { this.closed = true }
     }
     originalFetch = globalThis.fetch
@@ -236,21 +238,44 @@ describe('Sidebar remote rows and the terminal WebSocket', () => {
     expect(activeTabSignal.value).toBe('terminal')
   })
 
-  it('in Chat view the hidden terminal does not attach a remote row j lands on', async () => {
+  it('in Chat view a remote row attaches only once the Terminal view is chosen', async () => {
     const state = await import(statePath)
     const { activeTabSignal } = await import(uiStatePath)
     localStorage.setItem('agentdeck.sessionView', 'chat')
     try {
       activeTabSignal.value = 'terminal'
-      await renderShell()
+      const { container } = await renderShell()
 
       press('j')
       expect(state.selectedIdSignal.value).toBe('remote:macbook:m-1')
+      // Enter opens the row, but Chat stays shown, so the hidden terminal stays detached.
+      press('Enter')
       await settle()
-      expect(remoteSockets()).toHaveLength(0)
+      expect(container.querySelectorAll('.session-view-toggle button')[1].getAttribute('aria-pressed')).toBe('true')
+      expect(socketsFor('m-1')).toHaveLength(0)
+
+      // The Terminal view button opens the row j left pending.
+      press('j')
+      expect(state.selectedIdSignal.value).toBe('remote:macbook:m-2')
+      fireEvent.click(container.querySelectorAll('.session-view-toggle button')[0])
+      await vi.waitFor(() => expect(socketsFor('m-2')).toHaveLength(1))
+      await settle()
+      expect(socketsFor('m-2')).toHaveLength(1)
+      expect(socketsFor('m-1')).toHaveLength(0)
     } finally {
       localStorage.removeItem('agentdeck.sessionView')
     }
+  })
+
+  it('a TerminalPanel mounted without visible (the phone layout) attaches a row j left pending', async () => {
+    const state = await import(statePath)
+    const uiState = await import(uiStatePath)
+    const { TerminalPanel } = await import('../../../internal/web/static/app/TerminalPanel.js')
+    // j on the desktop layout marked the row; then the layout switched to the phone.
+    state.selectedIdSignal.value = 'remote:macbook:m-1'
+    if (uiState.remotePendingSignal) uiState.remotePendingSignal.value = 'remote:macbook:m-1'
+    render(html`<${TerminalPanel}/>`)
+    await vi.waitFor(() => expect(remoteSockets()).toHaveLength(1))
   })
 
   it('still attaches a local row as soon as it is selected, as before', async () => {

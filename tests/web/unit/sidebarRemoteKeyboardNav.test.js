@@ -62,6 +62,7 @@ describe('Sidebar remote rows in keyboard navigation', () => {
     uiState.groupExpandedSignal.value = {}
     // Guarded so the file also runs against an app without the signal (revert check).
     if (uiState.remoteClosedSignal) uiState.remoteClosedSignal.value = {}
+    if (uiState.remotePendingSignal) uiState.remotePendingSignal.value = null
   })
 
   afterEach(() => {

@@ -4,7 +4,6 @@ import { html } from 'htm/preact'
 import { useEffect, useRef, useCallback, useState } from 'preact/hooks'
 import { effect } from '@preact/signals'
 import { selectedIdSignal, sessionsSignal, authTokenSignal, wsStateSignal, readOnlySignal, osc52ClipboardSignal, remoteControlEnabledSignal } from './state.js'
-import { remotePendingSignal } from './uiState.js'
 import { apiFetch } from './api.js'
 import { EmptyStateDashboard } from './EmptyStateDashboard.js'
 import { terminalKeymap } from './terminalKeys.js'
@@ -58,11 +57,10 @@ export function TerminalPanel({ visible = true } = {}) {
   const sessionId = selectedIdSignal.value
   const remoteBlocked = !!parseRemoteSessionKey(sessionId) && !remoteControlEnabledSignal.value
   // A remote socket holds one of the remote host's few terminal slots, so a
-  // remote session waits for its first attach while the panel is hidden, or
-  // while j/k selected it and nothing has opened it yet (remotePendingSignal).
+  // remote session waits for its first attach until the pane says it is
+  // visible (TerminalPane also holds it back while j/k left the row unopened).
   // Once attached it stays false, so tab switches never tear the live socket down.
-  const deferRemoteAttach = (!visible || remotePendingSignal.value === sessionId) &&
-    !!parseRemoteSessionKey(sessionId) && ctxRef.current?.sessionId !== sessionId
+  const deferRemoteAttach = !visible && !!parseRemoteSessionKey(sessionId) && ctxRef.current?.sessionId !== sessionId
   // #782: terminal-fatal errors (e.g. TMUX_SESSION_NOT_FOUND) render as a
   // banner overlay rather than a `[error:CODE]` line on every WS reconnect.
   // null when there's no fatal error; an object { code, message, hint }
