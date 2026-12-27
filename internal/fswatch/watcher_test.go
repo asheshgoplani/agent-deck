@@ -328,3 +328,24 @@ func TestPollingInPlaceAppendInIdleDirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestPollingRestoredDirectoryMtime(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	w := newPollingWatcher(10 * time.Millisecond)
+	defer w.Close()
+	if err := w.Add(dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "restored.json")
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	awaitEvent(t, w, path, fsnotify.Create)
+}
