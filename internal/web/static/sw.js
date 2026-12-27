@@ -77,7 +77,7 @@ self.addEventListener("fetch", (event) => {
     return
   }
 
-  event.respondWith(handleShellAsset(req))
+  event.respondWith(handleShellAsset(req, url))
 })
 
 self.addEventListener("push", (event) => {
@@ -246,7 +246,7 @@ async function handleRuntimeRequest(req, pathname) {
   }
 }
 
-async function handleShellAsset(req) {
+async function handleShellAsset(req, url) {
   const cache = await caches.open(SHELL_CACHE)
   const cached = await cache.match(req)
   if (cached) {
@@ -255,7 +255,11 @@ async function handleShellAsset(req) {
 
   try {
     const fresh = await fetch(req)
-    if (fresh && fresh.status === 200 && !fresh.redirected) {
+    // Store build assets only: never a page, and never a URL carrying the auth token.
+    const cacheable =
+      (url.pathname.startsWith("/static/") || url.pathname === "/manifest.webmanifest") &&
+      !url.searchParams.has("token")
+    if (cacheable && fresh && fresh.status === 200 && !fresh.redirected) {
       cache.put(req, fresh.clone())
     }
     return fresh

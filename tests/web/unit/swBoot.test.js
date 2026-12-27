@@ -199,6 +199,35 @@ describe('sw.js: streaming bypass, deferred skipWaiting, and offline boot.js', (
     await pRedir
     expect(sw.stored.has('https://hub.example/static/redir.js')).toBe(false)
   })
+
+  it('caches only /static/ assets and the manifest, never another path or a URL with a token', async () => {
+    const sw = loadSW()
+    sw.setFetch(async () => new sw.FakeResponse('fresh', { status: 200 }))
+    const get = async (path) => {
+      let p = null
+      sw.listeners.fetch({
+        request: { method: 'GET', url: 'https://hub.example' + path, mode: 'cors', headers: new Headers() },
+        respondWith: (r) => { p = r },
+      })
+      const res = await p
+      await new Promise((r) => setTimeout(r, 0))
+      return res
+    }
+    for (const path of [
+      '/static/app/x.js',
+      '/manifest.webmanifest',
+      '/favicon.ico',
+      '/some/page.js',
+      '/static/app/y.js?token=secret',
+      '/manifest.webmanifest?token=secret',
+    ]) {
+      expect((await get(path)).body, path).toBe('fresh')
+    }
+    expect([...sw.stored.keys()].sort()).toEqual([
+      'https://hub.example/manifest.webmanifest',
+      'https://hub.example/static/app/x.js',
+    ])
+  })
 })
 
 describe('boot.js: one-reload-per-build guard', () => {
