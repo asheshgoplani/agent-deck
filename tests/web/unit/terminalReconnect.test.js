@@ -199,6 +199,23 @@ describe('terminalReconnect: mobile wake and pong deadline', () => {
     expect([sent.length, closed, connected, ctx.pongTimer, ctx.reconnectAttempt]).toEqual([0, 0, 0, null, 2])
   })
 
+  it('a CONNECTING or unattached ws waits while young and is replaced once past the connect limit, longer for a remote', async () => {
+    const { wakeTerminalConnection, WAKE_CONNECT_LIMIT_MS, WAKE_REMOTE_CONNECT_LIMIT_MS } = await reconnect()
+    const wake = ({ readyState, ageMs, remote = false }) => {
+      let connected = 0
+      const ws = { readyState, send: () => {}, close: () => {} }
+      const ctx = { ws, wsStartedAt: 1000, terminalAttached: false, wsReconnectEnabled: true, reconnectTimer: null, pongTimer: null }
+      return [wakeTerminalConnection(ctx, () => { connected += 1 }, { remote, now: 1000 + ageMs }), connected]
+    }
+    expect(WAKE_REMOTE_CONNECT_LIMIT_MS).toBeGreaterThan(WAKE_CONNECT_LIMIT_MS)
+    for (const readyState of [0, 1]) {
+      expect(wake({ readyState, ageMs: WAKE_CONNECT_LIMIT_MS - 1 })).toEqual(['pending', 0])
+      expect(wake({ readyState, ageMs: WAKE_CONNECT_LIMIT_MS })).toEqual(['reconnecting', 1])
+      expect(wake({ readyState, ageMs: WAKE_CONNECT_LIMIT_MS, remote: true })).toEqual(['pending', 0])
+      expect(wake({ readyState, ageMs: WAKE_REMOTE_CONNECT_LIMIT_MS, remote: true })).toEqual(['reconnecting', 1])
+    }
+  })
+
   for (const [name, readyState] of [['CLOSING', 2], ['CLOSED', 3]]) {
     it(`a ${name} ws still in ctx.ws reconnects right away instead of waiting for its close event`, async () => {
       const { wakeTerminalConnection } = await reconnect()

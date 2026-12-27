@@ -48,8 +48,8 @@ describe('TerminalPanel wake ping deadline', () => {
     globalThis.WebSocket = originalWebSocket
   })
 
-  // Mount, attach, then wake: returns the socket that got the wake ping.
-  async function attachAndWake() {
+  // Mount the panel for local session 'a': returns its first socket.
+  async function mount() {
     const { render, h: ph } = await import('preact')
     const { act } = await import('preact/test-utils')
     const state = await import('../../../internal/web/static/app/state.js')
@@ -59,7 +59,12 @@ describe('TerminalPanel wake ping deadline', () => {
     root = document.createElement('div'); document.body.appendChild(root)
     act(() => { render(ph(TerminalPanel, {}), root) })
     await vi.waitFor(() => expect(h.ws).toHaveLength(1))
-    const ws = h.ws[0]
+    return h.ws[0]
+  }
+
+  // Mount, attach, then wake: returns the socket that got the wake ping.
+  async function attachAndWake() {
+    const ws = await mount()
     ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'terminal_attached' }) })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     document.dispatchEvent(new Event('visibilitychange'))
@@ -94,16 +99,7 @@ describe('TerminalPanel wake ping deadline', () => {
 
   // Mount and attach with the open-time ping sent, as a real socket does on 'open'.
   async function attachWithOpenPing() {
-    const { render, h: ph } = await import('preact')
-    const { act } = await import('preact/test-utils')
-    const state = await import('../../../internal/web/static/app/state.js')
-    const { TerminalPanel } = await import('../../../internal/web/static/app/TerminalPanel.js')
-    state.sessionsSignal.value = [{ type: 'session', session: { id: 'a', title: 'a', status: 'running' } }]
-    state.selectedIdSignal.value = 'a'
-    root = document.createElement('div'); document.body.appendChild(root)
-    act(() => { render(ph(TerminalPanel, {}), root) })
-    await vi.waitFor(() => expect(h.ws).toHaveLength(1))
-    const ws = h.ws[0]
+    const ws = await mount()
     ws.emit('open', {})
     ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'terminal_attached' }) })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -160,6 +156,18 @@ describe('TerminalPanel wake ping deadline', () => {
     vi.advanceTimersByTime(3900)
     expect(h.ws).toHaveLength(1)
     vi.advanceTimersByTime(200)
+    expect(h.ws).toHaveLength(2)
+  })
+
+  it('a socket still CONNECTING since before the sleep is replaced on wake, a young one is kept', async () => {
+    const { WAKE_CONNECT_LIMIT_MS } = await import('../../../internal/web/static/app/terminalReconnect.js')
+    const ws = await mount()
+    ws.readyState = 0
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(h.ws).toHaveLength(1)
+    vi.advanceTimersByTime(WAKE_CONNECT_LIMIT_MS)
+    document.dispatchEvent(new Event('visibilitychange'))
     expect(h.ws).toHaveLength(2)
   })
 

@@ -49,6 +49,10 @@ export function shouldReattach(prev, next, halted) {
 }
 
 export const WAKE_PONG_TIMEOUT_MS = 4000
+// How long a socket may stay CONNECTING or unattached before a wake replaces
+// it. A remote attach waits on an SSH handshake, so it gets longer.
+export const WAKE_CONNECT_LIMIT_MS = 10000
+export const WAKE_REMOTE_CONNECT_LIMIT_MS = 30000
 
 export function clearTerminalPongTimer(ctx) {
   if (ctx && ctx.pongTimer) {
@@ -64,7 +68,7 @@ export function clearTerminalPongTimer(ctx) {
 export function wakeTerminalConnection(
   ctx,
   connectWS,
-  { cancelled = false, openState = 1, connectingState = 0, timeoutMs = WAKE_PONG_TIMEOUT_MS } = {},
+  { cancelled = false, openState = 1, connectingState = 0, timeoutMs = WAKE_PONG_TIMEOUT_MS, remote = false, now = Date.now() } = {},
 ) {
   if (cancelled || !ctx || !ctx.wsReconnectEnabled) return 'ignored'
   const reconnectNow = () => {
@@ -83,8 +87,13 @@ export function wakeTerminalConnection(
   }
   // Do not ping or tear down a socket that is still connecting or completing
   // its initial attach (for example a remote SSH handshake before the server
-  // starts its WS read loop).
-  if (ctx.ws.readyState === connectingState || !ctx.terminalAttached) return 'pending'
+  // starts its WS read loop), unless it has been at it since before the sleep.
+  if (ctx.ws.readyState === connectingState || !ctx.terminalAttached) {
+    const limit = remote ? WAKE_REMOTE_CONNECT_LIMIT_MS : WAKE_CONNECT_LIMIT_MS
+    if (now - (ctx.wsStartedAt || now) < limit) return 'pending'
+    reconnectNow()
+    return 'reconnecting'
+  }
   const ws = ctx.ws
   try { ws.send(JSON.stringify({ type: 'ping' })) } catch (_e) {
     clearTerminalPongTimer(ctx)

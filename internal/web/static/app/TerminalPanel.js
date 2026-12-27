@@ -412,6 +412,7 @@ export function TerminalPanel() {
       const ws = new WebSocket(wsURLForSession(sessionId, token, mobile))
       ws.binaryType = 'arraybuffer'
       ctx.ws = ws
+      ctx.wsStartedAt = Date.now()
 
       // PERF-E: extract handlers so each addEventListener call stays compact
       // and the { signal: controller.signal } option sits within a few chars
@@ -532,7 +533,7 @@ export function TerminalPanel() {
     function wakeTerminalWS() {
       // A hidden page waits for its visibilitychange wake (e.g. 'online' while hidden).
       if (document.visibilityState !== 'visible') return
-      wakeTerminalConnection(ctx, connectWS, { cancelled, openState: WebSocket.OPEN, connectingState: WebSocket.CONNECTING })
+      wakeTerminalConnection(ctx, connectWS, { cancelled, openState: WebSocket.OPEN, connectingState: WebSocket.CONNECTING, remote: !!parseRemoteSessionKey(sessionId) })
     }
     function onTerminalPageShow(event) {
       if (event.persisted) wakeTerminalWS()

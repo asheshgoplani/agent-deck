@@ -362,7 +362,7 @@ func TestTerminalPanelWakesWebSocketOnResume(t *testing.T) {
 	}
 	body := string(data)
 	for _, want := range []string{
-		`wakeTerminalConnection(ctx, connectWS, { cancelled, openState: WebSocket.OPEN, connectingState: WebSocket.CONNECTING })`,
+		`wakeTerminalConnection(ctx, connectWS, { cancelled, openState: WebSocket.OPEN, connectingState: WebSocket.CONNECTING, remote: !!parseRemoteSessionKey(sessionId) })`,
 		`clearTerminalPongTimer(ctx)`,
 		`window.addEventListener('online', wakeTerminalWS, { signal: controller.signal })`,
 		`window.addEventListener('pageshow', onTerminalPageShow, { signal: controller.signal })`,
