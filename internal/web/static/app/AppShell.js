@@ -394,6 +394,11 @@ export function AppShell() {
 
       const next = rows[Math.max(0, Math.min(rows.length - 1, idx + delta))]
       if (!next) return
+      // Clamped at the list end: re-selecting would mark an open remote row pending.
+      if (next.type === 'group' ? next.path === groupPath : next.id === sessionId) {
+        revealRow(next.key)
+        return
+      }
       // Only move the selection; do NOT switch to the terminal tab. Activating
       // the terminal hands focus to xterm.js, which swallows later keypresses
       // (issue #780 review). Enter is what opens.

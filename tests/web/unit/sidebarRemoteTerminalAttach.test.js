@@ -278,6 +278,30 @@ describe('Sidebar remote rows and the terminal WebSocket', () => {
     await vi.waitFor(() => expect(remoteSockets()).toHaveLength(1))
   })
 
+  it('j at the end of the list leaves an open remote session open and reconnectable', async () => {
+    const state = await import(statePath)
+    const uiState = await import(uiStatePath)
+    const { findByRole } = await renderShell()
+
+    press('j')
+    press('j')
+    press('Enter')
+    await vi.waitFor(() => expect(socketsFor('m-2')).toHaveLength(1))
+    press('j') // already the last row
+    expect(state.selectedIdSignal.value).toBe('remote:macbook:m-2')
+    expect(uiState.remotePendingSignal.value).toBe(null)
+    await settle()
+    expect(socketsFor('m-2')).toHaveLength(1)
+    expect(socketsFor('m-2')[0].closed).toBe(false)
+
+    // The remote closes the session; Reconnect must open a fresh socket.
+    act(() => socketsFor('m-2')[0].emit('message', { data: JSON.stringify({ type: 'status', event: 'session_closed' }) }))
+    fireEvent.click(await findByRole('button', { name: 'Reconnect' }))
+    await vi.waitFor(() => expect(socketsFor('m-2')).toHaveLength(2))
+    await settle()
+    expect(socketsFor('m-2')).toHaveLength(2)
+  })
+
   it('still attaches a local row as soon as it is selected, as before', async () => {
     const state = await import(statePath)
     state.sessionsSignal.value = [
