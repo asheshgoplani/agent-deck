@@ -19,7 +19,10 @@ test.describe('service worker SSE recovery', () => {
     expect(clearOutage.status()).toBe(200)
   })
 
-  test('existing menu and command-center streams recover after a transient outage', async ({ context, page, request }) => {
+  // replacedOnOnline ages the streams past the young-stream limit, so the
+  // 'online' fired by setOffline(false) replaces them before the outage.
+  async function streamsRecoverAfterTransientOutage({ context, page, request }, replacedOnOnline) {
+    if (replacedOnOnline) await page.clock.install()
     let serveOldWorker = true
     await context.route('**/sw.js', async (route) => {
       if (serveOldWorker) {
@@ -41,6 +44,9 @@ test.describe('service worker SSE recovery', () => {
       const nativeFetch = window.fetch.bind(window)
       window.__agentDeckAppSSE = []
       window.__agentDeckSSEProbeStatuses = []
+      // Registered before main.js, so its 'online' wake has run once this counts.
+      window.__agentDeckOnlineEvents = 0
+      window.addEventListener('online', () => { window.__agentDeckOnlineEvents += 1 })
       window.fetch = async (...args) => {
         const response = await nativeFetch(...args)
         const rawURL = typeof args[0] === 'string' ? args[0] : args[0]?.url
@@ -99,7 +105,18 @@ test.describe('service worker SSE recovery', () => {
     expect(apiFallback.status).toBe(503)
     expect(apiFallback.body.error.code).toBe('SERVER_UNAVAILABLE')
 
+    if (replacedOnOnline) {
+      await page.clock.fastForward(await page.evaluate(async () => (await import('/static/app/sseWake.js')).SSE_YOUNG_STREAM_MS))
+    }
     await context.setOffline(false)
+    // That 'online' wake replaces both streams once they are past the
+    // young-stream limit (a slow run, or replacedOnOnline). Either way the
+    // newest two are OPEN, and later counts are relative to them.
+    await page.waitForFunction(() => window.__agentDeckOnlineEvents > 0)
+    await page.waitForFunction(() =>
+      window.__agentDeckAppSSE.slice(-2).every(state => state.source.readyState === 1))
+    const base = await page.evaluate(() => window.__agentDeckAppSSE.length)
+    if (replacedOnOnline) expect(base).toBe(4)
 
     // Terminate both established response bodies, then return a transient
     // 503 to their native reconnect and to the app's readiness probe.
@@ -107,7 +124,7 @@ test.describe('service worker SSE recovery', () => {
     expect(outage.status()).toBe(200)
     expect((await outage.json()).disconnected).toBe(2)
     await expect.poll(
-      () => page.evaluate(() => window.__agentDeckAppSSE.slice(0, 2).map(state => state.source.readyState)),
+      () => page.evaluate(() => window.__agentDeckAppSSE.slice(-2).map(state => state.source.readyState)),
       { timeout: 5000 },
     ).toEqual([2, 2])
 
@@ -128,7 +145,7 @@ test.describe('service worker SSE recovery', () => {
     const statusUpdate = await request.post('/__fixture/session/sess-002/status?to=waiting')
     expect(statusUpdate.status()).toBe(204)
 
-    await page.waitForFunction(() => window.__agentDeckAppSSE.length === 4)
+    await page.waitForFunction(n => window.__agentDeckAppSSE.length === n, base + 2)
     await expect.poll(
       () => page.evaluate(() => window.__agentDeckAppSSE.slice(-2).map(state => state.source.readyState)),
       { timeout: 10000 },
@@ -179,6 +196,14 @@ test.describe('service worker SSE recovery', () => {
     expect(await page.evaluate(() => window.__agentDeckAppSSE.length)).toBe(stoppedCounts.sources)
     expect(await page.evaluate(() => window.__agentDeckSSEProbeStatuses.length)).toBe(stoppedCounts.probes)
     expect(await page.evaluate(() => window.__agentDeckAppSSE.slice(-2).map(state => state.source.readyState))).toEqual([2, 2])
+  }
+
+  test('existing menu and command-center streams recover after a transient outage', async ({ context, page, request }) => {
+    await streamsRecoverAfterTransientOutage({ context, page, request }, false)
+  })
+
+  test('streams replaced by a visible online wake still recover after a transient outage', async ({ context, page, request }) => {
+    await streamsRecoverAfterTransientOutage({ context, page, request }, true)
   })
 
   test('new native streams remain retryable when their first fetch is offline', async ({ context, page, request }) => {
