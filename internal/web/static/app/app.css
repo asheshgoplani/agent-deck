@@ -781,6 +781,8 @@ body[data-rail="hidden"] .rightrail { display: none; }
 .tweaks .th { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
 .tweaks .th .t { flex: 1; font-size: 12px; font-weight: 600; color: var(--text-hi); }
 .tweaks .tb { padding: 12px; display: flex; flex-direction: column; gap: 14px; }
+/* The three density choices stay on one line; other .seg-row users may wrap. */
+.tweaks .seg-row { flex-wrap: nowrap; max-width: none; }
 .tweaks label { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.06em; color: var(--muted); text-transform: uppercase; display: block; margin-bottom: 6px; }
 .swatch-row { display: flex; gap: 8px; }
 .swatch {

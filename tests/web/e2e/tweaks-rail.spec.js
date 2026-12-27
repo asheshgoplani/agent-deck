@@ -48,6 +48,20 @@ test.describe('tweaks panel (all viewports)', () => {
     await waitForTopbar(page)
   })
 
+  test('the density choices stay on one line', async ({ page }) => {
+    await openTweaks(page)
+    // Wide buttons, so the row is too long for the panel with any font.
+    await page.locator('.tweaks .seg-btn').evaluateAll(buttons => {
+      for (const b of buttons) b.style.minWidth = '180px'
+    })
+    const tops = []
+    for (const d of ['compact', 'balanced', 'comfortable']) {
+      const box = await page.locator(`[data-testid="tweaks-density-${d}"]`).boundingBox()
+      tops.push(Math.round(box.y))
+    }
+    expect(tops).toEqual([tops[0], tops[0], tops[0]])
+  })
+
   test('topbar gear opens the panel; × closes it', async ({ page }) => {
     await openTweaks(page)
     const panel = page.locator('[data-testid="tweaks-panel"]')
