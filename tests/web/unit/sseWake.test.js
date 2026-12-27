@@ -18,6 +18,16 @@ describe('sseWake.js: mobile vs desktop wake decisions', () => {
     expect(shouldRecycleSSESource({ readyState: 2 }, { kind: 'menu', connectionState: 'disconnected', force: true })).toBe(false)
   })
 
+  it('a visible online wake replaces OPEN streams that still say connected, unless they are young', () => {
+    const online = { connectionState: 'connected', replaceOpen: true, ageMs: SSE_YOUNG_STREAM_MS }
+    expect(shouldRecycleSSESource({ readyState: 1 }, { ...online, kind: 'menu' })).toBe(true)
+    expect(shouldRecycleSSESource({ readyState: 1 }, { ...online, kind: 'command-center' })).toBe(true)
+    expect(shouldRecycleSSESource({ readyState: 0 }, { ...online, kind: 'menu' })).toBe(true)
+    expect(shouldRecycleSSESource({ readyState: 1 }, { ...online, kind: 'menu', ageMs: SSE_YOUNG_STREAM_MS - 1 })).toBe(false)
+    expect(shouldRecycleSSESource({ readyState: 0 }, { ...online, kind: 'command-center', ageMs: SSE_YOUNG_STREAM_MS - 1 })).toBe(false)
+    expect(shouldRecycleSSESource({ readyState: 2 }, { ...online, kind: 'menu' })).toBe(false)
+  })
+
   it('uses 15s threshold on coarse-pointer mobile and 120s on desktop', () => {
     expect(isHiddenHideStale(14999, true)).toBe(false)
     expect(isHiddenHideStale(15000, true)).toBe(true)

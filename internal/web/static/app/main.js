@@ -154,18 +154,18 @@ function markSSEHealthy() {
   if (closedSSESources().length === 0) _sseRecoveryAttempt = 0
 }
 
-function wakeSSERecovery(force = false) {
+function wakeSSERecovery(force = false, replaceOpen = false) {
   if (!_menuSource && !_ccSource) return
   // Mobile browsers often leave suspended or broken SSE streams in CONNECTING
   // (or half-open OPEN across sleep/bfcache) instead of CLOSED. Recycle those
   // on wake so the topbar/footer status does not stay stuck on disconnected.
   const conn = connectionSignal.value
   const ageMs = (source) => Date.now() - _sseStartedAt.get(source)
-  if (shouldRecycleSSESource(_menuSource, { kind: 'menu', connectionState: conn, force, ageMs: ageMs(_menuSource) })) {
+  if (shouldRecycleSSESource(_menuSource, { kind: 'menu', connectionState: conn, force, replaceOpen, ageMs: ageMs(_menuSource) })) {
     _menuSource.close()
     connectionSignal.value = 'connecting'
   }
-  if (shouldRecycleSSESource(_ccSource, { kind: 'command-center', connectionState: conn, force, ageMs: ageMs(_ccSource) })) {
+  if (shouldRecycleSSESource(_ccSource, { kind: 'command-center', connectionState: conn, force, replaceOpen, ageMs: ageMs(_ccSource) })) {
     _ccSource.close()
   }
   if (closedSSESources(true).length === 0) return
@@ -308,7 +308,9 @@ export function startCommandCenterSSE() {
   // stream; we don't flip it here to avoid fighting the menu reconnect logic.
 }
 
-window.addEventListener('online', () => wakeSSERecovery(false))
+// After a network switch both streams can still say OPEN on a dead path; a
+// visible page replaces them (a hidden one waits for its visibilitychange).
+window.addEventListener('online', () => wakeSSERecovery(false, document.visibilityState === 'visible'))
 window.addEventListener('pageshow', (event) => {
   if (event.persisted) wakeSSERecovery(true)
 })

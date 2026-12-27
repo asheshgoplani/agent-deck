@@ -7,14 +7,18 @@ export const DESKTOP_STALE_HIDE_MS = 120000
 export const SSE_YOUNG_STREAM_MS = 10000
 
 // shouldRecycleSSESource reports whether a non-CLOSED EventSource should be
-// closed on wake so the recovery probe opens a fresh stream.
+// closed on wake so the recovery probe opens a fresh stream. replaceOpen (a
+// visible 'online': the network may have changed under an OPEN stream) also
+// replaces OPEN streams that are not young.
 export function shouldRecycleSSESource(
   source,
-  { kind, connectionState, force = false, ageMs = Infinity, connectingState = 0, closedState = 2 } = {},
+  { kind, connectionState, force = false, replaceOpen = false, ageMs = Infinity, connectingState = 0, closedState = 2 } = {},
 ) {
   if (!source || source.readyState === closedState) return false
   if (force) return true
-  if (source.readyState === connectingState) return ageMs >= SSE_YOUNG_STREAM_MS
+  const old = ageMs >= SSE_YOUNG_STREAM_MS
+  if (source.readyState === connectingState) return old
+  if (replaceOpen && old) return true
   return kind === 'menu' && connectionState !== 'connected'
 }
 

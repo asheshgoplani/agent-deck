@@ -342,7 +342,7 @@ test.describe('service worker SSE recovery', () => {
     ).toEqual(['/events/command-center', '/events/menu'])
   })
 
-  test('recycles stalled CONNECTING and bfcache-restored streams on wake while leaving healthy OPEN and young CONNECTING streams alone', async ({ page }) => {
+  test('recycles stalled CONNECTING, bfcache-restored and (on a visible online) old OPEN streams on wake, leaving healthy and young streams alone', async ({ page }) => {
     await page.addInitScript(() => {
       class ControlledEventSource {
         static CONNECTING = 0
@@ -423,6 +423,21 @@ test.describe('service worker SSE recovery', () => {
       () => page.evaluate(() => window.__controlledSSE.length),
       { timeout: 5000 },
     ).toBe(5)
+
+    // After a Wi-Fi to mobile data switch both streams can still say OPEN with
+    // the menu connected. A visible online wake replaces them, unless young.
+    await page.evaluate(() => {
+      window.__controlledSSE.findLast(s => new URL(s.url, location.href).pathname === '/events/menu').emit('open')
+      window.dispatchEvent(new Event('online'))
+    })
+    await page.waitForTimeout(150)
+    expect(await page.evaluate(() => window.__controlledSSE.length)).toBe(5)
+    await page.clock.fastForward(youngMs)
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await expect.poll(
+      () => page.evaluate(() => window.__controlledSSE.length),
+      { timeout: 5000 },
+    ).toBe(7)
   })
 
   test('a wake recycle refused by the server shows disconnected, not connecting', async ({ page }) => {
