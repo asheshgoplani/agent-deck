@@ -12,7 +12,10 @@ import { installTerminalTouch } from './terminalTouch.js'
 import { fitPreservingScroll } from './terminalFit.js'
 import { registerOsc52Handler, trackTerminalGestures } from './terminalClipboard.js'
 import { createTerminalLinkHandler, createPlainUrlLinkProvider, installModifierClickLinks } from './terminalLinks.js'
-import { observeSession, shouldReattach, sessionStartedSignal, noteSessionStarted } from './terminalReconnect.js'
+import {
+  observeSession, shouldReattach, sessionStartedSignal, noteSessionStarted,
+  wakeTerminalConnection, clearTerminalPongTimer,
+} from './terminalReconnect.js'
 import { parseRemoteSessionKey } from './phoneList.js'
 
 // xterm and its addons are ~145 KB gzipped and only needed once a session is
@@ -87,6 +90,7 @@ export function TerminalPanel({ visible = true } = {}) {
     const ctx = ctxRef.current
     if (!ctx) return
     if (ctx.reconnectTimer) clearTimeout(ctx.reconnectTimer)
+    clearTerminalPongTimer(ctx)
     if (ctx.ws) { ctx.ws.close(); ctx.ws = null }
     if (ctx.resizeObserver) ctx.resizeObserver.disconnect()
     if (ctx.controller) ctx.controller.abort()
@@ -262,6 +266,8 @@ export function TerminalPanel({ visible = true } = {}) {
       controller,
       decoder: new TextDecoder(),
       reconnectTimer: null,
+      pongTimer: null,
+      pingsOutstanding: 0,
       reconnectAttempt: 0,
       wsReconnectEnabled: true,
       terminalAttached: false,
@@ -408,6 +414,8 @@ export function TerminalPanel({ visible = true } = {}) {
     }
 
     function connectWS(reconnecting) {
+      clearTerminalPongTimer(ctx)
+      ctx.pingsOutstanding = 0
       if (ctx.ws) { ctx.ws.close(); ctx.ws = null }
       ctx.terminalAttached = false
       ctx.wsReconnectEnabled = true
@@ -416,6 +424,7 @@ export function TerminalPanel({ visible = true } = {}) {
       const ws = new WebSocket(wsURLForSession(sessionId, token, mobile))
       ws.binaryType = 'arraybuffer'
       ctx.ws = ws
+      ctx.wsStartedAt = Date.now()
 
       // PERF-E: extract handlers so each addEventListener call stays compact
       // and the { signal: controller.signal } option sits within a few chars
@@ -427,6 +436,7 @@ export function TerminalPanel({ visible = true } = {}) {
         ctx.reconnectAttempt = 0
         wsStateSignal.value = 'connected'
         ws.send(JSON.stringify({ type: 'ping' }))
+        ctx.pingsOutstanding += 1
       }
       function onWsMessage(event) {
         if (ctx.ws !== ws) return
@@ -435,6 +445,15 @@ export function TerminalPanel({ visible = true } = {}) {
             const payload = JSON.parse(event.data)
             const isRemoteSession = !!parseRemoteSessionKey(sessionId)
             if (payload.type === 'status') {
+              // Only the pong proves the server read the wake ping; output
+              // buffered before a sleep can still arrive on a dead socket.
+              // The server answers pings in order, so the deadline ends only
+              // when every ping sent on this socket has its pong (a late pong
+              // for the open-time ping must not satisfy a wake ping).
+              if (payload.event === 'pong') {
+                ctx.pingsOutstanding = Math.max(0, ctx.pingsOutstanding - 1)
+                if (ctx.pingsOutstanding === 0) clearTerminalPongTimer(ctx)
+              }
               if (payload.event === 'connected') {
                 readOnlySignal.value = !!payload.readOnly
                 if (terminal) terminal.options.disableStdin = !!payload.readOnly
@@ -499,6 +518,7 @@ export function TerminalPanel({ visible = true } = {}) {
       }
       function onWsClose() {
         if (ctx.ws !== ws) return
+        clearTerminalPongTimer(ctx)
         ctx.ws = null
         ctx.terminalAttached = false
         if (ctx.pendingRestartUntil && Date.now() <= ctx.pendingRestartUntil && !ctx.reattachQueued) {
@@ -521,6 +541,23 @@ export function TerminalPanel({ visible = true } = {}) {
       ws.addEventListener('error', onWsError, { signal: controller.signal })
       ws.addEventListener('close', onWsClose, { signal: controller.signal })
     }
+
+    function wakeTerminalWS() {
+      // A hidden page waits for its visibilitychange wake (e.g. 'online' while hidden).
+      if (document.visibilityState !== 'visible') return
+      wakeTerminalConnection(ctx, connectWS, { cancelled, openState: WebSocket.OPEN, connectingState: WebSocket.CONNECTING, remote: !!parseRemoteSessionKey(sessionId) })
+    }
+    function onTerminalPageShow(event) {
+      if (event.persisted) wakeTerminalWS()
+    }
+    function onTerminalVisibilityChange() {
+      if (document.visibilityState === 'visible') wakeTerminalWS()
+      // A probe pending at hide time must not fire while hidden or shorten the next wake's deadline.
+      else clearTerminalPongTimer(ctx)
+    }
+    window.addEventListener('online', wakeTerminalWS, { signal: controller.signal })
+    window.addEventListener('pageshow', onTerminalPageShow, { signal: controller.signal })
+    document.addEventListener('visibilitychange', onTerminalVisibilityChange, { signal: controller.signal })
 
     connectWS(false)
     if (!mobile) terminal.focus()
