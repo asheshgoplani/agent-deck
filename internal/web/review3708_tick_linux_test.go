@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -36,34 +35,29 @@ func TestReviewStaggeredRestore(t *testing.T) {
 	reviewOK(t, os.Mkdir(stage, 0700))
 	reviewOK(t, os.WriteFile(filepath.Join(stage, "status.json"), []byte(`{"headline":"restored"}`), 0600))
 	project := filepath.Join(dir, "agent-deck")
-	// Find a single real filesystem tick, without faking the stat or clock.
-	for i := 0; i < 30; i++ {
-		req := httptest.NewRequest("GET", "/api/command-center/status", nil)
-		resp := httptest.NewRecorder()
-		reviewOK(t, os.Chtimes(dir, stamp, stamp))
-		before, err := os.Stat(dir)
-		reviewOK(t, err)
-		srv.handleCommandCenterStatus(resp, req)
-		if resp.Code != 200 {
-			t.Fatal(resp.Code)
-		}
-		reviewOK(t, os.Rename(stage, project))
-		reviewOK(t, os.Chtimes(dir, stamp, stamp))
-		after, err := os.Stat(dir)
-		reviewOK(t, err)
-		if os.SameFile(before, after) && before.ModTime().Equal(after.ModTime()) && before.Sys().(*syscall.Stat_t).Ctim == after.Sys().(*syscall.Stat_t).Ctim {
-			loads := counted.polls.Load()
-			start := time.Now()
-			got := read()
-			elapsed := time.Since(start)
-			delta := counted.polls.Load() - loads
-			t.Logf("attempt %d, same directory, mtime and ctime, headline=%q, delivery after %v (%d scheduled loads)", i+1, got, elapsed, delta)
-			if delta != 1 || got != "restored" || elapsed > commandCenterPollInterval+250*time.Millisecond {
-				t.Error("missed first Command Center poll after restore")
-			}
-			return
-		}
-		reviewOK(t, os.Rename(project, stage))
+	req := httptest.NewRequest("GET", "/api/command-center/status", nil)
+	resp := httptest.NewRecorder()
+	reviewOK(t, os.Chtimes(dir, stamp, stamp))
+	before, err := os.Stat(dir)
+	reviewOK(t, err)
+	srv.handleCommandCenterStatus(resp, req)
+	if resp.Code != 200 {
+		t.Fatal(resp.Code)
 	}
-	t.Skip("could not fit restore and REST read into one filesystem tick")
+	reviewOK(t, os.Rename(stage, project))
+	reviewOK(t, os.Chtimes(dir, stamp, stamp))
+	after, err := os.Stat(dir)
+	reviewOK(t, err)
+	if !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("restore changed directory identity or mtime")
+	}
+	loads := counted.polls.Load()
+	start := time.Now()
+	got := read()
+	elapsed := time.Since(start)
+	delta := counted.polls.Load() - loads
+	t.Logf("same directory and mtime, headline=%q, delivery after %v (%d scheduled loads)", got, elapsed, delta)
+	if delta != 1 || got != "restored" || elapsed > commandCenterPollInterval+250*time.Millisecond {
+		t.Error("missed first Command Center poll after restore")
+	}
 }

@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
@@ -38,33 +37,29 @@ func TestReviewStaggeredHookRestore(t *testing.T) {
 	stage := filepath.Join(filepath.Dir(dir), "staging.json")
 	reviewOK(t, os.WriteFile(stage, []byte(`{"status":"waiting","event":"Stop"}`), 0600))
 	dest := filepath.Join(dir, "second.json")
-	for i := 0; i < 30; i++ {
-		req := httptest.NewRequest("GET", "/api/menu", nil)
-		resp := httptest.NewRecorder()
-		reviewOK(t, os.Chtimes(dir, stamp, stamp))
-		before, err := os.Stat(dir)
-		reviewOK(t, err)
-		srv.handleMenu(resp, req)
-		if resp.Code != 200 {
-			t.Fatal(resp.Code)
-		}
-		reviewOK(t, os.Rename(stage, dest))
-		reviewOK(t, os.Chtimes(dir, stamp, stamp))
-		after, err := os.Stat(dir)
-		reviewOK(t, err)
-		if os.SameFile(before, after) && before.ModTime().Equal(after.ModTime()) && before.Sys().(*syscall.Stat_t).Ctim == after.Sys().(*syscall.Stat_t).Ctim {
-			loads := counted.polls.Load()
-			start := time.Now()
-			got := read()
-			elapsed := time.Since(start)
-			delta := counted.polls.Load() - loads
-			t.Logf("attempt %d, same directory, mtime and ctime, status=%s, delivery after %v (%d scheduled loads)", i+1, got, elapsed, delta)
-			if delta != 1 || got != session.StatusWaiting || elapsed > menuEventsPollInterval+250*time.Millisecond {
-				t.Error("missed first menu poll after restore")
-			}
-			return
-		}
-		reviewOK(t, os.Rename(dest, stage))
+	req := httptest.NewRequest("GET", "/api/menu", nil)
+	resp := httptest.NewRecorder()
+	reviewOK(t, os.Chtimes(dir, stamp, stamp))
+	before, err := os.Stat(dir)
+	reviewOK(t, err)
+	srv.handleMenu(resp, req)
+	if resp.Code != 200 {
+		t.Fatal(resp.Code)
 	}
-	t.Skip("could not fit restore and REST read into one filesystem tick")
+	reviewOK(t, os.Rename(stage, dest))
+	reviewOK(t, os.Chtimes(dir, stamp, stamp))
+	after, err := os.Stat(dir)
+	reviewOK(t, err)
+	if !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+		t.Fatal("restore changed directory identity or mtime")
+	}
+	loads := counted.polls.Load()
+	start := time.Now()
+	got := read()
+	elapsed := time.Since(start)
+	delta := counted.polls.Load() - loads
+	t.Logf("same directory and mtime, status=%s, delivery after %v (%d scheduled loads)", got, elapsed, delta)
+	if delta != 1 || got != session.StatusWaiting || elapsed > menuEventsPollInterval+250*time.Millisecond {
+		t.Error("missed first menu poll after restore")
+	}
 }

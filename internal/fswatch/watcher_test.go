@@ -349,3 +349,25 @@ func TestPollingRestoredDirectoryMtime(t *testing.T) {
 	}
 	awaitEvent(t, w, path, fsnotify.Create)
 }
+
+func TestSharedListingRechecksAmbiguousChangeTime(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "restored"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().Add(-time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(dir, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Model an empty REST read just before a restore in the same clock tick.
+	// Use the exact same metadata for both observations on every filesystem.
+	cache := Listing{path: dir, info: info, readAt: changeTime(info)}
+	entries, err := cache.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "restored" {
+		t.Fatalf("first read after restore got %v, %v", entries, err)
+	}
+}
