@@ -340,6 +340,14 @@ describe('boot.js: one-reload-per-build guard', () => {
     expect(stats().reloads).toBe(0)
   })
 
+  it('bootApp reloads and does not load main.js when a live worker has a stale cache', async () => {
+    const { env, stats } = makeEnv({ keys: ['agentdeck-shell-old-1111111111111111'], controller: {} })
+    let mainLoaded = 0
+    await bootApp({ ...env, loadMain: () => { mainLoaded += 1; return 'loaded' } })
+    expect(stats().reloads).toBe(1)
+    expect(mainLoaded).toBe(0)
+  })
+
   it('loads main.js even when sessionStorage or caches getters throw SecurityError', async () => {
     const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
     const prevCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches')
