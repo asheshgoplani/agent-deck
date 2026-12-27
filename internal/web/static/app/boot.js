@@ -3,6 +3,9 @@
 export const RELOAD_KEY = 'agentdeck.swBuildReload'
 // Cap on register() + update() + the wait for the new worker to activate.
 const UPDATE_TIMEOUT_MS = 10000
+// A new worker still "installed" this long after reaching that state is held
+// back by another tab on the old worker; reload then instead of at the deadline.
+const INSTALLED_GRACE_MS = 1000
 
 function currentBuildTag() {
   try {
@@ -28,8 +31,9 @@ function defaultSessionStorage() {
   }
 }
 
-// Resolves once the new worker is activated (or controls the page), when
-// there is no new worker to wait for, or at the deadline. One deadline covers
+// Resolves once the new worker is activated (or controls the page), shortly
+// after it is installed without taking over, when there is no new worker to
+// wait for, or at the deadline. One deadline covers
 // register(), update() and the state wait, so a stalled script fetch cannot
 // keep main.js from loading; a late answer only reaches the finished guard.
 function waitForNewWorker(sw, timeoutMs) {
@@ -52,8 +56,13 @@ function waitForNewWorker(sw, timeoutMs) {
         await reg.update().catch(() => {})
         const worker = reg.installing || reg.waiting
         if (!worker || done) return finish()
+        let graceTimer
         const onState = () => {
           if (worker.state === 'activated' || worker.state === 'redundant') finish()
+          else if (worker.state === 'installed' && !graceTimer) {
+            graceTimer = setTimeout(finish, INSTALLED_GRACE_MS)
+            cleanup.push(() => clearTimeout(graceTimer))
+          }
         }
         worker.addEventListener('statechange', onState)
         cleanup.push(() => worker.removeEventListener('statechange', onState))

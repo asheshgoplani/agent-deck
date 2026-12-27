@@ -359,6 +359,37 @@ describe('boot.js: one-reload-per-build guard', () => {
     expect(statechange.size).toBe(0)
   })
 
+  it('stops waiting about 1 s after the new worker is installed but another tab keeps the old one', async () => {
+    // 'waiting': reg.waiting is already installed at registration; 'installing': it gets there later.
+    for (const at of ['waiting', 'installing']) {
+      const statechange = new Set()
+      const worker = {
+        state: at === 'waiting' ? 'installed' : 'installing',
+        addEventListener: (t, fn) => { if (t === 'statechange') statechange.add(fn) },
+        removeEventListener: (t, fn) => { statechange.delete(fn) },
+      }
+      const { env, stats } = makeEnv({ keys: ['agentdeck-shell-old-1111111111111111'] })
+      env.nav.serviceWorker.register = async () => ({
+        update: async () => {},
+        installing: at === 'installing' ? worker : null,
+        waiting: at === 'waiting' ? worker : null,
+      })
+      env.timeoutMs = 5000
+      const done = upgradeStaleServiceWorker(env)
+      if (at === 'installing') {
+        await new Promise((r) => setTimeout(r, 20))
+        worker.state = 'installed'
+        for (const fn of [...statechange]) fn()
+      }
+      // "installed" alone does not end the wait early.
+      await new Promise((r) => setTimeout(r, 500))
+      expect(stats().reloads, at).toBe(0)
+      expect(await Promise.race([done, new Promise((r) => setTimeout(() => r('still waiting'), 1500))]), at).toBe(true)
+      expect(stats().reloads, at).toBe(1)
+      expect(statechange.size, at).toBe(0)
+    }
+  })
+
   it('skips reload when sessionStorage.setItem throws so a reload loop cannot occur', async () => {
     const { env, stats } = makeEnv({ keys: ['agentdeck-shell-old-1111111111111111'] })
     env.storage = {
