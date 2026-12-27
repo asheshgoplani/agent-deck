@@ -11,13 +11,8 @@ import (
 
 const freshProcessEnv = "AGENTDECK_TEST_3634_FRESH_SOCKET"
 
-// TestIssue3634_FreshProcess runs in a child of the test below: a process
-// that never had an answer from the server, on a host without the kernel
-// socket table.
-func TestIssue3634_FreshProcess(t *testing.T) {
-	if os.Getenv(freshProcessEnv) == "" {
-		t.Skip("child of TestIssue3634_FreshProcessCannotTellBusyFromDead")
-	}
+func checkFreshSocket(t *testing.T) {
+	t.Helper()
 	// TestMain isolates TMUX_TMPDIR on each re-exec. Build the fixture here.
 	socket, _ := refusingSocketOnly(t)
 	hideKernelSocketTable(t)
@@ -28,7 +23,11 @@ func TestIssue3634_FreshProcess(t *testing.T) {
 // No pid and no listing are registered by hand here, so nothing hides what a
 // just started agent-deck really knows (#3634).
 func TestIssue3634_FreshProcessCannotTellBusyFromDead(t *testing.T) {
-	cmd := exec.Command(os.Args[0], "-test.run=^TestIssue3634_FreshProcess$", "-test.v")
+	if os.Getenv(freshProcessEnv) == "1" {
+		checkFreshSocket(t)
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestIssue3634_FreshProcessCannotTellBusyFromDead$", "-test.v")
 	cmd.Env = append(os.Environ(), freshProcessEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {

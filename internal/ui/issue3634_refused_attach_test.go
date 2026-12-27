@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,9 +9,10 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
-	"github.com/asheshgoplani/agent-deck/internal/testutil"
+
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -48,7 +50,45 @@ func refusingTmuxSocketForUI(t *testing.T) string {
 	if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: filepath.Join(dir, socket)}); err != nil {
 		t.Fatal(err)
 	}
-	tmux.RecordServerPID(socket, testutil.PrivateTmuxServerPID(t))
+	// Use a real private server for the earlier successful capture. Redirect
+	// only the capture client so the refusing socket keeps its original inode.
+	bin, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := filepath.Join(tmp, "capture.sock")
+	run := func(args ...string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return exec.CommandContext(ctx, bin, append([]string{"-S", live, "-f", "/dev/null"}, args...)...).Run()
+	}
+	var panes []*tmux.Session
+	for _, name := range []string{"work", "other"} {
+		if err := run("new-session", "-d", "-s", name, "sleep 120"); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = run("kill-session", "-t", "="+name) })
+		panes = append(panes, &tmux.Session{Name: name, SocketName: socket})
+	}
+	t.Setenv("AD_CAPTURE_TMUX", bin)
+	t.Setenv("AD_CAPTURE_SOCKET", live)
+	client := filepath.Join(tmp, "capture-client")
+	const script = `#!/bin/sh
+[ "$1" = "-u" ] && shift
+[ "$1" = "-L" ] && [ "$2" = "i3634u" ] || exit 2
+shift 2
+exec "$AD_CAPTURE_TMUX" -u -S "$AD_CAPTURE_SOCKET" "$@"
+`
+	if err := os.WriteFile(client, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	tmux.SetSocketBinaries(map[string]string{socket: client})
+	t.Cleanup(func() { tmux.SetSocketBinaries(nil) })
+	got := tmux.PrimePaneCaptures(panes)
+	tmux.SetSocketBinaries(nil)
+	if got != len(panes) {
+		t.Fatalf("primed %d of %d panes", got, len(panes))
+	}
 	tmux.ResetSocketSessionCacheForTest()
 	t.Cleanup(tmux.ResetSocketSessionCacheForTest)
 	return socket

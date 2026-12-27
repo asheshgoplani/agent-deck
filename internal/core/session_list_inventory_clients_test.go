@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -20,7 +21,7 @@ import (
 func TestSessionListAsksEachSocketForItsInventoryWithOneClient(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("LIST_BUDGET", dir)
-	const profile = "_core_list_inventory"
+	profile := fmt.Sprintf("_core_list_inventory_%d", time.Now().UnixNano())
 	var instances []*session.Instance
 	var names strings.Builder
 	for j := 0; j < 3; j++ {

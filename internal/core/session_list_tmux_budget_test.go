@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -56,7 +57,7 @@ func TestSessionListLiveTmuxCallsDoNotScaleWithSessions(t *testing.T) {
 		t.Helper()
 		dir := t.TempDir()
 		t.Setenv("LIST_BUDGET", dir)
-		profile := fmt.Sprintf("_core_list_budget_%d", n)
+		profile := fmt.Sprintf("_core_list_budget_%d_%d", n, time.Now().UnixNano())
 		instances := make([]*session.Instance, 0, n)
 		var names strings.Builder
 		for j := 0; j < n; j++ {
