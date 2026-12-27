@@ -142,7 +142,7 @@ describe('TerminalPanel wake ping deadline', () => {
   it('a second wake ping gets its own full deadline', async () => {
     const ws = await attachAndWake()
     vi.advanceTimersByTime(3700)
-    document.dispatchEvent(new Event('visibilitychange')) // e.g. 'online' right after the screen came on
+    window.dispatchEvent(new Event('online')) // the radio reassociates right after the screen came on
     vi.advanceTimersByTime(150)
     ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'pong' }) }) // pong for the first ping
     vi.advanceTimersByTime(3000)
