@@ -1,6 +1,8 @@
-// e2e/service-worker-recovery.spec.js -- network-loss recovery through the
-// production service worker. EventSource only retries network failures; a
-// synthetic HTTP error permanently closes the stream.
+// e2e/service-worker-recovery.spec.js -- network-loss recovery alongside the
+// production service worker. sw.js lets EventSource streams (/events/* and
+// any Accept: text/event-stream) bypass it to the network, so EventSource only
+// retries native network failures and never pins an upgraded worker in
+// "waiting".
 
 import { test, expect } from '@playwright/test'
 import { expandSeededCollapsedGroups } from '../helpers/seededSidebar.js'
@@ -220,6 +222,55 @@ test.describe('service worker SSE recovery', () => {
         )
     }, RECOVERED_TITLE)
     await page.evaluate(() => window.__offlineNativeSSE.forEach(state => state.source.close()))
+  })
+
+  test('an upgraded worker activates while the app streams are open', async ({ context, page }) => {
+    // A byte-changed copy of the production worker plays the running build;
+    // the unmodified production worker is the upgrade.
+    let servePreviousBuild = true
+    await context.route('**/sw.js', async (route) => {
+      if (!servePreviousBuild) return route.continue()
+      const response = await route.fetch()
+      await route.fulfill({ response, body: (await response.text()) + '\n// previous build\n' })
+    })
+    await page.addInitScript(() => {
+      const NativeEventSource = window.EventSource
+      window.__agentDeckAppSSE = []
+      window.EventSource = new Proxy(NativeEventSource, {
+        construct(Target, args) {
+          const source = new Target(...args)
+          window.__agentDeckAppSSE.push(source)
+          return source
+        },
+      })
+    })
+
+    await page.goto('/')
+    await page.evaluate(async () => { await navigator.serviceWorker.ready })
+    await page.reload()
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null)
+    // main.js opened its streams while this worker controls the page.
+    await page.waitForFunction(() =>
+      window.__agentDeckAppSSE.length === 2 &&
+      window.__agentDeckAppSSE.every(source => source.readyState === EventSource.OPEN),
+    )
+
+    servePreviousBuild = false
+    const upgrade = await page.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration('/')
+      const previous = registration.active
+      await registration.update()
+      const deadline = Date.now() + 5000
+      while (registration.active === previous && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+      return {
+        activated: registration.active !== previous,
+        installing: registration.installing ? registration.installing.state : null,
+        waiting: registration.waiting ? registration.waiting.state : null,
+      }
+    })
+    expect(upgrade).toEqual({ activated: true, installing: null, waiting: null })
   })
 
   test('permanent auth failures wait for a browser wake before retrying', async ({ page, request }) => {
