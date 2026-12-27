@@ -532,7 +532,7 @@ export function TerminalPanel() {
     function wakeTerminalWS() {
       // A hidden page waits for its visibilitychange wake (e.g. 'online' while hidden).
       if (document.visibilityState !== 'visible') return
-      wakeTerminalConnection(ctx, connectWS, { cancelled, openState: WebSocket.OPEN })
+      wakeTerminalConnection(ctx, connectWS, { cancelled, openState: WebSocket.OPEN, connectingState: WebSocket.CONNECTING })
     }
     function onTerminalPageShow(event) {
       if (event.persisted) wakeTerminalWS()
