@@ -60,6 +60,7 @@ type Result struct {
 // Service checks, limits, audits and runs assistant tool calls. It is
 // shared by the stdio MCP server, the HTTP MCP endpoint and the JSON API.
 type Service struct {
+	grok   *GrokPolicy // only the dedicated OAuth listener
 	Store  *Store
 	Exec   Executor
 	Limits Limits
@@ -187,7 +188,7 @@ func (s *Service) Call(ctx context.Context, rec Record, name string, rawArgs jso
 		return Result{Err: &CallError{Code: code, Message: msg, Hint: hint}}
 	}
 
-	tool, ok := LookupTool(name)
+	tool, ok := s.lookupTool(name)
 	// Every call, refused or not, spends from the token's budget first, so
 	// a token cannot flood the audit log with unknown-tool, bad-argument or
 	// scope-missing calls.
@@ -212,6 +213,9 @@ func (s *Service) Call(ctx context.Context, rec Record, name string, rawArgs jso
 	} else if title, _ := args.str("title"); title != "" && tool.Name == ToolLaunchSession {
 		entry.Session = clip(title, 256)
 	}
+	if s.grok != nil && !grokAllows(tool, rec) {
+		return deny(CodeScopeMissing, "not granted to Grok Bot", "Ask the owner to handle this locally.")
+	}
 	if tool.Scope != "" && !HasScope(rec.Scopes, tool.Scope) {
 		return deny(CodeScopeMissing,
 			fmt.Sprintf("scope %q missing: this connection (%s) has %s", tool.Scope, rec.Name, ScopeList(rec.Scopes)),
@@ -223,11 +227,24 @@ func (s *Service) Call(ctx context.Context, rec Record, name string, rawArgs jso
 
 	// After the scope and read-only checks, so a refused call reports why
 	// it is refused rather than a stray argument.
+	if s.grok != nil && tool.Write {
+		if args["instance"] != s.grok.instance() {
+			return deny(CodeInvalid, "wrong or missing instance; check whoami", "")
+		}
+		delete(args, "instance")
+	}
 	if err := args.onlyKnown(tool); err != nil {
 		return deny(CodeInvalid, err.Error(), "")
 	}
 
-	data, _, err := s.runTool(ctx, rec, tool, args)
+	if s.grok != nil {
+		var err error
+		ctx, err = s.grok.guard(ctx, tool, args)
+		if err != nil {
+			return deny(CodeInvalid, err.Error(), "Escalate to the owner; do not try to bypass this refusal.")
+		}
+	}
+	data, ref, err := s.runTool(ctx, rec, tool, args)
 	if err != nil {
 		var inv invalidArgs
 		if errors.As(err, &inv) {
@@ -239,6 +256,39 @@ func (s *Service) Call(ctx context.Context, rec Record, name string, rawArgs jso
 	}
 	entry.Allowed = true
 	s.writeAudit(entry)
+	if s.grok != nil {
+		m, ok := data.(map[string]any)
+		if !ok {
+			m = map[string]any{"result": data}
+		}
+		m["instance"] = s.grok.instance()
+		m["profile"] = rec.Profile
+		if s.grok.Routine && tool.Write {
+			if tool.Name == ToolLaunchSession {
+				// runTool returns the requested title for launches. Only the
+				// CLI receipt identifies the session it actually created.
+				ref, _ = m["session_id"].(string)
+			}
+			state := NewGrokState(s.Store, s.grok.Profile)
+			if err := state.markManaged(rec.CreatedAt, ref, entry.TS); err != nil {
+				// The command already succeeded. Never invite a duplicate send.
+				assistantLog.Warn("grok_routine_enrollment_failed", "error", err)
+				m["notification_warning"] = "Could not enable Grok Routine notifications. Do not repeat the action."
+			}
+		}
+		if tool.Name == ToolWhoami {
+			var names []string
+			for _, t := range s.grok.tools(rec) {
+				names = append(names, t.Name)
+			}
+			m["tools"] = names
+			if HasScope(rec.Scopes, ScopeSend) || HasScope(rec.Scopes, ScopeLaunch) {
+				m["agents"], m["projects"] = s.grok.Agents, s.grok.Projects
+				m["all_projects"] = s.grok.AllProjects
+			}
+		}
+		return Result{Data: m}
+	}
 	if text, ok := data.(string); ok {
 		return Result{Text: text}
 	}

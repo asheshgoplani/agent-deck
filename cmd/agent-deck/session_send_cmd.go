@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/asheshgoplani/agent-deck/internal/assistant"
 	"github.com/asheshgoplani/agent-deck/internal/health"
 	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -272,6 +273,14 @@ func handleSessionSend(profile string, args []string) {
 		exitCLI(1)
 		return // unreachable, satisfies staticcheck SA5011
 	}
+	grok, err := assistant.CheckGrokSendTarget(storage.Profile(), inst)
+	if err != nil {
+		out.ErrorWithData(err.Error()+"; nothing was typed", ErrCodeInvalidOperation, map[string]any{
+			"delivery": "grok_target_refused", "untyped": true, "final": true,
+		})
+		exitCLI(1)
+		return
+	}
 	if fire != nil {
 		fire.sessionID = inst.ID
 		// A muted trigger's send is accepted and logged, never typed. The
@@ -375,7 +384,7 @@ func handleSessionSend(profile string, args []string) {
 			if *noTag {
 				ledgerSender = "" // --no-tag: never attributed to an inherited session
 			}
-			if queueSend(profile, storage, inst, message, copies, tagged, ledgerSender, *requireInputPrompt, *ignoreBudget, *idempotencyKey, "", out) { // exits on failure
+			if queueSend(profile, storage, inst, message, copies, tagged, ledgerSender, *requireInputPrompt, *ignoreBudget, *idempotencyKey, "", grok.QueuedTarget, out) { // exits on failure
 				fire.skip()
 				return
 			}
@@ -590,7 +599,7 @@ func handleSessionSend(profile string, args []string) {
 		if *noTag {
 			ledgerSender = ""
 		}
-		queueSend(profile, storage, inst, message, nil, tagged, ledgerSender, false, *ignoreBudget, "", why, out)
+		queueSend(profile, storage, inst, message, nil, tagged, ledgerSender, false, *ignoreBudget, "", why, grok.QueuedTarget, out)
 		recordSent()
 		fire.record(triggers.OutcomeQueued)
 	}
@@ -738,6 +747,7 @@ func handleSessionSend(profile string, args []string) {
 	// Both modes run the composer-draft guard (issue #1409) and submit
 	// verification with a machine-checkable delivery status (issue #1413).
 	tun := sendTuning(*noWait, *requireInputPrompt)
+	tun.steer = grok.Steer
 	// Named as the origin if this send's text is ever left in the target's
 	// input box (see describeBlockedComposer).
 	tun.residueSender = residueSenderFor(senderID, *noTag, *queueWorker)
@@ -1613,6 +1623,7 @@ func (r sendDeliveryResult) jsonFields() map[string]interface{} {
 // tests can shrink them and production paths share one definition.
 type sendExecTuning struct {
 	requireInputPrompt bool
+	steer              bool // explicit Grok steering: accept a verified busy composer
 	// guardTypedLegOnly lets a guarded send take the Claude messaging
 	// socket when send_transport selects it (issue #3389): the guard then
 	// covers only the typed leg, which a socket refusal still falls back to.
@@ -1734,9 +1745,13 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 	// retry, goes through the input gate: one pinned pane, captured and
 	// judged immediately before each batch (send.Gated, PR #3619). The
 	// readiness wait that ran before this function can be 300 ms old.
-	target = session.GatedPane(target, tool)
+	gated := session.GatedPane(target, tool)
+	if tun.steer && tun.requireInputPrompt {
+		gated.AllowOpenCodeSteering()
+	}
+	target = gated
 	if tun.requireInputPrompt {
-		guard := &promptGuardTarget{sendRetryTarget: target, tool: tool}
+		guard := &promptGuardTarget{sendRetryTarget: target, tool: tool, steer: tun.steer}
 		target = guard
 		tun.retry.promptGuard = guard
 	}

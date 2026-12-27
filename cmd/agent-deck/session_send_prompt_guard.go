@@ -72,6 +72,7 @@ var numberedOption = regexp.MustCompile(`^\s+\d+\.\s+\S`)
 type promptGuardTarget struct {
 	sendRetryTarget
 	tool         string
+	steer        bool
 	typedBatches int
 	refused      bool
 	menuOpen     bool
@@ -127,6 +128,25 @@ func (g *promptGuardTarget) check(raw string, captureErr error) error {
 // shown prompt suggestion passes; the typed text check then holds Enter
 // until our message has replaced it.
 func (g *promptGuardTarget) busyComposerRefusal(raw string) string {
+	if g.steer && !session.IsClaudeCompatible(g.tool) {
+		// HasPrompt deliberately excludes live turns. Steering still requires
+		// positive evidence of a harness composer, never a shell or fallback.
+		family := session.InputGateTool(g.tool)
+		content := tmux.StripANSI(raw)
+		switch family {
+		case send.GateOpenCode, "opencode2":
+			if send.OpenCodeSteerReady(content) {
+				return ""
+			}
+		case send.GateShell, send.GateCustom:
+			return send.ComposerCodeBusy
+		default:
+			if send.ComposerAtInput(family, content) {
+				return ""
+			}
+		}
+		return send.ComposerCodeBusy
+	}
 	// The composer parser is Claude's, whatever other harness may queue.
 	if !session.IsClaudeCompatible(g.tool) || !session.AcceptsInputWhileBusy(g.tool) {
 		return send.ComposerCodeBusy

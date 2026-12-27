@@ -112,7 +112,7 @@ var completionTree = []completionNode{
 	{
 		name: "connect",
 		// Subcommands, then the assistant kinds `connect <assistant>` takes.
-		subs: append([]string{"list", "revoke", "audit", "serve", "test"}, assistant.KindIDs()...),
+		subs: append([]string{"list", "revoke", "audit", "serve", "test", "grok-bot"}, assistant.KindIDs()...),
 	},
 	{name: "debug-dump"},
 	{name: "perf"},

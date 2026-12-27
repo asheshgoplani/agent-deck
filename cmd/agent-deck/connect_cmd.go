@@ -46,6 +46,7 @@ func printConnectHelp() {
 	fmt.Println("  --json          Print the connection as JSON (token, config, guide)")
 	fmt.Println()
 	fmt.Println("Commands:")
+	fmt.Println("  connect grok-bot <serve|pair|status|revoke>  Private Grok Bot MCP over OAuth")
 	fmt.Println("  connect list [--json]                  List connected assistants and their scopes")
 	fmt.Println("  connect revoke <name>                  Revoke a token (effective on its next call)")
 	fmt.Println("  connect audit [--name N] [-n 50] [--json]  Show recent assistant calls")
@@ -86,6 +87,11 @@ func handleConnect(profile string, args []string) {
 			return
 		case "test":
 			handleConnectTest(args[1:])
+			return
+		case "grok-bot":
+			if err := runGrokBot(profile, args[1:]); err != nil {
+				connectFail(false, err.Error())
+			}
 			return
 		}
 	}

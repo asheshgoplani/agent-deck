@@ -16,7 +16,7 @@ func TestEnqueue_WritesAQueuedRecord(t *testing.T) {
 	now := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
 	rec, err := Enqueue("p", dir, Send{
 		SessionID: "s1", SessionTitle: "target", Tool: "claude", ClaudeSessionID: "c1", Running: true,
-		Message: "hello", Images: []string{"/tmp/a.png"}, RequireInputPrompt: true,
+		Message: "hello", Images: []string{"/tmp/a.png"}, RequireInputPrompt: true, GrokTarget: `{"ID":"s1"}`,
 		Sender: "cli", Deadline: now.Add(DefaultRetryBudget),
 	}, now)
 	if err != nil {
@@ -33,7 +33,7 @@ func TestEnqueue_WritesAQueuedRecord(t *testing.T) {
 	if got.SessionID != "s1" || got.SessionTitle != "target" || got.Tool != "claude" || got.ClaudeSessionID != "c1" {
 		t.Fatalf("target fields = %+v", got)
 	}
-	if got.Message != "hello" || len(got.Images) != 1 || !got.RequireInputPrompt || got.Sender != "cli" {
+	if got.Message != "hello" || len(got.Images) != 1 || !got.RequireInputPrompt || got.Sender != "cli" || got.GrokTarget != `{"ID":"s1"}` {
 		t.Fatalf("send fields = %+v", got)
 	}
 	if got.CreatedAt != stamp || got.UpdatedAt != stamp || got.Deadline != now.Add(DefaultRetryBudget).Format(time.RFC3339Nano) {

@@ -530,7 +530,7 @@ func snippetHTTP(c *Connection) string {
 		"# GET  " + base + "/sessions/ID/output\n" +
 		"# POST " + base + "/sessions/ID/send     {\"message\": \"...\"}           (send)\n" +
 		"# POST " + base + "/sessions/ID/approve  {\"choice\": \"once\"}          (approve)\n" +
-		"# POST " + base + "/sessions             {\"path\",\"title\",\"tool\",\"message\"}  (launch)\n"
+		"# POST " + base + "/sessions             {\"path\",\"title\",\"tool\",\"group\",\"message\"}  (launch)\n"
 }
 
 // --- context prompt ----------------------------------------------------------
@@ -543,7 +543,7 @@ var toolLines = []string{
 	"read_output {session}: the last answer of that session's agent (read)",
 	"send_message {session, message}: type a message into a session (send)",
 	"approve {session, choice?}: answer a visible approval prompt (approve)",
-	"launch_session {path, title, tool?, message?}: start a new session (launch)",
+	"launch_session {path, title, tool?, group?, message?}: start a new session (launch)",
 }
 
 // rules are the safety rules every connection carries. example is a

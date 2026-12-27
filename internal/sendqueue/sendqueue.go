@@ -79,6 +79,7 @@ type Record struct {
 	Tool               string   `json:"tool,omitempty"`
 	Message            string   `json:"message"`
 	RequireInputPrompt bool     `json:"require_input_prompt,omitempty"`
+	GrokTarget         string   `json:"grok_target,omitempty"` // exact local delivery constraints, never credentials
 	Images             []string `json:"images,omitempty"`
 	CreatedAt          string   `json:"created_at"`
 	UpdatedAt          string   `json:"updated_at"`

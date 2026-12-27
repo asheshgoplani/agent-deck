@@ -95,7 +95,10 @@ func (b BinaryExecutor) Run(ctx context.Context, profile string, args []string, 
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, b.Path, full...) //nolint:gosec // G204: fixed binary, argv built from validated tool arguments, no shell
-	cmd.Env = childenv.ForSelfReexec(TokenEnvVar)
+	cmd.Env = childenv.ForSelfReexec(TokenEnvVar, GrokTargetEnv)
+	if guard, ok := ctx.Value(grokTargetKey{}).(string); ok {
+		cmd.Env = append(cmd.Env, GrokTargetEnv+"="+guard)
+	}
 	cmd.Stdin = bytes.NewReader(stdin)
 	stdout := &cappedBuffer{limit: maxCapture}
 	stderr := &cappedBuffer{limit: 64 << 10}

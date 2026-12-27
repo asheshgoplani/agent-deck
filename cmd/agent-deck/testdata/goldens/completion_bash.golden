@@ -39,7 +39,7 @@ _agent_deck_completion() {
     case "$cmd" in
         connect)
             if ((cword == start + 1)); then
-                COMPREPLY=($(compgen -W 'list revoke audit serve test any hermes openclaw grok claude chatgpt codex slack telegram mcp http' -- "$cur"))
+                COMPREPLY=($(compgen -W 'list revoke audit serve test grok-bot any hermes openclaw grok claude chatgpt codex slack telegram mcp http' -- "$cur"))
                 return 0
             fi
             sub=${words[start+1]}

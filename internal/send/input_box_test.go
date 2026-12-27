@@ -332,6 +332,30 @@ func TestOpenCodeDialogOverOurText(t *testing.T) {
 	}
 }
 
+func TestOpenCodeSteeringChecksPastedText(t *testing.T) {
+	raw, err := os.ReadFile("testdata/input_boxes/opencode-80-work1.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const message = "change direction"
+	for _, tc := range []struct {
+		echo      string
+		wantEnter bool
+	}{
+		{message, true},
+		{"", false},
+		{"other draft " + message, false},
+	} {
+		pane := &boxPane{before: string(raw), after: fillOpenCodeBox(t, string(raw), []string{tc.echo})}
+		gate := Gated(pane, GateOpenCode).SetEchoWait(time.Millisecond)
+		gate.AllowOpenCodeSteering()
+		err := gate.SendKeysAndEnter(message)
+		if (err == nil) != tc.wantEnter || len(pane.sent) == 0 || pane.sent[0] != message || slices.Contains(pane.sent, "Enter") != tc.wantEnter {
+			t.Errorf("echo %q: keys %q, error %v", tc.echo, pane.sent, err)
+		}
+	}
+}
+
 // The fold marker of a one-line paste does not stand for a short message.
 func TestOpenCodeFoldMarkerOfAShortMessage(t *testing.T) {
 	raw, err := os.ReadFile("testdata/input_boxes/opencode-80-rest.txt")
