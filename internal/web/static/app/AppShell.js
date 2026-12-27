@@ -30,7 +30,7 @@ import {
 } from './state.js'
 import {
   activeTabSignal, paletteOpenSignal, tweaksOpenSignal,
-  railSignal, profileSignal, groupExpandedSignal,
+  railSignal, profileSignal, groupExpandedSignal, remotePendingSignal,
 } from './uiState.js'
 import { ConfirmDialog } from './ConfirmDialog.js'
 import { GroupNameDialog } from './GroupNameDialog.js'
@@ -393,6 +393,8 @@ export function AppShell() {
       // (issue #780 review). Enter is what opens.
       if (next.type === 'group') selectGroup(next.path)
       else selectSession(next.id)
+      // A remote row's terminal waits for Enter (selectSession just cleared this).
+      if (next.type === 'session' && parseRemoteSessionKey(next.id)) remotePendingSignal.value = next.id
       revealRow(next.key)
     }
 
@@ -514,6 +516,7 @@ export function AppShell() {
           activeTabSignal.value = 'terminal'
         } else if (remoteRowSelected()) {
           e.preventDefault()
+          remotePendingSignal.value = null
           activeTabSignal.value = 'terminal'
         }
       } else if (e.key === 'n' && mutationsEnabledSignal.value) {

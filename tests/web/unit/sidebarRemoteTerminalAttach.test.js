@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render } from '@testing-library/preact'
 import { html } from 'htm/preact'
 
+const xterm = vi.hoisted(() => ({ focus: 0 }))
+
 const statePath = '../../../internal/web/static/app/state.js'
 const uiStatePath = '../../../internal/web/static/app/uiState.js'
 
@@ -20,7 +22,7 @@ vi.mock('../../../internal/web/static/app/paneRegistry.js', async () => {
   return {
     WEB_CAPABILITIES: new Set(),
     PANES: {},
-    tabStrip: () => [],
+    tabStrip: () => [{ id: 'fleet', label: 'Fleet' }, { id: 'terminal', label: 'Terminal' }],
     resolvePane: (id) => ({ component: id === 'terminal' ? TerminalPane : () => null, props: {} }),
   }
 })
@@ -33,7 +35,7 @@ vi.mock('@xterm/xterm', () => {
       // Any other xterm API the panel touches is a harmless no-op disposable.
       return new Proxy(this, { get: (t, k) => (k in t ? t[k] : () => ({ dispose() {} })) })
     }
-    loadAddon() {} open() {} focus() {} write() {} onData() { return { dispose() {} } }
+    loadAddon() {} open() {} focus() { xterm.focus += 1 } write() {} onData() { return { dispose() {} } }
     onResize() { return { dispose() {} } } attachCustomKeyEventHandler() {}
     registerLinkProvider() { return { dispose() {} } }
     dispose() {}
@@ -55,6 +57,7 @@ describe('Sidebar remote rows and the terminal WebSocket', () => {
 
   beforeEach(async () => {
     sockets.length = 0
+    xterm.focus = 0
     originalWebSocket = globalThis.WebSocket
     globalThis.WebSocket = class {
       static OPEN = 1
@@ -84,6 +87,7 @@ describe('Sidebar remote rows and the terminal WebSocket', () => {
     uiState.groupExpandedSignal.value = {}
     // Guarded so the file also runs against an app without the signal (revert check).
     if (uiState.remoteClosedSignal) uiState.remoteClosedSignal.value = {}
+    if (uiState.remotePendingSignal) uiState.remotePendingSignal.value = null
     // Load the xterm mock up front so a missing socket is not a slow import.
     await import('@xterm/xterm')
   })
@@ -139,6 +143,49 @@ describe('Sidebar remote rows and the terminal WebSocket', () => {
     await vi.waitFor(() => expect(socketsFor('m-2')).toHaveLength(1))
     await settle()
     expect(socketsFor('m-2')).toHaveLength(1)
+  })
+
+  it('on the Terminal tab with a group selected, j onto a remote row stays pending until Enter', async () => {
+    const state = await import(statePath)
+    const { activeTabSignal } = await import(uiStatePath)
+    state.sessionsSignal.value = [
+      { type: 'group', level: 0, group: { name: 'work', path: 'work', expanded: false, order: 0 } },
+      { type: 'session', session: { id: 's1', title: 'api', groupPath: 'work', tool: 'claude', status: 'running' } },
+    ]
+    const uiState = await import(uiStatePath)
+    uiState.groupExpandedSignal.value = { work: false }
+    state.selectedGroupSignal.value = 'work'
+    activeTabSignal.value = 'terminal'
+    await renderShell()
+
+    // Selecting the remote row clears the group, which makes the terminal pane visible.
+    press('j')
+    expect(state.selectedIdSignal.value).toBe('remote:macbook:m-1')
+    expect(state.selectedGroupSignal.value).toBe(null)
+    await settle()
+    expect(remoteSockets()).toHaveLength(0)
+    expect(xterm.focus).toBe(0)
+
+    press('Enter')
+    await vi.waitFor(() => expect(remoteSockets()).toHaveLength(1))
+  })
+
+  it('the Terminal tab button and a row click open a pending remote row', async () => {
+    const state = await import(statePath)
+    const { activeTabSignal } = await import(uiStatePath)
+    const { container } = await renderShell()
+
+    press('j')
+    await settle()
+    expect(remoteSockets()).toHaveLength(0)
+    fireEvent.click([...container.querySelectorAll('.top-tab')].find(b => b.textContent.trim() === 'Terminal'))
+    await vi.waitFor(() => expect(remoteSockets()).toHaveLength(1))
+
+    act(() => { activeTabSignal.value = 'fleet' })
+    press('j')
+    expect(state.selectedIdSignal.value).toBe('remote:macbook:m-2')
+    fireEvent.click(container.querySelector('[data-testid="sidebar-remote-session"][data-session-id="m-2"]'))
+    await vi.waitFor(() => expect(socketsFor('m-2')).toHaveLength(1))
   })
 
   it('in Chat view the hidden terminal does not attach a remote row j lands on', async () => {
