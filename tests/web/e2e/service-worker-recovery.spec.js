@@ -342,7 +342,7 @@ test.describe('service worker SSE recovery', () => {
     ).toEqual(['/events/command-center', '/events/menu'])
   })
 
-  test('recycles stalled CONNECTING and bfcache-restored streams on wake while leaving healthy OPEN streams alone', async ({ page }) => {
+  test('recycles stalled CONNECTING and bfcache-restored streams on wake while leaving healthy OPEN and young CONNECTING streams alone', async ({ page }) => {
     await page.addInitScript(() => {
       class ControlledEventSource {
         static CONNECTING = 0
@@ -382,8 +382,10 @@ test.describe('service worker SSE recovery', () => {
       }
     })
 
+    await page.clock.install()
     await page.goto('/')
     await page.waitForFunction(() => window.__controlledSSE.length === 2)
+    const youngMs = await page.evaluate(async () => (await import('/static/app/sseWake.js')).SSE_YOUNG_STREAM_MS)
 
     // Healthy OPEN streams on a short visibility wake must not be recycled.
     await page.evaluate(() => {
@@ -394,12 +396,18 @@ test.describe('service worker SSE recovery', () => {
     await page.waitForTimeout(150)
     expect(await page.evaluate(() => window.__sseWakeProbes.length)).toBe(0)
 
-    // A stalled CONNECTING menu stream is recycled on visibility wake.
+    // A CONNECTING menu stream that has just started is left alone on visibility wake.
     await page.evaluate(() => {
       const menu = window.__controlledSSE.find(s => new URL(s.url, location.href).pathname === '/events/menu')
       menu.readyState = 0
       document.dispatchEvent(new Event('visibilitychange'))
     })
+    await page.waitForTimeout(150)
+    expect(await page.evaluate(() => window.__sseWakeProbes.length)).toBe(0)
+
+    // Still CONNECTING past the young-stream limit, it is recycled.
+    await page.clock.fastForward(youngMs)
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
     await expect.poll(
       () => page.evaluate(() => window.__controlledSSE.length),
       { timeout: 5000 },
@@ -459,12 +467,14 @@ test.describe('service worker SSE recovery', () => {
     })
     const connection = () => page.evaluate(async () => (await import('/static/app/state.js')).connectionSignal.value)
 
+    await page.clock.install()
     await page.goto('/')
     await page.waitForFunction(() => window.__controlledSSE.length === 2)
     await page.evaluate(() => window.__controlledSSE[0].emit('open'))
     await expect.poll(connection).toBe('connected')
 
     // The menu stream stalled in CONNECTING; the wake recycles it and probes.
+    await page.clock.fastForward(await page.evaluate(async () => (await import('/static/app/sseWake.js')).SSE_YOUNG_STREAM_MS))
     await page.evaluate(() => {
       const menu = window.__controlledSSE.find(s => new URL(s.url, location.href).pathname === '/events/menu')
       menu.readyState = 0

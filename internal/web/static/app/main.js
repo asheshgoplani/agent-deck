@@ -56,6 +56,7 @@ let _sseRecoveryGeneration = 0
 let _sseRecoveryAttempt = 0
 let _sseTerminalFailures = new WeakSet()
 let _sseHiddenAt = 0
+const _sseStartedAt = new WeakMap()
 
 function closedSSESources(includeTerminal = false) {
   const closed = []
@@ -159,11 +160,12 @@ function wakeSSERecovery(force = false) {
   // (or half-open OPEN across sleep/bfcache) instead of CLOSED. Recycle those
   // on wake so the topbar/footer status does not stay stuck on disconnected.
   const conn = connectionSignal.value
-  if (shouldRecycleSSESource(_menuSource, { kind: 'menu', connectionState: conn, force })) {
+  const ageMs = (source) => Date.now() - _sseStartedAt.get(source)
+  if (shouldRecycleSSESource(_menuSource, { kind: 'menu', connectionState: conn, force, ageMs: ageMs(_menuSource) })) {
     _menuSource.close()
     connectionSignal.value = 'connecting'
   }
-  if (shouldRecycleSSESource(_ccSource, { kind: 'command-center', connectionState: conn, force })) {
+  if (shouldRecycleSSESource(_ccSource, { kind: 'command-center', connectionState: conn, force, ageMs: ageMs(_ccSource) })) {
     _ccSource.close()
   }
   if (closedSSESources(true).length === 0) return
@@ -187,6 +189,7 @@ export function startSSE() {
 
   const source = new EventSource(url)
   _menuSource = source
+  _sseStartedAt.set(source, Date.now())
 
   source.addEventListener('open', () => {
     markSSEHealthy()
@@ -268,6 +271,7 @@ export function startCommandCenterSSE() {
 
   const source = new EventSource(url)
   _ccSource = source
+  _sseStartedAt.set(source, Date.now())
 
   // CRITICAL: the Go server emits this event with type "command-center"
   // (handlers_command_center.go: writeSSEEvent(w, flusher, "command-center", snapshot)).

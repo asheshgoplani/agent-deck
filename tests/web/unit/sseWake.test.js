@@ -3,11 +3,15 @@
 // hidden before an OPEN stream is treated as stale (shorter on touch devices).
 import { describe, it, expect } from 'vitest'
 
-import { shouldRecycleSSESource, isHiddenHideStale } from '../../../internal/web/static/app/sseWake.js'
+import { shouldRecycleSSESource, isHiddenHideStale, SSE_YOUNG_STREAM_MS } from '../../../internal/web/static/app/sseWake.js'
 
 describe('sseWake.js: mobile vs desktop wake decisions', () => {
-  it('recycles CONNECTING, disconnected menu, or forced sources, never CLOSED or healthy OPEN', () => {
-    expect(shouldRecycleSSESource({ readyState: 0 }, { kind: 'menu', connectionState: 'connected' })).toBe(true)
+  it('recycles old CONNECTING, disconnected menu, or forced sources, never CLOSED, healthy OPEN or young CONNECTING', () => {
+    const young = SSE_YOUNG_STREAM_MS - 1
+    expect(shouldRecycleSSESource({ readyState: 0 }, { kind: 'menu', connectionState: 'connected', ageMs: SSE_YOUNG_STREAM_MS })).toBe(true)
+    // A stream that has just started survives a quick tab switch, or visibilitychange then online.
+    expect(shouldRecycleSSESource({ readyState: 0 }, { kind: 'menu', connectionState: 'connecting', ageMs: young })).toBe(false)
+    expect(shouldRecycleSSESource({ readyState: 0 }, { kind: 'command-center', connectionState: 'connected', ageMs: young })).toBe(false)
     expect(shouldRecycleSSESource({ readyState: 1 }, { kind: 'menu', connectionState: 'disconnected' })).toBe(true)
     expect(shouldRecycleSSESource({ readyState: 1 }, { kind: 'menu', connectionState: 'connected', force: false })).toBe(false)
     expect(shouldRecycleSSESource({ readyState: 1 }, { kind: 'menu', connectionState: 'connected', force: true })).toBe(true)
