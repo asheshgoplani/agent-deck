@@ -348,32 +348,28 @@ describe('boot.js: one-reload-per-build guard', () => {
     expect(mainLoaded).toBe(0)
   })
 
-  it('loads main.js even when sessionStorage or caches getters throw SecurityError', async () => {
-    const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
-    const prevCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches')
-    Object.defineProperty(globalThis, 'sessionStorage', {
+  it.each([
+    ['sessionStorage', 'storage'],
+    ['caches', 'cacheStorage'],
+  ])('loads main.js and skips reload when the %s getter throws SecurityError', async (globalName, option) => {
+    const { env, stats } = makeEnv({ keys: ['agentdeck-shell-old-1111111111111111'], controller: {} })
+    delete env[option] // make boot.js read the global
+    const prev = Object.getOwnPropertyDescriptor(globalThis, globalName)
+    let getterCalls = 0
+    Object.defineProperty(globalThis, globalName, {
       configurable: true,
-      get() { throw new Error('SecurityError: Access is denied for this document.') },
+      get() { getterCalls += 1; throw new Error(`SecurityError: ${globalName} is blocked for this document.`) },
     })
-    Object.defineProperty(globalThis, 'caches', {
-      configurable: true,
-      get() { throw new Error('SecurityError: CacheStorage blocked.') },
-    })
+    let mainLoaded = 0
     try {
-      let mainLoaded = 0
-      await bootApp({
-        buildTag: 'abcdef0123456789',
-        nav: { onLine: true, serviceWorker: { controller: null } },
-        loc: { reload: () => {} },
-        loadMain: () => { mainLoaded += 1; return 'loaded' },
-      })
-      expect(mainLoaded).toBe(1)
+      await bootApp({ ...env, loadMain: () => { mainLoaded += 1; return 'loaded' } })
     } finally {
-      if (prevStorage) Object.defineProperty(globalThis, 'sessionStorage', prevStorage)
-      else delete globalThis.sessionStorage
-      if (prevCaches) Object.defineProperty(globalThis, 'caches', prevCaches)
-      else delete globalThis.caches
+      if (prev) Object.defineProperty(globalThis, globalName, prev)
+      else delete globalThis[globalName]
     }
+    expect(getterCalls).toBeGreaterThan(0)
+    expect(mainLoaded).toBe(1)
+    expect(stats().reloads).toBe(0)
   })
 
   it('loads main.js even if an unexpected getter throws during upgrade check', async () => {
