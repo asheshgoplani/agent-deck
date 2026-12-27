@@ -31,7 +31,10 @@ describe('TerminalPanel wake ping deadline', () => {
     h.ws.length = 0
     originalWebSocket = globalThis.WebSocket
     globalThis.WebSocket = class {
+      static CONNECTING = 0
       static OPEN = 1
+      static CLOSING = 2
+      static CLOSED = 3
       constructor(url) { this.url = url; this.readyState = 1; this.sent = []; this.listeners = {}; h.ws.push(this) }
       addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn) }
       send(data) { this.sent.push(data) }
