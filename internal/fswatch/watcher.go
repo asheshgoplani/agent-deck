@@ -313,10 +313,10 @@ func dirUnchanged(path string, last snapshot) bool {
 		return false
 	}
 	info, err := os.Lstat(path)
-	return err == nil && sameListing(prev, info, last.readAt)
+	return err == nil && sameListing(prev, info, last.readAt, true)
 }
 
-func sameListing(prev, info os.FileInfo, readAt time.Time) bool {
+func sameListing(prev, info os.FileInfo, readAt time.Time, polling bool) bool {
 	if changed(prev, info) || !info.ModTime().Equal(prev.ModTime()) {
 		return false
 	}
@@ -330,10 +330,10 @@ func sameListing(prev, info os.FileInfo, readAt time.Time) bool {
 	if !ctime.Equal(changeTime(prev)) {
 		return false
 	}
-	// If ctime was unavailable or two changes could share its tick,
-	// recheck membership after two seconds. Once the stamp has settled
-	// at the next read, idle directories need only the stat again.
-	return (!ctime.IsZero() && stampSettled(ctime, readAt)) || time.Since(readAt) < 2*time.Second
+	// A private polling watcher owns its own schedule. A shared listing
+	// may have been primed by REST just before an SSE tick. Never defer
+	// that independent reader when the change stamp is ambiguous.
+	return (!ctime.IsZero() && stampSettled(ctime, readAt)) || (polling && time.Since(readAt) < 2*time.Second)
 }
 
 func stampSettled(stamp, readAt time.Time) bool {

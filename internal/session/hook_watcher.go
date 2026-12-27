@@ -470,7 +470,12 @@ func (w *StatusFileWatcher) Start() {
 	// Debounce timer: coalesce rapid file events
 	var debounceTimer *time.Timer
 	pendingFiles := make(map[string]bool)
-	var pendingMu sync.Mutex
+	var debounce <-chan time.Time
+	defer func() {
+		if debounceTimer != nil {
+			debounceTimer.Stop()
+		}
+	}()
 
 	for {
 		select {
@@ -505,25 +510,23 @@ func (w *StatusFileWatcher) Start() {
 				continue
 			}
 
-			pendingMu.Lock()
 			pendingFiles[event.Name] = true
 			if debounceTimer != nil {
 				debounceTimer.Stop()
 			}
-			debounceTimer = time.AfterFunc(100*time.Millisecond, func() {
-				pendingMu.Lock()
-				files := make([]string, 0, len(pendingFiles))
-				for f := range pendingFiles {
-					files = append(files, f)
-				}
-				pendingFiles = make(map[string]bool)
-				pendingMu.Unlock()
+			debounceTimer = time.NewTimer(100 * time.Millisecond)
+			debounce = debounceTimer.C
 
-				for _, f := range files {
-					w.processFile(f)
+		case <-debounce:
+			// Run callbacks in the loop joined by Stop, never after it returns.
+			debounce = nil
+			for f := range pendingFiles {
+				if w.ctx.Err() != nil {
+					return
 				}
-			})
-			pendingMu.Unlock()
+				w.processFile(f)
+			}
+			clear(pendingFiles)
 
 		case err, ok := <-w.watcher.Errors:
 			if !ok {

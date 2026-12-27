@@ -37,7 +37,7 @@ func (l *Listing) ReadDir(path string) ([]os.DirEntry, error) {
 		l.info = nil
 		return nil, err
 	}
-	if path == l.path && l.info != nil && sameListing(l.info, info, l.readAt) {
+	if path == l.path && l.info != nil && sameListing(l.info, info, l.readAt, false) {
 		return l.entries, nil
 	}
 	entries, err := os.ReadDir(path)
