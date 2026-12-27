@@ -44,7 +44,8 @@ vi.mock('@xterm/xterm', () => {
 })
 
 const sockets = []
-const remoteSockets = () => sockets.filter(s => s.url.includes('/ws/remotes/macbook/sessions/m-1'))
+const socketsFor = (id) => sockets.filter(s => s.url.includes('/ws/remotes/macbook/sessions/' + id))
+const remoteSockets = () => socketsFor('m-1')
 const press = (key) => fireEvent.keyDown(document.body, { key })
 const settle = () => new Promise(r => setTimeout(r, 100))
 
@@ -72,13 +73,17 @@ describe('Sidebar remote rows and the terminal WebSocket', () => {
     state.mutationsEnabledSignal.value = true
     state.remoteControlEnabledSignal.value = true
     state.remoteFleetSignal.value = {
-      remotes: [{ name: 'macbook', online: true, sessions: [{ id: 'm-1', title: 'one', status: 'running' }] }],
+      remotes: [{ name: 'macbook', online: true, sessions: [
+        { id: 'm-1', title: 'one', status: 'running' },
+        { id: 'm-2', title: 'two', status: 'running' },
+      ] }],
     }
     uiState.activeTabSignal.value = 'fleet'
     uiState.sidebarFilterSignal.value = ''
     uiState.statusFiltersSignal.value = []
     uiState.groupExpandedSignal.value = {}
-    uiState.remoteClosedSignal.value = {}
+    // Guarded so the file also runs against an app without the signal (revert check).
+    if (uiState.remoteClosedSignal) uiState.remoteClosedSignal.value = {}
     // Load the xterm mock up front so a missing socket is not a slow import.
     await import('@xterm/xterm')
   })
@@ -115,6 +120,25 @@ describe('Sidebar remote rows and the terminal WebSocket', () => {
     await settle()
     expect(remoteSockets()).toHaveLength(1)
     expect(remoteSockets()[0].closed).toBe(false)
+  })
+
+  it('after one remote terminal, j to the next remote row opens nothing until Enter', async () => {
+    const state = await import(statePath)
+    const { activeTabSignal } = await import(uiStatePath)
+    await renderShell()
+
+    press('j')
+    press('Enter')
+    await vi.waitFor(() => expect(socketsFor('m-1')).toHaveLength(1))
+    act(() => { activeTabSignal.value = 'fleet' })
+    press('j')
+    expect(state.selectedIdSignal.value).toBe('remote:macbook:m-2')
+    await settle()
+    expect(socketsFor('m-2')).toHaveLength(0)
+    press('Enter')
+    await vi.waitFor(() => expect(socketsFor('m-2')).toHaveLength(1))
+    await settle()
+    expect(socketsFor('m-2')).toHaveLength(1)
   })
 
   it('in Chat view the hidden terminal does not attach a remote row j lands on', async () => {

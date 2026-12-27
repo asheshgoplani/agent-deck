@@ -60,7 +60,8 @@ describe('Sidebar remote rows in keyboard navigation', () => {
     uiState.sidebarFilterSignal.value = ''
     uiState.statusFiltersSignal.value = []
     uiState.groupExpandedSignal.value = {}
-    uiState.remoteClosedSignal.value = {}
+    // Guarded so the file also runs against an app without the signal (revert check).
+    if (uiState.remoteClosedSignal) uiState.remoteClosedSignal.value = {}
   })
 
   afterEach(() => {
@@ -182,6 +183,24 @@ describe('Sidebar remote rows in keyboard navigation', () => {
     })
     expect(rendered()).toEqual(['remote:macbook:m-run', 'remote:shut:c-1'])
     expect(await walkDown()).toEqual(rendered())
+  })
+
+  it('keeps a remote row selected when its section collapses, and Enter still opens it', async () => {
+    const state = await import(statePath)
+    const { activeTabSignal } = await import(uiStatePath)
+    state.remoteFleetSignal.value = {
+      remotes: [{ name: 'shut', online: true, sessions: [{ id: 'c-1', title: 'build', status: 'running' }] }],
+    }
+    const { container } = await renderShell()
+
+    press('j')
+    expect(state.selectedIdSignal.value).toBe('remote:shut:c-1')
+    fireEvent.click(container.querySelector('[data-testid="sidebar-remote-head-shut"]'))
+    expect(container.querySelectorAll('[data-testid="sidebar-remote-session"]')).toHaveLength(0)
+    expect(state.selectedIdSignal.value).toBe('remote:shut:c-1')
+    press('Enter')
+    expect(activeTabSignal.value).toBe('terminal')
+    expect(state.selectedIdSignal.value).toBe('remote:shut:c-1')
   })
 
   it('leaves local-only navigation and Enter unchanged', async () => {
