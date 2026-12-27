@@ -56,6 +56,7 @@ let _sseRecoveryGeneration = 0
 let _sseRecoveryAttempt = 0
 let _sseTerminalFailures = new WeakSet()
 let _sseHiddenAt = 0
+let _sseOnlineWhileHidden = false
 const _sseStartedAt = new WeakMap()
 
 function closedSSESources(includeTerminal = false) {
@@ -241,6 +242,7 @@ export function stopSSE() {
   _sseRecoveryAbort = null
   _sseRecoveryAttempt = 0
   _sseTerminalFailures = new WeakSet()
+  _sseOnlineWhileHidden = false
   if (_menuSource) {
     _menuSource.close()
     _menuSource = null
@@ -309,10 +311,16 @@ export function startCommandCenterSSE() {
 }
 
 // After a network switch both streams can still say OPEN on a dead path; a
-// visible page replaces them (a hidden one waits for its visibilitychange).
-window.addEventListener('online', () => wakeSSERecovery(false, document.visibilityState === 'visible'))
+// visible page replaces them, a hidden one at its next visibilitychange.
+window.addEventListener('online', () => {
+  const visible = document.visibilityState === 'visible'
+  if (!visible) _sseOnlineWhileHidden = true
+  wakeSSERecovery(false, visible)
+})
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted) wakeSSERecovery(true)
+  if (!event.persisted) return
+  _sseOnlineWhileHidden = false
+  wakeSSERecovery(true)
 })
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
@@ -323,7 +331,9 @@ document.addEventListener('visibilitychange', () => {
     const hiddenMs = _sseHiddenAt ? Date.now() - _sseHiddenAt : 0
     _sseHiddenAt = 0
     const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
-    wakeSSERecovery(isHiddenHideStale(hiddenMs, coarse))
+    const replaceOpen = _sseOnlineWhileHidden
+    _sseOnlineWhileHidden = false
+    wakeSSERecovery(isHiddenHideStale(hiddenMs, coarse), replaceOpen)
   }
 })
 

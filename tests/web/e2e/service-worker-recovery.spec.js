@@ -367,7 +367,7 @@ test.describe('service worker SSE recovery', () => {
     ).toEqual(['/events/command-center', '/events/menu'])
   })
 
-  test('recycles stalled CONNECTING, bfcache-restored and (on a visible online) old OPEN streams on wake, leaving healthy and young streams alone', async ({ page }) => {
+  test('recycles stalled CONNECTING, bfcache-restored and (after an online) old OPEN streams on wake, leaving healthy and young streams alone', async ({ page }) => {
     await page.addInitScript(() => {
       class ControlledEventSource {
         static CONNECTING = 0
@@ -463,6 +463,28 @@ test.describe('service worker SSE recovery', () => {
       () => page.evaluate(() => window.__controlledSSE.length),
       { timeout: 5000 },
     ).toBe(7)
+
+    // The same switch made while hidden (from the OS settings, or 'online'
+    // landing just before a short wake) is replayed by the next visible wake.
+    const onlineWhileHiddenThenShortWake = () => page.evaluate(() => {
+      const setVisibility = (v) => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v })
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      window.__controlledSSE.findLast(s => new URL(s.url, location.href).pathname === '/events/menu').emit('open')
+      setVisibility('hidden')
+      window.dispatchEvent(new Event('online'))
+      setVisibility('visible')
+    })
+    await onlineWhileHiddenThenShortWake()
+    await page.waitForTimeout(150)
+    expect(await page.evaluate(() => window.__controlledSSE.length)).toBe(7)
+    await page.clock.fastForward(youngMs)
+    await onlineWhileHiddenThenShortWake()
+    await expect.poll(
+      () => page.evaluate(() => window.__controlledSSE.length),
+      { timeout: 5000 },
+    ).toBe(9)
   })
 
   test('a wake recycle refused by the server shows disconnected, not connecting', async ({ page }) => {
