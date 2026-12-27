@@ -466,25 +466,37 @@ test.describe('service worker SSE recovery', () => {
 
     // The same switch made while hidden (from the OS settings, or 'online'
     // landing just before a short wake) is replayed by the next visible wake.
-    const onlineWhileHiddenThenShortWake = () => page.evaluate(() => {
-      const setVisibility = (v) => {
-        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v })
-        document.dispatchEvent(new Event('visibilitychange'))
-      }
-      window.__controlledSSE.findLast(s => new URL(s.url, location.href).pathname === '/events/menu').emit('open')
-      setVisibility('hidden')
-      window.dispatchEvent(new Event('online'))
-      setVisibility('visible')
-    })
+    const streamCount = () => page.evaluate(() => window.__controlledSSE.length)
+    const openNewestMenu = () => page.evaluate(() =>
+      window.__controlledSSE.findLast(s => new URL(s.url, location.href).pathname === '/events/menu').emit('open'))
+    const setVisibility = (v) => page.evaluate((v) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, v)
+    const onlineWhileHiddenThenShortWake = async () => {
+      await openNewestMenu()
+      await setVisibility('hidden')
+      await page.evaluate(() => window.dispatchEvent(new Event('online')))
+      // Nothing is replaced while hidden.
+      await page.waitForTimeout(150)
+      expect(await page.evaluate(() => window.__controlledSSE.slice(-2).map(s => s.readyState))).toEqual([1, 1])
+      expect(await streamCount()).toBe(7)
+      await setVisibility('visible')
+    }
     await onlineWhileHiddenThenShortWake()
     await page.waitForTimeout(150)
-    expect(await page.evaluate(() => window.__controlledSSE.length)).toBe(7)
+    expect(await streamCount()).toBe(7)
     await page.clock.fastForward(youngMs)
     await onlineWhileHiddenThenShortWake()
-    await expect.poll(
-      () => page.evaluate(() => window.__controlledSSE.length),
-      { timeout: 5000 },
-    ).toBe(9)
+    await expect.poll(streamCount, { timeout: 5000 }).toBe(9)
+
+    // The replay is used once: a later short wake without 'online' keeps old streams.
+    await page.clock.fastForward(youngMs)
+    await openNewestMenu()
+    await setVisibility('hidden')
+    await setVisibility('visible')
+    await page.waitForTimeout(150)
+    expect(await streamCount()).toBe(9)
   })
 
   test('a wake recycle refused by the server shows disconnected, not connecting', async ({ page }) => {
