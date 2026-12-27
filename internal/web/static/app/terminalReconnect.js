@@ -87,18 +87,22 @@ export function wakeTerminalConnection(
       return 'reconnecting'
     }
     ctx.pingsOutstanding = (ctx.pingsOutstanding || 0) + 1
-    if (!ctx.pongTimer) {
-      ctx.pongTimer = setTimeout(() => {
-        ctx.pongTimer = null
-        // On a half-open TCP socket, ws.close() alone waits up to ~60s for a
-        // server Close frame before firing close. Call connectWS(true) directly
-        // so it closes/replaces ctx.ws immediately (the old socket's onWsClose
-        // exits on its ctx.ws !== ws guard).
-        if (ctx.ws === ws && ctx.wsReconnectEnabled) {
-          reconnectNow()
-        }
-      }, timeoutMs)
-    }
+    // Each wake ping gets a full deadline (a second wake, e.g. 'online' right
+    // after the screen came on, may follow a network change). TerminalPanel
+    // clears it only when every ping on this socket has its pong. A ping the
+    // server drops (RATE_LIMITED on a remote) costs at most one extra reconnect,
+    // which resets the count.
+    clearTerminalPongTimer(ctx)
+    ctx.pongTimer = setTimeout(() => {
+      ctx.pongTimer = null
+      // On a half-open TCP socket, ws.close() alone waits up to ~60s for a
+      // server Close frame before firing close. Call connectWS(true) directly
+      // so it closes/replaces ctx.ws immediately (the old socket's onWsClose
+      // exits on its ctx.ws !== ws guard).
+      if (ctx.ws === ws && ctx.wsReconnectEnabled) {
+        reconnectNow()
+      }
+    }, timeoutMs)
     return 'pinged'
   }
   if (!ctx.ws) {

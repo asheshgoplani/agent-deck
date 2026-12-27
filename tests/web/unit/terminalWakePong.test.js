@@ -139,6 +139,30 @@ describe('TerminalPanel wake ping deadline', () => {
     expect(h.ws).toHaveLength(1)
   })
 
+  it('a second wake ping gets its own full deadline', async () => {
+    const ws = await attachAndWake()
+    vi.advanceTimersByTime(3700)
+    document.dispatchEvent(new Event('visibilitychange')) // e.g. 'online' right after the screen came on
+    vi.advanceTimersByTime(150)
+    ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'pong' }) }) // pong for the first ping
+    vi.advanceTimersByTime(3000)
+    expect(h.ws).toHaveLength(1)
+    ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'pong' }) })
+    vi.advanceTimersByTime(2000)
+    expect(h.ws).toHaveLength(1)
+  })
+
+  it('a second wake ping that never gets its pong still replaces the socket', async () => {
+    const ws = await attachAndWake()
+    vi.advanceTimersByTime(3700)
+    document.dispatchEvent(new Event('visibilitychange'))
+    ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'pong' }) })
+    vi.advanceTimersByTime(3900)
+    expect(h.ws).toHaveLength(1)
+    vi.advanceTimersByTime(200)
+    expect(h.ws).toHaveLength(2)
+  })
+
   it('a pong keeps the socket', async () => {
     const ws = await attachAndWake()
     ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'pong' }) })
