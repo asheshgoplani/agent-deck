@@ -8,9 +8,10 @@
 // so the design renders without inventing data. Components that need richer
 // data (e.g. RightRail Usage card) fall back to "no data" placeholders.
 import { computed, effect } from '@preact/signals'
-import { sessionsSignal, sessionCostsSignal, selectedIdSignal, selectedGroupSignal, selectGroup, createSessionDialogSignal, groupNameDialogSignal, archivedSessionsSignal, mutationsEnabledSignal } from './state.js'
-import { sidebarFilterSignal, groupExpandedSignal, statusFiltersSignal } from './uiState.js'
+import { sessionsSignal, sessionCostsSignal, selectedIdSignal, selectedGroupSignal, selectGroup, createSessionDialogSignal, groupNameDialogSignal, archivedSessionsSignal, mutationsEnabledSignal, remoteFleetSignal, remoteControlEnabledSignal } from './state.js'
+import { sidebarFilterSignal, groupExpandedSignal, statusFiltersSignal, remoteClosedSignal } from './uiState.js'
 import { apiFetch } from './api.js'
+import { remoteSessionKey } from './phoneList.js'
 
 // kind heuristic from session metadata (no API field today).
 // `tool` is `claude|codex|gemini|shell|webhook|...`; treat anything not in
@@ -516,6 +517,37 @@ export const sidebarRowsSignal = computed(() => {
   }
   return rows
 })
+
+// Remote host sections of the sidebar, in render order. Sidebar.js renders
+// them and keyboard nav (AppShell.js) walks their rows, so j/k lands on exactly
+// the remote rows on screen: an offline or stale host lists none, filters
+// apply, and a text filter drops sections with no match and opens the rest.
+export const sidebarRemoteSectionsSignal = computed(() => {
+  const fleet = remoteFleetSignal.value
+  const remotes = remoteControlEnabledSignal.value && Array.isArray(fleet?.remotes) ? fleet.remotes : []
+  const needle = (sidebarFilterSignal.value || '').trim().toLowerCase()
+  const statuses = statusFiltersSignal.value
+  const closed = remoteClosedSignal.value
+  return remotes.map(r => {
+    const live = Array.isArray(r?.sessions) ? r.sessions.filter(s => !s?.archived) : []
+    const visible = (!r.online || r.stale) ? [] : live.filter(s => {
+      if (statuses && statuses.length && !statuses.includes(statusBucket(s.status))) return false
+      if (!needle) return true
+      const hay = `${s.title || ''} ${s.group || ''} ${s.path || ''} ${s.tool || ''} ${r.name || ''}`.toLowerCase()
+      return hay.includes(needle)
+    })
+    // `id` is the remote selection key, so nav selects these like local rows.
+    const rows = visible.map(s => ({ type: 'session', key: `r:${r.name}:${s.id}`, id: remoteSessionKey(r.name, s.id), session: s }))
+    return { remote: r, rows, isOpen: !!needle || !closed[r.name] }
+  }).filter(sec => !needle || sec.rows.length > 0)
+})
+
+// Every row j/k can land on, in render order: local groups and sessions, then
+// the sessions of each open remote section.
+export const sidebarNavRowsSignal = computed(() => [
+  ...sidebarRowsSignal.value,
+  ...sidebarRemoteSectionsSignal.value.flatMap(sec => (sec.isOpen ? sec.rows : [])),
+])
 
 // Map a status onto one of the five display buckets, the rule every status
 // summary uses (TUI header, `agent-deck status`, `group list`): `starting`,

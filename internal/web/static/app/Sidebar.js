@@ -8,7 +8,7 @@
 import { html } from 'htm/preact'
 import { useState, useMemo } from 'preact/hooks'
 import { Icon, ICONS, Dot, kindSigil } from './icons.js'
-import { menuModelSignal, sidebarRowsSignal, isGroupOpen, toggleGroupOpen, openCreateSessionForGroup, openCreateSessionForRemote, openRenameGroupDialog, currentGroupPath, statusBucket } from './dataModel.js'
+import { menuModelSignal, sidebarRowsSignal, sidebarRemoteSectionsSignal, isGroupOpen, toggleGroupOpen, openCreateSessionForGroup, openCreateSessionForRemote, openRenameGroupDialog, currentGroupPath } from './dataModel.js'
 import {
   selectedIdSignal, selectedGroupSignal, selectSession, selectGroup,
   mutationsEnabledSignal, confirmDialogSignal,
@@ -17,7 +17,7 @@ import {
 import { remoteSessionKey } from './phoneList.js'
 import {
   statusFiltersSignal, showColsSignal, activeTabSignal,
-  sidebarFilterSignal, groupExpandedSignal,
+  sidebarFilterSignal, groupExpandedSignal, remoteClosedSignal,
 } from './uiState.js'
 import { apiFetch } from './api.js'
 import { addToast } from './Toast.js'
@@ -230,28 +230,11 @@ export function Sidebar() {
   const expandedMap = groupExpandedSignal.value
   const remoteControl = remoteControlEnabledSignal.value
   const remotes = remoteControl && Array.isArray(remoteFleetSignal.value?.remotes) ? remoteFleetSignal.value.remotes : []
+  const remoteSections = sidebarRemoteSectionsSignal.value
   const [showMenu, setShowMenu] = useState(false)
-  const [remoteClosed, setRemoteClosed] = useState({})
-
-  const remoteSections = useMemo(() => {
-    const needle = (filter || '').trim().toLowerCase()
-    return remotes.map(r => {
-      const live = Array.isArray(r?.sessions) ? r.sessions.filter(s => !s?.archived) : []
-      const visible = (!r.online || r.stale) ? [] : live.filter(s => {
-        if (statusFilters && statusFilters.length && !statusFilters.includes(statusBucket(s.status))) return false
-        if (!needle) return true
-        const hay = `${s.title || ''} ${s.group || ''} ${s.path || ''} ${s.tool || ''} ${r.name || ''}`.toLowerCase()
-        return hay.includes(needle)
-      })
-      return { remote: r, liveCount: live.length, visible }
-    }).filter(sec => {
-      const needle = (filter || '').trim()
-      return !needle || sec.visible.length > 0
-    })
-  }, [remotes, filter, statusFilters])
 
   const remoteVisibleCount = useMemo(
-    () => remoteSections.reduce((n, sec) => n + sec.visible.length, 0),
+    () => remoteSections.reduce((n, sec) => n + sec.rows.length, 0),
     [remoteSections],
   )
   const totalRemoteSessions = useMemo(
@@ -269,6 +252,10 @@ export function Sidebar() {
     statusFiltersSignal.value = cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]
   }
   const toggleGroup = (p) => toggleGroupOpen(p)
+  const toggleRemote = (name) => {
+    const cur = remoteClosedSignal.value
+    remoteClosedSignal.value = { ...cur, [name]: !cur[name] }
+  }
   const onSelect = (id) => {
     selectSession(id)
     activeTabSignal.value = 'terminal'
@@ -360,22 +347,21 @@ export function Sidebar() {
                             onSelect=${onSelect} showCols=${showCols}/>
           `,
         )}
-        ${remoteSections.map(({ remote, visible }) => {
+        ${remoteSections.map(({ remote, rows: remoteRows, isOpen }) => {
           const interactive = !!remote.online && !remote.stale
-          const isOpen = !!filter.trim() || !remoteClosed[remote.name]
           return html`
             <div key=${`remote:${remote.name}`}
                  class="side-group-head"
                  data-testid=${`sidebar-remote-head-${remote.name}`}
                  style=${indentVar(0)}
-                 onClick=${() => setRemoteClosed(c => ({ ...c, [remote.name]: !c[remote.name] }))}>
+                 onClick=${() => toggleRemote(remote.name)}>
               <button type="button" class="chev"
                       title=${isOpen ? 'Collapse remote' : 'Expand remote'}
-                      onClick=${e => { e.stopPropagation(); setRemoteClosed(c => ({ ...c, [remote.name]: !c[remote.name] })) }}>
+                      onClick=${e => { e.stopPropagation(); toggleRemote(remote.name) }}>
                 ${isOpen ? '▾' : '▸'}
               </button>
               <span class="name">${remote.name}</span>
-              <span class="badge">${interactive ? `(${visible.length})` : remote.stale ? '(stale)' : '(offline)'}</span>
+              <span class="badge">${interactive ? `(${remoteRows.length})` : remote.stale ? '(stale)' : '(offline)'}</span>
               ${interactive && mutationsEnabledSignal.value && html`
                 <button type="button" class="gact"
                         data-testid=${`sidebar-remote-new-${remote.name}`}
@@ -386,8 +372,9 @@ export function Sidebar() {
                 </button>
               `}
             </div>
-            ${isOpen && visible.map(s => {
-              const key = remoteSessionKey(remote.name, s.id)
+            ${isOpen && remoteRows.map(row => {
+              const s = row.session
+              const key = row.id
               const sel = selected === key
               return html`
                 <div key=${key}
@@ -395,7 +382,7 @@ export function Sidebar() {
                      data-testid="sidebar-remote-session"
                      data-remote-name=${remote.name}
                      data-session-id=${s.id}
-                     data-row-key=${`r:${remote.name}:${s.id}`}
+                     data-row-key=${row.key}
                      style=${indentVar(0)}
                      aria-selected=${!!sel}
                      onClick=${() => onSelect(key)}>

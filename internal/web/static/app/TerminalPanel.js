@@ -51,11 +51,16 @@ function wsURLForSession(sessionId, token, ignoreSize) {
   return url.toString()
 }
 
-export function TerminalPanel() {
+export function TerminalPanel({ visible = true } = {}) {
   const containerRef = useRef(null)
   const ctxRef = useRef(null)  // { terminal, fitAddon, ws, resizeObserver, controller, decoder, reconnectTimer, reconnectAttempt, wsReconnectEnabled, terminalAttached }
   const sessionId = selectedIdSignal.value
   const remoteBlocked = !!parseRemoteSessionKey(sessionId) && !remoteControlEnabledSignal.value
+  // A remote socket holds one of the remote host's few terminal slots, so a
+  // remote session waits for its first attach until the pane says it is
+  // visible (TerminalPane also holds it back while j/k left the row unopened).
+  // Once attached it stays false, so tab switches never tear the live socket down.
+  const deferRemoteAttach = !visible && !!parseRemoteSessionKey(sessionId) && ctxRef.current?.sessionId !== sessionId
   // #782: terminal-fatal errors (e.g. TMUX_SESSION_NOT_FOUND) render as a
   // banner overlay rather than a `[error:CODE]` line on every WS reconnect.
   // null when there's no fatal error; an object { code, message, hint }
@@ -93,6 +98,7 @@ export function TerminalPanel() {
   useEffect(() => {
     if (!containerRef.current || !sessionId) {
       cleanup()
+      setFatalError(null)
       return
     }
     if (remoteBlocked) {
@@ -102,6 +108,12 @@ export function TerminalPanel() {
         message: 'Remote terminal control is off.',
         hint: 'Set [web] remote_control = true in config.toml to open remote terminals.',
       })
+      return
+    }
+    if (deferRemoteAttach) {
+      cleanup()
+      // The previous session's banner (and its Reconnect) do not apply to this row.
+      setFatalError(null)
       return
     }
 
@@ -520,7 +532,7 @@ export function TerminalPanel() {
       cleanup()
     }
     }
-  }, [sessionId, reconnectKey, cleanup, remoteBlocked])
+  }, [sessionId, reconnectKey, cleanup, remoteBlocked, deferRemoteAttach])
 
   // #2432: a terminal halted by TMUX_SESSION_NOT_FOUND (or remote
   // session_closed / TERMINAL_ATTACH_FAILED) reattaches by itself once its

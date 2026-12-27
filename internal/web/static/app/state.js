@@ -3,7 +3,7 @@
 // Preact components import these and read .value reactively.
 import { signal } from '@preact/signals'
 import { apiFetch } from './api.js'
-import { activeTabSignal } from './uiState.js'
+import { activeTabSignal, remotePendingSignal } from './uiState.js'
 import { normalizeOsc52Mode } from './terminalClipboard.js'
 
 // Session data from SSE snapshot
@@ -25,6 +25,7 @@ export const selectedIdSignal = signal(null)
 export const selectedGroupSignal = signal(null)
 
 export function selectSession(id) {
+  remotePendingSignal.value = null
   selectedGroupSignal.value = null
   selectedIdSignal.value = id
 }
@@ -39,6 +40,7 @@ export function selectGroup(path) {
 // click while a group is selected used to highlight the tab and show nothing.
 // Opening a tab leaves the group; a selected session stays selected.
 export function openTab(id) {
+  if (id === 'terminal') remotePendingSignal.value = null
   selectedGroupSignal.value = null
   activeTabSignal.value = id
 }
