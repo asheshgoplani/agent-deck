@@ -2631,6 +2631,12 @@ A remote is asked for its configured profile only; local: every profile.
 Usage: agent-deck notify-daemon [--once]
 
 Run status-driven transition notification daemon.
+
+While it runs it also recovers queued sends: every 5 seconds it starts the
+delivery worker of each session that has a queued send and no worker (the
+sender ran in a sandbox, or a reboot or a kill took the worker away). --once
+does not. AGENTDECK_SEND_RECOVERY_INTERVAL sets another interval (a Go
+duration such as 2s).
 ```
 
 ## agent-deck oc

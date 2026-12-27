@@ -27,6 +27,9 @@ func TestSpawnWorkerNotStartedOutOfTmuxServerSight(t *testing.T) {
 // worker is this test binary: it rejects -p and exits at once.
 func TestSpawnWorkerStartsInTmuxServerSight(t *testing.T) {
 	t.Setenv("TMUX", fmt.Sprintf("/tmp/tmux-0/default,%d,0", os.Getpid()))
+	// The check is on, so the start is the check's answer and not the way
+	// out's, also when the test run itself has the way out set.
+	t.Setenv("AGENTDECK_SEND_WORKER_HERE", "")
 	if err := SpawnWorker("confined-test", "confined-target"); err != nil {
 		t.Fatalf("SpawnWorker with the tmux server in sight: %v", err)
 	}

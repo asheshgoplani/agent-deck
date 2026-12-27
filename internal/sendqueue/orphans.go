@@ -52,7 +52,10 @@ func (s *OrphanScan) Due(now time.Time, maxGap int) []string {
 		return nil
 	}
 	done := make(map[string]struct{}, len(s.done))
-	stamps := map[string]string{}
+	// Per target, its waiting records as "id state updated_at" lines, in id
+	// order. One builder per target, so a target with many waiting sends
+	// does not copy what it has so far again for each of them.
+	lines := map[string]*strings.Builder{}
 	var targets []string // by their oldest waiting record: entries are sorted by id
 	for _, e := range entries {
 		id, isRecord := strings.CutSuffix(e.Name(), ".json")
@@ -77,18 +80,22 @@ func (s *OrphanScan) Due(now time.Time, maxGap int) []string {
 				continue
 			}
 		}
-		if _, seen := stamps[r.SessionID]; !seen {
+		b := lines[r.SessionID]
+		if b == nil {
+			b = &strings.Builder{}
+			lines[r.SessionID] = b
 			targets = append(targets, r.SessionID)
 		}
-		stamps[r.SessionID] += r.SendID + " " + r.State + " " + r.UpdatedAt + "\n"
+		b.WriteString(r.SendID + " " + r.State + " " + r.UpdatedAt + "\n")
 	}
 	s.done = done // only ids still in the directory: pruned records are forgotten
 
 	tried := make(map[string]*orphanStart, len(targets))
 	var due []string
 	for _, target := range targets {
+		stamp := lines[target].String()
 		t := s.tried[target]
-		if t != nil && t.stamp != stamps[target] {
+		if t != nil && t.stamp != stamp {
 			t = nil // the records moved on: start over
 		}
 		if t != nil {
@@ -104,7 +111,7 @@ func (s *OrphanScan) Due(now time.Time, maxGap int) []string {
 		}
 		_ = lock.Release()
 		if t == nil {
-			t = &orphanStart{stamp: stamps[target]}
+			t = &orphanStart{stamp: stamp}
 			tried[target] = t
 		}
 		t.gap = min(max(2*t.gap, 2), max(maxGap, 1))

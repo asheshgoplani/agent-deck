@@ -32,12 +32,19 @@ func TestNotifyDaemonStart_HealsTheTimerExactlyOnce(t *testing.T) {
 	}
 	t.Cleanup(func() { daemonEnsureUpdateTimer = prev })
 
-	start := realNotifyDaemonStart()
-	require.NotNil(t, start.healUpdateTimer, "the daemon start must heal the update timer")
-	// The other start work is replaced so the test touches nothing real.
+	wired := realNotifyDaemonStart()
+	require.NotNil(t, wired.healUpdateTimer, "the daemon start must heal the update timer")
+	// The real timer heal and settle; the other start work is replaced so the
+	// test touches nothing real. The start is built from the parts named
+	// here, so the queued-send recovery, which works on the process
+	// environment, does not run.
 	var watched, polled atomic.Int32
-	start.watchVersion = func(context.Context, context.CancelFunc) { watched.Add(1) }
-	start.headlessAutoInstall = func(context.Context) { polled.Add(1) }
+	start := notifyDaemonStart{
+		watchVersion:        func(context.Context, context.CancelFunc) { watched.Add(1) },
+		headlessAutoInstall: func(context.Context) { polled.Add(1) },
+		healUpdateTimer:     wired.healUpdateTimer,
+		settlePending:       wired.settlePending,
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

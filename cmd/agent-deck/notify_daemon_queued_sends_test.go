@@ -73,8 +73,9 @@ func (s *startedSendWorkers) waitForStarts(t *testing.T, target string, n int, l
 // new profile, with the workers it starts recorded in place of real ones and
 // its other start work replaced, so the test touches nothing real. It returns
 // the profile's queue directory, the record of the starts and the function
-// that ends the daemon. seed queues the sends the daemon finds at its start.
-func startDaemonForQueuedSends(t *testing.T, profile string, seed func(dir string)) (string, *startedSendWorkers, context.CancelFunc) {
+// that ends the daemon: it ends the daemon's context and waits for the
+// recovery to return. seed queues the sends the daemon finds at its start.
+func startDaemonForQueuedSends(t *testing.T, profile string, seed func(dir string)) (string, *startedSendWorkers, func()) {
 	t.Helper()
 	// Ten looks a second in place of one every five seconds.
 	t.Setenv("AGENTDECK_SEND_RECOVERY_INTERVAL", "100ms")
@@ -102,9 +103,27 @@ func startDaemonForQueuedSends(t *testing.T, profile string, seed func(dir strin
 	start.healUpdateTimer = func() {}
 	start.settlePending = nil
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	start.begin(ctx, cancel)
-	return dir, started, cancel
+	// The caller of begin joins the recovery, as the daemon does: it ends the
+	// context and waits, for a bounded time, until the recovery has returned.
+	// The wait is asked for through an interface so that this file also
+	// builds on a base whose start sequence has no recovery to wait for.
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			cancel()
+			j, ok := any(start).(interface{ waitForRecovery(time.Duration) bool })
+			if !ok {
+				t.Error("the daemon's start sequence has no waitForRecovery to join its queued-send recovery by")
+			} else if !j.waitForRecovery(10 * time.Second) {
+				t.Error("the queued-send recovery still ran 10 s after the daemon's context ended")
+			}
+		})
+	}
+	// Registered last, so it runs first: the recovery is over before the
+	// worker hook, the profile and the environment are put back.
+	t.Cleanup(stop)
+	return dir, started, stop
 }
 
 func saveSendForOrphanTest(t *testing.T, dir, target, state string) {
@@ -125,7 +144,7 @@ func saveSendForOrphanTest(t *testing.T, dir, target, state string) {
 // the typing boundary, are left alone. The work ends with the daemon.
 func TestNotifyDaemonStart_StartsTheWorkerOfAQueuedSendThatHasNone(t *testing.T) {
 	var lock *sendqueue.Lock
-	dir, started, cancel := startDaemonForQueuedSends(t, "_test_orphaned_sends", func(dir string) {
+	dir, started, stop := startDaemonForQueuedSends(t, "_test_orphaned_sends", func(dir string) {
 		for _, r := range []struct{ target, state string }{
 			{"queued-no-worker", sendqueue.StateQueued},
 			{"queued-no-worker", sendqueue.StateQueued},
@@ -192,9 +211,9 @@ func TestNotifyDaemonStart_StartsTheWorkerOfAQueuedSendThatHasNone(t *testing.T)
 		t.Fatal("the daemon's look kept the lock of a target it found without a worker")
 	}
 
-	// With the daemon's context ended, nothing is started any more.
-	cancel()
-	time.Sleep(200 * time.Millisecond) // a look that had begun finishes
+	// With the daemon's context ended and the recovery waited for, nothing
+	// is started any more.
+	stop()
 	before := len(started.seen())
 	time.Sleep(time.Second) // ten times the time between two looks
 	if after := len(started.seen()); after != before {
@@ -248,7 +267,7 @@ func TestNotifyDaemonStart_BacksOffAWorkerThatLeavesItsSendAsItWas(t *testing.T)
 func TestNotifyDaemonStart_LeavesASendToItsSenderForASecond(t *testing.T) {
 	for try := 1; ; try++ {
 		var created time.Time
-		_, started, cancel := startDaemonForQueuedSends(t, fmt.Sprintf("_test_orphaned_sends_fresh_%d", try), func(dir string) {
+		_, started, stop := startDaemonForQueuedSends(t, fmt.Sprintf("_test_orphaned_sends_fresh_%d", try), func(dir string) {
 			saveSendForOrphanTest(t, dir, "older", sendqueue.StateQueued)
 			id, err := sendqueue.NextID(dir, time.Now())
 			if err != nil {
@@ -263,7 +282,7 @@ func TestNotifyDaemonStart_LeavesASendToItsSenderForASecond(t *testing.T) {
 		})
 		started.waitForStarts(t, "older", 1, 10*time.Second)
 		fresh := started.waitForStarts(t, "fresh", 1, 30*time.Second)
-		cancel()
+		stop()
 		// The daemon reads the send's age off the wall clock, as created_at is
 		// a time of day (Round drops the monotonic reading).
 		age := fresh[0].Round(0).Sub(created.Round(0))

@@ -32,6 +32,12 @@ func handleNotifyDaemon(args []string) {
 		fmt.Println("Usage: agent-deck notify-daemon [--once]")
 		fmt.Println()
 		fmt.Println("Run status-driven transition notification daemon.")
+		fmt.Println()
+		fmt.Println("While it runs it also recovers queued sends: every 5 seconds it starts the")
+		fmt.Println("delivery worker of each session that has a queued send and no worker (the")
+		fmt.Println("sender ran in a sandbox, or a reboot or a kill took the worker away). --once")
+		fmt.Println("does not. AGENTDECK_SEND_RECOVERY_INTERVAL sets another interval (a Go")
+		fmt.Println("duration such as 2s).")
 	}
 	// notify-daemon takes no positional operands (only --once), so a bare
 	// "help" can never collide with a legitimate data value; treat it the
@@ -84,9 +90,18 @@ func handleNotifyDaemon(args []string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	realNotifyDaemonStart().begin(ctx, cancel)
+	start := realNotifyDaemonStart()
+	start.begin(ctx, cancel)
 
-	if err := daemon.Run(ctx); err != nil {
+	err := daemon.Run(ctx)
+	// Join the queued-send recovery before the process goes on to exit: end
+	// its context and wait for the look it is in. The workers it started are
+	// detached processes and stay.
+	cancel()
+	if !start.waitForRecovery(queuedSendRecoveryStopTimeout) {
+		logging.ForComponent(logging.CompNotif).Warn("queued_send_recovery_stop_timed_out", slog.Duration("waited", queuedSendRecoveryStopTimeout))
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "notify-daemon error: %v\n", err)
 		_ = events.CloseDefault()
 		exitCLI(1)
@@ -104,6 +119,10 @@ func queuedSendRecoveryInterval() time.Duration {
 // without moving its record has a fault that waiting a few seconds does not
 // clear, so the gap doubles from two looks (10 s) up to this.
 const queuedSendRestartBackoffMax = 5 * time.Minute
+
+// queuedSendRecoveryStopTimeout bounds how long the daemon waits, once its
+// context has ended, for the recovery to finish the look it is in.
+const queuedSendRecoveryStopTimeout = 5 * time.Second
 
 // recoverQueuedSends starts a worker for every target that has a send waiting
 // and none, in every profile, until ctx ends. A sender starts its target's
@@ -319,11 +338,14 @@ type notifyDaemonStart struct {
 	// recoverQueuedSends starts, until ctx ends, the worker of every queued
 	// send that has none (nil: skipped).
 	recoverQueuedSends func(ctx context.Context)
+	// recoveryDone is closed when recoverQueuedSends has returned: the handle
+	// waitForRecovery joins it by.
+	recoveryDone chan struct{}
 }
 
 func realNotifyDaemonStart() notifyDaemonStart {
-	// Read here, once: the recovery goroutine outlives a test that replaced
-	// the hook, and must not read the variable while the test puts it back.
+	// Read here, once, not in the recovery goroutine: a test replaces the
+	// hook and puts it back.
 	startWorker := startSendWorker
 	return notifyDaemonStart{
 		watchVersion:        watchBinaryVersion,
@@ -342,6 +364,25 @@ func realNotifyDaemonStart() notifyDaemonStart {
 			_ = os.Setenv(sendqueue.WorkerHereEnv, "1")
 			recoverQueuedSends(ctx, queuedSendRecoveryInterval(), startWorker)
 		},
+		recoveryDone: make(chan struct{}),
+	}
+}
+
+// waitForRecovery waits up to limit for the queued-send recovery that begin
+// started to return, which it does once begin's context has ended and the
+// look it was in is over. It reports false when the recovery still runs
+// then. A start without a recovery has nothing to wait for.
+func (s notifyDaemonStart) waitForRecovery(limit time.Duration) bool {
+	if s.recoverQueuedSends == nil || s.recoveryDone == nil {
+		return true
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-s.recoveryDone:
+		return true
+	case <-timer.C:
+		return false
 	}
 }
 
@@ -396,9 +437,15 @@ func (s notifyDaemonStart) begin(ctx context.Context, cancel context.CancelFunc)
 
 	// A sender in a sandbox cannot start its send worker, and a reboot or a
 	// kill takes a worker away: the daemon is the one process that is always
-	// there to start it.
+	// there to start it. Whoever called begin joins it: end ctx, then
+	// waitForRecovery.
 	if s.recoverQueuedSends != nil {
-		go s.recoverQueuedSends(ctx)
+		go func() {
+			if s.recoveryDone != nil {
+				defer close(s.recoveryDone)
+			}
+			s.recoverQueuedSends(ctx)
+		}()
 	}
 }
 

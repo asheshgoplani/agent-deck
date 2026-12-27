@@ -87,7 +87,8 @@ file) takes it from there:
 5. The retry budget is 30 minutes (`deadline`), then `failed` with a reason
    (only ever when nothing was typed). Nothing is typed after the deadline,
    for any tool: a send found again later (after a reboot, say) fails
-   untyped. A refusal before typing
+   untyped, and so does one released with `session queue release`. A refusal
+   before typing
    (`composer_blocked`, `target_busy`, `not_ready`) is retried after a wait that doubles
    from the worker poll up to 1 minute (`AGENTDECK_SEND_RETRY_BACKOFF_MAX`).
    Each queued readiness wait has a budget of 5 to 60 seconds, shortened
@@ -155,7 +156,8 @@ these `outcome` values:
 - `refused`: release typed nothing (`reason` says why: the target is busy
   and does not take input while busy, it is not running, or the composer
   refused before typing). The entry stays queued and the worker goes on as
-  before.
+  before. An entry past its `deadline` is refused as well and ends `failed`:
+  nothing is typed after the deadline, wherever the entry is in the queue.
 - `cancelled`: removed before any typing began. The record is final
   (`state: "cancelled"`, attempts unchanged) and is never typed.
 - `already_sent`: the entry had left the queue and its delivering child

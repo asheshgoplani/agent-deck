@@ -733,7 +733,7 @@ func deliverQueuedMode(profile, dir string, rec *sendqueue.Record, watch bool) {
 	fail := func(reason string) {
 		_ = set(func(r *sendqueue.Record) { r.State, r.Reason, r.Verdict = sendqueue.StateFailed, reason, "unknown" })
 	}
-	pastDeadline := func() bool { return !deadline.IsZero() && time.Now().After(deadline) }
+	pastDeadline := func() bool { return pastSendDeadline(rec) }
 	if rec.State == sendqueue.StateTyping {
 		// The previous worker died while its child was delivering.
 		reconcileTyping(dir, rec, set)
