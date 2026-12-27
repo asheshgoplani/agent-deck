@@ -12,7 +12,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/testutil"
 )
 
-const maxAllocsPer1000SessionsWithTrace = 1_000_000
+const maxAllocsPer1000SessionsWithTrace = 250_000
 
 // sizedTraceFixture is a trace.db for n sessions: one PR link and one error
 // kind per session, and 60 stored security signals.

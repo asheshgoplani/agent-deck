@@ -208,8 +208,10 @@ func handleSessionStart(profile string, args []string) {
 		"id":      inst.ID,
 		"title":   inst.Title,
 	}
-	if warning := inst.SpawnWarning(); warning != "" {
-		jsonData["warning"] = warning
+	sent := "message sent"
+	if !addMessageWarningJSON(jsonData, inst.SpawnWarning()) {
+		sent = "message not confirmed"
+		jsonData["session_id"] = inst.ID // as launch names it: the session is there
 	}
 	if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
 		jsonData["tmux"] = tmuxSess.Name
@@ -221,7 +223,7 @@ func handleSessionStart(profile string, args []string) {
 	if initialMessage != "" {
 		jsonData["message"] = initialMessage
 		jsonData["message_pending"] = false
-		out.Success(fmt.Sprintf("Started session: %s (message sent)", inst.Title), jsonData)
+		out.Success(fmt.Sprintf("Started session: %s (%s)", inst.Title, sent), jsonData)
 	} else {
 		out.Success(fmt.Sprintf("Started session: %s", inst.Title), jsonData)
 	}

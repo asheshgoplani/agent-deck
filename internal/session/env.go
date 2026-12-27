@@ -50,7 +50,14 @@ func (i *Instance) buildUngatedEnvSourceCommand() string {
 	return i.envSourceCommandFor(i.preludeShell(true))
 }
 
+// envSourceCommandFor records its result in i.envPrelude, so wrapExitToShell can
+// tell an exec in init_script from the agent's launcher (issue #3767).
 func (i *Instance) envSourceCommandFor(sh preludeShell) string {
+	i.envPrelude = i.envSourcePrelude(sh)
+	return i.envPrelude
+}
+
+func (i *Instance) envSourcePrelude(sh preludeShell) string {
 	// sources is everything up to and including the user's own steps; own is
 	// what agent-deck applies after them.
 	var sources, own []string

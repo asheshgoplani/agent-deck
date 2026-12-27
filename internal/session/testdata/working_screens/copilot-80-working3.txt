@@ -1,0 +1,24 @@
+ [Current]  Sessions   Issues   Pull requests   Gists
+
+│  ╭─╮╭─╮                             │  Getting started                     │ ┃
+│  ╰─╯╰─╯  Copilot v1.0.129 uses AI.  │  Use the tabs above to explore your… │ ┃
+│  █ ▘▝ █  Check for mistakes.        │  /init — Initialize Copilot instruc… │ ┃
+│   ▔▔▔▔                              │  /model — Switch models across prov… │ ┃
+│                                                                            │ ┃
+╰────────────────────────────────────────────────────────────────────────────╯ ┃
+                                                                               ┃
+ ● No Copilot instructions found for this repository. Run /init to generate    ┃
+   them.                                                                       ┃
+                                                                               ┃
+ ! Model "lab" is not in the built-in catalog. Using defaults for: prompt      ┃
+   tokens (COPILOT_PROVIDER_MAX_PROMPT_TOKENS), output tokens                  ┃
+   (COPILOT_PROVIDER_MAX_OUTPUT_TOKENS). Run  copilot help providers  for      ┃
+   configuration details.                                                      ┃
+                                                                               ┃
+ ❯ please run it copilot80                                               22:42 ┃
+                                                                               ┃
+ ~/proj [⎇ master]
+────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────
+ ◎ Working ctrl+c interrupt                                                 lab

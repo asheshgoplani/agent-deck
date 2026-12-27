@@ -269,6 +269,8 @@ func TestIssue3634_NewSessionAfterKnownServerExited(t *testing.T) {
 	refreshSocketSessionCache(socket, func(string) (map[string]struct{}, error) {
 		return map[string]struct{}{"gone": {}}, nil
 	})
+	calls := logTmuxCalls(t)
+	defer func() { assertGuardedThenPlainStart(t, calls) }()
 	s := NewSession("issue3634-after", t.TempDir())
 	s.SocketName = socket
 	if err := s.Start(""); err != nil {

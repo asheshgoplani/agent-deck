@@ -182,11 +182,13 @@ func TestInstructionsFiles_OptOutsSuppressThem(t *testing.T) {
 	}
 }
 
-// Inline budget: local codex. The file keeps every instruction file; the -c
+// Inline budget: local codex with codex_identity_append = "inline". The file
+// keeps every instruction file; the -c
 // override, which rides in the pane command, gets pointer lines for what
 // does not fit, in order, so a later small file still goes in.
 func TestInstructionsFiles_CodexLocalBudgetPointsInOrder(t *testing.T) {
 	identityTestEnv(t)
+	writeIdentityAppendConfig(t, "[launch]\ncodex_identity_append = \"inline\"\n")
 	dir := t.TempDir()
 	first := writeInstructions(t, dir, "first.md", "FIRST-SMALL\n")
 	huge := writeInstructions(t, dir, "huge.md", "HUGE-START\n"+strings.Repeat("h", 9000)+"\n")
@@ -313,6 +315,14 @@ func TestInstructionsFiles_ForkKeepsSourceFiles(t *testing.T) {
 		forked, cmd, err := parent.CreateForkedInstanceForTool("Child", "", nil)
 		require.NoError(t, err)
 		require.Equal(t, []string{role}, forked.InstructionsFiles)
-		require.Contains(t, cmd, "FORK-ROLE")
+		// Pointer mode (the default): the fork's first spawn points at its
+		// own 0600 identity file, which carries the files; the text stays
+		// off the command line.
+		file, _ := forked.IdentityFilePath()
+		require.Contains(t, cmd, "Read "+file+" ")
+		require.NotContains(t, cmd, "FORK-ROLE")
+		got, err := os.ReadFile(file)
+		require.NoError(t, err)
+		require.Contains(t, string(got), "FORK-ROLE")
 	})
 }

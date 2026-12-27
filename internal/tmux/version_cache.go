@@ -3,12 +3,14 @@ package tmux
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
@@ -21,7 +23,7 @@ import (
 // so each short-lived command (a hook handler, `list`) started one extra
 // tmux process just to read a version that changes only when tmux is
 // upgraded. The answer is kept in a small file under the runtime dir, keyed
-// by the binary's resolved path, size and modification time: an upgrade
+// by the binary's resolved path, file identity, size and modification time: an upgrade
 // replaces the file (or the symlink's target), so it misses and probes
 // again. Any miss or error falls back to running `<bin> -V`, as before.
 
@@ -43,7 +45,7 @@ func tmuxVersionCachePath() (string, error) {
 }
 
 // tmuxVersionCacheKey identifies bin's current build: its resolved path,
-// size and modification time. ok is false when bin cannot be resolved.
+// file identity, size and modification time. ok is false when bin cannot be resolved.
 func tmuxVersionCacheKey(bin string) (string, bool) {
 	path, err := exec.LookPath(bin)
 	if err != nil {
@@ -59,7 +61,11 @@ func tmuxVersionCacheKey(bin string) (string, bool) {
 	if err != nil || !info.Mode().IsRegular() {
 		return "", false
 	}
-	return path + "|" + strconv.FormatInt(info.Size(), 10) + "|" + strconv.FormatInt(info.ModTime().UnixNano(), 10), true
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Ino == 0 {
+		return "", false
+	}
+	return path + "|" + strconv.FormatUint(uint64(st.Dev), 10) + "|" + strconv.FormatUint(uint64(st.Ino), 10) + "|" + strconv.FormatInt(info.Size(), 10) + "|" + strconv.FormatInt(info.ModTime().UnixNano(), 10), true
 }
 
 func readTmuxVersionCache(path string) tmuxVersionCacheFile {
@@ -97,10 +103,13 @@ func cachedTmuxVersionRaw(bin string) (string, error) {
 	cmd.WaitDelay = 500 * time.Millisecond
 	out, err := commandCombinedOutput(cmd)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", errors.Join(ctx.Err(), err)
+		}
 		return "", err
 	}
 	raw := strings.TrimSpace(string(out))
-	if cacheOK && parseTmuxVersion(raw) != "" {
+	if current, ok := tmuxVersionCacheKey(bin); cacheOK && ok && current == key && parseTmuxVersion(raw) != "" {
 		writeTmuxVersionCache(path, key, raw)
 	}
 	return raw, nil

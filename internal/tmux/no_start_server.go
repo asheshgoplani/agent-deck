@@ -64,10 +64,14 @@ func tmuxSupportsNoStartServer(ver string) bool {
 }
 
 // noStartServerSupported reports whether the tmux that serves socketName
-// accepts -N: the socket's [tmux.binaries] binary, else the host's tmux. Both
-// versions are probed once and cached.
+// accepts -N on a new-session: the socket's [tmux.binaries] binary, else the
+// host's tmux. Unlike an attach (attachNoStartServer), an unknown version is
+// a no, for whatever reason: on an old tmux the flag would fail the start.
 func noStartServerSupported(socketName string) bool {
-	return tmuxSupportsNoStartServer(socketTmuxVersionString(socketName))
+	e := executableVersion(ResolveExecutable(versionBinary(socketName)))
+	// Repeated binary churn is distinct from a timeout. Refuse an
+	// unguarded start over a known server while the executable is changing.
+	return e.unstable || tmuxSupportsNoStartServer(e.ver)
 }
 
 // tmuxGlobalFlagsWithValue are tmux's global options that take an argument
@@ -175,7 +179,7 @@ func withNoStartServerForAttach(args []string, supported func() bool) []string {
 // bridge, the dashboard host). socketName is the -L name, or "" for the
 // default server.
 func AttachArgs(socketName string, args ...string) []string {
-	out := withNoStartServerForAttach(args, func() bool { return noStartServerSupported(socketName) })
+	out := withNoStartServerForAttach(args, func() bool { return attachNoStartServer(versionBinary(socketName)) })
 	if len(out) == len(args) {
 		return slices.Clone(args)
 	}
@@ -204,7 +208,19 @@ func serverKnownRunning(socketName string) bool {
 		return true
 	}
 	path := SocketPathFor(socket)
-	return hasListedSessions(serverPIDKey(path)) || recordedTmuxServerMayRun(path)
+	key := serverPIDKey(path)
+	if hasListedSessions(key) || recordedTmuxServerMayRun(path) {
+		return true
+	}
+	// A previous owner exiting says nothing about a new file at that path.
+	// Keep the guarded start unless the kernel can settle it.
+	if r := ownerAtKey(key); r.pid > 0 {
+		if file := socketFile(path); file != nil && !r.matchesSocket(file) {
+			bound, known := socketBoundInProcNet(key)
+			return !known || bound
+		}
+	}
+	return false
 }
 
 // hasAlivePipeOnSocket reports whether any live control pipe is attached to a

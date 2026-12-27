@@ -28,7 +28,7 @@ reporting and lets the terminal perform native selection.
 
 The full explanation of why mouse capture blocks selection, plus the complete
 copy-key table (`c` / `B` / `V` / `Y`), lives in
-[Terminal shortcuts](../../../docs/terminal-shortcuts.md#text-selection-and-copying)
+[Terminal shortcuts](https://github.com/asheshgoplani/agent-deck/blob/main/docs/terminal-shortcuts.md#text-selection-and-copying)
 and the [TUI Reference](tui-reference.md#copy--text-selection).
 
 If your terminal has no selection bypass, disable mouse mode for new and

@@ -47,7 +47,7 @@ agent-deck -p <profile> session search "term" --json --limit 5           # subst
 ## What each channel guarantees, and what it does not
 
 - **`send` result is evidence-graded, not binary.** With `--json --wait` (or `--no-wait`) read the `delivery`
-  field: `submitted` / `unverified` / `typed_not_submitted` / `no_evidence` / `send_failed`.
+  field: `submitted` / `delivered` / `unverified` / `typed_not_submitted` / `send_failed`.
   A send that typed but could not submit says what it left in the input box: `composer_residue:"left"`
   (still typed there, unsubmitted: a person must submit or clear it) or `"absent"` (the box reads empty: it may
   have been submitted, do not blindly resend); `"none"` means nothing was typed. agent-deck never removes or
@@ -81,6 +81,8 @@ agent-deck -p <profile> session search "term" --json --limit 5           # subst
 - **After `--no-wait` (#876).** `--no-wait` waits up to 30 s for the composer and presses
   Enter only through the input gate. If it reports `typed_not_submitted`, check the pane
   (`session output <id> --pane`) and send again with plain `session send` (no `--no-wait`).
+  If it says that Enter was pressed but the message is not confirmed (`unverified`, exit 1),
+  look at the session first: it may have the message already.
   Never finish a send with a raw Enter (`tmux send-keys ... Enter` or `session send-keys --enter`):
   if a dialog is open, the Enter picks its highlighted option.
 - **Never spam a busy session.** A `running` target queues your keystrokes into its

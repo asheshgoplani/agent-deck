@@ -92,11 +92,16 @@ func BinaryForSocketPath(socketPath string) string {
 // and outside any shared lock (executableVersionString). A failed probe
 // gives "" (unknown), as the host probe does.
 func socketTmuxVersionString(socketName string) string {
-	bin, ok := ConfiguredBinary(socketName)
-	if !ok {
-		return hostTmuxVersionString()
+	return executableVersionString(versionBinary(socketName))
+}
+
+// versionBinary is the tmux that serves socketName: its configured binary,
+// else the host's.
+func versionBinary(socketName string) string {
+	if bin, ok := ConfiguredBinary(socketName); ok {
+		return bin
 	}
-	return executableVersionString(bin)
+	return defaultBinary()
 }
 
 // withSocketBinaryPATH returns env with the directory of socketName's

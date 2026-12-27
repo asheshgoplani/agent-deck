@@ -193,6 +193,7 @@ func (s *Session) liveSetup() string {
 	for _, key := range []string{"set-clipboard", "escape-time", "extended-keys", "extended-keys-format", "terminal-features", "codepoint-widths"} {
 		args = append(args, ";", "show-options", "-sq", key)
 	}
+	probe := beginServerProbe(s.SocketName)
 	out, err := s.runBoundedOutput(args...)
 	live := string(out)
 	identity, options, ok := strings.Cut(live, "\n")
@@ -203,7 +204,7 @@ func (s *Session) liveSetup() string {
 	if len(fields) != 7 || fields[6] != name || slices.Contains(fields[:6], "") {
 		return ""
 	}
-	recordServerPIDFromFrameKeys(s.SocketName, fields[:1]) // server_pid_record.go
+	probe.recordServerPIDFromFrameKeys(fields[:1]) // server_pid_record.go
 	return live
 }
 

@@ -70,7 +70,7 @@ func TestPollPromptConsumed_TruncatedMarker_ReportsTruncatedNotSuccess(t *testin
 func TestPollPromptConsumed_NoMarkerObserved_ReportsUnknownNotSuccess(t *testing.T) {
 	// Composer looks consumed (empty) for the whole poll window, but no
 	// paste marker ever appears for a message that expects one. Must be
-	// reported as unknown, never as success.
+	// reported as not confirmed, never as success.
 	mock := &mockSendRetryTarget{panes: []string{paneConsumed}}
 	var warn bytes.Buffer
 
@@ -82,8 +82,8 @@ func TestPollPromptConsumed_NoMarkerObserved_ReportsUnknownNotSuccess(t *testing
 	if warn.Len() == 0 {
 		t.Fatal("an unconfirmed delivery must be reported, not silently treated as success")
 	}
-	if !strings.Contains(strings.ToLower(warn.String()), "unknown") {
-		t.Fatalf(`warning must mention "unknown"; got %q`, warn.String())
+	if !strings.Contains(warn.String(), "the message is not confirmed") {
+		t.Fatalf(`warning must say that the message is not confirmed; got %q`, warn.String())
 	}
 }
 

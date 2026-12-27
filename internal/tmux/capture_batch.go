@@ -231,11 +231,12 @@ func primeCaptureChunk(socket string, chunk []*Session, store *paneFrameStore) (
 		timeout := min(tmuxPollTimeout+time.Duration(len(chunk))*50*time.Millisecond, 10*time.Second)
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		started := time.Now()
+		probe := beginServerProbe(socket)
 		out, err := captureBatchRun(ctx, socket, args)
 		timedOut = ctx.Err() == context.DeadlineExceeded
 		cancel()
 		frames, keys := splitCaptureBatchKeyed(string(out), marker, len(chunk))
-		recordServerPIDFromFrameKeys(socket, keys) // server_pid_record.go
+		probe.recordServerPIDFromFrameKeys(keys) // server_pid_record.go
 		now := time.Now()
 		for i, frame := range frames {
 			chunk[i].primeCapture(frame, now)

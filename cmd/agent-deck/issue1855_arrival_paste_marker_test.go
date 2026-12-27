@@ -64,16 +64,13 @@ func TestIssue1855_CollapsedPasteMarkerIsArrivalEvidence_NotAnUnverifiedSuccess(
 	if err == nil {
 		t.Fatal("issue #1855: a framed multi-line send whose collapse marker sits unsubmitted in the composer must not report success")
 	}
-	// The composer positively holds this send's collapsed paste after every
-	// Enter: text sitting unsent, the #1413/#1793 failure.
-	if delivery != deliveryTypedNotSubmitted {
-		t.Fatalf("delivery: want %q, got %q", deliveryTypedNotSubmitted, delivery)
-	}
-	if delivery == deliveryUnverified {
-		t.Fatal("issue #1855: deliveryUnverified here is the #1793 phantom success, reopened by the -p frame")
+	// The composer still holds this send's collapsed paste after its Enter: not
+	// confirmed, a failure (#1413/#1793).
+	if delivery != deliveryUnverified {
+		t.Fatalf("delivery: want %q, got %q", deliveryUnverified, delivery)
 	}
 	if fields := (sendDeliveryResult{delivery: delivery}).jsonFields(); fields["submitted"] != false {
-		t.Fatalf("typed_not_submitted must report submitted=false in --json, got %v", fields["submitted"])
+		t.Fatalf("a message still in the box must report submitted=false in --json, got %v", fields["submitted"])
 	}
 }
 

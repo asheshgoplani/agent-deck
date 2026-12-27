@@ -1,6 +1,8 @@
 package tmux
 
 import (
+	"context"
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -23,8 +25,7 @@ const executableVersionProbeTimeout = 2 * time.Second
 // executableVersionFailureTTL is how long a failed probe is remembered:
 // long enough that a burst of attaches shares one failure, short enough
 // that a tmux which supports -N regains it soon after a transient failure
-// (until then its attaches carry no -N). A success is kept for the life of
-// the process.
+// (until then its attaches carry no -N). Success is cached while the executable identity matches.
 const executableVersionFailureTTL = 2 * time.Second
 
 type executableVersionEntry struct {
@@ -32,6 +33,10 @@ type executableVersionEntry struct {
 	ver  string
 	ok   bool
 	at   time.Time
+	// timedOut: `-V` gave no answer in time, as on a busy host.
+	timedOut bool
+	unstable bool   // executable replaced repeatedly during the probe
+	build    string // tmuxVersionCacheKey of the executable that was probed
 }
 
 var (
@@ -63,50 +68,80 @@ func ResolveExecutable(bin string) string {
 // callers for one exe share a single probe; the cache mutex is never held
 // while a probe runs, so a slow binary stalls only its own callers.
 func executableVersionString(exe string) string {
-	exe = ResolveExecutable(exe)
-	for {
+	return executableVersion(ResolveExecutable(exe)).ver
+}
+
+func executableVersion(exe string) *executableVersionEntry {
+	for changes := 0; ; {
 		executableVersionMu.Lock()
 		e, found := executableVersionCache[exe]
 		if !found {
 			e = &executableVersionEntry{done: make(chan struct{})}
 			executableVersionCache[exe] = e
 			executableVersionMu.Unlock()
-			e.ver, e.ok = probeExecutableVersion(exe)
+			e.build, _ = tmuxVersionCacheKey(exe)
+			e.ver, e.ok, e.timedOut = probeExecutableVersion(exe)
 			e.at = time.Now()
 			close(e.done)
-			return e.ver
+		} else {
+			executableVersionMu.Unlock()
+			<-e.done
 		}
-		executableVersionMu.Unlock()
-		<-e.done
+		// The first caller and waiters must both recheck after the probe.
+		build, ok := tmuxVersionCacheKey(exe)
+		if !ok || e.build == "" || build != e.build {
+			forgetExecutableVersion(exe, e)
+			if !found && !ok && e.build == "" {
+				return e
+			} // uncached probe
+			changes++
+			if changes >= 3 {
+				return &executableVersionEntry{unstable: true}
+			}
+			continue
+		}
 		if e.ok || time.Since(e.at) < executableVersionFailureTTL {
-			return e.ver
+			return e
 		}
 		// A stale failure: drop it (unless another caller already did) and
 		// probe again.
-		executableVersionMu.Lock()
-		if executableVersionCache[exe] == e {
-			delete(executableVersionCache, exe)
-		}
-		executableVersionMu.Unlock()
+		forgetExecutableVersion(exe, e)
 	}
 }
 
-func probeExecutableVersion(exe string) (string, bool) {
+func forgetExecutableVersion(exe string, e *executableVersionEntry) {
+	executableVersionMu.Lock()
+	defer executableVersionMu.Unlock()
+	if executableVersionCache[exe] == e {
+		delete(executableVersionCache, exe)
+	}
+}
+
+// attachNoStartServer reports whether an attach run with exe carries -N. A
+// `-V` that timed out counts as yes: the host is busy, which is when a tmux
+// server refuses connects and an unguarded attach would delete its socket. If
+// that tmux is older than 3.2 the attach fails and the next one, after a
+// probe that answered, works. A tmux replaced in place is probed again.
+func attachNoStartServer(exe string) bool {
+	exe = ResolveExecutable(exe)
+	e := executableVersion(exe)
+	return e.unstable || e.timedOut || tmuxSupportsNoStartServer(e.ver)
+}
+
+func probeExecutableVersion(exe string) (ver string, ok, timedOut bool) {
 	raw, err := cachedTmuxVersionRaw(exe)
 	if err != nil {
-		return "", false
+		return "", false, errors.Is(err, context.DeadlineExceeded)
 	}
-	ver := parseTmuxVersion(raw)
-	return ver, ver != ""
+	ver = parseTmuxVersion(raw)
+	return ver, ver != "", false
 }
 
 // AttachArgsForBinary is AttachArgs for a caller that launches exe itself:
 // -N is added to an attach only when exe (resolve it with ResolveExecutable
-// and exec that same path) reports tmux 3.2 or newer.
+// and exec that same path) is tmux 3.2 or newer, or too busy to say.
 func AttachArgsForBinary(exe string, args ...string) []string {
-	out := withNoStartServerForAttach(args, func() bool {
-		return tmuxSupportsNoStartServer(executableVersionString(exe))
-	})
+	out := withNoStartServerForAttach(args, func() bool { return attachNoStartServer(exe) })
 	if len(out) == len(args) {
 		return slices.Clone(args)
 	}

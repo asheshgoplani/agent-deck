@@ -429,8 +429,15 @@ func defaultListSessionsOnSocket(socketName string) (map[string]struct{}, error)
 	ctx, cancel := context.WithTimeout(context.Background(), hasSessionProbeTimeout)
 	defer cancel()
 
+	started := time.Now() // before the client runs: a kill during it is newer
 	out, err := commandOutput(tmuxExecContext(ctx, socketName, "list-sessions", "-F", listSessionsFormat))
-	return sessionNamesFromListing(socketName, tmuxListing{out: out, err: err, expired: ctx.Err() == context.DeadlineExceeded})
+	names, err := sessionNamesFromListing(socketName, tmuxListing{out: out, err: err, expired: ctx.Err() == context.DeadlineExceeded})
+	if err == nil {
+		// The names stay the caller's own; only the proof that a server runs
+		// on this socket is shared (#3634).
+		recordServerListing(socketName, names, started, socketSessionCacheTTL)
+	}
+	return names, err
 }
 
 // listSessionsFormat is the `list-sessions` format sessionNamesFromListing

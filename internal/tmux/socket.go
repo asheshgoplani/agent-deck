@@ -171,7 +171,7 @@ func tmuxArgs(socketName string, args ...string) []string {
 	// An attach never starts a server, so a refused connection to a busy
 	// server cannot make tmux unlink the live socket (#3634). Here, not at the
 	// call sites, so every attach spawned through this package gets it.
-	args = withNoStartServerForAttach(args, func() bool { return noStartServerSupported(socketName) })
+	args = withNoStartServerForAttach(args, func() bool { return attachNoStartServer(versionBinary(socketName)) })
 	name := strings.TrimSpace(socketName)
 	if name == "" && tmuxEnvNamesConfiguredSocket(os.Getenv) {
 		// A session with no socket name lives on the default server. Without

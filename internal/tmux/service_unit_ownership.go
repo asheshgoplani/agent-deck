@@ -407,6 +407,7 @@ func (s *Session) ServiceUnitOwnership() ServiceUnitOwnership {
 // when it cannot be determined (server gone, wedged, or probe timeout).
 // Bounded like every other read-only probe in this package.
 func (s *Session) ServerPID() int {
+	probe := beginServerProbe(s.SocketName)
 	out, err := s.runBoundedOutput("display-message", "-t", s.TmuxName(), "-p", "#{pid}")
 	if err != nil {
 		return 0
@@ -415,6 +416,6 @@ func (s *Session) ServerPID() int {
 	if err != nil || pid <= 0 {
 		return 0
 	}
-	RecordServerPID(s.SocketName, pid) // server_pid_record.go
+	probe.record(pid) // server_pid_record.go
 	return pid
 }

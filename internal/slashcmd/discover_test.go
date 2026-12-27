@@ -152,3 +152,28 @@ func TestFrontmatterMatchingQuotesAndIndentation(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverPluginSkillsInBothCacheLayouts(t *testing.T) {
+	cfg := t.TempDir()
+	nested := t.TempDir()
+	flat := t.TempDir()
+	write(t, filepath.Join(nested, "skills", "scrape", "SKILL.md"), "---\nname: scrape\ndescription: Old layout\n---\n")
+	write(t, filepath.Join(flat, "agent-deck", "SKILL.md"), "---\nname: agent-deck\ndescription: Skills-folder source\n---\n")
+	write(t, filepath.Join(cfg, "plugins", "installed_plugins.json"), `{"version":2,"plugins":{
+		"firecrawl@mk":[{"scope":"user","installPath":"`+nested+`"}],
+		"agent-deck@agent-deck":[{"scope":"user","installPath":"`+flat+`"}]}}`)
+	write(t, filepath.Join(cfg, "settings.json"), `{"enabledPlugins":{"firecrawl@mk":true,"agent-deck@agent-deck":true}}`)
+
+	byName := map[string]Entry{}
+	for _, e := range Discover(cfg, "") {
+		byName[e.Name] = e
+	}
+	for name, source := range map[string]string{
+		"/firecrawl:scrape":      "plugin:firecrawl",
+		"/agent-deck:agent-deck": "plugin:agent-deck",
+	} {
+		if got, ok := byName[name]; !ok || got.Source != source {
+			t.Errorf("%s = %+v (listed %v), want source %q", name, got, ok, source)
+		}
+	}
+}

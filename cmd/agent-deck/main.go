@@ -51,7 +51,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/web"
 )
 
-var Version = "1.16.47" // overridden at build time via -ldflags "-X main.Version=..."
+var Version = "1.16.48" // overridden at build time via -ldflags "-X main.Version=..."
 
 // BuildDate is the build day, set by release and make builds with
 // -ldflags "-X main.BuildDate=...". Empty falls back to the vcs.time the Go
@@ -1231,14 +1231,11 @@ func main() {
 		session.KillSSHProcesses()
 		finalizeUndoableDeletesOnSignal()
 		// Close control-mode pipes so their tmux clients detach cleanly instead
-		// of orphaning. PipeManager.Close drives the staged EOF teardown, which
-		// avoids the signal-driven detach that races tmux/tmux#4980. The clean
-		// in-app quit path already does this via performFinalShutdown; the
-		// signal path must too, or the clients leak (killStaleControlClients
+		// of orphaning, or aborting the tmux server (#3783). The clean in-app
+		// quit path already does this via performFinalShutdown; the signal
+		// path must too, or the clients leak (killStaleControlClients
 		// only sweeps them up on a later Connect).
-		if pm := tmux.GetPipeManager(); pm != nil {
-			pm.Close()
-		}
+		tmux.CloseControlClients()
 		if db := statedb.GetGlobal(); db != nil {
 			_ = db.ResignPrimary()
 			_ = db.ReleaseAllClaims()
@@ -1609,7 +1606,9 @@ func main() {
 			startHeadlessAutoInstall(watchCtx)
 			startHeadlessTimerRepoint(watchCtx)
 			startHeadlessSelfRestart(watchCtx, server.Idle)
-			if err := server.Start(); err != nil {
+			err := server.Start()
+			tmux.CloseControlClients()
+			if err != nil {
 				logging.ForComponent(logging.CompWeb).Error("web_server_error",
 					slog.String("error", err.Error()))
 				fmt.Fprintf(os.Stderr, "Error: web server: %v\n", err)
@@ -1766,6 +1765,10 @@ func main() {
 		})
 	}, p.Run)
 	tuiRunning.Store(false)
+	// Every way out of the TUI ends here, also a signal Bubble Tea took itself
+	// or a run error, which skip performFinalShutdown. A return, an exit and
+	// the in-place restart below would all drop open control clients at once.
+	tmux.CloseControlClients()
 	stderrNotRestored := reportStderrRestoreError(os.Stderr, stderrRestoreErr)
 	printDeferredInstallNotice()
 	homeModel.CloseTelemetryAfterRun(runErr)
@@ -1821,8 +1824,8 @@ var headlessAutoUpdateSuppressed = update.AutoUpdateSuppressed
 // closes with the exec; Go listeners set SO_REUSEADDR). Nothing is shut
 // down first on purpose: a graceful Shutdown would return Start() and
 // race main's exit against the exec, while the exec itself is atomic
-// from the kernel's point of view. Open event streams reconnect from the
-// browser. Off with [updates].auto_restart = false, for Homebrew-managed
+// from the kernel's point of view. Only the tmux control clients leave
+// first (restartHeadless). Open event streams reconnect from the browser. Off with [updates].auto_restart = false, for Homebrew-managed
 // binaries (brew owns those), and under AGENTDECK_SKIP_UPDATE_CHECK.
 func startHeadlessSelfRestart(ctx context.Context, idle func() bool) {
 	webLog := logging.ForComponent(logging.CompWeb)
@@ -1842,9 +1845,26 @@ func startHeadlessSelfRestart(ctx context.Context, idle func() bool) {
 		Exe:            exe,
 		RunningVersion: Version,
 		Idle:           idle,
+		Restart:        restartHeadless,
 		Log:            webLog,
 	}
 	go w.Run(ctx)
+}
+
+// headlessExecSelf is a seam over update.ExecSelf for tests.
+var headlessExecSelf = update.ExecSelf
+
+// restartHeadless replaces this process with exe. The exec closes the stdin of
+// every tmux control client at the same moment, which can abort the tmux
+// server and all its sessions (#3783), so they leave first, within a fixed
+// limit. If the exec fails the server keeps running and may open them again.
+func restartHeadless(exe string) error {
+	if err := update.CheckExecutable(exe); err != nil {
+		return err
+	}
+	reopen := tmux.CloseControlClients()
+	defer reopen()
+	return headlessExecSelf(exe, nil)
 }
 
 // startHeadlessAutoInstall makes `web --no-tui` install a release that
@@ -4856,6 +4876,14 @@ func handleProfileSetDefault(out *CLIOutput, name string) {
 
 // handleUpdate checks for and performs updates
 func handleUpdate(args []string) {
+	// Private SSH request. Keep the audit log and any diagnostics local.
+	if len(args) == 2 && args[0] == "--nudge-outcome" {
+		path, err := effectiveCachePath(update.AuditLogFileName)
+		if err != nil || session.ExportNudgeOutcome(os.Stdout, path, args[1]) != nil {
+			exitCLI(1)
+		}
+		return
+	}
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	checkOnly := fs.Bool("check", false, "Only check for updates, don't install")
 	jsonOut := fs.Bool("json", false, "With --check: print the result as JSON (current, latest, available, publishing, auto_install, auto_restart, timer, on_disk, running_tuis, pending_launch_agents, remote_nudges, shadowed_by); with --timer-status/--install-timer/--ensure-timer: the timer state or what was done")
@@ -4980,7 +5008,9 @@ func handleUpdate(args []string) {
 	}
 
 	if !info.Available {
-		fmt.Println("✓ You're running the latest version!")
+		if info.PublishingVersion == "" {
+			fmt.Println("✓ You're running the latest version!")
+		}
 		if *checkOnly {
 			onDisk := onDiskVersion()
 			printOutdatedTUIs(onDisk)

@@ -220,3 +220,29 @@ func TestWedgeRemedy_SocketMissingRecordedPIDReused_NoKillCommand(t *testing.T) 
 		t.Errorf("the recorded server pid for %s now belongs to a sleep, but the remedy has a kill command: %q", path, remedy)
 	}
 }
+
+// The two reasons verification fails (unreadable identity and PID reuse)
+// are covered in tmux. Assert the real reviver never prints a signal when
+// the verifier declines to identify a live, recorded tmux process.
+func TestWedgeRemedy_SocketMissingUnverifiedPID_NoKillCommand(t *testing.T) {
+	const socket = "wedge-missing-unverified"
+	path := wedgeSocketPath(t, socket)
+	pid := privateTmuxServerPID(t)
+	tmux.RecordServerPID(socket, pid)
+	old := verifyWedgePID
+	t.Cleanup(func() { verifyWedgePID = old })
+	checked := false
+	verifyWedgePID = func(name string) (int, time.Time, bool) {
+		if name != socket {
+			return old(name)
+		}
+		checked = true
+		p, at, _ := old(name)
+		return p, at, false
+	}
+	remedy := wedgeRemedyOnSocket(t, socket)
+	assertNoDestructiveAdvice(t, remedy)
+	if !checked || strings.Contains(remedy, "kill -") || strings.Contains(remedy, strconv.Itoa(pid)) {
+		t.Errorf("unverified pid for %s, checked=%v remedy=%q", path, checked, remedy)
+	}
+}

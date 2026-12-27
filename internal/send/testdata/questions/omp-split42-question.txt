@@ -1,0 +1,45 @@
+
+     ████████████
+        ██  ██       ▄▀▀▄ █▀▄▀▄ █▀▀▄
+        ██  ██       ▀▄▄▀ █ █ █ █▄▄▀
+        ▒▒  ██                  █
+            ██       v19.8.14
+
+
+ please run it mk46n1_split42
+
+
+╭────────────────────────────────────────╮
+│   ✎ touch /tmp/lab/made-mk46n1_split42 │
+╰─── elapsed 1.0s ───────────────────────╯
+
+  ⎋ Working…                        LAB-OK
+╭─ Allow tool: bash ─────────────────────╮
+│ Command: touch /tmp/lab/made-mk46n1_s… │
+│ ❯ Approve                              │
+│   Approve bash for this session        │
+│   Deny                                 │
+├────────────────────────────────────────┤
+│ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q… │
+╰────────────────────────────────────────╯
+ ⢰ 2s > ◒ lab > 🗑 …/proj ▶─0.0%───╎┃─128K─
+╰─
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

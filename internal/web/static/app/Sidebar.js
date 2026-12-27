@@ -8,15 +8,16 @@
 import { html } from 'htm/preact'
 import { useState, useMemo } from 'preact/hooks'
 import { Icon, ICONS, Dot, kindSigil } from './icons.js'
-import { menuModelSignal, sidebarRowsSignal, isGroupOpen, toggleGroupOpen, openCreateSessionForGroup, openRenameGroupDialog, currentGroupPath } from './dataModel.js'
+import { menuModelSignal, sidebarRowsSignal, sidebarRemoteSectionsSignal, isGroupOpen, toggleGroupOpen, openCreateSessionForGroup, openCreateSessionForRemote, openRenameGroupDialog, currentGroupPath } from './dataModel.js'
 import {
   selectedIdSignal, selectedGroupSignal, selectSession, selectGroup,
   mutationsEnabledSignal, confirmDialogSignal,
-  editSessionDialogSignal,
+  editSessionDialogSignal, remoteFleetSignal, remoteControlEnabledSignal, noteRemoteSessionDeleted,
 } from './state.js'
+import { remoteSessionKey } from './phoneList.js'
 import {
   statusFiltersSignal, showColsSignal, activeTabSignal,
-  sidebarFilterSignal, groupExpandedSignal,
+  sidebarFilterSignal, groupExpandedSignal, remoteClosedSignal,
 } from './uiState.js'
 import { apiFetch } from './api.js'
 import { addToast } from './Toast.js'
@@ -102,6 +103,41 @@ function doAction(action, s) {
   }
   if (action === 'edit') {
     editSessionDialogSignal.value = { sessionId: id }
+  }
+}
+
+function doRemoteAction(action, remoteName, s) {
+  if (!mutationsEnabledSignal.value) {
+    addToast('mutations disabled')
+    return
+  }
+  const base = `/api/remotes/${encodeURIComponent(remoteName)}/sessions/${encodeURIComponent(s.id)}`
+  const key = remoteSessionKey(remoteName, s.id)
+  if (action === 'start' || action === 'stop' || action === 'restart') {
+    return apiFetch('POST', `${base}/${action}`)
+      .then(() => {
+        if (action === 'start' || action === 'restart') noteSessionStarted(key)
+      })
+      .catch(() => {})
+  }
+  if (action === 'delete') {
+    confirmDialogSignal.value = {
+      tone: 'danger',
+      confirmLabel: 'Delete',
+      title: 'Delete remote session?',
+      message: `Delete "${s.title || s.id}" on ${remoteName}? This stops the remote tmux session and removes its metadata.`,
+      onConfirm: () => apiFetch('DELETE', base)
+        .then(() => {
+          noteRemoteSessionDeleted(remoteName, s.id)
+          if (selectedIdSignal.value === key) {
+            selectSession(null)
+            if (window.location.pathname.startsWith('/s/')) {
+              history.replaceState(null, '', '/')
+            }
+          }
+        })
+        .catch(() => {}),
+    }
   }
 }
 
@@ -192,11 +228,23 @@ export function Sidebar() {
   const showCols = showColsSignal.value
   const filter = sidebarFilterSignal.value
   const expandedMap = groupExpandedSignal.value
+  const remoteControl = remoteControlEnabledSignal.value
+  const remotes = remoteControl && Array.isArray(remoteFleetSignal.value?.remotes) ? remoteFleetSignal.value.remotes : []
+  const remoteSections = sidebarRemoteSectionsSignal.value
   const [showMenu, setShowMenu] = useState(false)
 
+  const remoteVisibleCount = useMemo(
+    () => remoteSections.reduce((n, sec) => n + sec.rows.length, 0),
+    [remoteSections],
+  )
+  const totalRemoteSessions = useMemo(
+    () => remotes.reduce((n, r) => n + ((r?.online && !r?.stale && Array.isArray(r.sessions)) ? r.sessions.filter(s => !s?.archived).length : 0), 0),
+    [remotes],
+  )
+
   const totalVisible = useMemo(
-    () => rows.reduce((n, r) => n + (r.type === 'session' ? 1 : 0), 0),
-    [rows],
+    () => rows.reduce((n, r) => n + (r.type === 'session' ? 1 : 0), 0) + remoteVisibleCount,
+    [rows, remoteVisibleCount],
   )
 
   const toggleStatus = (id) => {
@@ -204,6 +252,10 @@ export function Sidebar() {
     statusFiltersSignal.value = cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]
   }
   const toggleGroup = (p) => toggleGroupOpen(p)
+  const toggleRemote = (name) => {
+    const cur = remoteClosedSignal.value
+    remoteClosedSignal.value = { ...cur, [name]: !cur[name] }
+  }
   const onSelect = (id) => {
     selectSession(id)
     activeTabSignal.value = 'terminal'
@@ -295,7 +347,69 @@ export function Sidebar() {
                             onSelect=${onSelect} showCols=${showCols}/>
           `,
         )}
-        ${sessions.length === 0 && html`
+        ${remoteSections.map(({ remote, rows: remoteRows, isOpen }) => {
+          const interactive = !!remote.online && !remote.stale
+          return html`
+            <div key=${`remote:${remote.name}`}
+                 class="side-group-head"
+                 data-testid=${`sidebar-remote-head-${remote.name}`}
+                 style=${indentVar(0)}
+                 onClick=${() => toggleRemote(remote.name)}>
+              <button type="button" class="chev"
+                      title=${isOpen ? 'Collapse remote' : 'Expand remote'}
+                      onClick=${e => { e.stopPropagation(); toggleRemote(remote.name) }}>
+                ${isOpen ? '▾' : '▸'}
+              </button>
+              <span class="name">${remote.name}</span>
+              <span class="badge">${interactive ? `(${remoteRows.length})` : remote.stale ? '(stale)' : '(offline)'}</span>
+              ${interactive && mutationsEnabledSignal.value && html`
+                <button type="button" class="gact"
+                        data-testid=${`sidebar-remote-new-${remote.name}`}
+                        title=${`New session on ${remote.name}`}
+                        aria-label=${`New session on ${remote.name}`}
+                        onClick=${e => { e.stopPropagation(); openCreateSessionForRemote(remote.name) }}>
+                  <${Icon} d=${ICONS.plus} size=${11}/>
+                </button>
+              `}
+            </div>
+            ${isOpen && remoteRows.map(row => {
+              const s = row.session
+              const key = row.id
+              const sel = selected === key
+              return html`
+                <div key=${key}
+                     class=${`sess ${sel ? 'sel' : ''} agent`}
+                     data-testid="sidebar-remote-session"
+                     data-remote-name=${remote.name}
+                     data-session-id=${s.id}
+                     data-row-key=${row.key}
+                     style=${indentVar(0)}
+                     aria-selected=${!!sel}
+                     onClick=${() => onSelect(key)}>
+                  <span class="sig">${kindSigil('agent')}</span>
+                  <div class="titleline">
+                    <${Dot} status=${s.status}/>
+                    <span class="tt">${s.title || s.id}</span>
+                  </div>
+                  <div class="meta">
+                    ${showCols.tool && s.tool && html`<span class="tag">${s.tool}</span>`}
+                  </div>
+                  ${s.group && html`<div class="subline"><span class="trunc">${s.group}</span></div>`}
+                  ${mutationsEnabledSignal.value && html`
+                    <div class="actions" onClick=${e => e.stopPropagation()}>
+                      ${(s.status === 'running' || s.status === 'waiting')
+                        ? html`<button class="mini" title="Stop" data-testid="remote-session-stop-btn" onClick=${() => doRemoteAction('stop', remote.name, s)}><${Icon} d=${ICONS.stop} size=${12}/></button>`
+                        : html`<button class="mini good" title="Start" data-testid="remote-session-start-btn" onClick=${() => doRemoteAction('start', remote.name, s)}><${Icon} d=${ICONS.play} size=${12}/></button>`}
+                      <button class="mini good" title="Restart" data-testid="remote-session-restart-btn" onClick=${() => doRemoteAction('restart', remote.name, s)}><${Icon} d=${ICONS.restart} size=${12}/></button>
+                      <button class="mini danger" title="Delete" data-testid="remote-session-delete-btn" onClick=${() => doRemoteAction('delete', remote.name, s)}><${Icon} d=${ICONS.trash} size=${12}/></button>
+                    </div>
+                  `}
+                </div>
+              `
+            })}
+          `
+        })}
+        ${sessions.length === 0 && totalRemoteSessions === 0 && html`
           <div style="padding: 16px; font-family: var(--mono); font-size: 11px; color: var(--muted); text-align: center;">
             No sessions yet. Press <span class="kbd" style="border:1px solid var(--border); padding: 0 4px; border-radius: 3px;">n</span> to create one.
           </div>

@@ -11,6 +11,7 @@ import (
 	"al.essio.dev/pkg/shellescape"
 
 	"github.com/asheshgoplani/agent-deck/internal/childenv"
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -55,7 +56,7 @@ func (i *Instance) dropInheritedEnv() {
 	if len(notices) > 0 {
 		i.tmuxSession.InheritNotice = paneNotice(notices)
 		for _, n := range notices {
-			sessionLog.Warn("inherited_channel_env", slog.String("instance_id", i.ID), slog.String("notice", n))
+			sessionLog.Warn("inherited_channel_env", slog.String("instance_id", i.ID), slog.String("notice", logging.SanitizeValue(n)))
 		}
 	}
 }

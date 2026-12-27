@@ -65,7 +65,7 @@ func TestAttachArgsForBinary_HungProbeIsBounded(t *testing.T) {
 	start := time.Now()
 	got := AttachArgsForBinary(exe, attachArgv...)
 	assert.Less(t, time.Since(start), 4*time.Second, "probe of a hung tmux -V was not bounded")
-	assert.NotContains(t, got, "-N", "unknown version must keep the plain attach")
+	assert.Contains(t, got, "-N", "a -V that timed out (busy host) must not lead to an unguarded attach")
 }
 
 // TestSocketTmuxVersionString_SlowProbeDoesNotBlockOtherSockets: one
@@ -135,12 +135,23 @@ func TestHostAttachVersionProbe(t *testing.T) {
 		exe := writeTmuxStub(t, ": > '"+flag+"'\nexec sleep 6")
 		t.Setenv("PATH", filepath.Dir(exe)+":"+os.Getenv("PATH"))
 		start := time.Now()
-		check(t, false)
+		check(t, true)
 		assert.Less(t, time.Since(start), 4*time.Second)
+		assert.False(t, noStartServerSupported(""), "a timeout must not put -N on a new-session: an old tmux would fail the start")
 		require.FileExists(t, flag)
 	})
 	t.Run("old", func(t *testing.T) {
 		t.Setenv("PATH", filepath.Dir(fakeTmuxBinary(t, "3.1c")))
 		check(t, false)
 	})
+}
+
+// TestAttachArgsForBinary_UpgradeInPlace: a tmux replaced at the same path is
+// probed again, so its attaches carry -N without a restart of agent-deck.
+func TestAttachArgsForBinary_UpgradeInPlace(t *testing.T) {
+	exe := writeTmuxStub(t, "echo 'tmux 3.1c'")
+	assert.NotContains(t, AttachArgsForBinary(exe, attachArgv...), "-N")
+	newer := writeTmuxStub(t, "echo 'tmux 3.8a' # replaced in place")
+	require.NoError(t, os.Rename(newer, exe))
+	assert.Contains(t, AttachArgsForBinary(exe, attachArgv...), "-N", "the version of the replaced tmux was kept")
 }

@@ -92,7 +92,9 @@ func resetSocketHeldCacheForTest() {
 // socketBoundInProcNet reports whether a unix socket is bound at path, from
 // the Linux kernel's table; known is false where the table is not available.
 func socketBoundInProcNet(path string) (bound, known bool) {
-	if runtime.GOOS != "linux" {
+	// /proc/net/unix is line-oriented. A literal newline in a path
+	// cannot be distinguished from a record boundary.
+	if runtime.GOOS != "linux" || strings.ContainsAny(path, "\r\n") {
 		return false, false
 	}
 	f, err := os.Open(procNetUnixPath)

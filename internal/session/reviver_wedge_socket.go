@@ -68,6 +68,8 @@ func (b *ReviveBreaker) wedgeRemedyLocked() string {
 	return sb.String()
 }
 
+var verifyWedgePID = tmux.VerifiedServerPID
+
 // wedgeSocketAdvice is the remedy sentence for one socket.
 func wedgeSocketAdvice(socketName string) string {
 	path := tmux.SocketPathFor(socketName)
@@ -82,11 +84,12 @@ func wedgeSocketAdvice(socketName string) string {
 	case !errors.Is(err, fs.ErrNotExist):
 		return fmt.Sprintf("The socket %s could not be checked (%v): wait a minute, then retry (`%s`). ", path, err, ls)
 	}
-	pid, at, ok := tmux.RecordedServerPIDAt(socketName)
+	_, recorded := tmux.RecordedServerPID(socketName)
+	pid, at, verified := verifyWedgePID(socketName)
 	switch {
-	case !ok:
+	case !recorded:
 		return fmt.Sprintf("The socket %s is missing, and the tmux server pid for that socket is unknown (agent-deck never recorded one), so no recovery command can be named safely. ", path)
-	case !tmux.ProcessIsTmux(pid):
+	case !verified:
 		return fmt.Sprintf("The socket %s is missing. Agent-deck could not verify that the recorded pid still belongs to its tmux server. Wait a minute and retry. ", path)
 	}
 	return fmt.Sprintf("The socket %s is missing, but the tmux server pid for that socket, %d (from that server's own answer %s ago), is still running: "+

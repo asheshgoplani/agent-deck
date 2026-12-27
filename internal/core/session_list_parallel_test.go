@@ -33,6 +33,8 @@ func TestSessionListLargeFleetKeepsOrderAndRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Keep synthetic inventory evidence off the real fixture socket.
+	t.Setenv("TMUX_TMPDIR", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	seedStore(t, profile, nil, instances...)
 

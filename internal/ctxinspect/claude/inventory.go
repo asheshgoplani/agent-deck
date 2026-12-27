@@ -142,9 +142,12 @@ func DiscoverSkills(configDir, projectPath string) []DiskSkill {
 			dir := filepath.Dir(p)
 			add(filepath.Base(dir), p, dir, "user")
 		}
-		// Plugin cache layout: plugins/cache/<marketplace>/<plugin>/<version>/skills/<name>/SKILL.md.
+		// Plugin cache layout: plugins/cache/<marketplace>/<plugin>/<version>/skills/<name>/SKILL.md,
+		// or <version>/<name>/SKILL.md for a plugin whose source is its skills folder.
 		// The listing names these "<plugin>:<name>".
-		for _, p := range globPaths(filepath.Join(d, "plugins", "cache", "*", "*", "*", "skills", "*", "SKILL.md")) {
+		cache := filepath.Join(d, "plugins", "cache", "*", "*", "*")
+		pluginSkills := append(globPaths(filepath.Join(cache, "skills", "*", "SKILL.md")), globPaths(filepath.Join(cache, "*", "SKILL.md"))...)
+		for _, p := range pluginSkills {
 			dir := filepath.Dir(p)
 			plugin := pluginNameFromSkillPath(p)
 			name := filepath.Base(dir)

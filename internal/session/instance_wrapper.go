@@ -776,9 +776,8 @@ func (i *Instance) loadCustomPatternsFromConfig() {
 		return
 	}
 	i.tmuxSession.SetPreEnterDelay(preEnterDelayForTool(i.Tool))
-	// A composer that ingests a typed burst character by character needs the
-	// body framed; see framePasteForTool.
-	i.tmuxSession.SetFramePastes(framePasteForTool(i.Tool))
+	i.tmuxSession.SetPasteOnly(pasteOnlyForTool(i.Tool))
+	i.tmuxSession.SetSubmitKey(submitKeyForTool(i.Tool))
 	i.tmuxSession.SetShellFallbackAgent(i.shellFallbackProgram())
 	i.tmuxSession.SetAgentPrograms(i.agentPrograms())
 

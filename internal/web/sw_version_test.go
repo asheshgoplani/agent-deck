@@ -3,6 +3,7 @@ package web
 import (
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -103,5 +104,62 @@ func TestServiceWorker_ServedVersionTracksStaticTree(t *testing.T) {
 	}
 	if b := served(tree("export const v = 2\n")); b == a {
 		t.Fatalf("CACHE_VERSION %q did not change when an app module changed", a)
+	}
+}
+
+// The worker must never hold long-lived streams: an /events/* EventSource
+// proxied through respondWith keeps a fetch event open forever, which pins
+// the old worker and leaves the new one in "waiting" after a deploy.
+func TestServiceWorker_BypassesStreamingRoutes(t *testing.T) {
+	swBytes, err := embeddedStaticFiles.ReadFile("static/sw.js")
+	if err != nil {
+		t.Fatalf("read sw.js: %v", err)
+	}
+	sw := string(swBytes)
+	if strings.Contains(sw, `"/static/index.html"`) {
+		t.Errorf("sw.js APP_SHELL_URLS must not pre-cache redirecting /static/index.html")
+	}
+	if !strings.Contains(sw, `"/static/app/boot.js"`) {
+		t.Errorf("sw.js APP_SHELL_URLS must pre-cache /static/app/boot.js for offline reloads")
+	}
+	if strings.Contains(sw, `if (pathname.startsWith("/events/"))`) {
+		t.Errorf("sw.js handleRuntimeRequest still has unreachable /events/ branch")
+	}
+	if !strings.Contains(sw, `url.pathname.startsWith("/events/")`) || !strings.Contains(sw, `url.pathname.startsWith("/ws/")`) {
+		t.Errorf("sw.js fetch handler must bypass /events/ and /ws/ without calling respondWith")
+	}
+}
+
+// useDevAssets makes handleIndex resolve {{ASSET:...}} in dev mode for one
+// test, even after a local `go generate` embedded static/dist/manifest.json.
+// getWebAssets caches its first result process-wide (sync.Once), so setting
+// AGENTDECK_WEB_BUNDLE=0 here would be too late.
+func useDevAssets(t *testing.T) {
+	t.Helper()
+	prev := getWebAssets()
+	webAssets = newDevAssets()
+	t.Cleanup(func() { webAssets = prev })
+}
+
+var bootModuleSrcRe = regexp.MustCompile(`src="/static/app/boot\.js\?v=([^"]+)"`)
+
+// Without a bundle manifest (release builds do not run go generate) the page
+// must load the app through boot.js?v=<tag>, and <tag> must be the suffix of
+// the served worker's cache name: boot.js evicts every agentdeck-shell-*
+// cache whose name does not contain it, then reloads once.
+func TestIndexUsesVersionedBootModuleInDevMode(t *testing.T) {
+	useDevAssets(t)
+	srv := NewServer(Config{ListenAddr: "127.0.0.1:0"})
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, newLocalRequest(http.MethodGet, "/", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /: status %d", rr.Code)
+	}
+	m := bootModuleSrcRe.FindStringSubmatch(rr.Body.String())
+	if m == nil {
+		t.Fatalf("GET /: no versioned boot.js module script (needed to evict stale service worker caches)")
+	}
+	if cache := servedServiceWorkerCacheVersion(t); !strings.HasSuffix(cache, "-"+m[1]) {
+		t.Fatalf("boot.js tag %q is not the suffix of the served CACHE_VERSION %q", m[1], cache)
 	}
 }

@@ -16,6 +16,12 @@ import (
 // before it resumes any side effect.
 const conductorRecoveryMessage = "[CONDUCTOR RECOVERY] Run one bounded recovery turn: drain your durable inbox with agent-deck inbox drain self --json; read ./state.json and saved task/handoff records; reconcile them with live child sessions and external completion receipts. Continue only already-authorized unfinished work. Do not repeat completed actions, resend delivered messages, or relaunch work already running. Preserve completion/dedup records. Report blockers; if nothing actionable remains, wait."
 
+// IsConductorRecoveryMessage reports the text of an input box that begins with the
+// recovery message.
+func IsConductorRecoveryMessage(text string) bool {
+	return strings.HasPrefix(strings.TrimSpace(text), "[CONDUCTOR RECOVERY] ")
+}
+
 const conductorRecoveryReadyTimeout = 60 * time.Second
 
 // conductorRecoveryTarget is the conductor's pane behind the input gate
@@ -29,10 +35,6 @@ type conductorRecoveryTarget struct{ pane *send.GatedPane }
 func (t conductorRecoveryTarget) CapturePaneFresh() (string, error) {
 	raw, err := t.pane.CapturePaneFresh()
 	return strings.TrimRight(raw, " \t\r\n"), err
-}
-
-func (t conductorRecoveryTarget) SendEnterChecked(before func() error) error {
-	return t.pane.SendEnterChecked(before)
 }
 
 // ConductorRecoveryWarning reports a recovery failure separately from a
@@ -50,7 +52,7 @@ func (i *Instance) recoverConductorAfterSpawn() {
 		warning = err.Error()
 	}
 	i.mu.Lock()
-	i.conductorRecoveryWarning = warning
+	i.conductorRecoveryWarning, i.firstMessageWarning = warning, ""
 	i.mu.Unlock()
 	if err != nil {
 		sessionLog.Warn("conductor_recovery_incomplete", slog.String("instance_id", i.ID), slog.String("reason", warning))
@@ -107,44 +109,63 @@ func (i *Instance) wakeConductorAfterSpawn() error {
 	// The first Enter needs the composer itself to hold exactly the body
 	// (classifyConductorRecoveryComposer), not the body anywhere on the
 	// screen: a menu that echoes it is not the composer.
-	err = target.pane.SendKeysAndEnterChecked(message, target.CapturePaneFresh, conductorRecoveryFirstEnterCheck(i.Tool, message))
-	if err != nil {
+	err = target.pane.SendKeysAndEnterChecked(message, target.CapturePaneFresh, conductorRecoveryFirstEnterCheck(target, i.Tool, message))
+	var refused *send.InputBoundaryError
+	switch atGate := errors.As(err, &refused); {
+	case err == nil:
+	case target.pane.EnterPressed():
+		return fmt.Errorf("conductor process started but recovery is not confirmed: Enter was pressed; look at the session before you send it again: %w", err)
+	case atGate && !refused.Typed:
+		return fmt.Errorf("conductor process started but recovery was not sent: %w", err)
+	case atGate, errors.Is(err, errRecoveryNotWhole):
+		return fmt.Errorf("conductor process started but recovery is typed, not submitted: %w; press Enter in the session to send it, or clear it", err)
+	default:
 		return fmt.Errorf("conductor process started but recovery submission is uncertain (not retried): %w", err)
 	}
 	return confirmConductorRecoverySubmitted(target, i.Tool, message)
 }
 
+var errRecoveryNotWhole = errors.New("the input box did not show exactly the message, so no Enter was pressed")
+
 // conductorRecoveryFirstEnterCheck is the check before the recovery's first
 // Enter: the composer itself must hold exactly the body
 // (classifyConductorRecoveryComposer), not the body somewhere on the screen.
-// Text echoed in a menu or the transcript is not the composer.
-func conductorRecoveryFirstEnterCheck(tool, message string) tmux.PostPasteCheck {
+// Text echoed in a menu or the transcript is not the composer. The composer must
+// go on holding it for conductorRecoveryWritten.
+func conductorRecoveryFirstEnterCheck(target send.ComposerGuardTarget, tool, message string) tmux.PostPasteCheck {
 	return func(raw string, captureErr error) (bool, error) {
-		if captureErr != nil {
-			return false, captureErr
+		var since time.Time
+		for start := time.Now(); ; raw, captureErr = target.CapturePaneFresh() {
+			holds := captureErr == nil && classifyConductorRecoveryComposer(tool, raw, nil, message) == recoveryComposerHoldsBody
+			switch {
+			case !holds:
+				since = time.Time{}
+			case since.IsZero():
+				since = time.Now()
+			case time.Since(since) >= conductorRecoveryWritten:
+				return true, nil
+			}
+			if time.Since(start) >= conductorRecoveryWriteLimit {
+				if captureErr != nil {
+					return false, captureErr
+				}
+				return false, errRecoveryNotWhole
+			}
+			time.Sleep(conductorRecoveryClearPoll)
 		}
-		if classifyConductorRecoveryComposer(tool, raw, nil, message) != recoveryComposerHoldsBody {
-			return false, fmt.Errorf("composer does not hold the recovery body; Enter withheld")
-		}
-		return true, nil
 	}
 }
 
 // Bounds for confirming the recovery turn left the composer. Variables so
 // tests can shorten them.
 var (
-	conductorRecoveryClearWindow = 3 * time.Second
+	conductorRecoveryClearWindow = 5 * time.Second
+	conductorRecoveryStill       = time.Second
+	conductorRecoveryStillLimit  = 5 * time.Second
+	conductorRecoveryWritten     = 300 * time.Millisecond
+	conductorRecoveryWriteLimit  = 5 * time.Second
 	conductorRecoveryClearPoll   = 100 * time.Millisecond
-	// One entry per extra Enter: at most 2 more after the first.
-	conductorRecoveryEnterBackoff = []time.Duration{500 * time.Millisecond, time.Second}
 )
-
-// conductorRecoverySubmitTarget is the pane surface the submit confirmation
-// needs. conductorRecoveryTarget satisfies it.
-type conductorRecoverySubmitTarget interface {
-	CapturePaneFresh() (string, error)
-	SendEnterChecked(before func() error) error
-}
 
 type conductorRecoveryComposerState int
 
@@ -157,63 +178,31 @@ const (
 
 // confirmConductorRecoverySubmitted waits for the verified recovery body to
 // leave the composer (issue #3062). An empty composer proves it was submitted
-// or queued. If the composer still holds EXACTLY the verified body after the
-// clear window, the Enter was not acted on: the body carries a unique token,
-// so it cannot be an operator draft, and pressing Enter again cannot submit
-// it twice. Enter is resent at most len(conductorRecoveryEnterBackoff)
-// times. An unreadable composer, or one holding anything else, stops at once
-// and is reported as uncertain.
-func confirmConductorRecoverySubmitted(target conductorRecoverySubmitTarget, tool, message string) error {
-	for attempt := 0; ; attempt++ {
-		deadline := time.Now().Add(conductorRecoveryClearWindow)
-		for time.Now().Before(deadline) {
-			time.Sleep(conductorRecoveryClearPoll)
-			raw, err := target.CapturePaneFresh()
-			if classifyConductorRecoveryComposer(tool, raw, err, message) == recoveryComposerEmpty {
-				return nil
-			}
-		}
+// or queued. The body got its one Enter; a composer that still shows it after
+// the clear window, holds anything else or is unreadable is reported as
+// uncertain.
+func confirmConductorRecoverySubmitted(target send.ComposerGuardTarget, tool, message string) error {
+	deadline := time.Now().Add(conductorRecoveryClearWindow)
+	state := recoveryComposerUnreadable
+	for time.Now().Before(deadline) {
+		time.Sleep(conductorRecoveryClearPoll)
 		raw, err := target.CapturePaneFresh()
-		switch classifyConductorRecoveryComposer(tool, raw, err, message) {
-		case recoveryComposerEmpty:
-			return nil
-		case recoveryComposerUnreadable:
-			return fmt.Errorf("conductor process started but recovery submission is uncertain (not retried): composer unreadable")
-		case recoveryComposerOther:
-			return fmt.Errorf("conductor process started but recovery submission is uncertain (not retried): composer holds other input")
-		}
-		if attempt >= len(conductorRecoveryEnterBackoff) {
-			return fmt.Errorf("conductor process started but recovery submission is uncertain: composer did not clear after %d Enter attempts", attempt+1)
-		}
-		time.Sleep(conductorRecoveryEnterBackoff[attempt])
-		cleared := false
-		err = target.SendEnterChecked(func() error {
-			raw, err := target.CapturePaneFresh()
-			switch classifyConductorRecoveryComposer(tool, raw, err, message) {
-			case recoveryComposerHoldsBody:
-				return nil
-			case recoveryComposerEmpty:
-				cleared = true
-				return errConductorRecoveryCleared
-			default:
-				return fmt.Errorf("composer changed before Enter retry")
-			}
-		})
-		if cleared {
+		if state = classifyConductorRecoveryComposer(tool, raw, err, message); state == recoveryComposerEmpty {
 			return nil
 		}
-		if err != nil {
-			return fmt.Errorf("conductor process started but recovery submission is uncertain (retry stopped): %w", err)
-		}
-		sessionLog.Info("conductor_recovery_enter_retried", slog.Int("attempt", attempt+2))
+	}
+	switch state {
+	case recoveryComposerHoldsBody:
+		return fmt.Errorf("conductor process started but recovery is not confirmed: Enter was pressed and the input box still showed the message; look at the session before you send it again")
+	case recoveryComposerOther:
+		return fmt.Errorf("conductor process started but recovery submission is uncertain (not retried): composer holds other input")
+	default:
+		return fmt.Errorf("conductor process started but recovery submission is uncertain (not retried): composer unreadable")
 	}
 }
 
-var errConductorRecoveryCleared = errors.New("composer cleared")
-
 // classifyConductorRecoveryComposer reads one fresh frame. Only a composer
-// whose whole content is the verified recovery body is eligible for another
-// Enter.
+// whose whole content is the verified recovery body still holds it.
 func classifyConductorRecoveryComposer(tool, raw string, captureErr error, message string) conductorRecoveryComposerState {
 	if captureErr != nil {
 		return recoveryComposerUnreadable
@@ -296,16 +285,39 @@ func conductorRecoveryPromptSafe(tool, raw string) bool {
 }
 
 // A wall-clock deadline (rather than a poll-count budget) also bounds slow
-// tmux captures. Require three consecutive fresh empty frames after startup.
+// tmux captures. Require three consecutive fresh empty frames after startup, and
+// a screen that stands still: Claude can draw its screen anew right after a
+// restart and drop an Enter that comes in then (issue #3062). A screen that never
+// stands still, with a clock on it, is taken after conductorRecoveryStillLimit.
+// Somebody's draft refuses once the same one has shown in three looks in a row; a
+// draft that changes is never taken for an empty box.
 func waitForConductorRecoveryPrompt(target send.ComposerGuardTarget, tool string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
-	ready := 0
+	ready, last := 0, ""
+	occupied, held := 0, "" // looks in a row that showed held in the input box
+	var since, still time.Time
 	for time.Now().Before(deadline) {
 		raw, err := target.CapturePaneFresh()
 		if err == nil {
 			if draft, visible := conductorRecoveryReader(tool)(raw, tmux.StripANSI); visible && draft != "" {
-				return fmt.Errorf("composer occupied")
+				// A half-drawn screen can end in an old message of the conversation,
+				// which reads like a draft. Claude's draft stands in a frame.
+				ready = 0
+				switch {
+				case IsClaudeCompatible(tool) && !send.ComposerFramed(tmux.StripANSI(raw)):
+					occupied = 0
+				case occupied > 0 && draft == held:
+					occupied++
+				default:
+					occupied, held = 1, draft
+				}
+				if occupied >= 3 {
+					return fmt.Errorf("composer occupied")
+				}
+				time.Sleep(200 * time.Millisecond)
+				continue
 			}
+			occupied = 0
 			detectorTool := tool
 			if IsClaudeCompatible(tool) {
 				detectorTool = "claude"
@@ -317,15 +329,20 @@ func waitForConductorRecoveryPrompt(target send.ComposerGuardTarget, tool string
 				return fmt.Errorf("interactive menu requires operator input")
 			}
 			if conductorRecoveryPromptSafe(tool, raw) {
-				ready++
+				if ready++; ready == 1 {
+					since = time.Now()
+				}
+				if ready == 1 || raw != last {
+					last, still = raw, time.Now()
+				}
 			} else {
 				ready = 0
 			}
-			if ready >= 3 {
+			if ready >= 3 && (time.Since(still) >= conductorRecoveryStill || time.Since(since) >= conductorRecoveryStillLimit) {
 				return nil
 			}
 		} else {
-			ready = 0
+			ready, occupied = 0, 0
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

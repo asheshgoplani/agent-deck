@@ -1,0 +1,20 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+     func main() {
+         for i := 0; i < 10; i++ {
+             fmt.Println("line", i) // > prompt-like text
+         }
+     }
+
+   Run it with  go run .
+
+   ◇ lab via lab in 1s • 03:25 ──────────────────────────
+
+
+   > Ready!
+ :::
+ :::
+
+  ▼ NORMAL   tab focus chat • shift+tab mode …
+

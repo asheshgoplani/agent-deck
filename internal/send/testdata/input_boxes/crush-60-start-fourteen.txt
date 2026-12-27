@@ -1,0 +1,20 @@
+  ╱╱╱╱╱╱  Charm™                   v1.2.1 ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  ╱╱╱╱╱╱ ▄▀▀▀▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  ╱╱╱╱╱╱ █        █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  ╱╱╱╱╱╱  ▀▀▀▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱
+
+  master ~/proj
+
+  ◇ lab via lab
+
+  LSPs               MCPs               Skills
+
+  None               None               …and 3 more
+
+  ≡  paste_1.txt  ✕
+   > Ready?
+ :::
+ :::
+
+  ▼ NORMAL   tab change focus • / or ctrl+p commands …
+

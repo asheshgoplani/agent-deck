@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -112,8 +113,10 @@ func TestIssue3634_NewSessionRetryUsesSpawnSocketNotOuterTMUX_LiveOuter(t *testi
 		t.Fatal(err)
 	}
 
+	calls := logTmuxCalls(t)
 	s := NewSession("issue3634-outer-live", t.TempDir())
 	endPrivateDefaultSession(t, s)
+	defer func() { assertGuardedThenPlainStart(t, calls) }()
 	if err := s.Start(""); err != nil {
 		t.Fatalf("Start of a default-server session with its socket missing (outer $TMUX socket present): %v; "+
 			"the first-server retry was suppressed by the outer socket (#3634)", err)
@@ -144,5 +147,38 @@ func TestIssue3634_NewSessionRetryUsesSpawnSocketNotOuterTMUX_MissingOuter(t *te
 	assertSocketFileKept(t, def, before, "Session.Start's new-session (outer $TMUX socket missing)")
 	if startErr == nil {
 		t.Fatal("Start reported success through a default socket that refuses every connection")
+	}
+}
+
+// logTmuxCalls puts a tmux first on PATH that logs its arguments and runs the
+// real one, and returns the log's path.
+func logTmuxCalls(t *testing.T) string {
+	t.Helper()
+	bin, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Skip("tmux not installed")
+	}
+	log := filepath.Join(t.TempDir(), "calls")
+	exe := writeTmuxStub(t, "echo \"$@\" >>'"+log+"'\nexec '"+bin+"' \"$@\"")
+	t.Setenv("PATH", filepath.Dir(exe)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+// assertGuardedThenPlainStart: the first new-session carried -N and only the
+// retry did not. A plain start alone would create the session just as well.
+func assertGuardedThenPlainStart(t *testing.T, log string) {
+	t.Helper()
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var guarded []bool
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.Contains(line, " new-session ") {
+			guarded = append(guarded, strings.Contains(line, "-N new-session"))
+		}
+	}
+	if len(guarded) != 2 || !guarded[0] || guarded[1] {
+		t.Errorf("want one new-session with -N, then one without; got %v in:\n%s", guarded, raw)
 	}
 }

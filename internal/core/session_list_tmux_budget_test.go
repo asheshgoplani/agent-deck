@@ -71,6 +71,8 @@ func TestSessionListLiveTmuxCallsDoNotScaleWithSessions(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(listBudgetTmux), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		// Keep synthetic inventory evidence off the real fixture socket.
+		t.Setenv("TMUX_TMPDIR", dir)
 		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		seedStore(t, profile, nil, instances...)
 

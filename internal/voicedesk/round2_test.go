@@ -81,6 +81,7 @@ func TestSendErrorsAreSaidTruly(t *testing.T) {
 		want string
 	}{
 		{ErrNotSent, "Could not send to conductor deck alex."},
+		{ErrBusy, "Conductor deck alex is busy, so nothing was sent; try again when it is done."},
 		{ErrNoPrompt, "Conductor deck alex is not at its prompt, so nothing was sent; try again when it is."},
 		{ErrUnconfirmed, "I am not sure it was sent; check conductor deck alex."},
 	} {

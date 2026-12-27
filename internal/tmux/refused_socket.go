@@ -45,6 +45,12 @@ const (
 	// while a server still holds it (#3634). Nothing is known about the
 	// session; callers keep their last verdict and must not restart it.
 	LivenessIndeterminate
+	// LivenessUnknown: the socket refused the connection and nothing tells a
+	// busy server from one that died and left its socket file behind (a fresh
+	// process on a host without the kernel socket table, such as macOS). Only
+	// AttachState returns it: an attach must not restart the session on its
+	// own, but the user may.
+	LivenessUnknown
 )
 
 func (l LivenessState) String() string {
@@ -55,6 +61,8 @@ func (l LivenessState) String() string {
 		return "present"
 	case LivenessIndeterminate:
 		return "indeterminate"
+	case LivenessUnknown:
+		return "unknown"
 	}
 	return fmt.Sprintf("LivenessState(%d)", int(l))
 }

@@ -273,6 +273,7 @@ type Home struct {
 	newDialog            *NewDialog
 	pendingRemoteName    string                // #1353: remote target for the open new-session dialog ("" = local)
 	groupDialog          *GroupDialog          // For creating/renaming groups
+	pendingSessionMove   *sessionMoveIntent    // Cross-host move waiting on a busy-source confirmation
 	forkDialog           *ForkDialog           // For forking sessions
 	confirmDialog        *ConfirmDialog        // For confirming destructive actions
 	hookTrustDialog      *HookTrustDialog      // First-use / changed worktree hook approval
@@ -701,6 +702,10 @@ type Home struct {
 	remoteRestarting     map[string]struct{}         // remote restart operation ID -> in flight
 	remoteForking        map[string]struct{}         // remote fork operation ID -> in flight
 	mcpLoadingSessions   map[string]time.Time        // sessionID -> MCP reload time
+	movingSessions       map[string]struct{}         // cross-host move intent key -> in flight
+	sessionMoveWG        sync.WaitGroup              // joins in-flight cross-host move commands on shutdown
+	sessionMoveClosed    bool                        // shutdown closed move admission; rejects late probes/results
+	deferredMovePrompts  []deferredMovePrompt        // prompts queued because another confirmation was open
 	forkingSessions      map[string]time.Time        // sessionID -> fork start time (fork in progress)
 	setupRunningSessions map[string]time.Time        // sessionID -> setup script start time
 	creatingSessions     map[string]*CreatingSession // tempID -> placeholder for worktree creation in progress
@@ -1284,6 +1289,7 @@ type Home struct {
 	welcomeSel         int
 	welcomeAgents      []onboardingAgent
 	welcomeAgentsKnown bool
+	welcomeFirstTool   string
 	welcomeAnyAgent    bool // any agent at all, picker and custom tools too
 	welcomeNotice      string
 	// welcomeImportable is how many tmux sessions the welcome's Import
@@ -1556,11 +1562,7 @@ func (h *Home) quickApprove(inst *session.Instance, windowIndex int) {
 		h.setError(fmt.Errorf("not approved: %w", err))
 		return
 	}
-	if windowIndex < 0 {
-		_ = tmuxSess.SendKeysAndEnter("1")
-		return
-	}
-	_ = tmuxSess.SendKeysAndEnterToWindow(windowIndex, "1")
+	_ = tmuxSess.PressChoiceAndEnter(windowIndex, "1")
 }
 
 // openPromptInput opens the inline one-line prompt input bound to inst (#1410).
@@ -3346,6 +3348,12 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return h, nil
 
+	case sessionMoveProbeMsg:
+		return h.handleSessionMoveProbe(msg)
+
+	case sessionMoveResultMsg:
+		return h.handleSessionMoveResult(msg)
+
 	case sessionDeletedMsg:
 		// CRITICAL FIX: Skip processing during reload to prevent state corruption
 		h.reloadMu.Lock()
@@ -4118,6 +4126,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return h, h.handleRemoteSwitchPreview(msg)
 	case remoteSwitchResultMsg:
 		return h, h.handleRemoteSwitchResult(msg)
+	case newDialogToolsMsg:
+		h.newDialog.applyDiscoveredTools(msg)
+		return h, nil
 	case remoteCreationCatalogFetchedMsg:
 		if h.newDialog.IsVisible() && h.pendingRemoteName == msg.remoteName && h.remoteAccountsGen == msg.gen {
 			if msg.err != nil {
@@ -6650,15 +6661,22 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// would deref a nil *Instance and panic (#1540).
 			if item.IsCreatingPlaceholder() {
 				h.setError(errSessionStillCreating)
-			} else if item.Type == session.ItemTypeSession {
-				h.groupDialog.ShowMove(h.scopedGroupPaths())
+			} else if item.Type == session.ItemTypeSession && item.Session != nil {
+				source := &MoveSource{LocalSessionID: item.Session.ID, Title: item.Session.Title}
+				h.groupDialog.ShowMoveWithTargetsForSource(h.scopedGroupPaths(), remoteMoveTargets(), source)
 			} else if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil {
 				// Remote sessions live in the remote's own state DB, so the
 				// local tree cannot move them. Offer the group paths currently
 				// observed on that remote (the only groups the remote knows
 				// about); the confirmed move is routed over SSH in
 				// GroupDialogMove (see moveRemoteSessionToGroup).
-				h.groupDialog.ShowMove(h.remoteGroupPaths(item.RemoteName))
+				source := &MoveSource{
+					IsRemote:        true,
+					RemoteName:      item.RemoteName,
+					RemoteSessionID: item.RemoteSession.ID,
+					Title:           item.RemoteSession.Title,
+				}
+				h.groupDialog.ShowMoveWithTargetsForSource(h.remoteGroupPaths(item.RemoteName), h.localMoveExtras(), source)
 			} else {
 				h.explainKeyNeedsSession("move to group")
 			}
@@ -7716,10 +7734,10 @@ func (h *Home) attachSelectedItem() tea.Cmd {
 			return nil
 		}
 		liveness := h.sessionLivenessForUI(item.Session)
-		if liveness == tmux.LivenessIndeterminate {
+		if liveness == tmux.LivenessIndeterminate || liveness == tmux.LivenessUnknown {
 			// The server refused the probe (#3634): nothing is known about
 			// the session, so never restart it. The user can try again.
-			h.refusedAttach(item.Session)
+			h.refusedAttach(item.Session, liveness)
 			return nil
 		}
 		if liveness == tmux.LivenessPresent {
@@ -7764,10 +7782,10 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 			return nil
 		}
 		liveness := h.sessionLivenessForUI(item.Session)
-		if liveness == tmux.LivenessIndeterminate {
+		if liveness == tmux.LivenessIndeterminate || liveness == tmux.LivenessUnknown {
 			// The server refused the probe (#3634): nothing is known about
 			// the session, so never restart it. The user can try again.
-			h.refusedAttach(item.Session)
+			h.refusedAttach(item.Session, liveness)
 			return nil
 		}
 		if liveness == tmux.LivenessAbsent {
@@ -7854,6 +7872,9 @@ func (h *Home) performQuit(shutdownPool bool) tea.Cmd {
 // performFinalShutdown performs the actual cleanup logic before exiting
 // This is called via quitMsg after the splash screen has had time to render
 func (h *Home) performFinalShutdown(shutdownPool bool) tea.Cmd {
+	// Close move admission before waiting: a probe result arriving during the
+	// shutdown wait must not register a new transfer after the join.
+	h.sessionMoveClosed = true
 	// Deletes still on the undo stack can no longer be undone once the TUI
 	// exits: take them here, on the Update goroutine, and sweep them below.
 	finalDeletes := undoEntryIDs(h.takeUndoStack())
@@ -7864,6 +7885,9 @@ func (h *Home) performFinalShutdown(shutdownPool bool) tea.Cmd {
 		if len(finalDeletes) > 0 {
 			runBounded(5*time.Second, func() { finalizeRemovedSessions(h.storage, "delete", finalDeletes) })
 		}
+		// Let any cross-host move finish before shutdown tears down state it
+		// is using. The command itself is bounded by its SSH/transfer timeouts.
+		h.sessionMoveWG.Wait()
 		h.removeHeartbeat()
 		// Stop system stats collector
 		if h.sshCollector != nil {
@@ -9775,10 +9799,13 @@ func (h *Home) openNewSessionDialog() tea.Cmd {
 	return h.openLocalNewSessionDialog()
 }
 
-// openLocalNewSessionDialog opens the new-session dialog for this machine,
-// whatever the cursor is on. A remote cursor row falls back to the default
-// group. The Welcome uses it directly: it promises a local session.
 func (h *Home) openLocalNewSessionDialog() tea.Cmd {
+	return h.openLocalNewSessionDialogWithTool("")
+}
+
+// openLocalNewSessionDialogWithTool opens the form for this machine, whatever
+// the cursor is on. Welcome supplies the tool it already advertised.
+func (h *Home) openLocalNewSessionDialogWithTool(tool string) tea.Cmd {
 	h.pendingRemoteName = ""
 
 	// Collect unique project paths sorted by most recently accessed
@@ -9850,8 +9877,14 @@ func (h *Home) openLocalNewSessionDialog() tea.Cmd {
 	// the first installed agent, or the shell when none is installed
 	// (onboarding, ASK-211). The tool row lists installed tools first.
 	h.newDialog.restoreLocalPresets()
-	h.newDialog.RefreshInstalledTools()
-	h.newDialog.SetDefaultTool(initialNewSessionTool(session.GetDefaultTool(), rememberedTool(h.stateDB()), h.newDialog.FirstInstalledAgent()))
+	if tool == "" {
+		tool = resolveInitialTool(session.GetDefaultTool(), rememberedTool(h.stateDB()))
+	}
+	automaticTool := tool == ""
+	if automaticTool {
+		tool = h.newDialog.FirstInstalledAgent()
+	}
+	h.newDialog.SetDefaultTool(tool)
 
 	// Auto-select parent group from current cursor position
 	groupPath := session.DefaultGroupPath
@@ -9880,7 +9913,8 @@ func (h *Home) openLocalNewSessionDialog() tea.Cmd {
 	defaultPath := h.getDefaultPathForGroup(groupPath)
 	conductors := h.activeConductorSessions()
 	suggestedParentID := h.suggestConductorParent()
-	h.newDialog.ShowInGroup(groupPath, groupName, defaultPath, conductors, suggestedParentID)
+	h.newDialog.showInGroup(groupPath, groupName, defaultPath, conductors, suggestedParentID)
+	h.newDialog.presetLabels = toolPillLabelsWithCursor(h.newDialog.presetCommands, h.newDialog.cursorLabel)
 	h.newDialog.SetWhereChoices(newDialogWhereChoicesFromConfig())
 	// The Claude hooks question rides in the form while it is undecided
 	// (ASK-211); the old startup box no longer appears.
@@ -9890,5 +9924,7 @@ func (h *Home) openLocalNewSessionDialog() tea.Cmd {
 	// form while the hint bar runs: its step 3 ("Press n to start another
 	// session") opens the same short form the user just learned (round 2).
 	h.newDialog.SetFirstSession(!h.hasAnySession() || h.hints.step != hintStepOff)
-	return nil
+	probe := h.newDialog.discoverTools(h.ctx)
+	h.newDialog.pendingToolDefault = probe != nil && automaticTool
+	return probe
 }

@@ -57,13 +57,19 @@ file) takes it from there:
    `<send_id>.result`, so it finishes even if the worker dies.
 3. The child's result decides the next state: `submitted` when the harness
    confirmed it, `typed` otherwise. Only refusals that guarantee nothing was
-   typed (`target_busy`, `composer_blocked`, Codex `acceptance_refused`)
-   go back to `queued` and are retried. Anything else the child reports
-   (`menu_open`, a readiness timeout, `no_evidence`, a failure it printed)
-   may have typed the text: the record stays `typed` with
-   `reason: "outcome unknown (…)"` and the transcript decides. It is never
+   typed (`target_busy`, `composer_blocked`, Codex `acceptance_refused`,
+   and `not_ready`, a readiness timeout) go back to `queued` and are
+   retried. Anything else the child reports (`unverified`, `menu_open`
+   without "no keys typed", `no_evidence`, a failure it printed) may have
+   reached the agent: the record stays `typed` with `reason: "outcome
+   unknown (…)"` and the transcript decides. It is not
    `failed`, because a client that resends on `failed` would double the
-   message. An attempt that left no result at all (the worker restarted or
+   message. The exception is text that stands in the input box without an
+   Enter (`typed_not_submitted`) in a program without a transcript: the
+   record ends as `failed` with the reason `typed, not submitted: …`.
+   `delivery_evidence` is the answer of the send attempt and is not changed
+   afterwards: once `state` is `landed`, `state` and `verdict` count.
+   An attempt that left no result at all (the worker restarted or
    a hung child was killed before the child wrote one, or the child exited
    or crashed without one) is `uncertain` with verdict `unknown`: nothing
    shows whether it was typed. It is never typed again, the transcript
@@ -80,8 +86,11 @@ file) takes it from there:
    restarted after a process exit without retyping.
 5. The retry budget is 30 minutes (`deadline`), then `failed` with a reason
    (only ever when nothing was typed). A refusal before typing
-   (`composer_blocked`, `target_busy`) is retried after a wait that doubles
+   (`composer_blocked`, `target_busy`, `not_ready`) is retried after a wait that doubles
    from the worker poll up to 1 minute (`AGENTDECK_SEND_RETRY_BACKOFF_MAX`).
+   Each queued readiness wait has a budget of 5 to 60 seconds, shortened
+   near the deadline. A record without a deadline fails on a repeated
+   `not_ready` about ten minutes after its first such refusal.
    A failed send is reported to the sender: `sender` is on every
    `session.send` frame, and a sender session gets a `send_failed` record
    in its inbox. The health journal gets one record per attempt and one
@@ -213,7 +222,7 @@ for it there and sends without it on an older core.
 
 Under the per-target send lock the core already holds, the pane is read
 immediately before every tmux keystroke batch: the paste or each fallback
-chunk, every Enter (including retry Enters) and every vim insert key. The
+chunk, the Enter and every vim insert key. The
 send uses the tmux transport, never the messaging socket, because a
 socket write has no keystroke boundary to check at. Two exceptions, under
 `send_transport = "auto"` only: a wake line agent-deck itself runs
@@ -243,9 +252,10 @@ typed exits with exit status 3 instead of 1 (docs/comms.md).
   the paste and Enter, the result is `delivery: "typed_not_submitted"` with
   the number of typed batches and the pane tail in the error text. Nothing is
   retyped.
-- Codex only, opt-in: with `AGENTDECK_CODEX_SUBMIT_RETRY=1` a submit whose
-  text stays unsent in the composer gets one guarded Enter retry. Off by
-  default. See [codex-submit-retry.md](codex-submit-retry.md).
+- agent-deck presses Enter at most once per message. If the input box still shows the
+  text afterwards, the result is `delivery: "unverified"` with exit 1: Enter
+  was pressed, but the message is not confirmed. Look at the session before
+  you send it again. `AGENTDECK_CODEX_SUBMIT_RETRY` no longer does anything.
 - A menu needs picker evidence: a picker instruction ("navigate", "Enter to
   select", "Enter to confirm"), or other menu chrome ("Allow once", "Esc to
   cancel", …) beside at least two selectable choices. Text inside the live
