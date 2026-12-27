@@ -86,6 +86,7 @@ export function wakeTerminalConnection(
       reconnectNow()
       return 'reconnecting'
     }
+    ctx.pingsOutstanding = (ctx.pingsOutstanding || 0) + 1
     if (!ctx.pongTimer) {
       ctx.pongTimer = setTimeout(() => {
         ctx.pongTimer = null

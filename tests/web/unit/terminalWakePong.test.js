@@ -92,6 +92,53 @@ describe('TerminalPanel wake ping deadline', () => {
     expect(h.ws).toHaveLength(2)
   })
 
+  // Mount and attach with the open-time ping sent, as a real socket does on 'open'.
+  async function attachWithOpenPing() {
+    const { render, h: ph } = await import('preact')
+    const { act } = await import('preact/test-utils')
+    const state = await import('../../../internal/web/static/app/state.js')
+    const { TerminalPanel } = await import('../../../internal/web/static/app/TerminalPanel.js')
+    state.sessionsSignal.value = [{ type: 'session', session: { id: 'a', title: 'a', status: 'running' } }]
+    state.selectedIdSignal.value = 'a'
+    root = document.createElement('div'); document.body.appendChild(root)
+    act(() => { render(ph(TerminalPanel, {}), root) })
+    await vi.waitFor(() => expect(h.ws).toHaveLength(1))
+    const ws = h.ws[0]
+    ws.emit('open', {})
+    ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'terminal_attached' }) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    return ws
+  }
+
+  it('a late pong for the open-time ping does not satisfy the wake ping', async () => {
+    const ws = await attachWithOpenPing()
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(ws.sent.filter(m => m === JSON.stringify({ type: 'ping' }))).toHaveLength(2)
+    ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'pong' }) })
+    vi.advanceTimersByTime(4000)
+    expect(h.ws).toHaveLength(2)
+  })
+
+  it('pongs for both pings keep the socket', async () => {
+    const ws = await attachWithOpenPing()
+    document.dispatchEvent(new Event('visibilitychange'))
+    ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'pong' }) })
+    ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'pong' }) })
+    vi.advanceTimersByTime(4000)
+    expect(h.ws).toHaveLength(1)
+  })
+
+  it('an online event while hidden sends no wake ping and replaces nothing', async () => {
+    const ws = await attachWithOpenPing()
+    ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'pong' }) })
+    const sentBefore = ws.sent.length
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    window.dispatchEvent(new Event('online'))
+    expect(ws.sent).toHaveLength(sentBefore)
+    vi.advanceTimersByTime(5000)
+    expect(h.ws).toHaveLength(1)
+  })
+
   it('a pong keeps the socket', async () => {
     const ws = await attachAndWake()
     ws.emit('message', { data: JSON.stringify({ type: 'status', event: 'pong' }) })

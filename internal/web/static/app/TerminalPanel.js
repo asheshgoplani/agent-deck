@@ -255,6 +255,7 @@ export function TerminalPanel() {
       decoder: new TextDecoder(),
       reconnectTimer: null,
       pongTimer: null,
+      pingsOutstanding: 0,
       reconnectAttempt: 0,
       wsReconnectEnabled: true,
       terminalAttached: false,
@@ -402,6 +403,7 @@ export function TerminalPanel() {
 
     function connectWS(reconnecting) {
       clearTerminalPongTimer(ctx)
+      ctx.pingsOutstanding = 0
       if (ctx.ws) { ctx.ws.close(); ctx.ws = null }
       ctx.terminalAttached = false
       ctx.wsReconnectEnabled = true
@@ -421,6 +423,7 @@ export function TerminalPanel() {
         ctx.reconnectAttempt = 0
         wsStateSignal.value = 'connected'
         ws.send(JSON.stringify({ type: 'ping' }))
+        ctx.pingsOutstanding += 1
       }
       function onWsMessage(event) {
         if (ctx.ws !== ws) return
@@ -431,7 +434,13 @@ export function TerminalPanel() {
             if (payload.type === 'status') {
               // Only the pong proves the server read the wake ping; output
               // buffered before a sleep can still arrive on a dead socket.
-              if (payload.event === 'pong') clearTerminalPongTimer(ctx)
+              // The server answers pings in order, so the deadline ends only
+              // when every ping sent on this socket has its pong (a late pong
+              // for the open-time ping must not satisfy a wake ping).
+              if (payload.event === 'pong') {
+                ctx.pingsOutstanding = Math.max(0, ctx.pingsOutstanding - 1)
+                if (ctx.pingsOutstanding === 0) clearTerminalPongTimer(ctx)
+              }
               if (payload.event === 'connected') {
                 readOnlySignal.value = !!payload.readOnly
                 if (terminal) terminal.options.disableStdin = !!payload.readOnly
@@ -521,6 +530,8 @@ export function TerminalPanel() {
     }
 
     function wakeTerminalWS() {
+      // A hidden page waits for its visibilitychange wake (e.g. 'online' while hidden).
+      if (document.visibilityState !== 'visible') return
       wakeTerminalConnection(ctx, connectWS, { cancelled, openState: WebSocket.OPEN })
     }
     function onTerminalPageShow(event) {
