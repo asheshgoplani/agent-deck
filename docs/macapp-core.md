@@ -78,8 +78,11 @@ file) takes it from there:
 4. A separate watcher checks the native transcript from the byte offset before the
    send until the text lands: state `landed` with `landed_row_id`, the same
    id `recall timeline`/`follow` give that row. Only delivery counts: a user
-   row (a command row for a `/name` message), or a Claude queued message
-   once it is absorbed into the turn. An enqueue alone is not delivery, and
+   row (a command row for a `/name` message), a Claude queued message
+   once it is absorbed into the turn, or, for a send over Claude's socket, the
+   record an idle session writes when it takes the message (a system row in
+   `timeline`), matched by text and by the `msg_id` in `delivery_evidence`.
+   An enqueue alone is not delivery, and
    a row stamped before the send is an earlier message, never this one. The
    typing worker can submit later queued sends while the first message is
    still waiting for its turn. The watcher is locked per send and can be

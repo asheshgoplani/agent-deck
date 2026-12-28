@@ -1219,7 +1219,7 @@ func watchLanded(profile string, rec *sendqueue.Record, set func(func(*sendqueue
 			}
 		}
 		if rec.TranscriptPath != "" {
-			if id, ts, ok := query.FindLanded(context.Background(), harness, rec.TranscriptPath, rec.TranscriptFrom, rec.Message, sentAt); ok {
+			if id, ts, ok := findLandedRecord(harness, rec, sentAt); ok {
 				_ = set(func(r *sendqueue.Record) {
 					r.State, r.Reason, r.Verdict, r.LandedRowID, r.LandedAt = sendqueue.StateLanded, "", "delivered", id, ts
 					if sid := claudeSessionIDFromTranscript(harness, r.TranscriptPath); sid != "" {
@@ -1238,6 +1238,16 @@ func watchLanded(profile string, rec *sendqueue.Record, set func(func(*sendqueue
 		}
 		r.Settled = true
 	})
+}
+
+// findLandedRecord looks for rec's text in its transcript. A send that went
+// over Claude's socket carries the msg_id the receiver stores with the message.
+func findLandedRecord(harness string, rec *sendqueue.Record, sentAt time.Time) (id, ts string, ok bool) {
+	msgID, _ := rec.DeliveryEvidence["msg_id"].(string)
+	if harness == "claude" && msgID != "" {
+		return query.FindLandedSocket(context.Background(), rec.TranscriptPath, rec.TranscriptFrom, rec.Message, msgID, sentAt)
+	}
+	return query.FindLanded(context.Background(), harness, rec.TranscriptPath, rec.TranscriptFrom, rec.Message, sentAt)
 }
 
 // claudeSessionIDFromTranscript is the Claude conversation a transcript
