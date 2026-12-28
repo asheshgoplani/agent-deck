@@ -42,12 +42,12 @@ func (g *GatedPane) refuseShellForeground(t gatedTransport, stage gateStage) err
 	return &InputBoundaryError{Typed: typed || stage == stageEnter, Reason: reason + " (checked before " + stageName(stage) + ")"}
 }
 
-// nameLeftoverShell rewords the refusal of a screen without Crush's input box
-// when Crush has ended and left a shell: no dialog is open there.
+// nameLeftoverShell rewords the refusal of a rejected Crush or Pi frame
+// when the agent has ended and left a shell.
 func (g *GatedPane) nameLeftoverShell(t gatedTransport, err error) error {
 	var refused *InputBoundaryError
 	reader, ok := t.(foregroundShellReader)
-	if !ok || g.tool != GateCrush || !errors.As(err, &refused) || !refused.Menu {
+	if !ok || !errors.As(err, &refused) || !(g.tool == "pi" || g.tool == GateCrush && refused.Menu) {
 		return err
 	}
 	if shell, readErr := reader.ForegroundShell(g.tool); readErr != nil || shell == "" {

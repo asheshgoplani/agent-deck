@@ -7,19 +7,20 @@ import (
 )
 
 // PiComposerDraft is ComposerDraft for pi: it reads pi's editor box (two
-// plain rules around the input rows, tmux.PiEditorBody), not Claude's framed
+// plain rules around the input rows, tmux.PiInputFrame), not Claude's framed
 // composer. The powerline footer's " >" input marker is dropped. Same
 // raw/strip contract as ComposerDraft.
 func PiComposerDraft(raw string, strip func(string) string) (draft string, composerVisible bool) {
 	strip = orIdentity(strip)
-	body, ok := tmux.PiEditorBody(strip(raw))
-	if !ok {
+	content := strip(raw)
+	body, scrolled, divided, ok := tmux.PiInputFrame(content)
+	if !ok || scrolled || len(body) > 12 {
 		return "", false
 	}
 	parts := make([]string, 0, len(body))
 	for _, row := range body {
 		t := strings.TrimSpace(strings.ReplaceAll(row, "\u00a0", " "))
-		if rest, ok := strings.CutPrefix(t, ">"); ok {
+		if rest, ok := strings.CutPrefix(t, ">"); ok && !divided {
 			t = rest
 		}
 		if t = strings.TrimSpace(t); t != "" {

@@ -449,8 +449,9 @@ func optionLabel(row string) bool {
 // 4, conductor decision 1: our text is excluded by position, never by text
 // alone).
 type ownText struct {
-	want string // the message, squashed
-	text string // the message as typed
+	piDivided bool   // Pi layout observed immediately before the first key
+	want      string // the message, squashed
+	text      string // the message as typed
 	// above is the rows right above the input row, and row the input row,
 	// in the frame the first batch was judged on. The text may be ours only
 	// while the rows above the input row are still those rows: a panel drawn
