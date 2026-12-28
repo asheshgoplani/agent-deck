@@ -449,6 +449,70 @@ func TestNewContainerConfig_ExtraVolumes(t *testing.T) {
 	require.Equal(t, "/container/data", cfg.volumes[1].containerPath)
 }
 
+func TestNewContainerConfig_ExtraROVolumes(t *testing.T) {
+	t.Parallel()
+
+	safeDir := t.TempDir()
+	resolvedSafe, err := filepath.EvalSymlinks(safeDir)
+	require.NoError(t, err)
+
+	cfg := NewContainerConfig("/project",
+		WithExtraROVolumes(map[string]string{
+			safeDir: "/container/task",
+		}),
+	)
+
+	// A valid read-only mount is accepted and mounted :ro.
+	require.NoError(t, cfg.validateMounts())
+	require.Len(t, cfg.volumes, 2) // Project mount + read-only extra volume.
+	require.Equal(t, resolvedSafe, cfg.volumes[1].hostPath)
+	require.Equal(t, "/container/task", cfg.volumes[1].containerPath)
+	require.True(t, cfg.volumes[1].readOnly, "extra_ro_volumes must mount read-only")
+}
+
+func TestNewContainerConfig_ExtraROVolumes_RejectsBlocked(t *testing.T) {
+	t.Parallel()
+
+	// Use an existing host path so validation reaches the container blocklist.
+	host := t.TempDir()
+	cfg := NewContainerConfig("/project",
+		WithExtraROVolumes(map[string]string{
+			host: "/root",
+		}),
+	)
+
+	err := cfg.validateMounts()
+	require.ErrorContains(t, err, "read-only extra volume mount rejected")
+	require.ErrorContains(t, err, "fix the path")
+	require.NotContains(t, err.Error(), "extra_volumes")
+	require.ErrorContains(t, err, host+" -> /root: container path is blocklisted")
+}
+
+func TestNewContainerConfig_ExtraROVolumes_PreservesRejection(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		option ContainerConfigOption
+		want   string
+	}{
+		{"invalid repository", WithMultiRepoPaths([]string{"/bad:repo"}), `invalid repository mount directory "bad:repo"`},
+		{"invalid volume ignore", WithVolumeIgnores([]string{"bad/ignore"}), `invalid volume ignore directory "bad/ignore"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := t.TempDir()
+			cfg := NewContainerConfig("/project",
+				WithExtraROVolumes(map[string]string{host: "/root"}),
+				tc.option,
+			)
+
+			err := cfg.validateMounts()
+			require.ErrorContains(t, err, host+" -> /root: container path is blocklisted")
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
 func TestNewContainerConfig_ExtraVolumes_SkipsEmpty(t *testing.T) {
 	t.Parallel()
 

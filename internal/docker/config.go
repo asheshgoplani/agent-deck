@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -306,7 +307,7 @@ func WithVolumeIgnores(dirs []string) ContainerConfigOption {
 	return func(cfg *ContainerConfig) {
 		for _, dir := range dirs {
 			if !validMountDir(dir) || strings.Contains(dir, "..") {
-				cfg.mountErr = fmt.Errorf("invalid volume ignore directory %q", dir)
+				cfg.mountErr = errors.Join(cfg.mountErr, fmt.Errorf("invalid volume ignore directory %q", dir))
 				continue
 			}
 			cfg.anonymousVolumes = append(cfg.anonymousVolumes, filepath.Join(containerWorkDir, dir))
@@ -314,59 +315,109 @@ func WithVolumeIgnores(dirs []string) ContainerConfigOption {
 	}
 }
 
-// WithExtraVolumes adds user-configured bind mounts (host → container path).
+// WithExtraVolumes adds user-configured read-write bind mounts (host → container path).
 // Both paths must be absolute. Host paths are resolved through EvalSymlinks to
 // prevent symlink-based blocklist bypass (e.g. /home/user/link → /var/run/docker.sock).
 // Host paths in blockedHostPaths and blockedHostPrefixes are rejected.
 // Container paths in blockedContainerPaths and blockedContainerPrefixes
 // are rejected to prevent overwriting critical paths.
+// WithExtraVolumes logs a warning and skips mappings rejected by validateExtraVolume.
+// Duplicate destinations and colons in the final mount paths prevent container creation.
 func WithExtraVolumes(volumes map[string]string) ContainerConfigOption {
+	return extraVolumesOption(volumes, false)
+}
+
+// WithExtraROVolumes adds user-configured read-only bind mounts (host → container
+// path). It applies the same validation as WithExtraVolumes: both paths must be
+// absolute, host paths are resolved through EvalSymlinks to prevent symlink-based
+// blocklist bypass, host paths in blockedHostPaths and blockedHostPrefixes are
+// rejected, and container paths in blockedContainerPaths and blockedContainerPrefixes
+// are rejected. The mount is added with :ro, which prevents writes to the mounted
+// content but does not prevent the agent from reading it.
+//
+// Read-only protects the mount at the target path, not the files behind it: if
+// the same files are also reachable through another writable mount (the /workspace
+// project mount, or an extra_volumes entry covering the same path, a parent, or a
+// child), they remain writable through that other mount.
+//
+// WithExtraROVolumes records each rejection on the ContainerConfig so Create
+// refuses to start the container. Skipping a read-only mount could leave the
+// target writable through the underlying project mount.
+func WithExtraROVolumes(volumes map[string]string) ContainerConfigOption {
+	return extraVolumesOption(volumes, true)
+}
+
+func extraVolumesOption(volumes map[string]string, readOnly bool) ContainerConfigOption {
 	return func(cfg *ContainerConfig) {
+		var rejections []string
 		for host, container := range volumes {
-			if host == "" || container == "" {
-				continue
-			}
-			cleanHost := filepath.Clean(host)
-			if !filepath.IsAbs(cleanHost) {
-				continue
-			}
-			// Resolve symlinks so blocklist checks apply to the real path.
-			resolvedHost, err := filepath.EvalSymlinks(cleanHost)
-			if err != nil {
-				slog.Warn("Skipping extra volume (cannot resolve symlink)", "path", cleanHost, "error", err)
-				continue
-			}
-			cleanContainer := filepath.Clean(container)
-			if !filepath.IsAbs(cleanContainer) {
-				continue
-			}
-			// Check both the original clean path and the resolved path against
-			// blocklists. On macOS, EvalSymlinks resolves /etc → /private/etc and
-			// /var → /private/var, so checking only the resolved path would miss
-			// the blocklist. Checking both catches the bypass in either direction.
-			if slices.Contains(blockedHostPaths, cleanHost) || slices.Contains(blockedHostPaths, resolvedHost) {
-				continue
-			}
-			if isBlockedPrefix(cleanHost, blockedHostPrefixes) || isBlockedPrefix(resolvedHost, blockedHostPrefixes) {
-				continue
-			}
-			// Block home-relative secret directories.
-			base := filepath.Base(resolvedHost)
-			if base == ".gnupg" || base == ".aws" || base == ".azure" || base == ".config" {
-				continue
-			}
-			if slices.Contains(blockedContainerPaths, cleanContainer) {
-				continue
-			}
-			if isBlockedPrefix(cleanContainer, blockedContainerPrefixes) {
+			resolvedHost, containerClean, reason := validateExtraVolume(host, container)
+			if reason != "" {
+				if readOnly {
+					rejections = append(rejections, fmt.Sprintf("%s -> %s: %s", host, container, reason))
+				} else {
+					slog.Warn("Skipping extra volume", "host", host, "container", container, "reason", reason)
+				}
 				continue
 			}
 			cfg.volumes = append(cfg.volumes, VolumeMount{
 				hostPath:      resolvedHost,
-				containerPath: cleanContainer,
+				containerPath: containerClean,
+				readOnly:      readOnly,
 			})
 		}
+		if len(rejections) > 0 {
+			cfg.mountErr = errors.Join(cfg.mountErr, fmt.Errorf(
+				"read-only extra volume mount rejected, fix the path: %s",
+				strings.Join(rejections, "; ")))
+		}
 	}
+}
+
+// validateExtraVolume validates one user-configured bind mount (host → container).
+// It returns the EvalSymlinks-resolved host path and the cleaned container path to
+// mount, or a non-empty rejectReason explaining why the mount was refused: an empty
+// host or container path, a relative path, an unresolvable symlink, or a host or
+// container blocklist hit. It is pure: it does not touch the ContainerConfig or log.
+//
+// Both the original cleaned path and the symlink-resolved path are checked against
+// the host blocklists. On macOS, EvalSymlinks resolves /etc → /private/etc and
+// /var → /private/var, so checking only the resolved path would miss the blocklist;
+// checking both catches a bypass in either direction.
+func validateExtraVolume(host, container string) (resolvedHost, containerClean, rejectReason string) {
+	if host == "" || container == "" {
+		return "", "", "empty host or container path"
+	}
+	cleanHost := filepath.Clean(host)
+	if !filepath.IsAbs(cleanHost) {
+		return "", "", "host path is not absolute"
+	}
+	resolved, err := filepath.EvalSymlinks(cleanHost)
+	if err != nil {
+		return "", "", fmt.Sprintf("cannot resolve symlink: %v", err)
+	}
+	cleanContainer := filepath.Clean(container)
+	if !filepath.IsAbs(cleanContainer) {
+		return "", "", "container path is not absolute"
+	}
+	if slices.Contains(blockedHostPaths, cleanHost) || slices.Contains(blockedHostPaths, resolved) {
+		return "", "", "host path is blocklisted"
+	}
+	if isBlockedPrefix(cleanHost, blockedHostPrefixes) || isBlockedPrefix(resolved, blockedHostPrefixes) {
+		return "", "", "host path is under a blocklisted prefix"
+	}
+	// Block home-relative secret directories.
+	base := filepath.Base(resolved)
+	if base == ".gnupg" || base == ".aws" || base == ".azure" || base == ".config" {
+		return "", "", "host path is a home-relative secret directory"
+	}
+	if slices.Contains(blockedContainerPaths, cleanContainer) {
+		return "", "", "container path is blocklisted"
+	}
+	if isBlockedPrefix(cleanContainer, blockedContainerPrefixes) {
+		return "", "", "container path is under a blocklisted prefix"
+	}
+	return resolved, cleanContainer, ""
 }
 
 // MultiRepoMount maps a host repo path to its unique directory name and mount
@@ -407,7 +458,13 @@ func WithMultiRepoPaths(paths []string) ContainerConfigOption {
 		cfg.multiRepo = true
 		for _, m := range MultiRepoMounts(paths) {
 			if !validMountDir(filepath.Base(m.HostPath)) {
-				cfg.mountErr = fmt.Errorf("invalid repository mount directory %q", filepath.Base(m.HostPath))
+				cfg.mountErr = errors.Join(
+					cfg.mountErr,
+					fmt.Errorf(
+						"invalid repository mount directory %q",
+						filepath.Base(m.HostPath),
+					),
+				)
 				return
 			}
 			cfg.volumes = append(cfg.volumes, VolumeMount{

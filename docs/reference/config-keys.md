@@ -183,7 +183,8 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `docker.default_image` | `string` | is the sandbox image to use when not specified per-session. |
 | `docker.environment` | `[]string` | lists host environment variable names whose values are forwarded to the container at runtime via docker exec -e. The actual values are read from the host on each command invocation, so changes take effect without recreating the container. |
 | `docker.environment_values` | `map[string]string` | are static key=value pairs baked into the container at creation time via docker create -e. Unlike Environment (which forwards by name at runtime), these are fixed when the container is created. |
-| `docker.extra_volumes` | `map[string]string` | maps host paths to container paths for additional bind mounts. |
+| `docker.extra_ro_volumes` | `map[string]string` | maps host paths to container paths for additional read-only bind mounts. |
+| `docker.extra_volumes` | `map[string]string` | maps host paths to container paths for additional read-write bind mounts. |
 | `docker.memory_limit` | `string` | is the default memory limit for sandboxed containers (e.g. "4g"). |
 | `docker.mount_ssh` | `bool` | mounts ~/.ssh read-only inside the container. |
 | `docker.seed_credentials_from_keychain` | `bool` | copies the macOS Keychain Claude token into a sandbox that has no credential file yet (default: false). Off, the sandbox logs in on its own; on, the one-time copy forks the host's OAuth refresh chain once (#2153). |

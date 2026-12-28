@@ -4635,8 +4635,11 @@ type DockerSettings struct {
 	// on each command invocation, so changes take effect without recreating the container.
 	Environment []string `toml:"environment,omitempty"`
 
-	// ExtraVolumes maps host paths to container paths for additional bind mounts.
+	// ExtraVolumes maps host paths to container paths for additional read-write bind mounts.
 	ExtraVolumes map[string]string `toml:"extra_volumes,omitempty"`
+
+	// ExtraROVolumes maps host paths to container paths for additional read-only bind mounts.
+	ExtraROVolumes map[string]string `toml:"extra_ro_volumes,omitempty"`
 
 	// EnvironmentValues are static key=value pairs baked into the container at creation
 	// time via docker create -e. Unlike Environment (which forwards by name at runtime),

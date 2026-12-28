@@ -49,7 +49,6 @@ crush.env_file
 crush.yolo_mode
 display.show_session_timestamps
 docker.environment_values
-docker.extra_volumes
 experiments
 experiments.date_prefix
 experiments.default_tool
