@@ -195,3 +195,23 @@ func TestPiSidebarCompatibility(t *testing.T) {
 		})
 	}
 }
+
+func TestPiPathOnlyFooterAfterEnter(t *testing.T) {
+	const msg = "check build"
+	rule := strings.Repeat("─", 40)
+	for _, divider := range []string{"", "│"} {
+		border := rule + divider
+		frame := func(text string) string {
+			return border + "\n" + text + strings.Repeat(" ", 40-len(text)) + divider + "\n" + border + "\n~/src/project"
+		}
+		if ok, _ := piBoxTakes(frame(""), nil); ok {
+			t.Errorf("path alone authorized typing with divider %q", divider)
+		}
+		if ok, _ := piBoxTakes(frame(msg), &ownText{text: msg, want: squash(msg), piDivided: divider != ""}); ok {
+			t.Errorf("path alone authorized Enter with divider %q", divider)
+		}
+		if !piStillHolds(frame(msg), squash(msg)) || piStillHolds(msg+"\n"+frame(""), squash(msg)) {
+			t.Errorf("failed to distinguish draft from transcript with divider %q", divider)
+		}
+	}
+}

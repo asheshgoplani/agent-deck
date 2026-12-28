@@ -227,7 +227,10 @@ var piUsageRow = regexp.MustCompile(`^(?:↑[\d.]+[kMG]?\s+↓[\d.]+[kMG]?|\d+(?
 
 var piAgentWidget = regexp.MustCompile(`^[0-9]+ active agents? · Async runs [0-9]+/(?:∞|[0-9]+)$`)
 
-func piInputFooter(tail []string) bool {
+func piInputFooter(tail []string, afterEnter bool) bool {
+	if afterEnter && len(tail) == 1 && piPathRow(tail[0]) {
+		return true
+	}
 	if len(tail) == 3 && piAgentWidget.MatchString(strings.TrimSpace(tail[0])) {
 		tail = tail[1:]
 	}
@@ -240,7 +243,11 @@ func piInputFooter(tail []string) bool {
 	if len(tail) == 1 {
 		return true
 	}
-	path := strings.TrimSpace(tail[0])
+	return piPathRow(tail[0])
+}
+
+func piPathRow(row string) bool {
+	path := strings.TrimSpace(row)
 	return strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~/") || path == "~" || strings.HasPrefix(path, "~ • ")
 }
 
@@ -255,12 +262,23 @@ func PiInputRows(content string) (rows []string, scrolled, ok bool) {
 // PiInputFrame also reports whether the editor itself has a divider.
 // Table borders elsewhere in the capture do not change prompt handling.
 func PiInputFrame(content string) (rows []string, scrolled, divided, ok bool) {
+	return piInputFrame(content, false)
+}
+
+// PiPostEnterRows looks for evidence of an unsent draft even when only
+// the path footer is visible. Never use it to authorize typing or Enter.
+func PiPostEnterRows(content string) ([]string, bool) {
+	rows, _, _, ok := piInputFrame(content, true)
+	return rows, ok
+}
+
+func piInputFrame(content string, afterEnter bool) (rows []string, scrolled, divided, ok bool) {
 	lines, divided := piComposerLines(strings.TrimRight(content, " \n"))
 	for lower := len(lines) - 1; lower >= 2; lower-- {
 		if !isPiComposerBorder(lines[lower]) {
 			continue
 		}
-		if !piInputFooter(lines[lower+1:]) {
+		if !piInputFooter(lines[lower+1:], afterEnter) {
 			return nil, false, false, false
 		}
 		// Use the outer boundary. A nearer rule may itself be draft text.

@@ -57,7 +57,7 @@ func piBoxTakes(content string, own *ownText) (ok, pending bool) {
 // piStillHolds reports Pi's input box with want, or a piece of it, after the Enter. A
 // message with a line like the box's border cannot be told from it.
 func piStillHolds(content, want string) bool {
-	rows, _, found := tmux.PiInputRows(content)
+	rows, found := tmux.PiPostEnterRows(content)
 	held := squash(strings.Join(rows, ""))
 	if !found || held == "" || strings.Contains(want, "────") {
 		return false
