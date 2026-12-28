@@ -47,12 +47,53 @@ type HeartbeatSessionView struct {
 // the conductor's conversation, which is what bounds the tick's size.
 type HeartbeatTickInput struct {
 	Name         string
-	Sessions     []HeartbeatSessionView // already scoped to the conductor's group
+	Sessions     []HeartbeatSessionView // the ones ConductorSupervision counts for it
 	InboxPending int                    // undrained records in the conductor's inbox
 	InboxDigest  string                 // distinguishes replacement records at the same count
 	InboxError   bool                   // unreadable inbox must not silently suppress a tick
 	RulesPath    string                 // resolved HEARTBEAT_RULES.md, "" if none
 	RulesStamp   string                 // size+mtime of RulesPath, "" if none
+}
+
+// heartbeatListLimit bounds how many waiting (and how many errored) sessions a
+// tick names. The counts and the fingerprint always cover all of them, so the
+// limit never hides a change; conductor_bridge.py uses the same number.
+const heartbeatListLimit = 20
+
+// Escape only separators so ordinary persisted fingerprints stay compatible.
+var heartbeatEscape = strings.NewReplacer("%", "%25", ";", "%3B", "|", "%7C")
+
+func heartbeatBucket(entries []string) string {
+	encoded := make([]string, len(entries))
+	for i, entry := range entries {
+		encoded[i] = heartbeatEscape.Replace(entry)
+	}
+	return strings.Join(encoded, ";")
+}
+
+// heartbeatList joins the sorted entries for the message. Past the limit the
+// entries the last delivered tick did not have come first, so a tick always
+// names what woke the conductor.
+func heartbeatList(entries []string, prevBucket string) string {
+	if len(entries) <= heartbeatListLimit {
+		return strings.Join(entries, ", ")
+	}
+	previous := make(map[string]bool)
+	for _, entry := range strings.Split(prevBucket, ";") {
+		previous[entry] = true
+	}
+	ordered := make([]string, 0, len(entries))
+	var known []string
+	for _, e := range entries {
+		if previous[heartbeatEscape.Replace(e)] {
+			known = append(known, e)
+		} else {
+			ordered = append(ordered, e)
+		}
+	}
+	ordered = append(ordered, known...)
+	return fmt.Sprintf("%s and %d more (see `agent-deck session children`)",
+		strings.Join(ordered[:heartbeatListLimit], ", "), len(entries)-heartbeatListLimit)
 }
 
 // HeartbeatTickState is what the previous delivered tick left behind.
@@ -89,21 +130,23 @@ func BuildHeartbeatTick(in HeartbeatTickInput, prev HeartbeatTickState) (string,
 	}
 
 	next.Fingerprint = fmt.Sprintf("w=%s|e=%s|inbox=%d:%s",
-		strings.Join(waiting, ";"), strings.Join(errored, ";"), in.InboxPending, in.InboxDigest)
+		heartbeatBucket(waiting), heartbeatBucket(errored), in.InboxPending, in.InboxDigest)
 	if !in.InboxError && next.Fingerprint == prev.Fingerprint {
 		return "", next
 	}
 
+	prevWaiting, rest, _ := strings.Cut(strings.TrimPrefix(prev.Fingerprint, "w="), "|e=")
+	prevErrors, _, _ := strings.Cut(rest, "|inbox=")
 	parts := []string{fmt.Sprintf(
 		"%s [%s] Status: %d waiting, %d running, %d idle, %d error, %d stopped.",
 		ConductorBridgeHeartbeatPrefix, in.Name,
 		counts[StatusWaiting], counts[StatusRunning], counts[StatusIdle],
 		counts[StatusError], counts[StatusStopped])}
 	if len(waiting) > 0 {
-		parts = append(parts, "Waiting sessions: "+strings.Join(waiting, ", ")+".")
+		parts = append(parts, "Waiting sessions: "+heartbeatList(waiting, prevWaiting)+".")
 	}
 	if len(errored) > 0 {
-		parts = append(parts, "Error sessions: "+strings.Join(errored, ", ")+".")
+		parts = append(parts, "Error sessions: "+heartbeatList(errored, prevErrors)+".")
 	}
 	if in.InboxPending > 0 {
 		parts = append(parts, fmt.Sprintf("Inbox: %d pending, run `agent-deck inbox drain self` first.", in.InboxPending))
