@@ -31,7 +31,7 @@ func emptySocketResolvesAwayFromDefault(lookupEnv func(string) string, uid int) 
 	if envPath == "" {
 		return false
 	}
-	base := strings.TrimSpace(lookupEnv("TMUX_TMPDIR"))
+	base := lookupEnv("TMUX_TMPDIR") // as tmux takes it: untrimmed
 	if base == "" {
 		base = "/tmp"
 	}

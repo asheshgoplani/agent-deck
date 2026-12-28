@@ -70,6 +70,17 @@ func storeAttachVisit(db *statedb.StateDB, inst *session.Instance, loaded sessio
 }
 
 // handleSessionAttach attaches to a session interactively
+// cannotAttachReason says why `session attach` found nothing to attach to.
+func cannotAttachReason(inst *session.Instance) string {
+	if inst.Status == session.StatusQueued {
+		return fmt.Sprintf("session '%s' is queued until group '%s' has a free slot", inst.Title, inst.GroupPath)
+	}
+	if ts := inst.GetTmuxSession(); ts != nil && ts.AttachState() == tmux.LivenessUnknown {
+		return fmt.Sprintf("%v. Try again; if it stays that way, run: agent-deck session restart %s", tmux.ErrServerNotAnswering, inst.ID)
+	}
+	return fmt.Sprintf("session '%s' is not running", inst.Title)
+}
+
 func handleSessionAttach(profile string, args []string) {
 	fs := flag.NewFlagSet("session attach", flag.ContinueOnError)
 	shellMode := fs.String("shell", "", "open a shell before attaching: tmux or window")
@@ -111,11 +122,7 @@ func handleSessionAttach(profile string, args []string) {
 
 	// Check if session exists
 	if !inst.Exists() {
-		if inst.Status == session.StatusQueued {
-			fmt.Fprintf(os.Stderr, "Error: session '%s' is queued until group '%s' has a free slot\n", inst.Title, inst.GroupPath)
-		} else {
-			fmt.Fprintf(os.Stderr, "Error: session '%s' is not running\n", inst.Title)
-		}
+		fmt.Fprintf(os.Stderr, "Error: %s\n", cannotAttachReason(inst))
 		exitCLI(1)
 	}
 

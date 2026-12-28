@@ -14,6 +14,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/menudata"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 	"github.com/gorilla/websocket"
 	"golang.org/x/time/rate"
 )
@@ -215,17 +216,7 @@ func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 					slog.String("session_id", logSessionID),
 					slog.String("tmux_session", menuSession.TmuxSession),
 					slog.String("error", err.Error()))
-				code := "TERMINAL_ATTACH_FAILED"
-				message := "failed to attach terminal bridge"
-				// #782: terminal-fatal errors get an actionable hint so the
-				// WebUI can render guidance instead of repeating an opaque
-				// `[error:CODE]` line on every reconnect attempt.
-				hint := "Check the server logs for details."
-				if errors.Is(err, ErrTmuxSessionNotFound) {
-					code = "TMUX_SESSION_NOT_FOUND"
-					message = "tmux session is not available"
-					hint = tmuxSessionNotFoundHint
-				}
+				code, message, hint := terminalAttachFailure(err)
 				return nil, &wsServerMessage{
 					Type:      "error",
 					Code:      code,
@@ -563,4 +554,19 @@ func (s *Server) serveTerminalWS(
 			})
 		}
 	}
+}
+
+// terminalAttachFailure is what the browser is told about a failed attach.
+// #782: terminal-fatal errors get an actionable hint so the WebUI can render
+// guidance instead of repeating an opaque `[error:CODE]` line on every
+// reconnect attempt.
+func terminalAttachFailure(err error) (code, message, hint string) {
+	if errors.Is(err, ErrTmuxSessionNotFound) {
+		return "TMUX_SESSION_NOT_FOUND", "tmux session is not available", tmuxSessionNotFoundHint
+	}
+	if errors.Is(err, tmux.ErrServerNotAnswering) {
+		return "TERMINAL_ATTACH_FAILED", tmux.ErrServerNotAnswering.Error() +
+			". Trying again; if it stays that way, use the Restart button.", ""
+	}
+	return "TERMINAL_ATTACH_FAILED", "failed to attach terminal bridge", "Check the server logs for details."
 }

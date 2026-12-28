@@ -50,6 +50,9 @@ var (
 			// server; the default server has the session.
 			return false, fmt.Errorf("absence was seen from a foreign tmux server")
 		}
+		if err == nil && !exists && tmux.SocketOwnerUnknown(s.SocketName) {
+			return false, tmux.ErrServerNotAnswering
+		}
 		return exists, err
 	}
 	goneArchiveOwnership = func(inst *session.Instance) session.OwnershipStatus { return inst.OwnershipStatus() }

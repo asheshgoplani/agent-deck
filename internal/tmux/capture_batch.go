@@ -121,7 +121,7 @@ func PrimePaneCaptures(sessions []*Session) int {
 		// A socket proven serverless has no pane to capture: every batch
 		// would fail on its first capture, and each retry costs one more
 		// client (no_server_proof.go).
-		if hasSessionProvenGone(socket) {
+		if socketUnreachableRecently(socket) {
 			forgetPaneFrames(socket)
 			continue
 		}
@@ -231,10 +231,12 @@ func primeCaptureChunk(socket string, chunk []*Session, store *paneFrameStore) (
 		timeout := min(tmuxPollTimeout+time.Duration(len(chunk))*50*time.Millisecond, 10*time.Second)
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		started := time.Now()
+		probe := beginServerProbe(socket)
 		out, err := captureBatchRun(ctx, socket, args)
 		timedOut = ctx.Err() == context.DeadlineExceeded
 		cancel()
 		frames, keys := splitCaptureBatchKeyed(string(out), marker, len(chunk))
+		probe.recordServerPIDFromFrameKeys(keys) // server_pid_record.go
 		now := time.Now()
 		for i, frame := range frames {
 			chunk[i].primeCapture(frame, now)

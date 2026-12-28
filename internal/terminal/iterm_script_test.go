@@ -1,5 +1,3 @@
-//go:build darwin
-
 package terminal
 
 import (
@@ -7,7 +5,7 @@ import (
 	"testing"
 )
 
-// On darwin, buildITerm2AppleScript should embed the tmux attach command
+// buildITerm2AppleScript should embed the tmux attach command
 // inside an AppleScript that targets iTerm2's default profile. We verify the
 // script shape without actually invoking osascript.
 //
@@ -15,13 +13,14 @@ import (
 // pre-#1100 "create window with default profile" behavior; everything
 // else defaults to a new tab in the frontmost window.
 func TestBuildITerm2AppleScript_WindowModeCreatesWindow(t *testing.T) {
+	host := hostTmuxForTest(t)
 	cmd := BuildAttachCommand(AttachRequest{Name: "myproj", SocketName: "agentdeck"})
 	script := buildITerm2AppleScript(cmd, "window")
 
 	for _, want := range []string{
 		`tell application "iTerm2"`,
 		`create window with default profile`,
-		`tmux -L 'agentdeck' attach -t 'myproj'`,
+		host + ` -L 'agentdeck' -N attach -t 'myproj'`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("AppleScript missing %q\nfull script:\n%s", want, script)
@@ -36,6 +35,7 @@ func TestBuildITerm2AppleScript_WindowModeCreatesWindow(t *testing.T) {
 // Shift+Enter must open a TAB by default (iTerm's natural UX), not a
 // fresh detached window like #1098 originally shipped.
 func TestBuildITerm2AppleScript_TabModeIsDefault(t *testing.T) {
+	host := hostTmuxForTest(t)
 	cmd := BuildAttachCommand(AttachRequest{Name: "myproj", SocketName: "agentdeck"})
 	// Empty openAs == default.
 	script := buildITerm2AppleScript(cmd, "")
@@ -43,7 +43,7 @@ func TestBuildITerm2AppleScript_TabModeIsDefault(t *testing.T) {
 	for _, want := range []string{
 		`tell application "iTerm2"`,
 		`create tab with default profile`,
-		`tmux -L 'agentdeck' attach -t 'myproj'`,
+		host + ` -L 'agentdeck' -N attach -t 'myproj'`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("default-mode AppleScript missing %q\nfull script:\n%s", want, script)
@@ -72,13 +72,14 @@ func TestBuildITerm2AppleScript_TabModeExplicit(t *testing.T) {
 // TestBuildITerm2SplitPaneAppleScript_Normal verifies the split-pane script
 // contains the expected iTerm2 API call and the attach command. Issue #1470.
 func TestBuildITerm2SplitPaneAppleScript_Normal(t *testing.T) {
+	host := hostTmuxForTest(t)
 	cmd := BuildAttachCommand(AttachRequest{Name: "myproj", SocketName: "agentdeck"})
 	script := buildITerm2SplitPaneAppleScript(cmd)
 
 	for _, want := range []string{
 		`tell application "iTerm2"`,
 		`split vertically with default profile`,
-		`tmux -L 'agentdeck' attach -t 'myproj'`,
+		host + ` -L 'agentdeck' -N attach -t 'myproj'`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("split-pane AppleScript missing %q\nfull script:\n%s", want, script)
