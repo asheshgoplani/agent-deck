@@ -129,6 +129,7 @@ func TestWatchLandedPeerMessage(t *testing.T) {
 		{"several lines", peerTaken(t, sec, "p1", "m1", lines), lines, "p1"},
 		{"long text", peerTaken(t, sec, "p1", "m1", long), long, "p1"},
 		{"text that ends like the closing paragraph", peerTaken(t, sec, "p1", "m1", short+peerClosing), short + peerClosing, "p1"},
+		{"line break at the end of the sent text", peerTaken(t, sec, "p1", "m1", short), short + "\n", "p1"},
 		{"after another message", peerTaken(t, sec, "p0", "m0", lines) + peerTaken(t, 2*sec, "p1", "m1", short), short, "p1"},
 
 		{"no record", "", short, ""},
@@ -141,6 +142,10 @@ func TestWatchLandedPeerMessage(t *testing.T) {
 		{"closing paragraph missing", peerUser(t, sec, "p1", peerOpening+short, peerOrigin("m1")), short, ""},
 		{"second closing paragraph", peerUser(t, sec, "p1", wrapped+"\n\nMore.", peerOrigin("m1")), short, ""},
 		{"record older than the send", peerTaken(t, -time.Minute, "p1", "m1", short), short, ""},
+		{"record 1 s older than the send", peerUser(t, -time.Second, "p1", wrapped, peerOrigin("m1")), short, ""},
+		{"record 1 ms older than the send", peerUser(t, -time.Millisecond, "p1", wrapped, peerOrigin("m1")), short, ""},
+		{"line break for a space", peerTaken(t, sec, "p1", "m1", strings.Replace(short, " ", "\n", 1)), short, ""},
+		{"space for a line break", peerTaken(t, sec, "p1", "m1", strings.Replace(lines, "\n", " ", 1)), lines, ""},
 		{"one line differs", peerTaken(t, sec, "p1", "m1", strings.Replace(lines, "the lamp", "the clock", 1)), lines, ""},
 		{"one line more", peerTaken(t, sec, "p1", "m1", lines+"\nThanks."), lines, ""},
 		{"longer message that quotes the text", peerTaken(t, sec, "p1", "m1", "They wrote:\n\n"+short+"\n\nWhat now?"), short, ""},

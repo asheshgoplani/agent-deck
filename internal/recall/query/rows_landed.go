@@ -32,7 +32,9 @@ func FindLanded(ctx context.Context, harness, path string, from int64, text stri
 
 // FindLandedSocket is FindLanded for a message written to a Claude session's
 // messaging socket under msgID. It also accepts the record an idle session
-// writes when it takes that message (see peerLanded).
+// writes when it takes that message (see peerLanded), and there without the
+// skew: that record is stamped after the socket write, so an earlier one is
+// another message.
 func FindLandedSocket(ctx context.Context, path string, from int64, text, msgID string, notBefore time.Time) (id, ts string, ok bool) {
 	return findLanded(ctx, "claude", path, from, text, msgID, notBefore)
 }
@@ -54,12 +56,12 @@ func findLanded(ctx context.Context, harness, path string, from int64, text, msg
 	if err != nil || info.Size() < from {
 		return "", "", false
 	}
-	fresh := func(rowTS string) bool {
+	fresh := func(rowTS string, skew time.Duration) bool {
 		if notBefore.IsZero() {
 			return true
 		}
 		t, err := time.Parse(time.RFC3339Nano, rowTS)
-		return err == nil && !t.Before(notBefore.Add(-landedClockSkew))
+		return err == nil && !t.Before(notBefore.Add(-skew))
 	}
 	pending := map[string]bool{} // enqueued copies of the message, by row id
 	p := newRowParser(harness, rowParserState{})
@@ -71,16 +73,21 @@ func findLanded(ctx context.Context, harness, path string, from int64, text, msg
 			case fr.Row == nil:
 			case fr.Frame == "update" && pending[fr.Row.ID] && fr.Row.Queued != nil && !*fr.Row.Queued:
 				// The enqueued copy was absorbed into the turn.
-				if fresh(fr.Row.TS) {
+				if fresh(fr.Row.TS, landedClockSkew) {
 					id, ts, ok = fr.Row.ID, fr.Row.TS, true
 					return errStopScan
 				}
-			case fr.Frame != "row" || !landedMatch(fr.Row, want) && !peerLanded(line, fr.Row, want, msgID):
+			case fr.Frame == "row" && peerLanded(line, fr.Row, text, msgID):
+				if fresh(fr.Row.TS, 0) {
+					id, ts, ok = fr.Row.ID, fr.Row.TS, true
+					return errStopScan
+				}
+			case fr.Frame != "row" || !landedMatch(fr.Row, want):
 			case fr.Row.Queued != nil && *fr.Row.Queued:
-				if fresh(fr.Row.TS) {
+				if fresh(fr.Row.TS, landedClockSkew) {
 					pending[fr.Row.ID] = true
 				}
-			case fresh(fr.Row.TS):
+			case fresh(fr.Row.TS, landedClockSkew):
 				id, ts, ok = fr.Row.ID, fr.Row.TS, true
 				return errStopScan
 			}
@@ -121,15 +128,17 @@ const (
 // socket message msgID with the sent text. An idle session stores a message
 // from its socket as a user record of origin "peer", which the rows show as a
 // system row: the opening line, the text as sent, and one closing paragraph.
+// The text must be the same character for character, less the line breaks at
+// its end, which session send cuts before it writes to the socket.
 // The id tells two sends of the same text apart, so without one the record
 // proves nothing. If Claude rewords the wrapper, the send stays unproved.
-func peerLanded(line []byte, r *Row, want, msgID string) bool {
+func peerLanded(line []byte, r *Row, text, msgID string) bool {
 	if msgID == "" {
 		return false
 	}
 	body, opened := strings.CutPrefix(r.Body, peerMessageOpen)
 	body, closed := strings.CutSuffix(body, peerMessageClose)
-	if !opened || !closed || normalizeLanded(body) != want {
+	if !opened || !closed || body != strings.TrimRight(text, "\r\n") {
 		return false
 	}
 	var rec struct {
