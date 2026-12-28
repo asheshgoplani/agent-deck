@@ -22,11 +22,14 @@ func (s *Session) AttachState() LivenessState {
 // table, no recent listing, and no server pid recorded by this process. A
 // recorded server that is gone settles it, and so does a missing file.
 func SocketOwnerUnknown(socketName string) bool {
-	return SocketOwnerUnknownAt(SocketPathFor(socketName))
+	return !validProofSelector(socketName) || SocketOwnerUnknownAt(SocketPathFor(socketName))
 }
 
 // SocketOwnerUnknownAt checks the exact path used by a tmux -S client.
 func SocketOwnerUnknownAt(path string) bool {
+	if !validSocketFilePath(path) {
+		return true
+	}
 	file := socketFile(path)
 	if file == nil || socketFileHeld(path) {
 		return false

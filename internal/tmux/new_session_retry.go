@@ -41,6 +41,28 @@ func spawnSocketPath(env []string, uid int, args []string) string {
 	return resolveTmuxSocketPath(lookup, uid, "", args)
 }
 
+// verifiedSpawnSocketPath derives the retry target independently of the
+// session command and its payload. The actual argv must corroborate it.
+// A different selector or changed environment cannot justify a plain retry.
+func verifiedSpawnSocketPath(name string, env []string, uid int, args []string) string {
+	if !validProofSelector(name) || !validProofSelector(socketNameFlag(args)) {
+		return ""
+	}
+	name = strings.TrimSpace(name)
+	if name == "" && tmuxEnvNamesConfiguredSocket(os.Getenv) {
+		name = defaultTmuxSocketName
+	}
+	lookup := os.Getenv
+	if env != nil {
+		lookup = envListLookup(env)
+	}
+	expected := resolveTmuxSocketPath(lookup, uid, name, nil)
+	if !validSocketFilePath(expected) || spawnSocketPath(env, uid, args) != expected {
+		return ""
+	}
+	return expected
+}
+
 // envListLookup looks a variable up in a KEY=VALUE list the way exec does:
 // the last entry for a key wins, and an absent key reads as "".
 func envListLookup(env []string) func(string) string {
@@ -66,7 +88,7 @@ func classifyGuardedNewSessionFailure(output, socketPath string) guardedNewSessi
 		if !ok {
 			continue
 		}
-		if missing && sameSocketPath(path, socketPath) && socketFileMissing(socketPath) {
+		if missing && validSocketFilePath(path) && sameSocketPath(path, socketPath) && socketFileMissing(socketPath) {
 			return guardedNewSessionRetryPlain
 		}
 		return guardedNewSessionTryAgain

@@ -101,8 +101,24 @@ func parseNoServerStderr(stderr string) (path string, missing, ok bool) {
 	return path, missing, true
 }
 
+// Only use a local, unambiguous label as evidence. Existing nested
+// labels remain usable when their spelling needs no normalization.
+func validProofSelector(name string) bool {
+	name = strings.TrimSpace(name)
+	return name == "" || (name != "." && filepath.IsLocal(name) && filepath.Clean(name) == name && !strings.ContainsRune(name, 0))
+}
+
+// Explicit tmux socket paths may live outside the default socket directory.
+// An ambiguous spelling cannot establish either presence or absence.
+func validSocketFilePath(path string) bool {
+	return filepath.IsAbs(path) && path != "/" && filepath.Clean(path) == path
+}
+
 // socketFile returns the socket file at path, or nil when there is none.
 func socketFile(path string) fs.FileInfo {
+	if !validSocketFilePath(path) {
+		return nil
+	}
 	info, err := os.Lstat(path)
 	if err != nil || info.Mode()&fs.ModeSocket == 0 {
 		return nil
@@ -111,6 +127,9 @@ func socketFile(path string) fs.FileInfo {
 }
 
 func socketFileMissing(path string) bool {
+	if !validSocketFilePath(path) {
+		return false
+	}
 	_, err := os.Lstat(path)
 	return errors.Is(err, fs.ErrNotExist)
 }
@@ -132,6 +151,9 @@ func noteNoServer(socketName string, err error) bool {
 // The socket path is checked right after the client exited: a socket file
 // that already looks different (a server came up meanwhile) records nothing.
 func noteNoServerStderr(socketName, stderr string) bool {
+	if !validProofSelector(socketName) {
+		return false
+	}
 	path, missing, ok := parseNoServerStderr(stderr)
 	if !ok {
 		return false
