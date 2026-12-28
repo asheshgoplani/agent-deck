@@ -400,3 +400,24 @@ func TestCommandCenterAskArgsCarrySource(t *testing.T) {
 		t.Fatalf("ask argv = %q, want %q", got, want)
 	}
 }
+
+// An updated headline does not change the conductor root's mtime.
+func TestConductorListingKeepsFeedsLive(t *testing.T) {
+	dir := t.TempDir()
+	project := filepath.Join(dir, "project")
+	if err := os.Mkdir(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	for _, headline := range []string{"before", "after"} {
+		if err := os.WriteFile(filepath.Join(project, "status.json"), []byte(`{"headline":"`+headline+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := loadConductorStatusFeeds(dir)["project"]; got != headline {
+			t.Fatalf("headline %q, want %q", got, headline)
+		}
+	}
+}
