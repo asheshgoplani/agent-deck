@@ -507,29 +507,44 @@ func TestIdentityCopilot_CustomInstructionsDir(t *testing.T) {
 // Review finding: wrapExitToShell strips the first "exec " in command
 // position as the harness launcher. A title such as "run exec tests" sits in
 // the env prefix's block text, ahead of the launcher, and must neither be
-// mangled nor stop the pane from falling back to a shell.
+// mangled nor stop the pane from falling back to a shell. Over ssh no shell
+// follows: from this host it would look like the agent and run the next
+// message.
 func TestIdentityRemote_ExitToShellWithExecInTitle(t *testing.T) {
-	bin := remoteTestEnv(t)
-	record := remoteHarnessRecorder(t, bin, "claude")
-	marker := filepath.Join(t.TempDir(), "shell-ran")
-	fakeShell := filepath.Join(bin, "fake-shell")
-	if err := os.WriteFile(fakeShell, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SHELL", fakeShell)
-	on := true
-	inst := sshIdentityInstance("claude", "run exec tests ;exec x")
-	inst.ExitToShell = &on
-	launch, _, err := inst.prepareCommand(inst.buildClaudeCommand("claude"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := runLaunch(t, launch, record, t.TempDir())
-	if got, _ := r.flagValue("--append-system-prompt"); !strings.Contains(got, "- title: run exec tests ;exec x\n") {
-		t.Errorf("block title mangled by the exit-to-shell rewrite:\n%s", got)
-	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Errorf("exit-to-shell fallback never ran (the real launcher kept its exec):\n%s", launch)
+	const title = "run exec tests ;exec x"
+	for _, ssh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ssh=%v", ssh), func(t *testing.T) {
+			bin := remoteTestEnv(t)
+			record := remoteHarnessRecorder(t, bin, "claude")
+			marker := filepath.Join(t.TempDir(), "shell-ran")
+			fakeShell := filepath.Join(bin, "fake-shell")
+			if err := os.WriteFile(fakeShell, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("SHELL", fakeShell)
+			on := true
+			inst := identityTestInstance("claude")
+			if ssh {
+				inst = sshIdentityInstance("claude", title)
+			}
+			inst.Title = title
+			inst.ExitToShell = &on
+			launch, _, err := inst.prepareCommand(inst.buildClaudeCommand("claude"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := runLaunch(t, launch, record, t.TempDir())
+			block := r.file // a local launch passes the block as a file
+			if ssh {
+				block, _ = r.flagValue("--append-system-prompt")
+			}
+			if !strings.Contains(block, "- title: "+title+"\n") {
+				t.Errorf("block title mangled by the exit-to-shell rewrite:\n%s", block)
+			}
+			if _, err := os.Stat(marker); (err == nil) == ssh {
+				t.Errorf("a shell followed the agent: %v:\n%s", err == nil, launch)
+			}
+		})
 	}
 }
 

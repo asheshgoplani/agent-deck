@@ -1,0 +1,36 @@
+
+  ┃
+  ┃  hello
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 1.3s
+
+
+                      Status                                               esc
+
+                      No MCP Servers
+
+                      No Formatters
+
+                      No Plugins
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃  hello
+  ┃
+  ┃  Build · lab lab
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/lab/homexxxxxxxxxxxxxx/proj                                             2  ctrl+p commands
+

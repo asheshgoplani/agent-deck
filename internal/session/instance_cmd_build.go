@@ -45,7 +45,7 @@ func (i *Instance) buildClaudeLaunchCommand(baseCommand, message string, fresh b
 	if claudeCommandHasOwnEnvPrelude(i, baseCommand) {
 		return i.buildClaudeCommandBody(baseCommand, message, fresh)
 	}
-	envPrefix := i.buildEnvSourceCommand()
+	envPrefix := i.buildUngatedEnvSourceCommand()
 	cmd := i.buildClaudeCommandBody(baseCommand, message, fresh)
 	return envPrefix + cmd
 }
@@ -176,18 +176,9 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 		opts = NewClaudeOptions(userConfig)
 	}
 
-	// S8 (v1.7.40) defense-in-depth: non-channel-owning claude spawns
-	// wrap the final exec in `env -u TELEGRAM_*` so the child process
-	// is guaranteed to start without telegram env even if the shell
-	// unset in buildEnvSourceCommand is somehow bypassed. #1133
-	// broadens the flag list from TELEGRAM_STATE_DIR alone to every
-	// var in telegramEnvVarsToStrip. Empty string for conductors,
-	// explicit telegram channel owners, --inherit-telegram-env opt-in,
-	// and non-claude tools (see telegramStateDirStripExpr predicate).
-	execEnvPrefix := ""
-	if flags := telegramExecEnvStripFlags(i); flags != "" {
-		execEnvPrefix = "env " + flags + " "
-	}
+	// Defense in depth: the strips of the env prelude again, at the exec
+	// (claudeExecEnvPrefix).
+	execEnvPrefix := claudeExecEnvPrefix(i)
 
 	// If baseCommand is just "claude" (or a one-word wrapper), build the appropriate command
 	if baseCommand == "claude" || wrapper != "" {
@@ -378,7 +369,7 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 	// Command field itself (a distinct axis from GetClaudeCommandForInstance,
 	// which never sees an instance-level custom command — see its doc
 	// comment), so the F3 custom-command gate does not apply: pass false.
-	return i.buildEnvSourceCommand() + i.buildBashExportPrefix(false) + baseCommand
+	return i.buildUngatedEnvSourceCommand() + i.buildBashExportPrefix(false) + baseCommand
 }
 
 // buildBashExportPrefix builds the export prefix used in bash -c commands.
@@ -936,11 +927,15 @@ func (i *Instance) buildGeminiCommand(baseCommand string) string {
 		yoloFlag = " --yolo"
 	}
 
+	resumeID := i.GeminiSessionID
+	if strings.HasPrefix(resumeID, "-") {
+		resumeID = ""
+	}
 	// Determine model flag
 	modelFlag := ""
 	if i.GeminiModel != "" {
 		modelFlag = " --model " + shellescape.Quote(i.GeminiModel)
-	} else if i.GeminiSessionID == "" {
+	} else if resumeID == "" {
 		// Only apply default model for NEW sessions (not resumes)
 		userConfig, _ := LoadUserConfig()
 		if userConfig != nil && userConfig.Gemini.DefaultModel != "" {
@@ -962,13 +957,13 @@ func (i *Instance) buildGeminiCommand(baseCommand string) string {
 			envPrefix += paneWarning(identityHint) + " && "
 		}
 		// If we already have a session ID, use simple resume
-		if i.GeminiSessionID != "" {
+		if resumeID != "" {
 			// GEMINI_YOLO_MODE and GEMINI_SESSION_ID are propagated via host-side
 			// SetEnvironment after tmux start. No inline tmux set-environment.
 			return envPrefix + fmt.Sprintf(
 				"%s --resume %s%s%s%s",
 				cmd,
-				shellescape.Quote(i.GeminiSessionID),
+				shellescape.Quote(resumeID),
 				yoloFlag,
 				modelFlag,
 				identityFlag,
@@ -1024,7 +1019,7 @@ func (i *Instance) buildOpenCodeCommand(baseCommand string) string {
 
 		// If we already have a session ID, use resume with -s flag.
 		// OPENCODE_SESSION_ID is propagated via host-side SetEnvironment after tmux start.
-		if sessionID, sessionDir := i.openCodeSessionLocation(); sessionID != "" {
+		if sessionID, sessionDir := i.openCodeSessionLocation(); sessionID != "" && !strings.HasPrefix(sessionID, "-") {
 			return envPrefix + fmt.Sprintf("%s -s %s%s%s",
 				cmd, shellescape.Quote(sessionID), extraFlags, i.openCodeResumeDirArg(sessionDir))
 		}
@@ -1305,7 +1300,7 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 		return baseCommand
 	}
 
-	envPrefix := i.buildEnvSourceCommand()
+	prelude := i.buildEnvSourceCommand()
 
 	// AGENTDECK_* env injection is required for the hook subprocesses spawned
 	// by tools in the codex family to find this session's state, so it is
@@ -1316,8 +1311,7 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 	// in double quotes, inside which the shell still runs backticks and
 	// $(...) (a title of `x` printed "bash: x: command not found" at every
 	// spawn and lost the backticks). Same quoting as the passthrough branch.
-	agentdeckEnvPrefix := i.agentDeckEnvAssignments(i.Tool)
-	envPrefix += agentdeckEnvPrefix
+	envPrefix := i.agentDeckEnvAssignments(i.Tool)
 
 	// Passthrough: if the tool is literally "codex" and user gave a custom command
 	// (not the bare "codex" name), return as-is without flag injection.
@@ -1325,7 +1319,9 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 	// get the full treatment regardless of their command name.
 	trimmed := strings.TrimSpace(baseCommand)
 	if i.Tool == "codex" && trimmed != "codex" && trimmed != "" {
-		return envPrefix + trimmed
+		i.codexLaunch = codexLaunchState{}
+		pruneLaunchEnvKind(i.ID, launchEnvKindCodex)
+		return prelude + envPrefix + trimmed
 	}
 	if codexHome := i.codexHomeToExport(); codexHome != "" {
 		if err := os.MkdirAll(codexHome, 0o755); err != nil {
@@ -1349,7 +1345,9 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 	// any developer_instructions the operator configured in this launch's
 	// CODEX_HOME so the override never replaces their guidance. Carried on
 	// fresh, resume and fork spawns alike since a -c override never persists.
-	identityFlag := i.codexIdentityFlag(codexHome, i.EffectiveWorkingDir())
+	launch := func(suffix string) string {
+		return i.withLaunchIdentity("codex", codexHome, prelude, envPrefix+command+yoloFlag+modelFlag+reasoningFlag, suffix)
+	}
 
 	// Issue #756: Gate `codex resume <sid>` on rollout-file existence.
 	// If Codex died before flushing its rollout JSONL (tmux crash, kill -9
@@ -1359,7 +1357,7 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 	// flipping the session back to error in an infinite loop. Drop the
 	// stale ID, clear the .sid sidecar so the next hook tick rebinds
 	// cleanly, and spawn fresh.
-	if i.CodexSessionID != "" && !codexRolloutExistsInHome(i.CodexSessionID, codexHome) {
+	if i.CodexSessionID != "" && (strings.HasPrefix(i.CodexSessionID, "-") || !codexRolloutExistsInHome(i.CodexSessionID, codexHome)) {
 		sessionLog.Warn("codex_resume_stale_sid_dropped",
 			slog.String("instance_id", i.ID),
 			slog.String("title", i.Title),
@@ -1382,8 +1380,7 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 		if parentID := codexGuardianParentThreadID(i.CodexSessionID, codexHome); parentID != "" {
 			oldID := i.CodexSessionID
 			if err := i.bindCodexSessionFromHook(parentID, "guardian_parent_recovery"); err != nil {
-				return envPrefix + fmt.Sprintf("%s%s%s%s%s fork %s",
-					command, yoloFlag, modelFlag, reasoningFlag, identityFlag, shellescape.Quote(oldID))
+				return launch(" fork " + shellescape.Quote(oldID))
 			}
 			_ = WriteSessionIDLifecycleEvent(SessionIDLifecycleEvent{
 				InstanceID: i.ID, Tool: i.Tool, Action: "rebind",
@@ -1394,17 +1391,15 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 				slog.String("instance_id", i.ID),
 				slog.String("title", i.Title),
 				slog.String("sid", i.CodexSessionID))
-			return envPrefix + fmt.Sprintf("%s%s%s%s%s fork %s",
-				command, yoloFlag, modelFlag, reasoningFlag, identityFlag, shellescape.Quote(i.CodexSessionID))
+			return launch(" fork " + shellescape.Quote(i.CodexSessionID))
 		}
 	}
 
 	if i.CodexSessionID != "" {
-		return envPrefix + fmt.Sprintf("%s%s%s%s%s resume %s",
-			command, yoloFlag, modelFlag, reasoningFlag, identityFlag, shellescape.Quote(i.CodexSessionID))
+		return launch(" resume " + shellescape.Quote(i.CodexSessionID))
 	}
 
-	return envPrefix + command + yoloFlag + modelFlag + reasoningFlag + identityFlag
+	return launch("")
 }
 
 // buildCodexCommandWithPrompt builds the Codex launch command with an initial
@@ -1561,14 +1556,88 @@ func optionSafeOperand(s string) string {
 // The env prefix and flags around the prompt need room in the same budget.
 const maxInlineSpawnPromptBytes = 4 << 10
 
+// Leave 3 KiB of tmux's 16 KiB message for launch metadata, wrappers and
+// tmux arguments. A short prompt can still overflow a large Codex command.
+const maxInlineLaunchBytes = 13 << 10
+
+// codexLaunchState carries staging provenance from withLaunchIdentity and
+// appendSpawnPrompt to wrapLaunchShell without re-parsing user init_script
+// or command text.
+type codexLaunchState struct {
+	command string // non-empty iff the built command requires a POSIX bash handoff
+	prelude string // exact buildEnvSourceCommand() prefix of raw
+	raw     string // full command returned by the last Codex builder
+}
+
+// codexTmuxOverheadBytes measures the variable tmux new-session arguments that
+// share tmux's 16 KiB client message with the wrapped command: the real session
+// name (doubled when remain-on-exit chains set-option -t <name>) and any -e
+// LaunchEnv pairs, taken from the same values Start uses.
+func (i *Instance) codexTmuxOverheadBytes() int {
+	nameLen := len(tmux.SessionPrefix) + len(i.Title) + 1 + 8
+	if i.tmuxSession != nil && i.tmuxSession.Name != "" {
+		nameLen = len(i.tmuxSession.Name)
+	}
+	overhead := nameLen
+	remainOnExit := (i.tmuxSession != nil && i.tmuxSession.OptionOverrides["remain-on-exit"] == "on") ||
+		i.buildTmuxOptionOverrides()["remain-on-exit"] == "on"
+	if remainOnExit {
+		overhead += nameLen + len("; set-option -t  remain-on-exit on")
+	}
+	var launchEnv []string
+	if i.tmuxSession != nil && len(i.tmuxSession.LaunchEnv) > 0 {
+		launchEnv = i.tmuxSession.LaunchEnv
+	} else if i.shellEnvAtLaunch() {
+		launchEnv = i.interactiveShellEnv()
+	}
+	for _, kv := range launchEnv {
+		// Each -e pair adds "-e" + NUL + token + NUL (plus '\' before trailing ';').
+		overhead += len(kv) + 5
+		if strings.HasSuffix(kv, ";") {
+			overhead++
+		}
+	}
+	return overhead
+}
+
+// The working directory travels twice: tmux new-session -c and the pane's
+// cd assertion. Measure the actual quoted shell, wrapper, account, tmux
+// session name, remain-on-exit and -e LaunchEnv layers. Leave the remaining
+// 3 KiB for fixed tmux options, the PATH probe and message framing.
+func (i *Instance) codexLaunchFits(command string) bool {
+	overhead := i.codexTmuxOverheadBytes()
+	if len(command)+overhead > maxInlineLaunchBytes {
+		return false
+	}
+	dir := i.EffectiveWorkingDir()
+	cwdBytes := len(tmux.FormatLiteral(dir)) + len(shellescape.Quote(dir))
+	// Match prepareCommand's handoff decision before exit-to-shell rewrites.
+	needsBash := i.codexLaunchNeedsBash(command)
+	command = buildSpawnPathExport(i.spawnPathDirs()) + i.wrapExitToShell(command)
+	wrapped, err := i.wrapLocalCommand(command, needsBash)
+	return err == nil && len(wrapped)+cwdBytes+overhead <= maxInlineLaunchBytes
+}
+
+const spawnPromptRead = "_ad_prompt=$(command -p cat < "
+
+// codexLaunchNeedsBash checks the original launch against the staged command
+// recorded by the builder. Never infer staging from shell fragments in a prompt.
+func (i *Instance) codexLaunchNeedsBash(command string) bool {
+	return i.codexLaunch.command != "" && IsCodexCompatible(i.Tool) && strings.Contains(command, i.codexLaunch.command)
+}
+
 // appendSpawnPrompt keeps short prompts inline and stages long ones only on
 // the host that will read them. Count shell quoting in the tmux budget.
 func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 	inline := shellescape.Quote(prompt)
-	if len(inline) <= maxInlineSpawnPromptBytes || i.identityRunsElsewhere() {
+	if i.identityRunsElsewhere() {
 		return command + inline
 	}
-	if i.launchShellEnabled() {
+	codex := IsCodexCompatible(i.Tool)
+	if len(inline) <= maxInlineSpawnPromptBytes && (!codex || i.codexLaunchFits(command+inline)) {
+		return command + inline
+	}
+	if !codex && i.launchShellEnabled() {
 		switch filepath.Base(os.Getenv("SHELL")) {
 		case "fish", "csh", "tcsh":
 			// These launch shells do not support the POSIX read below.
@@ -1584,13 +1653,16 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 	// Read and consume before launch so replay fails closed. systemd-run
 	// expands ${...} before the pane shell starts, even inside quotes. An
 	// unbraced variable within the quoted operand reaches the shell intact.
+	// Switch tracing off directly before the read so prompt text is never
+	// echoed to stderr or the pane.
 	q := shellescape.Quote(file)
-	read := `_ad_prompt=$(command -p cat < ` + q + ` && command -p rm -f -- ` + q + `)`
+	read := `{ set +x; } 2>/dev/null && ` + spawnPromptRead + q + ` && command -p rm -f -- ` + q + `)`
 	// Command substitution strips trailing newlines. --message-file trims
 	// them already, but other callers can supply them. Double a newline
-	// block so even a long suffix takes only logarithmic command space.
+	// block so even a long suffix takes only logarithmic command space,
+	// without embedding a literal newline or ${...} in the launch command.
 	if n := len(prompt) - len(strings.TrimRight(prompt, "\n")); n > 0 {
-		read += " && _ad_nl='\n'"
+		read += ` && eval "$(printf "_ad_nl='\n'")"`
 		for ; n > 0; n >>= 1 {
 			if n&1 != 0 {
 				read += ` && _ad_prompt="$_ad_prompt$_ad_nl"`
@@ -1600,7 +1672,25 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 			}
 		}
 	}
-	return read + ` || exit 1; ` + command + `"$_ad_prompt"`
+	read += ` || exit 1; `
+	// Where the read comes before the env prelude, wrapExitToShell must skip it
+	// too to find the launcher (#3767).
+	if codex {
+		var staged string
+		if i.codexLaunch.raw != "" && strings.HasPrefix(command, i.codexLaunch.raw) {
+			prelude := i.codexLaunch.prelude
+			body := command[len(prelude):]
+			staged = prelude + read + body + `"$_ad_prompt"`
+			i.codexLaunch = codexLaunchState{command: staged, prelude: prelude, raw: staged}
+		} else {
+			i.envPrelude = read + i.envPrelude
+			staged = read + command + `"$_ad_prompt"`
+			i.codexLaunch = codexLaunchState{command: staged, raw: staged}
+		}
+		return staged
+	}
+	i.envPrelude = read + i.envPrelude
+	return read + command + `"$_ad_prompt"`
 }
 
 // Each launch owns a new file, so a retry cannot read an earlier launch's
@@ -1700,7 +1790,7 @@ func (i *Instance) consumeForkStartCommand() string {
 // The prelude is built here, at start, like the fresh-start and resume
 // builders do, so it sees the instance as it is when it runs.
 func (i *Instance) consumeClaudeForkStartCommand() string {
-	return i.buildEnvSourceCommand() + i.consumeForkStartCommand()
+	return i.buildUngatedEnvSourceCommand() + i.consumeForkStartCommand()
 }
 
 // cursorTrustWorkspacePath returns the workspace path Cursor should trust for
@@ -1825,7 +1915,7 @@ func (i *Instance) buildClaudeResumeCommand() string {
 
 	// Source env files and init_script so resumed sessions have the same
 	// shell environment as freshly started ones (fixes #409).
-	envPrefix := i.buildEnvSourceCommand()
+	envPrefix := i.buildUngatedEnvSourceCommand()
 
 	// Get the configured Claude command (e.g., "claude", "cdw", "cdp"),
 	// resolved per instance: conductor > group (ancestor-walk) > global.
@@ -1869,6 +1959,13 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	// does not apply there (pass false), matching buildClaudeCommandWithMessage.
 	bashExportPrefix := i.buildBashExportPrefix(!customCommand && claudeCmd != "claude")
 
+	// A custom command may be an alias or a shell line, which `env` cannot
+	// run: like its first start it is covered by the prelude only.
+	execEnvPrefix := ""
+	if !customCommand {
+		execEnvPrefix = claudeExecEnvPrefix(i)
+	}
+
 	// Get per-session permission settings (falls back to config if not persisted)
 	opts := i.GetClaudeOptions()
 	if opts == nil {
@@ -1909,8 +2006,8 @@ func (i *Instance) buildClaudeResumeCommand() string {
 			slog.String("path", logging.SanitizeValue(i.ProjectPath)),
 			slog.String("reason", "identity_guard_fresh_session"))
 		i.launchesFresh.Store(freshStartObservable(claudeCmd))
-		return fmt.Sprintf("%s%s%s --session-id %s%s",
-			envPrefix, bashExportPrefix, claudeCmd, fresh, extraFlags)
+		return fmt.Sprintf("%s%s%s%s --session-id %s%s",
+			envPrefix, bashExportPrefix, execEnvPrefix, claudeCmd, fresh, extraFlags)
 	}
 
 	// #1815 / CodeQL go/log-injection: i.ClaudeSessionID, i.ID and
@@ -2014,13 +2111,13 @@ func (i *Instance) buildClaudeResumeCommand() string {
 					"agent-deck: resuming the copy of this conversation in the session folder; a Claude worktree may hold another copy: "+where))
 			}
 		}
-		return fmt.Sprintf("%s%s%sexec %s --resume %s%s",
-			envPrefix, bashExportPrefix, resumeNotice, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+		return fmt.Sprintf("%s%s%sexec %s%s --resume %s%s",
+			envPrefix, bashExportPrefix, resumeNotice, execEnvPrefix, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 	}
 	if moved.Dir != "" {
 		// `claude --resume` reads the project dir of its own cwd (#3326).
-		return fmt.Sprintf("%s%scd %s && exec %s --resume %s%s",
-			envPrefix, bashExportPrefix, shellescape.Quote(moved.Dir), claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+		return fmt.Sprintf("%s%scd %s && exec %s%s --resume %s%s",
+			envPrefix, bashExportPrefix, shellescape.Quote(moved.Dir), execEnvPrefix, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 	}
 	// Session was never interacted with - use --session-id to create fresh session.
 	i.launchesFresh.Store(freshStartObservable(claudeCmd))
@@ -2031,6 +2128,6 @@ func (i *Instance) buildClaudeResumeCommand() string {
 		notice = fmt.Sprintf("printf '%%s\\n' %s >&2; ",
 			shellescape.Quote("agent-deck: starting a new conversation: "+moved.Notice))
 	}
-	return fmt.Sprintf("%s%s%sexec %s --session-id %s%s",
-		envPrefix, bashExportPrefix, notice, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+	return fmt.Sprintf("%s%s%sexec %s%s --session-id %s%s",
+		envPrefix, bashExportPrefix, notice, execEnvPrefix, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 }

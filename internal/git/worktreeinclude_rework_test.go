@@ -122,9 +122,9 @@ func TestCopyHelpers_StayInsideRootWhenParentIsLink(t *testing.T) {
 	}
 
 	srcDir := t.TempDir()
-	writeFile(t, filepath.Join(srcDir, "lnk/sub/a"), "DATA")
+	writeFile(t, filepath.Join(srcDir, "a"), "DATA")
 	var stderr bytes.Buffer
-	_ = copyDir(root, srcDir, "lnk/sub", &stderr)
+	_ = copyDir(root, srcDir, srcDir, "lnk/sub", &stderr)
 
 	assertNoEntries(t, outsideDir)
 }
@@ -223,56 +223,6 @@ func TestProcessWorktreeInclude_SourceWarnings(t *testing.T) {
 	}
 }
 
-func TestCreateWorktreeWithStateAndSetup_SourceWarnings(t *testing.T) {
-	parent := t.TempDir()
-	createTestRepo(t, parent)
-	outside := filepath.Join(t.TempDir(), "shared")
-	writeFile(t, outside, "shared data")
-	for link, target := range map[string]string{"external": outside, "internal": "README.md"} {
-		if err := os.Symlink(target, filepath.Join(parent, link)); err != nil {
-			t.Skipf("cannot create symlink: %v", err)
-		}
-	}
-	child := filepath.Join(t.TempDir(), "child")
-	var stdout, stderr bytes.Buffer
-	setupErr, err := CreateWorktreeWithStateAndSetup(parent, child, "fork-warnings",
-		WorktreeStateOptions{WithState: true}, &stdout, &stderr, 0)
-	if err != nil || setupErr != nil {
-		t.Fatalf("create worktree: %v, setup: %v", err, setupErr)
-	}
-	if got, err := os.Readlink(filepath.Join(child, "external")); err != nil || got != outside {
-		t.Errorf("external link = %q, %v, want %q", got, err, outside)
-	}
-	const want = "worktree state: warning: \"external\" resolves outside the repository\n"
-	if got := stderr.String(); got != want {
-		t.Errorf("stderr = %q, want %q", got, want)
-	}
-}
-
-func TestOutsideSourceWarningDisplayWidth(t *testing.T) {
-	entry := strings.Repeat("界", 60)
-	repo := includeRepo(t, entry, nil)
-	target := filepath.Join(t.TempDir(), "shared")
-	writeFile(t, target, "data")
-	if err := os.Symlink(target, filepath.Join(repo, entry)); err != nil {
-		t.Skipf("cannot create symlink: %v", err)
-	}
-
-	var stderr bytes.Buffer
-	worktree := t.TempDir()
-	if err := ProcessWorktreeInclude(repo, worktree, &stderr); err != nil {
-		t.Fatal(err)
-	}
-	// The quoted entry has 80 display cells, including the ellipsis.
-	want := "worktreeinclude: warning: \"" + strings.Repeat("界", 38) + "…\" resolves outside the repository\n"
-	if got := stderr.String(); got != want {
-		t.Errorf("stderr = %q, want %q", got, want)
-	}
-	if data, err := os.ReadFile(filepath.Join(worktree, entry)); err != nil || string(data) != "data" {
-		t.Fatalf("copy under original name = %q, %v", data, err)
-	}
-}
-
 func TestOutsideSourceWarningControlCharsAndNilStderr(t *testing.T) {
 	repo := includeRepo(t, "config", nil)
 	target := filepath.Join(t.TempDir(), "shared")
@@ -306,99 +256,21 @@ func TestOutsideSourceWarningControlCharsAndNilStderr(t *testing.T) {
 	}
 }
 
-// Destination directory creation falls between source inspection and copying.
-// Replacing a regular file there must never copy outside bytes silently or
-// give them the old file's more permissive mode.
-func TestProcessWorktreeInclude_SourceSwapWarning(t *testing.T) {
-	const entry = "config/local.env"
-	repo := includeRepo(t, entry, map[string]string{entry: "original"})
-	source := filepath.Join(repo, entry)
-	if err := os.Chmod(source, 0o644); err != nil {
+func TestCopyOneFileOutsideLink(t *testing.T) {
+	src, dst := t.TempDir(), filepath.Join(t.TempDir(), "alias")
+	target := filepath.Join(t.TempDir(), "private")
+	writeFile(t, target, "data")
+	if err := os.Symlink(target, filepath.Join(src, "alias")); err != nil {
+		t.Skip(err)
+	}
+	var out bytes.Buffer
+	if err := copyOneFile(src, "alias", dst, &out); err != nil {
 		t.Fatal(err)
 	}
-	outside := filepath.Join(t.TempDir(), "shared")
-	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
-		t.Fatal(err)
+	if got, err := os.Readlink(dst); err != nil || got != target {
+		t.Fatalf("link changed: %q, %v", got, err)
 	}
-	swapped := false
-	testHookBeforeOpenDir = func(rel string) {
-		if rel != "config" || swapped {
-			return
-		}
-		swapped = true
-		if err := os.Rename(source, source+".old"); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(outside, source); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Cleanup(func() { testHookBeforeOpenDir = nil })
-	var stderr bytes.Buffer
-	dst := t.TempDir()
-	if err := ProcessWorktreeInclude(repo, dst, &stderr); err != nil {
-		t.Fatal(err)
-	}
-	if !swapped {
-		t.Fatal("source swap was not injected")
-	}
-	copied := filepath.Join(dst, entry)
-	data, err := os.ReadFile(copied)
-	if err != nil {
-		t.Fatal(err)
-	}
-	switch string(data) {
-	case "original":
-		if stderr.Len() != 0 {
-			t.Errorf("original file got the replacement's warning: %q", stderr.String())
-		}
-	case "outside":
-		if !strings.Contains(stderr.String(), `"config/local.env" resolves outside the repository`) {
-			t.Errorf("outside copy missing warning: %q", stderr.String())
-		}
-		if info, err := os.Stat(copied); err != nil || info.Mode().Perm()&^0o600 != 0 {
-			t.Errorf("outside copy has stale permissions: %v, %v", info, err)
-		}
-	default:
-		t.Fatalf("unexpected contents: %q", data)
-	}
-}
-
-// A resolved path is a snapshot. Once classified, neither its leaf nor
-// its parents may be redirected through a new link before the file opens.
-func TestCopyFile_RejectsSymlinkSwapAfterResolution(t *testing.T) {
-	for _, swap := range []string{"leaf", "parent"} {
-		t.Run(swap, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "config")
-			src := filepath.Join(dir, "local.env")
-			writeFile(t, src, "original")
-			outside := t.TempDir()
-			writeFile(t, filepath.Join(outside, "local.env"), "replacement")
-			resolved, err := filepath.EvalSymlinks(src)
-			if err != nil {
-				t.Fatal(err)
-			}
-			info, err := os.Stat(resolved)
-			if err != nil {
-				t.Fatal(err)
-			}
-			from, to := dir, outside
-			if swap == "leaf" {
-				from, to = src, filepath.Join(outside, "local.env")
-			}
-			if err := os.Rename(from, from+".old"); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(to, from); err != nil {
-				t.Fatal(err)
-			}
-			dst := t.TempDir()
-			if err := copyFile(openTestRoot(t, dst), resolved, "local.env", info.Mode()); err == nil {
-				t.Error("followed a link inserted after source resolution")
-			}
-			if _, err := os.Lstat(filepath.Join(dst, "local.env")); !os.IsNotExist(err) {
-				t.Errorf("unexpected destination after swap: %v", err)
-			}
-		})
+	if out.String() != "worktree state: warning: \"alias\" resolves outside the repository\n" {
+		t.Fatal(out.String())
 	}
 }

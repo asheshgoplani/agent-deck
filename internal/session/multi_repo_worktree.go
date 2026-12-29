@@ -1,8 +1,8 @@
 package session
 
 import (
+	"bytes"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -53,12 +53,12 @@ func createMultiRepoWorktrees(allPaths []string, parentDir, branch string, setup
 				continue
 			}
 
-			output := &git.WorktreeOutput{Writer: io.Discard}
+			var buf bytes.Buffer
 			setupErr, err := git.CreateWorktreeWithSetupOptions(
 				repoRoot, wtPath, branch,
 				git.WorktreeStateOptions{},
 				wtSettings.CreateOptions(p),
-				output, output, setupTimeout,
+				&buf, &buf, setupTimeout,
 			)
 			if err != nil {
 				if strict {
@@ -71,9 +71,6 @@ func createMultiRepoWorktrees(allPaths []string, parentDir, branch string, setup
 				_ = os.Symlink(p, wtPath)
 				result.MappedPaths = append(result.MappedPaths, wtPath)
 				continue
-			}
-			for _, warning := range output.Warnings {
-				result.Warnings = append(result.Warnings, fmt.Sprintf("%s (worktree %q)", warning, dirnames[i]))
 			}
 			if setupErr != nil {
 				result.Warnings = append(result.Warnings, "worktree_setup_fail: "+p+": "+setupErr.Error())

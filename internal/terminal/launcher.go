@@ -197,14 +197,8 @@ func MoshArgsWithSSHConfig(host, moshServer, sshConfig string, argv []string) []
 // BuildAttachCommand returns the shell command string that, when executed
 // inside a fresh terminal window, attaches to the requested session.
 //
-// For local requests (Remote == nil) it produces a `tmux attach …`
-// invocation, run with the socket's [tmux.binaries] binary when it has one. For remote requests it produces an `ssh -tt …
-// '<agent-deck-path> [-p profile] session attach <name>'` invocation
-// that mirrors session.SSHRunner.Attach.
-//
-// It is exported (and pure) so platform implementations and tests can
-// share the exact same string-building logic without depending on
-// os/exec.
+// The embedded PTY and both iTerm2 launchers use the same local executable
+// and version gate. A remote request leaves tmux selection to the remote CLI.
 func BuildAttachCommand(req AttachRequest) string {
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
@@ -214,13 +208,10 @@ func BuildAttachCommand(req AttachRequest) string {
 		return buildRemoteAttachCommand(name, req.Remote)
 	}
 	var b strings.Builder
-	// The socket's own binary ([tmux.binaries]), as on every other tmux
-	// call: a tmux client only talks to a server of its own version.
-	if bin := tmux.BinaryFor(req.SocketName); bin == "tmux" {
-		b.WriteString(bin)
-	} else {
-		b.WriteString(shellQuote(bin))
-	}
+	// The new terminal may have a different PATH. Launch the same client
+	// whose version we checked, including when the socket has no override.
+	exe := tmux.ResolveExecutable(tmux.BinaryFor(req.SocketName))
+	b.WriteString(shellQuote(exe))
 	if req.ForceUTF8 {
 		b.WriteString(" -u")
 	}
@@ -228,7 +219,10 @@ func BuildAttachCommand(req AttachRequest) string {
 		b.WriteString(" -L ")
 		b.WriteString(shellQuote(s))
 	}
-	b.WriteString(" attach -t ")
+	// Only fixed tmux flags and the verb are joined as shell syntax.
+	b.WriteByte(' ')
+	b.WriteString(strings.Join(tmux.AttachArgsForBinary(exe, "attach", "-t"), " "))
+	b.WriteByte(' ')
 	b.WriteString(shellQuote(name))
 	return b.String()
 }

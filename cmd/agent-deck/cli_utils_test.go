@@ -689,6 +689,17 @@ func TestErrorWithData_PreservesLargeExtraPayload(t *testing.T) {
 	}
 }
 
+// --json output is one indented document and one newline. Control characters
+// in a value stay escaped, so a session title cannot add lines to it.
+func TestPrintJSON_ExactBytes(t *testing.T) {
+	got := captureStdout(t, func() {
+		NewCLIOutput(true, false).Success("", map[string]string{"title": "a\r\nb\x1b[31m<c>"})
+	})
+	if want := "{\n  \"title\": \"a\\r\\nb\\u001b[31m\\u003cc\\u003e\"\n}\n"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+}
+
 // CodeQL go/index-out-of-bounds: a short mcp-proxy argument list must not
 // reach args[1].
 func TestMCPProxySocketArg_ShortArgsDoNotPanic(t *testing.T) {

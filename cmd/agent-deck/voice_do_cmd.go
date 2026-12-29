@@ -369,6 +369,9 @@ func (d *cliVoiceDeck) Send(ctx context.Context, s voicedesk.Session, message st
 		return nil
 	case strings.Contains(text, "menu_open") || strings.Contains(text, "menu is open"):
 		return voicedesk.ErrMenuOpen
+	case strings.Contains(text, "is working") && !strings.Contains(text, "typed, not submitted") &&
+		(strings.Contains(text, "no keys typed") || strings.Contains(text, "nothing was typed")):
+		return voicedesk.ErrBusy
 	case strings.Contains(text, "no keys typed") || strings.Contains(text, "input prompt unavailable"):
 		return voicedesk.ErrNoPrompt
 	case strings.Contains(text, "unconfirmed") || strings.Contains(text, "not confirmed") || strings.Contains(text, "unverified"):

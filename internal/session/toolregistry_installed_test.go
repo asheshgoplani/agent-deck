@@ -50,6 +50,38 @@ func commands(defs []ToolDef) []string {
 // TestInstalled_FilterOffNoProbe pins the core guardrail: with the flag off the
 // probe never runs and All() is unchanged. We make EVERY LookPath/Stat fail; if
 // the probe leaked into the default path, All() would drop entries.
+func TestInstalled_FindsUserLocalBinOffPATH(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "/usr/bin:/bin")
+
+	localBin := home + "/.local/bin"
+	if err := os.MkdirAll(localBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, bin := range []string{"claude", "codex"} {
+		if err := os.WriteFile(localBin+"/"+bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	origLookPath, origStat := lookPathFn, statFn
+	t.Cleanup(func() { lookPathFn, statFn = origLookPath, origStat })
+	lookPathFn = func(string) (string, error) { return "", exec.ErrNotFound }
+	statFn = os.Stat
+
+	restore := resetUserConfigCache(t, &UserConfig{})
+	defer restore()
+
+	r := InitFiltered(nil, true, nil)
+	if !r.IsVisible("claude") || !r.IsVisible("codex") {
+		t.Fatalf("expected ~/.local/bin tools to be visible off PATH: claude=%v codex=%v", r.IsVisible("claude"), r.IsVisible("codex"))
+	}
+	if r.IsVisible("gemini") {
+		t.Fatal("uninstalled gemini should remain hidden")
+	}
+}
+
 func TestInstalled_CursorResolvedCommandOverride(t *testing.T) {
 	// Neither stock entrypoint on PATH, but [cursor].command points at a real binary.
 	withStubbedProbe(t, []string{"/opt/bin/custom-cursor-agent"}, func() {

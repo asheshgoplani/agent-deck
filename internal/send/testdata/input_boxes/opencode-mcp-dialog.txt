@@ -1,0 +1,36 @@
+
+  ┃
+  ┃  hello
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 2.8s
+
+
+                        MCPs                                             esc
+
+                        Search
+
+
+                        No results found
+
+                        toggle space
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · lab lab
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/lab/homexxxxxxxxxxxxxxx/proj                                            2  ctrl+p commands
+

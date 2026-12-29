@@ -27,12 +27,6 @@ import (
 //
 // Implements issue #1029 (--with-state / --with-state-and-gitignored).
 func MaterializeWipFromParent(parentDir, childDir string, includeIgnored bool) error {
-	return MaterializeWipFromParentWithWarnings(parentDir, childDir, includeIgnored, os.Stderr)
-}
-
-// MaterializeWipFromParentWithWarnings routes copy advisories to stderr
-// instead of the process terminal, so a TUI can collect them in WorktreeOutput.
-func MaterializeWipFromParentWithWarnings(parentDir, childDir string, includeIgnored bool, stderr io.Writer) error {
 	parentRoot, err := GetRepoRoot(parentDir)
 	if err != nil {
 		return fmt.Errorf("resolve parent worktree root: %w", err)
@@ -54,7 +48,7 @@ func MaterializeWipFromParentWithWarnings(parentDir, childDir string, includeIgn
 	}
 
 	// 3. Copy untracked files (and gitignored on opt-in).
-	if err := copyUntrackedFromParent(parentRoot, childDir, includeIgnored, stderr); err != nil {
+	if err := copyUntrackedFromParent(parentRoot, childDir, includeIgnored); err != nil {
 		return fmt.Errorf("materialize untracked: %w", err)
 	}
 
@@ -142,7 +136,7 @@ func applyDiffFromParent(parentDir, childDir string, cached bool) error {
 // copyUntrackedFromParent enumerates parent's untracked (and optionally
 // gitignored) files and copies them to childDir, preserving file mode and
 // symlink target.
-func copyUntrackedFromParent(parentDir, childDir string, includeIgnored bool, stderr io.Writer) error {
+func copyUntrackedFromParent(parentDir, childDir string, includeIgnored bool) error {
 	lsArgs := []string{"-C", parentDir, "ls-files", "--others", "-z", "--exclude-standard"}
 	if includeIgnored {
 		// --ignored alone with --exclude-standard lists only ignored entries;
@@ -158,13 +152,13 @@ func copyUntrackedFromParent(parentDir, childDir string, includeIgnored bool, st
 		if err != nil {
 			return err
 		}
-		return CopyWorktreeStateFiles(parentDir, childDir, append(nonIgnored, ignored...), stderr)
+		return copyEachFile(parentDir, childDir, append(nonIgnored, ignored...))
 	}
 	files, err := runListZ(lsArgs...)
 	if err != nil {
 		return err
 	}
-	return CopyWorktreeStateFiles(parentDir, childDir, files, stderr)
+	return copyEachFile(parentDir, childDir, files)
 }
 
 func runListZ(args ...string) ([]string, error) {
@@ -184,27 +178,21 @@ func runListZ(args ...string) ([]string, error) {
 	return strings.Split(raw, "\x00"), nil
 }
 
-// CopyWorktreeStateFiles preserves untracked and ignored entries, including
-// ignored entries in colocated Jujutsu workspaces.
-func CopyWorktreeStateFiles(srcDir, dstDir string, rels []string, stderr io.Writer) error {
-	root, err := canonicalRepoRoot(srcDir)
-	if err != nil {
-		return err
-	}
+func copyEachFile(srcDir, dstDir string, rels []string) error {
 	for _, rel := range rels {
 		if rel == "" {
 			continue
 		}
-		if err := copyOneFile(root, dstDir, rel, stderr); err != nil {
+		dst := filepath.Join(dstDir, rel)
+		if err := copyOneFile(srcDir, rel, dst, os.Stderr); err != nil {
 			return fmt.Errorf("copy %s: %w", rel, err)
 		}
 	}
 	return nil
 }
 
-func copyOneFile(root, dstDir, rel string, stderr io.Writer) error {
-	src := filepath.Join(root, rel)
-	dst := filepath.Join(dstDir, rel)
+func copyOneFile(srcDir, rel, dst string, stderr io.Writer) error {
+	src := filepath.Join(srcDir, rel)
 	info, err := os.Lstat(src)
 	if err != nil {
 		return err
@@ -217,19 +205,12 @@ func copyOneFile(root, dstDir, rel string, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		// Resolve the exact text that will be installed. Joining with Clean
-		// would collapse ".." before resolving preceding symlinks.
-		lookup := target
-		if !filepath.IsAbs(lookup) {
-			lookup = filepath.Dir(src) + string(filepath.Separator) + target
-		}
-		resolved, _ := filepath.EvalSymlinks(lookup) // Preserve dangling links too.
 		// Replace any existing entry — child is fresh, but be defensive.
 		_ = os.Remove(dst)
 		if err := os.Symlink(target, dst); err != nil {
 			return err
 		}
-		warnOutsideSource(stderr, "worktree state", root, rel, resolved)
+		warnOutsideSource(stderr, "worktree state", srcDir, src, rel)
 		return nil
 	}
 	if info.IsDir() {
@@ -237,15 +218,12 @@ func copyOneFile(root, dstDir, rel string, stderr io.Writer) error {
 		// untracked submodules can appear. Skip safely.
 		return nil
 	}
-	in, opened, err := openCopySource(src)
+	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	if !os.SameFile(info, opened) {
-		return errors.New("worktree source changed during copy")
-	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, opened.Mode().Perm())
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
 	if err != nil {
 		return err
 	}

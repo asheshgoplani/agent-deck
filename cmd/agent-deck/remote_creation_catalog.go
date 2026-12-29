@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -189,24 +188,7 @@ func validateCreationStartupQuery(query, tool, mode string, starts bool, extraAr
 	return nil
 }
 
-// Keep hook output off the JSON stream. WorktreeOutput separates actual
-// copy advisories from arbitrary script output.
-func creationWorktreeWriters(jsonOutput bool) (io.Writer, *git.WorktreeOutput) {
-	stderr := &git.WorktreeOutput{Writer: os.Stderr, StreamWarnings: true}
-	if jsonOutput {
-		return stderr, stderr
-	}
-	return os.Stdout, stderr
-}
-
-// The existing launch "warnings" field contains structured tool warnings.
-func addWorktreeWarningsJSON(data map[string]any, warnings []string) {
-	if len(warnings) != 0 {
-		data["worktree_warnings"] = warnings
-	}
-}
-
-func applyCreationExtras(inst *session.Instance, query string, additional []string, branch string, newBranch bool, location string, outputs ...*git.WorktreeOutput) (err error) {
+func applyCreationExtras(inst *session.Instance, query string, additional []string, branch string, newBranch bool, location string) (err error) {
 	inst.StartupQuery = query
 	if len(additional) == 0 {
 		return nil
@@ -259,12 +241,6 @@ func applyCreationExtras(inst *session.Instance, query string, additional []stri
 		inst.MultiRepoWorktrees = result.Worktrees
 		if createErr != nil {
 			return createErr
-		}
-		for _, warning := range result.Warnings {
-			fmt.Fprintln(os.Stderr, warning)
-		}
-		for _, out := range outputs {
-			out.Warnings = append(out.Warnings, result.Warnings...)
 		}
 		inst.ProjectPath = result.MappedPaths[0]
 		inst.AdditionalPaths = result.MappedPaths[1:]

@@ -53,10 +53,10 @@ func TestFork_ConfiguredWrapperPathIsExecuted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fork() error = %v", err)
 	}
-	if !strings.Contains(cmdStr, "exec "+wrapper+" --session-id ") {
+	if !strings.Contains(cmdStr, "CLAUDE_JOB_DIR "+wrapper+" --session-id ") {
 		t.Fatalf("fork command does not exec the configured wrapper %q:\n%s", wrapper, cmdStr)
 	}
-	if strings.Contains(cmdStr, "exec claude ") {
+	if strings.Contains(cmdStr, "CLAUDE_JOB_DIR claude ") {
 		t.Errorf("fork command still execs literal claude:\n%s", cmdStr)
 	}
 
@@ -101,7 +101,7 @@ func TestFork_ConfiguredCommandWithAssignmentsIsExecuted(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Fork() error = %v", err)
 			}
-			if strings.Contains(cmdStr, "exec claude ") {
+			if strings.Contains(cmdStr, "CLAUDE_JOB_DIR claude ") {
 				t.Fatalf("fork command fell back to literal claude:\n%s", cmdStr)
 			}
 			if out, err := exec.Command("bash", "-c", cmdStr).CombinedOutput(); err != nil {
@@ -134,7 +134,7 @@ func TestFork_ConfiguredCommandLineOnPathIsExecuted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fork() error = %v", err)
 	}
-	if !strings.Contains(cmdStr, "exec fake-launcher launch claude -- --session-id ") {
+	if !strings.Contains(cmdStr, "exec env -u TELEGRAM_STATE_DIR -u TELEGRAM_BOT_TOKEN -u CLAUDE_JOB_DIR fake-launcher launch claude -- --session-id ") {
 		t.Errorf("fork command does not exec the configured command line:\n%s", cmdStr)
 	}
 }
@@ -150,7 +150,7 @@ func TestFork_ConfiguredAliasFallsBackToClaude(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Fork() error = %v", err)
 	}
-	if !strings.Contains(cmdStr, "exec claude --session-id ") {
+	if !strings.Contains(cmdStr, "exec env -u TELEGRAM_STATE_DIR -u TELEGRAM_BOT_TOKEN -u CLAUDE_JOB_DIR claude --session-id ") {
 		t.Errorf("alias command must fall back to literal claude:\n%s", cmdStr)
 	}
 	if strings.Contains(cmdStr, "cdw") {

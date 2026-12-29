@@ -4,7 +4,22 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
+
+// withAttachGlobals is head (the binary and global flags) plus, on a tmux
+// with -N (3.2+, #3634), "-N", then rest. -N and `attach-session -f` both
+// arrived in tmux 3.2, so the existing -f capability check says which
+// argv the tmux under test gets. versionSocket names the socket whose tmux
+// runs the command ("" for the host's).
+func withAttachGlobals(head []string, versionSocket string, rest ...string) []string {
+	out := append([]string{}, head...)
+	if tmux.SupportsAttachIgnoreSize(versionSocket) {
+		out = append(out, "-N")
+	}
+	return append(out, rest...)
+}
 
 // TestTmuxAttachCommand_NoIgnoreSize: the web's tmux attach must NOT pass
 // `-f ignore-size`. Earlier the bridge combined ignore-size with a manual
@@ -21,7 +36,7 @@ func TestTmuxAttachCommand_NoIgnoreSize(t *testing.T) {
 
 	cmd := tmuxAttachCommand("sess-1", "")
 
-	wantArgs := []string{"tmux", "-u", "attach-session", "-t", "sess-1"}
+	wantArgs := withAttachGlobals([]string{"tmux", "-u"}, "", "attach-session", "-t", "sess-1")
 	if !reflect.DeepEqual(cmd.Args, wantArgs) {
 		t.Fatalf("unexpected args: got %v want %v", cmd.Args, wantArgs)
 	}
@@ -32,7 +47,7 @@ func TestTmuxAttachCommandUsesSocketFromTMUXEnv(t *testing.T) {
 
 	cmd := tmuxAttachCommand("sess-2", "")
 
-	wantArgs := []string{"tmux", "-u", "-S", "/tmp/tmux-test.sock", "attach-session", "-t", "sess-2"}
+	wantArgs := withAttachGlobals([]string{"tmux", "-u", "-S", "/tmp/tmux-test.sock"}, "tmux-test.sock", "attach-session", "-t", "sess-2")
 	if !reflect.DeepEqual(cmd.Args, wantArgs) {
 		t.Fatalf("unexpected args with TMUX env: got %v want %v", cmd.Args, wantArgs)
 	}
@@ -57,7 +72,7 @@ func TestTmuxAttachCommand_SocketNameOverridesEnv(t *testing.T) {
 
 	cmd := tmuxAttachCommand("agentdeck-foo", "agent-deck")
 
-	wantArgs := []string{"tmux", "-u", "-L", "agent-deck", "attach-session", "-t", "agentdeck-foo"}
+	wantArgs := withAttachGlobals([]string{"tmux", "-u", "-L", "agent-deck"}, "agent-deck", "attach-session", "-t", "agentdeck-foo")
 	if !reflect.DeepEqual(cmd.Args, wantArgs) {
 		t.Fatalf("socket name must take precedence over $TMUX env\n got:  %v\n want: %v", cmd.Args, wantArgs)
 	}
@@ -122,8 +137,35 @@ func TestResize_AcceptsReasonableDimensions(t *testing.T) {
 			if err == nil {
 				return
 			}
-			if strings.Contains(err.Error(), "too small") {
-				t.Fatalf("Resize(%d, %d) should not reject reasonable dimensions", tc.cols, tc.rows)
+			if strings.Contains(err.Error(), "too small") || strings.Contains(err.Error(), "too large") {
+				t.Fatalf("Resize(%d, %d) should not reject reasonable dimensions: %v", tc.cols, tc.rows, err)
+			}
+		})
+	}
+}
+
+func TestResize_RejectsOversizedDimensions(t *testing.T) {
+	bridge := &tmuxPTYBridge{}
+
+	cases := []struct {
+		name string
+		cols int
+		rows int
+	}{
+		{"cols above max", maxTerminalCols + 1, 24},
+		{"rows above max", 80, maxTerminalRows + 1},
+		{"cols uint16 wrap", 65536, 24},
+		{"rows uint16 wrap", 80, 65536},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := bridge.Resize(tc.cols, tc.rows)
+			if err == nil {
+				t.Fatalf("Resize(%d, %d) should reject oversized dimensions", tc.cols, tc.rows)
+			}
+			if !strings.Contains(err.Error(), "too large") {
+				t.Fatalf("expected 'too large' error, got: %v", err)
 			}
 		})
 	}
@@ -259,7 +301,7 @@ func TestTmuxAttachCommand_WhitespaceSocketNameFallsBackToEnv(t *testing.T) {
 
 	cmd := tmuxAttachCommand("sess-3", "   \t")
 
-	wantArgs := []string{"tmux", "-u", "-S", "/tmp/tmux-test.sock", "attach-session", "-t", "sess-3"}
+	wantArgs := withAttachGlobals([]string{"tmux", "-u", "-S", "/tmp/tmux-test.sock"}, "tmux-test.sock", "attach-session", "-t", "sess-3")
 	if !reflect.DeepEqual(cmd.Args, wantArgs) {
 		t.Fatalf("whitespace-only socket name must fall through to legacy TMUX env\n got:  %v\n want: %v", cmd.Args, wantArgs)
 	}
@@ -270,7 +312,7 @@ func TestTmuxAttachCommand_WhitespaceSocketNameFallsBackToEnv(t *testing.T) {
 // phone attaches as before; desktop terminals never get it.
 func TestBridgeAttachCommand_PhoneIgnoreSizeNeedsTmux32(t *testing.T) {
 	t.Setenv("TMUX", "")
-	plain := []string{"tmux", "-u", "attach-session", "-t", "sess-1"}
+	plain := withAttachGlobals([]string{"tmux", "-u"}, "", "attach-session", "-t", "sess-1")
 	flagged := append(append([]string{}, plain...), "-f", "ignore-size")
 	for _, tc := range []struct {
 		name       string

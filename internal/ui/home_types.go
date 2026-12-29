@@ -57,7 +57,7 @@ type sessionCreatedMsg struct {
 	instance     *session.Instance
 	err          error
 	tempID       string // matches creatingSessions key for placeholder removal
-	setupWarning string // non-fatal worktree warnings, shown after a successful create
+	setupWarning string // non-fatal worktree setup-script failure, shown after a successful create
 	// reservedTitle is the title the New Session dialog held for this create
 	// so a second quick create derives a different name (#2913); released
 	// when this message arrives, on success or error.
@@ -69,7 +69,7 @@ type sessionForkedMsg struct {
 	sourceID     string // ID of the source session that was forked (for cleanup)
 	notice       string // non-fatal degradation notice shown after a successful fork
 	err          error
-	setupWarning string // non-fatal worktree warnings, shown after a successful fork
+	setupWarning string // non-fatal worktree setup-script failure, shown after a successful fork
 }
 
 type refreshMsg struct{}
@@ -167,6 +167,78 @@ type remoteMoveResultMsg struct {
 	sessionID  string
 	groupPath  string
 	err        error
+}
+
+// sessionMoveDirection is which side of the local/remote boundary a session
+// move is crossing.
+type sessionMoveDirection int
+
+const (
+	moveSessionToRemote sessionMoveDirection = iota
+	moveSessionFromRemote
+)
+
+// sessionMoveIntent captures the selected session and destination while the
+// Shift+M move flow probes the source, asks about cancelling an active turn
+// or shell command, and runs the transfer.
+type sessionMoveIntent struct {
+	direction       sessionMoveDirection
+	remoteName      string
+	localSessionID  string
+	remoteSessionID string
+	title           string
+}
+
+func (m sessionMoveIntent) fromLabel() string {
+	if m.direction == moveSessionFromRemote {
+		return "remote " + m.remoteName
+	}
+	return "local"
+}
+
+func (m sessionMoveIntent) toLabel() string {
+	if m.direction == moveSessionToRemote {
+		return "remote " + m.remoteName
+	}
+	return "local"
+}
+
+func (m sessionMoveIntent) key() string {
+	if m.direction == moveSessionFromRemote {
+		return "from:" + m.remoteName + ":" + m.remoteSessionID
+	}
+	// Local moves are keyed by the source only: two moves of the same local
+	// session to different remotes must not run concurrently.
+	return "local:" + m.localSessionID
+}
+
+func (m sessionMoveIntent) same(other sessionMoveIntent) bool {
+	return m.direction == other.direction &&
+		m.remoteName == other.remoteName &&
+		m.localSessionID == other.localSessionID &&
+		m.remoteSessionID == other.remoteSessionID
+}
+
+type sessionMoveProbeMsg struct {
+	intent sessionMoveIntent
+	info   session.SessionTransferInfo
+	err    error
+}
+
+type sessionMoveResultMsg struct {
+	intent        sessionMoveIntent
+	result        *session.SessionTransferResult
+	err           error
+	notRegistered bool
+}
+
+// deferredMovePrompt is a busy confirmation or move warning that arrived while
+// another confirmation was open; it is presented after that dialog closes.
+type deferredMovePrompt struct {
+	kind    string // "busy" or "notice"
+	intent  sessionMoveIntent
+	info    session.SessionTransferInfo
+	message string
 }
 
 // remoteGroupResultMsg reports the outcome of an SSH-routed "create group"

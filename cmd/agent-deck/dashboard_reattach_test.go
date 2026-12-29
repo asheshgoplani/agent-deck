@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -238,9 +239,17 @@ func TestDashboardHostCommands(t *testing.T) {
 			t.Errorf("create args missing %q:\n%s", want, joined)
 		}
 	}
-	attach := strings.Join(dashboardHostAttachArgs("deck-work"), " ")
-	if attach != "-L "+dashboardHostSocket+" attach-session -d -t =deck-work" {
-		t.Errorf("attach args = %q", attach)
+	// The attach carries tmux's -N on 3.2+ (#3634): it must never start a
+	// server of its own, which on a refused connect means unlinking the host
+	// server's socket. An older tmux keeps the plain attach.
+	for version, want := range map[string]string{
+		"3.6a": "-L " + dashboardHostSocket + " -N attach-session -d -t =deck-work",
+		"3.1c": "-L " + dashboardHostSocket + " attach-session -d -t =deck-work",
+	} {
+		t.Setenv("PATH", filepath.Dir(dashboardTmuxStub(t, version)))
+		if attach := strings.Join(dashboardHostAttachArgs("deck-work"), " "); attach != want {
+			t.Errorf("tmux %s: attach args = %q, want %q", version, attach, want)
+		}
 	}
 }
 

@@ -53,6 +53,12 @@ def replay(tool, event, payload, instance, binary="agent-deck", pi_extension=Non
     return subprocess.run(command, input=stdin, capture_output=True, env=env, timeout=15)
 
 
+def pi_box(text):
+    """pi's input box: two borders with the typed text between them, and its status line."""
+    border = "─" * 60 + "\r\n"
+    return border + text.replace("\n", "\r\n") + "\r\n" + border + "~/src/project\r\n0.0%/128k (auto)\r\n"
+
+
 def pane(capture, state, state_file=None, tool="claude"):
     """Record input before any line discipline, including every CR and LF.
 
@@ -62,7 +68,7 @@ def pane(capture, state, state_file=None, tool="claude"):
     """
     ready = {
         "claude": "❯ ", "codex": "› ", "gemini": "gemini> ",
-        "pi": "pi> ", "hermes": "❯ ", "opencode": "Ask anything\r\n", "cursor": "› ",
+        "pi": pi_box(""), "hermes": "❯ ", "opencode": "Ask anything\r\n", "cursor": "› ",
     }
     busy = "Working…\r\nesc to interrupt\r\n"
     if tool == "gemini":
@@ -84,7 +90,7 @@ def pane(capture, state, state_file=None, tool="claude"):
     try:
         if old is not None:
             tty.setraw(fd)
-        current = None
+        current, typed = None, ""
         with open(capture, "ab", buffering=0) as raw, open(capture + ".jsonl", "a", buffering=1) as log:
             while not stopped.is_set():
                 wanted = state
@@ -109,7 +115,11 @@ def pane(capture, state, state_file=None, tool="claude"):
                 # Echo safe text for production paste-verification; control bytes
                 # remain in the evidence without controlling this fake process.
                 shown = data.decode(errors="replace").replace("\x1b[200~", "").replace("\x1b[201~", "")
-                sys.stdout.write(shown.replace("\x1b", "").replace("\r", "\r\n"))
+                if tool == "pi" and current == "ready":
+                    typed = (typed + shown.replace("\x1b", "")).rpartition("\r")[2]
+                    sys.stdout.write("\033[2J\033[H" + pi_box(typed))
+                else:
+                    sys.stdout.write(shown.replace("\x1b", "").replace("\r", "\r\n"))
                 sys.stdout.flush()
     finally:
         if driver is not None:

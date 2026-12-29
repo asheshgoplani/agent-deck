@@ -121,12 +121,14 @@ func SeedSessionCacheForTest(t testing.TB, names ...string) {
 	sessionCacheData = data
 	sessionCacheTime = time.Now()
 	sessionCacheListsDefault = true
+	sessionCacheEpoch = pollStateEpoch.Load()
 	sessionCacheMu.Unlock()
 	t.Cleanup(func() {
 		sessionCacheMu.Lock()
 		sessionCacheData = nil
 		sessionCacheTime = time.Time{}
 		sessionCacheListsDefault = false
+		sessionCacheEpoch = 0
 		sessionCacheMu.Unlock()
 	})
 }

@@ -80,18 +80,10 @@ Only files that are both pattern-matched AND gitignored get copied — tracked f
 Directories are copied recursively and merged into existing destinations.
 Existing files in the worktree are not overwritten.
 
-If a source symlink points to a regular file, the worktree gets a plain copy of that file.
-This also applies to links inside an included directory. If the link resolves outside the
-repository, agent-deck still copies the file and prints one warning naming the entry.
-For example, if `.env` points to `../shared.env`, you'll see `worktreeinclude: warning: ".env" resolves outside the repository`.
-Links that resolve inside the repository are copied silently. Broken links, loops and links to directories are skipped.
+If a source link resolves outside the repository, the copy warns with the relative entry name. For example, an included `.env` linked to `../shared.env` becomes a regular file containing the linked file's contents. A Git fork with state instead preserves untracked links. The warning is advisory and does not prevent either operation.
 
 This works for both single-repo and multi-repo worktree sessions.
 Matches [Claude Code Desktop semantics](https://code.claude.com/docs/en/worktrees#copy-gitignored-files-into-worktrees).
-
-[Forks with state](sessions.md) preserve untracked Git symlinks. With `--with-state-and-gitignored`, Git and colocated Jujutsu workspaces also preserve ignored symlinks. Each preserved link that resolves outside the parent repository produces one warning. Unresolved links are preserved silently. Git runs `.worktreeinclude` after this step and skips entries already present.
-
-The CLI prints each warning to stderr. The `add` and `launch` JSON results also include a `worktree_warnings` array when there are advisories. The TUI shows the count in the footer and logs each entry in `debug.log`, even at `logs.debug_level = "error"`. When a remote returns these warnings, the TUI leaves the new session visible for you to attach manually.
 
 ### Worktree Setup Script
 
@@ -229,5 +221,7 @@ auto_cleanup = true    # Remove containers when sessions end (default: true)
 ```
 
 Set `auto_cleanup = false` to keep containers alive after session termination, which is useful for debugging container state or inspecting logs.
+
+The root file system of a sandbox is read-only. The project folder and the tool config folders live on the host and survive a stop. `/tmp`, `/root/.npm` and `/root/.cache` are emptied by every stop, and the contents of `volume_ignores` folders are lost when the container is created again.
 
 See the [Docker Sandbox Guide](../../skills/agent-deck/references/sandbox.md) for the full reference including overlay details, custom images, and troubleshooting.

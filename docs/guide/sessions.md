@@ -182,6 +182,15 @@ Smart polling detects what every agent is doing right now:
 
 Opening a waiting session marks it seen and turns it idle (gray) until the agent finishes its next turn. That counts in the TUI (attach, embedded focus, the notification bar) and in the web UI (keeping the session's terminal or chat open for a second; selecting it on another tab or moving past it does not count, and a `--read-only` server, or one with `[web] mutations_enabled = false`, never marks it).
 
+### When a message is refused because the agent has ended
+
+A pane can stay open after its agent has ended, for example with `[shell] exit_to_shell = true`. Agent Deck then refuses messages to that session instead of typing them into the shell. `agent-deck doctor` lists the sessions that take no messages now, and why.
+
+- **To send again:** restart the session (`agent-deck session restart <id>`), or start the agent in that shell by its own name.
+- **The agent runs, but under a name Agent Deck does not know:** restart the session, or add a `[tools.NAME]` entry with its `command` to config.toml, and `compatible_with = "claude"` (or `"codex"`) if it wraps one of them.
+- **The agent runs in a container or on another host, started by hand:** it is recognized when the command names it plainly, as in `docker exec -it web claude`. The name of a container, pod or host does not count.
+- **Your own startup file or launcher script:** end it with the agent, and start nothing after it. Agent Deck cannot always tell a program started there from the agent.
+
 ### Notification Bar
 
 Waiting sessions appear right in your tmux status bar. Press `Ctrl+b`, release, then press `1`–`6` to jump directly to them.
@@ -227,7 +236,6 @@ branch_prefix       = "fork/" # auto branch name = <branch_prefix><sanitized-tit
 - Unset keys default to the values shown above. The `[fork]` section is **independent** of `[worktree].default_enabled` / `[docker].default_enabled` (those govern non-fork session creation).
 - `docker = "auto"` forks into a fresh container only when the parent is already sandboxed.
 - `branch_prefix` applies to both quick fork and the dialog's suggested branch name.
-- With state, Git preserves untracked symlinks. With `with_ignored`, both Git and colocated Jujutsu workspaces also preserve ignored symlinks. Each of these copies warns once if the link resolves outside the parent repository. Git then runs [`.worktreeinclude`](worktrees.md#copying-gitignored-files-worktreeinclude), which skips existing destinations and copies the contents of other matching regular files, including those reached through links.
 - `with_ignored` is **off by default** (since v1.9.54): the gitignored tree is unbounded (`node_modules`, datasets, virtual envs) and can carry secrets (`.env`), and copying it silently can block the fork on heavy repos. Opt in globally here, or per fork in the `Shift+F` dialog.
 
 > **Web/API fork** (`POST /api/sessions/{id}/fork`) is plain tool-native fork — it does **not** apply `[fork]` worktree/state/Docker defaults (those are TUI quick-fork/dialog scope).

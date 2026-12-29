@@ -1,0 +1,40 @@
+
+ ▝▜▄     Gemini CLI v0.74.1
+   ▝▜▄
+  ▗▟▀    Authenticated with gemini-api-key /auth
+ ▝▀
+
+
+⚠  Warning: True color (24-bit) support not detected. Using a terminal with true color enabled will result in a better
+   visual experience.
+
+
+
+                                                                                                        ? for shortcuts
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Shift+Tab to accept edits
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ >   Type your message or @path/to/file
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ workspace (/directory)                                        sandbox                                           /model
+ ~/proj                                                        no sandbox                                          Auto
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

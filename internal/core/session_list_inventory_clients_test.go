@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -20,7 +21,7 @@ import (
 func TestSessionListAsksEachSocketForItsInventoryWithOneClient(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("LIST_BUDGET", dir)
-	const profile = "_core_list_inventory"
+	profile := fmt.Sprintf("_core_list_inventory_%d", time.Now().UnixNano())
 	var instances []*session.Instance
 	var names strings.Builder
 	for j := 0; j < 3; j++ {
@@ -40,6 +41,8 @@ func TestSessionListAsksEachSocketForItsInventoryWithOneClient(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(listBudgetTmux), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// Keep synthetic inventory evidence off the real fixture socket.
+	t.Setenv("TMUX_TMPDIR", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	seedStore(t, profile, nil, instances...)
 

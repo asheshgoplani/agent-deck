@@ -3093,7 +3093,7 @@ func TestMouseDoubleClickTogglesGroup(t *testing.T) {
 	t.Error("test-group not found in flatItems after double-click")
 }
 
-func TestMouseClickInPreviewPanelKeepsCursorAndAttaches(t *testing.T) {
+func TestMouseClickIgnoredInPreviewPanel(t *testing.T) {
 	items := []session.Item{
 		{Type: session.ItemTypeSession, Session: &session.Instance{ID: "s1", Title: "S1"}, Level: 0},
 		{Type: session.ItemTypeSession, Session: &session.Instance{ID: "s2", Title: "S2"}, Level: 0},
@@ -3102,8 +3102,7 @@ func TestMouseClickInPreviewPanelKeepsCursorAndAttaches(t *testing.T) {
 	home := newTestHomeWithItems(100, 30, items) // dual layout (width >= 80)
 	home.cursor = 0
 
-	// Click in preview panel (x=50, well past 35% of 100): cursor stays on s1
-	// and the preview click initiates attach/restart for the selected session.
+	// Click in preview panel (x=50, well past 35% of 100)
 	msg := tea.MouseMsg{
 		X:      50,
 		Y:      5,
@@ -3116,8 +3115,8 @@ func TestMouseClickInPreviewPanelKeepsCursorAndAttaches(t *testing.T) {
 	if h.cursor != 0 {
 		t.Errorf("cursor = %d after click in preview panel, want 0 (unchanged)", h.cursor)
 	}
-	if cmd == nil {
-		t.Errorf("cmd = nil after click in preview panel, want attach/restart cmd for selected session")
+	if cmd != nil {
+		t.Errorf("click in preview panel returned a command, want none")
 	}
 }
 
@@ -3171,7 +3170,7 @@ func TestMouseIgnoredWhenDialogVisible(t *testing.T) {
 	}
 }
 
-func TestMouseClickInStackedPreviewAreaKeepsCursorAndAttaches(t *testing.T) {
+func TestMouseClickInStackedPreviewAreaIgnored(t *testing.T) {
 	// Generate enough items to fill the list area
 	items := make([]session.Item, 30)
 	for i := range items {
@@ -3197,8 +3196,8 @@ func TestMouseClickInStackedPreviewAreaKeepsCursorAndAttaches(t *testing.T) {
 	if h.cursor != 0 {
 		t.Errorf("cursor = %d after click in stacked preview area, want 0 (unchanged)", h.cursor)
 	}
-	if cmd == nil {
-		t.Errorf("cmd = nil after click in stacked preview area, want attach/restart cmd for selected session")
+	if cmd != nil {
+		t.Errorf("click in stacked preview area returned a command, want none")
 	}
 }
 

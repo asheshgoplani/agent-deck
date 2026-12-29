@@ -295,7 +295,7 @@ func buildSpawnToolProbe(tool, marker string) string {
 
 // spawnToolProbeTarget returns the program a built pane command runs first,
 // or "" when the shape allows no verdict. Statements are split on `;` and
-// `&&`; `export` and `unset` statements and `[ ... ]` tests are skipped, as
+// `&&`; `export`, `unset` and `set` statements and `[ ... ]` tests are skipped, as
 // are `exec`, an `env -u NAME` wrapper and inline assignments in front of
 // the program. Anything that could change how the program resolves before
 // it runs (a sourced file, `eval`, a PATH assignment), a shell builtin or
@@ -333,7 +333,8 @@ func spawnToolProbeTarget(command string) string {
 		switch statement[0] {
 		case ".", "source", "eval":
 			return ""
-		case "export", "unset", "[", "test":
+		case "export", "unset", "set", "[", "test":
+			// "set" is fish's `set -ge NAME`; elsewhere it runs no program.
 			for _, w := range statement[1:] {
 				if w == "PATH" || strings.HasPrefix(w, "PATH=") {
 					return ""

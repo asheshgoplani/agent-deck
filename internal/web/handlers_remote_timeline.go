@@ -79,18 +79,41 @@ func (c *cappedWriter) Write(p []byte) (int, error) {
 	return c.buf.Write(p)
 }
 
-// handleRemoteSessionRoute serves /api/remotes/{name}/sessions/{id}/timeline.
+// handleRemoteSessionRoute serves /api/remotes/{name}/... routes:
+//   - GET    /api/remotes/{name}/catalog
+//   - POST   /api/remotes/{name}/sessions
+//   - DELETE /api/remotes/{name}/sessions/{id}
+//   - POST   /api/remotes/{name}/sessions/{id}/{start|stop|restart}
+//   - GET    /api/remotes/{name}/sessions/{id}/timeline
 func (s *Server) handleRemoteSessionRoute(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeRequest(r) {
 		writeAPIError(w, http.StatusUnauthorized, ErrCodeUnauthorized, "unauthorized")
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/remotes/"), "/")
-	if len(parts) != 4 || parts[0] == "" || parts[1] != "sessions" || parts[2] == "" || parts[3] != "timeline" {
-		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "route not found")
+	if len(parts) == 2 && parts[0] != "" {
+		switch parts[1] {
+		case "catalog":
+			s.handleRemoteCatalog(w, r, parts[0])
+			return
+		case "sessions":
+			s.handleRemoteCreateSession(w, r, parts[0])
+			return
+		}
+	}
+	if len(parts) == 3 && parts[0] != "" && parts[1] == "sessions" && parts[2] != "" {
+		s.handleRemoteDeleteSession(w, r, parts[0], parts[2])
 		return
 	}
-	s.handleRemoteSessionTimeline(w, r, parts[0], parts[2])
+	if len(parts) == 4 && parts[0] != "" && parts[1] == "sessions" && parts[2] != "" {
+		if parts[3] == "timeline" {
+			s.handleRemoteSessionTimeline(w, r, parts[0], parts[2])
+			return
+		}
+		s.handleRemoteSessionAction(w, r, parts[0], parts[2], parts[3])
+		return
+	}
+	writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "route not found")
 }
 
 // handleRemoteSessionTimeline is GET /api/remotes/{name}/sessions/{id}/timeline:
@@ -135,12 +158,12 @@ func (s *Server) handleRemoteSessionTimeline(w http.ResponseWriter, r *http.Requ
 		writeAPIError(w, http.StatusServiceUnavailable, ErrCodeRemoteOffline, "remotes not scanned yet")
 		return
 	}
-	listed, known, online, tool := false, false, false, ""
+	listed, known, online, tool, canonicalName := false, false, false, "", ""
 	for _, remote := range fleet.Remotes {
 		if remote.Name != name {
 			continue
 		}
-		listed, online = true, remote.Online
+		listed, online, canonicalName = true, remote.Online, remote.Name
 		for _, inst := range remote.Sessions {
 			if inst.ID == id {
 				known, tool = true, inst.Tool
@@ -165,7 +188,7 @@ func (s *Server) handleRemoteSessionTimeline(w http.ResponseWriter, r *http.Requ
 	if newRunner == nil {
 		newRunner = configuredRemoteTimelineRunner
 	}
-	runner, err := newRunner(name)
+	runner, err := newRunner(canonicalName)
 	if errors.Is(err, errRemoteNotConfigured) {
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "remote not found")
 		return
@@ -175,7 +198,7 @@ func (s *Server) handleRemoteSessionTimeline(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	slots := s.remoteTimelineSlot(name)
+	slots := s.remoteTimelineSlot(canonicalName)
 	select {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()

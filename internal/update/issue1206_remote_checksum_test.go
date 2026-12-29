@@ -13,7 +13,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -119,15 +118,15 @@ func releaseServer(t *testing.T, archive, checksums []byte, includeChecksumsAsse
 	mux.HandleFunc("/checksums.txt", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(checksums)
 	})
-	srv := httptest.NewServer(mux)
+	srv := releaseFixtureServer(t, mux)
 	rel := &Release{
 		TagName: "v1.2.3",
 		Assets: []Asset{
-			{Name: "agent-deck_1.2.3_linux_amd64.tar.gz", BrowserDownloadURL: srv.URL + "/agent-deck_1.2.3_linux_amd64.tar.gz"},
+			{Name: "agent-deck_1.2.3_linux_amd64.tar.gz", BrowserDownloadURL: fixtureRelease + "agent-deck_1.2.3_linux_amd64.tar.gz"},
 		},
 	}
 	if includeChecksumsAsset {
-		rel.Assets = append(rel.Assets, Asset{Name: "checksums.txt", BrowserDownloadURL: srv.URL + "/checksums.txt"})
+		rel.Assets = append(rel.Assets, Asset{Name: "checksums.txt", BrowserDownloadURL: fixtureRelease + "checksums.txt"})
 	}
 	return rel, srv.Close
 }

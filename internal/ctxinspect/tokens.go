@@ -58,9 +58,13 @@ func Estimated(v int, note string) TokenCount {
 // precision the heuristic does not have. Carrying it lets a renderer print
 // "~18k ±8%" and lets a reader tell a figure checked against 62k characters of
 // evidence from one that was never checked at all.
+func isFinitePositive(v float64) bool {
+	return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 func EstimatedWithin(v int, relErr float64, note string) TokenCount {
 	t := newTokenCount(v, TokenEstimated, note)
-	if t.known && relErr > 0 {
+	if t.known && isFinitePositive(relErr) {
 		t.relErr = relErr
 	}
 	return t
@@ -460,13 +464,13 @@ func DefaultEstimator() Estimator {
 	}
 }
 
-// divisor returns the calibrated divisor for a kind, guarding against a zero or
-// negative divisor in a hand-built estimator.
+// divisor returns the calibrated divisor for a kind, guarding against a zero,
+// negative, or non-finite divisor in a hand-built estimator.
 func (e Estimator) divisor(kind ContentKind) KindDivisor {
-	if d, ok := e.Divisors[kind]; ok && d.CharsPerToken > 0 {
+	if d, ok := e.Divisors[kind]; ok && isFinitePositive(d.CharsPerToken) {
 		return d
 	}
-	if e.Default.CharsPerToken > 0 {
+	if isFinitePositive(e.Default.CharsPerToken) {
 		return e.Default
 	}
 	return KindDivisor{CharsPerToken: divUnmeasured, RelErr: 0.30, Basis: basisUnmeasured}
@@ -480,15 +484,21 @@ func (e Estimator) EstimateChars(kind ContentKind, chars int) TokenCount {
 	}
 	d := e.divisor(kind)
 	v := int(math.Round(float64(chars) / d.CharsPerToken))
+	relErr := 0.0
+	band := "error unbounded"
+	if isFinitePositive(d.RelErr) {
+		relErr = d.RelErr
+		band = fmt.Sprintf("±%s%%", trimFloat(relErr*100))
+	}
 	// The band goes into the method string as well as into the field: every
 	// text surface already prints the method, so an estimate cannot reach a
 	// screen wearing a precision it does not have, whatever the renderer does.
-	note := fmt.Sprintf("%s: %d chars / %.2f (%s, ±%s%%",
-		e.estimatorName(), chars, d.CharsPerToken, kind, trimFloat(d.RelErr*100))
+	note := fmt.Sprintf("%s: %d chars / %.2f (%s, %s",
+		e.estimatorName(), chars, d.CharsPerToken, kind, band)
 	if basis := strings.TrimSpace(d.Basis); basis != "" {
 		note += ", " + basis
 	}
-	return EstimatedWithin(v, d.RelErr, note+")")
+	return EstimatedWithin(v, relErr, note+")")
 }
 
 // Estimate estimates the token cost of text. Character count is used rather
@@ -572,7 +582,9 @@ func (c *Calibration) CheckTolerance(tolerancePct float64) error {
 	if c == nil {
 		return nil
 	}
-	if math.Abs(c.ErrorPct) > tolerancePct {
+	if math.IsNaN(c.ErrorPct) || math.IsInf(c.ErrorPct, 0) ||
+		math.IsNaN(tolerancePct) || math.IsInf(tolerancePct, 0) ||
+		tolerancePct < 0 || math.Abs(c.ErrorPct) > tolerancePct {
 		return fmt.Errorf("%w: %.1f%% exceeds ±%.1f%% (anchor %d, estimated %d, method %q)",
 			ErrEstimatorTolerance, c.ErrorPct, tolerancePct, c.AnchorTokens, c.EstimatedSum, c.Method)
 	}

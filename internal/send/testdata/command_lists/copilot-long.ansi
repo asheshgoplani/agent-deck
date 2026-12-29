@@ -1,0 +1,50 @@
+ [1m[97m[44m[Current][0m[39m[49m  Sessions  [2m Issues [0m[39m[49m [2m Pull requests [0m[39m[49m  Gists
+
+[2m[90m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│[0m[39m[49m                                                                                                                                                                                                    [2m[90m│
+│[0m[39m[49m [34m ╭─╮╭─╮[39m                             [2m[90m│[0m[39m[49m  [1m[34mGetting started[0m[39m[49m                                                                                                                                             [2m[90m│
+│[0m[39m[49m [34m ╰─╯╰─╯[39m  Copilot v1.0.129 uses AI.  [2m[90m│[0m[39m[49m  Use the tabs above to explore your sessions and pull requests                                                                                               [2m[90m│
+│[0m[39m[49m [35m █ [96m▘▝[35m █[39m  Check for mistakes.        [2m[90m│[0m[39m[49m  /model — Switch models across providers, or use Auto                                                                                                        [2m[90m│
+│[0m[39m[49m [35m  ▔▔▔▔ [39m                             [2m[90m│[0m[39m[49m                                                                                                                                                              [2m[90m│
+│[0m[39m[49m                                                                                                                                                                                                    [2m[90m│
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+[0m[39m[49m [33m![39m Model "lab" is not in the built-in catalog. Using defaults for: prompt tokens (COPILOT_PROVIDER_MAX_PROMPT_TOKENS), output tokens (COPILOT_PROVIDER_MAX_OUTPUT_TOKENS). Run  copilot help
+   providers  for configuration details.
+
+ ❯ say xqcopilotfirst  xqcopilotEfirst                                                                                                                                                           04:08
+
+ LAB-OK
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[36m[100m┃[39m ❯ /add-dir                            Allow file access to a directory and load its .github skills and agents (add --save to persist file access for this repository)
+[49m┃   /after                              Schedule a one-shot prompt, skill, or schedulable slash command for this session (e.g. /after 30s ping me, /after 10m /tuikit-new, /after 1h /chronicle standup…
+┃   /agent                              Browse and select agents: /agent [name]
+┃   /ahp                                Agent Host Protocol: manage the hosts your sessions run on, and the sessions on them
+┃   /allow-all                          Enable all permissions (tools, paths, and URLs)
+┃   /app                                Prefer a visual workspace? Try out the GitHub Copilot desktop app
+[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[0m[39m[49m❯ /add-dir
+[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[0m[39m[49m Interactive · Manual Approval · [1m/help[0m[39m[49m show help                                                                                                                                                    lab

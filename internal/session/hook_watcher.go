@@ -292,6 +292,11 @@ type HookStatus struct {
 	// ReceivedAt is when the hook handler received the event that wrote the file
 	// (received_at_ns), zero when the file predates it.
 	ReceivedAt time.Time
+	// PriorWaitingAt is set on a restart (IsRestartHook) or "dead" record
+	// written over a "waiting" turn: when that turn was received
+	// (prior_waiting_ns, see RestartPriorWaitingNS). Only restart and "dead"
+	// records are read for it (HookTurnUnseen). Zero otherwise.
+	PriorWaitingAt time.Time
 	// DoneStatus/DoneSummary carry a worker-printed completion sentinel
 	// detected on the Stop edge (issue #1186). Empty for ordinary turns.
 	DoneStatus  string // "ok" or "fail" when a completion sentinel was seen
@@ -465,7 +470,12 @@ func (w *StatusFileWatcher) Start() {
 	// Debounce timer: coalesce rapid file events
 	var debounceTimer *time.Timer
 	pendingFiles := make(map[string]bool)
-	var pendingMu sync.Mutex
+	var debounce <-chan time.Time
+	defer func() {
+		if debounceTimer != nil {
+			debounceTimer.Stop()
+		}
+	}()
 
 	for {
 		select {
@@ -500,25 +510,23 @@ func (w *StatusFileWatcher) Start() {
 				continue
 			}
 
-			pendingMu.Lock()
 			pendingFiles[event.Name] = true
 			if debounceTimer != nil {
 				debounceTimer.Stop()
 			}
-			debounceTimer = time.AfterFunc(100*time.Millisecond, func() {
-				pendingMu.Lock()
-				files := make([]string, 0, len(pendingFiles))
-				for f := range pendingFiles {
-					files = append(files, f)
-				}
-				pendingFiles = make(map[string]bool)
-				pendingMu.Unlock()
+			debounceTimer = time.NewTimer(100 * time.Millisecond)
+			debounce = debounceTimer.C
 
-				for _, f := range files {
-					w.processFile(f)
+		case <-debounce:
+			// Run callbacks in the loop joined by Stop, never after it returns.
+			debounce = nil
+			for f := range pendingFiles {
+				if w.ctx.Err() != nil {
+					return
 				}
-			})
-			pendingMu.Unlock()
+				w.processFile(f)
+			}
+			clear(pendingFiles)
 
 		case err, ok := <-w.watcher.Errors:
 			if !ok {
@@ -687,6 +695,7 @@ func (w *StatusFileWatcher) scanDirEntriesInto(out map[string]*HookStatus, dir s
 			PiRunID                  string        `json:"pi_run_id"`
 			PiOrphanRuns             []PiOrphanRun `json:"pi_orphan_runs"`
 			ReceivedAtNS             int64         `json:"received_at_ns"`
+			PriorWaitingNS           int64         `json:"prior_waiting_ns"`
 			ExitDisposition          string        `json:"exit_disposition"`
 			LaunchToken              string        `json:"launch_token"`
 		}
@@ -722,7 +731,8 @@ func (w *StatusFileWatcher) scanDirEntriesInto(out map[string]*HookStatus, dir s
 			Settles:                  raw.Settles,
 			PiRunID:                  raw.PiRunID,
 			PiOrphanRuns:             orphanArray(raw.PiOrphanRuns), PiOrphanCount: min(len(raw.PiOrphanRuns), PiOrphanRunsMax),
-			ReceivedAt: receivedAtFromNS(raw.ReceivedAtNS),
+			ReceivedAt:     receivedAtFromNS(raw.ReceivedAtNS),
+			PriorWaitingAt: receivedAtFromNS(raw.PriorWaitingNS),
 		}
 		maskConsumedCodexCompletion(instanceID, hookStatus)
 		out[instanceID] = hookStatus
@@ -891,6 +901,7 @@ func (w *StatusFileWatcher) processFile(filePath string) {
 		PiRunID                  string        `json:"pi_run_id"`
 		PiOrphanRuns             []PiOrphanRun `json:"pi_orphan_runs"`
 		ReceivedAtNS             int64         `json:"received_at_ns"`
+		PriorWaitingNS           int64         `json:"prior_waiting_ns"`
 		ExitDisposition          string        `json:"exit_disposition"`
 		LaunchToken              string        `json:"launch_token"`
 	}
@@ -933,7 +944,8 @@ func (w *StatusFileWatcher) processFile(filePath string) {
 		Settles:                  status.Settles,
 		PiRunID:                  status.PiRunID,
 		PiOrphanRuns:             orphanArray(status.PiOrphanRuns), PiOrphanCount: min(len(status.PiOrphanRuns), PiOrphanRunsMax),
-		ReceivedAt: receivedAtFromNS(status.ReceivedAtNS),
+		ReceivedAt:     receivedAtFromNS(status.ReceivedAtNS),
+		PriorWaitingAt: receivedAtFromNS(status.PriorWaitingNS),
 	}
 	maskConsumedCodexCompletion(instanceID, hookStatus)
 

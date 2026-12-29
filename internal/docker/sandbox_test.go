@@ -231,18 +231,18 @@ func TestRefreshAgentConfigs_ReturnsMounts(t *testing.T) {
 	require.NoError(t, os.MkdirAll(hostDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(hostDir, "settings.json"), []byte("{}"), 0o644))
 
-	bindMounts, homeMounts := RefreshAgentConfigs(homeDir, "")
+	bindMounts, homeMounts := RefreshAgentConfigs(homeDir, filepath.Join(homeDir, "seeds", "c1"), "")
 
 	// Claude sandbox should have been created as a bind mount.
 	require.NotEmpty(t, bindMounts)
 
-	// Home seed file (.claude.json) should be in homeMounts, stored under .home-seeds/.
+	// Home seed file (.claude.json) should be in homeMounts, stored in the seed folder.
 	require.NotEmpty(t, homeMounts)
 	found := false
 	for _, m := range homeMounts {
 		if m.containerPath == "/root/.claude.json" {
 			found = true
-			require.Contains(t, m.hostPath, ".home-seeds")
+			require.Equal(t, filepath.Join(homeDir, "seeds", "c1", ".claude.json"), m.hostPath)
 			data, err := os.ReadFile(m.hostPath)
 			require.NoError(t, err)
 			require.Equal(t, claudeHomeSeed, string(data))
@@ -257,7 +257,7 @@ func TestRefreshAgentConfigs_SkipsMissingHostDirs(t *testing.T) {
 	homeDir := t.TempDir()
 
 	// Don't create any host dirs.
-	bindMounts, _ := RefreshAgentConfigs(homeDir, "")
+	bindMounts, _ := RefreshAgentConfigs(homeDir, filepath.Join(homeDir, "seeds", "c1"), "")
 
 	// All tools should be skipped.
 	require.Empty(t, bindMounts)
@@ -272,14 +272,14 @@ func TestRefreshAgentConfigs_PreservesContainerState(t *testing.T) {
 	require.NoError(t, os.MkdirAll(hostDir, 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(hostDir, "host.txt"), []byte("host"), 0o644))
 
-	RefreshAgentConfigs(homeDir, "")
+	RefreshAgentConfigs(homeDir, filepath.Join(homeDir, "seeds", "c1"), "")
 
 	// Simulate a container writing a file to the sandbox dir.
 	sandboxDir := SandboxDir(homeDir, ".claude")
 	require.NoError(t, os.WriteFile(filepath.Join(sandboxDir, "container-only.txt"), []byte("runtime"), 0o644))
 
 	// Refresh — container-written files should survive since sandbox is shared.
-	RefreshAgentConfigs(homeDir, "")
+	RefreshAgentConfigs(homeDir, filepath.Join(homeDir, "seeds", "c1"), "")
 
 	// Host file should be updated.
 	data, err := os.ReadFile(filepath.Join(sandboxDir, "host.txt"))
@@ -300,23 +300,26 @@ func TestRefreshAgentConfigs_HomeSeedFilesAlwaysRewritten(t *testing.T) {
 	hostDir := filepath.Join(homeDir, ".claude")
 	require.NoError(t, os.MkdirAll(hostDir, 0o755))
 
-	// First sync writes the home seed file under .home-seeds/.
-	_, homeMounts := RefreshAgentConfigs(homeDir, "")
+	// First sync writes the home seed file, and the copy for older containers.
+	_, homeMounts := RefreshAgentConfigs(homeDir, filepath.Join(homeDir, "seeds", "c1"), "")
 	require.NotEmpty(t, homeMounts)
 
-	sandboxDir := SandboxDir(homeDir, ".claude")
-	seedPath := filepath.Join(sandboxDir, ".home-seeds", ".claude.json")
+	seedPaths := []string{homeMounts[0].hostPath, filepath.Join(SandboxDir(homeDir, ".claude"), ".home-seeds", ".claude.json")}
 
 	// Simulate the container overwriting the seed file (dropping bootstrap flags).
-	require.NoError(t, os.WriteFile(seedPath, []byte(`{"oauthAccount":"x"}`), 0o644))
+	for _, p := range seedPaths {
+		require.NoError(t, os.WriteFile(p, []byte(`{"oauthAccount":"x"}`), 0o644))
+	}
 
 	// Second sync should overwrite with the original seed content.
-	_, homeMounts = RefreshAgentConfigs(homeDir, "")
+	_, homeMounts = RefreshAgentConfigs(homeDir, filepath.Join(homeDir, "seeds", "c1"), "")
 	require.NotEmpty(t, homeMounts)
 
-	data, err := os.ReadFile(seedPath)
-	require.NoError(t, err)
-	require.Equal(t, claudeHomeSeed, string(data))
+	for _, p := range seedPaths {
+		data, err := os.ReadFile(p)
+		require.NoError(t, err)
+		require.Equal(t, claudeHomeSeed, string(data))
+	}
 }
 
 // TestClaudeHomeSeed_PreTrustsWorkspace parses the seed and asserts it actually
@@ -401,7 +404,10 @@ func TestCopyDirRecursive(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(src, "a", "mid.txt"), []byte("mid"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(src, "a", "b", "deep.txt"), []byte("deep"), 0o644))
 
-	require.NoError(t, copyDirRecursive(src, dst))
+	parent, err := os.OpenRoot(filepath.Dir(dst))
+	require.NoError(t, err)
+	defer parent.Close()
+	require.NoError(t, copyDirRecursive(src, parent, filepath.Base(dst)))
 
 	data, err := os.ReadFile(filepath.Join(dst, "top.txt"))
 	require.NoError(t, err)
