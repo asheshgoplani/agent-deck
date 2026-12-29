@@ -15,29 +15,17 @@ var piPasteMarker = regexp.MustCompile(`\[paste#\d+(\+\d+lines|\d+chars)?\]`)
 // the box must be empty, and later it must hold only our text (own). pending:
 // our text is not there yet. No box, no key.
 func piBoxTakes(content string, own *ownText) (ok, pending bool) {
-	rows, scrolled, divided, found := tmux.PiInputFrame(content)
-	if !found || scrolled || own != nil && own.piDivided != divided {
-		return false, false
+	rows, scrolled, found := tmux.PiInputRows(content)
+	if !found {
+		return piColumnTakes(content, own)
 	}
-	if divided {
-		// A folded paste label cannot prove whose text is hidden. Compare
-		// visible lines with the original input, removing only cell padding.
-		for i := range rows {
-			rows[i] = strings.TrimRight(rows[i], " ")
-		}
-		visible := strings.Join(rows, "\n")
-		if own == nil {
-			return visible == "", false
-		}
-		if piPasteMarker.MatchString(squash(visible)) {
-			return false, false
-		}
-		return visible == own.text, visible != own.text && strings.HasPrefix(own.text, visible)
+	if piMixedFrame(content) || own != nil && own.piDivided {
+		return false, false
 	}
 	held := squash(strings.Join(rows, ""))
 	for _, mark := range []string{">", "❯"} {
 		if rest, marked := strings.CutPrefix(held, mark); marked && (own == nil || !strings.HasPrefix(own.want, mark)) {
-			held = rest
+			held = rest // an extension's input marker
 		}
 	}
 	if own == nil {
@@ -51,13 +39,19 @@ func piBoxTakes(content string, own *ownText) (ok, pending bool) {
 	if held == own.want || held != "" && piPasteMarker.ReplaceAllString(held, "") == "" {
 		return true, false
 	}
-	return false, strings.HasPrefix(own.want, held) || strings.Contains(own.want, "────")
+	if scrolled && len(rows) >= 3 && strings.HasSuffix(own.want, held) {
+		return true, false // the end of a long message
+	}
+	return false, strings.HasPrefix(own.want, held) || strings.Contains(own.want, "────") || scrolled && strings.Contains(own.want, held)
 }
 
 // piStillHolds reports Pi's input box with want, or a piece of it, after the Enter. A
 // message with a line like the box's border cannot be told from it.
 func piStillHolds(content, want string) bool {
-	rows, found := tmux.PiPostEnterRows(content)
+	rows, _, found := tmux.PiInputRows(content)
+	if !found {
+		rows, found = piColumn(content, true)
+	}
 	held := squash(strings.Join(rows, ""))
 	if !found || held == "" || strings.Contains(want, "────") {
 		return false

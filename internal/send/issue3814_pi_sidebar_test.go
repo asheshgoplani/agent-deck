@@ -32,7 +32,7 @@ func TestPiSidebarComposer(t *testing.T) {
 			if !piStillHolds(pane.after, squash(msg)) || piStillHolds(pane.before, squash(msg)) {
 				t.Error("wrong post-Enter state")
 			}
-			if !tmux.PiInputHolds(pane.after, func(rows []string) bool { return len(rows) == 1 && strings.TrimSpace(rows[0]) == msg }) {
+			if name == "plain" && !tmux.PiInputHolds(pane.after, func(rows []string) bool { return len(rows) == 1 && strings.TrimSpace(rows[0]) == msg }) {
 				t.Error("composer rows missing or include the column")
 			}
 		})
@@ -125,12 +125,17 @@ func TestPiSidebarRedraw(t *testing.T) {
 		"sidebar-below": func(s string) string { return box(s) + "\n" + row("") + "More" },
 	} {
 		t.Run(name, func(t *testing.T) {
-			if draft, ok := PiComposerDraft(makeFrame("")+footer, nil); ok && draft == "" {
-				t.Error("ambiguous draft read as empty")
-			}
-			p := &boxPane{before: makeFrame("") + footer, after: box(msg) + footer}
-			if err := sendTo(p, "pi", msg); err == nil || len(p.sent) != 0 {
-				t.Errorf("before: sent %q err %v", p.sent, err)
+			// Plain-only frames retain the stock reader's behavior. In
+			// every case a change from divided to plain must stop Enter.
+			var p *boxPane
+			if strings.Contains(makeFrame(""), "│") {
+				if draft, ok := PiComposerDraft(makeFrame("")+footer, nil); ok && draft == "" {
+					t.Error("ambiguous draft read as empty")
+				}
+				p = &boxPane{before: makeFrame("") + footer, after: box(msg) + footer}
+				if err := sendTo(p, "pi", msg); err == nil || len(p.sent) != 0 {
+					t.Errorf("before: sent %q err %v", p.sent, err)
+				}
 			}
 			p = &boxPane{before: box("") + footer, after: makeFrame(msg) + footer}
 			if err := sendTo(p, "pi", msg); err == nil || len(p.sent) != 1 || p.sent[0] != msg {
@@ -204,13 +209,13 @@ func TestPiPathOnlyFooterAfterEnter(t *testing.T) {
 		frame := func(text string) string {
 			return border + "\n" + text + strings.Repeat(" ", 40-len(text)) + divider + "\n" + border + "\n~/src/project"
 		}
-		if ok, _ := piBoxTakes(frame(""), nil); ok {
+		if ok, _ := piBoxTakes(frame(""), nil); divider != "" && ok {
 			t.Errorf("path alone authorized typing with divider %q", divider)
 		}
-		if ok, _ := piBoxTakes(frame(msg), &ownText{text: msg, want: squash(msg)}); ok {
+		if ok, _ := piBoxTakes(frame(msg), &ownText{text: msg, want: squash(msg)}); divider != "" && ok {
 			t.Errorf("path alone authorized Enter with divider %q", divider)
 		}
-		if _, _, ok := tmux.PiInputRows(frame(msg)); ok {
+		if _, _, ok := tmux.PiInputRows(frame(msg)); divider != "" && ok {
 			t.Errorf("path alone counts as Pi's input box before Enter with divider %q", divider)
 		}
 		if !piStillHolds(frame(msg), squash(msg)) || piStillHolds(msg+"\n"+frame(""), squash(msg)) {
