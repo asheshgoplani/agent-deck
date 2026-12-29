@@ -1,8 +1,6 @@
 package tmux
 
 import (
-	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
-
 	"log/slog"
 	"os"
 	"os/exec"
@@ -10,6 +8,7 @@ import (
 	"strings"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 )
 
 func sanitizeSystemdUnitComponent(raw string) string {
@@ -177,10 +176,13 @@ func (s *Session) startCommandSpec(workDir, command string) (string, []string) {
 	tmuxArgs = append(tmuxArgs, launchEnvArgs(s.LaunchEnv)...)
 	if home, ok := agentpaths.HomeOverride(); ok {
 		tmuxArgs = append(tmuxArgs, launchEnvArgs([]string{agentpaths.HomeEnv + "=" + home})...)
-	} else if _, err := os.Lstat(SocketPathFor(s.SocketName)); !os.IsNotExist(err) {
-		// An externally started server may have inherited another deck.
-		// Mask it for this session without changing unrelated clients.
-		tmuxArgs = append(tmuxArgs, launchEnvArgs([]string{agentpaths.HomeEnv + "="})...)
+	} else if info, err := os.Stat(SocketPathFor(s.SocketName)); err == nil && info.Mode()&os.ModeSocket != 0 {
+		// Only an existing external server can have inherited a deck root.
+		// Mask it for this session without changing the server or clean clients.
+		key := agentpaths.HomeEnv + "="
+		if out, err := runBoundedOutput(s.SocketName, "show-environment", "-g", agentpaths.HomeEnv); err == nil && strings.HasPrefix(string(out), key) && len(out) > len(key)+1 {
+			tmuxArgs = append(tmuxArgs, launchEnvArgs([]string{key})...)
+		}
 	}
 	if startWithInitialProcess {
 		// Deliver the pane command as SEPARATE argv tokens (bash, -c, command)
