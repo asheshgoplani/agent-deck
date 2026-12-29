@@ -1,0 +1,40 @@
+
+
+
+
+
+
+
+
+
+
+
+                           Status                                               esc
+
+                           No MCP Servers
+
+                           No Formatters
+
+                           No Plugins
+
+                  ┃
+                  ┃  Ask anything… "Fix a TODO in the codebase"
+                  ┃
+                  ┃  Build · lab lab
+                  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+                                                                  tab agents  ctrl+p commands
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ~/proj:master                                                                                       1.19.6
+

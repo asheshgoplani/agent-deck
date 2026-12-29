@@ -412,6 +412,8 @@ func TestCodexStagedExitToShell(t *testing.T) {
 			raw, embedded := inst.buildCodexCommandWithPrompt("codex", prompt)
 			require.True(t, embedded)
 			require.Contains(t, raw, "exec 8</dev/null")
+			// prepareCommand uses up the record of the env prelude.
+			unwrapped := inst.wrapSpawnPath(inst.wrapExitToShell(raw))
 			prepared, _, err := inst.prepareCommand(raw)
 			require.NoError(t, err)
 			require.Less(t, len(prepared), tmuxCommandLimitBytes)
@@ -419,8 +421,7 @@ func TestCodexStagedExitToShell(t *testing.T) {
 			switch name {
 			case "bash", "zsh", "sh":
 				// These shells keep their original byte-for-byte launch shape.
-				cmd := inst.wrapSpawnPath(inst.wrapExitToShell(raw))
-				escaped := strings.ReplaceAll(cmd, "'", "'\"'\"'")
+				escaped := strings.ReplaceAll(unwrapped, "'", "'\"'\"'")
 				if name == "bash" {
 					escaped = "if [ -f ~/.bashrc ]; then source ~/.bashrc; fi; " + escaped
 				}

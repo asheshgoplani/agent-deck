@@ -1,0 +1,50 @@
+
+  ┃                                                                                                                                                             LAB-OK
+  ┃  say hello by hand
+  ┃                                                                                                                                                             Context
+                                                                                                                                                                2 tokens
+     LAB-OK                                                                                                                                                     0% used
+                                                                                                                                                                $0.00 spent
+     ▣  Build · lab · 1.8s
+                                                                                                                                                                LSP
+  ┃                                                                                                                                                             LSPs are disabled
+  ┃  slow turn wopencodezeile 1
+  ┃
+
+     ▣  Build · lab
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · lab lab                                                                                                                                            ~/proj:master
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝⬝⬝■■■■  esc interrupt                                                                                                                2  ctrl+p commands    • OpenCode 1.19.6
+

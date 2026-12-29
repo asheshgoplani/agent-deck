@@ -290,9 +290,9 @@ func (i *Instance) buildClaudeForkCommandForTarget(target *Instance, opts *Claud
 	// ordinary paths; shellescape leaves an ordinary id bare.
 	cmd := fmt.Sprintf(
 		`cd %s && `+
-			`%sexec %s --session-id "%s" --resume %s --fork-session%s`,
+			`%sexec %s%s --session-id "%s" --resume %s --fork-session%s`,
 		shellQuote(workDir),
-		bashExportPrefix, claudeCmd, forkUUID, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+		bashExportPrefix, claudeExecEnvPrefix(target), claudeCmd, forkUUID, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 	cmd, err := i.applyWrapper(cmd)
 	if err != nil {
 		return "", err
@@ -604,6 +604,25 @@ func (i *Instance) CreateForkedPiInstanceWithOptions(
 	}
 
 	return forked, cmd, nil
+}
+
+// RebuildForkForSandbox recomputes forked's start command after the caller gave
+// it a sandbox, for the tools whose command depends on that; the command was
+// built before the fork had one. A codex fork with instruction files would
+// otherwise point at an identity file on this host, or read its staged copy
+// there, and neither exists in the container.
+func (i *Instance) RebuildForkForSandbox(forked *Instance) error {
+	switch {
+	case forked.Tool == "pi":
+		return i.RebuildPiForkCommand(forked)
+	case IsCodexCompatible(forked.Tool) && len(forked.InstructionsFiles) > 0:
+		cmd, err := i.buildCodexForkCommandForTarget(forked, forked.Command)
+		if err != nil {
+			return err
+		}
+		forked.ForkStartCommand = cmd
+	}
+	return nil
 }
 
 // RebuildPiForkCommand recomputes forked's start command after the caller changed

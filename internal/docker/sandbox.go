@@ -1,6 +1,8 @@
 package docker
 
 import (
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -95,15 +97,17 @@ func SyncAgentConfig(homeDir string, mount AgentConfigMount, opts ...SyncOption)
 		return "", fmt.Errorf("creating sandbox dir %s: %w", sandboxDir, err)
 	}
 
+	// Containers can write to sandboxDir: work through a handle on it.
+	sandbox, err := os.OpenRoot(sandboxDir)
+	if err != nil {
+		return "", fmt.Errorf("opening sandbox dir %s: %w", sandboxDir, err)
+	}
+	defer sandbox.Close()
+
 	// Write seed files only if they don't already exist (write-once).
 	// Sorted iteration for deterministic logging and debugging.
 	for _, name := range slices.Sorted(maps.Keys(mount.seedFiles)) {
-		content := mount.seedFiles[name]
-		dest := filepath.Join(sandboxDir, name)
-		if _, err := os.Stat(dest); err == nil {
-			continue // Already exists — preserve container-accumulated state.
-		}
-		if err := os.WriteFile(dest, []byte(content), 0o600); err != nil {
+		if err := writeSeedOnce(sandbox, name, mount.seedFiles[name]); err != nil {
 			slog.Warn("Writing seed file", "file", name, "error", err)
 		}
 	}
@@ -159,8 +163,7 @@ func SyncAgentConfig(homeDir string, mount AgentConfigMount, opts ...SyncOption)
 			// Only copy directories that are in copyDirs.
 			// Use resolved path to follow validated symlinks.
 			if copyDirSet[name] {
-				dest := filepath.Join(sandboxDir, name)
-				if err := copyDirRecursive(resolved, dest); err != nil {
+				if err := copyDirRecursive(resolved, sandbox, name); err != nil {
 					slog.Warn("Copying directory", "src", resolved, "error", err)
 				}
 			}
@@ -168,15 +171,14 @@ func SyncAgentConfig(homeDir string, mount AgentConfigMount, opts ...SyncOption)
 		}
 
 		// Skip preserved files that already exist in the sandbox.
-		dest := filepath.Join(sandboxDir, name)
 		if preserveSet[name] {
-			if _, statErr := os.Stat(dest); statErr == nil {
+			if _, statErr := sandbox.Lstat(name); statErr == nil {
 				continue
 			}
 		}
 
 		// Copy regular file using the resolved path to follow validated symlinks.
-		if err := copyFile(resolved, dest); err != nil {
+		if err := copyFile(resolved, sandbox, name); err != nil {
 			slog.Warn("Copying file", "src", resolved, "error", err)
 		}
 	}
@@ -198,13 +200,31 @@ func SyncAgentConfig(homeDir string, mount AgentConfigMount, opts ...SyncOption)
 	return sandboxDir, nil
 }
 
+// writeSeedOnce creates name in the sandbox folder unless an entry of that name
+// exists. Any entry, a link included, is state of the container and is kept as
+// it is, never written through.
+func writeSeedOnce(sandbox *os.Root, name, content string) error {
+	f, err := sandbox.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if os.IsExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(content)
+	return errors.Join(err, f.Close())
+}
+
 // RefreshAgentConfigs syncs all tool configs into shared sandbox directories.
 // Called on every session start to pick up credential changes and new files.
 // On container reuse (exists=true), the existing container keeps its bind mounts
 // but gets refreshed sandbox directory contents via the shared host directory.
 // cHome is the container's home directory (e.g. "/root" for root images).
+// seedDir is a folder for this container's home-level seed files. Docker resolves
+// a mount source by name after agent-deck wrote it, so seedDir must not be below a
+// folder that is mounted into containers. Empty means no home seed mounts.
 // Returns bind mounts for tool config dirs and home-level seed file mounts.
-func RefreshAgentConfigs(homeDir string, cHome string, opts ...SyncOption) (bindMounts []VolumeMount, homeMounts []VolumeMount) {
+func RefreshAgentConfigs(homeDir string, seedDir string, cHome string, opts ...SyncOption) (bindMounts []VolumeMount, homeMounts []VolumeMount) {
 	if cHome == "" {
 		cHome = containerHome
 	}
@@ -229,32 +249,81 @@ func RefreshAgentConfigs(homeDir string, cHome string, opts ...SyncOption) (bind
 			containerPath: mount.ContainerPath(cHome),
 		})
 
-		// Write home-level seed files into a dedicated subdirectory to avoid
-		// filename collisions with host config files in the sandbox dir.
+		// Write home-level seed files into a folder of their own.
 		// Always written on every sync (not write-once) because agents may
 		// overwrite the file during a session, dropping required bootstrap flags.
 		if len(mount.homeSeedFiles) > 0 {
-			seedDir := filepath.Join(sandboxDir, ".home-seeds")
-			if mkErr := os.MkdirAll(seedDir, 0o700); mkErr != nil {
-				slog.Warn("Creating home seed dir", "dir", seedDir, "error", mkErr)
-			} else {
-				for _, name := range slices.Sorted(maps.Keys(mount.homeSeedFiles)) {
-					content := mount.homeSeedFiles[name]
-					seedPath := filepath.Join(seedDir, name)
-					if writeErr := os.WriteFile(seedPath, []byte(content), 0o600); writeErr != nil {
-						slog.Warn("Writing home seed file", "file", name, "error", writeErr)
-						continue
-					}
-					homeMounts = append(homeMounts, VolumeMount{
-						hostPath:      seedPath,
-						containerPath: cHome + "/" + name,
-					})
+			for _, name := range slices.Sorted(maps.Keys(mount.homeSeedFiles)) {
+				content := mount.homeSeedFiles[name]
+				// Containers made by older versions have the copy in the shared
+				// folder mounted: keep it fresh for them.
+				if writeErr := writeHomeSeed(sandboxDir, homeSeedDir, name, content); writeErr != nil {
+					slog.Warn("Writing shared home seed file", "file", name, "error", writeErr)
 				}
+				if seedDir == "" {
+					slog.Warn("No folder for home seed files, skipping", "file", name)
+					continue
+				}
+				parent, folder := filepath.Split(filepath.Clean(seedDir))
+				writeErr := os.MkdirAll(parent, 0o700)
+				if writeErr == nil {
+					writeErr = writeHomeSeed(parent, folder, name, content)
+				}
+				if writeErr != nil {
+					slog.Warn("Writing home seed file", "file", name, "error", writeErr)
+					continue
+				}
+				homeMounts = append(homeMounts, VolumeMount{
+					hostPath:      filepath.Join(seedDir, name),
+					containerPath: cHome + "/" + name,
+					content:       content,
+				})
 			}
 		}
 	}
 
 	return bindMounts, homeMounts
+}
+
+// homeSeedDir held the home-level seed files of every container, below the shared
+// sandbox dir. Only containers made by older versions still have them mounted.
+const homeSeedDir = ".home-seeds"
+
+// writeHomeSeed writes one home seed file to folder below parent. Containers can
+// write to a sandbox dir, so everything goes through a handle, and a link found in
+// place of the seed folder or file is replaced, not followed: agent-deck creates
+// both as plain entries. An existing file is rewritten in place because running
+// containers have that file mounted.
+func writeHomeSeed(parent, folder, name, content string) error {
+	root, err := os.OpenRoot(parent)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if fi, err := root.Lstat(folder); err == nil && !fi.IsDir() {
+		if err := root.Remove(folder); err != nil {
+			return err
+		}
+	}
+	if err := root.MkdirAll(folder, 0o700); err != nil {
+		return err
+	}
+	seeds, err := root.OpenRoot(folder)
+	if err != nil {
+		return err
+	}
+	defer seeds.Close()
+	if fi, err := seeds.Lstat(name); err == nil && !fi.Mode().IsRegular() {
+		if err := seeds.Remove(name); err != nil {
+			return err
+		}
+	}
+	f, err := seeds.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(content)
+	return errors.Join(err, f.Close())
 }
 
 // resolveAndValidateSymlink resolves a symlink and verifies the target is within
@@ -280,7 +349,10 @@ func resolveAndValidateSymlink(entryPath string, boundaryDir string) (string, er
 // Broken symlinks are skipped with a warning. Symlinks that resolve outside the
 // source tree are rejected to prevent credential exfiltration.
 // Directories are created with 0700 to protect credential files in sandbox copies.
-func copyDirRecursive(src string, dst string) error {
+//
+// The copy lands in name below parent. Containers can write there, so a link in
+// place of a folder is replaced by a real one instead of followed.
+func copyDirRecursive(src string, parent *os.Root, name string) error {
 	absSrc, err := filepath.Abs(src)
 	if err != nil {
 		return fmt.Errorf("resolving source %s: %w", src, err)
@@ -290,9 +362,19 @@ func copyDirRecursive(src string, dst string) error {
 		return fmt.Errorf("stat %s: %w", src, err)
 	}
 
-	if err := os.MkdirAll(dst, 0o700); err != nil {
-		return fmt.Errorf("creating dir %s: %w", dst, err)
+	if fi, err := parent.Lstat(name); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if err := parent.Remove(name); err != nil {
+			return fmt.Errorf("replacing link %s: %w", name, err)
+		}
 	}
+	if err := parent.MkdirAll(name, 0o700); err != nil {
+		return fmt.Errorf("creating dir %s: %w", name, err)
+	}
+	dst, err := parent.OpenRoot(name)
+	if err != nil {
+		return fmt.Errorf("opening dir %s: %w", name, err)
+	}
+	defer dst.Close()
 
 	entries, err := os.ReadDir(absSrc)
 	if err != nil {
@@ -301,7 +383,6 @@ func copyDirRecursive(src string, dst string) error {
 
 	for _, entry := range entries {
 		srcPath := filepath.Join(absSrc, entry.Name())
-		dstPath := filepath.Join(dst, entry.Name())
 
 		// Resolve symlinks and verify the target is within the source tree.
 		resolved, err := resolveAndValidateSymlink(srcPath, absSrc)
@@ -319,11 +400,11 @@ func copyDirRecursive(src string, dst string) error {
 		// Use the resolved path for recursion and copy to ensure symlinks
 		// cannot shift the boundary on the next recursion level.
 		if info.IsDir() {
-			if err := copyDirRecursive(resolved, dstPath); err != nil {
+			if err := copyDirRecursive(resolved, dst, entry.Name()); err != nil {
 				return err
 			}
 		} else {
-			if err := copyFile(resolved, dstPath); err != nil {
+			if err := copyFile(resolved, dst, entry.Name()); err != nil {
 				return fmt.Errorf("copying %s: %w", resolved, err)
 			}
 		}
@@ -352,9 +433,11 @@ func pathWithin(child string, parent string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// copyFile copies a single file from src to dst atomically using temp+rename.
+// copyFile copies src to name in the folder dst atomically using temp+rename.
 // This prevents partial writes to credential files if the process is interrupted.
-func copyFile(src string, dst string) error {
+// Containers can change dst meanwhile, so every step uses the handle on it or on
+// the temp file; a link at name is replaced, not followed.
+func copyFile(src string, dst *os.Root, name string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return fmt.Errorf("opening source %s: %w", src, err)
@@ -367,34 +450,26 @@ func copyFile(src string, dst string) error {
 	}
 
 	// Write to a temp file in the same directory, then rename for atomicity.
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".copy-*")
+	// os.Root has no CreateTemp; this matches its exclusive creation and mode.
+	tmpName := ".copy-" + rand.Text()
+	tmp, err := dst.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fmt.Errorf("creating temp file for %s: %w", dst, err)
+		return fmt.Errorf("creating temp file for %s: %w", name, err)
 	}
-	tmpName := tmp.Name()
 
 	_, copyErr := io.Copy(tmp, in)
-	closeErr := tmp.Close()
-	if copyErr != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("copying to %s: %w", dst, copyErr)
-	}
-	if closeErr != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("closing temp file for %s: %w", dst, closeErr)
-	}
-
 	// Cap permissions at 0700 — sandbox copies may contain credentials, but
 	// executable scripts (plugins, hooks) need their execute bit preserved.
-	perm := min(info.Mode().Perm(), 0o700)
-	if chmodErr := os.Chmod(tmpName, perm); chmodErr != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("setting permissions on %s: %w", dst, chmodErr)
+	chmodErr := tmp.Chmod(min(info.Mode().Perm(), 0o700))
+	closeErr := tmp.Close()
+	if err := errors.Join(copyErr, chmodErr, closeErr); err != nil {
+		_ = dst.Remove(tmpName)
+		return fmt.Errorf("copying to %s: %w", name, err)
 	}
 
-	if renameErr := os.Rename(tmpName, dst); renameErr != nil {
-		_ = os.Remove(tmpName)
-		return fmt.Errorf("renaming temp to %s: %w", dst, renameErr)
+	if renameErr := dst.Rename(tmpName, name); renameErr != nil {
+		_ = dst.Remove(tmpName)
+		return fmt.Errorf("renaming temp to %s: %w", name, renameErr)
 	}
 
 	return nil

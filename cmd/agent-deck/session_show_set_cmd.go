@@ -343,7 +343,7 @@ func handleSessionShow(profile string, args []string) {
 
 	// A conductor whose channel plugin has no state (typically right after an
 	// account switch) never starts its bot; say so loudly.
-	channelWarnings := inst.ChannelStateWarnings()
+	channelWarnings := append(inst.ChannelStateWarnings(), inst.InheritedChannelWarnings()...)
 	if len(channelWarnings) > 0 {
 		jsonData["channel_warnings"] = channelWarnings
 	}

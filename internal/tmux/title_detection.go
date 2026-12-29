@@ -286,8 +286,23 @@ func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult,
 // itself). The callback must not take pollSnapshotMu: the caller already holds
 // it, and an invalidation takes socketPaneCacheMu before that lock.
 func mergeAndPublishSocketPaneCachesWith(updated map[string]SocketPaneRefreshResult, keepOthers, requirePanes bool, publish func()) bool {
+	observed := time.Now()
 	socketPaneCacheMu.Lock()
 	defer socketPaneCacheMu.Unlock()
+	// The generation check below protects display data. Server evidence orders
+	// kills by name, so record it even from a listing that check drops: the
+	// survivors still prove the server (#3634). Retained snapshots have
+	// already been recorded at their original age.
+	for socket, result := range updated {
+		if requirePanes && len(result.Panes) == 0 {
+			continue // the caller falls back to another listing
+		}
+		at := result.observedAt
+		if at.IsZero() {
+			at = observed
+		}
+		recordServerListing(socket, result.Sessions, at, sessionCacheTTL)
+	}
 	// The data was acquired under the AcquiredEpoch carried on the results. If
 	// this process changed tmux session state while it was being acquired (a
 	// start/kill/respawn bumped pollStateEpoch), the listing is obsolete:
@@ -472,9 +487,10 @@ func RefreshSessionAndPaneCaches() {
 	cmd := tmuxExecContext(ctx, DefaultSocketName(),
 		"list-panes", "-a", "-F",
 		tmuxFmt("#{session_name}", "#{window_activity}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}"))
+	started := time.Now()
 	output, err := commandOutput(cmd)
-	if err != nil && ctx.Err() == nil {
-		noteNoServer(DefaultSocketName(), err)
+	if err != nil && ctx.Err() == nil && noteNoServer(DefaultSocketName(), err) {
+		return // ambiguous refusal: leave the old listing to expire
 	}
 	if err != nil && ctx.Err() == nil && isEmptyTmuxServerResult(err) {
 		output, err = nil, nil
@@ -490,6 +506,7 @@ func RefreshSessionAndPaneCaches() {
 	mergeAndPublishSocketPaneCaches(
 		map[string]SocketPaneRefreshResult{
 			DefaultSocketName(): {
+				observedAt:       started,
 				Sessions:         newSessions,
 				Panes:            newPanes,
 				WindowTools:      windowTools,

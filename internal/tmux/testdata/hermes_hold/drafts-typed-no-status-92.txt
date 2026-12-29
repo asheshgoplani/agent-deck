@@ -1,0 +1,40 @@
+
+╭─ ☤ Hermes ───────────────────────────────────────────────────────────────────────────────╮
+LAB-OK
+╰──────────────────────────────────────────────────────────────────────────────────────────╯
+
+────────────────────────────────────────
+● please run it hego92hgoVoffadhy1
+────────────────────────────────────────
+
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         until [ -e /tmp/lab/go-hego92hgoVoffadhy1 ] + 3 commands  0.0s
+
+╭─ ☤ Hermes ───────────────────────────────────────────────────────────────────────────────╮
+LAB-OK
+╰──────────────────────────────────────────────────────────────────────────────────────────╯
+
+◈ Background Process Finished: until [ -e /tmp/lab/go-hego92hgoVoffadhy1 ]; do sleep .02;
+done; echo please ...
+────────────────────────────────────────
+
+  (◔_◔) computing...
+
+╭─ 📌 Stash (2 items) ──────────────────────────────────────────────── Ctrl+S ─╮
+│ ► [1] just now   my second draft                                             │
+│   [2] just now   my first draft                                              │
+╰──────────────────────────────────────────── ↑↓ Enter=restore  D=delete  Esc ─╯
+
+ Processes · 1 running · 1 done · Ctrl+T expand · Ctrl+R collapse
+ ⚙ until [ -e /tmp/lab/go-hego92hgoVoffadhy1 ]; do sleep .02; done; echo p… · 5s · starting
+ ✔ until [ -e /tmp/lab/go-hego92hgoVoffadhy0 ]; do sleep .02; done; ech… · exit 0 · 19s ago
+────────────────────────────────────────────────────────────────────────────────────────────
+hi GO92hgoVoffadhy1end
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────

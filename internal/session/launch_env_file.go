@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -65,7 +66,7 @@ var launchEnvNoticeOnce sync.Once
 // `export K='V'` / `source …` statements joined by " && ") without placing the
 // values in argv. It falls back to returning exports unchanged when the
 // session cannot see a local file or the file cannot be written.
-func (i *Instance) offloadInlineEnv(kind, exports string) string {
+func (i *Instance) offloadInlineEnv(kind, exports string, sh preludeShell) string {
 	if exports == "" || i.IsSandboxed() || i.IsSSH() {
 		return exports
 	}
@@ -80,15 +81,15 @@ func (i *Instance) offloadInlineEnv(kind, exports string) string {
 		sessionLog.Info("launch_env_offloaded: inline env values are now passed via a private 0600 file instead of the command line",
 			slog.String("dir", strings.ReplaceAll(strings.ReplaceAll(logging.SanitizeValue(filepath.Dir(path)), "\n", ""), "\r", "")))
 	})
-	return launchEnvSourceCommand(path)
+	return sh.launchFile(path)
 }
 
 // launchEnvSourceCommand sources path when it exists and otherwise prints a
 // notice to the pane and goes on; it always succeeds, so the && chain of the
 // launch command continues either way.
-func launchEnvSourceCommand(path string) string {
+func launchEnvSourceCommand(word, path string) string {
 	q := shellescape.Quote(path)
-	return "{ if [ -f " + q + " ]; then source " + q + "; else echo 'agent-deck: launch env file missing, env from config not applied; restart the session' >&2; fi; }"
+	return "{ if [ -f " + q + " ]; then " + word + " " + q + "; else echo 'agent-deck: launch env file missing, env from config not applied; restart the session' >&2; fi; }"
 }
 
 // launchEnvDir returns the private directory holding launch env files,
@@ -373,18 +374,19 @@ func sweepSecretLaunchEnvFiles(dir, stem string, cutoff time.Time) {
 }
 
 // launchEnvFileHoldsSecrets reports whether the launch env file at path
-// starts with secretEnvFilePrefix. It reads only that many bytes.
+// starts with secretEnvFilePrefix or its fish form. It reads only that many bytes.
 func launchEnvFileHoldsSecrets(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	defer func() { _ = f.Close() }()
-	head := make([]byte, len(secretEnvFilePrefix))
-	if _, err := io.ReadFull(f, head); err != nil {
+	head := make([]byte, len(fishSecretEnvFilePrefix))
+	n, err := io.ReadFull(f, head)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return false
 	}
-	return string(head) == secretEnvFilePrefix
+	return bytes.HasPrefix(head[:n], []byte(secretEnvFilePrefix)) || string(head[:n]) == fishSecretEnvFilePrefix
 }
 
 // sweepLaunchEnvOrphans removes launch env files, older than cutoff, of

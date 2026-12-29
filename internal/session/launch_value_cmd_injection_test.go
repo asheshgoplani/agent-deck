@@ -118,6 +118,29 @@ func TestLaunchValueQuoting_CopilotDefaultModel(t *testing.T) {
 	assertArgFollows(t, runWithFakeTool(t, "copilot", cmdStr), "--model", evilLaunchValue, cmdStr)
 }
 
+func TestResumeBuildersIgnoreFlagLikeConversationIDs(t *testing.T) {
+	project := sessionIDInjectionEnv(t)
+	stubOpenCodeV1(t)
+	const id = "--not-a-conversation"
+
+	claude := NewInstanceWithTool("claude resume", project, "claude")
+	claude.ClaudeSessionID = id
+	gemini := NewInstanceWithTool("gemini resume", project, "gemini")
+	gemini.GeminiSessionID = id
+	opencode := NewInstanceWithTool("opencode resume", project, "opencode")
+	opencode.OpenCodeSessionID = id
+	for tool, command := range map[string]string{
+		"claude":      claude.buildClaudeResumeCommand(),
+		"gemini":      gemini.buildGeminiCommand("gemini"),
+		"opencode-v1": opencode.buildOpenCodeCommand("opencode"),
+		"opencode-v2": opencode.buildOpenCodeV2Command("opencode"),
+	} {
+		if strings.Contains(command, id) {
+			t.Errorf("%s launch command retained a flag-like conversation ID: %s", tool, command)
+		}
+	}
+}
+
 // TestLaunchValueQuoting_OrdinaryValuesUnchanged pins that the hardening
 // leaves the command text for ordinary model and agent names byte-identical.
 func TestLaunchValueQuoting_OrdinaryValuesUnchanged(t *testing.T) {

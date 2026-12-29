@@ -1,0 +1,20 @@
+
+
+ please run it mk46n1_60x20
+
+
+╭──────────────────────────────────────────────────────────╮
+│   ✎ touch /tmp/lab/made-mk46n1_60x20                     │
+╰─── elapsed 1.0s ─────────────────────────────────────────╯
+
+  ⎋ Working…                                          LAB-OK
+╭─ Allow tool: bash ───────────────────────────────────────╮
+│ Command: touch /tmp/lab/made-mk46n1_60x20                │
+│ ❯ Approve                                                │
+│   Approve bash for this session                          │
+│   Deny                                                   │
+├──────────────────────────────────────────────────────────┤
+│ ↑/↓ choose · ⏎ select · Ctrl+⏎/Ctrl+Q approve · ⎋ deny … │
+╰──────────────────────────────────────────────────────────╯
+ ⢰ 2s > ◒ lab > 🗑 …46-60x20/proj > ⑂ master ?1 ▶─0.0%╎┃128K─
+╰─

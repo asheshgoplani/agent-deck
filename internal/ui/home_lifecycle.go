@@ -659,7 +659,7 @@ func (h *Home) restartSession(inst *session.Instance) tea.Cmd {
 		return sessionRestartedMsg{
 			sessionID:  id,
 			err:        err,
-			warning:    current.ConsumeCodexRestartWarning(),
+			warning:    strings.TrimSpace(current.ConsumeCodexRestartWarning() + "\n" + current.SpawnWarning()),
 			unarchived: unarchived,
 		}
 	}
@@ -707,7 +707,7 @@ func (h *Home) restartSessionFreshWith(
 		return sessionRestartedMsg{
 			sessionID:  id,
 			err:        err,
-			warning:    current.ConsumeCodexRestartWarning(),
+			warning:    strings.TrimSpace(current.ConsumeCodexRestartWarning() + "\n" + current.SpawnWarning()),
 			fresh:      true,
 			unarchived: unarchived,
 		}

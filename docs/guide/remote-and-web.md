@@ -56,6 +56,35 @@ Remote configuration is stored under `[remotes]` in `$XDG_CONFIG_HOME/agent-deck
 
 Pressing `n` on a remote group or session opens the full new-session dialog in **remote mode**: path suggestions come from the remote host, the remote session's group is pre-filled, and the create routes over SSH with your chosen tool — sessions are never accidentally created on localhost.
 
+### Moving a session between local and a remote
+
+`Shift+M` opens the move menu. On a local session it offers the local groups and `Move to remote: <name>` for every attached remote; on a remote session it offers that remote's groups and `Move to this machine (local)`. Selecting a cross-host destination probes the source first: when it is mid-turn or running a foreground command in its shell, a confirmation asks whether to cancel that turn or command before moving. Declining leaves both hosts unchanged. The menu resolves the session that opened it even if the list cursor moves while the menu is open.
+
+The destination is preflighted before the source is stopped: it must be reachable, support the transfer commands, already have the project directory, not already hold that session id, and accept the conversation files within its size and count limits. A cross-host move then stops the source, transfers the session metadata and chat over SSH, and removes the source row only after the destination confirms the import. The moved session is **not started automatically**.
+
+- **OpenCode 2** uses the configured OpenCode launcher on each host to export the selected chat and import it into the destination's OpenCode database. Both hosts need OpenCode 2, and the destination must list the project or a parent directory in `[security] trusted_folders`. The transfer runs OpenCode from a private, empty working directory with project config disabled. The move keeps the chat's session ID and uses the destination's permissions. Separate parent and child chats do not move with it. If the destination already has different history under that ID, the move fails and retains the source session. The legacy OpenCode JSON file transfer is still available for older installations that use it.
+- **Claude Code, Codex, Gemini CLI, Pi, and Oh My Pi** transfer their session files. Gemini supports both JSON and JSONL and uses the destination's registered project directory when available. Oh My Pi keeps its most recent chat for `--continue`; moves of chats with external image data are refused to avoid losing that data.
+- **Shell** sessions move without a transcript. Agent sessions require supported, discoverable history. If Agent Deck cannot verify the conversation at the destination, it keeps the source.
+
+The destination rebuilds the command from its own tool allow-list and local config, drops conductor/parent/channel/plugin/routing fields, and installs conversation files in locally resolved tool directories without overwriting existing files. New files use mode `0600` (owner read/write); source permissions are not preserved. Agent Deck checks the imported snapshot fingerprint and file count before removing the source.
+
+The project path must already exist as a directory on the destination host, outside Agent Deck and harness data directories. Both hosts need an agent-deck that supports the move; update an older remote with `agent-deck remote update <name>`.
+
+If export fails or the destination confirms the import failed, Agent Deck tries to restart a previously running source. This cannot resume a cancelled turn or shell command.
+
+If Agent Deck cannot verify the import in either direction, **the source stays stopped**. Retry the same move with `--transfer-id <id>` before starting either copy. The TUI keeps the ID visible until you dismiss the notice. CLI `--json` returns `TRANSFER_UNRESOLVED` and `transfer_id`. A restart changes the source generation and prevents reconciliation.
+
+Before deletion Agent Deck rereads the source. If the transcript or exported metadata changed, the source restarted, or tmux cannot confirm its state, Agent Deck keeps the source and reports a warning.
+
+The same operations are available from the CLI:
+
+```bash
+agent-deck session move my-session --to-remote lab
+agent-deck session move my-session --from-remote lab
+agent-deck session move my-session --from-remote lab --force  # also confirms cancelling a busy turn/shell command
+agent-deck session move my-session --to-remote lab --transfer-id transfer-...  # reconcile an unknown outcome
+```
+
 ## Web Mode
 
 Open the left menu + browser terminal UI:
@@ -287,6 +316,12 @@ To reply to a session from the web UI's Chat tab, set `[web] chat_send = true`
 in `config.toml`. It is off by default, so the Chat tab stays read-only even
 with `mutations_enabled` on. Web sends count against `[costs.budgets]` like any
 other send.
+
+To create, start, stop, restart, delete, or open interactive terminals for
+configured SSH remotes from the web UI, set `[web] remote_control = true` in
+`config.toml`. It is off by default so configured remotes stay read-only in the
+browser unless opted in; remote mutations and remote terminal input also require
+`mutations_enabled = true` and a non-`--read-only` server.
 
 The browser UI includes the live Command Center, session terminal, costs, archive, and settings views. See [Command Center](../../docs/COMMAND-CENTER.md) for the fleet view; use `--read-only` when browser clients should not mutate sessions. Opening a waiting session in the browser marks it seen (waiting → idle), as attaching in the TUI does; a `--read-only` server never does.
 

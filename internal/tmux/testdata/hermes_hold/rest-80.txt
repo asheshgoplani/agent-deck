@@ -1,0 +1,24 @@
+skills (alias for /reload-skills)
+    /browser        - Connect browser tools to your live Chromium-family browser
+via CDP, or switch to Browser Use mode (usage: /browser
+[connect|disconnect|status|use])
+    /plugins        - List installed plugins and their status
+
+  ── Exit ──
+    /quit           - Exit the CLI (use --delete to also remove session history)
+(usage: /quit [--delete])
+    /exit           - Exit the CLI (use --delete to also remove session history)
+(alias for /quit)
+
+  ⚡ Skill Commands: 54 installed — /help skills to list them
+
+  Tip: /help skills lists skill commands · /help <text> filters · Ctrl+P opens t
+he command palette
+  Multi-line: Ctrl+J, Alt+Enter, or \\+Enter for a new line
+  Draft editor: Ctrl+G (Alt+G in VSCode/Cursor)
+  Paste image: Alt+V (or /paste)
+
+ ☤ lab │ 2/200K │ [░░░░░░░░░░] 0% │ ◷ 2.6s │ ↑ 0 t/s │ 2m │ ⏲ 2s │ ... ─ LAB-OK
+────────────────────────────────────────────────────────────────────────────────
+❯ Find and fix a failing test
+────────────────────────────────────────────────────────────────────────────────

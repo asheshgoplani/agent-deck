@@ -1,0 +1,36 @@
+
+  ┃
+  ┃  hello
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 11.5s
+
+
+                        Commands                                         esc
+
+                        Search
+
+                        Suggested
+                        Switch session                              ctrl+x l
+                        New session                                 ctrl+x n
+                        Switch model                                ctrl+x m
+
+                        Session
+                        Open editor                                 ctrl+x e
+                        Move session Move to another project dir
+                        Rename session                                ctrl+r
+                        Jump to message                             ctrl+x g
+                        Fork session
+                        Compact session                             ctrl+x c
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · lab lab
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/lab/homexxxxxxxxxxxx/proj                                               2  ctrl+p commands
+

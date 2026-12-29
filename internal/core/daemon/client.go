@@ -150,6 +150,9 @@ func (c *Client) Next() (json.RawMessage, error) {
 		if err != nil {
 			return nil, err
 		}
+		if f.Type == TypeError && f.ID == "" && f.Error != nil {
+			return nil, f.Error
+		}
 		if f.ID != c.subID {
 			continue
 		}

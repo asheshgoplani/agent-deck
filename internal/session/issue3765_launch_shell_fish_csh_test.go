@@ -15,9 +15,8 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
-// Issue #3765: with launch_shell on and fish, csh or tcsh as $SHELL, no
-// launch reached its agent. fish stopped at the POSIX setup (`unset` is not a
-// fish command) and tcsh refuses -l together with -c.
+// Issue #3765: fish cannot parse bash setup and tcsh refuses -l with -c.
+// The login shell must run its startup files before passing setup to bash.
 //
 // Where the shells come from: the stub-* variants run everywhere, so CI always
 // covers the two refusals above. The others run the real binaries from PATH
@@ -227,7 +226,6 @@ echo "${sig:-0} typed=$line" > "$RECORD.tmp" && mv "$RECORD.tmp" "$RECORD"
 		ts.OptionOverrides = map[string]string{"remain-on-exit": "on"}
 		t.Cleanup(func() {
 			_ = ts.Kill()
-			_ = exec.Command("tmux", "-L", sock, "kill-server").Run()
 		})
 		require.NoError(t, ts.Start(prepared))
 		wait := func(path string) []byte {

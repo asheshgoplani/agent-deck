@@ -116,7 +116,7 @@ func issue2077Modes() []struct {
 
 const issue2077Message = "[lane timer] wake: check the inbox and report"
 
-func TestIssue2077_SwallowedEnterOnIdleClaudeIsReportedNotSubmitted(t *testing.T) {
+func TestIssue2077_EnterOnIdleClaudeIsReportedNotConfirmed(t *testing.T) {
 	for _, mode := range issue2077Modes() {
 		t.Run(mode.name, func(t *testing.T) {
 			pane := &strandingClaudePane{}
@@ -124,12 +124,12 @@ func TestIssue2077_SwallowedEnterOnIdleClaudeIsReportedNotSubmitted(t *testing.T
 			if err == nil {
 				t.Fatalf("issue #2077: a message stranded in the composer must not report a send (delivery %q)", res.delivery)
 			}
-			if res.delivery != deliveryTypedNotSubmitted {
-				t.Fatalf("delivery = %q, want %q", res.delivery, deliveryTypedNotSubmitted)
+			if res.delivery != deliveryUnverified {
+				t.Fatalf("delivery = %q, want %q", res.delivery, deliveryUnverified)
 			}
 			fields := res.jsonFields()
-			if fields["submitted"] != false || fields["confirmation"] != "failed" {
-				t.Fatalf("--json fields = %v, want submitted=false confirmation=failed", fields)
+			if fields["submitted"] != false || fields["confirmation"] != "unknown" {
+				t.Fatalf("--json fields = %v, want submitted=false confirmation=unknown", fields)
 			}
 			composer, typed, _, ctrlC := pane.snapshot()
 			if typed != 1 {

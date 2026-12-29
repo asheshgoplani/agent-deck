@@ -61,6 +61,9 @@ type localKeySender struct {
 
 	mu     sync.Mutex
 	closed bool
+
+	closeOnce sync.Once
+	gone      chan struct{} // closed once the client has exited and been reaped
 }
 
 // OpenKeySender starts a persistent tmux control-mode client on `socket`
@@ -119,12 +122,18 @@ func OpenKeySender(socket, target string) (KeySender, error) {
 		_ = stdin.Close()
 		return nil, fmt.Errorf("keysender: stdout pipe: %w", err)
 	}
-	if err := commandStart(cmd); err != nil {
+	k := &localKeySender{target: target, cmd: cmd, stdin: stdin, gone: make(chan struct{})}
+	if err := startControlClient(func() (controlClient, error) {
+		if err := commandStart(cmd); err != nil {
+			return nil, err
+		}
+		k.pgid = ownProcessGroupID(cmd)
+		return k, nil
+	}); err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
 		return nil, fmt.Errorf("keysender: start tmux -C -u attach-session: %w", err)
 	}
-	k := &localKeySender{target: target, cmd: cmd, pgid: ownProcessGroupID(cmd), stdin: stdin}
 
 	// Drain stdout so the OS pipe buffer never fills and blocks Send writes,
 	// and settle the attach handshake on the way past. tmux answers the
@@ -156,7 +165,11 @@ func OpenKeySender(socket, target string) (KeySender, error) {
 func (k *localKeySender) drain(stdout io.ReadCloser, handshake chan<- error) {
 	// Reap before anyone can observe EOF so the child never lingers as a
 	// zombie when the server drops the client on its own (#677).
-	defer k.reap()
+	defer func() {
+		k.reap()
+		forgetControlClient(k)
+		close(k.gone)
+	}()
 
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
@@ -240,29 +253,46 @@ func (k *localKeySender) writeCmd(verb string, args ...string) error {
 }
 
 func (k *localKeySender) Close() error {
-	k.mu.Lock()
-	if k.closed {
-		k.mu.Unlock()
-		return nil
-	}
-	k.closed = true
-	stdin := k.stdin
-	cmd := k.cmd
-	k.mu.Unlock()
+	k.closeOnce.Do(k.close)
+	return nil
+}
 
-	// Stage 1: stdin EOF makes the control client detach and exit cleanly.
-	if stdin != nil {
-		_ = stdin.Close()
+func (k *localKeySender) closeControl() { _ = k.Close() }
+
+func (k *localKeySender) close() {
+	if k.cmd == nil || k.cmd.Process == nil {
+		k.markClosed()
+		return
 	}
+	// Leave by command while stdin is still open (detachControlClient, #3783).
+	if detachControlClient(k.cmd.Process.Pid, k.stdin, closingLock{k}, k.gone) {
+		_ = k.stdin.Close()
+		return
+	}
+	// Stage 1: stdin EOF makes the control client detach and exit cleanly.
+	_ = k.stdin.Close()
 	// Stage 2: reap it, escalating to a process-group kill if EOF alone
 	// doesn't land (rare; observed once on a hung tmux 3.4 socket during the
 	// v1.5.x cascade incident). Killing the GROUP — not just the pid — is
 	// what guarantees Close tears down everything Open spawned.
-	if cmd != nil && cmd.Process != nil {
-		_ = reapWithEOFGrace(k.reap, cmd.Process, k.pgid, keySenderEOFExitGrace, controlClientKillGrace)
-	}
-	return nil
+	_ = reapWithEOFGrace(k.reap, k.cmd.Process, k.pgid, keySenderEOFExitGrace, controlClientKillGrace)
 }
+
+func (k *localKeySender) markClosed() {
+	k.mu.Lock()
+	k.closed = true
+	k.mu.Unlock()
+}
+
+// closingLock takes the sender's write lock for the last write: no key is
+// written once it is held.
+type closingLock struct{ k *localKeySender }
+
+func (l closingLock) Lock() {
+	l.k.mu.Lock()
+	l.k.closed = true
+}
+func (l closingLock) Unlock() { l.k.mu.Unlock() }
 
 // errKeySenderNUL is returned for text holding a NUL byte. tmux arguments
 // are C strings, so a NUL cannot be typed; the per-call send-keys path

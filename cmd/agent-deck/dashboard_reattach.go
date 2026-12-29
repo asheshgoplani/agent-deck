@@ -41,6 +41,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // dashboardHostSocket is the tmux server (-L) that hosts the opt-in
@@ -174,9 +175,38 @@ func dashboardHostEnvArgs(env []string) []string {
 }
 
 // dashboardHostAttachArgs attaches this terminal and detaches any other
-// client (-d): the newest terminal gets the dashboard.
+// client (-d): the newest terminal gets the dashboard. The host server was
+// just started by dashboardHostCreateArgs, so the attach carries tmux's -N
+// (on tmux 3.2+): a refused connection to a busy server must fail the attach,
+// not unlink that server's socket and start another (#3634). The gate reads
+// the version of tmuxBin, the executable that is exec'd.
+func dashboardHostAttachArgsFor(tmuxBin, name string) []string {
+	args := []string{"-L", dashboardHostSocket, "attach-session", "-d", "-t", "=" + name}
+	return tmux.AttachArgsForBinary(tmuxBin, args...)
+}
+
+// dashboardHostAttachArgs is dashboardHostAttachArgsFor for the tmux the
+// hosted dashboard launches (dashboardHostTmux).
 func dashboardHostAttachArgs(name string) []string {
-	return []string{"-L", dashboardHostSocket, "attach-session", "-d", "-t", "=" + name}
+	return dashboardHostAttachArgsFor(dashboardHostTmux(), name)
+}
+
+// dashboardHostTmux is the tmux executable the hosted dashboard runs for
+// every call on its host server (has-session, create, attach): "tmux" from
+// PATH, as an absolute path, or "" when there is none.
+func dashboardHostTmux() string {
+	bin, err := exec.LookPath("tmux")
+	if err != nil {
+		return ""
+	}
+	return tmux.ResolveExecutable(bin)
+}
+
+// dashboardHostAttachHint is the command printed for attaching by hand when
+// the exec fails, with -N when tmuxBin supports it (#3634).
+func dashboardHostAttachHint(tmuxBin, name string) string {
+	args := tmux.AttachArgsForBinary(tmuxBin, "-L", dashboardHostSocket, "attach", "-t", name)
+	return "tmux " + strings.Join(args, " ")
 }
 
 // isDashboardHostChild reports whether this process is the hosted
@@ -223,8 +253,9 @@ func hostDashboardOrContinue(profile string, args []string, c hostConditions) {
 	if !shouldHostDashboard(c) {
 		return
 	}
-	tmuxBin, err := exec.LookPath("tmux")
-	if err != nil {
+	// Resolved once: the same executable is probed for -N and launched.
+	tmuxBin := dashboardHostTmux()
+	if tmuxBin == "" {
 		return
 	}
 	name := dashboardHostSessionName(resolvedProfileName(profile))
@@ -308,14 +339,20 @@ func checkTmuxWords(words []string) error {
 	return nil
 }
 
+// dashboardHostExecArgv is the argv execDashboardHostAttach execs tmuxBin
+// with: the -N gate follows tmuxBin itself, the executable that runs.
+func dashboardHostExecArgv(tmuxBin, name string) []string {
+	return append([]string{"tmux"}, dashboardHostAttachArgsFor(tmuxBin, name)...)
+}
+
 func execDashboardHostAttach(tmuxBin, name string, beforeExec func()) {
 	if beforeExec != nil {
 		beforeExec()
 	}
-	argv := append([]string{"tmux"}, dashboardHostAttachArgs(name)...)
-	err := syscall.Exec(tmuxBin, argv, inheritedEnviron()) //nolint:forbidigo // the user's own terminal client
+	argv := dashboardHostExecArgv(tmuxBin, name)
+	err := syscall.Exec(tmuxBin, argv, inheritedEnviron()) //nolint:forbidigo,gosec // G702: tmux from LookPath, argv built here, no shell; the user's own terminal client
 	fmt.Fprintf(os.Stderr, "Could not attach to the dashboard in tmux (%v).\n", err)
-	fmt.Fprintf(os.Stderr, "Attach by hand: tmux -L %s attach -t %s\n", dashboardHostSocket, name)
+	fmt.Fprintf(os.Stderr, "Attach by hand: %s\n", dashboardHostAttachHint(tmuxBin, name))
 	exitCLI(1)
 }
 
