@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// Exercise both list adapters, the sync path and compact counts in separate
+// Exercise both list adapters, all profiles and status counts in separate
 // processes. The fixture has a synthetic profile and a fake tmux on PATH.
 func TestStatusPollChild(t *testing.T) {
 	if os.Getenv("AGENT_DECK_TASK6_HELPER_PROCESS") != "1" || os.Getenv("TEST_POLL_DIR") == "" {
@@ -27,14 +27,17 @@ func TestStatusPollChild(t *testing.T) {
 	}
 	switch os.Getenv("TEST_POLL_KIND") {
 	case "exit":
-		defer beginStatusPoll("default", false, false)()
+		release, _ := beginStatusPoll("default", false, false)
+		defer release()
 		os.Exit(42) // skip cleanup deliberately, as when a process dies
 	case "status":
 		handleStatus("default", []string{"--json"})
 	case "legacy":
 		handleList("default", []string{"--json", "--stats"})
-	case "sync":
-		cliList("default", []string{"--json", "--sync"})
+	case "all":
+		cliList("default", []string{"--all", "--json"})
+	case "verbose":
+		handleStatus("default", []string{"--json", "--verbose"})
 	default:
 		cliList("default", []string{"--json", "--stats"})
 	}
@@ -77,7 +80,7 @@ done
 			}
 			done := make(chan *result, burst)
 			for n := 0; n < burst; n++ {
-				kind := []string{"list", "status", "sync", "legacy"}[n%4]
+				kind := []string{"list", "status", "all", "legacy", "verbose"}[n%5]
 				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStatusPollChild$")
 				cmd.Env = append(env[:len(env):len(env)], "AGENT_DECK_TASK6_HELPER_PROCESS=1", "TEST_POLL_DIR="+dir,
 					"TEST_POLL_KIND="+kind, "TEST_POLL_PHASE="+tc.phase, fmt.Sprintf("TEST_POLL_ID=%d", n))
@@ -99,9 +102,10 @@ done
 				}
 				select {
 				case r := <-done:
-					if e, ok := r.err.(*exec.ExitError); !ok || e.ExitCode() != 75 || r.stdout.Len() != 0 || !bytes.Contains(r.stderr.Bytes(), []byte("busy")) {
-						t.Fatalf("unexpected early exit: %v, stderr %s", r.err, r.stderr.String())
+					if r.err != nil || !bytes.Contains(r.stderr.Bytes(), []byte("stored")) {
+						t.Fatalf("expected stored reply, got %v %s", r.err, r.stderr.String())
 					}
+					checkPollReply(t, r.stdout.Bytes(), true)
 					busy++
 				case <-ctx.Done():
 					t.Fatal("poll backlog did not drain")
@@ -111,9 +115,10 @@ done
 			if err := os.WriteFile(dir+".release", nil, 0600); err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("%s: requests=%d simultaneous live checks=%d busy=%d", tc.phase, burst, burst-busy, busy)
+			t.Logf("%s: requests=%d simultaneous live checks=%d stored=%d", tc.phase, burst, burst-busy, busy)
 			for n := busy; n < burst; n++ {
 				r := <-done
+				checkPollReply(t, r.stdout.Bytes(), false)
 				if r.err != nil || !json.Valid(r.stdout.Bytes()) {
 					t.Fatalf("poll failed: %v, stderr %s", r.err, r.stderr.String())
 				}
@@ -157,4 +162,24 @@ func TestStatusPollDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
+}
+
+func checkPollReply(t *testing.T, data []byte, stored bool) {
+	t.Helper()
+	var status struct{ Total int }
+	var rows []struct {
+		ID     string
+		Status string
+	}
+	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("[")) {
+		if err := json.Unmarshal(data, &rows); err != nil || len(rows) == 0 || rows[0].ID == "" || rows[0].Status == "" {
+			t.Fatalf("old list reader: %v %s", err, data)
+		}
+	} else if err := json.Unmarshal(data, &status); err != nil || status.Total < 1 {
+		t.Fatalf("old status reader: %v %s", err, data)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, data); err != nil || bytes.Contains(compact.Bytes(), []byte(`"live":false`)) != stored {
+		t.Fatalf("wrong freshness: %s", data)
+	}
 }

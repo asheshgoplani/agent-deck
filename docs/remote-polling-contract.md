@@ -96,11 +96,20 @@ stalls at least one task for 10% or more of the last ten seconds on average
 finish. The next check samples pressure again. Without PSI the limit stays
 at four. A cache that cannot be opened or locked disables this safeguard.
 
-A check that finds no capacity exits immediately with code 75. Treat this
-as a failed poll under rule 3. Keep the last good rows and retry later.
-`list --cached --json` remains available for stored status. The host can
-limit entry to live checks but cannot prevent an external caller from
-starting CLI processes.
+A caller that finds all slots busy retries at intervals of 75 to 150 ms for
+up to five seconds. Ctrl-C interrupts the wait. If the host is still busy,
+ordinary listings and status counts use the stored session states without
+checking tmux. They exit successfully and print a warning on stderr.
+JSON keeps its usual shape and adds `"live": false` on each list row, on
+the status object or on the list result in an envelope. An empty list
+stays `[]`, so only stderr signals the fallback in that case. The store
+has no reliable time of last observation. Live-only details and timing
+statistics may be absent.
+
+Only explicit `list --json --sync` polls return exit code 75 on timeout.
+Keep the last good rows and retry under rule 3. Stored rows cannot advance
+a sync cursor. The host limits live checks, while external callers still
+control how many CLI processes they start.
 
 ## What a poll asks for
 

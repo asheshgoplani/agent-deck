@@ -1,21 +1,24 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/core"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
 // Match one remote agent's existing subprocess budget across independent
-// clients of the same host. Do not queue processes behind a stalled listing.
+// clients of the same host. Bound the wait behind a stalled listing.
 const statusPollSlots = remoteAgentMaxConcurrent
 
 // Linux PSI reports the share of time at least one task was stalled on
@@ -78,29 +81,98 @@ func tryStatusPoll(dir string, pressure bool) (release func(), err error) {
 	return closeAll, nil
 }
 
-func beginStatusPoll(profile string, allProfiles, envelope bool) func() {
+func beginStatusPoll(profile string, allProfiles, syncPoll bool) (func(), bool) {
 	// Unknown-profile reads must create no files. Let the command report
 	// its normal error without first creating the shared cache or locks.
 	if !allProfiles && session.CheckProfileExists(profile) != nil {
-		return func() {}
+		return func() {}, true
 	}
 
 	dir, err := ensureEffectiveCacheDir()
 	if err == nil {
-		release, err := tryStatusPoll(dir, statusPollPressure())
-		if err == nil {
-			return release
-		}
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			const msg = "status checks busy, retry later"
-			if envelope {
-				printEnvelope(&core.Result{ID: core.IDSessionList, Err: core.Errorf(core.CodeStorage, msg)})
-			} else {
-				fmt.Fprintln(os.Stderr, msg)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			release, err := tryStatusPoll(dir, statusPollPressure())
+			if err == nil {
+				return release, true
 			}
-			exitCLI(75) // EX_TEMPFAIL: remote pollers keep last-good rows and back off.
+			if !errors.Is(err, syscall.EWOULDBLOCK) {
+				break
+			}
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				// Only the explicit remote sync protocol can retry a failed poll
+				// without treating the stored state as a new observation.
+				if syncPoll {
+					fmt.Fprintln(os.Stderr, "status checks busy, retry later")
+					exitCLI(75)
+					return func() {}, false
+				}
+				fmt.Fprintln(os.Stderr, "Live checks busy. Showing stored session states.")
+				return func() {}, false
+			}
+			time.Sleep(min(remaining, 75*time.Millisecond+rand.N(75*time.Millisecond)))
 		}
 	}
 	// A read-only cache or unsupported locking must not disable status.
-	return func() {}
+	return func() {}, true
+}
+
+// Keep list's ordinary array shape. An empty array has no row to mark,
+// so stderr also identifies stored results. A status change timestamp
+// cannot tell us when a pane was last checked.
+func printStoredList(profile string, all, superseded, noArchived, asJSON, envelope bool) {
+	res := runCore(profile, &jsonModeFlag{}, core.IDSessionList, core.SessionListIn{
+		Profile: profile, AllProfiles: all, IncludeSuperseded: superseded, ExcludeArchived: noArchived,
+	}, nil)
+	if envelope {
+		if res.Err == nil {
+			res.Out = struct {
+				core.SessionListOut
+				Live bool `json:"live"`
+			}{res.Out.(core.SessionListOut), false}
+		}
+		printEnvelope(res)
+		if res.Err != nil {
+			exitCLI(1)
+		}
+		return
+	}
+	if res.Err != nil {
+		fmt.Fprintln(os.Stderr, core.AsError(res.Err).Message)
+		exitCLI(1)
+		return
+	}
+	listed := res.Out.(core.SessionListOut)
+	if !asJSON {
+		fmt.Printf("Profile: %s\n\n", listed.Profile)
+		printSessionTable(listed.Sessions, true)
+		fmt.Printf("\nTotal: %d sessions\n", len(listed.Sessions))
+		return
+	}
+	type storedRow struct {
+		core.SessionRow
+		Live bool `json:"live"`
+	}
+	rows := make([]storedRow, 0, len(listed.Sessions))
+	add := func(sessions []core.SessionRow) {
+		for _, row := range sessions {
+			row.Status = StatusString(session.Status(row.Status))
+			row.StatusSource = "cached"
+			rows = append(rows, storedRow{row, false})
+		}
+	}
+	if all {
+		for _, p := range listed.Profiles {
+			add(p.Sessions)
+		}
+	} else {
+		add(listed.Sessions)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(rows); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		exitCLI(1)
+	}
 }
