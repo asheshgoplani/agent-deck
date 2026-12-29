@@ -692,7 +692,8 @@ func antigravityMenuChoices(content string) bool {
 	lines := strings.Split(strings.TrimSpace(content), "\n")
 	inMenu := false
 	selected, options := 0, 0
-	for _, line := range lines[max(0, len(lines)-12):] {
+	lines = lines[max(0, len(lines)-12):]
+	for i, line := range lines {
 		row := strings.TrimSpace(line)
 		choice := row
 		marked := agySelection.MatchString(row)
@@ -713,8 +714,8 @@ func antigravityMenuChoices(content string) bool {
 			}
 		case inMenu && selected+options == 0 && (strings.HasPrefix(row, "/") || strings.HasPrefix(row, "~/")):
 			// Workspace path between the trust question and its options.
-		case selected == 1 && options > 0 && (strings.EqualFold(row, "↑/↓ Navigate · enter Confirm") || strings.HasPrefix(row, "Gemini ")):
-			// Navigation help and the model footer follow the choices.
+		case selected == 1 && options > 0 && (strings.EqualFold(row, "↑/↓ Navigate · enter Confirm") || i == len(lines)-1):
+			// Only the final row may be an arbitrary model name.
 		case row == "" || strings.Contains(strings.ToLower(row), "enter to ") ||
 			strings.EqualFold(row, "Esc to cancel") || strings.EqualFold(row, "↑/↓ to navigate"):
 		default:
