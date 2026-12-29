@@ -12,7 +12,7 @@ import (
 func TestRemoteCodexPrivateLaunch(t *testing.T) {
 	for _, kind := range []string{"ssh", "sandbox"} {
 		t.Run(kind, func(t *testing.T) {
-			_, i := codexPointerSetup(t, "codex_identity_append = \"inline\"\n")
+			_, i := codexPointerSetup(t, "")
 			if kind == "ssh" {
 				i.SSHHost = "lab.example"
 			} else {
@@ -97,4 +97,37 @@ func TestRemoteCodexPrivateMissingAppend(t *testing.T) {
 	require.True(t, ok)
 	require.NotEmpty(t, text)
 	require.NotContains(t, i.buildCodexCommand("codex"), "the file named by $"+IdentityFileEnv)
+}
+
+func TestRemoteCodexSSHLogin(t *testing.T) {
+	for _, mode := range []string{"pointer", "inline"} {
+		t.Run(mode, func(t *testing.T) {
+			bin := remoteTestEnv(t)
+			if mode == "inline" {
+				writeIdentityAppendConfig(t, "[launch]\ncodex_identity_append = \"inline\"\n")
+			}
+			record := remoteHarnessRecorder(t, bin, "codex")
+			i := sshIdentityInstance("codex", "worker")
+			i.InstructionsFiles = []string{writeInstructions(t, t.TempDir(), "role.md", "synthetic-role\n")}
+			shim := filepath.Join(bin, "ssh")
+			original, err := os.ReadFile(shim)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(shim, []byte("#!/bin/sh\ncat >&2; echo ssh-diagnostic >&2; exit 255\n"), 0700))
+			launch, _, err := i.prepareCommand(i.buildCodexCommand("codex"))
+			if mode == "pointer" {
+				require.ErrorContains(t, err, "without a prompt")
+				require.ErrorContains(t, err, "codex_identity_append")
+				require.NotContains(t, err.Error(), "ssh-diagnostic")
+				require.NotContains(t, err.Error(), "synthetic-role")
+				require.Empty(t, launch)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(shim, original, 0700))
+			r := runLaunch(t, launch, record, t.TempDir())
+			value, ok := r.flagValue("-c")
+			require.True(t, ok)
+			require.Contains(t, value, "synthetic-role")
+		})
+	}
 }

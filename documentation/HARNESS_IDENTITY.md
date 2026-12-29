@@ -115,8 +115,8 @@ Codex session with either file reads the text from the identity file itself.
 Set `codex_identity_append = "inline"` to go back. An older agent-deck does not
 know the setting, so going back to one puts the text on the command line again.
 
-Any other value reads as `"pointer"`. SSH and sandboxed Codex always use
-a file for operator text, even when local Codex uses `"inline"`. Before
+Any other value reads as `"pointer"`. SSH uses a private file by default and sandboxed Codex always uses one.
+Setting `codex_identity_append = "inline"` allows an interactive SSH login but makes the text visible in the other computer’s process list. Before
 launch, a separate `ssh -T -o BatchMode=yes` or `docker exec -i` invocation streams the
 block over standard input. The destination writes a private temporary file,
 checks its byte count and atomically replaces the file (0600 in a 0700 directory).
@@ -124,7 +124,7 @@ SSH uses `~/.local/share/agent-deck/identity/<session-id>/identity.md`.
 Docker uses `/tmp/agent-deck-identity-<session-id>/identity.md` on its tmpfs. The interactive launch keeps its own terminal. The
 developer message points to `$AGENTDECK_IDENTITY_FILE`. The model must
 read it. A failed transfer stops launch, including a sandbox fork. The
-destination needs Bash. SSH requires non-interactive authentication and a writable remote home.
+destination needs Bash. Private SSH transfer requires non-interactive authentication and a writable remote home.
 Without `identity_append_file` and instruction files, the setting changes
 nothing.
 

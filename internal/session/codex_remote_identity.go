@@ -13,9 +13,10 @@ import (
 )
 
 // RemoteCodexIdentityFile reports whether this launch needs an owner-only
-// transfer. The inline compatibility setting applies only to local Codex.
+// transfer. The inline compatibility setting also permits interactive SSH.
 func (i *Instance) RemoteCodexIdentityFile() bool {
 	return i.identityRunsElsewhere() && IsCodexCompatible(i.Tool) && i.identityInjectionEnabled() &&
+		!(i.IsSSH() && !i.IsSandboxed() && codexIdentityAppendMode() == CodexIdentityAppendInline) &&
 		(len(i.InstructionsFiles) > 0 || identityAppendText() != "")
 }
 
@@ -65,7 +66,7 @@ func (i *Instance) stageRemoteCodexIdentity(container, launch string) error {
 		if err := ValidateSSHHost(i.SSHHost); err != nil {
 			return err
 		}
-		cmd = exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath="+sshcontrol.ControlPath(), "-o", "ControlPersist=600", "--", i.SSHHost, "bash -c "+shellescape.Quote(script))
+		cmd = exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath="+sshcontrol.ControlPath(), "-o", "ControlPersist=600", "--", i.SSHHost, "bash -c "+shellescape.Quote(script)) //nolint:gosec // G204: ValidateSSHHost and -- protect the host argument, the script is quoted and text travels on stdin.
 	} else {
 		if container == "" {
 			return fmt.Errorf("no container for Codex identity")
@@ -75,6 +76,9 @@ func (i *Instance) stageRemoteCodexIdentity(container, launch string) error {
 	cmd.Stdin = strings.NewReader(text)
 	cmd.WaitDelay = time.Second
 	if err := cmd.Run(); err != nil {
+		if i.IsSSH() && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 255 {
+			return fmt.Errorf(`private Codex instruction transfer failed (SSH exit 255): SSH must connect without a prompt. Verify the host key and use a key or agent, or set launch.codex_identity_append = "inline" to allow prompts and expose instructions in the remote process list`)
+		}
 		return fmt.Errorf("transfer private Codex identity: %w", err)
 	}
 	return nil
