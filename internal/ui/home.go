@@ -5836,16 +5836,6 @@ func (h *Home) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return h, nil
 		}
 
-		// Left-click inside the preview pane attaches to the currently selected
-		// session (same attach action as Enter on a session/window/remote row),
-		// leaving the cursor and keyboard path unchanged. Blocked while a
-		// session-reference pick is active (where Enter drops the reference).
-		if !h.embeddedMode && !h.insertMode && !h.sessionRefPicking() && h.isInPreviewPane(msg.X, msg.Y) {
-			h.lastUserInputTime = time.Now()
-			h.lastClickIndex = -1
-			return h, h.attachSelectedItem()
-		}
-
 		// Check if click is in the session list panel
 		if h.getLayoutMode() == LayoutModeDual {
 			leftWidth := h.sessionsPaneWidth()
