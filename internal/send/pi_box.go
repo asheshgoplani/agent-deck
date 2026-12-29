@@ -51,6 +51,8 @@ func piStillHolds(content, want string) bool {
 	rows, _, found := tmux.PiInputRows(content)
 	if !found {
 		rows, found = piColumn(content, true)
+	} else if piMixedFrame(content) {
+		return false
 	}
 	held := squash(strings.Join(rows, ""))
 	if !found || held == "" || strings.Contains(want, "────") {

@@ -99,3 +99,47 @@ func TestPiDividedFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestPiColumnRedraw(t *testing.T) {
+	fastInput(t)
+	rule := strings.Repeat("─", 32)
+	col := rule + "│"
+	blank := strings.Repeat(" ", 32) + "│"
+	footer := "\n~/work\n0.0%/128k (auto)"
+	plain := func(s string) string { return rule + "\n" + s + "\n" + rule }
+	box := col + "\n" + blank + "\n" + col
+	msg := "check build"
+	p := &boxPane{before: plain("") + "\n~/proj │", after: plain(msg) + "\n~/proj │"}
+	// The stock reader sees this box, but the separate send gate on
+	// main refuses this footer. Preserve both decisions.
+	if ok, _ := piBoxTakes(p.before, nil); !ok {
+		t.Error("stock footer hid the input box")
+	}
+	if draft, ok := PiComposerDraft(p.after, nil); !ok || draft != msg {
+		t.Errorf("stock footer hid draft %q (visible=%v)", draft, ok)
+	}
+	if err := sendTo(p, "pi", msg); err == nil || len(p.sent) != 0 {
+		t.Errorf("stock footer: %v %q", err, p.sent)
+	}
+	for name, frame := range map[string]string{
+		"two rows":     col + "  \nfirst                           │\nsecond                          │\n" + plain(""),
+		"sidebar text": plain("") + "\n" + col + "Sidebar\n" + blank + "status\n" + col + "info",
+		"scroll":       "─── ↑ 3 more ───\nmy draft\n" + box,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &boxPane{before: frame + footer, after: plain(msg) + footer}
+			if err := sendTo(p, "pi", msg); err == nil || len(p.sent) > 0 {
+				t.Errorf("sent %q err %v", p.sent, err)
+			}
+		})
+	}
+	for _, text := range []string{"a│b", "a\tb", strings.Repeat("x\n", 12) + "y"} {
+		p := &boxPane{before: box + footer, after: box + footer}
+		if err := sendTo(p, "pi", text); err == nil || len(p.sent) > 0 {
+			t.Errorf("unverifiable body typed: %q", p.sent)
+		}
+	}
+	if piStillHolds(plain(msg)+"\n"+box+footer, squash(msg)) {
+		t.Error("stale box triggered retry")
+	}
+}

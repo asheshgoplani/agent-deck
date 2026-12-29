@@ -7,6 +7,7 @@ import (
 	"github.com/mattn/go-runewidth"
 )
 
+var piScrollRule = regexp.MustCompile(`^[─━═ ]*[↑↓].*[─━═]$`)
 var piColumnUsage = regexp.MustCompile(`^(?:↑[\d.]+[kMG]?\s+↓[\d.]+[kMG]?|\d+(?:\.\d+)?%/\d+(?:\.\d+)?[kMG]?\s+\(auto\))(?:\s|$)`)
 
 // piColumn reads a complete, aligned editor only after the stock reader
@@ -56,7 +57,7 @@ func piColumn(content string, after bool) ([]string, bool) {
 				if strings.Trim(line, "─") == "" && runewidth.StringWidth(line) >= width && i > 0 && strings.TrimSpace(lines[i-1]) != "" {
 					return nil, false
 				}
-				if strings.Contains(line, "─│") || strings.Contains(line, "↑─") || strings.Contains(line, "↓─") {
+				if strings.Contains(line, "─│") || piScrollRule.MatchString(strings.TrimSpace(line)) {
 					return nil, false
 				}
 			}
@@ -104,13 +105,14 @@ func piMixedFrame(content string) bool {
 	rules := 0
 	for i := len(lines) - 1; i >= 0; i-- {
 		s := strings.TrimSpace(lines[i])
-		if s != "" && strings.Trim(s, "─") == "" {
+		if len([]rune(s)) >= 8 && (strings.Trim(s, "─━═") == "" || piScrollRule.MatchString(s)) {
 			rules++
-			if rules == 2 {
-				return i >= 2 && strings.HasSuffix(lines[i-1], "│") && strings.HasSuffix(lines[i-2], "─│")
-			}
+			continue
 		}
-		if rules == 0 && strings.HasSuffix(s, "│") && !strings.HasPrefix(s, "│") {
+		if rules >= 2 && !strings.Contains(s, "│") {
+			break
+		}
+		if rules != 1 && strings.Contains(s, "────────│") || rules == 0 && strings.Contains(s, "  │") {
 			return true
 		}
 	}
