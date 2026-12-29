@@ -94,3 +94,17 @@ func pickAutoAccount(cfg *UserConfig, instances []*Instance, now time.Time) (str
 	}
 	return best, note
 }
+
+// Missing usage still allows the ordinary single-login fallback. A known
+// block or an exhausted window rules it out even if the other window is absent.
+func unavailableAutoLogin(cfg *UserConfig, name string, instances []*Instance, now time.Time) bool {
+	if blockedAccountDirs(cfg, instances)[accountDir(cfg.GetProfileClaudeConfigDir(name))] {
+		return true
+	}
+	store, err := quota.NewStore(name)
+	if err != nil {
+		return false
+	}
+	u := loadAccountUsage(store, name).at(now)
+	return (u.FiveHour.Known && u.FiveHour.Percent >= 100) || (u.SevenDay.Known && u.SevenDay.Percent >= 100)
+}

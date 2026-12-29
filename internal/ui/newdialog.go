@@ -2032,7 +2032,7 @@ func (d *NewDialog) validate() (string, focusTarget) {
 				_, projectPath, _ := d.GetValues()
 				group = session.GroupPathForProject(projectPath)
 			}
-			if _, accErr := session.ResolveNewSessionAccount(cfg, d.presetCommands[d.commandCursor], group, d.selectedConductor()); accErr != nil {
+			if _, accErr := session.ResolveNewSessionAccount(cfg, d.presetCommands[d.commandCursor], group, d.selectedConductor(), d.accountSessions...); accErr != nil {
 				return accErr.Error(), focusName
 			}
 		}

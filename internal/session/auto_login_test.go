@@ -99,3 +99,25 @@ func TestAutoAccountIncompleteOrStale(t *testing.T) {
 		})
 	}
 }
+
+func TestAutoAccountFallbackSkipsUnavailable(t *testing.T) {
+	for _, kind := range []string{"blocked", "exhausted"} {
+		t.Run(kind, func(t *testing.T) {
+			_, cfg, _ := autoLoginSetup(t)
+			now := time.Now()
+			pct := 5.0
+			if kind == "exhausted" {
+				pct = 100
+			}
+			saveClaudeSnapshot(t, "work", autoSnapshotAt(now, pct, 5, now.Add(time.Hour), now.Add(time.Hour)))
+			var instances []*Instance
+			if kind == "blocked" {
+				instances = []*Instance{{Tool: "claude", Status: StatusRunning, Account: "work", ClaudeSessionID: "id", usageLimitSessionID: "id", lastUsageLimitScanAt: now, usageLimitedCached: true, usageLimitVerdict: limitVerdict{Kind: SubstateAccountBlocked}}}
+			}
+			got, note := NewSessionAccountChoice(cfg, "", nil, instances)
+			if got != "" || note != "auto: no available account, using inherit" {
+				t.Fatalf("unavailable account chosen: %q, %q", got, note)
+			}
+		})
+	}
+}

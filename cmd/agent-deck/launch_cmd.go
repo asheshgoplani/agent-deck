@@ -658,9 +658,6 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	var accountNote string
 	if newInstance.Account == "" {
 		newInstance.Account, accountNote = defaultCLIAccountSlot(newInstance, parentInstance, instances)
-		if accountNote != "" && !*jsonOutput && !quietMode {
-			printAccountChoice(newInstance.Account, accountNote)
-		}
 	}
 	if err := newInstance.ValidateAccount(); err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
@@ -914,6 +911,9 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 		addModelInfoJSON(queuedJSON, newInstance.LaunchModelInfo())
 		addEffortJSON(queuedJSON, newInstance)
 		addClaudeOptionsJSON(queuedJSON, newInstance)
+		if accountNote != "" && !*jsonOutput && !quietMode {
+			printAccountChoice(newInstance.Account, accountNote)
+		}
 		out.Success(fmt.Sprintf("Queued session: %s (group at cap %d)", newInstance.Title, maxC), queuedJSON)
 		return
 	}
@@ -1141,6 +1141,9 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 		} else {
 			msg += " (message sent)"
 		}
+	}
+	if accountNote != "" && !*jsonOutput && !quietMode {
+		printAccountChoice(newInstance.Account, accountNote)
 	}
 	out.Success(msg, jsonData)
 }

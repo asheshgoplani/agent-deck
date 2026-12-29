@@ -154,7 +154,7 @@ func NewSessionAccountChoice(cfg *UserConfig, groupPath string, parent *Instance
 		}
 		account, note := pickAutoAccount(cfg, instances, time.Now())
 		if account == "" {
-			if fallback, err := ResolveNewSessionAccount(cfg, "claude", groupPath, parent); err == nil && fallback != "" {
+			if fallback, err := ResolveNewSessionAccount(cfg, "claude", groupPath, parent, instances...); err == nil && fallback != "" {
 				return fallback, "auto: no eligible reading, using login fallback"
 			}
 		}
@@ -361,7 +361,7 @@ func claudeSpawnAuthUnknown(cfg *UserConfig) bool {
 // It only applies to the plain "claude" tool: a custom Claude-compatible tool
 // brings its own env and auth. It also leaves the session alone whenever the
 // auth could come from something it cannot see (see claudeSpawnAuthUnknown).
-func ResolveNewSessionAccount(cfg *UserConfig, tool, groupPath string, parent *Instance) (string, error) {
+func ResolveNewSessionAccount(cfg *UserConfig, tool, groupPath string, parent *Instance, instances ...*Instance) (string, error) {
 	if tool != "claude" {
 		return "", nil
 	}
@@ -399,6 +399,10 @@ func ResolveNewSessionAccount(cfg *UserConfig, tool, groupPath string, parent *I
 		}
 	}
 	if len(loggedIn) == 1 {
+		// The ordinary login fallback must not undo an automatic exclusion.
+		if AutoAccountEnabled(cfg) && unavailableAutoLogin(cfg, loggedIn[0], instances, time.Now()) {
+			return "", fmt.Errorf("Claude account %q is blocked or exhausted; pick another account", loggedIn[0])
+		}
 		return loggedIn[0], nil
 	}
 	if len(loggedIn) > 1 {

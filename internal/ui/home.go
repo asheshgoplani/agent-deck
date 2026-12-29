@@ -9903,7 +9903,7 @@ func (h *Home) openLocalNewSessionDialogWithTool(tool string) tea.Cmd {
 	defaultPath := h.getDefaultPathForGroup(groupPath)
 	conductors := h.activeConductorSessions()
 	suggestedParentID := h.suggestConductorParent()
-	h.newDialog.accountSessions = h.instances
+	h.newDialog.accountSessions = h.snapshotInstances()
 	h.newDialog.showInGroup(groupPath, groupName, defaultPath, conductors, suggestedParentID)
 	h.newDialog.presetLabels = toolPillLabelsWithCursor(h.newDialog.presetCommands, h.newDialog.cursorLabel)
 	h.newDialog.SetWhereChoices(newDialogWhereChoicesFromConfig())
