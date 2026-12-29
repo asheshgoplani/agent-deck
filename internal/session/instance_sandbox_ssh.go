@@ -349,13 +349,13 @@ func (i *Instance) launchShellPath() string {
 func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	// Decide on the original launch. Exit-to-shell can strip an exec from
 	// init_script, so the rewritten command may no longer match the builder's.
-	identityMode := i.remoteIdentityMode
-	i.remoteIdentityMode = ""
 	needsBash := i.codexLaunchNeedsBash(cmd)
 
 	// A launch token left pending by an earlier spawn that never replaced
 	// its pane is not this one's.
 	i.pendingLaunchToken, i.launchTokenPending = "", false
+	identityMode := i.remoteIdentityMode
+	i.remoteIdentityMode = ""
 	// Exit-to-shell wrap FIRST, on the bare agent command, so the agent's own
 	// `exec ` launcher is still visible to neutralise and the trailing shell
 	// exec stays the outermost statement before any user-wrapper / bash -c /
