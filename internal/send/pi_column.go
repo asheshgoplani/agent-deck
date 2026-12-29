@@ -27,7 +27,7 @@ func piColumn(content string, after bool) ([]string, bool) {
 		return left, ok && !strings.ContainsAny(left, "│\t")
 	}
 	border, ok := cut(lines[bottom])
-	if !ok || len([]rune(border)) < 8 || strings.Trim(border, "─") != "" {
+	if !ok || len([]rune(border)) < 16 || strings.Trim(border, "─") != "" {
 		return nil, false
 	}
 	width := runewidth.StringWidth(border)
@@ -92,28 +92,4 @@ func piColumnTakes(content string, own *ownText) (bool, bool) {
 		}
 	}
 	return strings.TrimRight(rest, " ") == "", strings.TrimRight(rest, " ") != ""
-}
-
-// A stale plain box cannot authorize input across a partial column redraw.
-func piMixedFrame(content string) bool {
-	lines := strings.Split(strings.TrimRight(content, " \n"), "\n")
-	// A divider in earlier chat does not invalidate a plain box.
-	rules := 0
-	for i := len(lines) - 1; i >= 0; i-- {
-		s := strings.TrimSpace(lines[i])
-		if len([]rune(s)) >= 8 && (strings.Trim(s, "─━═") == "" || piScrollRule.MatchString(s)) {
-			rules++
-			continue
-		}
-		if rules >= 2 && !strings.Contains(s, "│") {
-			break
-		}
-		left, _, divided := strings.Cut(s, "│")
-		border := divided && len([]rune(left)) >= 8 && strings.Trim(left, "─") == ""
-		if border && (rules == 0 || rules >= 2 && strings.Contains(lines[i+1], "│")) ||
-			rules == 0 && strings.HasSuffix(s, "  │") && !piColumnUsage.MatchString(s) {
-			return true
-		}
-	}
-	return false
 }

@@ -125,8 +125,8 @@ func TestPiColumnRedraw(t *testing.T) {
 		t.Errorf("stock footer: %v %q", err, p.sent)
 	}
 	for name, frame := range map[string]string{
-		"two rows":     col + "  \nfirst                           │\nsecond                          │\n" + plain(""),
-		"sidebar text": plain("") + "\n" + col + "Sidebar\n" + blank + "status\n" + col + "info",
+		"two rows":     col + "  \nfirst                           │\nsecond                          │\n" + box,
+		"sidebar text": rule + "\n" + col + "Sidebar\n" + blank + "status\n" + col + "info",
 		"scroll":       "─── ↑ 3 more ───\nmy draft\n" + box,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -142,7 +142,31 @@ func TestPiColumnRedraw(t *testing.T) {
 			t.Errorf("unverifiable body typed: %q", p.sent)
 		}
 	}
-	if piStillHolds(plain(msg)+"\n"+box+footer, squash(msg)) {
+	if piStillHolds(rule+"\n"+msg+"\n"+box+footer, squash(msg)) {
 		t.Error("stale box triggered retry")
+	}
+}
+
+// A stale plain box can be found by the stock reader. It must not be
+// allowed to confirm a message typed using the new divided reader.
+func TestPiDividedToStalePlain(t *testing.T) {
+	fastInput(t)
+	const msg = "check build"
+	const footer = "\n~/work\n0.0%/128k (auto)"
+	rule := strings.Repeat("─", 32)
+	col := rule + "│"
+	row := func(s string) string { return s + strings.Repeat(" ", 32-len(s)) + "│" }
+	box := func(s string) string { return col + "\n" + row(s) + "\n" + col }
+	plain := rule + "\n" + msg + "\n" + rule
+	for _, frame := range []string{
+		plain + "\n" + box("draft"),
+		plain + "\n" + col + "\n" + row("Approve?"),
+		plain + "\n" + row("my draft") + "Sidebar",
+		col + "\n" + row("a") + "\n" + row("b") + "\n" + plain,
+	} {
+		p := &boxPane{before: box("") + footer, after: frame + footer}
+		if err := sendTo(p, "pi", msg); err == nil || len(p.sent) != 1 || p.sent[0] != msg {
+			t.Errorf("layout changed after typing: %q, %v", p.sent, err)
+		}
 	}
 }

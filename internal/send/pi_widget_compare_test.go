@@ -9,6 +9,8 @@ func TestPiStockWidgets(t *testing.T) {
 	fastInput(t)
 	r := strings.Repeat("─", 32)
 	for _, tc := range []struct{ name, prefix, tail string }{
+		{"table with rows", "────────│────────\nx       │value\n", "\n~/work\n0.0%/128k (auto)"},
+		{"padded model", "", "\n~/work\n0.0%/128k (auto)\nmodel  │"},
 		{"padded path", "", "\n~/proj  │  model"},
 		{"footer", "", "\n~/proj\n0.0%/128k (auto)  │"},
 		{"table", "────────│ row\n", "\n~/proj\n0.0%/128k (auto)"},

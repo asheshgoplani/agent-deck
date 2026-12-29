@@ -20,7 +20,7 @@ func PiComposerDraft(raw string, strip func(string) string) (draft string, compo
 			body, ok = piColumn(content, false)
 		}
 	}
-	if !ok || plain && piMixedFrame(content) {
+	if !ok {
 		return "", false
 	}
 	parts := make([]string, 0, len(body))

@@ -50,8 +50,8 @@ func TestPiSidebarComposer(t *testing.T) {
 		"stale before partial":           rule + "\n\n" + rule + "\n" + border + "\n" + row("Approve?") + "\n" + rule,
 		"shifted lower":                  border + "\n" + row("") + "\n" + rule + "─│",
 		"sidebar on border":              border + "request\n" + row("") + "\n" + border,
-		"stale box":                      rule + "\n\n" + rule + "\n" + box("draft"),
-		"stale before incomplete":        rule + "\n\n" + rule + "\n" + border + "\n" + row("Approve?"),
+		"stale box":                      rule + "\n\n" + box("draft"),
+		"stale before incomplete":        rule + "\n\n" + border + "\n" + row("Approve?"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			pane := &boxPane{before: frame + footer, after: box(msg) + footer}
@@ -128,7 +128,7 @@ func TestPiSidebarRedraw(t *testing.T) {
 			// Plain-only frames retain the stock reader's behavior. In
 			// every case a change from divided to plain must stop Enter.
 			var p *boxPane
-			if strings.Contains(makeFrame(""), "│") {
+			if _, _, stock := tmux.PiInputRows(makeFrame("") + footer); !stock && strings.Contains(makeFrame(""), "│") {
 				if draft, ok := PiComposerDraft(makeFrame("")+footer, nil); ok && draft == "" {
 					t.Error("ambiguous draft read as empty")
 				}

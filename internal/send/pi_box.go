@@ -19,7 +19,7 @@ func piBoxTakes(content string, own *ownText) (ok, pending bool) {
 	if !found {
 		return piColumnTakes(content, own)
 	}
-	if piMixedFrame(content) || own != nil && own.piDivided {
+	if own != nil && own.piDivided {
 		return false, false
 	}
 	held := squash(strings.Join(rows, ""))
@@ -51,8 +51,6 @@ func piStillHolds(content, want string) bool {
 	rows, _, found := tmux.PiInputRows(content)
 	if !found {
 		rows, found = piColumn(content, true)
-	} else if piMixedFrame(content) {
-		return false
 	}
 	held := squash(strings.Join(rows, ""))
 	if !found || held == "" || strings.Contains(want, "────") {
@@ -65,7 +63,7 @@ func piStillHolds(content, want string) bool {
 func piRefusal(content string) string {
 	rows, _, found := tmux.PiInputRows(content)
 	switch {
-	case !found && strings.Contains(content, "─│"):
+	case !found && strings.Count(content, "────────│") >= 2:
 		return "not sent: cannot verify an empty divided Pi input box; nothing was typed"
 	case !found:
 		return "not sent: Pi shows no input box, a question may be open in the session; nothing was typed"
