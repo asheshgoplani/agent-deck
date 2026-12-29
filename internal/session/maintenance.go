@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/asheshgoplani/agent-deck/internal/docker"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 )
 
@@ -20,7 +19,6 @@ type MaintenanceResult struct {
 	PrunedLogs       int
 	PrunedBackups    int
 	ArchivedSessions int
-	OrphanContainers int
 	Duration         time.Duration
 }
 
@@ -38,13 +36,11 @@ func RunMaintenance(ctx context.Context) MaintenanceResult {
 	prunedLogs := pruneGeminiLogs(geminiDir)
 	prunedBackups := cleanupDeckBackups(filepath.Join(profileRoot, "profiles"))
 	archivedSessions := archiveBloatedSessions(profileRoot)
-	orphanContainers := cleanupOrphanContainers(ctx)
 
 	return MaintenanceResult{
 		PrunedLogs:       prunedLogs,
 		PrunedBackups:    prunedBackups,
 		ArchivedSessions: archivedSessions,
-		OrphanContainers: orphanContainers,
 		Duration:         time.Since(start),
 	}
 }
@@ -245,62 +241,4 @@ func archiveBloatedSessions(baseDir string) int {
 	}
 
 	return archived
-}
-
-// cleanupOrphanContainers removes stopped agent-deck containers.
-// Running containers are left alone — they may belong to active sessions.
-//
-// Safety: stopped containers are safe to remove because ensureContainerRunning
-// performs create+start atomically (a container is never left in a created-but-
-// not-started state intentionally), container names are derived from session IDs
-// (not persisted independently), and running containers are always skipped.
-func cleanupOrphanContainers(parent context.Context) int {
-	if !docker.IsDockerAvailable() {
-		return 0
-	}
-
-	dockerCfg := GetDockerSettings()
-	if !dockerCfg.GetAutoCleanup() {
-		return 0
-	}
-
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-	defer cancel()
-
-	names, err := docker.ListManagedContainers(ctx)
-	if err != nil {
-		maintLog.Warn("orphan_container_list_failed", slog.String("error", err.Error()))
-		return 0
-	}
-
-	removed := 0
-	for _, name := range names {
-		// Per-container timeout prevents one slow Docker call from consuming
-		// the entire budget and skipping remaining containers.
-		perCtx, perCancel := context.WithTimeout(ctx, 5*time.Second)
-		ctr := docker.FromName(name)
-		running, err := ctr.IsRunning(perCtx)
-		if err != nil {
-			perCancel()
-			maintLog.Warn("orphan_container_check_failed",
-				slog.String("container", name), slog.String("error", err.Error()))
-			continue
-		}
-		if running {
-			perCancel()
-			continue // Active session — leave it alone.
-		}
-		if err := ctr.Remove(perCtx, false); err != nil {
-			perCancel()
-			maintLog.Warn("orphan_container_remove_failed",
-				slog.String("container", name), slog.String("error", err.Error()))
-			continue
-		}
-		perCancel()
-		removeSandboxSeedDir(name)
-		maintLog.Info("orphan_container_removed", slog.String("container", name))
-		removed++
-	}
-
-	return removed
 }

@@ -4221,9 +4221,6 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if r.ArchivedSessions > 0 {
 			parts = append(parts, fmt.Sprintf("%d sessions archived", r.ArchivedSessions))
 		}
-		if r.OrphanContainers > 0 {
-			parts = append(parts, fmt.Sprintf("%d orphan containers removed", r.OrphanContainers))
-		}
 		if len(parts) > 0 {
 			h.maintenanceMsg = "Maintenance: " + strings.Join(parts, ", ") + fmt.Sprintf(" (%s)", r.Duration.Round(time.Millisecond))
 			h.maintenanceMsgTime = time.Now()
