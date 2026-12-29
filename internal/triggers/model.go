@@ -104,7 +104,7 @@ func Build(rows []statedb.TriggerRow, stats map[string]*statedb.TriggerStats, re
 		switch {
 		case r.Pushed && r.Scanned:
 			v.Origin = "push+scan"
-		case r.Scanned:
+		case r.Scanned || !r.Pushed: // includes a scan-only mute retained without a unit
 			v.Origin = "scan"
 		default:
 			v.Origin = "push"
