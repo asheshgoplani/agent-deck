@@ -127,15 +127,14 @@ func exportClaudeContext(inst *Instance, maxBytes int, portable bool) (*ContextE
 	if !inst.TranscriptIsResolvableLocally() {
 		return nil, fmt.Errorf("session %q is remote; transcript is not locally readable", inst.Title)
 	}
+	var copies []TranscriptCandidate
+	var err error
 	if portable {
-		if err := CheckClaudeHandoffSource(inst); err != nil {
-			return nil, err
-		}
+		copies, _, err = claudeHandoffCopies(inst, "", true)
 	}
-	// The transcript may sit under any of the project keys Claude Code uses
-	// for this working directory (typed, /private alias, realpath); export the
-	// newest copy rather than failing when the typed key is empty.
-	copies, err := claudeExactTranscriptCopies(inst)
+	if copies == nil && err == nil {
+		copies, err = claudeExactTranscriptCopies(inst)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -614,40 +613,79 @@ func boundedContextPayload(data []byte, maxBytes int) ([]byte, bool) {
 
 var errClaudeStoreMoved = errors.New("Claude account directory changed")
 
-// CheckClaudeHandoffSource guards operations that can only read the configured
-// store. Only switch-account can reconcile a live writer across a stop.
-func CheckClaudeHandoffSource(inst *Instance) error {
-	if inst.Account == "" || inst.ClaudeSessionID == "" || !inst.TranscriptIsResolvableLocally() || !nativeSwitchRunning(inst) {
-		return nil
+// ClaudeMigrationSource returns an empty source when the requested account
+// already owns the live transcript. Copying back could overwrite later turns.
+func ClaudeMigrationSource(inst *Instance, account string) (string, error) {
+	_, skip, err := claudeHandoffCopies(inst, account, false)
+	if skip || err != nil {
+		return "", err
 	}
-	configured, err := switchSourceClaudeDir(nil, inst)
-	if err != nil {
-		return err
-	}
-	live := offAccountClaudeDir(inst, configured)
-	if live == "" || sharedClaudeProjectsRoot(live, configured) != "" {
-		return nil
-	}
-	if onlyConfiguredClaudeCopy(inst, live, configured) {
-		return nil
-	}
-	return fmt.Errorf("%w: Claude is running in %q but the account now uses %q; restore the original config_dir or synchronize the transcript and run session switch-account %s %s before retrying", errClaudeStoreMoved, live, configured, inst.ID, inst.Account)
+	return GetClaudeConfigDirForInstance(inst), nil
 }
 
-// A folder rename can leave the configured store as the only copy.
-func onlyConfiguredClaudeCopy(inst *Instance, live, configured string) bool {
-	keys := claudeProjectKeyCandidates(inst.EffectiveWorkingDir())
-	if !validClaudeSessionIDForPath(inst.ClaudeSessionID) || len(keys) == 0 || !filepath.IsAbs(live) {
-		return false
+func claudeHandoffCopies(inst *Instance, account string, portable bool) ([]TranscriptCandidate, bool, error) {
+	if inst.Account == "" || inst.ClaudeSessionID == "" || !inst.TranscriptIsResolvableLocally() || !nativeSwitchRunning(inst) {
+		return nil, false, nil
 	}
+	cfg, err := LoadUserConfig()
+	if err != nil {
+		return nil, false, err
+	}
+	configured, sourceErr := switchSourceClaudeDir(cfg, inst)
+	live := offAccountClaudeDir(inst, GetClaudeConfigDirForInstance(inst))
+	if live == "" {
+		return nil, false, sourceErr
+	}
+	target := cfg.GetProfileClaudeConfigDir(account)
+	if !portable && (sameConfigDir(live, target) || target != "" && sharedClaudeProjectsRoot(live, target) != "") {
+		return nil, true, nil
+	}
+	keys := claudeProjectKeyCandidates(inst.EffectiveWorkingDir())
 	root := claudeProjectsRoot(live)
 	if root == "" {
 		root = filepath.Join(live, "projects")
 	}
-	old, err := claudeTranscriptFilesFromProjects(root, keys, inst.ClaudeSessionID, "running")
-	if err != nil || len(old) != 0 {
-		return false
+	fail := fmt.Errorf("%w: Claude is running in %q but the account now uses %q; restore the original config_dir or synchronize the transcript and run session switch-account %s %s before retrying", errClaudeStoreMoved, live, configured, inst.ID, inst.Account)
+	if !validClaudeSessionIDForPath(inst.ClaudeSessionID) || len(keys) == 0 || !filepath.IsAbs(live) {
+		return nil, false, fail
+	}
+	old, err := claudeTranscriptCopiesFromProjects(root, keys, inst.ClaudeSessionID, "running")
+	if err != nil {
+		return nil, false, fail
+	}
+	if len(old) == 0 {
+		return nil, false, sourceErr
+	}
+	if configured != "" && sharedClaudeProjectsRoot(live, configured) != "" {
+		return old, false, nil
 	}
 	current, err := claudeTranscriptCopies(configured, keys, inst.ClaudeSessionID, "configured")
-	return err == nil && len(current) > 0
+	if err != nil {
+		return nil, false, fail
+	}
+	// A portable export can read either store. Migration reads only the
+	// configured project key. Never pick one branch of divergent history.
+	all := append(old, current...)
+	candidates := current
+	if portable {
+		candidates = all
+	}
+	for _, candidate := range candidates {
+		if !portable && candidate.ProjectKey != ConvertToClaudeDirName(inst.ProjectPath) {
+			continue
+		}
+		complete := true
+		for _, other := range all {
+			if other.SHA256 != candidate.SHA256 {
+				if ok, _ := strictBytePrefix(other.Path, candidate.Path); !ok {
+					complete = false
+					break
+				}
+			}
+		}
+		if complete {
+			return []TranscriptCandidate{candidate}, false, nil
+		}
+	}
+	return nil, false, fail
 }

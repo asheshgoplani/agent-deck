@@ -708,12 +708,13 @@ func handleSessionSet(profile string, args []string) {
 	// account's config dir before SetField mutates resolution.
 	var preAccountConfigDir string
 	if field == session.FieldAccount && inst.Tool == "claude" {
-		if err := session.CheckClaudeHandoffSource(inst); err != nil {
+		source, err := session.ClaudeMigrationSource(inst, value)
+		if err != nil {
 			out.Error(err.Error(), ErrCodeInvalidOperation)
 			exitCLI(1)
 			return
 		}
-		preAccountConfigDir = session.GetClaudeConfigDirForInstance(inst)
+		preAccountConfigDir = source
 	}
 
 	// Delegate to session.SetField so CLI and TUI share validation. The

@@ -16,7 +16,7 @@ func TestMovedAccountBeforeHandoff(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("live pane process environment")
 	}
-	for _, verb := range []string{"set", "switch"} {
+	for _, verb := range []string{"older", "missing", "different", "switch-divergent", "identical", "extended", "empty", "undo", "undo-later", "undo-empty", "rename", "alias", "switch", "switch-after-set", "switch-extended", "dangling"} {
 		t.Run(verb, func(t *testing.T) {
 			home := intendedSwitchHome(t)
 			project := filepath.Join(home, "proj")
@@ -34,8 +34,14 @@ func TestMovedAccountBeforeHandoff(t *testing.T) {
 				return path
 			}
 			first := turn("one")
-			live := write(old, first+turn("two"))
-			short := write(next, first)
+			body := first + turn("two")
+			if verb == "undo-empty" || verb == "empty" {
+				body = ""
+			}
+			live := filepath.Join(old, "projects", session.ConvertToClaudeDirName(project), sid+".jsonl")
+			if body != "" {
+				write(old, body)
+			}
 			bin := filepath.Join(home, "bin")
 			require.NoError(t, os.MkdirAll(bin, 0700))
 			require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte(`#!/bin/bash
@@ -58,20 +64,83 @@ esac
 			cfg := filepath.Join(home, ".agent-deck", "config.toml")
 			b, err := os.ReadFile(cfg)
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(cfg, []byte(strings.ReplaceAll(string(b), old, next)), 0600))
-			if verb == "set" {
-				out, code = cli("session", "set", id, "account", "personal")
-			} else {
+			target := "personal"
+			personal := filepath.Join(home, ".claude-"+target)
+			config := strings.ReplaceAll(string(b), old, next)
+			want := body
+			switch verb {
+			case "older", "switch":
+				write(next, first)
+			case "different", "switch-divergent":
+				write(next, turn("other"))
+			case "identical":
+				write(next, body)
+			case "extended", "switch-extended":
+				want += turn("three")
+				write(next, want)
+			case "undo", "undo-later", "undo-empty", "switch-after-set":
+				runSetOK(t, home, id, "account", target)
+				target = account
+				config = string(b)
+				if verb == "undo-later" || verb == "switch-after-set" {
+					body += turn("three")
+					want = body
+					write(old, body)
+				}
+			case "rename", "alias":
+				target = "job"
+				config = strings.ReplaceAll(string(b), "profiles.work.", "profiles.job.")
+				if verb == "alias" {
+					require.NoError(t, os.Symlink(old, next))
+					config = strings.ReplaceAll(config, old, next)
+				}
+			case "dangling":
+				require.NoError(t, os.Rename(old, next))
+				require.NoError(t, os.Symlink(filepath.Join(home, "absent"), old))
+			}
+			require.NoError(t, os.WriteFile(cfg, []byte(config), 0600))
+			if strings.HasPrefix(verb, "switch") {
 				out, code = cli("session", "switch", id, "--to-harness", "codex", "--confirm-context-loss", "--no-start")
+			} else {
+				out, code = cli("session", "set", id, "account", target)
 			}
-			require.NotZero(t, code, out)
-			for _, s := range []string{old, next, "switch-account"} {
-				require.Contains(t, out, s)
+			switch verb {
+			case "older", "missing", "different", "switch-divergent", "dangling":
+				require.NotZero(t, code, out)
+				require.Contains(t, out, old)
+				require.Contains(t, out, next)
+				require.Contains(t, out, "switch-account")
+			case "switch", "switch-after-set", "switch-extended":
+				require.Zero(t, code, out)
+				found := false
+				require.NoError(t, filepath.Walk(home, func(path string, info os.FileInfo, err error) error {
+					if err == nil && info.Name() == "portable-context.txt" {
+						data, err := os.ReadFile(path)
+						require.NoError(t, err)
+						last := "two"
+						if verb != "switch" {
+							last = "three"
+						}
+						require.Contains(t, string(data), last)
+						found = true
+					}
+					return err
+				}))
+				require.True(t, found)
+			default:
+				require.Zero(t, code, out)
+				if target == "personal" && want != "" {
+					got, err := os.ReadFile(filepath.Join(personal, "projects", session.ConvertToClaudeDirName(project), sid+".jsonl"))
+					require.NoError(t, err)
+					require.Equal(t, want, string(got))
+				} else {
+					require.NotContains(t, out, "Conversation migrated")
+				}
 			}
-			for p, want := range map[string]string{live: first + turn("two"), short: first} {
-				got, err := os.ReadFile(p)
+			if verb != "dangling" && body != "" {
+				got, err := os.ReadFile(live)
 				require.NoError(t, err)
-				require.Equal(t, want, string(got))
+				require.Equal(t, body, string(got))
 			}
 		})
 	}
