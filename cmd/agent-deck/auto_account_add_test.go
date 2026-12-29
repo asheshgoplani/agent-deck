@@ -40,12 +40,12 @@ func TestAutoAccountAddSkipsDeletedLogin(t *testing.T) {
 			writeTestConfig(t, home, `[claude]
 default_account = "auto"
 [profiles.work.claude]
-config_dir = "~/.claude-work"
+config_dir = "~/.claude-example"
 [profiles.old.claude]
 config_dir = "~/.claude-old"
 `)
-			_ = os.MkdirAll(filepath.Join(home, ".claude-work"), 0o755)
-			_ = os.WriteFile(filepath.Join(home, ".claude-work", ".credentials.json"), []byte(`{"claudeAiOauth":{}}`), 0o600)
+			_ = os.MkdirAll(filepath.Join(home, ".claude-example"), 0o755)
+			_ = os.WriteFile(filepath.Join(home, ".claude-example", ".credentials.json"), []byte(`{"claudeAiOauth":{}}`), 0o600)
 			p := filepath.Join(home, "project")
 			_ = os.MkdirAll(p, 0o755)
 			so, se, code := runAgentDeck(t, home, "add", p, "--no-parent", "-t", "x", "-c", "claude", "--json")
