@@ -127,13 +127,14 @@ func exportClaudeContext(inst *Instance, maxBytes int, portable bool) (*ContextE
 	if !inst.TranscriptIsResolvableLocally() {
 		return nil, fmt.Errorf("session %q is remote; transcript is not locally readable", inst.Title)
 	}
-	var copies []TranscriptCandidate
-	var err error
+	copies, err := claudeExactTranscriptCopies(inst)
 	if portable {
-		copies, _, err = claudeHandoffCopies(inst, "", true)
-	}
-	if copies == nil && err == nil {
-		copies, err = claudeExactTranscriptCopies(inst)
+		if live, running := runningClaudeCopies(inst, GetClaudeConfigDirForInstance(inst), inst.ClaudeSessionID, inst.EffectiveWorkingDir(), err != nil); len(running) > 0 {
+			copies, err = completeClaudeHistory(running, copies)
+			if err != nil {
+				return nil, fmt.Errorf("%w: histories in %q and %q diverge. Reconcile them before session switch-account", errClaudeStoreMoved, live, GetClaudeConfigDirForInstance(inst))
+			}
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -613,79 +614,80 @@ func boundedContextPayload(data []byte, maxBytes int) ([]byte, bool) {
 
 var errClaudeStoreMoved = errors.New("Claude account directory changed")
 
-// ClaudeMigrationSource returns an empty source when the requested account
-// already owns the live transcript. Copying back could overwrite later turns.
-func ClaudeMigrationSource(inst *Instance, account string) (string, error) {
-	_, skip, err := claudeHandoffCopies(inst, account, false)
-	if skip || err != nil {
-		return "", err
+func runningClaudeCopies(inst *Instance, target, id, wd string, fallback bool) (string, []TranscriptCandidate) {
+	if !validClaudeSessionIDForPath(id) || !inst.TranscriptIsResolvableLocally() || !nativeSwitchRunning(inst) {
+		return "", nil
 	}
-	return GetClaudeConfigDirForInstance(inst), nil
-}
-
-func claudeHandoffCopies(inst *Instance, account string, portable bool) ([]TranscriptCandidate, bool, error) {
-	if inst.Account == "" || inst.ClaudeSessionID == "" || !inst.TranscriptIsResolvableLocally() || !nativeSwitchRunning(inst) {
-		return nil, false, nil
+	live := offAccountClaudeDir(inst, target)
+	if live == "" && fallback {
+		live = findClaudeDir(inst, "")
 	}
-	cfg, err := LoadUserConfig()
-	if err != nil {
-		return nil, false, err
+	if !filepath.IsAbs(live) {
+		return "", nil
 	}
-	configured, sourceErr := switchSourceClaudeDir(cfg, inst)
-	live := offAccountClaudeDir(inst, GetClaudeConfigDirForInstance(inst))
-	if live == "" {
-		return nil, false, sourceErr
-	}
-	target := cfg.GetProfileClaudeConfigDir(account)
-	if !portable && (sameConfigDir(live, target) || target != "" && sharedClaudeProjectsRoot(live, target) != "") {
-		return nil, true, nil
-	}
-	keys := claudeProjectKeyCandidates(inst.EffectiveWorkingDir())
 	root := claudeProjectsRoot(live)
 	if root == "" {
 		root = filepath.Join(live, "projects")
 	}
-	fail := fmt.Errorf("%w: Claude is running in %q but the account now uses %q; restore the original config_dir or synchronize the transcript and run session switch-account %s %s before retrying", errClaudeStoreMoved, live, configured, inst.ID, inst.Account)
-	if !validClaudeSessionIDForPath(inst.ClaudeSessionID) || len(keys) == 0 || !filepath.IsAbs(live) {
-		return nil, false, fail
-	}
-	old, err := claudeTranscriptCopiesFromProjects(root, keys, inst.ClaudeSessionID, "running")
-	if err != nil {
-		return nil, false, fail
-	}
-	if len(old) == 0 {
-		return nil, false, sourceErr
-	}
-	if configured != "" && sharedClaudeProjectsRoot(live, configured) != "" {
-		return old, false, nil
-	}
-	current, err := claudeTranscriptCopies(configured, keys, inst.ClaudeSessionID, "configured")
-	if err != nil {
-		return nil, false, fail
-	}
-	// A portable export can read either store. Migration reads only the
-	// configured project key. Never pick one branch of divergent history.
-	all := append(old, current...)
-	candidates := current
-	if portable {
-		candidates = all
-	}
-	for _, candidate := range candidates {
-		if !portable && candidate.ProjectKey != ConvertToClaudeDirName(inst.ProjectPath) {
-			continue
-		}
-		complete := true
-		for _, other := range all {
-			if other.SHA256 != candidate.SHA256 {
-				if ok, _ := strictBytePrefix(other.Path, candidate.Path); !ok {
-					complete = false
-					break
-				}
+	copies, _ := claudeTranscriptCopiesFromProjects(root, claudeProjectKeyCandidates(wd), id, "running")
+	return live, copies
+}
+
+func coversClaudeHistory(candidate TranscriptCandidate, copies []TranscriptCandidate) bool {
+	for _, other := range copies {
+		if other.SHA256 != candidate.SHA256 {
+			if ok, _ := strictBytePrefix(other.Path, candidate.Path); !ok {
+				return false
 			}
 		}
-		if complete {
-			return []TranscriptCandidate{candidate}, false, nil
+	}
+	return true
+}
+
+func completeClaudeHistory(live, configured []TranscriptCandidate) ([]TranscriptCandidate, error) {
+	all := append(live, configured...)
+	for _, candidate := range all {
+		if coversClaudeHistory(candidate, all) {
+			return []TranscriptCandidate{candidate}, nil
 		}
 	}
-	return nil, false, fail
+	return nil, errClaudeStoreMoved
+}
+
+// ClaudeAccountWarning checks the destination after the normal account edit.
+func ClaudeAccountWarning(inst *Instance) string {
+	f := inst.DisplayFieldsThreadSafe()
+	target := GetClaudeConfigDirForFields(inst, f)
+	wd := f.ProjectPath
+	if inst.MultiRepoEnabled && inst.MultiRepoTempDir != "" {
+		wd = inst.MultiRepoTempDir
+	}
+	live, running := runningClaudeCopies(inst, target, f.ClaudeSessionID, wd, false)
+	if len(running) == 0 || sharedClaudeProjectsRoot(live, target) != "" {
+		return ""
+	}
+	carried, _ := claudeTranscriptCopies(target, claudeProjectKeyCandidates(wd), f.ClaudeSessionID, "destination")
+	for _, candidate := range carried {
+		if coversClaudeHistory(candidate, running) {
+			return ""
+		}
+	}
+	return fmt.Sprintf("The running conversation in %q may have turns missing from %q. Preserve the running copy before restart, then use session switch-account.", live, target)
+}
+
+// MigrateClaudeAccount keeps the normal account edit, including its backup.
+// Undo can replace the live file itself, so compare that backup before reporting.
+func MigrateClaudeAccount(inst *Instance, src, dst string) (string, string, error) {
+	var backup string
+	path, _, err := migrateConversationFromSized(inst, src, dst, &backup)
+	if backup != "" && sameConfigDir(offAccountClaudeDir(inst, src), dst) {
+		if ok, _ := strictBytePrefix(backup, path); !ok {
+			a, ea := sha256File(backup)
+			b, eb := sha256File(path)
+			if ea == nil && eb == nil && a != b {
+				return path, fmt.Sprintf("The copy from %q may lack turns from %q. Preserve the backup %q before restart, then use session switch-account.", src, dst, backup), err
+			}
+		}
+	}
+	return path, ClaudeAccountWarning(inst), err
 }

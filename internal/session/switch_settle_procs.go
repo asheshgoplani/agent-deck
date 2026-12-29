@@ -319,6 +319,9 @@ func liveOffAccount(inst *Instance, accountDir string) string {
 	if inst == nil || accountDir == "" {
 		return ""
 	}
+	return findClaudeDir(inst, accountDir)
+}
+func findClaudeDir(inst *Instance, accountDir string) string {
 	procs := NewHostSettleProcReader()
 	if procs == nil {
 		return ""
@@ -343,7 +346,7 @@ func liveOffAccount(inst *Instance, accountDir string) string {
 		live := procs.Env(pid, "CLAUDE_CONFIG_DIR")
 		// An unset or unreadable variable on a wrapper does not identify
 		// the store used by the Claude process behind it.
-		if live != "" && !settleRunsOnAccount(live, accountDir) {
+		if live != "" && (accountDir == "" || !settleRunsOnAccount(live, accountDir)) {
 			return live
 		}
 	}

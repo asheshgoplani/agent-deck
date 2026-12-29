@@ -45,6 +45,10 @@ func MigrateConversationFrom(inst *Instance, srcConfigDir, targetConfigDir strin
 // so the written size can be smaller than the source; callers that verify
 // the target afterwards must compare against this value, not the source.
 func MigrateConversationFromSized(inst *Instance, srcConfigDir, targetConfigDir string) (string, int64, error) {
+	return migrateConversationFromSized(inst, srcConfigDir, targetConfigDir, nil)
+}
+
+func migrateConversationFromSized(inst *Instance, srcConfigDir, targetConfigDir string, backup *string) (string, int64, error) {
 	if inst == nil {
 		return "", 0, fmt.Errorf("nil instance")
 	}
@@ -220,6 +224,9 @@ func MigrateConversationFromSized(inst *Instance, srcConfigDir, targetConfigDir 
 		if err := copyDirVerified(srcSubagentDir, dstSubagentDir); err != nil {
 			return "", 0, fmt.Errorf("copy subagent dir: %w", err)
 		}
+	}
+	if backup != nil {
+		*backup = bak
 	}
 	return dstFile, written, nil
 }

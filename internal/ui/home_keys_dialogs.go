@@ -1299,12 +1299,16 @@ func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// chain). Only a named target goes through the switch flow; the empty
 		// value stays in the ordinary field loop below.
 		accountSwitch := ""
+		clearingAccount := false
 		switchHarness := ""
 		switchAccount := false
 		// #3639: the stored tool, read under the session's lock: it decides
 		// whether the save switches harness.
 		instTool := h.actionTool(inst)
 		for _, c := range changes {
+			if c.Field == session.FieldAccount {
+				clearingAccount = strings.TrimSpace(c.Value) == ""
+			}
 			if c.Field == session.FieldAccount && strings.TrimSpace(c.Value) != "" {
 				accountSwitch, switchAccount = c.Value, true
 			}
@@ -1434,6 +1438,15 @@ func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if switchAccount {
 			h.resumingSessions[sessionID] = time.Now()
 			return h, h.switchSessionAccount(sessionID, accountSwitch)
+		}
+
+		// Named accounts use the transactional switch. Clearing the override
+		// leaves the current pane on its original account until restart.
+		if clearingAccount && instTool == "claude" {
+			if warning := session.ClaudeAccountWarning(inst); warning != "" {
+				h.setError(errors.New(warning))
+				return h, nil
+			}
 		}
 
 		// Auto-restart on restart-required edits — Tool/Skip/Auto/ExtraArgs

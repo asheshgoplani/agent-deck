@@ -708,13 +708,7 @@ func handleSessionSet(profile string, args []string) {
 	// account's config dir before SetField mutates resolution.
 	var preAccountConfigDir string
 	if field == session.FieldAccount && inst.Tool == "claude" {
-		source, err := session.ClaudeMigrationSource(inst, value)
-		if err != nil {
-			out.Error(err.Error(), ErrCodeInvalidOperation)
-			exitCLI(1)
-			return
-		}
-		preAccountConfigDir = source
+		preAccountConfigDir = session.GetClaudeConfigDirForInstance(inst)
 	}
 
 	// Delegate to session.SetField so CLI and TUI share validation. The
@@ -755,9 +749,14 @@ func handleSessionSet(profile string, args []string) {
 	// Copy the conversation into the new account's config dir so the
 	// restart-required switch resumes with full context. Copy-only; a fresh
 	// session (no conversation yet) is not an error.
+	var historyWarning string
 	if preAccountConfigDir != "" {
 		targetDir := session.GetClaudeConfigDirForInstance(inst)
-		if migrated, merr := session.MigrateConversationFrom(inst, preAccountConfigDir, targetDir); merr != nil {
+		migrated, warning, merr := session.MigrateClaudeAccount(inst, preAccountConfigDir, targetDir)
+		historyWarning = warning
+		if historyWarning != "" {
+			fmt.Fprintln(os.Stderr, "Warning:", historyWarning)
+		} else if merr != nil {
 			if !errors.Is(merr, session.ErrNoConversation) {
 				fmt.Fprintf(os.Stderr, "Warning: account set, but conversation not migrated: %v\n", merr)
 			}
@@ -790,6 +789,9 @@ func handleSessionSet(profile string, args []string) {
 		"field":     field,
 		"old_value": oldValue,
 		"new_value": value,
+	}
+	if historyWarning != "" {
+		result["warning"] = historyWarning
 	}
 	if rec := inst.ActiveIntendedSwitchJSON(time.Now()); rec != nil {
 		result["intended_switch"] = rec
