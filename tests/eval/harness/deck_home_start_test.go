@@ -18,6 +18,8 @@ func TestSeparateDeckStartup(t *testing.T) {
 		args       []string
 		want       string
 	}{
+		{"socket alias", "deck", []string{"add", "-socket-name=outside"}, "not supported with AGENT_DECK_HOME yet"},
+		{"unknown", "deck", []string{"nonexistent-command"}, "unknown command"},
 		{"relative", "relative", []string{"status", "--json"}, "absolute"},
 		{"nested", "missing/deck", []string{"status", "--json"}, "AGENT_DECK_HOME"},
 		{"overlap", ".agent-deck", []string{"status", "--json"}, "AGENT_DECK_HOME"},
@@ -63,6 +65,25 @@ func TestSeparateDeckStatusIsolated(t *testing.T) {
 	for _, dir := range []string{".agent-deck", ".config/agent-deck", ".cache/agent-deck", ".local/share/agent-deck"} {
 		if _, err := os.Lstat(filepath.Join(home, dir)); !os.IsNotExist(err) {
 			t.Errorf("created ordinary path %s", dir)
+		}
+	}
+}
+
+func TestSeparateDeckInformation(t *testing.T) {
+	bin, err := buildAgentDeck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range []string{"help", "--help", "version", "--version"} {
+		home := t.TempDir()
+		cmd := exec.CommandContext(t.Context(), bin, arg)
+		cmd.Dir = home
+		cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "AGENT_DECK_HOME=" + filepath.Join(home, "absent"), "AGENTDECK_SKIP_UPDATE_CHECK=1"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s: %v %.140s", arg, err, out)
+		}
+		if files, err := os.ReadDir(home); err != nil || len(files) != 0 {
+			t.Errorf("%s changed home: %v %v", arg, files, err)
 		}
 	}
 }

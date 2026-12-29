@@ -99,7 +99,7 @@ func TestMigratePathsCommand_HelpExitsSuccess(t *testing.T) {
 
 // Under AGENT_DECK_HOME the legacy and XDG roots are one directory, so there
 // is nothing to copy and no XDG root to pin.
-func TestMigratePathsCommand_AgentDeckHomeHasNothingToMigrate(t *testing.T) {
+func TestMigratePathsCommand_AgentDeckHomeRefused(t *testing.T) {
 	setupMigratePathsCommandHome(t)
 	deck := filepath.Join(t.TempDir(), "deck")
 	t.Setenv("AGENT_DECK_HOME", deck)
@@ -108,11 +108,11 @@ func TestMigratePathsCommand_AgentDeckHomeHasNothingToMigrate(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	if code := runMigratePaths(nil, &stdout, &stderr); code != 0 {
+	if code := runMigratePaths(nil, &stdout, &stderr); code != 1 {
 		t.Fatalf("runMigratePaths exit = %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
 	}
-	if want := "AGENT_DECK_HOME is set"; !strings.Contains(stdout.String(), want) {
-		t.Fatalf("output missing %q:\n%s", want, stdout.String())
+	if want := "not supported with AGENT_DECK_HOME yet"; !strings.Contains(stderr.String(), want) {
+		t.Fatalf("output missing %q:\n%s", want, stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(deck, "profiles", ".active-root")); !os.IsNotExist(err) {
 		t.Fatalf("migrate-paths pinned an XDG root inside AGENT_DECK_HOME, stat err=%v", err)

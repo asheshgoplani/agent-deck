@@ -50,9 +50,9 @@ func runMigratePaths(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	if home, ok := agentpaths.HomeOverride(); ok {
-		fmt.Fprintf(stdout, "%s is set: config, data and cache all live in %s; nothing to migrate\n", agentpaths.HomeEnv, home)
-		return 0
+	if _, ok := agentpaths.HomeOverride(); ok {
+		fmt.Fprintln(stderr, "migrate-paths is", homeUnsupported)
+		return 1
 	}
 
 	legacyDir, err := agentpaths.LegacyDir()

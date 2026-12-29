@@ -159,6 +159,9 @@ func TestHomeOverride_MigrationHasNothingToDo(t *testing.T) {
 }
 
 func TestHomeOverridePrepare(t *testing.T) {
+	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
+		t.Setenv(key, "")
+	}
 	home := setupHome(t)
 	seedGlobalDeck(t, home)
 	root := filepath.Join(home, "new deck ")
@@ -197,5 +200,23 @@ func TestHomeOverridePrepare(t *testing.T) {
 		if PrepareHome(true) == nil {
 			t.Fatalf("overlap allowed: %s", bad)
 		}
+	}
+}
+
+func TestHomeOverrideTrailingSlash(t *testing.T) {
+	home := setupHome(t)
+	dir := filepath.Join(home, "new")
+	t.Setenv(HomeEnv, dir+"//")
+	if err := PrepareHome(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestHomeOverrideSocketLength(t *testing.T) {
+	t.Setenv(HomeEnv, t.TempDir())
+	if len(HomeSocket())+49+len("/tmux-10000/") > 103 {
+		t.Fatal("socket too long for macOS")
 	}
 }

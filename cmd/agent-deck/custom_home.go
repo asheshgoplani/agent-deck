@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
+	"github.com/asheshgoplani/agent-deck/internal/update"
 )
 
 const homeUnsupported = "not supported with AGENT_DECK_HOME yet"
@@ -23,9 +25,24 @@ func prepareCustomHome(raw []string) error {
 	}
 	if len(args) > 0 {
 		switch args[0] {
+		case "help", "--help", "-h", "version", "--version", "-v":
+			if !filepath.IsAbs(os.Getenv(agentpaths.HomeEnv)) {
+				return fmt.Errorf("AGENT_DECK_HOME must be absolute. Set it with export AGENT_DECK_HOME=\"$HOME/my-deck\"")
+			}
+			if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+				printHelp()
+			} else if len(args) > 1 && args[1] == "--json" {
+				writeVersionJSONWith(os.Stdout, Version, func(string) (*update.UpdateInfo, error) { return nil, nil })
+			} else {
+				fmt.Printf("Agent Deck v%s\n", Version)
+			}
+			os.Exit(0)
 		case "update", "uninstall", "migrate-paths", "remote", "remote-agent", "daemon", "conductor", "notify-daemon", "watcher", "orders", "system", "web", "connect":
 			return fmt.Errorf("%s is %s", args[0], homeUnsupported)
 		}
+	}
+	if len(args) > 0 && !commandRegistry[args[0]] && !strings.HasPrefix(args[0], "-") {
+		return fmt.Errorf("unknown command %q", args[0])
 	}
 	create := true
 	for _, arg := range args {
@@ -36,7 +53,7 @@ func prepareCustomHome(raw []string) error {
 		switch flag {
 		case "--dry-run", "-dry-run", "--help", "-h":
 			create = false
-		case "--sandbox", "-sandbox", "--ssh", "-ssh", "--remote", "-remote", "--tmux-socket", "-tmux-socket", "--socket-name":
+		case "--sandbox", "-sandbox", "--ssh", "-ssh", "--remote", "-remote", "--tmux-socket", "-tmux-socket", "--socket-name", "-socket-name":
 			return fmt.Errorf("%s is %s", flag, homeUnsupported)
 		}
 	}

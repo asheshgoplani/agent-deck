@@ -12,6 +12,9 @@ import (
 
 // Resolve existing links even when the last components are absent.
 func physicalPath(path string) (string, error) {
+	if path != "/" {
+		path = strings.TrimRight(path, "/")
+	}
 	var tail string
 	for {
 		if _, err := os.Lstat(path); err == nil {
@@ -70,15 +73,18 @@ func PrepareHome(create bool) error {
 	if err != nil {
 		return err
 	}
+	if err = ensureSafeForTest(dir); err != nil {
+		return err
+	}
 	if err = checkSeparate(dir); err != nil {
 		return err
 	}
-	info, err := os.Stat(dir)
+	info, err := os.Lstat(dir)
 	if os.IsNotExist(err) && create {
 		if err = os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
 			return err
 		}
-		info, err = os.Stat(dir)
+		info, err = os.Lstat(dir)
 	}
 	if err != nil {
 		return err
@@ -90,12 +96,12 @@ func PrepareHome(create bool) error {
 	return os.Setenv(HomeEnv, dir)
 }
 
-// A full digest in 43 portable characters leaves room for Darwin's socket path.
+// A 192-bit prefix in 32 portable characters leaves room for Darwin's socket path.
 func HomeSocket() string {
 	dir, ok := HomeOverride()
 	if !ok {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(dir))
-	return "ad-" + base64.RawURLEncoding.EncodeToString(sum[:])
+	return "ad-" + base64.RawURLEncoding.EncodeToString(sum[:24])
 }
