@@ -994,6 +994,22 @@ func (h *Home) pollRemoteHeld(name string, rc session.RemoteConfig, runner remot
 		}()
 	}
 
+	// #3729: when a fire-and-forget update nudge is pending for this remote,
+	// ride this poll to read a bounded tail of the remote's update.log and
+	// record the remote's own outcome in remote-nudges.json instead of
+	// leaving "nudged" marked ok blindly.
+	if logFetcher, ok := runner.(session.RemoteUpdateLogFetcher); ok {
+		if _, pending := session.PendingRemoteNudge(name, time.Now()); pending {
+			side.Add(1)
+			go func() {
+				defer side.Done()
+				logCtx, logCancel := context.WithTimeout(h.ctx, rc.GetCommandTimeout())
+				defer logCancel()
+				_, _ = session.PollRemoteNudgeOutcome(logCtx, name, logFetcher, time.Now())
+			}()
+		}
+	}
+
 	side.Add(2)
 	go func() {
 		defer side.Done()

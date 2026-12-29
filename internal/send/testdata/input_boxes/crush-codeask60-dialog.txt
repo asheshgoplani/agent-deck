@@ -1,0 +1,20 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+╭──────────────────────────────────────────────────────────╮
+│ Permission Required ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │
+│                                                          │
+│ Tool bash                                                │
+│ Path .                                                   │
+│ Desc make a file                                         │
+│                                                          │
+│                                                          │
+│   touch /tmp/lab/made-mkRcode60                          │
+│                                                          │
+│                                                          │
+│       Allow      Allow touch for Session      Deny       │
+│                                                          │
+│ ←/→ choose • enter confirm • esc deny                    │
+╰──────────────────────────────────────────────────────────╯
+  ▼ NORMAL   esc cancel • tab focus chat • shift+tab mode •
+

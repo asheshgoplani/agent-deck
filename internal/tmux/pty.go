@@ -187,6 +187,10 @@ type AttachOptions struct {
 	// (the TUI's image-paste hint over plain ssh, ASK-92). It runs on the
 	// stdin goroutine and must not block.
 	OnCtrlV func()
+	// IgnoreSize, when true, passes `-f ignore-size` to `tmux attach-session`
+	// when the session's socket runs tmux 3.2+, so a narrow phone viewport
+	// views the shared window without shrinking it for desktop viewers.
+	IgnoreSize bool
 }
 
 // indexSwitchKey returns the index of the switch key in data and
@@ -606,10 +610,10 @@ func (s *Session) AttachWithOptions(ctx context.Context, opts AttachOptions) (Sw
 	go WatchBadgeUpdates(ctx, s.Name, os.Stdout, s.terminalChromeIsEnabled(), nil)
 
 	// Start tmux attach command with PTY.
-	// Routes through s.attachCmd → s.tmuxCmdContext so the -L <SocketName>
-	// selector lands before the subcommand. Pre-v1.7.55 built argv by hand
-	// and silently attached to the user's default server (#687 follow-up).
-	cmd := s.attachCmd(ctx)
+	// Routes through s.attachCmdWithOptions → s.attachCmd → s.tmuxCmdContext
+	// so the -L <SocketName> selector lands before the subcommand (#687) and
+	// phone web attaches carry `-f ignore-size` on tmux 3.2+.
+	cmd := s.attachCmdWithOptions(ctx, opts.IgnoreSize)
 
 	// Shared attach: size the window to the client about to attach and
 	// remember who is already looking, so they can be announced to the new
@@ -742,6 +746,10 @@ func (s *Session) AttachWithOptions(ctx context.Context, opts AttachOptions) (Sw
 	// skips (ASK-140).
 	const terminalStyleReset = "\x1b]8;;\x1b\\\x1b[0m\x1b[24m\x1b[39m\x1b[49m\x1b[r"
 	outputDone := make(chan struct{})
+	// The client's first output bytes: a guarded attach refused by a busy
+	// server's socket prints only tmux's diagnostic and exits 1, like a
+	// detach (#3634, attachRefusalError).
+	outputHead := &attachOutputHead{}
 
 	// Goroutine 1: Copy PTY output to stdout
 	wg.Add(1)
@@ -752,6 +760,7 @@ func (s *Session) AttachWithOptions(ctx context.Context, opts AttachOptions) (Sw
 		if !opts.TimingStart.IsZero() {
 			src = &firstByteTimer{r: ptmx, op: "tui.attach", start: opts.TimingStart}
 		}
+		src = io.TeeReader(src, outputHead)
 		_, err := io.Copy(os.Stdout, src)
 		if err != nil && err != io.EOF {
 			// Only report non-EOF errors (EOF is normal on PTY close)
@@ -845,6 +854,7 @@ func (s *Session) AttachWithOptions(ctx context.Context, opts AttachOptions) (Sw
 
 	// Wait for either detach or command completion
 	var attachErr error
+	var clientExit error // the client's own exit, when it ended the attach
 	select {
 	case <-detachCh:
 		// User pressed the detach key, detach gracefully
@@ -864,12 +874,22 @@ func (s *Session) AttachWithOptions(ctx context.Context, opts AttachOptions) (Sw
 			// Context cancelled is normal (from detach key)
 			if ctx.Err() != nil {
 				attachErr = nil
+			} else if attachErr == nil {
+				clientExit = err
 			}
 		} else {
 			attachErr = nil
 		}
 	case <-ctx.Done():
 		attachErr = nil
+	}
+
+	if clientExit != nil {
+		// Let the copy goroutine read what the client printed before it
+		// exited (the PTY reads EOF once it is drained), then tell a refused
+		// guarded attach from a detach (#3634).
+		_, _ = waitForAttachOutputDrain(outputDone, attachOutputDrainTimeout)
+		attachErr = attachRefusalError(clientExit, outputHead.Bytes())
 	}
 
 	if opts.DetachedAt != nil {
@@ -956,7 +976,11 @@ func (s *Session) AttachReadOnly(ctx context.Context) error {
 	cmd := s.attachReadOnlyCmd(ctx)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
+	// Keep the client's first stderr bytes: a guarded attach refused by a
+	// busy server's socket prints only tmux's diagnostic and exits 1, like a
+	// detach (#3634, attachRefusalError).
+	stderrHead := &attachOutputHead{}
+	cmd.Stderr = io.MultiWriter(os.Stderr, stderrHead)
 
 	others := s.prepareSharedAttach(ctx)
 
@@ -968,6 +992,9 @@ func (s *Session) AttachReadOnly(ctx context.Context) error {
 
 	// Wait for command to finish
 	if err := cmd.Wait(); err != nil {
+		if refused := attachRefusalError(err, stderrHead.Bytes()); refused != nil && ctx.Err() == nil {
+			return refused
+		}
 		// Check if it's a normal detach
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			if exitErr.ExitCode() == 0 || exitErr.ExitCode() == 1 {
@@ -1038,8 +1065,20 @@ func (s *Session) StreamOutput(ctx context.Context, w io.Writer) error {
 // StartAttachPTY gives attachCmd's tmux child its own controlling PTY, while
 // attachReadOnlyCmd uses the caller's terminal directly.
 
+// supportsAttachIgnoreSize is SupportsAttachIgnoreSize; tests replace it to
+// stand in for a tmux older than 3.2.
+var supportsAttachIgnoreSize = SupportsAttachIgnoreSize
+
 func (s *Session) attachCmd(ctx context.Context) *exec.Cmd {
 	return s.tmuxCmdContext(ctx, "-u", "attach-session", "-t", s.Name)
+}
+
+func (s *Session) attachCmdWithOptions(ctx context.Context, ignoreSize bool) *exec.Cmd {
+	cmd := s.attachCmd(ctx)
+	if ignoreSize && supportsAttachIgnoreSize(s.SocketName) {
+		cmd.Args = append(cmd.Args, "-f", "ignore-size")
+	}
+	return cmd
 }
 
 func (s *Session) attachReadOnlyCmd(ctx context.Context) *exec.Cmd {

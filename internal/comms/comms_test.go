@@ -5,6 +5,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -431,5 +432,43 @@ func TestImportDropsOurOwnEchoAndKeepsOriginStore(t *testing.T) {
 	defer bus.Close()
 	if recs, _, _ := ReadAfter(bus, 0, 0); len(recs) != 1 {
 		t.Fatalf("echo was re-imported: %d records", len(recs))
+	}
+}
+
+func TestLedgerStoreAndReaderConcurrentWithClose(t *testing.T) {
+	for i := 0; i < 8; i++ {
+		dir := t.TempDir() + "/ledger"
+		l, err := OpenDir("p", dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := l.Commit(Record{Kind: KindTurn, From: "c", Key: "k1", Text: "hello"}); err != nil {
+			_ = l.Close()
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			<-start
+			for j := 0; j < 200; j++ {
+				_ = l.Store()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			for j := 0; j < 200; j++ {
+				_ = l.Reader()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = l.Close()
+		}()
+		close(start)
+		wg.Wait()
 	}
 }

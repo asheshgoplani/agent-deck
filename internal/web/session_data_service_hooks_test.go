@@ -19,7 +19,7 @@ func TestDefaultLoadHookStatuses(t *testing.T) {
 		t.Fatalf("mkdir hooks dir: %v", err)
 	}
 
-	valid := `{"status":"running","session_id":"claude-1","event":"UserPromptSubmit","ts":1735689600,"codex_started_generation":"s:t","codex_completed_generation":"s:t","codex_started_session_id":"s","codex_completed_session_id":"s"}`
+	valid := `{"status":"running","session_id":"claude-1","event":"UserPromptSubmit","ts":1735689600,"codex_started_generation":"s:t","codex_completed_generation":"s:t","codex_started_session_id":"s","codex_completed_session_id":"s","received_at_ns":1735689600123456789}`
 	if err := os.WriteFile(filepath.Join(hooksDir, "inst-1.json"), []byte(valid), 0o644); err != nil {
 		t.Fatalf("write valid hook file: %v", err)
 	}
@@ -44,6 +44,9 @@ func TestDefaultLoadHookStatuses(t *testing.T) {
 	}
 	if got.UpdatedAt.Unix() != 1735689600 {
 		t.Fatalf("expected timestamp 1735689600, got %d", got.UpdatedAt.Unix())
+	}
+	if got.ReceivedAt.UnixNano() != 1735689600123456789 {
+		t.Fatalf("expected received_at_ns 1735689600123456789, got %d", got.ReceivedAt.UnixNano())
 	}
 	if got.CodexStartedGeneration != "s:t" || got.CodexCompletedGeneration != "s:t" ||
 		got.CodexStartedSessionID != "s" || got.CodexCompletedSessionID != "s" {
@@ -128,5 +131,59 @@ func TestRefreshStatusesHermesSubagentHookKeepsParentBinding(t *testing.T) {
 
 	if inst.HermesSessionID != parentID {
 		t.Fatalf("delegate hook via web refresh rebound the entry: got %q, want %q", inst.HermesSessionID, parentID)
+	}
+}
+
+// Directory membership and the contents of existing files change
+// independently. Both must reach the next menu even without a watcher.
+func TestWebHookListingInvalidation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := session.GetHooksDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "first.json")
+	write := func(path, status string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(`{"status":"`+status+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(path, "waiting")
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaultLoadHookStatuses()["first"]; got == nil || got.Status != "waiting" {
+		t.Fatalf("first read: %+v", got)
+	}
+	write(path, "running")
+	if got := defaultLoadHookStatuses()["first"]; got == nil || got.Status != "running" {
+		t.Fatalf("in-place write: %+v", got)
+	}
+	if err := os.Rename(path, filepath.Join(dir, "second.json")); err != nil {
+		t.Fatal(err)
+	}
+	old = old.Add(time.Second)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	got := defaultLoadHookStatuses()
+	if got["first"] != nil || got["second"] == nil {
+		t.Fatalf("rename: %+v", got)
+	}
+	if err := os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(path, "waiting")
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	got = defaultLoadHookStatuses()
+	if got["first"] == nil || got["second"] != nil {
+		t.Fatalf("directory replacement: %+v", got)
 	}
 }

@@ -15,8 +15,9 @@ import (
 // "successfully" reconnects their pipes — which die again immediately. Because
 // pm.Connect returns nil each time, there is no failure signal, so the reviver
 // respawns the same dead pipes forever (observed: 37 respawns of ~7 sessions in
-// 9 minutes). Pressing R in the TUI just triggers another doomed attach. Only a
-// full `pkill tmux` + relaunch recovers, and nothing tells the user that.
+// 9 minutes). Pressing R in the TUI just triggers another doomed attach, and
+// nothing tells the user why. The warning below says what to check; it never
+// advises killing tmux, which ends every live session (#3634).
 //
 // The breaker detects futility by transition, not by action return code: a
 // revive is futile when the session is ClassErrored AGAIN on a later sweep
@@ -43,6 +44,7 @@ type breakerEntry struct {
 	cooldown      time.Duration // current backoff window
 	cooldownUntil time.Time     // no probe until this instant
 	lastSeen      time.Time     // for TTL pruning
+	socket        string        // tmux -L name of the session (reviver_wedge_socket.go)
 }
 
 // Breaker tuning. Kept in one block so review can adjust N / backoff / TTL
@@ -205,7 +207,7 @@ func (b *ReviveBreaker) maybeWarnWedgeLocked(now time.Time) {
 	if b.log != nil {
 		b.log.Warn("reviver_tmux_wedge_suspected",
 			slog.Int("open_circuits", open),
-			slog.String("remedy", "tmux server likely wedged; reconnect/R cannot recover it — run `pkill tmux` then relaunch agent-deck"))
+			slog.String("remedy", b.wedgeRemedyLocked()))
 	}
 }
 

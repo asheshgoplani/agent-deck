@@ -24,7 +24,7 @@ func (h *Home) deliveryQueue() *conductorQueue {
 
 // conductorHeartbeatDeliver types the /clear and the heartbeat into a
 // conductor pane. Tests replace it.
-var conductorHeartbeatDeliver = func(p *tmux.Session, body string) error { return deliverToConductorPane(p, body) }
+var conductorHeartbeatDeliver = func(p *tmux.Session, tool, body string) error { return deliverToConductorPane(p, tool, body) }
 
 // agentDeliveryOverBudget reports whether an enforced cost budget
 // ([costs.budgets] enforce = true) refuses an agent-initiated delivery the
@@ -100,12 +100,19 @@ func (h *Home) stopConductorDeliveries(wait time.Duration) {
 // rewrite h.instances, so the lookup holds the read lock for the whole scan.
 // A headless Home reads the sessions from storage instead (#2530).
 func (h *Home) conductorPane(conductorName string) (string, *tmux.Session) {
+	id, _, ts := h.conductorTarget(conductorName)
+	return id, ts
+}
+
+// conductorTarget is conductorPane plus the conductor's tool, which picks
+// the input gate its delivery is typed through.
+func (h *Home) conductorTarget(conductorName string) (string, string, *tmux.Session) {
 	if h.headless {
 		return h.conductorPaneFromStorage(conductorName)
 	}
 	h.instancesMu.RLock()
 	defer h.instancesMu.RUnlock()
-	return findConductorPane(h.instances, conductorName)
+	return findConductorTarget(h.instances, conductorName)
 }
 
 // conductorPaneFromStorage looks a conductor up for a headless
@@ -115,18 +122,18 @@ func (h *Home) conductorPane(conductorName string) (string, *tmux.Session) {
 // (HydrateInstancesFromStorage) could swap the registry under a web mutation
 // in progress (WebMutator.beginHeadlessTx), and a conductor restarted since
 // the last delivery is found under its current tmux session.
-func (h *Home) conductorPaneFromStorage(conductorName string) (string, *tmux.Session) {
+func (h *Home) conductorPaneFromStorage(conductorName string) (string, string, *tmux.Session) {
 	if h.storage == nil {
-		return "", nil
+		return "", "", nil
 	}
 	instances, _, err := h.storage.LoadWithGroups()
 	if err != nil {
 		uiLog.Warn("watcher_delivery_conductor_lookup_failed",
 			slog.String("conductor_session", session.ConductorSessionTitle(conductorName)),
 			slog.String("error", err.Error()))
-		return "", nil
+		return "", "", nil
 	}
-	return findConductorPane(instances, conductorName)
+	return findConductorTarget(instances, conductorName)
 }
 
 // configuredToolPane is a conductor's tmux session that reports the tool its
@@ -154,13 +161,13 @@ func (h *Home) conductorToolPane(id string, ts *tmux.Session) guardableConductor
 	return ts
 }
 
-// findConductorPane returns the id and tmux session of the non-archived
-// conductor named conductorName, or a nil session when there is none or it
-// has no tmux session. The stored conductor name wins over the title, so a
-// decorated or renamed conductor still receives its deliveries. An archived
-// session keeps the conductor's identity but is not the conductor any more,
-// and it may come before the live one.
-func findConductorPane(instances []*session.Instance, conductorName string) (string, *tmux.Session) {
+// findConductorTarget returns the id, tool and tmux session of the
+// non-archived conductor named conductorName, or a nil session when there is
+// none or it has no tmux session. The stored conductor name wins over the
+// title, so a decorated or renamed conductor still receives its deliveries.
+// An archived session keeps the conductor's identity but is not the
+// conductor any more, and it may come before the live one.
+func findConductorTarget(instances []*session.Instance, conductorName string) (string, string, *tmux.Session) {
 	for _, inst := range instances {
 		// Title and ArchivedAt are written under the instance's own lock
 		// (SetTitleThreadSafe, SetArchivedAtThreadSafe), not instancesMu:
@@ -169,11 +176,11 @@ func findConductorPane(instances []*session.Instance, conductorName string) (str
 			continue
 		}
 		if ts := inst.GetTmuxSession(); ts != nil && ts.TmuxName() != "" {
-			return inst.ID, ts
+			return inst.ID, inst.Tool, ts
 		}
-		return "", nil
+		return "", "", nil
 	}
-	return "", nil
+	return "", "", nil
 }
 
 // deliverToConductorPane sends msg into a conductor's tmux pane and verifies it
@@ -192,10 +199,7 @@ func findConductorPane(instances []*session.Instance, conductorName string) (str
 //     session status flipping to "active" (the status detector handles both
 //     claude and codex), proving the agent accepted the input and began work.
 //     For an introspectable composer (claude's prompt marker) it additionally
-//     re-presses Enter while the message is still shown unsent and treats a
-//     cleared composer as submitted; agents without composer introspection get
-//     a small bounded number of fallback Enters in case the delayed Enter was
-//     dropped.
+//     treats a cleared composer as submitted. It presses no further Enter.
 //
 // Best-effort: returns an error only when no submission signal is seen within
 // the budget, so the caller can log the drop instead of failing silently.
@@ -203,9 +207,41 @@ func findConductorPane(instances []*session.Instance, conductorName string) (str
 //
 // Issue #1409: delivery is composer-guarded — a pane whose composer holds a
 // half-typed operator draft is held briefly, then refused without modifying it.
-func deliverToConductorPane(p guardableConductorPane, msg string) error {
-	return deliverToConductorPaneGuarded(p, msg, conductorComposerGuardOptions(), 40, 250*time.Millisecond)
+//
+// Every key, the paste and the Enter, goes through the
+// input gate for tool (send.Gated): one pinned pane, captured and judged
+// immediately before each batch. A pane that shows anything but the
+// conductor's composer, a trust or approval menu included, gets no keys
+// (PR #3619).
+func deliverToConductorPane(p guardableConductorPane, tool, msg string) error {
+	return deliverToConductorPaneGated(p, tool, msg, conductorComposerGuardOptions(), 40, 250*time.Millisecond)
 }
+
+// deliverToConductorPaneGated is deliverToConductorPane with the guard and
+// verify budgets exposed for tests.
+//
+// Both send guards apply: the input gate (#3619) judges the pane before
+// every write, and the verify loop (#3660) reads the conductor tool's own
+// composer and never presses a blind Enter. The gated pane reports the same
+// tool to that loop (gatedToolPane), so both read the pane as one agent; an
+// empty tool falls back to what p reports (configuredToolPane, or the launch
+// command). Either guard refusing means no key.
+func deliverToConductorPaneGated(p guardableConductorPane, tool, msg string, guardOpts send.ComposerGuardOptions, maxChecks int, checkDelay time.Duration) error {
+	if tool == "" {
+		tool = conductorPaneTool(p)
+	}
+	return deliverToConductorPaneGuarded(gatedToolPane{GatedPane: session.GatedPane(p, tool), tool: tool}, msg, guardOpts, maxChecks, checkDelay)
+}
+
+// gatedToolPane is a conductor's input-gated pane that reports the
+// conductor's tool, so the composer reader and dialog checks of the verify
+// loop match the gate's family.
+type gatedToolPane struct {
+	*send.GatedPane
+	tool string
+}
+
+func (p gatedToolPane) DetectTool() string { return p.tool }
 
 // clearConductorAndHeartbeat rechecks the composer independently for each
 // delivery. A failed clear must never be followed by a heartbeat.
@@ -311,12 +347,8 @@ func deliverToConductorPaneAttributed(p conductorPane, msg string, ownPasteMarke
 
 // deliverToConductorPaneForTool types msg and confirms it was submitted.
 //
-// It re-presses Enter only when the pane positively shows the conductor's
-// composer holding the text it just typed, and never while a dialog, picker
-// or permission prompt is on screen: Enter there picks the highlighted
-// option ("1. Yes"). A pane it cannot read that way (no composer it can
-// identify, a frame that is not the composer, a dialog) gets no key at all:
-// the loop keeps looking until the budget runs out, then reports the
+// The message gets the one Enter of SendKeysAndEnter. The loop only looks: until
+// the message has left the box or the budget runs out, when it reports the
 // message as not confirmed and leaves whatever was typed where it is.
 func deliverToConductorPaneForTool(p conductorPane, tool, msg string, ownPasteMarker bool, maxChecks int, checkDelay time.Duration) error {
 	if err := p.SendKeysAndEnter(msg); err != nil {
@@ -343,7 +375,7 @@ func deliverToConductorPaneForTool(p conductorPane, tool, msg string, ownPasteMa
 		content := tmux.StripANSI(raw)
 		if conductorDialogOpen(tool, content) {
 			// A dialog or picker owns the keyboard: Enter would answer it.
-			// Wait for it to close; never press.
+			// Wait for it to close.
 			continue
 		}
 
@@ -361,9 +393,6 @@ func deliverToConductorPaneForTool(p conductorPane, tool, msg string, ownPasteMa
 				// No composer identified: no key.
 			case send.DraftIsOurMessage(typed, msg):
 				sawUnsent = true
-				if err := p.SendEnter(); err != nil {
-					return fmt.Errorf("retry enter: %w", err)
-				}
 			case draft == "":
 				// The box is shown empty: our message left it.
 				return nil
@@ -379,27 +408,12 @@ func deliverToConductorPaneForTool(p conductorPane, tool, msg string, ownPasteMa
 		}
 		switch {
 		case send.ComposerHoldsUnsentMessage(raw, msg, tmux.StripANSI):
-			// The composer still holds the message: the trailing Enter was
-			// swallowed, so re-press it. Surface a tmux rejection
-			// immediately rather than letting it masquerade as a timeout. A
-			// prompt suggestion that echoes msg is not our stuck message: it
-			// falls through to the "composer rendered" arm, never an Enter.
+			// The composer still holds the message, or the paste label that
+			// stands for it (issue #1855): keep looking.
 			sawUnsent = true
-			if err := p.SendEnter(); err != nil {
-				return fmt.Errorf("retry enter: %w", err)
-			}
 		case conductorComposerHoldsPasteMarker(raw):
-			// The composer holds a "[Pasted text …]" marker instead of the
-			// message body. Since the transport frames every multi-line
-			// payload as a bracketed paste (issue #1855), this is the NORMAL
-			// delivered-but-unsubmitted shape of our own send — but only
-			// provenance can say so, because the marker hides the content.
-			// NudgeEnter presses Enter only when the collapse is attributable
-			// (ownPasteMarker); otherwise it withholds, this case confirms
-			// nothing, and the loop times out honestly.
-			if attrib.NudgeEnter(p, send.Captured(raw), tmux.StripANSI) {
-				sawUnsent = true
-			}
+			// Somebody else's paste label says nothing about our message.
+			sawUnsent = sawUnsent || attrib.BoxShowsOurs(send.Captured(raw), tmux.StripANSI)
 		case sawUnsent || send.HasCurrentComposerPrompt(content):
 			// The composer previously held the message and is now clear, or a
 			// composer is rendered without our message: submitted.

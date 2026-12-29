@@ -648,3 +648,57 @@ func TestOpenDoubleSlash(t *testing.T) {
 		t.Errorf("missing database at %q: %v", path, err)
 	}
 }
+
+func TestTracesEscapesLIKEWildcards(t *testing.T) {
+	dir := t.TempDir()
+	st := openStore(t, dir)
+	now := time.Now().UnixMilli()
+	rows := []struct {
+		traceID, sessID, instID string
+	}{
+		{"claude:app_1-aaa", "app_1-aaa", "inst_1-aaa"},
+		{"claude:appX1-bbb", "appX1-bbb", "instX1-bbb"},
+		{"claude:100%_ok", "100%_ok", `back\slash-1`},
+		{"claude:1000-no", "1000-no", "backXslash-2"},
+	}
+	for i, r := range rows {
+		if _, err := st.DB().Exec(
+			`INSERT INTO traces(trace_id, session_id, tool, instance_id, started_at, ended_at) VALUES (?, ?, 'claude', ?, ?, ?)`,
+			r.traceID, r.sessID, r.instID, now+int64(i), now+int64(i)+1,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := st.Traces("app_1", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].SessionID != "app_1-aaa" {
+		t.Errorf("Traces(app_1) = %+v, want only app_1-aaa", got)
+	}
+
+	got, err = st.Traces("%", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Errorf("Traces(%%) = %+v, want 0 rows", got)
+	}
+
+	got, err = st.Traces("100%", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].SessionID != "100%_ok" {
+		t.Errorf("Traces(100%%) = %+v, want only 100%%_ok", got)
+	}
+
+	got, err = st.Traces(`back\`, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Instance != `back\slash-1` {
+		t.Errorf(`Traces(back\) = %+v, want only back\slash-1`, got)
+	}
+}

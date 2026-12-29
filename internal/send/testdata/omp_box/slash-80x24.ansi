@@ -1,0 +1,24 @@
+                               [38;5;74m██[39m       [38;5;246mv19.8.14
+
+[39m                [3m[38;5;180mTip: [38;5;248mTry task isolation to create CoW worktrees
+
+[0m[39m[48;5;233m
+ [38;5;254msay hello[39m
+
+
+[49m LAB-OK
+ [38;5;39m⏱[39m [38;5;246m655ms · 2 tok this turn[39m
+
+                                                                          [2;3mLAB-OK
+[0m[39m[48;5;233m [38;5;246mπ[39m [38;5;236m>[39m [38;5;33m◒ lab[39m [38;5;236m>[39m [38;5;255m🗑 lab/home-7slash-80x24/proj[39m [38;5;236m>[39m [38;5;215m⑂ master [38;5;248m?1[39m [38;5;233m[49m▶[38;5;33m─0.0%[38;5;236m────────[38;5;248m╎[38;5;236m─[38;5;67m┃[38;5;236m──[38;5;67m128K[38;5;236m─
+[38;5;33m╰─ [38;5;254m/help[39m
+[38;5;39m❯ 🗺  plan-review  Plan review: plan mode inactive[39m                              [38;5;39m█
+[39m  [38;5;248m⇄  [39mswitch[38;5;248m       Model: lab/lab[39m                                               [38;5;39m█
+[39m  [38;5;248m🧭 [39mtext-tools[38;5;248m   Dangerously allow the current model to call tools by[39m         [38;5;39m█
+[38;5;248m                  writing them as text (saved per model)[39m                       [38;5;248m│
+[39m  [38;5;248m⬢  [39mmodelpreset[38;5;248m  Presets: none saved[39m                                          [38;5;248m│
+[39m  [38;5;248m⚡ [39mdose[38;5;248m         Dose the model's neurons for this session, by preset or[39m      [38;5;248m│
+                  like L43N1087+0.2[39m                                            [38;5;248m│
+[39m  [38;5;248m🌐 [39mopen[38;5;248m         Open the last link from the conversation in your browser[39m     [38;5;248m│
+                  (or pick one with /copy)[39m                                     [38;5;248m│
+[39m  [38;5;248m👥 [39magents[38;5;248m       Open the agents hub (per-agent model, prewalk, and advisor)[39m  [38;5;248m│

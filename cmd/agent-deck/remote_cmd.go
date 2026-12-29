@@ -271,6 +271,7 @@ func printRemoteUsage() {
 	fmt.Println("  recall timeline/follow/search/sessions/show/context/export/status, events follow, session send-status,")
 	fmt.Println("  session queue list/release/cancel (queue entry IDs; --json supported),")
 	fmt.Println("  session send-keys <id|title> --named-key KEY | --text TEXT | --enter (one key per call; Escape interrupts),")
+	fmt.Println("  session command <id|title> \"/model <model>\" [--json] [--timeout D] [--wait-idle D] (/model only),")
 	fmt.Println("  session ownership inspect <id> [--json] (read-only receipt),")
 	fmt.Println("  triggers (read-only list: --session/--kind/--health/--all/--json),")
 	fmt.Println("  events publish forwards the Mac app's replies only (macapp.open.ack, macapp.browser.response,")
@@ -743,6 +744,9 @@ func probeRemoteVersions(ctx context.Context, remotes map[string]session.RemoteC
 		version, found := prober.CheckBinary(ctx)
 		timer := probeRemoteTimer(ctx, prober, found)
 		now := time.Now()
+		if logFetcher, ok := prober.(session.RemoteUpdateLogFetcher); ok {
+			_, _ = session.PollRemoteNudgeOutcome(ctx, name, logFetcher, now)
+		}
 		states[name] = session.RemoteVersionState{Version: version, Found: found, CheckedAt: now, Timer: &timer, TimerCheckedAt: now}
 	}
 	_ = session.RecordRemoteVersions(states)

@@ -1,0 +1,24 @@
+
+  ╱╱╱╭────────────────────────────────────────────────────────────────────╮╱╱╱
+  ╱╱╱│ Commands ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │╱╱
+  ╱╱╱│                                                                    │╱
+  ╱╱╱│ > Type to filter                                                   │
+     │                                                                    │
+  mas│ New Session                                               ctrl+n  ┃│
+     │ Sessions                                                  ctrl+s  ┃│
+  ◇ l│ Switch Model                                              ctrl+l  ┃│
+     │ Toggle Skills                                                     ┃│
+  LSP│ Terminals                                                         ┃│
+     │ Notification Style                                                ┃│
+  Non│ Switch Mode                                                alt+m  ┃│
+     │ Toggle Yolo Mode                                          ctrl+y  ┃│
+     │ Toggle Sysadmin Mode                                              ┃│
+     │ Toggle Help                                               ctrl+g  ┃│
+     │ Initialize Project                                                ┃│
+     │ Disable Background Color                                          ┃│
+   > │ Themes                                                            ││
+ ::: │ Disable Mouse                                                     ││
+ ::: │                                                                    │
+     │ enter confirm • esc exit • ↑/↓ choose                              │
+  ▼ N╰────────────────────────────────────────────────────────────────────╯
+

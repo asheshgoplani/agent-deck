@@ -1,0 +1,24 @@
+────────────────────────────────────────
+
+  ┊ 💻 preparing terminal…
+  ↪ Redirected current turn: 'fix step 1 of the yellow list'
+  (tip) Your correction redirected the current run without discarding completed work. Use /stop to cancel or /busy queue to wait for a separate turn. This tip only shows once.
+╭────────────────────────────────────────────────╮
+│ ⚠️  Dangerous Command                          │
+│                                                │
+│ bash -c 'touch /tmp/lab/made-hed9_0'           │
+│                                                │
+│ ❯ 1. Allow once                                │
+│   2. Allow for this session                    │
+│   3. Add to permanent allowlist                │
+│   4. Deny                                      │
+│                                                │
+│ shell command via -c/-lc flag                  │
+╰────────────────────────────────────────────────╯
+
+  💻 bash -c 'touch /tmp/lab/made-hed9_0'  (  3.3s · ↓ 1 tok)
+  ↑/↓ to select, Enter to confirm  (296s)
+ ☤ lab │ 2/200K │ [░░░░░░░░░░] 0% │ ◷ 1.3s │ ↑ 1 t/s │ 19s │ ⏱ 4s                                                                                                                ─ please run it hed9_0
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+⚠ ❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

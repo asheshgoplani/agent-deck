@@ -1,0 +1,40 @@
+ [1m[97m[44m[Current][0m[39m[49m  Sessions  [2m Issues [0m[39m[49m [2m Pull requests [0m[39m[49m  Gists
+
+   help providers  for configuration details.                                                                ┃
+                                                                                                             ┃
+ ❯ hello                                                                                               03:23 ┃
+                                                                                                             ┃
+ LAB-OK                                                                                                      ┃
+                                                                                                             ┃
+ [34m●[39m Local CLI activity · this device                                                                          ┃
+   Activity · last 180 days · 1 message                                                                      ┃
+                                                                                                             ┃
+      Jun       Aug       Sep     Oct     Nov       Dec                                                      [37m┃
+[39m      □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                    [37m┃
+[39m   M  □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                    [37m┃
+[39m      □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                    [37m┃
+[39m   W  □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                    [37m┃
+[39m      □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                    [37m┃
+[39m   F  □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ [36m▤ [39m                                                   [37m┃
+[39m      □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                      [37m┃
+[39m      Less □ [36m▤ ▦ [96m▩ ■ [39m More                                                                                   [37m┃
+[39m                                                                                                             [37m┃
+[39m                                                                                                             [37m┃
+[39m   Active account (credentials & quota) unavailable                                                          [37m┃
+[39m                                                                                                             [37m┃
+[39m   Current session · all accounts used                                                                       [37m┃
+[39m   Changes    [32m+0[39m [31m-0[39m                                                                                          [37m┃
+[39m   Duration   22s                                                                                            [37m┃
+[39m   Tokens     ↑ 1 • ↓ 1                                                                                      [37m┃
+[39m     lab ↑ 1 • ↓ 1                                                                                           [37m┃
+[39m                                                                                                             [37m┃
+[39m[100m  ❯ /[4mcle[0m[39m[100ma[4mr[0m[39m[100m                              Abandon this session and start fresh
+
+
+
+
+
+[2m[49m──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[0m[39m[49m❯ /cler
+[2m──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[0m[39m[49m Interactive · Manual Approval · [1m/help[0m[39m[49m show help                                                          lab

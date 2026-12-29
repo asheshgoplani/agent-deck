@@ -32,8 +32,8 @@ var channelStateEnvVars = map[string]string{
 }
 
 // channelStateAutoPoint lists the plugins whose state-dir variable agent-deck
-// exports for a conductor on its own. Only TELEGRAM_* is stripped from
-// sessions that do not own the channel (telegramStateDirStripExpr), so only
+// exports for a conductor on its own. Only TELEGRAM_* never reaches a session
+// that does not own the channel (telegramStateDirStripExpr), so only
 // telegram can be pointed without a child of the conductor inheriting the
 // variable and connecting a second client to the same bot. Discord must be
 // configured ([conductors.<name>.claude.env] DISCORD_STATE_DIR).

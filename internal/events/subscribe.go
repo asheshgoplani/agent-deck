@@ -80,10 +80,11 @@ func (b *Bus) Subscribe(ctx context.Context, after Cursor) (*Subscription, error
 }
 
 type segRef struct {
-	path   string
-	start  Cursor
-	end    Cursor // 0 for the still-open active segment
-	sealed bool
+	path       string
+	start      Cursor
+	end        Cursor // 0 for the still-open active segment
+	sealed     bool
+	activeInfo os.FileInfo // sampled under the writer lock, before streaming
 }
 
 func (b *Bus) listAllSegments() ([]segRef, error) {
@@ -101,7 +102,7 @@ func (b *Bus) listAllSegments() ([]segRef, error) {
 	}
 
 	activePath := b.dir + string(os.PathSeparator) + activeSegmentName
-	if _, err := os.Stat(activePath); err == nil {
+	if info, err := os.Stat(activePath); err == nil {
 		activeStart, _, _, err := b.activeBounds(activePath)
 		if err != nil {
 			return nil, err
@@ -120,7 +121,7 @@ func (b *Bus) listAllSegments() ([]segRef, error) {
 			}
 			activeStart = last + 1
 		}
-		out = append(out, segRef{path: activePath, start: activeStart, sealed: false})
+		out = append(out, segRef{path: activePath, start: activeStart, activeInfo: info})
 	}
 	return out, nil
 }
@@ -208,14 +209,30 @@ func (s *Subscription) run(parent context.Context, b *Bus, after Cursor) {
 		if ctx.Err() != nil {
 			return
 		}
-		if !madeProgress {
+		// Once caught up, check just the active file. Writers append to
+		// it or rotate it by rename, even when the new file is empty.
+		// Compare against the locked listing, never a stat taken after
+		// streaming: an append or rotation could have raced the read.
+		for !madeProgress {
 			select {
 			case <-ctx.Done():
 				return
 			case <-time.After(pollInterval):
 			}
+			if len(segs) == 0 || !segs[len(segs)-1].unchangedAtEOF(activeOffset) {
+				break
+			}
 		}
 	}
+}
+
+func (seg segRef) unchangedAtEOF(offset int64) bool {
+	prev := seg.activeInfo
+	if prev == nil || prev.Size() != offset {
+		return false
+	}
+	info, err := os.Stat(seg.path)
+	return err == nil && os.SameFile(prev, info) && info.Size() == offset && info.ModTime().Equal(prev.ModTime())
 }
 
 // streamFile scans a fully-sealed (immutable) segment file from the start,

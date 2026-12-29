@@ -34,6 +34,9 @@ type pipeLiveSet struct {
 	capacity int
 	lru      []string // most-recent first
 	attached []string // pinned attached sessions (across all sockets); deduped, no ""
+	// dropped are members the last reconcile gave no pipe because this instance
+	// does not list them; want refuses them until a reconcile takes them again.
+	dropped map[string]bool
 }
 
 func newPipeLiveSet(capacity int) *pipeLiveSet {
@@ -93,6 +96,9 @@ func (s *pipeLiveSet) want(name string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.dropped[name] {
+		return false
+	}
 	for _, n := range s.attached {
 		if n == name {
 			return true
@@ -104,6 +110,17 @@ func (s *pipeLiveSet) want(name string) bool {
 		}
 	}
 	return false
+}
+
+// setDropped replaces the members that get no pipe although they are focused or
+// attached.
+func (s *pipeLiveSet) setDropped(names map[string]bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.dropped = names
+	s.mu.Unlock()
 }
 
 // members returns the deduped live set: attached sessions first, then the LRU.
@@ -134,7 +151,8 @@ func (s *pipeLiveSet) members() []string {
 // desiredLivePipes is the pure core of (*Home).reconcileLivePipes: it pins the
 // focused session and the attached set into ls, then returns the subset of the
 // live set that still has a live instance (per socketByName). Names without an
-// instance — deleted or restarted sessions — are dropped so they are never
+// instance — deleted or restarted sessions, or any session while a headless web
+// server lists none — are dropped, and are not wanted either, so they are never
 // retried; the caller resolves each survivor's socket via socketByName.
 //
 // Extracted from reconcileLivePipes so the focus/attach/eviction logic is
@@ -144,11 +162,15 @@ func desiredLivePipes(ls *pipeLiveSet, focused string, attached []string, socket
 	ls.setAttached(attached...)
 	members := ls.members()
 	desired := make([]string, 0, len(members))
+	dropped := map[string]bool{}
 	for _, name := range members {
 		if _, ok := socketByName[name]; ok {
 			desired = append(desired, name)
+		} else {
+			dropped[name] = true
 		}
 	}
+	ls.setDropped(dropped)
 	return desired
 }
 

@@ -1,0 +1,36 @@
+
+
+
+
+
+
+
+
+
+
+                      Status                                               esc
+
+                      No MCP Servers
+
+                      No Formatters
+
+                      No Plugins
+             ┃
+             ┃  undo
+             ┃
+             ┃  Build · lab lab
+             ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+                                                             tab agents  ctrl+p commands
+
+
+
+
+
+
+
+
+
+
+
+  ~/proj:master                                                                             1.19.6
+

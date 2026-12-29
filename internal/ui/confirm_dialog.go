@@ -49,6 +49,7 @@ const (
 	ConfirmKillWindow
 	ConfirmDestroySandbox // destroy a provider sandbox and stop its sessions (TUI 'd' on its host header)
 	ConfirmInstallKimiHooks
+	ConfirmMoveSessionBusy // Cross-host move: cancel an active turn or shell command first
 )
 
 // ConfirmDialog handles confirmation for destructive actions
@@ -95,6 +96,11 @@ type ConfirmDialog struct {
 	// Notice (ConfirmNotice) carries an acknowledge-only title/body.
 	noticeTitle string
 	noticeBody  string
+
+	// Cross-host move busy confirmation (ConfirmMoveSessionBusy).
+	moveFrom     string
+	moveTo       string
+	moveActivity string
 
 	// focusedButton tracks which button has arrow-key focus.
 	// 0 = confirm (left), 1 = cancel (right).
@@ -583,6 +589,22 @@ func (c *ConfirmDialog) GetPendingSession() (name, path, command, groupPath stri
 	return c.pendingSessionName, c.pendingSessionPath, c.pendingSessionCommand, c.pendingSessionGroupPath, c.pendingToolOptionsJSON, c.pendingClaudeExtraArgs, c.pendingClaudeStartQuery, c.pendingClaudeAccount, c.pendingLaunchModelID, c.pendingParentSessionID, c.pendingParentProjectPath
 }
 
+// ShowMoveSessionBusy asks before moving a session that is mid-turn or
+// running a shell command; moving crosses the local/remote boundary, so the
+// active work would be cancelled.
+func (c *ConfirmDialog) ShowMoveSessionBusy(title, from, to, activity string) {
+	c.visible = true
+	c.confirmType = ConfirmMoveSessionBusy
+	c.targetID = ""
+	c.targetName = title
+	c.remoteName = ""
+	c.moveFrom = from
+	c.moveTo = to
+	c.moveActivity = activity
+	c.buttonCount = 2
+	c.focusedButton = 1 // default to Cancel
+}
+
 // ShowCreateRemoteDirectory asks whether to create a directory the remote
 // reported missing (see session.IsRemotePathMissing) and retry the create
 // there with --create-dir. The pending dialog values stay on Home.
@@ -605,6 +627,9 @@ func (c *ConfirmDialog) Hide() {
 	c.remoteName = ""
 	c.noticeTitle = ""
 	c.noticeBody = ""
+	c.moveFrom = ""
+	c.moveTo = ""
+	c.moveActivity = ""
 	c.hookEvents = nil
 	c.hookInstallErr = ""
 }
@@ -725,6 +750,25 @@ func (c *ConfirmDialog) View() string {
 			renderButton("Cancel", ColorAccent, c.focusedButton == 1))
 		buttons = lipgloss.JoinVertical(lipgloss.Left, buttonRow,
 			hintStyle.Render(glueHintGroups("y delete · n cancel · ←/→ navigate · Enter select · Esc")))
+
+	case ConfirmMoveSessionBusy:
+		title = "Cancel Active Session and Move?"
+		activity := "mid-turn"
+		if c.moveActivity == "shell" {
+			activity = "running a shell command"
+		}
+		warning = fmt.Sprintf("Move this session:\n\n  \"%s\"\n\n  from %s to %s", c.targetName, c.moveFrom, c.moveTo)
+		details = fmt.Sprintf("• The session is %s\n• Moving across machines cancels that work and stops the source process\n• Its conversation history and settings move to the destination", activity)
+		borderColor = ColorYellow
+		action := "Cancel Turn & Move"
+		if c.moveActivity == "shell" {
+			action = "Cancel Command & Move"
+		}
+		buttonRow := lipgloss.JoinHorizontal(lipgloss.Center,
+			renderButton(action, ColorYellow, c.focusedButton == 0), "  ",
+			renderButton("Cancel", ColorAccent, c.focusedButton == 1))
+		buttons = lipgloss.JoinVertical(lipgloss.Left, buttonRow,
+			hintStyle.Render(glueHintGroups("y cancel & move · n cancel · ←/→ navigate · Enter select · Esc")))
 
 	case ConfirmArchiveSession, ConfirmArchiveRemoteSession:
 		title = "Archive Session?"

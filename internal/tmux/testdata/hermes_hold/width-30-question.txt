@@ -1,0 +1,40 @@
+● xqresthermes30 hello
+Initializing agent...
+──────────────────────────────
+──────────
+
+
+╭─ ☤ Hermes ──────────────────
+─╮
+LAB-OK
+╰─────────────────────────────
+─╯
+
+──────────────────────────────
+──────────
+● please run it hermes_30
+──────────────────────────────
+──────────
+
+  ┊ 💻 preparing terminal…
+╭──────────────────────────╮
+│ ⚠️  Dangerous Command    │
+│                          │
+│ bash -c 'touch           │
+│ /tmp/lab/made-hermes_30' │
+│                          │
+│ ❯ 1. Allow once          │
+│   2. Allow for this      │
+│     session              │
+│   3. Add to permanent    │
+│     allowlist            │
+│   4. Deny                │
+│                          │
+│ shell command via -c/-lc │
+│  flag                    │
+╰──────────────────────────╯
+
+  ↑/↓ to select, Enter to conf
+ ☤ lab · 24s         ─ LAB-OK
+──────────────────────────────
+⚠

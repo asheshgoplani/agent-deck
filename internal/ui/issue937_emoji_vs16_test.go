@@ -108,11 +108,8 @@ func Test_Issue937_TruncatePath_FitsVS16Title(t *testing.T) {
 	out := truncatePath(in, maxLen)
 	if got := ansi.StringWidth(out); got > maxLen {
 		t.Fatalf(
-			"truncatePath(%q, %d) = %q with ansi.StringWidth = %d cells; "+
-				"want <= %d. The function is still measuring width with "+
-				"go-runewidth, which under-counts emoji+VS16 sequences by "+
-				"1 cell and lets oversized output past the truncation gate, "+
-				"producing #937's row-offset drift.",
+			"truncatePath output exceeds maxLen in terminal cells (issue 937 row drift): "+
+				"truncatePath(%q, %d) = %q is %d cells by ansi.StringWidth, want <= %d",
 			in, maxLen, out, got, maxLen,
 		)
 	}

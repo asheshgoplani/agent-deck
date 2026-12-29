@@ -1,0 +1,50 @@
+##### 0.00
+✦ Tip: /reload-skills re-scans ~/.hermes/skills/ so drop-in skills appear
+without restarting the session.
+
+ ☤ lab │ ctx -- │ [░░░░░░░░░░] -- │ 3s │ ⏲ 0s
+───────────────────────────────────────────────────────────────────────────────
+─
+❯ Summarize what's in this folder
+───────────────────────────────────────────────────────────────────────────────
+─
+##### 0.31
+│
+╰──────────────────────────────────────────────────────────────────────────────
+╯
+
+Welcome to Hermes Agent! Type your message or /help for commands.
+✦ Tip: /reload-skills re-scans ~/.hermes/skills/ so drop-in skills appear
+without restarting the session.
+
+❯ hi WD1d0n0end
+##### 0.70
+
+Welcome to Hermes Agent! Type your message or /help for commands.
+✦ Tip: /reload-skills re-scans ~/.hermes/skills/ so drop-in skills appear
+without restarting the session.
+
+ ☤ lab │ ctx -- │ [░░░░░░░░░░] -- │ 12s │ ⏲ 0s
+───────────────────────────────────────────────────────────────────────────────
+❯ hi WD1d0n0end
+───────────────────────────────────────────────────────────────────────────────
+##### 0.75
+│
+╰──────────────────────────────────────────────────────────────────────────────
+╯
+
+Welcome to Hermes Agent! Type your message or /help for commands.
+✦ Tip: /reload-skills re-scans ~/.hermes/skills/ so drop-in skills appear
+without restarting the session.
+
+❯ hi WD1d0n0end
+##### 1.09
+
+Welcome to Hermes Agent! Type your message or /help for commands.
+✦ Tip: /reload-skills re-scans ~/.hermes/skills/ so drop-in skills appear
+without restarting the session.
+
+ ☤ lab │ ctx -- │ [░░░░░░░░░░] -- │ 12s │ ⏲ 0s
+───────────────────────────────────────────────────────────────────────────────
+❯ hi WD1d0n0end
+───────────────────────────────────────────────────────────────────────────────

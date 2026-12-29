@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"regexp"
 	"strings"
+
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // codexApprovalHeaders is the allowlist of request headers the web card
@@ -368,7 +370,7 @@ func dedent(lines []string) string {
 // footer. An old "› message" history row is followed by transcript rows
 // ("• ...") or has no footer under it, so it does not count.
 func codexLiveComposer(content string) bool {
-	rows := strings.Split(content, "\n")
+	rows := strings.Split(tmux.CodexPlainComposer(content), "\n")
 	last := -1
 	for i := len(rows) - 1; i >= 0; i-- {
 		if strings.HasPrefix(rows[i], codexPromptGlyph) {

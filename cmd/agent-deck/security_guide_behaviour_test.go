@@ -174,10 +174,10 @@ func TestSecurityGuide_HostKeyClaimsMatchSandboxSSHConfig(t *testing.T) {
 		want string
 	}{
 		{nil, "StrictHostKeyChecking accept-new"},
-		{[]string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGuideTestKeyOnlyForThisTestxxxxxxxxxxxxxx"}, "StrictHostKeyChecking yes"},
+		{[]string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"}, "StrictHostKeyChecking yes"},
 	} {
 		name := "guide-hostkey-" + map[bool]string{true: "none", false: "pinned"}[tc.keys == nil]
-		cfgPath, err := provider.WriteSandboxFiles(name, &provider.Sandbox{ID: "x", Host: "127.0.0.1", Port: 2222, User: "me", HostKeys: tc.keys})
+		cfgPath, err := provider.WriteSandboxFiles(name, &provider.Sandbox{ID: "x", Host: "127.0.0.1", Port: 2222, User: "me", Auth: provider.Auth{Type: "agent"}, HostKeys: tc.keys})
 		if err != nil {
 			t.Fatalf("writing sandbox ssh files: %v", err)
 		}

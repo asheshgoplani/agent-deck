@@ -28,7 +28,7 @@ import (
 //  1. githubAPIGetConditional retries a short wait in place (a secondary
 //     limit's Retry-After of a few seconds), bounded by
 //     inlineRateLimitMaxWait and inlineRateLimitRetries;
-//  2. CheckForUpdate records the reset time in the update cache
+//  2. githubAPIGetConditional records the reset time in the update cache
 //     (RecheckAt), so every later check that reads the cache (the notify
 //     daemon's per-minute installer) polls again as soon as the limit
 //     resets instead of an hour later, and none of them spends a call
@@ -85,6 +85,7 @@ var nudgeRetryJitter = func() time.Duration {
 // limit (403 or 429 with rate-limit headers, or an anonymous 403). ResetAt
 // is when GitHub says the budget comes back, zero when it did not say.
 type RateLimitError struct {
+	held    bool // ResetAt already includes the shared cache slack.
 	Status  int
 	Authed  bool
 	ResetAt time.Time
@@ -243,6 +244,16 @@ func CheckWithRetry(ctx context.Context, check func() (*UpdateInfo, error), opts
 	backoff := nudgeRetryBackoffMin
 	for attempt := 1; ; attempt++ {
 		info, err := check()
+		if err == nil && info != nil && info.PublishingVersion != "" {
+			// A redirect alone cannot install. Retry free discovery during a
+			// hold, reserving the final attempt for when REST is available.
+			err = errors.New("release is still publishing")
+			if attempt == opts.MaxAttempts-1 {
+				if cache, loadErr := loadCache(); loadErr == nil && rateLimitPending(cache, opts.Now()) {
+					err = &RateLimitError{Status: http.StatusForbidden, ResetAt: cache.RecheckAt, held: true}
+				}
+			}
+		}
 		if err == nil {
 			if attempt > 1 {
 				opts.Log.Info("unattended_check_retry_succeeded", slog.Int("attempt", attempt))

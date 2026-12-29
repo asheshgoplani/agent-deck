@@ -19,6 +19,8 @@ func TestSwitchSameAccount_StaleLiveConfigDir(t *testing.T) {
 	const sid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 	const turn = `{"type":"user","sessionId":"` + sid + `","message":{"role":"user","content":"hello"}}` + "\n"
 	other := strings.Replace(turn, "hello", "other", 1)
+	last := strings.TrimSuffix(other, "\n")
+	const partial = `{"type":"assistant","sessionId":`
 	cases := []struct {
 		name         string
 		running      bool
@@ -29,8 +31,11 @@ func TestSwitchSameAccount_StaleLiveConfigDir(t *testing.T) {
 		diskOnly     bool
 		changedID    bool
 		afterStop    string
+		beforeStop   string
+		appendOnStop string
 		syncCopies   bool
 		staleScratch bool
+		liveScratch  bool
 		lostAtStart  bool
 		olderAtStart bool
 		thirdProfile bool
@@ -40,11 +45,16 @@ func TestSwitchSameAccount_StaleLiveConfigDir(t *testing.T) {
 	}{
 		{name: "scratch seeded from old dir restarts", store: "shared", running: true, seededFrom: "old", wantRestart: true, wantText: "restarted onto"},
 		{name: "identical separate stores resume", running: true, seededFrom: "old", store: "copy", wantRestart: true, wantText: "restarted onto"},
+		{name: "live scratch holds private projects after reload", running: true, liveScratch: true, store: "copy", wantError: true},
 		{name: "source only", running: true, seededFrom: "old", wantError: true},
 		{name: "stale target", running: true, seededFrom: "old", store: "stale", wantError: true},
 		{name: "disk scan is not ownership", running: true, seededFrom: "old", store: "copy", diskOnly: true, wantError: true},
 		{name: "command selects another id", running: true, seededFrom: "old", store: "copy", explicitID: "11111111-2222-3333-4444-555555555555", wantError: true},
 		{name: "source advances on stop", running: true, seededFrom: "old", store: "copy", afterStop: turn + turn + turn, wantError: true},
+		{name: "torn append obscures final turn", running: true, seededFrom: "old", store: "shared", beforeStop: turn + last, appendOnStop: partial, wantError: true},
+		{name: "torn append after spaces obscures final turn", running: true, seededFrom: "old", store: "copy", beforeStop: turn + last + "  ", appendOnStop: partial, syncCopies: true, wantError: true},
+		{name: "torn append on new line preserves final turn", running: true, seededFrom: "old", store: "shared", beforeStop: turn + last, appendOnStop: " \r\n" + partial, wantRestart: true, wantText: "restarted onto"},
+		{name: "stop finishes a partial turn", running: true, seededFrom: "old", store: "shared", beforeStop: turn + last[:len(last)-1], appendOnStop: "}", wantRestart: true, wantText: "restarted onto"},
 		{name: "shared final append", running: true, seededFrom: "old", store: "shared", afterStop: turn + turn + other, wantRestart: true, wantText: "restarted onto"},
 		{name: "shared rollback at stop", running: true, seededFrom: "old", store: "shared", afterStop: turn, wantError: true},
 		{name: "shared same size rewrite at stop", running: true, seededFrom: "old", store: "shared", afterStop: other + turn, wantError: true},
@@ -89,7 +99,19 @@ config_dir = "~/acct-previous"
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 				require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
 			}
-			write(oldDir, turn+turn)
+			initial := tc.beforeStop
+			if initial == "" {
+				initial = turn + turn
+			}
+			if tc.liveScratch {
+				// The CLI reload does not have WorkerScratchConfigDir. Only the live
+				// process points at this generation, whose projects are local files.
+				require.NoError(t, os.WriteFile(filepath.Join(oldDir, scratchSourceMarker), []byte(filepath.Join(home, "old-profile")), 0600))
+				prior := nativeSwitchLiveOffAccount
+				nativeSwitchLiveOffAccount = func(*Instance, string) string { return oldDir }
+				t.Cleanup(func() { nativeSwitchLiveOffAccount = prior })
+			}
+			write(oldDir, initial)
 			if tc.thirdProfile {
 				previous := cfg.GetProfileClaudeConfigDir("previous")
 				write(previous, turn)
@@ -99,7 +121,7 @@ config_dir = "~/acct-previous"
 			case "shared":
 				require.NoError(t, os.Symlink(filepath.Join(oldDir, "projects"), filepath.Join(accountDir, "projects")))
 			case "copy":
-				write(accountDir, turn+turn)
+				write(accountDir, initial)
 			case "stale":
 				write(accountDir, turn)
 			}
@@ -127,6 +149,20 @@ config_dir = "~/acct-previous"
 			stops, starts := 0, 0
 			nativeSwitchStop = func(*Instance) error {
 				stops++
+				if tc.appendOnStop != "" {
+					appendRecord := func(dir string) {
+						t.Helper()
+						f, err := os.OpenFile(filepath.Join(dir, "projects", key, sid+".jsonl"), os.O_WRONLY|os.O_APPEND, 0)
+						require.NoError(t, err)
+						_, err = f.WriteString(tc.appendOnStop)
+						require.NoError(t, f.Close())
+						require.NoError(t, err)
+					}
+					appendRecord(oldDir)
+					if tc.syncCopies {
+						appendRecord(accountDir)
+					}
+				}
 				if tc.afterStop != "" {
 					write(oldDir, tc.afterStop)
 					if tc.syncCopies {
@@ -166,6 +202,11 @@ config_dir = "~/acct-previous"
 				inst.markClaudeSessionIDFromDiskScan(sid)
 			}
 			result, err := ExecuteHarnessSwitch(cfg, inst, HarnessSwitchOptions{Target: SwitchPreviewTarget{Harness: "claude", Account: "work"}, NoStart: tc.noStart})
+			if tc.appendOnStop != "" {
+				data, readErr := os.ReadFile(filepath.Join(oldDir, "projects", key, sid+".jsonl"))
+				require.NoError(t, readErr)
+				require.Equal(t, initial+tc.appendOnStop, string(data), "refresh must leave the final flush untouched")
+			}
 			if tc.wantError {
 				require.Errorf(t, err, "stops=%d starts=%d fresh=%t", stops, starts, strings.Contains(command, "--session-id "))
 				require.Nil(t, result)
@@ -181,7 +222,7 @@ config_dir = "~/acct-previous"
 					require.Equal(t, 1, starts)
 				} else {
 					require.Zero(t, starts)
-					if tc.afterStop != "" {
+					if tc.afterStop != "" || tc.appendOnStop != "" {
 						require.Equal(t, 1, stops)
 					} else {
 						require.Zero(t, stops)
@@ -283,6 +324,107 @@ func TestSwitchSameAccount_RefreshNeedsARecord(t *testing.T) {
 			require.True(t, result.Restarted)
 			require.Equal(t, 1, stops)
 			require.Equal(t, 1, starts)
+		})
+	}
+}
+
+func TestSwitchSameAccount_RefreshFileChanged(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "record")
+	require.NoError(t, os.WriteFile(path, []byte("fixture"), 0600))
+	candidate := TranscriptCandidate{Path: path, Size: 7}
+	data, err := readRefreshTranscript(candidate)
+	require.NoError(t, err)
+	require.Equal(t, "fixture", string(data))
+	candidate.Size = 6
+	_, err = readRefreshTranscript(candidate)
+	require.Error(t, err)
+	candidate.Path = filepath.Join(dir, "link")
+	candidate.Size = 7
+	require.NoError(t, os.Symlink(path, candidate.Path))
+	_, err = readRefreshTranscript(candidate)
+	require.Error(t, err)
+}
+
+func TestSwitchSameAccountScratchMarker(t *testing.T) {
+	old := nativeSwitchLiveOffAccount
+	t.Cleanup(func() { nativeSwitchLiveOffAccount = old })
+	nativeSwitchLiveOffAccount = func(*Instance, string) string { return "" }
+	for _, kind := range []string{"symlink", "oversized", "regular"} {
+		t.Run(kind, func(t *testing.T) {
+			account, scratch := t.TempDir(), t.TempDir()
+			path := filepath.Join(scratch, scratchSourceMarker)
+			data := account + "\n"
+			if kind == "oversized" {
+				data += strings.Repeat(" ", 65536)
+			}
+			if kind == "symlink" {
+				require.NoError(t, os.Symlink(filepath.Join(account, "source"), path))
+				path = filepath.Join(account, "source")
+			}
+			require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+			require.Equal(t, kind == "regular", settleRunsOnAccount(scratch, account))
+			got := offAccountClaudeDir(&Instance{WorkerScratchConfigDir: scratch}, t.TempDir())
+			require.Equal(t, kind == "regular", got == scratch)
+		})
+	}
+}
+
+func TestSwitchSameAccountSpawnBoundary(t *testing.T) {
+	const sid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	const turn = `{"type":"user","sessionId":"` + sid + `","message":{"role":"user","content":"hello"}}` + "\n"
+	for _, stage := range []string{"before-build", "after-prepare", "unverified-command"} {
+		t.Run(stage, func(t *testing.T) {
+			home := withTempAgentDeckHome(t, `
+[profiles.work.claude]
+config_dir = "~/acct-work"
+`)
+			t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+			t.Setenv("PATH", t.TempDir()) // Even on regression, no tmux or tool may start.
+			project := t.TempDir()
+			i := NewInstanceWithTool("worker", project, "claude")
+			i.Account, i.Command, i.ClaudeSessionID = "work", "claude", sid
+			dir := filepath.Join(home, "acct-work")
+			path := filepath.Join(dir, "projects", ConvertToClaudeDirName(project), sid+".jsonl")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+			require.NoError(t, os.WriteFile(path, []byte(turn), 0600))
+			root := claudeProjectsRoot(dir)
+			refresh := claudeRefresh{account: "work", accountDir: dir, id: sid, sourceRoot: root, targetRoot: root}
+			plan, err := refresh.afterStop(i, snapshotTranscript([]byte(turn)))
+			require.NoError(t, err)
+			i.switchResume.Store(plan)
+			appendTurn := func() {
+				f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+				require.NoError(t, err)
+				_, err = f.WriteString(turn)
+				require.NoError(t, f.Close())
+				require.NoError(t, err)
+			}
+			want := "refusing to launch a different conversation"
+			if stage == "before-build" {
+				appendTurn()
+			} else {
+				plan.beforeSpawn = func() {
+					require.True(t, plan.built.Load())
+					if stage == "unverified-command" {
+						plan.built.Store(false)
+					} else {
+						appendTurn()
+					}
+				}
+				want = "refusing to resume during account refresh: the transcript changed"
+				if stage == "unverified-command" {
+					want = "refusing an unverified launch"
+				}
+			}
+			require.ErrorContains(t, i.Start(), want)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			if stage == "unverified-command" {
+				require.Equal(t, turn, string(data))
+			} else {
+				require.Equal(t, turn+turn, string(data))
+			}
 		})
 	}
 }

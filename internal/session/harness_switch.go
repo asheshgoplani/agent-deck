@@ -866,10 +866,8 @@ var (
 // the worker actually uses, never a path supplied by the marker.
 func offAccountClaudeDir(inst *Instance, accountDir string) string {
 	if scratch := inst.WorkerScratchConfigDir; scratch != "" {
-		if data, err := os.ReadFile(filepath.Join(scratch, scratchSourceMarker)); err == nil {
-			if source := strings.TrimSpace(string(data)); source != "" && !sameConfigDir(source, accountDir) {
-				return scratch
-			}
+		if source := readScratchSource(scratch); source != "" && !sameConfigDir(source, accountDir) {
+			return scratch
 		}
 	}
 	return nativeSwitchLiveOffAccount(inst, accountDir)
@@ -907,7 +905,7 @@ func sameAccountClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchPre
 		account: preview.TargetAccount, accountDir: accountDir, id: sid,
 		sourceRoot: claudeProjectsRoot(source), targetRoot: claudeProjectsRoot(accountDir),
 	}
-	before, err := refresh.beforeStop(inst)
+	before, err := refresh.beforeStop(inst, source)
 	if err != nil {
 		return nil, fmt.Errorf("refusing to restart %q on %s: %w; restore the original config_dir or synchronize the exact transcript and retry", inst.Title, accountDir, err)
 	}
@@ -1986,6 +1984,7 @@ func (captured SwitchModalIdentity) Matches(inst *Instance) bool {
 		captured.identity.Account == current.Account && captured.identity.ProjectPath == current.ProjectPath &&
 		captured.identity.WorkingDir == current.WorkingDir && captured.identity.Title == current.Title &&
 		captured.identity.GroupPath == current.GroupPath && captured.identity.Command == current.Command &&
+		captured.identity.SessionID == current.SessionID &&
 		captured.identity.ClaudeID == current.ClaudeID &&
 		captured.identity.CodexID == current.CodexID && captured.identity.LastStartedAt.Equal(current.LastStartedAt)
 }

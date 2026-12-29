@@ -101,11 +101,14 @@ func (h *Home) publishWebSessionStates(instances []*session.Instance) {
 			acknowledged = tmuxSess.IsAcknowledged()
 		}
 		prompt := inst.GetLatestPromptThreadSafe()
+		visitAt, visitExact := inst.AcknowledgedVisit()
 		states[inst.ID] = menudata.MenuSessionState{
 			Status:         inst.GetStatusThreadSafe(),
 			Tool:           inst.GetToolThreadSafe(),
 			Acknowledged:   acknowledged,
-			AcknowledgedAt: inst.AcknowledgedAt(),
+			AcknowledgedAt: visitAt,
+			VisitExact:     visitExact,
+			GatewayDown:    inst.HermesGatewayDown(),
 			LatestPrompt:   prompt,
 		}
 		h.webSentPrompts[inst.ID] = prompt

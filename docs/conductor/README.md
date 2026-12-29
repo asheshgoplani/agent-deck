@@ -213,6 +213,15 @@ Each ping is a simple message:
 [HEARTBEAT]
 ```
 
+It is sent only when something needs the conductor: a waiting or errored session, or a pending inbox record, that the last heartbeat did not have.
+Which sessions a conductor's heartbeat counts:
+
+- its children: every session that reports to it, directly or through another worker, in whatever group they are;
+- sessions with no conductor above them, when they are in the group named after the conductor (`my-conductor`, `my-conductor/...`).
+
+A child of another conductor is never counted, also not when it sits in this conductor's group. Archived sessions and other conductors are left out. `agent-deck list --json` names the conductor of each session in `supervised_by`.
+A heartbeat names at most 20 waiting and 20 errored sessions, new ones first, and says how many more there are.
+
 The first action on every heartbeat is to drain the conductor's inbox:
 
 ```bash
@@ -319,9 +328,10 @@ Existing orphans can be relinked with `agent-deck session set-parent <child> "$A
 
 ### 7. Children land in the wrong group
 
-Children inherit the conductor's group at creation time.
+`launch` puts a child in the `-g` group, else in the project group of its folder; a child in a linked git worktree takes its parent's group.
 The `conductor` group is reserved for conductor sessions themselves; children belong in a project group.
 Either pass `-g <my-project-group>` on the launch command, or run `agent-deck group move <child> <my-project-group>` after creation.
+The group does not matter for the heartbeat: it finds children by their parent link.
 
 ### 8. Resume-from-summary picker stalls long-running conductors
 

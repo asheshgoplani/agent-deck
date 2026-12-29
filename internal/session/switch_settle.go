@@ -1371,14 +1371,19 @@ func settleClaudeCommand(args []string) bool {
 	return strings.Contains(joined, "claude") && !settlePollerCommand(args)
 }
 
-// settleUnderClaude reports whether pid has a Claude process among its
-// ancestors below the pane root.
+// A pane root can itself be Claude. Include it when checking descendants,
+// but never inspect its parents. A missing or cyclic chain cannot prove
+// that the candidate is a top-level process in this pane.
 func settleUnderClaude(cmds map[int]procowner.ProcCommand, pid, root int) bool {
-	for p, hops := cmds[pid].PPID, 0; p > 1 && p != root && hops < 64; hops++ {
-		if settleClaudeCommand(cmds[p].Args) {
+	for hops := 0; pid != root; hops++ {
+		if hops >= 64 {
 			return true
 		}
-		p = cmds[p].PPID
+		parent, ok := cmds[cmds[pid].PPID]
+		if !ok || settleClaudeCommand(parent.Args) {
+			return true
+		}
+		pid = cmds[pid].PPID
 	}
 	return false
 }
@@ -1394,10 +1399,7 @@ func settleRunsOnAccount(live, account string) bool {
 	if sameConfigDir(live, account) {
 		return true
 	}
-	if data, err := os.ReadFile(filepath.Join(ExpandPath(live), scratchSourceMarker)); err == nil {
-		return sameConfigDir(strings.TrimSpace(string(data)), account)
-	}
-	return false
+	return sameConfigDir(readScratchSource(ExpandPath(live)), account)
 }
 
 func sameConfigDir(a, b string) bool {

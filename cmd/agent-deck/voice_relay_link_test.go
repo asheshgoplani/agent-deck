@@ -2,12 +2,14 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/voicestate"
@@ -87,5 +89,42 @@ func TestRelayLink_FlushWritesTheLastMirrorBeforeClose(t *testing.T) {
 	defer r.mu.Unlock()
 	if len(r.lines) == 0 || r.lines[len(r.lines)-1].On {
 		t.Fatalf("the receiver's last mirror is not the off sent at shutdown: %d lines", len(r.lines))
+	}
+}
+
+// stderrRunner ends with a partial UTF-8 character. Closing the filter
+// flushes it to the caller's log, which may block until the write completes.
+type relayFlushWriter struct{ release chan struct{} }
+
+func (w relayFlushWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("\uFFFD")) {
+		<-w.release
+	}
+	return len(p), nil
+}
+
+func TestRelayLinkWaitsForLogFlush(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		link := newRelayLink("box", &stderrRunner{}, relayFlushWriter{release})
+		done := make(chan struct{})
+		go func() {
+			_ = link.session(context.Background())
+			close(done)
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Error("session returned before the remote log was flushed")
+		default:
+		}
+		close(release)
+		<-done
+	})
+}
+
+func TestVoiceRelayNilLog(t *testing.T) {
+	if code := runVoiceRelay("", nil, io.Discard, nil); code != 2 {
+		t.Fatalf("missing arguments returned %d, want 2", code)
 	}
 }

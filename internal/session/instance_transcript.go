@@ -36,6 +36,10 @@ type ResponseOutput struct {
 	// turn_uuid. Empty for pane, terminal and non-Claude reads. Not part of
 	// the CLI output.
 	AssistantUUID string `json:"-"`
+	// TranscriptStep is the position of Content in an Antigravity
+	// transcript, whose whole-second dates cannot order two quick turns.
+	// Meaningful only when SessionID is set. Not part of the CLI output.
+	TranscriptStep int `json:"-"`
 }
 
 // GetLastResponse returns the last assistant response from the session
@@ -51,6 +55,9 @@ func (i *Instance) GetLastResponse() (*ResponseOutput, error) {
 	}
 	if i.Tool == "pi" {
 		return i.getPiLastResponse()
+	}
+	if i.Tool == "antigravity" || i.Tool == "agy" {
+		return i.getAntigravityLastResponse(i.getTerminalLastResponse)
 	}
 	return i.getTerminalLastResponse()
 }
@@ -118,6 +125,33 @@ func scanCodexRolloutBackwardBounded(path string, initial, maxScan int64, newVis
 	}
 	defer f.Close()
 
+	return scanTranscriptTailWindows(f, initial, maxScan, func(data []byte) (bool, error) {
+		visit := newVisit()
+		for end := len(data); end > 0; {
+			newline := bytes.LastIndexByte(data[:end], '\n')
+			line := bytes.TrimSpace(data[newline+1 : end])
+			end = newline
+			if newline < 0 {
+				end = 0
+			}
+			if len(line) == 0 {
+				continue
+			}
+			var record codexRolloutRecord
+			if json.Unmarshal(line, &record) != nil {
+				continue
+			}
+			if visit(record) {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+}
+
+// scanTranscriptTailWindows offers progressively larger suffixes of the same
+// open file. Each pass starts on a record boundary and includes the prior pass.
+func scanTranscriptTailWindows(f *os.File, initial, maxScan int64, visit func([]byte) (bool, error)) (bool, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return false, err
@@ -158,24 +192,8 @@ func scanCodexRolloutBackwardBounded(path string, initial, maxScan int64, newVis
 			}
 		}
 
-		visit := newVisit()
-		for end := len(data); end > 0; {
-			newline := bytes.LastIndexByte(data[:end], '\n')
-			line := bytes.TrimSpace(data[newline+1 : end])
-			end = newline
-			if newline < 0 {
-				end = 0
-			}
-			if len(line) == 0 {
-				continue
-			}
-			var record codexRolloutRecord
-			if json.Unmarshal(line, &record) != nil {
-				continue
-			}
-			if visit(record) {
-				return true, nil
-			}
+		if done, err := visit(data); done || err != nil {
+			return done, err
 		}
 
 		if offset == 0 || scanBytes == maxScan {

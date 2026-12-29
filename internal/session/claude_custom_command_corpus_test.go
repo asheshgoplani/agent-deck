@@ -241,6 +241,10 @@ func writeCorpusTranscript(t *testing.T, inst *Instance, id string) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(line+"\n"), 0o644))
 }
 
+// execStrips are newer than the golden: every exec of the plain claude binary, never of a
+// custom command, carries the env strips, so they are left out on both sides.
+var execStrips = regexp.MustCompile(`([ >])env (-u [A-Z_]+ )+claude `)
+
 // Every custom command that is not a one-word Claude wrapper builds exactly
 // what main (aa270d34) builds. testdata/claude_custom_command_main.golden.json
 // is the output of buildCustomCommandCorpus on main.
@@ -259,7 +263,7 @@ func TestCustomClaudeCommandsBuildAsOnMain(t *testing.T) {
 	for _, k := range keys {
 		g, ok := got[k]
 		require.True(t, ok, "missing %s", k)
-		if g != want[k] {
+		if g, w := execStrips.ReplaceAllString(g, "${1}claude "), execStrips.ReplaceAllString(want[k], "${1}claude "); g != w {
 			t.Errorf("%s\n main: %s\n head: %s", k, want[k], g)
 		}
 	}

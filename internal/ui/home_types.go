@@ -169,6 +169,78 @@ type remoteMoveResultMsg struct {
 	err        error
 }
 
+// sessionMoveDirection is which side of the local/remote boundary a session
+// move is crossing.
+type sessionMoveDirection int
+
+const (
+	moveSessionToRemote sessionMoveDirection = iota
+	moveSessionFromRemote
+)
+
+// sessionMoveIntent captures the selected session and destination while the
+// Shift+M move flow probes the source, asks about cancelling an active turn
+// or shell command, and runs the transfer.
+type sessionMoveIntent struct {
+	direction       sessionMoveDirection
+	remoteName      string
+	localSessionID  string
+	remoteSessionID string
+	title           string
+}
+
+func (m sessionMoveIntent) fromLabel() string {
+	if m.direction == moveSessionFromRemote {
+		return "remote " + m.remoteName
+	}
+	return "local"
+}
+
+func (m sessionMoveIntent) toLabel() string {
+	if m.direction == moveSessionToRemote {
+		return "remote " + m.remoteName
+	}
+	return "local"
+}
+
+func (m sessionMoveIntent) key() string {
+	if m.direction == moveSessionFromRemote {
+		return "from:" + m.remoteName + ":" + m.remoteSessionID
+	}
+	// Local moves are keyed by the source only: two moves of the same local
+	// session to different remotes must not run concurrently.
+	return "local:" + m.localSessionID
+}
+
+func (m sessionMoveIntent) same(other sessionMoveIntent) bool {
+	return m.direction == other.direction &&
+		m.remoteName == other.remoteName &&
+		m.localSessionID == other.localSessionID &&
+		m.remoteSessionID == other.remoteSessionID
+}
+
+type sessionMoveProbeMsg struct {
+	intent sessionMoveIntent
+	info   session.SessionTransferInfo
+	err    error
+}
+
+type sessionMoveResultMsg struct {
+	intent        sessionMoveIntent
+	result        *session.SessionTransferResult
+	err           error
+	notRegistered bool
+}
+
+// deferredMovePrompt is a busy confirmation or move warning that arrived while
+// another confirmation was open; it is presented after that dialog closes.
+type deferredMovePrompt struct {
+	kind    string // "busy" or "notice"
+	intent  sessionMoveIntent
+	info    session.SessionTransferInfo
+	message string
+}
+
 // remoteGroupResultMsg reports the outcome of an SSH-routed "create group"
 // for a remote context (g key on a remote row → GroupDialogCreate). The
 // group must be created in the remote's own state DB; groupPath is the full

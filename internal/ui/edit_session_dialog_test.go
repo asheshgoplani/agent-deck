@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -68,6 +70,44 @@ func TestEditSessionDialog_View_RendersGroupHeader(t *testing.T) {
 	}
 	if !strings.Contains(view, "devops") {
 		t.Errorf("View() should contain group name 'devops' (last segment of projects/devops); got:\n%s", view)
+	}
+}
+
+func TestEditSessionDialogCursorLabelsRefreshOnOpen(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		name := "local"
+		if remote {
+			name = "remote"
+		}
+		t.Run(name, func(t *testing.T) {
+			bin := t.TempDir()
+			t.Setenv("PATH", bin)
+			d := NewEditSessionDialog()
+			d.SetSize(140, 50)
+			show := func() {
+				if remote {
+					d.ShowRemote(session.RemoteSessionInfo{ID: "test", Title: "demo", Tool: "cursor"}, "test-host")
+				} else {
+					d.Show(&session.Instance{ID: "test", Title: "demo", Tool: "cursor"})
+				}
+			}
+			show()
+			if !strings.Contains(stripAnsi(d.View()), "  cursor agent  ") {
+				t.Fatal("expected the Cursor IDE entrypoint before agent is on PATH")
+			}
+			if err := os.WriteFile(filepath.Join(bin, "agent"), []byte("#!/bin/sh\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			d.Update(tea.KeyMsg{Type: tea.KeyTab})
+			if !strings.Contains(stripAnsi(d.View()), "  cursor agent  ") {
+				t.Fatal("Cursor label changed while the dialog was open")
+			}
+			d.Hide()
+			show()
+			if !strings.Contains(stripAnsi(d.View()), "  agent  ") {
+				t.Fatal("reopened dialog did not pick up the standalone Cursor entrypoint")
+			}
+		})
 	}
 }
 

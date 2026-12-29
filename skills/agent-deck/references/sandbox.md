@@ -80,6 +80,10 @@ See the full [Configuration Reference](config-reference.md) for details.
 
 ## Volume Mounts
 
+Multi-repository sandboxes mount each repository under `/workspace/<name>`. Repeated repository names receive suffixes such as `-1`. Each repository, extra volume and ignored directory needs a distinct destination after path normalization. If two mounts resolve to the same destination, sandbox creation stops before `docker create`. Choose a different destination or remove the conflicting entry.
+
+Docker uses colons to separate the fields of a volume argument. Avoid colons anywhere in a bind mount's source or destination, including parent directories and the resolved paths of extra volumes.
+
 ### Automatic Mounts
 
 | Host Path | Container Path | Mode | Purpose |
@@ -185,6 +189,8 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 ```
 
+An image with a different base than the default one needs a `/root` that a non-root user can enter: add `RUN chmod 755 /root`. Many base images ship it with mode `0700`. The session then starts, but the tool cannot use its settings.
+
 ### Build and configure
 
 ```bash
@@ -213,6 +219,7 @@ Sandboxed containers are hardened to limit the blast radius of agent actions:
 - **Read-only filesystem:** The root filesystem is mounted read-only (`--read-only`). Only `/tmp`, `/var/tmp`, and tool cache directories are writable via tmpfs mounts.
 - **Process limit:** `--pids-limit=4096` prevents fork bombs from consuming host resources.
 - **No Docker socket:** The Docker socket is never mounted, so agents cannot control the host Docker daemon.
+- **Docker access on the host:** These limits apply to the tools in the container. Anyone who can run Docker commands on the host can open a root shell in a container (`docker exec --user 0`) and reach the files mounted there.
 - **Volume restrictions:** User-configured extra volumes are validated against blocked lists. Host paths are resolved through symlinks before checking, preventing symlink-based bypass. Paths like `/etc`, `/proc`, `/sys`, the Docker socket, and home-relative secret directories (`.gnupg`, `.aws`, `.azure`, `.config`) are rejected.
 - **Symlink boundary enforcement:** When syncing host config files into the sandbox, symlinks that resolve outside the source directory are rejected to prevent credential exfiltration.
 - **Credential storage:** On macOS the sandbox's own `.credentials.json` (from `/login` inside the sandbox, or the opt-in Keychain seed) is kept in `~/.claude/sandbox/` with mode `0600` inside a `0700` directory, the same on-disk layout Claude Code uses on Linux. It is not deleted on session end; the sandbox is its only owner (#2153).

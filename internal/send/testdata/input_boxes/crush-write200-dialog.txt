@@ -1,0 +1,50 @@
+
+ │ please edit it edH200                                                                                                                                                ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+                                                                                                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   ● Write new.txt                                                                                                                                                       Charm™                v1.2.1
+                                                                                                                                                                        ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+   Requesting permis╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮█   █ ▀▀▀▀█ █▀▀▀█
+                    │ Permission Required ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │ ▀▀▀  ▀▀▀▀  ▀   ▀
+                    │                                                                                                                                                              │╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+                    │ Tool write                                                                                                                                                   │
+                    │ File new.txt                                                                                                                                                 │
+                    │                                                                                                                                                              │
+                    │   …   @@ -1,0 +1,12 @@                                                         …                                                                             │
+                    │                                                                                1 + line 1 of the new file: wide text wide text wide text wide text wide t…   │
+                    │                                                                                2 + line 2 of the new file: wide text wide text wide text wide text wide t…   │
+                    │                                                                                3 + line 3 of the new file: wide text wide text wide text wide text wide t…   │b
+                    │                                                                                4 + line 4 of the new file: wide text wide text wide text wide text wide t…   │00
+                    │                                                                                5 + line 5 of the new file: wide text wide text wide text wide text wide t…   │
+                    │                                                                                6 + line 6 of the new file: wide text wide text wide text wide text wide t…   │es ──────────────
+                    │                                                                                7 + line 7 of the new file: wide text wide text wide text wide text wide t…   │
+                    │                                                                                8 + line 8 of the new file: wide text wide text wide text wide text wide t…   │
+                    │                                                                                9 + line 9 of the new file: wide text wide text wide text wide text wide t…   │
+                    │                                                                               10 + line 10 of the new file: wide text wide text wide text wide text wide …   │─────────────────
+                    │                                                                               11 + line 11 of the new file: wide text wide text wide text wide text wide …   │
+                    │                                                                               12 + line 12 of the new file: wide text wide text wide text wide text wide …   │
+                    │                                                                                                                                                              │
+                    │                                                                                                                                                              │─────────────────
+                    │                                                                                                                                                              │
+                    │                                                                                                                                                              │
+                    │                                                                                                                                                              │
+                    │                                                                                                                                                              │─────────────────
+                    │                                                                                                                                                              │
+                    │                                                                                                                                                              │ig
+                    │                                                                                                                                                              │s
+                    │                                                                                                                                                              │
+                    │                                                                                                                                                              │
+                    │                                                                                                                                                              │
+                    │                                                                                                                                                              │
+                    │                                                                                                                                                              │
+                    │                                                                                                                                                              │
+                    │                                                                                                                                                              │
+                    │                                                                                                                                                              │
+                    │                                                                                                                     Allow      Allow for Session      Deny   │
+                    │                                                                                                                                                              │
+                    │ ←/→ choose • enter confirm • esc deny • shift+←↓↑→ scroll • t toggle diff view • f toggle fullscreen                                                         │
+   > Brrrrr...      ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ :::
+ :::
+
+  ▼ NORMAL   esc cancel • tab focus chat • shift+tab mode • / or ctrl+p commands • ctrl+l models • ctrl+b toggle sidebar • ctrl+j newline • ctrl+c quit • ctrl+g more
+

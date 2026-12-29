@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,8 +39,9 @@ func (s transcriptSnapshot) preservedBy(data []byte) bool {
 // requires exact equality with the final snapshot.
 type claudeSwitchResume struct {
 	claudeRefresh
-	final transcriptSnapshot
-	built atomic.Bool
+	final       transcriptSnapshot
+	built       atomic.Bool
+	beforeSpawn func() // per-plan test seam for changes during command preparation
 }
 
 func (r claudeRefresh) afterStop(inst *Instance, before transcriptSnapshot) (*claudeSwitchResume, error) {
@@ -49,6 +51,17 @@ func (r claudeRefresh) afterStop(inst *Instance, before transcriptSnapshot) (*cl
 	}
 	if !before.preservedBy(data) {
 		return nil, fmt.Errorf("shutdown truncated or replaced the original transcript for %s", r.id)
+	}
+	// An exact prefix protects every newline-terminated record. The final
+	// record may also have been complete without a newline. A torn append
+	// on that same line would make it unreadable even though the bytes match.
+	// Only JSON whitespace may precede the next newline in that case.
+	if before.size > 0 && len(data) > before.size && data[before.size-1] != '\n' {
+		last := bytes.LastIndexByte(data[:before.size], '\n') + 1
+		extra, _, _ := bytes.Cut(data[before.size:], []byte("\n"))
+		if len(bytes.Trim(extra, " \t\r")) != 0 && json.Valid(bytes.TrimSpace(data[last:before.size])) {
+			return nil, fmt.Errorf("shutdown appended to the last complete transcript record for %s without a newline", r.id)
+		}
 	}
 	return &claudeSwitchResume{claudeRefresh: r, final: snapshotTranscript(data)}, nil
 }
@@ -88,7 +101,7 @@ func (r claudeRefresh) transcript(inst *Instance) ([]byte, error) {
 		}
 		files = append(files, src...)
 	}
-	data, err := os.ReadFile(files[0].Path)
+	data, err := readRefreshTranscript(files[0])
 	if err != nil {
 		return nil, err
 	}
@@ -102,13 +115,35 @@ func (r claudeRefresh) transcript(inst *Instance) ([]byte, error) {
 		return nil, fmt.Errorf("the conversation continued under a different ID")
 	}
 	for _, file := range files[1:] {
-		other, err := os.ReadFile(file.Path)
+		other, err := readRefreshTranscript(file)
 		if err != nil {
 			return nil, err
 		}
 		if !bytes.Equal(data, other) {
 			return nil, fmt.Errorf("transcript copies differ for %s", r.id)
 		}
+	}
+	return data, nil
+}
+
+// A writer can replace or grow a candidate after enumeration. Open only
+// regular files without following a final symlink and read at most the
+// inspected size plus one byte, within the native transfer budget.
+func readRefreshTranscript(file TranscriptCandidate) ([]byte, error) {
+	f, info, err := OpenHookFileNoFollow(file.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if info.Size() != file.Size || file.Size > maxTransferArtifactBytes {
+		return nil, fmt.Errorf("transcript size changed or exceeds the native transfer limit")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, file.Size+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != file.Size {
+		return nil, fmt.Errorf("transcript size changed while reading")
 	}
 	return data, nil
 }
@@ -140,10 +175,25 @@ func hasClaudeResumeTurn(data []byte, id string) bool {
 	return false
 }
 
-func (r claudeRefresh) beforeStop(inst *Instance) (transcriptSnapshot, error) {
-	if scratch := inst.WorkerScratchConfigDir; scratch != "" {
-		if real, err := filepath.EvalSymlinks(scratch); err == nil && isPathWithin(real, r.sourceRoot) {
-			return transcriptSnapshot{}, fmt.Errorf("the transcript store is inside the temporary scratch directory")
+func (r claudeRefresh) beforeStop(inst *Instance, source string) (transcriptSnapshot, error) {
+	// A CLI reload loses WorkerScratchConfigDir. Also check the directory
+	// observed on the live process. A scratch mirror may safely link projects
+	// to a durable store, but neither store may live inside that generation.
+	if pathUnderWorkerScratch(r.sourceRoot) || pathUnderWorkerScratch(r.targetRoot) {
+		return transcriptSnapshot{}, fmt.Errorf("the transcript store is inside the temporary scratch directory")
+	}
+	for _, scratch := range []string{inst.WorkerScratchConfigDir, source} {
+		if scratch == "" {
+			continue
+		}
+		if scratch != inst.WorkerScratchConfigDir {
+			if _, err := os.Lstat(filepath.Join(scratch, scratchSourceMarker)); os.IsNotExist(err) {
+				continue
+			}
+		}
+		real, err := filepath.EvalSymlinks(scratch)
+		if err != nil || isPathWithin(real, r.sourceRoot) || isPathWithin(real, r.targetRoot) {
+			return transcriptSnapshot{}, fmt.Errorf("cannot verify a durable transcript store outside the temporary scratch directory")
 		}
 	}
 	data, err := r.transcript(inst)

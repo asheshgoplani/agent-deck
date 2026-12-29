@@ -1,0 +1,24 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+ │ say hello
+
+   LAB-OK
+
+   ◇ lab via lab in 0s • 03:31 ──────────────────────────────────────────────
+
+
+
+
+
+
+
+
+
+
+   > /tmp/x please look
+ :::
+ :::
+
+  ▼ NORMAL   tab focus chat • shift+tab mode • ctrl+p commands • ctrl+l models •
+

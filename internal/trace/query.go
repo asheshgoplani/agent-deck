@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"math"
 	"sort"
+	"strings"
 	"time"
 )
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // TraceRow is one trace as listed by the CLI.
 type TraceRow struct {
@@ -46,8 +49,9 @@ func (s *Store) Traces(match string, limit int) ([]TraceRow, error) {
 		FROM traces t`
 	var args []any
 	if match != "" {
-		q += ` WHERE t.trace_id = ? OR t.session_id LIKE ? OR t.instance_id LIKE ?`
-		args = append(args, match, match+"%", match+"%")
+		q += ` WHERE t.trace_id = ? OR t.session_id LIKE ? ESCAPE '\' OR t.instance_id LIKE ? ESCAPE '\'`
+		prefix := likeEscaper.Replace(match) + "%"
+		args = append(args, match, prefix, prefix)
 	}
 	q += ` ORDER BY t.started_at DESC LIMIT ?`
 	args = append(args, limit)

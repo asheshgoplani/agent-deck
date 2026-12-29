@@ -12,10 +12,10 @@
     {
       "name": "agent-deck",
       "description": "Complete guide for managing AI coding agent sessions via agent-deck CLI - session lifecycle, MCP management, groups, profiles, and automation",
-      "source": "./",
+      "source": "./skills",
       "strict": false,
       "skills": [
-        "./skills/agent-deck"
+        "./agent-deck"
       ]
     }
   ]
