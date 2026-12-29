@@ -89,10 +89,16 @@ func checkSandboxFork(t *testing.T, instructions, appendFile bool) {
 		return forked.ForkStartCommand
 	}
 
-	if cmd := fork("-t", "local-child"); strings.Contains(cmd, "ROLE-MARKER-91c2") || (instructions && !strings.Contains(cmd, "developer_instructions=")) {
+	if cmd := fork("-t", "local-child"); strings.Contains(cmd, "ROLE-MARKER-91c2") || strings.Contains(cmd, "APPEND-MARKER") || (instructions && !strings.Contains(cmd, "developer_instructions=")) {
 		t.Errorf("a local fork must point at the identity file: %s", cmd)
 	}
 	cmd := fork("-t", "sandbox-child", "--sandbox")
+	if instructions || appendFile {
+		want := "export " + session.IdentityFileEnv + "=/tmp/agent-deck-identity-" + forked.ID + "/identity.md "
+		if !strings.Contains(cmd, want) {
+			t.Error("sandbox fork must export the private path for this child")
+		}
+	}
 	_, override, ok := strings.Cut(cmd, "developer_instructions=")
 	if !strings.Contains(cmd, "export "+session.IdentityFileEnv+"=") || strings.Contains(cmd, "APPEND-MARKER") || strings.Contains(cmd, "ROLE-MARKER-91c2") || (instructions && (!ok || !strings.Contains(override, session.IdentityFileEnv))) {
 		t.Error("sandbox fork must refer to the private file without inlining its contents")
