@@ -738,6 +738,9 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	// current state. Same call as Start()/recreate paths — idempotent
 	// per (sourceProfileDir, plugins-set) and best-effort on failure.
 	i.prepareWorkerScratchConfigDirForSpawn()
+	// The folder may be new to Codex here too: a session that never ran, or one
+	// moved to another path.
+	i.preAcceptCodexWorkspaceTrust()
 
 	// Issue #956: custom-command Claude sessions whose hooks never fired
 	// (or whose wrapper script overrode CLAUDE_CONFIG_DIR) arrive at

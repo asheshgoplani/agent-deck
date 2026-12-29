@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"al.essio.dev/pkg/shellescape"
 	"github.com/BurntSushi/toml"
 )
 
@@ -73,5 +75,90 @@ func TestPreAcceptCodexWorkspaceTrust_SkipsSandbox(t *testing.T) {
 	configPath := GetCodexConfigPath(filepath.Join(tmpHome, ".codex"))
 	if _, err := os.Stat(configPath); !os.IsNotExist(err) {
 		t.Fatalf("sandbox preAccept should not write host config, stat err=%v", err)
+	}
+}
+
+// The fake codex copies the config it starts with: a session started with a
+// message, or restarted before it ever ran, must find its folder trusted, as
+// Start does.
+func TestCodexTrustSeededBeforeSpawn(t *testing.T) {
+	for name, start := range map[string]func(*Instance) error{
+		"start with message": func(i *Instance) error { return i.StartWithMessage("inspect the repository") },
+		"restart":            func(i *Instance) error { return i.Restart() },
+	} {
+		t.Run(name, func(t *testing.T) { checkCodexTrustSeededBeforeSpawn(t, start) })
+	}
+}
+
+func checkCodexTrustSeededBeforeSpawn(t *testing.T, start func(*Instance) error) {
+	t.Helper()
+	skipIfNoTmuxBinary(t)
+	home := withIsolatedHomeAndConfig(t, "")
+	defer SetInstallKindForTest(InstallKindExisting)()
+	codexHome := filepath.Join(home, ".codex")
+	writeTestFile(t, GetCodexConfigPath(codexHome), "model = \"gpt-test\"\n")
+	t.Setenv("CODEX_HOME", codexHome)
+
+	atSpawn := filepath.Join(home, "config-at-spawn.toml")
+	fakeCodex := filepath.Join(home, "bin", "codex")
+	writeTestFile(t, fakeCodex, "#!/bin/sh\ncp "+shellescape.Quote(GetCodexConfigPath(codexHome))+" "+shellescape.Quote(atSpawn)+"\nexec sleep 60\n")
+	if err := os.Chmod(fakeCodex, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadUserConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Codex.Command = fakeCodex
+	if err := SaveUserConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	project := t.TempDir()
+	title := uniqueShellTestTitle("CodexTrustAtSpawn")
+	inst := NewInstanceWithTool(title, project, "codex")
+	inst.Command = "codex"
+	t.Cleanup(codexDetections.Wait)
+	t.Cleanup(func() { stopShellTestInstance(t, inst, title) })
+	if err := start(inst); err != nil {
+		t.Fatal(err)
+	}
+
+	var got struct {
+		Projects map[string]struct {
+			TrustLevel string `toml:"trust_level"`
+		} `toml:"projects"`
+	}
+	if err := toml.Unmarshal([]byte(waitForFileContent(t, atSpawn, 10*time.Second)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if level := got.Projects[project].TrustLevel; level != codexTrustLevelTrusted {
+		t.Fatalf("trust_level at spawn = %q, want %s", level, codexTrustLevelTrusted)
+	}
+}
+
+func TestPreAcceptCodexWorkspaceTrust_LeavesConfigAlone(t *testing.T) {
+	const untrusted = "[projects.\"/work/repo\"]\ntrust_level = \"untrusted\"\n"
+	for name, tc := range map[string]struct{ config, sshHost string }{
+		"folder marked untrusted": {config: untrusted},
+		"SSH session":             {config: "model = \"gpt-test\"\n", sshHost: "build.example"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := withIsolatedHomeAndConfig(t, "")
+			defer SetInstallKindForTest(InstallKindExisting)()
+			t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+			path := GetCodexConfigPath(filepath.Join(home, ".codex"))
+			writeTestFile(t, path, tc.config)
+			inst := NewInstanceWithTool("trust", "/work/repo", "codex")
+			inst.SSHHost = tc.sshHost
+			inst.preAcceptCodexWorkspaceTrust()
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.config {
+				t.Fatalf("config changed to:\n%s", got)
+			}
+		})
 	}
 }

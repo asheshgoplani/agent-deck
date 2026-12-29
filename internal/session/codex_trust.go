@@ -87,7 +87,7 @@ func PreAcceptCodexTrust(codexConfigPath, projectDir string) error {
 }
 
 // codexConfigWithTrust returns the Codex config data with projectDir trusted, or
-// nil when it is trusted already.
+// nil when the config already has a trust level for it, trusted or not.
 func codexConfigWithTrust(data []byte, projectDir string) ([]byte, error) {
 	cfg := map[string]any{}
 	if err := toml.Unmarshal(data, &cfg); err != nil {
@@ -98,7 +98,7 @@ func codexConfigWithTrust(data []byte, projectDir string) ([]byte, error) {
 		projects = map[string]any{}
 	}
 	entry, _ := projects[projectDir].(map[string]any)
-	if trust, _ := entry["trust_level"].(string); trust == codexTrustLevelTrusted {
+	if trust, _ := entry["trust_level"].(string); trust != "" {
 		return nil, nil
 	}
 	if entry == nil {
@@ -134,6 +134,9 @@ func (i *Instance) preAcceptCodexWorkspaceTrust() {
 		// Sandbox trust is seeded after agent config sync in ensureSandboxContainer
 		// so a host config.toml copy does not clobber the trust entry.
 		return
+	}
+	if i.IsSSH() {
+		return // Codex reads the remote host's config
 	}
 	projectDir := i.EffectiveWorkingDir()
 	if folderTrustAllowed(i, projectDir) == "" {
