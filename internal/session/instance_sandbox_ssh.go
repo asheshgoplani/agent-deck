@@ -349,7 +349,8 @@ func (i *Instance) launchShellPath() string {
 func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	// Decide on the original launch. Exit-to-shell can strip an exec from
 	// init_script, so the rewritten command may no longer match the builder's.
-	original := cmd
+	identityMode := i.remoteIdentityMode
+	i.remoteIdentityMode = ""
 	needsBash := i.codexLaunchNeedsBash(cmd)
 
 	// A launch token left pending by an earlier spawn that never replaced
@@ -389,7 +390,7 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	if err := i.stageRemoteCodexIdentity(containerName, original); err != nil {
+	if err := i.stageRemoteCodexIdentity(containerName, identityMode); err != nil {
 		return "", "", err
 	}
 	// Only disable Ctrl+Z suspend for sandboxed sessions where the command

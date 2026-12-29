@@ -248,7 +248,16 @@ func (i *Instance) ownEnvSteps(sh preludeShell) []string {
 	//     custom commands, gets AGENTDECK_IDENTITY_FILE pointing at the
 	//     model-readable session block written for this spawn. Last so no
 	//     env_file / inline env can shadow it.
-	if identityExport := i.identityEnvExport(); identityExport != "" {
+	identityExport := i.identityEnvExport()
+	i.remoteIdentityMode = ""
+	if i.identityRunsElsewhere() && IsCodexCompatible(i.Tool) && identityExport != "" {
+		if identityExport == i.remoteCodexExport() {
+			i.remoteIdentityMode = "private"
+		} else {
+			i.remoteIdentityMode = "inline"
+		}
+	}
+	if identityExport != "" {
 		steps = append(steps, identityExport)
 	}
 	return steps

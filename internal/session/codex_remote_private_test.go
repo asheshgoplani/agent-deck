@@ -119,6 +119,7 @@ func TestRemoteCodexSSHLogin(t *testing.T) {
 			launch, _, err := i.prepareCommand(i.buildCodexCommand("codex"))
 			if mode == "pointer" {
 				require.ErrorContains(t, err, "without a prompt")
+				require.ErrorContains(t, err, "host unreachable")
 				require.ErrorContains(t, err, "codex_identity_append")
 				require.NotContains(t, err.Error(), "ssh-diagnostic")
 				require.NotContains(t, err.Error(), "synthetic-role")
@@ -134,4 +135,79 @@ func TestRemoteCodexSSHLogin(t *testing.T) {
 			require.Contains(t, value, "synthetic-append")
 		})
 	}
+}
+
+func TestRemoteCodexTransferProtocol(t *testing.T) {
+	for _, transport := range []string{"ssh", "docker"} {
+		t.Run(transport, func(t *testing.T) {
+			bin := remoteTestEnv(t)
+			i := sshIdentityInstance("codex", "worker")
+			container := ""
+			if transport == "docker" {
+				i.SSHHost = ""
+				i.Sandbox = &SandboxConfig{Enabled: true, Image: "fixture"}
+				container = "agent-deck-test"
+			}
+			i.ID = "fixture-path-123"
+			i.InstructionsFiles = []string{writeInstructions(t, t.TempDir(), "role.md", "fixture-private-text\n")}
+			dir := t.TempDir()
+			t.Setenv("TRANSFER_RECORD", dir)
+			require.NoError(t, os.WriteFile(filepath.Join(bin, transport), []byte(`#!/bin/bash
+printf '%s\n' "$@" > "$TRANSFER_RECORD/argv"
+cat > "$TRANSFER_RECORD/input"
+`), 0700))
+			require.NoError(t, i.stageRemoteCodexIdentity(container, ""))
+			args, err := os.ReadFile(filepath.Join(dir, "argv"))
+			require.NoError(t, err)
+			data, err := os.ReadFile(filepath.Join(dir, "input"))
+			require.NoError(t, err)
+			require.NotContains(t, string(args), i.ID)
+			require.Contains(t, string(data), i.ID)
+			require.Contains(t, string(data), "fixture-private-text")
+			i.ID = "second-fixture"
+			i.InstructionsFiles = []string{writeInstructions(t, t.TempDir(), "other.md", "other text\n")}
+			require.NoError(t, i.stageRemoteCodexIdentity(container, ""))
+			again, err := os.ReadFile(filepath.Join(dir, "argv"))
+			require.NoError(t, err)
+			require.Equal(t, string(args), string(again))
+		})
+	}
+}
+
+func TestRemoteCodexUserLiteral(t *testing.T) {
+	remoteTestEnv(t)
+	i := sshIdentityInstance("codex", "worker")
+	i.InstructionsFiles = []string{writeInstructions(t, t.TempDir(), "role.md", "fixture-private-text\n")}
+	literal := identityShellVar + "=$(printf "
+	i.Title = literal
+	cmd := i.buildCodexCommand("codex") + " 'one " + literal + "two'"
+	_, _, err := i.prepareCommand(cmd)
+	require.NoError(t, err)
+}
+
+func TestRemoteCodexShortStream(t *testing.T) {
+	bin := remoteTestEnv(t)
+	i := sshIdentityInstance("codex", "worker")
+	i.ID = "fixture-'$name\nsecond line"
+	i.InstructionsFiles = []string{writeInstructions(t, t.TempDir(), "role.md", "previous text\n")}
+	require.NoError(t, i.stageRemoteCodexIdentity("", ""))
+	path := filepath.Join(os.Getenv("HOME"), ".local/share/agent-deck/identity", sanitizeInboxName(i.ID), identityFileName)
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(before), "previous text")
+	i.InstructionsFiles = []string{writeInstructions(t, t.TempDir(), "role.md", "next text\n")}
+	const interrupt = `#!/bin/bash
+for arg; do last=$arg; done
+IFS= read -r -d "" dir || exit 2
+IFS= read -r -d "" size || exit 2
+{ printf '%s\0%s\0' "$dir" "$size"; head -c 1; } | sh -c "$last"
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "ssh"), []byte(interrupt), 0700))
+	require.Error(t, i.stageRemoteCodexIdentity("", ""))
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	entries, err := os.ReadDir(filepath.Dir(path))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
 }

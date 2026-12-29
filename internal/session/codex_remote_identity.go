@@ -42,16 +42,16 @@ func (i *Instance) remoteCodexExport() string {
 // stageRemoteCodexIdentity runs after host validation and container setup.
 // Use a separate, non-PTY stream so terminal processing cannot interpret or
 // echo file contents. Never attach stderr or stdout to a diagnostic.
-func (i *Instance) stageRemoteCodexIdentity(container, launch string) error {
+func (i *Instance) stageRemoteCodexIdentity(container, mode string) error {
 	if !i.RemoteCodexIdentityFile() {
 		// If the append file disappeared since command construction, the
 		// prepared export would otherwise point to the last launch's file.
-		if i.identityRunsElsewhere() && IsCodexCompatible(i.Tool) && strings.Contains(launch, i.remoteCodexExport()) {
+		if mode == "private" {
 			return fmt.Errorf("Codex operator files changed during launch; retry")
 		}
 		return nil
 	}
-	if strings.Contains(launch, identityShellVar+"=$(printf ") {
+	if mode == "inline" {
 		return fmt.Errorf("Codex operator files changed during launch; retry")
 	}
 	if i.IsSSH() && i.IsSandboxed() {
@@ -61,11 +61,36 @@ func (i *Instance) stageRemoteCodexIdentity(container, launch string) error {
 	text, _ := i.contextBlock(level, budgetFile, "")
 	// Never redirect into an existing file. Check for short transfers before
 	// the atomic rename, and clean up an incomplete temporary file on exit.
-	script := fmt.Sprintf(`set -eu; umask 077; d=%s; [[ $d = /* ]]; `+
-		`mkdir -p "$d"; test ! -L "$d"; test -O "$d"; chmod 700 "$d"; `+
-		`cd -P "$d"; test ! -d identity.md; tmp=$(mktemp .identity.XXXXXXXX); `+
-		`trap 'unlink "$tmp"' EXIT; cat > "$tmp"; test "$(wc -c < "$tmp")" -eq %d; `+
-		`mv -f "$tmp" identity.md; trap - EXIT`, i.remoteCodexDir(), len(text))
+	const script = `set -eu
+umask 077
+IFS= read -r -d "" d
+IFS= read -r -d "" size
+case "$d" in
+  .local/share/agent-deck/identity/*) d="${HOME:?}/$d" ;;
+  /tmp/agent-deck-identity-*) ;;
+  *) exit 1 ;;
+esac
+[[ $d = /* && $size =~ ^[0-9]+$ ]]
+mkdir -p "$d"
+test ! -L "$d"
+test -O "$d"
+chmod 700 "$d"
+cd -P "$d"
+test ! -d identity.md
+tmp=$(mktemp .identity.XXXXXXXX)
+trap 'unlink "$tmp"' EXIT
+cat > "$tmp"
+test "$(wc -c < "$tmp")" -eq "$size"
+mv -f "$tmp" identity.md
+trap - EXIT`
+	id := sanitizeInboxName(i.ID)
+	if id == "." || strings.ContainsRune(id, 0) {
+		return fmt.Errorf("invalid Codex identity directory")
+	}
+	dir := ".local/share/agent-deck/identity/" + id
+	if i.IsSandboxed() {
+		dir = "/tmp/agent-deck-identity-" + id
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var cmd *exec.Cmd
@@ -73,18 +98,18 @@ func (i *Instance) stageRemoteCodexIdentity(container, launch string) error {
 		if err := ValidateSSHHost(i.SSHHost); err != nil {
 			return err
 		}
-		cmd = exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath="+sshcontrol.ControlPath(), "-o", "ControlPersist=600", "--", i.SSHHost, "bash -c "+shellescape.Quote(script)) //nolint:gosec // G204: ValidateSSHHost and -- protect the host argument, the script is quoted and text travels on stdin.
+		cmd = exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath="+sshcontrol.ControlPath(), "-o", "ControlPersist=600", "--", i.SSHHost, "bash -c "+shellescape.Quote(script))
 	} else {
 		if container == "" {
 			return fmt.Errorf("no container for Codex identity")
 		}
-		cmd = exec.CommandContext(ctx, "docker", "exec", "-i", container, "bash", "-c", script) //nolint:gosec // G702: docker.GenerateName supplies one prefixed argument, the script quotes the session path and receives text on stdin.
+		cmd = exec.CommandContext(ctx, "docker", "exec", "-i", container, "bash", "-c", script)
 	}
-	cmd.Stdin = strings.NewReader(text)
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("%s\x00%d\x00", dir, len(text)) + text)
 	cmd.WaitDelay = time.Second
 	if err := cmd.Run(); err != nil {
 		if i.IsSSH() && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 255 {
-			return fmt.Errorf(`private Codex instruction transfer failed (SSH exit 255): SSH must connect without a prompt. Verify the host key and use a key or agent, or set launch.codex_identity_append = "inline" to allow prompts and expose instructions in the remote process list`)
+			return fmt.Errorf(`private Codex instruction transfer failed (SSH exit 255): host unreachable or login failed. Check connectivity first. For a reachable host, verify the host key and use a key or agent to connect without a prompt. Only if interactive login is required, set launch.codex_identity_append = "inline" to allow prompts and expose instructions in the remote process list`)
 		}
 		return fmt.Errorf("transfer private Codex identity: %w", err)
 	}
