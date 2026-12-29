@@ -2254,6 +2254,15 @@ type NotificationsConfig struct {
 	// no parent, which the transition path cannot reach at all.
 	Desktop bool `toml:"desktop,omitempty"`
 
+	// DesktopChildren allows desktop alerts for child sessions (default true).
+	DesktopChildren *bool `toml:"desktop_children,omitempty"`
+
+	// Banner shows the built-in desktop banner (default true).
+	Banner *bool `toml:"banner,omitempty"`
+
+	// SkipCommand runs an argv before a desktop alert. Exit zero suppresses it.
+	SkipCommand []string `toml:"skip_command,omitempty"`
+
 	// AppName is sent as the notification's application name
 	// (notify-send --app-name) so a notification daemon can filter, mute or
 	// style agent-deck alerts, e.g. "agent-deck". Empty (default) sends none.

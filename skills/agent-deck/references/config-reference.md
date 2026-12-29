@@ -1348,6 +1348,9 @@ sound = ""             # sound-theme name ("complete") or file path; "" = no sou
 # sound_waiting = "message-new-instant"  # per-status override; "" silences that status
 # sound_error = "dialog-error"
 sound_command = []     # player argv, e.g. ["pw-play"]; the sound is appended
+desktop_children = true
+banner = true
+skip_command = []
 skip_attached = false  # no alert for a session a tmux client is attached to
 command = []           # hook argv, e.g. ["/home/me/bin/deck-alert"]; JSON event on stdin
 ```
@@ -1367,6 +1370,9 @@ command = []           # hook argv, e.g. ["/home/me/bin/deck-alert"]; JSON event
 | `sound_waiting` | string | unset | Overrides `sound` for alerts entering `waiting`. Unset uses `sound`; `""` turns sound off for waiting alerts only. |
 | `sound_error` | string | unset | Overrides `sound` for alerts entering `error`. Unset uses `sound`; `""` turns sound off for error alerts only. |
 | `sound_command` | string array | `[]` | Player argv, e.g. `["pw-play"]` or `["canberra-gtk-play", "-f"]`. When set, the sound is appended as the last argument and played by it (no shell, 10s limit), and the notifier gets no sound hint. Empty uses the notifier's hint. |
+| `desktop_children` | bool | `true` | Set false to suppress all desktop actions for children. Parent inbox events are unaffected. |
+| `banner` | bool | `true` | Set false to keep only the configured player and hook. Sound hints require a banner. |
+| `skip_command` | string array | `[]` | Receives the same JSON on stdin as `command`, after `skip_attached`. Exit zero suppresses the entire alert. A nonzero exit, launch failure or 10s timeout allows it. |
 | `skip_attached` | bool | `false` | Skip the whole alert (banner, sound and `command`) for a session that a person's tmux client is attached to. Asked of the session's own tmux socket with `list-clients`, ignoring control-mode clients. If tmux cannot answer, the alert fires. |
 | `command` | string array | `[]` | Hook argv run on every desktop alert with a JSON event on stdin. Executed directly (no shell), 10s limit, output only logged. See [command hook](#command-hook). |
 

@@ -277,3 +277,45 @@ command = ["/opt/hooks/alert"]`)
 		t.Error("Flush returned before the in-flight command hook finished")
 	}
 }
+
+func TestNotifyDesktop_ChildBannerAndSkip(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, parent string
+		checkErr             error
+		want                 string
+		banners              int
+	}{
+		{"children default", "", "parent", nil, "sound hook ", 1},
+		{"children off", "desktop_children = false", "parent", nil, "", 0},
+		{"top level", "desktop_children = false", "", nil, "sound hook ", 1},
+		{"custom banner", "banner = false", "", nil, "sound hook ", 0},
+		{"skip", "skip_command = [\"check\"]", "", nil, "check ", 0},
+		{"nonzero", "skip_command = [\"check\"]", "", errors.New("exit status 1"), "check sound hook ", 1},
+		{"timeout", "skip_command = [\"check\"]", "", context.DeadlineExceeded, "check sound hook ", 1},
+		{"empty program", "skip_command = [\"\"]", "", nil, "sound hook ", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeDesktopNotifyConfig(t, "desktop = true\nsound = \"chime\"\nsound_command = [\"player\"]\ncommand = [\"hook\"]\n"+tc.config)
+			rec := &hintRecordingBackend{}
+			var calls, payload string
+			d := &TransitionDaemon{deskNotifier: desknotify.NewWithBackends(rec),
+				deskPlaySound: func([]string, string) error { calls += "sound "; return nil },
+				deskRunCommand: func(argv []string, data []byte) (desknotify.CommandResult, error) {
+					calls += argv[0] + " "
+					if argv[0] == "check" {
+						payload = string(data)
+						return desknotify.CommandResult{}, tc.checkErr
+					}
+					if payload != "" && payload != string(data) {
+						t.Error("event changed between check and hook")
+					}
+					return desknotify.CommandResult{}, nil
+				}}
+			d.notifyDesktop("work", &Instance{ID: "x", ParentSessionID: tc.parent}, "waiting")
+			d.waitDesktopNotifications()
+			if calls != tc.want || rec.calls != tc.banners {
+				t.Errorf("calls %q banners %d, want %q and %d", calls, rec.calls, tc.want, tc.banners)
+			}
+		})
+	}
+}
