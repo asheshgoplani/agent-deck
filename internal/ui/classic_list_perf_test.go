@@ -8,6 +8,7 @@ import (
 	"github.com/muesli/termenv"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
 	"github.com/asheshgoplani/agent-deck/internal/testutil"
 )
 
@@ -16,6 +17,10 @@ func TestPerf_RuntimeHealthClassicListForkCue(t *testing.T) {
 	if testutil.RaceEnabled {
 		t.Skip("race builds randomly discard pooled objects, so identical frames can exceed the allocation budget; perf-smoke checks it without -race")
 	}
+	// NewHome can register its storage globally. Keep later headless
+	// status fixtures on the same database they had before this test.
+	previousDB := statedb.GetGlobal()
+	t.Cleanup(func() { statedb.SetGlobal(previousDB) })
 	previous := lipgloss.ColorProfile()
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
