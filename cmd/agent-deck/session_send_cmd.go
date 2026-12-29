@@ -1033,7 +1033,12 @@ func handleSessionSend(profile string, args []string) {
 			var err error
 			turnPath, err = awaitTranscriptPath(inst, sessionRef, profile, instances, waitDeadline)
 			if err != nil {
-				failSessionSend(out, *stream, err.Error(), recordSendEventOnce)
+				if *stream {
+					failSessionSend(out, true, err.Error(), recordSendEventOnce)
+				}
+				out.ErrorWithData(err.Error(), ErrCodeInvalidOperation, sendData)
+				recordSendEventOnce()
+				exitCLI(1)
 			}
 		}
 		turnQuery = session.TurnQuery{Path: turnPath, Prompt: message, Cursor: turnCursor}
@@ -1084,12 +1089,19 @@ func handleSessionSend(profile string, args []string) {
 			})
 		}
 		if identityErr != nil {
-			out.Error(fmt.Sprintf("turn identity not established: %v", identityErr), ErrCodeInvalidOperation)
+			// No turn was observed, so there is no wait outcome to report.
+			delete(sendData, "wait_outcome")
+			delete(sendData, "verified")
+			out.ErrorWithData(fmt.Sprintf("turn identity not established: %v", identityErr), ErrCodeInvalidOperation, sendData)
 			recordSendEventOnce()
 			exitCLI(1)
 		}
 		if completionErr != nil {
-			out.Error(fmt.Sprintf("timeout waiting for completion: %v", completionErr), ErrCodeInvalidOperation)
+			out.ErrorWithData(
+				fmt.Sprintf("timeout waiting for completion: %v", completionErr),
+				ErrCodeInvalidOperation,
+				completionTimeoutPayload(sendData),
+			)
 			recordSendEventOnce()
 			exitCLI(1)
 		}
