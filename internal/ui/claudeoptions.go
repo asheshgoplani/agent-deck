@@ -46,7 +46,6 @@ type ClaudeOptionsPanel struct {
 	// opening, so a parent change no longer re-applies the default (#2895).
 	accountTouched bool
 	autoNote       string
-	autoChoice     bool
 	// Whether this panel is for fork dialog (fewer options)
 	isForkMode bool
 	// Total number of focusable elements
@@ -111,8 +110,7 @@ func (p *ClaudeOptionsPanel) SetDefaults(config *session.UserConfig) {
 		p.SetExtraArgs(config.Claude.ExtraArgs)
 		p.useChrome = config.Claude.UseChrome
 		p.useTeammateMode = config.Claude.UseTeammateMode
-		p.SetAccounts(claudeAccountChoices(config))
-		p.autoChoice = config.GetProfileClaudeConfigDir("auto") == ""
+		p.SetAccounts(session.ConfiguredAccountNames(config))
 		p.SetDefaultAccount(config.Claude.DefaultAccount)
 	}
 }
@@ -129,7 +127,6 @@ func (p *ClaudeOptionsPanel) SetDefaultAccount(account string) {
 // account slots; an empty list hides the row, so a machine with a single
 // login never sees a control it cannot use.
 func (p *ClaudeOptionsPanel) SetAccounts(accounts []string) {
-	p.autoChoice = false
 	p.accounts = accounts
 	if p.accountCursor > len(accounts) {
 		p.accountCursor = 0
@@ -759,12 +756,4 @@ func (p *ClaudeOptionsPanel) restylePlaceholders() {
 	restyleTextInput(&p.resumeIDInput)
 	restyleTextInput(&p.extraArgsInput)
 	restyleTextInput(&p.startQueryInput)
-}
-
-func claudeAccountChoices(cfg *session.UserConfig) []string {
-	names := session.ConfiguredAccountNames(cfg)
-	if cfg.GetProfileClaudeConfigDir("auto") == "" && (len(names) >= 2 || session.AutoAccountEnabled(cfg)) {
-		names = append(names, "auto")
-	}
-	return names
 }

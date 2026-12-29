@@ -1720,17 +1720,7 @@ func (d *NewDialog) GetClaudeAccount() string {
 	if !d.isClaudeSelected() {
 		return ""
 	}
-	account := d.claudeOptions.GetAccount()
-	if account == "auto" && d.claudeOptions.autoChoice && !d.remoteTarget {
-		cfg, err := session.LoadUserConfig()
-		if err != nil || cfg == nil {
-			return ""
-		}
-		choice := *cfg
-		choice.Claude.DefaultAccount = "auto"
-		account, _ = session.NewSessionAccountChoice(&choice, d.parentGroupPath, d.selectedConductor(), d.accountSessions)
-	}
-	return account
+	return d.claudeOptions.GetAccount()
 }
 
 // ResetRemoteDefaults clears every option the dialog pre-filled from THIS

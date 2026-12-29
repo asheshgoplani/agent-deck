@@ -654,7 +654,7 @@ func TestNewDialogAccountPreselectsConfiguredDefault(t *testing.T) {
 	p := d.claudeOptions
 	p.focusIndex = p.getFocusCount() - 1
 	seen := map[string]bool{}
-	for i := 0; i <= len(p.accounts); i++ {
+	for i := 0; i < 4; i++ {
 		p.Update(tea.KeyMsg{Type: tea.KeyRight})
 		seen[p.GetAccount()] = true
 	}
@@ -846,10 +846,6 @@ func TestAutoAccountDialog(t *testing.T) {
 		t.Fatalf("missing selection in %s", got)
 	}
 	d.claudeOptions.cycleAccount(1)
-	if d.claudeOptions.GetAccount() != "auto" || d.GetClaudeAccount() != "work" {
-		t.Fatal("automatic choice did not resolve to work")
-	}
-	d.claudeOptions.cycleAccount(1)
 	if d.GetClaudeAccount() != "" {
 		t.Fatal("cannot select inherit")
 	}
@@ -885,8 +881,9 @@ func TestAutoAccountAvailability(t *testing.T) {
 						got = true
 					}
 				}
-				if got != tc.want {
-					t.Errorf("%s options %v, want auto=%t", label, items, tc.want)
+				want := label == "settings" && tc.want
+				if got != want {
+					t.Errorf("%s options %v, want auto=%t", label, items, want)
 				}
 			}
 		})
@@ -902,5 +899,37 @@ func TestAutoAccountNamedSlot(t *testing.T) {
 	d.claudeOptions.SetAccount("auto")
 	if len(d.claudeOptions.accounts) != 2 || d.GetClaudeAccount() != "auto" {
 		t.Fatal("a configured slot named auto must stay a literal account")
+	}
+}
+
+func TestAutoAccountOnlyLoginExhausted(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	for _, key := range []string{"CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		t.Setenv(key, "")
+	}
+	withDefaultAccountConfig(t, "auto", nil, "example")
+	dir := filepath.Join(os.Getenv("HOME"), ".claude-example")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prev := session.ClaudeLoginProbe
+	session.ClaudeLoginProbe = func(path string) bool { return path == dir }
+	t.Cleanup(func() { session.ClaudeLoginProbe = prev })
+	st, err := quota.NewStore("example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(quota.Snapshot{ID: quota.ProviderClaude, UpdatedAt: time.Now().Unix(), Windows: []quota.Window{{Kind: quota.WindowFiveHour, UsedPercentage: 100}, {Kind: quota.WindowSevenDay, UsedPercentage: 100}}}); err != nil {
+		t.Fatal(err)
+	}
+	d := NewNewDialog()
+	d.SetDefaultTool("claude")
+	d.SetSize(140, 60)
+	d.ShowInGroup("projects", "Projects", "/tmp", nil, "")
+	if got := d.Validate(); !strings.Contains(got, "blocked or exhausted") || d.GetClaudeAccount() != "" {
+		t.Fatalf("selection %q, refusal %q", d.GetClaudeAccount(), got)
 	}
 }
