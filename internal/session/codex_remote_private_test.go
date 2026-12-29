@@ -57,6 +57,8 @@ func TestRemoteCodexPrivateSandbox(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	record := remoteHarnessRecorder(t, bin, "codex")
 	i.Sandbox = &SandboxConfig{Enabled: true, Image: "img"}
+	i.ID = filepath.Base(t.TempDir()) + "-" + filepath.Base(filepath.Dir(bin))
+	require.True(t, strings.HasPrefix(i.remoteCodexDir(), "/tmp/agent-deck-"))
 	require.NoError(t, i.stageRemoteCodexIdentity("agent-deck-test"))
 	cmd := sandboxCodexLaunch(t, i)
 	require.NotContains(t, cmd, codexPointerRoleMarker)
@@ -76,7 +78,7 @@ func TestRemoteCodexPrivateFailureStopsLaunch(t *testing.T) {
 	bin := remoteTestEnv(t)
 	i := sshIdentityInstance("codex", "worker")
 	i.InstructionsFiles = []string{writeInstructions(t, t.TempDir(), "role.md", "fixture-private-text\n")}
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\ncat >&2\nexit 9\n"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\ncase \"$*\" in *BatchMode=yes*) cat >&2; exit 9;; esac\nexit 0\n"), 0700))
 	launch, _, err := i.prepareCommand(i.buildCodexCommand("codex"))
 	require.Error(t, err)
 	require.Empty(t, launch)
@@ -84,4 +86,15 @@ func TestRemoteCodexPrivateFailureStopsLaunch(t *testing.T) {
 	i.ContextLevel = ContextLevelNone
 	require.False(t, i.RemoteCodexIdentityFile())
 	require.NoError(t, i.stageRemoteCodexIdentity(""))
+}
+
+func TestRemoteCodexPrivateMissingAppend(t *testing.T) {
+	remoteTestEnv(t)
+	writeIdentityAppendConfig(t, "[launch]\nidentity_append_file = \"~/missing.md\"\n")
+	i := sshIdentityInstance("codex", "worker")
+	require.False(t, i.RemoteCodexIdentityFile())
+	text, ok := i.identityRemoteText()
+	require.True(t, ok)
+	require.NotEmpty(t, text)
+	require.NotContains(t, i.buildCodexCommand("codex"), "the file named by $"+IdentityFileEnv)
 }

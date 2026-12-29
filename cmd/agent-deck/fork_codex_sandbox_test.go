@@ -68,8 +68,11 @@ func TestSessionFork_CodexSandboxCarriesInstructions(t *testing.T) {
 	}
 	cmd := fork("-t", "sandbox-child", "--sandbox")
 	_, override, ok := strings.Cut(cmd, "developer_instructions=")
-	if !ok || !strings.Contains(override, "ROLE-MARKER-91c2") {
-		t.Errorf("the sandboxed fork's developer_instructions lack the instruction text: %s", cmd)
+	if !ok || !strings.Contains(override, session.IdentityFileEnv) || strings.Contains(cmd, "ROLE-MARKER-91c2") {
+		t.Error("sandbox fork must refer to the private file without inlining its contents")
+	}
+	if len(forked.InstructionsFiles) != 1 || forked.InstructionsFiles[0] != role || !forked.IsSandboxed() {
+		t.Error("sandbox fork lost the instruction file or the sandbox")
 	}
 	hostFile, err := forked.IdentityFilePath()
 	if err != nil {

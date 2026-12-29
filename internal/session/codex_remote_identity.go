@@ -16,12 +16,17 @@ import (
 // transfer. The inline compatibility setting applies only to local Codex.
 func (i *Instance) RemoteCodexIdentityFile() bool {
 	return i.identityRunsElsewhere() && IsCodexCompatible(i.Tool) && i.identityInjectionEnabled() &&
-		(len(i.InstructionsFiles) > 0 || identityAppendConfigured())
+		(len(i.InstructionsFiles) > 0 || identityAppendText() != "")
 }
 
 // Use the same user-owned path on both invocations. XDG_RUNTIME_DIR need
 // not be the same on an interactive and a non-interactive SSH connection.
 func (i *Instance) remoteCodexDir() string {
+	if i.IsSandboxed() {
+		// The root filesystem is read-only. Keep the private directory
+		// directly on the container's writable /tmp tmpfs.
+		return "/tmp/agent-deck-identity-" + shellescape.Quote(sanitizeInboxName(i.ID))
+	}
 	return `"${HOME:?}/.local/share/agent-deck/identity/"` + shellescape.Quote(sanitizeInboxName(i.ID))
 }
 
@@ -51,7 +56,7 @@ func (i *Instance) stageRemoteCodexIdentity(container string) error {
 		if err := ValidateSSHHost(i.SSHHost); err != nil {
 			return err
 		}
-		cmd = exec.CommandContext(ctx, "ssh", "-T", "-o", "ControlMaster=auto", "-o", "ControlPath="+sshcontrol.ControlPath(), "-o", "ControlPersist=600", "--", i.SSHHost, "bash -c "+shellescape.Quote(script))
+		cmd = exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath="+sshcontrol.ControlPath(), "-o", "ControlPersist=600", "--", i.SSHHost, "bash -c "+shellescape.Quote(script))
 	} else {
 		if container == "" {
 			return fmt.Errorf("no container for Codex identity")

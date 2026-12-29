@@ -449,7 +449,14 @@ func (i *Instance) identityRemoteText() (string, bool) {
 	// Instruction files (#3206) are fitted into the inline budget here, file
 	// by file; without them this is BuildContextPromptForLevel(level).
 	level, _ := i.EffectiveContextLevel()
-	text, _ := i.contextBlock(level, i.spawnBudget(), i.codexBudgetExisting())
+	var text string
+	if i.identityRunsElsewhere() && IsCodexCompatible(i.Tool) {
+		// Never re-read operator files on the inline path. An unreadable
+		// append file could become readable between the check and render.
+		text = i.buildBaseContextPromptForLevel(level)
+	} else {
+		text, _ = i.contextBlock(level, i.spawnBudget(), i.codexBudgetExisting())
+	}
 	if n := len(identityPrintfArg(text)); n > identityInlineMaxBytes {
 		sessionLog.Warn("identity_remote_block_too_large",
 			slog.String("instance_id", i.ID),
@@ -1046,7 +1053,7 @@ func (i *Instance) codexIdentityOverride(codexHome, projectPath string) (string,
 	var merged, text, file string
 	if i.RemoteCodexIdentityFile() {
 		level, _ := i.EffectiveContextLevel()
-		merged = i.buildBaseContextPromptForLevel(level) + codexIdentityPointerLine("the file named by $" + IdentityFileEnv)
+		merged = i.buildBaseContextPromptForLevel(level) + codexIdentityPointerLine("the file named by $"+IdentityFileEnv)
 		if i.IsSSH() {
 			return i.codexRemoteOverrideWithinBudget("", merged)
 		}

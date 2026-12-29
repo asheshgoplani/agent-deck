@@ -117,14 +117,14 @@ know the setting, so going back to one puts the text on the command line again.
 
 Any other value reads as `"pointer"`. SSH and sandboxed Codex always use
 a file for operator text, even when local Codex uses `"inline"`. Before
-launch, a separate `ssh -T` or `docker exec -i` invocation streams the
+launch, a separate `ssh -T -o BatchMode=yes` or `docker exec -i` invocation streams the
 block over standard input. The destination writes a private temporary file,
-checks its byte count and atomically replaces
-`~/.local/share/agent-deck/identity/<session-id>/identity.md` (0600 in a
-0700 directory). The interactive launch keeps its own terminal. The
+checks its byte count and atomically replaces the file (0600 in a 0700 directory).
+SSH uses `~/.local/share/agent-deck/identity/<session-id>/identity.md`.
+Docker uses `/tmp/agent-deck-identity-<session-id>/identity.md` on its tmpfs. The interactive launch keeps its own terminal. The
 developer message points to `$AGENTDECK_IDENTITY_FILE`. The model must
 read it. A failed transfer stops launch, including a sandbox fork. The
-destination needs Bash and a writable home directory.
+destination needs Bash. SSH requires non-interactive authentication and a writable remote home.
 Without `identity_append_file` and instruction files, the setting changes
 nothing.
 
