@@ -25,7 +25,6 @@ func TestSeparateDeckTmuxVersion(t *testing.T) {
 		t.Run(fmt.Sprintf("%s/configured=%t", tc.version, tc.configured), func(t *testing.T) {
 			home := t.TempDir()
 			deck := filepath.Join(home, "deck")
-			sum := sha256.Sum256([]byte(deck))
 			fake := func(name, version string) string {
 				p := filepath.Join(home, name)
 				body := "#!/bin/sh\n[ \"$1\" = -V ] || exit 1\necho 'tmux " + version + "'\n"
@@ -45,6 +44,17 @@ func TestSeparateDeckTmuxVersion(t *testing.T) {
 				if err := os.Mkdir(deck, 0700); err != nil {
 					t.Fatal(err)
 				}
+				// Exercise the same aliasing as a macOS temporary directory.
+				alias := filepath.Join(home, "linked")
+				if err := os.Symlink(deck, alias); err != nil {
+					t.Fatal(err)
+				}
+				deck = alias
+				resolved, err := filepath.EvalSymlinks(deck)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sum := sha256.Sum256([]byte(resolved))
 				cfg := fmt.Sprintf("[tmux.binaries]\n%q = %q\n", "ad-"+base64.RawURLEncoding.EncodeToString(sum[:24]), fake("selected", tc.version))
 				if err := os.WriteFile(filepath.Join(deck, "config.toml"), []byte(cfg), 0600); err != nil {
 					t.Fatal(err)
