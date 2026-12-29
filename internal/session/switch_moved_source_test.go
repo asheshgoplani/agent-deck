@@ -223,3 +223,20 @@ func TestSwitchTranscriptMovedSourceRename(t *testing.T) {
 		})
 	}
 }
+
+func TestMovedAccountHandoffStores(t *testing.T) {
+	f := newSwitchKeysFixture(t)
+	inst, _ := f.instance(t, keysSID)
+	saved := nativeSwitchLiveOffAccount
+	t.Cleanup(func() { nativeSwitchLiveOffAccount = saved })
+	live := filepath.Join(f.home, ".claude-old")
+	nativeSwitchLiveOffAccount = func(*Instance, string) string { return live }
+	nativeSwitchRunning = func(*Instance) bool { return true }
+	first := transcriptBody(keysSID, octOne, 1, "first")
+	f.write(t, "personal", f.keys[0], keysSID, first)
+	require.NoError(t, CheckClaudeHandoffSource(inst), "renamed folder")
+	require.NoError(t, os.MkdirAll(live, 0700))
+	require.NoError(t, CheckClaudeHandoffSource(inst), "old directory recreated empty")
+	require.NoError(t, os.Symlink(filepath.Join(f.home, ".claude-personal", "projects"), filepath.Join(live, "projects")))
+	require.NoError(t, CheckClaudeHandoffSource(inst), "shared projects link")
+}

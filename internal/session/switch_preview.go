@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"sort"
@@ -395,7 +396,7 @@ func PreviewSwitchWithMaxBytesAndSnapshot(cfg *UserConfig, inst *Instance, targe
 		}
 		plan, planErr := BuildFreshTargetLaunchPlanForInstance(cfg, inst, SwitchPreviewTarget{Harness: targetHarness, Account: targetAccount}, maxBytes)
 		if planErr != nil {
-			if canonicalSwitchHarness(inst.Tool) == "antigravity" || targetHarness == "antigravity" {
+			if errors.Is(planErr, errClaudeStoreMoved) || canonicalSwitchHarness(inst.Tool) == "antigravity" || targetHarness == "antigravity" {
 				preview.Refusal = &SwitchRefusal{
 					Code:    "context-export-failed",
 					Message: "cross-harness launch plan unavailable: " + planErr.Error(),

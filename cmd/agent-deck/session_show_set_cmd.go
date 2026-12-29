@@ -708,6 +708,11 @@ func handleSessionSet(profile string, args []string) {
 	// account's config dir before SetField mutates resolution.
 	var preAccountConfigDir string
 	if field == session.FieldAccount && inst.Tool == "claude" {
+		if err := session.CheckClaudeHandoffSource(inst); err != nil {
+			out.Error(err.Error(), ErrCodeInvalidOperation)
+			exitCLI(1)
+			return
+		}
 		preAccountConfigDir = session.GetClaudeConfigDirForInstance(inst)
 	}
 

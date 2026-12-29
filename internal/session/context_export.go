@@ -127,6 +127,11 @@ func exportClaudeContext(inst *Instance, maxBytes int, portable bool) (*ContextE
 	if !inst.TranscriptIsResolvableLocally() {
 		return nil, fmt.Errorf("session %q is remote; transcript is not locally readable", inst.Title)
 	}
+	if portable {
+		if err := CheckClaudeHandoffSource(inst); err != nil {
+			return nil, err
+		}
+	}
 	// The transcript may sit under any of the project keys Claude Code uses
 	// for this working directory (typed, /private alias, realpath); export the
 	// newest copy rather than failing when the typed key is empty.
@@ -605,4 +610,44 @@ func boundedContextPayload(data []byte, maxBytes int) ([]byte, bool) {
 		start = len(data) - maxBytes
 	}
 	return append([]byte(nil), data[start:]...), true
+}
+
+var errClaudeStoreMoved = errors.New("Claude account directory changed")
+
+// CheckClaudeHandoffSource guards operations that can only read the configured
+// store. Only switch-account can reconcile a live writer across a stop.
+func CheckClaudeHandoffSource(inst *Instance) error {
+	if inst.Account == "" || inst.ClaudeSessionID == "" || !inst.TranscriptIsResolvableLocally() || !nativeSwitchRunning(inst) {
+		return nil
+	}
+	configured, err := switchSourceClaudeDir(nil, inst)
+	if err != nil {
+		return err
+	}
+	live := offAccountClaudeDir(inst, configured)
+	if live == "" || sharedClaudeProjectsRoot(live, configured) != "" {
+		return nil
+	}
+	if onlyConfiguredClaudeCopy(inst, live, configured) {
+		return nil
+	}
+	return fmt.Errorf("%w: Claude is running in %q but the account now uses %q; restore the original config_dir or synchronize the transcript and run session switch-account %s %s before retrying", errClaudeStoreMoved, live, configured, inst.ID, inst.Account)
+}
+
+// A folder rename can leave the configured store as the only copy.
+func onlyConfiguredClaudeCopy(inst *Instance, live, configured string) bool {
+	keys := claudeProjectKeyCandidates(inst.EffectiveWorkingDir())
+	if !validClaudeSessionIDForPath(inst.ClaudeSessionID) || len(keys) == 0 || !filepath.IsAbs(live) {
+		return false
+	}
+	root := claudeProjectsRoot(live)
+	if root == "" {
+		root = filepath.Join(live, "projects")
+	}
+	old, err := claudeTranscriptFilesFromProjects(root, keys, inst.ClaudeSessionID, "running")
+	if err != nil || len(old) != 0 {
+		return false
+	}
+	current, err := claudeTranscriptCopies(configured, keys, inst.ClaudeSessionID, "configured")
+	return err == nil && len(current) > 0
 }
