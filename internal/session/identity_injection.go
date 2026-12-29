@@ -946,7 +946,7 @@ func (i *Instance) ensureIdentityFile() (dir, file string, ok bool) {
 // sandboxed spawns it writes the file where the harness runs first.
 func (i *Instance) identityEnvExport() string {
 	if i.RemoteCodexIdentityFile() {
-		return "export " + IdentityFileEnv + "=" + i.remoteCodexDir() + "/" + identityFileName
+		return i.remoteCodexExport()
 	}
 	if i.identityRunsElsewhere() {
 		text, ok := i.identityRemoteText()

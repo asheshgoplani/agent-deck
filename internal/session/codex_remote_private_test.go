@@ -59,7 +59,7 @@ func TestRemoteCodexPrivateSandbox(t *testing.T) {
 	i.Sandbox = &SandboxConfig{Enabled: true, Image: "img"}
 	i.ID = filepath.Base(t.TempDir()) + "-" + filepath.Base(filepath.Dir(bin))
 	require.True(t, strings.HasPrefix(i.remoteCodexDir(), "/tmp/agent-deck-"))
-	require.NoError(t, i.stageRemoteCodexIdentity("agent-deck-test"))
+	require.NoError(t, i.stageRemoteCodexIdentity("agent-deck-test", ""))
 	cmd := sandboxCodexLaunch(t, i)
 	require.NotContains(t, cmd, codexPointerRoleMarker)
 	r := runLaunch(t, cmd, record, t.TempDir())
@@ -85,7 +85,7 @@ func TestRemoteCodexPrivateFailureStopsLaunch(t *testing.T) {
 	require.NotContains(t, err.Error(), "fixture-private-text")
 	i.ContextLevel = ContextLevelNone
 	require.False(t, i.RemoteCodexIdentityFile())
-	require.NoError(t, i.stageRemoteCodexIdentity(""))
+	require.NoError(t, i.stageRemoteCodexIdentity("", ""))
 }
 
 func TestRemoteCodexPrivateMissingAppend(t *testing.T) {

@@ -30,11 +30,20 @@ func (i *Instance) remoteCodexDir() string {
 	return `"${HOME:?}/.local/share/agent-deck/identity/"` + shellescape.Quote(sanitizeInboxName(i.ID))
 }
 
+func (i *Instance) remoteCodexExport() string {
+	return "export " + IdentityFileEnv + "=" + i.remoteCodexDir() + "/" + identityFileName
+}
+
 // stageRemoteCodexIdentity runs after host validation and container setup.
 // Use a separate, non-PTY stream so terminal processing cannot interpret or
 // echo file contents. Never attach stderr or stdout to a diagnostic.
-func (i *Instance) stageRemoteCodexIdentity(container string) error {
+func (i *Instance) stageRemoteCodexIdentity(container, launch string) error {
 	if !i.RemoteCodexIdentityFile() {
+		// If the append file disappeared since command construction, the
+		// prepared export would otherwise point to the last launch's file.
+		if i.identityRunsElsewhere() && IsCodexCompatible(i.Tool) && strings.Contains(launch, i.remoteCodexExport()) {
+			return fmt.Errorf("Codex operator files changed during launch; retry")
+		}
 		return nil
 	}
 	if i.IsSSH() && i.IsSandboxed() {
@@ -44,7 +53,7 @@ func (i *Instance) stageRemoteCodexIdentity(container string) error {
 	text, _ := i.contextBlock(level, budgetFile, "")
 	// Never redirect into an existing file. Check for short transfers before
 	// the atomic rename, and clean up an incomplete temporary file on exit.
-	script := fmt.Sprintf(`set -eu; umask 077; [[ $HOME = /* ]]; d=%s; `+
+	script := fmt.Sprintf(`set -eu; umask 077; d=%s; [[ $d = /* ]]; `+
 		`mkdir -p "$d"; test ! -L "$d"; test -O "$d"; chmod 700 "$d"; `+
 		`cd -P "$d"; test ! -d identity.md; tmp=$(mktemp .identity.XXXXXXXX); `+
 		`trap 'unlink "$tmp"' EXIT; cat > "$tmp"; test "$(wc -c < "$tmp")" -eq %d; `+
