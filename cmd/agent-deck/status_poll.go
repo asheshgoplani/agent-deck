@@ -111,7 +111,7 @@ func beginStatusPoll(profile string, allProfiles, syncPoll bool) (func(), bool) 
 				fmt.Fprintln(os.Stderr, "Live checks busy. Showing stored session states.")
 				return func() {}, false
 			}
-			time.Sleep(min(remaining, 75*time.Millisecond+rand.N(75*time.Millisecond)))
+			time.Sleep(min(remaining, 75*time.Millisecond+rand.N(75*time.Millisecond))) //nolint:gosec // G404: retry jitter does not require secure randomness
 		}
 	}
 	// A read-only cache or unsupported locking must not disable status.
