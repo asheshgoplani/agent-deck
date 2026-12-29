@@ -19,15 +19,24 @@ import (
 // acknowledgeAttachVisit records that the user looked at inst in this
 // terminal at visitedAt, under the TUI's attach rule (acknowledgeWaitingVisitAt in
 // internal/ui/visit_ack.go): only a waiting session turns seen, in memory and
-// in state.db. A CLI load gives the status cached in state.db, which can lag
-// the hooks and the pane either way, so inst's live status is taken first,
-// with the same status pass `list --json` runs for every row. CLI commands
-// run before main registers statedb's global, so it writes through the
-// caller's own store. A failed write is a warning: the attach still goes
-// ahead.
+// in state.db. A failed write is a warning: the attach still goes ahead.
 // The caller takes visitedAt before it shows the session: a turn that ends
 // after it stays unseen.
 func acknowledgeAttachVisit(storage *session.Storage, inst *session.Instance, visitedAt time.Time) {
+	if _, err := acknowledgeSessionVisit(storage, inst, visitedAt); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: could not mark '%s' seen: %v\n", inst.Title, err)
+	}
+}
+
+// acknowledgeSessionVisit records the attach-rule visit and reports whether
+// it was stored (`session ack` and attach share it). A CLI load gives the
+// status cached in state.db, which can lag the hooks and the pane either way,
+// so inst's live status is taken first, with the same status pass
+// `list --json` runs for every row. CLI commands run before main registers
+// statedb's global, so it writes through the caller's own store. A visit the
+// in-memory session rejects (for example after a pane respawn) never reaches
+// the store.
+func acknowledgeSessionVisit(storage *session.Storage, inst *session.Instance, visitedAt time.Time) (bool, error) {
 	loaded := inst.GetStatusThreadSafe()
 	session.RefreshInstancesForCLIStatus([]*session.Instance{inst})
 	var pass session.StatusUpdatePass
@@ -35,38 +44,44 @@ func acknowledgeAttachVisit(storage *session.Storage, inst *session.Instance, vi
 	// The substate read can settle the status (hook lag), as in the listing.
 	_ = inst.Substate()
 	if inst.GetStatusThreadSafe() != session.StatusWaiting {
-		return
+		return false, nil
 	}
-	inst.AcknowledgeVisitAt(visitedAt)
-	if err := storeAttachVisit(storage.GetDB(), inst, loaded, visitedAt); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not mark '%s' seen: %v\n", inst.Title, err)
+	if !inst.AcknowledgeVisitAt(visitedAt) {
+		return false, nil
 	}
+	return storeAttachVisit(storage.GetDB(), inst, loaded, visitedAt)
 }
 
-// storeAttachVisit writes the visit to state.db. SetAcknowledgedAt refuses a
-// row stored as running or starting, and with no TUI on the host the stored
-// status can still say running after the turn ended while the live status
-// (what `list --json` reports) is waiting. Then the waiting the user saw is
-// stored first, guarded on the row still holding the status this command
-// loaded: a session that really resumed since is left alone. The TUI does
-// the same in storeShownWaitingAndAck (internal/ui/visit_ack.go).
-func storeAttachVisit(db *statedb.StateDB, inst *session.Instance, loaded session.Status, at time.Time) error {
+// storeAttachVisit writes the visit to state.db and reports whether a row
+// was marked. SetAcknowledgedAt refuses a row stored as running or starting,
+// and with no TUI on the host the stored status can still say running after
+// the turn ended while the live status (what `list --json` reports) is
+// waiting. Then the waiting the user saw is stored first, guarded on the row
+// still holding the status this command loaded, so a row a concurrent writer
+// moved on (a stop, an error) wins. The TUI does the same in
+// storeShownWaitingAndAck (internal/ui/visit_ack.go).
+//
+// The guard compares the status value, which is all the row carries: a
+// session that ends one turn and starts the next inside this window is
+// running on both sides of the write, so the row can store the waiting from
+// before that turn until a subsequent status update corrects it. The TUI
+// path has the same shape.
+func storeAttachVisit(db *statedb.StateDB, inst *session.Instance, loaded session.Status, at time.Time) (bool, error) {
 	if db == nil {
-		return nil
+		return false, fmt.Errorf("state database unavailable")
 	}
 	marked, err := db.SetAcknowledgedAt(inst.ID, at)
 	if err != nil || marked {
-		return err
+		return marked, err
 	}
 	if loaded != session.StatusRunning && loaded != session.StatusStarting {
-		return nil
+		return false, nil
 	}
 	applied, err := db.WriteStatusIfCurrent(inst.ID, string(loaded), string(session.StatusWaiting), inst.Tool)
 	if err != nil || !applied {
-		return err
+		return false, err
 	}
-	_, err = db.SetAcknowledgedAt(inst.ID, at)
-	return err
+	return db.SetAcknowledgedAt(inst.ID, at)
 }
 
 // handleSessionAttach attaches to a session interactively

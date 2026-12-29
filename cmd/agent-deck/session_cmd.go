@@ -71,6 +71,8 @@ func handleSession(profile string, args []string) {
 		handleSessionHandoff(profile, args[1:])
 	case "attach":
 		handleSessionAttach(profile, args[1:])
+	case "ack":
+		handleSessionAck(profile, args[1:])
 	case "focus":
 		handleSessionFocus(profile, args[1:])
 	case "recent":
@@ -186,6 +188,7 @@ func printSessionHelp() {
 	fmt.Println("  handoff <id>            Build a cross-tool handoff prompt from the session's conversation (read-only)")
 	fmt.Println("  switch-preview <id>     Preview switch capability, fidelity and refusals (read-only, no mutation)")
 	fmt.Println("  attach <id>             Attach to session interactively")
+	fmt.Println("  ack <id>                Mark a waiting session as seen without attaching (--json)")
 	fmt.Println("  focus <id> [--attach]   Signal the running TUI to select (or --attach) a session (--remote <name> for a remote's session)")
 	fmt.Println("  recent [--limit N]      List sessions most-recently-used first (same last_accessed the TUI's alternate/MRU keys use)")
 	fmt.Println("  show [id]               Show session details (auto-detect current if no id)")

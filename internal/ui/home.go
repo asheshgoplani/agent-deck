@@ -7165,6 +7165,40 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return h, nil
 
+	case defaultHotkeyBindings[hotkeyMarkRead]:
+		// #3823: mark a waiting session seen without attaching to it. It is the
+		// write an attach makes (acknowledgeWaitingVisit: the visit time is taken
+		// first, only a waiting row turns seen, in memory and in state.db), with
+		// no attach, nothing typed into the session and no resize. A running,
+		// starting, idle or stopped row is left as it is. Remote rows have no
+		// acknowledge verb to forward to yet, so they say so.
+		if h.cursor < len(h.flatItems) {
+			item := h.flatItems[h.cursor]
+			if item.Type == session.ItemTypeSession && item.Session != nil {
+				title := termtext.CleanField(h.sessionTitle(item.Session))
+				visitedAt := time.Now()
+				if !acknowledgeWaitingVisitAt(item.Session, visitedAt) {
+					h.setNotice("'%s' was not marked read (not waiting or state changed)", title)
+				} else if db := statedb.GetGlobal(); db == nil {
+					h.setError(fmt.Errorf("mark read: cannot verify the saved visit: state database unavailable"))
+				} else if rows, err := db.ReadAllStatuses(); err != nil {
+					h.setError(fmt.Errorf("mark read: cannot verify the saved visit: %w", err))
+				} else if row, ok := rows[item.Session.ID]; !ok || !row.Acknowledged || row.AcknowledgedAt.Before(visitedAt.Truncate(time.Millisecond)) || (row.Status != string(session.StatusWaiting) && row.Status != string(session.StatusIdle)) {
+					// A visit counts as marked while the row is still the waiting row
+					// it acknowledged, or the idle row a status sweep settled it to. A
+					// row that moved on (a new turn, a stop, an error) did not keep the
+					// visit the user made.
+					h.setError(fmt.Errorf("mark read: visit was not saved or session state changed"))
+				} else {
+					statusLog.Debug("acknowledged_on_mark_read", slog.String("title", title))
+					h.setNotice("Marked '%s' as read", title)
+				}
+			} else {
+				h.explainKeyNeedsSession("mark read")
+			}
+		}
+		return h, nil
+
 	case defaultHotkeyBindings[hotkeyQuickApprove]:
 		// Quick approve: send "1" + Enter to the highlighted Claude session/window
 		// without attaching. Gated to Claude-compatible tools so a stray press

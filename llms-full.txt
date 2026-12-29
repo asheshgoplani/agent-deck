@@ -1596,6 +1596,7 @@ Complete reference for agent-deck Terminal UI features.
 | `s` | Open Skills Manager (Claude) |
 | `d` | Delete session or group |
 | `u` | Mark unread (idle -> waiting) |
+| `Alt+u` | Mark read (waiting -> idle) without attaching |
 | `f` | Quick fork (Claude/OpenCode/Pi/Codex/Oh My Pi/Antigravity) |
 | `F` | Fork with options (Claude/OpenCode/Pi/Codex/Oh My Pi/Antigravity) |
 
