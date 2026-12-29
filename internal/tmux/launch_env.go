@@ -64,7 +64,8 @@ func launchEnvToken(kv string) string {
 
 // CheckDeckTmux requires per-session environment support on the selected binary.
 func CheckDeckTmux(socket string) error {
-	found := socketTmuxVersionString(socket)
+	raw, _ := probeTmuxVersionRaw(versionBinary(socket))
+	found := parseTmuxVersion(raw)
 	version := strings.TrimPrefix(found, "next-")
 	if _, _, _, ok := splitTmuxVersion(version); ok && tmuxSupportsLaunchEnv(version) {
 		return nil

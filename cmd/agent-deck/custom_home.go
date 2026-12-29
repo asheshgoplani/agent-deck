@@ -120,7 +120,9 @@ func prepareCustomHome(raw []string) error {
 		}
 	}
 	// A missing deck has no binary overrides. Probe before creating its root.
-	if _, err := os.Lstat(os.Getenv(agentpaths.HomeEnv)); create && os.IsNotExist(err) {
+	_, statErr := os.Lstat(os.Getenv(agentpaths.HomeEnv))
+	newDeck := create && os.IsNotExist(statErr)
+	if newDeck {
 		if err := tmux.CheckDeckTmux(""); err != nil {
 			return err
 		}
@@ -152,8 +154,10 @@ func prepareCustomHome(raw []string) error {
 		return fmt.Errorf("service mode, explicit tmux sockets and hosted dashboards are %s", homeUnsupported)
 	}
 	tmux.SetSocketBinaries(cfg.Tmux.Binaries)
-	if err := tmux.CheckDeckTmux(agentpaths.HomeSocket()); err != nil {
-		return err
+	if !newDeck || len(cfg.Tmux.Binaries) > 0 {
+		if err := tmux.CheckDeckTmux(agentpaths.HomeSocket()); err != nil {
+			return err
+		}
 	}
 	tmux.SetDefaultSocketName(agentpaths.HomeSocket())
 	return nil
