@@ -654,7 +654,7 @@ func TestNewDialogAccountPreselectsConfiguredDefault(t *testing.T) {
 	p := d.claudeOptions
 	p.focusIndex = p.getFocusCount() - 1
 	seen := map[string]bool{}
-	for i := 0; i < 4; i++ {
+	for i := 0; i <= len(p.accounts); i++ {
 		p.Update(tea.KeyMsg{Type: tea.KeyRight})
 		seen[p.GetAccount()] = true
 	}
@@ -846,6 +846,10 @@ func TestAutoAccountDialog(t *testing.T) {
 		t.Fatalf("missing selection in %s", got)
 	}
 	d.claudeOptions.cycleAccount(1)
+	if d.claudeOptions.GetAccount() != "auto" || d.GetClaudeAccount() != "work" {
+		t.Fatal("automatic choice did not resolve to work")
+	}
+	d.claudeOptions.cycleAccount(1)
 	if d.GetClaudeAccount() != "" {
 		t.Fatal("cannot select inherit")
 	}
@@ -855,5 +859,48 @@ func TestAutoAccountDialog(t *testing.T) {
 	show()
 	if d.GetClaudeAccount() != "work" {
 		t.Fatal("one-off selection leaked")
+	}
+}
+
+func TestAutoAccountAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		count  int
+		preset string
+		want   bool
+	}{
+		{"zero", 0, "", false}, {"one", 1, "", false}, {"two", 2, "", true}, {"already set", 1, "auto", true}, {"empty preset", 0, "auto", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := withAccountsConfig(t, []string{"one", "two"}[:tc.count]...)
+			cfg.Claude.DefaultAccount = tc.preset
+			settings := NewSettingsPanel()
+			settings.LoadConfig(cfg)
+			d := NewNewDialog()
+			d.claudeOptions.SetDefaults(cfg)
+			for label, items := range map[string][]string{"settings": settings.claudeAccountSlots, "dialog": d.claudeOptions.accounts} {
+				got := false
+				for _, item := range items {
+					if item == "auto" {
+						got = true
+					}
+				}
+				if got != tc.want {
+					t.Errorf("%s options %v, want auto=%t", label, items, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestAutoAccountNamedSlot(t *testing.T) {
+	cfg := withAccountsConfig(t, "auto", "example")
+	cfg.Claude.DefaultAccount = "auto"
+	d := NewNewDialog()
+	d.SetDefaultTool("claude")
+	d.claudeOptions.SetDefaults(cfg)
+	d.claudeOptions.SetAccount("auto")
+	if len(d.claudeOptions.accounts) != 2 || d.GetClaudeAccount() != "auto" {
+		t.Fatal("a configured slot named auto must stay a literal account")
 	}
 }
