@@ -41,15 +41,26 @@ func prepareCustomHome(raw []string) error {
 				fmt.Printf("Agent Deck v%s\n", Version)
 			}
 			os.Exit(0)
-		case "voice", "secret", "secrets":
-			if len(args) > 1 && (args[1] == "relay" || args[1] == "push") {
-				return fmt.Errorf("remote work is %s", homeUnsupported)
+		case "launch":
+			if launchProviderRequested(args[1:]) {
+				return fmt.Errorf("provider launch is %s", homeUnsupported)
+			}
+		case "voice", "secret", "secrets", "recall", "provider":
+			if len(args) > 1 {
+				switch args[0] + " " + args[1] {
+				case "voice relay", "voice mirror-in", "secret push", "secrets push", "recall pull", "provider connect", "provider disconnect", "provider test":
+					return fmt.Errorf("remote work is %s", homeUnsupported)
+				}
+			}
+		case "agents":
+			if len(args) < 2 || (args[1] != "--no-remote" && args[1] != "-no-remote") {
+				return fmt.Errorf("remote work is %s. Use agents --no-remote", homeUnsupported)
 			}
 		case "hooks", "codex-hooks", "gemini-hooks", "hermes-hooks", "kimi-hooks", "cursor-hooks", "pi-hooks":
 			if len(args) > 1 && (args[1] == "install" || args[1] == "uninstall") {
 				return fmt.Errorf("shared hook changes are %s", homeUnsupported)
 			}
-		case "update", "uninstall", "migrate-paths", "remote", "remote-agent", "daemon", "conductor", "notify-daemon", "watcher", "orders", "system", "web", "connect":
+		case "needs-me", "update", "uninstall", "migrate-paths", "remote", "remote-agent", "daemon", "conductor", "notify-daemon", "watcher", "orders", "system", "web", "connect":
 			return fmt.Errorf("%s is %s", args[0], homeUnsupported)
 		}
 	}
@@ -65,7 +76,8 @@ func prepareCustomHome(raw []string) error {
 		switch flag {
 		case "--dry-run", "-dry-run", "--help", "-h":
 			create = false
-		case "--to-remote", "-to-remote", "--from-remote", "-from-remote", "--all-remotes", "-all-remotes",
+		case "--host", "-host", "--remote-path", "-remote-path", "--sandbox-image", "-sandbox-image",
+			"--to-remote", "-to-remote", "--from-remote", "-from-remote", "--all-remotes", "-all-remotes",
 			"--install-codex-hooks", "-install-codex-hooks", "--sandbox", "-sandbox", "--ssh", "-ssh",
 			"--remote", "-remote", "--tmux-socket", "-tmux-socket", "--socket-name", "-socket-name":
 			return fmt.Errorf("%s is %s", flag, homeUnsupported)

@@ -149,3 +149,41 @@ func TestSeparateDeckRemotes(t *testing.T) {
 		t.Error("ssh was called")
 	}
 }
+
+func TestSeparateDeckRemoteCommands(t *testing.T) {
+	bin, err := buildAgentDeck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands := []string{
+		"remote", "remote example list", "remote-agent", "connect example", "needs-me", "agents",
+		"triggers --host all", "triggers -host=example", "voice relay --to example", "voice mirror-in",
+		"secret push example host", "secrets push example host", "recall pull example", "recall import --host example",
+		"recall search x --all-remotes", "recall search x -remote=example", "session focus --remote example web",
+		"add --ssh example", "add -remote-path /tmp", "launch --ssh=example", "events publish --from-remote",
+		"provider connect example", "provider disconnect example", "provider test example",
+		"launch --provider example .", "launch -provider=example .", "add --sandbox-image example",
+	}
+	for _, verb := range strings.Fields("add destroy remove rm pause resume list ls sessions drain attach rename update exec clear-chat-cache") {
+		commands = append(commands, "remote "+verb+" example")
+	}
+	for _, verb := range []string{"move", "mv"} {
+		for _, flag := range []string{"--from-remote", "--to-remote", "-from-remote", "-to-remote"} {
+			commands = append(commands, "session "+verb+" web "+flag+"=example")
+		}
+	}
+	for _, line := range commands {
+		t.Run(line, func(t *testing.T) {
+			home := t.TempDir()
+			root := filepath.Join(home, "new")
+			cmd := exec.CommandContext(t.Context(), bin, strings.Fields(line)...)
+			cmd.Dir = home
+			cmd.Env = []string{"HOME=" + home, "PATH=" + home, "AGENT_DECK_HOME=" + root, "AGENTDECK_SKIP_UPDATE_CHECK=1"}
+			out, err := cmd.CombinedOutput()
+			files, statErr := os.ReadDir(home)
+			if err == nil || !strings.Contains(string(out), "not supported with AGENT_DECK_HOME yet") || statErr != nil || len(files) != 0 {
+				t.Errorf("want early refusal without writes, got %v %.140s, entries %d", err, out, len(files))
+			}
+		})
+	}
+}
