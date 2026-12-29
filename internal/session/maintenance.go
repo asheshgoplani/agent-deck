@@ -297,6 +297,7 @@ func cleanupOrphanContainers(parent context.Context) int {
 			continue
 		}
 		perCancel()
+		removeSandboxSeedDir(name)
 		maintLog.Info("orphan_container_removed", slog.String("container", name))
 		removed++
 	}

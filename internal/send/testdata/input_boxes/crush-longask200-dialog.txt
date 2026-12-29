@@ -1,0 +1,50 @@
+
+   some ordinary words about the work some ordinary words about the work some ordinary words about the work                                                             ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+                                                                                                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   Paragraph 13: some ordinary words about the work some ordinary words about the work some ordinary words about the work                                                Charm™                v1.2.1
+   some ordinary words about the work some ordinary words about the work some ordinary words about the work                                                             ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+                                                                                                                                                                        █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█
+   Paragraph 14: some ordinary words about the work some ordinary words about the work some ordinary words about the work                                                ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀
+   some ordinary words about the work some ordinary words about the work some ordinary words about the work                                                             ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+
+   Paragraph 15: some ordinary words about the work some ordinary words about the work some ordinary words about the work                                               Here is the comparison:  |
+   some ordinary words about the work some ordinary words about the work some ordinary words about the work                                                             Tool | Version | State |
+
+   Here is the comparison:                                                                                                                                              master
+                                                                                                                                                                        ~/proj
+    Tool                         │ Version                     │ State                       │ Notes
+   ──────────────────────────────┼─────────────────────────────┼─────────────────────────────┼─────────────────────────────                                             ◇ lab via lab
+    tool1                        │ 1.1.0                       │ ready                       │ takes text at rest, row 1                                                  0% (2) $0.00
+    tool2                        │ 1.2.0                       │ ready                       │ takes text at rest, row 2
+    tool3                        │ 1.3.0          ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮                  Modified Files ──────────────
+    tool4                        │ 1.4.0          │ Permission Required ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │
+    tool5                        │ 1.5.0          │                                                                                                  │                  None
+    tool6                        │ 1.6.0          │ Tool bash                                                                                        │
+    tool7                        │ 1.7.0          │ Path .                                                                                           │                  LSPs ────────────────────────
+    tool8                        │ 1.8.0          │ Desc make a file                                                                                 │
+                                                  │                                                                                                  │                  None
+   That is all.                                   │                                                                                                  │
+                                                  │   touch /tmp/lab/made-mkRlong200                                                                 │                  MCPs ────────────────────────
+   • first point                                  │                                                                                                  │
+   • second point                                 │                                                                                                  │                  None
+                                                  │                                                   Allow      Allow touch for Session      Deny   │
+   1. one                                         │                                                                                                  │                  Skills ──────────────────────
+   2. two                                         │ ←/→ choose • enter confirm • esc deny                                                            │
+                                                  ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯                  ● crush-config
+   ◇ lab via lab in 1s • 03:25 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────   ● crush-hooks
+                                                                                                                                                                        ● jq
+ │ please run it mkRlong200
+
+   ● Bash make a file
+
+     touch /tmp/lab/made-mkRlong200
+
+   Requesting permission...
+
+
+   > Thinking...
+ :::
+ :::
+
+  ▼ NORMAL   esc cancel • tab focus chat • shift+tab mode • / or ctrl+p commands • ctrl+l models • ctrl+b toggle sidebar • ctrl+j newline • ctrl+c quit • ctrl+g more
+

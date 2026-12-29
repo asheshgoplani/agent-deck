@@ -193,7 +193,9 @@ func TestR2Add_Point1_RemoteDraftReceiverRefusesExitedAgentShell_RealTmux(t *tes
 				t.Fatalf("%s: expected non-zero refusal when pane foreground process is sh, got code=0 stdout=%q stderr=%q", tool, stdout, stderr)
 			}
 			combined := stdout + stderr
-			if !strings.Contains(combined, "foreground") || !strings.Contains(combined, `"untyped": true`) {
+			// Either foreground check may refuse first; both must leave it untyped.
+			refused := strings.Contains(combined, "foreground") || strings.Contains(combined, "fell back to an interactive shell")
+			if !refused || !strings.Contains(combined, `"untyped": true`) {
 				t.Fatalf("%s: expected untyped foreground-process refusal, got code=%d stdout=%q stderr=%q", tool, code, stdout, stderr)
 			}
 		})
@@ -322,7 +324,8 @@ func main() {
 // pre-typing menu refusal returned by readyFailure explicitly marks
 // untyped=true so remote callers can distinguish it from post-typing menu_open.
 func TestR3_MustFix2_ReadyFailureMenuCarriesUntypedTrue(t *testing.T) {
-	_, code, data := readyFailure("worker", "sess-1", send.ErrMenuOpen)
+	_, code, delivery := readyFailure("worker", send.ErrMenuOpen)
+	_, data := untypedSendFailure(delivery)
 	if code != ErrCodeDeliveryFailed {
 		t.Fatalf("code = %q, want %q", code, ErrCodeDeliveryFailed)
 	}

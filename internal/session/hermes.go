@@ -64,7 +64,8 @@ func acquireHermesHookLocks(instanceID string) (*hermesHookLocks, error) {
 			locks.release()
 			return nil, err
 		}
-		f, err := os.OpenFile(filepath.Join(dir, instanceID+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+		// A sandbox can write to its own folder: never follow a link it left here.
+		f, err := os.OpenFile(filepath.Join(dir, instanceID+".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 		if err != nil {
 			locks.release()
 			return nil, err

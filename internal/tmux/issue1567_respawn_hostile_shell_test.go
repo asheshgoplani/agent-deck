@@ -22,6 +22,7 @@ func TestRegression_Issue1567_RespawnPaneSurvivesHostileShell(t *testing.T) {
 	}
 
 	s := &Session{Name: "victim", SocketName: socket}
+	t.Cleanup(s.stopEscalation)
 	if err := s.RespawnPane("sleep 30"); err != nil {
 		t.Fatalf("RespawnPane: %v", err)
 	}

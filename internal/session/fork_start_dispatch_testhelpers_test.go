@@ -11,7 +11,7 @@ import (
 func extractStartDispatch(fnName string) string {
 	body := extractFuncBodyInstance(fnName)
 	if fnName == "Start" && strings.TrimSpace(body) == "return i.start(false)" {
-		return extractFuncBodyInstance("start")
+		return extractFuncBodyInstance("start") + extractFuncBodyInstance("startLocked")
 	}
 	return body
 }

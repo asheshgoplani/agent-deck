@@ -17,7 +17,6 @@ type fakeConductorPane struct {
 	captureErr    error
 	statusErr     error
 	sendKeysErr   error
-	sendEnterErr  error
 	sendKeysCalls int
 	enterCalls    int
 	captureCalls  int
@@ -45,7 +44,7 @@ func (f *fakeConductorPane) SendKeysAndEnter(string) error {
 
 func (f *fakeConductorPane) SendEnter() error {
 	f.enterCalls++
-	return f.sendEnterErr
+	return nil
 }
 
 func scriptedEntry(seq []string, i int) string {
@@ -113,21 +112,20 @@ func TestDeliverToConductorPane_SubmitsOnFirstEnter(t *testing.T) {
 	}
 }
 
-// TestDeliverToConductorPane_RetriesEnterUntilAccepted reproduces the
-// swallowed-Enter drop: the message sits unsent in the composer, so the loop
-// must re-press Enter and succeed once the composer clears.
-func TestDeliverToConductorPane_RetriesEnterUntilAccepted(t *testing.T) {
+// TestDeliverToConductorPane_WaitsUntilAccepted: while the composer still shows
+// the message the loop only looks, and succeeds once the composer clears.
+func TestDeliverToConductorPane_WaitsUntilAccepted(t *testing.T) {
 	msg := "[slack] alice: please re-check delivery once more"
 	p := &fakeConductorPane{captures: []string{
-		composerWith(msg), // still unsent -> re-press Enter
-		composerWith(msg), // still unsent -> re-press Enter
+		composerWith(msg), // still shown
+		composerWith(msg), // still shown
 		emptyComposer(),   // accepted
 	}}
 	if err := deliverToConductorPaneTuned(p, msg, 40, 0); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if p.enterCalls != 2 {
-		t.Errorf("retry Enter presses: want 2, got %d", p.enterCalls)
+	if p.enterCalls != 0 {
+		t.Errorf("further Enter presses: want 0, got %d", p.enterCalls)
 	}
 }
 
@@ -141,8 +139,8 @@ func TestDeliverToConductorPane_ErrorsWhenNeverAccepted(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when message never leaves the composer")
 	}
-	if p.enterCalls != 5 {
-		t.Errorf("want one retry Enter per check (5), got %d", p.enterCalls)
+	if p.enterCalls != 0 {
+		t.Errorf("further Enter presses: want 0, got %d", p.enterCalls)
 	}
 }
 
@@ -201,23 +199,5 @@ func TestDeliverToConductorPane_NonComposerNeverActiveIsReported(t *testing.T) {
 	}
 	if p.enterCalls != 0 {
 		t.Errorf("no blind Enter expected, got %d", p.enterCalls)
-	}
-}
-
-// TestDeliverToConductorPane_RetryEnterErrorPropagates: a tmux rejection on the
-// retry Enter is surfaced as the real error, not a generic "not confirmed"
-// timeout.
-func TestDeliverToConductorPane_RetryEnterErrorPropagates(t *testing.T) {
-	msg := "[slack] u: hi"
-	p := &fakeConductorPane{
-		captures:     []string{composerWith(msg)}, // stays unsent -> triggers retry Enter
-		sendEnterErr: errors.New("tmux pane gone"),
-	}
-	err := deliverToConductorPaneTuned(p, msg, 40, 0)
-	if err == nil || !strings.Contains(err.Error(), "tmux pane gone") {
-		t.Fatalf("want wrapped SendEnter error, got %v", err)
-	}
-	if p.enterCalls != 1 {
-		t.Errorf("should abort after the first failing Enter, got %d", p.enterCalls)
 	}
 }

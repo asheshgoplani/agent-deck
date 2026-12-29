@@ -1,0 +1,40 @@
+
+  ┃
+  ┃  say hello by hand
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 4.5s
+
+  ┃
+  ┃  please run it opencode120
+  ┃
+
+     $ touch /tmp/lab/made-opencode120
+
+     ▣  Build · lab
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃  △ Permission required
+  ┃    # Shell command
+  ┃
+  ┃  $ touch /tmp/lab/made-opencode120
+  ┃
+  ┃
+  ┃   Allow once   Allow always   Reject                                 ctrl+f fullscreen  ⇆ select  enter confirm
+  ┃
+

@@ -136,3 +136,28 @@ func startTmuxSession(t *testing.T, socket, name string) {
 		t.Fatalf("start tmux session %q on %q: %v: %s", name, socket, err, out)
 	}
 }
+
+// A session this instance does not list (a headless web server before its first
+// change, another instance's session) or has just dropped gets no live pipe. It
+// must not count as wanted either: the pipe manager would reopen the pipe the
+// reconciler closes, for as long as a person stays attached (#3783).
+func TestDesiredLivePipes_DroppedSessionIsNotWanted(t *testing.T) {
+	ls := newPipeLiveSet(3)
+	none := map[string]string{}
+	both := map[string]string{"attached": "", "focused": ""}
+
+	if got := desiredLivePipes(ls, "focused", []string{"attached"}, none); len(got) != 0 {
+		t.Fatalf("desired = %v, want none", got)
+	}
+	if ls.want("attached") || ls.want("focused") {
+		t.Fatal("a dropped session is still wanted")
+	}
+
+	// Listed now: desired and wanted again, without a new focus or attach.
+	if got := desiredLivePipes(ls, "", []string{"attached"}, both); len(got) != 2 {
+		t.Fatalf("desired = %v, want both", got)
+	}
+	if !ls.want("attached") || !ls.want("focused") {
+		t.Fatal("a listed session must be wanted")
+	}
+}

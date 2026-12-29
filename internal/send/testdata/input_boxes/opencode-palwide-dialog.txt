@@ -1,0 +1,50 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                Commands                                         esc
+
+                                                                Search
+
+                                                                Suggested
+                                                                Switch model                                ctrl+x m
+
+                                                                System
+                                                                Hide tips                                   ctrl+x h
+                                                                Plugins
+                                                     ┃          Install plugin
+                                                     ┃  Ask     View status                                 ctrl+x s
+                                                     ┃          Update OpenCode
+                                                     ┃  Buil    View debug info
+                                                     ╹▀▀▀▀▀▀    Switch theme                                ctrl+x t    ▀▀▀▀▀▀▀▀
+                                                                Switch to light mode                                    commands
+                                                                Lock theme mode
+                                                                Help
+                                                                Open docs
+                                                                Exit the app                ctrl+c, ctrl+d, ctrl+x q
+                                                                Toggle debug panel
+                                                                Toggle console
+                                                                Write heap snapshot
+
+
+
+
+
+
+
+
+
+
+
+  ~/proj:master                                                                                                                                                             1.19.6
+

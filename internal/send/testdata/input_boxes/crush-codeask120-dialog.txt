@@ -1,0 +1,40 @@
+
+ │ show me a code                                                                       ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   Use this:                                                                             Charm™                v1.2.1
+                                                                                        ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+     func main() {                                                                      █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█
+         for i := 0; i < 10; i++ {                                                       ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀
+             fmt.Println("line", i) // > prompt-like text                               ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+         }
+     }                                                                                  Use this:  ```go func main()
+                                                                                        {     for i := 0; i < 10; i++
+   Run it with  go run .
+                                                                                        master
+   ◇ lab via lab in 1s •╭──────────────────────────────────────────────────────────────────────╮
+                        │ Permission Required ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │
+ │ please run it mkRcode│                                                                      │a lab
+                        │ Tool bash                                                            │ $0.00
+   ● Bash make a file   │ Path .                                                               │
+                        │ Desc make a file                                                     │ Files ──────────────
+     touch /tmp/lab/made│                                                                      │
+                        │                                                                      │
+   Requesting permission│   touch /tmp/lab/made-mkRcode120                                     │
+                        │                                                                      │─────────────────────
+                        │                                                                      │
+                        │                       Allow      Allow touch for Session      Deny   │
+                        │                                                                      │
+                        │ ←/→ choose • enter confirm • esc deny                                │─────────────────────
+                        ╰──────────────────────────────────────────────────────────────────────╯
+                                                                                        None
+
+                                                                                        Skills ──────────────────────
+
+                                                                                        ● crush-config
+                                                                                        ● crush-hooks
+   > Working!                                                                           ● jq
+ :::
+ :::
+
+  ▼ NORMAL   esc cancel • tab focus chat • shift+tab mode • / or ctrl+p commands …
+

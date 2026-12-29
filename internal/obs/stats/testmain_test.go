@@ -28,6 +28,7 @@ func runTestMain(m *testing.M) int {
 	// internal/testutil/tmuxenv.go.
 	cleanupTmux := testutil.IsolateTmuxSocket()
 	defer cleanupTmux()
+	defer cleanupSharedFixtures()
 
 	return m.Run()
 }

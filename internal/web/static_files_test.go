@@ -350,6 +350,59 @@ func TestTerminalPanelSelectsAndCopiesPastMouseCapture(t *testing.T) {
 	}
 }
 
+// A phone that sleeps, switches networks or restores the page from bfcache
+// can leave the terminal WebSocket closed or half-open. TerminalPanel must
+// wake it on online, pageshow and visibilitychange (wakeTerminalConnection
+// in terminalReconnect.js decides how) and clear the pong deadline whenever
+// the socket answers, closes or the panel unmounts.
+func TestTerminalPanelWakesWebSocketOnResume(t *testing.T) {
+	data, err := embeddedStaticFiles.ReadFile("static/app/TerminalPanel.js")
+	if err != nil {
+		t.Fatalf("read TerminalPanel.js: %v", err)
+	}
+	body := string(data)
+	for _, want := range []string{
+		`wakeTerminalConnection(ctx, connectWS, { cancelled, openState: WebSocket.OPEN, connectingState: WebSocket.CONNECTING, remote: !!parseRemoteSessionKey(sessionId) })`,
+		`clearTerminalPongTimer(ctx)`,
+		`window.addEventListener('online', wakeTerminalWS, { signal: controller.signal })`,
+		`window.addEventListener('pageshow', onTerminalPageShow, { signal: controller.signal })`,
+		`document.addEventListener('visibilitychange', onTerminalVisibilityChange, { signal: controller.signal })`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("TerminalPanel.js missing %q", want)
+		}
+	}
+	// A pong deadline belongs to one socket, so connectWS must drop the
+	// previous socket's pending timer (and its ping count) before opening the
+	// replacement.
+	if _, after, ok := strings.Cut(body, "function connectWS(reconnecting) {"); !ok ||
+		!strings.HasPrefix(strings.TrimSpace(after), "clearTerminalPongTimer(ctx)") {
+		t.Errorf("connectWS must start with clearTerminalPongTimer(ctx)")
+	}
+}
+
+// The menu and command-center EventSource streams must recover the same
+// wakes: main.js marks the menu stream connected on open, recycles stalled
+// or bfcache-restored streams (sseWake.js decides which), and treats a long
+// hidden period as stale.
+func TestMainJS_RecoversStalledMobileSSE(t *testing.T) {
+	mainBytes, err := embeddedStaticFiles.ReadFile("static/app/main.js")
+	if err != nil {
+		t.Fatalf("read static/app/main.js: %v", err)
+	}
+	src := string(mainBytes)
+	for _, want := range []string{
+		`source.addEventListener('open'`,
+		`window.addEventListener('pageshow'`,
+		`shouldRecycleSSESource`,
+		`isHiddenHideStale`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("main.js missing mobile SSE recovery piece %q", want)
+		}
+	}
+}
+
 // createSessionDialogSources returns the dialog plus modelCatalog.js, where
 // its model and effort tables live since #2388.
 func createSessionDialogSources(t *testing.T) string {

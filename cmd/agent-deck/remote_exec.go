@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,8 +13,11 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
+	"unicode"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/slashcmd"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
@@ -40,6 +44,14 @@ func remoteCommandArgs(args []string) ([]string, error) {
 					// Stop button (Escape) and its workflow keys reach a
 					// session on a remote.
 					if err := validateRemoteSendKeysArgs(args[2:]); err != nil {
+						return nil, err
+					}
+					return append([]string(nil), args...), nil
+				case "command":
+					// Session-only /model switches with a closed option set:
+					// /login, /logout, other commands, --background, -p and
+					// second-hop flags never travel.
+					if err := validateRemoteSessionCommandArgs(args[2:]); err != nil {
 						return nil, err
 					}
 					return append([]string(nil), args...), nil
@@ -192,6 +204,172 @@ func validateRemoteSendKeysArgs(args []string) error {
 		return fmt.Errorf("remote session send-keys expects 1 session, got %d", sessions)
 	}
 	return nil
+}
+
+// maxRemoteSessionCommandDuration caps --timeout and --wait-idle on forwarded
+// remote `session command` calls so an SSH session and remote polling loop
+// cannot be held open indefinitely. Local `session command` keeps its own flags.
+const maxRemoteSessionCommandDuration = 30 * time.Minute
+
+// remoteSessionCommandOptions is the closed option set forwarded for `session
+// command`. true marks an option that takes a duration value. --background,
+// --result-file, --dry-run, -q, -p/--profile and any second-hop flag never
+// travel.
+var remoteSessionCommandOptions = map[string]bool{
+	"json":      false,
+	"timeout":   true,
+	"wait-idle": true,
+}
+
+// validateRemoteSessionCommandArgs checks the arguments of `session command`
+// before they are forwarded: an explicit session reference, a `/model <model>`
+// text, and the closed option set (--json, --timeout, --wait-idle in single-
+// or double-dash spellings). A help request passes through so the remote's own
+// usage text answers.
+func validateRemoteSessionCommandArgs(args []string) error {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") { //nolint:gosec // G602: guarded by len(args) == 1
+		return nil
+	}
+	var positional []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "-") {
+			positional = append(positional, arg)
+			continue
+		}
+		if arg == "--" || arg == "-" {
+			return fmt.Errorf("unsupported option %q for remote session command (session references starting with '-' are not forwarded)", arg)
+		}
+		stripped := strings.TrimPrefix(arg, "-")
+		if strings.HasPrefix(stripped, "-") {
+			stripped = strings.TrimPrefix(stripped, "-")
+		}
+		name, value, inline := strings.Cut(stripped, "=")
+		takesValue, known := remoteSessionCommandOptions[name]
+		if !known {
+			return fmt.Errorf("unsupported option %q for remote session command (only --json, --timeout and --wait-idle are forwarded)", arg)
+		}
+		if !takesValue {
+			if inline {
+				return fmt.Errorf("option --%s takes no value", name)
+			}
+			continue
+		}
+		if !inline {
+			rest := args[i+1:]
+			if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+				return fmt.Errorf("option --%s needs a value", name)
+			}
+			value = rest[0]
+			i++
+		}
+		d, err := time.ParseDuration(value)
+		if err != nil {
+			return fmt.Errorf("invalid duration %q for --%s", value, name)
+		}
+		switch name {
+		case "timeout":
+			if d <= 0 || d > maxRemoteSessionCommandDuration {
+				return fmt.Errorf("invalid duration %q for --timeout: remote session command requires a timeout greater than 0 and at most 30m", value)
+			}
+		case "wait-idle":
+			if d < 0 || d > maxRemoteSessionCommandDuration {
+				return fmt.Errorf("invalid duration %q for --wait-idle: remote session command requires a wait-idle duration between 0 and 30m", value)
+			}
+		}
+	}
+	if len(positional) != 2 {
+		return fmt.Errorf("remote session command expects 2 arguments (<session> \"/model <model>\"), got %d", len(positional))
+	}
+	if err := validateRemoteSessionCommandRef(positional[0]); err != nil {
+		return err
+	}
+	return validateRemoteSessionCommandText(positional[1])
+}
+
+func validateRemoteSessionCommandRef(ref string) error {
+	if strings.TrimSpace(ref) == "" {
+		return errors.New("session reference is empty")
+	}
+	if len(ref) > 200 {
+		return errors.New("session reference is longer than 200 bytes")
+	}
+	if ref == "current" {
+		return errors.New(`remote session command requires an explicit session id or title, not "current"`)
+	}
+	if strings.HasPrefix(ref, "-") {
+		return fmt.Errorf("session reference %q must not start with '-'", ref)
+	}
+	for _, r := range ref {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return errors.New("session reference must not contain control or invisible format characters")
+		}
+	}
+	return nil
+}
+
+func validateRemoteSessionCommandText(text string) error {
+	for _, r := range text {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return errors.New("unsupported remote command: slash command must be one line without control or invisible format characters")
+		}
+	}
+	cmd, err := slashcmd.Parse(text)
+	if err != nil {
+		return fmt.Errorf("unsupported remote command: %v", err)
+	}
+	if cmd.Kind != slashcmd.KindModel {
+		return fmt.Errorf("unsupported remote command: remote session command forwards /model only, not %s", cmd.Name)
+	}
+	if len(cmd.Args) > 100 {
+		return errors.New("unsupported remote command: model name is longer than 100 bytes")
+	}
+	if strings.HasPrefix(cmd.Args, "-") {
+		return fmt.Errorf("unsupported remote command: model name %q must not start with '-'", cmd.Args)
+	}
+	for _, r := range cmd.Args {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			r == '.' || r == '_' || r == '-' || r == ':' || r == '/' || r == '@' ||
+			r == '[' || r == ']' || r == '(' || r == ')' || r == ' ') {
+			return fmt.Errorf("unsupported remote command: model name %q contains disallowed character %q", cmd.Args, r)
+		}
+	}
+	if !slashcmd.ValidModelArg(cmd.Args) {
+		return fmt.Errorf("unsupported remote command: %q is not a valid model name or alias", cmd.Args)
+	}
+	return nil
+}
+
+func isSessionCommandArgs(args []string) bool {
+	return len(args) > 1 && args[0] == "session" && args[1] == "command"
+}
+
+// remoteSessionCommandUnsupported reports whether an older remote answered
+// `session command` with its "unknown session command" line. Such a remote ran
+// nothing: it refuses before resolving any session or typing into any pane.
+func remoteSessionCommandUnsupported(args []string, code int, stderr string) bool {
+	return code != 0 && isSessionCommandArgs(args) && strings.Contains(stderr, "unknown session command: command")
+}
+
+func remoteSessionCommandUnsupportedMessage(remote, remoteVersion string) string {
+	runs := "v" + remoteVersion
+	if remoteVersion == "" {
+		runs = "an unknown agent-deck version"
+	}
+	return fmt.Sprintf("remote %q runs %s without session command; update it with 'agent-deck remote update %s'", remote, runs, remote)
+}
+
+func remoteSessionCommandUnsupportedJSON(remote, remoteVersion string) []byte {
+	msg := remoteSessionCommandUnsupportedMessage(remote, remoteVersion)
+	if remoteVersion == "" {
+		remoteVersion = remoteVersionUnknown
+	}
+	out, _ := json.Marshal(struct {
+		Error         string `json:"error"`
+		Remote        string `json:"remote"`
+		RemoteVersion string `json:"remote_version"`
+	}{msg, remote, remoteVersion})
+	return append(out, '\n')
 }
 
 // remoteSwitchOptions is the closed option set forwarded for each switch verb.
@@ -493,10 +671,10 @@ func runRemoteExec(name string, args []string) (int, error) {
 	var stdout = safeOut
 	var stderr = safeErr
 	var capturedOut, capturedErr bytes.Buffer
-	if isSessionMetricsArgs(args) || isSessionPrimerArgs(args) || isSessionAnnotateArgs(args) || isRecallArgs(args) || isRemoteLimitsArgs(args) || isSessionQueueArgs(args) {
+	if isSessionMetricsArgs(args) || isSessionPrimerArgs(args) || isSessionAnnotateArgs(args) || isRecallArgs(args) || isRemoteLimitsArgs(args) || isSessionQueueArgs(args) || isSessionCommandArgs(args) {
 		stderr = &capturedErr
 	}
-	if isSessionAnnotateArgs(args) || isRecallArgs(args) || isRemoteLimitsArgs(args) || isSessionQueueArgs(args) {
+	if isSessionAnnotateArgs(args) || isRecallArgs(args) || isRemoteLimitsArgs(args) || isSessionQueueArgs(args) || isSessionCommandArgs(args) {
 		stdout = &capturedOut
 	}
 	if !remoteForwardNeedsStdin(args) {
@@ -550,6 +728,14 @@ func runRemoteExec(name string, args []string) (int, error) {
 				return 1, nil
 			}
 			return 1, errors.New(remoteAnnotateUnsupportedMessage(name, remoteVersion))
+		}
+		if remoteSessionCommandUnsupported(args, exitErr.ExitCode(), capturedErr.String()) {
+			remoteVersion, _ := runner.CheckBinary(ctx)
+			if wantsJSON(args) {
+				_, _ = os.Stdout.Write(remoteSessionCommandUnsupportedJSON(name, remoteVersion))
+				return 1, nil
+			}
+			return 1, errors.New(remoteSessionCommandUnsupportedMessage(name, remoteVersion))
 		}
 	}
 	outBytes, errBytes := capturedOut.Bytes(), capturedErr.Bytes()

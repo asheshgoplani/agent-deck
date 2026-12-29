@@ -106,12 +106,14 @@ const inventoryMaxAge = 500 * time.Millisecond
 // tmuxListing is the outcome of one listing command: its stdout, its error,
 // whether its deadline expired, when it finished, and the poll generation it
 // was acquired under. epochSet distinguishes a real zero generation from a
-// test-constructed listing that did not capture one.
+// test-constructed listing that did not capture one. Prefetch also records
+// the start so a kill during the command can supersede an individual row.
 type tmuxListing struct {
 	out      []byte
 	err      error
 	expired  bool
 	at       time.Time
+	started  time.Time
 	epoch    uint64
 	epochSet bool
 }
@@ -197,6 +199,7 @@ func prefetchInventory(socket string, parts []inventoryPart) {
 	// Capture the generation before the listing is acquired: a local
 	// start/kill while it is in flight must make the result unpublishable.
 	acquiredEpoch := pollStateEpoch.Load()
+	started := time.Now()
 	out, err := commandOutput(tmuxExecContext(ctx, socket, args...))
 	expired := err != nil && ctx.Err() != nil
 	at := time.Now()
@@ -238,6 +241,7 @@ func prefetchInventory(socket string, parts []inventoryPart) {
 		inventory[socket] = map[inventoryPart]tmuxListing{}
 	}
 	for part, l := range listings {
+		l.started = started
 		inventory[socket][part] = l
 	}
 }

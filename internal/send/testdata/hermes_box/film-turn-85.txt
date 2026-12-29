@@ -1,0 +1,60 @@
+##### 0.16
+LAB-OK
+╰───────────────────────────────────────────────────────────────────────────────────╯
+ Processes · 1 running · 1 done · Ctrl+T expand · Ctrl+R collapse
+ ⚙ until [ -e /tmp/lab/go-hego85hgoNadhx1 ]; do sleep .02; done; ec… · 1s · starting
+ ✔ until [ -e /tmp/lab/go-hego85hgoNadhx0 ]; do sleep .02; done;… · exit 0 · 22s ago
+ ☤ lab │ ~100/200K │ [░░░░░░░░░░] ~0% │ ◷ 1.6s │ ↑ 1 t/s │ 40s │ ⏲ 3s │ ... ─ LAB-OK
+─────────────────────────────────────────────────────────────────────────────────────
+❯ hi GO85hgoNadhx1end
+─────────────────────────────────────────────────────────────────────────────────────
+##### 0.19
+● please run it hego85hgoNadhx1
+────────────────────────────────────────
+
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         until [ -e /tmp/lab/go-hego85hgoNadhx1 ] + 3 commands  0.0s
+
+╭─ ☤ Hermes ────────────────────────────────────────────────────────────────────────╮
+LAB-OK
+╰───────────────────────────────────────────────────────────────────────────────────╯
+##### 0.21
+  ┊ 💻 preparing terminal…
+  ┊ 💻 $         until [ -e /tmp/lab/go-hego85hgoNadhx1 ] + 3 commands  0.0s
+
+╭─ ☤ Hermes ────────────────────────────────────────────────────────────────────────╮
+LAB-OK
+╰───────────────────────────────────────────────────────────────────────────────────╯
+
+◈ Background Process Finished: until [ -e /tmp/lab/go-hego85hgoNadhx1 ]; do sleep
+.02; done; echo LONGBG3 al...
+##### 0.24
+  ┊ 💻 $         until [ -e /tmp/lab/go-hego85hgoNadhx1 ] + 3 commands  0.0s
+
+╭─ ☤ Hermes ────────────────────────────────────────────────────────────────────────╮
+LAB-OK
+╰───────────────────────────────────────────────────────────────────────────────────╯
+
+◈ Background Process Finished: until [ -e /tmp/lab/go-hego85hgoNadhx1 ]; do sleep
+.02; done; echo LONGBG3 al...
+────────────────────────────────────────
+##### 0.26
+
+
+ Processes · 1 running · 1 done · Ctrl+T expand · Ctrl+R collapse
+ ⚙ until [ -e /tmp/lab/go-hego85hgoNadhx1 ]; do sleep .02; done; ec… · 1s · starting
+ ✔ until [ -e /tmp/lab/go-hego85hgoNadhx0 ]; do sleep .02; done;… · exit 0 · 22s ago
+ ☤ lab │ ~100/200K │ [░░░░░░░░░░] ~0% │ ◷ 1.6s │ ↑ 1 t/s │ 40s │ ⏱ 0s       ─ LAB-OK
+─────────────────────────────────────────────────────────────────────────────────────
+☤ ❯ hi GO85hgoNadhx1end
+─────────────────────────────────────────────────────────────────────────────────────
+##### 0.32
+  ◉_◉ pondering...
+
+ Processes · 1 running · 1 done · Ctrl+T expand · Ctrl+R collapse
+ ⚙ until [ -e /tmp/lab/go-hego85hgoNadhx1 ]; do sleep .02; done; ec… · 1s · starting
+ ✔ until [ -e /tmp/lab/go-hego85hgoNadhx0 ]; do sleep .02; done;… · exit 0 · 22s ago
+ ☤ lab │ ~167/200K │ [░░░░░░░░░░] ~0% │ ◷ 1.6s │ ↑ 1 t/s │ 40s │ ⏱ 0s       ─ LAB-OK
+─────────────────────────────────────────────────────────────────────────────────────
+☤ ❯ hi GO85hgoNadhx1end
+─────────────────────────────────────────────────────────────────────────────────────

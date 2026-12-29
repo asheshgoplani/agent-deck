@@ -70,7 +70,13 @@ for a in "$@"; do
     esac
   fi
   prev="$a"
-done`
+done
+# Pointer mode ([launch] codex_identity_append): the override names the
+# identity file instead of carrying the instruction text; follow it as the
+# model would.
+if [ -n "${AGENTDECK_IDENTITY_FILE:-}" ] && grep -qF "Read $AGENTDECK_IDENTITY_FILE " "$dir/identity-$n.tmp"; then
+  cat "$AGENTDECK_IDENTITY_FILE" >> "$dir/identity-$n.tmp"
+fi`
 	default:
 		t.Fatalf("unsupported tool %q", tool)
 	}

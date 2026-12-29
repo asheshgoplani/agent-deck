@@ -1,0 +1,45 @@
+
+  ╱╱╱╱╱╱  Charm™                     v1.
+  ╱╱╱╱╱╱ ▄▀▀▀▀ █▀▀▀▀▀▀▀▀▄ █   █ ▄▀▀▀▀ █
+  ╱╱╱╱╱╱ █     █▀▀▀▀▀▀▀▀▄ █   █ ▀▀▀▀█ █▀
+  ╱╱╱╱╱╱  ▀▀▀▀ ▀        ▀  ▀▀▀  ▀▀▀▀  ▀
+
+  master ~/proj
+
+  ◇ lab via lab
+
+  LSPs         MCPs         Skills
+ ╭──────────────────────────────────────╮
+ │ Switch Model ╱╱╱╱╱ ◉ Large   ○ Small │
+ │                                      │
+ │ > Choose a model for large, comple…  │
+ │                                      │
+ │ lab                                 ┃│
+ │                                     ││
+ │ Charm Hyper  ────────────────────── ││
+ │ Model                               ││
+ │ Model S                             ││
+ │ Model T                             ││
+ │ Model F                             ││
+ │ Model G                             ││
+ │ Model D                             ││
+ │ Model E                             ││
+ │ Model C                             ││
+ │ Model O                             ││
+ │ Model P                             ││
+ │ Model N                             ││
+ │                                      │
+ │ enter confirm • esc exit …           │
+ ╰──────────────────────────────────────╯
+
+
+
+
+
+
+   > Ready...
+ :::
+ :::
+
+  ▼ NORMAL   tab change focus …
+

@@ -382,12 +382,12 @@ tests:
   added: '2026-04-17'
   task: fix-issue-616
   file: cmd/agent-deck/session_send_test.go
-  test_name: TestSendNoWait_ReEntersWhenComposerRendersLate
-  purpose: "Regression guard for [#616] \u2014 sendNoWait must keep detecting the unsent composer prompt and re-firing SendEnter even when the Claude composer renders late (after 5 iterations of status=active/pane=\"\"). Also asserts that only one SendKeysAndEnter fires (preserves the [#479] no-double-send guarantee)."
+  test_name: TestSendNoWait_ConfirmsWhenComposerClearsLate
+  purpose: "Regression guard for [#616] \u2014 when the Claude composer renders late and still shows the message, sendNoWait waits until it clears and reports it as submitted. Also asserts that the message is typed once and gets one Enter (preserves the [#479] no-double-send guarantee)."
   source: .planning/fix-issue-616/PLAN.md
   manual: false
   run:
-    command: go test ./cmd/agent-deck/ -run TestSendNoWait_ReEntersWhenComposerRendersLate -race -count=1 -v
+    command: go test ./cmd/agent-deck/ -run TestSendNoWait_ConfirmsWhenComposerClearsLate -race -count=1 -v
     expected: pass
 - id: issue-616-no-wait-budget-sizing
   added: '2026-04-17'

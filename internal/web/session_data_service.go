@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/fswatch"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
@@ -344,11 +345,13 @@ type rawHookStatus struct {
 	ReceivedAtNS int64 `json:"received_at_ns"`
 }
 
+var hookListing fswatch.Listing
+
 func defaultLoadHookStatuses() map[string]*session.HookStatus {
 	hooksByInstance := make(map[string]*session.HookStatus)
 	hooksDir := session.GetHooksDir()
 
-	entries, err := os.ReadDir(hooksDir)
+	entries, err := hookListing.ReadDir(hooksDir)
 	if err != nil {
 		// ENOENT is benign — directory simply hasn't been created yet
 		// because no hook event has fired in this profile. Anything else
@@ -372,7 +375,8 @@ func defaultLoadHookStatuses() map[string]*session.HookStatus {
 			continue
 		}
 
-		raw, err := os.ReadFile(filepath.Join(hooksDir, entry.Name()))
+		path := filepath.Join(hooksDir, entry.Name())
+		raw, err := os.ReadFile(path)
 		if err != nil {
 			hookStatusLog.Warn("hook_status_read_failed",
 				slog.String("file", entry.Name()),
@@ -397,7 +401,7 @@ func defaultLoadHookStatuses() map[string]*session.HookStatus {
 
 		updatedAt := time.Unix(parsed.Timestamp, 0)
 		if parsed.Timestamp <= 0 {
-			if info, err := entry.Info(); err == nil {
+			if info, err := os.Lstat(path); err == nil {
 				updatedAt = info.ModTime()
 			}
 		}

@@ -1,0 +1,24 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+
+   1. one       ╭──────────────────────────────────────────────╮
+   2. two       │ Permission Required ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │
+                │                                              │
+   ◇ lab via lab│ Tool bash                                    │─────────────
+                │ Path .                                       │
+ │ please run it│ Desc make a file                             │
+                │                                              │
+   ● Bash make a│                                              │
+                │   touch /tmp/lab/made-mkRlong80              │
+     touch /tmp/│                                              │
+                │                                              │
+   Requesting pe│                    Allow                     │
+                │           Allow touch for Session            │
+                │                     Deny                     │
+   > Working!   │                                              │
+ :::            │ ←/→ choose • enter confirm • esc deny        │
+ :::            ╰──────────────────────────────────────────────╯
+
+  ▼ NORMAL   esc cancel • tab focus chat • shift+tab mode …
+

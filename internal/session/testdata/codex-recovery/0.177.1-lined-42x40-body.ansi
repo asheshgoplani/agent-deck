@@ -1,0 +1,40 @@
+
+  [38;2;99;168;248m>_ [1m[39mOpenAI Codex[0;2m (v0.177.1)[0m
+     [2m~/.local/share/…/conductor/ops[0m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[38;2;128;128;128m──────────────────────────────────────────
+[1m[39m›[0m [CONDUCTOR RECOVERY] Run one bounded
+  recovery turn: drain your durable inbox
+  with agent-deck inbox drain self
+  --json; read ./state.json and saved
+  task/handoff records; reconcile them
+  with live child sessions and external
+  completion receipts. Continue only
+  already-authorized unfinished work. Do
+  not repeat completed actions, resend
+  delivered messages, or relaunch work
+  already running. Preserve completion/
+  dedup records. Report blockers; if
+  nothing actionable remains, wait.
+  Recovery token: 0a1b2c3d-1798070000.
+[38;2;128;128;128m──────────────────────────────────────────
+[39m  [38;2;246;226;183mlab default[39m · [38;2;171;223;167m~/.local/share/agent-deck/
+[39m  [38;2;171;223;167mconductor/ops[39m
+                 ⚠ [38;2;196;167;103m1 warning[39m · [1mf2[0m to view

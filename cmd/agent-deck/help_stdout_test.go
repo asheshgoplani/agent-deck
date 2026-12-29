@@ -124,6 +124,7 @@ func TestRemoteForwardedHelpPrintsToStdout(t *testing.T) {
 		{[]string{"session", "image-upload", "--help"}, "Usage of session image-upload:"},
 		{[]string{"session", "queue", "--help"}, "session queue"},
 		{[]string{"session", "send-status", "--help"}, "send-status"},
+		{[]string{"session", "command", "--help"}, "Usage: agent-deck session command"},
 		{[]string{"recall", "timeline", "--help"}, "Usage: agent-deck recall timeline"},
 		{[]string{"limits", "--help"}, "Usage: agent-deck limits"},
 	} {
