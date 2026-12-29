@@ -154,23 +154,3 @@ func TestSwitchHarnessUnboundDoesNotOpenEditDialogFromMainMenu(t *testing.T) {
 		t.Fatal("unconfigured switch_harness opened the dialog from its canonical default key")
 	}
 }
-
-func TestSwitchHarnessConfiguredKeyOpensEditDialogFromMainMenu(t *testing.T) {
-	withTempAgentDeckHome(t, `
-[hotkeys]
-switch_harness = "ctrl+h"
-`)
-	inst := session.NewInstanceWithTool("bound-harness", t.TempDir(), "gemini")
-	home := NewHome()
-	home.width, home.height = 120, 40
-	home.initialLoading = false
-	home.instances = []*session.Instance{inst}
-	home.instanceByID = map[string]*session.Instance{inst.ID: inst}
-	home.groupTree = session.NewGroupTree(home.instances)
-	home.rebuildFlatItems()
-	home.moveCursorToSession(inst.ID)
-	_, _ = home.Update(tea.KeyMsg{Type: tea.KeyCtrlH})
-	if !home.editSessionDialog.IsVisible() || home.editSessionDialog.SessionID() != inst.ID {
-		t.Fatalf("configured switch_harness did not open Edit Session: visible=%v session=%q", home.editSessionDialog.IsVisible(), home.editSessionDialog.SessionID())
-	}
-}

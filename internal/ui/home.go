@@ -1162,6 +1162,9 @@ type Home struct {
 	embeddedRequest    terminal.AttachRequest
 	embeddedGeneration uint64
 	embeddedInput      *sessionInputQueue
+	// pendingHandoff is the pane whose harness shortcut the router already
+	// accepted when insert mode ended before Home handled the key.
+	pendingHandoff *handoffTarget
 	// embeddedAppliedRect is the pane rectangle the child PTY was last sized
 	// to. Dashboard chrome (update nudge, maintenance banner) changes the pane
 	// without a WindowSizeMsg, so geometry is re-derived on those events and
@@ -1438,9 +1441,6 @@ func (h *Home) attachOptions(sess *tmux.Session) tmux.AttachOptions {
 		switchByte = 0
 	}
 	handoffByte := ResolvedSwitchHarnessByte(overrides)
-	if handoffByte == detach || (switchByte != 0 && handoffByte == switchByte) {
-		handoffByte = 0
-	}
 	// Resolve the in-attach scrollback trigger (#1491). A control-byte trigger
 	// that collides with the detach, switch, or handoff key is dropped so it
 	// can never shadow them; the PageUp trigger is independent and always safe.
@@ -1466,17 +1466,6 @@ func (h *Home) attachOptions(sess *tmux.Session) tmux.AttachOptions {
 		opts.ScrollbackGate = func() bool { return openScrollbackOnPageUp(sess.IsAltScreen()) }
 	}
 	return opts
-}
-
-// switchHarnessMainKey returns the canonical dispatch key for the opt-in
-// switch_harness action only when the user actually bound it. Without this
-// guard, the disabled action's canonical default (Ctrl+H) would match the
-// home-screen dispatch case even though resolveHotkeys dropped its binding.
-func (h *Home) switchHarnessMainKey() string {
-	if h.actionKey(hotkeySwitchHarness) == "" {
-		return "\x00switch-harness-unbound"
-	}
-	return defaultHotkeyBindings[hotkeySwitchHarness]
 }
 
 // withSSHPasteHint arms the TUI attach's image-paste hint (ASK-92): over
@@ -4694,7 +4683,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// session so the user can pick the destination harness.
 		h.isAttaching.Store(false)
 		h.beginAttachReturnGrace(time.Now())
-		syncCmd := h.attachReturnSyncCmd(msg.fromSessionID)
+		syncCmd := tea.Batch(h.attachReturnSyncCmd(msg.fromSessionID), h.telemetryAttachEnd())
 		if restartCmd := h.restartOnDetach(); restartCmd != nil {
 			return h, attachReturnTerminalCmds(syncCmd, restartCmd)
 		}
@@ -4704,10 +4693,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			attachedSessionID: msg.fromSessionID,
 			attachedWorkDir:   msg.attachedWorkDir,
 		})
-		if inst := h.getInstanceByID(msg.fromSessionID); inst != nil {
-			h.editSessionDialog.SetSize(h.width, h.height)
-			h.editSessionDialog.Show(inst)
-		}
+		h.openHarnessSwitchForSessionID(msg.fromSessionID)
 		return h, attachReturnTerminalCmds(
 			syncCmd,
 			tea.Tick(attachReturnRefreshDelay, func(time.Time) tea.Msg { return attachReturnRefreshMsg{} }),
@@ -4720,7 +4706,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// by handleSessionSwitcherKey.
 		h.isAttaching.Store(false)
 		h.beginAttachReturnGrace(time.Now())
-		syncCmd := h.attachReturnSyncCmd(msg.fromSessionID)
+		syncCmd := tea.Batch(h.attachReturnSyncCmd(msg.fromSessionID), h.telemetryAttachEnd())
 		if restartCmd := h.restartOnDetach(); restartCmd != nil {
 			return h, attachReturnTerminalCmds(syncCmd, restartCmd)
 		}
@@ -4751,7 +4737,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// capture. Esc re-attaches; Ctrl+Q returns to the list.
 		h.isAttaching.Store(false)
 		h.beginAttachReturnGrace(time.Now())
-		syncCmd := h.attachReturnSyncCmd(msg.fromSessionID)
+		syncCmd := tea.Batch(h.attachReturnSyncCmd(msg.fromSessionID), h.telemetryAttachEnd())
 		if restartCmd := h.restartOnDetach(); restartCmd != nil {
 			return h, attachReturnTerminalCmds(syncCmd, restartCmd)
 		}
@@ -5992,6 +5978,10 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return model, cmd
 	}
 
+	if target := h.takePendingHandoff(msg); target != nil {
+		return h, h.openHarnessSwitch(*target)
+	}
+
 	raw := msg.String()
 	key := h.normalizeMainKey(raw)
 	uiLog.Info("keypress", "raw", raw, "normalized", key, "type", msg.Type, "runes", string(msg.Runes))
@@ -6527,11 +6517,10 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return h, nil
 
-	case "P", "shift+p", h.switchHarnessMainKey():
+	case "P", "shift+p":
 		// Edit session settings. A remote row opens the same dialog bound to
 		// that remote: its slots come from the remote and the harness/account
-		// switch runs there (remote_switch.go). switch_harness is an opt-in
-		// alias for opening the same harness switcher from the overview.
+		// switch runs there (remote_switch.go).
 		if h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
 			if item.Type == session.ItemTypeSession && item.Session != nil {

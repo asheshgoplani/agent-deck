@@ -58,6 +58,8 @@ const (
 	hotkeyEditSession      = "edit_session"
 	// hotkeySwitchHarness opens the Edit Session harness switcher while
 	// attached/embedded. Opt-in only: no control byte is stolen by default.
+	// It is not a home-screen key (Shift+P is), so it stays out of
+	// hotkeyActionOrder and never claims a key from the overview.
 	hotkeySwitchHarness  = "switch_harness"
 	hotkeyWorktreeSetup  = "worktree_setup"
 	hotkeyWorktreeFinish = "worktree_finish"
@@ -190,7 +192,6 @@ var hotkeyActionOrder = []string{
 	hotkeyEditNotes,
 	hotkeyEditPaths,
 	hotkeyEditSession,
-	hotkeySwitchHarness,
 	hotkeyWorktreeSetup,
 	hotkeyWorktreeFinish,
 	hotkeyCreateGroup,
@@ -256,7 +257,7 @@ var defaultHotkeyBindings = map[string]string{
 	hotkeyEditNotes:        "e",
 	hotkeyEditPaths:        "p",
 	hotkeyEditSession:      "P",
-	hotkeySwitchHarness:    "ctrl+h",
+	hotkeySwitchHarness:    "ctrl+]",
 	hotkeyWorktreeSetup:    "b",
 	hotkeyWorktreeFinish:   "W",
 	hotkeyCreateGroup:      "g",
@@ -711,15 +712,26 @@ func ResolvedSwitchByte(overrides map[string]string) byte {
 }
 
 // ResolvedSwitchHarnessByte returns the configured in-attach/embedded shortcut
-// byte that opens the harness/context handoff dialog for the focused session.
-// It is unbound by default (opt-in like switch_session), because stealing a
-// control byte from the attached program needs explicit operator consent.
-// Ctrl+I and Ctrl+M are refused because terminals send the same byte for Tab
-// and Enter, and Ctrl+G because it is the embedded pane's sidebar signal.
+// byte that opens the harness/context handoff dialog for the focused session,
+// or 0 when it is unbound or refused. It is unbound by default (opt-in like
+// switch_session), because stealing a control byte from the attached program
+// needs explicit operator consent.
 func ResolvedSwitchHarnessByte(overrides map[string]string) byte {
-	bindings := resolveHotkeys(overrides)
-	switch key := ctrlByteFromBinding(actionHotkey(bindings, hotkeySwitchHarness)); key {
-	case '\t', '\r', embeddedSidebarToggleSignal:
+	return switchHarnessByte(resolveHotkeys(overrides))
+}
+
+// switchHarnessByte is the one place that decides whether the switch_harness
+// binding takes effect, so the attach loop, the embedded pane and the help all
+// agree. It yields to the detach and switch_session keys. Ctrl+I and Ctrl+M are
+// refused because terminals send the same byte for Tab and Enter, Ctrl+G
+// because it is the embedded pane's sidebar signal, and Ctrl+Q because the
+// embedded pane always detaches on it, even when detach is rebound.
+func switchHarnessByte(bindings map[string]string) byte {
+	key := ctrlByteFromBinding(actionHotkey(bindings, hotkeySwitchHarness))
+	switch key {
+	case '\t', '\r', embeddedSidebarToggleSignal, 0x11,
+		DetachByteFromBinding(actionHotkey(bindings, hotkeyDetach)),
+		ctrlByteFromBinding(actionHotkey(bindings, hotkeySwitchSession)):
 		return 0
 	default:
 		return key

@@ -203,7 +203,7 @@ Inside the search prompt, the words `waiting`, `running`, `idle`, `error` and `s
 | `Ctrl+R` | Manual refresh / reload from disk (**rebindable**) |
 | `Ctrl+Q` | Detach, keeps tmux running (**rebindable**) |
 | `Ctrl+S` | Switch session, here or attached — unbound by default (**rebindable**) |
-| `Ctrl+H` | Switch harness / open Edit Session for the focused session while attached or embedded — unbound by default (**rebindable** as `switch_harness`; aliases `handoff`, `context_handoff`, `switch_context`) |
+| `Ctrl+]` | Switch harness / open Edit Session for the focused session, only while attached or embedded — unbound by default (**rebindable** as `switch_harness`; aliases `handoff`, `context_handoff`, `switch_context`) |
 | `PageUp` | Scrollback pager, while attached |
 | `Alt+A` | Agents panel; appears once an agent is adopted (**rebindable**) |
 | `$` | Cost Dashboard |

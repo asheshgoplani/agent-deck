@@ -366,8 +366,12 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 	sortKey := h.key(hotkeySortOrder, "alt+s")
 	// Opt-in: empty when switch_session is unbound, so the filter drops the row.
 	switchKey := h.key(hotkeySwitchSession, "")
-	// Opt-in in-session harness/context handoff shortcut; empty when unbound.
+	// Opt-in in-session harness/context handoff shortcut; empty when unbound or
+	// when the bound chord is refused.
 	switchHarnessKey := h.key(hotkeySwitchHarness, "")
+	if switchHarnessByte(h.hotkeys) == 0 {
+		switchHarnessKey = ""
+	}
 	// In-attach scrollback pager (#1491). Its trigger is resolved directly (it is
 	// not a home-screen key); empty label when disabled drops the row.
 	scrollbackKey := ResolvedScrollbackTrigger(session.GetHotkeyOverrides()).Label()

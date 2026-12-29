@@ -290,6 +290,10 @@ func (h *Home) exitInsertMode() {
 	h.embeddedGeneration++
 	h.embeddedRefreshPending = false
 	if h.sessionInput != nil {
+		if h.sessionInput.TakeHandoff() {
+			target := h.focusedHandoffTarget()
+			h.pendingHandoff = &target
+		}
 		h.sessionInput.Deactivate()
 	}
 	if h.sessionOutput != nil {
@@ -477,25 +481,54 @@ func (h *Home) isHandoffKey(msg tea.KeyMsg) bool {
 	return handoffByte != 0 && ctrlByteFromBinding(msg.String()) == handoffByte
 }
 
+// handoffTarget is the session insert mode was focused on when the harness
+// shortcut fired: a local session, or a remote one.
+type handoffTarget struct {
+	sessionID            string
+	remoteName, remoteID string
+}
+
+func (h *Home) focusedHandoffTarget() handoffTarget {
+	return handoffTarget{h.insertModeSessionID, h.insertModeRemoteName, h.insertModeRemoteID}
+}
+
 // leaveInsertModeForHarnessSwitch opens the harness switcher for the session
 // insert mode was focused on, local or remote.
 func (h *Home) leaveInsertModeForHarnessSwitch() tea.Cmd {
-	fromID, remoteName, remoteID := h.insertModeSessionID, h.insertModeRemoteName, h.insertModeRemoteID
+	target := h.focusedHandoffTarget()
 	h.exitInsertMode()
-	if fromID != "" {
-		h.openHarnessSwitchForSessionID(fromID)
+	h.pendingHandoff = nil
+	return h.openHarnessSwitch(target)
+}
+
+// takePendingHandoff returns the pane that accepted the harness shortcut when
+// insert mode ended before msg, the accepted key, was handled. Without it the
+// key would act on the overview's selected row instead.
+func (h *Home) takePendingHandoff(msg tea.KeyMsg) *handoffTarget {
+	target := h.pendingHandoff
+	h.pendingHandoff = nil
+	if target == nil || ctrlByteFromBinding(msg.String()) != h.attachOptions(nil).HandoffKeyByte {
 		return nil
 	}
-	return h.openRemoteHarnessSwitchForSessionID(remoteName, remoteID)
+	return target
+}
+
+func (h *Home) openHarnessSwitch(target handoffTarget) tea.Cmd {
+	if target.sessionID != "" {
+		h.openHarnessSwitchForSessionID(target.sessionID)
+		return nil
+	}
+	return h.openRemoteHarnessSwitchForSessionID(target.remoteName, target.remoteID)
 }
 
 // openHarnessSwitchForSessionID opens the same Edit Session dialog used by
 // Shift+P for the session that was focused when the in-session shortcut fired.
+// Like Shift+P it holds instancesMu across the prefill, which excludes every
+// SetField writer such as a web edit (#3639).
 func (h *Home) openHarnessSwitchForSessionID(sessionID string) {
-	if strings.TrimSpace(sessionID) == "" {
-		return
-	}
-	inst := h.getInstanceByID(sessionID)
+	h.instancesMu.RLock()
+	defer h.instancesMu.RUnlock()
+	inst := h.instanceByID[sessionID]
 	if inst == nil {
 		return
 	}

@@ -56,9 +56,12 @@ type SessionInputRouter struct {
 	// embedded local session to the harness/context handoff dialog. Zero
 	// disables it; no key is claimed by default.
 	handoffByte byte
-	pending     []byte
-	rawBuf      []byte
-	inPaste     bool
+	// handoffAccepted: the handoff chord ended this generation and its key is
+	// on its way to Home, which claims it with TakeHandoff.
+	handoffAccepted bool
+	pending         []byte
+	rawBuf          []byte
+	inPaste         bool
 
 	// Dashboard reads stop at a complete event. A matching Home.Update must
 	// finish before another read can cross a possible attach transition.
@@ -113,8 +116,19 @@ func (r *SessionInputRouter) BeginConnectingWithHotkeys(parent context.Context, 
 	r.rect = rect
 	r.switchByte = switchByte
 	r.handoffByte = handoffByte
+	r.handoffAccepted = false
 	r.mu.Unlock()
 	return q
+}
+
+// TakeHandoff reports, once, that the current generation ended on the handoff
+// chord.
+func (r *SessionInputRouter) TakeHandoff() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	accepted := r.handoffAccepted
+	r.handoffAccepted = false
+	return accepted
 }
 
 func (r *SessionInputRouter) Install(generation uint64, child io.WriteCloser) bool {
@@ -619,6 +633,7 @@ func (r *SessionInputRouter) routeEmbeddedLocked(final bool) (toDashboard, toChi
 
 		if handoffLen := controlSequenceLen(data[i:], r.handoffByte); handoffLen > 0 {
 			dashboard.WriteByte(r.handoffByte)
+			r.handoffAccepted = true
 			i = len(data)
 			r.deactivateLocked()
 			r.discardUntilIdle = true

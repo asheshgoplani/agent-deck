@@ -179,17 +179,21 @@ sees it:
 
 ```toml
 [hotkeys]
-switch_harness = "ctrl+x"   # aliases: handoff, context_handoff, switch_context
+switch_harness = "ctrl+]"   # aliases: handoff, context_handoff, switch_context
 ```
 
-The value must be a portable `ctrl+<letter>` chord. It never overrides the
-detach key (`Ctrl-Q`) or the `switch_session` key; if the configured chord
+The value must be a portable `ctrl+<letter>` chord or `ctrl+]`. It never
+overrides the detach key or the `switch_session` key; if the configured chord
 collides with either, it is ignored. It also takes precedence over the
 scrollback control-byte trigger if those collide. Pick a chord your inner
 tools leave free: the byte is intercepted by agent-deck's attach loop and is
-not forwarded to the session. `ctrl+i`, `ctrl+m` and `ctrl+g` are ignored
-(Tab, Enter, and the embedded pane's sidebar signal), and `ctrl+h` is the byte
-many terminals send for (Ctrl+)Backspace.
+not forwarded to the session. `ctrl+i`, `ctrl+m`, `ctrl+g` and `ctrl+q` are
+always ignored (Tab, Enter, the embedded pane's sidebar signal and its detach
+key), and `ctrl+h` is the byte many terminals send for (Ctrl+)Backspace. The
+help overlay (`?`) lists the shortcut only when it takes effect.
+
+The shortcut works only while a session is attached or focused. In the overview
+the same key keeps its usual meaning there; use `Shift+P` for the selected row.
 
 When triggered, agent-deck returns to the dashboard and opens Edit Session
 for the session that was focused, ready to pick the destination harness.
