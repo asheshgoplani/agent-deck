@@ -80,6 +80,8 @@ Only files that are both pattern-matched AND gitignored get copied — tracked f
 Directories are copied recursively and merged into existing destinations.
 Existing files in the worktree are not overwritten.
 
+If a source link resolves outside the repository, the copy warns with the relative entry name. For example, an included `.env` linked to `../shared.env` becomes a regular file containing the linked file's contents. A Git fork with state instead preserves untracked links. The warning is advisory and does not prevent either operation.
+
 This works for both single-repo and multi-repo worktree sessions.
 Matches [Claude Code Desktop semantics](https://code.claude.com/docs/en/worktrees#copy-gitignored-files-into-worktrees).
 

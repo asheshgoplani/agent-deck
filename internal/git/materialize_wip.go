@@ -183,16 +183,16 @@ func copyEachFile(srcDir, dstDir string, rels []string) error {
 		if rel == "" {
 			continue
 		}
-		src := filepath.Join(srcDir, rel)
 		dst := filepath.Join(dstDir, rel)
-		if err := copyOneFile(src, dst); err != nil {
+		if err := copyOneFile(srcDir, rel, dst, os.Stderr); err != nil {
 			return fmt.Errorf("copy %s: %w", rel, err)
 		}
 	}
 	return nil
 }
 
-func copyOneFile(src, dst string) error {
+func copyOneFile(srcDir, rel, dst string, stderr io.Writer) error {
+	src := filepath.Join(srcDir, rel)
 	info, err := os.Lstat(src)
 	if err != nil {
 		return err
@@ -207,7 +207,11 @@ func copyOneFile(src, dst string) error {
 		}
 		// Replace any existing entry — child is fresh, but be defensive.
 		_ = os.Remove(dst)
-		return os.Symlink(target, dst)
+		if err := os.Symlink(target, dst); err != nil {
+			return err
+		}
+		warnOutsideSource(stderr, "worktree state", srcDir, src, rel)
+		return nil
 	}
 	if info.IsDir() {
 		// `git ls-files --others` doesn't emit directories directly, but

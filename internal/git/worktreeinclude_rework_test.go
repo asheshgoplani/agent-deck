@@ -124,7 +124,7 @@ func TestCopyHelpers_StayInsideRootWhenParentIsLink(t *testing.T) {
 	srcDir := t.TempDir()
 	writeFile(t, filepath.Join(srcDir, "a"), "DATA")
 	var stderr bytes.Buffer
-	_ = copyDir(root, srcDir, "lnk/sub", &stderr)
+	_ = copyDir(root, srcDir, srcDir, "lnk/sub", &stderr)
 
 	assertNoEntries(t, outsideDir)
 }
@@ -160,5 +160,117 @@ func TestProcessWorktreeInclude_SourceLinkCopiedAsPlainFile(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(filepath.Join(worktreeDir, ".env")); string(got) != "SHARED=1" {
 		t.Errorf("content = %q", got)
+	}
+}
+
+func TestProcessWorktreeInclude_SourceWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name, pattern, entry string
+		outside              bool
+	}{
+		{"direct outside", ".env", ".env", true},
+		{"nested outside", "config/", "config/local.env", true},
+		{"direct inside", ".env", ".env", false},
+		{"nested inside", "config/", "config/local.env", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := includeRepo(t, tc.pattern+"\nplain.txt", map[string]string{"plain.txt": "plain"})
+			target := filepath.Join(repo, "shared")
+			if tc.outside {
+				target = filepath.Join(t.TempDir(), "shared")
+			}
+			writeFile(t, target, "shared data")
+			// Reach the checkout through an alias and resolve a two-hop link.
+			alias := filepath.Join(t.TempDir(), "checkout")
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(repo, tc.entry)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for link, dest := range map[string]string{
+				alias:                         repo,
+				filepath.Join(repo, "hop"):    target,
+				filepath.Join(repo, tc.entry): filepath.Join(repo, "hop"),
+			} {
+				if err := os.Symlink(dest, link); err != nil {
+					t.Skipf("cannot create symlink: %v", err)
+				}
+			}
+
+			worktree := t.TempDir()
+			var stderr bytes.Buffer
+			if err := ProcessWorktreeInclude(alias, worktree, &stderr); err != nil {
+				t.Fatal(err)
+			}
+			for rel, want := range map[string]string{tc.entry: "shared data", "plain.txt": "plain"} {
+				path := filepath.Join(worktree, rel)
+				if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+					t.Fatalf("%s: expected a regular file, got %v, %v", rel, info, err)
+				}
+				if got, err := os.ReadFile(path); err != nil || string(got) != want {
+					t.Errorf("%s: got %q, %v, want %q", rel, got, err, want)
+				}
+			}
+			want := ""
+			if tc.outside {
+				want = "worktreeinclude: warning: \"" + tc.entry + "\" resolves outside the repository\n"
+			}
+			if got := stderr.String(); got != want {
+				t.Errorf("stderr = %q, want %q", got, want)
+			}
+			if tc.outside && strings.Contains(stderr.String(), target) {
+				t.Errorf("warning leaked private target path %q: %q", target, stderr.String())
+			}
+		})
+	}
+}
+
+func TestOutsideSourceWarningControlCharsAndNilStderr(t *testing.T) {
+	repo := includeRepo(t, "config", nil)
+	target := filepath.Join(t.TempDir(), "shared")
+	writeFile(t, target, "data")
+	if err := os.MkdirAll(filepath.Join(repo, "config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	evilName := "line1\n\x1b[31mline2"
+	if err := os.Symlink(target, filepath.Join(repo, "config", evilName)); err != nil {
+		t.Skipf("cannot create symlink with control chars: %v", err)
+	}
+
+	var stderr bytes.Buffer
+	worktree := t.TempDir()
+	if err := ProcessWorktreeInclude(repo, worktree, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	got := stderr.String()
+	const want = "worktreeinclude: warning: \"config/line1\\n\\x1b[31mline2\" resolves outside the repository\n"
+	if got != want {
+		t.Errorf("stderr = %q, want %q", got, want)
+	}
+	if strings.Count(got, "\n") != 1 || strings.Contains(got, "\x1b") {
+		t.Errorf("warning must be a single sanitized line, got %q", got)
+	}
+
+	// Nil stderr must not panic.
+	worktreeNil := t.TempDir()
+	if err := ProcessWorktreeInclude(repo, worktreeNil, nil); err != nil {
+		t.Fatalf("ProcessWorktreeInclude with nil stderr: %v", err)
+	}
+}
+
+func TestCopyOneFileOutsideLink(t *testing.T) {
+	src, dst := t.TempDir(), filepath.Join(t.TempDir(), "alias")
+	target := filepath.Join(t.TempDir(), "private")
+	writeFile(t, target, "data")
+	if err := os.Symlink(target, filepath.Join(src, "alias")); err != nil {
+		t.Skip(err)
+	}
+	var out bytes.Buffer
+	if err := copyOneFile(src, "alias", dst, &out); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Readlink(dst); err != nil || got != target {
+		t.Fatalf("link changed: %q, %v", got, err)
+	}
+	if out.String() != "worktree state: warning: \"alias\" resolves outside the repository\n" {
+		t.Fatal(out.String())
 	}
 }
