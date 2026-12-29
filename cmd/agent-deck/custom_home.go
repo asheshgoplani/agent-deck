@@ -19,6 +19,9 @@ func prepareCustomHome(raw []string) error {
 	if os.Getenv(agentpaths.HomeEnv) == "" {
 		return nil
 	}
+	if !filepath.IsAbs(os.Getenv(agentpaths.HomeEnv)) {
+		return fmt.Errorf("AGENT_DECK_HOME must be absolute. Set it with export AGENT_DECK_HOME=\"$HOME/my-deck\"")
+	}
 	_, args := extractProfileFlag(raw)
 	_, _, args = extractAllowRepoScriptsFlag(args)
 	if os.Getenv(dashboardHostedEnv) != "" {
@@ -30,11 +33,8 @@ func prepareCustomHome(raw []string) error {
 	}
 	if len(args) > 0 {
 		switch args[0] {
-		case "help", "--help", "-h", "version", "--version", "-v":
-			if !filepath.IsAbs(os.Getenv(agentpaths.HomeEnv)) {
-				return fmt.Errorf("AGENT_DECK_HOME must be absolute. Set it with export AGENT_DECK_HOME=\"$HOME/my-deck\"")
-			}
-			if isHelpArg(args[0]) {
+		case "help", "--help", "-h", "-help", "--h", "version", "--version", "-v":
+			if args[0] == "help" || flagHelpRequested(args[:1]) {
 				printHelp()
 			} else if len(args) > 1 && args[1] == "--json" {
 				writeVersionJSONWith(os.Stdout, Version, func(string) (*update.UpdateInfo, error) { return nil, nil })
@@ -75,14 +75,15 @@ func prepareCustomHome(raw []string) error {
 	if len(args) > 0 && !commandRegistry[args[0]] {
 		return fmt.Errorf("unknown command %q", args[0])
 	}
-	create := true
+	help := flagHelpRequested(args)
+	create := !help
 	for _, arg := range args {
 		if arg == "--" {
 			break
 		}
 		flag, _, _ := strings.Cut(arg, "=")
 		switch flag {
-		case "--dry-run", "-dry-run", "--help", "-h":
+		case "--dry-run", "-dry-run":
 			create = false
 		case "--host", "-host", "--remote-path", "-remote-path", "--sandbox-image", "-sandbox-image",
 			"--to-remote", "-to-remote", "--from-remote", "-from-remote", "--all-remotes", "-all-remotes",
@@ -92,10 +93,15 @@ func prepareCustomHome(raw []string) error {
 		}
 	}
 	if err := agentpaths.PrepareHome(create); err != nil {
-		if os.IsNotExist(err) && len(args) > 1 && (args[1] == "--help" || args[1] == "-h") {
-			if args[0] == "status" {
+		if os.IsNotExist(err) && help {
+			switch args[0] {
+			case "status":
 				handleStatus("", []string{"--help"})
-			} else {
+			case "list", "ls":
+				handleList("", []string{"--help"})
+			case "session":
+				printSessionHelp()
+			default:
 				printHelp()
 			}
 			os.Exit(0)

@@ -28,6 +28,7 @@ func TestSeparateDeckStartup(t *testing.T) {
 		{"ssh", "deck", []string{"add", "--ssh=example", "--help"}, "not supported with AGENT_DECK_HOME yet"},
 		{"unknown", "deck", []string{"nonexistent-command"}, "unknown command"},
 		{"relative", "relative", []string{"status", "--json"}, "absolute"},
+		{"relative help", "relative", []string{"agents", "--help"}, "absolute"},
 		{"nested", "missing/deck", []string{"status", "--json"}, "AGENT_DECK_HOME"},
 		{"overlap", ".agent-deck", []string{"status", "--json"}, "AGENT_DECK_HOME"},
 		{"preview", "deck", []string{"uninstall", "--dry-run"}, "not supported with AGENT_DECK_HOME yet"},
@@ -36,7 +37,7 @@ func TestSeparateDeckStartup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			root := filepath.Join(home, tc.root)
-			if tc.name == "relative" {
+			if tc.root == "relative" {
 				root = tc.root
 			}
 			cmd := exec.CommandContext(t.Context(), bin, tc.args...)
@@ -81,7 +82,7 @@ func TestSeparateDeckInformation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, arg := range []string{"help", "--help", "version", "--version", "status --help"} {
+	for _, arg := range []string{"help", "--help", "version", "--version", "status --help", "-help", "--h", "status -help", "session list --help", "status --json --h"} {
 		home := t.TempDir()
 		cmd := exec.CommandContext(t.Context(), bin, strings.Fields(arg)...)
 		cmd.Dir = home
