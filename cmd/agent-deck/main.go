@@ -3517,8 +3517,18 @@ func handleList(profile string, args []string) {
 		fmt.Printf("Error: %v\n", err)
 		exitCLI(1)
 	} else if ok {
+		release, _ := beginStatusPoll(profile, false, true)
+		defer release()
 		handleListSync(profile, *includeSuperseded, opts)
 		return
+	}
+	if !*allProfiles || *jsonOutput {
+		release, live := beginStatusPoll(profile, *allProfiles, false)
+		defer release()
+		if !live {
+			printStoredList(profile, *allProfiles, *includeSuperseded, *noArchived, *jsonOutput, false)
+			return
+		}
 	}
 
 	if *allProfiles {
@@ -4289,11 +4299,16 @@ func anyStatus(session.Status) bool { return true }
 
 // countByStatus returns the substate of each session wantSubstate accepts, read before the status it can settle.
 func countByStatus(instances []*session.Instance, wantSubstate func(session.Status) bool) (statusCounts, map[*session.Instance]session.Substate) {
+	return countSessionStates(instances, wantSubstate, true)
+}
+func countSessionStates(instances []*session.Instance, wantSubstate func(session.Status) bool, live bool) (statusCounts, map[*session.Instance]session.Substate) {
 	instances = statusInstances(instances)
 	// Warm tmux pane-title cache + load hook statuses so `status`/`status --json`
 	// reports the same counts the TUI header and /api/menu do (issue #610).
 	// All three leave archived sessions out.
-	session.RefreshInstancesForCLIStatus(instances)
+	if live {
+		session.RefreshInstancesForCLIStatus(instances)
+	}
 	// A count needs live status only; native session discovery belongs to the poller.
 	var pass session.StatusUpdatePass
 	var counts statusCounts
@@ -4310,9 +4325,14 @@ func countByStatus(instances []*session.Instance, wantSubstate func(session.Stat
 		wanted = make([]bool, len(instances))
 	}
 	session.ForEachInstanceParallel(instances, func(i int, inst *session.Instance) {
-		_ = pass.UpdateStatusOnly(inst)
+		if live {
+			_ = pass.UpdateStatusOnly(inst)
+		}
 		if wantSubstate != nil && wantSubstate(inst.Status) {
-			read[i], wanted[i] = inst.Substate(), true
+			wanted[i] = true
+			if live {
+				read[i] = inst.Substate()
+			}
 		}
 	})
 	for i, inst := range instances {
@@ -4395,7 +4415,11 @@ func handleStatus(profile string, args []string) {
 		runStatusStale(profile, threshold, *jsonOutput)
 		return
 	}
-	ensureTmuxInPathOrExit()
+	release, live := beginStatusPoll(profile, false, false)
+	defer release()
+	if live {
+		ensureTmuxInPathOrExit()
+	}
 
 	// Load sessions
 	storage, err := session.NewStorageWithProfile(profile)
@@ -4412,7 +4436,7 @@ func handleStatus(profile string, args []string) {
 	// Archived sessions are not counted or listed; see statusInstances.
 	instances = statusInstances(instances)
 
-	if len(instances) == 0 {
+	if len(instances) == 0 && (live || !*jsonOutput) {
 		if *jsonOutput {
 			fmt.Println(`{"waiting": 0, "running": 0, "idle": 0, "error": 0, "stopped": 0, "total": 0}`)
 		} else if *quiet || *quietShort {
@@ -4445,6 +4469,7 @@ func handleStatus(profile string, args []string) {
 		InboxDeferred string `json:"inbox_deferred,omitempty"`
 	}
 	type statusJSON struct {
+		Live     *bool               `json:"live,omitempty"`
 		Waiting  int                 `json:"waiting"`
 		Running  int                 `json:"running"`
 		Idle     int                 `json:"idle"`
@@ -4459,7 +4484,7 @@ func handleStatus(profile string, args []string) {
 	if showRows {
 		wantSubstate = anyStatus
 	}
-	counts, substates := countByStatus(instances, wantSubstate)
+	counts, substates := countSessionStates(instances, wantSubstate, live)
 	var rows []statusSessionJSON
 	if *jsonOutput && showRows {
 		for _, inst := range instances {
@@ -4500,6 +4525,9 @@ func handleStatus(profile string, args []string) {
 			Stopped:  counts.stopped,
 			Total:    counts.total,
 			Sessions: rows,
+		}
+		if !live {
+			resp.Live = &live
 		}
 		output, _ := json.Marshal(resp)
 		fmt.Println(string(output))

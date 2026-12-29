@@ -201,6 +201,11 @@ func staticSessionRow(inst *session.Instance, instances []*session.Instance, pro
 		Tool:              inst.Tool,
 		Account:           inst.Account,
 		Command:           inst.Command,
+		Favorite:          inst.Favorite,
+		Archived:          inst.IsArchived(),
+		ArchivedAt:        inst.ArchivedAtThreadSafe(),
+		SupersededBy:      inst.SupersededByThreadSafe(),
+		Supersedes:        inst.Supersedes,
 		Status:            string(inst.Status),
 		TmuxSocketName:    socketName,
 		TmuxBinary:        binary,
@@ -299,11 +304,6 @@ func liveSessionRows(ctx context.Context, profile string, instances, all []*sess
 		row.Channels = inst.Channels
 		row.ExtraArgs = inst.ExtraArgs
 		row.Color = inst.Color
-		row.Favorite = inst.Favorite
-		row.Archived = inst.IsArchived()
-		row.ArchivedAt = inst.ArchivedAtThreadSafe()
-		row.SupersededBy = inst.SupersededByThreadSafe()
-		row.Supersedes = inst.Supersedes
 		lastActivity := inst.DisplayLastActivityTime()
 		row.LastActivityAt = lastActivity.Format(time.RFC3339Nano)
 		if attached := inst.GetLastAccessedAtThreadSafe(); !attached.IsZero() {
