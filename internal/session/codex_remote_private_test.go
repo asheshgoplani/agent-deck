@@ -272,6 +272,14 @@ esac
 			forked.Sandbox = NewSandboxConfig("fixture")
 			require.NoError(t, parent.RebuildForkForSandbox(forked))
 			hostFile, _ := forked.IdentityFilePath()
+			dir := "/tmp/agent-deck-identity-" + forked.ID
+			if src != "none" {
+				require.NoError(t, os.Mkdir(dir, 0700))
+				t.Cleanup(func() {
+					_ = os.Remove(filepath.Join(dir, "identity.md"))
+					require.NoError(t, os.Remove(dir))
+				})
+			}
 			start := forked.ForkStartCommand
 			out, ctr, err := forked.prepareCommand(forked.consumeForkStartCommand())
 			require.NoError(t, err)
@@ -282,7 +290,7 @@ esac
 			// Run the inner fork command against the receiver's filesystem.
 			runtimeDir := t.TempDir()
 			r := runLaunch(t, start, record, runtimeDir)
-			want := filepath.Join("/tmp", "agent-deck-identity-"+forked.ID, "identity.md")
+			want := filepath.Join(dir, "identity.md")
 			if src == "none" {
 				want = filepath.Join(runtimeDir, "agent-deck", "identity", forked.ID, "identity.md")
 			}

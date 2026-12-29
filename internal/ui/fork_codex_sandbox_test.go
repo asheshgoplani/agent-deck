@@ -86,6 +86,17 @@ func checkSandboxFork(t *testing.T, instructions, appendFile bool) {
 	if !instructions && !appendFile {
 		return
 	}
+	// Reserve the receiver path so cleanup only touches this fixture.
+	dir := "/tmp/agent-deck-identity-" + forked.ID
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Remove(filepath.Join(dir, "identity.md"))
+		if err := os.Remove(dir); err != nil {
+			t.Error(err)
+		}
+	})
 	// Simulate an existing running sandbox. Stop at transfer so no pane starts.
 	bin := t.TempDir()
 	const docker = `#!/bin/sh
@@ -113,7 +124,7 @@ esac
 		t.Fatal(err)
 	}
 	fields := strings.SplitN(string(data), "\x00", 3)
-	if len(fields) != 3 || fields[0] != "/tmp/agent-deck-identity-"+forked.ID || fields[1] != strconv.Itoa(len(fields[2])) || strings.Contains(fields[2], "Role ROLE-MARKER-91c2") != instructions || strings.Contains(fields[2], "APPEND-MARKER") != appendFile {
+	if len(fields) != 3 || fields[0] != dir || fields[1] != strconv.Itoa(len(fields[2])) || strings.Contains(fields[2], "Role ROLE-MARKER-91c2") != instructions || strings.Contains(fields[2], "APPEND-MARKER") != appendFile {
 		t.Fatal("transfer must contain the fork's private path, byte count and selected instructions")
 	}
 	path := filepath.Join(fields[0], "identity.md")
