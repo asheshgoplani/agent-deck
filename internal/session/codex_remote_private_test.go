@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -232,4 +233,63 @@ func TestRemoteCodexAppearingAppend(t *testing.T) {
 	launch, _, err := i.prepareCommand(cmd)
 	require.ErrorContains(t, err, "operator files changed")
 	require.Empty(t, launch)
+}
+
+// Same call order as `session fork --sandbox` and the TUI fork dialog.
+func TestRemoteCodexSandboxForkFiles(t *testing.T) {
+	for _, src := range []string{"none", "append", "instructions", "both"} {
+		t.Run(src, func(t *testing.T) {
+			home := identityTestEnv(t)
+			t.Setenv("CODEX_HOME", "")
+			bin := t.TempDir()
+			record := remoteHarnessRecorder(t, bin, "codex")
+			dock := `#!/bin/sh
+case "$1" in
+ info|version|image) echo 27.0 ;;
+ inspect) echo true ;;
+ exec) [ "$2" = "-i" ] || exit 0; shift 3; exec "$@" ;;
+ *) exit 3 ;;
+esac
+`
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "docker"), []byte(dock), 0o755))
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			const sid = "0197aaaa-bbbb-7ccc-8ddd-eeeeffff0001"
+			day := filepath.Join(home, ".codex", "sessions", "2026", "09", "23")
+			require.NoError(t, os.MkdirAll(day, 0o755))
+			meta := fmt.Sprintf(`{"timestamp":"2026-09-23T07:59:36.742Z","type":"session_meta","payload":{"id":%q,"cwd":%q,"source":"cli"}}`+"\n", sid, home)
+			require.NoError(t, os.WriteFile(filepath.Join(day, "rollout-2026-09-23T09-58-25-"+sid+".jsonl"), []byte(meta), 0o600))
+			parent := NewInstanceWithGroupAndTool("cdx-parent", home, "g", "codex")
+			parent.Command, parent.CodexSessionID = "codex", sid
+			if src == "append" || src == "both" {
+				require.NoError(t, os.WriteFile(filepath.Join(home, "own.md"), []byte("F5APPEND\n"), 0o600))
+				writeIdentityAppendConfig(t, "[launch]\nidentity_append_file = \"~/own.md\"\n")
+			}
+			if src == "instructions" || src == "both" {
+				parent.InstructionsFiles = []string{writeInstructions(t, home, "role.md", "F5ROLE\n")}
+			}
+			forked, _, err := parent.CreateForkedInstanceForTool("child", "g", nil)
+			require.NoError(t, err)
+			forked.Sandbox = NewSandboxConfig("fixture")
+			require.NoError(t, parent.RebuildForkForSandbox(forked))
+			hostFile, _ := forked.IdentityFilePath()
+			start := forked.ForkStartCommand
+			out, ctr, err := forked.prepareCommand(forked.consumeForkStartCommand())
+			require.NoError(t, err)
+			require.NotEmpty(t, ctr)
+			require.NotContains(t, out, "F5APPEND")
+			require.NotContains(t, out, "F5ROLE")
+			require.NotContains(t, start, hostFile)
+			// Run the inner fork command against the receiver's filesystem.
+			runtimeDir := t.TempDir()
+			r := runLaunch(t, start, record, runtimeDir)
+			want := filepath.Join("/tmp", "agent-deck-identity-"+forked.ID, "identity.md")
+			if src == "none" {
+				want = filepath.Join(runtimeDir, "agent-deck", "identity", forked.ID, "identity.md")
+			}
+			require.Equal(t, want, r.idFile)
+			require.NotEmpty(t, r.file)
+			require.Equal(t, src == "append" || src == "both", strings.Contains(r.file, "F5APPEND"))
+			require.Equal(t, src == "instructions" || src == "both", strings.Contains(r.file, "F5ROLE"))
+		})
+	}
 }

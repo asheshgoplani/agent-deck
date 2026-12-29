@@ -15,6 +15,14 @@ import (
 // runs in the container, where this host's identity file does not exist. The
 // first launch must carry the instructions, not point at that file.
 func TestSessionFork_CodexSandboxCarriesInstructions(t *testing.T) {
+	for _, files := range []string{"append", "instructions", "both", "none"} {
+		t.Run(files, func(t *testing.T) {
+			checkSandboxFork(t, files == "instructions" || files == "both", files == "append" || files == "both")
+		})
+	}
+}
+
+func checkSandboxFork(t *testing.T, instructions, appendFile bool) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", "")
@@ -38,7 +46,25 @@ func TestSessionFork_CodexSandboxCarriesInstructions(t *testing.T) {
 	source := session.NewInstanceWithGroupAndTool("cdx-parent", home, "cdx-group", "codex")
 	source.Command = "codex"
 	source.CodexSessionID = sid
-	source.InstructionsFiles = []string{role}
+	if instructions {
+		source.InstructionsFiles = []string{role}
+	}
+	if appendFile {
+		path, err := session.GetUserConfigPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "extra.md"), []byte("APPEND-MARKER"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("[launch]\nidentity_append_file = '~/extra.md'\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		session.ClearUserConfigCache()
+	}
 	profile := "codex_fork_sandbox"
 	storage, err := session.NewStorageWithProfile(profile)
 	if err != nil {
@@ -63,15 +89,15 @@ func TestSessionFork_CodexSandboxCarriesInstructions(t *testing.T) {
 		return forked.ForkStartCommand
 	}
 
-	if cmd := fork("-t", "local-child"); strings.Contains(cmd, "ROLE-MARKER-91c2") || !strings.Contains(cmd, "developer_instructions=") {
+	if cmd := fork("-t", "local-child"); strings.Contains(cmd, "ROLE-MARKER-91c2") || (instructions && !strings.Contains(cmd, "developer_instructions=")) {
 		t.Errorf("a local fork must point at the identity file: %s", cmd)
 	}
 	cmd := fork("-t", "sandbox-child", "--sandbox")
 	_, override, ok := strings.Cut(cmd, "developer_instructions=")
-	if !ok || !strings.Contains(override, session.IdentityFileEnv) || strings.Contains(cmd, "ROLE-MARKER-91c2") {
+	if !strings.Contains(cmd, "export "+session.IdentityFileEnv+"=") || strings.Contains(cmd, "APPEND-MARKER") || strings.Contains(cmd, "ROLE-MARKER-91c2") || (instructions && (!ok || !strings.Contains(override, session.IdentityFileEnv))) {
 		t.Error("sandbox fork must refer to the private file without inlining its contents")
 	}
-	if len(forked.InstructionsFiles) != 1 || forked.InstructionsFiles[0] != role || !forked.IsSandboxed() {
+	if (instructions && (len(forked.InstructionsFiles) != 1 || forked.InstructionsFiles[0] != role)) || !forked.IsSandboxed() {
 		t.Error("sandbox fork lost the instruction file or the sandbox")
 	}
 	hostFile, err := forked.IdentityFilePath()
@@ -79,6 +105,6 @@ func TestSessionFork_CodexSandboxCarriesInstructions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(cmd, hostFile) {
-		t.Errorf("the sandboxed fork names a file of this host: %s", cmd)
+		t.Error("the sandboxed fork names a file of this host")
 	}
 }
