@@ -4,6 +4,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 
 	"log/slog"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -176,7 +177,7 @@ func (s *Session) startCommandSpec(workDir, command string) (string, []string) {
 	tmuxArgs = append(tmuxArgs, launchEnvArgs(s.LaunchEnv)...)
 	if home, ok := agentpaths.HomeOverride(); ok {
 		tmuxArgs = append(tmuxArgs, launchEnvArgs([]string{agentpaths.HomeEnv + "=" + home})...)
-	} else if out, err := runBoundedOutput(s.SocketName, "show-environment", "-g", agentpaths.HomeEnv); err == nil && strings.HasPrefix(string(out), agentpaths.HomeEnv+"=") {
+	} else if _, err := os.Lstat(SocketPathFor(s.SocketName)); !os.IsNotExist(err) {
 		// An externally started server may have inherited another deck.
 		// Mask it for this session without changing unrelated clients.
 		tmuxArgs = append(tmuxArgs, launchEnvArgs([]string{agentpaths.HomeEnv + "="})...)
