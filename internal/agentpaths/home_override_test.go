@@ -6,6 +6,16 @@ import (
 	"testing"
 )
 
+// Do not inherit the runner's ordinary deck roots after replacing HOME.
+func setupOverrideHome(t *testing.T) string {
+	t.Helper()
+	home := setupHome(t)
+	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"} {
+		t.Setenv(key, "")
+	}
+	return home
+}
+
 // seedGlobalDeck writes the files a user's normal deck would have under both
 // the XDG layout and the legacy ~/.agent-deck layout, so a test can prove that
 // AGENT_DECK_HOME never falls back to either of them.
@@ -31,7 +41,7 @@ func seedGlobalDeck(t *testing.T, home string) {
 }
 
 func TestHomeOverride_RootsEveryDirectory(t *testing.T) {
-	home := setupHome(t)
+	home := setupOverrideHome(t)
 	seedGlobalDeck(t, home)
 	root := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "xdg-config"))
@@ -91,7 +101,7 @@ func TestHomeOverride_RootsEveryDirectory(t *testing.T) {
 func TestHomeOverride_OnlyEmptyMeansUnset(t *testing.T) {
 	for _, value := range []string{"", "   ", "relative/deck"} {
 		t.Run(value, func(t *testing.T) {
-			home := setupHome(t)
+			home := setupOverrideHome(t)
 			t.Setenv("XDG_CONFIG_HOME", "")
 			t.Setenv(HomeEnv, value)
 
@@ -116,7 +126,7 @@ func TestHomeOverride_OnlyEmptyMeansUnset(t *testing.T) {
 }
 
 func TestHomeOverride_CleansValue(t *testing.T) {
-	setupHome(t)
+	setupOverrideHome(t)
 	deck := t.TempDir()
 	t.Setenv(HomeEnv, deck+"/./")
 
@@ -128,7 +138,7 @@ func TestHomeOverride_CleansValue(t *testing.T) {
 
 func TestHomeOverride_RefusesRealHomeUnderTest(t *testing.T) {
 	realHome := osRealHome(t)
-	setupHome(t)
+	setupOverrideHome(t)
 	t.Setenv(HomeEnv, filepath.Join(realHome, "deck"))
 
 	if dir, err := ConfigDir(); err == nil {
@@ -137,7 +147,7 @@ func TestHomeOverride_RefusesRealHomeUnderTest(t *testing.T) {
 }
 
 func TestHomeOverride_MigrationHasNothingToDo(t *testing.T) {
-	setupHome(t)
+	setupOverrideHome(t)
 	deck := t.TempDir()
 	t.Setenv(HomeEnv, deck)
 	if err := os.MkdirAll(filepath.Join(deck, "profiles", "default"), 0o700); err != nil {
@@ -159,10 +169,7 @@ func TestHomeOverride_MigrationHasNothingToDo(t *testing.T) {
 }
 
 func TestHomeOverridePrepare(t *testing.T) {
-	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
-		t.Setenv(key, "")
-	}
-	home := setupHome(t)
+	home := setupOverrideHome(t)
 	seedGlobalDeck(t, home)
 	root := filepath.Join(home, "new deck ")
 	t.Setenv(HomeEnv, root)
@@ -204,7 +211,7 @@ func TestHomeOverridePrepare(t *testing.T) {
 }
 
 func TestHomeOverrideTrailingSlash(t *testing.T) {
-	home := setupHome(t)
+	home := setupOverrideHome(t)
 	dir := filepath.Join(home, "new")
 	t.Setenv(HomeEnv, dir+"//")
 	if err := PrepareHome(true); err != nil {
@@ -215,6 +222,7 @@ func TestHomeOverrideTrailingSlash(t *testing.T) {
 	}
 }
 func TestHomeOverrideSocketLength(t *testing.T) {
+	setupOverrideHome(t)
 	t.Setenv(HomeEnv, t.TempDir())
 	if len(HomeSocket())+49+len("/tmux-10000/") > 103 {
 		t.Fatal("socket too long for macOS")
@@ -222,7 +230,7 @@ func TestHomeOverrideSocketLength(t *testing.T) {
 }
 
 func TestHomeOverrideRootSlashes(t *testing.T) {
-	setupHome(t)
+	setupOverrideHome(t)
 	t.Chdir(t.TempDir())
 	t.Setenv(HomeEnv, "///")
 	if err := PrepareHome(true); err == nil {
