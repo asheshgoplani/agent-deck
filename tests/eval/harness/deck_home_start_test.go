@@ -157,6 +157,7 @@ func TestSeparateDeckRemoteCommands(t *testing.T) {
 	}
 	commands := []string{
 		"remote", "remote example list", "remote-agent", "connect example", "needs-me", "agents",
+		"agents --no-remote --no-remote=false", "agents -no-remote -no-remote=0", "agents -- --no-remote",
 		"triggers --host all", "triggers -host=example", "voice relay --to example", "voice mirror-in",
 		"secret push example host", "secrets push example host", "recall pull example", "recall import --host example",
 		"recall search x --all-remotes", "recall search x -remote=example", "session focus --remote example web",
@@ -185,5 +186,21 @@ func TestSeparateDeckRemoteCommands(t *testing.T) {
 				t.Errorf("want early refusal without writes, got %v %.140s, entries %d", err, out, len(files))
 			}
 		})
+	}
+}
+
+func TestSeparateDeckLocalAgents(t *testing.T) {
+	bin, err := buildAgentDeck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range []string{"--json --no-remote", "--no-remote=true", "-no-remote=1", "--help"} {
+		home := t.TempDir()
+		cmd := exec.CommandContext(t.Context(), bin, append([]string{"agents"}, strings.Fields(args)...)...)
+		cmd.Dir = home
+		cmd.Env = []string{"HOME=" + home, "PATH=" + home, "AGENT_DECK_HOME=" + filepath.Join(home, "new"), "AGENTDECK_SKIP_UPDATE_CHECK=1"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s: %v %.140s", args, err, out)
+		}
 	}
 }

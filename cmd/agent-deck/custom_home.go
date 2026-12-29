@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -53,7 +54,14 @@ func prepareCustomHome(raw []string) error {
 				}
 			}
 		case "agents":
-			if len(args) < 2 || (args[1] != "--no-remote" && args[1] != "-no-remote") {
+			fs, _, noRemote := agentsFlags()
+			if err := fs.Parse(normalizeArgs(fs, args[1:])); err != nil {
+				if err == flag.ErrHelp {
+					os.Exit(0)
+				}
+				return err
+			}
+			if !*noRemote {
 				return fmt.Errorf("remote work is %s. Use agents --no-remote", homeUnsupported)
 			}
 		case "hooks", "codex-hooks", "gemini-hooks", "hermes-hooks", "kimi-hooks", "cursor-hooks", "pi-hooks":
