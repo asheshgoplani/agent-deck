@@ -209,7 +209,7 @@ func scannedByID(rows []TriggerRow, mutes map[scanTarget]int64) map[string]Trigg
 
 // ReplaceScannedTriggers stores the result of one unit scan: every row is
 // upserted with scanned=1, and rows the previous scan found but this one did
-// not lose their scan flag (and are deleted when they never fired by push).
+// not lose their scan flag. Preserve active mutes even across a missed scan.
 func (s *StateDB) ReplaceScannedTriggers(rows []TriggerRow) error {
 	now := time.Now().Unix()
 	return withBusyRetry(func() error {
@@ -240,7 +240,19 @@ func (s *StateDB) ReplaceScannedTriggers(rows []TriggerRow) error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`DELETE FROM triggers WHERE scanned = 2 AND pushed = 0`); err != nil {
+		// An unrecognized command can still send under its existing ID. Keep
+		// the mute without a runnable binding until expiry. Drop an old ID
+		// when the same job has already inherited its mute under a new ID.
+		if _, err := tx.Exec(`
+			DELETE FROM triggers AS old
+			WHERE old.pushed = 0 AND old.scanned != 1
+			AND (old.muted_until <= ? OR (old.unit != '' AND EXISTS (
+				SELECT 1 FROM triggers AS kept
+				WHERE kept.scanned = 1 AND kept.unit = old.unit
+				AND COALESCE(NULLIF(kept.unit_kind,''), kept.kind) = COALESCE(NULLIF(old.unit_kind,''), old.kind)
+				AND kept.target = old.target AND kept.target_profile = old.target_profile
+				AND kept.muted_until >= old.muted_until
+			)))`, now); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE triggers SET scanned = 0, config_path = '', schedule = '', unit = '', unit_kind = '' WHERE scanned = 2`); err != nil {

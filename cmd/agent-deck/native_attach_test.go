@@ -59,6 +59,10 @@ generation = str(uuid.uuid4())
 banner = "\033[32mREADY café 世界 e\u0301\033[0m APP:" + str(os.getpid()) + ":" + generation
 sys.stdout.write("\033[2J\033[H\033[?2004h" + banner + "\r\n\033[31;44mA界e\u0301Z\033[0m")
 sys.stdout.flush()
+# After each receipt a "$ " prompt, and an echo of what is typed, like a
+# shell: agent-deck's send input gate types only at a ready input line and
+# presses Enter only when that line holds the message. (No prompt before the
+# first line: the test reads the cursor right after the banner.)
 buf = bytearray()
 escape = bytearray()
 pasting = False
@@ -82,13 +86,17 @@ while True:
             if buf.startswith(b"@identity "):
                 nonce = bytes(buf[len(b"@identity "):]).decode("ascii")
                 print("\r\nID:" + nonce + " APP:" + str(os.getpid()) + ":" + generation, flush=True)
+                os.write(1, b"\r$ ")
                 buf.clear()
                 continue
             count += 1
             print("\r\nRX:" + hashlib.sha256(buf).hexdigest() + ":" + str(len(buf)) + ":COUNT:" + str(count), flush=True)
+            os.write(1, b"\r$ ")
             buf.clear()
         else:
             buf.append(byte)
+            if byte >= 32:
+                os.write(1, bytes([byte]))
 `)
 	localTERM := "xterm-256color"
 	envFor := func(home string) []string {

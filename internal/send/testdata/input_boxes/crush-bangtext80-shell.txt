@@ -1,0 +1,24 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+ │ say hello
+
+   LAB-OK
+
+   ◇ lab via lab in 1s • 04:54 ──────────────────────────────────────────────
+
+
+
+
+
+
+
+
+
+
+  !  remove the old build folder
+ :::
+ :::
+
+  ▼ NORMAL   tab focus chat • shift+tab mode • ctrl+p commands • ctrl+l models •
+

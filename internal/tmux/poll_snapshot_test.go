@@ -130,6 +130,68 @@ func TestPollSnapshot_OneClientFeedsEveryCache(t *testing.T) {
 	}
 }
 
+// TestPollSnapshot_ExtrasPublishUnderGenerationLock: the window, server-alive
+// and attached-client state must be published while socketPaneCacheMu is still
+// held. If the lock is free between the session/pane publication and the
+// window publication, an invalidation can bump pollStateEpoch there and the
+// snapshot returns success with its extras stamped under an obsolete
+// generation.
+//
+// The test holds windowCacheMu to stop the snapshot at the window publication
+// step, then probes the generation lock. It uses no test-only symbol, so the
+// regression gate can build it against the base (where it fails by assertion).
+func TestPollSnapshot_ExtrasPublishUnderGenerationLock(t *testing.T) {
+	installFakePollSnapshot(t, defaultPollSnapshotFixture(), 0, nil)
+
+	windowCacheMu.Lock()
+	released := false
+	releaseWindow := func() {
+		if !released {
+			released = true
+			windowCacheMu.Unlock()
+		}
+	}
+	t.Cleanup(releaseWindow)
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- takePollSnapshot(time.Now().Add(-time.Second), false)
+	}()
+
+	// Wait until the session/pane caches are published: the snapshot is then
+	// at the window publication step and blocked on windowCacheMu.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, valid := sessionExistsFromCache("agentdeck_a"); valid {
+			break
+		}
+		if time.Now().After(deadline) {
+			releaseWindow()
+			t.Fatal("session/pane caches were not published within 5s")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// The session cache is published inside the merge's critical section, so
+	// give the merge a moment to return before probing: on a correct batch the
+	// lock stays held by the blocked window publication, on the old code it is
+	// released as soon as the merge returns.
+	time.Sleep(100 * time.Millisecond)
+
+	generationLockHeld := !socketPaneCacheMu.TryLock()
+	if !generationLockHeld {
+		// The probe acquired the lock; release it before the snapshot resumes.
+		socketPaneCacheMu.Unlock()
+	}
+	releaseWindow()
+	if err := <-errCh; err != nil {
+		t.Fatalf("takePollSnapshot: %v", err)
+	}
+	if !generationLockHeld {
+		t.Fatal("window/client state published outside socketPaneCacheMu; a generation bump can land between the parts of one batch")
+	}
+}
+
 // TestPollSnapshot_ForcedRefreshNeverReuses: the web menu pass must see the
 // server as it is now, so it always lists; a poller right after it reuses
 // that listing.

@@ -30,3 +30,11 @@ func (i *Instance) HoldLockForTest() (release func()) {
 	i.mu.Lock()
 	return i.mu.Unlock
 }
+
+// SetMarkSeenHookForTest sets the hook markSeen runs between a visit's
+// decision and its mark write, so tests in other packages (internal/ui) can
+// land an input in that window. nil clears it. Test-only, like the helpers
+// above.
+func SetMarkSeenHookForTest(f func()) {
+	testHookMarkSeenUnlocked = f
+}

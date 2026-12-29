@@ -88,7 +88,7 @@ Options:
   -no-transition-notify
     	Suppress transition event notifications to parent session
   -no-wait
-    	Don't wait for agent to be ready before sending message (Antigravity embeds it when the launcher is agy; a wrapper or custom tool waits for the composer)
+    	Don't wait for agent to be ready before sending message (Antigravity embeds it when the launcher is agy; a wrapper or custom tool waits for the composer). The message is still typed only into the agent's input prompt: the send waits up to 30s for it to appear, and is refused if it does not
   -p string
     	Parent session (short)
   -parent string

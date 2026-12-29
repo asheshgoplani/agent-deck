@@ -1,0 +1,40 @@
+
+
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │                                                                                                │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                                                                │
+ │  ▐█████▌  Send /help for help information.                                                     │
+ │                                                                                                │
+ │  Directory: /tmp/lab/home-KF-kimi-vk/proj                                                      │
+ │  Session:   session_2348c5f9-4e94-4633-9a85-99178ae30723                                       │
+ │  Model:     lab                                                                                │
+ │  Version:   2.11.0                                                                             │
+ │                                                                                                │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+   No session yet — one will be created on your first message.
+
+   Kimi Code now starts in fullscreen by default.
+   To keep the conversation in your terminal's scrollback, choose Regular in /settings → TUI mode.
+
+ ❯ W0z warm up
+
+ ● LAB-OK
+
+ ❯ R0z start a turn
+
+ ● LAB-OK
+
+ ❯ M0z a normal message after it
+
+
+
+
+
+
+  🌗 · Tip: /goal next to queue follow-up work while the current goal keeps running
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ >                                                                                              │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────╯
+ lab thinking  ~/proj  master                                                        ctrl+c: cancel
+                                                                              context: 1% (20/256k)

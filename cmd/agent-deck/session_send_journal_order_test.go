@@ -12,6 +12,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/health"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // Round-3/round-4 regression test for the finding that handleSessionSend used
@@ -61,8 +62,18 @@ func TestSendJournalOrderHelperProcess(t *testing.T) {
 	inst.GroupPath = session.DefaultGroupPath
 
 	sess := inst.GetTmuxSession()
-	if err := sess.Start("bash"); err != nil {
+	command := "bash"
+	if tool == "claude" {
+		command = bareClaude
+		// Launched as real agent sessions are, not typed into a shell.
+		sess.RunCommandAsInitialProcess = true
+	}
+	if err := sess.Start(command); err != nil {
 		t.Fatalf("failed to start fixture tmux session: %v", err)
+	}
+	if tool == "claude" {
+		// The input gate takes a bare "❯" row as a box-less Claude prompt.
+		waitBareClaudePrompt(t, sess)
 	}
 
 	storage, err := session.NewStorageWithProfile(profile)
@@ -381,4 +392,24 @@ func readSendJournalEvents(t *testing.T, profile string) []health.Event {
 		t.Fatalf("journal read reported incomplete")
 	}
 	return events
+}
+
+// bareClaude is a program that draws a bare "❯" prompt and reads lines. It
+// is not an interactive shell: the input gate refuses to type into one that
+// stands where the agent was.
+const bareClaude = `bash -c 'clear; while IFS= read -r -p "❯ " line; do echo "$line"; done'`
+
+// waitBareClaudePrompt waits for that prompt to be the last row.
+func waitBareClaudePrompt(t *testing.T, sess *tmux.Session) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if c, err := sess.CapturePaneFresh(); err == nil && strings.TrimSpace(tmux.StripANSI(c)) == "❯" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("fixture prompt is not a bare ❯")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }

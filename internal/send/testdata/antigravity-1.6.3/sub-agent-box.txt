@@ -1,0 +1,50 @@
+
+────────────────────────────────────────────────────────────
+> long-start word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word
+  word word word word word word word word word word word word word word word word word word word word word word word word word word word  long-end
+
+  OK-FROM-STUB
+
+────────────────────────────────────────────────────────────
+> please sub
+
+● Spawned 2 subagents (ctrl+o to expand)
+
+  OK-FROM-STUB
+
+ ┃ helper needs approval for Bash
+ ┃ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ┃
+ ┃ touch /lab/lab/agy/made-subq
+ ┃
+ ┃ ctrl+k approve · alt+j manage
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● Agent(helper: Helper) · Model A         Blocked · Bash · 7s
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                                                                     Model A        · 1 subagent · /agents · ⚑ 1 needs you · alt+[ agents

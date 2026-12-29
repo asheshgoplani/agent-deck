@@ -31,6 +31,7 @@ func TestLOC4_RespawnPaneLogRedactsEnvValues(t *testing.T) {
 
 	const secret = "loc4-respawn-SECRET-value"
 	s := NewSession("loc4-respawn-redact", t.TempDir())
+	t.Cleanup(s.stopEscalation)
 	if err := s.RespawnPane("export LOC4_API_KEY='" + secret + "' && exec sleep 300"); err != nil {
 		t.Fatalf("RespawnPane: %v", err)
 	}
@@ -60,6 +61,7 @@ func TestRespawnLogSanitizesDiagnosticCommand(t *testing.T) {
 	mcpLog = slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	t.Cleanup(func() { mcpLog = orig })
 	s := NewSession("respawn-diagnostic", dir)
+	t.Cleanup(s.stopEscalation)
 	s.DiagnosticCommand = "one\r\ntwo"
 	if err := s.RespawnPane("echo original"); err != nil {
 		t.Fatal(err)

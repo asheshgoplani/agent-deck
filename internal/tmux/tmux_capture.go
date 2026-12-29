@@ -59,6 +59,11 @@ func captureGoneFromErr(err error) bool {
 	if stderr == "" {
 		return false
 	}
+	// A refused connect to a socket a server still holds says nothing about
+	// the pane: that server may only be busy (#3634).
+	if IsRefusedSocketDiagnostic(string(exitErr.Stderr)) {
+		return false
+	}
 	for _, marker := range captureGoneMarkers {
 		if strings.Contains(stderr, marker) {
 			return true

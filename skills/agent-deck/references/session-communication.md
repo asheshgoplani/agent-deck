@@ -20,7 +20,7 @@ silently uses the default profile and the target is "not found".
 | **inbox drain** | child completions → parent | `inbox drain self --json` | THE durable channel (records are tiered `urgent`/`info` and carry the child's new `text`, so act on the record instead of re-reading the child; only `urgent` wakes an idle parent, see `[inbox]` in config-reference): fsync'd append + WAL, at-least-once delivery with exactly-once effects (turn-fingerprint dedup), survives crashes and restarts. Only a running notify-daemon writes these records: with none, `inbox drain` warns `no notify-daemon running` and an empty drain proves nothing (`inbox writer-status` checks). Last-wins PER CHILD: intermediate events are dropped by design. Single-profile only. Draining consumes. |
 | **transition events** | daemon → parent's inbox | automatic (requires `parent_session_id`) | Only `running → waiting/error/idle` edges fire, plus an idle child's death (`waiting → error` with its pane gone past a grace period), reported once as urgent; deduped (90s + 2h windows); sessions with no parent link are WARN-logged once and DROPPED. |
 | **[DONE] sentinel** | worker asserts completion | worker prints `===AGENTDECK_DONE=== status=ok summary=...` as its own line (a quoted or backticked marker does not count) | Idempotent per distinct completion; the only trustworthy "finished" signal (see [Completion sentinel](sub-agents.md#completion-sentinel-trustworthy-worker-finished-signal-1186)). |
-| **heartbeat** | bridge → conductor | bridge-driven `send --wait -q` | Lossy by design: skipped while the conductor is busy, never queued; only fires when waiting>0 or error>0. |
+| **heartbeat** | bridge → conductor | bridge-driven `send --wait -q` | Lossy by design: skipped while the conductor is busy, never queued; only fires when waiting>0 or error>0. Counts the sessions that report to the conductor, in any group, plus those in its own group that have no conductor above them (`supervised_by` in `list --json`). |
 | **handoff** | Claude → Codex context copy | `session handoff <id> [--json --out file]` | One-shot read-only transcript copy (32k-char tail budget); no ongoing link afterwards. |
 
 ## Verified commands
@@ -47,7 +47,7 @@ agent-deck -p <profile> session search "term" --json --limit 5           # subst
 ## What each channel guarantees, and what it does not
 
 - **`send` result is evidence-graded, not binary.** With `--json --wait` (or `--no-wait`) read the `delivery`
-  field: `submitted` / `unverified` / `typed_not_submitted` / `no_evidence` / `send_failed`.
+  field: `submitted` / `delivered` / `unverified` / `typed_not_submitted` / `send_failed`.
   A send that typed but could not submit says what it left in the input box: `composer_residue:"left"`
   (still typed there, unsubmitted: a person must submit or clear it) or `"absent"` (the box reads empty: it may
   have been submitted, do not blindly resend); `"none"` means nothing was typed. agent-deck never removes or
@@ -78,11 +78,13 @@ agent-deck -p <profile> session search "term" --json --limit 5           # subst
 - **Single-line only for positional messages.** Embedded newlines make `send` exit 1,
   and a backgrounded wrapper swallows the failure (silent loss). For multiline payloads
   use `--message-file <file>` or `--message-file -` (stdin) — that path is safe.
-- **#876 Enter fallback after `--no-wait`.** On a freshly launched session `--no-wait`
-  can leave the message typed but not submitted. Wait ~3s, then send an idempotent
-  Enter: `tmux send-keys -t "$(agent-deck -p <profile> session show --json <id> | jq -r .tmux_session)" Enter`.
-  Note `--no-wait` deliberately disables auto-resend (double-send protection), so this
-  manual fallback is on you.
+- **After `--no-wait` (#876).** `--no-wait` waits up to 30 s for the composer and presses
+  Enter only through the input gate. If it reports `typed_not_submitted`, check the pane
+  (`session output <id> --pane`) and send again with plain `session send` (no `--no-wait`).
+  If it says that Enter was pressed but the message is not confirmed (`unverified`, exit 1),
+  look at the session first: it may have the message already.
+  Never finish a send with a raw Enter (`tmux send-keys ... Enter` or `session send-keys --enter`):
+  if a dialog is open, the Enter picks its highlighted option.
 - **Never spam a busy session.** A `running` target queues your keystrokes into its
   composer mid-turn. Use `--defer-if-busy`, or poll `session show --json` until
   `status` leaves `running`. Bound every repeated signal: 3 identical sends/nudges

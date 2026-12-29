@@ -1,0 +1,40 @@
+
+ │ show me a table                                                                      ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   Here is the comparison:                                                               Charm™                v1.2.1
+                                                                                        ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+    Tool             │ Version         │ State           │ Notes                        █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█
+   ──────────────────┼─────────────────┼─────────────────┼───────────────────────────    ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀
+    tool1            │ 1.1.0           │ ready           │ takes text at rest, row 1    ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+    tool2            │ 1.2.0           │ ready           │ takes text at rest, row 2
+    tool3            │ 1.3.0           │ ready           │ takes text at rest, row 3    Here is the comparison:  |
+    tool4            │ 1.4.0           │ ready           │ takes text at rest, row 4    Tool | Version | State |
+    tool5            │ 1.5.0           │ ready           │ takes text at rest, row 5
+    tool6            │ 1.6.0           │ ready           │ takes text at rest, row 6    master
+    tool7            │ 1╭──────────────────────────────────────────────────────────────────────╮
+    tool8            │ 1│ Permission Required ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │
+                        │                                                                      │a lab
+   That is all.         │ Tool bash                                                            │ $0.00
+                        │ Path .                                                               │
+   ◇ lab via lab in 1s •│ Desc make a file                                                     │ Files ──────────────
+                        │                                                                      │
+ │ please run it mkRtabl│                                                                      │
+                        │   touch /tmp/lab/made-mkRtable120                                    │
+   ● Bash make a file   │                                                                      │─────────────────────
+                        │                                                                      │
+     touch /tmp/lab/made│                       Allow      Allow touch for Session      Deny   │
+                        │                                                                      │
+   Requesting permission│ ←/→ choose • enter confirm • esc deny                                │─────────────────────
+                        ╰──────────────────────────────────────────────────────────────────────╯
+                                                                                        None
+
+                                                                                        Skills ──────────────────────
+
+                                                                                        ● crush-config
+                                                                                        ● crush-hooks
+   > Processing...                                                                      ● jq
+ :::
+ :::
+
+  ▼ NORMAL   esc cancel • tab focus chat • shift+tab mode • / or ctrl+p commands …
+

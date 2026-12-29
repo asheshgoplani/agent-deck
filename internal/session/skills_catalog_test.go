@@ -804,3 +804,23 @@ func TestGetProjectSkillsDir_OMP(t *testing.T) {
 		t.Errorf("GetProjectSkillsDir(\"omp\") = %q, want \".omp/skills\"", dir)
 	}
 }
+
+func TestReview3714SkillMetadataMatchingQuotes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "SKILL.md")
+	for _, tc := range []struct{ input, want string }{
+		{`Run "git status"`, `Run "git status"`},
+		{`"'quoted'"`, `'quoted'`},
+		{`'two words'`, `two words`},
+		{`"mixed'`, `"mixed'`},
+		{`'`, `'`},
+	} {
+		body := "---\nname: example\ndescription: " + tc.input + "\n---\n"
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		name, description := parseSkillMetadata(path, "fallback")
+		if name != "example" || description != tc.want {
+			t.Errorf("input %q: name = %q, description = %q, want example and %q", tc.input, name, description, tc.want)
+		}
+	}
+}

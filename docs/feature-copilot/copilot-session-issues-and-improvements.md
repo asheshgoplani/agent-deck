@@ -3,6 +3,15 @@
 > 来源：实际使用 agent-deck 编排 5 个并行 copilot 会话（bid-sys 项目）时的实测记录。  
 > 日期：2026-05-02
 
+> **Superseded (2026-12, PR 3619):** the raw `tmux send-keys` workarounds in these notes are
+> obsolete and unsafe. Send to a copilot session with `agent-deck session send`: it types through
+> the input gate and presses Enter only when copilot's prompt is the input surface. A raw
+> `tmux send-keys ... Enter` goes in without looking, and if a menu or approval is open it picks
+> the highlighted option.
+>
+> **已过时（2026-12，PR 3619）：** 下文中直接使用 `tmux send-keys` 的绕过方案已过时且不安全。请用
+> `agent-deck session send` 向 copilot 会话发送消息：它通过输入闸门输入，仅当 copilot 的提示符是当前输入面时才按 Enter。
+
 ---
 
 ## 一、会话创建问题
@@ -64,7 +73,7 @@ agent-deck add /path/to/worktree -t "title" -c copilot -g "bid-sys"
 ```bash
 agent-deck add <worktree_path> -t "title" -c "copilot --allow-all --model claude-opus-4.6"
 agent-deck session start <title>
-# 通信靠 tmux send-keys，不能用 session send
+# 通信用 agent-deck session send（不要用 tmux send-keys，见文首说明）
 ```
 
 ---

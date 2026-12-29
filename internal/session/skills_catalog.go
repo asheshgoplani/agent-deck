@@ -483,7 +483,9 @@ func parseSkillMetadata(skillMDPath, fallbackName string) (string, string) {
 				}
 				key := strings.TrimSpace(strings.ToLower(parts[0]))
 				val := strings.TrimSpace(parts[1])
-				val = strings.Trim(val, `"'`)
+				if len(val) >= 2 && val[0] == val[len(val)-1] && (val[0] == '"' || val[0] == '\'') {
+					val = val[1 : len(val)-1]
+				}
 				switch key {
 				case "name":
 					if val != "" {

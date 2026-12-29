@@ -148,6 +148,11 @@ func newTmuxLivenessProbe(instances []*session.Instance) func(*session.Instance)
 			indeterminate[socket] = true
 			continue
 		}
+		if len(names) == 0 && tmux.SocketOwnerUnknown(socket) {
+			fmt.Fprintf(os.Stderr, "Note: %v. Its sessions are left alone.\n", tmux.ErrServerNotAnswering)
+			indeterminate[socket] = true
+			continue
+		}
 		live[socket] = names
 	}
 

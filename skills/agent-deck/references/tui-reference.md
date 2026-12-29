@@ -88,7 +88,7 @@ the setup wizard. It shows once; `Esc` skips it and it does not come back.
 | `A` | Archive session — stops tmux, hides from default list; conversations/metadata untouched (**rebindable**) |
 | `Shift+U` | Unarchive session; does NOT auto-start tmux (**rebindable**) |
 | `^` | Toggle archived view (**rebindable**) |
-| `M` | Move session to a different group (**rebindable**) |
+| `M` | Move session to a different group, or across hosts between this machine and an attached remote (**rebindable**) |
 | `m` | MCP Manager (Claude/Codex/Gemini/Cursor/OpenCode) (**rebindable**) |
 | `L` | Plugin Manager (Claude) (**rebindable**) |
 | `s` | Skills Manager (**rebindable**) |
@@ -130,6 +130,12 @@ Local parent rows with sub-sessions (for example a conductor and the sessions it
 ### Chat mode for remote sessions
 
 `alt+c` on a remote session row opens Chat: the session's user and assistant messages, read from the owner host and cached under this profile, and a composer. Typing makes no remote call (the draft is saved locally); `Enter` writes the message to a local outbox and the TUI delivers it with `session send --queue` under an idempotency key, so a retry never queues it twice. Each message you wrote shows its state: `pending` (not sent yet), `claimed` (being sent), `sent`, `landed`, `held` (the remote refused it; `r` retries), `uncertain` or `failed`. `Tab` moves to your messages: `e` edits and `x` cancels one not sent yet, `r` retries a held one, `d` dismisses a finished or held one; `Esc` closes. While this TUI shows the same session in Terminal (attached, or in the embedded pane), unsent messages wait. A session whose harness Chat cannot read (anything but Claude, Codex and Pi) shows why, and `Enter` opens Terminal instead. On a remote whose agent-deck is too old, a banner says so: what you write waits in the outbox (still editable and cancellable) until the remote is updated, and `Enter` on an empty message opens Terminal. A message shows at most 12 lines. Chat syncs only while the TUI runs, and only for chats opened since it started. The cache keeps `[remote] chat_cache_rows` rows per chat (default 2000) and finished messages for `chat_retain_days` (default 7); `agent-deck remote clear-chat-cache <name> [session]` drops it.
+
+### Moving a session between local and a remote
+
+`M` on a local session offers the local groups followed by `Move to remote: <name>` for every attached remote; `M` on a remote session offers that remote's groups followed by `Move to this machine (local)`. The move uses the session captured when the menu opened. A cross-host move preflights the destination, stops the source, and transfers session metadata and chat history for supported tools (Claude Code, Codex, Gemini CLI, Pi, Oh My Pi and OpenCode). OpenCode 2 uses its chat export/import and requires OpenCode 2 on both hosts and the project or a parent directory in the destination's `[security] trusted_folders`. Oh My Pi chats that reference external image data are refused. The project must be outside the destination's Agent Deck and harness data directories. Agent Deck removes the source row after the destination confirms. The moved session is left stopped for you to review and start using the destination's local tool configuration. If the source is mid-turn or a foreground command is still running in its shell, a confirmation first asks before cancelling that turn or command; declining leaves the session untouched. Both hosts need an agent-deck version that supports the move.
+
+Only shell sessions can move without history. New transcript files use `0600` rather than the source permissions. A failed export or confirmed import failure triggers a restart attempt for a previously running source. Cancelled turns and commands cannot be restored. If the import outcome is unknown in either direction, leave the source stopped and retry from the CLI with the `--transfer-id` shown in the notice. Copy the ID before dismissing it.
 
 ### Copy & Text Selection
 

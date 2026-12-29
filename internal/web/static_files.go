@@ -78,6 +78,16 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// unchanged. In prod mode, each placeholder resolves to the hashed
 	// output path emitted by bundle.go.
 	substituted := getWebAssets().SubstitutePlaceholders(string(index))
+	// In dev/embedded-source mode (unbundled /static/app/main.js), route
+	// through a build-versioned boot.js URL so browsers trapped on an older
+	// cache-first Service Worker miss the stale cache and upgrade cleanly
+	// before opening long-lived SSE streams.
+	if strings.Contains(substituted, `src="/static/app/main.js"`) {
+		if treeHash, err := s.staticTreeHash(); err == nil && treeHash != "" {
+			tag := staticTreeTag(treeHash)
+			substituted = strings.Replace(substituted, `src="/static/app/main.js"`, `src="/static/app/boot.js?v=`+tag+`"`, 1)
+		}
+	}
 	substituted = strings.Replace(substituted, "{{PHONE_VIEW}}", strconv.FormatBool(s.cfg.PhoneView), 1)
 
 	// Defense-in-depth: prevent the auth token from leaking via the Referer
@@ -152,7 +162,18 @@ const (
 	// "agentdeck-shell-{{SW_BUILD_ID}}" and handleServiceWorker fills it in.
 	swCachePrefix        = "agentdeck-shell-"
 	swBuildIDPlaceholder = "{{SW_BUILD_ID}}"
+	staticTreeTagLen     = 16
 )
+
+// staticTreeTag returns the shared short hash suffix embedded in both the
+// Service Worker cache name and the dev-mode boot.js query parameter so
+// boot.js and sw.js always agree on the current build tag.
+func staticTreeTag(treeHash string) string {
+	if len(treeHash) > staticTreeTagLen {
+		return treeHash[:staticTreeTagLen]
+	}
+	return treeHash
+}
 
 // staticTreeState is the static tree the service worker is versioned from.
 // It is the embedded tree in production; tests swap in another tree.
@@ -216,10 +237,7 @@ func serviceWorkerCacheVersion(version, treeHash string) string {
 		}
 		return '_'
 	}, version)
-	if len(treeHash) > 16 {
-		treeHash = treeHash[:16]
-	}
-	return swCachePrefix + clean + "-" + treeHash
+	return swCachePrefix + clean + "-" + staticTreeTag(treeHash)
 }
 
 func serveEmbeddedFile(w http.ResponseWriter, path, contentType string, headers map[string]string) error {

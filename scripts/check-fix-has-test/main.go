@@ -15,7 +15,7 @@
 //	check-fix-has-test --pr 123 --base <sha> --red-on-base <base checkout> [--siblings]
 //
 // --red-on-base (run from the head checkout) also requires a fix PR's changed Go
-// tests to fail on the base commit by assertion and pass on the head (redbase.go).
+// tests to fail on the base by assertion or data race and pass on the head (redbase.go).
 // --siblings reports, as advisory lines, files that the "## Siblings" grep lines
 // of a fix PR's body find and the section does not name; --siblings-required
 // makes them fail the check (siblings.go).

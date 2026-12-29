@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -19,7 +20,7 @@ func TestSessionListLargeFleetKeepsOrderAndRows(t *testing.T) {
 	const n = 80
 	dir := t.TempDir()
 	t.Setenv("LIST_BUDGET", dir)
-	profile := "_core_list_parallel_rows"
+	profile := fmt.Sprintf("_core_list_parallel_rows_%d", time.Now().UnixNano())
 	instances := make([]*session.Instance, 0, n)
 	var names strings.Builder
 	for j := 0; j < n; j++ {
@@ -33,6 +34,8 @@ func TestSessionListLargeFleetKeepsOrderAndRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Keep synthetic inventory evidence off the real fixture socket.
+	t.Setenv("TMUX_TMPDIR", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	seedStore(t, profile, nil, instances...)
 

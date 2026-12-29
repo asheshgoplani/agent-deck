@@ -1,0 +1,40 @@
+
+   LAB-OK                                                                               ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   ◇ lab via lab in 0s • 03:20 ──────────────────────────────────────────────────────    Charm™                v1.2.1
+                                                                                        ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+ │ say line 5 of a long history                                                         █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█
+                                                                                         ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀
+   LAB-OK                                                                               ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+
+   ◇ lab via lab in 1s • 03:20 ──────────────────────────────────────────────────────   LAB-OK
+
+ │ say line 6 of a long history                                                         master
+                                                                                        ~/proj
+   LAB-OK
+                                                                                        ◇ lab via lab
+   ◇ lab via lab in 1s • 03:20 ──────────────────────────────────────────────────────     0% (2) $0.00
+
+ │ say line 7 of a long history                                                         Modified Files ──────────────
+
+   LAB-OK                                                                               new.txt +12
+
+   ◇ lab via lab in 0s • 03:20 ──────────────────────────────────────────────────────   LSPs ────────────────────────
+
+ │ say line 8 of a long history                                                         None
+
+   LAB-OK                                                                               MCPs ────────────────────────
+
+   ◇ lab via lab in 0s • 03:20 ──────────────────────────────────────────────────────   None
+
+ │ slow turn b120                                                                       Skills ──────────────────────
+
+   d_10c5e#_efFf0@ 3s                                                                   ● crush-config
+                                                                                        ● crush-hooks
+                                                                                        ● jq
+   > Thinking...
+ :::
+ :::
+
+  ▼ NORMAL   esc cancel • tab focus chat • shift+tab mode • / or ctrl+p commands …
+

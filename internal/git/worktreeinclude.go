@@ -456,6 +456,9 @@ func copyEntry(root *os.Root, src, rel string, info os.FileInfo, stderr io.Write
 	if info.IsDir() {
 		return copyDir(root, src, rel, stderr)
 	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
 
 	parentRel, name := path.Split(path.Clean(filepath.ToSlash(rel)))
 	parent, err := openDestDirs(root, parentRel, 0o755)
@@ -572,6 +575,8 @@ func copyDirInto(dir *os.Root, src, rel string, stderr io.Writer) error {
 				continue
 			}
 			mode = resolved.Mode()
+		} else if !mode.IsRegular() {
+			continue
 		}
 		if err := copyFile(dir, p, name, mode); err != nil {
 			return err

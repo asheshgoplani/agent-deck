@@ -4,7 +4,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -50,6 +49,7 @@ func handleConductorHeartbeatTick(profile string, args []string) {
 		RulesStamp: session.HeartbeatRulesStamp(*rules),
 	}
 	conductorInst := session.FindConductorInstance(instances, name)
+	supervision := session.NewConductorSupervision(instances)
 	prev := session.LoadHeartbeatTickState(name)
 	for _, inst := range instances {
 		if conductorInst != nil && inst == conductorInst {
@@ -59,13 +59,9 @@ func handleConductorHeartbeatTick(profile string, args []string) {
 			in.InboxError = in.InboxError || err != nil
 			continue
 		}
-		if inst.ResolveConductorName() != "" ||
-			(inst.GroupPath != name && !strings.HasPrefix(inst.GroupPath, name+"/")) {
-			continue
-		}
 		// Archived children neither count nor wake the conductor, as in
 		// statusInstances. Their completion records still arrive via the inbox.
-		if inst.IsArchived() {
+		if !supervision.Counts(name, inst) {
 			continue
 		}
 		_ = inst.UpdateStatus()

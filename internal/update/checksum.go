@@ -113,6 +113,12 @@ func DownloadVerifiedBinaryContext(ctx context.Context, release *Release, goos, 
 		return nil, fmt.Errorf("release %s publishes no %s — refusing to deploy an unverified artifact", release.TagName, ChecksumsAssetName)
 	}
 
+	assetName := assetArchiveName(release, goos, goarch)
+	tag := NormalizeReleaseTag(release.TagName)
+	if !isValidReleaseTag(tag) || assetURL != webDownloadURL(tag, assetName) || checksumsURL != webDownloadURL(tag, ChecksumsAssetName) {
+		return nil, errReleaseOrigin
+	}
+
 	archive, err := downloadBytes(ctx, assetURL, archiveTuning, progress)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download release archive: %w", err)
@@ -122,7 +128,6 @@ func DownloadVerifiedBinaryContext(ctx context.Context, release *Release, goos, 
 		return nil, fmt.Errorf("failed to download %s: %w", ChecksumsAssetName, err)
 	}
 
-	assetName := assetArchiveName(release, goos, goarch)
 	if err := VerifyAssetChecksum(assetName, archive, ParseChecksums(checksumsData)); err != nil {
 		return nil, err
 	}

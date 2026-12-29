@@ -104,10 +104,10 @@ func TestConductorDelivery_IdleConductorStillDelivered(t *testing.T) {
 	stuck := strings.Replace(idleConductorComposer(), "❯ \n", "❯ "+conductorEnterMsg+"\n", 1)
 	p = &fakeConductorPane{captures: []string{idleConductorComposer(), stuck, idleConductorComposer()}, statuses: []string{"waiting"}}
 	if err := deliverToConductorPaneGuarded(p, conductorEnterMsg, conductorGuardOpts(), 10, 0); err != nil {
-		t.Fatalf("swallowed Enter: %v", err)
+		t.Fatalf("message still shown for a while: %v", err)
 	}
-	if p.enterCalls != 1 {
-		t.Fatalf("swallowed Enter: %d recovery Enters, want 1", p.enterCalls)
+	if p.enterCalls != 0 {
+		t.Fatalf("message still shown for a while: %d further Enters, want none", p.enterCalls)
 	}
 }
 
@@ -144,13 +144,13 @@ func TestConductorDelivery_PiAlertsDelivered(t *testing.T) {
 		}
 	}
 
-	// A swallowed Enter: the editor shows our message, so Enter is pressed.
+	// The editor still shows our message for a while: no further Enter.
 	f := &fakeConductorPane{captures: []string{piPane(""), piPane(conductorEnterMsg), piPane("")}, statuses: []string{"waiting"}}
 	if err := deliverToConductorPaneGuarded(toolConductorPane{f, "pi"}, conductorEnterMsg, conductorGuardOpts(), 10, 0); err != nil {
-		t.Fatalf("pi swallowed Enter: %v", err)
+		t.Fatalf("pi, message still shown for a while: %v", err)
 	}
-	if f.enterCalls != 1 {
-		t.Fatalf("pi swallowed Enter: %d recovery Enters, want 1", f.enterCalls)
+	if f.enterCalls != 0 {
+		t.Fatalf("pi, message still shown for a while: %d further Enters, want none", f.enterCalls)
 	}
 
 	// An operator draft in pi's editor is kept: nothing typed.

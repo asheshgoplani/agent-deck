@@ -6,6 +6,7 @@ package tmux
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -26,7 +27,7 @@ import (
 func TestSession_AttachCmd_WithSocket_PrependsDashL(t *testing.T) {
 	s := &Session{Name: "agentdeck_iso_abc", SocketName: "agentdeck"}
 	cmd := s.attachCmd(context.Background())
-	wantArgs := []string{"tmux", "-u", "-L", "agentdeck", "attach-session", "-t", s.Name}
+	wantArgs := slices.Concat([]string{"tmux", "-u", "-L", "agentdeck"}, hostAttachGlobals("agentdeck"), []string{"attach-session", "-t", s.Name})
 	if !reflect.DeepEqual(cmd.Args, wantArgs) {
 		t.Fatalf("attach must route through tmuxCmdContext so -L lands before subcommand\n got:  %v\n want: %v", cmd.Args, wantArgs)
 	}
@@ -38,7 +39,7 @@ func TestSession_AttachCmd_WithSocket_PrependsDashL(t *testing.T) {
 func TestSession_AttachCmd_EmptySocket_NoDashL(t *testing.T) {
 	s := &Session{Name: "agentdeck_default_abc"}
 	cmd := s.attachCmd(context.Background())
-	wantArgs := []string{"tmux", "-u", "attach-session", "-t", s.Name}
+	wantArgs := slices.Concat([]string{"tmux", "-u"}, hostAttachGlobals(""), []string{"attach-session", "-t", s.Name})
 	if !reflect.DeepEqual(cmd.Args, wantArgs) {
 		t.Fatalf("empty SocketName must produce attach argv without -L\n got:  %v\n want: %v", cmd.Args, wantArgs)
 	}
@@ -51,7 +52,7 @@ func TestSession_AttachCmd_EmptySocket_NoDashL(t *testing.T) {
 func TestSession_AttachReadOnlyCmd_WithSocket_PrependsDashL(t *testing.T) {
 	s := &Session{Name: "agentdeck_ro_abc", SocketName: "agentdeck"}
 	cmd := s.attachReadOnlyCmd(context.Background())
-	wantArgs := []string{"tmux", "-u", "-L", "agentdeck", "attach-session", "-r", "-t", s.Name}
+	wantArgs := slices.Concat([]string{"tmux", "-u", "-L", "agentdeck"}, hostAttachGlobals("agentdeck"), []string{"attach-session", "-r", "-t", s.Name})
 	if !reflect.DeepEqual(cmd.Args, wantArgs) {
 		t.Fatalf("read-only attach must include -L <socket>\n got:  %v\n want: %v", cmd.Args, wantArgs)
 	}

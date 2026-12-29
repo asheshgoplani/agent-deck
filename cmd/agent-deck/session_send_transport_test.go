@@ -252,7 +252,7 @@ func TestChooseSendTransport_ClaudeCompatibleAlias(t *testing.T) {
 // sendDeliveryResult.fallbackReason (the --json fallback_reason field) stays
 // empty rather than leaking an internal-only reason string.
 func TestPerformSend_SSHBackedInstance_TakesTmuxWithEmptyFallbackReason(t *testing.T) {
-	mock := &mockSendRetryTarget{statuses: []string{"active"}, panes: []string{""}}
+	mock := &mockSendRetryTarget{statuses: []string{"active"}, panes: []string{claudeComposer("")}}
 	inst := &session.Instance{ID: "i1", Title: "target", Tool: "claude", ClaudeSessionID: "sid", SSHHost: "example.com"}
 	if !inst.IsSSH() {
 		t.Fatal("test setup: inst should be SSH-backed")
@@ -570,7 +570,7 @@ func TestRunTmuxSend_SurfacesRecordSelectionReasons(t *testing.T) {
 			if selectorLevelReasons[reason] {
 				t.Fatalf("%s must not be a selector-level reason: a socket WAS attempted", reason)
 			}
-			mock := &mockSendRetryTarget{statuses: []string{"active"}, panes: []string{""}}
+			mock := &mockSendRetryTarget{statuses: []string{"active"}, panes: []string{claudeComposer("")}}
 			res, err := performSend(claudeInst("sid"), mock, "hello", false, defaultSendTuning(), "auto", false, nil,
 				func(*session.Instance) (send.ClaudeSocketTarget, error) {
 					return send.ClaudeSocketTarget{}, &send.Unavailable{Reason: reason}

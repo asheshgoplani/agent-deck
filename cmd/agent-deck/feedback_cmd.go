@@ -799,9 +799,11 @@ func printFeedbackReportHelp(w io.Writer, kind issuereport.Kind) {
 		fmt.Fprintln(w, "Propose an idea as a GitHub issue on asheshgoplani/agent-deck (feature form).")
 	} else {
 		fmt.Fprintln(w, "Report a bug as a GitHub issue on asheshgoplani/agent-deck (bug form), with")
-		fmt.Fprintln(w, "version, OS, terminal and the last lines of the agent-deck log attached.")
+		fmt.Fprintln(w, "version, OS, terminal and recent log metadata (time, level and component).")
 	}
-	fmt.Fprintln(w, "Home paths become ~; tokens, emails, hostnames and IPs are replaced by placeholders.")
+	fmt.Fprintln(w, "Home paths become ~. Tokens, emails, hostnames and IPs are replaced by placeholders.")
+	fmt.Fprintln(w, "If SSH config has directives or cannot be read safely, the report omits all")
+	fmt.Fprintln(w, "free text and shows only SSH status and available directive counts.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Nothing is sent until you have seen the full issue and answered y.")
 	fmt.Fprintln(w, "With gh installed and logged in it files via `gh issue create`; otherwise")

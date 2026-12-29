@@ -111,12 +111,38 @@ const PingLine = `{"ping":1}`
 // receiver took the file over.
 const MirrorInLinger = 2 * time.Minute
 
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+// SafeLogWriter serializes writes to a caller-owned log and accepts nil.
+// Wrap the log once and share the result across all workers.
+func SafeLogWriter(w io.Writer) io.Writer {
+	if w == nil {
+		return io.Discard
+	}
+	if _, ok := w.(*syncWriter); ok {
+		return w
+	}
+	return &syncWriter{w: w}
+}
+
 // MirrorIn is the receiving end on a stream host (`voice mirror-in`): it
 // writes each mirror line from in to dir/mirror.json and publishes the
 // result on profile's bus through an exclusive producer. After in ends it
 // lingers (see MirrorInLinger) so the host says "off" when the mirror
-// expires. log gets one line per problem, never the payload.
+// expires. log gets one line per problem, never the payload. On early
+// shutdown MirrorIn interrupts a pending pipe read or file read with
+// deadline support. A plain io.Reader may still be blocked after return.
 func MirrorIn(ctx context.Context, profile, dir string, in io.Reader, log io.Writer) error {
+	log = SafeLogWriter(log)
 	pctx, cancelProd := context.WithCancel(ctx)
 	prod := NewProducer(dir, profile)
 	prod.Log = log
@@ -135,20 +161,20 @@ func MirrorIn(ctx context.Context, profile, dir string, in io.Reader, log io.Wri
 	return mirrorInLoop(ctx, dir, in, log, prod)
 }
 
-// mirrorInLoop's line reader is cancelled on every return but not waited
-// for: a Read blocked on stdin cannot be interrupted, so that goroutine ends
-// with the process (the CLI exits right after MirrorIn returns).
+// Only the receiving loop logs scanner errors. Even a read that cannot be
+// interrupted must never retain the caller's log.
 func mirrorInLoop(ctx context.Context, dir string, in io.Reader, log io.Writer, prod *Producer) error {
+	log = SafeLogWriter(log)
 	started := time.Now()
 	var lastWrite time.Time
 	lines := make(chan []byte)
-	rctx, stopReader := context.WithCancel(ctx)
-	defer stopReader()
+	var readErr error // published by closing lines
+	rctx, cancelRead := context.WithCancel(ctx)
 	go func() {
 		defer close(lines)
 		sc := bufio.NewScanner(in)
 		sc.Buffer(make([]byte, 64<<10), 64<<10)
-		for sc.Scan() {
+		for rctx.Err() == nil && sc.Scan() {
 			b := append([]byte(nil), sc.Bytes()...)
 			select {
 			case lines <- b:
@@ -156,10 +182,31 @@ func mirrorInLoop(ctx context.Context, dir string, in io.Reader, log io.Writer, 
 				return
 			}
 		}
-		if err := sc.Err(); err != nil {
-			fmt.Fprintln(log, "voice mirror-in: input ended:", err)
-		}
+		readErr = sc.Err()
 	}()
+	inputEnded := false
+	stopReader := sync.OnceFunc(func() {
+		cancelRead()
+		if inputEnded {
+			return
+		}
+		// Interrupt the dedicated input before joining. Never close stdin.
+		switch r := in.(type) {
+		case *io.PipeReader:
+			_ = r.Close()
+		case *os.File:
+			if r.SetReadDeadline(time.Now()) != nil {
+				return
+			}
+			defer func() { _ = r.SetReadDeadline(time.Time{}) }()
+		default:
+			return // a borrowed Reader has no way to cancel a blocked Read
+		}
+		// A line may already be waiting to be sent. Drain through close.
+		for range lines {
+		}
+	})
+	defer stopReader()
 	idle := time.NewTimer(MirrorInIdle)
 	defer idle.Stop()
 	for open := true; open; {
@@ -171,6 +218,10 @@ func mirrorInLoop(ctx context.Context, dir string, in io.Reader, log io.Writer, 
 			open = false
 		case raw, ok := <-lines:
 			if !ok {
+				inputEnded = true
+				if readErr != nil {
+					fmt.Fprintln(log, "voice mirror-in: input ended:", readErr)
+				}
 				open = false
 				break
 			}

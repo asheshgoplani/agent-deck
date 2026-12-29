@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"golang.org/x/sync/singleflight"
+	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/platform"
@@ -521,9 +522,13 @@ type Session struct {
 	// nameMu guards Name and Command against Start's rewrite. It is a leaf
 	// lock: held only for the field access, never across a tmux call or while
 	// taking mu, so it can be taken with or without mu held.
-	nameMu      sync.RWMutex
-	DisplayName string
-	WorkDir     string
+	nameMu sync.RWMutex
+	// shellFallbackAgent: see SetShellFallbackAgent.
+	shellFallbackAgent atomic.Pointer[string]
+	// agentPrograms: see SetAgentPrograms.
+	agentPrograms atomic.Pointer[[]string]
+	DisplayName   string
+	WorkDir       string
 	// GroupPath is the agent-deck group/tree path this session belongs to
 	// (e.g. "projects/devops"). It feeds the @agentdeck_group_path tmux user
 	// option so a custom [display] title_format can render the group hierarchy
@@ -581,6 +586,27 @@ type Session struct {
 	// phase 1 and Instance.TmuxSocketName. Never mutate after Start().
 	SocketName string
 
+	// ackGen is the revision of everything that decides the seen mark:
+	// mark writes (Acknowledge, ResetAcknowledged, ...), every busy sample,
+	// a new pane (Start, RespawnPane, the startup-timeout hold) and the
+	// hook records and lifecycle inputs the session layer feeds
+	// (BumpAckGeneration, BumpAckLifecycle). Always bumped under ackMu
+	// (and mu for pane-side inputs), read without either, so a caller can
+	// decide under its own lock and apply the mark later only if nothing
+	// landed meanwhile (ReconcileAcknowledgedRev, CommitAtRevision).
+	ackGen atomic.Uint64
+	// ackMu orders every revision bump against a mark write and against a
+	// caller's commit: the write checks the revision, writes and returns
+	// the new one under it, so an input lands wholly before (the write is
+	// rejected) or after (the revision moves past the one returned).
+	// hookBumps counts the hook bumps, so ackGen minus hookBumps moves only
+	// on pane-side and lifecycle inputs (AckRevision). Never held across
+	// tmux I/O, only short in-memory steps and the leaf Instance.visitMu:
+	// lock order is Instance.mu, then mu, then ackMu, then Instance.visitMu
+	// (Instance.mu may take ackMu without mu).
+	ackMu     sync.Mutex
+	hookBumps uint64 // guarded by ackMu
+
 	// mu protects all mutable fields below from concurrent access
 	mu sync.Mutex
 
@@ -604,6 +630,11 @@ type Session struct {
 	// nil means resolvedAgentDeckTheme and the session's own tmux call.
 	themeResolver func() string
 	themeRunner   func(args []string) error
+
+	// escalations tracks in-flight background process-reap goroutines started
+	// by Kill and RespawnPane so tests can stop and drain them cleanly.
+	// Production never cancels an earlier reap: every reap runs to completion.
+	escalations escalationGroup
 
 	// PERFORMANCE: Cache CapturePane content for short duration (500ms)
 	// Reduces subprocess spawns during rapid status checks/log events
@@ -705,6 +736,13 @@ type Session struct {
 	// Sandbox sessions enable this so pane-dead detection can restart exited tools.
 	RunCommandAsInitialProcess bool
 
+	// DropInherited names variables Start and RespawnPane remove from what the
+	// pane inherits (the tmux server's environment), before any shell or
+	// profile runs, so a value set later still applies. InheritNotice is a
+	// line shown in the pane first. Both are set for each spawn.
+	DropInherited []string
+	InheritNotice string
+
 	// LaunchEnv is NAME=value pairs Start puts in the environment of the new
 	// session and its first pane process (new-session -e, tmux >= 3.2; see
 	// SupportsLaunchEnv). The pane's shell starts with them set, so nothing
@@ -761,14 +799,14 @@ type Session struct {
 	// tool by the session layer via SetPreEnterDelay.
 	preEnterDelay time.Duration
 
-	// framePastes routes EVERY body through the framed (bracketed-paste)
-	// transport, including a short single-line body that `send-keys -l` would
-	// otherwise type directly. A composer that re-processes a typed burst
-	// character by character is still ingesting it when the submitting Enter
-	// lands, and such a composer treats that Enter as a newline inside the
-	// paste rather than as a submit. Zero value keeps the historical
-	// transport. Set per tool by the session layer via SetFramePastes.
-	framePastes bool
+	// pasteOnly names the bodies that go out as a framed paste and never
+	// typed: one that cannot be staged is not sent. Set per tool by the
+	// session layer via SetPasteOnly.
+	pasteOnly PasteOnly
+
+	// submitKey is the tmux key that submits a message in a pinned pane; empty
+	// is Enter. Set per tool by the session layer via SetSubmitKey.
+	submitKey string
 
 	// Custom patterns for generic tool support
 	customToolName       string
@@ -936,35 +974,60 @@ func (s *Session) effectivePreEnterDelay() time.Duration {
 	return preEnterDelayDefault
 }
 
-// SetFramePastes forces the framed (bracketed-paste) transport for message
-// bodies that would otherwise go out as an unframed `send-keys -l` burst,
-// including short single-line messages.
-//
-// The unframed transport gives a TUI composer one character event per byte.
-// A composer that repaints per character (Codex) is still consuming that burst
-// when the submitting Enter arrives: its paste-burst detector classifies the
-// burst as a paste, turns the Enter into a newline inside the paste, and
-// re-arms its 120ms suppression window from that moment. The message then sits
-// in the composer, unsent, and a later Enter only re-arms the window again.
-// With the frame (tmux `paste-buffer -p`), the composer receives ONE paste
-// event, ingests it whole, and clears its suppression window, so the ordinary
-// pre-Enter delay is enough.
-//
-// Measured on codex-cli 0.159.3 under tmux 3.4 with a 513-byte single-line
-// body: unframed + Enter at 100ms and 200ms was never submitted and 500ms
-// submitted; the identical body framed + Enter at 50ms submitted every time.
-// Zero value (the default) keeps each tool's historical transport.
-func (s *Session) SetFramePastes(frame bool) {
+// PasteOnly says which message bodies a tool's composer takes only as one
+// framed (bracketed) paste, also a short single line that would otherwise go
+// out as an unframed `send-keys -l` burst: one character event per byte, which
+// the composer reads as key presses. Codex is still consuming such a burst
+// when the submitting Enter arrives and turns that Enter into a newline inside
+// it (codex-cli 0.159.3 under tmux 3.4, 513 bytes: typed + Enter at 100 ms and
+// 200 ms never submitted, framed + Enter at 50 ms always did).
+type PasteOnly int
+
+const (
+	PasteOnlyNever  PasteOnly = iota
+	PasteOnlyOneKey           // bodies of a single character, which read as a key press
+	PasteOnlyAlways
+)
+
+// SetPasteOnly sends the bodies only names as one framed paste, with no typed
+// fallback: when tmux cannot stage the paste the send fails with
+// ErrPasteUnavailable and nothing reaches the pane.
+func (s *Session) SetPasteOnly(only PasteOnly) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.framePastes = frame
+	s.pasteOnly = only
 }
 
-// framesPastesForSend reports the SetFramePastes choice.
-func (s *Session) framesPastesForSend() bool {
+// pastesOnly reports whether SetPasteOnly covers content.
+func (s *Session) pastesOnly(content string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.framePastes
+	switch s.pasteOnly {
+	case PasteOnlyAlways:
+		return true
+	case PasteOnlyOneKey:
+		return utf8.RuneCountInString(strings.TrimSpace(content)) <= 1
+	}
+	return false
+}
+
+// SetSubmitKey names the tmux key that submits a message to a composer that
+// has its own key for it, as opposed to Enter, which also confirms whatever
+// else is on the screen. Only pinned panes, which carry messages, use it; an
+// empty key is Enter.
+func (s *Session) SetSubmitKey(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.submitKey = key
+}
+
+func (s *Session) submitKeyForSend() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.submitKey == "" {
+		return "Enter"
+	}
+	return s.submitKey
 }
 
 // SetInjectStatusLine controls whether ConfigureStatusBar modifies tmux settings.
@@ -1157,6 +1220,9 @@ func (s *Session) Start(command string) error {
 	// Defense in depth against the 2026-04-17 three-cascade bug.
 	// See assertTestTmuxIsolation for the full rationale.
 	assertTestTmuxIsolation()
+	// A new session changes the session listing and snapshot this process
+	// may have cached a moment ago; make the next poll read tmux again.
+	defer noteSessionStateChanged(s.SocketName)
 
 	// #1713: resolve and validate the working directory BEFORE mutating session
 	// state or spawning anything. tmux does NOT fail when -c points at a missing
@@ -1192,6 +1258,22 @@ func (s *Session) Start(command string) error {
 	}
 	workDir = resolvedWorkDir
 
+	// Check if session already exists (shouldn't happen with unique IDs, but handle gracefully)
+	state := s.ExistsState()
+	// A cached positive or control pipe bypasses the probe in ExistsState.
+	// A recent refusal still blocks creation, even on a name collision.
+	if state == LivenessIndeterminate || socketRefusedRecently(s.SocketName) {
+		return fmt.Errorf("checking tmux session before start: %w", ErrServerRefused)
+	}
+	if state == LivenessPresent {
+		// Session with this exact name exists - regenerate with new unique suffix
+		sanitized := sanitizeName(s.DisplayName)
+		renamed := SessionPrefix + sanitized + "_" + generateShortID()
+		s.nameMu.Lock()
+		s.Name = renamed
+		s.nameMu.Unlock()
+	}
+
 	s.nameMu.Lock()
 	s.Command = command
 	s.nameMu.Unlock()
@@ -1203,19 +1285,10 @@ func (s *Session) Start(command string) error {
 	s.startupTimedOut = false
 	s.lastStableStatus = "waiting"
 	s.stateTracker = nil
+	s.bumpAckPaneLocked()
 	s.cachedPromptDetector = nil
 	s.cachedPromptDetectorTool = ""
 	s.mu.Unlock()
-
-	// Check if session already exists (shouldn't happen with unique IDs, but handle gracefully)
-	if s.Exists() {
-		// Session with this exact name exists - regenerate with new unique suffix
-		sanitized := sanitizeName(s.DisplayName)
-		renamed := SessionPrefix + sanitized + "_" + generateShortID()
-		s.nameMu.Lock()
-		s.Name = renamed
-		s.nameMu.Unlock()
-	}
 
 	// Create new tmux session in detached mode with the command as the initial
 	// process. This avoids the slow shell-wait-sendkeys path (~2s pane ready poll).
@@ -1223,6 +1296,20 @@ func (s *Session) Start(command string) error {
 	//
 	// workDir was resolved and validated at the top of Start (#1713).
 	launcher, args := s.startCommandSpec(workDir, command)
+	// When a server is known to be running on this socket, new-session gets
+	// tmux's -N: if that server is too busy to accept (a refused connect on
+	// macOS), a plain new-session would unlink its live socket and start a
+	// second server, hiding every existing session (#3634). Without that
+	// evidence (the first session, a CLI process with no pipes) the spawn
+	// stays as it was, so it can start the first server. Only a direct tmux
+	// spawn: the systemd-run forms exist only on Linux, where a connect to a
+	// busy server waits instead of being refused, and a service unit's tmux
+	// stderr never reaches this process to tell a refusal from a failure.
+	plainArgs := args
+	noStartGuarded := false
+	if isDirectTmuxLauncher(s.SocketName, launcher) && serverKnownRunning(s.SocketName) && noStartServerSupported(s.SocketName) {
+		args, noStartGuarded = withNoStartServerForNewSession(args)
+	}
 	// This spawn may start the socket's server: a no-server proof recorded
 	// before it must not answer for the session it creates.
 	forgetNoServerProof(s.SocketName)
@@ -1236,6 +1323,26 @@ func (s *Session) Start(command string) error {
 	// newSessionSpawnCommand, which does the same.
 	cmd.Env = withSocketBinaryPATH(s.SocketName, cmd.Env)
 	output, err := commandCombinedOutput(cmd)
+	if err != nil && noStartGuarded {
+		// The socket this spawn used comes from its own argv and env: the
+		// argv may pin one the socket name alone does not ("-L default"
+		// inside a pane on a configured socket, where $TMUX names another).
+		switch classifyGuardedNewSessionFailure(string(output), spawnSocketPath(cmd.Env, os.Getuid(), args)) {
+		case guardedNewSessionRetryPlain:
+			// tmux found that socket file missing and it still is: the
+			// server is gone along with it, there is nothing to unlink, so
+			// the plain spawn may start a server.
+			args = plainArgs
+			output, err = commandCombinedOutput(newSessionSpawnCommand(s.SocketName, launcher, args...))
+		case guardedNewSessionTryAgain:
+			// The socket file is there and refused: a busy server (or one
+			// that died leaving its socket), or the diagnostic did not prove
+			// this spawn's socket missing. A plain new-session could unlink
+			// a live socket, so fail this start; the caller can try again.
+			return fmt.Errorf("failed to create tmux session: the tmux server on socket %q refused the connection, not starting a second server over its socket (try again): %w (output: %s)",
+				s.SocketName, err, s.diagnostic(strings.TrimSpace(string(output))))
+		}
+	}
 	if err != nil {
 		if isDirectTmuxLauncher(s.SocketName, launcher) {
 			if recovered, recoverErr := recoverFromStaleDefaultSocketIfNeeded(string(output)); recoverErr != nil {
@@ -1628,8 +1735,10 @@ func ProbeSessionOnSocket(socketName, name string) (bool, error) {
 	if !errors.As(err, &exitErr) || !exitErr.Exited() {
 		return false, fmt.Errorf("tmux has-session probe for %q did not complete: %w", name, err)
 	}
-	stderr := strings.TrimSpace(string(exitErr.Stderr))
-	noteNoServerStderr(socketName, stderr)
+	stderr := strings.TrimRight(string(exitErr.Stderr), "\r\n")
+	if noteNoServerStderr(socketName, stderr) {
+		return false, fmt.Errorf("tmux has-session probe for %q: %w: %s", name, ErrServerRefused, stderr)
+	}
 	if tmuxSessionMissing(stderr) {
 		return false, nil
 	}
@@ -1677,13 +1786,9 @@ func (s *Session) existsProbe() bool {
 	//
 	// A socket another client just found serverless answers without the fork:
 	// this has-session would exit non-zero and read as gone (no_server_proof.go).
-	if hasSessionProvenGone(s.SocketName) {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), hasSessionProbeTimeout)
-	defer cancel()
-	err := commandRun(s.tmuxCmdContext(ctx, "has-session", "-t", s.TmuxName()))
-	return hasSessionProbeAssumesAlive(ctx, s.SocketName, err)
+	// A refused connect to a socket a server still holds is indeterminate
+	// and reads as alive (#3634, refused_socket.go).
+	return s.existsProbeState() != LivenessAbsent
 }
 
 // AbsentFromCache reports, without spawning a subprocess, that the current
@@ -1737,13 +1842,8 @@ func (s *Session) existsInProcess() bool {
 // a stale default-socket cache) costs that has-session plus its share of
 // one list-sessions per socket per listing age.
 func (s *Session) ExistsListed(listed func() map[string]struct{}) (exists, listedAbsent bool) {
-	if s.existsInProcess() {
-		return true, false
-	}
-	if listingProvesAbsent(listed(), s.TmuxName()) {
-		return false, true
-	}
-	return s.existsProbe(), false
+	state, listedAbsent := s.ExistsListedState(listed)
+	return state != LivenessAbsent, listedAbsent
 }
 
 // listingProvesAbsent reports whether a complete list-sessions result proves
@@ -1857,6 +1957,51 @@ func (s *Session) primaryPaneFormat(ctx context.Context, format string) (string,
 	return strings.TrimSpace(first), nil
 }
 
+// PrimaryPaneCommand returns the primary pane's foreground command and dead
+// flag, queried directly on this session's own socket (never from the
+// default-socket pane cache). Callers that decide whether a foreground shell
+// command would be interrupted use this instead of cached instance status.
+func (s *Session) PrimaryPaneCommand() (command string, dead bool, err error) {
+	out, err := s.runBoundedOutput("list-panes", "-t", "="+s.primaryWindowTarget(), "-F", tmuxFmt("#{pane_current_command}", "#{pane_dead}"))
+	if err != nil {
+		return "", false, err
+	}
+	first, _, _ := strings.Cut(string(out), "\n")
+	parts := strings.SplitN(strings.TrimRight(first, "\r"), tmuxFieldSep, 2)
+	if len(parts) != 2 {
+		return "", false, fmt.Errorf("tmux list-panes returned an unexpected pane state")
+	}
+	return parts[0], parts[1] == "1", nil
+}
+
+// LivePaneCommands returns the foreground command of every live pane in the
+// session, across all windows, queried directly on this session's own socket.
+// Dead panes (remain-on-exit) are skipped. A caller checking whether stopping
+// the session would interrupt foreground work must inspect every live pane,
+// not just the primary pane.
+func (s *Session) LivePaneCommands() ([]string, error) {
+	out, err := s.runBoundedOutput("list-panes", "-s", "-t", exactSessionTarget(s.TmuxName()), "-F", tmuxFmt("#{pane_current_command}", "#{pane_dead}"))
+	if err != nil {
+		return nil, err
+	}
+	var commands []string
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.SplitN(line, tmuxFieldSep, 2)
+		if len(parts) != 2 {
+			return nil, fmt.Errorf("tmux list-panes returned an unexpected pane state")
+		}
+		if parts[1] == "1" {
+			continue
+		}
+		commands = append(commands, strings.TrimSpace(parts[0]))
+	}
+	return commands, nil
+}
+
 // AllPanesDead reports whether every pane of the session is dead
 // (#{pane_dead} = 1). With remain-on-exit on, tmux keeps a session whose
 // process has exited, so has-session (Exists) still succeeds although
@@ -1918,7 +2063,7 @@ func allPanesDeadFromList(raw string) bool {
 func (s *Session) PaneDeadExitStatus() (int, bool) {
 	// A session the listing shows absent has no pane to report on; skip the
 	// fork that would only fail.
-	if s.AbsentFromCache() || hasSessionProvenGone(s.SocketName) {
+	if s.AbsentFromCache() || socketUnreachableRecently(s.SocketName) {
 		return 0, false
 	}
 	// Bounded like IsPaneDead: this runs on the notify-daemon poll loop, so a
@@ -2018,6 +2163,9 @@ func (s *Session) enableMouseMode() (complete bool, err error) {
 // processes actually die. tmux kill-session sends SIGHUP which some CLI
 // tools (e.g. Claude Code 2.1.27+) ignore, leaving orphan processes.
 func (s *Session) Kill() error {
+	// The next status pass must not reuse a snapshot that still lists this
+	// session or its pane (#3657).
+	defer noteSessionStateChanged(s.SocketName)
 	// Disconnect control mode pipe
 	if pm := GetPipeManager(); pm != nil {
 		pm.Disconnect(s.Name)
@@ -2037,12 +2185,18 @@ func (s *Session) Kill() error {
 	// SIGKILLed at the deadline yields a non-nil err, which the ProbeExists re-probe
 	// below resolves: if the server did process the kill, the session is gone and
 	// this returns success anyway.
-	err := s.runBoundedMutation("kill-session", "-t", s.Name)
+	name := s.TmuxName()
+	err := s.runBoundedMutation("kill-session", "-t", name)
+	if err == nil {
+		forgetKilledSession(s.SocketName, name)
+	}
 
 	// Verify old processes are dead; escalate to SIGKILL if needed. No new
 	// process exists on this path — the session is gone — so nothing is spared.
 	if len(oldPIDs) > 0 {
-		go s.ensureProcessesDead(oldPIDs, nil)
+		s.startEscalation(func(ctx context.Context) {
+			s.ensureProcessesDeadContext(ctx, oldPIDs, nil)
+		})
 	}
 
 	// Killing a session that no longer exists is success, not failure: tmux
@@ -2141,6 +2295,10 @@ func PanePIDOfSession(socketName, sessionName string) (int, error) {
 	var exitErr *exec.ExitError
 	if !errors.Is(err, errTmuxTimeout) && errors.As(err, &exitErr) && exitErr.Exited() {
 		stderr := strings.TrimSpace(string(exitErr.Stderr))
+		// A busy server that refuses the connection may still have the pane.
+		if refused := RefusedSocketError(stderr); refused != nil {
+			return 0, refused
+		}
 		if tmuxSessionMissing(stderr) || stderr == "no sessions" ||
 			strings.HasPrefix(stderr, "can't find window:") || strings.HasPrefix(stderr, "can't find pane:") {
 			return 0, fmt.Errorf("%w: tmux list-panes: %s: %w", ErrPaneTargetGone, stderr, err)
@@ -2267,6 +2425,94 @@ func isOurProcessWithin(pid int, budget time.Duration) (bool, error) {
 	return false, nil
 }
 
+// escalationGroup tracks in-flight background reap goroutines so tests can
+// stop and drain them without sleeping. Production never cancels a reap:
+// every Kill or RespawnPane escalation runs to completion so a SIGHUP-immune
+// survivor reparented out of the pane is never orphaned by a later respawn
+// or kill.
+type escalationGroup struct {
+	mu     sync.Mutex
+	nextID uint64
+	active map[uint64]context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+func (g *escalationGroup) add(cancel context.CancelFunc) func() {
+	g.mu.Lock()
+	g.nextID++
+	id := g.nextID
+	if g.active == nil {
+		g.active = make(map[uint64]context.CancelFunc)
+	}
+	g.active[id] = cancel
+	g.wg.Add(1)
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		delete(g.active, id)
+		g.mu.Unlock()
+		g.wg.Done()
+	}
+}
+
+func (g *escalationGroup) stop() {
+	g.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(g.active))
+	for _, cancel := range g.active {
+		cancels = append(cancels, cancel)
+	}
+	g.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	g.wg.Wait()
+}
+
+var backgroundEscalations escalationGroup
+
+// startEscalation launches a tracked background escalation owned by s without
+// cancelling any earlier escalation on s.
+func (s *Session) startEscalation(fn func(context.Context)) {
+	ctx, cancel := context.WithCancel(context.Background())
+	doneSession := s.escalations.add(cancel)
+	donePkg := backgroundEscalations.add(cancel)
+	go func() {
+		defer func() {
+			cancel()
+			donePkg()
+			doneSession()
+		}()
+		fn(ctx)
+	}()
+}
+
+// stopEscalation cancels and drains in-flight background escalations started by
+// s. For tests only.
+func (s *Session) stopEscalation() {
+	s.escalations.stop()
+}
+
+// stopAllEscalations cancels and drains every in-flight background escalation
+// in the package. For tests only.
+func stopAllEscalations() {
+	backgroundEscalations.stop()
+}
+
+// sleepContext sleeps for d or returns false early when ctx is cancelled.
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
 // ensureProcessesDead checks if any of the given PIDs are still alive and
 // escalates from SIGTERM to SIGKILL. This prevents zombie/orphan process
 // accumulation when CLI tools (e.g. Claude Code) ignore SIGHUP from tmux.
@@ -2278,12 +2524,18 @@ func isOurProcessWithin(pid int, budget time.Duration) (bool, error) {
 // still leave a fresh descendant killable on a PID collision. Pass nil when no
 // new process exists (Kill), which spares nothing.
 func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
+	s.ensureProcessesDeadContext(context.Background(), oldPIDs, newPIDs)
+}
+
+func (s *Session) ensureProcessesDeadContext(ctx context.Context, oldPIDs []int, newPIDs []int) {
 	if len(oldPIDs) == 0 {
 		return
 	}
 
 	// Wait briefly for respawn-pane's SIGHUP to take effect
-	time.Sleep(500 * time.Millisecond)
+	if !sleepContext(ctx, 500*time.Millisecond) {
+		return
+	}
 
 	spared := make(map[int]struct{}, len(newPIDs))
 	for _, pid := range newPIDs {
@@ -2294,6 +2546,9 @@ func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
 	var survivors []int
 	identities := make(map[int]string, len(oldPIDs))
 	for _, pid := range oldPIDs {
+		if ctx.Err() != nil {
+			return
+		}
 		// Never escalate against anything the respawn just created
 		if _, isNew := spared[pid]; isNew {
 			continue
@@ -2324,13 +2579,16 @@ func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
 		survivors = append(survivors, pid)
 	}
 
-	if len(survivors) == 0 {
+	if len(survivors) == 0 || ctx.Err() != nil {
 		return
 	}
 
 	// First try SIGTERM
 	respawnLog.Info("survivors_sending_sigterm", slog.Int("count", len(survivors)), slog.Any("pids", survivors))
 	for _, pid := range survivors {
+		if ctx.Err() != nil {
+			return
+		}
 		// The pid may have changed hands since it was judged: re-check
 		// allowlist and identity right before signalling (escalation_identity.go).
 		stillOurs, probeErr := escalationTargetStillOurs(pid, identities[pid], isOurProcess)
@@ -2350,17 +2608,25 @@ func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
 	}
 
 	// Wait for SIGTERM
-	time.Sleep(1 * time.Second)
+	if !sleepContext(ctx, 1*time.Second) {
+		return
+	}
 
 	// Check again and SIGKILL any remaining
 	var stubborn []int
 	for _, pid := range survivors {
+		if ctx.Err() != nil {
+			return
+		}
 		if pidLivenessOf(pid) != livenessAlive {
 			continue // dead now, or existence could not be proved
 		}
 		stubborn = append(stubborn, pid)
 	}
 
+	if ctx.Err() != nil {
+		return
+	}
 	if len(stubborn) == 0 {
 		respawnLog.Info("all_survivors_terminated_after_sigterm")
 		return
@@ -2369,6 +2635,9 @@ func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
 	respawnLog.Info("stubborn_sending_sigkill", slog.Int("count", len(stubborn)), slog.Any("pids", stubborn))
 	killed := 0
 	for _, pid := range stubborn {
+		if ctx.Err() != nil {
+			return
+		}
 		// The pid may have changed hands during the grace: re-check allowlist
 		// and identity right before the SIGKILL (escalation_identity.go).
 		stillOurs, probeErr := escalationTargetStillOurs(pid, identities[pid], isOurProcess)
@@ -2417,13 +2686,22 @@ const respawnPanePIDRetryDelay = 500 * time.Millisecond
 // visible in `ps` over destroying live work on a guess, with no warning and no
 // recovery.
 func (s *Session) escalateAfterRespawn(oldPIDs []int, newPIDs []int, probeErr error) {
-	if len(oldPIDs) == 0 {
+	s.escalateAfterRespawnContext(context.Background(), oldPIDs, newPIDs, probeErr)
+}
+
+func (s *Session) escalateAfterRespawnContext(ctx context.Context, oldPIDs []int, newPIDs []int, probeErr error) {
+	if len(oldPIDs) == 0 || ctx.Err() != nil {
 		return
 	}
 
 	if probeErr != nil {
-		time.Sleep(respawnPanePIDRetryDelay)
+		if !sleepContext(ctx, respawnPanePIDRetryDelay) {
+			return
+		}
 		_, retryPIDs, retryErr := s.paneProcessTree()
+		if ctx.Err() != nil {
+			return
+		}
 		if retryErr != nil {
 			respawnLog.Warn("respawn_escalation_skipped_unknown_pane_pid",
 				slog.String("session", s.Name),
@@ -2435,7 +2713,7 @@ func (s *Session) escalateAfterRespawn(oldPIDs []int, newPIDs []int, probeErr er
 		newPIDs = retryPIDs
 	}
 
-	s.ensureProcessesDead(oldPIDs, newPIDs)
+	s.ensureProcessesDeadContext(ctx, oldPIDs, newPIDs)
 }
 
 // RespawnPane kills the current process in the pane and starts a new command.
@@ -2447,6 +2725,7 @@ func (s *Session) escalateAfterRespawn(oldPIDs []int, newPIDs []int, probeErr er
 // tmux respawn-pane, leaving orphan processes that consume CPU indefinitely.
 // If old processes survive, we escalate through SIGTERM → SIGKILL.
 func (s *Session) RespawnPane(command string) error {
+	defer noteSessionStateChanged(s.SocketName)
 	if !s.Exists() {
 		return fmt.Errorf("session does not exist: %s", s.Name)
 	}
@@ -2483,10 +2762,11 @@ func (s *Session) RespawnPane(command string) error {
 	args := []string{"respawn-pane", "-k", "-t", target}
 	fixedArgs := len(args)
 	if command != "" {
-		wrapped, wrapErr := wrapRespawnCommand(command)
+		wrapped, wrapErr := wrapRespawnCommand(s.withInheritNotice(command))
 		if wrapErr != nil {
 			return wrapErr
 		}
+		wrapped = append(s.dropInheritedArgs(), wrapped...)
 		// Deliver as separate argv tokens (bash, -lc, command) so tmux
 		// execvp()s bash directly as the new pane leader instead of routing
 		// the restart command through the server default-shell. Same #1567 /
@@ -2498,6 +2778,10 @@ func (s *Session) RespawnPane(command string) error {
 	// the generation claim: neither path may kill a pane and then publish state
 	// for a different process generation.
 	s.mu.Lock()
+	// A mark decided for the old pane must not land on the new one. Bumped
+	// on the claim, not after the respawn: a visit made while it runs is a
+	// visit to the new pane.
+	s.bumpAckPaneLocked()
 
 	// LOC-4: the respawn command carries the session's env prelude; log the
 	// variable names only, never their values.
@@ -2541,7 +2825,11 @@ func (s *Session) RespawnPane(command string) error {
 
 	// Verify old processes are dead; escalate to SIGKILL if needed
 	// Run in background so RespawnPane returns quickly
-	go s.escalateAfterRespawn(oldPIDs, newPIDs, newTreeErr)
+	if len(oldPIDs) > 0 {
+		s.startEscalation(func(ctx context.Context) {
+			s.escalateAfterRespawnContext(ctx, oldPIDs, newPIDs, newTreeErr)
+		})
+	}
 
 	// Reconnect control mode pipe (respawn changes the pane process)
 	if pm := GetPipeManager(); pm != nil {

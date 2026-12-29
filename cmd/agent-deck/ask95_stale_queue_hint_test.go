@@ -4,6 +4,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // ASK-95 lander review: once a busy Claude already shows "Press up to edit
@@ -24,6 +26,13 @@ type staleHintPane struct {
 func (f *staleHintPane) SendKeysAndEnter(s string) error {
 	f.typed.Store(true)
 	return f.mockSendRetryTarget.SendKeysAndEnter(s)
+}
+
+// SendKeysAndEnterChecked types like SendKeysAndEnter: the send's input
+// boundary check routes the submit through the checked transport.
+func (f *staleHintPane) SendKeysAndEnterChecked(s string, capture func() (string, error), check tmux.PostPasteCheck) error {
+	f.typed.Store(true)
+	return f.mockSendRetryTarget.SendKeysAndEnterChecked(s, capture, check)
 }
 
 func (f *staleHintPane) CapturePaneFresh() (string, error) {

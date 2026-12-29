@@ -198,7 +198,8 @@ func (s *Session) startCommandSpec(workDir, command string) (string, []string) {
 		// #2214: cwdAssertCommand prefixes a `cd -- workDir &&` so the pane's
 		// actual process asserts its own directory rather than trusting the
 		// `-c workDir` above alone — see cwdAssertCommand's doc comment.
-		tmuxArgs = append(tmuxArgs, bashBinary, "-c", cwdAssertCommand(workDir, command))
+		tmuxArgs = append(tmuxArgs, s.dropInheritedArgs()...)
+		tmuxArgs = append(tmuxArgs, bashBinary, "-c", cwdAssertCommand(workDir, s.withInheritNotice(command)))
 		// A one-shot can exit before Start's later option pass reaches tmux.
 		// Set remain-on-exit in this command queue so tmux retains its output
 		// even when the initial process finishes immediately.

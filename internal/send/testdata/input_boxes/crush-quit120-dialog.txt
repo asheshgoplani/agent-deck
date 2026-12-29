@@ -1,0 +1,40 @@
+
+ │ say hello                                                                            ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   LAB-OK                                                                                Charm™                v1.2.1
+                                                                                        ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+   ◇ lab via lab in 0s • 03:21 ──────────────────────────────────────────────────────   █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█
+                                                                                         ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀
+                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+
+                                                                                        LAB-OK
+
+                                                                                        master
+                                                                                        ~/proj
+
+                                                                                        ◇ lab via lab
+                                           ╭────────────────────────────────╮             0% (2) $0.00
+                                           │                                │
+                                           │ Are you sure you want to quit? │           Modified Files ──────────────
+                                           │                                │
+                                           │         Yep!       Nope        │           None
+                                           │                                │
+                                           │  To quit without confirmation  │           LSPs ────────────────────────
+                                           │       press ctrl+c twice.      │
+                                           │                                │           None
+                                           ╰────────────────────────────────╯
+                                                                                        MCPs ────────────────────────
+
+                                                                                        None
+
+                                                                                        Skills ──────────────────────
+
+                                                                                        ● crush-config
+                                                                                        ● crush-hooks
+                                                                                        ● jq
+   > Ready!
+ :::
+ :::
+
+  ▼ NORMAL   tab focus chat • shift+tab mode • / or ctrl+p commands • ctrl+l models …
+

@@ -176,7 +176,17 @@ func Derive(in Input) Decision {
 		return Decision{Status: session.StatusWaiting, Applied: true}
 
 	case "dead":
-		if !fresh || session.HookDeadNotOwnProcess(in.InstanceID, in.Hook.Status, in.Hook.UpdatedAt) {
+		if !fresh {
+			return keep
+		}
+		if session.HookDeadNotOwnProcess(in.InstanceID, in.Hook.Status, in.Hook.UpdatedAt) {
+			// Not this process's exit, but the turn it carried
+			// (PriorWaitingAt) is still evidence: unseen, a ready pane
+			// reads waiting, not idle.
+			if in.PriorStatus == session.StatusIdle && !in.Acknowledged &&
+				!in.Hook.PriorWaitingAt.IsZero() && !session.IsCodexCompatible(in.Tool) {
+				return Decision{Status: session.StatusWaiting, Applied: true}
+			}
 			return keep
 		}
 		return Decision{Status: session.StatusError, Applied: true}

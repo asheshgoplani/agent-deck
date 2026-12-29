@@ -446,3 +446,41 @@ func TestCommitShortWriteAndSyncFailureAreRolledBack(t *testing.T) {
 		_ = b2.Close()
 	}
 }
+
+// A rotation can replace an empty active segment with another empty one.
+// Even with identical size and mtime, the newly sealed frames must arrive.
+func TestIdleFollowerSeesEmptyToEmptyRotation(t *testing.T) {
+	dir := t.TempDir()
+	w, err := OpenAt(dir, Options{MaxSegmentBytes: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	r, err := OpenAt(dir, Options{ReadOnly: true, KeepCorrupt: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	path := filepath.Join(dir, activeSegmentName)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := r.Subscribe(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * pollInterval)
+	commitN(t, w, 1)
+	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case frame := <-sub.Frames():
+		if frame.Cursor != 1 {
+			t.Fatalf("got cursor %d, want 1 (err %v)", frame.Cursor, sub.Err())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("idle follower missed rotation")
+	}
+}

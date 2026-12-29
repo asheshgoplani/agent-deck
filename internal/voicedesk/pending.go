@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Confirm windows (CONTRACT.md section 4 rule 3).
@@ -52,22 +54,50 @@ type Pending struct {
 	Hash      string      `json:"hash"`
 }
 
+func writeBindingField(h io.Writer, s string) {
+	fmt.Fprintf(h, "%d:%s\x00", len(s), s)
+}
+
 func (p Pending) binding() string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00%s\x00", p.Token, p.Profile, p.Kind, p.Action, p.Intent)
+	writeBindingField(h, p.Token)
+	writeBindingField(h, p.Profile)
+	writeBindingField(h, p.Kind)
+	writeBindingField(h, p.Action)
+	writeBindingField(h, p.Intent)
 	if p.Target != nil {
-		fmt.Fprintf(h, "%s\x00%s\x00%s\x00", p.Target.ID, p.Target.Host, p.Target.Profile)
+		fmt.Fprint(h, "target:1\x00")
+		writeBindingField(h, p.Target.ID)
+		writeBindingField(h, p.Target.Host)
+		writeBindingField(h, p.Target.Profile)
+	} else {
+		fmt.Fprint(h, "target:0\x00")
 	}
+	fmt.Fprintf(h, "choices:%d\x00", len(p.Choices))
 	for _, c := range p.Choices {
-		fmt.Fprintf(h, "%s\x00%s\x00%s\x00", c.ID, c.Host, c.Profile)
+		writeBindingField(h, c.ID)
+		writeBindingField(h, c.Host)
+		writeBindingField(h, c.Profile)
 	}
+	fmt.Fprintf(h, "targets:%d\x00", len(p.Targets))
 	for _, c := range p.Targets {
-		fmt.Fprintf(h, "t%s\x00%s\x00%s\x00", c.ID, c.Host, c.Profile)
+		writeBindingField(h, c.ID)
+		writeBindingField(h, c.Host)
+		writeBindingField(h, c.Profile)
 	}
 	if p.Launch != nil {
-		fmt.Fprintf(h, "l%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00", p.Launch.Title, p.Launch.Group, p.Launch.Host, p.Launch.Profile, p.Launch.Path, p.Launch.Tool)
+		fmt.Fprint(h, "launch:1\x00")
+		writeBindingField(h, p.Launch.Title)
+		writeBindingField(h, p.Launch.Group)
+		writeBindingField(h, p.Launch.Host)
+		writeBindingField(h, p.Launch.Profile)
+		writeBindingField(h, p.Launch.Path)
+		writeBindingField(h, p.Launch.Tool)
+	} else {
+		fmt.Fprint(h, "launch:0\x00")
 	}
-	fmt.Fprintf(h, "%s\x00%d\x00%d\x00%d", p.Message, p.Left, p.Retries, p.CreatedAt.UnixNano())
+	writeBindingField(h, p.Message)
+	fmt.Fprintf(h, "%d\x00%d\x00%d", p.Left, p.Retries, p.CreatedAt.UnixNano())
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -162,7 +192,11 @@ func (f FileStore) Put(p Pending) error {
 		os.Remove(tmp.Name())
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return nil
 }
 
 // Take claims the file by renaming it first, so two answers racing for the
@@ -263,7 +297,7 @@ const restartsFile = "recent-restarts"
 func (f FileStore) MarkRestarted(ss []Session, at time.Time) {
 	keep := f.readRestarts(at.Add(-RecentRestartWindow))
 	for _, s := range ss {
-		if s.ID == "" || strings.ContainsAny(s.ID+s.Host, " \n") {
+		if s.ID == "" || strings.IndexFunc(s.ID, unicode.IsSpace) >= 0 || strings.IndexFunc(s.Host, unicode.IsSpace) >= 0 {
 			continue
 		}
 		keep = append(keep, restartEntry{at: at, host: s.Host, id: s.ID})

@@ -40,7 +40,7 @@ type codexCell struct {
 // line inside a message). The composer cell therefore also takes in the
 // model/context footer below it, which never carries message text.
 func codexCells(content string) []codexCell {
-	rows := strings.Split(content, "\n")
+	rows := strings.Split(tmux.CodexPlainComposer(content), "\n")
 	var cells []codexCell
 	for i := 0; i < len(rows); i++ {
 		if !strings.HasPrefix(rows[i], codexPromptGlyph) {
