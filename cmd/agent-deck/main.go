@@ -3131,11 +3131,12 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 	}
 
 	// Validate the selected slot before account-dependent loadout or registration.
+	var accountNote string
 	newInstance.Account = selectedAccount
 	// #2895: no --account or AGENTDECK_ACCOUNT → [claude].default_account.
 	// Not for --ssh: the slot names a config_dir on this machine.
 	if newInstance.Account == "" && *sshHost == "" {
-		newInstance.Account, _ = defaultCLIAccountSlot(newInstance, parentInstance, instances)
+		newInstance.Account, accountNote = defaultCLIAccountSlot(newInstance, parentInstance, instances)
 	}
 	if err := newInstance.ValidateAccount(); err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
@@ -3393,6 +3394,13 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 		// Say so explicitly rather than leaving a caller to infer it from
 		// the absence of any start-related field.
 		"started": false,
+	}
+	if accountNote != "" {
+		jsonData["account_note"] = accountNote
+		jsonData["account"] = newInstance.Account
+		if !*jsonOutput && !quietMode {
+			fmt.Fprintln(os.Stderr, accountNote)
+		}
 	}
 	if sessionCommandInput != "" {
 		jsonData["command"] = sessionCommandInput

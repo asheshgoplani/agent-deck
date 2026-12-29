@@ -152,7 +152,13 @@ func NewSessionAccountChoice(cfg *UserConfig, groupPath string, parent *Instance
 		if AmbientClaudeConfigDir() != "" {
 			return "", ""
 		}
-		return pickAutoAccount(cfg, instances, time.Now())
+		account, note := pickAutoAccount(cfg, instances, time.Now())
+		if account == "" {
+			if fallback, err := ResolveNewSessionAccount(cfg, "claude", groupPath, parent); err == nil && fallback != "" {
+				return fallback, "auto: no eligible reading, using login fallback"
+			}
+		}
+		return account, note
 	}
 	if !slices.Contains(ConfiguredAccountNames(cfg), account) {
 		sessionLog.Warn("default_account_not_configured", slog.String("account", account))
@@ -359,13 +365,11 @@ func ResolveNewSessionAccount(cfg *UserConfig, tool, groupPath string, parent *I
 	if tool != "claude" {
 		return "", nil
 	}
-	// Auto was already offered by the picker or CLI. Preserve inherit on
-	// manual selection and when the cache had no eligible reading.
-	if AutoAccountEnabled(cfg) {
-		return "", nil
-	}
-	if account := DefaultAccountForNewSession(cfg, groupPath, parent); account != "" {
-		return account, nil
+	// Do not rerun auto without the picker’s session block list.
+	if !AutoAccountEnabled(cfg) {
+		if account := DefaultAccountForNewSession(cfg, groupPath, parent); account != "" {
+			return account, nil
+		}
 	}
 	probe := &Instance{Tool: "claude", GroupPath: groupPath}
 	if parent != nil && parent.IsConductor {

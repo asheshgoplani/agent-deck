@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -50,16 +51,6 @@ func accountDir(dir string) string {
 	return filepath.Clean(dir)
 }
 
-func autoWindow(w quota.Window, now time.Time) (float64, string) {
-	if w.Kind == "" {
-		return 0, "?"
-	}
-	if w.Expired(now) {
-		return 0, "0%"
-	}
-	return w.UsedPercentage, fmt.Sprintf("%.0f%%", w.UsedPercentage)
-}
-
 func pickAutoAccount(cfg *UserConfig, instances []*Instance, now time.Time) (string, string) {
 	var blocked map[string]bool
 	best, score, note := "", 100.0, "auto: no usage data yet, using inherit"
@@ -68,8 +59,17 @@ func pickAutoAccount(cfg *UserConfig, instances []*Instance, now time.Time) (str
 		if err != nil {
 			continue
 		}
-		entry := loadAccountUsage(store, name)
-		if !entry.usage.FiveHour.Known && !entry.usage.SevenDay.Known {
+		usage := loadAccountUsage(store, name).at(now)
+		if !usage.FiveHour.Known || !usage.SevenDay.Known || AccountUsageStale(usage.HasUpdatedAt, usage.UpdatedAt, now) || usage.UpdatedAt.After(now) {
+			continue
+		}
+		// A usage cache may outlive the account. Check metadata only.
+		dir := cfg.GetProfileClaudeConfigDir(name)
+		if dir == "" {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(dir, credentialsFileName))
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			continue
 		}
 		if best == "" {
@@ -82,13 +82,15 @@ func pickAutoAccount(cfg *UserConfig, instances []*Instance, now time.Time) (str
 		if len(blocked) > 0 && blocked[accountDir(cfg.GetProfileClaudeConfigDir(name))] {
 			continue
 		}
-		h, hs := autoWindow(entry.fiveHour, now)
-		d, ds := autoWindow(entry.sevenDay, now)
+		h, d := usage.FiveHour.Percent, usage.SevenDay.Percent
+		if h < 0 || d < 0 {
+			continue
+		}
 		used := max(h, d)
 		if used >= 100 || used > score || (used == score && cfg.profileOrder[name] >= cfg.profileOrder[best]) {
 			continue
 		}
-		best, score, note = name, used, fmt.Sprintf("auto · 5h %s, 7d %s", hs, ds)
+		best, score, note = name, used, fmt.Sprintf("auto · 5h %.0f%%, 7d %.0f%%", h, d)
 	}
 	return best, note
 }

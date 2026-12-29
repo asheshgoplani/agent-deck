@@ -1,6 +1,8 @@
 package session
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -8,12 +10,19 @@ import (
 )
 
 func TestAutoAccountForNewSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	isolateConfigHomeXDG(t)
 	newAccountUsageTestHome(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	cfg := &UserConfig{Claude: ClaudeSettings{DefaultAccount: "auto"}, Profiles: map[string]ProfileSettings{
 		"ai":   {Claude: ProfileClaudeSettings{ConfigDir: t.TempDir()}},
 		"work": {Claude: ProfileClaudeSettings{ConfigDir: t.TempDir()}},
 	}}
+	for _, profile := range cfg.Profiles {
+		if err := os.WriteFile(filepath.Join(profile.Claude.ConfigDir, credentialsFileName), []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	check := func(want string) {
 		t.Helper()
 		if got := DefaultAccountForNewSession(cfg, "", nil); got != want {
@@ -36,7 +45,7 @@ func TestAutoAccountForNewSession(t *testing.T) {
 	check("")
 	past := time.Now().Add(-time.Hour).Unix()
 	set("work", 100, 35, &past)
-	check("work")
+	check("")
 	cfg.Groups = map[string]GroupSettings{"ops": {Claude: GroupClaudeSettings{ConfigDir: t.TempDir()}}}
 	if got := DefaultAccountForNewSession(cfg, "ops/app", nil); got != "" {
 		t.Errorf("overrode group with %q", got)
@@ -54,11 +63,16 @@ func TestAutoAccountBlock(t *testing.T) {
 		"ai":   {Claude: ProfileClaudeSettings{ConfigDir: t.TempDir()}},
 		"work": {Claude: ProfileClaudeSettings{ConfigDir: t.TempDir()}},
 	}}
+	for _, profile := range cfg.Profiles {
+		if err := os.WriteFile(filepath.Join(profile.Claude.ConfigDir, credentialsFileName), []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := SaveUserConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
 	for name, pct := range map[string]float64{"ai": 25, "work": 10} {
-		saveClaudeSnapshot(t, name, quota.Snapshot{UpdatedAt: time.Now().Unix(), Windows: []quota.Window{{Kind: quota.WindowFiveHour, UsedPercentage: pct}}})
+		saveClaudeSnapshot(t, name, quota.Snapshot{UpdatedAt: time.Now().Unix(), Windows: []quota.Window{{Kind: quota.WindowFiveHour, UsedPercentage: pct}, {Kind: quota.WindowSevenDay, UsedPercentage: pct}}})
 	}
 	inst := &Instance{Tool: "claude", Status: StatusRunning, Account: "work", ClaudeSessionID: "id", usageLimitSessionID: "id", lastUsageLimitScanAt: time.Now(), usageLimitedCached: true, usageLimitVerdict: limitVerdict{Kind: SubstateAccountBlocked}}
 	if got, _ := NewSessionAccountChoice(cfg, "", nil, []*Instance{inst}); got != "ai" {

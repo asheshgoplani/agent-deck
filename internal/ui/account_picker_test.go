@@ -817,6 +817,15 @@ func TestAutoAccountDialog(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	withDefaultAccountConfig(t, "auto", nil, "ai", "work")
+	for _, name := range []string{".claude", ".claude-work"} {
+		dir := filepath.Join(os.Getenv("HOME"), name)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	d := NewNewDialog()
 	d.SetDefaultTool("claude")
 	d.SetSize(120, 50)

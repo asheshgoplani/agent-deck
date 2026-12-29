@@ -28,11 +28,18 @@ func testClaudeAccountDefault(t *testing.T, setting string) {
 		t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 		// Equal usage must pick work, declared first despite alphabetical order.
 		for _, name := range []string{"ai", "work"} {
+			dir := filepath.Join(home, ".claude-"+name)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
 			store, err := quota.NewStore(name)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := store.Save(quota.Snapshot{ID: quota.ProviderClaude, UpdatedAt: time.Now().Unix(), Windows: []quota.Window{{Kind: quota.WindowFiveHour, UsedPercentage: 20}}}); err != nil {
+			if err := store.Save(quota.Snapshot{ID: quota.ProviderClaude, UpdatedAt: time.Now().Unix(), Windows: []quota.Window{{Kind: quota.WindowFiveHour, UsedPercentage: 20}, {Kind: quota.WindowSevenDay, UsedPercentage: 20}}}); err != nil {
 				t.Fatal(err)
 			}
 		}
