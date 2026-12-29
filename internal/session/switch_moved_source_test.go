@@ -1,6 +1,8 @@
 package session
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -102,4 +104,61 @@ func TestSwitchTranscriptMovedSourceStaleSize(t *testing.T) {
 	live := f.write(t, "old", f.keys[0], keysSID, body)
 	_, err := readRefreshTranscript(TranscriptCandidate{Path: live, Size: int64(len(body) + 1)})
 	require.Error(t, err)
+}
+
+func TestSwitchMovedRollbackAndSharing(t *testing.T) {
+	for _, mode := range []string{"shared", "flush conflict", "start failure"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newSwitchKeysFixture(t)
+			short := transcriptBody(keysSID, octOne, 1, "first")
+			full := short + transcriptBody(keysSID, octTwo, 1, "second")
+			live := f.write(t, "old", f.keys[0], keysSID, full)
+			root := filepath.Join(f.home, ".claude-old", "projects")
+			if mode == "shared" {
+				for _, account := range []string{"work", "personal"} {
+					dir := filepath.Join(f.home, ".claude-"+account)
+					require.NoError(t, os.MkdirAll(dir, 0700))
+					require.NoError(t, os.Symlink(root, filepath.Join(dir, "projects")))
+				}
+			} else {
+				f.write(t, "personal", f.keys[0], keysSID, short)
+			}
+			if mode == "flush conflict" {
+				f.write(t, "work", f.keys[0], keysSID, full)
+			}
+			inst, storage := f.instance(t, keysSID)
+			saved := nativeSwitchLiveOffAccount
+			t.Cleanup(func() { nativeSwitchLiveOffAccount = saved })
+			running := true
+			nativeSwitchRunning = func(*Instance) bool { return running }
+			nativeSwitchLiveOffAccount = func(*Instance, string) string {
+				if running {
+					return filepath.Dir(root)
+				}
+				return ""
+			}
+			nativeSwitchStop = func(*Instance) error {
+				running = false
+				if mode == "flush conflict" {
+					full += transcriptBody(keysSID, octTwo, 1, "flush")
+					f.write(t, "old", f.keys[0], keysSID, full)
+				}
+				return nil
+			}
+			nativeSwitchStart = func(i *Instance) error {
+				if i.Account == "personal" {
+					t.Error("restarted on stale source")
+				}
+				return errors.New("start failed")
+			}
+			_, err := SwitchAccount(f.cfg, inst, "work", AccountSwitchOptions{Storage: storage, NoRestart: mode != "start failure"})
+			require.Equal(t, full, readFile(t, live))
+			if mode == "shared" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, root)
+			require.ErrorContains(t, err, filepath.Join(f.home, ".claude-personal"))
+		})
+	}
 }

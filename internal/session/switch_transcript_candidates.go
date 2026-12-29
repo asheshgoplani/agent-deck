@@ -412,9 +412,25 @@ func (m *movedClaudeSource) selectCopy(inst *Instance, sourceDir, targetDir stri
 	if len(files) == 0 {
 		return nil, fmt.Errorf("missing running transcript %s under %s", m.id, m.root)
 	}
-	for _, dir := range []string{sourceDir, targetDir} {
+	// A projects link shared with the captured live store is already
+	// accounted for. Never install through it or follow links below it.
+	choice := &TranscriptChoice{}
+	if claudeProjectsRoot(ExpandPath(targetDir)) == m.root {
+		choice.SharedProjectsRoot = m.root
+		choice.sharedProjectsInfo, err = os.Stat(m.root)
+		if err != nil {
+			return nil, err
+		}
+		for i := range files {
+			files[i].Side = "destination"
+		}
+	}
+	for i, dir := range []string{sourceDir, targetDir} {
+		if (i == 1 && choice.SharedProjectsRoot != "") || (i == 0 && (sourceDir == targetDir || claudeProjectsRoot(ExpandPath(dir)) == m.root)) {
+			continue
+		}
 		side := "source"
-		if dir == targetDir {
+		if i == 1 {
 			side = "destination"
 		}
 		copies, err := claudeTranscriptCopies(dir, keys, m.id, side)
@@ -445,5 +461,6 @@ func (m *movedClaudeSource) selectCopy(inst *Instance, sourceDir, targetDir stri
 		}
 	}
 	m.before = snapshot
-	return &TranscriptChoice{Chosen: chosen, Candidates: files}, nil
+	choice.Chosen, choice.Candidates = chosen, files
+	return choice, nil
 }

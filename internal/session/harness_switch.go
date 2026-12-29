@@ -120,6 +120,8 @@ type switchIdentity struct {
 }
 
 type switchJournal struct {
+	// Only this transaction knows the running store before stop.
+	movedStopReason   string
 	Version           int            `json:"version"`
 	OperationID       string         `json:"operation_id"`
 	State             string         `json:"state"`
@@ -389,6 +391,9 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 		}
 	}
 
+	if moved != nil {
+		j.movedStopReason = fmt.Sprintf("source left stopped to avoid resuming a stale transcript; compare %s and %s", moved.root, filepath.Join(ExpandPath(sourceDir), "projects"))
+	}
 	if wasRunning && nativeSwitchRunning(inst) {
 		if err := nativeSwitchStop(inst); err != nil {
 			return switchFailedNative(journalPath, j, fmt.Errorf("stop source before install: %w", err))
@@ -546,10 +551,16 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 			inst.Account = oldAccount
 			if restoreErr := revertNativeSwitchStorage(opts.Storage, inst, storageAcknowledged, j.Target, j.Source, prevLimit); restoreErr != nil {
 				j.Failure = fmt.Sprintf("target start failed: %v; persisted account restore failed: %v", err, restoreErr)
+			} else if moved != nil {
+				j.Failure = fmt.Sprintf("target start failed: %v", err)
 			} else if restartErr := startNativeSwitchInstance(inst); restartErr != nil {
 				j.Failure = fmt.Sprintf("target start failed: %v; source rollback failed: %v", err, restartErr)
 			} else {
 				j.Failure = "target start failed; source account restored"
+			}
+			if moved != nil {
+				j.Failure += "; " + j.movedStopReason
+				err = fmt.Errorf("%w; %s", err, j.movedStopReason)
 			}
 			j.State, j.UpdatedAt = switchFailed, time.Now()
 			_ = writeSwitchJournal(journalPath, j)
@@ -1087,7 +1098,9 @@ func switchFailedAfterStop(path string, j *switchJournal, inst *Instance, wasRun
 	// restarting is conditional on a source that was running before the switch.
 	restoreSwitchIdentity(inst, j.Source, j.Source.Command)
 	var restoreErr error
-	if wasRunning {
+	if j.movedStopReason != "" {
+		cause = fmt.Errorf("%w; %s", cause, j.movedStopReason)
+	} else if wasRunning {
 		restoreErr = startNativeSwitchInstance(inst)
 	}
 	j.State, j.Failure, j.UpdatedAt = switchFailed, cause.Error(), time.Now()
