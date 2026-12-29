@@ -12,8 +12,9 @@ import (
 
 // Resolve existing links even when the last components are absent.
 func physicalPath(path string) (string, error) {
-	if path != "/" {
-		path = strings.TrimRight(path, "/")
+	path = strings.TrimRight(path, "/")
+	if path == "" {
+		return "/", nil
 	}
 	var tail string
 	for {

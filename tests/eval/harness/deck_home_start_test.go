@@ -19,6 +19,11 @@ func TestSeparateDeckStartup(t *testing.T) {
 		want       string
 	}{
 		{"socket alias", "deck", []string{"add", "-socket-name=outside"}, "not supported with AGENT_DECK_HOME yet"},
+		{"unknown flag", "deck", []string{"--bogus"}, "unknown"},
+		{"group update", "deck", []string{"-g", "example", "update", "--help"}, "not supported with AGENT_DECK_HOME yet"},
+		{"update", "deck", []string{"update", "--help"}, "not supported with AGENT_DECK_HOME yet"},
+		{"sandbox", "deck", []string{"add", "--sandbox", "--help"}, "not supported with AGENT_DECK_HOME yet"},
+		{"ssh", "deck", []string{"add", "--ssh=example", "--help"}, "not supported with AGENT_DECK_HOME yet"},
 		{"unknown", "deck", []string{"nonexistent-command"}, "unknown command"},
 		{"relative", "relative", []string{"status", "--json"}, "absolute"},
 		{"nested", "missing/deck", []string{"status", "--json"}, "AGENT_DECK_HOME"},
@@ -74,9 +79,9 @@ func TestSeparateDeckInformation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, arg := range []string{"help", "--help", "version", "--version"} {
+	for _, arg := range []string{"help", "--help", "version", "--version", "status --help"} {
 		home := t.TempDir()
-		cmd := exec.CommandContext(t.Context(), bin, arg)
+		cmd := exec.CommandContext(t.Context(), bin, strings.Fields(arg)...)
 		cmd.Dir = home
 		cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "AGENT_DECK_HOME=" + filepath.Join(home, "absent"), "AGENTDECK_SKIP_UPDATE_CHECK=1"}
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -84,6 +89,35 @@ func TestSeparateDeckInformation(t *testing.T) {
 		}
 		if files, err := os.ReadDir(home); err != nil || len(files) != 0 {
 			t.Errorf("%s changed home: %v %v", arg, files, err)
+		}
+	}
+}
+
+func TestSeparateDeckUnsupportedConfig(t *testing.T) {
+	bin, err := buildAgentDeck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range []string{"[tmux]\nlaunch_as='service'", "[tmux]\nsocket_name='test'", "[instances]\ndashboard_in_tmux=true", ""} {
+		home := t.TempDir()
+		root := filepath.Join(home, "deck")
+		if err := os.Mkdir(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "config.toml"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), bin, "status", "--json")
+		cmd.Dir = home
+		cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "AGENT_DECK_HOME=" + root, "AGENTDECK_SKIP_UPDATE_CHECK=1"}
+		if data == "" {
+			cmd.Env = append(cmd.Env, "AGENT_DECK_DASHBOARD_HOSTED=1")
+		}
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "not supported with AGENT_DECK_HOME yet") {
+			t.Errorf("%q: %v %.140s", data, err, out)
+		}
+		if files, err := os.ReadDir(root); err != nil || len(files) != 1 {
+			t.Errorf("%q changed deck: %v %v", data, files, err)
 		}
 	}
 }

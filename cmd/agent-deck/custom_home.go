@@ -23,13 +23,17 @@ func prepareCustomHome(raw []string) error {
 	if os.Getenv(dashboardHostedEnv) != "" {
 		return fmt.Errorf("hosted dashboard %s", homeUnsupported)
 	}
+	if len(args) > 0 && !commandRegistry[args[0]] {
+		_, args = extractGroupFlag(args)
+		_, args = extractSelectFlag(args)
+	}
 	if len(args) > 0 {
 		switch args[0] {
 		case "help", "--help", "-h", "version", "--version", "-v":
 			if !filepath.IsAbs(os.Getenv(agentpaths.HomeEnv)) {
 				return fmt.Errorf("AGENT_DECK_HOME must be absolute. Set it with export AGENT_DECK_HOME=\"$HOME/my-deck\"")
 			}
-			if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+			if isHelpArg(args[0]) {
 				printHelp()
 			} else if len(args) > 1 && args[1] == "--json" {
 				writeVersionJSONWith(os.Stdout, Version, func(string) (*update.UpdateInfo, error) { return nil, nil })
@@ -41,7 +45,7 @@ func prepareCustomHome(raw []string) error {
 			return fmt.Errorf("%s is %s", args[0], homeUnsupported)
 		}
 	}
-	if len(args) > 0 && !commandRegistry[args[0]] && !strings.HasPrefix(args[0], "-") {
+	if len(args) > 0 && !commandRegistry[args[0]] {
 		return fmt.Errorf("unknown command %q", args[0])
 	}
 	create := true
@@ -58,6 +62,14 @@ func prepareCustomHome(raw []string) error {
 		}
 	}
 	if err := agentpaths.PrepareHome(create); err != nil {
+		if os.IsNotExist(err) && len(args) > 1 && (args[1] == "--help" || args[1] == "-h") {
+			if args[0] == "status" {
+				handleStatus("", []string{"--help"})
+			} else {
+				printHelp()
+			}
+			os.Exit(0)
+		}
 		return fmt.Errorf("AGENT_DECK_HOME %v. Choose a separate folder with export AGENT_DECK_HOME=\"$HOME/my-deck\"", err)
 	}
 	cfg, err := session.LoadUserConfig()

@@ -220,3 +220,12 @@ func TestHomeOverrideSocketLength(t *testing.T) {
 		t.Fatal("socket too long for macOS")
 	}
 }
+
+func TestHomeOverrideRootSlashes(t *testing.T) {
+	setupHome(t)
+	t.Chdir(t.TempDir())
+	t.Setenv(HomeEnv, "///")
+	if err := PrepareHome(true); err == nil {
+		t.Fatal("root resolved to working directory")
+	}
+}
