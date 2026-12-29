@@ -140,8 +140,8 @@ func pollSnapshotFreshLocked(socket string, notBefore time.Time) bool {
 //
 // An error means nothing was published by this call: errPollSnapshotShape
 // for output the parser does not recognise (the caller should fall back to
-// the separate listings) or the tmux error (the caches were invalidated, as
-// a failed single listing does, and the caller should not retry).
+// the separate listings) or the tmux error. An ambiguous refusal leaves
+// the last successful listing to expire. Other failures clear the caches.
 func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 	socket := DefaultSocketName()
 	pollSnapshotMu.Lock()
@@ -176,20 +176,19 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 	cancel()
 
 	var windowsOut, panesOut, clientsOut string
+	refused := err != nil && !timedOut && noteNoServer(socket, err)
 	switch {
-	case err != nil && !timedOut && isEmptyTmuxServerResult(err):
+	case err != nil && !timedOut && !refused && isEmptyTmuxServerResult(err):
 		// No server, or a server with no sessions: an authoritative empty
 		// listing, exactly as the single listings treat it.
-		noteNoServer(socket, err)
 	case err != nil:
-		if !timedOut {
-			noteNoServer(socket, err)
-		}
 		statusLog.Debug("poll_snapshot_failed", "error", err)
 		forgetPollSnapshotLocked()
 		pollSnapshotFailSocket, pollSnapshotFailStart, pollSnapshotFailErr = socket, start, err
-		invalidateSessionAndPaneCaches()
-		invalidateWindowCache()
+		if !refused {
+			invalidateSessionAndPaneCaches()
+			invalidateWindowCache()
+		}
 		return err
 	default:
 		sections := splitCaptureBatch(string(out), marker, 3)
@@ -207,6 +206,7 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 
 	if !mergeAndPublishSocketPaneCachesWith(map[string]SocketPaneRefreshResult{
 		socket: {
+			observedAt:       start,
 			Sessions:         sessions,
 			Panes:            panes,
 			WindowTools:      tools,

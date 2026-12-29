@@ -1,6 +1,10 @@
 package send
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
+)
 
 // Codex composer introspection for the composer-draft guard (issues #1409,
 // #2536).
@@ -43,6 +47,7 @@ func CodexComposerInput(raw string, strip func(string) string) (input string, co
 
 func codexComposer(raw string, strip func(string) string, inputOnly bool) (string, bool) {
 	strip = orIdentity(strip)
+	raw = tmux.CodexPlainComposer(raw)
 	rawRows := strings.Split(raw, "\n")
 	rows := strings.Split(strip(raw), "\n")
 

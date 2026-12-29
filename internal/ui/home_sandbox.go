@@ -76,6 +76,7 @@ func (h *Home) submitNewDialogWhere(where whereChoice) tea.Cmd {
 		h.newDialog.SetError(optsErr)
 		return nil
 	}
+	h.newDialog.KeepCommandForNextOpen()
 	h.newDialog.Hide()
 	h.clearError()
 	if where.kind == whereRemote {

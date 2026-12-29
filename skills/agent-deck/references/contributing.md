@@ -3,10 +3,10 @@
 > Part of the agent-deck skill. Read this when working on the agent-deck repository
 > itself: fixing, adding or reviewing something in its code or docs, opening a PR, or
 > answering a bot or review verdict on one. It is the one checklist for a contributor's
-> agent. [AGENTS.md](../../../AGENTS.md) at the repo root is the single source of facts
+> agent. [AGENTS.md](https://github.com/asheshgoplani/agent-deck/blob/main/AGENTS.md) at the repo root is the single source of facts
 > (commands, CI, conventions, house rules); this page links to it instead of repeating it.
 
-The repo's PR checks, the field contract in [.github/INTAKE.md](../../../.github/INTAKE.md)
+The repo's PR checks, the field contract in [.github/INTAKE.md](https://github.com/asheshgoplani/agent-deck/blob/main/.github/INTAKE.md)
 and the maintainer's review (correctness, security, fit, intent) are one spec read from
 the receiving side. This checklist is the same spec read from the sending side. Every
 check, with the exact fix for each failure, is in
@@ -96,8 +96,8 @@ that section blank. It is the one signal nothing else can fake.
 - Search open issues and open PRs for the same problem. If a PR already exists, help
   there instead of opening a second one.
 - Comment on the issue that you are taking it, and wait a moment for an answer. The rules
-  are in [AGENTS.md: Before you start](../../../AGENTS.md#before-you-start-claim-or-discuss)
-  and [Do not touch without asking first](../../../AGENTS.md#do-not-touch-without-asking-first-in-the-issue-and-wait-for-a-yes-before-the-pr).
+  are in [AGENTS.md: Before you start](https://github.com/asheshgoplani/agent-deck/blob/main/AGENTS.md#before-you-start-claim-or-discuss)
+  and [Do not touch without asking first](https://github.com/asheshgoplani/agent-deck/blob/main/AGENTS.md#do-not-touch-without-asking-first-in-the-issue-and-wait-for-a-yes-before-the-pr).
 - Check scope before spending effort. agent-deck holds a lean-scope line: no net-new
   tool adapters or bolt-on UIs without demonstrated demand. A new integration surface
   needs a Discussion and a yes before you build it.
@@ -109,7 +109,7 @@ that section blank. It is the one signal nothing else can fake.
 ## 3. Keep it small, or agree the shape first
 
 One problem per PR, no drive-by churn. Branch from `main` as `fix/...`, `feature/...` or
-`docs/...` (see [AGENTS.md: Pull request](../../../AGENTS.md#pull-request)).
+`docs/...` (see [AGENTS.md: Pull request](https://github.com/asheshgoplani/agent-deck/blob/main/AGENTS.md#pull-request)).
 
 The size rule the `pr-check` bot applies:
 
@@ -139,7 +139,7 @@ harness and try again.
 ### Red, then green
 
 Turn the reproduction into a regression test and watch it fail on the unfixed code, then
-make the smallest fix (the rule is in [AGENTS.md: Conventions](../../../AGENTS.md#conventions)).
+make the smallest fix (the rule is in [AGENTS.md: Conventions](https://github.com/asheshgoplani/agent-deck/blob/main/AGENTS.md#conventions)).
 Say `fixed` only when the same reproduction passes on the fixed build and the test fails
 on the affected build and passes on the fixed one. Keep all four receipts and the
 `result.json` from [repro-contract.md](repro-contract.md).
@@ -178,7 +178,7 @@ While implementing:
   hit). A test that calls a function your fix adds does not build on the base, so it can
   never be red there.
 - **Advisory.** A `## Siblings` section with `grep: <regexp>` lines lists the other places
-  the same pattern lives ([AGENTS.md: Review rules](../../../AGENTS.md#review-rules-bug-classes-that-keep-coming-back),
+  the same pattern lives ([AGENTS.md: Review rules](https://github.com/asheshgoplani/agent-deck/blob/main/AGENTS.md#review-rules-bug-classes-that-keep-coming-back),
   rule 1). The gate warns about files it finds that the section does not name.
 - **`base-red-exempt`.** This label skips the gate. It counts only when a maintainer
   (admin or maintain permission) adds it; the log names who. Do not ask for it to get
@@ -189,15 +189,15 @@ While implementing:
 ### Check your diff against the four review rules
 
 Before running anything, reread your diff against
-[AGENTS.md: Review rules](../../../AGENTS.md#review-rules-bug-classes-that-keep-coming-back):
+[AGENTS.md: Review rules](https://github.com/asheshgoplani/agent-deck/blob/main/AGENTS.md#review-rules-bug-classes-that-keep-coming-back):
 fix the siblings, resolve the profile first, no byte cuts on display text, join what you
 start. These bug classes keep coming back and review checks for each one.
 
 ## 5. Run the checks until green
 
 Never run `go test` on your host. The container rule and the commands are in
-[AGENTS.md: Safety rule](../../../AGENTS.md#safety-rule-tests-never-touch-a-real-home-or-your-tmux-server)
-and [Build and check exactly as CI does](../../../AGENTS.md#build-and-check-exactly-as-ci-does).
+[AGENTS.md: Safety rule](https://github.com/asheshgoplani/agent-deck/blob/main/AGENTS.md#safety-rule-tests-never-touch-a-real-home-or-your-tmux-server)
+and [Build and check exactly as CI does](https://github.com/asheshgoplani/agent-deck/blob/main/AGENTS.md#build-and-check-exactly-as-ci-does).
 With a PR body draft in a file (step 6), the pre-open loop is:
 
 1. Run `self-check.sh pr-body.md` on the host (add `FULL_TESTS=1` for every package,
@@ -232,7 +232,7 @@ Never run `make test`, `make ci` or the lefthook `pre-push` hook on a host: all 
 ## 6. Fill the PR body with `self-check.sh --pr-body`
 
 The required headings, disclosure, intent, checklist and marker rules are in
-[AGENTS.md: Pull request](../../../AGENTS.md#pull-request); a complete passing body is
+[AGENTS.md: Pull request](https://github.com/asheshgoplani/agent-deck/blob/main/AGENTS.md#pull-request); a complete passing body is
 [contributing-pr-body-template.md](contributing-pr-body-template.md).
 
 `self-check.sh --pr-body pr-body.md` creates the draft from the PR template when it is

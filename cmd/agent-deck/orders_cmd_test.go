@@ -149,9 +149,16 @@ func TestParseOrderSendJSON_MutedIsNotDelivered(t *testing.T) {
 		`{"success":true,"skipped":true}`: false,
 		`{"success":true}`:                true,
 		``:                                true,
+		// Typed, not confirmed: a retry could double it.
+		`{"success":true,"delivery":"delivered","submitted":false,"confirmation":"unknown"}`:     true,
+		`{"success":true,"delivery":"queued_socket","submitted":false,"confirmation":"unknown"}`: true,
 	} {
-		if got := parseOrderSendJSON([]byte(in)).Delivered; got != want {
-			t.Errorf("%q: delivered=%v want %v", in, got, want)
+		got := parseOrderSendJSON([]byte(in))
+		if got.Delivered != want {
+			t.Errorf("%q: delivered=%v want %v", in, got.Delivered, want)
+		}
+		if got.Unclear != (in == "") {
+			t.Errorf("%q: unclear=%v", in, got.Unclear)
 		}
 	}
 }

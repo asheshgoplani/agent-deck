@@ -47,3 +47,75 @@ export function shouldReattach(prev, next, halted) {
   if (next.started !== prev.started) return true
   return isLiveStatus(next.status) && !isLiveStatus(prev.status)
 }
+
+export const WAKE_PONG_TIMEOUT_MS = 4000
+// How long a socket may stay CONNECTING or unattached before a wake replaces
+// it. A remote attach waits on an SSH handshake, so it gets longer.
+export const WAKE_CONNECT_LIMIT_MS = 10000
+export const WAKE_REMOTE_CONNECT_LIMIT_MS = 30000
+
+export function clearTerminalPongTimer(ctx) {
+  if (ctx && ctx.pongTimer) {
+    clearTimeout(ctx.pongTimer)
+    ctx.pongTimer = null
+  }
+}
+
+// wakeTerminalConnection recovers a terminal WebSocket after mobile sleep,
+// network change, or bfcache restore: reconnects immediately if waiting on
+// backoff, or sends a ping with a bounded pong deadline to detect half-open
+// sockets that still report OPEN.
+export function wakeTerminalConnection(
+  ctx,
+  connectWS,
+  { cancelled = false, openState = 1, connectingState = 0, timeoutMs = WAKE_PONG_TIMEOUT_MS, remote = false, now = Date.now() } = {},
+) {
+  if (cancelled || !ctx || !ctx.wsReconnectEnabled) return 'ignored'
+  const reconnectNow = () => {
+    if (ctx.reconnectTimer) {
+      clearTimeout(ctx.reconnectTimer)
+      ctx.reconnectTimer = null
+    }
+    ctx.reconnectAttempt = 0
+    connectWS(true)
+  }
+  // No socket, or one already CLOSING/CLOSED whose close event has not fired
+  // yet (a close handshake can wait ~60s after sleep): replace it now.
+  if (!ctx.ws || (ctx.ws.readyState !== openState && ctx.ws.readyState !== connectingState)) {
+    reconnectNow()
+    return 'reconnecting'
+  }
+  // Do not ping or tear down a socket that is still connecting or completing
+  // its initial attach (for example a remote SSH handshake before the server
+  // starts its WS read loop), unless it has been at it since before the sleep.
+  if (ctx.ws.readyState === connectingState || !ctx.terminalAttached) {
+    const limit = remote ? WAKE_REMOTE_CONNECT_LIMIT_MS : WAKE_CONNECT_LIMIT_MS
+    if (now - (ctx.wsStartedAt || now) < limit) return 'pending'
+    reconnectNow()
+    return 'reconnecting'
+  }
+  const ws = ctx.ws
+  try { ws.send(JSON.stringify({ type: 'ping' })) } catch (_e) {
+    clearTerminalPongTimer(ctx)
+    reconnectNow()
+    return 'reconnecting'
+  }
+  ctx.pingsOutstanding = (ctx.pingsOutstanding || 0) + 1
+  // Each wake ping gets a full deadline (a second wake, e.g. 'online' right
+  // after the screen came on, may follow a network change). TerminalPanel
+  // clears it only when every ping on this socket has its pong. A ping the
+  // server drops (RATE_LIMITED on a remote) costs at most one extra reconnect,
+  // which resets the count.
+  clearTerminalPongTimer(ctx)
+  ctx.pongTimer = setTimeout(() => {
+    ctx.pongTimer = null
+    // On a half-open TCP socket, ws.close() alone waits up to ~60s for a
+    // server Close frame before firing close. Call connectWS(true) directly
+    // so it closes/replaces ctx.ws immediately (the old socket's onWsClose
+    // exits on its ctx.ws !== ws guard).
+    if (ctx.ws === ws && ctx.wsReconnectEnabled) {
+      reconnectNow()
+    }
+  }, timeoutMs)
+  return 'pinged'
+}

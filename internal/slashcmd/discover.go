@@ -142,6 +142,8 @@ func pluginEntries(configDir string) []Entry {
 		source := "plugin:" + plugin
 		out = append(out, commandsIn(filepath.Join(root, "commands"), plugin+":", source)...)
 		out = append(out, skillsIn(filepath.Join(root, "skills"), plugin+":", source)...)
+		// A plugin whose source is its skills folder installs them at the root.
+		out = append(out, skillsIn(root, plugin+":", source)...)
 	}
 	return out
 }

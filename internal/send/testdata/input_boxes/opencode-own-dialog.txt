@@ -1,0 +1,36 @@
+
+  ┃
+  ┃  hello
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 1.5s
+
+
+                        Commands                                         esc
+
+                        Search
+
+                        Suggested
+                        Switch session                              ctrl+x l
+                        New session                                 ctrl+x n
+                        Switch model                                ctrl+x m
+
+                        Prompt
+                        Stash prompt
+                        Skills
+
+                        Session
+                        Open editor                                 ctrl+x e
+                        Move session Move to another project dir
+
+
+
+  ┃
+  ┃  hello there
+  ┃
+  ┃  Build · lab lab
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/lab/homexxxxxxxx/proj                                                   2  ctrl+p commands
+

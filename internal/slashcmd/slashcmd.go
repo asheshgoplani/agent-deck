@@ -118,11 +118,21 @@ type Options struct {
 	Settle   time.Duration // pause after each keystroke before reading
 	DryRun   bool
 	Sleep    func(time.Duration)
+	Now      func() time.Time // clock for deadlines and settle checks; defaults to time.Now
 	// BeforeSubmit, when set, runs right before the Enter that submits the
 	// command, after every preflight check passed (the CLI reads the saved
 	// default model there).
 	BeforeSubmit func()
+	// AgentForeground, when set, runs right before the command is typed and
+	// right before its Enter. An error means Claude no longer owns the pane:
+	// no further key is sent, also no cleanup key.
+	AgentForeground func() error
 }
+
+// modelIdenticalSettle is how long KindModel waits after the picker closes
+// before accepting a session-only result whose transcript looks identical to
+// the pre-submit baseline.
+const modelIdenticalSettle = 1500 * time.Millisecond
 
 func (o *Options) defaults() {
 	if o.Timeout <= 0 {
@@ -139,6 +149,9 @@ func (o *Options) defaults() {
 	}
 	if o.Sleep == nil {
 		o.Sleep = time.Sleep
+	}
+	if o.Now == nil {
+		o.Now = time.Now
 	}
 }
 
@@ -172,14 +185,15 @@ type runner struct {
 	// picked/pickedLabel: "s" sent on that entry. steps bounds the arrow
 	// keys; lastSel/stalled detect a list end that does not wrap; scanning
 	// is the walk down from the top, seen the labels passed (for the error).
-	picked      bool
-	pickedLabel string
-	steps       int
-	lastSel     int
-	stalled     int
-	scanning    bool
-	stableSel   int
-	seen        []string
+	picked         bool
+	pickedLabel    string
+	pickedClosedAt time.Time
+	steps          int
+	lastSel        int
+	stalled        int
+	scanning       bool
+	stableSel      int
+	seen           []string
 }
 
 // Run delivers cmd to the pane and verifies the outcome.
@@ -245,6 +259,9 @@ func (r *runner) run() Result {
 		return r.res
 	}
 
+	if err := r.agentForeground(); err != nil {
+		return r.fail(CodePaneGone, err.Error())
+	}
 	if err := r.p.SendKeys(r.typed()); err != nil {
 		return r.fail(CodeKeys, "typing failed: "+err.Error())
 	}
@@ -270,6 +287,9 @@ func (r *runner) run() Result {
 	if r.opts.BeforeSubmit != nil {
 		r.opts.BeforeSubmit()
 	}
+	if err := r.agentForeground(); err != nil {
+		return r.fail(CodePaneGone, "nothing submitted, the typed text is left in place: "+err.Error())
+	}
 	if err := r.p.SendNamedKey("Enter"); err != nil {
 		return r.fail(CodeKeys, "Enter failed: "+err.Error())
 	}
@@ -277,8 +297,15 @@ func (r *runner) run() Result {
 	return r.verify(baseline)
 }
 
+func (r *runner) agentForeground() error {
+	if r.opts.AgentForeground == nil {
+		return nil
+	}
+	return r.opts.AgentForeground()
+}
+
 func (r *runner) waitReady() (string, send.ComposerReadiness) {
-	deadline := time.Now().Add(r.opts.WaitIdle)
+	deadline := r.opts.Now().Add(r.opts.WaitIdle)
 	for {
 		raw, err := r.p.CapturePaneFresh()
 		var ready send.ComposerReadiness
@@ -287,7 +314,7 @@ func (r *runner) waitReady() (string, send.ComposerReadiness) {
 		} else {
 			ready = send.ClaudeComposerReady(raw)
 		}
-		if ready.Ready || !time.Now().Before(deadline) {
+		if ready.Ready || !r.opts.Now().Before(deadline) {
 			return raw, ready
 		}
 		r.opts.Sleep(r.opts.Poll)
@@ -314,7 +341,7 @@ func preflightMessage(r send.ComposerReadiness) string {
 // removes our own text and refuses.
 func (r *runner) confirmTyped() (Result, bool) {
 	want := send.NormalizePromptText(r.typed())
-	deadline := time.Now().Add(r.opts.TypeWait)
+	deadline := r.opts.Now().Add(r.opts.TypeWait)
 	var input, last string
 	var picker pickerState
 	for {
@@ -330,7 +357,7 @@ func (r *runner) confirmTyped() (Result, bool) {
 			r.step("composer holds exactly the command; picker closed")
 			return Result{}, true
 		}
-		if !time.Now().Before(deadline) {
+		if !r.opts.Now().Before(deadline) {
 			break
 		}
 	}

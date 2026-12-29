@@ -160,7 +160,7 @@ func TestFork_EnvMatchesNormalLaunch(t *testing.T) {
 			if err != nil {
 				t.Fatalf("CreateForkedInstanceForTool: %v", err)
 			}
-			if !strings.Contains(cmdStr, "exec "+stub+" ") {
+			if !strings.Contains(cmdStr, "exec "+claudeExecEnvPrefix(forked)+stub+" ") {
 				t.Fatalf("test setup: fork does not exec the stub:\n%s", cmdStr)
 			}
 			forkEnv := startForEnv(t, forked, dumpDir)

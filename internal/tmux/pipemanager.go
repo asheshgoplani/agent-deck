@@ -94,6 +94,10 @@ func (pm *PipeManager) connect(sessionName, socketName string, tokenHeld bool) e
 		return nil
 	}
 
+	if err := pm.ctx.Err(); err != nil {
+		return fmt.Errorf("pipe manager closed: %w", err)
+	}
+
 	pm.mu.Lock()
 
 	// Already connected and alive?
@@ -145,6 +149,9 @@ func (pm *PipeManager) connect(sessionName, socketName string, tokenHeld bool) e
 
 	// Create new pipe (outside lock since it spawns a process)
 	pipe, err := NewControlPipe(sessionName, socketName)
+	if errors.Is(err, errControlClientsHeld) {
+		return err // the process is leaving; nothing is wrong with the session
+	}
 	if err != nil {
 		pm.budget.failed(sessionName, err)
 		return fmt.Errorf("connect pipe for %s: %w", sessionName, err)
@@ -157,6 +164,12 @@ func (pm *PipeManager) connect(sessionName, socketName string, tokenHeld bool) e
 		pm.mu.Unlock()
 		pipe.Close() // Discard the one we just created
 		return nil
+	}
+	if err := pm.ctx.Err(); err != nil {
+		// Close ran meanwhile and did not see this pipe.
+		pm.mu.Unlock()
+		pipe.Close()
+		return fmt.Errorf("pipe manager closed: %w", err)
 	}
 	pm.pipes[sessionName] = pipe
 	pm.mu.Unlock()
@@ -313,6 +326,7 @@ func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[str
 		// subprocess path). A control client negotiates UTF-8, so TAB would usually
 		// survive here, but the delimiter MUST still match what the parser splits on.
 		// tmux control mode requires the format string double-quoted.
+		started := time.Now()
 		output, err := pipe.SendCommand(`list-windows -a -F "` + tmuxFmt("#{session_name}", "#{window_activity}", "#{window_index}", "#{window_id}", "#{window_name}") + `"`)
 		if err != nil {
 			if firstErr == nil {
@@ -322,6 +336,7 @@ func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[str
 		}
 		listed[pipe.socketName] = true
 		sc, wc := parseListWindowsOutput(output)
+		recordServerListing(pipe.socketName, sc, started, sessionCacheTTL)
 		maps.Copy(sessionCache, sc)
 		maps.Copy(windowCache, wc)
 	}
@@ -367,6 +382,8 @@ func (pm *PipeManager) RefreshAllPaneInfo() (map[string]PaneInfo, map[string]map
 // SocketPaneRefreshResult holds one tmux socket's parsed list-panes snapshot
 // returned by PipeManager.RefreshAllPaneAndActivityBySocket (issue #3419).
 type SocketPaneRefreshResult struct {
+	// Bound the age of this server's evidence even if another pipe stalls.
+	observedAt  time.Time
 	Sessions    map[string]int64
 	Panes       map[string]PaneInfo
 	WindowTools map[string]map[int]string
@@ -449,6 +466,7 @@ func (pm *PipeManager) RefreshAllPaneAndActivityBySocket() (map[string]SocketPan
 	failed := make(map[string]error)
 	cmd := `list-panes -a -F "` + tmuxFmt("#{session_name}", "#{window_activity}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}") + `"`
 	for _, pipe := range pipes {
+		started := time.Now()
 		output, err := pipe.SendCommand(cmd)
 		if err != nil {
 			failed[pipe.socketName] = err
@@ -456,6 +474,7 @@ func (pm *PipeManager) RefreshAllPaneAndActivityBySocket() (map[string]SocketPan
 		}
 		sc, pc, wt := parseListPanesWithActivityOutput(output)
 		bySocket[pipe.socketName] = SocketPaneRefreshResult{
+			observedAt:  started,
 			Sessions:    sc,
 			Panes:       pc,
 			WindowTools: wt,
@@ -524,7 +543,8 @@ func (pm *PipeManager) ConnectedCount() int {
 	return count
 }
 
-// Close shuts down all pipes and cancels the context.
+// Close shuts down all pipes at the same time (controlCloseLimit) and cancels
+// the context, after which Connect starts nothing.
 func (pm *PipeManager) Close() {
 	pm.cancel()
 
@@ -534,10 +554,14 @@ func (pm *PipeManager) Close() {
 	pm.pipes = make(map[string]*ControlPipe)
 	pm.mu.Unlock()
 
+	closers := make([]func(), 0, len(pipes))
 	for name, pipe := range pipes {
-		pipe.Close()
-		pipeLog.Debug("pipe_shutdown", slog.String("session", name))
+		closers = append(closers, func() {
+			pipe.Close()
+			pipeLog.Debug("pipe_shutdown", slog.String("session", name))
+		})
 	}
+	closeTogether(closers)
 }
 
 // SetWindowChangeCallback sets the callback for window add/close events.
@@ -2482,13 +2506,11 @@ func softKillProcessGroup(pgid int, grace time.Duration, stillOurs func() bool) 
 // makes the reconnect loop tear control pipes down for sessions that are
 // alive.
 func tmuxSessionExistsOnSocket(socketName, name string) bool {
-	if hasSessionProvenGone(socketName) {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), hasSessionProbeTimeout)
-	defer cancel()
-	err := commandRun(tmuxExecContext(ctx, socketName, "has-session", "-t", name))
-	return hasSessionProbeAssumesAlive(ctx, socketName, err)
+	// A refused connect to a socket a server still holds is indeterminate
+	// and reads as alive (#3634, refused_socket.go).
+	return probeLivenessOnSocket(socketName, func(ctx context.Context) *exec.Cmd {
+		return tmuxExecContext(ctx, socketName, "has-session", "-t", name)
+	}) != LivenessAbsent
 }
 
 // --- Global singleton ---

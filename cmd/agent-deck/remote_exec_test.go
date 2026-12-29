@@ -108,6 +108,8 @@ func TestRemoteCommandParity(t *testing.T) {
 		{"session", "archive", "missing", "--json"}, {"session", "unarchive", "missing", "--json"},
 		{"session", "fork", "missing", "--json"},
 		{"session", "send-keys", "missing", "--named-key", "Escape", "--json"},
+		{"session", "command", "missing", "/model opus", "--json"},
+		{"session", "command", title, "/model opus", "--json"},
 		{"worktree", "info", "missing", "--json"}, {"mcp", "list", "--json"}, {"mcp", "attach", "missing", "none", "--json"},
 		{"skill", "list", "--json"}, {"skill", "attach", "missing", "none"},
 		{"skill", "detach", "missing", "none"}, {"skill", "attached", "missing", "--json"},
@@ -642,6 +644,124 @@ func TestRemoteCommandArgsSessionSendKeysDoubleDash(t *testing.T) {
 	} {
 		if _, err := remoteCommandArgs(args); err == nil || !strings.Contains(err.Error(), "expects 1 session") {
 			t.Errorf("remoteCommandArgs(%v) error = %v, want one containing %q", args, err, "expects 1 session")
+		}
+	}
+}
+
+// `session command` forwards only session-only /model switches with a closed
+// option set (--json, --timeout, --wait-idle in both dash spellings).
+func TestRemoteCommandArgsSessionCommand(t *testing.T) {
+	accept := [][]string{
+		{"session", "command", "abc", "/model opus"},
+		{"session", "command", "abc", "/model opus", "--json"},
+		{"session", "command", "abc", "/model sonnet", "-json"},
+		{"session", "command", "--json", "abc", "/model haiku"},
+		{"session", "command", "abc", "/model fable", "--timeout", "30s", "--wait-idle", "10s"},
+		{"session", "command", "abc", "/model default", "-timeout", "1m", "-wait-idle", "5s"},
+		{"session", "command", "abc", "/model claude-opus-5-5[1m]", "--timeout=45s", "--wait-idle=0s", "--json"},
+		{"session", "command", "abc", "/model opus[1m]", "-timeout=30s", "-wait-idle=15s", "-json"},
+		{"session", "command", "abc", "/model opus", "--timeout=1ms", "--wait-idle=0"},
+		{"session", "command", "abc", "/model opus", "--timeout=30m", "--wait-idle=30m"},
+		{"session", "command", "abc", "/model opus", "-timeout=30m", "-wait-idle=30m"},
+		{"session", "command", "abc", "/model kimi-k2", "--json"},
+		{"session", "command", "abc", "/model deepseek-chat", "--json"},
+		{"session", "command", "abc", "/model qwen3-coder", "--json"},
+		{"session", "command", "abc", "/model us.anthropic.claude-opus-4-6-v1:0", "--json"},
+		{"session", "command", "abc", "/model anthropic/claude-opus-4-6", "--json"},
+		{"session", "command", "abc", "/model claude-opus-4-6@20250514", "--json"},
+		{"session", "command", "abc", "/model arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-4-6-v1:0", "--json"},
+		{"session", "command", "my remote session", "/model Haiku 5.5", "--json"},
+		{"session", "command", "--help"},
+		{"session", "command", "-h"},
+	}
+	for _, args := range accept {
+		got, err := remoteCommandArgs(args)
+		if err != nil || !reflect.DeepEqual(got, args) {
+			t.Errorf("remoteCommandArgs(%v) = %v, %v; want args unchanged", args, got, err)
+		}
+	}
+
+	reject := []struct {
+		args []string
+		want string
+	}{
+		// Non-/model commands stay refused with a clear sentence.
+		{[]string{"session", "command", "abc", "/login"}, "refused"},
+		{[]string{"session", "command", "abc", "/logout"}, "refused"},
+		{[]string{"session", "command", "abc", "/logout now"}, "refused"},
+		{[]string{"session", "command", "abc", "/compact"}, "forwards /model only"},
+		{[]string{"session", "command", "abc", "/clear"}, "forwards /model only"},
+		{[]string{"session", "command", "abc", "/exit"}, "forwards /model only"},
+		{[]string{"session", "command", "abc", "/catchup"}, "forwards /model only"},
+		{[]string{"session", "command", "abc", "/model"}, "pass a model id"},
+		{[]string{"session", "command", "abc", "opus"}, "not a slash command"},
+		{[]string{"session", "command", "abc", ""}, "not a slash command"},
+		// Closed option set: --background, -p/--profile, second-hop flags, etc.
+		{[]string{"session", "command", "abc", "/model opus", "--background"}, "unsupported option"},
+		{[]string{"session", "command", "abc", "/model opus", "-background"}, "unsupported option"},
+		{[]string{"session", "command", "abc", "/model opus", "-p", "other"}, "unsupported option"},
+		{[]string{"session", "command", "abc", "/model opus", "--profile", "other"}, "unsupported option"},
+		{[]string{"session", "command", "abc", "/model opus", "--host", "other"}, "unsupported option"},
+		{[]string{"session", "command", "abc", "/model opus", "--remote", "other"}, "unsupported option"},
+		{[]string{"session", "command", "abc", "/model opus", "--result-file", "/tmp/x"}, "unsupported option"},
+		{[]string{"session", "command", "abc", "/model opus", "--dry-run"}, "unsupported option"},
+		{[]string{"session", "command", "abc", "/model opus", "-q"}, "unsupported option"},
+		{[]string{"session", "command", "abc", "/model opus", "---json"}, "unsupported option"},
+		{[]string{"session", "command", "abc", "/model opus", "--json=true"}, "takes no value"},
+		{[]string{"session", "command", "abc", "/model opus", "--timeout"}, "needs a value"},
+		{[]string{"session", "command", "abc", "/model opus", "--timeout", "--json"}, "needs a value"},
+		{[]string{"session", "command", "abc", "/model opus", "--timeout=0"}, "30m"},
+		{[]string{"session", "command", "abc", "/model opus", "--timeout=0s"}, "30m"},
+		{[]string{"session", "command", "abc", "/model opus", "--timeout=-5s"}, "30m"},
+		{[]string{"session", "command", "abc", "/model opus", "--timeout=30m1s"}, "30m"},
+		{[]string{"session", "command", "abc", "/model opus", "--timeout=100000h"}, "30m"},
+		{[]string{"session", "command", "abc", "/model opus", "-timeout=100000h"}, "30m"},
+		{[]string{"session", "command", "abc", "/model opus", "--timeout=bogus"}, "invalid duration"},
+		{[]string{"session", "command", "abc", "/model opus", "--wait-idle"}, "needs a value"},
+		{[]string{"session", "command", "abc", "/model opus", "--wait-idle=-1s"}, "30m"},
+		{[]string{"session", "command", "abc", "/model opus", "--wait-idle=30m1s"}, "30m"},
+		{[]string{"session", "command", "abc", "/model opus", "--wait-idle=100000h"}, "30m"},
+		{[]string{"session", "command", "abc", "/model opus", "-wait-idle=100000h"}, "30m"},
+		{[]string{"session", "command", "abc", "/model opus", "--wait-idle=nope"}, "invalid duration"},
+		// Second hop via `remote <host> remote <host2> ...` stays refused.
+		{[]string{"remote", "other", "session", "command", "abc", "/model opus"}, "unsupported remote command"},
+		// Session reference validation: no missing ref, no current, no leading '-', no controls/format chars, no '--'.
+		{[]string{"session", "command", "/model opus"}, "expects 2 arguments"},
+		{[]string{"session", "command", "abc", "/model opus", "extra"}, "expects 2 arguments"},
+		{[]string{"session", "command", "current", "/model opus"}, `not "current"`},
+		{[]string{"session", "command", "-worker", "/model opus"}, "unsupported option"},
+		{[]string{"session", "command", "-", "/model opus"}, "unsupported option"},
+		{[]string{"session", "command", "--", "-worker", "/model opus"}, "unsupported option"},
+		{[]string{"session", "command", "   ", "/model opus"}, "empty"},
+		{[]string{"session", "command", "abc\ndef", "/model opus"}, "control"},
+		{[]string{"session", "command", "abc\x1b[31m", "/model opus"}, "control"},
+		{[]string{"session", "command", "abc\u202edef", "/model opus"}, "format"},
+		{[]string{"session", "command", "abc\u200bdef", "/model opus"}, "format"},
+		// Model text injection/control-character guards (including leading/trailing controls before TrimSpace).
+		{[]string{"session", "command", "abc", "\n/model opus\n"}, "control"},
+		{[]string{"session", "command", "abc", "\t/model opus\t"}, "control"},
+		{[]string{"session", "command", "abc", "/model opus\r\n"}, "control"},
+		{[]string{"session", "command", "abc", "\r/model opus"}, "control"},
+		{[]string{"session", "command", "abc", "/model opus\u202e"}, "control"},
+		{[]string{"session", "command", "abc", "/model opus\u2028"}, "control"},
+		{[]string{"session", "command", "abc", "/model opus\nid"}, "control"},
+		{[]string{"session", "command", "abc", "/model opus\x1b[A"}, "control"},
+		{[]string{"session", "command", "abc", "/model opus(x)"}, "not a valid model"},
+		{[]string{"session", "command", "abc", "/model opus fable"}, "not a valid model"},
+		{[]string{"session", "command", "abc", "/model default junk"}, "not a valid model"},
+		{[]string{"session", "command", "abc", "/model default[1m]"}, "not a valid model"},
+		{[]string{"session", "command", "abc", "/model opus; id"}, "disallowed character"},
+		{[]string{"session", "command", "abc", "/model $(id)"}, "disallowed character"},
+		{[]string{"session", "command", "abc", "/model opus && id"}, "disallowed character"},
+		{[]string{"session", "command", "abc", "/model opus | cat"}, "disallowed character"},
+		{[]string{"session", "command", "abc", "/model 'opus'"}, "disallowed character"},
+		{[]string{"session", "command", "abc", "/model -flag"}, "must not start with '-'"},
+		// Bare top-level `command` is never forwarded.
+		{[]string{"command", "abc", "/model opus"}, "unsupported remote command"},
+	}
+	for _, tc := range reject {
+		if got, err := remoteCommandArgs(tc.args); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("remoteCommandArgs(%v) = (%v, %v), want error containing %q", tc.args, got, err, tc.want)
 		}
 	}
 }

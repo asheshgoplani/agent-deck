@@ -1,0 +1,24 @@
+
+  ╱╱╱╱╱╱  Charm™                       v1.2.1 ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  ╱╱╱╱╱╱ ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀▀▀▀▀▀▀▀ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  ╱╱╱╱╱╱ █     █▀▀▀▄ █   █ ▀▀▀▀▀▀▀▀▀▀▀█ █▀▀▀█ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  ╱╱╱╱╱╱  ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀▀▀▀▀▀▀▀  ▀   ▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+
+
+
+  Would you like to initialize this project?
+
+    ~/proj
+
+  When I initialize your codebase I examine the project and
+  put the result into an AGENTS.md file which serves as
+  general context.
+
+  You can also initialize anytime via ctrl+p.
+
+  Would you like to initialize now?
+
+    Yep!     Nope
+
+ ctrl+c quit • ctrl+g more
+

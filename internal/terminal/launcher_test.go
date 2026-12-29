@@ -7,16 +7,18 @@ import (
 )
 
 func TestBuildAttachCommand_NameOnly(t *testing.T) {
+	host := hostTmuxForTest(t)
 	got := BuildAttachCommand(AttachRequest{Name: "myproj"})
-	want := "tmux attach -t 'myproj'"
+	want := host + " -N attach -t 'myproj'"
 	if got != want {
 		t.Fatalf("BuildAttachCommand mismatch:\n got=%q\nwant=%q", got, want)
 	}
 }
 
 func TestBuildAttachCommand_WithSocket(t *testing.T) {
+	host := hostTmuxForTest(t)
 	got := BuildAttachCommand(AttachRequest{Name: "myproj", SocketName: "agentdeck"})
-	want := "tmux -L 'agentdeck' attach -t 'myproj'"
+	want := host + " -L 'agentdeck' -N attach -t 'myproj'"
 	if got != want {
 		t.Fatalf("BuildAttachCommand mismatch:\n got=%q\nwant=%q", got, want)
 	}
@@ -26,12 +28,13 @@ func TestBuildAttachCommand_WithSocket(t *testing.T) {
 // a non-UTF-8 locale still renders non-ASCII output; the flag precedes the
 // socket and the attach verb exactly as internal/tmux/pty.go orders it.
 func TestBuildAttachCommand_ForceUTF8(t *testing.T) {
+	host := hostTmuxForTest(t)
 	got := BuildAttachCommand(AttachRequest{Name: "myproj", SocketName: "agentdeck", ForceUTF8: true})
-	want := "tmux -u -L 'agentdeck' attach -t 'myproj'"
+	want := host + " -u -L 'agentdeck' -N attach -t 'myproj'"
 	if got != want {
 		t.Fatalf("BuildAttachCommand mismatch:\n got=%q\nwant=%q", got, want)
 	}
-	if got := BuildAttachCommand(AttachRequest{Name: "myproj", ForceUTF8: true}); got != "tmux -u attach -t 'myproj'" {
+	if got := BuildAttachCommand(AttachRequest{Name: "myproj", ForceUTF8: true}); got != host+" -u -N attach -t 'myproj'" {
 		t.Fatalf("BuildAttachCommand without socket = %q", got)
 	}
 }
@@ -46,10 +49,11 @@ func TestBuildAttachCommand_EmptyNameReturnsEmpty(t *testing.T) {
 }
 
 func TestBuildAttachCommand_QuotingProtectsSingleQuotes(t *testing.T) {
+	host := hostTmuxForTest(t)
 	// Defensive: tmux names are sanitized upstream, but if a single quote
 	// ever leaked through, the resulting shell command must still be safe.
 	got := BuildAttachCommand(AttachRequest{Name: "weird'name"})
-	if !strings.HasPrefix(got, "tmux attach -t '") {
+	if !strings.HasPrefix(got, host+" -N attach -t '") {
 		t.Fatalf("prefix wrong: %q", got)
 	}
 	if !strings.Contains(got, `'\''`) {

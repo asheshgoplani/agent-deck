@@ -39,7 +39,8 @@ func (h *Home) nonAttachSessionActionInFlight() bool {
 		len(h.forkingSessions) > 0 ||
 		len(h.creatingSessions) > 0 ||
 		len(h.setupRunningSessions) > 0 ||
-		len(h.remoteRestarting) > 0
+		len(h.remoteRestarting) > 0 ||
+		len(h.movingSessions) > 0
 }
 
 // sessionActionInFlight reports whether a create/resume/fork/setup/remote

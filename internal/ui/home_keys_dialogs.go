@@ -90,6 +90,10 @@ func (h *Home) handleNewDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			h.newDialog, cmd = h.newDialog.Update(msg)
 			return h, cmd
 		}
+		if h.newDialog.awaitingFirstToolDefault() {
+			h.newDialog.SetError(checkingInstalledAgents)
+			return h, nil
+		}
 
 		// Ctrl+S can fire mid-edit of a multi-repo path. The in-flight text
 		// lives only in pathInput (Enter is the sole committer), so flush it
@@ -120,6 +124,7 @@ func (h *Home) handleNewDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.newDialog.SetError(optsErr)
 				return h, nil
 			}
+			h.newDialog.KeepCommandForNextOpen()
 			h.newDialog.Hide()
 			h.pendingRemoteName = ""
 			h.clearError()
@@ -263,6 +268,7 @@ func (h *Home) handleNewDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Only non-worktree sessions may need interactive "create directory" confirmation.
 		if !worktreeEnabled {
 			if _, err := os.Stat(path); os.IsNotExist(err) {
+				h.newDialog.KeepCommandForNextOpen()
 				h.newDialog.Hide()
 				h.confirmDialog.ShowCreateDirectory(path, name, command, groupPath, toolOptionsJSON, claudeExtraArgs, claudeStartQuery, claudeAccount, launchModelID, parentSessionID, parentProjectPath)
 				h.createDirName, h.createDirFromForm = typedName, true
@@ -270,6 +276,7 @@ func (h *Home) handleNewDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		h.newDialog.KeepCommandForNextOpen()
 		h.newDialog.Hide()
 		h.clearError()
 
@@ -392,9 +399,10 @@ func (h *Home) showRemoteNewSessionDialog(item session.Item) tea.Cmd {
 		defaultPath = paths[0]
 	}
 
-	h.newDialog.ShowInGroup(groupPath, groupName, defaultPath, nil, "")
+	// The remote catalog supplies the tool list, so wait for it to resolve labels.
+	h.newDialog.showInGroup(groupPath, groupName, defaultPath, nil, "")
 	if remoteRoot {
-		// ShowInGroup coerces an empty group to the local "my-sessions"
+		// The dialog setup coerces an empty group to the local "my-sessions"
 		// default, so clear it afterwards: no group is forwarded (remote
 		// root) and the dialog names the remote itself.
 		h.newDialog.SetParentGroupOverride("", remoteName)
@@ -404,7 +412,7 @@ func (h *Home) showRemoteNewSessionDialog(item session.Item) tea.Cmd {
 		h.newDialog.pathSoftSelected = true
 	}
 	// Remote creation goes through the remote CLI, which applies the server's
-	// own defaults. Drop everything ShowInGroup inherited from this machine's
+	// own defaults. Drop everything the dialog inherited from this machine's
 	// config so only what the user sets in the dialog is forwarded.
 	h.newDialog.ResetRemoteDefaults()
 	h.newDialog.SetRemoteName(remoteName)
@@ -444,8 +452,17 @@ func persistClaudeDialogDefaults(opts *session.ClaudeOptions, args []string) {
 	_ = session.SaveUserConfig(cfg)
 }
 
-// handleConfirmDialogKey handles keys when confirmation dialog is visible
+// handleConfirmDialogKey handles keys when confirmation dialog is visible and
+// presents any deferred move prompt once the dialog closes.
 func (h *Home) handleConfirmDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	model, cmd := h.handleConfirmDialogKeyInner(msg)
+	if !h.confirmDialog.IsVisible() && !h.isQuitting {
+		h.flushDeferredMovePrompts()
+	}
+	return model, cmd
+}
+
+func (h *Home) handleConfirmDialogKeyInner(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Let the dialog handle arrow/tab navigation first.
 	h.confirmDialog.Update(msg)
 
@@ -570,7 +587,11 @@ func (h *Home) handleConfirmDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // same-harness account switch returns to the Edit Session dialog, which is
 // still open underneath, with focus on the account row and nothing written.
 func (h *Home) dismissConfirmDialog() {
-	switchDeclined := h.confirmDialog.GetConfirmType() == ConfirmSwitchAccount
+	confirmType := h.confirmDialog.GetConfirmType()
+	switchDeclined := confirmType == ConfirmSwitchAccount
+	if confirmType == ConfirmMoveSessionBusy {
+		h.pendingSessionMove = nil
+	}
 	h.confirmDialog.Hide()
 	if switchDeclined && h.editSessionDialog.IsVisible() {
 		h.editSessionDialog.FocusField(session.FieldAccount)
@@ -744,6 +765,14 @@ func (h *Home) confirmAction() tea.Cmd {
 			h.confirmDialog.Hide()
 			return h.removeSession(inst)
 		}
+	case ConfirmMoveSessionBusy:
+		intent := h.pendingSessionMove
+		h.pendingSessionMove = nil
+		h.confirmDialog.Hide()
+		if intent == nil {
+			return nil
+		}
+		return h.moveSessionCmd(*intent, true)
 	case ConfirmRemoveRemoteSession:
 		sessionID := h.confirmDialog.GetTargetID()
 		remoteName := h.confirmDialog.GetRemoteName()
@@ -768,6 +797,7 @@ func (h *Home) cancelCreateDirectory() {
 	h.pendingRemoteCreate = nil
 	h.createDirName, h.createDirFromForm = "", false
 	h.confirmDialog.Hide()
+	h.newDialog.keepCommandOnShow = false // "No": nothing was created, here or on a remote
 	if fromForm {
 		h.newDialog.ReturnToPath(name)
 	}
@@ -1746,9 +1776,70 @@ func (h *Home) handleGroupDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.saveInstances()
 			}
 		case GroupDialogMove:
-			targetGroupPath := h.groupDialog.GetSelectedGroup()
-			if targetGroupPath != "" && h.cursor < len(h.flatItems) {
-				item := h.flatItems[h.cursor]
+			target := h.groupDialog.GetSelectedMoveTarget()
+			var item session.Item
+			haveItem := false
+			if source := h.groupDialog.GetMoveSource(); source != nil {
+				if source.IsRemote {
+					rs := h.findMoveSourceRemote(source.RemoteName, source.RemoteSessionID)
+					if rs == nil {
+						h.groupDialog.Hide()
+						h.setError(fmt.Errorf("session %q no longer exists on remote %q", source.Title, source.RemoteName))
+						return h, nil
+					}
+					item = session.Item{
+						Type:          session.ItemTypeRemoteSession,
+						RemoteName:    source.RemoteName,
+						RemoteSession: rs,
+					}
+				} else {
+					inst := h.findMoveSourceInstance(source.LocalSessionID)
+					if inst == nil {
+						h.groupDialog.Hide()
+						h.setError(fmt.Errorf("session %q no longer exists", source.Title))
+						return h, nil
+					}
+					item = session.Item{Type: session.ItemTypeSession, Session: inst}
+				}
+				haveItem = true
+			} else if h.cursor < len(h.flatItems) {
+				item = h.flatItems[h.cursor]
+				haveItem = true
+			}
+			if !haveItem {
+				break
+			}
+			switch target.Kind {
+			case MoveTargetRemote, MoveTargetLocal:
+				h.groupDialog.Hide()
+				if item.IsCreatingPlaceholder() {
+					h.setError(errSessionStillCreating)
+					return h, nil
+				}
+				var intent sessionMoveIntent
+				if target.Kind == MoveTargetRemote && item.Type == session.ItemTypeSession && item.Session != nil {
+					intent = sessionMoveIntent{
+						direction:      moveSessionToRemote,
+						remoteName:     target.RemoteName,
+						localSessionID: item.Session.ID,
+						title:          item.Session.Title,
+					}
+				} else if target.Kind == MoveTargetLocal && item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil && item.RemoteName != "" {
+					intent = sessionMoveIntent{
+						direction:       moveSessionFromRemote,
+						remoteName:      item.RemoteName,
+						remoteSessionID: item.RemoteSession.ID,
+						title:           item.RemoteSession.Title,
+					}
+				} else {
+					h.setError(fmt.Errorf("selected session cannot be moved that way"))
+					return h, nil
+				}
+				telCmd = telemetryFeatureFromTUI("move_group", false)
+				return h, tea.Batch(h.probeSessionMove(intent), telCmd)
+			}
+			targetGroupPath := target.GroupPath
+			if targetGroupPath != "" {
 				// A creating-session placeholder (Type == ItemTypeSession,
 				// Session == nil) must not reach MoveSessionToGroup or the
 				// item.Session.ID deref below — both panic (#1540).

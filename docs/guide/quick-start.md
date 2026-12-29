@@ -45,7 +45,7 @@ The main-menu composer currently supports local sessions only, not remote-sessio
 | `Shift+Q` | Queue a message after the current turn |
 | `s` | Skills Manager |
 | `$` | Cost Dashboard |
-| `M` | Move session to group |
+| `M` | Move session to a group, or between this machine and an attached remote |
 | `S` | Settings |
 | `/` / `G` | Search / Global search |
 | `r` / `R` | Rename / Restart session |

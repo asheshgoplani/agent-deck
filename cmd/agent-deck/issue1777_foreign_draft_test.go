@@ -40,9 +40,8 @@ func TestSendWithRetryTarget_ForeignComposerContentBlocksEnterNudges(t *testing.
 	}
 }
 
-func TestSendWithRetryTarget_OwnParkedMessageStillNudged(t *testing.T) {
-	// Recovery regression guard: the composer holding OUR message is exactly
-	// the state the retry Enter exists for — the gate must not block it.
+func TestSendWithRetryTarget_OwnParkedMessageGetsNoFurtherEnter(t *testing.T) {
+	// The composer still shows OUR message: it has had its Enter with the send.
 	const msg = "instruct the worker to re-run CI now"
 	mock := &mockSendRetryTarget{
 		statuses: []string{"waiting"},
@@ -51,8 +50,8 @@ func TestSendWithRetryTarget_OwnParkedMessageStillNudged(t *testing.T) {
 	_, _ = sendWithRetryTarget(mock, msg, false, sendRetryOptions{
 		maxRetries: 4, checkDelay: 0, maxFullResends: -1,
 	})
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got == 0 {
-		t.Fatal("agent-deck's own parked message must still receive recovery Enters")
+	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 0 {
+		t.Fatalf("%d further Enters for agent-deck's own message, want none", got)
 	}
 }
 
@@ -98,10 +97,9 @@ func TestSendWithRetryTarget_ForeignPasteMarkerBlocksEnterNudges(t *testing.T) {
 	}
 }
 
-func TestSendWithRetryTarget_OwnPasteMarkerStillNudged(t *testing.T) {
-	// Delivery regression guard: with the pre-send probe confirming an
-	// unmarked composer, the marker is our own bulk payload collapsed by
-	// Claude, and the swallowed-Enter recovery must still work.
+func TestSendWithRetryTarget_OwnPasteMarkerGetsNoFurtherEnter(t *testing.T) {
+	// With the pre-send probe confirming an unmarked composer, the marker is
+	// our own bulk payload collapsed by Claude. It has had its Enter.
 	mock := &mockSendRetryTarget{
 		statuses: []string{"waiting"},
 		panes:    []string{claudeComposerANSI("[Pasted text #1 +89 lines]")},
@@ -110,8 +108,8 @@ func TestSendWithRetryTarget_OwnPasteMarkerStillNudged(t *testing.T) {
 		maxRetries: 4, checkDelay: 0, maxFullResends: -1,
 		composerPasteFreeBeforeSend: true,
 	})
-	if got := atomic.LoadInt32(&mock.sendEnterCalls); got == 0 {
-		t.Fatal("our own collapsed paste must still receive recovery Enters")
+	if got := atomic.LoadInt32(&mock.sendEnterCalls); got != 0 {
+		t.Fatalf("%d further Enters for our own collapsed paste, want none", got)
 	}
 }
 

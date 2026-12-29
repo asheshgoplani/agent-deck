@@ -1108,6 +1108,53 @@ def _conductor_inbox_snapshot(sessions: list[dict], name: str) -> tuple[int, str
     return count, digest.hexdigest() if count else "", False
 
 
+def _supervised_sessions(sessions: list[dict], name: str) -> list[dict]:
+    """The rows of a `list --json` listing the heartbeat of conductor `name`
+    counts (#3781). agent-deck decides (session.ConductorSupervision) and says
+    so in supervised_by: the conductor above a session, else the conductor its
+    top-level group is named after. Without the field no conductor session of
+    this profile supervises the row, or agent-deck predates it: only the group
+    rule is left. Archived sessions neither count nor wake the conductor, as
+    in `status`."""
+    scoped = []
+    for s in sessions:
+        if s.get("archived"):
+            continue
+        owner = s.get("supervised_by")
+        if not owner:
+            if s.get("conductor_name") or str(s.get("title", "")).startswith("conductor-"):
+                continue
+            owner = (s.get("group") or "").split("/", 1)[0]
+        if owner == name:
+            scoped.append(s)
+    return scoped
+
+
+# How many waiting (and how many errored) sessions one heartbeat names; the
+# same number as heartbeatListLimit in conductor_heartbeat_tick.go.
+HEARTBEAT_LIST_LIMIT = 20
+
+
+def _heartbeat_list(rows: list[dict], delivered_fingerprint: str) -> str:
+    """Name the sessions in a heartbeat. Past the limit the ones the last
+    delivered heartbeat did not have come first, so a heartbeat always names
+    what woke the conductor."""
+    if len(rows) > HEARTBEAT_LIST_LIMIT:
+        known = set(delivered_fingerprint.split("|"))
+        rows = sorted(rows, key=lambda s: _heartbeat_entry(s) in known)
+    text = ", ".join(
+        f"{s.get('title', 'untitled')} (project: {s.get('path', '')})"
+        for s in rows[:HEARTBEAT_LIST_LIMIT]
+    )
+    if len(rows) > HEARTBEAT_LIST_LIMIT:
+        text += f" and {len(rows) - HEARTBEAT_LIST_LIMIT} more (see `agent-deck session children`)"
+    return text
+
+
+def _heartbeat_entry(s: dict) -> str:
+    return f"{s.get('status', '')}:{s.get('title', '')}:{s.get('path', '')}"
+
+
 def _heartbeat_fingerprint(scoped_sessions: list[dict], inbox_pending: int = 0, inbox_digest: str = "") -> str:
     """Identify the actionable part of a heartbeat (issue #2348).
 
@@ -1116,7 +1163,7 @@ def _heartbeat_fingerprint(scoped_sessions: list[dict], inbox_pending: int = 0, 
     one is skipped. Running/idle churn is not actionable and is left out.
     """
     actionable = "|".join(sorted(
-        f"{s.get('status', '')}:{s.get('title', '')}:{s.get('path', '')}"
+        _heartbeat_entry(s)
         for s in scoped_sessions
         if s.get("status", "") in ("waiting", "error")
     ))
@@ -1326,6 +1373,7 @@ def send_to_conductor(
                 payload.get("submitted") is not True
                 and (
                     payload.get("delivery") == "target_busy"
+                    or payload.get("held")
                     or "not ready" in error.lower()
                 )
             ):
@@ -5398,23 +5446,10 @@ async def heartbeat_loop(
 
                 session_title = conductor_session_title(name)
 
-                # Scope heartbeat monitoring to this conductor's own group
-                # (mirrors the deployed bridge: per-conductor, not profile-wide).
+                # `sessions` keeps every row: the inbox lookup below reads the
+                # full list.
                 sessions = get_sessions_list(profile)
-                scoped_sessions = []
-                for s in sessions:
-                    s_title = s.get("title", "untitled")
-                    s_group = s.get("group", "") or ""
-                    if s_title.startswith("conductor-"):
-                        continue
-                    if s_group != name and not s_group.startswith(f"{name}/"):
-                        continue
-                    # Archived children neither count nor wake the conductor, as
-                    # in `status`. `sessions` keeps them: the inbox lookup below
-                    # reads the full list.
-                    if s.get("archived"):
-                        continue
-                    scoped_sessions.append(s)
+                scoped_sessions = _supervised_sessions(sessions, name)
 
                 waiting = sum(1 for s in scoped_sessions if s.get("status", "") == "waiting")
                 running = sum(1 for s in scoped_sessions if s.get("status", "") == "running")
@@ -5439,25 +5474,20 @@ async def heartbeat_loop(
                     continue
 
                 # Build heartbeat message with waiting/error session details
-                waiting_details = []
-                error_details = []
-                for s in scoped_sessions:
-                    s_title = s.get("title", "untitled")
-                    s_status = s.get("status", "")
-                    s_path = s.get("path", "")
-                    if s_status == "waiting":
-                        waiting_details.append(f"{s_title} (project: {s_path})")
-                    elif s_status == "error":
-                        error_details.append(f"{s_title} (project: {s_path})")
+                delivered = delivered_fingerprint_by_conductor.get(name, "")
+                waiting_details = _heartbeat_list(
+                    [s for s in scoped_sessions if s.get("status") == "waiting"], delivered)
+                error_details = _heartbeat_list(
+                    [s for s in scoped_sessions if s.get("status") == "error"], delivered)
 
                 parts = [
                     f"[HEARTBEAT] [{name}] Status: {waiting} waiting, "
                     f"{running} running, {idle} idle, {error} error, {stopped} stopped."
                 ]
                 if waiting_details:
-                    parts.append(f"Waiting sessions: {', '.join(waiting_details)}.")
+                    parts.append(f"Waiting sessions: {waiting_details}.")
                 if error_details:
-                    parts.append(f"Error sessions: {', '.join(error_details)}.")
+                    parts.append(f"Error sessions: {error_details}.")
                 if inbox_pending:
                     parts.append(f"Inbox: {inbox_pending} pending, run `agent-deck inbox drain self` first.")
                 if inbox_error:

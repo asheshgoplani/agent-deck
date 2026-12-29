@@ -107,6 +107,40 @@ func TestWelcome_NoAgentOffersPlainShellAndInstallLine(t *testing.T) {
 	}
 }
 
+func TestWelcomeNewSessionReusesDisplayedTool(t *testing.T) {
+	h, _ := startWelcome(t, 120, 40)
+	const model = "kimi-code/kimi-for-coding"
+	cfg := &session.UserConfig{}
+	cfg.Kimi.DefaultModel = model
+	if err := session.SaveUserConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	session.ClearUserConfigCache()
+
+	prev := newDialogToolInstalled
+	t.Cleanup(func() { newDialogToolInstalled = prev })
+	calls := 0
+	newDialogToolInstalled = func(tool string) bool {
+		calls++
+		return tool == "kimi"
+	}
+	h.refreshWelcomeAgents()
+	if got := h.welcomeTool(); got != "kimi" {
+		t.Fatalf("welcome tool = %q, want kimi", got)
+	}
+	calls = 0
+	h.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if calls != 0 {
+		t.Fatalf("opening New Session from Welcome ran %d tool probes on the UI goroutine", calls)
+	}
+	if got := h.newDialog.GetSelectedCommand(); got != "kimi" {
+		t.Fatalf("selected = %q, want the tool advertised on Welcome", got)
+	}
+	if got := h.newDialog.modelInput.Value(); got != modelDisplayName("kimi", model) {
+		t.Fatalf("model = %q, want the Welcome tool's configured default %q", got, model)
+	}
+}
+
 func TestWelcome_HeaderNumbersHiddenUntilASessionExists(t *testing.T) {
 	prev := headerSysStatsSnapshot
 	t.Cleanup(func() { headerSysStatsSnapshot = prev })

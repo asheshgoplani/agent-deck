@@ -41,7 +41,7 @@ const (
 const DefaultRetryBudget = 30 * time.Minute
 
 // DefaultRetryBackoffMax caps the wait between two attempts of a send
-// refused before typing (composer_blocked, target_busy). The wait doubles
+// refused before typing (composer_blocked, target_busy, not_ready). The wait doubles
 // from the worker poll up to this cap, so a composer held by a human typing
 // is retried a few times a minute at first and then once a minute until the
 // retry budget ends, not every second (issue #2481: 19 and 15 attempts
@@ -108,6 +108,12 @@ type Record struct {
 	// Codex identity is provably unavailable; the worker fails the send once
 	// they persist instead of retrying for the whole budget (#2549).
 	UnavailableRefusals int `json:"unavailable_refusals,omitempty"`
+	// NotReadyRefusals counts live-target not_ready refusals; the worker
+	// fails the send once they persist instead of retrying forever when the
+	// record has no deadline.
+	NotReadyRefusals int `json:"not_ready_refusals,omitempty"`
+	// FirstNotReadyAt starts the deadline-free live-target refusal budget.
+	FirstNotReadyAt string `json:"first_not_ready_at,omitempty"`
 	// DeliveryEvidence is the delivering child's own `session send --json`
 	// result, kept so `session queue release/cancel` can report what the
 	// harness confirmed instead of a bare state.

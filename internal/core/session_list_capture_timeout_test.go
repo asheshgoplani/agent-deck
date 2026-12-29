@@ -34,7 +34,7 @@ func TestSessionListBatchCaptureTimeoutStaysBounded(t *testing.T) {
 	const n = 24
 	dir := t.TempDir()
 	t.Setenv("LIST_BUDGET", dir)
-	profile := "_core_list_capture_timeout"
+	profile := fmt.Sprintf("_core_list_capture_timeout_%d", time.Now().UnixNano())
 	instances := make([]*session.Instance, 0, n)
 	var names strings.Builder
 	for j := 0; j < n; j++ {
@@ -48,6 +48,8 @@ func TestSessionListBatchCaptureTimeoutStaysBounded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Keep synthetic inventory evidence off the real fixture socket.
+	t.Setenv("TMUX_TMPDIR", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	seedStore(t, profile, nil, instances...)
 
@@ -103,7 +105,7 @@ func TestSessionListBatchCaptureTimeoutStaysBounded(t *testing.T) {
 func TestSessionListExcludeArchived(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("LIST_BUDGET", dir)
-	profile := "_core_list_exclude_archived"
+	profile := fmt.Sprintf("_core_list_exclude_archived_%d", time.Now().UnixNano())
 	parent := session.NewInstanceWithTool("archived-parent", t.TempDir(), "claude")
 	parent.Status = session.StatusStopped
 	parent.ArchivedAt = time.Now().Add(-time.Hour)
@@ -124,6 +126,8 @@ func TestSessionListExcludeArchived(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Keep synthetic inventory evidence off the real fixture socket.
+	t.Setenv("TMUX_TMPDIR", dir)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	seedStore(t, profile, nil, parent, other, child, live)
 

@@ -1,0 +1,40 @@
+
+  ┃
+  ┃  say hello by hand
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 4.5s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃ /agents       Switch agent                                                                                       ┃
+  ┃ /compact      Compact session                                                                                    ┃
+  ┃ /connect      Connect provider                                                                                   ┃
+  ┃ /copy         Copy session transcript                                                                            ┃
+  ┃ /debug        View debug info                                                                                    ┃
+  ┃ /diff         Open diff viewer                                                                                   ┃
+  ┃ /editor       Open editor                                                                                        ┃
+  ┃ /exit         Exit the app                                                                                       ┃
+  ┃ /export       Export session transcript                                                                          ┃
+  ┃ /fork         Fork session                                                                                       ┃
+  ┃
+  ┃  /
+  ┃
+  ┃  Build · lab lab
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/lab/homexxxxxxxxxxxxx/proj                                                                  2  ctrl+p commands
+

@@ -64,3 +64,28 @@ func TestSetAcknowledgedAt_StampsGivenTimeAndReportsRow(t *testing.T) {
 		t.Fatal("a zero visit time was accepted")
 	}
 }
+
+// A visit write that arrives late, after a newer visit was stored, keeps the
+// newer visit time: moving it back would make a turn the newer visit saw
+// show as unseen again (#3754).
+func TestSetAcknowledgedAt_KeepsNewerVisitTime(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.SaveInstances([]*InstanceRow{ackRow("ack-newer")}); err != nil {
+		t.Fatalf("SaveInstances: %v", err)
+	}
+	newer := time.Now().Truncate(time.Millisecond)
+	older := newer.Add(-5 * time.Second)
+	if found, err := db.SetAcknowledgedAt("ack-newer", newer); err != nil || !found {
+		t.Fatalf("newer visit: SetAcknowledgedAt = %v, %v; want true, nil", found, err)
+	}
+	if found, err := db.SetAcknowledgedAt("ack-newer", older); err != nil || !found {
+		t.Fatalf("delayed older visit: SetAcknowledgedAt = %v, %v; want true, nil", found, err)
+	}
+	statuses, err := db.ReadAllStatuses()
+	if err != nil {
+		t.Fatalf("ReadAllStatuses: %v", err)
+	}
+	if got := statuses["ack-newer"]; !got.Acknowledged || !got.AcknowledgedAt.Equal(newer) {
+		t.Fatalf("row = ack %v at %v, want ack true at %v: a delayed visit moved the visit time back", got.Acknowledged, got.AcknowledgedAt, newer)
+	}
+}

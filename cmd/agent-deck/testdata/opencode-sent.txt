@@ -1,0 +1,50 @@
+
+  ┃                                                                                                                                                             LAB-OK
+  ┃  say xqopencodefirst  xqopencodeEfirst
+  ┃                                                                                                                                                             Context
+                                                                                                                                                                2 tokens
+     LAB-OK                                                                                                                                                     0% used
+                                                                                                                                                                $0.00 spent
+     ▣  Build · lab · 999ms
+                                                                                                                                                                LSP
+  ┃                                                                                                                                                             LSPs are disabled
+  ┃  say xqopencodenext2  xqopencodeEnext2
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 342ms
+
+  ┃
+  ┃  say xqopencodenext2  xqopencodeEnext2
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 350ms
+
+  ┃
+  ┃  say xqopencodenext2  xqopencodeEnext2
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 343ms
+
+  ┃
+  ┃  say xqopencodeat xqopencodeEat @notes.txt say xqopencodenextat  xqopencodeEnextat
+  ┃
+  ┃   File  notes.txt
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 360ms
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · lab lab                                                                                                                                            ~/proj:master
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/lab/home-opencode-46/proj                                                                                                         2  ctrl+p commands    • OpenCode 1.19.6
+

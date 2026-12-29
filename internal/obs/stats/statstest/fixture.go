@@ -198,22 +198,42 @@ func WriteLargeFixture(path string, now time.Time, n, eventsPer int) error {
 	defer func() { _ = tx.Rollback() }()
 	tools := []string{"claude", "codex", "gemini", "shell", "opencode"}
 	statuses := []string{"running", "waiting", "idle", "error", "stopped"}
+	instStmt, err := tx.Prepare(`INSERT INTO instances (id, title, project_path, group_path, tool, status, created_at, last_accessed,
+			worktree_branch, account, auto_name_description, archived_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("preparing fixture instances: %w", err)
+	}
+	defer instStmt.Close()
+	chgStmt, err := tx.Prepare(`INSERT OR REPLACE INTO status_changes (id, status, changed_at) VALUES (?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("preparing fixture status_changes: %w", err)
+	}
+	defer chgStmt.Close()
+	costStmt, err := tx.Prepare(`INSERT INTO cost_events (id, session_id, timestamp, model, input_tokens, output_tokens,
+			cache_read_tokens, cache_write_tokens, cost_microdollars)
+		VALUES (?, ?, ?, 'fixture-model', ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("preparing fixture cost_events: %w", err)
+	}
+	defer costStmt.Close()
 	for i := 0; i < n; i++ {
 		id := fmt.Sprintf("sess-%05d", i)
 		status := statuses[i%len(statuses)]
-		if err := insertInstance(tx, id, fmt.Sprintf("session %d", i), fmt.Sprintf("/home/u/src/p%d", i%40),
-			fmt.Sprintf("g%d", i%12), tools[i%len(tools)], status, fmt.Sprintf("b%d", i), fmt.Sprintf("acct%d", i%3),
-			"working on item", now.Add(-time.Duration(i)*time.Minute).Unix(), 0); err != nil {
-			return err
+		lastAccessed := now.Add(-time.Duration(i) * time.Minute).Unix()
+		if _, err := instStmt.Exec(id, fmt.Sprintf("session %d", i), fmt.Sprintf("/home/u/src/p%d", i%40),
+			fmt.Sprintf("g%d", i%12), tools[i%len(tools)], status, lastAccessed-3600, lastAccessed,
+			fmt.Sprintf("b%d", i), fmt.Sprintf("acct%d", i%3), "working on item", 0); err != nil {
+			return fmt.Errorf("writing fixture instance %s: %w", id, err)
 		}
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO status_changes (id, status, changed_at) VALUES (?, ?, ?)`,
-			id, status, now.Add(-time.Duration(i%300)*time.Minute).UnixMilli()); err != nil {
+		if _, err := chgStmt.Exec(id, status, now.Add(-time.Duration(i%300)*time.Minute).UnixMilli()); err != nil {
 			return fmt.Errorf("writing large fixture status_changes: %w", err)
 		}
 		for e := 0; e < eventsPer; e++ {
 			ts := now.Add(-time.Duration((e*977+i*31)%(8*24*60)) * time.Minute)
-			if err := insertCost(tx, fmt.Sprintf("%s-ev-%d", id, e), id, ts, 1000, 200, 5000, 100, 1234); err != nil {
-				return err
+			if _, err := costStmt.Exec(fmt.Sprintf("%s-ev-%d", id, e), id, ts.UTC().Format(time.RFC3339),
+				1000, 200, 5000, 100, 1234); err != nil {
+				return fmt.Errorf("writing fixture cost event %s-ev-%d: %w", id, e, err)
 			}
 		}
 	}
@@ -224,11 +244,16 @@ func WriteLargeFixture(path string, now time.Time, n, eventsPer int) error {
 	if _, err := tx.Exec(`DELETE FROM status_history`); err != nil {
 		return fmt.Errorf("clearing large fixture status_history: %w", err)
 	}
+	histStmt, err := prepareInsertHistory(tx, cols)
+	if err != nil {
+		return err
+	}
+	defer histStmt.Close()
 	for i := 0; i < n; i++ {
 		id := fmt.Sprintf("sess-%05d", i)
 		prev := "idle"
 		for k, st := range []string{"running", "waiting", "running", statuses[i%len(statuses)]} {
-			if err := insertHistory(tx, cols, id, st, prev, now.Add(-time.Duration(4-k)*time.Duration(1+i%7)*time.Hour)); err != nil {
+			if err := execInsertHistory(histStmt, cols, id, st, prev, now.Add(-time.Duration(4-k)*time.Duration(1+i%7)*time.Hour)); err != nil {
 				return err
 			}
 			prev = st
@@ -325,6 +350,40 @@ func insertHistory(e execer, cols stats.HistoryColumns, id, status, prev string,
 	return nil
 }
 
+func prepareInsertHistory(tx *sql.Tx, cols stats.HistoryColumns) (*sql.Stmt, error) {
+	var q string
+	if cols.Prev == "" {
+		//nolint:gosec // G201: column names come from DetectHistory, which only returns names from a fixed allow-list
+		q = fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s) VALUES (?, ?, ?)`, cols.ID, cols.Status, cols.At)
+	} else {
+		//nolint:gosec // G201: column names come from DetectHistory, which only returns names from a fixed allow-list
+		q = fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s, %s) VALUES (?, ?, ?, ?)`, cols.ID, cols.Status, cols.At, cols.Prev)
+	}
+	stmt, err := tx.Prepare(q)
+	if err != nil {
+		return nil, fmt.Errorf("preparing fixture status_history: %w", err)
+	}
+	return stmt, nil
+}
+
+func execInsertHistory(stmt *sql.Stmt, cols stats.HistoryColumns, id, status, prev string, ts time.Time) error {
+	v := ts.UnixMilli()
+	if cols.Prev == "" {
+		if _, err := stmt.Exec(id, status, v); err != nil {
+			return fmt.Errorf("writing fixture status_history: %w", err)
+		}
+		return nil
+	}
+	var p any
+	if prev != "" {
+		p = prev
+	}
+	if _, err := stmt.Exec(id, status, v, p); err != nil {
+		return fmt.Errorf("writing fixture status_history: %w", err)
+	}
+	return nil
+}
+
 // AddHistoryRows appends total status_history rows, spread evenly over the
 // n sessions of WriteLargeFixture and over the 7 days before now, to the
 // state.db at path: a large retained history table.
@@ -344,12 +403,17 @@ func AddHistoryRows(path string, now time.Time, n, total int) error {
 	if err != nil || !ok {
 		return fmt.Errorf("detecting large fixture status_history: ok=%v: %w", ok, err)
 	}
+	stmt, err := prepareInsertHistory(tx, cols)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
 	statuses := []string{"running", "waiting", "idle"}
 	span := int64(7 * 24 * time.Hour / time.Millisecond)
 	for k := 0; k < total; k++ {
 		id := fmt.Sprintf("sess-%05d", k%n)
 		ts := now.Add(-time.Duration(int64(k)*7919%span) * time.Millisecond)
-		if err := insertHistory(tx, cols, id, statuses[k%len(statuses)], statuses[(k+1)%len(statuses)], ts); err != nil {
+		if err := execInsertHistory(stmt, cols, id, statuses[k%len(statuses)], statuses[(k+1)%len(statuses)], ts); err != nil {
 			return err
 		}
 	}

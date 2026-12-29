@@ -6,8 +6,8 @@ const SHELL_CACHE = CACHE_VERSION
 const APP_SHELL_URLS = [
   "/",
   "/manifest.webmanifest",
-  "/static/index.html",
   "/static/styles.css",
+  "/static/app/boot.js",
   "/static/app/main.js",
   "/static/icons/logo.svg",
 ]
@@ -16,9 +16,11 @@ const DEFAULT_NOTIFICATION_ICON = "/static/icons/logo.svg"
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(APP_SHELL_URLS)),
+    caches
+      .open(SHELL_CACHE)
+      .then((cache) => cache.addAll(APP_SHELL_URLS))
+      .then(() => self.skipWaiting()),
   )
-  self.skipWaiting()
 })
 
 self.addEventListener("activate", (event) => {
@@ -57,16 +59,25 @@ self.addEventListener("fetch", (event) => {
     return
   }
 
+  // Never proxy long-lived streams through the worker: /events/, /ws/ and
+  // any EventSource (Accept: text/event-stream, e.g. /api/costs/stream) go
+  // straight to the network. A stream answered through respondWith() kept
+  // an upgraded worker "waiting" even after skipWaiting() (e2e: "an
+  // upgraded worker activates while the app streams are open").
   if (
-    url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/events/") ||
-    url.pathname.startsWith("/ws/")
+    url.pathname.startsWith("/ws/") ||
+    (req.headers.get("accept") || "").includes("text/event-stream")
   ) {
+    return
+  }
+
+  if (url.pathname.startsWith("/api/")) {
     event.respondWith(handleRuntimeRequest(req, url.pathname))
     return
   }
 
-  event.respondWith(handleShellAsset(req))
+  event.respondWith(handleShellAsset(req, url))
 })
 
 self.addEventListener("push", (event) => {
@@ -193,10 +204,12 @@ self.addEventListener("notificationclick", (event) => {
 
 async function handleNavigate(req) {
   try {
+    // Never cached: the response keeps its URL (a first visit's ?token=) and
+    // can be a proxy sign-in page. The install-time copy of "/" serves offline.
     return await fetch(req)
   } catch (_err) {
     const cache = await caches.open(SHELL_CACHE)
-    const cached = (await cache.match("/")) || (await cache.match("/static/index.html"))
+    const cached = await cache.match("/")
     if (cached) {
       return cached
     }
@@ -214,12 +227,6 @@ async function handleRuntimeRequest(req, pathname) {
   try {
     return await fetch(req)
   } catch (_err) {
-    if (pathname.startsWith("/events/")) {
-      // EventSource retries network failures, but a synthetic HTTP error
-      // permanently closes the stream and strands its application singleton.
-      throw _err
-    }
-
     if (pathname.startsWith("/api/")) {
       return new Response(
         JSON.stringify({
@@ -239,7 +246,7 @@ async function handleRuntimeRequest(req, pathname) {
   }
 }
 
-async function handleShellAsset(req) {
+async function handleShellAsset(req, url) {
   const cache = await caches.open(SHELL_CACHE)
   const cached = await cache.match(req)
   if (cached) {
@@ -248,11 +255,19 @@ async function handleShellAsset(req) {
 
   try {
     const fresh = await fetch(req)
-    if (fresh && fresh.ok) {
+    // Store build assets only: never a page, and never a URL carrying the auth token.
+    const cacheable =
+      (url.pathname.startsWith("/static/") || url.pathname === "/manifest.webmanifest") &&
+      !url.searchParams.has("token")
+    if (cacheable && fresh && fresh.status === 200 && !fresh.redirected) {
       cache.put(req, fresh.clone())
     }
     return fresh
   } catch (_err) {
+    const offlineMatch = await cache.match(req, { ignoreSearch: true })
+    if (offlineMatch) {
+      return offlineMatch
+    }
     const fallback = await cache.match("/")
     if (fallback) {
       return fallback
