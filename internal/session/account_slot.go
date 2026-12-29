@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -132,6 +133,8 @@ func DefaultAccountForNewSession(cfg *UserConfig, groupPath string, parent *Inst
 	return account
 }
 
+var errAutoLoginUnavailable = errors.New("blocked or exhausted")
+
 // NewSessionAccountChoice also returns the explanation for automatic picks.
 // Supply the same local sessions used to determine account blocks in limits.
 func NewSessionAccountChoice(cfg *UserConfig, groupPath string, parent *Instance, instances []*Instance) (string, string) {
@@ -154,7 +157,11 @@ func NewSessionAccountChoice(cfg *UserConfig, groupPath string, parent *Instance
 		}
 		account, note := pickAutoAccount(cfg, instances, time.Now())
 		if account == "" {
-			if fallback, err := ResolveNewSessionAccount(cfg, "claude", groupPath, parent, instances...); err == nil && fallback != "" {
+			fallback, err := ResolveNewSessionAccount(cfg, "claude", groupPath, parent, instances...)
+			if errors.Is(err, errAutoLoginUnavailable) {
+				return "", "auto: only login blocked or exhausted"
+			}
+			if err == nil && fallback != "" {
 				return fallback, "auto: no eligible reading, using login fallback"
 			}
 		}
@@ -401,7 +408,7 @@ func ResolveNewSessionAccount(cfg *UserConfig, tool, groupPath string, parent *I
 	if len(loggedIn) == 1 {
 		// The ordinary login fallback must not undo an automatic exclusion.
 		if AutoAccountEnabled(cfg) && unavailableAutoLogin(cfg, loggedIn[0], instances, time.Now()) {
-			return "", fmt.Errorf("Claude account %q is blocked or exhausted; pick another account", loggedIn[0])
+			return "", fmt.Errorf("Claude account %q is %w; pick another account", loggedIn[0], errAutoLoginUnavailable)
 		}
 		return loggedIn[0], nil
 	}
