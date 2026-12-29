@@ -450,8 +450,8 @@ func (i *Instance) identityRemoteText() (string, bool) {
 	// by file; without them this is BuildContextPromptForLevel(level).
 	level, _ := i.EffectiveContextLevel()
 	var text string
-	if i.identityRunsElsewhere() && IsCodexCompatible(i.Tool) {
-		// Never re-read operator files on the inline path. An unreadable
+	if i.identityRunsElsewhere() && IsCodexCompatible(i.Tool) && !i.inlineSSHIdentity() {
+		// In private mode never re-read operator files here. An unreadable
 		// append file could become readable between the check and render.
 		text = i.buildBaseContextPromptForLevel(level)
 	} else {

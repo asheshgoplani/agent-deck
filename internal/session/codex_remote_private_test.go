@@ -51,7 +51,7 @@ func TestRemoteCodexPrivateSSH(t *testing.T) {
 }
 
 func TestRemoteCodexPrivateSandbox(t *testing.T) {
-	_, i := codexPointerSetup(t, "")
+	_, i := codexPointerSetup(t, "codex_identity_append = \"inline\"\n")
 	bin := t.TempDir()
 	installHopShims(t, bin)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -104,7 +104,10 @@ func TestRemoteCodexSSHLogin(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			bin := remoteTestEnv(t)
 			if mode == "inline" {
-				writeIdentityAppendConfig(t, "[launch]\ncodex_identity_append = \"inline\"\n")
+				home, err := os.UserHomeDir()
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(filepath.Join(home, "example.md"), []byte("synthetic-append"), 0600))
+				writeIdentityAppendConfig(t, "[launch]\ncodex_identity_append = \"inline\"\nidentity_append_file = \"~/example.md\"\n")
 			}
 			record := remoteHarnessRecorder(t, bin, "codex")
 			i := sshIdentityInstance("codex", "worker")
@@ -128,6 +131,7 @@ func TestRemoteCodexSSHLogin(t *testing.T) {
 			value, ok := r.flagValue("-c")
 			require.True(t, ok)
 			require.Contains(t, value, "synthetic-role")
+			require.Contains(t, value, "synthetic-append")
 		})
 	}
 }

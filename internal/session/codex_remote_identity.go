@@ -12,11 +12,15 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/sshcontrol"
 )
 
+func (i *Instance) inlineSSHIdentity() bool {
+	return i.IsSSH() && !i.IsSandboxed() && codexIdentityAppendMode() == CodexIdentityAppendInline
+}
+
 // RemoteCodexIdentityFile reports whether this launch needs an owner-only
 // transfer. The inline compatibility setting also permits interactive SSH.
 func (i *Instance) RemoteCodexIdentityFile() bool {
 	return i.identityRunsElsewhere() && IsCodexCompatible(i.Tool) && i.identityInjectionEnabled() &&
-		!(i.IsSSH() && !i.IsSandboxed() && codexIdentityAppendMode() == CodexIdentityAppendInline) &&
+		!i.inlineSSHIdentity() &&
 		(len(i.InstructionsFiles) > 0 || identityAppendText() != "")
 }
 
@@ -46,6 +50,9 @@ func (i *Instance) stageRemoteCodexIdentity(container, launch string) error {
 			return fmt.Errorf("Codex operator files changed during launch; retry")
 		}
 		return nil
+	}
+	if strings.Contains(launch, identityShellVar+"=$(printf ") {
+		return fmt.Errorf("Codex operator files changed during launch; retry")
 	}
 	if i.IsSSH() && i.IsSandboxed() {
 		return fmt.Errorf("cannot safely stage Codex instructions across two transports")

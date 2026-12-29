@@ -69,7 +69,7 @@ The file is read only from the local host as plain text (control characters
 other than newline and tab are stripped; NUL and invalid UTF-8 rejected),
 capped at 8 KiB (truncated at a UTF-8 boundary with a note), and a missing or
 unreadable file logs a single warning and is skipped without failing the
-launch. On inline-budgeted launches (non-Codex SSH and Docker, and local Codex
+launch. On inline-budgeted launches (non-Codex SSH and Docker, and local or SSH Codex
 with `codex_identity_append = "inline"`), appended text that would exceed
 the 8 KiB inline budget is trimmed or omitted with a clear note and warning
 so the base identity block is always preserved. Turning identity injection
@@ -129,7 +129,7 @@ Without `identity_append_file` and instruction files, the setting changes
 nothing.
 
 Keep secrets (tokens, passwords, keys) out of this file. Non-Codex SSH and sandboxed
-launches carry the appended text in their launch command, and so does a local
+launches carry the appended text in their launch command, and so does a local or SSH
 Codex session with `codex_identity_append = "inline"`. The text is then
 visible to other local users in `ps` and `/proc/<pid>/cmdline` for as long as
 the session runs, on a multi-user host whose `/proc` is not mounted with
@@ -386,7 +386,7 @@ Standing instructions for this session from your operator, read from these files
   newline and tab (a CR of a CRLF file, escape sequences) and a leading BOM
   are dropped, so a file cannot break the launch command.
 - A file over 32 KB is not read; a one-line pointer names it.
-- A local Codex session by default and every remote Codex session
+- A local or SSH Codex session by default and every sandboxed Codex session
   gets the instruction files through its identity file: the `-c` value only
   points at it, so the text is not in the process list and the budget below
   does not apply.
@@ -406,7 +406,7 @@ Standing instructions for this session from your operator, read from these files
   keeps every file up to the 32 KB limit in full. With instruction files
   the identity files are written owner-only (0600), so a private instruction
   file's text is never more readable in its copy. That does not cover the launch command: the
-  text inlined for a local codex session (and for a non-Codex SSH or sandboxed
+  text inlined for a local or SSH codex session (and for a non-Codex SSH or sandboxed
   launch) is visible to other local users in `ps` and `/proc/<pid>/cmdline`
   on a multi-user host without `hidepid`, so keep secrets out of instruction
   files. For other tools over SSH and in a
