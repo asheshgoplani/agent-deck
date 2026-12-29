@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -124,6 +125,14 @@ config_dir = "~/.claude-pinned"
 		})
 	}
 
+	if setting == "auto" {
+		t.Run("human add names automatic choice", func(t *testing.T) {
+			_, stderr, code := runAgentDeck(t, home, "add", project, "--no-parent", "-t", "human", "-c", "claude")
+			if code != 0 || !strings.Contains(stderr, "Account: work (auto · 5h 20%, 7d 20%)") {
+				t.Fatalf("add exit %d: %q", code, stderr)
+			}
+		})
+	}
 	t.Run("launch without --account gets the default", func(t *testing.T) {
 		// launch needs tmux; a no-op tmux lets it reach create/save without
 		// touching any real tmux server (as TestIssue2045LaunchPersistsNamedAccountSlot).
@@ -139,10 +148,15 @@ config_dir = "~/.claude-pinned"
 			t.Fatalf("launch exit %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
 		}
 		var row struct {
-			ID string `json:"id"`
+			ID      string `json:"id"`
+			Note    string `json:"account_note"`
+			Account string `json:"account"`
 		}
 		if err := json.Unmarshal([]byte(stdout), &row); err != nil || row.ID == "" {
 			t.Fatalf("parse launch output: %v\n%s", err, stdout)
+		}
+		if setting == "auto" && (row.Note != "auto · 5h 20%, 7d 20%" || row.Account != "work") {
+			t.Errorf("launch selection %+v", row)
 		}
 		if got := accountOf(t, row.ID); got != "work" {
 			t.Fatalf("launched account = %q, want the default \"work\"", got)

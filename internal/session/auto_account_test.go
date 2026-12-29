@@ -68,6 +68,13 @@ func TestAutoAccountBlock(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	real := cfg.GetProfileClaudeConfigDir("work")
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Profiles["work"] = ProfileSettings{Claude: ProfileClaudeSettings{ConfigDir: alias}}
+	cfg.Groups = map[string]GroupSettings{"ops": {Claude: GroupClaudeSettings{ConfigDir: real}}}
 	if err := SaveUserConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +87,11 @@ func TestAutoAccountBlock(t *testing.T) {
 	}
 	if inst.Account != "work" {
 		t.Fatal("moved existing session")
+	}
+	inst.Account = ""
+	inst.GroupPath = "ops"
+	if got, _ := NewSessionAccountChoice(cfg, "", nil, []*Instance{inst}); got != "ai" {
+		t.Errorf("blocked symlink slot via group selected: %q", got)
 	}
 	inst.Status = StatusStopped
 	if got, _ := NewSessionAccountChoice(cfg, "", nil, []*Instance{inst}); got != "work" {

@@ -3399,7 +3399,7 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 		jsonData["account_note"] = accountNote
 		jsonData["account"] = newInstance.Account
 		if !*jsonOutput && !quietMode {
-			fmt.Fprintln(os.Stderr, accountNote)
+			printAccountChoice(newInstance.Account, accountNote)
 		}
 	}
 	if sessionCommandInput != "" {

@@ -65,6 +65,14 @@ func defaultCLIAccountSlot(inst *session.Instance, parent *session.Instance, ins
 	return account, ""
 }
 
+func printAccountChoice(account, note string) {
+	if account != "" {
+		fmt.Fprintf(os.Stderr, "Account: %s (%s)\n", account, note)
+		return
+	}
+	fmt.Fprintln(os.Stderr, note)
+}
+
 // tmuxProbeTimeout bounds the plain-argv tmux probes the CLI fires to identify
 // the caller's own session. These deliberately omit -L so tmux auto-routes via
 // $TMUX (see the display-message entries in TestNoRawTmuxExec_OutsideAllowlist),

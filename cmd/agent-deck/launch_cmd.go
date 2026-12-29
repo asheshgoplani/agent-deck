@@ -659,11 +659,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	if newInstance.Account == "" {
 		newInstance.Account, accountNote = defaultCLIAccountSlot(newInstance, parentInstance, instances)
 		if accountNote != "" && !*jsonOutput && !quietMode {
-			if newInstance.Account != "" {
-				fmt.Fprintf(os.Stderr, "Account: %s (%s)\n", newInstance.Account, accountNote)
-			} else {
-				fmt.Fprintln(os.Stderr, accountNote)
-			}
+			printAccountChoice(newInstance.Account, accountNote)
 		}
 	}
 	if err := newInstance.ValidateAccount(); err != nil {
