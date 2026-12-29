@@ -4,11 +4,15 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
 )
+
+// Transfer only to a managed sandbox name, never an option or a container ID.
+var codexSandboxName = regexp.MustCompile(`^agent-deck-[A-Za-z0-9_.-]+$`)
 
 func (i *Instance) inlineSSHIdentity() bool {
 	return i.IsSSH() && !i.IsSandboxed() && codexIdentityAppendMode() == CodexIdentityAppendInline
@@ -93,8 +97,8 @@ func (i *Instance) stageRemoteCodexIdentity(container, mode string) error {
 		args := append(sessionSSHConnOpts(), "-T", "--", i.SSHHost, receiver)
 		cmd = exec.CommandContext(ctx, "ssh", args...)
 	} else {
-		if container == "" {
-			return fmt.Errorf("no container for Codex identity")
+		if !codexSandboxName.MatchString(container) {
+			return fmt.Errorf("invalid container for Codex identity")
 		}
 		cmd = exec.CommandContext(ctx, "docker", "exec", "-i", container, "bash", "-c", script)
 	}

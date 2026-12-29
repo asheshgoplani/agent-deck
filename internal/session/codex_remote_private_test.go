@@ -156,6 +156,12 @@ func TestRemoteCodexTransferProtocol(t *testing.T) {
 printf '%s\n' "$@" > "$TRANSFER_RECORD/argv"
 cat > "$TRANSFER_RECORD/input"
 `), 0700))
+			if transport == "docker" {
+				for _, bad := range []string{"-t", "other", "agent-deck-test/other"} {
+					require.ErrorContains(t, i.stageRemoteCodexIdentity(bad, "private"), "invalid container")
+				}
+				require.NoFileExists(t, filepath.Join(dir, "argv"))
+			}
 			require.NoError(t, i.stageRemoteCodexIdentity(container, "private"))
 			args, err := os.ReadFile(filepath.Join(dir, "argv"))
 			require.NoError(t, err)
