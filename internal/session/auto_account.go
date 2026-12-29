@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -65,6 +66,10 @@ func freshAutoUsage(name string, now time.Time) AccountUsage {
 }
 
 func pickAutoAccount(cfg *UserConfig, instances []*Instance, now time.Time) (string, string) {
+	return pickAutoAccountOn(cfg, instances, now, runtime.GOOS)
+}
+
+func pickAutoAccountOn(cfg *UserConfig, instances []*Instance, now time.Time, platform string) (string, string) {
 	var blocked map[string]bool
 	best, score, note := "", 100.0, "auto: no usage data yet, using inherit"
 	for _, name := range ConfiguredAccountNames(cfg) {
@@ -77,9 +82,18 @@ func pickAutoAccount(cfg *UserConfig, instances []*Instance, now time.Time) (str
 		if dir == "" {
 			continue
 		}
-		info, err := os.Stat(filepath.Join(dir, credentialsFileName))
-		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-			continue
+		if platform == "darwin" {
+			// Keychain logins may have no credentials file. The two fresh
+			// windows above and an existing directory suffice on macOS.
+			info, err := os.Stat(dir)
+			if err != nil || !info.IsDir() {
+				continue
+			}
+		} else {
+			info, err := os.Stat(filepath.Join(dir, credentialsFileName))
+			if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+				continue
+			}
 		}
 		if best == "" {
 			note = "auto: no available account, using inherit"

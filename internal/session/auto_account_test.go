@@ -98,3 +98,40 @@ func TestAutoAccountBlock(t *testing.T) {
 		t.Errorf("stopped session still blocks: %q", got)
 	}
 }
+
+func TestAutoAccountKeychainOnly(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	isolateConfigHomeXDG(t)
+	newAccountUsageTestHome(t)
+	dir := t.TempDir()
+	cfg := &UserConfig{Profiles: map[string]ProfileSettings{
+		"work":    {Claude: ProfileClaudeSettings{ConfigDir: dir}},
+		"missing": {Claude: ProfileClaudeSettings{ConfigDir: filepath.Join(dir, "missing")}},
+	}}
+	now := time.Now().Truncate(time.Second)
+	reset := now.Add(time.Hour)
+	saveClaudeSnapshot(t, "missing", autoSnapshotAt(now, 0, 0, reset, reset))
+	for _, tc := range []struct {
+		name, platform string
+		age            time.Duration
+		incomplete     bool
+		want           string
+	}{
+		{"fresh", "darwin", 0, false, "work"},
+		{"boundary", "darwin", 30 * time.Minute, false, "work"},
+		{"old", "darwin", 30*time.Minute + time.Second, false, ""},
+		{"incomplete", "darwin", 0, true, ""},
+		{"file required", "linux", 0, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := autoSnapshotAt(now.Add(-tc.age), 10, 20, reset, reset)
+			if tc.incomplete {
+				snapshot.Windows = snapshot.Windows[:1]
+			}
+			saveClaudeSnapshot(t, "work", snapshot)
+			if got, _ := pickAutoAccountOn(cfg, nil, now, tc.platform); got != tc.want {
+				t.Errorf("picked %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
