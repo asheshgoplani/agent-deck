@@ -338,7 +338,7 @@ func (d *TransitionDaemon) ingestCommsEntry(l *comms.Ledger, profile string, ins
 	rec.TH = facts.TextHash
 	rec.Q = facts.Question
 	if facts.HasDone {
-		rec.Done, rec.Summary = facts.Done.Status, CapTurnText(facts.Done.Summary, cfg.GetMaxTextBytes())
+		rec.Done, rec.Summary = facts.Done.Status, capTextBytes(facts.Done.Summary, clampTurnTextBytes(cfg.GetMaxTextBytes()))
 	}
 	if facts.FromID != "" {
 		rec.ReplyTo = facts.FromID
@@ -666,7 +666,7 @@ func commitCommsSend(l *comms.Ledger, profile string, target *Instance, byID map
 			}
 		}
 		rec = comms.Record{Kind: comms.KindSend, From: from, To: to, Profile: profile, Tier: comms.TierInfo,
-			Text: CapTurnText(e.Text, ResolveInboxConfigForInstance(target).GetMaxTextBytes()), TH: e.TH, Req: req,
+			Text: capTextBytes(e.Text, clampTurnTextBytes(ResolveInboxConfigForInstance(target).GetMaxTextBytes())), TH: e.TH, Req: req,
 			Via: e.Via, State: comms.StateQueued, TSignal: e.TSignal, Key: comms.SendKey(from, req)}
 		if sender := byID[from]; sender != nil {
 			rec.Tool = commsToolName(sender)
