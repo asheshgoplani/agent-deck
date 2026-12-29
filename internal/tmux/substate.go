@@ -682,9 +682,13 @@ func ClassifyAntigravitySubstate(content string) Substate {
 	if NewPromptDetector("antigravity").HasPrompt(content) && agyEmpty.MatchString(content) {
 		return SubstateIdleAtEmptyPrompt
 	}
-	if !AntigravityMenuOpen(content) {
-		return SubstateNone
+	if _, complete := antigravityMenuState(content); complete {
+		return SubstateInteractiveMenu
 	}
+	return SubstateNone
+}
+
+func antigravityMenuChoices(content string) bool {
 	lines := strings.Split(strings.TrimSpace(content), "\n")
 	inMenu := false
 	selected, options := 0, 0
@@ -699,6 +703,8 @@ func ClassifyAntigravitySubstate(content string) Substate {
 		case agyHeading.MatchString(row):
 			inMenu = true
 			selected, options = 0, 0
+		case inMenu && selected+options == 0 && row == "Antigravity CLI requires permission to read, edit, and execute files here.":
+			// Explanation between the workspace trust question and choices.
 		case inMenu && agyOption.MatchString(choice):
 			if marked {
 				selected++
@@ -707,6 +713,8 @@ func ClassifyAntigravitySubstate(content string) Substate {
 			}
 		case inMenu && selected+options == 0 && (strings.HasPrefix(row, "/") || strings.HasPrefix(row, "~/")):
 			// Workspace path between the trust question and its options.
+		case selected == 1 && options > 0 && (strings.EqualFold(row, "↑/↓ Navigate · enter Confirm") || strings.HasPrefix(row, "Gemini ")):
+			// Navigation help and the model footer follow the choices.
 		case row == "" || strings.Contains(strings.ToLower(row), "enter to ") ||
 			strings.EqualFold(row, "Esc to cancel") || strings.EqualFold(row, "↑/↓ to navigate"):
 		default:
@@ -714,8 +722,5 @@ func ClassifyAntigravitySubstate(content string) Substate {
 			selected, options = 0, 0
 		}
 	}
-	if selected == 1 && options > 0 {
-		return SubstateInteractiveMenu
-	}
-	return SubstateNone
+	return selected == 1 && options > 0
 }
