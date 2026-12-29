@@ -51,16 +51,25 @@ func accountDir(dir string) string {
 	return filepath.Clean(dir)
 }
 
+// A stale or future reading can neither rank a login nor exclude it.
+func freshAutoUsage(name string, now time.Time) AccountUsage {
+	store, err := quota.NewStore(name)
+	if err != nil {
+		return AccountUsage{}
+	}
+	usage := loadAccountUsage(store, name).at(now)
+	if AccountUsageStale(usage.HasUpdatedAt, usage.UpdatedAt, now) || usage.UpdatedAt.After(now) {
+		return AccountUsage{}
+	}
+	return usage
+}
+
 func pickAutoAccount(cfg *UserConfig, instances []*Instance, now time.Time) (string, string) {
 	var blocked map[string]bool
 	best, score, note := "", 100.0, "auto: no usage data yet, using inherit"
 	for _, name := range ConfiguredAccountNames(cfg) {
-		store, err := quota.NewStore(name)
-		if err != nil {
-			continue
-		}
-		usage := loadAccountUsage(store, name).at(now)
-		if !usage.FiveHour.Known || !usage.SevenDay.Known || AccountUsageStale(usage.HasUpdatedAt, usage.UpdatedAt, now) || usage.UpdatedAt.After(now) {
+		usage := freshAutoUsage(name, now)
+		if !usage.FiveHour.Known || !usage.SevenDay.Known {
 			continue
 		}
 		// A usage cache may outlive the account. Check metadata only.
@@ -101,10 +110,6 @@ func unavailableAutoLogin(cfg *UserConfig, name string, instances []*Instance, n
 	if blockedAccountDirs(cfg, instances)[accountDir(cfg.GetProfileClaudeConfigDir(name))] {
 		return true
 	}
-	store, err := quota.NewStore(name)
-	if err != nil {
-		return false
-	}
-	u := loadAccountUsage(store, name).at(now)
+	u := freshAutoUsage(name, now)
 	return (u.FiveHour.Known && u.FiveHour.Percent >= 100) || (u.SevenDay.Known && u.SevenDay.Percent >= 100)
 }

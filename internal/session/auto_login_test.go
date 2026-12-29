@@ -121,3 +121,22 @@ func TestAutoAccountFallbackSkipsUnavailable(t *testing.T) {
 		})
 	}
 }
+
+func TestAutoAccountUntrustedUsageKeepsLoginFallback(t *testing.T) {
+	now := time.Now()
+	for name, updated := range map[string]time.Time{"stale": now.Add(-AccountUsageStaleAfter - time.Minute), "future": now.Add(time.Hour)} {
+		t.Run(name, func(t *testing.T) {
+			_, cfg, _ := autoLoginSetup(t)
+			saveClaudeSnapshot(t, "work", quota.Snapshot{UpdatedAt: updated.Unix(), Windows: []quota.Window{
+				{Kind: quota.WindowFiveHour, UsedPercentage: 100},
+				{Kind: quota.WindowSevenDay, UsedPercentage: 5},
+			}})
+			if got, err := ResolveNewSessionAccount(cfg, "claude", "", nil); err != nil || got != "work" {
+				t.Errorf("untrusted usage blocked login fallback: %q, %v", got, err)
+			}
+			if got, note := NewSessionAccountChoice(cfg, "", nil, nil); got != "work" || note != "auto: no eligible reading, using login fallback" {
+				t.Errorf("expected ordinary login fallback, got %q %q", got, note)
+			}
+		})
+	}
+}
