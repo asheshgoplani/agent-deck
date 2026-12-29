@@ -391,3 +391,59 @@ func switchSourceClaudeDir(cfg *UserConfig, inst *Instance) (string, error) {
 	}
 	return dir, nil
 }
+
+// A moved source account can have two histories for the same ID. Timestamps
+// cannot establish ancestry. Require a single chain, including the snapshot
+// taken before stop, and never replace an existing destination in this case.
+type movedClaudeSource struct {
+	root, id string
+	before   transcriptSnapshot
+}
+
+func (m *movedClaudeSource) selectCopy(inst *Instance, sourceDir, targetDir string) (*TranscriptChoice, error) {
+	if m.root == "" || pathUnderWorkerScratch(m.root) || !validClaudeSessionIDForPath(m.id) || inst.recordedClaudeSessionID() != m.id {
+		return nil, fmt.Errorf("cannot verify running Claude transcript for moved account")
+	}
+	keys := claudeProjectKeyCandidates(inst.EffectiveWorkingDir())
+	files, err := claudeTranscriptCopiesFromProjects(m.root, keys, m.id, "source")
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("missing running transcript %s under %s", m.id, m.root)
+	}
+	for _, dir := range []string{sourceDir, targetDir} {
+		side := "source"
+		if dir == targetDir {
+			side = "destination"
+		}
+		copies, err := claudeTranscriptCopies(dir, keys, m.id, side)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, copies...)
+	}
+	sort.SliceStable(files, func(i, j int) bool { return files[i].Size < files[j].Size })
+	chosen := files[len(files)-1]
+	data, err := readRefreshTranscript(chosen)
+	if err != nil {
+		return nil, err
+	}
+	snapshot := snapshotTranscript(data)
+	if fmt.Sprintf("%x", snapshot.digest) != chosen.SHA256 {
+		return nil, fmt.Errorf("transcript changed: %s", chosen.Path)
+	}
+	for _, file := range files[:len(files)-1] {
+		prefix := snapshotTranscript(data[:file.Size])
+		if fmt.Sprintf("%x", prefix.digest) != file.SHA256 || prefix.checkContinuation(data, m.id) != nil || (file.Side == "destination" && file.Size != chosen.Size) {
+			return nil, fmt.Errorf("cannot safely resume from %s and %s; preserving both transcripts", file.Path, chosen.Path)
+		}
+	}
+	if m.before.size != 0 {
+		if err := m.before.checkContinuation(data, m.id); err != nil {
+			return nil, err
+		}
+	}
+	m.before = snapshot
+	return &TranscriptChoice{Chosen: chosen, Candidates: files}, nil
+}

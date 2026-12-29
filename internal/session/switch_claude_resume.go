@@ -49,8 +49,15 @@ func (r claudeRefresh) afterStop(inst *Instance, before transcriptSnapshot) (*cl
 	if err != nil {
 		return nil, err
 	}
+	if err := before.checkContinuation(data, r.id); err != nil {
+		return nil, err
+	}
+	return &claudeSwitchResume{claudeRefresh: r, final: snapshotTranscript(data)}, nil
+}
+
+func (before transcriptSnapshot) checkContinuation(data []byte, id string) error {
 	if !before.preservedBy(data) {
-		return nil, fmt.Errorf("shutdown truncated or replaced the original transcript for %s", r.id)
+		return fmt.Errorf("shutdown truncated or replaced the original transcript for %s", id)
 	}
 	// An exact prefix protects every newline-terminated record. The final
 	// record may also have been complete without a newline. A torn append
@@ -60,10 +67,10 @@ func (r claudeRefresh) afterStop(inst *Instance, before transcriptSnapshot) (*cl
 		last := bytes.LastIndexByte(data[:before.size], '\n') + 1
 		extra, _, _ := bytes.Cut(data[before.size:], []byte("\n"))
 		if len(bytes.Trim(extra, " \t\r")) != 0 && json.Valid(bytes.TrimSpace(data[last:before.size])) {
-			return nil, fmt.Errorf("shutdown appended to the last complete transcript record for %s without a newline", r.id)
+			return fmt.Errorf("shutdown appended to the last complete transcript record for %s without a newline", id)
 		}
 	}
-	return &claudeSwitchResume{claudeRefresh: r, final: snapshotTranscript(data)}, nil
+	return nil
 }
 
 // transcript is read-only. The ordinary resume path can import missing
