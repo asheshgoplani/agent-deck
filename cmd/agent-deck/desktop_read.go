@@ -60,7 +60,7 @@ func desktopReadCommand(exe, profile, id, action, reply string, in, out, errOut 
 	} else {
 		argv = append(argv, "send", "--require-input-prompt", "--queue", "--message-file", "-", id)
 	}
-	cmd := exec.Command(exe, argv...)
+	cmd := exec.Command(exe, argv...) //nolint:gosec // G702: re-exec of this binary without a shell, ID validated and resolved in the store, reply on stdin
 	cmd.Env = childenv.WithoutClaudeJobDir()
 	if action == "o" {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, errOut
