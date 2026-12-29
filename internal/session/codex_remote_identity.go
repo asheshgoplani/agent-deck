@@ -78,7 +78,7 @@ func (i *Instance) stageRemoteCodexIdentity(container, launch string) error {
 		if container == "" {
 			return fmt.Errorf("no container for Codex identity")
 		}
-		cmd = exec.CommandContext(ctx, "docker", "exec", "-i", container, "bash", "-c", script)
+		cmd = exec.CommandContext(ctx, "docker", "exec", "-i", container, "bash", "-c", script) //nolint:gosec // G702: docker.GenerateName supplies one prefixed argument, the script quotes the session path and receives text on stdin.
 	}
 	cmd.Stdin = strings.NewReader(text)
 	cmd.WaitDelay = time.Second
