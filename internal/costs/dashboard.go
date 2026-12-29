@@ -62,11 +62,11 @@ func costPeriodWhere(period string) (periodClause, error) {
 		return "", nil
 	case "today":
 		return `WHERE timestamp >= date('now', 'start of day')`, nil
-	// Stored timestamps are RFC3339; normalize before comparing with SQLite datetime.
+	// The bound is formatted like the stored RFC3339 timestamps so the timestamp index applies.
 	case "7d":
-		return `WHERE datetime(timestamp) >= datetime('now', '-7 days')`, nil
+		return `WHERE timestamp >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')`, nil
 	case "30d":
-		return `WHERE datetime(timestamp) >= datetime('now', '-30 days')`, nil
+		return `WHERE timestamp >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-30 days')`, nil
 	// Back up 6 days first: 'weekday 1' is a no-op on Monday, so the old
 	// 'weekday 1', '-7 days' order started the week on the previous Monday.
 	case "week":
