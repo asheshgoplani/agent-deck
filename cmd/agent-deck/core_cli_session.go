@@ -179,6 +179,9 @@ func cliSessionStop(profile string, args []string) {
 		exitCoreError(out, &jsonOutput, res, nil)
 	}
 	stopped := res.Out.(core.SessionStopOut)
+	if stopped.Notice != "" {
+		fmt.Fprintln(os.Stderr, stopped.Notice)
+	}
 
 	if jsonOutput.envelope() {
 		printEnvelope(res)

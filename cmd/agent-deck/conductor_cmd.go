@@ -991,7 +991,7 @@ func handleConductorTeardown(_ string, args []string) {
 				if inst := session.FindConductorInstance(instances, meta.Name); inst != nil {
 					sessionTitle = inst.Title
 					if inst.Exists() {
-						if err := inst.KillAndWait(); err != nil {
+						if err := killWithCLINotice(inst, true); err != nil {
 							NewCLIOutput(*jsonOutput, false).Error(
 								fmt.Sprintf("failed to stop conductor %s: %v", meta.Name, err), ErrCodeInvalidOperation)
 							exitCLI(1)

@@ -3445,7 +3445,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.forceSaveInstances()
 
 		// Show undo hint (using setError as a transient message)
-		if deletedInstance != nil {
+		if msg.notice != "" {
+			h.setNotice("%s", msg.notice)
+		} else if deletedInstance != nil {
 			if undoKey := h.actionKey(hotkeyUndoDelete); undoKey != "" {
 				h.setNotice("deleted '%s'. %s to undo", deletedInstance.Title, undoKey)
 			} else {
@@ -3470,7 +3472,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if restartKey := h.actionKey(hotkeyRestart); restartKey != "" {
 			restartHint = fmt.Sprintf(". %s to restart", restartKey)
 		}
-		if inst := h.getInstanceByID(msg.sessionID); inst != nil {
+		if msg.notice != "" {
+			h.setNotice("%s", msg.notice)
+		} else if inst := h.getInstanceByID(msg.sessionID); inst != nil {
 			h.setNotice("closed '%s'%s", h.sessionTitle(inst), restartHint)
 		} else {
 			h.setNotice("session closed%s", restartHint)

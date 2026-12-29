@@ -374,7 +374,8 @@ func (i *Instance) RetireServiceUnit(own tmux.ServiceUnitOwnership) tmux.Service
 
 // Kill terminates the tmux session and cleans up sandbox container if present.
 func (i *Instance) Kill() error {
-	return i.killInternal(false)
+	_, err := i.KillWithNotice(false)
+	return err
 }
 
 // KillAndWait is the synchronous companion to Kill. It performs the
@@ -385,12 +386,16 @@ func (i *Instance) Kill() error {
 // variant — see issue #59 (v1.7.68). The TUI and web callers can
 // keep using Kill for the non-blocking path.
 func (i *Instance) KillAndWait() error {
-	return i.killInternal(true)
+	_, err := i.KillWithNotice(true)
+	return err
 }
 
-func (i *Instance) killInternal(sync bool) error {
+// KillWithNotice performs Kill (or KillAndWait when sync is true) and returns
+// a separate cleanup notice for interactive callers.
+func (i *Instance) KillWithNotice(sync bool) (string, error) {
+	var notice string
 	if err := i.checkRecoveredTmuxOwnership(); err != nil {
-		return err
+		return "", err
 	}
 
 	// #1580/#1775: supersede any in-flight fast-death watcher BEFORE the tmux
@@ -466,7 +471,8 @@ func (i *Instance) killInternal(sync bool) error {
 	_, separate := agentpaths.HomeOverride()
 	managed := i.SandboxContainer != "" && docker.IsManagedContainer(i.SandboxContainer)
 	if managed && separate {
-		fmt.Fprintf(os.Stderr, "Left sandbox container %q in place. Remove it from the ordinary deck.\n", i.SandboxContainer)
+		notice = fmt.Sprintf("Left sandbox container %q in place. Remove it from the ordinary deck.", i.SandboxContainer)
+		sessionLog.Warn(notice)
 	} else if managed {
 		dockerCfg := GetDockerSettings()
 		if dockerCfg.GetAutoCleanup() {
@@ -531,9 +537,9 @@ func (i *Instance) killInternal(sync bool) error {
 	// reintroduce the write/write data race with concurrent UpdateStatus.
 
 	if tmuxErr != nil {
-		return fmt.Errorf("failed to kill tmux session: %w", tmuxErr)
+		return notice, fmt.Errorf("failed to kill tmux session: %w", tmuxErr)
 	}
-	return nil
+	return notice, nil
 }
 
 // Restart restarts the Claude session

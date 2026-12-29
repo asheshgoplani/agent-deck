@@ -66,6 +66,9 @@ func launchEnvToken(kv string) string {
 func CheckDeckTmux(socket string) error {
 	raw, _ := probeTmuxVersionRaw(versionBinary(socket))
 	found := parseTmuxVersion(raw)
+	if found == "master" {
+		return nil
+	}
 	version := strings.TrimPrefix(found, "next-")
 	if _, _, _, ok := splitTmuxVersion(version); ok && tmuxSupportsLaunchEnv(version) {
 		return nil

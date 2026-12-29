@@ -19,6 +19,7 @@ type SessionStopIn struct {
 
 // SessionStopOut is the output of session.stop.
 type SessionStopOut struct {
+	Notice       string `json:"-"`
 	ID           string `json:"id"`
 	Title        string `json:"title"`
 	Drained      string `json:"drained,omitempty" doc:"Id of the queued session started in the freed slot"`
@@ -42,7 +43,8 @@ func (deps Deps) sessionStop(ctx context.Context, in SessionStopIn) (SessionStop
 	// a dead tmux session.
 	inst.SyncSessionIDsFromTmux()
 	loaded := session.BeforeStopKill(d.storage, inst.ID)
-	if err := inst.Kill(); err != nil {
+	notice, err := inst.KillWithNotice(false)
+	if err != nil {
 		return SessionStopOut{}, &Error{Code: CodeInvalid, Message: fmt.Sprintf("failed to stop session: %v", err), Cause: err}
 	}
 	// Defect 317: write stopped now, so another process's error sample of
@@ -55,7 +57,7 @@ func (deps Deps) sessionStop(ctx context.Context, in SessionStopIn) (SessionStop
 
 	drained := drainGroupQueue(ctx, d.storage, inst.GroupPath, d.instances, d.groups)
 
-	out := SessionStopOut{ID: inst.ID, Title: inst.Title}
+	out := SessionStopOut{Notice: notice, ID: inst.ID, Title: inst.Title}
 	if drained != nil {
 		out.Drained = drained.ID
 		out.DrainedTitle = drained.Title

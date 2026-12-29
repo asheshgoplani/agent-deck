@@ -18,7 +18,10 @@ func TestSeparateDeckStoredContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	i := &Instance{SandboxContainer: "agent-deck-ordinary"}
-	_ = i.Kill()
+	stderr := captureStderr(t, func() { _ = i.Kill() })
+	if stderr != "" {
+		t.Fatalf("session cleanup wrote to stderr: %s", stderr)
+	}
 	if calls, err := os.ReadFile(os.Getenv("TRACE")); !os.IsNotExist(err) {
 		t.Fatalf("contacted docker on stop: %s (%v)", calls, err)
 	}

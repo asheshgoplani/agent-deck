@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
@@ -122,7 +123,8 @@ func prepareCustomHome(raw []string) error {
 	// A missing deck has no binary overrides. Probe before creating its root.
 	_, statErr := os.Lstat(os.Getenv(agentpaths.HomeEnv))
 	newDeck := create && os.IsNotExist(statErr)
-	if newDeck {
+	probe := create && deckMayStartPane(args)
+	if probe && newDeck {
 		if err := tmux.CheckDeckTmux(""); err != nil {
 			return err
 		}
@@ -154,11 +156,51 @@ func prepareCustomHome(raw []string) error {
 		return fmt.Errorf("service mode, explicit tmux sockets and hosted dashboards are %s", homeUnsupported)
 	}
 	tmux.SetSocketBinaries(cfg.Tmux.Binaries)
-	if !newDeck || len(cfg.Tmux.Binaries) > 0 {
+	if probe && (!newDeck || len(cfg.Tmux.Binaries) > 0) {
 		if err := tmux.CheckDeckTmux(agentpaths.HomeSocket()); err != nil {
 			return err
 		}
 	}
 	tmux.SetDefaultSocketName(agentpaths.HomeSocket())
 	return nil
+}
+
+// args excludes flag values, which may themselves look like --attach.
+func deckMayStartPane(args []string) bool {
+	if len(args) == 0 {
+		return true
+	}
+	enabled := func(name string) bool {
+		active := false
+		for _, arg := range args[1:] {
+			key, value, has := strings.Cut(arg, "=")
+			if key == "-"+name || key == "--"+name {
+				active, _ = strconv.ParseBool(value)
+				active = !has || active
+			}
+		}
+		return active
+	}
+	switch args[0] {
+	case "launch", "try":
+		return true
+	case "add":
+		return enabled("attach")
+	case "mcp", "skill", "plugin":
+		return len(args) > 1 && (args[1] == "attach" || args[1] == "detach") && enabled("restart")
+	case "session":
+		if len(args) > 1 {
+			switch args[1] {
+			case "start", "restart", "revive", "fork":
+				return true
+			case "move", "mv", "switch-account":
+				return !enabled("no-restart")
+			case "switch":
+				return !enabled("no-start")
+			case "switch-settle":
+				return enabled("restart")
+			}
+		}
+	}
+	return false
 }

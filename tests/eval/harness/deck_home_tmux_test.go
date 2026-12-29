@@ -20,7 +20,7 @@ func TestSeparateDeckTmuxVersion(t *testing.T) {
 		version        string
 		configured, ok bool
 	}{
-		{"3.1", false, false}, {"3.2", false, true}, {"next-3.4", false, true}, {"", false, false}, {"unknown", false, false}, {"3.1c", true, false}, {"3.2", true, true},
+		{"master", false, true}, {"openbsd-7.6", false, false}, {"3.1", false, false}, {"3.2", false, true}, {"next-3.4", false, true}, {"", false, false}, {"unknown", false, false}, {"3.1c", true, false}, {"3.2", true, true},
 	} {
 		t.Run(fmt.Sprintf("%s/configured=%t", tc.version, tc.configured), func(t *testing.T) {
 			home := t.TempDir()
@@ -62,12 +62,12 @@ func TestSeparateDeckTmuxVersion(t *testing.T) {
 			} else {
 				fake("tmux", tc.version)
 			}
-			cmd := exec.CommandContext(t.Context(), bin, "status", "--json")
+			cmd := exec.CommandContext(t.Context(), bin, "session", "start", "missing")
 			cmd.Dir = home
 			cmd.Env = []string{"HOME=" + home, "PATH=" + home + ":" + os.Getenv("PATH"), "AGENT_DECK_HOME=" + deck, "AGENTDECK_SKIP_UPDATE_CHECK=1"}
 			out, err := cmd.CombinedOutput()
 			if tc.ok {
-				if err != nil {
+				if err == nil || !strings.Contains(string(out), "missing") {
 					t.Fatalf("%v: %.200s", err, out)
 				}
 				return
@@ -105,5 +105,52 @@ func TestSeparateDeckFlagValues(t *testing.T) {
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("%q %v %.180s", args, err, out)
 		}
+	}
+}
+
+func TestSeparateDeckNoPane(t *testing.T) {
+	bin, err := buildAgentDeck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"status", "--json"}, {"list", "--json"}, {"session", "output", "missing"}, {"session", "stop", "missing"}, {"hook-handler"}, {"session", "handoff", "missing"}, {"session", "switch", "missing", "--no-start"}, {"session", "move", "missing", "--no-restart"}, {"add", "."}, {"add", "--attach=false", "."}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			home := t.TempDir()
+			if err := os.WriteFile(filepath.Join(home, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), bin, args...)
+			cmd.Dir = home
+			cmd.Env = []string{"HOME=" + home, "PATH=" + home + ":" + os.Getenv("PATH"), "AGENT_DECK_HOME=" + filepath.Join(home, "deck"), "AGENTDECK_SKIP_UPDATE_CHECK=1"}
+			out, err := cmd.CombinedOutput()
+			if strings.Contains(string(out), "requires tmux") || (err != nil && (args[0] == "status" || args[0] == "list" || args[0] == "add")) {
+				t.Errorf("%v %.200s", err, out)
+			}
+		})
+	}
+}
+
+func TestSeparateDeckPaneCommands(t *testing.T) {
+	bin, err := buildAgentDeck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{nil, {"launch", "."}, {"try", "."}, {"add", ".", "--attach"}, {"session", "restart", "missing"}, {"session", "fork", "missing"}, {"session", "switch-account", "missing", "other"}, {"mcp", "attach", "missing", "--restart"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			home := t.TempDir()
+			deck := filepath.Join(home, "deck")
+			if err := os.WriteFile(filepath.Join(home, "tmux"), []byte("#!/bin/sh\necho 'tmux 3.1'\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), bin, args...)
+			cmd.Dir = home
+			cmd.Env = []string{"HOME=" + home, "PATH=" + home + ":" + os.Getenv("PATH"), "AGENT_DECK_HOME=" + deck, "AGENTDECK_SKIP_UPDATE_CHECK=1"}
+			if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "requires tmux 3.2") {
+				t.Errorf("%v %.200s", err, out)
+			}
+			if _, err := os.Stat(deck); !os.IsNotExist(err) {
+				t.Error("refusal created deck")
+			}
+		})
 	}
 }
