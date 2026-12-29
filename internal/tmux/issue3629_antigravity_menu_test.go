@@ -38,7 +38,7 @@ func TestIssue3629AntigravityMenuNeedsMenuStructure(t *testing.T) {
 
 func TestAntigravityPublishedTrustMenu(t *testing.T) {
 	const pane = "Accessing workspace:\n\n/tmp/project\n\nDo you trust the contents of this project?\n\nAntigravity CLI requires permission to read, edit, and execute files here.\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm\n"
-	for _, footer := range []string{"", " Gemini 3.5 Flash (High)\n", " Claude Sonnet 4.5\n", " GPT-OSS 120B\n"} {
+	for _, footer := range []string{"", " Model One (High)\n", " Model Two 4.5\n", " Other-Model 120B\n"} {
 		frame := pane + footer
 		if !AntigravityMenuOpen(frame) {
 			t.Error("send gate missed trust menu")
