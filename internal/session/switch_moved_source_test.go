@@ -162,3 +162,47 @@ func TestSwitchMovedRollbackAndSharing(t *testing.T) {
 		})
 	}
 }
+
+func TestSwitchTranscriptMovedSourceRename(t *testing.T) {
+	for _, mode := range []string{"gone", "empty", "appeared at stop"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newSwitchKeysFixture(t)
+			body := transcriptBody(keysSID, octTwo, 3, "original")
+			old := filepath.Join(f.home, ".claude-old")
+			f.write(t, "old", f.keys[0], keysSID, body)
+			require.NoError(t, os.Rename(old, filepath.Join(f.home, ".claude-personal")))
+			if mode == "empty" {
+				require.NoError(t, os.Mkdir(old, 0700))
+			}
+			inst, storage := f.instance(t, keysSID)
+			saved := nativeSwitchLiveOffAccount
+			t.Cleanup(func() { nativeSwitchLiveOffAccount = saved })
+			running := true
+			nativeSwitchRunning = func(*Instance) bool { return running }
+			nativeSwitchLiveOffAccount = func(*Instance, string) string {
+				if running {
+					return old
+				}
+				return ""
+			}
+			nativeSwitchStop = func(*Instance) error {
+				running = false
+				if mode == "appeared at stop" {
+					f.write(t, "old", f.keys[0], keysSID, body)
+				}
+				return nil
+			}
+			_, err := SwitchAccount(f.cfg, inst, "work", AccountSwitchOptions{Storage: storage, NoRestart: true})
+			require.False(t, running, "must reach stop: %v", err)
+			require.Equal(t, body, readFile(t, f.path("personal", f.keys[0], keysSID)))
+			if mode == "appeared at stop" {
+				require.ErrorContains(t, err, old)
+				require.Equal(t, body, readFile(t, f.path("old", f.keys[0], keysSID)))
+				require.NoFileExists(t, f.path("work", f.keys[0], keysSID))
+				return
+			}
+			require.NoError(t, err)
+			f.requireInstalledEverywhere(t, "work", keysSID, body)
+		})
+	}
+}

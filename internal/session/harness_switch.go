@@ -324,12 +324,18 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 	var moved *movedClaudeSource
 	if wasRunning && inst.Account != "" && inst.ClaudeSessionID != "" {
 		if live := offAccountClaudeDir(inst, sourceDir); live != "" {
-			moved = &movedClaudeSource{root: claudeProjectsRoot(live), id: inst.ClaudeSessionID}
+			root := claudeProjectsRoot(live)
+			if root == "" && filepath.IsAbs(live) {
+				// A rename can leave no projects directory to resolve. Still
+				// inspect the exact old location before and after shutdown.
+				root = filepath.Join(live, "projects")
+			}
+			moved = &movedClaudeSource{root: root, id: inst.ClaudeSessionID}
 		}
 	}
 	selectCopy := func() (*TranscriptChoice, error) {
 		if moved != nil {
-			return moved.selectCopy(inst, sourceDir, targetDir)
+			return moved.selectCopy(inst, sourceDir, targetDir, opts.ArchiveDestination)
 		}
 		return selectSwitchTranscript(inst, sourceDir, targetDir, opts.ArchiveDestination)
 	}

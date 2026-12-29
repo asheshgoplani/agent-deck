@@ -396,11 +396,12 @@ func switchSourceClaudeDir(cfg *UserConfig, inst *Instance) (string, error) {
 // cannot establish ancestry. Require a single chain, including the snapshot
 // taken before stop, and never replace an existing destination in this case.
 type movedClaudeSource struct {
-	root, id string
-	before   transcriptSnapshot
+	root, id          string
+	before            transcriptSnapshot
+	absentAtPreflight bool
 }
 
-func (m *movedClaudeSource) selectCopy(inst *Instance, sourceDir, targetDir string) (*TranscriptChoice, error) {
+func (m *movedClaudeSource) selectCopy(inst *Instance, sourceDir, targetDir string, archiveDestination bool) (*TranscriptChoice, error) {
 	if m.root == "" || pathUnderWorkerScratch(m.root) || !validClaudeSessionIDForPath(m.id) || inst.recordedClaudeSessionID() != m.id {
 		return nil, fmt.Errorf("cannot verify running Claude transcript for moved account")
 	}
@@ -409,8 +410,26 @@ func (m *movedClaudeSource) selectCopy(inst *Instance, sourceDir, targetDir stri
 	if err != nil {
 		return nil, err
 	}
+	if m.absentAtPreflight && len(files) > 0 {
+		return nil, fmt.Errorf("running transcript appeared during stop at %s", files[0].Path)
+	}
 	if len(files) == 0 {
-		return nil, fmt.Errorf("missing running transcript %s under %s", m.id, m.root)
+		if m.before != (transcriptSnapshot{}) {
+			return nil, fmt.Errorf("missing running transcript %s under %s", m.id, m.root)
+		}
+		// A renamed account has only the configured copy. A destination
+		// alone cannot establish that the account moved with its history.
+		choice, err := selectSwitchTranscript(inst, sourceDir, targetDir, archiveDestination)
+		if err != nil {
+			return nil, err
+		}
+		for _, candidate := range choice.Candidates {
+			if candidate.Side == "source" {
+				m.absentAtPreflight = true
+				return choice, nil
+			}
+		}
+		return nil, fmt.Errorf("missing configured transcript %s under %s", m.id, sourceDir)
 	}
 	// A projects link shared with the captured live store is already
 	// accounted for. Never install through it or follow links below it.
