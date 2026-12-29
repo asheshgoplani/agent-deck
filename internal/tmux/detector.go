@@ -201,7 +201,7 @@ func antigravityMenuAfterFooter(content string) bool {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		if antigravityMenuRow.MatchString(line) {
+		if antigravityMenuRow.MatchString(line) || agySelection.MatchString(strings.TrimSpace(line)) {
 			return true
 		}
 		if seen++; seen >= 3 {

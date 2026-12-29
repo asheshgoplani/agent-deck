@@ -1455,6 +1455,9 @@ func (d *TransitionDaemon) emitDoneSignals(profile string, byID map[string]*Inst
 			continue
 		}
 		sig, ok := d.doneSignalFor(profile, id, hs)
+		if !ok && hs.DoneStatus == "" {
+			sig, ok = byID[id].antigravityStopDone(profile, hs)
+		}
 		if !ok {
 			continue
 		}

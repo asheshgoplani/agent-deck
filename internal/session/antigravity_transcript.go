@@ -31,7 +31,7 @@ type antigravityTranscript struct {
 // agy identifies a conversation by its directory. There is no session header
 // in the JSONL that could establish the identity of a discovered file.
 func (i *Instance) openAntigravityTranscript(requested string) (*antigravityTranscript, error) {
-	if i == nil || (i.Tool != "antigravity" && i.Tool != "agy") {
+	if i == nil || !IsAntigravityCompatible(i.Tool) {
 		return nil, fmt.Errorf("Antigravity transcript requires an Antigravity session")
 	}
 	if i.IsSSH() || i.IsSandboxed() || !i.TranscriptIsResolvableLocally() {

@@ -200,6 +200,8 @@ func (i *Instance) ensureClaudeSessionIDFromDisk() {
 		slog.String("reason", "jsonl_discovery"))
 }
 
+var launchReadyWait = send.WaitForAgentReady
+
 // sendMessageWhenReady waits for the agent to be ready and sends the message.
 // Uses the shared WaitForAgentReady helper (same semantics as `session send`).
 func (i *Instance) sendMessageWhenReady(message string) error {
@@ -215,6 +217,10 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 		return fmt.Errorf("waiting for agent to be ready: %w", err)
 	}
 
+	return i.sendReadyMessage(message, "")
+}
+
+func (i *Instance) sendReadyMessage(message, run string) error {
 	// Pre-send provenance probe for the #1777 attribution gate: Claude
 	// collapses a bulk paste behind "[Pasted text #N +M lines]", so the
 	// composer body can no longer be matched against our payload. Observing
@@ -237,6 +243,9 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 	// one pinned pane, captured and judged immediately before each batch, so
 	// a trust or approval menu drawn since then gets no keys (PR #3619).
 	pane := GatedPane(i.tmuxSession, i.Tool)
+	if run != "" {
+		pane.SetHold(func(string) string { return i.KickoffHold(run) })
+	}
 	probe := send.ProbeComposer(pane.CapturePaneFresh, UsesClaudeDeliveryVerify(i.Tool))
 	composerPasteFreeBeforeSend, suggestionShownBeforeSend := probe.PasteMarkerFree, probe.SuggestionShown
 
@@ -464,7 +473,7 @@ func (i *Instance) PostStartSync(maxWait time.Duration) {
 		i.autoConfirmClaudeResumePicker()
 	case i.Tool == "gemini":
 		i.UpdateGeminiSession(nil)
-	case i.Tool == "antigravity":
+	case IsAntigravityCompatible(i.Tool):
 		i.postStartSyncAntigravity(maxWait)
 	case i.Tool == "devin":
 		i.postStartSyncDevin(maxWait)

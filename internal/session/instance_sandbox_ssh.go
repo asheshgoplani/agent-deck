@@ -395,7 +395,7 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	if wrapped != "" && i.IsSandboxed() {
 		wrapped = wrapIgnoreSuspend(wrapped)
 	}
-	i.pendingLaunchToken, i.launchTokenPending = launchToken, IsClaudeCompatible(i.Tool)
+	i.pendingLaunchToken, i.launchTokenPending = launchToken, i.tracksLaunchHooks()
 	return wrapped, containerName, nil
 }
 

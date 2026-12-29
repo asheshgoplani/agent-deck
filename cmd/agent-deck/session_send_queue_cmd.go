@@ -811,6 +811,10 @@ func deliverQueuedMode(profile, dir string, rec *sendqueue.Record, watch bool) {
 			sleepUnlessQueueControl(dir, rec.SessionID, wait)
 			continue
 		}
+		if why := kickoffRefusal(rec, inst); why != "" {
+			fail(why)
+			return
+		}
 		stoppedPolls = 0
 		status, _ := fetchHookDrivenStatus(profile, inst.ID)
 		if shouldWaitForIdle(inst.Tool, status) {
@@ -972,12 +976,28 @@ func queueReadyBudget(r *sendqueue.Record, now time.Time) time.Duration {
 	return max(5*time.Second, min(time.Minute, end.Sub(now)))
 }
 
+// A release can skip the worker loop. Check the same launch and deadline
+// in both paths before the worker records a typing attempt.
+func kickoffRefusal(rec *sendqueue.Record, inst *session.Instance) string {
+	if rec.KickoffRun == "" {
+		return ""
+	}
+	deadline, err := time.Parse(time.RFC3339Nano, rec.Deadline)
+	if err != nil || !time.Now().Before(deadline) {
+		return "Antigravity first message expired"
+	}
+	return inst.KickoffHold(rec.KickoffRun)
+}
+
 // typeQueued hands one queued record to a `session send` child. The record
 // is written as typing (attempts, sent_at, transcript offset) BEFORE the
 // child starts, so a worker that dies at any point after this leaves a
 // record no later worker types again. It returns false only when that
 // write failed, in which case nothing was typed.
 func typeQueued(profile, dir string, rec *sendqueue.Record, inst *session.Instance, instances []*session.Instance, status, path string, from int64, set func(func(*sendqueue.Record)) error) bool {
+	if why := kickoffRefusal(rec, inst); why != "" {
+		return set(func(r *sendqueue.Record) { r.State, r.Reason, r.Verdict = sendqueue.StateFailed, why, "unknown" }) == nil
+	}
 	// Budget gate at the typing boundary: a queued send or a released entry
 	// whose target went over an enforced cost budget while it waited fails
 	// untyped. It reuses the sessions the caller loaded for this attempt.
@@ -1015,7 +1035,10 @@ func typeQueued(profile, dir string, rec *sendqueue.Record, inst *session.Instan
 	} else if rec.RequireInputPrompt {
 		child = sendChildGuarded
 	}
-	if child == nil {
+	if rec.KickoffRun != "" {
+		// Even an explicit queue release must never send to another launch.
+		child = kickoffChildOptions(rec, status).start
+	} else if child == nil {
 		child = childSendOptions{
 			requireInputPrompt: rec.RequireInputPrompt,
 			readyBudget:        queueReadyBudget(rec, time.Now()),
@@ -1318,8 +1341,18 @@ func (opts childSendOptions) start(profile, id, message, resultPath string) (int
 	return startChildSendWithOptions(profile, id, message, resultPath, opts)
 }
 
+func kickoffChildOptions(rec *sendqueue.Record, status string) childSendOptions {
+	if status == queueReleaseStatus {
+		opts := releaseChildOptions
+		opts.kickoffRun = rec.KickoffRun
+		return opts
+	}
+	return childSendOptions{kickoffRun: rec.KickoffRun, requireInputPrompt: true, readyBudget: queueReadyBudget(rec, time.Now())}
+}
+
 // childSendOptions configures a queue child.
 type childSendOptions struct {
+	kickoffRun         string
 	requireInputPrompt bool          // --require-input-prompt: refuse untyped without an input prompt
 	noWait             bool          // --no-wait: skip the readiness wait
 	readyBudget        time.Duration // zero keeps the normal readiness wait
@@ -1340,6 +1373,9 @@ var releaseChildOptions = childSendOptions{requireInputPrompt: true, noWait: tru
 // childSendArgs is the argv (after the executable) of a queue child.
 func childSendArgs(profile, id, msgPath string, opts childSendOptions) []string {
 	args := profileArgs(profile, "session", "send", id, "--message-file", msgPath, "--json", "--queue-worker")
+	if opts.kickoffRun != "" {
+		args = append(args, "--queue-kickoff-run="+opts.kickoffRun)
+	}
 	if opts.requireInputPrompt {
 		args = append(args, "--require-input-prompt")
 	}
