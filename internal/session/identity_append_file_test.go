@@ -277,7 +277,6 @@ func TestIdentityAppendFile_InlineBudgetPreservesBaseBlock(t *testing.T) {
 			i.ContextLevel = ContextLevelPrimer
 			return i
 		}()},
-		{"ssh codex full", func() *Instance { i := identityTestInstance("codex"); i.SSHHost = "remote.example"; return i }()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text, ok := tc.inst.identityRemoteText()

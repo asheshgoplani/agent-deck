@@ -2538,8 +2538,8 @@ type LaunchSettings struct {
 	//     owner-only (0600) identity file, which holds it.
 	//   "inline": the text rides in the -c value, as before (trimmed to the
 	//     8 KiB inline budget).
-	// Any other value reads as "pointer". SSH and sandboxed Codex are not
-	// affected: their block travels in the launch command either way.
+	// Any other value reads as "pointer". SSH and sandboxed Codex always
+	// transfer these files on stdin and use the pointer.
 	CodexIdentityAppend string `toml:"codex_identity_append,omitempty"`
 }
 

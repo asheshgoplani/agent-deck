@@ -1,0 +1,67 @@
+package session
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+
+	"al.essio.dev/pkg/shellescape"
+
+	"github.com/asheshgoplani/agent-deck/internal/sshcontrol"
+)
+
+// RemoteCodexIdentityFile reports whether this launch needs an owner-only
+// transfer. The inline compatibility setting applies only to local Codex.
+func (i *Instance) RemoteCodexIdentityFile() bool {
+	return i.identityRunsElsewhere() && IsCodexCompatible(i.Tool) && i.identityInjectionEnabled() &&
+		(len(i.InstructionsFiles) > 0 || identityAppendConfigured())
+}
+
+// Use the same user-owned path on both invocations. XDG_RUNTIME_DIR need
+// not be the same on an interactive and a non-interactive SSH connection.
+func (i *Instance) remoteCodexDir() string {
+	return `"${HOME:?}/.local/share/agent-deck/identity/"` + shellescape.Quote(sanitizeInboxName(i.ID))
+}
+
+// stageRemoteCodexIdentity runs after host validation and container setup.
+// Use a separate, non-PTY stream so terminal processing cannot interpret or
+// echo file contents. Never attach stderr or stdout to a diagnostic.
+func (i *Instance) stageRemoteCodexIdentity(container string) error {
+	if !i.RemoteCodexIdentityFile() {
+		return nil
+	}
+	if i.IsSSH() && i.IsSandboxed() {
+		return fmt.Errorf("cannot safely stage Codex instructions across two transports")
+	}
+	level, _ := i.EffectiveContextLevel()
+	text, _ := i.contextBlock(level, budgetFile, "")
+	// Never redirect into an existing file. Check for short transfers before
+	// the atomic rename, and clean up an incomplete temporary file on exit.
+	script := fmt.Sprintf(`set -eu; umask 077; [[ $HOME = /* ]]; d=%s; `+
+		`mkdir -p "$d"; test ! -L "$d"; test -O "$d"; chmod 700 "$d"; `+
+		`cd -P "$d"; test ! -d identity.md; tmp=$(mktemp .identity.XXXXXXXX); `+
+		`trap 'unlink "$tmp"' EXIT; cat > "$tmp"; test "$(wc -c < "$tmp")" -eq %d; `+
+		`mv -f "$tmp" identity.md; trap - EXIT`, i.remoteCodexDir(), len(text))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var cmd *exec.Cmd
+	if i.IsSSH() {
+		if err := ValidateSSHHost(i.SSHHost); err != nil {
+			return err
+		}
+		cmd = exec.CommandContext(ctx, "ssh", "-T", "-o", "ControlMaster=auto", "-o", "ControlPath="+sshcontrol.ControlPath(), "-o", "ControlPersist=600", "--", i.SSHHost, "bash -c "+shellescape.Quote(script))
+	} else {
+		if container == "" {
+			return fmt.Errorf("no container for Codex identity")
+		}
+		cmd = exec.CommandContext(ctx, "docker", "exec", "-i", container, "bash", "-c", script)
+	}
+	cmd.Stdin = strings.NewReader(text)
+	cmd.WaitDelay = time.Second
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("transfer private Codex identity: %w", err)
+	}
+	return nil
+}

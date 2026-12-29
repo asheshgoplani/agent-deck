@@ -443,7 +443,7 @@ const identityInlineMaxBytes = 8 << 10
 // ok=false when injection is off or the encoded block alone exceeds
 // identityInlineMaxBytes. It writes nothing.
 func (i *Instance) identityRemoteText() (string, bool) {
-	if !i.identityInjectionEnabled() {
+	if !i.identityInjectionEnabled() || i.RemoteCodexIdentityFile() {
 		return "", false
 	}
 	// Instruction files (#3206) are fitted into the inline budget here, file
@@ -938,6 +938,9 @@ func (i *Instance) ensureIdentityFile() (dir, file string, ok bool) {
 // piece every tool gets, including custom `--cmd` commands. For SSH and
 // sandboxed spawns it writes the file where the harness runs first.
 func (i *Instance) identityEnvExport() string {
+	if i.RemoteCodexIdentityFile() {
+		return "export " + IdentityFileEnv + "=" + i.remoteCodexDir() + "/" + identityFileName
+	}
 	if i.identityRunsElsewhere() {
 		text, ok := i.identityRemoteText()
 		if !ok {
@@ -1041,7 +1044,13 @@ func (i *Instance) withLaunchIdentity(tool, codexHome, prelude, command, suffix 
 // A sandbox mounts this host's codex home, so it merges as a local spawn does.
 func (i *Instance) codexIdentityOverride(codexHome, projectPath string) (string, bool) {
 	var merged, text, file string
-	if i.identityRunsElsewhere() {
+	if i.RemoteCodexIdentityFile() {
+		level, _ := i.EffectiveContextLevel()
+		merged = i.buildBaseContextPromptForLevel(level) + codexIdentityPointerLine("the file named by $" + IdentityFileEnv)
+		if i.IsSSH() {
+			return i.codexRemoteOverrideWithinBudget("", merged)
+		}
+	} else if i.identityRunsElsewhere() {
 		var ok bool
 		text, ok = i.identityRemoteText()
 		if !ok {

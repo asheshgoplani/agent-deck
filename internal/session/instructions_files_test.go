@@ -254,8 +254,9 @@ func TestInstructionsFiles_SSHInlineWithinBudget(t *testing.T) {
 		require.NoError(t, err)
 		r := runLaunch(t, launch, record, t.TempDir())
 		override, ok := r.flagValue("-c")
-		require.True(t, ok, "codex keeps its -c override with the instructions inside the budget: %q", r.args)
-		require.Contains(t, tomlRoundTrip(t, override), "SSH-ROLE 'quoted'")
+		require.True(t, ok, "codex keeps its -c override with a file pointer: %q", r.args)
+		require.NotContains(t, tomlRoundTrip(t, override), "SSH-ROLE")
+		require.Contains(t, tomlRoundTrip(t, override), IdentityFileEnv)
 		require.Contains(t, r.file, "SSH-ROLE")
 	})
 }

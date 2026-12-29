@@ -388,6 +388,9 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
+	if err := i.stageRemoteCodexIdentity(containerName); err != nil {
+		return "", "", err
+	}
 	// Only disable Ctrl+Z suspend for sandboxed sessions where the command
 	// runs as the pane's initial process (no interactive shell for job control).
 	// Non-sandbox sessions use send-keys into an interactive shell, so Ctrl+Z
