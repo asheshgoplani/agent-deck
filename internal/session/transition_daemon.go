@@ -69,6 +69,8 @@ type TransitionDaemon struct {
 	// needs input. Distinct from notifier above, which is parent-keyed and so
 	// cannot reach a top-level session. Opt-in via [notifications] desktop.
 	deskNotifier *desknotify.Notifier
+	// Only the long-running daemon can wait for a Read action.
+	readContext context.Context
 	// deskClientAttached, deskPlaySound and deskRunCommand are the
 	// [notifications] skip_attached query, sound player and command hook
 	// (#3628). nil means the real implementation; tests inject fakes.
@@ -324,6 +326,7 @@ func NewTransitionDaemon() *TransitionDaemon {
 }
 
 func (d *TransitionDaemon) Run(ctx context.Context) error {
+	d.readContext = ctx
 	d.ensureHookWatcher()
 	defer d.shutdown()
 
@@ -2312,6 +2315,14 @@ func (d *TransitionDaemon) notifyDesktopTransition(profile string, inst *Instanc
 		AppName:  strings.TrimSpace(cfg.AppName),
 		Category: strings.TrimSpace(cfg.Category),
 	}
+	if banner && d.readContext != nil && len(cfg.ReadTerminal) > 0 && cfg.ReadTerminal[0] != "" {
+		hints.Read = &desknotify.ReadAction{
+			Terminal: append([]string(nil), cfg.ReadTerminal...), Profile: profile, ID: inst.ID,
+			TerminalFailed: func() {
+				sessionLog.Warn("desktop_read_terminal_start_failed", slog.String("setting", "notifications.read_terminal"))
+			},
+		}
+	}
 	if len(soundCommand) == 0 {
 		// No player configured: the notifier carries the sound as a hint.
 		// With a player, the hint is left out so it never plays twice.
@@ -2391,11 +2402,17 @@ func (d *TransitionDaemon) notifyDesktopTransition(profile string, inst *Instanc
 			}
 		}
 		if banner {
-			if backend := d.deskNotifier.Notify(notif); backend != "" {
-				sessionLog.Debug("desktop_notification_sent",
-					slog.String("instance_id", instanceID),
-					slog.String("to_status", toStatus),
-					slog.String("backend", backend))
+			notify := func(ctx context.Context) {
+				if backend := d.deskNotifier.NotifyContext(ctx, notif); backend != "" {
+					sessionLog.Debug("desktop_notification_sent", slog.String("instance_id", instanceID), slog.String("to_status", toStatus), slog.String("backend", backend))
+				}
+			}
+			if hints.Read != nil {
+				// Waiting for a click must not hold up the sound or command.
+				d.desktopWG.Add(1)
+				go func() { defer d.desktopWG.Done(); notify(d.readContext) }()
+			} else {
+				notify(context.Background())
 			}
 		}
 		if len(soundCommand) > 0 && sound != "" {

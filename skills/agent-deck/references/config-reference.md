@@ -1351,6 +1351,7 @@ sound_command = []     # player argv, e.g. ["pw-play"]; the sound is appended
 desktop_children = true
 banner = true
 skip_command = []
+read_terminal = []
 skip_attached = false  # no alert for a session a tmux client is attached to
 command = []           # hook argv, e.g. ["/home/me/bin/deck-alert"]; JSON event on stdin
 ```
@@ -1373,6 +1374,7 @@ command = []           # hook argv, e.g. ["/home/me/bin/deck-alert"]; JSON event
 | `desktop_children` | bool | `true` | Set false to suppress all desktop actions for children. Parent inbox events are unaffected. |
 | `banner` | bool | `true` | Set false to keep only the configured player and hook. Sound hints require a banner. |
 | `skip_command` | string array | `[]` | Receives the same JSON on stdin as `command`, after `skip_attached`. Exit zero suppresses the entire alert. A nonzero exit, launch failure or 10s timeout allows it. |
+| `read_terminal` | string array | `[]` | Terminal argv ending in its execute flag, e.g. `["foot", "-e"]`. Enables Read on Linux notify-send banners. |
 | `skip_attached` | bool | `false` | Skip the whole alert (banner, sound and `command`) for a session that a person's tmux client is attached to. Asked of the session's own tmux socket with `list-clients`, ignoring control-mode clients. If tmux cannot answer, the alert fires. |
 | `command` | string array | `[]` | Hook argv run on every desktop alert with a JSON event on stdin. Executed directly (no shell), 10s limit, output only logged. See [command hook](#command-hook). |
 
@@ -1406,6 +1408,12 @@ sound = "complete"
 sound_error = "dialog-error"
 skip_attached = true
 ```
+
+### Linux Read button
+
+With `desktop = true` and the built-in banner enabled, set `read_terminal = ["foot", "-e"]` or the equivalent terminal argv on your desktop. Agent Deck adds its own executable, profile and session ID as arguments. The terminal controls window size and placement. No session text is passed to the terminal command.
+
+The running notification daemon offers **Read** on Linux `notify-send` banners for up to two minutes when the notification daemon supports actions. Click it to fetch the latest assistant reply for that session. The reply can have changed since the alert. Use terminal scrollback for long messages. Type **r** then Enter to queue a one-line reply, **o** then Enter to focus and attach, or **q** then Enter to close. Shell sessions omit Reply. The one-shot daemon sends ordinary banners. The cmux and macOS paths are unchanged.
 
 ### command hook
 

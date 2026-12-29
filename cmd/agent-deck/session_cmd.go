@@ -140,6 +140,8 @@ func handleSession(profile string, args []string) {
 		handleSessionCommands(profile, args[1:])
 	case "send-keys":
 		handleSessionSendKeys(profile, args[1:])
+	case "desktop-read":
+		handleDesktopRead(profile, args[1:])
 	case "output":
 		handleSessionOutput(profile, args[1:])
 	case "context":

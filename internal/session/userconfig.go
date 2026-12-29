@@ -2263,6 +2263,9 @@ type NotificationsConfig struct {
 	// SkipCommand runs an argv before a desktop alert. Exit zero suppresses it.
 	SkipCommand []string `toml:"skip_command,omitempty"`
 
+	// ReadTerminal opens a terminal for the Linux Read action (default off).
+	ReadTerminal []string `toml:"read_terminal,omitempty"`
+
 	// AppName is sent as the notification's application name
 	// (notify-send --app-name) so a notification daemon can filter, mute or
 	// style agent-deck alerts, e.g. "agent-deck". Empty (default) sends none.

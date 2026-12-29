@@ -375,6 +375,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `notifications.enabled` | `*bool` | shows notification bar in tmux status (default: true, nil = true) |
 | `notifications.max_shown` | `int` | is the maximum number of sessions shown in the bar (default: 6) |
 | `notifications.minimal` | `bool` | shows a compact icon+count summary instead of session names: ● 2 │ ◐ 3 │ ○ 1 When true, key bindings (Ctrl+b 1-6) are disabled. ShowAll is ignored. (default: false) |
+| `notifications.read_terminal` | `[]string` | opens a terminal for the Linux Read action (default off). |
 | `notifications.show_all` | `bool` | displays all sessions (with status icons) instead of only waiting sessions (default: false) |
 | `notifications.skip_attached` | `bool` | skips the whole alert (banner, sound and command) for a session that a non-control-mode tmux client is attached to, i.e. one you are looking at. Asked of the session's own tmux socket with list-clients. Default: false. If tmux cannot answer, the alert fires. |
 | `notifications.skip_command` | `[]string` | runs an argv before a desktop alert. Exit zero suppresses it. |
