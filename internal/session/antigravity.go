@@ -1544,7 +1544,7 @@ func (i *Instance) antigravityHookCandidate(dataDir, launch string) string {
 	if err != nil && !errors.Is(err, errNoStateDB) {
 		return ""
 	}
-	if current, ok := currentLaunchToken(i.ID); !ok || current != launch {
+	if current, ok := currentLaunchToken(i.ID); !ok || current != launch || i.foreignAntigravitySpawn() {
 		return ""
 	}
 	return id

@@ -58,7 +58,7 @@ func (i *Instance) sendStartMessage(message string) error {
 	const poll = 5 * time.Second
 	deadline := kickoffNow().Add(send.DefaultAgentReadyTimeout)
 	for remaining := deadline.Sub(kickoffNow()); remaining > 0; remaining = deadline.Sub(kickoffNow()) {
-		err := launchReadyWait(i.tmuxSession, i.Tool, min(poll, remaining), send.PromptGates{AntigravityComposer: true})
+		err := launchReadyWait(i.tmuxSession, PromptDetectorTool(i.Tool), min(poll, remaining), send.PromptGates{AntigravityComposer: true})
 		if why := i.KickoffHold(run); why != "" {
 			return fmt.Errorf("%s; first message not sent", why)
 		}

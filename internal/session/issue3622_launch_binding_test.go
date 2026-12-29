@@ -48,6 +48,21 @@ func TestIssue3622WatcherBetweenStartAndSave(t *testing.T) {
 	writeHook(current, "conv-missing", work)
 	require.Empty(t, watcher.SyncAntigravitySessionID(), "no conversation on disk")
 	writeHook(current, "conv-bravo", work)
+	t.Run("restart during ownership scan", func(t *testing.T) {
+		prev := antigravityProfileScanHook
+		t.Cleanup(func() { antigravityProfileScanHook = prev })
+		path, err := instanceSpawnLockPath(watcher.ID)
+		require.NoError(t, err)
+		antigravityProfileScanHook = func() {
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+			// A newly created lock before its PID is written is foreign.
+			require.NoError(t, os.WriteFile(path, nil, 0600))
+		}
+		got := watcher.SyncAntigravitySessionID()
+		require.True(t, watcher.foreignAntigravitySpawn())
+		require.NoError(t, os.Rename(path, path+".released"))
+		require.Empty(t, got, "previous hook claimed during restart")
+	})
 	require.Equal(t, "conv-bravo", watcher.SyncAntigravitySessionID())
 	require.NoError(t, store.SaveWithGroups([]*Instance{launcher}, nil))
 	all, err = store.Load()

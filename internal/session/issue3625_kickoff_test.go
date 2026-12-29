@@ -72,3 +72,31 @@ func TestAntigravityKickoffNeverFollowsRestart(t *testing.T) {
 		}
 	}
 }
+
+func TestAntigravityKickoffAliasDetector(t *testing.T) {
+	_, work := setupAntigravityDataDirEnv(t, `
+[tools.customagy]
+command = "my-wrapper agy"
+compatible_with = "antigravity"
+`)
+	oldRun, oldWait := kickoffRun, launchReadyWait
+	t.Cleanup(func() { kickoffRun, launchReadyWait = oldRun, oldWait })
+	for _, alias := range []string{"agy", "customagy"} {
+		t.Run(alias, func(t *testing.T) {
+			i := NewInstanceWithTool("child", work, alias)
+			i.Tool = alias
+			run := "original"
+			kickoffRun = func(*Instance) string { return run }
+			launchReadyWait = func(_ send.AgentReadyChecker, tool string, _ time.Duration, g send.PromptGates) error {
+				if tool != "antigravity" || !g.AntigravityComposer {
+					t.Errorf("wrong readiness detector %q", tool)
+				}
+				run = "changed"
+				return errors.New("stop after first poll")
+			}
+			if err := i.sendStartMessage("test"); err == nil || run == "original" {
+				t.Fatal("expected a poll and restart refusal")
+			}
+		})
+	}
+}
