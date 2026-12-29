@@ -123,3 +123,29 @@ func TestSeparateDeckUnsupportedConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestSeparateDeckRemotes(t *testing.T) {
+	bin, err := buildAgentDeck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, root := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "config.toml"), []byte("[remotes.example]\nhost='user@example.invalid'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "ssh"), []byte("#!/bin/sh\necho called > \"$HOME/calls\"\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"triggers", "--host", "all"}, {"session", "move", "missing", "--from-remote", "example"}, {"needs-me"}} {
+		cmd := exec.CommandContext(t.Context(), bin, args...)
+		cmd.Dir = home
+		cmd.Env = []string{"HOME=" + home, "PATH=" + home, "AGENT_DECK_HOME=" + root, "AGENTDECK_SKIP_UPDATE_CHECK=1"}
+		out, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "not supported with AGENT_DECK_HOME yet") {
+			t.Errorf("missing refusal %v: %.150s", args, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, "calls")); !os.IsNotExist(err) {
+		t.Error("ssh was called")
+	}
+}

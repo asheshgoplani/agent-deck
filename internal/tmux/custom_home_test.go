@@ -75,7 +75,7 @@ func TestSeparateDeckPanes(t *testing.T) {
 
 func TestSeparateDeckServerEnvironment(t *testing.T) {
 	requireTmux(t)
-	for _, first := range []string{"ordinary", "separate"} {
+	for _, first := range []string{"ordinary", "separate", "external"} {
 		t.Run(first, func(t *testing.T) {
 			dir, err := os.MkdirTemp("/tmp", "adh")
 			if err != nil {
@@ -86,6 +86,13 @@ func TestSeparateDeckServerEnvironment(t *testing.T) {
 			t.Setenv("TMUX", "")
 			t.Setenv("HOME", dir)
 			home := filepath.Join(dir, "other")
+			if first == "external" {
+				t.Setenv(agentpaths.HomeEnv, home)
+				if err := exec.Command("tmux", "-L", "probe", "new-session", "-d", "-s", "outside", "sleep 30").Run(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = exec.Command("tmux", "-L", "probe", "kill-session", "-t", "outside").Run() })
+			}
 			order := []string{"ordinary", "separate"}
 			if first == "separate" {
 				order[0], order[1] = order[1], order[0]
@@ -104,7 +111,13 @@ func TestSeparateDeckServerEnvironment(t *testing.T) {
 				}
 				t.Cleanup(func() { _ = exec.Command("tmux", "-L", "probe", "kill-session", "-t", s.Name).Run() })
 			}
-			if err := exec.Command("tmux", "-L", "probe", "show-environment", "-g", agentpaths.HomeEnv).Run(); err == nil {
+			if first == "external" {
+				ordinary := &Session{Name: "ordinary", SocketName: "probe"}
+				if err := ordinary.RespawnPane("exec sleep 30"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := exec.Command("tmux", "-L", "probe", "show-environment", "-g", agentpaths.HomeEnv).Run(); err == nil && first != "external" {
 				t.Error("server inherited separate home")
 			}
 			for _, name := range order {
@@ -118,5 +131,16 @@ func TestSeparateDeckServerEnvironment(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSeparateDeckUnsetInPane(t *testing.T) {
+	t.Setenv(agentpaths.HomeEnv, t.TempDir())
+	socket := agentpaths.HomeSocket()
+	t.Setenv("TMUX", "/tmp/tmux-1000/"+socket+",123,0")
+	t.Setenv(agentpaths.HomeEnv, "")
+	args := tmuxArgs("", "list-sessions")
+	if strings.Join(args, " ") != "-u -L default list-sessions" {
+		t.Fatalf("ordinary command still targets separate server: %v", args)
 	}
 }

@@ -176,6 +176,10 @@ func (s *Session) startCommandSpec(workDir, command string) (string, []string) {
 	tmuxArgs = append(tmuxArgs, launchEnvArgs(s.LaunchEnv)...)
 	if home, ok := agentpaths.HomeOverride(); ok {
 		tmuxArgs = append(tmuxArgs, launchEnvArgs([]string{agentpaths.HomeEnv + "=" + home})...)
+	} else if out, err := runBoundedOutput(s.SocketName, "show-environment", "-g", agentpaths.HomeEnv); err == nil && strings.HasPrefix(string(out), agentpaths.HomeEnv+"=") {
+		// An externally started server may have inherited another deck.
+		// Mask it for this session without changing unrelated clients.
+		tmuxArgs = append(tmuxArgs, launchEnvArgs([]string{agentpaths.HomeEnv + "="})...)
 	}
 	if startWithInitialProcess {
 		// Deliver the pane command as SEPARATE argv tokens (bash, -c, command)

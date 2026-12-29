@@ -41,6 +41,10 @@ func prepareCustomHome(raw []string) error {
 				fmt.Printf("Agent Deck v%s\n", Version)
 			}
 			os.Exit(0)
+		case "voice", "secret", "secrets":
+			if len(args) > 1 && (args[1] == "relay" || args[1] == "push") {
+				return fmt.Errorf("remote work is %s", homeUnsupported)
+			}
 		case "hooks", "codex-hooks", "gemini-hooks", "hermes-hooks", "kimi-hooks", "cursor-hooks", "pi-hooks":
 			if len(args) > 1 && (args[1] == "install" || args[1] == "uninstall") {
 				return fmt.Errorf("shared hook changes are %s", homeUnsupported)
@@ -61,7 +65,9 @@ func prepareCustomHome(raw []string) error {
 		switch flag {
 		case "--dry-run", "-dry-run", "--help", "-h":
 			create = false
-		case "--install-codex-hooks", "-install-codex-hooks", "--sandbox", "-sandbox", "--ssh", "-ssh", "--remote", "-remote", "--tmux-socket", "-tmux-socket", "--socket-name", "-socket-name":
+		case "--to-remote", "-to-remote", "--from-remote", "-from-remote", "--all-remotes", "-all-remotes",
+			"--install-codex-hooks", "-install-codex-hooks", "--sandbox", "-sandbox", "--ssh", "-ssh",
+			"--remote", "-remote", "--tmux-socket", "-tmux-socket", "--socket-name", "-socket-name":
 			return fmt.Errorf("%s is %s", flag, homeUnsupported)
 		}
 	}
@@ -79,6 +85,9 @@ func prepareCustomHome(raw []string) error {
 	cfg, err := session.LoadUserConfig()
 	if err != nil {
 		return fmt.Errorf("cannot load AGENT_DECK_HOME configuration: %w", err)
+	}
+	if len(cfg.Remotes) > 0 {
+		return fmt.Errorf("configured remotes are %s", homeUnsupported)
 	}
 	if cfg.Tmux.GetLaunchAs() == "service" || cfg.Tmux.SocketName != "" || cfg.Instances.GetDashboardInTmux() {
 		return fmt.Errorf("service mode, explicit tmux sockets and hosted dashboards are %s", homeUnsupported)

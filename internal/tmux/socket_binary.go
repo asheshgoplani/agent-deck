@@ -178,6 +178,11 @@ func tmuxEnvNamesConfiguredSocket(lookupEnv func(string) string) bool {
 	if name == defaultTmuxSocketName {
 		return false
 	}
+	// Unsetting AGENT_DECK_HOME inside a separate pane must also
+	// stop socket-less commands from following that pane's $TMUX.
+	if strings.HasPrefix(name, "ad-") && len(name) == 35 {
+		return true
+	}
 	_, ok := ConfiguredBinary(name)
 	return ok
 }
