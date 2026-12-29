@@ -175,7 +175,8 @@ func (s *Session) startCommandSpec(workDir, command string) (string, []string) {
 		"-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows))
 	tmuxArgs = append(tmuxArgs, launchEnvArgs(s.LaunchEnv)...)
 	if home, ok := agentpaths.HomeOverride(); ok {
-		tmuxArgs = append(tmuxArgs, launchEnvArgs([]string{agentpaths.HomeEnv + "=" + home})...)
+		// Startup checked the selected socket binary, which may differ from PATH.
+		tmuxArgs = append(tmuxArgs, "-e", launchEnvToken(agentpaths.HomeEnv+"="+home))
 	} else if info, err := os.Stat(SocketPathFor(s.SocketName)); err == nil && info.Mode()&os.ModeSocket != 0 {
 		// Only an existing external server can have inherited a deck root.
 		// Mask it for this session without changing the server or clean clients.

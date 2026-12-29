@@ -75,6 +75,33 @@ func prepareCustomHome(raw []string) error {
 	if len(args) > 0 && !commandRegistry[args[0]] {
 		return fmt.Errorf("unknown command %q", args[0])
 	}
+	// Inspect options only. A title or prompt can itself look like a flag.
+	if len(args) > 0 {
+		values := make(map[string]bool)
+		for _, field := range creationCommandFields(args[0]) {
+			values[field.Name] = field.TakesValue
+		}
+		if args[0] == "session" && len(args) > 1 {
+			switch args[1] {
+			case "start":
+				values = map[string]bool{"m": true, "message": true, "message-file": true}
+			case "fork":
+				values = map[string]bool{"t": true, "title": true, "g": true, "group": true, "w": true, "worktree": true}
+			}
+		}
+		var options []string
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
+			if arg == "--" {
+				break
+			}
+			options = append(options, arg)
+			if strings.HasPrefix(arg, "-") && values[strings.TrimLeft(arg, "-")] {
+				i++
+			}
+		}
+		args = options
+	}
 	help := flagHelpRequested(args)
 	create := !help
 	for _, arg := range args {
@@ -90,6 +117,12 @@ func prepareCustomHome(raw []string) error {
 			"--install-codex-hooks", "-install-codex-hooks", "--sandbox", "-sandbox", "--ssh", "-ssh",
 			"--remote", "-remote", "--tmux-socket", "-tmux-socket", "--socket-name", "-socket-name":
 			return fmt.Errorf("%s is %s", flag, homeUnsupported)
+		}
+	}
+	// A missing deck has no binary overrides. Probe before creating its root.
+	if _, err := os.Lstat(os.Getenv(agentpaths.HomeEnv)); create && os.IsNotExist(err) {
+		if err := tmux.CheckDeckTmux(""); err != nil {
+			return err
 		}
 	}
 	if err := agentpaths.PrepareHome(create); err != nil {
@@ -117,6 +150,10 @@ func prepareCustomHome(raw []string) error {
 	}
 	if cfg.Tmux.GetLaunchAs() == "service" || cfg.Tmux.SocketName != "" || cfg.Instances.GetDashboardInTmux() {
 		return fmt.Errorf("service mode, explicit tmux sockets and hosted dashboards are %s", homeUnsupported)
+	}
+	tmux.SetSocketBinaries(cfg.Tmux.Binaries)
+	if err := tmux.CheckDeckTmux(agentpaths.HomeSocket()); err != nil {
+		return err
 	}
 	tmux.SetDefaultSocketName(agentpaths.HomeSocket())
 	return nil

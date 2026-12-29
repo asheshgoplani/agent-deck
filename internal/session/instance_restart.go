@@ -463,7 +463,11 @@ func (i *Instance) killInternal(sync bool) error {
 
 	// Clean up sandbox container (only if name matches our prefix convention).
 	// Runs regardless of tmux kill result to avoid orphaned containers.
-	if _, separate := agentpaths.HomeOverride(); !separate && i.SandboxContainer != "" && docker.IsManagedContainer(i.SandboxContainer) {
+	_, separate := agentpaths.HomeOverride()
+	managed := i.SandboxContainer != "" && docker.IsManagedContainer(i.SandboxContainer)
+	if managed && separate {
+		fmt.Fprintf(os.Stderr, "Left sandbox container %q in place. Remove it from the ordinary deck.\n", i.SandboxContainer)
+	} else if managed {
 		dockerCfg := GetDockerSettings()
 		if dockerCfg.GetAutoCleanup() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
