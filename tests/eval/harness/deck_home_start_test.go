@@ -18,6 +18,8 @@ func TestSeparateDeckStartup(t *testing.T) {
 		args       []string
 		want       string
 	}{
+		{"shared hook removal", "deck", []string{"hooks", "uninstall"}, "not supported with AGENT_DECK_HOME yet"},
+		{"shared hook setup", "deck", []string{"add", "--install-codex-hooks", "--help"}, "not supported with AGENT_DECK_HOME yet"},
 		{"socket alias", "deck", []string{"add", "-socket-name=outside"}, "not supported with AGENT_DECK_HOME yet"},
 		{"unknown flag", "deck", []string{"--bogus"}, "unknown"},
 		{"group update", "deck", []string{"-g", "example", "update", "--help"}, "not supported with AGENT_DECK_HOME yet"},

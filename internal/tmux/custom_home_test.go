@@ -37,7 +37,7 @@ func TestSeparateDeckPanes(t *testing.T) {
 		first = socket
 		s := &Session{Name: "separate", SocketName: socket, LaunchAs: "direct"}
 		bin, args := s.startCommandSpec(dir, "exec sleep 30")
-		if out, err := exec.Command(bin, args...).CombinedOutput(); err != nil {
+		if out, err := newSessionSpawnCommand(socket, bin, args...).CombinedOutput(); err != nil {
 			t.Fatalf("new-session %v %s", err, out)
 		}
 		t.Cleanup(func() { _ = exec.Command("tmux", "-L", socket, "kill-session", "-t", "separate").Run() })
@@ -70,5 +70,53 @@ func TestSeparateDeckPanes(t *testing.T) {
 				time.Sleep(20 * time.Millisecond)
 			}
 		}
+	}
+}
+
+func TestSeparateDeckServerEnvironment(t *testing.T) {
+	requireTmux(t)
+	for _, first := range []string{"ordinary", "separate"} {
+		t.Run(first, func(t *testing.T) {
+			dir, err := os.MkdirTemp("/tmp", "adh")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			t.Setenv("TMUX_TMPDIR", dir)
+			t.Setenv("TMUX", "")
+			t.Setenv("HOME", dir)
+			home := filepath.Join(dir, "other")
+			order := []string{"ordinary", "separate"}
+			if first == "separate" {
+				order[0], order[1] = order[1], order[0]
+			}
+			// Force both clients onto one isolated server to test inheritance independently of socket routing.
+			for _, name := range order {
+				value := ""
+				if name == "separate" {
+					value = home
+				}
+				t.Setenv(agentpaths.HomeEnv, value)
+				s := &Session{Name: name, SocketName: "probe", LaunchAs: "direct"}
+				bin, args := s.startCommandSpec(dir, "exec sleep 30")
+				if out, err := newSessionSpawnCommand("probe", bin, args...).CombinedOutput(); err != nil {
+					t.Fatalf("start %v %s", err, out)
+				}
+				t.Cleanup(func() { _ = exec.Command("tmux", "-L", "probe", "kill-session", "-t", s.Name).Run() })
+			}
+			if err := exec.Command("tmux", "-L", "probe", "show-environment", "-g", agentpaths.HomeEnv).Run(); err == nil {
+				t.Error("server inherited separate home")
+			}
+			for _, name := range order {
+				out, err := exec.Command("tmux", "-L", "probe", "display-message", "-p", "-t", name, "#{AGENT_DECK_HOME}").Output()
+				want := ""
+				if name == "separate" {
+					want = home
+				}
+				if err != nil || strings.TrimSpace(string(out)) != want {
+					t.Errorf("%s sees wrong home %q (%v)", name, out, err)
+				}
+			}
+		})
 	}
 }

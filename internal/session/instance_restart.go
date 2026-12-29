@@ -366,6 +366,9 @@ func (i *Instance) ServiceUnitOwnership() tmux.ServiceUnitOwnership {
 // tmux.UnitStop* reasons); a skip is never an error — leaving a transient
 // unit behind is recoverable, killing a sibling session is not.
 func (i *Instance) RetireServiceUnit(own tmux.ServiceUnitOwnership) tmux.ServiceUnitDecision {
+	if _, separate := agentpaths.HomeOverride(); separate {
+		return tmux.ServiceUnitDecision{Reason: tmux.UnitStopSkipNoTmuxSession}
+	}
 	return tmux.StopServiceUnitOwned(own)
 }
 
@@ -460,7 +463,7 @@ func (i *Instance) killInternal(sync bool) error {
 
 	// Clean up sandbox container (only if name matches our prefix convention).
 	// Runs regardless of tmux kill result to avoid orphaned containers.
-	if i.SandboxContainer != "" && docker.IsManagedContainer(i.SandboxContainer) {
+	if _, separate := agentpaths.HomeOverride(); !separate && i.SandboxContainer != "" && docker.IsManagedContainer(i.SandboxContainer) {
 		dockerCfg := GetDockerSettings()
 		if dockerCfg.GetAutoCleanup() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
