@@ -1,6 +1,8 @@
 package session
 
 import (
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1830,6 +1832,10 @@ func (i *Instance) start(fresh bool) (startErr error) {
 // startLocked requires a validated account and the instance spawn lock.
 // Transfer recovery holds that lock from the original stop through restart.
 func (i *Instance) startLocked(fresh bool) (startErr error) {
+	if _, ok := agentpaths.HomeOverride(); ok && (i.IsSSH() || i.IsSandboxed()) {
+		return fmt.Errorf("SSH and sandbox starts are not supported with AGENT_DECK_HOME yet")
+	}
+
 	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
 		return err
 	}
@@ -2241,6 +2247,10 @@ var startMessageSender = (*Instance).sendMessageWhenReady
 // `launch -m "..."` racing with a poller-triggered Start() must not
 // produce two parallel tmux sessions.
 func (i *Instance) StartWithMessage(message string) (startErr error) {
+	if _, ok := agentpaths.HomeOverride(); ok && (i.IsSSH() || i.IsSandboxed()) {
+		return fmt.Errorf("SSH and sandbox starts are not supported with AGENT_DECK_HOME yet")
+	}
+
 	// Conductor with no explicit message: Start() records its own telemetry
 	// start error, so return before installing the defer below or a failed
 	// start would be recorded twice.

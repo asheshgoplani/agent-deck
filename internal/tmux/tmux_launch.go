@@ -1,6 +1,8 @@
 package tmux
 
 import (
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+
 	"log/slog"
 	"os/exec"
 	"strconv"
@@ -172,6 +174,9 @@ func (s *Session) startCommandSpec(workDir, command string) (string, []string) {
 	tmuxArgs := buildInnerTmuxArgs(s.SocketName, "new-session", "-d", "-s", s.Name, "-c", FormatLiteral(workDir),
 		"-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows))
 	tmuxArgs = append(tmuxArgs, launchEnvArgs(s.LaunchEnv)...)
+	if home, ok := agentpaths.HomeOverride(); ok {
+		tmuxArgs = append(tmuxArgs, launchEnvArgs([]string{agentpaths.HomeEnv + "=" + home})...)
+	}
 	if startWithInitialProcess {
 		// Deliver the pane command as SEPARATE argv tokens (bash, -c, command)
 		// rather than a single shell-quoted string. This is the crux of the

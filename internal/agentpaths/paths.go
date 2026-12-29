@@ -28,10 +28,9 @@ const AppDirName = "agent-deck"
 const HomeEnv = "AGENT_DECK_HOME"
 
 // HomeOverride returns the cleaned $AGENT_DECK_HOME and true when it is set
-// to an absolute path. An empty or relative value is ignored, the same way
-// xdgDir ignores a relative $XDG_*_HOME.
+// to an absolute path. Startup rejects a relative path before dispatch.
 func HomeOverride() (string, bool) {
-	value := strings.TrimSpace(os.Getenv(HomeEnv))
+	value := os.Getenv(HomeEnv)
 	if value == "" || !filepath.IsAbs(value) {
 		return "", false
 	}
@@ -42,6 +41,9 @@ func HomeOverride() (string, bool) {
 func homeOverrideDir() (string, bool, error) {
 	dir, ok := HomeOverride()
 	if !ok {
+		if os.Getenv(HomeEnv) != "" {
+			return "", true, fmt.Errorf("%s must be absolute", HomeEnv)
+		}
 		return "", false, nil
 	}
 	if err := ensureSafeForTest(dir); err != nil {
@@ -202,6 +204,10 @@ func xdgDir(envName string, fallbackParts ...string) (string, error) {
 	if dir, ok, err := homeOverrideDir(); ok {
 		return dir, err
 	}
+	return ordinaryXDG(envName, fallbackParts...)
+}
+
+func ordinaryXDG(envName string, fallbackParts ...string) (string, error) {
 	if value := strings.TrimSpace(os.Getenv(envName)); value != "" {
 		if filepath.IsAbs(value) {
 			dir := filepath.Join(value, AppDirName)

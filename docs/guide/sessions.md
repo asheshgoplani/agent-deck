@@ -2,6 +2,17 @@
 
 [Back to the README](../../README.md) . [Guide index](README.md)
 
+## Use a separate local deck
+
+```sh
+export AGENT_DECK_HOME="$HOME/my-deck"
+agent-deck
+```
+
+On Linux and macOS, use an absolute path outside the ordinary deck directories. A normal start can create the final directory with mode 0700 if its parent exists. An existing directory may be a symlink. You must own the resolved directory and only you may have write permission. Keep the parent private because someone who can replace the directory can redirect the deck. Check inherited ACLs yourself because Agent Deck checks only ownership and mode bits on the resolved directory.
+
+The directory holds config, data and caches together. Local panes use a dedicated tmux socket and keep their usual XDG settings. Leave the socket name unset. Service mode, hosted dashboards, updates, migration, uninstall, SSH and sandbox launches are unavailable in this mode. To return to the ordinary deck, run `unset AGENT_DECK_HOME` before the next start. An empty value has the same effect.
+
 ## Features
 
 ### MCP Manager

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -564,6 +565,9 @@ func (i *Instance) RestartWithEnv(env map[string]string) error {
 // restartRecorded restarts and records session.end(restart) from surface sf
 // on success.
 func (i *Instance) restartRecorded(env map[string]string, sf telemetry.Surface) error {
+	if _, ok := agentpaths.HomeOverride(); ok && (i.IsSSH() || i.IsSandboxed()) {
+		return fmt.Errorf("SSH and sandbox starts are not supported with AGENT_DECK_HOME yet")
+	}
 	// An old recovered copy must not respawn, recreate or restamp another
 	// profile's live tmux session (#3270).
 	if err := i.checkRecoveredTmuxOwnership(); err != nil {

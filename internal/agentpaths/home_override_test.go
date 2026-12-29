@@ -88,7 +88,7 @@ func TestHomeOverride_RootsEveryDirectory(t *testing.T) {
 	}
 }
 
-func TestHomeOverride_IgnoresEmptyAndRelativeValues(t *testing.T) {
+func TestHomeOverride_OnlyEmptyMeansUnset(t *testing.T) {
 	for _, value := range []string{"", "   ", "relative/deck"} {
 		t.Run(value, func(t *testing.T) {
 			home := setupHome(t)
@@ -99,6 +99,12 @@ func TestHomeOverride_IgnoresEmptyAndRelativeValues(t *testing.T) {
 				t.Fatalf("HomeOverride() = %q, true; want no override for %q", got, value)
 			}
 			configDir, err := ConfigDir()
+			if value != "" {
+				if err == nil || configDir != "" {
+					t.Fatal("relative override fell back to the ordinary deck")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("ConfigDir() error = %v", err)
 			}
@@ -112,7 +118,7 @@ func TestHomeOverride_IgnoresEmptyAndRelativeValues(t *testing.T) {
 func TestHomeOverride_CleansValue(t *testing.T) {
 	setupHome(t)
 	deck := t.TempDir()
-	t.Setenv(HomeEnv, "  "+deck+"/./ ")
+	t.Setenv(HomeEnv, deck+"/./")
 
 	got, ok := HomeOverride()
 	if !ok || got != deck {
@@ -148,6 +154,48 @@ func TestHomeOverride_MigrationHasNothingToDo(t *testing.T) {
 		}
 		if n := len(result.Copied) + len(result.Conflicts) + len(result.Skipped); n != 0 {
 			t.Fatalf("MigrateLegacyLayout(force=%v) reported %d items, want none: %+v", force, n, result)
+		}
+	}
+}
+
+func TestHomeOverridePrepare(t *testing.T) {
+	home := setupHome(t)
+	seedGlobalDeck(t, home)
+	root := filepath.Join(home, "new deck ")
+	t.Setenv(HomeEnv, root)
+	if PrepareHome(false) == nil {
+		t.Fatal("missing root accepted on preview")
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatal("preview created root")
+	}
+	if err := PrepareHome(true); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(root)
+	if err != nil || st.Mode().Perm() != 0700 {
+		t.Fatal("new root not private")
+	}
+	socket := HomeSocket()
+	link := filepath.Join(home, "alias")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(HomeEnv, link)
+	if err := PrepareHome(false); err != nil || HomeSocket() != socket {
+		t.Fatalf("alias changed deck: %v", err)
+	}
+	if err := os.Chmod(root, 0770); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(HomeEnv, link)
+	if PrepareHome(true) == nil {
+		t.Fatal("group-writable target accepted")
+	}
+	for _, bad := range []string{home, filepath.Join(home, ".agent-deck", "nested"), filepath.Join(home, ".config", "agent-deck")} {
+		t.Setenv(HomeEnv, bad)
+		if PrepareHome(true) == nil {
+			t.Fatalf("overlap allowed: %s", bad)
 		}
 	}
 }

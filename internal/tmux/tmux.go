@@ -1,6 +1,8 @@
 package tmux
 
 import (
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -1217,6 +1219,13 @@ func gatedTmuxKeyOptionArgs(name string, overrides map[string]string, terminalFe
 // When RunCommandAsInitialProcess is true, command is passed directly to tmux
 // new-session and becomes the pane's initial process.
 func (s *Session) Start(command string) error {
+	if socket := agentpaths.HomeSocket(); socket != "" {
+		if s.SocketName != socket || s.LaunchAs == "service" {
+			return fmt.Errorf("shared sockets and service mode are not supported with AGENT_DECK_HOME yet")
+		}
+		s.LaunchAs = "direct"
+	}
+
 	// Defense in depth against the 2026-04-17 three-cascade bug.
 	// See assertTestTmuxIsolation for the full rationale.
 	assertTestTmuxIsolation()
