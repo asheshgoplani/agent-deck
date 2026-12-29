@@ -3135,7 +3135,7 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 	// #2895: no --account or AGENTDECK_ACCOUNT → [claude].default_account.
 	// Not for --ssh: the slot names a config_dir on this machine.
 	if newInstance.Account == "" && *sshHost == "" {
-		newInstance.Account = defaultCLIAccountSlot(newInstance, parentInstance)
+		newInstance.Account, _ = defaultCLIAccountSlot(newInstance, parentInstance, instances)
 	}
 	if err := newInstance.ValidateAccount(); err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)

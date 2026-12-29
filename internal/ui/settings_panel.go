@@ -327,6 +327,9 @@ func (s *SettingsPanel) LoadConfig(config *session.UserConfig) {
 	}
 	s.claudeDefaultAccount = config.Claude.DefaultAccount
 	s.claudeAccountSlots = session.ConfiguredAccountNames(config)
+	if config.GetProfileClaudeConfigDir("auto") == "" {
+		s.claudeAccountSlots = append(s.claudeAccountSlots, "auto")
+	}
 
 	// Gemini settings
 	s.geminiYoloMode = config.Gemini.YoloMode

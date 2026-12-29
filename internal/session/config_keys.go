@@ -52,7 +52,7 @@ var configKeys = []ConfigKey{
 	{Key: "claude.config_dir", Section: "Claude", Label: "Config dir", Help: "Global Claude config directory (CLAUDE_CONFIG_DIR); per-account dirs live under [profiles.<name>.claude]", Type: "string",
 		get: func(c *UserConfig) any { return c.Claude.ConfigDir },
 		set: func(c *UserConfig, v any) { c.Claude.ConfigDir = v.(string) }},
-	{Key: "claude.default_account", Section: "Claude", Label: "Default account", Help: "Account slot new Claude sessions start on (a [profiles.<name>.claude] name; empty = inherit); existing sessions keep theirs", Type: "string",
+	{Key: "claude.default_account", Section: "Claude", Label: "Default account", Help: "New Claude sessions use a named slot, auto for the most remaining quota, or empty to inherit. Existing sessions keep their account.", Type: "string",
 		get: func(c *UserConfig) any { return c.Claude.DefaultAccount },
 		set: func(c *UserConfig, v any) { c.Claude.DefaultAccount = v.(string) }},
 	{Key: "gemini.yolo_mode", Section: "Gemini", Label: "YOLO mode", Help: "Auto-approve all actions", Type: "bool",

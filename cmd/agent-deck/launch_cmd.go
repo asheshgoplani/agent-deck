@@ -655,8 +655,16 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	}
 	// #2895: no --account or AGENTDECK_ACCOUNT → [claude].default_account,
 	// applied once the tool is known (Claude sessions only).
+	var accountNote string
 	if newInstance.Account == "" {
-		newInstance.Account = defaultCLIAccountSlot(newInstance, parentInstance)
+		newInstance.Account, accountNote = defaultCLIAccountSlot(newInstance, parentInstance, instances)
+		if accountNote != "" && !*jsonOutput && !quietMode {
+			if newInstance.Account != "" {
+				fmt.Fprintf(os.Stderr, "Account: %s (%s)\n", newInstance.Account, accountNote)
+			} else {
+				fmt.Fprintln(os.Stderr, accountNote)
+			}
+		}
 	}
 	if err := newInstance.ValidateAccount(); err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
@@ -903,6 +911,10 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 			"group":          newInstance.GroupPath,
 			"max_concurrent": maxC,
 		}
+		if accountNote != "" {
+			queuedJSON["account_note"] = accountNote
+			queuedJSON["account"] = newInstance.Account
+		}
 		addModelInfoJSON(queuedJSON, newInstance.LaunchModelInfo())
 		addEffortJSON(queuedJSON, newInstance)
 		addClaudeOptionsJSON(queuedJSON, newInstance)
@@ -1068,6 +1080,10 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 		"tool":       newInstance.Tool,
 		"group":      newInstance.GroupPath,
 		"profile":    storage.Profile(),
+	}
+	if accountNote != "" {
+		jsonData["account_note"] = accountNote
+		jsonData["account"] = newInstance.Account
 	}
 	if sessionCommandInput != "" {
 		jsonData["command"] = sessionCommandInput

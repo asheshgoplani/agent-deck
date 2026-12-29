@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 // accountTool follows the same explicit provenance gate as the shell command
@@ -127,24 +128,37 @@ func ValidateAccountSlot(account, tool string) error {
 // more narrowly than one machine-wide switch. A slot no longer configured
 // falls back to inherit with a log line instead of failing the create.
 func DefaultAccountForNewSession(cfg *UserConfig, groupPath string, parent *Instance) string {
+	account, _ := NewSessionAccountChoice(cfg, groupPath, parent, nil)
+	return account
+}
+
+// NewSessionAccountChoice also returns the explanation for automatic picks.
+// Supply the same local sessions used to determine account blocks in limits.
+func NewSessionAccountChoice(cfg *UserConfig, groupPath string, parent *Instance, instances []*Instance) (string, string) {
 	if cfg == nil {
-		return ""
+		return "", ""
 	}
 	account := strings.TrimSpace(cfg.Claude.DefaultAccount)
 	if account == "" {
-		return ""
+		return "", ""
 	}
 	if cfg.GetGroupClaudeConfigDir(groupPath) != "" {
-		return ""
+		return "", ""
 	}
 	if parent != nil && parent.IsConductor && cfg.GetConductorClaudeConfigDir(parent.ResolveConductorNameThreadSafe()) != "" {
-		return ""
+		return "", ""
+	}
+	if AutoAccountEnabled(cfg) {
+		if AmbientClaudeConfigDir() != "" {
+			return "", ""
+		}
+		return pickAutoAccount(cfg, instances, time.Now())
 	}
 	if !slices.Contains(ConfiguredAccountNames(cfg), account) {
 		sessionLog.Warn("default_account_not_configured", slog.String("account", account))
-		return ""
+		return "", ""
 	}
-	return account
+	return account, ""
 }
 
 // ClaudeConfigDirHasLogin reports whether Claude may start authenticated from
@@ -343,6 +357,11 @@ func claudeSpawnAuthUnknown(cfg *UserConfig) bool {
 // auth could come from something it cannot see (see claudeSpawnAuthUnknown).
 func ResolveNewSessionAccount(cfg *UserConfig, tool, groupPath string, parent *Instance) (string, error) {
 	if tool != "claude" {
+		return "", nil
+	}
+	// Auto was already offered by the picker or CLI. Preserve inherit on
+	// manual selection and when the cache had no eligible reading.
+	if AutoAccountEnabled(cfg) {
 		return "", nil
 	}
 	if account := DefaultAccountForNewSession(cfg, groupPath, parent); account != "" {

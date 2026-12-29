@@ -177,6 +177,8 @@ type UserConfig struct {
 	// [profiles.work.claude]
 	// config_dir = "~/.claude-work"
 	Profiles map[string]ProfileSettings `toml:"profiles,omitempty"`
+	// TOML declaration order breaks equal-usage ties in automatic selection.
+	profileOrder map[string]int
 
 	// Groups defines optional per-group overrides.
 	// Example:
@@ -5144,6 +5146,14 @@ func LoadUserConfig() (*UserConfig, error) {
 		return userConfigCache, userConfigCacheErr
 	}
 
+	if AutoAccountEnabled(&config) {
+		config.profileOrder = make(map[string]int)
+		for _, key := range md.Keys() {
+			if len(key) >= 2 && key[0] == "profiles" && config.profileOrder[key[1]] == 0 {
+				config.profileOrder[key[1]] = len(config.profileOrder) + 1
+			}
+		}
+	}
 	if config.Tools == nil {
 		config.Tools = make(map[string]ToolDef)
 	}

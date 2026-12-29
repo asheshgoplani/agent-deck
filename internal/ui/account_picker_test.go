@@ -14,6 +14,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/quota"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
@@ -807,5 +810,41 @@ func TestNewDialogDefaultAccountOnlyForClaude(t *testing.T) {
 	fork.SetDefaults(cfg)
 	if fork.hasAccountRow() || strings.Contains(fork.View(), "(default)") {
 		t.Error("fork mode must not offer an account row")
+	}
+}
+
+func TestAutoAccountDialog(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	withDefaultAccountConfig(t, "auto", nil, "ai", "work")
+	d := NewNewDialog()
+	d.SetDefaultTool("claude")
+	d.SetSize(120, 50)
+	show := func() { d.ShowInGroup("projects", "Projects", "/tmp", nil, "") }
+	show()
+	if got := stripAnsi(d.claudeOptions.View()); !strings.Contains(got, "auto: no usage data yet, using inherit") {
+		t.Errorf("missing reason in %s", got)
+	}
+	store, err := quota.NewStore("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(quota.Snapshot{ID: quota.ProviderClaude, UpdatedAt: time.Now().Unix(), Windows: []quota.Window{{Kind: quota.WindowFiveHour, UsedPercentage: 12}, {Kind: quota.WindowSevenDay, UsedPercentage: 40}}}); err != nil {
+		t.Fatal(err)
+	}
+	show()
+	if got := stripAnsi(d.claudeOptions.View()); d.GetClaudeAccount() != "work" || !strings.Contains(got, "work (auto · 5h 12%, 7d 40%)") {
+		t.Fatalf("missing selection in %s", got)
+	}
+	d.claudeOptions.cycleAccount(1)
+	if d.GetClaudeAccount() != "" {
+		t.Fatal("cannot select inherit")
+	}
+	if got, err := resolveCreateAccount(d.GetClaudeAccount(), "claude", "claude", false, "projects", nil); got != "" || err != nil {
+		t.Fatalf("inherit changed on submit: %q, %v", got, err)
+	}
+	show()
+	if d.GetClaudeAccount() != "work" {
+		t.Fatal("one-off selection leaked")
 	}
 }

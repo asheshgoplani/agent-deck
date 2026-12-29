@@ -5,6 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/quota"
 )
 
 // #2895: `add` and `launch` without --account start a Claude session on
@@ -12,15 +15,36 @@ import (
 // preselects. An explicit --account or AGENTDECK_ACCOUNT still wins, a group
 // config_dir still wins, and non-Claude tools never get a slot.
 func TestAddAndLaunchHonourDefaultClaudeAccount(t *testing.T) {
-	home := t.TempDir()
-	writeTestConfig(t, home, `[claude]
-default_account = "work"
+	testClaudeAccountDefault(t, "work")
+}
 
-[profiles.ai.claude]
-config_dir = "~/.claude-ai"
+func TestAutoAccountAddAndLaunch(t *testing.T) {
+	testClaudeAccountDefault(t, "auto")
+}
+
+func testClaudeAccountDefault(t *testing.T, setting string) {
+	home := t.TempDir()
+	if setting == "auto" {
+		t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+		// Equal usage must pick work, declared first despite alphabetical order.
+		for _, name := range []string{"ai", "work"} {
+			store, err := quota.NewStore(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Save(quota.Snapshot{ID: quota.ProviderClaude, UpdatedAt: time.Now().Unix(), Windows: []quota.Window{{Kind: quota.WindowFiveHour, UsedPercentage: 20}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	writeTestConfig(t, home, `[claude]
+default_account = "`+setting+`"
 
 [profiles.work.claude]
 config_dir = "~/.claude-work"
+
+[profiles.ai.claude]
+config_dir = "~/.claude-ai"
 
 [groups."pinned".claude]
 config_dir = "~/.claude-pinned"
