@@ -197,6 +197,10 @@ func TestSeparateDeckLocalAgents(t *testing.T) {
 	}
 	for _, args := range []string{"--json --no-remote", "--no-remote=true", "-no-remote=1", "--help"} {
 		home := t.TempDir()
+		// Keep SSH off PATH while providing the required tmux version probe.
+		if err := os.WriteFile(filepath.Join(home, "tmux"), []byte("#!/bin/sh\n[ \"$1\" = -V ] || exit 1\necho tmux 3.2\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
 		cmd := exec.CommandContext(t.Context(), bin, append([]string{"agents"}, strings.Fields(args)...)...)
 		cmd.Dir = home
 		cmd.Env = []string{"HOME=" + home, "PATH=" + home, "AGENT_DECK_HOME=" + filepath.Join(home, "new"), "AGENTDECK_SKIP_UPDATE_CHECK=1"}
