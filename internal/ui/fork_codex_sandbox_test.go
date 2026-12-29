@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -45,8 +46,8 @@ func TestCompleteFork_SandboxedCodexForkCarriesInstructions(t *testing.T) {
 	}
 	cmd := forked.ForkStartCommand
 	_, override, ok := strings.Cut(cmd, "developer_instructions=")
-	if !ok || !strings.Contains(override, "ROLE-MARKER-91c2") {
-		t.Errorf("the sandboxed fork's developer_instructions lack the instruction text: %s", cmd)
+	if !ok || !strings.Contains(override, session.IdentityFileEnv) || strings.Contains(cmd, "ROLE-MARKER-91c2") {
+		t.Fatal("sandboxed fork must point to the private instructions without inlining them")
 	}
 	hostFile, err := forked.IdentityFilePath()
 	if err != nil {
@@ -54,5 +55,34 @@ func TestCompleteFork_SandboxedCodexForkCarriesInstructions(t *testing.T) {
 	}
 	if strings.Contains(cmd, hostFile) {
 		t.Errorf("the sandboxed fork names a file of this host: %s", cmd)
+	}
+
+	// Simulate an existing running sandbox. Stop at transfer so no pane starts.
+	bin := t.TempDir()
+	const docker = `#!/bin/sh
+case "$1" in
+  info|version|image) echo 27.0 ;;
+  inspect) echo true ;;
+  exec)
+    [ "$2" = "-i" ] || exit 0 # sandbox readiness checks
+    cat > "$HOME/transfer"
+    exit 42 ;;
+  *) exit 3 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(docker), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := forked.Start(); err == nil || !strings.Contains(err.Error(), "transfer private Codex identity: exit status 42") {
+		t.Fatalf("expected stand-in transfer failure, got %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, "transfer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.SplitN(string(data), "\x00", 3)
+	if len(fields) != 3 || fields[0] != "/tmp/agent-deck-identity-"+forked.ID || fields[1] != strconv.Itoa(len(fields[2])) || !strings.Contains(fields[2], "Role ROLE-MARKER-91c2") {
+		t.Error("transfer must contain the fork's private path, byte count and role text")
 	}
 }
