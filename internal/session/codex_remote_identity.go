@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
-
-	"github.com/asheshgoplani/agent-deck/internal/sshcontrol"
 )
 
 func (i *Instance) inlineSSHIdentity() bool {
@@ -78,7 +76,8 @@ chmod 700 "$d"
 cd -P "$d"
 test ! -d identity.md
 tmp=$(mktemp .identity.XXXXXXXX)
-trap 'unlink "$tmp"' EXIT
+cleanup() { unlink "$tmp"; }
+trap cleanup EXIT
 cat > "$tmp"
 test "$(wc -c < "$tmp")" -eq "$size"
 mv -f "$tmp" identity.md
@@ -98,7 +97,11 @@ trap - EXIT`
 		if err := ValidateSSHHost(i.SSHHost); err != nil {
 			return err
 		}
-		cmd = exec.CommandContext(ctx, "ssh", "-T", "-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath="+sshcontrol.ControlPath(), "-o", "ControlPersist=600", "--", i.SSHHost, "bash -c "+shellescape.Quote(script))
+		// Reuse the session connection policy, including its noninteractive
+		// login and connection timeout. The remote shell sees only fixed code.
+		const receiver = "bash -c '" + script + "'"
+		args := append(sessionSSHConnOpts(), "-T", "--", i.SSHHost, receiver)
+		cmd = exec.CommandContext(ctx, "ssh", args...)
 	} else {
 		if container == "" {
 			return fmt.Errorf("no container for Codex identity")
