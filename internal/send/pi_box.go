@@ -65,6 +65,8 @@ func piStillHolds(content, want string) bool {
 func piRefusal(content string) string {
 	rows, _, found := tmux.PiInputRows(content)
 	switch {
+	case !found && strings.Contains(content, "─│"):
+		return "not sent: cannot verify an empty divided Pi input box; nothing was typed"
 	case !found:
 		return "not sent: Pi shows no input box, a question may be open in the session; nothing was typed"
 	case hintsAtEnd(rows) > 0 || panelFound(rows):

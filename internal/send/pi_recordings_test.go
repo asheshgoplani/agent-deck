@@ -77,7 +77,10 @@ func TestPiDividedFallback(t *testing.T) {
 		name, prefix, footer, msg, paint string
 		accept                           bool
 	}{
-		{"chat rule", "answer one\n" + rule + "\nanswer two\n\n", "\n~/work\n0.0%/128k (auto)", "check build", "check build", true},
+		{"chat rule", "answer one\n" + rule + "\nanswer two\n\n", "\n~/work\n0.0%/128k (auto)", "check build", "check build", false},
+		{"blank separated draft", "answer one\n" + rule + "\nmy draft\n\n", "\n~/work\n0.0%/128k (auto)", "check build", "check build", false},
+		{"padded draft", " " + rule + "\nmy draft\n", "\n~/work\n0.0%/128k (auto)", "check build", "check build", false},
+		{"heavy draft", strings.Repeat("━", 32) + "\nmy draft\n", "\n~/work\n0.0%/128k (auto)", "check build", "check build", false},
 		{"footer column", "", "\n" + row("~/work") + "\n" + row("0.0%/128k (auto)"), "check build", "check build", true},
 		{"no footer", "", "", "check build", "check build", false},
 		{"wrap", "", "\n~/work\n0.0%/128k (auto)", "check the status of the current build  ", "check the status of the current\nbuild", true},
@@ -93,7 +96,7 @@ func TestPiDividedFallback(t *testing.T) {
 			}
 			p := &boxPane{before: frame(""), after: frame(tc.paint)}
 			err := sendTo(p, "pi", tc.msg)
-			if tc.accept && (err != nil || len(p.sent) != 2 || p.sent[1] != "Enter") || !tc.accept && (err == nil || len(p.sent) != 0) {
+			if tc.accept && (err != nil || len(p.sent) != 2 || p.sent[1] != "Enter") || !tc.accept && (err == nil || !strings.Contains(err.Error(), "divided") || len(p.sent) != 0) {
 				t.Errorf("sent=%q err=%v", p.sent, err)
 			}
 		})
