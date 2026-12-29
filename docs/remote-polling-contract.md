@@ -85,6 +85,23 @@ the next one. It must also apply rule 3 to the child's outcome: a non-zero
 exit counts as a strike, and a duration over half the interval rests the host
 one interval.
 
+## How the host limits overlapping polls
+
+Independent clients can each obey the single-flight rule and still overload
+a host together. Live CLI `list` (including `ls`, `--stats` and `--sync`) and
+`status` checks share four slots per user cache directory. This matches the
+subprocess limit of a single remote agent. On Linux, when memory pressure
+stalls at least one task for 10% or more of the last ten seconds on average
+(PSI `some avg10`), a new check needs all four slots. Existing checks may
+finish. The next check samples pressure again. Without PSI the limit stays
+at four. A cache that cannot be opened or locked disables this safeguard.
+
+A check that finds no capacity exits immediately with code 75. Treat this
+as a failed poll under rule 3. Keep the last good rows and retry later.
+`list --cached --json` remains available for stored status. The host can
+limit entry to live checks but cannot prevent an external caller from
+starting CLI processes.
+
 ## What a poll asks for
 
 A client that speaks the sync protocol (`list --json --sync`, see

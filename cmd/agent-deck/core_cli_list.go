@@ -60,6 +60,9 @@ func cliList(profile string, args []string) {
 		handleListCached(profile, *includeSuperseded, *noArchived)
 		return
 	}
+	if !*allProfiles || jsonOutput.enabled() {
+		defer beginStatusPoll(jsonOutput.envelope())()
+	}
 	if opts, ok, err := syncFlags.options(fs, jsonOutput.enabled(), *allProfiles, *noArchived, *statsFlag); err != nil {
 		fmt.Printf("Error: %v\n", err)
 		exitCLI(1)
