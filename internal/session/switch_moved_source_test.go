@@ -164,7 +164,7 @@ func TestSwitchMovedRollbackAndSharing(t *testing.T) {
 }
 
 func TestSwitchTranscriptMovedSourceRename(t *testing.T) {
-	for _, mode := range []string{"gone", "empty", "appeared at stop"} {
+	for _, mode := range []string{"gone", "empty", "appeared at stop", "link at stop", "existing prefix"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newSwitchKeysFixture(t)
 			body := transcriptBody(keysSID, octTwo, 3, "original")
@@ -173,6 +173,9 @@ func TestSwitchTranscriptMovedSourceRename(t *testing.T) {
 			require.NoError(t, os.Rename(old, filepath.Join(f.home, ".claude-personal")))
 			if mode == "empty" {
 				require.NoError(t, os.Mkdir(old, 0700))
+			}
+			if mode == "existing prefix" {
+				f.write(t, "work", f.keys[0], keysSID, transcriptBody(keysSID, octTwo, 1, "original"))
 			}
 			inst, storage := f.instance(t, keysSID)
 			saved := nativeSwitchLiveOffAccount
@@ -187,14 +190,28 @@ func TestSwitchTranscriptMovedSourceRename(t *testing.T) {
 			}
 			nativeSwitchStop = func(*Instance) error {
 				running = false
+				if mode == "link at stop" {
+					require.NoError(t, os.Symlink(filepath.Join(f.home, ".claude-personal"), old))
+				}
 				if mode == "appeared at stop" {
 					f.write(t, "old", f.keys[0], keysSID, body)
 				}
 				return nil
 			}
 			_, err := SwitchAccount(f.cfg, inst, "work", AccountSwitchOptions{Storage: storage, NoRestart: true})
+			if mode == "existing prefix" {
+				require.ErrorContains(t, err, f.path("work", f.keys[0], keysSID))
+				require.True(t, running)
+				require.Equal(t, transcriptBody(keysSID, octTwo, 1, "original"), readFile(t, f.path("work", f.keys[0], keysSID)))
+				return
+			}
 			require.False(t, running, "must reach stop: %v", err)
 			require.Equal(t, body, readFile(t, f.path("personal", f.keys[0], keysSID)))
+			if mode == "link at stop" {
+				require.ErrorContains(t, err, "symlink")
+				require.NoFileExists(t, f.path("work", f.keys[0], keysSID))
+				return
+			}
 			if mode == "appeared at stop" {
 				require.ErrorContains(t, err, old)
 				require.Equal(t, body, readFile(t, f.path("old", f.keys[0], keysSID)))

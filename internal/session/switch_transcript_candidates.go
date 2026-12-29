@@ -423,13 +423,22 @@ func (m *movedClaudeSource) selectCopy(inst *Instance, sourceDir, targetDir stri
 		if err != nil {
 			return nil, err
 		}
+		// Installation never replaces a moved account's destination.
+		// Report conflicts before stopping, including an older prefix.
+		hasSource := false
 		for _, candidate := range choice.Candidates {
 			if candidate.Side == "source" {
-				m.absentAtPreflight = true
-				return choice, nil
+				hasSource = true
+			}
+			if candidate.Side == "destination" && candidate.SHA256 != choice.Chosen.SHA256 {
+				return nil, fmt.Errorf("cannot safely resume from %s and %s; preserving both transcripts", candidate.Path, choice.Chosen.Path)
 			}
 		}
-		return nil, fmt.Errorf("missing configured transcript %s under %s", m.id, sourceDir)
+		if !hasSource {
+			return nil, fmt.Errorf("missing configured transcript %s under %s", m.id, sourceDir)
+		}
+		m.absentAtPreflight = true
+		return choice, nil
 	}
 	// A projects link shared with the captured live store is already
 	// accounted for. Never install through it or follow links below it.
