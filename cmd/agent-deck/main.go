@@ -3514,7 +3514,7 @@ func handleList(profile string, args []string) {
 		return
 	}
 	if !*allProfiles || *jsonOutput {
-		defer beginStatusPoll(false)()
+		defer beginStatusPoll(profile, *allProfiles, false)()
 	}
 	if opts, ok, err := syncFlags.options(fs, *jsonOutput, *allProfiles, *noArchived, *statsFlag); err != nil {
 		fmt.Printf("Error: %v\n", err)
@@ -4398,7 +4398,7 @@ func handleStatus(profile string, args []string) {
 		runStatusStale(profile, threshold, *jsonOutput)
 		return
 	}
-	defer beginStatusPoll(false)()
+	defer beginStatusPoll(profile, false, false)()
 	ensureTmuxInPathOrExit()
 
 	// Load sessions

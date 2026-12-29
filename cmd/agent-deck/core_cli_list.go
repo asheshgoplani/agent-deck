@@ -61,7 +61,7 @@ func cliList(profile string, args []string) {
 		return
 	}
 	if !*allProfiles || jsonOutput.enabled() {
-		defer beginStatusPoll(jsonOutput.envelope())()
+		defer beginStatusPoll(profile, *allProfiles, jsonOutput.envelope())()
 	}
 	if opts, ok, err := syncFlags.options(fs, jsonOutput.enabled(), *allProfiles, *noArchived, *statsFlag); err != nil {
 		fmt.Printf("Error: %v\n", err)

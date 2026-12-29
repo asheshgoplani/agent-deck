@@ -27,7 +27,7 @@ func TestStatusPollChild(t *testing.T) {
 	}
 	switch os.Getenv("TEST_POLL_KIND") {
 	case "exit":
-		defer beginStatusPoll(false)()
+		defer beginStatusPoll("default", false, false)()
 		os.Exit(42) // skip cleanup deliberately, as when a process dies
 	case "status":
 		handleStatus("default", []string{"--json"})

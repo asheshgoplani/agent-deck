@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/asheshgoplani/agent-deck/internal/core"
+	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
 // Match one remote agent's existing subprocess budget across independent
@@ -77,7 +78,13 @@ func tryStatusPoll(dir string, pressure bool) (release func(), err error) {
 	return closeAll, nil
 }
 
-func beginStatusPoll(envelope bool) func() {
+func beginStatusPoll(profile string, allProfiles, envelope bool) func() {
+	// Unknown-profile reads must create no files. Let the command report
+	// its normal error without first creating the shared cache or locks.
+	if !allProfiles && session.CheckProfileExists(profile) != nil {
+		return func() {}
+	}
+
 	dir, err := ensureEffectiveCacheDir()
 	if err == nil {
 		release, err := tryStatusPoll(dir, statusPollPressure())
