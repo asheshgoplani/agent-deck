@@ -59,7 +59,7 @@ func TestRemoteCodexPrivateSandbox(t *testing.T) {
 	i.Sandbox = &SandboxConfig{Enabled: true, Image: "img"}
 	i.ID = filepath.Base(t.TempDir()) + "-" + filepath.Base(filepath.Dir(bin))
 	require.True(t, strings.HasPrefix(i.remoteCodexDir(), "/tmp/agent-deck-"))
-	require.NoError(t, i.stageRemoteCodexIdentity("agent-deck-test", ""))
+	require.NoError(t, i.stageRemoteCodexIdentity("agent-deck-test", "private"))
 	cmd := sandboxCodexLaunch(t, i)
 	require.NotContains(t, cmd, codexPointerRoleMarker)
 	r := runLaunch(t, cmd, record, t.TempDir())
@@ -156,7 +156,7 @@ func TestRemoteCodexTransferProtocol(t *testing.T) {
 printf '%s\n' "$@" > "$TRANSFER_RECORD/argv"
 cat > "$TRANSFER_RECORD/input"
 `), 0700))
-			require.NoError(t, i.stageRemoteCodexIdentity(container, ""))
+			require.NoError(t, i.stageRemoteCodexIdentity(container, "private"))
 			args, err := os.ReadFile(filepath.Join(dir, "argv"))
 			require.NoError(t, err)
 			data, err := os.ReadFile(filepath.Join(dir, "input"))
@@ -166,7 +166,7 @@ cat > "$TRANSFER_RECORD/input"
 			require.Contains(t, string(data), "fixture-private-text")
 			i.ID = "second-fixture"
 			i.InstructionsFiles = []string{writeInstructions(t, t.TempDir(), "other.md", "other text\n")}
-			require.NoError(t, i.stageRemoteCodexIdentity(container, ""))
+			require.NoError(t, i.stageRemoteCodexIdentity(container, "private"))
 			again, err := os.ReadFile(filepath.Join(dir, "argv"))
 			require.NoError(t, err)
 			require.Equal(t, string(args), string(again))
@@ -190,7 +190,7 @@ func TestRemoteCodexShortStream(t *testing.T) {
 	i := sshIdentityInstance("codex", "worker")
 	i.ID = "fixture-'$name\nsecond line"
 	i.InstructionsFiles = []string{writeInstructions(t, t.TempDir(), "role.md", "previous text\n")}
-	require.NoError(t, i.stageRemoteCodexIdentity("", ""))
+	require.NoError(t, i.stageRemoteCodexIdentity("", "private"))
 	path := filepath.Join(os.Getenv("HOME"), ".local/share/agent-deck/identity", sanitizeInboxName(i.ID), identityFileName)
 	before, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -203,11 +203,27 @@ IFS= read -r -d "" size || exit 2
 { printf '%s\0%s\0' "$dir" "$size"; head -c 1; } | sh -c "$last"
 `
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "ssh"), []byte(interrupt), 0700))
-	require.Error(t, i.stageRemoteCodexIdentity("", ""))
+	require.Error(t, i.stageRemoteCodexIdentity("", "private"))
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 	entries, err := os.ReadDir(filepath.Dir(path))
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
+}
+
+func TestRemoteCodexAppearingAppend(t *testing.T) {
+	remoteTestEnv(t)
+	writeIdentityAppendConfig(t, "[launch]\nidentity_append_file = \"~/appears.md\"\n")
+	i := sshIdentityInstance("codex", "worker")
+	// Model a build without an identity export, e.g. injection temporarily disabled.
+	i.ContextLevel = ContextLevelNone
+	cmd := i.buildCodexCommand("codex")
+	require.NotContains(t, cmd, i.remoteCodexExport())
+	i.ContextLevel = ContextLevelFull
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), "appears.md"), []byte("new instructions"), 0600))
+	require.True(t, i.RemoteCodexIdentityFile())
+	launch, _, err := i.prepareCommand(cmd)
+	require.ErrorContains(t, err, "operator files changed")
+	require.Empty(t, launch)
 }

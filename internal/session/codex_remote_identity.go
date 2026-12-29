@@ -49,7 +49,7 @@ func (i *Instance) stageRemoteCodexIdentity(container, mode string) error {
 		}
 		return nil
 	}
-	if mode == "inline" {
+	if mode != "private" {
 		return fmt.Errorf("Codex operator files changed during launch; retry")
 	}
 	if i.IsSSH() && i.IsSandboxed() {
@@ -59,31 +59,21 @@ func (i *Instance) stageRemoteCodexIdentity(container, mode string) error {
 	text, _ := i.contextBlock(level, budgetFile, "")
 	// Never redirect into an existing file. Check for short transfers before
 	// the atomic rename, and clean up an incomplete temporary file on exit.
-	const script = `set -eu
-umask 077
-IFS= read -r -d "" d
-IFS= read -r -d "" size
-case "$d" in
-  .local/share/agent-deck/identity/*) d="${HOME:?}/$d" ;;
-  /tmp/agent-deck-identity-*) ;;
-  *) exit 1 ;;
-esac
-[[ $d = /* && $size =~ ^[0-9]+$ ]]
-mkdir -p "$d"
-test ! -L "$d"
-test -O "$d"
-chmod 700 "$d"
-cd -P "$d"
-test ! -d identity.md
-tmp=$(mktemp .identity.XXXXXXXX)
-cleanup() { unlink "$tmp"; }
-trap cleanup EXIT
-cat > "$tmp"
-test "$(wc -c < "$tmp")" -eq "$size"
-mv -f "$tmp" identity.md
-trap - EXIT`
+	const script = `set -eu; umask 077; ` +
+		`IFS= read -r -d "" d; IFS= read -r -d "" size; ` +
+		`case "$d" in ` +
+		`.local/share/agent-deck/identity/*) id=${d#.local/share/agent-deck/identity/}; d="${HOME:?}/$d" ;; ` +
+		`/tmp/agent-deck-identity-*) id=${d#/tmp/agent-deck-identity-} ;; ` +
+		`*) exit 1 ;; esac; ` +
+		`case "$id" in ""|.|..|*/*) exit 1 ;; esac; ` +
+		`[[ $d = /* && $size =~ ^[0-9]+$ ]]; ` +
+		`mkdir -p "$d"; test ! -L "$d"; test -O "$d"; chmod 700 "$d"; ` +
+		`cd -P "$d"; test ! -d identity.md; tmp=$(mktemp .identity.XXXXXXXX); ` +
+		`cleanup() { unlink "$tmp"; }; trap cleanup EXIT; trap "exit 1" HUP INT TERM; ` +
+		`cat > "$tmp"; test "$(wc -c < "$tmp")" -eq "$size"; ` +
+		`mv -f "$tmp" identity.md; trap - EXIT`
 	id := sanitizeInboxName(i.ID)
-	if id == "." || strings.ContainsRune(id, 0) {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\x00") {
 		return fmt.Errorf("invalid Codex identity directory")
 	}
 	dir := ".local/share/agent-deck/identity/" + id
