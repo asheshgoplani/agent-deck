@@ -264,11 +264,6 @@ func importTranscriptUsage(store *Store, pricer *Pricer, account string, instanc
 		return 0, 0, []string{fmt.Sprintf("begin: %v", err)}
 	}
 	defer func() { _ = tx.Rollback() }()
-	// Take the write lock before the first read, so a concurrent writer is
-	// waited for (busy_timeout) instead of failing the import with SQLITE_BUSY.
-	if _, err := tx.Exec(`UPDATE cost_events SET id = id WHERE 0`); err != nil {
-		return 0, 0, []string{fmt.Sprintf("begin: %v", err)}
-	}
 	seen := map[string]bool{}
 	for _, ev := range events {
 		if ev.In == 0 && ev.Out == 0 {
@@ -285,6 +280,14 @@ func importTranscriptUsage(store *Store, pricer *Pricer, account string, instanc
 			continue // later content blocks repeat the message's usage
 		}
 		seen[dedup] = true
+		if len(seen) == 1 {
+			// Take the write lock before the first read, so a concurrent writer is
+			// waited for (busy_timeout) instead of failing the import with
+			// SQLITE_BUSY. A transcript with nothing to store never takes it.
+			if _, err := tx.Exec(`UPDATE cost_events SET id = id WHERE 0`); err != nil {
+				return 0, 0, []string{fmt.Sprintf("begin: %v", err)}
+			}
+		}
 		sessionKey := instances[ev.SessionID]
 		if sessionKey == "" {
 			sessionKey = "claude:" + ev.SessionID

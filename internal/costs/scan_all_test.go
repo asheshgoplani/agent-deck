@@ -236,6 +236,25 @@ func TestSync_WaitsForAnotherWriter(t *testing.T) {
 	}
 }
 
+func TestSync_NothingToStoreDoesNotWaitForAnotherWriter(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, ".claude-work", "projects", "-home-x-work-proj", "22222222-2222-4222-8222-222222222222.jsonl"),
+		`{"type":"assistant","timestamp":"`+time.Now().UTC().Format(time.RFC3339)+`","message":{"role":"assistant","model":"claude-sonnet-4-5","usage":{"input_tokens":10,"output_tokens":5}}}`+"\n")
+	store := testStore(t)
+	tx, err := store.DB().Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`INSERT INTO metadata (key, value) VALUES ('other_writer', '1')`); err != nil {
+		t.Fatal(err)
+	}
+	res := costs.SyncAllTranscripts(context.Background(), store, costs.NewPricer(costs.PricerConfig{}), costs.DiscoverClaudeRoots(home, nil), costs.SyncAllOptions{})
+	if len(res.Errors) > 0 || res.EventsImported != 0 {
+		t.Fatalf("imported %d, want 0; errors %v", res.EventsImported, res.Errors)
+	}
+}
+
 func TestRunBackgroundSync_ZeroIntervalIsOff(t *testing.T) {
 	called := false
 	costs.RunBackgroundSync(context.Background(), testStore(t), costs.NewPricer(costs.PricerConfig{}),
