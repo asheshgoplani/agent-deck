@@ -90,7 +90,7 @@ func TestRedZeroEvents_WatcherReadsFilesWrittenWhileDown(t *testing.T) {
 
 func TestRedZeroEvents_CurrentModelsArePriced(t *testing.T) {
 	p := costs.NewPricer(costs.PricerConfig{})
-	for _, m := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"} {
+	for _, m := range []string{"claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"} {
 		if c := p.ComputeCost(m, 1_000_000, 1_000_000, 1_000_000, 1_000_000); c <= 0 {
 			t.Errorf("%s: estimated cost %d, want > 0", m, c)
 		}

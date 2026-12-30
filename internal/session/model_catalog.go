@@ -66,8 +66,10 @@ func staticModelIDsForTool(tool string) []string {
 	switch {
 	case IsClaudeCompatible(tool):
 		return []string{
+			"claude-opus-5-6",
 			"claude-opus-5-5",
 			"claude-opus-5",
+			"claude-sonnet-5-6",
 			"claude-sonnet-5",
 			"claude-fable-5-1",
 			"claude-fable-5",
@@ -98,8 +100,10 @@ func staticModelIDsForTool(tool string) []string {
 			"openai/gpt-5.3-codex",
 			"openai/gpt-5",
 			"openai/o3",
+			"anthropic/claude-opus-5-6",
 			"anthropic/claude-opus-5-5",
 			"anthropic/claude-opus-5",
+			"anthropic/claude-sonnet-5-6",
 			"anthropic/claude-sonnet-5",
 			"anthropic/claude-fable-5-1",
 			"anthropic/claude-fable-5",
