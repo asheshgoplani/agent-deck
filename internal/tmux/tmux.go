@@ -1327,7 +1327,7 @@ func (s *Session) Start(command string) error {
 		// The socket this spawn used comes from its own argv and env: the
 		// argv may pin one the socket name alone does not ("-L default"
 		// inside a pane on a configured socket, where $TMUX names another).
-		switch classifyGuardedNewSessionFailure(string(output), spawnSocketPath(cmd.Env, os.Getuid(), args)) {
+		switch classifyGuardedNewSessionFailure(string(output), verifiedSpawnSocketPath(s.SocketName, cmd.Env, os.Getuid(), args)) {
 		case guardedNewSessionRetryPlain:
 			// tmux found that socket file missing and it still is: the
 			// server is gone along with it, there is nothing to unlink, so
