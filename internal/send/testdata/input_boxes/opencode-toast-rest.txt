@@ -1,0 +1,36 @@
+
+  ┃
+  ┃  hello                                                      ┃                                ┃
+  ┃                                                             ┃  Message copied to clipboard!  ┃
+                                                                ┃                                ┃
+     LAB-OK
+
+     ▣  Build · lab · 6.0s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · lab lab
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/lab/homexxxxxxxxxxxxxxxxx/proj                                          2  ctrl+p commands
+

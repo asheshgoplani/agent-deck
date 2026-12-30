@@ -189,6 +189,10 @@
           "description": "live",
           "type": "string"
         },
+        "supervised_by": {
+          "description": "name of the conductor whose heartbeat counts this session: the conductor it reports to, directly or through other sessions, else the one its top-level group is named after; absent for conductors and unsupervised sessions",
+          "type": "string"
+        },
         "title": {
           "type": "string"
         },

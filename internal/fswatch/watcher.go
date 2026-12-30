@@ -313,14 +313,35 @@ func dirUnchanged(path string, last snapshot) bool {
 		return false
 	}
 	info, err := os.Lstat(path)
-	if err != nil || changed(prev, info) || !info.ModTime().Equal(prev.ModTime()) {
+	return err == nil && sameListing(prev, info, last.readAt, true)
+}
+
+func sameListing(prev, info os.FileInfo, readAt time.Time, polling bool) bool {
+	if changed(prev, info) || !info.ModTime().Equal(prev.ModTime()) {
 		return false
 	}
+	if !stampSettled(info.ModTime(), readAt) {
+		return false
+	}
+
+	// Restoring an archive can reset the directory mtime, but updates
+	// its inode change time. Both stamps come from the same stat.
+	ctime := changeTime(info)
+	if !ctime.Equal(changeTime(prev)) {
+		return false
+	}
+	// A private polling watcher owns its own schedule. A shared listing
+	// may have been primed by REST just before an SSE tick. Never defer
+	// that independent reader when the change stamp is ambiguous.
+	return (!ctime.IsZero() && stampSettled(ctime, readAt)) || (polling && time.Since(readAt) < 2*time.Second)
+}
+
+func stampSettled(stamp, readAt time.Time) bool {
 	granularity := 100 * time.Millisecond
-	if info.ModTime().Nanosecond() == 0 {
+	if stamp.Nanosecond() == 0 {
 		granularity = 2 * time.Second // whole-second (or FAT's 2 s) timestamps
 	}
-	return info.ModTime().Add(granularity).Before(last.readAt)
+	return stamp.Add(granularity).Before(readAt)
 }
 
 func changed(old, current os.FileInfo) bool {

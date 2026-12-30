@@ -1,0 +1,40 @@
+
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │                                                                                                                    │
+ │  ▐█▛█▛█▌  Welcome to Kimi Code!                                                                                    │
+ │  ▐█████▌  Send /help for help information.                                                                         │
+ │                                                                                                                    │
+ │  Directory: /tmp/lab/home-fz-kimi-verC/proj                                                                        │
+ │  Session:   session_<redacted>                                                                                     │
+ │  Model:     lab                                                                                                    │
+ │  Version:   2.11.0                                                                                                 │
+ │                                                                                                                    │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+   No session yet — one will be created on your first message.
+
+   Kimi Code now starts in fullscreen by default.
+   To keep the conversation in your terminal's scrollback, choose Regular in /settings → TUI mode.
+
+ ❯ say hello
+
+ ● LAB-OK
+
+ ❯ please run it fz1kimiverC
+
+   Running commands
+
+ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   ▶ Run this command?
+
+   cwd: /tmp/lab/home-fz-kimi-verC/proj
+   $ touch /tmp/lab/made-fz1kimiverC
+     make a file
+
+   ▶ 1. Approve once
+     2. Approve for this session
+     3. Reject
+     4. Reject with feedback
+
+   ↑/↓ select · 1/2/3/4 choose · ↵ confirm
+ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

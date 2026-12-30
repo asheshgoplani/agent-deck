@@ -1,14 +1,12 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -442,49 +440,69 @@ func codexRateLimits(codexHome string) (windows []limitWindowJSON, updated time.
 	}
 	var list []fi
 	for _, f := range files {
-		if info, err := os.Stat(f); err == nil {
+		if info, err := os.Stat(f); err == nil && info.Mode().IsRegular() {
 			list = append(list, fi{f, info.ModTime()})
 		}
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].t.After(list[j].t) })
-	for _, f := range list[:min(len(list), 5)] {
-		if w, ok := lastRateLimits(f.p); ok {
-			return w, f.t, true
+	// Keep the per-file tail bound and reuse its storage across empty rollouts.
+	var buf []byte
+	for _, f := range list {
+		if len(buf) == 0 {
+			buf = make([]byte, 1<<20)
+		}
+		if w, t := lastRateLimits(f.p, buf); len(w) > 0 {
+			if t.IsZero() {
+				t = f.t
+			} // Older rollouts may not carry a timestamp.
+			return w, t, true
 		}
 	}
 	return nil, time.Time{}, false
 }
 
-func lastRateLimits(path string) ([]limitWindowJSON, bool) {
+func lastRateLimits(path string, buf []byte) ([]limitWindowJSON, time.Time) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, false
+		return nil, time.Time{}
 	}
 	defer file.Close()
-	info, _ := file.Stat()
-	const tail = 1 << 20
-	start := int64(0)
-	if info != nil && info.Size() > tail {
-		start = info.Size() - tail
+	info, err := file.Stat()
+	if err != nil {
+		return nil, time.Time{}
 	}
-	sc := bufio.NewScanner(io.NewSectionReader(file, start, 1<<62))
-	sc.Buffer(make([]byte, 0, 64<<10), 8<<20)
-	var last []byte
-	for sc.Scan() {
-		if bytes.Contains(sc.Bytes(), []byte(`"rate_limits"`)) {
-			last = append(last[:0], sc.Bytes()...)
+	start := max(int64(0), info.Size()-int64(len(buf)))
+	tail := buf[:info.Size()-start]
+	if _, err := file.ReadAt(tail, start); err != nil {
+		return nil, time.Time{}
+	}
+	// A later token_count can report credits alone, without replacing the windows.
+	for len(tail) > 0 {
+		i := bytes.LastIndexByte(tail, '\n')
+		line := tail[i+1:]
+		if bytes.Contains(line, []byte(`"rate_limits"`)) {
+			if w, t := codexWindowFrame(line); len(w) > 0 {
+				return w, t
+			}
 		}
+		if i < 0 {
+			break
+		}
+		tail = tail[:i]
 	}
-	if last == nil {
-		return nil, false
-	}
+	return nil, time.Time{}
+}
+
+func codexWindowFrame(line []byte) ([]limitWindowJSON, time.Time) {
 	var rec struct {
-		Payload struct {
+		Timestamp string `json:"timestamp"`
+		Payload   struct {
+			Type       string                     `json:"type"`
 			RateLimits map[string]json.RawMessage `json:"rate_limits"`
 		} `json:"payload"`
 	}
-	if json.Unmarshal(last, &rec) != nil {
-		return nil, false
+	if json.Unmarshal(line, &rec) != nil || rec.Payload.Type != "token_count" {
+		return nil, time.Time{}
 	}
 	var out []limitWindowJSON
 	for _, key := range []string{"primary", "secondary"} {
@@ -505,7 +523,8 @@ func lastRateLimits(path string) ([]limitWindowJSON, bool) {
 		}
 		out = append(out, limitWindowJSON{Window: label, UsedPct: *w.UsedPercent, ResetsAt: epochRFC3339(w.ResetsAt)})
 	}
-	return out, len(out) > 0
+	stamp, _ := time.Parse(time.RFC3339, rec.Timestamp)
+	return out, stamp
 }
 
 func codexLimits(cfg *session.UserConfig, now time.Time) []limitAccountJSON {
@@ -633,6 +652,9 @@ func handleLimits(profile string, args []string) {
 		var parts []string
 		for _, w := range a.Windows {
 			parts = append(parts, limitWindowText(w))
+		}
+		if a.Harness == "codex" && a.Stale {
+			parts = append(parts, "(stale)")
 		}
 		if a.Error != "" {
 			parts = append(parts, a.Error)

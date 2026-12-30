@@ -27,8 +27,9 @@ const (
 	toolDataAntigravitySessionIDKey  = "antigravity_session_id"
 	toolDataAntigravityDetectedAtKey = "antigravity_detected_at"
 
-	antigravityScanMinInterval = 2 * time.Second
-	antigravityStartupTimeSkew = 5 * time.Second
+	antigravityScanMinInterval      = 2 * time.Second
+	antigravityRotationScanInterval = 15 * time.Second
+	antigravityStartupTimeSkew      = 5 * time.Second
 	// antigravityMetadataMaxBytes caps how much of the CLI's metadata cache a
 	// scan reads. A large file must not stall every status pass.
 	antigravityMetadataMaxBytes = 8 << 20
@@ -580,7 +581,7 @@ func (i *Instance) buildAntigravityLaunchCommand(cmd string) string {
 	if dataDir := antigravityExplicitDataDirFor(account, profile, true); dataDir != "" {
 		envPrefix += fmt.Sprintf("export ANTIGRAVITY_DATA_DIR=%s; ", shellescape.Quote(dataDir))
 	}
-	return i.buildEnvSourceCommand() + envPrefix + cmd
+	return i.buildUngatedEnvSourceCommand() + envPrefix + cmd
 }
 
 func antigravityProfileFromDBPath(dbPath string) string {
@@ -1417,9 +1418,46 @@ func (i *Instance) noteAntigravityOwnedCandidate(candidate string) bool {
 // mistake a sibling for the child.
 func (i *Instance) captureAntigravityForkKnownConversations() {
 	known := i.antigravityKnownConversations()
+	launch := i.pendingLaunchToken
+	if !i.launchTokenPending {
+		launch, _ = currentLaunchToken(i.ID)
+	}
 	i.mu.Lock()
+	i.antigravityForkLaunch = launch
 	i.antigravityForkKnownIDs = known
 	i.mu.Unlock()
+}
+
+// The fork sender has stronger evidence than ordinary workspace recency:
+// a pre-spawn inventory, a send time and exactly one new ID. Keep that
+// fallback for agy installations without hooks, but never across launches.
+func (i *Instance) antigravityForkCurrent(parent, candidate string) bool {
+	i.mu.RLock()
+	launch := i.antigravityForkLaunch
+	valid := !i.antigravitySessionCleared && i.antigravityForkParentID == parent
+	i.mu.RUnlock()
+	if !valid || i.foreignAntigravitySpawn() {
+		return false
+	}
+	if launch != "" {
+		// The pane initially opens its parent. Only a subsequent child
+		// hook can contradict our discovery.
+		if h := readHookStatusFile(i.ID); h != nil && h.LaunchToken == launch && h.SessionID != "" && h.SessionID != parent {
+			if h.SessionID != candidate || i.hookCwdIsForeign(h.Cwd) {
+				return false
+			}
+		}
+	}
+	current, _ := currentLaunchToken(i.ID)
+	return current == launch
+}
+
+func (i *Instance) foreignAntigravitySpawn() bool {
+	if instanceSpawnLockHeld(i.ID) {
+		_, own := ownSpawnLockAcquiredAt(i.ID)
+		return !own
+	}
+	return false
 }
 
 // bindAntigravityConversation publishes a binding to memory, tmux and SQLite.
@@ -1430,6 +1468,7 @@ func (i *Instance) bindAntigravityConversation(candidate string) {
 	i.mu.Lock()
 	i.AntigravitySessionID = candidate
 	i.AntigravityDetectedAt = now
+	i.lastAntigravityLiveProbeAt = now
 	i.antigravitySessionCleared = false
 	i.antigravityForkParentID = ""
 	i.antigravityPendingID = ""
@@ -1452,10 +1491,74 @@ func (i *Instance) bindAntigravityConversation(candidate string) {
 	}
 }
 
+// Scope the override to the old tmux session. A later CLI process can see
+// it, and killing the session drops it before the next launch. The caller
+// holds antigravitySyncMu so a status tick cannot race the change.
+const antigravitySupersededEnv = "AGENTDECK_AGY_SUPERSEDED_ID"
+
+// antigravitySupersededUnknown marks a set or clear made while the probe could
+// not name the live conversation. It is not a valid conversation ID.
+const antigravitySupersededUnknown = "?"
+
+func (i *Instance) supersedeAntigravityConversation() error {
+	t := i.GetTmuxSession()
+	if t == nil || i.SSHHost != "" || i.IsSandboxed() || !t.Exists() {
+		return nil
+	}
+	id := i.liveAntigravityConversationID(nil)
+	if id == "" {
+		id = antigravitySupersededUnknown
+	}
+	return t.SetEnvironment(antigravitySupersededEnv, id)
+}
+
+// An observer can have loaded this row before the latest spawn. Read the
+// hook and the launch marker from disk, never from that observer's cache.
+// The live presence lock and an explicit selection take precedence.
+func (i *Instance) antigravityHookCandidate(dataDir, launch string) string {
+	h := readHookStatusFile(i.ID)
+	if h == nil || h.LaunchToken != launch || i.hookCwdIsForeign(h.Cwd) || dataDir == "" {
+		return ""
+	}
+	switch h.Event {
+	case "SessionStart", "PreInvocation", "PostInvocation", "Stop":
+	default:
+		return ""
+	}
+	id := antigravityValidConversationID(h.SessionID)
+	if id == "" {
+		return ""
+	}
+	info, err := os.Lstat(filepath.Join(dataDir, "conversations", id+".db"))
+	if err != nil || !info.Mode().IsRegular() || i.antigravitySessionIDBoundElsewhere(id) {
+		return ""
+	}
+	// A slow ownership scan may have crossed a new launch or a manual set.
+	err = i.withOwningStateDB(func(db *statedb.StateDB) error {
+		row, err := db.LoadInstanceByID(i.ID)
+		if err == nil && row != nil && ReadAntigravitySessionIDFromToolData(row.ToolData) != "" {
+			return errors.New("already bound")
+		}
+		return err
+	})
+	if err != nil && !errors.Is(err, errNoStateDB) {
+		return ""
+	}
+	if current, ok := currentLaunchToken(i.ID); !ok || current != launch || i.foreignAntigravitySpawn() {
+		return ""
+	}
+	return id
+}
+
 // SyncAntigravitySessionID resolves and binds the Antigravity conversation ID
-// from explicit command flags, tmux environment, or local disk metadata.
+// from the live agy process presence lock, explicit command flags, tmux
+// environment, or local disk metadata.
 func (i *Instance) SyncAntigravitySessionID() string {
-	if i.Tool != "antigravity" {
+	return i.syncAntigravitySessionID(nil)
+}
+
+func (i *Instance) syncAntigravitySessionID(pass *StatusUpdatePass) string {
+	if !pass.IsAntigravityCompatible(i.Tool) {
 		return ""
 	}
 	// Serialize discovery with its commit: a slower scan must not publish an
@@ -1471,6 +1574,7 @@ func (i *Instance) SyncAntigravitySessionID() string {
 	wrapper := i.Wrapper
 	tmuxSession := i.tmuxSession
 	excludeID := strings.TrimSpace(i.antigravityForkParentID)
+	cleared := i.antigravitySessionCleared
 	startedAt := i.AntigravityStartedAt
 	if startedAt <= 0 && !i.LastStartedAt.IsZero() {
 		startedAt = i.LastStartedAt.UnixMilli()
@@ -1480,6 +1584,42 @@ func (i *Instance) SyncAntigravitySessionID() string {
 	workDir := i.EffectiveWorkingDir()
 	projectPath := i.ProjectPath
 	i.mu.RUnlock()
+
+	// Check the live agy process's presence lock first when local and running:
+	// it is direct per-pane proof of the active foreground conversation, so it
+	// catches in-pane /clear, /resume, and /fork transitions even after an
+	// earlier conversation ID was bound and persisted.
+	if sshHost == "" && !sandboxed && tmuxSession != nil {
+		liveID := i.liveAntigravityConversationID(pass)
+		// Bypass the env cache: session set may have run in another process.
+		old, err := tmuxSession.ReadEnvironment(antigravitySupersededEnv)
+		if err != nil {
+			if tmuxSession.Exists() {
+				return currentID
+			}
+			liveID = "" // the pane was replaced mid-probe: its ID is stale
+		}
+		if old == antigravitySupersededUnknown {
+			// The first ID seen afterwards may predate the choice: supersede it.
+			if liveID != "" {
+				_ = tmuxSession.SetEnvironment(antigravitySupersededEnv, liveID)
+			}
+			return currentID
+		}
+		if old != "" {
+			if liveID == "" || liveID == old {
+				// Also suppress stale env and workspace fallback after a clear.
+				return currentID
+			}
+			if err := tmuxSession.UnsetEnvironment(antigravitySupersededEnv); err != nil {
+				return currentID
+			}
+		}
+		if liveID != "" && liveID != excludeID && liveID != currentID {
+			i.bindAntigravityConversation(liveID)
+			return liveID
+		}
+	}
 
 	// A binding that reached memory but not SQLite is retried before the early
 	// return; otherwise a recovered database would never see it. Failures back
@@ -1517,7 +1657,7 @@ func (i *Instance) SyncAntigravitySessionID() string {
 		candidate, trusted = explicit, true
 	}
 	if candidate == "" && tmuxSession != nil {
-		if envID, err := tmuxSession.GetEnvironment("ANTIGRAVITY_SESSION_ID"); err == nil {
+		if envID, err := tmuxSession.ReadEnvironment("ANTIGRAVITY_SESSION_ID"); err == nil {
 			envID = strings.TrimSpace(envID)
 			if envID != "" && envID != excludeID && antigravitySessionIDPattern.MatchString(envID) {
 				candidate, trusted = envID, true
@@ -1527,7 +1667,23 @@ func (i *Instance) SyncAntigravitySessionID() string {
 	dataDir := ""
 	if candidate == "" && sshHost == "" && !sandboxed {
 		dataDir = i.antigravityDataDir()
-		candidate = discoverAntigravityConversationFromDisk(dataDir, workDir, projectPath, "", excludeID, startedAt)
+		// Workspace recency cannot establish ownership for a fresh launch,
+		// even after two identical scans. The launch marker is committed
+		// before SaveWithGroups, independently of the observer's row.
+		if cleared || i.foreignAntigravitySpawn() {
+			return ""
+		}
+		if excludeID == "" {
+			if launch, ok := currentLaunchToken(i.ID); ok {
+				candidate = i.antigravityHookCandidate(dataDir, launch)
+				trusted = true
+			} else if startedAt <= 0 || spawnGenerationSnapshot(i.ID) > 0 {
+				return ""
+			}
+		}
+		if !trusted {
+			candidate = discoverAntigravityConversationFromDisk(dataDir, workDir, projectPath, "", excludeID, startedAt)
+		}
 	}
 	if candidate == "" {
 		return currentID
@@ -1546,7 +1702,7 @@ func (i *Instance) SyncAntigravitySessionID() string {
 			forkSentAt := i.antigravityForkSentAt
 			forkKnown := i.antigravityForkKnownIDs
 			i.mu.RUnlock()
-			if forkSentAt.IsZero() {
+			if forkSentAt.IsZero() || forkKnown == nil {
 				sessionLog.Debug("antigravity_fork_poll_without_send_time",
 					slog.String("instance_id", logging.SanitizeValue(i.ID)))
 				return ""
@@ -1584,35 +1740,64 @@ func (i *Instance) SyncAntigravitySessionID() string {
 		}
 	}
 
+	if !trusted && excludeID != "" && !i.antigravityForkCurrent(excludeID, candidate) {
+		return ""
+	}
+	// A legacy workspace scan can span a launch (including its commit
+	// before the new row is saved). Recheck before publishing its result.
+	if !trusted && excludeID == "" {
+		if _, launched := currentLaunchToken(i.ID); launched || instanceSpawnLockHeld(i.ID) || spawnGenerationSnapshot(i.ID) > 0 {
+			return ""
+		}
+	}
 	i.bindAntigravityConversation(candidate)
 	return candidate
 }
 
 // UpdateAntigravitySession refreshes the bound Antigravity conversation ID,
 // rate-limited to avoid unnecessary filesystem reads on render/status ticks.
-// A durable binding stops the scan entirely; only an unbound session, or one
-// whose SQLite write still has to be retried, reads the cache again.
+// Unbound sessions (and pending SQLite retries) scan every
+// antigravityScanMinInterval; already-bound local panes re-check their live
+// agy presence lock at antigravityRotationScanInterval so /clear and /resume
+// transitions are persisted without repeating disk metadata scans.
 func (i *Instance) UpdateAntigravitySession() {
-	if i.Tool != "antigravity" {
+	i.updateAntigravitySession(nil)
+}
+
+func (i *Instance) updateAntigravitySession(pass *StatusUpdatePass) {
+	if !pass.IsAntigravityCompatible(i.Tool) {
 		return
 	}
+	now := time.Now()
 	i.mu.Lock()
 	if i.AntigravitySessionID != "" && !i.antigravityBindingPending {
+		if i.SSHHost != "" || i.IsSandboxed() || i.tmuxSession == nil {
+			i.mu.Unlock()
+			return
+		}
+		if !i.lastAntigravityLiveProbeAt.IsZero() && now.Sub(i.lastAntigravityLiveProbeAt) < antigravityRotationScanInterval {
+			i.mu.Unlock()
+			return
+		}
+		i.lastAntigravityLiveProbeAt = now
+		i.mu.Unlock()
+		i.syncAntigravitySessionID(pass)
+		return
+	}
+	if !i.lastAntigravityScanAt.IsZero() && now.Sub(i.lastAntigravityScanAt) < antigravityScanMinInterval {
 		i.mu.Unlock()
 		return
 	}
-	if !i.lastAntigravityScanAt.IsZero() && time.Since(i.lastAntigravityScanAt) < antigravityScanMinInterval {
-		i.mu.Unlock()
-		return
-	}
-	i.lastAntigravityScanAt = time.Now()
+	i.lastAntigravityScanAt = now
 	i.mu.Unlock()
 
-	i.SyncAntigravitySessionID()
+	i.syncAntigravitySessionID(pass)
 }
 
 func (i *Instance) postStartSyncAntigravity(maxWait time.Duration) {
-	if i.Tool != "antigravity" {
+	// A switch must deliver its first message before waiting for a conversation.
+	// Its observer requires live pane evidence and owns the resulting binding.
+	if !IsAntigravityCompatible(i.Tool) || i.crossHarnessLaunch != nil {
 		return
 	}
 	if maxWait <= 0 || maxWait > AntigravityConfirmWait {
@@ -1626,7 +1811,7 @@ func (i *Instance) postStartSyncAntigravity(maxWait time.Duration) {
 // scan right after launch (or before a CLI fork) would report "not forkable"
 // for a session that is about to bind.
 func (i *Instance) WaitForAntigravitySession(maxWait time.Duration) string {
-	if i.Tool != "antigravity" {
+	if !IsAntigravityCompatible(i.Tool) {
 		return ""
 	}
 	if maxWait <= 0 {
@@ -1686,6 +1871,17 @@ func (i *Instance) antigravityKnownConversations() map[string]bool {
 	dataDir := i.antigravityDataDir()
 	if dataDir == "" {
 		return known
+	}
+	// The cache can lag a database already on disk. Its later appearance
+	// in metadata must not turn a pre-existing sibling into our child.
+	entries, err := os.ReadDir(filepath.Join(dataDir, "conversations"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil
+	}
+	for _, entry := range entries {
+		if id, ok := strings.CutSuffix(entry.Name(), ".db"); ok {
+			known[id] = true
+		}
 	}
 	wantDirs := make([]string, 0, 2)
 	if norm := normalizePath(i.EffectiveWorkingDir()); norm != "" {
@@ -1790,6 +1986,9 @@ func (i *Instance) waitForAntigravityForkChild(forkSentAt time.Time, knownBefore
 		knownBefore = i.antigravityForkKnownIDs
 		i.mu.RUnlock()
 	}
+	if knownBefore == nil || forkSentAt.IsZero() {
+		return false
+	}
 	deadline := time.Now().Add(timeout)
 	for {
 		i.mu.RLock()
@@ -1825,11 +2024,14 @@ func (i *Instance) waitForAntigravityForkChild(forkSentAt time.Time, knownBefore
 				i.antigravitySyncMu.Lock()
 				i.mu.RLock()
 				currentID = strings.TrimSpace(i.AntigravitySessionID)
-				parentID = strings.TrimSpace(i.antigravityForkParentID)
 				i.mu.RUnlock()
 				if currentID != "" && currentID != parentID {
 					i.antigravitySyncMu.Unlock()
 					return true
+				}
+				if !i.antigravityForkCurrent(parentID, candidate) {
+					i.antigravitySyncMu.Unlock()
+					return false
 				}
 				i.bindAntigravityConversation(candidate)
 				i.antigravitySyncMu.Unlock()

@@ -209,6 +209,9 @@ type SubmitReport struct {
 	// when none is known (no chip, no reader, or no empty-before
 	// provenance). It never authorises a key press.
 	OwnedChip string
+	// Entered: the message's Enter was pressed. It is false with a nil error
+	// when the submit was deferred and is left to the caller's verify loop.
+	Entered bool
 }
 
 // TypeAndSubmitReport is TypeAndSubmit for a caller that can say whether the
@@ -240,7 +243,8 @@ func TypeAndSubmitReport(t TypedSender, message string, expectedBreaks int, sugg
 			}
 		}
 	}
-	typedFully, err := typeAndSubmit(t, message, expectedBreaks, suggestionShown, noteChip)
+	typedFully, entered, err := typeAndSubmit(t, message, expectedBreaks, suggestionShown, noteChip)
+	rep.Entered = entered
 	var refused *InputBoundaryError
 	switch {
 	case err == nil:
@@ -263,7 +267,7 @@ func TypeAndSubmitReport(t TypedSender, message string, expectedBreaks int, sugg
 // message, so a later error came from pressing Enter, not from typing.
 // noteFrame (nil for none) sees every post-paste, pre-Enter frame a check
 // is handed, in order, before the check judges it.
-func typeAndSubmit(t TypedSender, message string, expectedBreaks int, suggestionShown bool, noteFrame func(string, error)) (typedFully bool, err error) {
+func typeAndSubmit(t TypedSender, message string, expectedBreaks int, suggestionShown bool, noteFrame func(string, error)) (typedFully, entered bool, err error) {
 	// Every caller passes a gated pane (send.Gated). Anything that reaches
 	// the shared submit anyway and can reach a real pane, a raw tmux
 	// session or a wrapper that embeds one, is gated too, with the shell
@@ -286,7 +290,8 @@ func typeAndSubmit(t TypedSender, message string, expectedBreaks int, suggestion
 		check = TypedComposerCheck(t.CapturePaneFresh, message, tmux.StripANSI, pasteCheck)
 	}
 	if check == nil {
-		return false, t.SendKeysAndEnter(message)
+		err = t.SendKeysAndEnter(message)
+		return false, err == nil, err
 	}
 	noted := func(pane string, captureErr error) (bool, error) {
 		noteFrame(pane, captureErr)
@@ -299,9 +304,10 @@ func typeAndSubmit(t TypedSender, message string, expectedBreaks int, suggestion
 	err = t.SendKeysAndEnterChecked(message, t.CapturePaneFresh, noted)
 	if errors.Is(err, ErrSubmitDeferred) {
 		typedFully = false
-		_, err = SubmitWhenTyped(t, t.CapturePaneFresh, message, tmux.StripANSI, pasteCheck, deferredSubmitPolls, deferredSubmitInterval)
+		entered, err = SubmitWhenTyped(t, t.CapturePaneFresh, message, tmux.StripANSI, pasteCheck, deferredSubmitPolls, deferredSubmitInterval)
+		return typedFully, entered, err
 	}
-	return typedFully, err
+	return typedFully, err == nil, err
 }
 
 // ComposerProbe is ProbeComposer's reading of the capture taken immediately

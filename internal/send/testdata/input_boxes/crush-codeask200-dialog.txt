@@ -1,0 +1,50 @@
+
+ │ show me a code                                                                                                                                                       ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+                                                                                                                                                                        ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+   Use this:                                                                                                                                                             Charm™                v1.2.1
+                                                                                                                                                                        ▄▀▀▀▀ █▀▀▀▄ █   █ ▄▀▀▀▀ █   █
+     func main() {                                                                                                                                                      █     █▀▀▀▄ █   █ ▀▀▀▀█ █▀▀▀█
+         for i := 0; i < 10; i++ {                                                                                                                                       ▀▀▀▀ ▀   ▀  ▀▀▀  ▀▀▀▀  ▀   ▀
+             fmt.Println("line", i) // > prompt-like text                                                                                                               ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+         }
+     }                                                                                                                                                                  Use this:  ```go func main()
+                                                                                                                                                                        {     for i := 0; i < 10; i++
+   Run it with  go run .
+                                                                                                                                                                        master
+   ◇ lab via lab in 1s • 03:25 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────   ~/proj
+
+ │ please run it mkRcode200                                                                                                                                             ◇ lab via lab
+                                                                                                                                                                          0% (2) $0.00
+   ● Bash make a file
+                                                  ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮                  Modified Files ──────────────
+     touch /tmp/lab/made-mkRcode200               │ Permission Required ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │
+                                                  │                                                                                                  │                  None
+   Requesting permission...                       │ Tool bash                                                                                        │
+                                                  │ Path .                                                                                           │                  LSPs ────────────────────────
+                                                  │ Desc make a file                                                                                 │
+                                                  │                                                                                                  │                  None
+                                                  │                                                                                                  │
+                                                  │   touch /tmp/lab/made-mkRcode200                                                                 │                  MCPs ────────────────────────
+                                                  │                                                                                                  │
+                                                  │                                                                                                  │                  None
+                                                  │                                                   Allow      Allow touch for Session      Deny   │
+                                                  │                                                                                                  │                  Skills ──────────────────────
+                                                  │ ←/→ choose • enter confirm • esc deny                                                            │
+                                                  ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯                  ● crush-config
+                                                                                                                                                                        ● crush-hooks
+                                                                                                                                                                        ● jq
+
+
+
+
+
+
+
+
+
+   > Working!
+ :::
+ :::
+
+  ▼ NORMAL   esc cancel • tab focus chat • shift+tab mode • / or ctrl+p commands • ctrl+l models • ctrl+b toggle sidebar • ctrl+j newline • ctrl+c quit • ctrl+g more
+

@@ -287,11 +287,16 @@ type hookStatusFile struct {
 	Status string `json:"status"`
 	// ExitDisposition qualifies a SessionEnd's legacy status (issue #3603;
 	// see hookRecordOnDisk and session.HookRecordStatus).
-	ExitDisposition          string `json:"exit_disposition,omitempty"`
-	SessionID                string `json:"session_id,omitempty"`
-	Event                    string `json:"event"`
-	Timestamp                int64  `json:"ts"`
-	ReceivedAt               int64  `json:"received_at_ns,omitempty"`
+	ExitDisposition string `json:"exit_disposition,omitempty"`
+	SessionID       string `json:"session_id,omitempty"`
+	Event           string `json:"event"`
+	Timestamp       int64  `json:"ts"`
+	ReceivedAt      int64  `json:"received_at_ns,omitempty"`
+	// PriorWaitingNS is set on a restart (session.IsRestartHook) or "dead"
+	// record written over a "waiting" turn: when that turn was received.
+	// Readers order it against the user's visit on restart and "dead"
+	// records (session.RestartPriorWaitingNS, session.HookTurnUnseen).
+	PriorWaitingNS           int64  `json:"prior_waiting_ns,omitempty"`
 	CodexStartedGeneration   string `json:"codex_started_generation,omitempty"`
 	CodexCompletedGeneration string `json:"codex_completed_generation,omitempty"`
 	CodexStartedSessionID    string `json:"codex_started_session_id,omitempty"`
@@ -1229,6 +1234,11 @@ func writeHookStatusFileLocked(instanceID string, statusFile hookStatusFile, mut
 	if statusFile.Event == "PreToolUse" && statusFile.ReceivedAt != 0 && previous.ReceivedAt >= statusFile.ReceivedAt {
 		return false
 	}
+	// A SessionEnd ("dead") carries it too: a restart's kill ends the old
+	// Claude, so the usual sequence is Stop, SessionEnd, SessionStart.
+	if session.IsRestartHook(statusFile.Event) || statusFile.Status == "dead" {
+		statusFile.PriorWaitingNS = session.RestartPriorWaitingNS(session.HookRecordStatus(previous.Status, previous.ExitDisposition), previous.Event, previous.Timestamp, previous.ReceivedAt, previous.PriorWaitingNS)
+	}
 	// The count also lives in <id>.turnseq, which outlives the status file:
 	// the TUI removes <id>.json on every attach-return (ClearHookStatus), and
 	// a count that restarted there would read as "no turn" to a token taken
@@ -1290,7 +1300,14 @@ func writeHookStatusFileLocked(instanceID string, statusFile hookStatusFile, mut
 	// file is harmless (readers take the larger), behind it would let an
 	// attach-return take the count back. A count only the status file had
 	// (a step-1 file) is copied over on the next write of any event.
-	if statusFile.TurnSeq > sidecarSeq {
+	// A SessionStart records a count of zero too, so that a reader can tell
+	// "no turn yet" from a count that nobody keeps.
+	recordZero := false
+	if statusFile.TurnSeq == 0 && normalizeHookEventKey(statusFile.Event) == "sessionstart" {
+		_, err := os.Lstat(turnSeqPath)
+		recordZero = errors.Is(err, os.ErrNotExist)
+	}
+	if statusFile.TurnSeq > sidecarSeq || recordZero {
 		if err := atomicHookWrite(turnSeqPath, []byte(strconv.FormatUint(statusFile.TurnSeq, 10))); err != nil {
 			hookHandlerLog.Warn("hook_turn_seq_write_failed",
 				slog.String("path", turnSeqPath),

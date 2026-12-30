@@ -20,6 +20,9 @@ type HarnessSwitchOptions struct {
 	Target   SwitchPreviewTarget
 	MaxBytes int
 	NoStart  bool
+	// CallerInTarget requires a detached handoff if the locked same-account
+	// check finds a restart, even when the earlier preview saw a no-op.
+	CallerInTarget bool
 	// Storage, when set, makes ExecuteHarnessSwitch persist the account/native-ID
 	// mutation to the registry itself, in the same operation as the transcript
 	// install, instead of leaving that write to a second caller-side step that
@@ -117,6 +120,8 @@ type switchIdentity struct {
 }
 
 type switchJournal struct {
+	// Only this transaction knows the running store before stop.
+	movedStopReason   string
 	Version           int            `json:"version"`
 	OperationID       string         `json:"operation_id"`
 	State             string         `json:"state"`
@@ -278,7 +283,7 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 		return nil, fmt.Errorf("Claude native resume requires a named target account; choose a configured account")
 	}
 	if preview.TargetAccount == inst.Account {
-		return nativeHarnessSwitchResult(&HarnessSwitchResult{Preview: preview, OldTool: inst.Tool, NewTool: inst.Tool, OldAccount: inst.Account, NewAccount: inst.Account, Continuity: "native", Conversation: "no-op: requested account is already active; no restart or native readiness assertion was made", Committed: true, DestinationReady: false}, identityForInstance(inst), identityForInstance(inst)), nil
+		return sameAccountClaudeSwitch(cfg, inst, preview, opts)
 	}
 	wasRunning := nativeSwitchRunning(inst)
 	if wasRunning && strings.TrimSpace(inst.ClaudeSessionID) == "" {
@@ -315,7 +320,26 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 	}
 	var sourcePath, sourceHash string
 	var warnings []string
-	choice, err := selectSwitchTranscript(inst, sourceDir, targetDir, opts.ArchiveDestination)
+	// Capture the running store before stop removes the process and its scratch link.
+	var moved *movedClaudeSource
+	if wasRunning && inst.Account != "" && inst.ClaudeSessionID != "" {
+		if live := offAccountClaudeDir(inst, sourceDir); live != "" {
+			root := claudeProjectsRoot(live)
+			if root == "" && filepath.IsAbs(live) {
+				// A rename can leave no projects directory to resolve. Still
+				// inspect the exact old location before and after shutdown.
+				root = filepath.Join(live, "projects")
+			}
+			moved = &movedClaudeSource{root: root, id: inst.ClaudeSessionID}
+		}
+	}
+	selectCopy := func() (*TranscriptChoice, error) {
+		if moved != nil {
+			return moved.selectCopy(inst, sourceDir, targetDir, opts.ArchiveDestination)
+		}
+		return selectSwitchTranscript(inst, sourceDir, targetDir, opts.ArchiveDestination)
+	}
+	choice, err := selectCopy()
 	if err != nil {
 		if !errors.Is(err, ErrSwitchDestinationDivergent) {
 			err = fmt.Errorf("exact source preflight failed: %w", err)
@@ -373,6 +397,9 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 		}
 	}
 
+	if moved != nil {
+		j.movedStopReason = fmt.Sprintf("source left stopped to avoid resuming a stale transcript; compare %s and %s", moved.root, filepath.Join(ExpandPath(sourceDir), "projects"))
+	}
 	if wasRunning && nativeSwitchRunning(inst) {
 		if err := nativeSwitchStop(inst); err != nil {
 			return switchFailedNative(journalPath, j, fmt.Errorf("stop source before install: %w", err))
@@ -381,7 +408,7 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 	if sharedRoot != "" {
 		// A stop may flush the transcript or an operator may rebind projects.
 		// Re-read the exact shared store, but never stage, install or archive it.
-		finalChoice, selectErr := selectSwitchTranscript(inst, sourceDir, targetDir, opts.ArchiveDestination)
+		finalChoice, selectErr := selectCopy()
 		if selectErr != nil {
 			return switchFailedAfterStop(journalPath, j, inst, wasRunning, fmt.Errorf("final shared source export failed: %w", selectErr))
 		}
@@ -402,7 +429,7 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 	// the final bytes now, before installing anything. A changed identity is a
 	// failure, never permission to fall back to an mtime scan.
 	if sourcePath != "" && sharedRoot == "" {
-		finalChoice, selectErr := selectSwitchTranscript(inst, sourceDir, targetDir, opts.ArchiveDestination)
+		finalChoice, selectErr := selectCopy()
 		if selectErr != nil {
 			return switchFailedAfterStop(journalPath, j, inst, wasRunning, fmt.Errorf("final source export failed: %w", selectErr))
 		}
@@ -454,7 +481,7 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 			}
 			have, hashErr := sha256File(dst)
 			alreadyIdentical := hashErr == nil && have == sourceHash
-			replaced, err := installStagedArtifact(stagePath, dst, sourceHash, true)
+			replaced, err := installSwitchArtifact(stagePath, dst, sourceHash, true, moved != nil)
 			if err != nil {
 				return switchFailedAfterStop(journalPath, j, inst, wasRunning, fmt.Errorf("install under project key %s: %w", key, err))
 			}
@@ -530,10 +557,16 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 			inst.Account = oldAccount
 			if restoreErr := revertNativeSwitchStorage(opts.Storage, inst, storageAcknowledged, j.Target, j.Source, prevLimit); restoreErr != nil {
 				j.Failure = fmt.Sprintf("target start failed: %v; persisted account restore failed: %v", err, restoreErr)
+			} else if moved != nil {
+				j.Failure = fmt.Sprintf("target start failed: %v", err)
 			} else if restartErr := startNativeSwitchInstance(inst); restartErr != nil {
 				j.Failure = fmt.Sprintf("target start failed: %v; source rollback failed: %v", err, restartErr)
 			} else {
 				j.Failure = "target start failed; source account restored"
+			}
+			if moved != nil {
+				j.Failure += "; " + j.movedStopReason
+				err = fmt.Errorf("%w; %s", err, j.movedStopReason)
 			}
 			j.State, j.UpdatedAt = switchFailed, time.Now()
 			_ = writeSwitchJournal(journalPath, j)
@@ -854,7 +887,83 @@ var (
 	nativeSwitchLiveOnAccount = liveOnAccount
 	nativeSwitchStop          = func(inst *Instance) error { return inst.KillAndWait() }
 	harnessSwitchJournalWrite = writeSwitchJournal
+	// nativeSwitchLiveOffAccount serves the same-account refresh in
+	// sameAccountClaudeSwitch.
+	nativeSwitchLiveOffAccount = liveOffAccount
 )
+
+// The scratch marker is only evidence of drift. Compare the projects directory
+// the worker actually uses, never a path supplied by the marker.
+func offAccountClaudeDir(inst *Instance, accountDir string) string {
+	if scratch := inst.WorkerScratchConfigDir; scratch != "" {
+		if source := readScratchSource(scratch); source != "" && !sameConfigDir(source, accountDir) {
+			return scratch
+		}
+	}
+	return nativeSwitchLiveOffAccount(inst, accountDir)
+}
+
+// ErrSwitchNeedsHandoff asks the CLI to retry in a detached process.
+// The caller still owns the live pane and no lifecycle action has run.
+var ErrSwitchNeedsHandoff = errors.New("account refresh would stop the calling pane")
+
+// sameAccountClaudeSwitch refreshes a stale config directory without copying
+// transcripts or changing the recorded account.
+func sameAccountClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchPreview, opts HarnessSwitchOptions) (*HarnessSwitchResult, error) {
+	result := &HarnessSwitchResult{Preview: preview, OldTool: inst.Tool, NewTool: inst.Tool, OldAccount: inst.Account, NewAccount: inst.Account, Continuity: "native", Conversation: "no-op: requested account is already active; no restart or native readiness assertion was made", Committed: true, DestinationReady: false}
+	identity := identityForInstance(inst)
+	accountDir := cfg.GetProfileClaudeConfigDir(preview.TargetAccount)
+	if accountDir == "" || !nativeSwitchRunning(inst) {
+		return nativeHarnessSwitchResult(result, identity, identity), nil
+	}
+	source := offAccountClaudeDir(inst, accountDir)
+	if source == "" {
+		return nativeHarnessSwitchResult(result, identity, identity), nil
+	}
+	if opts.NoStart {
+		result.Conversation = fmt.Sprintf("account %q is already recorded, but the running session is not on its config dir %s; verify the transcript there before you restart the session", preview.TargetAccount, accountDir)
+		result.Warnings = append(result.Warnings, "the running session is on a stale config dir; it was left running because of --no-restart")
+		return nativeHarnessSwitchResult(result, identity, identity), nil
+	}
+	// Only the locked executor decides to detach. A self-targeted caller
+	// gets the same synchronous no-op or refusal as an external caller.
+	sid := inst.recordedClaudeSessionID()
+	if !validClaudeSessionIDForPath(sid) || sid != inst.ClaudeSessionID {
+		return nil, fmt.Errorf("refusing to restart %q without an exact Claude session ID verified for this session; set the correct claude-session-id and retry", inst.Title)
+	}
+	refresh := claudeRefresh{
+		account: preview.TargetAccount, accountDir: accountDir, id: sid,
+		sourceRoot: claudeProjectsRoot(source), targetRoot: claudeProjectsRoot(accountDir),
+	}
+	before, err := refresh.beforeStop(inst, source)
+	if err != nil {
+		return nil, fmt.Errorf("refusing to restart %q on %s: %w; restore the original config_dir or synchronize the exact transcript and retry", inst.Title, accountDir, err)
+	}
+	if opts.CallerInTarget {
+		return nil, ErrSwitchNeedsHandoff
+	}
+	if err := nativeSwitchStop(inst); err != nil {
+		return nil, fmt.Errorf("stopping %q before moving it onto %s: %w", inst.Title, accountDir, err)
+	}
+	// KillAndWait can flush a last turn and removes the scratch generation.
+	// Recheck the resolved store, which survives that cleanup.
+	plan, err := refresh.afterStop(inst, before)
+	if err != nil {
+		return nil, fmt.Errorf("session %q stopped, but its conversation changed: %w; restore the original config_dir before starting it", inst.Title, err)
+	}
+	inst.switchResume.Store(plan)
+	defer inst.switchResume.Store(nil)
+	if err := startNativeSwitchInstance(inst); err != nil {
+		return nil, fmt.Errorf("starting %q on the config dir of account %q (%s): %w", inst.Title, preview.TargetAccount, accountDir, err)
+	}
+	target := identityForInstance(inst)
+	if !plan.built.Load() || target.ClaudeID != plan.id || target.Account != identity.Account || inst.recordedClaudeSessionID() != plan.id {
+		return nil, fmt.Errorf("could not confirm the requested Claude resume for %q after start; check the running session before retrying", inst.Title)
+	}
+	result.Restarted = true
+	result.Conversation = fmt.Sprintf("account %q unchanged; the session ran on a stale config dir and was restarted onto %s with the same conversation", preview.TargetAccount, accountDir)
+	return nativeHarnessSwitchResult(result, identity, target), nil
+}
 
 func startNativeSwitchInstance(inst *Instance) error {
 	return nativeSwitchStart(inst)
@@ -995,7 +1104,9 @@ func switchFailedAfterStop(path string, j *switchJournal, inst *Instance, wasRun
 	// restarting is conditional on a source that was running before the switch.
 	restoreSwitchIdentity(inst, j.Source, j.Source.Command)
 	var restoreErr error
-	if wasRunning {
+	if j.movedStopReason != "" {
+		cause = fmt.Errorf("%w; %s", cause, j.movedStopReason)
+	} else if wasRunning {
 		restoreErr = startNativeSwitchInstance(inst)
 	}
 	j.State, j.Failure, j.UpdatedAt = switchFailed, cause.Error(), time.Now()
@@ -1073,6 +1184,10 @@ func installStagedDirectory(stage, destination string) error {
 // --archive-destination flag / TUI "Archive destination copy and switch"
 // action).
 func installStagedArtifact(stage, destination, expectedHash string, archiveDestination bool) (archivedPath string, err error) {
+	return installSwitchArtifact(stage, destination, expectedHash, archiveDestination, false)
+}
+
+func installSwitchArtifact(stage, destination, expectedHash string, archiveDestination, preserveExisting bool) (archivedPath string, err error) {
 	if expectedHash == "" {
 		return "", fmt.Errorf("staged source hash is required")
 	}
@@ -1135,6 +1250,10 @@ func installStagedArtifact(stage, destination, expectedHash string, archiveDesti
 	}
 	if destinationHash == expectedHash {
 		return "", nil
+	}
+
+	if preserveExisting {
+		return "", fmt.Errorf("destination changed during switch; preserving %s", destination)
 	}
 
 	isPrefix, err := strictBytePrefix(destination, stage)
@@ -1905,6 +2024,7 @@ func (captured SwitchModalIdentity) Matches(inst *Instance) bool {
 		captured.identity.Account == current.Account && captured.identity.ProjectPath == current.ProjectPath &&
 		captured.identity.WorkingDir == current.WorkingDir && captured.identity.Title == current.Title &&
 		captured.identity.GroupPath == current.GroupPath && captured.identity.Command == current.Command &&
+		captured.identity.SessionID == current.SessionID &&
 		captured.identity.ClaudeID == current.ClaudeID &&
 		captured.identity.CodexID == current.CodexID && captured.identity.LastStartedAt.Equal(current.LastStartedAt)
 }

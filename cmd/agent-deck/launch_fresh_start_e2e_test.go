@@ -61,6 +61,12 @@ type launched struct {
 // background (wait joins it).
 func (e *deliveryEnv) launchChild(title string, parent *fakeTarget, message string, markers ...string) *launched {
 	e.t.Helper()
+	return e.launchChildCmd(title, parent, "claude", message, markers...)
+}
+
+// launchChildCmd is launchChild with the launch's -c command.
+func (e *deliveryEnv) launchChildCmd(title string, parent *fakeTarget, command, message string, markers ...string) *launched {
+	e.t.Helper()
 	l := &launched{fakeTarget: &fakeTarget{project: filepath.Join(e.root, "p-"+title)}}
 	if err := os.MkdirAll(l.project, 0o700); err != nil {
 		e.t.Fatal(err)
@@ -72,7 +78,7 @@ func (e *deliveryEnv) launchChild(title string, parent *fakeTarget, message stri
 	for _, m := range append([]string{".fake-late-transcript"}, markers...) {
 		writeFile(e.t, filepath.Join(l.project, m), "", 0o600)
 	}
-	args := []string{"-p", deliveryE2EProfile, "launch", l.project, "-t", title, "-c", "claude", "--parent", parent.id, "--json"}
+	args := []string{"-p", deliveryE2EProfile, "launch", l.project, "-t", title, "-c", command, "--parent", parent.id, "--json"}
 	if message != "" {
 		args = append(args, "-m", message, "--no-assert-done")
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -124,13 +125,19 @@ func (i *Instance) clearSessionBindingForFreshStart() error {
 		i.CopilotStartedAt = 0
 	}
 
-	if i.Tool == "antigravity" {
+	if IsAntigravityCompatible(i.Tool) {
+		i.antigravitySyncMu.Lock()
+		defer i.antigravitySyncMu.Unlock()
+		if err := i.supersedeAntigravityConversation(); err != nil {
+			return err
+		}
 		// Drop the binding, its timestamp and the launch-recorded tmux env so
 		// a fresh restart opens a new conversation instead of resuming the old.
 		i.mu.Lock()
 		hadBinding := i.AntigravitySessionID != ""
 		i.AntigravitySessionID = ""
 		i.AntigravityDetectedAt = time.Time{}
+		i.lastAntigravityLiveProbeAt = time.Time{}
 		i.antigravityForkParentID = ""
 		i.antigravityPendingID = ""
 		i.antigravityPendingAt = time.Time{}
@@ -218,20 +225,23 @@ func (i *Instance) recreateTmuxSession() {
 	// Issue #663: multi-repo sessions must cwd into MultiRepoTempDir, not
 	// ProjectPath (which is a symlink into that parent dir). Delegates to
 	// EffectiveWorkingDir so single-repo sessions keep using ProjectPath.
-	i.tmuxSession = tmux.NewSession(i.Title, i.EffectiveWorkingDir())
-	i.tmuxSession.GroupPath = i.GroupPath
+	next := tmux.NewSession(i.Title, i.EffectiveWorkingDir())
+	next.GroupPath = i.GroupPath
 	// Preserve the socket the instance was originally created on (issue
 	// #687). A restart/respawn cycle must NOT silently relocate the session
 	// to the current default socket — that would strand the old tmux pane
 	// on the stored socket and create an invisible duplicate on the new
 	// one.
-	i.tmuxSession.SocketName = i.TmuxSocketName
-	i.tmuxSession.InstanceID = i.ID
-	i.tmuxSession.SetInjectStatusLine(GetTmuxSettings().GetInjectStatusLine())
-	i.tmuxSession.SetMouse(GetTmuxSettings().GetMouse())
-	i.tmuxSession.SetIndicZeroWidthMarks(GetTmuxSettings().IndicZeroWidthMarks)
-	i.tmuxSession.SetClearOnRestart(GetTmuxSettings().ClearOnRestart)
-	i.tmuxSession.SetTerminalChromeEnabled(GetTerminalSettings().GetITermBadge())
+	next.SocketName = i.TmuxSocketName
+	next.InstanceID = i.ID
+	next.SetInjectStatusLine(GetTmuxSettings().GetInjectStatusLine())
+	next.SetMouse(GetTmuxSettings().GetMouse())
+	next.SetIndicZeroWidthMarks(GetTmuxSettings().IndicZeroWidthMarks)
+	next.SetClearOnRestart(GetTmuxSettings().ClearOnRestart)
+	next.SetTerminalChromeEnabled(GetTerminalSettings().GetITermBadge())
+	// Published only once fully configured, in one step with the old
+	// object's retirement.
+	i.rebindTmuxSession(next)
 }
 
 // restoreTmuxBindingOnFailure puts the pre-recreate tmux session back onto
@@ -278,7 +288,42 @@ func (i *Instance) restoreTmuxBindingOnFailure(prevTmux *tmux.Session, prevKille
 	}
 	mcpLog.Info("restart_binding_restored",
 		slog.String("session_name", prevTmux.Name))
-	i.tmuxSession = prevTmux
+	// The probes above stay outside Instance.mu; only the swap takes it.
+	i.rebindTmuxSession(prevTmux)
+}
+
+// testHookBeforeTmuxRebind, when set by a test, runs in rebindTmuxSession
+// just before it takes Instance.mu.
+var testHookBeforeTmuxRebind func()
+
+// rebindTmuxSession binds the instance to next, a fully configured tmux
+// session object, and retires the one it drops in the same step under
+// Instance.mu. A visit or observed row samples the binding and its revision
+// together under Instance.mu, so it decides either on the old object at a
+// revision before its retirement (its mark write or commit is then
+// rejected) or on next. It can never pair the old object with a revision
+// taken after the retirement, which would let it land on the dropped object
+// and stamp the rebound instance. Caller must not hold Instance.mu; nothing
+// here runs tmux I/O.
+func (i *Instance) rebindTmuxSession(next *tmux.Session) {
+	if testHookBeforeTmuxRebind != nil {
+		testHookBeforeTmuxRebind()
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	retireTmuxBinding(i.tmuxSession)
+	i.tmuxSession = next
+}
+
+// retireTmuxBinding moves the seen revision of a tmux session object the
+// instance is about to drop for another: a visit or observed row decided
+// against it is rejected at its mark write or commit instead of landing on
+// the old object and stamping the rebound instance. Called from
+// rebindTmuxSession under Instance.mu, together with the pointer swap.
+func retireTmuxBinding(old *tmux.Session) {
+	if old != nil {
+		old.BumpAckLifecycle()
+	}
 }
 
 func (i *Instance) prepareRestartMCPConfig() {
@@ -321,12 +366,16 @@ func (i *Instance) ServiceUnitOwnership() tmux.ServiceUnitOwnership {
 // tmux.UnitStop* reasons); a skip is never an error — leaving a transient
 // unit behind is recoverable, killing a sibling session is not.
 func (i *Instance) RetireServiceUnit(own tmux.ServiceUnitOwnership) tmux.ServiceUnitDecision {
+	if _, separate := agentpaths.HomeOverride(); separate {
+		return tmux.ServiceUnitDecision{Reason: tmux.UnitStopSkipNoTmuxSession}
+	}
 	return tmux.StopServiceUnitOwned(own)
 }
 
 // Kill terminates the tmux session and cleans up sandbox container if present.
 func (i *Instance) Kill() error {
-	return i.killInternal(false)
+	_, err := i.KillWithNotice(false)
+	return err
 }
 
 // KillAndWait is the synchronous companion to Kill. It performs the
@@ -337,12 +386,16 @@ func (i *Instance) Kill() error {
 // variant — see issue #59 (v1.7.68). The TUI and web callers can
 // keep using Kill for the non-blocking path.
 func (i *Instance) KillAndWait() error {
-	return i.killInternal(true)
+	_, err := i.KillWithNotice(true)
+	return err
 }
 
-func (i *Instance) killInternal(sync bool) error {
+// KillWithNotice performs Kill (or KillAndWait when sync is true) and returns
+// a separate cleanup notice for interactive callers.
+func (i *Instance) KillWithNotice(sync bool) (string, error) {
+	var notice string
 	if err := i.checkRecoveredTmuxOwnership(); err != nil {
-		return err
+		return "", err
 	}
 
 	// #1580/#1775: supersede any in-flight fast-death watcher BEFORE the tmux
@@ -399,6 +452,7 @@ func (i *Instance) killInternal(sync bool) error {
 	}
 	i.Status = StatusStopped
 	i.stopRevision++
+	i.bumpAckLifecycleLocked() // an observed row or visit decided before the stop must not publish over it
 	// A deliberate stop releases any auth hold: the session's whole runtime state
 	// is being discarded, and the next start is by definition a user act — the
 	// same intent the hold is waiting for. Without this, a session that showed a
@@ -414,13 +468,21 @@ func (i *Instance) killInternal(sync bool) error {
 
 	// Clean up sandbox container (only if name matches our prefix convention).
 	// Runs regardless of tmux kill result to avoid orphaned containers.
-	if i.SandboxContainer != "" && docker.IsManagedContainer(i.SandboxContainer) {
+	_, separate := agentpaths.HomeOverride()
+	managed := i.SandboxContainer != "" && docker.IsManagedContainer(i.SandboxContainer)
+	if managed && separate {
+		notice = fmt.Sprintf("Left sandbox container %q in place. Remove it from the ordinary deck.", i.SandboxContainer)
+		sessionLog.Warn(notice)
+	} else if managed {
 		dockerCfg := GetDockerSettings()
 		if dockerCfg.GetAutoCleanup() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			ctr := docker.FromName(i.SandboxContainer)
-			_ = ctr.Remove(ctx, true) // Force remove, ignore errors.
+			// Force remove, ignore errors.
+			if ctr.Remove(ctx, true) == nil {
+				removeSandboxSeedDir(i.SandboxContainer)
+			}
 			i.SandboxContainer = ""
 		} else {
 			sessionLog.Info("sandbox_container_kept", slog.String("container", i.SandboxContainer))
@@ -475,9 +537,9 @@ func (i *Instance) killInternal(sync bool) error {
 	// reintroduce the write/write data race with concurrent UpdateStatus.
 
 	if tmuxErr != nil {
-		return fmt.Errorf("failed to kill tmux session: %w", tmuxErr)
+		return notice, fmt.Errorf("failed to kill tmux session: %w", tmuxErr)
 	}
-	return nil
+	return notice, nil
 }
 
 // Restart restarts the Claude session
@@ -516,6 +578,9 @@ func (i *Instance) RestartWithEnv(env map[string]string) error {
 // restartRecorded restarts and records session.end(restart) from surface sf
 // on success.
 func (i *Instance) restartRecorded(env map[string]string, sf telemetry.Surface) error {
+	if _, ok := agentpaths.HomeOverride(); ok && (i.IsSSH() || i.IsSandboxed()) {
+		return fmt.Errorf("SSH and sandbox starts are not supported with AGENT_DECK_HOME yet")
+	}
 	// An old recovered copy must not respawn, recreate or restamp another
 	// profile's live tmux session (#3270).
 	if err := i.checkRecoveredTmuxOwnership(); err != nil {
@@ -584,8 +649,13 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	// A one-shot environment request is explicit operator intent. If another
 	// spawn won while this call waited for the lock, restart that fresh process
 	// so the requested environment is not silently discarded.
-	if spawnedSince(i.ID, beforeLock) && len(env) == 0 {
-		return errRestartLostSpawn
+	if spawnedSince(i.ID, beforeLock) {
+		if movedSince(i.ID, beforeLock) {
+			return errInstanceMovedOrRemoved
+		}
+		if len(env) == 0 {
+			return errRestartLostSpawn
+		}
 	}
 	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
 		return err
@@ -647,6 +717,17 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	// REPLACEMENT pane with the old spawn's command and start time — and
 	// recording a failure against it if that pane died.
 	i.bumpSpawnGenAndBarrier()
+
+	// The previous spawn's record for judgeUntokenedBoot (fresh_start.go)
+	// goes now; the paths below that spawn a Claude child write this one's
+	// right before the spawn (noteUntokenedRespawn), so plugin and MCP
+	// preparation do not eat the boot window.
+	clearUntokenedStart(i.ID)
+	defer func() {
+		if err != nil {
+			clearUntokenedStart(i.ID)
+		}
+	}()
 
 	if len(env) > 0 {
 		i.restartEnv = make(map[string]string, len(env))
@@ -743,6 +824,8 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		// This is more reliable than Ctrl+C + wait for shell + send command
 		// respawn-pane -k kills the current process and starts the new command atomically
 		i.armTmuxDiagnosticRedaction()
+		i.dropInheritedEnv()
+		noteUntokenedRespawn(i)
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			mcpLog.Debug("respawn_pane_claude_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart Claude session: %w", i.spawnPromptError(err))
@@ -798,6 +881,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.ensureClaudeConfigDirEnv()
 
 		i.armTmuxDiagnosticRedaction()
+		i.dropInheritedEnv()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			sessionLog.Info("restart_gemini_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart Gemini session: %w", i.spawnPromptError(err))
@@ -858,6 +942,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.ensureClaudeConfigDirEnv()
 
 		i.armTmuxDiagnosticRedaction()
+		i.dropInheritedEnv()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			sessionLog.Info("restart_opencode_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart OpenCode session: %w", i.spawnPromptError(err))
@@ -935,6 +1020,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.ensureClaudeConfigDirEnv()
 
 		i.armTmuxDiagnosticRedaction()
+		i.dropInheritedEnv()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			sessionLog.Info("restart_codex_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart Codex session: %w", i.spawnPromptError(err))
@@ -979,6 +1065,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.ensureClaudeConfigDirEnv()
 
 		i.armTmuxDiagnosticRedaction()
+		i.dropInheritedEnv()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			sessionLog.Info("restart_cursor_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
 			return fmt.Errorf("failed to restart Cursor session: %w", i.spawnPromptError(err))
@@ -1029,6 +1116,8 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			i.ensureClaudeConfigDirEnv()
 
 			i.armTmuxDiagnosticRedaction()
+			i.dropInheritedEnv()
+			noteUntokenedRespawn(i)
 			if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 				sessionLog.Info(
 					"restart_generic_respawn_failed",
@@ -1057,6 +1146,17 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	prevTmux := i.tmuxSession
 	prevKilled := false
 	if prevTmux != nil && prevTmux.Exists() {
+		// Capture any in-pane Antigravity conversation switch (/clear, /resume)
+		// from the live agy process before killing the pane, unless the caller
+		// intentionally cleared the binding for a fresh restart.
+		if IsAntigravityCompatible(i.Tool) {
+			i.mu.RLock()
+			cleared := i.antigravitySessionCleared
+			i.mu.RUnlock()
+			if !cleared {
+				i.SyncAntigravitySessionID()
+			}
+		}
 		mcpLog.Debug("restart_killing_old_session", slog.String("session_name", prevTmux.Name))
 		if killErr := prevTmux.Kill(); killErr != nil {
 			mcpLog.Warn("restart_kill_old_session_failed", slog.String("error", killErr.Error()))
@@ -1146,7 +1246,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			command = i.buildClaudeCommand(i.Command)
 		case i.Tool == "gemini":
 			command = i.buildGeminiCommand(i.Command)
-		case i.Tool == "antigravity":
+		case nativeAntigravityTool(i.Tool):
 			command = i.buildAntigravityLaunchCommand(i.buildAntigravityResumeCommand())
 			i.AntigravityStartedAt = time.Now().UnixMilli()
 		case i.Tool == "opencode":
@@ -1223,6 +1323,8 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	i.retireFastDeathWatchers() // #2805
 	i.setInteractiveShellLaunchEnv()
 	i.armTmuxDiagnosticRedaction()
+	i.dropInheritedEnv()
+	noteUntokenedRespawn(i)
 	if err := i.tmuxSession.Start(command); err != nil {
 		mcpLog.Debug("restart_start_failed", slog.String("error", i.spawnPromptErrorText(err)))
 		// #1924: Start() and its sister path have recorded this since #1580,
@@ -1358,7 +1460,7 @@ func (i *Instance) RestartFresh() error {
 	// on the next load and resumed: fail the fresh restart before anything
 	// is torn down instead of reporting success.
 	if err := i.clearSessionBindingForFreshStart(); err != nil {
-		return fmt.Errorf("clearing the discarded Devin session binding: %w", err)
+		return fmt.Errorf("clearing the discarded %s session binding: %w", i.Tool, err)
 	}
 	restartFreshBindingCleared(i)
 

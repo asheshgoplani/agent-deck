@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/sendqueue"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/stretchr/testify/require"
 )
 
 func TestIssue3569CodexEnvelope(t *testing.T) {
@@ -74,6 +76,8 @@ func checkCodexSendNotify(t *testing.T, mode string) {
 	target := session.NewInstanceWithTool("worker", project, "codex")
 	target.CodexSessionID, target.Status = thread, session.StatusWaiting
 	sess := target.GetTmuxSession()
+	// Launched as real agent sessions are, not typed into a shell.
+	sess.RunCommandAsInitialProcess = true
 	rollout := filepath.Join(home, ".codex", "sessions", "2026", "09", "23", "rollout-2026-09-23T05-13-42-"+thread+".jsonl")
 	script := filepath.Join(project, "composer")
 	capture := filepath.Join(project, "input")
@@ -143,11 +147,19 @@ done
 ( %s ) >%q 2>&1
 echo $? >%q
 sleep 60`, home, filepath.Join(home, ".local", "share"), filepath.Join(home, ".config"), filepath.Join(home, ".codex"), cliTestProfile, sender.ID, send, result, result+".exit")
+	if mode == "queued" {
+		// The fake rollout emits task_started but never a landed user row.
+		cmd = "export AGENTDECK_SEND_LAND_WINDOW=1ms\n" + cmd
+	}
 	pane := sender.GetTmuxSession()
 	if err := pane.Start(cmd); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pane.Kill() })
+	if mode == "queued" {
+		dir := sendQueueDir(storage)
+		t.Cleanup(func() { waitForQueuedSendWriters(t, dir, target.ID) })
+	}
 	want := session.SendEnvelope(sender.ID) + "\n" + body
 	captureWant := want
 	if mode == "overlap" || mode == "unrouted" {
@@ -251,4 +263,27 @@ sleep 60`, home, filepath.Join(home, ".local", "share"), filepath.Join(home, ".c
 	if err != nil || len(entries) != 2 || session.PromptSender(entries[0].Prompt) != sender.ID || session.PromptSender(entries[1].Prompt) != "" {
 		t.Fatalf("ledger prompts %+v, %v", entries, err)
 	}
+}
+
+// The composer receives the paste before the detached delivery worker and
+// transcript watcher finish updating the profile. A final record precedes
+// the last journal write, so also wait for both worker locks to be released.
+func waitForQueuedSendWriters(t *testing.T, dir, target string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		records, err := sendqueue.List(dir, target)
+		if err != nil || len(records) != 1 || !records[0].Final() {
+			return false
+		}
+		for _, key := range []string{target, "watch-" + records[0].SendID} {
+			lock, ok, err := sendqueue.TryLock(dir, key)
+			if err != nil || !ok {
+				return false
+			}
+			if lock.Release() != nil {
+				return false
+			}
+		}
+		return true
+	}, 15*time.Second, 20*time.Millisecond, "send workers did not finish before fixture cleanup")
 }

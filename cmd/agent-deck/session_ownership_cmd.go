@@ -8,6 +8,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/procowner"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // `agent-deck session ownership` — the recovery surface for #1873.
@@ -106,6 +107,20 @@ func handleSessionOwnershipInspect(profile string, args []string) {
 	}
 }
 
+// unverifiedPaneReason is why it is unknown whether the pane still runs the
+// receipt's leader, or "". Such a pane gets the same confirmation as a
+// running one.
+func unverifiedPaneReason(inst *session.Instance, status session.OwnershipStatus) string {
+	if status.PaneCheckErr != nil {
+		return status.Reason()
+	}
+	if ts := inst.GetTmuxSession(); ts != nil && !status.PaneAttached && len(status.Survivors) > 0 &&
+		tmux.SocketOwnerUnknown(ts.SocketName) {
+		return tmux.ErrServerNotAnswering.Error()
+	}
+	return ""
+}
+
 func handleSessionOwnershipReconcile(profile string, args []string) {
 	fs := flag.NewFlagSet("session ownership reconcile", flag.ContinueOnError)
 	jsonOutput := fs.Bool("json", false, "Output as JSON")
@@ -145,10 +160,8 @@ func handleSessionOwnershipReconcile(profile string, args []string) {
 		}
 		exitCLI(1)
 	}
-	// A failed pane check leaves attachment unknown: the pane may still run
-	// the receipt's leader, so it gets the same confirmation.
-	if status.PaneCheckErr != nil && !*yes {
-		out.Error(status.Reason()+". Reconciling may stop a running session. To proceed, re-run with --yes",
+	if reason := unverifiedPaneReason(inst, status); reason != "" && !*yes {
+		out.Error(reason+". Reconciling may stop a running session. To proceed, re-run with --yes",
 			ErrCodeInvalidOperation)
 		exitCLI(1)
 	}

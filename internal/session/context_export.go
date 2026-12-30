@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,9 +17,10 @@ import (
 )
 
 // ContextExportOptions bounds a read-only context export. SessionID may be
-// supplied for Pi; when empty, ExportContext reads the exact ID from Pi's
-// instance-scoped session header. A zero MaxBytes uses DefaultHandoffMaxChars
-// (a byte budget, despite the historical field name).
+// supplied for Pi or checked against Antigravity's bound conversation.
+// An empty Pi ID is resolved from the instance-scoped session header.
+// A zero MaxBytes uses DefaultHandoffMaxChars (a byte budget, despite the
+// historical field name).
 type ContextExportOptions struct {
 	SessionID string
 	MaxBytes  int
@@ -51,8 +53,8 @@ type ContextArtifact struct {
 	Truncated     bool   `json:"truncated"`
 }
 
-// ContextManifest is the common, serializable contract for Claude, Codex and
-// Pi read-only exports. A native export retains the source artifact format;
+// ContextManifest is the common, serializable contract for read-only
+// context exports. A native export retains the source artifact format;
 // callers performing a cross-harness handoff must label it transferred rather
 // than presenting it as native resume.
 type ContextManifest struct {
@@ -102,6 +104,8 @@ func exportContext(inst *Instance, opts ContextExportOptions, portable bool) (*C
 			}
 		}
 		return exportPiContext(inst, sessionID, opts.MaxBytes, portable)
+	case inst.Tool == "antigravity" || inst.Tool == "agy":
+		return exportAntigravityContext(inst, opts.SessionID, opts.MaxBytes, portable)
 	default:
 		return nil, fmt.Errorf("context export is unsupported for tool %q", inst.Tool)
 	}
@@ -124,10 +128,15 @@ func exportClaudeContext(inst *Instance, maxBytes int, portable bool) (*ContextE
 	if !inst.TranscriptIsResolvableLocally() {
 		return nil, fmt.Errorf("session %q is remote; transcript is not locally readable", inst.Title)
 	}
-	// The transcript may sit under any of the project keys Claude Code uses
-	// for this working directory (typed, /private alias, realpath); export the
-	// newest copy rather than failing when the typed key is empty.
 	copies, err := claudeExactTranscriptCopies(inst)
+	if portable {
+		if live, running := runningClaudeCopies(inst, GetClaudeConfigDirForInstance(inst), inst.ClaudeSessionID, inst.EffectiveWorkingDir(), err != nil); len(running) > 0 {
+			copies, err = completeClaudeHistory(running, copies)
+			if err != nil {
+				return nil, fmt.Errorf("%w: histories in %q and %q diverge. Reconcile them before session switch-account", errClaudeStoreMoved, live, GetClaudeConfigDirForInstance(inst))
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -602,4 +611,123 @@ func boundedContextPayload(data []byte, maxBytes int) ([]byte, bool) {
 		start = len(data) - maxBytes
 	}
 	return append([]byte(nil), data[start:]...), true
+}
+
+var errClaudeStoreMoved = errors.New("Claude account directory changed")
+
+func runningClaudeCopies(inst *Instance, target, id, wd string, fallback bool) (string, []TranscriptCandidate) {
+	if !validClaudeSessionIDForPath(id) || !inst.TranscriptIsResolvableLocally() || !nativeSwitchRunning(inst) {
+		return "", nil
+	}
+	live := offAccountClaudeDir(inst, target)
+	if live == "" && fallback {
+		live = findClaudeDir(inst, "")
+	}
+	if !filepath.IsAbs(live) {
+		return "", nil
+	}
+	root := claudeProjectsRoot(live)
+	if root == "" {
+		root = filepath.Join(live, "projects")
+	}
+	copies, _ := claudeTranscriptCopiesFromProjects(root, claudeProjectKeyCandidates(wd), id, "running")
+	return live, copies
+}
+
+// claudeHistoryPrefix compares whole records, ignoring exactly what the
+// account copy drops. Keep unknown records and unterminated lines intact.
+func claudeHistoryPrefix(prefix, full string) bool {
+	for _, path := range []string{prefix, full} {
+		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	a, err := os.Open(prefix)
+	if err != nil {
+		return false
+	}
+	defer a.Close()
+	b, err := os.Open(full)
+	if err != nil {
+		return false
+	}
+	defer b.Close()
+	next := func(r *bufio.Reader) ([]byte, error) {
+		for {
+			line, err := r.ReadBytes('\n')
+			if err == io.EOF && len(line) > 0 {
+				err = nil
+			}
+			if err != nil || !isSuppressedConversationRecord(line) {
+				return line, err
+			}
+		}
+	}
+	left, right := bufio.NewReader(a), bufio.NewReader(b)
+	for {
+		want, err := next(left)
+		if err != nil {
+			return err == io.EOF
+		}
+		got, err := next(right)
+		if err != nil || !bytes.Equal(want, got) {
+			return false
+		}
+	}
+}
+
+func coversClaudeHistory(candidate TranscriptCandidate, copies []TranscriptCandidate) bool {
+	for _, other := range copies {
+		if other.SHA256 != candidate.SHA256 && !claudeHistoryPrefix(other.Path, candidate.Path) {
+			return false
+		}
+	}
+	return true
+}
+
+func completeClaudeHistory(live, configured []TranscriptCandidate) ([]TranscriptCandidate, error) {
+	all := append(live, configured...)
+	for _, candidate := range all {
+		if coversClaudeHistory(candidate, all) {
+			return []TranscriptCandidate{candidate}, nil
+		}
+	}
+	return nil, errClaudeStoreMoved
+}
+
+// ClaudeAccountWarning checks the destination after the normal account edit.
+func ClaudeAccountWarning(inst *Instance) string {
+	f := inst.DisplayFieldsThreadSafe()
+	target := GetClaudeConfigDirForFields(inst, f)
+	wd := f.ProjectPath
+	if inst.MultiRepoEnabled && inst.MultiRepoTempDir != "" {
+		wd = inst.MultiRepoTempDir
+	}
+	live, running := runningClaudeCopies(inst, target, f.ClaudeSessionID, wd, false)
+	if len(running) == 0 || sharedClaudeProjectsRoot(live, target) != "" {
+		return ""
+	}
+	carried, _ := claudeTranscriptCopies(target, claudeProjectKeyCandidates(wd), f.ClaudeSessionID, "destination")
+	for _, candidate := range carried {
+		if coversClaudeHistory(candidate, running) {
+			return ""
+		}
+	}
+	return fmt.Sprintf("History may be incomplete. Stop the session. Back up both histories. Restore missing turns from %q in %q, then start the session.", live, target)
+}
+
+// MigrateClaudeAccount keeps the normal account edit, including its backup.
+// Undo can replace the live file itself, so compare that backup before reporting.
+func MigrateClaudeAccount(inst *Instance, src, dst string) (string, string, error) {
+	var backup conversationBackup
+	path, _, err := migrateConversationFromSized(inst, src, dst, &backup)
+	if backup.saved != "" {
+		live := offAccountClaudeDir(inst, src)
+		if live != "" && (sameConfigDir(live, dst) || sharedClaudeProjectsRoot(live, dst) != "") {
+			if !claudeHistoryPrefix(backup.saved, backup.destination) {
+				return path, fmt.Sprintf("History may be incomplete. Stop the session. Back up both histories. The copy from %q may lack turns. Restore missing turns from %q in %q, then start the session.", src, backup.saved, dst), err
+			}
+		}
+	}
+	return path, ClaudeAccountWarning(inst), err
 }

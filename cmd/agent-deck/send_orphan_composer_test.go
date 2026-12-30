@@ -395,16 +395,16 @@ func TestOrphan_TruncatedPasteIsReportedLeftNeverDeleted(t *testing.T) {
 	}
 }
 
-// A swallowed Enter: the input box verifiably holds our message at the end
-// of the verify budget. It is reported left (verified) and left alone.
-func TestOrphan_SwallowedEnterIsReportedLeftAtEndOfBudget(t *testing.T) {
+// The input box verifiably holds our message at the end of the verify budget,
+// after its Enter. It is reported left (verified), not confirmed, and left alone.
+func TestOrphan_MessageThatStaysIsReportedLeftAtEndOfBudget(t *testing.T) {
 	for _, mode := range issue2077Modes() {
 		for name, msg := range map[string]string{"short": orphanSingleLine, "long single-line with backticks (~1kB)": orphanLongSingleLine()} {
 			t.Run(mode.name+"/"+name, func(t *testing.T) {
 				pane := &orphanPaneBS{orphanPane: &orphanPane{}}
 				res, err := orphanSend(t, pane, msg, mode.noWait)
-				if err == nil || res.delivery != "typed_not_submitted" {
-					t.Fatalf("delivery=%q err=%v, want typed_not_submitted", res.delivery, err)
+				if err == nil || res.delivery != "unverified" {
+					t.Fatalf("delivery=%q err=%v, want unverified", res.delivery, err)
 				}
 				if f := requireOrphanResidue(t, res, "left"); f["composer_residue_verified"] != true {
 					t.Fatalf("composer_residue_verified = %v, want true", f["composer_residue_verified"])
@@ -412,11 +412,11 @@ func TestOrphan_SwallowedEnterIsReportedLeftAtEndOfBudget(t *testing.T) {
 				if got := pane.composer(); got != msg {
 					t.Fatalf("composer = %q, want our message left exactly as typed", got)
 				}
-				if typed, _, bs := pane.counts(); typed != 1 || bs != 0 {
-					t.Fatalf("typed=%d backspace calls=%d, want 1 and 0", typed, bs)
+				if typed, enters, bs := pane.counts(); typed != 1 || enters != 1 || bs != 0 {
+					t.Fatalf("typed=%d Enters=%d backspace calls=%d, want 1, 1 and 0", typed, enters, bs)
 				}
-				if !strings.Contains(err.Error(), stillTypedNotice) {
-					t.Fatalf("error %q lacks %q", err, stillTypedNotice)
+				if !errors.Is(err, errEnterNotConfirmed) {
+					t.Fatalf("error %q, want %q", err, errEnterNotConfirmed)
 				}
 			})
 		}

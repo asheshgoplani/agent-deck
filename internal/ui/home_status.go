@@ -8,6 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/menudata"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
@@ -15,30 +16,49 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
-// refreshCostTotals updates cached cost totals from the store.
-// Throttled to run at most every 10 seconds.
-func (h *Home) refreshCostTotals() {
-	if h.costStore == nil {
-		return
+// loadCostTotals reads the header's cost totals from store. The sums can take
+// seconds on a large history, so it must not run on the Update goroutine.
+func loadCostTotals(store *costs.Store) costTotals {
+	today, _ := store.TotalToday()
+	yesterday, _ := store.TotalYesterday()
+	week, _ := store.TotalThisWeek()
+	lastWeek, _ := store.TotalLastWeek()
+	thisMonth, _ := store.TotalThisMonth()
+	lastMonth, _ := store.TotalLastMonth()
+	projected, _ := store.ProjectedMonthly()
+	return costTotals{
+		today:     today.TotalCostMicrodollars,
+		yesterday: yesterday.TotalCostMicrodollars,
+		week:      week.TotalCostMicrodollars,
+		lastWeek:  lastWeek.TotalCostMicrodollars,
+		thisMonth: thisMonth.TotalCostMicrodollars,
+		lastMonth: lastMonth.TotalCostMicrodollars,
+		projected: projected,
 	}
-	if time.Since(h.costRefreshTime) < 10*time.Second {
-		return
+}
+
+// refreshCostTotals returns a command that reloads the cost totals, or nil
+// when one is running or the last one finished less than 10 seconds ago.
+func (h *Home) refreshCostTotals() tea.Cmd {
+	if h.costStore == nil || h.costRefreshActive || time.Since(h.costRefreshTime) < 10*time.Second {
+		return nil
 	}
+	h.costRefreshActive = true
+	store := h.costStore
+	return func() tea.Msg {
+		return costTotalsMsg(loadCostTotals(store))
+	}
+}
+
+func (h *Home) applyCostTotals(t costTotals) {
 	h.costRefreshTime = time.Now()
-	today, _ := h.costStore.TotalToday()
-	yesterday, _ := h.costStore.TotalYesterday()
-	week, _ := h.costStore.TotalThisWeek()
-	lastWeek, _ := h.costStore.TotalLastWeek()
-	thisMonth, _ := h.costStore.TotalThisMonth()
-	lastMonth, _ := h.costStore.TotalLastMonth()
-	projected, _ := h.costStore.ProjectedMonthly()
-	h.costToday.Store(today.TotalCostMicrodollars)
-	h.costYesterday.Store(yesterday.TotalCostMicrodollars)
-	h.costWeek.Store(week.TotalCostMicrodollars)
-	h.costLastWeek.Store(lastWeek.TotalCostMicrodollars)
-	h.costThisMonth.Store(thisMonth.TotalCostMicrodollars)
-	h.costLastMonth.Store(lastMonth.TotalCostMicrodollars)
-	h.costProjected.Store(projected)
+	h.costToday.Store(t.today)
+	h.costYesterday.Store(t.yesterday)
+	h.costWeek.Store(t.week)
+	h.costLastWeek.Store(t.lastWeek)
+	h.costThisMonth.Store(t.thisMonth)
+	h.costLastMonth.Store(t.lastMonth)
+	h.costProjected.Store(t.projected)
 }
 
 func (h *Home) publishWebMenuSnapshot() {
@@ -101,11 +121,14 @@ func (h *Home) publishWebSessionStates(instances []*session.Instance) {
 			acknowledged = tmuxSess.IsAcknowledged()
 		}
 		prompt := inst.GetLatestPromptThreadSafe()
+		visitAt, visitExact := inst.AcknowledgedVisit()
 		states[inst.ID] = menudata.MenuSessionState{
 			Status:         inst.GetStatusThreadSafe(),
 			Tool:           inst.GetToolThreadSafe(),
 			Acknowledged:   acknowledged,
-			AcknowledgedAt: inst.AcknowledgedAt(),
+			AcknowledgedAt: visitAt,
+			VisitExact:     visitExact,
+			GatewayDown:    inst.HermesGatewayDown(),
 			LatestPrompt:   prompt,
 		}
 		h.webSentPrompts[inst.ID] = prompt

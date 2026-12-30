@@ -1,0 +1,30 @@
+
+  ┃
+  ┃  say hello by hand
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 1.9s
+
+  ┃
+  ┃  slow turn wopencodezeile 1
+  ┃
+
+     ▣  Build · lab
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · lab lab
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝⬝⬝⬝⬝⬝⬝  esc interrupt              2  ctrl+p commands
+

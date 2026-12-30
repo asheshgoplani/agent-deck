@@ -397,3 +397,44 @@ func TestSwitchSettle_FakeClaudePane_DecoyAboveLiveMenuUntouched(t *testing.T) {
 		t.Fatalf("live MCP dialog read keys %q / kicked %d", got, len(kicks))
 	}
 }
+
+// Exercise flag handling and exit status with a real same-account storage
+// receipt. Substitute only the restart outcome and an unhealthy settle.
+func TestSessionSwitchSameAccountSettle(t *testing.T) {
+	if id := os.Getenv("AGENT_DECK_REFRESH_SETTLE_ID"); id != "" {
+		switchNativeExecute = func(cfg *session.UserConfig, inst *session.Instance, opts session.HarnessSwitchOptions) (*session.HarnessSwitchResult, error) {
+			result, err := session.ExecuteHarnessSwitch(cfg, inst, opts)
+			if err == nil {
+				result.Restarted = true
+			}
+			return result, err
+		}
+		switchNativeSettle = func(*session.Instance, bool, []int, func() error) (*session.SettleReport, error) {
+			return &session.SettleReport{Problems: []string{"not ready"}}, nil
+		}
+		args := []string{id, "--to-account", "work", "--json", "--settle-strict"}
+		if os.Getenv("AGENT_DECK_SKIP_SETTLE") != "" {
+			args = append(args, "--no-settle")
+		}
+		handleSessionSwitch(cliTestProfile, args)
+		return
+	}
+	home := intendedSwitchHome(t)
+	id := addTestSession(t, home, filepath.Join(home, "proj"), "worker")
+	runSetOK(t, home, id, "account", "work")
+	for _, tc := range []struct {
+		skip string
+		want int
+	}{{"", switchExitSettle}, {"1", 0}} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestSessionSwitchSameAccountSettle$")
+		cmd.Env = agentDeckTestEnv(home, []string{
+			"AGENT_DECK_TASK6_HELPER_PROCESS=1", "AGENT_DECK_REFRESH_SETTLE_ID=" + id,
+			"AGENT_DECK_SKIP_SETTLE=" + tc.skip,
+		})
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.want || !strings.Contains(string(out), `"restarted":true`) ||
+			strings.Contains(string(out), "not ready") != (tc.skip == "") {
+			t.Errorf("no-settle=%q, want exit %d: %v\n%s", tc.skip, tc.want, err, out)
+		}
+	}
+}

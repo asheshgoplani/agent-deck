@@ -1,0 +1,36 @@
+
+  ┃
+  ┃  hello
+  ┃
+
+     LAB-OK
+
+     ▣  Build · lab · 5.7s
+
+
+                        Themes                                           esc
+
+                        Search
+
+                        matrix
+                        mercury
+                        monokai
+                        nightowl
+                        nord
+                        one-dark
+                      ● opencode
+                        orng
+                        osaka-jade
+                        palenight
+                        rosepine
+                        solarized
+
+
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · lab lab
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   /tmp/lab/homexxxxxxxxxx/proj                                                 2  ctrl+p commands
+

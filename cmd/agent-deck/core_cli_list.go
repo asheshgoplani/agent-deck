@@ -64,8 +64,18 @@ func cliList(profile string, args []string) {
 		fmt.Printf("Error: %v\n", err)
 		exitCLI(1)
 	} else if ok {
+		release, _ := beginStatusPoll(profile, false, true)
+		defer release()
 		handleListSync(profile, *includeSuperseded, opts)
 		return
+	}
+	if !*allProfiles || jsonOutput.enabled() {
+		release, live := beginStatusPoll(profile, *allProfiles, false)
+		defer release()
+		if !live {
+			printStoredList(profile, *allProfiles, *includeSuperseded, *noArchived, jsonOutput.enabled(), jsonOutput.envelope())
+			return
+		}
 	}
 
 	if !*allProfiles {

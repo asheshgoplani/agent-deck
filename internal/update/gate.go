@@ -1,5 +1,7 @@
 package update
 
+import "github.com/asheshgoplani/agent-deck/internal/agentpaths"
+
 // The [updates] check_enabled switch.
 //
 // check_enabled = false means agent-deck never checks for or installs an
@@ -27,6 +29,10 @@ const ChecksDisabledReason = "[updates] check_enabled = false"
 // AutomaticUpdatesOff returns why no automatic update check or install
 // may run, or "" when it may. checkEnabled is [updates] check_enabled.
 func AutomaticUpdatesOff(checkEnabled bool) string {
+	if _, ok := agentpaths.HomeOverride(); ok {
+		return "updates not supported with AGENT_DECK_HOME yet"
+	}
+
 	if !checkEnabled {
 		return ChecksDisabledReason
 	}

@@ -760,3 +760,21 @@ func TestGitHub_Listen_StopNoLeaks(t *testing.T) {
 	<-listenErr
 	// goleak.VerifyNone runs via defer
 }
+
+func TestGitHub_Setup_IPv6Bind(t *testing.T) {
+	for _, bind := range []string{"::1", "[::1]"} {
+		t.Run(bind, func(t *testing.T) {
+			a := &GitHubAdapter{}
+			if err := a.Setup(context.Background(), AdapterConfig{
+				Type:     "github",
+				Name:     "gh",
+				Settings: map[string]string{"secret": testGitHubSecret, "bind": bind, "port": "18461"},
+			}); err != nil {
+				t.Fatalf("Setup: %v", err)
+			}
+			if a.addr != "[::1]:18461" {
+				t.Fatalf("a.addr = %q, want %q", a.addr, "[::1]:18461")
+			}
+		})
+	}
+}

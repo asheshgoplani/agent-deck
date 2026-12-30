@@ -405,6 +405,15 @@ func TestFrameFile(t *testing.T) {
 		{sentry.Frame{AbsPath: "/Users/alicew/src/github.com/asheshgoplani/agent-deck/internal/session/x.go"}, "internal/session/x.go"},
 		{sentry.Frame{Filename: "/usr/local/go/src/runtime/panic.go", Module: "runtime"}, "panic.go"},
 		{sentry.Frame{Filename: "/home/bob/go/pkg/mod/example.com/lib@v1/a.go", Module: "example.com/lib"}, "a.go"},
+		{sentry.Frame{Filename: `C:\Users\alicew\work\agent-deck\internal\session\x.go`, Module: "github.com/asheshgoplani/agent-deck/internal/session"}, "x.go"},
+		{sentry.Frame{AbsPath: "D:/builds/alicew/agent-deck/cmd/main.go", Module: "github.com/asheshgoplani/agent-deck/cmd/agent-deck"}, "main.go"},
+		{sentry.Frame{Filename: `C:Users\alicew\x.go`, Module: "github.com/asheshgoplani/agent-deck/internal/session"}, "x.go"},
+		{sentry.Frame{Filename: "C:x.go", Module: "github.com/asheshgoplani/agent-deck/internal/session"}, "x.go"},
+		{sentry.Frame{AbsPath: `C:\Users\alicew\src\github.com\asheshgoplani\agent-deck\internal\session\x.go`, Module: "github.com/asheshgoplani/agent-deck/internal/session"}, "internal/session/x.go"},
+		{sentry.Frame{Filename: "internal/session/x.go", Module: "github.com/asheshgoplani/agent-deck/internal/session"}, "internal/session/x.go"},
+		{sentry.Frame{Filename: "main.go", Module: "github.com/asheshgoplani/agent-deck"}, "main.go"},
+		{sentry.Frame{Filename: "private/secret/x.go", Module: "github.com/asheshgoplani/agent-deck-fork/internal/x"}, "x.go"},
+		{sentry.Frame{Module: "runtime"}, ""},
 	}
 	for _, tc := range cases {
 		if got := frameFile(tc.f); got != tc.want {

@@ -52,7 +52,7 @@ func TestResidueLabel_VerifiedMatchSaysCheckBeforeClearing(t *testing.T) {
 			store := newMemResidueStore()
 			inner := &orphanPane{}
 			stuck := &orphanPaneBS{orphanPane: inner}
-			if res, err := executeSend(stuck, "claude", orphanSingleLine, mode.noWait, residueTuning(mode.noWait, store)); err == nil || res.delivery != "typed_not_submitted" {
+			if res, err := executeSend(stuck, "claude", orphanSingleLine, mode.noWait, residueTuning(mode.noWait, store)); err == nil || res.delivery != "unverified" {
 				t.Fatalf("setup: delivery=%q err=%v", res.delivery, err)
 			}
 			res, err := executeSend(stuck, "claude", "[inbox] next", mode.noWait, residueTuning(mode.noWait, store))

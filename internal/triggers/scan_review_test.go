@@ -820,7 +820,185 @@ func TestScanSystemdEnvWithoutKnownCommand(t *testing.T) {
 	}
 }
 
-// Regression guards for Neon R2-M2 (7 missed jobs) and Sonnet MF1: common
+func TestScanLaunchdWrappedCommands(t *testing.T) {
+	for _, tc := range []struct{ argv, verb, target string }{
+		{"caffeinate|-i|agent-deck|session|send|ops|ping", "send", "ops"},
+		{"nice|-n|5|agent-deck|session|send|ops|ping", "send", "ops"},
+		{"/usr/bin/env|MODE=prod|/usr/bin/nice|-n|5|agent-deck|session|send|ops|ping", "send", "ops"},
+		{"timeout|60|agent-deck|session|send|ops|ping", "send", "ops"},
+		{"nohup|agent-deck|session|start|ops", "start", "ops"},
+		{"ssh|box|agent-deck session send ops ping", "send", "ops"},
+		{"fish|-c|agent-deck session send ops ping", "send", "ops"},
+		{"/bin/bash|-eo|pipefail|-c|agent-deck session send ops ping", "send", "ops"},
+		{"nice|-n|5|agent-deck|session|send|--timeout|30s|ops team|ping", "send", "ops team"},
+		{"agent-deck|session|restart|--all", "restart", ""},
+	} {
+		t.Run(tc.argv, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "wrapped.plist"), `<plist><dict><key>Label</key><string>wrapped</string><key>ProgramArguments</key><array><string>`+strings.ReplaceAll(tc.argv, "|", "</string><string>")+`</string></array></dict></plist>`)
+			found := Scan(ScanDirs{LaunchAgents: dir})
+			if len(found) != 1 || found[0].Verb != tc.verb || found[0].Target != tc.target {
+				t.Fatalf("found %+v, want %s %q", found, tc.verb, tc.target)
+			}
+		})
+	}
+}
+
+func TestScanSystemdRestartAll(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "all.service"), "[Service]\nExecStart=agent-deck -p work session restart --all\n")
+	found := Scan(ScanDirs{SystemdUser: dir})
+	if len(found) != 1 || found[0].Verb != "restart" || found[0].Target != "" || found[0].TargetProfile != "work" {
+		t.Fatalf("found %+v, want restart all in work", found)
+	}
+}
+
+func TestScanLaunchdWrapperArgumentsAreNotCommands(t *testing.T) {
+	for _, args := range [][]string{
+		{"nice", "-n", "5", "echo", "agent-deck", "session", "send", "ops"},
+		{"timeout", "60", "echo", "agent-deck", "session", "start", "ops"},
+		{"nohup", "echo", "agent-deck", "session", "start", "ops"},
+		{"caffeinate", "-i", "echo", "agent-deck", "session", "send", "ops"},
+		{"echo", "agent-deck", "session", "send", "ops"},
+		{"agent-deck", "session", "restart", "--all=false"},
+		{"agent-deck", "session", "restart", "--env", "--all"},
+		{"env", "MODE=prod", "--", "agent-deck", "session", "send", "ops"},
+	} {
+		f := Found{Kind: KindLaunchd}
+		if (&sourceScan{}).describeArgs(&f, args) {
+			t.Errorf("%q unexpectedly discovered as %+v", args, f)
+		}
+	}
+}
+
+func TestScanLaunchdWrapperChains(t *testing.T) {
+	for _, prefix := range []string{
+		"caffeinate -i sh -c", "nice -n 5 env MODE=ok bash -c", "arch -arm64", "flock -n lockfile", "sudo -u ops", "timeout -s TERM 60 nohup",
+		"sh -c --", "bash +e -c", "bash -c -e", "bash -O extglob -c", "bash --rcfile config -c", "bash -co pipefail",
+	} {
+		args := strings.Fields(prefix)
+		if strings.Contains(prefix, "-c") {
+			args = append(args, "agent-deck session send ops ping")
+		} else {
+			args = append(args, "agent-deck", "session", "send", "ops", "ping")
+		}
+		f := Found{Kind: KindLaunchd}
+		if !(&sourceScan{}).describeArgs(&f, args) || f.Target != "ops" || f.Verb != "send" {
+			t.Errorf("%v: got %+v", args, f)
+		}
+	}
+}
+
+func TestScanWrapperNonCommands(t *testing.T) {
+	for _, prefix := range []string{"ssh box echo", "arch -arm64 echo", "flock lockfile echo", "sudo -u ops echo", "nice -n 5 /bin/echo", "sh -c echo", "bash --rcfile agent-deck echo"} {
+		f := Found{Kind: KindLaunchd}
+		if (&sourceScan{}).describeArgs(&f, append(strings.Fields(prefix), "agent-deck", "session", "send", "ops")) {
+			t.Errorf("%s unexpected %+v", prefix, f)
+		}
+	}
+}
+
+func TestScanSingleDashSource(t *testing.T) {
+	for _, args := range [][]string{{"-source", "heartbeat:ops"}, {"-source=heartbeat:ops"}} {
+		for _, kind := range []string{KindSystemd, KindLaunchd} {
+			f := Found{Kind: kind}
+			rest := append([]string{"session", "send"}, args...)
+			if !describeAgentDeckArgs(&f, append(rest, "ops", "ping")) || f.Target != "ops" || f.ID() != "heartbeat:ops" {
+				t.Errorf("%v got %+v", args, f)
+			}
+		}
+	}
+}
+
+func TestScanSystemdExplicitArgvZeroQuotes(t *testing.T) {
+	for _, zero := range []string{`"my \"test label\" arg"`, `my" test label"`, `my\ label`} {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "quoted.service"), "[Service]\nExecStart=@/bin/agent-deck "+zero+" session send --timeout 30s ops ping\n")
+		found := Scan(ScanDirs{SystemdUser: dir})
+		if len(found) != 1 || found[0].Target != "ops" {
+			t.Errorf("%s got %+v", zero, found)
+		}
+	}
+}
+
+func TestScanLaunchdInterpreterScripts(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "wake job")
+	writeFile(t, script, "agent-deck session send ops ping\n")
+	for _, prefix := range []string{"python3 -u", "python3.12 -W ignore", "node", "ruby", "perl", "osascript", "direnv exec . python3 -u", "gtimeout 60 python3 -u", "time -p python3 -u"} {
+		f := Found{Kind: KindLaunchd}
+		if !(&sourceScan{}).describeArgs(&f, append(strings.Fields(prefix), script)) || f.Target != "ops" {
+			t.Errorf("%s: %+v", prefix, f)
+		}
+	}
+	for _, args := range [][]string{{"ssh", "box", "python3 -u '" + script + "'"}, {"python3", "-c", "pass", script}, {"echo", script}, {"node", "-e", "noop", script}} {
+		f := Found{Kind: KindLaunchd}
+		if (&sourceScan{}).describeArgs(&f, args) {
+			t.Errorf("unexpected script read %q", args)
+		}
+	}
+}
+
+func TestScanSourceDispatch(t *testing.T) {
+	for _, kind := range []string{KindSystemd, KindLaunchd} {
+		for _, cmd := range []string{"-- session send ops --source heartbeat:ops", "session list --source heartbeat:ops", "skill list --source=heartbeat:ops", "orders tick -- --source orders", "update --source x"} {
+			f := Found{Kind: kind}
+			if (&sourceScan{}).describeArgs(&f, strings.Fields("agent-deck "+cmd)) {
+				t.Errorf("%q: unexpected %+v", cmd, f)
+			}
+			if kind == KindSystemd && (&sourceScan{}).describe(&f, "agent-deck "+cmd) {
+				t.Errorf("unit %q: unexpected %+v", cmd, f)
+			}
+		}
+		f := Found{Kind: kind}
+		if !(&sourceScan{}).describeArgs(&f, strings.Fields("agent-deck orders tick --all --source orders")) || f.Source != "orders" || f.Verb != "" {
+			t.Errorf("orders: %+v", f)
+		}
+	}
+}
+
+func TestScanLaunchdShellOperands(t *testing.T) {
+	for _, prefix := range [][]string{{"ssh", "box"}, {"flock", "lock", "-c"}} {
+		for _, tc := range []struct{ command, target string }{
+			{"cd /srv && agent-deck session send ops ping", "ops"},
+			{"agent-deck -p $PROFILE session send $TARGET ping --source $SOURCE", ""},
+			{"agent-deck session send `whoami` ping", ""},
+		} {
+			f := Found{Kind: KindLaunchd}
+			if !(&sourceScan{}).describeArgs(&f, append(prefix, tc.command)) || f.Verb != "send" || f.Target != tc.target || f.Source != "" || f.TargetProfile != "" {
+				t.Errorf("%s %q: %+v", prefix[0], tc.command, f)
+			}
+		}
+	}
+}
+
+func TestScanShellCommandBoundary(t *testing.T) {
+	for _, prefix := range [][]string{{"ssh", "box"}, {"flock", "lock", "-c"}} {
+		for _, tc := range []struct{ cmd, target, source string }{
+			{"agent-deck session send ops ping && logger -p user.info ok", "ops", ""},
+			{"agent-deck session send ops ping --source heartbeat:ops || echo --source bad", "ops", "heartbeat:ops"},
+			{"agent-deck session restart ops; echo --all", "ops", ""},
+			{"cd /srv&&agent-deck session restart ops|logger -p user.info", "ops", ""},
+			{"cd '/srv;x';agent-deck session send 'a;b && c' ping; echo --source bad", "a;b && c", ""},
+			{"agent-deck session send a\\;b ping # --source bad", "a;b", ""},
+			{"agent-deck session restart ops\necho --all", "ops", ""},
+		} {
+			f := Found{Kind: KindLaunchd}
+			if !(&sourceScan{}).describeArgs(&f, append(prefix, tc.cmd)) || f.Target != tc.target || f.Source != tc.source {
+				t.Errorf("%v %q: %+v", prefix, tc.cmd, f)
+			}
+		}
+	}
+}
+func TestScanNoTargetWithSource(t *testing.T) {
+	for _, verb := range []string{"send", "start", "restart"} {
+		f := Found{Kind: KindLaunchd}
+		if (&sourceScan{}).describeArgs(&f, []string{"agent-deck", "session", verb, "--source", "heartbeat:ops"}) {
+			t.Errorf("%s unexpectedly matched %+v", verb, f)
+		}
+	}
+}
+
+// Common
 // process wrappers, versioned script interpreters, semicolon-separated
 // oneshot commands, and launchd caffeinate must keep being discovered.
 func TestScanWrapperAndInterpreterRegressionGuards(t *testing.T) {
@@ -834,7 +1012,7 @@ func TestScanWrapperAndInterpreterRegressionGuards(t *testing.T) {
 		name string
 		body string
 	}{
-		// Neon's 7 missed-job cases:
+		// Process wrappers and interpreters.
 		{"flock", "ExecStart=/usr/bin/flock -n /tmp/ops.lock /usr/local/bin/agent-deck session send ops ping\n"},
 		{"systemd-inhibit", "ExecStart=/usr/bin/systemd-inhibit --why=wake /usr/local/bin/agent-deck session send ops ping\n"},
 		{"stdbuf", "ExecStart=/usr/bin/stdbuf -oL /usr/local/bin/agent-deck session send ops ping\n"},
@@ -842,7 +1020,7 @@ func TestScanWrapperAndInterpreterRegressionGuards(t *testing.T) {
 		{"semicolon_oneshot", "Type=oneshot\nExecStart=/usr/bin/true ; /usr/local/bin/agent-deck session send ops ping\n"},
 		{"timeout_joined_short", "ExecStart=/usr/bin/timeout -vk 5s 30s /usr/local/bin/agent-deck session send ops ping\n"},
 		{"nice_negative", "ExecStart=/usr/bin/nice --10 /usr/local/bin/agent-deck session send ops ping\n"},
-		// Sonnet MF1 extras:
+		// Additional launch forms.
 		{"sudo", "ExecStart=/usr/bin/sudo -u me /usr/local/bin/agent-deck session send ops hi\n"},
 		{"chrt", "ExecStart=/usr/bin/chrt -i 0 /usr/local/bin/agent-deck session send ops hi\n"},
 		{"ionice_joined", "ExecStart=/usr/bin/ionice -tc3 /usr/local/bin/agent-deck session send ops hi\n"},

@@ -14,11 +14,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
-// handleAgents implements `agent-deck agents`: the grouped-by-machine fleet
-// view. It is read-only. Nothing it prints is scheduled, started, or fired by
-// agent-deck — declared triggers still belong to the plists and timers that
-// own them today, and rows say so.
-func handleAgents(profile string, args []string) {
+func agentsFlags() (*flag.FlagSet, *bool, *bool) {
 	fs := flag.NewFlagSet("agents", flag.ContinueOnError)
 	jsonOutput := fs.Bool("json", false, "Output as JSON")
 	noRemote := fs.Bool("no-remote", false, "Skip remote machines")
@@ -30,6 +26,15 @@ func handleAgents(profile string, args []string) {
 		fmt.Println("Options:")
 		fs.PrintDefaults()
 	}
+	return fs, jsonOutput, noRemote
+}
+
+// handleAgents implements `agent-deck agents`: the grouped-by-machine fleet
+// view. It is read-only. Nothing it prints is scheduled, started, or fired by
+// agent-deck — declared triggers still belong to the plists and timers that
+// own them today, and rows say so.
+func handleAgents(profile string, args []string) {
+	fs, jsonOutput, noRemote := agentsFlags()
 	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
 		exitCLI(1)
 	}

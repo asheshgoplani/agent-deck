@@ -155,7 +155,7 @@ func TestEveryInstallPathRecordsTelemetry(t *testing.T) {
 					return true
 				}
 				stack = append(stack, n)
-				if isPkgFuncCall(n, "update", "PerformVerifiedUpdate") && !insideRecordedInstall(fn.Name.Name, stack) {
+				if (isPkgFuncCall(n, "update", "PerformVerifiedUpdate") || isPkgFuncCall(n, "update", "PerformVerifiedUnattendedUpdate")) && !insideRecordedInstall(fn.Name.Name, stack) {
 					unwrapped = append(unwrapped, fset.Position(n.Pos()).String()+" in "+fn.Name.Name)
 				}
 				return true

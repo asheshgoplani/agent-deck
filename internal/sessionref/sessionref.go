@@ -17,6 +17,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
@@ -323,6 +324,9 @@ func insertTmux(target *session.Instance, tf session.DisplayFields, line string,
 	return ts.InsertTextToPrimaryWindowChecked(line, func() error {
 		if r := menuGuard(target, tf, capture); r != nil {
 			return r
+		}
+		if err := send.AgentForeground(ts.PinPrimaryPane, session.InputGateTool(tf.Tool)); err != nil {
+			return refuse(CodeTargetNoPane, "%q: %v", tf.Title, err)
 		}
 		return nil
 	})

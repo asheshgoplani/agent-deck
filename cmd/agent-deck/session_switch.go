@@ -14,12 +14,18 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/watcher"
 )
 
+// CLI test seams for the native lifecycle and readiness check.
+var (
+	switchNativeExecute = session.ExecuteHarnessSwitch
+	switchNativeSettle  = settleAfterSwitch
+)
+
 // handleSessionSwitch is the mutating CLI surface for the same backend used by
 // the TUI. It never infers an account or harness: both are explicit (an empty
 // value means the target default only where the preview says that is valid).
 func handleSessionSwitch(profile string, args []string) {
 	fs := flag.NewFlagSet("session switch", flag.ContinueOnError)
-	toHarness := fs.String("to-harness", "", "Target harness (claude, codex, pi, …); empty keeps the source harness")
+	toHarness := fs.String("to-harness", "", "Target harness (claude, codex, pi, antigravity or agy). Empty keeps the source harness")
 	toAccount := fs.String("to-account", "", "Target configured account slot; empty means the target default")
 	maxBytes := fs.Int("max-bytes", session.DefaultHandoffMaxChars, "Maximum transferred context bytes for cross-harness handoff")
 	noStart := fs.Bool("no-start", false, "Create the distinct target without starting it")
@@ -35,7 +41,7 @@ func handleSessionSwitch(profile string, args []string) {
 		fmt.Println("Switch a session through the common source-preserving backend.")
 		fmt.Println("Same-harness native switches are supported where verified; cross-harness directions create fresh targets and wait for native readiness evidence.")
 		fmt.Println("Configured account presence is reported; OAuth authentication is never verified here.")
-		fmt.Println("Pi cross-harness plans use the default account only; named Pi accounts fail explicitly.")
+		fmt.Println("Pi and Antigravity cross-harness targets support only their default account.")
 		fmt.Println("Run from inside the session it targets, the switch is handed to a detached")
 		fmt.Println("agent-deck (the restart ends the calling pane): the command prints that")
 		fmt.Println("process's pid and log file and exits 0; the switch's own result is in the log.")
@@ -60,11 +66,6 @@ func handleSessionSwitch(profile string, args []string) {
 		out.Error(errMsg, errCode)
 		exitCLI(1)
 	}
-	// #2897: a native switch stops the pane this process runs in when it
-	// targets the calling session; hand it to a detached child.
-	if handOffIfSelfTarget(out, profile, "switch", args, inst) {
-		return
-	}
 	cfg, cfgErr := session.LoadUserConfig()
 	if cfgErr != nil {
 		out.Error(fmt.Sprintf("load config: %v", cfgErr), ErrCodeInvalidOperation)
@@ -73,6 +74,20 @@ func handleSessionSwitch(profile string, args []string) {
 	target := session.SwitchPreviewTarget{Harness: strings.TrimSpace(*toHarness), Account: strings.TrimSpace(*toAccount)}
 	sourceSnapshot := switchSourceSnapshot(inst, instances)
 	preview := session.PreviewSwitchWithMaxBytesAndSnapshot(cfg, inst, target, *maxBytes, &sourceSnapshot)
+	if preview.Refusal != nil && (session.CanonicalSwitchHarnessForUI(inst.Tool) == "antigravity" || preview.TargetHarness == "antigravity") {
+		out.Error(fmt.Sprintf("switch refused [%s]: %s", preview.Refusal.Code, preview.Refusal.Message), ErrCodeInvalidOperation)
+		exitCLI(1)
+		return
+	}
+	// Same-account Claude refreshes request handoff from the locked
+	// executor. Other switches retain their existing early handoff.
+	self := !awaitSelfHandoffParent() && callerRunsInsideTarget(inst)
+	sameClaude := preview.TargetAccount != "" && preview.TargetAccount == inst.Account &&
+		session.IsClaudeCompatible(inst.Tool) && session.IsClaudeCompatible(preview.TargetHarness)
+	if self && !sameClaude {
+		handOffSelfCommand(out, profile, "switch", append([]string{"session", "switch"}, args...), inst)
+		return
+	}
 	var result *session.HarnessSwitchResult
 	var crossResult *session.CrossHarnessSwitchResult
 	var oldPIDs []int
@@ -94,10 +109,15 @@ func handleSessionSwitch(profile string, args []string) {
 		if !*noStart && !*noSettle {
 			oldPIDs = session.SnapshotPaneProcesses(inst)
 		}
-		result, switchErr = session.ExecuteHarnessSwitch(cfg, inst, session.HarnessSwitchOptions{
+		result, switchErr = switchNativeExecute(cfg, inst, session.HarnessSwitchOptions{
 			Target: target, MaxBytes: *maxBytes, NoStart: *noStart,
 			Storage: storage, ArchiveDestination: *archiveDestination,
+			CallerInTarget: self,
 		})
+	}
+	if errors.Is(switchErr, session.ErrSwitchNeedsHandoff) {
+		handOffSelfCommand(out, profile, "switch", append([]string{"session", "switch"}, args...), inst)
+		return
 	}
 	if result == nil && crossResult == nil {
 		if switchErr == nil {
@@ -165,8 +185,8 @@ func handleSessionSwitch(profile string, args []string) {
 	}
 	var settle *session.SettleReport
 	var settleErr error
-	if result.Restarted && !*noSettle && result.OldAccount != result.NewAccount && session.IsClaudeCompatible(inst.Tool) {
-		settle, settleErr = settleAfterSwitch(inst, *jsonOutput, oldPIDs, func() error { return saveSessionData(storage, instances, groups) })
+	if result.Restarted && !*noSettle && session.IsClaudeCompatible(inst.Tool) {
+		settle, settleErr = switchNativeSettle(inst, *jsonOutput, oldPIDs, func() error { return saveSessionData(storage, instances, groups) })
 	}
 	defer func() {
 		if code := switchSettleExit(*settleStrict, settle, settleErr); code != 0 {

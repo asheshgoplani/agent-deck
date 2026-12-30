@@ -1,0 +1,50 @@
+ [1m[97m[44m[Current][0m[39m[49m  Sessions  [2m Issues [0m[39m[49m [2m Pull requests [0m[39m[49m  Gists
+
+      □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                                                                                                              ┃
+   W  □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                                                                                                              ┃
+      □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                                                                                                              ┃
+   F  □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ [36m▤ [39m                                                                                                                                             ┃
+      □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                                                                                                                ┃
+      Less □ [36m▤ ▦ [96m▩ ■ [39m More                                                                                                                                                                             ┃
+                                                                                                                                                                                                       ┃
+                                                                                                                                                                                                       ┃
+   Active account (credentials & quota) unavailable                                                                                                                                                    ┃
+                                                                                                                                                                                                       ┃
+   Current session · all accounts used                                                                                                                                                                 ┃
+   Changes    [32m+0[39m [31m-0[39m                                                                                                                                                                                    ┃
+   Duration   32s                                                                                                                                                                                      ┃
+   Tokens     ↑ 1 • ↓ 1                                                                                                                                                                                ┃
+     lab ↑ 1 • ↓ 1                                                                                                                                                                                     [37m┃
+[39m                                                                                                                                                                                                       [37m┃
+[39m [34m●[39m Local CLI activity · this device                                                                                                                                                                    [37m┃
+[39m   Activity · last 180 days · 1 message                                                                                                                                                                [37m┃
+[39m                                                                                                                                                                                                       [37m┃
+[39m      Jun       Aug       Sep     Oct     Nov       Dec                                                                                                                                                [37m┃
+[39m      □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                                                                                                              [37m┃
+[39m   M  □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                                                                                                              [37m┃
+[39m      □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                                                                                                              [37m┃
+[39m   W  □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                                                                                                              [37m┃
+[39m      □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                                                                                                              [37m┃
+[39m   F  □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ [36m▤ [39m                                                                                                                                             [37m┃
+[39m      □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □ □                                                                                                                                                [37m┃
+[39m      Less □ [36m▤ ▦ [96m▩ ■ [39m More                                                                                                                                                                             [37m┃
+[39m                                                                                                                                                                                                       [37m┃
+[39m                                                                                                                                                                                                       [37m┃
+[39m   Active account (credentials & quota) unavailable                                                                                                                                                    [37m┃
+[39m                                                                                                                                                                                                       [37m┃
+[39m   Current session · all accounts used                                                                                                                                                                 [37m┃
+[39m   Changes    [32m+0[39m [31m-0[39m                                                                                                                                                                                    [37m┃
+[39m   Duration   37s                                                                                                                                                                                      [37m┃
+[39m   Tokens     ↑ 1 • ↓ 1                                                                                                                                                                                [37m┃
+[39m     lab ↑ 1 • ↓ 1                                                                                                                                                                                     [37m┃
+[39m                                                                                                                                                                                                       [37m┃
+[39m[100m  ❯ /[4musa[0m[39m[100mge                              Display session usage metrics and statistics
+[49m    /compact                            Summarize conversation history to reduce context window [4musa[0m[39m[49mge. Optionally provide focus instructions.
+    /context                            Show context window token [4musa[0m[39m[49mge for the current model, split into System Prompt, Custom Instructions, System Tools, MCP Tools, Messages, Free Space and Buffer …
+    /model                              Select the AI model for this session (use 'auto' to let Copilot pick automatically). Use /config model to set the user default, '--repo'/'--local' to set the r…
+
+
+[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[0m[39m[49m❯ /usage
+[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[0m[39m[49m Interactive · Manual Approval · [1m/help[0m[39m[49m show help                                                                                                                                                    lab

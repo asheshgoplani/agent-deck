@@ -49,8 +49,10 @@ func (h *Home) applySavedLayoutSettings(ui session.UISettings) {
 //
 // acks is the acknowledged column per instance ID, read with the snapshot; a
 // waiting row follows it exactly as in the full load. A missing entry reads
-// as not acknowledged, which is also what the full load does.
-func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult, acks map[string]bool) bool {
+// as not acknowledged, which is also what the full load does. ackAt is the
+// acknowledged_at column read with it: it orders the row against a turn held
+// here as unseen.
+func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult, acks map[string]bool, ackAt map[string]time.Time) bool {
 	if snap == nil {
 		return false
 	}
@@ -86,7 +88,7 @@ func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult
 	changed := false
 	for i, row := range snap.Instances {
 		inst := targets[i]
-		if inst.ApplyObservedStatus(statuses[i], acks[row.ID]) {
+		if inst.ApplyObservedStatusAt(statuses[i], acks[row.ID], ackAt[row.ID]) {
 			changed = true
 		}
 		if inst.ApplyObservedLastAccessed(row.LastAccessed) {
@@ -237,7 +239,7 @@ type startupWarmupParams struct {
 func warmStartupState(msg *loadSessionsMsg, p startupWarmupParams) {
 	type results struct {
 		mu             sync.Mutex
-		costs          *initialCostTotals
+		costs          *costTotals
 		previewKey     string
 		previewContent string
 		previewPane    bool
@@ -252,23 +254,9 @@ func warmStartupState(msg *loadSessionsMsg, p startupWarmupParams) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			today, _ := p.costStore.TotalToday()
-			yesterday, _ := p.costStore.TotalYesterday()
-			week, _ := p.costStore.TotalThisWeek()
-			lastWeek, _ := p.costStore.TotalLastWeek()
-			thisMonth, _ := p.costStore.TotalThisMonth()
-			lastMonth, _ := p.costStore.TotalLastMonth()
-			projected, _ := p.costStore.ProjectedMonthly()
+			totals := loadCostTotals(p.costStore)
 			res.mu.Lock()
-			res.costs = &initialCostTotals{
-				today:     today.TotalCostMicrodollars,
-				yesterday: yesterday.TotalCostMicrodollars,
-				week:      week.TotalCostMicrodollars,
-				lastWeek:  lastWeek.TotalCostMicrodollars,
-				thisMonth: thisMonth.TotalCostMicrodollars,
-				lastMonth: lastMonth.TotalCostMicrodollars,
-				projected: projected,
-			}
+			res.costs = &totals
 			res.mu.Unlock()
 		}()
 	}

@@ -70,6 +70,7 @@ func TestRegression_Issue1150_ReleaseFetchesAuthenticate(t *testing.T) {
 	for _, src := range sources {
 		for _, f := range fetches {
 			t.Run("issue1150 "+src.name+" "+f.name, func(t *testing.T) {
+				isolateUpdatePaths(t)
 				t.Setenv("GITHUB_TOKEN", "")
 				t.Setenv("GH_TOKEN", "")
 				t.Setenv("PATH", t.TempDir()) // no gh unless the source installs one

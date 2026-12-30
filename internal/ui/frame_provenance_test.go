@@ -4,10 +4,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -37,7 +39,7 @@ const provP = "\x1b]8;id=w;https://evil.example/x\x07link\x1b]8;;\x07" +
 	"\x1b]8;;file:///etc/passwd\x1b\\st\x1b]8;;\x1b\\"
 
 var provUnexported = map[string]bool{"autoNameDescription": true, "observedTool": true, "hookEvent": true,
-	"cachedPrompt": true, "conductorRecoveryWarning": true, "restartReason": true}
+	"cachedPrompt": true, "conductorRecoveryWarning": true, "firstMessageWarning": true, "restartReason": true}
 
 // provSeed sets every string / []string / map[string]string reachable, exported
 // or (listed) unexported, allocating nil struct pointers on the way.
@@ -401,11 +403,28 @@ func provRunWith(t *testing.T, mustDraw []string, build func(tool string, st ses
 	setPreviewShowNotesConfigForTest(t, &showNotes)
 	tools := []string{"claude", "gemini", "codex", "opencode", "shell", "pi", "copilot", ""}
 	statuses := []session.Status{session.StatusIdle, session.StatusRunning, session.StatusWaiting, session.StatusError, session.StatusStopped}
-	hits := map[string]map[string]int{}
-	drawn := map[string]bool{}
-	seeded := map[string]bool{}
-	frames := 0
-	for _, tool := range tools {
+	allHits := map[string]map[string]int{}
+	allDrawn := map[string]bool{}
+	allSeeded := map[string]bool{}
+	allFrames := 0
+	var mu sync.Mutex
+	drawTool := func(t *testing.T, tool string) {
+		hits, drawn, seeded, frames := map[string]map[string]int{}, map[string]bool{}, map[string]bool{}, 0
+		defer func() {
+			mu.Lock()
+			defer mu.Unlock()
+			for name, fields := range hits {
+				if allHits[name] == nil {
+					allHits[name] = map[string]int{}
+				}
+				for field, n := range fields {
+					allHits[name][field] += n
+				}
+			}
+			maps.Copy(allDrawn, drawn)
+			maps.Copy(allSeeded, seeded)
+			allFrames += frames
+		}()
 		for si, st := range statuses {
 			for _, sc := range provScreens() {
 				if si > 0 && !strings.HasPrefix(sc.name, "list") && !strings.HasPrefix(sc.name, "embedded") && !strings.HasPrefix(sc.name, "preview") && !strings.HasPrefix(sc.name, "narrow") {
@@ -447,6 +466,15 @@ func provRunWith(t *testing.T, mustDraw []string, build func(tool string, st ses
 			}
 		}
 	}
+	t.Run("tools", func(t *testing.T) {
+		for _, tool := range tools {
+			t.Run("tool="+tool, func(t *testing.T) {
+				t.Parallel()
+				drawTool(t, tool)
+			})
+		}
+	})
+	hits, drawn, seeded, frames := allHits, allDrawn, allSeeded, allFrames
 	var names []string
 	for n := range hits {
 		names = append(names, n)
@@ -516,17 +544,21 @@ var (
 	provStoreN int
 	// provStores holds one hostile store per tool for the running test:
 	// it is written once and loaded afresh for every frame.
-	provStores map[string]*session.Storage
+	provStores   map[string]*session.Storage
+	provStoresMu sync.Mutex
 )
 
 // provBuildStore loads a deck from the hostile store for tool, writing that
 // store on first use.
 func provBuildStore(t *testing.T, tool string, status session.Status, seeded map[string]bool) *provDeck {
-	storage := provStores[tool]
-	if storage == nil {
-		storage = provWriteStore(t, tool, status, seeded)
-		provStores[tool] = storage
-	}
+	storage := func() *session.Storage {
+		provStoresMu.Lock()
+		defer provStoresMu.Unlock()
+		if provStores[tool] == nil {
+			provStores[tool] = provWriteStore(t, tool, status, seeded)
+		}
+		return provStores[tool]
+	}()
 	return provLoadStore(t, storage, status)
 }
 

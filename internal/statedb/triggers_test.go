@@ -590,7 +590,7 @@ func TestTriggerMuteRuling3UnitBackstopAndSourceCopy(t *testing.T) {
 		if err := db.ReplaceScannedTriggers([]TriggerRow{u}); err != nil {
 			t.Fatal(err)
 		}
-		// Mark pushed=1 (Neon MF1 reproduction).
+		// Mark pushed=1.
 		if err := db.UpsertPushedTrigger(u); err != nil {
 			t.Fatal(err)
 		}
@@ -629,7 +629,7 @@ func TestTriggerMuteRuling3UnitBackstopAndSourceCopy(t *testing.T) {
 			t.Fatalf("source still muted after unmute: %v (%v)", got, err)
 		}
 		if got, err := db.TriggerMuteUntil("systemd:poll", now); err != nil || !got.IsZero() {
-			t.Fatalf("unit-id backstop still muted after unmute (Neon MF1): %v (%v)", got, err)
+			t.Fatalf("unit-id backstop still muted after unmute: %v (%v)", got, err)
 		}
 	})
 
@@ -818,4 +818,40 @@ func TestTriggerMuteOldBinaryInteropAndBusyRetry(t *testing.T) {
 			t.Fatalf("TriggerMuteUntil under transient lock = %v (%v), want %v", got, err, until)
 		}
 	})
+}
+
+func TestScanGapKeepsMuteWithoutRunnableUnit(t *testing.T) {
+	db := openTestDB(t)
+	job := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "launchd", Unit: "check", Target: "ops"}
+	scan := func(rows ...TriggerRow) {
+		t.Helper()
+		if err := db.ReplaceScannedTriggers(rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan(job)
+	until := time.Now().Add(time.Hour).Truncate(time.Second)
+	if ok, err := db.SetTriggerMute(job.ID, until); err != nil || !ok {
+		t.Fatalf("mute: %v %v", ok, err)
+	}
+	for range 2 {
+		scan()
+		row, err := db.GetTrigger(job.ID)
+		if err != nil || row == nil || !row.MutedUntil.Equal(until) || row.Scanned || row.Pushed || row.Unit != "" || row.UnitKind != "" {
+			t.Fatalf("missing unit: %+v %v", row, err)
+		}
+	}
+	scan(job)
+	row, err := db.GetTrigger(job.ID)
+	if err != nil || row == nil || !row.MutedUntil.Equal(until) || row.Unit != job.Unit {
+		t.Fatalf("restored: %+v %v", row, err)
+	}
+	scan()
+	if ok, err := db.SetTriggerMute(job.ID, time.Now().Add(-time.Minute)); err != nil || !ok {
+		t.Fatalf("expire: %v %v", ok, err)
+	}
+	scan()
+	if row, err := db.GetTrigger(job.ID); err != nil || row != nil {
+		t.Fatalf("expired: %+v %v", row, err)
+	}
 }

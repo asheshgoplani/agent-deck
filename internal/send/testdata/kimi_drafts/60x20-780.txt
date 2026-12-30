@@ -1,0 +1,20 @@
+
+   Kimi Code now starts in fullscreen by default.
+   To keep the conversation in your terminal's scrollback,
+ choose Regular in /settings → TUI mode.
+
+ ❯ say hello
+
+ ● LAB-OK
+
+  Worked for 1s · done 12:05 PM
+ ╭────────────────────── ↑ 12 more ───────────────────────╮
+ │ > ordinary words 24 some ordinary words 25 some        │
+ │   ordinary words 26 some ordinary words 27 some        │
+ │   ordinary words 28 some ordinary words 29 some        │
+ │   ordinary words 30 some ordinary words 31 some        │
+ │   ordinary words 32 some ordinary words 33 some        │
+ │   ordinary words 34 so endw33q1z                       │
+ ╰────────────────────────────────────────────────────────╯
+ lab thinking  ~/proj  master [±]
+                                   context: 9% (22.6k/256k)

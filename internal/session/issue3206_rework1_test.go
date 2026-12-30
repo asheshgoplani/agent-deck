@@ -86,13 +86,15 @@ func TestIssue3206Rework_SpecialFilesDoNotHang(t *testing.T) {
 }
 
 // R-2: a configured developer_instructions counts against codex's inline
-// budget. With the operator's ~9 KB value there is no room, so the override
+// budget (codex_identity_append = "inline"). With the operator's ~9 KB value there is no room, so the override
 // stays byte-identical to the session without instruction files (it started
 // fine before the flag) and the file is reported as not delivered.
 func TestIssue3206Rework_LocalCodexBudgetCountsConfiguredDeveloperInstructions(t *testing.T) {
 	t.Run("no room: override unchanged, file reported", func(t *testing.T) {
 		home := identityTestEnv(t)
 		t.Setenv("CODEX_HOME", "")
+		// The inline budget applies only to codex_identity_append = "inline".
+		writeIdentityAppendConfig(t, "[launch]\ncodex_identity_append = \"inline\"\n")
 		codexHome := filepath.Join(home, ".codex")
 		writeCodexDeveloperInstructions(t, codexHome, identityGoldenConfiguredDeveloperInstructions())
 		file := writeInstructions(t, t.TempDir(), "role.md", strings.Repeat("r", 4500)+"\n")
@@ -119,6 +121,8 @@ func TestIssue3206Rework_LocalCodexBudgetCountsConfiguredDeveloperInstructions(t
 	t.Run("some room: merged override stays inside the budget", func(t *testing.T) {
 		home := identityTestEnv(t)
 		t.Setenv("CODEX_HOME", "")
+		// The inline budget applies only to codex_identity_append = "inline".
+		writeIdentityAppendConfig(t, "[launch]\ncodex_identity_append = \"inline\"\n")
 		codexHome := filepath.Join(home, ".codex")
 		writeCodexDeveloperInstructions(t, codexHome, strings.Repeat("Operator rule: keep it green.\n", 100)) // ~3 KB
 		small := writeInstructions(t, t.TempDir(), "small.md", "SMALL-ROLE\n")
@@ -192,35 +196,23 @@ func TestIssue3206Rework_SSHCodexSmallFilesNeverDroppedSilently(t *testing.T) {
 	inst := sshIdentityInstance("codex", "remote worker")
 	inst.InstructionsFiles = files
 
-	text, ok := inst.identityRemoteText()
-	require.True(t, ok)
-	require.Contains(t, text, "\n## Session instructions\n", "the section must not disappear")
-	_, statuses := inst.InstructionsFilesReport()
-	require.Len(t, statuses, 5)
-	delivered := 0
+	// The private transfer has no inline budget. All five files must reach
+	// the remote harness, without their contents appearing in argv.
+	text, statuses := inst.InstructionsFilesReport()
+	require.Len(t, statuses, len(files))
 	for _, st := range statuses {
-		require.NotEmpty(t, st.State)
-		if st.State == InstructionsStateOK {
-			delivered++
-			continue
-		}
-		require.Equal(t, InstructionsStateNotDelivered, st.State)
-		require.Contains(t, st.Reason, "inline budget")
-		require.Contains(t, text, st.Path, "an undelivered file is named in the block")
+		require.Equal(t, InstructionsStateOK, st.State)
 	}
-
 	launch, _, err := inst.prepareCommand(inst.buildCodexCommand("codex"))
 	require.NoError(t, err)
+	require.NotContains(t, launch, "ROLE ssss")
 	r := runLaunch(t, launch, record, t.TempDir())
 	override, ok := r.flagValue("-c")
-	require.True(t, ok, "codex keeps its -c override: %q", r.args)
-	value := tomlRoundTrip(t, override)
-	require.Contains(t, value, "## Session instructions")
-	for _, st := range statuses {
-		if st.State != InstructionsStateOK {
-			require.Contains(t, value, st.Path)
-		}
-	}
+	require.True(t, ok)
+	require.Contains(t, tomlRoundTrip(t, override), IdentityFileEnv)
+	require.NotContains(t, override, "ROLE ssss")
+	require.Equal(t, text, r.file)
+	require.Equal(t, len(files), strings.Count(r.file, "ROLE "+strings.Repeat("s", 120)))
 }
 
 // CodeRabbit on #3215 (security, minor): the identity files copy the text

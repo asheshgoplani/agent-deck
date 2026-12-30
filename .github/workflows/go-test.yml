@@ -113,7 +113,7 @@ jobs:
   changes:
     name: Detect Go-relevant changes
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8 # allow both three-minute checkout attempts
     # actions: read lets the read-only GITHUB_TOKEN look up the base sha's
     # push run. No secret is used, so fork PRs take the same path.
     permissions:
@@ -125,6 +125,16 @@ jobs:
       version_only: ${{ steps.versiononly.outputs.version_only }}
     steps:
       - name: Checkout
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
@@ -259,6 +269,16 @@ jobs:
             packages: PROOF
     steps:
       - name: Checkout
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
@@ -368,6 +388,16 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Retry checkout
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
@@ -454,6 +484,16 @@ jobs:
       NATIVE_SSH_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Checkout exact candidate
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.NATIVE_SSH_EXPECTED_SHA }}
+          persist-credentials: false
+      - name: Retry checkout exact candidate
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.NATIVE_SSH_EXPECTED_SHA }}
@@ -496,6 +536,16 @@ jobs:
       NATIVE_SSH_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Checkout exact candidate
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.NATIVE_SSH_EXPECTED_SHA }}
+          persist-credentials: false
+      - name: Retry checkout exact candidate
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.NATIVE_SSH_EXPECTED_SHA }}

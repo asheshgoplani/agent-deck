@@ -85,6 +85,32 @@ the next one. It must also apply rule 3 to the child's outcome: a non-zero
 exit counts as a strike, and a duration over half the interval rests the host
 one interval.
 
+## How the host limits overlapping polls
+
+Independent clients can each obey the single-flight rule and still overload
+a host together. Live CLI `list` (including `ls`, `--stats` and `--sync`) and
+`status` checks share four slots per user cache directory. This matches the
+subprocess limit of a single remote agent. On Linux, when memory pressure
+stalls at least one task for 10% or more of the last ten seconds on average
+(PSI `some avg10`), a new check needs all four slots. Existing checks may
+finish. The next check samples pressure again. Without PSI the limit stays
+at four. A cache that cannot be opened or locked disables this safeguard.
+
+A caller that finds all slots busy retries at intervals of 75 to 150 ms for
+up to five seconds. Ctrl-C interrupts the wait. If the host is still busy,
+ordinary listings and status counts use the stored session states without
+checking tmux. They exit successfully and print a warning on stderr.
+JSON keeps its usual shape and adds `"live": false` on each list row, on
+the status object or on the list result in an envelope. An empty list
+stays `[]`, so only stderr signals the fallback in that case. The store
+has no reliable time of last observation. Live-only details and timing
+statistics may be absent.
+
+Only explicit `list --json --sync` polls return exit code 75 on timeout.
+Keep the last good rows and retry under rule 3. Stored rows cannot advance
+a sync cursor. The host limits live checks, while external callers still
+control how many CLI processes they start.
+
 ## What a poll asks for
 
 A client that speaks the sync protocol (`list --json --sync`, see

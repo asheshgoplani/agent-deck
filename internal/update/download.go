@@ -8,10 +8,12 @@ package update
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -86,12 +88,49 @@ func (e *SizeLimitError) Error() string {
 
 func (e *DownloadError) Unwrap() error { return e.Err }
 
+var errReleaseOrigin = errors.New("refusing untrusted release download")
+
+// Only GitHub can issue the initial redirect to its signed release CDN.
+// A direct CDN URL from API metadata has no repository provenance.
+func trustedReleaseURL(u *url.URL) bool {
+	if u == nil || u.Scheme != "https" || u.Host != "github.com" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
+		return false
+	}
+	rest, ok := strings.CutPrefix(u.Path, "/"+GitHubRepo+"/releases/download/")
+	tag, name, found := strings.Cut(rest, "/")
+	return ok && found && isValidReleaseTag(tag) && isValidReleaseAssetName(name)
+}
+
+func releaseRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 || len(via) >= 10 || !trustedReleaseURL(via[0].URL) {
+		return errReleaseOrigin
+	}
+	u := req.URL
+	if u.Scheme != "https" || u.User != nil || u.Fragment != "" {
+		return errReleaseOrigin
+	}
+	switch u.Host {
+	case "github.com":
+		if !trustedReleaseURL(u) || u.Path != via[0].URL.Path {
+			return errReleaseOrigin
+		}
+	case "release-assets.githubusercontent.com", "objects.githubusercontent.com":
+	default:
+		return errReleaseOrigin
+	}
+	// Do not forward credentials or a signed CDN referrer on any hop.
+	for _, k := range []string{"Authorization", "Proxy-Authorization", "Cookie", "Referer"} {
+		req.Header.Del(k)
+	}
+	return nil
+}
+
 func newDownloadClient(t downloadTuning) *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DialContext = (&net.Dialer{Timeout: t.ConnectTimeout, KeepAlive: 30 * time.Second}).DialContext
 	tr.TLSHandshakeTimeout = t.ConnectTimeout
 	tr.ResponseHeaderTimeout = t.ConnectTimeout
-	return &http.Client{Transport: tr}
+	return &http.Client{Transport: tr, CheckRedirect: releaseRedirect}
 }
 
 // downloadBytes fetches url into memory, resuming after stalls or drops.
@@ -148,12 +187,15 @@ func fetchOnce(ctx context.Context, client *http.Client, url string, t downloadT
 	if err != nil {
 		return buf, total, false, false, err
 	}
+	if !trustedReleaseURL(req.URL) {
+		return buf, total, false, false, errReleaseOrigin
+	}
 	if len(buf) > 0 {
 		req.Header.Set("Range", "bytes="+strconv.Itoa(len(buf))+"-")
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return buf, total, false, true, err
+		return buf, total, false, !errors.Is(err, errReleaseOrigin), err
 	}
 	defer resp.Body.Close()
 

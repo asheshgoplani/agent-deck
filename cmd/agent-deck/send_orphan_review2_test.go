@@ -1,12 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
@@ -179,36 +177,6 @@ func TestOrphanReview2_TransportFailureAfterTypingReportsResidue(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// launchRetryPane shows no composer on its first capture (the prompt was not
-// consumed yet), then behaves like the wrapped pane.
-type launchRetryPane struct {
-	*orphanPaneBS
-	caps int
-}
-
-func (l *launchRetryPane) CapturePaneFresh() (string, error) {
-	l.caps++
-	if l.caps == 1 {
-		return "Starting Claude Code…\n", nil
-	}
-	return l.orphanPaneBS.CapturePaneFresh()
-}
-
-// M3: the launch prompt retry must not discard TypeAndSubmitReport's verdict:
-// the warning says what is left in the composer.
-func TestOrphanReview2_LaunchRetrySurfacesComposerResidue(t *testing.T) {
-	inner := &orphanPane{suggestion: true, replaceWith: "HUMAN WIP: draft the release notes"}
-	pane := &launchRetryPane{orphanPaneBS: &orphanPaneBS{orphanPane: inner}}
-	var warn bytes.Buffer
-	verifyPromptConsumedAfterLaunchAttributed(pane, "claude", "review the diff and report", true, 0, time.Millisecond, &warn)
-	if _, enters, bs := inner.counts(); enters != 0 || bs != 0 {
-		t.Fatalf("enters=%d backspace calls=%d, want none", enters, bs)
-	}
-	if !strings.Contains(warn.String(), "still typed, unsubmitted, in the target's input box") {
-		t.Fatalf("warning %q does not say what the retry left in the composer", warn.String())
 	}
 }
 

@@ -195,10 +195,12 @@ type identityBudget int
 
 const (
 	// budgetFile: the harness reads the block from a file on this host
-	// (claude, pi, omp, gemini, opencode, copilot, env-only tools).
+	// (claude, pi, omp, gemini, opencode, copilot, env-only tools, and local
+	// codex with [launch] codex_identity_append = "pointer", the default).
 	budgetFile identityBudget = iota
-	// budgetCodexLocal: local codex gets the block inline as -c
-	// developer_instructions in the pane command.
+	// budgetCodexLocal: local codex with [launch] codex_identity_append =
+	// "inline" gets the block inline as -c developer_instructions in the
+	// pane command.
 	budgetCodexLocal
 	// budgetRemote: SSH/sandboxed spawn, block decoded from the launch
 	// command (identityRemoteFileExport).
@@ -256,13 +258,17 @@ func (i *Instance) codexBudgetExisting() string {
 func (i *Instance) spawnBudget() identityBudget {
 	codex := i != nil && IsCodexCompatible(i.Tool)
 	switch {
+	case i.RemoteCodexIdentityFile():
+		return budgetFile
 	case i.identityRunsElsewhere() && codex:
 		return budgetRemoteCodex
 	case i.identityRunsElsewhere():
 		return budgetRemote
-	case codex:
+	case codex && codexIdentityAppendMode() == CodexIdentityAppendInline:
 		return budgetCodexLocal
 	}
+	// Local codex in pointer mode reads instruction files from the identity
+	// file, like the file-based harnesses.
 	return budgetFile
 }
 

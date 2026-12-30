@@ -31,8 +31,13 @@ output as last time: nothing is sent and no tokens are spent. Changed: the
 conductor gets one message with the change, the do: text and the ask_first
 list. The output is marked seen only after that send was delivered.
 
+Fixed reminders use at: instead of a check. Use HH:MM, Sun HH:MM,
+Mon-Fri HH:MM or YYYY-MM-DD HH:MM followed by an IANA zone.
+With --at, omitting the zone saves the host zone at creation.
+
 Commands:
   list                        Orders, their state and wakes today [--json]
+  add <name> --at TIME        Add a reminder [--do TEXT] [--ask-first LIST] [--expires YYYY-MM-DD]
   add <name> --check CMD      Add an order [--every 15m] [--active "08:00-22:00 Europe/Berlin"]
                               [--do TEXT] [--ask-first LIST] [--max-wakes-per-day 6] [--expires YYYY-MM-DD]
   pause <name>                Stop checking an order (kept in the file)
@@ -57,6 +62,14 @@ var ordersRun = orders.RunCheck
 
 // ordersNow is the tick clock; tests replace it.
 var ordersNow = time.Now
+
+// Session lookups used by orders and replaced in command tests.
+var ordersMeta = session.LoadConductorMeta
+var ordersDir = session.ConductorNameDir
+var ordersOrigin = func(id string) (string, bool) {
+	origin := session.LoadTurnOrigin(id)
+	return origin, session.IsOrderTurnOrigin(origin)
+}
 
 func handleOrders(profile string, args []string) {
 	err := runOrders(os.Stdout, profile, args)
@@ -110,7 +123,7 @@ func refuseFromOrderTurn() error {
 	if id == "" {
 		return nil
 	}
-	if origin := session.LoadTurnOrigin(id); session.IsOrderTurnOrigin(origin) {
+	if origin, ok := ordersOrigin(id); ok {
 		return errOrderTurn{origin: origin}
 	}
 	return nil
@@ -139,7 +152,7 @@ func resolveOrdersConductor(explicit, profile string) (*session.ConductorMeta, e
 		}
 		name = list[0].Name
 	}
-	meta, err := session.LoadConductorMeta(name)
+	meta, err := ordersMeta(name)
 	if err != nil {
 		return nil, fmt.Errorf("conductor %q: %w", name, err)
 	}
@@ -147,7 +160,7 @@ func resolveOrdersConductor(explicit, profile string) (*session.ConductorMeta, e
 }
 
 func conductorDirFor(meta *session.ConductorMeta) (string, error) {
-	return session.ConductorNameDir(meta.Name)
+	return ordersDir(meta.Name)
 }
 
 func readOrdersFile(dir string) (string, error) {
@@ -160,7 +173,7 @@ func readOrdersFile(dir string) (string, error) {
 
 // editOrders applies one edit under the orders lock (it waits for a
 // running tick) after the order-turn check.
-func editOrders(profile, conductor string, edit func(text string) (string, error)) (*session.ConductorMeta, error) {
+func editOrders(profile, conductor string, edit func(dir, text string) (string, error)) (*session.ConductorMeta, error) {
 	if err := refuseFromOrderTurn(); err != nil {
 		return nil, err
 	}
@@ -181,7 +194,7 @@ func editOrders(profile, conductor string, edit func(text string) (string, error
 	if err != nil {
 		return nil, err
 	}
-	next, err := edit(text)
+	next, err := edit(dir, text)
 	if err != nil {
 		return nil, err
 	}
@@ -191,10 +204,11 @@ func editOrders(profile, conductor string, edit func(text string) (string, error
 func runOrdersAdd(stdout io.Writer, profile string, args []string) error {
 	fs := flag.NewFlagSet("orders add", flag.ContinueOnError)
 	conductor := fs.String("conductor", "", "conductor name")
-	check := fs.String("check", "", "shell command whose output is watched (required)")
+	check := fs.String("check", "", "shell command whose output is watched")
+	at := fs.String("at", "", "reminder time, e.g. Mon-Fri 09:00 Europe/Berlin")
 	every := fs.String("every", "15m", "how often: 15m, 2h, 1d")
 	active := fs.String("active", "", `active hours, e.g. "08:00-22:00 Europe/Berlin"`)
-	do := fs.String("do", "", "what the conductor should do when the output changes")
+	do := fs.String("do", "", "what the conductor should do on wake")
 	askFirst := fs.String("ask-first", "", "actions the conductor must ask the owner before (comma list)")
 	maxWakes := fs.Int("max-wakes-per-day", orders.DefaultMaxWakesPerDay, "wake cap per day")
 	expires := fs.String("expires", "", "last day the order runs (YYYY-MM-DD)")
@@ -202,18 +216,36 @@ func runOrdersAdd(stdout io.Writer, profile string, args []string) error {
 	if err := fs.Parse(normalizeArgs(fs, args)); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 || strings.TrimSpace(*check) == "" {
-		return errors.New("usage: agent-deck orders add <name> --check CMD [options]")
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if fs.NArg() != 1 || set["at"] == set["check"] || strings.TrimSpace(*at+*check) == "" {
+		return errors.New("usage: agent-deck orders add <name> (--check CMD | --at TIME) [options]")
 	}
-	d, err := orders.ParseEvery(*every)
+	o := orders.Order{Name: fs.Arg(0), Check: *check, At: *at, Do: *do, AskFirst: *askFirst, Expires: *expires}
+	if set["at"] {
+		if set["every"] || set["active"] || set["max-wakes-per-day"] {
+			return errors.New("--at excludes --every, --active and --max-wakes-per-day")
+		}
+	} else {
+		d, err := orders.ParseEvery(*every)
+		if err != nil {
+			return err
+		}
+		o.Every, o.Active, o.MaxWakesPerDay = d, *active, *maxWakes
+	}
+	meta, err := editOrders(profile, *conductor, func(dir, text string) (string, error) {
+		next, err := o.AppendTo(text)
+		if err == nil && o.At != "" {
+			err = orders.SeedReminder(dir, o, ordersNow())
+		}
+		return next, err
+	})
 	if err != nil {
 		return err
 	}
-	o := orders.Order{Name: fs.Arg(0), Every: d, Active: *active, Check: *check, Do: *do,
-		AskFirst: *askFirst, MaxWakesPerDay: *maxWakes, Expires: *expires}
-	meta, err := editOrders(profile, *conductor, func(text string) (string, error) { return orders.Add(text, o) })
-	if err != nil {
-		return err
+	if o.At != "" {
+		fmt.Fprintf(stdout, "added reminder %s to %s at %s\n", o.Name, meta.Name, o.At)
+		return nil
 	}
 	fmt.Fprintf(stdout, "added order %s to %s (first check records a baseline; it wakes only on change)\n", o.Name, meta.Name)
 	return nil
@@ -230,7 +262,18 @@ func runOrdersSetStatus(stdout io.Writer, profile string, args []string, status 
 		return errors.New("usage: agent-deck orders pause|resume <name> [--conductor NAME]")
 	}
 	name := fs.Arg(0)
-	meta, err := editOrders(profile, *conductor, func(text string) (string, error) { return orders.SetStatus(text, name, status) })
+	meta, err := editOrders(profile, *conductor, func(dir, text string) (string, error) {
+		next, err := orders.SetStatus(text, name, status)
+		if err == nil && status == orders.StatusActive {
+			list, _ := orders.Parse(text)
+			for _, o := range list {
+				if o.Name == name && o.At != "" && o.Status == orders.StatusPaused {
+					return next, orders.SeedReminder(dir, o, ordersNow())
+				}
+			}
+		}
+		return next, err
+	})
 	if err != nil {
 		return err
 	}
@@ -249,7 +292,7 @@ func runOrdersRemove(stdout io.Writer, profile string, args []string) error {
 		return errors.New("usage: agent-deck orders rm <name> [--conductor NAME]")
 	}
 	name := fs.Arg(0)
-	meta, err := editOrders(profile, *conductor, func(text string) (string, error) { return orders.Remove(text, name) })
+	meta, err := editOrders(profile, *conductor, func(_, text string) (string, error) { return orders.Remove(text, name) })
 	if err != nil {
 		return err
 	}
@@ -258,17 +301,19 @@ func runOrdersRemove(stdout io.Writer, profile string, args []string) error {
 }
 
 type orderListRow struct {
-	Conductor   string    `json:"conductor"`
-	Name        string    `json:"name"`
-	Status      string    `json:"status"`
-	Every       string    `json:"every"`
+	Conductor string     `json:"conductor"`
+	Name      string     `json:"name"`
+	Status    string     `json:"status"`
+	NextLocal *time.Time `json:"next_local,omitempty"`
+	*orders.AtState
+	Every       string    `json:"every,omitempty"`
 	Active      string    `json:"active,omitempty"`
-	Check       string    `json:"check"`
+	Check       string    `json:"check,omitempty"`
 	NextCheck   time.Time `json:"next_check,omitempty"`
 	LastCheck   time.Time `json:"last_check,omitempty"`
 	LastWake    time.Time `json:"last_wake,omitempty"`
 	WakesToday  int       `json:"wakes_today"`
-	MaxWakes    int       `json:"max_wakes_per_day"`
+	MaxWakes    int       `json:"max_wakes_per_day,omitempty"`
 	SilentCheck int       `json:"silent_checks"`
 	Expires     string    `json:"expires,omitempty"`
 }
@@ -295,12 +340,32 @@ func runOrdersList(stdout io.Writer, profile string, args []string) error {
 	}
 	list, errs := orders.Parse(text)
 	st := orders.LoadState(dir)
-	today := time.Now().Format("2006-01-02")
+	host := orders.HostZone()
+	now := ordersNow()
+	today := now.In(orders.Local).Format("2006-01-02")
+	hasTimes := false
 	rows := []orderListRow{}
 	for _, o := range list {
 		r := orderListRow{Conductor: meta.Name, Name: o.Name, Status: o.Status, Every: orders.FormatEvery(o.Every),
 			Active: o.Active, Check: o.Check, MaxWakes: o.MaxWakesPerDay, Expires: o.Expires}
-		if s := st[o.Name]; s != nil {
+		s := st[o.Name]
+		if o.At != "" {
+			hasTimes = true
+			info := o.ReminderInfo(s, now)
+			r.Every, r.AtState = "", &info
+			if s != nil && s.Reminder != nil && s.Reminder.At == o.At {
+				r.LastWake = s.LastWake
+			}
+			r.Status = o.ReminderStatus(info)
+			if r.Status == orders.ResultExpired {
+				info.NextAt = nil
+			} else if r.Status == orders.StatusActive && info.NextAt == nil {
+				r.Status = orders.ResultSkipped
+			} else if info.NextAt != nil && !strings.HasSuffix(o.At, " "+host) {
+				local := info.NextAt.In(orders.Local)
+				r.NextLocal = &local
+			}
+		} else if s != nil && s.Reminder == nil {
 			r.NextCheck, r.LastCheck, r.LastWake, r.SilentCheck = s.NextCheck, s.LastCheck, s.LastWake, s.SilentChecks
 			if s.WakeDay == today {
 				r.WakesToday = s.WakesToday
@@ -320,9 +385,26 @@ func runOrdersList(stdout io.Writer, profile string, args []string) error {
 		return nil
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tSTATUS\tEVERY\tNEXT CHECK\tLAST WAKE\tWAKES TODAY\tSILENT")
+	if hasTimes {
+		fmt.Fprintln(tw, "NAME\tSTATUS\tEVERY / AT\tNEXT CHECK / AT\tLAST WAKE\tWAKES TODAY\tSILENT\tLAST AT\tSKIPPED AT")
+	} else {
+		fmt.Fprintln(tw, "NAME\tSTATUS\tEVERY\tNEXT CHECK\tLAST WAKE\tWAKES TODAY\tSILENT")
+	}
 	for _, r := range rows {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d/%d\t%d\n", r.Name, r.Status, r.Every, fmtWhen(r.NextCheck), fmtWhen(r.LastWake), r.WakesToday, r.MaxWakes, r.SilentCheck)
+		if r.AtState != nil {
+			next := fmtAt(r.NextAt)
+			if r.NextLocal != nil {
+				next += " (" + fmtAt(r.NextLocal) + " local)"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t-\t-\t%s\t%s\n", r.Name, r.Status, r.At,
+				next, fmtWhen(r.LastWake), fmtAt(r.LastAt), fmtAt(r.SkippedAt))
+			continue
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d/%d\t%d", r.Name, r.Status, r.Every, fmtWhen(r.NextCheck), fmtWhen(r.LastWake), r.WakesToday, r.MaxWakes, r.SilentCheck)
+		if hasTimes {
+			fmt.Fprint(tw, "\t-\t-")
+		}
+		fmt.Fprintln(tw)
 	}
 	_ = tw.Flush()
 	for _, e := range errs {
@@ -331,11 +413,18 @@ func runOrdersList(stdout io.Writer, profile string, args []string) error {
 	return nil
 }
 
+func fmtAt(t *time.Time) string {
+	if t == nil {
+		return "-"
+	}
+	return t.Format(time.RFC3339)
+}
+
 func fmtWhen(t time.Time) string {
 	if t.IsZero() {
 		return "-"
 	}
-	return t.Local().Format("Jan 02 15:04")
+	return t.In(orders.Local).Format("Jan 02 15:04")
 }
 
 type tickReport struct {
@@ -372,15 +461,19 @@ func runOrdersTick(stdout io.Writer, profile string, args []string) error {
 	var reports []tickReport
 	failed := false
 	for _, meta := range targets {
-		dir, err := session.ConductorNameDir(meta.Name)
+		dir, err := conductorDirFor(&meta)
 		if err != nil {
 			continue
 		}
 		meta := meta
 		env := orders.Env{
-			Dir: dir, Now: ordersNow(), Loc: time.Local, Run: ordersRun,
+			Dir: dir, Now: ordersNow(), Loc: orders.Local, Run: ordersRun,
 			Send: func(order, text string) (orders.SendResult, error) {
 				return ordersSend(meta.Profile, session.ConductorSessionTitle(meta.Name), *source, text)
+			},
+			Notify: func(text string) error {
+				_, _, err := session.AppendHumanOutbox(meta.Name, session.TurnTierUrgent, text)
+				return err
 			},
 		}
 		out, err := orders.Tick(env)
@@ -473,14 +566,16 @@ func orderSendArgv(profile, target, source string) []string {
 }
 
 // parseOrderSendJSON reads `session send --json`: muted or skipped means the
-// receiving end accepted the send but nothing was typed.
+// receiving end accepted the send but nothing was typed. Any other reply is
+// final: the text went out, and a retry without a confirmation could double it.
 func parseOrderSendJSON(data []byte) orders.SendResult {
-	var res struct {
+	var res *struct {
 		Muted   bool `json:"muted"`
 		Skipped bool `json:"skipped"`
 	}
-	if json.Unmarshal(bytes.TrimSpace(data), &res) != nil {
-		return orders.SendResult{Delivered: true}
+	if json.Unmarshal(bytes.TrimSpace(data), &res) != nil || res == nil {
+		// Preserve check behavior. Reminders retry ambiguous replies.
+		return orders.SendResult{Delivered: true, Unclear: true, Detail: "invalid session send JSON"}
 	}
 	switch {
 	case res.Muted:

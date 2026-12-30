@@ -195,8 +195,8 @@ host (`TestCrashedSession_TUIOnItsOwnServerShowsError` also fails on a pristine
 - An unresolved marker is still not cleared automatically; it is reconciled only
   by evidence from the target's own rollout, or by the operator step its refusal
   text describes.
-- The opt-in `AGENTDECK_CODEX_SUBMIT_RETRY=1` remains opt-in. Fix 1 removes the
-  cause it was compensating for; it is not enabled here.
+- The opt-in `AGENTDECK_CODEX_SUBMIT_RETRY=1` no longer does anything: every
+  message gets at most one Enter. Fix 1 removes the cause the retry was compensating for.
 
 ## Reproduction recipe (manual, needs a Codex session)
 

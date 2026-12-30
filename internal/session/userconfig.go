@@ -177,6 +177,8 @@ type UserConfig struct {
 	// [profiles.work.claude]
 	// config_dir = "~/.claude-work"
 	Profiles map[string]ProfileSettings `toml:"profiles,omitempty"`
+	// TOML declaration order breaks equal-usage ties in automatic selection.
+	profileOrder map[string]int
 
 	// Groups defines optional per-group overrides.
 	// Example:
@@ -1199,6 +1201,13 @@ type WebSettings struct {
 	// separate switch from mutations_enabled, which must also be on.
 	ChatSend *bool `toml:"chat_send,omitempty"`
 
+	// RemoteControl lets the web UI query remote creation catalogs, create and
+	// manage remote sessions (start/stop/restart/delete), and attach interactive
+	// SSH PTY terminals (/ws/remotes/{name}/sessions/{id}). nil (omitted)
+	// defaults to false so configured remotes remain read-only in the browser
+	// unless explicitly opted in.
+	RemoteControl *bool `toml:"remote_control,omitempty"`
+
 	// QuietRecheckSeconds sets the initial forced-recheck interval in seconds
 	// for quiet sessions in `agent-deck web` (issue #3419). Values <= 0 use the
 	// default 10 s, which backs off exponentially up to 60 s while unchanged.
@@ -2051,13 +2060,10 @@ type UpdateSettings struct {
 	// the near-event-driven GitHub poll every daemon/TUI runs.
 	CheckIntervalHours int `toml:"check_interval_hours,omitzero"`
 
-	// CheckInterval is how often every agent-deck daemon/TUI polls the
-	// GitHub releases endpoint for a new release, as a Go duration string
-	// (e.g. "90s", "2m"). The poll is a conditional GET (ETag /
-	// If-None-Match): a 304 (no new release) does not spend the caller's
-	// GitHub API rate limit, so a short interval is cheap. On error the
-	// caller backs off exponentially with jitter rather than retrying at
-	// this rate (see update.NextRecheck). Default: "90s".
+	// CheckInterval sets how often a daemon or TUI checks GitHub for a new
+	// release. Use a Go duration such as "90s" (the default) or "2m".
+	// Checks use the release redirect and checksums first. A REST rate
+	// limit pauses API calls until reset while web checks can continue.
 	CheckInterval string `toml:"check_interval,omitempty"`
 
 	// SweepRemotes pushes the controller's binary bytes to every configured
@@ -2250,6 +2256,18 @@ type NotificationsConfig struct {
 	// no parent, which the transition path cannot reach at all.
 	Desktop bool `toml:"desktop,omitempty"`
 
+	// DesktopChildren allows desktop alerts for child sessions (default true).
+	DesktopChildren *bool `toml:"desktop_children,omitempty"`
+
+	// Banner shows the built-in desktop banner (default true).
+	Banner *bool `toml:"banner,omitempty"`
+
+	// SkipCommand runs an argv before a desktop alert. Exit zero suppresses it.
+	SkipCommand []string `toml:"skip_command,omitempty"`
+
+	// ReadTerminal opens a terminal for the Linux Read action (default off).
+	ReadTerminal []string `toml:"read_terminal,omitempty"`
+
 	// AppName is sent as the notification's application name
 	// (notify-send --app-name) so a notification daemon can filter, mute or
 	// style agent-deck alerts, e.g. "agent-deck". Empty (default) sends none.
@@ -2435,6 +2453,7 @@ type ShellSettings struct {
 	// an interactive shell at the same cwd instead of the pane dying / the TUI
 	// auto-restarting. This restores the pre-#503 workflow: exit → do shell-only
 	// work (aws-vault exec, direnv, …) → `claude --resume` the same session.
+	// Does not apply to conductor sessions, over ssh or in a sandbox.
 	// Default: false (opt-in). Issue #1161, design doc
 	// docs/decisions/1161-exit-to-shell-then-resume.md.
 	ExitToShell *bool `toml:"exit_to_shell,omitempty"`
@@ -2518,10 +2537,40 @@ type LaunchSettings struct {
 	// contents are appended to the injected identity block for every session.
 	// Missing or unreadable files warn once and skip (never failing a launch).
 	// Files larger than 8 KiB are truncated with a note; inline launches (SSH,
-	// sandbox, local Codex) trim or omit the appended text with a note and
-	// warning to keep the base identity block intact. Disabled when identity
-	// injection is off.
+	// sandbox, and local Codex with codex_identity_append = "inline") trim or
+	// omit the appended text with a note and warning to keep the base
+	// identity block intact. Disabled when identity injection is off.
 	IdentityAppendFile string `toml:"identity_append_file,omitempty"`
+
+	// CodexIdentityAppend decides how a local or SSH Codex session receives the
+	// identity_append_file text and its per-session instruction files.
+	// Codex takes the identity block only as an inline
+	// -c developer_instructions value, which anyone on the host can read in
+	// ps or /proc/<pid>/cmdline while the session runs.
+	//   "pointer" (default): the inline value keeps the identity block and
+	//     replaces that text with one line telling the model to read the
+	//     owner-only (0600) identity file, which holds it.
+	//   "inline": the text rides in the -c value, as before (trimmed to the
+	//     8 KiB inline budget).
+	// Any other value reads as "pointer". Sandboxed Codex always
+	// transfers these files on stdin and uses the pointer.
+	CodexIdentityAppend string `toml:"codex_identity_append,omitempty"`
+}
+
+// Values of [launch] codex_identity_append.
+const (
+	CodexIdentityAppendPointer = "pointer"
+	CodexIdentityAppendInline  = "inline"
+)
+
+// GetCodexIdentityAppend returns the effective codex_identity_append mode:
+// "inline" when set to it (case and surrounding space ignored), else
+// "pointer".
+func (l *LaunchSettings) GetCodexIdentityAppend() string {
+	if l != nil && strings.EqualFold(strings.TrimSpace(l.CodexIdentityAppend), CodexIdentityAppendInline) {
+		return CodexIdentityAppendInline
+	}
+	return CodexIdentityAppendPointer
 }
 
 // GetFanoutHint returns whether the fan-out hint is added to the identity
@@ -4427,6 +4476,10 @@ func (t TmuxSettings) GetInjectStatusLine() bool {
 // every caller — tmux.SetDefaultSocketName at startup, CLI flag merging,
 // Instance creation — sees the same sanitised value.
 func (t TmuxSettings) GetSocketName() string {
+	if name := agentpaths.HomeSocket(); name != "" {
+		return name
+	}
+
 	return strings.TrimSpace(t.SocketName)
 }
 
@@ -4593,7 +4646,7 @@ type DockerSettings struct {
 	// MountSSH mounts ~/.ssh read-only inside the container.
 	MountSSH bool `toml:"mount_ssh,omitempty"`
 
-	// AutoCleanup removes sandbox containers on session kill (default: true).
+	// AutoCleanup removes sandbox containers on session kill (default: true). Maintenance always leaves containers in place.
 	AutoCleanup *bool `toml:"auto_cleanup,omitempty"`
 
 	// SeedCredentialsFromKeychain copies the macOS Keychain Claude token into a
@@ -5109,6 +5162,14 @@ func LoadUserConfig() (*UserConfig, error) {
 		return userConfigCache, userConfigCacheErr
 	}
 
+	if AutoAccountEnabled(&config) {
+		config.profileOrder = make(map[string]int)
+		for _, key := range md.Keys() {
+			if len(key) >= 2 && key[0] == "profiles" && config.profileOrder[key[1]] == 0 {
+				config.profileOrder[key[1]] = len(config.profileOrder) + 1
+			}
+		}
+	}
 	if config.Tools == nil {
 		config.Tools = make(map[string]ToolDef)
 	}
@@ -5480,13 +5541,19 @@ func IsAntigravityCompatible(toolName string) bool {
 // antigravityCompatible is IsAntigravityCompatible with the custom-tool lookup
 // passed in (see claudeCompatible).
 func antigravityCompatible(toolName string, toolDef func(string) *ToolDef) bool {
-	if strings.EqualFold(strings.TrimSpace(toolName), "antigravity") {
+	if nativeAntigravityTool(toolName) {
 		return true
 	}
 	if def := toolDef(toolName); def != nil {
 		return strings.EqualFold(strings.TrimSpace(def.CompatibleWith), "antigravity")
 	}
 	return false
+}
+
+// Keep custom wrappers on their generic command builder, with its configured
+// flags and environment. The bare CLI alias needs the native launch prefix.
+func nativeAntigravityTool(tool string) bool {
+	return strings.EqualFold(strings.TrimSpace(tool), "antigravity") || strings.EqualFold(strings.TrimSpace(tool), "agy")
 }
 
 // IsDevinCompatible returns true if the tool is "devin" or a custom tool
@@ -5888,6 +5955,14 @@ func GetWebPhoneView() bool {
 func GetWebChatSend() bool {
 	config, err := LoadUserConfig()
 	return err == nil && config != nil && config.Web.ChatSend != nil && *config.Web.ChatSend
+}
+
+// GetWebRemoteControl reports whether `[web].remote_control` enables remote
+// session catalogs, lifecycle controls, and interactive remote SSH terminals
+// in `agent-deck web`. Defaults to false when omitted.
+func GetWebRemoteControl() bool {
+	config, err := LoadUserConfig()
+	return err == nil && config != nil && config.Web.RemoteControl != nil && *config.Web.RemoteControl
 }
 
 // GetWebConfirmLinkOpen reports whether the web terminal confirms before

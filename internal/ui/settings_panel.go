@@ -327,6 +327,9 @@ func (s *SettingsPanel) LoadConfig(config *session.UserConfig) {
 	}
 	s.claudeDefaultAccount = config.Claude.DefaultAccount
 	s.claudeAccountSlots = session.ConfiguredAccountNames(config)
+	if config.GetProfileClaudeConfigDir("auto") == "" && (len(s.claudeAccountSlots) >= 2 || session.AutoAccountEnabled(config)) {
+		s.claudeAccountSlots = append(s.claudeAccountSlots, "auto")
+	}
 
 	// Gemini settings
 	s.geminiYoloMode = config.Gemini.YoloMode
@@ -1273,7 +1276,7 @@ func (s *SettingsPanel) View() string {
 	line = s.renderCheckbox(
 		"Auto-maintenance",
 		s.maintenanceEnabled,
-	) + " - Prune logs, clean backups, archive large sessions"
+	) + " - Logs, backups and archives only. Keeps containers"
 	if s.cursor == int(SettingMaintenanceEnabled) {
 		line = highlightStyle.Render(line)
 	}

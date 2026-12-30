@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -654,8 +655,9 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	}
 	// #2895: no --account or AGENTDECK_ACCOUNT → [claude].default_account,
 	// applied once the tool is known (Claude sessions only).
+	var accountNote string
 	if newInstance.Account == "" {
-		newInstance.Account = defaultCLIAccountSlot(newInstance, parentInstance)
+		newInstance.Account, accountNote = defaultCLIAccountSlot(newInstance, parentInstance, instances)
 	}
 	if err := newInstance.ValidateAccount(); err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
@@ -902,9 +904,16 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 			"group":          newInstance.GroupPath,
 			"max_concurrent": maxC,
 		}
+		if accountNote != "" {
+			queuedJSON["account_note"] = accountNote
+			queuedJSON["account"] = newInstance.Account
+		}
 		addModelInfoJSON(queuedJSON, newInstance.LaunchModelInfo())
 		addEffortJSON(queuedJSON, newInstance)
 		addClaudeOptionsJSON(queuedJSON, newInstance)
+		if accountNote != "" && !*jsonOutput && !quietMode {
+			printAccountChoice(newInstance.Account, accountNote)
+		}
 		out.Success(fmt.Sprintf("Queued session: %s (group at cap %d)", newInstance.Title, maxC), queuedJSON)
 		return
 	}
@@ -979,6 +988,9 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 		}
 	}
 	newInstance.RecordTelemetryCreate(telemetry.ViaCLILaunch)
+	if warning := newInstance.SpawnWarning(); warning != "" {
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", warning)
+	}
 
 	// Capture session ID from tmux
 	newInstance.PostStartSync(3 * time.Second)
@@ -1004,16 +1016,23 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	// Even in no-wait mode, run a send-verification loop so Enter-loss
 	// races don't silently drop the initial prompt.
 	//
-	// v1.7.64 (internal task "54-launch-verify-prompt"): after the initial
-	// sendWithRetryTarget pass, run verifyPromptConsumedAfterLaunchAttributed to catch
-	// the welcome-screen race where claude eats the first Enter. 10s budget
-	// per window + single retry + stderr warning on persistent no-op.
+	// After the initial sendWithRetryTarget pass, verifyPromptConsumedAfterLaunch
+	// looks for up to 10s and warns on stderr when the prompt was not taken.
+	warned := &strings.Builder{}
+	warned.WriteString(newInstance.SpawnWarning())
+	warn := io.MultiWriter(os.Stderr, warned)
 	if initialMessage != "" && !startWithMessage {
 		tmuxSess := newInstance.GetTmuxSession()
 		if tmuxSess != nil {
-			// One pre-send probe (#1777) shared with the recovery pass
-			// below, whose attribution gate needs the same provenance (#1855).
-			gated, opts, err := sendLaunchPromptNoWait(tmuxSess, newInstance.Tool, initialMessage, launchNoWaitInputWait)
+			gated, _, err := sendLaunchPromptNoWait(tmuxSess, newInstance.Tool, initialMessage, launchNoWaitInputWait)
+			if err != nil && gatePressedEnter(gated) {
+				// The agent may have the prompt, so the session stays. Where the
+				// check below reads the input box, it says what it found.
+				if !launchPromptCheckApplies(newInstance.Tool) {
+					fmt.Fprintln(warn, launchPromptNotConfirmed)
+				}
+				err = nil
+			}
 			if err != nil {
 				// Check whether the pane died before delivery was attempted.
 				// When it did, the paste-buffer failure is a symptom of the
@@ -1029,15 +1048,9 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 				exitCLI(1)
 			}
 			// The check reads the agent's composer (see
-			// launchPromptCheckApplies). A tool without one sat out both
-			// windows, had the message typed a second time in between and
-			// was then warned about claude.
+			// launchPromptCheckApplies).
 			if launchPromptCheckApplies(newInstance.Tool) {
-				verifyPromptConsumedAfterLaunchAttributed(
-					gated, newInstance.Tool, initialMessage, opts.composerPasteFreeBeforeSend,
-					10*time.Second, 250*time.Millisecond,
-					os.Stderr,
-				)
+				verifyPromptConsumedAfterLaunch(gated, initialMessage, 10*time.Second, 250*time.Millisecond, warn)
 			}
 		}
 	}
@@ -1063,6 +1076,10 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 		"tool":       newInstance.Tool,
 		"group":      newInstance.GroupPath,
 		"profile":    storage.Profile(),
+	}
+	if accountNote != "" {
+		jsonData["account_note"] = accountNote
+		jsonData["account"] = newInstance.Account
 	}
 	if sessionCommandInput != "" {
 		jsonData["command"] = sessionCommandInput
@@ -1101,6 +1118,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	if trustWarning != nil {
 		jsonData["warnings"] = []*session.LaunchWarning{trustWarning}
 	}
+	confirmed := addMessageWarningJSON(jsonData, warned.String())
 	addModelInfoJSON(jsonData, newInstance.LaunchModelInfo())
 	addEffortJSON(jsonData, newInstance)
 	addClaudeOptionsJSON(jsonData, newInstance)
@@ -1114,12 +1132,18 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	}
 
 	msg := fmt.Sprintf("Launched session: %s", newInstance.Title)
-	if initialMessage != "" {
+	switch {
+	case initialMessage != "" && !confirmed:
+		msg += " (message not confirmed)"
+	case initialMessage != "":
 		if *noWait {
 			msg += " (message sent with --no-wait)"
 		} else {
 			msg += " (message sent)"
 		}
+	}
+	if accountNote != "" && !*jsonOutput && !quietMode {
+		printAccountChoice(newInstance.Account, accountNote)
 	}
 	out.Success(msg, jsonData)
 }

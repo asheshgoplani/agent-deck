@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/clipboard"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -90,6 +92,10 @@ func (h *Home) handleNewDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			h.newDialog, cmd = h.newDialog.Update(msg)
 			return h, cmd
 		}
+		if h.newDialog.awaitingFirstToolDefault() {
+			h.newDialog.SetError(checkingInstalledAgents)
+			return h, nil
+		}
 
 		// Ctrl+S can fire mid-edit of a multi-repo path. The in-flight text
 		// lives only in pathInput (Enter is the sole committer), so flush it
@@ -120,6 +126,7 @@ func (h *Home) handleNewDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.newDialog.SetError(optsErr)
 				return h, nil
 			}
+			h.newDialog.KeepCommandForNextOpen()
 			h.newDialog.Hide()
 			h.pendingRemoteName = ""
 			h.clearError()
@@ -263,6 +270,7 @@ func (h *Home) handleNewDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Only non-worktree sessions may need interactive "create directory" confirmation.
 		if !worktreeEnabled {
 			if _, err := os.Stat(path); os.IsNotExist(err) {
+				h.newDialog.KeepCommandForNextOpen()
 				h.newDialog.Hide()
 				h.confirmDialog.ShowCreateDirectory(path, name, command, groupPath, toolOptionsJSON, claudeExtraArgs, claudeStartQuery, claudeAccount, launchModelID, parentSessionID, parentProjectPath)
 				h.createDirName, h.createDirFromForm = typedName, true
@@ -270,6 +278,7 @@ func (h *Home) handleNewDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		h.newDialog.KeepCommandForNextOpen()
 		h.newDialog.Hide()
 		h.clearError()
 
@@ -392,9 +401,10 @@ func (h *Home) showRemoteNewSessionDialog(item session.Item) tea.Cmd {
 		defaultPath = paths[0]
 	}
 
-	h.newDialog.ShowInGroup(groupPath, groupName, defaultPath, nil, "")
+	// The remote catalog supplies the tool list, so wait for it to resolve labels.
+	h.newDialog.showInGroup(groupPath, groupName, defaultPath, nil, "")
 	if remoteRoot {
-		// ShowInGroup coerces an empty group to the local "my-sessions"
+		// The dialog setup coerces an empty group to the local "my-sessions"
 		// default, so clear it afterwards: no group is forwarded (remote
 		// root) and the dialog names the remote itself.
 		h.newDialog.SetParentGroupOverride("", remoteName)
@@ -404,7 +414,7 @@ func (h *Home) showRemoteNewSessionDialog(item session.Item) tea.Cmd {
 		h.newDialog.pathSoftSelected = true
 	}
 	// Remote creation goes through the remote CLI, which applies the server's
-	// own defaults. Drop everything ShowInGroup inherited from this machine's
+	// own defaults. Drop everything the dialog inherited from this machine's
 	// config so only what the user sets in the dialog is forwarded.
 	h.newDialog.ResetRemoteDefaults()
 	h.newDialog.SetRemoteName(remoteName)
@@ -444,8 +454,17 @@ func persistClaudeDialogDefaults(opts *session.ClaudeOptions, args []string) {
 	_ = session.SaveUserConfig(cfg)
 }
 
-// handleConfirmDialogKey handles keys when confirmation dialog is visible
+// handleConfirmDialogKey handles keys when confirmation dialog is visible and
+// presents any deferred move prompt once the dialog closes.
 func (h *Home) handleConfirmDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	model, cmd := h.handleConfirmDialogKeyInner(msg)
+	if !h.confirmDialog.IsVisible() && !h.isQuitting {
+		h.flushDeferredMovePrompts()
+	}
+	return model, cmd
+}
+
+func (h *Home) handleConfirmDialogKeyInner(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Let the dialog handle arrow/tab navigation first.
 	h.confirmDialog.Update(msg)
 
@@ -570,7 +589,11 @@ func (h *Home) handleConfirmDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // same-harness account switch returns to the Edit Session dialog, which is
 // still open underneath, with focus on the account row and nothing written.
 func (h *Home) dismissConfirmDialog() {
-	switchDeclined := h.confirmDialog.GetConfirmType() == ConfirmSwitchAccount
+	confirmType := h.confirmDialog.GetConfirmType()
+	switchDeclined := confirmType == ConfirmSwitchAccount
+	if confirmType == ConfirmMoveSessionBusy {
+		h.pendingSessionMove = nil
+	}
 	h.confirmDialog.Hide()
 	if switchDeclined && h.editSessionDialog.IsVisible() {
 		h.editSessionDialog.FocusField(session.FieldAccount)
@@ -744,6 +767,14 @@ func (h *Home) confirmAction() tea.Cmd {
 			h.confirmDialog.Hide()
 			return h.removeSession(inst)
 		}
+	case ConfirmMoveSessionBusy:
+		intent := h.pendingSessionMove
+		h.pendingSessionMove = nil
+		h.confirmDialog.Hide()
+		if intent == nil {
+			return nil
+		}
+		return h.moveSessionCmd(*intent, true)
 	case ConfirmRemoveRemoteSession:
 		sessionID := h.confirmDialog.GetTargetID()
 		remoteName := h.confirmDialog.GetRemoteName()
@@ -768,6 +799,7 @@ func (h *Home) cancelCreateDirectory() {
 	h.pendingRemoteCreate = nil
 	h.createDirName, h.createDirFromForm = "", false
 	h.confirmDialog.Hide()
+	h.newDialog.keepCommandOnShow = false // "No": nothing was created, here or on a remote
 	if fromForm {
 		h.newDialog.ReturnToPath(name)
 	}
@@ -1221,6 +1253,10 @@ func (h *Home) handleEditPathsDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return h.editSessionKey(msg, session.ClaudeAccountWarning)
+}
+
+func (h *Home) editSessionKey(msg tea.KeyMsg, accountWarning func(*session.Instance) string) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
 		if errMsg := h.editSessionDialog.Validate(); errMsg != "" {
@@ -1267,12 +1303,16 @@ func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// chain). Only a named target goes through the switch flow; the empty
 		// value stays in the ordinary field loop below.
 		accountSwitch := ""
+		clearingAccount := false
 		switchHarness := ""
 		switchAccount := false
 		// #3639: the stored tool, read under the session's lock: it decides
 		// whether the save switches harness.
 		instTool := h.actionTool(inst)
 		for _, c := range changes {
+			if c.Field == session.FieldAccount {
+				clearingAccount = strings.TrimSpace(c.Value) == ""
+			}
 			if c.Field == session.FieldAccount && strings.TrimSpace(c.Value) != "" {
 				accountSwitch, switchAccount = c.Value, true
 			}
@@ -1402,6 +1442,15 @@ func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if switchAccount {
 			h.resumingSessions[sessionID] = time.Now()
 			return h, h.switchSessionAccount(sessionID, accountSwitch)
+		}
+
+		// Named accounts use the transactional switch. Clearing the override
+		// leaves the current pane on its original account until restart.
+		if clearingAccount && instTool == "claude" {
+			if warning := accountWarning(inst); warning != "" {
+				h.setError(errors.New(warning))
+				return h, nil
+			}
 		}
 
 		// Auto-restart on restart-required edits — Tool/Skip/Auto/ExtraArgs
@@ -1746,9 +1795,70 @@ func (h *Home) handleGroupDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.saveInstances()
 			}
 		case GroupDialogMove:
-			targetGroupPath := h.groupDialog.GetSelectedGroup()
-			if targetGroupPath != "" && h.cursor < len(h.flatItems) {
-				item := h.flatItems[h.cursor]
+			target := h.groupDialog.GetSelectedMoveTarget()
+			var item session.Item
+			haveItem := false
+			if source := h.groupDialog.GetMoveSource(); source != nil {
+				if source.IsRemote {
+					rs := h.findMoveSourceRemote(source.RemoteName, source.RemoteSessionID)
+					if rs == nil {
+						h.groupDialog.Hide()
+						h.setError(fmt.Errorf("session %q no longer exists on remote %q", source.Title, source.RemoteName))
+						return h, nil
+					}
+					item = session.Item{
+						Type:          session.ItemTypeRemoteSession,
+						RemoteName:    source.RemoteName,
+						RemoteSession: rs,
+					}
+				} else {
+					inst := h.findMoveSourceInstance(source.LocalSessionID)
+					if inst == nil {
+						h.groupDialog.Hide()
+						h.setError(fmt.Errorf("session %q no longer exists", source.Title))
+						return h, nil
+					}
+					item = session.Item{Type: session.ItemTypeSession, Session: inst}
+				}
+				haveItem = true
+			} else if h.cursor < len(h.flatItems) {
+				item = h.flatItems[h.cursor]
+				haveItem = true
+			}
+			if !haveItem {
+				break
+			}
+			switch target.Kind {
+			case MoveTargetRemote, MoveTargetLocal:
+				h.groupDialog.Hide()
+				if item.IsCreatingPlaceholder() {
+					h.setError(errSessionStillCreating)
+					return h, nil
+				}
+				var intent sessionMoveIntent
+				if target.Kind == MoveTargetRemote && item.Type == session.ItemTypeSession && item.Session != nil {
+					intent = sessionMoveIntent{
+						direction:      moveSessionToRemote,
+						remoteName:     target.RemoteName,
+						localSessionID: item.Session.ID,
+						title:          item.Session.Title,
+					}
+				} else if target.Kind == MoveTargetLocal && item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil && item.RemoteName != "" {
+					intent = sessionMoveIntent{
+						direction:       moveSessionFromRemote,
+						remoteName:      item.RemoteName,
+						remoteSessionID: item.RemoteSession.ID,
+						title:           item.RemoteSession.Title,
+					}
+				} else {
+					h.setError(fmt.Errorf("selected session cannot be moved that way"))
+					return h, nil
+				}
+				telCmd = telemetryFeatureFromTUI("move_group", false)
+				return h, tea.Batch(h.probeSessionMove(intent), telCmd)
+			}
+			targetGroupPath := target.GroupPath
+			if targetGroupPath != "" {
 				// A creating-session placeholder (Type == ItemTypeSession,
 				// Session == nil) must not reach MoveSessionToGroup or the
 				// item.Session.ID deref below — both panic (#1540).
@@ -1907,49 +2017,96 @@ func pasteOutputInto(pane any, tool, text string) error {
 	return session.GatedPane(pane, tool).SendKeysChunked(text)
 }
 
-// sendOutputToSession returns a tea.Cmd that sends the source session's output to the target.
-func (h *Home) sendOutputToSession(source, target *session.Instance) tea.Cmd {
+// pasteDraftInto pastes untrusted cross-host output as a strict draft through
+// the input gate (send.Gated), using only tmux's framed paste transport with
+// no unframed send-keys fallback and no Enter.
+func pasteDraftInto(pane any, tool, text string) error {
+	return session.GatedPane(pane, tool).SendDraft(text)
+}
+
+// sendOutputToEndpoint returns a tea.Cmd that sends a local or remote source
+// session's output to a local or remote target.
+func (h *Home) sendOutputToEndpoint(source, target sendOutputEndpoint) tea.Cmd {
 	peers := h.snapshotInstances()
 	return func() tea.Msg {
-		// Off the update loop, so these reads may wait for the locks. The
-		// target was picked from a list read without waiting
-		// (getOtherActiveSessions), so its state is checked again here.
-		sourceTitle, targetTitle := source.GetTitleThreadSafe(), target.GetTitleThreadSafe()
-		if st := target.GetStatusThreadSafe(); sendTargetInactive(st) {
+		// The picker keeps busy local targets. Recheck their live state
+		// here, where waiting for a lock won't block the update loop.
+		sourceTitle := termtext.CleanField(source.title())
+		targetTitle := termtext.CleanField(target.title())
+		crossHost := source.isRemote() || target.isRemote()
+		if target.local != nil {
+			if st := target.local.GetStatusThreadSafe(); sendTargetInactive(st) {
+				return sendOutputResultMsg{
+					sourceTitle: sourceTitle,
+					targetTitle: targetTitle,
+					err:         fmt.Errorf("target session is %s", st),
+				}
+			}
+			if crossHost {
+				tool := target.local.GetToolThreadSafe()
+				if !session.SupportsDraftComposer(tool) {
+					return sendOutputResultMsg{
+						sourceTitle: sourceTitle,
+						targetTitle: targetTitle,
+						err:         fmt.Errorf("target session %q (%s) has no verified draft composer; cross-host output must stay a draft", targetTitle, termtext.CleanField(tool)),
+					}
+				}
+				if err := target.local.PromptDeliveryError(); err != nil {
+					return sendOutputResultMsg{
+						sourceTitle: sourceTitle,
+						targetTitle: targetTitle,
+						err:         err,
+					}
+				}
+			}
+		} else if target.isRemote() && !session.SupportsDraftComposer(target.remote.Tool) {
 			return sendOutputResultMsg{
+				sourceTitle: sourceTitle,
 				targetTitle: targetTitle,
-				err:         fmt.Errorf("target session is %s", st),
+				err:         fmt.Errorf("target session %q on %s (%s) has no verified draft composer; cross-host output must stay a draft", targetTitle, termtext.CleanField(target.remoteName), termtext.CleanField(target.remote.Tool)),
 			}
 		}
-		content, err := getSessionContent(source, peers)
+
+		content, err := getSendOutputContent(source, peers)
 		if err != nil {
 			return sendOutputResultMsg{
+				sourceTitle: sourceTitle,
 				targetTitle: targetTitle,
 				err:         err,
 			}
 		}
 
-		// Truncate if too large
+		// Truncate if too large, backing up to a UTF-8 rune boundary so a
+		// multi-byte character is never split.
 		if len(content) > maxTransferSize {
-			content = content[:maxTransferSize] + "\n[Truncated at 500KB]"
+			cut := maxTransferSize
+			for cut > 0 && !utf8.RuneStart(content[cut]) {
+				cut--
+			}
+			content = content[:cut] + "\n[Truncated at 500KB]"
 		}
 
-		// Wrap with header/footer
-		wrapped := fmt.Sprintf("--- Output from [%s] ---\n%s\n--- End output from [%s] ---\n",
-			sourceTitle, content, sourceTitle)
-
-		tmuxSession := target.GetTmuxSession()
-		if tmuxSession == nil {
-			return sendOutputResultMsg{
-				targetTitle: targetTitle,
-				err:         fmt.Errorf("target session has no tmux pane"),
+		if crossHost {
+			content = tmux.MessageText(content)
+			if strings.TrimSpace(content) == "" {
+				return sendOutputResultMsg{
+					sourceTitle: sourceTitle,
+					targetTitle: targetTitle,
+					err:         fmt.Errorf("no printable output available for this session"),
+				}
 			}
 		}
 
-		if err := pasteOutputInto(tmuxSession, target.Tool, wrapped); err != nil {
+		// Wrap with header/footer without a trailing newline so forwarded
+		// text stays a draft until the operator explicitly submits it.
+		wrapped := fmt.Sprintf("--- Output from [%s] ---\n%s\n--- End output from [%s] ---",
+			sourceTitle, content, sourceTitle)
+
+		if err := sendWrappedOutputToEndpoint(target, wrapped, crossHost); err != nil {
 			return sendOutputResultMsg{
+				sourceTitle: sourceTitle,
 				targetTitle: targetTitle,
-				err:         fmt.Errorf("send failed: %w", err),
+				err:         err,
 			}
 		}
 
@@ -1966,11 +2123,11 @@ func (h *Home) sendOutputToSession(source, target *session.Instance) tea.Cmd {
 func (h *Home) handleSessionPickerDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
-		selected := h.sessionPickerDialog.GetSelected()
-		source := h.sessionPickerDialog.GetSource()
+		selected, selectedOK := h.sessionPickerDialog.GetSelectedEndpoint()
+		source, sourceOK := h.sessionPickerDialog.GetSourceEndpoint()
 		h.sessionPickerDialog.Hide()
-		if selected != nil && source != nil {
-			return h, h.sendOutputToSession(source, selected)
+		if selectedOK && sourceOK {
+			return h, h.sendOutputToEndpoint(source, selected)
 		}
 		return h, nil
 	case "esc":
@@ -2021,27 +2178,6 @@ func (h *Home) handleWorktreeFinishDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd
 	}
 
 	return h, nil
-}
-
-// getOtherActiveSessions is the `x` picker's targets: every session but
-// excludeID whose current status is not error or stopped. It runs on the
-// update loop, so it reads each status only if the session's lock is free
-// right now (#1753). A session whose lock is busy (a status sweep is updating
-// it) is offered, since its current state cannot be read without waiting;
-// sendOutputToSession checks it again, off the loop, before sending. The
-// render snapshot is never used here: it can be older than the session's
-// state, and it only gives the picker its display text.
-func (h *Home) getOtherActiveSessions(excludeID string) []*session.Instance {
-	var result []*session.Instance
-	for _, inst := range h.instances {
-		if inst == nil || inst.ID == excludeID {
-			continue
-		}
-		if s, ok := inst.TryStatusThreadSafe(); !ok || !sendTargetInactive(s) {
-			result = append(result, inst)
-		}
-	}
-	return result
 }
 
 // sendTargetInactive reports a status that cannot take sent output.

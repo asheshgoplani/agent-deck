@@ -197,6 +197,64 @@ func TestRunBackgroundSync_RecordsThenStops(t *testing.T) {
 	}
 }
 
+func TestSync_WaitsForAnotherWriter(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, ".claude-work", "projects", "-home-x-work-proj", "22222222-2222-4222-8222-222222222222.jsonl"), slotTranscript)
+	writeFile(t, kcWire(home, "wd_repo_0123456789ab", kcSID, "main"), kcMain)
+	for name, sync := range map[string]func(*costs.Store) costs.SyncResult{
+		"claude": func(store *costs.Store) costs.SyncResult {
+			return costs.SyncAllTranscripts(context.Background(), store, costs.NewPricer(costs.PricerConfig{}), costs.DiscoverClaudeRoots(home, nil), costs.SyncAllOptions{})
+		},
+		"kimi-code": func(store *costs.Store) costs.SyncResult {
+			return kcSync(t, store, home, []costs.KimiCodeSession{{InstanceID: "deck-kimi", SessionID: kcSID, ProjectPath: "/home/u/src/repo"}}, 0)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := testStore(t)
+			tx, err := store.DB().Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			if _, err := tx.Exec(`INSERT INTO metadata (key, value) VALUES ('other_writer', '1')`); err != nil {
+				t.Fatal(err)
+			}
+			committed := make(chan error, 1)
+			go func() {
+				time.Sleep(500 * time.Millisecond)
+				committed <- tx.Commit()
+			}()
+
+			res := sync(store)
+			if err := <-committed; err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Errors) > 0 || res.EventsImported != 2 {
+				t.Fatalf("imported %d, want 2; errors %v", res.EventsImported, res.Errors)
+			}
+		})
+	}
+}
+
+func TestSync_NothingToStoreDoesNotWaitForAnotherWriter(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, ".claude-work", "projects", "-home-x-work-proj", "22222222-2222-4222-8222-222222222222.jsonl"),
+		`{"type":"assistant","timestamp":"`+time.Now().UTC().Format(time.RFC3339)+`","message":{"role":"assistant","model":"claude-sonnet-4-5","usage":{"input_tokens":10,"output_tokens":5}}}`+"\n")
+	store := testStore(t)
+	tx, err := store.DB().Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`INSERT INTO metadata (key, value) VALUES ('other_writer', '1')`); err != nil {
+		t.Fatal(err)
+	}
+	res := costs.SyncAllTranscripts(context.Background(), store, costs.NewPricer(costs.PricerConfig{}), costs.DiscoverClaudeRoots(home, nil), costs.SyncAllOptions{})
+	if len(res.Errors) > 0 || res.EventsImported != 0 {
+		t.Fatalf("imported %d, want 0; errors %v", res.EventsImported, res.Errors)
+	}
+}
+
 func TestRunBackgroundSync_ZeroIntervalIsOff(t *testing.T) {
 	called := false
 	costs.RunBackgroundSync(context.Background(), testStore(t), costs.NewPricer(costs.PricerConfig{}),

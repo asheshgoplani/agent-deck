@@ -66,14 +66,42 @@ func TestQuickMessageQueueRecipientContinuity(t *testing.T) {
 	}
 }
 
-// TestQuickMessageRemoteSession documents the intentionally local-only scope:
-// remote queueing needs a versioned SSH/API transport, not local tmux delivery.
-func TestQuickMessageRemoteSession(t *testing.T) {
-	t.Skip("Send/Queue is local-only: RemoteSession has no versioned native-queue transport; attaching or remote session send remains available")
+// TestQuickMessageRemoteHotkeysOpenComposer: o and Q open the inline
+// composer bound to the remote session, never to a local session that happens
+// to share its row index or id.
+func TestQuickMessageRemoteHotkeysOpenComposer(t *testing.T) {
+	for _, key := range []string{"o", "Q"} {
+		for _, tool := range []string{"claude", "codex"} {
+			t.Run(key+"/"+tool, func(t *testing.T) {
+				h, local := armHomeWithRunningClaudeSession(t, "claude")
+				rs := session.RemoteSessionInfo{ID: local.ID, Title: "remote job", Tool: tool, Status: string(session.StatusRunning)}
+				h.flatItems = []session.Item{{
+					Type:          session.ItemTypeRemoteSession,
+					RemoteName:    "box",
+					RemoteSession: &rs,
+				}}
+				h.cursor = 0
+				h.handleMainKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+				if !h.promptInputDialog.IsVisible() {
+					t.Fatalf("remote hotkey %q did not open the composer", key)
+				}
+				if h.promptInputDialog.instanceID != "" {
+					t.Fatalf("remote composer bound to local instance %q", h.promptInputDialog.instanceID)
+				}
+				if h.promptInputDialog.remoteName != "box" || h.promptInputDialog.remoteSessionID != rs.ID {
+					t.Fatalf("remote composer target = %q/%q, want box/%q", h.promptInputDialog.remoteName, h.promptInputDialog.remoteSessionID, rs.ID)
+				}
+				if h.promptInputDialog.queue != (key == "Q") {
+					t.Fatalf("queue = %v for key %q", h.promptInputDialog.queue, key)
+				}
+			})
+		}
+	}
 }
 
-// TestQuickMessageRemoteDoesNotTargetLocal ensures remote rows cannot accidentally
-// open a composer for an unrelated local session while remote delivery is unsupported.
+// TestQuickMessageRemoteDoesNotTargetLocal ensures a remote row without a
+// session target cannot accidentally open a composer for an unrelated local
+// session.
 func TestQuickMessageRemoteDoesNotTargetLocal(t *testing.T) {
 	for _, key := range []string{"o", "Q"} {
 		h, _ := armHomeWithRunningClaudeSession(t, "claude")
@@ -83,6 +111,52 @@ func TestQuickMessageRemoteDoesNotTargetLocal(t *testing.T) {
 		if h.promptInputDialog.IsVisible() {
 			t.Fatal("remote hotkey opened a local message composer")
 		}
+	}
+}
+
+func TestQuickMessageRemoteStoppedAndQueuedRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status session.Status
+		notice bool
+	}{
+		{"stopped", session.StatusStopped, false},
+		{"queued", session.StatusQueued, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := armHomeWithRunningClaudeSession(t, "claude")
+			rs := session.RemoteSessionInfo{ID: "r1", Title: "remote job", Tool: "claude", Status: string(tc.status), Group: "work"}
+			h.flatItems = []session.Item{{Type: session.ItemTypeRemoteSession, RemoteName: "box", RemoteSession: &rs}}
+			h.cursor = 0
+			h.handleMainKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("o")})
+			if h.promptInputDialog.IsVisible() {
+				t.Fatal("composer opened for a remote row that has no pane")
+			}
+			if h.err == nil {
+				t.Fatal("refusal was not reported in the footer")
+			}
+			if tc.notice != isFooterNotice(h.err) {
+				t.Fatalf("notice = %v, want %v (err %v)", isFooterNotice(h.err), tc.notice, h.err)
+			}
+			if tc.notice && !strings.Contains(h.err.Error(), "queued until group 'work'") {
+				t.Fatalf("queue notice = %q", h.err.Error())
+			}
+		})
+	}
+}
+
+func TestQuickMessageRemoteOfflineRefused(t *testing.T) {
+	h, rs, lastSeen := offlineRemoteHome(t)
+	h.clearError()
+	if cmd := h.openRemotePromptInput("dev", &rs); cmd != nil {
+		t.Fatal("offline remote composer refusal returned a command while backoff holds")
+	}
+	if h.promptInputDialog.IsVisible() {
+		t.Fatal("composer opened for an offline remote")
+	}
+	want := "dev is offline (last seen " + lastSeen.Format("15:04") + "); retrying in 40s"
+	if h.err == nil || h.err.Error() != want {
+		t.Fatalf("footer = %v, want %q", h.err, want)
 	}
 }
 
@@ -195,6 +269,147 @@ func TestQuickMessageArgs(t *testing.T) {
 		if strings.Contains(args, "--defer-if-busy") != queue || strings.Contains(args, "--no-wait") == queue {
 			t.Fatal(args)
 		}
+	}
+}
+
+func TestQuickMessageRemoteSubmitRoutesToRemote(t *testing.T) {
+	h, local := armHomeWithRunningClaudeSession(t, "claude")
+	rs := session.RemoteSessionInfo{ID: "r1", Title: "remote job", Tool: "codex", Status: string(session.StatusRunning), RemoteName: "box"}
+	h.remoteSessionsMu.Lock()
+	h.remoteSessions = map[string][]session.RemoteSessionInfo{"box": {rs}}
+	h.remoteSessionsMu.Unlock()
+
+	var gotRemote, gotTitle, gotID, gotText string
+	var gotQueue bool
+	calls := 0
+	origRemote := runRemoteQuickMessage
+	runRemoteQuickMessage = func(remoteName, targetTitle, sessionID string, queue bool, text string) (string, error) {
+		calls++
+		gotRemote, gotTitle, gotID, gotQueue, gotText = remoteName, targetTitle, sessionID, queue, text
+		return "Sent message to 'remote job' on box", nil
+	}
+	t.Cleanup(func() { runRemoteQuickMessage = origRemote })
+	origLocal := quickMessageRunSend
+	quickMessageRunSend = func([]string, string) error {
+		t.Fatal("a remote prompt reached the local session send")
+		return nil
+	}
+	t.Cleanup(func() { quickMessageRunSend = origLocal })
+
+	_, cmd := h.updateInner(promptSubmitMsg{remoteName: "box", remoteSessionID: rs.ID, text: "follow up"})
+	if cmd == nil {
+		t.Fatal("remote prompt returned no delivery command")
+	}
+	out, ok := cmd().(promptDeliveryMsg)
+	if !ok || out.err != nil {
+		t.Fatalf("delivery msg = %#v", out)
+	}
+	if calls != 1 || gotRemote != "box" || gotTitle != "remote job" || gotID != "r1" || gotQueue || gotText != "follow up" {
+		t.Fatalf("remote send calls = %d, remote = %q, title = %q, id = %q, queue = %v, text = %q", calls, gotRemote, gotTitle, gotID, gotQueue, gotText)
+	}
+	if out.notice != "Sent message to 'remote job' on box" {
+		t.Fatalf("notice = %q", out.notice)
+	}
+	if local.Tool != "claude" {
+		t.Fatal("test setup")
+	}
+}
+
+func TestQuickMessageRemoteSubmitMissingAndStopped(t *testing.T) {
+	h, _ := armHomeWithRunningClaudeSession(t, "claude")
+	h.err = nil
+	if _, cmd := h.updateInner(promptSubmitMsg{remoteName: "box", remoteSessionID: "missing", text: "hi"}); cmd != nil {
+		t.Fatal("prompt for a missing remote session returned a command")
+	}
+	if h.err == nil || !strings.Contains(h.err.Error(), "no longer exists") {
+		t.Fatalf("missing remote session error = %v", h.err)
+	}
+
+	rs := session.RemoteSessionInfo{ID: "r1", Title: "remote job", Tool: "claude", Status: string(session.StatusStopped)}
+	h.remoteSessionsMu.Lock()
+	h.remoteSessions = map[string][]session.RemoteSessionInfo{"box": {rs}}
+	h.remoteSessionsMu.Unlock()
+	h.err = nil
+	if _, cmd := h.updateInner(promptSubmitMsg{remoteName: "box", remoteSessionID: rs.ID, text: "hi"}); cmd != nil {
+		t.Fatal("prompt for a stopped remote session returned a command")
+	}
+	if h.err == nil || !strings.Contains(h.err.Error(), "not running") {
+		t.Fatalf("stopped remote session error = %v", h.err)
+	}
+}
+
+func TestQuickMessageRemoteMessageSHA256TrimsNewlines(t *testing.T) {
+	const want = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+	for _, text := range []string{"hello", "hello\n", "hello\r\n\n"} {
+		if got := remoteMessageSHA256(text); got != want {
+			t.Fatalf("remoteMessageSHA256(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+func TestRemoteCappedBuffer(t *testing.T) {
+	b := &remoteCappedBuffer{max: 5}
+	n, err := b.Write([]byte("abcdefgh"))
+	if err != nil || n != 8 {
+		t.Fatalf("Write = %d, %v; want 8, nil", n, err)
+	}
+	if got := b.String(); got != "abcde" {
+		t.Fatalf("buffer = %q, want abcde", got)
+	}
+	n, err = b.Write([]byte("ij"))
+	if err != nil || n != 2 || b.String() != "abcde" {
+		t.Fatalf("second Write = %d, %v, %q", n, err, b.String())
+	}
+}
+
+func TestQuickMessageRemoteQueueDecidedOnRemote(t *testing.T) {
+	rs := &session.RemoteSessionInfo{ID: "r1", Title: "remote job", Tool: "remote-claude", Status: string(session.StatusRunning)}
+	orig := runRemoteQuickMessage
+	t.Cleanup(func() { runRemoteQuickMessage = orig })
+	var gotQueue bool
+	runRemoteQuickMessage = func(_, _, _ string, queue bool, _ string) (string, error) {
+		gotQueue = queue
+		return "Queued message for 'remote job' on box (pending, id send-1)", nil
+	}
+	out := quickRemoteMessageCmd("box", rs, promptSubmitMsg{remoteName: "box", remoteSessionID: rs.ID, text: "hello", queue: true})().(promptDeliveryMsg)
+	if out.err != nil {
+		t.Fatalf("err = %v", out.err)
+	}
+	if !gotQueue {
+		t.Fatal("expected queue=true to route to remote durable queue")
+	}
+}
+
+func TestQuickMessageRemoteInvalidIDFailsClosed(t *testing.T) {
+	for _, badID := range []string{"bad id", "-oProxyCommand=x", "../x", ""} {
+		rs := &session.RemoteSessionInfo{ID: badID, Tool: "claude", Status: string(session.StatusRunning)}
+		called := false
+		orig := runRemoteQuickMessage
+		runRemoteQuickMessage = func(string, string, string, bool, string) (string, error) {
+			called = true
+			return "", nil
+		}
+		out := quickRemoteMessageCmd("box", rs, promptSubmitMsg{remoteName: "box", remoteSessionID: badID, text: "hi"})().(promptDeliveryMsg)
+		runRemoteQuickMessage = orig
+		if out.err == nil || !strings.Contains(out.err.Error(), "invalid remote session id") {
+			t.Fatalf("%q: err = %v", badID, out.err)
+		}
+		if called {
+			t.Fatalf("%q: invalid remote session id reached remote send", badID)
+		}
+	}
+}
+
+func TestQuickMessageRemoteErrorDetail(t *testing.T) {
+	got := remoteSendErrorDetail("\x1b[31mError: session not running\x1b[0m\nsecond line\n", "")
+	if got != "Error: session not running" {
+		t.Fatalf("detail = %q", got)
+	}
+	if got := remoteSendErrorDetail("", "stdout fallback"); got != "stdout fallback" {
+		t.Fatalf("stdout detail = %q", got)
+	}
+	if got := remoteSendErrorDetail("  \n\x1b[31m\x1b[0m", ""); got != "" {
+		t.Fatalf("empty detail = %q", got)
 	}
 }
 

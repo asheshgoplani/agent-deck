@@ -117,14 +117,14 @@ func TestNudgeEnter_WithheldWhileSuggestionShown(t *testing.T) {
 		}
 	}
 	// Still pressed where it is the recovery: our own message stuck in the
-	// composer, or an empty composer.
+	// composer.
 	presses := 0
 	p := enterPresserFunc(func() error { presses++; return nil })
 	if !attrib().NudgeEnter(p, Captured(pane("\x1b[39m❯ "+attribMessage)), stripANSI) {
 		t.Fatal("our own stuck message must still receive the recovery Enter")
 	}
-	if !attrib().NudgeEnter(p, Captured(pane(fixtureEmptyComposer)), stripANSI) || presses != 2 {
-		t.Fatalf("empty composer must still be nudgeable (presses=%d)", presses)
+	if presses != 1 {
+		t.Fatalf("presses=%d, want 1", presses)
 	}
 }
 

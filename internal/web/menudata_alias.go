@@ -34,11 +34,12 @@ type (
 // MenuDataRevision or ResolveMenuSession fails to compile instead of silently
 // turning off the live-state and revision refresh paths or the session lookup.
 var (
-	_ menudata.MenuDataLoader          = (*SessionDataService)(nil)
-	_ menudata.MenuDataRevisionLoader  = (*SessionDataService)(nil)
-	_ menudata.LiveStateMenuDataLoader = (*SessionDataService)(nil)
-	_ menudata.MenuSessionResolver     = (*SessionDataService)(nil)
-	_ menudata.MenuSessionResolver     = (*MemoryMenuData)(nil)
+	_ menudata.MenuDataLoader             = (*SessionDataService)(nil)
+	_ menudata.MenuDataRevisionLoader     = (*SessionDataService)(nil)
+	_ menudata.LiveStateMenuDataLoader    = (*SessionDataService)(nil)
+	_ menudata.LiveStateFingerprintLoader = (*SessionDataService)(nil)
+	_ menudata.MenuSessionResolver        = (*SessionDataService)(nil)
+	_ menudata.MenuSessionResolver        = (*MemoryMenuData)(nil)
 )
 
 // Same error values (not copies), so errors.Is matches either name.
