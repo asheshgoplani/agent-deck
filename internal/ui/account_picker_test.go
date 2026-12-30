@@ -364,6 +364,13 @@ func TestEditSessionDialogCommitRoutesAccountThroughSwitch(t *testing.T) {
 // migrate into, and routing it through SwitchAccount would fail with
 // "unknown account slot".
 func TestEditSessionDialogClearingAccountIsNotASwitch(t *testing.T) {
+	checkClearAccount(t, "")
+}
+func TestEditSessionDialogClearingAccountWarning(t *testing.T) {
+	checkClearAccount(t, "History may be incomplete. Stop the session. Back up both histories.")
+}
+func checkClearAccount(t *testing.T, warning string) {
+	t.Helper()
 	withAccountsConfig(t, "work", "personal")
 
 	home := NewHome()
@@ -384,7 +391,15 @@ func TestEditSessionDialogClearingAccountIsNotASwitch(t *testing.T) {
 	// options are ["", personal, work]; cursor sits on "work" (index 2).
 	home.editSessionDialog.Update(tea.KeyMsg{Type: tea.KeyRight}) // wrap to "" (inherit)
 
-	_, cmd := home.handleEditSessionDialogKey(tea.KeyMsg{Type: tea.KeyEnter})
+	_, cmd := home.editSessionKey(tea.KeyMsg{Type: tea.KeyEnter}, func(current *session.Instance) string {
+		if current != inst || current.Account != "" {
+			t.Fatal("warning checked before clearing the account")
+		}
+		return warning
+	})
+	if warning != "" && (home.err == nil || home.err.Error() != warning) {
+		t.Fatalf("missing account warning: %v", home.err)
+	}
 	if inst.Account != "" {
 		t.Fatalf("account = %q after clearing to inherit, want empty", inst.Account)
 	}

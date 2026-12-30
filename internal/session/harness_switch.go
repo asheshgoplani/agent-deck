@@ -120,6 +120,8 @@ type switchIdentity struct {
 }
 
 type switchJournal struct {
+	// Only this transaction knows the running store before stop.
+	movedStopReason   string
 	Version           int            `json:"version"`
 	OperationID       string         `json:"operation_id"`
 	State             string         `json:"state"`
@@ -318,7 +320,26 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 	}
 	var sourcePath, sourceHash string
 	var warnings []string
-	choice, err := selectSwitchTranscript(inst, sourceDir, targetDir, opts.ArchiveDestination)
+	// Capture the running store before stop removes the process and its scratch link.
+	var moved *movedClaudeSource
+	if wasRunning && inst.Account != "" && inst.ClaudeSessionID != "" {
+		if live := offAccountClaudeDir(inst, sourceDir); live != "" {
+			root := claudeProjectsRoot(live)
+			if root == "" && filepath.IsAbs(live) {
+				// A rename can leave no projects directory to resolve. Still
+				// inspect the exact old location before and after shutdown.
+				root = filepath.Join(live, "projects")
+			}
+			moved = &movedClaudeSource{root: root, id: inst.ClaudeSessionID}
+		}
+	}
+	selectCopy := func() (*TranscriptChoice, error) {
+		if moved != nil {
+			return moved.selectCopy(inst, sourceDir, targetDir, opts.ArchiveDestination)
+		}
+		return selectSwitchTranscript(inst, sourceDir, targetDir, opts.ArchiveDestination)
+	}
+	choice, err := selectCopy()
 	if err != nil {
 		if !errors.Is(err, ErrSwitchDestinationDivergent) {
 			err = fmt.Errorf("exact source preflight failed: %w", err)
@@ -376,6 +397,9 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 		}
 	}
 
+	if moved != nil {
+		j.movedStopReason = fmt.Sprintf("source left stopped to avoid resuming a stale transcript; compare %s and %s", moved.root, filepath.Join(ExpandPath(sourceDir), "projects"))
+	}
 	if wasRunning && nativeSwitchRunning(inst) {
 		if err := nativeSwitchStop(inst); err != nil {
 			return switchFailedNative(journalPath, j, fmt.Errorf("stop source before install: %w", err))
@@ -384,7 +408,7 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 	if sharedRoot != "" {
 		// A stop may flush the transcript or an operator may rebind projects.
 		// Re-read the exact shared store, but never stage, install or archive it.
-		finalChoice, selectErr := selectSwitchTranscript(inst, sourceDir, targetDir, opts.ArchiveDestination)
+		finalChoice, selectErr := selectCopy()
 		if selectErr != nil {
 			return switchFailedAfterStop(journalPath, j, inst, wasRunning, fmt.Errorf("final shared source export failed: %w", selectErr))
 		}
@@ -405,7 +429,7 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 	// the final bytes now, before installing anything. A changed identity is a
 	// failure, never permission to fall back to an mtime scan.
 	if sourcePath != "" && sharedRoot == "" {
-		finalChoice, selectErr := selectSwitchTranscript(inst, sourceDir, targetDir, opts.ArchiveDestination)
+		finalChoice, selectErr := selectCopy()
 		if selectErr != nil {
 			return switchFailedAfterStop(journalPath, j, inst, wasRunning, fmt.Errorf("final source export failed: %w", selectErr))
 		}
@@ -457,7 +481,7 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 			}
 			have, hashErr := sha256File(dst)
 			alreadyIdentical := hashErr == nil && have == sourceHash
-			replaced, err := installStagedArtifact(stagePath, dst, sourceHash, true)
+			replaced, err := installSwitchArtifact(stagePath, dst, sourceHash, true, moved != nil)
 			if err != nil {
 				return switchFailedAfterStop(journalPath, j, inst, wasRunning, fmt.Errorf("install under project key %s: %w", key, err))
 			}
@@ -533,10 +557,16 @@ func executeNativeClaudeSwitch(cfg *UserConfig, inst *Instance, preview *SwitchP
 			inst.Account = oldAccount
 			if restoreErr := revertNativeSwitchStorage(opts.Storage, inst, storageAcknowledged, j.Target, j.Source, prevLimit); restoreErr != nil {
 				j.Failure = fmt.Sprintf("target start failed: %v; persisted account restore failed: %v", err, restoreErr)
+			} else if moved != nil {
+				j.Failure = fmt.Sprintf("target start failed: %v", err)
 			} else if restartErr := startNativeSwitchInstance(inst); restartErr != nil {
 				j.Failure = fmt.Sprintf("target start failed: %v; source rollback failed: %v", err, restartErr)
 			} else {
 				j.Failure = "target start failed; source account restored"
+			}
+			if moved != nil {
+				j.Failure += "; " + j.movedStopReason
+				err = fmt.Errorf("%w; %s", err, j.movedStopReason)
 			}
 			j.State, j.UpdatedAt = switchFailed, time.Now()
 			_ = writeSwitchJournal(journalPath, j)
@@ -1074,7 +1104,9 @@ func switchFailedAfterStop(path string, j *switchJournal, inst *Instance, wasRun
 	// restarting is conditional on a source that was running before the switch.
 	restoreSwitchIdentity(inst, j.Source, j.Source.Command)
 	var restoreErr error
-	if wasRunning {
+	if j.movedStopReason != "" {
+		cause = fmt.Errorf("%w; %s", cause, j.movedStopReason)
+	} else if wasRunning {
 		restoreErr = startNativeSwitchInstance(inst)
 	}
 	j.State, j.Failure, j.UpdatedAt = switchFailed, cause.Error(), time.Now()
@@ -1152,6 +1184,10 @@ func installStagedDirectory(stage, destination string) error {
 // --archive-destination flag / TUI "Archive destination copy and switch"
 // action).
 func installStagedArtifact(stage, destination, expectedHash string, archiveDestination bool) (archivedPath string, err error) {
+	return installSwitchArtifact(stage, destination, expectedHash, archiveDestination, false)
+}
+
+func installSwitchArtifact(stage, destination, expectedHash string, archiveDestination, preserveExisting bool) (archivedPath string, err error) {
 	if expectedHash == "" {
 		return "", fmt.Errorf("staged source hash is required")
 	}
@@ -1214,6 +1250,10 @@ func installStagedArtifact(stage, destination, expectedHash string, archiveDesti
 	}
 	if destinationHash == expectedHash {
 		return "", nil
+	}
+
+	if preserveExisting {
+		return "", fmt.Errorf("destination changed during switch; preserving %s", destination)
 	}
 
 	isPrefix, err := strictBytePrefix(destination, stage)

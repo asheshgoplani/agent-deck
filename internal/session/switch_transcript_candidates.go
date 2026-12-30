@@ -391,3 +391,104 @@ func switchSourceClaudeDir(cfg *UserConfig, inst *Instance) (string, error) {
 	}
 	return dir, nil
 }
+
+// A moved source account can have two histories for the same ID. Timestamps
+// cannot establish ancestry. Require a single chain, including the snapshot
+// taken before stop, and never replace an existing destination in this case.
+type movedClaudeSource struct {
+	root, id          string
+	before            transcriptSnapshot
+	absentAtPreflight bool
+}
+
+func (m *movedClaudeSource) selectCopy(inst *Instance, sourceDir, targetDir string, archiveDestination bool) (*TranscriptChoice, error) {
+	if m.root == "" || pathUnderWorkerScratch(m.root) || !validClaudeSessionIDForPath(m.id) || inst.recordedClaudeSessionID() != m.id {
+		return nil, fmt.Errorf("cannot verify running Claude transcript for moved account")
+	}
+	keys := claudeProjectKeyCandidates(inst.EffectiveWorkingDir())
+	files, err := claudeTranscriptCopiesFromProjects(m.root, keys, m.id, "source")
+	if err != nil {
+		return nil, err
+	}
+	if m.absentAtPreflight && len(files) > 0 {
+		return nil, fmt.Errorf("running transcript appeared during stop at %s", files[0].Path)
+	}
+	if len(files) == 0 {
+		if m.before != (transcriptSnapshot{}) {
+			return nil, fmt.Errorf("missing running transcript %s under %s", m.id, m.root)
+		}
+		// A renamed account has only the configured copy. A destination
+		// alone cannot establish that the account moved with its history.
+		choice, err := selectSwitchTranscript(inst, sourceDir, targetDir, archiveDestination)
+		if err != nil {
+			return nil, err
+		}
+		// Installation never replaces a moved account's destination.
+		// Report conflicts before stopping, including an older prefix.
+		hasSource := false
+		for _, candidate := range choice.Candidates {
+			if candidate.Side == "source" {
+				hasSource = true
+			}
+			if candidate.Side == "destination" && candidate.SHA256 != choice.Chosen.SHA256 {
+				return nil, fmt.Errorf("cannot safely resume from %s and %s; preserving both transcripts", candidate.Path, choice.Chosen.Path)
+			}
+		}
+		if !hasSource {
+			return nil, fmt.Errorf("missing configured transcript %s under %s", m.id, sourceDir)
+		}
+		m.absentAtPreflight = true
+		return choice, nil
+	}
+	// A projects link shared with the captured live store is already
+	// accounted for. Never install through it or follow links below it.
+	choice := &TranscriptChoice{}
+	if claudeProjectsRoot(ExpandPath(targetDir)) == m.root {
+		choice.SharedProjectsRoot = m.root
+		choice.sharedProjectsInfo, err = os.Stat(m.root)
+		if err != nil {
+			return nil, err
+		}
+		for i := range files {
+			files[i].Side = "destination"
+		}
+	}
+	for i, dir := range []string{sourceDir, targetDir} {
+		if (i == 1 && choice.SharedProjectsRoot != "") || (i == 0 && (sourceDir == targetDir || claudeProjectsRoot(ExpandPath(dir)) == m.root)) {
+			continue
+		}
+		side := "source"
+		if i == 1 {
+			side = "destination"
+		}
+		copies, err := claudeTranscriptCopies(dir, keys, m.id, side)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, copies...)
+	}
+	sort.SliceStable(files, func(i, j int) bool { return files[i].Size < files[j].Size })
+	chosen := files[len(files)-1]
+	data, err := readRefreshTranscript(chosen)
+	if err != nil {
+		return nil, err
+	}
+	snapshot := snapshotTranscript(data)
+	if fmt.Sprintf("%x", snapshot.digest) != chosen.SHA256 {
+		return nil, fmt.Errorf("transcript changed: %s", chosen.Path)
+	}
+	for _, file := range files[:len(files)-1] {
+		prefix := snapshotTranscript(data[:file.Size])
+		if fmt.Sprintf("%x", prefix.digest) != file.SHA256 || prefix.checkContinuation(data, m.id) != nil || (file.Side == "destination" && file.Size != chosen.Size) {
+			return nil, fmt.Errorf("cannot safely resume from %s and %s; preserving both transcripts", file.Path, chosen.Path)
+		}
+	}
+	if m.before.size != 0 {
+		if err := m.before.checkContinuation(data, m.id); err != nil {
+			return nil, err
+		}
+	}
+	m.before = snapshot
+	choice.Chosen, choice.Candidates = chosen, files
+	return choice, nil
+}
