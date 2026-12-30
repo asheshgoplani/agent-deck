@@ -228,6 +228,10 @@ func handleSessionShow(profile string, args []string) {
 	if inst.Favorite {
 		jsonData["favorite"] = true
 	}
+	autostartEnabled := strings.TrimSpace(inst.SSHHost) == "" && autostartEnabledIDsForProfile(storage.Profile())[inst.ID]
+	if autostartEnabled {
+		jsonData["autostart"] = true
+	}
 	// Omitted when none or expired (see session.IntendedSwitch).
 	if rec := inst.ActiveIntendedSwitchJSON(time.Now()); rec != nil {
 		jsonData["intended_switch"] = rec
@@ -447,6 +451,9 @@ func handleSessionShow(profile string, args []string) {
 
 	if inst.NoTransitionNotify {
 		sb.WriteString("Notify:  transition events suppressed\n")
+	}
+	if autostartEnabled {
+		sb.WriteString("Autostart: on\n")
 	}
 	for _, f := range instructionsFiles {
 		sb.WriteString(fmt.Sprintf("Instructions: %s\n", formatInstructionsFileStatus(f)))

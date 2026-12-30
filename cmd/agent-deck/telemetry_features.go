@@ -39,6 +39,7 @@ var cliFeatures = map[string]cliFeature{
 		"cleanup": "session_cleanup", "revive": "revive", "window": "window",
 	}},
 	"fleet":           {sub: map[string]telemetry.Feature{"status": "fleet_status", "recover": "fleet_recover"}},
+	"autostart":       {},
 	"mcp":             {sub: map[string]telemetry.Feature{"attach": "mcp_attach", "detach": "mcp_detach"}},
 	"plugin":          {sub: map[string]telemetry.Feature{"install": "plugin_install"}},
 	"skill":           {sub: map[string]telemetry.Feature{"attach": "skill_attach"}},

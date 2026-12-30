@@ -147,12 +147,27 @@ func cliList(profile string, args []string) {
 
 // printSessionTable prints the TITLE/GROUP/PATH/ID/ACCOUNT table header and
 // rows shared by the single- and all-profile listings. withStatus adds the
-// STATUS column (single profile, whose rows carry the live status).
+// STATUS column (single profile, whose rows carry the live status). An
+// AUTOSTART column is appended whenever at least one listed row is opted in.
 func printSessionTable(rows []core.SessionRow, withStatus bool) {
-	if withStatus {
+	showAutostart := false
+	for _, row := range rows {
+		if row.Autostart {
+			showAutostart = true
+			break
+		}
+	}
+	switch {
+	case withStatus && showAutostart:
+		fmt.Printf("%-*s %-*s %-*s %-*s %-*s %-*s %s\n", tableColTitle, "TITLE", tableColStatus, "STATUS", tableColGroup, "GROUP", tableColPath, "PATH", tableColIDDisplay, "ID", tableColAccount, "ACCOUNT", "AUTOSTART")
+		fmt.Println(strings.Repeat("-", tableColTitle+tableColStatus+tableColGroup+tableColPath+tableColIDDisplay+tableColAccount+16))
+	case withStatus:
 		fmt.Printf("%-*s %-*s %-*s %-*s %-*s %s\n", tableColTitle, "TITLE", tableColStatus, "STATUS", tableColGroup, "GROUP", tableColPath, "PATH", tableColIDDisplay, "ID", "ACCOUNT")
 		fmt.Println(strings.Repeat("-", tableColTitle+tableColStatus+tableColGroup+tableColPath+tableColIDDisplay+6))
-	} else {
+	case showAutostart:
+		fmt.Printf("%-*s %-*s %-*s %-*s %-*s %s\n", tableColTitle, "TITLE", tableColGroup, "GROUP", tableColPath, "PATH", tableColIDDisplay, "ID", tableColAccount, "ACCOUNT", "AUTOSTART")
+		fmt.Println(strings.Repeat("-", tableColTitle+tableColGroup+tableColPath+tableColIDDisplay+tableColAccount+15))
+	default:
 		fmt.Printf("%-*s %-*s %-*s %-*s %s\n", tableColTitle, "TITLE", tableColGroup, "GROUP", tableColPath, "PATH", tableColIDDisplay, "ID", "ACCOUNT")
 		fmt.Println(strings.Repeat("-", tableColTitle+tableColGroup+tableColPath+tableColIDDisplay+5))
 	}
@@ -161,20 +176,40 @@ func printSessionTable(rows []core.SessionRow, withStatus bool) {
 		if len(idDisplay) > tableColIDDisplay {
 			idDisplay = idDisplay[:tableColIDDisplay]
 		}
-		if withStatus {
+		autoCol := "off"
+		if row.Autostart {
+			autoCol = "on"
+		}
+		switch {
+		case withStatus && showAutostart:
+			fmt.Printf("%-*s %-*s %-*s %-*s %-*s %-*s %s\n",
+				tableColTitle, truncate(row.Title, tableColTitle),
+				tableColStatus, listTableStatus(session.Status(row.Status), row.Archived),
+				tableColGroup, truncate(row.Group, tableColGroup),
+				tableColPath, truncate(row.Path, tableColPath),
+				tableColIDDisplay, idDisplay,
+				tableColAccount, strconv.Quote(row.Account), autoCol)
+		case withStatus:
 			fmt.Printf("%-*s %-*s %-*s %-*s %-*s %s\n",
 				tableColTitle, truncate(row.Title, tableColTitle),
 				tableColStatus, listTableStatus(session.Status(row.Status), row.Archived),
 				tableColGroup, truncate(row.Group, tableColGroup),
 				tableColPath, truncate(row.Path, tableColPath),
 				tableColIDDisplay, idDisplay, strconv.Quote(row.Account))
-			continue
+		case showAutostart:
+			fmt.Printf("%-*s %-*s %-*s %-*s %-*s %s\n",
+				tableColTitle, truncate(row.Title, tableColTitle),
+				tableColGroup, truncate(row.Group, tableColGroup),
+				tableColPath, truncate(row.Path, tableColPath),
+				tableColIDDisplay, idDisplay,
+				tableColAccount, strconv.Quote(row.Account), autoCol)
+		default:
+			fmt.Printf("%-*s %-*s %-*s %-*s %s\n",
+				tableColTitle, truncate(row.Title, tableColTitle),
+				tableColGroup, truncate(row.Group, tableColGroup),
+				tableColPath, truncate(row.Path, tableColPath),
+				tableColIDDisplay, idDisplay, strconv.Quote(row.Account))
 		}
-		fmt.Printf("%-*s %-*s %-*s %-*s %s\n",
-			tableColTitle, truncate(row.Title, tableColTitle),
-			tableColGroup, truncate(row.Group, tableColGroup),
-			tableColPath, truncate(row.Path, tableColPath),
-			tableColIDDisplay, idDisplay, strconv.Quote(row.Account))
 	}
 }
 
