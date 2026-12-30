@@ -31,5 +31,5 @@ jobs:
       # passed with (run 36292866808) and matches the Makefile's local lint.
       # A floating version lets a new linter release fail unrelated PRs; bump
       # this deliberately together with the Makefile's GOLANGCI_LINT_VERSION.
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with: { version: v2.14.0, args: --timeout=5m }
