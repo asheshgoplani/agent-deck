@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 )
 
@@ -24,6 +25,10 @@ type MaintenanceResult struct {
 
 // RunMaintenance executes all maintenance tasks and returns the result.
 func RunMaintenance(ctx context.Context) MaintenanceResult {
+	// Gemini logs are shared across decks.
+	if _, separate := agentpaths.HomeOverride(); separate {
+		return MaintenanceResult{}
+	}
 	start := time.Now()
 
 	profileRoot, err := profileDataRootDir()
@@ -49,6 +54,9 @@ func RunMaintenance(ctx context.Context) MaintenanceResult {
 // on a 15-minute ticker with an immediate first run. It checks
 // GetMaintenanceSettings().Enabled before each run.
 func StartMaintenanceWorker(ctx context.Context, onComplete func(MaintenanceResult)) {
+	if _, separate := agentpaths.HomeOverride(); separate {
+		return
+	}
 	go func() {
 		// Immediate first run.
 		if GetMaintenanceSettings().Enabled {

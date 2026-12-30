@@ -237,3 +237,28 @@ func TestStartMaintenanceWorkerCallback(t *testing.T) {
 		t.Error("expected callback to be called when maintenance is enabled, but it was not")
 	}
 }
+
+func TestSeparateDeckMaintenance(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("AGENT_DECK_HOME", home)
+	t.Setenv("PATH", dir)
+	t.Setenv("TRACE", filepath.Join(dir, "calls"))
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("[maintenance]\nenabled = true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(`#!/bin/sh
+echo "$*" >> "$TRACE"
+case "$1" in
+ ps) echo agentdeck-ordinary ;;
+ inspect) echo false ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	RunMaintenance(context.Background())
+	if calls, err := os.ReadFile(os.Getenv("TRACE")); !os.IsNotExist(err) {
+		t.Fatalf("separate maintenance contacted docker: %s (%v)", calls, err)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/feedback"
 	"github.com/asheshgoplani/agent-deck/internal/intervalhook"
@@ -81,15 +82,18 @@ var launchLogMaintenance = func(name string) {
 // out of this same function in #1673.
 func shouldAutoInstallCursorHooks(userConfig *session.UserConfig, cursorCmd string) bool {
 	cursorHooksEnabled := userConfig == nil || userConfig.Cursor.GetHooksEnabled()
-	return homeBackgroundWorkersEnabled && cursorHooksEnabled && cursorCmd != ""
+	_, separate := agentpaths.HomeOverride()
+	return !separate && homeBackgroundWorkersEnabled && cursorHooksEnabled && cursorCmd != ""
 }
 
 func shouldPromptHermesHooks(installed bool, decision string) bool {
-	return !installed && decision == ""
+	_, separate := agentpaths.HomeOverride()
+	return !separate && !installed && decision == ""
 }
 
 func shouldPromptKimiHooks(installed bool, decision string) bool {
-	return !installed && decision == ""
+	_, separate := agentpaths.HomeOverride()
+	return !separate && !installed && decision == ""
 }
 
 // claudeHooksStartup is what the TUI does about Claude hooks at startup.
@@ -111,6 +115,10 @@ type claudeHooksStartup struct {
 // installed. Presence is consent: a present-but-drifted install is repaired
 // silently and never prompted; only an ABSENT install with no answer asks.
 func claudeHooksStartupDecision(present, installed bool, prompted string) claudeHooksStartup {
+	// A watch decision also repairs usage feeds in shared provider settings.
+	if _, separate := agentpaths.HomeOverride(); separate {
+		return claudeHooksStartup{}
+	}
 	switch {
 	case installed:
 		return claudeHooksStartup{watch: true}

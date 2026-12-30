@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/childenv"
 )
 
@@ -68,7 +69,9 @@ func (s *Session) withInheritNotice(command string) string {
 // process's own, plus childenv.OriginVar when it runs in one of agent-deck's
 // services or sessions and nothing in it says so.
 func spawnEnv() []string {
-	env := childenv.ForSelfReexec()
+	// A server keeps its first client's environment. Only the session's
+	// new-session -e may carry the deck root, never the server.
+	env := childenv.ForSelfReexec(agentpaths.HomeEnv)
 	origin := ""
 	switch {
 	case childenv.Leftover(childenv.Map(env)):

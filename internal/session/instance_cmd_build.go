@@ -1560,11 +1560,8 @@ const maxInlineSpawnPromptBytes = 4 << 10
 // tmux arguments. A short prompt can still overflow a large Codex command.
 const maxInlineLaunchBytes = 13 << 10
 
-// codexLaunchState carries staging provenance from withLaunchIdentity and
-// appendSpawnPrompt to wrapLaunchShell without re-parsing user init_script
-// or command text.
+// codexLaunchState tracks where the env prelude ends for appendSpawnPrompt.
 type codexLaunchState struct {
-	command string // non-empty iff the built command requires a POSIX bash handoff
 	prelude string // exact buildEnvSourceCommand() prefix of raw
 	raw     string // full command returned by the last Codex builder
 }
@@ -1611,20 +1608,12 @@ func (i *Instance) codexLaunchFits(command string) bool {
 	}
 	dir := i.EffectiveWorkingDir()
 	cwdBytes := len(tmux.FormatLiteral(dir)) + len(shellescape.Quote(dir))
-	// Match prepareCommand's handoff decision before exit-to-shell rewrites.
-	needsBash := i.codexLaunchNeedsBash(command)
 	command = buildSpawnPathExport(i.spawnPathDirs()) + i.wrapExitToShell(command)
-	wrapped, err := i.wrapLocalCommand(command, needsBash)
+	wrapped, err := i.wrapLocalCommand(command)
 	return err == nil && len(wrapped)+cwdBytes+overhead <= maxInlineLaunchBytes
 }
 
 const spawnPromptRead = "_ad_prompt=$(command -p cat < "
-
-// codexLaunchNeedsBash checks the original launch against the staged command
-// recorded by the builder. Never infer staging from shell fragments in a prompt.
-func (i *Instance) codexLaunchNeedsBash(command string) bool {
-	return i.codexLaunch.command != "" && IsCodexCompatible(i.Tool) && strings.Contains(command, i.codexLaunch.command)
-}
 
 // appendSpawnPrompt keeps short prompts inline and stages long ones only on
 // the host that will read them. Count shell quoting in the tmux budget.
@@ -1636,13 +1625,6 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 	codex := IsCodexCompatible(i.Tool)
 	if len(inline) <= maxInlineSpawnPromptBytes && (!codex || i.codexLaunchFits(command+inline)) {
 		return command + inline
-	}
-	if !codex && i.launchShellEnabled() {
-		switch filepath.Base(os.Getenv("SHELL")) {
-		case "fish", "csh", "tcsh":
-			// These launch shells do not support the POSIX read below.
-			return command + inline
-		}
 	}
 	file, err := writeSpawnPromptFile(i.ID, prompt)
 	if err != nil {
@@ -1681,11 +1663,11 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 			prelude := i.codexLaunch.prelude
 			body := command[len(prelude):]
 			staged = prelude + read + body + `"$_ad_prompt"`
-			i.codexLaunch = codexLaunchState{command: staged, prelude: prelude, raw: staged}
+			i.codexLaunch = codexLaunchState{prelude: prelude, raw: staged}
 		} else {
 			i.envPrelude = read + i.envPrelude
 			staged = read + command + `"$_ad_prompt"`
-			i.codexLaunch = codexLaunchState{command: staged, raw: staged}
+			i.codexLaunch = codexLaunchState{raw: staged}
 		}
 		return staged
 	}
@@ -1986,13 +1968,21 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	// non-empty ClaudeSessionID).
 	// #2683: an agent-view handoff ends the bound transcript with a
 	// continued-in record; resume the successor, not the stalled copy.
-	i.followClaudeContinuedIn()
+	plan := i.switchResume.Load()
+	if plan == nil {
+		i.followClaudeContinuedIn()
+	} else {
+		plan.built.Store(false)
+	}
 
 	// #1815 identity guard: refuse outright when the id about to be resumed
 	// is not this session's own recorded conversation id (missing recorded id,
 	// or a mismatch). The refused id is replaced by a freshly minted one so
 	// the session starts clean instead of claiming another session's id.
 	if decision := i.resumeIdentityAllowed(i.ClaudeSessionID); !decision.Allow {
+		if plan != nil {
+			return ""
+		}
 		refused := i.ClaudeSessionID
 		i.logResumeRefusal(refused, decision.Reason)
 		fresh := i.replaceRefusedClaudeSessionID()
@@ -2019,6 +2009,11 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	safePath := logging.SanitizeValue(i.ProjectPath)
 
 	useResume := canResumeClaudeSession(i, i.ClaudeSessionID)
+	if plan != nil && !useResume {
+		// Start checks plan.built before preparing the command. Do not
+		// select a worktree, retry an import or start a fresh conversation.
+		return ""
+	}
 	// #3326: EnterWorktree may have moved the conversation into a worktree
 	// below the working dir. Exactly one worktree holding the exact id is
 	// resumed from that dir; anything less certain leaves moved.Dir empty
@@ -2110,6 +2105,11 @@ func (i *Instance) buildClaudeResumeCommand() string {
 				resumeNotice = fmt.Sprintf("printf '%%s\\n' %s >&2; ", shellescape.Quote(
 					"agent-deck: resuming the copy of this conversation in the session folder; a Claude worktree may hold another copy: "+where))
 			}
+		}
+		// A fresh --session-id command can carry the same UUID. Only this
+		// exact --resume branch confirms continuity for an account refresh.
+		if plan != nil {
+			plan.built.Store(true)
 		}
 		return fmt.Sprintf("%s%s%sexec %s%s --resume %s%s",
 			envPrefix, bashExportPrefix, resumeNotice, execEnvPrefix, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)

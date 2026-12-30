@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
@@ -670,6 +671,9 @@ func SetField(inst *Instance, field, value string, extraArgsTokens []string) (ol
 		}
 
 	case FieldTmuxSocket:
+		if _, ok := agentpaths.HomeOverride(); ok {
+			return oldValue, nil, &MutationError{Field: field, Msg: "changing the tmux socket is not supported with AGENT_DECK_HOME yet"}
+		}
 		inst.withReadLock(func() { oldValue = inst.TmuxSocketName })
 		name := strings.TrimSpace(value)
 		if name != "" && !tmuxSocketNamePattern.MatchString(name) {

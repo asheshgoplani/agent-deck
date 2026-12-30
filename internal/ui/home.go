@@ -1586,6 +1586,30 @@ func (h *Home) openPromptInput(inst *session.Instance) {
 	h.syncViewport()
 }
 
+// openRemotePromptInput opens the same inline composer for one session on a
+// configured remote. The remote's own `session send` checks the pane and
+// agent on that host; locally we refuse offline, queued and stopped rows
+// before opening the composer, matching attach.
+func (h *Home) openRemotePromptInput(remoteName string, rs *session.RemoteSessionInfo) tea.Cmd {
+	if rs == nil || remoteName == "" {
+		return nil
+	}
+	if h.showRemoteQueueNotice(remoteName, rs) {
+		return nil
+	}
+	if cmd, refused := h.refuseOfflineAttach(remoteName); refused {
+		return cmd
+	}
+	if remoteSessionIsStopped(rs) {
+		h.setError(fmt.Errorf("session %q on %s is not running; start it before prompting", rs.Title, remoteName))
+		return nil
+	}
+	h.promptInputDialog.SetSize(h.width, h.height)
+	h.promptInputDialog.ShowRemote(remoteName, rs.ID, rs.Title)
+	h.syncViewport()
+	return nil
+}
+
 // resolveITermOpenAs reads the [ui] iterm_open_as setting from the user
 // config, returning "tab" by default if the config can't be loaded or
 // the value is unset/unknown. Issue #1100.
@@ -2510,6 +2534,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		h.todosPanel.SetSize(msg.Width, msg.Height)
 		h.remoteChatView.SetSize(msg.Width, msg.Height)
+		h.sessionPickerDialog.SetSize(msg.Width, msg.Height)
 		if h.triggersPanel != nil {
 			h.triggersPanel.SetSize(msg.Width, msg.Height)
 		}
@@ -3445,7 +3470,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.forceSaveInstances()
 
 		// Show undo hint (using setError as a transient message)
-		if deletedInstance != nil {
+		if msg.notice != "" {
+			h.setNotice("%s", msg.notice)
+		} else if deletedInstance != nil {
 			if undoKey := h.actionKey(hotkeyUndoDelete); undoKey != "" {
 				h.setNotice("deleted '%s'. %s to undo", deletedInstance.Title, undoKey)
 			} else {
@@ -3470,7 +3497,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if restartKey := h.actionKey(hotkeyRestart); restartKey != "" {
 			restartHint = fmt.Sprintf(". %s to restart", restartKey)
 		}
-		if inst := h.getInstanceByID(msg.sessionID); inst != nil {
+		if msg.notice != "" {
+			h.setNotice("%s", msg.notice)
+		} else if inst := h.getInstanceByID(msg.sessionID); inst != nil {
 			h.setNotice("closed '%s'%s", h.sessionTitle(inst), restartHint)
 		} else {
 			h.setNotice("session closed%s", restartHint)
@@ -4496,10 +4525,32 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case promptDeliveryMsg:
 		if msg.err != nil {
 			h.setError(msg.err)
+		} else if msg.notice != "" {
+			h.setNotice("%s", msg.notice)
 		}
 		return h, nil
 
 	case promptSubmitMsg:
+		if msg.remoteName != "" {
+			rs, ok := h.remoteSessionInfo(msg.remoteName, msg.remoteSessionID)
+			if !ok {
+				h.setError(fmt.Errorf("prompt target session on %s no longer exists", msg.remoteName))
+				return h, nil
+			}
+			if remoteSessionIsQueued(&rs) {
+				group := rs.Group
+				if group == "" {
+					group = session.DefaultGroupPath
+				}
+				h.setError(fmt.Errorf("'%s' on %s is queued until group '%s' has a free slot", rs.Title, msg.remoteName, group))
+				return h, nil
+			}
+			if remoteSessionIsStopped(&rs) {
+				h.setError(fmt.Errorf("session %q on %s is not running; start it before prompting", rs.Title, msg.remoteName))
+				return h, nil
+			}
+			return h, quickRemoteMessageCmd(msg.remoteName, &rs, msg)
+		}
 		// Deliver asynchronously through the native queue API or session send.
 		h.instancesMu.RLock()
 		inst := h.instanceByID[msg.instanceID]
@@ -7199,14 +7250,22 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case defaultHotkeyBindings[hotkeyPromptSession], defaultHotkeyBindings[hotkeyQueueMessage]:
 		// Send or queue without attaching. Window rows target the parent
-		// session's managed agent pane, as session send does.
-		if h.cursor < len(h.flatItems) {
+		// session's managed agent pane, as session send does. Remote session
+		// rows target that host's own session send over SSH.
+		var cmd tea.Cmd
+		if h.cursor >= 0 && h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
 			switch item.Type {
 			case session.ItemTypeWindow:
 				h.openPromptInput(h.getInstanceByID(item.WindowSessionID))
 			case session.ItemTypeSession:
 				h.openPromptInput(item.Session)
+			case session.ItemTypeRemoteSession:
+				remoteName := item.RemoteName
+				if remoteName == "" && item.RemoteSession != nil {
+					remoteName = item.RemoteSession.RemoteName
+				}
+				cmd = h.openRemotePromptInput(remoteName, item.RemoteSession)
 			default:
 				h.explainKeyNeedsSession("send message")
 			}
@@ -7214,7 +7273,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.promptInputDialog.queue = key == defaultHotkeyBindings[hotkeyQueueMessage]
 			}
 		}
-		return h, nil
+		return h, cmd
 
 	case " ":
 		if len(h.flatItems) > 0 {
@@ -7456,21 +7515,44 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return h, nil
 
 	case "x":
-		// Send session output to another session
-		if h.cursor < len(h.flatItems) {
+		// Send session output from a local or remote row to another local or
+		// remote session. The source is read and the target is prefilled on
+		// whichever host owns it.
+		if h.cursor >= 0 && h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
-			if item.Type == session.ItemTypeSession && item.Session != nil {
-				others := h.getOtherActiveSessions(item.Session.ID)
-				if len(others) == 0 {
-					h.setError(fmt.Errorf("no other sessions to send to"))
-					return h, nil
+			var source sendOutputEndpoint
+			switch item.Type {
+			case session.ItemTypeSession:
+				if item.Session != nil {
+					source = localOutputEndpoint(item.Session)
 				}
-				h.sessionPickerDialog.SetSize(h.width, h.height)
-				// The targets are the live list just read, not the
-				// render snapshot: the snapshot only labels them.
-				h.sessionPickerDialog.Show(item.Session, others)
-			} else {
-				h.explainKeyNeedsSession("send output")
+			case session.ItemTypeRemoteSession:
+				if item.RemoteSession != nil {
+					remoteName := item.RemoteName
+					if remoteName == "" {
+						remoteName = item.RemoteSession.RemoteName
+					}
+					source = remoteOutputEndpoint(remoteName, item.RemoteSession)
+				}
+			}
+			if !source.valid() {
+				if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil {
+					h.setError(fmt.Errorf("send output: remote session is missing its remote or id"))
+				} else {
+					h.explainKeyNeedsSession("send output")
+				}
+				return h, nil
+			}
+			if source.isRemote() {
+				if cmd, refused := h.refuseOfflineAttach(source.remoteName); refused {
+					return h, cmd
+				}
+			}
+			h.sessionPickerDialog.SetSize(h.width, h.height)
+			h.sessionPickerDialog.ShowOutput(source, h.snapshotInstances(), h.snapshotRemoteSessionsForOutput())
+			if len(h.sessionPickerDialog.targets) == 0 {
+				h.sessionPickerDialog.Hide()
+				h.setError(fmt.Errorf("no other sessions to send to"))
 			}
 		}
 		return h, nil
@@ -9900,6 +9982,7 @@ func (h *Home) openLocalNewSessionDialogWithTool(tool string) tea.Cmd {
 	defaultPath := h.getDefaultPathForGroup(groupPath)
 	conductors := h.activeConductorSessions()
 	suggestedParentID := h.suggestConductorParent()
+	h.newDialog.accountSessions = h.snapshotInstances()
 	h.newDialog.showInGroup(groupPath, groupName, defaultPath, conductors, suggestedParentID)
 	h.newDialog.presetLabels = toolPillLabelsWithCursor(h.newDialog.presetCommands, h.newDialog.cursorLabel)
 	h.newDialog.SetWhereChoices(newDialogWhereChoicesFromConfig())

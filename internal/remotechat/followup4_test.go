@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -39,9 +40,14 @@ func TestEngineFailingFollowKeepsPolling(t *testing.T) {
 	s, _ := openTest(t)
 	o := fastOpts()
 	o.Poll, o.BackoffMin, o.BackoffMax = 10*time.Millisecond, 10*time.Millisecond, time.Second
-	e := Start(s, f, o)
-	time.Sleep(500 * time.Millisecond)
-	e.Close()
+	// A busy scheduler or a slow cache write can consume a wall-clock
+	// budget. Advance only while the engine is blocked, and close halfway
+	// between ticks so the last poll cannot race cancellation.
+	synctest.Test(t, func(t *testing.T) {
+		e := Start(s, f, o)
+		time.Sleep(49*o.Poll + o.Poll/2)
+		e.Close()
+	})
 	f.mu.Lock()
 	polls := 0
 	for _, since := range f.tlCalls {
@@ -50,8 +56,8 @@ func TestEngineFailingFollowKeepsPolling(t *testing.T) {
 		}
 	}
 	f.mu.Unlock()
-	if follows := f.followN.Load(); follows > 15 || polls < 20 {
-		t.Fatalf("%d follows and %d polls in 500ms: follow should slow down, polls keep the 10ms pace", follows, polls)
+	if follows := f.followN.Load(); follows < 2 || follows > 15 || polls != 50 {
+		t.Fatalf("%d follows and %d polls in 495ms: want 2 to 15 follow attempts and 50 polls including the immediate poll", follows, polls)
 	}
 }
 

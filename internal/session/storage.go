@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -1873,7 +1874,11 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 
 	// Convert to instances
 	instances := make([]*Instance, len(data.Instances))
+	socket := agentpaths.HomeSocket()
 	for i, instData := range data.Instances {
+		if socket != "" {
+			instData.TmuxSocketName = socket
+		}
 		// PERFORMANCE: Use lazy reconnect to defer tmux configuration until first attach
 		// This reduces TUI startup from ~6s to ~2s by avoiding subprocess overhead.
 		// Configuration (EnableMouseMode, ConfigureStatusBar) runs

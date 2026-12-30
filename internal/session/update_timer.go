@@ -59,6 +59,10 @@ var (
 // (PlanUpdateTimerRepoint). A skip is reported in the result, never as an
 // error.
 func AutoEnsureUpdateTimer(log *slog.Logger) (update.TimerEnsureResult, error) {
+	// Updates-off normally still repairs shared service files.
+	if _, separate := agentpaths.HomeOverride(); separate {
+		return update.TimerEnsureResult{Action: update.TimerActionSkipped, Reason: "separate deck"}, nil
+	}
 	settings := updateTimerSettings()
 	off := settings.AutomaticUpdatesOff()
 	skip := func(reason string) (update.TimerEnsureResult, error) {

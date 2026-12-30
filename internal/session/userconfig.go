@@ -177,6 +177,8 @@ type UserConfig struct {
 	// [profiles.work.claude]
 	// config_dir = "~/.claude-work"
 	Profiles map[string]ProfileSettings `toml:"profiles,omitempty"`
+	// TOML declaration order breaks equal-usage ties in automatic selection.
+	profileOrder map[string]int
 
 	// Groups defines optional per-group overrides.
 	// Example:
@@ -2254,6 +2256,18 @@ type NotificationsConfig struct {
 	// no parent, which the transition path cannot reach at all.
 	Desktop bool `toml:"desktop,omitempty"`
 
+	// DesktopChildren allows desktop alerts for child sessions (default true).
+	DesktopChildren *bool `toml:"desktop_children,omitempty"`
+
+	// Banner shows the built-in desktop banner (default true).
+	Banner *bool `toml:"banner,omitempty"`
+
+	// SkipCommand runs an argv before a desktop alert. Exit zero suppresses it.
+	SkipCommand []string `toml:"skip_command,omitempty"`
+
+	// ReadTerminal opens a terminal for the Linux Read action (default off).
+	ReadTerminal []string `toml:"read_terminal,omitempty"`
+
 	// AppName is sent as the notification's application name
 	// (notify-send --app-name) so a notification daemon can filter, mute or
 	// style agent-deck alerts, e.g. "agent-deck". Empty (default) sends none.
@@ -2528,7 +2542,7 @@ type LaunchSettings struct {
 	// identity block intact. Disabled when identity injection is off.
 	IdentityAppendFile string `toml:"identity_append_file,omitempty"`
 
-	// CodexIdentityAppend decides how a LOCAL Codex session receives the
+	// CodexIdentityAppend decides how a local or SSH Codex session receives the
 	// identity_append_file text and its per-session instruction files.
 	// Codex takes the identity block only as an inline
 	// -c developer_instructions value, which anyone on the host can read in
@@ -2538,8 +2552,8 @@ type LaunchSettings struct {
 	//     owner-only (0600) identity file, which holds it.
 	//   "inline": the text rides in the -c value, as before (trimmed to the
 	//     8 KiB inline budget).
-	// Any other value reads as "pointer". SSH and sandboxed Codex are not
-	// affected: their block travels in the launch command either way.
+	// Any other value reads as "pointer". Sandboxed Codex always
+	// transfers these files on stdin and uses the pointer.
 	CodexIdentityAppend string `toml:"codex_identity_append,omitempty"`
 }
 
@@ -4462,6 +4476,10 @@ func (t TmuxSettings) GetInjectStatusLine() bool {
 // every caller — tmux.SetDefaultSocketName at startup, CLI flag merging,
 // Instance creation — sees the same sanitised value.
 func (t TmuxSettings) GetSocketName() string {
+	if name := agentpaths.HomeSocket(); name != "" {
+		return name
+	}
+
 	return strings.TrimSpace(t.SocketName)
 }
 
@@ -5144,6 +5162,14 @@ func LoadUserConfig() (*UserConfig, error) {
 		return userConfigCache, userConfigCacheErr
 	}
 
+	if AutoAccountEnabled(&config) {
+		config.profileOrder = make(map[string]int)
+		for _, key := range md.Keys() {
+			if len(key) >= 2 && key[0] == "profiles" && config.profileOrder[key[1]] == 0 {
+				config.profileOrder[key[1]] = len(config.profileOrder) + 1
+			}
+		}
+	}
 	if config.Tools == nil {
 		config.Tools = make(map[string]ToolDef)
 	}
@@ -5515,13 +5541,19 @@ func IsAntigravityCompatible(toolName string) bool {
 // antigravityCompatible is IsAntigravityCompatible with the custom-tool lookup
 // passed in (see claudeCompatible).
 func antigravityCompatible(toolName string, toolDef func(string) *ToolDef) bool {
-	if strings.EqualFold(strings.TrimSpace(toolName), "antigravity") {
+	if nativeAntigravityTool(toolName) {
 		return true
 	}
 	if def := toolDef(toolName); def != nil {
 		return strings.EqualFold(strings.TrimSpace(def.CompatibleWith), "antigravity")
 	}
 	return false
+}
+
+// Keep custom wrappers on their generic command builder, with its configured
+// flags and environment. The bare CLI alias needs the native launch prefix.
+func nativeAntigravityTool(tool string) bool {
+	return strings.EqualFold(strings.TrimSpace(tool), "antigravity") || strings.EqualFold(strings.TrimSpace(tool), "agy")
 }
 
 // IsDevinCompatible returns true if the tool is "devin" or a custom tool

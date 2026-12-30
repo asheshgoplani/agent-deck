@@ -69,7 +69,7 @@ The file is read only from the local host as plain text (control characters
 other than newline and tab are stripped; NUL and invalid UTF-8 rejected),
 capped at 8 KiB (truncated at a UTF-8 boundary with a note), and a missing or
 unreadable file logs a single warning and is skipped without failing the
-launch. On inline-budgeted launches (SSH, Docker sandbox, and local Codex
+launch. On inline-budgeted launches (non-Codex SSH and Docker, and local or SSH Codex
 with `codex_identity_append = "inline"`), appended text that would exceed
 the 8 KiB inline budget is trimmed or omitted with a clear note and warning
 so the base identity block is always preserved. Turning identity injection
@@ -115,16 +115,21 @@ Codex session with either file reads the text from the identity file itself.
 Set `codex_identity_append = "inline"` to go back. An older agent-deck does not
 know the setting, so going back to one puts the text on the command line again.
 
-Any other value reads as `"pointer"`. SSH and sandboxed Codex sessions are
-not affected: the block reaches the remote or container side only through
-the launch command (the `printf` payload that writes the file there), so it
-is on this host's command line either way and a pointer would not remove it.
-This includes the first launch of a fork into a sandbox.
+Any other value reads as `"pointer"`. SSH uses a private file by default and sandboxed Codex always uses one.
+Setting `codex_identity_append = "inline"` allows an interactive SSH login but makes the text visible in the other computer’s process list. Before
+launch, a separate `ssh -T -o BatchMode=yes` or `docker exec -i` invocation streams the
+block over standard input. The destination writes a private temporary file,
+checks its byte count and atomically replaces the file (0600 in a 0700 directory).
+SSH uses `~/.local/share/agent-deck/identity/<session-id>/identity.md`.
+Docker uses `/tmp/agent-deck-identity-<session-id>/identity.md` on its tmpfs. The interactive launch keeps its own terminal. The
+developer message points to `$AGENTDECK_IDENTITY_FILE`. The model must
+read it. A failed transfer stops launch, including a sandbox fork. The
+destination needs Bash. Private SSH transfer requires non-interactive authentication and a writable remote home.
 Without `identity_append_file` and instruction files, the setting changes
 nothing.
 
-Keep secrets (tokens, passwords, keys) out of this file. SSH and sandboxed
-launches carry the appended text in their launch command, and so does a local
+Keep secrets (tokens, passwords, keys) out of this file. Non-Codex SSH and sandboxed
+launches carry the appended text in their launch command, and so does a local or SSH
 Codex session with `codex_identity_append = "inline"`. The text is then
 visible to other local users in `ps` and `/proc/<pid>/cmdline` for as long as
 the session runs, on a multi-user host whose `/proc` is not mounted with
@@ -168,7 +173,8 @@ after a grace period, and session deletion removes them immediately.
 
 SSH (`--ssh`) and Docker-sandboxed sessions get the block too. Their
 harness runs where the controller's file is not visible, so the launch
-command carries the block itself:
+command carries the block itself except for Codex with operator files,
+which uses the private transfer above.
 
 - claude, pi and omp get it as inline text, `--append-system-prompt "<block>"`
   (decoded by the remote/container shell from a single-line, shell-quoted
@@ -180,7 +186,7 @@ command carries the block itself:
   `config.toml` is not merged and is overridden for that spawn (use
   `--no-identity` for such a session). A sandbox mounts this host's codex
   home, so it merges as a local spawn does;
-- before the harness starts, the same command writes the file where the
+- for inline launches, the same command writes the file where the
   harness runs, atomically (temp file + `mv`), to
   `$XDG_RUNTIME_DIR/agent-deck/identity/<session-id>/identity.md` (falling
   back to `~/.local/share/agent-deck/identity/<session-id>/`, directory mode 0700, never the project
@@ -380,18 +386,18 @@ Standing instructions for this session from your operator, read from these files
   newline and tab (a CR of a CRLF file, escape sequences) and a leading BOM
   are dropped, so a file cannot break the launch command.
 - A file over 32 KB is not read; a one-line pointer names it.
-- A local codex session, by default (`codex_identity_append = "pointer"`),
+- A local or SSH Codex session by default and every sandboxed Codex session
   gets the instruction files through its identity file: the `-c` value only
   points at it, so the text is not in the process list and the budget below
   does not apply.
 - Where the block rides inline in the launch command with a budget (codex's
   `-c developer_instructions` with `codex_identity_append = "inline"`, and
-  every SSH or sandboxed launch, 8 KB as above), the files are fitted in
+  non-Codex SSH or sandboxed launches, 8 KB as above), the files are fitted in
   order: a file that does not fit is replaced
   by a one-line pointer, and a later, smaller file can still go in. For
   codex the budget counts the `developer_instructions` from your codex
   config that the override is merged with. When not even one pointer per
-  file fits (an SSH or sandboxed codex launch carries the block twice), one
+  file fits, one
   summary line names every file instead. When the block and your configured
   `developer_instructions` already fill the budget, the override stays
   exactly as without instruction files (so a session that started before
@@ -400,10 +406,10 @@ Standing instructions for this session from your operator, read from these files
   keeps every file up to the 32 KB limit in full. With instruction files
   the identity files are written owner-only (0600), so a private instruction
   file's text is never more readable in its copy. That does not cover the launch command: the
-  text inlined for a local codex session (and for any SSH or sandboxed
+  text inlined for a local or SSH codex session (and for a non-Codex SSH or sandboxed
   launch) is visible to other local users in `ps` and `/proc/<pid>/cmdline`
   on a multi-user host without `hidepid`, so keep secrets out of instruction
-  files. Over SSH and in a
+  files. For other tools over SSH and in a
   sandbox the controller's path does not exist where the harness runs, so
   the content travels inline within that budget and the pointer says the
   file is on the agent-deck host.

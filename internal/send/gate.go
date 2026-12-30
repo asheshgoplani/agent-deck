@@ -532,6 +532,7 @@ type gatedTransport interface {
 	SendKeysAndEnterCheckedGuarded(keys string, capture func() (string, error), check tmux.PostPasteCheck, before func() error) error
 	SendEnterChecked(before func() error) error
 	SendKeysChunkedChecked(content string, before func() error) error
+	SendDraftChecked(content string, before func() error) error
 	SendCtrlCChecked(before func() error) error
 }
 
@@ -1104,6 +1105,13 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		g.own = newOwnText(g.tool, trimmedLines(content), g.patterns, g.message)
 		if g.own != nil {
 			g.own.look = look
+			if g.tool == "pi" {
+				_, _, plain := tmux.PiInputRows(content)
+				g.own.piDivided = !plain
+				if !plain && (strings.ContainsAny(g.message, "│\t") || strings.Count(g.message, "\n") >= 12) {
+					return false, refuse(false, "cannot verify this message in a divided Pi input box")
+				}
+			}
 		}
 	}
 	if stage == stageEnter {
@@ -1536,6 +1544,47 @@ func (g *GatedPane) SendKeysChunkedChecked(content string, before func() error) 
 	})
 }
 
+// SendDraft pastes content as an unsent draft without pressing Enter, gated
+// immediately before paste-buffer and never degrading to unframed send-keys.
+func (g *GatedPane) SendDraft(content string) error {
+	return g.SendDraftChecked(content, nil)
+}
+
+// SendDraftChecked is SendDraft behind the caller's before hook too. Right
+// before paste-buffer runs on the pinned pane, it also proves the pane's live
+// foreground process group is the expected agent (and not a shell or proxy).
+func (g *GatedPane) SendDraftChecked(content string, before func() error) error {
+	t, err := g.transport()
+	if err != nil {
+		return err
+	}
+	g.begin(content)
+	return t.SendDraftChecked(content, func() error {
+		if before != nil {
+			if err := before(); err != nil {
+				return err
+			}
+		}
+		if err := g.judge(t, stageType); err != nil {
+			return err
+		}
+		fg, ok := t.(interface{ VerifyDraftForegroundAgent(string) error })
+		if !ok {
+			g.mu.Lock()
+			g.typed = 0
+			g.mu.Unlock()
+			return &InputBoundaryError{Typed: false, Reason: "transport cannot verify pane foreground process"}
+		}
+		if err := fg.VerifyDraftForegroundAgent(g.tool); err != nil {
+			g.mu.Lock()
+			g.typed = 0
+			g.mu.Unlock()
+			return &InputBoundaryError{Typed: false, Reason: err.Error()}
+		}
+		return nil
+	})
+}
+
 // SendCtrlC sends Ctrl+C, gated like a keystroke into the composer.
 func (g *GatedPane) SendCtrlC() error {
 	t, err := g.transport()
@@ -1616,6 +1665,15 @@ func (r rawTransport) SendKeysChunkedChecked(content string, before func() error
 		return err
 	}
 	return s.SendKeysChunked(content)
+}
+
+func (r rawTransport) SendDraftChecked(content string, before func() error) error {
+	if s, ok := r.raw.(interface {
+		SendDraftChecked(string, func() error) error
+	}); ok {
+		return s.SendDraftChecked(content, before)
+	}
+	return r.SendKeysChunkedChecked(content, before)
 }
 
 func (r rawTransport) SendCtrlCChecked(before func() error) error {

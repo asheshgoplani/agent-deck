@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -55,8 +56,10 @@ const (
 )
 
 type hookTransitionCandidate struct {
-	ToStatus  string
-	Timestamp time.Time
+	// ReceivedAt is the hook record's exact time (zero when it has none).
+	ReceivedAt time.Time
+	ToStatus   string
+	Timestamp  time.Time
 	// Event is the hook event behind the candidate (Stop, PermissionRequest,
 	// Notification, ...). Empty for candidates built without one.
 	Event string
@@ -69,6 +72,8 @@ type TransitionDaemon struct {
 	// needs input. Distinct from notifier above, which is parent-keyed and so
 	// cannot reach a top-level session. Opt-in via [notifications] desktop.
 	deskNotifier *desknotify.Notifier
+	// Only the long-running daemon can wait for a Read action.
+	readContext context.Context
 	// deskClientAttached, deskPlaySound and deskRunCommand are the
 	// [notifications] skip_attached query, sound player and command hook
 	// (#3628). nil means the real implementation; tests inject fakes.
@@ -121,6 +126,10 @@ type TransitionDaemon struct {
 	// same turn, not a stale-signal turn, so it must not be forced urgent and
 	// journaled again. nil-safe; see forgetJournaledTurnsOfRunning.
 	journaledRun map[string]map[string]string
+	// bootPanes is the last pane substate bootAttention captured per child
+	// (fresh_start.go), so a quiet boot costs one capture per bootPaneRecheck.
+	bootPanes map[string]bootPaneSample
+
 	// lastSelfTurn is the last turn emitTurn skipped per top-level conductor
 	// (issue #2481). Those turns are not journaled, so this is what tells a
 	// re-observation of the same turn from a new one.
@@ -324,6 +333,7 @@ func NewTransitionDaemon() *TransitionDaemon {
 }
 
 func (d *TransitionDaemon) Run(ctx context.Context) error {
+	d.readContext = ctx
 	d.ensureHookWatcher()
 	defer d.shutdown()
 
@@ -997,7 +1007,7 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 		// classifies the turn from the transcript and journals it once. A
 		// pending (unflushed) turn is picked up by recordTerminalTurns on the
 		// next poll, so skipping the edge here loses nothing.
-		_, _ = d.emitTurn(profile, inst, byID, from, to, time.Now(), true)
+		_, _ = d.emitTurnWith(profile, inst, byID, from, to, time.Now(), true, nil, hookStatuses[id])
 	}
 	// Issue #2806: an idle child whose process died; no turn, so not emitTurn.
 	d.confirmIdleExits(profile, byID, prev, statuses, notifyEnabled, time.Now())
@@ -1226,14 +1236,32 @@ func (d *TransitionDaemon) seedTurnBaseline(profile string, byID map[string]*Ins
 			continue
 		}
 		signal := d.turnSignal(inst)
-		if lastTo, lastHash, ok := d.notifier.lastNotifiedTurn(id); ok && (lastTo != to || lastHash != signal) &&
+		lastTo, lastHash, notified := d.notifier.lastNotifiedTurn(id)
+		told := ""
+		if signal == "" && strings.HasPrefix(lastHash, bootAttentionPrefix) {
+			// The last wake told a quiet boot's attention; its turn signal
+			// is still the empty one.
+			told, lastHash = d.restoreAttentionClear(inst, lastHash), ""
+		}
+		if notified && (lastTo != to || lastHash != signal) &&
 			!(attentionClass(lastTo) == attentionClass(to) && d.codexRunRecordCovers(inst, to)) {
 			// Changed while down: recordTerminalTurns notifies it once. A
 			// Codex record under a run signal never equals the hook signal
 			// (issue #2900): it is seeded when the hook holds nothing newer.
 			continue
 		}
-		seen[id] = to + "|" + signal
+		key := to + "|" + signal
+		if signal == "" {
+			key += untokenedSpawnKeyPart(inst)
+			// A quiet boot's menu or permission prompt (bootAttention) is
+			// seeded as told only when the last wake carried it.
+			attention := d.bootAttention(inst, to, nil, time.Now())
+			if notified && told != "" && ((attention != "" && d.adoptToldAttention(id, attention, told)) ||
+				(attention == "" && d.keepUnreadAttention(inst, told))) {
+				key += "|" + told
+			}
+		}
+		seen[id] = key
 	}
 }
 
@@ -1327,8 +1355,28 @@ func (d *TransitionDaemon) recordTerminalTurns(
 			signal = transitionEventOutputHash(inst)
 		}
 		key := to + "|" + signal
+		if signal == "" && pi == nil {
+			// A replacement spawn keeps the status and the empty signal of the
+			// boot before it: the spawn is part of the key, so the key that
+			// boot committed does not hide the replacement's first edge.
+			key += untokenedSpawnKeyPart(inst)
+			// A quiet boot keeps its status and its empty signal when a menu
+			// opens or a permission hook fires; what asks for an answer is
+			// part of the key, so the key the dropped boot committed does not
+			// hide it.
+			if attention := d.bootAttention(inst, to, hookStatuses[id], time.Now()); attention != "" {
+				key += "|" + attention
+			} else if s := d.bootPanes[id]; !s.clearAt.IsZero() {
+				d.notifier.markAttentionClear(id, s.since, s.clearAt)
+			}
+		}
 		previous, known := seen[id]
 		if known && previous == key {
+			continue
+		}
+		if known && strings.HasPrefix(previous, key+"|") {
+			// The menu or prompt the parent was told about is gone: no news.
+			seen[id] = key
 			continue
 		}
 		// NOTE ON A SUPPRESSION THAT WAS TRIED AND REMOVED. A first observation
@@ -1369,9 +1417,9 @@ func (d *TransitionDaemon) recordTerminalTurns(
 		// under the size signal and then again under the turn signal.
 		var ok bool
 		if pi != nil {
-			_, ok = d.emitTurnWith(profile, inst, byID, string(StatusRunning), to, time.Now(), false, pi)
+			_, ok = d.emitTurnWith(profile, inst, byID, string(StatusRunning), to, time.Now(), false, pi, hookStatuses[id])
 		} else {
-			_, ok = d.emitTurn(profile, inst, byID, string(StatusRunning), to, time.Now(), false)
+			_, ok = d.emitTurnWith(profile, inst, byID, string(StatusRunning), to, time.Now(), false, nil, hookStatuses[id])
 		}
 		if !ok {
 			continue
@@ -1388,6 +1436,7 @@ func (d *TransitionDaemon) recordTerminalTurns(
 	for id := range seen {
 		if _, ok := statuses[id]; !ok {
 			delete(seen, id)
+			delete(d.bootPanes, id)
 		}
 	}
 }
@@ -1425,7 +1474,7 @@ func (d *TransitionDaemon) recordOrphanedPiRuns(profile string, inst *Instance, 
 			at = time.Unix(0, o.TurnEndNS)
 		}
 		v := &piTurnVerdict{Signal: signal}
-		if _, ok := d.emitTurnWith(profile, inst, byID, string(StatusRunning), string(StatusWaiting), at, false, v); ok {
+		if _, ok := d.emitTurnWith(profile, inst, byID, string(StatusRunning), string(StatusWaiting), at, false, v, nil); ok {
 			next[signal] = true
 		}
 	}
@@ -1455,6 +1504,9 @@ func (d *TransitionDaemon) emitDoneSignals(profile string, byID map[string]*Inst
 			continue
 		}
 		sig, ok := d.doneSignalFor(profile, id, hs)
+		if !ok && hs.DoneStatus == "" {
+			sig, ok = byID[id].antigravityStopDone(profile, hs)
+		}
 		if !ok {
 			continue
 		}
@@ -1838,7 +1890,7 @@ func hookStatusFilePath(instanceID string) string {
 
 // HookTurnSeqSuffix names the file next to the hook file that holds the
 // instance's turn_seq as a decimal (#3012). The hook handler writes it on each
-// turn edge, under the status lock. It outlives <id>.json, which the TUI
+// turn edge, and a 0 at the first SessionStart, under the status lock. It outlives <id>.json, which the TUI
 // removes on every attach-return (ClearHookStatus); only the prune of a
 // deleted session's artifacts removes it.
 const HookTurnSeqSuffix = ".turnseq"
@@ -1883,6 +1935,42 @@ func readHookTurnSeq(instanceID string) uint64 {
 // package (the web overlay, issue #3603).
 func ReadHookStatusFile(instanceID string) *HookStatus {
 	return readHookStatusFile(instanceID)
+}
+
+// hookTurnSeqZero tells a turn_seq recorded as zero from the zero
+// readHookTurnSeq also returns for a count that is missing or unreadable.
+// readable is false when a file that holds the count cannot be read or parsed,
+// or holds a count above zero. zero needs the 0 the handler writes to
+// <id>.turnseq at SessionStart.
+func hookTurnSeqZero(instanceID string) (zero, readable bool) {
+	if data, err := readStatusFileNoFollow(hookStatusFilePath(instanceID)); err == nil {
+		var raw struct {
+			TurnSeq uint64 `json:"turn_seq"`
+		}
+		if json.Unmarshal(data, &raw) != nil || raw.TurnSeq != 0 {
+			return false, false
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, false
+	}
+	hooksDir := GetHooksDir()
+	for _, path := range []string{
+		filepath.Join(hooksDir, instanceID+HookTurnSeqSuffix),
+		filepath.Join(hooksDir, "sandbox", instanceID, instanceID+HookTurnSeqSuffix),
+	} {
+		data, err := readStatusFileNoFollow(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, false
+		}
+		if n, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64); err != nil || n != 0 {
+			return false, false
+		}
+		zero = true
+	}
+	return zero, true
 }
 
 func readHookStatusFile(instanceID string) *HookStatus {
@@ -2079,7 +2167,11 @@ func (d *TransitionDaemon) emitHookTransitionCandidates(
 		// for an interactive agent, so omitting it would miss most alerts.
 		d.notifyDesktopTransition(profile, inst, string(StatusRunning), to)
 
-		_, _ = d.emitTurn(profile, inst, byID, string(StatusRunning), to, candidate.Timestamp, false)
+		// The candidate's event goes along: the hook file it came from can
+		// hold a later event by now (an async SessionStart over a
+		// PermissionRequest), and the boot judges must still see it.
+		captured := &HookStatus{Status: candidate.ToStatus, Event: candidate.Event, UpdatedAt: candidate.Timestamp, ReceivedAt: candidate.ReceivedAt}
+		_, _ = d.emitTurnWith(profile, inst, byID, string(StatusRunning), to, candidate.Timestamp, false, nil, captured)
 	}
 }
 
@@ -2125,7 +2217,7 @@ func terminalHookTransitionCandidate(tool string, hs *HookStatus) (hookTransitio
 	case "claude", "antigravity":
 		// SessionStart is intentionally excluded (initial prompt isn't task completion).
 		if event == "stop" || event == "permissionrequest" || event == "notification" {
-			return hookTransitionCandidate{ToStatus: to, Timestamp: hs.UpdatedAt, Event: hs.Event}, true
+			return hookTransitionCandidate{ToStatus: to, Timestamp: hs.UpdatedAt, ReceivedAt: hs.ReceivedAt, Event: hs.Event}, true
 		}
 	case "codex":
 		if isCodexTerminalHookEvent(event) {
@@ -2255,7 +2347,7 @@ func (d *TransitionDaemon) notifyDesktopTransition(profile string, inst *Instanc
 		return
 	}
 	cfg := GetNotificationsSettings()
-	if !cfg.GetDesktopEnabled() {
+	if !cfg.GetDesktopEnabled() || (cfg.DesktopChildren != nil && !*cfg.DesktopChildren && inst.ParentSessionID != "") {
 		return
 	}
 	// Narrower than the parent-routing status set: see desknotify.ShouldNotify.
@@ -2305,9 +2397,20 @@ func (d *TransitionDaemon) notifyDesktopTransition(profile string, inst *Instanc
 	sound := cfg.SoundFor(toStatus)
 	soundCommand := append([]string(nil), cfg.SoundCommand...)
 	hookArgv := append([]string(nil), cfg.Command...)
+	skipArgv := append([]string(nil), cfg.SkipCommand...)
+	check := len(skipArgv) > 0 && skipArgv[0] != ""
+	banner := cfg.Banner == nil || *cfg.Banner
 	hints := desknotify.Hints{
 		AppName:  strings.TrimSpace(cfg.AppName),
 		Category: strings.TrimSpace(cfg.Category),
+	}
+	if banner && d.readContext != nil && len(cfg.ReadTerminal) > 0 && cfg.ReadTerminal[0] != "" {
+		hints.Read = &desknotify.ReadAction{
+			Terminal: append([]string(nil), cfg.ReadTerminal...), Profile: profile, ID: inst.ID,
+			TerminalFailed: func() {
+				sessionLog.Warn("desktop_read_terminal_start_failed", slog.String("setting", "notifications.read_terminal"))
+			},
+		}
 	}
 	if len(soundCommand) == 0 {
 		// No player configured: the notifier carries the sound as a hint.
@@ -2321,7 +2424,7 @@ func (d *TransitionDaemon) notifyDesktopTransition(profile string, inst *Instanc
 		Hints:        hints,
 	}
 	var event desknotify.Event
-	if len(hookArgv) > 0 {
+	if check || len(hookArgv) > 0 {
 		event = desknotify.Event{
 			ID:              inst.ID,
 			Title:           inst.Title,
@@ -2372,11 +2475,34 @@ func (d *TransitionDaemon) notifyDesktopTransition(profile string, inst *Instanc
 				return
 			}
 		}
-		if backend := d.deskNotifier.Notify(notif); backend != "" {
-			sessionLog.Debug("desktop_notification_sent",
-				slog.String("instance_id", instanceID),
-				slog.String("to_status", toStatus),
-				slog.String("backend", backend))
+		// Read once so both programs see exactly the same event. A failed
+		// or timed-out check must not suppress a genuine request for input.
+		var payload []byte
+		if check || len(hookArgv) > 0 {
+			event.Message = lastMessageForHook(inst)
+			var err error
+			payload, err = event.JSON()
+			if err != nil {
+				sessionLog.Warn("desktop_notification_command_payload_failed", slog.String("error", err.Error()))
+			} else if check {
+				if _, err := runCommand(skipArgv, payload); err == nil {
+					return
+				}
+			}
+		}
+		if banner {
+			notify := func(ctx context.Context) {
+				if backend := d.deskNotifier.NotifyContext(ctx, notif); backend != "" {
+					sessionLog.Debug("desktop_notification_sent", slog.String("instance_id", instanceID), slog.String("to_status", toStatus), slog.String("backend", backend))
+				}
+			}
+			if hints.Read != nil {
+				// Waiting for a click must not hold up the sound or command.
+				d.desktopWG.Add(1)
+				go func() { defer d.desktopWG.Done(); notify(d.readContext) }()
+			} else {
+				notify(context.Background())
+			}
 		}
 		if len(soundCommand) > 0 && sound != "" {
 			if err := playSound(soundCommand, sound); err != nil {
@@ -2385,15 +2511,7 @@ func (d *TransitionDaemon) notifyDesktopTransition(profile string, inst *Instanc
 					slog.String("error", err.Error()))
 			}
 		}
-		if len(hookArgv) > 0 {
-			event.Message = lastMessageForHook(inst)
-			payload, err := event.JSON()
-			if err != nil {
-				sessionLog.Warn("desktop_notification_command_payload_failed",
-					slog.String("instance_id", instanceID),
-					slog.String("error", err.Error()))
-				return
-			}
+		if len(hookArgv) > 0 && payload != nil {
 			res, err := runCommand(hookArgv, payload)
 			if err != nil {
 				sessionLog.Warn("desktop_notification_command_failed",

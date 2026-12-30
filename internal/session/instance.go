@@ -1,6 +1,8 @@
 package session
 
 import (
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -362,6 +364,7 @@ type Instance struct {
 	// before /fork, so status polling cannot adopt a sibling while the child's
 	// own conversation is still being created.
 	antigravityForkKnownIDs map[string]bool
+	antigravityForkLaunch   string
 	antigravityForkSentAt   time.Time // When /fork was sent; only newer conversations can be the child
 	// antigravitySyncMu serializes discovery and its tmux/SQLite writes, so a
 	// slower scan cannot publish an older binding after a newer one.
@@ -765,15 +768,19 @@ type Instance struct {
 
 	tmuxSession              *tmux.Session // Internal tmux session
 	conductorRecoveryWarning string        // protected by mu; latest spawn only
+	kickoffRun               string        // synchronous handoff under the spawn lock
 	firstMessageWarning      string        // protected by mu; latest spawn only (confirmFirstMessage)
 	// Database that last loaded or saved this instance. Restart bookkeeping must
 	// return to that profile instead of whichever database is process-global.
 	restartDB atomic.Pointer[statedb.StateDB]
 
+	// Only set during a same-account Claude refresh.
+	switchResume atomic.Pointer[claudeSwitchResume]
+
 	// One-shot prompt path claimed by cleanup at the end of this spawn.
 	spawnPromptPath atomic.Pointer[string]
-	// codexLaunch carries the staged state of the last Codex launch command
-	// built on this instance so wrapLaunchShell never re-parses command text.
+	// codexLaunch records the last Codex launch built on this instance, so
+	// appendSpawnPrompt never re-parses command text.
 	codexLaunch codexLaunchState
 
 	paneDeadExitStatusForTest func() (int, bool) // nil uses tmuxSession.PaneDeadExitStatus
@@ -800,7 +807,8 @@ type Instance struct {
 	// envPrelude is the last prefix buildEnvSourceCommand returned, so
 	// wrapExitToShell skips an exec in it (init_script) and strips the
 	// agent's launcher instead (issue #3767).
-	envPrelude string
+	envPrelude         string
+	remoteIdentityMode string // generated export for this launch, cleared alongside envPrelude
 
 	// Hook-based status detection (set by StatusFileWatcher from Claude Code hooks)
 	hookStatus    string // running, idle, waiting, dead (empty = no hook data)
@@ -1830,6 +1838,10 @@ func (i *Instance) start(fresh bool) (startErr error) {
 // startLocked requires a validated account and the instance spawn lock.
 // Transfer recovery holds that lock from the original stop through restart.
 func (i *Instance) startLocked(fresh bool) (startErr error) {
+	if _, ok := agentpaths.HomeOverride(); ok && (i.IsSSH() || i.IsSandboxed()) {
+		return fmt.Errorf("SSH and sandbox starts are not supported with AGENT_DECK_HOME yet")
+	}
+
 	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
 		return err
 	}
@@ -1920,9 +1932,12 @@ func (i *Instance) startLocked(fresh bool) (startErr error) {
 			i.logNoResume("fresh_session")
 			command = i.buildClaudeLaunchCommand(i.Command, "", fresh)
 		}
+		if plan := i.switchResume.Load(); plan != nil && !plan.built.Load() {
+			return fmt.Errorf("refusing to launch a different conversation during account refresh")
+		}
 	case i.Tool == "gemini":
 		command = i.buildGeminiCommand(i.Command)
-	case i.Tool == "antigravity":
+	case nativeAntigravityTool(i.Tool):
 		i.AntigravityStartedAt = time.Now().UnixMilli()
 		if i.IsForkAwaitingStart {
 			command = i.buildAntigravityLaunchCommand(i.consumeForkStartCommand())
@@ -2071,11 +2086,25 @@ func (i *Instance) startLocked(fresh bool) (startErr error) {
 	if antigravityTmuxFork {
 		i.captureAntigravityForkKnownConversations()
 	}
+	// Command preparation can take time. Recheck the pinned bytes at the
+	// spawn boundary, after scratch setup and any launch wrappers.
+	if plan := i.switchResume.Load(); plan != nil {
+		if plan.beforeSpawn != nil {
+			plan.beforeSpawn()
+		}
+		if !plan.built.Load() {
+			return fmt.Errorf("refusing an unverified launch during account refresh")
+		}
+		if err := plan.verifyLaunch(i); err != nil {
+			return fmt.Errorf("refusing to resume during account refresh: %w", err)
+		}
+	}
 	noteFreshStart(i, time.Now()) // #2954: before the spawn, so the daemon judges its boot
 	i.armTmuxDiagnosticRedaction()
 	i.dropInheritedEnv()
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
+		clearUntokenedStart(i.ID)
 		// #1580: persist the tmux-level failure so the preview / session show /
 		// lifecycle log can surface it instead of a bare "error".
 		i.recordTmuxStartFailure(diagnosticCommand, err)
@@ -2230,7 +2259,7 @@ func (i *Instance) startLocked(fresh bool) (startErr error) {
 
 // startMessageSender delivers StartWithMessage's message once the agent is
 // ready. Tests replace it to make the delivery fail.
-var startMessageSender = (*Instance).sendMessageWhenReady
+var startMessageSender = (*Instance).sendStartMessage
 
 // StartWithMessage starts the session and sends an initial message when ready
 // The message is sent synchronously after detecting the agent's prompt
@@ -2241,6 +2270,10 @@ var startMessageSender = (*Instance).sendMessageWhenReady
 // `launch -m "..."` racing with a poller-triggered Start() must not
 // produce two parallel tmux sessions.
 func (i *Instance) StartWithMessage(message string) (startErr error) {
+	if _, ok := agentpaths.HomeOverride(); ok && (i.IsSSH() || i.IsSandboxed()) {
+		return fmt.Errorf("SSH and sandbox starts are not supported with AGENT_DECK_HOME yet")
+	}
+
 	// Conductor with no explicit message: Start() records its own telemetry
 	// start error, so return before installing the defer below or a failed
 	// start would be recorded twice.
@@ -2382,7 +2415,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		}
 	case i.Tool == "gemini":
 		command = i.buildGeminiCommand(i.Command)
-	case i.Tool == "antigravity":
+	case nativeAntigravityTool(i.Tool):
 		if i.IsForkAwaitingStart {
 			command = i.buildAntigravityLaunchCommand(i.consumeForkStartCommand())
 			antigravityTmuxFork = true
@@ -2524,6 +2557,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	i.dropInheritedEnv()
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
+		clearUntokenedStart(i.ID)
 		// #1580: persist the tmux-level failure (sister path to Start()).
 		i.recordTmuxStartFailure(diagnosticCommand, err, message)
 		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err, message))
@@ -3040,7 +3074,20 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 						return nil
 					}
 				}
+				// An Antigravity menu (sign-in, workspace trust) blocks on
+				// the operator: waiting even once seen (#3624). Captured only
+				// when the session would otherwise read idle.
+				agyMenu := false
+				if i.tmuxSession != nil && i.tmuxSession.IsAcknowledged() && pass.IsAntigravityCompatible(i.Tool) {
+					open, stopped := i.antigravityMenuOnScreenLocked(pass)
+					if stopped {
+						return nil
+					}
+					agyMenu = open
+				}
 				switch {
+				case agyMenu:
+					i.Status = StatusWaiting
 				case foregroundBusy:
 					// Stop can arrive before Claude removes its live spinner.
 					// A fresh waiting hook cannot override that frame (#2502).
@@ -3256,6 +3303,12 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 		// even after the user has attached; keep surfacing that as running.
 		if i.Tool == "shell" && i.shellForegroundRunning(pass) {
 			i.Status = StatusRunning
+		} else if open, stopped := i.antigravityMenuOnScreenLocked(pass); stopped {
+			return nil
+		} else if open {
+			// An Antigravity menu (sign-in, workspace trust) blocks on
+			// the operator: waiting even once seen (#3624).
+			i.Status = StatusWaiting
 		} else {
 			i.Status = StatusIdle
 		}
@@ -3400,7 +3453,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// rate-limit it to reduce intermittent render/key handling stalls under load.
 	if syncMetadata && (i.Status == StatusRunning || i.Status == StatusWaiting) {
 		interval := i.sessionMetaSyncIntervalLocked(pass.IsClaudeCompatible(i.Tool), i.Tool == "gemini",
-			i.Tool == "antigravity", pass.IsCodexCompatible(i.Tool))
+			pass.IsAntigravityCompatible(i.Tool), pass.IsCodexCompatible(i.Tool))
 		if i.lastSessionMetaSync.IsZero() || time.Since(i.lastSessionMetaSync) >= interval {
 			i.lastSessionMetaSync = time.Now()
 
@@ -3432,7 +3485,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 
 			// Update Antigravity conversation ID tracking outside i.mu so disk
 			// and tmux reads do not stall render-path RLocks.
-			if i.Tool == "antigravity" {
+			if pass.IsAntigravityCompatible(i.Tool) {
 				i.mu.Unlock()
 				i.updateAntigravitySession(pass)
 				i.mu.Lock()

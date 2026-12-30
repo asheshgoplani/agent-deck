@@ -95,6 +95,18 @@ func cachedTmuxVersionRaw(bin string) (string, error) {
 		}
 	}
 
+	raw, err := probeTmuxVersionRaw(bin)
+	if err != nil {
+		return "", err
+	}
+	if current, ok := tmuxVersionCacheKey(bin); cacheOK && ok && current == key && parseTmuxVersion(raw) != "" {
+		writeTmuxVersionCache(path, key, raw)
+	}
+	return raw, nil
+}
+
+// probeTmuxVersionRaw also serves startup checks that must not write a cache.
+func probeTmuxVersionRaw(bin string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), executableVersionProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "-V") //nolint:gosec // G204/G702: a tmux executable from PATH or [tmux.binaries], fixed argv, no shell
@@ -108,11 +120,7 @@ func cachedTmuxVersionRaw(bin string) (string, error) {
 		}
 		return "", err
 	}
-	raw := strings.TrimSpace(string(out))
-	if current, ok := tmuxVersionCacheKey(bin); cacheOK && ok && current == key && parseTmuxVersion(raw) != "" {
-		writeTmuxVersionCache(path, key, raw)
-	}
-	return raw, nil
+	return strings.TrimSpace(string(out)), nil
 }
 
 // writeTmuxVersionCache records key's answer. Best-effort: a failed write

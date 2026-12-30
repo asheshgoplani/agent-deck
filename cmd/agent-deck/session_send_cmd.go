@@ -108,10 +108,12 @@ func handleSessionSend(profile string, args []string) {
 	streamToolBudget := fs.Int("stream-tool-budget", 3, "Tool-event budget for text flush in --stream mode")
 	codexComposerFallback := fs.Bool("codex-composer-fallback", false, "Codex only: when the session's Codex identity is provably unavailable (fresh composer, rollout re-created after the trust prompt), send through the verified composer path instead of refusing. Never used for --json --wait; every other acceptance error still refuses")
 	queue := fs.Bool("queue", false, "Return at once with a send_id; a background worker delivers when the target is idle, at most once; every send ends landed, failed or settled with a reason (see session send-status)")
+	kickoffRun := fs.String("queue-kickoff-run", "", "Internal: restrict a queued kickoff to its original launch")
 	queueWorker := fs.Bool("queue-worker", false, "Internal: deliver a durable queued send directly")
 	ignoreBudget := fs.Bool("ignore-budget", false, ignoreBudgetFlagHelp)
 	noTag := fs.Bool("no-tag", false, "Do not prefix the [agent-deck from:<id>] envelope a send from inside a session gets by default ([send] tag_sends)")
 	requireInputPrompt := fs.Bool("require-input-prompt", false, "Refuse with menu_open unless an input prompt is visible immediately before each keystroke batch")
+	requireDraftComposer := fs.Bool("require-draft-composer", false, "With --draft: refuse unless the target has a verified draft-capable agent composer, its live foreground process is that agent, and paste framed only")
 	sourceFlag := fs.String("source", "", sendSourceFlagHelp)
 	idempotencyKey := fs.String("idempotency-key", "", idempotencyKeyFlagHelp)
 	messageSHA256 := fs.String("message-sha256", "", "Refuse the send unless the message (trailing newlines trimmed) has this lowercase hex sha256; guards a message read from stdin over a link that can drop mid-upload")
@@ -200,6 +202,11 @@ func handleSessionSend(profile string, args []string) {
 		exitCLI(1)
 	}
 
+	if *requireDraftComposer && !*draft {
+		out.Error("--require-draft-composer requires --draft", ErrCodeInvalidOperation)
+		exitCLI(2)
+	}
+
 	// #1578: --defer-if-busy holds delivery until the target is turn-finished;
 	// --no-wait fires immediately. They are opposites.
 	if *deferIfBusy && *noWait {
@@ -271,6 +278,13 @@ func handleSessionSend(profile string, args []string) {
 		}
 		exitCLI(1)
 		return // unreachable, satisfies staticcheck SA5011
+	}
+	if *queueWorker && *kickoffRun != "" {
+		if why := inst.KickoffHold(*kickoffRun); why != "" {
+			out.Error(why+"; first message not sent", ErrCodeInvalidOperation)
+			exitCLI(1)
+			return
+		}
 	}
 	if fire != nil {
 		fire.sessionID = inst.ID
@@ -410,6 +424,19 @@ func handleSessionSend(profile string, args []string) {
 		exitCLI(1)
 	}
 
+	// --require-draft-composer (cross-host forwarded output): refuse targets
+	// without a verified multiline agent composer before waiting or touching
+	// the pane so untrusted text can never execute newlines as commands.
+	if *requireDraftComposer && !session.SupportsDraftComposer(inst.Tool) {
+		fire.skip()
+		out.ErrorWithData(
+			fmt.Sprintf("target session '%s' (%s) has no verified draft composer; refusing --require-draft-composer", inst.Title, inst.Tool),
+			ErrCodeDeliveryFailed,
+			map[string]interface{}{"delivery": deliveryComposerBlocked, "untyped": true},
+		)
+		exitCLI(2)
+	}
+
 	if shouldSkipConductorHeartbeatSend(inst, message) {
 		fire.skip()
 		out.Success(fmt.Sprintf("Skipped heartbeat for '%s'", inst.Title), map[string]interface{}{
@@ -477,8 +504,7 @@ func handleSessionSend(profile string, args []string) {
 		if acceptanceGuard != nil {
 			acceptanceGuard.Release()
 		}
-		res := sendDeliveryResult{delivery: delivery, untyped: true}
-		extra := res.jsonFields()
+		res, extra := untypedSendFailure(delivery)
 		extra["session_id"] = inst.ID
 		extra["session_title"] = inst.Title
 		out.ErrorWithData(msg, code, extra)
@@ -690,19 +716,26 @@ func handleSessionSend(profile string, args []string) {
 	// user review and submit manually.
 	if *draft {
 		fire.skip() // a pre-fill is not a fire
-		if *requireInputPrompt {
+		if *requireInputPrompt || *requireDraftComposer {
 			lock, err := session.AcquireSendLock(inst.ID, sendTargetLockWait)
 			if err != nil {
-				out.ErrorWithData(fmt.Sprintf("cannot guard draft: %v", err), ErrCodeDeliveryFailed, map[string]interface{}{"delivery": deliveryTargetBusy})
+				out.ErrorWithData(fmt.Sprintf("cannot guard draft: %v", err), ErrCodeDeliveryFailed, map[string]interface{}{"delivery": deliveryTargetBusy, "untyped": true})
 				exitCLI(1)
 			}
 			defer lock.Release()
 		}
 		draftTarget := newDraftTarget(tmuxSess, inst.Tool, *requireInputPrompt)
-		if err := executeDraft(draftTarget, message); err != nil {
+		var draftErr error
+		if *requireDraftComposer {
+			draftErr = executeStrictDraft(draftTarget, message)
+		} else {
+			draftErr = executeDraft(draftTarget, message)
+		}
+		if draftErr != nil {
+			err := draftErr
 			if guard, ok := draftTarget.(*promptGuardTarget); ok && guard.refused {
 				out.ErrorWithData(fmt.Sprintf("message not submitted to '%s': %v", inst.Title, err), ErrCodeDeliveryFailed,
-					map[string]interface{}{"delivery": deliveryMenuOpen})
+					map[string]interface{}{"delivery": deliveryMenuOpen, "untyped": guard.typedBatches == 0})
 				exitCLI(1)
 			}
 			var refused *send.InputBoundaryError
@@ -738,6 +771,9 @@ func handleSessionSend(profile string, args []string) {
 	// Both modes run the composer-draft guard (issue #1409) and submit
 	// verification with a machine-checkable delivery status (issue #1413).
 	tun := sendTuning(*noWait, *requireInputPrompt)
+	if *queueWorker && *kickoffRun != "" {
+		tun.kickoffHold = func(string) string { return inst.KickoffHold(*kickoffRun) }
+	}
 	// Named as the origin if this send's text is ever left in the target's
 	// input box (see describeBlockedComposer).
 	tun.residueSender = residueSenderFor(senderID, *noTag, *queueWorker)
@@ -1612,6 +1648,7 @@ func (r sendDeliveryResult) jsonFields() map[string]interface{} {
 // pipeline (preflight barrier, composer-draft guard, verification loop) so
 // tests can shrink them and production paths share one definition.
 type sendExecTuning struct {
+	kickoffHold        func(string) string
 	requireInputPrompt bool
 	// guardTypedLegOnly lets a guarded send take the Claude messaging
 	// socket when send_transport selects it (issue #3389): the guard then
@@ -1734,7 +1771,11 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 	// retry, goes through the input gate: one pinned pane, captured and
 	// judged immediately before each batch (send.Gated, PR #3619). The
 	// readiness wait that ran before this function can be 300 ms old.
-	target = session.GatedPane(target, tool)
+	gate := session.GatedPane(target, tool)
+	if tun.kickoffHold != nil {
+		gate.SetHold(tun.kickoffHold)
+	}
+	target = gate
 	if tun.requireInputPrompt {
 		guard := &promptGuardTarget{sendRetryTarget: target, tool: tool}
 		target = guard
@@ -1887,9 +1928,21 @@ func newDraftTarget(tmuxSess sendRetryTarget, tool string, guarded bool) draftSe
 	return gated
 }
 
-// executeDraft pre-fills the prompt without pressing Enter.
+// executeDraft pre-fills the prompt without pressing Enter for ordinary local
+// `--draft` sends, keeping SendKeysChunked behaviour unchanged.
 func executeDraft(target draftSender, message string) error {
 	return target.SendKeysChunked(message)
+}
+
+// executeStrictDraft pre-fills the prompt for `--draft --require-draft-composer`
+// through SendDraft (framed paste-buffer only, live foreground agent check
+// right before paste, never degrading to unframed send-keys -l).
+func executeStrictDraft(target draftSender, message string) error {
+	strict, ok := target.(interface{ SendDraft(string) error })
+	if !ok {
+		return &send.InputBoundaryError{Typed: false, Reason: "target does not support verified draft paste"}
+	}
+	return strict.SendDraft(message)
 }
 
 // noWaitSendOptions returns the verification-loop options used by the
@@ -2369,6 +2422,15 @@ func queueReadyLimit(worker bool, timeout time.Duration) time.Duration {
 		return min(timeout, limit)
 	}
 	return limit
+}
+
+func untypedSendFailure(delivery string) (sendDeliveryResult, map[string]interface{}) {
+	res := sendDeliveryResult{delivery: delivery, untyped: true}
+	fields := res.jsonFields()
+	if delivery == deliveryMenuOpen {
+		fields["untyped"] = true
+	}
+	return res, fields
 }
 
 // readyFailure is how `session send` reports a failed readiness wait. Both

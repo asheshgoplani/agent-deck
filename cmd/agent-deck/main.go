@@ -489,6 +489,10 @@ func execSelfRestart(w io.Writer, settings session.TmuxSettings, exe string, han
 }
 
 func main() {
+	if err := prepareCustomHome(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	processStart := time.Now() // tui.first_frame start (optiming); one clock read
 	// #3412: before any goroutine starts, so os.Stderr is only reassigned
 	// while main is the only goroutine. A no-op off macOS.
@@ -3131,11 +3135,12 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 	}
 
 	// Validate the selected slot before account-dependent loadout or registration.
+	var accountNote string
 	newInstance.Account = selectedAccount
 	// #2895: no --account or AGENTDECK_ACCOUNT → [claude].default_account.
 	// Not for --ssh: the slot names a config_dir on this machine.
 	if newInstance.Account == "" && *sshHost == "" {
-		newInstance.Account = defaultCLIAccountSlot(newInstance, parentInstance)
+		newInstance.Account, accountNote = defaultCLIAccountSlot(newInstance, parentInstance, instances)
 	}
 	if err := newInstance.ValidateAccount(); err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
@@ -3393,6 +3398,13 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 		// Say so explicitly rather than leaving a caller to infer it from
 		// the absence of any start-related field.
 		"started": false,
+	}
+	if accountNote != "" {
+		jsonData["account_note"] = accountNote
+		jsonData["account"] = newInstance.Account
+		if !*jsonOutput && !quietMode {
+			printAccountChoice(newInstance.Account, accountNote)
+		}
 	}
 	if sessionCommandInput != "" {
 		jsonData["command"] = sessionCommandInput
@@ -4089,7 +4101,7 @@ func handleRemove(profile string, args []string) {
 	// before this short-lived CLI exits — otherwise SIGHUP-immune claude
 	// processes survive as orphans (issue #59, v1.7.68).
 	saveStoppedBeforeRemoval(storage, inst)
-	stopErr := inst.KillAndWait()
+	stopErr := killWithCLINotice(inst, true)
 	if stopErr != nil {
 		// Only warn if the session actually existed (ignore "not found" errors)
 		if inst.Exists() && !*jsonOutput {

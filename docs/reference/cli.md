@@ -4953,8 +4953,12 @@ Options:
   -q	Quiet mode: nothing on a confirmed delivery; one stderr line when delivery is unconfirmed or queued; errors as usual
   -queue
     	Return at once with a send_id; a background worker delivers when the target is idle, at most once; every send ends landed, failed or settled with a reason (see session send-status)
+  -queue-kickoff-run string
+    	Internal: restrict a queued kickoff to its original launch
   -queue-worker
     	Internal: deliver a durable queued send directly
+  -require-draft-composer
+    	With --draft: refuse unless the target has a verified draft-capable agent composer, its live foreground process is that agent, and paste framed only
   -require-input-prompt
     	Refuse with menu_open unless an input prompt is visible immediately before each keystroke batch
   -source string

@@ -1,6 +1,6 @@
 // Package harness provides a behavioral evaluator sandbox for agent-deck.
 //
-// The harness builds the agent-deck binary once per test package, then spawns
+// The harness builds the agent-deck binary once per go test run, then spawns
 // it under a scratch HOME with an isolated tmux socket and stub shims on PATH
 // (gh, etc.). Tests drive the binary via PTY or CLI args and assert on what a
 // human would see — stdout timing, tmux display state, recorded shim calls.
@@ -27,8 +27,7 @@ type Sandbox struct {
 	// agent-deck's state dir. Cleaned up on test exit.
 	Home string
 
-	// BinPath is the full path to the agent-deck binary built for this
-	// package (shared across tests in the package via buildOnce).
+	// BinPath is the full path to the agent-deck binary built for this run.
 	BinPath string
 
 	// ShimDir is on PATH ahead of /usr/bin, housing executable shims
@@ -164,46 +163,37 @@ var (
 	buildErr  error
 )
 
-// buildAgentDeck compiles cmd/agent-deck once per test binary and returns
-// the path. Reused across tests in the same package.
 func buildAgentDeck() (string, error) {
 	buildOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "agent-deck-eval-bin-")
-		if err != nil {
-			buildErr = fmt.Errorf("tempdir: %w", err)
-			return
-		}
-		// Record the temp dir before the build so RemoveBuildArtifacts can
-		// reap it even if the build below fails (buildBin stays empty then).
-		buildDir = dir
-		out := filepath.Join(dir, "agent-deck")
-
 		root, err := repoRoot()
 		if err != nil {
 			buildErr = err
 			return
 		}
-		cmd := exec.Command("go", "build", "-o", out, "./cmd/agent-deck")
-		cmd.Dir = root
-		cmd.Env = os.Environ()
-		if b, err := cmd.CombinedOutput(); err != nil {
-			buildErr = fmt.Errorf("go build: %v\n%s", err, string(b))
+		build := func(out string) error {
+			cmd := exec.Command("go", "build", "-o", out, "./cmd/agent-deck")
+			cmd.Dir = root
+			if b, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("go build: %w\n%s", err, b)
+			}
+			return nil
+		}
+		if dir := goTestWorkDir(); dir != "" {
+			buildBin, buildErr = sharedBinary(dir, build)
 			return
 		}
-		buildBin = out
+		// Standalone test binaries do not have a go test work directory.
+		buildDir, buildErr = os.MkdirTemp("", "agent-deck-eval-bin-")
+		if buildErr == nil {
+			buildBin = filepath.Join(buildDir, "agent-deck")
+			buildErr = build(buildBin)
+		}
 	})
 	return buildBin, buildErr
 }
 
-// RemoveBuildArtifacts deletes the shared binary build directory created by
-// buildAgentDeck (the agent-deck-eval-bin-* temp dir, ~15 MB). The binary is
-// built once per test binary via buildOnce and must outlive every individual
-// test, so it cannot be released with t.Cleanup — eval test packages call this
-// from TestMain after m.Run() instead. No-op when no build happened.
-//
-// Keyed on buildDir (set the moment the temp dir is created), not buildBin, so
-// a build that fails after MkdirTemp but before producing the binary still gets
-// its temp dir reaped instead of leaking.
+// RemoveBuildArtifacts releases only the standalone fallback. The go command
+// owns the shared directory until every package in the run has exited.
 func RemoveBuildArtifacts() {
 	if buildDir != "" {
 		_ = os.RemoveAll(buildDir)

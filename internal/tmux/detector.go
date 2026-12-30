@@ -201,7 +201,7 @@ func antigravityMenuAfterFooter(content string) bool {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		if antigravityMenuRow.MatchString(line) {
+		if antigravityMenuRow.MatchString(line) || agySelection.MatchString(strings.TrimSpace(line)) {
 			return true
 		}
 		if seen++; seen >= 3 {
@@ -225,7 +225,18 @@ func WithoutAntigravityTasks(content string) string {
 // one in the last rows with no composer frame drawn below it. The send
 // path's input boundary asks it just before the paste and the Enter.
 func AntigravityMenuOpen(content string) bool {
-	content = StripANSI(content)
+	possible, _ := antigravityMenuState(StripANSI(content))
+	return possible
+}
+
+// A partial redraw is enough to block a send. Only a complete menu can
+// tell the user that Antigravity is waiting for a choice.
+func antigravityMenuState(content string) (possible, complete bool) {
+	possible = antigravityMenuCue(content)
+	return possible, possible && antigravityMenuChoices(content)
+}
+
+func antigravityMenuCue(content string) bool {
 	if antigravityMenuAfterFooter(content) {
 		return true
 	}

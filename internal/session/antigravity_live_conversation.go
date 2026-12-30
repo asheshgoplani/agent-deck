@@ -212,7 +212,7 @@ func (i *Instance) LiveAntigravityConversationID() string {
 }
 
 func (i *Instance) liveAntigravityConversationID(pass *StatusUpdatePass) string {
-	if i == nil || i.Tool != "antigravity" || i.SSHHost != "" || i.IsSandboxed() || i.tmuxSession == nil {
+	if i == nil || !pass.IsAntigravityCompatible(i.Tool) || i.SSHHost != "" || i.IsSandboxed() || i.tmuxSession == nil {
 		return ""
 	}
 	allowedDirs := i.antigravityPresenceLockDirs()

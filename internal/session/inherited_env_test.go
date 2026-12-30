@@ -483,7 +483,15 @@ func TestInheritedEnv_LaunchTokenOfAnotherSession(t *testing.T) {
 		t.Run(tool, func(t *testing.T) {
 			rig := newLaunchEnvRigOn(t, "bash", "clean", tool, server)
 			launchBoth(t, rig, func(t *testing.T, inst *Instance, env map[string]string) {
-				requireNoForeign(t, env, LaunchTokenEnv, "CLAUDE_JOB_DIR")
+				requireNoForeign(t, env, "CLAUDE_JOB_DIR")
+				if tool == "antigravity" {
+					// Local Antigravity hooks now receive this launch's own token.
+					current, ok := currentLaunchToken(inst.ID)
+					require.True(t, ok)
+					require.True(t, env[LaunchTokenEnv] == current && current != server[LaunchTokenEnv], "expected only this launch's token")
+				} else {
+					requireNoForeign(t, env, LaunchTokenEnv)
+				}
 				require.Equal(t, inst.ID, env["AGENTDECK_INSTANCE_ID"])
 			})
 		})
