@@ -47,4 +47,4 @@ SESSIONS                                                               │ PREVI
                                                                        │
                                                                        │
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-Session:  Enter  Attach  n/N  New/Quick  g  Group  R  Restart  c  Copy  V  Copy pane  x  Send │  r  Rename  M  Move  d  Delete  D  Close  ↑↓ Nav │ +/- Move │ / Search │ G Global │ S Settings │ q Quit
+Remote:  Enter  Toggle  R  Retry  n/N  New/Quick  g  Group                                                           ↑↓ Nav │ +/- Move │ / Search │ G Global │ S Settings │ ? Help │ Z Report │ q Quit

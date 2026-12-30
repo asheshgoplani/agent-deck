@@ -51,7 +51,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/web"
 )
 
-var Version = "1.16.46" // overridden at build time via -ldflags "-X main.Version=..."
+var Version = "1.16.48" // overridden at build time via -ldflags "-X main.Version=..."
 
 // BuildDate is the build day, set by release and make builds with
 // -ldflags "-X main.BuildDate=...". Empty falls back to the vcs.time the Go
@@ -489,6 +489,10 @@ func execSelfRestart(w io.Writer, settings session.TmuxSettings, exe string, han
 }
 
 func main() {
+	if err := prepareCustomHome(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	processStart := time.Now() // tui.first_frame start (optiming); one clock read
 	// #3412: before any goroutine starts, so os.Stderr is only reassigned
 	// while main is the only goroutine. A no-op off macOS.
@@ -1231,14 +1235,11 @@ func main() {
 		session.KillSSHProcesses()
 		finalizeUndoableDeletesOnSignal()
 		// Close control-mode pipes so their tmux clients detach cleanly instead
-		// of orphaning. PipeManager.Close drives the staged EOF teardown, which
-		// avoids the signal-driven detach that races tmux/tmux#4980. The clean
-		// in-app quit path already does this via performFinalShutdown; the
-		// signal path must too, or the clients leak (killStaleControlClients
+		// of orphaning, or aborting the tmux server (#3783). The clean in-app
+		// quit path already does this via performFinalShutdown; the signal
+		// path must too, or the clients leak (killStaleControlClients
 		// only sweeps them up on a later Connect).
-		if pm := tmux.GetPipeManager(); pm != nil {
-			pm.Close()
-		}
+		tmux.CloseControlClients()
 		if db := statedb.GetGlobal(); db != nil {
 			_ = db.ResignPrimary()
 			_ = db.ReleaseAllClaims()
@@ -1609,7 +1610,9 @@ func main() {
 			startHeadlessAutoInstall(watchCtx)
 			startHeadlessTimerRepoint(watchCtx)
 			startHeadlessSelfRestart(watchCtx, server.Idle)
-			if err := server.Start(); err != nil {
+			err := server.Start()
+			tmux.CloseControlClients()
+			if err != nil {
 				logging.ForComponent(logging.CompWeb).Error("web_server_error",
 					slog.String("error", err.Error()))
 				fmt.Fprintf(os.Stderr, "Error: web server: %v\n", err)
@@ -1766,6 +1769,10 @@ func main() {
 		})
 	}, p.Run)
 	tuiRunning.Store(false)
+	// Every way out of the TUI ends here, also a signal Bubble Tea took itself
+	// or a run error, which skip performFinalShutdown. A return, an exit and
+	// the in-place restart below would all drop open control clients at once.
+	tmux.CloseControlClients()
 	stderrNotRestored := reportStderrRestoreError(os.Stderr, stderrRestoreErr)
 	printDeferredInstallNotice()
 	homeModel.CloseTelemetryAfterRun(runErr)
@@ -1821,8 +1828,8 @@ var headlessAutoUpdateSuppressed = update.AutoUpdateSuppressed
 // closes with the exec; Go listeners set SO_REUSEADDR). Nothing is shut
 // down first on purpose: a graceful Shutdown would return Start() and
 // race main's exit against the exec, while the exec itself is atomic
-// from the kernel's point of view. Open event streams reconnect from the
-// browser. Off with [updates].auto_restart = false, for Homebrew-managed
+// from the kernel's point of view. Only the tmux control clients leave
+// first (restartHeadless). Open event streams reconnect from the browser. Off with [updates].auto_restart = false, for Homebrew-managed
 // binaries (brew owns those), and under AGENTDECK_SKIP_UPDATE_CHECK.
 func startHeadlessSelfRestart(ctx context.Context, idle func() bool) {
 	webLog := logging.ForComponent(logging.CompWeb)
@@ -1842,9 +1849,26 @@ func startHeadlessSelfRestart(ctx context.Context, idle func() bool) {
 		Exe:            exe,
 		RunningVersion: Version,
 		Idle:           idle,
+		Restart:        restartHeadless,
 		Log:            webLog,
 	}
 	go w.Run(ctx)
+}
+
+// headlessExecSelf is a seam over update.ExecSelf for tests.
+var headlessExecSelf = update.ExecSelf
+
+// restartHeadless replaces this process with exe. The exec closes the stdin of
+// every tmux control client at the same moment, which can abort the tmux
+// server and all its sessions (#3783), so they leave first, within a fixed
+// limit. If the exec fails the server keeps running and may open them again.
+func restartHeadless(exe string) error {
+	if err := update.CheckExecutable(exe); err != nil {
+		return err
+	}
+	reopen := tmux.CloseControlClients()
+	defer reopen()
+	return headlessExecSelf(exe, nil)
 }
 
 // startHeadlessAutoInstall makes `web --no-tui` install a release that
@@ -3111,11 +3135,12 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 	}
 
 	// Validate the selected slot before account-dependent loadout or registration.
+	var accountNote string
 	newInstance.Account = selectedAccount
 	// #2895: no --account or AGENTDECK_ACCOUNT → [claude].default_account.
 	// Not for --ssh: the slot names a config_dir on this machine.
 	if newInstance.Account == "" && *sshHost == "" {
-		newInstance.Account = defaultCLIAccountSlot(newInstance, parentInstance)
+		newInstance.Account, accountNote = defaultCLIAccountSlot(newInstance, parentInstance, instances)
 	}
 	if err := newInstance.ValidateAccount(); err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
@@ -3374,6 +3399,13 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 		// the absence of any start-related field.
 		"started": false,
 	}
+	if accountNote != "" {
+		jsonData["account_note"] = accountNote
+		jsonData["account"] = newInstance.Account
+		if !*jsonOutput && !quietMode {
+			printAccountChoice(newInstance.Account, accountNote)
+		}
+	}
 	if sessionCommandInput != "" {
 		jsonData["command"] = sessionCommandInput
 		jsonData["resolved_command"] = newInstance.Command
@@ -3497,8 +3529,18 @@ func handleList(profile string, args []string) {
 		fmt.Printf("Error: %v\n", err)
 		exitCLI(1)
 	} else if ok {
+		release, _ := beginStatusPoll(profile, false, true)
+		defer release()
 		handleListSync(profile, *includeSuperseded, opts)
 		return
+	}
+	if !*allProfiles || *jsonOutput {
+		release, live := beginStatusPoll(profile, *allProfiles, false)
+		defer release()
+		if !live {
+			printStoredList(profile, *allProfiles, *includeSuperseded, *noArchived, *jsonOutput, false)
+			return
+		}
 	}
 
 	if *allProfiles {
@@ -3519,6 +3561,8 @@ func handleList(profile string, args []string) {
 		exitCLI(1)
 	}
 
+	// Keep hidden parents only for supervision, never for displayed parent paths.
+	profileRows := instances
 	if !*includeSuperseded {
 		instances = defaultListInstances(instances)
 	}
@@ -3549,7 +3593,7 @@ func handleList(profile string, args []string) {
 		session.PrefetchListInventory(instances)
 		refresh, cached := session.CLIStatusCandidates(instances)
 		session.RefreshInstancesForCLIStatus(refresh)
-		output, err := buildListJSONRows(storage.Profile(), instances, all, cached, core.ReadStatusStamps(storage))
+		output, err := buildListJSONRowsWithVoice(storage.Profile(), instances, all, profileRows, cached, core.ReadStatusStamps(storage), core.CurrentVoiceState())
 		statusElapsed := time.Since(statusStarted)
 		tmuxCalls := tmux.SubprocessStarts() - tmuxBefore
 		// #2331: this status pass is the one thing both the poll (`list
@@ -3638,10 +3682,10 @@ func buildListJSONStamped(profileName string, instances []*session.Instance, cac
 // profile's rows (`list --no-archived`): instances are the rows listed, all the full set
 // their parent paths are recovered from.
 func buildListJSONRows(profileName string, instances, all []*session.Instance, cached map[*session.Instance]bool, stamps map[string]statedb.StatusStamp) ([]byte, error) {
-	return buildListJSONRowsWithVoice(profileName, instances, all, cached, stamps, core.CurrentVoiceState())
+	return buildListJSONRowsWithVoice(profileName, instances, all, all, cached, stamps, core.CurrentVoiceState())
 }
 
-func buildListJSONRowsWithVoice(profileName string, instances, all []*session.Instance, cached map[*session.Instance]bool, stamps map[string]statedb.StatusStamp, voiceState *voicestate.State) ([]byte, error) {
+func buildListJSONRowsWithVoice(profileName string, instances, all, profileRows []*session.Instance, cached map[*session.Instance]bool, stamps map[string]statedb.StatusStamp, voiceState *voicestate.State) ([]byte, error) {
 	type sessionJSON struct {
 		ID                string `json:"id"`
 		ParentSessionID   string `json:"parent_session_id,omitempty"`
@@ -3717,6 +3761,11 @@ func buildListJSONRowsWithVoice(profileName string, instances, all []*session.In
 		// ConductorName: see core.SessionRow (absent for non-conductors).
 		ConductorName string `json:"conductor_name,omitempty"`
 
+		// SupervisedBy is the conductor whose heartbeat counts this session
+		// (session.ConductorSupervision); the conductor bridge matches on
+		// it. Absent for conductors and when no conductor supervises it.
+		SupervisedBy string `json:"supervised_by,omitempty"`
+
 		// VoiceTarget: see core.SessionRow (true on the single row holding the voice mic; absent otherwise).
 		VoiceTarget bool `json:"voice_target,omitempty"`
 	}
@@ -3724,6 +3773,7 @@ func buildListJSONRowsWithVoice(profileName string, instances, all []*session.In
 	transcripts := session.ListedTranscriptPaths(instances)
 	viewers := session.ViewersByTmuxSession(context.Background(), instances)
 	voiceTarget := core.VoiceTargetInstance(voiceState, profileName, instances)
+	supervision := session.NewConductorSupervision(profileRows)
 	var pass session.StatusUpdatePass
 	for i, inst := range instances {
 		// Listings need live status, not native-session discovery. Persisted
@@ -3779,6 +3829,7 @@ func buildListJSONRowsWithVoice(profileName string, instances, all []*session.In
 			LastAccessedAt:    formatLastAccessedAt(inst),
 			IntendedSwitch:    inst.ActiveIntendedSwitchJSON(time.Now()),
 			ConductorName:     inst.ListedConductorName(),
+			SupervisedBy:      supervision.ListedSupervisor(inst),
 			VoiceTarget:       voiceTarget != nil && inst == voiceTarget,
 		}
 		sj.WaitingSince = core.ListedWaitingSince(sj.Status, inst.ID, stamps, inst.DisplayLastActivityTime())
@@ -3812,13 +3863,13 @@ func buildListJSONRowsWithVoice(profileName string, instances, all []*session.In
 // listProfileJSONRows is one profile's `list --json` rows (status pass
 // included), split into the array elements so `list --all --json` can join
 // the profiles into one array.
-func listProfileJSONRows(storage *session.Storage, profileName string, instances, all []*session.Instance, voiceState *voicestate.State) ([]json.RawMessage, error) {
+func listProfileJSONRows(storage *session.Storage, profileName string, instances, all, profileRows []*session.Instance, voiceState *voicestate.State) ([]json.RawMessage, error) {
 	started := time.Now()
 	tmuxBefore := tmux.SubprocessStarts()
 	session.PrefetchListInventory(instances)
 	refresh, cached := session.CLIStatusCandidates(instances)
 	session.RefreshInstancesForCLIStatus(refresh)
-	output, err := buildListJSONRowsWithVoice(profileName, instances, all, cached, core.ReadStatusStamps(storage), voiceState)
+	output, err := buildListJSONRowsWithVoice(profileName, instances, all, profileRows, cached, core.ReadStatusStamps(storage), voiceState)
 	// Recorded like the single-profile pass and the registry's (#2331).
 	health.RecordStatusPass(time.Since(started), len(instances), tmux.SubprocessStarts()-tmuxBefore)
 	if err != nil {
@@ -3852,10 +3903,11 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 		voiceState := core.CurrentVoiceState()
 
 		type loadedProfile struct {
-			storage   *session.Storage
-			name      string
-			instances []*session.Instance
-			all       []*session.Instance
+			storage     *session.Storage
+			name        string
+			instances   []*session.Instance
+			all         []*session.Instance
+			profileRows []*session.Instance
 		}
 		var loaded []loadedProfile
 		voiceMatches := 0
@@ -3868,6 +3920,7 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 			if err != nil {
 				continue
 			}
+			profileRows := instances
 			if !includeSuperseded {
 				instances = defaultListInstances(instances)
 			}
@@ -3885,13 +3938,13 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 					}
 				}
 			}
-			loaded = append(loaded, loadedProfile{storage: storage, name: profileName, instances: instances, all: all})
+			loaded = append(loaded, loadedProfile{storage: storage, name: profileName, instances: instances, all: all, profileRows: profileRows})
 		}
 		if voiceMatches != 1 {
 			voiceState = nil
 		}
 		for _, lp := range loaded {
-			rows, err := listProfileJSONRows(lp.storage, lp.name, lp.instances, lp.all, voiceState)
+			rows, err := listProfileJSONRows(lp.storage, lp.name, lp.instances, lp.all, lp.profileRows, voiceState)
 			if err != nil {
 				fmt.Printf("Error: failed to format JSON output: %v\n", err)
 				exitCLI(1)
@@ -4048,7 +4101,7 @@ func handleRemove(profile string, args []string) {
 	// before this short-lived CLI exits — otherwise SIGHUP-immune claude
 	// processes survive as orphans (issue #59, v1.7.68).
 	saveStoppedBeforeRemoval(storage, inst)
-	stopErr := inst.KillAndWait()
+	stopErr := killWithCLINotice(inst, true)
 	if stopErr != nil {
 		// Only warn if the session actually existed (ignore "not found" errors)
 		if inst.Exists() && !*jsonOutput {
@@ -4258,11 +4311,16 @@ func anyStatus(session.Status) bool { return true }
 
 // countByStatus returns the substate of each session wantSubstate accepts, read before the status it can settle.
 func countByStatus(instances []*session.Instance, wantSubstate func(session.Status) bool) (statusCounts, map[*session.Instance]session.Substate) {
+	return countSessionStates(instances, wantSubstate, true)
+}
+func countSessionStates(instances []*session.Instance, wantSubstate func(session.Status) bool, live bool) (statusCounts, map[*session.Instance]session.Substate) {
 	instances = statusInstances(instances)
 	// Warm tmux pane-title cache + load hook statuses so `status`/`status --json`
 	// reports the same counts the TUI header and /api/menu do (issue #610).
 	// All three leave archived sessions out.
-	session.RefreshInstancesForCLIStatus(instances)
+	if live {
+		session.RefreshInstancesForCLIStatus(instances)
+	}
 	// A count needs live status only; native session discovery belongs to the poller.
 	var pass session.StatusUpdatePass
 	var counts statusCounts
@@ -4279,9 +4337,14 @@ func countByStatus(instances []*session.Instance, wantSubstate func(session.Stat
 		wanted = make([]bool, len(instances))
 	}
 	session.ForEachInstanceParallel(instances, func(i int, inst *session.Instance) {
-		_ = pass.UpdateStatusOnly(inst)
+		if live {
+			_ = pass.UpdateStatusOnly(inst)
+		}
 		if wantSubstate != nil && wantSubstate(inst.Status) {
-			read[i], wanted[i] = inst.Substate(), true
+			wanted[i] = true
+			if live {
+				read[i] = inst.Substate()
+			}
 		}
 	})
 	for i, inst := range instances {
@@ -4364,7 +4427,11 @@ func handleStatus(profile string, args []string) {
 		runStatusStale(profile, threshold, *jsonOutput)
 		return
 	}
-	ensureTmuxInPathOrExit()
+	release, live := beginStatusPoll(profile, false, false)
+	defer release()
+	if live {
+		ensureTmuxInPathOrExit()
+	}
 
 	// Load sessions
 	storage, err := session.NewStorageWithProfile(profile)
@@ -4381,7 +4448,7 @@ func handleStatus(profile string, args []string) {
 	// Archived sessions are not counted or listed; see statusInstances.
 	instances = statusInstances(instances)
 
-	if len(instances) == 0 {
+	if len(instances) == 0 && (live || !*jsonOutput) {
 		if *jsonOutput {
 			fmt.Println(`{"waiting": 0, "running": 0, "idle": 0, "error": 0, "stopped": 0, "total": 0}`)
 		} else if *quiet || *quietShort {
@@ -4414,6 +4481,7 @@ func handleStatus(profile string, args []string) {
 		InboxDeferred string `json:"inbox_deferred,omitempty"`
 	}
 	type statusJSON struct {
+		Live     *bool               `json:"live,omitempty"`
 		Waiting  int                 `json:"waiting"`
 		Running  int                 `json:"running"`
 		Idle     int                 `json:"idle"`
@@ -4428,7 +4496,7 @@ func handleStatus(profile string, args []string) {
 	if showRows {
 		wantSubstate = anyStatus
 	}
-	counts, substates := countByStatus(instances, wantSubstate)
+	counts, substates := countSessionStates(instances, wantSubstate, live)
 	var rows []statusSessionJSON
 	if *jsonOutput && showRows {
 		for _, inst := range instances {
@@ -4469,6 +4537,9 @@ func handleStatus(profile string, args []string) {
 			Stopped:  counts.stopped,
 			Total:    counts.total,
 			Sessions: rows,
+		}
+		if !live {
+			resp.Live = &live
 		}
 		output, _ := json.Marshal(resp)
 		fmt.Println(string(output))
@@ -4856,6 +4927,14 @@ func handleProfileSetDefault(out *CLIOutput, name string) {
 
 // handleUpdate checks for and performs updates
 func handleUpdate(args []string) {
+	// Private SSH request. Keep the audit log and any diagnostics local.
+	if len(args) == 2 && args[0] == "--nudge-outcome" {
+		path, err := effectiveCachePath(update.AuditLogFileName)
+		if err != nil || session.ExportNudgeOutcome(os.Stdout, path, args[1]) != nil {
+			exitCLI(1)
+		}
+		return
+	}
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	checkOnly := fs.Bool("check", false, "Only check for updates, don't install")
 	jsonOut := fs.Bool("json", false, "With --check: print the result as JSON (current, latest, available, publishing, auto_install, auto_restart, timer, on_disk, running_tuis, pending_launch_agents, remote_nudges, shadowed_by); with --timer-status/--install-timer/--ensure-timer: the timer state or what was done")
@@ -4980,7 +5059,9 @@ func handleUpdate(args []string) {
 	}
 
 	if !info.Available {
-		fmt.Println("✓ You're running the latest version!")
+		if info.PublishingVersion == "" {
+			fmt.Println("✓ You're running the latest version!")
+		}
 		if *checkOnly {
 			onDisk := onDiskVersion()
 			printOutdatedTUIs(onDisk)

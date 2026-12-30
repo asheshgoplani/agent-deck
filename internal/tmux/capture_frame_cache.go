@@ -7,6 +7,7 @@ import (
 	"encoding/gob"
 	"encoding/hex"
 	"errors"
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"io"
 	"io/fs"
 	"os"
@@ -90,6 +91,12 @@ func defaultPaneFrameCacheDir() string {
 	// depend on an earlier test.
 	if testing.Testing() {
 		return ""
+	}
+	if home, ok := agentpaths.HomeOverride(); ok {
+		if fi, err := os.Lstat(home); err != nil || !fi.IsDir() || !ownedByMe(fi) || fi.Mode().Perm()&0o077 != 0 {
+			return ""
+		}
+		return filepath.Join(home, "pane-frames")
 	}
 	return paneFrameDirUnder(os.Getenv("XDG_RUNTIME_DIR"))
 }
@@ -369,7 +376,7 @@ func PrefetchPaneFrameKeys(sessions []*Session) (wait func()) {
 			continue
 		}
 		socket := strings.TrimSpace(s.SocketName)
-		if seen[socket] || hasSessionProvenGone(socket) {
+		if seen[socket] || socketUnreachableRecently(socket) {
 			continue
 		}
 		seen[socket] = true

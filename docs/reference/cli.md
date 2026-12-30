@@ -221,6 +221,12 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`session switch-account`](#agent-deck-session-switch-account)
   - [`session switch-preview`](#agent-deck-session-switch-preview)
   - [`session switch-settle`](#agent-deck-session-switch-settle)
+  - [`session transfer-cleanup`](#agent-deck-session-transfer-cleanup)
+  - [`session transfer-export`](#agent-deck-session-transfer-export)
+  - [`session transfer-import`](#agent-deck-session-transfer-import)
+  - [`session transfer-info`](#agent-deck-session-transfer-info)
+  - [`session transfer-preflight`](#agent-deck-session-transfer-preflight)
+  - [`session transfer-status`](#agent-deck-session-transfer-status)
   - [`session unarchive`](#agent-deck-session-unarchive)
   - [`session unset-parent`](#agent-deck-session-unset-parent)
   - [`session update`](#agent-deck-session-update)
@@ -2805,8 +2811,13 @@ output as last time: nothing is sent and no tokens are spent. Changed: the
 conductor gets one message with the change, the do: text and the ask_first
 list. The output is marked seen only after that send was delivered.
 
+Fixed reminders use at: instead of a check. Use HH:MM, Sun HH:MM,
+Mon-Fri HH:MM or YYYY-MM-DD HH:MM followed by an IANA zone.
+With --at, omitting the zone saves the host zone at creation.
+
 Commands:
   list                        Orders, their state and wakes today [--json]
+  add <name> --at TIME        Add a reminder [--do TEXT] [--ask-first LIST] [--expires YYYY-MM-DD]
   add <name> --check CMD      Add an order [--every 15m] [--active "08:00-22:00 Europe/Berlin"]
                               [--do TEXT] [--ask-first LIST] [--max-wakes-per-day 6] [--expires YYYY-MM-DD]
   pause <name>                Stop checking an order (kept in the file)
@@ -2832,12 +2843,14 @@ Usage of orders add:
     	active hours, e.g. "08:00-22:00 Europe/Berlin"
   -ask-first string
     	actions the conductor must ask the owner before (comma list)
+  -at string
+    	reminder time, e.g. Mon-Fri 09:00 Europe/Berlin
   -check string
-    	shell command whose output is watched (required)
+    	shell command whose output is watched
   -conductor string
     	conductor name
   -do string
-    	what the conductor should do when the output changes
+    	what the conductor should do on wake
   -every string
     	how often: 15m, 2h, 1d (default "15m")
   -expires string
@@ -3532,6 +3545,7 @@ Run commands: agent-deck remote <name> <command> [arguments]
   recall timeline/follow/search/sessions/show/context/export/status, events follow, session send-status,
   session queue list/release/cancel (queue entry IDs; --json supported),
   session send-keys <id|title> --named-key KEY | --text TEXT | --enter (one key per call; Escape interrupts),
+  session command <id|title> "/model <model>" [--json] [--timeout D] [--wait-idle D] (/model only),
   session ownership inspect <id> [--json] (read-only receipt),
   triggers (read-only list: --session/--kind/--health/--all/--json),
   events publish forwards the Mac app's replies only (macapp.open.ack, macapp.browser.response,
@@ -4004,6 +4018,15 @@ Commands:
   switch-account <id> <account>  Switch Claude account and migrate the conversation
   switch-settle <id>             Finish a switch hands-free: ready, prompts, plugins, kick, verify
   move <id> <path>        Move session to a new path (migrates Claude history)
+  move <id> --to-remote <name>     Move a local session to a registered remote deck
+  move <id> --from-remote <name>   Move a remote session to this machine
+  transfer-info <id>      Show whether a session has an active turn or shell command before moving
+  transfer-preflight      Check whether this host can receive a move before the source stops
+  transfer-export <id>    Export a session bundle for moving between hosts (--json required)
+  transfer-import         Import a session bundle from stdin
+  transfer-status <tid> <id>  Report whether a transfer committed its destination row
+  transfer-cleanup <id> <tid> <gen> --fingerprint <hash>  Remove an unchanged transfer source
+  transfer-cleanup <id> <tid> --restore  Restart the source stopped by a failed transfer
   send <id> <message>     Send a message to a running session (--queue: never silently lost, see send-status; --image <path>)
   ref <source> <target>   Type a short reference to <source> into <target>'s composer, not sent (--print: only print it)
   image-upload <id>       Stage an attachment from stdin (--name <uuid>.png --json; max 20 MiB)
@@ -4536,6 +4559,8 @@ Derive per-session numbers (turns, turn duration, waiting time, send outcomes, r
 ```text
 Usage: agent-deck session move <id|title> <new-path> [options]
        agent-deck session move <id|title> --to-profile <name> [--force]
+       agent-deck session move <id|title> --to-remote <name> [--force] [--transfer-id <id>]
+       agent-deck session move <id|title> --from-remote <name> [--force] [--transfer-id <id>]
 
 Move a session to a new project path (default form), migrating its Claude
 conversation history from ~/.claude/projects/<old>/ to <new>/.
@@ -4543,11 +4568,19 @@ conversation history from ~/.claude/projects/<old>/ to <new>/.
 With --to-profile, instead migrate the session row to another profile's DB,
 preserving all metadata and associated rows (cost_events, watcher_events).
 
+With --to-remote or --from-remote, move the session between this machine and
+a registered remote deck, carrying its metadata and conversation history.
+The destination session is never started automatically; review it and start it
+manually when ready. A session that is mid-turn or running a shell command is
+refused unless --force confirms cancelling it before the move.
+
 Options:
   -copy
     	Copy Claude session history instead of moving (preserves old path data)
   -force
-    	With --to-profile: migrate running sessions (tmux process keeps running)
+    	With --to-profile: migrate running sessions (tmux process keeps running); with --to-remote/--from-remote: cancel an active turn or shell command before moving
+  -from-remote string
+    	Move a session from the registered remote deck <name> to this machine
   -group string
     	Also move to this group path (optional)
   -json
@@ -4559,6 +4592,10 @@ Options:
     	Minimal output
   -to-profile string
     	Migrate the session to another profile's DB (issue #928); incompatible with <new-path>
+  -to-remote string
+    	Move a local session to the registered remote deck <name>
+  -transfer-id string
+    	With --to-remote/--from-remote: reuse a transfer id from an unresolved move to reconcile its destination row
 
 Examples:
   agent-deck session move my-project /new/path
@@ -4566,6 +4603,8 @@ Examples:
   agent-deck session move my-project /new/path --no-restart
   agent-deck session move my-project /new/path --copy
   agent-deck session move my-project --to-profile march
+  agent-deck session move my-project --to-remote lab
+  agent-deck session move my-project --from-remote lab --force
 ```
 
 ## agent-deck session output
@@ -4914,8 +4953,12 @@ Options:
   -q	Quiet mode: nothing on a confirmed delivery; one stderr line when delivery is unconfirmed or queued; errors as usual
   -queue
     	Return at once with a send_id; a background worker delivers when the target is idle, at most once; every send ends landed, failed or settled with a reason (see session send-status)
+  -queue-kickoff-run string
+    	Internal: restrict a queued kickoff to its original launch
   -queue-worker
     	Internal: deliver a durable queued send directly
+  -require-draft-composer
+    	With --draft: refuse unless the target has a verified draft-capable agent composer, its live foreground process is that agent, and paste framed only
   -require-input-prompt
     	Refuse with menu_open unless an input prompt is visible immediately before each keystroke batch
   -source string
@@ -4951,7 +4994,7 @@ Examples:
   for idle. send-status and delivery events upgrade the verdict when evidence arrives.
   The send is watched until its text lands in
   the transcript (state landed, landed_row_id). A refusal before typing (composer_blocked,
-  target_busy) is retried with a doubling wait capped at 1m; after the 30m budget the send
+  target_busy, not_ready) is retried with a doubling wait capped at 1m; after the 30m budget the send
   fails with a reason, and a sender session gets the failure in its inbox.
   Exit 0 queued, 1 failed at once (e.g. target not running).
 --idempotency-key KEY (queued sends only): a repeat with the same key, target and text returns
@@ -4984,7 +5027,9 @@ with reason, target_status, attempts, and landed_row_id/landed_at once the text 
 in the transcript (the row id recall timeline/follow use). Exit 0 when found, 2 for an unknown id.
 
 landed is reported only on transcript evidence (a user row, or a queued message absorbed
-into the turn). failed means nothing was typed, so resending is safe. A send whose outcome
+into the turn). failed means not delivered: resending is safe only when nothing was typed. With
+the reason "typed, not submitted" the text may still be in the input box: look at the session
+before you send it again. A send whose outcome
 could not be proven settles as typed/submitted (settled: true) and is never typed again.
 uncertain means the attempt left no evidence (the delivering child left no result, as when the
 worker restarted mid-send): it may or may not have been typed, is never typed again, and lands
@@ -5207,7 +5252,7 @@ Usage: agent-deck session switch <id|title> --to-harness <harness> [--to-account
 Switch a session through the common source-preserving backend.
 Same-harness native switches are supported where verified; cross-harness directions create fresh targets and wait for native readiness evidence.
 Configured account presence is reported; OAuth authentication is never verified here.
-Pi cross-harness plans use the default account only; named Pi accounts fail explicitly.
+Pi and Antigravity cross-harness targets support only their default account.
 Run from inside the session it targets, the switch is handed to a detached
 agent-deck (the restart ends the calling pane): the command prints that
 process's pid and log file and exits 0; the switch's own result is in the log.
@@ -5229,7 +5274,7 @@ process's pid and log file and exits 0; the switch's own result is in the log.
   -to-account string
     	Target configured account slot; empty means the target default
   -to-harness string
-    	Target harness (claude, codex, pi, …); empty keeps the source harness
+    	Target harness (claude, codex, pi, antigravity or agy). Empty keeps the source harness
 ```
 
 ## agent-deck session switch-account
@@ -5299,22 +5344,22 @@ Usage: agent-deck session switch-preview <id|title> [options]
 
 Show a read-only preview of what switching a session's account or harness
 would do: capability level, context fidelity, and any preflight refusals.
-Nothing is mutated. Native execution is separate; cross-harness output is plan-only until lifecycle/readiness integration lands.
+This command is read-only. Use session switch to execute a confirmed transfer.
 
 Capability levels:
   native-resume    Same-harness Claude→Claude: exact copy + claude --resume
-  transcript-tail  Cross-harness Claude/Codex/Pi: bounded context to a fresh target (lossy)
+  transcript-tail  Claude, Codex, Pi and Antigravity transfer bounded context to a fresh target (lossy)
   unsupported      No switch path (Hermes, bare --ssh shell sessions, …)
 
 Execution labels:
   supported        Native same-harness executor exists
   handoff-only     Use Claude→Codex handoff; this is not native resume
-  planned          Launch plan only; target lifecycle/readiness executor is not implemented
+  planned          Fresh target plan requiring confirmation and native readiness evidence
   unsupported      No executor exists
 
 Account status labels:
   configured  Slot present in config.toml (live auth not checked)
-  unknown     Slot absent from config.toml — switch would be refused
+  unknown     Missing named slot or unverified default identity for Pi and Antigravity
 
 Options:
   -json
@@ -5324,7 +5369,7 @@ Options:
   -to-account string
     	Target named account slot (must have a config_dir in config.toml)
   -to-harness string
-    	Target harness (claude, codex, …). Defaults to source harness.
+    	Target harness (claude, codex, pi, antigravity or agy). Defaults to source harness.
 
 Examples:
   agent-deck session switch-preview my-project --to-account work
@@ -5366,6 +5411,115 @@ Options:
     	Restart the session first (the self-switch path: after session set account)
   -timeout duration
     	How long to wait for the session to become ready (default 3m0s)
+```
+
+## agent-deck session transfer-cleanup
+
+```text
+Usage: agent-deck session transfer-cleanup <session-id> <transfer-id> <source-generation> --fingerprint <hash> [options]
+       agent-deck session transfer-cleanup <session-id> <transfer-id> --restore [options]
+
+Remove a transferred source row if it is still the same stopped source generation.
+
+Options:
+  -fingerprint string
+    	Destination-confirmed transfer fingerprint (required for removal)
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+  -restore
+    	Restart the source stopped by this failed transfer instead of deleting it (omit generation)
+```
+
+## agent-deck session transfer-export
+
+```text
+Usage: agent-deck session transfer-export <id|title> --json [--stop] [--cancel-busy]
+
+Export a session as a portable JSON bundle for moving it to another host.
+
+Options:
+  -cancel-busy
+    	Confirm cancelling an active turn or shell command before stopping
+  -expected-id string
+    	Require this exact session ID before stopping or exporting
+  -json
+    	Output as JSON
+  -max-artifact-bytes int
+    	Destination-approved per-file byte limit (0 = source limits)
+  -max-artifacts int
+    	Destination-approved artifact count limit (0 = source limits)
+  -max-total-artifact-bytes int
+    	Destination-approved total byte limit (0 = source limits)
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+  -stop
+    	Stop the source session before exporting it
+  -transfer-id string
+    	Use this transfer id for import idempotency (generated when empty)
+```
+
+## agent-deck session transfer-import
+
+```text
+Usage: agent-deck session transfer-import [--json] < bundle.json
+
+Import a session bundle from stdin into this host's session registry.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
+## agent-deck session transfer-info
+
+```text
+Usage: agent-deck session transfer-info <id|title> [options]
+
+Report whether a session is running and whether it has an active turn or shell command.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
+## agent-deck session transfer-preflight
+
+```text
+Usage: agent-deck session transfer-preflight --json < preflight.json
+
+Check whether this host can receive a session move before the source is stopped.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
+```
+
+## agent-deck session transfer-status
+
+```text
+Usage: agent-deck session transfer-status <transfer-id> <session-id> [options]
+
+Report whether a session move committed its destination row.
+
+Options:
+  -json
+    	Output as JSON
+  -q	Minimal output (short)
+  -quiet
+    	Minimal output
 ```
 
 ## agent-deck session unarchive

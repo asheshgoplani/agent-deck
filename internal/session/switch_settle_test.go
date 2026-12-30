@@ -1172,3 +1172,31 @@ func TestSettleSwitch_TrustPromptNeverAloneStillStops(t *testing.T) {
 		t.Fatalf("took %s of fake time to stop; the re-sample must be bounded", elapsed)
 	}
 }
+
+func TestSwitchSettlePaneRootHasNoAncestorInsidePane(t *testing.T) {
+	cmds := map[int]procowner.ProcCommand{
+		10: {PPID: 1, Args: []string{"launcher", "--tool", "claude"}},
+		20: {PPID: 10, Args: []string{"claude"}},
+	}
+	if settleUnderClaude(cmds, 20, 20) {
+		t.Fatal("the pane root was hidden by a process outside its pane")
+	}
+}
+
+func TestSwitchSettleClaudeRootOwnsItsDescendants(t *testing.T) {
+	cmds := map[int]procowner.ProcCommand{
+		20: {PPID: 1, Args: []string{"claude"}},
+		21: {PPID: 20, Args: []string{"claude", "-p"}},
+		22: {PPID: 20, Args: []string{"sh"}},
+		23: {PPID: 22, Args: []string{"claude", "-p"}},
+	}
+	for _, pid := range []int{21, 23} {
+		if !settleUnderClaude(cmds, pid, 20) {
+			t.Errorf("process %d must not override its Claude pane root", pid)
+		}
+	}
+	cmds[20] = procowner.ProcCommand{PPID: 1, Args: []string{"bash", "-c", "claude"}}
+	if settleUnderClaude(cmds, 21, 20) {
+		t.Error("a shell pane should allow top-level Claude")
+	}
+}

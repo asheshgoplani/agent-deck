@@ -146,10 +146,11 @@ log = logging.getLogger("watchdog")
 # Subprocess helpers
 # ------------------------------------------------------------------
 
-def run_cmd(args, timeout=SUBPROCESS_TIMEOUT_S):
+def run_cmd(args, timeout=SUBPROCESS_TIMEOUT_S, extra_env=None):
     try:
         res = subprocess.run(
-            args, capture_output=True, text=True, timeout=timeout, check=False
+            args, capture_output=True, text=True, timeout=timeout, check=False,
+            env={**os.environ, **extra_env} if extra_env else None,
         )
         return res.returncode, res.stdout, res.stderr
     except subprocess.TimeoutExpired as e:
@@ -429,7 +430,12 @@ def send_status_query(sid, profile, dry_run=False):
     if profile:
         args += ["-p", profile]
     args += ["session", "send", sid, WAITING_PATROL_NUDGE_TEXT, "--no-wait"]
-    rc, _, err = run_cmd(args, timeout=15)
+    # Unattended: an agent that takes messages only at rest refuses this nudge
+    # while it works, instead of queueing one per round.
+    rc, _, err = run_cmd(args, timeout=15, extra_env={"AGENTDECK_SEND_UNATTENDED": "1"})
+    if rc != 0 and "nothing was typed; use --queue" in err:
+        log.info("%s is busy, status query again next round", sid)
+        return False
     if rc != 0:
         log.warning("status query send failed %s rc=%d err=%s", sid, rc, err.strip()[:200])
         return False

@@ -184,3 +184,23 @@ func lastLines(s string, n int) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+func TestSeparateDeckContainerNotice(t *testing.T) {
+	for _, action := range []string{"delete", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			h := footerFeedbackHome(t, "a1")
+			t.Setenv("AGENT_DECK_HOME", t.TempDir())
+			t.Setenv("PATH", t.TempDir())
+			inst := &session.Instance{ID: h.instances[0].ID, Title: "a1", Tool: "shell", SandboxContainer: "agent-deck-example"}
+			cmd := h.closeSession(inst)
+			if action == "delete" {
+				cmd = h.deleteSession(inst)
+			}
+			model, _ := h.Update(cmd())
+			h = model.(*Home)
+			if h.err == nil || !strings.Contains(h.err.Error(), inst.SandboxContainer) || !strings.Contains(h.err.Error(), "ordinary deck") {
+				t.Fatalf("missing retained container notice: %v", h.err)
+			}
+		})
+	}
+}

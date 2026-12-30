@@ -244,7 +244,7 @@ func TestEveryInstallPathPassesItsFlipRecorder(t *testing.T) {
 				return true
 			}
 			stack = append(stack, n)
-			if !isPkgFuncCall(n, "update", "PerformVerifiedUpdate") {
+			if !isPkgFuncCall(n, "update", "PerformVerifiedUpdate") && !isPkgFuncCall(n, "update", "PerformVerifiedUnattendedUpdate") {
 				return true
 			}
 			calls++

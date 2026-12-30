@@ -1,0 +1,50 @@
+ [1m[97m[44m[Current][0m[39m[49m  Sessions  [2m Issues [0m[39m[49m [2m Pull requests [0m[39m[49m  Gists
+
+ ❯ say xqcopilotfirst                                                                                                                                                                            03:07
+
+ LAB-OK
+
+ [34m●[39m Forked from "say xqcopilotfirst" (4076ddf9-94bb-423b-83c4-4f4861a02e8f) as "say xqcopilotfirst (fork)" (7137813d-0ddf-491d-aa73-88bee6c8bd87).
+
+ [33m![39m Model "lab" is not in the built-in catalog. Using defaults for: prompt tokens (COPILOT_PROVIDER_MAX_PROMPT_TOKENS), output tokens (COPILOT_PROVIDER_MAX_OUTPUT_TOKENS). Run  copilot help
+   providers  for configuration details.
+
+ [34m●[39m MCP Servers reloaded: 0 servers connected
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[100m  ❯ /fork
+[49m    /fork worktree  Fork this session into a new worktree
+
+
+
+
+[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[0m[39m[49m❯ /fork [worktree|<name>]
+[2m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[0m[39m[49m Interactive · Manual Approval · [1m@[0m[39m[49m files/sessions · [1m#[0m[39m[49m issues                                                                                                                                        lab

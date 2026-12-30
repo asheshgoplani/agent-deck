@@ -51,11 +51,18 @@ type SessionInputRouter struct {
 	// switchByte is the configured portable Ctrl+<key> chord that returns an
 	// embedded local session to Bubble Tea's MRU switcher. Zero disables it
 	// (including remote sessions, whose switcher path is not local-tmux based).
-	switchByte    byte
-	pending       []byte
-	rawBuf        []byte
-	delayedEscape bool
-	inPaste       bool
+	switchByte byte
+	// handoffByte is the configured opt-in Ctrl+<key> chord that returns an
+	// embedded local session to the harness/context handoff dialog. Zero
+	// disables it; no key is claimed by default.
+	handoffByte byte
+	// handoffAccepted: the handoff chord ended this generation and its key is
+	// on its way to Home, which claims it with TakeHandoff.
+	handoffAccepted bool
+	pending         []byte
+	rawBuf          []byte
+	delayedEscape   bool
+	inPaste         bool
 
 	// Dashboard reads stop at a complete event. A matching Home.Update must
 	// finish before another read can cross a possible attach transition.
@@ -91,6 +98,13 @@ func NewSessionInputRouter(stdin *os.File) *SessionInputRouter {
 // the asynchronous PTY start. Installation supplies its writer without resetting
 // paste or partial-token state.
 func (r *SessionInputRouter) BeginConnecting(parent context.Context, generation uint64, rect terminalCellRect, switchByte byte) *sessionInputQueue {
+	return r.BeginConnectingWithHotkeys(parent, generation, rect, switchByte, 0)
+}
+
+// BeginConnectingWithHotkeys is BeginConnecting plus the opt-in in-session
+// harness/context handoff byte. Both bytes are routed to the dashboard as their
+// raw control byte so Bubble Tea can dispatch them.
+func (r *SessionInputRouter) BeginConnectingWithHotkeys(parent context.Context, generation uint64, rect terminalCellRect, switchByte, handoffByte byte) *sessionInputQueue {
 	if parent == nil {
 		parent = context.Background()
 	}
@@ -102,8 +116,20 @@ func (r *SessionInputRouter) BeginConnecting(parent context.Context, generation 
 	r.active = true
 	r.rect = rect
 	r.switchByte = switchByte
+	r.handoffByte = handoffByte
+	r.handoffAccepted = false
 	r.mu.Unlock()
 	return q
+}
+
+// TakeHandoff reports, once, that the current generation ended on the handoff
+// chord.
+func (r *SessionInputRouter) TakeHandoff() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	accepted := r.handoffAccepted
+	r.handoffAccepted = false
+	return accepted
 }
 
 func (r *SessionInputRouter) Install(generation uint64, child io.WriteCloser) bool {
@@ -237,6 +263,7 @@ func (r *SessionInputRouter) deactivateLocked() {
 	r.active = false
 	r.child = nil
 	r.switchByte = 0
+	r.handoffByte = 0
 	r.rawBuf = r.rawBuf[:0]
 	r.delayedEscape = false
 	r.inPaste = false
@@ -647,6 +674,18 @@ func (r *SessionInputRouter) routeEmbeddedLocked(final bool) (toDashboard, toChi
 			break
 		}
 		if !final && couldBeControlSequencePrefix(data[i:], r.switchByte) {
+			break
+		}
+
+		if handoffLen := controlSequenceLen(data[i:], r.handoffByte); handoffLen > 0 {
+			dashboard.WriteByte(r.handoffByte)
+			r.handoffAccepted = true
+			i = len(data)
+			r.deactivateLocked()
+			r.discardUntilIdle = true
+			break
+		}
+		if !final && couldBeControlSequencePrefix(data[i:], r.handoffByte) {
 			break
 		}
 

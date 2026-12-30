@@ -37,7 +37,8 @@ const (
 	ClaudeJobDirVar = "CLAUDE_JOB_DIR"
 )
 
-// FilterEnv returns env with every TELEGRAM_* var, any inherited
+// FilterEnv returns env with every TELEGRAM_* var (and, when env was handed
+// down by a session, every other channel's variables), any inherited
 // CLAUDE_CONFIG_DIR, any inherited CLAUDE_JOB_DIR and every MallocStackLogging*
 // var (#3412) removed. If
 // childConfigDir is non-empty, a single CLAUDE_CONFIG_DIR=<childConfigDir> is
@@ -45,8 +46,12 @@ const (
 // not mutated.
 func FilterEnv(env []string, childConfigDir string) []string {
 	out := make([]string, 0, len(env)+1)
+	leftover := Leftover(Map(env))
 	for _, kv := range env {
-		if strings.HasPrefix(kv, "TELEGRAM_") { // #1152 logic
+		name, _, _ := strings.Cut(kv, "=")
+		// #1152 logic. Without a session behind env, another channel's variable
+		// is the user's own (a Slack MCP server's token).
+		if c, ok := ChannelOf(name); ok && (c.Name == "telegram" || leftover && !SetForThisRun(name)) {
 			continue
 		}
 		if strings.HasPrefix(kv, claudeConfigDirPrefix) { // #1163: never inherit parent CCD

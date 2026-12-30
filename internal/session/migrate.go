@@ -45,6 +45,12 @@ func MigrateConversationFrom(inst *Instance, srcConfigDir, targetConfigDir strin
 // so the written size can be smaller than the source; callers that verify
 // the target afterwards must compare against this value, not the source.
 func MigrateConversationFromSized(inst *Instance, srcConfigDir, targetConfigDir string) (string, int64, error) {
+	return migrateConversationFromSized(inst, srcConfigDir, targetConfigDir, nil)
+}
+
+type conversationBackup struct{ saved, destination string }
+
+func migrateConversationFromSized(inst *Instance, srcConfigDir, targetConfigDir string, backup *conversationBackup) (string, int64, error) {
 	if inst == nil {
 		return "", 0, fmt.Errorf("nil instance")
 	}
@@ -190,6 +196,10 @@ func MigrateConversationFromSized(inst *Instance, srcConfigDir, targetConfigDir 
 		if err := os.Rename(dstFile, bak); err != nil {
 			return "", 0, fmt.Errorf("backup existing conversation: %w", err)
 		}
+		// Keep the recovery path even if a later companion copy fails.
+		if backup != nil {
+			*backup = conversationBackup{saved: bak, destination: dstFile}
+		}
 	}
 	written, err := copyConversationStripped(srcFile, dstFile)
 	if err != nil {
@@ -197,6 +207,9 @@ func MigrateConversationFromSized(inst *Instance, srcConfigDir, targetConfigDir 
 			_ = os.Remove(dstFile)
 			if restoreErr := os.Rename(bak, dstFile); restoreErr != nil {
 				return "", 0, fmt.Errorf("%w (restore backup failed: %v)", err, restoreErr)
+			}
+			if backup != nil {
+				*backup = conversationBackup{}
 			}
 		}
 		return "", 0, err

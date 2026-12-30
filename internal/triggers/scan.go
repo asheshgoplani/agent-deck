@@ -36,8 +36,8 @@ type Found struct {
 	Source string
 }
 
-// ID is the trigger key: the unit's --source when it names a kind,
-// otherwise "<kind>:<unit>" (which a bare --source name also maps to).
+// ID uses a named source unless it names a scheduler. Scheduler keys
+// always identify the actual unit, even if --source names another unit.
 func (f Found) ID() string {
 	if src := f.namedSource(); src != nil {
 		return src.ID()
@@ -66,7 +66,7 @@ func (f Found) namedSource() *Source {
 		return nil
 	}
 	src := ParseExplicit(f.Source)
-	if src.Kind == "job" || src.Name == "" {
+	if src.Kind == "job" || src.Name == "" || src.Kind == KindLaunchd || src.Kind == KindSystemd {
 		return nil
 	}
 	return &src
@@ -147,7 +147,6 @@ var (
 	agentDeckCall = regexp.MustCompile(`(?m)(?:^|[\s;&|("'/=])agent-deck(?:$|[\s"';|&)])`)
 	// agent-deck [-p P] session send|start|restart <target> / launch
 	verbPattern = regexp.MustCompile(`agent-deck(?:"|')?((?:\s+(?:-p|--profile)(?:\s+|=)(?:"[^"]*"|'[^']*'|\S+))*)\s+(?:session\s+(send|start|restart)|(launch))\b((?:\s+-{1,2}[A-Za-z-]+(?:=\S+)?)*)\s+("[^"]*"|'[^']*'|\S+)`)
-	profileArg  = regexp.MustCompile(`(?:-p|--profile)(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
 	sourceArg   = regexp.MustCompile(`--source(?:\s+|=)("[^"]*"|'[^']*'|\S+)`)
 	assignment  = regexp.MustCompile(`(?m)^\s*(?:export\s+|readonly\s+|local\s+)?([A-Za-z_][A-Za-z0-9_]*)=("[^"\n]*"|'[^'\n]*'|[^\s;#]+)`)
 	varRef      = regexp.MustCompile(`^\$\{?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}?$`)
@@ -166,12 +165,29 @@ func unquote(s string) string {
 // assignment in the same script (VAR=x, VAR=${VAR:-x}); otherwise it stays
 // unknown rather than guessed.
 func describe(f *Found, command string) bool {
+	if f.Kind == KindSystemd {
+		words := unwrapEnvArgs(splitQuotedWords(command))
+		if len(words) == 0 || strings.HasPrefix(words[0], "-") {
+			return false // env runs nothing, or something unknown
+		}
+		if filepath.Base(words[0]) == "agent-deck" {
+			return describeAgentDeckArgs(f, words[1:])
+		}
+	}
+	args := splitCommandTokens(command)
+	for i := range args {
+		args[i] = unquote(args[i])
+	}
 	text := command
-	if script := scriptPath(command); script != "" {
+	if script := scriptPathFromArgs(args); script != "" {
 		if body, ok := readCapped(script); ok {
 			text = command + "\n" + body
 		}
 	}
+	return describeText(f, text)
+}
+
+func describeText(f *Found, text string) bool {
 	text = stripComments(text)
 	if !agentDeckCall.MatchString(text) {
 		return false
@@ -187,20 +203,477 @@ func describe(f *Found, command string) bool {
 		}
 		return false
 	}
-	f.Verb = m[2]
-	if f.Verb == "" {
-		f.Verb = m[3]
+	// Parse the command after the executable, including separate option
+	// values. Keep assignments available for script-local names.
+	tail := text[strings.Index(text, m[0])+len("agent-deck"):]
+	tail = strings.TrimPrefix(strings.TrimPrefix(tail, "\""), "'")
+	if !describeDeckCommand(f, shellCommandWords(tail), false) {
+		return false
 	}
-	if p := profileArg.FindStringSubmatch(m[1]); p != nil {
-		f.TargetProfile = resolveWord(text, p[1])
+	f.TargetProfile = resolveWord(text, f.TargetProfile)
+	f.Source = resolveWord(text, f.Source)
+	f.Target = resolveWord(text, f.Target)
+	if f.Target == "" {
+		f.TargetBy = ""
+	} else if sessionIDRe.MatchString(f.Target) {
+		f.TargetBy = "id"
 	}
-	if s := sourceArg.FindStringSubmatch(text[strings.Index(text, m[0]):]); s != nil {
-		f.Source = resolveWord(text, s[1])
+	return true
+}
+
+// describeArgs inspects structured execve arguments (such as launchd
+// ProgramArguments) directly without re-quoting or shell re-tokenizing.
+func describeArgs(f *Found, args []string) bool {
+	// Prefer a known command operand. Preserve explicit deck invocations
+	// passed through custom executables, including exec "$@" scripts.
+	remote, shell := false, false
+	for depth := 0; depth < 16 && len(args) > 0; depth++ {
+		base := filepath.Base(args[0])
+		switch base {
+		case "agent-deck":
+			return describeDeckCommand(f, args[1:], shell || f.Kind == KindSystemd)
+		case "env":
+			args = unwrapEnvArgs(args)
+		case "direnv":
+			if len(args) < 4 || args[1] != "exec" {
+				return false
+			}
+			args = args[3:]
+		case "nice", "caffeinate", "timeout", "gtimeout", "nohup", "arch", "sudo", "flock", "ssh", "time":
+			remote = remote || base == "ssh"
+			args = wrappedCommand(base, args[1:])
+			if base == "ssh" || base == "flock" && len(args) == 2 && (args[0] == "-c" || args[0] == "--command") {
+				if base == "flock" {
+					args = args[1:]
+				}
+				shell = true
+				args = shellCommandWords(strings.Join(args, " "))
+			}
+		default:
+			if isShellBinary(base) {
+				rest, command := shellOperands(args[1:])
+				if len(rest) == 0 {
+					return false
+				}
+				if command {
+					if remote {
+						return describeText(f, rest[0])
+					}
+					return describe(f, rest[0])
+				}
+				args = rest
+			} else if scriptInterpreter.MatchString(base) {
+				args = interpreterScript(base, args[1:])
+			}
+			if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+				return false
+			}
+			switch filepath.Base(args[0]) {
+			case "echo", "printf", "true", "false":
+				return false
+			}
+			if !remote {
+				if path := scriptPathFromArgs(args[:1]); path != "" {
+					if body, ok := readCapped(path); ok {
+						if describeText(f, body) {
+							return true
+						}
+					}
+				}
+			}
+			for i := 1; i < len(args); i++ {
+				if filepath.Base(args[i]) == "agent-deck" && describeDeckCommand(f, args[i+1:], shell) {
+					return true
+				}
+			}
+			return false
+		}
 	}
-	if f.Verb == "launch" {
-		return true // launch creates a session; its argument is a path, not a target
+	return false
+}
+
+var scriptInterpreter = regexp.MustCompile(`^(python([0-9]+(\.[0-9]+)*)?|node|ruby|perl|osascript)$`)
+
+// Locate the script operand without treating arguments to inline code or a
+// module as a script file.
+func interpreterScript(base string, args []string) []string {
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		opt := args[0]
+		args = args[1:]
+		switch opt {
+		case "--":
+			return args
+		case "-E", "-I", "-s":
+			if strings.HasPrefix(base, "python") {
+				continue
+			}
+			if opt == "-E" {
+				return nil
+			}
+			if opt == "-I" || base == "osascript" {
+				args = args[min(1, len(args)):]
+			}
+		case "-", "-m", "-c", "-e", "--eval", "--print":
+			return nil
+		case "-X", "-W", "-r", "--require", "-l":
+			args = args[min(1, len(args)):]
+		}
 	}
-	target := resolveWord(text, m[5])
+	return args
+}
+
+// ssh and flock -c take shell text. Follow a directory change before
+// the command without searching the argument list of an unrelated program.
+func shellCommandWords(text string) []string {
+	words, rest := quotedPrefix(text, true)
+	if len(words) == 2 && words[0] == "cd" {
+		for _, sep := range []string{"&&", ";", "\n"} {
+			if next, ok := strings.CutPrefix(rest, sep); ok {
+				words, _ = quotedPrefix(next, true)
+				break
+			}
+		}
+	}
+	return words
+}
+
+// wrappedCommand locates the command operand. The duration, lock path and
+// remote destination are operands of the wrapper, never executable names.
+func wrappedCommand(base string, args []string) []string {
+	var values string
+	switch base {
+	case "time":
+		values = "fo"
+	case "nice":
+		values = "n"
+	case "caffeinate":
+		values = "tw"
+	case "timeout", "gtimeout":
+		values = "ks"
+	case "sudo":
+		values = "ugphCDrtRTU"
+	case "flock":
+		values = "wE"
+	case "ssh":
+		values = "BbcDEeFIiJLlmOoPpQRSWw"
+	}
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		a := args[0]
+		args = args[1:]
+		if a == "--" {
+			break
+		}
+		// In a short option group, a value can be attached to its flag.
+		consume := !strings.HasPrefix(a, "--") && strings.IndexAny(a, values) == len(a)-1
+		switch base {
+		case "arch":
+			consume = a == "-arch" || a == "-e" || a == "-d"
+		case "sudo":
+			consume = consume || a == "--user" || a == "--group"
+		case "nice":
+			consume = consume || a == "--adjustment"
+		case "timeout", "gtimeout":
+			consume = consume || a == "--kill-after" || a == "--signal"
+		case "flock":
+			consume = consume || a == "--timeout" || a == "--conflict-exit-code"
+		}
+		if consume {
+			args = args[min(1, len(args)):]
+		}
+	}
+	if len(args) == 0 {
+		return nil
+	}
+	switch base {
+	case "timeout", "gtimeout":
+		return args[1:]
+	case "flock", "ssh":
+		return args[1:]
+	case "sudo":
+		for len(args) > 0 && strings.Contains(args[0], "=") {
+			args = args[1:]
+		}
+	}
+	return args
+}
+
+// Shell options may continue after -c. Only the first operand contains
+// shell code, the remaining arguments supply $0, $1, etc.
+func shellOperands(args []string) ([]string, bool) {
+	command := false
+	for len(args) > 0 {
+		a := args[0]
+		if len(a) < 2 || (a[0] != '-' && a[0] != '+') {
+			break
+		}
+		args = args[1:]
+		if a == "--" {
+			break
+		}
+		if strings.HasPrefix(a, "--") {
+			if a == "--rcfile" || a == "--init-file" {
+				args = args[min(1, len(args)):]
+			}
+			continue
+		}
+		if strings.ContainsRune(a[1:], 'c') {
+			command = true
+		}
+		if strings.HasSuffix(a, "o") || strings.HasSuffix(a, "O") {
+			args = args[min(1, len(args)):]
+		}
+	}
+	return args, command
+}
+
+// unwrapEnvArgs returns the command that a leading env runs, or nil when that
+// cannot be known. env reads options, then assignments, then the command.
+func unwrapEnvArgs(args []string) []string {
+	if len(args) == 0 || filepath.Base(args[0]) != "env" {
+		return args
+	}
+	args = args[1:]
+	splits := 0
+options:
+	for len(args) > 0 {
+		a := args[0]
+		switch {
+		case a == "--":
+			args = args[1:]
+			break options
+		case a == "--unset" || a == "--chdir" || a == "--argv0":
+			args = args[min(2, len(args)):]
+		case a == "--split-string" || strings.HasPrefix(a, "--split-string="):
+			_, text, inline := strings.Cut(a, "=")
+			args = args[1:]
+			if !inline {
+				if len(args) == 0 {
+					return nil
+				}
+				text, args = args[0], args[1:]
+			}
+			if args = splitEnvString(text, args, &splits); args == nil {
+				return nil
+			}
+		case strings.HasPrefix(a, "--") || a == "-":
+			args = args[1:]
+		case strings.HasPrefix(a, "-"):
+			args = args[1:]
+			// Short options may be joined; u, C, a, P and S take the rest
+			// of the word or the next word.
+			if at := strings.IndexAny(a, "uCaPS"); at > 0 {
+				value := a[at+1:]
+				if value == "" {
+					if len(args) == 0 {
+						return nil
+					}
+					value, args = args[0], args[1:]
+				}
+				if a[at] == 'S' {
+					if args = splitEnvString(value, args, &splits); args == nil {
+						return nil
+					}
+				}
+			}
+		default:
+			break options
+		}
+	}
+	for len(args) > 0 && strings.Contains(args[0], "=") {
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return nil
+	}
+	return args
+}
+
+// splitEnvString puts the words of an env -S string before rest. A string
+// with variables outside its assignments is unknown, never guessed.
+func splitEnvString(text string, rest []string, splits *int) []string {
+	*splits++
+	if *splits > 8 {
+		return nil
+	}
+	words := splitQuotedWords(text)
+	for _, w := range words {
+		name, _, assigned := strings.Cut(w, "=")
+		if strings.Contains(name, "$") || strings.Contains(w, "$") && (!assigned || strings.HasPrefix(w, "-")) {
+			return nil
+		}
+	}
+	return append(words, rest...)
+}
+
+// splitQuotedWords splits text into words and removes one layer of quotes, also
+// inside a word. A backslash takes the next character literally, except in
+// single quotes, where it only escapes a quote or a backslash.
+func splitQuotedWords(text string) []string {
+	words, _ := quotedPrefix(text, false)
+	return words
+}
+
+// In shell text, stop before a control operator or comment so options from
+// later commands cannot change this trigger. Literal argv and systemd words
+// keep these characters. Return the suffix for a leading cd command.
+func quotedPrefix(text string, shell bool) ([]string, string) {
+	var out []string
+	var word strings.Builder
+	var quote byte
+	inWord := false
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case shell && quote == 0 && (strings.IndexByte(";&|\n", c) >= 0 || c == '#' && !inWord):
+			if inWord {
+				out = append(out, word.String())
+			}
+			return out, text[i:]
+		case c == '\\' && i+1 < len(text) && (quote != '\'' || text[i+1] == '\'' || text[i+1] == '\\'):
+			i++
+			word.WriteByte(text[i])
+			inWord = true
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '"' || c == '\''):
+			quote = c
+			inWord = true
+		case quote == 0 && strings.IndexByte(" \t\r\n", c) >= 0:
+			if inWord {
+				out = append(out, word.String())
+				word.Reset()
+				inWord = false
+			}
+		default:
+			word.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inWord {
+		out = append(out, word.String())
+	}
+	return out, ""
+}
+
+func describeAgentDeckArgs(f *Found, rest []string) bool {
+	return describeDeckCommand(f, rest, f.Kind == KindSystemd)
+}
+
+func describeDeckCommand(f *Found, rest []string, dynamic bool) bool {
+	var verb, profile, source, target string
+	haveTarget, restartAll := false, false
+	seenSubcmd := false
+	for i := 0; i < len(rest); i++ {
+		a := rest[i]
+		name, value, inline := strings.Cut(a, "=")
+		switch {
+		case !seenSubcmd && (name == "-p" || name == "--profile"):
+			// Global flags stop at dispatch. For launch, -p names the parent.
+			if inline {
+				profile = value
+			} else if i+1 < len(rest) {
+				profile = rest[i+1]
+				i++
+			}
+		case a == "--":
+			i = len(rest)
+		case !seenSubcmd && a == "orders" && i+1 < len(rest) && rest[i+1] == "tick":
+			// The standing-orders timer names its wakes without a target.
+			seenSubcmd = true
+			i++
+		case seenSubcmd && verb == "" && (name == "--source" || name == "-source"):
+			if inline {
+				source = value
+			} else if i+1 < len(rest) {
+				i++
+				source = rest[i]
+			}
+		case !seenSubcmd && a == "session" && i+1 < len(rest):
+			seenSubcmd = true
+			sub := rest[i+1]
+			if sub == "send" || sub == "start" || sub == "restart" {
+				verb = sub
+				afterDoubleDash := false
+				for j := i + 2; j < len(rest); j++ {
+					tok := rest[j]
+					if !afterDoubleDash {
+						switch {
+						case tok == "--":
+							afterDoubleDash = true
+							continue
+						case tok == "--source" || tok == "-source":
+							if j+1 < len(rest) {
+								source = rest[j+1]
+								j++
+							}
+							continue
+						case strings.HasPrefix(tok, "--source=") || strings.HasPrefix(tok, "-source="):
+							_, source, _ = strings.Cut(tok, "=")
+							continue
+						case dynamic && strings.HasPrefix(tok, "-") && strings.Contains(tok, "$") && !strings.Contains(tok, "="):
+							// An option that is not known yet may take the next word.
+							haveTarget = true
+							continue
+						case strings.HasPrefix(tok, "-") && tok != "-":
+							name, value, inline := strings.Cut(tok, "=")
+							if verb == "restart" && (name == "--all" || name == "-all") {
+								restartAll = true
+								if inline {
+									restartAll, _ = strconv.ParseBool(value)
+								}
+								continue
+							}
+							if name == "-p" || name == "--profile" {
+								return false // These session verbs reject profile flags even after the target.
+							}
+							if !inline && sessionFlagTakesValue(verb, strings.TrimLeft(name, "-")) && j+1 < len(rest) {
+								j++
+							}
+							continue
+						}
+					}
+					if !haveTarget {
+						target = tok
+						haveTarget = true
+					}
+				}
+				i = len(rest)
+			} else {
+				return false
+			}
+		case !seenSubcmd && a == "launch":
+			seenSubcmd = true
+			verb = "launch"
+		case !seenSubcmd:
+			return false
+		}
+	}
+	if dynamic {
+		// splitQuotedWords already removed the quotes. Dynamic references
+		// stay unknown: there are no script assignments to resolve.
+		for _, v := range []*string{&profile, &source, &target} {
+			if strings.ContainsAny(*v, "$`") {
+				*v = ""
+			}
+		}
+	}
+	if restartAll {
+		// No single target to resolve for a profile-wide restart.
+		target = ""
+	}
+	if verb == "" || (verb != "launch" && !restartAll && !haveTarget) {
+		if verb == "" && source != "" {
+			f.Source = source
+			return true
+		}
+		return false
+	}
+	f.Verb = verb
+	f.TargetProfile = profile
+	f.Source = source
+	if verb == "launch" {
+		return true
+	}
 	f.Target = target
 	if target != "" {
 		f.TargetBy = "title"
@@ -209,6 +682,32 @@ func describe(f *Found, command string) bool {
 		}
 	}
 	return true
+}
+
+// sessionFlagTakesValue reports whether flag name (without leading dashes)
+// consumes the next argv token for `agent-deck session <verb>`. Matches the
+// flag sets in cmd/agent-deck/session_send_cmd.go and session_lifecycle_cmd.go.
+func sessionFlagTakesValue(verb, name string) bool {
+	switch verb {
+	case "send":
+		switch name {
+		case "message-file", "defer-timeout", "timeout", "stream-idle",
+			"stream-char-budget", "stream-tool-budget", "source",
+			"idempotency-key", "message-sha256", "image":
+			return true
+		}
+	case "start":
+		switch name {
+		case "message", "m", "message-file":
+			return true
+		}
+	case "restart":
+		switch name {
+		case "env":
+			return true
+		}
+	}
+	return false
 }
 
 // resolveWord unquotes a shell word and resolves a plain $VAR / ${VAR:-x}
@@ -254,11 +753,8 @@ func lookupVar(text, name, fallback string) string {
 	return val
 }
 
-// scriptPath returns the script a command runs: the first absolute path
-// argument (after an interpreter such as /bin/bash) that is a regular file.
-func scriptPath(command string) string {
-	for _, tok := range strings.Fields(command) {
-		tok = unquote(tok)
+func scriptPathFromArgs(args []string) string {
+	for _, tok := range args {
 		if !strings.HasPrefix(tok, "/") && !strings.HasPrefix(tok, "~/") {
 			continue
 		}
@@ -278,11 +774,130 @@ func scriptPath(command string) string {
 	return ""
 }
 
+type tokenSpan struct {
+	start int
+	end   int
+}
+
+// splitCommandTokenSpans splits command on whitespace while keeping single- or
+// double-quoted tokens intact. Systemd accepts escapes and quotes within a word.
+// Script lookup preserves literal apostrophes in paths.
+func splitCommandTokenSpans(command string, systemd bool) []tokenSpan {
+	var out []tokenSpan
+	var quote byte
+	inTok := false
+	start := 0
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		if systemd && c == '\\' && i+1 < len(command) && (quote != '\'' || command[i+1] == '\'' || command[i+1] == '\\') {
+			if !inTok {
+				inTok, start = true, i
+			}
+			i++
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			if !inTok {
+				quote = c
+				inTok = true
+				start = i
+			} else if systemd || command[i-1] == '=' {
+				quote = c
+			}
+		case ' ', '\t', '\r', '\n':
+			if inTok {
+				out = append(out, tokenSpan{start: start, end: i})
+				inTok = false
+			}
+		default:
+			if !inTok {
+				inTok = true
+				start = i
+			}
+		}
+	}
+	if inTok {
+		out = append(out, tokenSpan{start: start, end: len(command)})
+	}
+	return out
+}
+
+func splitCommandTokens(command string) []string {
+	spans := splitCommandTokenSpans(command, false)
+	out := make([]string, len(spans))
+	for i, sp := range spans {
+		out[i] = command[sp.start:sp.end]
+	}
+	return out
+}
+
+// stripSystemdArgv0 removes the explicit argv[0] token (second token) that
+// systemd passes when ExecStart uses the '@' prefix.
+func stripSystemdArgv0(command string) string {
+	spans := splitCommandTokenSpans(command, true)
+	if len(spans) < 2 {
+		return command
+	}
+	execTok := command[spans[0].start:spans[0].end]
+	if len(spans) == 2 {
+		return execTok
+	}
+	return execTok + " " + command[spans[2].start:]
+}
+
+func isShellBinary(base string) bool {
+	switch base {
+	case "sh", "bash", "zsh", "dash", "fish":
+		return true
+	}
+	return false
+}
+
 // --- systemd ---
+
+// joinSystemdLines joins backslash-continued lines per systemd.syntax(7):
+// comment lines (# or ;) are ignored (including inside continuations), and a
+// trailing backslash plus newline is replaced with a single space.
+func joinSystemdLines(body string) []string {
+	var out []string
+	var buf strings.Builder
+	continuing := false
+
+	for _, raw := range strings.Split(body, "\n") {
+		line := strings.TrimSuffix(raw, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && (trimmed[0] == '#' || trimmed[0] == ';') {
+			continue
+		}
+		if continuing {
+			buf.WriteByte(' ')
+		}
+		if strings.HasSuffix(line, `\`) {
+			buf.WriteString(line[:len(line)-1])
+			continuing = true
+			continue
+		}
+		buf.WriteString(line)
+		out = append(out, buf.String())
+		buf.Reset()
+		continuing = false
+	}
+	if continuing {
+		out = append(out, buf.String())
+	}
+	return out
+}
 
 func unitKeys(body string) map[string][]string {
 	keys := map[string][]string{}
-	for _, line := range strings.Split(body, "\n") {
+	for _, line := range joinSystemdLines(body) {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] == '#' || line[0] == ';' || line[0] == '[' {
 			continue
@@ -336,13 +951,49 @@ func systemdUnit(dir, path string, present map[string]bool) (Found, bool) {
 	keys := unitKeys(body)
 	unit := strings.TrimSuffix(filepath.Base(path), ".service")
 	f := Found{Kind: KindSystemd, Unit: unit, ConfigPath: path}
-	command := strings.TrimLeft(strings.Join(keys["ExecStart"], "\n"), "-@:+!")
-	if home, err := os.UserHomeDir(); err == nil {
-		command = strings.ReplaceAll(command, "%h", home)
+	var execLines []string
+	home, homeErr := os.UserHomeDir()
+	for _, line := range keys["ExecStart"] {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			// An empty ExecStart= resets earlier ExecStart entries in systemd.
+			execLines = nil
+			continue
+		}
+		rest := strings.TrimLeft(trimmed, "-@:+!")
+		prefix := trimmed[:len(trimmed)-len(rest)]
+		cmd := strings.TrimSpace(rest)
+		if cmd == "" {
+			continue
+		}
+		if strings.ContainsRune(prefix, '@') {
+			cmd = stripSystemdArgv0(cmd)
+		}
+		if homeErr == nil {
+			cmd = strings.ReplaceAll(cmd, "%h", home)
+		}
+		execLines = append(execLines, cmd)
 	}
-	if !describe(&f, command) {
+	var matched Found
+	haveMatch := false
+	for _, cmd := range execLines {
+		cand := f
+		if describe(&cand, cmd) {
+			if cand.Verb != "" {
+				matched = cand
+				haveMatch = true
+				break
+			}
+			if !haveMatch {
+				matched = cand
+				haveMatch = true
+			}
+		}
+	}
+	if !haveMatch {
 		return Found{}, false
 	}
+	f = matched
 	f.Schedule = systemdSchedule(dir, unit, present)
 	return f, true
 }
@@ -464,6 +1115,10 @@ func plistElem(dec *xml.Decoder, t xml.StartElement) (plistValue, error) {
 		}
 	case "true", "false":
 		return plistValue{kind: t.Name.Local}, dec.Skip()
+	case "string":
+		var s string
+		err := dec.DecodeElement(&s, &t)
+		return plistValue{kind: "string", str: s}, err
 	default:
 		var s string
 		err := dec.DecodeElement(&s, &t)
@@ -493,7 +1148,7 @@ func launchdJob(path string) (Found, bool) {
 	if err != nil {
 		return Found{}, false
 	}
-	label := pl["Label"].str
+	label := strings.TrimSpace(pl["Label"].str)
 	if label == "" {
 		label = strings.TrimSuffix(filepath.Base(path), ".plist")
 	}
@@ -501,12 +1156,15 @@ func launchdJob(path string) (Found, bool) {
 	for _, a := range pl["ProgramArguments"].array {
 		args = append(args, a.str)
 	}
-	if p := pl["Program"].str; p != "" && len(args) == 0 {
-		args = []string{p}
+	if p := pl["Program"].str; p != "" {
+		if len(args) == 0 {
+			args = []string{p}
+		} else {
+			args = append([]string{p}, args[1:]...)
+		}
 	}
-	command := strings.Join(args, " ")
 	f := Found{Kind: KindLaunchd, Unit: label, ConfigPath: path}
-	if !describe(&f, command) {
+	if !describeArgs(&f, args) {
 		return Found{}, false
 	}
 	f.Schedule = launchdSchedule(pl)

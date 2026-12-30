@@ -534,6 +534,10 @@ func storeKimiCodeUsage(store *Store, pricer *Pricer, ks KimiCodeSession, recs [
 		return 0, 0, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Write lock before the first read, as in importTranscriptUsage.
+	if _, err := tx.Exec(`UPDATE cost_events SET id = id WHERE 0`); err != nil {
+		return 0, 0, fmt.Errorf("begin: %w", err)
+	}
 	now := time.Now()
 	for _, u := range recs {
 		ts := u.ts

@@ -6,9 +6,9 @@ package main
 // (2026-10-19) also passes a test that cannot fail. This step copies the PR's
 // changed test files and test data onto a checkout of the base commit, runs the
 // changed Go tests there and on the head, and passes only when at least one of
-// them fails on the base by assertion (not by a build or setup error) and all
-// of them pass on the head. A fix that changes Go code must change a Go test
-// function.
+// them fails on the base by assertion or data race (not by a build or setup
+// error) and all of them pass on the head. A fix that changes Go code must
+// change a Go test function.
 //
 // Limits (it proves the test can fail, not what it checks):
 //   - A source-grep test (read a .go file, look for a string the fix added) is
@@ -191,6 +191,12 @@ const (
 
 // Outcomes reads `go test -json` output and returns the result of each wanted test.
 func Outcomes(out []byte, tests []string) map[string]string {
+	return outcomes(out, tests, nil)
+}
+
+// When supplied, races records detector reports against the top-level test,
+// including reports emitted while running one of its subtests.
+func outcomes(out []byte, tests []string, races map[string]bool) map[string]string {
 	res := map[string]string{}
 	for _, t := range tests {
 		res[t] = NotRun
@@ -211,7 +217,16 @@ func Outcomes(out []byte, tests []string) map[string]string {
 		}
 		anyTestEvent = true
 		top, _, _ := strings.Cut(ev.Test, "/")
-		if _, want := res[top]; !want || top != ev.Test {
+		if _, want := res[top]; !want {
+			continue
+		}
+		if races != nil && ev.Action == "output" {
+			line := strings.TrimSpace(ev.Output)
+			if line == "WARNING: DATA RACE" || strings.HasSuffix(line, "race detected during execution of test") {
+				races[top] = true
+			}
+		}
+		if top != ev.Test {
 			continue
 		}
 		switch ev.Action {
@@ -238,6 +253,29 @@ func runPattern(tests []string) string {
 	return "^(" + strings.Join(tests, "|") + ")$"
 }
 
+// Retry only passing base tests. A slower run can fail for other reasons,
+// so require both a detector report and a failure for the same test.
+func baseRaces(run Runner, baseDir string, t Target, base map[string]string) map[string]bool {
+	var passed []string
+	for _, name := range t.Tests {
+		if base[name] == Pass {
+			passed = append(passed, name)
+		}
+	}
+	if len(passed) == 0 {
+		return nil
+	}
+	out, _ := run("go", "-C", baseDir, "test", "-race", "-count=1", "-json", "-run", runPattern(passed), t.Pkg)
+	races := make(map[string]bool)
+	results := outcomes(out, passed, races)
+	for name := range races {
+		if results[name] != Fail {
+			delete(races, name)
+		}
+	}
+	return races
+}
+
 // RedReport is the result of the red-on-base step.
 type RedReport struct {
 	Lines []string
@@ -261,7 +299,11 @@ func RedOnBase(targets []Target, overlay []string, headDir, baseDir string, run 
 		args[1] = headDir
 		hout, _ := run("go", args...)
 		b, h := Outcomes(bout, t.Tests), Outcomes(hout, t.Tests)
+		races := baseRaces(run, baseDir, t, b)
 		for _, name := range t.Tests {
+			if races[name] {
+				b[name] = Fail
+			}
 			verdict := "not red on base"
 			switch {
 			case b[name] == Fail && h[name] == Pass:
@@ -277,12 +319,15 @@ func RedOnBase(targets []Target, overlay []string, headDir, baseDir string, run 
 			if h[name] != Pass {
 				headBad++
 			}
+			if races[name] {
+				verdict += " (data race on base with -race)"
+			}
 			r.Lines = append(r.Lines, fmt.Sprintf("%s %s: base=%s head=%s: %s", t.Pkg, name, b[name], h[name], verdict))
 		}
 	}
 	switch {
 	case red == 0 && baseRed == 0:
-		r.Lines = append(r.Lines, "test-not-red-on-base: none of the changed tests fails on the base by assertion; "+
+		r.Lines = append(r.Lines, "test-not-red-on-base: none of the changed tests fails on the base by assertion or data race; "+
 			"a fix needs a test that reproduces the bug (it must FAIL on the base commit)")
 		if noBuild > 0 {
 			r.Lines = append(r.Lines, "hint: a test that calls code the fix adds cannot run on the base; "+

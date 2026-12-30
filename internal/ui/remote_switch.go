@@ -87,6 +87,21 @@ func (h *Home) remoteSessionInfo(remoteName, sessionID string) (session.RemoteSe
 	return session.RemoteSessionInfo{}, false
 }
 
+// openRemoteHarnessSwitchForSessionID opens the remote Edit Session dialog
+// for the focused embedded remote pane after the in-session handoff shortcut.
+func (h *Home) openRemoteHarnessSwitchForSessionID(remoteName, sessionID string) tea.Cmd {
+	info, ok := h.remoteSessionInfo(remoteName, sessionID)
+	if !ok {
+		h.setError(fmt.Errorf("session no longer listed on %s", remoteName))
+		return nil
+	}
+	return h.openRemoteEditSession(session.Item{
+		Type:          session.ItemTypeRemoteSession,
+		RemoteName:    remoteName,
+		RemoteSession: &info,
+	})
+}
+
 // openRemoteEditSession opens the Edit Session dialog for a remote row and
 // asks that remote for its account slots.
 func (h *Home) openRemoteEditSession(item session.Item) tea.Cmd {

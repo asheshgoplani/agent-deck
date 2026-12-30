@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -191,5 +192,101 @@ func TestEscalateAfterRespawn_StillReapsSurvivorsWhenPanePIDKnown(t *testing.T) 
 
 	if !waitForDeath(pid, 2*time.Second) {
 		t.Fatal("escalation left a SIGTERM-immune survivor alive")
+	}
+}
+
+// stopEscalation cancels and drains tracked escalations cleanly for tests
+// without sleeping.
+func TestSessionEscalation_StopCancelsPromptly(t *testing.T) {
+	pid := startSigtermImmuneChild(t)
+
+	s := deadSessionForEscalation()
+	entered := make(chan struct{})
+	s.startEscalation(func(ctx context.Context) {
+		close(entered)
+		s.ensureProcessesDeadContext(ctx, []int{pid}, []int{os.Getpid()})
+	})
+	<-entered
+
+	start := time.Now()
+	s.stopEscalation()
+	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+		t.Fatalf("stopEscalation waited %v, expected immediate cancellation", elapsed)
+	}
+	if !pidIsAlive(pid) {
+		t.Fatal("cancelled escalation still signalled the process")
+	}
+}
+
+// Production must never cancel an earlier respawn's escalation when the same
+// session is later killed or respawned again: a SIGHUP-immune survivor from
+// the first generation is reparented out of the pane after respawn-pane -k, so
+// the later Kill/RespawnPane cannot discover its PID and cancelling the first
+// escalation would leak it permanently as an orphan.
+func TestRespawnEscalation_SurvivesFollowupKillOrRespawn(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skipf("posix signal semantics only; GOOS=%s", runtime.GOOS)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		followup func(*Session) error
+	}{
+		{"followed_by_Kill", func(s *Session) error { return s.Kill() }},
+		{"followed_by_RespawnPane", func(s *Session) error { return s.RespawnPane("sleep 30") }},
+		{"followed_by_KillAndWait", func(s *Session) error { return s.KillAndWait() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSession("respawn-no-orphan-"+randomServerSuffix(t), "/tmp")
+			t.Cleanup(func() {
+				_ = exec.Command("tmux", "kill-session", "-t", s.Name).Run()
+				s.stopEscalation()
+			})
+
+			// Start a pane that installs HUP/TERM traps and writes its own PID
+			// once trapped (no sleep guesswork). Because the process ignores
+			// SIGHUP and SIGTERM, respawn-pane -k leaves it alive and
+			// reparented; only the first respawn's SIGTERM->SIGKILL escalation
+			// can reap it.
+			pidFile := t.TempDir() + "/stubborn.pid"
+			cmd := "trap '' TERM HUP; printf '%d\\n' $$ > '" + pidFile + ".tmp' && mv '" + pidFile + ".tmp' '" + pidFile + "'; while :; do sleep 1; done"
+			if err := s.Start(cmd); err != nil {
+				t.Fatalf("start session: %v", err)
+			}
+
+			var stubbornPID int
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if data, err := os.ReadFile(pidFile); err == nil {
+					if pid, convErr := strconv.Atoi(strings.TrimSpace(string(data))); convErr == nil && pid > 0 {
+						stubbornPID = pid
+						break
+					}
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+			if stubbornPID == 0 {
+				t.Fatal("setup: stubborn shell never wrote its pid file")
+			}
+			t.Cleanup(func() { _ = syscall.Kill(stubbornPID, syscall.SIGKILL) })
+
+			if ours, err := isOurProcess(stubbornPID); err != nil || !ours {
+				t.Fatalf("setup: stubborn PID %d not classified as ours (ours=%v err=%v)", stubbornPID, ours, err)
+			}
+
+			if err := s.RespawnPane("sleep 30"); err != nil {
+				t.Fatalf("first RespawnPane: %v", err)
+			}
+			// Immediately follow up within the 500ms settle window: this must
+			// NOT cancel the first respawn's escalation.
+			if err := tc.followup(s); err != nil {
+				t.Fatalf("followup %s: %v", tc.name, err)
+			}
+
+			if !waitForDeath(stubbornPID, 4*time.Second) {
+				t.Fatalf("stubborn PID %d from first respawn survived %s (earlier escalation was dropped)", stubbornPID, tc.name)
+			}
+		})
 	}
 }

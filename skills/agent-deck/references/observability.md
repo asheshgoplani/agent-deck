@@ -28,7 +28,7 @@ agent-deck stats --fleet [--from DIR] [--json|--markdown]    # every box's snaps
 | `harnesses` | Capture coverage per harness: mode of each signal and how many sessions use it |
 | `errors` | Recorded error kinds and PR/issue/review links per session |
 
-`--json` prints the whole `agent-deck.stats/v1` record for every view. `stats errors` stays empty until `stats collect` has run. Unknown usage prints `n/a`, never `0`; report it as unknown. Everything except `stats security` and `stats collect` is read-only and makes no network call. `collect` is a subcommand with only `--print`; `--fleet` is a flag of `stats` itself, not of `collect`. Flags and schema: [cli-reference.md](cli-reference.md#stats) and [docs/reference/stats.md](../../../docs/reference/stats.md).
+`--json` prints the whole `agent-deck.stats/v1` record for every view. `stats errors` stays empty until `stats collect` has run. Unknown usage prints `n/a`, never `0`; report it as unknown. Everything except `stats security` and `stats collect` is read-only and makes no network call. `collect` is a subcommand with only `--print`; `--fleet` is a flag of `stats` itself, not of `collect`. Flags and schema: [cli-reference.md](cli-reference.md#stats) and [docs/reference/stats.md](https://github.com/asheshgoplani/agent-deck/blob/main/docs/reference/stats.md).
 
 ## Layer 2: central ops queries (`trace-query`, optional)
 

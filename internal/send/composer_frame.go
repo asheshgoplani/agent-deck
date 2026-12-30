@@ -260,6 +260,12 @@ func ComposerFrameRejected(content string) bool {
 	return st == frameRejected
 }
 
+// ComposerFramed reports a pane (ANSI-stripped content) that shows Claude's input box.
+func ComposerFramed(content string) bool {
+	_, _, st := composerFrame(composerSearchLines(content))
+	return st == frameFound
+}
+
 // framedRawLines returns the raw (ANSI-bearing) rows of the validated
 // composer body, and the frame state. Stripping ANSI keeps line breaks, so
 // line indexes carry over from the stripped lines.

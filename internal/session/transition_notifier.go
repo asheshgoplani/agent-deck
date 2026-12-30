@@ -829,6 +829,21 @@ func (n *TransitionNotifier) lastNotifiedTurn(childID string) (to, outputHash st
 	return rec.To, rec.OutputHash, true
 }
 
+// markAttentionClear replaces the boot attention childID's parent was last told
+// of by the clear pane seen at at, after it, for restoreAttentionClear.
+func (n *TransitionNotifier) markAttentionClear(childID string, since, at time.Time) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	rec := n.state.Records[childID]
+	kind, toldAt, ok := splitBootAttentionID(rec.OutputHash)
+	if !ok || strings.HasSuffix(kind, ":clear") || !at.After(toldAt) {
+		return
+	}
+	rec.OutputHash = bootAttentionID(since, "clear", at)
+	n.state.Records[childID] = rec
+	_ = n.saveStateLocked()
+}
+
 // lastNotifiedRecord is lastNotifiedTurn plus the record's time.
 func (n *TransitionNotifier) lastNotifiedRecord(childID string) (to, outputHash string, at time.Time, ok bool) {
 	n.mu.Lock()

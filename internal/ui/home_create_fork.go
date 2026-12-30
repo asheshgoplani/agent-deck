@@ -78,7 +78,7 @@ func (h *Home) createSessionInGroupWithWorktreeAndOptions(
 
 		// Resolve the account BEFORE anything is created: a refusal here must
 		// leave no worktree, branch or session behind.
-		resolvedAccount, accErr := resolveCreateAccount(claudeAccount, tool, command, sandboxEnabled, effectiveCreateGroup(groupPath, path, worktreePath, worktreeRepoRoot, worktreeBranch, multiRepoEnabled), accountParent)
+		resolvedAccount, accErr := resolveCreateAccount(claudeAccount, tool, command, sandboxEnabled, effectiveCreateGroup(groupPath, path, worktreePath, worktreeRepoRoot, worktreeBranch, multiRepoEnabled), accountParent, h.snapshotInstances()...)
 		if accErr != nil {
 			return sessionCreatedMsg{err: accErr, tempID: tempID}
 		}
@@ -329,6 +329,7 @@ func (h *Home) createSessionInGroupWithWorktreeAndOptions(
 		}
 		inst.RecordTelemetryCreate(telemetry.ViaTUINew)
 		uiLog.Info("session_create_succeeded", slog.String("id", inst.ID))
+		setupWarning = strings.TrimSpace(setupWarning + "\n" + inst.SpawnWarning())
 		return sessionCreatedMsg{instance: inst, tempID: tempID, setupWarning: setupWarning}
 	}
 }
@@ -1250,15 +1251,12 @@ func completeFork(
 	// Apply sandbox config to forked instance.
 	if toggles.Sandbox {
 		inst.Sandbox = session.NewSandboxConfig("")
-		if inst.Tool == "pi" {
-			// The fork's command was built before it had a sandbox: a sandboxed pi
-			// never exports the host socket.
-			if err := source.RebuildPiForkCommand(inst); err != nil {
-				if withStateWorktreeCreated {
-					deps.rollback(opts.WorktreeRepoRoot, opts.WorktreePath, opts.WorktreeBranch)
-				}
-				return nil, fmt.Errorf("cannot rebuild the forked pi command: %w", err)
+		// The fork's command was built before it had a sandbox.
+		if err := source.RebuildForkForSandbox(inst); err != nil {
+			if withStateWorktreeCreated {
+				deps.rollback(opts.WorktreeRepoRoot, opts.WorktreePath, opts.WorktreeBranch)
 			}
+			return nil, fmt.Errorf("cannot rebuild the forked %s command: %w", inst.Tool, err)
 		}
 	}
 
@@ -1539,7 +1537,7 @@ func forkWithStateWorkspaceJJ(parentPath, repoRoot, workspacePath, branch string
 // so it falls back to a logged-in account, or refuses. It touches nothing, so
 // callers run it before creating any worktree. An explicit account, a sandbox,
 // an ambient CLAUDE_CONFIG_DIR and non-Claude tools are left alone.
-func resolveCreateAccount(claudeAccount, tool, command string, sandboxEnabled bool, groupPath string, parent *session.Instance) (string, error) {
+func resolveCreateAccount(claudeAccount, tool, command string, sandboxEnabled bool, groupPath string, parent *session.Instance, instances ...*session.Instance) (string, error) {
 	if tool == "" {
 		tool, _ = createSessionTool(command)
 	}
@@ -1550,7 +1548,7 @@ func resolveCreateAccount(claudeAccount, tool, command string, sandboxEnabled bo
 	if err != nil {
 		return "", nil
 	}
-	return session.ResolveNewSessionAccount(cfg, tool, groupPath, parent)
+	return session.ResolveNewSessionAccount(cfg, tool, groupPath, parent, instances...)
 }
 
 // effectiveCreateGroup is the group the new instance will land in: the given

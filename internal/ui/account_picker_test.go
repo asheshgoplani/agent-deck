@@ -14,6 +14,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/quota"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
@@ -361,6 +364,13 @@ func TestEditSessionDialogCommitRoutesAccountThroughSwitch(t *testing.T) {
 // migrate into, and routing it through SwitchAccount would fail with
 // "unknown account slot".
 func TestEditSessionDialogClearingAccountIsNotASwitch(t *testing.T) {
+	checkClearAccount(t, "")
+}
+func TestEditSessionDialogClearingAccountWarning(t *testing.T) {
+	checkClearAccount(t, "History may be incomplete. Stop the session. Back up both histories.")
+}
+func checkClearAccount(t *testing.T, warning string) {
+	t.Helper()
 	withAccountsConfig(t, "work", "personal")
 
 	home := NewHome()
@@ -381,7 +391,15 @@ func TestEditSessionDialogClearingAccountIsNotASwitch(t *testing.T) {
 	// options are ["", personal, work]; cursor sits on "work" (index 2).
 	home.editSessionDialog.Update(tea.KeyMsg{Type: tea.KeyRight}) // wrap to "" (inherit)
 
-	_, cmd := home.handleEditSessionDialogKey(tea.KeyMsg{Type: tea.KeyEnter})
+	_, cmd := home.editSessionKey(tea.KeyMsg{Type: tea.KeyEnter}, func(current *session.Instance) string {
+		if current != inst || current.Account != "" {
+			t.Fatal("warning checked before clearing the account")
+		}
+		return warning
+	})
+	if warning != "" && (home.err == nil || home.err.Error() != warning) {
+		t.Fatalf("missing account warning: %v", home.err)
+	}
 	if inst.Account != "" {
 		t.Fatalf("account = %q after clearing to inherit, want empty", inst.Account)
 	}
@@ -807,5 +825,126 @@ func TestNewDialogDefaultAccountOnlyForClaude(t *testing.T) {
 	fork.SetDefaults(cfg)
 	if fork.hasAccountRow() || strings.Contains(fork.View(), "(default)") {
 		t.Error("fork mode must not offer an account row")
+	}
+}
+
+func TestAutoAccountDialog(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	withDefaultAccountConfig(t, "auto", nil, "ai", "work")
+	for _, name := range []string{".claude", ".claude-work"} {
+		dir := filepath.Join(os.Getenv("HOME"), name)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := NewNewDialog()
+	d.SetDefaultTool("claude")
+	d.SetSize(120, 50)
+	show := func() { d.ShowInGroup("projects", "Projects", "/tmp", nil, "") }
+	show()
+	if got := stripAnsi(d.claudeOptions.View()); !strings.Contains(got, "auto: no usage data yet, using inherit") {
+		t.Errorf("missing reason in %s", got)
+	}
+	store, err := quota.NewStore("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(quota.Snapshot{ID: quota.ProviderClaude, UpdatedAt: time.Now().Unix(), Windows: []quota.Window{{Kind: quota.WindowFiveHour, UsedPercentage: 12}, {Kind: quota.WindowSevenDay, UsedPercentage: 40}}}); err != nil {
+		t.Fatal(err)
+	}
+	show()
+	if got := stripAnsi(d.claudeOptions.View()); d.GetClaudeAccount() != "work" || !strings.Contains(got, "work (auto · 5h 12%, 7d 40%)") {
+		t.Fatalf("missing selection in %s", got)
+	}
+	d.claudeOptions.cycleAccount(1)
+	if d.GetClaudeAccount() != "" {
+		t.Fatal("cannot select inherit")
+	}
+	if got, err := resolveCreateAccount(d.GetClaudeAccount(), "claude", "claude", false, "projects", nil); got != "" || err != nil {
+		t.Fatalf("inherit changed on submit: %q, %v", got, err)
+	}
+	show()
+	if d.GetClaudeAccount() != "work" {
+		t.Fatal("one-off selection leaked")
+	}
+}
+
+func TestAutoAccountAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		count  int
+		preset string
+		want   bool
+	}{
+		{"zero", 0, "", false}, {"one", 1, "", false}, {"two", 2, "", true}, {"already set", 1, "auto", true}, {"empty preset", 0, "auto", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := withAccountsConfig(t, []string{"one", "two"}[:tc.count]...)
+			cfg.Claude.DefaultAccount = tc.preset
+			settings := NewSettingsPanel()
+			settings.LoadConfig(cfg)
+			d := NewNewDialog()
+			d.claudeOptions.SetDefaults(cfg)
+			for label, items := range map[string][]string{"settings": settings.claudeAccountSlots, "dialog": d.claudeOptions.accounts} {
+				got := false
+				for _, item := range items {
+					if item == "auto" {
+						got = true
+					}
+				}
+				want := label == "settings" && tc.want
+				if got != want {
+					t.Errorf("%s options %v, want auto=%t", label, items, want)
+				}
+			}
+		})
+	}
+}
+
+func TestAutoAccountNamedSlot(t *testing.T) {
+	cfg := withAccountsConfig(t, "auto", "example")
+	cfg.Claude.DefaultAccount = "auto"
+	d := NewNewDialog()
+	d.SetDefaultTool("claude")
+	d.claudeOptions.SetDefaults(cfg)
+	d.claudeOptions.SetAccount("auto")
+	if len(d.claudeOptions.accounts) != 2 || d.GetClaudeAccount() != "auto" {
+		t.Fatal("a configured slot named auto must stay a literal account")
+	}
+}
+
+func TestAutoAccountOnlyLoginExhausted(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	for _, key := range []string{"CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		t.Setenv(key, "")
+	}
+	withDefaultAccountConfig(t, "auto", nil, "example")
+	dir := filepath.Join(os.Getenv("HOME"), ".claude-example")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prev := session.ClaudeLoginProbe
+	session.ClaudeLoginProbe = func(path string) bool { return path == dir }
+	t.Cleanup(func() { session.ClaudeLoginProbe = prev })
+	st, err := quota.NewStore("example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(quota.Snapshot{ID: quota.ProviderClaude, UpdatedAt: time.Now().Unix(), Windows: []quota.Window{{Kind: quota.WindowFiveHour, UsedPercentage: 100}, {Kind: quota.WindowSevenDay, UsedPercentage: 100}}}); err != nil {
+		t.Fatal(err)
+	}
+	d := NewNewDialog()
+	d.SetDefaultTool("claude")
+	d.SetSize(140, 60)
+	d.ShowInGroup("projects", "Projects", "/tmp", nil, "")
+	if got := d.Validate(); !strings.Contains(got, "blocked or exhausted") || d.GetClaudeAccount() != "" {
+		t.Fatalf("selection %q, refusal %q", d.GetClaudeAccount(), got)
 	}
 }

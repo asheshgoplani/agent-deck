@@ -103,17 +103,22 @@ const (
 	instanceIDAssignment = "AGENTDECK_INSTANCE_ID="
 )
 
-// withLaunchToken hands a Claude launch about to start a new token (issue
-// #3603): the token goes next to the instance id the Claude builders put on
+// tracksLaunchHooks binds Claude clean exits and local Antigravity
+// conversation IDs to the pane that produced the hook.
+func (i *Instance) tracksLaunchHooks() bool {
+	return IsClaudeCompatible(i.Tool) || (IsAntigravityCompatible(i.Tool) && !i.IsSSH() && !i.IsSandboxed())
+}
+
+// withLaunchToken hands a launch about to start a new token (issue
+// #3603): the token goes next to the instance id the command builders put on
 // every launch command, in the same form, so it sits inside every wrapper
 // exactly as that one does. prepareCommand calls this for every spawn and
 // holds the token as pending once the command is built; the spawn stores it
 // (commitLaunchToken) only after tmux started or respawned the pane. A command
 // without the instance id gets no token, and the previous launch's token is
-// dropped all the same: its process must not pass for this one. Other tools
-// are left alone: their records carry no clean exit.
+// dropped all the same: its process must not pass for this one.
 func (i *Instance) withLaunchToken(cmd string) (string, string) {
-	if !IsClaudeCompatible(i.Tool) || !validHookArtifactID(i.ID) {
+	if !i.tracksLaunchHooks() || !validHookArtifactID(i.ID) {
 		return cmd, ""
 	}
 	token := newLaunchToken()

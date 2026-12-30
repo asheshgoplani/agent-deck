@@ -991,7 +991,7 @@ func handleConductorTeardown(_ string, args []string) {
 				if inst := session.FindConductorInstance(instances, meta.Name); inst != nil {
 					sessionTitle = inst.Title
 					if inst.Exists() {
-						if err := inst.KillAndWait(); err != nil {
+						if err := killWithCLINotice(inst, true); err != nil {
 							NewCLIOutput(*jsonOutput, false).Error(
 								fmt.Sprintf("failed to stop conductor %s: %v", meta.Name, err), ErrCodeInvalidOperation)
 							exitCLI(1)
@@ -1254,7 +1254,7 @@ func handleConductorStatus(_ string, args []string) {
 					cs.SessionDone = true
 					cs.SessionTitle = inst.Title
 					_, cs.TitleMismatch = inst.ConductorTitleDrift()
-					cs.ChannelWarnings = inst.ChannelStateWarnings()
+					cs.ChannelWarnings = append(inst.ChannelStateWarnings(), inst.InheritedChannelWarnings()...)
 					if ids := session.ConductorSessionIDs(instances, meta.Name); len(ids) > 1 {
 						cs.DuplicateSessionIDs = ids
 					}

@@ -2,6 +2,19 @@
 
 [Back to the README](../../README.md) . [Guide index](README.md)
 
+## Use a separate local deck
+
+```sh
+export AGENT_DECK_HOME="$HOME/my-deck"
+agent-deck
+```
+
+On Linux and macOS, use an absolute path outside the ordinary deck directories. A normal start can create the final directory with mode 0700 if its parent exists. An existing directory may be a symlink. You must own the resolved directory and only you may have write permission. Keep the parent private because someone who can replace the directory can redirect the deck. Check inherited ACLs yourself because Agent Deck checks only ownership and mode bits on the resolved directory.
+
+The directory holds config, data and caches together. Starting panes in a separate deck requires tmux 3.2 or newer, including any configured binary. Listing sessions, reading output and stopping sessions work without a version check. Local panes use a dedicated tmux socket and keep their usual XDG settings. Leave the socket name unset and omit remote entries from the separate config. Remote commands and mixed local and remote views are unavailable. Use `agents --no-remote` for the local view. Service mode, hosted dashboards, updates, migration, uninstall, SSH and sandbox launches are unavailable in this mode. Install and repair shared provider hooks from the ordinary deck. Automatic maintenance is disabled even if enabled in the config. In particular, a separate deck never sweeps stopped Docker containers or their seed directories. To return to the ordinary deck, run `unset AGENT_DECK_HOME` before the next start. An empty value has the same effect.
+
+Avoid starting a shared tmux server by hand with `AGENT_DECK_HOME` exported. Ordinary panes can inherit it if tmux is too old or the environment check fails or times out.
+
 ## Features
 
 ### MCP Manager
@@ -181,6 +194,15 @@ Smart polling detects what every agent is doing right now:
 | **Error** | `✕` red | Something went wrong |
 
 Opening a waiting session marks it seen and turns it idle (gray) until the agent finishes its next turn. That counts in the TUI (attach, embedded focus, the notification bar) and in the web UI (keeping the session's terminal or chat open for a second; selecting it on another tab or moving past it does not count, and a `--read-only` server, or one with `[web] mutations_enabled = false`, never marks it).
+
+### When a message is refused because the agent has ended
+
+A pane can stay open after its agent has ended, for example with `[shell] exit_to_shell = true`. Agent Deck then refuses messages to that session instead of typing them into the shell. `agent-deck doctor` lists the sessions that take no messages now, and why.
+
+- **To send again:** restart the session (`agent-deck session restart <id>`), or start the agent in that shell by its own name.
+- **The agent runs, but under a name Agent Deck does not know:** restart the session, or add a `[tools.NAME]` entry with its `command` to config.toml, and `compatible_with = "claude"` (or `"codex"`) if it wraps one of them.
+- **The agent runs in a container or on another host, started by hand:** it is recognized when the command names it plainly, as in `docker exec -it web claude`. The name of a container, pod or host does not count.
+- **Your own startup file or launcher script:** end it with the agent, and start nothing after it. Agent Deck cannot always tell a program started there from the agent.
 
 ### Notification Bar
 

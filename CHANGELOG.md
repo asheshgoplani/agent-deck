@@ -7,6 +7,143 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.48] - 2026-12-25
+
+### Highlights
+
+- **This release contains security fixes. Please update.**
+
+
+### Fixes
+
+- Oh My Pi: messages arrive again in windows of about 60 to 80 columns with a long folder path, and messages of more than one line are sent again. This was broken in 1.16.47 (#3794).
+- Gemini: messages now reach the current Gemini CLI (0.74.1). Version 1.16.47 could not send to it (#3794).
+- Kimi Code 2.11: fixed a case where messages from agent-deck stayed unsent in the input box. Long messages also arrive in a narrow window. If text is already waiting in the input box, agent-deck types nothing and asks you to send or clear it in the session first (#3794).
+- Kimi Code: `--no-wait` types nothing while Kimi is working and says so; the default send waits (#3794).
+- Hermes: a message you send to a session that is working now waits in the queue and is typed once the program is ready for input. `session send` reports it as queued (#3794).
+- Hermes: long messages now arrive instead of staying in Hermes' input box while agent-deck reported them as sent (seen in 1.16.47 with messages of 500 to 900 characters) (#3794).
+- Hermes: a short message sent right after Hermes starts is no longer left unsent in its input box. A message that stays in Hermes' input box is reported as typed but not submitted, not as sent (#3794).
+- Copilot CLI and Antigravity: messages you send with agent-deck reach a session that is waiting for input again, as before 1.16.47 (#3794).
+- OpenCode: messages you send with agent-deck reach a session that is waiting for input (#3794).
+- Conductors: after a restart, the recovery message now goes in reliably, also on a slow machine (#3794).
+- Claude: a message that ends in a backslash now arrives complete (#3794).
+- `launch -m` and `session start -m` now warn when the first message may not have been taken by the agent (#3794).
+- Closing one session or one of agent-deck's own tmux connections could, rarely, crash the tmux server and end every session on it. agent-deck now detaches its own tmux connections before it closes them, and the web server no longer closes and reopens one every few seconds for each attached session (#3788, thanks @koenzhao, fixes #3783) (#3794).
+- `session attach` marks a waiting session as seen (#3755, thanks @kjellander-unity, fixes #3754) (#3794).
+- The watcher writes IPv6 bind addresses correctly (#3662, thanks @junwen-lu) (#3794).
+- The daemon resets its idle timer before it writes an event (#3763) (#3794).
+- Trace scrubbing skips patterns that cannot match, and the stats allocation check is stricter (#3762) (#3794).
+- Claude 2.1.355's `/model` switches are confirmed, and `/model` commands reach remote sessions (#3766) (#3794).
+- The update check validates and escapes a release tag before using it (#3715, thanks @junwen-lu) (#3794).
+- OpenClaw no longer waits forever on a pending response, and its client state is kept in sync (#3709, thanks @junwen-lu) (#3794).
+- Starting and stopping the MCP pool's HTTP server at the same time no longer races (#3713, thanks @junwen-lu) (#3794).
+- The plugin install copies only `skills/`, not the whole repository (#3757, thanks @MauriceDHanisch) (#3794).
+- Antigravity sessions take the current conversation ID from the running agy (#3771, thanks @weswes0) (#3794).
+- Long Codex developer instructions stay out of tmux commands (#3764, thanks @eugenest, fixes #3759) (#3794).
+- `init_script` exec lines are kept when `exit_to_shell` strips the launcher (#3772, thanks @njagan04, fixes #3767) (#3794).
+- Tests: flaky CI tests in tmux, stats, fork output and session are stable (#3761), and the CI regression gate counts race detector failures on the base too (#3727, fixes #3726) (#3794).
+
+### Upgrade notes
+
+- For each message it sends to an agent, agent-deck presses Enter at most once. If it cannot confirm that the agent took the message, it reports the message as not confirmed (in `--json` output, `delivery` of `session send` and `message_delivery` of `launch` are `unverified`). Look at the session before you send it again.
+- Claude: if Claude is busy, a message can now wait in Claude's own queue until a person presses Enter in the session. If `session send` reports that Enter was pressed but the message is not confirmed, look at the session before you send it again.
+- If you have switched off Hermes' status row, long messages to it are refused; switch it on or send shorter ones.
+- Oh My Pi: a long message to an Oh My Pi session that is working is refused before anything is typed. Send it again when Oh My Pi is done.
+- Hermes: if Hermes starts a turn of its own after agent-deck has typed your message but before it is sent, `session send` (also with `--no-wait`) waits up to 60 seconds for that turn to end before it sends the message.
+- Hermes with a theme you wrote yourself, whose prompt sign is not one of Hermes' built-in ones: agent-deck no longer sends messages to such a session and says why. Use one of Hermes' built-in themes to send to it. 1.16.47 sent to it.
+- Hermes: while a /bg task runs in Hermes, messages wait until it is done, for up to 30 minutes; after that they are reported as not sent.
+- Hermes: scripts that send to a working session get "queued" instead of an immediate delivery. A heartbeat skips that round; wake lines, standing orders and the watchdog nudge are tried again later.
+- Antigravity: a message that stayed in an Antigravity session's input box on 1.16.47 is still there after you update. Until you send or clear it, agent-deck doesn't deliver new messages to that session. It leaves the text alone, because it could be your own draft.
+
+### Known issues
+
+- Gemini: a message with a question mark is not sent. agent-deck reports it and leaves the text in the input box without the question mark. Clear the box, then leave question marks out, or type or paste the message into the session yourself.
+- Hermes and Crush: a message that ends in a backslash is refused before anything is typed. Add another character after the backslash.
+- Hermes: a long message to Hermes with a pasted prompt line in it can stay in the input box, also when it was queued; agent-deck then says it was not submitted.
+- Crush: in a window of about 20 rows, a long message may be typed without being sent; agent-deck says so. Press Enter in the session to send it, or use a taller window.
+- Cursor, DeepSeek Harness, and Codex when agent-deck types the first message (resuming a session, a command with extra options, or a wrapper): agent-deck does not check whether the first message of a session was taken. Look at the session after you start it.
+- `session send` can exit 0 for a message that is not confirmed (seen with Codex and `--no-wait`, and with short messages to Hermes and Oh My Pi); look at `delivery` in the `--json` output, not only at the exit code.
+- Claude: in a very small window a long message can stay in the input box; `session send` reports it as not sent.
+- Crush: in a window of 60x20, long messages (seen from about 650 characters) can stay unsent; agent-deck says so. Make the window larger.
+- Codex: a message queued while Codex's start questions are open is given up after about 15 seconds. Send it again after answering them.
+- Crush: a message that starts with "/" is not sent; `session send` says why. Put a word in front, or type the command in the session yourself.
+- `launch -m` into a folder the program hasn't trusted yet: the first message isn't sent. Send it again after answering the program's question.
+- Programs added as custom tools (without a built-in entry): agent-deck can't tell whether they are ready for a message. Answer their start questions before you send to them.
+- DeepSeek Harness: sessions with a custom profile or a passthrough command are not sent messages by agent-deck. No profile shipped with DeepSeek Harness has an input box in the terminal.
+- Crush started with `--yolo` in a terminal without colours (for example with `NO_COLOR` set or `TERM=dumb`): agent-deck now refuses to send a message to it, without typing anything, because it cannot see whether the input box is ready for a message. Start Crush with colours or without `--yolo` to send to it.
+- Claude Code: a healthy session may show `error` when its last answer mentions an outage or a model being unavailable, or, rarely, after a turn of less than a second. It clears with the next turn. Until then a plain `session send` waits and then reports the agent as not ready; sending with `--no-wait` works.
+- Muse: a message sent to a Muse session may stay in its input box without being sent. If it does, open the session, check the text in the box, then press Enter there.
+- Crush, Copilot CLI, OpenCode and Gemini: `session send --no-wait` to a session that is working sends nothing and says so. Without `--no-wait` the message waits its turn.
+- **Codex** shows text from `identity_append_file` and per-session instruction files in the process list. Other users on a multi-user host can see it. Keep secrets out of those files. A fix is planned (#3687).
+- **Recall** can return the first 200 bytes of a prompt without redaction in previews sent to your controller over your own SSH connection. If the prompt contained a secret, remote `recall list`, `recall search` or `recall show` may reveal it. A fix is planned (#3693).
+- Detaching from an embedded session with Ctrl+Q can show "embedded session ended: signal: killed". The session keeps running; reattaching and typing work.
+- `conductor teardown --remove` can also remove, and sometimes stop, a session of yours that has the conductor's title. This can't be undone; rename your session first.
+
+## [1.16.47] - 2026-12-24
+
+### Highlights
+
+- **This release contains security fixes. Please update.**
+
+### Fixes
+
+- Sessions no longer pick up values that other sessions left in the shared tmux server; for conductors, see the upgrade notes (#3786).
+- Project config files are written only inside the project (#3786).
+- Sandboxed sessions handle their shared folder more safely (#3786).
+- When Agent Deck sees that an agent isn't running, it no longer types a text message into its window; the chat or command says that the message failed. Start the agent and send it again (#3786).
+- Conductor sessions no longer keep a shell open after the agent ends. Restart running conductors after updating (#3786).
+- If you started an agent by hand in a leftover shell through a container or remote command that Agent Deck can't read, such as `docker compose exec`, messages to it are refused: restart the session (#3786).
+- If you start an agent by hand at a shell prompt under a name Agent Deck doesn't know, such as a wrapper script, messages to it are refused. Start it by its own name, or add a `[tools.NAME]` entry with that command and `compatible_with` (#3786).
+
+### Upgrade notes
+
+- Restart running sessions to apply the first fix. A running agent keeps the environment it was started with.
+- Stop and start each sandboxed session once after updating, so it picks up the new sandbox setup (a restart keeps a running container). `agent-deck doctor` lists the ones that still need it.
+- Don't mount your whole home folder into a sandbox.
+- On macOS with colima or Docker Desktop, agent-deck's data folder must be shared with the VM; a normal setup already is.
+- Conductors now use their own chat channel settings where agent-deck can see them, and warn otherwise. A conductor without its own setting keeps a value it inherits from the shared tmux server in this version; a later version will stop this inheritance. If `agent-deck doctor` or `agent-deck conductor status` names a channel variable, put it in that conductor's own settings, restart the conductor and send it a test message.
+- Launch settings from `config.toml`, env files and `restart --env` apply the same way in every launch shell and still win over anything inherited.
+- Plain `shell` sessions are not changed.
+- If you think a credential may have reached a session that should not have it, replace it with its provider.
+
+### Also in this release
+
+The 26 changes that reached `main` after v1.16.46 and ship with this version.
+
+- A restart's SessionStart no longer clears the seen mark on reload (#3604, thanks @pedro-lb).
+- Cache idle status polling across TUI and web (#3707, thanks @PHLIH, fixes #3657).
+- Search keyboard shortcuts with / from either help view (#3702, thanks @ryan-saffer).
+- Recognize timed Claude ASCII spinners without reparsing Markdown (#3738).
+- Distinguish Claude Linux turn lines from agent roster rows (#3736, thanks @Andy-Zi, fixes #3735).
+- Scrub Windows drive paths and enforce module boundary in frameFile (#3710, thanks @junwen-lu).
+- Guard non-finite estimator floats and skip non-regular instruction files (#3724, thanks @junwen-lu).
+- Preserve touch coordinates when forwarding wheel events to xterm (#3732, thanks @Andy-Zi, fixes #3731).
+- Bump the actions-minor-patch group across 1 directory with 4 updates (#3692, thanks Dependabot).
+- Synchronize concurrent log writes in MirrorIn and handle nil log (#3723, thanks @junwen-lu).
+- Synchronize Ledger.Store and Ledger.Reader access to store identity (#3718, thanks @junwen-lu).
+- Avoid writing drops on read-only Close and return early in Flush on failed bus (#3719, thanks @junwen-lu).
+- Frame sections in Pending.binding and reject all whitespace in MarkRestarted (#3720, thanks @junwen-lu).
+- Keep private SSH details out of issue reports (#3703, fixes #3695).
+- Validate record id on Save and use unique temp files (#3716, thanks @junwen-lu).
+- Render stored session notes as plain text (#3725, fixes #3704).
+- Bump the go-minor-patch group across 1 directory with 4 updates (#3688, thanks Dependabot).
+- Skip empty plugin installPath and strip only matching frontmatter quotes (#3714, thanks @junwen-lu).
+- Gate pull requests on new high and critical CodeQL alerts (#3589).
+- Measure the path cell tail by grapheme cluster (#3615).
+- Recheck the pane at the paste and the Enter (#3619).
+- Recognize the Codex input box drawn between two lines (#3778, thanks @m-deg, fixes #3784).
+- Skip non-regular source files in ProcessWorktreeInclude (#3712, thanks @junwen-lu).
+- Escape SQL LIKE wildcards in Store.Traces match filter (#3711, thanks @junwen-lu).
+- Reject conflicting Docker sandbox mount destinations (#3706, fixes #3696).
+- Validate provider SSH host keys before writing sandbox files (#3705, fixes #3697).
+
+### Known issues
+
+- **Codex** shows text from `identity_append_file` and per-session instruction files in the process list. Other users on a multi-user host can see it. Keep secrets out of those files. A fix is planned (#3687).
+- **Recall** can return the first 200 bytes of a prompt without redaction in previews sent to your controller over your own SSH connection. If the prompt contained a secret, remote `recall list`, `recall search` or `recall show` may reveal it. A fix is planned (#3693).
+- Detaching from an embedded session with Ctrl+Q can show "embedded session ended: signal: killed". The session keeps running; reattaching and typing work.
+- `conductor teardown --remove` can also remove, and sometimes stop, a session of yours that has the conductor's title. This can't be undone; rename your session first.
+
 ## [1.16.46] - 2026-12-19
 
 ### Highlights

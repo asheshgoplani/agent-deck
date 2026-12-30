@@ -40,16 +40,19 @@ func resolveCLIAccountSlot(explicitAccount, resolvedTool, resolvedCommand string
 // session on inherit (session.DefaultAccountForNewSession). So does an
 // ambient CLAUDE_CONFIG_DIR: a Claude session exports its account's dir, and
 // a child it creates keeps that account, as before the default existed.
-func defaultCLIAccountSlot(inst *session.Instance, parent *session.Instance) string {
+func defaultCLIAccountSlot(inst *session.Instance, parent *session.Instance, instances []*session.Instance) (string, string) {
 	if inst == nil || !session.IsClaudeCompatible(inst.Tool) {
-		return ""
+		return "", ""
 	}
 	if session.AmbientClaudeConfigDir() != "" {
-		return ""
+		return "", ""
 	}
 	cfg, err := session.LoadUserConfig()
 	if err != nil {
-		return ""
+		return "", ""
+	}
+	if inst.Tool == "claude" && session.AutoAccountEnabled(cfg) {
+		return session.NewSessionAccountChoice(cfg, inst.GroupPath, parent, instances)
 	}
 	// When the implicit ~/.claude has no login, fall back to a logged-in
 	// account. With none, still create the session (headless scripts and
@@ -57,9 +60,17 @@ func defaultCLIAccountSlot(inst *session.Instance, parent *session.Instance) str
 	// corrupt --json consumers); the TUI, an interactive flow, refuses.
 	account, err := session.ResolveNewSessionAccount(cfg, inst.Tool, inst.GroupPath, parent)
 	if err != nil {
-		return ""
+		return "", ""
 	}
-	return account
+	return account, ""
+}
+
+func printAccountChoice(account, note string) {
+	if account != "" {
+		fmt.Fprintf(os.Stderr, "Account: %s (%s)\n", account, note)
+		return
+	}
+	fmt.Fprintln(os.Stderr, note)
 }
 
 // tmuxProbeTimeout bounds the plain-argv tmux probes the CLI fires to identify
@@ -758,7 +769,7 @@ func (c *CLIOutput) printJSON(data interface{}) {
 		fmt.Fprintf(os.Stderr, "Error: failed to format JSON: %v\n", err)
 		exitCLI(1)
 	}
-	fmt.Println(string(output))
+	_, _ = os.Stdout.Write(append(output, '\n'))
 }
 
 // Symbols for human-readable output
@@ -785,6 +796,11 @@ const (
 	// ErrCodeBudgetExceeded: a [costs.budgets] limit that applies to the
 	// target is spent, so the send or wake was refused before typing.
 	ErrCodeBudgetExceeded = "BUDGET_EXCEEDED"
+	// ErrCodeSessionBusy: a cross-host session move needs the caller's
+	// confirmation before cancelling an active turn or shell command.
+	ErrCodeSessionBusy = "SESSION_BUSY"
+	// ErrCodeTransferUnresolved: retry the move using the returned transfer ID.
+	ErrCodeTransferUnresolved = "TRANSFER_UNRESOLVED"
 )
 
 // ResolveSession finds the session an <id|title> argument names: by id, title

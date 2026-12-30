@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
@@ -587,28 +588,35 @@ func RefreshStatusBarImmediate() error {
 
 func refreshStatusBarImmediate() error {
 	socket := DefaultSocketName()
-	// Get all connected clients, filtering out control mode clients
-	// client_name is free-text (a pts path) so it goes LAST, after the 0/1
-	// control-mode flag, to stay collision-safe under tmuxFieldSep.
+	// The status sweep refreshes the bar right after its batched poll snapshot
+	// listed every client. Reuse those client names when the snapshot is fresh;
+	// otherwise list them here. Filtering control-mode clients is unchanged.
 	// Bounded — see tmuxPollTimeout. list-clients against a wedged server was a
 	// primary orphan-spin source when the client outlived its owning TUI.
-	output, err := runBoundedOutput(socket, "list-clients", "-F", tmuxFmt("#{client_control_mode}", "#{client_name}"))
-	if err != nil {
-		return nil
+	fresh := time.Now().Add(-PollCacheReuseAge)
+	clients, ok := pollSnapshotClientNamesWithin(fresh)
+	if !ok {
+		output, err := runBoundedOutput(socket, "list-clients", "-F", tmuxFmt("#{client_control_mode}", "#{client_name}"))
+		if err != nil {
+			return nil
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+			parts := strings.SplitN(line, tmuxFieldSep, 2)
+			if len(parts) != 2 || parts[1] == "" {
+				continue
+			}
+			// Skip control mode clients (PipeManager pipes)
+			if parts[0] == "1" {
+				continue
+			}
+			clients = append(clients, parts[1])
+		}
 	}
 
-	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
-		parts := strings.SplitN(line, tmuxFieldSep, 2)
-		if len(parts) != 2 || parts[1] == "" {
-			continue
-		}
-		// Skip control mode clients (PipeManager pipes)
-		if parts[0] == "1" {
-			continue
-		}
+	for _, client := range clients {
 		// Bounded — see tmuxMutationTimeout. One client per iteration on the
 		// bar-refresh path: the highest-frequency spawn site in the codebase.
-		_ = runBoundedMutation(socket, "refresh-client", "-S", "-t", parts[1])
+		_ = runBoundedMutation(socket, "refresh-client", "-S", "-t", client)
 	}
 	return nil
 }

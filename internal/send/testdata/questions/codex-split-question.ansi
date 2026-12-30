@@ -1,0 +1,45 @@
+
+  [38;5;75m>_ [1m[39mOpenAI Codex[0;2m[39m[49m (v0.177.1)
+[0m[39m[49m     [2m~/proj[0m[39m[49m
+
+[38;5;255m[48;5;238m
+[1;2m› [0m[38;5;255m[48;5;238mplease run it mkcandsplithellor0n1
+
+[39m[49m
+[2m    ▸ Running touch /tmp/zz-pw-mkcandsplit
+[0m[39m[49m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  [1mWould you like to run the following
+[0m[39m[49m  [1mcommand?
+[0m[39m[49m
+  Environment: [1mlocal
+[0m[39m[49m
+  Reason: [3mmake a file
+[0m[39m[49m
+  $ [38;2;137;180;250mtouch
+[39m  [38;2;205;214;244m/tmp/zz-pw-mkcandsplithellor0n1
+[39m
+
+[1;7m› 1. Yes, proceed (y)
+[0m[39m[49m  2. Yes, and don't ask again for commands
+     that start with `touch /tmp/zz-pw-
+     mkcandsplithellor0n1` ([1mp[0m[39m[49m)
+  3. No, and tell Codex what to do
+     differently ([1mesc[0m[39m[49m)
+
+  [2mPress [0;1m[39m[49menter[0;2m[39m[49m to confirm or [0;1m[39m[49mesc[0;2m[39m[49m to cancel

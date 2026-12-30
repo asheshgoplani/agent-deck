@@ -39,6 +39,9 @@ import (
 // and short enough that a hung binary costs one tick rather than the session.
 const dispatchTimeout = 3 * time.Second
 
+// Tests shorten the action wait without changing the caller's deadline.
+var readWaitTimeout = 2 * time.Minute
+
 // Backend is a desktop notification transport.
 type Backend interface {
 	// Name identifies the backend in logs.
@@ -67,6 +70,8 @@ type Notification struct {
 // Hints carries optional, user-configured delivery hints for one alert.
 // Every field defaults to empty, which means "not sent".
 type Hints struct {
+	// Read enables the optional Linux action.
+	Read *ReadAction
 	// AppName is the application name a notification daemon can filter or
 	// style on (notify-send --app-name). Ignored by cmux and osascript.
 	AppName string
@@ -197,6 +202,19 @@ func (b notifySendBackend) Notify(ctx context.Context, title, body string) error
 }
 
 func (notifySendBackend) NotifyHinted(ctx context.Context, title, body string, h Hints) error {
+	if h.Read != nil {
+		if err := readBanner(ctx, title, body, h); err == nil {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Older clients reject --action. Retry once without it, then let
+		// the dispatcher try its next backend on transport failure.
+		fallback, cancel := context.WithTimeout(ctx, dispatchTimeout)
+		defer cancel()
+		ctx = fallback
+	}
 	// #nosec G204 -- title/body/hints are separate argv elements and no shell
 	// parses them. -- ends option parsing, while deflagged preserves the same
 	// defense in depth used by the cmux backend for exact help flags.
@@ -294,22 +312,40 @@ func NewWithBackends(backends ...Backend) *Notifier {
 // Never returns an error: no caller should change behaviour based on whether a
 // banner appeared, and a status poll must not fail because a notifier did.
 func (nt *Notifier) Notify(n Notification) string {
+	return nt.NotifyContext(context.Background(), n)
+}
+
+// NotifyContext lets shutdown interrupt the wait for a Linux banner action.
+func (nt *Notifier) NotifyContext(parent context.Context, n Notification) string {
 	if nt == nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), dispatchTimeout)
-	defer cancel()
 
+	// Keep the original overall dispatch bound unless a click is requested.
+	if n.Hints.Read == nil {
+		var cancel context.CancelFunc
+		parent, cancel = context.WithTimeout(parent, dispatchTimeout)
+		defer cancel()
+	}
 	for _, b := range nt.backends {
+		if parent.Err() != nil {
+			return ""
+		}
 		if b == nil || !b.Available() {
 			continue
 		}
+		limit := dispatchTimeout
+		if _, ok := b.(notifySendBackend); ok && n.Hints.Read != nil {
+			limit = readWaitTimeout
+		}
+		ctx, cancel := context.WithTimeout(parent, limit)
 		var err error
 		if hb, ok := b.(HintedBackend); ok && !n.Hints.IsZero() {
 			err = hb.NotifyHinted(ctx, n.Title(), n.Body(), n.Hints)
 		} else {
 			err = b.Notify(ctx, n.Title(), n.Body())
 		}
+		cancel()
 		if err != nil {
 			// Try the next backend: an available-but-failing transport (cmux
 			// installed while the app is closed) should still fall through to

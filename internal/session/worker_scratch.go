@@ -36,6 +36,7 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -526,6 +527,25 @@ func (i *Instance) ensureWorkerScratchConfigDir(sourceProfileDir string, forceNe
 // entries claude has clobbered into real files.
 const scratchSourceMarker = ".agentdeck-scratch-source"
 
+// The worker can replace this marker. Only accept one small regular file
+// and never follow a link, block on a FIFO, or accept a truncated path.
+func readScratchSource(scratch string) string {
+	const limit = 16 << 10
+	f, info, err := OpenHookFileNoFollow(filepath.Join(scratch, scratchSourceMarker))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if info.Size() > limit {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) != info.Size() {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
 // resetScratchOnSourceChange detects that the scratch was previously seeded
 // from a DIFFERENT profile and removes real-file entries that shadow the new
 // source's entries — most importantly .claude.json, which claude rewrites
@@ -539,13 +559,12 @@ const scratchSourceMarker = ".agentdeck-scratch-source"
 // target (it must run BEFORE mirrorProfileEntries repoints them).
 func resetScratchOnSourceChange(scratch, source string) {
 	markerPath := filepath.Join(scratch, scratchSourceMarker)
-	prevData, _ := os.ReadFile(markerPath)
-	prevSource := strings.TrimSpace(string(prevData))
+	prevSource := readScratchSource(scratch)
 	if prevSource == "" {
 		prevSource = inferScratchSource(scratch)
 	}
 	defer func() {
-		_ = os.WriteFile(markerPath, []byte(source+"\n"), 0o600)
+		_ = atomicWriteFile(markerPath, []byte(source+"\n"), 0o600)
 	}()
 	if prevSource == "" || filepath.Clean(prevSource) == filepath.Clean(source) {
 		return

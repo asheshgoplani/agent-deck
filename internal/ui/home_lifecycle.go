@@ -22,6 +22,7 @@ import (
 
 // sessionDeletedMsg signals that a session was deleted
 type sessionDeletedMsg struct {
+	notice    string
 	deletedID string
 	killErr   error         // Error from Kill() if any
 	prev      undoPrevState // state before the delete, for ctrl+z
@@ -29,6 +30,7 @@ type sessionDeletedMsg struct {
 
 // sessionClosedMsg signals that a session process was closed without deleting metadata.
 type sessionClosedMsg struct {
+	notice    string
 	sessionID string
 	killErr   error
 }
@@ -88,10 +90,10 @@ func (h *Home) deleteSession(inst *session.Instance) tea.Cmd {
 	return func() tea.Msg {
 		// Before the kill, which writes StatusStopped (TUI-7).
 		prev := captureUndoState(inst)
-		killErr := inst.Kill()
+		notice, killErr := inst.KillWithNotice(false)
 		inst.RecordTelemetryEnd(telemetry.EndDelete)
 		if killErr != nil {
-			return sessionDeletedMsg{deletedID: id, killErr: killErr, prev: prev}
+			return sessionDeletedMsg{deletedID: id, killErr: killErr, notice: notice, prev: prev}
 		}
 		if isWorktree && !sharedWorktree {
 			// h.instances only holds this profile. A session in another local
@@ -148,7 +150,7 @@ func (h *Home) deleteSession(inst *session.Instance) tea.Cmd {
 				}
 			}
 		}
-		return sessionDeletedMsg{deletedID: id, killErr: killErr, prev: prev}
+		return sessionDeletedMsg{deletedID: id, killErr: killErr, notice: notice, prev: prev}
 	}
 }
 
@@ -236,12 +238,12 @@ func (h *Home) closeSession(inst *session.Instance) tea.Cmd {
 		// sample of it would otherwise refuse the full save below, leaving the
 		// row in error for the idle-death watch (#2806).
 		loaded := session.BeforeStopKill(storage, id)
-		killErr := inst.Kill()
+		notice, killErr := inst.KillWithNotice(false)
 		if killErr == nil {
 			session.WriteStoppedAfterKill(storage, inst, loaded)
 		}
 		inst.RecordTelemetryEnd(telemetry.EndStop)
-		return sessionClosedMsg{sessionID: id, killErr: killErr}
+		return sessionClosedMsg{sessionID: id, killErr: killErr, notice: notice}
 	}
 }
 
@@ -659,7 +661,7 @@ func (h *Home) restartSession(inst *session.Instance) tea.Cmd {
 		return sessionRestartedMsg{
 			sessionID:  id,
 			err:        err,
-			warning:    current.ConsumeCodexRestartWarning(),
+			warning:    strings.TrimSpace(current.ConsumeCodexRestartWarning() + "\n" + current.SpawnWarning()),
 			unarchived: unarchived,
 		}
 	}
@@ -707,7 +709,7 @@ func (h *Home) restartSessionFreshWith(
 		return sessionRestartedMsg{
 			sessionID:  id,
 			err:        err,
-			warning:    current.ConsumeCodexRestartWarning(),
+			warning:    strings.TrimSpace(current.ConsumeCodexRestartWarning() + "\n" + current.SpawnWarning()),
 			fresh:      true,
 			unarchived: unarchived,
 		}

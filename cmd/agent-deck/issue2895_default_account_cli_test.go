@@ -4,7 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/quota"
 )
 
 // #2895: `add` and `launch` without --account start a Claude session on
@@ -12,15 +16,43 @@ import (
 // preselects. An explicit --account or AGENTDECK_ACCOUNT still wins, a group
 // config_dir still wins, and non-Claude tools never get a slot.
 func TestAddAndLaunchHonourDefaultClaudeAccount(t *testing.T) {
-	home := t.TempDir()
-	writeTestConfig(t, home, `[claude]
-default_account = "work"
+	testClaudeAccountDefault(t, "work")
+}
 
-[profiles.ai.claude]
-config_dir = "~/.claude-ai"
+func TestAutoAccountAddAndLaunch(t *testing.T) {
+	testClaudeAccountDefault(t, "auto")
+}
+
+func testClaudeAccountDefault(t *testing.T, setting string) {
+	home := t.TempDir()
+	if setting == "auto" {
+		t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+		// Equal usage must pick work, declared first despite alphabetical order.
+		for _, name := range []string{"ai", "work"} {
+			dir := filepath.Join(home, ".claude-"+name)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			store, err := quota.NewStore(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Save(quota.Snapshot{ID: quota.ProviderClaude, UpdatedAt: time.Now().Unix(), Windows: []quota.Window{{Kind: quota.WindowFiveHour, UsedPercentage: 20}, {Kind: quota.WindowSevenDay, UsedPercentage: 20}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	writeTestConfig(t, home, `[claude]
+default_account = "`+setting+`"
 
 [profiles.work.claude]
 config_dir = "~/.claude-work"
+
+[profiles.ai.claude]
+config_dir = "~/.claude-ai"
 
 [groups."pinned".claude]
 config_dir = "~/.claude-pinned"
@@ -93,6 +125,14 @@ config_dir = "~/.claude-pinned"
 		})
 	}
 
+	if setting == "auto" {
+		t.Run("human add names automatic choice", func(t *testing.T) {
+			_, stderr, code := runAgentDeck(t, home, "add", project, "--no-parent", "-t", "human", "-c", "claude")
+			if code != 0 || !strings.Contains(stderr, "Account: work (auto · 5h 20%, 7d 20%)") {
+				t.Fatalf("add exit %d: %q", code, stderr)
+			}
+		})
+	}
 	t.Run("launch without --account gets the default", func(t *testing.T) {
 		// launch needs tmux; a no-op tmux lets it reach create/save without
 		// touching any real tmux server (as TestIssue2045LaunchPersistsNamedAccountSlot).
@@ -108,10 +148,15 @@ config_dir = "~/.claude-pinned"
 			t.Fatalf("launch exit %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
 		}
 		var row struct {
-			ID string `json:"id"`
+			ID      string `json:"id"`
+			Note    string `json:"account_note"`
+			Account string `json:"account"`
 		}
 		if err := json.Unmarshal([]byte(stdout), &row); err != nil || row.ID == "" {
 			t.Fatalf("parse launch output: %v\n%s", err, stdout)
+		}
+		if setting == "auto" && (row.Note != "auto · 5h 20%, 7d 20%" || row.Account != "work") {
+			t.Errorf("launch selection %+v", row)
 		}
 		if got := accountOf(t, row.ID); got != "work" {
 			t.Fatalf("launched account = %q, want the default \"work\"", got)

@@ -720,3 +720,23 @@ func TestHasPrintableCharTextIsNotEmptyAfterTrim(t *testing.T) {
 		}
 	}
 }
+
+// Crush opens its command list on a "/": Chat refuses such a message before
+// it is queued.
+func TestSessionSendToCrushRefusesSlashFirst(t *testing.T) {
+	env := newSendTestServer(t, Config{WebMutations: true, ChatSend: true}, true)
+	inst := session.NewInstanceWithTool("chat", t.TempDir(), "crush")
+	inst.ID = env.id
+	env.srv.menuData.(*SessionDataService).openStorage = func(string) (storageLoader, error) {
+		return &fakeStorage{instances: []*session.Instance{inst}, profile: "_test"}, nil
+	}
+	const origin = "http://localhost"
+	rr := env.do(sendTestRequest{body: sendBody("/status", "client-0001"), origin: origin})
+	if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "command list") || len(env.records(t)) != 0 {
+		t.Fatalf("status=%d body=%s records=%d", rr.Code, rr.Body.String(), len(env.records(t)))
+	}
+	rr = env.do(sendTestRequest{body: sendBody("look at /tmp/x", "client-0002"), origin: origin})
+	if rr.Code != http.StatusAccepted || len(env.records(t)) != 1 {
+		t.Fatalf("status=%d body=%s records=%d", rr.Code, rr.Body.String(), len(env.records(t)))
+	}
+}

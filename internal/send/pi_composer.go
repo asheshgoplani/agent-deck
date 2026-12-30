@@ -12,14 +12,21 @@ import (
 // raw/strip contract as ComposerDraft.
 func PiComposerDraft(raw string, strip func(string) string) (draft string, composerVisible bool) {
 	strip = orIdentity(strip)
-	body, ok := tmux.PiEditorBody(strip(raw))
+	content := strip(raw)
+	body, ok := tmux.PiEditorBody(content)
+	plain := ok
+	if !ok {
+		if _, _, found := tmux.PiInputRows(content); !found {
+			body, ok = piColumn(content, false)
+		}
+	}
 	if !ok {
 		return "", false
 	}
 	parts := make([]string, 0, len(body))
 	for _, row := range body {
 		t := strings.TrimSpace(strings.ReplaceAll(row, "\u00a0", " "))
-		if rest, ok := strings.CutPrefix(t, ">"); ok {
+		if rest, ok := strings.CutPrefix(t, ">"); ok && plain {
 			t = rest
 		}
 		if t = strings.TrimSpace(t); t != "" {

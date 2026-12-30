@@ -162,7 +162,7 @@ func TestIssue3639_PickerOffersBusyPeerAndSendRechecks(t *testing.T) {
 	}
 
 	other.SetStatusThreadSafe(session.StatusStopped)
-	msg, ok := h.sendOutputToSession(origin, other)().(sendOutputResultMsg)
+	msg, ok := h.sendOutputToEndpoint(localOutputEndpoint(origin), localOutputEndpoint(other))().(sendOutputResultMsg)
 	if !ok || msg.err == nil || !strings.Contains(msg.err.Error(), "stopped") {
 		t.Fatalf("send to a target stopped since the pick: %+v", msg)
 	}

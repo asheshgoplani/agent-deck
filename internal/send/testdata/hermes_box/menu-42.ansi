@@ -1,0 +1,40 @@
+
+[1m[38;5;173m╔════════════════════════════════════════╗
+║[0m[39m[49m [38;5;220m☤ NOUS HERMES - AI Agent Framework  [39m [1m[38;5;173m║
+║[0m[39m[49m [2m[38;5;136mHermes Agent vunknown [1m(2026.9[0;2m[38;5;136m[49m.[1m24)[0;2m[38;5;136m[49m   [0m[39m[49m [1m[38;5;173m║
+╚════════════════════════════════════════╝
+
+[0m[39m[49m  [1m[31m●[0m[39m[49m [38;5;214mlab[39m [2m[38;5;136m·[0m[39m[49m [1m[38;5;178m24 tools[0m[39m[49m [2m[38;5;136m·[0m[39m[49m [38;5;178mtoolsets: browser,
+clarify, code_execution, computer_use,
+connections, cronjob, delegation, file,
+image_gen, memory, session_search, skills,
+terminal, todo, tts, vision, web[39m [2m[38;5;136m·[0m[39m[49m
+[2mprovider: custom
+
+[0m[38;5;230m[49mWelcome to Hermes Agent! Type your message
+or /help for commands.
+[2m[38;5;136m✦ Tip: delegate_task spawns up to [1m10[0;2m[38;5;136m[49m
+concurrent sub-agents by default
+[1m([0;2m[38;5;136m[49mdelegation.max_concurrent_children[1m)[0;2m[38;5;136m[49m with
+isolated contexts for parallel work.
+
+
+[0m[38;5;214m[49m────────────────────────────────────────
+[1m●[0m[39m[49m [1mexplain @diff
+[0;2;3m[39m[49mInitializing agent...
+[0m[39m[49m  [2;3m[@ context: 1 ref(s), 12 tokens]
+[0m[38;5;214m[49m────────────────────────────────────────
+
+
+[1m[38;5;220m╭─ ☤ Hermes ─────────────────────────────╮
+[0m[38;5;230m[49mLAB-OK
+[1m[38;5;220m╰────────────────────────────────────────╯
+[0m[38;5;250m[48;5;234m ☤ [1m[38;5;220mlab[0m[38;5;101m[48;5;234m · 48s[38;5;250m [38;5;101m                    ─[1m[38;5;234m[48;5;220m LAB-OK
+[0m[38;5;173m[49m──────────────────────────────────────────
+[38;5;230m❯ [39mask @
+[38;5;230m[48;5;234m @diff    [38;5;136m Git working tree diff         [38;5;230m[48;5;238m
+[48;5;234m @staged  [38;5;136m Git staged diff               [38;5;230m[48;5;238m
+[48;5;234m @file:   [38;5;136m Attach a file                 [38;5;230m[48;5;238m
+[48;5;234m @folder: [38;5;136m Attach a folder               [38;5;230m[48;5;238m
+[48;5;234m @git:    [38;5;136m Git log with diffs (e.g. @... [38;5;230m[48;5;238m
+[48;5;234m @url:    [38;5;136m Fetch web content             [38;5;230m[48;5;238m

@@ -103,6 +103,11 @@ type SessionRow struct {
 	// title. Absent for any other session.
 	ConductorName string `json:"conductor_name,omitempty" doc:"stable conductor name of a conductor session (survives renames); absent for other sessions"`
 
+	// SupervisedBy is the conductor whose heartbeat counts this session
+	// (session.ConductorSupervision). The conductor bridge matches on it, so
+	// it and `conductor heartbeat-tick` always pick the same sessions.
+	SupervisedBy string `json:"supervised_by,omitempty" doc:"name of the conductor whose heartbeat counts this session: the conductor it reports to, directly or through other sessions, else the one its top-level group is named after; absent for conductors and unsupervised sessions"`
+
 	// VoiceTarget is true on the single row that currently holds the owner's
 	// voice mic (from internal/voicestate, local current.json or mirror.json);
 	// absent otherwise.
@@ -136,6 +141,9 @@ func sessionList(ctx context.Context, in SessionListIn) (SessionListOut, error) 
 // and the same status as the row `-p <profile> list --json` prints. stats is
 // nil when no status pass ran.
 func profileSessionRows(ctx context.Context, storage *session.Storage, profile string, instances []*session.Instance, in SessionListIn, voiceState *voicestate.State) ([]SessionRow, *session.ListStats) {
+	// Every session, also the superseded ones left out below: a parent link
+	// may lead through one.
+	supervision := session.NewConductorSupervision(instances)
 	if !in.IncludeSuperseded {
 		instances = session.VisibleInstances(instances)
 	}
@@ -154,6 +162,7 @@ func profileSessionRows(ctx context.Context, storage *session.Storage, profile s
 		for _, inst := range instances {
 			rows = append(rows, staticSessionRow(inst, all, profile, transcripts))
 		}
+		fillSupervisedBy(rows, instances, supervision)
 		return rows, nil
 	}
 
@@ -166,6 +175,7 @@ func profileSessionRows(ctx context.Context, storage *session.Storage, profile s
 	refresh, cached := session.CLIStatusCandidates(instances)
 	session.RefreshInstancesForCLIStatus(refresh)
 	rows = liveSessionRows(ctx, profile, instances, all, cached, transcripts, ReadStatusStamps(storage), voiceState)
+	fillSupervisedBy(rows, instances, supervision)
 	elapsed := time.Since(started)
 	tmuxCalls := tmux.SubprocessStarts() - tmuxBefore
 	health.RecordStatusPass(elapsed, len(instances), tmuxCalls)
@@ -191,6 +201,11 @@ func staticSessionRow(inst *session.Instance, instances []*session.Instance, pro
 		Tool:              inst.Tool,
 		Account:           inst.Account,
 		Command:           inst.Command,
+		Favorite:          inst.Favorite,
+		Archived:          inst.IsArchived(),
+		ArchivedAt:        inst.ArchivedAtThreadSafe(),
+		SupersededBy:      inst.SupersededByThreadSafe(),
+		Supersedes:        inst.Supersedes,
 		Status:            string(inst.Status),
 		TmuxSocketName:    socketName,
 		TmuxBinary:        binary,
@@ -212,7 +227,16 @@ func staticSessionRow(inst *session.Instance, instances []*session.Instance, pro
 // prints: the rows of instances, with the status pass for every one cached
 // does not mark and the transcript paths looked up here.
 func LiveSessionRows(ctx context.Context, profile string, instances, all []*session.Instance, cached map[*session.Instance]bool, stamps map[string]statedb.StatusStamp) []SessionRow {
-	return liveSessionRows(ctx, profile, instances, all, cached, session.ListedTranscriptPaths(instances), stamps, CurrentVoiceState())
+	rows := liveSessionRows(ctx, profile, instances, all, cached, session.ListedTranscriptPaths(instances), stamps, CurrentVoiceState())
+	fillSupervisedBy(rows, instances, session.NewConductorSupervision(all))
+	return rows
+}
+
+// fillSupervisedBy names each row's conductor; rows[i] is instances[i].
+func fillSupervisedBy(rows []SessionRow, instances []*session.Instance, supervision *session.ConductorSupervision) {
+	for i := range rows {
+		rows[i].SupervisedBy = supervision.ListedSupervisor(instances[i])
+	}
 }
 
 // CurrentVoiceState polls the local voice daemon state file (current.json,
@@ -280,11 +304,6 @@ func liveSessionRows(ctx context.Context, profile string, instances, all []*sess
 		row.Channels = inst.Channels
 		row.ExtraArgs = inst.ExtraArgs
 		row.Color = inst.Color
-		row.Favorite = inst.Favorite
-		row.Archived = inst.IsArchived()
-		row.ArchivedAt = inst.ArchivedAtThreadSafe()
-		row.SupersededBy = inst.SupersededByThreadSafe()
-		row.Supersedes = inst.Supersedes
 		lastActivity := inst.DisplayLastActivityTime()
 		row.LastActivityAt = lastActivity.Format(time.RFC3339Nano)
 		if attached := inst.GetLastAccessedAtThreadSafe(); !attached.IsZero() {

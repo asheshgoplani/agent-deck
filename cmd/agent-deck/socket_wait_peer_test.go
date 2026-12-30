@@ -82,9 +82,25 @@ func TestSessionSendSocketWaitPeerReply(t *testing.T) {
 				}
 				time.Sleep(20 * time.Millisecond)
 			}
-			out, stderr, code = runAgentDeckEnv(t, home, "", env, "session", "send", "socket-wait",
+			// Timestamp the JSON write on the same filesystem as the frame.
+			// Process teardown and scheduling the parent can take longer than the wait.
+			reply, err := os.CreateTemp(home, "send-result-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			stderr, code, err = execAgentDeckEnvTo(reply, channelsCLIBinary(t), home, "", env, "session", "send", "socket-wait",
 				"--no-tag", "--no-wait", "--wait", "--timeout", budget, "--json", "reply ok")
-			finished := time.Now()
+			if closeErr := reply.Close(); closeErr != nil {
+				t.Fatal(closeErr)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(reply.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = string(data)
 			t.Logf("send exit=%d stdout=%s stderr=%s", code, out, stderr)
 			// Busy waits may return before the receiver flushes its frame marker.
 			deadline = time.Now().Add(time.Second)
@@ -104,8 +120,11 @@ func TestSessionSendSocketWaitPeerReply(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// Start at socket receipt, excluding unrelated CLI startup work.
-				if elapsed := finished.Sub(info.ModTime()); elapsed > 600*time.Millisecond {
+				resultInfo, err := os.Stat(reply.Name())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if elapsed := resultInfo.ModTime().Sub(info.ModTime()); elapsed > 600*time.Millisecond {
 					t.Fatalf("socket wait exceeded its shared 300ms budget: %s", elapsed)
 				}
 			}

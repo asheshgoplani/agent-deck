@@ -42,6 +42,16 @@ func TestIssue2401_FindLandedMatchesPastedContentRow(t *testing.T) {
 	if id, _, ok := FindLanded(ctx, "claude", path, 0, pastedLongBrief(), sentAt); !ok || id != "u-turn3" {
 		t.Fatalf("long single-line pasted send not confirmed: id=%q ok=%v", id, ok)
 	}
+	// The row of a message typed with a space behind it is still its row.
+	if id, _, ok := FindLanded(ctx, "claude", path, 0, "Reply with OK. ", time.Time{}); !ok || id != "u-turn1" {
+		t.Fatalf("a space at the end: id=%q ok=%v", id, ok)
+	}
+	for _, kind := range []string{"user", "command"} {
+		text := map[string]string{"user": `rm x \`, "command": `/note x \`}[kind]
+		if !landedMatch(&Row{Kind: kind, Body: text + " ", Title: text + " "}, normalizeLanded(text)) {
+			t.Fatalf("%s: a space behind the last backslash makes it another message", kind)
+		}
+	}
 	// Plain rows keep matching, and unwrapping never widens a match: a
 	// different text, or only a part of the pasted block, is not this send.
 	if id, _, ok := FindLanded(ctx, "claude", path, 0, "Reply with OK.", time.Time{}); !ok || id != "u-turn1" {

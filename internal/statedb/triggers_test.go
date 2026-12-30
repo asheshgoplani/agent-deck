@@ -278,3 +278,77 @@ func TestTriggersMigrateAddsUnitKindToFirstBuildTable(t *testing.T) {
 		t.Fatalf("row after rescan = %+v %v", r, err)
 	}
 }
+
+func TestReplaceScannedTriggersRekeyedMutes(t *testing.T) {
+	until := time.Now().Add(time.Hour).Truncate(time.Second)
+	later := until.Add(time.Hour)
+	for _, tc := range []struct {
+		kind, unit, target, profile string
+		existing, want              time.Time
+	}{
+		{"systemd", "poll", "ops", "work", time.Time{}, until},
+		{"systemd", "poll", "ops", "work", later, later},
+		{"systemd", "other", "ops", "work", time.Time{}, time.Time{}},
+		{"launchd", "poll", "ops", "work", time.Time{}, time.Time{}},
+		{"systemd", "poll", "inbox", "work", time.Time{}, time.Time{}},
+		{"systemd", "poll", "ops", "home", time.Time{}, time.Time{}},
+	} {
+		db := openTestDB(t)
+		old := TriggerRow{ID: "systemd:poll", Kind: "systemd", UnitKind: "systemd", Unit: "poll", Target: "ops", TargetProfile: "work"}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{old}); err != nil {
+			t.Fatal(err)
+		}
+		// A send may already have created the destination row before the upgrade.
+		next := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: tc.kind, Unit: tc.unit, Target: tc.target, TargetProfile: tc.profile}
+		if err := db.UpsertPushedTrigger(next); err != nil {
+			t.Fatal(err)
+		}
+		for id, deadline := range map[string]time.Time{old.ID: until, next.ID: tc.existing} {
+			if ok, err := db.SetTriggerMute(id, deadline); !ok || err != nil {
+				t.Fatalf("mute %s: %v, %v", id, ok, err)
+			}
+		}
+		if err := db.ReplaceScannedTriggers([]TriggerRow{next}); err != nil {
+			t.Fatal(err)
+		}
+		if row, err := db.GetTrigger(next.ID); err != nil || row == nil || !row.Pushed || !row.MutedUntil.Equal(tc.want) {
+			t.Errorf("row = %+v, %v, want pushed with mute %v", row, err, tc.want)
+		}
+	}
+}
+
+func TestScanGapKeepsMuteWithoutRunnableUnit(t *testing.T) {
+	db := openTestDB(t)
+	job := TriggerRow{ID: "heartbeat:ops", Kind: "heartbeat", Source: "ops", UnitKind: "launchd", Unit: "check", Target: "ops"}
+	scan := func(rows ...TriggerRow) {
+		t.Helper()
+		if err := db.ReplaceScannedTriggers(rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan(job)
+	until := time.Now().Add(time.Hour).Truncate(time.Second)
+	if ok, err := db.SetTriggerMute(job.ID, until); err != nil || !ok {
+		t.Fatalf("mute: %v %v", ok, err)
+	}
+	for range 2 {
+		scan()
+		row, err := db.GetTrigger(job.ID)
+		if err != nil || row == nil || !row.MutedUntil.Equal(until) || row.Scanned || row.Pushed || row.Unit != "" || row.UnitKind != "" {
+			t.Fatalf("missing unit: %+v %v", row, err)
+		}
+	}
+	scan(job)
+	row, err := db.GetTrigger(job.ID)
+	if err != nil || row == nil || !row.MutedUntil.Equal(until) || row.Unit != job.Unit {
+		t.Fatalf("restored: %+v %v", row, err)
+	}
+	scan()
+	if ok, err := db.SetTriggerMute(job.ID, time.Now().Add(-time.Minute)); err != nil || !ok {
+		t.Fatalf("expire: %v %v", ok, err)
+	}
+	scan()
+	if row, err := db.GetTrigger(job.ID); err != nil || row != nil {
+		t.Fatalf("expired: %+v %v", row, err)
+	}
+}

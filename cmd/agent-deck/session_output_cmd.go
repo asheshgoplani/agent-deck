@@ -466,7 +466,10 @@ func handleSessionPrimer(profileArg string, args []string) {
 
 	identityFile, _ := inst.IdentityFilePath()
 	delivery := "file"
-	if inst.IdentityRunsElsewhere() {
+	if inst.RemoteCodexIdentityFile() {
+		identityFile = ""
+		delivery = "file (private stdin transfer to $AGENTDECK_IDENTITY_FILE)"
+	} else if inst.IdentityRunsElsewhere() {
 		// SSH/sandbox: the block rides inline in the launch command and the
 		// file is written where the harness runs, so no path on this host.
 		identityFile = ""

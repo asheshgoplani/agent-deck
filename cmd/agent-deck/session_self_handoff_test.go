@@ -266,3 +266,116 @@ func envCount(env []string, prefix string) int {
 	}
 	return n
 }
+
+// A missing conversation ID is already a predictable refusal. Exercise the
+// handler with a visible, off-account pane and no real tmux or Claude process.
+func TestSessionSwitchAccount_SelfTargetStaleDir(t *testing.T) {
+	if id := os.Getenv("AGENT_DECK_STALE_DIR_HELPER"); id != "" {
+		selfHandoffCallerID = func() string { return id }
+		selfHandoffStart = func(string, []string) (selfHandoff, error) {
+			fmt.Println("HANDOFF")
+			return selfHandoff{PID: 4242}, nil
+		}
+		if os.Getenv("AGENT_DECK_SWITCH_VERB") == "switch" {
+			handleSessionSwitch(cliTestProfile, []string{id, "--to-account", "work", "--no-settle", "--json"})
+		} else {
+			handleSessionSwitchAccount(cliTestProfile, []string{id, "work", "--no-settle", "--json"})
+		}
+		return
+	}
+	if session.NewHostSettleProcReader() == nil {
+		t.Skip("host cannot report pane processes")
+	}
+	home := intendedSwitchHome(t)
+	id := addTestSession(t, home, filepath.Join(home, "proj"), "self")
+	runSetOK(t, home, id, "account", "work")
+	for _, slot := range []string{"work", "personal"} {
+		if err := os.WriteFile(filepath.Join(home, ".claude-"+slot, "settings.json"), []byte(`{"cleanupPeriodDays":36500}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pane := exec.Command("sleep", "60")
+	pane.Args[0] = "claude"
+	pane.Env = []string{"AGENTDECK_INSTANCE_ID=" + id, "CLAUDE_CONFIG_DIR=" + filepath.Join(home, ".claude-personal")}
+	if err := pane.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pane.Process.Kill(); _ = pane.Wait() }()
+	fake := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *has-session*) exit 0;; *list-panes*) echo %d;; *) exit 1;; esac\n", pane.Process.Pid)
+	if err := os.WriteFile(filepath.Join(home, "tmux"), []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check := func(name, refusal string) {
+		t.Helper()
+		for _, verb := range []string{"switch-account", "switch"} {
+			t.Run(verb+"/"+name, func(t *testing.T) {
+				cmd := exec.Command(os.Args[0], "-test.run=^TestSessionSwitchAccount_SelfTargetStaleDir$")
+				cmd.Env = agentDeckTestEnv(home, []string{
+					"AGENT_DECK_TASK6_HELPER_PROCESS=1", "AGENT_DECK_STALE_DIR_HELPER=" + id,
+					"AGENT_DECK_SWITCH_VERB=" + verb, "PATH=" + home + ":" + os.Getenv("PATH"),
+				})
+				out, err := cmd.CombinedOutput()
+				handedOff := strings.Contains(string(out), "HANDOFF")
+				if refusal == "no-op" {
+					if err != nil || handedOff || !strings.Contains(strings.ReplaceAll(string(out), " ", ""), `"restarted":false`) {
+						t.Fatalf("want synchronous no-op, got %v: %s", err, out)
+					}
+				} else if refusal == "" {
+					if err != nil || !handedOff {
+						t.Fatalf("want handoff, got %v: %s", err, out)
+					}
+				} else if err == nil || handedOff || !strings.Contains(string(out), refusal) {
+					t.Fatalf("want synchronous refusal without handoff, got %v: %s", err, out)
+				}
+			})
+		}
+	}
+	check("missing ID", "exact Claude session ID")
+	const sid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	runSetOK(t, home, id, "claude-session-id", sid)
+	for _, slot := range []string{"personal", "work"} {
+		dir := filepath.Join(home, ".claude-"+slot, "projects", session.ConvertToClaudeDirName(filepath.Join(home, "proj")))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, sid+".jsonl"), []byte(`{"type":"user","sessionId":"`+sid+`","message":"hello"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if slot == "personal" {
+			check("source only", "restore the original config_dir")
+		}
+	}
+	check("verified copy", "")
+
+	// If the first pane lookup fails, only the locked check sees the
+	// restart. Neither verb may stop the caller in place.
+	fake = fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *has-session*) exit 0;;
+  *list-panes*)
+    once="$HOME/first-$AGENT_DECK_SWITCH_VERB"
+    if [ ! -e "$once" ]; then : > "$once"; exit 1; fi
+    echo %d;;
+  *) exit 1;;
+esac
+`, pane.Process.Pid)
+	if err := os.WriteFile(filepath.Join(home, "tmux"), []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check("first pane lookup failed", "")
+
+	// The CLI reloads an instance without WorkerScratchConfigDir. A local
+	// wrapper can mention Claude without exposing its actual config dir.
+	wrapper := exec.Command("sleep", "60")
+	wrapper.Args[0] = "claude-wrapper"
+	wrapper.Env = []string{"AGENTDECK_INSTANCE_ID=" + id}
+	if err := wrapper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wrapper.Process.Kill(); _ = wrapper.Wait() }()
+	fake = fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *has-session*) exit 0;; *list-panes*) echo %d;; *) exit 1;; esac\n", wrapper.Process.Pid)
+	if err := os.WriteFile(filepath.Join(home, "tmux"), []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check("wrapper without config evidence", "no-op")
+}

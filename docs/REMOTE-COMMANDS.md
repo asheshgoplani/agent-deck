@@ -33,6 +33,7 @@ Run the same command through `remote lab`. Output, JSON fields, diagnostics and 
 | `session switch-preview task --to-account alice --json` | `remote lab session switch-preview task --to-account alice --json` |
 | `session switch task --to-harness codex --confirm-context-loss` | `remote lab session switch task --to-harness codex --confirm-context-loss` |
 | `session switch-account task alice` | `remote lab session switch-account task alice` |
+| `session command task "/model opus" --json` | `remote lab session command task "/model opus" --json` (`/model` only; `--json`, `--timeout`, `--wait-idle`) |
 | `worktree list --json` | `remote lab worktree list --json` |
 | `worktree info task --json` | `remote lab worktree info task --json` |
 | `worktree cleanup --json` | `remote lab worktree cleanup --json` |
@@ -55,6 +56,8 @@ Prefix every entry with `agent-deck`. The full `session show/output/send` forms 
 The `recall` verbs forwarded are the read-only ones above (`docs/recall.md` "Remote"); each has a closed option set, so `--into`, `--remote`, `--all-remotes`, `backfill`, `import`, `pull`, `mcp` and any unknown option are refused before SSH. `agent-deck recall search --remote lab` (or `--all-remotes`) runs the same forwarded search on each remote and merges the answers locally under the remote's name. A remote whose agent-deck predates recall, runs it with `[recall] enabled = false`, or runs v1.16.13 without the phase-4 verb asked for (`pull`, remote `context`, remote `export`), answers with one line (`remote "lab" runs v1.16.12 that predates recall; update it with 'agent-deck remote update lab'`), exit 1, and `{"error", "remote", "remote_version"}` under `--json`. Card sync (`recall pull lab`) is off unless both ends set `[recall] remote_cards = true`; it carries titles, hints, tags, previews and derived summaries, never message bodies, offsets or paths.
 
 `triggers` forwards the read-only list only (docs/triggers.md); `mute`, `unmute`, `run`, `scan`, `fires` and a second `--host` hop are refused before SSH. `agent-deck triggers --host lab` (or `--host all`) runs the same forward and shows a remote that predates `triggers`, answers something else or cannot be reached as `"unknown"` in `hosts`, with no rows.
+
+`session command` forwards `/model <model>` only with a closed option set (`--json`, `--timeout` > 0 and <= 30m, `--wait-idle` 0 to 30m); all other slash commands, `--background`, `-p`, and second hops are refused before SSH. A remote running an agent-deck without `session command` answers with one line (`remote "lab" runs v1.16.10 without session command; update it with 'agent-deck remote update lab'`), exit 1, and `{"error", "remote", "remote_version"}` under `--json`.
 
 `--message-file` is the path exception: the file is read on your computer and streamed through SSH stdin. Use `--message-file -` for a pipeline. Inline messages and all other path arguments retain their ordinary meanings on the server. Repeated message-file options use the last value, matching the local flag parser.
 

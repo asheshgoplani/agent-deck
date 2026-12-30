@@ -45,17 +45,9 @@ func (i *Instance) buildTmuxOptionOverrides() map[string]string {
 	return overrides
 }
 
-// adoptExplicitClaudeSessionID adopts an explicit `--session-id <uuid>` baked
-// into i.Command as the authoritative conversation id, correcting any stale or
-// disk-hijacked value, and returns true when an explicit id was present (the
-// caller must then skip mtime-based disk discovery). An explicit id is the
-// user's declaration of WHICH conversation this session owns; honoring it
-// before disk discovery is what stops sibling sessions in a shared cwd from
-// converging on the newest transcript. Shared by both session-id preludes —
-// ensureClaudeSessionIDFromDiskForRestart (#1147) and
-// ensureClaudeSessionIDFromDisk (#1465). The reason label distinguishes the
-// Start path from the Restart path in the resume log line.
-func (i *Instance) adoptExplicitClaudeSessionID(reason string) bool {
+// explicitClaudeSessionID reports the identity Start would adopt without
+// changing the running instance during switch preflight.
+func (i *Instance) explicitClaudeSessionID() (string, bool) {
 	explicit, ok := extractExplicitClaudeSessionID(i.Command)
 	if !ok {
 		// #1815: a custom command carrying `claude --resume <uuid>` executes
@@ -77,6 +69,21 @@ func (i *Instance) adoptExplicitClaudeSessionID(reason string) bool {
 			explicit, ok = extractExplicitClaudeResumeID(i.Command)
 		}
 	}
+	return explicit, ok
+}
+
+// adoptExplicitClaudeSessionID adopts an explicit `--session-id <uuid>` baked
+// into i.Command as the authoritative conversation id, correcting any stale or
+// disk-hijacked value, and returns true when an explicit id was present (the
+// caller must then skip mtime-based disk discovery). An explicit id is the
+// user's declaration of WHICH conversation this session owns; honoring it
+// before disk discovery is what stops sibling sessions in a shared cwd from
+// converging on the newest transcript. Shared by both session-id preludes —
+// ensureClaudeSessionIDFromDiskForRestart (#1147) and
+// ensureClaudeSessionIDFromDisk (#1465). The reason label distinguishes the
+// Start path from the Restart path in the resume log line.
+func (i *Instance) adoptExplicitClaudeSessionID(reason string) bool {
+	explicit, ok := i.explicitClaudeSessionID()
 	if !ok {
 		return false
 	}
@@ -130,6 +137,11 @@ func (i *Instance) adoptExplicitClaudeSessionID(reason string) bool {
 // two grep-stable lines for a Phase 5 discovery start, distinguishable
 // by the `reason=` attr.
 func (i *Instance) ensureClaudeSessionIDFromDisk() {
+	// An account refresh must use the exact verified file. Even restoring
+	// an orphaned backup here would replace the evidence before launch.
+	if i.switchResume.Load() != nil {
+		return
+	}
 	// Issue #1465: an explicit `--session-id <uuid>` baked into i.Command is
 	// the authoritative conversation id. Adopt it before the #608 gate and
 	// disk discovery so a Start-path session sharing a cwd with newer sibling
@@ -200,6 +212,8 @@ func (i *Instance) ensureClaudeSessionIDFromDisk() {
 		slog.String("reason", "jsonl_discovery"))
 }
 
+var launchReadyWait = send.WaitForAgentReady
+
 // sendMessageWhenReady waits for the agent to be ready and sends the message.
 // Uses the shared WaitForAgentReady helper (same semantics as `session send`).
 func (i *Instance) sendMessageWhenReady(message string) error {
@@ -215,6 +229,10 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 		return fmt.Errorf("waiting for agent to be ready: %w", err)
 	}
 
+	return i.sendReadyMessage(message, "")
+}
+
+func (i *Instance) sendReadyMessage(message, run string) error {
 	// Pre-send provenance probe for the #1777 attribution gate: Claude
 	// collapses a bulk paste behind "[Pasted text #N +M lines]", so the
 	// composer body can no longer be matched against our payload. Observing
@@ -237,6 +255,9 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 	// one pinned pane, captured and judged immediately before each batch, so
 	// a trust or approval menu drawn since then gets no keys (PR #3619).
 	pane := GatedPane(i.tmuxSession, i.Tool)
+	if run != "" {
+		pane.SetHold(func(string) string { return i.KickoffHold(run) })
+	}
 	probe := send.ProbeComposer(pane.CapturePaneFresh, UsesClaudeDeliveryVerify(i.Tool))
 	composerPasteFreeBeforeSend, suggestionShownBeforeSend := probe.PasteMarkerFree, probe.SuggestionShown
 
@@ -265,6 +286,11 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 		expectedBreaks = send.ExpectedPasteMarkerLineBreaks(message)
 	}
 	_, sendErr := send.TypeAndSubmitReport(pane, message, expectedBreaks, suggestionShownBeforeSend, probe.ComposerEmpty, probe.FullBody)
+	if sendErr != nil && pane.EnterPressed() {
+		// The key's own command failed, so whether it reached the agent is open.
+		i.noteFirstMessage(firstMessageNotConfirmed)
+		return nil
+	}
 	if sendErr != nil {
 		var notSubmitted *send.NotSubmittedError
 		if errors.As(sendErr, &notSubmitted) {
@@ -279,12 +305,59 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 	// delivered message and Enter-spams the composer; skip it for every
 	// non-Claude tool (#1238 — generalizes #1228's codex-only skip).
 	if !UsesClaudeDeliveryVerify(i.Tool) {
+		i.noteFirstMessage(firstMessageLeftInBox(pane.CapturePaneFresh, i.Tool, message))
 		return nil
 	}
 
-	// Verify the agent accepted Enter and began processing.
+	// The session runs and may have the message, so an open end is a warning
+	// (SpawnWarning) and no failed start.
+	i.noteFirstMessage(confirmFirstMessage(pane, i.tmuxSession.GetStatus, message, composerPasteFreeBeforeSend, 300*time.Millisecond))
+	return nil
+}
+
+// firstMessageNotConfirmed: the first message got its Enter and nothing shows
+// that the agent took it.
+const firstMessageNotConfirmed = "first message: Enter was pressed, but the message is not confirmed. Look at the session before you send it again"
+
+// firstMessageInBox: the message got its Enter, and the input box shows it all the same.
+const firstMessageInBox = "first message: Enter was pressed, but the message is not confirmed: the input box still showed it. Look at the session before you send it again"
+
+// firstMessageBoxWait is how long a box that still holds the first message is looked at.
+var firstMessageBoxWait = 10 * time.Second
+
+// firstMessageLeftInBox looks, after the Enter, whether tool's input box still holds
+// message, as `session send` does (send.BoxStillHolds), and returns what to tell the
+// user, "" once it is gone. It presses no key.
+func firstMessageLeftInBox(capture func() (string, error), tool, message string) string {
+	if (tool == "omp" || HoldsWhileWorking(tool)) && send.DeliveryToken(message) == "" {
+		return "" // their reader looks for a beginning, which a short message is too easily
+	}
+	for end := time.Now().Add(firstMessageBoxWait); ; time.Sleep(250 * time.Millisecond) {
+		raw, err := capture()
+		if err == nil && !send.BoxStillHolds(tool, tmux.StripANSI(raw), message) {
+			return ""
+		}
+		if time.Now().After(end) {
+			if err != nil {
+				return ""
+			}
+			return firstMessageInBox
+		}
+	}
+}
+
+func (i *Instance) noteFirstMessage(warning string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.firstMessageWarning = warning
+}
+
+// confirmFirstMessage verifies that the agent accepted Enter and began
+// processing message. It returns what to tell the user when the input box still
+// shows the message at the end, "" otherwise. The message gets one Enter; only a
+// deferred submit gets it here.
+func confirmFirstMessage(pane *send.GatedPane, status func() (string, error), message string, composerPasteFreeBeforeSend bool, verifyDelay time.Duration) string {
 	const verifyRetries = 50
-	const verifyDelay = 300 * time.Millisecond
 	const activeSuccessThreshold = 2
 	const waitingAfterActiveThreshold = 2
 	waitingNoMarkerChecks := 0
@@ -311,7 +384,7 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 		if paneNow.OK {
 			unsentPromptDetected = send.ComposerHoldsPasteMarker(captured, tmux.StripANSI) || send.ComposerHoldsUnsentMessage(captured, message, tmux.StripANSI)
 		}
-		verifiedStatus, statusErr := i.tmuxSession.GetStatus()
+		verifiedStatus, statusErr := status()
 
 		if unsentPromptDetected {
 			waitingNoMarkerChecks = 0
@@ -325,7 +398,7 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 			waitingNoMarkerChecks = 0
 			activeChecks++
 			if activeChecks >= activeSuccessThreshold {
-				return nil
+				return ""
 			}
 			continue
 		}
@@ -335,7 +408,7 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 			if sawActiveAfterSend {
 				waitingNoMarkerChecks++
 				if waitingNoMarkerChecks >= waitingAfterActiveThreshold {
-					return nil
+					return ""
 				}
 			} else {
 				waitingNoMarkerChecks = 0
@@ -352,7 +425,14 @@ func (i *Instance) sendMessageWhenReady(message string) error {
 		}
 	}
 
-	return nil
+	switch raw, err := pane.CapturePaneFresh(); {
+	case !attrib.BoxShowsOurs(send.CaptureOutcome(raw, err), tmux.StripANSI) && !send.BoxStillHolds(pane.Tool(), tmux.StripANSI(raw), message):
+		return ""
+	case pane.EnterPressed():
+		return firstMessageInBox
+	default:
+		return "first message not submitted: the input box holds it and no Enter was pressed. Look at the session before you send it again"
+	}
 }
 
 // WaitForClaudeSession waits for the tmux environment variable to be set.
@@ -405,7 +485,7 @@ func (i *Instance) PostStartSync(maxWait time.Duration) {
 		i.autoConfirmClaudeResumePicker()
 	case i.Tool == "gemini":
 		i.UpdateGeminiSession(nil)
-	case i.Tool == "antigravity":
+	case IsAntigravityCompatible(i.Tool):
 		i.postStartSyncAntigravity(maxWait)
 	case i.Tool == "devin":
 		i.postStartSyncDevin(maxWait)

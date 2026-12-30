@@ -60,7 +60,10 @@ These keys work on the session list and are fixed (not under `[hotkeys]`):
 | `Ctrl+X` | Remove every errored session from the list, after a confirm that says how many. |
 | `z` | Quick open: pick a recent directory (recents, group defaults and zoxide) and start a session there. |
 
-The help overlay (`?`, then `Tab` for all keys) lists every key the list handles.
+Press `?` for help, then `Tab` for all keys. From either view, press `/` to
+search all shortcuts by key or description. Try `move session` to find `K` and
+`J`. Press `Enter` to scroll results with `j` and `k`, or `Esc` to return to
+your previous spot in help.
 
 ## Detach from an attached session
 
@@ -164,6 +167,41 @@ or `Esc` to back out.
 The trigger is configured under `[hotkeys]` as `switch_session` (must be a
 `ctrl+<letter>` chord); it is unbound by default and never overrides the
 detach key.
+
+## Switch harness from inside an attached session
+
+Switching a session's harness (`Shift+P` in the overview) hands its
+conversation to a fresh session of another agent. While you are attached to a
+session, full-screen or in the focused embedded pane, an opt-in shortcut opens
+the same Edit Session dialog without detaching first. It is **unbound by
+default**, because the chord has to be intercepted before the attached program
+sees it:
+
+```toml
+[hotkeys]
+switch_harness = "ctrl+]"   # aliases: handoff, context_handoff, switch_context
+```
+
+The value must be a portable `ctrl+<letter>` chord or `ctrl+]`. It never
+overrides the detach key or the `switch_session` key; if the configured chord
+collides with either, it is ignored. It also takes precedence over the
+scrollback control-byte trigger if those collide. Pick a chord your inner
+tools leave free: the byte is intercepted by agent-deck's attach loop and is
+not forwarded to the session. `ctrl+i`, `ctrl+m`, `ctrl+g` and `ctrl+q` are
+always ignored (Tab, Enter, the embedded pane's sidebar signal and its detach
+key), and `ctrl+h` is the byte many terminals send for (Ctrl+)Backspace. The
+help overlay (`?`) lists the shortcut only when it takes effect.
+
+The shortcut works only while a session is attached or focused. In the overview
+the same key keeps its usual meaning there; use `Shift+P` for the selected row.
+
+When triggered, agent-deck returns to the dashboard and opens Edit Session
+for the session that was focused, ready to pick the destination harness.
+In an embedded remote pane the chord opens the remote Edit Session dialog and
+runs the switch on the remote host. Full-screen remote attaches do not
+intercept the chord locally: use `Shift+P` on the remote row in the overview
+(or run the TUI on the remote host) to switch a remote session's harness on
+its own host.
 
 ## Jump to a recently used session
 

@@ -1,0 +1,24 @@
+
+   Charm™ CRUSH ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ master ~/proj • 0% • ctrl+d open
+
+ │ please run it mkA80
+                ╭──────────────────────────────────────────────╮
+   ● Bash make a│ Permission Required ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │
+                │                                              │
+     touch /tmp/│ Tool bash                                    │
+                │ Path .                                       │
+   Requesting pe│ Desc make a file                             │
+                │                                              │
+                │                                              │
+                │   touch /tmp/lab/made-mkA80                  │
+                │                                              │
+                │                                              │
+                │                    Allow                     │
+                │           Allow touch for Session            │
+                │                     Deny                     │
+   > Working!   │                                              │
+ :::            │ ←/→ choose • enter confirm • esc deny        │
+ :::            ╰──────────────────────────────────────────────╯
+
+  ▼ NORMAL   esc cancel • tab focus chat • shift+tab mode …
+

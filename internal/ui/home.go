@@ -35,6 +35,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/remotechat"
 	"github.com/asheshgoplani/agent-deck/internal/reportloop"
 	"github.com/asheshgoplani/agent-deck/internal/safego"
+	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 	"github.com/asheshgoplani/agent-deck/internal/sysinfo"
@@ -272,6 +273,7 @@ type Home struct {
 	newDialog            *NewDialog
 	pendingRemoteName    string                // #1353: remote target for the open new-session dialog ("" = local)
 	groupDialog          *GroupDialog          // For creating/renaming groups
+	pendingSessionMove   *sessionMoveIntent    // Cross-host move waiting on a busy-source confirmation
 	forkDialog           *ForkDialog           // For forking sessions
 	confirmDialog        *ConfirmDialog        // For confirming destructive actions
 	hookTrustDialog      *HookTrustDialog      // First-use / changed worktree hook approval
@@ -700,6 +702,10 @@ type Home struct {
 	remoteRestarting     map[string]struct{}         // remote restart operation ID -> in flight
 	remoteForking        map[string]struct{}         // remote fork operation ID -> in flight
 	mcpLoadingSessions   map[string]time.Time        // sessionID -> MCP reload time
+	movingSessions       map[string]struct{}         // cross-host move intent key -> in flight
+	sessionMoveWG        sync.WaitGroup              // joins in-flight cross-host move commands on shutdown
+	sessionMoveClosed    bool                        // shutdown closed move admission; rejects late probes/results
+	deferredMovePrompts  []deferredMovePrompt        // prompts queued because another confirmation was open
 	forkingSessions      map[string]time.Time        // sessionID -> fork start time (fork in progress)
 	setupRunningSessions map[string]time.Time        // sessionID -> setup script start time
 	creatingSessions     map[string]*CreatingSession // tempID -> placeholder for worktree creation in progress
@@ -1116,6 +1122,7 @@ type Home struct {
 	costLastMonth        atomic.Int64 // microdollars
 	costProjected        atomic.Int64 // microdollars
 	costRefreshTime      time.Time
+	costRefreshActive    bool
 	costLineTemplate     string // resolved at construction; see session.ResolveCostLineTemplate
 	costLineHideWhenZero bool
 	showCostDashboard    bool
@@ -1162,6 +1169,9 @@ type Home struct {
 	embeddedRequest    terminal.AttachRequest
 	embeddedGeneration uint64
 	embeddedInput      *sessionInputQueue
+	// pendingHandoff is the pane whose harness shortcut the router already
+	// accepted when insert mode ended before Home handled the key.
+	pendingHandoff *handoffTarget
 	// embeddedAppliedRect is the pane rectangle the child PTY was last sized
 	// to. Dashboard chrome (update nudge, maintenance banner) changes the pane
 	// without a WindowSizeMsg, so geometry is re-derived on those events and
@@ -1283,6 +1293,7 @@ type Home struct {
 	welcomeSel         int
 	welcomeAgents      []onboardingAgent
 	welcomeAgentsKnown bool
+	welcomeFirstTool   string
 	welcomeAnyAgent    bool // any agent at all, picker and custom tools too
 	welcomeNotice      string
 	// welcomeImportable is how many tmux sessions the welcome's Import
@@ -1437,17 +1448,19 @@ func (h *Home) attachOptions(sess *tmux.Session) tmux.AttachOptions {
 	if switchByte == detach {
 		switchByte = 0
 	}
+	handoffByte := ResolvedSwitchHarnessByte(overrides)
 	// Resolve the in-attach scrollback trigger (#1491). A control-byte trigger
-	// that collides with the detach or switch key is dropped so it can never
-	// shadow them; the PageUp trigger is independent and always safe.
+	// that collides with the detach, switch, or handoff key is dropped so it
+	// can never shadow them; the PageUp trigger is independent and always safe.
 	scroll := ResolvedScrollbackTrigger(overrides)
 	scrollByte := scroll.KeyByte
-	if scrollByte == detach || (switchByte != 0 && scrollByte == switchByte) {
+	if scrollByte == detach || (switchByte != 0 && scrollByte == switchByte) || (handoffByte != 0 && scrollByte == handoffByte) {
 		scrollByte = 0
 	}
 	opts := tmux.AttachOptions{
 		DetachByte:         detach,
 		SwitchKeyByte:      switchByte,
+		HandoffKeyByte:     handoffByte,
 		ScrollbackKeyByte:  scrollByte,
 		ScrollbackOnPageUp: scroll.OnPageUp,
 	}
@@ -1546,11 +1559,16 @@ func (h *Home) quickApprove(inst *session.Instance, windowIndex int) {
 	if tmuxSess == nil {
 		return
 	}
-	if windowIndex < 0 {
-		_ = tmuxSess.SendKeysAndEnter("1")
+	// The prompt may be the last screen of an agent that has exited.
+	pin := tmuxSess.PinPane
+	if windowIndex >= 0 {
+		pin = func() (*tmux.PinnedPane, error) { return tmuxSess.PinWindowPane(windowIndex) }
+	}
+	if err := send.AgentForeground(pin, session.InputGateTool(inst.Tool)); err != nil {
+		h.setError(fmt.Errorf("not approved: %w", err))
 		return
 	}
-	_ = tmuxSess.SendKeysAndEnterToWindow(windowIndex, "1")
+	_ = tmuxSess.PressChoiceAndEnter(windowIndex, "1")
 }
 
 // openPromptInput opens the inline one-line prompt input bound to inst (#1410).
@@ -1572,6 +1590,30 @@ func (h *Home) openPromptInput(inst *session.Instance) {
 	h.promptInputDialog.SetSize(h.width, h.height)
 	h.promptInputDialog.Show(inst.ID, h.sessionTitle(inst))
 	h.syncViewport()
+}
+
+// openRemotePromptInput opens the same inline composer for one session on a
+// configured remote. The remote's own `session send` checks the pane and
+// agent on that host; locally we refuse offline, queued and stopped rows
+// before opening the composer, matching attach.
+func (h *Home) openRemotePromptInput(remoteName string, rs *session.RemoteSessionInfo) tea.Cmd {
+	if rs == nil || remoteName == "" {
+		return nil
+	}
+	if h.showRemoteQueueNotice(remoteName, rs) {
+		return nil
+	}
+	if cmd, refused := h.refuseOfflineAttach(remoteName); refused {
+		return cmd
+	}
+	if remoteSessionIsStopped(rs) {
+		h.setError(fmt.Errorf("session %q on %s is not running; start it before prompting", rs.Title, remoteName))
+		return nil
+	}
+	h.promptInputDialog.SetSize(h.width, h.height)
+	h.promptInputDialog.ShowRemote(remoteName, rs.ID, rs.Title)
+	h.syncViewport()
+	return nil
 }
 
 // resolveITermOpenAs reads the [ui] iterm_open_as setting from the user
@@ -1717,6 +1759,15 @@ func buildRemoteAttachRequest(remoteName, sessionID, openAs string) (terminal.At
 // statusUpdateMsg; the switcher always opens pre-highlighted on the session we
 // came from.
 type openSwitcherMsg struct {
+	fromSessionID   string // session we just detached from
+	attachedWorkDir string // pane_current_path captured after attach returns
+}
+
+// openHarnessSwitchMsg is emitted when the user pressed the configured
+// in-session harness/context handoff shortcut while attached. It reuses the
+// post-attach reconciliation path and opens the Edit Session dialog on the
+// session that was focused.
+type openHarnessSwitchMsg struct {
 	fromSessionID   string // session we just detached from
 	attachedWorkDir string // pane_current_path captured after attach returns
 }
@@ -2498,6 +2549,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		h.todosPanel.SetSize(msg.Width, msg.Height)
 		h.remoteChatView.SetSize(msg.Width, msg.Height)
+		h.sessionPickerDialog.SetSize(msg.Width, msg.Height)
 		if h.triggersPanel != nil {
 			h.triggersPanel.SetSize(msg.Width, msg.Height)
 		}
@@ -3060,14 +3112,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Pick up where the process we were exec'd from left off.
 			if firstLoad {
 				if msg.initialCosts != nil {
-					h.costRefreshTime = time.Now()
-					h.costToday.Store(msg.initialCosts.today)
-					h.costYesterday.Store(msg.initialCosts.yesterday)
-					h.costWeek.Store(msg.initialCosts.week)
-					h.costLastWeek.Store(msg.initialCosts.lastWeek)
-					h.costThisMonth.Store(msg.initialCosts.thisMonth)
-					h.costLastMonth.Store(msg.initialCosts.lastMonth)
-					h.costProjected.Store(msg.initialCosts.projected)
+					h.applyCostTotals(*msg.initialCosts)
 				}
 				if msg.initialPreviewFetched && msg.initialPreviewKey != "" {
 					h.previewCacheMu.Lock()
@@ -3336,6 +3381,12 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return h, nil
 
+	case sessionMoveProbeMsg:
+		return h.handleSessionMoveProbe(msg)
+
+	case sessionMoveResultMsg:
+		return h.handleSessionMoveResult(msg)
+
 	case sessionDeletedMsg:
 		// CRITICAL FIX: Skip processing during reload to prevent state corruption
 		h.reloadMu.Lock()
@@ -3427,7 +3478,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.forceSaveInstances()
 
 		// Show undo hint (using setError as a transient message)
-		if deletedInstance != nil {
+		if msg.notice != "" {
+			h.setNotice("%s", msg.notice)
+		} else if deletedInstance != nil {
 			if undoKey := h.actionKey(hotkeyUndoDelete); undoKey != "" {
 				h.setNotice("deleted '%s'. %s to undo", deletedInstance.Title, undoKey)
 			} else {
@@ -3452,7 +3505,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if restartKey := h.actionKey(hotkeyRestart); restartKey != "" {
 			restartHint = fmt.Sprintf(". %s to restart", restartKey)
 		}
-		if inst := h.getInstanceByID(msg.sessionID); inst != nil {
+		if msg.notice != "" {
+			h.setNotice("%s", msg.notice)
+		} else if inst := h.getInstanceByID(msg.sessionID); inst != nil {
 			h.setNotice("closed '%s'%s", h.sessionTitle(inst), restartHint)
 		} else {
 			h.setNotice("session closed%s", restartHint)
@@ -4108,6 +4163,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return h, h.handleRemoteSwitchPreview(msg)
 	case remoteSwitchResultMsg:
 		return h, h.handleRemoteSwitchResult(msg)
+	case newDialogToolsMsg:
+		h.newDialog.applyDiscoveredTools(msg)
+		return h, nil
 	case remoteCreationCatalogFetchedMsg:
 		if h.newDialog.IsVisible() && h.pendingRemoteName == msg.remoteName && h.remoteAccountsGen == msg.gen {
 			if msg.err != nil {
@@ -4199,9 +4257,6 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if r.ArchivedSessions > 0 {
 			parts = append(parts, fmt.Sprintf("%d sessions archived", r.ArchivedSessions))
-		}
-		if r.OrphanContainers > 0 {
-			parts = append(parts, fmt.Sprintf("%d orphan containers removed", r.OrphanContainers))
 		}
 		if len(parts) > 0 {
 			h.maintenanceMsg = "Maintenance: " + strings.Join(parts, ", ") + fmt.Sprintf(" (%s)", r.Duration.Round(time.Millisecond))
@@ -4346,6 +4401,11 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.rebuildFlatItemsPreservingSelection(h.captureSelectedItemIdentity())
 		return h, nil
 
+	case costTotalsMsg:
+		h.costRefreshActive = false
+		h.applyCostTotals(costTotals(msg))
+		return h, nil
+
 	case triggersTickMsg, triggersPolledMsg:
 		return h, h.handleTriggersMsg(msg)
 
@@ -4478,10 +4538,32 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case promptDeliveryMsg:
 		if msg.err != nil {
 			h.setError(msg.err)
+		} else if msg.notice != "" {
+			h.setNotice("%s", msg.notice)
 		}
 		return h, nil
 
 	case promptSubmitMsg:
+		if msg.remoteName != "" {
+			rs, ok := h.remoteSessionInfo(msg.remoteName, msg.remoteSessionID)
+			if !ok {
+				h.setError(fmt.Errorf("prompt target session on %s no longer exists", msg.remoteName))
+				return h, nil
+			}
+			if remoteSessionIsQueued(&rs) {
+				group := rs.Group
+				if group == "" {
+					group = session.DefaultGroupPath
+				}
+				h.setError(fmt.Errorf("'%s' on %s is queued until group '%s' has a free slot", rs.Title, msg.remoteName, group))
+				return h, nil
+			}
+			if remoteSessionIsStopped(&rs) {
+				h.setError(fmt.Errorf("session %q on %s is not running; start it before prompting", rs.Title, msg.remoteName))
+				return h, nil
+			}
+			return h, quickRemoteMessageCmd(msg.remoteName, &rs, msg)
+		}
 		// Deliver asynchronously through the native queue API or session send.
 		h.instancesMu.RLock()
 		inst := h.instanceByID[msg.instanceID]
@@ -4554,8 +4636,8 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// on the existing Instances without reconstructing the registry or
 		// resetting transient probe throttles.
 		if h.storageWatcher != nil {
-			fullReload, obs, obsAcks, obsVer, obsEpoch := h.storageWatcher.peekPending()
-			if !fullReload && obs != nil && h.applyObservedSnapshotInPlace(obs, obsAcks) {
+			fullReload, obs, obsAcks, obsAckAt, obsVer, obsEpoch := h.storageWatcher.peekPendingWithVisits()
+			if !fullReload && obs != nil && h.applyObservedSnapshotInPlace(obs, obsAcks, obsAckAt) {
 				h.storageWatcher.acknowledgeObservation(obs, obsVer, obsEpoch)
 				return h, listenForReloads(h.storageWatcher)
 			}
@@ -4662,6 +4744,29 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			tea.Tick(attachReturnRefreshDelay, func(time.Time) tea.Msg { return attachReturnRefreshMsg{} }),
 		)
 
+	case openHarnessSwitchMsg:
+		// The user pressed the configured in-session harness/context handoff
+		// shortcut while attached. Run the same post-attach reconciliation as
+		// statusUpdateMsg, then open Edit Session (Shift+P) on the focused
+		// session so the user can pick the destination harness.
+		h.isAttaching.Store(false)
+		h.beginAttachReturnGrace(time.Now())
+		syncCmd := tea.Batch(h.attachReturnSyncCmd(msg.fromSessionID), h.telemetryAttachEnd())
+		if restartCmd := h.restartOnDetach(); restartCmd != nil {
+			return h, attachReturnTerminalCmds(syncCmd, restartCmd)
+		}
+		selectedBefore := h.captureSelectedItemIdentity()
+		h.rebuildFlatItemsPreservingSelection(selectedBefore)
+		h.followAttachReturnCwd(statusUpdateMsg{
+			attachedSessionID: msg.fromSessionID,
+			attachedWorkDir:   msg.attachedWorkDir,
+		})
+		h.openHarnessSwitchForSessionID(msg.fromSessionID)
+		return h, attachReturnTerminalCmds(
+			syncCmd,
+			tea.Tick(attachReturnRefreshDelay, func(time.Time) tea.Msg { return attachReturnRefreshMsg{} }),
+		)
+
 	case openSwitcherMsg:
 		// The user pressed a switch key while attached. Run the same post-attach
 		// reconciliation as statusUpdateMsg, then pop the in-attach switcher
@@ -4669,7 +4774,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// by handleSessionSwitcherKey.
 		h.isAttaching.Store(false)
 		h.beginAttachReturnGrace(time.Now())
-		syncCmd := h.attachReturnSyncCmd(msg.fromSessionID)
+		syncCmd := tea.Batch(h.attachReturnSyncCmd(msg.fromSessionID), h.telemetryAttachEnd())
 		if restartCmd := h.restartOnDetach(); restartCmd != nil {
 			return h, attachReturnTerminalCmds(syncCmd, restartCmd)
 		}
@@ -4700,7 +4805,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// capture. Esc re-attaches; Ctrl+Q returns to the list.
 		h.isAttaching.Store(false)
 		h.beginAttachReturnGrace(time.Now())
-		syncCmd := h.attachReturnSyncCmd(msg.fromSessionID)
+		syncCmd := tea.Batch(h.attachReturnSyncCmd(msg.fromSessionID), h.telemetryAttachEnd())
 		if restartCmd := h.restartOnDetach(); restartCmd != nil {
 			return h, attachReturnTerminalCmds(syncCmd, restartCmd)
 		}
@@ -5231,7 +5336,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.animationFrame = (h.animationFrame + 1) % 8
 
 		// Refresh cost totals for header display
-		h.refreshCostTotals()
+		costTotalsCmd := h.refreshCostTotals()
 
 		// Periodic UI state save (every 5 ticks = ~10 seconds)
 		h.uiStateSaveTicks++
@@ -5414,7 +5519,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// restarted (update --check --json).
 		h.maybeWriteHeartbeat(now)
 
-		cmds := []tea.Cmd{h.tick(), previewCmd, remoteFetchCmd, remoteLatencyCmd, h.syncRemotePaneWatch(), updateCheckCmd, binaryProbeCmd, autoRestartCmd, h.askDialog.PollCmd(now)}
+		cmds := []tea.Cmd{h.tick(), previewCmd, remoteFetchCmd, remoteLatencyCmd, h.syncRemotePaneWatch(), updateCheckCmd, binaryProbeCmd, autoRestartCmd, h.askDialog.PollCmd(now), costTotalsCmd}
 		if h.fullRepaint {
 			cmds = append(cmds, tea.ClearScreen)
 		}
@@ -5815,16 +5920,6 @@ func (h *Home) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return h, nil
 		}
 
-		// Left-click inside the preview pane attaches to the currently selected
-		// session (same attach action as Enter on a session/window/remote row),
-		// leaving the cursor and keyboard path unchanged. Blocked while a
-		// session-reference pick is active (where Enter drops the reference).
-		if !h.embeddedMode && !h.insertMode && !h.sessionRefPicking() && h.isInPreviewPane(msg.X, msg.Y) {
-			h.lastUserInputTime = time.Now()
-			h.lastClickIndex = -1
-			return h, h.attachSelectedItem()
-		}
-
 		// Check if click is in the session list panel
 		if h.getLayoutMode() == LayoutModeDual {
 			leftWidth := h.sessionsPaneWidth()
@@ -5939,6 +6034,10 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return h2, tea.Batch(cmd, h2.scheduleInsertPreviewRefresh())
 		}
 		return model, cmd
+	}
+
+	if target := h.takePendingHandoff(msg); target != nil {
+		return h, h.openHarnessSwitch(*target)
 	}
 
 	raw := msg.String()
@@ -6640,15 +6739,22 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			// would deref a nil *Instance and panic (#1540).
 			if item.IsCreatingPlaceholder() {
 				h.setError(errSessionStillCreating)
-			} else if item.Type == session.ItemTypeSession {
-				h.groupDialog.ShowMove(h.scopedGroupPaths())
+			} else if item.Type == session.ItemTypeSession && item.Session != nil {
+				source := &MoveSource{LocalSessionID: item.Session.ID, Title: item.Session.Title}
+				h.groupDialog.ShowMoveWithTargetsForSource(h.scopedGroupPaths(), remoteMoveTargets(), source)
 			} else if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil {
 				// Remote sessions live in the remote's own state DB, so the
 				// local tree cannot move them. Offer the group paths currently
 				// observed on that remote (the only groups the remote knows
 				// about); the confirmed move is routed over SSH in
 				// GroupDialogMove (see moveRemoteSessionToGroup).
-				h.groupDialog.ShowMove(h.remoteGroupPaths(item.RemoteName))
+				source := &MoveSource{
+					IsRemote:        true,
+					RemoteName:      item.RemoteName,
+					RemoteSessionID: item.RemoteSession.ID,
+					Title:           item.RemoteSession.Title,
+				}
+				h.groupDialog.ShowMoveWithTargetsForSource(h.remoteGroupPaths(item.RemoteName), h.localMoveExtras(), source)
 			} else {
 				h.explainKeyNeedsSession("move to group")
 			}
@@ -7184,14 +7290,22 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case defaultHotkeyBindings[hotkeyPromptSession], defaultHotkeyBindings[hotkeyQueueMessage]:
 		// Send or queue without attaching. Window rows target the parent
-		// session's managed agent pane, as session send does.
-		if h.cursor < len(h.flatItems) {
+		// session's managed agent pane, as session send does. Remote session
+		// rows target that host's own session send over SSH.
+		var cmd tea.Cmd
+		if h.cursor >= 0 && h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
 			switch item.Type {
 			case session.ItemTypeWindow:
 				h.openPromptInput(h.getInstanceByID(item.WindowSessionID))
 			case session.ItemTypeSession:
 				h.openPromptInput(item.Session)
+			case session.ItemTypeRemoteSession:
+				remoteName := item.RemoteName
+				if remoteName == "" && item.RemoteSession != nil {
+					remoteName = item.RemoteSession.RemoteName
+				}
+				cmd = h.openRemotePromptInput(remoteName, item.RemoteSession)
 			default:
 				h.explainKeyNeedsSession("send message")
 			}
@@ -7199,7 +7313,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.promptInputDialog.queue = key == defaultHotkeyBindings[hotkeyQueueMessage]
 			}
 		}
-		return h, nil
+		return h, cmd
 
 	case " ":
 		if len(h.flatItems) > 0 {
@@ -7441,21 +7555,44 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return h, nil
 
 	case "x":
-		// Send session output to another session
-		if h.cursor < len(h.flatItems) {
+		// Send session output from a local or remote row to another local or
+		// remote session. The source is read and the target is prefilled on
+		// whichever host owns it.
+		if h.cursor >= 0 && h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
-			if item.Type == session.ItemTypeSession && item.Session != nil {
-				others := h.getOtherActiveSessions(item.Session.ID)
-				if len(others) == 0 {
-					h.setError(fmt.Errorf("no other sessions to send to"))
-					return h, nil
+			var source sendOutputEndpoint
+			switch item.Type {
+			case session.ItemTypeSession:
+				if item.Session != nil {
+					source = localOutputEndpoint(item.Session)
 				}
-				h.sessionPickerDialog.SetSize(h.width, h.height)
-				// The targets are the live list just read, not the
-				// render snapshot: the snapshot only labels them.
-				h.sessionPickerDialog.Show(item.Session, others)
-			} else {
-				h.explainKeyNeedsSession("send output")
+			case session.ItemTypeRemoteSession:
+				if item.RemoteSession != nil {
+					remoteName := item.RemoteName
+					if remoteName == "" {
+						remoteName = item.RemoteSession.RemoteName
+					}
+					source = remoteOutputEndpoint(remoteName, item.RemoteSession)
+				}
+			}
+			if !source.valid() {
+				if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil {
+					h.setError(fmt.Errorf("send output: remote session is missing its remote or id"))
+				} else {
+					h.explainKeyNeedsSession("send output")
+				}
+				return h, nil
+			}
+			if source.isRemote() {
+				if cmd, refused := h.refuseOfflineAttach(source.remoteName); refused {
+					return h, cmd
+				}
+			}
+			h.sessionPickerDialog.SetSize(h.width, h.height)
+			h.sessionPickerDialog.ShowOutput(source, h.snapshotInstances(), h.snapshotRemoteSessionsForOutput())
+			if len(h.sessionPickerDialog.targets) == 0 {
+				h.sessionPickerDialog.Hide()
+				h.setError(fmt.Errorf("no other sessions to send to"))
 			}
 		}
 		return h, nil
@@ -7705,7 +7842,14 @@ func (h *Home) attachSelectedItem() tea.Cmd {
 		if item.Session == nil {
 			return nil
 		}
-		if h.sessionExistsForUI(item.Session) {
+		liveness := h.sessionLivenessForUI(item.Session)
+		if liveness == tmux.LivenessIndeterminate || liveness == tmux.LivenessUnknown {
+			// The server refused the probe (#3634): nothing is known about
+			// the session, so never restart it. The user can try again.
+			h.refusedAttach(item.Session, liveness)
+			return nil
+		}
+		if liveness == tmux.LivenessPresent {
 			// Pane dead (process exited) — restart instead of attaching to dead pane.
 			tmuxSess := item.Session.GetTmuxSession()
 			if tmuxSess != nil && tmuxSess.IsPaneDead() {
@@ -7746,7 +7890,14 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 		if item.Session == nil {
 			return nil
 		}
-		if !h.sessionExistsForUI(item.Session) {
+		liveness := h.sessionLivenessForUI(item.Session)
+		if liveness == tmux.LivenessIndeterminate || liveness == tmux.LivenessUnknown {
+			// The server refused the probe (#3634): nothing is known about
+			// the session, so never restart it. The user can try again.
+			h.refusedAttach(item.Session, liveness)
+			return nil
+		}
+		if liveness == tmux.LivenessAbsent {
 			if !h.hasActiveAnimation(item.Session.ID) {
 				h.resumingSessions[item.Session.ID] = time.Now()
 				return h.restartSession(item.Session)
@@ -7776,12 +7927,14 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 		acknowledgeWaitingVisit(parentInst)
 		h.isAttaching.Store(true)
 		opts, stopPasteHint := h.windowAttachOptions(tmuxSess, h.actionTool(parentInst))
+		res := &attachResult{}
 		return execHoldingInput(attachWindowCmd{
 			session:     tmuxSess,
 			windowIndex: item.WindowIndex,
 			detachByte:  opts.DetachByte,
 			opts:        opts,
 			hasOpts:     true,
+			result:      res,
 			onExit: func() {
 				stopPasteHint()
 				h.isAttaching.Store(false)
@@ -7789,6 +7942,19 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 		}, func(err error) tea.Msg {
 			h.isAttaching.Store(false)
 			parentInst.MarkAccessed()
+			if res.intent == tmux.SwitchNone {
+				return statusUpdateMsg{}
+			}
+			fromID := parentInst.ID
+			if switched := h.takeNotifSwitchTarget(fromID); switched != nil {
+				fromID = switched.ID
+			}
+			switch res.intent {
+			case tmux.HandoffRequested:
+				return openHarnessSwitchMsg{fromSessionID: fromID}
+			case tmux.SwitchRequested:
+				return openSwitcherMsg{fromSessionID: fromID}
+			}
 			return statusUpdateMsg{}
 		})
 	case session.ItemTypeRemoteSession:
@@ -7830,6 +7996,9 @@ func (h *Home) performQuit(shutdownPool bool) tea.Cmd {
 // performFinalShutdown performs the actual cleanup logic before exiting
 // This is called via quitMsg after the splash screen has had time to render
 func (h *Home) performFinalShutdown(shutdownPool bool) tea.Cmd {
+	// Close move admission before waiting: a probe result arriving during the
+	// shutdown wait must not register a new transfer after the join.
+	h.sessionMoveClosed = true
 	// Deletes still on the undo stack can no longer be undone once the TUI
 	// exits: take them here, on the Update goroutine, and sweep them below.
 	finalDeletes := undoEntryIDs(h.takeUndoStack())
@@ -7840,6 +8009,9 @@ func (h *Home) performFinalShutdown(shutdownPool bool) tea.Cmd {
 		if len(finalDeletes) > 0 {
 			runBounded(5*time.Second, func() { finalizeRemovedSessions(h.storage, "delete", finalDeletes) })
 		}
+		// Let any cross-host move finish before shutdown tears down state it
+		// is using. The command itself is bounded by its SSH/transfer timeouts.
+		h.sessionMoveWG.Wait()
 		h.removeHeartbeat()
 		// Stop system stats collector
 		if h.sshCollector != nil {
@@ -8451,23 +8623,20 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 			// statusUpdateMsg path (e.g. Ctrl+Q out of the switcher) can't leave
 			// a stale ID to pre-highlight the wrong session on a later attach.
 			// The commit/Esc-reattach paths re-set it via attachToSwitchTarget.
-			h.lastNotifSwitchMu.Lock()
-			switchedID := h.lastNotifSwitchID
-			h.lastNotifSwitchID = ""
-			h.lastNotifSwitchMu.Unlock()
-			if switchedID != "" && switchedID != inst.ID {
-				h.instancesMu.RLock()
-				switched := h.instanceByID[switchedID]
-				h.instancesMu.RUnlock()
-				if switched != nil {
-					fromID = switched.ID
-					if wd := workDirIfFollowing(switched.GetTmuxSession()); wd != "" {
-						fromWorkDir = wd
-					}
+			if switched := h.takeNotifSwitchTarget(inst.ID); switched != nil {
+				fromID = switched.ID
+				if wd := workDirIfFollowing(switched.GetTmuxSession()); wd != "" {
+					fromWorkDir = wd
 				}
 			}
 			if res.intent == tmux.ScrollbackRequested {
 				return openScrollbackMsg{
+					fromSessionID:   fromID,
+					attachedWorkDir: fromWorkDir,
+				}
+			}
+			if res.intent == tmux.HandoffRequested {
+				return openHarnessSwitchMsg{
 					fromSessionID:   fromID,
 					attachedWorkDir: fromWorkDir,
 				}
@@ -8480,6 +8649,19 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 
 		return statusUpdateMsg{attachedSessionID: inst.ID, attachedWorkDir: currentWorkDir, detachedAt: detachedAt}
 	})
+}
+
+// takeNotifSwitchTarget consumes the session the notification bar switched the
+// attached client to, or returns nil when it still shows attachedID.
+func (h *Home) takeNotifSwitchTarget(attachedID string) *session.Instance {
+	h.lastNotifSwitchMu.Lock()
+	switchedID := h.lastNotifSwitchID
+	h.lastNotifSwitchID = ""
+	h.lastNotifSwitchMu.Unlock()
+	if switchedID == "" || switchedID == attachedID {
+		return nil
+	}
+	return h.getInstanceByID(switchedID)
 }
 
 // markDetachAccessed stamps the detach time on the session that was on screen
@@ -8771,7 +8953,10 @@ func remoteCreateOutcomeMsg(remoteName string, opts session.RemoteAddOptions, cr
 // tmux window, wiring the SSH paste hint and client-pid pane capture so window
 // attaches match attachSession.
 func (h *Home) windowAttachOptions(tmuxSess *tmux.Session, tool string) (tmux.AttachOptions, func()) {
-	opts := tmux.AttachOptions{DetachByte: h.detachByte()}
+	opts := h.attachOptions(tmuxSess)
+	// The scrollback pager shows the session's main pane, not this window, so
+	// its triggers stay with the program running here.
+	opts.ScrollbackKeyByte, opts.ScrollbackOnPageUp, opts.ScrollbackGate = 0, false, nil
 	var clientPID atomic.Int64
 	opts.OnClientStarted = func(pid int) {
 		clientPID.Store(int64(pid))
@@ -8791,6 +8976,7 @@ type attachWindowCmd struct {
 	detachByte  byte
 	opts        tmux.AttachOptions
 	hasOpts     bool
+	result      *attachResult
 	// onExit: same contract as attachCmd.onExit (#1753).
 	onExit func()
 }
@@ -8801,7 +8987,10 @@ func (a attachWindowCmd) Run() error {
 	}
 	ctx := context.Background()
 	if a.hasOpts {
-		_, err := a.session.AttachWindowWithOptions(ctx, a.windowIndex, a.opts)
+		intent, err := a.session.AttachWindowWithOptions(ctx, a.windowIndex, a.opts)
+		if a.result != nil {
+			a.result.intent = intent
+		}
 		return err
 	}
 	return a.session.AttachWindow(ctx, a.windowIndex, a.detachByte)
@@ -9751,10 +9940,13 @@ func (h *Home) openNewSessionDialog() tea.Cmd {
 	return h.openLocalNewSessionDialog()
 }
 
-// openLocalNewSessionDialog opens the new-session dialog for this machine,
-// whatever the cursor is on. A remote cursor row falls back to the default
-// group. The Welcome uses it directly: it promises a local session.
 func (h *Home) openLocalNewSessionDialog() tea.Cmd {
+	return h.openLocalNewSessionDialogWithTool("")
+}
+
+// openLocalNewSessionDialogWithTool opens the form for this machine, whatever
+// the cursor is on. Welcome supplies the tool it already advertised.
+func (h *Home) openLocalNewSessionDialogWithTool(tool string) tea.Cmd {
 	h.pendingRemoteName = ""
 
 	// Collect unique project paths sorted by most recently accessed
@@ -9826,8 +10018,14 @@ func (h *Home) openLocalNewSessionDialog() tea.Cmd {
 	// the first installed agent, or the shell when none is installed
 	// (onboarding, ASK-211). The tool row lists installed tools first.
 	h.newDialog.restoreLocalPresets()
-	h.newDialog.RefreshInstalledTools()
-	h.newDialog.SetDefaultTool(initialNewSessionTool(session.GetDefaultTool(), rememberedTool(h.stateDB()), h.newDialog.FirstInstalledAgent()))
+	if tool == "" {
+		tool = resolveInitialTool(session.GetDefaultTool(), rememberedTool(h.stateDB()))
+	}
+	automaticTool := tool == ""
+	if automaticTool {
+		tool = h.newDialog.FirstInstalledAgent()
+	}
+	h.newDialog.SetDefaultTool(tool)
 
 	// Auto-select parent group from current cursor position
 	groupPath := session.DefaultGroupPath
@@ -9856,7 +10054,9 @@ func (h *Home) openLocalNewSessionDialog() tea.Cmd {
 	defaultPath := h.getDefaultPathForGroup(groupPath)
 	conductors := h.activeConductorSessions()
 	suggestedParentID := h.suggestConductorParent()
-	h.newDialog.ShowInGroup(groupPath, groupName, defaultPath, conductors, suggestedParentID)
+	h.newDialog.accountSessions = h.snapshotInstances()
+	h.newDialog.showInGroup(groupPath, groupName, defaultPath, conductors, suggestedParentID)
+	h.newDialog.presetLabels = toolPillLabelsWithCursor(h.newDialog.presetCommands, h.newDialog.cursorLabel)
 	h.newDialog.SetWhereChoices(newDialogWhereChoicesFromConfig())
 	// The Claude hooks question rides in the form while it is undecided
 	// (ASK-211); the old startup box no longer appears.
@@ -9866,5 +10066,7 @@ func (h *Home) openLocalNewSessionDialog() tea.Cmd {
 	// form while the hint bar runs: its step 3 ("Press n to start another
 	// session") opens the same short form the user just learned (round 2).
 	h.newDialog.SetFirstSession(!h.hasAnySession() || h.hints.step != hintStepOff)
-	return nil
+	probe := h.newDialog.discoverTools(h.ctx)
+	h.newDialog.pendingToolDefault = probe != nil && automaticTool
+	return probe
 }
