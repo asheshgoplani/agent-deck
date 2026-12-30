@@ -22,17 +22,11 @@ type preludeShell struct {
 // launch shell when there is one, else for bash (tmux's pane shell, a user
 // wrapper's and an SSH payload's `bash -c`).
 //
-// Only Claude, Antigravity and crush start under fish: every other tool's launch
-// line has text fish cannot run in front of the tool, so it does not start
-// there and its prelude stays as it is.
+// fish, csh and tcsh load startup files, then run the prelude in bash.
 func (i *Instance) preludeShell(ungated bool) preludeShell {
 	sh := preludeShell{ungated: ungated}
-	switch filepath.Base(i.launchShellPath()) {
-	case "sh", "dash":
-		sh.dot = true
-	case "fish":
-		sh.fish = ungated && (IsClaudeCompatible(i.Tool) || i.Tool == "antigravity" || i.Tool == "crush")
-	}
+	base := filepath.Base(i.launchShellPath())
+	sh.dot = base == "sh" || base == "dash"
 	return sh
 }
 

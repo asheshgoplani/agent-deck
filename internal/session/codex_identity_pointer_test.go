@@ -240,7 +240,7 @@ func testCodexPointerRealSpawn(t *testing.T, configured string) {
 	if configured == "" {
 		require.Empty(t, launchEnvFileNames(t), "a small override stays inline")
 	} else {
-		require.NotEmpty(t, inst.codexLaunch.command, "the launch must go through the private file")
+		require.Contains(t, inst.codexLaunch.raw, codexOverrideRead, "the launch must go through the private file")
 		require.Len(t, launchEnvFileNames(t), 1)
 		require.True(t, strings.HasPrefix(got, configured+"\n\n"), "the user's own instructions lead, complete")
 	}
