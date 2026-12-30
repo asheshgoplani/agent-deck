@@ -249,6 +249,19 @@ func TestMovedAccountHandoffStores(t *testing.T) {
 	_, warning, err := MigrateClaudeAccount(inst, filepath.Join(f.home, ".claude-work"), filepath.Join(f.home, ".claude-personal"))
 	require.NoError(t, err)
 	require.Contains(t, warning, ".bak-")
+
+	// A companion copy can fail after the main file has already been replaced.
+	f.write(t, "personal", f.keys[0], keysSID, first+strings.Replace(first, "first", "third", 1))
+	require.NoError(t, os.MkdirAll(filepath.Join(filepath.Dir(f.path("work", f.keys[0], keysSID)), keysSID), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(f.path("personal", f.keys[0], keysSID)), keysSID), []byte("blocked"), 0600))
+	_, warning, err = MigrateClaudeAccount(inst, filepath.Join(f.home, ".claude-work"), filepath.Join(f.home, ".claude-personal"))
+	require.ErrorContains(t, err, "copy subagent dir")
+	require.Contains(t, warning, ".bak-")
+	backups, err := filepath.Glob(f.path("personal", f.keys[0], keysSID) + ".bak-*")
+	require.NoError(t, err)
+	require.Len(t, backups, 2)
+	require.Contains(t, warning, backups[1])
+	require.Contains(t, readFile(t, backups[1]), "third")
 }
 
 func TestClaudeHistoryPrefixRecords(t *testing.T) {

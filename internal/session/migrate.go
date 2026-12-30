@@ -48,7 +48,9 @@ func MigrateConversationFromSized(inst *Instance, srcConfigDir, targetConfigDir 
 	return migrateConversationFromSized(inst, srcConfigDir, targetConfigDir, nil)
 }
 
-func migrateConversationFromSized(inst *Instance, srcConfigDir, targetConfigDir string, backup *string) (string, int64, error) {
+type conversationBackup struct{ saved, destination string }
+
+func migrateConversationFromSized(inst *Instance, srcConfigDir, targetConfigDir string, backup *conversationBackup) (string, int64, error) {
 	if inst == nil {
 		return "", 0, fmt.Errorf("nil instance")
 	}
@@ -194,6 +196,10 @@ func migrateConversationFromSized(inst *Instance, srcConfigDir, targetConfigDir 
 		if err := os.Rename(dstFile, bak); err != nil {
 			return "", 0, fmt.Errorf("backup existing conversation: %w", err)
 		}
+		// Keep the recovery path even if a later companion copy fails.
+		if backup != nil {
+			*backup = conversationBackup{saved: bak, destination: dstFile}
+		}
 	}
 	written, err := copyConversationStripped(srcFile, dstFile)
 	if err != nil {
@@ -201,6 +207,9 @@ func migrateConversationFromSized(inst *Instance, srcConfigDir, targetConfigDir 
 			_ = os.Remove(dstFile)
 			if restoreErr := os.Rename(bak, dstFile); restoreErr != nil {
 				return "", 0, fmt.Errorf("%w (restore backup failed: %v)", err, restoreErr)
+			}
+			if backup != nil {
+				*backup = conversationBackup{}
 			}
 		}
 		return "", 0, err
@@ -224,9 +233,6 @@ func migrateConversationFromSized(inst *Instance, srcConfigDir, targetConfigDir 
 		if err := copyDirVerified(srcSubagentDir, dstSubagentDir); err != nil {
 			return "", 0, fmt.Errorf("copy subagent dir: %w", err)
 		}
-	}
-	if backup != nil {
-		*backup = bak
 	}
 	return dstFile, written, nil
 }

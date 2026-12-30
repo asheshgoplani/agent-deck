@@ -719,13 +719,13 @@ func ClaudeAccountWarning(inst *Instance) string {
 // MigrateClaudeAccount keeps the normal account edit, including its backup.
 // Undo can replace the live file itself, so compare that backup before reporting.
 func MigrateClaudeAccount(inst *Instance, src, dst string) (string, string, error) {
-	var backup string
+	var backup conversationBackup
 	path, _, err := migrateConversationFromSized(inst, src, dst, &backup)
-	if backup != "" {
+	if backup.saved != "" {
 		live := offAccountClaudeDir(inst, src)
 		if live != "" && (sameConfigDir(live, dst) || sharedClaudeProjectsRoot(live, dst) != "") {
-			if !claudeHistoryPrefix(backup, path) {
-				return path, fmt.Sprintf("History may be incomplete. Stop the session. Back up both histories. The copy from %q may lack turns. Restore missing turns from %q in %q, then start the session.", src, backup, dst), err
+			if !claudeHistoryPrefix(backup.saved, backup.destination) {
+				return path, fmt.Sprintf("History may be incomplete. Stop the session. Back up both histories. The copy from %q may lack turns. Restore missing turns from %q in %q, then start the session.", src, backup.saved, dst), err
 			}
 		}
 	}
