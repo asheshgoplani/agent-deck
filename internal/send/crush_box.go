@@ -247,7 +247,11 @@ const crushShellRefusal = "Crush is in shell mode, where the Enter runs the text
 // line break, and "exit" or "quit" alone opens a question. A corner of a rounded
 // frame would be read as a dialog as soon as it stands in the box.
 // Hermes keeps a "\" at the end in its box too, also with a space behind it.
+// Codex rejects input beyond its character limit.
 func MessageRefusal(tool, message string) error {
+	if tool == GateCodex {
+		return codexInputRefusal(message)
+	}
 	text := strings.TrimSpace(tmux.MessageText(message))
 	if tool == "hermes" && strings.HasSuffix(text, `\`) {
 		return errors.New(`not sent: Hermes makes a line break of a '\' at the end and does not send. Add another character after the backslash`)
