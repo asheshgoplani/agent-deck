@@ -280,6 +280,14 @@ func importTranscriptUsage(store *Store, pricer *Pricer, account string, instanc
 			continue // later content blocks repeat the message's usage
 		}
 		seen[dedup] = true
+		if len(seen) == 1 {
+			// Take the write lock before the first read, so a concurrent writer is
+			// waited for (busy_timeout) instead of failing the import with
+			// SQLITE_BUSY. A transcript with nothing to store never takes it.
+			if _, err := tx.Exec(`UPDATE cost_events SET id = id WHERE 0`); err != nil {
+				return 0, 0, []string{fmt.Sprintf("begin: %v", err)}
+			}
+		}
 		sessionKey := instances[ev.SessionID]
 		if sessionKey == "" {
 			sessionKey = "claude:" + ev.SessionID
