@@ -30,17 +30,53 @@ jobs:
       ASYNC_REVISION: cf356983894adab71b0d6bee16cad2f23a423441
       HEAD_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Checkout head
+        id: checkout_head
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.HEAD_REVISION }}
           path: head
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Retry checkout head
+        if: steps.checkout_head.outcome == 'failure'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.HEAD_REVISION }}
+          path: head
+          persist-credentials: false
+      - name: Checkout baseline
+        id: checkout_baseline
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.BASE_REVISION }}
           path: baseline
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Retry checkout baseline
+        if: steps.checkout_baseline.outcome == 'failure'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.BASE_REVISION }}
+          path: baseline
+          persist-credentials: false
+      - name: Checkout async-baseline
+        id: checkout_async_baseline
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.ASYNC_REVISION }}
+          path: async-baseline
+          persist-credentials: false
+      - name: Retry checkout async-baseline
+        if: steps.checkout_async_baseline.outcome == 'failure'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.ASYNC_REVISION }}
           path: async-baseline
@@ -150,12 +186,36 @@ jobs:
       BASE_REVISION: 7d2302fb8a41c5fcab7a441d56729b4b6547885a
       HEAD_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Checkout head
+        id: checkout_head
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.HEAD_REVISION }}
           path: head
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Retry checkout head
+        if: steps.checkout_head.outcome == 'failure'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.HEAD_REVISION }}
+          path: head
+          persist-credentials: false
+      - name: Checkout baseline
+        id: checkout_baseline
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.BASE_REVISION }}
+          path: baseline
+          persist-credentials: false
+      - name: Retry checkout baseline
+        if: steps.checkout_baseline.outcome == 'failure'
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.BASE_REVISION }}
           path: baseline
