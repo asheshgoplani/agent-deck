@@ -32,13 +32,18 @@ func goTestWorkDir() string {
 
 // Package processes may arrive together. A failed builder must never leave
 // a usable partial executable. Publish the digest last, under the same lock.
-func sharedBinary(dir string, build func(string) error) (string, error) {
+func sharedBinary(dir string, build func(string) error) (built string, err error) {
 	path := filepath.Join(dir, "agent-deck")
 	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return "", err
 	}
-	defer lock.Close()
+	// The digest is written through this handle, so a failed close may have lost it.
+	defer func() {
+		if closeErr := lock.Close(); closeErr != nil && err == nil {
+			built, err = "", closeErr
+		}
+	}()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return "", err
 	}
