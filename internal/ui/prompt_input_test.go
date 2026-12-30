@@ -90,6 +90,49 @@ func TestPromptInputDialog_EmptySubmitIsNoOp(t *testing.T) {
 	}
 }
 
+// TestPromptInputDialog_RemoteSubmitEmitsMsg: ShowRemote binds the remote
+// name and session id and emits a promptSubmitMsg with no local instance id.
+func TestPromptInputDialog_RemoteSubmitEmitsMsg(t *testing.T) {
+	d := NewPromptInputDialog()
+	d.SetSize(120, 40)
+	d.ShowRemote("box", "r1", "remote job")
+	typeInto(d, "run the remote tests")
+	_, cmd := d.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("Enter with non-empty text must emit a command")
+	}
+	sub, ok := cmd().(promptSubmitMsg)
+	if !ok {
+		t.Fatalf("emitted type = %T, want promptSubmitMsg", cmd())
+	}
+	if sub.instanceID != "" || sub.remoteName != "box" || sub.remoteSessionID != "r1" {
+		t.Fatalf("remote target = instance %q remote %q/%q", sub.instanceID, sub.remoteName, sub.remoteSessionID)
+	}
+	if sub.text != "run the remote tests" {
+		t.Fatalf("text = %q", sub.text)
+	}
+}
+
+func TestPromptInputDialog_ReopenClearsRemoteTarget(t *testing.T) {
+	d := NewPromptInputDialog()
+	d.ShowRemote("box", "r1", "remote")
+	d.Show("local-1", "local")
+	typeInto(d, "hi")
+	_, cmd := d.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	sub := cmd().(promptSubmitMsg)
+	if sub.instanceID != "local-1" || sub.remoteName != "" || sub.remoteSessionID != "" {
+		t.Fatalf("local target kept remote fields: %+v", sub)
+	}
+
+	d.ShowRemote("box", "r2", "remote again")
+	typeInto(d, "hi")
+	_, cmd = d.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	sub = cmd().(promptSubmitMsg)
+	if sub.instanceID != "" || sub.remoteName != "box" || sub.remoteSessionID != "r2" {
+		t.Fatalf("remote target leaked local id: %+v", sub)
+	}
+}
+
 // TestPromptInputDialog_ReopenRebinds: Show on a second session rebinds the
 // target so a stale id from a prior open can't leak into the next submit.
 func TestPromptInputDialog_ReopenRebinds(t *testing.T) {
