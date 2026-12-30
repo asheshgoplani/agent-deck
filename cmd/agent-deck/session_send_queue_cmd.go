@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/assistant"
 	"github.com/asheshgoplani/agent-deck/internal/comms"
 	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/recall/query"
@@ -160,12 +161,13 @@ func ledgerQueuedSend(r *sendqueue.Record, inboxOwned bool) {
 // types anything itself; it returns at once.
 // queueSend reports replayed=true when an --idempotency-key matched a send
 // queued earlier: nothing new was queued, and the caller counts no send.
-func queueSend(profile string, storage *session.Storage, inst *session.Instance, message string, images []string, tagged bool, ledgerSender string, requireInputPrompt, ignoreBudget bool, idempotencyKey, held string, out *CLIOutput) (replayed bool) {
+func queueSend(profile string, storage *session.Storage, inst *session.Instance, message string, images []string, tagged bool, ledgerSender string, requireInputPrompt, ignoreBudget bool, idempotencyKey, held, grokTarget string, out *CLIOutput) (replayed bool) {
 	now := time.Now()
 	status := "unknown"
 	s := sendqueue.Send{
 		SessionID: inst.ID, SessionTitle: inst.Title, Tool: inst.Tool, Running: inst.Exists(),
 		Message: message, Images: images, RequireInputPrompt: requireInputPrompt,
+		GrokTarget:  grokTarget,
 		CodexTagged: tagged && session.IsCodexCompatible(inst.Tool),
 		Sender:      ledgerSender, Deadline: now.Add(sendqueue.DefaultRetryBudget), Ledger: ledgerSendAllowed(),
 		IgnoreBudget: ignoreBudget,
@@ -337,6 +339,7 @@ func recordFields(r *sendqueue.Record) map[string]interface{} {
 	b, _ := json.Marshal(r)
 	var m map[string]interface{}
 	_ = json.Unmarshal(b, &m)
+	delete(m, "grok_target") // worker-only constraints, not part of the receipt
 	return m
 }
 
@@ -1015,9 +1018,13 @@ func typeQueued(profile, dir string, rec *sendqueue.Record, inst *session.Instan
 	} else if rec.RequireInputPrompt {
 		child = sendChildGuarded
 	}
-	if child == nil {
+	if child == nil || rec.GrokTarget != "" {
+		// A shared worker must restore constraints for this entry alone,
+		// including when an owner releases it before the normal ready wait.
 		child = childSendOptions{
-			requireInputPrompt: rec.RequireInputPrompt,
+			requireInputPrompt: rec.RequireInputPrompt || rec.GrokTarget != "",
+			grokTarget:         rec.GrokTarget,
+			noWait:             status == queueReleaseStatus,
 			readyBudget:        queueReadyBudget(rec, time.Now()),
 		}.start
 	}
@@ -1330,6 +1337,7 @@ func (opts childSendOptions) start(profile, id, message, resultPath string) (int
 
 // childSendOptions configures a queue child.
 type childSendOptions struct {
+	grokTarget         string
 	requireInputPrompt bool          // --require-input-prompt: refuse untyped without an input prompt
 	noWait             bool          // --no-wait: skip the readiness wait
 	readyBudget        time.Duration // zero keeps the normal readiness wait
@@ -1384,6 +1392,9 @@ func startChildSendWithOptions(profile, id, message, resultPath string, opts chi
 	// the same CLAUDE_CONFIG_DIR its parent sees.
 	cmd.Env = append(os.Environ(), queueSendIDEnv+"="+strings.TrimSuffix(filepath.Base(resultPath), ".result")) //nolint:forbidigo // verbatim pass-through, see above
 	cmd.Env = append(cmd.Env, opts.readyEnv())
+	if opts.grokTarget != "" {
+		cmd.Env = append(cmd.Env, assistant.GrokTargetEnv+"="+opts.grokTarget)
+	}
 	cmd.Stdout = out
 	if err := cmd.Start(); err != nil {
 		return 0, nil, errors.Join(err, out.Close())

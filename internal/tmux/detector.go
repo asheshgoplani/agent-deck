@@ -39,18 +39,7 @@ func (d *PromptDetector) HasPrompt(content string) bool {
 		//   - Pulse spinner: █ ▓ ▒ ░ (spinner.Pulse, 125ms cycle)
 		//   - Task strings: "Thinking...", "Generating...", "Building tool call...",
 		//     "Waiting for tool response...", "Loading..."
-		if d.hasOpencodeBusyIndicator(content) {
-			return false
-		}
-		// Idle: check for opencode-specific prompt patterns
-		// "press enter to send" only appears when idle (help bar text)
-		// "Ask anything" is the input placeholder
-		return strings.Contains(content, "press enter to send") ||
-			strings.Contains(content, "Ask anything") ||
-			strings.Contains(content, "open code") ||
-			strings.Contains(content, "enter submit") ||
-			strings.Contains(content, "esc dismiss") ||
-			d.hasLineEndingWith(content, ">")
+		return d.hasOpenCodePrompt(content)
 
 	case "gemini":
 		return d.hasGeminiPrompt(content)
@@ -1134,15 +1123,10 @@ func (d *PromptDetector) hasShellPrompt(content string) bool {
 	return false
 }
 
-// hasOpencodeBusyIndicator checks if opencode's TUI shows signs of active processing.
-// OpenCode uses a Bubble Tea TUI with these busy signals:
-//   - Help bar: "esc interrupt" / "esc to exit" (only during processing)
-//   - Pulse spinner: █ ▓ ▒ ░ (cycles at 125ms)
-//   - Task text: "Thinking...", "Generating...", etc.
-func (d *PromptDetector) hasOpencodeBusyIndicator(content string) bool {
+func (d *PromptDetector) hasOpenCodePrompt(content string) bool {
 	// Authoritative busy indicators: always override prompt detection.
 	if strings.Contains(content, "esc interrupt") || strings.Contains(content, "esc to exit") {
-		return true
+		return false
 	}
 	// Authoritative busy task text.
 	busyStrings := []string{
@@ -1153,26 +1137,22 @@ func (d *PromptDetector) hasOpencodeBusyIndicator(content string) bool {
 	}
 	for _, s := range busyStrings {
 		if strings.Contains(content, s) {
-			return true
+			return false
 		}
 	}
-	// Pulse spinner chars: only indicate busy when no prompt-indicating strings
-	// are present. This prevents false positives when pulse chars appear in
-	// static UI elements (progress bars, decorative borders) alongside
-	// question tool prompts. (#255)
-	hasPromptIndicator := strings.Contains(content, "enter submit") ||
+	// A prompt can sit below a static progress bar (#255). After the first
+	// turn the empty composer loses the "Ask anything" placeholder.
+	if strings.Contains(content, "enter submit") ||
 		strings.Contains(content, "esc dismiss") ||
 		strings.Contains(content, "press enter to send") ||
-		strings.Contains(content, "Ask anything")
-	if !hasPromptIndicator {
-		pulseChars := []string{"█", "▓", "▒", "░"}
-		for _, ch := range pulseChars {
-			if strings.Contains(content, ch) {
-				return true
-			}
-		}
+		strings.Contains(content, "Ask anything") ||
+		(strings.Contains(content, "╹") && openCodeComposerEmpty(content)) {
+		return true
 	}
-	return false
+	if strings.ContainsAny(content, "█▓▒░") {
+		return false
+	}
+	return strings.Contains(content, "open code") || d.hasLineEndingWith(content, ">")
 }
 
 // =============================================================================
@@ -1339,15 +1319,21 @@ func AgentComposerVisible(tool, content string) bool {
 	case "gemini":
 		return NewPromptDetector("gemini").HasPrompt(content)
 	case "opencode", "opencode2":
-		return hasOpenCodeComposer(content)
+		return hasOpenCodeComposer(content, false)
 	}
 	return false
+}
+
+// OpenCodeSteerTargetVisible also accepts a live turn, but not an interrupt
+// confirmation, a dialog or a shell. The caller checks the contents of the box.
+func OpenCodeSteerTargetVisible(content string) bool {
+	return hasOpenCodeComposer(content, true)
 }
 
 // OpenCode keeps this frame and a footer below it even when the placeholder
 // has been replaced by a draft. Require the intact frame near the bottom: a
 // dialog can leave fragments of the composer visible behind it.
-func hasOpenCodeComposer(content string) bool {
+func hasOpenCodeComposer(content string, steer bool) bool {
 	// A dialog leaves the composer visible behind its semi-transparent
 	// backdrop, and the transcript beside it keeps its text, so match the
 	// close label anywhere on the row rather than at the line start.
@@ -1363,7 +1349,7 @@ func hasOpenCodeComposer(content string) bool {
 	// columns and when the usage readout leaves no room, and either the
 	// readout or nothing at all can be the last line instead.
 	if n := len(lines); n > 1 && !openCodeFrameBorder(lines[n-1]) {
-		if !openCodeComposerFooterLine(lines[n-1]) {
+		if !openCodeComposerFooterLine(lines[n-1], steer) {
 			return false
 		}
 		lines = lines[:n-1]
@@ -1386,7 +1372,34 @@ func hasOpenCodeComposer(content string) bool {
 // OpenCodeDialogOpen reports a dialog drawn over content (ANSI stripped), with
 // the composer possibly still visible around it. The dialog takes the keys.
 func OpenCodeDialogOpen(content string) bool {
-	return openCodeModalHeader.MatchString(content)
+	return strings.Contains(content, "    esc") && openCodeModalHeader.MatchString(content)
+}
+
+// openCodeComposerEmpty reports whether the composer is on screen and holds no
+// draft: every row above its last one ("Build · <model>") is a bare spine.
+// Text typed by automation would join a draft and submit both.
+func openCodeComposerEmpty(content string) bool {
+	content = StripANSI(content)
+	if !hasOpenCodeComposer(content, false) {
+		return false
+	}
+	lines := strings.Split(content, "\n")
+	border := len(lines) - 1
+	for border >= 0 && !openCodeFrameBorder(lines[border]) {
+		border--
+	}
+	// A blank row separates the composer from a transcript block above it,
+	// which draws the same spine.
+	for i := border - 2; i >= 0; i-- {
+		text, spine := strings.CutPrefix(strings.TrimSpace(lines[i]), "┃")
+		if !spine {
+			break
+		}
+		if strings.TrimSpace(text) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // openCodeFrameBorder matches the composer's bottom rule: a left spine and
@@ -1399,11 +1412,10 @@ func openCodeFrameBorder(line string) bool {
 
 // openCodeComposerFooterLine reports whether a line below the frame is
 // compatible with the composer's footer. The command-palette shortcut is
-// user-configurable and the hint may be absent, so only what proves the pane
-// is somewhere else is rejected: shell mode, an interrupted turn, or a shell
-// prompt where the agent used to be.
-func openCodeComposerFooterLine(line string) bool {
-	return !openCodeFooterElsewhere.MatchString(line)
+// user-configurable and the hint may be absent. Steering accepts a running
+// turn but still refuses interrupt confirmation, shell mode and shell prompts.
+func openCodeComposerFooterLine(line string, steer bool) bool {
+	return !openCodeFooterElsewhere.MatchString(line) && (steer || !openCodeBusyFooter.MatchString(line))
 }
 
 var (
@@ -1412,8 +1424,8 @@ var (
 	// of some text, followed by padding or the end of the line. Shell mode
 	// reads "esc exit shell mode", which the optional label does not match.
 	openCodeModalHeader = regexp.MustCompile(`(?m)\S {4,}esc(?:/enter| close)?(?: {2,}| *$)`)
-	// Footers that mean the pane is not sitting at an idle composer. Shell
-	// prompts count even when the frame above them survived: a footerless
+	openCodeBusyFooter  = regexp.MustCompile(`(?i)\besc interrupt\b`)
+	// Shell prompts count even when the frame above them survived: a footerless
 	// pane can end on `❯`, `➜` or `bash-5.2$` after OpenCode exits.
-	openCodeFooterElsewhere = regexp.MustCompile(`(?i)\besc (?:again to interrupt|interrupt|exit shell mode|shell)\b|^\s*[$%#❯➜>](?:\s|$)|^\s*[\w.-]+@[\w.-]+:|[$#❯➜>]\s*$`)
+	openCodeFooterElsewhere = regexp.MustCompile(`(?i)\besc (?:again to interrupt|exit shell mode|shell)\b|^\s*[$%#❯➜>](?:\s|$)|^\s*[\w.-]+@[\w.-]+:|[$#❯➜>]\s*$`)
 )

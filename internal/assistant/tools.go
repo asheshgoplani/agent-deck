@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -58,11 +59,24 @@ func objSchema(props map[string]any, required ...string) map[string]any {
 // Tools is the full tool list in a stable order. There is no stop, remove,
 // restart or kill tool, on purpose.
 func Tools() []Tool {
-	tools := toolList()
+	return annotatedTools(toolList())
+}
+
+func annotatedTools(tools []Tool) []Tool {
 	for i := range tools {
 		tools[i].Annotations = map[string]any{"readOnlyHint": !tools[i].Write}
 	}
 	return tools
+}
+
+func messageTool(name string) Tool {
+	return Tool{
+		Name:        name,
+		Description: "Send a message to a running session, as if the user typed it. ASK THE USER FIRST and show them the message. Needs scope send.",
+		InputSchema: objSchema(map[string]any{"session": strProp("Session id or title, as returned by list_sessions"), "message": strProp("The text to send")}, "session", "message"),
+		Scope:       ScopeSend,
+		Write:       true,
+	}
 }
 
 func toolList() []Tool {
@@ -94,13 +108,7 @@ func toolList() []Tool {
 			InputSchema: objSchema(map[string]any{"session": sessionProp}, "session"),
 			Scope:       ScopeRead,
 		},
-		{
-			Name:        ToolSendMessage,
-			Description: "Send a message to a running session, as if the user typed it. ASK THE USER FIRST and show them the message. Needs scope send.",
-			InputSchema: objSchema(map[string]any{"session": sessionProp, "message": strProp("The text to send")}, "session", "message"),
-			Scope:       ScopeSend,
-			Write:       true,
-		},
+		messageTool(ToolSendMessage),
 		{
 			Name:        ToolApprove,
 			Description: "Answer the approval prompt currently visible in a session (Codex). choice: once (default), always, session, or a displayed option number. ASK THE USER FIRST. Needs scope approve.",
@@ -115,6 +123,7 @@ func toolList() []Tool {
 				"path":    strProp("Absolute path of the project folder"),
 				"title":   strProp("Session title"),
 				"tool":    strProp("Agent to run: " + strings.Join(LaunchTools, ", ")),
+				"group":   strProp("Group name or slash-separated path (up to 200 bytes). Omit to use the normal launch default."),
 				"message": strProp("Optional first message"),
 			}, "path", "title"),
 			Scope: ScopeLaunch,
@@ -195,6 +204,32 @@ func sessionRef(a toolArgs) (string, error) {
 	return s, nil
 }
 
+// Leave group name resolution and creation to launch --group.
+func launchGroup(a toolArgs) (string, error) {
+	v, supplied := a["group"]
+	if !supplied {
+		return "", nil
+	}
+	group, ok := v.(string)
+	if !ok {
+		return "", errors.New("group must be a string")
+	}
+	if strings.IndexFunc(group, unicode.IsControl) >= 0 || strings.Contains(group, `\`) {
+		return "", errors.New("group must not contain control characters or backslashes")
+	}
+	group = strings.TrimSpace(group)
+	if strings.HasPrefix(group, "-") || len(group) > 200 {
+		return "", errors.New("group must not start with '-' or exceed 200 bytes")
+	}
+	for part := range strings.SplitSeq(group, "/") {
+		switch strings.TrimSpace(part) {
+		case "", ".", "..":
+			return "", errors.New("group must be a name or path without empty, '.' or '..' segments")
+		}
+	}
+	return group, nil
+}
+
 func validMessage(s string, required bool) (string, error) {
 	if strings.TrimSpace(s) == "" {
 		if required {
@@ -253,19 +288,25 @@ func (s *Service) runTool(ctx context.Context, rec Record, tool Tool, a toolArgs
 		if err != nil {
 			return nil, "", err
 		}
-		var rows []sessionSummary
+		var rows []struct {
+			sessionSummary
+			SSHHost string `json:"ssh_host"`
+		}
 		if err := json.Unmarshal(out, &rows); err != nil {
 			return nil, "", fmt.Errorf("parsing list --json output: %w", err)
 		}
 		filtered := make([]sessionSummary, 0, len(rows))
 		for _, r := range rows {
+			if s.grok != nil && r.SSHHost != "" {
+				continue
+			}
 			if group != "" && r.Group != group && !strings.HasPrefix(r.Group, group+"/") {
 				continue
 			}
 			if status != "" && !strings.EqualFold(r.Status, status) {
 				continue
 			}
-			filtered = append(filtered, r)
+			filtered = append(filtered, r.sessionSummary)
 		}
 		return map[string]any{"sessions": filtered, "count": len(filtered)}, "", nil
 
@@ -295,7 +336,7 @@ func (s *Service) runTool(ctx context.Context, rec Record, tool Tool, a toolArgs
 		}
 		return string(out), ref, nil
 
-	case ToolSendMessage:
+	case ToolSendMessage, ToolSteerMessage, ToolQueueMessage:
 		ref, err := sessionRef(a)
 		if err != nil {
 			return nil, "", badArgs(err)
@@ -307,7 +348,20 @@ func (s *Service) runTool(ctx context.Context, rec Record, tool Tool, a toolArgs
 		if err != nil {
 			return nil, ref, badArgs(err)
 		}
-		out, err := s.Exec.Run(ctx, rec.Profile, []string{"session", "send", "--json", "--message-file", "-", ref}, []byte(msg))
+		args := []string{"session", "send", "--json", "--message-file", "-", ref}
+		if s.grok != nil {
+			args = []string{"session", "send"}
+			switch tool.Name {
+			case ToolQueueMessage:
+				args = append(args, "--queue", "--json")
+			case ToolSteerMessage:
+				args = append(args, "--no-wait", "--json")
+			default:
+				args = append(args, "--no-wait")
+			}
+			args = append(args, "--require-input-prompt", "--no-tag", "--timeout", "30s", "--message-file", "-", ref)
+		}
+		out, err := s.Exec.Run(ctx, rec.Profile, args, []byte(msg))
 		if err != nil {
 			return nil, ref, err
 		}
@@ -363,6 +417,10 @@ func (s *Service) runTool(ctx context.Context, rec Record, tool Tool, a toolArgs
 		if !contains(LaunchTools, toolName) {
 			return nil, "", badArgs(fmt.Errorf("tool must be one of %s", strings.Join(LaunchTools, ", ")))
 		}
+		group, err := launchGroup(a)
+		if err != nil {
+			return nil, "", badArgs(err)
+		}
 		msg, err := a.str("message")
 		if err == nil {
 			msg, err = validMessage(msg, false)
@@ -371,6 +429,9 @@ func (s *Service) runTool(ctx context.Context, rec Record, tool Tool, a toolArgs
 			return nil, "", badArgs(err)
 		}
 		args := []string{"launch", "--json", "--no-parent", "-t", title, "-c", toolName}
+		if group != "" {
+			args = append(args, "--group", group)
+		}
 		var stdin []byte
 		if msg != "" {
 			args = append(args, "--message-file", "-")

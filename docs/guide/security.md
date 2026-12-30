@@ -113,6 +113,7 @@ The same rules apply to Caddy, nginx and others:
 - Login pages at the proxy are welcome, but keep the agent-deck token as well.
 
 Assistants and bots get their own scoped tokens. See [Connect an assistant](../assistants/README.md). Start the server with an owner token before you connect an HTTP bot.
+For [Grok Bot](../assistants/grok-bot.md), proxy only its dedicated loopback OAuth listener through private Tailscale Serve. Leave the owner web UI separate.
 
 ### Push notifications
 

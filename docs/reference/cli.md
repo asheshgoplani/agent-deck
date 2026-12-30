@@ -36,6 +36,7 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`config show`](#agent-deck-config-show)
 - [`connect`](#agent-deck-connect)
   - [`connect audit`](#agent-deck-connect-audit)
+  - [`connect grok-bot`](#agent-deck-connect-grok-bot)
   - [`connect list`](#agent-deck-connect-list)
   - [`connect revoke`](#agent-deck-connect-revoke)
   - [`connect serve`](#agent-deck-connect-serve)
@@ -1223,6 +1224,7 @@ Options:
   --json          Print the connection as JSON (token, config, guide)
 
 Commands:
+  connect grok-bot <serve|pair|status|revoke>  Private Grok Bot MCP over OAuth
   connect list [--json]                  List connected assistants and their scopes
   connect revoke <name>                  Revoke a token (effective on its next call)
   connect audit [--name N] [-n 50] [--json]  Show recent assistant calls
@@ -1255,6 +1257,26 @@ Show recent assistant calls, allowed and refused. Message bodies are never logge
     	Number of entries (default 50)
   -name string
     	Only calls by this token name
+```
+
+## agent-deck connect grok-bot
+
+```text
+Usage: agent-deck connect grok-bot <serve|pair|status|revoke> [options]
+
+serve   Run a dedicated loopback listener behind private Tailscale Serve.
+pair    Print the Grok Bot prompt and a separate one-time approval code.
+status  Show the saved endpoint and grant for this profile.
+revoke  Invalidate pending approvals, credentials and Routine access.
+
+Serve options:
+  --agents         Comma-separated approved agent names for writes
+  --all-projects   Allow writes in all current and future local project directories (exclusive with --project) (default false)
+  --port           Loopback port for MCP and OAuth only (default 8421)
+  --project        Exact absolute project directory for writes (repeatable)
+  --routine-file   Private JSON file with Grok Routine url and key; enables session notifications
+  --scopes         Maximum permissions: read,send,launch (never approve) (default read)
+  --url            Private HTTPS origin from Tailscale Serve (https://machine.tailnet.ts.net)
 ```
 
 ## agent-deck connect list

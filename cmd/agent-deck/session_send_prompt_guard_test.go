@@ -50,6 +50,95 @@ func TestPromptGuardStopsBetweenBodyAndEnter(t *testing.T) {
 	}
 }
 
+// An OpenCode session past its first turn shows an empty composer frame without
+// a placeholder. A guarded send must type there, and only there.
+func TestPromptGuardAtOpenCodeComposer(t *testing.T) {
+	composer := func(draft, footer string) string {
+		return "     Build · GPT-6.3 Astra · 11.2s\n\n  ┃\n  ┃  " + draft + "\n  ┃\n  ┃  Build · GPT-6.3 Astra OpenAI · high\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n  " + footer + "\n"
+	}
+	const idle = "~/work:master    25.2K (6%)  ctrl+p commands"
+	for _, tc := range []struct {
+		name, pane string
+		typed      int
+	}{
+		{"idle", composer("", idle), 1},
+		{"operator draft", composer("half typed operator note", idle), 0},
+		{"busy", composer("", "⬝⬝■■■■⬝⬝  esc interrupt"), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pane := &mockSendRetryTarget{statuses: []string{"waiting"}, panes: []string{tc.pane}}
+			guard := &promptGuardTarget{sendRetryTarget: pane, tool: "opencode"}
+			err := guard.SendKeysAndEnter("hello")
+			if (err == nil) != (tc.typed > 0) || int(pane.sendKeysCalls) != tc.typed {
+				t.Fatalf("err=%v body=%d, want body=%d", err, pane.sendKeysCalls, tc.typed)
+			}
+			if tc.typed > 0 {
+				return
+			}
+			if delivery, reason := guard.refusal(); delivery != deliveryComposerBlocked || !strings.Contains(reason.Error(), "no keys typed") {
+				t.Fatalf("delivery=%q reason=%v", delivery, reason)
+			}
+		})
+	}
+}
+
+type steerPane struct {
+	mockSendRetryTarget
+	draft string
+}
+
+func (p *steerPane) SendKeysAndEnterChecked(keys string, capture func() (string, error), check tmux.PostPasteCheck) error {
+	p.draft = keys
+	err := p.mockSendRetryTarget.SendKeysAndEnterChecked(keys, capture, check)
+	if err == nil {
+		p.draft = "" // Enter consumed the paste.
+	}
+	return err
+}
+
+func (p *steerPane) CapturePaneFresh() (string, error) {
+	raw, err := p.mockSendRetryTarget.CapturePaneFresh()
+	if p.draft != "" {
+		raw = strings.Replace(raw, "┃\n  ┃\n", "┃\n  ┃  "+p.draft+"\n", 1)
+	}
+	return raw, err
+}
+
+func TestGrokSteerBusyComposer(t *testing.T) {
+	const frame = "  ┃\n  ┃\n  ┃\n  ┃  Build · GPT-6.3 Astra OpenAI · high\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n"
+	const busy = frame + "  ⬝⬝■■■■⬝⬝  esc interrupt      ctrl+p commands\n"
+	for _, tc := range []struct {
+		name, tool, pane string
+		steer, want      bool
+	}{
+		{"normal send", "opencode", busy, false, false},
+		{"steer", "opencode", busy, true, true},
+		{"steer with capitalized shortcut", "opencode", strings.Replace(busy, "esc interrupt", "Esc interrupt", 1), true, true},
+		{"shell mode while busy", "opencode", frame + "esc interrupt    esc exit shell mode", true, false},
+		{"draft", "opencode", strings.Replace(busy, "┃\n", "┃ draft\n", 1), true, false},
+		{"menu", "opencode", "Commands                       esc\n\n" + busy, true, false},
+		{"shell", "opencode", frame + "user@box:~/work$ ", true, false},
+		{"interrupt confirmation", "opencode", frame + "esc again to interrupt", true, false},
+		{"no composer", "opencode", "Thinking... esc interrupt", true, false},
+		{"codex", "codex", "• Working (5s • esc to interrupt)\n\n› \n\n  gpt-5.5 · 85% left", true, true},
+		{"codex draft", "codex", "• Working (5s • esc to interrupt)\n\n› operator draft\n\n  gpt-5.5 · 85% left", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pane := &steerPane{mockSendRetryTarget: mockSendRetryTarget{statuses: []string{"running"}, panes: []string{tc.pane}}}
+			tun := testGuardTuning(sendRetryOptions{maxRetries: 1})
+			tun.requireInputPrompt, tun.steer = true, tc.steer
+			res, err := executeSend(pane, tc.tool, "please review", true, tun)
+			// The separate Codex draft guard reports composer_blocked; untyped
+			// specifically records a refusal at the prompt or input gate.
+			refused := err != nil && (res.untyped || res.delivery == deliveryComposerBlocked)
+			if tc.want && (err != nil || pane.sendKeysCalls != 1) ||
+				!tc.want && (!refused || pane.sendKeysCalls != 0) || pane.sendCtrlCCalls != 0 {
+				t.Fatalf("calls=%d ctrlC=%d result=%+v err=%v", pane.sendKeysCalls, pane.sendCtrlCCalls, res, err)
+			}
+		})
+	}
+}
+
 func TestPromptGuardDoesNotCallAbsentPromptAMenu(t *testing.T) {
 	guard := &promptGuardTarget{tool: "claude"}
 	if err := guard.check("Claude is starting", nil); err == nil {
@@ -132,6 +221,22 @@ func TestOldRemoteGuardedSendStopsBeforeDelivery(t *testing.T) {
 	err := requireRemoteGuardSupport(context.Background(), remote, "old-remote")
 	if err == nil || !strings.Contains(err.Error(), "unsupported on this remote") || remote.calls != 1 {
 		t.Fatalf("err=%v calls=%d", err, remote.calls)
+	}
+}
+
+func TestGrokQueueRefusedTargetIsFinal(t *testing.T) {
+	rec := &sendqueue.Record{State: sendqueue.StateTyping, GrokTarget: `{"ID":"s1"}`}
+	set := func(fn func(*sendqueue.Record)) error {
+		fn(rec)
+		return nil
+	}
+	result := map[string]any{"success": false, "delivery": "grok_target_refused", "error": "project changed", "untyped": true, "final": true}
+	applyChildResult(rec, result, 1, true, set)
+	if rec.State != sendqueue.StateFailed || !strings.Contains(rec.Reason, "project changed") || !rec.Final() {
+		t.Fatalf("refusal should fail without retry or transcript watch: %+v", rec)
+	}
+	if _, leaked := recordFields(rec)["grok_target"]; leaked {
+		t.Fatal("receipt includes worker-only constraints")
 	}
 }
 

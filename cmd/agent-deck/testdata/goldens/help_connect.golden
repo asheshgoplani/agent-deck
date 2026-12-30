@@ -24,6 +24,7 @@ Options:
   --json          Print the connection as JSON (token, config, guide)
 
 Commands:
+  connect grok-bot <serve|pair|status|revoke>  Private Grok Bot MCP over OAuth
   connect list [--json]                  List connected assistants and their scopes
   connect revoke <name>                  Revoke a token (effective on its next call)
   connect audit [--name N] [-n 50] [--json]  Show recent assistant calls

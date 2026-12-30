@@ -105,6 +105,7 @@ Agent Deck is a research preview, provided as is under the [MIT License](LICENSE
 - [Conductor and watchers](docs/guide/conductor.md): run a fleet from your phone
 - [Tools, costs and quotas](docs/guide/tools.md): supported agents, custom tools, cost dashboard
 - [Connect an assistant](docs/assistants/README.md): let Hermes, OpenClaw, Claude, ChatGPT or a bot see your sessions with a read-only token
+- [Grok Bot](docs/assistants/grok-bot.md): pair a private connector per machine with OAuth and optionally get session updates through a Routine
 - [FAQ](docs/guide/faq.md) · [CLI reference](skills/agent-deck/references/cli-reference.md) · [Config reference](skills/agent-deck/references/config-reference.md) · [Troubleshooting](skills/agent-deck/references/troubleshooting.md)
 
 ## Feedback and contributing

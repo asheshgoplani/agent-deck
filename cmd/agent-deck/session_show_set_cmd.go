@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/assistant"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
@@ -119,6 +120,11 @@ func handleSessionShow(profile string, args []string) {
 		}
 	}
 
+	if err := assistant.CheckGrokTarget(storage.Profile(), inst, false, false); err != nil {
+		out.Error(err.Error(), ErrCodeInvalidOperation)
+		exitCLI(1)
+		return
+	}
 	statusFields := sessionShowStatusFields(inst)
 
 	// #2080: surface the raw hook-driven status and its freshness alongside

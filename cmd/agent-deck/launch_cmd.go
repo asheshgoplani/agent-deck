@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/assistant"
 	"github.com/asheshgoplani/agent-deck/internal/git"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/telemetry"
@@ -652,6 +653,11 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 		newInstance.Command = sessionCommandResolved
 		newInstance.SubcommandPassthrough = sessionCommandIsPassthrough
 		newInstance.TrackCommandExit = newInstance.Tool == "shell" && !sessionCommandIsPassthrough
+	}
+	if err := assistant.CheckGrokTarget(storage.Profile(), newInstance, true, true); err != nil {
+		out.Error(err.Error(), ErrCodeInvalidOperation)
+		exitCLI(1)
+		return
 	}
 	// #2895: no --account or AGENTDECK_ACCOUNT → [claude].default_account,
 	// applied once the tool is known (Claude sessions only).

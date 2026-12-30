@@ -1,0 +1,15 @@
+Usage: agent-deck connect grok-bot <serve|pair|status|revoke> [options]
+
+serve   Run a dedicated loopback listener behind private Tailscale Serve.
+pair    Print the Grok Bot prompt and a separate one-time approval code.
+status  Show the saved endpoint and grant for this profile.
+revoke  Invalidate pending approvals, credentials and Routine access.
+
+Serve options:
+  --agents         Comma-separated approved agent names for writes
+  --all-projects   Allow writes in all current and future local project directories (exclusive with --project) (default false)
+  --port           Loopback port for MCP and OAuth only (default 8421)
+  --project        Exact absolute project directory for writes (repeatable)
+  --routine-file   Private JSON file with Grok Routine url and key; enables session notifications
+  --scopes         Maximum permissions: read,send,launch (never approve) (default read)
+  --url            Private HTTPS origin from Tailscale Serve (https://machine.tailnet.ts.net)

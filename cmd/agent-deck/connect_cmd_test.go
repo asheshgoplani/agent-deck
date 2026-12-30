@@ -7,7 +7,41 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/asheshgoplani/agent-deck/internal/assistant"
 )
+
+func TestGrokBotCLIRestrictions(t *testing.T) {
+	bin := goldensBinary(t)
+	_, env := goldensSandbox(t)
+	for _, tc := range []struct {
+		action, want string
+		fail         bool
+	}{
+		{"status", "not configured", false},
+		{"pair", "start connect grok-bot serve first", true},
+		{"revoke", "access revoked for " + goldensProfile, false},
+	} {
+		out, stderr, code := runConnectSubprocess(t, bin, env, "", "connect", "grok-bot", tc.action)
+		if (code != 0) != tc.fail || !strings.Contains(out+stderr, tc.want) {
+			t.Fatalf("%s: exit %d, %s%s", tc.action, code, out, stderr)
+		}
+	}
+
+	// Ordinary title resolution succeeds, but a paired connector must match
+	// the actual local ID, even on a read. Exercise the CLI side of re-exec.
+	for _, action := range []string{"show", "output", "send"} {
+		args := []string{"session", action, "claude idle"}
+		if action == "send" {
+			args = append(args, "check the tests")
+		}
+		guard := assistant.GrokTargetEnv + `={"Profile":"goldens","ID":"claude idle"}`
+		out, stderr, code := runConnectSubprocess(t, bin, append(env, guard), "", args...)
+		if code == 0 || !strings.Contains(out+stderr, "exact local session") {
+			t.Fatalf("%s: exit %d, %s%s", action, code, out, stderr)
+		}
+	}
+}
 
 // runConnectSubprocess runs the built binary with stdin in the goldens
 // sandbox (private HOME, hermetic tmux).

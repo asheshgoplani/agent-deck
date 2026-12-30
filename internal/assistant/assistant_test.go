@@ -319,6 +319,25 @@ func TestLaunchValidation(t *testing.T) {
 	}
 }
 
+func TestLaunchRejectsInvalidGroup(t *testing.T) {
+	bad := []any{
+		nil, 42, "", "  ", " --parent", "a\nb", "a\r", "a\x00b", "a\x1bb",
+		"/team", "a//b", "a/../b", "a/.", `a\b`, strings.Repeat("x", 201),
+	}
+	svc, fx := newTestService(t, Limits{WritePerMinute: len(bad)})
+	rec := Record{Name: "bot", Scopes: []Scope{ScopeLaunch}}
+	for _, group := range bad {
+		raw, _ := json.Marshal(toolArgs{"path": "/tmp/p", "title": "demo", "group": group})
+		r := svc.Call(t.Context(), rec, ToolLaunchSession, raw, TransportStdio)
+		if r.Err == nil || r.Err.Code != CodeInvalid || !strings.Contains(r.Err.Message, "group") {
+			t.Errorf("group %#v: expected invalid group, got %v", group, r.Err)
+		}
+	}
+	if len(fx.calls) != 0 {
+		t.Fatalf("invalid groups reached the CLI: %v", fx.calls)
+	}
+}
+
 func TestReadOnlyServiceRefusesWrites(t *testing.T) {
 	svc, _ := newTestService(t, DefaultLimits)
 	svc.ReadOnly = true

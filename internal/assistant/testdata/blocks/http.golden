@@ -23,7 +23,7 @@ curl -fsS -H "Authorization: Bearer $AGENTDECK_ASSISTANT_TOKEN" -H 'Content-Type
 # GET  http://127.0.0.1:8420/api/assistant/v1/sessions/ID/output
 # POST http://127.0.0.1:8420/api/assistant/v1/sessions/ID/send     {"message": "..."}           (send)
 # POST http://127.0.0.1:8420/api/assistant/v1/sessions/ID/approve  {"choice": "once"}          (approve)
-# POST http://127.0.0.1:8420/api/assistant/v1/sessions             {"path","title","tool","message"}  (launch)
+# POST http://127.0.0.1:8420/api/assistant/v1/sessions             {"path","title","tool","group","message"}  (launch)
 
 --- 2. Test ---
 agent-deck connect test --name http --url http://127.0.0.1:8420
@@ -39,7 +39,7 @@ Tools (MCP server "agentdeck"; the HTTP API at http://127.0.0.1:8420/api/assista
 - read_output {session}: the last answer of that session's agent (read)
 - send_message {session, message}: type a message into a session (send)
 - approve {session, choice?}: answer a visible approval prompt (approve)
-- launch_session {path, title, tool?, message?}: start a new session (launch)
+- launch_session {path, title, tool?, group?, message?}: start a new session (launch)
 
 Rules:
 1. Call list_sessions first and refer to sessions by id.

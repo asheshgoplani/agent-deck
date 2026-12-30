@@ -31,6 +31,7 @@ type Send struct {
 	Message            string
 	Images             []string
 	RequireInputPrompt bool
+	GrokTarget         string
 	// Sender is who queued the send: the calling session's id, or "cli".
 	Sender string
 	// CodexTagged records that the enqueuing CLI verified the sender pane and added the envelope.
@@ -153,6 +154,7 @@ func newRecord(dir string, s Send, now time.Time) (*Record, error) {
 		SendID: id, State: StateQueued, Verdict: "queued", TargetStatus: "unknown",
 		SessionID: s.SessionID, SessionTitle: s.SessionTitle, Tool: s.Tool, Message: s.Message, Images: s.Images,
 		RequireInputPrompt: s.RequireInputPrompt,
+		GrokTarget:         s.GrokTarget,
 		CreatedAt:          now.UTC().Format(time.RFC3339Nano), UpdatedAt: now.UTC().Format(time.RFC3339Nano),
 		Sender:          s.Sender,
 		CodexTagged:     s.CodexTagged,

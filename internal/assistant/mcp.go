@@ -67,6 +67,10 @@ func NewMCPHandler(svc *Service, transport string) *MCPHandler {
 // (nothing is ever written back for one). The token is authenticated on
 // every message, so a revoke takes effect on the next call.
 func (h *MCPHandler) Handle(ctx context.Context, tokens TokenSource, line []byte) []byte {
+	return h.handle(ctx, func() (Record, error) { return h.authenticate(tokens) }, line)
+}
+
+func (h *MCPHandler) handle(ctx context.Context, authenticate func() (Record, error), line []byte) []byte {
 	if trimmed := strings.TrimSpace(string(line)); strings.HasPrefix(trimmed, "[") && json.Valid([]byte(trimmed)) {
 		return marshalResp(rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{codeInvalidReq, "JSON-RPC batches are not supported; send one message per request"}})
 	}
@@ -88,7 +92,7 @@ func (h *MCPHandler) Handle(ctx context.Context, tokens TokenSource, line []byte
 	if req.JSONRPC != "2.0" {
 		return marshalResp(rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{codeInvalidReq, `jsonrpc must be "2.0"`}})
 	}
-	rec, err := h.authenticate(tokens)
+	rec, err := authenticate()
 	if err != nil {
 		return marshalResp(rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{codeUnauthorized, err.Error()}})
 	}
@@ -128,15 +132,23 @@ func (h *MCPHandler) dispatch(ctx context.Context, rec Record, req rpcRequest) (
 				version = v
 			}
 		}
+		name, instructions := ServerName, ServerInstructions(rec)
+		if p := h.svc.grok; p != nil {
+			name += "." + p.instance()
+			instructions = p.instructions(rec)
+		}
 		return map[string]any{
 			"protocolVersion": version,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
-			"serverInfo":      map[string]any{"name": ServerName, "version": h.svc.Version},
-			"instructions":    ServerInstructions(rec),
+			"serverInfo":      map[string]any{"name": name, "version": h.svc.Version},
+			"instructions":    instructions,
 		}, nil
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
+		if p := h.svc.grok; p != nil {
+			return map[string]any{"tools": p.tools(rec)}, nil
+		}
 		return map[string]any{"tools": Tools()}, nil
 	case "tools/call":
 		var p struct {
@@ -146,7 +158,7 @@ func (h *MCPHandler) dispatch(ctx context.Context, rec Record, req rpcRequest) (
 		if err := json.Unmarshal(req.Params, &p); err != nil || p.Name == "" {
 			return nil, &rpcError{codeInvalidParams, "tools/call needs params.name"}
 		}
-		if _, ok := LookupTool(p.Name); !ok {
+		if _, ok := h.svc.lookupTool(p.Name); !ok {
 			return nil, &rpcError{codeInvalidParams, "unknown tool: " + p.Name}
 		}
 		res := h.svc.Call(ctx, rec, p.Name, p.Arguments, h.transport)

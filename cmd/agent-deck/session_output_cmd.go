@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/assistant"
 	"github.com/asheshgoplani/agent-deck/internal/clipboard"
 	"github.com/asheshgoplani/agent-deck/internal/comms"
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -90,6 +91,11 @@ func handleSessionOutput(profile string, args []string) {
 		}
 		exitCLI(1)
 		return // unreachable, satisfies staticcheck SA5011
+	}
+	if err := assistant.CheckGrokTarget(profile, inst, false, false); err != nil {
+		out.Error(err.Error(), ErrCodeInvalidOperation)
+		exitCLI(1)
+		return
 	}
 	// Comms Ledger measurement: a session re-reading another one is the
 	// call a ledger-fed parent should not need (#2482 target).

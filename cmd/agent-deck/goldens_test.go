@@ -318,7 +318,7 @@ func helpSpecs() []goldenSpec {
 		"usage statusline", "recall timeline", "recall follow",
 		"events follow", "events publish",
 		"triggers list", "triggers scan", "triggers mute", "triggers unmute", "triggers run", "triggers fires",
-		"connect list", "connect revoke", "connect audit", "connect serve", "connect test",
+		"connect list", "connect revoke", "connect audit", "connect serve", "connect test", "connect grok-bot",
 		"stats sessions", "stats costs", "stats status", "stats security", "stats harnesses", "stats errors", "stats collect",
 	}
 
