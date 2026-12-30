@@ -32,6 +32,8 @@ func TestIssue3839ClaudeEditorHint(t *testing.T) {
 		{"status line", read("80-status.before"), read("80-status.after"), "first\nsecond"},
 		{"no editor", before, after, "first\nsecond"},
 		{"visual", read("100-visual.before"), read("100-visual.after"), "first\nsecond"},
+		{"VS Code", read("100-code.before"), read("100-code.after"), "first\nsecond"},
+		{"Sublime Text", read("100-subl.before"), read("100-subl.after"), "first\nsecond"},
 		{"narrow", read("32-short.before"), read("32-short.after"), "first\nsecond"},
 		{"tagged", read("100-tag.before"), read("100-tag.after"), "[agent-deck from:lab]\nsecond"},
 	} {
@@ -52,6 +54,7 @@ func TestIssue3839ClaudeEditorHint(t *testing.T) {
 		"selection footer":       after + "  Enter to select\n",
 		"permission":             strings.Replace(after, "\n\n", "\nAllow tool: bash\n", 1),
 		"permission above blank": "Allow access? (y/n)" + after,
+		"hint with question":     strings.Replace(read("100-code.after"), "VS Code", "Yes  No", 1),
 		"fake hint":              strings.Replace(after, "ctrl+g", "ctrl+x", 1),
 		"left hint":              strings.Replace(after, strings.Repeat(" ", 77), "", 1),
 		"menu cursor":            strings.Replace(after, "❯\u00a0", "❯ ", 1),

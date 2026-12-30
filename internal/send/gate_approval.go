@@ -632,7 +632,7 @@ func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 // Claude 2.1.358 replaces its effort indicator with a right-aligned
 // editor hint on a multiline paste. Require the original frame and
 // surrounding rows and the entire draft, never just matching option labels.
-var editorHint = regexp.MustCompile(`^ +ctrl\+g to edit in [[:alnum:]_.+-]+$`)
+var editorHint = regexp.MustCompile(`^ +ctrl\+g to edit in (VS Code|Sublime Text|[[:alnum:]_.+-]+)$`)
 
 func (own *ownText) claudeEditorHint(lines []string, reg region, input int) bool {
 	before := own.claudeFrame
