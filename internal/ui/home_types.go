@@ -22,7 +22,7 @@ type deletedSessionEntry struct {
 }
 
 // Messages
-type initialCostTotals struct {
+type costTotals struct {
 	today     int64
 	yesterday int64
 	week      int64
@@ -31,6 +31,8 @@ type initialCostTotals struct {
 	lastMonth int64
 	projected int64
 }
+
+type costTotalsMsg costTotals
 
 type loadSessionsMsg struct {
 	loadSequence          uint64
@@ -44,7 +46,7 @@ type loadSessionsMsg struct {
 	poolProxies           int          // Number of socket proxies started
 	poolError             error        // Pool initialization error
 	loadMtime             time.Time    // File mtime at load time (for external change detection)
-	initialCosts          *initialCostTotals
+	initialCosts          *costTotals
 	initialPreviewKey     string
 	initialPreviewContent string
 	initialPreviewPane    bool

@@ -749,13 +749,17 @@ func handleSessionSet(profile string, args []string) {
 	// Copy the conversation into the new account's config dir so the
 	// restart-required switch resumes with full context. Copy-only; a fresh
 	// session (no conversation yet) is not an error.
+	var historyWarning string
 	if preAccountConfigDir != "" {
 		targetDir := session.GetClaudeConfigDirForInstance(inst)
-		if migrated, merr := session.MigrateConversationFrom(inst, preAccountConfigDir, targetDir); merr != nil {
-			if !errors.Is(merr, session.ErrNoConversation) {
-				fmt.Fprintf(os.Stderr, "Warning: account set, but conversation not migrated: %v\n", merr)
-			}
-		} else if migrated != "" && !quietMode && !*jsonOutput {
+		migrated, warning, merr := session.MigrateClaudeAccount(inst, preAccountConfigDir, targetDir)
+		historyWarning = warning
+		if merr != nil && !errors.Is(merr, session.ErrNoConversation) {
+			historyWarning = strings.TrimSpace(fmt.Sprintf("account set, but conversation not migrated: %v. %s", merr, warning))
+		}
+		if historyWarning != "" {
+			fmt.Fprintln(os.Stderr, "Warning:", historyWarning)
+		} else if merr == nil && migrated != "" && !quietMode && !*jsonOutput {
 			fmt.Printf("Conversation migrated to %s\n", migrated)
 		}
 		// A conductor's channel plugin state follows it (link or point only).
@@ -784,6 +788,9 @@ func handleSessionSet(profile string, args []string) {
 		"field":     field,
 		"old_value": oldValue,
 		"new_value": value,
+	}
+	if historyWarning != "" {
+		result["warning"] = historyWarning
 	}
 	if rec := inst.ActiveIntendedSwitchJSON(time.Now()); rec != nil {
 		result["intended_switch"] = rec

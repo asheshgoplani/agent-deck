@@ -280,7 +280,7 @@ func PreviewSwitchWithOptions(cfg *UserConfig, inst *Instance, target SwitchPrev
 			return preview
 		}
 		if planErr != nil {
-			if canonicalSwitchHarness(inst.Tool) == "antigravity" || targetHarness == "antigravity" {
+			if errors.Is(planErr, errClaudeStoreMoved) || canonicalSwitchHarness(inst.Tool) == "antigravity" || targetHarness == "antigravity" {
 				preview.Refusal = &SwitchRefusal{
 					Code:    "context-export-failed",
 					Message: "cross-harness launch plan unavailable: " + planErr.Error(),
