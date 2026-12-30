@@ -119,7 +119,7 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 			}
 			return panelInRows(lines[reg.start:], marks[reg.start:], mode)
 		}
-		if newEditorHint(lines[:i-2], own.claudeFrame[:own.row-1]) {
+		if newEditorHint(lines[:i-1], own.claudeFrame[:own.row-1]) {
 			return "a displaced Claude editor hint", true
 		}
 	}
@@ -664,9 +664,6 @@ func newEditorHint(rows, before []string) bool {
 	for i := len(rows) - 1; i >= 0; i-- {
 		if editorHint.MatchString(strings.TrimRight(rows[i], " ")) {
 			current, old := nonBlank(rows), nonBlank(before)
-			if len(old) > 0 && strings.HasSuffix(strings.TrimSpace(old[len(old)-1]), " · /effort") {
-				old = old[:len(old)-1]
-			}
 			return len(current) > len(old) || !slices.Equal(current, old[len(old)-len(current):])
 		}
 	}

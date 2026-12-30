@@ -92,3 +92,22 @@ func claudeDraftMatches(rows []string, msg string) bool {
 	ok, _ := claudeDraftStatus(rows, msg)
 	return ok
 }
+
+func TestIssue3840HistoricalHint(t *testing.T) {
+	hint := "     ctrl+g to edit in Vim"
+	before := []string{hint, "previous answer"}
+	if newEditorHint(before, before) {
+		t.Fatal("unchanged hint treated as new")
+	}
+	if !newEditorHint([]string{hint, "Allow?"}, []string{hint, " ◐ medium · /effort"}) {
+		t.Fatal("missed changed row above rule")
+	}
+	b, a := read3840(t, "empty.txt"), read3840(t, "typed.txt")
+	hint = strings.Repeat(" ", 77) + "ctrl+g to edit in Vim"
+	b = hint + "\n" + b
+	a = hint + "\n" + strings.Replace(a, hint, "Allow?", 1)
+	a = strings.Replace(a, "  second", "second", 1)
+	if _, k, _ := submit3840(t, GateClaude, b, a, "first\nsecond"); k != 0 {
+		t.Fatal("entered choice below old hint")
+	}
+}
