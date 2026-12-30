@@ -72,6 +72,8 @@ type TransitionDaemon struct {
 	// needs input. Distinct from notifier above, which is parent-keyed and so
 	// cannot reach a top-level session. Opt-in via [notifications] desktop.
 	deskNotifier *desknotify.Notifier
+	// Only the long-running daemon can wait for a Read action.
+	readContext context.Context
 	// deskClientAttached, deskPlaySound and deskRunCommand are the
 	// [notifications] skip_attached query, sound player and command hook
 	// (#3628). nil means the real implementation; tests inject fakes.
@@ -331,6 +333,7 @@ func NewTransitionDaemon() *TransitionDaemon {
 }
 
 func (d *TransitionDaemon) Run(ctx context.Context) error {
+	d.readContext = ctx
 	d.ensureHookWatcher()
 	defer d.shutdown()
 
@@ -2341,7 +2344,7 @@ func (d *TransitionDaemon) notifyDesktopTransition(profile string, inst *Instanc
 		return
 	}
 	cfg := GetNotificationsSettings()
-	if !cfg.GetDesktopEnabled() {
+	if !cfg.GetDesktopEnabled() || (cfg.DesktopChildren != nil && !*cfg.DesktopChildren && inst.ParentSessionID != "") {
 		return
 	}
 	// Narrower than the parent-routing status set: see desknotify.ShouldNotify.
@@ -2391,9 +2394,20 @@ func (d *TransitionDaemon) notifyDesktopTransition(profile string, inst *Instanc
 	sound := cfg.SoundFor(toStatus)
 	soundCommand := append([]string(nil), cfg.SoundCommand...)
 	hookArgv := append([]string(nil), cfg.Command...)
+	skipArgv := append([]string(nil), cfg.SkipCommand...)
+	check := len(skipArgv) > 0 && skipArgv[0] != ""
+	banner := cfg.Banner == nil || *cfg.Banner
 	hints := desknotify.Hints{
 		AppName:  strings.TrimSpace(cfg.AppName),
 		Category: strings.TrimSpace(cfg.Category),
+	}
+	if banner && d.readContext != nil && len(cfg.ReadTerminal) > 0 && cfg.ReadTerminal[0] != "" {
+		hints.Read = &desknotify.ReadAction{
+			Terminal: append([]string(nil), cfg.ReadTerminal...), Profile: profile, ID: inst.ID,
+			TerminalFailed: func() {
+				sessionLog.Warn("desktop_read_terminal_start_failed", slog.String("setting", "notifications.read_terminal"))
+			},
+		}
 	}
 	if len(soundCommand) == 0 {
 		// No player configured: the notifier carries the sound as a hint.
@@ -2407,7 +2421,7 @@ func (d *TransitionDaemon) notifyDesktopTransition(profile string, inst *Instanc
 		Hints:        hints,
 	}
 	var event desknotify.Event
-	if len(hookArgv) > 0 {
+	if check || len(hookArgv) > 0 {
 		event = desknotify.Event{
 			ID:              inst.ID,
 			Title:           inst.Title,
@@ -2458,11 +2472,34 @@ func (d *TransitionDaemon) notifyDesktopTransition(profile string, inst *Instanc
 				return
 			}
 		}
-		if backend := d.deskNotifier.Notify(notif); backend != "" {
-			sessionLog.Debug("desktop_notification_sent",
-				slog.String("instance_id", instanceID),
-				slog.String("to_status", toStatus),
-				slog.String("backend", backend))
+		// Read once so both programs see exactly the same event. A failed
+		// or timed-out check must not suppress a genuine request for input.
+		var payload []byte
+		if check || len(hookArgv) > 0 {
+			event.Message = lastMessageForHook(inst)
+			var err error
+			payload, err = event.JSON()
+			if err != nil {
+				sessionLog.Warn("desktop_notification_command_payload_failed", slog.String("error", err.Error()))
+			} else if check {
+				if _, err := runCommand(skipArgv, payload); err == nil {
+					return
+				}
+			}
+		}
+		if banner {
+			notify := func(ctx context.Context) {
+				if backend := d.deskNotifier.NotifyContext(ctx, notif); backend != "" {
+					sessionLog.Debug("desktop_notification_sent", slog.String("instance_id", instanceID), slog.String("to_status", toStatus), slog.String("backend", backend))
+				}
+			}
+			if hints.Read != nil {
+				// Waiting for a click must not hold up the sound or command.
+				d.desktopWG.Add(1)
+				go func() { defer d.desktopWG.Done(); notify(d.readContext) }()
+			} else {
+				notify(context.Background())
+			}
 		}
 		if len(soundCommand) > 0 && sound != "" {
 			if err := playSound(soundCommand, sound); err != nil {
@@ -2471,15 +2508,7 @@ func (d *TransitionDaemon) notifyDesktopTransition(profile string, inst *Instanc
 					slog.String("error", err.Error()))
 			}
 		}
-		if len(hookArgv) > 0 {
-			event.Message = lastMessageForHook(inst)
-			payload, err := event.JSON()
-			if err != nil {
-				sessionLog.Warn("desktop_notification_command_payload_failed",
-					slog.String("instance_id", instanceID),
-					slog.String("error", err.Error()))
-				return
-			}
+		if len(hookArgv) > 0 && payload != nil {
 			res, err := runCommand(hookArgv, payload)
 			if err != nil {
 				sessionLog.Warn("desktop_notification_command_failed",
