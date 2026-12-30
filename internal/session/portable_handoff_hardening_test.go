@@ -132,6 +132,17 @@ func TestHandoffRedaction(t *testing.T) {
 		"api_key: SomeLettersOnly":                     "SomeLettersOnly",
 		"password: abc12":                              "abc12",
 		"Authorization: Bearer word":                   "word",
+		"Authorization: Bearer it's-TAIL":              "TAIL",
+		"Authorization: Basic it's-TAIL":               "TAIL",
+		`Authorization: Bearer x:TAIL`:                 "TAIL",
+		`Bearer x:TAIL`:                                "TAIL",
+		`password='a'-TAIL'`:                           "TAIL",
+		`password='it's a secret-TAIL'`:                "TAIL",
+		`password="a"-TAIL"`:                           "TAIL",
+		`{"password":"a\"-TAIL"}`:                      "TAIL",
+		`{\"password\":\"a\\\"-TAIL\"}`:                "TAIL",
+		`--token "one\" two-TAIL"`:                     "TAIL",
+		`Authorization: Bearer "one\" two-TAIL"`:       "TAIL",
 		"curl --token lettersonly https://x":           "lettersonly",
 		"gpg --batch --passphrase hunter2 -d f":        "hunter2",
 	}
@@ -149,6 +160,9 @@ func TestHandoffRedaction(t *testing.T) {
 		if got := redactHandoffConversation(prose); got != prose {
 			t.Errorf("conversation redaction changed %q to %q", prose, got)
 		}
+	}
+	if got := redactHandoffConversation(`{"token":"a\"-TAIL","action":"keep"}`); got != `{"token":"[redacted]","action":"keep"}` {
+		t.Errorf("redaction did not preserve adjacent JSON: %q", got)
 	}
 	items := []handoffItem{{ID: "u", Kind: handoffUser, Text: "use " + aws}, {ID: "a", Kind: handoffAssistant, Text: "ok redis://:hunter2@h"}}
 	payload, _, err := renderPortableHandoffWithOptions(items, PortableHandoffOptions{})
@@ -332,6 +346,9 @@ func TestTargetLauncherRunsOrRefusesTheConfiguredCommand(t *testing.T) {
 		{"variable argument", `claude --settings "$HOME/x.json"`, "expansion"},
 		{"parameter argument", `claude --settings ${CONFIG}/x.json`, "expansion"},
 		{"glob", `claude *.json`, "expansion"},
+		{"relative", `./wrapper --fast`, "absolute"},
+		{"relative parent", `../bin/wrapper`, "absolute"},
+		{"model context", `/opt/claude-wrapper --fast --model opus[1m]`, ""},
 		{"literal arguments", `/opt/claude-wrapper --fast '$HOME/x' "~/x" \$HOME/x '*.json'`, ""},
 		{"exec", "exec claude", "shell builtin"},
 		{"command", "command claude", "shell builtin"},
@@ -345,7 +362,7 @@ func TestTargetLauncherRunsOrRefusesTheConfiguredCommand(t *testing.T) {
 			ClearUserConfigCache()
 			previous := lookPathHarness
 			lookPathHarness = func(name string) (string, error) {
-				if name == "claude" || name == "/opt/claude-wrapper" {
+				if name == "claude" || name == "/opt/claude-wrapper" || name == "./wrapper" || name == "../bin/wrapper" {
 					return "/bin/true", nil
 				}
 				return "", os.ErrNotExist
@@ -427,6 +444,133 @@ func TestExecuteCrossHarnessSwitch_ConfiguredLauncher(t *testing.T) {
 				if _, _, err := crossHarnessPlanCommand(result.Target, drift, ""); err == nil {
 					t.Errorf("accepted changed %s at launch", change)
 				}
+			}
+		})
+	}
+}
+
+func TestHandoffTargetCommandLevels(t *testing.T) {
+	withIsolatedHomeAndConfig(t, `
+[claude]
+command = "globalw --global"
+[groups.work.claude]
+command = "groupw --readonly"
+[conductors.lilu.claude]
+command = "conductorw --private"
+[codex]
+command = "codexw --fast"
+[antigravity]
+command = "agyw --fast"
+`)
+	stubSwitchAgyPath(t)
+	for _, tc := range []struct{ name, tool, title, group, command, arg string }{
+		{"global", "claude", "job", "other", "globalw", "--global"},
+		{"group", "claude", "job", "work", "groupw", "--readonly"},
+		{"ancestor", "claude", "job", "work/api", "groupw", "--readonly"},
+		{"conductor", "claude", "conductor-lilu", "work", "conductorw", "--private"},
+		{"codex", "codex", "conductor-lilu", "work", "codexw", "--fast"},
+		{"pi", "pi", "conductor-lilu", "work", "pi", "--session-dir"},
+		{"antigravity", "antigravity", "conductor-lilu", "work", "agyw --fast", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := "codex"
+			if tc.tool == "codex" {
+				source = "claude"
+			}
+			plan, err := BuildFreshTargetLaunchPlan(syntheticTransferExport(source), FreshTargetLaunchOptions{
+				TargetHarness: tc.tool, TargetTitle: tc.title, TargetGroupPath: tc.group,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if plan.NativeCommand != tc.command || (tc.arg != "" && (len(plan.NativeArgs) == 0 || plan.NativeArgs[0] != tc.arg)) {
+				t.Fatalf("launcher: %q %q, want %q %q", plan.NativeCommand, plan.NativeArgs, tc.command, tc.arg)
+			}
+			if err := crossHarnessPlanMatchesConfig(nil, plan); err != nil {
+				t.Fatal(err)
+			}
+			if tc.tool == "claude" && GetClaudeCommandForInstance(newCrossHarnessTarget(plan)) != tc.command+" "+tc.arg {
+				t.Fatal("handoff and restart chose different commands")
+			}
+		})
+	}
+}
+
+func TestHandoffScopedLauncherPreflightAndDrift(t *testing.T) {
+	cfg, source := seededCrossHarnessExecutorSource(t)
+	source.Tool, source.CodexSessionID = "codex", source.ClaudeSessionID
+	cfg.Groups = map[string]GroupSettings{"group": {Claude: GroupClaudeSettings{Command: "missingw --readonly"}}}
+	if err := SaveUserConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ClearUserConfigCache()
+	previous := lookPathHarness
+	t.Cleanup(func() { lookPathHarness = previous })
+	lookPathHarness = func(name string) (string, error) {
+		if name == "missingw" {
+			return "", os.ErrNotExist
+		}
+		return "/bin/true", nil
+	}
+	preview := PreflightSwitch(cfg, source, SwitchPreviewTarget{Harness: "claude"}, nil)
+	if preview.Refusal == nil || !strings.Contains(preview.Refusal.Message, "missingw") {
+		t.Errorf("missing group wrapper was ignored: %+v", preview.Refusal)
+	}
+	plan, err := BuildFreshTargetLaunchPlan(syntheticTransferExport("codex"), FreshTargetLaunchOptions{TargetHarness: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Target.GroupPath = "group"
+	if crossHarnessPlanMatchesConfig(cfg, plan) == nil {
+		t.Fatal("accepted the global command for a group with its own wrapper")
+	}
+}
+
+// Store the status separately so mutating the loaded instance cannot make
+// a failed write look durable.
+type stoppedHandoffStore struct {
+	*executorFakeStore
+	status        Status
+	failAt, saves int
+}
+
+func (s *stoppedHandoffStore) LoadTarget(id string) (*Instance, error) {
+	row, err := s.executorFakeStore.LoadTarget(id)
+	if row != nil {
+		row.SetStatusThreadSafe(s.status)
+	}
+	return row, err
+}
+
+func (s *stoppedHandoffStore) SaveTarget(row *Instance) error {
+	s.saves++
+	if s.saves == s.failAt {
+		return errors.New("status write failed")
+	}
+	s.status = row.GetStatusThreadSafe()
+	return nil
+}
+
+func TestCrossHarnessStoppedReplacementReceipt(t *testing.T) {
+	for _, failAt := range []int{1, 2} {
+		t.Run(map[int]string{1: "before launch", 2: "after launch"}[failAt], func(t *testing.T) {
+			cfg, source, opts, deps, _ := pendingPiHandoff(t, "codex")
+			lifecycle := deps.Lifecycle.(*executorFakeLifecycle)
+			store := &stoppedHandoffStore{executorFakeStore: deps.Store.(*executorFakeStore), status: StatusStopped, failAt: failAt}
+			deps.Store = store
+			_, err := ExecuteCrossHarnessSwitch(t.Context(), cfg, source, opts, deps)
+			if failAt == 1 {
+				if err == nil || !strings.Contains(err.Error(), "status write failed") || lifecycle.calls != 1 {
+					t.Fatalf("status save failure must prevent relaunch: %v, launches=%d", err, lifecycle.calls)
+				}
+				return
+			}
+			if !errors.Is(err, ErrCrossHarnessPending) || lifecycle.calls != 2 {
+				t.Fatalf("replacement: %v, launches=%d", err, lifecycle.calls)
+			}
+			deps.Observer = &executorFakeObserver{}
+			if _, err = ExecuteCrossHarnessSwitch(t.Context(), cfg, source, opts, deps); err != nil || lifecycle.calls != 2 {
+				t.Fatalf("recovery should observe without replay: %v, launches=%d", err, lifecycle.calls)
 			}
 		})
 	}
@@ -609,6 +753,24 @@ func TestCrossHarnessPiRefusesAmbiguousJournals(t *testing.T) {
 	}
 }
 
+func TestPiRecoveryNamesUnreadableJournal(t *testing.T) {
+	cfg, source, opts, deps, path := pendingPiHandoff(t, "codex")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	journal, err := crossHarnessJournalPath(deps.Lifecycle.(*executorFakeLifecycle).plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(filepath.Dir(journal), "other.json")
+	if err := os.WriteFile(bad, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExecuteCrossHarnessSwitch(t.Context(), cfg, source, opts, deps); err == nil || !strings.Contains(err.Error(), bad) {
+		t.Fatalf("unidentified broken journal: %v", err)
+	}
+}
+
 func TestHandoffLauncherHomePrefix(t *testing.T) {
 	cfg, _ := seededCrossHarnessExecutorSource(t)
 	bin := filepath.Join(os.Getenv("HOME"), "bin")
@@ -625,7 +787,7 @@ func TestHandoffLauncherHomePrefix(t *testing.T) {
 			t.Fatal(err)
 		}
 		ClearUserConfigCache()
-		launcher, err := resolveTargetHarnessLauncher("codex")
+		launcher, err := resolveTargetHarnessLauncher(FreshTargetIdentity{Tool: "codex"})
 		if err != nil || launcher.command != path || len(launcher.args) != 1 || launcher.args[0] != "$HOME/foo" {
 			t.Fatalf("launcher %q: %+v, %v", command, launcher, err)
 		}

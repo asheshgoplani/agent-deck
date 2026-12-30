@@ -494,7 +494,10 @@ func PreflightSwitch(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget
 					return preview
 				}
 			} else {
-				launcher, err := resolveTargetHarnessLauncher(command)
+				launcher, err := resolveTargetHarnessLauncher(FreshTargetIdentity{
+					Tool: command, Title: strings.TrimSpace(inst.Title), GroupPath: strings.TrimSpace(inst.GroupPath),
+					ProjectPath: inst.EffectiveWorkingDir(),
+				})
 				if err != nil {
 					preview.Refusal = &SwitchRefusal{Code: "target-command-unsupported", Message: err.Error() + "; nothing was staged, copied or archived"}
 					return preview

@@ -182,8 +182,12 @@ Codex, Pi, and Antigravity. Remote sessions still refuse this locally and switch
 own host; `--message` and `--include-tool-output` are host-local and are not
 forwarded by `agent-deck remote <name> session switch`.
 
-For Claude, Codex and Pi, configure an executable on `PATH` or a full path.
-The executable can start with `~/` or `$HOME/`. Arguments are passed literally.
+Configure an executable on `PATH` or an absolute path. Relative paths such as
+`./wrapper` can refer to a different file in the target project and are refused.
+For Claude, the target uses the same command as a restart: conductor override,
+then the nearest group override, then the global command.
+For Claude, Codex and Pi, the executable can start with `~/` or `$HOME/`.
+Arguments are passed literally, including `--model opus[1m]`.
 Use an absolute path for a settings argument. Put shell expansions, globs,
 operators, redirections, aliases, `exec`, `command` or a leading `VAR=value`
 inside a wrapper script.

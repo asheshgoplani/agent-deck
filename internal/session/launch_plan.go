@@ -210,10 +210,14 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 			return nil, fmt.Errorf("invalid journaled Claude session ID")
 		}
 	}
+	target := FreshTargetIdentity{
+		InstanceID: targetID, Tool: targetHarness, SessionID: targetSessionID,
+		Account: account, ProjectPath: project, Title: title, GroupPath: group,
+	}
 	var launcher targetHarnessLauncher
 	if targetHarness != "antigravity" {
 		var err error
-		launcher, err = resolveTargetHarnessLauncher(targetHarness)
+		launcher, err = resolveTargetHarnessLauncher(target)
 		if err != nil {
 			return nil, err
 		}
@@ -222,25 +226,17 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		Version:        1,
 		Source:         source,
 		SourceArtifact: export.Manifest.Artifact,
-		Target: FreshTargetIdentity{
-			InstanceID:  targetID,
-			Tool:        targetHarness,
-			SessionID:   targetSessionID,
-			Account:     account,
-			ProjectPath: project,
-			Title:       title,
-			GroupPath:   group,
-		},
-		Continuity:    "transferred",
-		Handoff:       export.Manifest.Handoff,
-		TargetHome:    strings.TrimSpace(opts.TargetAccountHome),
-		NativeCommand: launcher.command,
-		NativeArgs:    launcher.args,
-		Environment:   make(map[string]string),
-		SourceBytes:   export.Manifest.Artifact.SourceBytes,
-		PayloadBytes:  export.Manifest.Artifact.PayloadBytes,
-		Truncated:     export.Manifest.Artifact.Truncated,
-		CurrentPrompt: opts.CurrentPrompt, IncludeToolOutput: opts.IncludeToolOutput, MaxBytes: opts.MaxBytes,
+		Target:         target,
+		Continuity:     "transferred",
+		Handoff:        export.Manifest.Handoff,
+		TargetHome:     strings.TrimSpace(opts.TargetAccountHome),
+		NativeCommand:  launcher.command,
+		NativeArgs:     launcher.args,
+		Environment:    make(map[string]string),
+		SourceBytes:    export.Manifest.Artifact.SourceBytes,
+		PayloadBytes:   export.Manifest.Artifact.PayloadBytes,
+		Truncated:      export.Manifest.Artifact.Truncated,
+		CurrentPrompt:  opts.CurrentPrompt, IncludeToolOutput: opts.IncludeToolOutput, MaxBytes: opts.MaxBytes,
 		RequestHash: handoffRequestFingerprint(opts.CurrentPrompt, opts.IncludeToolOutput, opts.MaxBytes),
 		Fidelity:    transferredFidelity(export),
 		Executable:  false,
@@ -430,8 +426,13 @@ var errTargetCommand = errors.New("configured target command cannot be used for 
 // exist and a VAR=value prefix is no command. Starting the stock binary
 // instead would drop what the configured command adds, such as isolation, so
 // both are refused.
-func resolveTargetHarnessLauncher(tool string) (targetHarnessLauncher, error) {
-	raw := strings.TrimSpace(GetToolCommand(tool))
+func resolveTargetHarnessLauncher(target FreshTargetIdentity) (targetHarnessLauncher, error) {
+	tool := target.Tool
+	// Match the new row's restart, including Claude's conductor and ancestor
+	// group overrides. Never inherit the source's custom command or roles.
+	raw := strings.TrimSpace(resolvedSessionCommand(&Instance{
+		Tool: tool, Title: target.Title, GroupPath: target.GroupPath, ProjectPath: target.ProjectPath,
+	}))
 	// Only a home prefix on the executable has a defined expansion here.
 	// Split the rest before joining so spaces in HOME stay in one argument
 	// and single-quoted or escaped dollars remain literal.
@@ -461,10 +462,22 @@ func resolveTargetHarnessLauncher(tool string) (targetHarnessLauncher, error) {
 		return targetHarnessLauncher{}, fmt.Errorf("%w: the %s command sets environment variables before the program; put them in a wrapper script on PATH", errTargetCommand, tool)
 	}
 	launcher := targetHarnessLauncher{command: home + words[0], args: words[1:]}
+	if err := validateHandoffExecutable(launcher.command); err != nil {
+		return targetHarnessLauncher{}, err
+	}
 	if _, err := lookPathHarness(launcher.command); err != nil && launcher.command != tool {
 		return targetHarnessLauncher{}, fmt.Errorf("%w: the %s command %q is not an executable on PATH (a shell alias or function?); use a wrapper script on PATH", errTargetCommand, tool, launcher.command)
 	}
 	return launcher, nil
+}
+
+// The target launches in its project directory, which can differ from the
+// directory where the CLI or TUI checked the executable.
+func validateHandoffExecutable(command string) error {
+	if strings.ContainsRune(command, filepath.Separator) && !filepath.IsAbs(command) {
+		return fmt.Errorf("%w: use an absolute executable path or a command on PATH", errTargetCommand)
+	}
+	return nil
 }
 
 func stableTransferInstanceID(source ContextSourceIdentity, target, account string) string {

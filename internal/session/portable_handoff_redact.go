@@ -9,10 +9,11 @@ const (
 	// handoffNamePattern matches a setting name that ends in a credential word,
 	// with the quotes a JSON or Python literal puts around it.
 	handoffNamePattern = `[A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|password|passwd|passphrase|secret|token|authorization)`
-	// handoffValuePattern is an authorization scheme with its credential, a
-	// quoted literal (also with escaped quotes, as in JSON inside JSON; a quote
-	// before a letter is part of the value) or one bare word.
-	handoffValuePattern = `(?:bearer|basic)\s+[^\s"',;]+|\\"[^"\n]*"?|"(?:\\.|[^"\\\n]|"\w)*"?|'(?:\\.|[^'\\\n]|'\w)*'?|[^"'\s,;][^\s,;]*`
+	// A quote inside a word is not a reliable terminator. Consume adjacent
+	// fragments too. For nested escaped delimiters the boundary is ambiguous,
+	// so stop at the end of the line.
+	handoffLiteralPattern = `\\"[^\r\n]*|"(?:\\.|[^"\\\r\n]|"[^\s,;}\])])*"?|'(?:\\.|[^'\\\r\n]|'[^\s,;}\])])*'?|[^"'\s,;][^\s,;]*`
+	handoffValuePattern   = `(?:(?:bearer|basic)[ \t]+)?(?:` + handoffLiteralPattern + `)`
 )
 
 // handoffTokenREs match credentials by their own shape, whatever stands next
@@ -25,7 +26,7 @@ var handoffTokenREs = []*regexp.Regexp{
 
 var (
 	handoffURICredentialRE = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^/\s:@]*:)[^\s/]+@`)
-	handoffAuthSchemeRE    = regexp.MustCompile(`(?i)\b(bearer|basic)\s+([A-Za-z0-9._~+/=-]{6,})`)
+	handoffAuthSchemeRE    = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+(` + handoffLiteralPattern + `)`)
 	handoffAssignmentRE    = regexp.MustCompile(`(?i)(` + handoffNamePattern + `)(\\?["']?\s*(?::=|=>|[:=])\s*)(` + handoffValuePattern + `)`)
 	handoffVariableRE      = regexp.MustCompile(`^(?:\$\w+|\$\{\w+\}|[A-Za-z_][\w.]*\(\))$`)
 	handoffOptionRE        = regexp.MustCompile(`(?i)(--` + handoffNamePattern + `)(\s+)(` + handoffValuePattern + `)`)
@@ -38,8 +39,11 @@ func redactHandoffSecrets(text string) string {
 	if text == "" {
 		return ""
 	}
-	redacted := handoffAuthSchemeRE.ReplaceAllString(redactHandoffTokens(redactSpawnFailureDiagnostic(text)), `${1} [redacted]`)
-	return redactHandoffNamedValues(redacted)
+	// Scrub complete named values before diagnostic filters can replace just
+	// the prefix of a quoted credential and destroy its original boundaries.
+	redacted := redactHandoffNamedValues(redactHandoffTokens(text))
+	redacted = handoffAuthSchemeRE.ReplaceAllString(redacted, `${1} [redacted]`)
+	return redactSpawnFailureDiagnostic(redacted)
 }
 
 // redactHandoffConversation is redactHandoffSecrets for user and assistant
@@ -49,14 +53,14 @@ func redactHandoffConversation(text string) string {
 	if text == "" {
 		return ""
 	}
-	redacted := handoffAuthSchemeRE.ReplaceAllStringFunc(redactHandoffTokens(text), func(match string) string {
+	redacted := redactHandoffNamedValues(redactHandoffTokens(text))
+	return handoffAuthSchemeRE.ReplaceAllStringFunc(redacted, func(match string) string {
 		parts := handoffAuthSchemeRE.FindStringSubmatch(match)
-		if len(parts[2]) < 16 && !strings.ContainsAny(parts[2], "0123456789=") {
+		if len(parts[2]) < 16 && !strings.ContainsAny(parts[2], "0123456789=:\"'\\") {
 			return match // "basic understanding"
 		}
 		return parts[1] + " [redacted]"
 	})
-	return redactHandoffNamedValues(redacted)
 }
 
 func redactHandoffTokens(text string) string {

@@ -645,6 +645,15 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		if plan.Target.Tool == "antigravity" && journal.Observation.AntigravitySnapshot == nil {
 			return pendingCrossHarness(journalPath, journal, result, "cannot establish the pre-launch Antigravity conversation snapshot")
 		}
+		// Consume the previous stop durably before recording launch intent.
+		// Otherwise a crash after spawning but before SaveTarget would leave
+		// that same stop authorizing a second delivery on the next retry.
+		if target.GetStatusThreadSafe() == StatusStopped {
+			target.SetStatusThreadSafe(StatusStarting)
+			if err := deps.Store.SaveTarget(target); err != nil {
+				return failCrossHarness(journalPath, journal, result, fmt.Errorf("persist replacement start: %w", err))
+			}
+		}
 		// This receipt is intentionally durable before the lifecycle call. A
 		// crash or ambiguous lifecycle error after this point is recovery-only:
 		// observe this exact target, never start or deliver the prompt again.
@@ -921,7 +930,7 @@ func launchBindingForPlan(plan *FreshTargetLaunchPlan) crossHarnessLaunchBinding
 }
 
 func validateCrossHarnessLauncher(plan *FreshTargetLaunchPlan) error {
-	launcher, err := resolveTargetHarnessLauncher(plan.Target.Tool)
+	launcher, err := resolveTargetHarnessLauncher(plan.Target)
 	if err != nil {
 		return err
 	}
@@ -1165,7 +1174,7 @@ func loadCrossHarnessJournal(path string) (*crossHarnessJournal, error) {
 	}
 	var journal crossHarnessJournal
 	if err := json.Unmarshal(data, &journal); err != nil {
-		return nil, fmt.Errorf("read cross-harness journal: %w", err)
+		return nil, fmt.Errorf("read cross-harness journal %q: %w", path, err)
 	}
 	return &journal, nil
 }

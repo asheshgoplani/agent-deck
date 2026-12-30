@@ -20,6 +20,9 @@ func antigravitySwitchExecutable(command string) (string, error) {
 	if len(words) == 0 || words[0] == "" {
 		return "", fmt.Errorf("Antigravity launch command has no executable")
 	}
+	if err := validateHandoffExecutable(words[0]); err != nil {
+		return "", err
+	}
 	if antigravityHasSessionSelector(command, "") {
 		return "", fmt.Errorf("Antigravity switch requires a fresh command without a conversation selector")
 	}

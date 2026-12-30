@@ -87,6 +87,11 @@ func split(command string, simple bool) ([]string, bool) {
 		case r == '\'' || r == '"':
 			quote = r
 			inWord = true
+		case simple && r == '[' && strings.HasPrefix(command[i:], "[1m]") &&
+			((len(words) > 0 && words[len(words)-1] == "--model") || strings.HasPrefix(word.String(), "--model=")):
+			// A model's context suffix is literal in the direct argv.
+			word.WriteRune(r)
+			inWord = true
 		case simple && (strings.ContainsRune(";&|<>()\n*?[{", r) || (!inWord && (r == '#' || r == '~'))):
 			return nil, false
 		case unicode.IsSpace(r):
