@@ -158,3 +158,22 @@ func TestIssue3012_CodexNotifyCarriesTurnSeq(t *testing.T) {
 		t.Fatalf("turn_seq after a codex notify write = %d, want 2", got)
 	}
 }
+
+// A SessionStart records a count of zero in <id>.turnseq, which is otherwise
+// written only when the count moves: a reader can then tell "no turn yet" from
+// a count nobody keeps (a handler older than turn_seq) or one that was lost.
+func TestTurnSeqZeroIsRecordedAtSessionStart(t *testing.T) {
+	hookEventsHome(t)
+	const id = "inst-zero"
+	sidecar := filepath.Join(getHooksDir(), id+session.HookTurnSeqSuffix)
+	writeHookStatus(id, "waiting", "sess", "PermissionRequest", "")
+	if _, err := os.Stat(sidecar); !os.IsNotExist(err) {
+		t.Fatalf("only a SessionStart may record the zero: %v", err)
+	}
+	for _, step := range []struct{ event, want string }{{"SessionStart", "0"}, {"UserPromptSubmit", "1"}, {"SessionStart", "1"}} {
+		writeHookStatus(id, "waiting", "sess", step.event, "")
+		if got, err := os.ReadFile(sidecar); err != nil || string(got) != step.want {
+			t.Fatalf("after %s: count = %q (%v), want %q", step.event, got, err, step.want)
+		}
+	}
+}
