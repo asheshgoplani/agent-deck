@@ -106,6 +106,14 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 	ours := ownMarks(lines, reg, own)
 	reason, blocked := panelInRows(lines[reg.start:], ours[reg.start:], mode)
 	i := reg.input
+	// A waiting plan can leave the composer intact, even for one line.
+	if tool == GateClaude && reg.framed && i > 0 {
+		for _, line := range lines[:i] {
+			if claudePlanNotice.MatchString(line) {
+				return "a pending Claude question above the editor", true
+			}
+		}
+	}
 	if own == nil || own.claudeFrame == nil || !reg.framed || i < 2 || reg.end < i || reg.end >= len(lines) {
 		return reason, blocked
 	}
@@ -131,7 +139,8 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 	if !blocked {
 		return reason, false
 	}
-	if !claudeIdle(lines) || claudeAnswersOnly(own.text) || claudeQuestionVisible(lines[:i-2]) {
+	// Streaming can hide the interrupt footer as soon as the draft appears.
+	if !claudeIdle(own.claudeFrame) || !claudeIdle(lines) || claudeAnswersOnly(own.text) || claudeQuestionVisible(lines[:i-2]) {
 		return reason, true
 	}
 	if whole, partial := own.claudeEditorHint(lines, reg, i); partial {
@@ -150,6 +159,8 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 
 // The compact running-turn spinner can appear without the interrupt footer.
 var claudeActive = regexp.MustCompile(`(?im)^ *(?:[·*✢✳✶✻✽] +[^\n]*(?:…|[.]{3}))|waiting for permission|(?:esc|ctrl\+c) to interrupt`)
+
+var claudePlanNotice = regexp.MustCompile(`(?i)^\s*Claude has a (question|suggestion)`)
 
 func claudeIdle(lines []string) bool {
 	return !claudeActive.MatchString(strings.Join(lines, "\n"))

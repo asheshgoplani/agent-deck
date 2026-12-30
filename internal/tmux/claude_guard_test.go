@@ -9,7 +9,7 @@ import (
 )
 
 func TestClaudeLastLook(t *testing.T) {
-	for _, tc := range []struct{ name, update string }{{"draft", ""}, {"question", "  ❯ 1. Yes"}, {"spinner", "✽ Thinking…"}, {"interrupt", "esc to interrupt"}, {"permission", "  Waiting for permission…"}, {"permission icon", "✻ Waiting for permission…"}, {"composite", "Space to select · Enter to confirm"}, {"ellipsis", "· Working..."}} {
+	for _, tc := range []struct{ name, update string }{{"draft", ""}, {"question", "  ❯ 1. Yes"}, {"spinner", "✽ Thinking…"}, {"interrupt", "esc to interrupt"}, {"permission", "  Waiting for permission…"}, {"permission icon", "✻ Waiting for permission…"}, {"composite", "Space to select · Enter to confirm"}, {"ellipsis", "· Working..."}, {"plan", "Claude has a question for you."}, {"suggestion", "Claude has a suggestion for you."}, {"plan nbsp", "Claude has a question for you.\u00a0"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := startPaneRunning(t, "lastlook-"+time.Now().Format("150405000000"), `printf '  1. Earlier output\n  ctrl+g to edit in vim\n─────────────────\n❯\302\2401. Check logs (enter to confirm)\n'; read -r line; printf 'RECEIVED\n'; sleep 60`, "claude", "Check logs")
 			p, err := s.PinPane()
