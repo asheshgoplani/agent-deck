@@ -51,10 +51,11 @@ type SessionInputRouter struct {
 	// switchByte is the configured portable Ctrl+<key> chord that returns an
 	// embedded local session to Bubble Tea's MRU switcher. Zero disables it
 	// (including remote sessions, whose switcher path is not local-tmux based).
-	switchByte byte
-	pending    []byte
-	rawBuf     []byte
-	inPaste    bool
+	switchByte    byte
+	pending       []byte
+	rawBuf        []byte
+	delayedEscape bool
+	inPaste       bool
 
 	// Dashboard reads stop at a complete event. A matching Home.Update must
 	// finish before another read can cross a possible attach transition.
@@ -237,6 +238,7 @@ func (r *SessionInputRouter) deactivateLocked() {
 	r.child = nil
 	r.switchByte = 0
 	r.rawBuf = r.rawBuf[:0]
+	r.delayedEscape = false
 	r.inPaste = false
 }
 
@@ -404,6 +406,18 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 			}
 			continue
 		}
+		// Once the short window expires, ordinary text is a new key.
+		// Keep sequence introducers with ESC for the normal parser.
+		if r.delayedEscape && n > 0 {
+			r.delayedEscape = len(r.rawBuf) == 1 && n == 1 && (buf[0] == '[' || buf[0] == 'O')
+			if len(r.rawBuf) == 1 && r.rawBuf[0] == 0x1b && buf[0] != '[' && buf[0] != 'O' && buf[0] != 0x1b {
+				if _, e := r.routeToQueueLocked(true); e != nil {
+					r.failed = make(chan struct{})
+					r.mu.Unlock()
+					continue
+				}
+			}
+		}
 		r.rawBuf = append(r.rawBuf, buf[:n]...)
 		if len(r.rawBuf) > maxConnectingInputBytes && r.queue != nil {
 			// An unterminated mouse/control token must not evade the queue's
@@ -432,10 +446,7 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 			return copied, nil
 		}
 		partial := !r.inPaste && isIncompleteKeySequence(r.rawBuf)
-		partialWait := 50 * time.Millisecond
-		if len(r.rawBuf) == 1 && r.rawBuf[0] == 0x1b {
-			partialWait = embeddedLoneEscapeWait
-		}
+		loneEscape := partial && len(r.rawBuf) == 1
 		r.mu.Unlock()
 		if routeErr != nil {
 			return 0, routeErr
@@ -443,8 +454,28 @@ func (r *SessionInputRouter) Read(p []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if partial && !pollFdReady(int(r.File.Fd()), partialWait) {
+		if !partial {
+			continue
+		}
+		fd := int(r.File.Fd())
+		remaining := 50 * time.Millisecond
+		if loneEscape {
+			if pollFdReady(fd, embeddedLoneEscapeWait) {
+				continue
+			}
+			remaining -= embeddedLoneEscapeWait
 			r.mu.Lock()
+			if r.queue == readQueue {
+				r.delayedEscape = true
+			}
+			r.mu.Unlock()
+		}
+		if !pollFdReady(fd, remaining) {
+			r.mu.Lock()
+			if r.queue != readQueue {
+				r.mu.Unlock()
+				continue
+			}
 			toDashboard, routeErr = r.routeToQueueLocked(true)
 			if routeErr != nil && r.queue != nil {
 				r.failed = make(chan struct{})
@@ -532,12 +563,23 @@ func completeDashboardRunes(p []byte) bool {
 // A cancellation token may deactivate the generation during parsing; in that
 // case its unsent prefix is deliberately discarded with the remaining queue.
 func (r *SessionInputRouter) routeToQueueLocked(final bool) ([]byte, error) {
+	// A delayed prefix with no final byte is two ordinary keys.
+	split := final && r.delayedEscape && (bytes.Equal(r.rawBuf, []byte("\x1bO")) || bytes.Equal(r.rawBuf, []byte("\x1b[")))
+	if final {
+		r.delayedEscape = false
+	}
 	dashboard, child := r.routeEmbeddedLocked(final)
 	if !r.active || len(child) == 0 {
 		return dashboard, nil
 	}
 	if r.queue == nil {
 		return dashboard, errors.New("embedded input has no generation writer")
+	}
+	if split && len(child) == 2 && child[0] == 0x1b {
+		if _, err := r.queue.Write(child[:1]); err != nil {
+			return dashboard, err
+		}
+		child = child[1:]
 	}
 	_, err := r.queue.Write(child)
 	return dashboard, err
@@ -744,12 +786,8 @@ func couldBeSidebarTogglePrefix(data []byte) bool {
 	return false
 }
 
-// embeddedLoneEscapeWait is how long a lone ESC bound for the pane waits for
-// the rest of a key sequence. A terminal writes a whole sequence at once, so
-// its next byte is already readable; a byte that comes later is the next
-// keystroke, which tmux (escape-time 10) would split from the Escape itself.
-// Holding longer sends both in one write, and tmux reads Esc then b as Alt+B,
-// so vim-style editors lose the Escape (#3752).
+// Distinguish a fast Alt chord from Escape followed by ordinary text.
+// Structured keys keep the full 50 ms continuation window.
 const embeddedLoneEscapeWait = 10 * time.Millisecond
 
 // maxHeldCSIBytes bounds how long an unterminated CSI may wait for its final
@@ -875,7 +913,7 @@ func (q *sessionInputQueue) Write(p []byte) (int, error) {
 	}
 	// Coalesce the byte-at-a-time raw reader's pending input into bounded
 	// chunks. A chunk in flight has already left this slice and is immutable.
-	if last := len(q.chunks) - 1; last >= 0 && len(q.chunks[last])+len(p) <= 4096 {
+	if last := len(q.chunks) - 1; last >= 0 && !standaloneEscapeChunk(p) && !standaloneEscapeChunk(q.chunks[last]) && len(q.chunks[last])+len(p) <= 4096 {
 		q.chunks[last] = append(q.chunks[last], p...)
 	} else {
 		q.chunks = append(q.chunks, append([]byte(nil), p...))
@@ -927,6 +965,8 @@ func (q *sessionInputQueue) result() error {
 	return q.err
 }
 
+func standaloneEscapeChunk(p []byte) bool { return len(p) == 1 && p[0] == 0x1b }
+
 func (q *sessionInputQueue) drain(w io.Writer) {
 	for {
 		select {
@@ -941,6 +981,7 @@ func (q *sessionInputQueue) drain(w io.Writer) {
 				break
 			}
 			p := q.chunks[0]
+			escape := standaloneEscapeChunk(p)
 			q.chunks[0] = nil
 			q.chunks = q.chunks[1:]
 			q.mu.Unlock()
@@ -966,6 +1007,15 @@ func (q *sessionInputQueue) drain(w io.Writer) {
 				}
 				q.mu.Unlock()
 				p = p[n:]
+			}
+			// Different writes alone can still arrive together in the PTY.
+			// Allow tmux's 10 ms escape timer to expire before the next key.
+			if escape {
+				select {
+				case <-q.ctx.Done():
+					return
+				case <-time.After(15 * time.Millisecond):
+				}
 			}
 		}
 	}
