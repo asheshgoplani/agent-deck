@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/asheshgoplani/agent-deck/internal/docker"
 )
 
 // Transfer only to a managed sandbox name, never an option or a container ID.
@@ -97,10 +98,12 @@ func (i *Instance) stageRemoteCodexIdentity(container, mode string) error {
 		args := append(sessionSSHConnOpts(), "-T", "--", i.SSHHost, receiver)
 		cmd = exec.CommandContext(ctx, "ssh", args...)
 	} else {
-		if !codexSandboxName.MatchString(container) {
+		// Bind the transfer to this session even if another managed name was supplied.
+		name := docker.GenerateName(i.ID, i.Title)
+		if name != container || !codexSandboxName.MatchString(name) {
 			return fmt.Errorf("invalid container for Codex identity")
 		}
-		cmd = exec.CommandContext(ctx, "docker", "exec", "-i", container, "bash", "-c", script)
+		cmd = exec.CommandContext(ctx, "docker", "exec", "-i", name, "bash", "-c", script)
 	}
 	cmd.Stdin = strings.NewReader(fmt.Sprintf("%s\x00%d\x00", dir, len(text)) + text)
 	cmd.WaitDelay = time.Second

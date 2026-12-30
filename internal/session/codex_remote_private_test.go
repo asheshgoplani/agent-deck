@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asheshgoplani/agent-deck/internal/docker"
 	"github.com/stretchr/testify/require"
 )
 
@@ -60,7 +61,7 @@ func TestRemoteCodexPrivateSandbox(t *testing.T) {
 	i.Sandbox = &SandboxConfig{Enabled: true, Image: "img"}
 	i.ID = filepath.Base(t.TempDir()) + "-" + filepath.Base(filepath.Dir(bin))
 	require.True(t, strings.HasPrefix(i.remoteCodexDir(), "/tmp/agent-deck-"))
-	require.NoError(t, i.stageRemoteCodexIdentity("agent-deck-test", "private"))
+	require.NoError(t, i.stageRemoteCodexIdentity(docker.GenerateName(i.ID, i.Title), "private"))
 	cmd := sandboxCodexLaunch(t, i)
 	require.NotContains(t, cmd, codexPointerRoleMarker)
 	r := runLaunch(t, cmd, record, t.TempDir())
@@ -143,13 +144,13 @@ func TestRemoteCodexTransferProtocol(t *testing.T) {
 		t.Run(transport, func(t *testing.T) {
 			bin := remoteTestEnv(t)
 			i := sshIdentityInstance("codex", "worker")
+			i.ID = "fixture-path-123"
 			container := ""
 			if transport == "docker" {
 				i.SSHHost = ""
 				i.Sandbox = &SandboxConfig{Enabled: true, Image: "fixture"}
-				container = "agent-deck-test"
+				container = docker.GenerateName(i.ID, i.Title)
 			}
-			i.ID = "fixture-path-123"
 			i.InstructionsFiles = []string{writeInstructions(t, t.TempDir(), "role.md", "fixture-private-text\n")}
 			dir := t.TempDir()
 			t.Setenv("TRANSFER_RECORD", dir)
@@ -158,7 +159,7 @@ printf '%s\n' "$@" > "$TRANSFER_RECORD/argv"
 cat > "$TRANSFER_RECORD/input"
 `), 0700))
 			if transport == "docker" {
-				for _, bad := range []string{"-t", "other", "agent-deck-test/other"} {
+				for _, bad := range []string{"-t", "other", "agent-deck-test/other", "agent-deck-other-session"} {
 					require.ErrorContains(t, i.stageRemoteCodexIdentity(bad, "private"), "invalid container")
 				}
 				require.NoFileExists(t, filepath.Join(dir, "argv"))
@@ -171,7 +172,8 @@ cat > "$TRANSFER_RECORD/input"
 			require.NotContains(t, string(args), i.ID)
 			require.Contains(t, string(data), i.ID)
 			require.Contains(t, string(data), "fixture-private-text")
-			i.ID = "second-fixture"
+			// Keep the eight-character Docker suffix stable while changing the private path.
+			i.ID = "fixture-second"
 			i.InstructionsFiles = []string{writeInstructions(t, t.TempDir(), "other.md", "other text\n")}
 			require.NoError(t, i.stageRemoteCodexIdentity(container, "private"))
 			again, err := os.ReadFile(filepath.Join(dir, "argv"))
