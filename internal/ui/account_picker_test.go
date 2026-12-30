@@ -367,7 +367,7 @@ func TestEditSessionDialogClearingAccountIsNotASwitch(t *testing.T) {
 	checkClearAccount(t, "")
 }
 func TestEditSessionDialogClearingAccountWarning(t *testing.T) {
-	checkClearAccount(t, "Preserve the running copy before restart, then use session switch-account.")
+	checkClearAccount(t, "History may be incomplete. Stop the session. Back up both histories.")
 }
 func checkClearAccount(t *testing.T, warning string) {
 	t.Helper()

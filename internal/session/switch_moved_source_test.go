@@ -250,3 +250,24 @@ func TestMovedAccountHandoffStores(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, warning, ".bak-")
 }
+
+func TestClaudeHistoryPrefixRecords(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	known := "{\"type\":\"bridge-session\"}\n"
+	unknown := `{"type":"future-record"}`
+	for _, tc := range []struct {
+		left, right string
+		want        bool
+	}{
+		{known + unknown, unknown, true},
+		{unknown, known + unknown, true},
+		{unknown, known, false},
+		{unknown[:len(unknown)-1], unknown, false},
+		{unknown + "\n", known + unknown + "\nmore\n", true},
+	} {
+		require.NoError(t, os.WriteFile(a, []byte(tc.left), 0600))
+		require.NoError(t, os.WriteFile(b, []byte(tc.right), 0600))
+		require.Equal(t, tc.want, claudeHistoryPrefix(a, b), "%q vs %q", tc.left, tc.right)
+	}
+}

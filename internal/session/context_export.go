@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -633,12 +634,52 @@ func runningClaudeCopies(inst *Instance, target, id, wd string, fallback bool) (
 	return live, copies
 }
 
+// claudeHistoryPrefix compares whole records, ignoring exactly what the
+// account copy drops. Keep unknown records and unterminated lines intact.
+func claudeHistoryPrefix(prefix, full string) bool {
+	for _, path := range []string{prefix, full} {
+		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	a, err := os.Open(prefix)
+	if err != nil {
+		return false
+	}
+	defer a.Close()
+	b, err := os.Open(full)
+	if err != nil {
+		return false
+	}
+	defer b.Close()
+	next := func(r *bufio.Reader) ([]byte, error) {
+		for {
+			line, err := r.ReadBytes('\n')
+			if err == io.EOF && len(line) > 0 {
+				err = nil
+			}
+			if err != nil || !isSuppressedConversationRecord(line) {
+				return line, err
+			}
+		}
+	}
+	left, right := bufio.NewReader(a), bufio.NewReader(b)
+	for {
+		want, err := next(left)
+		if err != nil {
+			return err == io.EOF
+		}
+		got, err := next(right)
+		if err != nil || !bytes.Equal(want, got) {
+			return false
+		}
+	}
+}
+
 func coversClaudeHistory(candidate TranscriptCandidate, copies []TranscriptCandidate) bool {
 	for _, other := range copies {
-		if other.SHA256 != candidate.SHA256 {
-			if ok, _ := strictBytePrefix(other.Path, candidate.Path); !ok {
-				return false
-			}
+		if other.SHA256 != candidate.SHA256 && !claudeHistoryPrefix(other.Path, candidate.Path) {
+			return false
 		}
 	}
 	return true
@@ -672,7 +713,7 @@ func ClaudeAccountWarning(inst *Instance) string {
 			return ""
 		}
 	}
-	return fmt.Sprintf("The running conversation in %q may have turns missing from %q. Preserve the running copy before restart, then use session switch-account.", live, target)
+	return fmt.Sprintf("History may be incomplete. Stop the session. Back up both histories. Restore missing turns from %q in %q, then start the session.", live, target)
 }
 
 // MigrateClaudeAccount keeps the normal account edit, including its backup.
@@ -683,12 +724,8 @@ func MigrateClaudeAccount(inst *Instance, src, dst string) (string, string, erro
 	if backup != "" {
 		live := offAccountClaudeDir(inst, src)
 		if live != "" && (sameConfigDir(live, dst) || sharedClaudeProjectsRoot(live, dst) != "") {
-			if ok, _ := strictBytePrefix(backup, path); !ok {
-				a, ea := sha256File(backup)
-				b, eb := sha256File(path)
-				if ea == nil && eb == nil && a != b {
-					return path, fmt.Sprintf("The copy from %q may lack turns from %q. Preserve the backup %q before restart, then use session switch-account.", src, dst, backup), err
-				}
+			if !claudeHistoryPrefix(backup, path) {
+				return path, fmt.Sprintf("History may be incomplete. Stop the session. Back up both histories. The copy from %q may lack turns. Restore missing turns from %q in %q, then start the session.", src, backup, dst), err
 			}
 		}
 	}

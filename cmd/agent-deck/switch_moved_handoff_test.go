@@ -17,7 +17,7 @@ func TestMovedAccountBeforeHandoff(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("live pane process environment")
 	}
-	for _, verb := range []string{"older", "older-json", "clear", "clear-json", "blocked", "missing", "different", "switch-divergent", "switch-dangling", "identical", "extended", "empty", "undo", "undo-later", "undo-empty", "rename", "alias", "switch", "switch-after-set", "switch-extended", "dangling"} {
+	for _, verb := range []string{"strip-set", "strip-undo", "strip-switch", "strip-missing", "strip-unknown", "older", "older-json", "clear", "clear-json", "blocked", "missing", "different", "switch-divergent", "switch-dangling", "identical", "extended", "empty", "undo", "undo-later", "undo-empty", "rename", "alias", "switch", "switch-after-set", "switch-extended", "dangling"} {
 		t.Run(verb, func(t *testing.T) {
 			home := intendedSwitchHome(t)
 			project := filepath.Join(home, "proj")
@@ -36,6 +36,9 @@ func TestMovedAccountBeforeHandoff(t *testing.T) {
 			}
 			first := turn("one")
 			body := first + turn("two")
+			if strings.HasPrefix(verb, "strip-") {
+				body = first + `{"type":"bridge-session"}` + "\n" + `{"type":"history-suppression"}` + "\n" + turn("two")
+			}
 			if verb == "undo-empty" || verb == "empty" {
 				body = ""
 			}
@@ -69,6 +72,39 @@ esac
 			personal := filepath.Join(home, ".claude-"+target)
 			config := strings.ReplaceAll(string(b), old, next)
 			want := body
+			if strings.HasPrefix(verb, "strip-") {
+				out, code = cli("session", "set", id, "account", target)
+				require.Zero(t, code, out)
+				if strings.Contains(out, "Warning:") {
+					t.Errorf("unexpected warning: %s", out)
+				}
+				carried, err := os.ReadFile(filepath.Join(personal, "projects", session.ConvertToClaudeDirName(project), sid+".jsonl"))
+				require.NoError(t, err)
+				require.Equal(t, first+turn("two"), string(carried))
+				if verb == "strip-set" {
+					return
+				}
+				if verb == "strip-switch" {
+					out, code = cli("session", "switch", id, "--to-harness", "codex", "--confirm-context-loss", "--no-start")
+					require.Zero(t, code, out)
+					return
+				}
+				if verb == "strip-missing" {
+					write(old, body+turn("three"))
+				}
+				if verb == "strip-unknown" {
+					write(old, body+`{"type":"future-record"}`+"\n")
+				}
+				out, code = cli("session", "set", id, "account", account)
+				require.Zero(t, code, out)
+				if verb == "strip-undo" {
+					require.NotContains(t, out, "Warning:")
+				} else {
+					require.Contains(t, out, "Warning:")
+					require.Contains(t, out, ".bak-")
+				}
+				return
+			}
 			switch verb {
 			case "clear", "clear-json":
 				target = ""
@@ -123,9 +159,9 @@ esac
 				if strings.HasSuffix(verb, "-json") {
 					var result map[string]any
 					require.NoError(t, json.Unmarshal([]byte(stdout), &result))
-					require.Contains(t, result["warning"], "switch-account")
+					require.Contains(t, result["warning"], "Back up both histories")
 				} else if verb == "older" || verb == "missing" || verb == "different" {
-					require.Equal(t, 1, strings.Count(stderr, "switch-account"), out)
+					require.Equal(t, 1, strings.Count(stderr, "Back up both histories"), out)
 					require.NotContains(t, out, "Conversation migrated")
 				}
 			}
@@ -134,15 +170,17 @@ esac
 				require.Zero(t, code, out)
 				require.Contains(t, out, old)
 				require.Contains(t, out, personal)
-				require.Contains(t, out, "restart")
-				require.Contains(t, out, "switch-account")
+				require.Contains(t, out, "Stop the session.")
+				require.Contains(t, out, "then start the session.")
+				require.NotContains(t, out, "switch-account")
+				require.Contains(t, out, "Back up both histories")
 			case "undo-later":
 				require.Zero(t, code, out)
 				backups, err := filepath.Glob(live + ".bak-*")
 				require.NoError(t, err)
 				require.Len(t, backups, 1)
 				require.Contains(t, out, backups[0])
-				require.Contains(t, out, "switch-account")
+				require.Contains(t, out, "Back up both histories")
 				live = backups[0]
 			case "undo":
 				require.Zero(t, code, out)
