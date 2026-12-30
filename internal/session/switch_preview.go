@@ -241,6 +241,39 @@ func PreviewSwitchWithOptions(cfg *UserConfig, inst *Instance, target SwitchPrev
 	if maxBytes <= 0 {
 		maxBytes = DefaultHandoffMaxChars
 	}
+	preview := PreflightSwitch(cfg, inst, target, snapshot)
+	if preview.Refusal == nil && preview.Execution == ExecutionPlanned {
+		targetHarness, targetAccount := preview.TargetHarness, preview.TargetAccount
+		plan, planErr := BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, inst, SwitchPreviewTarget{Harness: targetHarness, Account: targetAccount}, maxBytes, FreshTargetHandoffOptions{
+			CurrentPrompt: opts.CurrentPrompt, IncludeToolOutput: opts.IncludeToolOutput,
+		})
+		if errors.Is(planErr, ErrHandoffBudgetTooSmall) || errors.Is(planErr, ErrNoReadableHandoffConversation) {
+			// Execution fails on both, so the preview must not look switchable.
+			preview.Refusal = &SwitchRefusal{Code: "handoff-unavailable", Message: planErr.Error() + "; nothing was staged, copied or archived"}
+			return preview
+		}
+		if planErr != nil {
+			if canonicalSwitchHarness(inst.Tool) == "antigravity" || targetHarness == "antigravity" {
+				preview.Refusal = &SwitchRefusal{
+					Code:    "context-export-failed",
+					Message: "cross-harness launch plan unavailable: " + planErr.Error(),
+				}
+				return preview
+			}
+			preview.Warnings = append(preview.Warnings, "cross-harness launch plan unavailable: "+planErr.Error())
+		} else {
+			preview.LaunchPlan = plan
+			if canonicalSwitchHarness(inst.Tool) == "antigravity" {
+				preview.Fidelity.Exclusions = append(preview.Fidelity.Exclusions, plan.Fidelity.Exclusions...)
+			}
+		}
+	}
+	return preview
+}
+
+// PreflightSwitch checks the source, target and launcher before dispatch. The
+// executor must consult the journal before requiring a fresh portable export.
+func PreflightSwitch(cfg *UserConfig, inst *Instance, target SwitchPreviewTarget, snapshot *SwitchSourceSnapshot) *SwitchPreview {
 	if inst == nil {
 		return &SwitchPreview{
 			Capability: CapabilityUnsupported,
@@ -419,29 +452,6 @@ func PreviewSwitchWithOptions(cfg *UserConfig, inst *Instance, target SwitchPrev
 					Message: fmt.Sprintf("target harness %q is not on this host's PATH; nothing was staged, copied or archived. Install %q on this host (or fix PATH for agent-deck) and retry.", targetHarness, command),
 				}
 				return preview
-			}
-		}
-		plan, planErr := BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, inst, SwitchPreviewTarget{Harness: targetHarness, Account: targetAccount}, maxBytes, FreshTargetHandoffOptions{
-			CurrentPrompt: opts.CurrentPrompt, IncludeToolOutput: opts.IncludeToolOutput,
-		})
-		if errors.Is(planErr, ErrHandoffBudgetTooSmall) || errors.Is(planErr, ErrNoReadableHandoffConversation) {
-			// Execution fails on both, so the preview must not look switchable.
-			preview.Refusal = &SwitchRefusal{Code: "handoff-unavailable", Message: planErr.Error() + "; nothing was staged, copied or archived"}
-			return preview
-		}
-		if planErr != nil {
-			if canonicalSwitchHarness(inst.Tool) == "antigravity" || targetHarness == "antigravity" {
-				preview.Refusal = &SwitchRefusal{
-					Code:    "context-export-failed",
-					Message: "cross-harness launch plan unavailable: " + planErr.Error(),
-				}
-				return preview
-			}
-			preview.Warnings = append(preview.Warnings, "cross-harness launch plan unavailable: "+planErr.Error())
-		} else {
-			preview.LaunchPlan = plan
-			if canonicalSwitchHarness(inst.Tool) == "antigravity" {
-				preview.Fidelity.Exclusions = append(preview.Fidelity.Exclusions, plan.Fidelity.Exclusions...)
 			}
 		}
 	}
@@ -711,12 +721,12 @@ func refusalForUnsupported(sourceTool, targetHarness string) *SwitchRefusal {
 		if targetHarness == sourceTool || targetHarness == "opencode" || targetHarness == "opencode2" {
 			return &SwitchRefusal{
 				Code:    "unsupported-combination",
-				Message: fmt.Sprintf("no same-harness switch path exists from %q to %q; %s has no native conversation copy/resume switch. Switch to a different supported target (Claude, Codex, or Pi) with a portable handoff instead.", sourceTool, targetHarness, sourceTool),
+				Message: fmt.Sprintf("no same-harness switch path exists from %q to %q; %s has no native conversation copy/resume switch. Switch to a different supported target (Claude, Codex, Pi, or Antigravity) with a portable handoff instead.", sourceTool, targetHarness, sourceTool),
 			}
 		}
 		return &SwitchRefusal{
 			Code:    "unsupported-target",
-			Message: fmt.Sprintf("%q is not a supported switch target: fresh targets are supported for Claude, Codex, and Pi. Switch %s to one of those with a portable handoff instead.", targetHarness, sourceTool),
+			Message: fmt.Sprintf("%q is not a supported switch target: fresh targets are supported for Claude, Codex, Pi, and Antigravity. Switch %s to one of those with a portable handoff instead.", targetHarness, sourceTool),
 		}
 	case targetHarness == "hermes":
 		return &SwitchRefusal{
@@ -726,7 +736,7 @@ func refusalForUnsupported(sourceTool, targetHarness string) *SwitchRefusal {
 	case targetHarness == "gemini" || CanonicalToolName(targetHarness) == "opencode":
 		return &SwitchRefusal{
 			Code:    "unsupported-target",
-			Message: fmt.Sprintf("%q is not a supported switch target yet: fresh targets are supported for Claude, Codex, and Pi.", targetHarness),
+			Message: fmt.Sprintf("%q is not a supported switch target yet: fresh targets are supported for Claude, Codex, Pi, and Antigravity.", targetHarness),
 		}
 	default:
 		return &SwitchRefusal{

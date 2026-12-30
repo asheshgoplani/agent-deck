@@ -5,6 +5,18 @@ import (
 	"testing"
 )
 
+func TestSplitSimple(t *testing.T) {
+	for _, command := range []string{"a&b", "a;b", "a\nb", "a # comment", "a|b", "a>log", "a `b`", `a "$(b)"`} {
+		if _, ok := SplitSimple(command); ok {
+			t.Errorf("accepted shell syntax in %q", command)
+		}
+	}
+	got, ok := SplitSimple(`a '$(b)' "a && b" \>`)
+	if !ok || !reflect.DeepEqual(got, []string{"a", "$(b)", "a && b", ">"}) {
+		t.Fatalf("quoted or escaped literals: %q, %t", got, ok)
+	}
+}
+
 func TestSplit(t *testing.T) {
 	tests := []struct {
 		command string

@@ -13,6 +13,14 @@ import (
 
 const switchAgyID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
+func TestCrossHarnessStoppedAntigravityKeepsJournal(t *testing.T) {
+	journal := &crossHarnessJournal{Launched: true, Target: FreshTargetIdentity{Tool: "antigravity"}}
+	stopped := &Instance{Tool: "antigravity", Status: StatusStopped}
+	if crossHarnessTargetAbandoned(journal, stopped, journal.Target) || !crossHarnessTargetAbandoned(journal, nil, journal.Target) {
+		t.Fatal("only a removed Antigravity target should allow a second delivery")
+	}
+}
+
 func stubSwitchAgyPath(t *testing.T) {
 	t.Helper()
 	old := lookPathHarness

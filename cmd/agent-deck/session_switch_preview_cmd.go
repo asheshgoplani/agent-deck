@@ -170,7 +170,7 @@ func printSwitchPreviewJSON(preview *session.SwitchPreview, maxChars int) {
 		Execution:  string(preview.Execution),
 		Inclusions: preview.Fidelity.Inclusions,
 		Exclusions: preview.Fidelity.Exclusions,
-		LaunchPlan: preview.LaunchPlan,
+		LaunchPlan: preview.LaunchPlan.ForPreview(),
 
 		Warnings: preview.Warnings,
 
@@ -226,11 +226,11 @@ func printSwitchPreviewHuman(preview *session.SwitchPreview, maxChars int) {
 	if preview.Capability == session.CapabilityTranscriptTail {
 		fmt.Printf("  (transcript budget: %d bytes; bytes, not Unicode grapheme clusters)\n", maxChars)
 	}
-	if preview.LaunchPlan != nil {
-		fmt.Printf("Launch plan: fresh %s target %s (executable=%t, ready=%t)\n", preview.LaunchPlan.Target.Tool, preview.LaunchPlan.Target.InstanceID, preview.LaunchPlan.Executable, preview.LaunchPlan.Ready)
-		fmt.Printf("  native launch: %s %s\n", preview.LaunchPlan.NativeCommand, strings.Join(preview.LaunchPlan.NativeArgs, " "))
-		if preview.LaunchPlan.Handoff != nil {
-			fmt.Printf("  handoff: selected %d of %d items; omitted %d (budget %d bytes)\n", preview.LaunchPlan.Handoff.Selected, preview.LaunchPlan.Handoff.Total, preview.LaunchPlan.Handoff.Omitted, preview.LaunchPlan.Handoff.BudgetBytes)
+	if plan := preview.LaunchPlan.ForPreview(); plan != nil {
+		fmt.Printf("Launch plan: fresh %s target %s (executable=%t, ready=%t)\n", plan.Target.Tool, plan.Target.InstanceID, plan.Executable, plan.Ready)
+		fmt.Printf("  native launch: %s %s\n", plan.NativeCommand, strings.Join(plan.NativeArgs, " "))
+		if h := plan.Handoff; h != nil {
+			fmt.Printf("  handoff: selected %d of %d items; omitted %d (budget %d bytes)\n", h.Selected, h.Total, h.Omitted, h.BudgetBytes)
 		}
 		fmt.Println("  The source remains active until the fresh target provides native readiness evidence.")
 	}

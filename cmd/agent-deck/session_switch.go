@@ -78,10 +78,16 @@ func handleSessionSwitch(profile string, args []string) {
 	}
 	target := session.SwitchPreviewTarget{Harness: strings.TrimSpace(*toHarness), Account: strings.TrimSpace(*toAccount)}
 	sourceSnapshot := switchSourceSnapshot(inst, instances)
-	preview := session.PreviewSwitchWithOptions(cfg, inst, target, session.SwitchPreviewOptions{
-		MaxBytes: *maxBytes, CurrentPrompt: *message, IncludeToolOutput: *includeToolOutput,
-	}, &sourceSnapshot)
-	if preview.Refusal != nil && (session.CanonicalSwitchHarnessForUI(inst.Tool) == "antigravity" || preview.TargetHarness == "antigravity") {
+	var preview *session.SwitchPreview
+	if *confirmContextLoss {
+		// The locked executor decides whether to recover or export fresh.
+		preview = session.PreflightSwitch(cfg, inst, target, &sourceSnapshot)
+	} else {
+		preview = session.PreviewSwitchWithOptions(cfg, inst, target, session.SwitchPreviewOptions{
+			MaxBytes: *maxBytes, CurrentPrompt: *message, IncludeToolOutput: *includeToolOutput,
+		}, &sourceSnapshot)
+	}
+	if preview.Refusal != nil {
 		out.Error(fmt.Sprintf("switch refused [%s]: %s", preview.Refusal.Code, preview.Refusal.Message), ErrCodeInvalidOperation)
 		exitCLI(1)
 		return
@@ -103,7 +109,7 @@ func handleSessionSwitch(profile string, args []string) {
 		out.Error("--message and --include-tool-output are only supported for cross-harness transfers with a portable handoff", ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
-	if preview.Refusal == nil && preview.Execution == session.ExecutionPlanned {
+	if preview.Execution == session.ExecutionPlanned {
 		if !*confirmContextLoss {
 			out.Error("cross-harness transfer is lossy; review `session switch-preview` and repeat with --confirm-context-loss", ErrCodeInvalidOperation)
 			exitCLI(1)

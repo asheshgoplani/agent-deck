@@ -15,11 +15,13 @@ readiness.
 | Pi → Codex | `ExportPortableContext` (Pi source) | `codex -C <cwd> <context>` | configured Codex home or default |
 | Gemini → Claude/Codex/Pi | `ExportPortableContext` (Gemini source) | same fresh target shapes | target default or configured account |
 | OpenCode → Claude/Codex/Pi | `ExportPortableContext` (OpenCode legacy JSON storage) | same fresh target shapes | target default or configured account |
+| Antigravity → Claude/Codex/Pi | bounded requests and completed answers | same fresh target shapes | target default or configured account |
+| Claude/Codex/Pi/Gemini/OpenCode → Antigravity | portable handoff | configured `agy` command, then composer delivery | default only |
 
 SQLite-backed OpenCode sessions (`opencode.db`) are refused with an explicit
 error instead of being advertised as supported.
 
-All cross-harness exports use the portable handoff selector: readable
+Sources other than Antigravity use the portable handoff selector: readable
 user/assistant/summary/error turns plus rendered command/file/tool activity
 (inputs, status, exit code); reasoning, attachments, raw tool state, and private
 metadata are omitted. Command/tool output is omitted by default and only
@@ -36,7 +38,7 @@ content lines that resemble frame or role markers are neutralized. Existing
 switches that were launched reuse their staged payload after upgrade and refuse
 a changed continuation request; before launch, a retry exports the source again
 and replaces the staged file. Gemini and OpenCode are sources only; fresh targets
-remain Claude, Codex, and Pi.
+are Claude, Codex, Pi, and Antigravity.
 
 Target IDs are deterministic for the source instance/session, target harness and
 account, so repeated previews describe the same target without reusing the
@@ -63,6 +65,7 @@ returns the matching target instance ID, a fresh native ID, and a ready event.
 | Path | CLI/TUI action | Success claim | Current runtime evidence |
 |---|---|---|---|
 | Claude/Codex/Pi/Gemini/OpenCode → different Claude/Codex/Pi | explicit target picker + loss confirmation creates a distinct target | only on correlated observer evidence | Claude/Codex use fresh per-instance hook evidence; Pi uses a fresh exact native session document; structured handoff acceptance remains pending until the target acts |
+| Antigravity as source or target | same confirmation | only on correlated observer evidence | An Antigravity target needs a fresh live conversation absent from its pre-launch snapshot. |
 | Same-harness Claude account | existing native journal path | existing native verifier only | unresolved findings remain release-blocking |
 | Same-harness Codex account | existing native journal path | existing native verifier only | unresolved findings remain release-blocking |
 | Pi named account | refused | never | Pi has default-account semantics only |

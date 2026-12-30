@@ -19,7 +19,11 @@ func extractHandoffItems(source string, data []byte) ([]handoffItem, error) {
 	case IsCodexCompatible(source):
 		return extractCodexHandoffItems(data), nil
 	case source == "pi":
-		return extractPiHandoffItems(data), nil
+		branch, err := piPersistedBranch(data)
+		if err != nil {
+			return nil, err
+		}
+		return extractPiHandoffItems(branch), nil
 	default:
 		return nil, fmt.Errorf("portable handoff extraction is unsupported for tool %q", source)
 	}
@@ -282,10 +286,10 @@ func handoffOutputLooksError(text string) bool {
 
 // --- Pi JSONL ---------------------------------------------------------------
 
-func extractPiHandoffItems(data []byte) []handoffItem {
+func extractPiHandoffItems(branch [][]byte) []handoffItem {
 	var items []handoffItem
 	pending := make(map[string]int)
-	for _, line := range handoffLines(data) {
+	for _, line := range branch {
 		var rec struct {
 			Type    string `json:"type"`
 			ID      string `json:"id"`

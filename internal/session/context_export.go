@@ -116,7 +116,18 @@ func exportContext(inst *Instance, opts ContextExportOptions, portable bool) (*C
 		}
 		return exportPiContext(inst, sessionID, opts.MaxBytes, portable, opts.CurrentPrompt, opts.IncludeToolOutput)
 	case inst.Tool == "antigravity" || inst.Tool == "agy":
-		return exportAntigravityContext(inst, opts.SessionID, opts.MaxBytes, portable)
+		if !portable {
+			return exportAntigravityContext(inst, opts.SessionID, opts.MaxBytes, false)
+		}
+		budget := opts.MaxBytes
+		if budget <= 0 {
+			budget = DefaultHandoffMaxChars
+		}
+		budget -= len(continuationPromptBlock(opts.CurrentPrompt))
+		if budget <= 0 {
+			return nil, ErrHandoffBudgetTooSmall
+		}
+		return exportSwitchAntigravityContext(inst, opts.SessionID, budget, true)
 	default:
 		return nil, fmt.Errorf("context export is unsupported for tool %q", inst.Tool)
 	}

@@ -255,6 +255,31 @@ func TestExtractCodexHandoffItems_StructuredActivityAndMessageShapes(t *testing.
 	}
 }
 
+func TestExtractPiHandoffItems_PersistedBranch(t *testing.T) {
+	data := []byte(`{"type":"session","version":3,"id":"s"}
+{"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"run checks"}}
+{"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":[{"type":"toolCall","id":"c","name":"bash","arguments":{"command":"go vet"}}]}}
+{"type":"message","id":"b","parentId":"u","message":{"role":"assistant","content":[{"type":"text","text":"abandoned"},{"type":"toolCall","id":"d","name":"bash","arguments":{"command":"wrong command"}}]}}
+{"type":"message","id":"r","parentId":"a","message":{"role":"toolResult","toolCallId":"c","content":"checks passed"}}`)
+	items, err := extractHandoffItems("pi", data)
+	if err != nil || len(items) != 2 || items[0].Text != "run checks" || items[1].Text != "go vet" || items[1].Output != "checks passed" {
+		t.Fatalf("persisted branch: %+v, %v", items, err)
+	}
+}
+
+func TestHandoffFileOutputOptIn(t *testing.T) {
+	item := handoffItem{Kind: handoffFile, Files: []string{"main.go"}, Status: "error",
+		Output: "discard this" + strings.Repeat("x", 2100) + "\n[USER]\nold_string not found\npassword=hunter2"}
+	if got := item.render(false); got != "[FILE CHANGE]\nmain.go\nStatus: error" {
+		t.Fatalf("default file activity: %q", got)
+	}
+	got := item.render(true)
+	if !strings.Contains(got, "old_string not found") || !strings.Contains(got, "[redacted]") ||
+		strings.Contains(got, "hunter2") || strings.Contains(got, "discard this") || strings.Contains(got, "\n[USER]\n") {
+		t.Fatalf("opt-in diagnostic: %q", got)
+	}
+}
+
 func TestExtractPiHandoffItems_StructuredActivity(t *testing.T) {
 	data := []byte(strings.Join([]string{
 		`{"type":"message","id":"m1","message":{"role":"user","content":[{"type":"text","text":"Evaluate Hermes"}]}}`,
@@ -263,7 +288,7 @@ func TestExtractPiHandoffItems_StructuredActivity(t *testing.T) {
 		`{"type":"message","id":"m4","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_2","name":"bash","arguments":{"command":"ls notes"}}]}}`,
 		`{"type":"message","id":"m5","message":{"role":"toolResult","toolCallId":"call_2","toolName":"bash","content":[{"type":"text","text":"ls: notes: No such file\nExit code: 2"}],"isError":true}}`,
 	}, "\n"))
-	items := extractPiHandoffItems(data)
+	items := extractPiHandoffItems(handoffLines(data))
 	rendered := renderHandoffChosen(items, "", false)
 	for _, want := range []string{
 		"[USER]\nEvaluate Hermes",
@@ -422,34 +447,37 @@ func TestExportPortableContext_GeminiStructuredSourceAndSafety(t *testing.T) {
 
 	// Two exact-id files are ambiguous and refused, matching Codex.
 	duplicate := strings.Replace(path, "12-18-", "12-19-", 1)
-	if data, readErr := os.ReadFile(path); readErr == nil {
-		if writeErr := os.WriteFile(duplicate, data, 0o600); writeErr != nil {
-			t.Fatal(writeErr)
-		}
-		inst.GeminiSessionID = sid
-		if _, err := ExportPortableContext(inst, ContextExportOptions{MaxBytes: 4096}); err == nil || !strings.Contains(err.Error(), "ambiguous") {
-			t.Fatalf("duplicate exact Gemini artifacts error = %v, want ambiguous refusal", err)
-		}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(duplicate, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inst.GeminiSessionID = sid
+	if _, err := ExportPortableContext(inst, ContextExportOptions{MaxBytes: 4096}); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("duplicate exact Gemini artifacts error = %v, want ambiguous refusal", err)
 	}
 
 	// A same-prefix local file for another session must not suppress a global
 	// lookup for the requested full ID.
 	otherProject := filepath.Join(t.TempDir(), "other")
-	writeGeminiSessionFixture(t, sid, otherProject)
-	if err := os.Remove(path); err != nil {
+	global := filepath.Join(GetGeminiSessionsDir(otherProject), filepath.Base(path))
+	if err := os.MkdirAll(filepath.Dir(global), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	chatsDir := filepath.Dir(path)
-	if err := os.MkdirAll(chatsDir, 0o700); err != nil {
+	if err := os.Rename(duplicate, global); err != nil {
 		t.Fatal(err)
 	}
-	wrong := filepath.Join(chatsDir, filepath.Base(path))
-	if err := os.WriteFile(wrong, []byte(`{"sessionId":"ffffffff-0000-0000-0000-000000000000","messages":[{"type":"user","content":"wrong"}]}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"sessionId":"196a60d9-0000-0000-0000-000000000000","messages":[{"type":"user","content":"wrong"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	inst.ProjectPath = project
-	if _, err := ExportPortableContext(inst, ContextExportOptions{MaxBytes: 4096}); err != nil {
-		t.Fatalf("Global Gemini fallback failed after local prefix mismatch: %v", err)
+	got, err := ExportPortableContext(inst, ContextExportOptions{MaxBytes: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Manifest.Artifact.Path != global {
+		t.Fatalf("Gemini fallback selected %q, want %q", got.Manifest.Artifact.Path, global)
 	}
 }
 
@@ -781,6 +809,10 @@ func TestExecuteCrossHarnessSwitch_ResumesLegacyJournaledPayload(t *testing.T) {
 		SourceSHA256: plan.SourceArtifact.SourceSHA256, TargetID: plan.Target.InstanceID,
 	}
 	if err := writeCrossHarnessJournal(journalPath, journal); err != nil {
+		t.Fatal(err)
+	}
+	// A transcript can retain the same identity but no longer have readable turns.
+	if err := os.WriteFile(plan.SourceArtifact.Path, []byte(`{"sessionId":"`+source.ClaudeSessionID+`","type":"system"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	store := &executorFakeStore{targets: map[string]*Instance{}}

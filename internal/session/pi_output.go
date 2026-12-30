@@ -4,11 +4,22 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 // parsePiLastAssistantMessage resolves the last persisted branch, not Pi's
 // in-memory leaf pointer, which can change without an appended JSONL entry.
 func parsePiLastAssistantMessage(data []byte) (*ResponseOutput, error) {
+	lines, err := piPersistedBranch(data)
+	if err != nil {
+		return nil, err
+	}
+	return lastPiAssistantMessage(lines)
+}
+
+// piPersistedBranch returns the header and the last persisted leaf's ancestry
+// in conversation order. Legacy linear sessions keep their original ordering.
+func piPersistedBranch(data []byte) ([][]byte, error) {
 	type entry struct {
 		Type     json.RawMessage `json:"type"`
 		ID       json.RawMessage `json:"id"`
@@ -21,7 +32,8 @@ func parsePiLastAssistantMessage(data []byte) (*ResponseOutput, error) {
 	var header entry
 	var tree, malformed, invalidHeader bool
 	headerCount, version := 0, 1
-	for _, line := range bytes.Split(data, []byte{'\n'}) {
+	lines := bytes.Split(data, []byte{'\n'})
+	for _, line := range lines {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
@@ -61,7 +73,7 @@ func parsePiLastAssistantMessage(data []byte) (*ResponseOutput, error) {
 	// Legacy records have no tree identities. Preserve their linear selection
 	// and partial-tail tolerance, but never downgrade a mixed/tree transcript.
 	if !tree && !invalidHeader {
-		return parsePiLastAssistantMessageLinear(data)
+		return lines, nil
 	}
 	if malformed || invalidHeader || headerCount != 1 || version < 2 {
 		return nil, fmt.Errorf("invalid Pi tree transcript: incomplete records or session header")
@@ -88,21 +100,14 @@ func parsePiLastAssistantMessage(data []byte) (*ResponseOutput, error) {
 			return nil, fmt.Errorf("invalid Pi tree parent for %q", id)
 		}
 	}
-	var response *ResponseOutput
+	var branch [][]byte
 	visited := make(map[int]bool)
 	for n := len(entries) - 1; n >= 0; {
 		if visited[n] {
 			return nil, fmt.Errorf("cycle in Pi tree ancestry")
 		}
 		visited[n] = true
-		if response == nil {
-			// Reuse the existing assistant text-block decoder; generic user and
-			// metadata payloads cannot prevent their parent links being followed.
-			if got, err := parsePiLastAssistantMessageLinear(entries[n].raw); err == nil {
-				got.SessionID = sessionID
-				response = got
-			}
-		}
+		branch = append(branch, entries[n].raw)
 		if parents[n] == nil {
 			break
 		}
@@ -112,9 +117,7 @@ func parsePiLastAssistantMessage(data []byte) (*ResponseOutput, error) {
 		}
 		n = parent
 	}
-	// Validate the entire chain before returning even a qualifying leaf reply.
-	if response == nil {
-		return nil, fmt.Errorf("no assistant response found in Pi session")
-	}
-	return response, nil
+	branch = append(branch, header.raw)
+	slices.Reverse(branch)
+	return branch, nil
 }

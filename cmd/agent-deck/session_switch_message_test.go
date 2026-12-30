@@ -30,7 +30,27 @@ func TestSessionSwitch_CLIForwardsContinuationMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out, code := runSessionSwitchPreviewHelper(t, env,
+	cfg, err := session.LoadUserConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Codex.Command = "codex --token private-launcher-argument"
+	if err := session.SaveUserConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range [][]string{nil, {"--json"}} {
+		args := []string{"session", "switch-preview", title, "--to-harness", "codex", "--message", "private-request", "--include-tool-output"}
+		out, code := runSessionSwitchPreviewHelper(t, env, append(args, format...)...)
+		if code != 0 || !strings.Contains(out, "-C") || strings.Contains(out, "private-launcher-argument") || strings.Contains(out, "private-request") {
+			t.Errorf("preview (exit %d): %s", code, out)
+		}
+	}
+	out, code := runSessionSwitchPreviewHelper(t, env, "session", "switch", title, "--to-harness", "codex",
+		"--max-bytes", "100", "--message", "continue", "--confirm-context-loss", "--no-start", "--json")
+	if code == 0 || !strings.Contains(out, "handoff-unavailable") {
+		t.Errorf("missing budget refusal (exit %d): %s", code, out)
+	}
+	out, code = runSessionSwitchPreviewHelper(t, env,
 		"session", "switch", title, "--to-harness", "codex", "--confirm-context-loss",
 		"--no-start", "--message", "NEXT: add the regression test", "--json",
 	)

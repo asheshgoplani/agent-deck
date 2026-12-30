@@ -54,6 +54,10 @@ func exportAntigravityContext(inst *Instance, sessionID string, maxBytes int, po
 		default:
 			return nil
 		}
+		if portable {
+			// Scrub the complete value before a budget cut can remove its key.
+			text = neutralizeHandoffLines(redactHandoffConversation(text))
+		}
 
 		// Keep the newest steps by index, even when a late line belongs
 		// earlier in the conversation. Discard a whole turn only when

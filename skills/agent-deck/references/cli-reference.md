@@ -921,9 +921,9 @@ agent-deck session switch <session> --to-harness codex --confirm-context-loss \
 ```
 
 Same-harness Claude/Codex account switches copy the exact conversation and
-resume natively. Cross-harness moves from Claude, Codex, Pi, Gemini, or OpenCode
+resume natively. Cross-harness moves from Claude, Codex, Pi, Antigravity, Gemini, or OpenCode
 (legacy JSON storage; SQLite-backed OpenCode is refused) to a fresh Claude,
-Codex, or Pi target stage a t3code-style portable handoff: a budgeted selection
+Codex, Pi, or Antigravity target stage a t3code-style portable handoff: a budgeted selection
 prioritizing the latest user/assistant turns, the original request, and
 rendered command/file/tool activity (inputs, status, exit code). Tool output is
 omitted by default; `--include-tool-output` opts into a 2000-byte tail. Common
@@ -933,7 +933,8 @@ refused. Reasoning, attachments and raw tool state are excluded; omitted items
 are referenced by ID and remain in the source transcript. `--max-bytes` bounds
 the whole history payload (default 32000), and `--message` is reserved from that
 budget and appended unchanged (preview uses the same selection without printing
-the request). The source row is archived as superseded by the target
+the request or configured arguments). Pi follows the last persisted branch.
+Antigravity exports only user requests and completed answers. The source row is archived as superseded by the target
 (reversible). The TUI's Edit Session dialog (`Shift+P`) runs the same preview
 and confirmation (without tool output). Remote sessions refuse local switching
 and run the switch on their own host; `--message` and `--include-tool-output`

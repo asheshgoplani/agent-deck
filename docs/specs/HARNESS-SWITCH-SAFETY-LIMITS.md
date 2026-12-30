@@ -7,8 +7,9 @@ referenced by ID. Command/tool output is omitted by default; `--include-tool-out
 opts into a bounded tail with common secret shapes redacted (best-effort, not a
 guarantee). Reasoning traces, attachments, raw tool state, credentials,
 conductor roles, watcher routing, and service ownership are not copied. Sources
-are Claude, Codex, Pi, Gemini, and OpenCode legacy JSON storage (SQLite-backed
-OpenCode sessions are refused); fresh targets are Claude, Codex, and Pi.
+are Claude, Codex, Pi, Antigravity, Gemini, and OpenCode legacy JSON storage (SQLite-backed
+OpenCode sessions are refused); fresh targets are Claude, Codex, Pi, and Antigravity.
+Antigravity sources contribute only user requests and completed answers.
 
 A cross-harness request requires authoritative ownership validation and is refused
 when its source is a managed conductor, a known watcher bridge target, or has

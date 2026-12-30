@@ -156,24 +156,23 @@ func (it handoffItem) render(includeToolOutput bool) string {
 		return "[SUMMARY]\n" + neutralizeHandoffLines(it.Text)
 	case handoffError:
 		return "[ERROR]\n" + neutralizeHandoffLines(redactHandoffSecrets(it.Text))
-	case handoffFile:
-		files := it.Files
-		if len(files) == 0 && it.Text != "" {
-			files = []string{it.Text}
-		}
-		body := "[FILE CHANGE]\n" + neutralizeHandoffLines(strings.Join(files, ", "))
-		if it.Status != "" && it.Status != "completed" && it.Status != "success" {
-			body += "\nStatus: " + neutralizeHandoffLines(it.Status)
-		}
-		return body
-	case handoffTool:
-		name := it.Name
-		if name == "" {
-			name = "tool"
-		}
-		body := "[TOOL " + neutralizeHandoffLines(name) + "]"
-		if it.Text != "" {
-			body += "\n" + neutralizeHandoffLines(redactHandoffSecrets(compactHandoffInput(it.Text, 1000)))
+	case handoffFile, handoffTool:
+		var body string
+		if it.Kind == handoffFile {
+			files := it.Files
+			if len(files) == 0 && it.Text != "" {
+				files = []string{it.Text}
+			}
+			body = "[FILE CHANGE]\n" + neutralizeHandoffLines(strings.Join(files, ", "))
+		} else {
+			name := it.Name
+			if name == "" {
+				name = "tool"
+			}
+			body = "[TOOL " + neutralizeHandoffLines(name) + "]"
+			if it.Text != "" {
+				body += "\n" + neutralizeHandoffLines(redactHandoffSecrets(compactHandoffInput(it.Text, 1000)))
+			}
 		}
 		if it.Status != "" && it.Status != "completed" && it.Status != "success" {
 			body += "\nStatus: " + neutralizeHandoffLines(it.Status)

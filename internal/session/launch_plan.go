@@ -51,8 +51,8 @@ type FreshTargetIdentity struct {
 }
 
 // FreshTargetLaunchPlan is a read-only, plan-only description of how a fresh
-// target could receive an exported context. NativeArgs and Environment use
-// only target-native flags and non-secret account bindings. Prompt contains
+// target could receive an exported context. NativeArgs may contain private
+// configured arguments; use ForPreview before displaying a plan. Prompt contains
 // the bounded transferred context in memory and is deliberately excluded from
 // JSON serialization; callers must not persist it in journals or logs.
 type FreshTargetLaunchPlan struct {
@@ -89,6 +89,34 @@ type FreshTargetLaunchPlan struct {
 	RequestHash string `json:"-"`
 	// journalOperationID pins a recovered plan to its existing journal path.
 	journalOperationID string
+}
+
+// nativeTargetArgs are the flags Agent Deck adds after the configured launcher.
+func (p *FreshTargetLaunchPlan) nativeTargetArgs() []string {
+	switch p.Target.Tool {
+	case "claude":
+		return []string{"--session-id", p.Target.SessionID}
+	case "codex":
+		return []string{"-C", p.Target.ProjectPath}
+	case "pi":
+		return []string{"--session-dir", p.SessionDir, "--name", p.Target.Title}
+	default:
+		return nil
+	}
+}
+
+// ForPreview omits configured arguments without modifying the execution plan.
+func (p *FreshTargetLaunchPlan) ForPreview() *FreshTargetLaunchPlan {
+	if p == nil {
+		return nil
+	}
+	display := *p
+	display.NativeArgs = p.nativeTargetArgs()
+	if usesAntigravityHandoff(p) {
+		// Antigravity stores the entire configured command in NativeCommand.
+		display.NativeCommand, _ = antigravitySwitchExecutable(p.NativeCommand)
+	}
+	return &display
 }
 
 // BuildFreshTargetLaunchPlan constructs a fresh-target launch plan from an
@@ -234,7 +262,6 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 	case "claude":
 		// The caller appends Prompt as the native positional message. Keeping
 		// it out of NativeArgs prevents preview JSON from serializing context.
-		plan.NativeArgs = append(plan.NativeArgs, "--session-id", targetSessionID)
 		if plan.TargetHome != "" {
 			plan.Environment["CLAUDE_CONFIG_DIR"] = plan.TargetHome
 		}
@@ -243,7 +270,6 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		// stable target identity is therefore the Agent Deck target instance;
 		// the native prompt and cwd flags still create a fresh Codex thread.
 		// The caller appends Prompt as Codex's native positional message.
-		plan.NativeArgs = append(plan.NativeArgs, "-C", project)
 		if plan.TargetHome != "" {
 			plan.Environment["CODEX_HOME"] = plan.TargetHome
 		}
@@ -266,10 +292,10 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 		// Pi's supported fresh-session binding is its instance-scoped session
 		// directory. Pi mints the native session header ID; the observer reads
 		// that exact fresh header rather than inventing a --session-id flag.
-		plan.NativeArgs = append(plan.NativeArgs, "--session-dir", plan.SessionDir, "--name", title)
 	default:
 		return nil, fmt.Errorf("unsupported target harness %q", targetHarness)
 	}
+	plan.NativeArgs = append(plan.NativeArgs, plan.nativeTargetArgs()...)
 	return plan, nil
 }
 
@@ -315,19 +341,13 @@ func BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg *UserConfig, inst *Ins
 	// A fresh target may only receive a readable portable projection. Native
 	// ExportContext deliberately remains raw so same-harness account switching
 	// can retain valid metadata-only artifacts.
-	var export *ContextExport
-	var err error
-	if canonicalSwitchHarness(inst.Tool) == "antigravity" {
-		if sessionID == "" {
-			return nil, fmt.Errorf("Antigravity source has no valid bound conversation ID")
-		}
-		export, err = exportSwitchAntigravityContext(inst, sessionID, maxBytes, true)
-	} else {
-		export, err = ExportPortableContext(inst, ContextExportOptions{
-			SessionID: sessionID, MaxBytes: maxBytes,
-			CurrentPrompt: request.CurrentPrompt, IncludeToolOutput: request.IncludeToolOutput,
-		})
+	if canonicalSwitchHarness(inst.Tool) == "antigravity" && sessionID == "" {
+		return nil, fmt.Errorf("Antigravity source has no valid bound conversation ID")
 	}
+	export, err := ExportPortableContext(inst, ContextExportOptions{
+		SessionID: sessionID, MaxBytes: maxBytes,
+		CurrentPrompt: request.CurrentPrompt, IncludeToolOutput: request.IncludeToolOutput,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -370,8 +390,7 @@ func canonicalSwitchHarness(harness string) string {
 }
 
 // canonicalPortableSourceHarness names every harness that can be the source
-// of a portable handoff. Claude, Codex, Pi, Gemini, and OpenCode all have an
-// exact local transcript this package can project into structured items.
+// of a portable handoff, including the source-only harnesses.
 func canonicalPortableSourceHarness(tool string) string {
 	if canonical := canonicalSwitchHarness(tool); canonical != "" {
 		return canonical
@@ -404,9 +423,12 @@ var errTargetCommand = errors.New("configured target command cannot be used for 
 // both are refused.
 func resolveTargetHarnessLauncher(tool string) (targetHarnessLauncher, error) {
 	raw := strings.TrimSpace(GetToolCommand(tool))
-	words, ok := shellwords.Split(raw)
+	words, ok := shellwords.SplitSimple(raw)
 	if !ok || len(words) == 0 {
-		return targetHarnessLauncher{}, fmt.Errorf("%w: cannot parse the %s command %q", errTargetCommand, tool, raw)
+		return targetHarnessLauncher{}, fmt.Errorf("%w: invalid quoting or shell operator in the %s command; use a wrapper script on PATH", errTargetCommand, tool)
+	}
+	if words[0] == "exec" || words[0] == "command" {
+		return targetHarnessLauncher{}, fmt.Errorf("%w: %q is a shell builtin; use an executable or wrapper script on PATH", errTargetCommand, words[0])
 	}
 	if isShellEnvAssignment(words[0]) {
 		return targetHarnessLauncher{}, fmt.Errorf("%w: the %s command sets environment variables before the program; put them in a wrapper script on PATH", errTargetCommand, tool)

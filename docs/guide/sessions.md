@@ -131,9 +131,9 @@ credentials never leave the remote. See
 
 #### Switch a session's harness with a portable handoff
 
-`agent-deck session switch <session> --to-harness <claude|codex|pi> --confirm-context-loss`
-moves a session from Claude, Codex, Pi, Gemini, or OpenCode to a fresh Claude,
-Codex, or Pi target. The target receives a bounded portable handoff built from
+`agent-deck session switch <session> --to-harness <claude|codex|pi|antigravity> --confirm-context-loss`
+moves a session from Claude, Codex, Pi, Antigravity, Gemini, or OpenCode to a fresh
+target. The target receives a bounded portable handoff built from
 the exact source transcript, then supersedes the source row (archived and
 reversible). It never resumes the old provider's native session.
 
@@ -144,7 +144,8 @@ other conversation turns are selected under the `--max-bytes` budget (default
 status; an oversized newest user/assistant turn is truncated and marked
 `[truncated]` rather than dropped, and a transcript with no readable
 conversation is refused. A fixed preamble of about 1 KB comes on top of the
-budget.
+budget. Pi uses the last persisted branch. Antigravity sources transfer only a
+bounded tail of user requests and completed answers.
 
 **What reaches the target's provider:** your and the assistant's messages, the
 text of commands, the inputs of other tool calls (up to 1000 bytes each), the
@@ -158,9 +159,9 @@ guarantee: a secret in another form, in a message or a command, is sent as is.
 Omitted items stay referenced by ID in the source transcript, and
 `--message "<next request>"` reserves room for your next prompt and appends it
 unchanged so the target continues immediately (leading/trailing whitespace is
-preserved). Preview and execution apply the same `--max-bytes`, `--message`,
-and `--include-tool-output` selection, while preview output never prints the
-request text. Omitted history can be recovered from the source transcript or
+preserved). Use `--max-chars` in `switch-preview` for the same byte budget as
+`--max-bytes` in `switch`. Preview omits the request text and configured launcher
+arguments in both human and JSON output. Omitted history can be recovered from the source transcript or
 with `agent-deck recall` when the index is enabled.
 
 ```bash
@@ -177,14 +178,14 @@ different target harness and confirm the loss disclosure (tool output is not
 included from the TUI). Gemini and OpenCode are supported handoff sources;
 OpenCode support covers the legacy JSON storage tree only (SQLite-backed
 OpenCode sessions are refused explicitly). Fresh switch targets are Claude,
-Codex, and Pi. Remote sessions still refuse this locally and switch on their
+Codex, Pi, and Antigravity. Remote sessions still refuse this locally and switch on their
 own host; `--message` and `--include-tool-output` are host-local and are not
 forwarded by `agent-deck remote <name> session switch`.
 
-The switch is refused when the configured command of the target harness is not
-an executable on `PATH` (a shell alias, for example) or starts with `VAR=value`,
-because the handoff could not start it the way a later restart does. Put such a
-command in a wrapper script on `PATH`.
+For Claude, Codex and Pi, configure an executable on `PATH` or a full path.
+Arguments, including quoted literals, are passed to the launcher. Put shell
+operators, redirections, aliases, `exec`, `command` or a leading `VAR=value`
+inside a wrapper script instead.
 
 ### Session naming
 

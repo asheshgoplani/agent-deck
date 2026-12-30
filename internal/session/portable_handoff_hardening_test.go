@@ -14,7 +14,7 @@ import (
 
 func TestHandoffTurnsNeverCarryNestedToolResults(t *testing.T) {
 	blocks := `[{"type":"text","text":"the question"},{"type":"tool_result","content":"LEAKED OUTPUT"},{"type":"web_result","text":"LEAKED OUTPUT"}]`
-	pi := extractPiHandoffItems([]byte(`{"type":"message","id":"u","message":{"role":"user","content":` + blocks + `}}`))
+	pi := extractPiHandoffItems(handoffLines([]byte(`{"type":"message","id":"u","message":{"role":"user","content":` + blocks + `}}`)))
 	gemini, err := extractGeminiHandoffItems([]byte(`{"sessionId":"s","messages":[{"id":"u","type":"user","content":`+blocks+`}]}`), "s")
 	if err != nil {
 		t.Fatal(err)
@@ -166,6 +166,24 @@ func TestPreviewSwitchRefusesUnusableBudget(t *testing.T) {
 	}
 }
 
+func TestAntigravityHandoffReservesRequestAndRedactsBeforeTruncating(t *testing.T) {
+	source, dir := agyTestInstance(t)
+	agyTestWrite(t, agyTestPath(dir, agyTestID, "transcript_full.jsonl"), agyTestUser(0, "password=hunter2"))
+	request := FreshTargetHandoffOptions{CurrentPrompt: "continue"}
+	target := SwitchPreviewTarget{Harness: "codex"}
+	budget := len(continuationPromptBlock(request.CurrentPrompt))
+	if _, err := BuildFreshTargetLaunchPlanForInstanceWithOptions(nil, source, target, budget, request); !errors.Is(err, ErrHandoffBudgetTooSmall) {
+		t.Fatalf("budget exhausted by request: %v", err)
+	}
+	plan, err := BuildFreshTargetLaunchPlanForInstanceWithOptions(nil, source, target, budget+10, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.PayloadBytes > 10 || !strings.Contains(string(plan.Prompt), "[redacted]") || strings.Contains(string(plan.Prompt), "hunter2") {
+		t.Fatalf("unexpected Antigravity handoff: %s", plan.Prompt)
+	}
+}
+
 func TestPlanCommandKeepsTrailingNewlinesOfTheRequest(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -304,6 +322,14 @@ func TestTargetLauncherRunsOrRefusesTheConfiguredCommand(t *testing.T) {
 		{"alias", "cdw", "not an executable on PATH"},
 		{"missing wrapper", "my-sandbox-wrapper --readonly --model sonnet", "not an executable on PATH"},
 		{"env prefix", "PATH=/tmp/x LD_PRELOAD=y claude", "environment variables"},
+		{"and", "/opt/claude-wrapper && claude", "shell operator"},
+		{"or", "/opt/claude-wrapper||claude", "shell operator"},
+		{"sequence", "claude;echo done", "shell operator"},
+		{"pipe", "claude | tee log", "shell operator"},
+		{"redirect", "claude 2>>log", "shell operator"},
+		{"input", "claude <file", "shell operator"},
+		{"exec", "exec claude", "shell builtin"},
+		{"command", "command claude", "shell builtin"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, source := seededCrossHarnessExecutorSource(t)
@@ -339,6 +365,63 @@ func TestTargetLauncherRunsOrRefusesTheConfiguredCommand(t *testing.T) {
 			}
 			if row := newCrossHarnessTarget(plan); row.Command != "claude" {
 				t.Fatalf("row command = %q, want the harness name so restarts resolve the configured command", row.Command)
+			}
+		})
+	}
+}
+
+func TestExecuteCrossHarnessSwitch_ConfiguredLauncher(t *testing.T) {
+	for _, name := range []string{"codexw", "codex"} {
+		t.Run(name, func(t *testing.T) {
+			cfg, source := seededCrossHarnessExecutorSource(t)
+			bin := t.TempDir()
+			path := filepath.Join(bin, name)
+			if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cfg.Codex.Command = path
+			want := "-C\n" + source.ProjectPath + "\n"
+			if name == "codexw" {
+				cfg.Codex.Command = `codexw --fast 'A && B' "a>b" a\|b`
+				want = "--fast\nA && B\na>b\na|b\n" + want
+			}
+			if err := SaveUserConfig(cfg); err != nil {
+				t.Fatal(err)
+			}
+			ClearUserConfigCache()
+			lifecycle := &executorFakeLifecycle{}
+			result, err := ExecuteCrossHarnessSwitch(context.Background(), cfg, source, CrossHarnessSwitchOptions{
+				Target: SwitchPreviewTarget{Harness: "codex", Account: "work"},
+			}, CrossHarnessSwitchDependencies{
+				Store: &executorFakeStore{targets: map[string]*Instance{}}, Lifecycle: lifecycle,
+				Observer: &executorFakeObserver{}, SourceOwnership: executorSourceOwnership(),
+			})
+			if err != nil || lifecycle.calls != 1 {
+				t.Fatalf("switch: %v, launches: %d", err, lifecycle.calls)
+			}
+			plan := lifecycle.plan
+			command, _, err := crossHarnessPlanCommand(result.Target, plan, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := exec.Command("sh", "-c", command).CombinedOutput()
+			if err != nil || !strings.HasPrefix(string(got), want) || !strings.Contains(string(got), "seed context") {
+				t.Fatalf("launch: %v, argv: %q", err, got)
+			}
+			for _, change := range []string{"command", "argument"} {
+				drift := cloneCrossHarnessLaunchPlan(plan)
+				if change == "command" {
+					drift.NativeCommand = "other"
+				} else {
+					drift.NativeArgs[0] = "--other"
+				}
+				if crossHarnessPlanMatchesConfig(cfg, drift) == nil {
+					t.Errorf("accepted changed %s in plan", change)
+				}
+				if _, _, err := crossHarnessPlanCommand(result.Target, drift, ""); err == nil {
+					t.Errorf("accepted changed %s at launch", change)
+				}
 			}
 		})
 	}
