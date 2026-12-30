@@ -1105,6 +1105,13 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		g.own = newOwnText(g.tool, trimmedLines(content), g.patterns, g.message)
 		if g.own != nil {
 			g.own.look = look
+			if g.tool == "pi" {
+				_, _, plain := tmux.PiInputRows(content)
+				g.own.piDivided = !plain
+				if !plain && (strings.ContainsAny(g.message, "│\t") || strings.Count(g.message, "\n") >= 12) {
+					return false, refuse(false, "cannot verify this message in a divided Pi input box")
+				}
+			}
 		}
 	}
 	if stage == stageEnter {

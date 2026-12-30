@@ -17,6 +17,9 @@ var piPasteMarker = regexp.MustCompile(`\[paste#\d+(\+\d+lines|\d+chars)?\]`)
 func piBoxTakes(content string, own *ownText) (ok, pending bool) {
 	rows, scrolled, found := tmux.PiInputRows(content)
 	if !found {
+		return piColumnTakes(content, own)
+	}
+	if own != nil && own.piDivided {
 		return false, false
 	}
 	held := squash(strings.Join(rows, ""))
@@ -46,6 +49,9 @@ func piBoxTakes(content string, own *ownText) (ok, pending bool) {
 // message with a line like the box's border cannot be told from it.
 func piStillHolds(content, want string) bool {
 	rows, _, found := tmux.PiInputRows(content)
+	if !found {
+		rows, found = piColumn(content, true)
+	}
 	held := squash(strings.Join(rows, ""))
 	if !found || held == "" || strings.Contains(want, "────") {
 		return false
@@ -57,6 +63,8 @@ func piStillHolds(content, want string) bool {
 func piRefusal(content string) string {
 	rows, _, found := tmux.PiInputRows(content)
 	switch {
+	case !found && strings.Count(content, "────────│") >= 2:
+		return "not sent: cannot verify an empty divided Pi input box; nothing was typed"
 	case !found:
 		return "not sent: Pi shows no input box, a question may be open in the session; nothing was typed"
 	case hintsAtEnd(rows) > 0 || panelFound(rows):
