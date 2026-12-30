@@ -14,7 +14,6 @@ func TestClaudeMultilineDuringUpdates(t *testing.T) {
 		{"cursor", before, strings.Replace(after, "second", "second ", 1), "first\nsecond"},
 		{"trailing space", before, after, "first \nsecond"},
 		{"last space", before, after, "first\nsecond "},
-		{"busy", "✻ Thinking…\n" + before, "✽ Thinking…\n" + after, "first\nsecond"},
 		{"clock", clock(before, "  09:24:12"), clock(after, "  09:24:16"), "first\nsecond"},
 		{"wide", before, strings.NewReplacer("first", "中文", "second", "日本語\n  続き ").Replace(after), "中文\n日本語続き"},
 	} {
@@ -48,5 +47,23 @@ func TestClaudeEditorDraftLines(t *testing.T) {
 		if match, _ := claudeEditorDraft(strings.Split(body, "\n"), "first\nsecond"); match {
 			t.Errorf("matched %q", body)
 		}
+	}
+}
+
+func TestClaudeRunningTurn(t *testing.T) {
+	b, a := read3840(t, "empty.txt"), read3840(t, "typed.txt")
+	for _, busy := range []string{"✽ Thinking…", "· Crunching… ", "* Reading…", "  esc to interrupt", "  Waiting for permission…"} {
+		if _, k, e := submit3840(t, GateClaude, b, busy+"\n"+a, "first\nsecond"); k != 0 || e == nil {
+			t.Errorf("submitted during %q", busy)
+		}
+	}
+}
+
+func TestClaudeFoldedMessageAfterEditorHint(t *testing.T) {
+	old := "     ctrl+g to edit in Vim\n"
+	before := old + "✽ Thinking…\n" + read3840(t, "empty.txt")
+	after := old + "✻ Thinking…\n" + strings.Replace(read3840(t, "empty.txt"), "❯ ", "❯ [Pasted text #1 +1 line]", 1)
+	if n, k, e := submit3840(t, GateClaude, before, after, strings.Repeat("read this ", 90)+"\nsecond"); n != 1 || k != 1 || e != nil {
+		t.Fatalf("paste=%d enter=%d err=%v", n, k, e)
 	}
 }

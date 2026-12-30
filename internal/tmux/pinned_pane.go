@@ -19,6 +19,8 @@ import (
 type PinnedPane struct {
 	s  *Session
 	id string
+
+	mark string
 }
 
 // PinPane resolves the pane the session's target points at right now and
@@ -81,7 +83,7 @@ func (p *PinnedPane) GetStatus() (string, error) { return p.s.GetStatus() }
 // and the Enter), after any transport preparation such as staging the
 // paste buffer.
 func (p *PinnedPane) SendKeysAndEnterCheckedGuarded(keys string, capture func() (string, error), check PostPasteCheck, before func() error) error {
-	return p.s.sendKeysAndEnterCheckedToTarget(p.id, keys, capture, check, before, p.s.submitKeyForSend())
+	return p.s.sendWithSubmit(p.id, keys, capture, check, before, p.submit)
 }
 
 // SendEnterChecked presses Enter in the pinned pane; before runs
@@ -93,7 +95,7 @@ func (p *PinnedPane) SendEnterChecked(before func() error) error {
 	if err := beforeKeyBatch(before); err != nil {
 		return err
 	}
-	return p.s.pressKeyOnTarget(p.id, p.s.submitKeyForSend())
+	return p.submit(p.id)
 }
 
 // SendKeysChunkedChecked types content into the pinned pane without
@@ -110,4 +112,30 @@ func (p *PinnedPane) SendCtrlCChecked(before func() error) error {
 	p.s.invalidateCache()
 	defer p.s.invalidateAfterSend()
 	return runSendKeysBounded(p.s.tmuxCmd("send-keys", "-t", p.id, "C-c"))
+}
+
+func (p *PinnedPane) submit(target string) error {
+	key := p.s.submitKeyForSend()
+	if p.mark == "" {
+		return p.s.pressKeyOnTarget(target, key)
+	}
+	if !numericPaneID.MatchString(target) || target != p.id || key != "Enter" {
+		return ErrClaudeChanged
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	p.s.invalidateCache()
+	defer p.s.invalidateAfterSend()
+	out, err := commandOutput(p.s.tmuxCmdContext(ctx, "if-shell", "-F", "-t", target, "#{==:"+claudeMark+","+p.mark+"}", "send-keys -t "+target+" Enter ; display-message -p sent", "display-message -p held"))
+	if err != nil {
+		return err
+	}
+	switch strings.TrimSpace(string(out)) {
+	case "sent":
+		return nil
+	case "held":
+		return ErrClaudeChanged
+	default:
+		return errors.New("unclear tmux reply after Claude submit")
+	}
 }

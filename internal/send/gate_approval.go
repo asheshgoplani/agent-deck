@@ -110,7 +110,14 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 		return reason, blocked
 	}
 	if !editorHint.MatchString(strings.TrimRight(lines[i-2], " ")) {
-		if newEditorHint(lines[:i-1], own.claudeFrame[:own.row-1]) {
+		// Claude folds large pastes into one chip. In that case the
+		// editor hint can only be in the transcript. A changing spinner
+		// below it does not turn the chip into a selection.
+		before := own.claudeFrame[:own.row-1]
+		above := lines[:i-1]
+		chip := reg.end == i && strings.HasPrefix(lines[i], "❯\u00a0") &&
+			pasteChipRe.MatchString(strings.TrimSpace(strings.TrimPrefix(lines[i], "❯\u00a0")))
+		if newEditorHint(above, before) && (!chip || newClaudeQuestion(above, before)) {
 			return "a displaced Claude editor hint", true
 		}
 		return reason, blocked
@@ -124,15 +131,51 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 	if !blocked {
 		return reason, false
 	}
+	if !claudeIdle(lines) || claudeAnswersOnly(own.text) || claudeQuestionVisible(lines[:i-2]) {
+		return reason, true
+	}
 	if whole, partial := own.claudeEditorHint(lines, reg, i); partial {
 		return claudeEchoPending, true
 	} else if !whole {
 		return reason, true
 	}
+	own.hintReason = reason
+	own.hintRow = i - 1
+	own.hintWidth = utf8.RuneCountInString(lines[i-1])
 	for j := i; j <= reg.end; j++ {
 		ours[j] = true
 	}
 	return panelInRows(lines[reg.start:], ours[reg.start:], mode)
+}
+
+// The compact running-turn spinner can appear without the interrupt footer.
+var claudeActive = regexp.MustCompile(`(?im)^ *(?:[·*✢✳✶✻✽] +[^\n]*…|waiting for permission)|(?:esc|ctrl\+c) to interrupt`)
+
+func claudeIdle(lines []string) bool {
+	return !claudeActive.MatchString(strings.Join(lines, "\n"))
+}
+
+// Claude can keep the draft and draw a question above its editor.
+func claudeQuestionVisible(rows []string) bool {
+	for _, row := range rows {
+		row = strings.ToLower(strings.TrimSpace(row))
+		if strings.HasPrefix(row, "ask · ") || strings.Contains(row, "send or clear your message") || strings.Contains(row, "enter to select") || strings.Contains(row, "enter to confirm") || strings.Contains(row, "esc to cancel") || strings.Contains(row, "↵ confirm") || strings.Contains(row, "↑↓ select") || strings.Contains(row, "esc cancel") {
+			return true
+		}
+	}
+	return false
+}
+
+// A list of answers is not evidence that Claude is editing a draft.
+var claudeAnswer = regexp.MustCompile(`(?i)^(?:[0-9]+[.)]\s*)?(?:[0-9]+[.)]?|y|n|yes|no|ok|always allow|allow|deny|approve|reject|accept|cancel|continue|proceed|skip|other)(?:,?\s+(?:always|once|all|cancel|allow once|this time|for this session|(?:and )?don['’]t ask again))?$`)
+
+func claudeAnswersOnly(text string) bool {
+	for line := range strings.SplitSeq(text, "\n") {
+		if line = strings.TrimRight(strings.TrimSpace(line), ".,;:?!…。！？"); line != "" && !claudeAnswer.MatchString(line) {
+			return false
+		}
+	}
+	return true
 }
 
 // region is a tool's live input surface in a pane's rows.
@@ -486,10 +529,12 @@ type ownText struct {
 	// in the frame the first batch was judged on. The text may be ours only
 	// while the rows above the input row are still those rows: a panel drawn
 	// in place of the composer changes them.
-	claudeFrame []string // original Claude pane for its multiline editor hint
-	above       []string
-	row         int
-	lines       int // the message's line breaks: how far a paste can scroll it
+	hintReason         string
+	hintRow, hintWidth int
+	claudeFrame        []string // original Claude pane for its multiline editor hint
+	above              []string
+	row                int
+	lines              int // the message's line breaks: how far a paste can scroll it
 	// footer is the last row under Antigravity's composer in that frame, or
 	// the first under Gemini's box.
 	footer string

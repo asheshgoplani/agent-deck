@@ -1025,6 +1025,10 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		}
 	}
 	var ok bool
+	if g.own != nil {
+		g.own.hintReason = ""
+		g.own.hintRow = 0
+	}
 	ok, pending = g.allows(raw, content, stage)
 	ompWhy := ""
 	if g.tool == "omp" {
@@ -1108,6 +1112,9 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		if g.own != nil {
 			g.own.look = look
 		}
+	}
+	if p, ok := t.(*tmux.PinnedPane); ok && g.tool == GateClaude && g.own != nil && (stage == stageEnter || stage == stageBareEnter) {
+		p.ExpectClaudeEditor(g.own.hintWidth, strings.Count(raw, "\n"), g.own.hintRow)
 	}
 	if stage == stageEnter {
 		g.boxHeld = boxHoldsOwn(g.tool, trimmedLines(content), g.ownText()) || g.tool == "omp" || g.hermes || g.kimiKeys() // their own rules have seen it
@@ -1388,6 +1395,7 @@ func (g *GatedPane) SendKeysAndEnterCheckedGuarded(keys string, callerCapture fu
 	if err != nil {
 		return err
 	}
+	t = g.guardSubmit(t)
 	closed := closeNameList(g.tool, keys)
 	needsFrame := g.tool == GateClaude && closed != keys
 	if needsFrame {
@@ -1454,7 +1462,7 @@ func (g *GatedPane) SendKeysAndEnterCheckedGuarded(keys string, callerCapture fu
 			return err
 		}
 	}
-	return t.SendKeysAndEnterCheckedGuarded(pieces[typed], capture, afterPaste, hook)
+	return g.submitResult(t.SendKeysAndEnterCheckedGuarded(pieces[typed], capture, afterPaste, hook))
 }
 
 // expectPieces sets what Crush's box must hold before the next key: the pieces
@@ -1496,6 +1504,27 @@ func (g *GatedPane) SendEnterLast(last func() error) error {
 	})
 }
 
+func (g *GatedPane) guardSubmit(t gatedTransport) gatedTransport {
+	if p, ok := t.(*tmux.PinnedPane); ok && g.tool == GateClaude {
+		return p.GuardClaude()
+	}
+	return t
+}
+
+func (g *GatedPane) submitResult(err error) error {
+	if errors.Is(err, tmux.ErrClaudeChanged) {
+		g.noteEnter(false)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		why := err.Error()
+		if g.own != nil && g.own.hintReason != "" {
+			why = fmt.Sprintf("a question is open in the session: interactive menu open before Enter (%s at the input surface)", g.own.hintReason)
+		}
+		return &InputBoundaryError{Typed: g.typed > 0, Menu: true, Reason: why}
+	}
+	return err
+}
+
 // bareEnter presses Enter once allowed lets it out.
 func (g *GatedPane) bareEnter(allowed func(gatedTransport) error) error {
 	t, err := g.transport()
@@ -1505,11 +1534,12 @@ func (g *GatedPane) bareEnter(allowed func(gatedTransport) error) error {
 	if err := g.oneEnter(""); err != nil {
 		return err
 	}
-	return t.SendEnterChecked(func() error {
+	t = g.guardSubmit(t)
+	return g.submitResult(t.SendEnterChecked(func() error {
 		err := allowed(t)
 		g.noteEnter(err == nil)
 		return err
-	})
+	}))
 }
 
 // SendKeysChunked types content without pressing Enter (a draft), gated
