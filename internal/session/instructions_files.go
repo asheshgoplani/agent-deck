@@ -258,6 +258,8 @@ func (i *Instance) codexBudgetExisting() string {
 func (i *Instance) spawnBudget() identityBudget {
 	codex := i != nil && IsCodexCompatible(i.Tool)
 	switch {
+	case i.RemoteCodexIdentityFile():
+		return budgetFile
 	case i.identityRunsElsewhere() && codex:
 		return budgetRemoteCodex
 	case i.identityRunsElsewhere():

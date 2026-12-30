@@ -805,7 +805,8 @@ type Instance struct {
 	// envPrelude is the last prefix buildEnvSourceCommand returned, so
 	// wrapExitToShell skips an exec in it (init_script) and strips the
 	// agent's launcher instead (issue #3767).
-	envPrelude string
+	envPrelude         string
+	remoteIdentityMode string // generated export for this launch, cleared alongside envPrelude
 
 	// Hook-based status detection (set by StatusFileWatcher from Claude Code hooks)
 	hookStatus    string // running, idle, waiting, dead (empty = no hook data)

@@ -519,7 +519,7 @@ agent-deck session primer my-project --json
 
 When the session has instruction files (`--instructions-file`), the text includes their section and the output lists each file with its state: `ok` (in the block), `unreadable` (missing, not a regular file, not UTF-8 text) or `not_delivered` (over the per-file cap or the inline budget, so a pointer line stands in for it, or context level `none`), with a `reason`; `--json` has them as `instructions_files: [{"path","state","reason"}]` (also in `session show --json`).
 
-`--json` adds `skip_reason` when the level is `none`; SSH/sandboxed sessions inject like local ones (the block travels inline in the launch command `delivery` says so and `identity_file` is empty). Against an older remote (`agent-deck remote <r> session primer`) that predates this command, the controller prints a one-line "remote does not support 'session primer'" message instead of forwarding raw stderr.
+`--json` adds `skip_reason` when the level is `none`; SSH/sandboxed sessions inject like local ones (`delivery` identifies inline or private stdin transfer and `identity_file` is empty). Against an older remote (`agent-deck remote <r> session primer`) that predates this command, the controller prints a one-line "remote does not support 'session primer'" message instead of forwarding raw stderr.
 
 ### session set
 

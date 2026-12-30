@@ -162,15 +162,15 @@ func TestCodexIdentityAppend_NoUserTextNoPointer(t *testing.T) {
 	require.Equal(t, inst.BuildIdentityPrompt(), tomlRoundTrip(t, value))
 }
 
-// SSH and sandboxed codex are unchanged: the block reaches the remote side
-// only through the launch command, so a pointer would not keep the text off
-// the local command line.
-func TestCodexIdentityAppend_RemoteUnchanged(t *testing.T) {
+// The private transport must never fall back to the inline printf payload.
+func TestCodexIdentityAppend_RemoteUsesPrivateFile(t *testing.T) {
 	_, inst := codexPointerSetup(t, "")
 	inst.SSHHost = "remote.example"
 	text, ok := inst.identityRemoteText()
-	require.True(t, ok)
-	require.Contains(t, text, codexPointerAppendMarker)
+	require.False(t, ok)
+	require.Empty(t, text)
+	report, _ := inst.InstructionsFilesReport()
+	require.Contains(t, report, codexPointerAppendMarker)
 }
 
 // End to end: a real local codex spawn through tmux. The recorded argv of the

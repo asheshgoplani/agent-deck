@@ -443,13 +443,20 @@ const identityInlineMaxBytes = 8 << 10
 // ok=false when injection is off or the encoded block alone exceeds
 // identityInlineMaxBytes. It writes nothing.
 func (i *Instance) identityRemoteText() (string, bool) {
-	if !i.identityInjectionEnabled() {
+	if !i.identityInjectionEnabled() || i.RemoteCodexIdentityFile() {
 		return "", false
 	}
 	// Instruction files (#3206) are fitted into the inline budget here, file
 	// by file; without them this is BuildContextPromptForLevel(level).
 	level, _ := i.EffectiveContextLevel()
-	text, _ := i.contextBlock(level, i.spawnBudget(), i.codexBudgetExisting())
+	var text string
+	if i.identityRunsElsewhere() && IsCodexCompatible(i.Tool) && !i.inlineSSHIdentity() {
+		// In private mode never re-read operator files here. An unreadable
+		// append file could become readable between the check and render.
+		text = i.buildBaseContextPromptForLevel(level)
+	} else {
+		text, _ = i.contextBlock(level, i.spawnBudget(), i.codexBudgetExisting())
+	}
 	if n := len(identityPrintfArg(text)); n > identityInlineMaxBytes {
 		sessionLog.Warn("identity_remote_block_too_large",
 			slog.String("instance_id", i.ID),
@@ -938,6 +945,9 @@ func (i *Instance) ensureIdentityFile() (dir, file string, ok bool) {
 // piece every tool gets, including custom `--cmd` commands. For SSH and
 // sandboxed spawns it writes the file where the harness runs first.
 func (i *Instance) identityEnvExport() string {
+	if i.RemoteCodexIdentityFile() {
+		return i.remoteCodexExport()
+	}
 	if i.identityRunsElsewhere() {
 		text, ok := i.identityRemoteText()
 		if !ok {
@@ -1041,7 +1051,13 @@ func (i *Instance) withLaunchIdentity(tool, codexHome, prelude, command, suffix 
 // A sandbox mounts this host's codex home, so it merges as a local spawn does.
 func (i *Instance) codexIdentityOverride(codexHome, projectPath string) (string, bool) {
 	var merged, text, file string
-	if i.identityRunsElsewhere() {
+	if i.RemoteCodexIdentityFile() {
+		level, _ := i.EffectiveContextLevel()
+		merged = i.buildBaseContextPromptForLevel(level) + codexIdentityPointerLine("the file named by $"+IdentityFileEnv)
+		if i.IsSSH() {
+			return i.codexRemoteOverrideWithinBudget("", merged)
+		}
+	} else if i.identityRunsElsewhere() {
 		var ok bool
 		text, ok = i.identityRemoteText()
 		if !ok {

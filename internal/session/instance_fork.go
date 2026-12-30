@@ -615,7 +615,7 @@ func (i *Instance) RebuildForkForSandbox(forked *Instance) error {
 	switch {
 	case forked.Tool == "pi":
 		return i.RebuildPiForkCommand(forked)
-	case IsCodexCompatible(forked.Tool) && len(forked.InstructionsFiles) > 0:
+	case IsCodexCompatible(forked.Tool):
 		cmd, err := i.buildCodexForkCommandForTarget(forked, forked.Command)
 		if err != nil {
 			return err

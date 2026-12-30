@@ -2542,7 +2542,7 @@ type LaunchSettings struct {
 	// identity block intact. Disabled when identity injection is off.
 	IdentityAppendFile string `toml:"identity_append_file,omitempty"`
 
-	// CodexIdentityAppend decides how a LOCAL Codex session receives the
+	// CodexIdentityAppend decides how a local or SSH Codex session receives the
 	// identity_append_file text and its per-session instruction files.
 	// Codex takes the identity block only as an inline
 	// -c developer_instructions value, which anyone on the host can read in
@@ -2552,8 +2552,8 @@ type LaunchSettings struct {
 	//     owner-only (0600) identity file, which holds it.
 	//   "inline": the text rides in the -c value, as before (trimmed to the
 	//     8 KiB inline budget).
-	// Any other value reads as "pointer". SSH and sandboxed Codex are not
-	// affected: their block travels in the launch command either way.
+	// Any other value reads as "pointer". Sandboxed Codex always
+	// transfers these files on stdin and uses the pointer.
 	CodexIdentityAppend string `toml:"codex_identity_append,omitempty"`
 }
 
