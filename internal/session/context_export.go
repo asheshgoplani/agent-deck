@@ -680,12 +680,15 @@ func ClaudeAccountWarning(inst *Instance) string {
 func MigrateClaudeAccount(inst *Instance, src, dst string) (string, string, error) {
 	var backup string
 	path, _, err := migrateConversationFromSized(inst, src, dst, &backup)
-	if backup != "" && sameConfigDir(offAccountClaudeDir(inst, src), dst) {
-		if ok, _ := strictBytePrefix(backup, path); !ok {
-			a, ea := sha256File(backup)
-			b, eb := sha256File(path)
-			if ea == nil && eb == nil && a != b {
-				return path, fmt.Sprintf("The copy from %q may lack turns from %q. Preserve the backup %q before restart, then use session switch-account.", src, dst, backup), err
+	if backup != "" {
+		live := offAccountClaudeDir(inst, src)
+		if live != "" && (sameConfigDir(live, dst) || sharedClaudeProjectsRoot(live, dst) != "") {
+			if ok, _ := strictBytePrefix(backup, path); !ok {
+				a, ea := sha256File(backup)
+				b, eb := sha256File(path)
+				if ea == nil && eb == nil && a != b {
+					return path, fmt.Sprintf("The copy from %q may lack turns from %q. Preserve the backup %q before restart, then use session switch-account.", src, dst, backup), err
+				}
 			}
 		}
 	}

@@ -17,7 +17,7 @@ func TestMovedAccountBeforeHandoff(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("live pane process environment")
 	}
-	for _, verb := range []string{"older", "older-json", "missing", "different", "switch-divergent", "switch-dangling", "identical", "extended", "empty", "undo", "undo-later", "undo-empty", "rename", "alias", "switch", "switch-after-set", "switch-extended", "dangling"} {
+	for _, verb := range []string{"older", "older-json", "clear", "clear-json", "blocked", "missing", "different", "switch-divergent", "switch-dangling", "identical", "extended", "empty", "undo", "undo-later", "undo-empty", "rename", "alias", "switch", "switch-after-set", "switch-extended", "dangling"} {
 		t.Run(verb, func(t *testing.T) {
 			home := intendedSwitchHome(t)
 			project := filepath.Join(home, "proj")
@@ -70,6 +70,13 @@ esac
 			config := strings.ReplaceAll(string(b), old, next)
 			want := body
 			switch verb {
+			case "clear", "clear-json":
+				target = ""
+				personal = filepath.Join(home, ".claude")
+				write(next, first)
+			case "blocked":
+				write(next, first)
+				require.NoError(t, os.WriteFile(filepath.Join(personal, "projects"), []byte("blocked"), 0600))
 			case "older", "older-json", "switch":
 				write(next, first)
 			case "different", "switch-divergent":
@@ -104,12 +111,16 @@ esac
 				out, code = cli("session", "switch", id, "--to-harness", "codex", "--confirm-context-loss", "--no-start")
 			} else {
 				args := []string{"session", "set", id, "account", target}
-				if verb == "older-json" {
+				if strings.HasSuffix(verb, "-json") {
 					args = append(args, "--json")
 				}
 				stdout, stderr, status := runAgentDeckEnv(t, home, "", []string{"PATH=" + bin + ":" + os.Getenv("PATH")}, args...)
 				out, code = stdout+stderr, status
-				if verb == "older-json" {
+				if verb == "blocked" {
+					require.Contains(t, stderr, "conversation not migrated")
+					require.Equal(t, 1, strings.Count(stderr, "Warning:"))
+				}
+				if strings.HasSuffix(verb, "-json") {
 					var result map[string]any
 					require.NoError(t, json.Unmarshal([]byte(stdout), &result))
 					require.Contains(t, result["warning"], "switch-account")
@@ -119,7 +130,7 @@ esac
 				}
 			}
 			switch verb {
-			case "older", "older-json", "missing", "different":
+			case "older", "older-json", "clear", "clear-json", "blocked", "missing", "different":
 				require.Zero(t, code, out)
 				require.Contains(t, out, old)
 				require.Contains(t, out, personal)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -242,4 +243,10 @@ func TestMovedAccountHandoffStores(t *testing.T) {
 	require.NoError(t, os.Symlink(filepath.Join(f.home, ".claude-personal", "projects"), filepath.Join(live, "projects")))
 	_, err = ExportPortableContext(inst, ContextExportOptions{})
 	require.NoError(t, err, "shared projects link")
+
+	f.write(t, "work", f.keys[0], keysSID, first)
+	f.write(t, "personal", f.keys[0], keysSID, first+strings.Replace(first, "first", "second", 1))
+	_, warning, err := MigrateClaudeAccount(inst, filepath.Join(f.home, ".claude-work"), filepath.Join(f.home, ".claude-personal"))
+	require.NoError(t, err)
+	require.Contains(t, warning, ".bak-")
 }

@@ -754,13 +754,12 @@ func handleSessionSet(profile string, args []string) {
 		targetDir := session.GetClaudeConfigDirForInstance(inst)
 		migrated, warning, merr := session.MigrateClaudeAccount(inst, preAccountConfigDir, targetDir)
 		historyWarning = warning
+		if merr != nil && !errors.Is(merr, session.ErrNoConversation) {
+			historyWarning = strings.TrimSpace(fmt.Sprintf("account set, but conversation not migrated: %v. %s", merr, warning))
+		}
 		if historyWarning != "" {
 			fmt.Fprintln(os.Stderr, "Warning:", historyWarning)
-		} else if merr != nil {
-			if !errors.Is(merr, session.ErrNoConversation) {
-				fmt.Fprintf(os.Stderr, "Warning: account set, but conversation not migrated: %v\n", merr)
-			}
-		} else if migrated != "" && !quietMode && !*jsonOutput {
+		} else if merr == nil && migrated != "" && !quietMode && !*jsonOutput {
 			fmt.Printf("Conversation migrated to %s\n", migrated)
 		}
 		// A conductor's channel plugin state follows it (link or point only).

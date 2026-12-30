@@ -1253,6 +1253,10 @@ func (h *Home) handleEditPathsDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return h.editSessionKey(msg, session.ClaudeAccountWarning)
+}
+
+func (h *Home) editSessionKey(msg tea.KeyMsg, accountWarning func(*session.Instance) string) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
 		if errMsg := h.editSessionDialog.Validate(); errMsg != "" {
@@ -1443,7 +1447,7 @@ func (h *Home) handleEditSessionDialogKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Named accounts use the transactional switch. Clearing the override
 		// leaves the current pane on its original account until restart.
 		if clearingAccount && instTool == "claude" {
-			if warning := session.ClaudeAccountWarning(inst); warning != "" {
+			if warning := accountWarning(inst); warning != "" {
 				h.setError(errors.New(warning))
 				return h, nil
 			}
