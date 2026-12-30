@@ -2,6 +2,7 @@ package send
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -455,9 +456,10 @@ type ownText struct {
 	// in the frame the first batch was judged on. The text may be ours only
 	// while the rows above the input row are still those rows: a panel drawn
 	// in place of the composer changes them.
-	above []string
-	row   int
-	lines int // the message's line breaks: how far a paste can scroll it
+	claudeFrame []string // original Claude pane for its multiline editor hint
+	above       []string
+	row         int
+	lines       int // the message's line breaks: how far a paste can scroll it
 	// footer is the last row under Antigravity's composer in that frame, or
 	// the first under Gemini's box.
 	footer string
@@ -491,6 +493,9 @@ func newOwnText(tool string, lines []string, patterns *tmux.ResolvedPatterns, me
 		above = append(above, strings.TrimRight(l, " \t\u00a0"))
 	}
 	own := &ownText{want: squash(tmux.MessageText(message)), text: tmux.MessageText(message), above: above, row: row, lines: strings.Count(tmux.MessageText(message), "\n")}
+	if tool == GateClaude && reg.framed && own.lines > 0 {
+		own.claudeFrame = lines
+	}
 	if tool == GateAntigravity {
 		_, _, below, _ := antigravityComposer(lines)
 		own.footer = strings.TrimRight(below[strings.LastIndex(below, "\n")+1:], " \t\u00a0")
@@ -559,7 +564,10 @@ func anyTrue(b []bool) bool {
 // ownBlock is ownMarks for a block that starts on row input.
 func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 	ours := make([]bool, len(lines))
-	if input < 0 || input >= len(lines) || !sameAbove(lines, input, own.above) {
+	if input < 0 || input >= len(lines) {
+		return ours
+	}
+	if !sameAbove(lines, input, own.above) && !own.claudeEditorHint(lines, reg, input) {
 		return ours
 	}
 	if len(own.above) < ownAbove && input != own.row {
@@ -619,6 +627,48 @@ func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 		}
 	}
 	return ours
+}
+
+// Claude 2.1.358 replaces its effort indicator with a right-aligned
+// editor hint on a multiline paste. Require the original frame and
+// surrounding rows and the entire draft, never just matching option labels.
+var editorHint = regexp.MustCompile(`^ +ctrl\+g to edit in [[:alnum:]_.+-]+$`)
+
+func (own *ownText) claudeEditorHint(lines []string, reg region, input int) bool {
+	before := own.claudeFrame
+	if before == nil || !reg.framed || input != reg.input || input < 4 || own.row < 4 || reg.end <= input {
+		return false
+	}
+	hint := strings.TrimRight(lines[input-2], " ")
+	rule := lines[input-1]
+	if rule != before[own.row-1] || !editorHint.MatchString(hint) || utf8.RuneCountInString(hint)+2 != utf8.RuneCountInString(rule) {
+		return false
+	}
+	// Anchor the two rows immediately above the hint. Growing the box can
+	// scroll old rows off the top, but must not insert a question above it.
+	if !slices.Equal(lines[input-4:input-2], before[own.row-4:own.row-2]) {
+		return false
+	}
+	_, bottom := bottomFrame(before)
+	if bottom < 0 || lines[reg.end+1] != before[bottom] {
+		return false
+	}
+	// Shortcuts disappear while editing. No new footer or menu may appear.
+	footer := strings.Join(lines[reg.end+2:], "\n")
+	old := strings.Join(before[bottom+1:], "\n")
+	if footer != old && !strings.HasPrefix(old, footer+" · ") {
+		return false
+	}
+	if !strings.HasPrefix(lines[input], "❯\u00a0") {
+		return false
+	}
+	for _, line := range lines[input+1 : reg.end+1] {
+		if line != "" && !strings.HasPrefix(line, "  ") {
+			return false
+		}
+	}
+	body, ok := ClaudeComposerFullBody(strings.Join(lines, "\n"), nil)
+	return ok && NormalizePromptText(body) == NormalizePromptText(own.text)
 }
 
 // sameAbove: the rows right above row are above (compared without trailing

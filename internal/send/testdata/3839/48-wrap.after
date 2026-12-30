@@ -1,0 +1,9 @@
+
+
+                         ctrl+g to edit in Vim
+────────────────────────────────────────────────
+❯ [agent-deck from:example]
+  this is a line that wraps because it has
+  more than forty-eight columns
+────────────────────────────────────────────────
+  ⏸ manual mode on
