@@ -186,6 +186,15 @@ The same audit notes: "font awesome - we use the fonts which are SIL OFL 1.1,
 the icons are CC 4.0", that the Pomicons author gave consent for its use, and
 that Meslo, as a source font, is Apache 2.0.
 
+Notes on that table:
+- Codicons: Copyright (c) Microsoft Corporation, licensed under the Creative
+  Commons Attribution 4.0 International licence (CC BY 4.0),
+  https://creativecommons.org/licenses/by/4.0/ (source:
+  https://github.com/microsoft/vscode-codicons). The Nerd Fonts patcher
+  rescaled and repositioned these glyphs when it added them to this font.
+- Font Logos (https://github.com/lukas-w/font-logos) is released under The
+  Unlicense, a public domain dedication; "Unlicensed" above means that.
+
 Nerd Fonts LICENSE
 (https://github.com/ryanoasis/nerd-fonts/blob/v2.3.3/LICENSE):
 
