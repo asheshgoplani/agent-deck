@@ -52,7 +52,7 @@ func TestClaudeEditorDraftLines(t *testing.T) {
 
 func TestClaudeRunningTurn(t *testing.T) {
 	b, a := read3840(t, "empty.txt"), read3840(t, "typed.txt")
-	for _, busy := range []string{"✽ Thinking…", "· Crunching… ", "* Reading…", "  esc to interrupt", "  Waiting for permission…"} {
+	for _, busy := range []string{"✽ Thinking…", "· Crunching… ", "* Reading…", "  esc to interrupt", "  Waiting for permission…", "  ✻ Waiting for permission…", "· Working..."} {
 		if _, k, e := submit3840(t, GateClaude, b, busy+"\n"+a, "first\nsecond"); k != 0 || e == nil {
 			t.Errorf("submitted during %q", busy)
 		}

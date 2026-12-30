@@ -149,7 +149,7 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 }
 
 // The compact running-turn spinner can appear without the interrupt footer.
-var claudeActive = regexp.MustCompile(`(?im)^ *(?:[·*✢✳✶✻✽] +[^\n]*…|waiting for permission)|(?:esc|ctrl\+c) to interrupt`)
+var claudeActive = regexp.MustCompile(`(?im)^ *(?:[·*✢✳✶✻✽] +[^\n]*(?:…|[.]{3}))|waiting for permission|(?:esc|ctrl\+c) to interrupt`)
 
 func claudeIdle(lines []string) bool {
 	return !claudeActive.MatchString(strings.Join(lines, "\n"))
@@ -167,7 +167,7 @@ func claudeQuestionVisible(rows []string) bool {
 }
 
 // A list of answers is not evidence that Claude is editing a draft.
-var claudeAnswer = regexp.MustCompile(`(?i)^(?:[0-9]+[.)]\s*)?(?:[0-9]+[.)]?|y|n|yes|no|ok|always allow|allow|deny|approve|reject|accept|cancel|continue|proceed|skip|other)(?:,?\s+(?:always|once|all|cancel|allow once|this time|for this session|(?:and )?don['’]t ask again))?$`)
+var claudeAnswer = regexp.MustCompile(`(?i)^(?:[0-9]+[.)]\s*)?(?:[0-9]+[.)]?|y|n|yes|no|ok|confirm|always(?: allow)?|allow|deny|approve|reject|accept|cancel|continue|proceed|skip|other)(?:,?\s+(?:always|once|all|cancel|allow (?:once|all|for this session)|this time|for this session|(?:and )?don['’]t ask again))?$`)
 
 func claudeAnswersOnly(text string) bool {
 	for line := range strings.SplitSeq(text, "\n") {

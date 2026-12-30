@@ -21,7 +21,7 @@ var ErrClaudeChanged = errors.New("Claude input changed or tmux cannot verify th
 // so check its controls separately, anywhere in the visible pane.
 const claudeMark = "#{pane_id}/#{pane_width}/#{pane_height}/#{pane_in_mode}/#{C/r:^}/" +
 	"#{C/r:^ +ctrl[+]g to edit in }/#{C/r:^❯\u00a0}/" +
-	"#{C/ri:^ *[·*✢✳✶✻✽] +.*…|^ *waiting for permission|(esc|ctrl[+]c) to interrupt|^ *Ask · |send or clear your message|^ *❯ +[0-9]+[.)]|^ +❯[ \u00a0]|^ *(enter to (select|confirm)|esc (to )?cancel|↵ confirm|↑↓ select|↑/↓ to (navigate|select))}"
+	"#{C/ri:^ *[·*✢✳✶✻✽] +.*(…|[.][.][.])|waiting for permission|(esc|ctrl[+]c) to interrupt|^ *Ask · |send or clear your message|^ *❯ +[0-9]+[.)]|^ +❯[ \u00a0]|(^ *| · )(enter to (select|confirm)|esc (to )?cancel|↵ confirm|↑↓ select|↑/↓ to (navigate|select))}"
 
 var numericPaneID = regexp.MustCompile(`^%[0-9]+$`)
 
