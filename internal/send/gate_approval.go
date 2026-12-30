@@ -2,7 +2,7 @@ package send
 
 import (
 	"regexp"
-	"slices"
+
 	"strings"
 	"unicode/utf8"
 
@@ -100,6 +100,24 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 		mode = modeBottom
 	case !reg.delimited:
 		mode = modeLastRows
+	}
+	// A changed Claude box with editor chrome must prove the whole draft,
+	// even if a malformed choice would evade the ordinary panel detector.
+	if own != nil && own.claudeFrame != nil && reg.framed && reg.input >= 2 {
+		i := reg.input
+		if editorHint.MatchString(strings.TrimRight(lines[i-2], " ")) {
+			if !own.claudeEditorHint(lines, reg, i) {
+				return "an unconfirmed Claude editor", true
+			}
+			marks := make([]bool, len(lines))
+			for j := i; j <= reg.end; j++ {
+				marks[j] = true
+			}
+			return panelInRows(lines[reg.start:], marks[reg.start:], mode)
+		}
+		if i >= 3 && editorHint.MatchString(lines[i-3]) {
+			return "a displaced Claude editor hint", true
+		}
 	}
 	ours := ownMarks(lines, reg, own)
 	return panelInRows(lines[reg.start:], ours[reg.start:], mode)
@@ -567,7 +585,7 @@ func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 	if input < 0 || input >= len(lines) {
 		return ours
 	}
-	if !sameAbove(lines, input, own.above) && !own.claudeEditorHint(lines, reg, input) {
+	if !sameAbove(lines, input, own.above) {
 		return ours
 	}
 	if len(own.above) < ownAbove && input != own.row {
@@ -636,7 +654,7 @@ var editorHint = regexp.MustCompile(`^ +ctrl\+g to edit in (VS Code|Sublime Text
 
 func (own *ownText) claudeEditorHint(lines []string, reg region, input int) bool {
 	before := own.claudeFrame
-	if before == nil || !reg.framed || input != reg.input || input < 4 || own.row < 4 || reg.end <= input {
+	if before == nil || !reg.framed || input != reg.input || input < 2 || own.row < 2 || reg.end <= input || reg.end+1 >= len(lines) {
 		return false
 	}
 	hint := strings.TrimRight(lines[input-2], " ")
@@ -644,10 +662,27 @@ func (own *ownText) claudeEditorHint(lines []string, reg region, input int) bool
 	if rule != before[own.row-1] || !editorHint.MatchString(hint) || utf8.RuneCountInString(hint)+2 != utf8.RuneCountInString(rule) {
 		return false
 	}
-	// Anchor the two rows immediately above the hint. Growing the box can
-	// scroll old rows off the top, but must not insert a question above it.
-	if !slices.Equal(lines[input-4:input-2], before[own.row-4:own.row-2]) {
+	// A growing box consumes blank rows, then scrolls the transcript.
+	// All remaining text must still be the same suffix, in order.
+	oldRows := nonBlank(before[:own.row-1])
+	if len(oldRows) > 0 && strings.HasSuffix(strings.TrimSpace(oldRows[len(oldRows)-1]), " · /effort") {
+		oldRows = oldRows[:len(oldRows)-1]
+	}
+	newRows := nonBlank(lines[:input-2])
+	if len(newRows) > len(oldRows) {
 		return false
+	}
+	for i, line := range newRows {
+		previous := oldRows[len(oldRows)-len(newRows)+i]
+		if line == previous {
+			continue
+		}
+		// During startup Claude animates the block-art logo to the left
+		// of its banner. Only the artwork may change, never the text.
+		const logo = " ▐▛█▜▀▝▘▟▙"
+		if i >= 4 || !strings.Contains(strings.Join(newRows[:min(4, len(newRows))], "\n"), "Claude Code v") || strings.TrimLeft(line, logo) != strings.TrimLeft(previous, logo) {
+			return false
+		}
 	}
 	_, bottom := bottomFrame(before)
 	if bottom < 0 || lines[reg.end+1] != before[bottom] {
@@ -659,16 +694,37 @@ func (own *ownText) claudeEditorHint(lines []string, reg region, input int) bool
 	if footer != old && !strings.HasPrefix(old, footer+" · ") {
 		return false
 	}
-	if !strings.HasPrefix(lines[input], "❯\u00a0") {
-		return false
-	}
-	for _, line := range lines[input+1 : reg.end+1] {
-		if line != "" && !strings.HasPrefix(line, "  ") {
+	return claudeDraftMatches(lines[input:reg.end+1], own.text)
+}
+
+// Claude wraps paths mid-word. Only a physical row boundary can account
+// for a missing space or newline. Never normalize the contents of a row.
+func claudeDraftMatches(rows []string, text string) bool {
+	for i, line := range rows {
+		prefix := "  "
+		if i == 0 {
+			prefix = "❯\u00a0"
+		}
+		body, ok := strings.CutPrefix(line, prefix)
+		if !ok && (i == 0 || line != "") {
+			return false
+		}
+		if i > 0 {
+			if text == "" {
+				return false
+			}
+			if text[0] == '\n' || text[0] == ' ' {
+				text = text[1:]
+			} else if body == "" {
+				return false
+			}
+		}
+		text, ok = strings.CutPrefix(text, body)
+		if !ok {
 			return false
 		}
 	}
-	body, ok := ClaudeComposerFullBody(strings.Join(lines, "\n"), nil)
-	return ok && NormalizePromptText(body) == NormalizePromptText(own.text)
+	return text == ""
 }
 
 // sameAbove: the rows right above row are above (compared without trailing

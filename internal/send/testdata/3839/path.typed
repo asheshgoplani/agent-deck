@@ -1,0 +1,12 @@
+
+
+
+
+                         ctrl+g to edit in Vim
+───────────────────────────────────────── test ─
+❯ look at /home/user/averyveryverylongpath/wit
+  houtanyspace/thathastobreak/somewhere/inside
+  /theword/file.go:123
+  and say ok
+────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
