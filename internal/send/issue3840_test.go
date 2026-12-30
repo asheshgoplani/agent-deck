@@ -41,3 +41,54 @@ func TestIssue3840RowBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestIssue3840Echo(t *testing.T) {
+	b, a := read3840(t, "empty.txt"), read3840(t, "typed.txt")
+	msg := "first\nsecond"
+	t.Run("extra blank", func(t *testing.T) {
+		if claudeDraftMatches([]string{"❯\u00a0a", "", "  b", "  c"}, "a b\nc") {
+			t.Fatal("blank consumed a space")
+		}
+	})
+	t.Run("retained space", func(t *testing.T) {
+		if !claudeDraftMatches([]string{"❯\u00a0a", "   next", "  c"}, "a next\nc") {
+			t.Fatal("lost space")
+		}
+	})
+	t.Run("wide title", func(t *testing.T) {
+		title := func(s string) string {
+			return strings.Replace(s, strings.Repeat("─", 100), strings.Repeat("─", 93)+" 项目 ─", 1)
+		}
+		if _, k, e := submit3840(t, GateClaude, title(b), title(a), msg); k != 1 || e != nil {
+			t.Fatalf("enter=%d %v", k, e)
+		}
+	})
+	t.Run("displaced", func(t *testing.T) {
+		panel := strings.Replace(a, "in Vim\n", "in Vim  \nAllow?\n\n", 1)
+		panel = strings.Replace(panel, "  second", "second", 1)
+		if _, k, _ := submit3840(t, GateClaude, b, panel, msg); k != 0 {
+			t.Fatal("entered choice")
+		}
+	})
+	t.Run("repaint", func(t *testing.T) {
+		reads := 0
+		n, k, e := r3Submit(t, r3Family{family: GateClaude}, func(s string) string {
+			if s == "" {
+				return b
+			}
+			reads++
+			if reads < 3 {
+				return strings.Replace(a, "second", "sec", 1)
+			}
+			return a
+		}, msg)
+		if n != 1 || k != 1 || e != nil || reads < 3 {
+			t.Fatalf("paste=%d enter=%d reads=%d %v", n, k, reads, e)
+		}
+	})
+}
+
+func claudeDraftMatches(rows []string, msg string) bool {
+	ok, _ := claudeDraftStatus(rows, msg)
+	return ok
+}

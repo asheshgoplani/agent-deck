@@ -2,9 +2,11 @@ package send
 
 import (
 	"regexp"
-
+	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/mattn/go-runewidth"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
@@ -106,7 +108,9 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 	if own != nil && own.claudeFrame != nil && reg.framed && reg.input >= 2 {
 		i := reg.input
 		if editorHint.MatchString(strings.TrimRight(lines[i-2], " ")) {
-			if !own.claudeEditorHint(lines, reg, i) {
+			if whole, partial := own.claudeEditorHint(lines, reg, i); partial {
+				return claudeEchoPending, true
+			} else if !whole {
 				return "an unconfirmed Claude editor", true
 			}
 			marks := make([]bool, len(lines))
@@ -115,7 +119,7 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 			}
 			return panelInRows(lines[reg.start:], marks[reg.start:], mode)
 		}
-		if i >= 3 && editorHint.MatchString(lines[i-3]) {
+		if newEditorHint(lines[:i-2], own.claudeFrame[:own.row-1]) {
 			return "a displaced Claude editor hint", true
 		}
 	}
@@ -652,15 +656,32 @@ func ownBlock(lines []string, reg region, own *ownText, input int) []bool {
 // surrounding rows and the entire draft, never just matching option labels.
 var editorHint = regexp.MustCompile(`^ +ctrl\+g to edit in (VS Code|Sublime Text|[[:alnum:]_.+-]+)$`)
 
-func (own *ownText) claudeEditorHint(lines []string, reg region, input int) bool {
+const claudeEchoPending = "Claude has shown only the start of the draft"
+
+// An old hint in the transcript is harmless. A new hint separated from
+// the box by a question is not the editor layout we recognize.
+func newEditorHint(rows, before []string) bool {
+	for i := len(rows) - 1; i >= 0; i-- {
+		if editorHint.MatchString(strings.TrimRight(rows[i], " ")) {
+			current, old := nonBlank(rows), nonBlank(before)
+			if len(old) > 0 && strings.HasSuffix(strings.TrimSpace(old[len(old)-1]), " · /effort") {
+				old = old[:len(old)-1]
+			}
+			return len(current) > len(old) || !slices.Equal(current, old[len(old)-len(current):])
+		}
+	}
+	return false
+}
+
+func (own *ownText) claudeEditorHint(lines []string, reg region, input int) (whole, partial bool) {
 	before := own.claudeFrame
 	if before == nil || !reg.framed || input != reg.input || input < 2 || own.row < 2 || reg.end <= input || reg.end+1 >= len(lines) {
-		return false
+		return false, false
 	}
 	hint := strings.TrimRight(lines[input-2], " ")
 	rule := lines[input-1]
-	if rule != before[own.row-1] || !editorHint.MatchString(hint) || utf8.RuneCountInString(hint)+2 != utf8.RuneCountInString(rule) {
-		return false
+	if rule != before[own.row-1] || !editorHint.MatchString(hint) || runewidth.StringWidth(hint)+2 != runewidth.StringWidth(rule) {
+		return false, false
 	}
 	// A growing box consumes blank rows, then scrolls the transcript.
 	// All remaining text must still be the same suffix, in order.
@@ -670,7 +691,7 @@ func (own *ownText) claudeEditorHint(lines []string, reg region, input int) bool
 	}
 	newRows := nonBlank(lines[:input-2])
 	if len(newRows) > len(oldRows) {
-		return false
+		return false, false
 	}
 	for i, line := range newRows {
 		previous := oldRows[len(oldRows)-len(newRows)+i]
@@ -679,27 +700,27 @@ func (own *ownText) claudeEditorHint(lines []string, reg region, input int) bool
 		}
 		// During startup Claude animates the block-art logo to the left
 		// of its banner. Only the artwork may change, never the text.
-		const logo = " ▐▛█▜▀▝▘▟▙"
+		const logo = " ▐▛█▜▀▝▘▟▙▁▄▌▗▂"
 		if i >= 4 || !strings.Contains(strings.Join(newRows[:min(4, len(newRows))], "\n"), "Claude Code v") || strings.TrimLeft(line, logo) != strings.TrimLeft(previous, logo) {
-			return false
+			return false, false
 		}
 	}
 	_, bottom := bottomFrame(before)
 	if bottom < 0 || lines[reg.end+1] != before[bottom] {
-		return false
+		return false, false
 	}
 	// Shortcuts disappear while editing. No new footer or menu may appear.
 	footer := strings.Join(lines[reg.end+2:], "\n")
 	old := strings.Join(before[bottom+1:], "\n")
 	if footer != old && !strings.HasPrefix(old, footer+" · ") {
-		return false
+		return false, false
 	}
-	return claudeDraftMatches(lines[input:reg.end+1], own.text)
+	return claudeDraftStatus(lines[input:reg.end+1], own.text)
 }
 
 // Claude wraps paths mid-word. Only a physical row boundary can account
 // for a missing space or newline. Never normalize the contents of a row.
-func claudeDraftMatches(rows []string, text string) bool {
+func claudeDraftStatus(rows []string, text string) (whole, partial bool) {
 	for i, line := range rows {
 		prefix := "  "
 		if i == 0 {
@@ -707,24 +728,24 @@ func claudeDraftMatches(rows []string, text string) bool {
 		}
 		body, ok := strings.CutPrefix(line, prefix)
 		if !ok && (i == 0 || line != "") {
-			return false
+			return false, false
 		}
 		if i > 0 {
 			if text == "" {
-				return false
+				return false, false
 			}
-			if text[0] == '\n' || text[0] == ' ' {
+			if text[0] == '\n' || (text[0] == ' ' && body != "" && !strings.HasPrefix(text, body)) {
 				text = text[1:]
 			} else if body == "" {
-				return false
+				return false, false
 			}
 		}
 		text, ok = strings.CutPrefix(text, body)
 		if !ok {
-			return false
+			return false, false
 		}
 	}
-	return text == ""
+	return text == "", text != ""
 }
 
 // sameAbove: the rows right above row are above (compared without trailing

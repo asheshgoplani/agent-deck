@@ -1038,6 +1038,9 @@ func (g *GatedPane) judgeOnce(t gatedTransport, stage gateStage) (retry bool, er
 		if _, boxed := findInputBox(g.tool, trimmedLines(content)); !boxed && !(pending && g.kimiKeys() && kimiTextOf(trimmedLines(content), tmux.MessageText(g.message))) {
 			// What is in a known box is text, whatever it looks like.
 			if why, panel := approvalPanel(g.tool, trimmedLines(content), g.patterns, g.ownText()); panel {
+				if why == claudeEchoPending && stage == stageEnter {
+					return true, refuse(false, why)
+				}
 				g.logRefused(stage, why)
 				if first && crushTurn.MatchString(content) {
 					return false, refuse(false, "Crush is working, nothing was typed")
