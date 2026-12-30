@@ -177,7 +177,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `display.show_session_timestamps` | `bool` | appends a dim "Nm ago" badge to every session row. Default: false — opt-in to avoid crowding existing badges. See renderSessionItem for the timestamp source. |
 | `display.title_format` | `string` | is a custom template for the outer terminal title. When non-empty it overrides the default "[&lt;project>] &lt;name>" format (and the IncludeCwdPrefix toggle). Supported placeholders, substituted live by tmux on rename/regroup: {group} — the agent-deck group/tree path (e.g. "projects/devops") {project} — … |
 | `docker` | `DockerSettings` | defines Docker sandbox settings for containerized sessions |
-| `docker.auto_cleanup` | `*bool` | removes sandbox containers on session kill (default: true). |
+| `docker.auto_cleanup` | `*bool` | removes sandbox containers on session kill (default: true). Maintenance always leaves containers in place. |
 | `docker.cpu_limit` | `string` | is the default CPU limit for sandboxed containers (e.g. "2.0"). |
 | `docker.default_enabled` | `bool` | enables sandbox by default for new sessions. |
 | `docker.default_image` | `string` | is the sandbox image to use when not specified per-session. |

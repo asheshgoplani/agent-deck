@@ -1276,7 +1276,7 @@ func (s *SettingsPanel) View() string {
 	line = s.renderCheckbox(
 		"Auto-maintenance",
 		s.maintenanceEnabled,
-	) + " - Prune logs, clean backups, archive large sessions"
+	) + " - Logs, backups and archives only. Keeps containers"
 	if s.cursor == int(SettingMaintenanceEnabled) {
 		line = highlightStyle.Render(line)
 	}

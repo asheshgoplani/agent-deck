@@ -4646,7 +4646,7 @@ type DockerSettings struct {
 	// MountSSH mounts ~/.ssh read-only inside the container.
 	MountSSH bool `toml:"mount_ssh,omitempty"`
 
-	// AutoCleanup removes sandbox containers on session kill (default: true).
+	// AutoCleanup removes sandbox containers on session kill (default: true). Maintenance always leaves containers in place.
 	AutoCleanup *bool `toml:"auto_cleanup,omitempty"`
 
 	// SeedCredentialsFromKeychain copies the macOS Keychain Claude token into a
