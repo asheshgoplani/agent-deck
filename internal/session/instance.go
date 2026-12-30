@@ -770,6 +770,9 @@ type Instance struct {
 	// return to that profile instead of whichever database is process-global.
 	restartDB atomic.Pointer[statedb.StateDB]
 
+	// Only set during a same-account Claude refresh.
+	switchResume atomic.Pointer[claudeSwitchResume]
+
 	// One-shot prompt path claimed by cleanup at the end of this spawn.
 	spawnPromptPath atomic.Pointer[string]
 	// codexLaunch carries the staged state of the last Codex launch command
@@ -1920,6 +1923,9 @@ func (i *Instance) startLocked(fresh bool) (startErr error) {
 			i.logNoResume("fresh_session")
 			command = i.buildClaudeLaunchCommand(i.Command, "", fresh)
 		}
+		if plan := i.switchResume.Load(); plan != nil && !plan.built.Load() {
+			return fmt.Errorf("refusing to launch a different conversation during account refresh")
+		}
 	case i.Tool == "gemini":
 		command = i.buildGeminiCommand(i.Command)
 	case i.Tool == "antigravity":
@@ -2070,6 +2076,19 @@ func (i *Instance) startLocked(fresh bool) (startErr error) {
 	i.setInteractiveShellLaunchEnv()
 	if antigravityTmuxFork {
 		i.captureAntigravityForkKnownConversations()
+	}
+	// Command preparation can take time. Recheck the pinned bytes at the
+	// spawn boundary, after scratch setup and any launch wrappers.
+	if plan := i.switchResume.Load(); plan != nil {
+		if plan.beforeSpawn != nil {
+			plan.beforeSpawn()
+		}
+		if !plan.built.Load() {
+			return fmt.Errorf("refusing an unverified launch during account refresh")
+		}
+		if err := plan.verifyLaunch(i); err != nil {
+			return fmt.Errorf("refusing to resume during account refresh: %w", err)
+		}
 	}
 	noteFreshStart(i, time.Now()) // #2954: before the spawn, so the daemon judges its boot
 	i.armTmuxDiagnosticRedaction()

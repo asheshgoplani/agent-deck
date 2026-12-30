@@ -45,17 +45,9 @@ func (i *Instance) buildTmuxOptionOverrides() map[string]string {
 	return overrides
 }
 
-// adoptExplicitClaudeSessionID adopts an explicit `--session-id <uuid>` baked
-// into i.Command as the authoritative conversation id, correcting any stale or
-// disk-hijacked value, and returns true when an explicit id was present (the
-// caller must then skip mtime-based disk discovery). An explicit id is the
-// user's declaration of WHICH conversation this session owns; honoring it
-// before disk discovery is what stops sibling sessions in a shared cwd from
-// converging on the newest transcript. Shared by both session-id preludes —
-// ensureClaudeSessionIDFromDiskForRestart (#1147) and
-// ensureClaudeSessionIDFromDisk (#1465). The reason label distinguishes the
-// Start path from the Restart path in the resume log line.
-func (i *Instance) adoptExplicitClaudeSessionID(reason string) bool {
+// explicitClaudeSessionID reports the identity Start would adopt without
+// changing the running instance during switch preflight.
+func (i *Instance) explicitClaudeSessionID() (string, bool) {
 	explicit, ok := extractExplicitClaudeSessionID(i.Command)
 	if !ok {
 		// #1815: a custom command carrying `claude --resume <uuid>` executes
@@ -77,6 +69,21 @@ func (i *Instance) adoptExplicitClaudeSessionID(reason string) bool {
 			explicit, ok = extractExplicitClaudeResumeID(i.Command)
 		}
 	}
+	return explicit, ok
+}
+
+// adoptExplicitClaudeSessionID adopts an explicit `--session-id <uuid>` baked
+// into i.Command as the authoritative conversation id, correcting any stale or
+// disk-hijacked value, and returns true when an explicit id was present (the
+// caller must then skip mtime-based disk discovery). An explicit id is the
+// user's declaration of WHICH conversation this session owns; honoring it
+// before disk discovery is what stops sibling sessions in a shared cwd from
+// converging on the newest transcript. Shared by both session-id preludes —
+// ensureClaudeSessionIDFromDiskForRestart (#1147) and
+// ensureClaudeSessionIDFromDisk (#1465). The reason label distinguishes the
+// Start path from the Restart path in the resume log line.
+func (i *Instance) adoptExplicitClaudeSessionID(reason string) bool {
+	explicit, ok := i.explicitClaudeSessionID()
 	if !ok {
 		return false
 	}
@@ -130,6 +137,11 @@ func (i *Instance) adoptExplicitClaudeSessionID(reason string) bool {
 // two grep-stable lines for a Phase 5 discovery start, distinguishable
 // by the `reason=` attr.
 func (i *Instance) ensureClaudeSessionIDFromDisk() {
+	// An account refresh must use the exact verified file. Even restoring
+	// an orphaned backup here would replace the evidence before launch.
+	if i.switchResume.Load() != nil {
+		return
+	}
 	// Issue #1465: an explicit `--session-id <uuid>` baked into i.Command is
 	// the authoritative conversation id. Adopt it before the #608 gate and
 	// disk discovery so a Start-path session sharing a cwd with newer sibling
