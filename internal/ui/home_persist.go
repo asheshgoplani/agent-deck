@@ -239,7 +239,7 @@ type startupWarmupParams struct {
 func warmStartupState(msg *loadSessionsMsg, p startupWarmupParams) {
 	type results struct {
 		mu             sync.Mutex
-		costs          *initialCostTotals
+		costs          *costTotals
 		previewKey     string
 		previewContent string
 		previewPane    bool
@@ -254,23 +254,9 @@ func warmStartupState(msg *loadSessionsMsg, p startupWarmupParams) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			today, _ := p.costStore.TotalToday()
-			yesterday, _ := p.costStore.TotalYesterday()
-			week, _ := p.costStore.TotalThisWeek()
-			lastWeek, _ := p.costStore.TotalLastWeek()
-			thisMonth, _ := p.costStore.TotalThisMonth()
-			lastMonth, _ := p.costStore.TotalLastMonth()
-			projected, _ := p.costStore.ProjectedMonthly()
+			totals := loadCostTotals(p.costStore)
 			res.mu.Lock()
-			res.costs = &initialCostTotals{
-				today:     today.TotalCostMicrodollars,
-				yesterday: yesterday.TotalCostMicrodollars,
-				week:      week.TotalCostMicrodollars,
-				lastWeek:  lastWeek.TotalCostMicrodollars,
-				thisMonth: thisMonth.TotalCostMicrodollars,
-				lastMonth: lastMonth.TotalCostMicrodollars,
-				projected: projected,
-			}
+			res.costs = &totals
 			res.mu.Unlock()
 		}()
 	}

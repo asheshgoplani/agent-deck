@@ -1122,6 +1122,7 @@ type Home struct {
 	costLastMonth        atomic.Int64 // microdollars
 	costProjected        atomic.Int64 // microdollars
 	costRefreshTime      time.Time
+	costRefreshActive    bool
 	costLineTemplate     string // resolved at construction; see session.ResolveCostLineTemplate
 	costLineHideWhenZero bool
 	showCostDashboard    bool
@@ -3111,14 +3112,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Pick up where the process we were exec'd from left off.
 			if firstLoad {
 				if msg.initialCosts != nil {
-					h.costRefreshTime = time.Now()
-					h.costToday.Store(msg.initialCosts.today)
-					h.costYesterday.Store(msg.initialCosts.yesterday)
-					h.costWeek.Store(msg.initialCosts.week)
-					h.costLastWeek.Store(msg.initialCosts.lastWeek)
-					h.costThisMonth.Store(msg.initialCosts.thisMonth)
-					h.costLastMonth.Store(msg.initialCosts.lastMonth)
-					h.costProjected.Store(msg.initialCosts.projected)
+					h.applyCostTotals(*msg.initialCosts)
 				}
 				if msg.initialPreviewFetched && msg.initialPreviewKey != "" {
 					h.previewCacheMu.Lock()
@@ -4407,6 +4401,11 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.rebuildFlatItemsPreservingSelection(h.captureSelectedItemIdentity())
 		return h, nil
 
+	case costTotalsMsg:
+		h.costRefreshActive = false
+		h.applyCostTotals(costTotals(msg))
+		return h, nil
+
 	case triggersTickMsg, triggersPolledMsg:
 		return h, h.handleTriggersMsg(msg)
 
@@ -5337,7 +5336,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.animationFrame = (h.animationFrame + 1) % 8
 
 		// Refresh cost totals for header display
-		h.refreshCostTotals()
+		costTotalsCmd := h.refreshCostTotals()
 
 		// Periodic UI state save (every 5 ticks = ~10 seconds)
 		h.uiStateSaveTicks++
@@ -5520,7 +5519,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// restarted (update --check --json).
 		h.maybeWriteHeartbeat(now)
 
-		cmds := []tea.Cmd{h.tick(), previewCmd, remoteFetchCmd, remoteLatencyCmd, h.syncRemotePaneWatch(), updateCheckCmd, binaryProbeCmd, autoRestartCmd, h.askDialog.PollCmd(now)}
+		cmds := []tea.Cmd{h.tick(), previewCmd, remoteFetchCmd, remoteLatencyCmd, h.syncRemotePaneWatch(), updateCheckCmd, binaryProbeCmd, autoRestartCmd, h.askDialog.PollCmd(now), costTotalsCmd}
 		if h.fullRepaint {
 			cmds = append(cmds, tea.ClearScreen)
 		}
