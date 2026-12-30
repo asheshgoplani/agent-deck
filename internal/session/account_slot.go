@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 // accountTool follows the same explicit provenance gate as the shell command
@@ -127,24 +129,49 @@ func ValidateAccountSlot(account, tool string) error {
 // more narrowly than one machine-wide switch. A slot no longer configured
 // falls back to inherit with a log line instead of failing the create.
 func DefaultAccountForNewSession(cfg *UserConfig, groupPath string, parent *Instance) string {
+	account, _ := NewSessionAccountChoice(cfg, groupPath, parent, nil)
+	return account
+}
+
+var errAutoLoginUnavailable = errors.New("blocked or exhausted")
+
+// NewSessionAccountChoice also returns the explanation for automatic picks.
+// Supply the same local sessions used to determine account blocks in limits.
+func NewSessionAccountChoice(cfg *UserConfig, groupPath string, parent *Instance, instances []*Instance) (string, string) {
 	if cfg == nil {
-		return ""
+		return "", ""
 	}
 	account := strings.TrimSpace(cfg.Claude.DefaultAccount)
 	if account == "" {
-		return ""
+		return "", ""
 	}
 	if cfg.GetGroupClaudeConfigDir(groupPath) != "" {
-		return ""
+		return "", ""
 	}
 	if parent != nil && parent.IsConductor && cfg.GetConductorClaudeConfigDir(parent.ResolveConductorNameThreadSafe()) != "" {
-		return ""
+		return "", ""
+	}
+	if AutoAccountEnabled(cfg) {
+		if AmbientClaudeConfigDir() != "" {
+			return "", ""
+		}
+		account, note := pickAutoAccount(cfg, instances, time.Now())
+		if account == "" {
+			fallback, err := ResolveNewSessionAccount(cfg, "claude", groupPath, parent, instances...)
+			if errors.Is(err, errAutoLoginUnavailable) {
+				return "", "auto: only login blocked or exhausted"
+			}
+			if err == nil && fallback != "" {
+				return fallback, "auto: no eligible reading, using login fallback"
+			}
+		}
+		return account, note
 	}
 	if !slices.Contains(ConfiguredAccountNames(cfg), account) {
 		sessionLog.Warn("default_account_not_configured", slog.String("account", account))
-		return ""
+		return "", ""
 	}
-	return account
+	return account, ""
 }
 
 // ClaudeConfigDirHasLogin reports whether Claude may start authenticated from
@@ -341,12 +368,15 @@ func claudeSpawnAuthUnknown(cfg *UserConfig) bool {
 // It only applies to the plain "claude" tool: a custom Claude-compatible tool
 // brings its own env and auth. It also leaves the session alone whenever the
 // auth could come from something it cannot see (see claudeSpawnAuthUnknown).
-func ResolveNewSessionAccount(cfg *UserConfig, tool, groupPath string, parent *Instance) (string, error) {
+func ResolveNewSessionAccount(cfg *UserConfig, tool, groupPath string, parent *Instance, instances ...*Instance) (string, error) {
 	if tool != "claude" {
 		return "", nil
 	}
-	if account := DefaultAccountForNewSession(cfg, groupPath, parent); account != "" {
-		return account, nil
+	// Do not rerun auto without the picker’s session block list.
+	if !AutoAccountEnabled(cfg) {
+		if account := DefaultAccountForNewSession(cfg, groupPath, parent); account != "" {
+			return account, nil
+		}
 	}
 	probe := &Instance{Tool: "claude", GroupPath: groupPath}
 	if parent != nil && parent.IsConductor {
@@ -376,6 +406,10 @@ func ResolveNewSessionAccount(cfg *UserConfig, tool, groupPath string, parent *I
 		}
 	}
 	if len(loggedIn) == 1 {
+		// The ordinary login fallback must not undo an automatic exclusion.
+		if AutoAccountEnabled(cfg) && unavailableAutoLogin(cfg, loggedIn[0], instances, time.Now()) {
+			return "", fmt.Errorf("Claude account %q is %w; pick another account", loggedIn[0], errAutoLoginUnavailable)
+		}
 		return loggedIn[0], nil
 	}
 	if len(loggedIn) > 1 {

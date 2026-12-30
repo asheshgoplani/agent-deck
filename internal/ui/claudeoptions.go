@@ -45,6 +45,7 @@ type ClaudeOptionsPanel struct {
 	// accountTouched is set once the user moves the account row in this
 	// opening, so a parent change no longer re-applies the default (#2895).
 	accountTouched bool
+	autoNote       string
 	// Whether this panel is for fork dialog (fewer options)
 	isForkMode bool
 	// Total number of focusable elements
@@ -119,6 +120,7 @@ func (p *ClaudeOptionsPanel) SetDefaults(config *session.UserConfig) {
 // nothing. It only labels; the caller preselects with SetAccount.
 func (p *ClaudeOptionsPanel) SetDefaultAccount(account string) {
 	p.defaultAccount = strings.TrimSpace(account)
+	p.autoNote = ""
 }
 
 // SetAccounts populates the account row. Callers pass the configured Claude
@@ -137,6 +139,7 @@ func (p *ClaudeOptionsPanel) SetAccounts(accounts []string) {
 func (p *ClaudeOptionsPanel) SetAccount(account string) {
 	p.accountCursor = 0
 	p.accountTouched = false
+	p.autoNote = ""
 	for i, name := range p.accounts {
 		if name == account {
 			p.accountCursor = i + 1
@@ -674,7 +677,13 @@ func (p *ClaudeOptionsPanel) viewNewMode(labelStyle, activeStyle, dimStyle, head
 		if p.focusIndex == focusIdx {
 			label = activeStyle.Render("  ▶ Account:")
 		}
-		content += label + "\n    " + renderLabelPills(accountPillLabels(p.accounts, p.defaultAccount), p.accountCursor) + "\n"
+		labels := accountPillLabels(p.accounts, p.defaultAccount)
+		if p.autoNote != "" && !p.accountTouched {
+			labels[p.accountCursor] += " (" + p.autoNote + ")"
+		}
+		content += label + "\n    " + renderLabelPills(labels, p.accountCursor) + "\n"
+	} else if !p.isForkMode && p.autoNote != "" {
+		content += "    " + p.autoNote + "\n"
 	}
 
 	return content

@@ -78,7 +78,7 @@ func (h *Home) createSessionInGroupWithWorktreeAndOptions(
 
 		// Resolve the account BEFORE anything is created: a refusal here must
 		// leave no worktree, branch or session behind.
-		resolvedAccount, accErr := resolveCreateAccount(claudeAccount, tool, command, sandboxEnabled, effectiveCreateGroup(groupPath, path, worktreePath, worktreeRepoRoot, worktreeBranch, multiRepoEnabled), accountParent)
+		resolvedAccount, accErr := resolveCreateAccount(claudeAccount, tool, command, sandboxEnabled, effectiveCreateGroup(groupPath, path, worktreePath, worktreeRepoRoot, worktreeBranch, multiRepoEnabled), accountParent, h.snapshotInstances()...)
 		if accErr != nil {
 			return sessionCreatedMsg{err: accErr, tempID: tempID}
 		}
@@ -1537,7 +1537,7 @@ func forkWithStateWorkspaceJJ(parentPath, repoRoot, workspacePath, branch string
 // so it falls back to a logged-in account, or refuses. It touches nothing, so
 // callers run it before creating any worktree. An explicit account, a sandbox,
 // an ambient CLAUDE_CONFIG_DIR and non-Claude tools are left alone.
-func resolveCreateAccount(claudeAccount, tool, command string, sandboxEnabled bool, groupPath string, parent *session.Instance) (string, error) {
+func resolveCreateAccount(claudeAccount, tool, command string, sandboxEnabled bool, groupPath string, parent *session.Instance, instances ...*session.Instance) (string, error) {
 	if tool == "" {
 		tool, _ = createSessionTool(command)
 	}
@@ -1548,7 +1548,7 @@ func resolveCreateAccount(claudeAccount, tool, command string, sandboxEnabled bo
 	if err != nil {
 		return "", nil
 	}
-	return session.ResolveNewSessionAccount(cfg, tool, groupPath, parent)
+	return session.ResolveNewSessionAccount(cfg, tool, groupPath, parent, instances...)
 }
 
 // effectiveCreateGroup is the group the new instance will land in: the given

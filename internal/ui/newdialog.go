@@ -238,6 +238,7 @@ type NewDialog struct {
 	showRecentPicker    bool
 	recentSnapshot      *dialogSnapshot // saved state to restore on Esc
 	// Conducting parent selector.
+	accountSessions   []*session.Instance // local sessions supplying account block evidence
 	conductorSessions []*session.Instance // nil when no conductors; populated by ShowInGroup
 	conductorLabels   []conductorLabel    // conductorSessions' names and paths, captured at open
 	conductorCursor   int                 // 0 = "None", 1..N index into conductorSessions
@@ -702,7 +703,7 @@ func (d *NewDialog) showInGroup(groupPath, groupName, defaultPath string, conduc
 		// opening recomputes it from config, so a one-off pick still never
 		// reaches the next opening; a group or suggested conductor parent
 		// with its own config_dir keeps the dialog on inherit.
-		d.claudeOptions.SetAccount(session.DefaultAccountForNewSession(userConfig, groupPath, d.selectedConductor()))
+		d.prefillAccount(userConfig, groupPath)
 		d.sandboxEnabled = userConfig.Docker.DefaultEnabled
 		d.worktreeEnabled = userConfig.Worktree.DefaultEnabled
 		if d.worktreeEnabled {
@@ -2031,7 +2032,7 @@ func (d *NewDialog) validate() (string, focusTarget) {
 				_, projectPath, _ := d.GetValues()
 				group = session.GroupPathForProject(projectPath)
 			}
-			if _, accErr := session.ResolveNewSessionAccount(cfg, d.presetCommands[d.commandCursor], group, d.selectedConductor()); accErr != nil {
+			if _, accErr := session.ResolveNewSessionAccount(cfg, d.presetCommands[d.commandCursor], group, d.selectedConductor(), d.accountSessions...); accErr != nil {
 				return accErr.Error(), focusName
 			}
 		}
@@ -4369,7 +4370,13 @@ func (d *NewDialog) reapplyDefaultAccount() {
 	if err != nil || userConfig == nil {
 		return
 	}
-	d.claudeOptions.SetAccount(session.DefaultAccountForNewSession(userConfig, d.parentGroupPath, d.selectedConductor()))
+	d.prefillAccount(userConfig, d.parentGroupPath)
+}
+
+func (d *NewDialog) prefillAccount(cfg *session.UserConfig, group string) {
+	account, note := session.NewSessionAccountChoice(cfg, group, d.selectedConductor(), d.accountSessions)
+	d.claudeOptions.SetAccount(account)
+	d.claudeOptions.autoNote = note
 }
 
 // selectedConductor returns the selected conductor parent, or nil.
