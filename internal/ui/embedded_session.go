@@ -140,7 +140,10 @@ func (h *Home) installEmbeddedTerminal(msg embeddedStartMsg) tea.Cmd {
 	h.embeddedRefreshPending = false
 	if msg.err != nil {
 		h.exitInsertMode()
-		h.setError(fmt.Errorf("open embedded session: %w", msg.err))
+		// The harness shortcut cancels a connect on purpose.
+		if h.pendingHandoff == nil {
+			h.setError(fmt.Errorf("open embedded session: %w", msg.err))
+		}
 		return nil
 	}
 	h.embeddedTerminal = msg.terminal
