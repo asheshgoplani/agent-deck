@@ -1,8 +1,8 @@
-MesloLGS NF webfont used by the web terminal
-============================================
+Nerd Font icons webfont used by the web terminal
+================================================
 
-File:     MesloLGS-NF-Regular.b5ac3917.woff2
-Font:     MesloLGS NF Regular
+File:     MesloLGS-NF-Icons.2e5349c0.woff2
+Font:     MesloLGS NF Regular, cut down to the glyphs Nerd Fonts added
 Version:  "Version 1.210;Nerd Fonts 2.3.3" (name table ID 5),
           unique ID "Meslo LG S Regular; 1.210; 2013-01-06"
 Source:   https://github.com/romkatv/powerlevel10k-media/blob/master/MesloLGS%20NF%20Regular.ttf
@@ -10,14 +10,29 @@ Source:   https://github.com/romkatv/powerlevel10k-media/blob/master/MesloLGS%20
 Upstream: Meslo LG by Andre Berg, https://github.com/andreberg/Meslo-Font
           patched with Nerd Fonts 2.3.3 glyphs, https://github.com/ryanoasis/nerd-fonts/tree/v2.3.3
 
-Changes:  The source TTF was converted to WOFF2 (a Brotli-compressed font
-          container) for the web. No glyphs were added, removed or edited,
-          and the font was not renamed: the cmap, name, OS/2 and post tables
-          are byte-identical to the source TTF. The 8 hex digits in the file
-          name are the start of the WOFF2 file's SHA-256, for cache busting.
+Changes:  The source TTF was cut down to the code points Nerd Fonts added
+          and converted to WOFF2 (a Brotli-compressed font container) for
+          the web, with fontTools 4.69.1:
 
-The font is a derivative of several works, so several notices apply. Each is
-reproduced below:
+            pyftsubset "MesloLGS NF Regular.ttf" \
+              --unicodes="U+23FB-23FE,U+2B58,U+E0A0-F6C4,U+F6C6-F8FF,U+F0001-F1AF0" \
+              --flavor=woff2 --name-IDs='*' --name-languages='*'
+
+          It keeps 10,003 glyphs, all of them absent from Meslo LG S
+          v1.2.1 and sized by the Nerd Fonts patcher for the Meslo cell:
+          Powerline, Private Use Area icons, Material Design Icons in plane
+          15 and the IEC power symbols. No Meslo glyph remains: no letters,
+          digits or punctuation, none of the symbols Meslo already had
+          (U+2665, U+26A1, U+276C-2771, U+F6C5), and an empty .notdef. The
+          Pomicons (U+E000-E00A) are left out. No glyph was edited and the
+          font was not renamed; the page names it 'MesloLGS NF Icons' in CSS
+          only. The 8 hex digits in the file name are the start of the WOFF2
+          file's SHA-256, for cache busting.
+
+The font is a derivative of several works, so several notices apply. No Meslo,
+Menlo, Bitstream Vera, DejaVu or Arev glyph remains in the cut-down file, but
+it is still made from MesloLGS NF and keeps its name table, which carries their
+copyright strings, so their notices stay. Each is reproduced below:
 
   1. Meslo LG: Apache License 2.0 (full text in section 5)
   2. Bitstream Vera Fonts licence (Meslo LG derives from Apple's Menlo,
@@ -177,23 +192,47 @@ https://github.com/ryanoasis/nerd-fonts/blob/v2.3.3/license-audit.md:
 | Material Design Icons                            | Apache 2.0      |
 | Original Source (Seti-UI but modified)           | MIT             |
 | Octicons                                         | MIT             |
-| Pomicons                                         | CC BY-NC-ND 3.0 |
 | Powerline Extra Symbols                          | MIT             |
 | Powerline Symbols                                | Free License    |
 | Weather Icons                                    | SIL OFL 1.1     |
 
 The same audit notes: "font awesome - we use the fonts which are SIL OFL 1.1,
-the icons are CC 4.0", that the Pomicons author gave consent for its use, and
-that Meslo, as a source font, is Apache 2.0.
+the icons are CC 4.0", and that Meslo, as a source font, is Apache 2.0. The
+audit also lists Pomicons; they are not in the bundled file.
 
 Notes on that table:
 - Codicons: Copyright (c) Microsoft Corporation, licensed under the Creative
   Commons Attribution 4.0 International licence (CC BY 4.0),
   https://creativecommons.org/licenses/by/4.0/ (source:
   https://github.com/microsoft/vscode-codicons). The Nerd Fonts patcher
-  rescaled and repositioned these glyphs when it added them to this font.
+  rescaled and repositioned these glyphs when it added them to the font.
 - Font Logos (https://github.com/lukas-w/font-logos) is released under The
   Unlicense, a public domain dedication; "Unlicensed" above means that.
+
+Copyright notices of the glyph sets in this file, from their source fonts in
+https://github.com/ryanoasis/nerd-fonts/tree/v2.3.3/src/glyphs and their
+upstream licences. The SIL Open Font License 1.1 and MIT texts they refer to
+are reproduced in the Nerd Fonts LICENSE below, the Apache License 2.0 text in
+section 5.
+- Font Awesome 4.7.0: Copyright Dave Gandy 2016. The font is licensed under
+  the SIL Open Font License 1.1. https://github.com/FortAwesome/Font-Awesome
+- Weather Icons: Copyright (c) Erik Flowers. The font is licensed under the
+  SIL Open Font License 1.1. https://github.com/erikflowers/weather-icons
+- Powerline Symbols: Copyright 2013 Kim Silkebækken and other contributors,
+  MIT. https://github.com/powerline/powerline
+- Powerline Extra Symbols: MIT (c) Ryan L McIntyre.
+  https://github.com/ryanoasis/powerline-extra-symbols
+- Font Awesome Extension: Copyright (c) 2017 André Luiz Gava, MIT.
+  https://github.com/AndreLZGava/font-awesome-extension
+- Devicons: MIT (its licence names no copyright holder).
+  https://github.com/vorillaz/devicons
+- Octicons: Copyright (c) GitHub Inc., MIT. https://github.com/primer/octicons
+- Seti UI (Nerd Fonts' "Original Source"): Copyright (c) 2014 Jesse Weed, MIT.
+  https://github.com/jesseweed/seti-ui
+- IEC Power Symbols: Copyright (c) 2013 Joe Loughry, MIT.
+  https://github.com/jloughry/Unicode
+- Material Design Icons: Pictogrammers, Apache License 2.0.
+  https://github.com/Templarian/MaterialDesign-Font
 
 Nerd Fonts LICENSE
 (https://github.com/ryanoasis/nerd-fonts/blob/v2.3.3/LICENSE):

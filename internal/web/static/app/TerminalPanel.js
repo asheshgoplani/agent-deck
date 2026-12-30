@@ -54,10 +54,10 @@ function wsURLForSession(sessionId, token, ignoreSize) {
   return url.toString()
 }
 
-// The terminal webfont goes first so Powerline and Nerd Font glyphs render;
-// the rest is the list from before it was bundled.
-const TERMINAL_FONT_FAMILY = "'MesloLGS NF', 'IBM Plex Mono', Menlo, Consolas, monospace"
-const TERMINAL_FONT_FALLBACK = "'IBM Plex Mono', Menlo, Consolas, monospace"
+// The named text fonts are the list from before the icon font was bundled. The
+// icon face covers only Nerd Font code points (see its unicode-range), so it
+// can sit ahead of the generic family without touching any letter.
+const TERMINAL_FONT_FAMILY = "IBM Plex Mono, Menlo, Consolas, 'MesloLGS NF Icons', monospace"
 
 export function TerminalPanel({ visible = true } = {}) {
   const containerRef = useRef(null)
@@ -293,27 +293,22 @@ export function TerminalPanel({ visible = true } = {}) {
       }, delayMs)
     }
 
-    // Once the self-hosted MesloLGS NF webfont has loaded, make xterm measure
-    // the cell again, redraw and refit, and tell tmux the new size. xterm 6
-    // measures the cell only in open() and when fontFamily really changes (it
-    // has no document.fonts listener), so set the list away and back. Await
-    // document.fonts.load() explicitly: document.fonts.ready can already be
-    // resolved during SPA navigation before the webfont decodes.
+    // Once the self-hosted icon font has loaded, redraw: the WebGL renderer
+    // caches each glyph it rasterised, including the empty boxes drawn before
+    // the icons arrived. The face never supplies letters, so the cell size and
+    // the tmux size stay as they are. Await document.fonts.load() for this face
+    // alone, with an icon as the sample (unicode-range skips a face for the
+    // default sample, a space). document.fonts.ready is only the fallback: it
+    // also waits for the page's other webfonts, which may be slow or blocked,
+    // and can already be resolved during SPA navigation.
     if (typeof document !== 'undefined' && document.fonts) {
       const fontLoads = typeof document.fonts.load === 'function'
-        ? [
-            document.fonts.load('13px "MesloLGS NF"', '\ue0b0'),
-            document.fonts.load('bold 13px "MesloLGS NF"', '\ue0b0'),
-          ]
-        : []
-      if (document.fonts.ready) fontLoads.push(document.fonts.ready)
+        ? [document.fonts.load('13px "MesloLGS NF Icons"', '\ue0a0')]
+        : document.fonts.ready ? [document.fonts.ready] : []
       Promise.allSettled(fontLoads).then(() => {
         if (cancelled) return
-        terminal.options.fontFamily = TERMINAL_FONT_FALLBACK
-        terminal.options.fontFamily = TERMINAL_FONT_FAMILY
         terminal.clearTextureAtlas?.()
         if (terminal.rows > 0) terminal.refresh?.(0, terminal.rows - 1)
-        scheduleFitAndResize(0)
       })
     }
 

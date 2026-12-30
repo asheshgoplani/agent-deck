@@ -582,17 +582,18 @@ func TestIndexReportsPhoneView(t *testing.T) {
 	}
 }
 
-// terminalNerdFontPath returns the one MesloLGS NF webfont in the embedded
-// tree. Its name carries a content hash so gzipAndCacheStatic serves it
-// immutable instead of no-cache without a validator (1 MB per page view).
+// terminalNerdFontPath returns the one terminal icon webfont (MesloLGS NF cut
+// down to the glyphs Nerd Fonts added) in the embedded tree. Its name carries a
+// content hash so gzipAndCacheStatic serves it immutable instead of no-cache
+// without a validator (800 KB per page view).
 func terminalNerdFontPath(t *testing.T) string {
 	t.Helper()
-	matches, err := fs.Glob(embeddedStaticFiles, "static/fonts/MesloLGS-NF-Regular.*.woff2")
+	matches, err := fs.Glob(embeddedStaticFiles, "static/fonts/MesloLGS-NF-Icons.*.woff2")
 	if err != nil {
 		t.Fatalf("glob static/fonts: %v", err)
 	}
 	if len(matches) != 1 {
-		t.Fatalf("want exactly one static/fonts/MesloLGS-NF-Regular.<hash>.woff2, got %v", matches)
+		t.Fatalf("want exactly one static/fonts/MesloLGS-NF-Icons.<hash>.woff2, got %v", matches)
 	}
 	return matches[0]
 }
@@ -608,7 +609,7 @@ func TestTerminalNerdFontRealHandler(t *testing.T) {
 		t.Fatalf("read %s: %v", fontPath, err)
 	}
 	sum := sha256.Sum256(data)
-	if want := "MesloLGS-NF-Regular." + hex.EncodeToString(sum[:])[:8] + ".woff2"; path.Base(fontPath) != want {
+	if want := "MesloLGS-NF-Icons." + hex.EncodeToString(sum[:])[:8] + ".woff2"; path.Base(fontPath) != want {
 		t.Errorf("font name hash does not match its content: got %s, want %s", path.Base(fontPath), want)
 	}
 
@@ -642,10 +643,15 @@ func TestTerminalNerdFontServedAndWired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the bundled font ships without its licence: %v", err)
 	}
-	for _, want := range []string{"Apache License", "Bitstream Vera", "Nerd Fonts", "Version 1.210", "2.3.3"} {
+	for _, want := range []string{"Apache License", "Bitstream Vera", "Nerd Fonts", "Version 1.210", "2.3.3", "pyftsubset", "Dave Gandy", "Erik Flowers", "Kim Silkebækken"} {
 		if !strings.Contains(string(license), want) {
 			t.Errorf("static/fonts/LICENSE.txt missing %q", want)
 		}
+	}
+	// Pomicons (CC BY-NC-ND 3.0) are cut out of the bundled file, so the
+	// licence must not list them as a source of shipped glyphs.
+	if strings.Contains(string(license), "| Pomicons") {
+		t.Errorf("static/fonts/LICENSE.txt lists Pomicons, which the bundled font leaves out")
 	}
 
 	tokens, err := embeddedStaticFiles.ReadFile("static/app/design-tokens.css")
@@ -653,14 +659,16 @@ func TestTerminalNerdFontServedAndWired(t *testing.T) {
 		t.Fatalf("read design-tokens.css: %v", err)
 	}
 	for _, want := range []string{
-		`font-family: 'MesloLGS NF'`,
+		`font-family: 'MesloLGS NF Icons'`,
 		`url('` + fontURL + `')`,
+		// Icons only: the face can never supply letters, so text keeps today's fonts.
+		`unicode-range: U+23FB-23FE, U+2B58, U+E0A0-F8FF, U+F0001-F1AF0;`,
 	} {
 		if !strings.Contains(string(tokens), want) {
 			t.Errorf("design-tokens.css missing %q", want)
 		}
 	}
-	// --font-mono styles ordinary pages; naming the 1 MB webfont there would
+	// --font-mono styles ordinary pages; naming the 800 KB webfont there would
 	// download it outside the terminal (Lighthouse budget at "/").
 	for _, line := range strings.Split(string(tokens), "\n") {
 		if strings.Contains(line, "--font-mono:") && strings.Contains(line, "MesloLGS") {
@@ -673,9 +681,12 @@ func TestTerminalNerdFontServedAndWired(t *testing.T) {
 		t.Fatalf("read TerminalPanel.js: %v", err)
 	}
 	for _, want := range []string{
-		`'MesloLGS NF', 'IBM Plex Mono', Menlo, Consolas, monospace`,
-		`document.fonts.load('13px "MesloLGS NF"', '\ue0b0')`,
-		`document.fonts.load('bold 13px "MesloLGS NF"', '\ue0b0')`,
+		// Today's named text fonts first and unchanged; the icon face only
+		// covers Nerd Font code points, ahead of the generic family.
+		`"IBM Plex Mono, Menlo, Consolas, 'MesloLGS NF Icons', monospace"`,
+		// The sample must be an icon: with unicode-range, load() of a face
+		// for the default sample (a space) fetches nothing.
+		`document.fonts.load('13px "MesloLGS NF Icons"', '\ue0a0')`,
 		`Promise.allSettled`,
 		`clearTextureAtlas`,
 		`terminal.refresh`,

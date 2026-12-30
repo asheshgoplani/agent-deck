@@ -1,21 +1,17 @@
-// unit/terminalFontResize.test.js -- the terminal webfont (MesloLGS NF) can
-// finish loading after the terminal opened. Its cell is smaller than the
-// fallback font's, so once it loads the panel must make xterm measure the
-// cell again, refit, and send the new size to the server, or tmux keeps
-// drawing at the old one.
-//
-// The stub Terminal behaves like xterm.js 6.0.0's CharSizeService: it measures
-// the cell in open() and again only when the fontFamily option really changes
-// (xterm has no document.fonts listener), and fit() uses that measurement.
+// unit/terminalIconFont.test.js -- the terminal's icon webfont (MesloLGS NF cut
+// down to its Nerd Fonts icons, listed after the text fonts) can finish
+// loading after the terminal has drawn. xterm's WebGL renderer caches every
+// glyph it rasterised, including the empty boxes drawn before the icons
+// arrived, so once the face loads the panel must clear that cache and redraw.
+// The face never supplies letters, so the cell size and the tmux size stay.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const APP = '../../../internal/web/static/app/'
-const MESLO_CELL = { cols: 96, rows: 27 }
-const FALLBACK_CELL = { cols: 80, rows: 24 }
-const h = vi.hoisted(() => ({ terms: [], sockets: [], fontLoaded: false }))
+const CELL = { cols: 80, rows: 24 }
+const h = vi.hoisted(() => ({ terms: [], sockets: [], loads: [] }))
 
-describe('TerminalPanel: webfont load resizes the attached tmux client', () => {
+describe('TerminalPanel: icon webfont load redraws the terminal', () => {
   let savedFonts
   let savedWebSocket
   let savedOffsetWidth
@@ -28,38 +24,31 @@ describe('TerminalPanel: webfont load resizes the attached tmux client', () => {
     vi.resetModules()
     h.terms.length = 0
     h.sockets.length = 0
-    h.fontLoaded = false
+    h.loads.length = 0
     // @xterm/* alias to this stub under Vitest.
     vi.doMock('../helpers/xtermStub.js', async () => {
       class Terminal {
         constructor(opts = {}) {
-          this.cols = 0; this.rows = 0; this.cell = null; this.refreshes = 0
+          this.cols = 0; this.rows = 0; this.refreshes = []; this.atlasClears = 0
           const term = this
           let fontFamily = opts.fontFamily
           this.fontFamilySets = []
           this.options = {
             get fontFamily() { return fontFamily },
-            set fontFamily(v) {
-              term.fontFamilySets.push(v)
-              if (v === fontFamily) return // xterm ignores an unchanged value
-              fontFamily = v
-              if (term.cell) term.measure()
-            },
+            set fontFamily(v) { term.fontFamilySets.push(v); fontFamily = v },
           }
           h.terms.push(this)
           return new Proxy(this, { get: (t, k) => (k in t ? t[k] : () => ({ dispose() {} })) })
         }
-        measure() {
-          this.cell = h.fontLoaded && String(this.options.fontFamily).includes('MesloLGS NF') ? MESLO_CELL : FALLBACK_CELL
-        }
         // Patch fit on whichever FitAddon class arrives (as phoneTerminalKeyboardScroll does).
         loadAddon(addon) {
           if (addon && typeof addon.fit === 'function') {
-            addon.fit = () => { const c = this.cell || FALLBACK_CELL; this.cols = c.cols; this.rows = c.rows }
+            addon.fit = () => { this.cols = CELL.cols; this.rows = CELL.rows }
           }
         }
-        refresh() { this.refreshes++ }
-        open() { this.measure() }
+        clearTextureAtlas() { this.atlasClears++ }
+        refresh(start, end) { this.refreshes.push([start, end]) }
+        open() {}
         focus() {} write() {} attachCustomKeyEventHandler() {} dispose() {}
         onData() { return { dispose() {} } }
         onResize() { return { dispose() {} } }
@@ -77,11 +66,13 @@ describe('TerminalPanel: webfont load resizes the attached tmux client', () => {
       close() {}
       send(msg) { this.sent.push(JSON.parse(msg)) }
     }
-    const fontLoad = new Promise((resolve) => { resolveFont = () => { h.fontLoaded = true; resolve() } })
+    const fontLoad = new Promise((resolve) => { resolveFont = resolve })
     savedFonts = Object.getOwnPropertyDescriptor(document, 'fonts')
     Object.defineProperty(document, 'fonts', {
       configurable: true,
-      value: { load: () => fontLoad, ready: fontLoad },
+      // ready stays pending, as while another stylesheet's webfont (the page's
+      // Google Fonts) is slow or blocked: the redraw must not wait for it.
+      value: { load: (...args) => { h.loads.push(args); return fontLoad }, ready: new Promise(() => {}) },
     })
     savedOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')
     savedOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
@@ -119,55 +110,46 @@ describe('TerminalPanel: webfont load resizes the attached tmux client', () => {
       ws.on.open()
       ws.on.message({ data: JSON.stringify({ type: 'status', event: 'terminal_attached' }) })
     }
-    return { ws, resizes, attach, act }
+    return { resizes, attach, act }
   }
 
-  it('measures the cell again and sends the refitted size once the font has loaded', async () => {
-    const { resizes, attach } = await mount()
-    expect(h.terms[0].cols).toBe(FALLBACK_CELL.cols)
-    attach()
-    await vi.waitFor(() => expect(resizes()).toEqual([{ type: 'resize', ...FALLBACK_CELL }]))
-
-    resolveFont()
-    await vi.waitFor(() => expect(resizes().at(-1)).toEqual({ type: 'resize', ...MESLO_CELL }))
-    expect(h.terms[0].cols).toBe(MESLO_CELL.cols)
-    expect(h.terms[0].options.fontFamily).toMatch(/^'MesloLGS NF', /)
+  it('asks for the icon face with an icon as the sample, so unicode-range lets it load', async () => {
+    await mount()
+    expect(h.loads.length).toBeGreaterThan(0)
+    for (const [font, sample] of h.loads) {
+      expect(font).toContain('"MesloLGS NF Icons"')
+      // A face with unicode-range loads only for text in its range; the
+      // default sample is a space.
+      const cp = sample?.codePointAt(0)
+      expect((cp >= 0xe0a0 && cp <= 0xf8ff) || (cp >= 0xf0001 && cp <= 0xf1af0)).toBe(true)
+    }
   })
 
-  it('keeps the webfont size when the font was already loaded', async () => {
-    resolveFont() // as in a browser that has the font cached: load() settles at once
+  it('clears the glyph cache and redraws once the icon face has loaded, keeping the font list and size', async () => {
     const { resizes, attach } = await mount()
-    expect(h.terms[0].cols).toBe(MESLO_CELL.cols)
-    await new Promise((r) => setTimeout(r, 50)) // let the post-load step run
-    expect(h.terms[0].options.fontFamily).toMatch(/^'MesloLGS NF', /)
-    expect(h.terms[0].cols).toBe(MESLO_CELL.cols)
     attach()
-    await vi.waitFor(() => expect(resizes().at(-1)).toEqual({ type: 'resize', ...MESLO_CELL }))
-  })
+    await vi.waitFor(() => expect(resizes()).toEqual([{ type: 'resize', ...CELL }]))
+    const term = h.terms[0]
+    expect(term.atlasClears).toBe(0)
+    expect(term.refreshes).toEqual([])
 
-  it('sends no resize before tmux is attached, then the webfont size after it', async () => {
-    const { resizes, attach } = await mount()
     resolveFont()
-    await vi.waitFor(() => expect(h.terms[0].cols).toBe(MESLO_CELL.cols))
+    await vi.waitFor(() => expect(term.atlasClears).toBe(1))
+    expect(term.refreshes).toEqual([[0, CELL.rows - 1]])
+    expect(term.fontFamilySets).toEqual([])
     await new Promise((r) => setTimeout(r, 50))
-    expect(resizes()).toEqual([])
-    attach()
-    await vi.waitFor(() => expect(resizes().at(-1)).toEqual({ type: 'resize', ...MESLO_CELL }))
+    expect(resizes()).toEqual([{ type: 'resize', ...CELL }])
   })
 
   it('does nothing when the font loads after the panel is gone', async () => {
-    const { ws, resizes, attach, act } = await mount()
+    const { attach, act } = await mount()
     attach()
-    await vi.waitFor(() => expect(resizes()).toHaveLength(1))
     const term = h.terms[0]
-    const sets = term.fontFamilySets.length
-    const refreshes = term.refreshes
     act(() => { render(null, root) })
     root = undefined
     resolveFont()
     await new Promise((r) => setTimeout(r, 50))
-    expect(term.fontFamilySets).toHaveLength(sets)
-    expect(term.refreshes).toBe(refreshes)
-    expect(ws.sent.filter((m) => m.type === 'resize')).toHaveLength(1)
+    expect(term.atlasClears).toBe(0)
+    expect(term.refreshes).toEqual([])
   })
 })
