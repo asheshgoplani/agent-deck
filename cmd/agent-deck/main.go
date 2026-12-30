@@ -489,6 +489,10 @@ func execSelfRestart(w io.Writer, settings session.TmuxSettings, exe string, han
 }
 
 func main() {
+	if err := prepareCustomHome(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	processStart := time.Now() // tui.first_frame start (optiming); one clock read
 	// #3412: before any goroutine starts, so os.Stderr is only reassigned
 	// while main is the only goroutine. A no-op off macOS.
@@ -4097,7 +4101,7 @@ func handleRemove(profile string, args []string) {
 	// before this short-lived CLI exits — otherwise SIGHUP-immune claude
 	// processes survive as orphans (issue #59, v1.7.68).
 	saveStoppedBeforeRemoval(storage, inst)
-	stopErr := inst.KillAndWait()
+	stopErr := killWithCLINotice(inst, true)
 	if stopErr != nil {
 		// Only warn if the session actually existed (ignore "not found" errors)
 		if inst.Exists() && !*jsonOutput {

@@ -378,7 +378,7 @@ func stopInstanceAndSave(storage *session.Storage, inst *session.Instance, insta
 	loaded := session.BeforeStopKill(storage, inst.ID)
 
 	// Stop the session by killing the tmux session
-	if err := inst.Kill(); err != nil {
+	if err := killWithCLINotice(inst, false); err != nil {
 		return nil, fmt.Errorf("failed to stop session: %w", err)
 	}
 	session.WriteStoppedAfterKill(storage, inst, loaded) // defect 317
@@ -569,7 +569,7 @@ func handleSessionArchive(profile string, args []string) {
 	// deliberate stop, and a dead pane usually left error behind.
 	if inst.Exists() {
 		adoptLiveCodexIdentity(storage, inst)
-		if err := inst.Kill(); err != nil {
+		if err := killWithCLINotice(inst, false); err != nil {
 			out.Error(fmt.Sprintf("failed to stop session: %v", err), ErrCodeInvalidOperation)
 			exitCLI(1)
 		}
@@ -1164,4 +1164,12 @@ func branchCleanupHint(createdBranch bool, repoRoot, branchName string) string {
 		return ""
 	}
 	return fmt.Sprintf(" && git -C %s branch -D %s", shellescape.Quote(repoRoot), shellescape.Quote(branchName))
+}
+
+func killWithCLINotice(inst *session.Instance, wait bool) error {
+	notice, err := inst.KillWithNotice(wait)
+	if notice != "" {
+		fmt.Fprintln(os.Stderr, notice)
+	}
+	return err
 }

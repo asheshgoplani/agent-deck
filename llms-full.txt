@@ -1340,6 +1340,7 @@ description = "GitHub access"
 | Variable | Purpose |
 |----------|---------|
 | `AGENTDECK_PROFILE` | Override default profile |
+| `AGENT_DECK_HOME` | Absolute directory for a separate local deck’s config, data and caches. The deck selects its own tmux socket. Empty or unset keeps the usual layout. |
 | `CLAUDE_CONFIG_DIR` | Override Claude config dir |
 | `AGENTDECK_DEBUG=1` | Enable debug logging |
 

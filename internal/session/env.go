@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -259,6 +260,14 @@ func (i *Instance) ownEnvSteps(sh preludeShell) []string {
 	}
 	if identityExport != "" {
 		steps = append(steps, identityExport)
+	}
+	// Keep the deck selected even if a configured env file overrides it.
+	if home, ok := agentpaths.HomeOverride(); ok && !i.IsSSH() && !i.IsSandboxed() {
+		if sh.fish {
+			steps = append(steps, "set -gx AGENT_DECK_HOME "+fishQuote(home))
+		} else {
+			steps = append(steps, "export AGENT_DECK_HOME="+shellQuote(home))
+		}
 	}
 	return steps
 }

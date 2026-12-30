@@ -50,6 +50,11 @@ func runMigratePaths(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	if _, ok := agentpaths.HomeOverride(); ok {
+		fmt.Fprintln(stderr, "migrate-paths is", homeUnsupported)
+		return 1
+	}
+
 	legacyDir, err := agentpaths.LegacyDir()
 	if err != nil {
 		fmt.Fprintf(stderr, "failed to resolve legacy directory: %v\n", err)

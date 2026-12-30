@@ -47,14 +47,14 @@ r = pathlib.Path(p['root'])
 assert r.is_absolute() and r.name.startswith('comms-lab-')
 assert r.resolve() == r and (r / 'LAB-ONLY').is_file()
 assert (r / 'LAB-ONLY').read_text().strip() == 'disposable-comms-lab'
-for name in ('home', 'deck', 'config', 'cache', 'data', 'state', 'runtime', 'tmp', 'work'):
+for name in ('home', 'config', 'cache', 'data', 'state', 'runtime', 'tmp', 'work'):
     assert (r/name).resolve() == r/name, 'lab paths must not contain symlinks'
 env = {'HOME': str(r/'home'), 'PATH': str(r/'bin') + ':' + p['path'], 'TERM': 'xterm-256color',
        'SHELL': '/bin/sh', 'XDG_CONFIG_HOME': str(r/'config'),
        'XDG_CACHE_HOME': str(r/'cache'), 'XDG_DATA_HOME': str(r/'data'),
        'XDG_STATE_HOME': str(r/'state'), 'XDG_RUNTIME_DIR': str(r/'runtime'),
        'TMPDIR': str(r/'tmp'), 'TMUX_TMPDIR': str(r/'tmp'),
-       'AGENT_DECK_HOME': str(r/'deck'), 'AGENT_DECK_TEST_HOME_ISOLATED': '1',
+       'AGENT_DECK_TEST_HOME_ISOLATED': '1',
        'AGENTDECK_SKIP_UPDATE_CHECK': '1', 'AGENTDECK_TELEMETRY': '0',
        'AGENTDECK_DEBUG': '1'}
 if p.get('sender'):
@@ -65,7 +65,7 @@ if p.get('prepare'):
     assert not (r/'agent-deck').exists(), 'root already used'
     for child in r.rglob('*'):
         assert not child.is_symlink(), 'lab auth must not symlink live config'
-    for name in ('deck', 'config', 'cache', 'data', 'state', 'runtime', 'tmp', 'work', 'bin'):
+    for name in ('config', 'cache', 'data', 'state', 'runtime', 'tmp', 'work', 'bin'):
         (r/name).mkdir(mode=0o700, exist_ok=False)
     (r/'config'/'agent-deck').mkdir(mode=0o700)
     (r/'config'/'agent-deck'/'config.toml').write_text(p['config'])

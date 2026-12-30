@@ -1,6 +1,9 @@
 package tmux
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // new-session -e (environment for the new session and its first pane) is
 // tmux >= 3.2.
@@ -57,4 +60,21 @@ func launchEnvToken(kv string) string {
 		return kv[:len(kv)-1] + `\;`
 	}
 	return kv
+}
+
+// CheckDeckTmux requires per-session environment support on the selected binary.
+func CheckDeckTmux(socket string) error {
+	raw, _ := probeTmuxVersionRaw(versionBinary(socket))
+	found := parseTmuxVersion(raw)
+	if found == "master" {
+		return nil
+	}
+	version := strings.TrimPrefix(found, "next-")
+	if _, _, _, ok := splitTmuxVersion(version); ok && tmuxSupportsLaunchEnv(version) {
+		return nil
+	}
+	if found == "" {
+		found = "unreadable"
+	}
+	return fmt.Errorf("AGENT_DECK_HOME requires tmux 3.2 or newer (found %q)", found)
 }

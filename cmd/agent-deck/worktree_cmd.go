@@ -603,7 +603,7 @@ func handleWorktreeCleanup(profile string, args []string) {
 	for _, inst := range orphanedSessions {
 		// Kill tmux session if it exists
 		if inst.Exists() {
-			if err := inst.Kill(); err != nil {
+			if err := killWithCLINotice(inst, false); err != nil {
 				fmt.Fprintf(os.Stderr, "Warning: failed to kill tmux session %s: %v\n", inst.Title, err)
 			}
 		}
@@ -890,7 +890,7 @@ func handleWorktreeFinish(profile string, args []string) {
 
 	// Step 4: Kill tmux session
 	if inst.Exists() {
-		if err := inst.Kill(); err != nil {
+		if err := killWithCLINotice(inst, false); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: failed to kill tmux session: %v\n", err)
 		}
 	}

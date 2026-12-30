@@ -4476,6 +4476,10 @@ func (t TmuxSettings) GetInjectStatusLine() bool {
 // every caller — tmux.SetDefaultSocketName at startup, CLI flag merging,
 // Instance creation — sees the same sanitised value.
 func (t TmuxSettings) GetSocketName() string {
+	if name := agentpaths.HomeSocket(); name != "" {
+		return name
+	}
+
 	return strings.TrimSpace(t.SocketName)
 }
 

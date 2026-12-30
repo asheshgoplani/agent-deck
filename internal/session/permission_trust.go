@@ -150,6 +150,10 @@ func EnsureStateRootPrivate(w io.Writer) {
 // stateRootCandidates returns the distinct state roots to keep private:
 // GetAgentDeckDir, the XDG data dir and the legacy dir. A seam for tests.
 var stateRootCandidates = func() []string {
+	// A custom directory is supplied by its owner. Validate, never chmod it.
+	if _, ok := agentpaths.HomeOverride(); ok {
+		return nil
+	}
 	var roots []string
 	seen := map[string]bool{}
 	for _, get := range []func() (string, error){GetAgentDeckDir, agentpaths.DataDir, agentpaths.LegacyDir} {

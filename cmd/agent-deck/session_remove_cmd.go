@@ -117,7 +117,7 @@ func handleSessionRemove(profile string, args []string) {
 	// KillAndWait runs the SIGTERM→SIGKILL escalation synchronously so
 	// the kill completes before this short-lived CLI exits.
 	saveStoppedBeforeRemoval(storage, inst)
-	stopErr := inst.KillAndWait()
+	stopErr := killWithCLINotice(inst, true)
 	inst.RecordTelemetryEnd(telemetry.EndDelete)
 
 	worktreeKept := false
@@ -306,7 +306,7 @@ func bulkRemoveSessions(
 	live := append([]*session.Instance(nil), instances...)
 	for _, inst := range doomed {
 		saveStoppedBeforeRemoval(storage, inst)
-		stopErr := inst.KillAndWait()
+		stopErr := killWithCLINotice(inst, true)
 		worktreeKept := false
 		var profilesUnchecked []string
 		if pruneWorktree {

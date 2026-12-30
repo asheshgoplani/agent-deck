@@ -2247,11 +2247,14 @@ description = "GitHub access"
 | Variable | Purpose |
 |----------|---------|
 | `AGENTDECK_PROFILE` | Override default profile |
+| `AGENT_DECK_HOME` | Absolute directory for a separate local deck’s config, data and caches. The deck selects its own tmux socket. Empty or unset keeps the usual layout. |
 | `CLAUDE_CONFIG_DIR` | Override Claude config dir |
 | `AGENTDECK_DEBUG=1` | Enable debug logging |
 | `AGENTDECK_IDENTITY_FILE` | Set in every spawned session: path of the model-readable identity block for that session (see `[launch] inject_identity`) |
 
 ## Data Locations
+
+With `AGENT_DECK_HOME` set to an absolute path, the directory holds `config.toml`, `profiles/`, hooks, logs and caches. The table below applies only to the ordinary deck. Migration and hosted services are unavailable with a custom home.
 
 Session state lives in one **profile store** per profile: `profiles/<profile>/state.db` under a single data root, either the XDG data dir (`$XDG_DATA_HOME/agent-deck`, default `~/.local/share/agent-deck`) or the legacy `~/.agent-deck`. Which root is active is decided per process by this table, never by a bare directory stat or by which copy has more rows:
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -365,12 +366,16 @@ func (i *Instance) ServiceUnitOwnership() tmux.ServiceUnitOwnership {
 // tmux.UnitStop* reasons); a skip is never an error — leaving a transient
 // unit behind is recoverable, killing a sibling session is not.
 func (i *Instance) RetireServiceUnit(own tmux.ServiceUnitOwnership) tmux.ServiceUnitDecision {
+	if _, separate := agentpaths.HomeOverride(); separate {
+		return tmux.ServiceUnitDecision{Reason: tmux.UnitStopSkipNoTmuxSession}
+	}
 	return tmux.StopServiceUnitOwned(own)
 }
 
 // Kill terminates the tmux session and cleans up sandbox container if present.
 func (i *Instance) Kill() error {
-	return i.killInternal(false)
+	_, err := i.KillWithNotice(false)
+	return err
 }
 
 // KillAndWait is the synchronous companion to Kill. It performs the
@@ -381,12 +386,16 @@ func (i *Instance) Kill() error {
 // variant — see issue #59 (v1.7.68). The TUI and web callers can
 // keep using Kill for the non-blocking path.
 func (i *Instance) KillAndWait() error {
-	return i.killInternal(true)
+	_, err := i.KillWithNotice(true)
+	return err
 }
 
-func (i *Instance) killInternal(sync bool) error {
+// KillWithNotice performs Kill (or KillAndWait when sync is true) and returns
+// a separate cleanup notice for interactive callers.
+func (i *Instance) KillWithNotice(sync bool) (string, error) {
+	var notice string
 	if err := i.checkRecoveredTmuxOwnership(); err != nil {
-		return err
+		return "", err
 	}
 
 	// #1580/#1775: supersede any in-flight fast-death watcher BEFORE the tmux
@@ -459,7 +468,12 @@ func (i *Instance) killInternal(sync bool) error {
 
 	// Clean up sandbox container (only if name matches our prefix convention).
 	// Runs regardless of tmux kill result to avoid orphaned containers.
-	if i.SandboxContainer != "" && docker.IsManagedContainer(i.SandboxContainer) {
+	_, separate := agentpaths.HomeOverride()
+	managed := i.SandboxContainer != "" && docker.IsManagedContainer(i.SandboxContainer)
+	if managed && separate {
+		notice = fmt.Sprintf("Left sandbox container %q in place. Remove it from the ordinary deck.", i.SandboxContainer)
+		sessionLog.Warn(notice)
+	} else if managed {
 		dockerCfg := GetDockerSettings()
 		if dockerCfg.GetAutoCleanup() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -523,9 +537,9 @@ func (i *Instance) killInternal(sync bool) error {
 	// reintroduce the write/write data race with concurrent UpdateStatus.
 
 	if tmuxErr != nil {
-		return fmt.Errorf("failed to kill tmux session: %w", tmuxErr)
+		return notice, fmt.Errorf("failed to kill tmux session: %w", tmuxErr)
 	}
-	return nil
+	return notice, nil
 }
 
 // Restart restarts the Claude session
@@ -564,6 +578,9 @@ func (i *Instance) RestartWithEnv(env map[string]string) error {
 // restartRecorded restarts and records session.end(restart) from surface sf
 // on success.
 func (i *Instance) restartRecorded(env map[string]string, sf telemetry.Surface) error {
+	if _, ok := agentpaths.HomeOverride(); ok && (i.IsSSH() || i.IsSandboxed()) {
+		return fmt.Errorf("SSH and sandbox starts are not supported with AGENT_DECK_HOME yet")
+	}
 	// An old recovered copy must not respawn, recreate or restamp another
 	// profile's live tmux session (#3270).
 	if err := i.checkRecoveredTmuxOwnership(); err != nil {
