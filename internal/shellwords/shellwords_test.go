@@ -6,13 +6,13 @@ import (
 )
 
 func TestSplitSimple(t *testing.T) {
-	for _, command := range []string{"a&b", "a;b", "a\nb", "a # comment", "a|b", "a>log", "a `b`", `a "$(b)"`} {
+	for _, command := range []string{"a&b", "a;b", "a\nb", "a # comment", "a|b", "a>log", "a `b`", `a "$(b)"`, `a ~/x`, `a "$HOME/x"`, `a ${VAR}`, `a *.json`, `a {1,2}`} {
 		if _, ok := SplitSimple(command); ok {
 			t.Errorf("accepted shell syntax in %q", command)
 		}
 	}
-	got, ok := SplitSimple(`a '$(b)' "a && b" \>`)
-	if !ok || !reflect.DeepEqual(got, []string{"a", "$(b)", "a && b", ">"}) {
+	got, ok := SplitSimple(`a '$(b)' "a && b" \> '$HOME' "\$HOME" "~/x" \*`)
+	if !ok || !reflect.DeepEqual(got, []string{"a", "$(b)", "a && b", ">", "$HOME", "$HOME", "~/x", "*"}) {
 		t.Fatalf("quoted or escaped literals: %q, %t", got, ok)
 	}
 }

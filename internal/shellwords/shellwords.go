@@ -18,8 +18,8 @@ func Split(command string) ([]string, bool) {
 	return split(command, false)
 }
 
-// SplitSimple is Split for direct execution. Reject shell operators outside
-// quotes and command substitutions, but keep quoted or escaped literals.
+// SplitSimple is Split for direct execution. Reject shell operators and
+// expansions, but keep quoted or escaped literals.
 func SplitSimple(command string) ([]string, bool) {
 	return split(command, true)
 }
@@ -71,7 +71,7 @@ func split(command string, simple bool) ([]string, bool) {
 			inWord = true
 			continue
 		}
-		if simple && (r == '`' || (r == '$' && strings.HasPrefix(command[i:], "$("))) {
+		if simple && (r == '`' || (r == '$' && startsExpansion(command[i+1:]))) {
 			return nil, false
 		}
 		if quote == '"' {
@@ -87,7 +87,7 @@ func split(command string, simple bool) ([]string, bool) {
 		case r == '\'' || r == '"':
 			quote = r
 			inWord = true
-		case simple && (strings.ContainsRune(";&|<>()\n", r) || (r == '#' && !inWord)):
+		case simple && (strings.ContainsRune(";&|<>()\n*?[{", r) || (!inWord && (r == '#' || r == '~'))):
 			return nil, false
 		case unicode.IsSpace(r):
 			flush()
@@ -101,6 +101,14 @@ func split(command string, simple bool) ([]string, bool) {
 	}
 	flush()
 	return words, true
+}
+
+func startsExpansion(afterDollar string) bool {
+	if afterDollar == "" {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(afterDollar)
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("_({[?*$@!#-'\"", r)
 }
 
 // CommandSpan is one simple command's text and its byte range in the original

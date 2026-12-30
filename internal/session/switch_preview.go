@@ -92,6 +92,9 @@ type SwitchRefusal struct {
 // managed roles are blockers because the fresh row cannot safely become their
 // owner without an explicitly implemented relink protocol.
 type SwitchSourceSnapshot struct {
+	// Pending replacement rows are archived until readiness. Keep their
+	// identity for the read-only recovery preview; execution reloads storage.
+	pendingTargets      []*Instance
 	ParentSessionID     string
 	HasParent           bool
 	HasChildren         bool
@@ -114,13 +117,24 @@ func SnapshotSwitchSource(inst *Instance, instances []*Instance, watcherBridgeTa
 	snapshot.HasParent = snapshot.ParentSessionID != ""
 	snapshot.IsConductor = inst.IsConductor
 	for _, candidate := range instances {
+		if candidate == nil || candidate.ID == inst.ID {
+			continue
+		}
+		candidate.mu.RLock()
+		if candidate.Supersedes == inst.ID {
+			snapshot.pendingTargets = append(snapshot.pendingTargets, &Instance{
+				ID: candidate.ID, Tool: candidate.Tool, Account: candidate.Account,
+				Title: candidate.Title, ProjectPath: candidate.ProjectPath, GroupPath: candidate.GroupPath,
+				Status: candidate.Status,
+			})
+		}
 		// A worker that reports to inst (issue #3165) depends on it like a
 		// tree child: the switch archives inst and the replacement gets a new
 		// id, which would strand the worker's records.
-		if candidate != nil && candidate.ID != inst.ID && (candidate.ParentSessionID == inst.ID || strings.TrimSpace(candidate.ReportsTo) == inst.ID) {
+		if candidate.ParentSessionID == inst.ID || strings.TrimSpace(candidate.ReportsTo) == inst.ID {
 			snapshot.HasChildren = true
-			break
 		}
+		candidate.mu.RUnlock()
 	}
 	return snapshot
 }
@@ -244,6 +258,19 @@ func PreviewSwitchWithOptions(cfg *UserConfig, inst *Instance, target SwitchPrev
 	preview := PreflightSwitch(cfg, inst, target, snapshot)
 	if preview.Refusal == nil && preview.Execution == ExecutionPlanned {
 		targetHarness, targetAccount := preview.TargetHarness, preview.TargetAccount
+		if snapshot != nil && len(snapshot.pendingTargets) != 0 {
+			recovered, err := previewPendingHandoff(cfg, inst, target, opts, preview, snapshot.pendingTargets)
+			if err != nil {
+				preview.Refusal = &SwitchRefusal{Code: "handoff-unavailable", Message: err.Error()}
+				return preview
+			}
+			if recovered != nil {
+				preview.LaunchPlan = recovered
+				preview.SourceSessionID = recovered.Source.SessionID
+				preview.Fidelity.Exclusions = append(preview.Fidelity.Exclusions, "recovery uses the previously staged handoff; later source turns are not transferred")
+				return preview
+			}
+		}
 		plan, planErr := BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, inst, SwitchPreviewTarget{Harness: targetHarness, Account: targetAccount}, maxBytes, FreshTargetHandoffOptions{
 			CurrentPrompt: opts.CurrentPrompt, IncludeToolOutput: opts.IncludeToolOutput,
 		})
@@ -269,6 +296,34 @@ func PreviewSwitchWithOptions(cfg *UserConfig, inst *Instance, target SwitchPrev
 		}
 	}
 	return preview
+}
+
+// previewPendingHandoff never locks, stages, or launches. A journal alone
+// cannot authorize recovery: its original destination must still exist.
+func previewPendingHandoff(cfg *UserConfig, source *Instance, target SwitchPreviewTarget, opts SwitchPreviewOptions, preview *SwitchPreview, targets []*Instance) (*FreshTargetLaunchPlan, error) {
+	path, identity, err := lookupCrossHarnessJournal(source, target)
+	if err != nil {
+		return nil, err
+	}
+	journal, err := loadCrossHarnessJournal(path)
+	if err != nil || journal == nil || journal.unlaunched() || journal.Superseded {
+		return nil, err
+	}
+	if err := validateCrossHarnessJournalSource(journal, identity, target, false); err != nil {
+		return nil, err
+	}
+	for _, row := range targets {
+		if row.ID != journal.Target.InstanceID {
+			continue
+		}
+		if !crossHarnessTargetMatches(row, journal.Target) {
+			return nil, fmt.Errorf("refusing recovery: pending target no longer matches its launch plan")
+		}
+		if !crossHarnessTargetAbandoned(journal, row, journal.Target) {
+			return crossHarnessPlanFromJournal(cfg, journal, preview, opts)
+		}
+	}
+	return nil, nil
 }
 
 // PreflightSwitch checks the source, target and launcher before dispatch. The

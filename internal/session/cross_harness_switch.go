@@ -238,21 +238,14 @@ func (j *crossHarnessJournal) unlaunched() bool {
 		(j.State == crossHarnessFailed && !j.Launched && j.Observation.StartedAt.IsZero())
 }
 
-// crossHarnessTargetAbandoned reports whether the user stopped or removed a
-// launched target that never took over. That is the explicit request to start over: an
-// uncertain launch is otherwise never repeated, because its target may already
-// be acting on the handoff.
+// A removed row cannot consume a recovery. A stopped row may still own the
+// previous handoff, particularly after a completed switch or a composer send.
 func crossHarnessTargetAbandoned(journal *crossHarnessJournal, target *Instance, expected FreshTargetIdentity) bool {
-	if journal.Superseded || journal.unlaunched() || (target != nil && target.GetStatusThreadSafe() != StatusStopped) {
-		return false
-	}
-	if expected.Tool == "antigravity" {
-		// A stopped composer may already have accepted the paste. Only
-		// removing the target authorizes a second delivery.
-		return target == nil
-	}
 	if target == nil {
-		target = newCrossHarnessTarget(&FreshTargetLaunchPlan{Target: expected})
+		return true
+	}
+	if journal.Superseded || journal.unlaunched() || expected.Tool == "antigravity" || target.GetStatusThreadSafe() != StatusStopped {
+		return false
 	}
 	if expected.Tool == "claude" {
 		// Claude refuses to start a second conversation under the same ID.
@@ -279,21 +272,75 @@ func expectedCrossHarnessSourceIdentity(inst *Instance) ContextSourceIdentity {
 	}
 }
 
-func validateCrossHarnessJournalSource(journal *crossHarnessJournal, source *Instance, target SwitchPreviewTarget, noStart bool) error {
+// lookupCrossHarnessJournal resolves the same operation for preview and
+// execution. Execution re-reads the journal under its lock before using it.
+func lookupCrossHarnessJournal(source *Instance, target SwitchPreviewTarget) (string, ContextSourceIdentity, error) {
+	identity := expectedCrossHarnessSourceIdentity(source)
+	tool, account := canonicalSwitchHarness(strings.TrimSpace(target.Harness)), strings.TrimSpace(target.Account)
+	if source.Tool == "pi" && identity.SessionID == "" && source.PiSessionPath == "" {
+		// A legacy Pi row has only an instance directory. If its header is
+		// gone or ambiguous, only a unique launched journal can supply the ID.
+		id, err := pendingPiSourceID(source.ID, tool, account)
+		if err != nil {
+			return "", identity, err
+		}
+		identity.SessionID = id
+	}
+	path, err := crossHarnessJournalPath(&FreshTargetLaunchPlan{
+		Source: identity,
+		Target: FreshTargetIdentity{InstanceID: stableTransferInstanceID(identity, tool, account), Tool: tool, Account: account},
+	})
+	return path, identity, err
+}
+
+func pendingPiSourceID(instanceID, tool, account string) (string, error) {
+	root, err := runtimeDataPath("cross-harness-switch")
+	if err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("list Pi recovery journals: %w", err)
+	}
+	var id string
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		j, err := loadCrossHarnessJournal(filepath.Join(root, entry.Name()))
+		if err != nil {
+			return "", err
+		}
+		if j == nil || j.Source.Tool != "pi" || j.Source.InstanceID != instanceID ||
+			j.Target.Tool != tool || j.Target.Account != account || j.unlaunched() || j.Superseded {
+			continue
+		}
+		if validateExactSessionID(j.Source.SessionID) != nil || entry.Name() != j.OperationID+".json" ||
+			j.OperationID != crossHarnessOperationID(&FreshTargetLaunchPlan{Source: j.Source, Target: j.Target}) {
+			return "", fmt.Errorf("refusing recovery: invalid Pi journal identity")
+		}
+		if id != "" {
+			return "", fmt.Errorf("refusing recovery: ambiguous Pi switch journals")
+		}
+		id = j.Source.SessionID
+	}
+	return id, nil
+}
+
+func validateCrossHarnessJournalSource(journal *crossHarnessJournal, expectedSource ContextSourceIdentity, target SwitchPreviewTarget, noStart bool) error {
 	if journal == nil {
 		return fmt.Errorf("cross-harness journal is nil")
 	}
 	if journal.Version != 4 {
 		return fmt.Errorf("unsupported cross-harness journal version %d", journal.Version)
 	}
-	expectedSource := expectedCrossHarnessSourceIdentity(source)
 	if journal.Source != expectedSource {
 		return fmt.Errorf("refusing recovery: cross-harness journal source identity does not match the current source")
 	}
 	rawHarness := strings.TrimSpace(target.Harness)
-	if rawHarness == "" {
-		rawHarness = source.Tool
-	}
 	targetHarness := canonicalSwitchHarness(rawHarness)
 	account := strings.TrimSpace(target.Account)
 	if targetHarness == "" {
@@ -302,12 +349,12 @@ func validateCrossHarnessJournalSource(journal *crossHarnessJournal, source *Ins
 	if journal.Target.Tool != targetHarness || journal.Target.Account != account {
 		return fmt.Errorf("refusing recovery: cross-harness journal target does not match the requested target")
 	}
-	if journal.Target.InstanceID != stableTransferInstanceID(expectedSource, targetHarness, account) || journal.Target.InstanceID == source.ID {
+	if journal.Target.InstanceID != stableTransferInstanceID(expectedSource, targetHarness, account) || journal.Target.InstanceID == expectedSource.InstanceID {
 		return fmt.Errorf("refusing recovery: cross-harness journal target identity does not match the source")
 	}
-	if journal.Target.ProjectPath != strings.TrimSpace(source.EffectiveWorkingDir()) ||
-		journal.Target.Title != strings.TrimSpace(source.Title) ||
-		journal.Target.GroupPath != strings.TrimSpace(source.GroupPath) {
+	if journal.Target.ProjectPath != strings.TrimSpace(expectedSource.WorkingDir) ||
+		journal.Target.Title != strings.TrimSpace(expectedSource.Title) ||
+		journal.Target.GroupPath != strings.TrimSpace(expectedSource.GroupPath) {
 		return fmt.Errorf("refusing recovery: cross-harness journal target metadata drifted from the source")
 	}
 	if journal.NoStart != noStart {
@@ -331,9 +378,11 @@ func cloneCrossHarnessStringMap(in map[string]string) map[string]string {
 	return out
 }
 
-func crossHarnessPlanFromJournal(journal *crossHarnessJournal, preview *SwitchPreview) (*FreshTargetLaunchPlan, error) {
-	if journal == nil {
-		return nil, fmt.Errorf("cross-harness journal is nil")
+func crossHarnessPlanFromJournal(cfg *UserConfig, journal *crossHarnessJournal, preview *SwitchPreview, opts SwitchPreviewOptions) (*FreshTargetLaunchPlan, error) {
+	// Legacy journals predate continuation requests and have no fingerprint.
+	if (journal.RequestHash == "" && strings.TrimSpace(opts.CurrentPrompt) != "") ||
+		(journal.RequestHash != "" && journal.RequestHash != handoffRequestFingerprint(opts.CurrentPrompt, opts.IncludeToolOutput, opts.MaxBytes)) {
+		return nil, fmt.Errorf("refusing recovery: continuation request differs from the launched cross-harness switch")
 	}
 	plan := &FreshTargetLaunchPlan{
 		Version:              1,
@@ -356,8 +405,16 @@ func crossHarnessPlanFromJournal(journal *crossHarnessJournal, preview *SwitchPr
 	if journal.Handoff != nil {
 		plan.Truncated = journal.Handoff.Truncated
 	}
-	if preview != nil {
-		plan.Fidelity = preview.Fidelity
+	plan.Fidelity = preview.Fidelity
+	path, err := crossHarnessPayloadPath(plan)
+	if err != nil || path != plan.PayloadPath {
+		return nil, fmt.Errorf("refusing recovery: invalid staged handoff path")
+	}
+	if err := validateStagedCrossHarnessPayload(plan); err != nil {
+		return nil, fmt.Errorf("validate journaled cross-harness handoff payload: %w", err)
+	}
+	if err := crossHarnessPlanMatchesConfig(cfg, plan); err != nil {
+		return nil, err
 	}
 	return plan, nil
 }
@@ -423,21 +480,7 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 	// Locate the journal before exporting: a launched operation must resume
 	// from its journaled payload even when the source transcript or the
 	// exporter's rendering has changed since the payload was staged.
-	lookupSource := expectedCrossHarnessSourceIdentity(source)
-	rawHarness := strings.TrimSpace(opts.Target.Harness)
-	if rawHarness == "" {
-		rawHarness = source.Tool
-	}
-	lookupTarget := canonicalSwitchHarness(rawHarness)
-	lookupAccount := strings.TrimSpace(opts.Target.Account)
-	lookupPlan := &FreshTargetLaunchPlan{
-		Source: lookupSource,
-		Target: FreshTargetIdentity{
-			InstanceID: stableTransferInstanceID(lookupSource, lookupTarget, lookupAccount),
-			Tool:       lookupTarget, Account: lookupAccount,
-		},
-	}
-	journalPath, err := crossHarnessJournalPath(lookupPlan)
+	journalPath, lookupSource, err := lookupCrossHarnessJournal(source, opts.Target)
 	if err != nil {
 		return nil, err
 	}
@@ -452,8 +495,9 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 	}
 
 	var plan *FreshTargetLaunchPlan
+	var claudeSessionID string
 	if journal != nil {
-		if err := validateCrossHarnessJournalSource(journal, source, opts.Target, opts.NoStart); err != nil {
+		if err := validateCrossHarnessJournalSource(journal, lookupSource, opts.Target, opts.NoStart); err != nil {
 			return nil, err
 		}
 		launchedTarget, loadErr := deps.Store.LoadTarget(journal.Target.InstanceID)
@@ -461,32 +505,24 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 			return nil, fmt.Errorf("load target %q: %w", journal.Target.InstanceID, loadErr)
 		}
 		if journal.unlaunched() || crossHarnessTargetAbandoned(journal, launchedTarget, journal.Target) {
+			if journal.Target.Tool == "claude" {
+				// Deleting a row preserves its transcript. A replacement must
+				// never reuse that UUID, even on a retry after staging.
+				claudeSessionID = journal.Target.SessionID
+				if launchedTarget == nil && !journal.unlaunched() {
+					claudeSessionID = NewClaudeSessionUUID()
+				}
+			}
 			// Nothing can consume the old payload. Restage the current source,
 			// including any new turns or a changed continuation request.
 			journal = nil
 		}
 	}
 	if journal != nil {
-		requestedHash := handoffRequestFingerprint(opts.Message, opts.IncludeToolOutput, opts.MaxBytes)
-		sameRequest := true
-		if journal.RequestHash != "" {
-			sameRequest = journal.RequestHash == requestedHash
-		} else if strings.TrimSpace(opts.Message) != "" {
-			// Legacy journals predate continuation requests and had no prompt
-			// hash; a new continuation request is a different operation.
-			sameRequest = false
-		}
-		if !sameRequest {
-			return nil, fmt.Errorf("refusing recovery: continuation request differs from the launched cross-harness switch")
-		}
-		plan, err = crossHarnessPlanFromJournal(journal, preview)
+		plan, err = crossHarnessPlanFromJournal(cfg, journal, preview, SwitchPreviewOptions{
+			MaxBytes: opts.MaxBytes, CurrentPrompt: opts.Message, IncludeToolOutput: opts.IncludeToolOutput,
+		})
 		if err != nil {
-			return nil, err
-		}
-		if err := validateStagedCrossHarnessPayload(plan); err != nil {
-			return nil, fmt.Errorf("validate journaled cross-harness handoff payload: %w", err)
-		}
-		if err := crossHarnessPlanMatchesConfig(cfg, plan); err != nil {
 			return nil, err
 		}
 	}
@@ -494,6 +530,7 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 	// solely to disclose whether the source changed after launch.
 	current, exportErr := BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg, source, opts.Target, opts.MaxBytes, FreshTargetHandoffOptions{
 		CurrentPrompt: opts.Message, IncludeToolOutput: opts.IncludeToolOutput,
+		claudeSessionID: claudeSessionID,
 	})
 	if journal == nil {
 		if errors.Is(exportErr, ErrHandoffBudgetTooSmall) || errors.Is(exportErr, ErrNoReadableHandoffConversation) {
@@ -503,6 +540,9 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 			return nil, fmt.Errorf("exact source export for target failed: %w", exportErr)
 		}
 		plan = current
+		if plan.Source != lookupSource {
+			return nil, fmt.Errorf("source identity changed during handoff export; retry the switch")
+		}
 		if plan.Target.InstanceID == source.ID {
 			return nil, fmt.Errorf("target instance identity unexpectedly equals source")
 		}
@@ -554,6 +594,9 @@ func ExecuteCrossHarnessSwitch(ctx context.Context, cfg *UserConfig, source *Ins
 		return failCrossHarness(journalPath, journal, result, fmt.Errorf("load target %q: %w", plan.Target.InstanceID, err))
 	}
 	if target == nil {
+		if !journal.unlaunched() {
+			return nil, fmt.Errorf("target removed during recovery; retry to stage a new handoff")
+		}
 		target = newCrossHarnessTarget(plan)
 		// Replacement preserves the source's visible placement and parent routing;
 		// only the fresh harness/native identity changes.

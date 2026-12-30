@@ -24,6 +24,8 @@ type FreshTargetLaunchOptions struct {
 	TargetAccount     string
 	TargetAccountHome string
 	TargetInstanceID  string
+	// Only the executor can replace or retain a journaled Claude UUID.
+	claudeSessionID   string
 	TargetTitle       string
 	TargetGroupPath   string
 	TargetProjectPath string
@@ -201,7 +203,12 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 
 	targetSessionID := ""
 	if targetHarness == "claude" {
-		targetSessionID = stableTransferSessionID(source, targetHarness, account)
+		targetSessionID = opts.claudeSessionID
+		if targetSessionID == "" {
+			targetSessionID = stableTransferSessionID(source, targetHarness, account)
+		} else if !IsBareClaudeSessionUUID(targetSessionID) {
+			return nil, fmt.Errorf("invalid journaled Claude session ID")
+		}
 	}
 	var launcher targetHarnessLauncher
 	if targetHarness != "antigravity" {
@@ -303,6 +310,7 @@ func BuildFreshTargetLaunchPlan(export *ContextExport, opts FreshTargetLaunchOpt
 type FreshTargetHandoffOptions struct {
 	CurrentPrompt     string
 	IncludeToolOutput bool
+	claudeSessionID   string
 }
 
 // BuildFreshTargetLaunchPlanForInstance performs the exact-ID export and then
@@ -357,6 +365,7 @@ func BuildFreshTargetLaunchPlanForInstanceWithOptions(cfg *UserConfig, inst *Ins
 	}
 	return BuildFreshTargetLaunchPlan(export, FreshTargetLaunchOptions{
 		TargetHarness: harness, TargetAccount: target.Account, TargetAccountHome: ExpandPath(dir),
+		claudeSessionID:   request.claudeSessionID,
 		TargetProjectPath: inst.EffectiveWorkingDir(), TargetTitle: inst.Title, TargetGroupPath: inst.GroupPath,
 		CurrentPrompt: request.CurrentPrompt, IncludeToolOutput: request.IncludeToolOutput, MaxBytes: maxBytes,
 	})
@@ -423,9 +432,27 @@ var errTargetCommand = errors.New("configured target command cannot be used for 
 // both are refused.
 func resolveTargetHarnessLauncher(tool string) (targetHarnessLauncher, error) {
 	raw := strings.TrimSpace(GetToolCommand(tool))
+	// Only a home prefix on the executable has a defined expansion here.
+	// Split the rest before joining so spaces in HOME stay in one argument
+	// and single-quoted or escaped dollars remain literal.
+	home := ""
+	for _, prefix := range []string{"~", "$HOME", "${HOME}", `"$HOME`, `"${HOME}`} {
+		if strings.HasPrefix(raw, prefix+"/") {
+			var err error
+			home, err = os.UserHomeDir()
+			if err != nil {
+				return targetHarnessLauncher{}, fmt.Errorf("%w: resolve launcher home: %w", errTargetCommand, err)
+			}
+			raw = strings.TrimPrefix(raw, prefix)
+			if prefix[0] == '"' {
+				raw = `"` + raw
+			}
+			break
+		}
+	}
 	words, ok := shellwords.SplitSimple(raw)
 	if !ok || len(words) == 0 {
-		return targetHarnessLauncher{}, fmt.Errorf("%w: invalid quoting or shell operator in the %s command; use a wrapper script on PATH", errTargetCommand, tool)
+		return targetHarnessLauncher{}, fmt.Errorf("%w: invalid quoting, shell operator or unsupported expansion in the %s command; use a wrapper script on PATH", errTargetCommand, tool)
 	}
 	if words[0] == "exec" || words[0] == "command" {
 		return targetHarnessLauncher{}, fmt.Errorf("%w: %q is a shell builtin; use an executable or wrapper script on PATH", errTargetCommand, words[0])
@@ -433,7 +460,7 @@ func resolveTargetHarnessLauncher(tool string) (targetHarnessLauncher, error) {
 	if isShellEnvAssignment(words[0]) {
 		return targetHarnessLauncher{}, fmt.Errorf("%w: the %s command sets environment variables before the program; put them in a wrapper script on PATH", errTargetCommand, tool)
 	}
-	launcher := targetHarnessLauncher{command: ExpandPath(words[0]), args: words[1:]}
+	launcher := targetHarnessLauncher{command: home + words[0], args: words[1:]}
 	if _, err := lookPathHarness(launcher.command); err != nil && launcher.command != tool {
 		return targetHarnessLauncher{}, fmt.Errorf("%w: the %s command %q is not an executable on PATH (a shell alias or function?); use a wrapper script on PATH", errTargetCommand, tool, launcher.command)
 	}

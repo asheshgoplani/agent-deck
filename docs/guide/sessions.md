@@ -183,9 +183,16 @@ own host; `--message` and `--include-tool-output` are host-local and are not
 forwarded by `agent-deck remote <name> session switch`.
 
 For Claude, Codex and Pi, configure an executable on `PATH` or a full path.
-Arguments, including quoted literals, are passed to the launcher. Put shell
+The executable can start with `~/` or `$HOME/`. Arguments are passed literally.
+Use an absolute path for a settings argument. Put shell expansions, globs,
 operators, redirections, aliases, `exec`, `command` or a leading `VAR=value`
-inside a wrapper script instead.
+inside a wrapper script.
+
+To retry a pending switch, use the source session ID and the same options.
+The target keeps its staged handoff even if the transcript becomes unreadable.
+Removing the target and switching again creates a handoff from the current
+source. A replacement Claude session gets a new ID so its predecessor's
+transcript stays intact.
 
 ### Session naming
 

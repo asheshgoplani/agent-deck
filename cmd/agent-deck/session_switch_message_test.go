@@ -58,6 +58,7 @@ func TestSessionSwitch_CLIForwardsContinuationMessage(t *testing.T) {
 		t.Fatalf("session switch --message failed (exit %d):\n%s", code, out)
 	}
 	var payload struct {
+		OperationID   string                          `json:"operation_id"`
 		Status        string                          `json:"status"`
 		Pending       bool                            `json:"pending"`
 		TargetID      string                          `json:"target_id"`
@@ -72,5 +73,14 @@ func TestSessionSwitch_CLIForwardsContinuationMessage(t *testing.T) {
 	}
 	if payload.Handoff == nil || payload.Handoff.Selected != 3 || payload.Handoff.Omitted != 0 {
 		t.Fatalf("handoff summary did not carry all three structured items: %+v", payload.Handoff)
+	}
+	path := filepath.Join(env.xdgData, "agent-deck", "runtime", "cross-harness-handoff-staging", payload.OperationID, "portable-context.txt")
+	staged, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, continuation, found := strings.Cut(string(staged), "\n--- END TRANSFERRED CONTEXT ")
+	if !found || !strings.HasSuffix(continuation, "\nUser message:\nNEXT: add the regression test") {
+		t.Fatalf("wrong staged continuation: %q", continuation)
 	}
 }

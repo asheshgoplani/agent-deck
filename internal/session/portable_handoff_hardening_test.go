@@ -328,6 +328,11 @@ func TestTargetLauncherRunsOrRefusesTheConfiguredCommand(t *testing.T) {
 		{"pipe", "claude | tee log", "shell operator"},
 		{"redirect", "claude 2>>log", "shell operator"},
 		{"input", "claude <file", "shell operator"},
+		{"home argument", `claude --settings ~/x.json`, "expansion"},
+		{"variable argument", `claude --settings "$HOME/x.json"`, "expansion"},
+		{"parameter argument", `claude --settings ${CONFIG}/x.json`, "expansion"},
+		{"glob", `claude *.json`, "expansion"},
+		{"literal arguments", `/opt/claude-wrapper --fast '$HOME/x' "~/x" \$HOME/x '*.json'`, ""},
 		{"exec", "exec claude", "shell builtin"},
 		{"command", "command claude", "shell builtin"},
 	} {
@@ -442,5 +447,187 @@ func TestExecuteCrossHarnessSwitch_RemovedTargetStartsOver(t *testing.T) {
 	opts.Message = "second"
 	if _, err := ExecuteCrossHarnessSwitch(context.Background(), cfg, source, opts, deps); !errors.Is(err, ErrCrossHarnessPending) || lifecycle.calls != 2 {
 		t.Fatalf("switch after removing the target = %v with %d launches, want a second launch", err, lifecycle.calls)
+	}
+}
+
+func TestHandoffRedactionBeforeCompactionAndSelection(t *testing.T) {
+	for _, tool := range []string{"Read", "Bash", "exec"} {
+		input := strings.Repeat("a", 950) + " tools.exec_command https://u:secret" + strings.Repeat("x", 64) + "@host"
+		raw, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item, _ := handoffToolItemFromRaw(tool, raw, "call")
+		if strings.Contains(item.Text, "secret") || !strings.Contains(item.Text, "[redacted]") {
+			t.Errorf("%s credential was cut before redaction", tool)
+		}
+	}
+	file, _ := handoffToolItemFromRaw("Edit", json.RawMessage(`{"file_path":"src/ghp_12345678901234567890/index.go"}`), "edit")
+	items, _ := prepareHandoffItems([]handoffItem{*file})
+	if len(items) != 1 || len(items[0].Files) != 1 || items[0].Files[0] != "src/[redacted]/index.go" {
+		t.Fatalf("unscrubbed file path: %+v", items)
+	}
+}
+
+func TestHandoffLatestCommandOutranksLaterRead(t *testing.T) {
+	items := []handoffItem{
+		{ID: "1", Kind: handoffUser, Text: "fix auth"},
+		{ID: "2", Kind: handoffCommand, Text: "go test ./auth"},
+		{ID: "3", Kind: handoffAssistant, Text: strings.Repeat("x", 245)},
+		{ID: "4", Kind: handoffTool, Name: "read", Text: "auth.go"},
+		{ID: "5", Kind: handoffUser, Text: "status?"},
+		{ID: "6", Kind: handoffAssistant, Text: "checking"},
+	}
+	payload, _, err := renderPortableHandoffWithOptions(items, PortableHandoffOptions{MaxBytes: 500})
+	if err != nil || !strings.Contains(payload, "go test ./auth") {
+		t.Fatalf("lost latest command: %v\n%s", err, payload)
+	}
+}
+
+func TestCrossHarnessRemovedCompletedTargetUsesCurrentSource(t *testing.T) {
+	cfg, source := seededCrossHarnessExecutorSource(t)
+	store := &executorFakeStore{targets: map[string]*Instance{}}
+	lifecycle := &executorFakeLifecycle{}
+	deps := CrossHarnessSwitchDependencies{Store: store, Lifecycle: lifecycle, Observer: &executorFakeObserver{}, SourceOwnership: executorSourceOwnership()}
+	opts := CrossHarnessSwitchOptions{Target: SwitchPreviewTarget{Harness: "codex", Account: "work"}}
+	first, err := ExecuteCrossHarnessSwitch(t.Context(), cfg, source, opts, deps)
+	if err != nil || !first.TargetReady {
+		t.Fatalf("initial switch: %v", err)
+	}
+	if _, err := ExecuteCrossHarnessSwitch(t.Context(), cfg, source, opts, deps); err != nil || lifecycle.calls != 1 {
+		t.Fatalf("completed target relaunched: %v (%d calls)", err, lifecycle.calls)
+	}
+	delete(store.targets, first.Target.ID)
+	source.SetArchivedAtThreadSafe(time.Time{})
+	if err := os.WriteFile(lifecycle.plan.SourceArtifact.Path, []byte(`{"sessionId":"`+source.ClaudeSessionID+`","type":"user","message":{"role":"user","content":"new context"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExecuteCrossHarnessSwitch(t.Context(), cfg, source, opts, deps); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(lifecycle.plan.PayloadPath)
+	if err != nil || lifecycle.calls != 2 || !strings.Contains(string(data), "new context") {
+		t.Fatalf("replacement did not get current context: calls=%d err=%v", lifecycle.calls, err)
+	}
+}
+
+func pendingPiHandoff(t *testing.T, harness string) (*UserConfig, *Instance, CrossHarnessSwitchOptions, CrossHarnessSwitchDependencies, string) {
+	t.Helper()
+	cfg, source := seededCrossHarnessExecutorSource(t)
+	source.Tool, source.Account, source.ClaudeSessionID = "pi", "", ""
+	dir := filepath.Join(os.Getenv("HOME"), ".pi", "agent-deck", source.ID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "session.jsonl")
+	if err := os.WriteFile(path, []byte(`{"type":"session","id":"pi-one"}`+"\n"+`{"type":"message","message":{"role":"user","content":"from Pi"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deps := CrossHarnessSwitchDependencies{Store: &executorFakeStore{targets: map[string]*Instance{}}, Lifecycle: &executorFakeLifecycle{}, SourceOwnership: executorSourceOwnership()}
+	opts := CrossHarnessSwitchOptions{Target: SwitchPreviewTarget{Harness: harness}}
+	if _, err := ExecuteCrossHarnessSwitch(t.Context(), cfg, source, opts, deps); !errors.Is(err, ErrCrossHarnessPending) {
+		t.Fatalf("initial switch: %v", err)
+	}
+	return cfg, source, opts, deps, path
+}
+
+func TestCrossHarnessRemovedClaudeGetsNewSession(t *testing.T) {
+	cfg, source, opts, deps, _ := pendingPiHandoff(t, "claude")
+	lifecycle := deps.Lifecycle.(*executorFakeLifecycle)
+	store := deps.Store.(*executorFakeStore)
+	old := lifecycle.plan.Target
+	target := store.targets[old.InstanceID]
+	path := filepath.Join(GetClaudeConfigDirForInstance(target), "projects", ConvertToClaudeDirName(target.EffectiveWorkingDir()), old.SessionID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := `{"sessionId":"` + old.SessionID + `","type":"user","message":{"role":"user","content":"keep"}}`
+	if err := os.WriteFile(path, []byte(transcript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target.SetStatusThreadSafe(StatusStopped)
+	opts.Message = "replacement request"
+	if _, err := ExecuteCrossHarnessSwitch(t.Context(), cfg, source, opts, deps); err == nil || !strings.Contains(err.Error(), "continuation request differs") {
+		t.Fatalf("changed request on retained target: %v", err)
+	}
+	delete(store.targets, old.InstanceID)
+	if _, err := ExecuteCrossHarnessSwitch(t.Context(), cfg, source, opts, deps); !errors.Is(err, ErrCrossHarnessPending) {
+		t.Fatalf("removed Claude target: %v", err)
+	}
+	next := lifecycle.plan.Target.SessionID
+	if lifecycle.calls != 2 || !IsBareClaudeSessionUUID(next) || next == old.SessionID || lifecycle.plan.NativeArgs[len(lifecycle.plan.NativeArgs)-1] != next {
+		t.Fatalf("replacement identity: %+v", lifecycle.plan.Target)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != transcript {
+		t.Fatalf("old transcript changed: %v", err)
+	}
+}
+
+func TestCrossHarnessPiRecoversWithoutReadableHeader(t *testing.T) {
+	for _, scenario := range []string{"missing", "ambiguous"} {
+		t.Run(scenario, func(t *testing.T) {
+			cfg, source, opts, deps, path := pendingPiHandoff(t, "codex")
+			if scenario == "missing" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(filepath.Join(filepath.Dir(path), "other.jsonl"), []byte(`{"type":"session","id":"pi-two","cwd":"`+source.ProjectPath+`"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			plan := deps.Lifecycle.(*executorFakeLifecycle).plan
+			row := deps.Store.(*executorFakeStore).targets[plan.Target.InstanceID]
+			snapshot := SnapshotSwitchSource(source, []*Instance{source, row}, false, false)
+			preview := PreviewSwitchWithOptions(cfg, source, opts.Target, SwitchPreviewOptions{}, &snapshot)
+			if preview.Refusal != nil || preview.SourceSessionID != "pi-one" || preview.LaunchPlan == nil || preview.LaunchPlan.PayloadSHA256 != plan.PayloadSHA256 {
+				t.Fatalf("preview did not recover Pi identity and payload: %+v", preview.Refusal)
+			}
+			deps.Observer = &executorFakeObserver{}
+			result, err := ExecuteCrossHarnessSwitch(t.Context(), cfg, source, opts, deps)
+			if err != nil || !result.TargetReady || deps.Lifecycle.(*executorFakeLifecycle).calls != 1 {
+				t.Fatalf("recover Pi source: %v", err)
+			}
+		})
+	}
+}
+
+func TestCrossHarnessPiRefusesAmbiguousJournals(t *testing.T) {
+	cfg, source, opts, deps, path := pendingPiHandoff(t, "codex")
+	if err := os.WriteFile(path, []byte(`{"type":"session","id":"pi-two"}`+"\n"+`{"type":"message","message":{"role":"user","content":"other"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExecuteCrossHarnessSwitch(t.Context(), cfg, source, opts, deps); !errors.Is(err, ErrCrossHarnessPending) {
+		t.Fatalf("second conversation: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExecuteCrossHarnessSwitch(t.Context(), cfg, source, opts, deps); err == nil || !strings.Contains(err.Error(), "ambiguous Pi switch journals") {
+		t.Fatalf("expected ambiguous recovery refusal: %v", err)
+	}
+	if deps.Lifecycle.(*executorFakeLifecycle).calls != 2 {
+		t.Fatal("ambiguous recovery launched another target")
+	}
+}
+
+func TestHandoffLauncherHomePrefix(t *testing.T) {
+	cfg, _ := seededCrossHarnessExecutorSource(t)
+	bin := filepath.Join(os.Getenv("HOME"), "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(bin, "codexw")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{`~/bin/codexw`, `$HOME/bin/codexw`, `"${HOME}/bin/codexw"`} {
+		cfg.Codex.Command = command + ` '$HOME/foo'`
+		if err := SaveUserConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		ClearUserConfigCache()
+		launcher, err := resolveTargetHarnessLauncher("codex")
+		if err != nil || launcher.command != path || len(launcher.args) != 1 || launcher.args[0] != "$HOME/foo" {
+			t.Fatalf("launcher %q: %+v, %v", command, launcher, err)
+		}
 	}
 }

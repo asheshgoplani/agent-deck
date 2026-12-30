@@ -136,7 +136,7 @@ func (it *handoffItem) normalize() bool {
 		cleaned := it.Files[:0]
 		for _, file := range it.Files {
 			if file = strings.TrimSpace(file); file != "" {
-				cleaned = append(cleaned, file)
+				cleaned = append(cleaned, redactHandoffSecrets(file))
 			}
 		}
 		it.Files = cleaned
@@ -213,6 +213,9 @@ func truncatedSuffix(truncated bool) string {
 }
 
 func compactHandoffInput(text string, maxBytes int) string {
+	// Cutting a URI before its @ can hide the password from the later
+	// normalization pass. Scrub the complete input while it is still intact.
+	text = redactHandoffSecrets(text)
 	text = strings.Join(strings.Fields(text), " ")
 	if maxBytes <= 0 || len(text) <= maxBytes {
 		return text
@@ -431,7 +434,7 @@ func truncateValidUTF8(text string, maxBytes int) string {
 // selectHandoffItemsWithOptions mirrors t3code's handoff selection priorities:
 //  1. the latest user message and latest assistant message (the recent turn),
 //  2. the original request (first user message),
-//  3. the latest activity/outcome (command, tool, file change),
+//  3. the latest command,
 //  4. the latest file change,
 //  5. remaining conversation turns newest-first,
 //  6. all remaining activity newest-first.
@@ -559,7 +562,7 @@ func selectHandoffItemsWithOptions(items []handoffItem, budget int, includeToolO
 		tryAddTruncated(index, limit)
 	}
 	tryAdd(findFirst(func(it handoffItem) bool { return it.Kind == handoffUser }))
-	tryAdd(findLast(func(it handoffItem) bool { return !it.isConversation() }))
+	tryAdd(findLast(func(it handoffItem) bool { return it.Kind == handoffCommand }))
 	tryAdd(findLast(func(it handoffItem) bool { return it.Kind == handoffFile }))
 	for i := total - 1; i >= 0; i-- {
 		if normalized[i].isConversation() {

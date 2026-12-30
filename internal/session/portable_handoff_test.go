@@ -794,7 +794,8 @@ func TestExecuteCrossHarnessSwitch_ResumesLegacyJournaledPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan.Prompt = []byte("legacy upgraded handoff payload bytes")
+	const legacyPayload = "legacy upgraded handoff payload bytes"
+	plan.Prompt = []byte(legacyPayload)
 	plan.PayloadPath = ""
 	if err := stageCrossHarnessPayload(plan); err != nil {
 		t.Fatal(err)
@@ -820,6 +821,28 @@ func TestExecuteCrossHarnessSwitch_ResumesLegacyJournaledPayload(t *testing.T) {
 	target.SetArchivedAtThreadSafe(time.Now().UTC())
 	target.Supersedes = source.ID
 	store.targets[target.ID] = target
+	snapshot := SnapshotSwitchSource(source, []*Instance{source, target}, false, false)
+	destination := SwitchPreviewTarget{Harness: "codex", Account: "work"}
+	preview := PreviewSwitchWithMaxBytesAndSnapshot(cfg, source, destination, DefaultHandoffMaxChars, &snapshot)
+	if preview.Refusal != nil || preview.LaunchPlan == nil || preview.LaunchPlan.Target != plan.Target || preview.LaunchPlan.PayloadSHA256 != plan.PayloadSHA256 {
+		t.Errorf("could not preview staged recovery: %+v", preview.Refusal)
+	}
+	missing := SnapshotSwitchSource(source, []*Instance{source}, false, false)
+	if p := PreviewSwitchWithMaxBytesAndSnapshot(cfg, source, destination, DefaultHandoffMaxChars, &missing); p.Refusal == nil || p.Refusal.Code != "handoff-unavailable" {
+		t.Fatal("missing target allowed recovery of an unreadable source")
+	}
+	if p := PreviewSwitchWithOptions(cfg, source, destination, SwitchPreviewOptions{CurrentPrompt: "changed"}, &snapshot); p.Refusal == nil {
+		t.Fatal("preview accepted a changed continuation")
+	}
+	if err := os.WriteFile(plan.PayloadPath, []byte("tampered"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p := PreviewSwitchWithOptions(cfg, source, destination, SwitchPreviewOptions{}, &snapshot); p.Refusal == nil || !strings.Contains(p.Refusal.Message, "hash") {
+		t.Fatal("preview did not verify the staged payload")
+	}
+	if err := os.WriteFile(plan.PayloadPath, []byte(legacyPayload), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	lifecycle := &executorFakeLifecycle{}
 	observer := &executorFakeObserver{}
 	result, err := ExecuteCrossHarnessSwitch(context.Background(), cfg, source, CrossHarnessSwitchOptions{
@@ -832,7 +855,7 @@ func TestExecuteCrossHarnessSwitch_ResumesLegacyJournaledPayload(t *testing.T) {
 		t.Fatalf("legacy recovery replayed launch or missed observation: result=%+v lifecycle=%d observer=%d", result, lifecycle.calls, observer.calls)
 	}
 	payload, err := os.ReadFile(plan.PayloadPath)
-	if err != nil || string(payload) != "legacy upgraded handoff payload bytes" {
+	if err != nil || string(payload) != legacyPayload {
 		t.Fatalf("legacy staged payload was rewritten: %q err=%v", payload, err)
 	}
 }
