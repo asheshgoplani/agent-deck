@@ -84,3 +84,24 @@ See [Configuration Reference](../../skills/agent-deck/references/config-referenc
 No. Agent Deck creates its own tmux sessions with the prefix `agentdeck_*`. Your existing sessions are untouched. The installer backs up your `~/.tmux.conf` before adding optional config, and you can skip it with `--skip-tmux-config`.
 
 </details>
+
+<details>
+<summary><b>Why was my send refused while Claude was showing "How is Claude doing this session?"</b></summary>
+
+That is Claude Code's feedback survey. Agent Deck treats it like any other open menu, because a digit from your message could answer the survey instead of reaching Claude. A send can then be refused, or end with an error saying it is unclear whether the message arrived, until someone closes the survey. Look at the session before you send again.
+
+To turn off only this survey, add this to the `env` block of Claude's `settings.json` (default `~/.claude/settings.json`), next to what is already there:
+
+```json
+{ "env": { "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1" } }
+```
+
+If you use several Claude accounts, add it to `settings.json` in each account's config folder. Sandboxed (Docker) sessions get a copy of `~/.claude/settings.json` when they start.
+
+Restart a session that is already running (`agent-deck session restart <id>`) to pick the change up. New sessions get it straight away.
+
+If you already use `[shell].env_files`, you can instead put `export CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1` in one of those files. That reaches normal, group and conductor sessions, but not sandboxed ones.
+
+This turns off only the survey, nothing else. See "Session quality surveys" in the [Claude Code docs](https://code.claude.com/docs/en/data-usage#session-quality-surveys).
+
+</details>

@@ -198,6 +198,7 @@ Each order has a daily wake cap (`max_wakes_per_day`, default 6), optional activ
 
 - [docs/conductor/](../../docs/conductor/) — full conductor guide with channel pairing walkthrough
 - [documentation/WATCHDOG.md](../../documentation/WATCHDOG.md) — optional auto-restart daemon that complements conductors
+- [FAQ](faq.md) — why a send is refused while Claude's feedback survey is open, and how to turn the survey off for unattended sessions
 
 ## Watchers
 
