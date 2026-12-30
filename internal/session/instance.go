@@ -362,6 +362,7 @@ type Instance struct {
 	// before /fork, so status polling cannot adopt a sibling while the child's
 	// own conversation is still being created.
 	antigravityForkKnownIDs map[string]bool
+	antigravityForkLaunch   string
 	antigravityForkSentAt   time.Time // When /fork was sent; only newer conversations can be the child
 	// antigravitySyncMu serializes discovery and its tmux/SQLite writes, so a
 	// slower scan cannot publish an older binding after a newer one.
@@ -765,6 +766,7 @@ type Instance struct {
 
 	tmuxSession              *tmux.Session // Internal tmux session
 	conductorRecoveryWarning string        // protected by mu; latest spawn only
+	kickoffRun               string        // synchronous handoff under the spawn lock
 	firstMessageWarning      string        // protected by mu; latest spawn only (confirmFirstMessage)
 	// Database that last loaded or saved this instance. Restart bookkeeping must
 	// return to that profile instead of whichever database is process-global.
@@ -1928,7 +1930,7 @@ func (i *Instance) startLocked(fresh bool) (startErr error) {
 		}
 	case i.Tool == "gemini":
 		command = i.buildGeminiCommand(i.Command)
-	case i.Tool == "antigravity":
+	case nativeAntigravityTool(i.Tool):
 		i.AntigravityStartedAt = time.Now().UnixMilli()
 		if i.IsForkAwaitingStart {
 			command = i.buildAntigravityLaunchCommand(i.consumeForkStartCommand())
@@ -2250,7 +2252,7 @@ func (i *Instance) startLocked(fresh bool) (startErr error) {
 
 // startMessageSender delivers StartWithMessage's message once the agent is
 // ready. Tests replace it to make the delivery fail.
-var startMessageSender = (*Instance).sendMessageWhenReady
+var startMessageSender = (*Instance).sendStartMessage
 
 // StartWithMessage starts the session and sends an initial message when ready
 // The message is sent synchronously after detecting the agent's prompt
@@ -2402,7 +2404,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		}
 	case i.Tool == "gemini":
 		command = i.buildGeminiCommand(i.Command)
-	case i.Tool == "antigravity":
+	case nativeAntigravityTool(i.Tool):
 		if i.IsForkAwaitingStart {
 			command = i.buildAntigravityLaunchCommand(i.consumeForkStartCommand())
 			antigravityTmuxFork = true
@@ -3061,7 +3063,20 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 						return nil
 					}
 				}
+				// An Antigravity menu (sign-in, workspace trust) blocks on
+				// the operator: waiting even once seen (#3624). Captured only
+				// when the session would otherwise read idle.
+				agyMenu := false
+				if i.tmuxSession != nil && i.tmuxSession.IsAcknowledged() && pass.IsAntigravityCompatible(i.Tool) {
+					open, stopped := i.antigravityMenuOnScreenLocked(pass)
+					if stopped {
+						return nil
+					}
+					agyMenu = open
+				}
 				switch {
+				case agyMenu:
+					i.Status = StatusWaiting
 				case foregroundBusy:
 					// Stop can arrive before Claude removes its live spinner.
 					// A fresh waiting hook cannot override that frame (#2502).
@@ -3277,6 +3292,12 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 		// even after the user has attached; keep surfacing that as running.
 		if i.Tool == "shell" && i.shellForegroundRunning(pass) {
 			i.Status = StatusRunning
+		} else if open, stopped := i.antigravityMenuOnScreenLocked(pass); stopped {
+			return nil
+		} else if open {
+			// An Antigravity menu (sign-in, workspace trust) blocks on
+			// the operator: waiting even once seen (#3624).
+			i.Status = StatusWaiting
 		} else {
 			i.Status = StatusIdle
 		}
@@ -3421,7 +3442,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// rate-limit it to reduce intermittent render/key handling stalls under load.
 	if syncMetadata && (i.Status == StatusRunning || i.Status == StatusWaiting) {
 		interval := i.sessionMetaSyncIntervalLocked(pass.IsClaudeCompatible(i.Tool), i.Tool == "gemini",
-			i.Tool == "antigravity", pass.IsCodexCompatible(i.Tool))
+			pass.IsAntigravityCompatible(i.Tool), pass.IsCodexCompatible(i.Tool))
 		if i.lastSessionMetaSync.IsZero() || time.Since(i.lastSessionMetaSync) >= interval {
 			i.lastSessionMetaSync = time.Now()
 
@@ -3453,7 +3474,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 
 			// Update Antigravity conversation ID tracking outside i.mu so disk
 			// and tmux reads do not stall render-path RLocks.
-			if i.Tool == "antigravity" {
+			if pass.IsAntigravityCompatible(i.Tool) {
 				i.mu.Unlock()
 				i.updateAntigravitySession(pass)
 				i.mu.Lock()

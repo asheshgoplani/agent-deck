@@ -124,7 +124,7 @@ func (i *Instance) clearSessionBindingForFreshStart() error {
 		i.CopilotStartedAt = 0
 	}
 
-	if i.Tool == "antigravity" {
+	if IsAntigravityCompatible(i.Tool) {
 		i.antigravitySyncMu.Lock()
 		defer i.antigravitySyncMu.Unlock()
 		if err := i.supersedeAntigravityConversation(); err != nil {
@@ -1132,7 +1132,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		// Capture any in-pane Antigravity conversation switch (/clear, /resume)
 		// from the live agy process before killing the pane, unless the caller
 		// intentionally cleared the binding for a fresh restart.
-		if i.Tool == "antigravity" {
+		if IsAntigravityCompatible(i.Tool) {
 			i.mu.RLock()
 			cleared := i.antigravitySessionCleared
 			i.mu.RUnlock()
@@ -1229,7 +1229,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			command = i.buildClaudeCommand(i.Command)
 		case i.Tool == "gemini":
 			command = i.buildGeminiCommand(i.Command)
-		case i.Tool == "antigravity":
+		case nativeAntigravityTool(i.Tool):
 			command = i.buildAntigravityLaunchCommand(i.buildAntigravityResumeCommand())
 			i.AntigravityStartedAt = time.Now().UnixMilli()
 		case i.Tool == "opencode":

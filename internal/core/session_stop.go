@@ -130,7 +130,8 @@ func EnqueueQueuedStartMessage(profile, profileDir string, inst *session.Instanc
 	s := sendqueue.Send{
 		SessionID: inst.ID, SessionTitle: inst.Title, Tool: inst.Tool, Running: true,
 		Message: message, Sender: "cli", Deadline: now.Add(sendqueue.DefaultRetryBudget),
-		WaitWhileStopped: true,
+		WaitWhileStopped: inst.KickoffRun() == "",
+		KickoffRun:       inst.KickoffRun(), RequireInputPrompt: inst.KickoffRun() != "",
 	}
 	rec, err := sendqueue.Enqueue(profile, sendqueue.Dir(profileDir), s, now)
 	if err != nil {

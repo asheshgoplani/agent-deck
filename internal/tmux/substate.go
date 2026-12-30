@@ -172,6 +172,8 @@ func (d *PromptDetector) ClassifySubstate(content string) Substate {
 		return d.classifyClaudeSubstate(content)
 	case "codex":
 		return classifyCodexSubstate(content)
+	case "antigravity":
+		return ClassifyAntigravitySubstate(content)
 	default:
 		return SubstateNone
 	}
@@ -664,4 +666,62 @@ func hasSameLineTimingCue(tail string) bool {
 		}
 	}
 	return false
+}
+
+var (
+	agyEmpty     = regexp.MustCompile(antigravityComposerTop + `[ \t]*>[ \t\x{00a0}]*\n` + antigravityComposerBot + `[^\n]*\? for shortcuts\b` + antigravityNoRuleFooterEnd)
+	agySelection = regexp.MustCompile(`^[>❯›▸▶]\s*\S`)
+	agyHeading   = regexp.MustCompile(`(?i)^(?:trust this folder\?|do you trust the contents of this project\?|select login method:|(?:choose|select) (?:your |a )?(?:colou?r scheme|rendering mode)[:?]?)$`)
+	agyOption    = regexp.MustCompile(`(?i)^(?:\d+\.\s+\S|yes(?:, (?:i )?trust this folder)?$|no(?:, exit)?$|default$|alternate$|dark$|light$)`)
+)
+
+// ClassifyAntigravitySubstate requires a pair of options. A single row
+// followed by keyboard instructions can be a partial redraw.
+func ClassifyAntigravitySubstate(content string) Substate {
+	content = StripANSI(content)
+	if NewPromptDetector("antigravity").HasPrompt(content) && agyEmpty.MatchString(content) {
+		return SubstateIdleAtEmptyPrompt
+	}
+	if _, complete := antigravityMenuState(content); complete {
+		return SubstateInteractiveMenu
+	}
+	return SubstateNone
+}
+
+func antigravityMenuChoices(content string) bool {
+	lines := strings.Split(strings.TrimSpace(content), "\n")
+	inMenu := false
+	selected, options := 0, 0
+	lines = lines[max(0, len(lines)-12):]
+	for i, line := range lines {
+		row := strings.TrimSpace(line)
+		choice := row
+		marked := agySelection.MatchString(row)
+		if marked {
+			choice = strings.TrimSpace(strings.TrimLeft(row, ">❯›▸▶"))
+		}
+		switch {
+		case agyHeading.MatchString(row):
+			inMenu = true
+			selected, options = 0, 0
+		case inMenu && selected+options == 0 && row == "Antigravity CLI requires permission to read, edit, and execute files here.":
+			// Explanation between the workspace trust question and choices.
+		case inMenu && agyOption.MatchString(choice):
+			if marked {
+				selected++
+			} else {
+				options++
+			}
+		case inMenu && selected+options == 0 && (strings.HasPrefix(row, "/") || strings.HasPrefix(row, "~/")):
+			// Workspace path between the trust question and its options.
+		case selected == 1 && options > 0 && (strings.EqualFold(row, "↑/↓ Navigate · enter Confirm") || i == len(lines)-1):
+			// Only the final row may be an arbitrary model name.
+		case row == "" || strings.Contains(strings.ToLower(row), "enter to ") ||
+			strings.EqualFold(row, "Esc to cancel") || strings.EqualFold(row, "↑/↓ to navigate"):
+		default:
+			inMenu = false
+			selected, options = 0, 0
+		}
+	}
+	return selected == 1 && options > 0
 }

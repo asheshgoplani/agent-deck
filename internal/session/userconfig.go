@@ -5527,13 +5527,19 @@ func IsAntigravityCompatible(toolName string) bool {
 // antigravityCompatible is IsAntigravityCompatible with the custom-tool lookup
 // passed in (see claudeCompatible).
 func antigravityCompatible(toolName string, toolDef func(string) *ToolDef) bool {
-	if strings.EqualFold(strings.TrimSpace(toolName), "antigravity") {
+	if nativeAntigravityTool(toolName) {
 		return true
 	}
 	if def := toolDef(toolName); def != nil {
 		return strings.EqualFold(strings.TrimSpace(def.CompatibleWith), "antigravity")
 	}
 	return false
+}
+
+// Keep custom wrappers on their generic command builder, with its configured
+// flags and environment. The bare CLI alias needs the native launch prefix.
+func nativeAntigravityTool(tool string) bool {
+	return strings.EqualFold(strings.TrimSpace(tool), "antigravity") || strings.EqualFold(strings.TrimSpace(tool), "agy")
 }
 
 // IsDevinCompatible returns true if the tool is "devin" or a custom tool

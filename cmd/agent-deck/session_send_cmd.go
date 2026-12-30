@@ -108,6 +108,7 @@ func handleSessionSend(profile string, args []string) {
 	streamToolBudget := fs.Int("stream-tool-budget", 3, "Tool-event budget for text flush in --stream mode")
 	codexComposerFallback := fs.Bool("codex-composer-fallback", false, "Codex only: when the session's Codex identity is provably unavailable (fresh composer, rollout re-created after the trust prompt), send through the verified composer path instead of refusing. Never used for --json --wait; every other acceptance error still refuses")
 	queue := fs.Bool("queue", false, "Return at once with a send_id; a background worker delivers when the target is idle, at most once; every send ends landed, failed or settled with a reason (see session send-status)")
+	kickoffRun := fs.String("queue-kickoff-run", "", "Internal: restrict a queued kickoff to its original launch")
 	queueWorker := fs.Bool("queue-worker", false, "Internal: deliver a durable queued send directly")
 	ignoreBudget := fs.Bool("ignore-budget", false, ignoreBudgetFlagHelp)
 	noTag := fs.Bool("no-tag", false, "Do not prefix the [agent-deck from:<id>] envelope a send from inside a session gets by default ([send] tag_sends)")
@@ -277,6 +278,13 @@ func handleSessionSend(profile string, args []string) {
 		}
 		exitCLI(1)
 		return // unreachable, satisfies staticcheck SA5011
+	}
+	if *queueWorker && *kickoffRun != "" {
+		if why := inst.KickoffHold(*kickoffRun); why != "" {
+			out.Error(why+"; first message not sent", ErrCodeInvalidOperation)
+			exitCLI(1)
+			return
+		}
 	}
 	if fire != nil {
 		fire.sessionID = inst.ID
@@ -763,6 +771,9 @@ func handleSessionSend(profile string, args []string) {
 	// Both modes run the composer-draft guard (issue #1409) and submit
 	// verification with a machine-checkable delivery status (issue #1413).
 	tun := sendTuning(*noWait, *requireInputPrompt)
+	if *queueWorker && *kickoffRun != "" {
+		tun.kickoffHold = func(string) string { return inst.KickoffHold(*kickoffRun) }
+	}
 	// Named as the origin if this send's text is ever left in the target's
 	// input box (see describeBlockedComposer).
 	tun.residueSender = residueSenderFor(senderID, *noTag, *queueWorker)
@@ -1637,6 +1648,7 @@ func (r sendDeliveryResult) jsonFields() map[string]interface{} {
 // pipeline (preflight barrier, composer-draft guard, verification loop) so
 // tests can shrink them and production paths share one definition.
 type sendExecTuning struct {
+	kickoffHold        func(string) string
 	requireInputPrompt bool
 	// guardTypedLegOnly lets a guarded send take the Claude messaging
 	// socket when send_transport selects it (issue #3389): the guard then
@@ -1759,7 +1771,11 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 	// retry, goes through the input gate: one pinned pane, captured and
 	// judged immediately before each batch (send.Gated, PR #3619). The
 	// readiness wait that ran before this function can be 300 ms old.
-	target = session.GatedPane(target, tool)
+	gate := session.GatedPane(target, tool)
+	if tun.kickoffHold != nil {
+		gate.SetHold(tun.kickoffHold)
+	}
+	target = gate
 	if tun.requireInputPrompt {
 		guard := &promptGuardTarget{sendRetryTarget: target, tool: tool}
 		target = guard
