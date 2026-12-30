@@ -160,7 +160,8 @@ func approvalPanel(tool string, lines []string, patterns *tmux.ResolvedPatterns,
 // The compact running-turn spinner can appear without the interrupt footer.
 var claudeActive = regexp.MustCompile(`(?im)^ *(?:[·*✢✳✶✻✽] +[^\n]*(?:…|[.]{3}))|waiting for permission|(?:esc|ctrl\+c) to interrupt`)
 
-var claudePlanNotice = regexp.MustCompile(`(?i)^\s*Claude has a (question|suggestion)`)
+// Claude draws the notice in the first column. An indented row is a quote in an answer.
+var claudePlanNotice = regexp.MustCompile(`(?i)^Claude has a (question|suggestion)`)
 
 func claudeIdle(lines []string) bool {
 	return !claudeActive.MatchString(strings.Join(lines, "\n"))

@@ -22,3 +22,14 @@ func TestClaudeEditorTransition(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeQuotedNoticeDoesNotBlock(t *testing.T) {
+	b, a := read3840(t, "empty.txt"), read3840(t, "typed.txt")
+	quote := "  Claude has a question for you.\n"
+	one := strings.Replace(b, "❯\u00a0", "❯\u00a0first", 1)
+	for msg, after := range map[string]string{"first": one, "first\nsecond": a} {
+		if _, k, e := submit3840(t, GateClaude, quote+b, quote+after, msg); k != 1 || e != nil {
+			t.Errorf("quoted notice held %q: %d keys, %v", msg, k, e)
+		}
+	}
+}
