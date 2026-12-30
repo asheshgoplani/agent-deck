@@ -3,6 +3,8 @@ package send
 import (
 	"strings"
 	"testing"
+
+	"github.com/mattn/go-runewidth"
 )
 
 // Captured from Claude Code 2.1.358. The second send consumes a blank
@@ -109,5 +111,34 @@ func TestIssue3840HistoricalHint(t *testing.T) {
 	a = strings.Replace(a, "  second", "second", 1)
 	if _, k, _ := submit3840(t, GateClaude, b, a, "first\nsecond"); k != 0 {
 		t.Fatal("entered choice below old hint")
+	}
+}
+
+func TestIssue3840EmptyRows(t *testing.T) {
+	for _, blank := range []string{"", "  "} {
+		rows := []string{"❯\u00a0a", blank, "  b"}
+		for _, msg := range []string{"a\nb", "a\n b"} {
+			if claudeDraftMatches(rows, msg) {
+				t.Errorf("accepted extra row in %q for %q", rows, msg)
+			}
+		}
+		if !claudeDraftMatches(rows, "a\n\nb") {
+			t.Errorf("lost real blank in %q", rows)
+		}
+	}
+	if claudeDraftMatches([]string{"❯\u00a0", "  a", "  b"}, "a\nb") {
+		t.Error("empty prompt consumed no newline")
+	}
+}
+
+func TestIssue3840AmbiguousWidth(t *testing.T) {
+	original := runewidth.DefaultCondition
+	wide := runewidth.NewCondition()
+	wide.EastAsianWidth = true
+	runewidth.DefaultCondition = wide
+	t.Cleanup(func() { runewidth.DefaultCondition = original })
+	b, a := read3840(t, "empty.txt"), read3840(t, "typed.txt")
+	if _, k, e := submit3840(t, GateClaude, b, a, "first\nsecond"); k != 1 || e != nil {
+		t.Fatalf("enter=%d %v", k, e)
 	}
 }

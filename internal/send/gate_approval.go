@@ -677,7 +677,10 @@ func (own *ownText) claudeEditorHint(lines []string, reg region, input int) (who
 	}
 	hint := strings.TrimRight(lines[input-2], " ")
 	rule := lines[input-1]
-	if rule != before[own.row-1] || !editorHint.MatchString(hint) || runewidth.StringWidth(hint)+2 != runewidth.StringWidth(rule) {
+	// Claude draws each horizontal rule character in one cell even if
+	// our process locale treats ambiguous characters as wide.
+	width := runewidth.Condition{EastAsianWidth: false}
+	if rule != before[own.row-1] || !editorHint.MatchString(hint) || width.StringWidth(hint)+2 != width.StringWidth(rule) {
 		return false, false
 	}
 	// A growing box consumes blank rows, then scrolls the transcript.
@@ -718,6 +721,7 @@ func (own *ownText) claudeEditorHint(lines []string, reg region, input int) (who
 // Claude wraps paths mid-word. Only a physical row boundary can account
 // for a missing space or newline. Never normalize the contents of a row.
 func claudeDraftStatus(rows []string, text string) (whole, partial bool) {
+	previousEmpty := false
 	for i, line := range rows {
 		prefix := "  "
 		if i == 0 {
@@ -731,12 +735,15 @@ func claudeDraftStatus(rows []string, text string) (whole, partial bool) {
 			if text == "" {
 				return false, false
 			}
-			if text[0] == '\n' || (text[0] == ' ' && body != "" && !strings.HasPrefix(text, body)) {
-				text = text[1:]
-			} else if body == "" {
+			// A blank line can never be half of a soft wrap.
+			if (previousEmpty || body == "") && text[0] != '\n' {
 				return false, false
 			}
+			if text[0] == '\n' || (text[0] == ' ' && !strings.HasPrefix(text, body)) {
+				text = text[1:]
+			}
 		}
+		previousEmpty = body == ""
 		text, ok = strings.CutPrefix(text, body)
 		if !ok {
 			return false, false
