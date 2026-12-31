@@ -331,11 +331,11 @@ func (s *Store) ProjectedMonthly() (int64, error) {
 }
 
 // PurgeOlderThan deletes events older than the given number of days. Returns count deleted.
-// The bound is formatted like the stored RFC3339 timestamps so the timestamp index applies.
+// Stored timestamps are RFC3339; normalize before comparing with SQLite datetime.
 func (s *Store) PurgeOlderThan(days int) (int64, error) {
 	result, err := s.db.Exec(`
 		DELETE FROM cost_events
-		WHERE timestamp < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ? || ' days')`,
+		WHERE datetime(timestamp) < datetime('now', ? || ' days')`,
 		fmt.Sprintf("-%d", days))
 	if err != nil {
 		return 0, err
