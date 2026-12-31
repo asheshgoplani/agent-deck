@@ -80,23 +80,44 @@ func TestPreAcceptCodexWorkspaceTrust_SkipsSandbox(t *testing.T) {
 
 // The fake codex copies the config it starts with: a session started with a
 // message, or restarted before it ever ran, must find its folder trusted, as
-// Start does.
+// Start does. A folder Start would not trust must not become trusted this way.
 func TestCodexTrustSeededBeforeSpawn(t *testing.T) {
-	for name, start := range map[string]func(*Instance) error{
+	starts := map[string]func(*Instance) error{
+		"start":              func(i *Instance) error { return i.Start() },
 		"start with message": func(i *Instance) error { return i.StartWithMessage("inspect the repository") },
 		"restart":            func(i *Instance) error { return i.Restart() },
+	}
+	for name, tc := range map[string]struct {
+		install string
+		marked  string // trust level the user's Codex config already has
+		want    string
+	}{
+		"allowed folder":     {InstallKindExisting, "", codexTrustLevelTrusted},
+		"folder not allowed": {InstallKindNew, "", ""},
+		"marked untrusted":   {InstallKindExisting, "untrusted", "untrusted"},
 	} {
-		t.Run(name, func(t *testing.T) { checkCodexTrustSeededBeforeSpawn(t, start) })
+		for how, start := range starts {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				defer SetInstallKindForTest(tc.install)()
+				if got := codexTrustAtSpawn(t, tc.marked, start); got != tc.want {
+					t.Fatalf("trust_level at spawn = %q, want %q", got, tc.want)
+				}
+			})
+		}
 	}
 }
 
-func checkCodexTrustSeededBeforeSpawn(t *testing.T, start func(*Instance) error) {
+func codexTrustAtSpawn(t *testing.T, marked string, start func(*Instance) error) string {
 	t.Helper()
 	skipIfNoTmuxBinary(t)
 	home := withIsolatedHomeAndConfig(t, "")
-	defer SetInstallKindForTest(InstallKindExisting)()
+	project := t.TempDir()
 	codexHome := filepath.Join(home, ".codex")
-	writeTestFile(t, GetCodexConfigPath(codexHome), "model = \"gpt-test\"\n")
+	config := "model = \"gpt-test\"\n"
+	if marked != "" {
+		config += "[projects.\"" + project + "\"]\ntrust_level = \"" + marked + "\"\n"
+	}
+	writeTestFile(t, GetCodexConfigPath(codexHome), config)
 	t.Setenv("CODEX_HOME", codexHome)
 
 	atSpawn := filepath.Join(home, "config-at-spawn.toml")
@@ -114,7 +135,6 @@ func checkCodexTrustSeededBeforeSpawn(t *testing.T, start func(*Instance) error)
 		t.Fatal(err)
 	}
 
-	project := t.TempDir()
 	title := uniqueShellTestTitle("CodexTrustAtSpawn")
 	inst := NewInstanceWithTool(title, project, "codex")
 	inst.Command = "codex"
@@ -132,9 +152,7 @@ func checkCodexTrustSeededBeforeSpawn(t *testing.T, start func(*Instance) error)
 	if err := toml.Unmarshal([]byte(waitForFileContent(t, atSpawn, 10*time.Second)), &got); err != nil {
 		t.Fatal(err)
 	}
-	if level := got.Projects[project].TrustLevel; level != codexTrustLevelTrusted {
-		t.Fatalf("trust_level at spawn = %q, want %s", level, codexTrustLevelTrusted)
-	}
+	return got.Projects[project].TrustLevel
 }
 
 func TestPreAcceptCodexWorkspaceTrust_LeavesConfigAlone(t *testing.T) {
