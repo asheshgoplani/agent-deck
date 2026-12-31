@@ -12,7 +12,8 @@ import (
 
 func TestSessionSendCodexInputLimitRefusedBeforeDelivery(t *testing.T) {
 	cliInboxTestHome(t)
-	storage, err := session.NewStorageWithProfile("")
+	home := os.Getenv("HOME")
+	storage, err := session.NewStorageWithProfile(cliTestProfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +35,7 @@ func TestSessionSendCodexInputLimitRefusedBeforeDelivery(t *testing.T) {
 		{"queue worker with envelope", []string{"--queue-worker"}, session.SendEnvelope("sender-123") + "\n" + strings.Repeat("x", limit)},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			args := append([]string{"--json", "--no-tag"}, mode.flags...)
+			args := append([]string{"session", "send", "--json", "--no-tag"}, mode.flags...)
 			// The reporter used --message-file; exercise that real input
 			// path without a shell or the OS command-line size limit.
 			file := filepath.Join(t.TempDir(), "message.txt")
@@ -42,10 +43,11 @@ func TestSessionSendCodexInputLimitRefusedBeforeDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 			args = append(args, "--message-file", file, inst.ID)
-			out, code := runSessionSendExpectExit(t, args)
+			// The delivery hook calls os.Exit on refusal. Isolate it from the test runner.
+			out, stderr, code := runAgentDeckStdin(t, home, "", args...)
 			var result map[string]interface{}
 			if err := json.Unmarshal([]byte(out), &result); err != nil {
-				t.Fatalf("decode output: %v (%s)", err, out)
+				t.Fatalf("decode output: %v (exit %d, stdout %q, stderr %q)", err, code, out, stderr)
 			}
 			if code != 1 || result["delivery"] != "line_too_long" || result["submitted"] != false ||
 				result["untyped"] != true || result["final"] != true || result["success"] != false {
