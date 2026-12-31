@@ -182,17 +182,6 @@ func TestPiSidebarCompatibility(t *testing.T) {
 					t.Errorf("want %q got %q visible=%v", s, draft, ok)
 				}
 			}
-			if name == "table then powerline" {
-				// The separate stock prompt gate rejects this custom footer on main.
-				// Exercise the readers that support the Powerline marker.
-				if ok, _ := piBoxTakes(frame(""), nil); !ok {
-					t.Error("empty prompt read as draft")
-				}
-				if ok, _ := piBoxTakes(frame(msg), &ownText{want: squash(msg)}); !ok {
-					t.Error("prompt marker included in paste")
-				}
-				return
-			}
 			p := &boxPane{before: frame(""), after: frame(msg)}
 			if err := sendTo(p, "pi", msg); err != nil || len(p.sent) != 2 || p.sent[1] != "Enter" {
 				t.Errorf("sent %q err %v", p.sent, err)

@@ -71,6 +71,18 @@ func TestPromptGuardOpenComposerAllowsBodyAndEnter(t *testing.T) {
 	}
 }
 
+func TestPromptGuardPiFooterAllowsBodyAndEnter(t *testing.T) {
+	const idle = "────────────────\n >\n────────────────\nmodel | Session $0.00\nbranch | MCP: 9 servers enabled\n"
+	pane := &mockSendRetryTarget{panes: []string{idle}}
+	guard := &promptGuardTarget{sendRetryTarget: pane, tool: "pi"}
+	if err := guard.SendKeysAndEnter("ordinary message"); err != nil {
+		t.Fatal(err)
+	}
+	if guard.typedBatches != 2 || pane.sendKeysCalls != 1 || guard.refused {
+		t.Fatalf("batches=%d body=%d refused=%v", guard.typedBatches, pane.sendKeysCalls, guard.refused)
+	}
+}
+
 func TestGuardedSendKeepsOrdinaryDeliveryEvidence(t *testing.T) {
 	tun := testGuardTuning(sendRetryOptions{maxRetries: 2, checkDelay: 0, verifyDelivery: true})
 	tun.guardHold = 0

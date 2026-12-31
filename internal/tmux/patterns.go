@@ -257,6 +257,10 @@ func DefaultRawPatterns(toolName string) *RawPatterns {
 				// Pi 1.0.x replaced the arrow-token footer with context usage,
 				// e.g. "0.0%/1.0M (auto) (provider) model • max" (#2521).
 				`re:(?m)^[ \t]*\d+(?:\.\d+)?%/\d+(?:\.\d+)?[kMG]?[ \t]+\(auto\)(?:[ \t]|$)`,
+				// pi-powerline-footer embeds "0/1.0M (0.0%)" in a status
+				// row instead of either stock footer. Keep the input gate's
+				// positive footer check for this layout too.
+				`re:(?m)(?:^|[ \t])\d+(?:\.\d+)?[kMG]?/\d+(?:\.\d+)?[kMG]?[ \t]+\(\d+(?:\.\d+)?%\)(?:[ \t]|$)`,
 			},
 			SpinnerChars: []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"},
 		}

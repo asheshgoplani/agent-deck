@@ -5,6 +5,31 @@ import (
 	"strings"
 )
 
+// hasPiPrompt reads the editor rather than the final pane row: Pi's stock
+// footer and extensions such as pi-powerline-footer render below the input.
+// Questions replace the editor, so only an empty box is safe before typing.
+func (d *PromptDetector) hasPiPrompt(content string) bool {
+	content = StripANSI(content)
+	s := &Session{Command: "pi"}
+	if s.hasBusyIndicator(content) {
+		return false
+	}
+	lines := strings.Split(strings.TrimSpace(content), "\n")
+	if strings.TrimSpace(lines[len(lines)-1]) == "pi>" {
+		return true // legacy Pi prompt, before the bordered editor
+	}
+	rows, ok := PiEditorBody(content)
+	if !ok {
+		return false
+	}
+	switch strings.TrimSpace(strings.Join(rows, "\n")) {
+	case "", ">", "❯":
+		return true
+	default:
+		return false
+	}
+}
+
 // piBusyPatternContent blanks complete fenced examples while preserving line
 // positions in the original 25-line tail window. An unmatched fence is left intact:
 // a streaming answer must not hide the live interrupt bar beneath it.
