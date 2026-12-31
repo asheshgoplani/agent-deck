@@ -198,7 +198,7 @@ func NudgeHeadline(ev TransitionNotificationEvent) string {
 		detail = firstLine(ev.Text)
 	}
 	if detail != "" {
-		head += " — " + CapTurnText(detail, 160)
+		head += " — " + capTextBytes(detail, 160)
 	}
 	// The headline is TYPED into the parent's pane. Child text (and, for a
 	// pulled record, text a remote host chose) must never carry a newline or

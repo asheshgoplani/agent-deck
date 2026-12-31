@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 )
 
 // Fixture builders mirror Claude Code 2.1.288 transcript records as observed
@@ -271,6 +273,47 @@ func TestCapTurnText(t *testing.T) {
 	}
 	if len(CapTurnText(strings.Repeat("x", 10000), 100000)) != MaxTurnTextBytes {
 		t.Fatal("hard ceiling not applied")
+	}
+}
+
+func TestCapTurnText_KeepsTheQuestion(t *testing.T) {
+	report := "Rebased. " + strings.Repeat("Vérifié, and the tests pass. ", 100)
+	const question = "Merge it now, or wait for the rebase?"
+	const need = "NEED: a decision on the finding."
+	for name, tc := range map[string]struct{ text, first, want string }{
+		"last line":              {report + "\n\n" + question, "Rebased.", question},
+		"before a sign-off":      {report + "\n" + question + "\nThanks.", "Rebased.", question},
+		"before a long sign-off": {report + "\n" + question + "\n" + report, "Rebased.", question},
+		"end of one long line":   {report + question, "Rebased.", question},
+		"two questions":          {report + "right?\n\n" + question, "Rebased.", question},
+		"marker line":            {report + "\n" + need + "\n\n" + report + "\n" + report, "Rebased.", need},
+		"marker line first":      {need + "\n" + report, need, need},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, max := range []int{100, 101, 102, 160, 600, 2048} {
+				for _, text := range []string{tc.text, CapTurnText(tc.text, 0), CapTurnText(tc.text, MaxTurnTextBytes)} {
+					got := CapTurnText(text, max)
+					if len(got) > max || !utf8.ValidString(got) || !strings.Contains(got, "…") {
+						t.Fatalf("cap %d: %d bytes, valid=%v: %q", max, len(got), utf8.ValidString(got), got)
+					}
+					if !strings.HasPrefix(got, tc.first) || !strings.Contains(got, tc.want) || !textAsksParent(got) {
+						t.Fatalf("cap %d: want %q first and %q kept, asking the parent: %q", max, tc.first, tc.want, got)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A question makes the record urgent, so the parent must be shown it.
+func TestEmitTurn_CappedRecordKeepsTheQuestion(t *testing.T) {
+	f := newTurnTestFixture(t)
+	const question = "Merge it now, or wait for the rebase?"
+	f.appendTurn(t, fxHuman("u0", "status?"), fxAssistantText("a0", strings.Repeat("The tests pass. ", 100)+"\n\n"+question))
+	f.d.emitTurn("default", f.child, f.byID, "running", "waiting", time.Now(), true)
+	recs := f.inboxRecords(t)
+	if len(recs) != 1 || recs[0].Tier != TurnTierUrgent || !strings.Contains(recs[0].Text, question) {
+		t.Fatalf("want one urgent record holding %q, got %+v", question, recs)
 	}
 }
 

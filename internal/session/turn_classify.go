@@ -402,27 +402,35 @@ func classifyTrigger(rec transcriptTurnRecord) (trigger, fromID string) {
 // "…?)" and "…?**" count, and a question followed by a one-line sign-off is
 // still a question).
 func textAsksParent(text string) bool {
-	var tail []string
-	for _, raw := range strings.Split(text, "\n") {
+	at, _ := askingLine(strings.Split(text, "\n"))
+	return at >= 0
+}
+
+// askingLine returns the index of the line textAsksParent reports, or -1, and
+// whether a NEED:/QUESTION:/ASK: marker opens it.
+func askingLine(lines []string) (at int, marked bool) {
+	var tail []int
+	for i, raw := range lines {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
 		marker := strings.ToUpper(strings.TrimLeft(line, "-*>#•· \t_`"))
 		if strings.HasPrefix(marker, "NEED:") || strings.HasPrefix(marker, "QUESTION:") || strings.HasPrefix(marker, "ASK:") {
-			return true
+			return i, true
 		}
-		tail = append(tail, line)
+		tail = append(tail, i)
 		if len(tail) > 2 {
 			tail = tail[1:]
 		}
 	}
-	for _, line := range tail {
-		if strings.HasSuffix(strings.TrimRight(line, "*_`)]\"' "), "?") {
-			return true
+	for n := len(tail) - 1; n >= 0; n-- {
+		i := tail[n]
+		if strings.HasSuffix(strings.TrimRight(strings.TrimSpace(lines[i]), "*_`)]\"' "), "?") {
+			return i, false
 		}
 	}
-	return false
+	return -1, false
 }
 
 func turnTextHash(text string) string {
@@ -436,8 +444,33 @@ func turnTextHash(text string) string {
 // CapTurnText truncates text to at most max bytes on a rune boundary, marking
 // the clip. max <= 0 means DefaultTurnTextBytes; MaxTurnTextBytes is the hard
 // ceiling so no record ever grows past the inbox line scanner's comfort zone.
+// When text asks the parent something, the clip shortens the text before the
+// question and keeps the question on its own line, so textAsksParent still
+// reports it.
 func CapTurnText(text string, max int) string {
-	return capTextBytes(text, clampTurnTextBytes(max))
+	const marker = "…"
+	max = clampTurnTextBytes(max)
+	lines := strings.Split(text, "\n")
+	at, marked := askingLine(lines)
+	if len(text) <= max || at < 0 {
+		return capTextBytes(text, max)
+	}
+	limit := max - max/4 // the rest is for the start of text
+	start, lead := len(text)-len(strings.Join(lines[at:], "\n")), ""
+	if over := len(lines[at]) + len(marker+"\n"+marker) - limit; !marked && over > 0 {
+		// The line is too long by itself; the question is at its end.
+		start += min(over, len(lines[at]))
+		for start < len(text) && !utf8.RuneStart(text[start]) {
+			start++
+		}
+		lead = marker
+	}
+	ask := capTextBytes(lead+text[start:], limit)
+	capped := capTextBytes(strings.TrimRight(text[:start], "\r\n"), max-len(ask)-1) + "\n" + ask
+	if start == 0 || len(capped) > max {
+		return capTextBytes(text, max)
+	}
+	return capped
 }
 
 // capTextBytes truncates text to at most max bytes on a rune boundary,
